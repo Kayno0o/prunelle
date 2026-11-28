@@ -1,6 +1,6 @@
 {
   "name": "@prunellejs/mail",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Zero-dependency email delivery (JSX/TSX templates, SMTP/SMTPS, Resend, Postmark, MAIL_URL, @prunellejs/jobs retries) and dev outbox/preview plugin for Prunelle",
   "license": "MIT",
   "type": "module",
@@ -21,6 +21,6 @@
     "directory": "packages/plugin-mail"
   },
   "peerDependencies": {
-    "prunelle": "^0.4.0"
+    "prunelle": "^0.5.0"
   }
 }

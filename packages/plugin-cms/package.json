@@ -1,6 +1,6 @@
 {
   "name": "@prunellejs/cms",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Schema-driven dev-only CMS plugin for Prunelle Markdown content collections",
   "license": "MIT",
   "type": "module",
@@ -21,6 +21,6 @@
     "directory": "packages/plugin-cms"
   },
   "peerDependencies": {
-    "prunelle": "^0.4.0"
+    "prunelle": "^0.5.0"
   }
 }
