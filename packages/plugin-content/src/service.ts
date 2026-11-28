@@ -9,6 +9,7 @@ import type { ContentEntry, InternalCollection } from './types'
 import { basename } from 'node:path'
 import { serviceKey } from 'prunelle/config'
 import { discoverAppCollections } from './registry'
+import { getAccessedEntries } from './tracking'
 import { COLLECTION_DIR_FOR_ROOT_KEY, COLLECTION_META_KEY } from './types'
 
 /** Internal build-time marker provided on the prerender server's AppRuntimeContext so loaded collections cache across prerendered pages. */
@@ -79,6 +80,9 @@ export function createCollectionsService(
     async discover(root: string) {
       await discoverAppCollections(root)
       return mapAll(root)
+    },
+    accessedEntries(ctx) {
+      return getAccessedEntries(ctx)
     },
   }
 }

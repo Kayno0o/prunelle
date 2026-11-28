@@ -9,6 +9,7 @@ import type {
 } from './types'
 import { currentApp } from './app'
 import { renderMarkdown } from './markdown'
+import { shouldWrapCmsBody, wrapCmsBodyHtml } from './tracking'
 
 export interface RenderConfigLoader {
   ensureSync: () => RenderMarkdownOptions
@@ -87,10 +88,12 @@ export interface BuildContentEntryParams<TData> {
   data: TData
   body: string
   renderLoader: RenderConfigLoader
+  /** Set for file-backed collections so dev inline CMS can anchor rendered Markdown bodies. */
+  collectionName?: string | undefined
 }
 
 export function buildContentEntry<TData>(params: BuildContentEntryParams<TData>): ContentEntry<TData> {
-  const { slug, locale, file, data, body, renderLoader } = params
+  const { slug, locale, file, data, body, renderLoader, collectionName } = params
   const wordCount = body.trim().split(/\s+/).filter(Boolean).length
   const readingMinutes = Math.max(1, Math.ceil(wordCount / 220))
   let renderedCache: RenderedMarkdown | undefined
@@ -101,10 +104,16 @@ export function buildContentEntry<TData>(params: BuildContentEntryParams<TData>)
   }
 
   const renderAsync = async (): Promise<RenderedMarkdown> => {
-    if (renderedCache !== undefined)
-      return renderedCache
-    const opts = await renderLoader.ensureAsync()
-    renderedCache ??= renderMarkdown(body, { ...opts, locale, file })
+    if (renderedCache === undefined) {
+      const opts = await renderLoader.ensureAsync()
+      renderedCache ??= renderMarkdown(body, { ...opts, locale, file })
+    }
+    if (shouldWrapCmsBody(collectionName)) {
+      return {
+        ...renderedCache,
+        html: wrapCmsBodyHtml(collectionName, slug, locale, renderedCache.html),
+      }
+    }
     return renderedCache
   }
 
@@ -115,7 +124,10 @@ export function buildContentEntry<TData>(params: BuildContentEntryParams<TData>)
     data,
     body,
     get html() {
-      return getRenderedSync().html
+      const raw = getRenderedSync().html
+      return shouldWrapCmsBody(collectionName)
+        ? wrapCmsBodyHtml(collectionName, slug, locale, raw)
+        : raw
     },
     get headings() {
       return getRenderedSync().headings

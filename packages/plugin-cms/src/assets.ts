@@ -1,28 +1,31 @@
 // Self-contained RGAA-accessible stylesheet (scoped under [data-pru-cms]) and progressive enhancement script.
 // Served only on CMS routes so public pages ship 0 B of CMS CSS or JS.
 
-export const CMS_CSS = `/* @prunellejs/cms — fixed self-contained RGAA-accessible dev UI */
+export const CMS_CSS = `/* @prunellejs/cms — Prunelle book/editorial grammar RGAA-accessible dev UI */
 [data-pru-cms] {
   color-scheme: light dark;
-  --cms-bg: light-dark(#f8fafc, #0b1120);
-  --cms-surface: light-dark(#ffffff, #111827);
-  --cms-surface-alt: light-dark(#f1f5f9, #1e293b);
-  --cms-text: light-dark(#0f172a, #f8fafc);
-  --cms-muted: light-dark(#475569, #cbd5e1);
-  --cms-border: light-dark(#cbd5e1, #334155);
-  --cms-accent: light-dark(#1d4ed8, #3b82f6);
-  --cms-accent-hover: light-dark(#1e40af, #2563eb);
-  --cms-accent-fg: #ffffff;
-  --cms-danger: light-dark(#b91c1c, #f87171);
-  --cms-danger-bg: light-dark(#fef2f2, #3b1115);
-  --cms-danger-border: light-dark(#fca5a5, #991b1b);
-  --cms-ok: light-dark(#166534, #4ade80);
-  --cms-ok-bg: light-dark(#f0fdf4, #0d2b1a);
-  --cms-ok-border: light-dark(#86efac, #166534);
-  --cms-focus: light-dark(#1d4ed8, #93c5fd);
-  --cms-radius: 0.5rem;
-  --cms-font: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --cms-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --cms-bg: light-dark(#f8f4ee, #130e16);
+  --cms-surface: light-dark(#fdfaf6, #1a1320);
+  --cms-surface-alt: light-dark(#efe8e1, #241b2d);
+  --cms-text: light-dark(#18111d, #f8f4ee);
+  --cms-subtext: light-dark(#3d3045, #d6cbdf);
+  --cms-muted: light-dark(#5a4b63, #b5a6c2);
+  --cms-border: light-dark(#d9ced6, #2e2339);
+  --cms-border-strong: light-dark(#8e7c8c, #6e5c80);
+  --cms-accent: light-dark(#7a3667, #e5c068);
+  --cms-accent-hover: light-dark(#692857, #edd085);
+  --cms-accent-fill: light-dark(#18111d, #e5c068);
+  --cms-on-primary: light-dark(#e5c068, #130e16);
+  --cms-on-accent: light-dark(#f8f4ee, #130e16);
+  --cms-iris: light-dark(#7a3667, #e5c068);
+  --cms-pupil: light-dark(#18111d, #130e16);
+  --cms-danger: light-dark(#b42318, #f58a8a);
+  --cms-ok: light-dark(#2c6b3a, #7cc79a);
+  --cms-focus: light-dark(#7a3667, #e5c068);
+  --cms-radius: 2px;
+  --cms-font-display: 'Fraunces', 'Iowan Old Style', 'Palatino Linotype', 'Liberation Serif', 'DejaVu Serif', Georgia, serif;
+  --cms-font: 'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', 'Noto Sans', sans-serif;
+  --cms-mono: ui-monospace, 'Cascadia Code', Menlo, Monaco, Consolas, monospace;
 }
 
 [data-pru-cms], [data-pru-cms] *, [data-pru-cms] *::before, [data-pru-cms] *::after {
@@ -32,19 +35,20 @@ export const CMS_CSS = `/* @prunellejs/cms — fixed self-contained RGAA-accessi
 [data-pru-cms] body {
   margin: 0;
   font-family: var(--cms-font);
-  font-size: 1rem;
-  line-height: 1.5;
+  font-size: 0.9375rem;
+  line-height: 1.6;
   background: var(--cms-bg);
   color: var(--cms-text);
   min-height: 100vh;
+  -webkit-font-smoothing: antialiased;
 }
 
 [data-pru-cms] .cms-skip {
   position: absolute;
   left: -9999px;
   top: 0;
-  background: var(--cms-accent);
-  color: var(--cms-accent-fg);
+  background: var(--cms-accent-fill);
+  color: var(--cms-on-primary);
   padding: 0.6rem 1rem;
   font-weight: 600;
   z-index: 1000;
@@ -61,14 +65,18 @@ export const CMS_CSS = `/* @prunellejs/cms — fixed self-contained RGAA-accessi
 }
 
 [data-pru-cms] a {
-  color: var(--cms-accent);
-  text-underline-offset: 2px;
+  color: inherit;
+  text-decoration: underline 1px var(--cms-accent);
+  text-underline-offset: 4px;
+}
+[data-pru-cms] a:hover {
+  text-decoration-thickness: 2px;
 }
 
 [data-pru-cms] header.cms-header {
-  background: var(--cms-surface);
-  border-bottom: 1px solid var(--cms-border);
-  padding: 0.85rem 1.5rem;
+  background: var(--cms-bg);
+  border-bottom: 1px solid var(--cms-text);
+  padding: 0.9rem 1.75rem;
 }
 
 [data-pru-cms] .cms-header-inner {
@@ -82,52 +90,93 @@ export const CMS_CSS = `/* @prunellejs/cms — fixed self-contained RGAA-accessi
 }
 
 [data-pru-cms] .cms-brand {
-  font-weight: 700;
-  font-size: 1.05rem;
+  font-family: var(--cms-font-display);
+  font-weight: 500;
+  font-size: 1.25rem;
+  letter-spacing: -0.02em;
   color: var(--cms-text);
   text-decoration: none;
   display: inline-flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.55rem;
+}
+
+[data-pru-cms] .cms-eye {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  background: var(--cms-surface-alt);
+  border-radius: 22%;
+}
+[data-pru-cms] .cms-eye > i {
+  width: 70%;
+  height: 70%;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background: var(--cms-iris);
+  border-radius: 100% 0;
+  transform: rotate(45deg);
+}
+[data-pru-cms] .cms-eye > i::after {
+  content: '';
+  width: 3px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--cms-pupil);
+  transform: rotate(-45deg);
 }
 
 [data-pru-cms] .cms-nav {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.75rem;
-  font-size: 0.92rem;
+  gap: 0.65rem;
+  font-size: 0.875rem;
+  color: var(--cms-muted);
 }
 
 [data-pru-cms] main.cms-main {
   max-width: 72rem;
   margin: 0 auto;
-  padding: 1.5rem 1.5rem 3rem;
+  padding: 2rem 1.75rem 3.5rem;
 }
 
 [data-pru-cms] .cms-page-head {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-end;
   justify-content: space-between;
   gap: 1rem;
-  margin-bottom: 1.25rem;
+  padding-bottom: 1rem;
+  margin-bottom: 1.5rem;
+  border-bottom: 1px solid var(--cms-border);
 }
 
 [data-pru-cms] h1 {
   margin: 0;
-  font-size: 1.6rem;
-  line-height: 1.25;
+  font-family: var(--cms-font-display);
+  font-weight: 500;
+  font-size: 1.95rem;
+  line-height: 1.18;
+  letter-spacing: -0.02em;
 }
 
 [data-pru-cms] h2 {
-  margin: 0 0 0.75rem;
-  font-size: 1.15rem;
+  margin: 0 0 0.85rem;
+  padding-bottom: 0.4rem;
+  border-bottom: 1px solid var(--cms-text);
+  font-family: var(--cms-font-display);
+  font-weight: 500;
+  font-size: 1.12rem;
+  letter-spacing: -0.01em;
 }
 
 [data-pru-cms] .cms-muted {
   color: var(--cms-muted);
-  font-size: 0.9rem;
+  font-size: 0.875rem;
   margin: 0;
 }
 
@@ -135,14 +184,15 @@ export const CMS_CSS = `/* @prunellejs/cms — fixed self-contained RGAA-accessi
   display: block;
   background: var(--cms-surface);
   border: 1px solid var(--cms-border);
+  border-top: 1px solid var(--cms-text);
   border-radius: var(--cms-radius);
-  padding: 1.25rem;
+  padding: 1.25rem 1.35rem;
 }
 
 [data-pru-cms] .cms-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
-  gap: 1rem;
+  grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr));
+  gap: 1.25rem;
 }
 
 [data-pru-cms] .cms-card-head {
@@ -150,27 +200,42 @@ export const CMS_CSS = `/* @prunellejs/cms — fixed self-contained RGAA-accessi
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
-  margin-bottom: 0.5rem;
+  margin-bottom: 0.65rem;
+}
+[data-pru-cms] .cms-card-head h2 {
+  margin: 0;
+  padding-bottom: 0.35rem;
+  width: 100%;
 }
 
 [data-pru-cms] .cms-card-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
-  margin-top: 1rem;
+  margin-top: 1.1rem;
+  padding-top: 0.85rem;
+  border-top: 1px solid var(--cms-border);
 }
 
+/* Badges: Prunelle margin dot + label */
 [data-pru-cms] [data-ui="badge"] {
   display: inline-flex;
   align-items: center;
-  gap: 0.25rem;
-  padding: 0.15rem 0.55rem;
-  font-size: 0.78rem;
-  font-weight: 600;
-  border-radius: 999px;
-  background: var(--cms-surface-alt);
-  border: 1px solid var(--cms-border);
-  color: var(--cms-text);
+  gap: 0.38rem;
+  padding: 0.1rem 0.45rem 0.1rem 0;
+  font-family: var(--cms-font);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--cms-subtext);
+  white-space: nowrap;
+}
+[data-pru-cms] [data-ui="badge"]::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--cms-accent);
+  flex: none;
 }
 
 [data-pru-cms] [data-ui="button"] {
@@ -178,65 +243,70 @@ export const CMS_CSS = `/* @prunellejs/cms — fixed self-contained RGAA-accessi
   align-items: center;
   justify-content: center;
   gap: 0.4rem;
-  min-height: 2.35rem;
-  padding: 0.45rem 0.95rem;
+  min-height: 2.2rem;
+  padding: 0 0.9rem;
   border-radius: var(--cms-radius);
-  border: 1px solid var(--cms-border);
-  background: var(--cms-surface);
+  border: 0;
+  box-shadow: inset 0 0 0 1px var(--cms-border-strong);
+  background: transparent;
   color: var(--cms-text);
-  font: inherit;
-  font-size: 0.92rem;
-  font-weight: 600;
+  font: 500 0.85rem/1 var(--cms-font);
   text-decoration: none;
   cursor: pointer;
+  transition: box-shadow 140ms ease, background 140ms ease, color 140ms ease;
 }
-[data-pru-cms] [data-ui="button"]:hover {
+[data-pru-cms] [data-ui="button"]:hover:not(:disabled) {
+  box-shadow: inset 0 0 0 1px var(--cms-text);
   background: var(--cms-surface-alt);
 }
 [data-pru-cms] [data-ui="button"][data-variant="primary"] {
-  background: var(--cms-accent);
-  border-color: var(--cms-accent);
-  color: var(--cms-accent-fg);
+  background: var(--cms-accent-fill);
+  box-shadow: none;
+  color: var(--cms-on-primary);
 }
-[data-pru-cms] [data-ui="button"][data-variant="primary"]:hover {
-  background: var(--cms-accent-hover);
-  border-color: var(--cms-accent-hover);
+[data-pru-cms] [data-ui="button"][data-variant="primary"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--cms-accent-fill) 86%, var(--cms-bg));
+  box-shadow: none;
 }
 [data-pru-cms] [data-ui="button"][data-variant="danger"] {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--cms-danger);
   color: var(--cms-danger);
-  border-color: var(--cms-danger-border);
-  background: var(--cms-danger-bg);
+}
+[data-pru-cms] [data-ui="button"][data-variant="danger"]:hover:not(:disabled) {
+  background: var(--cms-danger);
+  box-shadow: none;
+  color: var(--cms-on-accent);
 }
 [data-pru-cms] [data-ui="button"][data-size="sm"] {
-  min-height: 1.9rem;
-  padding: 0.2rem 0.6rem;
-  font-size: 0.84rem;
+  min-height: 1.85rem;
+  padding: 0 0.65rem;
+  font-size: 0.8rem;
 }
 [data-pru-cms] [data-ui="button"]:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
+/* Notices: Prunelle 2px top rule in tone */
 [data-pru-cms] [data-ui="notice"] {
   display: block;
-  padding: 0.85rem 1rem;
-  border-radius: var(--cms-radius);
-  border: 1px solid var(--cms-border);
-  background: var(--cms-surface-alt);
-  margin-bottom: 1.25rem;
+  padding: 0.7rem 0 0.25rem;
+  border-top: 2px solid var(--cms-border-strong);
+  background: transparent;
+  margin-bottom: 1.35rem;
+  color: var(--cms-subtext);
 }
 [data-pru-cms] [data-ui="notice"][data-tone="error"] {
-  background: var(--cms-danger-bg);
-  border-color: var(--cms-danger-border);
+  border-top-color: var(--cms-danger);
   color: var(--cms-danger);
 }
 [data-pru-cms] [data-ui="notice"][data-tone="success"] {
-  background: var(--cms-ok-bg);
-  border-color: var(--cms-ok-border);
+  border-top-color: var(--cms-ok);
   color: var(--cms-ok);
 }
 [data-pru-cms] [data-ui="notice"] ul {
-  margin: 0.5rem 0 0;
+  margin: 0.45rem 0 0;
   padding-left: 1.25rem;
 }
 
@@ -246,7 +316,7 @@ export const CMS_CSS = `/* @prunellejs/cms — fixed self-contained RGAA-accessi
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  margin-bottom: 1rem;
+  margin-bottom: 1.15rem;
 }
 
 [data-pru-cms] .cms-search {
@@ -255,58 +325,66 @@ export const CMS_CSS = `/* @prunellejs/cms — fixed self-contained RGAA-accessi
   align-items: center;
   gap: 0.5rem;
 }
+[data-pru-cms] .cms-search input[type="search"] {
+  width: auto;
+  min-width: 14rem;
+}
 
 [data-pru-cms] .cms-locales {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.4rem;
+  gap: 0.5rem;
 }
 
+/* Tables: Prunelle 2px ink block rules */
 [data-pru-cms] .cms-table {
   width: 100%;
   border-collapse: collapse;
-  background: var(--cms-surface);
-  border: 1px solid var(--cms-border);
-  border-radius: var(--cms-radius);
-  overflow: hidden;
+  background: transparent;
+  border-block: 2px solid var(--cms-text);
+  font-variant-numeric: tabular-nums;
 }
 [data-pru-cms] .cms-table th,
 [data-pru-cms] .cms-table td {
   text-align: left;
-  padding: 0.75rem 1rem;
+  padding: 0.7rem 0.9rem 0.7rem 0;
   border-bottom: 1px solid var(--cms-border);
 }
 [data-pru-cms] .cms-table th {
-  background: var(--cms-surface-alt);
-  font-size: 0.85rem;
-  font-weight: 700;
+  border-bottom: 1px solid var(--cms-text);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--cms-muted);
 }
 [data-pru-cms] .cms-table tr:last-child td {
   border-bottom: 0;
 }
 [data-pru-cms] code {
   font-family: var(--cms-mono);
-  font-size: 0.88em;
+  font-size: 0.86em;
+  background: var(--cms-surface-alt);
+  padding: 0.08rem 0.32rem;
+  border-radius: var(--cms-radius);
 }
 
 [data-pru-cms] .cms-form {
   display: flex;
   flex-direction: column;
-  gap: 1.25rem;
+  gap: 1.2rem;
 }
 
 [data-pru-cms] [data-ui="field"] {
   display: flex;
   flex-direction: column;
-  gap: 0.35rem;
+  gap: 0.3rem;
 }
 [data-pru-cms] [data-ui="field"] label {
-  font-weight: 600;
-  font-size: 0.92rem;
+  font-weight: 500;
+  font-size: 0.875rem;
 }
 [data-pru-cms] .cms-req {
-  color: var(--cms-danger);
+  color: var(--cms-accent);
   margin-left: 0.2rem;
 }
 [data-pru-cms] input[type="text"],
@@ -319,35 +397,45 @@ export const CMS_CSS = `/* @prunellejs/cms — fixed self-contained RGAA-accessi
 [data-pru-cms] select,
 [data-pru-cms] textarea {
   width: 100%;
-  min-height: 2.4rem;
-  padding: 0.5rem 0.7rem;
-  border: 1px solid var(--cms-border);
+  min-height: 2.25rem;
+  padding: 0.42rem 0.65rem;
+  border: 1px solid var(--cms-border-strong);
   border-radius: var(--cms-radius);
   background: var(--cms-surface);
   color: var(--cms-text);
   font: inherit;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+[data-pru-cms] :is(input, select, textarea):hover {
+  border-color: var(--cms-text);
+}
+[data-pru-cms] :is(input, select, textarea):focus {
+  outline: none;
+  border-color: var(--cms-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--cms-accent) 22%, transparent);
 }
 [data-pru-cms] textarea {
-  min-height: 7rem;
+  min-height: 6.5rem;
   resize: vertical;
 }
 [data-pru-cms] textarea.cms-md-input {
   min-height: 18rem;
   font-family: var(--cms-mono);
-  font-size: 0.92rem;
+  font-size: 0.875rem;
+  line-height: 1.6;
 }
-[data-pru-cms] [aria-invalid="true"] {
+[data-pru-cms] :is(input, select, textarea)[aria-invalid="true"] {
   border-color: var(--cms-danger);
 }
 [data-pru-cms] .cms-hint {
   margin: 0;
-  font-size: 0.84rem;
+  font-size: 0.8rem;
   color: var(--cms-muted);
 }
 [data-pru-cms] .cms-error {
   margin: 0;
-  font-size: 0.85rem;
-  font-weight: 600;
+  font-size: 0.82rem;
+  font-weight: 500;
   color: var(--cms-danger);
 }
 
@@ -356,10 +444,10 @@ export const CMS_CSS = `/* @prunellejs/cms — fixed self-contained RGAA-accessi
   display: inline-flex;
   align-items: center;
   gap: 0.6rem;
-  min-height: 2.35rem;
+  min-height: 2.2rem;
   cursor: pointer;
   user-select: none;
-  font-weight: 600;
+  font-weight: 500;
 }
 [data-pru-cms] [data-ui="switch"] input[type="checkbox"] {
   position: absolute;
@@ -371,10 +459,10 @@ export const CMS_CSS = `/* @prunellejs/cms — fixed self-contained RGAA-accessi
 [data-pru-cms] [data-ui="switch"] [data-part="track"] {
   position: relative;
   display: inline-block;
-  width: 2.4rem;
-  height: 1.35rem;
+  width: 2.25rem;
+  height: 1.25rem;
   border-radius: 999px;
-  background: var(--cms-border);
+  background: var(--cms-border-strong);
   flex-shrink: 0;
   transition: background 140ms ease;
 }
@@ -383,17 +471,17 @@ export const CMS_CSS = `/* @prunellejs/cms — fixed self-contained RGAA-accessi
   position: absolute;
   top: 2px;
   left: 2px;
-  width: calc(1.35rem - 4px);
-  height: calc(1.35rem - 4px);
+  width: calc(1.25rem - 4px);
+  height: calc(1.25rem - 4px);
   border-radius: 50%;
-  background: #ffffff;
+  background: var(--cms-surface);
   transition: transform 140ms ease;
 }
 [data-pru-cms] [data-ui="switch"] input:checked + [data-part="track"] {
   background: var(--cms-accent);
 }
 [data-pru-cms] [data-ui="switch"] input:checked + [data-part="track"]::after {
-  transform: translateX(1.05rem);
+  transform: translateX(1rem);
 }
 [data-pru-cms] [data-ui="switch"] input:focus-visible + [data-part="track"] {
   outline: 2px solid var(--cms-focus);
@@ -401,25 +489,28 @@ export const CMS_CSS = `/* @prunellejs/cms — fixed self-contained RGAA-accessi
 }
 
 [data-pru-cms] fieldset.cms-fieldset {
-  border: 1px solid var(--cms-border);
-  border-radius: var(--cms-radius);
-  padding: 1rem;
-  margin: 0;
+  border: 0;
+  border-top: 1px solid var(--cms-text);
+  border-radius: 0;
+  padding: 0.9rem 0 0.25rem;
+  margin: 0.25rem 0 0;
   display: flex;
   flex-direction: column;
   gap: 0.9rem;
-  background: var(--cms-surface);
+  background: transparent;
 }
 [data-pru-cms] fieldset.cms-fieldset > legend {
-  font-weight: 700;
-  padding: 0 0.4rem;
+  font-family: var(--cms-font-display);
+  font-size: 1rem;
+  font-weight: 500;
+  padding: 0 0.5rem 0 0;
 }
 
 [data-pru-cms] .cms-row {
   border: 1px solid var(--cms-border);
   border-radius: var(--cms-radius);
-  padding: 0.9rem;
-  background: var(--cms-surface-alt);
+  padding: 0.9rem 1rem;
+  background: var(--cms-bg);
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
@@ -429,6 +520,8 @@ export const CMS_CSS = `/* @prunellejs/cms — fixed self-contained RGAA-accessi
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
+  padding-bottom: 0.45rem;
+  border-bottom: 1px solid var(--cms-border);
 }
 [data-pru-cms] .cms-row-controls {
   display: flex;
@@ -441,6 +534,7 @@ export const CMS_CSS = `/* @prunellejs/cms — fixed self-contained RGAA-accessi
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
+  margin-bottom: 0.5rem;
 }
 [data-pru-cms] .cms-md-split {
   display: grid;
@@ -452,9 +546,10 @@ export const CMS_CSS = `/* @prunellejs/cms — fixed self-contained RGAA-accessi
 }
 [data-pru-cms] .cms-md-preview {
   border: 1px solid var(--cms-border);
+  border-top: 2px solid var(--cms-text);
   border-radius: var(--cms-radius);
-  padding: 1rem;
-  background: var(--cms-surface);
+  padding: 1rem 1.15rem;
+  background: var(--cms-bg);
   overflow-x: auto;
   min-height: 18rem;
 }
@@ -467,7 +562,8 @@ export const CMS_CSS = `/* @prunellejs/cms — fixed self-contained RGAA-accessi
   flex-wrap: wrap;
   align-items: center;
   gap: 0.75rem;
-  padding-top: 0.5rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--cms-border);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -477,102 +573,4 @@ export const CMS_CSS = `/* @prunellejs/cms — fixed self-contained RGAA-accessi
 }
 `
 
-export const CMS_JS = `(() => {
-  const editors = document.querySelectorAll('[data-cms-md-editor]');
-  for (const editor of editors) {
-    const previewUrl = editor.getAttribute('data-preview-url');
-    const toggle = editor.querySelector('[data-cms-md-toggle]');
-    const textarea = editor.querySelector('textarea[name="__body"]');
-    const split = editor.querySelector('.cms-md-split');
-    const pane = editor.querySelector('[data-cms-md-preview]');
-    if (!previewUrl || !toggle || !textarea || !split || !pane) continue;
-
-    toggle.hidden = false;
-    let timer = null;
-    let seq = 0;
-
-    const refresh = async () => {
-      if (pane.hidden) return;
-      const ticket = ++seq;
-      try {
-        const res = await fetch(previewUrl, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', 'accept': 'text/html' },
-          body: JSON.stringify({ markdown: textarea.value }),
-        });
-        if (!res.ok || ticket !== seq) return;
-        const html = await res.text();
-        pane.innerHTML = html || '<p class="cms-muted">Nothing to preview yet.</p>';
-      } catch (_err) {
-        if (ticket === seq) pane.textContent = 'Preview unavailable.';
-      }
-    };
-
-    toggle.addEventListener('click', () => {
-      const nextOpen = pane.hidden;
-      pane.hidden = !nextOpen;
-      split.setAttribute('data-preview-open', nextOpen ? 'true' : 'false');
-      toggle.setAttribute('aria-pressed', nextOpen ? 'true' : 'false');
-      toggle.textContent = nextOpen ? 'Hide preview' : 'Live preview';
-      if (nextOpen) void refresh();
-    });
-
-    textarea.addEventListener('input', () => {
-      if (pane.hidden) return;
-      if (timer !== null) clearTimeout(timer);
-      timer = setTimeout(() => void refresh(), 180);
-    });
-  }
-
-  const reindexGroup = (group) => {
-    const path = group.getAttribute('data-cms-rows');
-    if (!path) return;
-    const rows = Array.from(group.querySelectorAll(':scope > [data-cms-row]'));
-    const countInput = group.querySelector('input[type="hidden"][name="__rows:' + path + '"]');
-    if (countInput) countInput.value = String(rows.length);
-    const escPath = path.replace(/[.*+?^\${}()|[\\]\\\\]/g, '\\\\$&');
-    const nameRe = new RegExp('^' + escPath + '\\\\[\\\\d+\\\\]');
-    rows.forEach((row, idx) => {
-      const title = row.querySelector('[data-cms-row-title]');
-      if (title) title.textContent = 'Row ' + (idx + 1);
-      for (const el of row.querySelectorAll('[name]')) {
-        const name = el.getAttribute('name');
-        if (name && nameRe.test(name)) {
-          el.setAttribute('name', name.replace(nameRe, path + '[' + idx + ']'));
-        }
-      }
-      for (const btn of row.querySelectorAll('button[name="__cms_action"]')) {
-        const val = btn.getAttribute('value') || '';
-        const parts = val.split(':');
-        if (parts.length === 3 && parts[1] === path) {
-          btn.setAttribute('value', parts[0] + ':' + path + ':' + idx);
-        }
-      }
-      const upBtn = row.querySelector('[data-cms-row-move="up"]');
-      const downBtn = row.querySelector('[data-cms-row-move="down"]');
-      if (upBtn) upBtn.disabled = idx === 0;
-      if (downBtn) downBtn.disabled = idx === rows.length - 1;
-    });
-  };
-
-  document.addEventListener('click', (event) => {
-    const target = event.target;
-    if (!(target instanceof Element)) return;
-    const btn = target.closest('[data-cms-row-move]');
-    if (!btn) return;
-    const row = btn.closest('[data-cms-row]');
-    const group = row && row.parentElement && row.parentElement.closest('[data-cms-rows]');
-    if (!row || !group) return;
-    const dir = btn.getAttribute('data-cms-row-move');
-    if (dir === 'up' && row.previousElementSibling && row.previousElementSibling.hasAttribute('data-cms-row')) {
-      event.preventDefault();
-      group.insertBefore(row, row.previousElementSibling);
-      reindexGroup(group);
-    } else if (dir === 'down' && row.nextElementSibling && row.nextElementSibling.hasAttribute('data-cms-row')) {
-      event.preventDefault();
-      group.insertBefore(row.nextElementSibling, row);
-      reindexGroup(group);
-    }
-  });
-})();
-`
+export { CMS_JS } from './assets-js'

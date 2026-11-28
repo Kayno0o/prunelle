@@ -21,10 +21,12 @@ export default defineConfig({
   plugins: [
     content(),
     cms({
-      // Optional access guard (runs on every CMS route)
+      // Optional access guard (runs on every CMS route and gates in-page overlay injection)
       guard: ctx => Boolean(ctx.locals.user),
       // Optional custom mount path (default: '/_pru/cms')
       basePath: '/_pru/cms',
+      // Dev-only Shadow DOM in-page editing overlay (default: true)
+      inline: true,
     }),
   ],
 })
@@ -38,12 +40,21 @@ If `guard` is provided, it runs on every CMS route:
 - Returning `false` responds with `403 Forbidden`.
 - Returning a `Response` (for example, `ctx.redirect('/login')`) returns that response directly.
 
+## In-page editing (dev-only)
+
+By default (`inline: true`), any dev page that renders a file-backed `@prunellejs/content` collection automatically receives a Shadow DOM editing overlay — **with zero CMS imports or wrapper components in your route files**:
+
+- **Automatic page-to-entry binding**: `@prunellejs/content` tracks entries read via `.get()` and `.all()` during each dev request (ordering the primary `.get()` entry first) and wraps rendered `entry.html` in zero-impact HTML comment anchors (`<!--pru-cms:...-->`) that never affect CSS selectors or layout.
+- **Edit on page (`Alt+Shift+E`)**: highlights matched frontmatter string fields (`title`, `summary`, nested `author.name`, etc.) and the rendered Markdown body. Click any text field to edit it directly in place (`Enter` or Save writes to the `.md` file; invalid values show Standard Schema `422` errors right beside the field).
+- **Docked slide-over panel**: switch between the full schema-driven **Frontmatter** form (live-updating matched text on the page) and the **Markdown body** editor (live-updating the actual page prose between the comment anchors via `POST /_pru/cms/_preview` as you type). Press `Cmd/Ctrl+S` or **Save changes** to validate and write the `.md` file.
+- **Zero leakage**: Shadow DOM + same-origin external assets satisfy Prunelle's strict CSP without `unsafe-inline`. Non-content pages, requests blocked by `guard`, `inline: false`, production servers (`dev: false`), and `--static` exports ship **0 B** of CMS markup, comments, or scripts.
+
 ## Dev-only by design
 
-- When `dev` is `false` (production builds and `createServer`), `@prunellejs/cms` mounts **zero routes** (`/_pru/cms` returns `404`).
-- `--static` builds emit **zero** CMS assets or pages.
-- Public pages never load CMS stylesheets or scripts (**0 B** impact on first-load weight).
-- Saving an entry writes clean YAML frontmatter and Markdown directly to your collection's directory in the working tree and invalidates the collection cache so your dev site updates immediately.
+- When `dev` is `false` (production builds and `createServer`), `@prunellejs/cms` mounts **zero routes** (`/_pru/cms` returns `404`) and injects nothing into rendered pages.
+- `--static` builds emit **zero** CMS assets, anchors, or pages.
+- Production pages never load CMS stylesheets or scripts (**0 B** impact on first-load weight).
+- Saving an entry (from `/_pru/cms` or in-page) writes clean YAML frontmatter and Markdown directly to your collection's directory in the working tree and invalidates the collection cache so your dev site updates immediately.
 
 ## Routes
 
@@ -55,6 +66,8 @@ If `guard` is provided, it runs on every CMS route:
 | `POST /_pru/cms/:collection/new` | Validate and write a new `.md` file |
 | `GET /_pru/cms/:collection/*slug` | Render the edit form (supports nested slugs) |
 | `POST /_pru/cms/:collection/*slug` | Validate and save updates to the `.md` file |
+| `GET /_pru/cms/_entry` | JSON entry data + JSON Schema fields for the in-page overlay |
+| `PATCH /_pru/cms/_inline` | CSRF-protected, schema-validated JSON save endpoint for in-page edits |
 | `POST /_pru/cms/_preview` | Render sanitized live Markdown preview HTML |
 
 All `POST` routes enforce CSRF protection (`{ csrf: true }`) and every form action — creating, editing, adding, removing, and reordering repeatable rows — works **without JavaScript**. When JS is available on CMS pages, the Markdown body gains a live preview pane and repeatable rows reorder in place.

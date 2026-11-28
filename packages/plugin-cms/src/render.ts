@@ -71,7 +71,7 @@ ${jsTag}
 <a class="cms-skip" href="#main">Skip to main content</a>
 <header class="cms-header">
   <div class="cms-header-inner">
-    <a class="cms-brand" href="${escAttr(options.basePath)}">Prunelle CMS <span data-ui="badge">dev</span></a>
+    <a class="cms-brand" href="${escAttr(options.basePath)}"><span class="cms-eye" aria-hidden="true"><i></i></span>Prunelle CMS <span data-ui="badge">dev</span></a>
     <nav class="cms-nav" aria-label="CMS navigation">${options.breadcrumb}</nav>
   </div>
 </header>

@@ -10,8 +10,9 @@
 
 Register `cms()` in `prunelle.config.ts` alongside `content()` from `@prunellejs/content`. Collections are discovered automatically via the shared `CONTENT_COLLECTIONS_SERVICE` — never declare fields twice.
 
-- `guard?: (ctx: RequestContext) => boolean | Response | Promise<boolean | Response>`: runs on every CMS route. Return `false` for `403 Forbidden`, or return a `Response` (e.g. a login redirect).
+- `guard?: (ctx: RequestContext) => boolean | Response | Promise<boolean | Response>`: runs on every CMS route and gates in-page overlay injection. Return `false` for `403 Forbidden`, or return a `Response` (e.g. a login redirect).
 - `basePath?: string`: URL prefix where the dev CMS is mounted (default `'/_pru/cms'`).
+- `inline?: boolean`: inject the dev-only Shadow DOM in-page editing overlay on pages that read file-backed collections (default `true`; set `false` for `/_pru/cms`-only editing).
 
 ## Mounted Routes (dev-only — never mounted when `dev: false` or on `--static`)
 
@@ -19,8 +20,18 @@ Register `cms()` in `prunelle.config.ts` alongside `content()` from `@prunellejs
 - `GET /_pru/cms/:collection` — list entries with optional `?locale=...` switching and `?q=...` filtering.
 - `GET /_pru/cms/:collection/new` & `POST /_pru/cms/:collection/new` — create a new Markdown entry.
 - `GET /_pru/cms/:collection/*slug` & `POST /_pru/cms/:collection/*slug` — edit an existing entry (supports nested slugs and `?locale=...`).
+- `GET /_pru/cms/_entry?collection=...&slug=...&locale=...` — JSON metadata, schema fields, frontmatter, and Markdown body for the in-page overlay.
+- `PATCH /_pru/cms/_inline` — CSRF-protected, Standard Schema-validated JSON patch/save endpoint used by the in-page overlay (`422` returns `{ ok: false, errors }`).
 - `POST /_pru/cms/_preview` — renders sanitized Markdown preview HTML via `Bun.markdown.html()`.
-- `GET /_pru/cms/_assets/cms.css` & `GET /_pru/cms/_assets/cms.js` — self-contained RGAA-accessible stylesheet and progressive enhancement script loaded only on CMS pages.
+- `GET /_pru/cms/_assets/cms.css`, `cms.js`, `inline.css`, `inline.js` — self-contained RGAA-accessible stylesheets and scripts (0 B in production/`--static`).
+
+## In-Page Editing (dev-only, zero app markup)
+
+When `inline` is enabled (the default), `@prunellejs/content` tracks file-backed entries read during each dev request and wraps rendered `entry.html` in zero-impact HTML comment anchors (`<!--pru-cms:...-->`). Pages that render a collection entry automatically receive a Shadow DOM floating toolbar (`Alt+Shift+E` toggles Edit-on-Page mode, `Cmd/Ctrl+S` saves, `Escape` cancels):
+
+- **Edit on page**: highlights matched frontmatter string fields (click to edit inline via `contenteditable`, validated against the collection's Standard Schema on save) and the Markdown body region.
+- **Docked slide-over panel**: full schema-driven Frontmatter form and a Markdown body editor that live-updates the actual page prose between the comment anchors as you type.
+- **Zero app code & zero prod bytes**: routes never import `@prunellejs/cms`; non-content pages, unauthorized requests (`guard`), production servers (`dev: false`), and `--static` builds emit nothing.
 
 ## JSON Schema Field Mapping & `prunelle check`
 

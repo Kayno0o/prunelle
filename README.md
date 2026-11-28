@@ -97,7 +97,7 @@ Core holds the compiler, runtime, router, SSR and build. Every optional capabili
 | **`@prunellejs/auth`** | Argon2id passwords, hashed DB sessions, email verification, magic links, OAuth 2.0 + PKCE (GitHub/Discord/Google), `auth.guard()`, RGPD helpers, `bun:sqlite` store | Zero external deps |
 | **`@prunellejs/live`** | Typed real-time SSE rooms, microtask-coalesced presence, `useLive()` browser signal hook | Zero external deps |
 | **`@prunellejs/content`** | `Bun.markdown` GFM file (`dir`) & headless CMS (`load`) collections, YAML frontmatter + Standard Schema, lazy `render()`, heading TOC, `paths()` prerender, RSS XML | Zero external deps |
-| **`@prunellejs/cms`** | Schema-driven dev-only CMS at `/_pru/cms` reading `@prunellejs/content` collections, RGAA-checked forms working without JS, validated file writes | Zero external deps, 0 B in prod/`--static` |
+| **`@prunellejs/cms`** | Schema-driven dev-only CMS at `/_pru/cms` plus automatic Shadow DOM in-page editing (click-to-edit frontmatter + live Markdown drawer) | Zero external deps, 0 B in prod/`--static` |
 | **`@prunellejs/search`** | First-party per-locale build-time site search, zero-JS `GET /search` page, lazy `CommandPalette` source & `searchSite()` | Zero external deps, 0 B on non-search pages |
 | **`@prunellejs/analytics`** | CNIL-compliant server-side audience measurement (Plausible/Umami/Matomo/custom), cookie-free daily hash, consent-aware events & optional Web Vitals | Zero external deps, 0 B JS for page views |
 | **`@prunellejs/mcp`** | Streamable HTTP (`2025-03-26`) MCP server exposing typed `action()` tools with schema compaction, shared schemas, `resources`, output shaping, and `prunelle mcp-footprint` | Zero external deps |

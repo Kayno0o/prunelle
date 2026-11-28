@@ -1,16 +1,16 @@
 // HTTP route handlers and CRUD lifecycle for @prunellejs/cms (dev-only).
 
-import type { ContentCollectionDescriptor, ContentCollectionEntrySummary, ContentCollectionsService, ServerPluginAPI } from 'prunelle/config'
+import type { ContentCollectionDescriptor, ContentCollectionEntrySummary, ServerPluginAPI } from 'prunelle/config'
 import type { RequestContext } from 'prunelle/server'
 import type { CmsField } from './schema'
+import type { CmsHandlerConfig } from './shared'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { CONTENT_COLLECTIONS_SERVICE } from 'prunelle/config'
-import { formatIssuePath, safeRedirect, validateSchema } from 'prunelle/server'
+import { safeRedirect, validateSchema } from 'prunelle/server'
 import { CMS_CSS, CMS_JS } from './assets'
 import {
   applyRowAction,
-  normalizeFieldErrorPath,
   parseFormSubmission,
   parseRowAction,
   resolveEntryFilePath,
@@ -25,50 +25,17 @@ import {
   renderEntriesPage,
 } from './render'
 import { renderMarkdownPreview } from './sanitize'
-import { extractJsonSchema, parseJsonSchemaFields } from './schema'
+import {
+  collectValidationErrors,
+  htmlResponse,
+  loadCollections,
+  parseRawFrontmatterYaml,
+  resolveSchemaFields,
+  textResponse,
+  wrapGuarded,
+} from './shared'
 
-export type CmsGuard = (ctx: RequestContext) => boolean | Response | Promise<boolean | Response>
-
-export interface CmsHandlerConfig {
-  readonly basePath: string
-  readonly guard?: CmsGuard | undefined
-}
-
-function htmlResponse(html: string, status = 200): Response {
-  return new Response(html, {
-    status,
-    headers: { 'content-type': 'text/html; charset=utf-8' },
-  })
-}
-
-function textResponse(text: string, status: number): Response {
-  return new Response(text, {
-    status,
-    headers: { 'content-type': 'text/plain; charset=utf-8' },
-  })
-}
-
-async function runGuard(guard: CmsGuard | undefined, ctx: RequestContext): Promise<Response | undefined> {
-  if (guard === undefined)
-    return undefined
-  const decision = await guard(ctx)
-  if (decision instanceof Response)
-    return decision
-  if (decision === false)
-    return textResponse('Forbidden', 403)
-  return undefined
-}
-
-async function loadCollections(
-  service: ContentCollectionsService | undefined,
-  root: string,
-): Promise<readonly ContentCollectionDescriptor[]> {
-  if (service === undefined)
-    return []
-  return service.discover !== undefined
-    ? await service.discover(root)
-    : await service.list(root)
-}
+export type { CmsGuard, CmsHandlerConfig } from './shared'
 
 function collectionLocales(col: ContentCollectionDescriptor): readonly string[] {
   if (!col.localized)
@@ -86,29 +53,6 @@ async function countCollectionEntries(col: ContentCollectionDescriptor): Promise
   for (const loc of locales)
     total += (await col.all(loc)).length
   return total
-}
-
-function resolveSchemaFields(col: ContentCollectionDescriptor): {
-  fields?: readonly CmsField[] | undefined
-  warning?: string | undefined
-} {
-  if (col.schema === undefined)
-    return {}
-  const jsonSchema = extractJsonSchema(col.schema)
-  if (jsonSchema === undefined) {
-    return {
-      warning: `Collection "${col.name}" schema does not expose JSON Schema output; editing raw YAML frontmatter (schema validation still runs on save).`,
-    }
-  }
-  const parsed = parseJsonSchemaFields(jsonSchema)
-  if (parsed.issues.length > 0) {
-    const details = parsed.issues.map(i => `${i.path}: ${i.message}`).join('; ')
-    return {
-      fields: parsed.fields,
-      warning: `Some schema fields are unsupported by the CMS: ${details}`,
-    }
-  }
-  return { fields: parsed.fields }
 }
 
 function buildDefaultData(fields: readonly CmsField[] | undefined): Record<string, unknown> {
@@ -138,32 +82,6 @@ function matchesSearchQuery(entry: ContentCollectionEntrySummary, needle: string
       return true
   }
   return false
-}
-
-function parseRawFrontmatterYaml(rawYaml: string): { ok: true, data: Record<string, unknown> } | { ok: false, message: string } {
-  if (rawYaml.trim().length === 0)
-    return { ok: true, data: {} }
-  let parsed: unknown
-  try {
-    parsed = Bun.YAML.parse(rawYaml)
-  }
-  catch (err) {
-    return { ok: false, message: err instanceof Error ? err.message : 'Invalid YAML frontmatter.' }
-  }
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed))
-    return { ok: false, message: 'Frontmatter YAML must be a mapping (key: value object).' }
-  return { ok: true, data: parsed as Record<string, unknown> }
-}
-
-function collectValidationErrors(issues: ReadonlyArray<{ readonly message: string, readonly path?: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }> | undefined }>): Record<string, string> {
-  const errors: Record<string, string> = {}
-  for (const issue of issues) {
-    const rawPath = formatIssuePath(issue)
-    const key = normalizeFieldErrorPath(rawPath)
-    if (!Object.hasOwn(errors, key))
-      errors[key] = issue.message
-  }
-  return errors
 }
 
 async function readPreviewMarkdown(request: Request): Promise<string> {
@@ -335,14 +253,7 @@ export function registerCmsRoutes(api: ServerPluginAPI, config: CmsHandlerConfig
 
   const guarded = (
     handler: (ctx: RequestContext) => Response | Promise<Response>,
-  ): ((ctx: RequestContext) => Promise<Response>) => {
-    return async (ctx) => {
-      const blocked = await runGuard(guard, ctx)
-      if (blocked !== undefined)
-        return blocked
-      return await handler(ctx)
-    }
-  }
+  ): ((ctx: RequestContext) => Promise<Response>) => wrapGuarded(guard, handler)
 
   const findCollection = async (name: string): Promise<ContentCollectionDescriptor | undefined> => {
     const cols = await loadCollections(api.inject(CONTENT_COLLECTIONS_SERVICE), api.root)
