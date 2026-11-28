@@ -507,15 +507,20 @@ describe('@prunellejs/cms — In-page editing (dev-only)', () => {
       fetch: req => serverApp.handle(req),
     })
 
-    const browser = await chromium.launch()
+    const executablePath = [process.env.BUN_CHROME_PATH, chromium.executablePath(), '/usr/bin/chromium', '/usr/bin/google-chrome']
+      .find((p): p is string => typeof p === 'string' && p.length > 0 && existsSync(p))
+    const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) })
     const errors: string[] = []
     try {
       const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+      page.on('response', (res) => {
+        if (res.status() >= 400 && !res.url().endsWith('/favicon.ico') && res.status() !== 422)
+          errors.push(`http ${res.status()}: ${res.url()}`)
+      })
       page.on('console', (msg) => {
         if (msg.type() === 'error') {
           const text = msg.text()
-          // Ignore browser's built-in network status log for our intentional 422 validation test
-          if (!text.includes('422 (Unprocessable Entity)'))
+          if (!text.startsWith('Failed to load resource'))
             errors.push(`console.error: ${text}`)
         }
       })
