@@ -117,6 +117,20 @@ const middleware: Middleware = async (ctx, next) => {
 export default middleware
 ```
 
+### Typing `ctx.locals` (`PrunelleLocals`)
+
+Augment `PrunelleLocals` once in a `.d.ts` file (for example `src/env.d.ts`) to type `ctx.locals` and page/layout `locals` across your entire app:
+
+```ts
+// src/env.d.ts
+declare module 'prunelle/server' {
+  interface PrunelleLocals {
+    user?: { id: string, email: string, isAdmin: boolean }
+  }
+}
+export {}
+```
+
 ## Page changes
 
 Plain multi-page links stay **0 KB** of JavaScript, and Prunelle makes them feel seamless by default:

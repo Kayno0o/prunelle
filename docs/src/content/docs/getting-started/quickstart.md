@@ -28,10 +28,10 @@ bun install
 bun run dev
 ```
 
-Your app runs at `http://127.0.0.1:3000` with incremental rebuilds and live reload over SSE.
+Your app runs at `http://127.0.0.1:3000` with incremental rebuilds, live reload over SSE, and Alt-click jump-to-source in `$PRUNELLE_EDITOR` / `$VISUAL`.
 
-<Callout title="Inspect without building" tone="tip">
-Run `prunelle inspect` at any time to list every route (including `cacheable` pages), island hydration trigger, server action, and plugin order without running a bundle.
+<Callout title="Inspect, render & search without a server" tone="tip">
+Run `prunelle inspect` to list routes, islands, actions, and plugins without bundling; `prunelle render /` to print a rendered response with no port bound; or `prunelle docs action` to search `llms.txt` across `prunelle` and every installed plugin.
 </Callout>
 
 ## Build for production

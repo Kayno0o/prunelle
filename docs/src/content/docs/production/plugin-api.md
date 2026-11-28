@@ -59,9 +59,10 @@ export function myPlugin() {
     // Native Bun.build plugins per target ('client' | 'server' | 'compile')
     bunPlugins: ({ root, assetPrefix, minify, target }) => [],
 
-    // Global CSS files or optional client bootstrap script
+    // Global CSS files or optional client bootstrap script (clientEntry loads on every page; regionClientEntry only on routes rendering <Region>)
     css: ['src/plugin.css'],
     clientEntry: undefined,
+    regionClientEntry: undefined,
 
     // Validate plugin invariants during `prunelle check`
     check(ctx) {
@@ -95,8 +96,8 @@ export function myPlugin() {
 ## Build handoff, assets & services
 
 - **`ctx.setData(data)` / `api.getBuildData()`**: Persists JSON-serializable build data into `manifest.pluginData[plugin.name]`, surviving cold starts and `--compile`.
-- **`provide(key, value)` / `inject(key)`**: Available on both `BuildPluginContext` and `ServerPluginAPI` (typed with `serviceKey<T>(name)` from `prunelle/config`) to share services between plugins without module singletons.
-- **Per-route assets**: Use `ctx.addRouteStyle(routePath, href)` and `ctx.addRouteHead(routePath, html)` when an asset belongs on specific routes rather than every page. Local stylesheets emitted via `addStyle` / `addRouteStyle` are automatically consolidated into site-wide and per-route bundles at build time.
+- **`provide(key, value)` / `inject(key)`**: Available on both `BuildPluginContext` and `ServerPluginAPI` (typed with `serviceKey<T>(name)` from `prunelle/config`) to share services between plugins without module singletons. Core exports built-in cross-plugin keys (`I18N_CONFIG_SERVICE`, `CONTENT_IMAGE_RESOLVER_SERVICE`, `CONTENT_COLLECTIONS_SERVICE`) so plugins interoperate without depending on each other.
+- **Per-route assets & page weight**: Use `ctx.addRouteStyle(routePath, href)` and `ctx.addRouteHead(routePath, html)` when an asset belongs on specific routes rather than every page. Local stylesheets emitted via `addStyle` / `addRouteStyle` are automatically consolidated into site-wide and per-route bundles at build time. `prunelle/config` also exports `firstLoadUrls`, `distLocator`, `measureFirstLoad`, `brotliSize`, and `minifyCss` for plugins that inspect or emit optimized assets.
 
 ## Routes, middleware scope & rate limiting
 

@@ -1,6 +1,6 @@
 ---
 title: Project Structure
-description: File-based routing, layouts, middleware, custom matchers, actions, static assets, and prunelle.config.ts conventions.
+description: File-based routing, layouts, middleware, custom matchers, actions, CSS, static assets, and prunelle.config.ts conventions.
 section: getting-started
 order: 3
 ---
@@ -9,11 +9,13 @@ A typical Prunelle project stays flat and predictable:
 
 ```text
 my-app/
-├── .gitignore                 # node_modules/, dist/ and .prunelle-cache/, written by prunelle new
+├── .gitignore                 # node_modules/, dist/ and .prunelle-cache/
+├── .mcp.json                  # Registers `prunelle mcp` stdio dev server for coding agents
+├── AGENTS.md                  # Points coding agents at node_modules/prunelle/llms.txt
 ├── prunelle.config.ts         # Shared site, lang, security, consent, and plugins
 ├── public/                    # Served at / (ETag/304 in prod, precompressed .br/.gz)
 ├── src/
-│   ├── app.css                # Optional global stylesheet (CSS or Tailwind v4)
+│   ├── app.css                # Optional global stylesheet (CSS, CSS Modules, or Tailwind v4)
 │   ├── actions/
 │   │   └── preferences.ts     # Server actions (auto-stubbed on client)
 │   ├── components/
@@ -35,19 +37,39 @@ my-app/
 └── package.json
 ```
 
-## TypeScript configuration
+## TypeScript & editor plugin (`prunelle/ts-plugin`)
 
-Enable Prunelle's JSX import source in `tsconfig.json`:
+Enable Prunelle's JSX import source and language-service plugin in `tsconfig.json` (written automatically by `prunelle new`):
 
 ```json
 {
   "compilerOptions": {
     "jsx": "react-jsx",
     "jsxImportSource": "prunelle",
-    "noEmit": true
+    "noEmit": true,
+    "plugins": [
+      { "name": "prunelle/ts-plugin" }
+    ]
   }
 }
 ```
+
+`prunelle/ts-plugin` reports Prunelle compiler errors, compliance warnings, and 18 mechanical quick fixes (`count` → `count.value`, `onclick` → `onClick`, `onChange` → `onInput`, `client:visible` → `$hydrate="visible"`, etc.) directly inside `tsserver`-based editors (select the workspace TypeScript version in VS Code; `tsserver`-only until `tsgo` supports plugins). Optional plugin config accepts `site` and `compliance`.
+
+## Styling & CSS Modules
+
+Import `.css` or `*.module.css` directly from any layout, route, or component:
+
+```tsx
+import '../app.css'
+import styles from './Card.module.css'
+
+export function Card({ title }: { title: string }) {
+  return <section class={styles.card}><h2>{title}</h2></section>
+}
+```
+
+At build time, `prunelle build` consolidates local stylesheets into at most one site-wide immutable cached sheet plus one per-route sheet, preserving `@layer` and plugin-before-app cascade order.
 
 ## Configuration (`prunelle.config.ts`)
 

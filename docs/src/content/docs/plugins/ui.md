@@ -23,14 +23,26 @@ export default defineConfig({
 })
 ```
 
-Available grammars: `'prunelle'` · `'orbit'` · `'editorial'` · `'workshop'` · `'console'` · `'soft'` · `'bare'`.
+Available grammars: `'prunelle'` · `'orbit'` · `'editorial'` · `'workshop'` · `'console'` · `'soft'` · `'bare'` · `false` (skip injecting CSS). Pass `emitGrammars: true` (or a grammar list) to also emit standalone `/grammars/<name>.css` files for runtime theme switching.
 
 ## Primitives
 
-- **0 KB JS static & layout primitives**: `Stack`, `Cluster`, `Grid`, `Sidebar`, `Split`, `Button`, `Card` (`CardHeader`, `CardBody`, `CardFooter`), `Badge`, `Notice`, `Field`, `Switch`, `Checkbox`, `RadioGroup`, `Progress`, `Accordion` (`AccordionItem`), `Popover`, `Dialog`, `Drawer`.
+- **0 KB JS static & layout primitives**: `Stack`, `Cluster`, `Grid`, `Sidebar`, `Split`, `Button`, `Card` (`CardHeader`, `CardBody`, `CardFooter`), `Badge`, `Notice`, `Field` (`FieldContext` / `useFieldContext`), `Switch`, `Checkbox`, `RadioGroup`, `Progress`, `Accordion` (`AccordionItem`), `Popover`, `Dialog`, `Drawer`.
 - **Auto-hydrated interactive islands**: `ControlledDialog` and `ControlledDrawer` (opened and closed programmatically through an `open` signal), `Tabs`, `Menu`, `Select`, `CommandPalette` (`⌘K`), `DataTable` (sort, filter, select, paginate), `Toaster` + `toast()`.
+- **Headless signal behaviors**: `createDialog`, `createTabs`, and `createDataTable` let you build custom markup over the same accessible state machines.
 
-`Dialog` and `Drawer` ship **0 KB** of JavaScript. Their trigger opens them via native browser invoker commands (`commandfor` and `command="show-modal"`), and the browser closes them on `Esc`, the close button, or a backdrop click (`closedby="any"`).
+`Dialog` and `Drawer` ship **0 KB** of JavaScript. Their trigger opens them via native browser invoker commands (`commandfor` and `command="show-modal"`), and the browser closes them on `Esc`, the close button, or a backdrop click (`closedby="any"`):
+
+```tsx
+import { Button, Dialog } from '@prunellejs/ui'
+
+<Button commandfor="confirm-delete" command="show-modal" tone="danger">Delete</Button>
+<Dialog id="confirm-delete" title="Delete project?" description="This cannot be undone.">
+  <form method="post" action={deleteProject}>
+    <Button type="submit" tone="danger">Confirm delete</Button>
+  </form>
+</Dialog>
+```
 
 `Menu`, `Select`, and `Popover` open in the browser's top layer so an ancestor with `overflow: hidden` never clips them. CSS anchor positioning places each menu below its trigger and flips it automatically when the viewport runs out of room.
 

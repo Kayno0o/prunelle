@@ -112,3 +112,12 @@ const isProd = nodeEnv() === 'production'
 ```
 
 Read `nodeEnv()` instead of `process.env.NODE_ENV` in server code. `prunelle build` does not set `NODE_ENV` when prerendering, and `Bun.build` can inline `process.env.NODE_ENV` in `--compile` binaries. `prunelle check` and `prunelle build` warn on server-side `process.env.NODE_ENV` reads (islands may read it because their bundle inlines the value).
+
+## Server utilities (`prunelle/server`)
+
+In addition to `action()` and `defineEnv()`, `prunelle/server` exports small zero-dependency helpers shared with first-party plugins:
+
+- **Rate limiting**: `createRateLimitStore({ maxKeys?, maxHits? })` creates a standalone sliding-window store (`.limiter({ max, windowMs }).hit(key)` returns `0` when allowed or the seconds to wait). Inside plugins, prefer `api.rateLimiter()`.
+- **Standard Schema validation**: `validateSchema(schema, input)`, `validateSchemaSync(schema, input)`, `formatSchemaIssues(issues)`, and `formatIssuePath(issue)`.
+- **HTML & JSON escaping**: `raw(html)` marks trusted HTML for `innerHTML`, `esc(text)` and `escAttr(value)` escape HTML text/attributes, and `escJson(json)` makes JSON safe inside `<script>` tags.
+- **HTTP security**: `getClientIp`, `isHttpsRequest`, `isTrustedOrigin`, `verifyOrigin`, `safeRedirect`, `safeEqual`, `wantsJson`, and `readStringFields`.

@@ -39,9 +39,10 @@ When `@prunellejs/images` is enabled in `prunelle.config.ts`, relative Markdown 
 
 ## Fast lazy rendering & O(1) lookup
 
-- `posts.all(locale)` and `posts.paths('/posts', locale)` parse frontmatter only. Entries with `draft: true` appear in `prunelle dev` and `testApp({ dev: true })`, and are omitted from `prunelle build` and RSS feeds (pass `includeDrafts: false` to hide drafts in dev too).
-- `entry.html` and `entry.headings` render lazily and memoize on first access.
+- `posts.all(locale)`, `posts.byTag(tag, locale)`, and `posts.paths('/posts', locale)` parse frontmatter only. Entries with `draft: true` appear in `prunelle dev` and `testApp({ dev: true })`, and are omitted from `prunelle build` and RSS feeds (pass `includeDrafts: false` to hide drafts in dev too).
+- `entry.html`, `entry.headings`, `entry.wordCount`, and `entry.readingMinutes` render lazily and memoize on first access. Raw HTML inside Markdown is sanitized by default; pass `trusted: true` in collection or `render` options only for author-controlled files that intentionally embed raw HTML.
 - `posts.get(slug, locale)` resolves `<dir>/<slug>.md` directly in O(1) without scanning other files in the directory.
+- Low-level helpers `parseFrontmatter()`, `renderMarkdown()`, and `renderRss()` are also exported from `@prunellejs/content` for custom pipelines.
 
 ## Embedded TSX components (MDX-lite)
 

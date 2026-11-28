@@ -7,6 +7,10 @@ order: 6
 
 `@prunellejs/mcp` exposes your existing Prunelle server `action()` handlers as **Model Context Protocol (MCP)** tools over Streamable HTTP (`2025-03-26`). Core stays free of MCP code — `@prunellejs/mcp` mounts strictly as an opt-in `PrunellePlugin` at `/mcp/tools` (configurable).
 
+<Callout title="App MCP vs. dev MCP" tone="info">
+`@prunellejs/mcp` exposes your **app's own actions** over HTTP in production. For coding agents developing your app locally (`check`, `inspect`, `render`, `docs`, `dev_errors`), use the built-in [`prunelle mcp`](/docs/production/cli-and-testing#dev-mcp-server-prunelle-mcp) stdio CLI command instead.
+</Callout>
+
 ## Install and register
 
 ```bash

@@ -63,11 +63,26 @@ seo({
   titleTemplate: '%s | My Site',
   description: { en: 'English summary', fr: 'Résumé français' },
   favicon: ['src/favicon.svg', 'src/favicon.png'],
+  manifest: { shortName: 'Site', themeColor: '#130e16' },
   redirects: { '/old-url': '/new-url' },
+  sitemapExclude: ['/admin'],
+  extraUrls: () => ['/docs/getting-started/introduction'],
   fonts: [
     { family: 'Fraunces', src: '@fontsource/fraunces/files/fraunces-latin-500-normal.woff2', weight: 500 },
   ],
 })
+```
+
+For per-page structured data, pass `jsonLd()` inside `<Head>` (`@context: 'https://schema.org'` is added automatically):
+
+```tsx
+import { jsonLd } from '@prunellejs/seo'
+import { Head } from 'prunelle'
+
+<Head>
+  <title>{post.title}</title>
+  {jsonLd({ '@type': 'Article', headline: post.title })}
+</Head>
 ```
 
 ### `prunelle check` SEO validations

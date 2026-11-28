@@ -60,6 +60,6 @@ export default async function Home() {
 }
 ```
 
-<Callout title="Coding-agent reference" tone="tip">
-The entire Prunelle API fits on one page at [`/llms.txt`](/llms.txt). Every install carries the copy for its own version at `node_modules/prunelle/llms.txt`, and the `AGENTS.md` written by `prunelle new` points agents straight to it.
+<Callout title="Built for coding agents" tone="tip">
+The entire Prunelle API fits on one page at [`/llms.txt`](/llms.txt) (shipped at `node_modules/prunelle/llms.txt`). Every scaffolded app includes `AGENTS.md`, `.mcp.json` for the built-in `prunelle mcp` dev server, `prunelle docs <words>` to search installed `llms.txt` files, and `prunelle render <url>` for zero-port response checks.
 </Callout>

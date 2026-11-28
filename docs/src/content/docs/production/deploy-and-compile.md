@@ -78,3 +78,10 @@ Browsers ignore `frame-ancestors`, `report-uri`, and `sandbox` inside `<meta>` t
 - `Strict-Transport-Security: max-age=31536000; includeSubDomains` (on HTTPS)
 
 `prunelle start` also serves a `--static` export directly from an in-memory file index (`17.1 µs` per `200`, `2.0 µs` per `304`), with `ETag`, `304`, `HEAD`, and automatic pickup of new static builds without restart.
+
+## Programmatic server & build APIs
+
+To embed a built Prunelle app inside a custom Bun program or run builds from scripts:
+
+- **`createServer({ root, outDir?, ... })`** from `prunelle/server`: loads a built app and returns `{ handle(request), serve(port, hostname), reloadInto(server), closeStreams(), dispose() }`.
+- **`build(options)`**, **`createBuildCache()`**, **`analyzeBundleWeights()`**, and **`computeEcoIndex()`** from `prunelle/build`: run programmatic production, static, or incremental builds and inspect bundle or EcoIndex reports in code.

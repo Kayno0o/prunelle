@@ -1,6 +1,6 @@
 ---
 title: CLI & Testing
-description: Prunelle CLI commands, plugin subcommands, bundle analysis, RGAA Chromium audits, and in-process or browser testing with prunelle/test.
+description: Prunelle CLI commands, dev MCP server, in-process render, llms.txt docs search, editor source jump, RGAA audits, and prunelle/test.
 section: production
 order: 3
 ---
@@ -9,13 +9,13 @@ order: 3
 
 | Command | Purpose |
 | :--- | :--- |
-| `prunelle new <dir> [--template minimal\|fullstack\|blog\|app] [--force]` | Scaffold a new project with `AGENTS.md`, `.gitignore`, `.mcp.json` (`prunelle mcp`), and `prunelle/ts-plugin` in `tsconfig.json`. |
+| `prunelle new <dir> [--template minimal\|fullstack\|blog\|app] [--force]` | Scaffold a new project with `AGENTS.md`, `.mcp.json`, `prunelle/ts-plugin`, and `.gitignore`. |
 | `prunelle check [dir] [--no-typecheck] [--json] [--strict]` | Validate compiler rules, routes, links, forms vs. schemas, RGAA/RGPD/LCEN compliance, plugin checks, and TypeScript (`bun check` / `tsgo` / `tsc`). |
 | `prunelle inspect [dir] [--json]` | Statically list routes (groups, matchers, `cache`, `cacheable`), islands (trigger reason & `$hydrate`), actions, and plugin order without bundling. |
-| `prunelle docs <words...> [--json] [--limit <n>]` | Search `llms.txt` of `prunelle` and every installed `@prunellejs/*` package at the installed versions, printing matching sections with file and line (`--json` for agents). |
-| `prunelle render <url> [-X method] [-d body] [-H header] [-b cookie] [-i] [--fresh]` | Build or reuse a cached `testApp()` build and print the response with no port bound (exit `0` for `2xx`/`3xx`, `1` otherwise). |
-| `prunelle mcp [dir] [--allow-write]` | Run the stdio MCP server for coding agents (`check`, `inspect`, `build_analyze`, `build`, `render`, `docs`, `dev_errors` tools and `prunelle://llms/*` resources). |
-| `prunelle dev [dir] [--port 3000] [--host [addr]]` | Fast incremental dev server with live reload and `data-pru-src` Alt-click jump to `$PRUNELLE_EDITOR`/`$VISUAL` (`127.0.0.1` default; pass `--host` for `0.0.0.0`). |
+| `prunelle docs <words...> [--json] [--limit <n>]` | Search `llms.txt` across `prunelle` and every installed `@prunellejs/*` package at their installed versions. |
+| `prunelle render <url> [-X method] [-d body] [-H header] [-b cookie] [-i] [--fresh]` | Render a route or API endpoint in-process via `testApp()` without binding a port or touching `dist/`. |
+| `prunelle mcp [dir] [--allow-write]` | Run the built-in stdio MCP server for coding agents (`check`, `inspect`, `build_analyze`, `build`, `render`, `docs`, `dev_errors`, and `prunelle://llms/*`). |
+| `prunelle dev [dir] [--port 3000] [--host [addr]]` | Fast incremental dev server with live reload and Alt-click jump-to-source (`127.0.0.1` default; pass `--host` for `0.0.0.0`). |
 | `prunelle build [dir] [--static] [--compile [out]] [--auto-prerender] [--analyze] [--json] [--max-js <size>]` | Single-pass production build, static export, or standalone binary with optional bundle/EcoIndex report and eager JS budget check. |
 | `prunelle start [dir] [--port 3000] [--host [addr]]` | Serve a built `dist/` server or `--static` export on `Bun.serve()`, reloading new builds without restart. |
 | `prunelle upgrade [dir] [--no-install]` | Migrate a kay v2 app (or workspace) onto Prunelle. See [Upgrading from kay](/docs/production/upgrading-from-kay). |
@@ -27,55 +27,44 @@ order: 3
 
 `prunelle check` reports every finding in one pass at `file:line:col` (`--json` outputs structured data; `--strict` exits `1` on warnings; the summary names which typechecker ran or why it was skipped). `prunelle build` enforces the same compile and form-schema errors without running the typechecker.
 
-### How `prunelle dev` reloads
+### How `prunelle dev` reloads & jumps to source
 
 `prunelle dev` keeps the listening port and SSE live-reload stream in the parent process while running builds and your app in a child process. File saves rebuild incrementally inside that child, preserving its build cache and in-memory plugin state (such as dev sessions).
 
-Editing `prunelle.config.ts` (or a local file it imports) — or exceeding 2 GB of child memory after a rebuild — cleanly recycles the child process while in-flight requests wait and open browser tabs reload once ready. Editing a file in `public/` reloads the browser with no rebuild. If the child crashes, requests show the exit status and stderr (JSON or plain text per `Accept`) until the next save.
-
-### Jump to source on Alt-click (`prunelle dev`)
-
-In `prunelle dev`, every rendered element carries `data-pru-src="file:line:col"` pointing to the TSX tag that emitted it. Hold `Alt` and click any element in the browser to open that file and line in `$PRUNELLE_EDITOR` or `$VISUAL` (supports VS Code / Cursor / VSCodium, Zed, JetBrains IDEs, Sublime / Helix, Vim / Neovim / Emacs, or a custom `{file}:{line}:{col}` template).
-
-Production builds never emit `data-pru-src` and remain byte-identical.
-
-### Editor diagnostics while typing (`prunelle/ts-plugin`)
-
-`prunelle new` registers Prunelle's TypeScript language-service plugin in `tsconfig.json`:
-
-```json
-{
-  "compilerOptions": {
-    "plugins": [{ "name": "prunelle/ts-plugin" }]
-  }
-}
-```
-
-It reports compiler mistakes (bare signal reads without `.value`, React/Solid/Astro habits, invalid hydrate modes, server-only tags in islands) and RGAA/RGPD compliance warnings inline while typing with the exact same messages as `prunelle check`, and offers mechanical quick fixes (`n` → `n.value`, `onclick` → `onClick`, `ariaLabel` → `aria-label`, `strokeWidth` → `stroke-width`, `defaultValue` → `value`, `dangerouslySetInnerHTML` → `innerHTML`, `'use client'` removal, and more).
-
-> **Note (`tsgo`)**: Language-service plugins currently work in `tsserver`-backed editors (VS Code, Neovim, Zed, JetBrains). Support for `tsgo` will follow once `tsgo` exposes a plugin API; until then `prunelle check` reports the same diagnostics in CI and the terminal.
-
-### Agent MCP server (`prunelle mcp`), `prunelle render` & `prunelle docs`
-
-`prunelle new` writes `.mcp.json` so MCP-aware coding agents can query Prunelle directly over stdio:
-
-```json
-{
-  "mcpServers": {
-    "prunelle": {
-      "command": "bunx",
-      "args": ["prunelle", "mcp"]
-    }
-  }
-}
-```
-
-- **Tools**: `check` (JSON diagnostics), `inspect` (routes, islands, actions, plugins), `build_analyze` (read-only bundle weight & EcoIndex report without touching `dist/`), `build` (gated on `prunelle mcp --allow-write`), `render` (in-process HTTP rendering), `docs` (search installed `llms.txt`), and `dev_errors` (last build, crash, or runtime errors from `prunelle dev`). Every path argument is confined to the project root.
-- **Resources**: `prunelle://llms/prunelle` and `prunelle://llms/@prunellejs/<pkg>` for every installed first-party plugin.
-
-From the terminal, `prunelle render <url> [-X method] [-d body] [-H header] [-b cookie] [-i]` renders any URL in-process via `testApp()` (reusing a cached build in `.prunelle-cache/render-build`, exit `0` for `2xx`/`3xx`, `1` otherwise), and `prunelle docs <words...> [--json]` searches `llms.txt` across `prunelle` and every installed `@prunellejs/*` package.
+- **Config & memory recycling**: Editing `prunelle.config.ts` (or a local file it imports) — or exceeding 2 GB of child memory after a rebuild — cleanly recycles the child process while in-flight requests wait and open tabs reload once ready. Editing a file in `public/` reloads with no rebuild.
+- **Alt-click jump to TSX**: In dev only, Prunelle tags rendered elements with `data-pru-src="file:line:col"` (production HTML is byte-identical). Alt-clicking any element in the browser opens that exact file, line, and column in `$PRUNELLE_EDITOR` or `$VISUAL` (supports VS Code, Cursor, Windsurf, Zed, JetBrains IDEs, Sublime, Helix, or custom `{file}:{line}:{col}` command templates). Paths are strictly confined inside the project root.
+- **Dev error log**: Active build errors, child crashes, and the last 20 runtime errors are recorded in `.prunelle-dev/last-errors.json` so `prunelle mcp`'s `dev_errors` tool can read live dev failures without scraping terminal scrollback.
 
 Plugins can register custom subcommands via `PrunellePlugin.commands`. They are loaded from `prunelle.config.ts` only when the first argument is not a built-in command, and accept `--root <dir>` and `--help`.
+
+## In-process rendering & docs search (`render` & `docs`)
+
+Inspect any route, API endpoint, or server action directly from the terminal without starting `prunelle dev` or overwriting `dist/`:
+
+```bash
+prunelle render /                                         # Print rendered HTML (caches build in .prunelle-cache/render-build)
+prunelle render /api/items -X POST -d '{"name":"a"}' -i   # Show HTTP status, headers, and body
+prunelle render /dashboard -b "pru_session=..." --fresh   # Pass cookies and force a clean rebuild
+```
+
+`prunelle render` exits `0` for `2xx`/`3xx` responses and `1` for `4xx`/`5xx` or errors, reusing the cached render build whenever sources are unchanged.
+
+Search the exact `llms.txt` documentation of `prunelle` and every installed `@prunellejs/*` package in your project:
+
+```bash
+prunelle docs consent gate
+prunelle docs auth guard --json --limit 5
+```
+
+## Dev MCP server (`prunelle mcp`)
+
+`prunelle new` writes a `.mcp.json` registering `bunx prunelle mcp` so MCP-aware editors and coding agents can inspect and verify your project over stdio (JSON-RPC 2.0, MCP `2025-03-26`) without shelling out blindly:
+
+- **Tools**: `check`, `inspect`, `build_analyze`, `build` (gated behind `--allow-write`), `render`, `docs`, and `dev_errors`.
+- **Resources**: `prunelle://llms/prunelle` and `prunelle://llms/@prunellejs/<name>` for every installed first-party package.
+- **Read-only by default**: Every path is confined to the project root, and tools that write build output to disk require starting `prunelle mcp --allow-write`.
+
+For exposing your app's own production `action()` handlers over HTTP, see [`@prunellejs/mcp`](/docs/plugins/mcp).
 
 ## Help, completions & exit codes
 
@@ -88,7 +77,7 @@ prunelle --completions fish > ~/.config/fish/completions/prunelle.fish
 | Code | Meaning |
 | :--- | :--- |
 | `0` | Success. |
-| `1` | A finding or failure: `prunelle check` found an error (or warning under `--strict`), `prunelle upgrade` left manual steps, a build failed, or a route exceeded `--max-js`. |
+| `1` | A finding or failure: `prunelle check` found an error (or warning under `--strict`), `prunelle render` returned `4xx`/`5xx`, `prunelle docs` found no match, `prunelle upgrade` left manual steps, a build failed, or a route exceeded `--max-js`. |
 | `2` | Usage error: unknown command/flag, invalid `--port` or `--max-js`, or missing argument. |
 
 ## In-process testing (`prunelle/test`)

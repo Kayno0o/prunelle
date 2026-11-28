@@ -19,7 +19,7 @@ export const auth = createAuth({
   store: sqliteAuthStore('./data/app.sqlite'),
   secret: process.env.AUTH_SECRET,
   defaultRedirect: '/dashboard',
-  sendMail: async m => mail.send({ to: m.to, subject: m.subject, text: m.text, html: m.html }),
+  mailer: mail, // Pass a @prunellejs/mail Mailer directly, or a custom sendMail(m) function
   providers: [
     github({
       clientId: process.env.GITHUB_CLIENT_ID!,
@@ -67,10 +67,15 @@ Protect any directory with `_middleware.ts`:
 // src/routes/dashboard/_middleware.ts
 import { auth } from '../../auth'
 
-export default auth.guard({ redirectTo: '/login' })
+export default auth.guard({
+  redirectTo: '/login',
+  // Optional role check or custom predicate (returns 403 on failure):
+  // role: 'admin',
+  // allow: (user, ctx) => user.emailVerified,
+})
 ```
 
-Inside any route, layout, or server `action()`, `ctx.locals.user` is populated automatically with the signed-in user (or `undefined`).
+Inside any route, layout, or server `action()`, `ctx.locals.user` (`PublicUser | undefined`) and `ctx.locals.session` (`AuthSession | undefined`) are populated lazily on first read. Because session middleware runs with `scope: 'rendered'`, prerendered pages stay on Bun's fast route table.
 
 ## Data retention & RGPD helpers
 
