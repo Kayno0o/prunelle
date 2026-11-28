@@ -1,0 +1,42 @@
+# @prunellejs/analytics Reference
+
+> CNIL-compliant server-side audience measurement (0 B client JS), daily-rotating SHA-256 visitor hashes with no cookies, first-party CSRF-protected custom events, and optional `<1.5 KB` Web Vitals.
+
+## Imports
+
+- `@prunellejs/analytics`: `analytics`, `plausible`, `umami`, `matomo`, `custom`, `computeVisitorId`, `DEFAULT_EVENT_ENDPOINT`, `DEFAULT_VITALS_ENDPOINT`; types `AnalyticsOptions`, `AnalyticsProvider`, `AnalyticsPageview`, `AnalyticsEvent`, `AnalyticsEventProps`, `WebVitalMetric`, `WebVitalName`, `WebVitalRating`, `WebVitalsOptions`, `PlausibleOptions`, `UmamiOptions`, `MatomoOptions`, `CustomAnalyticsOptions`.
+- `@prunellejs/analytics/client`: `trackEvent`; types `AnalyticsEventProps`, `TrackEventOptions` (browser-safe, zero server imports).
+
+## Setup (`analytics(options)`)
+
+Register in `prunelle.config.ts` `plugins`:
+
+- `provider`: `plausible({ domain, host? })`, `umami({ websiteId, host })`, `matomo({ url, siteId, tokenAuth? })`, or `custom({ sendPageview, sendEvent?, sendVital?, requiresConsent? })`.
+- Counts both dynamic and prerendered HTML GET 2xx page views via `api.use(mw, { scope: 'all' })` with **0 B client JS** (never sets `clientEntry`). Automatically skips non-GET, non-2xx/non-HTML, `/_pru/` assets, bots, and prefetch requests.
+- `secret`: optional hash salt (defaults to `process.env.ANALYTICS_SECRET` or a random ephemeral per-process 32-byte secret). Visitor ID is `SHA-256(YYYY-MM-DD, secret, ip, userAgent, hostname)` — daily-rotating, no cookies, no persistent storage.
+- `sendIp`: default `false`. Raw client IP is NEVER forwarded to providers unless `sendIp: true`.
+- `requiresConsent` / `consentCategory`: consent gating automatically turns on (`'analytics'`) when `sendIp: true` or `provider.requiresConsent === true`. Override with `consentCategory: 'analytics'` or `consentCategory: false`.
+- `eventEndpoint`: first-party CSRF-protected POST endpoint (default `'/_pru/analytics/event'`, or `false` to disable).
+- `webVitals`: default `false` (0 B JS). Set `true` or `{ endpoint?, onVital? }` to emit a `<1.5 KB` `<script defer src="/_pru/analytics-vitals-*.js">` collecting LCP, CLS, INP, FCP, and TTFB to `POST /_pru/analytics/vitals` (CSRF-protected).
+- `ignoreBots`: default `true`. `exclude`: path prefixes, RegExps, or `(ctx) => boolean`. `rateLimit`: optional rate limit on event/vitals endpoints. `onError`: optional provider error callback.
+
+## Snippet
+
+```ts
+// prunelle.config.ts
+import { analytics, plausible } from '@prunellejs/analytics'
+import { defineConfig } from 'prunelle/config'
+
+export default defineConfig({
+  site: 'https://example.com',
+  plugins: [
+    analytics({
+      provider: plausible({ domain: 'example.com', host: 'https://stats.example.com' }),
+    }),
+  ],
+})
+
+// In an island (browser):
+import { trackEvent } from '@prunellejs/analytics/client'
+await trackEvent('newsletter_signup', { plan: 'free' })
+```

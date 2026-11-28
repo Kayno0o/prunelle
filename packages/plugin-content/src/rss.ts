@@ -1,17 +1,20 @@
 // RSS 2.0 XML feed generation and ETag matching for @prunellejs/content.
 
-import type { Collection, ContentEntry } from './collection'
+import type { AnyCollection, Collection, ContentEntry } from './types'
 import { escAttr } from 'prunelle/server'
 import { currentApp } from './app'
 
-export interface RssFeedConfig<TData = Record<string, unknown>> {
+export interface RssFeedConfig<
+  TData = Record<string, unknown>,
+  TCol extends AnyCollection<TData> = Collection<TData>,
+> {
   /** Public path for the RSS XML file (default: '/rss.xml'). */
   path?: string | undefined
   title: string
   description: string
   /** Public site origin; defaults to `PrunelleConfig.site` when registered via `content()`. */
   site?: string | undefined
-  collection: Collection<TData>
+  collection: TCol
   locale?: string | undefined
   /** URL prefix prepended to each entry's slug (e.g. '/blog'). */
   linkPrefix?: string | undefined
@@ -28,7 +31,7 @@ export interface ContentFeed {
   readonly title: string
   readonly description: string
   readonly site?: string | undefined
-  readonly collection: Collection<unknown>
+  readonly collection: AnyCollection<unknown>
   readonly locale?: string | undefined
   readonly linkPrefix?: string | undefined
   readonly mapItem?: ((entry: ContentEntry<never>) => {
@@ -46,26 +49,29 @@ function formatPubDate(value: string | Date | undefined): string {
   return Number.isNaN(date.getTime()) ? '' : `<pubDate>${date.toUTCString()}</pubDate>`
 }
 
-export function renderRss<TData>(feed: RssFeedConfig<TData>): string {
+function buildRssXml<TData>(
+  feed: Pick<RssFeedConfig<TData, AnyCollection<TData>>, 'title' | 'description' | 'site' | 'linkPrefix' | 'mapItem'>,
+  entries: readonly ContentEntry<TData>[],
+): string {
   const site = (feed.site ?? currentApp.site() ?? '').replace(/\/$/, '')
   const prefix = (feed.linkPrefix ?? '').replace(/\/$/, '')
-  const items = feed.collection.all(feed.locale)
-    .filter(entry => (entry.data as Record<string, unknown>).draft !== true)
+  const items = entries
+    .filter(entry => entry.data === null || typeof entry.data !== 'object' || (entry.data as Record<string, unknown>).draft !== true)
     .map((entry) => {
-    const rawData = entry.data as Record<string, unknown>
-    const mapped = feed.mapItem
-      ? feed.mapItem(entry)
-      : {
-          title: String(rawData.title ?? entry.slug),
-          description: typeof rawData.description === 'string' ? rawData.description : undefined,
-          date: rawData.date as string | Date | undefined,
-          link: `${site}${prefix}/${entry.slug}`,
-        }
-    const link = mapped.link ?? `${site}${prefix}/${entry.slug}`
-    const pubDate = formatPubDate(mapped.date)
-    const desc = mapped.description ? `<description>${escAttr(mapped.description)}</description>` : ''
-    return `<item><title>${escAttr(mapped.title)}</title><link>${escAttr(link)}</link><guid>${escAttr(link)}</guid>${pubDate}${desc}</item>`
-  }).join('')
+      const rawData = (entry.data !== null && typeof entry.data === 'object' ? entry.data : {}) as Record<string, unknown>
+      const mapped = feed.mapItem
+        ? feed.mapItem(entry)
+        : {
+            title: String(rawData.title ?? entry.slug),
+            description: typeof rawData.description === 'string' ? rawData.description : undefined,
+            date: rawData.date as string | Date | undefined,
+            link: `${site}${prefix}/${entry.slug}`,
+          }
+      const link = mapped.link ?? `${site}${prefix}/${entry.slug}`
+      const pubDate = formatPubDate(mapped.date)
+      const desc = mapped.description ? `<description>${escAttr(mapped.description)}</description>` : ''
+      return `<item><title>${escAttr(mapped.title)}</title><link>${escAttr(link)}</link><guid>${escAttr(link)}</guid>${pubDate}${desc}</item>`
+    }).join('')
 
   return `<?xml version="1.0" encoding="UTF-8"?>`
     + `<rss version="2.0"><channel>`
@@ -74,6 +80,18 @@ export function renderRss<TData>(feed: RssFeedConfig<TData>): string {
     + `<description>${escAttr(feed.description)}</description>`
     + items
     + `</channel></rss>`
+}
+
+export function renderRss<TData>(feed: RssFeedConfig<TData>): string {
+  const entries = feed.collection.all(feed.locale) as ContentEntry<TData>[] | Promise<ContentEntry<TData>[]>
+  if (entries instanceof Promise)
+    throw new TypeError('@prunellejs/content: renderRss() is synchronous; use `await renderRssAsync()` for loader-backed collections.')
+  return buildRssXml(feed, entries)
+}
+
+export async function renderRssAsync<TData>(feed: RssFeedConfig<TData, AnyCollection<TData>>): Promise<string> {
+  const entries = await feed.collection.all(feed.locale)
+  return buildRssXml(feed, entries)
 }
 
 export function etagMatches(ifNoneMatch: string | null, etag: string): boolean {

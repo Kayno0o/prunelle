@@ -16,8 +16,22 @@
         "typescript": "^6.0.3",
       },
     },
+    "packages/plugin-analytics": {
+      "name": "@prunellejs/analytics",
+      "version": "0.4.0",
+      "peerDependencies": {
+        "prunelle": "^0.4.0",
+      },
+    },
     "packages/plugin-auth": {
       "name": "@prunellejs/auth",
+      "version": "0.4.0",
+      "peerDependencies": {
+        "prunelle": "^0.4.0",
+      },
+    },
+    "packages/plugin-cms": {
+      "name": "@prunellejs/cms",
       "version": "0.4.0",
       "peerDependencies": {
         "prunelle": "^0.4.0",
@@ -67,6 +81,13 @@
     },
     "packages/plugin-mcp": {
       "name": "@prunellejs/mcp",
+      "version": "0.4.0",
+      "peerDependencies": {
+        "prunelle": "^0.4.0",
+      },
+    },
+    "packages/plugin-search": {
+      "name": "@prunellejs/search",
       "version": "0.4.0",
       "peerDependencies": {
         "prunelle": "^0.4.0",
@@ -171,7 +192,11 @@
 
     "@oxc-project/types": ["@oxc-project/types@0.155.0", "", {}, "sha512-SeE8JPwW1xs1tHeNycjUtUBdhorRa8o4jlvjwk49R7/Z291i+4DQa7JJIgOm/TaYQZx+QrPQbVJ/9c8dMIZN8Q=="],
 
+    "@prunellejs/analytics": ["@prunellejs/analytics@workspace:packages/plugin-analytics"],
+
     "@prunellejs/auth": ["@prunellejs/auth@workspace:packages/plugin-auth"],
+
+    "@prunellejs/cms": ["@prunellejs/cms@workspace:packages/plugin-cms"],
 
     "@prunellejs/content": ["@prunellejs/content@workspace:packages/plugin-content"],
 
@@ -186,6 +211,8 @@
     "@prunellejs/mail": ["@prunellejs/mail@workspace:packages/plugin-mail"],
 
     "@prunellejs/mcp": ["@prunellejs/mcp@workspace:packages/plugin-mcp"],
+
+    "@prunellejs/search": ["@prunellejs/search@workspace:packages/plugin-search"],
 
     "@prunellejs/seo": ["@prunellejs/seo@workspace:packages/plugin-seo"],
 

@@ -1,0 +1,104 @@
+---
+title: "@prunellejs/search"
+description: Build-time per-locale full-text site search with 0 B JS on pages without search, lazy CommandPalette integration, and a zero-JS GET /search page.
+section: plugins
+order: 9
+---
+
+`@prunellejs/search` builds a compact, per-locale JSON search index at build time from your prerendered HTML pages and `@prunellejs/content` collections — **zero third-party services**, **zero npm dependencies**, and **0 B of client JS** on pages that do not render a search widget.
+
+## Setup
+
+Add `search()` to `prunelle.config.ts`. It automatically runs after `@prunellejs/i18n` and `@prunellejs/content` when installed:
+
+```ts
+import { content } from '@prunellejs/content'
+import { i18n } from '@prunellejs/i18n'
+import { search } from '@prunellejs/search'
+import { defineConfig } from 'prunelle/config'
+
+export default defineConfig({
+  plugins: [
+    i18n({ locales: ['en', 'fr'], defaultLocale: 'en' }),
+    content(),
+    search({
+      indexPath: 'search-index', // Emits /search-index/<locale>.json (default)
+      route: '/search',          // Zero-JS GET /search page (default; false to disable)
+      exclude: ['/admin/*'],     // Optional paths or prefixes to omit
+    }),
+  ],
+})
+```
+
+### What gets indexed
+
+During `prunelle build` (both hybrid server builds and `--static` exports):
+
+- **Prerendered HTML pages**: reads every prerendered page, skips `/404`, `/500`, `/api/*`, `noindex` pages, and `exclude` rules, strips `<script>`, `<style>`, `<nav>`, `<footer>`, and any element with `data-search-ignore`, then extracts `<title>`, `<h1>`–`<h3>` headings, main body text, and `<html lang>`.
+- **`@prunellejs/content` collections**: pulls registered collections automatically, deduplicating and merging with prerendered pages by URL so titles, headings, tags, and body text stay in sync.
+- **Per-locale JSON emission**: writes one `<indexPath>/<locale>.json` file per locale via `emitPublic`, so both server builds and `--static` exports serve them cleanly.
+
+Mark any section you want excluded from search indexing with `data-search-ignore`:
+
+```tsx
+<aside data-search-ignore>Table of contents or promotional banner</aside>
+```
+
+## Zero-JS search page (`GET /search`)
+
+Out of the box, `search()` mounts `GET /search` (and `/fr/search` when `@prunellejs/i18n` is active). It renders an accessible HTML5 page with `<form method="get" action="/search">`, `<input type="search" name="q">`, and `<mark>`-highlighted results — **0 B of JavaScript required**.
+
+To build your own custom `/search` page while reusing the exact same ranking and highlighting engine, pass `route: false` and import `queryIndex` and `renderHighlightedHtml` from `@prunellejs/search`:
+
+```ts
+import { queryIndex, renderHighlightedHtml } from '@prunellejs/search'
+```
+
+## Lazy `<CommandPalette>` integration
+
+Plug `createSearchSource()` from `@prunellejs/search/client` directly into `<CommandPalette>` from `@prunellejs/ui`. The locale's JSON index is **never fetched on page load** — it downloads only once the user opens the palette (⌘K / Ctrl+K or trigger click), then stays cached in memory:
+
+```tsx
+import { createSearchSource, highlightLandingMatches } from '@prunellejs/search/client'
+import { CommandPalette } from '@prunellejs/ui'
+import { onMount } from 'prunelle'
+
+export function SiteSearch() {
+  onMount(() => {
+    highlightLandingMatches()
+  })
+  return (
+    <CommandPalette
+      placeholder="Search docs…"
+      source={createSearchSource({ highlightParam: true })}
+    />
+  )
+}
+```
+
+## Programmatic client search (`searchSite()`)
+
+Use `searchSite()` from `@prunellejs/search/client` to build custom interactive search boxes. The index loads lazily on the first call, detects `<html lang>` automatically, and scores matches diacritic-insensitively (**title > headings > body**):
+
+```tsx
+import { highlightMatches, searchSite } from '@prunellejs/search/client'
+
+const hits = await searchSite('cafe routing', { limit: 10 })
+// Each hit: { url, title, excerpt, score, headings, locale, matchedTerms }
+
+const segments = highlightMatches(hits[0].excerpt, 'cafe routing')
+// [{ text: 'Café', match: true }, { text: ' and ', match: false }, ...]
+```
+
+### Landing-page match highlighting
+
+Pass `highlightParam: true` to `createSearchSource()` (or link to `/docs/page?highlight=query` or `#~:text=query`) and call `highlightLandingMatches()` on mount to wrap matching terms in `<mark data-search-highlight="true">` inside `<main>`:
+
+```tsx
+import { highlightLandingMatches } from '@prunellejs/search/client'
+import { onMount } from 'prunelle'
+
+onMount(() => {
+  highlightLandingMatches()
+})
+```

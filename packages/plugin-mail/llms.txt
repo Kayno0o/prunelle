@@ -1,10 +1,14 @@
 # @prunellejs/mail Reference
 
-> Zero-dependency email delivery (Resend HTTP or custom transport) with a dev-only HTML/JSON outbox preview.
+> Zero-dependency email delivery with JSX/TSX templates (auto HTML + plain text), email-safe components, native SMTP/SMTPS/STARTTLS, Resend, Postmark, `MAIL_URL`, `@prunellejs/jobs` retry integration, and a dev-only outbox + template preview.
 
 ## Imports
 
-- `@prunellejs/mail`: `createMailer`, `resend`, `MailNotConfiguredError`; types `Mailer`, `MailerOptions`, `MailPreviewOptions`, `MailMessage`, `SentMail`, `MailAddress`, `MailTransport`.
+- `@prunellejs/mail`:
+  - Core: `createMailer`, `renderMail`, `htmlToText`, `MailNotConfiguredError`
+  - Transports: `smtp`, `resend`, `postmark`, `transportFromUrl`, `buildMimeMessage`, `dotStuffSmtpData`
+  - Components: `Email`, `Section`, `Heading`, `Text`, `Button`, `Divider`, `Footer`, `Link`
+  - Types: `Mailer`, `MailerOptions`, `MailPreviewOptions`, `MailPreviewEntry`, `MailPreviewRegisterOptions`, `MailRetryOptions`, `MailMessage`, `MailBody`, `RenderedMail`, `RenderedMailPreview`, `SentMail`, `MailAddress`, `MailTransport`, `SmtpOptions`, `ResendOptions`, `PostmarkOptions`, `EmailProps`, `SectionProps`, `HeadingProps`, `TextProps`, `ButtonProps`, `DividerProps`, `FooterProps`, `LinkProps`, `TextAlign`.
 
 ## Setup (`createMailer(options?)`)
 
@@ -12,34 +16,61 @@
 
 - `from`: default sender (`string | { name, address }`, falls back to `process.env.MAIL_FROM`, then `'noreply@localhost'` outside production: a production start refuses without one).
 - `to`: default recipient(s) (falls back to `process.env.MAIL_TO`); `send()` with no recipient throws, in every mode.
-- A production start refuses with no transport (`transport` or `RESEND_API_KEY`) unless `optional: true`.
-- `transport`: `MailTransport` (`{ send(mail: SentMail): Promise<void> }`). Defaults to `resend()` when `process.env.RESEND_API_KEY` is set.
+- `transport`: `MailTransport` (`{ send(mail: SentMail): Promise<void> }`). Resolution order:
+  1. Explicit `options.transport`
+  2. `process.env.MAIL_URL` (`smtp://`, `smtps://`, `resend://`, `postmark://`)
+  3. `process.env.RESEND_API_KEY` (`resend()`)
+- A production start refuses with no transport (`transport`, `MAIL_URL`, or `RESEND_API_KEY`) unless `optional: true`.
 - `optional`: when `false`/omitted, calling `send()` in `NODE_ENV=production` without a transport throws `MailNotConfiguredError`.
 - `previewRoute`: dev outbox URL (default `'/_pru/mail'`). `preview: false` disables the preview.
+- `previews`: array of `{ name, subject?, props?, render: () => MailBody }` templates rendered live in the dev outbox. You can also register previews imperatively via `mail.preview(name, Component, sampleProps, { subject? })` or `mail.preview(name, () => <Welcome ... />, { subject? })`.
+- `retries`: `{ queue?: string, attempts?: number, backoff?: 'exponential' | 'fixed' | number }` used when `@prunellejs/jobs` (`JOBS_SERVICE`) is registered. On transport failure, delivery is enqueued on `mail.deliver` with `{ key: record.id }` for durable deduplicated retries. Set `asyncQueue: true` to enqueue upfront without attempting inline send first.
+
+## JSX/TSX Templates & Components
+
+- `await mail.send({ to, subject, body: <Welcome name="Ada" /> })` renders both `html` and a clean `text` alternative automatically (explicit `text` or `html` overrides the rendered part).
+- `await renderMail(node)` returns `{ html, text }` from any JSX/TSX element, compiled `Html`, async component result, or render factory.
+- Built-in email-safe components work identically in compiled Prunelle routes and direct Bun execution:
+  - `Email({ lang?, title?, preview?, backgroundColor?, containerBackgroundColor?, width?, children })` — full HTML email document with Outlook MSO namespaces & DPI XML, dark-mode `<meta>` + `@media (prefers-color-scheme: dark)` CSS, hidden preheader, and centered 600px table layout.
+  - `Section`, `Heading` (`h1`–`h3`), `Text` (`muted?`), `Button` (Outlook VML roundrect + dark-mode CTA), `Divider`, `Footer`, `Link`.
+
+## Transports & `MAIL_URL`
+
+- `transportFromUrl(url)` supports:
+  - `smtp://[user:pass@]host[:port]` (default port 587; upgrades via `STARTTLS` when advertised, `?tls=true`/`?starttls=true` to require, `?tls=false` to disable)
+  - `smtps://[user:pass@]host[:port]` (default port 465; implicit TLS)
+  - `resend://<apiKey>` or `resend://:<apiKey>@api.resend.com`
+  - `postmark://<serverToken>` or `postmark://:<serverToken>@api.postmarkapp.com`
+- `smtp(options)` uses `Bun.connect` TCP/TLS sockets directly (zero npm dependencies): RFC 5321 multi-line parsing, `EHLO`, `STARTTLS`, `AUTH PLAIN` / `AUTH LOGIN`, `MAIL FROM`, `RCPT TO`, `DATA` with CRLF normalization + dot-stuffing, MIME `multipart/alternative`, and `QUIT`.
+- `resend({ apiKey?, endpoint?, timeoutMs?, retries? })` and `postmark({ serverToken?, endpoint?, timeoutMs?, retries?, messageStream? })` use native `fetch()` with timeout and `429`/`5xx` retries.
 
 ## Mounted Routes (dev/test only — never in production)
 
-- `GET /_pru/mail` — HTML outbox viewer (HTML bodies rendered in sandboxed `<iframe>`s).
-- `GET /_pru/mail.json` — `{ count, messages }` JSON dump of captured messages (up to 100 in memory; production keeps no copy).
-
-## Handle & Transport API
-
-- `await mail.send({ from?, to?, replyTo?, subject, text?, html? })` → `SentMail` (`{ id, from, to, replyTo?, subject, text?, html?, sentAt }`).
-- `mail.isConfigured()`: `boolean`. `mail.outbox`: `SentMail[]`. `mail.clearOutbox()`.
-- `resend({ apiKey?, endpoint?, timeoutMs?, retries? })`: built-in Resend HTTP transport using `fetch()`. Each request times out after `timeoutMs` (10 000). A `429` or `5xx` answer is retried `retries` times (2), after its `retry-after` or 0.5 s doubling, capped at 5 s, under the mail's id as `Idempotency-Key`, so a retry never sends twice.
-- Works directly as `createAuth({ mailer: mail })` with `@prunellejs/auth`.
+- `GET /_pru/mail` — HTML outbox viewer showing registered template previews (HTML iframe + plain text) and sent messages (sandboxed `<iframe>`s + plain text).
+- `GET /_pru/mail.json` — `{ count, messages, previews }` JSON dump (up to 100 sent messages in memory; production keeps no copy).
 
 ## Snippet
 
-```ts
-// src/mail.ts (and register `plugins: [mail]` in prunelle.config.ts)
-import { createMailer, resend } from '@prunellejs/mail'
+```tsx
+// src/mail.tsx (and register `plugins: [mail]` in prunelle.config.ts)
+import { Button, createMailer, Email, Footer, Heading, Text } from '@prunellejs/mail'
+
+export function Welcome({ name }: { name: string }) {
+  return (
+    <Email preview="Welcome aboard">
+      <Heading>Welcome, {name}!</Heading>
+      <Text>Your account is ready.</Text>
+      <Button href="https://example.com/start">Get started</Button>
+      <Footer>Acme Inc.</Footer>
+    </Email>
+  )
+}
 
 export const mail = createMailer({
   from: 'App <noreply@example.com>',
-  transport: process.env.RESEND_API_KEY ? resend() : undefined,
+  previews: [{ name: 'Welcome', subject: 'Welcome!', render: () => <Welcome name="Ada" /> }],
 })
 
-// In an action or route:
-await mail.send({ to: 'ada@example.com', subject: 'Welcome', text: 'Hello!' })
+// In an action or route (uses MAIL_URL or RESEND_API_KEY automatically):
+await mail.send({ to: 'ada@example.com', subject: 'Welcome!', body: <Welcome name="Ada" /> })
 ```

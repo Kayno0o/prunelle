@@ -188,6 +188,8 @@ async function runPluginChecks(plugins: readonly PrunellePlugin[], paths: { root
     routesDir,
     error: message => errors.push(placed(message, 'error')),
     warn: message => warnings.push(placed(message, 'warning')),
+    provide: appCtx.provide,
+    inject: appCtx.inject,
   }
   for (const plugin of plugins) {
     if (plugin.check === undefined)

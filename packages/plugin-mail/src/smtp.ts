@@ -1,0 +1,443 @@
+// Zero-dependency SMTP / SMTPS / STARTTLS transport built directly on `Bun.connect` sockets.
+// Implements RFC 5321 multi-line response parsing, EHLO, STARTTLS, AUTH PLAIN / LOGIN, MAIL FROM, RCPT TO, DATA dot-stuffing, MIME multipart/alternative, and QUIT.
+
+import type { Socket, SocketHandler, TLSOptions } from 'bun'
+import type { MailTransport, SentMail } from './types'
+import { extractEmailAddress } from './types'
+
+export interface SmtpOptions {
+  host: string
+  port?: number | undefined
+  /** Implicit TLS (`smtps://`, typically port 465). Defaults to `true` when `port === 465`, else `false`. */
+  secure?: boolean | undefined
+  /** Require STARTTLS upgrade on plaintext connections; fails if server does not advertise STARTTLS. */
+  requireTls?: boolean | undefined
+  /** Disable automatic STARTTLS even when the server advertises it. */
+  disableStartTls?: boolean | undefined
+  /** Verify the server TLS certificate (default `true`). */
+  rejectUnauthorized?: boolean | undefined
+  user?: string | undefined
+  pass?: string | undefined
+  /** Hostname announced in `EHLO` (default `'localhost'`). */
+  ehloHost?: string | undefined
+  /** Socket read/connect timeout in milliseconds (default `15_000`). */
+  timeoutMs?: number | undefined
+}
+
+interface SmtpResponse {
+  code: number
+  lines: string[]
+}
+
+const DEFAULT_SMTP_TIMEOUT_MS = 15_000
+const SMTP_LINE_RE = /^(\d{3})([ -])(.*)$/
+const NON_ASCII_RE = /[^\x20-\x7E]/
+
+function encodeRfc2047(value: string): string {
+  if (!NON_ASCII_RE.test(value))
+    return value
+  return `=?UTF-8?B?${Buffer.from(value, 'utf8').toString('base64')}?=`
+}
+
+function normalizeCrlf(text: string): string {
+  return text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n/g, '\r\n')
+}
+
+/** Applies RFC 5321 §4.5.2 dot-stuffing and appends the terminating `\r\n.\r\n`. */
+export function dotStuffSmtpData(rawMessage: string): string {
+  const normalized = normalizeCrlf(rawMessage)
+  const stuffed = normalized.replace(/(^|\r\n)\./g, '$1..')
+  return stuffed.endsWith('\r\n') ? `${stuffed}.\r\n` : `${stuffed}\r\n.\r\n`
+}
+
+/** Builds an RFC 5322 + MIME message (using `multipart/alternative` when both `text` and `html` are present). */
+export function buildMimeMessage(mail: SentMail, domain = 'localhost'): string {
+  const headers = [
+    `From: ${mail.from}`,
+    `To: ${mail.to.join(', ')}`,
+    ...(mail.replyTo !== undefined ? [`Reply-To: ${mail.replyTo}`] : []),
+    `Subject: ${encodeRfc2047(mail.subject)}`,
+    `Date: ${new Date(mail.sentAt).toUTCString()}`,
+    `Message-ID: <${mail.id}@${domain}>`,
+    'MIME-Version: 1.0',
+  ]
+
+  const hasText = mail.text !== undefined
+  const hasHtml = mail.html !== undefined
+
+  if (hasText && hasHtml) {
+    const boundary = `----=_PruMail_${mail.id.replace(/[^A-Za-z0-9]/g, '')}`
+    headers.push(`Content-Type: multipart/alternative; boundary="${boundary}"`)
+    return [
+      headers.join('\r\n'),
+      '',
+      `--${boundary}`,
+      'Content-Type: text/plain; charset=utf-8',
+      'Content-Transfer-Encoding: 8bit',
+      '',
+      normalizeCrlf(mail.text!),
+      `--${boundary}`,
+      'Content-Type: text/html; charset=utf-8',
+      'Content-Transfer-Encoding: 8bit',
+      '',
+      normalizeCrlf(mail.html!),
+      `--${boundary}--`,
+      '',
+    ].join('\r\n')
+  }
+
+  if (hasHtml) {
+    headers.push('Content-Type: text/html; charset=utf-8', 'Content-Transfer-Encoding: 8bit')
+    return `${headers.join('\r\n')}\r\n\r\n${normalizeCrlf(mail.html!)}\r\n`
+  }
+
+  headers.push('Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: 8bit')
+  return `${headers.join('\r\n')}\r\n\r\n${normalizeCrlf(mail.text ?? '')}\r\n`
+}
+
+interface PendingRead {
+  resolve: (res: SmtpResponse) => void
+  reject: (err: Error) => void
+  timer: ReturnType<typeof setTimeout>
+}
+
+interface PendingDrain {
+  resolve: () => void
+  reject: (err: Error) => void
+  timer: ReturnType<typeof setTimeout>
+}
+
+class SmtpConnection {
+  private socket: Socket<undefined> | undefined
+  private buffer = ''
+  private multiCode: number | undefined
+  private multiLines: string[] = []
+  private readonly responses: SmtpResponse[] = []
+  private pendingRead: PendingRead | undefined
+  private pendingDrain: PendingDrain | undefined
+  private pendingHandshake: { resolve: () => void, reject: (err: Error) => void, timer: ReturnType<typeof setTimeout> } | undefined
+  private fatalError: Error | undefined
+  private closed = false
+  private readonly decoder = new TextDecoder()
+
+  constructor(private readonly timeoutMs: number) {}
+
+  private makeHandler(): SocketHandler<undefined> {
+    return {
+      data: (_socket, chunk) => {
+        this.onChunk(this.decoder.decode(chunk, { stream: true }))
+      },
+      drain: () => {
+        const d = this.pendingDrain
+        if (d !== undefined) {
+          this.pendingDrain = undefined
+          clearTimeout(d.timer)
+          d.resolve()
+        }
+      },
+      handshake: (_socket, success, authorizationError) => {
+        const h = this.pendingHandshake
+        if (h === undefined)
+          return
+        this.pendingHandshake = undefined
+        clearTimeout(h.timer)
+        if (success)
+          h.resolve()
+        else
+          h.reject(authorizationError ?? new Error('@prunellejs/mail (smtp): TLS handshake failed'))
+      },
+      error: (_socket, error) => {
+        this.fail(error instanceof Error ? error : new Error(String(error)))
+      },
+      connectError: (_socket, error) => {
+        this.fail(error instanceof Error ? error : new Error(String(error)))
+      },
+      close: () => {
+        this.closed = true
+        this.fail(new Error('@prunellejs/mail (smtp): connection closed unexpectedly'))
+      },
+    }
+  }
+
+  private onChunk(text: string): void {
+    this.buffer += text
+    for (;;) {
+      const nl = this.buffer.indexOf('\n')
+      if (nl === -1)
+        break
+      const line = this.buffer.slice(0, nl).replace(/\r$/, '')
+      this.buffer = this.buffer.slice(nl + 1)
+      this.parseLine(line)
+    }
+  }
+
+  private parseLine(line: string): void {
+    const match = SMTP_LINE_RE.exec(line)
+    if (match === null) {
+      if (this.multiCode !== undefined)
+        this.multiLines.push(line)
+      return
+    }
+    const code = Number(match[1])
+    const sep = match[2]
+    const msg = match[3] ?? ''
+    if (sep === '-') {
+      this.multiCode = code
+      this.multiLines.push(msg)
+      return
+    }
+    const lines = this.multiCode === code ? [...this.multiLines, msg] : [msg]
+    this.multiCode = undefined
+    this.multiLines = []
+    this.deliverResponse({ code, lines })
+  }
+
+  private deliverResponse(res: SmtpResponse): void {
+    const waiter = this.pendingRead
+    if (waiter !== undefined) {
+      this.pendingRead = undefined
+      clearTimeout(waiter.timer)
+      waiter.resolve(res)
+      return
+    }
+    this.responses.push(res)
+  }
+
+  private fail(err: Error): void {
+    if (this.fatalError === undefined)
+      this.fatalError = err
+    const r = this.pendingRead
+    if (r !== undefined) {
+      this.pendingRead = undefined
+      clearTimeout(r.timer)
+      r.reject(err)
+    }
+    const d = this.pendingDrain
+    if (d !== undefined) {
+      this.pendingDrain = undefined
+      clearTimeout(d.timer)
+      d.reject(err)
+    }
+    const h = this.pendingHandshake
+    if (h !== undefined) {
+      this.pendingHandshake = undefined
+      clearTimeout(h.timer)
+      h.reject(err)
+    }
+  }
+
+  async connect(host: string, port: number, tls: TLSOptions | false): Promise<void> {
+    const connectPromise = Bun.connect<undefined>({
+      hostname: host,
+      port,
+      tls: tls === false ? false : tls,
+      socket: this.makeHandler(),
+    })
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`@prunellejs/mail (smtp): connect timed out after ${this.timeoutMs}ms`)), this.timeoutMs)
+    })
+    try {
+      this.socket = await Promise.race([connectPromise, timeoutPromise])
+    }
+    finally {
+      if (timer !== undefined)
+        clearTimeout(timer)
+    }
+  }
+
+  async upgradeTls(tls: TLSOptions): Promise<void> {
+    if (this.socket === undefined)
+      throw new Error('@prunellejs/mail (smtp): socket is not connected')
+    const handshakePromise = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingHandshake = undefined
+        reject(new Error(`@prunellejs/mail (smtp): TLS handshake timed out after ${this.timeoutMs}ms`))
+      }, this.timeoutMs)
+      this.pendingHandshake = { resolve, reject, timer }
+    })
+    const [, tlsSocket] = this.socket.upgradeTLS({ tls, socket: this.makeHandler() })
+    this.socket = tlsSocket
+    await handshakePromise
+  }
+
+  readResponse(): Promise<SmtpResponse> {
+    if (this.responses.length > 0)
+      return Promise.resolve(this.responses.shift()!)
+    if (this.fatalError !== undefined)
+      return Promise.reject(this.fatalError)
+    return new Promise<SmtpResponse>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingRead = undefined
+        reject(new Error(`@prunellejs/mail (smtp): response timed out after ${this.timeoutMs}ms`))
+      }, this.timeoutMs)
+      this.pendingRead = { resolve, reject, timer }
+    })
+  }
+
+  async writeAll(data: string): Promise<void> {
+    const socket = this.socket
+    if (socket === undefined || this.closed)
+      throw this.fatalError ?? new Error('@prunellejs/mail (smtp): socket is closed')
+    let bytes = Buffer.from(data, 'utf8')
+    while (bytes.length > 0) {
+      const written = socket.write(bytes)
+      if (written < 0)
+        throw this.fatalError ?? new Error('@prunellejs/mail (smtp): socket write failed')
+      if (written >= bytes.length)
+        return
+      bytes = bytes.subarray(written)
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          this.pendingDrain = undefined
+          reject(new Error(`@prunellejs/mail (smtp): write timed out after ${this.timeoutMs}ms`))
+        }, this.timeoutMs)
+        this.pendingDrain = { resolve, reject, timer }
+      })
+    }
+  }
+
+  async command(line: string, expectedCodes: readonly number[]): Promise<SmtpResponse> {
+    await this.writeAll(`${line}\r\n`)
+    const res = await this.readResponse()
+    if (!expectedCodes.includes(res.code))
+      throw new Error(`@prunellejs/mail (smtp): unexpected response ${res.code} ${res.lines.join(' ')}`)
+    return res
+  }
+
+  close(): void {
+    this.closed = true
+    if (this.pendingRead !== undefined) {
+      clearTimeout(this.pendingRead.timer)
+      this.pendingRead = undefined
+    }
+    if (this.pendingDrain !== undefined) {
+      clearTimeout(this.pendingDrain.timer)
+      this.pendingDrain = undefined
+    }
+    if (this.pendingHandshake !== undefined) {
+      clearTimeout(this.pendingHandshake.timer)
+      this.pendingHandshake = undefined
+    }
+    if (this.socket !== undefined) {
+      this.socket.end()
+      this.socket = undefined
+    }
+  }
+}
+
+function parseCapabilities(lines: readonly string[]): { starttls: boolean, authMethods: Set<string> } {
+  let starttls = false
+  const authMethods = new Set<string>()
+  for (let i = 1; i < lines.length; i++) {
+    const upper = lines[i]!.trim().toUpperCase()
+    if (upper === 'STARTTLS')
+      starttls = true
+    if (upper.startsWith('AUTH ') || upper.startsWith('AUTH=')) {
+      const tokens = upper.slice(5).split(/\s+/)
+      for (const token of tokens) {
+        if (token.length > 0)
+          authMethods.add(token)
+      }
+    }
+  }
+  return { starttls, authMethods }
+}
+
+async function negotiateEhlo(conn: SmtpConnection, ehloHost: string): Promise<{ starttls: boolean, authMethods: Set<string> }> {
+  await conn.writeAll(`EHLO ${ehloHost}\r\n`)
+  const res = await conn.readResponse()
+  if (res.code === 250)
+    return parseCapabilities(res.lines)
+  if (res.code === 500 || res.code === 502) {
+    await conn.command(`HELO ${ehloHost}`, [250])
+    return { starttls: false, authMethods: new Set() }
+  }
+  throw new Error(`@prunellejs/mail (smtp): EHLO failed with ${res.code} ${res.lines.join(' ')}`)
+}
+
+async function authenticateSmtp(
+  conn: SmtpConnection,
+  authMethods: ReadonlySet<string>,
+  user: string,
+  pass: string,
+): Promise<void> {
+  if (authMethods.has('LOGIN') && !authMethods.has('PLAIN')) {
+    await conn.command('AUTH LOGIN', [334])
+    await conn.command(Buffer.from(user, 'utf8').toString('base64'), [334])
+    await conn.command(Buffer.from(pass, 'utf8').toString('base64'), [235])
+    return
+  }
+  const token = Buffer.from(`\0${user}\0${pass}`, 'utf8').toString('base64')
+  await conn.command(`AUTH PLAIN ${token}`, [235])
+}
+
+/** Zero-dependency SMTP/SMTPS/STARTTLS transport backed directly by `Bun.connect`. */
+export function smtp(options: SmtpOptions): MailTransport {
+  const host = options.host.trim()
+  if (host.length === 0)
+    throw new RangeError('@prunellejs/mail (smtp): `host` must be a non-empty hostname')
+  const secure = options.secure ?? options.port === 465
+  const port = options.port ?? (secure ? 465 : 587)
+  const ehloHost = options.ehloHost ?? 'localhost'
+  const timeoutMs = options.timeoutMs ?? DEFAULT_SMTP_TIMEOUT_MS
+  const tlsConfig: TLSOptions = {
+    serverName: host,
+    rejectUnauthorized: options.rejectUnauthorized ?? true,
+  }
+
+  return {
+    async send(mail: SentMail): Promise<void> {
+      const envelopeFrom = extractEmailAddress(mail.from)
+      const envelopeTo = mail.to.map(extractEmailAddress)
+      const conn = new SmtpConnection(timeoutMs)
+
+      try {
+        await conn.connect(host, port, secure ? tlsConfig : false)
+        const greeting = await conn.readResponse()
+        if (greeting.code !== 220)
+          throw new Error(`@prunellejs/mail (smtp): unexpected greeting ${greeting.code} ${greeting.lines.join(' ')}`)
+
+        let caps = await negotiateEhlo(conn, ehloHost)
+
+        if (!secure && !options.disableStartTls) {
+          if (caps.starttls) {
+            await conn.command('STARTTLS', [220])
+            await conn.upgradeTls(tlsConfig)
+            caps = await negotiateEhlo(conn, ehloHost)
+          }
+          else if (options.requireTls) {
+            throw new Error('@prunellejs/mail (smtp): server does not advertise STARTTLS')
+          }
+        }
+
+        if (options.user !== undefined || options.pass !== undefined)
+          await authenticateSmtp(conn, caps.authMethods, options.user ?? '', options.pass ?? '')
+
+        await conn.command(`MAIL FROM:<${envelopeFrom}>`, [250])
+        for (const recipient of envelopeTo)
+          await conn.command(`RCPT TO:<${recipient}>`, [250, 251])
+
+        await conn.command('DATA', [354])
+        const mime = buildMimeMessage(mail, ehloHost)
+        await conn.writeAll(dotStuffSmtpData(mime))
+        const dataRes = await conn.readResponse()
+        if (dataRes.code !== 250)
+          throw new Error(`@prunellejs/mail (smtp): DATA rejected with ${dataRes.code} ${dataRes.lines.join(' ')}`)
+
+        await conn.writeAll('QUIT\r\n')
+        try {
+          await conn.readResponse()
+        }
+        catch (quitErr) {
+          // Some SMTP servers close the socket right after receiving QUIT without sending 221.
+          if (!(quitErr instanceof Error) || !quitErr.message.includes('closed'))
+            throw quitErr
+        }
+      }
+      finally {
+        conn.close()
+      }
+    },
+  }
+}

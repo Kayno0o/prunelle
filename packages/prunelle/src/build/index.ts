@@ -565,7 +565,7 @@ async function landBuild(run: BuildRun, built: BuiltOutput): Promise<void> {
     : undefined
 
   try {
-    const ranAfterPrerender = await host.runAfterPrerender()
+    const ranAfterPrerender = await host.runAfterPrerender(isStatic ? prerenderDir : outDir)
     recordCachedPluginAssets(options.cache, clientDir, assets, builtClientAssets)
     await host.precompressOutput()
     if (Object.keys(host.pluginData).length > 0)

@@ -1,0 +1,159 @@
+---
+title: "@prunellejs/analytics"
+description: CNIL-compliant server-side audience measurement with 0 B client JS, daily-rotating hashes, first-party custom events, and optional Web Vitals.
+section: plugins
+order: 8
+---
+
+`@prunellejs/analytics` provides first-party audience measurement built for French privacy law (RGPD and CNIL audience-measurement guidelines) and Prunelle's zero-JS budget:
+
+- **0 B of client JS** for page views — counting happens server-side on both dynamic and prerendered HTML responses.
+- **No cookies, no persistent storage** — visitor uniqueness uses a daily-rotating SHA-256 hash (`UTC date + ephemeral secret + client IP + User-Agent + hostname`).
+- **Raw IP never forwarded by default** — opting in (`sendIp: true`) automatically turns on `ctx.consent` gating.
+- **Zero third-party browser requests** — `rgpd/third-party-url` in `prunelle check` stays completely silent because no external script is ever injected into your pages.
+
+## Quick start
+
+Register `analytics()` in `prunelle.config.ts` with one of the built-in providers (`plausible`, `umami`, `matomo`) or `custom`:
+
+```ts
+// prunelle.config.ts
+import { analytics, plausible } from '@prunellejs/analytics'
+import { defineConfig } from 'prunelle/config'
+
+export default defineConfig({
+  site: 'https://example.com',
+  plugins: [
+    analytics({
+      provider: plausible({
+        domain: 'example.com',
+        host: 'https://stats.example.com', // Self-hosted Plausible
+      }),
+    }),
+  ],
+})
+```
+
+### Built-in providers
+
+```ts
+import { analytics, custom, matomo, plausible, umami } from '@prunellejs/analytics'
+
+// Plausible (Events API: POST <host>/api/event)
+plausible({ domain: 'example.com', host: 'https://stats.example.com' })
+
+// Umami (Collect API: POST <host>/api/send)
+umami({ websiteId: 'your-website-uuid', host: 'https://umami.example.com' })
+
+// Matomo (Tracking HTTP API: POST <url>/matomo.php)
+matomo({ url: 'https://matomo.example.com', siteId: 1 })
+
+// Custom transport (database, ClickHouse, log sink, etc.)
+custom({
+  sendPageview: async (pv) => {
+    await db.insertPageview(pv.path, pv.visitorId, pv.timestamp)
+  },
+  sendEvent: async (ev) => {
+    await db.insertEvent(ev.name, ev.props, ev.visitorId)
+  },
+})
+```
+
+## How server-side counting works
+
+`analytics()` registers a server middleware with `scope: 'all'`, so both dynamic routes and prerendered pages are counted without adding any client bundle or hydration runtime. It automatically skips:
+
+- non-`GET` requests (`POST`, `HEAD`, etc.)
+- non-2xx responses and non-HTML responses (`application/json`, feeds, files)
+- static assets under `/_pru/` and the analytics endpoints themselves
+- speculative browser prefetches (`Sec-Purpose: prefetch`, `Purpose: prefetch`, `X-Moz: prefetch`)
+- common crawlers, monitors, and HTTP clients (configurable via `ignoreBots: false`)
+- any paths matched by `exclude` (path prefixes, `RegExp`s, or a `(ctx) => boolean` predicate)
+
+Every counted page view receives a `visitorId` hashed with `SHA-256(YYYY-MM-DD, secret, ip, userAgent, hostname)`. The hash rotates automatically at UTC midnight. By default `secret` is generated randomly per process (or read from `process.env.ANALYTICS_SECRET` / `options.secret` when running multiple replicas). No `Set-Cookie` header is ever emitted.
+
+## Custom events & consent gating
+
+For interactions beyond page views (downloads, sign-ups, button clicks), `@prunellejs/analytics` mounts a first-party, CSRF-protected endpoint at `POST /_pru/analytics/event` (configurable via `eventEndpoint`, or disabled with `eventEndpoint: false`).
+
+Call `trackEvent()` from an island using the browser-safe `@prunellejs/analytics/client` entrypoint:
+
+```tsx
+import { trackEvent } from '@prunellejs/analytics/client'
+
+export function DownloadButton() {
+  return (
+    <button type="button" onClick={() => trackEvent('guide_download', { format: 'pdf' })}>
+      Download PDF
+    </button>
+  )
+}
+```
+
+When consent is required (automatically enabled when `sendIp: true` or `provider.requiresConsent === true`, or explicitly enabled via `consentCategory: 'analytics'` / `requiresConsent: true`), both page views and `POST /_pru/analytics/event` check `ctx.consent.has(category)`. If the visitor has not granted consent, the event is silently dropped with HTTP `204` and never forwarded to the provider.
+
+## Optional Web Vitals (`<1.5 KB`)
+
+Web Vitals collection is **off by default** (`0 B` of client JS). Opt in with `webVitals`:
+
+```ts
+// prunelle.config.ts
+import { analytics, plausible } from '@prunellejs/analytics'
+import { defineConfig } from 'prunelle/config'
+
+export default defineConfig({
+  plugins: [
+    analytics({
+      provider: plausible({ domain: 'example.com', host: 'https://stats.example.com' }),
+      webVitals: {
+        onVital(vital) {
+          console.log(vital.name, vital.value, vital.rating, vital.path)
+        },
+      },
+    }),
+  ],
+})
+```
+
+When `webVitals` is enabled, the build emits a standalone `<1.5 KB` script asset (`/_pru/analytics-vitals-<hash>.js`) and adds a single `<script defer src="...">` tag to `<head>`. It observes `LCP`, `CLS`, `INP`, `FCP`, and `TTFB` using `PerformanceObserver` and beacons them to your first-party CSRF-protected `POST /_pru/analytics/vitals` endpoint via `navigator.sendBeacon` (falling back to `fetch(..., { keepalive: true })`). Because the script is same-origin, Prunelle's strict default CSP (`script-src 'self'`) needs no changes and `rgpd/third-party-url` stays silent.
+
+## CNIL audience-measurement exemption vs. consent required
+
+Under the [CNIL audience-measurement exemption guidelines](https://www.cnil.fr/fr/cookies-et-autres-traceurs/regles/cookies-solutions-pour-les-outils-de-mesure-daudience), audience measurement is exempt from prior consent **only when strict technical and organizational conditions hold**. Prunelle's defaults are designed to satisfy the technical conditions, while automatically switching to consent gating whenever you configure a non-exempt behavior.
+
+### Exempt from prior consent
+
+A setup can qualify for the CNIL exemption when **all** of the following hold:
+
+- **No cookies and no persistent browser storage** — default `@prunellejs/analytics` emits zero cookies and touches neither `localStorage` nor `IndexedDB`.
+- **Daily-rotating hash, no cross-site tracking** — the default SHA-256 `visitorId` rotates at UTC midnight and is scoped to one hostname.
+- **No raw IP address forwarded** — `sendIp` is omitted or `false`.
+- **Self-hosted or CNIL-configured tool under the publisher's control** — e.g. self-hosted Matomo (configured per CNIL guidance), self-hosted Plausible, self-hosted Umami, or a first-party `custom()` sink where data is never reused by a third party or combined across sites.
+- **Strictly aggregate audience measurement** — measuring page views, referrers, and technical performance (Web Vitals) only, with user information and opt-out documented in your privacy notice.
+
+### NOT exempt — requires `consent: { categories: ['analytics'] }`
+
+You **must** declare `consent: { categories: ['analytics'] }` in `prunelle.config.ts` and gate measurement on `ctx.consent` whenever any of the following apply:
+
+- **Forwarding raw client IP addresses (`sendIp: true`)** — `@prunellejs/analytics` automatically sets `requiresConsent: true` (category `'analytics'`) when `sendIp: true`.
+- **Third-party SaaS endpoints without CNIL exemption guarantees** — if your analytics vendor processes data across customers or outside CNIL exemption terms, set `requiresConsent: true` on the provider (or `consentCategory: 'analytics'` on `analytics()`).
+- **Custom behavioral, conversion, or cross-session tracking** — tracking user journeys, funnels, or user-linked custom events goes beyond aggregate audience measurement; set `consentCategory: 'analytics'` so events are only forwarded after consent is granted.
+
+```ts
+// Example: non-exempt setup gated automatically on ctx.consent
+import { analytics, plausible } from '@prunellejs/analytics'
+import { defineConfig } from 'prunelle/config'
+
+export default defineConfig({
+  site: 'https://example.com',
+  consent: {
+    categories: { analytics: 'Audience & conversion tracking' },
+  },
+  plugins: [
+    analytics({
+      provider: plausible({ domain: 'example.com', requiresConsent: true }),
+      sendIp: true, // Also enables consent gating on the 'analytics' category
+    }),
+  ],
+})
+```

@@ -1,0 +1,161 @@
+// Shared types, errors, and address/header utilities for @prunellejs/mail.
+
+import type { JobsQueueOptions, PrunellePlugin } from 'prunelle/config'
+import type { PrunelleChild } from 'prunelle/jsx-runtime'
+
+export type MailAddress = string | { name: string, address: string }
+
+/** JSX/TSX element, compiled Html, async component result, or lazy render function accepted by `mail.send({ body })` and `renderMail()`. */
+export type MailBody =
+  | PrunelleChild
+  | Promise<PrunelleChild>
+  | (() => PrunelleChild | Promise<PrunelleChild>)
+
+export interface RenderedMail {
+  html: string
+  text: string
+}
+
+export interface MailMessage {
+  from?: MailAddress | undefined
+  to?: MailAddress | MailAddress[] | undefined
+  replyTo?: MailAddress | undefined
+  subject: string
+  /** Rendered into both `html` and a clean plain-text `text` fallback unless overridden by explicit `html`/`text`. */
+  body?: MailBody | undefined
+  text?: string | undefined
+  html?: string | undefined
+}
+
+export interface SentMail {
+  id: string
+  from: string
+  to: string[]
+  replyTo?: string | undefined
+  subject: string
+  text?: string | undefined
+  html?: string | undefined
+  sentAt: string
+}
+
+export interface MailTransport {
+  send(mail: SentMail): Promise<void>
+}
+
+export interface MailPreviewEntry {
+  name: string
+  subject?: string | undefined
+  props?: Record<string, unknown> | undefined
+  render: () => MailBody
+}
+
+export interface RenderedMailPreview {
+  name: string
+  subject: string
+  props?: Record<string, unknown> | undefined
+  html?: string | undefined
+  text?: string | undefined
+  error?: string | undefined
+}
+
+export interface MailPreviewOptions {
+  /** Dev outbox preview route (default: '/_pru/mail'). */
+  previewRoute?: string | undefined
+  /** Turns the outbox preview off; it is only ever mounted under `prunelle dev` or NODE_ENV development or test, never in production. */
+  preview?: false | undefined
+  /** Sample templates listed in the dev outbox (`/_pru/mail` and `/_pru/mail.json`) for live preview. */
+  previews?: readonly MailPreviewEntry[] | undefined
+}
+
+export interface MailRetryOptions extends JobsQueueOptions {
+  /** Queue name registered on `@prunellejs/jobs` (default `'mail.deliver'`). */
+  queue?: string | undefined
+}
+
+export interface MailerOptions extends MailPreviewOptions {
+  from?: MailAddress | undefined
+  to?: MailAddress | MailAddress[] | undefined
+  transport?: MailTransport | undefined
+  /** When true, missing transport in production drops mail instead of throwing MailNotConfiguredError; dev/test always uses outbox. */
+  optional?: boolean | undefined
+  /** Retry configuration passed to `@prunellejs/jobs` when registered (default `{ attempts: 3, backoff: 'exponential' }`). */
+  retries?: MailRetryOptions | undefined
+  /** When true and `@prunellejs/jobs` is registered, `send()` enqueues delivery asynchronously upfront instead of trying inline first. */
+  asyncQueue?: boolean | undefined
+}
+
+export interface MailPreviewRegisterOptions {
+  subject?: string | undefined
+}
+
+/** The plugin `prunelle.config.ts` registers for the dev outbox preview, and the handle routes and actions send with. */
+export interface Mailer extends PrunellePlugin {
+  readonly outbox: SentMail[]
+  isConfigured(): boolean
+  clearOutbox(): void
+  send(message: MailMessage): Promise<SentMail>
+  preview(entry: MailPreviewEntry): void
+  preview(name: string, render: () => MailBody, options?: MailPreviewRegisterOptions): void
+  preview<P extends Record<string, unknown>>(
+    name: string,
+    component: (props: P) => PrunelleChild | Promise<PrunelleChild>,
+    sampleProps: P,
+    options?: MailPreviewRegisterOptions,
+  ): void
+}
+
+export class MailNotConfiguredError extends Error {
+  constructor(message = '@prunellejs/mail: no transport configured (set MAIL_URL, RESEND_API_KEY, or pass transport)') {
+    super(message)
+    this.name = 'MailNotConfiguredError'
+  }
+}
+
+const CR_LF_OR_NUL_RE = /[\r\n\0]/
+const ANGLE_BRACKET_RE = /[<>]/
+const NEEDS_DISPLAY_NAME_QUOTES_RE = /[^A-Za-z0-9 !#$%&'*+\-/=?^_`{|}~]/
+const ANGLE_ADDR_RE = /<([^<>]+)>/
+
+export function assertNoHeaderInjection(value: string, label: string): void {
+  if (CR_LF_OR_NUL_RE.test(value))
+    throw new RangeError(`@prunellejs/mail: ${label} must not contain CR, LF, or NUL characters`)
+}
+
+function escapeDisplayName(name: string): string {
+  const trimmed = name.trim()
+  if (trimmed.length === 0)
+    return ''
+  if (!NEEDS_DISPLAY_NAME_QUOTES_RE.test(trimmed))
+    return trimmed
+  return `"${trimmed.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+}
+
+export function formatAddress(addr: MailAddress, label: string): string {
+  if (typeof addr === 'string') {
+    assertNoHeaderInjection(addr, label)
+    return addr
+  }
+  assertNoHeaderInjection(addr.name, `${label} name`)
+  assertNoHeaderInjection(addr.address, `${label} address`)
+  const address = addr.address.trim()
+  if (ANGLE_BRACKET_RE.test(address))
+    throw new RangeError(`@prunellejs/mail: ${label} address must not contain angle brackets`)
+  const displayName = escapeDisplayName(addr.name)
+  return displayName.length > 0 ? `${displayName} <${address}>` : address
+}
+
+export function normalizeList(to: MailAddress | MailAddress[] | undefined, label: string): string[] {
+  if (to === undefined)
+    return []
+  return Array.isArray(to) ? to.map(item => formatAddress(item, label)) : [formatAddress(to, label)]
+}
+
+/** Extracts the bare `local@domain` envelope address from `"Name <a@b>"` or `"a@b"`. */
+export function extractEmailAddress(formatted: string): string {
+  assertNoHeaderInjection(formatted, 'address')
+  const match = ANGLE_ADDR_RE.exec(formatted)
+  const bare = (match !== null ? match[1]! : formatted).trim()
+  if (bare.length === 0 || ANGLE_BRACKET_RE.test(bare))
+    throw new RangeError(`@prunellejs/mail: invalid email address "${formatted}"`)
+  return bare
+}

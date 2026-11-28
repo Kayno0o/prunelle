@@ -1,23 +1,34 @@
 # @prunellejs/content Reference
 
-> Zero-dependency `Bun.markdown` + `Bun.YAML` typed Markdown collections, Standard Schema frontmatter validation, lazy Shiki/TSX rendering, TOC, localized content, and RSS feeds (`0 KB` client JS).
+> Zero-dependency `Bun.markdown` + `Bun.YAML` typed Markdown collections (local files or headless CMS loaders), Standard Schema validation, lazy Shiki/TSX rendering, TOC, localized content, and RSS feeds (`0 KB` client JS).
 
 ## Imports
 
-- `@prunellejs/content`: `content`, `defineCollection`, `parseFrontmatter`, `renderMarkdown`, `renderRss`; types `Collection`, `CollectionOptions`, `CollectionOptionsWithSchema`, `CollectionOptionsWithoutSchema`, `CollectionRenderConfig`, `ContentEntry`, `ContentHeading`, `RenderedMarkdown`, `RenderMarkdownOptions`, `CodeHighlighter`, `MarkdownComponent`, `MarkdownImageResolver`, `MarkdownImageResult`, `RssFeedConfig`, `ContentFeed`.
+- `@prunellejs/content`: `content`, `defineCollection`, `parseFrontmatter`, `renderMarkdown`, `renderRss`, `renderRssAsync`; types `Collection`, `AsyncCollection`, `AnyCollection`, `BaseCollectionOptions`, `CollectionOptions`, `CollectionOptionsWithSchema`, `CollectionOptionsWithoutSchema`, `LoaderCollectionOptions`, `LoaderCollectionOptionsWithSchema`, `LoaderCollectionOptionsWithoutSchema`, `CollectionLoadContext`, `CollectionLoader`, `LoadedEntryInput`, `CollectionRenderConfig`, `ContentEntry`, `ContentHeading`, `RenderedMarkdown`, `RenderMarkdownOptions`, `CodeHighlighter`, `MarkdownComponent`, `MarkdownImageResolver`, `MarkdownImageResult`, `RssFeedConfig`, `ContentFeed`.
 
 ## Defining a Collection (`defineCollection(options)`)
 
-- `dir`: path to `.md`/`.markdown` files (relative to project root or absolute).
-- `schema`: optional Standard Schema v1 (`Zod`, `Valibot`, `ArkType`, custom) validating frontmatter synchronously into `entry.data`.
-- `localized`: `true` reads `<dir>/<locale>/<slug>.md`; `defaultLocale` defaults to `'en'`.
+Choose one source:
+- **File-backed (`dir`)**: path to `.md`/`.markdown` files (relative to project root or absolute). Returns synchronous `Collection<TData>`.
+- **Loader-backed (`load`)**: `async (ctx?: { locale?: string }) => LoadedEntryInput[]` returning `{ slug, data, body?, locale?, id? }[]` from any headless CMS, REST/GraphQL API, or database. Returns `AsyncCollection<TData>` whose `all()`, `get()`, `byTag()`, and `paths()` return Promises.
+
+Shared options:
+- `name`: optional collection identifier for diagnostics, CMS, and search (defaults to `dir` basename or `'collection'`).
+- `schema`: optional Standard Schema v1 (`Zod`, `Valibot`, `ArkType`, custom) validating frontmatter / loaded `data` into `entry.data` (file-backed is synchronous; loader-backed supports both sync and async validators).
+- `localized`: `true` reads `<dir>/<locale>/<slug>.md` for file collections, or passes `{ locale }` to `load()` and filters entries whose `entry.locale` is set for loaded collections; `defaultLocale` defaults to the app's i18n default or `'en'`; `locales` lists known locales for `prunelle check`, search, and CMS.
 - `render`: lazy async factory `async () => ({ highlight, components, headingLinks, resolveImage, trusted })` so index pages, config, and RSS never import Shiki or TSX components until `await entry.render()` runs.
-- Direct options (also accepted at top level): `highlight(code, lang)`, `components` (MDX-lite TSX components usable inside Markdown), `headingLinks` (`true` wraps `h2`–`h6` in `#id` anchor links), `resolveImage` (auto-wired with `@prunellejs/images`; pass `false` to disable), `trusted` (default `false`; HTML is sanitized unless `true`), `includeDrafts` (defaults to `true` in `prunelle dev` / `testApp({ dev: true })` and `false` in `prunelle build` / production; pass `false` to hide drafts in dev too; RSS feeds always leave drafts out), `sort(a, b)` (default newest `date` first, then `slug`).
+- Direct options: `highlight(code, lang)`, `components` (MDX-lite TSX components usable inside Markdown), `headingLinks` (`true` wraps `h2`–`h6` in `#id` anchor links), `resolveImage` (auto-wired with `@prunellejs/images`; pass `false` to disable), `trusted` (default `false`; HTML is sanitized unless `true`), `includeDrafts` (defaults to `true` in `prunelle dev` / `testApp({ dev: true })` and `false` in `prunelle build` / production; RSS feeds always leave drafts out), `sort(a, b)` (default newest `date` first, then `slug`).
+
+## Caching (Loader-Backed Collections)
+
+- During `prunelle build` / prerendering: `load()` is cached per `(build, locale)` so it runs **once** across `paths()`, prerendered pages, and feeds.
+- At runtime: `load()` is cached per request (`currentRequest()?.ctx`), so layout, `load()`, and page share one fetch while the next request gets fresh data.
+- Call `col.clearCache()` to drop cached entries.
 
 ## Collection & Entry API
 
-- `col.all(locale?)`: sorted `ContentEntry<TData>[]`.
-- `col.get(slug, locale?)`: O(1) lookup (`ContentEntry<TData> | undefined`).
+- `col.all(locale?)`: sorted `ContentEntry<TData>[]` (or `Promise<...>` for `AsyncCollection`).
+- `col.get(slug, locale?)`: `ContentEntry<TData> | undefined` (O(1) direct lookup for file collections; `Promise<...>` for `AsyncCollection`).
 - `col.byTag(tag, locale?)`: entries whose `data.tags` includes `tag`.
 - `col.paths(prefix?, locale?)`: URL list for `export const prerender = true; export const paths = () => col.paths('/blog')`.
 - `col.clearCache()`: drops cached entries.
@@ -25,19 +36,35 @@
 
 ## Plugin Setup (`content({ feeds?, collections? })`)
 
-- Register `content(...)` in `prunelle.config.ts` to auto-discover collections for `prunelle check` frontmatter validation and `prunelle dev` file watching.
-- `feeds`: array of `RssFeedConfig` (`{ path? ('/rss.xml'), title, description, site? (inherits PrunelleConfig.site), collection, locale?, linkPrefix?, mapItem? }`). Emitted as static public files in `build()` and served with `ETag`/`304` on `GET <path>` in `server()`. A feed with no `site` of its own or in `PrunelleConfig` refuses a production start (`requires`).
+- Register `content(...)` in `prunelle.config.ts` to auto-discover file-backed and loader-backed collections for `prunelle check`, `prunelle dev` file watching, and `CONTENT_COLLECTIONS_SERVICE` (provided in `build`, `afterPrerender`, `server`, and `check` for downstream plugins).
+- `feeds`: array of `RssFeedConfig` (`{ path? ('/rss.xml'), title, description, site? (inherits PrunelleConfig.site), collection, locale?, linkPrefix?, mapItem? }`), supporting both file-backed and loader-backed collections. Emitted as static public files in `build()` and served with `ETag`/`304` on `GET <path>` in `server()`. Use `renderRss()` for synchronous file collections and `await renderRssAsync()` for either.
 
 ## Snippets
 
 ```ts
-// src/content.ts
+// src/content.ts — file-backed collection
 import { defineCollection } from '@prunellejs/content'
 
 export const posts = defineCollection({
   dir: 'src/content/posts',
   headingLinks: true,
   render: async () => ({ highlight: (await import('./highlight')).highlight }),
+})
+
+// src/cms.ts — headless CMS collection
+export const articles = defineCollection({
+  name: 'articles',
+  schema: articleSchema,
+  async load() {
+    const res = await fetch(`${process.env.CMS_URL}/items/articles?filter[status][_eq]=published`)
+    const { data } = await res.json() as { data: Array<{ id: string, slug: string, title: string, published_at: string, body: string }> }
+    return data.map(row => ({
+      id: row.id,
+      slug: row.slug,
+      data: { title: row.title, date: row.published_at },
+      body: row.body,
+    }))
+  },
 })
 ```
 

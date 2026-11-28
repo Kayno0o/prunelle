@@ -1,0 +1,213 @@
+// Built-in HTTP transports (Resend, Postmark) and `MAIL_URL` transport parser (`smtp://`, `smtps://`, `resend://`, `postmark://`).
+
+import type { MailTransport, SentMail } from './types'
+import { smtp } from './smtp'
+import { MailNotConfiguredError } from './types'
+
+const DEFAULT_HTTP_TIMEOUT_MS = 10_000
+
+export interface ResendOptions {
+  apiKey?: string | undefined
+  endpoint?: string | undefined
+  timeoutMs?: number | undefined
+  retries?: number | undefined
+}
+
+export interface PostmarkOptions {
+  serverToken?: string | undefined
+  endpoint?: string | undefined
+  timeoutMs?: number | undefined
+  retries?: number | undefined
+  messageStream?: string | undefined
+}
+
+/** The wait before retry `attempt` (0-based): the answer's `retry-after` when it gives one, else 0.5 s doubling, never past 5 s. */
+function retryDelayMs(res: Response, attempt: number): number {
+  const seconds = Number(res.headers.get('retry-after'))
+  return Math.min(Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 500 * 2 ** attempt, 5_000)
+}
+
+async function sendJsonWithRetry(params: {
+  provider: string
+  endpoint: string
+  headers: Record<string, string>
+  body: string
+  timeoutMs: number
+  retries: number
+}): Promise<void> {
+  const { provider, endpoint, headers, body, timeoutMs, retries } = params
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body,
+      ...(timeoutMs > 0 ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
+    })
+    if (res.ok)
+      return
+    const text = await res.text()
+    if ((res.status !== 429 && res.status < 500) || attempt >= retries)
+      throw new Error(`@prunellejs/mail (${provider}): HTTP ${res.status}: ${text}`)
+    await Bun.sleep(retryDelayMs(res, attempt))
+  }
+}
+
+/** Zero-dependency Resend HTTP transport using native fetch(); a 429 or 5xx answer is retried `retries` times (default 2) under the mail's id as idempotency key, so a retry never sends twice. */
+export function resend(options: ResendOptions = {}): MailTransport {
+  const endpoint = options.endpoint ?? 'https://api.resend.com/emails'
+  const timeoutMs = options.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS
+  const retries = options.retries ?? 2
+  return {
+    async send(mail: SentMail) {
+      const apiKey = options.apiKey ?? process.env.RESEND_API_KEY
+      if (!apiKey)
+        throw new MailNotConfiguredError('RESEND_API_KEY is not set')
+      const body = JSON.stringify({
+        from: mail.from,
+        to: mail.to,
+        reply_to: mail.replyTo,
+        subject: mail.subject,
+        text: mail.text,
+        html: mail.html,
+      })
+      await sendJsonWithRetry({
+        provider: 'resend',
+        endpoint,
+        headers: {
+          'authorization': `Bearer ${apiKey}`,
+          'content-type': 'application/json',
+          'idempotency-key': mail.id,
+        },
+        body,
+        timeoutMs,
+        retries,
+      })
+    },
+  }
+}
+
+/** Zero-dependency Postmark HTTP transport using native fetch(); retries 429 and 5xx answers like `resend()`. */
+export function postmark(options: PostmarkOptions = {}): MailTransport {
+  const endpoint = options.endpoint ?? 'https://api.postmarkapp.com/email'
+  const timeoutMs = options.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS
+  const retries = options.retries ?? 2
+  return {
+    async send(mail: SentMail) {
+      const serverToken = options.serverToken ?? process.env.POSTMARK_SERVER_TOKEN
+      if (!serverToken)
+        throw new MailNotConfiguredError('POSTMARK_SERVER_TOKEN is not set')
+      const body = JSON.stringify({
+        From: mail.from,
+        To: mail.to.join(', '),
+        ...(mail.replyTo !== undefined ? { ReplyTo: mail.replyTo } : {}),
+        Subject: mail.subject,
+        ...(mail.text !== undefined ? { TextBody: mail.text } : {}),
+        ...(mail.html !== undefined ? { HtmlBody: mail.html } : {}),
+        ...(options.messageStream !== undefined ? { MessageStream: options.messageStream } : {}),
+      })
+      await sendJsonWithRetry({
+        provider: 'postmark',
+        endpoint,
+        headers: {
+          'accept': 'application/json',
+          'content-type': 'application/json',
+          'x-postmark-server-token': serverToken,
+        },
+        body,
+        timeoutMs,
+        retries,
+      })
+    },
+  }
+}
+
+function parseOptionalNumber(raw: string | null, label: string): number | undefined {
+  if (raw === null || raw === '')
+    return undefined
+  const num = Number(raw)
+  if (!Number.isFinite(num) || num < 0)
+    throw new RangeError(`@prunellejs/mail: invalid ${label} "${raw}" in MAIL_URL`)
+  return num
+}
+
+/** Extracts a case-preserving credential and optional custom endpoint from `resend://<key>` or `resend://:<key>@host/path`. */
+function parseApiUrl(
+  rawUrl: string,
+  parsed: URL,
+  scheme: string,
+  defaultHost: string,
+  defaultPath: string,
+): { token: string, endpoint: string | undefined, timeoutMs: number | undefined, retries: number | undefined } {
+  const afterScheme = rawUrl.slice(`${scheme}//`.length)
+  const endIdx = afterScheme.search(/[/?#]/)
+  const authority = endIdx === -1 ? afterScheme : afterScheme.slice(0, endIdx)
+  const queryEndpoint = parsed.searchParams.get('endpoint') ?? undefined
+  const timeoutMs = parseOptionalNumber(parsed.searchParams.get('timeoutMs'), 'timeoutMs')
+  const retries = parseOptionalNumber(parsed.searchParams.get('retries'), 'retries')
+
+  let token: string
+  let endpoint = queryEndpoint
+
+  if (authority.includes('@')) {
+    token = decodeURIComponent(parsed.password || parsed.username)
+    if (endpoint === undefined && parsed.hostname.length > 0 && (parsed.hostname !== defaultHost || parsed.port !== '' || (parsed.pathname !== '' && parsed.pathname !== '/'))) {
+      const proto = parsed.searchParams.get('insecure') === 'true' ? 'http:' : 'https:'
+      const path = parsed.pathname === '' || parsed.pathname === '/' ? defaultPath : parsed.pathname
+      endpoint = `${proto}//${parsed.host}${path}`
+    }
+  }
+  else {
+    token = decodeURIComponent(authority)
+  }
+
+  if (token.length === 0)
+    throw new RangeError(`@prunellejs/mail: ${scheme}// URL is missing its API key / token`)
+
+  return { token, endpoint, timeoutMs, retries }
+}
+
+/** Builds a `MailTransport` from a `MAIL_URL` connection string (`smtp://`, `smtps://`, `resend://`, or `postmark://`). */
+export function transportFromUrl(url: string): MailTransport {
+  const trimmed = url.trim()
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  }
+  catch {
+    throw new RangeError(`@prunellejs/mail: invalid MAIL_URL "${url}"`)
+  }
+
+  const protocol = parsed.protocol.toLowerCase()
+
+  if (protocol === 'smtp:' || protocol === 'smtps:') {
+    const secure = protocol === 'smtps:'
+    const host = parsed.hostname
+    if (host.length === 0)
+      throw new RangeError(`@prunellejs/mail: ${protocol}// URL is missing a hostname`)
+    const port = parsed.port !== '' ? Number(parsed.port) : (secure ? 465 : 587)
+    if (!Number.isInteger(port) || port < 1 || port > 65535)
+      throw new RangeError(`@prunellejs/mail: invalid SMTP port "${parsed.port}" in MAIL_URL`)
+    const tlsParam = parsed.searchParams.get('tls') ?? parsed.searchParams.get('starttls')
+    const requireTls = tlsParam === 'true' || tlsParam === '1'
+    const disableStartTls = tlsParam === 'false' || tlsParam === '0'
+    const rejectUnauthorized = parsed.searchParams.get('rejectUnauthorized') !== 'false'
+    const user = parsed.username !== '' ? decodeURIComponent(parsed.username) : undefined
+    const pass = parsed.password !== '' ? decodeURIComponent(parsed.password) : undefined
+    const ehloHost = parsed.searchParams.get('ehloHost') ?? undefined
+    const timeoutMs = parseOptionalNumber(parsed.searchParams.get('timeoutMs'), 'timeoutMs')
+    return smtp({ host, port, secure, requireTls, disableStartTls, rejectUnauthorized, user, pass, ehloHost, timeoutMs })
+  }
+
+  if (protocol === 'resend:') {
+    const { token, endpoint, timeoutMs, retries } = parseApiUrl(trimmed, parsed, 'resend:', 'api.resend.com', '/emails')
+    return resend({ apiKey: token, endpoint, timeoutMs, retries })
+  }
+
+  if (protocol === 'postmark:') {
+    const { token, endpoint, timeoutMs, retries } = parseApiUrl(trimmed, parsed, 'postmark:', 'api.postmarkapp.com', '/email')
+    const messageStream = parsed.searchParams.get('stream') ?? parsed.searchParams.get('messageStream') ?? undefined
+    return postmark({ serverToken: token, endpoint, timeoutMs, retries, messageStream })
+  }
+
+  throw new RangeError(`@prunellejs/mail: unsupported MAIL_URL protocol "${parsed.protocol}" (expected smtp:, smtps:, resend:, or postmark:)`)
+}

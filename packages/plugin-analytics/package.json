@@ -1,0 +1,27 @@
+{
+  "name": "@prunellejs/analytics",
+  "version": "0.4.0",
+  "description": "CNIL-compliant server-side first-party audience measurement, custom events, and optional Web Vitals plugin for Prunelle",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "src",
+    "llms.txt"
+  ],
+  "exports": {
+    ".": "./src/index.ts",
+    "./client": "./src/client.ts"
+  },
+  "engines": {
+    "bun": ">=1.4.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Kayno0o/prunelle",
+    "directory": "packages/plugin-analytics"
+  },
+  "peerDependencies": {
+    "prunelle": "^0.4.0"
+  }
+}

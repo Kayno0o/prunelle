@@ -92,7 +92,9 @@ describe('Plugin ordering, definePlugin & locals validation (#3550)', () => {
 
   it('every ecosystem plugin uses definePlugin', () => {
     const pluginFiles = [
+      'packages/plugin-analytics/src/index.ts',
       'packages/plugin-auth/src/index.ts',
+      'packages/plugin-cms/src/index.ts',
       'packages/plugin-content/src/index.ts',
       'packages/plugin-i18n/src/index.ts',
       'packages/plugin-icons/src/plugin.ts',
@@ -100,6 +102,7 @@ describe('Plugin ordering, definePlugin & locals validation (#3550)', () => {
       'packages/plugin-live/src/index.ts',
       'packages/plugin-mail/src/index.ts',
       'packages/plugin-mcp/src/index.ts',
+      'packages/plugin-search/src/index.ts',
       'packages/plugin-seo/src/index.ts',
       'packages/plugin-spa/src/index.ts',
       'packages/plugin-tailwind/src/index.ts',

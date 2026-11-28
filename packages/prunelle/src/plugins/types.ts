@@ -56,6 +56,8 @@ export interface BuildPluginContext {
 export interface FinalizeBuildContext {
   readonly root: string
   readonly outDir: string
+  /** Base directory that `route.prerendered` relative paths resolve against (equals `stageDir` in `--static`, `outDir` otherwise). */
+  readonly prerenderDir?: string | undefined
   readonly assetPrefix: string
   readonly site?: string | undefined
   readonly minify: boolean
@@ -84,6 +86,10 @@ export interface CheckPluginContext {
   error(message: string): void
   /** Report what may be intended but usually is not; `prunelle check --strict` fails on it. */
   warn(message: string): void
+  /** Register a check-scoped service for downstream plugins. */
+  provide?<T>(key: ServiceKey<T>, value: T): void
+  /** Look up a check-scoped service registered by an earlier plugin. */
+  inject?<T>(key: ServiceKey<T>): T | undefined
 }
 
 export interface RequiresPluginContext {

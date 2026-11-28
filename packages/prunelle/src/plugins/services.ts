@@ -1,5 +1,7 @@
 // Service keys: `serviceKey` for any plugin, and the keys shared between two plugins, kept in core as contracts so neither depends on the other.
 
+import type { StandardSchemaV1 } from '../server/standard-schema'
+
 declare const SERVICE_TYPE: unique symbol
 
 /** Names a service and the type of its value; `provide` and `inject` take one instead of a string. */
@@ -33,3 +35,51 @@ export interface ContentImageResult {
 export type ContentImageResolver = (src: string, file: string | undefined) => ContentImageResult | string | undefined
 
 export const CONTENT_IMAGE_RESOLVER_SERVICE = serviceKey<ContentImageResolver>('prunelle.content.imageResolver')
+
+export interface ContentCollectionEntrySummary {
+  readonly slug: string
+  readonly locale?: string | undefined
+  readonly file?: string | undefined
+  readonly data: Record<string, unknown>
+  readonly body: string
+}
+
+export interface ContentCollectionDescriptor {
+  /** Collection identifier (directory basename or explicit name). */
+  readonly name: string
+  /** Optional URL prefix registered via feeds or collection config (e.g. '/blog'). */
+  readonly linkPrefix?: string | undefined
+  /** Absolute directory path for file-backed collections; undefined for loader-backed collections. */
+  readonly dir?: string | undefined
+  readonly localized: boolean
+  readonly defaultLocale: string
+  readonly locales?: readonly string[] | undefined
+  readonly schema?: StandardSchemaV1 | undefined
+  all(locale?: string): readonly ContentCollectionEntrySummary[] | Promise<readonly ContentCollectionEntrySummary[]>
+  get(slug: string, locale?: string): ContentCollectionEntrySummary | undefined | Promise<ContentCollectionEntrySummary | undefined>
+  clearCache(): void
+}
+
+export interface ContentCollectionsService {
+  list(root?: string): readonly ContentCollectionDescriptor[] | Promise<readonly ContentCollectionDescriptor[]>
+  discover?(root: string): Promise<readonly ContentCollectionDescriptor[]>
+}
+
+export const CONTENT_COLLECTIONS_SERVICE = serviceKey<ContentCollectionsService>('prunelle.content.collections')
+
+export interface JobsQueueOptions {
+  attempts?: number | undefined
+  backoff?: 'exponential' | 'fixed' | number | undefined
+}
+
+export interface JobsEnqueueOptions {
+  delay?: number | undefined
+  key?: string | undefined
+}
+
+export interface JobsService {
+  queue<T = unknown>(name: string, handler: (data: T) => void | Promise<void>, options?: JobsQueueOptions): void
+  enqueue<T = unknown>(name: string, data: T, options?: JobsEnqueueOptions): Promise<void> | void
+}
+
+export const JOBS_SERVICE = serviceKey<JobsService>('prunelle.jobs.service')

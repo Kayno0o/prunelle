@@ -9,7 +9,7 @@ Every remaining capability is an opt-in package built strictly on `PrunellePlugi
 
 ## Conventions & ordering
 
-- **Stateless plugins** export a camelCase factory matching the package name: `tailwind()`, `images()`, `i18n()`, `content()`, `seo()`, `spa()`, `regions()`, `mcp()`.
+- **Stateless plugins** export a camelCase factory matching the package name: `tailwind()`, `images()`, `i18n()`, `content()`, `cms()`, `search()`, `analytics()`, `seo()`, `spa()`, `regions()`, `mcp()`.
 - **Stateful service plugins** return one object that is both the plugin and the app handle: `plugins: [auth, mail, rooms]` registers what `createAuth()`, `createMailer()`, and `createRooms()` return.
 - **Client-safe barrels**: `@prunellejs/ui` and `@prunellejs/icons` export only browser-safe components; their build plugins live at `@prunellejs/ui/plugin` (`ui()`) and `@prunellejs/icons/plugin` (`icons()`).
 - **Declarative ordering**: Plugins declare `enforce: 'pre' | 'post'`, `after: ['...']`, `providesLocals`, and `readsLocals`. Core sorts plugins deterministically (`pre` → normal → `post`, respecting `after`), rejects duplicate plugin names, catches typo'd `after` names, and fails startup if a reader runs before its `providesLocals` provider.
@@ -34,22 +34,36 @@ i18n({
 
 ## `@prunellejs/mail`
 
-Send transactional email through Resend or any custom `MailTransport`, with a dev-only outbox preview at `/_pru/mail` (and `/_pru/mail.json`):
+Write emails as standard Prunelle TSX components (auto-rendering HTML and plain text), send over SMTP/SMTPS/Resend/Postmark from a single `MAIL_URL`, retry durably through `@prunellejs/jobs` when registered, and inspect sent mail plus live template previews in dev at `/_pru/mail` (and `/_pru/mail.json`):
 
-```ts
+```tsx
 // src/mail.ts
-import { createMailer, resend } from '@prunellejs/mail'
+import { Button, createMailer, Email, Heading, Section, Text } from '@prunellejs/mail'
+
+export function Welcome({ name, url }: { name: string, url: string }) {
+  return (
+    <Email preview={`Welcome, ${name}`}>
+      <Section>
+        <Heading>Welcome, {name}</Heading>
+        <Text>Your account is ready.</Text>
+        <Button href={url}>Get started</Button>
+      </Section>
+    </Email>
+  )
+}
 
 export const mail = createMailer({
   from: 'hello@example.com',
-  // Omit transport to auto-use RESEND_API_KEY when set
-  transport: process.env.RESEND_API_KEY ? resend() : undefined,
+  // Picks smtp://, smtps://, resend://, or postmark:// from MAIL_URL (falls back to RESEND_API_KEY)
+  previews: [{ name: 'Welcome', subject: 'Welcome!', render: () => <Welcome name="Ada" url="https://example.com" /> }],
 })
 ```
 
-Register `mail` in `prunelle.config.ts`. In development and tests, sent messages are recorded in `mail.outbox` and rendered at `/_pru/mail`. In `NODE_ENV=production`, preview routes are never mounted and no outbox copy is retained in memory.
+Send components directly with `await mail.send({ to, subject: 'Welcome!', body: <Welcome name="Ada" url="https://example.com" /> })`. Both `html` and a plain-text fallback are rendered automatically; Outlook MSO wrappers and `@media (prefers-color-scheme: dark)` styling are built into `Email`, `Section`, `Heading`, `Text`, `Button`, `Divider`, `Footer`, and `Link`.
 
-`resend()` retries `429` and `5xx` responses twice using the server's wait interval, sending the message ID as an idempotency key so retried mail is never delivered twice (`retries: 0` disables retries).
+- **Transports (`MAIL_URL`)**: `smtp://[user:pass@]host[:port]` (STARTTLS + `AUTH PLAIN`/`LOGIN` on Bun sockets, zero npm deps), `smtps://[user:pass@]host[:port]`, `resend://<apiKey>`, and `postmark://<serverToken>`, or pass `smtp()`, `resend()`, `postmark()`, or `transportFromUrl()` explicitly.
+- **Retries**: `resend()` and `postmark()` retry `429`/`5xx` responses twice (`retries: 0` disables). When `@prunellejs/jobs` is also registered in `prunelle.config.ts`, failed sends enqueue a durable retry job keyed by `mail.id`.
+- **Dev outbox & previews**: Register `mail` in `prunelle.config.ts`. In development and tests, `/_pru/mail` lists both registered component previews (HTML + plain text) and sent messages in `mail.outbox`. In `NODE_ENV=production`, preview routes are never mounted and no outbox copy is kept in memory.
 
 ## `@prunellejs/icons`
 

@@ -1,0 +1,812 @@
+import type { ContentCollectionDescriptor, ContentCollectionEntrySummary, PrunellePlugin } from 'prunelle/config'
+import type { StandardSchemaV1 } from 'prunelle/server'
+import { afterAll, describe, expect, it } from 'bun:test'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join, relative } from 'node:path'
+import { tmpdir } from 'node:os'
+import { CONTENT_COLLECTIONS_SERVICE, definePlugin } from 'prunelle/config'
+import { cms } from '../../plugin-cms/src/index'
+import { content, defineCollection } from '../../plugin-content/src/index'
+import { build } from '../src/build/index'
+import { checkProject } from '../src/cli/check'
+import { createServer } from '../src/server/index'
+import { testApp } from '../src/test/index'
+
+const tempDirs: string[] = []
+function makeTemp(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  tempDirs.push(dir)
+  return dir
+}
+
+afterAll(() => {
+  for (const dir of tempDirs)
+    rmSync(dir, { recursive: true, force: true })
+})
+
+function parseTestFrontmatter(raw: string): { data: Record<string, unknown>, body: string } {
+  const norm = raw.replace(/\r\n/g, '\n')
+  if (!norm.startsWith('---\n'))
+    return { data: {}, body: norm }
+  const end = norm.indexOf('\n---', 4)
+  if (end === -1)
+    return { data: {}, body: norm }
+  const yaml = norm.slice(4, end)
+  const restStart = norm.indexOf('\n', end + 4)
+  const body = restStart === -1 ? '' : norm.slice(restStart + 1).replace(/^\n/, '')
+  const parsed = yaml.trim() === '' ? {} : Bun.YAML.parse(yaml)
+  const data = parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+    ? (parsed as Record<string, unknown>)
+    : {}
+  return { data, body }
+}
+
+function walkMarkdownFiles(dir: string, acc: string[] = []): string[] {
+  if (!existsSync(dir))
+    return acc
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name)
+    if (entry.isDirectory())
+      walkMarkdownFiles(full, acc)
+    else if (entry.name.endsWith('.md'))
+      acc.push(full)
+  }
+  return acc
+}
+
+function makeFileCollection(options: {
+  name: string
+  dir: string
+  localized?: boolean
+  defaultLocale?: string
+  locales?: readonly string[]
+  schema?: StandardSchemaV1
+}): { descriptor: ContentCollectionDescriptor, clearCount: () => number } {
+  let clears = 0
+  const localized = options.localized ?? false
+  const defaultLocale = options.defaultLocale ?? 'en'
+
+  const readEntries = (locale?: string): ContentCollectionEntrySummary[] => {
+    const base = localized ? join(options.dir, locale ?? defaultLocale) : options.dir
+    const files = walkMarkdownFiles(base).sort()
+    return files.map((file) => {
+      const rel = relative(base, file).replaceAll('\\', '/').replace(/\.md$/, '')
+      const { data, body } = parseTestFrontmatter(readFileSync(file, 'utf8'))
+      return {
+        slug: rel,
+        locale: localized ? (locale ?? defaultLocale) : undefined,
+        file,
+        data,
+        body,
+      }
+    })
+  }
+
+  const descriptor: ContentCollectionDescriptor = {
+    name: options.name,
+    dir: options.dir,
+    localized,
+    defaultLocale,
+    locales: options.locales,
+    schema: options.schema,
+    all: locale => readEntries(locale),
+    get: (slug, locale) => readEntries(locale).find(e => e.slug === slug),
+    clearCache() {
+      clears++
+    },
+  }
+  return { descriptor, clearCount: () => clears }
+}
+
+function mockContentPlugin(collections: readonly ContentCollectionDescriptor[]): PrunellePlugin {
+  const service = {
+    list: () => collections,
+    discover: async () => collections,
+  }
+  return definePlugin({
+    name: '@prunellejs/content',
+    check(ctx) {
+      ctx.provide?.(CONTENT_COLLECTIONS_SERVICE, service)
+    },
+    build(ctx) {
+      ctx.provide(CONTENT_COLLECTIONS_SERVICE, service)
+    },
+    server(api) {
+      api.provide(CONTENT_COLLECTIONS_SERVICE, service)
+    },
+  })
+}
+
+function makeRichSchema(): StandardSchemaV1 {
+  const jsonSchema = {
+    type: 'object',
+    required: ['title', 'status', 'rating'],
+    properties: {
+      title: { type: 'string', minLength: 2, description: 'Post headline' },
+      summary: { type: 'string', contentMediaType: 'text/markdown' },
+      date: { type: 'string', format: 'date' },
+      publishedAt: { type: 'string', format: 'date-time' },
+      contactEmail: { type: 'string', format: 'email' },
+      canonicalUrl: { type: 'string', format: 'uri' },
+      status: { type: 'string', enum: ['draft', 'review', 'published'] },
+      priority: { type: 'integer', enum: [1, 2, 3] },
+      featured: { type: 'boolean', default: false },
+      rating: { type: 'number', minimum: 0, maximum: 5 },
+      views: { type: 'integer', minimum: 0 },
+      tags: { type: 'array', items: { type: 'string' } },
+      author: {
+        type: 'object',
+        required: ['name'],
+        properties: {
+          name: { type: 'string' },
+          email: { type: 'string', format: 'email' },
+        },
+      },
+      items: {
+        type: 'array',
+        items: {
+          type: 'object',
+          required: ['title'],
+          properties: {
+            title: { type: 'string' },
+            count: { type: 'integer', minimum: 1 },
+          },
+        },
+      },
+    },
+  }
+
+  return {
+    '~standard': {
+      version: 1,
+      vendor: 'test-json-schema',
+      jsonSchema: {
+        input: () => jsonSchema,
+      },
+      validate(raw: unknown) {
+        const d = (raw ?? {}) as Record<string, unknown>
+        const issues: { message: string, path: { key: string | number }[] }[] = []
+        if (typeof d.title !== 'string' || d.title.trim().length < 2)
+          issues.push({ message: 'Title must be at least 2 characters', path: [{ key: 'title' }] })
+        if (!['draft', 'review', 'published'].includes(String(d.status)))
+          issues.push({ message: 'Invalid status', path: [{ key: 'status' }] })
+        if (typeof d.rating !== 'number' || !Number.isFinite(d.rating) || d.rating < 0 || d.rating > 5)
+          issues.push({ message: 'Rating must be between 0 and 5', path: [{ key: 'rating' }] })
+        if (d.author !== undefined) {
+          const author = d.author as Record<string, unknown>
+          if (typeof author.name !== 'string' || author.name.trim().length === 0)
+            issues.push({ message: 'Author name is required', path: [{ key: 'author' }, { key: 'name' }] })
+        }
+        if (Array.isArray(d.items)) {
+          d.items.forEach((item, idx) => {
+            const row = (item ?? {}) as Record<string, unknown>
+            if (typeof row.title !== 'string' || row.title.trim().length === 0)
+              issues.push({ message: 'Row title is required', path: [{ key: 'items' }, { key: idx }, { key: 'title' }] })
+          })
+        }
+        if (issues.length > 0)
+          return { issues }
+        return { value: d }
+      },
+    },
+  } as unknown as StandardSchemaV1
+}
+
+function makeSimpleApp(root: string): void {
+  mkdirSync(join(root, 'src/routes'), { recursive: true })
+  writeFileSync(join(root, 'src/routes/index.tsx'), 'export default function Home() { return <main><h1>Home</h1></main> }\n')
+}
+
+function postForm(url: string, fields: Record<string, string | string[]>, origin = 'http://localhost'): Request {
+  const form = new FormData()
+  for (const [k, v] of Object.entries(fields)) {
+    if (Array.isArray(v)) {
+      for (const item of v)
+        form.append(k, item)
+    }
+    else {
+      form.set(k, v)
+    }
+  }
+  return new Request(url, {
+    method: 'POST',
+    headers: { origin },
+    body: form,
+  })
+}
+
+describe('@prunellejs/cms — Schema-driven dev CMS', () => {
+  it('lists collections & entries, supports search & localization, renders all field types, creates & edits entries, and handles repeatable rows without JS', async () => {
+    const dir = makeTemp('prunelle-cms-full-')
+    makeSimpleApp(dir)
+
+    const postsDir = join(dir, 'content/posts')
+    mkdirSync(join(postsDir, 'guides'), { recursive: true })
+    writeFileSync(join(postsDir, 'hello.md'), `---
+title: Hello World
+status: published
+rating: 4.5
+featured: true
+date: 2026-11-20
+tags:
+  - bun
+  - prunelle
+author:
+  name: Ada
+  email: ada@example.com
+items:
+  - title: First item
+    count: 1
+  - title: Second item
+    count: 2
+---
+
+Welcome to **Prunelle**.
+`)
+    writeFileSync(join(postsDir, 'guides/intro.md'), `---
+title: Intro Guide
+status: draft
+rating: 3
+---
+
+Nested slug body.
+`)
+
+    const docsDir = join(dir, 'content/docs')
+    mkdirSync(join(docsDir, 'en'), { recursive: true })
+    mkdirSync(join(docsDir, 'fr'), { recursive: true })
+    writeFileSync(join(docsDir, 'en/start.md'), '---\ntitle: Getting Started\n---\nEnglish doc.\n')
+    writeFileSync(join(docsDir, 'fr/start.md'), '---\ntitle: Démarrer\n---\nDoc en français.\n')
+
+    const postsCol = makeFileCollection({ name: 'posts', dir: postsDir, schema: makeRichSchema() })
+    const docsCol = makeFileCollection({ name: 'docs', dir: docsDir, localized: true, defaultLocale: 'en', locales: ['en', 'fr'] })
+    const readonlyCol: ContentCollectionDescriptor = {
+      name: 'remote',
+      localized: false,
+      defaultLocale: 'en',
+      all: () => [{ slug: 'api-item', data: { title: 'Remote Item' }, body: 'Read only' }],
+      get: slug => slug === 'api-item' ? { slug: 'api-item', data: { title: 'Remote Item' }, body: 'Read only' } : undefined,
+      clearCache() {},
+    }
+
+    const app = await testApp({
+      root: dir,
+      dev: true,
+      plugins: [mockContentPlugin([postsCol.descriptor, docsCol.descriptor, readonlyCol]), cms()],
+    })
+
+    // 1. Collection list + RGAA landmarks
+    const indexRes = await app.fetch('/_pru/cms')
+    expect(indexRes.status).toBe(200)
+    const indexHtml = await indexRes.text()
+    expect(indexHtml).toContain('data-pru-cms')
+    expect(indexHtml).toContain('Skip to main content')
+    expect(indexHtml).toContain('<header class="cms-header">')
+    expect(indexHtml).toContain('<nav class="cms-nav" aria-label="CMS navigation">')
+    expect(indexHtml).toContain('<main id="main"')
+    expect(indexHtml).toContain('<h1>Collections</h1>')
+    expect(indexHtml).toContain('posts')
+    expect(indexHtml).toContain('2 entries')
+    expect(indexHtml).toContain('/_pru/cms/posts/new')
+    expect(indexHtml).toContain('read-only')
+
+    // 2. CMS assets load cleanly
+    const cssRes = await app.fetch('/_pru/cms/_assets/cms.css')
+    expect(cssRes.status).toBe(200)
+    expect(cssRes.headers.get('content-type')).toContain('text/css')
+    expect(await cssRes.text()).toContain('[data-pru-cms]')
+
+    const jsRes = await app.fetch('/_pru/cms/_assets/cms.js')
+    expect(jsRes.status).toBe(200)
+    expect(jsRes.headers.get('content-type')).toContain('javascript')
+
+    // 3. Entry list + search filter + localized switch
+    const listRes = await app.fetch('/_pru/cms/posts?q=guide')
+    expect(listRes.status).toBe(200)
+    const listHtml = await listRes.text()
+    expect(listHtml).toContain('Intro Guide')
+    expect(listHtml).not.toContain('Hello World')
+
+    const frRes = await app.fetch('/_pru/cms/docs?locale=fr')
+    expect(frRes.status).toBe(200)
+    const frHtml = await frRes.text()
+    expect(frHtml).toContain('Démarrer')
+    expect(frHtml).not.toContain('Getting Started')
+
+    // 4. Edit page renders every schema field type accurately
+    const editRes = await app.fetch('/_pru/cms/posts/hello')
+    expect(editRes.status).toBe(200)
+    const editHtml = await editRes.text()
+    expect(editHtml).toContain('type="text"')
+    expect(editHtml).toContain('name="title"')
+    expect(editHtml).toContain('value="Hello World"')
+    expect(editHtml).toContain('<textarea id="cms-f-summary" name="summary"')
+    expect(editHtml).toContain('type="date"')
+    expect(editHtml).toContain('type="datetime-local"')
+    expect(editHtml).toContain('type="email"')
+    expect(editHtml).toContain('type="url"')
+    expect(editHtml).toContain('<select id="cms-f-status" name="status"')
+    expect(editHtml).toContain('<option value="published" selected>published</option>')
+    expect(editHtml).toContain('<select id="cms-f-priority" name="priority"')
+    expect(editHtml).toContain('role="switch"')
+    expect(editHtml).toContain('data-ui="switch"')
+    expect(editHtml).toContain('type="number"')
+    expect(editHtml).toContain('step="any"')
+    expect(editHtml).toContain('step="1"')
+    expect(editHtml).toContain('value="bun, prunelle"')
+    expect(editHtml).toContain('<fieldset class="cms-fieldset"')
+    expect(editHtml).toContain('<legend>Author</legend>')
+    expect(editHtml).toContain('name="author.name"')
+    expect(editHtml).toContain('value="Ada"')
+    expect(editHtml).toContain('name="items[0].title"')
+    expect(editHtml).toContain('value="First item"')
+    expect(editHtml).toContain('name="items[1].title"')
+    expect(editHtml).toContain('value="Second item"')
+    expect(editHtml).toContain('name="__body"')
+    expect(editHtml).toContain('Welcome to **Prunelle**.')
+
+    // 5. No-JS repeatable row Add / Remove / Move actions
+    const addRowRes = await app.fetch(postForm('http://localhost/_pru/cms/posts/hello', {
+      title: 'Hello World',
+      status: 'published',
+      rating: '4.5',
+      '__rows:items': '2',
+      'items[0].title': 'First item',
+      'items[0].count': '1',
+      'items[1].title': 'Second item',
+      'items[1].count': '2',
+      __body: 'Body stays',
+      __cms_action: 'add:items',
+    }))
+    expect(addRowRes.status).toBe(200)
+    const addRowHtml = await addRowRes.text()
+    expect(addRowHtml).toContain('name="items[2].title"')
+    expect(addRowHtml).toContain('name="__rows:items" value="3"')
+
+    const moveRowRes = await app.fetch(postForm('http://localhost/_pru/cms/posts/hello', {
+      title: 'Hello World',
+      status: 'published',
+      rating: '4.5',
+      '__rows:items': '2',
+      'items[0].title': 'First item',
+      'items[1].title': 'Second item',
+      __body: 'Body stays',
+      __cms_action: 'up:items:1',
+    }))
+    expect(moveRowRes.status).toBe(200)
+    const moveRowHtml = await moveRowRes.text()
+    expect(moveRowHtml).toContain('name="items[0].title" value="Second item"')
+    expect(moveRowHtml).toContain('name="items[1].title" value="First item"')
+
+    const removeRowRes = await app.fetch(postForm('http://localhost/_pru/cms/posts/hello', {
+      title: 'Hello World',
+      status: 'published',
+      rating: '4.5',
+      '__rows:items': '2',
+      'items[0].title': 'First item',
+      'items[1].title': 'Second item',
+      __body: 'Body stays',
+      __cms_action: 'remove:items:0',
+    }))
+    expect(removeRowRes.status).toBe(200)
+    const removeRowHtml = await removeRowRes.text()
+    expect(removeRowHtml).toContain('name="__rows:items" value="1"')
+    expect(removeRowHtml).toContain('name="items[0].title" value="Second item"')
+
+    // 6. Create new entry -> writes file, clears cache, redirects 303 with ?saved=1
+    const createRes = await app.fetch(postForm('http://localhost/_pru/cms/posts/new', {
+      __slug: 'brand-new',
+      title: 'Brand New Post',
+      summary: 'Short *summary*',
+      date: '2026-11-28',
+      publishedAt: '2026-11-28T10:30',
+      contactEmail: 'team@example.com',
+      canonicalUrl: 'https://example.com/brand-new',
+      status: 'published',
+      priority: '2',
+      featured: 'true',
+      rating: '4.8',
+      views: '42',
+      tags: 'cms, dev, bun',
+      'author.name': 'Grace',
+      'author.email': 'grace@example.com',
+      'items[0].title': 'Alpha',
+      'items[0].count': '3',
+      __body: '# Brand New\n\nWritten from CMS.',
+    }))
+    expect(createRes.status).toBe(303)
+    expect(createRes.headers.get('location')).toBe('/_pru/cms/posts/brand-new?saved=1')
+    expect(postsCol.clearCount()).toBe(1)
+
+    const createdFile = join(postsDir, 'brand-new.md')
+    expect(existsSync(createdFile)).toBe(true)
+    const parsedCreated = parseTestFrontmatter(readFileSync(createdFile, 'utf8'))
+    expect(parsedCreated.data).toEqual({
+      title: 'Brand New Post',
+      summary: 'Short *summary*',
+      date: '2026-11-28',
+      publishedAt: '2026-11-28T10:30',
+      contactEmail: 'team@example.com',
+      canonicalUrl: 'https://example.com/brand-new',
+      status: 'published',
+      priority: 2,
+      featured: true,
+      rating: 4.8,
+      views: 42,
+      tags: ['cms', 'dev', 'bun'],
+      author: { name: 'Grace', email: 'grace@example.com' },
+      items: [{ title: 'Alpha', count: 3 }],
+    })
+    expect(parsedCreated.body.trim()).toBe('# Brand New\n\nWritten from CMS.')
+
+    // Duplicate slug refused with 422
+    const dupRes = await app.fetch(postForm('http://localhost/_pru/cms/posts/new', {
+      __slug: 'brand-new',
+      title: 'Duplicate',
+      status: 'draft',
+      rating: '1',
+      __body: 'Should not overwrite',
+    }))
+    expect(dupRes.status).toBe(422)
+    expect(await dupRes.text()).toContain('already exists')
+
+    // 7. Edit nested slug & localized entry
+    const nestedEditRes = await app.fetch(postForm('http://localhost/_pru/cms/posts/guides/intro', {
+      title: 'Updated Guide',
+      status: 'published',
+      rating: '5',
+      __body: 'Updated nested content.',
+    }))
+    expect(nestedEditRes.status).toBe(303)
+    expect(nestedEditRes.headers.get('location')).toBe('/_pru/cms/posts/guides/intro?saved=1')
+    expect(readFileSync(join(postsDir, 'guides/intro.md'), 'utf8')).toContain('Updated Guide')
+
+    const localizedEditRes = await app.fetch(postForm('http://localhost/_pru/cms/docs/start?locale=fr', {
+      __locale: 'fr',
+      __frontmatter_yaml: 'title: Démarrer Vite',
+      __body: 'Contenu mis à jour.',
+    }))
+    expect(localizedEditRes.status).toBe(303)
+    expect(localizedEditRes.headers.get('location')).toBe('/_pru/cms/docs/start?locale=fr&saved=1')
+    expect(readFileSync(join(docsDir, 'fr/start.md'), 'utf8')).toContain('Démarrer Vite')
+
+    // 8. Read-only collection refuses POST
+    const roRes = await app.fetch(postForm('http://localhost/_pru/cms/remote/new', { __slug: 'x', __body: 'y' }))
+    expect(roRes.status).toBe(403)
+  })
+
+  it('refuses invalid saves with HTTP 422, preserving submitted values and rendering inline per-field errors', async () => {
+    const dir = makeTemp('prunelle-cms-422-')
+    makeSimpleApp(dir)
+    const postsDir = join(dir, 'content/posts')
+    mkdirSync(postsDir, { recursive: true })
+    writeFileSync(join(postsDir, 'existing.md'), '---\ntitle: Original Title\nstatus: draft\nrating: 2\n---\nOriginal body.\n')
+
+    const postsCol = makeFileCollection({ name: 'posts', dir: postsDir, schema: makeRichSchema() })
+    const app = await testApp({
+      root: dir,
+      dev: true,
+      plugins: [mockContentPlugin([postsCol.descriptor]), cms()],
+    })
+
+    const res = await app.fetch(postForm('http://localhost/_pru/cms/posts/existing', {
+      title: 'X',
+      status: 'published',
+      rating: '99',
+      'author.name': '',
+      'author.email': 'ada@example.com',
+      'items[0].title': '',
+      'items[0].count': '2',
+      __body: 'Preserved draft body text',
+    }))
+
+    expect(res.status).toBe(422)
+    const html = await res.text()
+    expect(html).toContain('role="alert"')
+    expect(html).toContain('Title must be at least 2 characters')
+    expect(html).toContain('Rating must be between 0 and 5')
+    expect(html).toContain('Author name is required')
+    expect(html).toContain('Row title is required')
+    expect(html).toContain('aria-invalid="true"')
+    expect(html).toContain('aria-describedby=')
+    // Submitted values preserved
+    expect(html).toContain('value="X"')
+    expect(html).toContain('value="99"')
+    expect(html).toContain('Preserved draft body text')
+    // Disk was NOT modified
+    expect(readFileSync(join(postsDir, 'existing.md'), 'utf8')).toContain('Original Title')
+  })
+
+  it('enforces guard (false -> 403, Response -> redirect) and CSRF on POST routes', async () => {
+    const dir = makeTemp('prunelle-cms-guard-')
+    makeSimpleApp(dir)
+    const postsDir = join(dir, 'content/posts')
+    mkdirSync(postsDir, { recursive: true })
+    const postsCol = makeFileCollection({ name: 'posts', dir: postsDir, schema: makeRichSchema() })
+
+    const app403 = await testApp({
+      root: dir,
+      dev: true,
+      plugins: [
+        mockContentPlugin([postsCol.descriptor]),
+        cms({ guard: ctx => ctx.request.headers.get('x-admin') === '1' }),
+      ],
+    })
+
+    expect((await app403.fetch('/_pru/cms')).status).toBe(403)
+    expect((await app403.fetch('/_pru/cms/_assets/cms.css')).status).toBe(403)
+    expect((await app403.fetch(new Request('http://localhost/_pru/cms', { headers: { 'x-admin': '1' } }))).status).toBe(200)
+
+    // Cross-origin POST is blocked by CSRF before handler
+    const csrfRes = await app403.fetch(new Request('http://localhost/_pru/cms/_preview', {
+      method: 'POST',
+      headers: {
+        'x-admin': '1',
+        'origin': 'https://evil.example',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ markdown: '# Hi' }),
+    }))
+    expect(csrfRes.status).toBe(403)
+
+    // Guard returning a redirect Response
+    const appRedirect = await testApp({
+      root: dir,
+      dev: true,
+      plugins: [
+        mockContentPlugin([postsCol.descriptor]),
+        cms({
+          basePath: '/_admin/cms',
+          guard: ctx => ctx.redirect('/login', 302),
+        }),
+      ],
+    })
+    const redirRes = await appRedirect.fetch('/_admin/cms')
+    expect(redirRes.status).toBe(302)
+    expect(redirRes.headers.get('location')).toBe('/login')
+  })
+
+  it('refuses path traversal in slug and locale (400/403) and never writes outside collection dir', async () => {
+    const dir = makeTemp('prunelle-cms-traversal-')
+    makeSimpleApp(dir)
+    const postsDir = join(dir, 'content/posts')
+    mkdirSync(join(postsDir, 'en'), { recursive: true })
+    const postsCol = makeFileCollection({
+      name: 'posts',
+      dir: postsDir,
+      localized: true,
+      defaultLocale: 'en',
+      locales: ['en', 'fr'],
+    })
+
+    const app = await testApp({
+      root: dir,
+      dev: true,
+      plugins: [mockContentPlugin([postsCol.descriptor]), cms()],
+    })
+
+    for (const badSlug of ['../escape', 'sub/../../escape', '/etc/passwd', 'a\\b', '..']) {
+      const res = await app.fetch(postForm('http://localhost/_pru/cms/posts/new', {
+        __slug: badSlug,
+        __locale: 'en',
+        __frontmatter_yaml: 'title: Evil',
+        __body: 'boom',
+      }))
+      expect([400, 403]).toContain(res.status)
+    }
+
+    const badLocaleRes = await app.fetch(postForm('http://localhost/_pru/cms/posts/new', {
+      __slug: 'safe',
+      __locale: '../../etc',
+      __frontmatter_yaml: 'title: Evil',
+      __body: 'boom',
+    }))
+    expect([400, 403]).toContain(badLocaleRes.status)
+
+    const badQueryLocaleRes = await app.fetch('/_pru/cms/posts?locale=../secret')
+    expect([400, 403]).toContain(badQueryLocaleRes.status)
+
+    expect(existsSync(join(dir, 'content/escape.md'))).toBe(false)
+    expect(existsSync(join(dir, 'escape.md'))).toBe(false)
+  })
+
+  it('renders sanitized Markdown previews at POST /_pru/cms/_preview', async () => {
+    const dir = makeTemp('prunelle-cms-preview-')
+    makeSimpleApp(dir)
+    const app = await testApp({
+      root: dir,
+      dev: true,
+      plugins: [mockContentPlugin([]), cms()],
+    })
+
+    const res = await app.fetch(new Request('http://localhost/_pru/cms/_preview', {
+      method: 'POST',
+      headers: {
+        'origin': 'http://localhost',
+        'content-type': 'application/json',
+        'accept': 'text/html',
+      },
+      body: JSON.stringify({
+        markdown: '# Hello\n\n**Bold** and [safe](https://example.com) and [bad](javascript:alert(1))\n\n<script>alert(1)</script><img src="x" onerror="alert(2)">',
+      }),
+    }))
+    expect(res.status).toBe(200)
+    const html = await res.text()
+    expect(html).toContain('<h1>Hello</h1>')
+    expect(html).toContain('<strong>Bold</strong>')
+    expect(html).toContain('href="https://example.com"')
+    expect(html).not.toContain('<script')
+    expect(html).not.toContain('alert(1)')
+    expect(html).not.toContain('onerror')
+    expect(html).not.toContain('javascript:')
+  })
+
+  it('reports missing JSON Schema output and unsupported field constructs in prunelle check', async () => {
+    const dir = makeTemp('prunelle-cms-check-')
+    makeSimpleApp(dir)
+    const cmsImport = join(process.cwd(), 'packages/plugin-cms/src/index.ts')
+    const configImport = join(process.cwd(), 'packages/prunelle/src/plugins/public.ts')
+
+    writeFileSync(join(dir, 'prunelle.config.ts'), `
+import { CONTENT_COLLECTIONS_SERVICE, defineConfig, definePlugin } from ${JSON.stringify(configImport)}
+import { cms } from ${JSON.stringify(cmsImport)}
+
+const noJsonSchema = {
+  '~standard': { version: 1, vendor: 'plain', validate: (v: unknown) => ({ value: v }) },
+}
+
+const unsupportedFieldsSchema = {
+  '~standard': { version: 1, vendor: 'custom', validate: (v: unknown) => ({ value: v }) },
+  jsonSchema: {
+    type: 'object',
+    properties: {
+      title: { type: 'string' },
+      maybeNote: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+      mixedUnion: { oneOf: [{ type: 'string' }, { type: 'number' }] },
+      matrix: { type: 'array', items: { type: 'array', items: { type: 'string' } } },
+      mystery: { description: 'no type or enum' },
+      openBag: { type: 'object' },
+    },
+  },
+}
+
+const supportedToJsonSchema = {
+  '~standard': { version: 1, vendor: 'custom', validate: (v: unknown) => ({ value: v }) },
+  toJSONSchema: () => ({
+    type: 'object',
+    $defs: { Link: { type: 'string', format: 'uri' } },
+    properties: {
+      title: { type: 'string' },
+      homepage: { $ref: '#/$defs/Link' },
+    },
+  }),
+}
+
+const cols = [
+  { name: 'opaque', dir: ${JSON.stringify(join(dir, 'content/opaque'))}, localized: false, defaultLocale: 'en', schema: noJsonSchema, all: () => [], get: () => undefined, clearCache() {} },
+  { name: 'broken', dir: ${JSON.stringify(join(dir, 'content/broken'))}, localized: false, defaultLocale: 'en', schema: unsupportedFieldsSchema, all: () => [], get: () => undefined, clearCache() {} },
+  { name: 'valid', dir: ${JSON.stringify(join(dir, 'content/valid'))}, localized: false, defaultLocale: 'en', schema: supportedToJsonSchema, all: () => [], get: () => undefined, clearCache() {} },
+]
+
+export default defineConfig({
+  plugins: [
+    definePlugin({
+      name: '@prunellejs/content',
+      check(ctx) {
+        ctx.provide?.(CONTENT_COLLECTIONS_SERVICE, { list: () => cols, discover: async () => cols })
+      },
+    }),
+    cms(),
+  ],
+})
+`)
+
+    const res = await checkProject(dir, { skipTypecheck: true })
+    expect(res.ok).toBe(false)
+    const joined = res.errors.join('\n')
+    expect(joined).toContain('collection "opaque"')
+    expect(joined).toContain('JSON Schema')
+    expect(joined).toContain('collection "broken" field "mixedUnion"')
+    expect(joined).toContain('collection "broken" field "matrix"')
+    expect(joined).toContain('collection "broken" field "mystery"')
+    expect(joined).toContain('collection "broken" field "openBag"')
+    // Supported nullable union and $ref must NOT be flagged
+    expect(joined).not.toContain('maybeNote')
+    expect(joined).not.toContain('collection "valid"')
+  })
+
+  it('mounts nothing when dev is false and emits nothing on --static build with 0 B public page impact', async () => {
+    const dir = makeTemp('prunelle-cms-prod-')
+    makeSimpleApp(dir)
+    const postsDir = join(dir, 'content/posts')
+    mkdirSync(postsDir, { recursive: true })
+    writeFileSync(join(postsDir, 'p1.md'), '---\ntitle: Hello\n---\nBody\n')
+    const postsCol = makeFileCollection({ name: 'posts', dir: postsDir, schema: makeRichSchema() })
+
+    const plugins = [mockContentPlugin([postsCol.descriptor]), cms()]
+
+    // Production server (dev: false)
+    await build({ root: dir, plugins })
+    const server = await createServer({ root: dir, dev: false, plugins })
+    try {
+      expect((await server.handle(new Request('http://localhost/'))).status).toBe(200)
+      expect((await server.handle(new Request('http://localhost/_pru/cms'))).status).toBe(404)
+      expect((await server.handle(new Request('http://localhost/_pru/cms/posts'))).status).toBe(404)
+      expect((await server.handle(new Request('http://localhost/_pru/cms/_assets/cms.css'))).status).toBe(404)
+      expect((await server.handle(new Request('http://localhost/_pru/cms/_preview', { method: 'POST', headers: { origin: 'http://localhost' }, body: '{}' }))).status).toBe(404)
+
+      // Public HTML page has zero CMS assets / scripts (exact 0 B difference vs without cms())
+      const homeHtml = await (await server.handle(new Request('http://localhost/'))).text()
+      expect(homeHtml).not.toContain('cms.css')
+      expect(homeHtml).not.toContain('cms.js')
+      expect(homeHtml).not.toContain('data-pru-cms')
+      expect(homeHtml).not.toContain('type="module"')
+      expect(homeHtml).not.toContain('<script src=')
+    }
+    finally {
+      await server.dispose?.()
+    }
+
+    // --static build succeeds cleanly and emits zero CMS files (exact 0 B difference vs baseline)
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export const prerender = true\nexport default function Home() { return <main><h1>Home</h1></main> }\n')
+    const staticOut = join(dir, 'dist-static')
+    const staticBase = join(dir, 'dist-static-base')
+    await build({ root: dir, outDir: staticOut, static: true, plugins })
+    await build({ root: dir, outDir: staticBase, static: true, plugins: [mockContentPlugin([postsCol.descriptor])] })
+    expect(existsSync(join(staticOut, 'index.html'))).toBe(true)
+    expect(existsSync(join(staticOut, '_pru/cms'))).toBe(false)
+    const staticHtml = readFileSync(join(staticOut, 'index.html'), 'utf8')
+    const baselineHtml = readFileSync(join(staticBase, 'index.html'), 'utf8')
+    expect(staticHtml).toBe(baselineHtml)
+    expect(staticHtml).not.toContain('cms.css')
+    expect(staticHtml).not.toContain('cms.js')
+  })
+
+  it('integrates end-to-end with real @prunellejs/content defineCollection() and content() plugin', async () => {
+    const dir = makeTemp('prunelle-cms-real-content-')
+    makeSimpleApp(dir)
+    const blogDir = join(dir, 'content/articles')
+    mkdirSync(blogDir, { recursive: true })
+    writeFileSync(join(blogDir, 'launch.md'), `---
+title: Launch Day
+status: draft
+rating: 5
+---
+
+Initial launch post.
+`)
+
+    const articles = defineCollection({
+      dir: blogDir,
+      schema: makeRichSchema(),
+    })
+
+    const app = await testApp({
+      root: dir,
+      dev: true,
+      plugins: [content({ collections: [articles] }), cms()],
+    })
+
+    const listRes = await app.fetch('/_pru/cms')
+    expect(listRes.status).toBe(200)
+    expect(await listRes.text()).toContain('articles')
+
+    const editRes = await app.fetch('/_pru/cms/articles/launch')
+    expect(editRes.status).toBe(200)
+    expect(await editRes.text()).toContain('Launch Day')
+
+    const saveRes = await app.fetch(postForm('http://localhost/_pru/cms/articles/launch', {
+      title: 'Launch Day Live',
+      status: 'published',
+      rating: '5',
+      __body: 'Updated via real content plugin.',
+    }))
+    expect(saveRes.status).toBe(303)
+    expect(saveRes.headers.get('location')).toBe('/_pru/cms/articles/launch?saved=1')
+
+    // Cache was cleared so articles.get() reflects the edit immediately
+    const updated = articles.get('launch')
+    expect(updated?.data).toMatchObject({ title: 'Launch Day Live', status: 'published', rating: 5 })
+    expect(updated?.body.trim()).toBe('Updated via real content plugin.')
+  })
+})

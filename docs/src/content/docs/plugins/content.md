@@ -1,11 +1,11 @@
 ---
 title: "@prunellejs/content"
-description: Zero-dependency Markdown collections with Bun.markdown and Bun.YAML, Standard Schema frontmatter, Shiki highlighting, MDX-lite TSX, and RSS.
+description: Zero-dependency Markdown collections with Bun.markdown and Bun.YAML, headless CMS loaders, Standard Schema validation, Shiki highlighting, MDX-lite TSX, and RSS.
 section: plugins
 order: 3
 ---
 
-`@prunellejs/content` turns folders of Markdown files into typed, lazy-rendered collections using Bun's native Zig `Bun.markdown.html()` and `Bun.YAML.parse()` — **zero npm Markdown parser dependencies** and **0 KB** of client JS.
+`@prunellejs/content` turns folders of Markdown files — or entries fetched from any headless CMS or database — into typed, lazy-rendered collections using Bun's native Zig `Bun.markdown.html()` and `Bun.YAML.parse()` — **zero npm Markdown parser dependencies** and **0 KB** of client JS.
 
 ## Defining a collection
 
@@ -33,16 +33,84 @@ export const posts = defineCollection({
 
 In your detail route's `load()`, call `await entry.render()` once — `entry.html` and `entry.headings` are then cached synchronously. Routes and config hooks that only read frontmatter (`.all()`, `.paths()`, RSS, sitemaps) never load Shiki or TSX components.
 
+## Loading from a headless CMS (`load`)
+
+Pass `load` instead of `dir` to back a collection with any headless CMS (Directus, Strapi, Sanity, Payload, Ghost), REST API, or database using plain `fetch()` — no SDK required. Every loaded entry passes through the same Standard Schema validation (sync or async), Markdown rendering (`entry.render()`, `entry.html`, `entry.headings`, `wordCount`, `readingMinutes`, `highlight`, `components`), localization, `paths()`, `prunelle check`, and RSS pipeline.
+
+```ts
+// src/cms.ts
+import { defineCollection } from '@prunellejs/content'
+
+interface DirectusArticle {
+  id: string
+  slug: string
+  title: string
+  summary: string
+  published_at: string
+  tags?: string[]
+  body: string
+}
+
+export const articles = defineCollection({
+  name: 'articles',
+  schema: articleSchema,     // Sync or async Standard Schema validator
+  headingLinks: true,
+  async load() {
+    const url = `${process.env.DIRECTUS_URL}/items/articles?filter[status][_eq]=published&fields=id,slug,title,summary,published_at,tags,body`
+    const res = await fetch(url, {
+      headers: { authorization: `Bearer ${process.env.DIRECTUS_TOKEN}` },
+    })
+    if (!res.ok)
+      throw new Error(`Directus returned HTTP ${res.status}`)
+    const { data } = await res.json() as { data: DirectusArticle[] }
+    return data.map(row => ({
+      id: row.id,
+      slug: row.slug,
+      data: {
+        title: row.title,
+        description: row.summary,
+        date: row.published_at,
+        tags: row.tags ?? [],
+      },
+      body: row.body,
+    }))
+  },
+})
+```
+
+`defineCollection({ load })` returns an `AsyncCollection<TData>` whose `all(locale?)`, `get(slug, locale?)`, `byTag(tag, locale?)`, and `paths(prefix?, locale?)` return Promises:
+
+```tsx
+// src/routes/articles/[slug].tsx
+import { notFound } from 'prunelle/server'
+import { articles } from '../../cms'
+
+export const prerender = true
+export function paths() { return articles.paths('/articles') }
+
+export async function load({ params }: { params: { slug: string } }) {
+  const article = await articles.get(params.slug)
+  if (!article) return notFound()
+  await article.render()
+  return { article }
+}
+```
+
+### Caching & localization
+
+- **Build-time caching**: during `prunelle build`, `load()` runs **once per locale** and is shared across `paths()`, all prerendered pages, and RSS feeds.
+- **Per-request caching**: on a running server, `load()` is cached per incoming request — layouts, `load()`, and pages share a single fetch, while the next request reads fresh data from your CMS. Call `articles.clearCache()` to drop any cached entries manually.
+- **Localized CMS entries**: set `localized: true` (and optionally `locales: ['en', 'fr']` for `prunelle check`). Your `load({ locale })` function can query the CMS for that locale directly, or return all locales with `locale` set on each item and Prunelle will filter to the requested locale automatically.
+
 ## Automatic `@prunellejs/images` optimization
 
 When `@prunellejs/images` is enabled in `prunelle.config.ts`, relative Markdown images (`![Diagram](./img/arch.png)`) are automatically optimized using your `images()` widths, formats, quality, and disk cache — no manual `resolveImage` wiring needed. Pass `resolveImage: false` to opt out, or pass a custom `resolveImage` function to override.
 
 ## Fast lazy rendering & O(1) lookup
 
-- `posts.all(locale)`, `posts.byTag(tag, locale)`, and `posts.paths('/posts', locale)` parse frontmatter only. Entries with `draft: true` appear in `prunelle dev` and `testApp({ dev: true })`, and are omitted from `prunelle build` and RSS feeds (pass `includeDrafts: false` to hide drafts in dev too).
-- `entry.html`, `entry.headings`, `entry.wordCount`, and `entry.readingMinutes` render lazily and memoize on first access. Raw HTML inside Markdown is sanitized by default; pass `trusted: true` in collection or `render` options only for author-controlled files that intentionally embed raw HTML.
+- `posts.all(locale)` and `posts.paths('/posts', locale)` parse frontmatter only. Entries with `draft: true` appear in `prunelle dev` and `testApp({ dev: true })`, and are omitted from `prunelle build` and RSS feeds (pass `includeDrafts: false` to hide drafts in dev too).
+- `entry.html` and `entry.headings` render lazily and memoize on first access.
 - `posts.get(slug, locale)` resolves `<dir>/<slug>.md` directly in O(1) without scanning other files in the directory.
-- Low-level helpers `parseFrontmatter()`, `renderMarkdown()`, and `renderRss()` are also exported from `@prunellejs/content` for custom pipelines.
 
 ## Embedded TSX components (MDX-lite)
 
@@ -56,7 +124,7 @@ Supports **bold**, lists, and fenced code blocks inside components.
 
 ## RSS feeds (`content`)
 
-`content({ feeds })` inherits `site` from top-level `prunelle.config.ts` (or accepts a per-feed `site`):
+`content({ feeds })` works with both file-backed and loader-backed collections, inheriting `site` from top-level `prunelle.config.ts` (or accepting a per-feed `site`):
 
 ```ts
 import { content } from '@prunellejs/content'
@@ -78,3 +146,5 @@ export default defineConfig({
   ],
 })
 ```
+
+For manual XML generation outside the plugin, use `renderRss(feed)` for file-backed collections or `await renderRssAsync(feed)` for either file-backed or loader-backed collections.

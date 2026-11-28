@@ -229,12 +229,17 @@ export function createPluginHost(options: PluginHostOptions) {
     },
 
     /** Runs every plugin's `afterPrerender(ctx)`, once `route.prerendered` and prerender-emitted public files are known. */
-    async runAfterPrerender(): Promise<boolean> {
+    async runAfterPrerender(prerenderDir?: string): Promise<boolean> {
       let ran = false
       for (const plugin of plugins) {
         if (plugin.afterPrerender !== undefined) {
           ran = true
-          const ctx: FinalizeBuildContext = { ...shared, publicFiles: options.publicFiles.files, setData: setDataFor(plugin) }
+          const ctx: FinalizeBuildContext = {
+            ...shared,
+            ...(prerenderDir !== undefined ? { prerenderDir } : {}),
+            publicFiles: options.publicFiles.files,
+            setData: setDataFor(plugin),
+          }
           await runPluginHook(plugin, 'afterPrerender', () => plugin.afterPrerender!(ctx))
         }
       }

@@ -1,0 +1,658 @@
+// Tests for @prunellejs/analytics (#11):
+// - Server-side page view forwarding for Plausible, Umami, Matomo, and custom providers with 0 B client JS
+// - Daily-rotating SHA-256 visitor ID (same day = same hash, next day = different hash, no Set-Cookie, IP opt-in only)
+// - First-party CSRF-protected custom events endpoint + trackEvent() client helper respecting ctx.consent
+// - Optional Web Vitals (<1.5 KB script emitted ONLY when enabled, 0 B when omitted)
+// - rgpd/third-party-url stays silent in checkProject()
+
+import { afterAll, describe, expect, test } from 'bun:test'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+const PRUNELLE_PKG_DIR = join(import.meta.dir, '..')
+const ANALYTICS_PKG_DIR = join(import.meta.dir, '../../plugin-analytics')
+
+function linkAnalyticsPackages(dir: string): void {
+  mkdirSync(join(dir, 'node_modules/@prunellejs'), { recursive: true })
+  symlinkSync(PRUNELLE_PKG_DIR, join(dir, 'node_modules/prunelle'), 'dir')
+  symlinkSync(ANALYTICS_PKG_DIR, join(dir, 'node_modules/@prunellejs/analytics'), 'dir')
+}
+
+const EXEC_SCRIPT_RE = /<script\b(?![^>]*type="speculationrules")/i
+import {
+  analytics,
+  buildWebVitalsScript,
+  computeVisitorId,
+  custom,
+  matomo,
+  plausible,
+  umami,
+} from '@prunellejs/analytics'
+import type { AnalyticsEvent, AnalyticsPageview, WebVitalMetric } from '@prunellejs/analytics'
+import { trackEvent } from '@prunellejs/analytics/client'
+import { checkProject } from '../src/cli/check'
+import { testApp } from '../src/test/index'
+
+const tempDirs: string[] = []
+function makeTemp(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  tempDirs.push(dir)
+  return dir
+}
+
+afterAll(() => {
+  for (const d of tempDirs)
+    rmSync(d, { recursive: true, force: true })
+})
+
+interface RecordedFetch {
+  url: string
+  method: string
+  headers: Record<string, string>
+  body: string
+}
+
+function mockFetchTransport(): { calls: RecordedFetch[], fetch: (input: string | URL | Request, init?: RequestInit) => Promise<Response> } {
+  const calls: RecordedFetch[] = []
+  return {
+    calls,
+    async fetch(input, init) {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      const headers: Record<string, string> = {}
+      const raw = new Headers(init?.headers)
+      raw.forEach((v, k) => {
+        headers[k.toLowerCase()] = v
+      })
+      calls.push({
+        url,
+        method: init?.method ?? 'GET',
+        headers,
+        body: typeof init?.body === 'string' ? init.body : '',
+      })
+      return new Response('ok', { status: 202 })
+    },
+  }
+}
+
+function makeBasicApp(prefix: string): string {
+  const dir = makeTemp(prefix)
+  mkdirSync(join(dir, 'src/routes'), { recursive: true })
+  writeFileSync(join(dir, 'src/routes/index.tsx'), `
+export default function Home() {
+  return <main><h1>Home</h1></main>
+}
+`)
+  writeFileSync(join(dir, 'src/routes/about.tsx'), `
+export const prerender = true
+export default function About() {
+  return <main><h1>About</h1></main>
+}
+`)
+  writeFileSync(join(dir, 'src/routes/api.ts'), `
+export function GET() {
+  return Response.json({ ok: true })
+}
+export function POST() {
+  return new Response('<p>posted</p>', { headers: { 'content-type': 'text/html; charset=utf-8' } })
+}
+`)
+  return dir
+}
+
+describe('@prunellejs/analytics server-side page views & providers (#11)', () => {
+  test('Plausible forwards dynamic and prerendered page views with 0 B client JS and skips non-page requests', async () => {
+    const dir = makeBasicApp('prunelle-analytics-plausible-')
+    const transport = mockFetchTransport()
+    const plugin = analytics({
+      provider: plausible({
+        domain: 'example.com',
+        host: 'https://stats.example.com',
+        fetch: transport.fetch,
+      }),
+      secret: 'test-secret-plausible',
+    })
+
+    const app = await testApp({
+      root: dir,
+      site: 'https://example.com',
+      plugins: [plugin],
+    })
+
+    // 0 B of JS emitted for page views: no runtime script, no clientEntry, no vitals asset
+    expect(plugin.clientEntry).toBeUndefined()
+    expect(app.manifest!.runtimeScript).toBeUndefined()
+    expect(app.manifest!.assets.filter(a => a.endsWith('.js'))).toEqual([])
+
+    const homeRes = await app.get('/', {
+      'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/128.0',
+      'referer': 'https://search.example/q',
+    })
+    expect(homeRes.status).toBe(200)
+    expect(homeRes.headers.get('set-cookie')).toBeNull()
+    const homeHtml = await homeRes.text()
+    expect(homeHtml).not.toMatch(EXEC_SCRIPT_RE)
+
+    // Prerendered page is ALSO counted via scope: 'all'
+    const aboutRes = await app.get('/about', {
+      'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/128.0',
+    })
+    expect(aboutRes.status).toBe(200)
+    expect(aboutRes.headers.get('set-cookie')).toBeNull()
+    expect(await aboutRes.text()).not.toMatch(EXEC_SCRIPT_RE)
+
+    // Exclusions: non-GET, non-HTML JSON, 404, bot UAs, prefetch headers
+    await app.post('/api', {})
+    await app.get('/api')
+    await app.get('/does-not-exist')
+    await app.get('/', { 'user-agent': 'Googlebot/2.1 (+http://www.google.com/bot.html)' })
+    await app.get('/', { 'user-agent': 'curl/8.7.1' })
+    await app.get('/', { 'sec-purpose': 'prefetch' })
+    await app.get('/', { 'purpose': 'prefetch' })
+    await app.get('/', { 'x-moz': 'prefetch' })
+
+    expect(transport.calls).toHaveLength(2)
+
+    const first = transport.calls[0]!
+    expect(first.url).toBe('https://stats.example.com/api/event')
+    expect(first.method).toBe('POST')
+    expect(first.headers['x-forwarded-for']).toBeUndefined()
+    expect(first.headers['x-visitor-id']).toMatch(/^[0-9a-f]{64}$/)
+    expect(JSON.parse(first.body)).toEqual({
+      name: 'pageview',
+      url: 'https://example.com/',
+      domain: 'example.com',
+      referrer: 'https://search.example/q',
+    })
+
+    const second = transport.calls[1]!
+    expect(JSON.parse(second.body)).toEqual({
+      name: 'pageview',
+      url: 'https://example.com/about',
+      domain: 'example.com',
+      referrer: null,
+    })
+
+    await app.app.dispose?.()
+  })
+
+  test('Umami forwards page views and custom events without raw IP by default', async () => {
+    const dir = makeBasicApp('prunelle-analytics-umami-')
+    const transport = mockFetchTransport()
+    const app = await testApp({
+      root: dir,
+      site: 'https://example.com',
+      plugins: [
+        analytics({
+          provider: umami({
+            websiteId: 'site-uuid-123',
+            host: 'https://umami.example.com/',
+            fetch: transport.fetch,
+          }),
+          secret: 'test-secret-umami',
+        }),
+      ],
+    })
+
+    expect(app.manifest!.runtimeScript).toBeUndefined()
+
+    const res = await app.get('/', {
+      'user-agent': 'Mozilla/5.0 Firefox/128.0',
+      'accept-language': 'fr-FR,fr;q=0.9,en;q=0.8',
+    })
+    expect(res.status).toBe(200)
+    expect(res.headers.get('set-cookie')).toBeNull()
+
+    const evRes = await app.post('/_pru/analytics/event', {
+      name: 'cta_click',
+      url: 'https://example.com/pricing',
+      props: { tier: 'pro', seats: 5 },
+    })
+    expect(evRes.status).toBe(202)
+    expect(evRes.headers.get('set-cookie')).toBeNull()
+
+    expect(transport.calls).toHaveLength(2)
+    const pvCall = transport.calls[0]!
+    expect(pvCall.url).toBe('https://umami.example.com/api/send')
+    expect(pvCall.headers['x-forwarded-for']).toBeUndefined()
+    const pvBody = JSON.parse(pvCall.body) as { type: string, payload: Record<string, unknown> }
+    expect(pvBody.type).toBe('event')
+    expect(pvBody.payload.website).toBe('site-uuid-123')
+    expect(pvBody.payload.hostname).toBe('example.com')
+    expect(pvBody.payload.url).toBe('/')
+    expect(pvBody.payload.language).toBe('fr-FR')
+    expect(pvBody.payload.id).toMatch(/^[0-9a-f]{64}$/)
+
+    const evCall = transport.calls[1]!
+    const evBody = JSON.parse(evCall.body) as { type: string, payload: Record<string, unknown> }
+    expect(evBody.payload.name).toBe('cta_click')
+    expect(evBody.payload.url).toBe('/pricing')
+    expect(evBody.payload.data).toEqual({ tier: 'pro', seats: 5 })
+
+    await app.app.dispose?.()
+  })
+
+  test('Matomo forwards form-encoded hits with 16-hex _id and never sends cip unless sendIp: true', async () => {
+    const dir = makeBasicApp('prunelle-analytics-matomo-')
+    const transport = mockFetchTransport()
+    const app = await testApp({
+      root: dir,
+      site: 'https://example.com',
+      plugins: [
+        analytics({
+          provider: matomo({
+            url: 'https://matomo.example.com',
+            siteId: 42,
+            tokenAuth: 'tok-secret',
+            fetch: transport.fetch,
+          }),
+          secret: 'test-secret-matomo',
+        }),
+      ],
+    })
+
+    const res = await app.app.handle(
+      new Request('http://localhost/about', { headers: { 'user-agent': 'Mozilla/5.0 Safari/605.1' } }),
+      '203.0.113.10',
+    )
+    expect(res.status).toBe(200)
+    expect(res.headers.get('set-cookie')).toBeNull()
+
+    expect(transport.calls).toHaveLength(1)
+    const call = transport.calls[0]!
+    expect(call.url).toBe('https://matomo.example.com/matomo.php')
+    expect(call.headers['content-type']).toBe('application/x-www-form-urlencoded')
+    expect(call.headers['x-forwarded-for']).toBeUndefined()
+
+    const params = new URLSearchParams(call.body)
+    expect(params.get('idsite')).toBe('42')
+    expect(params.get('rec')).toBe('1')
+    expect(params.get('send_image')).toBe('0')
+    expect(params.get('url')).toBe('https://example.com/about')
+    expect(params.get('action_name')).toBe('/about')
+    expect(params.get('_id')).toMatch(/^[0-9a-f]{16}$/)
+    expect(params.get('cip')).toBeNull()
+    expect(params.get('token_auth')).toBeNull()
+
+    await app.app.dispose?.()
+  })
+})
+
+describe('@prunellejs/analytics daily-rotating visitor hash & IP privacy (#11)', () => {
+  test('computeVisitorId stays identical within a UTC day and rotates on the next day', () => {
+    const day1a = computeVisitorId({
+      date: '2026-05-01',
+      secret: 'salt-1',
+      ip: '198.51.100.7',
+      userAgent: 'Mozilla/5.0',
+      hostname: 'example.com',
+    })
+    const day1b = computeVisitorId({
+      date: '2026-05-01',
+      secret: 'salt-1',
+      ip: '198.51.100.7',
+      userAgent: 'Mozilla/5.0',
+      hostname: 'example.com',
+    })
+    const day2 = computeVisitorId({
+      date: '2026-05-02',
+      secret: 'salt-1',
+      ip: '198.51.100.7',
+      userAgent: 'Mozilla/5.0',
+      hostname: 'example.com',
+    })
+    const otherIp = computeVisitorId({
+      date: '2026-05-01',
+      secret: 'salt-1',
+      ip: '198.51.100.8',
+      userAgent: 'Mozilla/5.0',
+      hostname: 'example.com',
+    })
+
+    expect(day1a).toMatch(/^[0-9a-f]{64}$/)
+    expect(day1a).toBe(day1b)
+    expect(day1a).not.toBe(day2)
+    expect(day1a).not.toBe(otherIp)
+  })
+
+  test('server-side visitorId rotates across UTC midnight, emits no cookies, and gates raw IP behind sendIp: true', async () => {
+    const dir = makeBasicApp('prunelle-analytics-rotation-')
+    const pageviews: AnalyticsPageview[] = []
+    let currentTime = new Date('2026-05-01T23:55:00Z')
+
+    const app = await testApp({
+      root: dir,
+      site: 'https://example.com',
+      plugins: [
+        analytics({
+          provider: custom({
+            sendPageview(pv) {
+              pageviews.push(pv)
+            },
+          }),
+          secret: 'fixed-test-secret',
+          now: () => currentTime,
+        }),
+      ],
+    })
+
+    const hit = async (path: string) => {
+      const res = await app.app.handle(
+        new Request(`http://localhost${path}`, { headers: { 'user-agent': 'Mozilla/5.0' } }),
+        '203.0.113.42',
+      )
+      expect(res.headers.get('set-cookie')).toBeNull()
+      return res
+    }
+
+    await hit('/')
+    await hit('/about')
+
+    // Advance past UTC midnight
+    currentTime = new Date('2026-05-02T00:05:00Z')
+    await hit('/')
+
+    expect(pageviews).toHaveLength(3)
+    expect(pageviews[0]!.visitorId).toBe(pageviews[1]!.visitorId)
+    expect(pageviews[0]!.visitorId).not.toBe(pageviews[2]!.visitorId)
+    // IP is NEVER forwarded by default
+    expect(pageviews[0]!.ip).toBeUndefined()
+    expect(pageviews[1]!.ip).toBeUndefined()
+    expect(pageviews[2]!.ip).toBeUndefined()
+
+    await app.app.dispose?.()
+  })
+
+  test('sendIp: true forwards client IP and automatically requires consent', async () => {
+    const dir = makeBasicApp('prunelle-analytics-sendip-')
+    const transport = mockFetchTransport()
+    const app = await testApp({
+      root: dir,
+      site: 'https://example.com',
+      consent: { categories: ['analytics'] },
+      plugins: [
+        analytics({
+          provider: matomo({
+            url: 'https://matomo.example.com',
+            siteId: 7,
+            tokenAuth: 'matomo-token',
+            fetch: transport.fetch,
+          }),
+          sendIp: true,
+        }),
+      ],
+    })
+
+    // Without consent, sendIp: true automatically blocks forwarding
+    const before = await app.app.handle(
+      new Request('http://localhost/', { headers: { 'user-agent': 'Mozilla/5.0' } }),
+      '203.0.113.99',
+    )
+    expect(before.status).toBe(200)
+    expect(transport.calls).toHaveLength(0)
+
+    // Grant analytics consent via Prunelle's built-in consent endpoint
+    const consentRes = await app.post('/_pru/consent', { categories: ['analytics'] })
+    expect(consentRes.status).toBe(200)
+    const consentCookie = `pru_consent=${encodeURIComponent(app.cookies.get('pru_consent')!)}`
+
+    const after = await app.app.handle(
+      new Request('http://localhost/', {
+        headers: { 'user-agent': 'Mozilla/5.0', 'cookie': consentCookie },
+      }),
+      '203.0.113.99',
+    )
+    expect(after.status).toBe(200)
+    expect(transport.calls).toHaveLength(1)
+    expect(transport.calls[0]!.headers['x-forwarded-for']).toBe('203.0.113.99')
+    const params = new URLSearchParams(transport.calls[0]!.body)
+    expect(params.get('cip')).toBe('203.0.113.99')
+    expect(params.get('token_auth')).toBe('matomo-token')
+
+    await app.app.dispose?.()
+  })
+})
+
+describe('@prunellejs/analytics first-party events & consent (#11)', () => {
+  test('event endpoint respects ctx.consent, enforces CSRF, validates payloads, and forwards after consent', async () => {
+    const dir = makeBasicApp('prunelle-analytics-events-')
+    const events: AnalyticsEvent[] = []
+    const app = await testApp({
+      root: dir,
+      site: 'https://example.com',
+      consent: { categories: ['analytics'] },
+      plugins: [
+        analytics({
+          provider: custom({
+            requiresConsent: true,
+            sendPageview() {},
+            sendEvent(ev) {
+              events.push(ev)
+            },
+          }),
+        }),
+      ],
+    })
+
+    // Cross-origin POST rejected by CSRF guard
+    const csrfRes = await app.fetch(new Request('http://localhost/_pru/analytics/event', {
+      method: 'POST',
+      headers: { 'origin': 'https://evil.example', 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'signup' }),
+    }))
+    expect(csrfRes.status).toBe(403)
+
+    // Malformed payload rejected with 400
+    const badRes = await app.post('/_pru/analytics/event', { name: '' })
+    expect(badRes.status).toBe(400)
+
+    // Without consent: dropped silently with 204, nothing forwarded
+    const dropped = await app.post('/_pru/analytics/event', {
+      name: 'signup',
+      props: { plan: 'pro' },
+    })
+    expect(dropped.status).toBe(204)
+    expect(dropped.headers.get('set-cookie')).toBeNull()
+    expect(events).toHaveLength(0)
+
+    // Grant analytics consent -> subsequent events are forwarded with 202
+    const grant = await app.post('/_pru/consent', { categories: ['analytics'] })
+    expect(grant.status).toBe(200)
+
+    const accepted = await app.post('/_pru/analytics/event', {
+      name: 'signup',
+      url: 'https://example.com/signup',
+      props: { plan: 'pro', annual: true },
+    })
+    expect(accepted.status).toBe(202)
+    expect(events).toHaveLength(1)
+    expect(events[0]!.name).toBe('signup')
+    expect(events[0]!.path).toBe('/signup')
+    expect(events[0]!.props).toEqual({ plan: 'pro', annual: true })
+    expect(events[0]!.ip).toBeUndefined()
+
+    await app.app.dispose?.()
+  })
+
+  test('trackEvent() browser helper posts to first-party endpoint via fetch and sendBeacon', async () => {
+    const origWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+    const origLocation = Object.getOwnPropertyDescriptor(globalThis, 'location')
+    const origNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+    const origFetch = globalThis.fetch
+    const sentFetch: { url: string, init?: RequestInit | undefined }[] = []
+    const sentBeacons: { url: string, payload: string }[] = []
+    const restoreProp = (key: 'window' | 'location' | 'navigator', desc: PropertyDescriptor | undefined): void => {
+      if (desc !== undefined)
+        Object.defineProperty(globalThis, key, desc)
+      else
+        Reflect.deleteProperty(globalThis, key)
+    }
+
+    try {
+      Object.defineProperty(globalThis, 'window', { value: {}, writable: true, configurable: true })
+      Object.defineProperty(globalThis, 'location', { value: { href: 'https://example.com/docs' }, writable: true, configurable: true })
+      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        sentFetch.push({ url: String(input), init })
+        return new Response(null, { status: 202 })
+      }) as typeof fetch
+
+      const okFetch = await trackEvent('docs_copy', { lang: 'ts' })
+      expect(okFetch).toBe(true)
+      expect(sentFetch).toHaveLength(1)
+      expect(sentFetch[0]!.url).toBe('/_pru/analytics/event')
+      expect(sentFetch[0]!.init?.method).toBe('POST')
+      expect(sentFetch[0]!.init?.keepalive).toBe(true)
+      expect(JSON.parse(String(sentFetch[0]!.init?.body))).toEqual({
+        name: 'docs_copy',
+        url: 'https://example.com/docs',
+        props: { lang: 'ts' },
+      })
+
+      Object.defineProperty(globalThis, 'navigator', {
+        value: {
+          sendBeacon(url: string, data?: BodyInit | null) {
+            sentBeacons.push({ url, payload: data instanceof Blob ? 'blob' : String(data) })
+            return true
+          },
+        },
+        writable: true,
+        configurable: true,
+      })
+
+      const okBeacon = await trackEvent('outbound', undefined, { beacon: true, endpoint: '/_pru/custom-ev' })
+      expect(okBeacon).toBe(true)
+      expect(sentBeacons).toEqual([{ url: '/_pru/custom-ev', payload: 'blob' }])
+    }
+    finally {
+      restoreProp('window', origWindow)
+      restoreProp('location', origLocation)
+      globalThis.fetch = origFetch
+      restoreProp('navigator', origNavigator)
+    }
+  })
+})
+
+describe('@prunellejs/analytics optional Web Vitals (#11)', () => {
+  test('emits 0 B of JS and mounts no vitals endpoint when webVitals is omitted', async () => {
+    const dir = makeBasicApp('prunelle-analytics-novitals-')
+    const app = await testApp({
+      root: dir,
+      plugins: [
+        analytics({
+          provider: custom({ sendPageview() {} }),
+        }),
+      ],
+    })
+
+    expect(app.manifest!.assets.filter(a => a.includes('vitals'))).toEqual([])
+    expect(app.manifest!.headTags ?? []).toEqual([])
+    const html = await (await app.get('/')).text()
+    expect(html).not.toMatch(EXEC_SCRIPT_RE)
+
+    const vitalsRes = await app.post('/_pru/analytics/vitals', { name: 'LCP', value: 1200 })
+    expect(vitalsRes.status).toBe(404)
+
+    await app.app.dispose?.()
+  })
+
+  test('emits <1.5 KB standalone script via emitAsset + addHead and handles vitals beacons when enabled', async () => {
+    const script = buildWebVitalsScript('/_pru/analytics/vitals')
+    expect(Buffer.byteLength(script, 'utf8')).toBeLessThan(1500)
+    // Verify valid JS syntax
+    expect(() => new Function(script)).not.toThrow()
+
+    const dir = makeBasicApp('prunelle-analytics-vitals-')
+    const received: WebVitalMetric[] = []
+    const app = await testApp({
+      root: dir,
+      plugins: [
+        analytics({
+          provider: custom({ sendPageview() {} }),
+          webVitals: {
+            onVital(vital) {
+              received.push(vital)
+            },
+          },
+        }),
+      ],
+    })
+
+    const vitalsAssets = app.manifest!.assets.filter(a => a.startsWith('analytics-vitals-') && a.endsWith('.js'))
+    expect(vitalsAssets).toHaveLength(1)
+
+    const html = await (await app.get('/')).text()
+    const expectedSrc = `/_pru/${vitalsAssets[0]}`
+    expect(html).toContain(`<script defer src="${expectedSrc}"></script>`)
+
+    // Served as a first-party JS asset under /_pru/
+    const assetRes = await app.get(expectedSrc)
+    expect(assetRes.status).toBe(200)
+    const assetText = await assetRes.text()
+    expect(Buffer.byteLength(assetText, 'utf8')).toBeLessThan(1500)
+    expect(assetText).toContain('largest-contentful-paint')
+    expect(assetText).toContain('layout-shift')
+    expect(assetText).toContain('sendBeacon')
+
+    // CSRF protection on vitals endpoint
+    const csrfRes = await app.fetch(new Request('http://localhost/_pru/analytics/vitals', {
+      method: 'POST',
+      headers: { 'origin': 'https://evil.example', 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'LCP', value: 1800, path: '/' }),
+    }))
+    expect(csrfRes.status).toBe(403)
+
+    // Invalid vital rejected
+    const badRes = await app.post('/_pru/analytics/vitals', { name: 'UNKNOWN', value: 10 })
+    expect(badRes.status).toBe(400)
+
+    // Valid vital accepted and rated
+    const okRes = await app.post('/_pru/analytics/vitals', { name: 'LCP', value: 1850, path: '/about' })
+    expect(okRes.status).toBe(202)
+    expect(received).toEqual([
+      { name: 'LCP', value: 1850, rating: 'good', path: '/about' },
+    ])
+
+    await app.app.dispose?.()
+  })
+})
+
+describe('@prunellejs/analytics RGPD compliance (#11)', () => {
+  test('rgpd/third-party-url stays silent in checkProject() for an app using analytics()', async () => {
+    const dir = makeTemp('prunelle-analytics-check-')
+    linkAnalyticsPackages(dir)
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'prunelle.config.ts'), `
+import { analytics, plausible } from '@prunellejs/analytics'
+import { defineConfig } from 'prunelle/config'
+
+export default defineConfig({
+  site: 'https://example.com',
+  compliance: { legalNotice: false },
+  plugins: [
+    analytics({
+      provider: plausible({ domain: 'example.com', host: 'https://stats.example.com' }),
+      webVitals: true,
+    }),
+  ],
+})
+`)
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `
+import { trackEvent } from '@prunellejs/analytics/client'
+
+export default function Home() {
+  return (
+    <main>
+      <h1>Welcome</h1>
+      <button type="button" onClick={() => trackEvent('cta_click')}>Start</button>
+    </main>
+  )
+}
+`)
+
+    const result = await checkProject(dir, { skipTypecheck: true })
+    expect(result.errors).toEqual([])
+    expect(result.ok).toBe(true)
+    const thirdPartyWarnings = result.warnings.filter(w => w.includes('rgpd/third-party-url'))
+    expect(thirdPartyWarnings).toEqual([])
+  })
+})

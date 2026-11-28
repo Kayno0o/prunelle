@@ -1,0 +1,26 @@
+{
+  "name": "@prunellejs/cms",
+  "version": "0.4.0",
+  "description": "Schema-driven dev-only CMS plugin for Prunelle Markdown content collections",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "src",
+    "llms.txt"
+  ],
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "engines": {
+    "bun": ">=1.4.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Kayno0o/prunelle",
+    "directory": "packages/plugin-cms"
+  },
+  "peerDependencies": {
+    "prunelle": "^0.4.0"
+  }
+}

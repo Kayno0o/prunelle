@@ -8,6 +8,7 @@ import { findFirstEnabledIndex, handleListKeyDown, isDialogBackdropClick, nextUi
 export interface CommandItem {
   id: string
   label: string
+  description?: string | undefined
   group?: string | undefined
   shortcut?: string | undefined
   href?: string | undefined
@@ -15,9 +16,15 @@ export interface CommandItem {
   onSelect?: (() => void) | undefined
 }
 
+export type CommandSource =
+  | ((query: string) => CommandItem[] | Promise<CommandItem[]>)
+  | { search: (query: string) => CommandItem[] | Promise<CommandItem[]> }
+
 export interface CommandPaletteProps {
   id?: string | undefined
-  items: CommandItem[]
+  items?: CommandItem[] | undefined
+  /** Dynamic or lazy search source (invoked only once the palette opens, e.g. `createSearchSource()` from `@prunellejs/search/client`). */
+  source?: CommandSource | undefined
   placeholder?: string | undefined
   inputLabel?: string | undefined
   ariaLabel?: string | undefined
@@ -33,6 +40,66 @@ export interface CommandPaletteProps {
 
 const isItemDisabled = (it: CommandItem) => Boolean(it.disabled)
 
+function filterStaticItems(items: CommandItem[], rawQuery: string): CommandItem[] {
+  const q = rawQuery.trim().toLowerCase()
+  if (!q)
+    return items
+  return items.filter(it =>
+    it.label.toLowerCase().includes(q)
+    || (it.group?.toLowerCase().includes(q) ?? false)
+    || (it.description?.toLowerCase().includes(q) ?? false),
+  )
+}
+
+function createSourceLoader(
+  source: CommandSource | undefined,
+  sourceItems: Signal<CommandItem[]>,
+  onLoaded: () => void,
+): (q: string) => void {
+  if (!source)
+    return () => {}
+  let seq = 0
+  return (q: string) => {
+    const id = ++seq
+    const out = typeof source === 'function' ? source(q) : source.search(q)
+    Promise.resolve(out).then(
+      (results) => {
+        if (id === seq) {
+          sourceItems.value = results
+          onLoaded()
+        }
+      },
+      () => {
+        if (id === seq)
+          sourceItems.value = []
+      },
+    )
+  }
+}
+
+function bindPaletteShortcut(shortcutKey: string, isOpen: Signal<boolean>): void {
+  onMount(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === shortcutKey) {
+        e.preventDefault()
+        isOpen.value = !isOpen.value
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  })
+}
+
+function selectCommandItem(item: CommandItem, isOpen: Signal<boolean>, onSelect?: (id: string) => void): void {
+  if (item.disabled)
+    return
+  isOpen.value = false
+  item.onSelect?.()
+  onSelect?.(item.id)
+  if (item.href)
+    window.location.assign(item.href)
+}
+
 export function CommandPalette(props: CommandPaletteProps) {
   const baseId = props.id ?? nextUiId('kui-cmd')
   const listId = `${baseId}-list`
@@ -45,22 +112,23 @@ export function CommandPalette(props: CommandPaletteProps) {
   const noResultsLabel = props.noResultsLabel ?? 'No results'
   const resultLabel = props.resultLabel ?? 'result'
   const resultsLabel = props.resultsLabel ?? 'results'
-  const shortcutKey = (props.shortcutKey ?? 'k').toLowerCase()
+  const staticItems = props.items ?? []
 
   const isOpen = props.open ?? signal(false)
   const query = signal('')
-  const activeIdx = signal(findFirstEnabledIndex(props.items, isItemDisabled))
+  const sourceItems = signal<CommandItem[]>([])
+  const activeIdx = signal(findFirstEnabledIndex(staticItems, isItemDisabled))
   let dialogEl: HTMLDialogElement | undefined
   let inputEl: HTMLInputElement | undefined
 
   const filtered = computed(() => {
-    const q = query.value.trim().toLowerCase()
-    const items = props.items
-    if (!q)
-      return items
-    return items.filter(it =>
-      it.label.toLowerCase().includes(q) || (it.group?.toLowerCase().includes(q) ?? false),
-    )
+    const base = filterStaticItems(staticItems, query.value)
+    const remote = sourceItems.value
+    return remote.length ? (base.length ? [...base, ...remote] : remote) : base
+  })
+
+  const refreshSource = createSourceLoader(props.source, sourceItems, () => {
+    activeIdx.value = findFirstEnabledIndex(filtered.value, isItemDisabled)
   })
 
   const activeOptionId = () => {
@@ -73,41 +141,20 @@ export function CommandPalette(props: CommandPaletteProps) {
     if (!isOpen.value)
       return ''
     const n = filtered.value.length
-    if (n === 0)
-      return noResultsLabel
-    return n === 1 ? `1 ${resultLabel}` : `${n} ${resultsLabel}`
+    return n === 0 ? noResultsLabel : n === 1 ? `1 ${resultLabel}` : `${n} ${resultsLabel}`
   }
 
   const onOpened = () => {
     query.value = ''
-    activeIdx.value = findFirstEnabledIndex(props.items, isItemDisabled)
+    activeIdx.value = findFirstEnabledIndex(staticItems, isItemDisabled)
+    refreshSource('')
     queueMicrotask(() => inputEl?.focus())
   }
 
-  onMount(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === shortcutKey) {
-        e.preventDefault()
-        isOpen.value = !isOpen.value
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  })
+  bindPaletteShortcut((props.shortcutKey ?? 'k').toLowerCase(), isOpen)
+  effect(() => { syncDialogOpen(dialogEl, isOpen, isOpen.value, onOpened) })
 
-  effect(() => {
-    syncDialogOpen(dialogEl, isOpen, isOpen.value, onOpened)
-  })
-
-  const runItem = (item: CommandItem) => {
-    if (item.disabled)
-      return
-    isOpen.value = false
-    item.onSelect?.()
-    props.onSelect?.(item.id)
-    if (item.href)
-      window.location.assign(item.href)
-  }
+  const runItem = (item: CommandItem) => selectCommandItem(item, isOpen, props.onSelect)
 
   return (
     <div data-ui="command-root" data-state={isOpen.value ? 'open' : 'closed'}>
@@ -153,8 +200,10 @@ export function CommandPalette(props: CommandPaletteProps) {
               placeholder={placeholder}
               value={query.value}
               onInput={(e) => {
-                query.value = e.currentTarget.value
+                const val = e.currentTarget.value
+                query.value = val
                 activeIdx.value = findFirstEnabledIndex(filtered.value, isItemDisabled)
+                refreshSource(val)
               }}
               onKeyDown={(e) => {
                 handleListKeyDown(e, {
@@ -190,6 +239,7 @@ export function CommandPalette(props: CommandPaletteProps) {
                 onClick={() => runItem(item)}
               >
                 <span data-part="item-label">{item.label}</span>
+                {item.description && <span data-part="item-description">{item.description}</span>}
                 {item.shortcut && <kbd data-part="kbd">{item.shortcut}</kbd>}
               </button>
             ))}

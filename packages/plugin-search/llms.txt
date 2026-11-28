@@ -1,0 +1,55 @@
+# @prunellejs/search Reference
+
+> Zero-dependency build-time per-locale full-text site search, lazy `<CommandPalette>` source, and zero-JS `GET /search` page (`0 B` client JS on pages without search).
+
+## Imports
+
+- `@prunellejs/search`: `search`, `buildSearchIndex`, `buildLocaleIndexes`, `extractHtmlDocument`, `extractMarkdownDocument`, `queryIndex`, `highlightMatches`, `renderHighlightedHtml`, `renderSearchPage`, `normalizeText`, `tokenize`; types `SearchPluginOptions`, `SearchDocument`, `SearchIndex`, `SearchHit`, `SearchQueryOptions`, `HighlightSegment`, `SearchPageLabels`, `SearchBuildData`.
+- `@prunellejs/search/client`: browser-safe `searchSite`, `createSearchSource`, `loadSearchIndex`, `clearSearchCache`, `highlightMatches`, `renderHighlightedHtml`, `highlightLandingMatches`, `queryIndex`, `normalizeText`, `tokenize`; types `SearchSiteOptions`, `SearchSourceOptions`, `SearchCommandItem`, `SearchCommandSource`, `LandingHighlightOptions`.
+
+## Setup (`search(options?)`)
+
+Register `search()` in `prunelle.config.ts` (runs `after: ['@prunellejs/i18n', '@prunellejs/content']`, sets no `clientEntry` so pages without search ship `0 B` of search JS):
+
+- `indexPath`: public folder under which per-locale JSON indexes are emitted (`<indexPath>/<locale>.json`, default `'search-index'`, served at `/search-index/<locale>.json` in both server and `--static` builds).
+- `route`: zero-JS HTML search page path (default `'/search'`, set `false` to disable and render your own route with `queryIndex()`).
+- `defaultLocale`: fallback locale when `@prunellejs/i18n` and `<html lang>` are absent (default `'en'`).
+- `exclude`: path prefixes or exact paths to omit from indexing (`/404`, `/500`, `/api`, and the search route itself are always excluded).
+- `documents`: extra static or async documents (`SearchDocument[] | (() => SearchDocument[] | Promise<SearchDocument[]>)`) merged into the index.
+- `transformDocument`: optional hook to enrich or drop (`undefined`) any indexed document.
+- `maxBodyLength`: per-document body text cap in characters (default `20000`).
+- `limit`: default max results on the `/search` route (default `20`).
+- `excerptLength`: default snippet length in characters (default `180`).
+- `labels`: optional UI copy overrides for the zero-JS `/search` page.
+
+## Client & `<CommandPalette>` Integration
+
+- `createSearchSource(options?)` returns a `CommandSource` (`{ search(query) }`) compatible with `<CommandPalette source={createSearchSource()} />` from `@prunellejs/ui`. The locale JSON index is fetched lazily ONLY once the palette opens, then cached.
+- `searchSite(query, options?)` lazily fetches and caches `/<indexPath>/<locale>.json` (detecting `<html lang>`) and returns ranked `SearchHit[]` with diacritic-insensitive title > heading > body scoring.
+- `highlightMatches(text, query)` returns `Array<{ text, match }>` preserving original diacritics; `highlightLandingMatches()` highlights `?highlight=...` or `#~:text=...` matches on landing pages.
+
+## Snippet
+
+```ts
+// prunelle.config.ts
+import { search } from '@prunellejs/search'
+import { defineConfig } from 'prunelle/config'
+
+export default defineConfig({
+  plugins: [search()],
+})
+```
+
+```tsx
+// src/components/SiteSearch.tsx
+import { createSearchSource, highlightLandingMatches } from '@prunellejs/search/client'
+import { CommandPalette } from '@prunellejs/ui'
+import { onMount } from 'prunelle'
+
+export function SiteSearch() {
+  onMount(() => {
+    highlightLandingMatches()
+  })
+  return <CommandPalette source={createSearchSource({ highlightParam: true })} placeholder="Search documentation..." />
+}
+```

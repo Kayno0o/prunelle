@@ -96,9 +96,12 @@ Core holds the compiler, runtime, router, SSR and build. Every optional capabili
 | **`@prunellejs/ui`** | Platform-first headless primitives + 6 tokenized pure CSS `@layer kui` Grammars (`prunelle`, `editorial`, `workshop`, `console`, `soft`, `orbit`) with per-component route CSS & `prunelle ui-eject` | Zero JS recipe engine, zero Tailwind lock-in |
 | **`@prunellejs/auth`** | Argon2id passwords, hashed DB sessions, email verification, magic links, OAuth 2.0 + PKCE (GitHub/Discord/Google), `auth.guard()`, RGPD helpers, `bun:sqlite` store | Zero external deps |
 | **`@prunellejs/live`** | Typed real-time SSE rooms, microtask-coalesced presence, `useLive()` browser signal hook | Zero external deps |
-| **`@prunellejs/content`** | `Bun.markdown` GFM collections, YAML frontmatter + Standard Schema, lazy `render()`, heading TOC, `paths()` prerender, RSS XML | Zero external deps |
+| **`@prunellejs/content`** | `Bun.markdown` GFM file (`dir`) & headless CMS (`load`) collections, YAML frontmatter + Standard Schema, lazy `render()`, heading TOC, `paths()` prerender, RSS XML | Zero external deps |
+| **`@prunellejs/cms`** | Schema-driven dev-only CMS at `/_pru/cms` reading `@prunellejs/content` collections, RGAA-checked forms working without JS, validated file writes | Zero external deps, 0 B in prod/`--static` |
+| **`@prunellejs/search`** | First-party per-locale build-time site search, zero-JS `GET /search` page, lazy `CommandPalette` source & `searchSite()` | Zero external deps, 0 B on non-search pages |
+| **`@prunellejs/analytics`** | CNIL-compliant server-side audience measurement (Plausible/Umami/Matomo/custom), cookie-free daily hash, consent-aware events & optional Web Vitals | Zero external deps, 0 B JS for page views |
 | **`@prunellejs/mcp`** | Streamable HTTP (`2025-03-26`) MCP server exposing typed `action()` tools with schema compaction, shared schemas, `resources`, output shaping, and `prunelle mcp-footprint` | Zero external deps |
-| **`@prunellejs/mail`** | Resend HTTP transport, custom transports, and dev-only `/_pru/mail` outbox preview | Zero external deps |
+| **`@prunellejs/mail`** | TSX email components (Outlook & dark mode), `MAIL_URL` (`smtp://`, `smtps://`, `resend://`, `postmark://`) on Bun sockets, `@prunellejs/jobs` retries, dev `/_pru/mail` outbox + template previews | Zero external deps |
 | **`@prunellejs/images`** | Build-time responsive AVIF/WebP pipeline + content-hash cache + `<Picture>` + OG `shareCard()` | ImageMagick / librsvg-backed (zero npm deps) |
 | **`@prunellejs/icons`** | Virtual `~icons/<set>/<name>` imports + browser-pure `<Icon>`, your `.svg` folders as sets, `prunelle icons-find` search by related word or typo | Iconify JSON sets |
 | **`@prunellejs/seo`** | `titleTemplate`, OpenGraph/Twitter meta, JSON-LD, sitemap, redirects, self-hosted fonts | Zero external deps |

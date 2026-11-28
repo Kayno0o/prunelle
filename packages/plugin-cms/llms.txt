@@ -1,0 +1,56 @@
+# @prunellejs/cms Reference
+
+> Schema-driven, dev-only CMS plugin for `@prunellejs/content` Markdown collections. Zero client JS on public pages, zero duplicate field declarations, and full no-JS HTML form support.
+
+## Imports
+
+- `@prunellejs/cms`: `cms`; types `CmsOptions`, `CmsGuard`, `CmsField`, `CmsFieldKind`, `CmsSchemaIssue`.
+
+## Setup (`cms(options?)`)
+
+Register `cms()` in `prunelle.config.ts` alongside `content()` from `@prunellejs/content`. Collections are discovered automatically via the shared `CONTENT_COLLECTIONS_SERVICE` — never declare fields twice.
+
+- `guard?: (ctx: RequestContext) => boolean | Response | Promise<boolean | Response>`: runs on every CMS route. Return `false` for `403 Forbidden`, or return a `Response` (e.g. a login redirect).
+- `basePath?: string`: URL prefix where the dev CMS is mounted (default `'/_pru/cms'`).
+
+## Mounted Routes (dev-only — never mounted when `dev: false` or on `--static`)
+
+- `GET /_pru/cms` — list all collections with entry counts and links to create entries.
+- `GET /_pru/cms/:collection` — list entries with optional `?locale=...` switching and `?q=...` filtering.
+- `GET /_pru/cms/:collection/new` & `POST /_pru/cms/:collection/new` — create a new Markdown entry.
+- `GET /_pru/cms/:collection/*slug` & `POST /_pru/cms/:collection/*slug` — edit an existing entry (supports nested slugs and `?locale=...`).
+- `POST /_pru/cms/_preview` — renders sanitized Markdown preview HTML via `Bun.markdown.html()`.
+- `GET /_pru/cms/_assets/cms.css` & `GET /_pru/cms/_assets/cms.js` — self-contained RGAA-accessible stylesheet and progressive enhancement script loaded only on CMS pages.
+
+## JSON Schema Field Mapping & `prunelle check`
+
+Extracts JSON Schema from each collection's Standard Schema (`~standard.jsonSchema.input`, `toJSONSchema()`, or `.jsonSchema`):
+
+- `string` (`text`, `date`, `date-time`, `email`, `uri`/`url`, `contentMediaType: 'text/markdown'` textarea)
+- `enum` (`<select>` for string or number enums)
+- `boolean` (accessible `<input type="checkbox" role="switch">`)
+- `number` / `integer` (`<input type="number">` with `min`, `max`, `step`)
+- `array` of `string` (tags input)
+- nested `object` (`<fieldset>` with dotted field names like `author.name`)
+- `array` of `object` (repeatable rows like `items[0].title` with no-JS Add/Remove/Move buttons)
+- Markdown body (`<textarea name="__body">` with progressive live preview)
+
+`prunelle check` reports an error if a file-backed collection has a schema without JSON Schema output or uses an unsupported field construct (naming both collection and field path).
+
+## Snippet
+
+```ts
+// prunelle.config.ts
+import { cms } from '@prunellejs/cms'
+import { content } from '@prunellejs/content'
+import { defineConfig } from 'prunelle/config'
+
+export default defineConfig({
+  plugins: [
+    content(),
+    cms({
+      guard: ctx => Boolean(ctx.locals.user),
+    }),
+  ],
+})
+```

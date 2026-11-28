@@ -1,0 +1,27 @@
+{
+  "name": "@prunellejs/search",
+  "version": "0.4.0",
+  "description": "Zero-dependency build-time per-locale site search, lazy CommandPalette source, and zero-JS /search route for Prunelle",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "src",
+    "llms.txt"
+  ],
+  "exports": {
+    ".": "./src/index.ts",
+    "./client": "./src/client.ts"
+  },
+  "engines": {
+    "bun": ">=1.4.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Kayno0o/prunelle",
+    "directory": "packages/plugin-search"
+  },
+  "peerDependencies": {
+    "prunelle": "^0.4.0"
+  }
+}

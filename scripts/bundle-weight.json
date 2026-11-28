@@ -15,12 +15,12 @@
     "/notices/:id": 9587
   },
   "examples/showcase": {
-    "/account": 9954,
-    "/": 18751
+    "/account": 9953,
+    "/": 18991
   },
   "docs": {
     "/docs/*slug": 1424,
-    "/grammars": 13880,
+    "/grammars": 13939,
     "/": 1424
   }
 }

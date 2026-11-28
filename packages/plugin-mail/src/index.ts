@@ -1,81 +1,28 @@
-// @prunellejs/mail — Lightweight email delivery (Resend / custom transport / dev outbox) + `/_pru/mail` preview plugin.
-// Built strictly on the public PrunellePlugin API (server(api).route).
+// @prunellejs/mail — Zero-dependency email delivery (JSX/TSX templates, SMTP/SMTPS, Resend, Postmark, MAIL_URL, @prunellejs/jobs retries) + `/_pru/mail` dev outbox & template previews.
+// Built strictly on the public PrunellePlugin API (`server(api).route`, `api.inject(JOBS_SERVICE)`).
 
-import type { PrunellePlugin } from 'prunelle/config'
-import { definePlugin } from 'prunelle/config'
-import { esc, escAttr, nodeEnv } from 'prunelle/server'
+import type { JobsQueueOptions, JobsService } from 'prunelle/config'
+import type { PrunelleChild } from 'prunelle/jsx-runtime'
+import type { MailBody, Mailer, MailerOptions, MailMessage, MailPreviewEntry, MailPreviewRegisterOptions, MailTransport, SentMail } from './types'
+import { definePlugin, JOBS_SERVICE } from 'prunelle/config'
+import { nodeEnv } from 'prunelle/server'
+import { renderOutboxHtml, renderPreviewEntries } from './preview'
+import { renderMail } from './render'
+import { resend, transportFromUrl } from './transports'
+import { assertNoHeaderInjection, formatAddress, MailNotConfiguredError, normalizeList } from './types'
 
-export type MailAddress = string | { name: string, address: string }
+export { Button, Divider, Email, Footer, Heading, Link, Section, Text } from './components'
+export type { ButtonProps, DividerProps, EmailProps, FooterProps, HeadingProps, LinkProps, SectionProps, TextAlign, TextProps } from './components'
+export { htmlToText, renderMail } from './render'
+export { buildMimeMessage, dotStuffSmtpData, smtp } from './smtp'
+export type { SmtpOptions } from './smtp'
+export { postmark, resend, transportFromUrl } from './transports'
+export type { PostmarkOptions, ResendOptions } from './transports'
+export { MailNotConfiguredError } from './types'
+export type { MailAddress, MailBody, Mailer, MailerOptions, MailMessage, MailPreviewEntry, MailPreviewOptions, MailPreviewRegisterOptions, MailRetryOptions, MailTransport, RenderedMail, RenderedMailPreview, SentMail } from './types'
 
-export interface MailMessage {
-  from?: MailAddress | undefined
-  to?: MailAddress | MailAddress[] | undefined
-  replyTo?: MailAddress | undefined
-  subject: string
-  text?: string | undefined
-  html?: string | undefined
-}
-
-export interface SentMail {
-  id: string
-  from: string
-  to: string[]
-  replyTo?: string | undefined
-  subject: string
-  text?: string | undefined
-  html?: string | undefined
-  sentAt: string
-}
-
-export interface MailTransport {
-  send(mail: SentMail): Promise<void>
-}
-
-export class MailNotConfiguredError extends Error {
-  constructor(message = '@prunellejs/mail: no transport configured (set RESEND_API_KEY or pass transport)') {
-    super(message)
-    this.name = 'MailNotConfiguredError'
-  }
-}
-
-const CR_LF_OR_NUL_RE = /[\r\n\0]/
-const ANGLE_BRACKET_RE = /[<>]/
-const NEEDS_DISPLAY_NAME_QUOTES_RE = /[^A-Za-z0-9 !#$%&'*+\-/=?^_`{|}~]/
-const DEFAULT_RESEND_TIMEOUT_MS = 10_000
-
-function assertNoHeaderInjection(value: string, label: string): void {
-  if (CR_LF_OR_NUL_RE.test(value))
-    throw new RangeError(`@prunellejs/mail: ${label} must not contain CR, LF, or NUL characters`)
-}
-
-function escapeDisplayName(name: string): string {
-  const trimmed = name.trim()
-  if (trimmed.length === 0)
-    return ''
-  if (!NEEDS_DISPLAY_NAME_QUOTES_RE.test(trimmed))
-    return trimmed
-  return `"${trimmed.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
-}
-
-function formatAddress(addr: MailAddress, label: string): string {
-  if (typeof addr === 'string') {
-    assertNoHeaderInjection(addr, label)
-    return addr
-  }
-  assertNoHeaderInjection(addr.name, `${label} name`)
-  assertNoHeaderInjection(addr.address, `${label} address`)
-  const address = addr.address.trim()
-  if (ANGLE_BRACKET_RE.test(address))
-    throw new RangeError(`@prunellejs/mail: ${label} address must not contain angle brackets`)
-  const displayName = escapeDisplayName(addr.name)
-  return displayName.length > 0 ? `${displayName} <${address}>` : address
-}
-
-function normalizeList(to: MailAddress | MailAddress[] | undefined, label: string): string[] {
-  if (to === undefined)
-    return []
-  return Array.isArray(to) ? to.map(item => formatAddress(item, label)) : [formatAddress(to, label)]
-}
+const DEFAULT_QUEUE_NAME = 'mail.deliver'
+const DEFAULT_RETRY_OPTIONS: JobsQueueOptions = { attempts: 3, backoff: 'exponential' }
 
 function isDevOrTest(devFlag: boolean): boolean {
   const env = nodeEnv()
@@ -84,84 +31,152 @@ function isDevOrTest(devFlag: boolean): boolean {
   return devFlag || env === 'development' || env === 'test'
 }
 
-/** The wait before retry `attempt` (0-based): the answer's `retry-after` when it gives one, else 0.5 s doubling, never past 5 s. */
-function resendRetryDelay(res: Response, attempt: number): number {
-  const seconds = Number(res.headers.get('retry-after'))
-  return Math.min(Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 500 * 2 ** attempt, 5_000)
-}
+function toPreviewEntry(
+  nameOrEntry: string | MailPreviewEntry,
+  renderOrComponent?: ((props?: Record<string, unknown>) => MailBody) | (() => MailBody),
+  samplePropsOrOptions?: Record<string, unknown> | MailPreviewRegisterOptions,
+  options?: MailPreviewRegisterOptions,
+): MailPreviewEntry {
+  if (typeof nameOrEntry !== 'string')
+    return nameOrEntry
+  if (typeof renderOrComponent !== 'function')
+    throw new TypeError('@prunellejs/mail: preview() requires a render function or component')
 
-/** Zero-dependency Resend HTTP transport using native fetch(); a 429 or 5xx answer is retried `retries` times (default 2) under the mail's id as idempotency key, so a retry never sends twice. */
-export function resend(options: { apiKey?: string | undefined, endpoint?: string | undefined, timeoutMs?: number | undefined, retries?: number | undefined } = {}): MailTransport {
-  const endpoint = options.endpoint ?? 'https://api.resend.com/emails'
-  const timeoutMs = options.timeoutMs ?? DEFAULT_RESEND_TIMEOUT_MS
-  const retries = options.retries ?? 2
+  // Distinguish `preview(name, () => <T />, { subject })` from `preview(name, Comp, { ...sampleProps }, { subject })`.
+  const hasExplicitProps = options !== undefined || (samplePropsOrOptions !== undefined && renderOrComponent.length > 0)
+  if (hasExplicitProps) {
+    const props = samplePropsOrOptions as Record<string, unknown>
+    return {
+      name: nameOrEntry,
+      subject: options?.subject,
+      props,
+      render: () => (renderOrComponent as (p: Record<string, unknown>) => PrunelleChild | Promise<PrunelleChild>)(props),
+    }
+  }
+  const opts = samplePropsOrOptions as MailPreviewRegisterOptions | undefined
   return {
-    async send(mail) {
-      const apiKey = options.apiKey ?? process.env.RESEND_API_KEY
-      if (!apiKey)
-        throw new MailNotConfiguredError('RESEND_API_KEY is not set')
-      const body = JSON.stringify({
-        from: mail.from,
-        to: mail.to,
-        reply_to: mail.replyTo,
-        subject: mail.subject,
-        text: mail.text,
-        html: mail.html,
-      })
-      for (let attempt = 0; ; attempt++) {
-        const res = await fetch(endpoint, {
-          method: 'POST',
-          headers: {
-            'authorization': `Bearer ${apiKey}`,
-            'content-type': 'application/json',
-            'idempotency-key': mail.id,
-          },
-          body,
-          ...(timeoutMs > 0 ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
-        })
-        if (res.ok)
-          return
-        const text = await res.text()
-        if ((res.status !== 429 && res.status < 500) || attempt >= retries)
-          throw new Error(`@prunellejs/mail (resend): HTTP ${res.status}: ${text}`)
-        await Bun.sleep(resendRetryDelay(res, attempt))
-      }
-    },
+    name: nameOrEntry,
+    subject: opts?.subject,
+    render: renderOrComponent as () => MailBody,
   }
 }
 
-export interface MailerOptions extends MailPreviewOptions {
-  from?: MailAddress | undefined
-  to?: MailAddress | MailAddress[] | undefined
-  transport?: MailTransport | undefined
-  /** When true, missing transport in production throws MailNotConfiguredError; dev/test always uses outbox. */
-  optional?: boolean | undefined
-}
-
-/** The plugin `prunelle.config.ts` registers for the dev outbox preview, and the handle routes and actions send with. */
-export interface Mailer extends PrunellePlugin {
-  readonly outbox: SentMail[]
-  isConfigured(): boolean
-  clearOutbox(): void
-  send(message: MailMessage): Promise<SentMail>
-}
-
-export function createMailer(options: MailerOptions = {}): Mailer {
-  const outbox: SentMail[] = []
-  let serverDev: boolean | undefined
-
-  const getTransport = (): MailTransport | undefined => {
-    if (options.transport !== undefined)
-      return options.transport
+function createTransportResolver(explicitTransport: MailTransport | undefined): () => MailTransport | undefined {
+  let cachedMailUrl: string | undefined
+  let cachedUrlTransport: MailTransport | undefined
+  return () => {
+    if (explicitTransport !== undefined)
+      return explicitTransport
+    const envUrl = process.env.MAIL_URL
+    if (envUrl) {
+      if (envUrl !== cachedMailUrl) {
+        cachedUrlTransport = transportFromUrl(envUrl)
+        cachedMailUrl = envUrl
+      }
+      return cachedUrlTransport
+    }
     if (process.env.RESEND_API_KEY)
       return resend({ apiKey: process.env.RESEND_API_KEY })
     return undefined
   }
+}
+
+async function deliverRecord(params: {
+  record: SentMail
+  transport: MailTransport | undefined
+  devOrTest: boolean
+  optional: boolean
+  asyncQueue: boolean
+  queueName: string
+  jobs: JobsService | undefined
+}): Promise<void> {
+  const { record, transport, devOrTest, optional, asyncQueue, queueName, jobs } = params
+  if (transport === undefined) {
+    if (!devOrTest && !optional)
+      throw new MailNotConfiguredError()
+    return
+  }
+
+  if (jobs !== undefined && asyncQueue) {
+    await jobs.enqueue(queueName, record, { key: record.id })
+    return
+  }
+
+  try {
+    await transport.send(record)
+  }
+  catch (error) {
+    if (jobs !== undefined) {
+      await jobs.enqueue(queueName, record, { key: record.id })
+      return
+    }
+    throw error
+  }
+}
+
+export function createMailer(options: MailerOptions = {}): Mailer {
+  const outbox: SentMail[] = []
+  const previews: MailPreviewEntry[] = [...(options.previews ?? [])]
+  const route = options.previewRoute ?? '/_pru/mail'
+  const queueName = options.retries?.queue ?? DEFAULT_QUEUE_NAME
+  const queueOpts: JobsQueueOptions = {
+    attempts: options.retries?.attempts ?? DEFAULT_RETRY_OPTIONS.attempts,
+    backoff: options.retries?.backoff ?? DEFAULT_RETRY_OPTIONS.backoff,
+  }
+
+  let serverDev: boolean | undefined
+  let injectJobs: (() => JobsService | undefined) | undefined
+  const registeredJobs = new WeakSet<JobsService>()
+  const getTransport = createTransportResolver(options.transport)
+
+  const ensureJobsQueue = (): JobsService | undefined => {
+    const svc = injectJobs?.()
+    if (svc === undefined)
+      return undefined
+    if (!registeredJobs.has(svc)) {
+      registeredJobs.add(svc)
+      svc.queue<SentMail>(queueName, async (record) => {
+        const transport = getTransport()
+        if (transport === undefined)
+          throw new MailNotConfiguredError()
+        await transport.send(record)
+      }, queueOpts)
+    }
+    return svc
+  }
+
+  const plugin = definePlugin({
+    name: '@prunellejs/mail',
+    after: ['@prunellejs/jobs'],
+    server(api) {
+      serverDev = api.dev
+      injectJobs = () => api.inject(JOBS_SERVICE)
+      ensureJobsQueue()
+
+      api.onShutdown(() => {
+        injectJobs = undefined
+      })
+
+      const enablePreview = options.preview !== false && isDevOrTest(api.dev)
+      if (!enablePreview)
+        return
+
+      api.route('GET', `${route}.json`, async (ctx) => {
+        const renderedPreviews = await renderPreviewEntries(previews)
+        return ctx.json({ count: outbox.length, messages: outbox, previews: renderedPreviews })
+      })
+
+      api.route('GET', route, async () => {
+        const renderedPreviews = await renderPreviewEntries(previews)
+        const html = renderOutboxHtml(outbox, renderedPreviews)
+        // prunelle adds the app's CSP with this page's <style> hash.
+        return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } })
+      })
+    },
+  })
 
   const instance: Mailer = {
-    ...previewPlugin(outbox, options, (dev) => {
-      serverDev = dev
-    }),
+    ...plugin,
     outbox,
     isConfigured() {
       return getTransport() !== undefined
@@ -177,31 +192,55 @@ export function createMailer(options: MailerOptions = {}): Mailer {
     clearOutbox() {
       outbox.length = 0
     },
-    async send(message) {
+    preview(
+      nameOrEntry: string | MailPreviewEntry,
+      renderOrComponent?: ((props?: Record<string, unknown>) => MailBody) | (() => MailBody),
+      samplePropsOrOptions?: Record<string, unknown> | MailPreviewRegisterOptions,
+      previewOptions?: MailPreviewRegisterOptions,
+    ) {
+      const entry = toPreviewEntry(nameOrEntry, renderOrComponent, samplePropsOrOptions, previewOptions)
+      const existingIndex = previews.findIndex(p => p.name === entry.name)
+      if (existingIndex >= 0)
+        previews[existingIndex] = entry
+      else
+        previews.push(entry)
+    },
+    async send(message: MailMessage) {
       assertNoHeaderInjection(message.subject, 'subject')
       const from = message.from ?? options.from ?? process.env.MAIL_FROM ?? 'noreply@localhost'
       const toList = normalizeList(message.to ?? options.to ?? process.env.MAIL_TO, 'to')
       if (toList.length === 0)
         throw new Error(`@prunellejs/mail: send({ subject: ${JSON.stringify(message.subject)} }) has no recipient: give it \`to\`, pass \`to\` to \`createMailer()\`, or set \`MAIL_TO\`.`)
+
+      let html = message.html
+      let text = message.text
+      if (message.body !== undefined) {
+        const rendered = await renderMail(message.body)
+        html = html ?? rendered.html
+        text = text ?? rendered.text
+      }
+
       const record: SentMail = {
         id: crypto.randomUUID(),
         from: formatAddress(from, 'from'),
         to: toList,
         ...(message.replyTo !== undefined ? { replyTo: formatAddress(message.replyTo, 'replyTo') } : {}),
         subject: message.subject,
-        ...(message.text !== undefined ? { text: message.text } : {}),
-        ...(message.html !== undefined ? { html: message.html } : {}),
+        ...(text !== undefined ? { text } : {}),
+        ...(html !== undefined ? { html } : {}),
         sentAt: new Date().toISOString(),
       }
 
       const devOrTest = isDevOrTest(serverDev ?? (process.env.PRUNELLE_DEV === '1'))
-      const transport = getTransport()
-      if (transport !== undefined) {
-        await transport.send(record)
-      }
-      else if (!devOrTest && !options.optional) {
-        throw new MailNotConfiguredError()
-      }
+      await deliverRecord({
+        record,
+        transport: getTransport(),
+        devOrTest,
+        optional: options.optional === true,
+        asyncQueue: options.asyncQueue === true,
+        queueName,
+        jobs: ensureJobsQueue(),
+      })
 
       // Non-dev/test runs keep no copy: the outbox holds sign-in links in plain text, and no preview reads it there.
       if (devOrTest) {
@@ -213,47 +252,4 @@ export function createMailer(options: MailerOptions = {}): Mailer {
     },
   }
   return instance
-}
-
-export interface MailPreviewOptions {
-  /** Dev outbox preview route (default: '/_pru/mail'). */
-  previewRoute?: string | undefined
-  /** Turns the outbox preview off; it is only ever mounted under `prunelle dev` or NODE_ENV development or test, never in production. */
-  preview?: false | undefined
-}
-
-const MAIL_OUTBOX_CSS = 'body{font-family:system-ui,sans-serif;max-width:48rem;margin:2rem auto;padding:0 1rem;background:#f9fafb}article{border:1px solid #e5e7eb;border-radius:8px;padding:1rem;margin-bottom:1rem;background:#fff}h2{margin:0 0 .25rem;font-size:1rem}.meta,.empty{margin:0 0 .5rem;font-size:.85rem;color:#6b7280}iframe{width:100%;min-height:16rem;border:0}pre{margin:0;white-space:pre-wrap;font-size:.85rem}'
-
-function previewPlugin(
-  outbox: readonly SentMail[],
-  options: MailPreviewOptions,
-  onServerInit?: (dev: boolean) => void,
-): PrunellePlugin {
-  const route = options.previewRoute ?? '/_pru/mail'
-
-  return definePlugin({
-    name: '@prunellejs/mail',
-    server(api) {
-      onServerInit?.(api.dev)
-      const enablePreview = options.preview !== false && isDevOrTest(api.dev)
-      if (!enablePreview)
-        return
-
-      api.route('GET', `${route}.json`, ctx => ctx.json({ count: outbox.length, messages: outbox }))
-
-      api.route('GET', route, () => {
-        const rows = outbox.map(m =>
-          `<article>`
-          + `<h2>${esc(m.subject)}</h2>`
-          + `<p class="meta">From: ${esc(m.from)} → To: ${esc(m.to.join(', '))}${m.replyTo ? ` (Reply-To: ${esc(m.replyTo)})` : ''} · ${esc(m.sentAt)}</p>`
-          + (m.html ? `<iframe sandbox="" srcdoc="${escAttr(m.html)}" title="${escAttr(m.subject)}"></iframe>` : `<pre>${esc(m.text ?? '')}</pre>`)
-          + `</article>`,
-        ).join('')
-
-        const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Prunelle Mail Outbox (${outbox.length})</title><style>${MAIL_OUTBOX_CSS}</style></head><body><h1>Mail Outbox (${outbox.length})</h1>${rows || '<p class="empty">No messages sent yet.</p>'}</body></html>`
-        // prunelle adds the app's CSP with this page's <style> hash.
-        return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } })
-      })
-    },
-  })
 }

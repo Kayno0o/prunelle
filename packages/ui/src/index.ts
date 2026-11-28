@@ -17,7 +17,7 @@ export type { DataTableOptions, DataTableState, DialogBehavior, ListNavigationOp
 export { toast } from './toast'
 export type { ToastItem } from './toast'
 export { CommandPalette } from './CommandPalette'
-export type { CommandItem, CommandPaletteProps } from './CommandPalette'
+export type { CommandItem, CommandPaletteProps, CommandSource } from './CommandPalette'
 export { DataTable } from './DataTable'
 export type { DataTableColumn, DataTableProps } from './DataTable'
 export { ControlledDialog, Dialog } from './Dialog'
