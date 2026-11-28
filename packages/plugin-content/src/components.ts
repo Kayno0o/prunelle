@@ -286,13 +286,22 @@ function parseComponentProps(attrSrc: string): Record<string, unknown> {
     if (ch === '"' || ch === '\'') {
       const quote = ch
       i++
-      const valStart = i
+      let val = ''
       while (i < len && attrSrc[i] !== quote) {
-        if (attrSrc[i] === '\\') i++
+        if (attrSrc[i] === '\\' && i + 1 < len) {
+          const next = attrSrc[i + 1]!
+          if (next === quote || next === '\\') {
+            val += next
+            i += 2
+            continue
+          }
+        }
+        val += attrSrc[i]!
         i++
       }
-      props[name] = attrSrc.slice(valStart, i)
-      i++
+      if (name !== '__proto__' && name !== 'constructor' && name !== 'prototype')
+        props[name] = val
+      if (i < len) i++
     }
     else if (ch === '{') {
       let depth = 0
@@ -480,7 +489,7 @@ export function expandComponents(
     }
 
     const match = /^<([A-Z][\w]*)(?=[\s/>])/.exec(md.slice(lt))
-    if (!match || !(match[1]! in components)) {
+    if (!match || !Object.hasOwn(components, match[1]!)) {
       out += md.slice(i, lt + 1)
       i = lt + 1
       continue

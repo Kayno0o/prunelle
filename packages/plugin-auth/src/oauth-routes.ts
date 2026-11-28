@@ -7,7 +7,7 @@ import type { AuthStore, AuthUser, PublicUser } from './store'
 import { pkceChallenge, randomToken, signPayload, verifyPayload } from './crypto'
 import { fail, withNoStore } from './http'
 import { OAUTH_FETCH_TIMEOUT_MS } from './oauth'
-import { toPublicUser } from './store'
+import { normalizeEmail, toPublicUser } from './store'
 
 interface OAuthStateCookie {
   provider: string
@@ -26,17 +26,110 @@ export interface OAuthRouteDeps<TUser extends AuthUser = AuthUser> {
   basePath: string
   stateCookieName: string
   defaultRedirect: string
+  requireEmailVerification: boolean
+  hasMailTransport: boolean
+  mailedLinkOrigin: (url: URL) => string | undefined
+  issueLink: (kind: 'magic-link' | 'verify-email', userId: string | undefined, email: string, origin: string | undefined, redirectTo: string | undefined) => Promise<string>
   limitIp: (ctx: RequestContext, scope: string) => Response | undefined
   isSecureCookie: (ctx: RequestContext) => boolean
   claimUnverified: (user: TUser) => Promise<TUser>
   insertUser: (fields: Pick<AuthUser, 'email' | 'emailVerified'> & Partial<TUser>) => Promise<TUser>
-  createSessionForUser: (userId: string, ctx: RequestContext) => Promise<unknown>
-  setResolvedUser: (ctx: RequestContext, user: PublicUser<TUser>) => void
+  createSessionForUser: (userId: string, ctx: RequestContext, knownUser?: PublicUser<TUser>) => Promise<unknown>
   observeAsync: <T>(value: T | Promise<T>) => T | Promise<T>
 }
 
+async function handleUnverifiedOAuthSignup<TUser extends AuthUser>(
+  deps: OAuthRouteDeps<TUser>,
+  ctx: RequestContext,
+  profile: OAuthProfile,
+  redirectTarget: string,
+): Promise<Response> {
+  const linkOrigin = deps.mailedLinkOrigin(ctx.url)
+  if (deps.hasMailTransport && linkOrigin === undefined) {
+    console.error(`[prunelle/auth] refusing to mail a verification link for host ${ctx.url.host}: set the auth \`site\` option to the public origin`)
+    return fail(ctx, 500, 'Verification links are not configured')
+  }
+  const created = await deps.insertUser({
+    email: profile.email,
+    ...(profile.name !== undefined ? { name: profile.name } : {}),
+    ...(profile.avatarUrl !== undefined ? { avatarUrl: profile.avatarUrl } : {}),
+    emailVerified: false,
+  } as Pick<AuthUser, 'email' | 'emailVerified'> & Partial<TUser>)
+  try {
+    await deps.issueLink('verify-email', created.id, created.email, linkOrigin, redirectTarget)
+  }
+  catch {
+    try {
+      await deps.observeAsync(deps.store.deleteUser(created.id))
+    }
+    catch (rollbackErr) {
+      console.error('[prunelle/auth] failed to roll back unverified OAuth user:', rollbackErr)
+    }
+    return fail(ctx, 500, 'Unable to send verification email')
+  }
+  return ctx.redirect(redirectTarget, 302)
+}
+
+async function resolveOAuthUser<TUser extends AuthUser>(
+  deps: OAuthRouteDeps<TUser>,
+  ctx: RequestContext,
+  provider: OAuthProvider,
+  profile: OAuthProfile,
+  redirectTarget: string,
+): Promise<TUser | Response> {
+  const { store, observeAsync, requireEmailVerification } = deps
+  const existingLink = await observeAsync(store.getOAuthAccount(provider.id, profile.id))
+
+  if (existingLink) {
+    let userRecord = await observeAsync(store.getUserById(existingLink.userId))
+    if (!userRecord)
+      return fail(ctx, 500, 'Unable to resolve user account')
+    if (requireEmailVerification && !userRecord.emailVerified) {
+      if (profile.emailVerified && normalizeEmail(profile.email) === userRecord.email) {
+        userRecord = await deps.claimUnverified(userRecord)
+        await observeAsync(store.linkOAuthAccount({
+          provider: provider.id,
+          providerAccountId: profile.id,
+          userId: userRecord.id,
+          createdAt: Date.now(),
+        }))
+        return userRecord
+      }
+      return fail(ctx, 403, 'Email not verified')
+    }
+    return userRecord
+  }
+
+  const byEmail = await observeAsync(store.getUserByEmail(profile.email))
+  let userRecord: TUser | undefined
+  if (byEmail && profile.emailVerified) {
+    userRecord = byEmail.emailVerified ? byEmail : await deps.claimUnverified(byEmail)
+  }
+  else if (!byEmail) {
+    if (requireEmailVerification && !profile.emailVerified)
+      return handleUnverifiedOAuthSignup(deps, ctx, profile, redirectTarget)
+    userRecord = await deps.insertUser({
+      email: profile.email,
+      ...(profile.name !== undefined ? { name: profile.name } : {}),
+      ...(profile.avatarUrl !== undefined ? { avatarUrl: profile.avatarUrl } : {}),
+      emailVerified: profile.emailVerified,
+    } as Pick<AuthUser, 'email' | 'emailVerified'> & Partial<TUser>)
+  }
+  else {
+    return fail(ctx, 409, 'An account with this email already exists; verify email to link')
+  }
+
+  await observeAsync(store.linkOAuthAccount({
+    provider: provider.id,
+    providerAccountId: profile.id,
+    userId: userRecord.id,
+    createdAt: Date.now(),
+  }))
+  return userRecord
+}
+
 export function registerOAuthRoutes<TUser extends AuthUser = AuthUser>(deps: OAuthRouteDeps<TUser>): void {
-  const { route, store, providers, secret, site, basePath, stateCookieName, defaultRedirect, limitIp, observeAsync } = deps
+  const { route, providers, secret, site, basePath, stateCookieName, defaultRedirect, limitIp } = deps
   const callbackUrlFor = (ctx: RequestContext, provider: OAuthProvider): string =>
     `${site ?? ctx.url.origin}${basePath}/oauth/${encodeURIComponent(provider.id)}/callback`
 
@@ -151,43 +244,12 @@ export function registerOAuthRoutes<TUser extends AuthUser = AuthUser>(deps: OAu
     if (!profile?.id || !profile.email)
       return fail(ctx, 502, 'OAuth profile fetch failed')
 
-    const existingLink = await observeAsync(store.getOAuthAccount(provider.id, profile.id))
-    let userRecord: TUser | undefined
+    const redirectTarget = safeRedirect(saved.redirect, defaultRedirect)
+    const resolved = await resolveOAuthUser(deps, ctx, provider, profile, redirectTarget)
+    if (resolved instanceof Response)
+      return resolved
 
-    if (existingLink) {
-      userRecord = await observeAsync(store.getUserById(existingLink.userId))
-    }
-    else {
-      const byEmail = await observeAsync(store.getUserByEmail(profile.email))
-      if (byEmail && profile.emailVerified) {
-        userRecord = byEmail.emailVerified ? byEmail : await deps.claimUnverified(byEmail)
-      }
-      else if (!byEmail) {
-        userRecord = await deps.insertUser({
-          email: profile.email,
-          ...(profile.name !== undefined ? { name: profile.name } : {}),
-          ...(profile.avatarUrl !== undefined ? { avatarUrl: profile.avatarUrl } : {}),
-          emailVerified: profile.emailVerified,
-        } as Pick<AuthUser, 'email' | 'emailVerified'> & Partial<TUser>)
-      }
-      else {
-        return fail(ctx, 409, 'An account with this email already exists; verify email to link')
-      }
-      if (userRecord) {
-        await observeAsync(store.linkOAuthAccount({
-          provider: provider.id,
-          providerAccountId: profile.id,
-          userId: userRecord.id,
-          createdAt: Date.now(),
-        }))
-      }
-    }
-
-    if (!userRecord)
-      return fail(ctx, 500, 'Unable to resolve user account')
-
-    await deps.createSessionForUser(userRecord.id, ctx)
-    deps.setResolvedUser(ctx, toPublicUser(userRecord))
-    return ctx.redirect(safeRedirect(saved.redirect, defaultRedirect), 302)
+    await deps.createSessionForUser(resolved.id, ctx, toPublicUser(resolved))
+    return ctx.redirect(redirectTarget, 302)
   })
 }

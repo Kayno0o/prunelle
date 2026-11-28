@@ -91,18 +91,19 @@ function replayEvent(root: Element, ev: Event, target: EventTarget | null): void
 }
 
 function isAllowedChunkUrl(chunk: string): boolean {
-  // A browser reads `//host` and `/\host` as another site.
-  if (chunk[0] === '/')
-    return chunk[1] !== '/' && chunk[1] !== '\\'
+  if (/[\u0000-\u0020\u007F]/.test(chunk))
+    return false
   if (typeof location !== 'undefined' && location.origin && location.origin !== 'null') {
     try {
-      const parsed = new URL(chunk, location.href)
-      return parsed.origin === location.origin
+      return new URL(chunk, location.href).origin === location.origin
     }
     catch {
       return false
     }
   }
+  // A browser reads `//host` and `/\host` as another site.
+  if (chunk[0] === '/')
+    return chunk[1] !== '/' && chunk[1] !== '\\'
   return !/^(?:javascript|data|vbscript):/i.test(chunk)
 }
 

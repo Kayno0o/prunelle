@@ -37,6 +37,16 @@ import { styleHashesOf } from './security'
 import { hasActionErrorCookie, isRead } from './serve-handlers'
 import { STREAM_TAIL_MARK, streamDocument } from './stream'
 
+export const HTTP_METHOD_EXPORTS: ReadonlySet<string> = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'])
+
+/** Returns the exported HTTP method handler for `method` only when `method` is a standard HTTP method export. */
+export function routeMethodHandler(mod: LoadedPageModule, method: string): ((c: RequestContext) => Response | Promise<Response>) | undefined {
+  if (!HTTP_METHOD_EXPORTS.has(method))
+    return undefined
+  const handler = mod[method]
+  return typeof handler === 'function' ? handler as (c: RequestContext) => Response | Promise<Response> : undefined
+}
+
 export interface CompiledRoute {
   entry: RouteManifestEntry
   mod: LoadedPageModule
@@ -293,9 +303,9 @@ async function resolvePrerenderedOrApi(
       return deps.buildNotFoundResponse(ctx.url, ctx.request, ctx, entry.file)
   }
   const method = ctx.request.method.toUpperCase()
-  const methodHandler = mod[method]
-  if (typeof methodHandler === 'function')
-    return await (methodHandler as (c: RequestContext) => Response | Promise<Response>)(ctx)
+  const methodHandler = routeMethodHandler(mod, method)
+  if (methodHandler !== undefined)
+    return await methodHandler(ctx)
   if (method === 'HEAD' && typeof mod.GET === 'function')
     return stripHeadBody(await mod.GET(ctx))
   return undefined

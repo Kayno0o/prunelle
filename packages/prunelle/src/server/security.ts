@@ -46,20 +46,46 @@ export function styleHashesOf(styles: Iterable<string> | undefined): string[] {
 const STYLE_OPEN_RE = /<style(?=[\s>/])/gi
 const STYLE_CLOSE_RE = /<\/style(?=[\s>])/gi
 
+function findStyleTagEnd(html: string, start: number): { end: number, selfClosing: boolean } | undefined {
+  let quote = 0
+  for (let i = start; i < html.length; i++) {
+    const ch = html.charCodeAt(i)
+    if (quote !== 0) {
+      if (ch === quote)
+        quote = 0
+    }
+    else if (ch === 34 || ch === 39) {
+      quote = ch
+    }
+    else if (ch === 62) {
+      let prev = i - 1
+      while (prev >= start && html.charCodeAt(prev) <= 32)
+        prev--
+      return { end: i, selfClosing: prev >= start && html.charCodeAt(prev) === 47 }
+    }
+  }
+  return undefined
+}
+
 /** CSP hashes of the app's own `<style>` blocks in `html`, leaving out prunelle's island and Suspense styles (hashed apart). */
 export function inlineStyleHashes(html: string): string[] {
   const hashes: string[] = []
   STYLE_OPEN_RE.lastIndex = 0
   let open = STYLE_OPEN_RE.exec(html)
   while (open !== null) {
-    const tagEnd = html.indexOf('>', open.index + 6)
-    if (tagEnd === -1)
+    const tag = findStyleTagEnd(html, open.index + 6)
+    if (tag === undefined)
       break
-    STYLE_CLOSE_RE.lastIndex = tagEnd + 1
+    if (tag.selfClosing) {
+      STYLE_OPEN_RE.lastIndex = tag.end + 1
+      open = STYLE_OPEN_RE.exec(html)
+      continue
+    }
+    STYLE_CLOSE_RE.lastIndex = tag.end + 1
     const close = STYLE_CLOSE_RE.exec(html)
     if (close === null)
       break
-    const content = html.slice(tagEnd + 1, close.index)
+    const content = html.slice(tag.end + 1, close.index)
     if (content !== PRUNELLE_ISLAND_STYLE && content !== PRUNELLE_SUSPENSE_STYLE) {
       const hash = styleHash(content)
       if (!hashes.includes(hash))
@@ -262,7 +288,7 @@ export function toMetaCsp(csp: string): string {
 
 /** Injects `<meta http-equiv="Content-Security-Policy">` at the top of `<head>` for static HTML exports. */
 export function injectMetaCsp(html: string, csp: string | null | undefined): string {
-  if (!csp || EXISTING_META_CSP_RE.test(html))
+  if (!csp)
     return html
   const metaCsp = toMetaCsp(csp)
   if (metaCsp.length === 0)
@@ -273,6 +299,8 @@ export function injectMetaCsp(html: string, csp: string | null | undefined): str
   const headEnd = headMatch.index + headMatch[0].length
   const headCloseIdx = html.toLowerCase().indexOf('</head>', headEnd)
   const headSlice = headCloseIdx === -1 ? html.slice(headEnd) : html.slice(headEnd, headCloseIdx)
+  if (EXISTING_META_CSP_RE.test(headSlice))
+    return html
   const charsetMatch = META_CHARSET_RE.exec(headSlice)
   const insertAt = charsetMatch !== null ? headEnd + charsetMatch.index + charsetMatch[0].length : headEnd
   const escaped = metaCsp.replace(ESC_DOUBLE_ATTR_RE, ch => DOUBLE_ATTR_MAP[ch]!)
@@ -288,7 +316,7 @@ export interface SecurityHeadersOptions {
   hsts?: string | boolean | undefined
 }
 
-const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 
 /** How many reverse proxies sit in front of the app: `true` is one, a number is that many, `false` trusts no forwarded header. */
 export type TrustProxy = boolean | number
@@ -397,7 +425,7 @@ export function safeRedirect(target: string | null | undefined, fallback = '/'):
   return path
 }
 
-/** Returns true when `origin` matches the request's direct (or trusted forwarded) origin or `trustedOrigins`. */
+/** Returns true when `origin` matches the request's trusted forwarded origin (or direct origin when none is forwarded) or `trustedOrigins`. */
 export function isTrustedOrigin(
   origin: string,
   request: Request,
@@ -407,9 +435,8 @@ export function isTrustedOrigin(
 ): boolean {
   if (!origin || origin === 'null')
     return false
-  return origin === (requestUrl?.origin ?? new URL(request.url).origin)
-    || origin === forwardedOrigin(request, trustProxy)
-    || trustedOrigins?.has(origin) === true
+  const expectedOrigin = forwardedOrigin(request, trustProxy) ?? requestUrl?.origin ?? new URL(request.url).origin
+  return origin === expectedOrigin || trustedOrigins?.has(origin) === true
 }
 
 /** Rejects cross-site state-changing requests based on Origin / Sec-Fetch-Site headers. */
@@ -419,7 +446,7 @@ export function verifyOrigin(
   trustProxy: TrustProxy = false,
   requestUrl?: URL,
 ): { ok: true } | { ok: false, reason: string } {
-  if (!UNSAFE_METHODS.has(request.method.toUpperCase()))
+  if (SAFE_METHODS.has(request.method.toUpperCase()))
     return { ok: true }
 
   const origin = request.headers.get('origin')

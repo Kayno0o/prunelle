@@ -354,15 +354,15 @@ export function makeRequestContext(
 
 /** True when the client sent or asked for JSON: such requests get JSON errors, not pages. */
 export function wantsJson(request: Request): boolean {
-  return (request.headers.get('accept') ?? '').includes('application/json')
-    || (request.headers.get('content-type') ?? '').includes('application/json')
+  return (request.headers.get('accept') ?? '').toLowerCase().includes('application/json')
+    || (request.headers.get('content-type') ?? '').toLowerCase().includes('application/json')
 }
 
 /** True when the client explicitly accepts HTML and does not ask for JSON (e.g. browser navigation). */
 export function acceptsHtml(request: Request): boolean {
   if (wantsJson(request))
     return false
-  return (request.headers.get('accept') ?? '').includes('text/html')
+  return (request.headers.get('accept') ?? '').toLowerCase().includes('text/html')
 }
 
 /** Enforces `maxBytes` on incoming request bodies (both Content-Length and streaming body reads). */

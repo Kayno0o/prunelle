@@ -3,7 +3,9 @@
 export const VALID_ATTR_NAME = /^[A-Za-z_:][-\w:.]*$/
 export const URL_ATTRS = new Set(['href', 'src', 'action', 'formaction', 'xlink:href', 'data'])
 const UNSAFE_URL_RE = /^(?:javascript|vbscript):/i
-const SAFE_IMAGE_DATA_URL_RE = /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp|ico|x-icon|vnd\.microsoft\.icon|svg\+xml)[;,]/i
+const SAFE_RASTER_DATA_URL_RE = /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp|ico|x-icon|vnd\.microsoft\.icon)[;,]/i
+const SAFE_SVG_DATA_URL_RE = /^data:image\/svg\+xml[;,]/i
+const SVG_DATA_SRC_TAGS = new Set(['img', 'source'])
 const STRING_BOOL_ATTRS = new Set(['draggable', 'spellcheck', 'contenteditable'])
 
 export const DOM_PROPS = new Set(['value', 'checked', 'selected', 'muted', 'indeterminate'])
@@ -29,7 +31,13 @@ export function isUnsafeUrlAttr(name: string, value: unknown, tag?: string): boo
     return true
   if (!/^data:/i.test(cleaned))
     return false
-  if (lower === 'src' || (lower === 'href' && tag?.toLowerCase() === 'link'))
-    return !SAFE_IMAGE_DATA_URL_RE.test(cleaned)
+  const lowerTag = tag?.toLowerCase()
+  if (lower === 'src') {
+    if (SAFE_RASTER_DATA_URL_RE.test(cleaned))
+      return false
+    return !(lowerTag !== undefined && SVG_DATA_SRC_TAGS.has(lowerTag) && SAFE_SVG_DATA_URL_RE.test(cleaned))
+  }
+  if (lower === 'href' && lowerTag === 'link')
+    return !(SAFE_RASTER_DATA_URL_RE.test(cleaned) || SAFE_SVG_DATA_URL_RE.test(cleaned))
   return true
 }

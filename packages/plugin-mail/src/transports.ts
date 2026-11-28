@@ -22,9 +22,15 @@ export interface PostmarkOptions {
 }
 
 /** The wait before retry `attempt` (0-based): the answer's `retry-after` when it gives one, else 0.5 s doubling, never past 5 s. */
-function retryDelayMs(res: Response, attempt: number): number {
-  const seconds = Number(res.headers.get('retry-after'))
+function retryDelayMs(res: Response | undefined, attempt: number): number {
+  const seconds = res !== undefined ? Number(res.headers.get('retry-after')) : Number.NaN
   return Math.min(Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 500 * 2 ** attempt, 5_000)
+}
+
+function isRetryableFetchError(error: unknown): boolean {
+  if (error !== null && typeof error === 'object' && 'code' in error && (error as { code?: unknown }).code === 'ERR_INVALID_URL')
+    return false
+  return true
 }
 
 async function sendJsonWithRetry(params: {
@@ -37,12 +43,21 @@ async function sendJsonWithRetry(params: {
 }): Promise<void> {
   const { provider, endpoint, headers, body, timeoutMs, retries } = params
   for (let attempt = 0; ; attempt++) {
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers,
-      body,
-      ...(timeoutMs > 0 ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
-    })
+    let res: Response
+    try {
+      res = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body,
+        ...(timeoutMs > 0 ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
+      })
+    }
+    catch (error) {
+      if (!isRetryableFetchError(error) || attempt >= retries)
+        throw error
+      await Bun.sleep(retryDelayMs(undefined, attempt))
+      continue
+    }
     if (res.ok)
       return
     const text = await res.text()
@@ -188,14 +203,16 @@ export function transportFromUrl(url: string): MailTransport {
     if (!Number.isInteger(port) || port < 1 || port > 65535)
       throw new RangeError(`@prunellejs/mail: invalid SMTP port "${parsed.port}" in MAIL_URL`)
     const tlsParam = parsed.searchParams.get('tls') ?? parsed.searchParams.get('starttls')
-    const requireTls = tlsParam === 'true' || tlsParam === '1'
+    const requireTls = tlsParam === 'true' || tlsParam === '1' ? true : undefined
     const disableStartTls = tlsParam === 'false' || tlsParam === '0'
+    const insecureAuthParam = parsed.searchParams.get('allowInsecureAuth')
+    const allowInsecureAuth = insecureAuthParam === 'true' || insecureAuthParam === '1' ? true : undefined
     const rejectUnauthorized = parsed.searchParams.get('rejectUnauthorized') !== 'false'
     const user = parsed.username !== '' ? decodeURIComponent(parsed.username) : undefined
     const pass = parsed.password !== '' ? decodeURIComponent(parsed.password) : undefined
     const ehloHost = parsed.searchParams.get('ehloHost') ?? undefined
     const timeoutMs = parseOptionalNumber(parsed.searchParams.get('timeoutMs'), 'timeoutMs')
-    return smtp({ host, port, secure, requireTls, disableStartTls, rejectUnauthorized, user, pass, ehloHost, timeoutMs })
+    return smtp({ host, port, secure, requireTls, disableStartTls, allowInsecureAuth, rejectUnauthorized, user, pass, ehloHost, timeoutMs })
   }
 
   if (protocol === 'resend:') {

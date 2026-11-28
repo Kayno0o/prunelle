@@ -1,5 +1,7 @@
 // How often a client may call a plugin route or an action: a sliding window per key, in one store per server bounded in keys and hits.
 
+import { nodeEnv } from './env'
+
 export interface RateLimit<Ctx extends { ip?: string | undefined } = { ip?: string | undefined }> {
   /** Requests a key may make per window. */
   max: number
@@ -31,9 +33,10 @@ export interface RateLimitStoreOptions {
   maxHits?: number | undefined
 }
 
-interface Entry {
-  hits: number[]
-  windowMs: number
+interface Bucket {
+  readonly entries: Map<string, number[]>
+  readonly windowMs: number
+  hitCount: number
 }
 
 const SWEEP_MS = 60_000
@@ -49,47 +52,51 @@ export function assertRateLimit(limit: Pick<RateLimit, 'max' | 'windowMs'>, wher
 export function createRateLimitStore(options: RateLimitStoreOptions = {}): RateLimitStore {
   const maxKeys = Math.max(1, options.maxKeys ?? 10_000)
   const maxHits = Math.max(1, options.maxHits ?? 1_000_000)
-  // Least recently used first: a key is moved to the end on each request.
-  const entries = new Map<string, Entry>()
-  let hitCount = 0
-  let nextId = 0
+  // Each limiter owns a bounded LRU map so flooding one endpoint cannot evict keys from another.
+  const buckets: Bucket[] = []
+  let totalKeys = 0
   let timer: ReturnType<typeof setInterval> | undefined
 
-  function trim(entry: Entry, now: number): void {
-    const cutoff = now - entry.windowMs
+  function trim(bucket: Bucket, hits: number[], now: number): void {
+    const cutoff = now - bucket.windowMs
     let stale = 0
-    while (stale < entry.hits.length && entry.hits[stale]! <= cutoff)
+    while (stale < hits.length && hits[stale]! <= cutoff)
       stale++
     if (stale > 0) {
-      entry.hits.splice(0, stale)
-      hitCount -= stale
+      hits.splice(0, stale)
+      bucket.hitCount -= stale
     }
   }
 
   function sweep(now = Date.now()): number {
     let removed = 0
-    for (const [key, entry] of entries) {
-      trim(entry, now)
-      if (entry.hits.length === 0) {
-        entries.delete(key)
-        removed++
+    for (const bucket of buckets) {
+      for (const [key, hits] of bucket.entries) {
+        trim(bucket, hits, now)
+        if (hits.length === 0) {
+          bucket.entries.delete(key)
+          totalKeys--
+          removed++
+        }
       }
     }
     return removed
   }
 
-  function evict(): void {
-    while (entries.size > maxKeys || hitCount > maxHits) {
-      const [key, entry] = entries.entries().next().value!
-      entries.delete(key)
-      hitCount -= entry.hits.length
+  function evict(bucket: Bucket): void {
+    while (bucket.entries.size > maxKeys || bucket.hitCount > maxHits) {
+      const [key, hits] = bucket.entries.entries().next().value!
+      bucket.entries.delete(key)
+      bucket.hitCount -= hits.length
+      totalKeys--
     }
   }
 
   return {
     limiter(limit) {
       const { max, windowMs } = limit
-      const prefix = `${nextId++}\0`
+      const bucket: Bucket = { entries: new Map(), windowMs, hitCount: 0 }
+      buckets.push(bucket)
       if (timer === undefined) {
         timer = setInterval(sweep, SWEEP_MS)
         timer.unref()
@@ -97,23 +104,28 @@ export function createRateLimitStore(options: RateLimitStoreOptions = {}): RateL
       return {
         hit(key) {
           const now = Date.now()
-          const id = prefix + key
-          const entry = entries.get(id) ?? { hits: [], windowMs }
-          trim(entry, now)
-          entries.delete(id)
-          entries.set(id, entry)
-          if (entry.hits.length >= max)
-            return Math.max(1, Math.ceil((entry.hits[entry.hits.length - max]! + windowMs - now) / 1000))
-          entry.hits.push(now)
-          hitCount++
-          evict()
+          const existing = bucket.entries.get(key)
+          const hits = existing ?? []
+          if (existing !== undefined) {
+            trim(bucket, hits, now)
+            bucket.entries.delete(key)
+          }
+          else {
+            totalKeys++
+          }
+          bucket.entries.set(key, hits)
+          if (hits.length >= max)
+            return Math.max(1, Math.ceil((hits[hits.length - max]! + windowMs - now) / 1000))
+          hits.push(now)
+          bucket.hitCount++
+          evict(bucket)
           return 0
         },
       }
     },
     sweep,
     get size() {
-      return entries.size
+      return totalKeys
     },
     close() {
       clearInterval(timer)
@@ -127,7 +139,18 @@ export function tooManyRequests(retryAfter: number): Response {
   return Response.json({ ok: false, status: 429, error: 'Too many requests' }, { status: 429, headers: { 'retry-after': String(retryAfter) } })
 }
 
+let warnedMissingIp = false
+
 /** Counts `ctx` against `limiter` by the limit's key, else the client address; returns 0 or the seconds to wait. */
 export function hitFor<Ctx extends { ip?: string | undefined }>(limiter: RateLimiter, limit: RateLimit<Ctx>, ctx: Ctx): number {
-  return limiter.hit(limit.key?.(ctx) ?? ctx.ip ?? '')
+  const custom = limit.key?.(ctx)
+  if (custom !== undefined)
+    return limiter.hit(`k:${custom}`)
+  if (ctx.ip !== undefined && ctx.ip !== '')
+    return limiter.hit(`ip:${ctx.ip}`)
+  if (!warnedMissingIp && nodeEnv() === 'production') {
+    warnedMissingIp = true
+    console.warn('prunelle: rateLimit ran with no client IP (ctx.ip is undefined); configure trustProxy in prunelle.config.ts or pass remoteIp to app.handle() so callers do not share one fallback bucket.')
+  }
+  return limiter.hit('ip:unknown')
 }

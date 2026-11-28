@@ -31,6 +31,7 @@ export interface OAuthAccount {
   createdAt: number
 }
 
+/** Verification token purposes. `'reset-password'` is reserved for app-defined password-reset flows via `store.createToken`/`store.consumeToken`. */
 export type TokenKind = 'magic-link' | 'verify-email' | 'reset-password'
 
 export interface VerificationToken {
@@ -92,6 +93,7 @@ interface MemoryState<TUser extends AuthUser = AuthUser> {
 }
 
 const inMemoryStores = new WeakSet<object>()
+const syncStores = new WeakSet<object>()
 
 /** Marks `store` as one whose data lives in the process alone when `inMemory`, for `requires` to refuse it in production. */
 export function keptInMemory<T extends object>(inMemory: boolean, store: T): T {
@@ -105,6 +107,17 @@ export function isKeptInMemory(store: object): boolean {
   return inMemoryStores.has(store)
 }
 
+/** Marks a built-in store whose methods are guaranteed synchronous, enabling lazy session resolution on the very first request. */
+export function markSyncStore<T extends object>(store: T): T {
+  syncStores.add(store)
+  return store
+}
+
+/** Whether `store` is a known built-in synchronous `AuthStore`. */
+export function isKnownSyncStore(store: object): boolean {
+  return syncStores.has(store)
+}
+
 export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<TUser> {
   const state: MemoryState<TUser> = {
     users: new Map(),
@@ -114,7 +127,7 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
     tokens: new Map(),
   }
 
-  return keptInMemory(true, {
+  return markSyncStore(keptInMemory(true, {
     getUserById(userId) {
       return state.users.get(userId)
     },
@@ -263,5 +276,5 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
           state.tokens.delete(k)
       }
     },
-  })
+  }))
 }

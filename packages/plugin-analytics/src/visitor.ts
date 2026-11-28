@@ -70,25 +70,65 @@ export function extractPrimaryLanguage(request: Request): string | undefined {
   return first !== undefined && first !== '' ? first : undefined
 }
 
-/** Resolves the canonical URL and hostname for a request, preferring `site` from `prunelle.config.ts` when set. */
+/** Strips query strings and fragments from a Referer header to prevent leaking tokens or search PII. */
+export function sanitizeReferrer(raw: string | null | undefined): string | undefined {
+  if (raw === null || raw === undefined)
+    return undefined
+  const trimmed = raw.trim()
+  if (trimmed === '' || !URL.canParse(trimmed))
+    return undefined
+  const parsed = new URL(trimmed)
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')
+    return undefined
+  parsed.search = ''
+  parsed.hash = ''
+  return parsed.href
+}
+
+function buildAllowedSearch(url: URL, includeQueryParams: readonly string[] | undefined): string {
+  if (includeQueryParams === undefined || includeQueryParams.length === 0 || url.search === '')
+    return ''
+  const allowed = new Set(includeQueryParams)
+  const kept = new URLSearchParams()
+  for (const [k, v] of url.searchParams) {
+    if (allowed.has(k))
+      kept.append(k, v)
+  }
+  const qs = kept.toString()
+  return qs !== '' ? `?${qs}` : ''
+}
+
+/**
+ * Resolves the canonical URL and hostname for a request, preferring `site` from `prunelle.config.ts` when set.
+ * Strips query strings and fragments by default unless parameter names are explicitly listed in `includeQueryParams`.
+ */
 export function resolveCanonicalLocation(
   url: URL,
   site: string | undefined,
   overrideHostname: string | undefined,
+  includeQueryParams?: readonly string[] | undefined,
 ): { url: string, path: string, hostname: string } {
   const path = url.pathname
-  let canonicalUrl = url.href
+  let origin = url.origin
   let hostname = url.hostname
   if (site !== undefined && site !== '' && URL.canParse(site)) {
     const parsedSite = new URL(site)
     if (parsedSite.protocol === 'http:' || parsedSite.protocol === 'https:') {
-      canonicalUrl = new URL(`${url.pathname}${url.search}`, parsedSite.origin).href
+      origin = parsedSite.origin
       hostname = parsedSite.hostname
     }
   }
+  const canonical = new URL(origin)
+  canonical.pathname = path
+  canonical.search = buildAllowedSearch(url, includeQueryParams)
   if (overrideHostname !== undefined && overrideHostname !== '')
     hostname = overrideHostname
-  return { url: canonicalUrl, path, hostname }
+  return { url: canonical.href, path, hostname }
+}
+
+/** Returns `true` for sensitive auth paths (`/auth` and `/auth/*`) excluded from automatic pageview counting by default. */
+export function isDefaultSensitivePath(pathname: string): boolean {
+  return pathname === '/auth' || pathname.startsWith('/auth/')
 }
 
 export function isPathExcluded(

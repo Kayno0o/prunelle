@@ -39,7 +39,7 @@ export function createActionRegistry(): ActionRegistry {
     if (actionResult !== undefined)
       return actionResult
     // A directory `_middleware.ts` short-circuited the request (e.g. 401/403 auth guard).
-    const ct = res.headers.get('content-type') ?? ''
+    const ct = (res.headers.get('content-type') ?? '').toLowerCase()
     if (ct.includes('application/json')) {
       try {
         const body = await res.clone().json() as Record<string, unknown>

@@ -33,7 +33,8 @@ function findDefaultImageResolver(file: string | undefined): MarkdownImageResolv
   return currentApp.imageResolver()
 }
 
-const FENCE_RE = /^([`~]{3,})([^\n]*)\n([\s\S]*?)^\1[ \t]*$/gm
+// CommonMark §4.5: backtick fence info strings cannot contain backticks; fences cannot mix ` and ~.
+const FENCE_RE = /^(?:(`{3,})([^`\n]*)|(~{3,})([^\n]*))\n([\s\S]*?)^\1\3[ \t]*$/gm
 let slotBatchId = 0
 
 function renderMarkdownInternal(
@@ -55,7 +56,15 @@ function renderMarkdownInternal(
 
   // 1. Extract fenced code blocks before component expansion so `<Tag>` inside ```code``` is never treated as a component
   if (options.highlight !== undefined || options.components !== undefined) {
-    processed = processed.replace(FENCE_RE, (full, _fence: string, info: string, code: string) => {
+    processed = processed.replace(FENCE_RE, (
+      full,
+      btFence: string | undefined,
+      btInfo: string | undefined,
+      _tildeFence: string | undefined,
+      tildeInfo: string | undefined,
+      code: string,
+    ) => {
+      const info = btFence !== undefined ? (btInfo ?? '') : (tildeInfo ?? '')
       if (options.highlight !== undefined) {
         const lang = info.trim().split(/\s+/)[0] || undefined
         const idx = slots.length
@@ -64,7 +73,10 @@ function renderMarkdownInternal(
       }
       // Protect code fences from component expansion when only components are configured
       const idx = slots.length
-      slots.push(Bun.markdown.html(full, { tables: true, strikethrough: true, tasklists: true, autolinks: true }))
+      let renderedFence = Bun.markdown.html(full, { tables: true, strikethrough: true, tasklists: true, autolinks: true })
+      if (options.trusted !== true)
+        renderedFence = sanitizeMarkdownHtml(renderedFence)
+      slots.push(renderedFence)
       return `\n\n<div data-pru-md-slot="${slotPrefix}${idx}"></div>\n\n`
     })
   }

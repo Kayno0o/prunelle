@@ -2,6 +2,7 @@
 
 import type { ActionContext } from './action'
 import type { RateLimit } from './rate-limit'
+import { nodeEnv } from './env'
 import { assertRateLimit } from './rate-limit'
 
 function constantTimeEqual(a: string, b: string): boolean {
@@ -28,11 +29,16 @@ export interface ActionProtectOptions {
 
 const EPHEMERAL_SECRET_KEY = Symbol.for('pru.form.secret')
 const DIGITS_RE = /^\d+$/
+let warnedEphemeralSecret = false
 
 function formSecret(): string {
   const configured = process.env.PRUNELLE_FORM_SECRET || process.env.AUTH_SECRET
   if (configured)
     return configured
+  if (!warnedEphemeralSecret && nodeEnv() === 'production') {
+    warnedEphemeralSecret = true
+    console.warn('prunelle: protect.minTime is using an ephemeral form secret because PRUNELLE_FORM_SECRET and AUTH_SECRET are unset; set PRUNELLE_FORM_SECRET in production so signed form timestamps survive restarts and work across instances.')
+  }
   const g = globalThis as Record<symbol, string | undefined>
   let secret = g[EPHEMERAL_SECRET_KEY]
   if (secret === undefined) {
@@ -42,6 +48,10 @@ function formSecret(): string {
     g[EPHEMERAL_SECRET_KEY] = secret
   }
   return secret
+}
+
+function timestampPayload(ts: string, actionUrl: string): string {
+  return actionUrl !== '' ? `${ts}\0${actionUrl}` : ts
 }
 
 function escapeAttrValue(value: string): string {
@@ -74,18 +84,19 @@ export function assertActionProtect(protect: ActionProtectOptions): void {
     throw new Error('prunelle: protect.honeypot of an action must be a non-empty field name.')
 }
 
-/** Creates an HMAC-SHA256 signed timestamp token (`<timestampMs>.<signatureHex>`). */
-export function signFormTimestamp(timestampMs = Date.now()): string {
+/** Creates an HMAC-SHA256 signed timestamp token (`<timestampMs>.<signatureHex>`), optionally bound to `actionUrl`. */
+export function signFormTimestamp(timestampMs = Date.now(), actionUrl = ''): string {
   const ts = String(Math.trunc(timestampMs))
-  const sig = new Bun.CryptoHasher('sha256', formSecret()).update(ts).digest('hex')
+  const sig = new Bun.CryptoHasher('sha256', formSecret()).update(timestampPayload(ts, actionUrl)).digest('hex')
   return `${ts}.${sig}`
 }
 
-/** Verifies an HMAC-signed `_pru_ts` token against `minTimeMs` and the 24-hour expiry window. */
+/** Verifies an HMAC-signed `_pru_ts` token against `minTimeMs`, the 24-hour expiry window, and optional `actionUrl`. */
 export function verifyFormTimestamp(
   token: unknown,
   minTimeMs: number,
   now = Date.now(),
+  actionUrl = '',
 ): { ok: true } | { ok: false, reason: string } {
   if (typeof token !== 'string')
     return { ok: false, reason: 'Missing form timestamp' }
@@ -96,7 +107,7 @@ export function verifyFormTimestamp(
   const sig = token.slice(dot + 1)
   if (!DIGITS_RE.test(tsStr))
     return { ok: false, reason: 'Invalid form timestamp' }
-  const expected = new Bun.CryptoHasher('sha256', formSecret()).update(tsStr).digest('hex')
+  const expected = new Bun.CryptoHasher('sha256', formSecret()).update(timestampPayload(tsStr, actionUrl)).digest('hex')
   if (!constantTimeEqual(sig, expected))
     return { ok: false, reason: 'Invalid form timestamp' }
   const ts = Number(tsStr)
@@ -143,6 +154,7 @@ export function verifyActionProtection(
   protect: ActionProtectOptions | undefined,
   rawBody: unknown,
   now = Date.now(),
+  actionUrl = '',
 ): { ok: true, cleanedBody: unknown } | { ok: false, error: string, cleanedBody: unknown } {
   if (protect === undefined)
     return { ok: true, cleanedBody: rawBody }
@@ -164,7 +176,7 @@ export function verifyActionProtection(
   if (minTime !== undefined) {
     const rawTs = obj !== undefined && Object.hasOwn(obj, FORM_TIMESTAMP_FIELD) ? obj[FORM_TIMESTAMP_FIELD] : undefined
     const token = Array.isArray(rawTs) ? rawTs[0] : rawTs
-    const tsResult = verifyFormTimestamp(token, minTime, now)
+    const tsResult = verifyFormTimestamp(token, minTime, now, actionUrl)
     if (!tsResult.ok)
       return { ok: false, error: tsResult.reason, cleanedBody }
   }
@@ -173,7 +185,7 @@ export function verifyActionProtection(
 }
 
 /** Renders the SSR hidden protection inputs (visually hidden honeypot + signed timestamp) for `<form action={fn}>`. */
-export function renderProtectFields(protect: ActionProtectOptions | undefined): string {
+export function renderProtectFields(protect: ActionProtectOptions | undefined, actionUrl = ''): string {
   if (protect === undefined)
     return ''
   let html = ''
@@ -181,6 +193,6 @@ export function renderProtectFields(protect: ActionProtectOptions | undefined): 
   if (hp !== undefined)
     html += `<input type="text" name="${escapeAttrValue(hp)}" value="" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden">`
   if (protect.minTime !== undefined)
-    html += `<input type="hidden" name="${FORM_TIMESTAMP_FIELD}" value="${signFormTimestamp()}">`
+    html += `<input type="hidden" name="${FORM_TIMESTAMP_FIELD}" value="${signFormTimestamp(undefined, actionUrl)}">`
   return html
 }

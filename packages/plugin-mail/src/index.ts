@@ -28,7 +28,7 @@ function isDevOrTest(devFlag: boolean): boolean {
   const env = nodeEnv()
   if (env === 'production')
     return false
-  return devFlag || env === 'development' || env === 'test'
+  return devFlag || env === 'test'
 }
 
 function toPreviewEntry(

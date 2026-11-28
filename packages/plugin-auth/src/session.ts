@@ -4,9 +4,60 @@ import type { PrunelleLocals, RequestContext, TrustProxy } from 'prunelle/server
 import type { AuthSession, AuthStore, AuthUser, PublicUser } from './store'
 import { randomToken, sha256Hex } from './crypto'
 import { formatSessionIp, resolveClientIp } from './http'
-import { toPublicUser } from './store'
+import { isKnownSyncStore, toPublicUser } from './store'
 
 const AsyncFunctionCtor = Object.getPrototypeOf(async () => {}).constructor
+
+function defineLocal(locals: PrunelleLocals, key: 'user' | 'session', value: unknown): void {
+  if (value === undefined) {
+    delete locals[key]
+    return
+  }
+  Object.defineProperty(locals, key, {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  })
+}
+
+function sweepRenewedMap(renewedAt: Map<string, number>, renewalIntervalMs: number): void {
+  if (renewedAt.size === 0)
+    return
+  const cutoff = Date.now() - Math.max(renewalIntervalMs, 1000)
+  for (const [k, ts] of renewedAt) {
+    if (ts <= cutoff)
+      renewedAt.delete(k)
+  }
+}
+
+function defineLazyLocals<TUser extends AuthUser>(
+  ctx: RequestContext,
+  read: () => { user: PublicUser<TUser>, session: AuthSession } | undefined,
+): void {
+  Object.defineProperties(ctx.locals, {
+    user: {
+      configurable: true,
+      enumerable: false,
+      get() {
+        return read()?.user
+      },
+      set(val: PublicUser<TUser> | undefined) {
+        defineLocal(ctx.locals, 'user', val)
+      },
+    },
+    session: {
+      configurable: true,
+      enumerable: false,
+      get() {
+        return read()?.session
+      },
+      set(val: AuthSession | undefined) {
+        defineLocal(ctx.locals, 'session', val)
+      },
+    },
+  })
+}
 
 export function isPromiseLike<T>(value: T | Promise<T>): value is Promise<T> {
   return typeof value === 'object' && value !== null && typeof (value as PromiseLike<T>).then === 'function'
@@ -15,6 +66,7 @@ export function isPromiseLike<T>(value: T | Promise<T>): value is Promise<T> {
 export function hasAsyncStoreMethods<TUser extends AuthUser>(store: AuthStore<TUser>): boolean {
   const methods = [
     store.getSession,
+    store.listSessions,
     store.getUserById,
     store.getUserByEmail,
     store.createUser,
@@ -23,11 +75,14 @@ export function hasAsyncStoreMethods<TUser extends AuthUser>(store: AuthStore<TU
     store.updateSessionExpiry,
     store.deleteSession,
     store.deleteUser,
+    store.exportUser,
     store.deleteUserSessions,
     store.getOAuthAccount,
     store.linkOAuthAccount,
+    store.deleteUserOAuthAccounts,
     store.createToken,
     store.consumeToken,
+    store.pruneExpired,
   ]
   return methods.some(fn => typeof fn === 'function' && fn instanceof AsyncFunctionCtor)
 }
@@ -46,9 +101,10 @@ export interface SessionManagerDeps<TUser extends AuthUser = AuthUser> {
 export interface SessionManager<TUser extends AuthUser = AuthUser> {
   isAsyncStore(): boolean
   observeAsync<T>(value: T | Promise<T>): T | Promise<T>
+  prepareRequest(ctx: RequestContext): Promise<unknown> | undefined
   attachLazy(ctx: RequestContext): void
   resolve(ctx: RequestContext): Promise<{ user: PublicUser<TUser>, session: AuthSession } | undefined>
-  createSessionForUser(userId: string, ctx: RequestContext): Promise<AuthSession>
+  createSessionForUser(userId: string, ctx: RequestContext, knownUser?: PublicUser<TUser>): Promise<AuthSession>
   signOut(ctx: RequestContext): Promise<void>
   setResolvedUser(ctx: RequestContext, pub: PublicUser<TUser>): void
   getUser(ctx: { locals: PrunelleLocals }): PublicUser<TUser> | undefined
@@ -59,7 +115,9 @@ export interface SessionManager<TUser extends AuthUser = AuthUser> {
 export function createSessionManager<TUser extends AuthUser = AuthUser>(deps: SessionManagerDeps<TUser>): SessionManager<TUser> {
   const { store, cookieName, sessionTtlMs, renewalIntervalMs, storeIp, storeUserAgent, getTrustProxy, isSecureCookie } = deps
 
-  let asyncStore = hasAsyncStoreMethods(store)
+  let storeMode: 'unknown' | 'sync' | 'async' = isKnownSyncStore(store)
+    ? 'sync'
+    : (hasAsyncStoreMethods(store) ? 'async' : 'unknown')
   const resolvedContexts = new WeakSet<object>()
   const resolvedUsers = new WeakMap<object, PublicUser<TUser>>()
   const pendingContexts = new WeakMap<object, Promise<{ user: PublicUser<TUser>, session: AuthSession } | undefined>>()
@@ -67,7 +125,9 @@ export function createSessionManager<TUser extends AuthUser = AuthUser>(deps: Se
 
   function observeAsync<T>(value: T | Promise<T>): T | Promise<T> {
     if (isPromiseLike(value))
-      asyncStore = true
+      storeMode = 'async'
+    else if (storeMode === 'unknown')
+      storeMode = 'sync'
     return value
   }
 
@@ -78,19 +138,6 @@ export function createSessionManager<TUser extends AuthUser = AuthUser>(deps: Se
       sameSite: 'lax',
       secure: isSecureCookie(ctx),
       maxAge: Math.floor(sessionTtlMs / 1000),
-    })
-  }
-
-  function defineLocal(locals: PrunelleLocals, key: 'user' | 'session', value: unknown): void {
-    if (value === undefined) {
-      delete locals[key]
-      return
-    }
-    Object.defineProperty(locals, key, {
-      value,
-      writable: true,
-      enumerable: true,
-      configurable: true,
     })
   }
 
@@ -109,15 +156,7 @@ export function createSessionManager<TUser extends AuthUser = AuthUser>(deps: Se
     delete locals.session
   }
 
-  function sweepRenewedAt(): void {
-    if (renewedAt.size === 0)
-      return
-    const cutoff = Date.now() - Math.max(renewalIntervalMs, 1000)
-    for (const [k, ts] of renewedAt) {
-      if (ts <= cutoff)
-        renewedAt.delete(k)
-    }
-  }
+  const sweepRenewedAt = (): void => sweepRenewedMap(renewedAt, renewalIntervalMs)
 
   function maybeRenewSession(ctx: RequestContext, rawToken: string, tokenHash: string, session: AuthSession): void | Promise<void> {
     const now = Date.now()
@@ -203,73 +242,72 @@ export function createSessionManager<TUser extends AuthUser = AuthUser>(deps: Se
     }
   }
 
-  function resolveRequestSessionSync(ctx: RequestContext): { user: PublicUser<TUser>, session: AuthSession } | undefined {
+  type SyncResolveResult =
+    | { pending: Promise<{ user: PublicUser<TUser>, session: AuthSession } | undefined> }
+    | { pending?: undefined, resolved: { user: PublicUser<TUser>, session: AuthSession } | undefined }
+
+  function tryResolveSync(ctx: RequestContext): SyncResolveResult {
     if (resolvedContexts.has(ctx.locals)) {
       const user = resolvedUsers.get(ctx.locals) ?? (ctx.locals.user as PublicUser<TUser> | undefined)
       const session = ctx.locals.session
-      return user && session ? { user, session } : undefined
+      return { resolved: user && session ? { user, session } : undefined }
     }
     const rawToken = ctx.cookies.get(cookieName)
     if (!rawToken) {
       resolvedContexts.add(ctx.locals)
       clearLazyLocals(ctx.locals)
-      return undefined
+      return { resolved: undefined }
     }
     const tokenHash = sha256Hex(rawToken)
     const maybeSession = observeAsync(store.getSession(tokenHash))
-    if (isPromiseLike(maybeSession)) {
-      void resolveRequestSession(ctx, maybeSession)
-      return undefined
-    }
+    if (isPromiseLike(maybeSession))
+      return { pending: resolveRequestSession(ctx, maybeSession) }
     if (!maybeSession || maybeSession.expiresAt <= Date.now()) {
       resolvedContexts.add(ctx.locals)
       clearLazyLocals(ctx.locals)
       ctx.cookies.delete(cookieName, { path: '/' })
-      return undefined
+      return { resolved: undefined }
     }
     const maybeUser = observeAsync(store.getUserById(maybeSession.userId))
-    if (isPromiseLike(maybeUser)) {
-      void resolveRequestSession(ctx, Promise.resolve(maybeSession), maybeUser)
-      return undefined
-    }
+    if (isPromiseLike(maybeUser))
+      return { pending: resolveRequestSession(ctx, Promise.resolve(maybeSession), maybeUser) }
     if (!maybeUser) {
       resolvedContexts.add(ctx.locals)
       clearLazyLocals(ctx.locals)
       void Promise.resolve(observeAsync(store.deleteSession(tokenHash))).catch(() => {})
       ctx.cookies.delete(cookieName, { path: '/' })
+      return { resolved: undefined }
+    }
+    return { resolved: finalizeResolved(ctx, rawToken, tokenHash, maybeSession, maybeUser) }
+  }
+
+  function readSyncLazy(ctx: RequestContext): { user: PublicUser<TUser>, session: AuthSession } | undefined {
+    const out = tryResolveSync(ctx)
+    if (out.pending !== undefined) {
+      void out.pending.catch(() => {})
       return undefined
     }
-    return finalizeResolved(ctx, rawToken, tokenHash, maybeSession, maybeUser)
+    return out.resolved
   }
 
   function attachLazy(ctx: RequestContext): void {
     if (resolvedContexts.has(ctx.locals) || !ctx.cookies.get(cookieName))
       return
-    Object.defineProperties(ctx.locals, {
-      user: {
-        configurable: true,
-        enumerable: false,
-        get() {
-          return resolveRequestSessionSync(ctx)?.user
-        },
-        set(val: PublicUser<TUser> | undefined) {
-          defineLocal(ctx.locals, 'user', val)
-        },
-      },
-      session: {
-        configurable: true,
-        enumerable: false,
-        get() {
-          return resolveRequestSessionSync(ctx)?.session
-        },
-        set(val: AuthSession | undefined) {
-          defineLocal(ctx.locals, 'session', val)
-        },
-      },
-    })
+    defineLazyLocals(ctx, () => readSyncLazy(ctx))
   }
 
-  async function createSessionForUser(userId: string, ctx: RequestContext): Promise<AuthSession> {
+  function prepareRequest(ctx: RequestContext): Promise<unknown> | undefined {
+    if (!ctx.cookies.get(cookieName))
+      return undefined
+    if (storeMode === 'async')
+      return resolveRequestSession(ctx)
+    if (storeMode === 'unknown')
+      return tryResolveSync(ctx).pending
+    attachLazy(ctx)
+    return undefined
+  }
+
+  async function createSessionForUser(userId: string, ctx: RequestContext, knownUser?: PublicUser<TUser>): Promise<AuthSession> {
     // Revoke any prior session cookie in the store when opening a new session on the same browser.
     const prevToken = ctx.cookies.get(cookieName)
     if (prevToken) {
@@ -292,7 +330,18 @@ export function createSessionManager<TUser extends AuthUser = AuthUser>(deps: Se
     }
     await observeAsync(store.createSession(session))
     setSessionCookie(ctx, rawToken)
+    resolvedContexts.delete(ctx.locals)
+    resolvedUsers.delete(ctx.locals)
+    delete ctx.locals.user
     setResolvedSession(ctx, session)
+    const pub = knownUser ?? await (async () => {
+      const rec = await observeAsync(store.getUserById(userId))
+      return rec ? toPublicUser(rec) : undefined
+    })()
+    if (pub !== undefined) {
+      resolvedContexts.add(ctx.locals)
+      setResolvedUser(ctx, pub)
+    }
     return session
   }
 
@@ -309,8 +358,9 @@ export function createSessionManager<TUser extends AuthUser = AuthUser>(deps: Se
   }
 
   return {
-    isAsyncStore: () => asyncStore,
+    isAsyncStore: () => storeMode === 'async',
     observeAsync,
+    prepareRequest,
     attachLazy,
     resolve: ctx => resolveRequestSession(ctx),
     createSessionForUser,

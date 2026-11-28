@@ -170,7 +170,7 @@ describe('public form action protection end-to-end (#5)', () => {
       `,
     })
 
-    const app = await testApp({ root: dir })
+    const app = await testApp({ root: dir, trustProxy: true })
     try {
       // Static form page ships 0 B client JS (no islands).
       const homeRoute = app.manifest!.routes.find(r => r.path === '/')!
@@ -193,20 +193,20 @@ describe('public form action protection end-to-end (#5)', () => {
       }
 
       // 1. Filled honeypot is rejected BEFORE handler runs (JSON & zero-JS form).
-      const hpRes = await app.submit(mod.sendContact, { email: 'bot@x.com', message: 'hello', _pru_hp: 'gotcha' }, { accept: 'application/json' })
+      const hpRes = await app.submit(mod.sendContact, { email: 'bot@x.com', message: 'hello', _pru_hp: 'gotcha' }, { 'accept': 'application/json', 'x-forwarded-for': '10.0.0.1' })
       expect(hpRes.status).toBe(400)
       expect(mod.getCalls()).toBe(0)
 
       // 2. Too-fast submission (fresh SSR timestamp) is rejected BEFORE handler runs.
-      const fastRes = await app.submit(mod.sendContact, { email: 'fast@x.com', message: 'hello', _pru_ts: tsMatch![1]! }, { accept: 'application/json' })
+      const fastRes = await app.submit(mod.sendContact, { email: 'fast@x.com', message: 'hello', _pru_ts: tsMatch![1]! }, { 'accept': 'application/json', 'x-forwarded-for': '10.0.0.2' })
       expect(fastRes.status).toBe(400)
       expect(mod.getCalls()).toBe(0)
 
       // 3. Zero-JS form submit rejection flashes error + safe values (without _pru_hp/_pru_ts) and redirects 303.
       const noJsBot = await app.submit(
         mod.sendContact,
-        { email: 'user@x.com', message: 'hello', _pru_ts: signFormTimestamp(Date.now()) },
-        { accept: 'text/html', referer: 'http://localhost/' },
+        { email: 'user@x.com', message: 'hello', _pru_ts: signFormTimestamp(Date.now(), mod.sendContact.url) },
+        { 'accept': 'text/html', 'referer': 'http://localhost/', 'x-forwarded-for': '10.0.0.3' },
       )
       expect(noJsBot.status).toBe(303)
       const afterFlash = await (await app.get('/')).text()
@@ -214,22 +214,22 @@ describe('public form action protection end-to-end (#5)', () => {
       expect(mod.getCalls()).toBe(0)
 
       // 4. Direct JSON RPC without _pru_ts is rejected with 400.
-      const rpcMissingTs = await app.post(mod.sendContact.url, { email: 'a@b.com', message: 'hello' })
+      const rpcMissingTs = await app.post(mod.sendContact.url, { email: 'a@b.com', message: 'hello' }, { 'x-forwarded-for': '10.0.0.4' })
       expect(rpcMissingTs.status).toBe(400)
       expect(mod.getCalls()).toBe(0)
 
       // 5. testApp().submit() auto-fills valid aged _pru_ts + empty honeypot; strict schema sees no internal fields.
-      const ok1 = await app.submit(mod.sendContact, { email: 'a@b.com', message: 'hello' }, { accept: 'application/json' })
+      const ok1 = await app.submit(mod.sendContact, { email: 'a@b.com', message: 'hello' }, { 'accept': 'application/json', 'x-forwarded-for': '10.0.0.5' })
       expect(ok1.status).toBe(200)
       expect(await ok1.json()).toEqual({ ok: true, data: { received: { email: 'a@b.com', message: 'hello' } } })
       expect(mod.getCalls()).toBe(1)
 
-      const ok2 = await app.submit(mod.sendContact, { email: 'b@b.com', message: 'world' }, { accept: 'application/json' })
+      const ok2 = await app.submit(mod.sendContact, { email: 'b@b.com', message: 'world' }, { 'accept': 'application/json', 'x-forwarded-for': '10.0.0.5' })
       expect(ok2.status).toBe(200)
       expect(mod.getCalls()).toBe(2)
 
       // 6. Third submission hits protect.rateLimit -> 429 + Retry-After, handler not run.
-      const limited = await app.submit(mod.sendContact, { email: 'c@b.com', message: 'again' }, { accept: 'application/json' })
+      const limited = await app.submit(mod.sendContact, { email: 'c@b.com', message: 'again' }, { 'accept': 'application/json', 'x-forwarded-for': '10.0.0.5' })
       expect(limited.status).toBe(429)
       expect(Number(limited.headers.get('retry-after'))).toBeGreaterThan(0)
       expect(mod.getCalls()).toBe(2)

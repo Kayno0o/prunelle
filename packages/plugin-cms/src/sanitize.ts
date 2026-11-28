@@ -1,10 +1,8 @@
 // Self-contained Markdown preview renderer and strict HTML allowlist sanitizer for @prunellejs/cms.
 
-import { escAttr } from 'prunelle/server'
-
-const STRIP_BLOCK_RE = /<(script|style|iframe|object|embed|applet|noscript|template|svg|math|form)\b[^>]*>[\s\S]*?<\/\1\s*>/gi
-const STRIP_VOID_DANGEROUS_RE = /<(script|style|iframe|object|embed|applet|noscript|template|svg|math|form|base|link|meta)\b[^>]*\/?>/gi
-const COMMENT_RE = /<!--[\s\S]*?-->/g
+const STRIP_BLOCK_RE = /<(script|style|iframe|object|embed|applet|noscript|template|svg|math|form)(?=[\s/>])[^>]*>[\s\S]*?<\/\1(?:[\s/][^>]*)?>/gi
+const STRIP_VOID_DANGEROUS_RE = /<(script|style|iframe|object|embed|applet|noscript|template|svg|math|form|base|link|meta)(?=[\s/>])[^>]*\/?>/gi
+const COMMENT_RE = /<!--[\s\S]*?(?:--!?>|$)/g
 
 const SAFE_TAGS = new Set([
   'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
@@ -34,10 +32,30 @@ const URL_PROTOCOL_OK = /^(?:https?:|mailto:|tel:|#|\/|\.)/i
 const SAFE_DATA_IMG = /^data:image\/(?:png|jpe?g|gif|webp|avif);base64,[a-z0-9+/=\s]+$/i
 const SCHEME_PREFIX = /^[a-z][a-z0-9+.-]*:/i
 
+function safeCodePoint(raw: string, radix: number): string {
+  const cp = Number.parseInt(raw, radix)
+  return Number.isFinite(cp) && cp >= 0 && cp <= 0x10FFFF ? String.fromCodePoint(cp) : ''
+}
+
+function escapeAttrValue(val: string): string {
+  return val
+    .replaceAll('"', '&quot;')
+    .replaceAll('\'', '&#39;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+}
+
 function isUrlAllowed(raw: string): boolean {
   const decoded = raw
-    .replace(/&#x([0-9a-f]+);?/gi, (_, h: string) => String.fromCodePoint(Number.parseInt(h, 16)))
-    .replace(/&#(\d+);?/g, (_, d: string) => String.fromCodePoint(Number.parseInt(d, 10)))
+    .replace(/&#x([0-9a-f]+);?/gi, (_, h: string) => safeCodePoint(h, 16))
+    .replace(/&#(\d+);?/g, (_, d: string) => safeCodePoint(d, 10))
+    .replace(/&(colon|tab|newline|amp);/gi, (_, name: string) => {
+      const lower = name.toLowerCase()
+      if (lower === 'colon') return ':'
+      if (lower === 'tab') return '\t'
+      if (lower === 'newline') return '\n'
+      return '&'
+    })
     .replace(/[\u0000-\u0020\u007F]+/g, '')
     .trim()
   if (decoded === '')
@@ -69,7 +87,7 @@ function filterTagAttributes(tag: string, rawAttrs: string): string {
         match = ATTR_PAIR_RE.exec(rawAttrs)
         continue
       }
-      kept.push(attrVal === null ? attrName : `${attrName}="${escAttr(attrVal)}"`)
+      kept.push(attrVal === null ? attrName : `${attrName}="${escapeAttrValue(attrVal)}"`)
     }
     match = ATTR_PAIR_RE.exec(rawAttrs)
   }
@@ -84,24 +102,38 @@ function filterTagAttributes(tag: string, rawAttrs: string): string {
   return kept.length > 0 ? ` ${kept.join(' ')}` : ''
 }
 
-/** Sanitizes HTML rendered from Markdown using a strict element and attribute allowlist. */
-export function sanitizePreviewHtml(html: string): string {
+function sanitizePreviewPass(html: string): string {
   const withoutDangerous = html
     .replace(COMMENT_RE, '')
     .replace(STRIP_BLOCK_RE, '')
     .replace(STRIP_VOID_DANGEROUS_RE, '')
 
-  return withoutDangerous.replace(/<(\/?)([a-zA-Z][a-zA-Z0-9-]*)(\s[^>]*?)?(\/?)>/g, (_whole, slash: string, rawTag: string, rawAttrs: string | undefined, selfClose: string) => {
+  return withoutDangerous.replace(/<(\/?)([a-zA-Z][a-zA-Z0-9-]*)([\s/][^>]*?)?(\/?)>/g, (_whole, slash: string, rawTag: string, rawAttrs: string | undefined, selfClose: string) => {
     const tag = rawTag.toLowerCase()
     if (!SAFE_TAGS.has(tag))
       return ''
     if (slash === '/')
       return `</${tag}>`
-    const attrs = filterTagAttributes(tag, rawAttrs ?? '')
+    const raw = rawAttrs ?? ''
+    const isSelfClose = selfClose === '/' || /\/\s*$/.test(raw)
+    const cleanedRaw = selfClose === '' && isSelfClose ? raw.replace(/\/\s*$/, '') : raw
+    const attrs = filterTagAttributes(tag, cleanedRaw)
     if (tag === 'input' && attrs === '')
       return ''
-    return `<${tag}${attrs}${selfClose === '/' ? ' /' : ''}>`
+    return `<${tag}${attrs}${isSelfClose ? ' /' : ''}>`
   })
+}
+
+/** Sanitizes HTML rendered from Markdown using a strict element and attribute allowlist. */
+export function sanitizePreviewHtml(html: string): string {
+  let current = html
+  for (let pass = 0; pass < 3; pass++) {
+    const next = sanitizePreviewPass(current)
+    if (next === current)
+      return next
+    current = next
+  }
+  return current
 }
 
 /** Renders Markdown to sanitized HTML using Bun's native Zig Markdown engine. */

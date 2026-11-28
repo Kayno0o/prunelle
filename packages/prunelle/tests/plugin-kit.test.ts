@@ -269,7 +269,7 @@ describe('rateLimit on plugin routes and actions (#3673)', () => {
     }
   })
 
-  test('an action called from script gets a 429 ActionResult; a form comes back to its page with the error and what was typed', async () => {
+  test('an action called from script gets a 429 ActionResult; a form comes back to its page with the 429 error without parsing the throttled body', async () => {
     const app = await testApp({ root: dir, plugins: [limited], trustProxy: true })
     try {
       const url = app.manifest!.actions.find(a => a.exportName === 'contact')!.url
@@ -289,7 +289,7 @@ describe('rateLimit on plugin routes and actions (#3673)', () => {
       expect(form.headers.get('location')).toBe('http://localhost/')
       expect(form.headers.get('retry-after')).toBe('30')
       const cookie = form.headers.get('set-cookie')!.split(';')[0]!
-      expect(await (await app.get('/', { cookie })).text()).toContain('<p class="flash">Too many requests|hello</p>')
+      expect(await (await app.get('/', { cookie })).text()).toContain('<p class="flash">Too many requests|</p>')
     }
     finally {
       await app.app.dispose?.()

@@ -37,14 +37,14 @@
 ## Transports & `MAIL_URL`
 
 - `transportFromUrl(url)` supports:
-  - `smtp://[user:pass@]host[:port]` (default port 587; upgrades via `STARTTLS` when advertised, `?tls=true`/`?starttls=true` to require, `?tls=false` to disable)
+  - `smtp://[user:pass@]host[:port]` (default port 587; upgrades via `STARTTLS` when advertised, `?tls=true`/`?starttls=true` to require, `?tls=false` to disable, `?allowInsecureAuth=true` to allow plaintext `AUTH` on non-loopback hosts)
   - `smtps://[user:pass@]host[:port]` (default port 465; implicit TLS)
   - `resend://<apiKey>` or `resend://:<apiKey>@api.resend.com`
   - `postmark://<serverToken>` or `postmark://:<serverToken>@api.postmarkapp.com`
-- `smtp(options)` uses `Bun.connect` TCP/TLS sockets directly (zero npm dependencies): RFC 5321 multi-line parsing, `EHLO`, `STARTTLS`, `AUTH PLAIN` / `AUTH LOGIN`, `MAIL FROM`, `RCPT TO`, `DATA` with CRLF normalization + dot-stuffing, MIME `multipart/alternative`, and `QUIT`.
-- `resend({ apiKey?, endpoint?, timeoutMs?, retries? })` and `postmark({ serverToken?, endpoint?, timeoutMs?, retries?, messageStream? })` use native `fetch()` with timeout and `429`/`5xx` retries.
+- `smtp(options)` uses `Bun.connect` TCP/TLS sockets directly (zero npm dependencies): RFC 5321 multi-line parsing, `EHLO`, `STARTTLS` (with RFC 3207 response-injection protection and plaintext credential downgrade refusal on non-loopback hosts unless `allowInsecureAuth: true` or `requireTls: false`), `AUTH PLAIN` / `AUTH LOGIN`, `MAIL FROM`, `RCPT TO`, `DATA` with CRLF normalization + dot-stuffing, MIME `multipart/alternative`, and `QUIT`.
+- `resend({ apiKey?, endpoint?, timeoutMs?, retries? })` and `postmark({ serverToken?, endpoint?, timeoutMs?, retries?, messageStream? })` use native `fetch()` with timeout and retries on `429`/`5xx` and transient network/timeout errors.
 
-## Mounted Routes (dev/test only — never in production)
+## Mounted Routes (`prunelle dev` or `NODE_ENV=test` only — never in production or built servers outside test)
 
 - `GET /_pru/mail` — HTML outbox viewer showing registered template previews (HTML iframe + plain text) and sent messages (sandboxed `<iframe>`s + plain text).
 - `GET /_pru/mail.json` — `{ count, messages, previews }` JSON dump (up to 100 sent messages in memory; production keeps no copy).

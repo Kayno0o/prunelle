@@ -82,7 +82,7 @@ export interface PlausibleOptions {
   host?: string | undefined
   /** HTTP request timeout in milliseconds (default: `5000`). */
   timeoutMs?: number | undefined
-  /** Whether consent is required before sending to this Plausible instance (default: `false`). */
+  /** Whether consent is required before sending to this Plausible instance (default: `true` for third-party `plausible.io`, `false` for self-hosted `host`). */
   requiresConsent?: boolean | undefined
   /** Custom `fetch` implementation (useful for tests or proxying). */
   fetch?: FetchLike | undefined
@@ -150,12 +150,16 @@ export interface AnalyticsOptions {
   webVitals?: boolean | WebVitalsOptions | undefined
   /** Skip common crawler/bot User-Agents for page views (default: `true`). */
   ignoreBots?: boolean | undefined
-  /** Paths, regexes, or predicate excluded from server-side page view counting. */
+  /** Paths, regexes, or predicate excluded from server-side page view counting (in addition to `/_pru/*`, `/auth/*`, and analytics endpoints). */
   exclude?: readonly (string | RegExp)[] | ((ctx: RequestContext) => boolean) | undefined
+  /** Allowlist of query parameter names to keep in reported `url` values (default: none — all query strings are stripped to prevent leaking tokens or PII). */
+  includeQueryParams?: readonly string[] | undefined
   /** Override hostname used for visitor hashing and provider payloads. */
   hostname?: string | undefined
-  /** Optional rate limit applied to the first-party event and Web Vitals POST endpoints. */
-  rateLimit?: RateLimit<RequestContext> | undefined
+  /** Rate limit applied to the first-party event and Web Vitals POST endpoints (default: 60 requests/minute per IP; set `false` to disable). */
+  rateLimit?: RateLimit<RequestContext> | false | undefined
+  /** Maximum concurrent in-flight outbound provider requests before new analytics pings are dropped (default: `64`). */
+  maxPending?: number | undefined
   /** Optional clock provider (defaults to `() => new Date()`). */
   now?: (() => Date) | undefined
   /** Error handler invoked when a provider transport call fails (never fails user responses). */

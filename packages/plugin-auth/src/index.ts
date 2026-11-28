@@ -9,7 +9,7 @@ import type { OAuthProvider } from './oauth'
 
 import type { AuthSession, AuthStore, AuthUser, PublicUser, UserExport } from './store'
 import { definePlugin } from 'prunelle/config'
-import { isHttpsRequest, nodeEnv, safeRedirect, wantsJson } from 'prunelle/server'
+import { isHttpsRequest, nodeEnv, safeEqual, safeRedirect, wantsJson } from 'prunelle/server'
 import { hashPassword, randomToken, sha256Hex } from './crypto'
 import { authLimits, fail, isValidEmail } from './http'
 import { registerOAuthRoutes } from './oauth-routes'
@@ -41,11 +41,72 @@ export type { AuthSession, AuthStore, AuthUser, OAuthAccount, PublicUser, TokenK
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
 const DEFAULT_PRUNE_INTERVAL_MS = 15 * 60 * 1000
 const MIN_PROD_SECRET_BYTES = 32
+const DEFAULT_MAX_PASSWORD_LENGTH = 1024
+const MAIL_DELAY_MIN_MS = 5
+const MAIL_DELAY_MAX_MS = 2000
 const LINK_PATHS = { 'magic-link': 'magic-link/verify', 'verify-email': 'verify-email' } as const
 const LINK_MAILS = {
   'magic-link': { subject: 'Your sign-in link', text: 'Sign in using this one-time link', html: 'Click to sign in', label: 'Sign in' },
   'verify-email': { subject: 'Verify your email address', text: 'Confirm your email address using this one-time link', html: 'Click to verify your email address', label: 'Verify email' },
 } as const
+
+// Binds a verify-email token to the user's current passwordHash so any password update invalidates prior verification links.
+function verifyBinding(user: { id: string, passwordHash?: string | undefined }): string {
+  return sha256Hex(`verify:${user.id}:${user.passwordHash ?? ''}`).slice(0, 32)
+}
+
+function createMailDelayTracker(): { observe: (ms: number) => void, pad: () => Promise<void> } {
+  let ewmaMs: number | undefined
+  return {
+    observe(ms: number) {
+      const clamped = Math.min(MAIL_DELAY_MAX_MS, Math.max(0, ms))
+      ewmaMs = ewmaMs === undefined ? clamped : ewmaMs * 0.7 + clamped * 0.3
+    },
+    async pad() {
+      if (ewmaMs === undefined || ewmaMs < MAIL_DELAY_MIN_MS)
+        return
+      const jittered = Math.min(MAIL_DELAY_MAX_MS, Math.round(ewmaMs * (0.85 + Math.random() * 0.3)))
+      if (jittered >= MAIL_DELAY_MIN_MS)
+        await Bun.sleep(jittered)
+    },
+  }
+}
+
+function buildMailDeliverer(
+  sendMail: AuthOptions['sendMail'],
+  mailer: AuthOptions['mailer'],
+): ((mail: AuthMailPayload) => void | Promise<void>) | undefined {
+  if (sendMail)
+    return sendMail
+  if (!mailer)
+    return undefined
+  return async (mail) => {
+    await mailer.send({ to: mail.to, subject: mail.subject, text: mail.text, html: mail.html })
+  }
+}
+
+function createAuthGuard<TUser extends AuthUser>(
+  resolve: (ctx: RequestContext) => Promise<{ user: PublicUser<TUser>, session: AuthSession } | undefined>,
+  guardOpts: GuardOptions<TUser> = {},
+): Middleware {
+  const roles = guardOpts.role === undefined ? undefined : (Array.isArray(guardOpts.role) ? guardOpts.role : [guardOpts.role])
+  return async (ctx, next) => {
+    const resolved = await resolve(ctx)
+    if (!resolved) {
+      if (!wantsJson(ctx.request) && guardOpts.redirectTo) {
+        const nextParam = encodeURIComponent(ctx.url.pathname + ctx.url.search)
+        const sep = guardOpts.redirectTo.includes('?') ? '&' : '?'
+        return ctx.redirect(`${guardOpts.redirectTo}${sep}next=${nextParam}`, 302)
+      }
+      return fail(ctx, 401, 'Authentication required')
+    }
+    if (roles && !roles.includes(resolved.user.role))
+      return fail(ctx, 403, 'Forbidden')
+    if (guardOpts.allow && !(await guardOpts.allow(resolved.user, ctx)))
+      return fail(ctx, 403, 'Forbidden')
+    return next()
+  }
+}
 
 // Mailed links and OAuth callbacks start with `site`, so anything but an http(s) origin is a config mistake.
 function siteOrigin(value: string): string {
@@ -106,6 +167,8 @@ export interface AuthOptions<TUser extends AuthUser = AuthUser> {
   tokenTtlSeconds?: number | undefined
   /** Minimum password length (default: 12, aligned with CNIL guidance). */
   minPasswordLength?: number | undefined
+  /** Maximum password length in characters / UTF-8 bytes before Argon2id hashing (default: 1024). */
+  maxPasswordLength?: number | undefined
   /** Default role assigned to newly created users (default: 'user'). */
   defaultRole?: string | undefined
   /** Default redirect after successful form login/signup/OAuth (default: '/'). */
@@ -203,6 +266,8 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
   const renewalIntervalMs = Math.max(0, (options.renewalIntervalSeconds ?? Math.min(60 * 60, Math.max(1, Math.floor(sessionTtlSeconds / 4)))) * 1000)
   const tokenTtlMs = (options.tokenTtlSeconds ?? 60 * 15) * 1000
   const minPasswordLength = options.minPasswordLength ?? 12
+  const maxPasswordLength = options.maxPasswordLength ?? DEFAULT_MAX_PASSWORD_LENGTH
+  const mailDelay = createMailDelayTracker()
   const defaultRole = options.defaultRole ?? 'user'
   const defaultRedirect = options.defaultRedirect ?? '/'
   const authRouteOpts = {
@@ -210,17 +275,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
     ...(options.trustProxy !== undefined ? { trustProxy: options.trustProxy } : {}),
   }
   let site = options.site !== undefined ? siteOrigin(options.site) : undefined
-  const deliverMail: ((mail: AuthMailPayload) => void | Promise<void>) | undefined = options.sendMail
-    ?? (options.mailer !== undefined
-      ? async (mail) => {
-        await options.mailer!.send({
-          to: mail.to,
-          subject: mail.subject,
-          text: mail.text,
-          html: mail.html,
-        })
-      }
-      : undefined)
+  const deliverMail = buildMailDeliverer(options.sendMail, options.mailer)
   const requireEmailVerification = options.requireEmailVerification !== false
   let trustProxy = options.trustProxy ?? false
 
@@ -326,7 +381,8 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
   // One-time emailed link: stores the hashed token, builds the URL and mails it when a transport is configured.
   async function issueLink(kind: 'magic-link' | 'verify-email', userId: string | undefined, email: string, origin: string | undefined, redirectTo: string | undefined): Promise<string> {
     const normalized = normalizeEmail(email)
-    const rawToken = randomToken(32)
+    const boundUser = kind === 'verify-email' && userId !== undefined ? await sessions.observeAsync(store.getUserById(userId)) : undefined
+    const rawToken = boundUser ? `${randomToken(32)}.${verifyBinding(boundUser)}` : randomToken(32)
     const tokenHash = sha256Hex(rawToken)
     await sessions.observeAsync(store.createToken({
       tokenHash,
@@ -342,6 +398,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
 
     if (deliverMail && origin !== undefined) {
       const mail = LINK_MAILS[kind]
+      const startedAt = performance.now()
       try {
         await deliverMail({
           to: normalized,
@@ -351,6 +408,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
           url,
           kind,
         })
+        mailDelay.observe(performance.now() - startedAt)
       }
       catch (err) {
         try {
@@ -385,28 +443,15 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
     const user = consumed.userId
       ? await sessions.observeAsync(store.getUserById(consumed.userId))
       : await sessions.observeAsync(store.getUserByEmail(consumed.email))
+    if (kind === 'verify-email') {
+      const dot = rawToken.lastIndexOf('.')
+      if (!user || dot <= 0 || !safeEqual(rawToken.slice(dot + 1), verifyBinding(user)))
+        return undefined
+    }
     return { email: consumed.email, user }
   }
 
-  function guard(guardOpts: GuardOptions<TUser> = {}): Middleware {
-    const roles = guardOpts.role === undefined ? undefined : (Array.isArray(guardOpts.role) ? guardOpts.role : [guardOpts.role])
-    return async (ctx, next) => {
-      const resolved = await sessions.resolve(ctx)
-      if (!resolved) {
-        if (!wantsJson(ctx.request) && guardOpts.redirectTo) {
-          const nextParam = encodeURIComponent(ctx.url.pathname + ctx.url.search)
-          const sep = guardOpts.redirectTo.includes('?') ? '&' : '?'
-          return ctx.redirect(`${guardOpts.redirectTo}${sep}next=${nextParam}`, 302)
-        }
-        return fail(ctx, 401, 'Authentication required')
-      }
-      if (roles && !roles.includes(resolved.user.role))
-        return fail(ctx, 403, 'Forbidden')
-      if (guardOpts.allow && !(await guardOpts.allow(resolved.user, ctx)))
-        return fail(ctx, 403, 'Forbidden')
-      return next()
-    }
-  }
+  const guard = (guardOpts?: GuardOptions<TUser>): Middleware => createAuthGuard(sessions.resolve, guardOpts)
 
   const dispose = (): void => {
     for (const timer of pruneTimers)
@@ -439,19 +484,15 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
           await store.close?.()
       })
 
-      // Sync stores resolve lazily on first read of ctx.locals.user/session; async stores resolve before next().
+      // Sync stores resolve lazily on first read of ctx.locals.user/session; async or unknown Promise-returning stores await before next().
       const internalPrefix = `${api.assetPrefix.replace(/\/$/, '')}/`
       const actionPrefix = `${internalPrefix}action/`
       api.use((ctx, next) => {
         const p = ctx.url.pathname
         if (!p.startsWith(internalPrefix) || p.startsWith(actionPrefix)) {
-          if (sessions.isAsyncStore()) {
-            if (ctx.cookies.get(cookieName))
-              return sessions.resolve(ctx).then(() => next())
-          }
-          else {
-            sessions.attachLazy(ctx)
-          }
+          const pending = sessions.prepareRequest(ctx)
+          if (pending !== undefined)
+            return pending.then(() => next())
         }
         return next()
       }, { scope: 'rendered' })
@@ -468,10 +509,12 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
         basePath,
         authRouteOpts,
         minPasswordLength,
+        maxPasswordLength,
         defaultRedirect,
         requireEmailVerification,
         hasMailTransport: deliverMail !== undefined,
         mailedLinkOrigin,
+        equalizeSignupMailDelay: () => deliverMail ? mailDelay.pad() : Promise.resolve(),
         createUser,
         insertUser,
         claimUnverified,
@@ -489,12 +532,15 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
         basePath,
         stateCookieName: oauthCookieName,
         defaultRedirect,
+        requireEmailVerification,
+        hasMailTransport: deliverMail !== undefined,
+        mailedLinkOrigin,
+        issueLink,
         limitIp,
         isSecureCookie,
         claimUnverified,
         insertUser,
         createSessionForUser: sessions.createSessionForUser,
-        setResolvedUser: sessions.setResolvedUser,
         observeAsync: sessions.observeAsync,
       })
     },
@@ -509,7 +555,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
     resolve: sessions.resolve,
     guard,
     createUser,
-    createSessionForUser: sessions.createSessionForUser,
+    createSessionForUser: (userId, ctx) => sessions.createSessionForUser(userId, ctx),
     signOut: sessions.signOut,
     async revokeAllSessions(userId) {
       await sessions.observeAsync(store.deleteUserSessions(userId))

@@ -39,7 +39,7 @@ import { withRegionVary } from './region'
 import { decodeRequestPath, literalPath } from './request-path'
 import { nativePrerenderedCheck } from './prerendered'
 import { createRouteCache } from './route-cache'
-import { compileRouteTable, createCompiledRouteRenderer } from './route-table'
+import { compileRouteTable, createCompiledRouteRenderer, routeMethodHandler } from './route-table'
 import { actionRoutePrefix, createAncestorMiddlewareLookup, inferRoutesServerPrefix, methodNotAllowed } from './routing'
 import { isPlainRead, isRead, serveHandlers } from './serve-handlers'
 import { buildSecurityHeaderEntries, resolveHstsValue, verifyOrigin } from './security'
@@ -77,7 +77,7 @@ const DEFAULT_STREAM_TIMEOUT = 30_000
 
 
 const isEventStream = (res: Response): boolean => (res.headers.get('content-type') ?? '').toLowerCase().includes('text/event-stream')
-const isApiHandler = (mod: CompiledRoute['mod'], method: string): boolean => typeof mod[method] === 'function' || (method === 'HEAD' && typeof mod.GET === 'function')
+const isApiHandler = (mod: CompiledRoute['mod'], method: string): boolean => routeMethodHandler(mod, method) !== undefined || (method === 'HEAD' && typeof mod.GET === 'function')
 
 function maybeRenderDenied(
   res: Response,
@@ -500,7 +500,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
       const route = matched.data
 
       // CSRF verification & body limit for file-based API routes (opt out of CSRF via `export const csrf = false`)
-      if (typeof route.mod[method] === 'function') {
+      if (routeMethodHandler(route.mod, method) !== undefined) {
         if (route.mod.csrf !== false) {
           const originCheck = verifyOrigin(request, trustedOrigins, trustProxy, url)
           if (!originCheck.ok)

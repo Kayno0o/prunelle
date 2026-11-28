@@ -11,14 +11,14 @@
 
 Register in `prunelle.config.ts` `plugins`:
 
-- `provider`: `plausible({ domain, host? })`, `umami({ websiteId, host })`, `matomo({ url, siteId, tokenAuth? })`, or `custom({ sendPageview, sendEvent?, sendVital?, requiresConsent? })`.
-- Counts both dynamic and prerendered HTML GET 2xx page views via `api.use(mw, { scope: 'all' })` with **0 B client JS** (never sets `clientEntry`). Automatically skips non-GET, non-2xx/non-HTML, `/_pru/` assets, bots, and prefetch requests.
+- `provider`: `plausible({ domain, host? })`, `umami({ websiteId, host })`, `matomo({ url, siteId, tokenAuth? })`, or `custom({ sendPageview, sendEvent?, sendVital?, requiresConsent? })`. Self-hosted providers default to `requiresConsent: false`; third-party `plausible.io` defaults to `requiresConsent: true`.
+- Counts both dynamic and prerendered HTML GET 2xx page views via `api.use(mw, { scope: 'all' })` with **0 B client JS** (never sets `clientEntry`). Automatically skips non-GET, non-2xx/non-HTML, `/_pru/` assets, `/auth` and `/auth/*` paths, bots, and prefetch requests. Strips query strings and fragments from `url` and `referrer` by default (pass `includeQueryParams: ['utm_source', ...]` to allowlist specific query params).
 - `secret`: optional hash salt (defaults to `process.env.ANALYTICS_SECRET` or a random ephemeral per-process 32-byte secret). Visitor ID is `SHA-256(YYYY-MM-DD, secret, ip, userAgent, hostname)` — daily-rotating, no cookies, no persistent storage.
 - `sendIp`: default `false`. Raw client IP is NEVER forwarded to providers unless `sendIp: true`.
-- `requiresConsent` / `consentCategory`: consent gating automatically turns on (`'analytics'`) when `sendIp: true` or `provider.requiresConsent === true`. Override with `consentCategory: 'analytics'` or `consentCategory: false`.
-- `eventEndpoint`: first-party CSRF-protected POST endpoint (default `'/_pru/analytics/event'`, or `false` to disable).
-- `webVitals`: default `false` (0 B JS). Set `true` or `{ endpoint?, onVital? }` to emit a `<1.5 KB` `<script defer src="/_pru/analytics-vitals-*.js">` collecting LCP, CLS, INP, FCP, and TTFB to `POST /_pru/analytics/vitals` (CSRF-protected).
-- `ignoreBots`: default `true`. `exclude`: path prefixes, RegExps, or `(ctx) => boolean`. `rateLimit`: optional rate limit on event/vitals endpoints. `onError`: optional provider error callback.
+- `requiresConsent` / `consentCategory`: consent gating automatically turns on (`'analytics'`) when `sendIp: true` or `provider.requiresConsent === true`. Applies to page views, custom events, and Web Vitals (`onVital` and `provider.sendVital`). Override with `consentCategory: 'analytics'` or `consentCategory: false`.
+- `eventEndpoint`: first-party CSRF-protected POST endpoint (default `'/_pru/analytics/event'`, or `false` to disable). Event URLs are confined to same-origin (`site` or request origin).
+- `webVitals`: default `false` (0 B JS). Set `true` or `{ endpoint?, onVital? }` to emit a `<1.5 KB` `<script defer src="/_pru/analytics-vitals-*.js">` collecting LCP, session-window CLS, p98 INP, FCP, and TTFB to `POST /_pru/analytics/vitals` (CSRF-protected).
+- `ignoreBots`: default `true`. `exclude`: path prefixes, RegExps, or `(ctx) => boolean`. `rateLimit`: rate limit on event/vitals endpoints (default `60/min` per IP; `false` disables). `maxPending`: max concurrent outbound provider requests before dropping (default `64`). `onError`: optional provider error callback.
 
 ## Snippet
 

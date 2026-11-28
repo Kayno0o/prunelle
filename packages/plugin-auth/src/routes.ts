@@ -8,13 +8,62 @@ import type { CreateUserInput } from './index'
 import type { AuthLimits } from './http'
 import type { SessionManager } from './session'
 import type { AuthStore, AuthUser, PublicUser } from './store'
-import { verifyPassword } from './crypto'
+import { hashPassword, verifyPassword } from './crypto'
 import { fail, isValidEmail, linkConfirmPage, parseBody, respondAuthError, withNoStore } from './http'
 import { normalizeEmail, toPublicUser } from './store'
 
 const LINK_PAGES = {
   'magic-link': { title: 'Sign in', button: 'Sign in' },
   'verify-email': { title: 'Confirm your email address', button: 'Confirm' },
+}
+
+function isPasswordTooLong(password: string, max: number): boolean {
+  return password.length > max || Buffer.byteLength(password, 'utf8') > max
+}
+
+function respondVerificationAccepted(ctx: RequestContext, redirectTarget: string): Response {
+  if (wantsJson(ctx.request)) {
+    return ctx.json({
+      ok: true,
+      verificationRequired: true,
+      message: 'If that address can be registered, a verification link has been sent.',
+    }, { status: 202 })
+  }
+  return ctx.redirect(redirectTarget, 303)
+}
+
+async function reRegisterUnverified<TUser extends AuthUser>(
+  deps: AuthRoutesDeps<TUser>,
+  existing: TUser,
+  password: string,
+  name: string | undefined,
+  linkOrigin: string | undefined,
+  redirectTarget: string,
+): Promise<boolean> {
+  const { store, sessions, issueLink } = deps
+  const passwordHash = await hashPassword(password)
+  const prevHash = existing.passwordHash
+  const prevName = existing.name
+  await sessions.observeAsync(store.deleteUserSessions(existing.id))
+  await sessions.observeAsync(store.deleteUserOAuthAccounts(existing.id))
+  const patch = {
+    passwordHash,
+    ...(name !== undefined ? { name } : {}),
+  } as Partial<Omit<TUser, 'id' | 'createdAt'>>
+  await sessions.observeAsync(store.updateUser(existing.id, patch))
+  try {
+    await issueLink('verify-email', existing.id, existing.email, linkOrigin, redirectTarget)
+    return true
+  }
+  catch {
+    try {
+      await sessions.observeAsync(store.updateUser(existing.id, { passwordHash: prevHash, name: prevName } as Partial<Omit<TUser, 'id' | 'createdAt'>>))
+    }
+    catch (rollbackErr) {
+      console.error('[prunelle/auth] failed to roll back unverified signup update:', rollbackErr)
+    }
+    return false
+  }
 }
 
 export interface AuthRoutesDeps<TUser extends AuthUser = AuthUser> {
@@ -26,10 +75,12 @@ export interface AuthRoutesDeps<TUser extends AuthUser = AuthUser> {
   basePath: string
   authRouteOpts: PluginRouteOptions
   minPasswordLength: number
+  maxPasswordLength: number
   defaultRedirect: string
   requireEmailVerification: boolean
   hasMailTransport: boolean
   mailedLinkOrigin: (url: URL) => string | undefined
+  equalizeSignupMailDelay: () => Promise<void>
   createUser: (input: CreateUserInput<TUser>) => Promise<PublicUser<TUser>>
   insertUser: (fields: Pick<AuthUser, 'email' | 'emailVerified'> & Partial<TUser>) => Promise<TUser>
   claimUnverified: (user: TUser) => Promise<TUser>
@@ -48,10 +99,12 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
     basePath,
     authRouteOpts,
     minPasswordLength,
+    maxPasswordLength,
     defaultRedirect,
     requireEmailVerification,
     hasMailTransport,
     mailedLinkOrigin,
+    equalizeSignupMailDelay,
     createUser,
     insertUser,
     claimUnverified,
@@ -111,24 +164,12 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
       if (!userRecord)
         return fail(ctx, 400, invalid)
 
-      await sessions.createSessionForUser(userRecord.id, ctx)
       const pub = toPublicUser(userRecord)
-      sessions.setResolvedUser(ctx, pub)
+      await sessions.createSessionForUser(userRecord.id, ctx, pub)
       if (wantsJson(ctx.request))
         return ctx.json({ ok: true, user: pub }, { status: 200 })
       return ctx.redirect(redirectTarget, 303)
     })
-  }
-
-  function respondVerificationAccepted(ctx: RequestContext, redirectTarget: string): Response {
-    if (wantsJson(ctx.request)) {
-      return ctx.json({
-        ok: true,
-        verificationRequired: true,
-        message: 'If that address can be registered, a verification link has been sent.',
-      }, { status: 202 })
-    }
-    return ctx.redirect(redirectTarget, 303)
   }
 
   authRoute('GET', '/session', {}, async (ctx) => {
@@ -149,6 +190,8 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
       return respondAuthError(ctx, 400, 'Please enter a valid email address')
     if (password.length < minPasswordLength)
       return respondAuthError(ctx, 400, `Password must be at least ${minPasswordLength} characters`)
+    if (isPasswordTooLong(password, maxPasswordLength))
+      return respondAuthError(ctx, 400, `Password must be at most ${maxPasswordLength} characters`)
 
     if (requireEmailVerification) {
       const linkOrigin = mailedLinkOrigin(ctx.url)
@@ -159,15 +202,15 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
 
       const existing = await sessions.observeAsync(store.getUserByEmail(email))
       if (existing) {
-        // Equalize timing with Argon2id hashing and avoid revealing whether the email is already registered.
-        await verifyPassword(password, undefined)
         if (!existing.emailVerified) {
-          try {
-            await issueLink('verify-email', existing.id, existing.email, linkOrigin, redirectTarget)
-          }
-          catch {
+          const sent = await reRegisterUnverified(deps, existing, password, name, linkOrigin, redirectTarget)
+          if (!sent)
             return fail(ctx, 500, 'Unable to send verification email')
-          }
+        }
+        else {
+          // Equalize Argon2id + mail-delivery timing so signup does not reveal already-verified emails.
+          await hashPassword(password)
+          await equalizeSignupMailDelay()
         }
         return respondVerificationAccepted(ctx, redirectTarget)
       }
@@ -202,8 +245,7 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
       return respondAuthError(ctx, 409, 'An account with this email already exists')
 
     const user = await createUser({ email, password, name } as CreateUserInput<TUser>)
-    await sessions.createSessionForUser(user.id, ctx)
-    sessions.setResolvedUser(ctx, user)
+    await sessions.createSessionForUser(user.id, ctx, user)
 
     if (wantsJson(ctx.request))
       return ctx.json({ ok: true, user }, { status: 201 })
@@ -214,6 +256,10 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
   consumeLinkRoute('verify-email', '/verify-email', 'verify-email', 'Invalid or expired verification link', async ({ user }) => {
     if (!user)
       return undefined
+    if (!user.emailVerified) {
+      await sessions.observeAsync(store.deleteUserSessions(user.id))
+      await sessions.observeAsync(store.deleteUserOAuthAccounts(user.id))
+    }
     return (await sessions.observeAsync(store.updateUser(user.id, { emailVerified: true } as Partial<Omit<TUser, 'id' | 'createdAt'>>))) ?? { ...user, emailVerified: true }
   })
 
@@ -221,6 +267,9 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
     const email = normalizeEmail(body.email ?? '')
     const password = body.password ?? ''
     const redirectTarget = safeRedirect(body.redirect ?? body.next, defaultRedirect)
+
+    if (isPasswordTooLong(password, maxPasswordLength))
+      return respondAuthError(ctx, 400, `Password must be at most ${maxPasswordLength} characters`)
 
     const userRecord = email ? await sessions.observeAsync(store.getUserByEmail(email)) : undefined
     const valid = await verifyPassword(password, userRecord?.passwordHash)
@@ -230,9 +279,8 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
     if (requireEmailVerification && !userRecord.emailVerified)
       return respondAuthError(ctx, 403, 'Email not verified')
 
-    await sessions.createSessionForUser(userRecord.id, ctx)
     const pub = toPublicUser(userRecord)
-    sessions.setResolvedUser(ctx, pub)
+    await sessions.createSessionForUser(userRecord.id, ctx, pub)
 
     if (wantsJson(ctx.request))
       return ctx.json({ ok: true, user: pub }, { status: 200 })

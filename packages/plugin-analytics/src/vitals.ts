@@ -32,21 +32,21 @@ export function rateWebVital(name: WebVitalName, value: number): WebVitalRating 
  */
 export function buildWebVitalsScript(endpoint: string = DEFAULT_VITALS_ENDPOINT): string {
   const ep = JSON.stringify(endpoint)
-  return `(function(){if(typeof PerformanceObserver==="undefined")return;`
-    + `var e=${ep},s={},t={LCP:[2500,4000],CLS:[.1,.25],INP:[200,500],FCP:[1800,3000],TTFB:[800,1800]},l=-1,c=0,n=-1;`
-    + `function p(k,v){if(s[k]||!(v>=0))return;s[k]=1;`
-    + `var r=t[k],d=JSON.stringify({name:k,value:Math.round(v*1e3)/1e3,rating:v<=r[0]?"good":v<=r[1]?"needs-improvement":"poor",path:location.pathname});`
-    + `if(navigator.sendBeacon){try{if(navigator.sendBeacon(e,new Blob([d],{type:"application/json"})))return}catch(_){}}`
-    + `fetch(e,{method:"POST",headers:{"content-type":"application/json"},body:d,keepalive:!0,credentials:"same-origin"}).catch(function(){})}`
-    + `function o(y,f,x){try{new PerformanceObserver(function(g){f(g.getEntries())}).observe(Object.assign({type:y,buffered:!0},x))}catch(_){}}`
-    + `try{var a=performance.getEntriesByType("navigation")[0];if(a&&a.responseStart>=0)p("TTFB",a.responseStart)}catch(_){}`
-    + `o("paint",function(g){g.forEach(function(i){if(i.name==="first-contentful-paint")p("FCP",i.startTime)})});`
-    + `o("largest-contentful-paint",function(g){var i=g[g.length-1];if(i)l=i.startTime});`
-    + `o("layout-shift",function(g){g.forEach(function(i){if(!i.hadRecentInput)c+=i.value})});`
-    + `o("event",function(g){g.forEach(function(i){if(i.interactionId&&i.duration>n)n=i.duration})},{durationThreshold:40});`
-    + `function f(){p("LCP",l);p("CLS",c);p("INP",n)}`
-    + `addEventListener("visibilitychange",function(){if(document.visibilityState==="hidden")f()});`
-    + `addEventListener("pagehide",f)})();\n`
+  return `(()=>{if(typeof PerformanceObserver>"t")return;`
+    + `let e=${ep},j="application/json",s={},t={LCP:[2500,4e3],CLS:[.1,.25],INP:[200,500],FCP:[1800,3e3],TTFB:[800,1800]},l=-1,c=0,w=0,a=0,b=0,m={},`
+    + `p=(k,v)=>{if(s[k]||!(v>=0))return;s[k]=1;`
+    + `let r=t[k],d=JSON.stringify({name:k,value:+v.toFixed(3),rating:v<=r[0]?"good":v<=r[1]?"needs-improvement":"poor",path:location.pathname});`
+    + `try{if(navigator.sendBeacon?.(e,new Blob([d],{type:j})))return}catch(_){}`
+    + `fetch(e,{method:"POST",headers:{"content-type":j},body:d,keepalive:!0,credentials:"same-origin"}).catch(()=>{})},`
+    + `o=(y,f,x)=>{try{new PerformanceObserver(g=>f(g.getEntries())).observe({type:y,buffered:!0,...x})}catch(_){}},`
+    + `h=addEventListener;`
+    + `try{let n=performance.getEntriesByType("navigation")[0]?.responseStart;n>=0&&p("TTFB",n)}catch(_){}`
+    + `o("paint",g=>{for(let i of g)i.name=="first-contentful-paint"&&p("FCP",i.startTime)});`
+    + `o("largest-contentful-paint",g=>{let i=g.at(-1);i&&(l=i.startTime)});`
+    + `o("layout-shift",g=>{for(let i of g){if(i.hadRecentInput)continue;let u=i.startTime;w=w&&u-b<1e3&&u-a<=5e3?w+i.value:(a=u,i.value);b=u;if(w>c)c=w}});`
+    + `o("event",g=>{for(let i of g){let k=i.interactionId;if(k>0&&!(m[k]>=i.duration))m[k]=i.duration}},{durationThreshold:40});`
+    + `let f=()=>{p("LCP",l);p("CLS",c);let v=Object.values(m).sort((x,y)=>y-x);p("INP",v.length?v[v.length/50|0]:-1)};`
+    + `h("visibilitychange",()=>document.visibilityState=="hidden"&&f());h("pagehide",f)})();\n`
 }
 
 function fallbackPathFromReferer(request: Request): string {
@@ -70,7 +70,9 @@ export function parseWebVitalPayload(raw: unknown, request: Request): WebVitalMe
     ? (obj.rating as WebVitalRating)
     : rateWebVital(name, obj.value)
   const rawPath = typeof obj.path === 'string' ? obj.path.trim() : ''
-  const path = rawPath.startsWith('/') ? rawPath.slice(0, 512) : fallbackPathFromReferer(request)
+  const path = rawPath.startsWith('/') && !rawPath.startsWith('//')
+    ? (rawPath.split(/[?#]/, 1)[0] ?? '/').slice(0, 512)
+    : fallbackPathFromReferer(request)
   const id = typeof obj.id === 'string' && obj.id.trim() !== '' ? obj.id.trim().slice(0, 64) : undefined
   return {
     name,

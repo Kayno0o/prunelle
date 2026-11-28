@@ -364,6 +364,11 @@ export function registerCmsRoutes(api: ServerPluginAPI, config: CmsHandlerConfig
     const entry = await col.get(slug, localeCheck.locale)
     if (entry === undefined)
       return textResponse(`Entry "${slug}" not found in collection "${col.name}".`, 404)
+    if (col.dir !== undefined && entry.file !== undefined) {
+      const pathRes = resolveEntryFilePath(col, slug, localeCheck.locale, entry.file)
+      if (!pathRes.ok)
+        return textResponse(pathRes.message, pathRes.status)
+    }
     const { fields, warning } = resolveSchemaFields(col)
     return htmlResponse(renderEditorPage({
       basePath,

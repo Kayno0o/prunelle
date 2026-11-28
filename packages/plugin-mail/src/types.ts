@@ -61,7 +61,7 @@ export interface RenderedMailPreview {
 export interface MailPreviewOptions {
   /** Dev outbox preview route (default: '/_pru/mail'). */
   previewRoute?: string | undefined
-  /** Turns the outbox preview off; it is only ever mounted under `prunelle dev` or NODE_ENV development or test, never in production. */
+  /** Turns the outbox preview off; it is only ever mounted under `prunelle dev` or `NODE_ENV=test`, never in production or built servers outside test. */
   preview?: false | undefined
   /** Sample templates listed in the dev outbox (`/_pru/mail` and `/_pru/mail.json`) for live preview. */
   previews?: readonly MailPreviewEntry[] | undefined

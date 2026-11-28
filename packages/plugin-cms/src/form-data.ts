@@ -2,9 +2,11 @@
 
 import type { ContentCollectionDescriptor } from 'prunelle/config'
 import type { CmsField } from './schema'
-import { existsSync, realpathSync } from 'node:fs'
+import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { isInside } from 'prunelle/config'
+
+const FORBIDDEN_PATH_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype'])
 
 const SAFE_LOCALE_RE = /^[a-zA-Z0-9_-]{1,32}$/
 const SAFE_SLUG_SEG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/
@@ -73,6 +75,46 @@ function closestExistingDir(targetPath: string): string {
   return cur
 }
 
+function isPathConfined(targetPath: string, baseDir: string, realBase: string, depth = 0): boolean {
+  if (depth > 16)
+    return false
+  const realAncestor = realpathSync(closestExistingDir(targetPath))
+  if (!isInside(realBase, realAncestor, { orSame: true }))
+    return false
+
+  let cur = targetPath
+  while (cur !== baseDir && isInside(baseDir, cur)) {
+    try {
+      const stat = lstatSync(cur)
+      if (stat.isSymbolicLink()) {
+        const allowSame = cur !== targetPath
+        if (existsSync(cur)) {
+          if (!isInside(realBase, realpathSync(cur), { orSame: allowSame }))
+            return false
+        }
+        else {
+          const realParent = realpathSync(dirname(cur))
+          const linkTarget = resolve(realParent, readlinkSync(cur))
+          if (!isInside(realBase, linkTarget, { orSame: allowSame }))
+            return false
+          if (!isPathConfined(linkTarget, realBase, realBase, depth + 1))
+            return false
+        }
+      }
+    }
+    catch (err) {
+      const code = (err as NodeJS.ErrnoException).code
+      if (code !== 'ENOENT' && code !== 'ENOTDIR')
+        return false
+    }
+    const parent = dirname(cur)
+    if (parent === cur)
+      break
+    cur = parent
+  }
+  return true
+}
+
 /** Resolves a Markdown file path strictly confined inside `col.dir`, preventing path and symlink traversal. */
 export function resolveEntryFilePath(
   col: ContentCollectionDescriptor,
@@ -105,8 +147,7 @@ export function resolveEntryFilePath(
 
   if (existsSync(baseDir)) {
     const realBase = realpathSync(baseDir)
-    const realAncestor = realpathSync(closestExistingDir(candidate))
-    if (!isInside(realBase, realAncestor, { orSame: true }))
+    if (!isPathConfined(candidate, baseDir, realBase))
       return { ok: false, status: 403, message: 'Refused symlink escaping collection directory.' }
   }
 
@@ -140,37 +181,39 @@ function findObjectArrayCount(formData: FormData, fieldName: string): number {
   return count
 }
 
-function parseFieldValue(formData: FormData, field: CmsField, name: string): unknown {
+function parseFieldEntry(formData: FormData, field: CmsField, name: string): { value: unknown, present: boolean } {
   switch (field.kind) {
     case 'boolean': {
       const raw = getStringField(formData, name)
-      return raw === 'true' || raw === 'on' || raw === '1'
+      return { value: raw === 'true' || raw === 'on' || raw === '1', present: raw !== null }
     }
     case 'number':
     case 'integer': {
       const raw = getStringField(formData, name)
       if (raw === null)
-        return undefined
+        return { value: undefined, present: false }
       const trimmed = raw.trim()
       if (trimmed === '')
-        return undefined
+        return { value: undefined, present: false }
       const num = Number(trimmed)
-      return Number.isFinite(num) ? num : raw
+      return { value: Number.isFinite(num) ? num : raw, present: true }
     }
     case 'enum': {
       const raw = getStringField(formData, name)
       if (raw === null || (raw === '' && !field.required))
-        return undefined
+        return { value: undefined, present: false }
+      if (raw === '')
+        return { value: '', present: false }
       if (field.enumType === 'number') {
         const num = Number(raw)
-        return Number.isFinite(num) ? num : raw
+        return { value: Number.isFinite(num) ? num : raw, present: true }
       }
-      return raw
+      return { value: raw, present: true }
     }
     case 'tags': {
       const all = formData.getAll(name).filter((v): v is string => typeof v === 'string')
       if (all.length === 0)
-        return undefined
+        return { value: undefined, present: false }
       const tags: string[] = []
       for (const chunk of all) {
         for (const item of chunk.split(/[,\r\n]+/)) {
@@ -179,19 +222,21 @@ function parseFieldValue(formData: FormData, field: CmsField, name: string): unk
             tags.push(clean)
         }
       }
-      return tags
+      return { value: tags, present: tags.length > 0 }
     }
     case 'object': {
       const nested: Record<string, unknown> = {}
       let hasAny = false
       for (const child of field.fields ?? []) {
-        const val = parseFieldValue(formData, child, `${name}.${child.key}`)
-        if (val !== undefined) {
-          nested[child.key] = val
+        const entry = parseFieldEntry(formData, child, `${name}.${child.key}`)
+        if (entry.value !== undefined)
+          nested[child.key] = entry.value
+        if (entry.present)
           hasAny = true
-        }
       }
-      return hasAny || field.required ? nested : undefined
+      if (hasAny || field.required)
+        return { value: nested, present: hasAny }
+      return { value: undefined, present: false }
     }
     case 'object-array': {
       const count = findObjectArrayCount(formData, name)
@@ -199,23 +244,23 @@ function parseFieldValue(formData: FormData, field: CmsField, name: string): unk
       for (let i = 0; i < count; i++) {
         const row: Record<string, unknown> = {}
         for (const child of field.fields ?? []) {
-          const val = parseFieldValue(formData, child, `${name}[${i}].${child.key}`)
-          if (val !== undefined)
-            row[child.key] = val
+          const entry = parseFieldEntry(formData, child, `${name}[${i}].${child.key}`)
+          if (entry.value !== undefined)
+            row[child.key] = entry.value
         }
         rows.push(row)
       }
       if (rows.length === 0 && !field.required && getStringField(formData, `__rows:${name}`) === null)
-        return undefined
-      return rows
+        return { value: undefined, present: false }
+      return { value: rows, present: rows.length > 0 }
     }
     default: {
       const raw = getStringField(formData, name)
       if (raw === null)
-        return undefined
+        return { value: undefined, present: false }
       if (raw === '' && !field.required)
-        return undefined
-      return raw
+        return { value: undefined, present: false }
+      return { value: raw, present: raw !== '' }
     }
   }
 }
@@ -224,9 +269,9 @@ function parseFieldValue(formData: FormData, field: CmsField, name: string): unk
 export function parseFormSubmission(formData: FormData, fields: readonly CmsField[]): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   for (const field of fields) {
-    const val = parseFieldValue(formData, field, field.key)
-    if (val !== undefined)
-      out[field.key] = val
+    const { value } = parseFieldEntry(formData, field, field.key)
+    if (value !== undefined)
+      out[field.key] = value
   }
   return out
 }
@@ -251,10 +296,16 @@ export function parseRowAction(raw: string | null): ParsedRowAction | undefined 
   return undefined
 }
 
+function hasForbiddenPathSegment(segments: readonly string[]): boolean {
+  return segments.some(seg => FORBIDDEN_PATH_SEGMENTS.has(seg))
+}
+
 function getAtPath(obj: Record<string, unknown>, segments: readonly string[]): unknown {
+  if (hasForbiddenPathSegment(segments))
+    return undefined
   let cur: unknown = obj
   for (const seg of segments) {
-    if (cur === null || typeof cur !== 'object' || Array.isArray(cur))
+    if (cur === null || typeof cur !== 'object' || Array.isArray(cur) || !Object.hasOwn(cur, seg))
       return undefined
     cur = (cur as Record<string, unknown>)[seg]
   }
@@ -262,10 +313,12 @@ function getAtPath(obj: Record<string, unknown>, segments: readonly string[]): u
 }
 
 function setAtPath(obj: Record<string, unknown>, segments: readonly string[], value: unknown): void {
+  if (segments.length === 0 || hasForbiddenPathSegment(segments))
+    return
   let cur: Record<string, unknown> = obj
   for (let i = 0; i < segments.length - 1; i++) {
     const seg = segments[i]!
-    const next = cur[seg]
+    const next = Object.hasOwn(cur, seg) ? cur[seg] : undefined
     if (next === null || typeof next !== 'object' || Array.isArray(next)) {
       const created: Record<string, unknown> = {}
       cur[seg] = created
@@ -283,7 +336,7 @@ function setAtPath(obj: Record<string, unknown>, segments: readonly string[], va
 /** Applies a no-JS repeatable row action (`add`, `remove`, `up`, `down`) to parsed form data. */
 export function applyRowAction(data: Record<string, unknown>, action: ParsedRowAction): void {
   const segments = action.path.split('.').filter(Boolean)
-  if (segments.length === 0)
+  if (segments.length === 0 || hasForbiddenPathSegment(segments))
     return
   const existing = getAtPath(data, segments)
   const rows = Array.isArray(existing) ? [...existing] : []

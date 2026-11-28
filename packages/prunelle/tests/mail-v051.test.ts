@@ -1,0 +1,492 @@
+import type { SentMail } from '../../plugin-mail/src/index'
+import { afterAll, describe, expect, it } from 'bun:test'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  buildMimeMessage,
+  createMailer,
+  postmark,
+  resend,
+  smtp,
+  transportFromUrl,
+} from '../../plugin-mail/src/index'
+import { testApp } from '../src/test/index'
+
+const tempDirs: string[] = []
+function makeTemp(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  tempDirs.push(dir)
+  return dir
+}
+
+afterAll(() => {
+  for (const d of tempDirs)
+    rmSync(d, { recursive: true, force: true })
+})
+
+function sampleMail(id = 'mail-v051-1'): SentMail {
+  return {
+    id,
+    from: 'sender@example.test',
+    to: ['recipient@example.test'],
+    subject: 'Security hardening test',
+    text: 'Hello',
+    sentAt: new Date().toISOString(),
+  }
+}
+
+interface MockServerOptions {
+  hostname?: string
+  ehloLines?: string[]
+  starttlsReply?: string
+}
+
+function startSmtpServer(options: MockServerOptions = {}): {
+  port: number
+  commands: string[]
+  stop: () => void
+} {
+  const commands: string[] = []
+  const ehloLines = options.ehloLines ?? ['250-mock.local', '250 AUTH PLAIN']
+
+  interface State {
+    buf: string
+    inData: boolean
+  }
+
+  const server = Bun.listen<State>({
+    hostname: options.hostname ?? '127.0.0.1',
+    port: 0,
+    socket: {
+      open(socket) {
+        socket.data = { buf: '', inData: false }
+        socket.write('220 mock.local ESMTP ready\r\n')
+      },
+      data(socket, chunk) {
+        const state = socket.data
+        state.buf += new TextDecoder().decode(chunk)
+
+        for (;;) {
+          if (state.inData) {
+            const endIdx = state.buf.indexOf('\r\n.\r\n')
+            if (endIdx === -1)
+              break
+            state.buf = state.buf.slice(endIdx + 5)
+            state.inData = false
+            socket.write('250 2.0.0 OK\r\n')
+            continue
+          }
+          const nl = state.buf.indexOf('\r\n')
+          if (nl === -1)
+            break
+          const line = state.buf.slice(0, nl)
+          state.buf = state.buf.slice(nl + 2)
+          commands.push(line)
+
+          const upper = line.toUpperCase()
+          if (upper.startsWith('EHLO ')) {
+            socket.write(`${ehloLines.join('\r\n')}\r\n`)
+          }
+          else if (upper === 'STARTTLS') {
+            socket.write(options.starttlsReply ?? '220 2.0.0 Ready to start TLS\r\n')
+          }
+          else if (upper.startsWith('AUTH PLAIN ')) {
+            socket.write('235 2.7.0 Authentication successful\r\n')
+          }
+          else if (upper.startsWith('MAIL FROM:') || upper.startsWith('RCPT TO:')) {
+            socket.write('250 2.1.0 OK\r\n')
+          }
+          else if (upper === 'DATA') {
+            state.inData = true
+            socket.write('354 Start mail input\r\n')
+          }
+          else if (upper === 'QUIT') {
+            socket.write('221 2.0.0 Bye\r\n')
+            socket.end()
+          }
+          else {
+            socket.write('500 Unrecognized command\r\n')
+          }
+        }
+      },
+      error() {},
+    },
+  })
+
+  return {
+    port: server.port,
+    commands,
+    stop: () => server.stop(true),
+  }
+}
+
+describe('@prunellejs/mail v0.5.1 (#60)', () => {
+  describe('STARTTLS response injection (RFC 3207 §4.2)', () => {
+    it('rejects pipelined plaintext SMTP responses buffered after STARTTLS 220', async () => {
+      const server = startSmtpServer({
+        ehloLines: ['250-mock.local', '250-STARTTLS', '250 AUTH PLAIN'],
+        starttlsReply: '220 2.0.0 Ready\r\n250-forged.local\r\n250 AUTH PLAIN\r\n',
+      })
+      try {
+        const transport = smtp({ host: '127.0.0.1', port: server.port, user: 'alice', pass: 'secret', timeoutMs: 2_000 })
+        await expect(transport.send(sampleMail())).rejects.toThrow('RFC 3207')
+        expect(server.commands).toEqual(['EHLO localhost', 'STARTTLS'])
+      }
+      finally {
+        server.stop()
+      }
+    })
+
+    it('rejects partial plaintext bytes buffered after STARTTLS 220', async () => {
+      const server = startSmtpServer({
+        ehloLines: ['250-mock.local', '250-STARTTLS', '250 AUTH PLAIN'],
+        starttlsReply: '220 2.0.0 Ready\r\n250-partial',
+      })
+      try {
+        const transport = smtp({ host: '127.0.0.1', port: server.port, timeoutMs: 2_000 })
+        await expect(transport.send(sampleMail())).rejects.toThrow('RFC 3207')
+        expect(server.commands).toEqual(['EHLO localhost', 'STARTTLS'])
+      }
+      finally {
+        server.stop()
+      }
+    })
+
+    it('rejects unparseable trailing plaintext lines buffered after STARTTLS 220', async () => {
+      const server = startSmtpServer({
+        ehloLines: ['250-mock.local', '250-STARTTLS', '250 AUTH PLAIN'],
+        starttlsReply: '220 2.0.0 Ready\r\nINJECTED\r\n',
+      })
+      try {
+        const transport = smtp({ host: '127.0.0.1', port: server.port, timeoutMs: 2_000 })
+        await expect(transport.send(sampleMail())).rejects.toThrow('RFC 3207')
+        expect(server.commands).toEqual(['EHLO localhost', 'STARTTLS'])
+      }
+      finally {
+        server.stop()
+      }
+    })
+  })
+
+  describe('plaintext credential downgrade protection', () => {
+    it('refuses to send AUTH over plaintext to a non-loopback host when STARTTLS is absent', async () => {
+      const server = startSmtpServer({ hostname: '0.0.0.0' })
+      try {
+        const transport = smtp({
+          host: '0.0.0.0',
+          port: server.port,
+          user: 'alice',
+          pass: 'top-secret',
+          timeoutMs: 2_000,
+        })
+        await expect(transport.send(sampleMail())).rejects.toThrow('refusing to send AUTH credentials over an unencrypted connection')
+        expect(server.commands).toEqual(['EHLO localhost'])
+      }
+      finally {
+        server.stop()
+      }
+    })
+
+    it('refuses plaintext AUTH via MAIL_URL on non-loopback host unless allowInsecureAuth=true', async () => {
+      const server = startSmtpServer({ hostname: '0.0.0.0' })
+      try {
+        const defaultUrl = transportFromUrl(`smtp://alice:top-secret@0.0.0.0:${server.port}`)
+        await expect(defaultUrl.send(sampleMail())).rejects.toThrow('refusing to send AUTH credentials')
+        expect(server.commands.some(c => c.startsWith('AUTH'))).toBe(false)
+
+        const tlsDisabledUrl = transportFromUrl(`smtp://alice:top-secret@0.0.0.0:${server.port}?tls=false`)
+        await expect(tlsDisabledUrl.send(sampleMail())).rejects.toThrow('refusing to send AUTH credentials')
+        expect(server.commands.some(c => c.startsWith('AUTH'))).toBe(false)
+
+        const explicitInsecureUrl = transportFromUrl(`smtp://alice:top-secret@0.0.0.0:${server.port}?tls=false&allowInsecureAuth=true`)
+        await explicitInsecureUrl.send(sampleMail())
+        expect(server.commands.some(c => c.startsWith('AUTH PLAIN '))).toBe(true)
+      }
+      finally {
+        server.stop()
+      }
+    })
+
+    it('allows plaintext AUTH on non-loopback host when allowInsecureAuth: true or requireTls: false is explicitly set', async () => {
+      const server = startSmtpServer({ hostname: '0.0.0.0' })
+      try {
+        const withAllow = smtp({
+          host: '0.0.0.0',
+          port: server.port,
+          user: 'alice',
+          pass: 'secret',
+          allowInsecureAuth: true,
+        })
+        await withAllow.send(sampleMail('m1'))
+
+        const withRequireFalse = smtp({
+          host: '0.0.0.0',
+          port: server.port,
+          user: 'bob',
+          pass: 'secret',
+          requireTls: false,
+        })
+        await withRequireFalse.send(sampleMail('m2'))
+
+        expect(server.commands.filter(c => c.startsWith('AUTH PLAIN '))).toHaveLength(2)
+      }
+      finally {
+        server.stop()
+      }
+    })
+
+    it('rejects contradictory requireTls: true with disableStartTls: true', () => {
+      expect(() => smtp({
+        host: 'smtp.example.test',
+        requireTls: true,
+        disableStartTls: true,
+      })).toThrow(RangeError)
+    })
+  })
+
+  describe('connect() timeout socket leak and unhandled rejection prevention', () => {
+    it('closes a late-resolving socket when connect() times out', async () => {
+      const originalConnect = Bun.connect
+      let ended = false
+      let resolveConnect: ((sock: unknown) => void) | undefined
+
+      const mockConnect = (() => new Promise((resolve) => {
+        resolveConnect = resolve
+      })) as unknown as typeof Bun.connect
+
+      Bun.connect = mockConnect
+      try {
+        const transport = smtp({ host: '127.0.0.1', port: 2525, timeoutMs: 25 })
+        await expect(transport.send(sampleMail())).rejects.toThrow('connect timed out')
+
+        resolveConnect!({
+          end() {
+            ended = true
+          },
+        })
+        await Bun.sleep(10)
+        expect(ended).toBe(true)
+      }
+      finally {
+        Bun.connect = originalConnect
+      }
+    })
+
+    it('does not trigger an unhandled rejection when connect() fails after timeout', async () => {
+      const originalConnect = Bun.connect
+      let rejectConnect: ((err: Error) => void) | undefined
+      const unhandled: unknown[] = []
+      const onUnhandled = (reason: unknown) => {
+        unhandled.push(reason)
+      }
+
+      process.on('unhandledRejection', onUnhandled)
+      Bun.connect = (() => new Promise((_resolve, reject) => {
+        rejectConnect = reject
+      })) as unknown as typeof Bun.connect
+
+      try {
+        const transport = smtp({ host: '127.0.0.1', port: 2525, timeoutMs: 25 })
+        await expect(transport.send(sampleMail())).rejects.toThrow('connect timed out')
+
+        rejectConnect!(new Error('late ECONNREFUSED'))
+        await Bun.sleep(20)
+        expect(unhandled).toEqual([])
+      }
+      finally {
+        Bun.connect = originalConnect
+        process.off('unhandledRejection', onUnhandled)
+      }
+    })
+  })
+
+  describe('ehloHost validation', () => {
+    it('rejects CR/LF, NUL, whitespace, angle brackets, and empty ehloHost', () => {
+      const badHosts = [
+        '',
+        'mail.example.test\r\nMAIL FROM:<evil@example.test>',
+        'mail.example.test\nQUIT',
+        'mail.example.test\0',
+        'mail example.test',
+        ' mail.example.test',
+        'mail.example.test\t',
+        '<mail.example.test>',
+      ]
+
+      for (const ehloHost of badHosts) {
+        expect(() => smtp({ host: '127.0.0.1', ehloHost })).toThrow(RangeError)
+        expect(() => buildMimeMessage(sampleMail(), ehloHost)).toThrow(RangeError)
+      }
+      expect(() => transportFromUrl('smtp://127.0.0.1:2525?ehloHost=bad%20host')).toThrow(RangeError)
+      expect(() => transportFromUrl('smtp://127.0.0.1:2525?ehloHost=bad%0D%0Ahost')).toThrow(RangeError)
+    })
+  })
+
+  describe('HTTP transport retries on transient network and timeout errors', () => {
+    it('retries resend() when the first request times out', async () => {
+      let attempts = 0
+      const server = Bun.serve({
+        port: 0,
+        async fetch() {
+          attempts++
+          if (attempts === 1)
+            await Bun.sleep(200)
+          return new Response('{}', { status: 200 })
+        },
+      })
+
+      try {
+        const transport = resend({
+          apiKey: 're_test_key',
+          endpoint: `http://127.0.0.1:${server.port}/emails`,
+          timeoutMs: 50,
+          retries: 1,
+        })
+        await transport.send(sampleMail())
+        expect(attempts).toBe(2)
+      }
+      finally {
+        server.stop(true)
+      }
+    })
+
+    it('retries postmark() when the server drops the TCP connection before responding', async () => {
+      let attempts = 0
+      const server = Bun.listen({
+        hostname: '127.0.0.1',
+        port: 0,
+        socket: {
+          data(socket) {
+            attempts++
+            if (attempts === 1) {
+              socket.terminate()
+              return
+            }
+            socket.write('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}')
+            socket.end()
+          },
+          error() {},
+        },
+      })
+
+      try {
+        const transport = postmark({
+          serverToken: 'pm_test_token',
+          endpoint: `http://127.0.0.1:${server.port}/email`,
+          timeoutMs: 2_000,
+          retries: 1,
+        })
+        await transport.send(sampleMail())
+        expect(attempts).toBe(2)
+      }
+      finally {
+        server.stop(true)
+      }
+    })
+
+    it('does not retry ERR_INVALID_URL and rethrows after exhausting retries on transient failure', async () => {
+      const bad = resend({ apiKey: 're_test', endpoint: 'not-a-valid-url', retries: 2 })
+      const start = performance.now()
+      await expect(bad.send(sampleMail())).rejects.toThrow()
+      expect(performance.now() - start).toBeLessThan(400)
+
+      let attempts = 0
+      const slow = Bun.serve({
+        port: 0,
+        async fetch() {
+          attempts++
+          await Bun.sleep(150)
+          return new Response('{}', { status: 200 })
+        },
+      })
+      try {
+        const timedOut = resend({
+          apiKey: 're_test',
+          endpoint: `http://127.0.0.1:${slow.port}/emails`,
+          timeoutMs: 30,
+          retries: 1,
+        })
+        await expect(timedOut.send(sampleMail())).rejects.toThrow()
+        expect(attempts).toBe(2)
+      }
+      finally {
+        slow.stop(true)
+      }
+    })
+  })
+
+  describe('/_pru/mail preview route gating', () => {
+    it('does not mount /_pru/mail on a built server with NODE_ENV=development, while still mounting under dev: true and NODE_ENV=test', async () => {
+      const dir = makeTemp('prunelle-mail-gating-')
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Hi</h1> }\n')
+
+      const builtDevEnvMail = createMailer({
+        from: 'App <noreply@example.test>',
+        transport: { async send() {} },
+      })
+      const builtDevEnvApp = await testApp({
+        root: dir,
+        plugins: [builtDevEnvMail],
+        dev: false,
+        nodeEnv: 'development',
+      })
+      try {
+        expect((await builtDevEnvApp.get('/_pru/mail')).status).toBe(404)
+        expect((await builtDevEnvApp.get('/_pru/mail.json')).status).toBe(404)
+        const prevEnv = process.env.NODE_ENV
+        process.env.NODE_ENV = 'development'
+        try {
+          await builtDevEnvMail.send({ to: 'ada@example.test', subject: 'Secret link', text: 'token=xyz' })
+          expect(builtDevEnvMail.outbox).toEqual([])
+        }
+        finally {
+          if (prevEnv === undefined)
+            delete process.env.NODE_ENV
+          else
+            process.env.NODE_ENV = prevEnv
+        }
+      }
+      finally {
+        await builtDevEnvApp.app.dispose?.()
+      }
+
+      const devModeMail = createMailer({
+        from: 'App <noreply@example.test>',
+        optional: true,
+      })
+      const devModeApp = await testApp({
+        root: dir,
+        plugins: [devModeMail],
+        dev: true,
+        nodeEnv: 'development',
+      })
+      try {
+        expect((await devModeApp.get('/_pru/mail')).status).toBe(200)
+        expect((await devModeApp.get('/_pru/mail.json')).status).toBe(200)
+      }
+      finally {
+        await devModeApp.app.dispose?.()
+      }
+
+      const testEnvMail = createMailer({
+        from: 'App <noreply@example.test>',
+        optional: true,
+      })
+      const testEnvApp = await testApp({
+        root: dir,
+        plugins: [testEnvMail],
+        dev: false,
+        nodeEnv: 'test',
+      })
+      try {
+        expect((await testEnvApp.get('/_pru/mail')).status).toBe(200)
+        expect((await testEnvApp.get('/_pru/mail.json')).status).toBe(200)
+      }
+      finally {
+        await testEnvApp.app.dispose?.()
+      }
+    })
+  })
+})

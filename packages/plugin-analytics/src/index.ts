@@ -2,7 +2,7 @@
 // Built strictly on the public PrunellePlugin API. NEVER sets `clientEntry` (0 B of JS for page views).
 
 import type { PrunellePlugin } from 'prunelle/config'
-import type { Middleware, RequestContext } from 'prunelle/server'
+import type { Middleware, RateLimit, RequestContext } from 'prunelle/server'
 import type {
   AnalyticsEvent,
   AnalyticsEventProps,
@@ -12,18 +12,20 @@ import type {
 } from './types'
 import { definePlugin } from 'prunelle/config'
 import { escAttr } from 'prunelle/server'
-import { buildWebVitalsScript, DEFAULT_VITALS_ENDPOINT, parseWebVitalPayload } from './vitals'
 import {
   computeVisitorId,
   extractPrimaryLanguage,
   formatUtcDate,
   generateProcessSecret,
   isBotUserAgent,
+  isDefaultSensitivePath,
   isHtmlSuccessResponse,
   isPathExcluded,
   isPrefetchRequest,
   resolveCanonicalLocation,
+  sanitizeReferrer,
 } from './visitor'
+import { buildWebVitalsScript, DEFAULT_VITALS_ENDPOINT, parseWebVitalPayload } from './vitals'
 
 export { custom, matomo, plausible, umami } from './providers'
 export { computeVisitorId, formatUtcDate, isBotUserAgent, isPrefetchRequest } from './visitor'
@@ -47,6 +49,8 @@ export type {
 export type { VisitorIdInput } from './visitor'
 
 export const DEFAULT_EVENT_ENDPOINT = '/_pru/analytics/event'
+export const DEFAULT_MAX_PENDING = 64
+export const DEFAULT_RATE_LIMIT: RateLimit<RequestContext> = { max: 60, windowMs: 60_000 }
 
 const MAX_EVENT_NAME_LEN = 100
 const MAX_PROP_KEYS = 32
@@ -109,27 +113,54 @@ function sanitizeEventProps(raw: unknown): AnalyticsEventProps | undefined | nul
   return count > 0 ? out : undefined
 }
 
+function parseSameOriginCandidate(
+  raw: unknown,
+  baseOrigin: string,
+  requestOrigin: string,
+): URL | undefined {
+  if (typeof raw !== 'string')
+    return undefined
+  const trimmed = raw.trim()
+  if (trimmed === '')
+    return undefined
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed, baseOrigin)
+  }
+  catch {
+    return undefined
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')
+    return undefined
+  if (parsed.origin !== baseOrigin && parsed.origin !== requestOrigin)
+    return undefined
+  return parsed
+}
+
+function resolveBaseOrigin(site: string | undefined, requestOrigin: string): string {
+  if (site !== undefined && site !== '' && URL.canParse(site)) {
+    const parsed = new URL(site)
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:')
+      return parsed.origin
+  }
+  return requestOrigin
+}
+
 function resolveEventLocation(
   rawUrl: unknown,
   rawPath: unknown,
   ctx: RequestContext,
   site: string | undefined,
   overrideHostname: string | undefined,
+  includeQueryParams: readonly string[] | undefined,
 ): { url: string, path: string, hostname: string } {
-  const baseOrigin = site !== undefined && site !== '' && URL.canParse(site)
-    ? new URL(site).origin
-    : ctx.url.origin
-  const candidate = typeof rawUrl === 'string' && rawUrl.trim() !== ''
-    ? rawUrl.trim()
-    : (typeof rawPath === 'string' && rawPath.trim() !== '' ? rawPath.trim() : ctx.request.headers.get('referer') ?? '/')
-  let targetUrl: URL
-  try {
-    targetUrl = new URL(candidate, baseOrigin)
-  }
-  catch {
-    targetUrl = new URL('/', baseOrigin)
-  }
-  return resolveCanonicalLocation(targetUrl, site, overrideHostname)
+  const requestOrigin = ctx.url.origin
+  const baseOrigin = resolveBaseOrigin(site, requestOrigin)
+  const targetUrl = parseSameOriginCandidate(rawUrl, baseOrigin, requestOrigin)
+    ?? parseSameOriginCandidate(rawPath, baseOrigin, requestOrigin)
+    ?? parseSameOriginCandidate(ctx.request.headers.get('referer'), baseOrigin, requestOrigin)
+    ?? new URL('/', baseOrigin)
+  return resolveCanonicalLocation(targetUrl, site, overrideHostname, includeQueryParams)
 }
 
 async function readJsonBody(request: Request): Promise<{ ok: true, value: unknown } | { ok: false }> {
@@ -155,6 +186,7 @@ function parseEventPayload(
   ctx: RequestContext,
   site: string | undefined,
   overrideHostname: string | undefined,
+  includeQueryParams: readonly string[] | undefined,
 ): { name: string, url: string, path: string, hostname: string, props?: AnalyticsEventProps | undefined } | undefined {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw))
     return undefined
@@ -167,7 +199,7 @@ function parseEventPayload(
   const props = sanitizeEventProps(obj.props)
   if (props === null)
     return undefined
-  const loc = resolveEventLocation(obj.url, obj.path, ctx, site, overrideHostname)
+  const loc = resolveEventLocation(obj.url, obj.path, ctx, site, overrideHostname, includeQueryParams)
   return {
     name,
     ...loc,
@@ -195,11 +227,17 @@ function hashScript(script: string): string {
   return hasher.digest('hex').slice(0, 8)
 }
 
+type DispatchFn = (
+  fn: () => void | Promise<void>,
+  kind: 'pageview' | 'event' | 'vital',
+) => Promise<void> | undefined
+
 interface RuntimeConfig {
   provider: AnalyticsOptions['provider']
   sendIp: boolean
   ignoreBots: boolean
   exclude: AnalyticsOptions['exclude']
+  includeQueryParams: readonly string[] | undefined
   overrideHostname: string | undefined
   consentCategory: string | undefined
   eventEndpoint: string | false
@@ -213,12 +251,12 @@ function createPageviewMiddleware(
   cfg: RuntimeConfig,
   assetPrefix: string,
   site: string | undefined,
-  dev: boolean,
-  trackPromise: (result: void | Promise<void>, kind: 'pageview' | 'event' | 'vital') => void,
+  dispatch: DispatchFn,
 ): Middleware {
   const isInternalPath = (pathname: string): boolean =>
     pathname === assetPrefix
     || pathname.startsWith(`${assetPrefix}/`)
+    || isDefaultSensitivePath(pathname)
     || (cfg.eventEndpoint !== false && pathname === cfg.eventEndpoint)
     || (cfg.webVitals !== undefined && pathname === cfg.webVitals.endpoint)
 
@@ -237,25 +275,20 @@ function createPageviewMiddleware(
       return res
 
     const timestamp = cfg.now()
-    const loc = resolveCanonicalLocation(ctx.url, site, cfg.overrideHostname)
-    const referrer = ctx.request.headers.get('referer') ?? undefined
+    const loc = resolveCanonicalLocation(ctx.url, site, cfg.overrideHostname, cfg.includeQueryParams)
+    const referrer = sanitizeReferrer(ctx.request.headers.get('referer'))
     const language = extractPrimaryLanguage(ctx.request)
     const pageview: AnalyticsPageview = {
       ...loc,
       visitorId: cfg.visitorIdFor(ctx, loc.hostname, timestamp),
-      ...(referrer !== undefined && referrer !== '' ? { referrer } : {}),
+      ...(referrer !== undefined ? { referrer } : {}),
       ...(userAgent !== undefined && userAgent !== '' ? { userAgent } : {}),
       ...(language !== undefined ? { language } : {}),
       ...(cfg.sendIp && ctx.ip !== undefined ? { ip: ctx.ip } : {}),
       status: res.status,
       timestamp,
     }
-    try {
-      trackPromise(cfg.provider.sendPageview(pageview), 'pageview')
-    }
-    catch (err) {
-      reportError(cfg.onError, err, 'pageview', dev)
-    }
+    dispatch(() => cfg.provider.sendPageview(pageview), 'pageview')
     return res
   }
 }
@@ -263,13 +296,13 @@ function createPageviewMiddleware(
 function createEventHandler(
   cfg: RuntimeConfig,
   site: string | undefined,
-  dev: boolean,
+  dispatch: DispatchFn,
 ): (ctx: RequestContext) => Promise<Response> {
   return async (ctx) => {
     const parsedBody = await readJsonBody(ctx.request)
     if (!parsedBody.ok)
       return ctx.deny(400, 'Invalid JSON body')
-    const parsed = parseEventPayload(parsedBody.value, ctx, site, cfg.overrideHostname)
+    const parsed = parseEventPayload(parsedBody.value, ctx, site, cfg.overrideHostname, cfg.includeQueryParams)
     if (parsed === undefined)
       return ctx.deny(400, 'Invalid analytics event payload')
     if (cfg.consentCategory !== undefined && !ctx.consent.has(cfg.consentCategory))
@@ -277,24 +310,22 @@ function createEventHandler(
 
     const timestamp = cfg.now()
     const userAgent = ctx.request.headers.get('user-agent') ?? undefined
-    const referrer = ctx.request.headers.get('referer') ?? undefined
+    const referrer = sanitizeReferrer(ctx.request.headers.get('referer'))
     const language = extractPrimaryLanguage(ctx.request)
     const event: AnalyticsEvent = {
       ...parsed,
       visitorId: cfg.visitorIdFor(ctx, parsed.hostname, timestamp),
-      ...(referrer !== undefined && referrer !== '' ? { referrer } : {}),
+      ...(referrer !== undefined ? { referrer } : {}),
       ...(userAgent !== undefined && userAgent !== '' ? { userAgent } : {}),
       ...(language !== undefined ? { language } : {}),
       ...(cfg.sendIp && ctx.ip !== undefined ? { ip: ctx.ip } : {}),
       timestamp,
     }
-    if (cfg.provider.sendEvent !== undefined) {
-      try {
-        await cfg.provider.sendEvent(event)
-      }
-      catch (err) {
-        reportError(cfg.onError, err, 'event', dev)
-      }
+    const sendEvent = cfg.provider.sendEvent
+    if (sendEvent !== undefined) {
+      const pending = dispatch(() => sendEvent(event), 'event')
+      if (pending !== undefined)
+        await pending
     }
     return new Response(null, { status: 202 })
   }
@@ -304,6 +335,7 @@ function createVitalsHandler(
   cfg: RuntimeConfig,
   vitals: { endpoint: string, onVital?: WebVitalsOptions['onVital'] },
   dev: boolean,
+  dispatch: DispatchFn,
 ): (ctx: RequestContext) => Promise<Response> {
   return async (ctx) => {
     const parsedBody = await readJsonBody(ctx.request)
@@ -312,6 +344,8 @@ function createVitalsHandler(
     const vital = parseWebVitalPayload(parsedBody.value, ctx.request)
     if (vital === undefined)
       return ctx.deny(400, 'Invalid Web Vital payload')
+    if (cfg.consentCategory !== undefined && !ctx.consent.has(cfg.consentCategory))
+      return new Response(null, { status: 204 })
 
     if (vitals.onVital !== undefined) {
       try {
@@ -321,13 +355,11 @@ function createVitalsHandler(
         reportError(cfg.onError, err, 'vital', dev)
       }
     }
-    if (cfg.provider.sendVital !== undefined && (cfg.consentCategory === undefined || ctx.consent.has(cfg.consentCategory))) {
-      try {
-        await cfg.provider.sendVital(vital, ctx)
-      }
-      catch (err) {
-        reportError(cfg.onError, err, 'vital', dev)
-      }
+    const sendVital = cfg.provider.sendVital
+    if (sendVital !== undefined) {
+      const pending = dispatch(() => sendVital(vital, ctx), 'vital')
+      if (pending !== undefined)
+        await pending
     }
     return new Response(null, { status: 202 })
   }
@@ -343,18 +375,24 @@ function createVitalsHandler(
  * - Optionally emits a `<1.5 KB` standalone Web Vitals collector when `webVitals` is enabled.
  */
 export function analytics(options: AnalyticsOptions): PrunellePlugin {
+  const maxPending = options.maxPending ?? DEFAULT_MAX_PENDING
+  if (!Number.isInteger(maxPending) || maxPending < 1)
+    throw new Error(`prunelle: @prunellejs/analytics maxPending must be an integer >= 1, got ${String(maxPending)}`)
+
   const fallbackSecret = generateProcessSecret()
   const getSecret = (): string => options.secret ?? process.env.ANALYTICS_SECRET ?? fallbackSecret
   const webVitals = normalizeWebVitals(options.webVitals)
   const eventEndpoint = options.eventEndpoint === false
     ? false
     : normalizeEndpoint(options.eventEndpoint ?? DEFAULT_EVENT_ENDPOINT)
+  const rateLimit = options.rateLimit === false ? undefined : options.rateLimit ?? DEFAULT_RATE_LIMIT
 
   const cfg: RuntimeConfig = {
     provider: options.provider,
     sendIp: options.sendIp ?? false,
     ignoreBots: options.ignoreBots ?? true,
     exclude: options.exclude,
+    includeQueryParams: options.includeQueryParams,
     overrideHostname: options.hostname,
     consentCategory: resolveConsentCategory(options),
     eventEndpoint,
@@ -389,25 +427,36 @@ export function analytics(options: AnalyticsOptions): PrunellePlugin {
 
       const assetPrefix = api.assetPrefix.replace(/\/+$/, '')
       const pending = new Set<Promise<void>>()
-      const trackPromise = (result: void | Promise<void>, kind: 'pageview' | 'event' | 'vital'): void => {
+      const dispatch: DispatchFn = (fn, kind) => {
+        if (pending.size >= maxPending)
+          return undefined
+        let result: void | Promise<void>
+        try {
+          result = fn()
+        }
+        catch (err) {
+          reportError(cfg.onError, err, kind, api.dev)
+          return undefined
+        }
         if (result === undefined)
-          return
-        const wrapped = Promise.resolve(result).catch((err) => {
+          return undefined
+        const wrapped: Promise<void> = Promise.resolve(result).catch((err) => {
           reportError(cfg.onError, err, kind, api.dev)
         }).finally(() => {
           pending.delete(wrapped)
         })
         pending.add(wrapped)
+        return wrapped
       }
 
       // `scope: 'all'` counts both dynamic and prerendered pages without shipping any client JS.
-      api.use(createPageviewMiddleware(cfg, assetPrefix, api.site, api.dev, trackPromise), { scope: 'all' })
+      api.use(createPageviewMiddleware(cfg, assetPrefix, api.site, dispatch), { scope: 'all' })
 
-      const routeOpts = { csrf: true, ...(options.rateLimit !== undefined ? { rateLimit: options.rateLimit } : {}) }
+      const routeOpts = { csrf: true, ...(rateLimit !== undefined ? { rateLimit } : {}) }
       if (eventEndpoint !== false)
-        api.route('POST', eventEndpoint, createEventHandler(cfg, api.site, api.dev), routeOpts)
+        api.route('POST', eventEndpoint, createEventHandler(cfg, api.site, dispatch), routeOpts)
       if (webVitals !== undefined)
-        api.route('POST', webVitals.endpoint, createVitalsHandler(cfg, webVitals, api.dev), routeOpts)
+        api.route('POST', webVitals.endpoint, createVitalsHandler(cfg, webVitals, api.dev, dispatch), routeOpts)
 
       api.onShutdown(async () => {
         if (pending.size > 0)

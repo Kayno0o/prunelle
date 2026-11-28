@@ -205,7 +205,7 @@ export function ssrForm(action: unknown, render: (action: unknown) => string): s
   const act = resolveActionForForm(action)
   if (act === undefined)
     return `${render(action)}</form>`
-  const hidden = renderProtectFields(act.protect)
+  const hidden = renderProtectFields(act.protect, act.url)
   const fields = formFieldsOf(act)
   const body = fields !== undefined ? runWithFormFields(fields, () => render(action)) : render(action)
   return `${body}${hidden}</form>`
@@ -216,7 +216,7 @@ export async function ssrFormAsync(action: unknown, render: (action: unknown) =>
   const act = resolveActionForForm(action)
   if (act === undefined)
     return `${await render(action)}</form>`
-  const hidden = renderProtectFields(act.protect)
+  const hidden = renderProtectFields(act.protect, act.url)
   const fields = formFieldsOf(act)
   const body = fields !== undefined ? await runWithFormFields(fields, () => render(action)) : await render(action)
   return `${body}${hidden}</form>`

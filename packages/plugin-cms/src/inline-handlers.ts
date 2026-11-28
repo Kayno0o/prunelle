@@ -45,8 +45,10 @@ function clonePlainData(value: unknown): unknown {
   if (Array.isArray(value))
     return value.map(clonePlainData)
   const out: Record<string, unknown> = {}
-  for (const [k, v] of Object.entries(value as Record<string, unknown>))
-    out[k] = clonePlainData(v)
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (!FORBIDDEN_SEGMENTS.has(k))
+      out[k] = clonePlainData(v)
+  }
   return out
 }
 
@@ -58,7 +60,7 @@ function applyDottedPatch(target: Record<string, unknown>, patch: Record<string,
     let cur: Record<string, unknown> = target
     for (let i = 0; i < segments.length - 1; i++) {
       const seg = segments[i]!
-      const next = cur[seg]
+      const next = Object.hasOwn(cur, seg) ? cur[seg] : undefined
       if (next === null || typeof next !== 'object' || Array.isArray(next)) {
         const created: Record<string, unknown> = {}
         cur[seg] = created
@@ -72,7 +74,7 @@ function applyDottedPatch(target: Record<string, unknown>, patch: Record<string,
     if (value === undefined)
       delete cur[last]
     else
-      cur[last] = value
+      cur[last] = clonePlainData(value)
   }
   return true
 }
@@ -151,6 +153,11 @@ export function registerInlineCmsRoutes(api: ServerPluginAPI, config: CmsHandler
     const entry = await col.get(slug, localeCheck.locale)
     if (entry === undefined)
       return ctx.json({ ok: false, error: `Entry "${slug}" not found in collection "${col.name}".` }, { status: 404 })
+    if (entry.file !== undefined) {
+      const pathRes = resolveEntryFilePath(col, slug, localeCheck.locale, entry.file)
+      if (!pathRes.ok)
+        return ctx.json({ ok: false, error: pathRes.message }, { status: pathRes.status })
+    }
 
     const { fields, warning } = resolveSchemaFields(col)
     const plainData = clonePlainData(entry.data) as Record<string, unknown>

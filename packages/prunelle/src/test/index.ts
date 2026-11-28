@@ -174,7 +174,7 @@ export async function testApp(options: TestAppOptions): Promise<TestApp> {
         if (hp !== undefined && !Object.hasOwn(fields, hp))
           fd.append(hp, '')
         if (action.protect.minTime !== undefined && !Object.hasOwn(fields, FORM_TIMESTAMP_FIELD))
-          fd.append(FORM_TIMESTAMP_FIELD, signFormTimestamp(Date.now() - Math.max(0, action.protect.minTime) - 1000))
+          fd.append(FORM_TIMESTAMP_FIELD, signFormTimestamp(Date.now() - Math.max(0, action.protect.minTime) - 1000, actionUrl))
       }
       const h = new Headers(headers)
       if (!h.has('origin'))

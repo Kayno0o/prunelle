@@ -40,15 +40,47 @@ function isSensitiveField(name: string): boolean {
   return SENSITIVE_SUBSTRING_RE.test(normalized) || SENSITIVE_TOKEN_RE.test(normalized)
 }
 
+function parseStringRecord(raw: unknown): Record<string, string> | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw))
+    return undefined
+  const out: Record<string, string> = Object.create(null)
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v !== 'string')
+      return undefined
+    out[k] = v
+  }
+  return out
+}
+
+function parseActionErrorFlash(raw: unknown): ActionErrorFlash | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw))
+    return undefined
+  const rec = raw as Record<string, unknown>
+  if (typeof rec.action !== 'string' || typeof rec.error !== 'string')
+    return undefined
+  const fieldErrors = rec.fieldErrors === undefined ? undefined : parseStringRecord(rec.fieldErrors)
+  if (rec.fieldErrors !== undefined && fieldErrors === undefined)
+    return undefined
+  const values = rec.values === undefined ? undefined : parseStringRecord(rec.values)
+  if (rec.values !== undefined && values === undefined)
+    return undefined
+  return {
+    action: rec.action,
+    error: rec.error,
+    ...(fieldErrors !== undefined ? { fieldErrors } : {}),
+    ...(values !== undefined ? { values } : {}),
+  }
+}
+
 /** Hydrates `ctx.locals.actionError` from `__pru_action_err` without clearing the cookie yet; returns true when the cookie was present. */
 export function hydrateActionErrorFlash(ctx: Pick<ActionContext, 'cookies' | 'locals'>): boolean {
   const rawFlash = ctx.cookies.get(ACTION_ERROR_COOKIE)
   if (rawFlash === undefined)
     return false
   try {
-    const parsed: unknown = JSON.parse(rawFlash)
-    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed))
-      ctx.locals.actionError = parsed as unknown as ActionErrorFlash
+    const parsed = parseActionErrorFlash(JSON.parse(rawFlash))
+    if (parsed !== undefined)
+      ctx.locals.actionError = parsed
   }
   catch {}
   return true
@@ -178,7 +210,7 @@ export function isServerAction(value: unknown): value is ServerAction<unknown, u
 }
 
 async function parseActionBody(boundedReq: Request): Promise<unknown> {
-  const contentType = boundedReq.headers.get('content-type') ?? ''
+  const contentType = (boundedReq.headers.get('content-type') ?? '').toLowerCase()
   if (contentType.includes('application/json'))
     return boundedReq.json()
 
@@ -204,7 +236,7 @@ async function parseActionBody(boundedReq: Request): Promise<unknown> {
 }
 
 function isJsonBody(request: Request): boolean {
-  return (request.headers.get('content-type') ?? '').includes('application/json')
+  return (request.headers.get('content-type') ?? '').toLowerCase().includes('application/json')
 }
 
 // The page a form came from, when its origin is one this server trusts: where a no-JS submit goes back to.
@@ -306,7 +338,7 @@ function buildActionErrorFlash(
     error: trimmedError,
   }
   if (fieldErrors !== undefined) {
-    const safeErrors: Record<string, string> = {}
+    const safeErrors: Record<string, string> = Object.create(null)
     base.fieldErrors = safeErrors
     for (const [k, msg] of Object.entries(fieldErrors)) {
       const trimmed = msg.length > 256 ? msg.slice(0, 256) : msg
@@ -319,7 +351,7 @@ function buildActionErrorFlash(
   }
 
   const allowSet = flashFields !== undefined ? new Set(flashFields) : undefined
-  const values: Record<string, string> = {}
+  const values: Record<string, string> = Object.create(null)
   if (rawBody !== null && typeof rawBody === 'object') {
     for (const [k, v] of Object.entries(rawBody as Record<string, unknown>)) {
       if (typeof v !== 'string' || v.length > MAX_FLASH_FIELD_CHARS)
@@ -373,7 +405,7 @@ export async function invokeActionCore<I, O>(
     if (result.status >= 300 && result.status < 400)
       return { ok: true, data: result as unknown as O }
     const ok = result.status >= 200 && result.status < 300
-    const ct = result.headers.get('content-type') ?? ''
+    const ct = (result.headers.get('content-type') ?? '').toLowerCase()
     if (ct.includes('application/json')) {
       try {
         const body = await result.clone().json() as Record<string, unknown>
@@ -418,6 +450,16 @@ export async function executeAction(
     return new Response(null, { status: 303, headers: { location: back.href } })
   }
 
+  // Enforce rate limit before parsing bodies or running schema/protection checks so invalid floods cannot bypass throttling.
+  const retryAfter = limiter !== undefined && act.rateLimit !== undefined ? hitFor(limiter, act.rateLimit, ctx) : 0
+  if (retryAfter > 0) {
+    const redirected = flashAndRedirect('Too many requests', undefined, undefined)
+    if (redirected === undefined)
+      return tooManyRequests(retryAfter)
+    redirected.headers.set('retry-after', String(retryAfter))
+    return redirected
+  }
+
   let rawBody: unknown
   let input: unknown
   const wantsBody = act.schema !== undefined || needsProtectBody(act.protect)
@@ -430,7 +472,7 @@ export async function executeAction(
     }
   }
 
-  const protectedBody = verifyActionProtection(act.protect, rawBody)
+  const protectedBody = verifyActionProtection(act.protect, rawBody, Date.now(), act.url)
   const cleanBody = protectedBody.cleanedBody
   if (!protectedBody.ok) {
     const redirected = flashAndRedirect(protectedBody.error, undefined, cleanBody)
@@ -454,16 +496,6 @@ export async function executeAction(
       )
     }
     input = checked.value
-  }
-
-  // Counted once the body is read, so a refused form comes back with what was typed in it.
-  const retryAfter = limiter !== undefined && act.rateLimit !== undefined ? hitFor(limiter, act.rateLimit, ctx) : 0
-  if (retryAfter > 0) {
-    const redirected = flashAndRedirect('Too many requests', undefined, cleanBody)
-    if (redirected === undefined)
-      return tooManyRequests(retryAfter)
-    redirected.headers.set('retry-after', String(retryAfter))
-    return redirected
   }
 
   // Track exact Response instances produced by `ctx.deny()` so zero-JS form submits flash & 303-redirect while custom Responses (redirects, downloads, custom JSON) pass through untouched.

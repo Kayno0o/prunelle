@@ -46,9 +46,17 @@ async function postUpstream(
   }
 }
 
+function isThirdPartyPlausibleHost(host: string): boolean {
+  if (!URL.canParse(host))
+    return false
+  const hostname = new URL(host).hostname.toLowerCase()
+  return hostname === 'plausible.io' || hostname.endsWith('.plausible.io')
+}
+
 /**
  * Plausible Events API provider (`POST <host>/api/event`).
- * Self-hosted or CNIL-configured Plausible without `sendIp: true` requires no cookies and no consent banner.
+ * Self-hosted Plausible without `sendIp: true` defaults to `requiresConsent: false`.
+ * Third-party `https://plausible.io` defaults to `requiresConsent: true` unless explicitly opted out.
  */
 export function plausible(options: PlausibleOptions): AnalyticsProvider {
   const domain = assertNonEmpty(options.domain, 'plausible() domain')
@@ -56,6 +64,7 @@ export function plausible(options: PlausibleOptions): AnalyticsProvider {
   const endpoint = `${host}/api/event`
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
   const fetchImpl: FetchLike = options.fetch ?? globalThis.fetch
+  const defaultRequiresConsent = isThirdPartyPlausibleHost(host)
 
   const send = async (
     name: string,
@@ -82,7 +91,7 @@ export function plausible(options: PlausibleOptions): AnalyticsProvider {
 
   return {
     name: 'plausible',
-    requiresConsent: options.requiresConsent ?? false,
+    requiresConsent: options.requiresConsent ?? defaultRequiresConsent,
     sendPageview: pv => send('pageview', pv),
     sendEvent: ev => send(ev.name, ev, ev.props),
   }

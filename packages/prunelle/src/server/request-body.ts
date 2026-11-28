@@ -7,7 +7,7 @@
  */
 export async function readStringFields(request: Request): Promise<Record<string, string>> {
   const fields: Record<string, string> = Object.create(null)
-  const contentType = request.headers.get('content-type') ?? ''
+  const contentType = (request.headers.get('content-type') ?? '').toLowerCase()
   if (contentType.includes('application/json')) {
     const raw: unknown = await request.json()
     if (raw === null || typeof raw !== 'object' || Array.isArray(raw))
