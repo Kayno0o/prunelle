@@ -6,7 +6,7 @@ import type { BuildCacheStats } from '../build/graph'
 import type { PrunelleApp } from '../server/index'
 import type { RecycleReason } from './protocol'
 import type { PendingBuild } from './queue'
-import { rmSync } from 'node:fs'
+import { existsSync, readdirSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { clearBuildCache } from '../build/graph'
 import { build, createBuildCache } from '../build/index'
@@ -38,6 +38,16 @@ export interface DevServerOptions {
 }
 
 const errorText = (err: unknown): string => err instanceof Error ? err.stack ?? err.message : String(err)
+
+/** Removes stale dev build folders (`b*`, `server/`) while keeping `.prunelle-dev/last-errors.json` intact across child recycles. */
+function cleanDevArtifacts(devRoot: string): void {
+  if (!existsSync(devRoot))
+    return
+  for (const entry of readdirSync(devRoot)) {
+    if (entry !== 'last-errors.json')
+      rmSync(join(devRoot, entry), { recursive: true, force: true })
+  }
+}
 
 function startDevHttpServer(
   options: DevServerOptions,
@@ -98,8 +108,8 @@ export async function devServer(options: DevServerOptions): Promise<{
   const root = resolve(options.root)
   const devRoot = join(root, '.prunelle-dev')
   const initialCfg = await loadConfig(root, { dev: true })
-  // Clean stale `.prunelle-dev/` left behind by a previously killed dev process.
-  rmSync(devRoot, { recursive: true, force: true })
+  // Clean stale build folders left behind by a previously killed or recycled dev process, preserving last-errors.json.
+  cleanDevArtifacts(devRoot)
   let activeCfg = initialCfg
   let activeAssetPrefix = (initialCfg.assetPrefix ?? '/_pru').replace(/\/$/, '')
   let reloadAssets = makeDevReloadAssets(activeAssetPrefix)
@@ -107,7 +117,13 @@ export async function devServer(options: DevServerOptions): Promise<{
   const modules = createModuleStore(join(devRoot, 'server'))
   const hub = options.broadcast === undefined ? createReloadHub() : undefined
   const broadcast = options.broadcast ?? hub!.broadcast
-  const recycle = options.recycle
+  let recycled = false
+  const recycle = options.recycle === undefined
+    ? undefined
+    : (reason: RecycleReason) => {
+        recycled = true
+        options.recycle!(reason)
+      }
   const queue = createRebuildQueue(runSingleBuild)
   const watchers = createDevWatchers({
     root,
@@ -231,7 +247,10 @@ export async function devServer(options: DevServerOptions): Promise<{
         catch (err) {
           console.warn(`[prunelle dev] the app failed to dispose: ${errorText(err)}`)
         }
-        rmSync(devRoot, { recursive: true, force: true })
+        if (recycled)
+          cleanDevArtifacts(devRoot)
+        else
+          rmSync(devRoot, { recursive: true, force: true })
       })()
       return stopPromise
     },

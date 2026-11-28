@@ -6,7 +6,7 @@ import type { BuildPluginTarget, PrunellePlugin } from '../plugins/index'
 import type { ClientTransforms } from './client-plugin'
 import type { BuildCache, ModuleGraph } from './graph'
 import type { ActionsByFile, IslandPlan } from './islands'
-import { copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, realpathSync } from 'node:fs'
+import { copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { compileSsr } from '../compiler/index'
 import { readsPrivateEnv } from '../compiler/server-only'
@@ -46,15 +46,34 @@ export function linkOrCopyFile(src: string, dst: string): void {
   }
 }
 
-function reuseDirFiles(srcDir: string, dstDir: string, relFiles?: readonly string[]): boolean {
+const prunedClientCss = new WeakMap<BuildCache, Map<string, Uint8Array>>()
+
+/** Keeps intermediate CSS bytes pruned by stylesheet consolidation so the next `buildClient` cache hit can restore them before consolidating again. */
+export function setPrunedClientCss(cache: BuildCache | undefined, files: Map<string, Uint8Array>): void {
+  if (cache === undefined)
+    return
+  if (files.size > 0)
+    prunedClientCss.set(cache, files)
+  else
+    prunedClientCss.delete(cache)
+}
+
+function reuseDirFiles(srcDir: string, dstDir: string, relFiles?: readonly string[], fallbackFiles?: ReadonlyMap<string, Uint8Array>): boolean {
   if (!existsSync(srcDir))
     return false
   if (relFiles !== undefined) {
     for (const rel of relFiles) {
       const from = join(srcDir, rel)
-      if (!existsSync(from))
+      const to = join(dstDir, rel)
+      if (existsSync(from)) {
+        linkOrCopyFile(from, to)
+        continue
+      }
+      const bytes = fallbackFiles?.get(rel)
+      if (bytes === undefined)
         return false
-      linkOrCopyFile(from, join(dstDir, rel))
+      mkdirSync(dirname(to), { recursive: true })
+      writeFileSync(to, bytes)
     }
     return true
   }
@@ -182,6 +201,40 @@ function publicEnvDefines(): Record<string, string> {
 }
 
 
+function buildClientSignature(
+  env: BundleEnv,
+  standaloneCss: readonly string[],
+  pluginClientEntries: readonly string[],
+  regionClientEntries: readonly string[],
+  transformsKey: string,
+  strategies: ReturnType<typeof hydrateStrategies>['strategies'],
+  hasClientOnlyHydrate: boolean,
+  envDefines: Readonly<Record<string, string>>,
+): string {
+  if (env.cache === undefined)
+    return ''
+  return JSON.stringify({
+    minify: env.minify,
+    assetPrefix: env.assetPrefix,
+    isDev: env.isDev,
+    nodeEnv: env.nodeEnv ?? (env.isDev ? 'development' : 'production'),
+    transforms: transformsKey,
+    strategies,
+    hasClientOnlyHydrate,
+    pluginClientEntries,
+    regionClientEntries,
+    standaloneCss: [...standaloneCss].sort(),
+    islands: [...env.islands.targets.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, t]) => [k, t.id, t.file, t.exportName, t.defaultHydrate ?? '']),
+    actions: [...env.actionsByFile.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([f, list]) => [f, list.map(a => `${a.exportName}=${a.url}`)]),
+    envDefines: Object.entries(envDefines).sort(([a], [b]) => a.localeCompare(b)),
+    bunPlugins: env.plugins.filter(p => p.bunPlugins !== undefined).map(p => p.name),
+  })
+}
+
 export async function buildClient(env: BundleEnv, standaloneCss: string[]): Promise<ClientBuild> {
   const { root, clientDir, assetPrefix, graph, cache, actionsByFile, islands } = env
   const result: ClientBuild = {
@@ -199,8 +252,10 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[]): Prom
   const pluginClientEntries = env.plugins.map(p => p.clientEntry).filter((e): e is string => Boolean(e))
   const regionClientEntries = env.plugins.map(p => p.regionClientEntry).filter((e): e is string => Boolean(e))
   if (islands.targets.size === 0 && pluginClientEntries.length === 0 && regionClientEntries.length === 0 && standaloneCss.length === 0) {
-    if (cache !== undefined)
+    if (cache !== undefined) {
       cache.lastClient = undefined
+      prunedClientCss.delete(cache)
+    }
     return result
   }
 
@@ -208,27 +263,7 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[]): Prom
   const { strategies, hasClientOnlyHydrate } = hydrateStrategies(graph.analyses.values())
 
   const envDefines = publicEnvDefines()
-  const clientSignature = cache !== undefined
-    ? JSON.stringify({
-        minify: env.minify,
-        assetPrefix,
-        isDev: env.isDev,
-        transforms: transforms.key,
-        strategies,
-        hasClientOnlyHydrate,
-        pluginClientEntries,
-        regionClientEntries,
-        standaloneCss: [...standaloneCss].sort(),
-        islands: [...islands.targets.entries()]
-          .sort(([a], [b]) => a.localeCompare(b))
-          .map(([k, t]) => [k, t.id, t.file, t.exportName, t.defaultHydrate ?? '']),
-        actions: [...actionsByFile.entries()]
-          .sort(([a], [b]) => a.localeCompare(b))
-          .map(([f, list]) => [f, list.map(a => `${a.exportName}=${a.url}`)]),
-        envDefines: Object.entries(envDefines).sort(([a], [b]) => a.localeCompare(b)),
-        bunPlugins: env.plugins.filter(p => p.bunPlugins !== undefined).map(p => p.name),
-      })
-    : ''
+  const clientSignature = buildClientSignature(env, standaloneCss, pluginClientEntries, regionClientEntries, transforms.key, strategies, hasClientOnlyHydrate, envDefines)
 
   if (
     cache !== undefined
@@ -236,7 +271,7 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[]): Prom
     && cache.lastClient !== undefined
     && cache.lastClient.signature === clientSignature
     && stampsMatch(cache.lastClient.inputStamps)
-    && reuseDirFiles(cache.lastClient.clientDir, clientDir, cache.lastClient.assetFiles)
+    && reuseDirFiles(cache.lastClient.clientDir, clientDir, cache.lastClient.assetFiles, prunedClientCss.get(cache))
   ) {
     cache.stats.clientSkips++
     cache.lastClient.clientDir = clientDir
@@ -383,6 +418,7 @@ function rememberClientBuild(
 ): void {
   const { signature, clientDir, entriesDir, actionsByFile, graph, resolveMetaPath } = options
   cache.stats.clientBuilds++
+  prunedClientCss.delete(cache)
   const inputFiles = new Set<string>(options.inputFiles)
   for (const inKey of Object.keys(result.metafile?.inputs ?? {})) {
     const abs = resolveMetaPath(inKey)
@@ -428,8 +464,9 @@ function resolveServerImports(b: PluginBuilder, isDev: boolean, root: string, re
       return undefined
     }
   })
+  b.onLoad({ filter: /.*/, namespace: 'prunelle-server-css' }, () => ({ contents: '', loader: 'js' }))
   b.onResolve({ filter: /^[^./]/ }, (args) => {
-    if (args.path === 'bun' || args.path.startsWith('bun:') || args.path.startsWith('node:') || args.path.startsWith('~') || isAbsolute(args.path))
+    if (args.path === 'bun' || args.path.startsWith('bun:') || args.path.startsWith('node:') || args.path.startsWith('~icons/') || args.path.startsWith('virtual:') || isAbsolute(args.path))
       return undefined
     let resolved: string | undefined
     try {
@@ -443,15 +480,21 @@ function resolveServerImports(b: PluginBuilder, isDev: boolean, root: string, re
         return undefined
       }
     }
+    if (resolved.endsWith('.css'))
+      return resolved.endsWith('.module.css') ? { path: resolved } : { path: resolved, namespace: 'prunelle-server-css' }
     if (resolved.endsWith('.tsx') || reachesTsx(resolved))
       return { path: resolved }
-    if (isDev && isTsFile(resolved)) {
-      try {
-        const real = realpathSync(resolved)
-        if (!isInNodeModules(real))
-          return { path: resolved }
+    if (isTsFile(resolved)) {
+      if (!isInNodeModules(resolved))
+        return { path: resolved }
+      if (isDev) {
+        try {
+          const real = realpathSync(resolved)
+          if (!isInNodeModules(real))
+            return { path: resolved }
+        }
+        catch {}
       }
-      catch {}
     }
     if (externalOutDir)
       return { path: resolved, external: true }

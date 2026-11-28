@@ -20,7 +20,7 @@ import { createDevSourceAttr } from './dev-source'
 import { collectStaticStyleNames, compileElementAttributes, compileRawTextChildren, formatSetTextOp, resolveComponentCallee } from './dom-attrs'
 import { emitWalkStatements, moduleHeader, SVG_CHILD_TAGS } from './emit'
 import { SourceEditor } from './patch'
-import { createPropCompiler, isStaticPropExpr, withoutBindings } from './props'
+import { compileParamList, createPropCompiler, isStaticPropExpr, withoutBindings } from './props'
 import { extractBlockKeyExpr, extractKeyExpr, literalArrayConsts, rewriteFreeIdentifiers } from './scope'
 import {
   cleanJsxText,
@@ -32,6 +32,7 @@ import {
   isComponentTag,
   isJsxNode,
   jsxTagName,
+  matchJsxMapCall,
   planChildSlots,
   RAW_TEXT_ELEMENTS,
   resolvePrunelleTag,
@@ -160,7 +161,7 @@ export function compileDom(filename: string, code: string, options: CompileDomOp
       else if (isJsxNode(child))
         currentObj.push(`get children() { return ${compileRootJsx(child, scopeRewrites)} }`)
       else if (child.type === 'JSXExpressionContainer' && child.expression.type !== 'JSXEmptyExpression')
-        currentObj.push(`get children() { return ${compileExpression(child.expression, scopeRewrites)} }`)
+        currentObj.push(`get children() { return ${matchJsxMapCall(child.expression, jsxNodes) !== undefined ? compileFragmentChildren(node.children, scopeRewrites) : compileExpression(child.expression, scopeRewrites)} }`)
     }
     else if (meaningful.length > 1) {
       currentObj.push(`get children() { return ${compileFragmentChildren(node.children, scopeRewrites)} }`)
@@ -196,7 +197,7 @@ export function compileDom(filename: string, code: string, options: CompileDomOp
     // Fast path: a const array literal (e.g. `NAV.map(...)`) renders once through `eachStatic`.
     const isStaticArr = match.target.type === 'Identifier' && staticArrays.has(match.target.name) && !scopeRewrites.has(match.target.name)
     if (isStaticArr) {
-      const rawParams = params.map(p => code.slice(p.start, p.end)).join(', ')
+      const rawParams = compileParamList(code, params, scopeRewrites, compileExpression)
       const shadowed = withoutBindings(scopeRewrites, params)
       const rowBody = match.isJsxBody ? compileRootJsx(match.body as JSXElement | JSXFragment, shadowed) : compileExpression(match.body, shadowed)
       return {
@@ -323,7 +324,7 @@ export function compileDom(filename: string, code: string, options: CompileDomOp
       const prevSvgDepth = svgDepth
       if (tag === 'svg')
         svgDepth = 1
-      else if (tag === 'foreignObject')
+      else if (tag === 'foreignObject' || tag === 'math')
         svgDepth = 0
 
       try {

@@ -84,10 +84,10 @@ function formatStatus(labels: ResolvedSearchLabels, query: string, count: number
   if (query.length === 0)
     return labels.emptyPrompt
   if (count === 0)
-    return labels.noResults.replace('%q', query)
+    return labels.noResults.replace('%q', () => query)
   if (count === 1)
-    return labels.oneResult.replace('%q', query)
-  return labels.manyResults.replace('%n', String(count)).replace('%q', query)
+    return labels.oneResult.replace('%q', () => query)
+  return labels.manyResults.replace('%n', () => String(count)).replace('%q', () => query)
 }
 
 export interface RenderSearchPageOptions {

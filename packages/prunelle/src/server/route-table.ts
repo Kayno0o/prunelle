@@ -16,7 +16,7 @@ import type { Middleware, RequestContext } from './http'
 import type { LoadedLayoutModule, LoadedMiddlewareModule, LoadedPageModule } from './page'
 import type { ParamMatcherMap } from './param-matchers'
 import type { RequestKind } from './plugin-host'
-import type { RouteCache, RouteCacheSpec } from './route-cache'
+import type { RouteCache, RouteCacheSingleflightResult, RouteCacheSpec } from './route-cache'
 import type { FastHandler, FastStaticPageOptions } from './routing'
 import type { TrustProxy } from './security'
 import { runWithAppContext } from '../plugins/index'
@@ -26,11 +26,11 @@ import { ACTION_ERROR_COOKIE, hydrateActionErrorFlash } from './action'
 import { compressedHtmlResponse, compressedHtmlStream, markCompressionHandled } from './compress'
 import { addedInlineStyleHashes, headTagStyleHashes, mergeStyleHashes, resolveRenderedIslands, revivePreload } from './document'
 import { endTimer, startTimer } from './health'
-import { isNotFound, makeRequestContext } from './http'
+import { isNotFound, makeRequestContext, runChain } from './http'
 import { allowedMethodsHeader, mergedHeadTags, pickPageIslandProps, stripHeadBody } from './page'
 import { BUILTIN_PARAM_MATCHERS } from './param-matchers'
 import { hasRegionHeader, invalidRegionResponse, requestedRegion, respondRegion, withRegionVary } from './region'
-import { serveCachedHit, withCacheControl } from './route-cache'
+import { isCacheableRequest, routeCacheKey, serveCachedHit, withCacheControl } from './route-cache'
 import { Router } from './router'
 import { createFastStaticPageHandler, methodNotAllowed } from './routing'
 import { styleHashesOf } from './security'
@@ -102,10 +102,10 @@ export function compileRouteTable(options: RouteTableOptions): { router: Router<
     const dynamic = entry.path.includes(':') || entry.path.includes('*')
     const doc = routeDocument(manifest, entry, lang, alwaysLoadRuntime, navigation)
 
-    // Zero-overhead path for a static route with no middleware, no <Head>/<Suspense>, and no intercepting plugin hook
+    // Zero-overhead path for a static route with no middleware, no <Head>/<Suspense>, no route cache, and no intercepting plugin hook
     const canFastPath = middlewaresFor(entry.path, hasLoad ? 'dynamic' : 'static').length === 0
       && !pluginIntercepts(entry.path) && !dynamic
-      && dirMiddlewares.length === 0 && !entry.usesRenderContext
+      && dirMiddlewares.length === 0 && !entry.usesRenderContext && entry.cache === undefined
       && typeof mod.default === 'function' && mod.GET === undefined
     if (canFastPath)
       fastStaticPages.set(entry.path, createFastStaticPageHandler({ ...fast, entry, mod, layouts, doc, reviveScript: manifest.reviveScript, hasIslands: entry.islandChunks.length > 0, hasLoad }))
@@ -196,6 +196,7 @@ async function renderPageDocument(
     endTimer(timing, 'render', renderStart)
     const streamStart = startTimer(timing)
     if (ctx.request.method === 'HEAD') {
+      rctx.aborted = true
       endTimer(timing, 'stream', streamStart)
       return { kind: 'stream', response: markCompressionHandled(new Response(null, { status: 200, headers: withRegionVary(deps.htmlHeaders(hasIslands, true, true, trustedStyleHashes), hasRegions) })) }
     }
@@ -203,8 +204,10 @@ async function renderPageDocument(
     const docShell = renderDocument({ ...doc, body: body + STREAM_TAIL_MARK, head: docHead.head, lang: docHead.lang, htmlAttrs: docHead.htmlAttrs, preloadChunks, hasIslands, hasSuspense: true })
     const shell = deps.hasHtmlTransformers ? await deps.applyHtmlTransforms(docShell, ctx.url, ctx.request, ctx) : docShell
     const streamStyleHashes = mergeStyleHashes(trustedStyleHashes, addedInlineStyleHashes(docShell, shell))
+    rctx.headersFlushed = true
     endTimer(timing, 'stream', streamStart)
-    const response = await compressedHtmlStream(streamDocument(shell, rctx, deps.streamTimeout, error => deps.notifyError(error, ctx.request, 'route', ctx.requestId)), 200, withRegionVary(deps.htmlHeaders(hasIslands, true, true, streamStyleHashes), hasRegions), ctx.request, deps.compressCache)
+    const transformChunk = deps.hasHtmlTransformers ? (html: string) => deps.applyHtmlTransforms(html, ctx.url, ctx.request, ctx) : undefined
+    const response = await compressedHtmlStream(streamDocument(shell, rctx, deps.streamTimeout, error => deps.notifyError(error, ctx.request, 'route', ctx.requestId), transformChunk), 200, withRegionVary(deps.htmlHeaders(hasIslands, true, true, streamStyleHashes), hasRegions), ctx.request, deps.compressCache)
     return { kind: 'stream', response }
   }
 
@@ -222,6 +225,7 @@ async function revalidateCompiledRoute(
   params: Record<string, string>,
   cacheKey: string,
   cacheSpec: RouteCacheSpec,
+  middlewares: readonly Middleware[],
 ): Promise<void> {
   const routeCache = deps.routeCache
   if (routeCache === undefined)
@@ -233,26 +237,33 @@ async function revalidateCompiledRoute(
     for (const rewrite of deps.rewrites)
       rewrite(url.pathname, ctx)
     await deps.actions.run(ctx, async () => {
-      let data: unknown
-      if (route.entry.hasLoad && typeof route.mod.load === 'function') {
-        try {
-          data = await route.mod.load(ctx)
-        }
-        catch (error) {
-          if (isNotFound(error)) {
-            routeCache.delete(cacheKey)
-            return
+      let rendered: RenderedPageOutput | undefined
+      let nonCacheable = false
+      const res = await runChain(ctx, middlewares, async () => {
+        let data: unknown
+        if (route.entry.hasLoad && typeof route.mod.load === 'function') {
+          try {
+            data = await route.mod.load(ctx)
           }
-          throw error
+          catch (error) {
+            if (isNotFound(error)) {
+              nonCacheable = true
+              return new Response(null, { status: 404 })
+            }
+            throw error
+          }
+          if (isNotFound(data) || data instanceof Response) {
+            nonCacheable = true
+            return data instanceof Response ? data : new Response(null, { status: 404 })
+          }
         }
-        if (isNotFound(data) || data instanceof Response) {
-          routeCache.delete(cacheKey)
-          return
-        }
-      }
-      const pageProps: Record<string, unknown> = { params: ctx.params, locals: ctx.locals, url: ctx.url, ...(data !== undefined ? { data } : {}) }
-      const rendered = await renderPageDocument(deps, route, data, pageProps, ctx, false)
-      if (rendered.kind === 'html' && !cookieStore.hasChanges)
+        const pageProps: Record<string, unknown> = { params: ctx.params, locals: ctx.locals, url: ctx.url, ...(data !== undefined ? { data } : {}) }
+        rendered = await renderPageDocument(deps, route, data, pageProps, ctx, false)
+        return rendered.kind === 'html'
+          ? new Response(null, { status: 200, headers: rendered.headers })
+          : rendered.response
+      })
+      if (!nonCacheable && rendered?.kind === 'html' && res.status === 200 && !cookieStore.hasChanges)
         routeCache.set(cacheKey, rendered.html, withCacheControl(rendered.headers, cacheSpec.cacheControl), cacheSpec)
       else
         routeCache.delete(cacheKey)
@@ -319,6 +330,7 @@ export function createCompiledRouteRenderer(deps: CompiledRouteRendererDeps) {
     disableTimeout?: () => void,
     staticPath?: string,
     timing?: DevTiming,
+    middlewares: readonly Middleware[] = route.middlewares,
   ): Promise<Response> {
     const { entry, mod, doc } = route
     const isRegion = hasRegionHeader(ctx.request)
@@ -333,8 +345,9 @@ export function createCompiledRouteRenderer(deps: CompiledRouteRendererDeps) {
       return invalidRegionResponse(ctx.request)
 
     const hasFlash = ctx.request.method === 'GET' && !isRegion && hasActionErrorCookie(ctx.request) && hydrateActionErrorFlash(ctx)
-    const cacheSpec = deps.routeCache !== undefined && !isRegion && !hasFlash ? entry.cache : undefined
-    const cacheKey = cacheSpec !== undefined ? ctx.url.pathname + ctx.url.search : undefined
+    const cacheSpec = deps.routeCache !== undefined && !isRegion && !hasFlash && isCacheableRequest(ctx.request) ? entry.cache : undefined
+    const cacheKey = cacheSpec !== undefined ? routeCacheKey(ctx.url) : undefined
+    let inflight: PromiseWithResolvers<RouteCacheSingleflightResult | undefined> | undefined
     if (cacheSpec !== undefined && cacheKey !== undefined && deps.routeCache !== undefined) {
       const cached = serveCachedHit(
         deps.routeCache,
@@ -342,34 +355,56 @@ export function createCompiledRouteRenderer(deps: CompiledRouteRendererDeps) {
         ctx.request,
         ctx.requestId,
         deps.compressCache,
-        () => revalidateCompiledRoute(deps, route, ctx.url, ctx.params, cacheKey, cacheSpec),
+        () => revalidateCompiledRoute(deps, route, ctx.url, ctx.params, cacheKey, cacheSpec, middlewares),
         error => deps.notifyError(error, ctx.request, 'route', ctx.requestId),
       )
       if (cached !== undefined)
         return cached
+      const existing = deps.routeCache.getInflight(cacheKey)
+      if (existing !== undefined) {
+        const shared = await existing
+        if (shared !== undefined)
+          return deps.routeCache.respondMiss(shared.entry, shared.html, shared.headers, ctx.request, ctx.requestId, deps.compressCache)
+      }
+      else {
+        inflight = Promise.withResolvers<RouteCacheSingleflightResult | undefined>()
+        void inflight.promise.catch(() => undefined)
+        deps.routeCache.trackInflight(cacheKey, inflight.promise)
+      }
     }
 
-    const loaded = await runCompiledRouteLoad(deps, route, ctx, timing)
-    if (loaded.kind === 'response')
-      return loaded.response
-    const pageProps: Record<string, unknown> = { params: ctx.params, locals: ctx.locals, url: ctx.url, ...(loaded.data !== undefined ? { data: loaded.data } : {}) }
+    try {
+      const loaded = await runCompiledRouteLoad(deps, route, ctx, timing)
+      if (loaded.kind === 'response')
+        return loaded.response
+      const pageProps: Record<string, unknown> = { params: ctx.params, locals: ctx.locals, url: ctx.url, ...(loaded.data !== undefined ? { data: loaded.data } : {}) }
 
-    if (isRegion) {
-      return respondRegion(
-        ctx.request, mod, pageProps, entry.path, deps.htmlHeaders,
-        rctx => deps.resolveDocumentHead(rctx, doc.headTags as readonly string[] | undefined, ctx.url, ctx.request, ctx),
-        deps.streamTimeout, error => deps.notifyError(error, ctx.request, 'route', ctx.requestId),
-        deps.hasHtmlTransformers ? html => deps.applyHtmlTransforms(html, ctx.url, ctx.request, ctx) : undefined,
-      )
-    }
+      if (isRegion) {
+        return respondRegion(
+          ctx.request, mod, pageProps, entry.path, deps.htmlHeaders,
+          rctx => deps.resolveDocumentHead(rctx, doc.headTags as readonly string[] | undefined, ctx.url, ctx.request, ctx),
+          deps.streamTimeout, error => deps.notifyError(error, ctx.request, 'route', ctx.requestId),
+          deps.hasHtmlTransformers ? html => deps.applyHtmlTransforms(html, ctx.url, ctx.request, ctx) : undefined,
+        )
+      }
 
-    const rendered = await renderPageDocument(deps, route, loaded.data, pageProps, ctx, hasFlash, disableTimeout, timing)
-    if (rendered.kind === 'stream')
-      return rendered.response
-    if (cacheSpec !== undefined && cacheKey !== undefined && deps.routeCache !== undefined && !cookieStore.hasChanges) {
-      const cachedHeaders = withCacheControl(rendered.headers, cacheSpec.cacheControl)
-      return deps.routeCache.respondMiss(deps.routeCache.set(cacheKey, rendered.html, cachedHeaders, cacheSpec), rendered.html, cachedHeaders, ctx.request, ctx.requestId, deps.compressCache)
+      const rendered = await renderPageDocument(deps, route, loaded.data, pageProps, ctx, hasFlash, disableTimeout, timing)
+      if (rendered.kind === 'stream')
+        return rendered.response
+      if (cacheSpec !== undefined && cacheKey !== undefined && deps.routeCache !== undefined && !cookieStore.hasChanges) {
+        const cachedHeaders = withCacheControl(rendered.headers, cacheSpec.cacheControl)
+        const stored = deps.routeCache.set(cacheKey, rendered.html, cachedHeaders, cacheSpec)
+        inflight?.resolve({ entry: stored, html: rendered.html, headers: cachedHeaders })
+        return deps.routeCache.respondMiss(stored, rendered.html, cachedHeaders, ctx.request, ctx.requestId, deps.compressCache)
+      }
+      return compressedHtmlResponse(rendered.html, 200, rendered.headers, ctx.request, deps.compressCache)
     }
-    return compressedHtmlResponse(rendered.html, 200, rendered.headers, ctx.request, deps.compressCache)
+    catch (error) {
+      inflight?.reject(error)
+      throw error
+    }
+    finally {
+      inflight?.resolve(undefined)
+    }
   }
 }

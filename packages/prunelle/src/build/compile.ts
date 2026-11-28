@@ -15,20 +15,18 @@ export interface CompileExecutableOptions {
   manifest: BuildManifest
   assetPrefix: string
   site?: string | undefined
+  defaultPort?: number | undefined
   outfile: string
   resolvePrunelleSpecifier: (specifier: string) => string | undefined
   bunPlugins?: BunPlugin[] | undefined
 }
 
 export async function compileExecutable(opts: CompileExecutableOptions): Promise<void> {
-  const { root, outDir, clientDir, manifest, assetPrefix, site, outfile, resolvePrunelleSpecifier, bunPlugins = [] } = opts
+  const { root, outDir, clientDir, manifest, assetPrefix, site, defaultPort, outfile, resolvePrunelleSpecifier, bunPlugins = [] } = opts
   const entryPath = join(outDir, '__compile_entry.ts')
-  const prodEnvPath = join(outDir, '__compile_prod_env.ts')
-  // Evaluated first via ESM static import order so `prunelle.config.ts` and route modules see NODE_ENV=production!
-  writeFileSync(prodEnvPath, `const _envKey = 'NODE_ENV';\nprocess.env[_envKey] ??= 'production';\n`)
   const entryJs = join(outDir, 'server', SERVER_ENTRY_FILE)
   const lifecycle = join(import.meta.dir, '../server/lifecycle.ts')
-  const imports: string[] = [`import ${JSON.stringify(prodEnvPath)};`, `import { createApp, prunelleConfig } from ${JSON.stringify(entryJs)};`, `import { handleSignals } from ${JSON.stringify(lifecycle)};`]
+  const imports: string[] = []
 
   // Embed client assets, public files and prerendered pages natively via `with { type: "file" }` (0 base64, 0 startup decode!), each with the sidecars the build compressed it into.
   let fileIdx = 0
@@ -75,6 +73,13 @@ export async function compileExecutable(opts: CompileExecutableOptions): Promise
   const healthPath = `${assetPrefix.replace(/\/$/, '')}/health`
   const code = [
     ...imports,
+    `const hostname = process.env.HOST || undefined;`,
+    `const formatHost = (h: string) => h.includes(':') && !h.startsWith('[') ? \`[\${h}]\` : h;`,
+    `if (Bun.argv.includes('--health')) { const healthPort = Number(process.env.PORT || ${JSON.stringify(defaultPort ?? 3000)}); const rawHost = !hostname || hostname === '0.0.0.0' || hostname === '::' ? '127.0.0.1' : hostname; const r = await fetch(\`http://\${formatHost(rawHost)}:\${healthPort}\${${JSON.stringify(healthPath)}}\`).catch(() => null); process.exit(r && r.ok ? 0 : 1); }`,
+    `const _envKey = 'NODE_ENV';`,
+    `process.env[_envKey] ??= 'production';`,
+    `const { createApp, prunelleConfig } = await import(${JSON.stringify(entryJs)});`,
+    `const { handleSignals } = await import(${JSON.stringify(lifecycle)});`,
     `const manifest = ${JSON.stringify(manifest)};`,
     `const assets = { ${embeddedAssets.join(', ')} };`,
     `const publicAssets = { ${embeddedPublic.join(', ')} };`,
@@ -82,9 +87,6 @@ export async function compileExecutable(opts: CompileExecutableOptions): Promise
     `const prerenderedFiles = { ${embeddedPrerenderedFiles.join(', ')} };`,
     `const prerenderedEtags = { ${embeddedPrerenderedEtags.join(', ')} };`,
     `const port = Number(process.env.PORT || prunelleConfig.port || 3000);`,
-    `const hostname = process.env.HOST || undefined;`,
-    `const formatHost = (h: string) => h.includes(':') && !h.startsWith('[') ? \`[\${h}]\` : h;`,
-    `if (Bun.argv.includes('--health')) { const rawHost = !hostname || hostname === '0.0.0.0' || hostname === '::' ? '127.0.0.1' : hostname; const r = await fetch(\`http://\${formatHost(rawHost)}:\${port}\${${JSON.stringify(healthPath)}}\`).catch(() => null); process.exit(r && r.ok ? 0 : 1); }`,
     `const app = await createApp({ assetPrefix: ${JSON.stringify(assetPrefix)},${siteProp} manifest, assets, publicAssets, publicEtags, prerenderedFiles, prerenderedEtags });`,
     `const server = app.serve(port, hostname);`,
     `handleSignals(app, server);`,
@@ -123,6 +125,5 @@ export async function compileExecutable(opts: CompileExecutableOptions): Promise
   }
   finally {
     rmSync(entryPath, { force: true })
-    rmSync(prodEnvPath, { force: true })
   }
 }

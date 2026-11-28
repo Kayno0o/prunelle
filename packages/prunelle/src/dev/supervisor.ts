@@ -6,7 +6,6 @@ import type { DevChildMessage, DevChildOptions } from './protocol'
 import { existsSync, mkdtempSync, rmSync, watch } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { DEFAULT_MAX_REQUEST_BODY_SIZE } from '../server/http'
 import { recordDevCrashError } from './error-log'
 import { DEV_CHILD_ENV, DEV_CLIENT_IP_HEADER } from './protocol'
 import { buildErrorResponse, createReloadHub, makeDevReloadAssets } from './reload'
@@ -25,12 +24,35 @@ interface Child {
   proc: Subprocess<'ignore', 'inherit', 'pipe'>
   socket: string
   stopping: boolean
+  crashHandled: Promise<void>
 }
 
 const CHILD_ENTRY = join(import.meta.dir, 'child.ts')
 const STOP_GRACE_MS = 5000
 const KEPT_STDERR = 8192
 const DEFAULT_MAX_RSS_MB = 2048
+// When no CLI/API limit is set, let the child process enforce `prunelle.config.ts`'s `maxRequestBodySize` (including updates across recycles).
+const DEFAULT_SUPERVISOR_MAX_BODY = 1024 * 1024 * 1024
+
+async function drainStderr(stream: ReadableStream<Uint8Array>): Promise<string> {
+  let tail = ''
+  const decoder = new TextDecoder()
+  for await (const chunk of stream) {
+    process.stderr.write(chunk)
+    tail = (tail + decoder.decode(chunk, { stream: true })).slice(-KEPT_STDERR)
+  }
+  const rest = decoder.decode()
+  return rest !== '' ? (tail + rest).slice(-KEPT_STDERR) : tail
+}
+
+async function stopChild(child: Child): Promise<void> {
+  child.stopping = true
+  if (child.proc.exitCode === null && child.proc.signalCode === null)
+    child.proc.send({ t: 'stop' })
+  const kill = setTimeout(() => child.proc.kill('SIGKILL'), STOP_GRACE_MS)
+  await child.proc.exited
+  clearTimeout(kill)
+}
 
 export async function devSupervisor(options: DevSupervisorOptions): Promise<{ url: string, stop: () => Promise<void> }> {
   const root = resolve(options.root)
@@ -49,8 +71,13 @@ export async function devSupervisor(options: DevSupervisorOptions): Promise<{ ur
     if (stopped)
       return Promise.resolve(undefined)
     const socket = join(socketDir, `${++spawned}.sock`)
-    const childOptions: DevChildOptions = { root, routesDir: options.routesDir, unix: socket, maxRssMb: options.maxRssMb ?? DEFAULT_MAX_RSS_MB }
-    let stderrTail = ''
+    const childOptions: DevChildOptions = {
+      root,
+      routesDir: options.routesDir,
+      unix: socket,
+      ...(options.maxRequestBodySize !== undefined ? { maxRequestBodySize: options.maxRequestBodySize } : {}),
+      maxRssMb: options.maxRssMb ?? DEFAULT_MAX_RSS_MB,
+    }
     let onReady: (child: Child | undefined) => void = () => {}
     const started = new Promise<Child | undefined>((res) => { onReady = res })
     const proc = Bun.spawn({
@@ -74,19 +101,12 @@ export async function devSupervisor(options: DevSupervisorOptions): Promise<{ ur
         }
       },
     })
-    const child: Child = { proc, socket, stopping: false }
-    live = child
-    void (async () => {
-      const decoder = new TextDecoder()
-      for await (const chunk of proc.stderr) {
-        process.stderr.write(chunk)
-        stderrTail = (stderrTail + decoder.decode(chunk, { stream: true })).slice(-KEPT_STDERR)
-      }
-    })()
-    void proc.exited.then((code) => {
+    const stderrDone = drainStderr(proc.stderr)
+    const crashHandled = proc.exited.then(async (code) => {
       rmSync(socket, { force: true })
       if (child.stopping || stopped)
         return
+      const stderrTail = await stderrDone
       const how = proc.signalCode !== null ? `was killed by ${proc.signalCode}` : `exited with code ${code}`
       crashed = [`prunelle dev: the app process ${how}.`, stderrTail.trim(), 'Save a file to start it again.'].filter(Boolean).join('\n\n')
       recordDevCrashError(root, crashed)
@@ -96,16 +116,9 @@ export async function devSupervisor(options: DevSupervisorOptions): Promise<{ ur
       hub.broadcast('reload')
       restartOnSave()
     })
+    const child: Child = { proc, socket, stopping: false, crashHandled }
+    live = child
     return started
-  }
-
-  async function stopChild(child: Child): Promise<void> {
-    child.stopping = true
-    if (child.proc.exitCode === null && child.proc.signalCode === null)
-      child.proc.send({ t: 'stop' })
-    const kill = setTimeout(() => child.proc.kill('SIGKILL'), STOP_GRACE_MS)
-    await child.proc.exited
-    clearTimeout(kill)
   }
 
   // A crashed app restarts on the next edit under the root (not recursively) or its source folders.
@@ -131,7 +144,7 @@ export async function devSupervisor(options: DevSupervisorOptions): Promise<{ ur
     port: options.port ?? 3000,
     hostname: options.hostname ?? '127.0.0.1',
     idleTimeout: 30,
-    maxRequestBodySize: options.maxRequestBodySize ?? DEFAULT_MAX_REQUEST_BODY_SIZE,
+    maxRequestBodySize: options.maxRequestBodySize ?? DEFAULT_SUPERVISOR_MAX_BODY,
     async fetch(request, srv) {
       const url = new URL(request.url)
       if (url.pathname === reloadAssets.eventsPath) {
@@ -159,8 +172,8 @@ export async function devSupervisor(options: DevSupervisorOptions): Promise<{ ur
       catch (err) {
         if (request.signal.aborted)
           return new Response(null, { status: 499 })
-        // A refused connection is most often the child dying: its exit, and its stderr, come right after.
-        await Promise.race([child.proc.exited, Bun.sleep(1000)])
+        // A refused connection is most often the child dying: wait for its exit and drained stderr before answering.
+        await Promise.race([child.crashHandled, Bun.sleep(1000)])
         return buildErrorResponse(request, crashed ?? `prunelle dev: the app process did not answer: ${err instanceof Error ? err.message : String(err)}`, reloadAssets.script)
       }
     },
@@ -182,6 +195,7 @@ export async function devSupervisor(options: DevSupervisorOptions): Promise<{ ur
         hub.close()
         if (live !== undefined)
           await stopChild(live)
+        rmSync(join(root, '.prunelle-dev'), { recursive: true, force: true })
         rmSync(socketDir, { recursive: true, force: true })
       })()
       return stopPromise

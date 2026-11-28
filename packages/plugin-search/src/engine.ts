@@ -4,7 +4,9 @@ import type { HighlightSegment, SearchDocument, SearchHit, SearchIndex, SearchQu
 
 const COMBINING_MARKS_RE = /[\u0300-\u036f]/g
 const TOKEN_RE = /[\p{L}\p{N}]+/gu
+const ASCII_TOKEN_RE = /[a-z0-9]+/g
 const WHITESPACE_RE = /\s+/g
+const LIGATURE_RE = /[æÆœŒßøØłŁđĐ]/g
 const HTML_ESC_RE = /[&<>"']/g
 const HTML_ESC_MAP: Record<string, string> = {
   '&': '&amp;',
@@ -28,6 +30,18 @@ const LIGATURE_MAP: Record<string, string> = {
   Đ: 'd',
 }
 
+interface FieldWeights {
+  readonly exact: number
+  readonly prefix: number
+  readonly sub: number
+  readonly repeatCap?: number | undefined
+}
+
+const TITLE_WEIGHTS: FieldWeights = { exact: 24, prefix: 16, sub: 9 }
+const HEADINGS_WEIGHTS: FieldWeights = { exact: 12, prefix: 8, sub: 4 }
+const TAGS_WEIGHTS: FieldWeights = { exact: 9, prefix: 6, sub: 3 }
+const BODY_WEIGHTS: FieldWeights = { exact: 3, prefix: 2, sub: 1, repeatCap: 2 }
+
 interface NormalizedMap {
   norm: string
   origStart: number[]
@@ -37,6 +51,46 @@ interface NormalizedMap {
 interface Span {
   start: number
   end: number
+}
+
+interface PreparedField {
+  norm: string
+  tokens: string[]
+  tokenSet: Set<string>
+  tokenCounts?: Map<string, number> | undefined
+}
+
+interface PreparedDoc {
+  doc: SearchDocument
+  localeLower: string
+  urlNorm: string
+  title: PreparedField
+  description: PreparedField
+  headings: PreparedField
+  tags: PreparedField
+  body: PreparedField
+}
+
+interface PreparedIndex {
+  documentsRef: readonly SearchDocument[]
+  length: number
+  docs: PreparedDoc[]
+}
+
+const EMPTY_FIELD: PreparedField = {
+  norm: '',
+  tokens: [],
+  tokenSet: new Set<string>(),
+}
+
+const preparedIndexCache = new WeakMap<SearchIndex, PreparedIndex>()
+
+function hasNonAscii(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) > 0x7F)
+      return true
+  }
+  return false
 }
 
 function normalizeChar(ch: string): string {
@@ -50,24 +104,28 @@ function normalizeChar(ch: string): string {
 export function normalizeText(text: string): string {
   if (text.length === 0)
     return ''
-  let out = ''
-  let i = 0
-  while (i < text.length) {
-    const cp = text.codePointAt(i)!
-    const ch = String.fromCodePoint(cp)
-    out += normalizeChar(ch)
-    i += ch.length
-  }
-  return out.replace(WHITESPACE_RE, ' ').trim()
+  if (!hasNonAscii(text))
+    return text.toLowerCase().replace(WHITESPACE_RE, ' ').trim()
+  return text
+    .replace(LIGATURE_RE, ch => LIGATURE_MAP[ch]!)
+    .normalize('NFD')
+    .replace(COMBINING_MARKS_RE, '')
+    .toLowerCase()
+    .replace(WHITESPACE_RE, ' ')
+    .trim()
+}
+
+function extractTokens(norm: string): string[] {
+  if (norm.length === 0)
+    return []
+  const re = hasNonAscii(norm) ? TOKEN_RE : ASCII_TOKEN_RE
+  return norm.match(re) ?? []
 }
 
 /** Splits text into unique normalized alphanumeric Unicode tokens. */
 export function tokenize(text: string): string[] {
-  const norm = normalizeText(text)
-  if (norm.length === 0)
-    return []
-  const matches = norm.match(TOKEN_RE)
-  if (matches === null)
+  const matches = extractTokens(normalizeText(text))
+  if (matches.length === 0)
     return []
   const seen = new Set<string>()
   const tokens: string[] = []
@@ -80,19 +138,76 @@ export function tokenize(text: string): string[] {
   return tokens
 }
 
-function fieldTokens(text: string): string[] {
+function prepareField(text: string | undefined, countRepeats = false): PreparedField {
+  if (text === undefined || text.length === 0)
+    return EMPTY_FIELD
   const norm = normalizeText(text)
   if (norm.length === 0)
-    return []
-  return norm.match(TOKEN_RE) ?? []
+    return EMPTY_FIELD
+  const tokens = extractTokens(norm)
+  if (tokens.length === 0)
+    return { norm, tokens: [], tokenSet: EMPTY_FIELD.tokenSet }
+  if (countRepeats) {
+    const tokenCounts = new Map<string, number>()
+    for (const tok of tokens)
+      tokenCounts.set(tok, (tokenCounts.get(tok) ?? 0) + 1)
+    return { norm, tokens, tokenSet: new Set(tokenCounts.keys()), tokenCounts }
+  }
+  return { norm, tokens, tokenSet: new Set(tokens) }
+}
+
+function getPreparedDocs(index: SearchIndex): readonly PreparedDoc[] {
+  const cached = preparedIndexCache.get(index)
+  if (cached !== undefined && cached.documentsRef === index.documents && cached.length === index.documents.length)
+    return cached.docs
+
+  const docs: PreparedDoc[] = Array.from({ length: index.documents.length })
+  for (let i = 0; i < index.documents.length; i++) {
+    const doc = index.documents[i]!
+    docs[i] = {
+      doc,
+      localeLower: doc.locale.toLowerCase(),
+      urlNorm: normalizeText(doc.url),
+      title: prepareField(doc.title),
+      description: prepareField(doc.description),
+      headings: prepareField(doc.headings.length > 0 ? doc.headings.join(' ') : undefined),
+      tags: prepareField(doc.tags !== undefined && doc.tags.length > 0 ? doc.tags.join(' ') : undefined),
+      body: prepareField(doc.body, true),
+    }
+  }
+  preparedIndexCache.set(index, {
+    documentsRef: index.documents,
+    length: index.documents.length,
+    docs,
+  })
+  return docs
 }
 
 function buildNormalizedMap(text: string): NormalizedMap {
+  if (!hasNonAscii(text)) {
+    const len = text.length
+    const origStart = Array.from<number>({ length: len })
+    const origEnd = Array.from<number>({ length: len })
+    for (let i = 0; i < len; i++) {
+      origStart[i] = i
+      origEnd[i] = i + 1
+    }
+    return { norm: text.toLowerCase(), origStart, origEnd }
+  }
+
   let norm = ''
   const origStart: number[] = []
   const origEnd: number[] = []
   let i = 0
   while (i < text.length) {
+    const code = text.charCodeAt(i)
+    if (code <= 0x7F) {
+      norm += code >= 65 && code <= 90 ? String.fromCharCode(code + 32) : text[i]!
+      origStart.push(i)
+      origEnd.push(i + 1)
+      i++
+      continue
+    }
     const cp = text.codePointAt(i)!
     const ch = String.fromCodePoint(cp)
     const step = ch.length
@@ -187,54 +302,61 @@ export function renderHighlightedHtml(text: string, query: string): string {
 }
 
 function scoreFieldForTerm(
-  normText: string,
-  tokens: readonly string[],
+  field: PreparedField,
   term: string,
-  weights: { exact: number, prefix: number, sub: number, repeatCap?: number | undefined },
+  weights: FieldWeights,
 ): number {
-  if (normText.length === 0)
+  if (field.norm.length === 0)
+    return 0
+  if (weights.repeatCap === undefined) {
+    if (field.tokenSet.has(term))
+      return weights.exact
+    if (!field.norm.includes(term))
+      return 0
+    for (const tok of field.tokenSet) {
+      if (tok.startsWith(term))
+        return weights.prefix
+    }
+    return weights.sub
+  }
+  if (!field.norm.includes(term))
     return 0
   let best = 0
   let hits = 0
-  for (const tok of tokens) {
-    if (tok === term) {
-      best = Math.max(best, weights.exact)
-      hits++
-    }
-    else if (tok.startsWith(term)) {
-      best = Math.max(best, weights.prefix)
-      hits++
+  if (field.tokenCounts !== undefined) {
+    for (const [tok, count] of field.tokenCounts) {
+      if (tok === term) {
+        best = weights.exact
+        hits += count
+      }
+      else if (tok.startsWith(term)) {
+        if (best < weights.prefix)
+          best = weights.prefix
+        hits += count
+      }
     }
   }
-  if (best === 0 && normText.includes(term))
+  if (best === 0)
     best = weights.sub
-  if (best > 0 && hits > 1 && weights.repeatCap !== undefined)
+  if (best > 0 && hits > 1)
     best += Math.min(weights.repeatCap, (hits - 1) * 0.4)
   return best
 }
 
-function scoreDocument(doc: SearchDocument, terms: readonly string[], normPhrase: string): { score: number, matchedTerms: string[] } | undefined {
-  const titleNorm = normalizeText(doc.title)
-  const titleTokens = fieldTokens(doc.title)
-  const headingsJoined = doc.headings.join(' ')
-  const headingsNorm = normalizeText(headingsJoined)
-  const headingsTokens = fieldTokens(headingsJoined)
-  const tagsJoined = doc.tags !== undefined ? doc.tags.join(' ') : ''
-  const tagsNorm = normalizeText(tagsJoined)
-  const tagsTokens = fieldTokens(tagsJoined)
-  const bodyNorm = normalizeText(doc.body)
-  const bodyTokens = fieldTokens(doc.body)
-  const urlNorm = normalizeText(doc.url)
-
+function scorePreparedDocument(
+  prepared: PreparedDoc,
+  terms: readonly string[],
+  normPhrase: string,
+): { score: number, matchedTerms: string[] } | undefined {
   let total = 0
   const matchedTerms: string[] = []
 
   for (const term of terms) {
-    const sTitle = scoreFieldForTerm(titleNorm, titleTokens, term, { exact: 24, prefix: 16, sub: 9 })
-    const sHeadings = scoreFieldForTerm(headingsNorm, headingsTokens, term, { exact: 12, prefix: 8, sub: 4 })
-    const sTags = scoreFieldForTerm(tagsNorm, tagsTokens, term, { exact: 9, prefix: 6, sub: 3 })
-    const sBody = scoreFieldForTerm(bodyNorm, bodyTokens, term, { exact: 3, prefix: 2, sub: 1, repeatCap: 2 })
-    const sUrl = urlNorm.includes(term) ? 2 : 0
+    const sTitle = scoreFieldForTerm(prepared.title, term, TITLE_WEIGHTS)
+    const sHeadings = scoreFieldForTerm(prepared.headings, term, HEADINGS_WEIGHTS)
+    const sTags = scoreFieldForTerm(prepared.tags, term, TAGS_WEIGHTS)
+    const sBody = scoreFieldForTerm(prepared.body, term, BODY_WEIGHTS)
+    const sUrl = prepared.urlNorm.includes(term) ? 2 : 0
     const termScore = sTitle + sHeadings + sTags + sBody + sUrl
     if (termScore === 0)
       return undefined
@@ -242,13 +364,13 @@ function scoreDocument(doc: SearchDocument, terms: readonly string[], normPhrase
     matchedTerms.push(term)
   }
 
-  if (titleNorm === normPhrase)
+  if (prepared.title.norm === normPhrase)
     total += 25
-  else if (normPhrase.length > 0 && titleNorm.includes(normPhrase))
+  else if (normPhrase.length > 0 && prepared.title.norm.includes(normPhrase))
     total += 12
-  if (terms.length > 1 && headingsNorm.includes(normPhrase))
+  if (terms.length > 1 && prepared.headings.norm.includes(normPhrase))
     total += 6
-  if (terms.length > 1 && bodyNorm.includes(normPhrase))
+  if (terms.length > 1 && prepared.body.norm.includes(normPhrase))
     total += 3
 
   return { score: Math.round(total * 100) / 100, matchedTerms }
@@ -310,25 +432,33 @@ export function queryIndex(index: SearchIndex, query: string, options?: SearchQu
   const excerptLength = options?.excerptLength ?? 180
   const localeFilter = options?.locale?.toLowerCase()
 
-  const hits: SearchHit[] = []
-  for (const doc of index.documents) {
-    if (localeFilter !== undefined && doc.locale.toLowerCase() !== localeFilter)
+  const preparedDocs = getPreparedDocs(index)
+  const candidates: Array<{ doc: SearchDocument, score: number, matchedTerms: string[] }> = []
+  for (const prepared of preparedDocs) {
+    if (localeFilter !== undefined && prepared.localeLower !== localeFilter)
       continue
-    const scored = scoreDocument(doc, terms, normPhrase)
+    const scored = scorePreparedDocument(prepared, terms, normPhrase)
     if (scored === undefined)
       continue
-    const excerptSource = doc.body.length > 0 ? doc.body : (doc.description ?? doc.headings.join(' — '))
-    hits.push({
-      url: doc.url,
-      title: doc.title,
-      excerpt: buildExcerpt(excerptSource, terms, excerptLength),
+    candidates.push({
+      doc: prepared.doc,
       score: scored.score,
-      headings: doc.headings,
-      locale: doc.locale,
       matchedTerms: scored.matchedTerms,
     })
   }
 
-  hits.sort((a, b) => b.score - a.score || a.title.localeCompare(b.title) || a.url.localeCompare(b.url))
-  return limit > 0 ? hits.slice(0, limit) : hits
+  candidates.sort((a, b) => b.score - a.score || a.doc.title.localeCompare(b.doc.title) || a.doc.url.localeCompare(b.doc.url))
+  const top = limit > 0 ? candidates.slice(0, limit) : candidates
+  return top.map(({ doc, score, matchedTerms }) => {
+    const excerptSource = doc.body.length > 0 ? doc.body : (doc.description ?? doc.headings.join(' — '))
+    return {
+      url: doc.url,
+      title: doc.title,
+      excerpt: buildExcerpt(excerptSource, terms, excerptLength),
+      score,
+      headings: doc.headings,
+      locale: doc.locale,
+      matchedTerms,
+    }
+  })
 }

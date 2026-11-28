@@ -28,7 +28,7 @@ import { acceptsHtml, getDeniedInfo, isNotFound, makeRequestContext } from './ht
 import { pickPageIslandProps } from './page'
 import { BUILTIN_PARAM_MATCHERS } from './param-matchers'
 import { withRegionVary } from './region'
-import { pathPrefix } from './request-path'
+import { decodeRequestPath, pathPrefix } from './request-path'
 import { isCacheableRequest, serveCachedHit, withCacheControl } from './route-cache'
 import { Router } from './router'
 import { styleHashesOf } from './security'
@@ -52,7 +52,14 @@ export function methodNotAllowed(allow: string): Response {
 export function toBunRouteKey(path: string): string | undefined {
   if (path.includes('*'))
     return undefined
-  return path.split('/').map(encodeURIComponent).join('/')
+  return path.split('/').map((seg) => {
+    if (seg.includes('%')) {
+      const decoded = decodeRequestPath(`/${seg}`)
+      if (decoded?.staticPath !== undefined)
+        return encodeURIComponent(decoded.staticPath.slice(1))
+    }
+    return encodeURIComponent(seg)
+  }).join('/')
 }
 
 function dirnamePrefix(file: string): string {

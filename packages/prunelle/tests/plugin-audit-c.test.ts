@@ -396,6 +396,7 @@ describe('Cross-plugin audit part 3 (#3635): @prunellejs/i18n & plugin host safe
         { source: 'plugin', message: 'transform exploded' },
         { source: 'plugin', message: 'transform exploded' },
         { source: 'plugin', message: 'transform exploded' },
+        { source: 'plugin', message: 'transform exploded' },
       ])
     })
 

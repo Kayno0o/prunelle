@@ -526,8 +526,8 @@ export function analyzeIslands(options: AnalyzeIslandsOptions): IslandPlan {
   const load: LoadModule = options.load ?? (file => graph.load(file))
   const issues: IslandIssue[] = []
   const targets = new Map<string, IslandTarget>()
-  // Reserve 'runtime' so an island named Runtime.tsx never overwrites entriesDir/runtime.ts.
-  const usedIds = new Set<string>(['runtime'])
+  // Reserve 'runtime' and 'regions' so an island named Runtime.tsx or Regions.tsx never overwrites entriesDir/runtime.ts or entriesDir/regions.ts.
+  const usedIds = new Set<string>(['runtime', 'regions'])
   const pageSet = new Set(pageFiles)
 
   function registerIsland(file: string, exportName: string, local?: string): IslandTarget {

@@ -37,6 +37,7 @@ async function settleWithin(
     timer = setTimeout(() => {
       if (onAbort !== undefined)
         signal.removeEventListener('abort', onAbort)
+      chunk.discard?.()
       const error = new Error(`<Suspense> boundary ${chunk.id} did not resolve within ${streamTimeout} ms`)
       resolve({ html: runInScope(() => chunk.renderError(error)), error })
     }, remaining)
@@ -52,7 +53,13 @@ async function settleWithin(
 }
 
 /** Streams `shell` (a document holding `STREAM_TAIL_MARK`), with every boundary of `rctx` flushed before its tail. */
-export function streamDocument(shell: string, rctx: RenderContext, streamTimeout: number, onBoundaryError: (error: unknown) => void): ReadableStream<Uint8Array> {
+export function streamDocument(
+  shell: string,
+  rctx: RenderContext,
+  streamTimeout: number,
+  onBoundaryError: (error: unknown) => void,
+  transformChunk?: (html: string) => string | Promise<string>,
+): ReadableStream<Uint8Array> {
   let splitAt = shell.lastIndexOf(STREAM_TAIL_MARK)
   let tailOffset = STREAM_TAIL_MARK.length
   if (splitAt === -1) {
@@ -75,39 +82,51 @@ export function streamDocument(shell: string, rctx: RenderContext, streamTimeout
     }
     catch {
       closed = true
+      rctx.aborted = true
       abortCtrl.abort()
     }
   }
 
   return new ReadableStream<Uint8Array>({
     async start(controller) {
-      safeEnqueue(controller, textEncoder.encode(openingHtml))
-      // A resolved boundary can render boundaries of its own, so each flush also drains the ones it added.
-      let flushed = 0
-      const flushPending = async (): Promise<void> => {
-        if (closed || abortCtrl.signal.aborted)
-          return
-        const chunks = rctx.pending.slice(flushed)
-        flushed = rctx.pending.length
-        await Promise.all(chunks.map(async (chunk) => {
-          const settled = await settleWithin(chunk, deadline, streamTimeout, abortCtrl.signal, runInScope)
-          if (settled === undefined || closed || abortCtrl.signal.aborted)
+      try {
+        safeEnqueue(controller, textEncoder.encode(openingHtml))
+        // A resolved boundary can render boundaries of its own, so each flush also drains the ones it added.
+        let flushed = 0
+        const flushPending = async (): Promise<void> => {
+          if (closed || abortCtrl.signal.aborted)
             return
-          if ('error' in settled)
-            runInScope(() => onBoundaryError(settled.error))
-          safeEnqueue(controller, textEncoder.encode(streamChunkScript(chunk.id, settled.html)))
-          await flushPending()
-        }))
+          const chunks = rctx.pending.slice(flushed)
+          flushed = rctx.pending.length
+          await Promise.all(chunks.map(async (chunk) => {
+            const settled = await settleWithin(chunk, deadline, streamTimeout, abortCtrl.signal, runInScope)
+            if (settled === undefined || closed || abortCtrl.signal.aborted)
+              return
+            if ('error' in settled)
+              runInScope(() => onBoundaryError(settled.error))
+            let chunkHtml = settled.html
+            if (transformChunk !== undefined && chunkHtml !== '')
+              chunkHtml = await runInScope(() => transformChunk(chunkHtml))
+            if (closed || abortCtrl.signal.aborted)
+              return
+            safeEnqueue(controller, textEncoder.encode(streamChunkScript(chunk.id, chunkHtml)))
+            await flushPending()
+          }))
+        }
+        await flushPending()
+        if (!closed && !abortCtrl.signal.aborted) {
+          safeEnqueue(controller, textEncoder.encode(tailHtml))
+          closed = true
+          safeClose(controller)
+        }
       }
-      await flushPending()
-      if (!closed && !abortCtrl.signal.aborted) {
-        safeEnqueue(controller, textEncoder.encode(tailHtml))
-        closed = true
-        safeClose(controller)
+      finally {
+        rctx.aborted = true
       }
     },
     cancel() {
       closed = true
+      rctx.aborted = true
       abortCtrl.abort()
     },
   })

@@ -1,9 +1,91 @@
 // Compiles a component's destructured props: reads stay reactive through `__p`, and the function is rewritten around it.
 
 import type { ArrowFunctionExpression, Function as OxcFunction, Node, ObjectPattern, ParamPattern } from 'oxc-parser'
+import { walk } from './ast'
 import { SourceEditor } from './patch'
-import { collectMutatedNames, isSafeLazyJsxRef } from './scope'
+import { collectMutatedNames, isSafeLazyJsxRef, referencesAny } from './scope'
 import { collectPatternNames, containsJsx, isJsxNode, unwrapParens, unwrapTsExpr } from './shared'
+
+function isReactiveDefault(node: Node, running: ReadonlyMap<string, string>): boolean {
+  if (running.size > 0 && referencesAny(node, new Set(running.keys())))
+    return true
+  let readsValue = false
+  walk(node, (child) => {
+    if (readsValue)
+      return false
+    if (child.type === 'ArrowFunctionExpression' || child.type === 'FunctionExpression' || child.type === 'FunctionDeclaration')
+      return false
+    if (child.type === 'MemberExpression' && !child.computed && child.property.type === 'Identifier' && child.property.name === 'value') {
+      readsValue = true
+      return false
+    }
+    return undefined
+  })
+  return readsValue
+}
+
+function patchParamDefaults(
+  param: Node | null | undefined,
+  rewrites: ReadonlyMap<string, string>,
+  targetEditor: SourceEditor,
+  offset: number,
+  compileExpression: (node: Node, rewrites: ReadonlyMap<string, string>) => string,
+): void {
+  if (param === null || param === undefined)
+    return
+  switch (param.type) {
+    case 'AssignmentPattern':
+      patchParamDefaults(param.left, rewrites, targetEditor, offset, compileExpression)
+      targetEditor.replace(param.right.start - offset, param.right.end - offset, compileExpression(param.right, rewrites))
+      return
+    case 'RestElement':
+      patchParamDefaults(param.argument, rewrites, targetEditor, offset, compileExpression)
+      return
+    case 'TSParameterProperty':
+      patchParamDefaults(param.parameter, rewrites, targetEditor, offset, compileExpression)
+      return
+    case 'ArrayPattern': {
+      let cur = rewrites
+      for (const el of param.elements) {
+        patchParamDefaults(el, cur, targetEditor, offset, compileExpression)
+        if (el !== null)
+          cur = withoutBindings(cur, [el])
+      }
+      return
+    }
+    case 'ObjectPattern': {
+      let cur = rewrites
+      for (const prop of param.properties) {
+        if (prop.type === 'RestElement') {
+          patchParamDefaults(prop.argument, cur, targetEditor, offset, compileExpression)
+        }
+        else {
+          if (prop.computed)
+            targetEditor.replace(prop.key.start - offset, prop.key.end - offset, compileExpression(prop.key, cur))
+          patchParamDefaults(prop.value, cur, targetEditor, offset, compileExpression)
+        }
+        cur = withoutBindings(cur, [prop])
+      }
+    }
+  }
+}
+
+export function compileParamList(
+  code: string,
+  params: readonly ParamPattern[],
+  scopeRewrites: ReadonlyMap<string, string>,
+  compileExpression: (node: Node, rewrites: ReadonlyMap<string, string>) => string,
+): string {
+  let cur = scopeRewrites
+  const out: string[] = []
+  for (const p of params) {
+    const sub = new SourceEditor(code.slice(p.start, p.end))
+    patchParamDefaults(p, cur, sub, p.start, compileExpression)
+    out.push(sub.toString())
+    cur = withoutBindings(cur, [p])
+  }
+  return out.join(', ')
+}
 
 export function withoutBindings(rewrites: ReadonlyMap<string, string>, patterns: readonly Node[]): Map<string, string> {
   const names = new Set<string>()
@@ -101,8 +183,9 @@ export function createPropCompiler(ctx: PropCompilerContext): PropCompiler {
       if (pat.type === 'AssignmentPattern') {
         const defExpr = compileExpression(pat.right, running)
         const simpleDef = pat.right.type === 'Literal' || pat.right.type === 'Identifier'
+        const reactiveDef = !simpleDef && !containsJsx(pat.right, jsxNodes) && isReactiveDefault(pat.right, running)
         let fallback = simpleDef ? defExpr : `(${defExpr})`
-        if (!simpleDef && hoisted !== undefined)
+        if (!simpleDef && !reactiveDef && hoisted !== undefined)
           fallback = `${hoist(`${use('propDefault')}(() => (${defExpr}), ${src} === undefined)`)}()`
         let nextSrc: string
         if (pat.left.type !== 'Identifier' && hoisted !== undefined) {
@@ -252,38 +335,6 @@ export function createPropCompiler(ctx: PropCompilerContext): PropCompiler {
     return undefined
   }
 
-  function patchParamDefaults(param: Node | null | undefined, rewrites: ReadonlyMap<string, string>, targetEditor: SourceEditor, offset: number): void {
-    if (param === null || param === undefined)
-      return
-    switch (param.type) {
-      case 'AssignmentPattern':
-        patchParamDefaults(param.left, rewrites, targetEditor, offset)
-        targetEditor.replace(param.right.start - offset, param.right.end - offset, compileExpression(param.right, rewrites))
-        return
-      case 'RestElement':
-        patchParamDefaults(param.argument, rewrites, targetEditor, offset)
-        return
-      case 'TSParameterProperty':
-        patchParamDefaults(param.parameter, rewrites, targetEditor, offset)
-        return
-      case 'ArrayPattern':
-        for (const el of param.elements)
-          patchParamDefaults(el, rewrites, targetEditor, offset)
-        return
-      case 'ObjectPattern':
-        for (const prop of param.properties) {
-          if (prop.type === 'RestElement') {
-            patchParamDefaults(prop.argument, rewrites, targetEditor, offset)
-          }
-          else {
-            if (prop.computed)
-              targetEditor.replace(prop.key.start - offset, prop.key.end - offset, compileExpression(prop.key, rewrites))
-            patchParamDefaults(prop.value, rewrites, targetEditor, offset)
-          }
-        }
-    }
-  }
-
   function computePropRewrites(
     destructured: { pattern: ObjectPattern, defaultExpr: Node | undefined },
     pVar: string,
@@ -335,7 +386,7 @@ export function createPropCompiler(ctx: PropCompilerContext): PropCompiler {
 
     for (let i = 1; i < fn.params.length; i++) {
       const extraParam = fn.params[i]!
-      patchParamDefaults(extraParam, propRewrites, fnEditor, offset)
+      patchParamDefaults(extraParam, propRewrites, fnEditor, offset, compileExpression)
       propRewrites = withoutBindings(propRewrites, [extraParam])
     }
 
@@ -364,7 +415,7 @@ export function createPropCompiler(ctx: PropCompilerContext): PropCompiler {
 
     for (let i = 1; i < fn.params.length; i++) {
       const extraParam = fn.params[i]!
-      patchParamDefaults(extraParam, propRewrites, editor, 0)
+      patchParamDefaults(extraParam, propRewrites, editor, 0, compileExpression)
       propRewrites = withoutBindings(propRewrites, [extraParam])
     }
 

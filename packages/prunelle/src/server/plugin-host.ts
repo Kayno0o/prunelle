@@ -97,6 +97,30 @@ function assertRouteFree(pluginName: string, upperMethod: string, normPath: stri
     throw new Error(`prunelle: plugin "${pluginName}" registered ${upperMethod} ${normPath}, which collides with ALL ${normPath} from "${allConflict.plugin}". Mount one of the plugins on a different path.`)
 }
 
+function createMiddlewareLookup(scopedMiddlewares: readonly ScopedMiddleware[]) {
+  const allMiddlewares: readonly Middleware[] = scopedMiddlewares.map(m => m.mw)
+  const hasPathScopedMiddlewares = scopedMiddlewares.some(m => !isKindScope(m.scope))
+  // With no path-scoped middleware the list depends on the kind alone, so it is worked out once per kind.
+  const byKind: Record<RequestKind, readonly Middleware[]> = {
+    prerendered: scopedMiddlewares.filter(m => middlewareAppliesToPath(m.scope, '/', 'prerendered')).map(m => m.mw),
+    static: scopedMiddlewares.filter(m => middlewareAppliesToPath(m.scope, '/', 'static')).map(m => m.mw),
+    dynamic: allMiddlewares,
+  }
+  const middlewaresFor = (path: string, kind: RequestKind = 'dynamic'): readonly Middleware[] => {
+    if (!hasPathScopedMiddlewares)
+      return byKind[kind]
+    return scopedMiddlewares.filter(m => middlewareAppliesToPath(m.scope, path, kind)).map(m => m.mw)
+  }
+  const middlewaresForPaths = (paths: readonly string[], kind: RequestKind = 'dynamic'): readonly Middleware[] => {
+    if (!hasPathScopedMiddlewares)
+      return byKind[kind]
+    return scopedMiddlewares
+      .filter(m => paths.some(path => middlewareAppliesToPath(m.scope, path, kind)))
+      .map(m => m.mw)
+  }
+  return { allMiddlewares, hasPathScopedMiddlewares, middlewaresFor, middlewaresForPaths }
+}
+
 export async function createServerPluginHost(options: ServerPluginHostOptions) {
   const { plugins, config, manifest, appCtx, trustedOrigins, trustProxy } = options
   // The counters of every limited route and action of this server, dropped with it.
@@ -155,85 +179,6 @@ export async function createServerPluginHost(options: ServerPluginHostOptions) {
     })
   }
 
-  const consentConfig = normalizeConsentConfig(config.consent)
-  if (consentConfig !== undefined)
-    registerConsentRoute(registerRouteFor('pru:consent'), consentConfig, trustedOrigins, trustProxy)
-
-  const {
-    manifest: _m,
-    modules: _mods,
-    assets: _a,
-    publicAssets: _pa,
-    publicEtags: _pe,
-    prerendered: _pr,
-    prerenderedFiles: _pf,
-    ...forwardedConfig
-  } = config as EmbeddedServerConfig & Record<string, unknown>
-  const readonlyRuntimeConfig: Readonly<Record<string, unknown>> = Object.freeze({ ...forwardedConfig })
-
-  if (config.prerender !== true) {
-    const production = !options.dev && (appCtx.nodeEnv ?? process.env.NODE_ENV) === 'production'
-    await runWithAppContext(appCtx, () => enforceRequirements(plugins, { root: options.root, site: options.site }, production))
-  }
-  for (const plugin of plugins) {
-    if (plugin.server !== undefined) {
-      const pluginApi: ServerPluginAPI = {
-        root: options.root,
-        outDir: options.outDir,
-        assetPrefix: options.assetPrefix,
-        site: options.site,
-        dev: options.dev,
-        trustProxy,
-        trustedOrigins: options.trustedOriginsList,
-        config: readonlyRuntimeConfig,
-        use(mw: Middleware, middlewareOptions?: MiddlewareOptions) {
-          scopedMiddlewares.push({ mw, scope: middlewareOptions?.scope ?? 'all' })
-        },
-        route: registerRouteFor(plugin.name),
-        rateLimiter(limit) {
-          assertRateLimit(limit, `the rateLimiter of "${plugin.name}"`)
-          return rateLimits.limiter(limit)
-        },
-        rewrite(fn) {
-          rewrites.push(fn)
-        },
-        provide: appCtx.provide,
-        inject: appCtx.inject,
-        getBuildData<T = Record<string, unknown>>(pluginName?: string): T | undefined {
-          return manifest.pluginData?.[pluginName ?? plugin.name] as T | undefined
-        },
-        healthCheck(name, fn) {
-          healthChecks.push({ name, fn })
-        },
-        onShutdown(fn) {
-          shutdownHooks.push({ plugin: plugin.name, hook: fn })
-        },
-      }
-      await runWithAppContext(appCtx, () => plugin.server!(pluginApi))
-    }
-  }
-
-  const allMiddlewares: readonly Middleware[] = scopedMiddlewares.map(m => m.mw)
-  const hasPathScopedMiddlewares = scopedMiddlewares.some(m => !isKindScope(m.scope))
-  // With no path-scoped middleware the list depends on the kind alone, so it is worked out once per kind.
-  const byKind: Record<RequestKind, readonly Middleware[]> = {
-    prerendered: scopedMiddlewares.filter(m => middlewareAppliesToPath(m.scope, '/', 'prerendered')).map(m => m.mw),
-    static: scopedMiddlewares.filter(m => middlewareAppliesToPath(m.scope, '/', 'static')).map(m => m.mw),
-    dynamic: allMiddlewares,
-  }
-  const middlewaresFor = (path: string, kind: RequestKind = 'dynamic'): readonly Middleware[] => {
-    if (!hasPathScopedMiddlewares)
-      return byKind[kind]
-    return scopedMiddlewares.filter(m => middlewareAppliesToPath(m.scope, path, kind)).map(m => m.mw)
-  }
-  const middlewaresForPaths = (paths: readonly string[], kind: RequestKind = 'dynamic'): readonly Middleware[] => {
-    if (!hasPathScopedMiddlewares)
-      return byKind[kind]
-    return scopedMiddlewares
-      .filter(m => paths.some(path => middlewareAppliesToPath(m.scope, path, kind)))
-      .map(m => m.mw)
-  }
-
   let disposed = false
   async function dispose(): Promise<void> {
     if (disposed)
@@ -250,7 +195,71 @@ export async function createServerPluginHost(options: ServerPluginHostOptions) {
     }
   }
 
-  return { router, rewrites, healthChecks, allMiddlewares, hasPathScopedMiddlewares, middlewaresFor, middlewaresForPaths, rateLimits, dispose }
+  const {
+    manifest: _m,
+    modules: _mods,
+    assets: _a,
+    publicAssets: _pa,
+    publicEtags: _pe,
+    prerendered: _pr,
+    prerenderedFiles: _pf,
+    ...forwardedConfig
+  } = config as EmbeddedServerConfig & Record<string, unknown>
+  const readonlyRuntimeConfig: Readonly<Record<string, unknown>> = Object.freeze({ ...forwardedConfig })
+
+  try {
+    const consentConfig = normalizeConsentConfig(config.consent)
+    if (consentConfig !== undefined)
+      registerConsentRoute(registerRouteFor('pru:consent'), consentConfig, trustedOrigins, trustProxy)
+
+    if (config.prerender !== true || config.static === true) {
+      const production = !options.dev && (appCtx.nodeEnv ?? process.env.NODE_ENV) === 'production'
+      await runWithAppContext(appCtx, () => enforceRequirements(plugins, { root: options.root, site: options.site }, production))
+    }
+    for (const plugin of plugins) {
+      if (plugin.server !== undefined) {
+        const pluginApi: ServerPluginAPI = {
+          root: options.root,
+          outDir: options.outDir,
+          assetPrefix: options.assetPrefix,
+          site: options.site,
+          dev: options.dev,
+          trustProxy,
+          trustedOrigins: options.trustedOriginsList,
+          config: readonlyRuntimeConfig,
+          use(mw: Middleware, middlewareOptions?: MiddlewareOptions) {
+            scopedMiddlewares.push({ mw, scope: middlewareOptions?.scope ?? 'all' })
+          },
+          route: registerRouteFor(plugin.name),
+          rateLimiter(limit) {
+            assertRateLimit(limit, `the rateLimiter of "${plugin.name}"`)
+            return rateLimits.limiter(limit)
+          },
+          rewrite(fn) {
+            rewrites.push(fn)
+          },
+          provide: appCtx.provide,
+          inject: appCtx.inject,
+          getBuildData<T = Record<string, unknown>>(pluginName?: string): T | undefined {
+            return manifest.pluginData?.[pluginName ?? plugin.name] as T | undefined
+          },
+          healthCheck(name, fn) {
+            healthChecks.push({ name, fn })
+          },
+          onShutdown(fn) {
+            shutdownHooks.push({ plugin: plugin.name, hook: fn })
+          },
+        }
+        await runWithAppContext(appCtx, () => plugin.server!(pluginApi))
+      }
+    }
+  }
+  catch (error) {
+    await dispose()
+    throw error
+  }
+
+  return { router, rewrites, healthChecks, ...createMiddlewareLookup(scopedMiddlewares), rateLimits, dispose }
 }
 
 export type ServerPluginHost = Awaited<ReturnType<typeof createServerPluginHost>>

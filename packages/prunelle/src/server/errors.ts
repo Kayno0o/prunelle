@@ -32,9 +32,12 @@ const STATUS_KINDS = new Set<string>(['401', '403', '404', '429', '503'])
 
 /** What a dev server answers with an unhandled error: its message and stack, as JSON when the request wants it. */
 export function devErrorResponse(error: unknown, request: Request): Response {
-  if (wantsJson(request))
+  if (wantsJson(request)) {
+    if (request.method === 'HEAD')
+      return new Response(null, { status: 500, headers: { 'content-type': 'application/json; charset=utf-8' } })
     return Response.json({ ok: false, status: 500, error: errorMessage(error), stack: errorDetail(error) }, { status: 500 })
-  return new Response(errorDetail(error), { status: 500, headers: { 'content-type': 'text/plain; charset=utf-8' } })
+  }
+  return new Response(request.method === 'HEAD' ? null : errorDetail(error), { status: 500, headers: { 'content-type': 'text/plain; charset=utf-8' } })
 }
 
 export interface ErrorNotifierOptions {
@@ -304,7 +307,7 @@ export function createFallbackPages(options: FallbackPagesOptions) {
       })
       const html = await document.applyHtmlTransforms(docHtml, effUrl, req, ctx)
       const styleHashes = mergeStyleHashes(fallbackHeadStyleHashes, docHead.styleHashes, styleHashesOf(rctx.inlineStyles), addedInlineStyleHashes(docHtml, html))
-      return new Response(html, { status, headers: htmlHeaders(hasIslands, false, true, styleHashes) })
+      return new Response(req?.method === 'HEAD' ? null : html, { status, headers: htmlHeaders(hasIslands, false, true, styleHashes) })
     }
     catch (err) {
       if (req !== undefined)
@@ -330,7 +333,7 @@ export function createFallbackPages(options: FallbackPagesOptions) {
       if (rendered !== undefined)
         return rendered
     }
-    return new Response(options.dev ? errorDetail(error) : 'Internal Server Error', { status: 500, headers: { 'content-type': 'text/plain; charset=utf-8' } })
+    return new Response(req?.method === 'HEAD' ? null : (options.dev ? errorDetail(error) : 'Internal Server Error'), { status: 500, headers: { 'content-type': 'text/plain; charset=utf-8' } })
   }
 
   async function buildNotFoundResponse(url?: URL, req?: Request, ctx?: RequestContext, routeFile?: string): Promise<Response> {
@@ -350,7 +353,7 @@ export function createFallbackPages(options: FallbackPagesOptions) {
       if (rendered !== undefined)
         return rendered
     }
-    return new Response('Not Found', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' } })
+    return new Response(req?.method === 'HEAD' ? null : 'Not Found', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' } })
   }
 
   async function renderDenied(denied: DeniedInfo, url: URL, req: Request, ctx?: RequestContext, routeFile?: string): Promise<Response> {
@@ -366,15 +369,21 @@ export function createFallbackPages(options: FallbackPagesOptions) {
       if (rendered !== undefined)
         return rendered
     }
-    return new Response(minimalStatusHtml(denied.status, denied.message, options.lang), {
+    return new Response(req.method === 'HEAD' ? null : minimalStatusHtml(denied.status, denied.message, options.lang), {
       status: denied.status,
       headers: htmlHeaders(false, false, true, fallbackHeadStyleHashes),
     })
   }
 
   async function renderError(error: unknown, cookieStore: CookieStore | undefined, url: URL, request: Request, ctx?: RequestContext, routeFile?: string): Promise<Response> {
-    if (wantsJson(request))
-      return finish(options.dev ? devErrorResponse(error, request) : Response.json({ ok: false, status: 500, error: 'Internal Server Error' }, { status: 500 }), request, cookieStore, ctx?.requestId)
+    if (wantsJson(request)) {
+      const res = options.dev
+        ? devErrorResponse(error, request)
+        : (request.method === 'HEAD'
+            ? new Response(null, { status: 500, headers: { 'content-type': 'application/json; charset=utf-8' } })
+            : Response.json({ ok: false, status: 500, error: 'Internal Server Error' }, { status: 500 }))
+      return finish(res, request, cookieStore, ctx?.requestId)
+    }
     return finish(await buildErrorResponse(error, url, request, ctx, routeFile), request, cookieStore, ctx?.requestId)
   }
 

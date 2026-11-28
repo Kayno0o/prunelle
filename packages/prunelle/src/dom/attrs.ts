@@ -24,13 +24,22 @@ export function setClass(el: Element, value: unknown): void {
   }
 }
 
+const XLINK_NS = 'http://www.w3.org/1999/xlink'
+
 export function setAttr(el: Element, name: string, value: unknown): void {
   if (isBlockedAttr(name))
     return
   if (process.env.NODE_ENV !== 'production')
     assertRenderable(value, name)
+  const isXlink = name === 'xlink:href'
+  const remove = (): void => {
+    if (isXlink)
+      el.removeAttributeNS(XLINK_NS, 'href')
+    else
+      el.removeAttribute(name)
+  }
   if (value == null) {
-    el.removeAttribute(name)
+    remove()
   }
   else if (typeof value === 'boolean') {
     if (isStringBoolAttr(name))
@@ -38,12 +47,15 @@ export function setAttr(el: Element, name: string, value: unknown): void {
     else if (value)
       el.setAttribute(name, '')
     else
-      el.removeAttribute(name)
+      remove()
   }
   else if (isUnsafeUrlAttr(name, value, el.tagName)) {
     if (process.env.NODE_ENV !== 'production')
       console.warn(`prunelle: dropped unsafe URL on <${el.tagName.toLowerCase()} ${name}>.`)
-    el.removeAttribute(name)
+    remove()
+  }
+  else if (isXlink) {
+    el.setAttributeNS(XLINK_NS, name, String(value))
   }
   else {
     el.setAttribute(name, String(value))

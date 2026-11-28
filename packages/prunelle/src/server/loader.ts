@@ -74,6 +74,7 @@ export async function startBuiltApp(options: ServerOptions): Promise<{ app: Prun
     nodeEnv: options.nodeEnv,
     errorSink: options.errorSink,
     prerender: options.prerender,
+    static: options.static,
   })
   return { app, outDir, entry }
 }
@@ -114,5 +115,9 @@ async function serveStaticDir(options: ServerOptions, root: string, outDir: stri
     (options.compress ?? config.compress) !== false,
     options.trustProxy ?? config.trustProxy ?? false,
     options.dev ?? (process.env.PRUNELLE_DEV === '1'),
+    {
+      navigation: options.navigation ?? config.navigation,
+      plugins: options.plugins ?? config.plugins,
+    },
   )
 }

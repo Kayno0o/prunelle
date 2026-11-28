@@ -61,7 +61,7 @@ export function propDefault<T>(fn: () => T, now: boolean): () => T {
   let done = false
   const get = (): T => {
     if (!done) {
-      value = fn()
+      value = untrack(fn)
       done = true
     }
     return value
@@ -127,7 +127,7 @@ export function spread(el: Element, getProps: () => Record<string, unknown> | nu
         if (!isBlockedAttr(name)) {
           if (DOM_PROPS.has(name))
             setProp(el, name, name === 'value' ? '' : false)
-          el.removeAttribute(name)
+          setAttr(el, name, null)
         }
       }
     }

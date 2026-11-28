@@ -4,7 +4,7 @@ import type { ArrowFunctionExpression, BlockStatement, Function as OxcFunction, 
 import { visitorKeys } from 'oxc-parser'
 import { walk } from './ast'
 import { SourceEditor } from './patch'
-import { collectPatternNames, containsJsx, isJsxNode, unwrapParens, unwrapTsExpr } from './shared'
+import { collectPatternNames, containsJsx, isComponentTag, isJsxNode, jsxTagName, unwrapParens, unwrapTsExpr } from './shared'
 
 // Names whose every binding in the file is a `const` holding an array literal: only those can be looped once without tracking.
 export function literalArrayConsts(program: Program): Set<string> {
@@ -336,24 +336,63 @@ export function walkScoped(rootNode: Node, callbacks: ScopedWalkCallbacks): void
   visit(rootNode, new Set())
 }
 
-/** Returns true if every free reference to `name` in `stmts` sits solely in a JSX slot (`{name}` or component prop `p={name}`), so deferring `const name = <jsx>` to `() => <jsx>` is observationally equivalent and preserves hydration order. */
+const LOOP_OR_FN_ANCESTORS = new Set([
+  'ArrowFunctionExpression',
+  'FunctionExpression',
+  'FunctionDeclaration',
+  'ForStatement',
+  'ForInStatement',
+  'ForOfStatement',
+  'WhileStatement',
+  'DoWhileStatement',
+])
+
+function isLazySlotContext(node: Node, ancestors: readonly Node[]): boolean {
+  let slotIdx = -1
+  let child: Node = node
+  for (let i = ancestors.length - 1; i >= 0; i--) {
+    const p = ancestors[i]!
+    if (p.type === 'ParenthesizedExpression') {
+      child = p
+      continue
+    }
+    if (p.type === 'LogicalExpression') {
+      if (p.right !== child)
+        return false
+      child = p
+      continue
+    }
+    if (p.type === 'ConditionalExpression') {
+      if (p.test === child)
+        return false
+      child = p
+      continue
+    }
+    if (p.type === 'JSXExpressionContainer') {
+      const holder = ancestors[i - 1]
+      if (holder === undefined || (holder.type !== 'JSXElement' && holder.type !== 'JSXFragment'))
+        return false
+      if (holder.type === 'JSXElement' && isComponentTag(jsxTagName(holder.openingElement.name)))
+        return false
+      slotIdx = i - 1
+      break
+    }
+    return false
+  }
+  if (slotIdx < 0)
+    return false
+  for (let i = slotIdx - 1; i >= 0; i--) {
+    if (LOOP_OR_FN_ANCESTORS.has(ancestors[i]!.type))
+      return false
+  }
+  return true
+}
+
+/** Returns true if the sole free reference to `name` in `stmts` sits directly in an element/fragment JSX child slot (never a component prop, test position, or repeated use), so deferring `const name = <jsx>` to `() => <jsx>` is observationally equivalent and preserves hydration order. */
 export function isSafeLazyJsxRef(name: string, stmts: readonly Node[]): boolean {
   let safe = true
   let uses = 0
   const ancestors: Node[] = []
-  const isSlotContext = (): boolean => {
-    for (let i = ancestors.length - 1; i >= 0; i--) {
-      const p = ancestors[i]!
-      if (p.type === 'ParenthesizedExpression' || p.type === 'LogicalExpression' || p.type === 'ConditionalExpression')
-        continue
-      if (p.type === 'JSXExpressionContainer') {
-        const holder = ancestors[i - 1]
-        return holder !== undefined && (holder.type === 'JSXElement' || holder.type === 'JSXFragment' || holder.type === 'JSXAttribute')
-      }
-      return false
-    }
-    return false
-  }
   const visit = (node: Node | null | undefined, shadowed: Set<string>): void => {
     if (!safe || node === null || node === undefined)
       return
@@ -369,7 +408,7 @@ export function isSafeLazyJsxRef(name: string, stmts: readonly Node[]): boolean 
         return
       }
       uses++
-      if (!isSlotContext())
+      if (!isLazySlotContext(node, ancestors))
         safe = false
       return
     }
@@ -438,7 +477,7 @@ export function isSafeLazyJsxRef(name: string, stmts: readonly Node[]): boolean 
       visit(s, topShadow)
     }
   }
-  return safe && uses > 0
+  return safe && uses === 1
 }
 
 /** Returns true if `rootNode` contains any free identifier reference to a name in `names`. */

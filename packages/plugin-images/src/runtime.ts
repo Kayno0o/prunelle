@@ -8,6 +8,8 @@ export interface RuntimeImagePayload {
   body: Uint8Array<ArrayBuffer> | string
   contentType: string
   etag: string
+  /** Marks a transient fallback payload: served with `Cache-Control: no-store` and never pinned to `entry.resolved`. */
+  fallback?: boolean | undefined
 }
 
 interface LazyEntry {
@@ -58,16 +60,26 @@ function etagMatchesHeader(ifNoneMatch: string | null, etag: string): boolean {
   return trimmed.split(',').some(part => strip(part.trim()) === target)
 }
 
-export function createRuntimeImageStore(maxEntries = 256): RuntimeImageStore {
-  const entries = new Map<string, LazyEntry>()
+export function createRuntimeImageStore(maxOgEntries = 256): RuntimeImageStore {
+  // Keep dynamic `/og/` share cards in a bounded LRU separate from the `/img/` asset store
+  // so flooding unique `/og/` URLs can never evict live `/img/` entries to 404.
+  const ogEntries = new Map<string, LazyEntry>()
+  const imgEntries = new Map<string, LazyEntry>()
+
+  function bucketFor(pathname: string): { map: Map<string, LazyEntry>, bounded: boolean } {
+    return pathname.startsWith('/og/')
+      ? { map: ogEntries, bounded: true }
+      : { map: imgEntries, bounded: false }
+  }
 
   function put(pathname: string, entry: LazyEntry): void {
-    entries.delete(pathname)
-    entries.set(pathname, entry)
-    if (entries.size > maxEntries) {
-      const oldest = entries.keys().next()
+    const { map, bounded } = bucketFor(pathname)
+    map.delete(pathname)
+    map.set(pathname, entry)
+    if (bounded && map.size > maxOgEntries) {
+      const oldest = map.keys().next()
       if (!oldest.done)
-        entries.delete(oldest.value)
+        map.delete(oldest.value)
     }
   }
 
@@ -76,25 +88,29 @@ export function createRuntimeImageStore(maxEntries = 256): RuntimeImageStore {
       put(pathname, { resolved: { body, contentType, etag: computeEtag(body) } })
     },
     setLazy(pathname, load) {
-      if (entries.has(pathname))
+      const { map } = bucketFor(pathname)
+      if (map.has(pathname))
         return
       put(pathname, { load })
     },
     has(pathname) {
-      return entries.has(pathname)
+      return bucketFor(pathname).map.has(pathname)
     },
     async serve(pathname, request) {
-      const entry = entries.get(pathname)
+      const { map, bounded } = bucketFor(pathname)
+      const entry = map.get(pathname)
       if (entry === undefined)
         return undefined
-      // Refresh LRU position
-      entries.delete(pathname)
-      entries.set(pathname, entry)
+      if (bounded) {
+        // Refresh LRU position
+        map.delete(pathname)
+        map.set(pathname, entry)
+      }
 
       let payload = entry.resolved
       if (payload === undefined && entry.load !== undefined) {
         entry.pending ??= entry.load().then((res) => {
-          if (res !== undefined) {
+          if (res !== undefined && !res.fallback) {
             entry.resolved = res
             entry.load = undefined
           }
@@ -109,12 +125,17 @@ export function createRuntimeImageStore(maxEntries = 256): RuntimeImageStore {
       if (payload === undefined)
         return undefined
 
-      const headers: Record<string, string> = {
-        'content-type': payload.contentType,
-        'cache-control': 'public, max-age=31536000, immutable',
-        'etag': payload.etag,
-      }
-      if (etagMatchesHeader(request.headers.get('if-none-match'), payload.etag))
+      const headers: Record<string, string> = payload.fallback
+        ? {
+            'content-type': payload.contentType,
+            'cache-control': 'no-store',
+          }
+        : {
+            'content-type': payload.contentType,
+            'cache-control': 'public, max-age=31536000, immutable',
+            'etag': payload.etag,
+          }
+      if (!payload.fallback && etagMatchesHeader(request.headers.get('if-none-match'), payload.etag))
         return new Response(null, { status: 304, headers })
       if (request.method === 'HEAD')
         return new Response(null, { status: 200, headers })
@@ -190,8 +211,30 @@ export async function flushBuildPhase(outDir: string): Promise<void> {
   }
 }
 
+export const RSVG_SLOTS = 4
+export const RSVG_TIMEOUT_MS = 15_000
+
+let activeRsvgSlots = 0
+const waitingForRsvgSlot: (() => void)[] = []
+
+async function takeRsvgSlot(): Promise<void> {
+  if (activeRsvgSlots < RSVG_SLOTS) {
+    activeRsvgSlots++
+    return
+  }
+  await new Promise<void>(resolve => waitingForRsvgSlot.push(resolve))
+}
+
+function releaseRsvgSlot(): void {
+  const next = waitingForRsvgSlot.shift()
+  if (next !== undefined)
+    next()
+  else
+    activeRsvgSlots--
+}
+
 let magickCache: { path: string | undefined, available: boolean } | undefined
-let rsvgCache: { path: string | undefined, available: boolean } | undefined
+let rsvgCache: { path: string | undefined, available: boolean, bin: string } | undefined
 
 export function hasMagick(): boolean {
   const envPath = process.env.PATH
@@ -202,18 +245,74 @@ export function hasMagick(): boolean {
 
 export function hasRsvgConvert(): boolean {
   const envPath = process.env.PATH
-  if (rsvgCache === undefined || rsvgCache.path !== envPath)
-    rsvgCache = { path: envPath, available: (envPath ?? '') !== '' && Bun.which('rsvg-convert', { PATH: envPath! }) !== null }
+  if (rsvgCache === undefined || rsvgCache.path !== envPath) {
+    const resolved = (envPath ?? '') !== '' ? Bun.which('rsvg-convert', { PATH: envPath! }) : null
+    rsvgCache = { path: envPath, available: resolved !== null, bin: resolved ?? 'rsvg-convert' }
+  }
   return rsvgCache.available
 }
 
-/** Non-blocking SVG->PNG rasterization over stdin/stdout pipes (zero temp files, works on read-only FS). */
-export async function rasterizeSvgToPngBytesAsync(svg: string): Promise<Uint8Array<ArrayBuffer> | undefined> {
+async function readStreamChunks(reader: ReadableStreamDefaultReader<Uint8Array<ArrayBuffer>>): Promise<Uint8Array<ArrayBuffer>> {
+  const chunks: Uint8Array<ArrayBuffer>[] = []
+  let total = 0
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done)
+      break
+    chunks.push(value)
+    total += value.byteLength
+  }
+  if (chunks.length === 1)
+    return chunks[0]!
+  const out = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    out.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return out
+}
+
+async function runRsvgConvert(svg: string, timeoutMs: number): Promise<Uint8Array<ArrayBuffer> | undefined> {
+  const bin = rsvgCache?.bin ?? 'rsvg-convert'
+  await takeRsvgSlot()
+  try {
+    const proc = Bun.spawn([bin], { stdin: new Response(svg), stdout: 'pipe', stderr: 'ignore', timeout: timeoutMs, killSignal: 'SIGKILL' })
+    const reader = proc.stdout.getReader()
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      if (!proc.killed)
+        proc.kill('SIGKILL')
+      void reader.cancel()
+    }, timeoutMs)
+    try {
+      const [exitCode, bytes] = await Promise.all([
+        proc.exited,
+        readStreamChunks(reader).catch(() => new Uint8Array(0)),
+      ])
+      if (!timedOut && proc.signalCode !== 'SIGKILL' && exitCode === 0 && bytes.byteLength > 8)
+        return bytes
+      return undefined
+    }
+    finally {
+      clearTimeout(timer)
+    }
+  }
+  finally {
+    releaseRsvgSlot()
+  }
+}
+
+/** Non-blocking SVG->PNG rasterization over stdin/stdout pipes (zero temp files, bounded concurrency & timeout). */
+export async function rasterizeSvgToPngBytesAsync(
+  svg: string,
+  options?: { timeoutMs?: number | undefined },
+): Promise<Uint8Array<ArrayBuffer> | undefined> {
   if (hasRsvgConvert()) {
-    const proc = Bun.spawn(['rsvg-convert'], { stdin: new Response(svg), stdout: 'pipe', stderr: 'ignore' })
-    const [exitCode, buf] = await Promise.all([proc.exited, new Response(proc.stdout).arrayBuffer()])
-    if (exitCode === 0 && buf.byteLength > 8)
-      return new Uint8Array(buf)
+    const png = await runRsvgConvert(svg, options?.timeoutMs ?? RSVG_TIMEOUT_MS)
+    if (png !== undefined)
+      return png
   }
   if (hasMagick()) {
     const result = await runMagick(['svg:-', 'png:-'], new Response(svg))

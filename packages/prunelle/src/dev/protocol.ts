@@ -12,6 +12,7 @@ export interface DevChildOptions {
   root: string
   routesDir?: string | undefined
   unix: string
+  maxRequestBodySize?: number | undefined
   maxRssMb?: number | undefined
 }
 

@@ -19,6 +19,14 @@ export interface RouteCacheOptions {
   maxEntries?: number | undefined
   /** Maximum total bytes across cached responses and their compressed variants (default: 32 MiB). */
   maxBytes?: number | undefined
+  /** Backoff cooldown in milliseconds after a failed SWR revalidation before retrying (default: 5000). */
+  failureCooldownMs?: number | undefined
+}
+
+export interface RouteCacheSingleflightResult {
+  entry: CachedRouteEntry | undefined
+  html: string
+  headers: Record<string, string>
 }
 
 export interface CachedRouteEntry {
@@ -38,6 +46,7 @@ export type RouteCacheLookup =
 
 const DEFAULT_MAX_ENTRIES = 500
 const DEFAULT_MAX_BYTES = 32 * 1024 * 1024
+const DEFAULT_FAILURE_COOLDOWN_MS = 5_000
 const MIN_COMPRESS_BYTES = 256
 const DURATION_RE = /^(\d+(?:\.\d+)?)\s*(ms|s|m|h|d)$/i
 
@@ -110,6 +119,11 @@ export function withCacheControl(headers: Record<string, string>, cacheControl: 
   return { ...headers, 'cache-control': cacheControl }
 }
 
+/** Builds a host-scoped cache key so multi-domain deployments never poison one host from another. */
+export function routeCacheKey(url: URL): string {
+  return `${url.host}${url.pathname}${url.search}`
+}
+
 /** Whether a request is eligible to read from or populate the shared route cache. */
 export function isCacheableRequest(request: Request): boolean {
   if (request.method !== 'GET' && request.method !== 'HEAD')
@@ -134,15 +148,20 @@ function compressCachedHtml(html: string, encoding: CompressionEncoding): Uint8A
 export class RouteCache {
   readonly #map = new Map<string, CachedRouteEntry>()
   readonly #revalidating = new Set<string>()
+  readonly #inflight = new Map<string, Promise<RouteCacheSingleflightResult | undefined>>()
+  readonly #failedUntil = new Map<string, number>()
   readonly #maxEntries: number
   readonly #maxBytes: number
+  readonly #failureCooldownMs: number
   #totalBytes = 0
 
   constructor(options?: RouteCacheOptions) {
     const entries = options?.maxEntries ?? DEFAULT_MAX_ENTRIES
     const bytes = options?.maxBytes ?? DEFAULT_MAX_BYTES
+    const cooldown = options?.failureCooldownMs ?? DEFAULT_FAILURE_COOLDOWN_MS
     this.#maxEntries = Number.isFinite(entries) && entries > 0 ? Math.floor(entries) : 0
     this.#maxBytes = Number.isFinite(bytes) && bytes > 0 ? Math.floor(bytes) : 0
+    this.#failureCooldownMs = Number.isFinite(cooldown) && cooldown >= 0 ? Math.floor(cooldown) : DEFAULT_FAILURE_COOLDOWN_MS
   }
 
   get size(): number {
@@ -154,11 +173,25 @@ export class RouteCache {
   }
 
   hasInflight(key: string): boolean {
-    return this.#revalidating.has(key)
+    return this.#revalidating.has(key) || this.#inflight.has(key)
+  }
+
+  getInflight(key: string): Promise<RouteCacheSingleflightResult | undefined> | undefined {
+    return this.#inflight.get(key)
+  }
+
+  trackInflight(key: string, promise: Promise<RouteCacheSingleflightResult | undefined>): void {
+    this.#inflight.set(key, promise)
+    const cleanup = (): void => {
+      if (this.#inflight.get(key) === promise)
+        this.#inflight.delete(key)
+    }
+    void promise.then(cleanup, cleanup)
   }
 
   clear(): void {
     this.#map.clear()
+    this.#failedUntil.clear()
     this.#totalBytes = 0
   }
 
@@ -192,6 +225,7 @@ export class RouteCache {
     const rawBytes = Buffer.byteLength(html, 'utf8')
     if (this.#maxEntries <= 0 || this.#maxBytes <= 0 || rawBytes > this.#maxBytes)
       return undefined
+    this.#failedUntil.delete(key)
     const prev = this.#map.get(key)
     if (prev !== undefined) {
       this.#totalBytes -= prev.bytes
@@ -213,20 +247,44 @@ export class RouteCache {
     return entry
   }
 
-  /** Schedules a deduplicated background revalidation for `key`, reporting failures via `onError`. */
-  revalidate(key: string, task: () => Promise<void>, onError: (error: unknown) => void): boolean {
+  /** Schedules a deduplicated background revalidation for `key`, backing off briefly on failure and reporting via `onError`. */
+  revalidate(key: string, task: () => Promise<void>, onError: (error: unknown) => void, now = Date.now()): boolean {
     if (this.#revalidating.has(key))
       return false
+    const cooldownUntil = this.#failedUntil.get(key)
+    if (cooldownUntil !== undefined) {
+      if (now < cooldownUntil)
+        return false
+      this.#failedUntil.delete(key)
+    }
     this.#revalidating.add(key)
     void Promise.resolve()
       .then(task)
+      .then(() => {
+        this.#failedUntil.delete(key)
+      })
       .catch((error: unknown) => {
+        if (this.#failureCooldownMs > 0) {
+          this.#failedUntil.set(key, Date.now() + this.#failureCooldownMs)
+          this.#pruneCooldowns()
+        }
         onError(error)
       })
       .finally(() => {
         this.#revalidating.delete(key)
       })
     return true
+  }
+
+  #pruneCooldowns(): void {
+    const cap = Math.max(this.#maxEntries * 2, 1000)
+    if (this.#failedUntil.size <= cap)
+      return
+    const now = Date.now()
+    for (const [k, until] of this.#failedUntil) {
+      if (now >= until)
+        this.#failedUntil.delete(k)
+    }
   }
 
   /** Builds a 200 HTML response for a cache hit (`age` included, precompressed variant reused). */

@@ -39,9 +39,11 @@ export interface StaticExportOptions {
   pluginOverride?: PrunellePlugin[] | undefined
   assets: string[]
   publicFiles: { files: string[], register: (relPath: string) => string }
-  /** The server the pages were prerendered with, fallback if `entry` is absent. */
+  /** The server the pages were prerendered with, holding plugin services, rewrites and middlewares. */
   app: PrunelleApp | undefined
+  errorFor?: ((url: string) => unknown) | undefined
   hasNotFoundFile: boolean
+  notFoundEmitted?: boolean | undefined
   stageSuffix: string
 }
 
@@ -82,67 +84,109 @@ function staticNotFoundTargets(manifest: BuildManifest, hasNotFoundFile: boolean
   return targets
 }
 
-async function emitStaticNotFoundPages(options: StaticExportOptions): Promise<void> {
+export interface StaticNotFoundOptions {
+  stageDir: string
+  site?: string | undefined
+  isDev?: boolean | undefined
+  manifest: BuildManifest
+  entry: ServerEntry | undefined
+  pluginOverride?: PrunellePlugin[] | undefined
+  app: PrunelleApp | undefined
+  errorFor?: ((url: string) => unknown) | undefined
+  hasNotFoundFile: boolean
+}
+
+function hasCatchAllRoute(manifest: BuildManifest): boolean {
+  return manifest.routes.some(r => r.path.includes('*'))
+}
+
+function writeStaticNotFound(stageDir: string, outRel: string, html: string, csp: string | null): void {
+  const outAbs = join(stageDir, outRel)
+  mkdirSync(dirname(outAbs), { recursive: true })
+  writeFileSync(outAbs, injectMetaCsp(html, csp))
+}
+
+export async function emitStaticNotFoundPages(options: StaticNotFoundOptions): Promise<void> {
   const targets = staticNotFoundTargets(options.manifest, options.hasNotFoundFile)
   if (targets.length === 0 || (options.entry === undefined && options.app === undefined))
     return
   const origin = prerenderOrigin(options.site)
+  const catchAllPresent = hasCatchAllRoute(options.manifest)
+  const fallbackTargets: StaticNotFoundTarget[] = []
 
-  if (options.entry !== undefined) {
-    const plugins = resolvePlugins(options.pluginOverride ?? options.entry.prunelleConfig.plugins)
-    const lang = options.entry.prunelleConfig.lang ?? 'en'
-    const trustProxy = options.entry.prunelleConfig.trustProxy ?? false
-    let renderError: unknown
-    const notifyError = (err: unknown): void => {
-      renderError ??= err
-    }
-    const document = createDocumentHooks({ plugins, lang, trustProxy, notifyError })
-    const navigation = createNavigation(options.entry.prunelleConfig.navigation)
-    const htmlHeaders = createHtmlHeaders(options.entry.prunelleConfig.security, {}, navigation, plugins)
-    const routesPrefix = inferRoutesServerPrefix(options.manifest)
-    const paramMatchers = resolveParamMatchers(options.manifest.paramMatchers, options.entry.modules)
-    const { buildNotFoundResponse } = createFallbackPages({
-      manifest: options.manifest,
-      modules: options.entry.modules,
-      routesPrefix,
-      paramMatchers,
-      lang,
-      alwaysLoadRuntime: plugins.some(p => Boolean(p.clientEntry)),
-      navigation: navigation.html,
-      dev: options.isDev === true,
-      document,
-      htmlHeaders,
-      notifyError,
-      finish: res => res,
-    })
-
+  if (options.app !== undefined) {
     for (const target of targets) {
-      renderError = undefined
-      const url = new URL(target.urlPath, origin)
-      const res = await buildNotFoundResponse(url, new Request(url), undefined, target.routeFile)
+      // A root catch-all route returning notFound() would select the root _404 instead of a nested _404.
+      if (catchAllPresent && target.outRel !== '404.html') {
+        fallbackTargets.push(target)
+        continue
+      }
+      const probePath = target.urlPath.replace(/\/404$/, '/__pru_404__')
+      const req = new Request(`${origin}${probePath}`)
+      const res = await options.app.handle(req)
+      const renderError = options.errorFor?.(req.url)
       if (renderError !== undefined || res.status >= 500)
         throw pageFailure(`prunelle build: the _404 page "${target.outRel}" of the static export answered HTTP ${res.status}`, renderError)
-      const outAbs = join(options.stageDir, target.outRel)
-      mkdirSync(dirname(outAbs), { recursive: true })
-      writeFileSync(outAbs, injectMetaCsp(await res.text(), res.headers.get('content-security-policy')))
+      if (res.status === 404) {
+        writeStaticNotFound(options.stageDir, target.outRel, await res.text(), res.headers.get('content-security-policy'))
+        continue
+      }
+      if (options.entry !== undefined)
+        fallbackTargets.push(target)
+      else
+        writeStaticNotFound(options.stageDir, target.outRel, await res.text(), res.headers.get('content-security-policy'))
     }
-    return
+    if (fallbackTargets.length === 0)
+      return
+  }
+  else {
+    fallbackTargets.push(...targets)
   }
 
-  for (const target of targets) {
-    const probePath = target.urlPath.replace(/\/404$/, '/__pru_404__')
-    const res = await options.app!.handle(new Request(`${origin}${probePath}`))
-    if (res.status >= 500)
-      throw pageFailure(`prunelle build: the _404 page "${target.outRel}" of the static export answered HTTP ${res.status}`, undefined)
-    const outAbs = join(options.stageDir, target.outRel)
-    mkdirSync(dirname(outAbs), { recursive: true })
-    writeFileSync(outAbs, injectMetaCsp(await res.text(), res.headers.get('content-security-policy')))
+  if (options.entry === undefined)
+    return
+
+  const plugins = resolvePlugins(options.pluginOverride ?? options.entry.prunelleConfig.plugins)
+  const lang = options.entry.prunelleConfig.lang ?? 'en'
+  const trustProxy = options.entry.prunelleConfig.trustProxy ?? false
+  let renderError: unknown
+  const notifyError = (err: unknown): void => {
+    renderError ??= err
+  }
+  const document = createDocumentHooks({ plugins, lang, trustProxy, notifyError })
+  const navigation = createNavigation(options.entry.prunelleConfig.navigation)
+  const htmlHeaders = createHtmlHeaders(options.entry.prunelleConfig.security, {}, navigation, plugins)
+  const routesPrefix = inferRoutesServerPrefix(options.manifest)
+  const paramMatchers = resolveParamMatchers(options.manifest.paramMatchers, options.entry.modules)
+  const { buildNotFoundResponse } = createFallbackPages({
+    manifest: options.manifest,
+    modules: options.entry.modules,
+    routesPrefix,
+    paramMatchers,
+    lang,
+    alwaysLoadRuntime: plugins.some(p => Boolean(p.clientEntry)),
+    navigation: navigation.html,
+    dev: options.isDev === true,
+    document,
+    htmlHeaders,
+    notifyError,
+    finish: res => res,
+  })
+
+  for (const target of fallbackTargets) {
+    renderError = undefined
+    const url = new URL(target.urlPath, origin)
+    const res = await buildNotFoundResponse(url, new Request(url), undefined, target.routeFile)
+    if (renderError !== undefined || res.status >= 500)
+      throw pageFailure(`prunelle build: the _404 page "${target.outRel}" of the static export answered HTTP ${res.status}`, renderError)
+    writeStaticNotFound(options.stageDir, target.outRel, await res.text(), res.headers.get('content-security-policy'))
   }
 }
 
 export async function exportStatic(options: StaticExportOptions): Promise<void> {
   const { stageDir, finalOutDir, outDir, clientDir, publicFiles } = options
-  await emitStaticNotFoundPages(options)
+  if (options.notFoundEmitted !== true)
+    await emitStaticNotFoundPages(options)
 
   // Client assets go to <stage>/_pru/..., public files to <stage>/...
   const assetDir = join(stageDir, options.assetPrefix.replace(LEADING_SLASH_RE, ''))

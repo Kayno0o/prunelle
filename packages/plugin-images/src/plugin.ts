@@ -270,7 +270,7 @@ function optimizeForRuntime(
           return { body: bytes, contentType: mime, etag: computeEtag(bytes) }
         }
         catch {
-          return { body: rawBytes, contentType: rawMime, etag: computeEtag(rawBytes) }
+          return { body: rawBytes, contentType: rawMime, etag: computeEtag(rawBytes), fallback: true }
         }
       })
     })
@@ -289,7 +289,7 @@ function optimizeForRuntime(
       const encoded = await encodeVariantToBytesAsync(absPath, job.width, job.format, job.quality)
       if (encoded !== undefined)
         return { body: encoded, contentType: targetMime, etag: computeEtag(encoded) }
-      return { body: rawBytes, contentType: rawMime, etag: computeEtag(rawBytes) }
+      return { body: rawBytes, contentType: rawMime, etag: computeEtag(rawBytes), fallback: true }
     })
   })
 }

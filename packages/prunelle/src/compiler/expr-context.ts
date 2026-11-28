@@ -90,23 +90,77 @@ function memberPropKey(node: Node): string | undefined {
   return undefined
 }
 
-function extractTypeLiteralPrimitives(typeNode: Node | null | undefined): { prims: Set<string>, primSignals: Set<string> } | undefined {
+function extractTypeLiteralPrimitives(typeNode: Node | null | undefined): { prims: Set<string>, primSignals: Set<string>, arrayElemPrims: Map<string, Set<string>>, nestedPrims: Map<string, Set<string>> } | undefined {
   if (typeNode === null || typeNode === undefined || typeNode.type !== 'TSTypeLiteral')
     return undefined
   const prims = new Set<string>()
   const primSignals = new Set<string>()
+  const arrayElemPrims = new Map<string, Set<string>>()
+  const nestedPrims = new Map<string, Set<string>>()
   for (const m of typeNode.members) {
     if (m.type !== 'TSPropertySignature' || m.computed || m.typeAnnotation === null || m.typeAnnotation === undefined)
       continue
     const key = memberPropKey(m.key)
     if (key === undefined)
       continue
-    if (isPrimitiveTypeNode(m.typeAnnotation.typeAnnotation))
+    const ann = m.typeAnnotation.typeAnnotation
+    if (isPrimitiveTypeNode(ann))
       prims.add(key)
-    else if (isPrimitiveSignalTypeNode(m.typeAnnotation.typeAnnotation))
+    else if (isPrimitiveSignalTypeNode(ann))
       primSignals.add(key)
+    else if (ann.type === 'TSTypeLiteral') {
+      const nested = extractTypeLiteralPrimitives(ann)
+      if (nested !== undefined && nested.prims.size > 0)
+        nestedPrims.set(key, nested.prims)
+    }
+    else {
+      const elem = extractArrayElementPrimitives(ann)
+      if (elem !== undefined && elem.size > 0)
+        arrayElemPrims.set(key, elem)
+    }
   }
-  return { prims, primSignals }
+  return { prims, primSignals, arrayElemPrims, nestedPrims }
+}
+
+function extractArrayElementPrimitives(typeNode: Node | null | undefined): Set<string> | undefined {
+  if (typeNode === null || typeNode === undefined)
+    return undefined
+  if (typeNode.type === 'TSParenthesizedType' || typeNode.type === 'TSTypeOperator')
+    return extractArrayElementPrimitives(typeNode.typeAnnotation)
+  if (typeNode.type === 'TSArrayType')
+    return extractTypeLiteralPrimitives(typeNode.elementType)?.prims
+  if (typeNode.type === 'TSTypeReference' && typeNode.typeName.type === 'Identifier') {
+    const name = typeNode.typeName.name
+    const params = typeNode.typeArguments?.params
+    if ((name === 'Array' || name === 'ReadonlyArray') && params !== undefined && params.length === 1)
+      return extractTypeLiteralPrimitives(params[0])?.prims
+  }
+  return undefined
+}
+
+function mapTargetArrayName(target: Node): string | undefined {
+  const cur = unwrapTsExpr(target)
+  if (cur.type === 'Identifier')
+    return cur.name
+  if (cur.type === 'MemberExpression' && !cur.computed && cur.object.type === 'Identifier' && cur.property.type === 'Identifier' && cur.property.name === 'value')
+    return cur.object.name
+  return undefined
+}
+
+function registerTypedParamKeys(
+  name: string,
+  keys: Set<string>,
+  primitivePropKeys: Map<string, Set<string>>,
+  ambiguousPropObjects: Set<string>,
+): void {
+  if (ambiguousPropObjects.has(name))
+    return
+  if (primitivePropKeys.has(name)) {
+    primitivePropKeys.delete(name)
+    ambiguousPropObjects.add(name)
+    return
+  }
+  primitivePropKeys.set(name, keys)
 }
 
 function rootIdentifierName(node: Node): string | undefined {
@@ -139,6 +193,78 @@ function isSignalCall(node: Node): { kind: 'signal' | 'computed', call: CallExpr
   return undefined
 }
 
+function resolveDeferredInits(
+  deferredInits: readonly { name: string, init: Node, isSignal: boolean, signalKind?: 'signal' | 'computed' }[],
+  primCandidates: Set<string>,
+  sigCandidates: Set<string>,
+  nonPrimNames: ReadonlySet<string>,
+  nonSigNames: ReadonlySet<string>,
+  ctx: ExprContext,
+): void {
+  for (let pass = 0; pass < 2; pass++) {
+    for (const item of deferredInits) {
+      if (item.isSignal) {
+        if (nonSigNames.has(item.name))
+          continue
+        const call = item.init as CallExpression
+        const arg = call.arguments[0]
+        if (item.signalKind === 'signal' && arg !== undefined && arg.type !== 'SpreadElement' && isDefinitelyPrimitive(arg, ctx)) {
+          sigCandidates.add(item.name)
+        }
+        else if (item.signalKind === 'computed' && arg !== undefined && (arg.type === 'ArrowFunctionExpression' || arg.type === 'FunctionExpression')) {
+          if (arg.body !== null && arg.body.type !== 'BlockStatement' && isDefinitelyPrimitive(arg.body, ctx))
+            sigCandidates.add(item.name)
+        }
+      }
+      else if (!nonPrimNames.has(item.name) && isDefinitelyPrimitive(item.init, ctx)) {
+        primCandidates.add(item.name)
+      }
+    }
+  }
+}
+
+interface ParamTypeState {
+  primCandidates: Set<string>
+  nonPrimNames: Set<string>
+  sigCandidates: Set<string>
+  nonSigNames: Set<string>
+  primitivePropKeys: Map<string, Set<string>>
+  ambiguousPropObjects: Set<string>
+  arrayElemPrimKeys: Map<string, Set<string>>
+  markNonPrim: (pat: Node | null | undefined) => void
+}
+
+function recordObjectPatternTypes(pat: ObjectPattern, typeNode: Node | null | undefined, state: ParamTypeState): void {
+  const info = extractTypeLiteralPrimitives(typeNode)
+  for (const prop of pat.properties) {
+    if (prop.type === 'RestElement') {
+      state.markNonPrim(prop.argument)
+      continue
+    }
+    const key = !prop.computed ? memberPropKey(prop.key) : undefined
+    const val = prop.value.type === 'AssignmentPattern' ? prop.value.left : prop.value
+    if (val.type === 'Identifier' && key !== undefined && info !== undefined) {
+      if (info.prims.has(key)) {
+        state.primCandidates.add(val.name)
+        state.nonSigNames.add(val.name)
+        continue
+      }
+      if (info.primSignals.has(key)) {
+        state.sigCandidates.add(val.name)
+        state.nonPrimNames.add(val.name)
+        continue
+      }
+      const elemPrims = info.arrayElemPrims.get(key)
+      if (elemPrims !== undefined)
+        state.arrayElemPrimKeys.set(val.name, elemPrims)
+      const nested = info.nestedPrims.get(key)
+      if (nested !== undefined)
+        registerTypedParamKeys(val.name, nested, state.primitivePropKeys, state.ambiguousPropObjects)
+    }
+    state.markNonPrim(val)
+  }
+}
+
 /**
  * File-level static primitive/JSX binding analysis shared identically by SSR and DOM compilers
  * so `planChildSlots` chooses matching `setText` vs `insert` slots and markers on both targets.
@@ -150,6 +276,8 @@ export function createExprContext(program: Program, jsxNodes: WeakSet<Node>): Ex
   const nonSigNames = new Set<string>()
   const propsParams = new Set<string>()
   const primitivePropKeys = new Map<string, Set<string>>()
+  const ambiguousPropObjects = new Set<string>()
+  const arrayElemPrimKeys = new Map<string, Set<string>>()
   const jsxVars = new Set<string>()
   const deferredInits: { name: string, init: Node, isSignal: boolean, signalKind?: 'signal' | 'computed' }[] = []
 
@@ -160,35 +288,21 @@ export function createExprContext(program: Program, jsxNodes: WeakSet<Node>): Ex
     collectPatternNames(pat, nonSigNames)
   }
 
-  const recordObjectPatternTypes = (pat: ObjectPattern, typeNode: Node | null | undefined): void => {
-    const info = extractTypeLiteralPrimitives(typeNode)
-    for (const prop of pat.properties) {
-      if (prop.type === 'RestElement') {
-        markNonPrim(prop.argument)
-        continue
-      }
-      const key = !prop.computed ? memberPropKey(prop.key) : undefined
-      const val = prop.value.type === 'AssignmentPattern' ? prop.value.left : prop.value
-      if (val.type === 'Identifier' && key !== undefined && info !== undefined) {
-        if (info.prims.has(key)) {
-          primCandidates.add(val.name)
-          nonSigNames.add(val.name)
-          continue
-        }
-        if (info.primSignals.has(key)) {
-          sigCandidates.add(val.name)
-          nonPrimNames.add(val.name)
-          continue
-        }
-      }
-      markNonPrim(val)
-    }
+  const paramState: ParamTypeState = {
+    primCandidates,
+    nonPrimNames,
+    sigCandidates,
+    nonSigNames,
+    primitivePropKeys,
+    ambiguousPropObjects,
+    arrayElemPrimKeys,
+    markNonPrim,
   }
 
   const recordParam = (param: ParamPattern, isComponentFirstParam: boolean, isMapIndexParam: boolean): void => {
     const inner = param.type === 'AssignmentPattern' ? param.left : param
     if (inner.type === 'ObjectPattern') {
-      recordObjectPatternTypes(inner, inner.typeAnnotation?.typeAnnotation)
+      recordObjectPatternTypes(inner, inner.typeAnnotation?.typeAnnotation, paramState)
       return
     }
     if (inner.type === 'Identifier') {
@@ -203,21 +317,30 @@ export function createExprContext(program: Program, jsxNodes: WeakSet<Node>): Ex
         nonPrimNames.add(inner.name)
         return
       }
-      if (isComponentFirstParam) {
+      if (isComponentFirstParam)
         propsParams.add(inner.name)
-        const info = extractTypeLiteralPrimitives(ann)
-        if (info !== undefined && !primitivePropKeys.has(inner.name))
-          primitivePropKeys.set(inner.name, info.prims)
-      }
+      const info = extractTypeLiteralPrimitives(ann)
+      if (info !== undefined)
+        registerTypedParamKeys(inner.name, info.prims, primitivePropKeys, ambiguousPropObjects)
+      const elemPrims = extractArrayElementPrimitives(ann)
+      if (elemPrims !== undefined)
+        arrayElemPrimKeys.set(inner.name, elemPrims)
     }
     markNonPrim(inner)
   }
 
   const mapCallbacks = new WeakSet<Node>()
+  const mapItemTargets: { targetName: string, paramName: string }[] = []
   walk(program, (node) => {
     const mapMatch = matchJsxMapCall(node, jsxNodes)
-    if (mapMatch !== undefined)
+    if (mapMatch !== undefined) {
       mapCallbacks.add(mapMatch.cb)
+      const targetName = mapTargetArrayName(mapMatch.target)
+      const first = mapMatch.params[0]
+      const paramName = first?.type === 'Identifier' ? first.name : undefined
+      if (targetName !== undefined && paramName !== undefined)
+        mapItemTargets.push({ targetName, paramName })
+    }
   })
 
   walk(program, (node) => {
@@ -296,6 +419,12 @@ export function createExprContext(program: Program, jsxNodes: WeakSet<Node>): Ex
     }
   })
 
+  for (const { targetName, paramName } of mapItemTargets) {
+    const elemPrims = arrayElemPrimKeys.get(targetName)
+    if (elemPrims !== undefined)
+      registerTypedParamKeys(paramName, elemPrims, primitivePropKeys, ambiguousPropObjects)
+  }
+
   for (const n of nonPrimNames)
     primCandidates.delete(n)
   for (const n of nonSigNames)
@@ -309,26 +438,7 @@ export function createExprContext(program: Program, jsxNodes: WeakSet<Node>): Ex
     jsxVars,
   }
 
-  for (let pass = 0; pass < 2; pass++) {
-    for (const item of deferredInits) {
-      if (item.isSignal) {
-        if (nonSigNames.has(item.name))
-          continue
-        const call = item.init as CallExpression
-        const arg = call.arguments[0]
-        if (item.signalKind === 'signal' && arg !== undefined && arg.type !== 'SpreadElement' && isDefinitelyPrimitive(arg, ctx)) {
-          sigCandidates.add(item.name)
-        }
-        else if (item.signalKind === 'computed' && arg !== undefined && (arg.type === 'ArrowFunctionExpression' || arg.type === 'FunctionExpression')) {
-          if (arg.body !== null && arg.body.type !== 'BlockStatement' && isDefinitelyPrimitive(arg.body, ctx))
-            sigCandidates.add(item.name)
-        }
-      }
-      else if (!nonPrimNames.has(item.name) && isDefinitelyPrimitive(item.init, ctx)) {
-        primCandidates.add(item.name)
-      }
-    }
-  }
+  resolveDeferredInits(deferredInits, primCandidates, sigCandidates, nonPrimNames, nonSigNames, ctx)
 
   for (const n of nonPrimNames)
     primCandidates.delete(n)
@@ -378,9 +488,9 @@ export function isDefinitelyPrimitive(node: Node, ctx?: ExprContext): boolean {
         const root = rootIdentifierName(cur.object)
         if (root !== undefined && ctx?.jsxVars.has(root) === true)
           return false
-        if (cur.object.type === 'Identifier' && ctx?.propsParams.has(cur.object.name) === true)
-          return ctx.primitivePropKeys.get(cur.object.name)?.has(prop) === true
-        return true
+        if (cur.object.type === 'Identifier' && ctx?.primitivePropKeys.get(cur.object.name)?.has(prop) === true)
+          return true
+        return false
       }
       return false
     }

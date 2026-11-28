@@ -75,6 +75,8 @@ export interface SearchBuildData {
   locales: string[]
   /** Map of locale -> emitted public relative path (e.g. 'search-index/en.json'). */
   files: Record<string, string>
+  /** Prebuilt per-locale indexes embedded in build data so `--compile` binaries work without `dist/public` on disk. */
+  indexes?: Record<string, SearchIndex> | undefined
 }
 
 export interface SearchPluginOptions {

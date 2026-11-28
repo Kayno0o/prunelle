@@ -142,9 +142,11 @@ function createRequestGuards(
     const bounded = await enforceRequestBodyLimit(request, maxRequestBodySize)
     if (bounded.ok)
       return bounded.request
+    const status = bounded.aborted ? 400 : 413
+    const message = bounded.aborted ? 'Bad Request' : 'Payload Too Large'
     return finish(wantsJson(request)
-      ? Response.json({ ok: false, status: 413, error: 'Payload Too Large' }, { status: 413 })
-      : new Response('Payload Too Large', { status: 413, headers: { 'content-type': 'text/plain; charset=utf-8' } }), request, cookieStore, requestId)
+      ? Response.json({ ok: false, status, error: message }, { status })
+      : new Response(message, { status, headers: { 'content-type': 'text/plain; charset=utf-8' } }), request, cookieStore, requestId)
   }
   return { refuseCrossSite, checkBodyLimit }
 }
@@ -244,6 +246,44 @@ function registerManifestActions({ manifest, modules, actions, routesPrefix, rou
   }
 }
 
+interface NotFoundRendererDeps {
+  actions: ActionRegistry
+  pluginMiddlewaresFor: (effectiveScopedPath: string, rawScopedPath: string) => readonly Middleware[]
+  ancestorMiddlewaresFor: ReturnType<typeof createAncestorMiddlewareLookup>
+  buildNotFoundResponse: (url?: URL, req?: Request, ctx?: RequestContext, routeFile?: string) => Promise<Response>
+  renderDenied: (denied: DeniedInfo, url: URL, req: Request, ctx?: RequestContext, routeFile?: string) => Promise<Response>
+  renderError: (error: unknown, cookieStore: CookieStore | undefined, url: URL, request: Request, ctx?: RequestContext, routeFile?: string) => Promise<Response>
+  notifyError: NotifyError
+  finish: (res: Response, request: Request, cookieStore?: CookieStore, requestId?: string, serverTiming?: string) => Response
+}
+
+function createNotFoundRenderer(deps: NotFoundRendererDeps) {
+  const { actions, pluginMiddlewaresFor, ancestorMiddlewaresFor, buildNotFoundResponse, renderDenied, renderError, notifyError, finish } = deps
+  return async (
+    cookieStore: CookieStore,
+    url: URL,
+    request: Request,
+    ctx: RequestContext,
+    effective: RequestPath,
+    rawScopedPath: string,
+    timing?: DevTiming,
+  ): Promise<Response> => {
+    const pluginMws = pluginMiddlewaresFor(effective.scopedPath, rawScopedPath)
+    const ancestor = ancestorMiddlewaresFor(effective)
+    if (ancestor !== undefined)
+      ctx.params = ancestor.params
+    const chain = ancestor === undefined ? pluginMws : [...pluginMws, ...ancestor.middlewares]
+    try {
+      const rawRes = await actions.run(ctx, () => runTimedChain(ctx, chain, () => buildNotFoundResponse(url, request, ctx), timing, runChain))
+      return finish(await maybeRenderDenied(rawRes, request, url, ctx, renderDenied), request, cookieStore, ctx.requestId, formatServerTiming(timing))
+    }
+    catch (error) {
+      notifyError(error, request, 'route', ctx.requestId)
+      return renderError(error, cookieStore, url, request, ctx)
+    }
+  }
+}
+
 export async function createServerFromEmbedded(config: EmbeddedServerConfig): Promise<PrunelleApp> {
   const { manifest, modules, assets, publicAssets = {}, publicEtags = {}, prerendered = {}, prerenderedFiles = {}, prerenderedEtags = {}, lang = 'en', security } = config
   const plugins = resolvePlugins(config.plugins)
@@ -319,65 +359,56 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
   })
   const { router: pluginRouter, middlewaresFor, middlewaresForPaths } = pluginHost
   const healthPath = `${assetPrefix}/health`
-  const healthHandler = createHealthHandler({ checks: collectHealthChecks(config.healthCheck, pluginHost.healthChecks), securityRecord, withHsts, resolveRequestId })
   const hasPluginRewrites = pluginHost.rewrites.length > 0
-  const routesPrefix = inferRoutesServerPrefix(manifest)
-  const paramMatchers = resolveParamMatchers(manifest.paramMatchers, modules)
-  const routePathByFile = new Map(manifest.routes.map(r => [r.file, r.path]))
-  const ancestorMiddlewaresFor = createAncestorMiddlewareLookup(manifest, modules, routesPrefix, paramMatchers)
   const pluginMiddlewaresFor = (effectiveScopedPath: string, rawScopedPath: string): readonly Middleware[] =>
     effectiveScopedPath === rawScopedPath ? middlewaresFor(effectiveScopedPath) : middlewaresForPaths([effectiveScopedPath, rawScopedPath])
 
-  registerManifestActions({ manifest, modules, actions, routesPrefix, routePathByFile, middlewaresFor, middlewaresForPaths })
-  const { buildNotFoundResponse, renderError, renderDenied } = createFallbackPages({ manifest, modules, routesPrefix, paramMatchers, lang, alwaysLoadRuntime, navigation: navigation.html, dev: isDev, document, htmlHeaders, notifyError, finish })
-
-  async function renderNotFound(
-    cookieStore: CookieStore,
-    url: URL,
-    request: Request,
-    ctx: RequestContext,
-    effective: RequestPath,
-    rawScopedPath: string,
-    timing?: DevTiming,
-  ): Promise<Response> {
-    const pluginMws = pluginMiddlewaresFor(effective.scopedPath, rawScopedPath)
-    const ancestor = ancestorMiddlewaresFor(effective)
-    if (ancestor !== undefined)
-      ctx.params = ancestor.params
-    const chain = ancestor === undefined ? pluginMws : [...pluginMws, ...ancestor.middlewares]
-    try {
-      const rawRes = await actions.run(ctx, () => runTimedChain(ctx, chain, () => buildNotFoundResponse(url, request, ctx), timing, runChain))
-      return finish(await maybeRenderDenied(rawRes, request, url, ctx, renderDenied), request, cookieStore, ctx.requestId, formatServerTiming(timing))
-    }
-    catch (error) {
-      notifyError(error, request, 'route', ctx.requestId)
-      return renderError(error, cookieStore, url, request, ctx)
-    }
+  let healthHandler: ReturnType<typeof createHealthHandler>
+  let renderError: ReturnType<typeof createFallbackPages>['renderError']
+  let renderDenied: ReturnType<typeof createFallbackPages>['renderDenied']
+  let renderNotFound: ReturnType<typeof createNotFoundRenderer>
+  let refuseCrossSite: ReturnType<typeof createRequestGuards>['refuseCrossSite']
+  let checkBodyLimit: ReturnType<typeof createRequestGuards>['checkBodyLimit']
+  let router: ReturnType<typeof compileRouteTable>['router']
+  let fastStaticPages: ReturnType<typeof compileRouteTable>['fastStaticPages']
+  let fastPrerenderedMap: ReadonlyMap<string, ServedFile>
+  let renderCompiledRoute: ReturnType<typeof createCompiledRouteRenderer>
+  let dispatchAction: ReturnType<typeof createActionDispatcher>
+  try {
+    healthHandler = createHealthHandler({ checks: collectHealthChecks(config.healthCheck, pluginHost.healthChecks), securityRecord, withHsts, resolveRequestId })
+    const routesPrefix = inferRoutesServerPrefix(manifest)
+    const paramMatchers = resolveParamMatchers(manifest.paramMatchers, modules)
+    const routePathByFile = new Map(manifest.routes.map(r => [r.file, r.path]))
+    const ancestorMiddlewaresFor = createAncestorMiddlewareLookup(manifest, modules, routesPrefix, paramMatchers)
+    registerManifestActions({ manifest, modules, actions, routesPrefix, routePathByFile, middlewaresFor, middlewaresForPaths })
+    const fallbacks = createFallbackPages({ manifest, modules, routesPrefix, paramMatchers, lang, alwaysLoadRuntime, navigation: navigation.html, dev: isDev, document, htmlHeaders, notifyError, finish })
+    renderError = fallbacks.renderError
+    renderDenied = fallbacks.renderDenied
+    renderNotFound = createNotFoundRenderer({ actions, pluginMiddlewaresFor, ancestorMiddlewaresFor, buildNotFoundResponse: fallbacks.buildNotFoundResponse, renderDenied, renderError, notifyError, finish })
+    ;({ refuseCrossSite, checkBodyLimit } = createRequestGuards(maxRequestBodySize, finish))
+    ;({ router, fastStaticPages } = compileRouteTable({
+      manifest, modules, paramMatchers, lang, alwaysLoadRuntime, navigation: navigation.html, middlewaresFor,
+      pluginIntercepts: path => hasPluginRewrites || hasHeadHooks || hasHtmlTransformers || pluginRouter.match(literalPath(path)) !== undefined,
+      fast: { trustProxy, consent, htmlHeaders, compressCache, routeCache, actions, buildNotFoundResponse: fallbacks.buildNotFoundResponse, renderError, renderDenied, notifyError, finish, withHsts, dev: isDev, resolveRequestId },
+    }))
+    const collected = files.collectPrerendered(manifest.routes, {
+      prerendered, prerenderedFiles, prerenderedEtags,
+      // The route's region script is what sends `x-pru-region`, so a page without one never varies on it.
+      htmlHeaders: (route, urlPath) => withRegionVary(htmlHeaders(route.islandChunks.length > 0, false, false, route.prerenderedStyleHashes?.[urlPath]), route.usesRegion === true),
+      isFast: nativePrerenderedCheck({ site, rewrites: pluginHost.rewrites, pluginRouter, router, actions, middlewaresForPaths, trustProxy, consent }),
+    })
+    fastPrerenderedMap = collected.fast
+    renderCompiledRoute = createCompiledRouteRenderer({
+      manifest, prerenderedMap: collected.all, serveFile, buildNotFoundResponse: fallbacks.buildNotFoundResponse, htmlHeaders, resolveDocumentHead, applyHtmlTransforms, hasHtmlTransformers, streamTimeout, compressCache, routeCache, notifyError, actions, rewrites: pluginHost.rewrites, trustProxy, consent, resolveRequestId, serverAppCtx,
+    })
+    dispatchAction = createActionDispatcher({
+      actions, rewrites: pluginHost.rewrites, trustedOrigins, trustProxy, consent, rateLimits: pluginHost.rateLimits, isDev, refuseCrossSite, checkBodyLimit, finish, notifyError, renderError,
+    })
   }
-
-  const { refuseCrossSite, checkBodyLimit } = createRequestGuards(maxRequestBodySize, finish)
-
-  const { router, fastStaticPages } = compileRouteTable({
-    manifest, modules, paramMatchers, lang, alwaysLoadRuntime, navigation: navigation.html, middlewaresFor,
-    pluginIntercepts: path => hasPluginRewrites || hasHeadHooks || hasHtmlTransformers || pluginRouter.match(literalPath(path)) !== undefined,
-    fast: { trustProxy, consent, htmlHeaders, compressCache, routeCache, actions, buildNotFoundResponse, renderError, renderDenied, notifyError, finish, withHsts, dev: isDev, resolveRequestId },
-  })
-  const { all: prerenderedMap, fast: fastPrerenderedMap } = files.collectPrerendered(manifest.routes, {
-    prerendered,
-    prerenderedFiles,
-    prerenderedEtags,
-    // The route's region script is what sends `x-pru-region`, so a page without one never varies on it.
-    htmlHeaders: (route, urlPath) => withRegionVary(htmlHeaders(route.islandChunks.length > 0, false, false, route.prerenderedStyleHashes?.[urlPath]), route.usesRegion === true),
-    isFast: nativePrerenderedCheck({ site, rewrites: pluginHost.rewrites, pluginRouter, router, actions, middlewaresForPaths, trustProxy, consent }),
-  })
-
-  const renderCompiledRoute = createCompiledRouteRenderer({
-    manifest, prerenderedMap, serveFile, buildNotFoundResponse, htmlHeaders, resolveDocumentHead, applyHtmlTransforms, hasHtmlTransformers, streamTimeout, compressCache, routeCache, notifyError, actions, rewrites: pluginHost.rewrites, trustProxy, consent, resolveRequestId, serverAppCtx,
-  })
-
-  const dispatchAction = createActionDispatcher({
-    actions, rewrites: pluginHost.rewrites, trustedOrigins, trustProxy, consent, rateLimits: pluginHost.rateLimits, isDev, refuseCrossSite, checkBodyLimit, finish, notifyError, renderError,
-  })
+  catch (error) {
+    await pluginHost.dispose()
+    throw error
+  }
 
   // `bodyLimited` is set under `serve()`, where Bun.serve already enforces maxRequestBodySize on every body, chunked ones included.
   async function handleInternal(request: Request, remoteIp?: string, disableTimeout?: () => void, bodyLimited = false): Promise<Response> {
@@ -517,7 +548,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
         : route.middlewares
 
       try {
-        const rawRes = await actions.run(ctx, () => runTimedChain(ctx, routeMiddlewares, () => renderCompiledRoute(route, ctx, cookieStore, disableTimeout, staticPath, timing), timing, runChain))
+        const rawRes = await actions.run(ctx, () => runTimedChain(ctx, routeMiddlewares, () => renderCompiledRoute(route, ctx, cookieStore, disableTimeout, staticPath, timing, routeMiddlewares), timing, runChain))
         const handledRes = await maybeRenderDenied(rawRes, ctx.request, ctx.url, ctx, renderDenied, route.entry.file, isApiHandler(route.mod, method))
         const res = isEventStream(handledRes) ? streams.track(handledRes, disableTimeout) : handledRes
         // Compress uncompressed API/middleware responses after the middleware chain unwinds.
@@ -535,8 +566,8 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
     }
   }
 
-  function handle(request: Request, remoteIp?: string): Promise<Response> {
-    return runWithAppContext(serverAppCtx, () => handleInternal(request, remoteIp))
+  function handle(request: Request, remoteIp?: string, disableTimeout?: () => void): Promise<Response> {
+    return runWithAppContext(serverAppCtx, () => handleInternal(request, remoteIp, disableTimeout))
   }
 
   const runRequest = (req: Request, remoteIp: string | undefined, disableTimeout: () => void): Promise<Response> => runWithAppContext(serverAppCtx, () => handleInternal(req, remoteIp, disableTimeout, true))

@@ -438,34 +438,111 @@ function zstdFrames(body: ReadableStream<Uint8Array>): ReadableStream<Uint8Array
   }, { highWaterMark: 0 })
 }
 
+function tryCloseController(controller: ReadableStreamDefaultController<Uint8Array>): boolean {
+  try {
+    controller.close()
+    return true
+  }
+  catch {
+    return false
+  }
+}
+
+function tryErrorController(controller: ReadableStreamDefaultController<Uint8Array>, error: unknown): boolean {
+  try {
+    controller.error(error)
+    return true
+  }
+  catch {
+    return false
+  }
+}
+
 /** One gzip stream flushed after each chunk: concatenated gzip members would stop a browser after the first. */
 async function gzipFlushed(body: ReadableStream<Uint8Array>): Promise<ReadableStream<Uint8Array>> {
   const { constants, createGzip } = await (zlib ??= import('node:zlib'))
   const compressor = createGzip({ level: GZIP_PER_RESPONSE, flush: constants.Z_SYNC_FLUSH })
   const reader = body.getReader()
+  let closed = false
   let ended: Promise<void> | undefined
+  let resolveEnded: (() => void) | undefined
+  const markEnded = (): void => {
+    resolveEnded?.()
+    resolveEnded = undefined
+  }
   return new ReadableStream<Uint8Array>({
     start(controller) {
-      compressor.on('data', (chunk: Uint8Array) => controller.enqueue(chunk))
-      compressor.once('end', () => controller.close())
-      compressor.once('error', error => controller.error(error))
+      compressor.on('data', (chunk: Uint8Array) => {
+        if (closed)
+          return
+        try {
+          controller.enqueue(chunk)
+        }
+        catch {
+          closed = true
+          markEnded()
+          compressor.destroy()
+        }
+      })
+      compressor.once('end', () => {
+        if (!closed) {
+          closed = true
+          tryCloseController(controller)
+        }
+        markEnded()
+      })
+      compressor.on('error', (error: unknown) => {
+        if (!closed) {
+          closed = true
+          tryErrorController(controller, error)
+        }
+        markEnded()
+      })
+      compressor.once('close', () => {
+        closed = true
+        markEnded()
+      })
     },
     async pull() {
+      if (closed)
+        return
       if (ended !== undefined)
         return ended
-      const next = await reader.read().catch((error: unknown) => {
+      let next: Awaited<ReturnType<typeof reader.read>>
+      try {
+        next = await reader.read()
+      }
+      catch (error: unknown) {
+        closed = true
+        markEnded()
         compressor.destroy()
         throw error
-      })
+      }
+      if (closed)
+        return
       if (next.done) {
-        ended = new Promise(resolve => compressor.once('end', resolve))
+        if (compressor.readableEnded || compressor.destroyed) {
+          closed = true
+          return
+        }
+        ended = new Promise<void>((resolve) => {
+          resolveEnded = resolve
+        })
         compressor.end()
         return ended
       }
       // The compressor emits the flushed bytes before it calls back, so each chunk leaves before the next one is read.
-      await new Promise<void>((resolve, reject) => compressor.write(next.value, error => error ? reject(error) : resolve()))
+      await new Promise<void>((resolve, reject) => {
+        if (closed || compressor.destroyed) {
+          resolve()
+          return
+        }
+        compressor.write(next.value, error => (error && !closed ? reject(error) : resolve()))
+      })
     },
     cancel(reason) {
+      closed = true
+      markEnded()
       compressor.destroy()
       return reader.cancel(reason)
     },
@@ -512,11 +589,13 @@ export async function maybeCompressResponse(
     return res
 
   const cl = res.headers.get('content-length')
+  const clBytes = cl !== null && cl.trim() !== '' ? Number(cl) : Number.NaN
+  const hasValidCl = Number.isFinite(clBytes) && clBytes >= 0
   const enc = request.method === 'HEAD' ? undefined : pickEncoding(request.headers.get('accept-encoding'))
   if (enc === undefined)
     return markCompressionHandled(tryAppendVaryAcceptEncoding(res))
 
-  if (cl !== null && Number(cl) < MIN_COMPRESS_BYTES)
+  if (hasValidCl && clBytes < MIN_COMPRESS_BYTES)
     return markCompressionHandled(tryAppendVaryAcceptEncoding(res))
 
   if (res.body === null)
@@ -538,8 +617,11 @@ export async function maybeCompressResponse(
     return markCompressionHandled(tryAppendVaryAcceptEncoding(res))
   }
 
+  if (hasValidCl && clBytes > MAX_BUFFERED_PROBE_BYTES)
+    return isHtml(res) ? compressedStream(res, res.body, enc) : markCompressionHandled(tryAppendVaryAcceptEncoding(res))
+
   let raw: Uint8Array<ArrayBuffer>
-  if (cl !== null) {
+  if (hasValidCl) {
     raw = new Uint8Array(await res.arrayBuffer())
   }
   else {

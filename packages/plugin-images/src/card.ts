@@ -3,7 +3,7 @@
 // (cached by content hash in `.prunelle-cache/images/` at build time, or served from memory at runtime for --compile).
 
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { extname, join, resolve } from 'node:path'
 import { isInside, serviceKey } from 'prunelle/config'
 import { getAppContext } from 'prunelle/internal/server'
 import { escAttr } from 'prunelle/server'
@@ -95,12 +95,12 @@ function readConfinedSvgImage(imageSpec: string): string {
     return imageSpec
   const rootDir = resolve(getAppContext()?.root ?? process.cwd())
   const absImg = resolve(rootDir, imageSpec)
-  if (!isInside(rootDir, absImg) || !existsSync(absImg))
+  if (extname(absImg).toLowerCase() !== '.svg' || !isInside(rootDir, absImg) || !existsSync(absImg))
     return ''
   try {
     const realRoot = realpathSync(rootDir)
     const realImg = realpathSync(absImg)
-    if (!isInside(realRoot, realImg))
+    if (extname(realImg).toLowerCase() !== '.svg' || !isInside(realRoot, realImg))
       return ''
     return readFileSync(realImg, 'utf8')
   }
@@ -196,7 +196,7 @@ export function shareCard(input: ShareCardInput, overrides?: ShareCardDefaults):
         const png = await rasterizeSvgToPngBytesAsync(svg)
         if (png !== undefined)
           return { body: png, contentType: 'image/png', etag: computeEtag(png) }
-        return { body: svg, contentType: 'image/svg+xml', etag: computeEtag(svg) }
+        return { body: svg, contentType: 'image/svg+xml', etag: computeEtag(svg), fallback: true }
       })
       return `${site}${urlPath}`
     }

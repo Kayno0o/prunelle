@@ -19,6 +19,8 @@ export interface PendingChunk {
   // Settles to the boundary's HTML, or to its error template and the error: it never rejects.
   settled: Promise<SettledChunk>
   renderError: (error: unknown) => string
+  /** Marks this chunk as timed out / aborted so late resolution skips rendering into the RenderContext. */
+  discard?: () => void
 }
 
 export interface RenderContext {
@@ -52,6 +54,12 @@ export interface RenderContext {
   inTarget: boolean
   /** Compiler-emitted inline `<style>` contents rendered during this request, for CSP hashing. */
   inlineStyles: string[] | undefined
+  /** True once HTTP headers (and CSP) have been flushed for a streamed response. */
+  headersFlushed: boolean
+  /** True once the post-flush inline `<style>` warning has been emitted for this request. */
+  warnedStreamStyle: boolean
+  /** True once the stream/region finished, timed out, was aborted, or was discarded (e.g. HEAD). */
+  aborted: boolean
   /** Request consent state used by `<ConsentGate>`. */
   consent: { has(category: string): boolean } | undefined
   /** Reports an error a `<Catch>` rendered its fallback for, to the app's error hook. */
@@ -211,6 +219,9 @@ export function createRenderContext(
     regionAncestors: ancestors,
     inTarget: false,
     inlineStyles: undefined,
+    headersFlushed: false,
+    warnedStreamStyle: false,
+    aborted: false,
     consent,
     onCaught,
     formActions: undefined,
@@ -222,9 +233,14 @@ export function recordInlineStyle(css: string): void {
   const ctx = renderStorage.getStore()
   if (ctx === undefined || css === '')
     return
+  const isNew = ctx.inlineStyles === undefined || !ctx.inlineStyles.includes(css)
+  if (ctx.headersFlushed && isNew && !ctx.warnedStreamStyle) {
+    ctx.warnedStreamStyle = true
+    console.warn('prunelle: an inline <style> was rendered inside a streamed <Suspense> boundary after CSP headers were sent; move the style into a CSS file or outside <Suspense> so strict CSP does not block it.')
+  }
   if (ctx.inlineStyles === undefined)
     ctx.inlineStyles = [css]
-  else if (!ctx.inlineStyles.includes(css))
+  else if (isNew)
     ctx.inlineStyles.push(css)
 }
 
@@ -326,18 +342,35 @@ export function Suspense(props: { fallback?: PrunelleChild, error?: PrunelleChil
       return ''
     }
   }
-  ctx.pending.push({ id, settled: settle(ctx, scope, child, renderError), renderError })
+  let discarded = false
+  const isAborted = (): boolean => ctx.aborted || discarded
+  ctx.pending.push({
+    id,
+    settled: settle(ctx, scope, child, renderError, isAborted),
+    renderError,
+    discard: () => { discarded = true },
+  })
 
   const fallbackHtml = ssrChild(props.fallback)
   return raw(`<pru-s id="k-s-${id}">${fallbackHtml}</pru-s>`)
 }
 
-async function settle(ctx: RenderContext, scope: RenderScope, child: Promise<PrunelleChild>, renderError: (error: unknown) => string): Promise<SettledChunk> {
+async function settle(
+  ctx: RenderContext,
+  scope: RenderScope,
+  child: Promise<PrunelleChild>,
+  renderError: (error: unknown) => string,
+  isAborted: () => boolean,
+): Promise<SettledChunk> {
   try {
     const resolved = await child
+    if (isAborted())
+      return { html: '' }
     return { html: runWithRenderContext(ctx, () => scopeStorage.run(scope, () => ssrChild(resolved))) }
   }
   catch (error) {
+    if (isAborted())
+      return { html: '' }
     return { html: renderError(error), error }
   }
 }

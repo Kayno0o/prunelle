@@ -133,6 +133,8 @@ export interface ServerOptions extends ServerRuntimeConfig {
   errorSink?: ((info: ServerErrorInfo) => void) | undefined
   /** @internal The build's prerender server, which runs before the production environment exists, so plugin `requires` are not checked. */
   prerender?: boolean | undefined
+  /** @internal True during a `--static` export, which ships static HTML directly and must enforce plugin `requires` in production. */
+  static?: boolean | undefined
 }
 
 export interface RequestContext<Params = Record<string, string>> {
@@ -161,7 +163,7 @@ export type Middleware = (ctx: RequestContext, next: () => Promise<Response>) =>
 export type PrunelleServer = ReturnType<typeof Bun.serve>
 
 export interface PrunelleApp {
-  handle: (request: Request, remoteIp?: string) => Promise<Response>
+  handle: (request: Request, remoteIp?: string, disableTimeout?: () => void) => Promise<Response>
   serve: (port?: number, hostname?: string) => PrunelleServer
   /** @internal Swaps this app's handlers into a server another app started, with no dropped connection: `prunelle start` reloads a new build with it. */
   reloadInto?: (server: PrunelleServer) => void
@@ -190,6 +192,7 @@ export interface EmbeddedServerConfig extends ServerRuntimeConfig {
   nodeEnv?: string | undefined
   errorSink?: ((info: ServerErrorInfo) => void) | undefined
   prerender?: boolean | undefined
+  static?: boolean | undefined
 }
 
 export const MIME: Record<string, string> = {
@@ -308,13 +311,18 @@ export function makeRequestContext(
   const remoteIp = opts?.remoteIp
   const consentConfig = opts?.consent
   let cachedConsent: RequestConsent | undefined
+  let cachedConsentRaw: string | undefined
   const cookieStore = new CookieStore(
     request.headers.get('cookie'),
     isHttpsRequest(request, trustProxy),
     category => getConsent().has(category),
   )
   const getConsent = (): RequestConsent => {
-    cachedConsent ??= createRequestConsent(consentConfig !== undefined ? cookieStore.get(consentConfig.cookieName) : undefined, consentConfig)
+    const raw = consentConfig !== undefined ? cookieStore.get(consentConfig.cookieName) : undefined
+    if (cachedConsent === undefined || raw !== cachedConsentRaw) {
+      cachedConsentRaw = raw
+      cachedConsent = createRequestConsent(raw, consentConfig)
+    }
     return cachedConsent
   }
   const requestId = opts?.requestId ?? resolveFallbackRequestId(request, trustProxy)
@@ -365,11 +373,13 @@ export function acceptsHtml(request: Request): boolean {
   return (request.headers.get('accept') ?? '').toLowerCase().includes('text/html')
 }
 
+const PUBLIC_CACHE_RE = /\bpublic\b/i
+
 /** Enforces `maxBytes` on incoming request bodies (both Content-Length and streaming body reads). */
 export async function enforceRequestBodyLimit(
   request: Request,
   maxBytes: number,
-): Promise<{ ok: true, request: Request } | { ok: false }> {
+): Promise<{ ok: true, request: Request } | { ok: false, aborted?: true }> {
   if (request.method === 'GET' || request.method === 'HEAD' || !Number.isFinite(maxBytes) || maxBytes <= 0)
     return { ok: true, request }
 
@@ -391,9 +401,16 @@ export async function enforceRequestBodyLimit(
   let total = 0
   try {
     while (true) {
-      const { done, value } = await reader.read()
-      if (done)
+      let read: Awaited<ReturnType<typeof reader.read>>
+      try {
+        read = await reader.read()
+      }
+      catch {
+        return { ok: false, aborted: true }
+      }
+      if (read.done)
         break
+      const { value } = read
       total += value.byteLength
       if (total > maxBytes) {
         try {
@@ -409,12 +426,21 @@ export async function enforceRequestBodyLimit(
     reader.releaseLock()
   }
 
-  const combined = new Uint8Array(total)
-  let offset = 0
-  for (let i = 0; i < chunks.length; i++) {
-    const chunk = chunks[i]!
-    combined.set(chunk, offset)
-    offset += chunk.byteLength
+  let combined: Uint8Array<ArrayBuffer>
+  if (chunks.length === 1) {
+    const only = chunks[0]!
+    combined = only.buffer instanceof ArrayBuffer && only.byteOffset === 0 && only.byteLength === only.buffer.byteLength
+      ? only as Uint8Array<ArrayBuffer>
+      : new Uint8Array(only)
+  }
+  else {
+    combined = new Uint8Array(total)
+    let offset = 0
+    for (let i = 0; i < chunks.length; i++) {
+      const chunk = chunks[i]!
+      combined.set(chunk, offset)
+      offset += chunk.byteLength
+    }
   }
 
   headers.delete('transfer-encoding')
@@ -470,8 +496,12 @@ export function finalizeResponse(
     return res
 
   const apply = (h: Headers): void => {
-    if (hasCookies)
+    if (hasCookies) {
       cookieStore!.applyTo(h)
+      const cc = h.get('cache-control')
+      if (cc !== null && PUBLIC_CACHE_RE.test(cc))
+        h.set('cache-control', 'private, no-store')
+    }
     for (const [k, v] of entries) {
       if (!h.has(k))
         h.set(k, v)

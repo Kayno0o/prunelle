@@ -25,6 +25,7 @@ import {
   isComponentTag,
   isJsxNode,
   jsxTagName,
+  matchJsxMapCall,
   planChildSlots,
   RAW_TEXT_ELEMENTS,
   resolvePrunelleTag,
@@ -174,6 +175,56 @@ function flushStringParts(bufVar: string, parts: StringParts, stmts: string[]): 
   }
 }
 
+function isSingleLoopChild(meaningful: readonly JSXChild[], jsxNodes: WeakSet<Node>): boolean {
+  return meaningful.length === 1
+    && meaningful[0]!.type === 'JSXExpressionContainer'
+    && meaningful[0]!.expression.type !== 'JSXEmptyExpression'
+    && matchJsxMapCall(meaningful[0]!.expression, jsxNodes) !== undefined
+}
+
+function compileSsrSubExpression(
+  code: string,
+  node: Node,
+  jsxNodes: WeakSet<Node>,
+  mark: (offset: number) => string,
+  compileRootJsx: (n: JSXElement | JSXFragment) => string,
+): string {
+  if (!containsJsx(node, jsxNodes))
+    return mark(node.start) + code.slice(node.start, node.end)
+  const sub = new SourceEditor(code.slice(node.start, node.end))
+  const offset = node.start
+  walk(node, (child) => {
+    if (isJsxNode(child)) {
+      sub.replace(child.start - offset, child.end - offset, compileRootJsx(child) + mark(child.end))
+      return false
+    }
+    return undefined
+  })
+  return mark(node.start) + sub.toString()
+}
+
+function compileSsrExprAsString(
+  expr: Node,
+  use: (name: string) => string,
+  compileSubExpression: (node: Node) => string,
+  compileJsxToStringExpr: (node: JSXElement | JSXFragment) => string,
+): string {
+  if (isJsxNode(expr))
+    return compileJsxToStringExpr(expr)
+  if (expr.type === 'LogicalExpression' && expr.operator === '&&') {
+    const right = unwrapParens(expr.right)
+    if (isJsxNode(right))
+      return `((${compileSubExpression(expr.left)}) ? (${compileJsxToStringExpr(right)}) : "")`
+  }
+  if (expr.type === 'ConditionalExpression') {
+    const consNode = unwrapParens(expr.consequent)
+    const altNode = unwrapParens(expr.alternate)
+    if (isJsxNode(consNode) || isJsxNode(altNode))
+      return `((${compileSubExpression(expr.test)}) ? (${compileSsrExprAsString(consNode, use, compileSubExpression, compileJsxToStringExpr)}) : (${compileSsrExprAsString(altNode, use, compileSubExpression, compileJsxToStringExpr)}))`
+  }
+  return `${use('esc')}(${compileSubExpression(expr)})`
+}
+
 export function compileSsr(filename: string, code: string, options: CompileSsrOptions = {}): CompileResult {
   const program = options.analysis?.program ?? parseTsx(filename, code)
   const analysis = options.analysis ?? analyzeModule(filename, code, program)
@@ -199,23 +250,13 @@ export function compileSsr(filename: string, code: string, options: CompileSsrOp
   const jsxNodes = analysis.jsxNodes
   const exprContext = createExprContext(program, jsxNodes)
   const { directAwaitNodes, dynamicChildNodes } = precomputeSsrSubtreeFlags(program)
-  const prunelleTags: PrunelleTagEmitter = { use, compileSubExpression, compileChildren: compileChildrenListToStringExpr, compileJsx: compileJsxToStringExpr, markersAt, directAwaitNodes }
-
-  function compileSubExpression(node: Node): string {
-    if (!containsJsx(node, jsxNodes))
-      return mark(node.start) + code.slice(node.start, node.end)
-
-    const sub = new SourceEditor(code.slice(node.start, node.end))
-    const offset = node.start
-    walk(node, (child) => {
-      if (isJsxNode(child)) {
-        sub.replace(child.start - offset, child.end - offset, compileRootJsx(child) + mark(child.end))
-        return false
-      }
-      return undefined
-    })
-    return mark(node.start) + sub.toString()
+  const compileSubExpression = (node: Node): string => compileSsrSubExpression(code, node, jsxNodes, mark, compileRootJsx)
+  const compileComponentRaw = (node: JSXElement, tag: string): string => {
+    let out = ''
+    emitComponent(node, tag, new StringParts(), (e) => { out = e })
+    return out
   }
+  const prunelleTags: PrunelleTagEmitter = { use, compileSubExpression, compileChildren: compileChildrenListToStringExpr, compileJsx: compileJsxToStringExpr, compileComponentRaw, markersAt, directAwaitNodes, jsxNodes }
 
   function compileChildrenListToStringExpr(children: readonly JSXChild[], slotMarkers = markersAt(children[0]?.start ?? 0), inFragment = false, rawTextTag?: 'style' | 'script'): string {
     const bufVar = `_o${loopCounter++}`
@@ -347,12 +388,7 @@ export function compileSsr(filename: string, code: string, options: CompileSsrOp
           const idxVar = idxParam ?? `_i${n}`
           const innerStmts: string[] = []
           const innerParts = new StringParts()
-          const flushInner = () => {
-            if (!innerParts.isEmpty()) {
-              innerStmts.push(`${bufVar} += ${innerParts.toExpr()};`)
-              innerParts.clear()
-            }
-          }
+          const flushInner = () => flushStringParts(bufVar, innerParts, innerStmts)
           emitIntoBuffer(match.body as JSXElement | JSXFragment, bufVar, innerParts, flushInner, s => innerStmts.push(s))
           flushInner()
 
@@ -363,7 +399,7 @@ export function compileSsr(filename: string, code: string, options: CompileSsrOp
         }
         else if (match.isJsxBody) {
           const target = compileSubExpression(match.target)
-          const params = match.params.map(p => code.slice(p.start, p.end)).join(', ')
+          const params = match.params.map(p => compileSubExpression(p)).join(', ')
           parts.pushExpr(`${use('ssrLoop')}(${target}, (${params}) => ${compileJsxToStringExpr(match.body as JSXElement | JSXFragment)})`)
         }
         else {
@@ -390,24 +426,9 @@ export function compileSsr(filename: string, code: string, options: CompileSsrOp
     }
   }
 
-  function compileExpressionAsString(expr: Node): string {
-    if (isJsxNode(expr))
-      return compileJsxToStringExpr(expr)
-    if (expr.type === 'LogicalExpression' && expr.operator === '&&') {
-      const right = unwrapParens(expr.right)
-      if (isJsxNode(right))
-        return `((${compileSubExpression(expr.left)}) ? (${compileJsxToStringExpr(right)}) : "")`
-    }
-    if (expr.type === 'ConditionalExpression') {
-      const consNode = unwrapParens(expr.consequent)
-      const altNode = unwrapParens(expr.alternate)
-      if (isJsxNode(consNode) || isJsxNode(altNode))
-        return `((${compileSubExpression(expr.test)}) ? (${compileExpressionAsString(consNode)}) : (${compileExpressionAsString(altNode)}))`
-    }
-    return `${use('esc')}(${compileSubExpression(expr)})`
-  }
+  const compileExpressionAsString = (expr: Node): string => compileSsrExprAsString(expr, use, compileSubExpression, compileJsxToStringExpr)
 
-  function emitComponent(node: JSXElement, tag: string, parts: StringParts): void {
+  function emitComponent(node: JSXElement, tag: string, parts: StringParts, onRaw?: (expr: string) => void): void {
     const { propEntries, allStaticProps, staticPropsObj, hydrateExpr, staticHydrate } = serializeComponentProps(node.openingElement.attributes, compileSubExpression)
     const childNodes = node.children
     const meaningfulChildren = filterMeaningfulChildren(childNodes)
@@ -417,7 +438,7 @@ export function compileSsr(filename: string, code: string, options: CompileSsrOp
 
     const prunelleTag = resolvePrunelleTag(tag, analysis.imports)
     if (prunelleTag === 'Suspense' || prunelleTag === 'Catch') {
-      ;(prunelleTag === 'Suspense' ? emitSuspense : emitCatch)(prunelleTags, node, tag, propEntries, parts)
+      ;(prunelleTag === 'Suspense' ? emitSuspense : emitCatch)(prunelleTags, node, tag, propEntries, parts, onRaw)
       return
     }
 
@@ -427,28 +448,41 @@ export function compileSsr(filename: string, code: string, options: CompileSsrOp
 
     const childrenHaveAwait = hasChildren && childNodes.some(c => directAwaitNodes.has(c))
     const childMarkers = islandInfo === undefined && markersAt(node.start)
-    const childExpr = hasChildren ? compileChildrenListToStringExpr(childNodes, childMarkers, childMarkers && meaningfulChildren.length > 1) : '""'
+    const onlyComp = onRaw !== undefined && islandInfo === undefined && meaningfulChildren.length === 1 && meaningfulChildren[0]!.type === 'JSXElement' && isComponentTag(jsxTagName(meaningfulChildren[0]!.openingElement.name)) ? meaningfulChildren[0]! : undefined
+    const childExpr = onlyComp !== undefined
+      ? compileComponentRaw(onlyComp, jsxTagName(onlyComp.openingElement.name))
+      : hasChildren ? compileChildrenListToStringExpr(childNodes, childMarkers, childMarkers && (meaningfulChildren.length > 1 || isSingleLoopChild(meaningfulChildren, jsxNodes))) : '""'
 
     if (islandInfo !== undefined) {
-      emitIsland({ use, nextId: () => loopCounter++, markersAt }, { island: islandInfo, tag, call, start: node.start, propEntries, allStaticProps, staticPropsObj, hydrateExpr, staticHydrate, hasChildren, childExpr, childrenHaveAwait }, parts)
+      const target = onRaw !== undefined ? new StringParts() : parts
+      emitIsland({ use, nextId: () => loopCounter++, markersAt }, { island: islandInfo, tag, call, start: node.start, propEntries, allStaticProps, staticPropsObj, hydrateExpr, staticHydrate, hasChildren, childExpr, childrenHaveAwait }, target)
+      if (onRaw !== undefined)
+        onRaw(`${use('raw')}(${target.toExpr()})`)
       return
     }
 
+    const emitOut = (expr: string): void => {
+      if (onRaw !== undefined)
+        onRaw(expr)
+      else
+        parts.pushExpr(`${use('ssrChild')}(${expr})`)
+    }
+    const wrappedChild = onlyComp !== undefined ? childExpr : `${use('raw')}(${childExpr})`
     const childrenHaveDynamic = hasChildren && childNodes.some(c => dynamicChildNodes.has(c))
 
     // Lazy memoized getter for non-async dynamic/component children so Providers & context components run before their children!
     if (childrenHaveDynamic && !childrenHaveAwait) {
       const cVar = `_c${loopCounter++}`
-      const propsWithGetter = [...propEntries, `get children() { return ${cVar} === undefined ? (${cVar} = ${use('raw')}(${childExpr})) : ${cVar} }`].join(', ')
-      parts.pushExpr(`${use('ssrChild')}(${call}((() => { let ${cVar}; return { ${propsWithGetter} }; })()))`)
+      const propsWithGetter = [...propEntries, `get children() { return ${cVar} === undefined ? (${cVar} = ${wrappedChild}) : ${cVar} }`].join(', ')
+      emitOut(`${call}((() => { let ${cVar}; return { ${propsWithGetter} }; })())`)
       return
     }
 
     if (hasChildren)
-      propEntries.push(`children: ${use('raw')}(${childExpr})`)
+      propEntries.push(`children: ${wrappedChild}`)
 
     const propsObj = propEntries.length > 0 ? `{ ${propEntries.join(', ')} }` : '{}'
-    parts.pushExpr(`${use('ssrChild')}(${call}(${propsObj}))`)
+    emitOut(`${call}(${propsObj})`)
   }
 
   function compileJsxToStringExpr(node: JSXElement | JSXFragment): string {

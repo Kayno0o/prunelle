@@ -83,6 +83,7 @@ async function settleChunkWithin(
   let timer: ReturnType<typeof setTimeout> | undefined
   const timedOut = new Promise<SettledChunk>((resolve) => {
     timer = setTimeout(() => {
+      chunk.discard?.()
       const error = new Error(`<Suspense> boundary ${chunk.id} did not resolve within ${streamTimeout} ms`)
       resolve({ html: runInScope(() => chunk.renderError(error)), error })
     }, remaining)
@@ -98,8 +99,7 @@ async function settleChunkWithin(
 async function awaitRegionDiscovery(
   ctx: RenderContext,
   deadline: number,
-  onError: ((error: unknown) => void) | undefined,
-  runInScope: <T>(fn: () => T) => T,
+  reportError: (id: number, error: unknown) => void,
 ): Promise<void> {
   const watched = new Set<number>()
   let pendingCount = 0
@@ -125,8 +125,8 @@ async function awaitRegionDiscovery(
           pendingCount--
           if (done)
             return
-          if ('error' in settled && onError !== undefined)
-            runInScope(() => onError(settled.error))
+          if ('error' in settled)
+            reportError(chunk.id, settled.error)
           if (ctx.regionHtml !== undefined) {
             finish()
             return
@@ -150,22 +150,34 @@ export async function finishRegion(ctx: RenderContext, options?: FinishRegionOpt
   const onError = options?.onError
   const runInScope = options?.runInScope ?? (<T>(fn: () => T) => fn())
   const deadline = Date.now() + streamTimeout
-
-  if (ctx.regionHtml === undefined && ctx.pending.length > 0)
-    await awaitRegionDiscovery(ctx, deadline, onError, runInScope)
-
-  let html = ctx.regionHtml
-  if (html === undefined)
-    return undefined
-  for (let i = 0; i < ctx.pending.length; i++) {
-    const chunk = ctx.pending[i]!
-    const range = findPlaceholderRange(html, chunk.id)
-    if (range === undefined)
-      continue
-    const settled = await settleChunkWithin(chunk, deadline, streamTimeout, runInScope)
-    if ('error' in settled && onError !== undefined)
-      runInScope(() => onError(settled.error))
-    html = html.slice(0, range[0]) + settled.html + html.slice(range[1])
+  const reported = new Set<number>()
+  const reportError = (id: number, error: unknown): void => {
+    if (onError === undefined || reported.has(id))
+      return
+    reported.add(id)
+    runInScope(() => onError(error))
   }
-  return html
+
+  try {
+    if (ctx.regionHtml === undefined && ctx.pending.length > 0)
+      await awaitRegionDiscovery(ctx, deadline, reportError)
+
+    let html = ctx.regionHtml
+    if (html === undefined)
+      return undefined
+    for (let i = 0; i < ctx.pending.length; i++) {
+      const chunk = ctx.pending[i]!
+      const range = findPlaceholderRange(html, chunk.id)
+      if (range === undefined)
+        continue
+      const settled = await settleChunkWithin(chunk, deadline, streamTimeout, runInScope)
+      if ('error' in settled)
+        reportError(chunk.id, settled.error)
+      html = html.slice(0, range[0]) + settled.html + html.slice(range[1])
+    }
+    return html
+  }
+  finally {
+    ctx.aborted = true
+  }
 }

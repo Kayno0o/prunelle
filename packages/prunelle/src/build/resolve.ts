@@ -1,4 +1,4 @@
-// Resolves an import the way prunelle build follows it: relative files, then packages through Bun's resolver; prunelle, node:, bun and ~ aliases stay unresolved.
+// Resolves an import the way prunelle build follows it: relative files, then packages and tsconfig aliases through Bun's resolver; prunelle, node:, bun and virtual prefixes stay unresolved.
 
 import { statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -23,13 +23,14 @@ export function resolveImportPath(fromFile: string, specifier: string): string |
     || specifier.startsWith('node:')
     || specifier === 'bun'
     || specifier.startsWith('bun:')
-    || specifier.startsWith('~')
+    || specifier.startsWith('~icons/')
+    || specifier.startsWith('virtual:')
   ) {
     return undefined
   }
   try {
     const resolved = Bun.resolveSync(specifier, dirname(fromFile))
-    return resolved.endsWith('.tsx') || resolved.endsWith('.ts') ? resolved : undefined
+    return resolved.endsWith('.tsx') || resolved.endsWith('.ts') || resolved.endsWith('.css') ? resolved : undefined
   }
   catch {
     return undefined

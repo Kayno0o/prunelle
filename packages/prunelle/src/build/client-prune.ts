@@ -5,6 +5,7 @@ import type { ModuleAnalysis } from '../compiler/analyze'
 import { parseTsx } from '../compiler/analyze'
 import { clientReach } from '../compiler/interactivity'
 import { SourceEditor } from '../compiler/patch'
+import { referencesAny } from '../compiler/scope'
 import { collectPatternNames } from '../compiler/shared'
 
 /** The top-level names the browser needs to run the islands `localNames` of a module: the bindings they reach and the imports those name. */
@@ -46,16 +47,52 @@ function padPreservingLines(original: string, replacement: string): string {
   return origNewlines > nextNewlines ? `${replacement}${'\n'.repeat(origNewlines - nextNewlines)}` : replacement
 }
 
-/** `code` with each top-level declaration, import and re-export outside `keep` removed. Everything else (module-level statements, types) stays. */
+/** `code` with each top-level declaration, import, re-export, and pruned-binding statement outside `keep` removed. Everything else stays. */
 export function pruneForClient(code: string, program: Program, keep: ReadonlySet<string>, options?: { preserveLines?: boolean | undefined }): string {
   const editor = new SourceEditor(code)
   const preserveLines = options?.preserveLines === true
+  const prunedNames = new Set<string>()
+  const planned: { stmt: Node, text: string | undefined }[] = []
   for (const stmt of program.body) {
     const text = keptText(stmt, code, keep)
-    if (text !== undefined)
-      editor.replace(stmt.start, stmt.end, preserveLines ? padPreservingLines(code.slice(stmt.start, stmt.end), text) : text)
+    planned.push({ stmt, text })
+    collectPrunedNames(stmt, text, keep, prunedNames)
+  }
+  for (const { stmt, text } of planned) {
+    let next = text
+    if (next === undefined && prunedNames.size > 0 && (stmt.type === 'ExpressionStatement' || stmt.type === 'IfStatement') && referencesAny(stmt, prunedNames))
+      next = ''
+    if (next !== undefined)
+      editor.replace(stmt.start, stmt.end, preserveLines ? padPreservingLines(code.slice(stmt.start, stmt.end), next) : next)
   }
   return editor.toString()
+}
+
+function collectPrunedNames(stmt: Node, text: string | undefined, keep: ReadonlySet<string>, out: Set<string>): void {
+  if (stmt.type === 'ImportDeclaration') {
+    if (text === undefined || stmt.importKind === 'type')
+      return
+    for (const s of stmt.specifiers) {
+      if (!keep.has(s.local.name) && !(s.type === 'ImportSpecifier' && s.importKind === 'type'))
+        out.add(s.local.name)
+    }
+    return
+  }
+  if (text !== '')
+    return
+  if (stmt.type === 'FunctionDeclaration' || stmt.type === 'ClassDeclaration' || stmt.type === 'VariableDeclaration') {
+    for (const n of declaredNames(stmt) ?? [])
+      out.add(n)
+  }
+  else if (stmt.type === 'ExportNamedDeclaration' && stmt.declaration !== null && stmt.declaration !== undefined) {
+    for (const n of declaredNames(stmt.declaration) ?? [])
+      out.add(n)
+  }
+  else if (stmt.type === 'ExportDefaultDeclaration') {
+    const decl = stmt.declaration
+    if ((decl.type === 'FunctionDeclaration' || decl.type === 'ClassDeclaration') && decl.id !== null)
+      out.add(decl.id.name)
+  }
 }
 
 const nameOf = (name: ModuleExportName): string => name.type === 'Identifier' ? name.name : String(name.value)
@@ -109,12 +146,16 @@ function keptText(stmt: Node, code: string, keep: ReadonlySet<string>): string |
 }
 
 function keptImport(stmt: ImportDeclaration, code: string, keep: ReadonlySet<string>): string | undefined {
-  // A type import or one with attributes stays as written; a side-effect import keeps all of its zero specifiers.
-  if (stmt.importKind === 'type' || (stmt.attributes?.length ?? 0) > 0)
+  // A type import stays as written; a side-effect import keeps all of its zero specifiers.
+  if (stmt.importKind === 'type')
     return undefined
   // A type specifier is erased with the types, so it stays whatever uses it.
   const specs = stmt.specifiers.filter(s => keep.has(s.local.name) || (s.type === 'ImportSpecifier' && s.importKind === 'type'))
   if (specs.length === stmt.specifiers.length)
+    return undefined
+  if (specs.length === 0)
+    return ''
+  if ((stmt.attributes?.length ?? 0) > 0)
     return undefined
   const source = code.slice(stmt.source.start, stmt.source.end)
   return specs.map((s) => {

@@ -1,12 +1,16 @@
 // Standalone `--static` directory server (used when `outDir` holds exported HTML without `manifest.json`): every file is listed once at startup, so a request is a map lookup.
 
 import type { FSWatcher } from 'node:fs'
+import type { PrunellePlugin } from '../plugins/index'
+import type { NavigationConfig } from '../ssr/navigation'
 import type { PrunelleApp, PrunelleServer } from './http'
 import type { SecurityHeadersOptions, TrustProxy } from './security'
 import type { FileSource, ServedFile } from './served-file'
 import { readdirSync, readFileSync, realpathSync, statSync, watch } from 'node:fs'
 import { extname, join, resolve } from 'node:path'
 import { isInside } from '../build/is-inside'
+import { resolvePlugins } from '../plugins/index'
+import { createNavigation, cspSha256 } from '../ssr/navigation'
 import { CompressionCache, isCompressibleType } from './compress'
 import { applyHstsHeader, MIME } from './http'
 import { decodeRequestPath } from './request-path'
@@ -14,6 +18,37 @@ import { buildSecurityHeaderEntries, inlineStyleHashes, PRUNELLE_ISLAND_STYLE_HA
 import { createFileServer, servedFile } from './served-file'
 
 const isRead = (request: Request): boolean => request.method === 'GET' || request.method === 'HEAD'
+
+const EXTRA_STATIC_MIME: Record<string, string> = {
+  '.htm': 'text/html; charset=utf-8',
+  '.rss': 'application/rss+xml; charset=utf-8',
+  '.atom': 'application/atom+xml; charset=utf-8',
+  '.ics': 'text/calendar; charset=utf-8',
+  '.csv': 'text/csv; charset=utf-8',
+}
+
+export interface StaticDirExtraOptions {
+  navigation?: NavigationConfig | undefined
+  plugins?: readonly PrunellePlugin[] | undefined
+}
+
+function findNotFound(rel: string | undefined, byDir: ReadonlyMap<string, ServedFile>): ServedFile | undefined {
+  if (byDir.size === 0)
+    return undefined
+  if (rel !== undefined && rel !== '') {
+    let dir = rel
+    while (true) {
+      const hit = byDir.get(dir)
+      if (hit !== undefined)
+        return hit
+      const slash = dir.lastIndexOf('/')
+      if (slash === -1)
+        break
+      dir = dir.slice(0, slash)
+    }
+  }
+  return byDir.get('')
+}
 
 
 /** The files under `absRoot` by their path from it, `/`-separated; a symlink counts only when it lands on a file inside `realRoot`. */
@@ -53,6 +88,7 @@ export function createStaticDirServer(
   compressEnabled: boolean,
   trustProxy: TrustProxy,
   isDev = false,
+  extra?: StaticDirExtraOptions,
 ): PrunelleApp {
   const prefix = assetPrefix.replace(/^\/+/, '').replace(/\/$/, '')
   const absRoot = resolve(outDir)
@@ -67,7 +103,16 @@ export function createStaticDirServer(
   const securityEntries = buildSecurityHeaderEntries(security)
   const securityRecord = Object.fromEntries(securityEntries)
   const baseCsp = resolveCspPolicy(security)
-  const htmlCsp = baseCsp !== undefined ? withCspHashes(baseCsp, { styleHashes: [PRUNELLE_ISLAND_STYLE_HASH] }) : undefined
+  const nav = extra !== undefined ? createNavigation(extra.navigation) : undefined
+  const plugins = extra?.plugins !== undefined ? resolvePlugins(extra.plugins) : []
+  const extraStyleHashes = [PRUNELLE_ISLAND_STYLE_HASH, ...(nav?.styleHashes ?? [])]
+  const extraScriptHashes = [
+    ...(nav?.scriptHashes ?? []),
+    ...plugins.flatMap(p => p.inlineScripts ?? []).map(cspSha256),
+  ]
+  const htmlCsp = baseCsp !== undefined
+    ? withCspHashes(baseCsp, { styleHashes: extraStyleHashes, scriptHashes: extraScriptHashes })
+    : undefined
   const hstsValue = resolveHstsValue(security)
   const withHsts = hstsValue === undefined || isDev
     ? (res: Response) => res
@@ -76,7 +121,7 @@ export function createStaticDirServer(
 
   function entryFor(rel: string, path: string, all: ReadonlyMap<string, string>): ServedFile {
     const ext = extname(rel).toLowerCase()
-    const type = MIME[ext] ?? 'application/octet-stream'
+    const type = MIME[ext] ?? EXTRA_STATIC_MIME[ext] ?? 'application/octet-stream'
     const isHtml = ext === '.html' || ext === '.htm'
     // An exported page's CSP gains the hashes of its own `<style>` blocks.
     const csp = isHtml && htmlCsp !== undefined ? withCspHashes(htmlCsp, { styleHashes: inlineStyleHashes(readFileSync(path, 'utf8')) }) : undefined
@@ -100,11 +145,18 @@ export function createStaticDirServer(
   }
 
   // Each file at its own path, then `x.html` at `x` and `x/index.html` at `x`, a real file always winning.
-  function buildTable(): { table: Map<string, ServedFile>, notFound: ServedFile | undefined } {
+  function buildTable(): { table: Map<string, ServedFile>, notFoundByDir: Map<string, ServedFile> } {
     const files = listFiles(absRoot, realRoot)
     const table = new Map<string, ServedFile>()
-    for (const [rel, path] of files)
-      table.set(rel, entryFor(rel, path, files))
+    const notFoundByDir = new Map<string, ServedFile>()
+    for (const [rel, path] of files) {
+      const entry = entryFor(rel, path, files)
+      table.set(rel, entry)
+      if (rel === '404.html')
+        notFoundByDir.set('', entry)
+      else if (rel.endsWith('/404.html'))
+        notFoundByDir.set(rel.slice(0, -'/404.html'.length), entry)
+    }
     for (const [rel, entry] of [...table]) {
       if (rel.endsWith('.html') && !table.has(rel.slice(0, -5)))
         table.set(rel.slice(0, -5), entry)
@@ -116,7 +168,7 @@ export function createStaticDirServer(
           table.set(dir, entry)
       }
     }
-    return { table, notFound: table.get('404.html') }
+    return { table, notFoundByDir }
   }
 
   let current = buildTable()
@@ -141,8 +193,9 @@ export function createStaticDirServer(
     const found = rel === undefined ? undefined : current.table.get(rel)
     if (found !== undefined)
       return serveFile(req, found)
-    if (current.notFound !== undefined)
-      return serveFile(req, current.notFound, 404)
+    const notFound = findNotFound(rel, current.notFoundByDir)
+    if (notFound !== undefined)
+      return serveFile(req, notFound, 404)
     return withHsts(new Response('Not Found', { status: 404, headers: securityRecord }), req)
   }
 

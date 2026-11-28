@@ -3,7 +3,7 @@
 import type { FSWatcher } from 'node:fs'
 import type { loadConfig } from '../plugins/index'
 import { existsSync, readFileSync, realpathSync, statSync, watch } from 'node:fs'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { isInNodeModules } from '../build/files'
 import { isInside } from '../build/is-inside'
 import { createAppContext, resolvePlugins, runWithAppContext } from '../plugins/index'
@@ -54,6 +54,33 @@ export function localImports(entry: string): string[] {
 
 const isInsideDir = (parent: string, target: string): boolean => isInside(parent, target, { orSame: true })
 
+/** Watches files through their parent directory (filtering by basename) so atomic rename saves on Linux keep firing. */
+function watchFilesByParentDir(files: Iterable<string>, onMatch: (filename: string) => void, out: FSWatcher[]): void {
+  const byDir = new Map<string, Set<string>>()
+  for (const file of files) {
+    const dir = dirname(file)
+    if (!existsSync(dir))
+      continue
+    let names = byDir.get(dir)
+    if (names === undefined) {
+      names = new Set()
+      byDir.set(dir, names)
+    }
+    names.add(basename(file))
+  }
+  for (const [dir, names] of byDir) {
+    try {
+      out.push(watch(dir, (_ev, filename) => {
+        if (typeof filename === 'string' && names.has(filename))
+          onMatch(filename)
+      }))
+    }
+    catch (err) {
+      console.warn(`[prunelle dev] could not watch ${dir}: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+}
+
 export interface DevWatcherOptions {
   root: string
   devRoot: string
@@ -67,6 +94,7 @@ export function createDevWatchers({ root, devRoot, srcDir, routesDir, schedule }
   const dirWatchers = new Map<string, FSWatcher>()
   const pluginWatchers: FSWatcher[] = []
   const graphWatchers = new Map<string, FSWatcher>()
+  const rootGraphFiles = new Set<string>()
   let activeRoutesDir = resolve(root, routesDir ?? 'src/routes')
   let activePublicDir = resolve(root, 'public')
   let builtPublic = new Set<string>()
@@ -120,6 +148,7 @@ export function createDevWatchers({ root, devRoot, srcDir, routesDir, schedule }
         w.close()
       pluginWatchers.length = 0
       const seen = new Set<string>(dirWatchers.keys())
+      const watchFiles: string[] = []
       const watchCtx = createAppContext({ root, outDir: devRoot, publicDir: activePublicDir, assetPrefix, site: cfg.site, dev: true })
       for (const plugin of resolvePlugins(cfg.plugins)) {
         const paths = runWithAppContext(watchCtx, () =>
@@ -129,14 +158,18 @@ export function createDevWatchers({ root, devRoot, srcDir, routesDir, schedule }
           if (seen.has(abs) || !existsSync(abs))
             continue
           seen.add(abs)
-          const isDir = statSync(abs).isDirectory()
-          pluginWatchers.push(watch(abs, isDir ? { recursive: true } : {}, () => schedule('full')))
+          if (statSync(abs).isDirectory())
+            pluginWatchers.push(watch(abs, { recursive: true }, () => schedule('full')))
+          else
+            watchFiles.push(abs)
         }
       }
+      watchFilesByParentDir(watchFiles, () => schedule('full'), pluginWatchers)
     },
 
     syncBuild(watchedFiles: ReadonlySet<string>, publicFiles: readonly string[]): void {
       builtPublic = new Set(publicFiles)
+      rootGraphFiles.clear()
       const nextDirs = new Set<string>()
       let realRoot: string
       try {
@@ -151,10 +184,11 @@ export function createDevWatchers({ root, devRoot, srcDir, routesDir, schedule }
         if (isInsideDir(devRoot, file) || isInsideDir(join(root, '.prunelle-cache'), file))
           continue
         const dir = dirname(file)
-        // Root is already watched non-recursively for `prunelle.config.ts`; skip if it's only prunelle.config.ts itself.
+        // Never watch unfiltered project root (which would fire on .prunelle-dev, .prunelle-cache, lockfiles); filter to tracked root filenames in watchRoot.
         if (dir === root || dir === realRoot) {
-          if (file === join(root, 'prunelle.config.ts') || file === join(realRoot, 'prunelle.config.ts'))
-            continue
+          if (file !== join(root, 'prunelle.config.ts') && file !== join(realRoot, 'prunelle.config.ts'))
+            rootGraphFiles.add(basename(file))
+          continue
         }
         if (isCoveredByStaticWatchers(dir))
           continue
@@ -181,15 +215,17 @@ export function createDevWatchers({ root, devRoot, srcDir, routesDir, schedule }
       }
     },
 
-    // The root, non-recursively: prunelle.config.ts, and a public, routes or src folder created after startup; with `configImports`, the local files prunelle.config.ts imports too.
+    // The root, non-recursively: prunelle.config.ts, tracked root graph files, and a public, routes or src folder created after startup; with `configImports`, the local files prunelle.config.ts imports too.
     watchRoot(currentConfig: () => PrunelleConfig, configImports: boolean): void {
-      if (configImports) {
-        for (const file of localImports(join(root, 'prunelle.config.ts')))
-          rootWatchers.push(watch(file, () => schedule('config')))
-      }
+      if (configImports)
+        watchFilesByParentDir(localImports(join(root, 'prunelle.config.ts')), () => schedule('config'), rootWatchers)
       rootWatchers.push(watch(root, (_ev, filename) => {
         if (filename === 'prunelle.config.ts') {
           schedule('config')
+          return
+        }
+        if (typeof filename === 'string' && rootGraphFiles.has(filename)) {
+          schedule(srcChangeKind(filename))
           return
         }
         const changed = typeof filename === 'string' && filename !== '' ? resolve(root, filename) : undefined

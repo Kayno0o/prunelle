@@ -18,7 +18,7 @@ import { collectProjectComplianceWarnings, shouldEmitWarning } from '../compiler
 import { formatCodeFrame, formatDiagnostic, formatLoc } from '../compiler/shared'
 import { createAppContext, loadConfig, resolvePlugins, runWithAppContext } from '../plugins/index'
 import { actionHash } from '../server/action'
-import { buildClient, buildServer, linkOrCopyFile, pluginBunPlugins, standaloneCssFiles } from './bundle'
+import { buildClient, buildServer, linkOrCopyFile, pluginBunPlugins, setPrunedClientCss, standaloneCssFiles } from './bundle'
 import { compileExecutable } from './compile'
 import { assertSafeOutDir, fileSize, isInNodeModules, relPosix, walkAllFiles, walkRoutes } from './files'
 import { isInside } from './is-inside'
@@ -34,7 +34,7 @@ import { analyzeBundleWeights, checkJsBudget, formatBundleReport, formatBundleRe
 import { SERVER_ENTRY_FILE, serverEntrySource } from './server-entry'
 import { PRUNELLE_SRC_ROOT, resolvePrunelleSpecifier } from './resolve'
 import { ancestorFiles, assertNoRouteConflicts, discoverRouteMatchers, fileToRoutePath, hasRouteHandlerExport, missingPathsProblem, normalizeRoutePattern, routeExportProblem, routeFileProblem, SPECIAL_ROUTE_FILES } from './routes'
-import { exportStatic } from './static'
+import { emitStaticNotFoundPages, exportStatic } from './static'
 import { findUnknownStatusPages } from './status-pages'
 import { consolidateStylesheets } from './style-bundles'
 
@@ -101,10 +101,16 @@ function restoreCachedPluginAssets(cache: BuildCache | undefined, clientDir: str
   }
 }
 
-function recordCachedPluginAssets(cache: BuildCache | undefined, clientDir: string, assets: readonly string[], builtClientAssets: ReadonlySet<string>): void {
+function recordCachedPluginAssets(
+  cache: BuildCache | undefined,
+  clientDir: string,
+  assets: readonly string[],
+  builtClientAssets: ReadonlySet<string>,
+  consolidatedCssAssets: ReadonlySet<string>,
+): void {
   if (cache === undefined)
     return
-  const files = assets.filter(rel => !builtClientAssets.has(rel))
+  const files = assets.filter(rel => !builtClientAssets.has(rel) && !consolidatedCssAssets.has(rel))
   if (files.length > 0)
     cachedPluginAssets.set(cache, { clientDir, files })
   else
@@ -129,6 +135,7 @@ interface BuildRun {
   stageSuffix: string
   assetPrefix: string
   site: string | undefined
+  defaultPort: number | undefined
   compliance: ComplianceConfig | undefined
   autoPrerender: boolean
   minify: boolean
@@ -188,6 +195,7 @@ export async function build(options: BuildOptions): Promise<BuildManifest> {
       stageSuffix,
       assetPrefix,
       site,
+      defaultPort: fileConfig.port,
       compliance: fileConfig.compliance,
       autoPrerender: options.autoPrerender ?? fileConfig.autoPrerender ?? false,
       minify: options.minify ?? true,
@@ -339,6 +347,29 @@ function collectActionsByFile(graph: ModuleGraph, root: string, assetPrefix: str
   return actionsByFile
 }
 
+function copyPublicFiles(publicDir: string, outPublicDir: string, publicFiles: PublicFiles, copyPublic: boolean): void {
+  for (const abs of walkAllFiles(publicDir).sort()) {
+    const rel = publicFiles.register(relative(publicDir, abs))
+    if (copyPublic) {
+      mkdirSync(dirname(join(outPublicDir, rel)), { recursive: true })
+      copyFileSync(abs, join(outPublicDir, rel))
+    }
+  }
+}
+
+function collectNonEmptyClientAssets(clientDir: string, assetFiles: readonly string[]): { assets: string[], builtClientAssets: Set<string> } {
+  const assets: string[] = []
+  for (const rel of assetFiles) {
+    const abs = join(clientDir, rel)
+    const size = fileSize(abs)
+    if (size === 0)
+      rmSync(abs, { force: true })
+    else if (size !== undefined)
+      assets.push(rel)
+  }
+  return { assets, builtClientAssets: new Set(assets) }
+}
+
 async function validateAppForms(root: string, routesDir: string, routeFiles: readonly string[], graph: ModuleGraph, isDev: boolean): Promise<void> {
   const formCheck = await checkAppForms({ root, routesDir, routeFiles, graph })
   if (formCheck.errors.length > 0)
@@ -428,29 +459,11 @@ async function runBuild(run: BuildRun): Promise<BuildManifest> {
   if (options.cache !== undefined)
     refreshCacheWatches(options.cache, graph, [...pluginCssFiles, ...(hasConfigFile ? [configSrc] : [])])
 
-  const assets: string[] = []
-  for (const rel of client.assetFiles) {
-    const abs = join(clientDir, rel)
-    const size = fileSize(abs)
-    if (size === 0)
-      rmSync(abs, { force: true })
-    else if (size !== undefined)
-      assets.push(rel)
-  }
-  const builtClientAssets = new Set(assets)
+  const { assets, builtClientAssets } = collectNonEmptyClientAssets(clientDir, client.assetFiles)
 
   const { routes, statusPages, globalStyles, routeSourceFiles, globalSourceFiles } = buildRouteEntries({
-    graph,
-    islands,
-    islandChunks: client.islandChunks,
-    srcCssToUrl: client.srcCssToUrl,
-    islandCssUrl: client.islandCssUrl,
-    routesDir,
-    pageFiles,
-    specialFiles,
-    pluginCssFiles,
-    isStatic, autoPrerender: run.autoPrerender,
-    toOutRel,
+    graph, islands, islandChunks: client.islandChunks, srcCssToUrl: client.srcCssToUrl, islandCssUrl: client.islandCssUrl,
+    routesDir, pageFiles, specialFiles, pluginCssFiles, isStatic, autoPrerender: run.autoPrerender, toOutRel,
   })
   const paramMatchers = customMatchers.size > 0
     ? Object.fromEntries([...customMatchers.entries()].map(([name, file]) => [name, toOutRel(file)]))
@@ -458,38 +471,19 @@ async function runBuild(run: BuildRun): Promise<BuildManifest> {
 
   // public/ files are listed in the manifest and copied into outDir/public (`prunelle dev` serves public/ directly instead)
   const outPublicDir = join(outDir, 'public')
-  for (const abs of walkAllFiles(run.publicDir).sort()) {
-    const rel = publicFiles.register(relative(run.publicDir, abs))
-    if (options.copyPublic !== false) {
-      mkdirSync(dirname(join(outPublicDir, rel)), { recursive: true })
-      copyFileSync(abs, join(outPublicDir, rel))
-    }
-  }
+  copyPublicFiles(run.publicDir, outPublicDir, publicFiles, options.copyPublic !== false)
 
   const host = createPluginHost({
-    plugins,
-    appCtx: run.appCtx,
-    root,
-    outDir,
-    clientDir,
-    outPublicDir,
-    assetPrefix,
-    site: run.site,
-    minify: run.minify,
-    isStatic,
-    isDev,
-    routes,
-    statusPages,
-    routeSourceFiles,
-    globalSourceFiles,
-    publicFiles,
-    assets,
-    styleUrls: client.styleUrls,
-    globalStyles,
+    plugins, appCtx: run.appCtx, root, outDir, clientDir, outPublicDir, assetPrefix, site: run.site, minify: run.minify,
+    isStatic, isDev, routes, statusPages, routeSourceFiles, globalSourceFiles, publicFiles, assets, styleUrls: client.styleUrls, globalStyles,
   })
   await host.runBuild()
   restoreCachedPluginAssets(options.cache, clientDir, assets, anyPassSkipped)
-  consolidateStylesheets({ clientDir, assetPrefix, minify: run.minify, routes, statusPages, globalStyles, assets, styleUrls: client.styleUrls })
+  const consolidated = consolidateStylesheets({
+    clientDir, assetPrefix, minify: run.minify, isDev, srcCssToUrl: client.srcCssToUrl, capturePruned: options.cache !== undefined,
+    routes, statusPages, globalStyles, assets, styleUrls: client.styleUrls,
+  })
+  setPrunedClientCss(options.cache, consolidated.pruned)
   await host.precompressOutput()
 
   const manifest: BuildManifest = {
@@ -515,7 +509,7 @@ async function runBuild(run: BuildRun): Promise<BuildManifest> {
     ? islandOrigins(islands, client.islandChunks, graph, root)
     : undefined
 
-  await landBuild(run, { manifest, writeManifest, host, env, assets, builtClientAssets, hasNotFoundFile, metafile: client.metafile, analyzeOrigins, outPublicDir })
+  await landBuild(run, { manifest, writeManifest, host, env, assets, builtClientAssets, consolidatedCssAssets: consolidated.emitted, hasNotFoundFile, metafile: client.metafile, analyzeOrigins, outPublicDir })
   return manifest
 }
 
@@ -526,6 +520,7 @@ interface BuiltOutput {
   env: Parameters<typeof pluginBunPlugins>[0]
   assets: string[]
   builtClientAssets: ReadonlySet<string>
+  consolidatedCssAssets: ReadonlySet<string>
   hasNotFoundFile: boolean
   metafile: Bun.BuildOutput['metafile']
   analyzeOrigins: ReturnType<typeof islandOrigins> | undefined
@@ -553,7 +548,7 @@ function emitBundleAnalysis(run: BuildRun, built: BuiltOutput, clientDir: string
 /** Prerenders, runs the plugins' after-prerender hooks, exports or carries the previous build's dropped files, compiles, then swaps the stage in. */
 async function landBuild(run: BuildRun, built: BuiltOutput): Promise<void> {
   const { options, root, plugins, outDir, assetPrefix, isDev, publicFiles } = run
-  const { manifest, writeManifest, host, env, assets, builtClientAssets, hasNotFoundFile } = built
+  const { manifest, writeManifest, host, env, assets, builtClientAssets, consolidatedCssAssets, hasNotFoundFile } = built
   const clientDir = join(outDir, 'client')
   const isStatic = options.static === true
 
@@ -565,8 +560,14 @@ async function landBuild(run: BuildRun, built: BuiltOutput): Promise<void> {
     : undefined
 
   try {
+    const staticNotFoundOpts = {
+      stageDir: prerenderDir, site: run.site, isDev, manifest, entry: prerendered?.entry,
+      pluginOverride: options.plugins, app: prerendered?.app, errorFor: prerendered?.errorFor, hasNotFoundFile,
+    }
+    if (isStatic)
+      await emitStaticNotFoundPages(staticNotFoundOpts)
     const ranAfterPrerender = await host.runAfterPrerender(isStatic ? prerenderDir : outDir)
-    recordCachedPluginAssets(options.cache, clientDir, assets, builtClientAssets)
+    recordCachedPluginAssets(options.cache, clientDir, assets, builtClientAssets, consolidatedCssAssets)
     await host.precompressOutput()
     if (Object.keys(host.pluginData).length > 0)
       manifest.pluginData = host.pluginData
@@ -574,22 +575,9 @@ async function landBuild(run: BuildRun, built: BuiltOutput): Promise<void> {
 
     if (isStatic) {
       await exportStatic({
-        root: run.root,
-        stageDir: prerenderDir,
-        finalOutDir: run.finalOutDir,
-        outDir,
-        clientDir,
-        assetPrefix,
-        site: run.site,
-        isDev,
-        manifest,
-        entry: prerendered?.entry,
-        pluginOverride: options.plugins,
-        assets,
-        publicFiles,
-        app: prerendered?.app,
-        hasNotFoundFile,
-        stageSuffix: run.stageSuffix,
+        ...staticNotFoundOpts,
+        root: run.root, finalOutDir: run.finalOutDir, outDir, clientDir, assetPrefix, assets, publicFiles,
+        notFoundEmitted: true, stageSuffix: run.stageSuffix,
       })
     }
     else if (prerenderRoutes.length > 0 || ranAfterPrerender) {
@@ -616,6 +604,7 @@ async function landBuild(run: BuildRun, built: BuiltOutput): Promise<void> {
       manifest,
       assetPrefix,
       site: options.site !== undefined ? run.site : undefined,
+      defaultPort: run.defaultPort,
       outfile: compileOutfile(options.compile, root, outDir, run.finalOutDir),
 
       resolvePrunelleSpecifier,

@@ -217,6 +217,16 @@ function resolveRuntimeLocale(
   return { locale: fromLocals ?? i18n?.defaultLocale ?? fallbackLocale, explicitLocale: undefined }
 }
 
+const LIVE_INDEX_TTL_MS = 60_000
+
+function pickLocaleRecord<T>(map: Record<string, T> | undefined, locale: string, defaultLocale: string): T | undefined {
+  if (map === undefined)
+    return undefined
+  const lower = locale.toLowerCase()
+  const primary = lower.split('-')[0] ?? ''
+  return map[locale] ?? map[lower] ?? map[primary] ?? map[defaultLocale]
+}
+
 function createRuntimeIndexLoader(
   api: ServerPluginAPI,
   options: SearchPluginOptions,
@@ -227,14 +237,15 @@ function createRuntimeIndexLoader(
   defaultLocale: string,
 ) {
   const indexCache = new Map<string, SearchIndex>()
+  let liveIndexesCache: { expiresAt: number, promise: Promise<Map<string, SearchIndex>> } | undefined
 
   const readBuiltIndex = (locale: string): SearchIndex | undefined => {
     if (buildData === undefined)
       return undefined
-    const rel = buildData.files[locale]
-      ?? buildData.files[locale.toLowerCase()]
-      ?? buildData.files[locale.toLowerCase().split('-')[0] ?? '']
-      ?? buildData.files[buildData.defaultLocale]
+    const embedded = pickLocaleRecord(buildData.indexes, locale, buildData.defaultLocale)
+    if (embedded !== undefined)
+      return embedded
+    const rel = pickLocaleRecord(buildData.files, locale, buildData.defaultLocale)
     if (rel === undefined)
       return undefined
     const cached = indexCache.get(rel)
@@ -248,19 +259,43 @@ function createRuntimeIndexLoader(
     return parsed
   }
 
-  const buildLiveIndex = async (locale: string): Promise<SearchIndex> => {
+  const computeLiveIndexes = async (locales?: readonly string[]): Promise<Map<string, SearchIndex>> => {
     const colDocs = await collectCollectionDocuments(contentSvc, api.root, i18n, defaultLocale, options, searchRoute)
     const extraDocs = await resolveExtraDocuments(options)
     const transformed = applyTransform([...colDocs, ...extraDocs], options.transformDocument)
-    const indexes = buildLocaleIndexes(transformed, {
-      locales: i18n?.locales ?? [locale],
+    return buildLocaleIndexes(transformed, {
+      locales: locales ?? i18n?.locales,
       defaultLocale,
       maxBodyLength: options.maxBodyLength,
     })
+  }
+
+  const pickLiveLocale = (indexes: Map<string, SearchIndex>, locale: string): SearchIndex => {
+    const lower = locale.toLowerCase()
+    const primary = lower.split('-')[0] ?? ''
     return indexes.get(locale)
-      ?? indexes.get(locale.toLowerCase().split('-')[0] ?? '')
+      ?? indexes.get(lower)
+      ?? indexes.get(primary)
       ?? indexes.get(defaultLocale)
       ?? { version: 1, locale, generatedAt: new Date().toISOString(), documents: [] }
+  }
+
+  const buildLiveIndex = async (locale: string): Promise<SearchIndex> => {
+    if (api.dev) {
+      const indexes = await computeLiveIndexes(i18n?.locales ?? [locale])
+      return pickLiveLocale(indexes, locale)
+    }
+    const now = Date.now()
+    if (liveIndexesCache === undefined || now >= liveIndexesCache.expiresAt) {
+      const promise = computeLiveIndexes().catch((err) => {
+        if (liveIndexesCache?.promise === promise)
+          liveIndexesCache = undefined
+        throw err
+      })
+      liveIndexesCache = { expiresAt: now + LIVE_INDEX_TTL_MS, promise }
+    }
+    const indexes = await liveIndexesCache.promise
+    return pickLiveLocale(indexes, locale)
   }
 
   return async (locale: string): Promise<SearchIndex> => {
@@ -311,11 +346,13 @@ export function search(options: SearchPluginOptions = {}): PrunellePlugin {
       })
 
       const files: Record<string, string> = {}
+      const builtIndexes: Record<string, SearchIndex> = {}
       const locales: string[] = []
       for (const [locale, index] of indexes) {
         const rel = `${indexPath}/${locale}.json`
         ctx.emitPublic(rel, JSON.stringify(index))
         files[locale] = rel
+        builtIndexes[locale] = index
         locales.push(locale)
       }
       locales.sort()
@@ -325,6 +362,7 @@ export function search(options: SearchPluginOptions = {}): PrunellePlugin {
         defaultLocale,
         locales,
         files,
+        indexes: builtIndexes,
       }
       ctx.setData({ ...data })
     },

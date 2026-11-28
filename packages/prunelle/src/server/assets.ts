@@ -34,6 +34,26 @@ export interface PrerenderedSources {
   isFast: (urlPath: string, route: RouteManifestEntry) => boolean
 }
 
+const EXTRA_PRERENDER_MIME: Record<string, string> = {
+  '.htm': 'text/html; charset=utf-8',
+  '.rss': 'application/rss+xml; charset=utf-8',
+  '.atom': 'application/atom+xml; charset=utf-8',
+  '.ics': 'text/calendar; charset=utf-8',
+  '.csv': 'text/csv; charset=utf-8',
+}
+
+function prerenderedMime(ext: string, filePath: string | undefined): string {
+  const mapped = MIME[ext] ?? EXTRA_PRERENDER_MIME[ext]
+  if (mapped !== undefined)
+    return mapped
+  if (filePath !== undefined) {
+    const probed = Bun.file(filePath).type
+    if (probed && probed !== 'application/octet-stream')
+      return probed
+  }
+  return 'application/octet-stream'
+}
+
 const embedded = (body: EmbeddedBody): FileSource => typeof body === 'string' ? { path: body } : { bytes: body }
 
 
@@ -102,6 +122,12 @@ export function createAssets(options: AssetsOptions) {
     }))
   }
 
+  const nonHtmlSecurity: Record<string, string> = {}
+  for (const [k, v] of Object.entries(securityRecord)) {
+    if (k !== 'content-security-policy')
+      nonHtmlSecurity[k] = v
+  }
+
   // Prerendered pages (zero-copy file paths preferred; raw HTML strings supported). `fast` holds those nothing may intercept.
   function collectPrerendered(routes: readonly RouteManifestEntry[], sources: PrerenderedSources): { all: Map<string, ServedFile>, fast: Map<string, ServedFile> } {
     const all = new Map<string, ServedFile>()
@@ -115,13 +141,19 @@ export function createAssets(options: AssetsOptions) {
         const source: FileSource | undefined = filePath !== undefined ? { path: filePath } : html !== undefined ? { text: html } : undefined
         if (source === undefined)
           continue
+        const ext = extname(relHtml).toLowerCase()
+        const isHtml = ext === '.html' || ext === '.htm' || (ext === '' && html !== undefined)
         const sidecars = sidecarsOf(sources.prerenderedFiles, relHtml)
+        const type = isHtml ? 'text/html; charset=utf-8' : prerenderedMime(ext, filePath)
+        const headers = isHtml
+          ? sources.htmlHeaders(route, urlPath)
+          : { 'content-type': type, ...nonHtmlSecurity }
         const entry = servedFile({
           key: `pre:${urlPath}`,
           source,
           etag: sources.prerenderedEtags[relHtml],
-          headers: sources.htmlHeaders(route, urlPath),
-          compressible: sidecars.br === undefined && sidecars.gz === undefined && compressCache !== undefined,
+          headers,
+          compressible: sidecars.br === undefined && sidecars.gz === undefined && (isHtml ? compressCache !== undefined : compressible(type)),
           ...sidecars,
         })
         all.set(urlPath, entry)

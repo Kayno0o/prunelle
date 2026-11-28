@@ -164,6 +164,138 @@ function emitDomExprAttr(
   return ''
 }
 
+function emitInnerHtmlOp(ctx: ElementAttrCompileContext, attr: Extract<Node, { type: 'JSXAttribute' }>, targetOps: string[]): void {
+  const { elVar, scopeRewrites, use, compileExpression } = ctx
+  if (attr.value?.type === 'Literal') {
+    targetOps.push(`${use('setInnerHtml')}(${elVar}, ${JSON.stringify(String(attr.value.value))});`)
+  }
+  else if (attr.value?.type === 'JSXExpressionContainer' && attr.value.expression.type !== 'JSXEmptyExpression') {
+    const expr = attr.value.expression
+    targetOps.push(wrapDomOp(`${use('setInnerHtml')}(${elVar}, ${compileExpression(expr, scopeRewrites)})`, isStaticDomExpr(expr, scopeRewrites), use))
+  }
+}
+
+function emitRefOp(ctx: ElementAttrCompileContext, expr: Node, targetOps: string[]): void {
+  const { elVar, scopeRewrites, compileExpression } = ctx
+  const refCode = compileExpression(expr, scopeRewrites)
+  const unwrapped = unwrapTsExpr(expr)
+  if (unwrapped.type === 'ArrowFunctionExpression' || unwrapped.type === 'FunctionExpression')
+    targetOps.push(`(${refCode})(${elVar});`)
+  else
+    targetOps.push(`(${refCode})?.(${elVar});`)
+}
+
+function scanSpreadSpecialIndices(attrs: readonly JSXElement['openingElement']['attributes'][number][]): {
+  lastSpreadIdx: number
+  lastInnerHtmlIdx: number
+  lastRefIdx: number
+} {
+  let lastSpreadIdx = -1
+  let lastInnerHtmlIdx = -1
+  let lastRefIdx = -1
+  for (let i = 0; i < attrs.length; i++) {
+    const attr = attrs[i]!
+    if (attr.type === 'JSXSpreadAttribute') {
+      lastSpreadIdx = i
+    }
+    else {
+      const rawName = jsxTagName(attr.name)
+      if (rawName === 'innerHTML')
+        lastInnerHtmlIdx = i
+      else if (rawName === 'ref')
+        lastRefIdx = i
+    }
+  }
+  return { lastSpreadIdx, lastInnerHtmlIdx, lastRefIdx }
+}
+
+function compileSpreadAttributes(ctx: ElementAttrCompileContext, isSelect: boolean): string {
+  const { el, elVar, scopeRewrites, ops, postChildOps, use, freshVar, compileExpression } = ctx
+  const attrs = el.openingElement.attributes
+  const entries: string[] = []
+  const preSpreadOps: string[] = []
+  let soleSpreadExpr: string | undefined
+  const { lastSpreadIdx, lastInnerHtmlIdx, lastRefIdx } = scanSpreadSpecialIndices(attrs)
+
+  let innerHtmlAttr: Extract<Node, { type: 'JSXAttribute' }> | undefined
+  let innerHtmlAfterSpread = false
+  let postSpreadRef: Node | undefined
+
+  for (let i = 0; i < attrs.length; i++) {
+    const attr = attrs[i]!
+    if (attr.type === 'JSXSpreadAttribute') {
+      const argCode = compileExpression(attr.argument, scopeRewrites)
+      if (attrs.length === 1)
+        soleSpreadExpr = argCode
+      entries.push(`...(${argCode})`)
+      continue
+    }
+    const rawName = jsxTagName(attr.name)
+    if (rawName === 'key' || rawName === '$hydrate')
+      continue
+
+    if (rawName === 'innerHTML') {
+      if (i === lastInnerHtmlIdx) {
+        innerHtmlAttr = attr
+        innerHtmlAfterSpread = i > lastSpreadIdx
+      }
+      continue
+    }
+
+    if (rawName === 'ref') {
+      if (i !== lastRefIdx && lastRefIdx > lastSpreadIdx)
+        continue
+      if (attr.value?.type === 'JSXExpressionContainer' && attr.value.expression.type !== 'JSXEmptyExpression') {
+        const expr = attr.value.expression
+        const unwrapped = unwrapTsExpr(expr)
+        const isInlineFn = unwrapped.type === 'ArrowFunctionExpression' || unwrapped.type === 'FunctionExpression'
+        if (i > lastSpreadIdx && (isInlineFn || isStaticPropExpr(expr, scopeRewrites))) {
+          entries.push('ref: undefined')
+          postSpreadRef = expr
+        }
+        else if (isInlineFn) {
+          const refVar = freshVar('_r')
+          preSpreadOps.push(`const ${refVar} = ${compileExpression(expr, scopeRewrites)};`)
+          entries.push(`ref: ${refVar}`)
+        }
+        else {
+          entries.push(`ref: ${compileExpression(expr, scopeRewrites)}`)
+        }
+      }
+      continue
+    }
+
+    const name = rawName === 'className' ? 'class' : rawName === 'htmlFor' ? 'for' : rawName
+    const isEvent = EVENT_ATTR.test(rawName)
+    if (!isEvent && isBlockedAttr(name))
+      continue
+
+    const propName = isEvent ? rawName : name
+    const propKey = /^[A-Za-z_$][\w$]*$/.test(propName) ? propName : JSON.stringify(propName)
+    if (attr.value === null)
+      entries.push(`${propKey}: true`)
+    else if (attr.value.type === 'Literal')
+      entries.push(`${propKey}: ${JSON.stringify(attr.value.value)}`)
+    else if (attr.value.type === 'JSXExpressionContainer' && attr.value.expression.type !== 'JSXEmptyExpression')
+      entries.push(`${propKey}: ${compileExpression(attr.value.expression, scopeRewrites)}`)
+  }
+
+  const targetOps = isSelect ? postChildOps : ops
+  for (const op of preSpreadOps)
+    targetOps.push(op)
+  if (innerHtmlAttr !== undefined && !innerHtmlAfterSpread)
+    emitInnerHtmlOp(ctx, innerHtmlAttr, targetOps)
+  if (soleSpreadExpr !== undefined)
+    targetOps.push(`${use('spread')}(${elVar}, () => (${soleSpreadExpr}));`)
+  else if (entries.length > 0)
+    targetOps.push(`${use('spread')}(${elVar}, () => ({ ${entries.join(', ')} }));`)
+  if (innerHtmlAttr !== undefined && innerHtmlAfterSpread)
+    emitInnerHtmlOp(ctx, innerHtmlAttr, targetOps)
+  if (postSpreadRef !== undefined)
+    emitRefOp(ctx, postSpreadRef, targetOps)
+  return ''
+}
+
 /** Compiles an HTML/SVG element's attributes, returning the static attribute HTML fragment and pushing DOM ops. */
 export function compileElementAttributes(ctx: ElementAttrCompileContext): string {
   const { el, tag, elVar, scopeRewrites, ops, postChildOps, delegatedEvents, use, freshVar, compileExpression } = ctx
@@ -172,59 +304,11 @@ export function compileElementAttributes(ctx: ElementAttrCompileContext): string
   const isFormValueEl = tag === 'textarea' || tag === 'select'
   const isSelect = tag === 'select'
 
-  if (hasSpread) {
-    // Plain object spread inside `spread()`'s reactive effect preserves JSX right-to-left precedence,
-    // tracks reactive props/getters, avoids double-binding events, and avoids pulling in `mergeProps`.
-    const entries: string[] = []
-    let soleSpreadExpr: string | undefined
-
-    for (const attr of attrs) {
-      if (attr.type === 'JSXSpreadAttribute') {
-        const argCode = compileExpression(attr.argument, scopeRewrites)
-        if (attrs.length === 1)
-          soleSpreadExpr = argCode
-        entries.push(`...(${argCode})`)
-        continue
-      }
-      const rawName = jsxTagName(attr.name)
-      if (rawName === 'key' || rawName === '$hydrate')
-        continue
-
-      if (rawName === 'innerHTML') {
-        if (attr.value?.type === 'Literal') {
-          ops.push(`${use('setInnerHtml')}(${elVar}, ${JSON.stringify(String(attr.value.value))});`)
-        }
-        else if (attr.value?.type === 'JSXExpressionContainer' && attr.value.expression.type !== 'JSXEmptyExpression') {
-          const expr = attr.value.expression
-          ops.push(wrapDomOp(`${use('setInnerHtml')}(${elVar}, ${compileExpression(expr, scopeRewrites)})`, isStaticDomExpr(expr, scopeRewrites), use))
-        }
-        continue
-      }
-
-      const name = rawName === 'className' ? 'class' : rawName === 'htmlFor' ? 'for' : rawName
-      const isEvent = EVENT_ATTR.test(rawName)
-      if (!isEvent && rawName !== 'ref' && isBlockedAttr(name))
-        continue
-
-      const propName = isEvent || rawName === 'ref' ? rawName : name
-      const propKey = /^[A-Za-z_$][\w$]*$/.test(propName) ? propName : JSON.stringify(propName)
-      if (attr.value === null)
-        entries.push(`${propKey}: true`)
-      else if (attr.value.type === 'Literal')
-        entries.push(`${propKey}: ${JSON.stringify(attr.value.value)}`)
-      else if (attr.value.type === 'JSXExpressionContainer' && attr.value.expression.type !== 'JSXEmptyExpression')
-        entries.push(`${propKey}: ${compileExpression(attr.value.expression, scopeRewrites)}`)
-    }
-
-    const targetOps = isSelect ? postChildOps : ops
-    if (soleSpreadExpr !== undefined)
-      targetOps.push(`${use('spread')}(${elVar}, () => (${soleSpreadExpr}));`)
-    else if (entries.length > 0)
-      targetOps.push(`${use('spread')}(${elVar}, () => ({ ${entries.join(', ')} }));`)
-    return ''
-  }
+  if (hasSpread)
+    return compileSpreadAttributes(ctx, isSelect)
 
   let html = ''
+  let lastInnerHtml: Extract<Node, { type: 'JSXAttribute' }> | undefined
   for (const attr of attrs) {
     if (attr.type === 'JSXSpreadAttribute')
       continue
@@ -233,26 +317,13 @@ export function compileElementAttributes(ctx: ElementAttrCompileContext): string
       continue
 
     if (rawName === 'ref') {
-      if (attr.value?.type === 'JSXExpressionContainer' && attr.value.expression.type !== 'JSXEmptyExpression') {
-        const expr = attr.value.expression
-        const refCode = compileExpression(expr, scopeRewrites)
-        const unwrapped = unwrapTsExpr(expr)
-        if (unwrapped.type === 'ArrowFunctionExpression' || unwrapped.type === 'FunctionExpression')
-          ops.push(`(${refCode})(${elVar});`)
-        else
-          ops.push(`(${refCode})?.(${elVar});`)
-      }
+      if (attr.value?.type === 'JSXExpressionContainer' && attr.value.expression.type !== 'JSXEmptyExpression')
+        emitRefOp(ctx, attr.value.expression, ops)
       continue
     }
 
     if (rawName === 'innerHTML') {
-      if (attr.value?.type === 'Literal') {
-        ops.push(`${use('setInnerHtml')}(${elVar}, ${JSON.stringify(String(attr.value.value))});`)
-      }
-      else if (attr.value?.type === 'JSXExpressionContainer' && attr.value.expression.type !== 'JSXEmptyExpression') {
-        const expr = attr.value.expression
-        ops.push(wrapDomOp(`${use('setInnerHtml')}(${elVar}, ${compileExpression(expr, scopeRewrites)})`, isStaticDomExpr(expr, scopeRewrites), use))
-      }
+      lastInnerHtml = attr
       continue
     }
 
@@ -305,6 +376,8 @@ export function compileElementAttributes(ctx: ElementAttrCompileContext): string
       html += emitDomExprAttr(ctx, name, attr.value.expression, isSelect)
     }
   }
+  if (lastInnerHtml !== undefined)
+    emitInnerHtmlOp(ctx, lastInnerHtml, ops)
   return html
 }
 

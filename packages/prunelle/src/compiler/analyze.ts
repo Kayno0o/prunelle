@@ -487,9 +487,9 @@ function scanBody(program: Program, filename: string, code: string, imports: Imp
       }
       else if (node.type === 'JSXOpeningElement') {
         scanOpeningElement(node, binding, body, imports, filename)
-        const root = jsxTagName(node.name).split('.')[0]!
-        if (isComponentTag(root))
-          ref(binding, root, node.start)
+        const tag = jsxTagName(node.name)
+        if (isComponentTag(tag))
+          ref(binding, tag.split('.')[0]!, node.start)
       }
       else if (node.type === 'MemberExpression' && !node.computed && node.object.type === 'Identifier' && freeIds.has(node.object.start) && node.property.type === 'Identifier') {
         memberObjStarts.add(node.object.start)
