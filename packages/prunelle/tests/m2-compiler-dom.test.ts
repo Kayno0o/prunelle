@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { compileDom, compileSsr } from '../src/compiler/index'
+import { analyzeModule, compileDom, compileSsr } from '../src/compiler/index'
 import * as domExtras from '../src/dom/extras'
 import { insert, show } from '../src/dom/extras'
 import * as domCore from '../src/dom/index'
@@ -543,5 +543,106 @@ describe('#156 prop primitive analysis does not leak across components in one fi
     finally {
       await GlobalRegistrator.unregister()
     }
+  })
+})
+
+describe('#157 handlers passed through prop spreads', () => {
+  it('marks a DOM element spreading an object with on* or ref as interactive', () => {
+    const inlineObj = `export default function Page() { return <button {...{ onClick: () => 1 }}>x</button> }`
+    const a1 = analyzeModule('Inline.tsx', inlineObj)
+    expect(a1.isInteractive).toBe(true)
+    expect(a1.interactiveReason).toBe('uses onClick')
+    expect(a1.warnings).toEqual([])
+
+    const shorthand = `export default function Page() { const onClick = () => 1; return <button {...{ onClick }}>x</button> }`
+    const a2 = analyzeModule('Short.tsx', shorthand)
+    expect(a2.isInteractive).toBe(true)
+    expect(a2.interactiveReason).toBe('uses onClick')
+
+    const localVar = `export default function Page() { const attrs = { ref: (el: Element) => el }; return <div {...attrs} /> }`
+    const a3 = analyzeModule('Local.tsx', localVar)
+    expect(a3.isInteractive).toBe(true)
+    expect(a3.interactiveReason).toBe('uses ref')
+
+    const conditional = `export default function Page({ ok }: { ok: boolean }) { return <button {...(ok ? { onClick: () => 1 } : {})}>x</button> }`
+    expect(analyzeModule('Cond.tsx', conditional).isInteractive).toBe(true)
+
+    // Plain static spread without handlers stays static (0 KB JS).
+    const plain = `export default function Page() { return <button {...{ type: 'button', class: 'btn' }}>x</button> }`
+    const aPlain = analyzeModule('Plain.tsx', plain)
+    expect(aPlain.isInteractive).toBe(false)
+    expect(aPlain.warnings).toEqual([])
+  })
+
+  it('warns when a static component spreading {...props} or {...rest} receives a handler or ref from non-interactive code', () => {
+    const directProps = `
+      function Btn(props: Record<string, unknown>) { return <button {...props}>x</button> }
+      export default function Page() { return <Btn onClick={() => 1} /> }
+    `
+    const a1 = analyzeModule('X.tsx', directProps)
+    expect(a1.warnings.length).toBe(1)
+    expect(a1.warnings[0]!.message).toContain('"onClick"')
+    expect(a1.warnings[0]!.message).toContain('<Btn>')
+
+    const restAfterDestructure = `
+      function Btn({ label, ...rest }: { label: string, [k: string]: unknown }) { return <button {...rest}>{label}</button> }
+      export default function Page() { return <Btn label="Go" onClick={() => 1} /> }
+    `
+    const a2 = analyzeModule('Rest.tsx', restAfterDestructure)
+    expect(a2.warnings.length).toBe(1)
+    expect(a2.warnings[0]!.message).toContain('"onClick"')
+    expect(a2.warnings[0]!.message).toContain('<Btn>')
+
+    const spreadHandler = `
+      function Btn(props: Record<string, unknown>) { return <button {...props}>x</button> }
+      export default function Page() { return <Btn {...{ onClick: () => 1 }} /> }
+    `
+    const a3 = analyzeModule('Spread.tsx', spreadHandler)
+    expect(a3.warnings.length).toBe(1)
+    expect(a3.warnings[0]!.message).toContain('"onClick"')
+    expect(a3.warnings[0]!.message).toContain('<Btn>')
+
+    const refProp = `
+      function Btn(props: Record<string, unknown>) { return <button {...props}>x</button> }
+      export default function Page() { return <Btn ref={(el: Element) => el} /> }
+    `
+    const a4 = analyzeModule('Ref.tsx', refProp)
+    expect(a4.warnings.length).toBe(1)
+    expect(a4.warnings[0]!.message).toContain('"ref"')
+    expect(a4.warnings[0]!.message).toContain('<Btn>')
+  })
+
+  it('tracks prop spreads transitively across two levels of components', () => {
+    const twoLevels = `
+      function RawBtn(props: Record<string, unknown>) { return <button {...props}>x</button> }
+      function Btn({ label, ...rest }: { label: string, [k: string]: unknown }) { return <RawBtn {...rest}>{label}</RawBtn> }
+      export default function Page() { return <Btn label="Go" onClick={() => 1} /> }
+    `
+    const a = analyzeModule('Two.tsx', twoLevels)
+    expect(a.warnings.length).toBe(1)
+    expect(a.warnings[0]!.message).toContain('"onClick"')
+    expect(a.warnings[0]!.message).toContain('<Btn>')
+  })
+
+  it('emits no warning when a spreading component is rendered statically without handlers or inside an island', () => {
+    const staticOnly = `
+      function Btn(props: Record<string, unknown>) { return <button {...props}>x</button> }
+      export default function Page() { return <Btn type="submit" /> }
+    `
+    const a1 = analyzeModule('Static.tsx', staticOnly)
+    expect(a1.isInteractive).toBe(false)
+    expect(a1.warnings).toEqual([])
+
+    const inIsland = `
+      import { signal } from 'prunelle'
+      function Btn(props: Record<string, unknown>) { return <button {...props}>x</button> }
+      export default function Counter() {
+        const n = signal(0)
+        return <Btn onClick={() => n.value++}>{n.value}</Btn>
+      }
+    `
+    const a2 = analyzeModule('Island.tsx', inIsland)
+    expect(a2.isInteractive).toBe(true)
+    expect(a2.warnings).toEqual([])
   })
 })

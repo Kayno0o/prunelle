@@ -19,6 +19,8 @@ import { walkScoped } from './scope'
 import { calleeName, createExprContext, decodeHtmlEntities, EVENT_ATTR, formatCodeFrame, formatDiagnostic, formatLoc, isComponentTag, isJsxNode, jsxTagName, resolvePrunelleTag, unwrapTsExpr } from './shared'
 import { checkBodyPropsDestructure } from './props-body'
 import { checkBareSignals } from './signal-reads'
+import type { BindingUnit } from './spread-handlers'
+import { bindingUnits, checkStaticSpreadHandlers, collectUnitInits, findSpreadInteractiveAttr } from './spread-handlers'
 
 const REACTIVE_IMPORTS = new Set(['signal', 'computed', 'effect', 'onMount', 'onCleanup', 'selector', 'store', 'useAction'])
 // Primitives whose result is reactive state another module can import and read.
@@ -392,42 +394,6 @@ function scanExportedDeclaration(scan: DeclarationScan, decl: NonNullable<Export
   }
 }
 
-// A module's body as top-level bindings, each with the node holding its code; module-level statements go under ''.
-function bindingUnits(program: Program): { name: string, node: Node }[] {
-  const units: { name: string, node: Node }[] = []
-  const add = (node: Node): void => {
-    if (node.type.startsWith('TS'))
-      return
-    if ((node.type === 'FunctionDeclaration' || node.type === 'ClassDeclaration') && node.id !== null) {
-      units.push({ name: node.id.name, node })
-    }
-    else if (node.type === 'VariableDeclaration') {
-      for (const d of node.declarations)
-        units.push({ name: d.id.type === 'Identifier' ? d.id.name : '', node: d })
-    }
-    else {
-      units.push({ name: '', node })
-    }
-  }
-  for (const stmt of program.body) {
-    if (stmt.type === 'ExportNamedDeclaration') {
-      if (stmt.declaration !== null)
-        add(stmt.declaration)
-    }
-    else if (stmt.type === 'ExportDefaultDeclaration') {
-      const decl = unwrapTsExpr(stmt.declaration)
-      if ((decl.type === 'FunctionDeclaration' || decl.type === 'ClassDeclaration') && decl.id !== null)
-        add(decl)
-      else if (decl.type !== 'Identifier')
-        units.push({ name: 'default', node: decl })
-    }
-    else if (stmt.type !== 'ImportDeclaration') {
-      add(stmt)
-    }
-  }
-  return units
-}
-
 /** What the walk over a module's body finds. */
 interface BodyScan {
   hasJsx: boolean
@@ -437,14 +403,15 @@ interface BodyScan {
   jsxTags: Set<string>
   dynamicImports: { source: string, start: number }[]
   bindings: BindingFacts[]
+  units: BindingUnit[]
 }
 
 const TS_EXPR_WRAPPERS = new Set(['TSAsExpression', 'TSNonNullExpression', 'TSSatisfiesExpression', 'TSTypeAssertion', 'TSInstantiationExpression'])
 
 // Walks each top-level binding for JSX, mistakes, action() placement and what makes it run in the browser.
 function scanBody(program: Program, filename: string, code: string, imports: ImportScan, decls: DeclarationScan, warnings: CompilerWarning[], loadCode: ReadonlySet<Node>): BodyScan {
-  const body: BodyScan = { hasJsx: false, usesRenderContext: imports.usesRenderContext, deferredIslandTags: new Set(), hydrateModes: new Set(), jsxTags: new Set(), dynamicImports: [], bindings: [] }
   const units = bindingUnits(program)
+  const body: BodyScan = { hasJsx: false, usesRenderContext: imports.usesRenderContext, deferredIslandTags: new Set(), hydrateModes: new Set(), jsxTags: new Set(), dynamicImports: [], bindings: [], units }
   const tracked = new Set(units.map(u => u.name))
   for (const imp of imports.imports) {
     for (const spec of imp.specifiers)
@@ -481,6 +448,7 @@ function scanBody(program: Program, filename: string, code: string, imports: Imp
       },
     })
     const isLoadUnit = loadCode.has(unit.node) || (unit.node.type === 'VariableDeclarator' && unit.node.init !== null && loadCode.has(unit.node.init))
+    const unitInits = collectUnitInits(unit.node, decls.localInits)
     walk(unit.node, (node): boolean | void => {
       if (node.type.startsWith('TS') && !TS_EXPR_WRAPPERS.has(node.type))
         return false
@@ -497,7 +465,7 @@ function scanBody(program: Program, filename: string, code: string, imports: Imp
           body.dynamicImports.push({ source: src, start: node.start })
       }
       else if (node.type === 'JSXOpeningElement') {
-        scanOpeningElement(node, binding, body, imports, filename)
+        scanOpeningElement(node, binding, body, imports, unitInits, filename)
         const tag = jsxTagName(node.name)
         if (isComponentTag(tag))
           ref(binding, tag.split('.')[0]!, node.start)
@@ -516,7 +484,7 @@ function scanBody(program: Program, filename: string, code: string, imports: Imp
   return body
 }
 
-function scanOpeningElement(node: Extract<Node, { type: 'JSXOpeningElement' }>, binding: BindingFacts, body: BodyScan, imports: ImportScan, filename: string): void {
+function scanOpeningElement(node: Extract<Node, { type: 'JSXOpeningElement' }>, binding: BindingFacts, body: BodyScan, imports: ImportScan, unitInits: ReadonlyMap<string, Node>, filename: string): void {
   const tag = jsxTagName(node.name)
   const isComponent = isComponentTag(tag)
   if (isComponent) {
@@ -531,7 +499,15 @@ function scanOpeningElement(node: Extract<Node, { type: 'JSXOpeningElement' }>, 
     }
   }
   for (const attr of node.attributes) {
-    if (attr.type !== 'JSXAttribute' || attr.name.type !== 'JSXIdentifier')
+    if (attr.type === 'JSXSpreadAttribute') {
+      if (!isComponent && tag !== '') {
+        const found = findSpreadInteractiveAttr(attr.argument, unitInits)
+        if (found !== undefined)
+          binding.fact ??= { reason: `uses ${found}`, offset: attr.start }
+      }
+      continue
+    }
+    if (attr.name.type !== 'JSXIdentifier')
       continue
     const attrName = attr.name.name
     if (isComponent && attrName === '$hydrate') {
@@ -624,8 +600,10 @@ export function analyzeModule(filename: string, code: string, program: Program =
   }
   const hasAsyncDefault = decls.hasAsyncDefault || (decls.defaultLocal !== undefined && decls.asyncLocals.has(decls.defaultLocal))
   const interactivity = resolveInteractivity(body.bindings, decls.exportLocals)
-  if (body.hasJsx)
+  if (body.hasJsx) {
     checkBodyPropsDestructure(program, code, interactivity.browserSpans, jsxNodes, filename, warnings)
+    checkStaticSpreadHandlers(body.units, decls.localInits, interactivity, filename, warnings)
+  }
   const page = interactivity.exports.get('default')
   if (hasAsyncDefault && page?.interactive === true)
     guarded(page.offset ?? 0, () => { throw asyncInteractiveError(filename, page.reason, page.offset) })
