@@ -81,7 +81,8 @@ export function Notice(props: BoxProps & { tone?: Tone | undefined, role?: 'stat
 /** Zero-JS form field wrapper that auto-wires `for`, `aria-describedby`, `aria-invalid`, hints, and action errors. */
 export interface FieldProps {
   id: string
-  label: string
+  /** Text or markup; it sits inside the `<label for>` that names the control. */
+  label: PrunelleChild
   hint?: string | undefined
   error?: string | undefined
   required?: boolean | undefined

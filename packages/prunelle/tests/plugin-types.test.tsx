@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { createAuth, memoryAuthStore } from '../../plugin-auth/src/index'
 import { content, defineCollection } from '../../plugin-content/src/index'
 import { Icon } from '../../plugin-icons/src/index'
+import { Checkbox, Field, Progress, RadioGroup, Switch } from '../../ui/src/index'
 import { createRooms } from '../../plugin-live/src/index'
 import { mcp, mcpTool } from '../../plugin-mcp/src/index'
 import { action } from '../src/server/action'
@@ -344,5 +345,20 @@ describe('services are typed by their key (#3579)', () => {
     // @ts-expect-error `path` mounts an endpoint, which needs `member`
     expect(() => createRooms({ path: '/api/live' })).toThrow('@prunellejs/live: createRooms({ path: \'/api/live\' }) needs member(ctx), the member each stream joins as')
     expect(createRooms({ pingMs: 0 } as never).name).toBe('@prunellejs/live')
+  })
+})
+
+describe('@prunellejs/ui labels take a node (#250)', () => {
+  it('types a Checkbox, Switch, RadioGroup option and Field label as a string or markup, and refuses markup on a Progress', () => {
+    const elements = [
+      <Checkbox name="consent" label={<>I accept the <a href="/privacy">privacy policy</a></>} />,
+      <Switch name="news" label="News" />,
+      <Switch name="news" label={<em>News</em>} />,
+      <RadioGroup name="p" options={[{ value: 'a', label: <strong>A</strong> }, { value: 'b', label: 'B' }]} />,
+      <Field id="mail" label={<>Email <small>(work)</small></>}><input id="mail" /></Field>,
+      // @ts-expect-error Progress names a native <progress> through aria-label: text only
+      <Progress label={<b>Loading</b>} />,
+    ]
+    expect(elements).toHaveLength(6)
   })
 })

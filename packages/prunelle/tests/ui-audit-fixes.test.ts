@@ -254,3 +254,40 @@ export default function Page() {
     expect((globalThis as Record<symbol, unknown>)[Symbol.for('pru.ui.toasts')]).toBeUndefined()
   })
 })
+
+describe('#250 @prunellejs/ui labels take a node', () => {
+  test('a Checkbox, Switch, RadioGroup option and Field label keeps its markup inside the control label', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'prunelle-250-label-'))
+    try {
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      writeFileSync(join(dir, 'src/routes/index.tsx'), `
+import { Checkbox, Field, RadioGroup, Switch } from ${JSON.stringify(UI_MOD)}
+export default function Page() {
+  return (
+    <form>
+      <Checkbox name="consent" label={<>I accept the <a href="/privacy">privacy policy</a></>} />
+      <Switch name="news" label={<em>News</em>} />
+      <RadioGroup name="p" legend="Plan" options={[{ value: 'a', label: <strong>Plain</strong> }, { value: 'b', label: 'Text' }]} />
+      <Field id="mail" label={<>Email <small>(work)</small></>}>
+        <input id="mail" name="mail" />
+      </Field>
+      <Checkbox name="plain" label="Plain text" />
+    </form>
+  )
+}
+`)
+      await build({ root: dir, prerender: false })
+      const app = await createServer({ root: dir })
+      const html = await (await app.handle(new Request('http://localhost/'))).text()
+
+      expect(html).toMatch(/<label data-ui="checkbox"[^>]*><input [^>]*name="consent"[^>]*><span data-part="label">I accept the <a href="\/privacy">privacy policy<\/a><\/span><\/label>/)
+      expect(html).toContain('<span data-part="label"><em>News</em></span>')
+      expect(html).toContain('<span data-part="label"><strong>Plain</strong></span>')
+      expect(html).toMatch(/<label data-part="label" for="mail">Email <small>\(work\)<\/small><\/label>/)
+      expect(html).toContain('<span data-part="label">Plain text</span>')
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})

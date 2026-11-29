@@ -150,7 +150,8 @@ export interface CheckControlProps {
   id?: string | undefined
   name?: string | undefined
   value?: string | undefined
-  label: string
+  /** Text or markup (a link to the privacy policy); it sits inside the wrapping `<label>`, so it names the control. */
+  label: PrunelleChild
   checked?: boolean | undefined
   disabled?: boolean | undefined
   class?: string | undefined
@@ -178,7 +179,7 @@ export function Switch({ id, name, value, label, checked, disabled, class: cls, 
 
 export interface RadioOption {
   value: string
-  label: string
+  label: PrunelleChild
   hint?: string | undefined
   disabled?: boolean | undefined
 }
