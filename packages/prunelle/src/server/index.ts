@@ -27,7 +27,7 @@ import { createActionRegistry } from './action-registry'
 import { createAssets } from './assets'
 import { CompressionCache, maybeCompressResponse } from './compress'
 import { normalizeConsentConfig } from './consent'
-import { devFromEnv } from './env'
+import { devFromEnv, nodeEnv } from './env'
 import { createDocumentHooks, createHtmlHeaders, withPluginHtmlCsp } from './document'
 import { createErrorNotifier, createFallbackPages, devErrorResponse } from './errors'
 import { collectHealthChecks, createHealthHandler, createRequestIdResolver, createTiming, formatServerTiming, runTimedChain, withRequestId } from './health'
@@ -157,6 +157,7 @@ interface ActionDispatcherDeps {
   rewrites: readonly ((pathname: string, ctx: RequestContext) => string | undefined)[]
   trustedOrigins: Set<string> | undefined
   trustProxy: TrustProxy
+  httpsSite: boolean
   consent: NormalizedConsentConfig | undefined
   rateLimits: RateLimitStore
   isDev: boolean
@@ -168,7 +169,7 @@ interface ActionDispatcherDeps {
 }
 
 function createActionDispatcher(deps: ActionDispatcherDeps) {
-  const { actions, rewrites, trustedOrigins, trustProxy, consent, rateLimits, isDev, refuseCrossSite, checkBodyLimit, finish, notifyError, renderError } = deps
+  const { actions, rewrites, trustedOrigins, trustProxy, httpsSite, consent, rateLimits, isDev, refuseCrossSite, checkBodyLimit, finish, notifyError, renderError } = deps
   const limiters = new WeakMap<RegisteredAction['act'], RateLimiter>()
   const limiterFor = (act: RegisteredAction['act']): RateLimiter | undefined => {
     if (act.rateLimit === undefined)
@@ -202,7 +203,7 @@ function createActionDispatcher(deps: ActionDispatcherDeps) {
       req = checked
     }
     const { act, middlewares } = registeredAction
-    const { ctx, cookieStore } = existing ?? makeRequestContext(req, {}, { trustProxy, remoteIp, url, consent, requestId })
+    const { ctx, cookieStore } = existing ?? makeRequestContext(req, {}, { trustProxy, httpsSite, remoteIp, url, consent, requestId })
     ctx.request = req
     if (existing === undefined && rewrites.length > 0) {
       for (const rewrite of rewrites)
@@ -286,16 +287,26 @@ function createNotFoundRenderer(deps: NotFoundRendererDeps) {
 }
 
 /** The security headers every response carries, and the helpers that put them on a response built without them. */
-function createSecurityResponders(security: EmbeddedServerConfig['security'], trustProxy: TrustProxy, isDev: boolean) {
+function createSecurityResponders(security: EmbeddedServerConfig['security'], trustProxy: TrustProxy, isDev: boolean, site: string | undefined) {
+  // An https `site` says the app is served over https, whatever a proxy the server does not trust leaves in the request.
+  const httpsSite = site?.startsWith('https://') === true
   const securityEntries = buildSecurityHeaderEntries(security)
   const securityRecord: Record<string, string> = Object.fromEntries(securityEntries)
   const nosniffHeader: Record<string, string> = security !== false && (security?.contentTypeOptions ?? true) ? { 'x-content-type-options': 'nosniff' } : {}
   const hstsValue = resolveHstsValue(security)
-  const withHsts = (res: Response, request: Request): Response => applyHstsHeader(res, request, hstsValue, trustProxy, isDev)
+  // Every response passes here, so it is where a production server first sees it runs behind a proxy it does not trust.
+  let proxyChecked = trustProxy !== false || isDev || nodeEnv() !== 'production'
+  const withHsts = (res: Response, request: Request): Response => {
+    if (!proxyChecked && request.headers.has('x-forwarded-proto')) {
+      proxyChecked = true
+      console.warn('prunelle: a request came through a proxy (it carries x-forwarded-proto) but trustProxy is off, so ctx.ip and rate limits see the proxy\'s address and https is known from site alone: set trustProxy in prunelle.config.ts to the proxy the server runs behind.')
+    }
+    return applyHstsHeader(res, request, hstsValue, trustProxy, isDev, undefined, httpsSite)
+  }
   // The one way out of every response not built with the security headers already in place.
   const finish = (res: Response, request: Request, cookieStore?: CookieStore, requestId?: string, serverTiming?: string): Response =>
     withHsts(finalizeResponse(res, cookieStore, securityEntries, requestId, serverTiming), request)
-  return { securityRecord, nosniffHeader, withHsts, finish, serverError: makeServerError(securityRecord), fileGone: makeFileGone(securityRecord) }
+  return { httpsSite, securityRecord, nosniffHeader, withHsts, finish, serverError: makeServerError(securityRecord), fileGone: makeFileGone(securityRecord) }
 }
 
 export async function createServerFromEmbedded(config: EmbeddedServerConfig): Promise<PrunelleApp> {
@@ -320,7 +331,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
   const document = createDocumentHooks({ plugins, lang, trustProxy, notifyError })
   const { hasHeadHooks, hasHtmlTransformers, resolveDocumentHead, applyHtmlTransforms } = document
 
-  const { securityRecord, nosniffHeader, withHsts, finish, serverError, fileGone } = createSecurityResponders(security, trustProxy, isDev)
+  const { httpsSite, securityRecord, nosniffHeader, withHsts, finish, serverError, fileGone } = createSecurityResponders(security, trustProxy, isDev, site)
   const resolveRequestId = createRequestIdResolver(trustProxy)
   const navigation = createNavigation(config.navigation)
   const htmlHeaders = createHtmlHeaders(security, securityRecord, navigation, plugins)
@@ -395,7 +406,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
     ;({ router, fastStaticPages } = compileRouteTable({
       manifest, modules, paramMatchers, lang, alwaysLoadRuntime, navigation: navigation.html, middlewaresFor,
       pluginIntercepts: path => hasPluginRewrites || hasHeadHooks || hasHtmlTransformers || pluginRouter.match(literalPath(path)) !== undefined,
-      fast: { trustProxy, consent, htmlHeaders, compressCache, routeCache, actions, buildNotFoundResponse: fallbacks.buildNotFoundResponse, renderError, renderDenied, notifyError, finish, withHsts, dev: isDev, resolveRequestId },
+      fast: { trustProxy, httpsSite, consent, htmlHeaders, compressCache, routeCache, actions, buildNotFoundResponse: fallbacks.buildNotFoundResponse, renderError, renderDenied, notifyError, finish, withHsts, dev: isDev, resolveRequestId },
     }))
     const collected = files.collectPrerendered(manifest.routes, {
       prerendered, prerenderedFiles, prerenderedEtags,
@@ -408,7 +419,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
       manifest, prerenderedMap: collected.all, serveFile, buildNotFoundResponse: fallbacks.buildNotFoundResponse, htmlHeaders, resolveDocumentHead, applyHtmlTransforms, hasHtmlTransformers, streamTimeout, compressCache, routeCache, notifyError, actions, rewrites: pluginHost.rewrites, trustProxy, consent, resolveRequestId, serverAppCtx,
     })
     dispatchAction = createActionDispatcher({
-      actions, rewrites: pluginHost.rewrites, trustedOrigins, trustProxy, consent, rateLimits: pluginHost.rateLimits, isDev, refuseCrossSite, checkBodyLimit, finish, notifyError, renderError,
+      actions, rewrites: pluginHost.rewrites, trustedOrigins, trustProxy, httpsSite, consent, rateLimits: pluginHost.rateLimits, isDev, refuseCrossSite, checkBodyLimit, finish, notifyError, renderError,
     })
   }
   catch (error) {
@@ -454,7 +465,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
       }
 
       // 5. Full Router + Plugin Rewrites + Plugin Routes + Middleware + Streaming/Head/Error pipeline
-      const { ctx, cookieStore } = makeRequestContext(request, {}, { trustProxy, remoteIp, url, consent, requestId })
+      const { ctx, cookieStore } = makeRequestContext(request, {}, { trustProxy, httpsSite, remoteIp, url, consent, requestId })
       const timing = createTiming(isDev)
 
       // Apply plugin URL rewrites (e.g. @prunellejs/i18n stripping /fr prefix and setting ctx.locals.locale)

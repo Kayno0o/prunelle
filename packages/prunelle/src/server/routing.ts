@@ -236,6 +236,7 @@ export interface FastStaticPageOptions {
   withHsts: (res: Response, request: Request) => Response
   dev?: boolean | undefined
   resolveRequestId?: RequestIdResolver | undefined
+  httpsSite?: boolean | undefined
 }
 
 interface FastRevalidateContext {
@@ -420,7 +421,7 @@ export function createFastStaticPageHandler(options: FastStaticPageOptions): Fas
         return withHsts(cached, request)
     }
     const timing = createTiming(isDev)
-    const { ctx, cookieStore } = makeRequestContext(request, {}, { trustProxy, remoteIp, url, consent, requestId: reqId })
+    const { ctx, cookieStore } = makeRequestContext(request, {}, { trustProxy, httpsSite: options.httpsSite, remoteIp, url, consent, requestId: reqId })
     if (request.method === 'HEAD' && typeof mod.HEAD === 'function') {
       return actions.run(ctx, async () => {
         try {

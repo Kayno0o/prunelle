@@ -89,6 +89,77 @@ describe('client IP and forwarded headers behind a trusted proxy', () => {
   })
 })
 
+describe('an https site behind a proxy the server does not trust', () => {
+  const restoreNodeEnv = (saved: string | undefined): void => {
+    if (saved === undefined)
+      delete process.env.NODE_ENV
+    else
+      process.env.NODE_ENV = saved
+  }
+  const appBehindProxy = async (): Promise<string> => {
+    const dir = makeTemp('prunelle-https-site-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    mkdirSync(join(dir, 'src/actions'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'import type { RouteContext } from \'prunelle/server\'\nexport function load(ctx: RouteContext<\'/\'>) { ctx.cookies.set(\'page\', \'1\'); return {} }\nexport default function Home() { return <p>home</p> }\n')
+    writeFileSync(join(dir, 'src/actions/mark.ts'), 'import { action } from \'prunelle/server\'\nexport const mark = action(async (ctx) => { ctx.cookies.set(\'acted\', \'1\'); return { ok: true } })\n')
+    writeFileSync(join(dir, 'src/routes/form.tsx'), 'import { mark } from \'../actions/mark\'\nexport default function F() { return <form action={mark} method="post"><button type="submit">Go</button></form> }\n')
+    writeFileSync(join(dir, 'prunelle.config.ts'), 'export default { site: \'https://app.example\', plugins: [{ name: \'set\', server(api) { api.route(\'GET\', \'/set\', (ctx) => { ctx.cookies.set(\'route\', \'1\'); return new Response(\'ok\') }) } }] }\n')
+    await build({ root: dir })
+    return dir
+  }
+
+  it('marks every cookie Secure and sends HSTS though the request looks like http, and says once that trustProxy is off', async () => {
+    const dir = await appBehindProxy()
+    const actionUrl = (await Bun.file(join(dir, 'dist/manifest.json')).json() as { actions: { url: string }[] }).actions[0]!.url
+    const savedEnv = process.env.NODE_ENV
+    const warn = console.warn
+    const warnings: string[] = []
+    console.warn = (...args: unknown[]) => warnings.push(args.join(' '))
+    process.env.NODE_ENV = 'production'
+    const app = await createServer({ root: dir, dev: false })
+    try {
+      const viaProxy = { headers: { 'x-forwarded-proto': 'https' } }
+      const route = await app.handle(new Request('http://app.example/set', viaProxy))
+      expect(route.headers.getSetCookie()[0]).toContain('; Secure')
+      expect(route.headers.get('strict-transport-security')).toStartWith('max-age=')
+      expect((await app.handle(new Request('http://app.example/'))).headers.getSetCookie()[0]).toContain('; Secure')
+      const acted = await app.handle(new Request(`http://app.example${actionUrl}`, { method: 'POST', headers: { 'origin': 'http://app.example', 'content-type': 'application/json' }, body: '{}' }))
+      expect(acted.headers.getSetCookie()[0]).toContain('; Secure')
+      await app.handle(new Request('http://app.example/set', viaProxy))
+      expect(warnings.filter(w => w.startsWith('prunelle: a request came through a proxy'))).toHaveLength(1)
+    }
+    finally {
+      console.warn = warn
+      restoreNodeEnv(savedEnv)
+      await app.dispose?.()
+    }
+  })
+
+  it('says nothing about the proxy when trustProxy is set, or outside production', async () => {
+    const emptyApp = { manifest: { runtimeScript: undefined, styles: [], routes: [], actions: [], islands: {}, assets: [], publicFiles: [] }, modules: {}, assets: {}, dev: false }
+    const warningsFor = async (env: string, trustProxy: boolean): Promise<string[]> => {
+      const savedEnv = process.env.NODE_ENV
+      const warn = console.warn
+      const warnings: string[] = []
+      console.warn = (...args: unknown[]) => warnings.push(args.join(' '))
+      process.env.NODE_ENV = env
+      const app = await createServerFromEmbedded({ ...emptyApp, trustProxy })
+      try {
+        await app.handle(new Request('http://app.example/', { headers: { 'x-forwarded-proto': 'https' } }))
+        return warnings.filter(w => w.startsWith('prunelle: a request came through a proxy'))
+      }
+      finally {
+        console.warn = warn
+        restoreNodeEnv(savedEnv)
+        await app.dispose?.()
+      }
+    }
+    expect(await warningsFor('production', false)).toHaveLength(1)
+    expect(await warningsFor('production', true)).toEqual([])
+    expect(await warningsFor('test', false)).toEqual([])
+  })
+})
+
 describe('Audit #3526 Batch 1 — Server, Security, Compression, CLI & Dev', () => {
   describe('Box 1: CSRF protection on API routes & plugin routes with per-route opt-out', () => {
     it('blocks cross-site unsafe methods on API and plugin routes, allows non-browser & opt-out routes', async () => {

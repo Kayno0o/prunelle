@@ -81,7 +81,7 @@ Passing a directive object merges onto `DEFAULT_CSP` (new `*-src` directives inh
 
 ## Reverse proxies (`trustProxy`) & CSRF
 
-Forwarded headers (`X-Forwarded-Proto`, `X-Forwarded-Host`, `X-Forwarded-For`, and incoming `x-request-id`) are ignored unless `trustProxy` is set. Prunelle reads the right-most entries written by trusted hops so clients cannot spoof their IP or protocol. This governs `ctx.ip`, HTTPS cookie `Secure` flags, HSTS headers, and CSRF `Origin` checks.
+Forwarded headers (`X-Forwarded-Proto`, `X-Forwarded-Host`, `X-Forwarded-For`, and incoming `x-request-id`) are ignored unless `trustProxy` is set. Prunelle reads the right-most entries written by trusted hops so clients cannot spoof their IP or protocol. This governs `ctx.ip`, HTTPS cookie `Secure` flags, HSTS headers, and CSRF `Origin` checks. An https `site` settles the first two on its own: every cookie gets `Secure` and HSTS is sent even when the request looks like plain http. A production server that receives `X-Forwarded-Proto` with `trustProxy` off warns once, since `ctx.ip` and rate limits then see the proxy's address.
 
 - **Safe-method CSRF allowlist**: `verifyOrigin()` skips CSRF verification only for `GET`, `HEAD`, and `OPTIONS`; every other HTTP method checks `Origin` / `Sec-Fetch-Site`. When `trustProxy` resolves a forwarded origin, only that forwarded origin (or `trustedOrigins`) is trusted.
 - **Standard API method exports**: File-based API routes only dispatch standard `HTTP_METHOD_EXPORTS` (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`).

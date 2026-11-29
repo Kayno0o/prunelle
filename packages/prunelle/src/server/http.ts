@@ -251,6 +251,8 @@ export interface RequestContextOptions {
   url?: URL | undefined
   consent?: NormalizedConsentConfig | undefined
   requestId?: string | undefined
+  /** The app's `site` is https: cookies get `Secure` even when a proxy the server does not trust hides the scheme. */
+  httpsSite?: boolean | undefined
 }
 
 // None of these read the request, so every context shares them.
@@ -319,7 +321,7 @@ export function makeRequestContext(
   let cachedConsentRaw: string | undefined
   const cookieStore = new CookieStore(
     request.headers.get('cookie'),
-    isHttpsRequest(request, trustProxy),
+    opts?.httpsSite === true || isHttpsRequest(request, trustProxy),
     category => getConsent().has(category),
   )
   const getConsent = (): RequestConsent => {
@@ -467,8 +469,9 @@ export function applyHstsHeader(
   trustProxy: TrustProxy,
   isDev = false,
   resolvedEnv?: string,
+  httpsSite = false,
 ): Response {
-  if (hstsValue === undefined || isDev || !isHttpsRequest(request, trustProxy))
+  if (hstsValue === undefined || isDev || !(httpsSite || isHttpsRequest(request, trustProxy)))
     return res
   const env = resolvedEnv ?? nodeEnv()
   if (env === 'development' || env === 'test')
