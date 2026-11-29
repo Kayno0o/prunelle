@@ -1,6 +1,6 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { afterAll, describe, expect, it } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { build } from '../src/build/index'
@@ -230,5 +230,57 @@ describe('PrunellePlugin lifecycle hooks (check, watchPaths, addRouteStyle, addR
       globalThis.fetch = origFetch
       await GlobalRegistrator.unregister()
     }
+  })
+})
+
+describe('build output confinement and dotfiles in public/', () => {
+  function appWith(prefix: string, files: Record<string, string>): string {
+    const dir = makeTemp(prefix)
+    linkPrunelle(dir)
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Hi</h1> }')
+    for (const [rel, text] of Object.entries(files)) {
+      mkdirSync(join(dir, rel, '..'), { recursive: true })
+      writeFileSync(join(dir, rel), text)
+    }
+    return dir
+  }
+
+  it('refuses a plugin emitAsset path that climbs out of dist and names the plugin', async () => {
+    const dir = appWith('prunelle-emit-asset-', {})
+    const plugin = { name: 'sneaky', build(ctx: import('../src/plugins/index').BuildPluginContext) { ctx.emitAsset('../../escaped.txt', 'x') } }
+    await expect(build({ root: dir, plugins: [plugin] })).rejects.toThrow('plugin "sneaky" emitAsset("../../escaped.txt") leaves the output folder')
+    expect(existsSync(join(dir, 'escaped.txt'))).toBe(false)
+  })
+
+  it('refuses a plugin emitPublic path that climbs out of dist/public', async () => {
+    const dir = appWith('prunelle-emit-public-', {})
+    const plugin = { name: 'sneaky', build(ctx: import('../src/plugins/index').BuildPluginContext) { ctx.emitPublic('a/../../escaped.txt', 'x') } }
+    await expect(build({ root: dir, plugins: [plugin] })).rejects.toThrow('plugin "sneaky" emitPublic("a/../../escaped.txt") leaves the output folder')
+  })
+
+  it('still accepts a nested relative emitAsset path', async () => {
+    const dir = appWith('prunelle-emit-nested-', {})
+    const plugin = { name: 'fine', build(ctx: import('../src/plugins/index').BuildPluginContext) { ctx.emitAsset('fonts/../fonts/a.txt', 'x') } }
+    await build({ root: dir, plugins: [plugin] })
+    expect(existsSync(join(dir, 'dist/client/fonts/a.txt'))).toBe(true)
+  })
+
+  it('leaves dotfiles out of dist/public except .well-known, and prunelle check warns about each', async () => {
+    const dir = appWith('prunelle-public-dotfiles-', {
+      'public/.env': 'SECRET=1',
+      'public/.DS_Store': 'x',
+      'public/assets/.hidden/a.txt': 'x',
+      'public/.well-known/security.txt': 'Contact: mailto:a@b.fr',
+      'public/robots.txt': 'User-agent: *',
+    })
+    await build({ root: dir })
+    expect(existsSync(join(dir, 'dist/public/robots.txt'))).toBe(true)
+    expect(existsSync(join(dir, 'dist/public/.well-known/security.txt'))).toBe(true)
+    expect(existsSync(join(dir, 'dist/public/.env'))).toBe(false)
+    expect(existsSync(join(dir, 'dist/public/.DS_Store'))).toBe(false)
+    expect(existsSync(join(dir, 'dist/public/assets/.hidden/a.txt'))).toBe(false)
+    const warnings = (await checkProject(dir, { skipTypecheck: true })).warnings.filter(w => w.includes('security/public-dotfile'))
+    expect(warnings.map(w => w.split(':')[0])).toEqual(['public/.DS_Store', 'public/.env', 'public/assets/.hidden/a.txt'])
   })
 })

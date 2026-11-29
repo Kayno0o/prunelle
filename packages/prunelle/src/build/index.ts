@@ -22,7 +22,7 @@ import { actionHash } from '../server/action'
 import { devFromEnv } from '../server/env'
 import { buildClient, buildServer, linkOrCopyFile, pluginBunPlugins, setPrunedClientCss, standaloneCssFiles } from './bundle'
 import { compileExecutable } from './compile'
-import { assertSafeOutDir, fileSize, isInNodeModules, relPosix, walkAllFiles, walkRoutes } from './files'
+import { assertSafeOutDir, fileSize, isHiddenPublicPath, isInNodeModules, relPosix, walkAllFiles, walkRoutes } from './files'
 import { isInside } from './is-inside'
 import { ModuleGraph } from './graph'
 import { nodeEnvWarning, renderProblems, serverNodeEnvReads } from './render-rules'
@@ -364,7 +364,10 @@ function collectActionsByFile(graph: ModuleGraph, root: string, assetPrefix: str
 
 function copyPublicFiles(publicDir: string, outPublicDir: string, publicFiles: PublicFiles, copyPublic: boolean): void {
   for (const abs of walkAllFiles(publicDir).sort()) {
-    const rel = publicFiles.register(relative(publicDir, abs))
+    const rel = relative(publicDir, abs)
+    if (isHiddenPublicPath(rel))
+      continue
+    publicFiles.register(rel)
     if (copyPublic) {
       mkdirSync(dirname(join(outPublicDir, rel)), { recursive: true })
       copyFileSync(abs, join(outPublicDir, rel))

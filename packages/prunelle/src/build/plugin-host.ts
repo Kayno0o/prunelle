@@ -4,7 +4,8 @@ import type { AppRuntimeContext } from '../plugins/context'
 import type { BuildPluginContext, FinalizeBuildContext, PrunellePlugin } from '../plugins/index'
 import type { RouteManifestEntry, StatusPageManifestEntry } from './manifest'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
+import { isInside } from './is-inside'
 import { precompressFiles } from './precompress'
 
 const LEADING_SLASHES_RE = /^\/+/
@@ -12,6 +13,14 @@ const BACKSLASH_RE = /\\/g
 
 function cleanRel(relPath: string): string {
   return relPath.replace(LEADING_SLASHES_RE, '').replace(BACKSLASH_RE, '/')
+}
+
+/** The clean relative path of a file a plugin writes under `base`, or a throw naming the plugin when it climbs out of `base`. */
+function confinedRel(plugin: string, what: string, base: string, relPath: string): string {
+  const clean = cleanRel(relPath)
+  if (!isInside(base, resolve(base, clean)))
+    throw new Error(`prunelle build: plugin "${plugin}" ${what}("${relPath}") leaves the output folder: use a relative path without "..".`)
+  return clean
 }
 
 export interface PublicFiles {
@@ -159,8 +168,8 @@ export function createPluginHost(options: PluginHostOptions) {
   const precompressed = new Set<string>()
   const styles = createStyleMutators(styleUrls, globalStyles, routes, statusPages)
 
-  function emitAsset(relPath: string, content: string | Uint8Array): string {
-    const clean = cleanRel(relPath)
+  function emitAsset(plugin: string, relPath: string, content: string | Uint8Array): string {
+    const clean = confinedRel(plugin, 'emitAsset', clientDir, relPath)
     const dst = join(clientDir, clean)
     mkdirSync(dirname(dst), { recursive: true })
     writeFileSync(dst, content)
@@ -171,8 +180,8 @@ export function createPluginHost(options: PluginHostOptions) {
     return `${assetPrefix}/${clean}`
   }
 
-  function emitPublic(relPath: string, content: string | Uint8Array): string {
-    const clean = options.publicFiles.register(relPath)
+  function emitPublic(plugin: string, relPath: string, content: string | Uint8Array): string {
+    const clean = options.publicFiles.register(confinedRel(plugin, 'emitPublic', outPublicDir, relPath))
     const dst = join(outPublicDir, clean)
     mkdirSync(dirname(dst), { recursive: true })
     writeFileSync(dst, content)
@@ -193,11 +202,14 @@ export function createPluginHost(options: PluginHostOptions) {
     isStatic: options.isStatic,
     dev: options.isDev,
     routes,
-    emitAsset,
-    emitPublic,
     provide: appCtx.provide,
     inject: appCtx.inject,
   }
+
+  const emittersFor = (plugin: PrunellePlugin) => ({
+    emitAsset: (relPath: string, content: string | Uint8Array) => emitAsset(plugin.name, relPath, content),
+    emitPublic: (relPath: string, content: string | Uint8Array) => emitPublic(plugin.name, relPath, content),
+  })
 
   const buildCtx = {
     ...shared,
@@ -222,7 +234,7 @@ export function createPluginHost(options: PluginHostOptions) {
     async runBuild(): Promise<void> {
       for (const plugin of plugins) {
         if (plugin.build !== undefined) {
-          const ctx: BuildPluginContext = { ...buildCtx, setData: setDataFor(plugin) }
+          const ctx: BuildPluginContext = { ...buildCtx, ...emittersFor(plugin), setData: setDataFor(plugin) }
           await runPluginHook(plugin, 'build', () => plugin.build!(ctx))
         }
       }
@@ -236,6 +248,7 @@ export function createPluginHost(options: PluginHostOptions) {
           ran = true
           const ctx: FinalizeBuildContext = {
             ...shared,
+            ...emittersFor(plugin),
             ...(prerenderDir !== undefined ? { prerenderDir } : {}),
             publicFiles: options.publicFiles.files,
             assets,

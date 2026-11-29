@@ -13,7 +13,7 @@ my-app/
 ├── .mcp.json                  # Registers `prunelle mcp` stdio dev server for coding agents
 ├── AGENTS.md                  # Points coding agents at node_modules/prunelle/llms.txt
 ├── prunelle.config.ts         # Shared site, lang, security, consent, and plugins
-├── public/                    # Served at / (ETag/304 in prod, precompressed .br/.gz)
+├── public/                    # Served at / (ETag/304 in prod, precompressed .br/.gz; dotfiles stay out except .well-known/)
 ├── src/
 │   ├── app.css                # Optional global stylesheet (CSS, CSS Modules, or Tailwind v4)
 │   ├── actions/

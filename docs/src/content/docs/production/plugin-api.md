@@ -34,6 +34,7 @@ export function myPlugin() {
 
     // Emit hashed client assets, public files, <link> styles, <head> tags, or build data
     build(ctx) {
+      // A path that leaves the output folder ("../x") throws, naming the plugin
       ctx.emitPublic('robots.txt', 'User-agent: *\nAllow: /\n')
       ctx.setData({ builtAt: Date.now() })
     },

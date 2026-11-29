@@ -154,3 +154,9 @@ export function formatBunBuildLogs(logs: readonly unknown[], root?: string): str
     return msg
   }).join('\n')
 }
+
+/** Whether a `public/` path holds a dotfile or dot folder (`.env`, `.DS_Store`, `.git/`) other than under `.well-known`: the build leaves those out. */
+export function isHiddenPublicPath(rel: string): boolean {
+  const segments = rel.split(/[\\/]/).filter(s => s !== '')
+  return segments.some((s, i) => s.startsWith('.') && !(i === 0 && s === '.well-known'))
+}

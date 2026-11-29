@@ -24,6 +24,7 @@ import { normalizeConsentConfig } from '../server/consent'
 import { checkAppForms } from './check-forms'
 import { unresolvedImport } from './check-imports'
 import { checkAppLinks } from './check-links'
+import { publicDotfileWarnings } from './check-security'
 
 /** Whether `prunelle check` typechecked the app, with which tool, or why it did not. */
 export type TypecheckRun = { ran: true, tool: string } | { ran: false, reason: string }
@@ -396,6 +397,8 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
   const formCheck = await checkAppForms({ root, routesDir, routeFiles, graph, sources, compliance })
   errors.push(...formCheck.errors)
   warnings.push(...formCheck.warnings)
+
+  warnings.push(...publicDotfileWarnings(publicDir, root))
 
   // 3e. Broken internal link checks (#3)
   warnings.push(...await checkAppLinks({ root, routesDir, publicDir, assetPrefix, site, config: loadedConfig, plugins, routeFiles, analyses, sources }))
