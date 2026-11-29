@@ -5,7 +5,7 @@
 // - Optional Web Vitals (<1.5 KB script emitted ONLY when enabled, 0 B when omitted)
 // - rgpd/third-party-url stays silent in checkProject()
 
-import { afterAll, describe, expect, test } from 'bun:test'
+import { afterAll, describe, expect, spyOn, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -755,5 +755,152 @@ describe('@prunellejs/analytics consent it waits on (#105)', () => {
     const unchanged = await app.fetch(new Request('http://localhost/_pru/analytics/vitals.js', { headers: { cookie, 'if-none-match': etag } }))
     expect(unchanged.status).toBe(304)
     await app.app.dispose?.()
+  })
+})
+
+describe('#225 analytics caps, bots on every path, dev drop log, bounded errors, timeoutMs', () => {
+  const JSON_HEADERS = { 'origin': 'http://localhost', 'content-type': 'application/json' }
+  const EVENT = '/_pru/analytics/event'
+  const BOT = { 'user-agent': 'Googlebot/2.1 (+http://www.google.com/bot.html)' }
+
+  async function eventApp(prefix: string, extra: { ignoreBots?: boolean, dev?: boolean, webVitals?: boolean, consent?: boolean } = {}) {
+    const events: AnalyticsEvent[] = []
+    const vitals: WebVitalMetric[] = []
+    const app = await testApp({
+      root: makeBasicApp(prefix),
+      site: 'https://example.com',
+      ...(extra.dev !== undefined ? { dev: extra.dev } : {}),
+      ...(extra.consent === true ? { consent: { categories: ['analytics'] } } : {}),
+      plugins: [
+        analytics({
+          provider: custom({ sendPageview() {}, sendEvent: (ev) => { events.push(ev) } }),
+          ...(extra.ignoreBots !== undefined ? { ignoreBots: extra.ignoreBots } : {}),
+          ...(extra.consent === true ? { requiresConsent: true } : {}),
+          ...(extra.webVitals === true ? { webVitals: { onVital: (v: WebVitalMetric) => { vitals.push(v) } } } : {}),
+        }),
+      ],
+    })
+    return { app, events, vitals }
+  }
+
+  test('refuses a body over 16 KiB by declared length and by stream, and accepts one at the limit', async () => {
+    const { app, events } = await eventApp('prunelle-analytics-body-')
+    const base = '{"name":"ok"}'
+    const atLimit = base + ' '.repeat(16 * 1024 - base.length)
+    const over = base + ' '.repeat(16 * 1024 - base.length + 1)
+
+    expect((await app.fetch(EVENT, { method: 'POST', headers: JSON_HEADERS, body: atLimit })).status).toBe(202)
+    expect((await app.fetch(EVENT, { method: 'POST', headers: JSON_HEADERS, body: over })).status).toBe(413)
+
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(base))
+        controller.enqueue(new TextEncoder().encode(' '.repeat(20 * 1024)))
+        controller.close()
+      },
+    })
+    const streamed = await app.fetch(new Request(`http://localhost${EVENT}`, { method: 'POST', headers: JSON_HEADERS, body: stream, duplex: 'half' } as RequestInit))
+    expect(streamed.status).toBe(413)
+    expect(events.map(e => e.name)).toEqual(['ok'])
+
+    // A declared length over the cap is refused before the body is read.
+    const refused = await app.fetch(new Request(`http://localhost${EVENT}`, { method: 'POST', headers: { ...JSON_HEADERS, 'content-length': '30000' }, body: base }))
+    expect(refused.status).toBe(413)
+    await app.app.dispose?.()
+  })
+
+  test('refuses a url or path over 2000 characters and props past the key and string caps', async () => {
+    const { app, events } = await eventApp('prunelle-analytics-caps-')
+    const post = (body: unknown): Promise<Response> => app.post(EVENT, body)
+    const props = (n: number): Record<string, number> => Object.fromEntries(Array.from({ length: n }, (_, i) => [`k${i}`, i]))
+
+    expect((await post({ name: 'a', url: `https://example.com/${'a'.repeat(1980)}` })).status).toBe(202)
+    expect((await post({ name: 'a', url: `https://example.com/${'a'.repeat(1981)}` })).status).toBe(400)
+    expect((await post({ name: 'a', path: `/${'a'.repeat(1999)}` })).status).toBe(202)
+    expect((await post({ name: 'a', path: `/${'a'.repeat(2000)}` })).status).toBe(400)
+    expect((await post({ name: 'a', props: props(30) })).status).toBe(202)
+    expect((await post({ name: 'a', props: props(31) })).status).toBe(400)
+    expect((await post({ name: 'a', props: { s: 'x'.repeat(256) } })).status).toBe(202)
+    expect((await post({ name: 'a', props: { s: 'x'.repeat(257) } })).status).toBe(400)
+    expect(events).toHaveLength(4)
+    await app.app.dispose?.()
+  })
+
+  test('drops bot user agents on events and vitals, and forwards them with ignoreBots: false', async () => {
+    const strict = await eventApp('prunelle-analytics-bots-', { webVitals: true })
+    const bodyVital = { name: 'LCP', value: 1200 }
+    const ev = await strict.app.post(EVENT, { name: 'a' }, BOT)
+    const vt = await strict.app.post('/_pru/analytics/vitals', bodyVital, BOT)
+    expect([ev.status, vt.status]).toEqual([204, 204])
+    expect(strict.events).toHaveLength(0)
+    expect(strict.vitals).toHaveLength(0)
+    await strict.app.app.dispose?.()
+
+    const open = await eventApp('prunelle-analytics-bots-off-', { ignoreBots: false, webVitals: true })
+    expect((await open.app.post(EVENT, { name: 'a' }, BOT)).status).toBe(202)
+    expect((await open.app.post('/_pru/analytics/vitals', bodyVital, BOT)).status).toBe(202)
+    expect(open.events).toHaveLength(1)
+    expect(open.vitals).toHaveLength(1)
+    await open.app.app.dispose?.()
+  })
+
+  test('logs why an event was dropped in dev only', async () => {
+    const warn = spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const dev = await eventApp('prunelle-analytics-log-dev-', { dev: true })
+      await dev.app.post(EVENT, { name: 'a' }, BOT)
+      await dev.app.post(EVENT, { name: 'a', props: { s: 'x'.repeat(257) } })
+      const lines = warn.mock.calls.map(c => String(c[0]))
+      expect(lines).toContain('@prunellejs/analytics: dropped event: bot user agent')
+      expect(lines.some(l => l.startsWith('@prunellejs/analytics: dropped event: props invalid or past the caps'))).toBe(true)
+      await dev.app.app.dispose?.()
+
+      const consent = await eventApp('prunelle-analytics-log-consent-', { dev: true, consent: true })
+      await consent.app.post(EVENT, { name: 'a' })
+      expect(warn.mock.calls.map(c => String(c[0]))).toContain('@prunellejs/analytics: dropped event: no consent to "analytics"')
+      await consent.app.app.dispose?.()
+
+      warn.mockClear()
+      const prod = await eventApp('prunelle-analytics-log-prod-', { dev: false })
+      await prod.app.post(EVENT, { name: 'a' }, BOT)
+      expect(warn.mock.calls.filter(c => String(c[0]).startsWith('@prunellejs/analytics'))).toEqual([])
+      await prod.app.app.dispose?.()
+    }
+    finally {
+      warn.mockRestore()
+    }
+  })
+
+  test('a provider error carries at most 300 characters of the response body and stops reading it', async () => {
+    let pulls = 0
+    const page = async (): Promise<Response> => new Response(new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls++
+        if (pulls > 1000)
+          controller.close()
+        else
+          controller.enqueue(new TextEncoder().encode('<html>'.repeat(1000)))
+      },
+    }), { status: 502 })
+    const provider = plausible({ domain: 'example.com', host: 'https://stats.example.com', fetch: page })
+    const error = await (provider.sendPageview({ url: 'https://example.com/', path: '/', hostname: 'example.com', visitorId: 'v', status: 200, timestamp: new Date() }) as Promise<void>).catch((e: Error) => e)
+    expect(error).toBeInstanceOf(Error)
+    const message = (error as Error).message
+    expect(message.startsWith('prunelle: @prunellejs/analytics (plausible): HTTP 502: <html>')).toBe(true)
+    expect(message.length).toBe('prunelle: @prunellejs/analytics (plausible): HTTP 502: '.length + 300)
+    expect(pulls).toBeLessThan(10)
+  })
+
+  test('refuses a timeoutMs that is not a positive finite number, naming the option', () => {
+    const makers = {
+      plausible: (timeoutMs: number) => plausible({ domain: 'example.com', timeoutMs }),
+      umami: (timeoutMs: number) => umami({ websiteId: 'w', host: 'https://u.example.com', timeoutMs }),
+      matomo: (timeoutMs: number) => matomo({ url: 'https://m.example.com', siteId: 1, timeoutMs }),
+    }
+    for (const make of Object.values(makers)) {
+      for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY])
+        expect(() => make(bad)).toThrow(`prunelle: @prunellejs/analytics timeoutMs must be a positive finite number, got ${String(bad)}`)
+      expect(() => make(1)).not.toThrow()
+    }
   })
 })

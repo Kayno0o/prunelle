@@ -71,11 +71,13 @@ custom({
 - common crawlers, monitors, and HTTP clients (configurable via `ignoreBots: false`)
 - any paths matched by `exclude` (path prefixes, `RegExp`s, or a `(ctx) => boolean` predicate)
 
-Query strings and fragments are stripped from canonical URLs and `Referer` headers by default; pass `includeQueryParams: ['utm_source', ...]` to opt in per query parameter. Every counted page view receives a `visitorId` hashed with `SHA-256(YYYY-MM-DD, secret, ip, userAgent, hostname)`. The hash rotates automatically at UTC midnight. By default `secret` is generated randomly per process (or read from `process.env.ANALYTICS_SECRET` / `options.secret` when running multiple replicas). No `Set-Cookie` header is ever emitted. Outbound provider dispatches are capped at `maxPending: 64` concurrent requests so a slow upstream never backs up the server.
+Query strings and fragments are stripped from canonical URLs and `Referer` headers by default; pass `includeQueryParams: ['utm_source', ...]` to opt in per query parameter. Every counted page view receives a `visitorId` hashed with `SHA-256(YYYY-MM-DD, secret, ip, userAgent, hostname)`. The hash rotates automatically at UTC midnight. By default `secret` is generated randomly per process (or read from `process.env.ANALYTICS_SECRET` / `options.secret` when running multiple replicas). No `Set-Cookie` header is ever emitted. Outbound provider dispatches are capped at `maxPending: 64` concurrent requests so a slow upstream never backs up the server. Each provider takes a `timeoutMs` (5000 by default) that must be a positive finite number, or `plausible()`, `umami()` and `matomo()` throw when the plugin is set up. A failing provider's error keeps the first 300 characters of its response.
 
 ## Custom events & consent gating
 
 For interactions beyond page views (downloads, sign-ups, button clicks), `@prunellejs/analytics` mounts a first-party, CSRF-protected endpoint at `POST /_pru/analytics/event` (configurable via `eventEndpoint`, or disabled with `eventEndpoint: false`), protected by a default `60/min` per-IP rate limit (`rateLimit: false` to disable).
+
+The event and Web Vitals endpoints cap what they accept. A body over 16 KiB gets `413`. An event is refused with `400` when its name is over 100 characters, its `url` or `path` over 2000, it has more than 30 props, a prop key is over 64 characters or a string value over 256. Bots (`ignoreBots`, on by default) get `204` on both endpoints and nothing is forwarded. In dev, every dropped event or vital logs one `@prunellejs/analytics: dropped event: <reason>` line, so a missing count can be traced.
 
 Call `trackEvent()` from an island using the browser-safe `@prunellejs/analytics/client` entrypoint:
 

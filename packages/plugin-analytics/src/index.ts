@@ -53,7 +53,9 @@ export const DEFAULT_MAX_PENDING = 64
 export const DEFAULT_RATE_LIMIT: RateLimit<RequestContext> = { max: 60, windowMs: 60_000 }
 
 const MAX_EVENT_NAME_LEN = 100
-const MAX_PROP_KEYS = 32
+const MAX_PROP_KEYS = 30
+const MAX_URL_LEN = 2000
+const MAX_BODY_BYTES = 16 * 1024
 const MAX_PROP_KEY_LEN = 64
 const MAX_PROP_STR_LEN = 256
 
@@ -105,13 +107,14 @@ function sanitizeEventProps(raw: unknown): AnalyticsEventProps | undefined | nul
   const out: AnalyticsEventProps = {}
   let count = 0
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    if (count >= MAX_PROP_KEYS)
-      break
     const key = k.trim()
-    if (key === '' || key.length > MAX_PROP_KEY_LEN)
+    if (key === '' || key.length > MAX_PROP_KEY_LEN || count >= MAX_PROP_KEYS)
       return null
-    if (typeof v === 'string')
-      out[key] = v.slice(0, MAX_PROP_STR_LEN)
+    if (typeof v === 'string') {
+      if (v.length > MAX_PROP_STR_LEN)
+        return null
+      out[key] = v
+    }
     else if (typeof v === 'number' && Number.isFinite(v))
       out[key] = v
     else if (typeof v === 'boolean')
@@ -173,22 +176,55 @@ function resolveEventLocation(
   return resolveCanonicalLocation(targetUrl, site, overrideHostname, includeQueryParams)
 }
 
-async function readJsonBody(request: Request): Promise<{ ok: true, value: unknown } | { ok: false }> {
-  let text: string
+type JsonBody = { ok: true, value: unknown } | { ok: false, status: 400 | 413, reason: string }
+
+const TOO_LARGE: JsonBody = { ok: false, status: 413, reason: `body over ${MAX_BODY_BYTES} bytes` }
+
+// Reads at most MAX_BODY_BYTES: a larger declared length is refused before reading, and a stream that outgrows it is cancelled.
+async function readBodyText(request: Request): Promise<string | JsonBody> {
+  if (Number(request.headers.get('content-length')) > MAX_BODY_BYTES)
+    return TOO_LARGE
+  if (request.body === null)
+    return ''
+  const reader = request.body.getReader()
+  const chunks: Uint8Array[] = []
+  let size = 0
   try {
-    text = await request.text()
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done)
+        break
+      size += value.byteLength
+      if (size > MAX_BODY_BYTES) {
+        await reader.cancel().catch(() => undefined)
+        return TOO_LARGE
+      }
+      chunks.push(value)
+    }
   }
   catch {
-    return { ok: false }
+    return { ok: false, status: 400, reason: 'unreadable body' }
   }
+  return new TextDecoder().decode(Buffer.concat(chunks))
+}
+
+async function readJsonBody(request: Request): Promise<JsonBody> {
+  const text = await readBodyText(request)
+  if (typeof text !== 'string')
+    return text
   if (text.trim() === '')
-    return { ok: false }
+    return { ok: false, status: 400, reason: 'empty body' }
   try {
     return { ok: true, value: JSON.parse(text) as unknown }
   }
   catch {
-    return { ok: false }
+    return { ok: false, status: 400, reason: 'body is not JSON' }
   }
+}
+
+function logDrop(dev: boolean, kind: 'event' | 'vital', reason: string): void {
+  if (dev)
+    console.warn(`@prunellejs/analytics: dropped ${kind}: ${reason}`)
 }
 
 function parseEventPayload(
@@ -197,18 +233,20 @@ function parseEventPayload(
   site: string | undefined,
   overrideHostname: string | undefined,
   includeQueryParams: readonly string[] | undefined,
-): { name: string, url: string, path: string, hostname: string, props?: AnalyticsEventProps | undefined } | undefined {
+): { name: string, url: string, path: string, hostname: string, props?: AnalyticsEventProps | undefined } | string {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw))
-    return undefined
+    return 'payload is not an object'
   const obj = raw as Record<string, unknown>
   if (typeof obj.name !== 'string')
-    return undefined
+    return 'name is not a string'
   const name = obj.name.trim()
   if (name === '' || name.length > MAX_EVENT_NAME_LEN)
-    return undefined
+    return `name is empty or over ${MAX_EVENT_NAME_LEN} characters`
+  if ([obj.url, obj.path].some(v => typeof v === 'string' && v.length > MAX_URL_LEN))
+    return `url or path over ${MAX_URL_LEN} characters`
   const props = sanitizeEventProps(obj.props)
   if (props === null)
-    return undefined
+    return `props invalid or past the caps (${MAX_PROP_KEYS} keys, ${MAX_PROP_KEY_LEN} character keys, ${MAX_PROP_STR_LEN} character strings)`
   const loc = resolveEventLocation(obj.url, obj.path, ctx, site, overrideHostname, includeQueryParams)
   return {
     name,
@@ -306,17 +344,28 @@ function createPageviewMiddleware(
 function createEventHandler(
   cfg: RuntimeConfig,
   site: string | undefined,
+  dev: boolean,
   dispatch: DispatchFn,
 ): (ctx: RequestContext) => Promise<Response> {
   return async (ctx) => {
-    const parsedBody = await readJsonBody(ctx.request)
-    if (!parsedBody.ok)
-      return ctx.deny(400, 'Invalid JSON body')
-    const parsed = parseEventPayload(parsedBody.value, ctx, site, cfg.overrideHostname, cfg.includeQueryParams)
-    if (parsed === undefined)
-      return ctx.deny(400, 'Invalid analytics event payload')
-    if (cfg.consentCategory !== undefined && !ctx.consent.has(cfg.consentCategory))
+    if (cfg.ignoreBots && isBotUserAgent(ctx.request.headers.get('user-agent') ?? undefined)) {
+      logDrop(dev, 'event', 'bot user agent')
       return new Response(null, { status: 204 })
+    }
+    const parsedBody = await readJsonBody(ctx.request)
+    if (!parsedBody.ok) {
+      logDrop(dev, 'event', parsedBody.reason)
+      return ctx.deny(parsedBody.status, parsedBody.status === 413 ? 'Request body too large' : 'Invalid JSON body')
+    }
+    const parsed = parseEventPayload(parsedBody.value, ctx, site, cfg.overrideHostname, cfg.includeQueryParams)
+    if (typeof parsed === 'string') {
+      logDrop(dev, 'event', parsed)
+      return ctx.deny(400, 'Invalid analytics event payload')
+    }
+    if (cfg.consentCategory !== undefined && !ctx.consent.has(cfg.consentCategory)) {
+      logDrop(dev, 'event', `no consent to "${cfg.consentCategory}"`)
+      return new Response(null, { status: 204 })
+    }
 
     const timestamp = cfg.now()
     const userAgent = ctx.request.headers.get('user-agent') ?? undefined
@@ -348,14 +397,24 @@ function createVitalsHandler(
   dispatch: DispatchFn,
 ): (ctx: RequestContext) => Promise<Response> {
   return async (ctx) => {
-    const parsedBody = await readJsonBody(ctx.request)
-    if (!parsedBody.ok)
-      return ctx.deny(400, 'Invalid JSON body')
-    const received = parseWebVitalPayloads(parsedBody.value, ctx.request)
-    if (received === undefined)
-      return ctx.deny(400, 'Invalid Web Vital payload')
-    if (cfg.consentCategory !== undefined && !ctx.consent.has(cfg.consentCategory))
+    if (cfg.ignoreBots && isBotUserAgent(ctx.request.headers.get('user-agent') ?? undefined)) {
+      logDrop(dev, 'vital', 'bot user agent')
       return new Response(null, { status: 204 })
+    }
+    const parsedBody = await readJsonBody(ctx.request)
+    if (!parsedBody.ok) {
+      logDrop(dev, 'vital', parsedBody.reason)
+      return ctx.deny(parsedBody.status, parsedBody.status === 413 ? 'Request body too large' : 'Invalid JSON body')
+    }
+    const received = parseWebVitalPayloads(parsedBody.value, ctx.request)
+    if (received === undefined) {
+      logDrop(dev, 'vital', 'invalid Web Vital payload')
+      return ctx.deny(400, 'Invalid Web Vital payload')
+    }
+    if (cfg.consentCategory !== undefined && !ctx.consent.has(cfg.consentCategory)) {
+      logDrop(dev, 'vital', `no consent to "${cfg.consentCategory}"`)
+      return new Response(null, { status: 204 })
+    }
 
     const sendVital = cfg.provider.sendVital
     for (const vital of received) {
@@ -495,7 +554,7 @@ export function analytics(options: AnalyticsOptions): PrunellePlugin {
 
       const routeOpts = { csrf: true, ...(rateLimit !== undefined ? { rateLimit } : {}) }
       if (eventEndpoint !== false)
-        api.route('POST', eventEndpoint, createEventHandler(cfg, api.site, dispatch), routeOpts)
+        api.route('POST', eventEndpoint, createEventHandler(cfg, api.site, api.dev, dispatch), routeOpts)
       if (webVitals !== undefined)
         api.route('POST', webVitals.endpoint, createVitalsHandler(cfg, webVitals, api.dev, dispatch), routeOpts)
       if (webVitals !== undefined && cfg.consentCategory !== undefined)

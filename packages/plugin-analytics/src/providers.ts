@@ -26,6 +26,36 @@ function assertNonEmpty(value: string, label: string): string {
   return trimmed
 }
 
+const MAX_ERROR_BODY_CHARS = 300
+
+function resolveTimeoutMs(value: number | undefined): number {
+  const timeoutMs = value ?? DEFAULT_TIMEOUT_MS
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0)
+    throw new Error(`prunelle: @prunellejs/analytics timeoutMs must be a positive finite number, got ${String(timeoutMs)}`)
+  return timeoutMs
+}
+
+// Reads only the start of a response body, so a provider answering with a huge page costs neither memory nor a long error.
+async function readBodyStart(res: Response): Promise<string> {
+  if (res.body === null)
+    return ''
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let text = ''
+  try {
+    while (text.length < MAX_ERROR_BODY_CHARS) {
+      const { done, value } = await reader.read()
+      if (done)
+        break
+      text += decoder.decode(value, { stream: true })
+    }
+  }
+  finally {
+    await reader.cancel().catch(() => undefined)
+  }
+  return text.slice(0, MAX_ERROR_BODY_CHARS)
+}
+
 async function postUpstream(
   fetchImpl: FetchLike,
   url: string,
@@ -38,10 +68,10 @@ async function postUpstream(
     method: 'POST',
     headers,
     body,
-    ...(timeoutMs > 0 ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
+    signal: AbortSignal.timeout(timeoutMs),
   })
   if (!res.ok) {
-    const text = await res.text()
+    const text = await readBodyStart(res)
     throw new Error(`prunelle: @prunellejs/analytics (${providerName}): HTTP ${res.status}: ${text}`)
   }
 }
@@ -62,7 +92,7 @@ export function plausible(options: PlausibleOptions): AnalyticsProvider {
   const domain = assertNonEmpty(options.domain, 'plausible() domain')
   const host = stripTrailingSlash(options.host ?? 'https://plausible.io')
   const endpoint = `${host}/api/event`
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  const timeoutMs = resolveTimeoutMs(options.timeoutMs)
   const fetchImpl: FetchLike = options.fetch ?? globalThis.fetch
   const defaultRequiresConsent = isThirdPartyPlausibleHost(host)
 
@@ -105,7 +135,7 @@ export function umami(options: UmamiOptions): AnalyticsProvider {
   const websiteId = assertNonEmpty(options.websiteId, 'umami() websiteId')
   const host = stripTrailingSlash(assertNonEmpty(options.host, 'umami() host'))
   const endpoint = `${host}/api/send`
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  const timeoutMs = resolveTimeoutMs(options.timeoutMs)
   const fetchImpl: FetchLike = options.fetch ?? globalThis.fetch
 
   const send = async (
@@ -181,7 +211,7 @@ function buildMatomoParams(
 export function matomo(options: MatomoOptions): AnalyticsProvider {
   const endpoint = matomoEndpoint(options.url)
   const siteId = assertNonEmpty(String(options.siteId), 'matomo() siteId')
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  const timeoutMs = resolveTimeoutMs(options.timeoutMs)
   const fetchImpl: FetchLike = options.fetch ?? globalThis.fetch
 
   const post = async (item: AnalyticsPageview | AnalyticsEvent, params: URLSearchParams): Promise<void> => {
