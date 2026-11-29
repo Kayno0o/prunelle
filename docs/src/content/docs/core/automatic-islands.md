@@ -86,7 +86,7 @@ When you pass server-rendered JSX children into an island (`<Modal><ServerMarkdo
 
 ## Hydration resilience
 
-Browser extensions and password managers occasionally inject nodes inside an island before hydration runs. Prunelle steps over injected nodes to attach to the markup it rendered. If a node's tag differs from what SSR emitted, the island redraws that subtree cleanly rather than binding handlers to the wrong element; if a list has fewer client items than SSR rows, extra rows are removed. Both protections run in production; in dev, the console also names the island and mismatched element.
+Browser extensions and password managers occasionally inject nodes inside an island before hydration runs. Prunelle steps over injected nodes to attach to the markup it rendered. If a node's tag differs from what SSR emitted, the island redraws that subtree cleanly rather than binding handlers to the wrong element; when a list's server rows no longer match the client's items, the server nodes no row claimed are removed, the island's list keeps the client's rows only, and the list's parent dispatches a bubbling `pru:hydration-mismatch` event with `detail: { removed, added }` (the nodes removed and the rows the client added), which an app can listen for on the island to report it. These protections run in production; in dev, the console also names the island and mismatched element.
 
 ## What an island cannot use
 

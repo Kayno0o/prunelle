@@ -84,7 +84,7 @@ type RenderRow<T> = (item: Signal<T>, index?: Signal<number>) => Node | Document
 
 
 // While hydrating, a row that rendered no node of its own takes the server nodes the cursor moved over since `before`.
-function adoptRowNodes<T>(parent: Node, marker: Node | null, row: Row<T>, before: Node | null, prevSib: Node | null): void {
+function adoptRowNodes<T>(parent: Node, marker: Node | null, row: Row<T>, before: Node | null, prevSib: Node | null): boolean {
   const afterCursor = hydrateCursor()
   if (row.node === null && before !== null && before !== afterCursor) {
     const start = before.parentNode === parent ? before : prevSib !== null ? prevSib.nextSibling : parent.firstChild
@@ -104,39 +104,48 @@ function adoptRowNodes<T>(parent: Node, marker: Node | null, row: Row<T>, before
   }
   else if (row.node !== null && row.node.parentNode !== parent) {
     insertRow(parent, row, marker)
+    return true
   }
+  return false
 }
 
-// Server rows past the browser's last one: the data changed between the render and hydration, so they would stay in the DOM outside `rows`.
-function dropServerRows(from: Node | null, marker: Node | null): void {
-  if (process.env.NODE_ENV !== 'production' && from !== null && from !== marker) {
-    let removed = 0
-    for (let n: Node | null = from; n !== null && n !== marker; n = n.nextSibling)
-      removed++
-    console.warn(`prunelle: hydration removed ${removed} server node(s) past the list's last row: the island's data changed after the server rendered it.`)
-  }
-  while (from !== null && from !== marker) {
-    const next: Node | null = from.nextSibling
-    ;(from as ChildNode).remove()
-    from = next
-  }
+// Server nodes no client row claimed (stepped over mid-list, or past the last row): the data changed between the render and hydration, so they would stay in the DOM outside `rows`. They are removed, and the island hears `pru:hydration-mismatch`.
+function dropServerRows(parent: Node, leftover: Node[], from: Node | null, marker: Node | null, added: number): void {
+  for (let n = from; n !== null && n !== marker; n = n.nextSibling)
+    leftover.push(n)
+  if (leftover.length === 0 && added === 0)
+    return
+  if (process.env.NODE_ENV !== 'production')
+    console.warn(`prunelle: hydration mismatch in a list: removed ${leftover.length} server node(s) and added ${added} client row(s): the island's data changed after the server rendered it.`)
+  for (const n of leftover)
+    (n as ChildNode).remove()
+  const { CustomEvent: Mismatch } = parent.ownerDocument!.defaultView!
+  parent.dispatchEvent(new Mismatch('pru:hydration-mismatch', { bubbles: true, detail: { removed: leftover.length, added } }))
 }
 
 // The first rows: claimed from the server's while hydrating, else rendered into a fragment inserted at once.
 function createRows<T>(parent: Node, marker: Node | null, items: readonly T[], newRow: (item: T, index: number) => Row<T>, skip: number, startMarker: Node | null | undefined): Row<T>[] {
   const created = new Array<Row<T>>(items.length)
   let end: Node | null = null
+  const leftover: Node[] = []
+  let added = 0
   if (claimLoop(parent, () => {
     for (let i = 0; i < items.length; i++) {
       const before = hydrateCursor()
       const prevSib = before?.previousSibling ?? null
       const row = newRow(items[i]!, i)
-      adoptRowNodes(parent, marker, row, before, prevSib)
+      // A row that claimed a node past the cursor stepped over the server nodes between.
+      if (before !== null && row.node !== null && row.node.parentNode === parent) {
+        for (let n: Node | null = before; n !== null && n !== row.node; n = n.nextSibling)
+          leftover.push(n)
+      }
+      if (adoptRowNodes(parent, marker, row, before, prevSib))
+        added++
       created[i] = row
     }
     end = hydrateCursor()
   }, skip, startMarker)) {
-    dropServerRows(end, marker)
+    dropServerRows(parent, leftover, end, marker, added)
     return created
   }
   if (items.length > 0) {

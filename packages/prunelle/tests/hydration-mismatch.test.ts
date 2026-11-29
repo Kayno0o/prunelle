@@ -283,3 +283,70 @@ describe('#3631 hydration mismatch recovery & empty SSR ranges', () => {
     })
   })
 })
+
+describe('#228 a list hydration mismatch removes the leftover server rows and reports it', () => {
+  async function withList(serverHtml: string, items: string[], fn: (host: Element, events: { removed: number, added: number }[], warnings: string[]) => void): Promise<void> {
+    const win = new Window()
+    const prev = { doc: globalThis.document, node: globalThis.Node, warn: console.warn }
+    const warnings: string[] = []
+    try {
+      globalThis.document = win.document as unknown as Document
+      globalThis.Node = win.Node as unknown as typeof Node
+      console.warn = (...args: unknown[]) => { warnings.push(args.map(String).join(' ')) }
+      const host = win.document.createElement('pru-island')
+      host.innerHTML = serverHtml
+      win.document.body.appendChild(host)
+      const events: { removed: number, added: number }[] = []
+      host.addEventListener('pru:hydration-mismatch', e => events.push((e as unknown as CustomEvent).detail))
+      const tRow = template('<li> </li>')
+      const dispose = hydrate(host as unknown as Element, () => {
+        const ul = host.firstChild as unknown as HTMLElement
+        loop(ul, null, () => items, x => x, (item) => {
+          const li = tRow() as HTMLElement
+          effect(() => setText(li.firstChild as Text, item.value))
+          return li
+        })
+        return ul
+      })
+      fn(host as unknown as Element, events, warnings)
+      dispose()
+    }
+    finally {
+      console.warn = prev.warn
+      globalThis.document = prev.doc
+      globalThis.Node = prev.node
+      await win.happyDOM.close()
+    }
+  }
+
+  test('a server node stepped over in the middle of the list is removed and reported', async () => {
+    await withList('<ul><li>a</li><p>x</p><li>c</li></ul>', ['a', 'b', 'c'], (host, events, warnings) => {
+      expect(host.innerHTML).toBe('<ul><li>a</li><li>b</li><li>c</li></ul>')
+      expect(events).toEqual([{ removed: 1, added: 1 }])
+      expect(warnings.some(w => w.includes('removed 1 server node(s) and added 1 client row(s)'))).toBe(true)
+    })
+  })
+
+  test('more client rows than server rows warn in dev and are reported', async () => {
+    await withList('<ul><li>a</li></ul>', ['a', 'b', 'c'], (host, events, warnings) => {
+      expect(host.innerHTML).toBe('<ul><li>a</li><li>b</li><li>c</li></ul>')
+      expect(events).toEqual([{ removed: 0, added: 2 }])
+      expect(warnings.some(w => w.includes('removed 0 server node(s) and added 2 client row(s)'))).toBe(true)
+    })
+  })
+
+  test('server rows past the last client row are removed and reported', async () => {
+    await withList('<ul><li>a</li><li>b</li><li>c</li></ul>', ['a'], (host, events) => {
+      expect(host.innerHTML).toBe('<ul><li>a</li></ul>')
+      expect(events).toEqual([{ removed: 2, added: 0 }])
+    })
+  })
+
+  test('a list that matches the server markup neither warns nor fires the event', async () => {
+    await withList('<ul><li>a</li><li>b</li></ul>', ['a', 'b'], (host, events, warnings) => {
+      expect(host.innerHTML).toBe('<ul><li>a</li><li>b</li></ul>')
+      expect(events).toEqual([])
+      expect(warnings).toEqual([])
+    })
+  })
+})
