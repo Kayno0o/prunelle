@@ -1,11 +1,12 @@
 import type { ContentCollectionDescriptor } from 'prunelle/config'
 import type { StandardSchemaV1 } from 'prunelle/server'
-import { afterAll, describe, expect, it, setSystemTime } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { afterAll, describe, expect, it, setSystemTime, spyOn } from 'bun:test'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { CONTENT_COLLECTIONS_SERVICE, definePlugin } from 'prunelle/config'
 import { content, defineCollection, renderRss, renderRssAsync } from '../../plugin-content/src/index'
+import { discoverAppCollections, registeredCollections } from '../../plugin-content/src/registry'
 import { build } from '../src/build/index'
 import { checkProject } from '../src/cli/check'
 import { createAppContext, runWithAppContext } from '../src/plugins/index'
@@ -794,5 +795,60 @@ describe('#196 loader collections share loads across requests and time out', () 
     await replacing
     await inRequest(() => col.all())
     expect(loads).toBe(2)
+  })
+})
+
+describe('#221 collection discovery reports broken files and rereads only what changed', () => {
+  const names = (root: string): string[] => [...registeredCollections.entries()]
+    .filter(([key]) => key.startsWith(`${root}\0`))
+    .map(([, col]) => String(col.name))
+    .sort()
+  const collectionFile = (name: string, extra = ''): string => `import { defineCollection } from ${JSON.stringify(CONTENT_PKG)}\n${extra}export const col = defineCollection({ name: ${JSON.stringify(name)}, load: () => [] })\n`
+
+  it('warns once about a collection file that fails to import, then finds it once fixed', async () => {
+    const dir = makeTemp('prunelle-discover-broken-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    const broken = join(dir, 'src/broken.ts')
+    writeFileSync(broken, collectionFile('fixed-later', `import './missing-module'\n`))
+    writeFileSync(join(dir, 'src/routes/page.tsx'), `import './missing-too'\nexport default function Page() { return <p>x</p> }\n`)
+    const warn = spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await discoverAppCollections(dir)
+      await discoverAppCollections(dir)
+      const messages = warn.mock.calls.map(args => String(args[0]))
+      expect(messages).toHaveLength(1)
+      expect(messages[0]).toStartWith('@prunellejs/content: src/broken.ts calls defineCollection but could not be imported, so its collections are left out: ')
+      expect(messages[0]).toContain('missing-module')
+      expect(names(dir)).toEqual([])
+
+      writeFileSync(broken, collectionFile('fixed-later'))
+      utimesSync(broken, new Date(), new Date(Date.now() + 5_000))
+      await discoverAppCollections(dir)
+      expect(names(dir)).toEqual(['fixed-later'])
+      expect(warn).toHaveBeenCalledTimes(1)
+    }
+    finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('finds a file that gained a defineCollection call since the last discovery', async () => {
+    const dir = makeTemp('prunelle-discover-new-')
+    mkdirSync(join(dir, 'src'), { recursive: true })
+    const later = join(dir, 'src/later.ts')
+    writeFileSync(later, 'export const nothing = 1\n')
+    const firstSeen = new Date('2026-01-01T00:00:00Z')
+    utimesSync(later, firstSeen, firstSeen)
+    await discoverAppCollections(dir)
+    expect(names(dir)).toEqual([])
+    // Same mtime: discovery does not read the file again.
+    writeFileSync(later, collectionFile('grown'))
+    utimesSync(later, firstSeen, firstSeen)
+    await discoverAppCollections(dir)
+    expect(names(dir)).toEqual([])
+    utimesSync(later, new Date(), new Date(Date.now() + 5_000))
+    writeFileSync(join(dir, 'src/added.ts'), collectionFile('added'))
+    await discoverAppCollections(dir)
+    expect(names(dir)).toEqual(['added', 'grown'])
   })
 })

@@ -38,7 +38,7 @@ Shared options:
 
 ## Plugin Setup (`content({ feeds?, collections? })`)
 
-- Register `content(...)` in `prunelle.config.ts` to auto-discover file-backed and loader-backed collections for `prunelle check`, `prunelle dev` file watching, and `CONTENT_COLLECTIONS_SERVICE` (provided in `build`, `afterPrerender`, `server`, and `check` for downstream plugins).
+- Register `content(...)` in `prunelle.config.ts` to auto-discover file-backed and loader-backed collections for `prunelle check`, `prunelle dev` file watching, and `CONTENT_COLLECTIONS_SERVICE` (provided in `build`, `afterPrerender`, `server`, and `check` for downstream plugins). A `src/` file that calls `defineCollection` but fails to import is reported once with its error, and tried again when it changes.
 - `feeds`: array of `RssFeedConfig` (`{ path? ('/rss.xml'), title, description, site? (inherits PrunelleConfig.site), collection, locale?, linkPrefix?, mapItem? }`), supporting both file-backed and loader-backed collections. Emitted as static public files in `build()` and served with `ETag`/`304` on `GET <path>` in `server()`. Use `renderRss()` for synchronous file collections and `await renderRssAsync()` for either.
 
 ## Snippets

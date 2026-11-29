@@ -1,8 +1,8 @@
 // Process-level collection registry and `src/` file discovery for `prunelle check` and `CONTENT_COLLECTIONS_SERVICE`.
 
 import type { InternalCollection } from './types'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { isAbsolute, join, resolve } from 'node:path'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { isAbsolute, join, relative, resolve } from 'node:path'
 import { currentApp } from './app'
 import { COLLECTION_OWNER_ROOT_KEY, COLLECTION_VALIDATE_KEY } from './types'
 
@@ -87,6 +87,9 @@ function importAppTsxWithPrunelleJsx(root: string): void {
   })
 }
 
+// Per app root and file: the mtime it was last read at, and whether its import failed, so discovery reads only what changed.
+const seenFiles = new Map<string, { mtimeMs: number, failed: boolean }>()
+
 export async function discoverAppCollections(root: string): Promise<void> {
   const absRoot = resolve(root)
   const prevDiscoverRoot = discoverRoot
@@ -97,19 +100,27 @@ export async function discoverAppCollections(root: string): Promise<void> {
     importAppTsxWithPrunelleJsx(absRoot)
     const srcDir = resolve(absRoot, 'src')
     for (const file of walkCollectionDefFiles(srcDir)) {
+      const seenKey = `${absRoot}\0${file}`
       let text: string
+      let mtimeMs: number
       try {
+        mtimeMs = statSync(file).mtimeMs
+        if (seenFiles.get(seenKey)?.mtimeMs === mtimeMs)
+          continue
         text = readFileSync(file, 'utf8')
       }
       catch {
         continue
       }
+      const failedBefore = seenFiles.get(seenKey)?.failed === true
+      seenFiles.set(seenKey, { mtimeMs, failed: false })
       if (!DEFINE_COLLECTION_RE.test(text))
         continue
       discoverFile = file
       discoverIndex = 0
       try {
-        const mod = await import(file) as Record<string, unknown>
+        // Bun keeps a failed import's error: a file fixed since is imported under a new URL so it runs again.
+        const mod = await import(failedBefore ? `${file}?v=${mtimeMs}` : file) as Record<string, unknown>
         for (const val of Object.values(mod)) {
           if (val !== null && typeof val === 'object' && COLLECTION_VALIDATE_KEY in val) {
             const col = val as InternalCollection
@@ -121,9 +132,10 @@ export async function discoverAppCollections(root: string): Promise<void> {
           }
         }
       }
-      catch {
-        // Route/TSX files may import virtual modules (~icons) or CSS outside Bun.build; skip unimportable files.
-        continue
+      catch (err) {
+        seenFiles.set(seenKey, { mtimeMs, failed: true })
+        const reason = err instanceof Error ? err.message : String(err)
+        console.warn(`@prunellejs/content: ${relative(absRoot, file)} calls defineCollection but could not be imported, so its collections are left out: ${reason}`)
       }
     }
   }
