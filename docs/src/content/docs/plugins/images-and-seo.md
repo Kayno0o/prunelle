@@ -33,7 +33,11 @@ Variants are encoded with ImageMagick (`magick` on `PATH`). At most half your CP
 
 EXIF orientation is respected automatically: a sideways phone photo reports its displayed width and height, matching its generated variants.
 
-Every image the build ships loses its EXIF, XMP, IPTC and text metadata, so a phone photo does not publish where it was taken or the serial of the camera. This holds for the original file too, when ImageMagick is missing or fails; a JPEG keeps only its orientation. Files under `public/` are copied as they are, so `prunelle check` warns about each JPEG, PNG or WebP there that still carries EXIF, XMP or IPTC: import it from `src/` instead, or strip it with `magick <file> -strip <file>`.
+Every image the build ships loses its EXIF, XMP, IPTC and text metadata, so a phone photo does not publish where it was taken or the serial of the camera. This holds for the original file too, when ImageMagick is missing or fails; a JPEG keeps only its orientation. Files under `public/` are copied as they are, so `prunelle check` warns about each JPEG, PNG or WebP there that still carries EXIF, XMP or IPTC: import it from `src/` instead, or strip it with `magick <file> +profile "!icc,*" <file>`.
+
+The ICC colour profile is the one thing kept: a wide-gamut photo (Display P3) stays in its colours in the AVIF and WebP variants. `-strip` would drop it too.
+
+The build prunes `.prunelle-cache/images/` (`pruneCache`, on by default): after a build that prerendered pages, the share cards (`og-`) and Markdown variants (`md-`) no page registered are deleted, and the cache of imported images keeps only what the build loaded. A build that prerenders nothing leaves the cache alone, since the server reads it. The server holds the cards and Markdown variants it renders at runtime in two in-memory stores, each as large as twice the `og/` or `img/` files the build registered, and at least 256 cards and 4096 variants; the least recently served leaves first, so a flood of unique URLs cannot grow either for ever.
 
 Render responsive images with `<Picture>` or `image()`:
 

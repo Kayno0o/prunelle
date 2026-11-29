@@ -35,6 +35,9 @@ function magickBinary(): string {
   return magickBin.bin
 }
 
+/** Every profile goes (EXIF with its GPS position, XMP, IPTC) except the ICC one, which `-strip` also drops and which keeps a wide-gamut photo in its colours. */
+export const DROP_METADATA_KEEP_ICC = ['+profile', '!icc,*']
+
 let activeSlots = 0
 const waitingForSlot: (() => void)[] = []
 
@@ -149,7 +152,7 @@ async function encodeFormatAsync(srcPath: string, jobs: readonly VariantEncodeJo
   const result = await runMagick([
     `${srcPath}[0]`,
     '-auto-orient',
-    '-strip',
+    ...DROP_METADATA_KEEP_ICC,
     '-write',
     'mpr:src',
     '+delete',
@@ -196,8 +199,8 @@ export async function encodeVariants(srcPath: string, jobs: readonly VariantEnco
   return jobs.filter(job => existsSync(job.cachedFile))
 }
 
-// Bumped when the same source and options give other variants or sizes, so a cache from before is not reused: 2 sizes photos after their EXIF orientation (#3676).
-const VARIANT_CACHE_VERSION = 2
+// Bumped when the same source and options give other variants or sizes, so a cache from before is not reused: 2 sizes photos after their EXIF orientation (#3676), 3 keeps their ICC profile (#257).
+const VARIANT_CACHE_VERSION = 3
 
 export function computeImageKey(srcPath: string, rawBytes: Uint8Array, cfg: VariantPipelineConfig): { hash: string, stem: string, rawFileName: string } {
   const ext = extname(srcPath).toLowerCase()

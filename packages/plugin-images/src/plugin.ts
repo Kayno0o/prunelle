@@ -11,6 +11,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync,
 import { dirname, extname, join, resolve } from 'node:path'
 import { CONTENT_IMAGE_RESOLVER_SERVICE, definePlugin, isInside } from 'prunelle/config'
 import { getAppContext } from 'prunelle/internal/server'
+import type { KnownImages } from './cache'
+import { knownImages, removeUnusedOgAndMd, runtimeStoreLimits } from './cache'
 import { SHARE_CARD_CONFIG_SERVICE } from './card'
 import { readImageDimensions } from './dimensions'
 import { stripImageMetadata } from './metadata'
@@ -72,7 +74,7 @@ function publicImageMetadataWarnings(publicDir: string): string[] {
       continue
     const kinds = stripImageMetadata(new Uint8Array(readFileSync(join(publicDir, rel)))).removed.filter(kind => PERSONAL_METADATA.has(kind))
     if (kinds.length > 0)
-      warnings.push(`@prunellejs/images: public/${rel} carries ${kinds.map(k => k.toUpperCase()).join(' and ')} metadata (GPS position, camera serial) that every visitor can download: import it from src/ so the build strips it, or strip it yourself (\`magick public/${rel} -strip public/${rel}\`).`)
+      warnings.push(`@prunellejs/images: public/${rel} carries ${kinds.map(k => k.toUpperCase()).join(' and ')} metadata (GPS position, camera serial) that every visitor can download: import it from src/ so the build strips it, or strip it yourself (\`magick public/${rel} +profile "!icc,*" public/${rel}\`, which keeps the ICC colour profile).`)
   }
   return warnings
 }
@@ -86,7 +88,7 @@ function checkImages(ctx: CheckPluginContext): void {
 
 const MISSING_MAGICK_MESSAGE = '@prunellejs/images: ImageMagick ("magick") was not found on PATH; AVIF/WebP optimization is disabled. Install ImageMagick to enable responsive image optimization.'
 
-interface PersistedImagesConfig {
+interface PersistedImagesConfig extends KnownImages {
   cacheDirRel: string
   widths: number[]
   formats: ('avif' | 'webp')[]
@@ -225,12 +227,16 @@ export function images(options: ImagesPluginOptions = {}): PrunellePlugin {
     },
     async afterPrerender(ctx) {
       await flushBuildPhase(ctx.outDir)
+      ctx.setData(knownImages(ctx.publicFiles))
+      // Only a build that rendered pages registered the cards and variants it uses: without one the runtime still reads those cache files.
+      if (pruneCache && lastCacheRoot !== undefined && ctx.routes.some(route => Object.keys(route.prerendered ?? {}).length > 0))
+        removeUnusedOgAndMd(lastCacheRoot, ctx.publicFiles)
     },
     server(api) {
       const persisted = api.getBuildData<PersistedImagesConfig>()
       const publicDir = join(api.outDir, 'public')
       const cacheDir = resolve(api.root, persisted?.cacheDirRel ?? cacheDirRel)
-      const runtimeStore = createRuntimeImageStore()
+      const runtimeStore = createRuntimeImageStore(...runtimeStoreLimits(persisted))
       api.provide(RUNTIME_IMAGE_STORE_SERVICE, runtimeStore)
       registerRuntimeImageMiddleware(api, runtimeStore)
       api.onShutdown(() => {

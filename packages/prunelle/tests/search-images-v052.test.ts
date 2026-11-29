@@ -3,17 +3,20 @@
 // non-poisoned transient fallbacks, /og/ vs /img/ store separation, and strict .svg confinement.
 
 import { afterAll, describe, expect, it } from 'bun:test'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { SearchDocument, SearchIndex } from '@prunellejs/search'
 import { buildSearchIndex, normalizeText, queryIndex, renderSearchPage, search } from '@prunellejs/search'
 import { shareCard } from '../../plugin-images/src/card'
+import { runtimeStoreLimits } from '../../plugin-images/src/cache'
 import { stripImageMetadata } from '../../plugin-images/src/metadata'
+import { encodeVariants, planVariantJobs } from '../../plugin-images/src/pipeline'
 import { images, optimizeImageFile } from '../../plugin-images/src/plugin'
 import {
   computeEtag,
   createRuntimeImageStore,
+  encodeVariantToBytesAsync,
   rasterizeSvgToPngBytesAsync,
   RSVG_SLOTS,
   RUNTIME_IMAGE_STORE_SERVICE,
@@ -493,7 +496,7 @@ describe('#102 @prunellejs/images strips EXIF from every file it ships', () => {
       writeFileSync(join(dir, 'public/notes.txt'), jpeg(jfif, exif(6), sof, scan))
       const warnings: string[] = []
       await images().check!({ root: dir, routesDir: join(dir, 'src/routes'), error: () => {}, warn: w => warnings.push(w) })
-      expect(warnings).toEqual(['@prunellejs/images: public/team/ada.jpg carries EXIF metadata (GPS position, camera serial) that every visitor can download: import it from src/ so the build strips it, or strip it yourself (`magick public/team/ada.jpg -strip public/team/ada.jpg`).'])
+      expect(warnings).toEqual(['@prunellejs/images: public/team/ada.jpg carries EXIF metadata (GPS position, camera serial) that every visitor can download: import it from src/ so the build strips it, or strip it yourself (`magick public/team/ada.jpg +profile "!icc,*" public/team/ada.jpg`, which keeps the ICC colour profile).'])
     }
     finally {
       process.env.PATH = prevPath
@@ -516,5 +519,140 @@ describe('#102 @prunellejs/images strips EXIF from every file it ships', () => {
     }
     expect(assets).toHaveLength(1)
     expect([...readFileSync(join(dir, 'dist/client', assets[0]!))]).toEqual([...jpeg(jfif, orientedSix, sof, scan)])
+  })
+})
+
+describe('#257 @prunellejs/images prunes its og and md cache, sizes its stores and keeps the ICC profile', () => {
+  // 16x12 JPEG: a Display P3 ICC profile and an EXIF whose GPS IFD holds a latitude.
+  const PHOTO = Buffer.from('/9j/4QBkRXhpZgAASUkqAAgAAAACABIBAwABAAAAAQAAACWIBAABAAAAJgAAAAAAAAACAAEAAgACAAAATgAAAAIABQADAAAARAAAAAAAAAAwAAAAAQAAADMAAAABAAAAGAAAAAEAAAD/4AAQSkZJRgABAQAAAQABAAD/4gH0SUNDX1BST0ZJTEUAAQEAAAHkbm9uZQJAAABtbnRyUkdCIFhZWiAAAAAAAAAAAAAAAABhY3NwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA9tYAAQAAAADTLQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAlkZXNjAAAA8AAAAGJjcHJ0AAABVAAAAA13dHB0AAABZAAAABRyWFlaAAABeAAAABRnWFlaAAABjAAAABRiWFlaAAABoAAAABRyVFJDAAABtAAAABBnVFJDAAABxAAAABBiVFJDAAAB1AAAABBkZXNjAAAAAAAAAAhUZXN0IFAzAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAdGV4dAAAAABub25lAAAAAFhZWiAAAAAAAAD21gABAAAAANMtWFlaIAAAAAAAAIPeAAA9v////7hYWVogAAAAAAAASsEAALE0AAAKulhZWiAAAAAAAAAoOAAAEQ0AAMi7Y3VydgAAAAAAAAABAjMAAGN1cnYAAAAAAAAAAQIzAABjdXJ2AAAAAAAAAAECMwAA/9sAQwAQCwwODAoQDg0OEhEQExgoGhgWFhgxIyUdKDozPTw5Mzg3QEhcTkBEV0U3OFBtUVdfYmdoZz5NcXlwZHhcZWdj/9sAQwEREhIYFRgvGhovY0I4QmNjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2Nj/8AAEQgADAAQAwEiAAIRAQMRAf/EABYAAQEBAAAAAAAAAAAAAAAAAAAEBv/EABkQAAEFAAAAAAAAAAAAAAAAAAABEhNRYf/EABQBAQAAAAAAAAAAAAAAAAAAAAX/xAAWEQADAAAAAAAAAAAAAAAAAAAAAxX/2gAMAwEAAhEDEQA/AM9Nom0geth62Ox1iNVh/9k=', 'base64')
+  const has = (bytes: Uint8Array, text: string): boolean => Buffer.from(bytes).includes(text)
+
+  it('removes the og and md cache files a prerendering build did not register, and keeps the ones it did', async () => {
+    const dir = makeTemp('prunelle-prune-og-md-')
+    const cacheDir = join(dir, '.prunelle-cache/images')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    mkdirSync(cacheDir, { recursive: true })
+    writeFileSync(join(dir, 'hero.png'), VALID_1X1_PNG)
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `
+      import { optimizeImageFile, shareCard } from ${JSON.stringify(join(import.meta.dir, '../../plugin-images/src/index.ts'))}
+      export const prerender = true
+      export default function Home() {
+        const hero = optimizeImageFile(${JSON.stringify(join(dir, 'hero.png'))}, { cacheDir: ${JSON.stringify(cacheDir)}, widths: [1], formats: ['webp'] })
+        return <main data-card={shareCard({ title: 'Kept Card' }, { cacheDir: ${JSON.stringify(cacheDir)} })}><img src={hero.src} width={hero.width} height={hero.height} alt="" /></main>
+      }
+    `)
+    const stale = ['og-gone-1.png', 'md-gone-abc-640w.webp', 'md-gone-abc.json', 'gone-old-640w.webp']
+    for (const name of stale)
+      writeFileSync(join(cacheDir, name), 'x')
+
+    const plugins = [images({ widths: [1], formats: ['webp'] })]
+    const manifest = await build({ root: dir, plugins })
+    const left = readdirSync(cacheDir)
+
+
+    expect(left.some(name => name.startsWith('og-kept-card-'))).toBe(true)
+    expect(left.some(name => /^md-hero-.*\.webp$/.test(name))).toBe(true)
+    expect(left.some(name => /^md-hero-.*\.json$/.test(name))).toBe(true)
+    expect(left).not.toContain('og-gone-1.png')
+    expect(left).not.toContain('md-gone-abc-640w.webp')
+    expect(left).not.toContain('md-gone-abc.json')
+    // The plugin's own bundler cache is the build()-time prune's: untouched by this one.
+    expect(left).toContain('gone-old-640w.webp')
+    expect(manifest.pluginData?.['@prunellejs/images']).toMatchObject({ knownOg: 1, knownImg: 1 })
+
+    // A build that prerenders nothing registered nothing, so it prunes nothing.
+    writeFileSync(join(cacheDir, 'og-later-1.png'), 'x')
+    await build({ root: dir, plugins, prerender: false })
+    expect(existsSync(join(cacheDir, 'og-later-1.png'))).toBe(true)
+
+    writeFileSync(join(cacheDir, 'og-later-2.png'), 'x')
+    await build({ root: dir, plugins: [images({ widths: [1], formats: ['webp'], pruneCache: false })] })
+    expect(existsSync(join(cacheDir, 'og-later-2.png'))).toBe(true)
+
+    // A prerendered page with no image, in an app whose cache folder does not exist, builds.
+    const bare = makeTemp('prunelle-prune-bare-')
+    mkdirSync(join(bare, 'src/routes'), { recursive: true })
+    writeFileSync(join(bare, 'src/routes/index.tsx'), 'export const prerender = true\nexport default function Home() { return <main>Hi</main> }\n')
+    await expect(build({ root: bare, plugins })).resolves.toBeDefined()
+    expect(existsSync(join(bare, '.prunelle-cache/images'))).toBe(false)
+  })
+
+  it('serves every card the page rendered at runtime when the build registered more than the floor', async () => {
+    const dir = makeTemp('prunelle-store-size-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    const IMAGES = JSON.stringify(join(import.meta.dir, '../../plugin-images/src/index.ts'))
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `
+      import { shareCard } from ${IMAGES}
+      export const prerender = true
+      export default function Home() {
+        return <main>{Array.from({ length: 200 }, (_, i) => <i data-card={shareCard({ title: 'Built ' + i })} />)}</main>
+      }
+    `)
+    writeFileSync(join(dir, 'src/routes/dyn.tsx'), `
+      import { shareCard } from ${IMAGES}
+      export default function Dyn() {
+        return <main>{Array.from({ length: 300 }, (_, i) => <i data-card={shareCard({ title: 'Runtime ' + i })} />)}</main>
+      }
+    `)
+    // Without rsvg-convert or ImageMagick a card is an SVG, which the build registers in a flash.
+    const prevPath = process.env.PATH
+    process.env.PATH = join(dir, 'no-bin')
+    try {
+      const plugins = [images()]
+      await build({ root: dir, plugins })
+      const app = await createServer({ root: dir, plugins })
+      const html = await (await app.handle(new Request('http://localhost/dyn'))).text()
+      const cards = [...html.matchAll(/data-card="(\/og\/[^"]+)"/g)].map(m => m[1]!)
+      expect(cards).toHaveLength(300)
+      const statuses = await Promise.all(cards.map(async card => (await app.handle(new Request(`http://localhost${card}`))).status))
+      expect(statuses.filter(status => status !== 200)).toEqual([])
+    }
+    finally {
+      process.env.PATH = prevPath
+    }
+  })
+
+  it('sizes both stores from what the build knows, under a floor, and evicts past the bound in each', async () => {
+    expect(runtimeStoreLimits(undefined)).toEqual([256, 4096])
+    expect(runtimeStoreLimits({ knownOg: 1000, knownImg: 10_000 })).toEqual([2000, 20_000])
+
+    const store = createRuntimeImageStore(2, 3)
+    for (let i = 0; i < 5; i++)
+      store.setStatic(`/img/pic-${i}.webp`, new Uint8Array([i]), 'image/webp')
+    for (const name of ['a', 'b', 'c'])
+      store.setStatic(`/og/${name}.svg`, '<svg/>', 'image/svg+xml')
+    expect(['/og/a.svg', '/og/b.svg', '/og/c.svg'].map(p => store.has(p))).toEqual([false, true, true])
+    expect(['/img/pic-0.webp', '/img/pic-1.webp'].map(p => store.has(p))).toEqual([false, false])
+    expect(['/img/pic-2.webp', '/img/pic-3.webp', '/img/pic-4.webp'].map(p => store.has(p))).toEqual([true, true, true])
+    // A request refreshes an image, so a page's hero outlives the images registered after it.
+    await store.serve('/img/pic-2.webp', new Request('http://localhost/img/pic-2.webp'))
+    store.setStatic('/img/pic-5.webp', new Uint8Array([5]), 'image/webp')
+    expect(store.has('/img/pic-2.webp')).toBe(true)
+    expect(store.has('/img/pic-3.webp')).toBe(false)
+  })
+
+  it('keeps the ICC profile and drops EXIF and GPS from a variant, at build and at runtime', async () => {
+    const dir = makeTemp('prunelle-icc-')
+    const photo = join(dir, 'photo.jpg')
+    writeFileSync(photo, PHOTO)
+    expect(has(PHOTO, 'GPS') || has(PHOTO, 'Exif')).toBe(true)
+
+    const jobs = planVariantJobs({ width: 16, height: 12 }, 'photo', 'h', dir, { widths: [], formats: ['avif', 'webp'], quality: 80, avifQuality: 55, cachePrefix: '' })
+    expect((await encodeVariants(photo, jobs)).length).toBe(2)
+    const webp = new Uint8Array(readFileSync(jobs.find(j => j.format === 'webp')!.cachedFile))
+    const avif = new Uint8Array(readFileSync(jobs.find(j => j.format === 'avif')!.cachedFile))
+    const runtimeWebp = (await encodeVariantToBytesAsync(photo, 16, 'webp', 80))!
+    const runtimeAvif = (await encodeVariantToBytesAsync(photo, 16, 'avif', 55))!
+
+    for (const bytes of [webp, runtimeWebp]) {
+      expect(has(bytes, 'ICCP')).toBe(true)
+      expect(has(bytes, 'EXIF')).toBe(false)
+    }
+    for (const bytes of [avif, runtimeAvif]) {
+      expect(has(bytes, 'Test P3')).toBe(true)
+      expect(has(bytes, 'Exif')).toBe(false)
+    }
+    for (const bytes of [webp, avif, runtimeWebp, runtimeAvif])
+      expect(has(bytes, 'GPS')).toBe(false)
   })
 })

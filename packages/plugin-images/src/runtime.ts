@@ -2,7 +2,8 @@
 
 import type { ServerPluginAPI } from 'prunelle/config'
 import { serviceKey } from 'prunelle/config'
-import { runMagick } from './pipeline'
+import { MIN_IMG_ENTRIES, MIN_OG_ENTRIES } from './cache'
+import { DROP_METADATA_KEEP_ICC, runMagick } from './pipeline'
 
 export interface RuntimeImagePayload {
   body: Uint8Array<ArrayBuffer> | string
@@ -60,23 +61,22 @@ function etagMatchesHeader(ifNoneMatch: string | null, etag: string): boolean {
   return trimmed.split(',').some(part => strip(part.trim()) === target)
 }
 
-export function createRuntimeImageStore(maxOgEntries = 256): RuntimeImageStore {
-  // Keep dynamic `/og/` share cards in a bounded LRU separate from the `/img/` asset store
-  // so flooding unique `/og/` URLs can never evict live `/img/` entries to 404.
+export function createRuntimeImageStore(maxOgEntries = MIN_OG_ENTRIES, maxImgEntries = MIN_IMG_ENTRIES): RuntimeImageStore {
+  // `/og/` share cards and `/img/` variants each sit in their own LRU, so flooding unique `/og/` URLs can never evict live `/img/` entries to 404.
   const ogEntries = new Map<string, LazyEntry>()
   const imgEntries = new Map<string, LazyEntry>()
 
-  function bucketFor(pathname: string): { map: Map<string, LazyEntry>, bounded: boolean } {
+  function bucketFor(pathname: string): { map: Map<string, LazyEntry>, limit: number } {
     return pathname.startsWith('/og/')
-      ? { map: ogEntries, bounded: true }
-      : { map: imgEntries, bounded: false }
+      ? { map: ogEntries, limit: maxOgEntries }
+      : { map: imgEntries, limit: maxImgEntries }
   }
 
   function put(pathname: string, entry: LazyEntry): void {
-    const { map, bounded } = bucketFor(pathname)
+    const { map, limit } = bucketFor(pathname)
     map.delete(pathname)
     map.set(pathname, entry)
-    if (bounded && map.size > maxOgEntries) {
+    if (map.size > limit) {
       const oldest = map.keys().next()
       if (!oldest.done)
         map.delete(oldest.value)
@@ -97,15 +97,13 @@ export function createRuntimeImageStore(maxOgEntries = 256): RuntimeImageStore {
       return bucketFor(pathname).map.has(pathname)
     },
     async serve(pathname, request) {
-      const { map, bounded } = bucketFor(pathname)
+      const { map } = bucketFor(pathname)
       const entry = map.get(pathname)
       if (entry === undefined)
         return undefined
-      if (bounded) {
-        // Refresh LRU position
-        map.delete(pathname)
-        map.set(pathname, entry)
-      }
+      // Refresh LRU position
+      map.delete(pathname)
+      map.set(pathname, entry)
 
       let payload = entry.resolved
       if (payload === undefined && entry.load !== undefined) {
@@ -331,7 +329,7 @@ export async function encodeVariantToBytesAsync(
 ): Promise<Uint8Array<ArrayBuffer> | undefined> {
   if (!hasMagick())
     return undefined
-  const result = await runMagick([`${srcPath}[0]`, '-auto-orient', '-strip', '-resize', `${width}x>`, '-quality', String(quality), `${format}:-`])
+  const result = await runMagick([`${srcPath}[0]`, '-auto-orient', ...DROP_METADATA_KEEP_ICC, '-resize', `${width}x>`, '-quality', String(quality), `${format}:-`])
   if (result.ok && result.stdout.byteLength > 0)
     return result.stdout
   return undefined

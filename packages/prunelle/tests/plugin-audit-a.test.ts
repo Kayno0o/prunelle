@@ -883,7 +883,7 @@ describe('@prunellejs/images decodes each image once per format (#3677)', () => 
     for (const file of cached) {
       const [, width, format] = /-(\d+)w\.(avif|webp)$/.exec(file)!
       const alone = join(dir, `alone.${format}`)
-      const run = Bun.spawnSync(['magick', '-limit', 'thread', '1', `${src}[0]`, '-auto-orient', '-strip', '-resize', `${width}x>`, '-quality', format === 'avif' ? '55' : '80', alone])
+      const run = Bun.spawnSync(['magick', '-limit', 'thread', '1', `${src}[0]`, '-auto-orient', '+profile', '!icc,*', '-resize', `${width}x>`, '-quality', format === 'avif' ? '55' : '80', alone])
       expect(run.exitCode).toBe(0)
       expect(Bun.hash(readFileSync(join(dir, '.cache', file)))).toBe(Bun.hash(readFileSync(alone)))
     }
