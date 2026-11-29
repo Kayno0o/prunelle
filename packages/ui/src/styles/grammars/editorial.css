@@ -30,11 +30,11 @@
     --ui-btn-bd: 1px solid var(--ui-ink);
     --ui-btn-bg: var(--ui-ink);
     --ui-btn-fg: var(--ui-paper);
-    &:hover:not(:disabled) { background: transparent; color: var(--ui-ink); }
-    &[data-tone="accent"]:hover:not(:disabled) { background: transparent; color: var(--ui-accent); }
-    &[data-variant="outline"]:hover:not(:disabled) { border-color: var(--ui-ink); }
+    &:hover:not(:disabled, [aria-disabled="true"]) { background: transparent; color: var(--ui-ink); }
+    &[data-tone="accent"]:hover:not(:disabled, [aria-disabled="true"]) { background: transparent; color: var(--ui-accent); }
+    &[data-variant="outline"]:hover:not(:disabled, [aria-disabled="true"]) { border-color: var(--ui-ink); }
     &[data-variant="ghost"] { border-bottom: 1px solid var(--ui-line); padding-inline: 0.15rem; }
-    &[data-variant="ghost"]:hover:not(:disabled) { border-bottom-color: var(--ui-ink); }
+    &[data-variant="ghost"]:hover:not(:disabled, [aria-disabled="true"]) { border-bottom-color: var(--ui-ink); }
   }
 
   [data-ui="card"] {

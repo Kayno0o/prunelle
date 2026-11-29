@@ -32,9 +32,9 @@
     --ui-btn-sm-pad: 0.3rem 0.55rem;
     --ui-btn-lg-fs: 0.85rem;
     --ui-btn-lg-pad: 0.6rem 1rem;
-    &:hover:not(:disabled) { border-color: var(--ui-accent); color: var(--ui-accent); }
-    &[data-tone="accent"]:hover:not(:disabled) { color: var(--ui-on-accent); filter: brightness(1.08); }
-    &[data-tone="danger"] { background: color-mix(in srgb, var(--ui-danger) 12%, transparent); color: var(--ui-danger); &:hover:not(:disabled) { background: var(--ui-danger); color: var(--ui-on-accent); } }
+    &:hover:not(:disabled, [aria-disabled="true"]) { border-color: var(--ui-accent); color: var(--ui-accent); }
+    &[data-tone="accent"]:hover:not(:disabled, [aria-disabled="true"]) { color: var(--ui-on-accent); filter: brightness(1.08); }
+    &[data-tone="danger"] { background: color-mix(in srgb, var(--ui-danger) 12%, transparent); color: var(--ui-danger); &:hover:not(:disabled, [aria-disabled="true"]) { background: var(--ui-danger); color: var(--ui-on-accent); } }
   }
 
   [data-ui="card"] {

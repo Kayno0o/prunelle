@@ -175,6 +175,7 @@ export function DataTable(props: DataTableProps) {
                   <input
                     type="checkbox"
                     aria-label={selectAllLabel}
+                    disabled={table.filtered.value.length === 0}
                     checked={allShownSelected()}
                     ref={(el: HTMLInputElement) => effect(() => { el.indeterminate = someShownSelected() && !allShownSelected() })}
                     onChange={() => table.setSelected(shownKeys(), !allShownSelected())}

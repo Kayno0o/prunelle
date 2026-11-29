@@ -244,6 +244,68 @@ describe('#125 a browser without light-dark() paints the grammar\'s palette', ()
       const editorial = renderGrammarBaseCss('editorial')
       expect(editorial.split('--ui-paper:')).toHaveLength(4)
       expect(editorial.split('--ui-radius:')).toHaveLength(2)
+
+      // #215: prunelle toast inverted tone colors live in :root so browsers without light-dark() keep their tone bars.
+      const prunelleToastCss = `${renderGrammarBaseCss('prunelle')}\n${renderGrammarPartsCss('prunelle', ['toast'])}`
+      const oldPrunelleToastCss = prunelleToastCss.replaceAll('light-dark(', 'old-light-dark(')
+      const toastMarkup = ['accent', 'success', 'warning', 'danger']
+        .map(t => `<div id="t-${t}" data-ui="toast" data-tone="${t}">Note</div>`)
+        .join('')
+      const toastPaint = `(() => ['accent', 'success', 'warning', 'danger'].map(t => getComputedStyle(document.getElementById('t-' + t)).boxShadow))()`
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme })
+        await page.setContent(`<!doctype html><html><head><style>${prunelleToastCss}</style></head><body>${toastMarkup}</body></html>`)
+        const modern: string[] = await page.evaluate(toastPaint)
+        for (const shadow of modern)
+          expect(shadow).not.toBe('none')
+        await page.setContent(`<!doctype html><html><head><style>${oldPrunelleToastCss}</style></head><body>${toastMarkup}</body></html>`)
+        expect({ colorScheme, shadows: await page.evaluate(toastPaint) }).toEqual({ colorScheme, shadows: modern })
+      }
+    }
+    finally {
+      await browser.close()
+    }
+  })
+
+  it.skipIf(chromePath === '')('does not apply hover styles to disabled link buttons in any grammar (#215)', async () => {
+    for (const grammar of THEMED_GRAMMARS) {
+      const raw = readFileSync(grammarCssPath(grammar), 'utf8')
+      expect(raw, `${grammar}: :not(:disabled) must also exclude [aria-disabled="true"]`).not.toMatch(/:not\(:disabled\)/)
+    }
+
+    const browser = await chromium.launch({ headless: true, executablePath: chromePath })
+    try {
+      const page = await browser.newPage()
+      const ids = ['btn-default', 'btn-accent', 'btn-danger', 'btn-outline', 'btn-ghost'] as const
+      const linkMarkup = `
+        <a id="btn-default" data-ui="button" data-variant="solid" aria-disabled="true">Default</a>
+        <a id="btn-accent" data-ui="button" data-variant="solid" data-tone="accent" aria-disabled="true">Accent</a>
+        <a id="btn-danger" data-ui="button" data-variant="solid" data-tone="danger" aria-disabled="true">Danger</a>
+        <a id="btn-outline" data-ui="button" data-variant="outline" aria-disabled="true">Outline</a>
+        <a id="btn-ghost" data-ui="button" data-variant="ghost" aria-disabled="true">Ghost</a>`
+      const snapshot = (id: string) => page.locator(`#${id}`).evaluate((el) => {
+        const s = getComputedStyle(el)
+        return {
+          bg: s.backgroundColor,
+          color: s.color,
+          borderTop: s.borderTopColor,
+          borderBottom: s.borderBottomColor,
+          shadow: s.boxShadow,
+          filter: s.filter,
+          transform: s.transform,
+          decoration: s.textDecorationThickness,
+        }
+      })
+      for (const grammar of ['editorial', 'console', 'prunelle'] as const) {
+        const css = `${renderGrammarBaseCss(grammar)}\n${renderGrammarPartsCss(grammar, ['button'])}\n[data-ui="button"] { transition: none !important; }`
+        await page.setContent(`<!doctype html><html><head><style>${css}</style></head><body>${linkMarkup}</body></html>`)
+        for (const id of ids) {
+          await page.mouse.move(0, 0)
+          const before = await snapshot(id)
+          await page.locator(`#${id}`).hover()
+          expect({ grammar, id, after: await snapshot(id) }).toEqual({ grammar, id, after: before })
+        }
+      }
     }
     finally {
       await browser.close()
@@ -260,7 +322,9 @@ describe('#110 Windows high contrast keeps every state @prunellejs/ui draws', ()
     <label data-ui="switch"><input type="checkbox" checked><span id="sw-on" data-part="track"></span><span data-part="label">On</span></label>
     <label data-ui="switch"><input type="checkbox"><span id="sw-off" data-part="track"></span><span data-part="label">Off</span></label>
     <button id="btn" data-ui="button" data-variant="solid" data-tone="accent">Save</button>
+    <a id="btn-link-locked" data-ui="button" data-variant="solid" data-tone="accent" aria-disabled="true">Locked link</a>
     <label id="sw-locked" data-ui="switch" data-disabled="true"><input type="checkbox" disabled><span data-part="track"></span><span data-part="label">Locked</span></label>
+    <fieldset data-ui="radio-group"><div data-part="options"><label id="rad-locked" data-part="option" data-disabled="true"><input type="radio" name="hc" value="x" disabled><span data-part="label">Locked radio</span></label></div></fieldset>
     <span id="gray" style="color: GrayText">probe</span>
     <span id="hl-text" style="background: HighlightText">probe</span>`
 
@@ -281,9 +345,20 @@ describe('#110 Windows high contrast keeps every state @prunellejs/ui draws', ()
             switchOff: style('sw-off').backgroundColor !== style('sw-off', '::after').backgroundColor,
             button: edge(style('btn')),
             disabled: style('sw-locked').color === style('gray').color,
+            disabledLink: style('btn-link-locked').color === style('gray').color,
+            disabledRadio: style('rad-locked').color === style('gray').color,
           }
         })
-        expect(seen, grammar).toEqual({ option: ['solid', 'none'], tab: ['underline', 'none'], switchOn: [true, true], switchOff: true, button: true, disabled: true })
+        expect(seen, grammar).toEqual({
+          option: ['solid', 'none'],
+          tab: ['underline', 'none'],
+          switchOn: [true, true],
+          switchOff: true,
+          button: true,
+          disabled: true,
+          disabledLink: true,
+          disabledRadio: true,
+        })
       }
     }
     finally {

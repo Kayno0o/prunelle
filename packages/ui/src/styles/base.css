@@ -56,6 +56,8 @@
   /* Windows high contrast drops backgrounds and box-shadows, so each state drawn with them is redrawn with system colors, here and in each component's themed sheet; `:root` outranks the themed and grammar rules. */
   @media (forced-colors: active) {
     :root [data-ui] [data-highlighted="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
-    :root [data-ui][data-disabled="true"] { color: GrayText; }
+    :root [data-ui][data-disabled="true"],
+    :root [data-ui][aria-disabled="true"],
+    :root [data-ui] [data-disabled="true"] { color: GrayText; }
   }
 }

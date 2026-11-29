@@ -1116,6 +1116,34 @@ describe('#114 DataTable keeps focus, says what changed and names its rows', () 
       t.dispose()
     }
   })
+
+  it('disables the select-all checkbox when 0 filtered rows match so clicking it cannot stick checked (#215)', () => {
+    const t = mountInBody(() => uiMods.DataTable!({ rows, columns, selectable: true }))
+    const empty = mountInBody(() => uiMods.DataTable!({ rows: [], columns, selectable: true }))
+    try {
+      const all = t.host.querySelector<HTMLInputElement>('thead input[type="checkbox"]')!
+      const search = t.host.querySelector<HTMLInputElement>('[data-part="search"]')!
+      expect(all.disabled).toBe(false)
+
+      search.value = 'zzz'
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+      expect(all.disabled).toBe(true)
+      all.click()
+      expect([all.checked, all.indeterminate]).toEqual([false, false])
+
+      search.value = ''
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+      expect(all.disabled).toBe(false)
+
+      const emptyAll = empty.host.querySelector<HTMLInputElement>('thead input[type="checkbox"]')!
+      expect(emptyAll.disabled).toBe(true)
+      expect(emptyAll.checked).toBe(false)
+    }
+    finally {
+      t.dispose()
+      empty.dispose()
+    }
+  })
 })
 
 describe('#116 tab panels, Field hints, Select and disabled link buttons', () => {
