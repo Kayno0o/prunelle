@@ -388,7 +388,7 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
     expect((await store.getUserByEmail('ada@example.com'))?.id).toBe('u1')
     expect(await store.getOAuthAccount('github', '42')).toEqual({ provider: 'github', providerAccountId: '42', userId: 'u1', createdAt: 1 })
     expect(objects(db)).toEqual([
-      'idx_prunelle_auth_oauth_user', 'idx_prunelle_auth_sessions_exp', 'idx_prunelle_auth_sessions_user', 'idx_prunelle_auth_tokens_exp',
+      'idx_prunelle_auth_oauth_user', 'idx_prunelle_auth_sessions_exp', 'idx_prunelle_auth_sessions_user', 'idx_prunelle_auth_tokens_exp', 'idx_prunelle_auth_users_unverified',
       'prunelle_auth_oauth', 'prunelle_auth_sessions', 'prunelle_auth_tokens', 'prunelle_auth_users',
     ])
     await store.deleteUser('u1')

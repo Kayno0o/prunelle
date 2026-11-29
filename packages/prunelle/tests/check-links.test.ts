@@ -1,7 +1,7 @@
 import type { ModuleAnalysis } from '../src/compiler/analyze'
 import type { PrunelleConfig, PrunellePlugin } from '../src/plugins/index'
 import { afterAll, describe, expect, it } from 'bun:test'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { createAuth } from '../../plugin-auth/src/index'
@@ -13,6 +13,7 @@ import { ModuleGraph } from '../src/build/graph'
 import { checkAppLinks } from '../src/cli/check-links'
 import { analyzeModule } from '../src/compiler/analyze'
 import { definePlugin, loadConfig, resolvePlugins } from '../src/plugins/index'
+import { linkWorkspacePackages } from './link-workspace'
 
 const TEMP_ROOTS: string[] = []
 
@@ -507,19 +508,14 @@ export const posts = defineCollection({ dir: 'content/posts' })
 
   it('produces zero false positives on all 4 prunelle new templates', async () => {
     const prunellePkgDir = resolve(import.meta.dir, '..')
-    const pkgRoot = resolve(prunellePkgDir, '..')
     const templatesDir = join(prunellePkgDir, 'templates')
     const sharedDir = join(templatesDir, '_shared')
-    const pkgLinks: Record<string, string> = { auth: 'plugin-auth', content: 'plugin-content', seo: 'plugin-seo', ui: 'ui' }
     for (const name of ['minimal', 'app', 'blog', 'fullstack'] as const) {
       const dir = mkdtempSync(join(tmpdir(), `prunelle-tpl-links-${name}-`))
       TEMP_ROOTS.push(dir)
       cpSync(sharedDir, dir, { recursive: true })
       cpSync(join(templatesDir, name), dir, { recursive: true })
-      mkdirSync(join(dir, 'node_modules/@prunellejs'), { recursive: true })
-      symlinkSync(prunellePkgDir, join(dir, 'node_modules/prunelle'), 'dir')
-      for (const [pkgName, folder] of Object.entries(pkgLinks))
-        symlinkSync(join(pkgRoot, folder), join(dir, 'node_modules/@prunellejs', pkgName), 'dir')
+      linkWorkspacePackages(dir)
       const warnings = await runCheckLinksFromConfig(dir)
       expect(warnings, `template "${name}" should have 0 broken link warnings`).toEqual([])
     }

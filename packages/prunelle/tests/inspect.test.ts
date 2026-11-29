@@ -2,12 +2,12 @@
 
 import type { InspectReport } from '../src/cli/inspect'
 import { describe, expect, test } from 'bun:test'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { formatInspectReport, inspectProject } from '../src/cli/inspect'
+import { linkWorkspacePackages } from './link-workspace'
 
-const PACKAGES_DIR = resolve(import.meta.dir, '../..')
 const PRUNELLE_PKG_DIR = resolve(import.meta.dir, '..')
 const TEMPLATES_DIR = resolve(PRUNELLE_PKG_DIR, 'templates')
 const CLI = resolve(import.meta.dir, '../src/cli/index.ts')
@@ -21,13 +21,6 @@ async function prunelle(args: string[], cwd = process.cwd(), extraEnv?: Record<s
   })
   const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited])
   return { code, out, err }
-}
-
-function linkWorkspacePackages(appDir: string): void {
-  mkdirSync(join(appDir, 'node_modules/@prunellejs'), { recursive: true })
-  symlinkSync(PRUNELLE_PKG_DIR, join(appDir, 'node_modules/prunelle'), 'dir')
-  symlinkSync(join(PACKAGES_DIR, 'ui'), join(appDir, 'node_modules/@prunellejs/ui'), 'dir')
-  symlinkSync(join(PACKAGES_DIR, 'plugin-auth'), join(appDir, 'node_modules/@prunellejs/auth'), 'dir')
 }
 
 describe('#3610 prunelle inspect [dir] [--json]', () => {
@@ -171,6 +164,12 @@ describe('#3610 prunelle inspect [dir] [--json]', () => {
           providesLocals: [],
           readsLocals: [],
           commands: ['ui-eject'],
+        },
+        {
+          name: '@prunellejs/mail',
+          providesLocals: [],
+          readsLocals: [],
+          commands: [],
         },
       ])
     }

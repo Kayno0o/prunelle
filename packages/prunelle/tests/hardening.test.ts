@@ -1,6 +1,6 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { afterAll, describe, expect, it } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import rootPkg from '../../../package.json' with { type: 'json' }
@@ -11,6 +11,7 @@ import { scaffoldProject } from '../src/cli/new'
 import { compileDom, compileSsr } from '../src/compiler/index'
 import { testApp } from '../src/test/index'
 import type { BuiltIsland } from './built-island'
+import { linkWorkspacePackages } from './link-workspace'
 
 const PRUNELLE_PKG_DIR = join(import.meta.dir, '..')
 const tempDirs: string[] = []
@@ -18,21 +19,6 @@ function makeTemp(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix))
   tempDirs.push(dir)
   return dir
-}
-function linkPrunelle(dir: string): void {
-  mkdirSync(join(dir, 'node_modules/@prunellejs'), { recursive: true })
-  symlinkSync(PRUNELLE_PKG_DIR, join(dir, 'node_modules/prunelle'), 'dir')
-  const pkgRoot = join(PRUNELLE_PKG_DIR, '..')
-  const links: Record<string, string> = {
-    auth: 'plugin-auth',
-    content: 'plugin-content',
-    live: 'plugin-live',
-    mail: 'plugin-mail',
-    seo: 'plugin-seo',
-    ui: 'ui',
-  }
-  for (const [name, folder] of Object.entries(links))
-    symlinkSync(join(pkgRoot, folder), join(dir, 'node_modules/@prunellejs', name), 'dir')
 }
 
 afterAll(() => {
@@ -254,7 +240,7 @@ describe('Milestone 4: CSS Modules, public/ static files, and plugins in --compi
 
   it('embeds prunelle.config.ts plugins and public/ assets inside --compile standalone binary', async () => {
     const dir = makeTemp('prunelle-m4-compile-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     mkdirSync(join(dir, 'public'), { recursive: true })
 
@@ -372,7 +358,7 @@ describe('Milestone 4: prunelle new scaffolder & prunelle check validator', () =
     it(`scaffolds the ${template} template on prunelle's version and the repo's TypeScript, passing prunelle check and prunelle build (#3586)`, async () => {
       const dir = join(makeTemp('prunelle-3586-'), 'my-app')
       const { files } = scaffoldProject(dir, { template })
-      linkPrunelle(dir)
+      linkWorkspacePackages(dir)
 
       // The legal notice, and the app template's privacy notice, ship with placeholders only their publisher can fill in, and the app template's mail server is the publisher's to set, so a fresh app warns about them and nothing else.
       const checked = await checkProject(dir, { skipTypecheck: true })
@@ -410,7 +396,7 @@ describe('Milestone 4: prunelle new scaffolder & prunelle check validator', () =
     const dir = makeTemp('prunelle-m4-new-')
     const fullDir = join(dir, 'my-fullstack-app')
     const res = scaffoldProject(fullDir, { template: 'fullstack' })
-    linkPrunelle(fullDir)
+    linkWorkspacePackages(fullDir)
     expect(res.files).toContain('src/routes/index.tsx')
     expect(res.files).toContain('src/routes/api/health.ts')
     expect(res.files).toContain('src/actions/greet.ts')
@@ -459,7 +445,7 @@ describe('Milestone 4: prunelle new scaffolder & prunelle check validator', () =
     // 1. Blog template (0 KB JS, prerendered posts, /rss.xml, /sitemap.xml)
     const blogDir = join(dir, 'my-blog')
     scaffoldProject(blogDir, { template: 'blog' })
-    linkPrunelle(blogDir)
+    linkWorkspacePackages(blogDir)
     const blogCheck = await checkProject(blogDir, { skipTypecheck: true })
     expect(blogCheck.ok).toBe(true)
 
@@ -480,7 +466,7 @@ describe('Milestone 4: prunelle new scaffolder & prunelle check validator', () =
     // 2. App template (@prunellejs/auth + @prunellejs/ui + guarded /dashboard)
     const appDir = join(dir, 'my-saas')
     scaffoldProject(appDir, { template: 'app' })
-    linkPrunelle(appDir)
+    linkWorkspacePackages(appDir)
     const appCheck = await checkProject(appDir, { skipTypecheck: true })
     expect(appCheck.ok).toBe(true)
 
