@@ -33,6 +33,8 @@ export interface AccessibilityDeclarationOptions {
   date?: Date | undefined
   /** Write the generated TSX page to disk (default: `true`). */
   write?: boolean | undefined
+  /** Overwrite an existing declaration file at `outPath` (default: `false`). */
+  force?: boolean | undefined
 }
 
 export interface AccessibilityDeclarationResult {
@@ -356,6 +358,8 @@ ${contactLine(options.contactEmail?.trim() || undefined)}
 `
 
   if (options.write !== false) {
+    if (existsSync(dest) && options.force !== true)
+      throw new Error(`prunelle: ${relativePath} already exists: pass --force to overwrite it.`)
     mkdirSync(dirname(dest), { recursive: true })
     writeFileSync(dest, content)
   }

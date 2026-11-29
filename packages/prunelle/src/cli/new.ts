@@ -47,6 +47,6 @@ export function scaffoldProject(targetDir: string, options: ScaffoldOptions = {}
   // Drafted rather than copied, so it is dated on the day the app is made and never drifts from what `prunelle a11y --draft` writes.
   if (existsSync(join(root, DEFAULT_DECLARATION_PATH)))
     overwritten.push(DEFAULT_DECLARATION_PATH)
-  written.push(draftAccessibilityStatement({ root }).relativePath)
+  written.push(draftAccessibilityStatement({ root, force: options.force }).relativePath)
   return { root, files: written, overwritten }
 }

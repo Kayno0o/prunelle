@@ -4,7 +4,9 @@ import type { RouteManifestEntry } from '../build/manifest'
 import type { PrunellePlugin } from '../plugins/types'
 import type { BrowserTest, BrowserTestOptions } from '../test/browser'
 import type { RgaaCriterion } from './rgaa-map'
+import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { relPosix } from '../build/files'
 import { definePlugin } from '../plugins/config'
 import { loadConfig } from '../plugins/load'
 import { DEFAULT_DECLARATION_PATH, draftAccessibilityStatement } from './declaration'
@@ -381,6 +383,7 @@ async function runA11yCommand(args: string[], root: string, pluginOptions: A11yP
     'all-static': { type: 'boolean', description: 'include static non-dynamic HTML routes alongside prerendered routes' },
     'json': { type: 'boolean', description: 'print the audit report as JSON on stdout' },
     'draft': { type: 'string', optional: { bare: '' }, description: 'write an editable RGAA 4.1.2 accessibility declaration page (default: src/routes/accessibilite.tsx)' },
+    'force': { type: 'boolean', description: 'overwrite an existing declaration file when used with --draft' },
     'out': { type: 'string', description: 'destination path for --draft (default: src/routes/accessibilite.tsx)' },
     'audit-date': { type: 'string', description: 'day the manual RGAA audit ended (YYYY-MM-DD), written into --draft with --rate' },
     'rate': { type: 'string', description: 'applicable RGAA criteria the manual audit found met, in percent: 100 is totally, 50 or more partially compliant' },
@@ -412,11 +415,18 @@ async function runA11yCommand(args: string[], root: string, pluginOptions: A11yP
     : undefined
 
   const wantDraft = values.draft !== undefined
+  const force = values.force === true
   const draftDest = values.out
     ?? (values.draft !== undefined && values.draft !== '' ? values.draft : undefined)
     ?? positionals[0]
     ?? pluginOptions.declarationPath
     ?? DEFAULT_DECLARATION_PATH
+
+  if (wantDraft && !force) {
+    const dest = resolve(root, draftDest)
+    if (existsSync(dest))
+      throw new Exit(`${relPosix(root, dest)} already exists: pass --force to overwrite it`, 1)
+  }
 
   const report = await auditAccessibility({
     root,
@@ -437,6 +447,7 @@ async function runA11yCommand(args: string[], root: string, pluginOptions: A11yP
       contactEmail: values.contact ?? pluginOptions.contactEmail,
       siteUrl: (await loadConfig(root)).site,
       audit: manualAudit,
+      force,
     })
   }
 

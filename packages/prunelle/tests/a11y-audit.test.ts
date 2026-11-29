@@ -1,6 +1,6 @@
 // End-to-end tests for the built-in `a11y()` plugin, axe-core + Chromium route audit, RGAA 4.1 mapping, and accessibility declaration drafter (#18).
 
-import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, it, spyOn } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -311,6 +311,16 @@ export default function Home() {
     expect(draftSource).toContain('achevé le <time dateTime="2026-03-31">31 mars 2026</time>')
     expect(draftSource).toContain('RGAA 1.1')
     expect(draftSource).toContain('/broken')
+
+    // Re-running --draft on an existing file refuses to overwrite unless --force is passed (#239)
+    writeFileSync(draftFile, `${draftSource}\n// HAND-WRITTEN\n`)
+    const refusedCode = await runCli(['a11y', '--routes', '/broken', '--draft', draftRel], { cwd: appDir })
+    expect(refusedCode).toBe(1)
+    expect(readFileSync(draftFile, 'utf8')).toContain('HAND-WRITTEN')
+
+    const forcedCode = await runCli(['a11y', '--routes', '/broken', '--draft', draftRel, '--force', '--audit-date', '2026-03-31', '--rate', '100'], { cwd: appDir })
+    expect(forcedCode).toBe(0)
+    expect(readFileSync(draftFile, 'utf8')).not.toContain('HAND-WRITTEN')
     rmSync(draftFile, { force: true })
   }, 60_000)
 
@@ -441,9 +451,9 @@ describe('accessibility statement from a recorded manual audit (#106)', () => {
     expect(await statementWarnings(dir)).toEqual([
       'src/routes/accessibilite.tsx:18:19: warning: [rgaa/accessibility-statement] The accessibility statement still holds "[à compléter ...]" placeholders: the RGAA requires it to name the publisher, the site it covers and the pages audited, and to give a contact for accessibility feedback; replace every placeholder in src/routes/accessibilite.tsx.',
     ])
-    draftAccessibilityStatement({ root: dir, organization: 'Mairie', siteUrl: 'https://mairie.fr', contactEmail: 'a11y@mairie.fr', report: auditOf(['/']) })
+    draftAccessibilityStatement({ root: dir, force: true, organization: 'Mairie', siteUrl: 'https://mairie.fr', contactEmail: 'a11y@mairie.fr', report: auditOf(['/']) })
     expect(await statementWarnings(dir)).toEqual([])
-    draftAccessibilityStatement({ root: dir })
+    draftAccessibilityStatement({ root: dir, force: true })
     writeFileSync(join(dir, 'prunelle.config.ts'), `export default { compliance: { legalNotice: false, ignore: ['rgaa/accessibility-statement'] } }\n`)
     expect(await statementWarnings(dir)).toEqual([])
     rmSync(dir, { recursive: true, force: true })
@@ -457,5 +467,44 @@ describe('accessibility statement from a recorded manual audit (#106)', () => {
     expect(await runCli(['a11y', '--draft', '--audit-date', '2026-03-31'], { cwd: dir })).toBe(2)
     expect(existsSync(join(dir, 'src/routes/accessibilite.tsx'))).toBe(false)
     rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('refuses to overwrite an existing statement unless --force is given (#239)', async () => {
+    const dir = statementApp()
+    writeFileSync(join(dir, 'prunelle.config.ts'), `import { a11y } from 'prunelle/config'\nexport default { plugins: [a11y()] }\n`)
+    try {
+      const opts = { root: dir, organization: 'Acme', audit: { date: day, rate: 80 }, contactEmail: 'a@x.fr' }
+      const first = draftAccessibilityStatement(opts)
+      writeFileSync(first.path, `${readFileSync(first.path, 'utf8')}\n// HAND-WRITTEN\n`)
+
+      // Direct API refuses without force and preserves hand-written edits
+      expect(() => draftAccessibilityStatement(opts)).toThrow('prunelle: src/routes/accessibilite.tsx already exists: pass --force to overwrite it.')
+      expect(readFileSync(first.path, 'utf8')).toContain('HAND-WRITTEN')
+
+      // write: false still computes without touching disk
+      expect(draftAccessibilityStatement({ ...opts, write: false }).relativePath).toBe('src/routes/accessibilite.tsx')
+      expect(readFileSync(first.path, 'utf8')).toContain('HAND-WRITTEN')
+
+      // CLI --draft refuses before auditing, naming the file and --force
+      const errs: string[] = []
+      const err = spyOn(process.stderr, 'write').mockImplementation((chunk: string | Uint8Array) => { errs.push(String(chunk)); return true })
+      try {
+        expect(await runCli(['a11y', '--draft'], { cwd: dir })).toBe(1)
+      }
+      finally {
+        err.mockRestore()
+      }
+      expect(errs.join('')).toContain('src/routes/accessibilite.tsx')
+      expect(errs.join('')).toContain('--force')
+      expect(readFileSync(first.path, 'utf8')).toContain('HAND-WRITTEN')
+
+      // force: true overwrites as before
+      const overwritten = draftAccessibilityStatement({ ...opts, force: true })
+      expect(overwritten.path).toBe(first.path)
+      expect(readFileSync(first.path, 'utf8')).not.toContain('HAND-WRITTEN')
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
