@@ -6,7 +6,7 @@ function hasOwnToString(value: object): boolean {
   return typeof toString === 'function' && toString !== Function.prototype.toString && toString !== Object.prototype.toString && toString !== Array.prototype.toString
 }
 
-function describe(value: unknown, asClass: boolean): [string, string] | undefined {
+function describe(value: unknown, place: string): [string, string] | undefined {
   if (typeof value === 'function')
     return hasOwnToString(value) ? undefined : ['a function', 'call it, or pass it to an event prop']
   if (typeof value !== 'object' || value === null)
@@ -17,19 +17,29 @@ function describe(value: unknown, asClass: boolean): [string, string] | undefine
     return ['a signal', 'read its .value']
   if ('__html' in value)
     return ['a { __html } object', 'pass the string to innerHTML, or wrap trusted HTML in raw()']
-  if (asClass && Array.isArray(value))
-    return ['an array', 'join the names into one string']
+  if (Array.isArray(value))
+    return place === 'class' ? ['an array', 'join the names into one string'] : undefined
+  if (value instanceof Date)
+    return ['a Date', 'format it with .toISOString() or Intl.DateTimeFormat']
+  if (value instanceof Set)
+    return ['a Set', 'spread it with [...set] and render each item']
+  if (value instanceof Map)
+    return ['a Map', 'iterate its entries and render each item']
   if (hasOwnToString(value))
+    return undefined
+  if (place === 'text' && typeof Node !== 'undefined' && value instanceof Node)
     return undefined
   const proto = Object.getPrototypeOf(value)
   if (proto === Object.prototype || proto === null)
     return ['a plain object', 'render one of its fields']
-  return undefined
+  const name = (proto as { constructor?: { name?: unknown } })?.constructor?.name
+  const label = typeof name === 'string' && name !== '' ? `a ${name} instance` : 'an object'
+  return [label, 'render one of its fields or define toString()']
 }
 
 /** Throws when `value` would print as `[object Object]`, `[object Promise]` or a function's source; `place` is `text` or an attribute name. */
 export function assertRenderable(value: unknown, place: string): void {
-  const found = describe(value, place === 'class')
+  const found = describe(value, place)
   if (found !== undefined)
     throw new TypeError(`prunelle: cannot render ${found[0]} as ${place === 'text' ? 'text' : `the ${place} attribute`}; ${found[1]}.`)
 }

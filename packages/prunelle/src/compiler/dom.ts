@@ -451,7 +451,7 @@ function compileElementTree(ctx: DomCompilerCtx, rootEl: JSXElement, scopeRewrit
   resolveElementAliases(tree)
 
   const rootTag = jsxTagName(rootEl.openingElement.name)
-  const tmplName = `_t${ctx.templates.length}`
+  const tmplName = ctx.freshVar('_t')
   const isSvg = ctx.svgDepth > 0 ? rootTag !== 'svg' : SVG_CHILD_TAGS.has(rootTag)
   ctx.templates.push({ name: tmplName, html, isSvg })
 
@@ -478,9 +478,17 @@ function compileFragmentChildren(ctx: DomCompilerCtx, children: readonly JSXChil
     }
   }
 
-  const emitFragRangeOp = (hydrateCall: string, mountCall: string, needsRemoveChild: boolean): string => {
+  const emitFragRangeOp = (
+    hydrate: (sVar: string) => string,
+    mount: (pVar: string, mVar: string) => string,
+    needsRemoveChild: boolean,
+  ): string => {
+    const sVar = ctx.freshVar('_s')
+    const fVar = ctx.freshVar('_f')
+    const mVar = ctx.freshVar('_m')
+    const pVar = ctx.freshVar('_p')
     const removeProp = needsRemoveChild ? ', removeChild: (n) => n.parentNode && n.parentNode.removeChild(n)' : ''
-    return `(() => { const _s = ${ctx.use('claimRange')}(); if (_s !== null) { ${hydrateCall}; return null; } const _f = document.createDocumentFragment(); _f.appendChild(document.createComment("")); const _m = _f.appendChild(document.createComment("")); const _p = { insertBefore: (n, r) => (_m.parentNode || _f).insertBefore(n, r)${removeProp} }; ${mountCall}; return _f; })()`
+    return `(() => { const ${sVar} = ${ctx.use('claimRange')}(); if (${sVar} !== null) { ${hydrate(sVar)}; return null; } const ${fVar} = document.createDocumentFragment(); ${fVar}.appendChild(document.createComment("")); const ${mVar} = ${fVar}.appendChild(document.createComment("")); const ${pVar} = { insertBefore: (n, r) => (${mVar}.parentNode || ${fVar}).insertBefore(n, r)${removeProp} }; ${mount(pVar, mVar)}; return ${fVar}; })()`
   }
 
   for (const { slot, marker } of planned) {
@@ -500,17 +508,21 @@ function compileFragmentChildren(ctx: DomCompilerCtx, children: readonly JSXChil
     }
     else if (slot.kind === 'loop') {
       const compiled = compileLoopCall(ctx, slot.match, scopeRewrites)
-      if (compiled.isStatic)
-        items.push(`(() => { const _s = ${ctx.use('claimRange')}(); if (_s !== null) { ${compiled.call('_s.parentNode', '_s')}; return null; } const _f = document.createDocumentFragment(); ${compiled.call('_f', 'null')}; return _f; })()`)
-      else
-        items.push(emitFragRangeOp(compiled.call('_s.parentNode', '_s'), compiled.call('_p', '_m'), true))
+      if (compiled.isStatic) {
+        const sVar = ctx.freshVar('_s')
+        const fVar = ctx.freshVar('_f')
+        items.push(`(() => { const ${sVar} = ${ctx.use('claimRange')}(); if (${sVar} !== null) { ${compiled.call(`${sVar}.parentNode`, sVar)}; return null; } const ${fVar} = document.createDocumentFragment(); ${compiled.call(fVar, 'null')}; return ${fVar}; })()`)
+      }
+      else {
+        items.push(emitFragRangeOp(s => compiled.call(`${s}.parentNode`, s), (p, m) => compiled.call(p, m), true))
+      }
     }
     else if (slot.kind === 'and-show') {
       const whenCode = ctx.compileExpression(slot.expr.left, scopeRewrites)
       const trueCode = compileRootJsx(ctx, slot.right, scopeRewrites)
       items.push(emitFragRangeOp(
-        `${ctx.use('show')}(_s.parentNode, _s, () => ${whenCode}, () => ${trueCode})`,
-        `${ctx.use('show')}(_p, _m, () => ${whenCode}, () => ${trueCode})`,
+        s => `${ctx.use('show')}(${s}.parentNode, ${s}, () => ${whenCode}, () => ${trueCode})`,
+        (p, m) => `${ctx.use('show')}(${p}, ${m}, () => ${whenCode}, () => ${trueCode})`,
         false,
       ))
     }
@@ -519,17 +531,20 @@ function compileFragmentChildren(ctx: DomCompilerCtx, children: readonly JSXChil
       const trueCode = isJsxNode(slot.cons) ? compileRootJsx(ctx, slot.cons, scopeRewrites) : ctx.compileExpression(slot.cons, scopeRewrites)
       const falseCode = isJsxNode(slot.alt) ? compileRootJsx(ctx, slot.alt, scopeRewrites) : ctx.compileExpression(slot.alt, scopeRewrites)
       items.push(emitFragRangeOp(
-        `${ctx.use('show')}(_s.parentNode, _s, () => ${whenCode}, () => ${trueCode}, () => ${falseCode})`,
-        `${ctx.use('show')}(_p, _m, () => ${whenCode}, () => ${trueCode}, () => ${falseCode})`,
+        s => `${ctx.use('show')}(${s}.parentNode, ${s}, () => ${whenCode}, () => ${trueCode}, () => ${falseCode})`,
+        (p, m) => `${ctx.use('show')}(${p}, ${m}, () => ${whenCode}, () => ${trueCode}, () => ${falseCode})`,
         false,
       ))
     }
     else {
       const exprCode = ctx.compileExpression(slot.expr, scopeRewrites)
-      if (marker === 'range')
+      if (marker === 'range') {
         items.push(`${ctx.use('fragInsert')}(() => (${exprCode}))`)
-      else
-        items.push(`(() => { const _t = ${ctx.use('fragText')}("", true); ${formatSetTextOp('_t', `(${exprCode})`, slot.expr, scopeRewrites, ctx.use)} return _t; })()`)
+      }
+      else {
+        const tVar = ctx.freshVar('_t')
+        items.push(`(() => { const ${tVar} = ${ctx.use('fragText')}("", true); ${formatSetTextOp(tVar, `(${exprCode})`, slot.expr, scopeRewrites, ctx.use)} return ${tVar}; })()`)
+      }
     }
   }
   flushStatic()
@@ -563,13 +578,21 @@ export function compileDom(filename: string, code: string, options: CompileDomOp
   const used = new Set<string>()
   const templates: { name: string, html: string, isSvg?: boolean }[] = []
   const delegatedEvents = new Set<string>()
+  const taken = new Set(code.match(/\b_[\w$]*/g))
   let varCounter = 0
 
   const use = (name: string): string => {
     used.add(name)
     return `__${name}`
   }
-  const freshVar = (prefix = '_e'): string => `${prefix}${varCounter++}`
+  const freshVar = (prefix = '_e'): string => {
+    let name: string
+    do {
+      name = `${prefix}${varCounter++}`
+    } while (taken.has(name))
+    taken.add(name)
+    return name
+  }
 
   // Client builds keep the `load` binding, so every export form stays valid, and drop its server-only code.
   for (const node of loadNodes) {

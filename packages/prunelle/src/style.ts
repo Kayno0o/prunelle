@@ -3,14 +3,16 @@
 // Properties that take a bare number; any other number gets `px`.
 const UNITLESS = new Set([
   'animation-iteration-count', 'aspect-ratio', 'border-image-outset', 'border-image-slice', 'border-image-width',
-  'column-count', 'columns', 'fill-opacity', 'flex', 'flex-grow', 'flex-shrink', 'flood-opacity', 'font-weight',
-  'grid-area', 'grid-column', 'grid-column-end', 'grid-column-start', 'grid-row', 'grid-row-end', 'grid-row-start',
-  'line-clamp', '-webkit-line-clamp', 'line-height', 'opacity', 'order', 'orphans', 'scale', 'stop-opacity',
-  'stroke-dasharray', 'stroke-dashoffset', 'stroke-miterlimit', 'stroke-opacity', 'stroke-width', 'tab-size',
-  'widows', 'z-index', 'zoom',
+  'box-flex', 'box-flex-group', 'box-ordinal-group', 'column-count', 'columns', 'fill-opacity', 'flex',
+  'flex-grow', 'flex-negative', 'flex-order', 'flex-positive', 'flex-shrink', 'flood-opacity', 'font-weight',
+  'grid-area', 'grid-column', 'grid-column-end', 'grid-column-span', 'grid-column-start', 'grid-row',
+  'grid-row-end', 'grid-row-span', 'grid-row-start', 'line-clamp', 'line-height', 'opacity', 'order', 'orphans',
+  'scale', 'stop-opacity', 'stroke-dasharray', 'stroke-dashoffset', 'stroke-miterlimit', 'stroke-opacity',
+  'stroke-width', 'tab-size', 'widows', 'z-index', 'zoom',
 ])
 const UPPER = /[A-Z]/g
 const MS_PREFIX = /^ms[A-Z]/
+const VENDOR = /^-(?:webkit|moz|ms|o)-/
 
 // `backgroundColor` becomes `background-color` and `msTransform` `-ms-transform`; a custom property keeps its case.
 function cssName(key: string): string {
@@ -20,7 +22,7 @@ function cssName(key: string): string {
   return MS_PREFIX.test(key) ? `-${name}` : name
 }
 
-const PROPERTY_NAME = /^-{0,2}[a-z][\w-]*$/i
+const PROPERTY_NAME = /^(?:--[\w-\u00A0-\uFFFF]+|-?[a-z][\w-]*)$/i
 
 const NL = /[\n\r\f]/
 const URL_FN = /(?:^|[^\w-])url$/i
@@ -89,7 +91,7 @@ export function styleText(style: Record<string, unknown>): string {
     if (typeof value === 'number' ? !Number.isFinite(value) : !isOneValue(String(value)))
       continue
     const name = cssName(key)
-    const px = typeof value === 'number' && !name.startsWith('--') && !UNITLESS.has(name)
+    const px = typeof value === 'number' && !name.startsWith('--') && !UNITLESS.has(name.replace(VENDOR, ''))
     out += `${name}:${value}${px ? 'px' : ''};`
   }
   return out

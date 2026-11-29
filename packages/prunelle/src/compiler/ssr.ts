@@ -224,6 +224,18 @@ function compileSsrExprAsString(
   return `${use('esc')}(${compileSubExpression(expr)})`
 }
 
+function createIdCounter(code: string): () => number {
+  const used = new Set<number>()
+  for (const m of code.matchAll(/\b_[A-Za-z_]+(\d+)\b/g))
+    used.add(Number(m[1]))
+  let n = 0
+  return () => {
+    while (used.has(n))
+      n++
+    return n++
+  }
+}
+
 export function compileSsr(filename: string, code: string, options: CompileSsrOptions = {}): CompileResult {
   const program = options.analysis?.program ?? parseTsx(filename, code)
   const analysis = options.analysis ?? analyzeModule(filename, code, program)
@@ -235,7 +247,7 @@ export function compileSsr(filename: string, code: string, options: CompileSsrOp
   // Generated code keeps each expression on its source line: Bun maps a stack trace by the code this compiler hands it, not by a source map of its own.
   const mark = lineMarker(code)
   const used = new Set<string>()
-  let loopCounter = 0
+  const nextId = createIdCounter(code)
   let activeSelectValue: SelectValueBinding | undefined
 
   const use = (name: string): string => {
@@ -258,7 +270,7 @@ export function compileSsr(filename: string, code: string, options: CompileSsrOp
   const prunelleTags: PrunelleTagEmitter = { use, compileSubExpression, compileChildren: compileChildrenListToStringExpr, compileJsx: compileJsxToStringExpr, compileComponentRaw, markersAt, directAwaitNodes, jsxNodes }
 
   function compileChildrenListToStringExpr(children: readonly JSXChild[], slotMarkers = markersAt(children[0]?.start ?? 0), inFragment = false, rawTextTag?: 'style' | 'script'): string {
-    const bufVar = `_o${loopCounter++}`
+    const bufVar = `_o${nextId()}`
     const stmts: string[] = []
     const parts = new StringParts()
     const flush = () => flushStringParts(bufVar, parts, stmts)
@@ -288,7 +300,7 @@ export function compileSsr(filename: string, code: string, options: CompileSsrOp
     if (tag === 'form' && actionOverride === undefined) {
       const formAction = findDynamicFormAction(node)
       if (formAction !== undefined) {
-        parts.pushExpr(emitActionFormExpr(formAction, directAwaitNodes.has(node), () => loopCounter++, use, compileSubExpression, (b, p, f, ps, ov) => emitIntoBuffer(node, b, p, f, ps, ov)))
+        parts.pushExpr(emitActionFormExpr(formAction, directAwaitNodes.has(node), nextId, use, compileSubExpression, (b, p, f, ps, ov) => emitIntoBuffer(node, b, p, f, ps, ov)))
         return
       }
     }
@@ -297,7 +309,7 @@ export function compileSsr(filename: string, code: string, options: CompileSsrOp
     const isTextarea = tag === 'textarea'
     const isSelect = tag === 'select'
     const compileAttrExpr = actionOverride !== undefined ? (n: Node) => (n === actionOverride.node ? actionOverride.ident : compileSubExpression(n)) : compileSubExpression
-    const { innerHtmlExpr, textareaValue, nextSelectValue } = emitSsrElementAttrs({ node, tag, parts, activeSelectValue, flushParts, pushStmt, nextId: () => loopCounter++, use, compileSubExpression: compileAttrExpr })
+    const { innerHtmlExpr, textareaValue, nextSelectValue } = emitSsrElementAttrs({ node, tag, parts, activeSelectValue, flushParts, pushStmt, nextId, use, compileSubExpression: compileAttrExpr })
     if (FORM_CONTROL_TAGS.has(tag))
       emitFormControlAttrs(node, tag as 'input' | 'select' | 'textarea', parts, use, compileSubExpression)
     parts.pushStatic('>')
@@ -382,7 +394,7 @@ export function compileSsr(filename: string, code: string, options: CompileSsrOp
 
         if (match.isJsxBody && itemParam !== undefined && match.params.length <= 2 && (match.params.length < 2 || idxParam !== undefined)) {
           flushParts()
-          const n = loopCounter++
+          const n = nextId()
           const arrVar = `_a${n}`
           const idxVar = idxParam ?? `_i${n}`
           const innerStmts: string[] = []
@@ -454,7 +466,7 @@ export function compileSsr(filename: string, code: string, options: CompileSsrOp
 
     if (islandInfo !== undefined) {
       const target = onRaw !== undefined ? new StringParts() : parts
-      emitIsland({ use, nextId: () => loopCounter++, markersAt }, { island: islandInfo, tag, call, start: node.start, propEntries, allStaticProps, staticPropsObj, hydrateExpr, staticHydrate, hasChildren, childExpr, childrenHaveAwait }, target)
+      emitIsland({ use, nextId, markersAt }, { island: islandInfo, tag, call, start: node.start, propEntries, allStaticProps, staticPropsObj, hydrateExpr, staticHydrate, hasChildren, childExpr, childrenHaveAwait }, target)
       if (onRaw !== undefined)
         onRaw(`${use('raw')}(${target.toExpr()})`)
       return
@@ -471,7 +483,7 @@ export function compileSsr(filename: string, code: string, options: CompileSsrOp
 
     // Lazy memoized getter for non-async dynamic/component children so Providers & context components run before their children!
     if (childrenHaveDynamic && !childrenHaveAwait) {
-      const cVar = `_c${loopCounter++}`
+      const cVar = `_c${nextId()}`
       const propsWithGetter = [...propEntries, `get children() { return ${cVar} === undefined ? (${cVar} = ${wrappedChild}) : ${cVar} }`].join(', ')
       emitOut(`${call}((() => { let ${cVar}; return { ${propsWithGetter} }; })())`)
       return
@@ -485,7 +497,7 @@ export function compileSsr(filename: string, code: string, options: CompileSsrOp
   }
 
   function compileJsxToStringExpr(node: JSXElement | JSXFragment): string {
-    const bufVar = `_o${loopCounter++}`
+    const bufVar = `_o${nextId()}`
     const stmts: string[] = []
     const parts = new StringParts()
 

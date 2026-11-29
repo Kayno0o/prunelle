@@ -311,7 +311,6 @@ describe('prunelle refuses values it cannot render, instead of printing them', (
   })
 
   test('values that do render stay accepted', () => {
-    expect(ssrChild(new Date(0) as never)).toContain('1970')
     expect(esc(new URL('https://prunelle.dev/'))).toBe('https://prunelle.dev/')
     expect(ssrAttr('class', 'a b')).toBe(' class="a b"')
     expect(ssrChild(['a', 1, null])).toBe('a1')
