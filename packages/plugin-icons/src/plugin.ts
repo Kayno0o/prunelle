@@ -46,6 +46,8 @@ export interface IconsPluginOptions {
   sets?: Record<string, IconSet> | undefined
   /** Folders of `.svg` files read as sets, keyed by prefix, relative to the app root (e.g. `{ brand: 'assets/brand' }`). `src/icons` is the set `local` unless named here. */
   dirs?: Record<string, string> | undefined
+  /** Installed Iconify set prefixes whose licence terms the app has already satisfied (e.g. credited on the legal notice page), silencing `[icons/licence]`. */
+  credited?: readonly string[] | undefined
 }
 
 interface PluginLookup extends IconLookup {
@@ -147,7 +149,10 @@ export function icons(options: IconsPluginOptions = {}): PrunellePlugin {
             firstImport.set(prefix!, at)
         }
       }
+      const credited = new Set(options.credited ?? [])
       for (const [prefix, at] of firstImport) {
+        if (credited.has(prefix))
+          continue
         const licence = licenceProblem(prefix, await setInfo(prefix, ctx.root))
         if (licence !== undefined)
           ctx.warn(`${at}: warning: [icons/licence] ${licence.detail}: ${licence.fix}.`)

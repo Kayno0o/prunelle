@@ -535,9 +535,40 @@ describe('the licence of an installed set (#138)', () => {
     })
 
     expect((await checkProject(root, { skipTypecheck: true })).warnings.filter(w => w.includes('[icons/licence]'))).toEqual([
-      'src/routes/about.tsx:2:15: warning: [icons/licence] the icon set "byset" (By Set) is under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), which asks for credit to Ada (https://ada.test) wherever its icons show: credit it, on the legal notice page for instance, or use a set under MIT or Apache-2.0.',
+      'src/routes/about.tsx:2:15: warning: [icons/licence] the icon set "byset" (By Set) is under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), which asks for credit to Ada (https://ada.test) wherever its icons show: credit it (for instance on the legal notice page) and list "byset" in icons({ credited: [...] }), or use a set under MIT or Apache-2.0.',
       'src/routes/index.tsx:4:15: warning: [icons/licence] the icon set "gplset" (GPL Set) is under GPL 3.0, which asks that a work including its icons be shared under the same licence: check the app may be, or use a set under MIT or Apache-2.0.',
     ])
+  })
+
+  it('warns on unrecognized or non-permissive SPDX identifiers against the permissive allowlist (#214)', () => {
+    expect(under('Custom')).toContain('not a known permissive licence')
+    expect(under('Proprietary')).toContain('not a known permissive licence')
+    expect(under('EPL-2.0')).toContain('not a known permissive licence')
+    expect(under('GPL')).toContain('shared under the same licence')
+    expect(under('CC BY 4.0')).toContain('asks for credit to Ada')
+  })
+
+  it('silences [icons/licence] for sets listed in icons({ credited }) so prunelle check --strict can pass (#214)', async () => {
+    const set = (prefix: string): string => JSON.stringify({ ...DEMO, prefix })
+    const root = linkedApp({
+      'node_modules/@iconify-json/byset/icons.json': set('byset'),
+      'node_modules/@iconify-json/byset/info.json': JSON.stringify({ name: 'By Set', author: { name: 'Ada' }, license: { title: 'CC BY 4.0', spdx: 'CC-BY-4.0' } }),
+      'node_modules/@iconify-json/customset/icons.json': set('customset'),
+      'node_modules/@iconify-json/customset/info.json': JSON.stringify({ name: 'Custom Set', license: { title: 'Custom', spdx: 'Custom' } }),
+      'src/routes/index.tsx': `import { Icon } from '@prunellejs/icons'\nimport a from '~icons/byset/arrow'\nimport b from '~icons/customset/arrow'\nexport default function Home() { return <main><Icon icon={a} /><Icon icon={b} /></main> }\n`,
+      'prunelle.config.ts': `import { icons } from '@prunellejs/icons/plugin'\nexport default { lang: 'en', compliance: { legalNotice: false }, plugins: [icons({ credited: ['byset'] })] }\n`,
+    })
+
+    const res = await checkProject(root, { skipTypecheck: true })
+    expect(res.ok).toBe(true)
+    const licenceWarnings = res.warnings.filter(w => w.includes('[icons/licence]'))
+    expect(licenceWarnings).toHaveLength(1)
+    expect(licenceWarnings[0]).toContain('"customset"')
+
+    writeFileSync(join(root, 'prunelle.config.ts'), `import { icons } from '@prunellejs/icons/plugin'\nexport default { lang: 'en', compliance: { legalNotice: false }, plugins: [icons({ credited: ['byset', 'customset'] })] }\n`)
+    const strictRes = await checkProject(root, { skipTypecheck: true })
+    expect(strictRes.ok).toBe(true)
+    expect(strictRes.warnings).toEqual([])
   })
 })
 
