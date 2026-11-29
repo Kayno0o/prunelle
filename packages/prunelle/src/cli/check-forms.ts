@@ -330,52 +330,77 @@ function collectSelectOptions(selectEl: JSXElement, file: string): SelectOptionI
   return options
 }
 
-function collectFormFields(formNode: JSXElement, rootFile: string, graph: ModuleGraph): { fields: CollectedField[], hasOpaqueFields: boolean } {
+function controlFormMatch(
+  attrs: readonly JSXElement['openingElement']['attributes'][number][],
+  propsScope: PropsScope,
+  formId: string | undefined,
+  hasDynamicId: boolean,
+  externalOnly: boolean,
+): 'match' | 'skip' | 'opaque' {
+  const formAttr = findAttr(attrs, 'form')
+  if (formAttr === undefined) return externalOnly ? 'skip' : 'match'
+  const target = resolveStaticStringAttr(formAttr, propsScope)
+  if (!target.known) return 'opaque'
+  if (formId !== undefined && target.value === formId) return 'match'
+  return hasDynamicId ? 'opaque' : 'skip'
+}
+
+function recordControlField(node: JSXElement, tag: string, file: string, propsScope: PropsScope, fields: CollectedField[]): boolean {
+  const attrs = node.openingElement.attributes
+  const nameAttr = findAttr(attrs, 'name')
+  const hasSpread = attrs.some(a => a.type === 'JSXSpreadAttribute')
+  if (tag === 'button') {
+    if (nameAttr === undefined) return false
+    const typeVal = resolveStaticStringAttr(findAttr(attrs, 'type'), propsScope)
+    if (typeVal.known && (typeVal.value.toLowerCase() === 'button' || typeVal.value.toLowerCase() === 'reset')) return false
+  }
+  if (nameAttr === undefined) return hasSpread && tag !== 'button'
+  const resolvedName = resolveStaticStringAttr(nameAttr, propsScope)
+  if (!resolvedName.known) return true
+  if (resolvedName.value !== '') {
+    fields.push({
+      name: resolvedName.value,
+      tag,
+      file,
+      offset: nameAttr.start,
+      ...(tag === 'select' ? { options: collectSelectOptions(node, file) } : {}),
+    })
+  }
+  return false
+}
+
+function collectFormFields(formNode: JSXElement, enclosingRoot: Node, rootFile: string, graph: ModuleGraph): { fields: CollectedField[], hasOpaqueFields: boolean } {
   const fields: CollectedField[] = []
   let hasOpaqueFields = false
+  const formAttrs = formNode.openingElement.attributes
+  const idAttr = findAttr(formAttrs, 'id')
+  const idVal = resolveStaticStringAttr(idAttr, EMPTY_PROPS_SCOPE)
+  const formId = idVal.known && idVal.value !== '' ? idVal.value : undefined
+  const hasDynamicId = (idAttr !== undefined && !idVal.known) || (idAttr === undefined && formAttrs.some(a => a.type === 'JSXSpreadAttribute'))
 
-  const visitTree = (target: Node | readonly Node[], file: string, propsScope: PropsScope, visited: ReadonlySet<string>): void => {
+  const visitTree = (target: Node | readonly Node[], file: string, propsScope: PropsScope, visited: ReadonlySet<string>, externalOnly: boolean): void => {
     const analysis = graph.analyses.get(file)
     if (analysis === undefined) return
 
     walk(target, (node) => {
       if (node.type !== 'JSXElement') return undefined
+      if (node === formNode) return false
       const tag = jsxTagName(node.openingElement.name)
-      if (tag === 'form') return false
+      if (!externalOnly && tag === 'form') return false
 
       if (tag === 'input' || tag === 'select' || tag === 'textarea' || tag === 'button') {
-        const attrs = node.openingElement.attributes
-        const nameAttr = findAttr(attrs, 'name')
-        const hasSpread = attrs.some(a => a.type === 'JSXSpreadAttribute')
-        if (tag === 'button') {
-          if (nameAttr === undefined) return undefined
-          const typeVal = resolveStaticStringAttr(findAttr(attrs, 'type'), propsScope)
-          if (typeVal.known && (typeVal.value.toLowerCase() === 'button' || typeVal.value.toLowerCase() === 'reset')) return undefined
-        }
-        if (nameAttr === undefined) {
-          if (hasSpread && tag !== 'button') hasOpaqueFields = true
-          return undefined
-        }
-        const resolvedName = resolveStaticStringAttr(nameAttr, propsScope)
-        if (!resolvedName.known) { hasOpaqueFields = true; return undefined }
-        if (resolvedName.value !== '') {
-          fields.push({
-            name: resolvedName.value,
-            tag,
-            file,
-            offset: nameAttr.start,
-            ...(tag === 'select' ? { options: collectSelectOptions(node, file) } : {}),
-          })
-        }
+        const match = controlFormMatch(node.openingElement.attributes, propsScope, formId, hasDynamicId, externalOnly)
+        if (match === 'opaque') hasOpaqueFields = true
+        else if (match === 'match' && recordControlField(node, tag, file, propsScope, fields)) hasOpaqueFields = true
         return tag === 'select' ? false : undefined
       }
 
       if (isComponentTag(tag)) {
-        if (node.children.length > 0) visitTree(node.children, file, propsScope, visited)
+        if (node.children.length > 0) visitTree(node.children, file, propsScope, visited, externalOnly)
         if (resolvePrunelleTag(tag, analysis.imports) !== undefined) return false
         const resolved = resolveComponentTarget(tag, file, analysis, graph)
         if (resolved === undefined) {
-          if (!isKnownNonInputExternal(tag, node.openingElement.attributes, analysis)) hasOpaqueFields = true
+          if (!externalOnly && !isKnownNonInputExternal(tag, node.openingElement.attributes, analysis)) hasOpaqueFields = true
           return false
         }
         if (visited.has(resolved.key)) return false
@@ -387,7 +412,7 @@ function collectFormFields(formNode: JSXElement, rootFile: string, graph: Module
         }
         const nextVisited = new Set(visited)
         nextVisited.add(resolved.key)
-        visitTree(resolved.node, resolved.file, extractPropsScope(resolved.node, nextBindings), nextVisited)
+        visitTree(resolved.node, resolved.file, extractPropsScope(resolved.node, nextBindings), nextVisited, externalOnly)
         return false
       }
 
@@ -395,7 +420,9 @@ function collectFormFields(formNode: JSXElement, rootFile: string, graph: Module
     })
   }
 
-  visitTree(formNode.children, rootFile, EMPTY_PROPS_SCOPE, new Set())
+  visitTree(formNode.children, rootFile, EMPTY_PROPS_SCOPE, new Set(), false)
+  if (formId !== undefined || hasDynamicId)
+    visitTree(enclosingRoot, rootFile, EMPTY_PROPS_SCOPE, new Set(), true)
   return { fields, hasOpaqueFields }
 }
 
@@ -409,7 +436,8 @@ function collectModuleForms(file: string, analysis: ModuleAnalysis, graph: Modul
     if (actionAttr?.value?.type !== 'JSXExpressionContainer' || actionAttr.value.expression.type === 'JSXEmptyExpression') return undefined
     const actionRef = resolver.resolveExpr(actionAttr.value.expression)
     if (actionRef === undefined) return undefined
-    const { fields, hasOpaqueFields } = collectFormFields(node, file, graph)
+    const enclosingRoot = analysis.program.body.find(stmt => node.start >= stmt.start && node.end <= stmt.end) ?? analysis.program
+    const { fields, hasOpaqueFields } = collectFormFields(node, enclosingRoot, file, graph)
     forms.push({ action: actionRef, file, offset: node.start, fields, hasOpaqueFields })
     return undefined
   })
