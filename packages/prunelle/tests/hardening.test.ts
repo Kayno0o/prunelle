@@ -360,10 +360,10 @@ describe('Milestone 4: prunelle new scaffolder & prunelle check validator', () =
       const { files } = scaffoldProject(dir, { template })
       linkWorkspacePackages(dir)
 
-      // The accessibility statement, the legal notice, and the app template's privacy notice, ship with placeholders only their publisher can fill in, the app template's mail server is the publisher's to set, and so is the blog's share image, so a fresh app warns about them and nothing else.
+      // The accessibility statement, the legal notice, and the app template's privacy notice, ship with placeholders only their publisher can fill in, the app template's auth secret and mail server are the publisher's to set, and so is the blog's share image, so a fresh app warns about them and nothing else.
       const checked = await checkProject(dir, { skipTypecheck: true })
       expect(checked).toMatchObject({ ok: true, errors: [] })
-      expect(checked.warnings).toHaveLength(template === 'app' ? 5 : template === 'blog' ? 3 : 2)
+      expect(checked.warnings).toHaveLength(template === 'app' ? 6 : template === 'blog' ? 3 : 2)
       expect(checked.warnings[0]).toStartWith('src/routes/accessibilite.tsx:18:')
       expect(checked.warnings[0]).toContain('[rgaa/accessibility-statement]')
       expect(checked.warnings[1]).toStartWith('src/routes/legal.tsx:13:')
@@ -372,6 +372,7 @@ describe('Milestone 4: prunelle new scaffolder & prunelle check validator', () =
         expect(checked.warnings[2]).toStartWith('src/routes/privacy.tsx:13:')
         expect(checked.warnings[2]).toContain('[rgpd/privacy-notice]')
         expect(checked.warnings.slice(3)).toEqual([
+          'prunelle.config.ts:1:1: warning: @prunellejs/auth: no `secret`, so TOTP seeds are encrypted, and the two-factor, passkey and OAuth cookies signed, with a key made at each start, and after a restart no one with two-factor sign-in can sign in: set `AUTH_SECRET` to 32 random bytes or more (`openssl rand -base64 32`), or pass `secret` to `createAuth()`. (a production start refuses until it is set)',
           'prunelle.config.ts:1:1: warning: @prunellejs/mail: no transport, so every send() throws: set `MAIL_URL` or `RESEND_API_KEY`, or pass `transport` to `createMailer()` (`optional: true` drops mail instead). (a production start refuses until it is set)',
           'prunelle.config.ts:1:1: warning: @prunellejs/mail: no sender, so mail goes out from noreply@localhost: set `MAIL_FROM`, or pass `from` to `createMailer()`. (a production start refuses until it is set)',
         ])

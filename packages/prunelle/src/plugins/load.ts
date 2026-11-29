@@ -7,7 +7,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join, relative, resolve, sep } from 'node:path'
 import { assertKnownConfigKeys } from './config'
 import { devFromEnv } from '../server/env'
-import { createAppContext, getAppContext, runWithAppContext } from './context'
+import { createAppContext, getAppContext, importWithAppContext } from './context'
 
 let configReloadSeq = 0
 const PRUNELLE_SRC_DIR = resolve(import.meta.dir, '..')
@@ -62,7 +62,7 @@ export async function loadConfig(
       })
   let mod: { default?: PrunelleConfig }
   try {
-    mod = await runWithAppContext(ctx, () => import(spec)) as { default?: PrunelleConfig }
+    mod = await importWithAppContext(ctx, () => import(spec)) as { default?: PrunelleConfig }
   }
   catch (error) {
     // Several syntax errors arrive together; the first one names the line to fix.

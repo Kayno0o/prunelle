@@ -292,23 +292,38 @@ function isSecureRequest(ctx: RequestContext, trustProxy: Parameters<typeof isHt
   return ctx.url.protocol === 'https:' || isHttpsRequest(ctx.request, trustProxy) || nodeEnv() === 'production'
 }
 
-function resolveSecret(optionSecret: string | undefined): string {
-  if (optionSecret !== undefined && optionSecret.trim().length === 0)
-    throw new Error('[prunelle/auth] `secret` must not be empty')
-
+function configuredSecret(optionSecret: string | undefined): string | undefined {
   const envSecret = process.env.AUTH_SECRET
-  const configured = optionSecret ?? (envSecret && envSecret.trim().length > 0 ? envSecret : undefined)
-  if (nodeEnv() === 'production') {
-    if (configured === undefined)
-      throw new Error('[prunelle/auth] `secret` (or `AUTH_SECRET` env) is required in production and must be at least 32 bytes')
-    if (Buffer.byteLength(configured, 'utf8') < MIN_PROD_SECRET_BYTES)
-      throw new Error(`[prunelle/auth] \`secret\` must be at least ${MIN_PROD_SECRET_BYTES} UTF-8 bytes in production`)
+  return optionSecret ?? (envSecret !== undefined && envSecret.trim().length > 0 ? envSecret : undefined)
+}
+
+// What production refuses in a secret; anywhere else a missing one is a key made at start.
+function secretProblem(configured: string | undefined): string | undefined {
+  if (configured === undefined)
+    return `no \`secret\`, so TOTP seeds are encrypted, and the two-factor, passkey and OAuth cookies signed, with a key made at each start, and after a restart no one with two-factor sign-in can sign in: set \`AUTH_SECRET\` to ${MIN_PROD_SECRET_BYTES} random bytes or more (\`openssl rand -base64 32\`), or pass \`secret\` to \`createAuth()\`.`
+  const bytes = Buffer.byteLength(configured, 'utf8')
+  return bytes < MIN_PROD_SECRET_BYTES ? `\`secret\` is ${bytes} bytes, too short to resist guessing: give it ${MIN_PROD_SECRET_BYTES} random bytes or more (\`openssl rand -base64 32\`).` : undefined
+}
+
+// The secret, resolved at first use rather than when prunelle.config.ts imports the app's auth: a build signs nothing, and a production start refuses a missing one through `requires`.
+function lazySecret(optionSecret: string | undefined): () => string {
+  if (optionSecret !== undefined && optionSecret.trim().length === 0)
+    throw new Error('prunelle: @prunellejs/auth `secret` is empty: give it 32 random bytes or more, or leave it out and set `AUTH_SECRET`.')
+  let resolved: string | undefined
+  return () => {
+    if (resolved !== undefined)
+      return resolved
+    const configured = configuredSecret(optionSecret)
+    const problem = nodeEnv() === 'production' ? secretProblem(configured) : undefined
+    if (problem !== undefined)
+      throw new Error(`prunelle: @prunellejs/auth: ${problem}`)
+    resolved = configured ?? randomToken(32)
+    return resolved
   }
-  return configured ?? randomToken(32)
 }
 
 export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptions<TUser> = {}): Auth<TUser> {
-  const secret = resolveSecret(options.secret)
+  const secret = lazySecret(options.secret)
   const store = options.store ?? memoryAuthStore<TUser>()
   const basePath = (options.basePath ?? '/auth').replace(/\/$/, '')
   const cookieName = options.cookieName ?? 'pru_session'
@@ -519,7 +534,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
     name: '@prunellejs/auth',
     enforce: 'pre',
     providesLocals: ['user', 'session', 'org', 'orgMembership'],
-    requires: () => [...(isKeptInMemory(store) ? [STORE_IN_MEMORY] : []), ...(requireEmailVerification && deliverMail === undefined ? [NO_MAILER] : [])],
+    requires: () => [isKeptInMemory(store) ? STORE_IN_MEMORY : undefined, requireEmailVerification && deliverMail === undefined ? NO_MAILER : undefined, secretProblem(configuredSecret(options.secret))].filter(line => line !== undefined),
     server(api) {
       if (options.trustProxy === undefined)
         trustProxy = api.trustProxy

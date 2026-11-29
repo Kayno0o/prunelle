@@ -143,7 +143,8 @@ function generateRecoveryCodeBatch(userId: string): { plain: string[], records: 
 export interface TotpManagerDeps<TUser extends AuthUser = AuthUser> {
   store: AuthStore<TUser>
   sessions: SessionManager<TUser>
-  secret: string
+  /** The app's signing secret, resolved at first use. */
+  secret: () => string
   twoFactorCookieName: string
   getDefaultIssuer: () => string
   isSecureCookie: (ctx: RequestContext) => boolean
@@ -201,7 +202,7 @@ export function createTotpManager<TUser extends AuthUser = AuthUser>(deps: TotpM
     if (!record || !record.enabled)
       return { valid: false }
 
-    const plainSecret = await decryptSecret(secret, record.encryptedSecret)
+    const plainSecret = await decryptSecret(secret(), record.encryptedSecret)
     const matchedStep = matchTotpStep(plainSecret, code, Date.now(), record.lastUsedStep)
     if (matchedStep !== undefined) {
       await sessions.observeAsync(ts.setTotp({
@@ -229,7 +230,7 @@ export function createTotpManager<TUser extends AuthUser = AuthUser>(deps: TotpM
         throw new Error('prunelle: TOTP is already enabled for this account')
 
       const base32Secret = generateTotpSecret()
-      const encryptedSecret = await encryptSecret(secret, base32Secret)
+      const encryptedSecret = await encryptSecret(secret(), base32Secret)
       const now = Date.now()
       await sessions.observeAsync(ts.setTotp({
         userId,
@@ -253,7 +254,7 @@ export function createTotpManager<TUser extends AuthUser = AuthUser>(deps: TotpM
       if (record.enabled)
         throw new Error('prunelle: TOTP is already enabled for this account')
 
-      const plainSecret = await decryptSecret(secret, record.encryptedSecret)
+      const plainSecret = await decryptSecret(secret(), record.encryptedSecret)
       const matchedStep = matchTotpStep(plainSecret, code, Date.now())
       if (matchedStep === undefined)
         throw new Error('prunelle: invalid TOTP verification code')
@@ -313,14 +314,14 @@ export function createTotpManager<TUser extends AuthUser = AuthUser>(deps: TotpM
         methods,
         exp: Date.now() + PENDING_2FA_TTL_MS,
       }
-      ctx.cookies.set(twoFactorCookieName, signPayload(secret, payload), authCookie(isSecureCookie(ctx), Math.floor(PENDING_2FA_TTL_MS / 1000)))
+      ctx.cookies.set(twoFactorCookieName, signPayload(secret(), payload), authCookie(isSecureCookie(ctx), Math.floor(PENDING_2FA_TTL_MS / 1000)))
     },
 
     readPendingCookie(ctx) {
       const raw = ctx.cookies.get(twoFactorCookieName)
       if (!raw)
         return undefined
-      const parsed = verifyPayload<PendingTwoFactor>(secret, raw)
+      const parsed = verifyPayload<PendingTwoFactor>(secret(), raw)
       if (!parsed || parsed.exp <= Date.now() || !parsed.userId)
         return undefined
       return parsed

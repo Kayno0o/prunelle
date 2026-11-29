@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Database } from 'bun:sqlite'
 import { Window } from 'happy-dom'
-import { createAuth, discord, github, google, memoryAuthStore, oauthProvider } from '../../plugin-auth/src/index'
+import { createAuth, discord, generateTotpCode, github, google, memoryAuthStore, oauthProvider } from '../../plugin-auth/src/index'
 import { sqliteAuthStore } from '../../plugin-auth/src/sqlite'
 import { scaffoldProject } from '../src/cli/new'
 import { createRateLimitStore } from '../src/server/rate-limit'
@@ -291,30 +291,46 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
   })
 
   describe('Box 12: Production refuses missing/short auth secret & app scaffold drops insecure defaults', () => {
-    test('refuses empty secret in all environments and missing/short secret in production', () => {
+    test('refuses an empty secret at once, and a missing or short one in production through requires and at first use (#140)', async () => {
       const prevEnv = process.env.NODE_ENV
       const prevSecret = process.env.AUTH_SECRET
+      const ctx = { root: TMP, site: undefined, consentCategories: [] }
+      const secretLines = async (auth: ReturnType<typeof createAuth>): Promise<string[]> => (await auth.requires!(ctx)).filter(line => line.includes('`secret`'))
       try {
         process.env.NODE_ENV = 'development'
         delete process.env.AUTH_SECRET
-        expect(() => createAuth({ secret: '' })).toThrow(/secret/i)
-        expect(() => createAuth({ secret: '   ' })).toThrow(/secret/i)
+        expect(() => createAuth({ secret: '' })).toThrow('prunelle: @prunellejs/auth `secret` is empty')
+        expect(() => createAuth({ secret: '   ' })).toThrow('prunelle: @prunellejs/auth `secret` is empty')
+        // The key made at start stays the same for the process, so a seed encrypted at setup decrypts at confirm.
+        const ephemeral = createAuth()
+        await ephemeral.store.createUser({ id: 'u0', email: 'u0@example.com', role: 'user', emailVerified: true, createdAt: 0, updatedAt: 0 })
+        const seed = (await ephemeral.setupTotp('u0')).secret
+        expect((await ephemeral.confirmTotp('u0', generateTotpCode(seed))).enabled).toBe(true)
+        ephemeral.dispose()
 
         process.env.NODE_ENV = 'production'
-        delete process.env.AUTH_SECRET
-        expect(() => createAuth()).toThrow(/secret/i)
-        expect(() => createAuth({ secret: '' })).toThrow(/secret/i)
-        expect(() => createAuth({ secret: 'a'.repeat(31) })).toThrow(/32/)
+        expect(() => createAuth({ secret: '' })).toThrow('prunelle: @prunellejs/auth `secret` is empty')
+        const missing = createAuth()
+        expect(await secretLines(missing)).toEqual(['no `secret`, so TOTP seeds are encrypted, and the two-factor, passkey and OAuth cookies signed, with a key made at each start, and after a restart no one with two-factor sign-in can sign in: set `AUTH_SECRET` to 32 random bytes or more (`openssl rand -base64 32`), or pass `secret` to `createAuth()`.'])
+        await missing.store.createUser({ id: 'u1', email: 'u1@example.com', role: 'user', emailVerified: true, createdAt: 0, updatedAt: 0 })
+        await expect(missing.setupTotp('u1')).rejects.toThrow('prunelle: @prunellejs/auth: no `secret`')
+        missing.dispose()
 
-        const ok = createAuth({ secret: 'a'.repeat(32) })
-        ok.dispose()
+        const short = createAuth({ secret: 'a'.repeat(31) })
+        expect(await secretLines(short)).toEqual(['`secret` is 31 bytes, too short to resist guessing: give it 32 random bytes or more (`openssl rand -base64 32`).'])
+        short.dispose()
+        expect(await secretLines(createAuth({ secret: 'a'.repeat(32) }))).toEqual([])
 
+        process.env.AUTH_SECRET = '   '
+        expect((await secretLines(createAuth()))[0]).toStartWith('no `secret`, so TOTP seeds')
         process.env.AUTH_SECRET = 'short-env-secret'
-        expect(() => createAuth()).toThrow(/32/)
-
+        expect(await secretLines(createAuth())).toEqual(['`secret` is 16 bytes, too short to resist guessing: give it 32 random bytes or more (`openssl rand -base64 32`).'])
         process.env.AUTH_SECRET = 'b'.repeat(32)
-        const okEnv = createAuth()
-        okEnv.dispose()
+        const fromEnv = createAuth()
+        expect(await secretLines(fromEnv)).toEqual([])
+        await fromEnv.store.createUser({ id: 'u2', email: 'u2@example.com', role: 'user', emailVerified: true, createdAt: 0, updatedAt: 0 })
+        expect((await fromEnv.setupTotp('u2')).secret).toMatch(/^[A-Z2-7]+$/)
+        fromEnv.dispose()
       }
       finally {
         if (prevEnv === undefined)

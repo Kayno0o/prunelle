@@ -31,7 +31,7 @@ export const auth = createAuth({
 })
 ```
 
-- **`secret`**: In `NODE_ENV=production`, `secret` (or `AUTH_SECRET`) is **required** and must be at least **32 UTF-8 bytes**. An empty string is rejected in every environment. In development, omitting `secret` generates an ephemeral key per process. `secret` also derives the AES-256-GCM key (via HKDF-SHA256) used to encrypt TOTP seeds at rest.
+- **`secret`**: In `NODE_ENV=production`, `secret` (or `AUTH_SECRET`) is **required** and must be at least **32 UTF-8 bytes**: a production start refuses without it (through `requires()`, so `prunelle check` and `prunelle dev` warn first), while `prunelle build` runs without it, since a build signs nothing. An empty string is rejected in every environment. Outside production, omitting `secret` generates an ephemeral key per process. `secret` also derives the AES-256-GCM key (via HKDF-SHA256) used to encrypt TOTP seeds at rest.
 - **`site`**: Inherited from top-level `site` in `prunelle.config.ts` (or passed directly). Mailed verification/magic/invite links, OAuth callbacks, and WebAuthn `origin`/`rpId` defaults are built from it — never from the client-controlled `Host` header. Without it, mailed links work only on loopback hosts (`localhost` / `127.0.0.1`), and other hosts receive `500`.
 - **`cookieName`**: Session cookie name (default `'pru_session'`). Short-lived signed cookies use `${cookieName}_oauth`, `${cookieName}_2fa`, and `${cookieName}_webauthn`.
 - **`minPasswordLength` / `maxPasswordLength`**: `minPasswordLength` defaults to `12` (aligned with CNIL recommendations), and `maxPasswordLength` defaults to `1024` (characters / UTF-8 bytes), enforced before Argon2id hashing.

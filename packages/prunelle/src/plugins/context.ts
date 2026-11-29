@@ -61,6 +61,21 @@ export function runWithAppContext<T>(ctx: AppRuntimeContext, fn: () => T): T {
   return appStorage.run(ctx, fn)
 }
 
+// Bun does not carry an AsyncLocalStorage store into the top level of a module imported inside `run()` (1.4.5), so the context of a config being imported is also kept here.
+let importing: AppRuntimeContext | undefined
+
+/** Imports with `ctx` as the app context, the imported modules' top-level code included. */
+export async function importWithAppContext<T>(ctx: AppRuntimeContext, load: () => Promise<T>): Promise<T> {
+  const outer = importing
+  importing = ctx
+  try {
+    return await runWithAppContext(ctx, load)
+  }
+  finally {
+    importing = outer
+  }
+}
+
 export function getAppContext(): AppRuntimeContext | undefined {
-  return appStorage.getStore()
+  return appStorage.getStore() ?? importing
 }

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { i18n } from '../../plugin-i18n/src/index'
 import { seo } from '../../plugin-seo/src/index'
+import { getAppContext } from '../src/plugins/context'
 import { definePlugin, loadConfig, resolvePlugins } from '../src/plugins/index'
 import { testApp } from '../src/test/index'
 
@@ -52,6 +53,26 @@ describe('Plugin ordering, definePlugin & locals validation (#3550)', () => {
     expect(() => resolvePlugins([images, definePlugin({ name: 'gallery', after: ['@prunellejs/imagexy'] })])).toThrow('did you mean "@prunellejs/images"?')
     expect(resolvePlugins([images, definePlugin({ name: 'gallery', after: ['@prunellejs/imagesxyz'] })]).map(p => p.name)).toEqual(['@prunellejs/images', 'gallery'])
     expect(resolvePlugins([definePlugin({ name: 'gallery', after: ['@prunellejs/i18n', '@prunellejs/images'] }), images]).map(p => p.name)).toEqual(['@prunellejs/images', 'gallery'])
+  })
+
+  it('gives the top level of prunelle.config.ts the context it is loaded for (#140)', async () => {
+    const dir = makeTemp('prunelle-config-context-')
+    writeFileSync(join(dir, 'prunelle.config.ts'), [
+      `import { getAppContext } from '${join(import.meta.dir, '../src/plugins/context')}'`,
+      `import { nodeEnv } from '${join(import.meta.dir, '../src/server/env')}'`,
+      `export default { port: getAppContext()?.dev === true ? 1 : 2, outDir: nodeEnv() ?? 'none' }`,
+    ].join('\n'))
+    const nodeEnvBefore = process.env.NODE_ENV
+    delete process.env.NODE_ENV
+    try {
+      expect(await loadConfig(dir, { fresh: true, dev: true, nodeEnv: 'production' })).toMatchObject({ port: 1, outDir: 'production' })
+      expect(await loadConfig(dir, { fresh: true, dev: false })).toMatchObject({ port: 2, outDir: 'none' })
+      expect(getAppContext()).toBeUndefined()
+    }
+    finally {
+      if (nodeEnvBefore !== undefined)
+        process.env.NODE_ENV = nodeEnvBefore
+    }
   })
 
   it('refuses a prunelle.config.ts key prunelle does not read, naming the one it most likely meant (#3657)', async () => {
