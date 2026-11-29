@@ -24,7 +24,8 @@ test('JSX types refuse unknown tags, unknown attrs, React/Solid spellings, and t
   let svgRef: SVGSVGElement | undefined
   let inputVal = ''
 
-  const elements = [
+  // jsx() throws on an element prunelle did not compile (#255): `bun check` reads these, nothing renders them.
+  const elements = () => [
     <div innerHTML={html} />,
     <div innerHTML={raw(html)} />,
     // @ts-expect-error React's object form: prunelle takes the string
@@ -111,7 +112,7 @@ test('JSX types refuse unknown tags, unknown attrs, React/Solid spellings, and t
     <form accept-charset="utf-8" />,
   ]
 
-  expect(elements.length).toBeGreaterThan(10)
+  expect(elements).toBeFunction()
   expect(inputRef).toBeUndefined()
   expect(svgRef).toBeUndefined()
   expect(inputVal).toBe('')

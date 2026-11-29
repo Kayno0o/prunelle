@@ -298,14 +298,15 @@ describe('Plugin generics: @prunellejs/auth, @prunellejs/mcp, @prunellejs/conten
 describe('<Icon> props (#3592)', () => {
   it('takes the attributes of an <svg> and refuses a typo or a React spelling', () => {
     const arrow: IconData = { viewBox: '0 0 24 24', width: '1em', height: '1em', body: '<path d="M5 12h14"/>' }
-    const elements = [
+    // jsx() throws on an element prunelle did not compile (#255): `bun check` reads these, nothing renders them.
+    const elements = () => [
       <Icon icon={arrow} class="size-4" stroke-width="2" aria-label="Next" data-test="1" />,
       // @ts-expect-error Unknown attribute typo
       <Icon icon={arrow} clas="size-4" />,
       // @ts-expect-error React camelCase SVG attribute
       <Icon icon={arrow} strokeWidth="2" />,
     ]
-    expect(elements).toHaveLength(3)
+    expect(elements).toBeFunction()
   })
 })
 
@@ -350,7 +351,8 @@ describe('services are typed by their key (#3579)', () => {
 
 describe('@prunellejs/ui labels take a node (#250)', () => {
   it('types a Checkbox, Switch, RadioGroup option and Field label as a string or markup, and refuses markup on a Progress', () => {
-    const elements = [
+    // jsx() throws on an element prunelle did not compile (#255): `bun check` reads these, nothing renders them.
+    const elements = () => [
       <Checkbox name="consent" label={<>I accept the <a href="/privacy">privacy policy</a></>} />,
       <Switch name="news" label="News" />,
       <Switch name="news" label={<em>News</em>} />,
@@ -359,6 +361,6 @@ describe('@prunellejs/ui labels take a node (#250)', () => {
       // @ts-expect-error Progress names a native <progress> through aria-label: text only
       <Progress label={<b>Loading</b>} />,
     ]
-    expect(elements).toHaveLength(6)
+    expect(elements).toBeFunction()
   })
 })
