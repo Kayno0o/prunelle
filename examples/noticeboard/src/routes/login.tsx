@@ -13,10 +13,10 @@ export default function LoginPage() {
               <Stack gap="0.9rem">
                 <input type="hidden" name="redirect" value="/" />
                 <Field id="in-email" label="Email" required>
-                  <input id="in-email" name="email" type="email" required />
+                  <input id="in-email" name="email" type="email" autocomplete="email" required />
                 </Field>
                 <Field id="in-pass" label="Password" required>
-                  <input id="in-pass" name="password" type="password" required />
+                  <input id="in-pass" name="password" type="password" autocomplete="current-password" required />
                 </Field>
                 <Button type="submit" tone="accent">Sign in</Button>
               </Stack>
@@ -31,13 +31,13 @@ export default function LoginPage() {
               <Stack gap="0.9rem">
                 <input type="hidden" name="redirect" value="/" />
                 <Field id="up-name" label="Display name" required>
-                  <input id="up-name" name="name" type="text" required />
+                  <input id="up-name" name="name" type="text" autocomplete="name" required />
                 </Field>
                 <Field id="up-email" label="Email" required>
-                  <input id="up-email" name="email" type="email" required />
+                  <input id="up-email" name="email" type="email" autocomplete="email" required />
                 </Field>
                 <Field id="up-pass" label="Password" hint="Min 12 characters" required>
-                  <input id="up-pass" name="password" type="password" minlength="12" required />
+                  <input id="up-pass" name="password" type="password" autocomplete="new-password" minlength="12" required />
                 </Field>
                 <Button type="submit" tone="accent">Create account</Button>
               </Stack>

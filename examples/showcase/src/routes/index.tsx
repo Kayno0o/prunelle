@@ -152,10 +152,10 @@ export default function ShowcasePage({ data, locals, url }: PageProps<typeof loa
                     <Stack gap="0.85rem">
                       <input type="hidden" name="redirect" value="/account" />
                       <Field id="auth-email" label="Email" required>
-                        <input id="auth-email" name="email" type="email" placeholder="you@example.com" required />
+                        <input id="auth-email" name="email" type="email" autocomplete="email" placeholder="you@example.com" required />
                       </Field>
                       <Field id="auth-pass" label="Password" hint="Min 12 characters" required>
-                        <input id="auth-pass" name="password" type="password" minlength="12" required />
+                        <input id="auth-pass" name="password" type="password" autocomplete="new-password" minlength="12" required />
                       </Field>
                       <Button type="submit" tone="accent">Create account &amp; enter /account</Button>
                     </Stack>
