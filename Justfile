@@ -12,9 +12,10 @@ verify:
 check:
 	bun run check
 
-# Run tests (pass a filename or pattern to filter)
+# Run tests: the whole suite, or only the files and flags given (`just test content.test.ts -t "#12"`)
+[positional-arguments]
 test *args:
-	bun test packages/prunelle/tests {{args}}
+	if [ $# -eq 0 ]; then bun test packages/prunelle/tests; else bun test "$@"; fi
 
 # Run the benchmark suite
 bench:
