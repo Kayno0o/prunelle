@@ -14,7 +14,7 @@ import { checkCompliance } from './compliance'
 import { assertNoForeignImport } from './foreign-imports'
 import { resolveInteractivity } from './interactivity'
 import { findNodeEnvReads } from './node-env'
-import { assertNoKayImport, checkExportHydrate, checkHabits, checkHydrateMode, checkMistakes, guarded, islandRemoved, PrunelleMistake, mistake, serverOnlyTagError, staticStringValue } from './mistakes'
+import { assertNoKayImport, checkExportHydrate, checkHabits, checkHydrateMode, checkMistakes, frontmatterMistake, guarded, islandRemoved, PrunelleMistake, mistake, serverOnlyTagError, staticStringValue } from './mistakes'
 import { walkScoped } from './scope'
 import { calleeName, createExprContext, decodeHtmlEntities, EVENT_ATTR, formatCodeFrame, formatDiagnostic, formatLoc, isComponentTag, isJsxNode, jsxTagName, resolvePrunelleTag, unwrapTsExpr } from './shared'
 import { checkBareSignals } from './signal-reads'
@@ -143,10 +143,15 @@ function decodeAttributeEntities(program: Program): void {
   })
 }
 
+const FRONTMATTER_RE = /^\s*---[ \t]*\r?\n/
+
 export function parseTsx(filename: string, code: string): Program {
   const lang = /\.[cm]?ts$/i.test(filename) ? 'ts' : 'tsx'
   const result = parseSync(filename, code, { lang, sourceType: 'module' })
   if (result.errors.length > 0) {
+    const frontmatter = FRONTMATTER_RE.exec(code)
+    if (frontmatter !== null)
+      throw frontmatterMistake(filename, frontmatter[0].indexOf('---'))
     const first = result.errors[0]!
     const label = first.labels?.[0]
     const offset = label?.start ?? 0

@@ -6,6 +6,7 @@ import { ModuleGraph } from '../src/build/graph'
 import { assertPathUrls, routeExportProblem } from '../src/build/routes'
 import { analyzeModule, compileDom, compileSsr } from '../src/compiler/index'
 import { insert, spread } from '../src/dom/extras'
+import { jsx } from '../src/jsx-runtime'
 import { setAttr, setClass } from '../src/dom/attrs'
 import { setText } from '../src/dom/index'
 import { signal } from '../src/reactivity/index'
@@ -402,5 +403,27 @@ describe('#253 prunelle refuses a primitive imported from another framework', ()
     accepts('<p />', 'import { type useState } from \'react\'')
     accepts('<p />', 'import { useState } from \'my-hooks\'')
     accepts('<p />', 'import { toString } from \'react\'')
+  })
+})
+
+describe('#255 prunelle names what an Astro, Vue or Svelte habit and an uncompiled file got wrong', () => {
+  test('<slot>, which renders literally, points at children', () => {
+    refuses('<div><slot /></div>', /<slot> in Page\.tsx: prunelle has no slots, take children as a prop/)
+    refuses('<div><slot name="footer">x</slot></div>', /<slot> in Page\.tsx: .*pass the named part as its own prop, <Card footer=\{<p \/>\} \/>/)
+    accepts('<div><Slot /></div>', 'const Slot = () => <i />')
+    accepts('<my-slot />')
+    accepts('<div slot="x" />')
+  })
+
+  test('a leading --- block names the frontmatter instead of a bare syntax error', () => {
+    const astro = '---\nconst a = 1\n---\n<p>{a}</p>'
+    expect(() => compileSsr('Page.tsx', astro)).toThrow(/prunelle compiler: a --- frontmatter block in Page\.tsx: .*write that code above the component/)
+    expect(() => compileDom('Page.tsx', `\n  ${astro}`)).toThrow(/a --- frontmatter block/)
+    expect(() => compileSsr('Page.tsx', 'export default function Page() { return <p>{1 --- 2}</p> }')).toThrow(/syntax error/)
+  })
+
+  test('a file that was not compiled throws at runtime instead of rendering null', () => {
+    expect(() => jsx('div', {})).toThrow(/^prunelle: <div> reached the JSX runtime, so this file was not compiled by prunelle: run it with prunelle dev, build or prunelle\/test/)
+    expect(jsx((p: { n: number }) => p.n, { n: 3 })).toBe(3)
   })
 })

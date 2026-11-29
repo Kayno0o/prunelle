@@ -112,6 +112,13 @@ export function serverOnlyTagError(filename: string, { tag, island, reason, offs
   return err
 }
 
+/** The error for an Astro `---` block opening a file, at the first dash. */
+export function frontmatterMistake(filename: string, start: number): PrunelleMistake {
+  const err = mistake('a --- frontmatter block', filename, 'prunelle files are plain TypeScript with no --- fence; write that code above the component, or inside it, and delete both --- lines')
+  err.start = start
+  return err
+}
+
 const KAY_SOURCE_RE = /^@kayjs\/(kay(?=\/|$))?/
 
 /** Refuses an import of kay, the name prunelle had before: the app would load both. */
@@ -373,6 +380,10 @@ export function checkMistakes(
   const canonical = resolveTag(tag)
   const isElement = tag !== '' && !isComponentTag(tag)
   const isCustomElement = tag.includes('-')
+  if (tag === 'slot') {
+    const named = staticAttr(element.openingElement.attributes, 'name') !== undefined
+    guarded(element.start, () => { throw mistake('<slot>', filename, named ? 'prunelle has no slots, pass the named part as its own prop, <Card footer={<p />} />, and write {footer} where it goes' : 'prunelle has no slots, take children as a prop, function Card({ children }) { return <div>{children}</div> }, and write {children} where the content goes') })
+  }
   if (canonical === 'Suspense') {
     const children = filterMeaningfulChildren(element.children).length
     if (children > 1)

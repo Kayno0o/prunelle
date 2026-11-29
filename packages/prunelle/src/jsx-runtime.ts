@@ -35,11 +35,11 @@ export function Fragment(props: { children?: PrunelleChild }): PrunelleChild {
   return props.children
 }
 
-// Runtime fallbacks (only used if JSX isn't compiled, e.g. quick tests)
+// Only a component call reaches this: prunelle's compiler turns every element into HTML or DOM calls, so an element here means the file skipped it.
 export function jsx(tag: unknown, props: Record<string, unknown>): PrunelleChild | Promise<PrunelleChild> {
   if (typeof tag === 'function')
     return (tag as Component)(props)
-  return null
+  throw new Error(`prunelle: <${String(tag)}> reached the JSX runtime, so this file was not compiled by prunelle: run it with prunelle dev, build or prunelle/test, and check that nothing else (a bundler, a test runner, a tsconfig \`jsxImportSource\`) compiles the TSX first.`)
 }
 
 export const jsxs = jsx
