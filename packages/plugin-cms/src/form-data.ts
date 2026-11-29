@@ -5,13 +5,15 @@ import type { CmsField } from './schema'
 import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { isInside } from 'prunelle/config'
+import { mergeFrontmatterYaml, serializeFrontmatterYaml } from './yaml-serialize'
 
 const FORBIDDEN_PATH_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype'])
 
 const SAFE_LOCALE_RE = /^[a-zA-Z0-9_-]{1,32}$/
-const SAFE_SLUG_SEG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/
-const YAML_PLAIN_SAFE_RE = /^[a-zA-Z0-9][a-zA-Z0-9 _./@+-]*$/
-const YAML_RESERVED_RE = /^(?:true|false|yes|no|on|off|null|~|[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?|0x[0-9a-f]+|0o[0-7]+|\.inf|-\.inf|\.nan)$/i
+// Content serves any file name in the collection folder, so a segment only refuses what could escape or break it.
+const UNSAFE_SLUG_CHAR_RE = /[\0-\x1F\x7F\\]/
+const MAX_SLUG_SEGMENT_BYTES = 252 // 255 minus the `.md` suffix
+const MAX_ENTRY_PATH_BYTES = 4000 // PATH_MAX 4096 minus room for the temp file of a save
 const MAX_REPEATABLE_ROWS = 500
 
 export interface ParsedRowAction {
@@ -31,20 +33,24 @@ export interface EntryPathError {
   readonly ok: false
   readonly status: 400 | 403
   readonly message: string
+  /** Set when the slug is too long: shown as a field error on the slug. */
+  readonly tooLong?: true | undefined
 }
 
 /** Validates a slug (allowing nested `a/b/c` paths) and rejects traversal, empty segments, and unsafe characters. */
-export function validateSlug(raw: string): { ok: true, slug: string } | { ok: false, message: string } {
+export function validateSlug(raw: string): { ok: true, slug: string } | { ok: false, message: string, tooLong?: true } {
   const trimmed = raw.trim()
   if (trimmed.length === 0)
     return { ok: false, message: 'Slug is required.' }
-  if (trimmed.startsWith('/') || trimmed.endsWith('/') || trimmed.includes('\\') || trimmed.includes('\0'))
+  if (UNSAFE_SLUG_CHAR_RE.test(trimmed) || !trimmed.isWellFormed())
     return { ok: false, message: 'Slug contains invalid path characters.' }
   const clean = trimmed.replace(/\.(?:md|markdown)$/i, '')
   const segments = clean.split('/')
   for (const seg of segments) {
-    if (seg.length === 0 || seg === '.' || seg === '..' || !SAFE_SLUG_SEG_RE.test(seg))
+    if (seg.length === 0 || seg === '.' || seg === '..' || seg === '__proto__')
       return { ok: false, message: `Slug segment "${seg}" is invalid.` }
+    if (Buffer.byteLength(seg) > MAX_SLUG_SEGMENT_BYTES)
+      return { ok: false, message: `Slug segment is too long (${MAX_SLUG_SEGMENT_BYTES} bytes at most).`, tooLong: true }
   }
   return { ok: true, slug: segments.join('/') }
 }
@@ -127,7 +133,7 @@ export function resolveEntryFilePath(
 
   const slugCheck = validateSlug(rawSlug)
   if (!slugCheck.ok)
-    return { ok: false, status: 400, message: slugCheck.message }
+    return { ok: false, status: 400, message: slugCheck.message, tooLong: slugCheck.tooLong }
 
   const localeCheck = validateLocale(col, rawLocale)
   if (!localeCheck.ok)
@@ -144,6 +150,8 @@ export function resolveEntryFilePath(
 
   if (!isInside(baseDir, candidate))
     return { ok: false, status: 400, message: 'Refused path outside collection directory.' }
+  if (Buffer.byteLength(candidate) > MAX_ENTRY_PATH_BYTES)
+    return { ok: false, status: 400, message: 'Slug is too long for this collection folder.', tooLong: true }
 
   if (existsSync(baseDir)) {
     const realBase = realpathSync(baseDir)
@@ -365,95 +373,38 @@ export function normalizeFieldErrorPath(path: string): string {
   return path.replace(/\.(\d+)(?=\.|$)/g, '[$1]')
 }
 
-function serializeYamlScalar(value: unknown): string {
-  if (value === null || value === undefined)
-    return 'null'
-  if (typeof value === 'boolean')
-    return value ? 'true' : 'false'
-  if (typeof value === 'number')
-    return Number.isFinite(value) ? String(value) : 'null'
-  if (value instanceof Date)
-    return JSON.stringify(value.toISOString())
-  const str = String(value)
-  if (str.length === 0)
-    return '""'
-  if (str.includes('\n') || str.includes('\r'))
-    return JSON.stringify(str)
-  if (str.trim() !== str || YAML_RESERVED_RE.test(str) || !YAML_PLAIN_SAFE_RE.test(str))
-    return JSON.stringify(str)
-  return str
-}
+export { serializeFrontmatterYaml }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date)
-}
-
-function serializeYamlObject(obj: Record<string, unknown>, indent: number): string[] {
-  const pad = ' '.repeat(indent)
-  const lines: string[] = []
-  for (const [key, value] of Object.entries(obj)) {
-    if (value === undefined)
-      continue
-    const yamlKey = /^[a-zA-Z0-9_-]+$/.test(key) ? key : JSON.stringify(key)
-    if (Array.isArray(value)) {
-      if (value.length === 0) {
-        lines.push(`${pad}${yamlKey}: []`)
-      }
-      else {
-        lines.push(`${pad}${yamlKey}:`)
-        lines.push(...serializeYamlArray(value, indent + 2))
-      }
-    }
-    else if (isRecord(value)) {
-      const inner = serializeYamlObject(value, indent + 2)
-      if (inner.length === 0) {
-        lines.push(`${pad}${yamlKey}: {}`)
-      }
-      else {
-        lines.push(`${pad}${yamlKey}:`)
-        lines.push(...inner)
-      }
-    }
-    else {
-      lines.push(`${pad}${yamlKey}: ${serializeYamlScalar(value)}`)
-    }
+/** Returns the form path of the first key or string holding a lone UTF-16 surrogate, which would write a file that no longer parses. */
+export function findLoneSurrogate(value: unknown, path = ''): string | undefined {
+  if (typeof value === 'string')
+    return value.isWellFormed() ? undefined : path
+  if (value === null || typeof value !== 'object')
+    return undefined
+  const entries: [string, unknown][] = Array.isArray(value)
+    ? value.map((item, i) => [`[${i}]`, item])
+    : Object.entries(value as Record<string, unknown>)
+  for (const [key, child] of entries) {
+    const childPath = Array.isArray(value) ? `${path}${key}` : (path === '' ? key : `${path}.${key}`)
+    if (!Array.isArray(value) && !key.isWellFormed())
+      return childPath
+    const found = findLoneSurrogate(child, childPath)
+    if (found !== undefined)
+      return found
   }
-  return lines
+  return undefined
 }
 
-function serializeYamlArray(arr: readonly unknown[], indent: number): string[] {
-  const pad = ' '.repeat(indent)
-  const lines: string[] = []
-  for (const item of arr) {
-    if (isRecord(item)) {
-      const inner = serializeYamlObject(item, indent + 2)
-      if (inner.length === 0) {
-        lines.push(`${pad}- {}`)
-      }
-      else {
-        lines.push(`${pad}- ${inner[0]!.slice(indent + 2)}`)
-        for (let i = 1; i < inner.length; i++)
-          lines.push(inner[i]!)
-      }
-    }
-    else if (Array.isArray(item)) {
-      lines.push(`${pad}- ${JSON.stringify(item)}`)
-    }
-    else {
-      lines.push(`${pad}- ${serializeYamlScalar(item)}`)
-    }
-  }
-  return lines
+export interface ExistingEntrySource {
+  readonly source: string
+  /** Keys the form edits; others are left untouched. Undefined means every key. */
+  readonly owned?: ReadonlySet<string> | undefined
 }
 
-/** Serializes a frontmatter object into clean YAML text. */
-export function serializeFrontmatterYaml(data: Record<string, unknown>): string {
-  return serializeYamlObject(data, 0).join('\n')
-}
-
-/** Serializes frontmatter and Markdown body into a `.md` file string. */
-export function serializeMarkdownEntry(data: Record<string, unknown>, body: string): string {
-  const yaml = serializeFrontmatterYaml(data)
+/** Serializes frontmatter and Markdown body into a `.md` file string, editing `existing` in place when given. */
+export function serializeMarkdownEntry(data: Record<string, unknown>, body: string, existing?: ExistingEntrySource): string {
+  const merged = existing === undefined ? undefined : mergeFrontmatterYaml(existing.source, data, existing.owned)
+  const yaml = merged ?? serializeFrontmatterYaml(data)
   const normalizedBody = body.replace(/\r\n/g, '\n')
   const trimmedBody = normalizedBody.endsWith('\n') || normalizedBody.length === 0
     ? normalizedBody

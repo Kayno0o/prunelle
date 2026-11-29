@@ -4,8 +4,7 @@ import type { ContentCollectionDescriptor, ContentCollectionEntrySummary, Server
 import type { RequestContext } from 'prunelle/server'
 import type { CmsField } from './schema'
 import type { CmsHandlerConfig } from './shared'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { existsSync } from 'node:fs'
 import { CONTENT_COLLECTIONS_SERVICE } from 'prunelle/config'
 import { safeRedirect, validateSchema } from 'prunelle/server'
 import { CMS_CSS, CMS_JS } from './assets'
@@ -34,6 +33,7 @@ import {
   textResponse,
   wrapGuarded,
 } from './shared'
+import { createEntryFile, readEntrySource, replaceEntryFile } from './write-file'
 
 export type { CmsGuard, CmsHandlerConfig } from './shared'
 
@@ -129,6 +129,20 @@ async function handleEditorPost(options: {
   let data: Record<string, unknown>
   let rawFrontmatterYaml: string | undefined
 
+  const render = (status: number, errors: Record<string, string>, pageData: Record<string, unknown> = data): Response => htmlResponse(renderEditorPage({
+    basePath,
+    collection,
+    mode,
+    slug,
+    locale: localeCheck.locale,
+    fields,
+    data: pageData,
+    rawFrontmatterYaml,
+    body,
+    errors,
+    schemaWarning: warning,
+  }), status)
+
   if (fields !== undefined) {
     data = parseFormSubmission(formData, fields)
   }
@@ -136,21 +150,8 @@ async function handleEditorPost(options: {
     const rawYamlField = formData.get('__frontmatter_yaml')
     rawFrontmatterYaml = typeof rawYamlField === 'string' ? rawYamlField : ''
     const yamlRes = parseRawFrontmatterYaml(rawFrontmatterYaml)
-    if (!yamlRes.ok) {
-      return htmlResponse(renderEditorPage({
-        basePath,
-        collection,
-        mode,
-        slug,
-        locale: localeCheck.locale,
-        fields,
-        data: {},
-        rawFrontmatterYaml,
-        body,
-        errors: { __frontmatter_yaml: yamlRes.message },
-        schemaWarning: warning,
-      }), 422)
-    }
+    if (!yamlRes.ok)
+      return render(422, { __frontmatter_yaml: yamlRes.message }, {})
     data = yamlRes.data
   }
 
@@ -158,35 +159,11 @@ async function handleEditorPost(options: {
   const rowAction = parseRowAction(typeof rawAction === 'string' ? rawAction : null)
   if (rowAction !== undefined && fields !== undefined) {
     applyRowAction(data, rowAction)
-    return htmlResponse(renderEditorPage({
-      basePath,
-      collection,
-      mode,
-      slug,
-      locale: localeCheck.locale,
-      fields,
-      data,
-      body,
-      errors: {},
-      schemaWarning: warning,
-    }), 200)
+    return render(200, {})
   }
 
-  if (mode === 'new' && slug.trim().length === 0) {
-    return htmlResponse(renderEditorPage({
-      basePath,
-      collection,
-      mode,
-      slug,
-      locale: localeCheck.locale,
-      fields,
-      data,
-      rawFrontmatterYaml,
-      body,
-      errors: { __slug: 'Slug is required.' },
-      schemaWarning: warning,
-    }), 422)
-  }
+  if (mode === 'new' && slug.trim().length === 0)
+    return render(422, { __slug: 'Slug is required.' })
 
   const existingEntry = mode === 'edit'
     ? await collection.get(slug, localeCheck.locale)
@@ -196,48 +173,30 @@ async function handleEditorPost(options: {
 
   const pathRes = resolveEntryFilePath(collection, slug, localeCheck.locale, existingEntry?.file)
   if (!pathRes.ok)
-    return textResponse(pathRes.message, pathRes.status)
+    return mode === 'new' && pathRes.tooLong ? render(422, { __slug: pathRes.message }) : textResponse(pathRes.message, pathRes.status)
 
-  if (mode === 'new' && existsSync(pathRes.filePath)) {
-    return htmlResponse(renderEditorPage({
-      basePath,
-      collection,
-      mode,
-      slug,
-      locale: localeCheck.locale,
-      fields,
-      data,
-      rawFrontmatterYaml,
-      body,
-      errors: { __slug: 'An entry with this slug already exists.' },
-      schemaWarning: warning,
-    }), 422)
-  }
+  const slugTaken = { __slug: 'An entry with this slug already exists.' }
+  if (mode === 'new' && existsSync(pathRes.filePath))
+    return render(422, slugTaken)
 
   let dataToWrite = data
   if (collection.schema !== undefined) {
     const validated = await validateSchema(collection.schema, data)
-    if (!validated.ok) {
-      return htmlResponse(renderEditorPage({
-        basePath,
-        collection,
-        mode,
-        slug,
-        locale: localeCheck.locale,
-        fields,
-        data,
-        rawFrontmatterYaml,
-        body,
-        errors: collectValidationErrors(validated.issues),
-        schemaWarning: warning,
-      }), 422)
-    }
+    if (!validated.ok)
+      return render(422, collectValidationErrors(validated.issues))
     if (validated.value !== null && typeof validated.value === 'object' && !Array.isArray(validated.value))
       dataToWrite = validated.value as Record<string, unknown>
   }
 
-  mkdirSync(dirname(pathRes.filePath), { recursive: true })
-  writeFileSync(pathRes.filePath, serializeMarkdownEntry(dataToWrite, body), 'utf8')
+  if (mode === 'new') {
+    if (createEntryFile(pathRes.filePath, serializeMarkdownEntry(dataToWrite, body)) === 'exists')
+      return render(422, slugTaken)
+  }
+  else {
+    const source = readEntrySource(pathRes.filePath)
+    const owned = fields === undefined ? undefined : new Set(fields.map(field => field.key))
+    replaceEntryFile(pathRes.filePath, serializeMarkdownEntry(dataToWrite, body, source === undefined ? undefined : { source, owned }))
+  }
   collection.clearCache()
 
   const target = safeRedirect(

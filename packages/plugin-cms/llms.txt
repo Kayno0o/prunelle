@@ -25,6 +25,13 @@ Register `cms()` in `prunelle.config.ts` alongside `content()` from `@prunellejs
 - `POST /_pru/cms/_preview` — renders Markdown preview HTML via `Bun.markdown.html()`, sanitized with the allowlist `@prunellejs/content` applies to the published page.
 - `GET /_pru/cms/_assets/cms.css`, `cms.js`, `inline.css`, `inline.js` — self-contained RGAA-accessible stylesheets and scripts (0 B in production/`--static`).
 
+## Saving and slugs
+
+- Slugs follow `@prunellejs/content`: `_index`, `café`, `my post`, nested `a/b c`. Refused: empty, `.`, `..` and `__proto__` segments, backslash, control characters, lone surrogates. A segment over 252 bytes or a path over 4000 bytes is a `422` field error on the slug ("too long").
+- Create is exclusive (`wx`): a concurrent second create of one slug gets `422` "An entry with this slug already exists.". Update writes a temp file in the entry's folder and renames it (a symlinked entry keeps its link).
+- Frontmatter is edited in place: comments, order and keys the form has no field for are kept, only changed keys are rewritten (a trailing `# note` on a plain one-line value stays), new keys are appended. Comments inside a changed nested value or list are dropped.
+- `PATCH /_pru/cms/_inline` answers `422` with `errors` naming the field when a value or key holds a lone UTF-16 surrogate.
+
 ## In-Page Editing (dev-only, zero app markup)
 
 When `inline` is enabled (the default), `@prunellejs/content` tracks file-backed entries read during each dev request and wraps rendered `entry.html` in zero-impact HTML comment anchors (`<!--pru-cms:...-->`). Pages that render a collection entry automatically receive a Shadow DOM floating toolbar (`Alt+Shift+E` toggles Edit-on-Page mode, `Cmd/Ctrl+S` saves, `Escape` cancels):

@@ -1,11 +1,13 @@
 import type { ContentCollectionDescriptor, ContentCollectionEntrySummary, PrunellePlugin } from 'prunelle/config'
 import type { StandardSchemaV1 } from 'prunelle/server'
 import { afterAll, describe, expect, it } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { tmpdir } from 'node:os'
 import { CONTENT_COLLECTIONS_SERVICE, definePlugin } from 'prunelle/config'
+import { validateSlug } from '../../plugin-cms/src/form-data'
 import { cms } from '../../plugin-cms/src/index'
+import { replaceEntryFile } from '../../plugin-cms/src/write-file'
 import { content, defineCollection } from '../../plugin-content/src/index'
 import { build } from '../src/build/index'
 import { checkProject } from '../src/cli/check'
@@ -808,5 +810,169 @@ Initial launch post.
     const updated = articles.get('launch')
     expect(updated?.data).toMatchObject({ title: 'Launch Day Live', status: 'published', rating: 5 })
     expect(updated?.body.trim()).toBe('Updated via real content plugin.')
+  })
+})
+
+describe('#195 cms slugs, atomic writes, yaml comments and surrogates', () => {
+  async function postsApp(prefix: string, files: Record<string, string> = {}) {
+    const dir = makeTemp(prefix)
+    makeSimpleApp(dir)
+    const postsDir = join(dir, 'content/posts')
+    mkdirSync(postsDir, { recursive: true })
+    for (const [name, text] of Object.entries(files))
+      writeFileSync(join(postsDir, name), text)
+    const col = makeFileCollection({ name: 'posts', dir: postsDir, schema: makeRichSchema() })
+    const app = await testApp({ root: dir, dev: true, plugins: [mockContentPlugin([col.descriptor]), cms()] })
+    return { app, postsDir }
+  }
+
+  const validPost = { status: 'draft', rating: '2', __body: 'Body.' }
+
+  it('accepts the slugs content serves and still refuses the ones that escape', async () => {
+    const { app, postsDir } = await postsApp('prunelle-cms-slugs-')
+    for (const slug of ['_index', 'café', 'my post', 'a/b c']) {
+      const res = await app.fetch(postForm('http://localhost/_pru/cms/posts/new', { __slug: slug, title: 'Hello', ...validPost }))
+      expect([slug, res.status]).toEqual([slug, 303])
+      expect(existsSync(join(postsDir, `${slug}.md`))).toBe(true)
+    }
+    const editPage = await app.fetch('/_pru/cms/posts/caf%C3%A9')
+    expect(editPage.status).toBe(200)
+    const spaced = await app.fetch(postForm('http://localhost/_pru/cms/posts/my%20post', { title: 'Renamed', ...validPost }))
+    expect(spaced.status).toBe(303)
+    expect(readFileSync(join(postsDir, 'my post.md'), 'utf8')).toContain('Renamed')
+
+    expect(validateSlug('Café Noir.md')).toEqual({ ok: true, slug: 'Café Noir' })
+    for (const bad of ['', '/a', 'a/', 'a//b', '.', '..', 'a/../b', '__proto__', 'a/__proto__', 'a\\b', 'a\0b', 'a\nb', 'a\x7Fb', 'a\ud800b'])
+      expect([bad, validateSlug(bad).ok]).toEqual([bad, false])
+  })
+
+  it('reports a too-long slug as a field error on the slug, not as a symlink refusal', async () => {
+    const { app, postsDir } = await postsApp('prunelle-cms-toolong-')
+    const longSegment = await app.fetch(postForm('http://localhost/_pru/cms/posts/new', { __slug: 'x'.repeat(300), title: 'Hello', ...validPost }))
+    expect(longSegment.status).toBe(422)
+    const longHtml = await longSegment.text()
+    expect(longHtml).toContain('too long')
+    expect(longHtml).toContain('aria-invalid="true"')
+    const longPath = await app.fetch(postForm('http://localhost/_pru/cms/posts/new', { __slug: Array.from({ length: 30 }, () => 'y'.repeat(200)).join('/'), title: 'Hello', ...validPost }))
+    expect(longPath.status).toBe(422)
+    expect(await longPath.text()).toContain('too long')
+    expect(readdirSync(postsDir)).toEqual([])
+  })
+
+  it('creates exclusively: two simultaneous creates of one slug cannot both succeed', async () => {
+    const { app, postsDir } = await postsApp('prunelle-cms-race-')
+    const create = (title: string) => app.fetch(postForm('http://localhost/_pru/cms/posts/new', { __slug: 'same', title, ...validPost }))
+    const responses = await Promise.all([create('First writer'), create('Second writer')])
+    expect(responses.map(r => r.status).sort()).toEqual([303, 422])
+    const loser = responses.find(r => r.status === 422)!
+    expect(await loser.text()).toContain('already exists')
+    const onDisk = readFileSync(join(postsDir, 'same.md'), 'utf8')
+    expect(onDisk).toContain(onDisk.includes('First writer') ? 'First writer' : 'Second writer')
+  })
+
+  it('updates through a temp file and a rename, keeping a symlinked entry linked', async () => {
+    const { app, postsDir } = await postsApp('prunelle-cms-atomic-', {
+      'plain.md': '---\ntitle: Plain\nstatus: draft\nrating: 2\n---\nBody.\n',
+      'real.md': '---\ntitle: Real\nstatus: draft\nrating: 2\n---\nBody.\n',
+    })
+    symlinkSync(join(postsDir, 'real.md'), join(postsDir, 'linked.md'))
+    chmodSync(join(postsDir, 'plain.md'), 0o640)
+    const inoBefore = statSync(join(postsDir, 'plain.md')).ino
+    const res = await app.fetch(postForm('http://localhost/_pru/cms/posts/plain', { title: 'Plain 2', ...validPost }))
+    expect(res.status).toBe(303)
+    expect(statSync(join(postsDir, 'plain.md')).ino).not.toBe(inoBefore)
+    expect(statSync(join(postsDir, 'plain.md')).mode & 0o777).toBe(0o640)
+    expect(readFileSync(join(postsDir, 'plain.md'), 'utf8')).toContain('Plain 2')
+
+    const linked = await app.fetch(postForm('http://localhost/_pru/cms/posts/linked', { title: 'Via link', ...validPost }))
+    expect(linked.status).toBe(303)
+    expect(lstatSync(join(postsDir, 'linked.md')).isSymbolicLink()).toBe(true)
+    expect(readFileSync(join(postsDir, 'real.md'), 'utf8')).toContain('Via link')
+    expect(readdirSync(postsDir).filter(name => name.endsWith('.tmp'))).toEqual([])
+  })
+
+  it('writes an edit for an entry the collection lists without a file', async () => {
+    const dir = makeTemp('prunelle-cms-nofile-')
+    makeSimpleApp(dir)
+    const postsDir = join(dir, 'content/posts')
+    mkdirSync(postsDir, { recursive: true })
+    const { descriptor } = makeFileCollection({ name: 'posts', dir: postsDir })
+    const virtual = { ...descriptor, get: (slug: string) => ({ slug, data: { title: 'Ghost' }, body: '' }) }
+    const app = await testApp({ root: dir, dev: true, plugins: [mockContentPlugin([virtual]), cms()] })
+    const res = await app.fetch(postForm('http://localhost/_pru/cms/posts/ghost', { __frontmatter_yaml: 'title: Haunted', __body: 'Boo.' }))
+    expect(res.status).toBe(303)
+    expect(readFileSync(join(postsDir, 'ghost.md'), 'utf8')).toContain('title: Haunted')
+  })
+
+  it('keeps comments, formatting and keys the form does not own when saving', async () => {
+    const { app, postsDir } = await postsApp('prunelle-cms-comments-', {
+      'note.md': `---
+# header comment
+title: Original   # keep me
+# about status
+status: draft
+rating: 2
+legacy: keep   # not in the schema
+author:
+  # nested note
+  name: Ada
+# trailing comment
+---
+
+Body.
+`,
+    })
+    const res = await app.fetch(postForm('http://localhost/_pru/cms/posts/note', {
+      'title': 'Changed',
+      'status': 'draft',
+      'rating': '2',
+      'author.name': 'Ada',
+      '__body': 'Body.',
+    }))
+    expect(res.status).toBe(303)
+    const saved = readFileSync(join(postsDir, 'note.md'), 'utf8')
+    expect(saved).toContain('# header comment\ntitle: Changed   # keep me\n# about status\nstatus: draft\nrating: 2\n')
+    expect(saved).toContain('legacy: keep   # not in the schema\n')
+    expect(saved).toContain('author:\n  # nested note\n  name: Ada\nfeatured: false\n# trailing comment\n---')
+
+    const inline = await app.fetch(new Request('http://localhost/_pru/cms/_inline', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', 'origin': 'http://localhost' },
+      body: JSON.stringify({ collection: 'posts', slug: 'note', patch: { title: 'Inline edit' } }),
+    }))
+    expect(inline.status).toBe(200)
+    const patched = readFileSync(join(postsDir, 'note.md'), 'utf8')
+    expect(patched).toContain('# header comment\ntitle: Inline edit   # keep me\n# about status\n')
+    expect(patched).toContain('legacy: keep   # not in the schema\n')
+    expect(patched).toContain('  # nested note\n')
+  })
+
+  it('removes its temp file when the rename fails', () => {
+    const dir = makeTemp('prunelle-cms-tmpclean-')
+    mkdirSync(join(dir, 'x.md'))
+    expect(() => replaceEntryFile(join(dir, 'x.md'), 'text')).toThrow()
+    expect(readdirSync(dir)).toEqual(['x.md'])
+  })
+
+  it('refuses a lone surrogate as a field error instead of writing an unreadable file', async () => {
+    const { app, postsDir } = await postsApp('prunelle-cms-surrogate-', {
+      'ok.md': '---\ntitle: Fine\nstatus: draft\nrating: 2\n---\nBody.\n',
+    })
+    const before = readFileSync(join(postsDir, 'ok.md'), 'utf8')
+    const inline = (body: Record<string, unknown>) => app.fetch(new Request('http://localhost/_pru/cms/_inline', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', 'origin': 'http://localhost' },
+      body: JSON.stringify({ collection: 'posts', slug: 'ok', ...body }),
+    }))
+    const inValue = await inline({ patch: { title: 'a\ud800b' } })
+    expect(inValue.status).toBe(422)
+    expect(Object.keys(((await inValue.json()) as { errors: Record<string, string> }).errors)).toEqual(['title'])
+    const inNested = await inline({ data: { title: 'Fine', status: 'draft', rating: 2, tags: ['ok', 'b\udc00'] } })
+    expect(inNested.status).toBe(422)
+    expect(Object.keys(((await inNested.json()) as { errors: Record<string, string> }).errors)).toEqual(['tags[1]'])
+    const inKey = await inline({ data: { 'title': 'Fine', 'status': 'draft', 'rating': 2, 'k\ud800': 1 } })
+    expect(inKey.status).toBe(422)
+    expect(readFileSync(join(postsDir, 'ok.md'), 'utf8')).toBe(before)
+    // Form posts cannot carry one: multipart and urlencoded decoding already turn it into U+FFFD.
   })
 })

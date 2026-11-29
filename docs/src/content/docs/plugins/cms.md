@@ -56,7 +56,11 @@ By default (`inline: true`), any dev page that renders a file-backed `@prunellej
 - When `dev` is `false` (production builds and `createServer`), `@prunellejs/cms` mounts **zero routes** (`/_pru/cms` returns `404`) and injects nothing into rendered pages.
 - `--static` builds emit **zero** CMS assets, anchors, or pages.
 - Production pages never load CMS stylesheets or scripts (**0 B** impact on first-load weight).
-- Saving an entry (from `/_pru/cms` or in-page) writes clean YAML frontmatter and Markdown directly to your collection's directory in the working tree and invalidates the collection cache so your dev site updates immediately.
+- Saving an entry (from `/_pru/cms` or in-page) writes YAML frontmatter and Markdown directly to your collection's directory in the working tree and invalidates the collection cache so your dev site updates immediately.
+- Saves edit the frontmatter in place: comments, key order and keys the form has no field for stay as they were, and only the keys you changed are rewritten (a `# note` after a plain one-line value survives a change to that value). New keys go at the end. Comments inside a changed nested value or list are not kept.
+- A new entry is created exclusively, so two creates of one slug cannot both succeed (the second gets "An entry with this slug already exists."), and an update is written to a temporary file next to the entry and renamed over it, so a crash never leaves a half-written entry.
+- A slug is accepted when `@prunellejs/content` would serve it: `_index`, `café` and `my post` all work, nested as `a/b c`. Empty, `.` and `..` segments, `__proto__`, backslashes and control characters are refused, and a segment over 252 bytes (or a path over 4000 bytes) is a field error on the slug saying it is too long.
+- A lone UTF-16 surrogate in a value or key sent to `PATCH /_pru/cms/_inline` is refused with a `422` naming the field, since it would write a file that no longer parses.
 
 ## Routes
 

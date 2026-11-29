@@ -3,11 +3,10 @@
 import type { ContentCollectionDescriptor, ServerPluginAPI } from 'prunelle/config'
 import type { RequestContext } from 'prunelle/server'
 import type { CmsHandlerConfig } from './shared'
-import { mkdirSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
 import { CONTENT_COLLECTIONS_SERVICE } from 'prunelle/config'
 import { validateSchema } from 'prunelle/server'
 import {
+  findLoneSurrogate,
   resolveEntryFilePath,
   serializeFrontmatterYaml,
   serializeMarkdownEntry,
@@ -19,11 +18,13 @@ import { encodeSlugPath, localeQueryString } from './render'
 import { renderMarkdownPreview } from './sanitize'
 import {
   collectValidationErrors,
+  LONE_SURROGATE_MESSAGE,
   loadCollections,
   parseRawFrontmatterYaml,
   resolveSchemaFields,
   wrapGuarded,
 } from './shared'
+import { readEntrySource, replaceEntryFile } from './write-file'
 
 const FORBIDDEN_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype'])
 
@@ -214,6 +215,10 @@ export function registerInlineCmsRoutes(api: ServerPluginAPI, config: CmsHandler
     if (!patched.ok)
       return ctx.json({ ok: false, errors: patched.errors }, { status: patched.status })
 
+    const badPath = findLoneSurrogate(patched.data)
+    if (badPath !== undefined)
+      return ctx.json({ ok: false, errors: { [badPath]: LONE_SURROGATE_MESSAGE } }, { status: 422 })
+
     let dataToWrite = patched.data
     if (col.schema !== undefined) {
       const validated = await validateSchema(col.schema, patched.data)
@@ -224,8 +229,8 @@ export function registerInlineCmsRoutes(api: ServerPluginAPI, config: CmsHandler
     }
 
     const nextBody = typeof payload.body === 'string' ? payload.body : existingEntry.body
-    mkdirSync(dirname(pathRes.filePath), { recursive: true })
-    writeFileSync(pathRes.filePath, serializeMarkdownEntry(dataToWrite, nextBody), 'utf8')
+    const source = readEntrySource(pathRes.filePath)
+    replaceEntryFile(pathRes.filePath, serializeMarkdownEntry(dataToWrite, nextBody, source === undefined ? undefined : { source }))
     col.clearCache()
 
     const plainData = clonePlainData(dataToWrite) as Record<string, unknown>

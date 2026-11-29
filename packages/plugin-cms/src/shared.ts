@@ -7,6 +7,8 @@ import { formatIssuePath } from 'prunelle/server'
 import { normalizeFieldErrorPath } from './form-data'
 import { extractJsonSchema, parseJsonSchemaFields } from './schema'
 
+export const LONE_SURROGATE_MESSAGE = 'Contains an unpaired UTF-16 surrogate character; remove it.'
+
 export type CmsGuard = (ctx: RequestContext) => boolean | Response | Promise<boolean | Response>
 
 export interface CmsHandlerConfig {
