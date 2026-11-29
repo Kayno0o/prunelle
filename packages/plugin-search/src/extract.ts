@@ -337,7 +337,7 @@ export function extractMarkdownDocument(
   locale: string,
   maxBodyLength = 20_000,
 ): SearchDocument | undefined {
-  if (entry.data.draft === true || entry.data.search === false)
+  if (entry.data.draft === true || entry.data.search === false || entry.data.noindex === true)
     return undefined
 
   const headings: string[] = []

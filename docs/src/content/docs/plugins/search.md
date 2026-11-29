@@ -35,7 +35,8 @@ export default defineConfig({
 During `prunelle build` (both hybrid server builds and `--static` exports):
 
 - **Prerendered HTML pages**: reads every prerendered page, skips `/404`, `/500`, `/api/*`, `noindex` pages, and `exclude` rules, strips `<script>`, `<style>`, `<nav>`, `<footer>`, and any element with `data-search-ignore`, then extracts `<title>`, `<h1>`–`<h3>` headings, main body text, and `<html lang>`.
-- **`@prunellejs/content` collections**: pulls registered collections automatically, deduplicating and merging with prerendered pages by URL so titles, headings, tags, and body text stay in sync.
+- **`@prunellejs/content` collections**: pulls registered collections automatically, deduplicating and merging with prerendered pages by URL so titles, headings, tags, and body text stay in sync. An entry is indexed only when one of your routes serves its URL (`linkPrefix` + slug, or its `url` / `permalink` frontmatter), so a collection no route shows stays out. Entries marked `draft`, `search: false` or `noindex: true`, and those whose page is `noindex`, stay out too. A `url` starting with `//` or `/\` leads to another site, so the build warns and leaves the entry out.
+- **The `/search` page** itself carries `<meta name="robots" content="noindex">`, so result pages stay out of search engines.
 - **Per-locale JSON emission & `--compile` embedding**: writes one `<indexPath>/<locale>.json` file per locale via `emitPublic` (serving both server builds and `--static` exports), the same file for the same pages so a browser's copy stays valid across deploys, and embeds the built indexes in plugin build data so `GET /search` works inside `--compile` single-binary deploys with no external files on disk. At query time, documents are pre-normalized and tokenized once per index for fast repeated searches.
 
 Mark any section you want excluded from search indexing with `data-search-ignore`:

@@ -1,7 +1,7 @@
 // Issue #12: @prunellejs/search — build-time per-locale full-text site search,
 // lazy CommandPalette integration, zero-JS GET /search, and 0 B JS on pages without search.
 
-import { afterAll, afterEach, describe, expect, it } from 'bun:test'
+import { afterAll, afterEach, describe, expect, it, spyOn } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -28,6 +28,7 @@ import {
   highlightLandingMatches,
   searchSite,
 } from '@prunellejs/search/client'
+import { matchesRoute } from '../../plugin-search/src/routes'
 import { build } from '../src/build/index'
 import { createServer } from '../src/server/index'
 import { testApp } from '../src/test/index'
@@ -237,6 +238,16 @@ describe('#12 @prunellejs/search — hybrid build, --static export, content coll
   function scaffoldSite(dir: string): void {
     mkdirSync(join(dir, 'src/routes/docs'), { recursive: true })
     mkdirSync(join(dir, 'src/routes/api'), { recursive: true })
+    mkdirSync(join(dir, 'src/routes/blog'), { recursive: true })
+
+    writeFileSync(join(dir, 'src/routes/blog/[slug].tsx'), `
+      import type { PageProps } from 'prunelle/server'
+      export const prerender = true
+      export function paths() { return ['/blog/islands-guide'] }
+      export default function Post({ params }: PageProps<{ slug: string }>) {
+        return <article><h1>{params.slug}</h1></article>
+      }
+    `)
 
     writeFileSync(join(dir, 'src/routes/_layout.tsx'), `
       import type { LayoutProps } from 'prunelle/server'
@@ -456,9 +467,12 @@ describe('#12 @prunellejs/search — hybrid build, --static export, content coll
     const dir = makeTemp('prunelle-search-dev-')
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <main><h1>Home</h1></main> }\n')
+    mkdirSync(join(dir, 'src/routes/blog'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/blog/[slug].tsx'), 'export default function Post() { return <main><h1>Post</h1></main> }\n')
 
+    const authors: ContentCollectionDescriptor = { name: 'authors', localized: false, defaultLocale: 'en', all: () => [{ slug: 'ada', data: { title: 'Ada Islands' }, body: 'islands' }], get: () => undefined, clearCache() {} }
     const plugins = [
-      mockCollectionsPlugin([makeCollectionDescriptor()]),
+      mockCollectionsPlugin([makeCollectionDescriptor(), authors]),
       search(),
     ]
     const app = await testApp({ root: dir, plugins, dev: true })
@@ -735,5 +749,77 @@ describe('#147 search extraction runs in linear time on hostile input', () => {
     expect(doc?.title).toBe('T')
     expect(doc?.headings).toEqual(['One', 'x y'])
     expect(doc?.body).toBe('One a b c d x y <!-- open')
+  })
+})
+
+describe('#192 search links only to routed, indexable pages on the site', () => {
+  const collection = (name: string, entries: Array<{ slug: string, locale?: string, data: Record<string, unknown> }>, linkPrefix?: string): ContentCollectionDescriptor => ({
+    name,
+    ...(linkPrefix !== undefined ? { linkPrefix } : {}),
+    localized: true,
+    defaultLocale: 'en',
+    locales: ['en', 'fr'],
+    all: (locale?: string) => entries.filter(e => (e.locale ?? 'en') === (locale ?? 'en')).map(e => ({ locale: 'en', body: `${e.slug} body`, ...e })),
+    get: () => undefined,
+    clearCache() {},
+  })
+
+  it('leaves out unrouted collections, noindex pages and entries, and urls off the site, with a warning for those', async () => {
+    const dir = makeTemp('prunelle-search-routed-')
+    mkdirSync(join(dir, 'src/routes/blog'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <main><h1>Home</h1></main> }\n')
+    writeFileSync(join(dir, 'src/routes/blog/[slug].tsx'), 'export default function Post() { return <main><h1>Post</h1></main> }\n')
+    writeFileSync(join(dir, 'src/routes/hidden.tsx'), `
+      import { Head } from 'prunelle'
+      export const prerender = true
+      export default function Hidden() {
+        return <main><Head><meta name="robots" content="noindex" /></Head><h1>Hidden</h1></main>
+      }
+    `)
+    const blog = collection('blog', [
+      { slug: 'kept', data: { title: 'Kept' } },
+      { slug: 'kept', locale: 'fr', data: { title: 'Gardé' } },
+      { slug: 'quiet', data: { title: 'Quiet', noindex: true } },
+      { slug: 'away', data: { title: 'Away', url: '//evil.example/x' } },
+      { slug: 'slash', data: { title: 'Slash', url: '/\\evil.example' } },
+      { slug: 'moved', data: { title: 'Moved', url: '/hidden' } },
+    ], '/blog')
+    const authors = collection('authors', [{ slug: 'ada', data: { title: 'Ada' } }])
+    const warn = spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await build({ root: dir, plugins: [i18n({ locales: ['en', 'fr'], defaultLocale: 'en' }), mockCollectionsPlugin([blog, authors]), search()] })
+      const urls = (locale: string) => (JSON.parse(readFileSync(join(dir, `dist/public/search-index/${locale}.json`), 'utf8')) as SearchIndex).documents.map(d => d.url)
+      expect(urls('en')).toEqual(['/blog/kept'])
+      expect(urls('fr')).toEqual(['/fr/blog/kept'])
+      const warned = warn.mock.calls.map(call => String(call[0])).filter(line => line.startsWith('@prunellejs/search'))
+      expect(warned).toEqual([
+        '@prunellejs/search: blog/away has url "//evil.example/x", which a browser opens on another site, so it is left out of the index: give a path starting with a single /.',
+        '@prunellejs/search: blog/slash has url "/\\\\evil.example", which a browser opens on another site, so it is left out of the index: give a path starting with a single /.',
+      ])
+    }
+    finally {
+      warn.mockRestore()
+    }
+  })
+
+  it.each([
+    ['/blog/:slug', '/blog/x', true],
+    ['/blog/:slug', '/blog', false],
+    ['/blog/:slug', '/blog/x/y', false],
+    ['/about', '/about', true],
+    ['/about', '/abouts', false],
+    ['/blog/:page=integer?', '/blog', true],
+    ['/blog/:page=integer?', '/blog/2', true],
+    ['/:lang?/docs', '/docs', true],
+    ['/:lang?/docs', '/fr/docs', true],
+    ['/docs/*rest', '/docs', true],
+    ['/docs/*rest', '/docs/a/b', true],
+    ['/docs/*rest', '/other/a', false],
+  ])('route %s fits %s: %p', (pattern, path, fits) => {
+    expect(matchesRoute(pattern, path)).toBe(fits)
+  })
+
+  it('the search page tells crawlers not to index it', () => {
+    expect(renderSearchPage({ action: '/search', query: 'x', locale: 'en', hits: [] })).toContain('<meta name="robots" content="noindex">')
   })
 })

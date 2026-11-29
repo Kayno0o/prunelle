@@ -80,6 +80,8 @@ export interface SearchBuildData {
   files: Record<string, string>
   /** Prebuilt per-locale indexes embedded in build data so `--compile` binaries work without `dist/public` on disk. */
   indexes?: Record<string, SearchIndex> | undefined
+  /** Route patterns of the app, so an index built at runtime keeps only the entries the app routes. */
+  routes?: string[] | undefined
 }
 
 export interface SearchPluginOptions {

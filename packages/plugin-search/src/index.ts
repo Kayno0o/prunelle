@@ -16,6 +16,7 @@ import { join } from 'node:path'
 import { CONTENT_COLLECTIONS_SERVICE, definePlugin, I18N_CONFIG_SERVICE } from 'prunelle/config'
 import { buildLocaleIndexes, extractHtmlDocument, extractMarkdownDocument, normalizeUrlPath } from './extract'
 import { queryIndex } from './engine'
+import { matchesRoute } from './routes'
 import { renderSearchPage } from './page'
 
 export { highlightMatches, normalizeText, queryIndex, renderHighlightedHtml, tokenize } from './engine'
@@ -101,13 +102,14 @@ async function collectCollectionDocuments(
   defaultLocale: string,
   options: SearchPluginOptions,
   searchRoute: string | undefined,
+  routes: readonly string[] | undefined,
 ): Promise<SearchDocument[]> {
   if (contentSvc === undefined)
     return []
   const descriptors = await contentSvc.list(root)
   const docs: SearchDocument[] = []
   for (const col of descriptors) {
-    const colDocs = await extractCollectionDocs(col, i18n, defaultLocale, options, searchRoute)
+    const colDocs = await extractCollectionDocs(col, i18n, defaultLocale, options, searchRoute, routes)
     for (const doc of colDocs)
       docs.push(doc)
   }
@@ -120,6 +122,7 @@ async function extractCollectionDocs(
   defaultLocale: string,
   options: SearchPluginOptions,
   searchRoute: string | undefined,
+  routes: readonly string[] | undefined,
 ): Promise<SearchDocument[]> {
   const docs: SearchDocument[] = []
   const localesToScan: Array<string | undefined> = col.localized
@@ -130,15 +133,20 @@ async function extractCollectionDocs(
     const entries = await col.all(loc)
     for (const entry of entries) {
       const entryLocale = entry.locale ?? loc ?? col.defaultLocale ?? defaultLocale
-      const explicitUrl = typeof entry.data.url === 'string' && entry.data.url.startsWith('/')
-        ? entry.data.url
-        : typeof entry.data.permalink === 'string' && entry.data.permalink.startsWith('/')
-          ? entry.data.permalink
-          : undefined
+      const offSite = [entry.data.url, entry.data.permalink].find(isOffSitePath)
+      if (offSite !== undefined) {
+        console.warn(`@prunellejs/search: ${col.name}/${entry.slug} has url ${JSON.stringify(offSite)}, which a browser opens on another site, so it is left out of the index: give a path starting with a single /.`)
+        continue
+      }
+      const explicitUrl = sitePath(entry.data.url) ?? sitePath(entry.data.permalink)
       const basePrefix = col.linkPrefix !== undefined ? normalizeUrlPath(col.linkPrefix) : `/${col.name}`
       const rawUrl = explicitUrl ?? (basePrefix === '/' ? `/${entry.slug}` : `${basePrefix}/${entry.slug}`)
       const url = explicitUrl !== undefined ? normalizeUrlPath(rawUrl) : localizePath(rawUrl, entryLocale, i18n)
       if (isExcludedPath(url, options.exclude, searchRoute, i18n))
+        continue
+      // A collection nobody routes (authors, settings) has no page to link to.
+      const { basePath } = stripLocalePrefix(url, i18n)
+      if (routes !== undefined && !routes.some(route => matchesRoute(route, basePath)))
         continue
       const doc = extractMarkdownDocument(entry, url, entryLocale, options.maxBodyLength)
       if (doc !== undefined)
@@ -148,15 +156,26 @@ async function extractCollectionDocs(
   return docs
 }
 
+// `//host` and `/\host` look like paths but a browser opens them on another host.
+function isOffSitePath(value: unknown): value is string {
+  return typeof value === 'string' && value.startsWith('/') && (value[1] === '/' || value[1] === '\\')
+}
+
+function sitePath(value: unknown): string | undefined {
+  return typeof value === 'string' && value.startsWith('/') && !isOffSitePath(value) ? value : undefined
+}
+
 function collectPrerenderedDocuments(
   ctx: FinalizeBuildContext,
   i18n: ActiveI18nConfig | undefined,
   defaultLocale: string,
   options: SearchPluginOptions,
   searchRoute: string | undefined,
-): SearchDocument[] {
+): { docs: SearchDocument[], left: Set<string> } {
   const baseDir = ctx.prerenderDir ?? ctx.outDir
   const docs: SearchDocument[] = []
+  // Pages the index leaves out (noindex, data-search-ignore), so no collection entry puts them back.
+  const left = new Set<string>()
 
   for (const route of ctx.routes) {
     if (route.prerendered === undefined)
@@ -175,14 +194,16 @@ function collectPrerenderedDocuments(
         includeNoindex: options.includeNoindex,
         maxBodyLength: options.maxBodyLength,
       })
-      if (doc !== undefined) {
-        if (doc.locale.length === 0)
-          doc.locale = defaultLocale
-        docs.push(doc)
+      if (doc === undefined) {
+        left.add(normalizeUrlPath(url))
+        continue
       }
+      if (doc.locale.length === 0)
+        doc.locale = defaultLocale
+      docs.push(doc)
     }
   }
-  return docs
+  return { docs, left }
 }
 
 async function resolveExtraDocuments(options: SearchPluginOptions): Promise<SearchDocument[]> {
@@ -235,6 +256,7 @@ function createRuntimeIndexLoader(
   contentSvc: ContentCollectionsService | undefined,
   buildData: SearchBuildData | undefined,
   defaultLocale: string,
+  routes: readonly string[] | undefined,
 ) {
   const indexCache = new Map<string, SearchIndex>()
   let liveIndexesCache: { expiresAt: number, promise: Promise<Map<string, SearchIndex>> } | undefined
@@ -260,7 +282,7 @@ function createRuntimeIndexLoader(
   }
 
   const computeLiveIndexes = async (locales?: readonly string[]): Promise<Map<string, SearchIndex>> => {
-    const colDocs = await collectCollectionDocuments(contentSvc, api.root, i18n, defaultLocale, options, searchRoute)
+    const colDocs = await collectCollectionDocuments(contentSvc, api.root, i18n, defaultLocale, options, searchRoute, routes)
     const extraDocs = await resolveExtraDocuments(options)
     const transformed = applyTransform([...colDocs, ...extraDocs], options.transformDocument)
     return buildLocaleIndexes(transformed, {
@@ -334,10 +356,12 @@ export function search(options: SearchPluginOptions = {}): PrunellePlugin {
       const contentSvc = ctx.inject(CONTENT_COLLECTIONS_SERVICE) ?? activeContent
       const defaultLocale = options.defaultLocale ?? i18n?.defaultLocale ?? 'en'
 
-      const prerenderDocs = collectPrerenderedDocuments(ctx, i18n, defaultLocale, options, routePath)
-      const collectionDocs = await collectCollectionDocuments(contentSvc, ctx.root, i18n, defaultLocale, options, routePath)
+      const routes = ctx.routes.map(route => route.path)
+      const prerendered = collectPrerenderedDocuments(ctx, i18n, defaultLocale, options, routePath)
+      const collectionDocs = (await collectCollectionDocuments(contentSvc, ctx.root, i18n, defaultLocale, options, routePath, routes))
+        .filter(doc => !prerendered.left.has(doc.url))
       const extraDocs = await resolveExtraDocuments(options)
-      const allDocs = applyTransform([...prerenderDocs, ...collectionDocs, ...extraDocs], options.transformDocument)
+      const allDocs = applyTransform([...prerendered.docs, ...collectionDocs, ...extraDocs], options.transformDocument)
 
       const indexes = buildLocaleIndexes(allDocs, {
         locales: i18n?.locales,
@@ -363,6 +387,7 @@ export function search(options: SearchPluginOptions = {}): PrunellePlugin {
         locales,
         files,
         indexes: builtIndexes,
+        routes,
       }
       ctx.setData({ ...data })
     },
@@ -372,7 +397,7 @@ export function search(options: SearchPluginOptions = {}): PrunellePlugin {
       const contentSvc = api.inject(CONTENT_COLLECTIONS_SERVICE) ?? activeContent
       const buildData = api.getBuildData<SearchBuildData>()
       const defaultLocale = options.defaultLocale ?? i18n?.defaultLocale ?? buildData?.defaultLocale ?? 'en'
-      const loadIndex = createRuntimeIndexLoader(api, options, routePath, i18n, contentSvc, buildData, defaultLocale)
+      const loadIndex = createRuntimeIndexLoader(api, options, routePath, i18n, contentSvc, buildData, defaultLocale, buildData?.routes)
 
       // In dev mode, serve `/<indexPath>/<locale>.json` dynamically so client search works without a build.
       if (api.dev) {
