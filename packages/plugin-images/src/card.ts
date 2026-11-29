@@ -69,24 +69,73 @@ function getCardConfig(): ShareCardDefaults {
 }
 
 
-function wrapLines(text: string, maxChars: number, maxLines: number): string[] {
+function splitTokens(text: string, maxChars: number): string[] {
   const words = text.trim().split(/\s+/).filter(Boolean)
-  const lines: string[] = []
-  let cur = ''
+  const tokens: string[] = []
   for (const w of words) {
-    const next = cur ? `${cur} ${w}` : w
-    if (next.length > maxChars && cur) {
-      lines.push(cur)
-      cur = w
-      if (lines.length >= maxLines - 1)
-        break
+    const chars = Array.from(w)
+    if (chars.length <= maxChars) {
+      tokens.push(w)
     }
     else {
-      cur = next
+      for (let i = 0; i < chars.length; i += maxChars)
+        tokens.push(chars.slice(i, i + maxChars).join(''))
     }
   }
-  if (cur && lines.length < maxLines)
-    lines.push(cur)
+  return tokens
+}
+
+function addEllipsis(line: string, maxChars: number): string {
+  const chars = Array.from(line)
+  if (line.endsWith('…') && chars.length <= maxChars)
+    return line
+  if (chars.length < maxChars)
+    return `${line}…`
+  if (maxChars <= 1)
+    return '…'
+  const lastSpace = line.lastIndexOf(' ')
+  if (lastSpace > 0 && Array.from(line.slice(0, lastSpace)).length < maxChars)
+    return `${line.slice(0, lastSpace).trimEnd()}…`
+  return `${chars.slice(0, maxChars - 1).join('').trimEnd()}…`
+}
+
+function wrapLines(text: string, maxChars: number, maxLines: number): string[] {
+  if (maxChars < 1 || maxLines < 1)
+    return []
+  const tokens = splitTokens(text, maxChars)
+  if (tokens.length === 0)
+    return []
+
+  const lines: string[] = []
+  let cur = ''
+  let curLen = 0
+  let truncated = false
+
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]!
+    const tokenLen = Array.from(token).length
+    if (curLen === 0) {
+      cur = token
+      curLen = tokenLen
+    }
+    else if (curLen + 1 + tokenLen <= maxChars) {
+      cur = `${cur} ${token}`
+      curLen += 1 + tokenLen
+    }
+    else if (lines.length < maxLines - 1) {
+      lines.push(cur)
+      cur = token
+      curLen = tokenLen
+    }
+    else {
+      truncated = true
+      break
+    }
+  }
+
+  if (cur)
+    lines.push(truncated ? addEllipsis(cur, maxChars) : cur)
+
   return lines
 }
 

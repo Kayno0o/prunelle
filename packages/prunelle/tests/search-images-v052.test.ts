@@ -926,3 +926,68 @@ describe('#171 rotated PNG, AVIF, and WebP dimensions and stripped orientation',
     expect(webpId).toBe('20 10 RightTop')
   })
 })
+
+describe('#190 shareCard wraps long titles, subtitles, and overlong words with ellipsis', () => {
+  function extractSvgTexts(svg: string): string[] {
+    return [...svg.matchAll(/<text\b[^>]*>([^<]*)<\/text>/g)].map(m => m[1]!)
+  }
+
+  it('fills the last line and appends an ellipsis on overflow, and breaks overlong words', () => {
+    const dir = makeTemp('prunelle-190-card-wrap-')
+    const outPub = join(dir, 'pub')
+    const prevPath = process.env.PATH
+    process.env.PATH = ''
+    try {
+      // Long title + long subtitle from #190
+      const longUrl = shareCard({
+        title: 'How we moved our whole billing system from a monolith to services without downtime',
+        subtitle: 'A practical engineering guide to migrating critical billing things and databases across regions without losing events or breaking customers',
+      }, { publicDir: outPub })
+      const longSvg = readFileSync(join(outPub, longUrl.slice(1)), 'utf8')
+      const longTexts = extractSvgTexts(longSvg)
+      expect(longTexts.slice(0, 3)).toEqual([
+        'How we moved our whole',
+        'billing system from a',
+        'monolith to services…',
+      ])
+      expect(longTexts.slice(3)).toEqual([
+        'A practical engineering guide to migrating critical',
+        'billing things and databases across regions without…',
+      ])
+
+      // Single word longer than line width is broken across lines and ellipsized if it exceeds maxLines
+      const longWord = 'supercalifragilisticexpialidocious'.repeat(3) // 102 chars > 26 * 3
+      const wordUrl = shareCard({ title: longWord }, { publicDir: outPub })
+      const wordSvg = readFileSync(join(outPub, wordUrl.slice(1)), 'utf8')
+      const wordTexts = extractSvgTexts(wordSvg)
+      expect(wordTexts.length).toBe(3)
+      for (const line of wordTexts)
+        expect(Array.from(line).length).toBeLessThanOrEqual(26)
+      expect(wordTexts[2]!.endsWith('…')).toBe(true)
+
+      // Single overlong word that fits within maxLines has no ellipsis
+      const mediumWord = 'a'.repeat(40)
+      const medUrl = shareCard({ title: mediumWord }, { publicDir: outPub })
+      const medSvg = readFileSync(join(outPub, medUrl.slice(1)), 'utf8')
+      expect(extractSvgTexts(medSvg)).toEqual(['a'.repeat(26), 'a'.repeat(14)])
+
+      // Short title that fits exactly has no ellipsis
+      const exactTitle = `${'a'.repeat(26)} ${'b'.repeat(26)} ${'c'.repeat(26)}`
+      const exactUrl = shareCard({ title: exactTitle }, { publicDir: outPub })
+      const exactSvg = readFileSync(join(outPub, exactUrl.slice(1)), 'utf8')
+      expect(extractSvgTexts(exactSvg)).toEqual(['a'.repeat(26), 'b'.repeat(26), 'c'.repeat(26)])
+
+      // Last line at exact maxChars when more text remains stays within maxChars with ellipsis
+      const exactOverflow = `${'a'.repeat(26)} ${'b'.repeat(26)} hello world again today xy more`
+      const exactOverUrl = shareCard({ title: exactOverflow }, { publicDir: outPub })
+      const exactOverSvg = readFileSync(join(outPub, exactOverUrl.slice(1)), 'utf8')
+      const exactOverTexts = extractSvgTexts(exactOverSvg)
+      expect(exactOverTexts.length).toBe(3)
+      expect(exactOverTexts[2]).toBe('hello world again today…')
+      expect(Array.from(exactOverTexts[2]!).length).toBeLessThanOrEqual(26)
+    }
+    finally {
+      process.env.PATH = prevPath
+    }
+  })
+})
