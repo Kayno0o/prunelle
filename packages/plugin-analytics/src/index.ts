@@ -5,14 +5,22 @@ import type { PrunellePlugin } from 'prunelle/config'
 import type { Middleware, RateLimit, RequestContext } from 'prunelle/server'
 import type {
   AnalyticsEvent,
-  AnalyticsEventProps,
   AnalyticsOptions,
   AnalyticsPageview,
   WebVitalsOptions,
 } from './types'
 import { definePlugin } from 'prunelle/config'
-import { resolveConsentCategory } from './consent'
 import { escAttr, safeRedirect } from 'prunelle/server'
+import { resolveConsentCategory } from './consent'
+import {
+  etagMatches,
+  parseEventPayload,
+  parseSameOriginCandidate,
+  parseViewPath,
+  readBodyText,
+  readJsonBody,
+  resolveBaseOrigin,
+} from './request'
 import {
   coarseUserAgent,
   computeVisitorId,
@@ -56,12 +64,6 @@ export const DEFAULT_MAX_PENDING = 64
 export const DEFAULT_RATE_LIMIT: RateLimit<RequestContext> = { max: 60, windowMs: 60_000 }
 
 const VIEW_HEADER = 'x-pru-view'
-const MAX_EVENT_NAME_LEN = 100
-const MAX_PROP_KEYS = 30
-const MAX_URL_LEN = 2000
-const MAX_BODY_BYTES = 16 * 1024
-const MAX_PROP_KEY_LEN = 64
-const MAX_PROP_STR_LEN = 100
 export const DEFAULT_OPT_OUT_ENDPOINT = '/_pru/analytics/opt-out'
 /** The essential cookie that marks a visitor who opted out of being counted. */
 export const OPT_OUT_COOKIE = 'pru_no_count'
@@ -94,166 +96,9 @@ function normalizeWebVitals(webVitals: AnalyticsOptions['webVitals']): WebVitals
   }
 }
 
-// Keys outside `allowed` are dropped, never refused, so a client that sends more than the app lists still counts its event.
-function sanitizeEventProps(raw: unknown, allowed: ReadonlySet<string>): AnalyticsEventProps | undefined | null {
-  if (raw === undefined || raw === null)
-    return undefined
-  if (typeof raw !== 'object' || Array.isArray(raw))
-    return null
-  const out: AnalyticsEventProps = {}
-  let count = 0
-  let seen = 0
-  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    const key = k.trim()
-    if (key === '' || key.length > MAX_PROP_KEY_LEN || ++seen > MAX_PROP_KEYS)
-      return null
-    if (!allowed.has(key))
-      continue
-    if (typeof v === 'string') {
-      if (v.length > MAX_PROP_STR_LEN)
-        return null
-      out[key] = v
-    }
-    else if (typeof v === 'number' && Number.isFinite(v))
-      out[key] = v
-    else if (typeof v === 'boolean')
-      out[key] = v
-    else
-      return null
-    count++
-  }
-  return count > 0 ? out : undefined
-}
-
-function parseSameOriginCandidate(
-  raw: unknown,
-  baseOrigin: string,
-  requestOrigin: string,
-): URL | undefined {
-  if (typeof raw !== 'string')
-    return undefined
-  const trimmed = raw.trim()
-  if (trimmed === '')
-    return undefined
-  let parsed: URL
-  try {
-    parsed = new URL(trimmed, baseOrigin)
-  }
-  catch {
-    return undefined
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')
-    return undefined
-  if (parsed.origin !== baseOrigin && parsed.origin !== requestOrigin)
-    return undefined
-  return parsed
-}
-
-function resolveBaseOrigin(site: string | undefined, requestOrigin: string): string {
-  if (site !== undefined && site !== '' && URL.canParse(site)) {
-    const parsed = new URL(site)
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:')
-      return parsed.origin
-  }
-  return requestOrigin
-}
-
-function resolveEventLocation(
-  rawUrl: unknown,
-  rawPath: unknown,
-  ctx: RequestContext,
-  site: string | undefined,
-  overrideHostname: string | undefined,
-  includeQueryParams: readonly string[] | undefined,
-): { url: string, path: string, hostname: string } {
-  const requestOrigin = ctx.url.origin
-  const baseOrigin = resolveBaseOrigin(site, requestOrigin)
-  const targetUrl = parseSameOriginCandidate(rawUrl, baseOrigin, requestOrigin)
-    ?? parseSameOriginCandidate(rawPath, baseOrigin, requestOrigin)
-    ?? parseSameOriginCandidate(ctx.request.headers.get('referer'), baseOrigin, requestOrigin)
-    ?? new URL('/', baseOrigin)
-  return resolveCanonicalLocation(targetUrl, site, overrideHostname, includeQueryParams)
-}
-
-type BodyFailure = { ok: false, status: 400 | 413, reason: string }
-type JsonBody = { ok: true, value: unknown } | BodyFailure
-
-const TOO_LARGE: BodyFailure = { ok: false, status: 413, reason: `body over ${MAX_BODY_BYTES} bytes` }
-
-// Reads at most MAX_BODY_BYTES: a larger declared length is refused before reading, and a stream that outgrows it is cancelled.
-async function readBodyText(request: Request): Promise<string | BodyFailure> {
-  if (Number(request.headers.get('content-length')) > MAX_BODY_BYTES)
-    return TOO_LARGE
-  if (request.body === null)
-    return ''
-  const reader = request.body.getReader()
-  const chunks: Uint8Array[] = []
-  let size = 0
-  try {
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done)
-        break
-      size += value.byteLength
-      if (size > MAX_BODY_BYTES) {
-        await reader.cancel().catch(() => undefined)
-        return TOO_LARGE
-      }
-      chunks.push(value)
-    }
-  }
-  catch {
-    return { ok: false, status: 400, reason: 'unreadable body' }
-  }
-  return new TextDecoder().decode(Buffer.concat(chunks))
-}
-
-async function readJsonBody(request: Request): Promise<JsonBody> {
-  const text = await readBodyText(request)
-  if (typeof text !== 'string')
-    return text
-  if (text.trim() === '')
-    return { ok: false, status: 400, reason: 'empty body' }
-  try {
-    return { ok: true, value: JSON.parse(text) as unknown }
-  }
-  catch {
-    return { ok: false, status: 400, reason: 'body is not JSON' }
-  }
-}
-
 function logDrop(dev: boolean, kind: 'event' | 'vital', reason: string): void {
   if (dev)
     console.warn(`@prunellejs/analytics: dropped ${kind}: ${reason}`)
-}
-
-function parseEventPayload(
-  raw: unknown,
-  ctx: RequestContext,
-  site: string | undefined,
-  overrideHostname: string | undefined,
-  includeQueryParams: readonly string[] | undefined,
-  allowedProps: ReadonlySet<string>,
-): { name: string, url: string, path: string, hostname: string, props?: AnalyticsEventProps | undefined } | string {
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw))
-    return 'payload is not an object'
-  const obj = raw as Record<string, unknown>
-  if (typeof obj.name !== 'string')
-    return 'name is not a string'
-  const name = obj.name.trim()
-  if (name === '' || name.length > MAX_EVENT_NAME_LEN)
-    return `name is empty or over ${MAX_EVENT_NAME_LEN} characters`
-  if ([obj.url, obj.path].some(v => typeof v === 'string' && v.length > MAX_URL_LEN))
-    return `url or path over ${MAX_URL_LEN} characters`
-  const props = sanitizeEventProps(obj.props, allowedProps)
-  if (props === null)
-    return `props invalid or past the caps (${MAX_PROP_KEYS} keys, ${MAX_PROP_KEY_LEN} character keys, ${MAX_PROP_STR_LEN} character strings)`
-  const loc = resolveEventLocation(obj.url, obj.path, ctx, site, overrideHostname, includeQueryParams)
-  return {
-    name,
-    ...loc,
-    ...(props !== undefined ? { props } : {}),
-  }
 }
 
 function reportError(
@@ -387,14 +232,6 @@ function countPageview(cfg: RuntimeConfig, site: string | undefined, dispatch: D
   dispatch(() => cfg.provider.sendPageview(pageview), 'pageview')
 }
 
-// The body is the page path and query, as `navigator.sendBeacon` sends it: anything that does not resolve to a path of this origin is refused.
-function parseViewPath(raw: string, origin: string): URL | undefined {
-  if (raw.length > MAX_URL_LEN || !raw.startsWith('/') || raw.startsWith('//') || raw.startsWith('/\\') || !URL.canParse(raw, origin))
-    return undefined
-  const url = new URL(raw, origin)
-  return url.origin === origin ? url : undefined
-}
-
 function createViewHandler(
   cfg: RuntimeConfig,
   isInternalPath: (pathname: string) => boolean,
@@ -521,7 +358,7 @@ function createVitalsScriptHandler(script: string, category: string): (ctx: Requ
     const granted = ctx.consent.has(category)
     const etag = `"${granted ? version : 'off'}"`
     const headers = { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'private, no-cache', 'etag': etag }
-    if (ctx.request.headers.get('if-none-match') === etag)
+    if (etagMatches(ctx.request.headers.get('if-none-match'), etag))
       return new Response(null, { status: 304, headers })
     return new Response(granted ? script : '', { headers })
   }

@@ -4,6 +4,7 @@ import type { CheckPluginContext } from 'prunelle/config'
 import type { SeoPluginOptions } from './index'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { basename, dirname, join, relative } from 'node:path'
+import { isInside } from 'prunelle/config'
 import { getAppContext } from 'prunelle/internal/server'
 
 const MAX_TITLE = 60
@@ -376,9 +377,22 @@ function checkImageFile(ctx: CheckPluginContext, image: string | undefined): voi
   const path = image?.trim().split(/[?#]/)[0]
   if (path === undefined || path === '' || ctx.publicDir === undefined || REMOTE_URL_RE.test(path))
     return
-  const file = join(ctx.publicDir, decodeURIComponent(path.replace(/^\/+/, '')))
+  const raw = path.replace(/^\/+/, '')
+  let decoded = raw
+  try {
+    decoded = decodeURIComponent(raw)
+  }
+  catch {
+    decoded = raw
+  }
+  const file = join(ctx.publicDir, decoded)
+  const pubRel = relative(ctx.root, ctx.publicDir) || '.'
+  if (!isInside(ctx.publicDir, file)) {
+    ctx.warn(formatWarn('prunelle.config.ts', undefined, 0, 'missing-image-file', `seo({ image }) is "${image}", which resolves outside ${pubRel}/, so share previews show no image`, `point \`image\` at a file inside ${pubRel}/ or at an absolute URL`))
+    return
+  }
   if (!existsSync(file))
-    ctx.warn(formatWarn('prunelle.config.ts', undefined, 0, 'missing-image-file', `seo({ image }) is "${image}", but ${relative(ctx.root, file)} does not exist, so share previews show no image`, `add the image to ${relative(ctx.root, ctx.publicDir) || '.'}/, or point \`image\` at a file there or at an absolute URL`))
+    ctx.warn(formatWarn('prunelle.config.ts', undefined, 0, 'missing-image-file', `seo({ image }) is "${image}", but ${relative(ctx.root, file)} does not exist, so share previews show no image`, `add the image to ${pubRel}/, or point \`image\` at a file there or at an absolute URL`))
 }
 
 function lastOwned(entries: readonly TextEntry[], file: string, code: string, fromLayout: boolean): OwnedEntry | undefined {

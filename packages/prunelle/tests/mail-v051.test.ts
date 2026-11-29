@@ -338,6 +338,12 @@ describe('@prunellejs/mail v0.5.1 (#60)', () => {
     it('rejects an unknown MAIL_URL tls value', () => {
       expect(() => transportFromUrl('smtp://smtp.example.test?tls=yes')).toThrow('invalid tls value "yes"')
     })
+
+    it('rejects Object.prototype property names as MAIL_URL tls values (#220)', () => {
+      expect(() => transportFromUrl('smtp://smtp.example.test?tls=toString')).toThrow(RangeError)
+      expect(() => transportFromUrl('smtp://smtp.example.test?tls=constructor')).toThrow(RangeError)
+      expect(() => transportFromUrl('smtp://smtp.example.test?tls=__proto__')).toThrow(RangeError)
+    })
   })
 
   describe('connect() timeout socket leak and unhandled rejection prevention', () => {

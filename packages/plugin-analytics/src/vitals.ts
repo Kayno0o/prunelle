@@ -67,7 +67,15 @@ export function parseWebVitalPayloads(raw: unknown, request: Request): WebVitalM
   }
   if (raw.length > MAX_VITALS_PER_BEACON)
     return undefined
-  const vitals = raw.map(entry => parseWebVitalPayload(entry, request)).filter(v => v !== undefined)
+  const seen = new Set<WebVitalName>()
+  const vitals: WebVitalMetric[] = []
+  for (const entry of raw) {
+    const parsed = parseWebVitalPayload(entry, request)
+    if (parsed !== undefined && !seen.has(parsed.name)) {
+      seen.add(parsed.name)
+      vitals.push(parsed)
+    }
+  }
   return vitals.length === 0 ? undefined : vitals
 }
 

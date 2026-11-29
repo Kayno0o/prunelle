@@ -20,9 +20,11 @@ export function resolveConsentCategory(options: AnalyticsOptions, site: string |
   if (options.consentCategory === false)
     return undefined
   if (typeof options.consentCategory === 'string') {
+    const trimmed = options.consentCategory.trim()
+    if (trimmed.toLowerCase() === 'essential')
+      throw new Error('prunelle: @prunellejs/analytics consentCategory cannot be "essential" (essential is always granted and cannot be declared in consent.categories): set requiresConsent: false to count without consent.')
     if (options.requiresConsent === false)
       return undefined
-    const trimmed = options.consentCategory.trim()
     return trimmed !== '' ? trimmed : 'analytics'
   }
   const { provider } = options

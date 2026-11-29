@@ -226,16 +226,44 @@ function exportSqliteUser(
 
 type SqliteAuthStore = AuthStore & { readonly db: Database }
 
+function isInMemorySqlitePath(path: string): boolean {
+  if (path === '' || path === ':memory:')
+    return true
+  if (!path.startsWith('file:'))
+    return false
+  const rest = path.slice('file:'.length)
+  const qIdx = rest.indexOf('?')
+  const target = (qIdx === -1 ? rest : rest.slice(0, qIdx)).split('#', 1)[0]!
+  if (target === '' || target === ':memory:')
+    return true
+  if (qIdx === -1)
+    return false
+  const query = rest.slice(qIdx + 1).split('#', 1)[0]!
+  return new URLSearchParams(query).get('mode') === 'memory'
+}
+
 export function sqliteAuthStore(dbOrPath: string | Database = ':memory:'): SqliteAuthStore {
-  if (typeof dbOrPath !== 'string' || dbOrPath === ':memory:')
+  if (typeof dbOrPath !== 'string' || isInMemorySqlitePath(dbOrPath))
     return openSqliteAuthStore(dbOrPath)
   // A file opens at first use, so a build importing prunelle.config.ts creates no database.
   let opened: SqliteAuthStore | undefined
   const open = (): SqliteAuthStore => (opened ??= openSqliteAuthStore(appPath(dbOrPath)))
   const target = Object.create(null) as SqliteAuthStore
   return markSyncStore(new Proxy(target, {
-    get: (_, key) => key === 'close' && opened === undefined ? () => {} : Reflect.get(open(), key),
-    has: (_, key) => Reflect.has(open(), key),
+    get: (_, key) => {
+      if (opened === undefined) {
+        if (key === 'close')
+          return () => {}
+        if (key === 'then' || typeof key === 'symbol')
+          return undefined
+      }
+      return Reflect.get(open(), key)
+    },
+    has: (_, key) => {
+      if (opened === undefined && (key === 'then' || typeof key === 'symbol'))
+        return false
+      return Reflect.has(open(), key)
+    },
   }))
 }
 
@@ -260,7 +288,7 @@ function ensurePrivateDbFile(dbPath: string): void {
 
 function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
   const ownsDb = typeof dbOrPath === 'string'
-  if (ownsDb && dbOrPath !== ':memory:' && !dbOrPath.startsWith('file:'))
+  if (ownsDb && !isInMemorySqlitePath(dbOrPath) && !dbOrPath.startsWith('file:'))
     ensurePrivateDbFile(dbOrPath)
   const db = ownsDb ? new Database(dbOrPath, { create: true }) : dbOrPath
   let closed = false
@@ -282,7 +310,7 @@ function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
     return qListUserSessions.all(userId, Date.now()).map(row => rowToSession(row)!)
   }
 
-  return markSyncStore(keptInMemory(db.filename === ':memory:', {
+  return markSyncStore(keptInMemory(isInMemorySqlitePath(db.filename), {
     ...ext.methods,
     db,
     close() {

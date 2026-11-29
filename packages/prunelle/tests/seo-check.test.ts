@@ -663,4 +663,39 @@ describe('@prunellejs/seo sitemap URL percent-encoding (#169)', () => {
     expect(canonical).toBe('https://x.com/blog/caf%C3%A9%20au%20lait%26more')
     expect(sitemap).toContain(`<loc>${canonical}</loc>`)
   })
+
+  it('handles bare % in image path without URIError and rejects .. escaping publicDir (#220)', () => {
+    const dir = makeTemp('prunelle-seo-220-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    mkdirSync(join(dir, 'public'), { recursive: true })
+    writeFileSync(join(dir, 'package.json'), '{"name":"app"}\n')
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `
+      import { Head } from 'prunelle'
+      export default function Home() {
+        return <Head><title>Home</title><meta name="description" content="Home page." /></Head>
+      }
+    `)
+
+    const runWithPublic = (image: string) => {
+      const warnings: string[] = []
+      const plugin = seo({ site: 'https://example.test', image })
+      plugin.check!({
+        root: dir,
+        routesDir: join(dir, 'src/routes'),
+        publicDir: join(dir, 'public'),
+        error: () => {},
+        warn: msg => warnings.push(msg),
+      })
+      return warnings
+    }
+
+    const barePercent = runWithPublic('/og-100%.png')
+    expect(barePercent.some(w => w.includes('[seo/missing-image-file]'))).toBe(true)
+
+    writeFileSync(join(dir, 'public/og-100%.png'), 'png')
+    expect(runWithPublic('/og-100%.png')).toEqual([])
+
+    const escaped = runWithPublic('/../package.json')
+    expect(escaped.some(w => w.includes('[seo/missing-image-file]'))).toBe(true)
+  })
 })

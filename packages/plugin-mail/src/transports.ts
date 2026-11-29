@@ -199,10 +199,9 @@ const TLS_PARAM_MODES: Readonly<Record<string, { requireTls: boolean | undefined
 function parseTlsParam(value: string | null): { requireTls: boolean | undefined, disableStartTls: boolean } {
   if (value === null)
     return { requireTls: undefined, disableStartTls: false }
-  const mode = TLS_PARAM_MODES[value]
-  if (mode === undefined)
+  if (!Object.hasOwn(TLS_PARAM_MODES, value))
     throw new RangeError(`@prunellejs/mail: invalid tls value "${value}" in MAIL_URL: use true, opportunistic or false`)
-  return mode
+  return TLS_PARAM_MODES[value]!
 }
 
 /** Builds a `MailTransport` from a `MAIL_URL` connection string (`smtp://`, `smtps://`, `resend://`, or `postmark://`). */

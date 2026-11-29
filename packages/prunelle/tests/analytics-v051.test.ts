@@ -550,3 +550,71 @@ describe('@prunellejs/analytics Web Vitals CLS session windows & INP p98 (#58)',
     expect(res.INP).toEqual({ value: 48, rating: 'good' })
   })
 })
+
+describe('@prunellejs/analytics consentCategory, vitals.js ETag, and vital dedupe (#220)', () => {
+  test('rejects consentCategory: "essential" upfront directing to requiresConsent: false', () => {
+    expect(() => analytics({
+      provider: custom({ sendPageview() {} }),
+      consentCategory: 'essential',
+    })).toThrow(/prunelle:.*requiresConsent: false/)
+    expect(() => analytics({
+      provider: custom({ sendPageview() {} }),
+      consentCategory: ' Essential ',
+    })).toThrow(/prunelle:.*requiresConsent: false/)
+  })
+
+  test('matches weak W/ and comma-separated If-None-Match headers on vitals.js', async () => {
+    const dir = makeAppDir('prunelle-analytics-etag-220-')
+    const app = await testApp({
+      root: dir,
+      consent: { categories: { analytics: 'Audience measurement' } },
+      plugins: [
+        analytics({
+          provider: custom({ requiresConsent: true, sendPageview() {} }),
+          webVitals: true,
+        }),
+      ],
+    })
+    try {
+      const first = await app.get('/_pru/analytics/vitals.js')
+      expect(first.status).toBe(200)
+      const etag = first.headers.get('etag')!
+      expect(etag).toBe('"off"')
+
+      expect((await app.get('/_pru/analytics/vitals.js', { 'if-none-match': `W/${etag}` })).status).toBe(304)
+      expect((await app.get('/_pru/analytics/vitals.js', { 'if-none-match': `"other", W/${etag}` })).status).toBe(304)
+      expect((await app.get('/_pru/analytics/vitals.js', { 'if-none-match': '*' })).status).toBe(304)
+    }
+    finally {
+      await app.app.dispose?.()
+    }
+  })
+
+  test('deduplicates repeated WebVitalName entries in a single vitals beacon', async () => {
+    const dir = makeAppDir('prunelle-analytics-dedupe-220-')
+    const seen: WebVitalMetric[] = []
+    const app = await testApp({
+      root: dir,
+      plugins: [
+        analytics({
+          provider: custom({ requiresConsent: false, sendPageview() {} }),
+          webVitals: { onVital: v => { seen.push(v) } },
+        }),
+      ],
+    })
+    try {
+      const res = await app.post('/_pru/analytics/vitals', [
+        { name: 'LCP', value: 1200, path: '/' },
+        { name: 'LCP', value: 1300, path: '/' },
+        { name: 'LCP', value: 1400, path: '/' },
+        { name: 'LCP', value: 1500, path: '/' },
+        { name: 'CLS', value: 0.05, path: '/' },
+      ])
+      expect(res.status).toBe(202)
+      expect(seen.map(v => [v.name, v.value])).toEqual([['LCP', 1200], ['CLS', 0.05]])
+    }
+    finally {
+      await app.app.dispose?.()
+    }
+  })
+})

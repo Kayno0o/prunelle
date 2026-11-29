@@ -1,6 +1,6 @@
 import type { AuthStore } from '../../plugin-auth/src/store'
 import { afterAll, describe, expect, setSystemTime, test } from 'bun:test'
-import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Database } from 'bun:sqlite'
@@ -8,6 +8,7 @@ import { Window } from 'happy-dom'
 import { isValidEmail } from '../../plugin-auth/src/http'
 import { createAuth, discord, generateTotpCode, github, google, memoryAuthStore, oauthProvider } from '../../plugin-auth/src/index'
 import { sqliteAuthStore } from '../../plugin-auth/src/sqlite'
+import { isKeptInMemory } from '../../plugin-auth/src/store'
 import { scaffoldProject } from '../src/cli/new'
 import { createRateLimitStore } from '../src/server/rate-limit'
 import { testApp } from '../src/test/index'
@@ -1764,6 +1765,45 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
 
       expect(events).toEqual(['delete-before-close', 'close'])
       expect(await base.getUserByEmail('drain@example.com')).toBeUndefined()
+    })
+  })
+
+  describe('Issue #220: lazy sqliteAuthStore Proxy and URI memory paths', () => {
+    test('does not open the DB file on Promise.resolve or Symbol inspection before first use (#220)', async () => {
+      const dbPath = join(TMP, 'lazy-220-proxy.sqlite')
+      const store = sqliteAuthStore(dbPath)
+      try {
+        expect(existsSync(dbPath)).toBe(false)
+        await Promise.resolve(store)
+        expect(Reflect.get(store, Symbol.toStringTag)).toBeUndefined()
+        expect(Symbol.toStringTag in store).toBe(false)
+        expect('then' in store).toBe(false)
+        expect(Bun.inspect(store)).toBeTypeOf('string')
+        expect(existsSync(dbPath)).toBe(false)
+      }
+      finally {
+        store.close?.()
+      }
+    })
+
+    test('marks empty path and file: memory URIs as in-memory so requires() refuses them (#220)', async () => {
+      const paths = ['', 'file::memory:', 'file::memory:?cache=shared', 'file:mem220?mode=memory&cache=shared']
+      for (const path of paths) {
+        const store = sqliteAuthStore(path)
+        try {
+          expect(isKeptInMemory(store), path).toBe(true)
+          const auth = createAuth({ store, secret: 'issue220-secret-32-bytes-minimum!!!!' })
+          const reqs = await auth.requires!({ root: TMP, site: undefined, consentCategories: [] })
+          expect(reqs.some(r => r.includes('in memory')), path).toBe(true)
+        }
+        finally {
+          store.close?.()
+          if (path.startsWith('file:')) {
+            for (const suffix of ['', '-wal', '-shm'])
+              rmSync(`${path}${suffix}`, { force: true })
+          }
+        }
+      }
     })
   })
 })
