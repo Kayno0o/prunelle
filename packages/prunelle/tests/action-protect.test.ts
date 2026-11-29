@@ -1,11 +1,12 @@
 import type { ServerAction } from '../src/server/index'
-import { afterAll, describe, expect, it } from 'bun:test'
+import { afterAll, describe, expect, it, spyOn } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { walkRoutes } from '../src/build/files'
 import { ModuleGraph } from '../src/build/graph'
 import { checkAppForms } from '../src/cli/check-forms'
+import { createAppContext, runWithAppContext } from '../src/plugins/context'
 import { action } from '../src/server/action'
 import {
   DEFAULT_HONEYPOT_FIELD,
@@ -94,6 +95,34 @@ describe('action protect helpers (#5)', () => {
     expect(html).toContain('tabindex="-1"')
     expect(html).toContain('autocomplete="off"')
     expect(html).toContain('name="_pru_ts"')
+  })
+})
+
+describe('a minTime submit with no signed timestamp (#139)', () => {
+  it('says in dev, once per action, that a form rendered in the browser carries none', () => {
+    const warn = spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const appContext = (dev: boolean) => createAppContext({ root: '/app', outDir: '/app/dist', publicDir: '/app/dist/public', assetPrefix: '/_pru', dev })
+      const submit = (url: string, body: Record<string, unknown>) => verifyActionProtection({ minTime: 1000 }, body, Date.now(), url)
+      const early = { [FORM_TIMESTAMP_FIELD]: signFormTimestamp(Date.now(), '/_pru/action/early') }
+
+      runWithAppContext(appContext(false), () => submit('/_pru/action/prod', {}))
+      runWithAppContext(appContext(true), () => submit('/_pru/action/early', early))
+      expect(warn).not.toHaveBeenCalled()
+
+      const refused = runWithAppContext(appContext(true), () => submit('/_pru/action/join', { email: 'a@b.test' }))
+      runWithAppContext(appContext(true), () => submit('/_pru/action/join', {}))
+      runWithAppContext(appContext(true), () => submit('/_pru/action/leave', {}))
+      expect(refused).toMatchObject({ ok: false, error: 'Missing form timestamp' })
+      expect(warn.mock.calls.map(([message]) => String(message).split(', which')[0])).toEqual([
+        'prunelle: the action at /_pru/action/join refused a submit with no signed _pru_ts timestamp',
+        'prunelle: the action at /_pru/action/leave refused a submit with no signed _pru_ts timestamp',
+      ])
+      expect(String(warn.mock.calls[0]![0])).toContain('render the form in the page\'s first render and hide it until needed, or drop minTime')
+    }
+    finally {
+      warn.mockRestore()
+    }
   })
 })
 

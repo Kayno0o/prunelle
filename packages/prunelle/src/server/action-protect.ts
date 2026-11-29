@@ -2,6 +2,7 @@
 
 import type { ActionContext } from './action'
 import type { RateLimit } from './rate-limit'
+import { getAppContext } from '../plugins/context'
 import { nodeEnv } from './env'
 import { assertRateLimit } from './rate-limit'
 
@@ -149,6 +150,16 @@ export function stripProtectFields(protect: ActionProtectOptions | undefined, ra
   return Object.fromEntries(entries)
 }
 
+const warnedNoTimestamp = new Set<string>()
+
+// Once per action and process, in dev only: in production a submit without the token is a bot's, and only a developer can act on why.
+function warnNoTimestamp(actionUrl: string): void {
+  if (warnedNoTimestamp.has(actionUrl) || getAppContext()?.dev !== true)
+    return
+  warnedNoTimestamp.add(actionUrl)
+  console.warn(`prunelle: the action at ${actionUrl} refused a submit with no signed ${FORM_TIMESTAMP_FIELD} timestamp, which protect.minTime requires: prunelle signs one only into a <form action={...}> rendered on the server, so a form an island renders in the browser (after a click, say) has none; render the form in the page's first render and hide it until needed, or drop minTime and rely on the honeypot and rateLimit.`)
+}
+
 /** Verifies honeypot and signed timestamp protections and returns the body with internal fields stripped. */
 export function verifyActionProtection(
   protect: ActionProtectOptions | undefined,
@@ -177,8 +188,11 @@ export function verifyActionProtection(
     const rawTs = obj !== undefined && Object.hasOwn(obj, FORM_TIMESTAMP_FIELD) ? obj[FORM_TIMESTAMP_FIELD] : undefined
     const token = Array.isArray(rawTs) ? rawTs[0] : rawTs
     const tsResult = verifyFormTimestamp(token, minTime, now, actionUrl)
-    if (!tsResult.ok)
+    if (!tsResult.ok) {
+      if (token === undefined)
+        warnNoTimestamp(actionUrl)
       return { ok: false, error: tsResult.reason, cleanedBody }
+    }
   }
 
   return { ok: true, cleanedBody }
