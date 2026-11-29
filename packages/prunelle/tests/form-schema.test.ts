@@ -520,3 +520,33 @@ describe('checkAppForms static form checking (#4)', () => {
     expect(res.warnings[0]).toContain('[form/schema-unsupported]')
   })
 })
+
+describe('an action module prunelle check cannot import (#144)', () => {
+  it('warns once, naming the module and its error, instead of leaving its forms unchecked', async () => {
+    const dir = appWith({
+      'src/actions/contact.ts': `
+        import { action } from 'prunelle/server'
+        throw new Error('DATABASE_URL is not set')
+        export const send = action(async () => ({ ok: true }))
+        export const later = action(async () => ({ ok: true }))
+      `,
+      'src/routes/contact.tsx': `
+        import { later, send } from '../actions/contact'
+        export default function Contact() {
+          return <main><form action={send} method="post"><button>Send</button></form><form action={later} method="post"><button>Later</button></form></main>
+        }
+      `,
+    })
+    const routesDir = join(dir, 'src/routes')
+    const routeFiles = walkRoutes(routesDir).sort()
+    const graph = new ModuleGraph(dir)
+    for (const f of routeFiles)
+      graph.load(f)
+
+    const res = await checkAppForms({ root: dir, routesDir, routeFiles, graph })
+    expect(res.errors).toEqual([])
+    expect(res.warnings).toEqual([
+      expect.stringMatching(/^src\/routes\/contact\.tsx:4:\d+: warning: \[form\/unchecked\] src\/actions\/contact\.ts fails to import \(DATABASE_URL is not set\), so prunelle check cannot read its actions: the forms posting to them go unchecked for their fields and protection\. Move what fails into the action's handler, or make it import without the running app\.$/),
+    ])
+  })
+})

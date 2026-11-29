@@ -42,7 +42,7 @@ export type ComplianceRule =
   | FormWarningRule
 
 /** The warnings of the form-vs-action check (`cli/check-forms.ts`), silenced like the compliance rules. */
-export type FormWarningRule = 'action/unguarded-public-form' | 'form/invalid-option' | 'form/schema-unsupported'
+export type FormWarningRule = 'action/unguarded-public-form' | 'form/invalid-option' | 'form/schema-unsupported' | 'form/unchecked'
 
 export interface ComplianceConfig {
   /** Compliance rules to silence across the app. */
@@ -69,6 +69,7 @@ const COMPLIANCE_RULES = new Set<ComplianceRule>([
   'action/unguarded-public-form',
   'form/invalid-option',
   'form/schema-unsupported',
+  'form/unchecked',
 ])
 
 // The CNIL recommends keeping a cookie choice, consent or refusal, 6 months before asking again.

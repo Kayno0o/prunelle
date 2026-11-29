@@ -76,7 +76,7 @@ export default defineConfig({
 // prunelle-ignore-file rgpd/third-party-url
 ```
 
-The form check's warnings are silenced the same way: `action/unguarded-public-form` (a public form whose action has no `protect`, no rate limit and no middleware), `form/invalid-option` and `form/schema-unsupported`. Put the comment on the line above the `<form>` or `<option>`:
+The form check's warnings are silenced the same way: `action/unguarded-public-form` (a public form whose action has no `protect`, no rate limit and no middleware), `form/invalid-option`, `form/schema-unsupported` and `form/unchecked` (an action module that fails to import in `prunelle check`, named with its error, so the forms posting to it go unchecked). Put the comment on the line above the `<form>` or `<option>`:
 
 ```tsx
 {/* prunelle-ignore action/unguarded-public-form */}

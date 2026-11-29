@@ -65,15 +65,28 @@ async function tryDirectImport(file: string, hash: string): Promise<Record<strin
   catch { return undefined }
 }
 
-async function loadActionModule(file: string, cache: Map<string, Record<string, unknown> | null>): Promise<Record<string, unknown> | undefined> {
-  if (cache.has(file)) return cache.get(file) ?? undefined
+// An action module's exports, or why it would not import.
+type LoadedModule = { mod: Record<string, unknown> } | { failure: string }
 
+const messageOf = (error: unknown): string => error instanceof AggregateError && error.errors.length > 0
+  ? error.errors.map(messageOf).join('; ')
+  : error instanceof Error ? error.message : String(error)
+
+async function loadActionModule(file: string, cache: Map<string, LoadedModule>): Promise<LoadedModule> {
+  const cached = cache.get(file)
+  if (cached !== undefined) return cached
+  const loaded = await importActionModule(file)
+  cache.set(file, loaded)
+  return loaded
+}
+
+async function importActionModule(file: string): Promise<LoadedModule> {
   let hash = '0'
   try { hash = Bun.hash(readFileSync(file)).toString(36) }
-  catch { cache.set(file, null); return undefined }
+  catch (error) { return { failure: messageOf(error) } }
 
   const direct = await tryDirectImport(file, hash)
-  if (direct !== undefined) { cache.set(file, direct); return direct }
+  if (direct !== undefined) return { mod: direct }
 
   try {
     const built = await Bun.build({
@@ -90,13 +103,11 @@ async function loadActionModule(file: string, cache: Map<string, Record<string, 
       }],
     })
     const output = built.outputs[0]
-    if (!built.success || output === undefined) { cache.set(file, null); return undefined }
+    if (!built.success || output === undefined) return { failure: built.logs.map(log => log.message).join('; ') || 'it does not bundle' }
     const js = await output.text()
-    const mod = await import(`data:text/javascript;base64,${Buffer.from(js, 'utf8').toString('base64')}`) as Record<string, unknown>
-    cache.set(file, mod)
-    return mod
+    return { mod: await import(`data:text/javascript;base64,${Buffer.from(js, 'utf8').toString('base64')}`) as Record<string, unknown> }
   }
-  catch { cache.set(file, null); return undefined }
+  catch (error) { return { failure: messageOf(error) } }
 }
 
 function isExportedAction(graph: ModuleGraph, target: ActionRef): boolean {
@@ -564,7 +575,8 @@ export async function checkAppForms(input: FormCheckInput): Promise<FormCheckRes
   const { root, routesDir, routeFiles, graph, sources } = input
   const errors: string[] = []
   const warnings: string[] = []
-  const moduleCache = new Map<string, Record<string, unknown> | null>()
+  const moduleCache = new Map<string, LoadedModule>()
+  const unimportable = new Set<string>()
   const warnedVendors = new Set<string>()
   const { hasAncestorMiddleware, pagesRendering } = buildMiddlewareLookup(routesDir, routeFiles, graph)
 
@@ -588,8 +600,15 @@ export async function checkAppForms(input: FormCheckInput): Promise<FormCheckRes
     const pages = pagesRendering(file)
     const publicPage = pages.some(page => !hasAncestorMiddleware(page))
     for (const form of forms) {
-      const mod = await loadActionModule(form.action.file, moduleCache)
-      const act = mod?.[form.action.exportName]
+      const loaded = await loadActionModule(form.action.file, moduleCache)
+      if ('failure' in loaded) {
+        if (!unimportable.has(form.action.file)) {
+          unimportable.add(form.action.file)
+          warn('form/unchecked', form.file, form.offset, `${relPosix(root, form.action.file)} fails to import (${loaded.failure}), so prunelle check cannot read its actions: the forms posting to them go unchecked for their fields and protection. Move what fails into the action's handler, or make it import without the running app.`)
+        }
+        continue
+      }
+      const act = loaded.mod[form.action.exportName]
       if (!isServerAction(act)) continue
 
       checkFormAgainstAction(form, act, locAt, warnedVendors, errors, warn)
