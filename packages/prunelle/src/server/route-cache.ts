@@ -95,6 +95,9 @@ export function formatCacheDuration(ms: number): string {
   return `${ms}ms`
 }
 
+/** The `Cache-Control` of a cached route under an app `_middleware.ts`: the middleware may gate it, so only the server's own cache, behind the middleware, keeps the render. */
+export const GATED_ROUTE_CACHE_CONTROL = 'private, no-cache'
+
 /** Builds a normalized `RouteCacheSpec` with its `Cache-Control` header value. */
 export function buildRouteCacheSpec(maxAgeMs: number, swrMs: number = maxAgeMs): RouteCacheSpec {
   const maxAgeSec = Math.max(1, Math.round(maxAgeMs / 1000))

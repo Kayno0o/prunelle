@@ -30,7 +30,7 @@ import { isNotFound, makeRequestContext, runChain } from './http'
 import { allowedMethodsHeader, mergedHeadTags, pickPageIslandProps, stripHeadBody } from './page'
 import { BUILTIN_PARAM_MATCHERS } from './param-matchers'
 import { hasRegionHeader, invalidRegionResponse, requestedRegion, respondRegion, withRegionVary } from './region'
-import { isCacheableRequest, routeCacheKey, serveCachedHit, withCacheControl } from './route-cache'
+import { GATED_ROUTE_CACHE_CONTROL, isCacheableRequest, routeCacheKey, serveCachedHit, withCacheControl } from './route-cache'
 import { Router } from './router'
 import { createFastStaticPageHandler, methodNotAllowed } from './routing'
 import { styleHashesOf } from './security'
@@ -110,7 +110,8 @@ export function compileRouteTable(options: RouteTableOptions): { router: Router<
     if (canFastPath)
       fastStaticPages.set(entry.path, createFastStaticPageHandler({ ...fast, entry, mod, layouts, doc, reviveScript: manifest.reviveScript, hasIslands: entry.islandChunks.length > 0, hasLoad }))
 
-    router.add(entry.path, { entry, mod, layouts, dirMiddlewares, middlewares: [...middlewaresFor(entry.path), ...dirMiddlewares], dynamic, doc, headStyleHashes: headTagStyleHashes(doc.headTags) })
+    const routeEntry = entry.cache !== undefined && dirMiddlewares.length > 0 ? { ...entry, cache: { ...entry.cache, cacheControl: GATED_ROUTE_CACHE_CONTROL } } : entry
+    router.add(entry.path, { entry: routeEntry, mod, layouts, dirMiddlewares, middlewares: [...middlewaresFor(entry.path), ...dirMiddlewares], dynamic, doc, headStyleHashes: headTagStyleHashes(doc.headTags) })
   }
   return { router, fastStaticPages }
 }

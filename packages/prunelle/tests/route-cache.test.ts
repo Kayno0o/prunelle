@@ -261,6 +261,18 @@ describe('#6 end-to-end `export const cache` on fast static and compiled routes'
         '  return <main>Visit #{nextCount(\'mw\')}</main>',
         '}',
       ].join('\n'),
+      'src/routes/members/_middleware.ts': [
+        'import type { Middleware } from \'prunelle/server\'',
+        'const mw: Middleware = (ctx, next) => ctx.request.headers.get(\'x-member\') === \'1\' ? next() : new Response(\'members only\', { status: 403 })',
+        'export default mw',
+      ].join('\n'),
+      'src/routes/members/index.tsx': [
+        'import { nextCount } from \'../../state\'',
+        'export const cache = \'1h\'',
+        'export default function MembersPage() {',
+        '  return <main>Members #{nextCount(\'members\')}</main>',
+        '}',
+      ].join('\n'),
     })
 
     expect((await checkProject(dir, { skipTypecheck: true })).errors).toEqual([])
@@ -291,6 +303,17 @@ describe('#6 end-to-end `export const cache` on fast static and compiled routes'
       const c2 = await app.handle(new Request('http://localhost/cookie-mw'))
       expect(c2.headers.get('age')).toBeNull()
       expect(await c2.text()).toContain('Visit #2')
+
+      // A route an app middleware covers is cached by the server only: a CDN must not hand the allowed 200 to everyone
+      const member = { headers: { 'x-member': '1' } }
+      const m1 = await app.handle(new Request('http://localhost/members', member))
+      expect(m1.headers.get('cache-control')).toBe('private, no-cache')
+      expect(await m1.text()).toContain('Members #1')
+      const m2 = await app.handle(new Request('http://localhost/members', member))
+      expect(m2.headers.get('age')).toBe('0')
+      expect(m2.headers.get('cache-control')).toBe('private, no-cache')
+      expect(await m2.text()).toContain('Members #1')
+      expect((await app.handle(new Request('http://localhost/members'))).status).toBe(403)
     }
     finally {
       await app.dispose?.()
