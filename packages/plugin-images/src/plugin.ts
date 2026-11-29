@@ -446,7 +446,6 @@ export function createMarkdownImageResolver(options: MarkdownImageResolverOption
       ...(srcset !== undefined ? { sizes } : {}),
       width: asset.width,
       height: asset.height,
-      loading: 'lazy' as const,
     }
   }
 }

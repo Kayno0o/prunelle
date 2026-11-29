@@ -104,7 +104,7 @@ export async function load({ params }: { params: { slug: string } }) {
 
 ## Automatic `@prunellejs/images` optimization
 
-When `@prunellejs/images` is enabled in `prunelle.config.ts`, relative Markdown images (`![Diagram](./img/arch.png)`) are automatically optimized using your `images()` widths, formats, quality, and disk cache — no manual `resolveImage` wiring needed. Pass `resolveImage: false` to opt out, or pass a custom `resolveImage` function to override.
+When `@prunellejs/images` is enabled in `prunelle.config.ts`, relative Markdown images (`![Diagram](./img/arch.png)`) are automatically optimized using your `images()` widths, formats, quality, and disk cache — no manual `resolveImage` wiring needed. The first image of an entry loads eagerly, since it is often the page's largest paint, and the others lazily, unless `resolveImage` returns a `loading`. Pass `resolveImage: false` to opt out, or pass a custom `resolveImage` function to override.
 
 ## Fast lazy rendering & O(1) lookup
 

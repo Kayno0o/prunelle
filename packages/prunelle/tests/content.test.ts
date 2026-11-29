@@ -270,7 +270,7 @@ const tag = '<BarChart title="inside code fence" />'
       },
     )
     expect(nested.html).toContain('<h2 id="code-tabs"><a href="#code-tabs">Code Tabs</a></h2>')
-    expect(nested.html).toContain('<img src="/img/demo.png" alt="Demo" srcset="/img/demo-640w.webp 640w" width="800" height="450" loading="lazy" decoding="async">')
+    expect(nested.html).toContain('<img src="/img/demo.png" alt="Demo" srcset="/img/demo-640w.webp 640w" width="800" height="450" loading="eager" decoding="async">')
     expect(nested.html).toContain('<section data-tab="Prunelle" data-locale="fr"><pre data-lang="prunelle"><code>h1 Hello</code></pre></section>')
 
     // 2. i18n helpers
@@ -818,3 +818,21 @@ Contenu francais.
 })
 
 void shareCard
+
+describe('#128 the first Markdown image loads eagerly', () => {
+  const resolveImage = (src: string) => src.startsWith('https:') ? undefined : { src, width: 10, height: 10 }
+  const loadings = (markdown: string, resolve: typeof resolveImage | ((src: string) => { src: string, loading: 'lazy' }) = resolveImage): string[] =>
+    [...renderMarkdown(markdown, { resolveImage: resolve }).html.matchAll(/<img [^>]*?(?:loading="(\w+)"[^>]*)?>/g)].map(m => m[1] ?? 'none')
+
+  it('the first image is eager and the next ones lazy', () => {
+    expect(loadings('![A](/a.png)\n\n![B](/b.png)\n\n![C](/c.png)')).toEqual(['eager', 'lazy', 'lazy'])
+  })
+
+  it('an image the resolver leaves alone still counts as the first', () => {
+    expect(loadings('![A](https://example.com/a.png)\n\n![B](/b.png)')).toEqual(['none', 'lazy'])
+  })
+
+  it('a loading the resolver gives wins', () => {
+    expect(loadings('![A](/a.png)', src => ({ src, loading: 'lazy' }))).toEqual(['lazy'])
+  })
+})

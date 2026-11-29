@@ -128,7 +128,10 @@ function renderMarkdownInternal(
     ? undefined
     : (options.resolveImage ?? findDefaultImageResolver(options.file))
   if (resolveImageFn !== undefined) {
+    // The first image is often the page's largest paint, which lazy loading would hold back.
+    let seen = 0
     html = html.replace(/<img\b([^>]*?)>/gi, (full, attrs: string) => {
+      const first = seen++ === 0
       const srcMatch = /\bsrc="([^"]+)"/i.exec(attrs)
       if (!srcMatch)
         return full
@@ -147,7 +150,7 @@ function renderMarkdownInternal(
         parts.push(`width="${info.width}"`)
       if (info.height !== undefined && info.height > 0)
         parts.push(`height="${info.height}"`)
-      parts.push(`loading="${info.loading ?? 'lazy'}"`, 'decoding="async"')
+      parts.push(`loading="${info.loading ?? (first ? 'eager' : 'lazy')}"`, 'decoding="async"')
       const imgTag = `<img ${parts.join(' ')}>`
       if (info.avifSrcset) {
         const sizesAttr = info.sizes ? ` sizes="${escAttr(info.sizes)}"` : ''

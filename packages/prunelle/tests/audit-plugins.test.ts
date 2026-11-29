@@ -399,6 +399,8 @@ Safe **bold** and [good link](https://example.com) and ![ok](/img/a.png).
       const ok = resolver('./img/ok.png', mdFile)
       expect(ok).toBeDefined()
       expect(ok!.src).toMatch(/^\/img\/ok-/)
+      // Markdown decides the loading, eager for an entry's first image (#128).
+      expect(ok).not.toHaveProperty('loading')
     })
   })
 
