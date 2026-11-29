@@ -7,13 +7,12 @@ import type { StatusPageManifestEntry } from './status-pages'
 import { join } from 'node:path'
 import { isRouteCacheable } from '../compiler/cacheability'
 import { isInside } from './is-inside'
-import { islandKey } from './islands'
+import { createReachWalker } from './reach'
 import { ancestorFiles, fileToRoutePath, MIDDLEWARE_NAMES } from './routes'
 import { buildStatusPageEntries } from './status-pages'
 
 export type { StatusPageKind, StatusPageManifestEntry } from './status-pages'
 
-const REGION_SOURCES = new Set(['prunelle', 'prunelle/internal/ssr'])
 
 export interface ActionManifestEntry {
   url: string
@@ -87,129 +86,6 @@ export interface BuildManifest {
   publicFiles: string[]
   /** Serializable build-time metadata persisted by plugins via `ctx.setData()`, read via `api.getBuildData()`. */
   pluginData?: Record<string, Record<string, unknown>> | undefined
-}
-
-interface FileReach {
-  /** Island chunks reachable from the file, and the subset loaded eagerly. */
-  chunks: Set<string>
-  eager: Set<string>
-  styles: Set<string>
-  /** All reachable source files (`.ts`/`.tsx`) walked from this file. */
-  files: Set<string>
-  usesRenderContext: boolean
-  usesRegion: boolean
-}
-
-/** Walks what a module renders and imports to find the island chunks, stylesheets and render-context use behind it. */
-function createReachWalker(graph: ModuleGraph, islands: IslandPlan, islandChunks: Map<string, string>, srcCssToUrl: Map<string, string>, islandCssUrl: Map<string, string>) {
-  const { analyses } = graph
-
-  function walkIslands(file: string, seen: Set<string>, reach: FileReach): void {
-    if (seen.has(file))
-      return
-    seen.add(file)
-    const analysis = analyses.get(file)
-    if (analysis === undefined)
-      return
-    if (analysis.isInteractive) {
-      const chunk = islandChunks.get(`${file}#default`)
-      if (chunk !== undefined) {
-        reach.chunks.add(chunk)
-        if (analysis.defaultHydrate === undefined || analysis.defaultHydrate === 'load')
-          reach.eager.add(chunk)
-      }
-      // Imports rendered only inside the module's islands ship within them; a static component beside an island renders its own.
-      if (analysis.staticJsxTags.size === 0)
-        return
-    }
-    for (const [localName, target] of islands.pageBindings.get(file) ?? []) {
-      const chunk = islandChunks.get(islandKey(target))
-      if (chunk === undefined)
-        continue
-      reach.chunks.add(chunk)
-      const isDeferred = analysis.deferredIslandTags.has(localName)
-        || (target.defaultHydrate !== undefined && target.defaultHydrate !== 'load')
-      if (!isDeferred)
-        reach.eager.add(chunk)
-    }
-    for (const dep of graph.localDeps(file))
-      walkIslands(dep, seen, reach)
-  }
-
-  function walkStyles(file: string, seen: Set<string>, out: Set<string>): void {
-    if (seen.has(file))
-      return
-    seen.add(file)
-    const analysis = analyses.get(file)
-    if (analysis === undefined)
-      return
-    if (analysis.isInteractive) {
-      const islCss = islandCssUrl.get(`${file}#default`)
-      if (islCss !== undefined)
-        out.add(islCss)
-    }
-    for (const target of islands.pageBindings.get(file)?.values() ?? []) {
-      const islCss = islandCssUrl.get(islandKey(target))
-      if (islCss !== undefined)
-        out.add(islCss)
-      walkStyles(target.file, seen, out)
-    }
-    for (const imp of analysis.imports) {
-      const cssUrl = srcCssToUrl.get(graph.resolve(file, imp.source) ?? '')
-      if (cssUrl !== undefined)
-        out.add(cssUrl)
-    }
-    for (const dep of graph.localDeps(file))
-      walkStyles(dep, seen, out)
-  }
-
-  function walkRenderContext(file: string, seen: Set<string>): boolean {
-    if (seen.has(file))
-      return false
-    seen.add(file)
-    const analysis = analyses.get(file)
-    if (analysis === undefined)
-      return false
-    return analysis.usesRenderContext || graph.localDeps(file).some(dep => walkRenderContext(dep, seen))
-  }
-
-  // A namespace import of prunelle may render `NS.Region`, so it counts.
-  function walkRegion(file: string, seen: Set<string>): boolean {
-    if (seen.has(file))
-      return false
-    seen.add(file)
-    const analysis = analyses.get(file)
-    if (analysis === undefined)
-      return false
-    return analysis.imports.some(imp => REGION_SOURCES.has(imp.source) && imp.specifiers.some(s => s.imported === 'Region' || s.imported === '*'))
-      || graph.localDeps(file).some(dep => walkRegion(dep, seen))
-  }
-
-  function walkFiles(file: string, seen: Set<string>): void {
-    if (seen.has(file))
-      return
-    seen.add(file)
-    for (const target of islands.pageBindings.get(file)?.values() ?? [])
-      walkFiles(target.file, seen)
-    for (const dep of graph.localDeps(file))
-      walkFiles(dep, seen)
-  }
-
-  // Layouts are shared by many routes, so each file is walked once.
-  const memo = new Map<string, FileReach>()
-  return (file: string): FileReach => {
-    let reach = memo.get(file)
-    if (reach === undefined) {
-      reach = { chunks: new Set(), eager: new Set(), styles: new Set(), files: new Set(), usesRenderContext: false, usesRegion: false }
-      walkIslands(file, new Set(), reach)
-      walkStyles(file, new Set(), reach.styles)
-      walkFiles(file, reach.files)
-      reach.usesRenderContext = walkRenderContext(file, new Set())
-      reach.usesRegion = walkRegion(file, new Set())
-      memo.set(file, reach)
-    }
-    return reach
-  }
 }
 
 export interface RouteEntries {

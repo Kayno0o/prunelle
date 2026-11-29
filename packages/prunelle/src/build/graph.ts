@@ -2,6 +2,8 @@
 
 import type { ModuleAnalysis } from '../compiler/index'
 import { existsSync, readFileSync, statSync } from 'node:fs'
+import { parseTsx } from '../compiler/analyze'
+import { computeJsxNodes } from '../compiler/ast'
 import { analyzeModule } from '../compiler/index'
 import { PrunelleMistake } from '../compiler/mistakes'
 import { formatCodeFrame, formatDiagnostic, formatLoc } from '../compiler/shared'
@@ -41,8 +43,28 @@ export interface BuildCacheStats {
   serverSkips: number
 }
 
+/** An analysis without the AST and what is keyed by its nodes: the cache outlives a build, the AST (many times the size of the source) does not need to. */
+export type SlimAnalysis = Omit<ModuleAnalysis, 'program' | 'jsxNodes' | 'exprContext'>
+
+export function slimAnalysis(analysis: ModuleAnalysis): SlimAnalysis {
+  const { program: _program, jsxNodes: _jsxNodes, exprContext: _exprContext, ...slim } = analysis
+  return slim
+}
+
+/** The analysis again, its program and JSX node set parsed together on first use: the node set only matches the program it was computed from. */
+export function reviveAnalysis(slim: SlimAnalysis, code: string): ModuleAnalysis {
+  let program: ModuleAnalysis['program'] | undefined
+  let jsxNodes: ModuleAnalysis['jsxNodes'] | undefined
+  const parsed = (): ModuleAnalysis['program'] => program ??= parseTsx(slim.filename, code)
+  return Object.defineProperties({ ...slim } as ModuleAnalysis, {
+    program: { get: parsed, enumerable: true, configurable: true },
+    jsxNodes: { get: () => jsxNodes ??= slim.hasJsx ? computeJsxNodes(parsed()) : new WeakSet(), enumerable: true, configurable: true },
+    exprContext: { value: undefined, writable: true, enumerable: true, configurable: true },
+  })
+}
+
 export interface BuildCache {
-  analyses: Map<string, FileStamp & { code: string, analysis: ModuleAnalysis }>
+  analyses: Map<string, FileStamp & { code: string, analysis: SlimAnalysis }>
   domCompiled: Map<string, FileStamp & { key?: string | undefined, code: string }>
   ssrCompiled: Map<string, FileStamp & { key: string, code: string }>
   lastClient?: CachedClientBuild | undefined
@@ -175,14 +197,14 @@ export class ModuleGraph {
     const cached = stamp === undefined ? undefined : this.cache?.analyses.get(file)
     let analysis: ModuleAnalysis
     if (cached !== undefined && cached.mtimeMs === stamp!.mtimeMs && cached.size === stamp!.size) {
-      analysis = cached.analysis
+      analysis = reviveAnalysis(cached.analysis, cached.code)
       this.sources.set(file, cached.code)
     }
     else {
       const code = this.source(file)
       analysis = this.analyze(file, code)
       if (this.cache !== undefined && stamp !== undefined)
-        this.cache.analyses.set(file, { mtimeMs: stamp.mtimeMs, size: stamp.size, code, analysis })
+        this.cache.analyses.set(file, { mtimeMs: stamp.mtimeMs, size: stamp.size, code, analysis: slimAnalysis(analysis) })
     }
     this.analyses.set(file, analysis)
     for (const dep of this.localDeps(file))

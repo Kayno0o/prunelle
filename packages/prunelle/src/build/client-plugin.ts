@@ -13,6 +13,7 @@ import { resolvePrunelleSpecifier } from './resolve'
 export const PRUNELLE_SPECIFIER_FILTER = /^prunelle(?:\/.*)?$/
 export const TS_FILTER = /\.(?:ts|tsx)$/
 const TS_LANG_RE = /\.[cm]?ts$/i
+const BARREL_IMPORT_RE = /['"]prunelle['"]/
 
 export interface ClientTransforms {
   active: boolean
@@ -55,7 +56,8 @@ export function localIslandExports(targets: Iterable<{ file: string, exportName:
  * Through the barrel every island reaches every module it re-exports, and Bun then places a module only some islands use (the action runtime) in the shared chunk in one build and in the island's own chunk in the next (#3598).
  */
 export function directPrunelleImports(code: string, graph: ModuleGraph, filename = 'module.tsx'): string {
-  if (!code.includes('prunelle'))
+  // Compiled DOM output imports `prunelle/internal/…` only, so it is parsed again only when the module itself imports the barrel.
+  if (!BARREL_IMPORT_RE.test(code))
     return code
   const barrel = resolvePrunelleSpecifier('prunelle')!
   const lang = TS_LANG_RE.test(filename) ? 'ts' : 'tsx'
