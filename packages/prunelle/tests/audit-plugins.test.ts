@@ -556,6 +556,84 @@ Safe **bold** and [good link](https://example.com) and ![ok](/img/a.png).
       expect(ok.headers.get('content-type')).toContain('text/event-stream')
       ac.abort()
     })
+
+    it('warns in prunelle check about an endpoint with no authorize, and not about one that has it (#275)', () => {
+      const warnings: string[] = []
+      const ctx = { root: '/app', routesDir: '/app/src/routes', error: () => {}, warn: (msg: string) => { warnings.push(msg) } }
+      createRooms<{ n: number }, string>({ path: '/api/live', member: () => 'guest' }).check!(ctx)
+      createRooms<{ n: number }, string>({ path: '/api/open', member: () => 'guest', authorize: () => true }).check!(ctx)
+      createRooms<{ n: number }, string>().check?.(ctx)
+      expect(warnings).toEqual(['prunelle.config.ts:1:1: warning: [live/authorize] the channel at /api/live has no authorize, so anyone who can reach it joins the room and reads what it publishes: pass authorize(ctx, room) to say who may join, or authorize: () => true to say the channel is public.'])
+    })
+
+    it('checks the connection caps before it runs authorize (#275)', async () => {
+      const dir = makeTemp('prunelle-live-caps-')
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Live</h1> }')
+      let authorized = 0
+      const rooms = createRooms<{ n: number }, string>({
+        path: '/api/live',
+        member: () => 'guest',
+        pingMs: 0,
+        maxConnectionsPerRoom: 1,
+        authorize: () => {
+          authorized++
+          return true
+        },
+      })
+      const app = await testApp({ root: dir, plugins: [rooms] })
+      const ac = new AbortController()
+      const first = await app.app.handle(new Request('http://localhost/api/live', { signal: ac.signal }))
+      expect(first.status).toBe(200)
+      const second = await app.get('/api/live')
+      expect(second.status).toBe(503)
+      expect(authorized).toBe(1)
+      ac.abort()
+    })
+
+    it('pings every subscriber of an interval from one timer (#275)', () => {
+      const rooms = createRooms<{ n: number }, string>({ maxConnectionsPerClient: 5 })
+      const realSetInterval = globalThis.setInterval
+      let timers = 0
+      globalThis.setInterval = ((...args: Parameters<typeof setInterval>) => {
+        timers++
+        return realSetInterval(...args)
+      }) as typeof setInterval
+      const acs = [new AbortController(), new AbortController(), new AbortController()]
+      try {
+        for (const [i, ac] of acs.entries())
+          expect(rooms.stream(Object.assign(makeCtx('http://localhost/live', {}, { signal: ac.signal }), { ip: `9.9.9.${i}` }), { room: 'a', member: `u${i}`, pingMs: 60_000 }).status).toBe(200)
+      }
+      finally {
+        globalThis.setInterval = realSetInterval
+        for (const ac of acs)
+          ac.abort()
+      }
+      expect(timers).toBe(1)
+    })
+
+    it('still leaves the room, frees the client and closes the stream when onLeave throws (#275)', async () => {
+      const rooms = createRooms<{ n: number }, string>({ maxConnectionsPerClient: 1 })
+      const ac = new AbortController()
+      const ctx = Object.assign(makeCtx('http://localhost/live', {}, { signal: ac.signal }), { ip: '5.5.5.5' })
+      const res = rooms.stream(ctx, { room: 'a', member: 'u1', pingMs: 0, onLeave: () => { throw new Error('hook broke') } })
+      const reader = res.body!.getReader()
+      expect(rooms.size('a')).toBe(1)
+      const realError = console.error
+      console.error = () => {}
+      try {
+        ac.abort()
+        await reader.read()
+        const closed = await Promise.race([reader.read(), new Promise<string>(resolve => setTimeout(resolve, 200, 'open'))])
+        expect(closed).toEqual({ done: true, value: undefined })
+      }
+      finally {
+        console.error = realError
+      }
+      expect(rooms.size('a')).toBe(0)
+      const again = rooms.stream(Object.assign(makeCtx('http://localhost/live', {}), { ip: '5.5.5.5' }), { room: 'a', member: 'u2', pingMs: 0 })
+      expect(again.status).toBe(200)
+    })
   })
 
   // ── Box 39: plugin-live client reconnects closed EventSource with backoff & jitter ──

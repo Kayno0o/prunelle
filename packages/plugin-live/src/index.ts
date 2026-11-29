@@ -107,26 +107,26 @@ const RETRY_CHUNK = encoder.encode('retry: 2000\n\n')
 interface RoomState<TMember> {
   readonly defaultOpts: RoomsOptions<TMember>
   readonly clientCounts: Map<string, number>
+  /** Pings `sub` every `ms` on the timer all subscribers of that interval share; returns the call that stops it. */
+  schedulePing(ms: number, sub: Subscriber<TMember>): () => void
   join(room: string, sub: Subscriber<TMember>): void
   leave(room: string, sub: Subscriber<TMember>): void
   size(room: string): number
   getActiveConnections(): number
 }
 
-function openRoomStream<TMember>(
-  state: RoomState<TMember>,
-  ctx: RequestContext,
-  opts: StreamOptions<TMember>,
-): Response {
-  const { room, member, pingMs = 20_000, onJoin, onLeave } = opts
+function clientIdOf<TMember>(state: RoomState<TMember>, ctx: RequestContext, opts: ConnectionLimits): string | undefined {
+  const rawClientId = (opts.clientKey ?? state.defaultOpts.clientKey ?? defaultClientKey)(ctx)
+  return rawClientId !== undefined && rawClientId.length > 0 ? rawClientId : undefined
+}
+
+/** The 429 or 503 a request meets when a cap is full, undefined while it fits: counts only, so it can run before `authorize`. */
+function refusalForCaps<TMember>(state: RoomState<TMember>, ctx: RequestContext, room: string, opts: ConnectionLimits): Response | undefined {
   const { defaultOpts, clientCounts } = state
   const maxPerRoom = opts.maxConnectionsPerRoom ?? defaultOpts.maxConnectionsPerRoom ?? DEFAULT_MAX_PER_ROOM
   const maxPerClient = opts.maxConnectionsPerClient ?? defaultOpts.maxConnectionsPerClient ?? DEFAULT_MAX_PER_CLIENT
   const maxTotal = opts.maxTotalConnections ?? defaultOpts.maxTotalConnections ?? DEFAULT_MAX_TOTAL
-  const highWaterMark = opts.highWaterMark ?? defaultOpts.highWaterMark ?? DEFAULT_HIGH_WATER_MARK
-  const resolveClientKey = opts.clientKey ?? defaultOpts.clientKey ?? defaultClientKey
-  const rawClientId = resolveClientKey(ctx)
-  const clientId = rawClientId !== undefined && rawClientId.length > 0 ? rawClientId : undefined
+  const clientId = clientIdOf(state, ctx, opts)
 
   if (clientId !== undefined && maxPerClient > 0 && (clientCounts.get(clientId) ?? 0) >= maxPerClient) {
     return new Response('Too Many Requests', {
@@ -141,10 +141,26 @@ function openRoomStream<TMember>(
       headers: { 'retry-after': '5' },
     })
   }
+  return undefined
+}
+
+function openRoomStream<TMember>(
+  state: RoomState<TMember>,
+  ctx: RequestContext,
+  opts: StreamOptions<TMember>,
+): Response {
+  const { room, member, pingMs = 20_000, onJoin, onLeave } = opts
+  const { defaultOpts, clientCounts } = state
+  const highWaterMark = opts.highWaterMark ?? defaultOpts.highWaterMark ?? DEFAULT_HIGH_WATER_MARK
+  const clientId = clientIdOf(state, ctx, opts)
+
+  const refused = refusalForCaps(state, ctx, room, opts)
+  if (refused !== undefined)
+    return refused
 
   let cleaned = false
   let joined = false
-  let timer: ReturnType<typeof setInterval> | undefined
+  let stopPing: (() => void) | undefined
   let sub: Subscriber<TMember> | undefined
   let countedClient = false
   let abortHandler: (() => void) | undefined
@@ -157,10 +173,8 @@ function openRoomStream<TMember>(
       ctx.request.signal.removeEventListener('abort', abortHandler)
       abortHandler = undefined
     }
-    if (timer !== undefined) {
-      clearInterval(timer)
-      timer = undefined
-    }
+    stopPing?.()
+    stopPing = undefined
     if (countedClient && clientId !== undefined) {
       countedClient = false
       const remaining = (clientCounts.get(clientId) ?? 1) - 1
@@ -171,8 +185,15 @@ function openRoomStream<TMember>(
     }
     if (sub !== undefined) {
       state.leave(room, sub)
-      if (joined)
-        onLeave?.(room, member)
+      // A throwing hook of the app must not stop the stream from closing.
+      if (joined) {
+        try {
+          onLeave?.(room, member)
+        }
+        catch (error) {
+          console.error(`@prunellejs/live: onLeave of room "${room}" threw:`, error)
+        }
+      }
     }
   }
 
@@ -228,12 +249,8 @@ function openRoomStream<TMember>(
       if (cleaned)
         return
 
-      if (pingMs > 0) {
-        timer = setInterval(() => {
-          sub?.send(PING_CHUNK)
-        }, pingMs)
-        ;(timer as unknown as { unref?: () => void }).unref?.()
-      }
+      if (pingMs > 0)
+        stopPing = state.schedulePing(pingMs, sub)
 
       if (ctx.request.signal.aborted) {
         drop()
@@ -343,9 +360,35 @@ export function createRooms<TMessage, TMember = undefined>(
     }
   }
 
+  // One timer per ping interval, however many subscribers share it; it stops with the last of them.
+  const pingers = new Map<number, { subs: Set<Subscriber<TMember>>, timer: ReturnType<typeof setInterval> }>()
+  function schedulePing(ms: number, sub: Subscriber<TMember>): () => void {
+    let pinger = pingers.get(ms)
+    if (pinger === undefined) {
+      const subs = new Set<Subscriber<TMember>>()
+      const timer = setInterval(() => {
+        for (const each of [...subs])
+          each.send(PING_CHUNK)
+      }, ms)
+      ;(timer as unknown as { unref?: () => void }).unref?.()
+      pinger = { subs, timer }
+      pingers.set(ms, pinger)
+    }
+    const held = pinger
+    held.subs.add(sub)
+    return () => {
+      held.subs.delete(sub)
+      if (held.subs.size === 0 && pingers.get(ms) === held) {
+        clearInterval(held.timer)
+        pingers.delete(ms)
+      }
+    }
+  }
+
   const roomState: RoomState<TMember> = {
     defaultOpts,
     clientCounts,
+    schedulePing,
     join,
     leave,
     size,
@@ -369,10 +412,18 @@ export function createRooms<TMessage, TMember = undefined>(
       throw new TypeError(`@prunellejs/live: createRooms({ path: '${opts.path}' }) needs member(ctx), the member each stream joins as`)
     return definePlugin({
       name: `@prunellejs/live(${opts.path})`,
+      check(ctx) {
+        if (opts.authorize === undefined)
+          ctx.warn(`prunelle.config.ts:1:1: warning: [live/authorize] the channel at ${opts.path} has no authorize, so anyone who can reach it joins the room and reads what it publishes: pass authorize(ctx, room) to say who may join, or authorize: () => true to say the channel is public.`)
+      },
       server(api) {
         api.onShutdown(closeAll)
         api.route('GET', opts.path, async (ctx) => {
           const room = typeof opts.room === 'function' ? opts.room(ctx) : (opts.room ?? 'default')
+          // Counts first: a flood of requests a full cap would refuse anyway never reaches the app's authorize.
+          const refused = refusalForCaps(roomState, ctx, room, opts)
+          if (refused !== undefined)
+            return refused
           if (opts.authorize !== undefined) {
             const decision = await opts.authorize(ctx, room)
             if (decision instanceof Response)

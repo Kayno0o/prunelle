@@ -31,6 +31,8 @@ export const auth = createAuth({
 export const board = createRooms<BoardMessage, string | null>({
   path: '/api/board',
   room: BOARD_ROOM,
+  // The board is public: guests watch it without signing in.
+  authorize: () => true,
   member: (ctx) => {
     const user = auth.getUser(ctx)
     return user ? (user.name || user.email) : null
