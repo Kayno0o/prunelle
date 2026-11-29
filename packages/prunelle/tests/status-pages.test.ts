@@ -279,7 +279,8 @@ describe('Nested _404, _error, and status pages + static export + validation (#2
     const adminErr = await app.get('/admin/crash')
     expect(adminErr.status).toBe(500)
     const adminErrHtml = await adminErr.text()
-    expect(adminErrHtml).toContain('Admin Error: admin boom')
+    // Outside dev the page gets a bare error, never the thrown message (#271).
+    expect(adminErrHtml).toContain('Admin Error: Internal Server Error')
     expect(adminErrHtml).toContain('data-layout="admin"')
 
     // Nested admin/_503.tsx wins for ctx.deny(503)
@@ -292,7 +293,7 @@ describe('Nested _404, _error, and status pages + static export + validation (#2
     // Nested dynamic folder blog/[slug]/_error.tsx receives params.slug
     const blogErr = await app.get('/blog/my-post')
     expect(blogErr.status).toBe(500)
-    expect(await blogErr.text()).toContain('Blog Error (my-post): post boom')
+    expect(await blogErr.text()).toContain('Blog Error (my-post): Internal Server Error')
 
     // Group-scoped (panel)/_403.tsx and (panel)/_404.tsx win for matched routes inside (panel)/
     const panel403 = await app.get('/settings', HTML_ACCEPT)
@@ -329,7 +330,7 @@ describe('Nested _404, _error, and status pages + static export + validation (#2
     const res = await app.get('/')
     expect(res.status).toBe(500)
     expect(res.headers.get('content-type')).toContain('text/html')
-    expect(await res.text()).toContain('Recovered Error: layout exploded')
+    expect(await res.text()).toContain('Recovered Error: Internal Server Error')
     expect(app.errors.length).toBeGreaterThanOrEqual(2)
   })
 

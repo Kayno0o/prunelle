@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it, spyOn } from 'bun:test'
+import { afterAll, describe, expect, it, setSystemTime, spyOn } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -98,6 +98,9 @@ describe('health check endpoint (/_pru/health) (#8)', () => {
         },
       },
     })
+    // An answer is reused for 5 s (#271): each change of state moves the clock past it.
+    let now = Date.now()
+    const later = () => setSystemTime(new Date(now += 6000))
     try {
       const okRes = await app.handle(new Request('http://localhost/_static/health'))
       expect(okRes.status).toBe(200)
@@ -111,6 +114,7 @@ describe('health check endpoint (/_pru/health) (#8)', () => {
       })
 
       dbHealthy = false
+      later()
       const failBool = await app.handle(new Request('http://localhost/_static/health'))
       expect(failBool.status).toBe(503)
       expect(await failBool.json()).toEqual({
@@ -124,6 +128,7 @@ describe('health check endpoint (/_pru/health) (#8)', () => {
 
       dbHealthy = true
       cacheMode = 'msg'
+      later()
       const failMsg = await app.handle(new Request('http://localhost/_static/health'))
       expect(failMsg.status).toBe(503)
       expect(await failMsg.json()).toEqual({
@@ -136,18 +141,21 @@ describe('health check endpoint (/_pru/health) (#8)', () => {
       })
 
       cacheMode = 'throw'
+      later()
       const failThrow = await app.handle(new Request('http://localhost/_static/health'))
       expect(failThrow.status).toBe(503)
       expect(await failThrow.json()).toEqual({
         ok: false,
         checks: {
           db: { ok: true },
-          cache: { ok: false, error: 'connection refused' },
+          // A thrown error stays in the log outside dev (#271).
+          cache: { ok: false, error: 'check failed' },
           queue: { ok: true },
         },
       })
     }
     finally {
+      setSystemTime()
       await app.dispose?.()
     }
   })
