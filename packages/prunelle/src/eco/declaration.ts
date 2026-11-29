@@ -5,7 +5,9 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { escapeAttr, escapeJsxText, formatFrenchDate, layoutRendersMain, STATEMENT_PLACEHOLDER } from '../a11y/declaration'
 import { relPosix } from '../build/files'
+import { isInside } from '../build/is-inside'
 import { fileToRoutePath } from '../build/routes'
+import { parseOrigin } from '../compiler/compliance-urls'
 
 export const DEFAULT_ECO_DECLARATION_PATH = 'src/routes/ecoconception.tsx'
 const RGESN_URL = 'https://ecoresponsable.numerique.gouv.fr/publications/referentiel-general-ecoconception/'
@@ -19,6 +21,12 @@ export interface EcoFacts {
   compress: boolean
   /** `budget.firstLoad` in bytes, when the config sets one. */
   firstLoadBudget: number | undefined
+  /** Public site URL (`config.site`), used to tell a same-origin `assetPrefix` from another domain. */
+  site?: string | undefined
+  /** Compliance rules listed in `config.compliance.ignore`. */
+  ignoredRules?: readonly string[] | undefined
+  /** Configured `routesDir` relative to `root` (or absolute), when different from `'src/routes'`. */
+  routesDir?: string | undefined
 }
 
 export type EcoVerdict = 'Validé' | 'Non validé'
@@ -35,8 +43,10 @@ export interface EcoCriterion {
 
 export interface EcoDeclarationOptions {
   root: string
-  /** Destination relative to `root` (or absolute). Default: `'src/routes/ecoconception.tsx'`. */
+  /** Destination relative to `root` (or absolute). Default: `'<routesDir>/ecoconception.tsx'` (`'src/routes/ecoconception.tsx'`). */
   outPath?: string | undefined
+  /** Routes directory relative to `root` (or absolute). Default: `'src/routes'`. */
+  routesDir?: string | undefined
   facts: EcoFacts
   service?: string | undefined
   organization?: string | undefined
@@ -75,34 +85,97 @@ function fill(what: string): string {
   return `${STATEMENT_PLACEHOLDER} : ${what}]`
 }
 
+function foreignAssetPrefix(assetPrefix: string, site: string | undefined): string | undefined {
+  if (!ABSOLUTE_URL_RE.test(assetPrefix))
+    return undefined
+  const siteOrigin = parseOrigin(site)
+  if (siteOrigin !== undefined) {
+    const prefixUrl = assetPrefix.startsWith('//') ? `${new URL(siteOrigin).protocol}${assetPrefix}` : assetPrefix
+    if (parseOrigin(prefixUrl) === siteOrigin)
+      return undefined
+  }
+  return assetPrefix
+}
+
+function checkRuleVerdict(
+  files: readonly string[],
+  ignored: boolean,
+  rule: string,
+  validText: string,
+  invalidPrefix: string,
+  manualPrompt: string,
+): Pick<EcoCriterion, 'verdict' | 'evidence'> {
+  if (files.length > 0)
+    return { verdict: 'Non validé', evidence: `${invalidPrefix}${files.join(', ')}.` }
+  if (ignored)
+    return { verdict: undefined, evidence: `La règle ${rule} est ignorée dans prunelle.config.ts (compliance.ignore) ; ${fill(manualPrompt)}.` }
+  return { verdict: 'Validé', evidence: validText }
+}
+
+function sameDomainVerdict(assetOrigin: string | undefined, externalPages: readonly string[]): Pick<EcoCriterion, 'verdict' | 'evidence'> {
+  if (assetOrigin === undefined && externalPages.length === 0) {
+    return {
+      verdict: 'Validé',
+      evidence: 'Les scripts, feuilles de style, polices et images sont servis par le domaine des pages.',
+    }
+  }
+  if (assetOrigin !== undefined && externalPages.length === 0) {
+    return {
+      verdict: 'Non validé',
+      evidence: `Les scripts et feuilles de style sont servis depuis ${assetOrigin}, un autre domaine que celui des pages.`,
+    }
+  }
+  const externalNote = `des ressources statiques sont chargées depuis un autre domaine sur : ${externalPages.join(', ')}`
+  return {
+    verdict: 'Non validé',
+    evidence: assetOrigin === undefined
+      ? `${externalNote[0]!.toUpperCase()}${externalNote.slice(1)}.`
+      : `Les scripts et feuilles de style sont servis depuis ${assetOrigin}, un autre domaine que celui des pages ; ${externalNote}.`,
+  }
+}
+
 /** The RGESN 2024 criteria prunelle can judge, or measure in part, from the build, `prunelle check` and the config. */
 export function evaluateEcoCriteria(facts: EcoFacts): EcoCriterion[] {
   const autoplay = filesWarnedFor(facts.warnings, 'rgesn/autoplay')
   const thirdParty = filesWarnedFor(facts.warnings, 'rgpd/third-party-url')
+  const ignored = new Set(facts.ignoredRules ?? [])
   const measured = facts.report.routes.flatMap(r => r.ecoIndex === undefined ? [] : [r.ecoIndex])
   const requests = Math.max(0, ...measured.map(e => e.requests))
   const mostRequests = measured.length === 0 ? '' : ` La page la plus sollicitée fait ${requests} requête${requests > 1 ? 's' : ''} ;`
   const total = facts.report.routes.length
   const noJs = facts.report.routes.filter(r => r.jsGzip === 0).length
-  const assetOrigin = ABSOLUTE_URL_RE.test(facts.assetPrefix) ? facts.assetPrefix : undefined
+  const assetOrigin = foreignAssetPrefix(facts.assetPrefix, facts.site)
+  const externalPages = [...new Set(
+    facts.report.routes
+      .filter(r => (r.ecoIndex?.external ?? 0) > 0)
+      .map(r => r.ecoIndex?.url ?? r.path),
+  )].sort()
   return [
     {
       id: '4.1',
       label: 'Le service numérique comporte-t-il uniquement des animations, vidéos et sons dont la lecture automatique est désactivée ?',
       priority: 'Prioritaire',
-      verdict: autoplay.length === 0 ? 'Validé' : 'Non validé',
-      evidence: autoplay.length === 0
-        ? 'Aucune vidéo ni aucun son du code source ne se lance seul (prunelle check, règle rgesn/autoplay).'
-        : `Une lecture automatique reste dans : ${autoplay.join(', ')}.`,
+      ...checkRuleVerdict(
+        autoplay,
+        ignored.has('rgesn/autoplay'),
+        'rgesn/autoplay',
+        'Aucune vidéo ni aucun son du code source ne se lance seul (prunelle check, règle rgesn/autoplay).',
+        'Une lecture automatique reste dans : ',
+        'vérification manuelle de la lecture automatique',
+      ),
     },
     {
       id: '4.4',
       label: 'Le service numérique permet-il à l\'utilisateur de décider de l\'activation d\'un service tiers ?',
       priority: 'Recommandé',
-      verdict: thirdParty.length === 0 ? 'Validé' : 'Non validé',
-      evidence: thirdParty.length === 0
-        ? 'Aucune ressource tierce n\'est chargée avant le consentement du visiteur : chacune attend son accord (prunelle check, règle rgpd/third-party-url).'
-        : `Des ressources tierces se chargent sans consentement dans : ${thirdParty.join(', ')}.`,
+      ...checkRuleVerdict(
+        thirdParty,
+        ignored.has('rgpd/third-party-url'),
+        'rgpd/third-party-url',
+        'Aucune ressource tierce n\'est chargée avant le consentement du visiteur : chacune attend son accord (prunelle check, règle rgpd/third-party-url).',
+        'Des ressources tierces se chargent sans consentement dans : ',
+        'vérification manuelle des services tiers',
+      ),
     },
     {
       id: '6.1',
@@ -132,10 +205,7 @@ export function evaluateEcoCriteria(facts: EcoFacts): EcoCriterion[] {
       id: '6.7',
       label: 'Le service numérique héberge-t-il toutes les ressources statiques transférées dont il est l\'émetteur sur un même domaine ?',
       priority: 'Modéré',
-      verdict: assetOrigin === undefined ? 'Validé' : 'Non validé',
-      evidence: assetOrigin === undefined
-        ? 'Les scripts, feuilles de style, polices et images sont servis par le domaine des pages.'
-        : `Les scripts et feuilles de style sont servis depuis ${assetOrigin}, un autre domaine que celui des pages.`,
+      ...sameDomainVerdict(assetOrigin, externalPages),
     },
   ]
 }
@@ -177,10 +247,11 @@ function criteriaSections(criteria: readonly EcoCriterion[]): string {
 /** Generates (and by default writes) a draft RGESN 2024 eco-design declaration page in TSX. */
 export function draftEcoDeclaration(options: EcoDeclarationOptions): EcoDeclarationResult {
   const root = resolve(options.root)
-  const dest = resolve(root, options.outPath ?? DEFAULT_ECO_DECLARATION_PATH)
+  const routesDir = resolve(root, options.routesDir ?? options.facts.routesDir ?? 'src/routes')
+  const dest = options.outPath !== undefined ? resolve(root, options.outPath) : join(routesDir, 'ecoconception.tsx')
   const relativePath = relPosix(root, dest)
   // A second run finds the declaration among the built pages: it is not part of the service it describes.
-  const ownPath = fileToRoutePath(join(root, 'src/routes'), dest)
+  const ownPath = isInside(routesDir, dest) ? fileToRoutePath(routesDir, dest) : undefined
   const report = { ...options.facts.report, routes: options.facts.report.routes.filter(r => r.path !== ownPath) }
   const criteria = evaluateEcoCriteria({ ...options.facts, report })
   const { iso, human } = formatFrenchDate(options.date ?? new Date())

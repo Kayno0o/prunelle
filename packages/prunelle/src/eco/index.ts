@@ -4,14 +4,14 @@ import type { BundleReport } from '../build/report'
 import type { EcoCriterion, EcoDeclarationResult, EcoFacts } from './declaration'
 import { parseByteSize } from '../build/byte-size'
 import { loadConfig } from '../plugins/load'
-import { DEFAULT_ECO_DECLARATION_PATH, draftEcoDeclaration, evaluateEcoCriteria } from './declaration'
+import { draftEcoDeclaration, evaluateEcoCriteria } from './declaration'
 
 export { DEFAULT_ECO_DECLARATION_PATH, draftEcoDeclaration, evaluateEcoCriteria } from './declaration'
 export type { EcoCriterion, EcoDeclarationOptions, EcoDeclarationResult, EcoFacts, EcoVerdict } from './declaration'
 
 export interface EcoRunOptions {
   root: string
-  /** Write the declaration page, at this path (`''` for `src/routes/ecoconception.tsx`). */
+  /** Write the declaration page, at this path (`''` for `<routesDir>/ecoconception.tsx`). */
   declaration?: string | undefined
   service?: string | undefined
   organization?: string | undefined
@@ -36,6 +36,9 @@ export async function collectEcoFacts(root: string): Promise<EcoFacts> {
     assetPrefix: config.assetPrefix ?? '/_pru',
     compress: config.compress !== false,
     firstLoadBudget: config.budget?.firstLoad === undefined ? undefined : parseByteSize(config.budget.firstLoad),
+    site: config.site,
+    ignoredRules: config.compliance?.ignore,
+    routesDir: config.routesDir,
   }
 }
 
@@ -45,7 +48,8 @@ export async function runEco(options: EcoRunOptions): Promise<EcoRunResult> {
     return { criteria: evaluateEcoCriteria(facts) }
   const declaration = draftEcoDeclaration({
     root: options.root,
-    outPath: options.declaration === '' ? DEFAULT_ECO_DECLARATION_PATH : options.declaration,
+    outPath: options.declaration === '' ? undefined : options.declaration,
+    routesDir: facts.routesDir,
     facts,
     service: options.service,
     organization: options.organization,

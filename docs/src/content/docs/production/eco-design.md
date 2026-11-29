@@ -96,7 +96,7 @@ The RGESN asks a service to publish an eco-design declaration: who evaluated it,
 | 6.1 Weight and requests per screen | `budget.firstLoad`, and the busiest page's request count (the request limit stays yours to set) |
 | 6.3 Compression | `compress` in `prunelle.config.ts` |
 | 6.5 Unused resources | the pages that ship no JavaScript (images, fonts and data stay yours to judge) |
-| 6.7 One domain for static files | `assetPrefix` |
+| 6.7 One domain for static files | `assetPrefix` compared with `site`, and third-party requests measured in EcoIndex |
 
 ```bash
 prunelle eco --declaration --service "Mon service" --org "Mon organisme" --contact eco@example.fr
