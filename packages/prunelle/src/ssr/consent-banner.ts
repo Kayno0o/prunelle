@@ -37,7 +37,9 @@ export function renderConsentBanner(consent: RequestConsent | undefined, props: 
   const body = props.children !== undefined
     ? ssrChild(props.children)
     : `<p>This site would like to set cookies for: ${esc(labels)}. You can accept or refuse them, and change your mind at any time.</p>`
-  const policy = props.policyHref !== undefined ? `<p><a href="${escAttr(props.policyHref)}">Cookie policy</a></p>` : ''
+  const policy = props.policyHref !== undefined
+    ? `<p><a href="${escAttr(props.policyHref)}">${esc(props.policyLabel ?? 'Cookie policy')}</a></p>`
+    : ''
   return `<section data-ui="consent" aria-labelledby="pru-consent-title">`
     + `<h2 id="pru-consent-title" data-part="title">${esc(props.title ?? 'Cookies')}</h2>`
     + `<div data-part="body">${body}${policy}</div>`

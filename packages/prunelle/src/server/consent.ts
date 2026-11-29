@@ -116,7 +116,10 @@ export function parseConsentCookie(raw: string | undefined, declared: ReadonlySe
     return version === '' ? { decided: true, decidedAt: undefined, granted: grantedOf(raw.slice(LEGACY_COOKIE_PREFIX.length), declared) } : none
   if (!raw.startsWith(COOKIE_PREFIX))
     return none
-  const [seconds, storedVersion, list] = raw.slice(COOKIE_PREFIX.length).split(':')
+  const parts = raw.slice(COOKIE_PREFIX.length).split(':')
+  if (parts.length !== 3)
+    return none
+  const [seconds, storedVersion, list] = parts
   const at = Number(seconds)
   if (list === undefined || storedVersion !== version || !Number.isSafeInteger(at) || at <= 0)
     return none

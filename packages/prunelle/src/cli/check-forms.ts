@@ -499,17 +499,27 @@ function buildMiddlewareLookup(routesDir: string, routeFiles: readonly string[],
   return { hasAncestorMiddleware, pagesRendering }
 }
 
+function compilePattern(source: string): RegExp | undefined {
+  try {
+    return new RegExp(source, 'u')
+  }
+  catch {
+    try {
+      return new RegExp(source)
+    }
+    catch {
+      return undefined
+    }
+  }
+}
+
 /** The `patternProperties` keys of a schema as regexes: a field name one matches is a key the schema accepts. */
 function fieldPatterns(patternProperties: unknown): RegExp[] {
   if (!isRecord(patternProperties))
     return []
   return Object.keys(patternProperties).flatMap((source) => {
-    try {
-      return [new RegExp(source, 'u')]
-    }
-    catch {
-      return []
-    }
+    const pattern = compilePattern(source)
+    return pattern === undefined ? [] : [pattern]
   })
 }
 

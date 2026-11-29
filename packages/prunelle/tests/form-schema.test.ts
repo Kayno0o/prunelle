@@ -353,6 +353,43 @@ describe('checkAppForms static form checking (#4)', () => {
     expect(res.errors.filter(e => e.includes('[form/unknown-field]')).map(e => e.slice(0, e.indexOf(':')))).toEqual(['src/routes/closed.tsx', 'src/routes/closedEmpty.tsx', 'src/routes/closedEmpty.tsx', 'src/routes/closedPattern.tsx'])
   })
 
+  it('falls back to non-unicode RegExp for patternProperties with identity escapes (#219)', async () => {
+    const dir = appWith({
+      'src/actions/meta.ts': `
+        import { action } from 'prunelle/server'
+        const schema = {
+          '~standard': {
+            version: 1 as const,
+            vendor: 'zod',
+            validate: (v: unknown) => ({ value: v }),
+            jsonSchema: {
+              input: () => ({
+                type: 'object',
+                properties: { email: { type: 'string' } },
+                patternProperties: { '^meta\\\\_[a-z]+$': { type: 'string' }, '^data\\\\-[a-z]+$': { type: 'string' } },
+                additionalProperties: false,
+              }),
+            },
+          },
+        }
+        export const save = action(schema, async v => v, { protect: { honeypot: true } })
+      `,
+      'src/routes/meta.tsx': `
+        import { save } from '../actions/meta'
+        export default function Page() {
+          return <form action={save} method="post"><input name="email" /><input name="meta_tag" /><input name="data-id" /><button type="submit">Save</button></form>
+        }
+      `,
+    })
+    const routesDir = join(dir, 'src/routes')
+    const routeFiles = walkRoutes(routesDir).sort()
+    const graph = new ModuleGraph(dir)
+    for (const f of routeFiles)
+      graph.load(f)
+    const res = await checkAppForms({ root: dir, routesDir, routeFiles, graph })
+    expect(res.errors.filter(e => e.includes('[form/unknown-field]'))).toEqual([])
+  })
+
   it('follows local components, handles prop-forwarded field names, array fields, and useAction(fn).action', async () => {
     const dir = appWith({
       'src/actions/order.ts': `

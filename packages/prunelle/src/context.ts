@@ -37,6 +37,8 @@ export interface ConsentBannerProps extends ConsentTexts {
   children?: PrunelleChild
   /** The cookie or privacy policy page, linked under the text. */
   policyHref?: string | undefined
+  /** Label of the `policyHref` link (default: `'Cookie policy'`). */
+  policyLabel?: string | undefined
   /** Text of the disclosure holding the checkboxes (default: `'Choose'`). */
   choose?: string | undefined
 }

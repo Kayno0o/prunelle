@@ -465,6 +465,8 @@ describe('accessibility statement from a recorded manual audit (#106)', () => {
     expect(await runCli(['a11y', '--draft', '--status', 'full'], { cwd: dir })).toBe(2)
     expect(await runCli(['a11y', '--draft', '--rate', '80'], { cwd: dir })).toBe(2)
     expect(await runCli(['a11y', '--draft', '--audit-date', '2026-03-31'], { cwd: dir })).toBe(2)
+    expect(await runCli(['a11y', '--draft', '--audit-date', '2026-03-31', '--rate', ''], { cwd: dir })).toBe(2)
+    expect(await runCli(['a11y', '--draft', '--audit-date', '2026-03-31', '--rate', '   '], { cwd: dir })).toBe(2)
     expect(existsSync(join(dir, 'src/routes/accessibilite.tsx'))).toBe(false)
     rmSync(dir, { recursive: true, force: true })
   })

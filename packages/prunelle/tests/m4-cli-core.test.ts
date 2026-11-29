@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import { externalRedirectWarnings, securityConfigWarnings } from '../src/cli/check-security'
+import { createRequestConsent, normalizeConsentConfig, parseConsentCookie } from '../src/server/consent'
 import { verifyOrigin } from '../src/server/security'
+import { renderConsentBanner } from '../src/ssr/consent-banner'
 
 describe('#303 check-security', () => {
   const checkRedirects = (code: string) =>
@@ -59,5 +61,27 @@ describe('#303 isSchemeMismatch', () => {
     expect(httpsRes.ok).toBe(false)
     if (!httpsRes.ok)
       expect(httpsRes.hint).toContain('The page is served over https')
+  })
+})
+
+describe('#219 consent banner & cookie parsing', () => {
+  test('renders custom policyLabel when provided and falls back to "Cookie policy"', () => {
+    const cfg = normalizeConsentConfig({ categories: { analytics: 'Audience' } })
+    const consent = createRequestConsent(undefined, cfg)
+    const fr = renderConsentBanner(consent, { policyHref: '/cookies', policyLabel: 'Politique de cookies' })
+    expect(fr).toContain('<a href="/cookies">Politique de cookies</a>')
+    const escaped = renderConsentBanner(consent, { policyHref: '/cookies', policyLabel: 'A & <B>' })
+    expect(escaped).toContain('<a href="/cookies">A &amp; &lt;B&gt;</a>')
+    const fallback = renderConsentBanner(consent, { policyHref: '/cookies' })
+    expect(fallback).toContain('<a href="/cookies">Cookie policy</a>')
+  })
+
+  test('rejects malformed v2: consent cookies with extra ":" segments', () => {
+    const declared = new Set(['analytics', 'media'])
+    expect(parseConsentCookie('v2:1700000000:1:analytics:extra', declared, '1').decided).toBe(false)
+    expect(parseConsentCookie('v2:1700000000:1', declared, '1').decided).toBe(false)
+    const valid = parseConsentCookie('v2:1700000000:1:analytics', declared, '1')
+    expect(valid.decided).toBe(true)
+    expect([...valid.granted]).toEqual(['analytics'])
   })
 })

@@ -410,9 +410,16 @@ async function runA11yCommand(args: string[], root: string, pluginOptions: A11yP
     return badUsage('--status is gone: the compliance level follows the manual audit, so pass --audit-date YYYY-MM-DD and --rate <percent> (100 is totally, 50 or more partially compliant)')
   if ((values['audit-date'] === undefined) !== (values.rate === undefined))
     return badUsage('--audit-date and --rate go together: pass the day the manual RGAA audit ended and the percentage of criteria it found met')
-  const manualAudit = values['audit-date'] !== undefined && values.rate !== undefined
-    ? { date: new Date(`${values['audit-date']}T00:00:00Z`), rate: Number(values.rate) }
+  const rawRate = values.rate?.trim()
+  const manualAudit = values['audit-date'] !== undefined && rawRate !== undefined
+    ? { date: new Date(`${values['audit-date']}T00:00:00Z`), rate: rawRate === '' ? Number.NaN : Number(rawRate) }
     : undefined
+  if (manualAudit !== undefined) {
+    if (Number.isNaN(manualAudit.date.getTime()))
+      return badUsage('--audit-date must be a valid YYYY-MM-DD date, e.g. --audit-date 2026-03-31')
+    if (!(manualAudit.rate >= 0 && manualAudit.rate <= 100))
+      return badUsage(`--rate must be a percentage from 0 to 100, got "${values.rate}"`)
+  }
 
   const wantDraft = values.draft !== undefined
   const force = values.force === true
