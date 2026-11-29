@@ -91,13 +91,14 @@ function localizeHtmlLinks(
       return undefined
     const cut = href.search(/[?#]/)
     const pathOnly = cut === -1 ? href : href.slice(0, cut)
+    const suffix = cut === -1 ? '' : href.slice(cut)
     if (isSkippedI18nPath(pathOnly, assetPrefix, assetPrefixSlash))
       return undefined
     const seg = pathOnly.slice(1).split('/', 1)[0]
     if (seg !== undefined && localeSet.has(seg))
       return undefined
     // `href` is already extracted from a quoted HTML attribute; only escape the prepended locale segment to avoid double-escaping `&amp;`.
-    return href === '/' ? `/${escapedLocale}` : `/${escapedLocale}${href}`
+    return pathOnly === '/' ? `/${escapedLocale}${suffix}` : `/${escapedLocale}${href}`
   }
   return html.replace(
     HTML_TOKEN_RE,
@@ -138,15 +139,22 @@ function collapseLeadingSlashes(p: string): string {
   return collapsed.startsWith('/') ? collapsed : `/${collapsed}`
 }
 
+function splitPathAndSuffix(input: string): { path: string, suffix: string } {
+  const cut = input.search(/[?#]/)
+  return cut === -1 ? { path: input, suffix: '' } : { path: input.slice(0, cut), suffix: input.slice(cut) }
+}
+
 export function stripLocalePrefix(pathname: string, locales: readonly string[]): { locale: string | undefined, path: string } {
-  const normalized = collapseLeadingSlashes(pathname)
+  const { path: rawPath, suffix } = splitPathAndSuffix(pathname)
+  const normalized = collapseLeadingSlashes(rawPath)
   const parts = normalized.split('/')
   const first = parts[1]
   if (first !== undefined && locales.includes(first)) {
     const rest = collapseLeadingSlashes(`/${parts.slice(2).join('/')}`)
-    return { locale: first, path: rest === '/' ? '/' : rest.replace(/\/+$/, '') || '/' }
+    const cleanRest = rest === '/' ? '/' : rest.replace(/\/+$/, '') || '/'
+    return { locale: first, path: `${cleanRest}${suffix}` }
   }
-  return { locale: undefined, path: normalized }
+  return { locale: undefined, path: `${normalized}${suffix}` }
 }
 
 export function localizePath(
@@ -157,10 +165,11 @@ export function localizePath(
   prefixDefault = false,
 ): string {
   const { path } = stripLocalePrefix(pathname, locales)
-  const safePath = collapseLeadingSlashes(path)
+  const { path: rawPath, suffix } = splitPathAndSuffix(path)
+  const safePath = collapseLeadingSlashes(rawPath)
   if (targetLocale === defaultLocale && !prefixDefault)
-    return safePath
-  return safePath === '/' ? `/${targetLocale}` : `/${targetLocale}${safePath}`
+    return `${safePath}${suffix}`
+  return safePath === '/' ? `/${targetLocale}${suffix}` : `/${targetLocale}${safePath}${suffix}`
 }
 
 export function alternateLinks(
@@ -174,13 +183,17 @@ export function alternateLinks(
   }))
 }
 
+const ISO_DATE_ONLY_RE = /^\d{4}(?:-\d{2}(?:-\d{2})?)?$/
+
 export function formatDate(
   value: Date | string | number,
   locale: string,
   options: Intl.DateTimeFormatOptions = { dateStyle: 'long' },
 ): string {
-  const d = value instanceof Date ? value : new Date(value)
-  return new Intl.DateTimeFormat(locale, options).format(d)
+  const isDateOnly = typeof value === 'string' && ISO_DATE_ONLY_RE.test(value.trim())
+  const d = value instanceof Date ? value : new Date(isDateOnly ? value.trim() : value)
+  const fmtOptions = isDateOnly && options.timeZone === undefined ? { ...options, timeZone: 'UTC' } : options
+  return new Intl.DateTimeFormat(locale, fmtOptions).format(d)
 }
 
 export function formatNumber(

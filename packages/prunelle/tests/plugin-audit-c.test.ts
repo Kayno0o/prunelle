@@ -2,7 +2,7 @@ import { afterAll, describe, expect, it } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { i18n } from '../../plugin-i18n/src/index'
+import { formatDate, i18n, localizePath, stripLocalePrefix } from '../../plugin-i18n/src/index'
 import { build } from '../src/build/index'
 import { definePlugin } from '../src/plugins/index'
 import { createHtmlHeaders, withPluginHtmlCsp } from '../src/server/document'
@@ -798,5 +798,55 @@ describe('#301 @prunellejs/i18n <a href> localizer is linear and tokenizes attri
       .toBe('<a class="x"data-no-localize href="/about">About</a>')
     expect(await rewrite('<a href="/about"data-no-localize>About</a>'))
       .toBe('<a href="/about"data-no-localize>About</a>')
+  })
+})
+
+describe('#183 @prunellejs/i18n formatDate west of UTC and localizePath with queries/hashes', () => {
+  it('formats ISO date-only strings as the written calendar date in timezones west and east of UTC', () => {
+    const i18nPath = join(import.meta.dir, '../../plugin-i18n/src/index.ts')
+    const script = `
+      import { formatDate } from ${JSON.stringify(i18nPath)}
+      console.log(JSON.stringify({
+        en: formatDate('2026-03-29', 'en-US'),
+        fr: formatDate('2026-03-29', 'fr-FR'),
+        ym: formatDate('2026-03', 'en-US', { month: 'long', year: 'numeric' }),
+        y: formatDate('2026', 'en-US', { year: 'numeric' }),
+        explicitTz: formatDate('2026-03-29T02:00:00Z', 'en-US', { dateStyle: 'long', timeZone: 'America/New_York' }),
+      }))
+    `
+    for (const tz of ['America/New_York', 'Pacific/Honolulu', 'UTC', 'Asia/Tokyo']) {
+      const proc = Bun.spawnSync([process.execPath, '-e', script], {
+        env: { ...process.env, TZ: tz },
+      })
+      expect(proc.exitCode).toBe(0)
+      const parsed = JSON.parse(new TextDecoder().decode(proc.stdout).trim()) as Record<string, string>
+      expect(parsed.en).toBe('March 29, 2026')
+      expect(parsed.fr).toBe('29 mars 2026')
+      expect(parsed.ym).toBe('March 2026')
+      expect(parsed.y).toBe('2026')
+      expect(parsed.explicitTz).toBe('March 28, 2026')
+    }
+    expect(formatDate('2026-03-29', 'en-US')).toBe('March 29, 2026')
+  })
+
+  it('does not double locale prefixes or add stray slashes on paths with query strings or hashes', async () => {
+    const locales = ['en', 'fr']
+    expect(stripLocalePrefix('/fr?x=1', locales)).toEqual({ locale: 'fr', path: '/?x=1' })
+    expect(stripLocalePrefix('/fr#top', locales)).toEqual({ locale: 'fr', path: '/#top' })
+    expect(stripLocalePrefix('/fr/about/?a=1/', locales)).toEqual({ locale: 'fr', path: '/about?a=1/' })
+
+    expect(localizePath('/fr?x=1', 'fr', 'en', locales)).toBe('/fr?x=1')
+    expect(localizePath('/fr?x=1', 'en', 'en', locales)).toBe('/?x=1')
+    expect(localizePath('/fr?x=1', 'en', 'en', locales, true)).toBe('/en?x=1')
+    expect(localizePath('/?a=1', 'fr', 'en', locales)).toBe('/fr?a=1')
+    expect(localizePath('/#top', 'fr', 'en', locales)).toBe('/fr#top')
+    expect(localizePath('/fr#top', 'fr', 'en', locales)).toBe('/fr#top')
+    expect(localizePath('/fr/posts?page=2#list', 'en', 'en', locales)).toBe('/posts?page=2#list')
+    expect(localizePath('/posts?page=2#list', 'fr', 'en', locales)).toBe('/fr/posts?page=2#list')
+
+    // transformHtml matches localizePath for root links with query/hash
+    const plugin = i18n({ locales, defaultLocale: 'en' })
+    const out = await plugin.transformHtml!('<a href="/?a=1">Q</a><a href="/#top">H</a>', { locals: { locale: 'fr' } } as never)
+    expect(out).toBe('<a href="/fr?a=1">Q</a><a href="/fr#top">H</a>')
   })
 })

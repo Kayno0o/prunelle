@@ -36,7 +36,7 @@
 - `localizePath(pathname, targetLocale, defaultLocale, locales, prefixDefault?)`
 - `stripLocalePrefix(pathname, locales)` → `{ locale, path }`
 - `alternateLinks(pathname, { site?, locales, defaultLocale, prefixDefault? })`
-- `formatDate(value, locale, options?)`, `formatNumber(value, locale, options?)`
+- `formatDate(value, locale, options?)` (ISO date-only strings like `'2026-03-29'` default to `timeZone: 'UTC'` so they format the written calendar date in every timezone), `formatNumber(value, locale, options?)`
 
 ## Snippets
 
