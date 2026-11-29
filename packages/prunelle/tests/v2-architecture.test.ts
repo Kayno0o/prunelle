@@ -21,7 +21,7 @@ import { Router } from '../src/server/router'
 
 import { createRenderContext, runWithRenderContext } from '../src/ssr/context'
 import * as ssrRt from '../src/ssr/index'
-import { sanitizeMarkdownHtml } from '../../plugin-content/src/sanitize'
+import { sanitizeMarkdownHtml } from '../src/server/sanitize-html'
 import { shareCard } from '../../plugin-images/src/card'
 
 const tempDirs: string[] = []

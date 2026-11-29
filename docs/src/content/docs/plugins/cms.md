@@ -70,7 +70,7 @@ By default (`inline: true`), any dev page that renders a file-backed `@prunellej
 | `POST /_pru/cms/:collection/*slug` | Validate and save updates to the `.md` file |
 | `GET /_pru/cms/_entry` | JSON entry data + JSON Schema fields for the in-page overlay |
 | `PATCH /_pru/cms/_inline` | CSRF-protected, schema-validated JSON save endpoint for in-page edits |
-| `POST /_pru/cms/_preview` | Render sanitized live Markdown preview HTML |
+| `POST /_pru/cms/_preview` | Render live Markdown preview HTML, sanitized like the published page |
 
 All `POST` routes enforce CSRF protection (`{ csrf: true }`) and every form action — creating, editing, adding, removing, and reordering repeatable rows — works **without JavaScript**. When JS is available on CMS pages, the Markdown body gains a live preview pane and repeatable rows reorder in place.
 

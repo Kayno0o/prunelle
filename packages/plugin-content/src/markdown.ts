@@ -1,10 +1,10 @@
 // renderMarkdown: Bun's native Markdown renderer plus highlight hook, embedded components, heading ids and TOC.
 
 import type { ContentHeading, MarkdownImageResolver, MarkdownImageResult, RenderMarkdownOptions } from './index'
+import { sanitizeMarkdownHtml } from 'prunelle/internal/server'
 import { escAttr } from 'prunelle/server'
 import { currentApp } from './app'
 import { expandComponents } from './components'
-import { sanitizeMarkdownHtml } from './sanitize'
 
 function slugifyHeading(text: string): string {
   return text

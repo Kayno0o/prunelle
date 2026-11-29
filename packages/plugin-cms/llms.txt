@@ -22,7 +22,7 @@ Register `cms()` in `prunelle.config.ts` alongside `content()` from `@prunellejs
 - `GET /_pru/cms/:collection/*slug` & `POST /_pru/cms/:collection/*slug` — edit an existing entry (supports nested slugs and `?locale=...`).
 - `GET /_pru/cms/_entry?collection=...&slug=...&locale=...` — JSON metadata, schema fields, frontmatter, and Markdown body for the in-page overlay.
 - `PATCH /_pru/cms/_inline` — CSRF-protected, Standard Schema-validated JSON patch/save endpoint used by the in-page overlay (`422` returns `{ ok: false, errors }`).
-- `POST /_pru/cms/_preview` — renders sanitized Markdown preview HTML via `Bun.markdown.html()`.
+- `POST /_pru/cms/_preview` — renders Markdown preview HTML via `Bun.markdown.html()`, sanitized with the allowlist `@prunellejs/content` applies to the published page.
 - `GET /_pru/cms/_assets/cms.css`, `cms.js`, `inline.css`, `inline.js` — self-contained RGAA-accessible stylesheets and scripts (0 B in production/`--static`).
 
 ## In-Page Editing (dev-only, zero app markup)

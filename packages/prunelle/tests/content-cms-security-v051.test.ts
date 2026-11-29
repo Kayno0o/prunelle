@@ -8,7 +8,8 @@ import { join } from 'node:path'
 import { CONTENT_COLLECTIONS_SERVICE, definePlugin } from 'prunelle/config'
 import { applyRowAction, parseFormSubmission, resolveEntryFilePath } from '../../plugin-cms/src/form-data'
 import { cms } from '../../plugin-cms/src/index'
-import { renderMarkdownPreview, sanitizePreviewHtml } from '../../plugin-cms/src/sanitize'
+import { renderMarkdownPreview } from '../../plugin-cms/src/sanitize'
+import { sanitizeMarkdownHtml } from '../src/server/sanitize-html'
 import { content, defineCollection, renderMarkdown } from '../../plugin-content/src/index'
 import { testApp } from '../src/test/index'
 
@@ -134,39 +135,28 @@ describe('#59: @prunellejs/content Markdown XSS & component prop fixes', () => {
 })
 
 describe('#59: @prunellejs/cms preview XSS & numeric entity RangeError fixes', () => {
-  it('sanitizes slash-separated attributes and nested tag reconstruction in sanitizePreviewHtml', () => {
-    const cases = [
-      '<img/src=x/onerror=alert(1)>',
-      '<img/src="x"/onerror="alert(1)">',
-      '<details/open/ontoggle=alert(1)>hi</details>',
-      '<a/href=javascript:alert(1)>click</a>',
-      '<a/href="javascript&colon;alert(1)">click</a>',
-      '<script/src=x>alert(1)</script/foo>',
-      '<svg/onload=alert(1)>',
-      '<scr<foo>ipt>alert(1)</scr<foo>ipt>',
-      '<!-- comment --!><img/src=x/onerror=alert(1)>',
-    ]
+  it.each([
+    ['<img/src="x"/onerror="alert(1)">', '<img src="x">'],
+    // A browser reads an unquoted value up to the next space or `>`, so the handler stays inside src.
+    ['<img/src=x/onerror=alert(1)>', '<img src="x/onerror=alert(1)">'],
+    ['<!-- comment --!><img/src=x/onerror=alert(1)>', '<img src="x/onerror=alert(1)">'],
+    ['<details/open/ontoggle=alert(1)>hi</details>', '<details open>hi</details>'],
+    ['<a/href=javascript:alert(1)>click</a>', '<a>click</a>'],
+    ['<a/href="javascript&colon;alert(1)">click</a>', '<a>click</a>'],
+    ['<script/src=x>alert(1)</script/foo>', ''],
+    ['<svg/onload=alert(1)>', ''],
+    ['<scr<foo>ipt>alert(1)</scr<foo>ipt>', 'ipt>alert(1)ipt>'],
+    ['<scr<foo>ipt>alert(1)</script>', 'ipt>alert(1)'],
+    ['<div><im<fo<fo<foo>o>o>g src=x onerror=alert(1)></div>', '<div>o>o>g src=x onerror=alert(1)></div>'],
+    ['<br/>', '<br />'],
+    ['<a href="https://example.com/?a=1&amp;b=2">link</a>', '<a href="https://example.com/?a=1&amp;b=2">link</a>'],
+    ['<details/open>summary</details>', '<details open>summary</details>'],
+  ])('the preview sanitizer turns %p into %p', (input, expected) => {
+    expect(sanitizeMarkdownHtml(input)).toBe(expected)
+  })
 
-    for (const input of cases) {
-      const out = sanitizePreviewHtml(input)
-      expect(out).not.toMatch(/\bon(?:error|toggle|load)\s*=/i)
-      expect(out).not.toContain('alert(')
-      expect(out).not.toContain('javascript:')
-      expect(out).not.toContain('javascript&colon;')
-      expect(out).not.toContain('<script')
-      expect(out).not.toContain('<svg')
-    }
-
-    expect(sanitizePreviewHtml('<scr<foo>ipt>alert(1)</script>')).not.toContain('<script')
-
-    expect(sanitizePreviewHtml('<img/src="x"/onerror="alert(1)">')).toBe('<img src="x">')
-    expect(sanitizePreviewHtml('<details/open/ontoggle=alert(1)>hi</details>')).toBe('<details open>hi</details>')
-    expect(sanitizePreviewHtml('<a/href=javascript:alert(1)>click</a>')).toBe('<a>click</a>')
-
-    // Valid safe HTML & self-closing tags remain intact without double-escaping query strings
-    expect(sanitizePreviewHtml('<br/>')).toBe('<br />')
-    expect(sanitizePreviewHtml('<a href="https://example.com/?a=1&amp;b=2">link</a>')).toBe('<a href="https://example.com/?a=1&amp;b=2">link</a>')
-    expect(sanitizePreviewHtml('<details/open>summary</details>')).toBe('<details open>summary</details>')
+  it('renders a CMS preview with no tag rebuilt from nested fragments', () => {
+    expect(renderMarkdownPreview('<div><im<fo<fo<foo>o>o>g src=x onerror=alert(1)></div>')).toBe('<div>o>o>g src=x onerror=alert(1)></div>\n')
   })
 
   it('guards String.fromCodePoint against out-of-range numeric entities without throwing HTTP 500', async () => {
