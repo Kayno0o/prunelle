@@ -7,6 +7,7 @@ import type { MailBody, Mailer, MailerOptions, MailMessage, MailPreviewEntry, Ma
 import { definePlugin, JOBS_SERVICE } from 'prunelle/config'
 import { devFromEnv } from 'prunelle/internal/server'
 import { nodeEnv } from 'prunelle/server'
+import { setAppLang } from './components'
 import { renderOutboxHtml, renderPreviewEntries } from './preview'
 import { renderMail } from './render'
 import { resend, transportFromUrl } from './transports'
@@ -151,11 +152,13 @@ export function createMailer(options: MailerOptions = {}): Mailer {
     after: ['@prunellejs/jobs'],
     server(api) {
       serverDev = api.dev
+      setAppLang(typeof api.config?.lang === 'string' ? api.config.lang : undefined)
       injectJobs = () => api.inject(JOBS_SERVICE)
       ensureJobsQueue()
 
       api.onShutdown(() => {
         injectJobs = undefined
+        setAppLang(undefined)
       })
 
       const enablePreview = options.preview !== false && isDevOrTest(api.dev)

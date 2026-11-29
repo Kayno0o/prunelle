@@ -7,7 +7,7 @@ import { esc, escAttr, raw } from 'prunelle/server'
 export type TextAlign = 'left' | 'center' | 'right'
 
 export interface EmailProps {
-  /** Document language attribute (default `'en'`). */
+  /** Document language attribute (default: `lang` from `prunelle.config.ts`, else `'en'`). */
   lang?: string | undefined
   /** Optional `<title>` inside `<head>`. */
   title?: string | undefined
@@ -122,13 +122,28 @@ function appendExtraStyle(base: string, extra?: string): string {
   return base.endsWith(';') ? `${base}${normalized}` : `${base};${normalized}`
 }
 
+const TAG_RE = /<[^>]*>/g
+const ENTITY_RE = /&#?\w+;/g
+
+// Characters a reader sees in escaped HTML: tags dropped, each entity one character.
+function visibleLength(html: string): number {
+  return html.replace(TAG_RE, '').replace(ENTITY_RE, '_').length
+}
+
 function safeAlign(align?: TextAlign): TextAlign {
   return align === 'center' || align === 'right' ? align : 'left'
 }
 
+let appLang: string | undefined
+
+/** Set by the mail plugin from `prunelle.config.ts`, so an email speaks the app's language unless it says otherwise. */
+export function setAppLang(lang: string | undefined): void {
+  appLang = lang
+}
+
 /** Root HTML email document with Outlook MSO namespaces/DPI settings, dark-mode meta + CSS, and centered 600px table container. */
 export function Email(props: EmailProps = {}): Html {
-  const lang = props.lang ?? 'en'
+  const lang = props.lang ?? appLang ?? 'en'
   const bg = props.backgroundColor ?? '#f4f4f5'
   const cardBg = props.containerBackgroundColor ?? '#ffffff'
   const width = props.width ?? 600
@@ -210,6 +225,8 @@ export function Button(props: ButtonProps): Html {
   const align = safeAlign(props.align)
   const arcsize = Math.min(50, Math.max(0, Math.round((radius / 44) * 100)))
   const label = esc(props.children)
+  // VML cannot size to its text: about 8.5px per character of 15px semibold, plus the 24px side padding.
+  const vmlWidth = Math.max(120, Math.round(visibleLength(label) * 8.5) + 48)
   const linkStyle = appendExtraStyle(
     `display:inline-block;padding:12px 24px;background-color:${bg};color:${color};font-size:15px;font-weight:600;line-height:1.2;text-decoration:none;border-radius:${radius}px;mso-hide:all;`,
     props.style,
@@ -218,7 +235,7 @@ export function Button(props: ButtonProps): Html {
   return raw(
     `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="width:100%;margin:20px 0;">`
     + `<tr><td align="${align}">`
-    + `<!--[if mso]><v:roundrect xmlns:v="urn:schemas-microsoft-com:vml" xmlns:w="urn:schemas-microsoft-com:office:word" href="${escAttr(href)}" style="height:44px;v-text-anchor:middle;width:220px;" arcsize="${arcsize}%" stroke="f" fillcolor="${escAttr(bg)}"><w:anchorlock/><center style="color:${escAttr(color)};font-family:sans-serif;font-size:15px;font-weight:600;">${label}</center></v:roundrect><![endif]-->`
+    + `<!--[if mso]><v:roundrect xmlns:v="urn:schemas-microsoft-com:vml" xmlns:w="urn:schemas-microsoft-com:office:word" href="${escAttr(href)}" style="height:44px;v-text-anchor:middle;width:${vmlWidth}px;" arcsize="${arcsize}%" stroke="f" fillcolor="${escAttr(bg)}"><w:anchorlock/><center style="color:${escAttr(color)};font-family:sans-serif;font-size:15px;font-weight:600;">${label}</center></v:roundrect><![endif]-->`
     + `<!--[if !mso]><!--><a href="${escAttr(href)}" class="pru-email-btn" style="${escAttr(linkStyle)}">${label}</a><!--<![endif]-->`
     + `</td></tr></table>`,
   )

@@ -22,7 +22,7 @@ export function GreetForm() {
         onInput={(e) => { name.value = (e.target as HTMLInputElement).value }}
       />
       <button type="submit">Greet</button>
-      {reply.value && <span>{reply.value}</span>}
+      <span role="status">{reply.value}</span>
     </form>
   )
 }

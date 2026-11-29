@@ -147,7 +147,7 @@ export default function HomePage() {
           ))}
         </dl>
 
-        <div class="table-scroll">
+        <div class="table-scroll" tabIndex={0} role="region" aria-label="Benchmark figures">
           <table>
             <thead>
               <tr>

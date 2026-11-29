@@ -44,7 +44,8 @@ export async function load(ctx: RequestContext): Promise<DocPageData | Response>
     entry,
     chapter,
     totalChapters: flat.length,
-    html: numberChapter(entry.html, chapter.chapter),
+    // A wide table scrolls inside its own box, so it takes focus for keyboard users to scroll it.
+    html: numberChapter(entry.html, chapter.chapter).replaceAll('<table>', '<table tabindex="0">'),
     groups: getNavGroups(),
     prev: idx > 0 ? flat[idx - 1] : undefined,
     next: idx < flat.length - 1 ? flat[idx + 1] : undefined,

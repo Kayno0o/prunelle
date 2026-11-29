@@ -695,3 +695,34 @@ describe('@prunellejs/mail v0.5 (#14)', () => {
     })
   })
 })
+
+describe('#117 mail buttons fit their label and emails speak the app language', () => {
+  const vmlWidth = (label: string): string => /v-text-anchor:middle;width:(\d+)px/.exec((Button({ href: 'https://example.test/', children: label }) as unknown as { __html: string }).__html)![1]!
+
+  it('sizes the Outlook button from its visible label, 120px at least', () => {
+    expect(vmlWidth('Go')).toBe('120')
+    expect(vmlWidth('Confirmer mon adresse email maintenant')).toBe('371')
+    expect(vmlWidth('Read the terms & conditions now')).toBe('312')
+  })
+
+  it('takes lang from prunelle.config.ts unless the email sets its own', async () => {
+    const dir = makeTemp('prunelle-mail-lang-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Salut</h1> }\n')
+    const mail = createMailer({ from: 'App <noreply@example.test>', optional: true })
+    const before = await renderMail(Email({ children: Text({ children: 'Hi' }) }))
+    expect(before.html).toContain('<html lang="en"')
+    const app = await testApp({ root: dir, plugins: [mail], lang: 'fr' })
+    try {
+      const fr = await renderMail(Email({ children: Text({ children: 'Bonjour' }) }))
+      expect(fr.html).toContain('<html lang="fr"')
+      const de = await renderMail(Email({ lang: 'de', children: Text({ children: 'Hallo' }) }))
+      expect(de.html).toContain('<html lang="de"')
+    }
+    finally {
+      await app.app.dispose?.()
+    }
+    const after = await renderMail(Email({ children: Text({ children: 'Hi' }) }))
+    expect(after.html).toContain('<html lang="en"')
+  })
+})

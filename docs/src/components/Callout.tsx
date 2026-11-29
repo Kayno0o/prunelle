@@ -7,9 +7,9 @@ export function Callout({ title, tone = 'info', children }: {
   children?: PrunelleChild
 }) {
   return (
-    <aside class="note" data-tone={tone}>
+    <div class="note" role="note" data-tone={tone}>
       <b>{title}</b>
       {children}
-    </aside>
+    </div>
   )
 }

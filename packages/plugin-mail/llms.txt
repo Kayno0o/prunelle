@@ -31,8 +31,8 @@
 - `await mail.send({ to, subject, body: <Welcome name="Ada" /> })` renders both `html` and a clean `text` alternative automatically (explicit `text` or `html` overrides the rendered part).
 - `await renderMail(node)` returns `{ html, text }` from any JSX/TSX element, compiled `Html`, async component result, or render factory.
 - Built-in email-safe components work identically in compiled Prunelle routes and direct Bun execution:
-  - `Email({ lang?, title?, preview?, backgroundColor?, containerBackgroundColor?, width?, children })` — full HTML email document with Outlook MSO namespaces & DPI XML, dark-mode `<meta>` + `@media (prefers-color-scheme: dark)` CSS, hidden preheader, and centered 600px table layout.
-  - `Section`, `Heading` (`h1`–`h3`), `Text` (`muted?`), `Button` (Outlook VML roundrect + dark-mode CTA), `Divider`, `Footer`, `Link`.
+  - `Email({ lang? (default: `lang` from `prunelle.config.ts`, else `en`), title?, preview?, backgroundColor?, containerBackgroundColor?, width?, children })` — full HTML email document with Outlook MSO namespaces & DPI XML, dark-mode `<meta>` + `@media (prefers-color-scheme: dark)` CSS, hidden preheader, and centered 600px table layout.
+  - `Section`, `Heading` (`h1`–`h3`), `Text` (`muted?`), `Button` (Outlook VML roundrect as wide as its label + dark-mode CTA), `Divider`, `Footer`, `Link`.
 
 ## Transports & `MAIL_URL`
 
