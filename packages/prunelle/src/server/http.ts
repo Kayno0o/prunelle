@@ -12,6 +12,7 @@ import { CookieStore } from './cookies'
 import { nodeEnv } from './env'
 import { resolveFallbackRequestId } from './health'
 import { requestedRegion } from './region'
+import { GATED_ROUTE_CACHE_CONTROL } from './route-cache'
 import { getClientIp, isHttpsRequest } from './security'
 
 export const DEFAULT_MAX_REQUEST_BODY_SIZE = 1024 * 1024
@@ -507,7 +508,7 @@ export function finalizeResponse(
     if (hasCookies) {
       cookieStore!.applyTo(h)
       const cc = h.get('cache-control')
-      if (cc !== null && PUBLIC_CACHE_RE.test(cc))
+      if (cc !== null && (PUBLIC_CACHE_RE.test(cc) || cc === GATED_ROUTE_CACHE_CONTROL))
         h.set('cache-control', 'private, no-store')
     }
     for (const [k, v] of entries) {
