@@ -21,9 +21,34 @@ export function srcChangeKind(name: string): ChangeKind {
   return CODE_FILE_RE.test(name) ? 'code' : 'full'
 }
 
+type ScanLoader = 'js' | 'jsx' | 'ts' | 'tsx'
+
+// A `.ts` file is read as TS, not TSX: there `<T>(x: T) => x` is a generic arrow, not a JSX tag (#108).
+function scanLoader(file: string): ScanLoader {
+  if (file.endsWith('.tsx'))
+    return 'tsx'
+  if (file.endsWith('.jsx'))
+    return 'jsx'
+  return /\.[cm]?js$/.test(file) ? 'js' : 'ts'
+}
+
 // The files outside node_modules that `entry` imports, transitively, `entry` left out.
 export function localImports(entry: string): string[] {
-  const transpiler = new Bun.Transpiler({ loader: 'tsx' })
+  const transpilers = new Map<ScanLoader, Bun.Transpiler>()
+  const importsOf = (file: string, source: string): string[] => {
+    const loader = scanLoader(file)
+    let transpiler = transpilers.get(loader)
+    if (transpiler === undefined) {
+      transpiler = new Bun.Transpiler({ loader })
+      transpilers.set(loader, transpiler)
+    }
+    try {
+      return transpiler.scanImports(source).map(entry => entry.path)
+    }
+    catch {
+      return [] // a syntax error, which the config load reports itself
+    }
+  }
   const seen = new Set<string>([entry])
   const queue = [entry]
   for (let file = queue.pop(); file !== undefined; file = queue.pop()) {
@@ -34,7 +59,7 @@ export function localImports(entry: string): string[] {
     catch {
       continue // deleted since it was resolved
     }
-    for (const { path } of transpiler.scanImports(source)) {
+    for (const path of importsOf(file, source)) {
       let resolved: string
       try {
         resolved = Bun.resolveSync(path, dirname(file))

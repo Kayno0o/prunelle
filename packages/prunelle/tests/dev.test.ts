@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { build, createBuildCache } from '../src/build/index'
 import { runCli } from '../src/cli/index'
 import { devServer } from '../src/dev/index'
+import { localImports } from '../src/dev/watchers'
 
 const PRUNELLE_PKG_DIR = join(import.meta.dir, '..')
 const tempDirs: string[] = []
@@ -497,5 +498,34 @@ describe('#3633 prunelle dev config propagation, cleanup, shutdown race, and dyn
     finally {
       await srv.stop()
     }
+  })
+})
+
+describe('#108 the config watcher scans each import with its own loader', () => {
+  function configImporting(files: Record<string, string>): string {
+    const dir = makeTemp('prunelle-dev-scan-')
+    mkdirSync(join(dir, 'src'))
+    for (const [name, source] of Object.entries(files))
+      writeFileSync(join(dir, name), source)
+    return dir
+  }
+
+  it('follows a .ts file holding a generic arrow to the files it imports', () => {
+    const dir = configImporting({
+      'prunelle.config.ts': `import { run } from './src/run'\nexport default { run }\n`,
+      'src/run.ts': `import { leaf } from './leaf'\nexport const run = <T>(fn: () => T): T => {\n  if (leaf)\n    return fn()\n  return fn()\n}\n`,
+      'src/leaf.ts': `export const leaf = true\n`,
+    })
+    expect(localImports(join(dir, 'prunelle.config.ts')).sort()).toEqual([join(dir, 'src/leaf.ts'), join(dir, 'src/run.ts')])
+  })
+
+  it('still reads JSX in a .tsx file, and skips a file that does not parse', () => {
+    const dir = configImporting({
+      'prunelle.config.ts': `import { Badge } from './src/badge'\nimport { broken } from './src/broken'\nexport default { Badge, broken }\n`,
+      'src/badge.tsx': `import { tone } from './tone'\nexport const Badge = () => <span class={tone}>new</span>\n`,
+      'src/tone.ts': `export const tone = 'accent'\n`,
+      'src/broken.ts': `import { tone } from './tone'\nexport const broken = (\n`,
+    })
+    expect(localImports(join(dir, 'prunelle.config.ts')).sort()).toEqual([join(dir, 'src/badge.tsx'), join(dir, 'src/broken.ts'), join(dir, 'src/tone.ts')])
   })
 })
