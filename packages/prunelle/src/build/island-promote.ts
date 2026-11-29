@@ -218,7 +218,7 @@ export function createPromoter(
       promotedWarnings.push({ file, warning })
       nextWarnings = [...analysis.warnings, warning]
     }
-    graph.analyses.set(file, { ...analysis, ...promoted, warnings: nextWarnings })
+    Object.assign(analysis, promoted, { warnings: nextWarnings })
     return true
   }
 

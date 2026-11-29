@@ -6,6 +6,7 @@ import * as oxc from 'oxc-parser'
 import { analyzeModule, compileDom } from '../src/compiler/index'
 import { build, createBuildCache } from '../src/build/index'
 import { ModuleGraph, reviveAnalysis } from '../src/build/graph'
+import { createPromoter } from '../src/build/island-promote'
 import { createReachWalker } from '../src/build/reach'
 import type { IslandTarget } from '../src/build/islands'
 import { islandKey } from '../src/build/islands'
@@ -106,6 +107,29 @@ describe('#259: the dev cache keeps no AST', () => {
     new ModuleGraph(dir, cache).load(file)
     const again = new ModuleGraph(dir, cache).load(file)
     expect(again.program.body.length).toBe(1)
+  })
+
+  it('#296 promoteOne keeps revived AST getters lazy without reparsing', () => {
+    const dir = makeApp({
+      'src/state.ts': `import { store } from 'prunelle'\nexport const state = store({ count: 0 })\n`,
+      'src/components/Badge.tsx': `import { state } from '../state'\nexport default function Badge() { return <span>{state.count}</span> }\n`,
+    })
+    const badge = join(dir, 'src/components/Badge.tsx')
+    const cache = createBuildCache()
+    new ModuleGraph(dir, cache).load(badge)
+
+    parses.files.length = 0
+    const graph = new ModuleGraph(dir, cache)
+    graph.load(badge)
+    createPromoter(graph, f => graph.load(f), []).promoteAll()
+
+    expect(parses.files).toEqual([])
+    const promoted = graph.analyses.get(badge)!
+    expect(promoted.isInteractive).toBe(true)
+    expect(typeof Object.getOwnPropertyDescriptor(promoted, 'program')?.get).toBe('function')
+    expect(typeof Object.getOwnPropertyDescriptor(promoted, 'jsxNodes')?.get).toBe('function')
+    expect(promoted.program.body.length).toBeGreaterThan(0)
+    expect(parses.files).toEqual([badge])
   })
 })
 
