@@ -873,3 +873,29 @@ describe('#147 hostile Markdown renders in linear time', () => {
     expect(html).toBe('<p>a</p>')
   })
 })
+
+describe('#193 frontmatter: an empty block, and errors that name the file and the field', () => {
+  const titleSchema = {
+    '~standard': {
+      version: 1 as const,
+      vendor: 'test',
+      validate: (raw: unknown) => typeof (raw as { title?: unknown }).title === 'string'
+        ? { value: raw }
+        : { issues: [{ message: 'Expected a string', path: [{ key: 'seo' }, 'title'] }] },
+    },
+  }
+
+  it('reads an empty block, as the CMS writes it', () => {
+    expect(parseFrontmatter('---\n---\n\nBody')).toEqual({ data: {}, body: '\nBody' })
+    expect(parseFrontmatter('---\r\n---\r\nBody')).toEqual({ data: {}, body: 'Body' })
+    expect(parseFrontmatter('---\ntitle: a\n---  \nBody')).toEqual({ data: { title: 'a' }, body: 'Body' })
+  })
+
+  it('a YAML or schema error at runtime names the file, and the schema error its field', () => {
+    const dir = makeTemp('prunelle-frontmatter-')
+    writeFileSync(join(dir, 'broken.md'), '---\ntitle: [unclosed\n---\nBody\n')
+    expect(() => defineCollection({ dir }).get('broken')).toThrow(`@prunellejs/content: invalid YAML frontmatter in "${join(dir, 'broken.md')}": `)
+    writeFileSync(join(dir, 'untitled.md'), '---\nseo: {}\n---\nBody\n')
+    expect(() => defineCollection({ dir, schema: titleSchema }).get('untitled')).toThrow(`@prunellejs/content: invalid frontmatter in "${join(dir, 'untitled.md')}": seo.title: Expected a string`)
+  })
+})

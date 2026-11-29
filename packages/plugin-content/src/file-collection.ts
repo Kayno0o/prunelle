@@ -10,7 +10,7 @@ import type {
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 import { isInside } from 'prunelle/config'
-import { formatIssuePath, validateSchemaSync } from 'prunelle/server'
+import { formatIssuePath, formatSchemaIssues, validateSchemaSync } from 'prunelle/server'
 import { currentApp } from './app'
 import {
   buildContentEntry,
@@ -125,11 +125,18 @@ function validateFileFrontmatter<TData>(
     rawData,
     `@prunellejs/content: async frontmatter schema is not supported (${slug})`,
   )
-  if (!checked.ok) {
-    const msg = checked.issues.map(i => i.message).join('; ')
-    throw new Error(`@prunellejs/content: invalid frontmatter in "${absFile}": ${msg}`)
-  }
+  if (!checked.ok)
+    throw new Error(`@prunellejs/content: invalid frontmatter in "${absFile}": ${formatSchemaIssues(checked.issues)}`)
   return checked.value
+}
+
+function parseFileFrontmatter(rawSource: string, absFile: string): ReturnType<typeof parseFrontmatter> {
+  try {
+    return parseFrontmatter(rawSource)
+  }
+  catch (err) {
+    throw new Error(`@prunellejs/content: invalid YAML frontmatter in "${absFile}": ${err instanceof Error ? err.message : String(err)}`, { cause: err })
+  }
 }
 
 function findEntryFileCandidate(scanDir: string, clean: string): string | undefined {
@@ -182,7 +189,7 @@ export function createFileCollection<TData = Record<string, unknown>>(
       return visible(cached.entry)
 
     const rawSource = readFileSync(absFile, 'utf8')
-    const { data: rawData, body } = parseFrontmatter(rawSource)
+    const { data: rawData, body } = parseFileFrontmatter(rawSource, absFile)
     const slug = relative(baseDir, absFile)
       .replace(/\\/g, '/')
       .replace(/\.(?:md|markdown)$/, '')
