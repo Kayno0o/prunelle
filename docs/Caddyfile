@@ -32,6 +32,6 @@
 
 	file_server {
 		precompressed br gzip
-		hide /srv/prunelle.caddy /srv/prunelle.nginx.conf /srv/_headers /srv/_redirects
+		hide /srv/prunelle.caddy /srv/prunelle.nginx.conf /srv/_headers /srv/_redirects /srv/.prunelle-*
 	}
 }
