@@ -63,6 +63,8 @@ function newCommand(cwd: string): Commands[string] {
       const template = (values.template ?? 'minimal') as ScaffoldTemplate
       const res = await failing('new', async () => scaffoldProject(rootOf(cwd, values.root, dir), { template, force: values.force === true }))
 
+      for (const file of res.overwritten)
+        console.log(`prunelle new: overwrote ${file}`)
       console.log(`Created Prunelle (${template}) project in ${res.root} (${res.files.length} files)`)
       console.log(`\nNext steps:\n  cd ${dir}\n  bun install\n  bun run dev`)
       return 0

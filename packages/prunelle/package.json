@@ -12,6 +12,9 @@
   "files": [
     "src",
     "templates",
+    "!templates/**/node_modules",
+    "!templates/**/dist",
+    "!templates/**/.prunelle-cache",
     "llms.txt",
     "ts-plugin.cjs"
   ],

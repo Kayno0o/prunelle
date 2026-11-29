@@ -9,7 +9,7 @@ order: 3
 
 | Command | Purpose |
 | :--- | :--- |
-| `prunelle new <dir> [--template minimal\|fullstack\|blog\|app] [--force]` | Scaffold a new project with `AGENTS.md`, `.mcp.json`, `prunelle/ts-plugin`, and `.gitignore`. |
+| `prunelle new <dir> [--template minimal\|fullstack\|blog\|app] [--force]` | Scaffold a new project with `AGENTS.md`, `.mcp.json`, `prunelle/ts-plugin`, and `.gitignore`. A folder holding only `.git` counts as empty; `--force` lists each file it overwrites. |
 | `prunelle check [dir] [--no-typecheck] [--json] [--strict]` | Validate compiler rules, routes, links, forms vs. schemas, RGAA/RGPD/LCEN compliance, plugin checks, and TypeScript (`bun check` / `tsgo` / `tsc`). |
 | `prunelle inspect [dir] [--json]` | Statically list routes (groups, matchers, `cache`, accurate `autoPrerender`/`cacheable`), `statusPages`, `paramMatchers`, islands (trigger reason & `$hydrate`), actions, and plugin order without bundling. |
 | `prunelle docs <words...> [--json] [--limit <n>]` | Search `llms.txt` across `prunelle` and every installed `@prunellejs/*` package at their installed versions. |

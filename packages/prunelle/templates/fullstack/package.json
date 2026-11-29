@@ -13,7 +13,7 @@
     "prunelle": "__PRUNELLE_VERSION__"
   },
   "devDependencies": {
-    "@types/bun": "latest",
+    "@types/bun": "^1.4.4",
     "typescript": "^6.0.3"
   }
 }

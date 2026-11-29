@@ -311,6 +311,62 @@ describe('Milestone 4: CSS Modules, public/ static files, and plugins in --compi
   })
 })
 
+describe('#252 prunelle new on a fresh repo, --force, pinned types and the packed files', () => {
+  it('scaffolds into a folder holding only .git, and refuses one with anything else', () => {
+    const fresh = makeTemp('prunelle-252-')
+    mkdirSync(join(fresh, '.git'))
+    expect(scaffoldProject(fresh).files).toContain('package.json')
+
+    const used = makeTemp('prunelle-252-')
+    mkdirSync(join(used, '.git'))
+    writeFileSync(join(used, 'README.md'), '')
+    expect(() => scaffoldProject(used)).toThrow('is not empty')
+  })
+
+  it('lists the files --force replaced, and prints them from the command', async () => {
+    const dir = makeTemp('prunelle-252-')
+    writeFileSync(join(dir, 'package.json'), '{}')
+    expect(scaffoldProject(dir, { force: true }).overwritten).toEqual(['package.json'])
+    expect(scaffoldProject(makeTemp('prunelle-252-'), { force: true }).overwritten).toEqual([])
+    expect(scaffoldProject(dir, { force: true }).overwritten).toContain('src/routes/accessibilite.tsx')
+
+    const again = makeTemp('prunelle-252-')
+    writeFileSync(join(again, 'package.json'), '{}')
+    const proc = Bun.spawn(['bun', join(PRUNELLE_PKG_DIR, 'src/cli/index.ts'), 'new', again, '--force'], { stdout: 'pipe', stderr: 'pipe' })
+    const out = await new Response(proc.stdout).text()
+    await proc.exited
+    expect(out).toContain('prunelle new: overwrote package.json')
+  })
+
+  it('pins @types/bun in every template to the version the repo root uses', () => {
+    for (const template of ['minimal', 'fullstack', 'blog', 'app']) {
+      const templatePkg = JSON.parse(readFileSync(join(PRUNELLE_PKG_DIR, 'templates', template, 'package.json'), 'utf8')) as { devDependencies: Record<string, string> }
+      expect(templatePkg.devDependencies['@types/bun']).toBe(rootPkg.devDependencies['@types/bun'])
+    }
+  })
+
+  it('leaves node_modules, dist and the cache of a template out of the packed files', async () => {
+    const leftovers = ['node_modules/.cache/x.ts', 'dist/y.js', '.prunelle-cache/z.json']
+    const templateDir = join(PRUNELLE_PKG_DIR, 'templates/minimal')
+    for (const file of leftovers) {
+      mkdirSync(join(templateDir, file, '..'), { recursive: true })
+      writeFileSync(join(templateDir, file), '')
+    }
+    try {
+      const proc = Bun.spawn(['bun', 'pm', 'pack', '--dry-run'], { cwd: PRUNELLE_PKG_DIR, stdout: 'pipe', stderr: 'pipe' })
+      const out = await new Response(proc.stdout).text()
+      await proc.exited
+      expect(out).toContain('templates/minimal/package.json')
+      expect(out).not.toMatch(/templates\/\S*(node_modules|\/dist\/|prunelle-cache)/)
+    }
+    finally {
+      for (const folder of ['dist', '.prunelle-cache'])
+        rmSync(join(templateDir, folder), { recursive: true, force: true })
+      rmSync(join(templateDir, 'node_modules/.cache/x.ts'), { force: true })
+    }
+  })
+})
+
 describe('Milestone 4: prunelle new scaffolder & prunelle check validator', () => {
   it('leaves out the build and test folders a template\'s own runs left in it (#3658)', () => {
     const templateDir = join(PRUNELLE_PKG_DIR, 'templates/minimal')
