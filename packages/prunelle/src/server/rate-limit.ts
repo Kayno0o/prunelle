@@ -153,7 +153,8 @@ export function tooManyRequests(retryAfter: number): Response {
   return Response.json({ ok: false, status: 429, error: 'Too many requests' }, { status: 429, headers: { 'retry-after': String(retryAfter) } })
 }
 
-let warnedMissingIp = false
+// One warning per limit declaration, so a test or a second server does not inherit another's silence.
+const warnedMissingIp = new WeakSet<object>()
 
 const BRACKETED_RE = /^\[([^\]]+)\](?::\d+)?$/
 const IPV4_PORT_RE = /^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/
@@ -185,8 +186,8 @@ export function rateLimitKey<Ctx extends { ip?: string | undefined }>(limit: Rat
     return `k:${custom}`
   if (ctx.ip !== undefined && ctx.ip !== '')
     return `ip:${rateLimitAddress(ctx.ip)}`
-  if (!warnedMissingIp && nodeEnv() === 'production') {
-    warnedMissingIp = true
+  if (!warnedMissingIp.has(limit) && nodeEnv() === 'production') {
+    warnedMissingIp.add(limit)
     console.warn('prunelle: rateLimit ran with no client IP (ctx.ip is undefined); configure trustProxy in prunelle.config.ts or pass remoteIp to app.handle() so callers do not share one fallback bucket.')
   }
   return 'ip:unknown'

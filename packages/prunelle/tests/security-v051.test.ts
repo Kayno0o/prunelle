@@ -533,8 +533,9 @@ describe('Issue #56 — action rate-limit ordering, URL-bound _pru_ts, header ca
       const warnSpy = spyOn(console, 'warn').mockImplementation(() => {})
       try {
         process.env.NODE_ENV = 'production'
-        hitFor(nsLimiter, { max: 10, windowMs: 60_000 }, {})
-        hitFor(nsLimiter, { max: 10, windowMs: 60_000 }, {})
+        const ipLimit = { max: 10, windowMs: 60_000 }
+        hitFor(nsLimiter, ipLimit, {})
+        hitFor(nsLimiter, ipLimit, {})
         const ipWarnings = warnSpy.mock.calls.filter(c => String(c[0]).includes('ctx.ip is undefined'))
         expect(ipWarnings).toHaveLength(1)
       }
