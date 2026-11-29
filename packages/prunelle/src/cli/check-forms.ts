@@ -11,6 +11,7 @@ import type { ServerAction } from '../server/action'
 import { readFileSync } from 'node:fs'
 import { basename, dirname } from 'node:path'
 import { isInNodeModules, isTsFile, relPosix } from '../build/files'
+import { resolveExportTarget } from '../build/island-promote'
 import { isInside } from '../build/is-inside'
 import { resolvePrunelleSpecifier } from '../build/resolve'
 import { walk } from '../compiler/ast'
@@ -115,24 +116,9 @@ function isExportedAction(graph: ModuleGraph, target: ActionRef): boolean {
   return analysis !== undefined && analysis.exportedActions.includes(target.exportName)
 }
 
-function safeExportTarget(graph: ModuleGraph, file: string, exportName: string, depth = 0): ActionRef {
-  const analysis = depth > 16 ? undefined : graph.analyses.get(file)
-  if (analysis === undefined) return { file, exportName }
-  const direct = analysis.reexports.find(r => r.exported === exportName)
-  if (direct !== undefined) {
-    const next = graph.resolve(file, direct.source)
-    if (next !== undefined && isTsFile(next)) return safeExportTarget(graph, next, direct.local, depth + 1)
-  }
-  if (analysis.exportedNames.includes(exportName) || exportName === 'default') return { file, exportName }
-  for (const re of analysis.reexports) {
-    if (re.exported !== '*') continue
-    const next = graph.resolve(file, re.source)
-    if (next !== undefined && isTsFile(next) && graph.analyses.has(next)) {
-      const resolved = safeExportTarget(graph, next, exportName, depth + 1)
-      if (graph.analyses.get(resolved.file)?.exportedNames.includes(resolved.exportName)) return resolved
-    }
-  }
-  return { file, exportName }
+/** The declaring module of an export among the files the graph already analyzed. */
+function safeExportTarget(graph: ModuleGraph, file: string, exportName: string): ActionRef {
+  return resolveExportTarget(graph, f => graph.analyses.get(f), file, exportName) ?? { file, exportName }
 }
 
 function createActionResolver(file: string, analysis: ModuleAnalysis, graph: ModuleGraph): ModuleActionResolver {

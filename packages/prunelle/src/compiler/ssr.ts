@@ -13,7 +13,7 @@ import type { PrunelleTagEmitter } from './ssr-prunelle-tags'
 import { analyzeModule, getExprContext, parseTsx } from './analyze'
 import { walk } from './ast'
 import { createDevSourceAttr } from './dev-source'
-import { mistake } from './mistakes'
+import { hydrateMistake } from './mistakes'
 import { alignLines, lineMarker, SourceEditor } from './patch'
 import {
   containsJsx,
@@ -443,7 +443,7 @@ export function compileSsr(filename: string, code: string, options: CompileSsrOp
 
     const islandInfo = islands?.get(tag)
     if (islandInfo === undefined && islands !== undefined && hydrateExpr !== undefined)
-      throw mistake(`$hydrate on <${tag}>`, filename, `${tag} is not an island, so it never hydrates; drop $hydrate, or give ${tag} state or handlers`)
+      throw hydrateMistake(tag, filename, true)
 
     const childrenHaveAwait = hasChildren && childNodes.some(c => directAwaitNodes.has(c))
     const childMarkers = islandInfo === undefined && markersAt(node.start)

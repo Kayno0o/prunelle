@@ -119,6 +119,19 @@ describe('prunelle docs (#21)', () => {
     }
   })
 
+  test('refuses a limit that is not a positive integer instead of returning every match', () => {
+    const dir = makeTempProject()
+    try {
+      mkdirSync(join(dir, 'node_modules'), { recursive: true })
+      symlinkSync(PRUNELLE_PKG_DIR, join(dir, 'node_modules/prunelle'), 'dir')
+      for (const limit of [-1, 0, 1.5, Number.NaN])
+        expect(() => searchLlmsDocs(dir, 'action', { limit })).toThrow(/prunelle docs: invalid limit/)
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   test('supports multi-word AND matching, case-insensitivity, cross-package search, and limit', () => {
     const dir = makeTempProject()
     try {

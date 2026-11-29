@@ -6,7 +6,7 @@ import type { IslandPlan, StaticTag } from './islands'
 import { isInNodeModules } from './files'
 import { visitorKeys } from 'oxc-parser'
 import { walk } from '../compiler/ast'
-import { mistake } from '../compiler/mistakes'
+import { hydrateMistake } from '../compiler/mistakes'
 import { collectPatternNames, isComponentTag, isJsxNode, jsxTagName, resolvePrunelleTag, unwrapTsExpr } from '../compiler/shared'
 
 const SERIALIZABLE_NEW_CTORS = new Set(['Date', 'Map', 'Set', 'URL', 'RegExp'])
@@ -126,7 +126,7 @@ function staticTagProblems(element: Extract<Node, { type: 'JSXOpeningElement' }>
       continue
     const attrName = attr.name.name
     if (attrName === '$hydrate')
-      problems.push({ offset: attr.start, message: mistake(`$hydrate on <${tag}>`, rel, `${tag} is not an island, so it never hydrates; drop $hydrate, or give ${tag} state or handlers`).message })
+      problems.push({ offset: attr.start, message: hydrateMistake(tag, rel, true).message })
     else if (found !== undefined && EVENT_PROP_RE.test(attrName) && isFunctionValue(attr, isLocalFn))
       problems.push({ offset: attr.start, message: `${command}: cannot pass event handler "${attrName}" to <${tag}>, which is not an island: the server renders it as HTML, so the handler never runs. Write the handler inside <${tag}>, or render <${tag}> from an island.` })
   }

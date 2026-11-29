@@ -12,8 +12,6 @@ import { testApp } from '../test/index'
 
 const ABSOLUTE_URL_RE = /^https?:\/\//i
 const CONFIG_FILES = ['prunelle.config.ts', 'prunelle.config.js', 'prunelle.config.mjs'] as const
-const CUSTOM_ROUTES_DIR_RE = /\broutesDir\s*:\s*['"]([^'"]+)['"]/
-const CUSTOM_PUBLIC_DIR_RE = /\bpublicDir\s*:\s*['"]([^'"]+)['"]/
 const SAFE_ORIGIN_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 const RENDER_LOCK_STALE_MS = 120_000
 const RENDER_LOCK_TIMEOUT_MS = 60_000
@@ -161,19 +159,6 @@ async function collectSourceInputs(root: string): Promise<{ dirs: string[], file
     resolve(root, 'messages'),
   ])
   const files = new Set<string>()
-  for (const file of CONFIG_FILES) {
-    const full = join(root, file)
-    if (!existsSync(full))
-      continue
-    const text = readFileSync(full, 'utf8')
-    const routesMatch = CUSTOM_ROUTES_DIR_RE.exec(text)
-    if (routesMatch?.[1] !== undefined)
-      dirs.add(resolve(root, routesMatch[1]))
-    const publicMatch = CUSTOM_PUBLIC_DIR_RE.exec(text)
-    if (publicMatch?.[1] !== undefined)
-      dirs.add(resolve(root, publicMatch[1]))
-  }
-
   try {
     const config = await loadConfig(root)
     if (config.routesDir !== undefined)
@@ -192,7 +177,7 @@ async function collectSourceInputs(root: string): Promise<{ dirs: string[], file
     }
   }
   catch {
-    // Broken configs will be surfaced cleanly by build(); fall back to static directory scan for the stamp.
+    // Broken configs will be surfaced cleanly by build(); fall back to the default directories for the stamp.
     return { dirs: [...dirs], files: [...files] }
   }
 

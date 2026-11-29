@@ -330,6 +330,9 @@ export function searchLlmsDocs(
   query: string,
   options?: { limit?: number | undefined },
 ): DocsSearchResult {
+  const limit = options?.limit ?? DEFAULT_LIMIT
+  if (!Number.isInteger(limit) || limit <= 0)
+    throw new Error(`prunelle docs: invalid limit ${limit}: give a positive integer`)
   const docs = discoverLlmsDocs(rootDir)
   const packages = docs.map(doc => ({ name: doc.packageName, version: doc.version, file: doc.relFile }))
   const words = query.trim().toLowerCase().split(WORD_SPLIT_RE).filter(Boolean)
@@ -375,9 +378,7 @@ export function searchLlmsDocs(
     return a.line - b.line
   })
 
-  const limit = options?.limit ?? DEFAULT_LIMIT
-  const limited = limit >= 0 ? matches.slice(0, limit) : matches
-  return { query, words, packages, matches: limited }
+  return { query, words, packages, matches: matches.slice(0, limit) }
 }
 
 function formatPackageLabel(name: string, version: string | undefined): string {

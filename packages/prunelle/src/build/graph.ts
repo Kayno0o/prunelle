@@ -8,6 +8,7 @@ import { analyzeModule } from '../compiler/index'
 import { PrunelleMistake } from '../compiler/mistakes'
 import { formatCodeFrame, formatDiagnostic, formatLoc } from '../compiler/shared'
 import { isTsFile, relPosix } from './files'
+import { resolveExportTarget } from './island-promote'
 import { resolveImportPath } from './resolve'
 
 export interface FileStamp {
@@ -123,7 +124,6 @@ export function stampsMatch(inputStamps: ReadonlyMap<string, FileStamp>): boolea
   return true
 }
 
-const MAX_REEXPORT_DEPTH = 8
 
 export class ModuleGraph {
   readonly analyses = new Map<string, ModuleAnalysis>()
@@ -230,40 +230,8 @@ export class ModuleGraph {
     }
   }
 
-  /** Follows `export { x } from './y'` and `export * from './y'` chains to the module that declares the export. */
-  exportTarget(file: string, exportName: string, depth = 0, seen = new Set<string>()): { file: string, exportName: string } {
-    if (depth > MAX_REEXPORT_DEPTH)
-      return { file, exportName }
-    const key = `${file}\0${exportName}`
-    if (seen.has(key))
-      return { file, exportName }
-    seen.add(key)
-
-    const analysis = this.load(file)
-    const direct = analysis.reexports.find(r => r.exported === exportName)
-    if (direct !== undefined) {
-      const next = this.resolve(file, direct.source)
-      if (next !== undefined && isTsFile(next))
-        return this.exportTarget(next, direct.local, depth + 1, seen)
-    }
-
-    if (analysis.exportedNames.includes(exportName))
-      return { file, exportName }
-
-    // Follow `export * from './y'` barrel re-exports (named exports only, per ESM spec `export *` never re-exports `default`).
-    if (exportName !== 'default') {
-      for (const re of analysis.reexports) {
-        if (re.exported !== '*')
-          continue
-        const next = this.resolve(file, re.source)
-        if (next === undefined || !isTsFile(next))
-          continue
-        const candidate = this.exportTarget(next, exportName, depth + 1, seen)
-        if (this.load(candidate.file).exportedNames.includes(candidate.exportName))
-          return candidate
-      }
-    }
-
-    return { file, exportName }
+  /** The module that declares `exportName`, following re-export chains and loading each file (parse errors are never swallowed). */
+  exportTarget(file: string, exportName: string): { file: string, exportName: string } {
+    return resolveExportTarget(this, f => this.load(f), file, exportName) ?? { file, exportName }
   }
 }

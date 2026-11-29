@@ -66,6 +66,13 @@ export function mistake(what: string, filename: string, fix: string): PrunelleMi
   return new PrunelleMistake(`prunelle compiler: ${what} in ${filename}: ${fix}.`)
 }
 
+/** `$hydrate` where nothing can hydrate: on an element (`component` false) or on a component that is not an island. The one wording the compiler, the build and `prunelle check` share. */
+export function hydrateMistake(tag: string, filename: string, component: boolean): PrunelleMistake {
+  return mistake(`$hydrate on <${tag}>`, filename, component
+    ? `${tag} is not an island, so it never hydrates; drop $hydrate, or give ${tag} state or handlers`
+    : 'only components can be islands; drop $hydrate, or move it onto a component tag')
+}
+
 let collected: PrunelleMistake[] | undefined
 
 /** Runs one check, a mistake it throws placed at `start`. The build stops at the first mistake; while `collectMistakes` runs, the mistake is recorded and the caller goes on. */
@@ -296,7 +303,7 @@ function checkElementAttribute(attr: JSXAttribute, tag: string, isCustomElement:
     return
   const name = attr.name.name
   if (name === '$hydrate')
-    throw mistake(`$hydrate on <${tag}>`, filename, 'only components can be islands; drop $hydrate, or move it onto a component tag')
+    throw hydrateMistake(tag, filename, false)
   if (name.toLowerCase() === 'srcdoc')
     throw mistake(`${name} on <${tag}>`, filename, 'prunelle blocks srcdoc for XSS safety; serve the document from a route and load it with src')
   if (name === 'dangerouslySetInnerHTML')

@@ -40,12 +40,12 @@ export interface DevServerOptions {
 
 const errorText = (err: unknown): string => err instanceof Error ? err.stack ?? err.message : String(err)
 
-/** Removes stale dev build folders (`b*`, `server/`) while keeping `.prunelle-dev/last-errors.json` intact across child recycles. */
+/** Removes stale dev build folders (`b*`, `server/`) while keeping `.prunelle-dev/last-errors.jsonl` intact across child recycles. */
 function cleanDevArtifacts(devRoot: string): void {
   if (!existsSync(devRoot))
     return
   for (const entry of readdirSync(devRoot)) {
-    if (entry !== 'last-errors.json')
+    if (entry !== 'last-errors.jsonl')
       rmSync(join(devRoot, entry), { recursive: true, force: true })
   }
 }
@@ -113,7 +113,7 @@ export async function devServer(options: DevServerOptions): Promise<{
   const root = resolve(options.root)
   const devRoot = join(root, '.prunelle-dev')
   const initialCfg = await loadConfig(root, { dev: true })
-  // Clean stale build folders left behind by a previously killed or recycled dev process, preserving last-errors.json.
+  // Clean stale build folders left behind by a previously killed or recycled dev process, preserving last-errors.jsonl.
   cleanDevArtifacts(devRoot)
   let activeCfg = initialCfg
   let activeAssetPrefix = (initialCfg.assetPrefix ?? '/_pru').replace(/\/$/, '')

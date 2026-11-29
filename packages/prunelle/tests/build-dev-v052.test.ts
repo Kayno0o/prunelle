@@ -638,7 +638,24 @@ describe('#65 dev cache, CSS bundler/minifier, hot-swap stems, watchers & superv
     }
   })
 
-  it('supervisor preserves last-errors.json across config recycle, supports atomic config-import saves, drains stderr on crash, and syncs maxRequestBodySize', async () => {
+  it('keeps every runtime error two processes record at once, and only the last 20', async () => {
+    const dir = makeTemp('prunelle-error-log-')
+    const logModule = join(import.meta.dir, '../src/dev/error-log.ts')
+    const script = `import { recordDevRuntimeError } from ${JSON.stringify(logModule)}
+for (let i = 0; i < 10; i++) recordDevRuntimeError(${JSON.stringify(dir)}, { message: process.argv[2] + i })`
+    const scriptFile = join(dir, 'writer.ts')
+    writeFileSync(scriptFile, script)
+    const run = (tag: string) => Bun.spawn(['bun', scriptFile, tag], { stdout: 'ignore', stderr: 'inherit' }).exited
+    expect(await Promise.all([run('a'), run('b')])).toEqual([0, 0])
+    const messages = readDevErrorLog(dir)!.runtimeErrors.map(e => e.message)
+    expect(messages.toSorted()).toEqual([...Array.from({ length: 10 }, (_, i) => `a${i}`), ...Array.from({ length: 10 }, (_, i) => `b${i}`)])
+    for (let i = 0; i < 5; i++) recordDevRuntimeError(dir, { message: `late${i}` })
+    const kept = readDevErrorLog(dir)!.runtimeErrors.map(e => e.message)
+    expect(kept).toHaveLength(20)
+    expect(kept.slice(-5)).toEqual(['late0', 'late1', 'late2', 'late3', 'late4'])
+  })
+
+  it('supervisor preserves last-errors.jsonl across config recycle, supports atomic config-import saves, drains stderr on crash, and syncs maxRequestBodySize', async () => {
     const dir = makeTemp('prunelle-65-supervisor-')
     linkPrunelle(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
@@ -673,7 +690,7 @@ describe('#65 dev cache, CSS bundler/minifier, hot-swap stems, watchers & superv
 
     const dev = await devSupervisor({ root: dir, port: 0 })
     try {
-      // Seed a runtime error in last-errors.json and verify it survives config recycle
+      // Seed a runtime error in last-errors.jsonl and verify it survives config recycle
       recordDevRuntimeError(dir, { message: 'preserved-runtime-err', source: 'route', method: 'GET', path: '/boom' })
       expect(readDevErrorLog(dir)?.runtimeErrors).toHaveLength(1)
 
@@ -696,7 +713,7 @@ describe('#65 dev cache, CSS bundler/minifier, hot-swap stems, watchers & superv
       }
       expect(home).toContain('v2:')
 
-      // last-errors.json runtime error survived the supervisor child recycle!
+      // last-errors.jsonl runtime error survived the supervisor child recycle!
       expect(readDevErrorLog(dir)?.runtimeErrors.some(e => e.message === 'preserved-runtime-err')).toBe(true)
 
       // New maxRequestBodySize = 256 now accepts 64-byte POST!
