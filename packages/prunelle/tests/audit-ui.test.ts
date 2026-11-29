@@ -8,6 +8,7 @@ import type { Signal } from '../src/reactivity/index'
 import { signal as srcSignal } from '../src/reactivity/index'
 import { build } from '../src/build/index'
 import { testApp } from '../src/test/index'
+import { navigateSafeHref } from '../../ui/src/behaviors'
 import { createDataTable } from '../../ui/src/table-state'
 import { renderGrammarCss, ui } from '../../ui/src/plugin'
 
@@ -1450,5 +1451,49 @@ describe('#244 DataTable keys, selection, sort and search', () => {
     finally {
       t.dispose()
     }
+  })
+})
+
+describe('#245 navigateSafeHref navigates once', () => {
+  const run = (intercept: boolean) => {
+    const assigned: string[] = []
+    const real = Object.getOwnPropertyDescriptor(window.location, 'assign')
+    Object.defineProperty(window.location, 'assign', { configurable: true, value: (u: string) => assigned.push(u) })
+    const onClick = (e: Event) => {
+      if (intercept)
+        e.preventDefault()
+    }
+    document.addEventListener('click', onClick)
+    try {
+      expect(navigateSafeHref('/next')).toBe(true)
+    }
+    finally {
+      document.removeEventListener('click', onClick)
+      if (real)
+        Object.defineProperty(window.location, 'assign', real)
+      else
+        Reflect.deleteProperty(window.location, 'assign')
+    }
+    return assigned
+  }
+
+  it('leaves the navigation to the anchor click, which a router can intercept', () => {
+    expect(run(true)).toEqual([])
+    expect(run(false)).toEqual([])
+  })
+
+  it('falls back to location.assign when there is no body to hold the anchor', () => {
+    const body = document.body
+    document.documentElement.removeChild(body)
+    try {
+      expect(run(false)).toEqual(['/next'])
+    }
+    finally {
+      document.documentElement.appendChild(body)
+    }
+  })
+
+  it('refuses an unsafe href', () => {
+    expect(navigateSafeHref('javascript:alert(1)')).toBe(false)
   })
 })

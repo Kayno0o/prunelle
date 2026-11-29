@@ -33,7 +33,7 @@ export function safeHref(href: string | undefined): string | undefined {
   return UNSAFE_HREF_RE.test(cleaned) ? undefined : trimmed
 }
 
-/** Navigates to a safe href via a synthetic anchor click so `@prunellejs/spa` can intercept same-origin links, falling back to `location.assign`. */
+/** Navigates to a safe href with one synthetic anchor click, which `@prunellejs/spa` can intercept and the browser follows otherwise; `location.assign` only when there is no body to hold the anchor. */
 export function navigateSafeHref(href: string | undefined): boolean {
   const safe = safeHref(href)
   if (safe === undefined)
@@ -43,17 +43,13 @@ export function navigateSafeHref(href: string | undefined): boolean {
     a.href = safe
     a.hidden = true
     document.body.appendChild(a)
-    let prevented = false
     try {
-      const ev = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })
-      a.dispatchEvent(ev)
-      prevented = ev.defaultPrevented
+      a.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }))
     }
     finally {
       a.remove()
     }
-    if (prevented)
-      return true
+    return true
   }
   if (typeof location !== 'undefined')
     location.assign(safe)
