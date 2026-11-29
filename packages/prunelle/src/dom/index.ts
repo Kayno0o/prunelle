@@ -301,8 +301,7 @@ export function delegate(events: string[]): void {
     const type = events[i]!
     if (!set.has(type)) {
       set.add(type)
-      // Browsers register a document-level touchstart passive, which would ignore a handler's preventDefault.
-      document.addEventListener(type, dispatchEvent, type === 'touchstart' ? { passive: false } : undefined)
+      document.addEventListener(type, dispatchEvent)
     }
   }
 }

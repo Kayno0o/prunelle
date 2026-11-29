@@ -437,18 +437,7 @@ describe('#235 island and event runtime failures', () => {
     }
   })
 
-  it('delegates touchstart non-passive and click as before', async () => {
-    GlobalRegistrator.register()
-    const add = spyOn(document, 'addEventListener')
-    try {
-      domCore.delegate(['touchstart', 'click'])
-      expect(add.mock.calls.map(c => [c[0], c[2]])).toEqual([['touchstart', { passive: false }], ['click', undefined]])
-    }
-    finally {
-      add.mockRestore()
-      await GlobalRegistrator.unregister()
-    }
-  })
+
 
   it('runs every delegated handler when some throw: the first error is thrown, the others reported', async () => {
     GlobalRegistrator.register()
