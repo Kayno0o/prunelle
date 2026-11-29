@@ -40,13 +40,14 @@ describe('#3568 CLI argument parsing, plugin commands & dev config fidelity', ()
       mkdirSync(join(dir, 'src/routes'), { recursive: true })
       writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() {\n  return <input type="text" onChange={() => {}} aria-label="x" />\n}\n')
       writeFileSync(join(dir, 'src/routes/legal.tsx'), 'export default function Legal() { return <p>Legal</p> }\n')
+      writeFileSync(join(dir, 'prunelle.config.ts'), "export default { lang: 'en' }\n")
       expect((await prunelle(['check', '--no-typecheck'], dir)).code).toBe(0)
       expect((await prunelle(['check', '--no-typecheck', '--strict'], dir)).code).toBe(1)
 
       const res = await prunelle(['check', '--no-typecheck', '--json'], dir)
       expect(res.code).toBe(0)
       const report = JSON.parse(res.out) as { ok: boolean, checkedFiles: number, errors: unknown[], warnings: unknown[] }
-      expect(report).toMatchObject({ ok: true, checkedFiles: 2, errors: [] })
+      expect(report).toMatchObject({ ok: true, checkedFiles: 3, errors: [] })
       expect(report.warnings).toEqual([{ file: 'src/routes/index.tsx', line: 2, col: 29, severity: 'warning', message: expect.stringContaining('prunelle compiler: onChange on <input>') }])
 
       // #3630: --json --strict must report ok: false when exiting 1 due to warnings
