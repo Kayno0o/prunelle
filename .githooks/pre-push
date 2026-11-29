@@ -1,0 +1,3 @@
+#!/bin/sh
+# Runs the check and the tests the pushed commits reach (scripts/pre-push.ts); git push --no-verify skips it.
+exec bun scripts/pre-push.ts

@@ -5,6 +5,7 @@
     "packages/*"
   ],
   "scripts": {
+    "prepare": "git config core.hooksPath .githooks 2>/dev/null || true",
     "check": "bun check && bun run check:size && bun run check:guardrails && bun run check:dup",
     "check:size": "bun scripts/size-check.ts",
     "check:guardrails": "bun scripts/guardrails-check.ts",
@@ -13,6 +14,7 @@
     "test": "bun test packages/prunelle/tests",
     "bench": "bun bench-app/bench.ts",
     "bench:server": "bun bench-app/server-bench.ts",
+    "bench:effects": "bun bench-app/effects-bench.ts",
     "bench:weight": "bun scripts/bundle-weight.ts",
     "verify": "bun check --no-script && bun run check:size && bun run check:guardrails && bun run check:dup && bun test packages/prunelle/tests && bun bench-app/build.ts"
   },
