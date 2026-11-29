@@ -61,6 +61,8 @@ export default defineConfig({
 | `POST /auth/signin` | Timing-safe Argon2id verify, refuses unverified accounts (`403`) when verification is required, per-IP rate limiting and a per-account ceiling on wrong passwords (`429`). When 2FA is enabled, issues a 5-minute signed `${cookieName}_2fa` cookie instead of opening a session. |
 | `POST /auth/signout` | Revokes hashed session and clears cookie. |
 | `GET /auth/session` | Returns the current public user JSON. |
+| `GET /auth/me/export` | Downloads `auth.exportUser()` for the signed-in user as `account.json`. Needs a sign-in from the last 10 minutes (`FRESH_SIGNIN_MS`), otherwise `403` with `code: 'reauth-required'`. |
+| `POST /auth/me/delete` | Deletes the signed-in account through `auth.deleteUser()` and signs out, with the same 10-minute rule. Refuses `409` while the user is the last owner of an organization with other members; organizations they alone belong to go with the account. |
 | `POST /auth/magic-link` & `GET` / `POST /auth/magic-link/verify` | One-time email login via `@prunellejs/mail` using the same scanner-safe two-step `GET` → `POST` flow. The first link sign-in verifies the address and clears any prior unverified password, sessions, and provider links. |
 | `GET /auth/oauth/:provider` & callback | OAuth 2.0 + PKCE (`S256`) with HMAC-signed state (`github`, `discord`, `google`, or custom `oauthProvider`), rate limited. |
 | `POST /auth/totp/{setup,confirm,disable}` & `GET`/`POST /auth/totp/verify` | Zero-JS HTML form and JSON flows for TOTP 2FA enrollment, 10 single-use recovery codes, verification, and disablement. |
@@ -178,12 +180,12 @@ The `Auth` instance exposes RGPD lifecycle methods delegating to your `AuthStore
 
 ```ts
 const sessions = await auth.listSessions(userId)   // Active non-expired sessions
-const dump = await auth.exportUser(userId)          // Profile (no passwordHash), sessions, OAuth, TOTP status (no secret), passkey metadata, orgs & invites
+const dump = await auth.exportUser(userId)          // Profile (no passwordHash), sessions, OAuth, TOTP status (no secret), passkey metadata, orgs & invites, pending links, onExportUser data
 await auth.deleteUser(userId)                       // Cascades user, sessions, OAuth, tokens, TOTP, recovery codes, passkeys, org memberships & invites
 await auth.pruneExpired()                           // Manual purge of expired sessions and tokens, and of accounts left unverified past unverifiedTtlSeconds
 ```
 
-`exportUser(userId)` returns `user`, `sessions`, `oauthAccounts`, `totp` (enabled status and remaining recovery code count — never the TOTP secret or code hashes), `passkeys` (credential summaries without raw public-key material), `organizations`, and pending `invitations`. `deleteUser(userId)` cascades across every table cleanly; pair it with `files.deleteWhere(\`users/\${userId}\`)` from [`@prunellejs/files`](/docs/plugins/files) to erase uploaded user files too.
+`exportUser(userId)` returns `user`, `sessions`, `oauthAccounts`, `totp` (enabled status and remaining recovery code count — never the TOTP secret or code hashes), `passkeys` (credential summaries without raw public-key material), `organizations`, pending `invitations`, `pendingTokens` (the kind and expiry of each unexpired mailed link, never the token) and `app`, whatever `onExportUser(user)` returns. `deleteUser(userId)` cascades across every table; `onDeleteUser(user)` runs first to erase the app's own data, such as `files.deleteWhere(\`users/\${user.id}\`)` from [`@prunellejs/files`](/docs/plugins/files), and a throw from it keeps the account.
 
 ## Custom `AuthStore`
 

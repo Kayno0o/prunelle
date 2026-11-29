@@ -22,6 +22,23 @@ function orgError(status: number, message: string): OrgError {
   return err
 }
 
+// The orgs a user's deletion takes with it, those they are the only member of; throws 409 when they are the last owner of an org others still belong to.
+export async function orgsDeletedWithUser<TUser extends AuthUser>(store: AuthStore<TUser>, userId: string): Promise<string[]> {
+  if (!store.listUserOrgMemberships || !store.listOrgMembers)
+    return []
+  const deleted: string[] = []
+  for (const { org, role } of await store.listUserOrgMemberships(userId)) {
+    if (role !== 'owner')
+      continue
+    const members = await store.listOrgMembers(org.id)
+    if (members.length === 1)
+      deleted.push(org.id)
+    else if (members.filter(m => m.role === 'owner').length === 1)
+      throw orgError(409, `prunelle: this account is the last owner of "${org.name}": make another member owner, or delete the organization, before deleting the account`)
+  }
+  return deleted
+}
+
 export function slugifyOrgName(name: string): string {
   return name
     .normalize('NFKD')

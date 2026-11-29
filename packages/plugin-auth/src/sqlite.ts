@@ -167,6 +167,9 @@ function prepareCoreQueries(db: Database) {
     qDelUserSessions: db.query<null, [string]>('DELETE FROM prunelle_auth_sessions WHERE user_id = ?'),
     qGetOAuth: db.query<OAuthRow, [string, string]>('SELECT * FROM prunelle_auth_oauth WHERE provider = ? AND provider_account_id = ?'),
     qListUserOAuth: db.query<OAuthRow, [string]>('SELECT * FROM prunelle_auth_oauth WHERE user_id = ? ORDER BY created_at ASC'),
+    qListPendingTokens: db.query<{ kind: TokenKind, expires_at: number }, [string, string, number]>(
+      'SELECT kind, expires_at FROM prunelle_auth_tokens WHERE (user_id = ? OR email = ?) AND expires_at > ? ORDER BY expires_at',
+    ),
     qLinkOAuth: db.query<null, [string, string, string, number]>(
       'INSERT OR REPLACE INTO prunelle_auth_oauth (provider, provider_account_id, user_id, created_at) VALUES (?, ?, ?, ?)',
     ),
@@ -200,6 +203,25 @@ function userDeletion(
   })
 }
 
+function exportSqliteUser(
+  q: ReturnType<typeof prepareCoreQueries>,
+  ext: ReturnType<typeof createSqliteStoreExt>,
+  userId: string,
+): UserExport | null {
+  const user = rowToUser(q.qUserById.get(userId))
+  if (!user)
+    return null
+  const now = Date.now()
+  return {
+    user: toPublicUser(user),
+    sessions: q.qListUserSessions.all(userId, now).map(row => rowToSession(row)!),
+    oauthAccounts: q.qListUserOAuth.all(userId).map(r => ({ provider: r.provider, providerAccountId: r.provider_account_id, createdAt: r.created_at })),
+    pendingTokens: q.qListPendingTokens.all(userId, user.email, now).map(r => ({ kind: r.kind, expiresAt: r.expires_at })),
+    ...ext.exportUserExt(userId, user.email, now),
+    exportedAt: now,
+  }
+}
+
 export function sqliteAuthStore(dbOrPath: string | Database = ':memory:'): AuthStore & { readonly db: Database } {
   const ownsDb = typeof dbOrPath === 'string'
   if (ownsDb && dbOrPath !== ':memory:' && !dbOrPath.startsWith('file:'))
@@ -212,7 +234,7 @@ export function sqliteAuthStore(dbOrPath: string | Database = ':memory:'): AuthS
   const {
     qUserById, qUnverifiedUserIds, qUserByEmail, qInsertUser, qUpdateUser,
     qGetSession, qListUserSessions, qInsertSession, qTouchSession, qDelSession, qDelUserSessions,
-    qGetOAuth, qListUserOAuth, qLinkOAuth, qDelUserOAuth,
+    qGetOAuth, qLinkOAuth, qDelUserOAuth,
     qInsertToken, qConsumeToken,
   } = queries
 
@@ -220,8 +242,8 @@ export function sqliteAuthStore(dbOrPath: string | Database = ':memory:'): AuthS
 
   const delUserTx = userDeletion(db, queries, ext)
 
-  function listActiveSessions(userId: string, now = Date.now()): AuthSession[] {
-    return qListUserSessions.all(userId, now).map(row => rowToSession(row)!)
+  function listActiveSessions(userId: string): AuthSession[] {
+    return qListUserSessions.all(userId, Date.now()).map(row => rowToSession(row)!)
   }
 
   return markSyncStore(keptInMemory(db.filename === ':memory:', {
@@ -292,23 +314,7 @@ export function sqliteAuthStore(dbOrPath: string | Database = ':memory:'): AuthS
       delUserTx(userId)
     },
     exportUser(userId): UserExport | null {
-      const user = rowToUser(qUserById.get(userId))
-      if (!user)
-        return null
-      const now = Date.now()
-      const sessions = listActiveSessions(userId, now)
-      const oauthAccounts = qListUserOAuth.all(userId).map(r => ({
-        provider: r.provider,
-        providerAccountId: r.provider_account_id,
-        createdAt: r.created_at,
-      }))
-      return {
-        user: toPublicUser(user),
-        sessions,
-        oauthAccounts,
-        ...ext.exportUserExt(userId, user.email, now),
-        exportedAt: now,
-      }
+      return exportSqliteUser(queries, ext, userId)
     },
     getSession(tokenHash) {
       const s = rowToSession(qGetSession.get(tokenHash))

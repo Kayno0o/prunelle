@@ -769,6 +769,118 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
     })
   })
 
+  describe('RGPD art. 15, 17 and 20: a signed-in user exports and deletes their account', () => {
+    const password = 'very-strong-password-123'
+    const minutes = (n: number) => n * 60 * 1000
+
+    async function signedIn(name: string, options: Partial<Parameters<typeof createAuth>[0]> = {}, store: AuthStore = memoryAuthStore()) {
+      const auth = createAuth({ store, secret: 'audit-account-routes-secret-32-bytes!', requireEmailVerification: false, pruneIntervalMs: false, ...options })
+      const app = await testApp({ root: makeMinimalApp(name), plugins: [auth] })
+      const user = await auth.createUser({ email: 'ada@example.com', password, emailVerified: true })
+      const signedInAt = Date.now()
+      setSystemTime(new Date(signedInAt))
+      expect((await app.post('/auth/signin', { email: 'ada@example.com', password })).status).toBe(200)
+      return { store, auth, app, user, signedInAt }
+    }
+
+    test.each([
+      ['memoryAuthStore', () => memoryAuthStore()],
+      ['sqliteAuthStore', () => sqliteAuthStore(':memory:')],
+    ] as const)('GET /auth/me/export downloads the account with its pending links and the app\'s data, only after a sign-in in the last 10 minutes (%s)', async (label, createStore) => {
+      const anonymous = await testApp({ root: makeMinimalApp(`account-export-anon-${label}`), plugins: [createAuth({ secret: 'audit-account-routes-secret-32-bytes!', pruneIntervalMs: false })] })
+      expect((await anonymous.get('/auth/me/export')).status).toBe(401)
+
+      const { store, auth, app, signedInAt } = await signedIn(`account-export-${label}`, { onExportUser: user => ({ notes: [`kept for ${user.email}`] }) }, createStore())
+      try {
+        await store.createToken({ tokenHash: 'pending-hash', email: 'ada@example.com', kind: 'magic-link', expiresAt: signedInAt + minutes(15) })
+        await store.createToken({ tokenHash: 'expired-hash', email: 'ada@example.com', kind: 'verify-email', expiresAt: signedInAt - 1 })
+
+        const res = await app.get('/auth/me/export')
+        expect(res.status).toBe(200)
+        expect(res.headers.get('content-disposition')).toBe('attachment; filename="account.json"')
+        const text = await res.text()
+        expect(text).not.toContain('pending-hash')
+        const dump = JSON.parse(text) as { user: { email: string }, pendingTokens: unknown[], app: unknown }
+        expect(dump.user.email).toBe('ada@example.com')
+        expect(dump.pendingTokens).toEqual([{ kind: 'magic-link', expiresAt: signedInAt + minutes(15) }])
+        expect(dump.app).toEqual({ notes: ['kept for ada@example.com'] })
+
+        setSystemTime(new Date(signedInAt + minutes(10)))
+        expect((await app.get('/auth/me/export')).status).toBe(200)
+        setSystemTime(new Date(signedInAt + minutes(10) + 1))
+        const stale = await app.get('/auth/me/export')
+        expect(stale.status).toBe(403)
+        expect(await stale.json()).toMatchObject({ ok: false, code: 'reauth-required' })
+      }
+      finally {
+        setSystemTime()
+        auth.dispose()
+      }
+    })
+
+    test('POST /auth/me/delete erases the account after the app\'s own data and signs out; a failing hook or a stale sign-in keeps it', async () => {
+      const erased: string[] = []
+      let failHook = true
+      const { store, auth, app, user, signedInAt } = await signedIn('account-delete', {
+        onDeleteUser: (u) => {
+          if (failHook)
+            throw new Error('app data still referenced')
+          erased.push(u.email)
+        },
+      })
+      try {
+        expect((await app.post('/auth/me/delete', {})).status).toBe(500)
+        expect((await store.getUserById(user.id))?.id).toBe(user.id)
+
+        failHook = false
+        setSystemTime(new Date(signedInAt + minutes(11)))
+        expect((await app.post('/auth/me/delete', {})).status).toBe(403)
+        expect(erased).toEqual([])
+        setSystemTime()
+
+        const res = await app.post('/auth/me/delete', {})
+        expect(res.status).toBe(200)
+        expect(await res.json()).toEqual({ ok: true })
+        expect(res.headers.getSetCookie().find(c => c.startsWith('pru_session='))).toContain('Max-Age=0')
+        expect(erased).toEqual(['ada@example.com'])
+        expect(await store.getUserById(user.id)).toBeUndefined()
+        expect((await app.get('/auth/me/export')).status).toBe(401)
+      }
+      finally {
+        setSystemTime()
+        auth.dispose()
+      }
+    })
+
+    test('deleting the account takes the organizations it alone belongs to, and refuses while it is the last owner of one with other members', async () => {
+      const { store, auth, app, user } = await signedIn('account-delete-orgs')
+      try {
+        const bob = await auth.createUser({ email: 'bob@example.com', password, emailVerified: true })
+        const solo = await auth.createOrg(user.id, { name: 'Solo' })
+        const shared = await auth.createOrg(user.id, { name: 'Shared' })
+        await auth.addOrgMember(shared.id, bob.id, 'member')
+        const bobs = await auth.createOrg(bob.id, { name: 'Bobs' })
+        await auth.addOrgMember(bobs.id, user.id, 'member')
+
+        const refused = await app.post('/auth/me/delete', {})
+        expect(refused.status).toBe(409)
+        expect((await refused.json() as { error: string }).error).toBe('this account is the last owner of "Shared": make another member owner, or delete the organization, before deleting the account')
+        expect((await store.getUserById(user.id))?.id).toBe(user.id)
+        expect((await auth.getOrg(solo.id))?.id).toBe(solo.id)
+
+        await auth.updateOrgMemberRole(shared.id, bob.id, 'owner')
+        expect((await app.post('/auth/me/delete', {})).status).toBe(200)
+        expect(await auth.getOrg(solo.id)).toBeUndefined()
+        expect((await auth.listOrgMembers(shared.id)).map(m => m.userId)).toEqual([bob.id])
+        expect((await auth.listOrgMembers(bobs.id)).map(m => m.userId)).toEqual([bob.id])
+      }
+      finally {
+        setSystemTime()
+        auth.dispose()
+      }
+    })
+  })
+
   describe('Issue #3634: async AuthStore locals, session/OAuth/signup hardening, SQLite lifecycle, and rate limiter', () => {
     test('1. async AuthStore populates ctx.locals.user and ctx.locals.session on pages and actions', async () => {
       const appDir = join(TMP, 'issue3634-async-store')

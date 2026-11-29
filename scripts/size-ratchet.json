@@ -1,9 +1,8 @@
 {
   "files": {},
   "functionLines": {
-    "packages/plugin-auth/src/index.ts::createAuth": 268,
+    "packages/plugin-auth/src/index.ts::createAuth": 267,
     "packages/plugin-auth/src/session.ts::createSessionManager": 241,
-    "packages/plugin-auth/src/sqlite.ts::sqliteAuthStore": 161,
     "packages/plugin-content/src/components.ts::parseLiteralValue": 240,
     "packages/plugin-mcp/src/rpc.ts::createRpcDispatcher": 169,
     "packages/prunelle/src/compiler/expr-context.ts::createExprContext": 167,

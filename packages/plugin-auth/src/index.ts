@@ -32,6 +32,7 @@ import { registerOAuthRoutes } from './oauth-routes'
 import { registerOrgRoutes } from './org-routes'
 import { createAuthGuard, createOrgManager } from './orgs'
 import { registerPasskeyRoutes } from './passkey-routes'
+import { createAccountService, registerAccountRoutes } from './account'
 import { createPasskeyManager } from './passkeys'
 import { registerAuthRoutes } from './routes'
 import { authFormMessages, readFormMessage } from './form-messages'
@@ -60,6 +61,7 @@ export interface RateLimitOptions {
   failuresPerAccount?: number | undefined
 }
 
+export { FRESH_SIGNIN_MS } from './account'
 export { safeRedirect } from 'prunelle/server'
 export type { AuthFormCode, AuthFormMessage } from './form-messages'
 export { discord, github, google, oauthProvider } from './oauth'
@@ -173,6 +175,10 @@ export interface AuthOptions<TUser extends AuthUser = AuthUser> {
   mailer?: AuthMailer | undefined
   /** Custom mail sender for magic links / verification emails (overrides `mailer` when both are provided). */
   sendMail?: ((mail: AuthMailPayload) => void | Promise<void>) | undefined
+  /** Adds the app's own data about a user to `GET /auth/me/export` and `auth.exportUser()`, under `app`. */
+  onExportUser?: ((user: PublicUser<TUser>) => unknown) | undefined
+  /** Erases the app's own data about a user before `POST /auth/me/delete` or `auth.deleteUser()` deletes the account; a throw keeps the account. */
+  onDeleteUser?: ((user: PublicUser<TUser>) => void | Promise<void>) | undefined
   /**
    * Require email verification before opening a session on password sign-up / sign-in (default: `true`).
    * Set explicitly to `false` only when you intentionally allow unverified password sessions (e.g. local dev without mail).
@@ -275,6 +281,13 @@ function unverifiedPruneOptions(ttlSeconds: number | false | undefined, requireE
 
 const STORE_IN_MEMORY = '`store` keeps accounts and sessions in memory, so a restart signs everyone out and loses every account: pass `store: sqliteAuthStore(\'data/auth.db\')` from `@prunellejs/auth/sqlite`, or your own `AuthStore`.'
 
+function routeOriginOptions(options: Pick<AuthOptions, 'trustedOrigins' | 'trustProxy'>) {
+  return {
+    ...(options.trustedOrigins !== undefined ? { trustedOrigins: options.trustedOrigins } : {}),
+    ...(options.trustProxy !== undefined ? { trustProxy: options.trustProxy } : {}),
+  }
+}
+
 function isSecureRequest(ctx: RequestContext, trustProxy: Parameters<typeof isHttpsRequest>[1]): boolean {
   return ctx.url.protocol === 'https:' || isHttpsRequest(ctx.request, trustProxy) || nodeEnv() === 'production'
 }
@@ -308,10 +321,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
   const maxPasswordLength = options.maxPasswordLength ?? DEFAULT_MAX_PASSWORD_LENGTH
   const defaultRole = options.defaultRole ?? 'user'
   const defaultRedirect = options.defaultRedirect ?? '/'
-  const authRouteOpts = {
-    ...(options.trustedOrigins !== undefined ? { trustedOrigins: options.trustedOrigins } : {}),
-    ...(options.trustProxy !== undefined ? { trustProxy: options.trustProxy } : {}),
-  }
+  const authRouteOpts = routeOriginOptions(options)
   let site = options.site !== undefined ? siteOrigin(options.site) : undefined
   const deliverMail = buildMailDeliverer(options.sendMail, options.mailer)
   const requireEmailVerification = options.requireEmailVerification !== false
@@ -344,6 +354,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
     getDefaultIssuer: () => options.totp?.issuer ?? (site ? new URL(site).hostname : 'Prunelle'),
     isSecureCookie,
   })
+  const account = createAccountService(store, sessions, options)
   const passkeys = createPasskeyManager({
     store,
     sessions,
@@ -481,6 +492,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
     registerTotpRoutes({ authRoute, store, sessions, totp, basePath, defaultRedirect, messages })
     registerPasskeyRoutes({ authRoute, store, sessions, passkeys, totp, defaultRedirect, requireEmailVerification })
     registerOrgRoutes({ authRoute, sessions, orgs, defaultRedirect, hasMailTransport, mailedLinkOrigin })
+    registerAccountRoutes({ authRoute, sessions, account, clearPendingCookie: ctx => totp.clearPendingCookie(ctx) })
     registerOAuthRoutes({
       route: (method, path, handler) => api.route(method, path, handler),
       store,
@@ -577,8 +589,8 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
     revokeOrgInvite: orgs.revokeOrgInvite,
     deleteOrg: orgs.deleteOrg,
     listSessions: async userId => await sessions.observeAsync(store.listSessions(userId)),
-    exportUser: async userId => await sessions.observeAsync(store.exportUser(userId)),
-    deleteUser: async (userId) => { await sessions.observeAsync(store.deleteUser(userId)) },
+    exportUser: account.exportUser,
+    deleteUser: account.deleteUser,
     async pruneExpired() {
       await store.pruneExpired?.(pruneOptions())
       sessions.sweepRenewedAt()

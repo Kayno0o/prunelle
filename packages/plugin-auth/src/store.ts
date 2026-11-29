@@ -63,6 +63,10 @@ export interface UserExport<TUser extends AuthUser = AuthUser> extends UserExpor
   user: PublicUser<TUser>
   sessions: AuthSession[]
   oauthAccounts: Array<{ provider: string, providerAccountId: string, createdAt: number }>
+  /** Unexpired sign-in, verification and reset links mailed to the user, without their token. */
+  pendingTokens?: Array<{ kind: TokenKind, expiresAt: number }> | undefined
+  /** What `onExportUser` returned for this user. */
+  app?: unknown
   exportedAt: number
 }
 
@@ -189,10 +193,15 @@ function exportMemoryUser<TUser extends AuthUser>(
       oauthAccounts.push({ provider: a.provider, providerAccountId: a.providerAccountId, createdAt: a.createdAt })
   }
   oauthAccounts.sort((a, b) => a.createdAt - b.createdAt)
+  const pendingTokens = [...state.tokens.values()]
+    .filter(t => t.expiresAt > now && (t.userId === userId || t.email === cur.email))
+    .sort((a, b) => a.expiresAt - b.expiresAt)
+    .map(t => ({ kind: t.kind, expiresAt: t.expiresAt }))
   return {
     user: toPublicUser(cur),
     sessions,
     oauthAccounts,
+    pendingTokens,
     ...ext.exportUserExt(userId, cur.email, now),
     exportedAt: now,
   }
