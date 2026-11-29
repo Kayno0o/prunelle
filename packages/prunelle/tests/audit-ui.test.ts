@@ -944,6 +944,58 @@ describe('#111 toasts stay readable and keep keyboard focus', () => {
       input.remove()
     }
   })
+
+  it('resets focus state and resumes auto-dismiss when closing the last toast without a connected returnTo (#205)', () => {
+    // Case A: returnTo is null (focus entered the toaster directly from body/no relatedTarget)
+    withTimers((delays, clock) => {
+      const t = mountInBody(() => uiMods.Toaster!({}))
+      try {
+        toastApi.show('Only', undefined, 0)
+        const toaster = t.host.querySelector('[data-ui="toaster"]')!
+        const close = t.host.querySelector<HTMLButtonElement>('[data-part="close"]')!
+        close.focus()
+        close.click()
+        expect(toastApi.items.value).toHaveLength(0)
+
+        // Next toast must not be frozen in paused state: hovering after 1 s pauses with 3500 ms left, leaving resumes it.
+        toastApi.show('After null returnTo')
+        clock.now = 1000
+        toaster.dispatchEvent(new MouseEvent('mouseenter'))
+        toaster.dispatchEvent(new MouseEvent('mouseleave'))
+        expect(delays).toEqual([4500, 3500])
+      }
+      finally {
+        t.dispose()
+      }
+    })
+
+    // Case B: returnTo was removed from the DOM before the last toast closed
+    withTimers((delays, clock) => {
+      const trigger = document.createElement('button')
+      document.body.appendChild(trigger)
+      const t = mountInBody(() => uiMods.Toaster!({}))
+      try {
+        toastApi.show('Only', undefined, 0)
+        const toaster = t.host.querySelector('[data-ui="toaster"]')!
+        const close = t.host.querySelector<HTMLButtonElement>('[data-part="close"]')!
+        trigger.focus()
+        close.focus()
+        trigger.remove()
+        close.click()
+        expect(toastApi.items.value).toHaveLength(0)
+
+        toastApi.show('After disconnected returnTo')
+        clock.now = 1000
+        toaster.dispatchEvent(new MouseEvent('mouseenter'))
+        toaster.dispatchEvent(new MouseEvent('mouseleave'))
+        expect(delays).toEqual([4500, 3500])
+      }
+      finally {
+        t.dispose()
+        trigger.remove()
+      }
+    })
+  })
 })
 
 describe('#114 DataTable keeps focus, says what changed and names its rows', () => {

@@ -37,7 +37,7 @@ export function Toaster({ dismissLabel = dismiss }: ToasterProps = {}) {
     const target = sibling ?? returnTo
     if (target?.isConnected)
       target.focus()
-    if (root !== null && !root.contains(document.activeElement)) {
+    if (root !== null && (!root.contains(document.activeElement) || item.contains(document.activeElement))) {
       focused = false
       returnTo = null
       resume()
