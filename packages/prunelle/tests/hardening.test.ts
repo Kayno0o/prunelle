@@ -351,7 +351,8 @@ describe('Milestone 4: prunelle new scaffolder & prunelle check validator', () =
 
     expect(files).toContain('.gitignore')
     expect(files).not.toContain('gitignore')
-    expect(readFileSync(join(dir, '.gitignore'), 'utf8')).toBe('node_modules/\ndist/\n.prunelle-cache/\n')
+    // Secrets, the SQLite data folder and the dev error log hold personal data or credentials, so a first `git add .` must skip them.
+    expect(readFileSync(join(dir, '.gitignore'), 'utf8')).toBe('node_modules/\ndist/\n.prunelle-cache/\n.prunelle-dev/\n.env\n.env.*\n!.env.example\ndata/\n')
     expect(files).toContain('.mcp.json')
     expect(files).not.toContain('mcp.json')
     expect(JSON.parse(readFileSync(join(dir, '.mcp.json'), 'utf8'))).toEqual({

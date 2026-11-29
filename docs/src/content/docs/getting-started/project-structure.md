@@ -9,7 +9,7 @@ A typical Prunelle project stays flat and predictable:
 
 ```text
 my-app/
-├── .gitignore                 # node_modules/, dist/ and .prunelle-cache/
+├── .gitignore                 # dependencies, the build, caches, .env files and data/
 ├── .mcp.json                  # Registers `prunelle mcp` stdio dev server for coding agents
 ├── AGENTS.md                  # Points coding agents at node_modules/prunelle/llms.txt
 ├── prunelle.config.ts         # Shared site, lang, security, consent, and plugins
