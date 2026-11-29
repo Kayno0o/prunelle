@@ -4,6 +4,8 @@ import { afterAll, describe, expect, it, spyOn } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { normalizeConsentConfig } from '../src/server/consent'
+import { sanitizeMarkdownHtml } from '../src/server/sanitize-html'
 import { KEEP_SCROLL_SCRIPT } from '../src/ssr/navigation'
 import { testApp } from '../src/test/index'
 
@@ -198,5 +200,22 @@ describe('#176 streamed <Suspense> <Head> warning and data-pru-keep-scroll', () 
     const html = await res.text()
     expect(html).toContain('data-pru-keep-scroll="feed"')
     expect(html).toContain(`<script>${KEEP_SCROLL_SCRIPT}</script></body>`)
+  })
+})
+
+describe('#175 reserved consent category names and HTML sanitizer closing tags / stray <', () => {
+  it('refuses consent categories named redirect, action, or categories in normalizeConsentConfig', () => {
+    expect(() => normalizeConsentConfig({ categories: ['analytics', 'redirect'] })).toThrow(/^prunelle: .*redirect/)
+    expect(() => normalizeConsentConfig({ categories: ['analytics', 'action'] })).toThrow(/^prunelle: .*action/)
+    expect(() => normalizeConsentConfig({ categories: ['categories'] })).toThrow(/^prunelle: .*categories/)
+    expect(() => normalizeConsentConfig({ categories: { analytics: 'Analytics', redirect: 'Redirect' } })).toThrow(/^prunelle: .*redirect/)
+  })
+
+  it('drops unopened closing tags and escapes stray < that do not start a tag', () => {
+    expect(sanitizeMarkdownHtml('x</div></main></section><p>y</p>')).toBe('x<p>y</p>')
+    expect(sanitizeMarkdownHtml('<div><p>ok</p></div></div>')).toBe('<div><p>ok</p></div>')
+    expect(sanitizeMarkdownHtml('<p>a <3 b</p><p>c > d</p>')).toBe('<p>a &lt;3 b</p><p>c > d</p>')
+    expect(sanitizeMarkdownHtml('<p>x < y and z <= 5</p>')).toBe('<p>x &lt; y and z &lt;= 5</p>')
+    expect(sanitizeMarkdownHtml('trailing <unclosed')).toBe('trailing &lt;unclosed')
   })
 })

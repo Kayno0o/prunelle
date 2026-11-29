@@ -75,6 +75,8 @@ export function normalizeConsentConfig(config: ConsentConfig | undefined): Norma
       continue
     if (name.includes(',') || name.includes(':'))
       throw new Error(`prunelle: consent category "${name}" cannot contain "," or ":"`)
+    if (name === 'action' || name === 'redirect' || name === 'categories')
+      throw new Error(`prunelle: consent category "${name}" is reserved by the consent form; choose another category name.`)
     categorySet.add(name)
     categories.push(name)
     labels[name] = given[item]?.trim() || name
@@ -246,7 +248,7 @@ async function parseConsentSubmission(
 
   const listed = new Set(form.getAll('categories').filter((v): v is string => typeof v === 'string'))
   for (const cat of config.categories) {
-    if (listed.has(cat) || isTruthyFormValue(form.get(cat)))
+    if (listed.has(cat) || (cat !== 'action' && cat !== 'redirect' && cat !== 'categories' && isTruthyFormValue(form.get(cat))))
       granted.add(cat)
   }
   return { ok: true, granted, redirect }

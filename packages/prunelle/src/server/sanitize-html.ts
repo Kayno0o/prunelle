@@ -216,10 +216,13 @@ function findTagEndOffset(html: string, start: number): number {
   return -1
 }
 
+const VOID_TAGS = new Set(['br', 'hr', 'img', 'source', 'col', 'wbr', 'input'])
+
 function sanitizePass(html: string, slotPrefixes: AllowedSlotPrefixes): string {
   let out = ''
   let i = 0
   const len = html.length
+  const openStack: string[] = []
 
   while (i < len) {
     const lt = html.indexOf('<', i)
@@ -247,18 +250,22 @@ function sanitizePass(html: string, slotPrefixes: AllowedSlotPrefixes): string {
     if (isClosing)
       pos++
 
-    const nameStart = pos
-    while (pos < len && /[A-Za-z0-9:-]/.test(html[pos]!)) pos++
-    const tagName = html.slice(nameStart, pos).toLowerCase()
-    if (!tagName) {
+    if (pos >= len || !/[A-Za-z]/.test(html[pos]!)) {
       out += '&lt;'
       i = lt + 1
       continue
     }
+    const nameStart = pos
+    pos++
+    while (pos < len && /[A-Za-z0-9:-]/.test(html[pos]!)) pos++
+    const tagName = html.slice(nameStart, pos).toLowerCase()
 
     const tagEnd = findTagEndOffset(html, pos)
-    if (tagEnd === -1)
-      break
+    if (tagEnd === -1) {
+      out += '&lt;'
+      i = lt + 1
+      continue
+    }
 
     const attrSrc = html.slice(pos, tagEnd)
     const selfClosing = !isClosing && /\/\s*$/.test(attrSrc)
@@ -278,8 +285,13 @@ function sanitizePass(html: string, slotPrefixes: AllowedSlotPrefixes): string {
       continue
 
     if (isClosing) {
-      if (tagName !== 'input' && tagName !== 'br' && tagName !== 'hr' && tagName !== 'img')
-        out += `</${tagName}>`
+      if (VOID_TAGS.has(tagName))
+        continue
+      const openIdx = openStack.lastIndexOf(tagName)
+      if (openIdx === -1)
+        continue
+      openStack.length = openIdx
+      out += `</${tagName}>`
       continue
     }
 
@@ -291,6 +303,8 @@ function sanitizePass(html: string, slotPrefixes: AllowedSlotPrefixes): string {
 
     const safeParts = sanitizeAttributes(tagName, rawAttrs, slotPrefixes)
     const attrOut = safeParts.length > 0 ? ` ${safeParts.join(' ')}` : ''
+    if (!selfClosing && !VOID_TAGS.has(tagName))
+      openStack.push(tagName)
     out += selfClosing ? `<${tagName}${attrOut} />` : `<${tagName}${attrOut}>`
   }
 
