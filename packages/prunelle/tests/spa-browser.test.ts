@@ -306,14 +306,37 @@ describe('#232 back between two hashes of one page restores the scroll saved for
     expect(await page.evaluate('window.__marker')).toBe(1)
   }, 30_000)
 
-  it('leaves an entry that saved no scroll alone, without an error', async () => {
+  it('returns to y = 0 on Back after clicking a #hash link from initial load without scrolling (#299)', async () => {
     const page = await open('/a')
     await click(page, 'to-bottom')
-    await page.waitFor(() => location.hash === '#bottom')
+    await page.waitFor(() => location.hash === '#bottom' && window.scrollY > 600)
     await page.evaluate('history.back()')
     await page.waitFor(() => location.hash === '')
-    await Bun.sleep(200)
+    await page.waitFor(() => Math.round(window.scrollY) === 0)
+    expect(await page.evaluate('Math.round(window.scrollY)')).toBe(0)
     expect(page.errors).toEqual([])
+  }, 30_000)
+
+  it('saves scroll before an immediate #hash click (< 150 ms) and falls back on unsaved same-page popstate (#299)', async () => {
+    const page = await open('/a')
+    await page.evaluate('window.scrollTo(0, 350); document.getElementById("to-bottom").click()')
+    await page.waitFor(() => location.hash === '#bottom' && window.scrollY > 600)
+    await page.evaluate('history.back()')
+    await page.waitFor(() => location.hash === '')
+    await page.waitFor(() => Math.round(window.scrollY) === 350)
+    expect(await page.evaluate('Math.round(window.scrollY)')).toBe(350)
+
+    // Programmatic hash change leaves the prior entry without __pruScroll: Back falls back to y = 0 and Forward to #bottom.
+    const fresh = await open('/a')
+    await fresh.evaluate('location.hash = "#bottom"')
+    await fresh.waitFor(() => location.hash === '#bottom' && window.scrollY > 600)
+    await fresh.evaluate('history.back()')
+    await fresh.waitFor(() => location.hash === '')
+    await fresh.waitFor(() => Math.round(window.scrollY) === 0)
+    expect(await fresh.evaluate('Math.round(window.scrollY)')).toBe(0)
+    await fresh.evaluate('history.forward()')
+    await fresh.waitFor(() => location.hash === '#bottom' && window.scrollY > 600)
+    expect(fresh.errors).toEqual([])
   }, 30_000)
 })
 

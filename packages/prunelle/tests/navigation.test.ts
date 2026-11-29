@@ -1,3 +1,4 @@
+import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { afterAll, describe, expect, it } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -129,5 +130,83 @@ describe('a marked panel keeps its scroll across page loads: the script, its CSP
     expect(() => keepScrollTag('<ul data-pru-keep-scroll="side"></ul><div data-pru-keep-scroll="side"></div>')).toThrow(/^prunelle: data-pru-keep-scroll="side" is on two elements of one page: give each panel its own key\.$/)
     expect(keepScrollTag('<ul data-pru-keep-scroll="side"></ul><div data-pru-keep-scroll="main"></div>')).toContain('<script>')
     expect(keepScrollTag('<p>none</p>')).toBe('')
+  })
+})
+
+describe('spa same-page #hash scroll saving and popstate fallback (#299)', () => {
+  it('saves scroll before same-page #hash clicks and falls back to hash target or (0, 0) on same-page popstate', async () => {
+    GlobalRegistrator.register({ url: 'http://localhost/a' })
+    try {
+      document.body.innerHTML = '<main><a id="to-bottom" href="#bottom">Bottom</a><h2 id="bottom">Bottom</h2></main>'
+      let currentY = 0
+      const scrollCalls: Array<[number, number]> = []
+      const replaced: Array<{ href: string, y: number | undefined }> = []
+      let scrolledIntoView = 0
+      Object.defineProperty(window, 'scrollY', {
+        configurable: true,
+        get: () => currentY,
+      })
+      window.scrollTo = ((x: number | ScrollToOptions, y?: number) => {
+        const nextY = typeof x === 'number' ? (y ?? 0) : (x.top ?? 0)
+        const nextX = typeof x === 'number' ? x : (x.left ?? 0)
+        currentY = nextY
+        scrollCalls.push([nextX, nextY])
+      }) as typeof window.scrollTo
+      const origReplaceState = history.replaceState.bind(history)
+      history.replaceState = ((state: unknown, unused: string, url?: string | URL | null) => {
+        const scroll = typeof state === 'object' && state !== null ? (state as { __pruScroll?: { y?: number } }).__pruScroll : undefined
+        replaced.push({ href: location.href, y: scroll?.y })
+        return origReplaceState(state, unused, url)
+      }) as typeof history.replaceState
+      const bottom = document.getElementById('bottom')!
+      bottom.scrollIntoView = () => {
+        scrolledIntoView++
+        currentY = 900
+      }
+
+      // Use a distinct query string so client.ts registers its listeners on this test's fresh Happy-DOM window even when other test files already imported it.
+      await import(`../../plugin-spa/src/client.ts?spa299=${Date.now()}`)
+      expect(history.scrollRestoration).toBe('manual')
+
+      const link = document.getElementById('to-bottom')!
+      // Clicking a same-page #hash link at y=0 (without scrolling first) saves y=0 on /a before default hash nav pushes /a#bottom.
+      const clickAtZero = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })
+      link.dispatchEvent(clickAtZero)
+      expect(clickAtZero.defaultPrevented).toBe(false)
+      expect(replaced).toEqual([{ href: 'http://localhost/a', y: 0 }])
+      expect(location.hash).toBe('#bottom')
+
+      // Scrolling and immediately clicking #bottom (< 150ms debounce) saves the current scroll offset synchronously.
+      origReplaceState(null, '', '/a')
+      replaced.length = 0
+      currentY = 350
+      document.dispatchEvent(new Event('scroll'))
+      link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }))
+      expect(replaced).toEqual([{ href: 'http://localhost/a', y: 350 }])
+
+      // Same-page popstate with no saved scroll (e.g. initial entry / programmatic hash) falls back to (0, 0) when hash is empty.
+      currentY = 900
+      scrollCalls.length = 0
+      origReplaceState(null, '', '/a')
+      window.dispatchEvent(new PopStateEvent('popstate', { state: null }))
+      expect(scrollCalls).toEqual([[0, 0]])
+      expect(currentY).toBe(0)
+
+      // Same-page popstate with no saved scroll and a #hash falls back to scrolling the target element into view.
+      origReplaceState(null, '', '/a#bottom')
+      window.dispatchEvent(new PopStateEvent('popstate', { state: null }))
+      expect(scrolledIntoView).toBe(1)
+      expect(currentY).toBe(900)
+
+      // Same-page popstate with saved scroll restores the saved offset.
+      scrollCalls.length = 0
+      origReplaceState({ __pruScroll: { y: 350, k: {} } }, '', '/a')
+      window.dispatchEvent(new PopStateEvent('popstate', { state: { __pruScroll: { y: 350, k: {} } } }))
+      expect(scrollCalls).toEqual([[0, 350]])
+      expect(currentY).toBe(350)
+    }
+    finally {
+      await GlobalRegistrator.unregister()
+    }
   })
 })

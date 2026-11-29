@@ -105,6 +105,25 @@ function resolveSuspenseTemplates(doc: Document): void {
   }
 }
 
+function scrollToHash(hash: string): HTMLElement | null {
+  if (hash.length > 1) {
+    let id = hash.slice(1)
+    try {
+      id = decodeURIComponent(id)
+    }
+    catch {
+      // Malformed percent-encoding in hash: use the raw fragment id.
+    }
+    const anchor = document.getElementById(id)
+    if (anchor !== null) {
+      anchor.scrollIntoView()
+      return anchor
+    }
+  }
+  window.scrollTo(0, 0)
+  return null
+}
+
 // Focus goes where a full page load would start it: the section a hash names, else the main landmark.
 function focusPrimaryLandmark(anchor: HTMLElement | null): void {
   const target = anchor ?? document.querySelector<HTMLElement>('main') ?? document.querySelector<HTMLElement>('h1')
@@ -361,26 +380,10 @@ export async function navigate(url: string, push = true, restore?: EntryScroll, 
       }
 
       let anchor: HTMLElement | null = null
-      if (restore !== undefined) {
+      if (restore !== undefined)
         restoreScroll(restore)
-      }
-      else if (hash.length > 1) {
-        let anchorId = hash.slice(1)
-        try {
-          anchorId = decodeURIComponent(anchorId)
-        }
-        catch {
-          // Malformed percent-encoding in hash: use the raw fragment id.
-        }
-        anchor = document.getElementById(anchorId)
-        if (anchor !== null)
-          anchor.scrollIntoView()
-        else
-          window.scrollTo(0, 0)
-      }
-      else {
-        window.scrollTo(0, 0)
-      }
+      else
+        anchor = scrollToHash(hash)
 
       focusPrimaryLandmark(anchor)
       announce(document.title)
@@ -417,8 +420,10 @@ if (typeof document !== 'undefined') {
     const url = isEligibleLink(link)
     if (url === undefined)
       return
-    if (url.pathname === location.pathname && url.search === location.search && url.hash)
+    if (url.pathname === location.pathname && url.search === location.search && url.hash) {
+      saveScroll()
       return
+    }
 
     event.preventDefault()
     void navigate(url.href, true)
@@ -453,6 +458,8 @@ if (typeof document !== 'undefined') {
       const saved = entryScroll(st)
       if (saved !== undefined)
         restoreScroll(saved)
+      else
+        scrollToHash(location.hash)
       return
     }
     // Only same-document region swaps belong to regions(); cross-document entries (even with __pruIdx) belong to spa().
