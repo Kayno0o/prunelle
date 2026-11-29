@@ -45,7 +45,7 @@ Any unknown key fails `prunelle check`, `prunelle dev`, and `prunelle build`, na
 | `routeCache` | `{ maxEntries: 500, maxBytes: 33554432 }` | Bounded in-memory LRU cache for routes exporting `cache` (`false` to disable). |
 | `autoPrerender` | `false` | Automatically prerender static pages that read nothing from the request or clock. |
 | `consent` | `undefined` | CNIL/RGPD consent categories, cookie name (`'pru_consent'`), retention (`180` days), and `POST` endpoint (`'/_pru/consent'`). |
-| `compliance` | `undefined` | French web law check overrides (`{ ignore?, publicBody?, legalNotice? }`). See [Compliance & Consent](/docs/core/compliance-and-consent). |
+| `compliance` | `undefined` | French web law check overrides (`{ ignore?, publicBody?, legalNotice?, privacyNotice? }`). See [Compliance & Consent](/docs/core/compliance-and-consent). |
 | `streamTimeout` | `30000` | Milliseconds a `<Suspense>` boundary may wait before failing. |
 | `compress` | `true` (prod) / `false` (dev) | Serves precompressed `.br`/`.gz` sidecars and compresses dynamic or streamed responses on the fly (zstd, gzip). |
 | `healthCheck` | `undefined` | Check function or named map evaluated on `GET /_pru/health` (`503` on failure). |

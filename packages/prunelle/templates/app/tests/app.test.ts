@@ -20,7 +20,12 @@ describe('__APP_NAME__', () => {
 
     const login = await app.get('/login')
     expect(login.status).toBe(200)
-    expect(await login.text()).toContain('/auth/signin')
+    const loginHtml = await login.text()
+    expect(loginHtml).toContain('/auth/signin')
+    expect(loginHtml).toContain('href="/privacy"')
+
+    const privacy = await app.get('/privacy')
+    expect(privacy.status).toBe(200)
     expect(app.errors).toEqual([])
   })
 

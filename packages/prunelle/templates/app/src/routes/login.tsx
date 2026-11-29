@@ -24,6 +24,7 @@ export default function LoginPage() {
               <input type="hidden" name="redirect" value="/dashboard" />
               <Field id="up-email" label="Email" required><input id="up-email" name="email" type="email" required /></Field>
               <Field id="up-pass" label="Password" hint="Min 12 characters" required><input id="up-pass" name="password" type="password" minlength="12" required /></Field>
+              <p class="form-note">Your email is used only to run your account. <a href="/privacy">How your data is handled</a></p>
               <Button type="submit" tone="accent">Create account</Button>
             </Stack>
           </form>

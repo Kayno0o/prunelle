@@ -374,12 +374,16 @@ describe('Milestone 4: prunelle new scaffolder & prunelle check validator', () =
       const { files } = scaffoldProject(dir, { template })
       linkPrunelle(dir)
 
-      // The legal notice ships with placeholders only its publisher can fill in, so a fresh app warns about them and nothing else.
+      // The legal notice, and the app template's privacy notice, ship with placeholders only their publisher can fill in, so a fresh app warns about them and nothing else.
       const checked = await checkProject(dir, { skipTypecheck: true })
       expect(checked).toMatchObject({ ok: true, errors: [] })
-      expect(checked.warnings).toHaveLength(1)
+      expect(checked.warnings).toHaveLength(template === 'app' ? 2 : 1)
       expect(checked.warnings[0]).toStartWith('src/routes/legal.tsx:13:')
       expect(checked.warnings[0]).toContain('[lcen/legal-notice]')
+      if (template === 'app') {
+        expect(checked.warnings[1]).toStartWith('src/routes/privacy.tsx:13:')
+        expect(checked.warnings[1]).toContain('[rgpd/privacy-notice]')
+      }
       expect((await build({ root: dir })).routes.map(r => r.path)).toContain('/')
       const json = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { name: string, scripts: Record<string, string>, dependencies: Record<string, string>, devDependencies: Record<string, string> }
       expect(json.name).toBe('my-app')

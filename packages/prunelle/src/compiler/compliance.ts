@@ -26,6 +26,7 @@ import { formatDiagnostic, formatLoc, getLineStarts, isComponentTag, jsxTagName,
 export type ComplianceRule =
   | RgaaJsxRule
   | 'rgpd/third-party-url'
+  | 'rgpd/privacy-notice'
   | 'lcen/legal-notice'
   | 'rgaa/accessibility-statement'
 
@@ -36,11 +37,14 @@ export interface ComplianceConfig {
   publicBody?: boolean | undefined
   /** Custom route path for the legal notice page, or `false` to silence `lcen/legal-notice`. */
   legalNotice?: string | false | undefined
+  /** Custom route path for the privacy notice page, or `false` to silence `rgpd/privacy-notice`. */
+  privacyNotice?: string | false | undefined
 }
 
 const COMPLIANCE_RULES = new Set<ComplianceRule>([
   ...RGAA_JSX_RULES,
   'rgpd/third-party-url',
+  'rgpd/privacy-notice',
   'lcen/legal-notice',
   'rgaa/accessibility-statement',
 ])
@@ -51,9 +55,16 @@ const THIRD_PARTY_SRCSET_TAGS = new Set(['img', 'source'])
 const INLINE_MAP_METHODS = new Set(['map', 'flatMap'])
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]', '0.0.0.0'])
 const DEFAULT_LEGAL_PATHS = new Set(['/mentions-legales', '/legal', '/legal-notice', '/imprint', '/impressum', '/cgu', '/cgv'])
+const DEFAULT_PRIVACY_PATHS = new Set(['/privacy', '/privacy-policy', '/confidentialite', '/politique-de-confidentialite', '/donnees-personnelles', '/datenschutz'])
+// An <input> collecting an email or a phone number, by its type or its name.
+const PERSONAL_DATA_INPUT_RE = /<input\b[^>]*?\b(?:type=["'](?:email|tel)["']|name=["'](?:email|phone|tel)["'])/
 const ACCESSIBILITY_PATHS = new Set(['/accessibilite', '/accessibility', '/declaration-accessibilite', '/accessibility-statement'])
-// The marker the `prunelle new` legal notice template puts in front of every detail the publisher must supply.
-const LEGAL_PLACEHOLDER = '[to fill in'
+// The marker the `prunelle new` legal and privacy notices put in front of every detail the publisher must supply.
+const TEMPLATE_PLACEHOLDER = '[to fill in'
+
+interface NoticeDetails { rule: ComplianceRule, page: string, law: string }
+const LEGAL_NOTICE_DETAILS: NoticeDetails = { rule: 'lcen/legal-notice', page: 'legal notice', law: 'French law (LCEN art. 1-1) requires the publisher\'s identity, address and phone, the publication director and the host\'s name, address and phone' }
+const PRIVACY_NOTICE_DETAILS: NoticeDetails = { rule: 'rgpd/privacy-notice', page: 'privacy notice', law: 'the RGPD (art. 13) requires the controller\'s identity and contact, the purposes and legal basis, the retention periods, the recipients and the rights of the people concerned' }
 const LOCALE_PREFIX_RE = /^\/(?:[a-z]{2}(?:-[a-z]{2})?|:[a-z_]\w*(?:=[^/]+)?\??|\[\[?[^\]]+\]\]?)(\/.+)$/i
 
 const LINE_IGNORE_RE = /(?:^|[\s{;(,])\/\/\s*prunelle-ignore(-file)?[ \t]+([^\r\n]+)/g
@@ -121,6 +132,8 @@ function isIgnoredAt(ignores: IgnoreMap, rule: ComplianceRule, offset: number): 
 
 export function isRuleIgnored(rule: ComplianceRule, compliance?: ComplianceConfig | undefined): boolean {
   if (rule === 'lcen/legal-notice' && compliance?.legalNotice === false)
+    return true
+  if (rule === 'rgpd/privacy-notice' && compliance?.privacyNotice === false)
     return true
   return compliance?.ignore?.includes(rule) === true
 }
@@ -485,12 +498,18 @@ function stripLocalePrefix(normalizedPath: string): string {
   return m !== null ? m[1]! : normalizedPath
 }
 
-function isLegalNoticePath(routePath: string, compliance: ComplianceConfig | undefined): boolean {
+function matchesNoticePath(routePath: string, custom: string | false | undefined, defaults: ReadonlySet<string>): boolean {
   const path = normalizePath(routePath)
-  const custom = typeof compliance?.legalNotice === 'string' ? normalizePath(compliance.legalNotice) : undefined
-  if (custom !== undefined)
-    return path === custom || stripLocalePrefix(path) === custom
-  return DEFAULT_LEGAL_PATHS.has(path) || DEFAULT_LEGAL_PATHS.has(stripLocalePrefix(path))
+  const bare = stripLocalePrefix(path)
+  if (typeof custom === 'string') {
+    const wanted = normalizePath(custom)
+    return path === wanted || bare === wanted
+  }
+  return defaults.has(path) || defaults.has(bare)
+}
+
+function isLegalNoticePath(routePath: string, compliance: ComplianceConfig | undefined): boolean {
+  return matchesNoticePath(routePath, compliance?.legalNotice, DEFAULT_LEGAL_PATHS)
 }
 
 /** Checks project-level LCEN legal notice and RGAA accessibility statement routes. */
@@ -529,20 +548,20 @@ export interface ProjectComplianceInput {
   site?: string | undefined
 }
 
-/** Collects project-level CSS third-party URL warnings and LCEN/RGAA route warnings for `prunelle check` and production `prunelle build`. */
+/** Collects project-level CSS third-party URL warnings and the LCEN, RGPD and RGAA notice warnings for `prunelle check` and production `prunelle build`. */
 export function collectProjectComplianceWarnings(input: ProjectComplianceInput): string[] {
   const { root, srcDir, routesDir, routeFiles, analyses, compliance, site } = input
   const warnings: string[] = []
 
-  if (existsSync(srcDir)) {
-    const cssFiles = walkFiles(srcDir, {
-      skipDir: name => name === 'node_modules' || name === 'dist' || name.startsWith('.'),
-      keep: entry => entry.name.endsWith('.css'),
-    }).sort()
-    for (const cssFile of cssFiles) {
-      const code = readFileSync(cssFile, 'utf8')
-      warnings.push(...checkCssCompliance(relPosix(root, cssFile), code, compliance, site))
-    }
+  const srcFiles = existsSync(srcDir)
+    ? walkFiles(srcDir, {
+        skipDir: name => name === 'node_modules' || name === 'dist' || name.startsWith('.'),
+        keep: entry => entry.name.endsWith('.css') || entry.name.endsWith('.tsx'),
+      }).sort()
+    : []
+  for (const cssFile of srcFiles.filter(file => file.endsWith('.css'))) {
+    const code = readFileSync(cssFile, 'utf8')
+    warnings.push(...checkCssCompliance(relPosix(root, cssFile), code, compliance, site))
   }
 
   const pagePaths: string[] = []
@@ -555,16 +574,34 @@ export function collectProjectComplianceWarnings(input: ProjectComplianceInput):
     const routePath = fileToRoutePath(routesDir, file)
     pagePaths.push(routePath)
     if (isLegalNoticePath(routePath, compliance) && !isRuleIgnored('lcen/legal-notice', compliance))
-      warnings.push(...legalPlaceholderWarnings(relPosix(root, file), readFileSync(file, 'utf8')))
+      warnings.push(...placeholderWarnings(relPosix(root, file), readFileSync(file, 'utf8'), LEGAL_NOTICE_DETAILS))
+    if (matchesNoticePath(routePath, compliance?.privacyNotice, DEFAULT_PRIVACY_PATHS) && !isRuleIgnored('rgpd/privacy-notice', compliance))
+      warnings.push(...placeholderWarnings(relPosix(root, file), readFileSync(file, 'utf8'), PRIVACY_NOTICE_DETAILS))
   }
   warnings.push(...checkRouteCompliance(pagePaths, compliance))
+  if (!isRuleIgnored('rgpd/privacy-notice', compliance) && !pagePaths.some(p => matchesNoticePath(p, compliance?.privacyNotice, DEFAULT_PRIVACY_PATHS)))
+    warnings.push(...privacyNoticeWarnings(root, srcFiles.filter(file => file.endsWith('.tsx')), compliance?.privacyNotice))
   return warnings
 }
 
+// One warning, at the first form field collecting an email or a phone number: a single privacy page covers every form.
+function privacyNoticeWarnings(root: string, tsxFiles: readonly string[], custom: string | false | undefined): string[] {
+  for (const file of tsxFiles) {
+    const code = readFileSync(file, 'utf8')
+    const match = PERSONAL_DATA_INPUT_RE.exec(code)
+    if (match === null)
+      continue
+    const relFile = relPosix(root, file)
+    const expected = typeof custom === 'string' ? normalizePath(custom) : '/privacy (or /confidentialite)'
+    return [formatDiagnostic(formatLoc(relFile, code, match.index), `[rgpd/privacy-notice] ${relFile} collects an email or a phone number but the app has no privacy notice route: RGPD art. 13 requires telling people, as their data is collected, who processes it, why, for how long and what their rights are; add ${expected} and link it beside the form, set compliance.privacyNotice, or silence with compliance: { privacyNotice: false }.`, 'warning')]
+  }
+  return []
+}
+
 // One warning for the first unfilled detail: the publisher fills them all in one pass.
-function legalPlaceholderWarnings(relFile: string, code: string): string[] {
-  const offset = code.indexOf(LEGAL_PLACEHOLDER)
+function placeholderWarnings(relFile: string, code: string, notice: NoticeDetails): string[] {
+  const offset = code.indexOf(TEMPLATE_PLACEHOLDER)
   if (offset === -1)
     return []
-  return [formatDiagnostic(formatLoc(relFile, code, offset), `[lcen/legal-notice] The legal notice still holds "${LEGAL_PLACEHOLDER} ...]" placeholders: French law (LCEN art. 1-1) requires the publisher's identity, address and phone, the publication director and the host's name, address and phone; replace every placeholder in ${relFile}.`, 'warning')]
+  return [formatDiagnostic(formatLoc(relFile, code, offset), `[${notice.rule}] The ${notice.page} still holds "${TEMPLATE_PLACEHOLDER} ...]" placeholders: ${notice.law}; replace every placeholder in ${relFile}.`, 'warning')]
 }

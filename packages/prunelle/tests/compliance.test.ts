@@ -626,6 +626,42 @@ describe('Silencing comments and project-level checks (LCEN, RGAA publicBody, si
     // Another page quoting the marker is not the legal notice.
     expect(await project('', 'info/help.tsx', '<p>[to fill in: anything]</p>')).toHaveLength(1)
   })
+
+  test('warns on a form collecting an email or phone number while the app has no privacy notice route', async () => {
+    const project = async (config: string, files: Record<string, string>) => {
+      const dir = makeTemp('prunelle-compliance-privacy-')
+      if (config !== '')
+        writeFileSync(join(dir, 'prunelle.config.ts'), config)
+      const all: Record<string, string> = { 'src/routes/legal.tsx': 'export default function Legal() { return <h1>Legal</h1> }\n', ...files }
+      for (const [file, code] of Object.entries(all)) {
+        mkdirSync(join(dir, file, '..'), { recursive: true })
+        writeFileSync(join(dir, file), code)
+      }
+      return (await checkProject(dir, { skipTypecheck: true })).warnings
+    }
+    const form = (input: string) => `export default function Page() {\n  return (\n    <form method="post">\n      <label>Field ${input}</label>\n    </form>\n  )\n}\n`
+    const privacy = 'export default function Privacy() { return <h1>Privacy</h1> }\n'
+
+    const email = await project('', { 'src/routes/signup.tsx': form('<input name="email" type="email" required />') })
+    expect(email).toHaveLength(1)
+    expect(email[0]).toContain('src/routes/signup.tsx:4:')
+    expect(email[0]).toContain('[rgpd/privacy-notice]')
+
+    expect(await project('', { 'src/routes/contact.tsx': form('<input name="mobile" type="tel" />') })).toHaveLength(1)
+    expect(await project('', { 'src/routes/index.tsx': 'export default function Home() { return <h1>Hi</h1> }\n', 'src/components/Newsletter.tsx': form('<input type="email" name="address" />') })).toHaveLength(1)
+    expect(await project('', { 'src/routes/search.tsx': form('<input type="search" name="q" />') })).toEqual([])
+    expect(await project('', { 'src/routes/signup.tsx': form('<input type="email" name="email" />'), 'src/routes/privacy.tsx': privacy })).toEqual([])
+    expect(await project('', { 'src/routes/signup.tsx': form('<input type="email" name="email" />'), 'src/routes/confidentialite.tsx': privacy })).toEqual([])
+    expect(await project(`export default { compliance: { privacyNotice: '/info/donnees' } }\n`, { 'src/routes/signup.tsx': form('<input type="email" name="email" />'), 'src/routes/info/donnees.tsx': privacy })).toEqual([])
+    expect(await project(`export default { compliance: { privacyNotice: '/info/donnees' } }\n`, { 'src/routes/signup.tsx': form('<input type="email" name="email" />'), 'src/routes/privacy.tsx': privacy })).toHaveLength(1)
+    expect(await project(`export default { compliance: { privacyNotice: false } }\n`, { 'src/routes/signup.tsx': form('<input type="email" name="email" />') })).toEqual([])
+
+    const unfilled = await project('', { 'src/routes/privacy.tsx': 'export default function Privacy() {\n  return <p>Write to [to fill in: a contact email].</p>\n}\n' })
+    expect(unfilled).toHaveLength(1)
+    expect(unfilled[0]).toContain('src/routes/privacy.tsx:2:')
+    expect(unfilled[0]).toContain('[rgpd/privacy-notice] The privacy notice still holds')
+    expect(await project(`export default { compliance: { privacyNotice: false } }\n`, { 'src/routes/privacy.tsx': 'export default function Privacy() { return <p>[to fill in: contact]</p> }\n' })).toEqual([])
+  })
 })
 
 describe('One-declaration CNIL/RGPD consent gating (#3573)', () => {

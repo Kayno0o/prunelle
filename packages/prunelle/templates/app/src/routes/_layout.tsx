@@ -25,6 +25,12 @@ export default function Layout({ children, locals }: LayoutProps) {
             : <Button href="/login" variant="outline" size="sm">Sign in</Button>}
         </header>
         <main>{children}</main>
+        <footer class="site-footer">
+          <Cluster>
+            <a href="/legal">Legal notice</a>
+            <a href="/privacy">Privacy</a>
+          </Cluster>
+        </footer>
       </div>
       <Toaster />
     </>
