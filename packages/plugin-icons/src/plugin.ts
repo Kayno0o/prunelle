@@ -13,7 +13,8 @@ import { definePlugin } from 'prunelle/config'
 import { iconData } from './icon-data'
 import { iconProblem } from './diagnose'
 import { iconsFind } from './find'
-import { installedPrefixes, isSetPrefix, setFile } from './sets'
+import { licenceProblem } from './licence'
+import { installedPrefixes, isSetPrefix, setFile, setInfo } from './sets'
 import { readSvgDir } from './svg-dir'
 
 const ICON_SPEC_RE = /^~icons\/([^/]+)\/(.+)$/
@@ -122,7 +123,9 @@ export function icons(options: IconsPluginOptions = {}): PrunellePlugin {
         for (const [name, problem] of (await lookup.dirSet(prefix))?.problems ?? [])
           ctx.error(`${relative(ctx.root, join(lookup.dirs.get(prefix)!, `${name}.svg`))}:1:1: error: @prunellejs/icons: this file ${problem}.`)
       }
-      for (const file of new Bun.Glob('src/**/*.{ts,tsx,mts}').scanSync({ cwd: ctx.root })) {
+      // Where each installed set is first imported, for the one warning its licence may need.
+      const firstImport = new Map<string, string>()
+      for (const file of [...new Bun.Glob('src/**/*.{ts,tsx,mts}').scanSync({ cwd: ctx.root })].sort()) {
         const code = await Bun.file(join(ctx.root, file)).text()
         const imported = importedIcons(code, file)
         for (const found of code.matchAll(ICON_IMPORT_RE)) {
@@ -133,10 +136,18 @@ export function icons(options: IconsPluginOptions = {}): PrunellePlugin {
           // A broken file is reported once above, not at each import.
           if (await fileProblem(lookup, ctx.root, prefix!, name!) !== undefined)
             continue
+          const at = `${file}:${lineAndColumn(code, found.index + found[0].length - found[2]!.length - 2)}`
           const problem = await iconProblem(prefix!, name!, '', lookup)
           if (problem !== undefined)
-            ctx.error(`${file}:${lineAndColumn(code, found.index + found[0].length - found[2]!.length - 2)}: error: @prunellejs/icons: ${problem}`)
+            ctx.error(`${at}: error: @prunellejs/icons: ${problem}`)
+          else if (!lookup.dirs.has(prefix!) && options.sets?.[prefix!] === undefined && !firstImport.has(prefix!))
+            firstImport.set(prefix!, at)
         }
+      }
+      for (const [prefix, at] of firstImport) {
+        const licence = licenceProblem(prefix, await setInfo(prefix, ctx.root))
+        if (licence !== undefined)
+          ctx.warn(`${at}: warning: [icons/licence] ${licence.detail}: ${licence.fix}.`)
       }
     },
     watchPaths: root => [...lookupIn(root).dirs.values()],

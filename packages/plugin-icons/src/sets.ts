@@ -33,6 +33,24 @@ export function setFile(prefix: string, root: string): string | undefined {
   return undefined
 }
 
+/** The metadata of an installed set: Iconify writes it beside `icons.json` as `info.json`, or under `info` in an `@iconify/json` set. */
+export interface SetInfo {
+  name?: string | undefined
+  author?: { name?: string | undefined, url?: string | undefined } | undefined
+  license?: { title?: string | undefined, spdx?: string | undefined, url?: string | undefined } | undefined
+}
+
+/** The metadata of the set `prefix` installed for the app at `root`, undefined when it is not installed or carries none. */
+export async function setInfo(prefix: string, root: string): Promise<SetInfo | undefined> {
+  const file = setFile(prefix, root)
+  if (file === undefined)
+    return undefined
+  if (basename(file) !== 'icons.json')
+    return (await Bun.file(file).json() as { info?: SetInfo }).info
+  const info = join(dirname(file), 'info.json')
+  return existsSync(info) ? await Bun.file(info).json() as SetInfo : undefined
+}
+
 /** The prefix of every set installed for the app at `root`. */
 export function installedPrefixes(root: string): string[] {
   const found = new Set<string>()

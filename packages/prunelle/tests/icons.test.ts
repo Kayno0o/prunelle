@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { iconData } from '../../plugin-icons/src/icon-data'
+import { licenceProblem } from '../../plugin-icons/src/licence'
 import { icons } from '../../plugin-icons/src/plugin'
 import { svgIcon } from '../../plugin-icons/src/svg-dir'
 import { build } from '../src/build/index'
@@ -447,6 +448,47 @@ describe('an icon or set that does not exist', () => {
 
     expect((await checkProject(root, { skipTypecheck: true })).errors.filter(error => error.includes('@prunellejs/icons')))
       .toEqual(['src/snippets.ts:4:52: error: @prunellejs/icons: no icon "gone" in set "demo". Search with prunelle icons-find <words>.'])
+  })
+})
+
+describe('the licence of an installed set (#138)', () => {
+  const under = (spdx: string | undefined): string | undefined =>
+    licenceProblem('demo', { name: 'Demo', author: { name: 'Ada' }, license: spdx === undefined ? undefined : { title: spdx, spdx } })?.detail
+
+  it('asks nothing of a set under a licence that needs no credit', () => {
+    expect(['MIT', 'Apache-2.0', 'ISC', 'BSD-3-Clause', 'OFL-1.1', 'MPL-2.0', 'CC0-1.0', 'Unlicense'].map(under)).toEqual(Array.from({ length: 8 }, () => undefined))
+  })
+
+  it('names the credit, the copyleft or the commercial ban each licence asks, the strictest first', () => {
+    expect(under('CC-BY-4.0')).toBe('the icon set "demo" (Demo) is under CC-BY-4.0, which asks for credit to Ada wherever its icons show')
+    expect(under('CC-BY-SA-4.0')).toBe('the icon set "demo" (Demo) is under CC-BY-SA-4.0, which asks that a work including its icons be shared under the same licence, crediting Ada')
+    expect(under('GPL-3.0-or-later')).toBe('the icon set "demo" (Demo) is under GPL-3.0-or-later, which asks that a work including its icons be shared under the same licence')
+    expect(under('LGPL-2.1-only')).toContain('shared under the same licence')
+    expect(under('AGPL-3.0')).toContain('shared under the same licence')
+    expect(under('CC-BY-NC-SA-4.0')).toBe('the icon set "demo" (Demo) is under CC-BY-NC-SA-4.0, which forbids commercial use')
+    expect(under('CC-BY-NC-4.0')).toBe('the icon set "demo" (Demo) is under CC-BY-NC-4.0, which forbids commercial use')
+    expect(under(undefined)).toBe('the icon set "demo" (Demo) names no licence, so nothing grants the app the use of its icons')
+    expect(licenceProblem('demo', undefined)?.detail).toBe('the icon set "demo" names no licence, so nothing grants the app the use of its icons')
+  })
+
+  it('warns in prunelle check once per installed set, at its first import, for both ways of installing one', async () => {
+    const set = (prefix: string): string => JSON.stringify({ ...DEMO, prefix })
+    const root = linkedApp({
+      'node_modules/@iconify-json/byset/icons.json': set('byset'),
+      'node_modules/@iconify-json/byset/info.json': JSON.stringify({ name: 'By Set', author: { name: 'Ada', url: 'https://ada.test' }, license: { title: 'CC BY 4.0', spdx: 'CC-BY-4.0', url: 'https://creativecommons.org/licenses/by/4.0/' } }),
+      'node_modules/@iconify-json/mitset/icons.json': set('mitset'),
+      'node_modules/@iconify-json/mitset/info.json': JSON.stringify({ name: 'MIT Set', license: { title: 'MIT', spdx: 'MIT' } }),
+      'node_modules/@iconify/json/json/gplset.json': JSON.stringify({ ...DEMO, prefix: 'gplset', info: { name: 'GPL Set', license: { title: 'GPL 3.0', spdx: 'GPL-3.0' } } }),
+      'src/routes/index.tsx': `import { Icon } from '@prunellejs/icons'\nimport a from '~icons/byset/arrow'\nimport b from '~icons/mitset/arrow'\nimport c from '~icons/gplset/arrow'\nimport d from '~icons/own/arrow'\nexport default function Home() { return <main><Icon icon={a} /><Icon icon={b} /><Icon icon={c} /><Icon icon={d} /></main> }\n`,
+      'src/routes/about.tsx': `import { Icon } from '@prunellejs/icons'\nimport a from '~icons/byset/wide'\nimport logo from '~icons/local/logo'\nexport default function About() { return <><Icon icon={a} /><Icon icon={logo} /></> }\n`,
+      'src/icons/logo.svg': '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M0 0h16v16H0z"/></svg>',
+      'prunelle.config.ts': `import { icons } from '@prunellejs/icons/plugin'\nexport default { plugins: [icons({ sets: { own: ${set('own')} } })] }\n`,
+    })
+
+    expect((await checkProject(root, { skipTypecheck: true })).warnings.filter(w => w.includes('[icons/licence]'))).toEqual([
+      'src/routes/about.tsx:2:15: warning: [icons/licence] the icon set "byset" (By Set) is under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), which asks for credit to Ada (https://ada.test) wherever its icons show: credit it, on the legal notice page for instance, or use a set under MIT or Apache-2.0.',
+      'src/routes/index.tsx:4:15: warning: [icons/licence] the icon set "gplset" (GPL Set) is under GPL 3.0, which asks that a work including its icons be shared under the same licence: check the app may be, or use a set under MIT or Apache-2.0.',
+    ])
   })
 })
 

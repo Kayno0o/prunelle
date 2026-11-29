@@ -104,6 +104,7 @@ import arrowRight from '~icons/tabler/arrow-right'
 - **Local SVGs**: Place `.svg` files in `src/icons/` and import them as `~icons/local/<name>` (each needs a `viewBox`, or `width` and `height`). Configure extra folders with `icons({ dirs: { brand: 'assets/brand' } })`. `prunelle dev` reloads edited SVGs automatically.
 - **Accessibility**: `<Icon>` forwards SVG attributes and overrides `width`, `height`, and `viewBox`. Icons with a non-blank `aria-label` or `aria-labelledby` receive `role="img"`; decorative icons receive `aria-hidden="true"`.
 - **Compile checks**: Missing icon names or sets fail `prunelle check` and `prunelle build`, suggesting the closest match.
+- **Licences**: `prunelle check` warns `[icons/licence]` at the first import of an installed set whose licence asks something of the app: a credit (CC BY, as about 50 Iconify sets are), sharing the app under the same licence (GPL, LGPL, AGPL, CC BY-SA), no commercial use (CC BY-NC), or no licence named at all. MIT, Apache, ISC, BSD, OFL, MPL, CC0 and Unlicense sets, your own folders and `icons({ sets })` never warn.
 - **Discovery (`prunelle icons-find`)**: Search installed Iconify packs and local folders by related word, typo, or prefix (`prunelle icons-find garbage` finds `~icons/tabler/trash`; use `--set <prefix>` and `--limit <n>`). Apps building their own icon picker can import `findIcons` and `relatedWords` from `@prunellejs/icons/search` (keep it server-side: it reads a ~1.7 MB word table).
 
 ## `@prunellejs/tailwind`
