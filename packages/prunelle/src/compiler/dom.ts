@@ -579,6 +579,7 @@ export function compileDom(filename: string, code: string, options: CompileDomOp
   const templates: { name: string, html: string, isSvg?: boolean }[] = []
   const delegatedEvents = new Set<string>()
   const taken = new Set(code.match(/\b_[\w$]*/g))
+  const counters = new Map<string, number>()
   let varCounter = 0
 
   const use = (name: string): string => {
@@ -586,10 +587,12 @@ export function compileDom(filename: string, code: string, options: CompileDomOp
     return `__${name}`
   }
   const freshVar = (prefix = '_e'): string => {
+    let n = counters.get(prefix) ?? 0
     let name: string
     do {
-      name = `${prefix}${varCounter++}`
+      name = `${prefix}${n++}`
     } while (taken.has(name))
+    counters.set(prefix, n)
     taken.add(name)
     return name
   }
