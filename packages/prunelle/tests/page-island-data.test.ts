@@ -51,6 +51,28 @@ export default function Page({ data }: { data: Record<string, unknown> }) {
     expect(escaped.defaultDataKeys).toBeUndefined()
   })
 
+  test('warns when an island page ships its whole load() result, until clientData picks what it sends', () => {
+    const page = (head: string, body: string, island = true) => `
+import { signal } from 'prunelle'
+${head}
+function helper(x: unknown) { return String(x) }
+export default function Page({ data }: { data: Record<string, unknown> }) {
+  ${island ? 'const n = signal(0)' : ''}
+  return ${island ? `<button onClick={() => n.value++}>${body} {n.value}</button>` : `<p>${body}</p>`}
+}
+`
+    const shipped = (code: string) => analyzeModule('src/routes/account.tsx', code).warnings.map(w => w.message).filter(m => m.includes('load() result'))
+    const load = `export async function load() { return { email: 'a@b.c', name: 'Ada' } }`
+
+    expect(shipped(page(load, '{helper(data)}'))).toEqual([
+      'prunelle compiler: the island page in src/routes/account.tsx uses `data` in a way the compiler cannot follow, so the whole load() result is sent to the browser: export `clientData` listing the keys the page reads (`export const clientData = [\'title\']`), or `(data) => data` to send all of it on purpose.',
+    ])
+    expect(shipped(page(`${load}\nexport const clientData = ['name']`, '{helper(data)}'))).toEqual([])
+    expect(shipped(page(load, '{String(data.name)}'))).toEqual([])
+    expect(shipped(page('', '{helper(data)}'))).toEqual([])
+    expect(shipped(page(load, '{helper(data)}', false))).toEqual([])
+  })
+
   test('#3629 data-keys: inner TS types, renamed keys, defaults, outer param defaults, and computed keys', () => {
     // Inner function TS type annotation `(x: { data: string }) => data.title` must NOT shadow `data`
     const tsType = analyzeModule('ts-type.tsx', `

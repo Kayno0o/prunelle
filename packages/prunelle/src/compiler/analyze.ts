@@ -589,6 +589,14 @@ export function getExprContext(analysis: ModuleAnalysis): ExprContext {
   return ctx
 }
 
+// An island page whose reads of `data` the compiler cannot follow ships the whole `load()` result, personal data it never shows included.
+function wholeLoadShippedWarning(filename: string, start: number): CompilerWarning {
+  return {
+    start,
+    message: `prunelle compiler: the island page in ${filename} uses \`data\` in a way the compiler cannot follow, so the whole load() result is sent to the browser: export \`clientData\` listing the keys the page reads (\`export const clientData = ['title']\`), or \`(data) => data\` to send all of it on purpose.`,
+  }
+}
+
 export function analyzeModule(filename: string, code: string, program: Program = parseTsx(filename, code)): ModuleAnalysis {
   const imports = scanImports(program, filename)
   const decls = scanDeclarations(program, filename, imports)
@@ -615,13 +623,17 @@ export function analyzeModule(filename: string, code: string, program: Program =
     guarded(interactivity.serverOnly.offset, () => { throw serverOnlyTagError(filename, interactivity.serverOnly!) })
 
   const cacheExport = parseCacheExport(program)
+  const hasLoadExport = decls.hasLoadExport || loadNodes.length > 0
+  const defaultDataKeys = page?.interactive === true ? analyzeDefaultDataKeys(program, decls.defaultLocal, decls.localInits) : undefined
+  if (page?.interactive === true && hasLoadExport && defaultDataKeys === undefined && !decls.exportedNames.includes('clientData'))
+    warnings.push(wholeLoadShippedWarning(filename, decls.localInits.get(decls.defaultLocal ?? '')?.start ?? page.offset ?? 0))
   return {
     filename,
     program,
     warnings,
     ...interactivity,
     hasAsyncDefault,
-    hasLoadExport: decls.hasLoadExport || loadNodes.length > 0,
+    hasLoadExport,
     hasJsx: body.hasJsx,
     jsxNodes,
     hasPrerender: decls.hasPrerender,
@@ -636,7 +648,7 @@ export function analyzeModule(filename: string, code: string, program: Program =
     asyncLocals: decls.hasAsyncDefault ? new Set([...decls.asyncLocals, decls.exportLocals.get('default') ?? 'default']) : decls.asyncLocals,
     stateExports: stateExportsOf(decls, imports.stateCallees, true),
     signalExports: stateExportsOf(decls, imports.signalCallees, false),
-    defaultDataKeys: page?.interactive === true ? analyzeDefaultDataKeys(program, decls.defaultLocal, decls.localInits) : undefined,
+    defaultDataKeys,
     exportedActions: decls.exportedActions,
     imports: imports.imports,
     dynamicImports: body.dynamicImports,

@@ -61,6 +61,8 @@ export default function PostPage({ data }: PageProps<typeof load>) {
 }
 ```
 
+When the page is an island, its `data` reaches the browser. The compiler sends only the top-level keys the page reads. When it cannot tell which keys those are, because `data` goes whole to a helper or a child component, it sends the whole `load()` result, and `prunelle build` and `prunelle check` warn. Export `clientData` to choose what is sent: a list of keys (`export const clientData = ['post']`) or a function returning it (`export const clientData = (data) => ({ title: data.post.title })`).
+
 ## API routes & `RequestContext`
 
 Export HTTP verb handlers from any `.ts` file under `src/routes/`:
