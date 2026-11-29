@@ -223,6 +223,7 @@ function createExtSchema(db: Database): void {
 interface ExtQueries {
   getTotp: Statement<TotpRow, [string]>
   upsertTotp: Statement<null, [string, string, number, number | null, number, number]>
+  advanceTotpStep: Statement<{ user_id: string }, [number, number, string, number]>
   delTotp: Statement<null, [string]>
   listRecovery: Statement<RecoveryRow, [string]>
   insertRecovery: Statement<null, [string, string, string, string, number]>
@@ -259,6 +260,7 @@ function prepareExtQueries(db: Database): ExtQueries {
   return {
     getTotp: db.query('SELECT * FROM prunelle_auth_totp WHERE user_id = ?'),
     upsertTotp: db.query('INSERT OR REPLACE INTO prunelle_auth_totp (user_id, encrypted_secret, enabled, last_used_step, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'),
+    advanceTotpStep: db.query('UPDATE prunelle_auth_totp SET last_used_step = ?, updated_at = ? WHERE user_id = ? AND enabled = 1 AND (last_used_step IS NULL OR last_used_step < ?) RETURNING user_id'),
     delTotp: db.query('DELETE FROM prunelle_auth_totp WHERE user_id = ?'),
     listRecovery: db.query('SELECT * FROM prunelle_auth_recovery_codes WHERE user_id = ? ORDER BY created_at ASC'),
     insertRecovery: db.query('INSERT INTO prunelle_auth_recovery_codes (id, user_id, code_hash, salt, created_at) VALUES (?, ?, ?, ?, ?)'),
@@ -306,7 +308,7 @@ function hasExistingExtTable(db: Database): boolean {
 
 function buildTotpAndPasskeyMethods(db: Database, ensure: () => ExtQueries): Pick<
   Required<AuthStoreExt>,
-  'getTotp' | 'setTotp' | 'deleteTotp' | 'listRecoveryCodes' | 'setRecoveryCodes' | 'consumeRecoveryCode' | 'deleteRecoveryCodes' | 'getPasskey' | 'listPasskeys' | 'createPasskey' | 'updatePasskeyUsage' | 'deletePasskey' | 'deleteUserPasskeys'
+  'getTotp' | 'setTotp' | 'advanceTotpStep' | 'deleteTotp' | 'listRecoveryCodes' | 'setRecoveryCodes' | 'consumeRecoveryCode' | 'deleteRecoveryCodes' | 'getPasskey' | 'listPasskeys' | 'createPasskey' | 'updatePasskeyUsage' | 'deletePasskey' | 'deleteUserPasskeys'
 > {
   return {
     getTotp(userId) {
@@ -314,6 +316,9 @@ function buildTotpAndPasskeyMethods(db: Database, ensure: () => ExtQueries): Pic
     },
     setTotp(record) {
       ensure().upsertTotp.run(record.userId, record.encryptedSecret, record.enabled ? 1 : 0, record.lastUsedStep ?? null, record.createdAt, record.updatedAt)
+    },
+    advanceTotpStep(userId, step, updatedAt) {
+      return ensure().advanceTotpStep.get(step, updatedAt, userId, step) !== null
     },
     deleteTotp(userId) {
       ensure().delTotp.run(userId)

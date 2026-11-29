@@ -86,6 +86,7 @@ export interface UserExportExt {
 export interface AuthStoreExt {
   getTotp?(userId: string): TotpRecord | undefined | Promise<TotpRecord | undefined>
   setTotp?(record: TotpRecord): void | Promise<void>
+  advanceTotpStep?(userId: string, step: number, updatedAt: number): boolean | Promise<boolean>
   deleteTotp?(userId: string): void | Promise<void>
   listRecoveryCodes?(userId: string): RecoveryCodeRecord[] | Promise<RecoveryCodeRecord[]>
   setRecoveryCodes?(userId: string, codes: RecoveryCodeRecord[]): void | Promise<void>
@@ -157,6 +158,14 @@ function buildMemoryTotpPasskeyMethods(state: MemoryExtState) {
     },
     setTotp(record: TotpRecord): void {
       state.totp.set(record.userId, { ...record })
+    },
+    advanceTotpStep(userId: string, step: number, updatedAt: number): boolean {
+      const rec = state.totp.get(userId)
+      if (!rec || !rec.enabled || (rec.lastUsedStep !== undefined && rec.lastUsedStep >= step))
+        return false
+      rec.lastUsedStep = step
+      rec.updatedAt = updatedAt
+      return true
     },
     deleteTotp(userId: string): void {
       state.totp.delete(userId)

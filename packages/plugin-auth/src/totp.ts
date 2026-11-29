@@ -176,8 +176,61 @@ function requireTotpStore<TUser extends AuthUser>(store: AuthStore<TUser>) {
   }
 }
 
+function createKeyedLock() {
+  const queues = new Map<string, Promise<void>>()
+  return async function withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const prev = queues.get(key) ?? Promise.resolve()
+    let release!: () => void
+    const current = new Promise<void>((resolve) => { release = resolve })
+    const tail = prev.then(() => current)
+    queues.set(key, tail)
+    await prev
+    try {
+      return await fn()
+    }
+    finally {
+      release()
+      if (queues.get(key) === tail)
+        queues.delete(key)
+    }
+  }
+}
+
+function createPendingCookieHelpers(
+  secret: () => string,
+  twoFactorCookieName: string,
+  isSecureCookie: (ctx: RequestContext) => boolean,
+): Pick<TotpManager, 'issuePendingCookie' | 'readPendingCookie' | 'clearPendingCookie'> {
+  return {
+    issuePendingCookie(ctx, userId, redirect, methods) {
+      const payload: PendingTwoFactor = {
+        userId,
+        redirect,
+        methods,
+        exp: Date.now() + PENDING_2FA_TTL_MS,
+      }
+      ctx.cookies.set(twoFactorCookieName, signPayload(secret(), payload), authCookie(isSecureCookie(ctx), Math.floor(PENDING_2FA_TTL_MS / 1000)))
+    },
+
+    readPendingCookie(ctx) {
+      const raw = ctx.cookies.get(twoFactorCookieName)
+      if (!raw)
+        return undefined
+      const parsed = verifyPayload<PendingTwoFactor>(secret(), raw)
+      if (!parsed || parsed.exp <= Date.now() || !parsed.userId)
+        return undefined
+      return parsed
+    },
+
+    clearPendingCookie(ctx) {
+      ctx.cookies.delete(twoFactorCookieName, { path: '/' })
+    },
+  }
+}
+
 export function createTotpManager<TUser extends AuthUser = AuthUser>(deps: TotpManagerDeps<TUser>): TotpManager {
   const { store, sessions, secret, twoFactorCookieName, getDefaultIssuer, isSecureCookie } = deps
+  const withUserLock = createKeyedLock()
 
   async function tryConsumeRecoveryCode(userId: string, rawCode: string): Promise<boolean> {
     const ts = requireTotpStore(store)
@@ -196,6 +249,22 @@ export function createTotpManager<TUser extends AuthUser = AuthUser>(deps: TotpM
     return false
   }
 
+  async function claimTotpStep(userId: string, encryptedSecret: string, matchedStep: number): Promise<boolean> {
+    const now = Date.now()
+    if (store.advanceTotpStep)
+      return await sessions.observeAsync(store.advanceTotpStep(userId, matchedStep, now))
+    return withUserLock(userId, async () => {
+      const ts = requireTotpStore(store)
+      const latest = await sessions.observeAsync(ts.getTotp(userId))
+      if (!latest || !latest.enabled || latest.encryptedSecret !== encryptedSecret)
+        return false
+      if (latest.lastUsedStep !== undefined && matchedStep <= latest.lastUsedStep)
+        return false
+      await sessions.observeAsync(ts.setTotp({ ...latest, lastUsedStep: matchedStep, updatedAt: now }))
+      return true
+    })
+  }
+
   async function verifyTotp(userId: string, code: string): Promise<{ valid: boolean, method?: 'totp' | 'recovery' | undefined }> {
     const ts = requireTotpStore(store)
     const record = await sessions.observeAsync(ts.getTotp(userId))
@@ -205,12 +274,8 @@ export function createTotpManager<TUser extends AuthUser = AuthUser>(deps: TotpM
     const plainSecret = await decryptSecret(secret(), record.encryptedSecret)
     const matchedStep = matchTotpStep(plainSecret, code, Date.now(), record.lastUsedStep)
     if (matchedStep !== undefined) {
-      await sessions.observeAsync(ts.setTotp({
-        ...record,
-        lastUsedStep: matchedStep,
-        updatedAt: Date.now(),
-      }))
-      return { valid: true, method: 'totp' }
+      const claimed = await claimTotpStep(userId, record.encryptedSecret, matchedStep)
+      return claimed ? { valid: true, method: 'totp' } : { valid: false }
     }
 
     if (await tryConsumeRecoveryCode(userId, code))
@@ -277,8 +342,10 @@ export function createTotpManager<TUser extends AuthUser = AuthUser>(deps: TotpM
       const result = await verifyTotp(userId, code)
       if (!result.valid)
         return false
-      await sessions.observeAsync(ts.deleteTotp(userId))
-      await sessions.observeAsync(ts.deleteRecoveryCodes(userId))
+      await withUserLock(userId, async () => {
+        await sessions.observeAsync(ts.deleteTotp(userId))
+        await sessions.observeAsync(ts.deleteRecoveryCodes(userId))
+      })
       return true
     },
 
@@ -307,28 +374,6 @@ export function createTotpManager<TUser extends AuthUser = AuthUser>(deps: TotpM
       return methods
     },
 
-    issuePendingCookie(ctx, userId, redirect, methods) {
-      const payload: PendingTwoFactor = {
-        userId,
-        redirect,
-        methods,
-        exp: Date.now() + PENDING_2FA_TTL_MS,
-      }
-      ctx.cookies.set(twoFactorCookieName, signPayload(secret(), payload), authCookie(isSecureCookie(ctx), Math.floor(PENDING_2FA_TTL_MS / 1000)))
-    },
-
-    readPendingCookie(ctx) {
-      const raw = ctx.cookies.get(twoFactorCookieName)
-      if (!raw)
-        return undefined
-      const parsed = verifyPayload<PendingTwoFactor>(secret(), raw)
-      if (!parsed || parsed.exp <= Date.now() || !parsed.userId)
-        return undefined
-      return parsed
-    },
-
-    clearPendingCookie(ctx) {
-      ctx.cookies.delete(twoFactorCookieName, { path: '/' })
-    },
+    ...createPendingCookieHelpers(secret, twoFactorCookieName, isSecureCookie),
   }
 }

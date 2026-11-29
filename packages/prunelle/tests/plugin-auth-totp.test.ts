@@ -313,4 +313,44 @@ describe('@prunellejs/auth — TOTP Second Factor & Recovery Codes (#16)', () =>
       }
     })
   }
+
+  for (const kind of ['memory', 'sqlite'] as const) {
+    test(`${kind}: concurrent verifyTotp accepts a code only once and does not undo concurrent deleteTotp (#150)`, async () => {
+      const store = kind === 'memory'
+        ? memoryAuthStore()
+        : sqliteAuthStore(join(TMP, `totp-race-${kind}.sqlite`))
+      const auth = createAuth({
+        store,
+        secret: 'totp-race-test-secret-at-least-32-bytes!',
+        requireEmailVerification: false,
+      })
+      try {
+        const u = await auth.createUser({ email: 'race@example.com', password: 'longpassword123', emailVerified: true })
+        const s = await auth.setupTotp(u.id)
+        await auth.confirmTotp(u.id, generateTotpCode(s.secret))
+
+        // 1. Concurrent verifications of the same code: exactly 1 valid, 2 refused
+        const nextCode = generateTotpCode(s.secret, Date.now() + 30_000)
+        const results = await Promise.all([1, 2, 3].map(() => auth.verifyTotp(u.id, nextCode)))
+        expect(results.filter(r => r.valid)).toHaveLength(1)
+        expect(results.filter(r => !r.valid)).toHaveLength(2)
+
+        // 2. Concurrent deleteTotp during verifyTotp must not be undone by a stale write-back
+        const u2 = await auth.createUser({ email: 'delrace@example.com', password: 'longpassword123', emailVerified: true })
+        const s2 = await auth.setupTotp(u2.id)
+        await auth.confirmTotp(u2.id, generateTotpCode(s2.secret))
+        const nextCode2 = generateTotpCode(s2.secret, Date.now() + 30_000)
+
+        const verifyPromise = auth.verifyTotp(u2.id, nextCode2)
+        // deleteTotp executes synchronously while verifyTotp is awaiting decryptSecret()
+        await store.deleteTotp!(u2.id)
+        const verifyRes = await verifyPromise
+        expect(verifyRes.valid).toBe(false)
+        expect(await store.getTotp!(u2.id)).toBeUndefined()
+      }
+      finally {
+        auth.dispose()
+      }
+    })
+  }
 })
