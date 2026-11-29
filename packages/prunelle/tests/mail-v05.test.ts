@@ -726,3 +726,35 @@ describe('#117 mail buttons fit their label and emails speak the app language', 
     expect(after.html).toContain('<html lang="en"')
   })
 })
+
+describe('#189 htmlToText / renderMail text-part fidelity', () => {
+  it('preserves angle brackets and literal entities without double-decoding in Link and Button labels', async () => {
+    const linkAngle = await renderMail(Link({ href: 'https://x.test', children: 'if a < b and c > d' }))
+    expect(linkAngle.text).toBe('if a < b and c > d (https://x.test)')
+
+    const linkEntity = await renderMail(Link({ href: 'https://x.test/?a=1&b=2', children: 'Tom &amp; Jerry' }))
+    expect(linkEntity.text).toBe('Tom &amp; Jerry (https://x.test/?a=1&b=2)')
+
+    const btnAngle = await renderMail(Button({ href: 'https://x.test/go', children: 'if a < b and c > d' }))
+    expect(btnAngle.text).toBe('if a < b and c > d (https://x.test/go)')
+
+    const btnEntity = await renderMail(Button({ href: 'https://x.test/go', children: 'Tom &amp; Jerry $&' }))
+    expect(btnEntity.text).toBe('Tom &amp; Jerry $& (https://x.test/go)')
+  })
+
+  it('separates table cells, keeps image alt text, and preserves <pre> whitespace and indentation', () => {
+    expect(htmlToText('<table><tr><td>A</td><td>B</td></tr></table>')).toBe('A B')
+    expect(htmlToText('<table><tr><th>Item</th><th>Qty</th></tr><tr><td>Book</td><td>3</td></tr></table>')).toBe('Item Qty\nBook 3')
+
+    expect(htmlToText('<img alt="Acme logo"> Hello')).toBe('Acme logo Hello')
+    expect(htmlToText('<img alt="a < b and c > d" src="/x.png"> Hello')).toBe('a < b and c > d Hello')
+    expect(htmlToText('<img alt="Tom &amp;amp; Jerry">')).toBe('Tom &amp; Jerry')
+    expect(htmlToText('<img alt="" src="/spacer.gif"> Hello')).toBe('Hello')
+    expect(htmlToText('<a href="https://acme.test"><img alt="Acme logo" src="/logo.png"></a>')).toBe('Acme logo (https://acme.test)')
+
+    expect(htmlToText('<pre>code   x\n  y</pre>')).toBe('code   x\n  y')
+    expect(htmlToText('<p>Before</p><pre><code>  if (a &lt; b &amp;&amp; c &gt; d)\n    return 1</code></pre><p>After</p>')).toBe(
+      'Before\n\n  if (a < b && c > d)\n    return 1\n\nAfter',
+    )
+  })
+})
