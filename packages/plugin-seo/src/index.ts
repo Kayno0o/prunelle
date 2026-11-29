@@ -337,6 +337,19 @@ function emitFonts(ctx: BuildPluginContext, fonts: FontEntry[]): void {
   }
 }
 
+const SAFE_SITEMAP_PATH_RE = /^\/[A-Za-z0-9\-._~/]*$/
+const XML_FORBIDDEN_RE = /[\0-\x08\v\f\x0E-\x1F\uFFFE\uFFFF\uD800-\uDFFF]/gu
+
+function encodeSitemapPath(urlPath: string): string {
+  if (SAFE_SITEMAP_PATH_RE.test(urlPath))
+    return urlPath
+  const cut = urlPath.search(/[?#]/)
+  const rawPath = (cut === -1 ? urlPath : urlPath.slice(0, cut)).replace(XML_FORBIDDEN_RE, '')
+  const suffix = cut === -1 ? '' : urlPath.slice(cut)
+  const encoded = rawPath.split('/').map(encodeURIComponent).join('/')
+  return `${encoded}${suffix}`
+}
+
 function emitSitemap(
   ctx: FinalizeBuildContext,
   site: string,
@@ -395,14 +408,14 @@ function emitSitemap(
       const { basePath } = stripLocaleFromPath(u, i18nCfg)
       const group = byBase.get(basePath) ?? []
       const alts = group
-        .map(a => `<xhtml:link rel="alternate" hreflang="${escXml(a.locale)}" href="${escXml(`${site}${a.path === '/' ? '/' : a.path}`)}"/>`)
+        .map(a => `<xhtml:link rel="alternate" hreflang="${escXml(a.locale)}" href="${escXml(`${site}${encodeSitemapPath(a.path)}`)}"/>`)
         .join('')
-      return `  <url><loc>${escXml(`${site}${u === '/' ? '/' : u}`)}</loc>${alts}</url>`
+      return `  <url><loc>${escXml(`${site}${encodeSitemapPath(u)}`)}</loc>${alts}</url>`
     })
     writeSitemaps(ctx, site, entries, ' xmlns:xhtml="http://www.w3.org/1999/xhtml"')
   }
   else {
-    writeSitemaps(ctx, site, sortedUrls.map(u => `  <url><loc>${escXml(`${site}${u === '/' ? '/' : u}`)}</loc></url>`), '')
+    writeSitemaps(ctx, site, sortedUrls.map(u => `  <url><loc>${escXml(`${site}${encodeSitemapPath(u)}`)}</loc></url>`), '')
   }
 }
 

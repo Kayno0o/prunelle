@@ -1,8 +1,10 @@
 import { afterAll, describe, expect, it } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { seo } from '../../plugin-seo/src/index'
+import type { ServiceKey } from '../src/plugins/index'
+import { I18N_CONFIG_SERVICE } from '../src/plugins/index'
 import { build } from '../src/build/index'
 import { checkProject, diagnosticData } from '../src/cli/check'
 import { createServer } from '../src/server/index'
@@ -573,5 +575,92 @@ describe('ssr empty data:, icon fallback vs public/favicon.ico (#213)', () => {
     finally {
       await appWithoutIcon.dispose?.()
     }
+  })
+})
+
+describe('@prunellejs/seo sitemap URL percent-encoding (#169)', () => {
+  it('percent-encodes spaces, accents, and ampersands in <loc> and hreflang hrefs to match canonical', () => {
+    const baseCtx = {
+      root: '/nonexistent',
+      outDir: '/nonexistent',
+      assetPrefix: '/_pru',
+      site: 'https://x.com',
+      minify: false,
+      isStatic: false,
+      dev: false,
+      publicFiles: [] as readonly string[],
+      emitAsset: (name: string) => `/_pru/${name}`,
+      provide: () => {},
+      setData: () => {},
+    }
+    const emitted: Record<string, string> = {}
+    const plugin = seo({ site: 'https://x.com/' })
+    plugin.afterPrerender!({
+      ...baseCtx,
+      inject: () => undefined,
+      routes: [{ path: '/blog/:slug', file: 'a.js', layouts: [], middlewares: [], islandChunks: [], prerendered: { '/blog/café au lait&more': 'x.html' } }],
+      emitPublic: (name: string, content: string | Uint8Array) => {
+        emitted[name] = typeof content === 'string' ? content : new TextDecoder().decode(content)
+        return `/${name}`
+      },
+    })
+    expect(emitted['sitemap.xml']).toContain('<loc>https://x.com/blog/caf%C3%A9%20au%20lait%26more</loc>')
+
+    const localizedEmitted: Record<string, string> = {}
+    const localizedPlugin = seo({ site: 'https://x.com/' })
+    localizedPlugin.afterPrerender!({
+      ...baseCtx,
+      inject: <T,>(key: ServiceKey<T>): T | undefined => (Object.is(key, I18N_CONFIG_SERVICE)
+        ? ({ locales: ['fr', 'en'], defaultLocale: 'fr', prefixDefault: false } as unknown as T)
+        : undefined),
+      routes: [{
+        path: '/blog/:slug',
+        file: 'a.js',
+        layouts: [],
+        middlewares: [],
+        islandChunks: [],
+        prerendered: {
+          '/blog/café au lait&more': 'fr.html',
+          '/en/blog/café au lait&more': 'en.html',
+        },
+      }],
+      emitPublic: (name: string, content: string | Uint8Array) => {
+        localizedEmitted[name] = typeof content === 'string' ? content : new TextDecoder().decode(content)
+        return `/${name}`
+      },
+    })
+    const xml = localizedEmitted['sitemap.xml']!
+    expect(xml).toContain('<loc>https://x.com/blog/caf%C3%A9%20au%20lait%26more</loc>')
+    expect(xml).toContain('<loc>https://x.com/en/blog/caf%C3%A9%20au%20lait%26more</loc>')
+    expect(xml).toContain('<xhtml:link rel="alternate" hreflang="fr" href="https://x.com/blog/caf%C3%A9%20au%20lait%26more"/>')
+    expect(xml).toContain('<xhtml:link rel="alternate" hreflang="en" href="https://x.com/en/blog/caf%C3%A9%20au%20lait%26more"/>')
+  })
+
+  it('matches the prerendered page canonical link byte-for-byte in a real build', async () => {
+    const dir = makeTemp('prunelle-seo-169-build-')
+    linkPackages(dir)
+    mkdirSync(join(dir, 'src/routes/blog'), { recursive: true })
+    writeFileSync(join(dir, 'prunelle.config.ts'), `
+      import { defineConfig } from 'prunelle/config'
+      import { seo } from '@prunellejs/seo'
+      export default defineConfig({
+        site: 'https://x.com',
+        compliance: { legalNotice: false },
+        plugins: [seo({ name: 'Blog' })],
+      })
+    `)
+    writeFileSync(join(dir, 'src/routes/blog/[slug].tsx'), `
+      export const prerender = true
+      export function paths() { return ['/blog/café au lait&more'] }
+      export default function Post({ params }: { params: { slug: string } }) {
+        return <main><h1>{params.slug}</h1></main>
+      }
+    `)
+    await build({ root: dir, site: 'https://x.com', plugins: [seo({ name: 'Blog' })] })
+    const sitemap = readFileSync(join(dir, 'dist/public/sitemap.xml'), 'utf8')
+    const html = readFileSync(join(dir, 'dist/prerendered/blog/café au lait&more/index.html'), 'utf8')
+    const canonical = html.match(/<link rel="canonical" href="([^"]*)">/)?.[1]
+    expect(canonical).toBe('https://x.com/blog/caf%C3%A9%20au%20lait%26more')
+    expect(sitemap).toContain(`<loc>${canonical}</loc>`)
   })
 })
