@@ -656,3 +656,109 @@ describe('#248 @prunellejs/i18n link rewrite reads attributes, not substrings', 
       expect(await rewrite(html)).toBe(html)
   })
 })
+
+describe('#288 @prunellejs/i18n canonical redirect on dynamic prerendered and SSR routes', () => {
+  const prerenderedBlog = {
+    'src/routes/index.tsx': `export default function Home() { return <p>Home</p> }`,
+    'src/routes/blog/[slug].tsx': `
+      export const prerender = true
+      export function paths() { return ['/blog/hello'] }
+      export default function Post({ params, locals }: { params: { slug: string }, locals: { locale?: string } }) {
+        return <p>{locals.locale}:{params.slug}</p>
+      }
+    `,
+  }
+
+  it('redirects non-canonical URLs of dynamic prerendered routes instead of answering 404', async () => {
+    const unprefixed = await testApp({
+      root: appWith('prunelle-i18n-dynpre-unprefixed-', prerenderedBlog),
+      plugins: [i18n({ locales: ['en', 'fr'], defaultLocale: 'en' })],
+    })
+    const redir301 = await unprefixed.get('/en/blog/hello?ref=nav')
+    expect(redir301.status).toBe(301)
+    expect(redir301.headers.get('location')).toBe('/blog/hello?ref=nav')
+    expect((await unprefixed.get('/blog/hello')).status).toBe(200)
+    expect((await unprefixed.get('/fr/blog/hello')).status).toBe(200)
+    expect((await unprefixed.get('/en/blog/missing')).status).toBe(404)
+
+    const prefixed = await testApp({
+      root: appWith('prunelle-i18n-dynpre-prefixed-', prerenderedBlog),
+      plugins: [i18n({ locales: ['en', 'fr'], defaultLocale: 'en', prefixDefault: true })],
+    })
+    const redir302 = await prefixed.get('/blog/hello?ref=nav')
+    expect(redir302.status).toBe(302)
+    expect(redir302.headers.get('location')).toBe('/en/blog/hello?ref=nav')
+    expect((await prefixed.get('/en/blog/hello')).status).toBe(200)
+    expect((await prefixed.get('/fr/blog/hello')).status).toBe(200)
+    expect((await prefixed.get('/blog/missing')).status).toBe(404)
+  })
+
+  it('redirects dynamic SSR HTML routes without running load() or downstream middleware, while leaving sibling API routes alone', async () => {
+    const counts = { loads: 0, pageviews: 0 }
+    const counterPlugin = definePlugin({
+      name: 'counter-analytics',
+      server(api) {
+        api.use(async (ctx, next) => {
+          ;(ctx.locals as Record<string, unknown>).onLoad = () => {
+            counts.loads++
+          }
+          const res = await next()
+          if (res.status >= 200 && res.status < 300 && (res.headers.get('content-type') ?? '').startsWith('text/html'))
+            counts.pageviews++
+          return res
+        })
+      },
+    })
+    const ssrBlog = {
+      'src/routes/index.tsx': `export default function Home() { return <p>Home</p> }`,
+      'src/routes/posts/[slug].tsx': `
+        export function load(ctx: { params: { slug: string }, locals: { onLoad?: () => void } }) {
+          ctx.locals.onLoad?.()
+          return { slug: ctx.params.slug }
+        }
+        export default function Post({ data }: { data: { slug: string } }) {
+          return <p>SSR:{data.slug}</p>
+        }
+      `,
+      'src/routes/posts/feed.ts': `export function GET() { return Response.json({ feed: true }) }`,
+    }
+
+    const unprefixed = await testApp({
+      root: appWith('prunelle-i18n-dynssr-unprefixed-', ssrBlog),
+      plugins: [i18n({ locales: ['en', 'fr'], defaultLocale: 'en' }), counterPlugin],
+    })
+    const redir301 = await unprefixed.get('/en/posts/hello?x=1')
+    expect(redir301.status).toBe(301)
+    expect(redir301.headers.get('location')).toBe('/posts/hello?x=1')
+    expect(counts).toEqual({ loads: 0, pageviews: 0 })
+
+    const okUnprefixed = await unprefixed.get('/posts/hello')
+    expect(okUnprefixed.status).toBe(200)
+    expect(await okUnprefixed.text()).toContain('SSR:hello')
+    expect(counts).toEqual({ loads: 1, pageviews: 1 })
+
+    // Sibling static API route under /posts must NOT be mistaken for /posts/:slug
+    const feedRes = await unprefixed.get('/en/posts/feed')
+    expect(feedRes.status).toBe(200)
+    expect(await feedRes.json()).toEqual({ feed: true })
+
+    counts.loads = 0
+    counts.pageviews = 0
+    const prefixed = await testApp({
+      root: appWith('prunelle-i18n-dynssr-prefixed-', ssrBlog),
+      plugins: [i18n({ locales: ['en', 'fr'], defaultLocale: 'en', prefixDefault: true }), counterPlugin],
+    })
+    const redir302 = await prefixed.get('/posts/hello?x=2')
+    expect(redir302.status).toBe(302)
+    expect(redir302.headers.get('location')).toBe('/en/posts/hello?x=2')
+    expect(counts).toEqual({ loads: 0, pageviews: 0 })
+
+    const okPrefixed = await prefixed.get('/en/posts/hello')
+    expect(okPrefixed.status).toBe(200)
+    expect(counts).toEqual({ loads: 1, pageviews: 1 })
+
+    const feedPrefixed = await prefixed.get('/posts/feed')
+    expect(feedPrefixed.status).toBe(200)
+    expect(await feedPrefixed.json()).toEqual({ feed: true })
+  })
+})

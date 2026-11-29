@@ -3,8 +3,11 @@
 // Implemented 100% through PrunellePlugin public hooks — zero i18n logic in @prunellejs/core.
 
 import type { ActiveI18nConfig, PrunellePlugin } from 'prunelle/config'
+import type { Middleware } from 'prunelle/server'
+import type { CanonicalRouteIndex, I18nBuildData } from './routes'
 import { definePlugin, I18N_CONFIG_SERVICE } from 'prunelle/config'
 import { escAttr, isTrustedOrigin } from 'prunelle/server'
+import { buildCanonicalRouteIndex, collectI18nBuildData, isCanonicalHtmlTarget, normalizePathname } from './routes'
 
 declare module 'prunelle/server' {
   interface PrunelleLocals {
@@ -191,6 +194,54 @@ function isHtmlPage(res: Response): boolean {
   return res.status >= 200 && res.status < 300 && (res.headers.get('content-type') ?? '').startsWith('text/html')
 }
 
+interface CanonicalRedirectOptions {
+  readonly locales: readonly string[]
+  readonly defaultLocale: string
+  readonly prefixDefault: boolean
+  readonly assetPrefix: string
+  readonly assetPrefixSlash: string
+  readonly canonicalRoutes: CanonicalRouteIndex | undefined
+}
+
+// One URL per page: the default locale is prefixed (301 away) only with prefixDefault, and unprefixed (302 to the prefix) only without it.
+// Matching against the build's prerendered HTML URLs and SSR HTML page routes lets us redirect before load() / downstream middleware
+// and avoids 404s on dynamic prerendered routes, while leaving plugin routes, API routes and missing pages alone.
+function createCanonicalRedirectMiddleware(opts: CanonicalRedirectOptions): Middleware {
+  const { locales, defaultLocale, prefixDefault, assetPrefix, assetPrefixSlash, canonicalRoutes } = opts
+  return async (ctx, next) => {
+    const method = ctx.request.method
+    if (method !== 'GET' && method !== 'HEAD')
+      return next()
+    const rawPath = ctx.url.pathname
+    const { locale, path } = stripLocalePrefix(rawPath, locales)
+    let target: string
+    let status: 301 | 302
+    if (locale === undefined && prefixDefault) {
+      if (isSkippedI18nPath(rawPath, assetPrefix, assetPrefixSlash))
+        return next()
+      target = normalizePathname(localizePath(rawPath, defaultLocale, defaultLocale, locales, true))
+      status = 302
+    }
+    else if (locale === defaultLocale && !prefixDefault) {
+      target = path
+      status = 301
+    }
+    else {
+      return next()
+    }
+    if (canonicalRoutes !== undefined) {
+      if (isCanonicalHtmlTarget(canonicalRoutes, target, path, ctx.params))
+        return ctx.redirect(`${target}${ctx.url.search}`, status)
+      return next()
+    }
+    const res = await next()
+    if (!isHtmlPage(res))
+      return res
+    void res.body?.cancel()
+    return ctx.redirect(`${target}${ctx.url.search}`, status)
+  }
+}
+
 export function i18n(options: I18nOptions): PrunellePlugin {
   validateOptions(options)
   const { locales, defaultLocale, messages = {}, prefixDefault = false } = options
@@ -229,6 +280,10 @@ export function i18n(options: I18nOptions): PrunellePlugin {
       ctx.provide(I18N_CONFIG_SERVICE, sharedConfig)
     },
 
+    afterPrerender(ctx) {
+      ctx.setData({ ...collectI18nBuildData(ctx.routes) })
+    },
+
     server(api) {
       if (options.site === undefined && api.site !== undefined)
         activeSite = api.site.replace(/\/$/, '')
@@ -237,6 +292,7 @@ export function i18n(options: I18nOptions): PrunellePlugin {
       const assetPrefixSlash = `${activeAssetPrefix}/`
       const actionPrefix = `${assetPrefixSlash}action/`
       const trustedOrigins = api.trustedOrigins.length > 0 ? new Set(api.trustedOrigins) : undefined
+      const canonicalRoutes = buildCanonicalRouteIndex(api.getBuildData<I18nBuildData>())
       api.provide(I18N_CONFIG_SERVICE, sharedConfig)
 
       // Rewrite /fr/about -> /about and attach locale + helpers onto ctx.locals
@@ -264,36 +320,14 @@ export function i18n(options: I18nOptions): PrunellePlugin {
         return stripped.locale !== undefined ? stripped.path : undefined
       })
 
-      // One URL per page: the default locale is prefixed (301 away) only with prefixDefault, and unprefixed (302 to the prefix) only without it.
-      // The redirect waits for the chain, so plugin and API routes and missing pages answer as they are.
-      // Prerendered paths never need it (`prerenderPaths`), so prerendered pages skip it.
-      api.use(async (ctx, next) => {
-        const method = ctx.request.method
-        if (method !== 'GET' && method !== 'HEAD')
-          return next()
-        const rawPath = ctx.url.pathname
-        const { locale, path } = stripLocalePrefix(rawPath, locales)
-        let target: string
-        let status: 301 | 302
-        if (locale === undefined && prefixDefault) {
-          if (isSkippedI18nPath(rawPath, activeAssetPrefix, assetPrefixSlash))
-            return next()
-          target = localizePath(rawPath, defaultLocale, defaultLocale, locales, true)
-          status = 302
-        }
-        else if (locale === defaultLocale && !prefixDefault) {
-          target = path
-          status = 301
-        }
-        else {
-          return next()
-        }
-        const res = await next()
-        if (!isHtmlPage(res))
-          return res
-        void res.body?.cancel()
-        return ctx.redirect(`${target}${ctx.url.search}`, status)
-      }, { scope: 'rendered' })
+      api.use(createCanonicalRedirectMiddleware({
+        locales,
+        defaultLocale,
+        prefixDefault,
+        assetPrefix: activeAssetPrefix,
+        assetPrefixSlash,
+        canonicalRoutes,
+      }), { scope: 'rendered' })
 
       api.route('GET', '/_i18n/locales', ctx =>
         ctx.json({ locales, defaultLocale, current: ctx.locals.locale ?? defaultLocale }))
