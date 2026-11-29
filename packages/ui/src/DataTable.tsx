@@ -19,6 +19,10 @@ export interface DataTableProps {
   /** Column whose value names a row's checkbox; the first column by default. */
   rowLabelKey?: string | undefined
   pageSize?: number | undefined
+  /** Language of the sort order; `<html lang>` by default. */
+  locale?: string | undefined
+  /** Called with the selected row keys each time the selection changes. */
+  onSelect?: ((keys: Array<string | number>) => void) | undefined
   searchable?: boolean | undefined
   selectable?: boolean | undefined
   caption?: string | undefined
@@ -39,6 +43,21 @@ export interface DataTableProps {
 }
 
 type Row = Record<string, string | number>
+
+// Rows without a key, or sharing one, would select together: refuse them with the fix.
+function checkedRows(rows: Row[], rowKey: string): Row[] {
+  const seen = new Map<string, number>()
+  for (const [i, row] of rows.entries()) {
+    const key = row[rowKey]
+    if (key === undefined || key === null || key === '')
+      throw new Error(`prunelle: DataTable row ${i} has no "${rowKey}" value: give every row a unique "${rowKey}", or pass rowKey="<column>" naming a column that is unique.`)
+    const first = seen.get(String(key))
+    if (first !== undefined)
+      throw new Error(`prunelle: DataTable rows ${first} and ${i} share the key "${String(key)}": pass rowKey="<column>" naming a column that is unique.`)
+    seen.set(String(key), i)
+  }
+  return rows
+}
 
 // When a pager button disables itself, focus moves to the other one instead of falling to <body>.
 function Pager({ table, pageLabel, prevLabel, nextLabel }: { table: DataTableState<Row>, pageLabel: string, prevLabel: string, nextLabel: string }) {
@@ -106,8 +125,10 @@ export function DataTable(props: DataTableProps) {
   const said = signal('')
 
   const table = createDataTable({
-    rows: () => props.rows,
+    rows: () => checkedRows(props.rows, rowKey),
     getKey: keyOf,
+    locale: props.locale,
+    onSelect: props.onSelect,
     pageSize: props.pageSize ?? 10,
     searchText: r => columns.map(c => String(r[c.key] ?? '')).join(' '),
   })

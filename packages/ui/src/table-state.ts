@@ -1,13 +1,18 @@
 // Headless DataTable behavior (O(1) selection, clamped pagination, leak-free row signal eviction).
 
 import type { ReadonlySignal, Signal } from 'prunelle'
-import { computed, signal } from 'prunelle'
+import { computed, effect, signal, untrack } from 'prunelle'
+import { foldText } from './fold'
 
 export interface DataTableOptions<T> {
   rows: () => readonly T[]
   getKey: (row: T) => string | number
   searchText?: (row: T) => string
   pageSize?: number | undefined
+  /** Language of the sort order; `<html lang>` by default. */
+  locale?: string | undefined
+  /** Called with the selected keys each time the selection changes. */
+  onSelect?: ((keys: Array<string | number>) => void) | undefined
 }
 
 export interface DataTableState<T> {
@@ -35,20 +40,28 @@ export function createDataTable<T>(options: DataTableOptions<T>): DataTableState
   const selected = signal<Set<string | number>>(new Set())
   const rowSelected = new Map<string | number, Signal<boolean>>()
   const pageSize = options.pageSize ?? 25
+  let collator: Intl.Collator | undefined
+
+  const compare = (a: unknown, b: unknown): number => {
+    if (typeof a === 'number' && typeof b === 'number')
+      return a - b
+    collator ??= new Intl.Collator(options.locale ?? (typeof document === 'undefined' ? undefined : document.documentElement.lang || undefined), { numeric: true, sensitivity: 'base' })
+    return collator.compare(String(a), String(b))
+  }
 
   const filtered = computed<T[]>(() => {
-    const q = query.value.trim().toLowerCase()
+    const q = foldText(query.value.trim())
     const base = options.rows()
     if (rowSelected.size > 0) {
-      const live = new Set(base.map(options.getKey))
+      const alive = live.value
       for (const k of rowSelected.keys()) {
-        if (!live.has(k))
+        if (!alive.has(k))
           rowSelected.delete(k)
       }
     }
     let list = q === ''
       ? [...base]
-      : base.filter(row => (options.searchText ? options.searchText(row) : JSON.stringify(row)).toLowerCase().includes(q))
+      : base.filter(row => foldText(options.searchText ? options.searchText(row) : JSON.stringify(row)).includes(q))
 
     const col = sortBy.value
     if (col !== undefined) {
@@ -56,7 +69,7 @@ export function createDataTable<T>(options: DataTableOptions<T>): DataTableState
       list = list.sort((a, b) => {
         const av = a[col]
         const bv = b[col]
-        return av === bv ? 0 : av == null ? 1 : bv == null ? -1 : av < bv ? -mul : mul
+        return av === bv ? 0 : av == null ? 1 : bv == null ? -1 : compare(av, bv) * mul
       })
     }
     return list
@@ -77,7 +90,10 @@ export function createDataTable<T>(options: DataTableOptions<T>): DataTableState
 
   const setSelected = (keys: Iterable<string | number>, on: boolean) => {
     const next = new Set(selected.peek())
+    let changed = false
     for (const key of keys) {
+      if (next.has(key) !== on)
+        changed = true
       if (on)
         next.add(key)
       else
@@ -86,8 +102,20 @@ export function createDataTable<T>(options: DataTableOptions<T>): DataTableState
       if (perRow !== undefined)
         perRow.value = on
     }
+    if (!changed)
+      return
     selected.value = next
+    options.onSelect?.([...next])
   }
+
+  // Rows that leave the data leave the selection.
+  const live = computed(() => new Set(options.rows().map(options.getKey)))
+  effect(() => {
+    const keys = live.value
+    const gone = [...selected.peek()].filter(k => !keys.has(k))
+    if (gone.length > 0)
+      untrack(() => setSelected(gone, false))
+  })
 
   return {
     query,
@@ -129,6 +157,7 @@ export function createDataTable<T>(options: DataTableOptions<T>): DataTableState
         if (perRow !== undefined)
           perRow.value = false
       }
+      options.onSelect?.([])
     },
   }
 }

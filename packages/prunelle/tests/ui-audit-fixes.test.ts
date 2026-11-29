@@ -233,13 +233,14 @@ export default function Page() {
       table.toggleSelect(1)
       expect(row1Runs).toBe(2)
 
-      // Remove row 1 from rows and recompute filtered -> old row 1 signal is evicted
+      // Remove row 1 from rows: it leaves the selection (one last notification), then its signal is evicted
       rowsSig.value = [{ id: 2, name: 'B' }, { id: 3, name: 'C' }]
       expect(table.filtered.value.map(r => r.id)).toEqual([2, 3])
+      expect(row1Runs).toBe(3)
 
       // Toggling evicted key 1 must NOT retain or notify the evicted Signal
       table.toggleSelect(1)
-      expect(row1Runs).toBe(2)
+      expect(row1Runs).toBe(3)
     }
     finally {
       disposeOwner(owner)

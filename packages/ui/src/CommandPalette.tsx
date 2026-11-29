@@ -4,6 +4,7 @@
 import type { Signal } from 'prunelle'
 import { computed, effect, onMount, signal } from 'prunelle'
 import { findFirstEnabledIndex, handleListKeyDown, isDialogBackdropClick, navigateSafeHref, nextUiId, syncDialogOpen } from './behaviors'
+import { foldText } from './fold'
 import * as PALETTE_LABELS from './labels/palette'
 
 export interface CommandItem {
@@ -42,13 +43,13 @@ export interface CommandPaletteProps {
 const isItemDisabled = (it: CommandItem) => Boolean(it.disabled)
 
 function filterStaticItems(items: CommandItem[], rawQuery: string): CommandItem[] {
-  const q = rawQuery.trim().toLowerCase()
+  const q = foldText(rawQuery.trim())
   if (!q)
     return items
   return items.filter(it =>
-    it.label.toLowerCase().includes(q)
-    || (it.group?.toLowerCase().includes(q) ?? false)
-    || (it.description?.toLowerCase().includes(q) ?? false),
+    foldText(it.label).includes(q)
+    || (it.group !== undefined && foldText(it.group).includes(q))
+    || (it.description !== undefined && foldText(it.description).includes(q)),
   )
 }
 

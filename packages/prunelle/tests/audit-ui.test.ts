@@ -5,8 +5,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { toast } from '../../ui/src/toast'
 import type { Signal } from '../src/reactivity/index'
+import { signal as srcSignal } from '../src/reactivity/index'
 import { build } from '../src/build/index'
 import { testApp } from '../src/test/index'
+import { createDataTable } from '../../ui/src/table-state'
 import { renderGrammarCss, ui } from '../../ui/src/plugin'
 
 const UI_ENTRY = join(import.meta.dir, '../../ui/src/index.ts')
@@ -1351,5 +1353,102 @@ describe('#118 a French app gets French ui labels and ships no English ones', ()
     expect(de.html).toContain('Next')
     expect(de.js).toContain('Next')
     expect(de.shared).not.toContain('Suivante')
+  })
+})
+
+describe('#244 DataTable keys, selection, sort and search', () => {
+  const columns = [{ key: 'name', label: 'Name' }]
+  const rowNames = (host: HTMLElement) => [...host.querySelectorAll('tbody tr td:last-child')].map(td => td.textContent)
+  const typeInto = (input: HTMLInputElement, text: string) => {
+    input.value = text
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+
+  it('throws with the fix when a row has no key or two rows share one', () => {
+    const table = uiMods.DataTable!
+    expect(() => mountInBody(() => table({ rows: [{ name: 'A' }, { name: 'B' }], columns, selectable: true }))).toThrow(/^prunelle: DataTable row 0 has no "id"/)
+    expect(() => mountInBody(() => table({ rows: [{ id: 1, name: 'A' }, { id: 1, name: 'B' }], columns }))).toThrow(/prunelle: DataTable rows 0 and 1 share the key "1"/)
+    const keyed = mountInBody(() => table({ rows: [{ name: 'A' }, { name: 'B' }], columns, rowKey: 'name', selectable: true }))
+    try {
+      keyed.host.querySelector<HTMLInputElement>('tbody input[type="checkbox"]')!.click()
+      expect([...keyed.host.querySelectorAll<HTMLInputElement>('tbody input[type="checkbox"]')].map(b => b.checked)).toEqual([true, false])
+    }
+    finally {
+      keyed.dispose()
+    }
+  })
+
+  it('drops the keys of rows that left the data from the selection', () => {
+    const rows = srcSignal([{ id: 'a' }, { id: 'b' }, { id: 'c' }])
+    const table = createDataTable({ rows: () => rows.value, getKey: r => r.id })
+    table.setSelected(['a', 'b'], true)
+    rows.value = [{ id: 'b' }, { id: 'c' }]
+    expect([...table.selected.value]).toEqual(['b'])
+    rows.value = [{ id: 'a' }, { id: 'b' }]
+    expect(table.isSelected('a')).toBe(false)
+  })
+
+  it('sorts by locale and numerically, and keeps numbers as numbers', () => {
+    const t = mountInBody(() => uiMods.DataTable!({ rows: [{ id: 1, name: 'Zoé' }, { id: 2, name: 'Émile' }, { id: 3, name: 'Abel' }, { id: 10, name: 'item10' }, { id: 9, name: 'item2' }], columns: [{ key: 'name', label: 'Name' }, { key: 'id', label: 'Id' }], pageSize: 10 }))
+    try {
+      const sortButtons = t.host.querySelectorAll<HTMLButtonElement>('button[data-part="sort"]')
+      sortButtons[0]!.click()
+            const names = [...t.host.querySelectorAll('tbody tr')].map(tr => tr.children[0]!.textContent)
+      expect(names).toEqual(['Abel', 'Émile', 'item2', 'item10', 'Zoé'])
+      sortButtons[1]!.click()
+      expect([...t.host.querySelectorAll('tbody tr')].map(tr => tr.children[1]!.textContent)).toEqual(['1', '2', '3', '9', '10'])
+    }
+    finally {
+      t.dispose()
+    }
+  })
+
+  it('treats accents and case as ties when sorting', () => {
+    const t = mountInBody(() => uiMods.DataTable!({ rows: [{ id: 1, name: 'ébène' }, { id: 2, name: 'Ebene' }, { id: 3, name: 'Abel' }], columns }))
+    try {
+      t.host.querySelector<HTMLButtonElement>('button[data-part="sort"]')!.click()
+      expect(rowNames(t.host)).toEqual(['Abel', 'ébène', 'Ebene'])
+    }
+    finally {
+      t.dispose()
+    }
+  })
+
+  it('finds "Émile" when searching "emile", in the table and in the palette', () => {
+    const t = mountInBody(() => uiMods.DataTable!({ rows: [{ id: 1, name: 'Émile' }, { id: 2, name: 'Zoé' }], columns }))
+    const open = signal(true)
+    const p = mountInBody(() => uiMods.CommandPalette!({ open, items: [{ id: 'e', label: 'Émile' }, { id: 'z', label: 'Zoé' }] }))
+    try {
+      typeInto(t.host.querySelector<HTMLInputElement>('[data-part="search"]')!, 'EMILE')
+      expect(rowNames(t.host)).toEqual(['Émile'])
+      typeInto(t.host.querySelector<HTMLInputElement>('[data-part="search"]')!, 'Émile')
+      expect(rowNames(t.host)).toEqual(['Émile'])
+      typeInto(p.host.querySelector<HTMLInputElement>('[data-part="input"]')!, 'emile')
+      expect([...p.host.querySelectorAll('[role="option"]')].map(o => o.textContent)).toEqual(['Émile'])
+    }
+    finally {
+      t.dispose()
+      p.dispose()
+    }
+  })
+
+  it('reports the selected keys through onSelect, and not at mount', () => {
+    const heard: Array<Array<string | number>> = []
+    const rows = srcSignal([{ id: 'a' }, { id: 'b' }])
+    const table = createDataTable({ rows: () => rows.value, getKey: r => r.id, onSelect: keys => heard.push(keys) })
+    expect(heard).toEqual([])
+    table.toggleSelect('a')
+    table.setSelected(['a'], true)
+    table.setSelected(['a', 'b'], true)
+    table.clearSelection()
+    expect(heard).toEqual([['a'], ['a', 'b'], []])
+    const t = mountInBody(() => uiMods.DataTable!({ rows: [{ id: 'x', name: 'X' }, { id: 'y', name: 'Y' }], columns, selectable: true, onSelect: (keys: string[]) => heard.push(keys) }))
+    try {
+      t.host.querySelectorAll<HTMLInputElement>('tbody input[type="checkbox"]')[1]!.click()
+      expect(heard.at(-1)).toEqual(['y'])
+    }
+    finally {
+      t.dispose()
+    }
   })
 })
