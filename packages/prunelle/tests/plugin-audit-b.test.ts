@@ -657,7 +657,7 @@ describe('Cross-plugin audit part 2 (#3635): @prunellejs/live, @prunellejs/mail,
         return { ok: true, method: ctx.request.method }
       })
 
-      const key = 'transform-key'
+      const key = 'transform-key-0123456789abcdef0123456789abcdef'
       const app = await testApp({
         root: dir,
         plugins: [
@@ -744,7 +744,7 @@ describe('Cross-plugin audit part 2 (#3635): @prunellejs/live, @prunellejs/mail,
       writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Ok</h1> }\n')
 
       const keyFile = join(dir, 'mcp.token')
-      writeFileSync(keyFile, 'token-v1\n')
+      writeFileSync(keyFile, 'token-v1-0123456789abcdef0123456789abcdef\n')
 
       const app = await testApp({
         root: dir,
@@ -763,18 +763,18 @@ describe('Cross-plugin audit part 2 (#3635): @prunellejs/live, @prunellejs/mail,
       })
 
       // Repeated requests with unchanged file succeed
-      expect((await pingWith('token-v1')).status).toBe(200)
-      expect((await pingWith('token-v1')).status).toBe(200)
-      expect((await pingWith('token-v2')).status).toBe(401)
+      expect((await pingWith('token-v1-0123456789abcdef0123456789abcdef')).status).toBe(200)
+      expect((await pingWith('token-v1-0123456789abcdef0123456789abcdef')).status).toBe(200)
+      expect((await pingWith('token-v2-0123456789abcdef0123456789abcdef')).status).toBe(401)
 
       // Rotate token on disk -> immediately honored
-      writeFileSync(keyFile, 'token-v2-rotated\n')
-      expect((await pingWith('token-v1')).status).toBe(401)
-      expect((await pingWith('token-v2-rotated')).status).toBe(200)
+      writeFileSync(keyFile, 'token-v2-0123456789abcdef0123456789abcdef-rotated\n')
+      expect((await pingWith('token-v1-0123456789abcdef0123456789abcdef')).status).toBe(401)
+      expect((await pingWith('token-v2-0123456789abcdef0123456789abcdef-rotated')).status).toBe(200)
 
       // Delete token file -> cache cleared, endpoint returns 404
       unlinkSync(keyFile)
-      expect((await pingWith('token-v2-rotated')).status).toBe(404)
+      expect((await pingWith('token-v2-0123456789abcdef0123456789abcdef-rotated')).status).toBe(404)
     })
 
     it('guards pruneEmpty() against circular objects and arrays while preserving shared DAG references', () => {
@@ -814,7 +814,7 @@ describe('Cross-plugin audit part 2 (#3635): @prunellejs/live, @prunellejs/mail,
       class PublicDomainError extends Error {}
 
       const makePlugin = () => mcp({
-        token: 'mask-key',
+        token: 'mask-key-0123456789abcdef0123456789abcdef',
         mapError: err => err instanceof PublicDomainError ? `Domain: ${err.message}` : undefined,
         resources: {
           'prunelle://secret/boom': {
@@ -850,7 +850,7 @@ describe('Cross-plugin audit part 2 (#3635): @prunellejs/live, @prunellejs/mail,
       const rpc = async (app: Awaited<ReturnType<typeof testApp>>, method: string, params: Record<string, unknown>) => {
         const res = await app.fetch('/mcp/tools', {
           method: 'POST',
-          headers: { 'content-type': 'application/json', 'authorization': 'Bearer mask-key' },
+          headers: { 'content-type': 'application/json', 'authorization': 'Bearer mask-key-0123456789abcdef0123456789abcdef' },
           body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
         })
         return res.json() as Promise<{ result?: { content: Array<{ text: string }>, isError?: boolean }, error?: { code: number, message: string } }>

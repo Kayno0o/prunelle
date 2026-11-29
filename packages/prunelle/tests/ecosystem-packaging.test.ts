@@ -153,7 +153,7 @@ console.log('EXT_OK')
 
       let seenIp: string | undefined
       const plugin = mcp({
-        token: 'secret-token',
+        token: 'secret-token-0123456789abcdef0123456789abcdef',
         tools: {
           whoami: {
             description: 'Returns caller IP',
@@ -170,7 +170,7 @@ console.log('EXT_OK')
       const res = await app.handle(new Request('http://localhost/mcp/tools', {
         method: 'POST',
         headers: {
-          'authorization': 'Bearer secret-token',
+          'authorization': 'Bearer secret-token-0123456789abcdef0123456789abcdef',
           'content-type': 'application/json',
         },
         body: JSON.stringify({

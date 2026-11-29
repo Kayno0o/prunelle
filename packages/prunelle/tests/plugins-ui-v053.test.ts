@@ -764,7 +764,7 @@ describe('Issue #70 — @prunellejs/live & @prunellejs/mcp fixes', () => {
     const dir = appWith('prunelle-70-mcp-', {
       'src/routes/index.tsx': `export default function Home() { return <p>ok</p> }`,
     })
-    const key = 'mcp-v053-secret'
+    const key = 'mcp-v053-secret-0123456789abcdef0123456789abcdef'
     let calls = 0
     const pingAction = action(async () => ({ n: ++calls }))
     const app = await testApp({
