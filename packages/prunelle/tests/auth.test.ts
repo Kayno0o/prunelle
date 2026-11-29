@@ -459,6 +459,44 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
     expect(() => createAuth({ secret: 's', site: 'http://app.example' })).not.toThrow()
   })
 
+  test('a form post that fails goes back to its page with a code auth.formMessage turns into the message, never a JSON page', async () => {
+    const appDir = join(TMP, 'form-message-app')
+    mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
+    writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+    const auth = createAuth({ store: memoryAuthStore(), secret: 'form-message-test-secret-32-bytes!', site: 'http://localhost', sendMail: () => {} })
+    const app = await testApp({ root: appDir, plugins: [auth] })
+    const fromLogin = { referer: 'http://localhost/login?next=%2Fdashboard&error=signup.email-taken' }
+    const messageAt = (res: Response) => auth.formMessage(new URL(res.headers.get('location')!, 'http://localhost'))
+
+    const wrong = await app.submit('/auth/signin', { email: 'nobody@example.com', password: 'wrong-password-123' }, fromLogin)
+    expect(wrong.status).toBe(303)
+    expect(wrong.headers.get('location')).toBe('/login?next=%2Fdashboard&error=signin.invalid-credentials')
+    expect(messageAt(wrong)).toEqual({ code: 'signin.invalid-credentials', form: 'signin', tone: 'danger', text: 'Invalid email or password' })
+
+    const short = await app.submit('/auth/signup', { email: 'new@example.com', password: 'short' }, fromLogin)
+    expect(short.headers.get('location')).toBe('/login?next=%2Fdashboard&error=signup.password-too-short')
+    expect(messageAt(short)).toEqual({ code: 'signup.password-too-short', form: 'signup', field: 'password', tone: 'danger', text: 'Password must be at least 12 characters' })
+
+    // With email verification on, the sign-up page says a link was sent instead of bouncing through a guarded redirect.
+    const sent = await app.submit('/auth/signup', { email: 'new@example.com', password: 'long-enough-password', redirect: '/dashboard' }, { referer: 'http://localhost/login?error=signup.password-too-short' })
+    expect(sent.status).toBe(303)
+    expect(sent.headers.get('location')).toBe('/login?notice=signup.verification-sent')
+    expect(messageAt(sent)).toEqual({ code: 'signup.verification-sent', form: 'signup', tone: 'success', text: 'If that address can be registered, a verification link has been sent.' })
+
+    const json = await app.post('/auth/signin', { email: 'nobody@example.com', password: 'wrong-password-123' }, { referer: 'http://localhost/login' })
+    expect(json.status).toBe(401)
+    expect(await json.json()).toEqual({ ok: false, error: 'Invalid email or password', code: 'signin.invalid-credentials' })
+
+    // Only a same-origin page is gone back to.
+    expect((await app.submit('/auth/signin', { email: 'nobody@example.com', password: 'wrong-password-123' }, { referer: 'https://evil.example/login' })).status).toBe(401)
+    expect((await app.submit('/auth/signin', { email: 'nobody@example.com', password: 'wrong-password-123' })).status).toBe(401)
+
+    // Text the plugin never sends reads as nothing, so a crafted link cannot put words on the page.
+    expect(auth.formMessage(new URL('http://localhost/login?error=Your+account+is+locked,+call+0800'))).toBeUndefined()
+    expect(auth.formMessage(new URL('http://localhost/login?notice=signin.invalid-credentials'))).toBeUndefined()
+    expect(auth.formMessage(new URL('http://localhost/login?error=signup.verification-sent'))).toBeUndefined()
+  })
+
   test('rate-limits repeated failed sign-in attempts with 429', async () => {
     const appDir = join(TMP, 'rate-app')
     const routesDir = join(appDir, 'src', 'routes')

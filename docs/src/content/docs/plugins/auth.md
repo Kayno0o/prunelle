@@ -66,6 +66,28 @@ export default defineConfig({
 | `POST /auth/passkeys/{register,login,2fa}/{options,verify}`, `GET /auth/passkeys`, `POST /auth/passkeys/delete` | WebAuthn L2 passkey registration, passwordless sign-in, 2FA verification, listing, and deletion. |
 | `POST /auth/orgs`, `/auth/orgs/invite`, `GET`/`POST /auth/orgs/invite/accept`, `/auth/orgs/member/{role,remove}` | Organization creation, email invitations, membership role management, and self-leave / removal. |
 
+## Form errors without JavaScript
+
+A sign-up, sign-in or two-factor form that fails goes back to the page it was posted from, with a code in the URL: `/login?error=signin.invalid-credentials`. A sign-up awaiting email verification goes back with `?notice=signup.verification-sent`, rather than to its `redirect`, which a guard would bounce an unverified visitor from. The page reads the code with `auth.formMessage(url)`, which returns the form, the field when the message is about one, a tone and the text, and nothing for a code the plugin does not send:
+
+```tsx
+import type { PageProps } from 'prunelle'
+import { Field, Notice } from '@prunellejs/ui'
+import { auth } from '../auth'
+
+export default function Login({ url }: PageProps) {
+  const message = auth.formMessage(url)
+  return (
+    <form action="/auth/signin" method="post">
+      {message?.form === 'signin' && message.field === undefined && <Notice tone={message.tone} role="alert">{message.text}</Notice>}
+      <Field id="email" label="Email" error={message?.field === 'email' ? message.text : undefined}><input id="email" name="email" type="email" /></Field>
+    </form>
+  )
+}
+```
+
+The page is found from the request's `Referer`, and only when it has the request's origin. A page whose `Referrer-Policy` sends none, and every JSON caller, gets `{ ok: false, error, code }` instead. The `app` template's `/login` shows every code beside its field.
+
 ## TOTP 2FA & recovery codes
 
 TOTP works end-to-end with plain HTML forms (**0 B of JavaScript**) or JSON API calls. Configure `totp: { issuer?, verifyPath? }` and optional `twoFactorRedirect` (defaults to `${basePath}/totp/verify`):

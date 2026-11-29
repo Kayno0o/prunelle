@@ -2,18 +2,35 @@
 
 import type { PluginRouteOptions, ServerPluginAPI } from 'prunelle/config'
 import type { RateLimiter, RequestContext, TrustProxy } from 'prunelle/server'
-import { getClientIp, readStringFields, wantsJson } from 'prunelle/server'
+import type { AuthFormMessage } from './form-messages'
+import { getClientIp, readStringFields, safeRedirect, wantsJson } from 'prunelle/server'
 import { normalizeEmail } from './store'
 
 export function fail(ctx: RequestContext, status: number, error: string): Response {
   return ctx.json({ ok: false, error }, { status })
 }
 
-export function respondAuthError(ctx: RequestContext, status: number, error: string, redirectTo?: string): Response {
-  if (wantsJson(ctx.request) || !redirectTo)
-    return ctx.json({ ok: false, error }, { status })
-  const sep = redirectTo.includes('?') ? '&' : '?'
-  return ctx.redirect(`${redirectTo}${sep}error=${encodeURIComponent(error)}`, 303)
+/** A JSON caller gets the error as JSON; a form goes back to its page with the error's code, which `auth.formMessage(url)` reads. */
+export function respondAuthError(ctx: RequestContext, status: number, message: AuthFormMessage): Response {
+  const back = formPagePath(ctx, 'error', message.code)
+  if (back === undefined)
+    return ctx.json({ ok: false, error: message.text, code: message.code }, { status })
+  return ctx.redirect(back, 303)
+}
+
+/** The same-origin page a form was posted from (its Referer), with `param` set to `code` and any earlier error or notice dropped; `undefined` for a JSON caller or a page that cannot be told. */
+export function formPagePath(ctx: RequestContext, param: 'error' | 'notice', code: string): string | undefined {
+  const referer = ctx.request.headers.get('referer')
+  if (wantsJson(ctx.request) || referer === null)
+    return undefined
+  const from = URL.parse(referer)
+  if (from === null || from.origin !== (ctx.request.headers.get('origin') ?? ctx.url.origin))
+    return undefined
+  from.searchParams.delete('error')
+  from.searchParams.delete('notice')
+  from.searchParams.set(param, code)
+  const path = safeRedirect(`${from.pathname}${from.search}`, '')
+  return path === '' ? undefined : path
 }
 
 const ATTR_SPECIALS_RE = /[&"<>]/g

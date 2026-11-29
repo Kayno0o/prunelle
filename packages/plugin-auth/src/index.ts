@@ -5,6 +5,7 @@
 
 import type { PrunellePlugin, ServerPluginAPI } from 'prunelle/config'
 import type { Middleware, PrunelleLocals, RequestContext, TrustProxy } from 'prunelle/server'
+import type { AuthFormMessage } from './form-messages'
 import type { OAuthProvider } from './oauth'
 import type { CreateOrgInput, InviteToOrgInput } from './orgs'
 import type { PasskeyOptions } from './passkeys'
@@ -32,6 +33,7 @@ import { createAuthGuard, createOrgManager } from './orgs'
 import { registerPasskeyRoutes } from './passkey-routes'
 import { createPasskeyManager } from './passkeys'
 import { registerAuthRoutes } from './routes'
+import { authFormMessages, readFormMessage } from './form-messages'
 import { createSessionManager } from './session'
 import { isKeptInMemory, memoryAuthStore, normalizeEmail, toPublicUser } from './store'
 import { createTotpManager } from './totp'
@@ -54,6 +56,7 @@ export interface RateLimitOptions {
 }
 
 export { safeRedirect } from 'prunelle/server'
+export type { AuthFormCode, AuthFormMessage } from './form-messages'
 export { discord, github, google, oauthProvider } from './oauth'
 export type { OAuthPresetConfig, OAuthProfile, OAuthProvider } from './oauth'
 export type { CreateOrgInput, InviteToOrgInput } from './orgs'
@@ -217,6 +220,8 @@ export interface Auth<TUser extends AuthUser = AuthUser> extends PrunellePlugin 
   readonly basePath: string
   getUser(ctx: { locals: PrunelleLocals }): PublicUser<TUser> | undefined
   getSession(ctx: { locals: PrunelleLocals }): AuthSession | undefined
+  /** The error or notice a sign-in, sign-up or two-factor form post carried back to the page at `url`, for the page to show; `undefined` when there is none. */
+  formMessage(url: URL): AuthFormMessage | undefined
   resolve(ctx: RequestContext): Promise<{ user: PublicUser<TUser>, session: AuthSession } | undefined>
   guard(options?: GuardOptions<TUser>): Middleware
   createUser(input: CreateUserInput<TUser>): Promise<PublicUser<TUser>>
@@ -290,13 +295,9 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
   const requireEmailVerification = options.requireEmailVerification !== false
   let trustProxy = options.trustProxy ?? false
 
-  const pruneIntervalMs = options.pruneIntervalMs === false
-    ? undefined
-    : (options.pruneIntervalMs ?? DEFAULT_PRUNE_INTERVAL_MS)
-
-  const providers = new Map<string, OAuthProvider>()
-  for (const p of options.providers ?? [])
-    providers.set(p.id, p)
+  const pruneIntervalMs = options.pruneIntervalMs === false ? undefined : (options.pruneIntervalMs ?? DEFAULT_PRUNE_INTERVAL_MS)
+  const providers = new Map<string, OAuthProvider>((options.providers ?? []).map(p => [p.id, p]))
+  const messages = authFormMessages(minPasswordLength, maxPasswordLength)
 
   const isSecureCookie = (ctx: RequestContext): boolean =>
     ctx.url.protocol === 'https:'
@@ -444,6 +445,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
       twoFactorRedirect,
       minPasswordLength,
       maxPasswordLength,
+      messages,
       defaultRedirect,
       requireEmailVerification,
       hasMailTransport,
@@ -456,7 +458,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
       consumeLink,
       sendMagicLink,
     })
-    registerTotpRoutes({ authRoute, store, sessions, totp, basePath, defaultRedirect })
+    registerTotpRoutes({ authRoute, store, sessions, totp, basePath, defaultRedirect, messages })
     registerPasskeyRoutes({ authRoute, store, sessions, passkeys, totp, defaultRedirect, requireEmailVerification })
     registerOrgRoutes({ authRoute, sessions, orgs, defaultRedirect, hasMailTransport, mailedLinkOrigin })
     registerOAuthRoutes({
@@ -527,6 +529,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
     basePath,
     getUser: sessions.getUser,
     getSession: sessions.getSession,
+    formMessage: url => readFormMessage(messages, url),
     resolve: sessions.resolve,
     guard,
     createUser,

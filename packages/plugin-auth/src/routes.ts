@@ -1,6 +1,7 @@
 // Auth HTTP routes: /session, /signup, /verify-email, /signin, /signout, /magic-link, /magic-link/verify.
 
 import type { RequestContext } from 'prunelle/server'
+import type { AuthFormMessage, AuthFormMessages } from './form-messages'
 import type { AuthRouteRegistrar } from './http'
 import type { CreateUserInput } from './index'
 import type { SessionManager } from './session'
@@ -8,7 +9,7 @@ import type { AuthStore, AuthUser, PublicUser } from './store'
 import type { TotpManager } from './totp'
 import { safeRedirect, wantsJson } from 'prunelle/server'
 import { hashPassword, verifyPassword } from './crypto'
-import { fail, isValidEmail, linkConfirmPage, respondAuthError } from './http'
+import { fail, formPagePath, isValidEmail, linkConfirmPage, respondAuthError } from './http'
 import { normalizeEmail, toPublicUser } from './store'
 
 const LINK_PAGES = {
@@ -20,15 +21,11 @@ function isPasswordTooLong(password: string, max: number): boolean {
   return password.length > max || Buffer.byteLength(password, 'utf8') > max
 }
 
-function respondVerificationAccepted(ctx: RequestContext, redirectTarget: string): Response {
-  if (wantsJson(ctx.request)) {
-    return ctx.json({
-      ok: true,
-      verificationRequired: true,
-      message: 'If that address can be registered, a verification link has been sent.',
-    }, { status: 202 })
-  }
-  return ctx.redirect(redirectTarget, 303)
+// A form goes back to its page to say a link was sent: the redirect target is for after the link, and a guard would bounce an unverified visitor from it.
+function respondVerificationAccepted(ctx: RequestContext, redirectTarget: string, sent: AuthFormMessage): Response {
+  if (wantsJson(ctx.request))
+    return ctx.json({ ok: true, verificationRequired: true, message: sent.text }, { status: 202 })
+  return ctx.redirect(formPagePath(ctx, 'notice', sent.code) ?? redirectTarget, 303)
 }
 
 // A second sign-up on an unverified address contests it: the mailbox owner cannot tell whose mailed link they click, so neither party's password or name is kept, and the link alone signs the owner in (#75).
@@ -71,6 +68,7 @@ export interface AuthRoutesDeps<TUser extends AuthUser = AuthUser> {
   twoFactorRedirect: string
   minPasswordLength: number
   maxPasswordLength: number
+  messages: AuthFormMessages
   defaultRedirect: string
   requireEmailVerification: boolean
   hasMailTransport: boolean
@@ -84,6 +82,61 @@ export interface AuthRoutesDeps<TUser extends AuthUser = AuthUser> {
   sendMagicLink: (email: string, origin: string, redirectTo?: string) => Promise<string>
 }
 
+// A sign-up that waits for its mailed link: the answer is the same whether the address was new, unverified or taken, so it does not tell them apart.
+async function signUpPendingVerification<TUser extends AuthUser>(
+  deps: AuthRoutesDeps<TUser>,
+  ctx: RequestContext,
+  input: { email: string, password: string, name: string | undefined, redirectTarget: string },
+): Promise<Response> {
+  const { store, sessions, messages, hasMailTransport, mailedLinkOrigin, equalizeSignupMailDelay, createUser, issueLink } = deps
+  const { email, password, name, redirectTarget } = input
+  const linkOrigin = mailedLinkOrigin(ctx.url)
+  if (hasMailTransport && linkOrigin === undefined) {
+    console.error(`[prunelle/auth] refusing to mail a verification link for host ${ctx.url.host}: set the auth \`site\` option to the public origin`)
+    return fail(ctx, 500, 'Verification links are not configured')
+  }
+
+  const existing = await sessions.observeAsync(store.getUserByEmail(email))
+  if (existing) {
+    if (!existing.emailVerified) {
+      const sent = await reRegisterUnverified(deps, existing, password, linkOrigin, redirectTarget)
+      if (!sent)
+        return fail(ctx, 500, 'Unable to send verification email')
+    }
+    else {
+      // Equalize Argon2id + mail-delivery timing so signup does not reveal already-verified emails.
+      await hashPassword(password)
+      await equalizeSignupMailDelay()
+    }
+    return respondVerificationAccepted(ctx, redirectTarget, messages['signup.verification-sent'])
+  }
+
+  let user: PublicUser<TUser>
+  try {
+    user = await createUser({ email, password, name, emailVerified: false } as CreateUserInput<TUser>)
+  }
+  catch (err) {
+    if (await sessions.observeAsync(store.getUserByEmail(email)))
+      return respondVerificationAccepted(ctx, redirectTarget, messages['signup.verification-sent'])
+    throw err
+  }
+
+  try {
+    await issueLink('verify-email', user.id, user.email, linkOrigin, redirectTarget)
+  }
+  catch {
+    try {
+      await sessions.observeAsync(store.deleteUser(user.id))
+    }
+    catch {
+      // Best-effort rollback so a mail outage does not permanently lock out the email address.
+    }
+    return fail(ctx, 500, 'Unable to send verification email')
+  }
+
+  return respondVerificationAccepted(ctx, redirectTarget, messages['signup.verification-sent'])
+}
+
 export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: AuthRoutesDeps<TUser>): void {
   const {
     authRoute,
@@ -93,15 +146,13 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
     twoFactorRedirect,
     minPasswordLength,
     maxPasswordLength,
+    messages,
     defaultRedirect,
     requireEmailVerification,
-    hasMailTransport,
     mailedLinkOrigin,
-    equalizeSignupMailDelay,
     createUser,
     insertUser,
     claimUnverified,
-    issueLink,
     consumeLink,
     sendMagicLink,
   } = deps
@@ -152,62 +203,17 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
     const redirectTarget = safeRedirect(body.redirect ?? body.next, defaultRedirect)
 
     if (!isValidEmail(email))
-      return respondAuthError(ctx, 400, 'Please enter a valid email address')
+      return respondAuthError(ctx, 400, messages['signup.invalid-email'])
     if (password.length < minPasswordLength)
-      return respondAuthError(ctx, 400, `Password must be at least ${minPasswordLength} characters`)
+      return respondAuthError(ctx, 400, messages['signup.password-too-short'])
     if (isPasswordTooLong(password, maxPasswordLength))
-      return respondAuthError(ctx, 400, `Password must be at most ${maxPasswordLength} characters`)
+      return respondAuthError(ctx, 400, messages['signup.password-too-long'])
 
-    if (requireEmailVerification) {
-      const linkOrigin = mailedLinkOrigin(ctx.url)
-      if (hasMailTransport && linkOrigin === undefined) {
-        console.error(`[prunelle/auth] refusing to mail a verification link for host ${ctx.url.host}: set the auth \`site\` option to the public origin`)
-        return fail(ctx, 500, 'Verification links are not configured')
-      }
-
-      const existing = await sessions.observeAsync(store.getUserByEmail(email))
-      if (existing) {
-        if (!existing.emailVerified) {
-          const sent = await reRegisterUnverified(deps, existing, password, linkOrigin, redirectTarget)
-          if (!sent)
-            return fail(ctx, 500, 'Unable to send verification email')
-        }
-        else {
-          // Equalize Argon2id + mail-delivery timing so signup does not reveal already-verified emails.
-          await hashPassword(password)
-          await equalizeSignupMailDelay()
-        }
-        return respondVerificationAccepted(ctx, redirectTarget)
-      }
-
-      let user: PublicUser<TUser>
-      try {
-        user = await createUser({ email, password, name, emailVerified: false } as CreateUserInput<TUser>)
-      }
-      catch (err) {
-        if (await sessions.observeAsync(store.getUserByEmail(email)))
-          return respondVerificationAccepted(ctx, redirectTarget)
-        throw err
-      }
-
-      try {
-        await issueLink('verify-email', user.id, user.email, linkOrigin, redirectTarget)
-      }
-      catch {
-        try {
-          await sessions.observeAsync(store.deleteUser(user.id))
-        }
-        catch {
-          // Best-effort rollback so a mail outage does not permanently lock out the email address.
-        }
-        return fail(ctx, 500, 'Unable to send verification email')
-      }
-
-      return respondVerificationAccepted(ctx, redirectTarget)
-    }
+    if (requireEmailVerification)
+      return signUpPendingVerification(deps, ctx, { email, password, name, redirectTarget })
 
     if (await sessions.observeAsync(store.getUserByEmail(email)))
-      return respondAuthError(ctx, 409, 'An account with this email already exists')
+      return respondAuthError(ctx, 409, messages['signup.email-taken'])
 
     const user = await createUser({ email, password, name } as CreateUserInput<TUser>)
     await sessions.createSessionForUser(user.id, ctx, user)
@@ -234,15 +240,15 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
     const redirectTarget = safeRedirect(body.redirect ?? body.next, defaultRedirect)
 
     if (isPasswordTooLong(password, maxPasswordLength))
-      return respondAuthError(ctx, 400, `Password must be at most ${maxPasswordLength} characters`)
+      return respondAuthError(ctx, 400, messages['signin.password-too-long'])
 
     const userRecord = email ? await sessions.observeAsync(store.getUserByEmail(email)) : undefined
     const valid = await verifyPassword(password, userRecord?.passwordHash)
     if (!userRecord || !valid)
-      return respondAuthError(ctx, 401, 'Invalid email or password')
+      return respondAuthError(ctx, 401, messages['signin.invalid-credentials'])
 
     if (requireEmailVerification && !userRecord.emailVerified)
-      return respondAuthError(ctx, 403, 'Email not verified')
+      return respondAuthError(ctx, 403, messages['signin.email-not-verified'])
 
     const twoFactorMethods = await totp.getTwoFactorMethods(userRecord.id)
     if (twoFactorMethods.length > 0) {

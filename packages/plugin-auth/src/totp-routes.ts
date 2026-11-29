@@ -2,11 +2,13 @@
 // Works both with JSON clients and with zero-JS HTML forms.
 
 import type { RequestContext } from 'prunelle/server'
+import type { AuthFormMessages } from './form-messages'
 import type { AuthRouteRegistrar } from './http'
 import type { SessionManager } from './session'
 import type { AuthStore, AuthUser } from './store'
 import type { TotpManager } from './totp'
 import { safeRedirect, wantsJson } from 'prunelle/server'
+import { readFormMessage } from './form-messages'
 import { escapeHtml, fail, respondAuthError } from './http'
 import { toPublicUser } from './store'
 
@@ -17,15 +19,16 @@ export interface TotpRoutesDeps<TUser extends AuthUser = AuthUser> {
   totp: TotpManager
   basePath: string
   defaultRedirect: string
+  messages: AuthFormMessages
 }
 
 function renderHtmlPage(title: string, bodyHtml: string): Response {
-  const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><meta name="referrer" content="no-referrer"><title>${escapeHtml(title)}</title></head><body><main>${bodyHtml}</main></body></html>`
+  const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><meta name="referrer" content="same-origin"><title>${escapeHtml(title)}</title></head><body><main>${bodyHtml}</main></body></html>`
   return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } })
 }
 
 export function registerTotpRoutes<TUser extends AuthUser = AuthUser>(deps: TotpRoutesDeps<TUser>): void {
-  const { authRoute, store, sessions, totp, basePath, defaultRedirect } = deps
+  const { authRoute, store, sessions, totp, basePath, defaultRedirect, messages } = deps
 
   authRoute('POST', '/totp/setup', { limit: 'totp-setup', readBody: true }, async (ctx, body) => {
     const resolved = await sessions.resolve(ctx)
@@ -83,9 +86,12 @@ export function registerTotpRoutes<TUser extends AuthUser = AuthUser>(deps: Totp
     if (!pending)
       return fail(ctx, 401, 'Two-factor session expired or invalid')
     const redirect = safeRedirect(ctx.url.searchParams.get('next') ?? ctx.url.searchParams.get('redirect') ?? pending.redirect, defaultRedirect)
+    const message = readFormMessage(messages, ctx.url)
+    const error = message?.form === 'totp' ? message.text : undefined
+    const described = error !== undefined ? ' aria-invalid="true" aria-describedby="code-error"' : ''
     return renderHtmlPage(
       'Two-factor verification',
-      `<h1>Two-factor verification</h1><form method="post" action="${escapeHtml(`${basePath}/totp/verify`)}"><input type="hidden" name="redirect" value="${escapeHtml(redirect)}"><label>Authentication or recovery code <input type="text" name="code" autocomplete="one-time-code" required></label><button type="submit">Verify</button></form>`,
+      `<h1>Two-factor verification</h1><form method="post" action="${escapeHtml(`${basePath}/totp/verify`)}"><input type="hidden" name="redirect" value="${escapeHtml(redirect)}"><label>Authentication or recovery code <input type="text" name="code" autocomplete="one-time-code" required${described}></label>${error !== undefined ? `<p id="code-error" role="alert">${escapeHtml(error)}</p>` : ''}<button type="submit">Verify</button></form>`,
     )
   })
 
@@ -96,11 +102,11 @@ export function registerTotpRoutes<TUser extends AuthUser = AuthUser>(deps: Totp
 
     const code = (body.code ?? '').trim()
     if (!code)
-      return respondAuthError(ctx, 400, 'Verification code is required')
+      return respondAuthError(ctx, 400, messages['totp.code-required'])
 
     const check = await totp.verifyTotp(pending.userId, code)
     if (!check.valid)
-      return respondAuthError(ctx, 401, 'Invalid verification code')
+      return respondAuthError(ctx, 401, messages['totp.invalid-code'])
 
     const userRecord = await sessions.observeAsync(store.getUserById(pending.userId))
     if (!userRecord) {

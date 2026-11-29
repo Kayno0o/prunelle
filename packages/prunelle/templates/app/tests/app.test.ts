@@ -29,6 +29,14 @@ describe('__APP_NAME__', () => {
     expect(app.errors).toEqual([])
   })
 
+  it('shows a failed sign-in on the login page, not as JSON', async () => {
+    const res = await app.submit('/auth/signin', { email: 'nobody@example.com', password: 'wrong-password-123' }, { referer: 'http://localhost/login' })
+    expect(res.status).toBe(303)
+    const page = await (await app.get(res.headers.get('location')!)).text()
+    expect(page).toContain('role="alert"')
+    expect(page).toContain('Invalid email or password')
+  })
+
   it('redirects unauthenticated requests from /dashboard to /login', async () => {
     const res = await app.get('/dashboard')
     expect(res.status).toBe(302)

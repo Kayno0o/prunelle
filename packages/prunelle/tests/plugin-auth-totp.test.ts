@@ -205,6 +205,26 @@ describe('@prunellejs/auth — TOTP Second Factor & Recovery Codes (#16)', () =>
         expect(verifyHtml).toContain('<form method="post"')
         expect(verifyHtml).not.toContain('<script')
         expect(verifyHtml).not.toContain('<style')
+        // The page sends its address to its own form post, which goes back to it on a wrong code.
+        expect(verifyHtml).toContain('<meta name="referrer" content="same-origin">')
+        expect(verifyHtml).not.toContain('role="alert"')
+        const wrongCode = await app.fetch('/auth/totp/verify', {
+          method: 'POST',
+          redirect: 'manual',
+          headers: {
+            'cookie': formPendingCookie!,
+            'content-type': 'application/x-www-form-urlencoded',
+            'accept': 'text/html',
+            'origin': origin,
+            'referer': `${origin}/auth/totp/verify?next=%2Faccount`,
+          },
+          body: new URLSearchParams({ code: 'not-a-code', redirect: '/account' }).toString(),
+        })
+        expect(wrongCode.status).toBe(303)
+        expect(wrongCode.headers.get('location')).toBe('/auth/totp/verify?next=%2Faccount&error=totp.invalid-code')
+        const retryHtml = await (await app.fetch(wrongCode.headers.get('location')!, { headers: { cookie: formPendingCookie!, accept: 'text/html' } })).text()
+        expect(retryHtml).toContain('aria-invalid="true" aria-describedby="code-error"')
+        expect(retryHtml).toContain('<p id="code-error" role="alert">Invalid verification code</p>')
 
         // Submit recovery code via HTML form POST
         const recoveryCode = confirmJson.recoveryCodes[0]!

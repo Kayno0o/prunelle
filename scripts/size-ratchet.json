@@ -1,8 +1,7 @@
 {
   "files": {},
   "functionLines": {
-    "packages/plugin-auth/src/index.ts::createAuth": 271,
-    "packages/plugin-auth/src/routes.ts::registerAuthRoutes": 175,
+    "packages/plugin-auth/src/index.ts::createAuth": 270,
     "packages/plugin-auth/src/session.ts::createSessionManager": 241,
     "packages/plugin-auth/src/sqlite.ts::sqliteAuthStore": 164,
     "packages/plugin-content/src/components.ts::parseLiteralValue": 240,
