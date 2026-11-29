@@ -4,7 +4,7 @@
 import type { RequestContext } from 'prunelle/server'
 import type { SessionManager } from './session'
 import type { AuthStore, AuthUser, RecoveryCodeRecord } from './store'
-import { safeEqual } from 'prunelle/server'
+import { safeEqual, wantsJson } from 'prunelle/server'
 import { decryptSecret, encryptSecret, randomToken, sha256Hex, signPayload, verifyPayload } from './crypto'
 import { authCookie } from './http'
 
@@ -194,6 +194,22 @@ function createKeyedLock() {
         queues.delete(key)
     }
   }
+}
+
+export function respondTwoFactorChallenge(
+  totp: Pick<TotpManager, 'issuePendingCookie'>,
+  ctx: RequestContext,
+  userId: string,
+  redirectTarget: string,
+  twoFactorRedirect: string,
+  methods: TwoFactorMethod[],
+  redirectStatus: 302 | 303 = 303,
+): Response {
+  totp.issuePendingCookie(ctx, userId, redirectTarget, methods)
+  if (wantsJson(ctx.request))
+    return ctx.json({ ok: true, twoFactorRequired: true, methods, userId }, { status: 200 })
+  const sep = twoFactorRedirect.includes('?') ? '&' : '?'
+  return ctx.redirect(`${twoFactorRedirect}${sep}next=${encodeURIComponent(redirectTarget)}`, redirectStatus)
 }
 
 function createPendingCookieHelpers(

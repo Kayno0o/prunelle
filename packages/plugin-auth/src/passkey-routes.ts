@@ -9,6 +9,7 @@ import type { TotpManager } from './totp'
 import { safeRedirect, wantsJson } from 'prunelle/server'
 import { fail, parseJsonBody } from './http'
 import { toPublicUser } from './store'
+import { respondTwoFactorChallenge } from './totp'
 
 export interface PasskeyRoutesDeps<TUser extends AuthUser = AuthUser> {
   authRoute: AuthRouteRegistrar
@@ -16,6 +17,7 @@ export interface PasskeyRoutesDeps<TUser extends AuthUser = AuthUser> {
   sessions: SessionManager<TUser>
   passkeys: PasskeyManager
   totp: TotpManager
+  twoFactorRedirect: string
   defaultRedirect: string
   requireEmailVerification: boolean
 }
@@ -67,7 +69,7 @@ function asAssertionInput(body: Record<string, unknown>): AssertionVerifyInput |
 }
 
 export function registerPasskeyRoutes<TUser extends AuthUser = AuthUser>(deps: PasskeyRoutesDeps<TUser>): void {
-  const { authRoute, store, sessions, passkeys, totp, defaultRedirect, requireEmailVerification } = deps
+  const { authRoute, store, sessions, passkeys, totp, twoFactorRedirect, defaultRedirect, requireEmailVerification } = deps
 
   authRoute('POST', '/passkeys/register/options', { limit: 'passkey-reg' }, async (ctx) => {
     const resolved = await sessions.resolve(ctx)
@@ -130,9 +132,13 @@ export function registerPasskeyRoutes<TUser extends AuthUser = AuthUser>(deps: P
       if (requireEmailVerification && !userRecord.emailVerified)
         return fail(ctx, 403, 'Email not verified')
 
+      const redirect = safeRedirect(typeof raw.redirect === 'string' ? raw.redirect : (typeof raw.next === 'string' ? raw.next : undefined), defaultRedirect)
+      const twoFactorMethods = (await totp.getTwoFactorMethods(userRecord.id)).filter(m => m !== 'passkey')
+      if (twoFactorMethods.length > 0)
+        return respondTwoFactorChallenge(totp, ctx, userRecord.id, redirect, twoFactorRedirect, twoFactorMethods)
+
       const pub = toPublicUser(userRecord)
       await sessions.createSessionForUser(userRecord.id, ctx, pub)
-      const redirect = safeRedirect(typeof raw.redirect === 'string' ? raw.redirect : (typeof raw.next === 'string' ? raw.next : undefined), defaultRedirect)
       if (wantsJson(ctx.request))
         return ctx.json({ ok: true, user: pub }, { status: 200 })
       return ctx.redirect(redirect, 303)
@@ -146,6 +152,8 @@ export function registerPasskeyRoutes<TUser extends AuthUser = AuthUser>(deps: P
     const pending = totp.readPendingCookie(ctx)
     if (!pending)
       return fail(ctx, 401, 'Two-factor session expired or invalid')
+    if (!pending.methods.includes('passkey'))
+      return fail(ctx, 403, 'Passkey cannot be used as second factor for this sign-in')
     try {
       const options = await passkeys.createAssertionOptions(ctx, '2fa', { userId: pending.userId })
       return ctx.json({ ok: true, options }, { status: 200 })
@@ -159,6 +167,8 @@ export function registerPasskeyRoutes<TUser extends AuthUser = AuthUser>(deps: P
     const pending = totp.readPendingCookie(ctx)
     if (!pending)
       return fail(ctx, 401, 'Two-factor session expired or invalid')
+    if (!pending.methods.includes('passkey'))
+      return fail(ctx, 403, 'Passkey cannot be used as second factor for this sign-in')
     const raw = await parseJsonBody(ctx)
     if (raw instanceof Response)
       return raw

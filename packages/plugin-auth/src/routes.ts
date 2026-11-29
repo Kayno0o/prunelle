@@ -12,6 +12,7 @@ import { safeRedirect, wantsJson } from 'prunelle/server'
 import { hashPassword, verifyPassword } from './crypto'
 import { fail, formPagePath, isValidEmail, linkConfirmPage, respondAuthError } from './http'
 import { normalizeEmail, toPublicUser } from './store'
+import { respondTwoFactorChallenge } from './totp'
 
 const LINK_PAGES = {
   'magic-link': { title: 'Sign in', button: 'Sign in' },
@@ -200,6 +201,10 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
       if (!userRecord)
         return fail(ctx, 400, invalid)
 
+      const twoFactorMethods = await totp.getTwoFactorMethods(userRecord.id)
+      if (twoFactorMethods.length > 0)
+        return respondTwoFactorChallenge(totp, ctx, userRecord.id, redirectTarget, twoFactorRedirect, twoFactorMethods)
+
       const pub = toPublicUser(userRecord)
       await sessions.createSessionForUser(userRecord.id, ctx, pub)
       if (wantsJson(ctx.request))
@@ -277,13 +282,8 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
       return respondAuthError(ctx, 403, messages['signin.email-not-verified'])
 
     const twoFactorMethods = await totp.getTwoFactorMethods(userRecord.id)
-    if (twoFactorMethods.length > 0) {
-      totp.issuePendingCookie(ctx, userRecord.id, redirectTarget, twoFactorMethods)
-      if (wantsJson(ctx.request))
-        return ctx.json({ ok: true, twoFactorRequired: true, methods: twoFactorMethods, userId: userRecord.id }, { status: 200 })
-      const sep = twoFactorRedirect.includes('?') ? '&' : '?'
-      return ctx.redirect(`${twoFactorRedirect}${sep}next=${encodeURIComponent(redirectTarget)}`, 303)
-    }
+    if (twoFactorMethods.length > 0)
+      return respondTwoFactorChallenge(totp, ctx, userRecord.id, redirectTarget, twoFactorRedirect, twoFactorMethods)
 
     const pub = toPublicUser(userRecord)
     await sessions.createSessionForUser(userRecord.id, ctx, pub)

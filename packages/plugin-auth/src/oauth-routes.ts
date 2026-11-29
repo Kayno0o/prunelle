@@ -4,10 +4,12 @@ import type { RequestContext } from 'prunelle/server'
 import { safeEqual, safeRedirect } from 'prunelle/server'
 import type { OAuthProfile, OAuthProvider } from './oauth'
 import type { AuthStore, AuthUser, PublicUser } from './store'
+import type { TotpManager } from './totp'
 import { pkceChallenge, randomToken, signPayload, verifyPayload } from './crypto'
 import { authCookie, fail, withNoStore } from './http'
 import { OAUTH_FETCH_TIMEOUT_MS } from './oauth'
 import { normalizeEmail, toPublicUser } from './store'
+import { respondTwoFactorChallenge } from './totp'
 
 interface OAuthStateCookie {
   provider: string
@@ -37,6 +39,8 @@ export interface OAuthRouteDeps<TUser extends AuthUser = AuthUser> {
   insertUser: (fields: Pick<AuthUser, 'email' | 'emailVerified'> & Partial<TUser>) => Promise<TUser>
   /** Keep the provider's name and avatar URL on a new account. */
   storeProfile: boolean
+  totp: Pick<TotpManager, 'getTwoFactorMethods' | 'issuePendingCookie'>
+  twoFactorRedirect: string
   createSessionForUser: (userId: string, ctx: RequestContext, knownUser?: PublicUser<TUser>) => Promise<unknown>
   observeAsync: <T>(value: T | Promise<T>) => T | Promise<T>
 }
@@ -245,6 +249,10 @@ export function registerOAuthRoutes<TUser extends AuthUser = AuthUser>(deps: OAu
     const resolved = await resolveOAuthUser(deps, ctx, provider, profile, redirectTarget)
     if (resolved instanceof Response)
       return resolved
+
+    const twoFactorMethods = await deps.totp.getTwoFactorMethods(resolved.id)
+    if (twoFactorMethods.length > 0)
+      return respondTwoFactorChallenge(deps.totp, ctx, resolved.id, redirectTarget, deps.twoFactorRedirect, twoFactorMethods, 302)
 
     await deps.createSessionForUser(resolved.id, ctx, toPublicUser(resolved))
     return ctx.redirect(redirectTarget, 302)

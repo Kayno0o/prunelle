@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from 'bun:test'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createAuth, generateTotpCode, memoryAuthStore } from '../../plugin-auth/src/index'
+import { createAuth, generateTotpCode, memoryAuthStore, oauthProvider } from '../../plugin-auth/src/index'
 import { sqliteAuthStore } from '../../plugin-auth/src/sqlite'
 import { testApp } from '../src/test/index'
 
@@ -353,4 +353,155 @@ describe('@prunellejs/auth — TOTP Second Factor & Recovery Codes (#16)', () =>
       }
     })
   }
+
+  test('magic link (JSON & form) and OAuth callbacks enforce TOTP 2FA when enabled, leaving non-2FA accounts unchanged (#237)', async () => {
+    const appDir = join(TMP, 'totp-all-paths-237')
+    mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
+    writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+
+    let oauthEmail = 'alice@example.com'
+    let oauthId = 'oauth-alice'
+    const mockOAuth = Bun.serve({
+      port: 0,
+      fetch(req) {
+        const url = new URL(req.url)
+        if (url.pathname === '/authorize') {
+          const cb = new URL(url.searchParams.get('redirect_uri')!)
+          cb.searchParams.set('code', 'code-237')
+          cb.searchParams.set('state', url.searchParams.get('state') ?? '')
+          return Response.redirect(cb.toString(), 302)
+        }
+        if (url.pathname === '/token')
+          return Response.json({ access_token: 'tok-237' })
+        return new Response('not found', { status: 404 })
+      },
+    })
+    const oauthOrigin = `http://127.0.0.1:${mockOAuth.port}`
+    const makeProvider = (id: string) => oauthProvider({
+      id,
+      clientId: 'cid',
+      clientSecret: 'csec',
+      authorizeUrl: `${oauthOrigin}/authorize`,
+      tokenUrl: `${oauthOrigin}/token`,
+      scopes: ['email'],
+      fetchProfile: async () => ({ id: `${id}-${oauthId}`, email: oauthEmail, emailVerified: true }),
+    })
+
+    const auth = createAuth({
+      store: memoryAuthStore(),
+      secret: 'totp-all-paths-237-secret-at-least-32b!',
+      requireEmailVerification: false,
+      rateLimit: false,
+      providers: [makeProvider('github'), makeProvider('google'), makeProvider('discord')],
+    })
+    const origin = 'http://localhost'
+    const app = await testApp({ root: appDir, plugins: [auth] })
+    try {
+      const alice = await auth.createUser({ email: 'alice@example.com', password: 'longpassword123', emailVerified: true })
+      await auth.createUser({ email: 'plain@example.com', password: 'longpassword123', emailVerified: true })
+      const setup = await auth.setupTotp(alice.id)
+      const { recoveryCodes } = await auth.confirmTotp(alice.id, generateTotpCode(setup.secret))
+
+      // 1. Magic link (JSON) with TOTP enabled -> 200 twoFactorRequired, pru_session_2fa only, no pru_session
+      const mlUrl1 = await auth.sendMagicLink('alice@example.com', origin, '/dashboard')
+      const mlJson = await app.fetch('/auth/magic-link/verify', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'accept': 'application/json', 'origin': origin },
+        body: JSON.stringify({ token: new URL(mlUrl1).searchParams.get('token'), redirect: '/dashboard' }),
+      })
+      expect(mlJson.status).toBe(200)
+      expect(extractCookie(mlJson, 'pru_session')).toBeUndefined()
+      const mlPending1 = extractCookie(mlJson, 'pru_session_2fa')
+      expect(mlPending1).toBeDefined()
+      expect(await mlJson.json()).toEqual({ ok: true, twoFactorRequired: true, methods: ['totp'], userId: alice.id })
+
+      // Completing 2FA with next TOTP code opens session
+      const nextCode = generateTotpCode(setup.secret, Date.now() + 30_000)
+      const mlComplete1 = await app.fetch('/auth/totp/verify', {
+        method: 'POST',
+        headers: { 'cookie': mlPending1!, 'content-type': 'application/json', 'accept': 'application/json', 'origin': origin },
+        body: JSON.stringify({ code: nextCode }),
+      })
+      expect(mlComplete1.status).toBe(200)
+      expect(extractCookie(mlComplete1, 'pru_session')).toBeDefined()
+
+      // 2. Magic link (HTML form) with TOTP enabled -> 303 redirect to /auth/totp/verify?next=... with pru_session_2fa
+      const mlUrl2 = await auth.sendMagicLink('alice@example.com', origin, '/billing')
+      const mlForm = await app.fetch('/auth/magic-link/verify', {
+        method: 'POST',
+        redirect: 'manual',
+        headers: { 'content-type': 'application/x-www-form-urlencoded', 'accept': 'text/html', 'origin': origin },
+        body: new URLSearchParams({ token: new URL(mlUrl2).searchParams.get('token')!, redirect: '/billing' }).toString(),
+      })
+      expect(mlForm.status).toBe(303)
+      expect(mlForm.headers.get('location')).toBe('/auth/totp/verify?next=%2Fbilling')
+      expect(extractCookie(mlForm, 'pru_session')).toBeUndefined()
+      const mlPending2 = extractCookie(mlForm, 'pru_session_2fa')
+      expect(mlPending2).toBeDefined()
+
+      // Completing form 2FA with recovery code opens session and redirects to /billing
+      const mlComplete2 = await app.fetch('/auth/totp/verify', {
+        method: 'POST',
+        redirect: 'manual',
+        headers: { 'cookie': mlPending2!, 'content-type': 'application/x-www-form-urlencoded', 'accept': 'text/html', 'origin': origin },
+        body: new URLSearchParams({ code: recoveryCodes[0]! }).toString(),
+      })
+      expect(mlComplete2.status).toBe(303)
+      expect(mlComplete2.headers.get('location')).toBe('/billing')
+      expect(extractCookie(mlComplete2, 'pru_session')).toBeDefined()
+
+      // 3. Magic link for user WITHOUT 2FA opens session directly (unchanged)
+      const mlPlainUrl = await auth.sendMagicLink('plain@example.com', origin)
+      const mlPlain = await app.fetch('/auth/magic-link/verify', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'accept': 'application/json', 'origin': origin },
+        body: JSON.stringify({ token: new URL(mlPlainUrl).searchParams.get('token') }),
+      })
+      expect(mlPlain.status).toBe(200)
+      expect(extractCookie(mlPlain, 'pru_session')).toBeDefined()
+      expect(extractCookie(mlPlain, 'pru_session_2fa')).toBeUndefined()
+
+      // 4. Every OAuth provider callback for Alice (TOTP enabled) challenges for 2FA instead of opening a session
+      for (const [idx, providerId] of (['github', 'google', 'discord'] as const).entries()) {
+        app.clearCookies()
+        oauthEmail = 'alice@example.com'
+        oauthId = 'oauth-alice'
+        const start = await app.get(`/auth/oauth/${providerId}?redirect=/app`)
+        expect(start.status).toBe(302)
+        const cb = new URL((await fetch(start.headers.get('location')!, { redirect: 'manual' })).headers.get('location')!)
+        const cbRes = await app.get(cb.pathname + cb.search, { accept: 'text/html' })
+        expect(cbRes.status).toBe(302)
+        expect(cbRes.headers.get('location')).toBe('/auth/totp/verify?next=%2Fapp')
+        expect(extractCookie(cbRes, 'pru_session')).toBeUndefined()
+        const oauthPending = extractCookie(cbRes, 'pru_session_2fa')
+        expect(oauthPending).toBeDefined()
+
+        // Complete OAuth 2FA with a recovery code
+        const complete = await app.fetch('/auth/totp/verify', {
+          method: 'POST',
+          headers: { 'cookie': oauthPending!, 'content-type': 'application/json', 'accept': 'application/json', 'origin': origin },
+          body: JSON.stringify({ code: recoveryCodes[idx + 1]! }),
+        })
+        expect(complete.status).toBe(200)
+        expect(extractCookie(complete, 'pru_session')).toBeDefined()
+      }
+
+      // 5. OAuth callback for user WITHOUT 2FA opens session directly (unchanged)
+      app.clearCookies()
+      oauthEmail = 'plain@example.com'
+      oauthId = 'oauth-plain'
+      const plainStart = await app.get('/auth/oauth/github?redirect=/home')
+      const plainCb = new URL((await fetch(plainStart.headers.get('location')!, { redirect: 'manual' })).headers.get('location')!)
+      const plainCbRes = await app.get(plainCb.pathname + plainCb.search, { accept: 'text/html' })
+      expect(plainCbRes.status).toBe(302)
+      expect(plainCbRes.headers.get('location')).toBe('/home')
+      expect(extractCookie(plainCbRes, 'pru_session')).toBeDefined()
+      expect(extractCookie(plainCbRes, 'pru_session_2fa')).toBeUndefined()
+    }
+    finally {
+      mockOAuth.stop(true)
+      await app.dispose()
+      auth.dispose()
+    }
+  })
 })

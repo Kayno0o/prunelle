@@ -492,4 +492,74 @@ describe('@prunellejs/auth — Passkeys (WebAuthn L2) (#16)', () => {
       authOptOut.dispose()
     }
   })
+
+  test('passkey sign-in enforces TOTP 2FA when enabled and refuses reusing passkey as second factor (#237)', async () => {
+    const appDir = join(TMP, 'passkey-totp-237')
+    mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
+    writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+
+    const origin = 'http://localhost'
+    const rpId = new URL(origin).hostname
+    const jsonHeaders = (cookie?: string) => ({
+      ...(cookie ? { cookie } : {}),
+      'accept': 'application/json',
+      'content-type': 'application/json',
+      'origin': origin,
+    })
+
+    const auth = createAuth({
+      secret: 'passkey-totp-237-secret-at-least-32-b!',
+      requireEmailVerification: false,
+      rateLimit: false,
+      passkeys: { rpName: 'Passkey TOTP' },
+    })
+    const app = await testApp({ root: appDir, plugins: [auth] })
+    try {
+      const alice = await auth.createUser({ email: 'alice@example.com', password: 'strong-password-237-123', emailVerified: true })
+      const authenticator = await createVirtualP256Authenticator()
+      const signin = await app.post('/auth/signin', { email: 'alice@example.com', password: 'strong-password-237-123' })
+      const sessionCookie = extractCookie(signin, 'pru_session')!
+      app.clearCookies()
+
+      // Register passkey
+      const regOpts = await app.fetch('/auth/passkeys/register/options', { method: 'POST', headers: jsonHeaders(sessionCookie), body: '{}' })
+      const regData = await regOpts.json() as { options: { challenge: string } }
+      const regCh = extractCookie(regOpts, 'pru_session_webauthn')!
+      const regPayload = await authenticator.createRegistration(regData.options.challenge, origin, rpId, 1, true)
+      expect((await app.fetch('/auth/passkeys/register/verify', { method: 'POST', headers: jsonHeaders(`${sessionCookie}; ${regCh}`), body: JSON.stringify(regPayload) })).status).toBe(201)
+
+      // Enable TOTP
+      const totpSetup = await auth.setupTotp(alice.id)
+      const { recoveryCodes } = await auth.confirmTotp(alice.id, generateTotpCode(totpSetup.secret))
+
+      // Sign in with passkey -> MUST require TOTP (methods: ['totp'] only, NO pru_session)
+      const loginOpts = await app.fetch('/auth/passkeys/login/options', { method: 'POST', headers: jsonHeaders(), body: '{}' })
+      const loginData = await loginOpts.json() as { options: { challenge: string } }
+      const loginCh = extractCookie(loginOpts, 'pru_session_webauthn')!
+      const assertion = await authenticator.createAssertion(loginData.options.challenge, origin, rpId, 2, true)
+      const loginRes = await app.fetch('/auth/passkeys/login/verify', { method: 'POST', headers: jsonHeaders(loginCh), body: JSON.stringify(assertion) })
+      expect(loginRes.status).toBe(200)
+      expect(extractCookie(loginRes, 'pru_session')).toBeUndefined()
+      const pendingCookie = extractCookie(loginRes, 'pru_session_2fa')
+      expect(pendingCookie).toBeDefined()
+      expect(await loginRes.json()).toEqual({ ok: true, twoFactorRequired: true, methods: ['totp'], userId: alice.id })
+
+      // Reusing passkey as 2FA for a passkey sign-in MUST be refused (403)
+      const reuse2faOpts = await app.fetch('/auth/passkeys/2fa/options', { method: 'POST', headers: jsonHeaders(pendingCookie), body: '{}' })
+      expect(reuse2faOpts.status).toBe(403)
+
+      // Completing via TOTP recovery code opens the session
+      const complete = await app.fetch('/auth/totp/verify', {
+        method: 'POST',
+        headers: jsonHeaders(pendingCookie),
+        body: JSON.stringify({ code: recoveryCodes[0]! }),
+      })
+      expect(complete.status).toBe(200)
+      expect(extractCookie(complete, 'pru_session')).toBeDefined()
+    }
+    finally {
+      await app.dispose()
+      auth.dispose()
+    }
+  })
 })

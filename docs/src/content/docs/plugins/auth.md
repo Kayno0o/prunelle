@@ -97,7 +97,7 @@ The page is found from the request's `Referer`, and only when it has the request
 
 TOTP works end-to-end with plain HTML forms (**0 B of JavaScript**) or JSON API calls. Configure `totp: { issuer?, verifyPath? }` and optional `twoFactorRedirect` (defaults to `${basePath}/totp/verify`):
 
-- **Sign-in challenge**: When a user with TOTP enabled submits `POST /auth/signin`, no session is opened yet. Prunelle sets a 5-minute HttpOnly signed `${cookieName}_2fa` cookie; HTML form requests redirect to `/auth/totp/verify?next=...` and JSON requests receive `{ ok: true, twoFactorRequired: true, methods: ['totp', ...], userId }`.
+- **Sign-in challenge**: When a user with TOTP enabled signs in via any path — password (`POST /auth/signin`), magic link (`POST /auth/magic-link/verify`), OAuth callback (`GET /auth/oauth/:provider/callback`), or passkey login (`POST /auth/passkeys/login/verify`) — no session is opened yet. Prunelle sets a 5-minute HttpOnly signed `${cookieName}_2fa` cookie; HTML/browser requests redirect to `/auth/totp/verify?next=...` and JSON requests receive `{ ok: true, twoFactorRequired: true, methods: ['totp', ...], userId }` (passkey login requires TOTP or a recovery code and does not allow reusing a passkey as the second factor).
 - **Enrollment & recovery codes**:
   - `POST /auth/totp/setup` (authenticated) generates a pending enrollment `{ secret, otpauthUrl }` encrypted at rest with AES-256-GCM.
   - `POST /auth/totp/confirm` (authenticated, `code`) verifies the first 6-digit code, activates TOTP, and returns 10 single-use recovery codes (`XXXX-XXXX`).
@@ -119,7 +119,8 @@ export function PasskeyLogin() {
   async function login() {
     if (!isPasskeySupported()) return
     const res = await signInWithPasskey()
-    if (res.ok) window.location.assign('/dashboard')
+    if (res.twoFactorRequired) window.location.assign('/auth/totp/verify?next=%2Fdashboard')
+    else if (res.ok) window.location.assign('/dashboard')
   }
   return <button type="button" onClick={login}>Sign in with a passkey</button>
 }

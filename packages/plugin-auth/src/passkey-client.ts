@@ -130,14 +130,18 @@ export async function registerPasskey(options: RegisterPasskeyOptions = {}): Pro
   })
 }
 
-async function runAssertion(
+export type PasskeySignInResult =
+  | { ok: true, user: Record<string, unknown>, twoFactorRequired?: false | undefined }
+  | { ok: true, twoFactorRequired: true, methods: Array<'totp' | 'passkey'>, userId: string, user?: undefined }
+
+async function runAssertion<T = { ok: true, user: Record<string, unknown> }>(
   fetchImpl: typeof globalThis.fetch,
   optionsUrl: string,
   verifyUrl: string,
   startBody: Record<string, unknown>,
   extraVerify: Record<string, unknown>,
   mediation?: CredentialMediationRequirement,
-): Promise<{ ok: true, user: Record<string, unknown> }> {
+): Promise<T> {
   if (!isPasskeySupported())
     throw new Error('Passkeys are not supported in this browser')
 
@@ -181,10 +185,10 @@ async function runAssertion(
   })
 }
 
-export async function signInWithPasskey(options: SignInWithPasskeyOptions = {}): Promise<{ ok: true, user: Record<string, unknown> }> {
+export async function signInWithPasskey(options: SignInWithPasskeyOptions = {}): Promise<PasskeySignInResult> {
   const base = (options.basePath ?? '/auth').replace(/\/$/, '')
   const fetchImpl = options.fetch ?? globalThis.fetch
-  return runAssertion(
+  return runAssertion<PasskeySignInResult>(
     fetchImpl,
     `${base}/passkeys/login/options`,
     `${base}/passkeys/login/verify`,

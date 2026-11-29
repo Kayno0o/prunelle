@@ -521,7 +521,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
       sendMagicLink,
     })
     registerTotpRoutes({ authRoute, store, sessions, totp, basePath, defaultRedirect, messages })
-    registerPasskeyRoutes({ authRoute, store, sessions, passkeys, totp, defaultRedirect, requireEmailVerification })
+    registerPasskeyRoutes({ authRoute, store, sessions, passkeys, totp, twoFactorRedirect, defaultRedirect, requireEmailVerification })
     registerOrgRoutes({ authRoute, limits: authLimitsObj, sessions, orgs, defaultRedirect, hasMailTransport, mailedLinkOrigin })
     registerAccountRoutes({ authRoute, sessions, account, clearPendingCookie: ctx => totp.clearPendingCookie(ctx) })
     registerOAuthRoutes({
@@ -542,6 +542,8 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
       claimUnverified,
       insertUser,
       storeProfile: options.storeOAuthProfile === true,
+      totp,
+      twoFactorRedirect,
       createSessionForUser: sessions.createSessionForUser,
       observeAsync: sessions.observeAsync,
     })
