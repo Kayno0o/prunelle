@@ -48,7 +48,9 @@ umami({ websiteId: 'your-website-uuid', host: 'https://umami.example.com' })
 // Matomo (Tracking HTTP API: POST <url>/matomo.php)
 matomo({ url: 'https://matomo.example.com', siteId: 1 })
 
-// Custom transport (database, ClickHouse, log sink, etc.)
+// Custom transport (database, ClickHouse, log sink, etc.).
+// Defaults to requiresConsent: true: declare consent: { categories: ['analytics'] } in prunelle.config.ts,
+// or pass requiresConsent: false when your sink meets the CNIL exemption conditions below.
 custom({
   sendPageview: async (pv) => {
     await db.insertPageview(pv.path, pv.visitorId, pv.timestamp)
@@ -83,9 +85,10 @@ For interactions beyond page views (downloads, sign-ups, button clicks), `@prune
 
 The event and Web Vitals endpoints cap what they accept. A body over 16 KiB gets `413`. An event is refused with `400` when its name is over 100 characters, its `url` or `path` over 2000, it has more than 30 props or a prop key is over 64 characters. Props are dropped unless their key is listed in `eventProps: ['plan', ...]` (none by default, since a free-text prop is how personal data reaches a provider), and a listed prop with a string value over 100 characters refuses the event. Bots (`ignoreBots`, on by default) get `204` on both endpoints and nothing is forwarded. In dev, every dropped event or vital logs one `@prunellejs/analytics: dropped event: <reason>` line, so a missing count can be traced.
 
-Call `trackEvent()` from an island using the browser-safe `@prunellejs/analytics/client` entrypoint:
+List any custom prop keys you send in `analytics({ eventProps: ['format'], ... })` (unlisted props are dropped), then call `trackEvent()` from an island using the browser-safe `@prunellejs/analytics/client` entrypoint:
 
 ```tsx
+// Requires `eventProps: ['format']` in `analytics(...)`
 import { trackEvent } from '@prunellejs/analytics/client'
 
 export function DownloadButton() {

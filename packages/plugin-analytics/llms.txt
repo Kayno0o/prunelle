@@ -4,7 +4,7 @@
 
 ## Imports
 
-- `@prunellejs/analytics`: `analytics`, `plausible`, `umami`, `matomo`, `custom`, `computeVisitorId`, `DEFAULT_EVENT_ENDPOINT`, `DEFAULT_VITALS_ENDPOINT`; types `AnalyticsOptions`, `AnalyticsProvider`, `AnalyticsPageview`, `AnalyticsEvent`, `AnalyticsEventProps`, `WebVitalMetric`, `WebVitalName`, `WebVitalRating`, `WebVitalsOptions`, `PlausibleOptions`, `UmamiOptions`, `MatomoOptions`, `CustomAnalyticsOptions`.
+- `@prunellejs/analytics`: `analytics`, `plausible`, `umami`, `matomo`, `custom`, `coarseUserAgent`, `computeVisitorId`, `DEFAULT_EVENT_ENDPOINT`, `DEFAULT_OPT_OUT_ENDPOINT`, `DEFAULT_VITALS_ENDPOINT`, `OPT_OUT_COOKIE`; types `AnalyticsOptions`, `AnalyticsProvider`, `AnalyticsPageview`, `AnalyticsEvent`, `AnalyticsEventProps`, `WebVitalMetric`, `WebVitalName`, `WebVitalRating`, `WebVitalsOptions`, `PlausibleOptions`, `UmamiOptions`, `MatomoOptions`, `CustomAnalyticsOptions`.
 - `@prunellejs/analytics/client`: `trackEvent`; types `AnalyticsEventProps`, `TrackEventOptions` (browser-safe, zero server imports).
 
 ## Setup (`analytics(options)`)
@@ -35,6 +35,7 @@ export default defineConfig({
   plugins: [
     analytics({
       provider: plausible({ domain: 'example.com', host: 'https://stats.example.com' }),
+      eventProps: ['plan'],
     }),
   ],
 })

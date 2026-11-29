@@ -22,6 +22,7 @@ import {
   search,
 } from '@prunellejs/search'
 import type { SearchIndex } from '@prunellejs/search'
+import type { LegacySearchIndex, SearchIndexDocument } from '@prunellejs/search/client'
 import {
   clearSearchCache,
   createSearchSource,
@@ -862,5 +863,12 @@ describe('#192 search links only to routed, indexable pages on the site', () => 
 
   it('the search page tells crawlers not to index it', () => {
     expect(renderSearchPage({ action: '/search', query: 'x', locale: 'en', hits: [] })).toContain('<meta name="robots" content="noindex">')
+  })
+
+  it('re-exports SearchIndexDocument and LegacySearchIndex from @prunellejs/search/client (#302)', () => {
+    const doc: SearchIndexDocument = { url: '/a', title: 'A', headings: [], excerpt: 'lead', locale: 'en' }
+    const legacy: LegacySearchIndex = { version: 1, locale: 'en', documents: [{ url: '/a', title: 'A', headings: [], body: 'lead', locale: 'en' }] }
+    expect(doc.url).toBe('/a')
+    expect(queryIndex(legacy, 'lead')).toHaveLength(1)
   })
 })
