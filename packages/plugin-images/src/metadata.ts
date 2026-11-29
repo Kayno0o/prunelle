@@ -64,35 +64,63 @@ function jpegSegmentKind(marker: number, payload: Uint8Array): ImageMetadataKind
   return undefined
 }
 
+function isStandaloneJpegMarker(marker: number): boolean {
+  return marker === 0x01 || (marker >= 0xD0 && marker <= 0xD7) || marker === 0xD9
+}
+
 function stripJpeg(bytes: Uint8Array<ArrayBuffer>): StrippedImage {
   const kept: Uint8Array[] = [bytes.subarray(0, 2)]
   const removed = new Set<ImageMetadataKind>()
   let orientation: number | undefined
+  let insertAt = 1
   let at = 2
-  while (at + 4 <= bytes.length && bytes[at] === 0xFF) {
-    const marker = bytes[at + 1]!
+  while (at < bytes.length) {
+    if (bytes[at] !== 0xFF)
+      return { bytes, removed: [] }
+    const start = at
+    while (at < bytes.length && bytes[at] === 0xFF)
+      at++
+    if (at >= bytes.length)
+      return { bytes, removed: [] }
+    const marker = bytes[at]!
+    if (marker === 0x00)
+      return { bytes, removed: [] }
     if (marker === 0xDA) {
-      kept.push(bytes.subarray(at))
+      kept.push(bytes.subarray(start))
       at = bytes.length
       break
     }
-    const length = (bytes[at + 2]! << 8) | bytes[at + 3]!
-    const end = at + 2 + length
-    const kind = jpegSegmentKind(marker, bytes.subarray(at + 4, end))
+    if (isStandaloneJpegMarker(marker)) {
+      kept.push(bytes.subarray(start, at + 1))
+      at += 1
+      if (marker === 0xD9)
+        break
+      continue
+    }
+    if (at + 3 > bytes.length)
+      return { bytes, removed: [] }
+    const length = (bytes[at + 1]! << 8) | bytes[at + 2]!
+    const end = at + 1 + length
+    if (length < 2 || end > bytes.length)
+      return { bytes, removed: [] }
+    const payload = bytes.subarray(at + 3, end)
+    const kind = jpegSegmentKind(marker, payload)
     if (kind === undefined) {
-      kept.push(bytes.subarray(at, end))
+      if (kept.length === 1 && marker === 0xE0)
+        insertAt = 2
+      kept.push(bytes.subarray(start, end))
     }
     else {
       removed.add(kind)
       if (kind === 'exif')
-        orientation ??= exifOrientation(bytes.subarray(at + 4, end))
+        orientation ??= exifOrientation(payload)
     }
     at = end
   }
   if (at !== bytes.length || removed.size === 0)
     return { bytes, removed: [] }
   if (orientation !== undefined && orientation > 1 && orientation <= 8)
-    kept.splice(kept[1]?.[1] === 0xE0 ? 2 : 1, 0, orientationSegment(orientation))
+    kept.splice(insertAt, 0, orientationSegment(orientation))
   return { bytes: concat(kept), removed: [...removed] }
 }
 

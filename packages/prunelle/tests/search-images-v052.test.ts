@@ -463,6 +463,37 @@ describe('#102 @prunellejs/images strips EXIF from every file it ships', () => {
     expect(stripImageMetadata(truncated)).toEqual({ bytes: truncated, removed: [] })
   })
 
+  it('strips EXIF across 0xFF fill bytes and standalone markers, and aborts cleanly on length < 2 (#203)', async () => {
+    const paddedExif = jpeg(jfif, [0xFF, ...exif(6)], sof, scan)
+    const strippedPadded = stripImageMetadata(paddedExif)
+    expect(strippedPadded.removed).toEqual(['exif'])
+    expect([...strippedPadded.bytes]).toEqual([...jpeg(jfif, orientedSix, sof, scan)])
+
+    const withStandalone = jpeg([0xFF, 0x01], [0xFF, 0xD0], exif(1), sof, scan)
+    const strippedStandalone = stripImageMetadata(withStandalone)
+    expect(strippedStandalone.removed).toEqual(['exif'])
+    expect([...strippedStandalone.bytes]).toEqual([...jpeg([0xFF, 0x01], [0xFF, 0xD0], sof, scan)])
+
+    const eoiOnly = jpeg(exif(1), [0xFF, 0xD9])
+    const strippedEoi = stripImageMetadata(eoiOnly)
+    expect(strippedEoi.removed).toEqual(['exif'])
+    expect([...strippedEoi.bytes]).toEqual([...jpeg([0xFF, 0xD9])])
+
+    for (const badLen of [0, 1]) {
+      const malformed = new Uint8Array([0xFF, 0xD8, 0xFF, 0xE0, 0x00, badLen, ...exif(1), ...sof, ...scan])
+      expect(stripImageMetadata(malformed)).toEqual({ bytes: malformed, removed: [] })
+    }
+
+    const dir = makeTemp('prunelle-exif-padded-')
+    mkdirSync(join(dir, 'public'), { recursive: true })
+    writeFileSync(join(dir, 'public/padded.jpg'), paddedExif)
+    const warnings: string[] = []
+    await images().check!({ root: dir, routesDir: join(dir, 'src/routes'), error: () => {}, warn: w => warnings.push(w) })
+    expect(warnings).toEqual([
+      '@prunellejs/images: public/padded.jpg carries EXIF metadata (GPS position, camera serial) that every visitor can download: import it from src/ so the build strips it, or strip it yourself (`magick public/padded.jpg +profile "!icc,*" public/padded.jpg`, which keeps the ICC colour profile).',
+    ])
+  })
+
   it('drops eXIf and text chunks from a PNG, and EXIF and XMP chunks from a WebP with their VP8X flags', () => {
     const pngStripped = stripImageMetadata(png(ihdr, chunk('eXIf', [1, 2]), chunk('tEXt', text('Author\0Ada')), chunk('iTXt', text('XML:com.adobe.xmp\0')), idat, iend))
     expect([...pngStripped.bytes]).toEqual([...png(ihdr, idat, iend)])
