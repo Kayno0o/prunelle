@@ -36,7 +36,7 @@ afterAll(() => {
 })
 
 describe('action protect helpers (#5)', () => {
-  it('signs and verifies form timestamps with minTime and 24h expiry', () => {
+  it('signs and verifies form timestamps with minTime and two-hour expiry', () => {
     const now = 1_700_000_000_000
     const okToken = signFormTimestamp(now - 2000)
     expect(verifyFormTimestamp(okToken, 1000, now)).toEqual({ ok: true })
@@ -50,10 +50,73 @@ describe('action protect helpers (#5)', () => {
     const oldToken = signFormTimestamp(now - MAX_FORM_AGE_MS - 1000)
     expect(verifyFormTimestamp(oldToken, 0, now).ok).toBe(false)
 
+    expect(verifyFormTimestamp(signFormTimestamp(now - 119 * 60_000), 0, now)).toEqual({ ok: true })
+    expect(verifyFormTimestamp(signFormTimestamp(now - 121 * 60_000), 0, now).ok).toBe(false)
+
     const tampered = `${okToken.slice(0, -1)}${okToken.endsWith('a') ? 'b' : 'a'}`
     expect(verifyFormTimestamp(tampered, 0, now).ok).toBe(false)
     expect(verifyFormTimestamp(undefined, 0, now).ok).toBe(false)
     expect(verifyFormTimestamp('not-a-token', 0, now).ok).toBe(false)
+  })
+
+  it('signs with a key derived from the app secret for its purpose, not the secret itself', () => {
+    const before = { form: process.env.PRUNELLE_FORM_SECRET, auth: process.env.AUTH_SECRET }
+    process.env.PRUNELLE_FORM_SECRET = 'a-form-secret-of-at-least-32-bytes!!'
+    try {
+      const token = signFormTimestamp(1_700_000_000_000, '/_pru/action/x')
+      const sig = token.slice(token.indexOf('.') + 1)
+      const plain = new Bun.CryptoHasher('sha256', process.env.PRUNELLE_FORM_SECRET).update('1700000000000\0/_pru/action/x').digest('hex')
+      expect(sig).not.toBe(plain)
+      expect(verifyFormTimestamp(token, 0, 1_700_000_005_000, '/_pru/action/x')).toEqual({ ok: true })
+      process.env.PRUNELLE_FORM_SECRET = 'another-form-secret-of-32-bytes-or-more'
+      expect(verifyFormTimestamp(token, 0, 1_700_000_005_000, '/_pru/action/x').ok).toBe(false)
+    }
+    finally {
+      if (before.form === undefined) delete process.env.PRUNELLE_FORM_SECRET
+      else process.env.PRUNELLE_FORM_SECRET = before.form
+      if (before.auth === undefined) delete process.env.AUTH_SECRET
+      else process.env.AUTH_SECRET = before.auth
+    }
+  })
+
+  it('refuses a missing, forged, too fast and expired timestamp with the same message', () => {
+    const now = 1_700_000_000_000
+    const messages = [
+      undefined,
+      'not-a-token',
+      signFormTimestamp(now - 200),
+      signFormTimestamp(now - MAX_FORM_AGE_MS - 1000),
+    ].map((token) => {
+      const refused = verifyActionProtection({ minTime: 1000 }, { [FORM_TIMESTAMP_FIELD]: token }, now)
+      return refused.ok ? 'accepted' : refused.error
+    })
+    expect(messages).toEqual(['Submission rejected', 'Submission rejected', 'Submission rejected', 'Submission rejected'])
+  })
+
+  it('warns when a minTime action is defined in production with no secret set, not on its first submit', () => {
+    const env = { node: process.env.NODE_ENV, form: process.env.PRUNELLE_FORM_SECRET, auth: process.env.AUTH_SECRET }
+    const warn = spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      process.env.NODE_ENV = 'production'
+      delete process.env.PRUNELLE_FORM_SECRET
+      delete process.env.AUTH_SECRET
+      action(() => 'ok', { protect: { honeypot: true } })
+      expect(warn).not.toHaveBeenCalled()
+      action(() => 'ok', { protect: { minTime: 500 } })
+      expect(String(warn.mock.calls[0]?.[0])).toContain('PRUNELLE_FORM_SECRET and AUTH_SECRET are unset')
+      process.env.AUTH_SECRET = 'an-auth-secret-of-at-least-32-bytes!!!'
+      action(() => 'ok', { protect: { minTime: 500 } })
+      expect(warn).toHaveBeenCalledTimes(1)
+    }
+    finally {
+      warn.mockRestore()
+      if (env.node === undefined) delete process.env.NODE_ENV
+      else process.env.NODE_ENV = env.node
+      if (env.form === undefined) delete process.env.PRUNELLE_FORM_SECRET
+      else process.env.PRUNELLE_FORM_SECRET = env.form
+      if (env.auth === undefined) delete process.env.AUTH_SECRET
+      else process.env.AUTH_SECRET = env.auth
+    }
   })
 
   it('strips internal protection fields and rejects non-empty honeypots', () => {
@@ -113,7 +176,7 @@ describe('a minTime submit with no signed timestamp (#139)', () => {
       const refused = runWithAppContext(appContext(true), () => submit('/_pru/action/join', { email: 'a@b.test' }))
       runWithAppContext(appContext(true), () => submit('/_pru/action/join', {}))
       runWithAppContext(appContext(true), () => submit('/_pru/action/leave', {}))
-      expect(refused).toMatchObject({ ok: false, error: 'Missing form timestamp' })
+      expect(refused).toMatchObject({ ok: false, error: 'Submission rejected' })
       expect(warn.mock.calls.map(([message]) => String(message).split(', which')[0])).toEqual([
         'prunelle: the action at /_pru/action/join refused a submit with no signed _pru_ts timestamp',
         'prunelle: the action at /_pru/action/leave refused a submit with no signed _pru_ts timestamp',
@@ -240,7 +303,7 @@ describe('public form action protection end-to-end (#5)', () => {
       )
       expect(noJsBot.status).toBe(303)
       const afterFlash = await (await app.get('/')).text()
-      expect(afterFlash).toContain('<p class="err">Form submitted too quickly|user@x.com</p>')
+      expect(afterFlash).toContain('<p class="err">Submission rejected|user@x.com</p>')
       expect(mod.getCalls()).toBe(0)
 
       // 4. Direct JSON RPC without _pru_ts is rejected with 400.

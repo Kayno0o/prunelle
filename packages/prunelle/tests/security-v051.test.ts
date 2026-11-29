@@ -7,7 +7,7 @@ import { Window } from 'happy-dom'
 import { isUnsafeUrlAttr } from '../src/attrs'
 import { defineIslandElement } from '../src/dom/island'
 import { definePlugin } from '../src/plugins/index'
-import { ACTION_ERROR_COOKIE, hydrateActionErrorFlash } from '../src/server/action'
+import { ACTION_ERROR_COOKIE, action, hydrateActionErrorFlash } from '../src/server/action'
 import { signPayload } from '../src/server/app-secret'
 import { signFormTimestamp, verifyActionProtection, verifyFormTimestamp } from '../src/server/action-protect'
 import { CookieStore } from '../src/server/cookies'
@@ -357,7 +357,7 @@ describe('Issue #56 — action rate-limit ordering, URL-bound _pru_ts, header ca
     }
   })
 
-  it('56.2: binds _pru_ts HMAC to action URL and logs one-time prod warning without configured secret', async () => {
+  it('56.2: binds _pru_ts HMAC to action URL and warns in prod, when a minTime action is defined, that no secret is configured', async () => {
     const now = 1_700_000_000_000
     // Unit check: URL binding rejects cross-action replay, preserves 1-arg backward compat.
     const tokA = signFormTimestamp(now - 2000, '/_pru/action/a')
@@ -412,7 +412,7 @@ describe('Issue #56 — action rate-limit ordering, URL-bound _pru_ts, header ca
       await app.app.dispose?.()
     }
 
-    // One-time production warning when PRUNELLE_FORM_SECRET and AUTH_SECRET are unset.
+    // Production warning, at each minTime action's definition, when PRUNELLE_FORM_SECRET and AUTH_SECRET are unset; signing a timestamp says nothing.
     const prevNodeEnv = process.env.NODE_ENV
     const prevFormSecret = process.env.PRUNELLE_FORM_SECRET
     const prevAuthSecret = process.env.AUTH_SECRET
@@ -422,9 +422,11 @@ describe('Issue #56 — action rate-limit ordering, URL-bound _pru_ts, header ca
       delete process.env.PRUNELLE_FORM_SECRET
       delete process.env.AUTH_SECRET
       signFormTimestamp(now, '/_pru/action/warn-test')
-      signFormTimestamp(now, '/_pru/action/warn-test-2')
-      const secretWarnings = warnSpy.mock.calls.filter(c => String(c[0]).includes('PRUNELLE_FORM_SECRET'))
-      expect(secretWarnings).toHaveLength(1)
+      const secretWarnings = () => warnSpy.mock.calls.filter(c => String(c[0]).includes('PRUNELLE_FORM_SECRET'))
+      expect(secretWarnings()).toHaveLength(0)
+      action(() => 'ok', { protect: { minTime: 1 } })
+      action(() => 'ok', { protect: { minTime: 1 } })
+      expect(secretWarnings()).toHaveLength(2)
     }
     finally {
       warnSpy.mockRestore()

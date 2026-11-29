@@ -3,6 +3,7 @@
 import type { ActionContext } from './action'
 import type { RateLimit } from './rate-limit'
 import { getAppContext } from '../plugins/context'
+import { appSecret, deriveKey } from './app-secret'
 import { nodeEnv } from './env'
 import { assertRateLimit } from './rate-limit'
 
@@ -17,7 +18,10 @@ function constantTimeEqual(a: string, b: string): boolean {
 
 export const DEFAULT_HONEYPOT_FIELD = '_pru_hp'
 export const FORM_TIMESTAMP_FIELD = '_pru_ts'
-export const MAX_FORM_AGE_MS = 24 * 60 * 60 * 1000
+/** A signed timestamp older than this is refused: a form left open longer is rendered again. */
+export const MAX_FORM_AGE_MS = 2 * 60 * 60 * 1000
+/** What every refusal says, whichever check failed, so a bot learns nothing about which one it tripped. */
+const REJECTED = 'Submission rejected'
 
 export interface ActionProtectOptions {
   /** Sliding-window rate limit for submissions to this action. */
@@ -28,27 +32,17 @@ export interface ActionProtectOptions {
   minTime?: number | undefined
 }
 
-const EPHEMERAL_SECRET_KEY = Symbol.for('pru.form.secret')
 const DIGITS_RE = /^\d+$/
-let warnedEphemeralSecret = false
+const TIMESTAMP_PURPOSE = 'form-timestamp'
 
-function formSecret(): string {
-  const configured = process.env.PRUNELLE_FORM_SECRET || process.env.AUTH_SECRET
-  if (configured)
-    return configured
-  if (!warnedEphemeralSecret && nodeEnv() === 'production') {
-    warnedEphemeralSecret = true
-    console.warn('prunelle: protect.minTime is using an ephemeral form secret because PRUNELLE_FORM_SECRET and AUTH_SECRET are unset; set PRUNELLE_FORM_SECRET in production so signed form timestamps survive restarts and work across instances.')
-  }
-  const g = globalThis as Record<symbol, string | undefined>
-  let secret = g[EPHEMERAL_SECRET_KEY]
-  if (secret === undefined) {
-    const bytes = new Uint8Array(32)
-    crypto.getRandomValues(bytes)
-    secret = Buffer.from(bytes).toString('hex')
-    g[EPHEMERAL_SECRET_KEY] = secret
-  }
-  return secret
+// At definition, so a deploy that signs with a per-process key says so at start, not on the first submit.
+function warnEphemeralSecret(): void {
+  if (nodeEnv() === 'production' && appSecret().ephemeral)
+    console.warn('prunelle: protect.minTime is signing form timestamps with a key made at this start because PRUNELLE_FORM_SECRET and AUTH_SECRET are unset, so a restart or a second instance refuses every form already rendered: set PRUNELLE_FORM_SECRET to 32 random bytes or more.')
+}
+
+function timestampSignature(payload: string): string {
+  return new Bun.CryptoHasher('sha256', deriveKey(TIMESTAMP_PURPOSE)).update(payload).digest('hex')
 }
 
 function timestampPayload(ts: string, actionUrl: string): string {
@@ -83,16 +77,18 @@ export function assertActionProtect(protect: ActionProtectOptions): void {
     throw new Error(`prunelle: protect.minTime of an action is ${String(protect.minTime)}; give a non-negative number of milliseconds.`)
   if (typeof protect.honeypot === 'string' && protect.honeypot.trim() === '')
     throw new Error('prunelle: protect.honeypot of an action must be a non-empty field name.')
+  if (protect.minTime !== undefined)
+    warnEphemeralSecret()
 }
 
 /** Creates an HMAC-SHA256 signed timestamp token (`<timestampMs>.<signatureHex>`), optionally bound to `actionUrl`. */
 export function signFormTimestamp(timestampMs = Date.now(), actionUrl = ''): string {
   const ts = String(Math.trunc(timestampMs))
-  const sig = new Bun.CryptoHasher('sha256', formSecret()).update(timestampPayload(ts, actionUrl)).digest('hex')
+  const sig = timestampSignature(timestampPayload(ts, actionUrl))
   return `${ts}.${sig}`
 }
 
-/** Verifies an HMAC-signed `_pru_ts` token against `minTimeMs`, the 24-hour expiry window, and optional `actionUrl`. */
+/** Verifies an HMAC-signed `_pru_ts` token against `minTimeMs`, the two-hour expiry window, and optional `actionUrl`. */
 export function verifyFormTimestamp(
   token: unknown,
   minTimeMs: number,
@@ -108,7 +104,7 @@ export function verifyFormTimestamp(
   const sig = token.slice(dot + 1)
   if (!DIGITS_RE.test(tsStr))
     return { ok: false, reason: 'Invalid form timestamp' }
-  const expected = new Bun.CryptoHasher('sha256', formSecret()).update(timestampPayload(tsStr, actionUrl)).digest('hex')
+  const expected = timestampSignature(timestampPayload(tsStr, actionUrl))
   if (!constantTimeEqual(sig, expected))
     return { ok: false, reason: 'Invalid form timestamp' }
   const ts = Number(tsStr)
@@ -181,7 +177,7 @@ export function verifyActionProtection(
 
   if (hpField !== undefined && obj !== undefined && Object.hasOwn(obj, hpField)) {
     if (isNonEmptyFieldValue(obj[hpField]))
-      return { ok: false, error: 'Submission rejected', cleanedBody }
+      return { ok: false, error: REJECTED, cleanedBody }
   }
 
   if (minTime !== undefined) {
@@ -191,7 +187,7 @@ export function verifyActionProtection(
     if (!tsResult.ok) {
       if (token === undefined)
         warnNoTimestamp(actionUrl)
-      return { ok: false, error: tsResult.reason, cleanedBody }
+      return { ok: false, error: REJECTED, cleanedBody }
     }
   }
 
