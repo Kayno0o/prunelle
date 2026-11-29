@@ -711,12 +711,14 @@ Safe **bold** and [good link](https://example.com) and ![ok](/img/a.png).
         await Bun.sleep(10)
         expect(fetchedUrls).toContain('http://localhost/about')
 
-        // 2. Box 23 + Box 38 (#100%): Navigate to /about#100% -> does not throw, focuses main, announces title!
+        // 2. Box 23 + Box 38 (#100%): Navigate to /about#100% -> does not throw, focuses the section the hash names (#113), announces title!
         await spa.navigate('http://localhost/about#100%', true)
         expect(document.title).toBe('About Us')
-        const main = document.querySelector('main')!
-        expect(main.getAttribute('tabindex')).toBe('-1')
-        expect(document.activeElement).toBe(main)
+        const section = document.getElementById('100%')!
+        expect(section.getAttribute('tabindex')).toBe('-1')
+        expect(document.activeElement).toBe(section)
+        // The announcer fills its region on the next frame (#113).
+        await new Promise(resolve => requestAnimationFrame(resolve))
         const liveRegion = document.querySelector('[aria-live="polite"]')
         expect(liveRegion).not.toBeNull()
         expect(liveRegion!.textContent).toBe('About Us')
@@ -735,6 +737,7 @@ Safe **bold** and [good link](https://example.com) and ![ok](/img/a.png).
         const h1 = document.querySelector('h1')!
         expect(h1.getAttribute('tabindex')).toBe('-1')
         expect(document.activeElement).toBe(h1)
+        await new Promise(resolve => requestAnimationFrame(resolve))
         expect(document.querySelector('[aria-live="polite"]')?.textContent).toBe('Only Heading')
 
         // 5. Box 38: Fetch failure recovers via window.location.assign(url)
