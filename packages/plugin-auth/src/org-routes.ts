@@ -132,7 +132,7 @@ export function registerOrgRoutes<TUser extends AuthUser = AuthUser>(deps: OrgRo
     }
   })
 
-  authRoute('POST', '/orgs/invite', { limit: 'orgs-invite', emailLimit: 'orgs-invite', readBody: true }, async (ctx, body) => {
+  authRoute('POST', '/orgs/invite', { limit: 'orgs-invite', mailLimit: 'orgs-invite', readBody: true }, async (ctx, body) => {
     const resolved = await sessions.resolve(ctx)
     if (!resolved)
       return fail(ctx, 401, 'Authentication required')

@@ -25,7 +25,7 @@ import type { TotpOptions } from './totp'
 import { definePlugin } from 'prunelle/config'
 import { isHttpsRequest, nodeEnv } from 'prunelle/server'
 import { hashPassword, randomToken } from './crypto'
-import { authLimits, createAuthRouteRegistrar, isValidEmail } from './http'
+import { authLimits, createAuthLimiters, createAuthRouteRegistrar, isValidEmail } from './http'
 import { buildMailDeliverer, createLinkService } from './links'
 import { registerOAuthRoutes } from './oauth-routes'
 import { registerOrgRoutes } from './org-routes'
@@ -49,10 +49,14 @@ declare module 'prunelle/server' {
 }
 
 export interface RateLimitOptions {
-  /** Attempts per window, per scope and address and per scope and email (default: 15). */
+  /** Attempts per window, per scope and address (default: 15). */
   max?: number | undefined
   /** Window duration in ms (default: 60_000). */
   windowMs?: number | undefined
+  /** Mails sent to one address by sign-up, magic links and org invites, per 10 minutes (default: 3). */
+  mailsPerAddress?: number | undefined
+  /** Wrong passwords one account takes across all addresses per hour before sign-in refuses it (default: 100). */
+  failuresPerAccount?: number | undefined
 }
 
 export { safeRedirect } from 'prunelle/server'
@@ -432,13 +436,13 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
   }
 
   function registerServerRoutes(api: ServerPluginAPI): void {
-    const limits = options.rateLimit === false ? undefined : api.rateLimiter({ max: options.rateLimit?.max ?? 15, windowMs: options.rateLimit?.windowMs ?? 60_000 })
-    const authLimitsObj = authLimits(limits, () => trustProxy)
+    const authLimitsObj = authLimits(createAuthLimiters(api, options.rateLimit), () => trustProxy)
     const authRoute = createAuthRouteRegistrar(api, basePath, authRouteOpts, authLimitsObj)
     const hasMailTransport = deliverMail !== undefined
 
     registerAuthRoutes({
       authRoute,
+      limits: authLimitsObj,
       store,
       sessions,
       totp,

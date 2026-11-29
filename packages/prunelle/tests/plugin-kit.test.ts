@@ -132,6 +132,24 @@ describe('createRateLimitStore: a sliding window per key, bounded (#3673)', () =
     store.close()
   })
 
+  test('peek answers what hit would, counting nothing, and frees the key as its hits leave the window', () => {
+    const store = createRateLimitStore()
+    const limiter = store.limiter({ max: 2, windowMs: 10_000 })
+    setSystemTime(T0)
+    expect(limiter.peek('a')).toBe(0)
+    limiter.hit('a')
+    expect(limiter.peek('a')).toBe(0)
+    expect(limiter.peek('a')).toBe(0)
+    setSystemTime(T0 + 1000)
+    limiter.hit('a')
+    setSystemTime(T0 + 2500)
+    expect(limiter.peek('a')).toBe(8)
+    setSystemTime(T0 + 10_000)
+    expect(limiter.peek('a')).toBe(0)
+    expect(limiter.hit('a')).toBe(0)
+    store.close()
+  })
+
   test('keys and limiters are counted apart', () => {
     setSystemTime(T0)
     const store = createRateLimitStore()

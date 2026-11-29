@@ -2,7 +2,7 @@
 
 import type { RequestContext } from 'prunelle/server'
 import type { AuthFormMessage, AuthFormMessages } from './form-messages'
-import type { AuthRouteRegistrar } from './http'
+import type { AuthLimits, AuthRouteRegistrar } from './http'
 import type { CreateUserInput } from './index'
 import type { SessionManager } from './session'
 import type { AuthStore, AuthUser, PublicUser } from './store'
@@ -62,6 +62,7 @@ async function reRegisterUnverified<TUser extends AuthUser>(
 
 export interface AuthRoutesDeps<TUser extends AuthUser = AuthUser> {
   authRoute: AuthRouteRegistrar
+  limits: AuthLimits
   store: AuthStore<TUser>
   sessions: SessionManager<TUser>
   totp: TotpManager
@@ -140,6 +141,7 @@ async function signUpPendingVerification<TUser extends AuthUser>(
 export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: AuthRoutesDeps<TUser>): void {
   const {
     authRoute,
+    limits,
     store,
     sessions,
     totp,
@@ -196,7 +198,7 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
     })
   })
 
-  authRoute('POST', '/signup', { limit: 'signup', emailLimit: 'signup', readBody: true }, async (ctx, body) => {
+  authRoute('POST', '/signup', { limit: 'signup', mailLimit: 'signup', readBody: true }, async (ctx, body) => {
     const email = normalizeEmail(body.email ?? '')
     const password = body.password ?? ''
     const name = body.name?.trim() || undefined
@@ -234,7 +236,7 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
     return (await sessions.observeAsync(store.updateUser(user.id, { emailVerified: true } as Partial<Omit<TUser, 'id' | 'createdAt'>>))) ?? { ...user, emailVerified: true }
   })
 
-  authRoute('POST', '/signin', { limit: 'signin', emailLimit: 'signin', readBody: true }, async (ctx, body) => {
+  authRoute('POST', '/signin', { limit: 'signin', readBody: true }, async (ctx, body) => {
     const email = normalizeEmail(body.email ?? '')
     const password = body.password ?? ''
     const redirectTarget = safeRedirect(body.redirect ?? body.next, defaultRedirect)
@@ -242,10 +244,16 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
     if (isPasswordTooLong(password, maxPasswordLength))
       return respondAuthError(ctx, 400, messages['signin.password-too-long'])
 
+    const locked = limits.refuseLockedAccount(ctx, email)
+    if (locked)
+      return locked
+
     const userRecord = email ? await sessions.observeAsync(store.getUserByEmail(email)) : undefined
     const valid = await verifyPassword(password, userRecord?.passwordHash)
-    if (!userRecord || !valid)
+    if (!userRecord || !valid) {
+      limits.countFailedSignin(email)
       return respondAuthError(ctx, 401, messages['signin.invalid-credentials'])
+    }
 
     if (requireEmailVerification && !userRecord.emailVerified)
       return respondAuthError(ctx, 403, messages['signin.email-not-verified'])
@@ -275,7 +283,7 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
     return ctx.redirect(safeRedirect(ctx.url.searchParams.get('redirect'), defaultRedirect), 303)
   })
 
-  authRoute('POST', '/magic-link', { limit: 'magic', emailLimit: 'magic', readBody: true }, async (ctx, body) => {
+  authRoute('POST', '/magic-link', { limit: 'magic', mailLimit: 'magic', readBody: true }, async (ctx, body) => {
     const email = normalizeEmail(body.email ?? '')
     if (!isValidEmail(email))
       return fail(ctx, 400, 'Please enter a valid email address')

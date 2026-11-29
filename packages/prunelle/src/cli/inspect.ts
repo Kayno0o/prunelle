@@ -123,7 +123,7 @@ async function discoverPluginRoutes(
             else if (!methods.includes(upper))
               methods.push(upper)
           },
-          rateLimiter: () => ({ hit: () => 0 }),
+          rateLimiter: () => ({ hit: () => 0, peek: () => 0 }),
           rewrite: () => {},
           provide: appCtx.provide,
           inject: appCtx.inject,

@@ -402,23 +402,15 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
       }
     })
 
-    test('rate-limits by normalized email across distinct client IPs (trustProxy: true)', async () => {
+    test('limits the mails sent to one normalized address across distinct client IPs (trustProxy: true)', async () => {
       const appDir = makeMinimalApp('box13-email-bucket')
       const auth = createAuth({
         secret: 'audit-box13-email-secret-32-bytes-min!',
         trustProxy: true,
-        rateLimit: { max: 2, windowMs: 60_000 },
+        rateLimit: { max: 2, windowMs: 60_000, mailsPerAddress: 2 },
       })
       try {
         const app = await testApp({ root: appDir, trustProxy: true, plugins: [auth] })
-
-        // Sign-in: distinct IPs, same email (different casing) -> blocked on 3rd attempt
-        const s1 = await app.post('/auth/signin', { email: 'Target@Example.com', password: 'bad' }, { 'x-forwarded-for': '10.0.0.1' })
-        const s2 = await app.post('/auth/signin', { email: 'target@example.com', password: 'bad' }, { 'x-forwarded-for': '10.0.0.2' })
-        const s3 = await app.post('/auth/signin', { email: ' TARGET@EXAMPLE.COM ', password: 'bad' }, { 'x-forwarded-for': '10.0.0.3' })
-        expect(s1.status).toBe(401)
-        expect(s2.status).toBe(401)
-        expect(s3.status).toBe(429)
 
         // Magic-link: distinct IPs, same email -> blocked on 3rd attempt
         const m1 = await app.post('/auth/magic-link', { email: 'Flood@Example.com' }, { 'x-forwarded-for': '10.1.0.1' })
@@ -444,6 +436,56 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
           'x-forwarded-for': '10.3.0.1',
         })
         expect(proxied.status).toBe(202)
+      }
+      finally {
+        auth.dispose()
+      }
+    })
+
+    test('sends at most 3 mails to one address by default, whatever max allows', async () => {
+      const appDir = makeMinimalApp('box13-mail-default')
+      const auth = createAuth({ secret: 'audit-box13-mail-default-secret-32-b!', trustProxy: true, rateLimit: { max: 100 } })
+      try {
+        const app = await testApp({ root: appDir, trustProxy: true, plugins: [auth] })
+        const statuses = [
+          (await app.post('/auth/magic-link', { email: 'mailbox@example.com' }, { 'x-forwarded-for': '10.4.0.1' })).status,
+          (await app.post('/auth/magic-link', { email: 'mailbox@example.com' }, { 'x-forwarded-for': '10.4.0.2' })).status,
+          (await app.post('/auth/magic-link', { email: 'mailbox@example.com' }, { 'x-forwarded-for': '10.4.0.3' })).status,
+          (await app.post('/auth/magic-link', { email: 'mailbox@example.com' }, { 'x-forwarded-for': '10.4.0.4' })).status,
+        ]
+        expect(statuses).toEqual([200, 200, 200, 429])
+      }
+      finally {
+        auth.dispose()
+      }
+    })
+
+    test('refuses an account past its wrong passwords across addresses, counting no right one', async () => {
+      const appDir = makeMinimalApp('box13-account-failures')
+      const auth = createAuth({
+        secret: 'audit-box13-failures-secret-32-bytes!',
+        trustProxy: true,
+        rateLimit: { max: 2, windowMs: 60_000, failuresPerAccount: 2 },
+      })
+      try {
+        const app = await testApp({ root: appDir, trustProxy: true, plugins: [auth] })
+        const signin = async (email: string, password: string, ip: string): Promise<number> =>
+          (await app.post('/auth/signin', { email, password }, { 'x-forwarded-for': ip })).status
+        expect((await app.post('/auth/signup', { email: 'owner@example.com', password: 'owner-password-1' }, { 'x-forwarded-for': '10.5.0.1' })).status).toBe(202)
+
+        // Right passwords (refused as unverified) never count toward the lock.
+        expect(await signin('owner@example.com', 'owner-password-1', '10.5.1.1')).toBe(403)
+        expect(await signin('owner@example.com', 'owner-password-1', '10.5.1.2')).toBe(403)
+        expect(await signin('owner@example.com', 'owner-password-1', '10.5.1.3')).toBe(403)
+
+        expect(await signin('Owner@Example.com', 'wrong', '10.5.2.1')).toBe(401)
+        expect(await signin(' OWNER@EXAMPLE.COM ', 'wrong', '10.5.2.2')).toBe(401)
+        // Past the ceiling, even the right password from a fresh address is refused before it is checked.
+        const locked = await app.post('/auth/signin', { email: 'owner@example.com', password: 'owner-password-1' }, { 'x-forwarded-for': '10.5.2.3' })
+        expect(locked.status).toBe(429)
+        expect(locked.headers.get('retry-after')).toBe('3600')
+
+        expect(await signin('other@example.com', 'wrong', '10.5.3.1')).toBe(401)
       }
       finally {
         auth.dispose()
@@ -1013,6 +1055,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
       const mailed: Array<{ to: string, url: string }> = []
       const auth = createAuth({
         secret: 'issue3634-signup-secret-32-bytes-min!',
+        rateLimit: { mailsPerAddress: 10 },
         sendMail: async (m) => {
           if (failMail)
             throw new Error('SMTP down')

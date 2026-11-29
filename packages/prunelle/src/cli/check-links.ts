@@ -171,7 +171,7 @@ async function probeSinglePlugin(
       config: pickRuntimeConfig(config) as Readonly<Record<string, unknown>>,
       use: (_mw, opts) => { if (plugin.name === '@prunellejs/seo' && typeof opts?.scope === 'string' && opts.scope.startsWith('/')) state.routes.push(opts.scope) },
       route: (_method, path) => { state.routes.push(path) },
-      rateLimiter: () => ({ hit: () => 0 }), rewrite: () => {}, provide: state.provide,
+      rateLimiter: () => ({ hit: () => 0, peek: () => 0 }), rewrite: () => {}, provide: state.provide,
       inject: key => inject(key) as never, getBuildData: () => undefined, healthCheck: () => {},
       onShutdown: fn => { state.shutdowns.push(fn) },
     }

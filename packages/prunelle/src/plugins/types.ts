@@ -143,7 +143,7 @@ export interface ServerPluginAPI {
   use(middleware: Middleware, options?: MiddlewareOptions): void
   /** Register a custom HTTP route (e.g. GET /sitemap.xml, POST /auth/callback). */
   route(method: string, path: string, handler: (ctx: RequestContext) => Response | Promise<Response>, options?: PluginRouteOptions): void
-  /** A limiter counting in this server's store, for limits a route option cannot express (per account, per email): `hit(key)` returns 0, or the seconds to wait. */
+  /** A limiter counting in this server's store, for limits a route option cannot express (per account, per email): `hit(key)` returns 0, or the seconds to wait, and `peek(key)` answers the same without counting. */
   rateLimiter(limit: Pick<RateLimit, 'max' | 'windowMs'>): RateLimiter
   /** Rewrite an incoming pathname before route matching (e.g. strip /fr locale prefix). */
   rewrite(fn: (pathname: string, ctx: RequestContext) => string | undefined): void

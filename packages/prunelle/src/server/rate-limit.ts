@@ -14,6 +14,8 @@ export interface RateLimit<Ctx extends { ip?: string | undefined } = { ip?: stri
 export interface RateLimiter {
   /** Counts a request from `key` and returns 0; past the limit, counts nothing and returns the whole seconds until the next request would pass. */
   hit(key: string): number
+  /** The seconds `hit(key)` would answer, counting nothing: 0 while `key` is under the limit. */
+  peek(key: string): number
 }
 
 export interface RateLimitStore {
@@ -56,6 +58,10 @@ export function createRateLimitStore(options: RateLimitStoreOptions = {}): RateL
   const buckets: Bucket[] = []
   let totalKeys = 0
   let timer: ReturnType<typeof setInterval> | undefined
+
+  function secondsUntilFree(hits: readonly number[], max: number, windowMs: number, now: number): number {
+    return Math.max(1, Math.ceil((hits[hits.length - max]! + windowMs - now) / 1000))
+  }
 
   function trim(bucket: Bucket, hits: number[], now: number): void {
     const cutoff = now - bucket.windowMs
@@ -115,11 +121,19 @@ export function createRateLimitStore(options: RateLimitStoreOptions = {}): RateL
           }
           bucket.entries.set(key, hits)
           if (hits.length >= max)
-            return Math.max(1, Math.ceil((hits[hits.length - max]! + windowMs - now) / 1000))
+            return secondsUntilFree(hits, max, windowMs, now)
           hits.push(now)
           bucket.hitCount++
           evict(bucket)
           return 0
+        },
+        peek(key) {
+          const hits = bucket.entries.get(key)
+          if (hits === undefined)
+            return 0
+          const now = Date.now()
+          trim(bucket, hits, now)
+          return hits.length >= max ? secondsUntilFree(hits, max, windowMs, now) : 0
         },
       }
     },

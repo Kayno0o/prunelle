@@ -3,6 +3,7 @@
 import type { PluginRouteOptions, ServerPluginAPI } from 'prunelle/config'
 import type { RateLimiter, RequestContext, TrustProxy } from 'prunelle/server'
 import type { AuthFormMessage } from './form-messages'
+import type { RateLimitOptions } from './index'
 import { getClientIp, rateLimitAddress, readStringFields, safeRedirect, wantsJson } from 'prunelle/server'
 import { normalizeEmail } from './store'
 
@@ -90,7 +91,7 @@ export async function parseJsonBody(ctx: RequestContext): Promise<Record<string,
 export type AuthRouteRegistrar = (
   method: 'GET' | 'POST',
   path: string,
-  routeCfg: { limit?: string, emailLimit?: string, readBody?: boolean },
+  routeCfg: { limit?: string, mailLimit?: string, readBody?: boolean },
   handler: (ctx: RequestContext, body: Record<string, string>) => Response | Promise<Response>,
 ) => void
 
@@ -114,8 +115,8 @@ export function createAuthRouteRegistrar(
           return withNoStore(parsed)
         body = parsed
       }
-      if (routeCfg.emailLimit !== undefined) {
-        const limited = limits.limitEmail(ctx, routeCfg.emailLimit, body.email)
+      if (routeCfg.mailLimit !== undefined) {
+        const limited = limits.limitMail(ctx, routeCfg.mailLimit, body.email)
         if (limited)
           return withNoStore(limited)
       }
@@ -137,24 +138,49 @@ export function resolveClientIp(ctx: RequestContext, trustProxy: TrustProxy): st
 export interface AuthLimits {
   /** The 429 to answer when this address is past the limit of `scope`, else `undefined`. */
   limitIp: (ctx: RequestContext, scope: string) => Response | undefined
-  /** The same per email, for the forms that send one; nothing is counted without an email. */
-  limitEmail: (ctx: RequestContext, scope: string, email: string | undefined) => Response | undefined
+  /** The same per email across addresses, at the mail limit, for the forms that mail it; nothing is counted without an email. */
+  limitMail: (ctx: RequestContext, scope: string, email: string | undefined) => Response | undefined
+  /** The 429 to answer, before the password is checked, when this account is past its wrong passwords across addresses. */
+  refuseLockedAccount: (ctx: RequestContext, email: string) => Response | undefined
+  /** Counts a wrong password against the account. */
+  countFailedSignin: (email: string) => void
 }
 
-export function authLimits(limiter: RateLimiter | undefined, getTrustProxy: () => TrustProxy): AuthLimits {
-  const limitKey = (ctx: RequestContext, key: string): Response | undefined => {
-    const retryAfter = limiter?.hit(key) ?? 0
-    if (retryAfter === 0)
-      return undefined
-    const refused = fail(ctx, 429, 'Too many requests')
-    refused.headers.set('retry-after', String(retryAfter))
-    return refused
-  }
+export interface AuthLimiters {
+  attempts: RateLimiter
+  mails: RateLimiter
+  failures: RateLimiter
+}
+
+export function createAuthLimiters(api: ServerPluginAPI, rateLimit: RateLimitOptions | false | undefined): AuthLimiters | undefined {
+  if (rateLimit === false)
+    return undefined
   return {
-    limitIp: (ctx, scope) => limitKey(ctx, `${scope}:ip:${rateLimitAddress(resolveClientIp(ctx, getTrustProxy()))}`),
-    limitEmail(ctx, scope, email) {
+    attempts: api.rateLimiter({ max: rateLimit?.max ?? 15, windowMs: rateLimit?.windowMs ?? 60_000 }),
+    mails: api.rateLimiter({ max: rateLimit?.mailsPerAddress ?? 3, windowMs: 600_000 }),
+    failures: api.rateLimiter({ max: rateLimit?.failuresPerAccount ?? 100, windowMs: 3_600_000 }),
+  }
+}
+
+function tooMany(ctx: RequestContext, retryAfter: number): Response | undefined {
+  if (retryAfter === 0)
+    return undefined
+  const refused = fail(ctx, 429, 'Too many requests')
+  refused.headers.set('retry-after', String(retryAfter))
+  return refused
+}
+
+export function authLimits(limiters: AuthLimiters | undefined, getTrustProxy: () => TrustProxy): AuthLimits {
+  return {
+    limitIp: (ctx, scope) => tooMany(ctx, limiters?.attempts.hit(`${scope}:ip:${rateLimitAddress(resolveClientIp(ctx, getTrustProxy()))}`) ?? 0),
+    limitMail(ctx, scope, email) {
       const normalized = normalizeEmail(email ?? '')
-      return normalized ? limitKey(ctx, `${scope}:email:${normalized}`) : undefined
+      return normalized ? tooMany(ctx, limiters?.mails.hit(`${scope}:${normalized}`) ?? 0) : undefined
+    },
+    refuseLockedAccount: (ctx, email) => tooMany(ctx, email ? limiters?.failures.peek(`signin:${email}`) ?? 0 : 0),
+    countFailedSignin(email) {
+      if (email)
+        limiters?.failures.hit(`signin:${email}`)
     },
   }
 }

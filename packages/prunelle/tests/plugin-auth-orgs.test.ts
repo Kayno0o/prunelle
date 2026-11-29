@@ -298,4 +298,26 @@ describe('@prunellejs/auth — Organizations, Invitations & Org-Scoped Guards (#
       }
     })
   }
+
+  test('sends at most 3 invites to one address in 10 minutes', async () => {
+    const appDir = join(TMP, 'orgs-invite-limit')
+    mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
+    writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+    const auth = createAuth({ secret: 'orgs-invite-limit-secret-at-least-32-bytes!', requireEmailVerification: false, rateLimit: { max: 100 }, sendMail() {} })
+    const app = await testApp({ root: appDir, plugins: [auth] })
+    try {
+      await auth.createUser({ email: 'alice@example.com', password: 'strong-password-alice-123', emailVerified: true })
+      const cookie = extractCookie(await app.post('/auth/signin', { email: 'alice@example.com', password: 'strong-password-alice-123' }), 'pru_session')!
+      app.clearCookies()
+      const headers = { cookie, 'accept': 'application/json', 'content-type': 'application/json', 'origin': 'http://localhost' }
+      const { org } = await (await app.fetch('/auth/orgs', { method: 'POST', headers, body: JSON.stringify({ name: 'Acme' }) })).json() as { org: { id: string } }
+      const invite = async (): Promise<number> =>
+        (await app.fetch('/auth/orgs/invite', { method: 'POST', headers, body: JSON.stringify({ orgId: org.id, email: 'bob@example.com', role: 'member' }) })).status
+      expect([await invite(), await invite(), await invite(), await invite()]).toEqual([201, 201, 201, 429])
+    }
+    finally {
+      await app.dispose()
+      auth.dispose()
+    }
+  })
 })
