@@ -334,7 +334,7 @@ async function runBuildAnalyzeTool(ctx: PrunelleMcpContext, args: Record<string,
     rmSync(tempOutDir, { recursive: true, force: true })
     if (!cacheExisted && existsSync(cacheDir)) {
       const remaining = readdirSync(cacheDir)
-      if (remaining.every(name => name === '.gitignore' || name.startsWith('brotli-')))
+      if (remaining.every(name => name === '.gitignore' || name === 'entries' || name.startsWith('brotli-')))
         rmSync(cacheDir, { recursive: true, force: true })
     }
   }
