@@ -13,7 +13,7 @@ Measured on the shared benchmark suite (`bench-app`: 500-product SSR page with a
 
 | Framework | Products JS (gz) | Table JS (gz) | Uncached SSR | 10k rows | Clean build |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Prunelle** | **4.10 KB** | **8.34 KB** | **5,484/s** | **219.1 ms** | **26.4 ms** |
+| **Prunelle** | **4.08 KB** | **8.31 KB** | **5,484/s** | **219.1 ms** | **26.4 ms** |
 | kay v1 | 9.90 KB | 12.50 KB | 3,983/s | 262.0 ms | 460 ms |
 | SolidStart | 8.20 KB | 8.20 KB | 1,712/s | 226.0 ms | 140 ms |
 | SvelteKit | 22.50 KB | 22.50 KB | 3,861/s | 232.0 ms | 90 ms |
