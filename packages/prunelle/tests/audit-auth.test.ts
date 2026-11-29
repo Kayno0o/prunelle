@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Database } from 'bun:sqlite'
 import { Window } from 'happy-dom'
+import { isValidEmail } from '../../plugin-auth/src/http'
 import { createAuth, discord, generateTotpCode, github, google, memoryAuthStore, oauthProvider } from '../../plugin-auth/src/index'
 import { sqliteAuthStore } from '../../plugin-auth/src/sqlite'
 import { scaffoldProject } from '../src/cli/new'
@@ -1521,6 +1522,16 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
       finally {
         store.close?.()
       }
+    })
+  })
+
+  describe('email control characters (#294)', () => {
+    test('isValidEmail rejects NUL, C0, and DEL control characters', () => {
+      expect(isValidEmail('user\x00@example.com')).toBe(false)
+      expect(isValidEmail('user\x01@example.com')).toBe(false)
+      expect(isValidEmail('user\x1F@example.com')).toBe(false)
+      expect(isValidEmail('user\x7F@example.com')).toBe(false)
+      expect(isValidEmail('user@example.com')).toBe(true)
     })
   })
 })
