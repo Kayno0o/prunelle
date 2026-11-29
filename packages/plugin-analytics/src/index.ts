@@ -12,7 +12,7 @@ import type {
 } from './types'
 import { definePlugin } from 'prunelle/config'
 import { resolveConsentCategory } from './consent'
-import { escAttr } from 'prunelle/server'
+import { escAttr, safeRedirect } from 'prunelle/server'
 import {
   coarseUserAgent,
   computeVisitorId,
@@ -346,7 +346,7 @@ function isOptedOut(ctx: RequestContext): boolean {
 }
 
 // POST stops counting this visitor, DELETE resumes it; a form post (no JS) is sent back to the page it came from.
-function createOptOutHandler(): (ctx: RequestContext) => Response {
+function createOptOutHandler(site: string | undefined): (ctx: RequestContext) => Response {
   return (ctx) => {
     if (ctx.request.method === 'DELETE')
       ctx.cookies.delete(OPT_OUT_COOKIE, { path: '/' })
@@ -354,8 +354,8 @@ function createOptOutHandler(): (ctx: RequestContext) => Response {
       ctx.cookies.set(OPT_OUT_COOKIE, '1', { path: '/', maxAge: OPT_OUT_MAX_AGE_S, httpOnly: true, sameSite: 'lax', category: 'essential' })
     if (!(ctx.request.headers.get('accept') ?? '').includes('text/html'))
       return new Response(null, { status: 204 })
-    const back = parseSameOriginCandidate(ctx.request.headers.get('referer'), ctx.url.origin, ctx.url.origin)
-    return new Response(null, { status: 303, headers: { location: back !== undefined ? `${back.pathname}${back.search}` : '/' } })
+    const back = parseSameOriginCandidate(ctx.request.headers.get('referer'), resolveBaseOrigin(site, ctx.url.origin), ctx.url.origin)
+    return new Response(null, { status: 303, headers: { location: back !== undefined ? safeRedirect(`${back.pathname}${back.search}`) : '/' } })
   }
 }
 
@@ -644,8 +644,9 @@ export function analytics(options: AnalyticsOptions): PrunellePlugin {
       if (eventEndpoint !== false)
         api.route('POST', eventEndpoint, createEventHandler(cfg, api.site, api.dev, dispatch), routeOpts)
       if (cfg.optOutEndpoint !== false) {
-        api.route('POST', cfg.optOutEndpoint, createOptOutHandler(), { csrf: true })
-        api.route('DELETE', cfg.optOutEndpoint, createOptOutHandler(), { csrf: true })
+        const optOutHandler = createOptOutHandler(api.site)
+        api.route('POST', cfg.optOutEndpoint, optOutHandler, { csrf: true })
+        api.route('DELETE', cfg.optOutEndpoint, optOutHandler, { csrf: true })
       }
       if (viewEndpoint !== false)
         api.route('POST', viewEndpoint, createViewHandler(cfg, isInternalPath, api.site, dispatch), routeOpts)

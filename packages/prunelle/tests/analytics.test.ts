@@ -1129,4 +1129,27 @@ describe('#277 consent by host, opt-out, coarse user agent and event props allow
     expect(views).toHaveLength(1)
     await app.app.dispose?.()
   })
+
+  test('opt-out redirect refuses protocol-relative Referer paths and honors site behind proxies (#284)', async () => {
+    const app = await testApp({
+      root: makeBasicApp('prunelle-analytics-optout-redirect-'),
+      site: 'https://example.com',
+      plugins: [analytics({ provider: custom({ requiresConsent: false, sendPageview: send }) })],
+    })
+    const csrf = { origin: 'http://localhost', accept: 'text/html' }
+
+    const evil = await app.post('/_pru/analytics/opt-out', {}, { ...csrf, referer: 'http://localhost//evil.com/phish' })
+    expect(evil.status).toBe(303)
+    expect(evil.headers.get('location')).toBe('/')
+
+    const behindProxy = await app.post('/_pru/analytics/opt-out', {}, { ...csrf, referer: 'https://example.com/pricing?plan=pro' })
+    expect(behindProxy.status).toBe(303)
+    expect(behindProxy.headers.get('location')).toBe('/pricing?plan=pro')
+
+    const crossSite = await app.post('/_pru/analytics/opt-out', {}, { ...csrf, referer: 'https://evil.com/phish' })
+    expect(crossSite.status).toBe(303)
+    expect(crossSite.headers.get('location')).toBe('/')
+
+    await app.app.dispose?.()
+  })
 })
