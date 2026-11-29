@@ -3,6 +3,7 @@
 import { existsSync, realpathSync } from 'node:fs'
 import { relative, resolve } from 'node:path'
 import { isInside } from '../build/is-inside'
+import { verifyOrigin } from '../server/security'
 
 export const OPEN_EDITOR_SUBPATH = 'open-editor'
 
@@ -175,7 +176,7 @@ export function openInEditor(
   return { ok: true, command }
 }
 
-/** Handles `POST /_pru/open-editor` from the dev server's Alt-click listener. */
+/** Handles `POST /_pru/open-editor` from the dev server's Alt-click listener: a same-origin JSON body only, so another site cannot open the editor with a form or a no-cors fetch. */
 export async function handleOpenEditorRequest(
   request: Request,
   root: string,
@@ -183,17 +184,20 @@ export async function handleOpenEditorRequest(
 ): Promise<Response> {
   if (request.method !== 'POST')
     return Response.json({ ok: false, error: 'Method Not Allowed' }, { status: 405, headers: { allow: 'POST' } })
+  const originCheck = verifyOrigin(request)
+  if (!originCheck.ok)
+    return Response.json({ ok: false, error: originCheck.reason }, { status: 403 })
+  if (!(request.headers.get('content-type') ?? '').startsWith('application/json'))
+    return Response.json({ ok: false, error: 'Expected content-type: application/json.' }, { status: 415 })
 
-  let rawSrc = new URL(request.url).searchParams.get('src') ?? ''
-  if (rawSrc === '') {
-    try {
-      const body = await request.json() as unknown
-      if (body !== null && typeof body === 'object' && typeof (body as { src?: unknown }).src === 'string')
-        rawSrc = (body as { src: string }).src
-    }
-    catch {
-      return Response.json({ ok: false, error: 'Invalid JSON body; expected { "src": "file:line:col" }.' }, { status: 400 })
-    }
+  let rawSrc = ''
+  try {
+    const body = await request.json() as unknown
+    if (body !== null && typeof body === 'object' && typeof (body as { src?: unknown }).src === 'string')
+      rawSrc = (body as { src: string }).src
+  }
+  catch {
+    return Response.json({ ok: false, error: 'Invalid JSON body; expected { "src": "file:line:col" }.' }, { status: 400 })
   }
 
   if (rawSrc.trim() === '')

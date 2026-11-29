@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createDevHostCheck } from '../src/dev/host-check'
+import { handleOpenEditorRequest } from '../src/dev/open-editor'
 import { devServer } from '../src/dev/index'
 import { devSupervisor } from '../src/dev/supervisor'
 import { createServerFromEmbedded, devFromEnv } from '../src/server/index'
@@ -107,6 +108,32 @@ describe('the dev server Host check', () => {
     finally {
       await dev.stop()
     }
+  })
+})
+
+describe('open-editor', () => {
+  const root = mkdtempSync(join(tmpdir(), 'prunelle-open-editor-site-'))
+  mkdirSync(join(root, 'src'))
+  writeFileSync(join(root, 'src/a.tsx'), 'export default () => <p />\n')
+  afterAll(() => rmSync(root, { recursive: true, force: true }))
+  const open = async (init: { headers: Record<string, string>, body: string, query?: string }): Promise<{ status: number, spawned: string[][] }> => {
+    const spawned: string[][] = []
+    const request = new Request(`http://localhost:3000/_pru/open-editor${init.query ?? ''}`, { method: 'POST', headers: init.headers, body: init.body })
+    const res = await handleOpenEditorRequest(request, root, { env: { PRUNELLE_EDITOR: 'code' }, spawn: cmd => spawned.push(cmd) })
+    return { status: res.status, spawned }
+  }
+  const json = { 'content-type': 'application/json' }
+  const body = JSON.stringify({ src: 'src/a.tsx:1:1' })
+
+  it('opens the editor for the page\'s own JSON request', async () => {
+    expect((await open({ headers: { ...json, 'origin': 'http://localhost:3000', 'sec-fetch-site': 'same-origin' }, body })).spawned).toHaveLength(1)
+  })
+
+  it('refuses another site, a form body and the query string, without opening anything', async () => {
+    expect(await open({ headers: { ...json, origin: 'https://evil.example' }, body })).toEqual({ status: 403, spawned: [] })
+    expect(await open({ headers: { ...json, 'sec-fetch-site': 'cross-site' }, body })).toEqual({ status: 403, spawned: [] })
+    expect(await open({ headers: { 'content-type': 'text/plain', 'origin': 'http://localhost:3000' }, body })).toEqual({ status: 415, spawned: [] })
+    expect(await open({ query: '?src=src/a.tsx:1:1', headers: json, body: '{}' })).toEqual({ status: 400, spawned: [] })
   })
 })
 

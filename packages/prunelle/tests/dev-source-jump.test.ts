@@ -198,7 +198,7 @@ describe('open-editor command builder and path confinement (#22)', () => {
     expect(spawned).toHaveLength(2)
   })
 
-  it('handleOpenEditorRequest validates method, query param, and JSON body', async () => {
+  it('handleOpenEditorRequest validates method and JSON body', async () => {
     const root = makeTemp('prunelle-open-editor-req-')
     mkdirSync(join(root, 'src'), { recursive: true })
     const file = join(root, 'src/a.tsx')
@@ -215,12 +215,12 @@ describe('open-editor command builder and path confinement (#22)', () => {
     expect(badJsonRes.status).toBe(400)
 
     const spawned: string[][] = []
-    const queryRes = await handleOpenEditorRequest(
-      new Request('http://localhost/_pru/open-editor?src=src/a.tsx:1:22', { method: 'POST' }),
+    const jsonRes = await handleOpenEditorRequest(
+      new Request('http://localhost/_pru/open-editor', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ src: 'src/a.tsx:1:22' }) }),
       root,
       { env: { PRUNELLE_EDITOR: 'webstorm' }, spawn: cmd => spawned.push(cmd) },
     )
-    expect(queryRes.status).toBe(200)
+    expect(jsonRes.status).toBe(200)
     expect(spawned).toEqual([['webstorm', '--line', '1', '--column', '22', file]])
   })
 })
