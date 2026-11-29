@@ -155,7 +155,33 @@ export function formatNumber(
   return new Intl.NumberFormat(locale, options).format(value)
 }
 
+const LOCALE_TAG_RE = /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i
+
+function validateOptions({ locales, defaultLocale }: I18nOptions): void {
+  const fail = (what: string, fix: string): never => {
+    throw new Error(`@prunellejs/i18n: ${what}: ${fix}.`)
+  }
+  if (locales.length === 0)
+    fail('locales is empty', "list at least one locale tag, for example locales: ['en']")
+  const seen = new Set<string>()
+  for (const loc of locales) {
+    if (!LOCALE_TAG_RE.test(loc))
+      fail(`"${loc}" is not a valid locale tag`, "use a BCP 47 tag such as 'en' or 'fr-CA'")
+    if (seen.has(loc))
+      fail(`locale "${loc}" is listed twice`, 'remove the duplicate from locales')
+    seen.add(loc)
+  }
+  if (!seen.has(defaultLocale))
+    fail(`defaultLocale "${defaultLocale}" is not in locales`, 'add it to locales or pick one of them')
+}
+
+/** A successful HTML page, as opposed to a plugin or API route answering JSON, XML or a stream, or a 404. */
+function isHtmlPage(res: Response): boolean {
+  return res.status >= 200 && res.status < 300 && (res.headers.get('content-type') ?? '').startsWith('text/html')
+}
+
 export function i18n(options: I18nOptions): PrunellePlugin {
+  validateOptions(options)
   const { locales, defaultLocale, messages = {}, prefixDefault = false } = options
   let activeSite = options.site?.replace(/\/$/, '')
   let activeAssetPrefix = '/_pru'
@@ -227,21 +253,36 @@ export function i18n(options: I18nOptions): PrunellePlugin {
         return stripped.locale !== undefined ? stripped.path : undefined
       })
 
-      if (prefixDefault) {
-        // Every prerendered path carries a locale prefix (`prerenderPaths`), so prerendered pages skip this redirect.
-        api.use((ctx, next) => {
-          const method = ctx.request.method
-          if (method !== 'GET' && method !== 'HEAD')
-            return next()
-          const rawPath = ctx.url.pathname
+      // One URL per page: the default locale is prefixed (301 away) only with prefixDefault, and unprefixed (302 to the prefix) only without it.
+      // The redirect waits for the chain, so plugin and API routes and missing pages answer as they are.
+      // Prerendered paths never need it (`prerenderPaths`), so prerendered pages skip it.
+      api.use(async (ctx, next) => {
+        const method = ctx.request.method
+        if (method !== 'GET' && method !== 'HEAD')
+          return next()
+        const rawPath = ctx.url.pathname
+        const { locale, path } = stripLocalePrefix(rawPath, locales)
+        let target: string
+        let status: 301 | 302
+        if (locale === undefined && prefixDefault) {
           if (isSkippedI18nPath(rawPath, activeAssetPrefix, assetPrefixSlash))
             return next()
-          if (stripLocalePrefix(rawPath, locales).locale !== undefined)
-            return next()
-          const target = localizePath(rawPath, defaultLocale, defaultLocale, locales, true)
-          return ctx.redirect(`${target}${ctx.url.search}`, 302)
-        }, { scope: 'rendered' })
-      }
+          target = localizePath(rawPath, defaultLocale, defaultLocale, locales, true)
+          status = 302
+        }
+        else if (locale === defaultLocale && !prefixDefault) {
+          target = path
+          status = 301
+        }
+        else {
+          return next()
+        }
+        const res = await next()
+        if (!isHtmlPage(res))
+          return res
+        void res.body?.cancel()
+        return ctx.redirect(`${target}${ctx.url.search}`, status)
+      }, { scope: 'rendered' })
 
       api.route('GET', '/_i18n/locales', ctx =>
         ctx.json({ locales, defaultLocale, current: ctx.locals.locale ?? defaultLocale }))
@@ -250,8 +291,10 @@ export function i18n(options: I18nOptions): PrunellePlugin {
     prerenderPaths(paths) {
       const out = new Set<string>()
       for (const raw of paths) {
-        if (stripLocalePrefix(raw, locales).locale !== undefined) {
-          out.add(raw)
+        const { locale } = stripLocalePrefix(raw, locales)
+        if (locale !== undefined) {
+          // The default locale is only ever served unprefixed when prefixDefault is off: `/en/x` is a redirect, never a page.
+          out.add(locale === defaultLocale && !prefixDefault ? localizePath(raw, locale, defaultLocale, locales, false) : raw)
           continue
         }
         for (const loc of locales)
@@ -269,6 +312,9 @@ export function i18n(options: I18nOptions): PrunellePlugin {
         const links = alternateLinks(path, { site: activeSite, locales, defaultLocale, prefixDefault })
         for (const l of links)
           head.add(`<link rel="alternate" hreflang="${escAttr(l.locale)}" href="${escAttr(l.href)}">`)
+        const base = links.find(l => l.locale === defaultLocale)
+        if (base !== undefined)
+          head.add(`<link rel="alternate" hreflang="x-default" href="${escAttr(base.href)}">`)
       }
     },
 

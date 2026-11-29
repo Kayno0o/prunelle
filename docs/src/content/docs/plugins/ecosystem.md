@@ -55,6 +55,9 @@ i18n({
 
 - Every request receives `ctx.locals.locale`, `ctx.locals.t(key)`, `ctx.locals.localize(path, target?)`, and `ctx.locals.alternates()`.
 - Add `data-no-localize` to any `<a>` tag to skip automatic locale prefixing.
+- Each page has one URL. With the default `prefixDefault: false`, `/en/about` redirects (301) to `/about`; with `prefixDefault: true`, `/about` redirects (302) to `/en/about`. The query is kept, and plugin routes, API routes and missing pages answer where they are.
+- With a `site`, every page lists its `hreflang` alternates and an `x-default` one pointing at the default locale.
+- `i18n()` throws at startup for an empty `locales`, duplicate or malformed tags, or a `defaultLocale` that is not in `locales`.
 - Missing translation keys are reported by both `prunelle check` and `prunelle i18n-check`.
 
 ## `@prunellejs/mail`
@@ -173,5 +176,5 @@ export default defineConfig({
 ```
 
 - **Persistent islands**: Add `data-persist="id"` to keep live DOM and state across navigations.
-- **Prefetch & opt-out**: Add `data-pru-prefetch` to prefetch on hover/focus (respects `Save-Data`), or `data-no-spa` for a full page load. A link to a file (a last path segment with an extension other than `.html`) always loads normally, and navigation and prefetch requests send `Accept: text/html`.
+- **Prefetch & opt-out**: Add `data-pru-prefetch` to prefetch on hover/focus (respects `Save-Data`), or `data-no-spa` for a full page load. A link to a file (a last path segment with an extension other than `.html`) always loads normally, and navigation and prefetch requests send `Accept: text/html`. `spa()` sets `data-pru-navigating` on `<html>` while a navigation runs past 150 ms, and hover prefetch waits 80 ms of rest with at most 3 in flight.
 - **Accessibility, styles & scroll**: Updates `<title>`, `<html lang>`, head stylesheets in cascade order, focus (on the `#hash` target, else `<main>`), a polite `aria-live` announcement of each new title, view transitions (respecting reduced motion), and `data-pru-keep-scroll` panels.

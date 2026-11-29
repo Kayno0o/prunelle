@@ -12,7 +12,8 @@
 - `defaultLocale`: `string` (e.g. `'en'`).
 - `messages`: `Record<locale, Record<key, string>>` (optional; falls back to `defaultLocale`, then returns `key`).
 - `prefixDefault`: `boolean` (default `false`; when `true`, default locale is also prefixed as `/en/...`).
-- `site`: optional public origin (inherits `PrunelleConfig.site`); when set, injects `<link rel="alternate" hreflang="...">` tags into `<head>`.
+- Options are checked when `i18n()` runs: an empty `locales`, a duplicate, a malformed tag (`en US`, `fr/ca`) or a `defaultLocale` outside `locales` throws `@prunellejs/i18n: ...` with the fix.
+- `site`: optional public origin (inherits `PrunelleConfig.site`); when set, injects `<link rel="alternate" hreflang="...">` tags into `<head>`, plus `hreflang="x-default"` pointing at the default locale URL.
 
 ## Mounted Routes, Rewriting & `ctx.locals`
 
@@ -21,6 +22,7 @@
   - `ctx.locals.t(key)`: translate string for active locale
   - `ctx.locals.localize(path, targetLocale?)`: build localized path
   - `ctx.locals.alternates()`: `Array<{ locale, href }>` for the current page
+- One URL per page: with `prefixDefault: false`, `/en/about` (the default locale prefixed) answers 301 to `/about`; with `true`, an unprefixed page answers 302 to `/en/about`. Both keep the query, apply to GET and HEAD, and only to pages: plugin and API routes and 404s answer as they are.
 - Mounted route: `GET /_i18n/locales` → `{ locales, defaultLocale, current }`.
 - HTML & build integration:
   - Sets `<html lang={locale}>` and `hreflang` links in `head()`.

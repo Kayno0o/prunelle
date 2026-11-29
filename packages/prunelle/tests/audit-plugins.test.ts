@@ -89,12 +89,13 @@ describe('Batch 5 Audit — Ecosystem Plugins & Publish Script (#3526)', () => {
       })
     })
 
-    it('escapes alternate hreflang and href values in i18n head hook (#3559)', async () => {
+    it('escapes alternate href values in i18n head hook (#3559); a hostile locale never gets that far (#243)', async () => {
       const plugin = i18n({
-        locales: ['en', 'fr"><script>'],
+        locales: ['en', 'fr'],
         defaultLocale: 'en',
         site: 'https://example.com',
       })
+      expect(() => i18n({ locales: ['en', 'fr"><script>'], defaultLocale: 'en' })).toThrow('@prunellejs/i18n')
       const ctx = makeCtx('https://example.com/price/$&/$\'/$$?a=1', { locale: 'en' })
       const added: string[] = []
       const docHead = {
@@ -112,7 +113,6 @@ describe('Batch 5 Audit — Ecosystem Plugins & Publish Script (#3526)', () => {
       const out = added.join('')
 
       expect(out).toContain('href="https://example.com/price/$&amp;/$&#x27;/$$"')
-      expect(out).toContain('hreflang="fr&quot;&gt;&lt;script&gt;"')
       expect(out).not.toContain('<script>')
     })
   })

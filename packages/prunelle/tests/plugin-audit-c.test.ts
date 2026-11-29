@@ -505,3 +505,110 @@ describe('Cross-plugin audit part 3 (#3635): @prunellejs/i18n & plugin host safe
     })
   })
 })
+
+describe('#243 @prunellejs/i18n default-locale duplicates, x-default, plugin routes and option validation', () => {
+  const pages = {
+    'src/routes/index.tsx': `export default function Home() { return <p>Home</p> }`,
+    'src/routes/about.tsx': `export default function About() { return <p>About</p> }`,
+  }
+  const searchRoute = definePlugin({
+    name: 'search-route',
+    server(api) {
+      api.route('GET', '/search', ctx => ctx.json({ ok: true }))
+    },
+  })
+
+  it('redirects the default locale prefix to the unprefixed URL with 301, keeping the query', async () => {
+    const app = await testApp({
+      root: appWith('prunelle-i18n-dup-', pages),
+      plugins: [i18n({ locales: ['en', 'fr'], defaultLocale: 'en' })],
+    })
+    const about = await app.get('/en/about?x=1')
+    expect(about.status).toBe(301)
+    expect(about.headers.get('location')).toBe('/about?x=1')
+    const head = await app.fetch('/en/about', { method: 'HEAD' })
+    expect(head.status).toBe(301)
+    expect(head.headers.get('location')).toBe('/about')
+    const root = await app.get('/en')
+    expect(root.status).toBe(301)
+    expect(root.headers.get('location')).toBe('/')
+    expect((await app.get('/about')).status).toBe(200)
+    expect((await app.get('/fr/about')).status).toBe(200)
+  })
+
+  it('does not redirect a prefixed default locale on an API route or a missing page', async () => {
+    const app = await testApp({
+      root: appWith('prunelle-i18n-dup-api-', { ...pages, 'src/routes/api/ping.ts': `export function GET() { return Response.json({ ok: true }) }` }),
+      plugins: [i18n({ locales: ['en', 'fr'], defaultLocale: 'en' })],
+    })
+    expect((await app.get('/en/nope')).status).toBe(404)
+    expect((await app.get('/en/api/ping')).status).toBe(200)
+  })
+
+  it('emits an x-default hreflang pointing at the default locale URL', async () => {
+    const unprefixed = await testApp({
+      root: appWith('prunelle-i18n-xdefault-', pages),
+      plugins: [i18n({ locales: ['en', 'fr'], defaultLocale: 'en', site: 'https://example.com' })],
+    })
+    const html = await (await unprefixed.get('/fr/about')).text()
+    expect(html).toContain('<link rel="alternate" hreflang="x-default" href="https://example.com/about">')
+    const prefixed = await testApp({
+      root: appWith('prunelle-i18n-xdefault-p-', pages),
+      plugins: [i18n({ locales: ['en', 'fr'], defaultLocale: 'en', prefixDefault: true, site: 'https://example.com' })],
+    })
+    const prefixedHtml = await (await prefixed.get('/fr/about')).text()
+    expect(prefixedHtml).toContain('<link rel="alternate" hreflang="x-default" href="https://example.com/en/about">')
+  })
+
+  it('lets a plugin route answer as registered with prefixDefault, and a missing page 404 where it is', async () => {
+    const app = await testApp({
+      root: appWith('prunelle-i18n-prefix-plugin-route-', pages),
+      plugins: [i18n({ locales: ['en', 'fr'], defaultLocale: 'en', prefixDefault: true }), searchRoute],
+    })
+    const search = await app.get('/search')
+    expect(search.status).toBe(200)
+    expect(await search.json()).toEqual({ ok: true })
+    const about = await app.get('/about?tab=2')
+    expect(about.status).toBe(302)
+    expect(about.headers.get('location')).toBe('/en/about?tab=2')
+    expect((await app.get('/nope')).status).toBe(404)
+  })
+
+  it('redirects only GET and HEAD, only a 2xx page, and never an api path', async () => {
+    const html = (status: number) => new Response('<p>x</p>', { status, headers: { 'content-type': 'text/html' } })
+    const htmlRoutes = definePlugin({
+      name: 'html-routes',
+      server(api) {
+        api.route('POST', '/submit', () => html(200), { csrf: false })
+        api.route('GET', '/gone', () => html(410))
+        api.route('GET', '/api/doc', () => html(200))
+      },
+    })
+    const app = await testApp({
+      root: appWith('prunelle-i18n-prefix-html-routes-', pages),
+      plugins: [i18n({ locales: ['en', 'fr'], defaultLocale: 'en', prefixDefault: true }), htmlRoutes],
+    })
+    expect((await app.fetch('/submit', { method: 'POST' })).status).toBe(200)
+    expect((await app.get('/gone')).status).toBe(410)
+    expect((await app.get('/api/doc')).status).toBe(200)
+  })
+
+  it('keeps the default locale out of prerendered paths when it is not prefixed', () => {
+    const plain = i18n({ locales: ['en', 'fr'], defaultLocale: 'en' })
+    expect(plain.prerenderPaths?.(['/en/about', '/fr/about', '/news'], {} as never)).toEqual(['/about', '/fr/about', '/news', '/fr/news'])
+    const prefixed = i18n({ locales: ['en', 'fr'], defaultLocale: 'en', prefixDefault: true })
+    expect(prefixed.prerenderPaths?.(['/en/about'], {} as never)).toEqual(['/en/about'])
+  })
+
+  it('refuses invalid options with a fix', () => {
+    const throwing = (options: Parameters<typeof i18n>[0], message: string): void => {
+      expect(() => i18n(options)).toThrow(`@prunellejs/i18n: ${message}`)
+    }
+    throwing({ locales: [], defaultLocale: 'en' }, 'locales is empty')
+    throwing({ locales: ['en', 'fr'], defaultLocale: 'de' }, 'defaultLocale "de" is not in locales')
+    throwing({ locales: ['en', 'fr', 'en'], defaultLocale: 'en' }, 'locale "en" is listed twice')
+    throwing({ locales: ['en US', 'fr'], defaultLocale: 'fr' }, '"en US" is not a valid locale tag')
+    throwing({ locales: ['en', 'fr/ca'], defaultLocale: 'en' }, '"fr/ca" is not a valid locale tag')
+    expect(() => i18n({ locales: ['en', 'fr-CA', 'zh-Hant-TW'], defaultLocale: 'en' })).not.toThrow()
+  })
+})
