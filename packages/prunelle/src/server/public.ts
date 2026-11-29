@@ -16,4 +16,4 @@ export { DEFAULT_CSP, extendCsp, getClientIp, isHttpsRequest, isTrustedOrigin, s
 export type { CspDirectives, SecurityHeadersOptions, TrustProxy } from './security'
 export { formatIssuePath, formatSchemaIssues, validateSchema, validateSchemaSync } from './standard-schema'
 export type { InferInput, InferOutput, StandardSchemaIssue, StandardSchemaV1, ValidationFailure, ValidationResult, ValidationSuccess } from './standard-schema'
-export { esc, escAttr, escJson, raw } from '../ssr/index'
+export { esc, escAttr, escJson, escXml, raw } from '../ssr/index'

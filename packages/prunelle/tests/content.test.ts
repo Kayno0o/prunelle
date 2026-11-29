@@ -899,3 +899,20 @@ describe('#193 frontmatter: an empty block, and errors that name the file and th
     expect(() => defineCollection({ dir, schema: titleSchema }).get('untitled')).toThrow(`@prunellejs/content: invalid frontmatter in "${join(dir, 'untitled.md')}": seo.title: Expected a string`)
   })
 })
+
+describe('#194 RSS feeds stay valid XML', () => {
+  it('drops the characters XML forbids from a feed and escapes the rest', () => {
+    const dir = makeTemp('prunelle-rss-xml-')
+    writeFileSync(join(dir, 'post.md'), '---\ntitle: Post\n---\nBody\n')
+    const forbidden = `\0\x08\v\f\x1B${String.fromCharCode(0xFFFE, 0xFFFF, 0xD800)}`
+    const xml = renderRss({
+      title: `Feed${forbidden}`,
+      description: 'Posts',
+      site: 'https://prunelle.dev',
+      collection: defineCollection({ dir }),
+      mapItem: () => ({ title: `A${forbidden}B\t\n\r😀 & <b> "q" 's'`, description: `D${forbidden}`, link: `https://prunelle.dev/p${forbidden}` }),
+    })
+    expect(xml).toContain('<title>Feed</title>')
+    expect(xml).toContain('<item><title>AB\t\n\r😀 &amp; &lt;b&gt; &quot;q&quot; &apos;s&apos;</title><link>https://prunelle.dev/p</link><guid>https://prunelle.dev/p</guid><description>D</description></item>')
+  })
+})

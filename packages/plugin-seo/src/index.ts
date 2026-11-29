@@ -7,7 +7,7 @@ import type { RequestContext } from 'prunelle/server'
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, extname, join, resolve } from 'node:path'
 import { definePlugin, I18N_CONFIG_SERVICE, WEB_MANIFEST_SERVICE } from 'prunelle/config'
-import { escAttr, escJson, raw } from 'prunelle/server'
+import { escAttr, escJson, escXml, raw } from 'prunelle/server'
 import { checkSeo } from './check'
 
 export interface FontEntry {
@@ -393,15 +393,15 @@ function emitSitemap(
       const { basePath } = stripLocaleFromPath(u, i18nCfg)
       const group = byBase.get(basePath) ?? []
       const alts = group
-        .map(a => `<xhtml:link rel="alternate" hreflang="${escAttr(a.locale)}" href="${escAttr(`${site}${a.path === '/' ? '/' : a.path}`)}"/>`)
+        .map(a => `<xhtml:link rel="alternate" hreflang="${escXml(a.locale)}" href="${escXml(`${site}${a.path === '/' ? '/' : a.path}`)}"/>`)
         .join('')
-      return `  <url><loc>${escAttr(`${site}${u === '/' ? '/' : u}`)}</loc>${alts}</url>`
+      return `  <url><loc>${escXml(`${site}${u === '/' ? '/' : u}`)}</loc>${alts}</url>`
     }).join('\n')
     const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">\n${entries}\n</urlset>\n`
     ctx.emitPublic('sitemap.xml', xml)
   }
   else {
-    const entries = sortedUrls.map(u => `  <url><loc>${escAttr(`${site}${u === '/' ? '/' : u}`)}</loc></url>`).join('\n')
+    const entries = sortedUrls.map(u => `  <url><loc>${escXml(`${site}${u === '/' ? '/' : u}`)}</loc></url>`).join('\n')
     const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${entries}\n</urlset>\n`
     ctx.emitPublic('sitemap.xml', xml)
   }

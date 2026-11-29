@@ -1,7 +1,7 @@
 // RSS 2.0 XML feed generation and ETag matching for @prunellejs/content.
 
 import type { AnyCollection, Collection, ContentEntry } from './types'
-import { escAttr } from 'prunelle/server'
+import { escXml } from 'prunelle/server'
 import { currentApp } from './app'
 
 export interface RssFeedConfig<
@@ -69,15 +69,15 @@ function buildRssXml<TData>(
           }
       const link = mapped.link ?? `${site}${prefix}/${entry.slug}`
       const pubDate = formatPubDate(mapped.date)
-      const desc = mapped.description ? `<description>${escAttr(mapped.description)}</description>` : ''
-      return `<item><title>${escAttr(mapped.title)}</title><link>${escAttr(link)}</link><guid>${escAttr(link)}</guid>${pubDate}${desc}</item>`
+      const desc = mapped.description ? `<description>${escXml(mapped.description)}</description>` : ''
+      return `<item><title>${escXml(mapped.title)}</title><link>${escXml(link)}</link><guid>${escXml(link)}</guid>${pubDate}${desc}</item>`
     }).join('')
 
   return `<?xml version="1.0" encoding="UTF-8"?>`
     + `<rss version="2.0"><channel>`
-    + `<title>${escAttr(feed.title)}</title>`
-    + `<link>${escAttr(site)}</link>`
-    + `<description>${escAttr(feed.description)}</description>`
+    + `<title>${escXml(feed.title)}</title>`
+    + `<link>${escXml(site)}</link>`
+    + `<description>${escXml(feed.description)}</description>`
     + items
     + `</channel></rss>`
 }

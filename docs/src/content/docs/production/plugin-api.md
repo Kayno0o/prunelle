@@ -118,4 +118,5 @@ First-party plugins use these shared helpers from `prunelle/config` and `prunell
 - **`wantsJson(request)`** (`prunelle/server`): Detects JSON clients so handlers can reply with JSON instead of HTML or redirects.
 - **`safeRedirect(target, fallback)`** (`prunelle/server`): Returns `target` only if it is a safe same-site path; otherwise returns `fallback`.
 - **`escJson(json)`** (`prunelle/server`): Escapes `<` and Unicode line separators so JSON is safe inside `<script>` tags (JSON-LD or hydration payloads).
+- **`escXml(text)`** (`prunelle/server`): Escapes text for an XML file (a feed, a sitemap) and drops the characters XML 1.0 forbids, such as C0 controls and lone surrogates, so one bad title cannot invalidate the whole file.
 - **`safeEqual(a, b)`** (`prunelle/server`): Constant-time secret comparison (hashed first so length is not leaked).

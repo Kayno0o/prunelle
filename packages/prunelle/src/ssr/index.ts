@@ -100,6 +100,16 @@ export function escAttr(value: unknown): string {
     .replaceAll('>', '&gt;')
 }
 
+// What XML 1.0 forbids in a document: C0 controls but tab, LF and CR, U+FFFE, U+FFFF and lone surrogates.
+const XML_FORBIDDEN_RE = /[\0-\x08\v\f\x0E-\x1F\uFFFE\uFFFF\uD800-\uDFFF]/gu
+const XML_ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', '\'': '&apos;' }
+const XML_SPECIAL_RE = /[&<>"']/g
+
+/** Text for an XML document (a feed, a sitemap): escaped, and stripped of the characters that would make the whole file invalid. */
+export function escXml(value: unknown): string {
+  return String(value).replace(XML_FORBIDDEN_RE, '').replace(XML_SPECIAL_RE, c => XML_ESCAPES[c]!)
+}
+
 // `<`, then the two line separators, built from their code points so the source shows no invisible character.
 const SCRIPT_JSON_RE = new RegExp(`[<${String.fromCharCode(0x2028, 0x2029)}]`, 'g')
 

@@ -944,3 +944,15 @@ prev=; for arg; do [ "$prev" = -write ] && [ "\${arg#mpr:}" = "$arg" ] && printf
     expect(rerun[0]!.match(/-\d+w\.[a-z]+/g)?.map(target => target.replace(/\.tmp.*$/, ''))).toEqual(['-32w', '-64w'])
   })
 })
+
+describe('@prunellejs/seo writes a valid sitemap whatever the URLs hold (#194)', () => {
+  it('drops the characters XML forbids from a URL and escapes the rest', async () => {
+    const dir = makeTemp('prunelle-sitemap-xml-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Home</h1> }\n')
+    const extraUrls = () => [`/a\x01b${String.fromCharCode(0xD800)}?x=1&y='2'`]
+    await build({ root: dir, site: 'https://example.test', plugins: [seo({ name: 'Demo', extraUrls })] })
+    const sitemap = readFileSync(join(dir, 'dist/public/sitemap.xml'), 'utf8')
+    expect(sitemap).toContain('<loc>https://example.test/ab?x=1&amp;y=&apos;2&apos;</loc>')
+  })
+})
