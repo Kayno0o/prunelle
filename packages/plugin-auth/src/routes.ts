@@ -240,7 +240,15 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
     if (await sessions.observeAsync(store.getUserByEmail(email)))
       return respondAuthError(ctx, 409, messages['signup.email-taken'])
 
-    const user = await createUser({ email, password, name } as CreateUserInput<TUser>)
+    let user: PublicUser<TUser>
+    try {
+      user = await createUser({ email, password, name } as CreateUserInput<TUser>)
+    }
+    catch (err) {
+      if (await sessions.observeAsync(store.getUserByEmail(email)))
+        return respondAuthError(ctx, 409, messages['signup.email-taken'])
+      throw err
+    }
     await sessions.createSessionForUser(user.id, ctx, user)
 
     if (wantsJson(ctx.request))

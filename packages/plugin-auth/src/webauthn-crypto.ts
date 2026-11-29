@@ -216,9 +216,13 @@ function readDerLength(der: Uint8Array, offset: number): { length: number, nextO
   const count = first & 0x7F
   if (count === 0 || count > 2 || offset + 1 + count > der.length)
     throw new Error('prunelle: unsupported DER length')
+  if (der[offset + 1] === 0x00)
+    throw new Error('prunelle: non-minimal DER length')
   let length = 0
   for (let i = 0; i < count; i++)
     length = (length << 8) | der[offset + 1 + i]!
+  if (length < 0x80)
+    throw new Error('prunelle: non-minimal DER length')
   return { length, nextOffset: offset + 1 + count }
 }
 
@@ -229,8 +233,15 @@ function readDerInteger(der: Uint8Array, offset: number, coordSize: number): { v
   if (length === 0 || nextOffset + length > der.length)
     throw new Error('prunelle: truncated DER integer')
   let slice = der.subarray(nextOffset, nextOffset + length)
-  if (slice[0] === 0x00 && slice.length > 1)
+  if ((slice[0]! & 0x80) !== 0)
+    throw new Error('prunelle: DER integer must not be negative')
+  if (slice[0] === 0x00) {
+    if (slice.length === 1)
+      throw new Error('prunelle: DER integer must be positive')
+    if ((slice[1]! & 0x80) === 0)
+      throw new Error('prunelle: non-minimal DER integer')
     slice = slice.subarray(1)
+  }
   if (slice.length > coordSize)
     throw new Error('prunelle: DER integer exceeds coordinate size')
   const out = new Uint8Array(coordSize)

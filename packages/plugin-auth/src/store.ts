@@ -228,6 +228,10 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
     },
     createUser(user) {
       const norm: TUser = { ...user, email: normalizeEmail(user.email) }
+      if (state.users.has(norm.id))
+        throw new Error(`prunelle: user id "${norm.id}" already exists`)
+      if (state.usersByEmail.has(norm.email))
+        throw new Error('prunelle: Email is already registered')
       state.users.set(norm.id, norm)
       state.usersByEmail.set(norm.email, norm.id)
       return norm
@@ -238,6 +242,9 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
         return undefined
       const nextEmail = patch.email !== undefined ? normalizeEmail(patch.email) : cur.email
       if (nextEmail !== cur.email) {
+        const owner = state.usersByEmail.get(nextEmail)
+        if (owner !== undefined && owner !== userId)
+          throw new Error('prunelle: Email is already registered')
         state.usersByEmail.delete(cur.email)
         state.usersByEmail.set(nextEmail, userId)
       }

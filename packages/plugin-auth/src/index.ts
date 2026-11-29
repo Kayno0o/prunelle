@@ -350,6 +350,40 @@ function lazySecret(optionSecret: string | undefined): () => string {
   }
 }
 
+async function registerUser<TUser extends AuthUser>(
+  store: AuthStore<TUser>,
+  observeAsync: <T>(value: T | Promise<T>) => T | Promise<T>,
+  insertUser: (fields: Pick<AuthUser, 'email' | 'emailVerified'> & Partial<TUser>) => Promise<TUser>,
+  input: CreateUserInput<TUser>,
+): Promise<PublicUser<TUser>> {
+  const { email: rawEmail, password, name, avatarUrl, role, emailVerified, ...extra } = input
+  const email = normalizeEmail(rawEmail)
+  if (!isValidEmail(email))
+    throw new Error('Invalid email address')
+  if (await observeAsync(store.getUserByEmail(email)))
+    throw new Error('Email is already registered')
+
+  const passwordHash = password !== undefined ? await hashPassword(password) : undefined
+  let created: TUser
+  try {
+    created = await insertUser({
+      ...extra,
+      email,
+      ...(name !== undefined ? { name } : {}),
+      ...(avatarUrl !== undefined ? { avatarUrl } : {}),
+      ...(role !== undefined ? { role } : {}),
+      emailVerified: emailVerified ?? false,
+      ...(passwordHash !== undefined ? { passwordHash } : {}),
+    } as Pick<AuthUser, 'email' | 'emailVerified'> & Partial<TUser>)
+  }
+  catch (err) {
+    if (await observeAsync(store.getUserByEmail(email)))
+      throw new Error('Email is already registered', { cause: err })
+    throw err
+  }
+  return toPublicUser(created)
+}
+
 export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptions<TUser> = {}): Auth<TUser> {
   const secret = lazySecret(options.secret)
   const store = options.store ?? memoryAuthStore<TUser>()
@@ -449,26 +483,8 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
     } as TUser))
   }
 
-  async function createUser(input: CreateUserInput<TUser>): Promise<PublicUser<TUser>> {
-    const { email: rawEmail, password, name, avatarUrl, role, emailVerified, ...extra } = input
-    const email = normalizeEmail(rawEmail)
-    if (!isValidEmail(email))
-      throw new Error('Invalid email address')
-    if (await sessions.observeAsync(store.getUserByEmail(email)))
-      throw new Error('Email is already registered')
-
-    const passwordHash = password !== undefined ? await hashPassword(password) : undefined
-    const created = await insertUser({
-      ...extra,
-      email,
-      ...(name !== undefined ? { name } : {}),
-      ...(avatarUrl !== undefined ? { avatarUrl } : {}),
-      ...(role !== undefined ? { role } : {}),
-      emailVerified: emailVerified ?? false,
-      ...(passwordHash !== undefined ? { passwordHash } : {}),
-    } as Pick<AuthUser, 'email' | 'emailVerified'> & Partial<TUser>)
-    return toPublicUser(created)
-  }
+  const createUser = (input: CreateUserInput<TUser>): Promise<PublicUser<TUser>> =>
+    registerUser(store, sessions.observeAsync, insertUser, input)
 
   const mailedLinkOrigin = (url: URL): string | undefined => linkOrigin(site, url)
 

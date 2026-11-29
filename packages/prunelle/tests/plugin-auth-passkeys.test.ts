@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { createAuth, generateTotpCode, memoryAuthStore } from '../../plugin-auth/src/index'
 import { isPasskeySupported } from '../../plugin-auth/src/passkey-client'
 import { sqliteAuthStore } from '../../plugin-auth/src/sqlite'
+import { COSE_ALG_ES256, derToRawEcdsa, verifyWebAuthnSignature } from '../../plugin-auth/src/webauthn-crypto'
 import { testApp } from '../src/test/index'
 
 const TMP = join(tmpdir(), `prunelle-auth-passkeys-${Date.now()}`)
@@ -561,5 +562,54 @@ describe('@prunellejs/auth — Passkeys (WebAuthn L2) (#16)', () => {
       await app.dispose()
       auth.dispose()
     }
+  })
+
+  test('refuses non-minimal, negative, zero, and non-minimal-length DER integers in ES256 passkey signatures (#188)', async () => {
+    const seq = (...parts: number[][]): Uint8Array => {
+      const body = parts.flat()
+      return new Uint8Array([0x30, body.length, ...body])
+    }
+
+    // Valid minimal positive integers: r = 0x01, s = 0x81 (encoded with single sign-pad 0x00)
+    const valid = derToRawEcdsa(seq([0x02, 0x01, 0x01], [0x02, 0x02, 0x00, 0x81]), 32)
+    expect(valid[31]).toBe(0x01)
+    expect(valid[63]).toBe(0x81)
+
+    // Non-minimal positive integer: 02 02 00 01 (unnecessary leading 0x00 before < 0x80)
+    expect(() => derToRawEcdsa(seq([0x02, 0x02, 0x00, 0x01], [0x02, 0x01, 0x01]), 32)).toThrow(/prunelle:/)
+    expect(() => derToRawEcdsa(seq([0x02, 0x01, 0x01], [0x02, 0x02, 0x00, 0x7F]), 32)).toThrow(/prunelle:/)
+    expect(() => derToRawEcdsa(seq([0x02, 0x03, 0x00, 0x00, 0x81], [0x02, 0x01, 0x01]), 32)).toThrow(/prunelle:/)
+
+    // Negative DER integer: 02 01 81 (MSB set without leading 0x00)
+    expect(() => derToRawEcdsa(seq([0x02, 0x01, 0x81], [0x02, 0x01, 0x01]), 32)).toThrow(/prunelle:/)
+    expect(() => derToRawEcdsa(seq([0x02, 0x01, 0x01], [0x02, 0x01, 0x80]), 32)).toThrow(/prunelle:/)
+
+    // Zero DER integer: 02 01 00 or 02 02 00 00
+    expect(() => derToRawEcdsa(seq([0x02, 0x01, 0x00], [0x02, 0x01, 0x01]), 32)).toThrow(/prunelle:/)
+    expect(() => derToRawEcdsa(seq([0x02, 0x02, 0x00, 0x00], [0x02, 0x01, 0x01]), 32)).toThrow(/prunelle:/)
+
+    // Non-minimal long-form DER length (0x81 0x06 for length 6)
+    expect(() => derToRawEcdsa(new Uint8Array([0x30, 0x81, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01]), 32)).toThrow(/prunelle:/)
+
+    // End-to-end verifyWebAuthnSignature rejects a malleable re-encoding of a genuine P-256 signature
+    const keyPair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])
+    const pubJwk = JSON.stringify(await crypto.subtle.exportKey('jwk', keyPair.publicKey))
+    const authData = new Uint8Array(37)
+    const clientData = new TextEncoder().encode('{"type":"webauthn.get"}')
+    const clientHash = new Uint8Array(new Bun.CryptoHasher('sha256').update(clientData).digest())
+    const signedData = concatBytes(authData, clientHash)
+    const rawSig = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, keyPair.privateKey, new Uint8Array(signedData)))
+    const canonicalDer = rawEcdsaToDer(rawSig)
+    expect(await verifyWebAuthnSignature(pubJwk, COSE_ALG_ES256, canonicalDer, authData, clientData)).toBe(true)
+
+    // Mutate r into either negative (strip required 0x00) or non-minimal (prepend extra 0x00)
+    const rLen = canonicalDer[3]!
+    const rBytes = canonicalDer.subarray(4, 4 + rLen)
+    const sPart = canonicalDer.subarray(4 + rLen)
+    const badRBytes = rBytes[0] === 0x00
+      ? rBytes.subarray(1) // stripped required 0x00 -> negative
+      : concatBytes(new Uint8Array([0x00]), rBytes) // unnecessary 0x00 -> non-minimal
+    const mutatedDer = concatBytes(new Uint8Array([0x30, 2 + badRBytes.length + sPart.length, 0x02, badRBytes.length]), badRBytes, sPart)
+    await expect(verifyWebAuthnSignature(pubJwk, COSE_ALG_ES256, mutatedDer, authData, clientData)).rejects.toThrow(/prunelle:/)
   })
 })

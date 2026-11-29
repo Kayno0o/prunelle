@@ -241,6 +241,8 @@ function buildMemoryTotpPasskeyMethods(state: MemoryExtState) {
       return out
     },
     createPasskey(record: PasskeyRecord): void {
+      if (state.passkeys.has(record.id))
+        throw new Error('prunelle: Passkey is already registered')
       state.passkeys.set(record.id, clonePasskey(record))
     },
     updatePasskeyUsage(credentialId: string, signCount: number, lastUsedAt: number): void {

@@ -750,4 +750,83 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
       auth2.dispose()
     }
   })
+
+  for (const [label, makeStore] of [
+    ['memoryAuthStore', () => memoryAuthStore()],
+    ['sqliteAuthStore', () => sqliteAuthStore(':memory:')],
+  ] as const) {
+    test(`${label}: enforces email & passkey uniqueness and handles concurrent signup without 500 (#188)`, async () => {
+      const appDir = join(TMP, `issue188-${label}`)
+      mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
+      writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+
+      const store = makeStore()
+      const auth = createAuth({
+        store,
+        secret: 'issue188-uniqueness-secret-32-bytes!!',
+        requireEmailVerification: false,
+        rateLimit: false,
+      })
+
+      try {
+        // 1. Two concurrent auth.createUser calls with the same email: one succeeds, one throws "already registered"
+        const results = await Promise.allSettled([
+          auth.createUser({ email: 'race@example.com', password: 'strong-password-123' }),
+          auth.createUser({ email: 'RACE@example.com', password: 'strong-password-456' }),
+        ])
+        const fulfilled = results.filter(r => r.status === 'fulfilled')
+        const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected')
+        expect(fulfilled).toHaveLength(1)
+        expect(rejected).toHaveLength(1)
+        expect(String(rejected[0]!.reason)).toMatch(/already registered/i)
+
+        // 2. updateUser to a taken email throws and preserves both accounts
+        const bob = await auth.createUser({ email: 'bob@example.com', password: 'strong-password-bob' })
+        expect(() => store.updateUser(bob.id, { email: 'race@example.com' })).toThrow()
+        expect((await store.getUserByEmail('race@example.com'))?.id).not.toBe(bob.id)
+        expect((await store.getUserByEmail('bob@example.com'))?.id).toBe(bob.id)
+
+        // 3. One passkey ID cannot be registered for a second user or overwrite the owner
+        const alice = (await store.getUserByEmail('race@example.com'))!
+        await store.createPasskey!({
+          id: 'cred-unique-1',
+          userId: alice.id,
+          publicKeyJwk: '{"kty":"EC"}',
+          algorithm: -7,
+          signCount: 0,
+          createdAt: Date.now(),
+        })
+        expect(() => store.createPasskey!({
+          id: 'cred-unique-1',
+          userId: bob.id,
+          publicKeyJwk: '{"kty":"EC"}',
+          algorithm: -7,
+          signCount: 0,
+          createdAt: Date.now(),
+        })).toThrow()
+        expect((await store.getPasskey!('cred-unique-1'))?.userId).toBe(alice.id)
+
+        // 4. Concurrent POST /auth/signup with requireEmailVerification: false -> one 201 and one 409 (never 500)
+        const app = await testApp({ root: appDir, plugins: [auth] })
+        try {
+          const [resA, resB] = await Promise.all([
+            app.post('/auth/signup', { email: 'double@example.com', password: 'strong-password-123' }),
+            app.post('/auth/signup', { email: 'double@example.com', password: 'strong-password-123' }),
+          ])
+          const statuses = [resA.status, resB.status].sort((a, b) => a - b)
+          expect(statuses).toEqual([201, 409])
+          const conflictRes = resA.status === 409 ? resA : resB
+          const conflictJson = await conflictRes.json() as { ok: boolean, code: string }
+          expect(conflictJson.ok).toBe(false)
+          expect(conflictJson.code).toBe('signup.email-taken')
+        }
+        finally {
+          await app.dispose()
+        }
+      }
+      finally {
+        auth.dispose()
+      }
+    })
+  }
 })
