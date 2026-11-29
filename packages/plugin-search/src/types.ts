@@ -22,7 +22,8 @@ export interface SearchDocument {
 export interface SearchIndex {
   version: 1
   locale: string
-  generatedAt: string
+  /** Only when the build passed one: an index without it is the same file for the same pages, so its ETag survives a deploy. */
+  generatedAt?: string | undefined
   documents: SearchDocument[]
 }
 
@@ -55,7 +56,7 @@ export interface BuildSearchIndexOptions {
   locale?: string | undefined
   /** Maximum number of body characters kept per document (default: 20000). */
   maxBodyLength?: number | undefined
-  /** Optional timestamp override for deterministic builds/tests. */
+  /** A timestamp written into the index (default: none, so the same pages give the same file). */
   generatedAt?: string | undefined
 }
 

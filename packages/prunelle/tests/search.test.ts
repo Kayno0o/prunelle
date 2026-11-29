@@ -687,3 +687,12 @@ describe('#112 the standalone /search page is readable and labelled', () => {
     }
   })
 })
+
+describe('#131 a build writes the same index for the same pages', () => {
+  it('leaves the timestamp out unless one is given', () => {
+    const docs = [{ url: '/a', title: 'A', headings: [], body: 'Alpha.', locale: 'en' }]
+    expect(buildSearchIndex(docs)).toEqual({ version: 1, locale: 'en', documents: [{ url: '/a', title: 'A', headings: [], body: 'Alpha.', locale: 'en' }] })
+    expect([...buildLocaleIndexes(docs).values()][0]).not.toHaveProperty('generatedAt')
+    expect(buildSearchIndex(docs, { generatedAt: '2026-01-01T00:00:00.000Z' }).generatedAt).toBe('2026-01-01T00:00:00.000Z')
+  })
+})

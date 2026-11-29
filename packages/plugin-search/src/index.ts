@@ -277,7 +277,7 @@ function createRuntimeIndexLoader(
       ?? indexes.get(lower)
       ?? indexes.get(primary)
       ?? indexes.get(defaultLocale)
-      ?? { version: 1, locale, generatedAt: new Date().toISOString(), documents: [] }
+      ?? { version: 1, locale, documents: [] }
   }
 
   const buildLiveIndex = async (locale: string): Promise<SearchIndex> => {

@@ -11,7 +11,7 @@
 
 Register `search()` in `prunelle.config.ts` (runs `after: ['@prunellejs/i18n', '@prunellejs/content']`, sets no `clientEntry` so pages without search ship `0 B` of search JS):
 
-- `indexPath`: public folder under which per-locale JSON indexes are emitted (`<indexPath>/<locale>.json`, default `'search-index'`, served at `/search-index/<locale>.json` in both server and `--static` builds).
+- `indexPath`: public folder under which per-locale JSON indexes are emitted (`<indexPath>/<locale>.json`, default `'search-index'`, served at `/search-index/<locale>.json` in both server and `--static` builds). The same pages give the same file: `generatedAt` is written only when `buildSearchIndex` or `buildLocaleIndexes` is given one.
 - `route`: zero-JS HTML search page path (default `'/search'`, set `false` to disable and render your own route with `queryIndex()`).
 - `defaultLocale`: fallback locale when `@prunellejs/i18n` and `<html lang>` are absent (default `'en'`).
 - `exclude`: path prefixes or exact paths to omit from indexing (`/404`, `/500`, `/api`, and the search route itself are always excluded).

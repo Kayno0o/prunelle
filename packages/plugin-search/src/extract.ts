@@ -401,7 +401,7 @@ export function buildSearchIndex(documents: readonly SearchDocument[], options?:
   return {
     version: 1,
     locale: options?.locale ?? sorted[0]?.locale ?? 'en',
-    generatedAt: options?.generatedAt ?? new Date().toISOString(),
+    ...(options?.generatedAt !== undefined ? { generatedAt: options.generatedAt } : {}),
     documents: sorted,
   }
 }
@@ -430,7 +430,7 @@ export function buildLocaleIndexes(
   if (grouped.size === 0)
     grouped.set(defaultLocale, [])
 
-  const generatedAt = options?.generatedAt ?? new Date().toISOString()
+  const generatedAt = options?.generatedAt
   const indexes = new Map<string, SearchIndex>()
   for (const [locale, docs] of grouped) {
     indexes.set(locale, buildSearchIndex(docs, {

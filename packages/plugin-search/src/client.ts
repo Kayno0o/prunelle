@@ -77,7 +77,7 @@ async function fetchFirstValidIndex(urls: readonly string[], fetchImpl: typeof g
         return {
           version: 1,
           locale: typeof data.locale === 'string' ? data.locale : 'en',
-          generatedAt: typeof data.generatedAt === 'string' ? data.generatedAt : '',
+          ...(typeof data.generatedAt === 'string' ? { generatedAt: data.generatedAt } : {}),
           documents: data.documents,
         }
       }
