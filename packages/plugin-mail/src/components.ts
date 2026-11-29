@@ -2,7 +2,7 @@
 // Built with `raw`/`esc`/`escAttr` from `prunelle/server` so they render identically both in compiled Prunelle routes and direct Bun execution.
 
 import type { Html, PrunelleChild } from 'prunelle/jsx-runtime'
-import { esc, escAttr, raw } from 'prunelle/server'
+import { esc, escAttr, raw, safeRedirect } from 'prunelle/server'
 
 export type TextAlign = 'left' | 'center' | 'right'
 
@@ -73,8 +73,9 @@ export interface LinkProps {
   children?: PrunelleChild | undefined
 }
 
-const SAFE_URL_SCHEME_RE = /^(?:https?:|mailto:|tel:|\/|#)/i
+const SAFE_URL_SCHEME_RE = /^(?:https?:|mailto:|tel:)/i
 const HAS_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i
+const CONTROL_OR_BACKSLASH_RE = /[\u0000-\u001F\u007F\\]/
 
 const EMAIL_HEAD_CSS = [
   ':root{color-scheme:light dark;supported-color-schemes:light dark;}',
@@ -108,7 +109,10 @@ const PREVIEW_SPACER = '&zwnj;&nbsp;'.repeat(24)
 
 function safeEmailUrl(href: string, component: string): string {
   const trimmed = href.trim()
-  if (HAS_SCHEME_RE.test(trimmed) && !SAFE_URL_SCHEME_RE.test(trimmed))
+  // A browser drops a tab or newline from a URL, so `java\tscript:` is `javascript:` and `/\t/host` is `//host`: no control character or backslash is let through, and a path goes through the same check as a redirect.
+  const unsafe = CONTROL_OR_BACKSLASH_RE.test(trimmed)
+    || (trimmed.startsWith('/') ? safeRedirect(trimmed, '') !== trimmed : HAS_SCHEME_RE.test(trimmed) && !SAFE_URL_SCHEME_RE.test(trimmed))
+  if (unsafe)
     throw new RangeError(`@prunellejs/mail: <${component}> refused unsafe URL "${href}"`)
   return trimmed
 }

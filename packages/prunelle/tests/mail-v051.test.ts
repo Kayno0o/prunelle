@@ -7,6 +7,7 @@ import {
   buildMimeMessage,
   createMailer,
   Email,
+  Link,
   postmark,
   renderMail,
   resend,
@@ -45,14 +46,20 @@ interface MockServerOptions {
   starttlsReply?: string
   /** Never answer QUIT, as a server that stalls after accepting the data. */
   silentQuit?: boolean
+  /** Waits this long before the greeting. */
+  greetingDelayMs?: number
 }
 
 function startSmtpServer(options: MockServerOptions = {}): {
   port: number
   commands: string[]
   messages: string[]
+  /** The most connections open at once so far. */
+  peak: () => number
   stop: () => void
 } {
+  let live = 0
+  let peak = 0
   const commands: string[] = []
   const messages: string[] = []
   const ehloLines = options.ehloLines ?? ['250-mock.local', '250 AUTH PLAIN']
@@ -68,7 +75,14 @@ function startSmtpServer(options: MockServerOptions = {}): {
     socket: {
       open(socket) {
         socket.data = { buf: '', inData: false }
-        socket.write('220 mock.local ESMTP ready\r\n')
+        peak = Math.max(peak, ++live)
+        if (options.greetingDelayMs !== undefined)
+          setTimeout(() => socket.write('220 mock.local ESMTP ready\r\n'), options.greetingDelayMs)
+        else
+          socket.write('220 mock.local ESMTP ready\r\n')
+      },
+      close() {
+        live--
       },
       data(socket, chunk) {
         const state = socket.data
@@ -129,6 +143,7 @@ function startSmtpServer(options: MockServerOptions = {}): {
     port: server.port,
     commands,
     messages,
+    peak: () => peak,
     stop: () => server.stop(true),
   }
 }
@@ -431,7 +446,7 @@ describe('@prunellejs/mail v0.5.1 (#60)', () => {
       }
     })
 
-    it('retries postmark() when the server drops the TCP connection before responding', async () => {
+    it('does not retry postmark() when the server drops the TCP connection, since it may have sent the mail', async () => {
       let attempts = 0
       const server = Bun.listen({
         hostname: '127.0.0.1',
@@ -457,8 +472,8 @@ describe('@prunellejs/mail v0.5.1 (#60)', () => {
           timeoutMs: 2_000,
           retries: 1,
         })
-        await transport.send(sampleMail())
-        expect(attempts).toBe(2)
+        await expect(transport.send(sampleMail())).rejects.toThrow()
+        expect(attempts).toBe(1)
       }
       finally {
         server.stop(true)
@@ -662,6 +677,105 @@ describe('#227 smtp messages respect the line, header and encoding limits', () =
     }
     finally {
       server.stop()
+    }
+  })
+})
+
+describe('mail hardening (#269)', () => {
+  it('buildMimeMessage refuses a line break in an address, the subject or the id, so no header can be added', () => {
+    const inject = 'a@example.test\r\nBcc: victim@example.test'
+    for (const patch of [{ replyTo: inject }, { from: inject }, { to: [inject] }, { subject: 'Hi\nBcc: victim@example.test' }, { id: 'x\r\nBcc: victim@example.test' }])
+      expect(() => buildMimeMessage({ ...sampleMail(), ...patch })).toThrow('must not contain')
+  })
+
+  it('<Link> refuses a tab inside a scheme, a protocol-relative URL and a backslash, and keeps https, mailto, paths and anchors', () => {
+    for (const href of ['java\tscript:alert(1)', 'jav\nascript:alert(1)', '//evil.example', '/\t/evil.example', '/\\evil.example', '\\\\evil.example', 'javascript:alert(1)'])
+      expect(() => Link({ href, children: 'x' })).toThrow('refused unsafe URL')
+    for (const href of ['https://example.test/a?b=c d', 'mailto:a@example.test', '/account', '#top'])
+      expect(() => Link({ href, children: 'x' })).not.toThrow()
+  })
+
+  it('smtp() drops a server whose reply grows past 64 KiB', async () => {
+    const server = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { open(socket) { socket.write(`220 ${'a'.repeat(200_000)}`) }, data() {}, error() {} } })
+    try {
+      const started = performance.now()
+      await expect(smtp({ host: '127.0.0.1', port: server.port, timeoutMs: 3000 }).send(sampleMail())).rejects.toThrow('reply passed')
+      expect(performance.now() - started).toBeLessThan(2000)
+    }
+    finally {
+      server.stop(true)
+    }
+  })
+
+  it('smtp() ends a send that passes deadlineMs, however often the server answers in time', async () => {
+    const server = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { open(socket) { socket.write('220 hi\r\n') }, data() {}, error() {} } })
+    try {
+      await expect(smtp({ host: '127.0.0.1', port: server.port, timeoutMs: 1500, deadlineMs: 150 }).send(sampleMail())).rejects.toThrow('deadline')
+    }
+    finally {
+      server.stop(true)
+    }
+  })
+
+  it('smtp() keeps at most maxConnections open, and still sends every mail', async () => {
+    const server = startSmtpServer({ greetingDelayMs: 60 })
+    try {
+      const transport = smtp({ host: '127.0.0.1', port: server.port, maxConnections: 2 })
+      await Promise.all([1, 2, 3, 4, 5].map(n => transport.send(sampleMail(`cap-${n}`))))
+      expect(server.messages.length).toBe(5)
+      expect(server.peak()).toBe(2)
+    }
+    finally {
+      server.stop()
+    }
+  })
+
+  it('postmark() retries a 429, which sent nothing, but throws a 503, which may have sent the mail; resend() retries both', async () => {
+    const seen = { postmark429: 0, postmark503: 0, resend503: 0 }
+    const server = Bun.serve({
+      port: 0,
+      fetch(req) {
+        const path = new URL(req.url).pathname
+        if (path === '/p429')
+          return seen.postmark429++ === 0 ? new Response('slow', { status: 429, headers: { 'retry-after': '0.01' } }) : new Response('{}')
+        if (path === '/p503') {
+          seen.postmark503++
+          return new Response('down', { status: 503, headers: { 'retry-after': '0.01' } })
+        }
+        return seen.resend503++ === 0 ? new Response('down', { status: 503, headers: { 'retry-after': '0.01' } }) : new Response('{}')
+      },
+    })
+    try {
+      const at = (path: string): string => `http://127.0.0.1:${server.port}${path}`
+      await postmark({ serverToken: 't', endpoint: at('/p429') }).send(sampleMail())
+      await expect(postmark({ serverToken: 't', endpoint: at('/p503') }).send(sampleMail())).rejects.toThrow('HTTP 503')
+      await resend({ apiKey: 'k', endpoint: at('/r503') }).send(sampleMail())
+      expect(seen).toEqual({ postmark429: 2, postmark503: 1, resend503: 2 })
+    }
+    finally {
+      server.stop(true)
+    }
+  })
+
+  it('a provider error body is cut to 200 characters in the thrown message', async () => {
+    const server = Bun.serve({ port: 0, fetch: () => new Response('x'.repeat(5000), { status: 422 }) })
+    try {
+      const err = await resend({ apiKey: 'k', endpoint: `http://127.0.0.1:${server.port}/emails` }).send(sampleMail()).catch((e: Error) => e)
+      expect((err as Error).message.length).toBeLessThan(300)
+    }
+    finally {
+      server.stop(true)
+    }
+  })
+
+  it('a bad MAIL_URL does not put its credentials in the error', () => {
+    for (const url of ['smtp://user:s3cr3tpass@[bad:587', 'resend://re_s3cr3tkey@@@:::bad host'])
+      expect(() => transportFromUrl(url)).toThrow(/invalid MAIL_URL/)
+    try {
+      transportFromUrl('smtp://user:s3cr3tpass@[bad:587')
+    }
+    catch (err) {
+      expect((err as Error).message).not.toContain('s3cr3tpass')
     }
   })
 })

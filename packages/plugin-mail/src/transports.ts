@@ -5,6 +5,8 @@ import { smtp } from './smtp'
 import { MailNotConfiguredError } from './types'
 
 const DEFAULT_HTTP_TIMEOUT_MS = 10_000
+// A provider's error body lands in the thrown message and so in logs: enough to name the cause, not to copy a mail or a token back.
+const ERROR_BODY_MAX_CHARS = 200
 
 export interface ResendOptions {
   apiKey?: string | undefined
@@ -40,8 +42,10 @@ async function sendJsonWithRetry(params: {
   body: string
   timeoutMs: number
   retries: number
+  /** Whether the provider drops a repeated send (an idempotency key); without it only a 429, which sent nothing, is retried. */
+  idempotent: boolean
 }): Promise<void> {
-  const { provider, endpoint, headers, body, timeoutMs, retries } = params
+  const { provider, endpoint, headers, body, timeoutMs, retries, idempotent } = params
   for (let attempt = 0; ; attempt++) {
     let res: Response
     try {
@@ -53,15 +57,16 @@ async function sendJsonWithRetry(params: {
       })
     }
     catch (error) {
-      if (!isRetryableFetchError(error) || attempt >= retries)
+      if (!idempotent || !isRetryableFetchError(error) || attempt >= retries)
         throw error
       await Bun.sleep(retryDelayMs(undefined, attempt))
       continue
     }
     if (res.ok)
       return
-    const text = await res.text()
-    if ((res.status !== 429 && res.status < 500) || attempt >= retries)
+    const text = (await res.text()).slice(0, ERROR_BODY_MAX_CHARS)
+    const retryable = res.status === 429 || (idempotent && res.status >= 500)
+    if (!retryable || attempt >= retries)
       throw new Error(`@prunellejs/mail (${provider}): HTTP ${res.status}: ${text}`)
     await Bun.sleep(retryDelayMs(res, attempt))
   }
@@ -96,12 +101,13 @@ export function resend(options: ResendOptions = {}): MailTransport {
         body,
         timeoutMs,
         retries,
+        idempotent: true,
       })
     },
   }
 }
 
-/** Zero-dependency Postmark HTTP transport using native fetch(); retries 429 and 5xx answers like `resend()`. */
+/** Zero-dependency Postmark HTTP transport using native fetch(). Postmark documents no idempotency key, so only a 429 answer, which sent nothing, is retried `retries` times (default 2): a 5xx or a timeout may have sent the mail, and is thrown instead of risking a second one. */
 export function postmark(options: PostmarkOptions = {}): MailTransport {
   const endpoint = options.endpoint ?? 'https://api.postmarkapp.com/email'
   const timeoutMs = options.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS
@@ -131,6 +137,7 @@ export function postmark(options: PostmarkOptions = {}): MailTransport {
         body,
         timeoutMs,
         retries,
+        idempotent: false,
       })
     },
   }
@@ -206,7 +213,8 @@ export function transportFromUrl(url: string): MailTransport {
     parsed = new URL(trimmed)
   }
   catch {
-    throw new RangeError(`@prunellejs/mail: invalid MAIL_URL "${url}"`)
+    // Never echo the value: it holds the password or the API key.
+    throw new RangeError('@prunellejs/mail: invalid MAIL_URL (not echoed, it holds credentials): expected smtp://user:pass@host:587, smtps://, resend://<key> or postmark://<token>')
   }
 
   const protocol = parsed.protocol.toLowerCase()

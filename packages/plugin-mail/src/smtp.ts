@@ -25,6 +25,10 @@ export interface SmtpOptions {
   ehloHost?: string | undefined
   /** Socket read/connect timeout in milliseconds (default `15_000`). */
   timeoutMs?: number | undefined
+  /** Longest one `send()` may take in all, connection to `QUIT`, in milliseconds (default `60_000`). */
+  deadlineMs?: number | undefined
+  /** Connections open at once; further sends wait for one to close (default `4`). */
+  maxConnections?: number | undefined
 }
 
 interface SmtpResponse {
@@ -33,6 +37,11 @@ interface SmtpResponse {
 }
 
 const DEFAULT_SMTP_TIMEOUT_MS = 15_000
+const DEFAULT_SMTP_DEADLINE_MS = 60_000
+const DEFAULT_SMTP_CONNECTIONS = 4
+// A server's reply is a few lines: 64 KiB, or 100 replies nobody asked for, is a server that is not speaking SMTP.
+const MAX_REPLY_BYTES = 64 * 1024
+const MAX_QUEUED_REPLIES = 100
 const SMTP_LINE_RE = /^(\d{3})([ -])(.*)$/
 const NON_ASCII_RE = /[^\x20-\x7E]/
 const WHITESPACE_OR_ANGLE_RE = /[\s<>]/
@@ -136,6 +145,8 @@ export function dotStuffSmtpData(rawMessage: string): string {
 /** Builds an RFC 5322 + MIME message (using `multipart/alternative` when both `text` and `html` are present). */
 export function buildMimeMessage(mail: SentMail, domain = 'localhost'): string {
   const safeDomain = validateEhloHost(domain)
+  for (const [label, value] of [['from', mail.from], ['replyTo', mail.replyTo ?? ''], ['subject', mail.subject], ['id', mail.id], ...mail.to.map(to => ['to', to] as const)] as const)
+    assertNoHeaderInjection(value, label)
   const headers = [
     foldHeader('From', encodeAddressHeader(mail.from)),
     foldHeader('To', mail.to.map(encodeAddressHeader).join(', ')),
@@ -198,6 +209,7 @@ class SmtpConnection {
   private multiLines: string[] = []
   private readonly responses: SmtpResponse[] = []
   private unexpectedLines = 0
+  private replyBytes = 0
   private generation = 0
   private pendingRead: PendingRead | undefined
   private pendingDrain: PendingDrain | undefined
@@ -214,6 +226,7 @@ class SmtpConnection {
     this.multiLines = []
     this.responses.length = 0
     this.unexpectedLines = 0
+    this.replyBytes = 0
     this.decoder = new TextDecoder()
   }
 
@@ -267,6 +280,12 @@ class SmtpConnection {
   }
 
   private onChunk(text: string): void {
+    this.replyBytes += text.length
+    if (this.replyBytes > MAX_REPLY_BYTES || this.responses.length > MAX_QUEUED_REPLIES) {
+      this.fail(new Error(`@prunellejs/mail (smtp): the server's reply passed ${MAX_REPLY_BYTES} bytes, so the connection was dropped`))
+      this.close()
+      return
+    }
     this.buffer += text
     for (;;) {
       const nl = this.buffer.indexOf('\n')
@@ -302,6 +321,7 @@ class SmtpConnection {
   }
 
   private deliverResponse(res: SmtpResponse): void {
+    this.replyBytes = 0
     const waiter = this.pendingRead
     if (waiter !== undefined) {
       this.pendingRead = undefined
@@ -450,6 +470,12 @@ class SmtpConnection {
     return res
   }
 
+  /** Ends the send: whatever waits on this connection fails with `err`. */
+  abort(err: Error): void {
+    this.fail(err)
+    this.close()
+  }
+
   close(): void {
     this.closed = true
     this.generation++
@@ -518,6 +544,28 @@ async function authenticateSmtp(
   await conn.command(`AUTH PLAIN ${token}`, [235])
 }
 
+/** At most `max` holders at once; the next waits for `release()`, which hands its place on. */
+function createConnectionLimit(max: number): { acquire: () => Promise<void>, release: () => void } {
+  let active = 0
+  const waiting: Array<() => void> = []
+  return {
+    async acquire() {
+      if (active < max) {
+        active++
+        return
+      }
+      await new Promise<void>(resolve => waiting.push(resolve))
+    },
+    release() {
+      const next = waiting.shift()
+      if (next !== undefined)
+        next()
+      else
+        active--
+    },
+  }
+}
+
 /** Zero-dependency SMTP/SMTPS/STARTTLS transport backed directly by `Bun.connect`. */
 export function smtp(options: SmtpOptions): MailTransport {
   const host = options.host.trim()
@@ -530,6 +578,8 @@ export function smtp(options: SmtpOptions): MailTransport {
     throw new RangeError('@prunellejs/mail (smtp): cannot set both `requireTls` and `disableStartTls`')
   const requireTls = options.requireTls ?? !(options.allowInsecureAuth === true || isLoopbackHost(host))
   const timeoutMs = options.timeoutMs ?? DEFAULT_SMTP_TIMEOUT_MS
+  const deadlineMs = options.deadlineMs ?? DEFAULT_SMTP_DEADLINE_MS
+  const connections = createConnectionLimit(Math.max(1, options.maxConnections ?? DEFAULT_SMTP_CONNECTIONS))
   const tlsConfig: TLSOptions = {
     serverName: host,
     rejectUnauthorized: options.rejectUnauthorized ?? true,
@@ -539,7 +589,10 @@ export function smtp(options: SmtpOptions): MailTransport {
     async send(mail: SentMail): Promise<void> {
       const envelopeFrom = extractEmailAddress(mail.from)
       const envelopeTo = mail.to.map(extractEmailAddress)
+      const message = buildMimeMessage(mail, ehloHost)
+      await connections.acquire()
       const conn = new SmtpConnection(timeoutMs)
+      const deadline = setTimeout(() => conn.abort(new Error(`@prunellejs/mail (smtp): the send passed its ${deadlineMs}ms deadline`)), deadlineMs)
 
       try {
         await conn.connect(host, port, secure ? tlsConfig : false)
@@ -574,8 +627,7 @@ export function smtp(options: SmtpOptions): MailTransport {
           await conn.command(`RCPT TO:<${recipient}>`, [250, 251])
 
         await conn.command('DATA', [354])
-        const mime = buildMimeMessage(mail, ehloHost)
-        await conn.writeAll(dotStuffSmtpData(mime))
+        await conn.writeAll(dotStuffSmtpData(message))
         const dataRes = await conn.readResponse()
         if (dataRes.code !== 250)
           throw new Error(`@prunellejs/mail (smtp): DATA rejected with ${dataRes.code} ${dataRes.lines.join(' ')}`)
@@ -584,7 +636,9 @@ export function smtp(options: SmtpOptions): MailTransport {
         await conn.writeAll('QUIT\r\n').then(() => conn.readResponse()).catch(() => undefined)
       }
       finally {
+        clearTimeout(deadline)
         conn.close()
+        connections.release()
       }
     },
   }

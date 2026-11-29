@@ -513,7 +513,7 @@ describe('@prunellejs/mail v0.5 (#14)', () => {
             body,
           })
           if (url.pathname === '/email' && postmarkAttempts++ === 0)
-            return new Response('temporary outage', { status: 503, headers: { 'retry-after': '0.01' } })
+            return new Response('slow down', { status: 429, headers: { 'retry-after': '0.01' } })
           if (url.pathname === '/email-422')
             return new Response('invalid recipient', { status: 422 })
           return new Response('{}', { status: 200 })
@@ -521,7 +521,7 @@ describe('@prunellejs/mail v0.5 (#14)', () => {
       })
 
       try {
-        // 1. postmark:// preserves uppercase/lowercase token and retries 503
+        // 1. postmark:// preserves uppercase/lowercase token and retries 429
         const pmTransport = transportFromUrl(`postmark://PM_CaseToken_99?endpoint=${encodeURIComponent(`http://127.0.0.1:${server.port}/email`)}`)
         await pmTransport.send({
           id: 'pm-1',
