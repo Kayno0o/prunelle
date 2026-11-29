@@ -11,6 +11,18 @@ import { extractRenderedIslands, makeRequestContext } from './http'
 import { inlineStyleHashes, PRUNELLE_ISLAND_STYLE_HASH, PRUNELLE_STREAM_SCRIPT_HASH, PRUNELLE_SUSPENSE_STYLE_HASH, resolveCspPolicy, withCspHashes } from './security'
 
 const TITLE_INNER_RE = /^<title\b[^>]*>([\s\S]*?)<\/title>$/i
+const UNESCAPED_TITLE_CHAR_RE = /[<>]|&(?!(?:#\d+|#x[\da-f]+|[a-z][a-z0-9]+);)/gi
+
+// Escapes raw `<`, `>` and unescaped `&` in plugin-supplied `head.title` values without double-escaping existing HTML entities (such as `&amp;` from compiled `<Head><title>` or `@prunellejs/seo`).
+function escapeTitleHtml(title: string): string {
+  return title.replace(UNESCAPED_TITLE_CHAR_RE, (ch) => {
+    if (ch === '<')
+      return '&lt;'
+    if (ch === '>')
+      return '&gt;'
+    return '&amp;'
+  })
+}
 
 /** `styleHashes` are the page's own `<style>` blocks (`inlineStyleHashes`), added to its CSP. */
 export type HtmlHeaders = (hasIslands: boolean, hasSuspense: boolean, isDynamic: boolean, styleHashes?: readonly string[]) => Record<string, string>
@@ -181,7 +193,7 @@ export function createDocumentHooks(options: DocumentHooksOptions) {
     if (!hasHeadHooks) {
       return {
         head: (rctx.title ?? '') + collectedParts,
-        lang,
+        lang: rctx.htmlAttrs.lang ?? lang,
         htmlAttrs: rctx.htmlAttrs,
         styleHashes: [],
       }
@@ -194,16 +206,21 @@ export function createDocumentHooks(options: DocumentHooksOptions) {
     let currentTitle = initialTitleInner
     let titleDirty = false
     let currentLang = htmlAttrs.lang ?? lang
-    let headBuf = (initialTitleTag ?? '') + collectedParts
+    let headRest = collectedParts
     if (baseHeadTags !== undefined) {
       for (let i = 0; i < baseHeadTags.length; i++)
-        headBuf += baseHeadTags[i]
+        headRest += baseHeadTags[i]
     }
     const added: string[] = []
+    const renderTitleTag = (): string => (
+      titleDirty
+        ? (currentTitle !== undefined ? `<title>${escapeTitleHtml(currentTitle)}</title>` : '')
+        : (initialTitleTag ?? '')
+    )
 
     const docHead: DocumentHeadContext = {
       get lang() {
-        return currentLang
+        return htmlAttrs.lang ?? currentLang
       },
       set lang(v: string) {
         currentLang = v
@@ -218,12 +235,12 @@ export function createDocumentHooks(options: DocumentHooksOptions) {
         titleDirty = true
       },
       get headHtml() {
-        return headBuf
+        return renderTitleTag() + headRest
       },
       add(html: string) {
         if (html !== '') {
           added.push(html)
-          headBuf += html
+          headRest += html
         }
       },
     }
@@ -237,13 +254,11 @@ export function createDocumentHooks(options: DocumentHooksOptions) {
       }
     }
 
-    const titleHtml = titleDirty
-      ? (currentTitle !== undefined ? `<title>${currentTitle}</title>` : '')
-      : (initialTitleTag ?? '')
+    const titleHtml = renderTitleTag()
     const addedHtml = added.length > 0 ? added.join('') : ''
     return {
       head: titleHtml + collectedParts + addedHtml,
-      lang: currentLang,
+      lang: htmlAttrs.lang ?? currentLang,
       htmlAttrs,
       styleHashes: addedHtml !== '' ? inlineStyleHashes(addedHtml) : [],
     }

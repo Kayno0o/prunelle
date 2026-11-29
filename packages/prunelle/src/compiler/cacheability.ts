@@ -10,9 +10,12 @@ import { collectPatternNames, EVENT_ATTR, jsxTagName, resolvePrunelleTag, static
 
 const CACHE_HELP = 'write a duration such as \'30s\', \'5m\', \'1h\', \'1d\', a positive number of seconds, or { maxAge: \'1h\', staleWhileRevalidate?: \'1d\' }'
 const DYNAMIC_PROPS = new Set(['params', 'url', 'locals', 'cookies', 'headers', 'request', 'consent', 'ip'])
-const PRIVATE_CTX_PROPS = new Set(['cookies', 'locals', 'consent'])
-const PRIVATE_PAGE_PROPS = new Set(['locals', 'cookies', 'consent'])
+const PRIVATE_CTX_PROPS = new Set(['cookies', 'locals', 'consent', 'ip'])
+const PRIVATE_PAGE_PROPS = new Set(['locals', 'cookies', 'consent', 'ip'])
 const PRIVATE_SERVER_IMPORTS = new Set(['getActionError', 'currentRequest'])
+const PRIVATE_HEADERS = new Set(['cookie', 'authorization'])
+const DYNAMIC_IMPORTS = new Set(['bun:sqlite', 'node:sqlite', 'sqlite', 'bun:sql'])
+const SYNC_IO_CALLEES = new Set(['readFileSync', 'readdirSync', 'statSync', 'lstatSync', 'existsSync', 'accessSync'])
 const DYNAMIC_TAGS = new Set(['ConsentGate', 'Suspense'])
 const PRIVATE_TAGS = new Set(['ConsentGate'])
 const CLIENT_CALLBACK_CALLEES = new Set(['onMount', 'effect', 'onCleanup'])
@@ -214,7 +217,7 @@ function findExportedFunction(program: Program, exportName: 'default' | 'load'):
 
 const unwrapParam = (param: Node): Node => (param.type === 'AssignmentPattern' ? param.left : param)
 
-function isCookieHeaderCall(node: Extract<Node, { type: 'CallExpression' }>, headersAliases?: ReadonlySet<string>): string | undefined {
+function isPrivateHeaderCall(node: Extract<Node, { type: 'CallExpression' }>, headersAliases?: ReadonlySet<string>): string | undefined {
   const callee = unwrapTsExpr(node.callee)
   if (callee.type !== 'MemberExpression')
     return undefined
@@ -223,12 +226,16 @@ function isCookieHeaderCall(node: Extract<Node, { type: 'CallExpression' }>, hea
   if ((method !== 'get' && method !== 'has') || firstArg === undefined || firstArg.type === 'SpreadElement')
     return undefined
   const arg = staticStringOrNumber(firstArg)
-  if (!arg.ok || typeof arg.value !== 'string' || arg.value.toLowerCase() !== 'cookie')
+  const header = arg.ok && typeof arg.value === 'string' ? arg.value.toLowerCase() : undefined
+  if (header === undefined || !PRIVATE_HEADERS.has(header))
     return undefined
   const obj = unwrapTsExpr(callee.object)
   const isHeadersObj = (obj.type === 'MemberExpression' && memberPropName(obj) === 'headers')
     || (obj.type === 'Identifier' && (obj.name === 'headers' || headersAliases?.has(obj.name) === true))
-  return isHeadersObj ? `request.headers.${method}('cookie')` : undefined
+  if (!isHeadersObj)
+    return undefined
+  const owner = obj.type === 'MemberExpression' && obj.object.type === 'Identifier' && obj.object.name === 'ctx' ? 'ctx' : 'request'
+  return `${owner}.headers.${method}('${header}')`
 }
 
 interface TrackedContext {
@@ -367,9 +374,9 @@ function walkTrackedFunction(
         ctx.onHit({ what: `${ctx.prefix}${key}`, offset: ast.start })
     }
     else if (ast.type === 'CallExpression' && ctx.checkHeaders) {
-      const cookieCall = isCookieHeaderCall(ast, ctx.headersAliases)
-      if (cookieCall !== undefined)
-        ctx.onHit({ what: cookieCall, offset: ast.start })
+      const headerCall = isPrivateHeaderCall(ast, ctx.headersAliases)
+      if (headerCall !== undefined)
+        ctx.onHit({ what: headerCall, offset: ast.start })
     }
 
     const keys = visitorKeys[ast.type]
@@ -385,7 +392,7 @@ function walkTrackedFunction(
   visit(fn.body)
 }
 
-function findModulePrivateHits(analysis: ModuleAnalysis, includeLoad: boolean): PrivateReadHit[] {
+function findModulePrivateHits(analysis: ModuleAnalysis, includeLoad: boolean, isPageOrLayout = true): PrivateReadHit[] {
   const hits: PrivateReadHit[] = []
   const seenOffsets = new Set<number>()
   const push = (hit: PrivateReadHit): void => {
@@ -403,24 +410,51 @@ function findModulePrivateHits(analysis: ModuleAnalysis, includeLoad: boolean): 
     }
   }
   walk(analysis.program, (node) => {
+    if (!isPageOrLayout && node.type === 'JSXAttribute' && node.name.type === 'JSXIdentifier' && EVENT_ATTR.test(node.name.name))
+      return false
+    if (!isPageOrLayout && node.type === 'CallExpression' && node.callee.type === 'Identifier' && CLIENT_CALLBACK_CALLEES.has(node.callee.name))
+      return false
     if (node.type === 'JSXOpeningElement') {
       const tag = resolvePrunelleTag(jsxTagName(node.name), analysis.imports)
       if (tag !== undefined && PRIVATE_TAGS.has(tag))
         push({ what: `<${tag}>`, offset: node.start })
     }
+    else if (!isPageOrLayout && node.type === 'CallExpression') {
+      const headerCall = isPrivateHeaderCall(node)
+      if (headerCall !== undefined)
+        push({ what: headerCall, offset: node.start })
+    }
+    return undefined
   })
   if (includeLoad) {
     const loadFn = findExportedFunction(analysis.program, 'load')
     if (loadFn !== undefined)
       walkTrackedFunction(loadFn, PRIVATE_CTX_PROPS, 'ctx.', true, push)
   }
-  const defaultFn = findExportedFunction(analysis.program, 'default')
-  if (defaultFn !== undefined)
-    walkTrackedFunction(defaultFn, PRIVATE_PAGE_PROPS, '', true, push)
+  if (isPageOrLayout) {
+    const defaultFn = findExportedFunction(analysis.program, 'default')
+    if (defaultFn !== undefined)
+      walkTrackedFunction(defaultFn, PRIVATE_PAGE_PROPS, '', true, push)
+  }
   return hits
 }
 
-/** Validates every route exporting `export const cache = ...` against private per-visitor reads in `load()`, the page, or ancestor `_layout.tsx` files. */
+function collectTransitiveDeps(graph: GraphView, rootFile: string): string[] {
+  const visited = new Set<string>([rootFile])
+  const queue = [...graph.localDeps(rootFile)]
+  const deps: string[] = []
+  for (let i = 0; i < queue.length; i++) {
+    const dep = queue[i]!
+    if (visited.has(dep)) continue
+    visited.add(dep)
+    deps.push(dep)
+    for (const next of graph.localDeps(dep))
+      if (!visited.has(next)) queue.push(next)
+  }
+  return deps
+}
+
+/** Validates every route exporting `export const cache = ...` against private per-visitor reads in `load()`, the page, ancestor `_layout.tsx` files, and their transitive local dependencies. */
 export function findCachedRoutePrivateReads(options: {
   graph: GraphView
   pageFiles: readonly string[]
@@ -430,61 +464,71 @@ export function findCachedRoutePrivateReads(options: {
 }): PrivateReadProblem[] {
   const { graph, pageFiles, layoutsFor, toRel, tool } = options
   const problems: PrivateReadProblem[] = []
+  const pushHits = (file: string, hits: readonly PrivateReadHit[], msg: (what: string) => string): void => {
+    for (const hit of hits)
+      problems.push({ file, offset: hit.offset, message: msg(hit.what) })
+  }
 
   for (const pageFile of pageFiles) {
     const analysis = graph.analyses.get(pageFile)
     if (analysis?.cache === undefined)
       continue
     const pageRel = toRel(pageFile)
-    for (const hit of findModulePrivateHits(analysis, true)) {
-      problems.push({
-        file: pageFile,
-        offset: hit.offset,
-        message: `${tool}: cached route reads ${hit.what}: cached responses are shared across visitors, so per-visitor data would leak. Remove \`export const cache\` or stop reading ${hit.what}.`,
-      })
+    const sharedTail = 'cached responses are shared across visitors, so per-visitor data would leak.'
+    pushHits(pageFile, findModulePrivateHits(analysis, true, true), w => `${tool}: cached route reads ${w}: ${sharedTail} Remove \`export const cache\` or stop reading ${w}.`)
+    for (const depFile of collectTransitiveDeps(graph, pageFile)) {
+      const dep = graph.analyses.get(depFile)
+      if (dep !== undefined)
+        pushHits(depFile, findModulePrivateHits(dep, false, false), w => `${tool}: cached route "${pageRel}" imports module reading ${w}: ${sharedTail} Remove \`export const cache\` from ${pageRel} or stop reading ${w}.`)
     }
+    const layoutMsg = (w: string) => `${tool}: cached route "${pageRel}" inherits layout reading ${w}: ${sharedTail} Remove \`export const cache\` from ${pageRel}, move it into a route group with a public layout, or stop reading ${w}.`
     for (const layoutFile of layoutsFor(pageFile)) {
       const layoutAnalysis = graph.analyses.get(layoutFile)
       if (layoutAnalysis === undefined)
         continue
-      for (const hit of findModulePrivateHits(layoutAnalysis, false)) {
-        problems.push({
-          file: layoutFile,
-          offset: hit.offset,
-          message: `${tool}: cached route "${pageRel}" inherits layout reading ${hit.what}: cached responses are shared across visitors, so per-visitor data would leak. Remove \`export const cache\` from ${pageRel}, move it into a route group with a public layout, or stop reading ${hit.what}.`,
-        })
+      pushHits(layoutFile, findModulePrivateHits(layoutAnalysis, true, true), layoutMsg)
+      for (const depFile of collectTransitiveDeps(graph, layoutFile)) {
+        const dep = graph.analyses.get(depFile)
+        if (dep !== undefined)
+          pushHits(depFile, findModulePrivateHits(dep, false, false), layoutMsg)
       }
     }
   }
   return problems
 }
 
-function isClockRead(node: Node): boolean {
-  if (node.type === 'NewExpression' && node.arguments.length === 0) {
-    const callee = unwrapTsExpr(node.callee)
-    return (callee.type === 'Identifier' && callee.name === 'Date')
-      || (callee.type === 'MemberExpression' && memberPropName(callee) === 'Date' && callee.object.type === 'Identifier' && callee.object.name === 'globalThis')
-  }
+function globalObjName(node: Node): string | undefined {
+  const obj = unwrapTsExpr(node)
+  if (obj.type === 'Identifier')
+    return obj.name
+  if (obj.type === 'MemberExpression' && obj.object.type === 'Identifier' && obj.object.name === 'globalThis')
+    return memberPropName(obj)
+  return undefined
+}
+
+function isNonDeterministicOrSyncIo(node: Node): boolean {
+  if (node.type === 'NewExpression' && node.arguments.length === 0)
+    return globalObjName(node.callee) === 'Date'
   if (node.type !== 'CallExpression')
     return false
   const callee = unwrapTsExpr(node.callee)
   if (callee.type === 'Identifier')
-    return callee.name === 'Date' && node.arguments.length === 0
+    return (callee.name === 'Date' && node.arguments.length === 0) || SYNC_IO_CALLEES.has(callee.name) || callee.name === 'randomUUID'
   if (callee.type !== 'MemberExpression')
     return false
   const prop = memberPropName(callee)
-  const obj = unwrapTsExpr(callee.object)
-  if (prop === 'nanoseconds' && obj.type === 'Identifier' && obj.name === 'Bun')
-    return true
-  if (prop !== 'now')
+  if (prop === undefined)
     return false
-  if (obj.type === 'Identifier')
-    return obj.name === 'Date' || obj.name === 'performance'
-  if (obj.type === 'MemberExpression' && obj.object.type === 'Identifier' && obj.object.name === 'globalThis') {
-    const inner = memberPropName(obj)
-    return inner === 'Date' || inner === 'performance'
-  }
-  return false
+  if (SYNC_IO_CALLEES.has(prop))
+    return true
+  const owner = globalObjName(callee.object)
+  if (owner === 'Bun')
+    return prop === 'nanoseconds' || prop === 'randomUUIDv7'
+  if (owner === 'Math')
+    return prop === 'random'
+  if (owner === 'crypto')
+    return prop === 'randomUUID' || prop === 'getRandomValues'
+  return prop === 'now' && (owner === 'Date' || owner === 'performance')
 }
 
 function defaultReadsDynamicProps(fn: OxcFunction | ArrowFunctionExpression): boolean {
@@ -512,7 +556,7 @@ function defaultReadsDynamicProps(fn: OxcFunction | ArrowFunctionExpression): bo
 }
 
 function moduleReadsDynamicData(analysis: ModuleAnalysis, isRouteOrLayout: boolean): boolean {
-  if (analysis.imports.some(imp => imp.source === 'prunelle/server' && imp.specifiers.some(s => PRIVATE_SERVER_IMPORTS.has(s.imported))))
+  if (analysis.imports.some(imp => DYNAMIC_IMPORTS.has(imp.source) || (imp.source === 'prunelle/server' && imp.specifiers.some(s => PRIVATE_SERVER_IMPORTS.has(s.imported)))))
     return true
   let dynamic = false
   walk(analysis.program, (node) => {
@@ -529,7 +573,7 @@ function moduleReadsDynamicData(analysis: ModuleAnalysis, isRouteOrLayout: boole
         return false
       }
     }
-    if (isClockRead(node) || (node.type === 'CallExpression' && isCookieHeaderCall(node) !== undefined)) {
+    if (isNonDeterministicOrSyncIo(node) || (node.type === 'CallExpression' && isPrivateHeaderCall(node) !== undefined)) {
       dynamic = true
       return false
     }

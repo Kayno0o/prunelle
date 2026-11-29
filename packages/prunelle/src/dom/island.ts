@@ -90,6 +90,29 @@ function replayEvent(root: Element, ev: Event, target: EventTarget | null): void
   target.dispatchEvent(clone)
 }
 
+function watchInteraction(root: Element, onTrigger: (after: () => void) => void): () => void {
+  const evs = ['pointerdown', 'click', 'focusin', 'keydown']
+  const queued: { ev: Event, target: EventTarget | null }[] = []
+  let loading = false
+  const go = (ev: Event) => {
+    // Prevent native toggle/submit/navigation before hydration so replaying the click triggers it once with handlers attached.
+    if (ev.type === 'click')
+      ev.preventDefault()
+    queued.push({ ev, target: ev.target })
+    if (!loading) {
+      loading = true
+      onTrigger(() => {
+        for (let i = 0; i < queued.length; i++)
+          replayEvent(root, queued[i]!.ev, queued[i]!.target)
+      })
+    }
+  }
+  for (const e of evs) root.addEventListener(e, go, true)
+  return () => {
+    for (const e of evs) root.removeEventListener(e, go, true)
+  }
+}
+
 function isAllowedChunkUrl(chunk: string): boolean {
   if (/[\u0000-\u0020\u007F]/.test(chunk))
     return false
@@ -176,24 +199,7 @@ export function defineIslandElement(): void {
         return
       }
       if ((typeof PRUNELLE_INTERACTION === 'undefined' || PRUNELLE_INTERACTION) && h === 'interaction') {
-        const evs = ['pointerdown', 'click', 'focusin', 'keydown']
-        const queued: { ev: Event, target: EventTarget | null }[] = []
-        let loading = false
-        const stop = () => {
-          for (const e of evs) this.removeEventListener(e, go, true)
-        }
-        const go = (ev: Event) => {
-          queued.push({ ev, target: ev.target })
-          if (!loading) {
-            loading = true
-            void this._l(false, token, true, () => {
-              for (let i = 0; i < queued.length; i++)
-                replayEvent(this, queued[i]!.ev, queued[i]!.target)
-            })
-          }
-        }
-        for (const e of evs) this.addEventListener(e, go, true)
-        this._c = stop
+        this._c = watchInteraction(this, after => void this._l(false, token, true, after))
         return
       }
       if ((typeof PRUNELLE_MEDIA === 'undefined' || PRUNELLE_MEDIA) && h !== null && h.startsWith('media(')) {

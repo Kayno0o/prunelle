@@ -166,10 +166,13 @@ function formatIslandIssue(issue: IslandIssue, root: string, sources: Map<string
       return formatDiagnostic(locOf(root, issue.file, sources, issue.offset), message)
     }
     case 'private-env': {
-      const envName = issue.envKind === 'bun' ? 'Bun.env' : 'process.env'
+      const isImportMeta = issue.envKind === 'process' && sources.get(issue.file)?.slice(issue.offset, issue.offset + 15).startsWith('import.meta') === true
+      const envName = issue.envKind === 'bun' ? 'Bun.env' : isImportMeta ? 'import.meta.env' : 'process.env'
       const hint = issue.envKind === 'bun'
         ? 'Bun.env is server-only and is not inlined in browser bundles; use process.env.PUBLIC_* for build-time client values.'
-        : 'Only process.env.PUBLIC_* reaches the browser.'
+        : isImportMeta
+          ? 'Only import.meta.env.PUBLIC_* and MODE/DEV/PROD reach the browser.'
+          : 'Only process.env.PUBLIC_* reaches the browser.'
       return formatDiagnostic(locOf(root, issue.file, sources, issue.offset), `prunelle check: reads ${envName} and is reachable from the island in ${relPosix(root, issue.island)}. ${hint}`)
     }
     case 'compiler-mistake':
@@ -209,6 +212,17 @@ async function runPluginChecks(plugins: readonly PrunellePlugin[], paths: { root
 }
 
 
+function discoverProjectFiles(srcDir: string, routesDir: string, configFile: string): string[] {
+  const fileSet = new Set<string>()
+  if (existsSync(srcDir))
+    walkTsFiles(srcDir).forEach(f => fileSet.add(f))
+  if (existsSync(routesDir))
+    walkTsFiles(routesDir).forEach(f => fileSet.add(f))
+  if (existsSync(configFile))
+    fileSet.add(configFile)
+  return [...fileSet].sort()
+}
+
 export async function checkProject(rootDir: string, options: { skipTypecheck?: boolean } = {}): Promise<CheckResult> {
   const root = resolve(rootDir)
   const errors: string[] = []
@@ -247,18 +261,10 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
     errors.push(formatDiagnostic(`${relRoutes.replace(/\\/g, '/')}:1:1`, `prunelle check: missing routes directory: ${relRoutes}`))
   }
 
-  // 3. Parse & run Prunelle static compiler analysis across src/ AND custom routesDir
+  // 3. Parse & run Prunelle static compiler analysis across src/, custom routesDir, and prunelle.config.ts
   const srcDir = resolve(root, 'src')
-  const fileSet = new Set<string>()
-  if (existsSync(srcDir)) {
-    for (const f of walkTsFiles(srcDir))
-      fileSet.add(f)
-  }
-  if (existsSync(routesDir)) {
-    for (const f of walkTsFiles(routesDir))
-      fileSet.add(f)
-  }
-  const files = [...fileSet].sort()
+  const configFile = resolve(root, 'prunelle.config.ts')
+  const files = discoverProjectFiles(srcDir, routesDir, configFile)
   const graph = new ModuleGraph(root)
   const { analyses } = graph
   const sources = new Map<string, string>()
@@ -316,8 +322,10 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
           warnings.push(formatDiagnostic(locOf(root, file, sources, imp.start), `prunelle check: ${removed.imported} was removed from @prunellejs/auth in 0.2.0: use \`rateLimit\` on \`api.route()\`/\`action()\`, \`api.rateLimiter()\` in a plugin, or \`createRateLimitStore()\` from \`prunelle/server\`.`, 'warning'))
       }
     }
-    for (const offset of serverNodeEnvReads(analysis, islands, file))
-      warnings.push(formatDiagnostic(locOf(root, file, sources, offset), nodeEnvWarning(rel), 'warning'))
+    if (file !== configFile) {
+      for (const offset of serverNodeEnvReads(analysis, islands, file))
+        warnings.push(formatDiagnostic(locOf(root, file, sources, offset), nodeEnvWarning(rel), 'warning'))
+    }
 
     if (file.endsWith('.tsx')) {
       for (const problem of renderProblems(analysis, islands, file, rel, 'prunelle check'))

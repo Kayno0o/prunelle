@@ -2,7 +2,7 @@
 // Accessible dropdown Menu primitive with roving menuitem focus, link items, ArrowDown/Up trigger open, Escape/Tab close & click-outside dismiss.
 
 import type { ButtonVariant } from './static'
-import { createListPopup, nextUiId } from './behaviors'
+import { createListPopup, navigateSafeHref, nextUiId, safeHref } from './behaviors'
 
 export interface MenuItemDef {
   id: string
@@ -33,9 +33,10 @@ export function Menu(props: MenuProps) {
       return
     item.onSelect?.()
     props.onSelect?.(item.id)
-    popup.close(item.href === undefined)
-    if (navigateHref && item.href !== undefined && typeof location !== 'undefined')
-      location.assign(item.href)
+    const href = safeHref(item.href)
+    popup.close(href === undefined)
+    if (navigateHref && href !== undefined)
+      navigateSafeHref(href)
   }
 
   const popup = createListPopup<MenuItemDef>({
@@ -75,8 +76,9 @@ export function Menu(props: MenuProps) {
           popover="auto"
           ref={popup.mountPopup}
         >
-          {props.items.map((item, idx) => (
-            item.href !== undefined && !item.disabled
+          {props.items.map((item, idx) => {
+            const href = safeHref(item.href)
+            return href !== undefined && !item.disabled
               ? (
                   <a
                     key={item.id}
@@ -84,7 +86,7 @@ export function Menu(props: MenuProps) {
                     data-part="item"
                     data-highlighted={popup.highlighted.value === idx ? 'true' : undefined}
                     role="menuitem"
-                    href={item.href}
+                    href={href}
                     tabindex={-1}
                     onClick={() => activate(item, false)}
                   >
@@ -107,7 +109,7 @@ export function Menu(props: MenuProps) {
                     {item.label}
                   </button>
                 )
-          ))}
+          })}
         </div>
       )}
     </div>

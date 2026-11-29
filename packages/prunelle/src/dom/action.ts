@@ -58,28 +58,26 @@ export function useAction<Input, Output>(
     if (pending.peek())
       return undefined
     set(true)
+    let res: ActionResult<Output>
     try {
-      const res = await (action as ClientAction<Input, Output>)(input)
-      if (!res.ok) {
-        set(false, res.error, res.fieldErrors)
-        options.onError?.(res)
-        return res
-      }
-      batch(() => {
-        data.value = res.data
-        pending.value = false
-      })
-      if (options.reset && formEl)
-        formEl.reset()
-      await options.onSuccess?.(res.data, formEl)
-      return res
+      res = await (action as ClientAction<Input, Output>)(input)
     }
     catch (err) {
-      const failed = fail(0, errMsg(err))
-      set(false, failed.error)
-      options.onError?.(failed)
-      return failed
+      res = fail(0, errMsg(err))
     }
+    if (!res.ok) {
+      set(false, res.error, res.fieldErrors)
+      options.onError?.(res)
+      return res
+    }
+    batch(() => {
+      data.value = res.data
+      pending.value = false
+    })
+    if (options.reset && formEl)
+      formEl.reset()
+    await options.onSuccess?.(res.data, formEl)
+    return res
   }
 
   return {
@@ -105,6 +103,21 @@ export function useAction<Input, Output>(
         data.value = undefined
       })
     },
+  }
+}
+
+function isSameDocHash(to: string): boolean {
+  if (to.startsWith('#'))
+    return true
+  if (!to.includes('#') || typeof location.href !== 'string')
+    return false
+  try {
+    const cur = new URL(location.href)
+    const next = new URL(to, cur)
+    return next.origin === cur.origin && next.pathname === cur.pathname && next.search === cur.search
+  }
+  catch {
+    return false
   }
 }
 
@@ -134,7 +147,14 @@ export function actionStub<Input = unknown, Output = unknown>(url: string): Clie
     const to = h.get('x-pru-redirect') || (res.status > 299 && res.status < 400 && h.get('location')) || (res.redirected && res.url)
     if (to) {
       if (typeof location !== 'undefined') {
-        location.assign(to)
+        try {
+          location.assign(to)
+        }
+        catch (err) {
+          return fail(0, errMsg(err))
+        }
+        if (isSameDocHash(to))
+          return { ok: true, data: undefined as Output }
         return new Promise<never>(() => {})
       }
       return fail(res.status || 302, to)

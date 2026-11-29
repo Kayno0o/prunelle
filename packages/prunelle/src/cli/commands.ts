@@ -271,7 +271,7 @@ function renderCommand(cwd: string): Commands[string] {
         fresh: { type: 'boolean', description: 'force a fresh build instead of reusing the cached render build' },
         root: ROOT,
       }, { positionals: ['<url>'], exits: [[0, 'response status is 2xx or 3xx'], [1, 'response status is 4xx/5xx or the render failed'], USAGE_EXIT] })
-      const { formatRenderResult, renderUrl } = await import('./render')
+      const { renderUrl, writeRenderResult } = await import('./render')
       const result = await failing('render', () => renderUrl({
         root: rootOf(cwd, values.root, undefined),
         url: url!,
@@ -282,8 +282,7 @@ function renderCommand(cwd: string): Commands[string] {
         includeHeaders: values.include === true,
         fresh: values.fresh === true,
       }))
-      const out = formatRenderResult(result, values.include === true)
-      process.stdout.write(out.endsWith('\n') || out.length === 0 ? out : `${out}\n`)
+      writeRenderResult(result, values.include === true)
       return result.ok ? 0 : 1
     },
   }

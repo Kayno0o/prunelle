@@ -88,7 +88,7 @@ export const sendMessage = action(
 )
 ```
 
-Prunelle injects the hidden honeypot input and HMAC-signed `_pru_ts` timestamp inside `<form action={fn}>` automatically (**0 B** JS), rejecting bots or instant submits with `400` and rate-limit bursts with `429` + `Retry-After` (or flash + `303` for zero-JS forms) before the handler runs. `prunelle check` warns on unguarded public form actions without `protect`, and `testApp().submit(action, fields)` fills a clean honeypot and aged timestamp automatically in tests.
+Prunelle injects the hidden honeypot input and HMAC-signed `_pru_ts` timestamp (bound to the action URL) inside `<form action={fn}>` automatically (**0 B** JS), rejecting rate-limit bursts with `429` + `Retry-After` before body parsing and rejecting bots or instant submits with `400` (or flash + `303` for zero-JS forms) before the handler runs. Set `PRUNELLE_FORM_SECRET` (or `AUTH_SECRET`) in production when using `minTime` so signed timestamps survive restarts and work across instances (Prunelle logs a one-time production warning if neither is set). `prunelle check` warns on unguarded public form actions without `protect`, and `testApp().submit(action, fields)` fills a clean honeypot and aged timestamp automatically in tests.
 
 ## Progressive island forms (`useAction`)
 
@@ -164,7 +164,8 @@ Every action `POST` executes in this order:
 1. **CSRF check** (`Origin` / `Sec-Fetch-Site`) — cross-site requests fail with `403` before middleware runs or the body is parsed.
 2. **Body size limit** (`maxRequestBodySize`, default `1 MiB`) — oversized payloads fail with `413`.
 3. **Middleware** — global plugin middleware, then `_middleware.ts` files in the action's directory chain.
-4. **Protection, schema validation & handler**.
+4. **Rate limit** (`rateLimit` / `protect.rateLimit`) — enforced before body parsing, honeypot/`minTime` checks, and schema validation so invalid floods cannot bypass throttling.
+5. **Body parsing, honeypot/`minTime` checks, schema validation & handler**.
 
 <Callout title="Behind a reverse proxy" tone="info">
 Set `trustProxy: true` (or the hop count, such as `2` behind a CDN + nginx) in `prunelle.config.ts` so CSRF origin checks honor `X-Forwarded-Proto` and `X-Forwarded-Host`. See [Configuration & Security](/docs/core/configuration-and-security).

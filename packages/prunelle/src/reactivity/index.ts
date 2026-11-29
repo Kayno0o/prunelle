@@ -2,7 +2,7 @@
 // Glitch-free lazy computed values, O(1) link/unlink, compact internal fields for tiny bundle size.
 
 import type { DepNode, Link, Owned, Owner, ReadonlySignal, Signal, SubNode } from './graph'
-import { adopt, linkSub, throwErrors, unadopt, unlinkAll, unlinkRemaining, unobserve } from './graph'
+import { adopt, linkSub, throwErrors, unadopt, unlinkAll, unlinkRemaining, unlinkSubs, unobserve } from './graph'
 
 export type { IdScope, Owner, ReadonlySignal, Signal } from './graph'
 
@@ -34,16 +34,24 @@ let writes = 0
 let propWave = 0
 
 // A child effect can sit ahead of its parent in the queue; the parent runs first, since its run may dispose the child.
-function runParentFirst(sub: SubNode): void {
-  sub.f &= ~F.PENDING
+function runParentFirst(sub: SubNode, errors: unknown[]): void {
+  sub.f &= ~(F.PENDING | F.QUEUED)
   for (let o = sub.o; o; o = o.o) {
     if (o.f & (F.PENDING | F.QUEUED)) {
-      runParentFirst(o as unknown as SubNode)
+      runParentFirst(o as unknown as SubNode, errors)
       break
     }
   }
-  if (!(sub.f & F.DISPOSED) && shouldRun(sub))
-    sub.r()
+  if (!(sub.f & F.DISPOSED)) {
+    try {
+      if (shouldRun(sub))
+        sub.r()
+    }
+    catch (err) {
+      if (!catchEffectError?.(sub, err))
+        errors.push(err)
+    }
+  }
 }
 
 function enqueue(sub: SubNode): void {
@@ -94,15 +102,8 @@ function flush(): void {
       for (const node of round)
         node.f = (node.f & ~F.QUEUED) | F.PENDING
       for (const node of round) {
-        if (node.f & F.PENDING) {
-          try {
-            runParentFirst(node)
-          }
-          catch (err) {
-            if (!catchEffectError?.(node, err))
-              errors.push(err)
-          }
-        }
+        if (node.f & F.PENDING)
+          runParentFirst(node, errors)
       }
       round.length = 0
     }
@@ -344,7 +345,9 @@ export function disposeOwner(node: Owner): void {
   unadopt(node)
   if (f & (F.COMPUTED | F.EFFECT))
     unlinkAll(node as unknown as SubNode)
-  if (!(f & F.COMPUTED))
+  if (f & F.COMPUTED)
+    unlinkSubs(node as unknown as DepNode)
+  else
     releaseOwned(node)
 }
 
@@ -415,6 +418,11 @@ export function isTracking(): boolean {
 /** Internal: true when the active subscriber will attach to any source it reads (observed and not disposed). */
 export function isObserving(): boolean {
   return !!currentSub && !(currentSub.f & (F.UNOBSERVED | F.DISPOSED))
+}
+
+/** Internal: total signal writes so far, used by selector() to detect un-flushed changes without importing computed. */
+export function writeCount(): number {
+  return writes
 }
 
 /** Internal: signal that runs `onUnsub` and bumps its version when its last subscriber detaches. */

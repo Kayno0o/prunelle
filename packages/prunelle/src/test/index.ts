@@ -13,7 +13,54 @@ import { FORM_TIMESTAMP_FIELD, honeypotFieldName, signFormTimestamp } from '../s
 import { startBuiltApp } from '../server/loader'
 
 const TEST_DIR_PREFIX = 'test-'
-const ABSOLUTE_URL_RE = /^https?:\/\//
+const ABSOLUTE_URL_RE = /^https?:\/\//i
+const INTEGER_RE = /^-?\d+$/
+
+function safeDecodeCookieValue(val: string): string {
+  try {
+    return decodeURIComponent(val)
+  }
+  catch {
+    return val
+  }
+}
+
+function isExpiredSetCookie(raw: string): boolean {
+  const parts = raw.split(';')
+  let hasMaxAge = false
+  let maxAgeExpired = false
+  let expiresExpired = false
+  for (let i = 1; i < parts.length; i++) {
+    const seg = parts[i]!.trim()
+    const eq = seg.indexOf('=')
+    if (eq <= 0)
+      continue
+    const attrName = seg.slice(0, eq).trim().toLowerCase()
+    const attrVal = seg.slice(eq + 1).trim()
+    if (attrName === 'max-age' && INTEGER_RE.test(attrVal)) {
+      hasMaxAge = true
+      maxAgeExpired = Number(attrVal) <= 0
+    }
+    else if (attrName === 'expires') {
+      const ts = Date.parse(attrVal)
+      if (Number.isFinite(ts))
+        expiresExpired = ts <= Date.now()
+    }
+  }
+  return hasMaxAge ? maxAgeExpired : expiresExpired
+}
+
+function defaultOriginFor(target: string): string {
+  if (ABSOLUTE_URL_RE.test(target)) {
+    try {
+      return new URL(target).origin
+    }
+    catch {
+      return 'http://localhost'
+    }
+  }
+  return 'http://localhost'
+}
 
 export interface TestAppOptions extends Omit<BuildOptions, 'compile' | 'static'>, Partial<ServerRuntimeConfig> {
   prebuilt?: boolean | undefined
@@ -33,6 +80,9 @@ export interface TestApp {
   /** Posts `fields` as a form to an action, given as one from `import()` or as its URL. */
   submit(action: ServerAction<never, unknown> | string, fields: Record<string, string>, headers?: HeadersInit): Promise<Response>
   clearCookies(): void
+  /** Runs plugin shutdown hooks and cleans up app resources (idempotent). */
+  dispose(): Promise<void>
+  [Symbol.asyncDispose](): Promise<void>
 }
 
 /** The folder of the latest testApp() build of each app root in this process, which `prebuilt: true` reuses. */
@@ -70,10 +120,19 @@ export async function testApp(options: TestAppOptions): Promise<TestApp> {
     root: options.root,
     routesDir: options.routesDir,
     outDir,
+    publicDir: options.publicDir,
     minify: options.minify ?? false,
     assetPrefix: options.assetPrefix,
     site: options.site,
     plugins: options.plugins,
+    cache: options.cache,
+    analyze: options.analyze,
+    analyzeJson: options.analyzeJson,
+    onAnalyze: options.onAnalyze,
+    maxJs: options.maxJs,
+    prerender: options.prerender,
+    autoPrerender: options.autoPrerender,
+    copyPublic: options.copyPublic,
     dev: options.dev,
     nodeEnv: options.nodeEnv,
   })
@@ -107,27 +166,37 @@ export async function testApp(options: TestAppOptions): Promise<TestApp> {
         continue
       const name = first.slice(0, eq).trim()
       const val = first.slice(eq + 1).trim()
-      if (/max-age=0/i.test(raw) || val === '')
+      if (isExpiredSetCookie(raw) || val === '')
         cookies.delete(name)
       else
-        cookies.set(name, decodeURIComponent(val))
+        cookies.set(name, safeDecodeCookieValue(val))
     }
   }
 
   async function doFetch(pathOrReq: string | Request, init?: RequestInit): Promise<Response> {
     const req = typeof pathOrReq === 'string'
       ? new Request(ABSOLUTE_URL_RE.test(pathOrReq) ? pathOrReq : `http://localhost${pathOrReq}`, init)
-      : pathOrReq
+      : (init !== undefined ? new Request(pathOrReq, init) : pathOrReq)
 
-    const headers = new Headers(req.headers)
     const existing = cookieHeader()
-    if (existing !== undefined && !headers.has('cookie'))
+    let withCookies = req
+    if (existing !== undefined && !req.headers.has('cookie')) {
+      const headers = new Headers(req.headers)
       headers.set('cookie', existing)
+      withCookies = new Request(req, { headers })
+    }
 
-    const withCookies = new Request(req, { headers })
     const res = await app.handle(withCookies)
     storeSetCookies(res)
     return res
+  }
+
+  let disposed = false
+  async function dispose(): Promise<void> {
+    if (disposed)
+      return
+    disposed = true
+    await app.dispose?.()
   }
 
   return {
@@ -142,7 +211,7 @@ export async function testApp(options: TestAppOptions): Promise<TestApp> {
     post(path, body, headers) {
       const h = new Headers(headers)
       if (!h.has('origin'))
-        h.set('origin', 'http://localhost')
+        h.set('origin', defaultOriginFor(path))
       if (body instanceof FormData)
         return doFetch(path, { method: 'POST', body, headers: h })
       if (!h.has('content-type'))
@@ -178,12 +247,14 @@ export async function testApp(options: TestAppOptions): Promise<TestApp> {
       }
       const h = new Headers(headers)
       if (!h.has('origin'))
-        h.set('origin', 'http://localhost')
+        h.set('origin', defaultOriginFor(actionUrl))
       return doFetch(actionUrl, { method: 'POST', body: fd, headers: h })
     },
     clearCookies() {
       cookies.clear()
     },
+    dispose,
+    [Symbol.asyncDispose]: dispose,
   }
 }
 

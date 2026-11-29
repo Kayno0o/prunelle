@@ -38,13 +38,14 @@ function editDistance(a: string, b: string): number {
   return previous[b.length]!
 }
 
-/** The name of `names` within two edits of `name` (one for a name under four letters), the nearest first: the one a typo meant. */
+/** The name of `names` within two edits of `name` (one when either name is under four letters), the nearest first: the one a typo meant. */
 export function closestName(name: string, names: readonly string[]): string | undefined {
   let best: string | undefined
-  let bestDistance = name.length < 4 ? 2 : 3
+  let bestDistance = 3
   for (const known of names) {
+    const maxDistance = Math.min(name.length, known.length) < 4 ? 1 : 2
     const far = editDistance(name, known)
-    if (far < bestDistance) {
+    if (far <= maxDistance && far < bestDistance) {
       best = known
       bestDistance = far
     }

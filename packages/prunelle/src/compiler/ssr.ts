@@ -10,14 +10,13 @@ import type {
 import type { ModuleAnalysis } from './analyze'
 import type { SelectValueBinding } from './ssr-helpers'
 import type { PrunelleTagEmitter } from './ssr-prunelle-tags'
-import { analyzeModule, parseTsx } from './analyze'
+import { analyzeModule, getExprContext, parseTsx } from './analyze'
 import { walk } from './ast'
 import { createDevSourceAttr } from './dev-source'
 import { mistake } from './mistakes'
 import { alignLines, lineMarker, SourceEditor } from './patch'
 import {
   containsJsx,
-  createExprContext,
   decodeHtmlEntities,
   escapeRawText,
   escapeStaticText,
@@ -248,7 +247,7 @@ export function compileSsr(filename: string, code: string, options: CompileSsrOp
   const devSrc = createDevSourceAttr(filename, code, options.devSourceRoot)
   const markersAt = markerTest(options.emitMarkers ?? options.isIsland ?? analysis.isInteractive)
   const jsxNodes = analysis.jsxNodes
-  const exprContext = createExprContext(program, jsxNodes)
+  const exprContext = getExprContext(analysis)
   const { directAwaitNodes, dynamicChildNodes } = precomputeSsrSubtreeFlags(program)
   const compileSubExpression = (node: Node): string => compileSsrSubExpression(code, node, jsxNodes, mark, compileRootJsx)
   const compileComponentRaw = (node: JSXElement, tag: string): string => {

@@ -2,7 +2,7 @@
 // Accessible custom Select (listbox) primitive with aria-activedescendant navigation + hidden input for native <form> submission.
 
 import type { Signal } from 'prunelle'
-import { signal } from 'prunelle'
+import { onMount, signal } from 'prunelle'
 import { createListPopup, nextUiId, useFieldContext } from './behaviors'
 
 export interface SelectOption {
@@ -25,7 +25,7 @@ export interface SelectProps {
 export function Select(props: SelectProps) {
   const field = useFieldContext()
   const baseId = props.id ?? field?.id ?? nextUiId('kui-select')
-  let triggerId = props.id ?? field?.id ?? `${baseId}-trigger`
+  const triggerId = signal(props.id ?? field?.id ?? `${baseId}-trigger`)
   const listboxId = `${baseId}-listbox`
   const optionId = (idx: number) => `${baseId}-opt-${idx}`
   const name = props.name
@@ -51,19 +51,29 @@ export function Select(props: SelectProps) {
     initialIndex: () => props.options.findIndex(o => o.value === selected.value && !o.disabled),
   })
 
+  let rootEl: HTMLElement | undefined
+  const syncFieldLabel = (el: HTMLElement | undefined) => {
+    if (!el || props.id || field)
+      return
+    const labelFor = el.closest('[data-ui="field"]')?.querySelector('label')?.htmlFor
+    if (labelFor)
+      triggerId.value = labelFor
+  }
+  onMount(() => { syncFieldLabel(rootEl) })
+
   return (
     <div
       data-ui="select"
       data-state={popup.open.value ? 'open' : 'closed'}
       ref={(el) => {
+        rootEl = el
         popup.setRoot(el)
-        if (!props.id && !field)
-          triggerId = el.closest('[data-ui="field"]')?.querySelector('label')?.htmlFor || triggerId
+        syncFieldLabel(el)
       }}
     >
       {name && <input type="hidden" name={name} value={selected.value} />}
       <button
-        id={triggerId}
+        id={triggerId.value}
         data-part="trigger"
         type="button"
         role="combobox"
@@ -84,7 +94,7 @@ export function Select(props: SelectProps) {
           data-part="listbox"
           role="listbox"
           aria-label={ariaLabel}
-          aria-labelledby={ariaLabel ? undefined : triggerId}
+          aria-labelledby={ariaLabel ? undefined : triggerId.value}
           popover="auto"
           ref={popup.mountPopup}
         >

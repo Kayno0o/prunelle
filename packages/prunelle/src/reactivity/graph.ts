@@ -176,6 +176,8 @@ export function removeSub(link: Link): void {
 
 function unlink(l: Link): void {
   const { s, pd, nd } = l
+  if (s.c === l)
+    s.c = nd
   if (pd)
     pd.nd = nd
   else
@@ -184,8 +186,16 @@ function unlink(l: Link): void {
     nd.pd = pd
   else
     s.dt = pd
+  l.pd = l.nd = undefined
   if (!(s.f & F.UNOBSERVED))
     removeSub(l)
+}
+
+export function unlinkSubs(dep: DepNode): void {
+  for (let l = dep.s, next: Link | undefined; l; l = next) {
+    next = l.ns
+    unlink(l)
+  }
 }
 
 export function unlinkRemaining(sub: SubNode): void {

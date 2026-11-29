@@ -2,16 +2,21 @@
 
 import type { Node, Program } from 'oxc-parser'
 import type ts from 'typescript'
+import type { ModuleAnalysis } from '../compiler/analyze'
 import type { ComplianceConfig, ComplianceRule } from '../compiler/compliance'
 import type { PrunelleFixDescriptor } from './fixes'
 import { existsSync, readFileSync, statSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { parseSync } from 'oxc-parser'
 import { isInNodeModules, relPosix } from '../build/files'
+import { nodeEnvWarning } from '../build/render-rules'
 import { analyzeModule, parseTsx } from '../compiler/analyze'
 import { walk } from '../compiler/ast'
+import { parseCacheExport } from '../compiler/cacheability'
 import { shouldEmitWarning } from '../compiler/compliance'
+import { clientReach } from '../compiler/interactivity'
 import { collectMistakes, PrunelleMistake } from '../compiler/mistakes'
+import { findPrivateEnv, isServerOnlyModule } from '../compiler/server-only'
 import { unwrapTsExpr } from '../compiler/shared'
 import { checkBareSignals } from '../compiler/signal-reads'
 import { classifyMistakeFix, classifyWarningFix, PRUNELLE_CODE } from './fixes'
@@ -198,7 +203,7 @@ function spanFromNodes(nodes: readonly Node[], code: string, start: number): { s
       const hasNewline = code.slice(node.start, node.end).includes('\n')
       return clampSingleLine(code, node.start, hasNewline ? node.name.end : node.end)
     }
-    if (node.type === 'ImportSpecifier' || node.type === 'ExpressionStatement' || node.type === 'Literal' || node.type === 'MemberExpression' || node.type === 'Identifier' || node.type === 'CallExpression' || node.type === 'VariableDeclarator')
+    if (node.type === 'ImportDeclaration' || node.type === 'ImportSpecifier' || node.type === 'ExpressionStatement' || node.type === 'Literal' || node.type === 'MemberExpression' || node.type === 'Identifier' || node.type === 'CallExpression' || node.type === 'VariableDeclarator')
       return clampSingleLine(code, node.start, node.end)
     if (node.type === 'ArrowFunctionExpression' || node.type === 'FunctionExpression')
       return clampSingleLine(code, node.start, node.end)
@@ -283,6 +288,113 @@ function collectImportedSignalMistakes(
   return collectMistakes(() => checkBareSignals(program, EMPTY_SET, fileName, importedSignals, importedSignalMembers)).mistakes
 }
 
+const SPECIAL_SERVER_FILES = new Set(['_layout.tsx', '_error.tsx', '_404.tsx', '_401.tsx', '_403.tsx', '_429.tsx', '_503.tsx'])
+const ROUTE_PATH_RE = /(?:^|\/)routes\//
+
+interface ParityEntry {
+  category: 'error' | 'warning'
+  start: number
+  message: string
+}
+
+function collectClientLeakParity(displayFile: string, program: Program, value: ModuleAnalysis, out: ParityEntry[]): void {
+  const exported = [...value.exports].filter(([, e]) => e.interactive).map(([name]) => value.exportLocals.get(name) ?? name)
+  const reached = clientReach(value.bindings, [...exported, ...value.localIslands.keys()])
+  const keep = new Set<string>()
+  for (const b of reached) {
+    keep.add(b.name)
+    for (const ref of b.refs.keys())
+      keep.add(ref)
+  }
+  const reportedSources = new Set<string>()
+  for (const imp of value.imports) {
+    const kept = imp.specifiers.length === 0 || imp.specifiers.some(s => keep.has(s.local))
+    if (kept && isServerOnlyModule(imp.source) && !reportedSources.has(imp.source)) {
+      reportedSources.add(imp.source)
+      out.push({
+        category: 'error',
+        start: imp.start,
+        message: `prunelle check: interactive island imports server-only module "${imp.source}". Move server logic to a server action or async server component.`,
+      })
+    }
+  }
+  for (const dyn of value.dynamicImports) {
+    const inClient = reached.some(b => dyn.start >= b.start && dyn.start < b.end)
+    if (inClient && isServerOnlyModule(dyn.source) && !reportedSources.has(dyn.source)) {
+      reportedSources.add(dyn.source)
+      out.push({
+        category: 'error',
+        start: dyn.start,
+        message: `prunelle check: interactive island imports server-only module "${dyn.source}". Move server logic to a server action or async server component.`,
+      })
+    }
+  }
+  const envMatch = findPrivateEnv(program, undefined, offset => reached.some(b => offset >= b.start && offset < b.end))
+  if (envMatch !== undefined) {
+    const src = envMatch.source ?? envMatch.kind
+    const envName = src === 'bun' ? 'Bun.env' : src === 'import.meta' ? 'import.meta.env' : 'process.env'
+    const hint = src === 'bun'
+      ? 'Bun.env is server-only and is not inlined in browser bundles; use process.env.PUBLIC_* for build-time client values.'
+      : src === 'import.meta'
+        ? 'Only import.meta.env.PUBLIC_* and MODE/DEV/PROD reach the browser.'
+        : 'Only process.env.PUBLIC_* reaches the browser.'
+    out.push({
+      category: 'error',
+      start: envMatch.offset,
+      message: `prunelle check: reads ${envName} and is reachable from the island in ${displayFile}. ${hint}`,
+    })
+  }
+}
+
+function collectSingleFileParity(fileName: string, displayFile: string, program: Program, value: ModuleAnalysis): ParityEntry[] {
+  const out: ParityEntry[] = []
+  const base = basename(fileName)
+
+  if (ROUTE_PATH_RE.test(displayFile) || (fileName.endsWith('.tsx') && value.exportedNames.includes('default'))) {
+    const cacheExport = parseCacheExport(program)
+    if (cacheExport.problem !== undefined) {
+      out.push({
+        category: 'error',
+        start: cacheExport.offset,
+        message: `prunelle check: ${cacheExport.problem.replace(':', ` in ${displayFile}:`)}.`,
+      })
+    }
+  }
+
+  if (value.nodeEnvReads.length > 0 && base !== 'prunelle.config.ts') {
+    for (const offset of value.nodeEnvReads) {
+      if (!value.browserSpans.some(([s, e]) => offset >= s && offset < e))
+        out.push({ category: 'warning', start: offset, message: nodeEnvWarning(displayFile) })
+    }
+  }
+
+  const defaultExport = value.exports.get('default')
+  if (SPECIAL_SERVER_FILES.has(base) && defaultExport?.interactive === true) {
+    out.push({
+      category: 'error',
+      start: defaultExport.offset ?? 0,
+      message: `prunelle check: ${displayFile} uses browser interactivity (${defaultExport.reason}), but it renders on the server only. Move the interactive part into a component and render that component from ${displayFile}.`,
+    })
+  }
+
+  if (value.isInteractive && value.exportedActions.length > 0) {
+    const name = value.exportedActions[0]!
+    const offset = value.bindings.find(b => b.name === name)?.start ?? 0
+    const reason = [...value.exports.values()].find(e => e.interactive)?.reason
+      ?? value.bindings.find(b => b.fact !== undefined)?.fact?.reason
+    out.push({
+      category: 'error',
+      start: offset,
+      message: `prunelle check: ${displayFile} exports server action "${name}" and also uses browser interactivity${reason ? ` (${reason})` : ''}: server action code would leak into the browser bundle. Move "${name}" into a separate non-interactive file (e.g. a .ts actions module).`,
+    })
+  }
+  else if (value.isInteractive) {
+    collectClientLeakParity(displayFile, program, value, out)
+  }
+
+  return out
+}
+
 /** Runs Prunelle compiler & compliance checks on one TS/TSX file and returns positioned diagnostics + mechanical fixes. */
 export function collectPrunelleDiagnostics(
   fileName: string,
@@ -314,8 +426,10 @@ export function collectPrunelleDiagnostics(
   const compliance = mergeCompliance(staticCfg.compliance, options.compliance)
   const site = options.site ?? staticCfg.site
 
+  const displayFile = normalizeDisplayPath(fileName, options.projectRoot)
   const activeWarnings = (value?.warnings ?? []).filter(w => shouldEmitWarning(w, compliance, site))
-  if (allMistakes.length === 0 && activeWarnings.length === 0)
+  const parity = value !== undefined ? collectSingleFileParity(fileName, displayFile, program, value) : []
+  if (allMistakes.length === 0 && activeWarnings.length === 0 && parity.length === 0)
     return []
 
   const offsets = new Set<number>()
@@ -323,9 +437,10 @@ export function collectPrunelleDiagnostics(
     offsets.add(m.start ?? 0)
   for (const w of activeWarnings)
     offsets.add(w.start)
+  for (const p of parity)
+    offsets.add(p.start)
   const nodesByOffset = indexNodesAtOffsets(program, offsets)
 
-  const displayFile = normalizeDisplayPath(fileName, options.projectRoot)
   const items: PrunelleDiagnosticItem[] = []
 
   for (const m of allMistakes) {
@@ -354,6 +469,18 @@ export function collectPrunelleDiagnostics(
       length: span.length,
       message: w.message.replaceAll(fileName, displayFile),
       ...(classified !== undefined ? { fix: classified.fix } : {}),
+    })
+  }
+
+  for (const p of parity) {
+    const nodes = nodesByOffset.get(p.start) ?? []
+    const span = spanFromNodes(nodes, code, p.start)
+    items.push({
+      code: p.category === 'warning' ? PRUNELLE_CODE.WARNING : PRUNELLE_CODE.ERROR,
+      category: p.category,
+      start: span.start,
+      length: span.length,
+      message: p.message,
     })
   }
 

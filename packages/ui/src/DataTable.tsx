@@ -27,6 +27,7 @@ export interface DataTableProps {
   pageLabel?: string | undefined
   prevLabel?: string | undefined
   nextLabel?: string | undefined
+  emptyLabel?: string | undefined
 }
 
 export function DataTable(props: DataTableProps) {
@@ -44,6 +45,7 @@ export function DataTable(props: DataTableProps) {
   const pageLabel = props.pageLabel ?? 'Page'
   const prevLabel = props.prevLabel ?? 'Prev'
   const nextLabel = props.nextLabel ?? 'Next'
+  const emptyLabel = props.emptyLabel ?? 'No matching rows.'
   const columns = props.columns
   const keyOf = (r: Record<string, string | number>) => String(r[rowKey] ?? '')
   const sortOf = (k: string) => (table.sortBy.value === k ? table.sortDir.value : undefined)
@@ -70,7 +72,7 @@ export function DataTable(props: DataTableProps) {
               table.page.value = 1
             }}
           />
-          <span data-part="meta">
+          <span data-part="meta" role="status" aria-live="polite">
             {`${table.filtered.value.length} ${rowsLabel}${selectable && table.selected.value.size > 0 ? ` · ${table.selected.value.size} ${selectedLabel}` : ''}`}
           </span>
         </div>
@@ -110,23 +112,31 @@ export function DataTable(props: DataTableProps) {
             </tr>
           </thead>
           <tbody>
-            {table.visible.value.map(row => (
-              <tr key={keyOf(row)} data-selected={table.isSelected(keyOf(row)) ? 'true' : undefined}>
-                {selectable && (
-                  <td data-part="select-col">
-                    <input
-                      type="checkbox"
-                      checked={table.isSelected(keyOf(row))}
-                      aria-label={`${selectRowLabel} ${keyOf(row)}`}
-                      onChange={() => table.toggleSelect(keyOf(row))}
-                    />
-                  </td>
-                )}
-                {columns.map(col => (
-                  <td key={col.key}>{String(row[col.key] ?? '')}</td>
+            {table.visible.value.length === 0
+              ? (
+                  <tr data-part="empty">
+                    <td colspan={Math.max(1, columns.length + (selectable ? 1 : 0))}>
+                      {emptyLabel}
+                    </td>
+                  </tr>
+                )
+              : table.visible.value.map(row => (
+                  <tr key={keyOf(row)} data-selected={table.isSelected(keyOf(row)) ? 'true' : undefined}>
+                    {selectable && (
+                      <td data-part="select-col">
+                        <input
+                          type="checkbox"
+                          checked={table.isSelected(keyOf(row))}
+                          aria-label={`${selectRowLabel} ${keyOf(row)}`}
+                          onChange={() => table.toggleSelect(keyOf(row))}
+                        />
+                      </td>
+                    )}
+                    {columns.map(col => (
+                      <td key={col.key}>{String(row[col.key] ?? '')}</td>
+                    ))}
+                  </tr>
                 ))}
-              </tr>
-            ))}
           </tbody>
         </table>
       </div>

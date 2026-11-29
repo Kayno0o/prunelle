@@ -42,9 +42,9 @@ export function hydrate(container: Element, render: () => Node | DocumentFragmen
     hydrateRoot = container
 
   try {
-    runWithOwner(owner, () => {
-      render()
-    })
+    const node = runWithOwner(owner, render)
+    if (node !== null && node.parentNode === null)
+      container.appendChild(node)
   }
   catch (err) {
     disposeOwner(owner)
@@ -165,12 +165,30 @@ export function fragText(data: string, dynamic?: boolean): Text {
   return document.createTextNode(data)
 }
 
-export function frag(...nodes: Node[]): Node | null {
-  if (hydrating)
+export function frag(...nodes: (Node | null)[]): Node | null {
+  const first = nodes.find(n => n?.parentNode && n.parentNode.nodeType !== 11)
+  if (first) {
+    const parent = first.parentNode!
+    let prev: Node | null = null
+    for (const n of nodes) {
+      if (!n)
+        continue
+      if (n.parentNode === parent) {
+        prev = n
+        continue
+      }
+      const tail = n.nodeType === 11 ? n.lastChild : n
+      parent.insertBefore(n, prev ? prev.nextSibling : first)
+      if (prev && tail)
+        prev = tail
+    }
     return null
-  const f = document.createDocumentFragment()
-  for (let i = 0; i < nodes.length; i++)
-    f.appendChild(nodes[i]!)
+  }
+  let f: DocumentFragment | null = null
+  for (const n of nodes) {
+    if (n)
+      (f ??= document.createDocumentFragment()).appendChild(n)
+  }
   return f
 }
 

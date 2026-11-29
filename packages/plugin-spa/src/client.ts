@@ -22,7 +22,21 @@ const PRUNELLE_BUILTIN_STYLES = new Set([
 ])
 
 // One-time token and OAuth redirect endpoints must hit the server once via normal navigation, never via SPA fetch.
-const SKIP_SPA_PATH_RE = /(?:^|\/)auth\/(?:oauth(?:\/|$)|verify-email(?:\/|$)|magic-link\/verify(?:\/|$))/
+const SKIP_SPA_PATH_RE = /(?:^|\/)(?:oauth(?:\/|$)|verify-email(?:\/|$)|magic-link\/verify(?:\/|$))/
+
+function isSkippedPath(pathname: string): boolean {
+  if (SKIP_SPA_PATH_RE.test(pathname))
+    return true
+  const raw = document.querySelector('meta[name="pru-spa-skip"]')?.getAttribute('content')
+  if (!raw)
+    return false
+  for (const entry of raw.split(',')) {
+    const prefix = entry.trim()
+    if (prefix && (pathname === prefix || pathname.startsWith(`${prefix}/`)))
+      return true
+  }
+  return false
+}
 
 // Inline <style> blocks present on initial document load already have their SHA-256 hashes in this document's CSP.
 const initialInlineStyles = new Set<string>(
@@ -61,14 +75,14 @@ function hasBlockedInlineStyle(nextDoc: Document, csp: string | null | undefined
 }
 
 function isEligibleLink(link: HTMLAnchorElement): URL | undefined {
-  if (link.target || link.hasAttribute('download') || link.hasAttribute('data-no-spa'))
+  if (link.target || link.hasAttribute('download') || link.closest('[data-no-spa]') !== null)
     return undefined
   const url = new URL(link.href, location.href)
   if (url.origin !== location.origin)
     return undefined
   if (url.protocol !== 'http:' && url.protocol !== 'https:')
     return undefined
-  if (SKIP_SPA_PATH_RE.test(url.pathname))
+  if (isSkippedPath(url.pathname))
     return undefined
   return url
 }
@@ -257,10 +271,17 @@ export async function navigate(url: string, push = true, restore?: EntryScroll, 
     }
     const { html, url: finalUrl, csp } = fetched
 
+    const nextFullUrl = hash && !finalUrl.includes('#') ? `${finalUrl}${hash}` : finalUrl
+    const nextParsed = new URL(nextFullUrl, location.href)
+    // A server redirect may land on a foreign origin: fall back to a full navigation before touching the DOM or history.
+    if (nextParsed.origin !== location.origin) {
+      location.assign(nextFullUrl)
+      return
+    }
+
     const nextDoc = new DOMParser().parseFromString(html, 'text/html')
     resolveSuspenseTemplates(nextDoc)
 
-    const nextFullUrl = hash && !finalUrl.includes('#') ? `${finalUrl}${hash}` : finalUrl
     if (hasBlockedInlineStyle(nextDoc, csp)) {
       if (push)
         location.assign(nextFullUrl)
@@ -274,8 +295,6 @@ export async function navigate(url: string, push = true, restore?: EntryScroll, 
       headPrep.abort()
       return
     }
-
-    const nextParsed = new URL(nextFullUrl, location.href)
 
     const applySwap = () => {
       if (push)
@@ -319,6 +338,12 @@ export async function navigate(url: string, push = true, restore?: EntryScroll, 
       // A page module the next page loads that this one did not (regions' client) runs now: scripts of a parsed page never do.
       for (const script of nextDoc.head.querySelectorAll<HTMLScriptElement>('script[type="module"][src]'))
         void import(new URL(script.getAttribute('src') ?? '', location.href).href)
+      const fb = nextDoc.querySelector<HTMLScriptElement>('script[data-kui-fallback]')?.dataset.kuiFallback
+      if (fb && !('command' in HTMLButtonElement.prototype && 'closedBy' in HTMLDialogElement.prototype && typeof CSS !== 'undefined' && CSS.supports?.('position-area:block-end'))) {
+        const fbUrl = new URL(fb, location.href)
+        if (fbUrl.origin === location.origin)
+          void import(fbUrl.href)
+      }
 
       if (restore !== undefined) {
         restoreScroll(restore)

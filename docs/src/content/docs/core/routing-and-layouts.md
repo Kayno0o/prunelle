@@ -83,7 +83,7 @@ export async function POST(ctx: RequestContext) {
 
 Every `RequestContext` provides: `request`, `url`, `params`, `cookies`, `locals`, `ip`, `requestId`, `region`, `consent`, `json(data, init?)`, `text(body, init?)`, `redirect(location, status?)`, and `deny(status, message, fieldErrors?)`.
 
-Unsafe HTTP methods (`POST`, `PUT`, `PATCH`, `DELETE`) verify `Origin` / `Sec-Fetch-Site` by default. Export `export const csrf = false` in an API route to opt out for external webhooks or bearer-token endpoints.
+Any HTTP method outside the safe allowlist (`GET`, `HEAD`, `OPTIONS`) verifies `Origin` / `Sec-Fetch-Site` by default, and API routes only dispatch standard `HTTP_METHOD_EXPORTS` (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`). Export `export const csrf = false` in an API route to opt out of origin checks for external webhooks or bearer-token endpoints.
 
 ## Layouts & Middleware
 
@@ -194,6 +194,6 @@ export async function load(ctx: RouteContext<'/category/[name]'>) {
 
 Prunelle stores 200 HTML responses (and their compressed variants) in a bounded in-memory LRU cache (`500` entries / `32 MiB` by default; tune or disable with `routeCache` in `prunelle.config.ts`), serving up to **329,749 req/s** gzip while emitting `Cache-Control: public, s-maxage=..., stale-while-revalidate=...` and `Age`. Once stale, hits keep answering immediately while one deduplicated background render refreshes the entry. Responses setting `Set-Cookie`, partial `<Region>` requests, flash-cookie requests, streamed `<Suspense>` responses, and `prunelle dev` bypass the cache.
 
-To prevent leaking per-visitor state, `prunelle check` and `prunelle build` fail whenever a cached route's `load()`, page component, or ancestor `_layout.tsx` reads `ctx.cookies`, `ctx.locals`, `ctx.consent`, `request.headers.get('cookie')`, `getActionError()`, or `<ConsentGate>`.
+To prevent leaking per-visitor state, `prunelle check` and `prunelle build` walk cached routes, ancestor `_layout.tsx` files (including layout `load()`), and imported local modules, failing whenever any of them reads `ctx.cookies`, `ctx.locals`, `ctx.consent`, `ctx.ip`, `Cookie`/`Authorization` headers, `getActionError()`, or `<ConsentGate>`.
 
 Static pages that export no `load()`, are not `async`, sit outside `_middleware.ts`, and read nothing from the request or clock are reported as `cacheable` by `prunelle inspect`. Enable `autoPrerender: true` in `prunelle.config.ts` (or pass `prunelle build --auto-prerender`) to prerender them automatically at build time.

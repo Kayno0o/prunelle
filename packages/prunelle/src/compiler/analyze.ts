@@ -6,6 +6,7 @@ import { computeJsxNodes, walk } from './ast'
 import type { RouteCacheSpec } from '../server/route-cache'
 import type { BindingFacts, Interactivity } from './interactivity'
 import type { CompilerWarning } from './mistakes'
+import type { ExprContext } from './shared'
 import { checkBrowserGlobals } from './browser-globals'
 import { parseCacheExport } from './cacheability'
 import { analyzeDefaultDataKeys } from './data-keys'
@@ -14,7 +15,7 @@ import { resolveInteractivity } from './interactivity'
 import { findNodeEnvReads } from './node-env'
 import { assertNoKayImport, checkExportHydrate, checkHabits, checkHydrateMode, checkMistakes, guarded, islandRemoved, PrunelleMistake, mistake, serverOnlyTagError, staticStringValue } from './mistakes'
 import { walkScoped } from './scope'
-import { calleeName, decodeHtmlEntities, EVENT_ATTR, formatCodeFrame, formatDiagnostic, formatLoc, isComponentTag, isJsxNode, jsxTagName, resolvePrunelleTag, unwrapTsExpr } from './shared'
+import { calleeName, createExprContext, decodeHtmlEntities, EVENT_ATTR, formatCodeFrame, formatDiagnostic, formatLoc, isComponentTag, isJsxNode, jsxTagName, resolvePrunelleTag, unwrapTsExpr } from './shared'
 import { checkBareSignals } from './signal-reads'
 
 const REACTIVE_IMPORTS = new Set(['signal', 'computed', 'effect', 'onMount', 'onCleanup', 'selector', 'store', 'useAction'])
@@ -48,6 +49,8 @@ export interface ModuleAnalysis extends Interactivity {
   hasJsx: boolean
   /** Precomputed set of AST nodes containing JSX (itself included), for O(1) subtree checks during codegen. */
   jsxNodes: WeakSet<Node>
+  /** Lazily cached expression type/primitivity context shared between SSR and DOM compilers. */
+  exprContext?: ExprContext | undefined
   hasPrerender: boolean
   /** True when the module explicitly exports `prerender = false`. */
   prerenderFalse: boolean
@@ -571,6 +574,21 @@ function stateExportsOf(decls: DeclarationScan, callees: ReadonlySet<string>, co
   return [...decls.exportLocals].filter(([, local]) => containsStateInit(decls.localInits.get(local), callees, containers)).map(([exported]) => exported)
 }
 
+const exprContextCache = new WeakMap<Program, ExprContext>()
+
+/** Lazily computes and caches `ExprContext` on `analysis` (and by `program` across shallow copies) so SSR and DOM compilation never build it twice. */
+export function getExprContext(analysis: ModuleAnalysis): ExprContext {
+  if (analysis.exprContext !== undefined)
+    return analysis.exprContext
+  let ctx = exprContextCache.get(analysis.program)
+  if (ctx === undefined) {
+    ctx = createExprContext(analysis.program, analysis.jsxNodes)
+    exprContextCache.set(analysis.program, ctx)
+  }
+  analysis.exprContext = ctx
+  return ctx
+}
+
 export function analyzeModule(filename: string, code: string, program: Program = parseTsx(filename, code)): ModuleAnalysis {
   const imports = scanImports(program, filename)
   const decls = scanDeclarations(program, filename, imports)
@@ -578,9 +596,10 @@ export function analyzeModule(filename: string, code: string, program: Program =
   const loadNodes = loadDeclarations(program)
   const body = scanBody(program, filename, code, imports, decls, warnings, new Set(loadNodes))
   checkBareSignals(program, imports.signalCallees, filename)
+  const jsxNodes = body.hasJsx ? computeJsxNodes(program) : new WeakSet<Node>()
   if (body.hasJsx) {
     checkCompliance(program, filename, code, warnings, tag => resolvePrunelleTag(tag, imports.imports))
-    checkBrowserGlobals(program, code, filename, warnings)
+    checkBrowserGlobals(program, code, filename, warnings, jsxNodes)
   }
 
   for (const [name, init] of decls.localInits) {
@@ -604,7 +623,7 @@ export function analyzeModule(filename: string, code: string, program: Program =
     hasAsyncDefault,
     hasLoadExport: decls.hasLoadExport || loadNodes.length > 0,
     hasJsx: body.hasJsx,
-    jsxNodes: body.hasJsx ? computeJsxNodes(program) : new WeakSet<Node>(),
+    jsxNodes,
     hasPrerender: decls.hasPrerender,
     prerenderFalse: decls.prerenderFalse,
     ...(cacheExport.spec !== undefined ? { cache: cacheExport.spec } : {}),

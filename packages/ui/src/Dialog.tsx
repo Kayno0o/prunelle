@@ -60,6 +60,19 @@ function dialogAttrs(props: Shared, kind: Kind, ids: DialogIds) {
   }
 }
 
+function closeButtonAttrs(dialog: Shared, ids: DialogIds) {
+  return {
+    'data-ui': 'button',
+    'data-variant': 'ghost',
+    'data-size': 'sm',
+    'data-part': 'close',
+    'type': 'button' as const,
+    'commandfor': ids.baseId,
+    'command': 'close' as const,
+    'aria-label': dialog.closeLabel ?? 'Close',
+  }
+}
+
 // Takes `props` without spreading so lazy `get children()` getters evaluate strictly inside `<div data-part="body">`.
 function DialogPanel(props: { dialog: Shared, ids: DialogIds }) {
   const { dialog, ids } = props
@@ -67,18 +80,21 @@ function DialogPanel(props: { dialog: Shared, ids: DialogIds }) {
     <div data-part="panel">
       <header data-part="header" data-layout="split">
         {dialog.title && <h2 id={ids.titleId} data-part="title">{dialog.title}</h2>}
-        <button
-          data-ui="button"
-          data-variant="ghost"
-          data-size="sm"
-          data-part="close"
-          type="button"
-          commandfor={ids.baseId}
-          command="close"
-          aria-label={dialog.closeLabel ?? 'Close'}
-        >
-          ✕
-        </button>
+        <button {...closeButtonAttrs(dialog, ids)}>✕</button>
+      </header>
+      {dialog.description && <p id={ids.descId} data-part="description">{dialog.description}</p>}
+      <div data-part="body">{dialog.children}</div>
+    </div>
+  )
+}
+
+function ControlledDialogPanel(props: { dialog: Shared, ids: DialogIds, onClose: () => void }) {
+  const { dialog, ids, onClose } = props
+  return (
+    <div data-part="panel">
+      <header data-part="header" data-layout="split">
+        {dialog.title && <h2 id={ids.titleId} data-part="title">{dialog.title}</h2>}
+        <button {...closeButtonAttrs(dialog, ids)} onClick={onClose}>✕</button>
       </header>
       {dialog.description && <p id={ids.descId} data-part="description">{dialog.description}</p>}
       <div data-part="body">{dialog.children}</div>
@@ -142,7 +158,7 @@ function renderControlledDialog(props: ControlledDrawerProps, kind: Kind) {
         }}
         onClose={() => { isOpen.value = false }}
       >
-        <DialogPanel dialog={props} ids={ids} />
+        <ControlledDialogPanel dialog={props} ids={ids} onClose={() => { isOpen.value = false }} />
       </dialog>
     </div>
   )

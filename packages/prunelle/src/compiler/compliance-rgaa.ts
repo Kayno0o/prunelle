@@ -90,6 +90,7 @@ export interface RgaaScope {
 export interface RgaaElementContext {
   filename: string
   inLabel: boolean
+  inLoop: boolean
   interactiveAncestor: string | undefined
   labelTargets: ReadonlySet<string>
   scope: RgaaScope
@@ -451,7 +452,9 @@ function checkStructureAndIdentity(element: JSXElement, tag: string, spread: boo
   const idAttr = findAttr(attrs, 'id')
   const id = idAttr !== undefined ? staticStringValueOf(idAttr.value) : undefined
   if (id !== undefined && id !== '') {
-    if (ctx.scope.seenIds.has(id))
+    if (ctx.inLoop)
+      emitWarning(ctx, 'rgaa/duplicate-id', element.start, `[rgaa/duplicate-id] Static id="${id}" on <${tag}> inside .map() in ${ctx.filename} duplicates across iterations: use a unique dynamic id.`, idAttr!.start)
+    else if (ctx.scope.seenIds.has(id))
       emitWarning(ctx, 'rgaa/duplicate-id', element.start, `[rgaa/duplicate-id] Duplicate id="${id}" on <${tag}> in ${ctx.filename}: every id in a document must be unique.`, idAttr!.start)
     else
       ctx.scope.seenIds.add(id)
@@ -482,8 +485,11 @@ export function checkRgaaElement(element: JSXElement, tag: string, ctx: RgaaElem
   const attrs = element.openingElement.attributes
   const spread = hasSpread(attrs)
 
-  if (tag === 'img' && !spread && findAttr(attrs, 'alt') === undefined)
-    emitWarning(ctx, 'rgaa/img-alt', element.start, `[rgaa/img-alt] <img> in ${ctx.filename} is missing an alt attribute: add alt="description" or alt="" for decorative images.`)
+  if (tag === 'img' && !spread) {
+    const altAttr = findAttr(attrs, 'alt')
+    if (altAttr === undefined || isExplicitlyFalsyExpr(altAttr.value))
+      emitWarning(ctx, 'rgaa/img-alt', element.start, `[rgaa/img-alt] <img> in ${ctx.filename} is missing an alt attribute: add alt="description" or alt="" for decorative images.`, altAttr?.start)
+  }
 
   if ((tag === 'input' || tag === 'select' || tag === 'textarea') && !spread && !ctx.inLabel && !hasLabelAttr(attrs)) {
     const inputType = tag === 'input' ? staticStringValueOf(findAttr(attrs, 'type')?.value ?? null)?.toLowerCase() : undefined

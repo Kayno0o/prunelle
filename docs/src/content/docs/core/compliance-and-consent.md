@@ -13,10 +13,10 @@ Every rule reports the exact `file:line:col` and how to fix it:
 
 | Rule | What it checks |
 | :--- | :--- |
-| `rgaa/img-alt` | `<img>` missing an `alt` attribute (`alt=""` is accepted for decorative images). |
+| `rgaa/img-alt` | `<img>` missing an `alt` attribute, or passing `alt={undefined}` / `alt={false}` (`alt=""` is accepted for decorative images). |
 | `rgaa/form-label` | `<input>` (except `hidden`, `submit`, `reset`, `button`, `image`), `<select>`, or `<textarea>` without an enclosing `<label>`, matching `<label for>`, `aria-label`, `aria-labelledby`, or `title`. |
 | `rgaa/accessible-name` | Empty or icon-only `<button>` or `<a>` with no visible text, `aria-label`, `aria-labelledby`, `title`, or labelled child image/icon. |
-| `rgaa/duplicate-id` | Duplicate literal `id` attribute within the same component. |
+| `rgaa/duplicate-id` | Duplicate literal `id` attribute within the same component, or a static `id` inside `.map()` / `.flatMap()`. |
 | `rgaa/positive-tabindex` | Positive `tabindex` (`> 0`), which disrupts natural keyboard focus order (use `0` or `-1`). |
 | `rgaa/nested-control` | Interactive element (`<a>`, `<button>`, `<input>`, `<select>`, `<textarea>`, `<summary>`) nested inside `<a>`, `<button>`, or `<summary>`. |
 | `rgaa/link-as-button` | `<a>` without `href` that has an `onClick` handler (use `<button type="button">` or add `href`). |
@@ -29,8 +29,8 @@ Every rule reports the exact `file:line:col` and how to fix it:
 | `rgaa/click-without-key` | `onClick` on a non-interactive HTML element without `onKeyDown`, `onKeyUp`, or `onKeyPress`. |
 | `rgaa/autofocus` | `autofocus` / `autoFocus` attribute that moves keyboard focus unexpectedly on page load. |
 | `rgaa/meta-refresh` | `<meta http-equiv="refresh">` automatic redirect or reload. |
-| `rgpd/third-party-url` | Third-party URL on `<script src>`, `<link rel="stylesheet\|preload\|preconnect\|dns-prefetch">`, `<iframe src>`, or CSS `@import`/`url(...)` outside `<ConsentGate>` (same-origin `site` and `localhost` are excluded). |
-| `lcen/legal-notice` | Page app missing a legal notice route (`/mentions-legales`, `/legal`, `/legal-notice`, `/imprint`, `/impressum`, `/cgu`, `/cgv`, or custom `compliance.legalNotice`). Skipped for API-only apps. |
+| `rgpd/third-party-url` | Third-party URL on `<script src>`, `<link rel="stylesheet\|preload\|preconnect\|dns-prefetch\|modulepreload\|icon">`, `<iframe src>`, `<img src/srcset>`, `<video>`, `<audio>`, `<source>`, `<object data>`, `<embed>`, or CSS `@import`/`url(...)` outside `<ConsentGate>` (same-origin `site` and `localhost` are excluded). |
+| `lcen/legal-notice` | Page app missing a legal notice route (`/mentions-legales`, `/legal`, `/legal-notice`, `/imprint`, `/impressum`, `/cgu`, `/cgv`, localized variants like `/fr/mentions-legales` or `/[lang]/mentions-legales`, or custom `compliance.legalNotice`). Skipped for API-only apps. |
 | `rgaa/accessibility-statement` | When `compliance: { publicBody: true }` is set, missing an accessibility statement route (`/accessibilite`, `/accessibility`, `/declaration-accessibilite`, or `/accessibility-statement`). |
 
 <Callout title="Runtime RGAA audit" tone="tip">

@@ -1,7 +1,7 @@
 // Deep reactive proxy store (tree-shakable: 0 B if unused).
 
 import type { Signal } from './index'
-import { batch, isTracking, signal, untrack } from './index'
+import { batch, isObserving, isTracking, signal, untrack, watchedSignal } from './index'
 
 const RAW = Symbol('prunelle.store.raw')
 const OWN_KEYS = Symbol('prunelle.store.keys')
@@ -18,6 +18,7 @@ const batchedMutators = new Map<PropertyKey, (this: unknown[], ...args: unknown[
 
 const proxyCache = new WeakMap<object, object>()
 const depsCache = new WeakMap<object, Map<PropertyKey, Signal<number>>>()
+const verCache = new WeakMap<object, Signal<number>>()
 
 function isPlain(value: unknown): value is Record<PropertyKey, unknown> {
   if (typeof value !== 'object' || value === null)
@@ -33,7 +34,24 @@ function unwrap<T>(value: T): T {
   return typeof value === 'object' && value !== null && RAW in value ? (value as Record<symbol, T>)[RAW]! : value
 }
 
+function bumpVer(target: object): void {
+  const ver = verCache.get(target)
+  if (ver !== undefined)
+    ver.value = ver.peek() + 1
+}
+
 function getDep(target: object, key: PropertyKey): Signal<number> {
+  if (!isObserving()) {
+    const existing = depsCache.get(target)?.get(key)
+    if (existing !== undefined)
+      return existing
+    let ver = verCache.get(target)
+    if (ver === undefined) {
+      ver = signal(0)
+      verCache.set(target, ver)
+    }
+    return ver
+  }
   let map = depsCache.get(target)
   if (map === undefined) {
     map = new Map()
@@ -41,7 +59,13 @@ function getDep(target: object, key: PropertyKey): Signal<number> {
   }
   let dep = map.get(key)
   if (dep === undefined) {
-    dep = signal(0)
+    dep = watchedSignal(0, () => {
+      if (map!.get(key) === dep) {
+        map!.delete(key)
+        if (map!.size === 0)
+          depsCache.delete(target)
+      }
+    })
     map.set(key, dep)
   }
   return dep
@@ -51,6 +75,7 @@ function notifyKey(target: object, key: PropertyKey): void {
   const dep = depsCache.get(target)?.get(key)
   if (dep !== undefined)
     dep.value = dep.peek() + 1
+  bumpVer(target)
 }
 
 function deleteDep(target: object, key: PropertyKey): void {
@@ -62,23 +87,25 @@ function deleteDep(target: object, key: PropertyKey): void {
     if (map!.size === 0)
       depsCache.delete(target)
   }
+  bumpVer(target)
 }
 
 function evictTruncated(target: object, nextLen: number, prevLen: number): void {
   const map = depsCache.get(target)
-  if (map === undefined)
-    return
-  for (const [k, dep] of map) {
-    if (typeof k === 'string') {
-      const idx = Number(k)
-      if ((idx >>> 0) === idx && idx >= nextLen && idx < prevLen && String(idx) === k) {
-        dep.value = dep.peek() + 1
-        map.delete(k)
+  if (map !== undefined) {
+    for (const [k, dep] of map) {
+      if (typeof k === 'string') {
+        const idx = Number(k)
+        if ((idx >>> 0) === idx && idx >= nextLen && idx < prevLen && String(idx) === k) {
+          dep.value = dep.peek() + 1
+          map.delete(k)
+        }
       }
     }
+    if (map.size === 0)
+      depsCache.delete(target)
   }
-  if (map.size === 0)
-    depsCache.delete(target)
+  bumpVer(target)
 }
 
 function wrap<T extends object>(target: T): T {
@@ -100,7 +127,12 @@ function wrap<T extends object>(target: T): T {
           getDep(obj, OWN_KEYS).value
       }
       const value = Reflect.get(obj, key, receiver)
-      return isPlain(value) ? wrap(value) : value
+      if (!isPlain(value))
+        return value
+      const desc = Object.getOwnPropertyDescriptor(obj, key)
+      if (desc !== undefined && !desc.configurable && !desc.writable && !desc.get)
+        return value
+      return wrap(value)
     },
     set(obj, key, value, receiver) {
       const rawValue = unwrap(value)

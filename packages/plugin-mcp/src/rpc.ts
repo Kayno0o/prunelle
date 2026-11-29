@@ -97,6 +97,39 @@ function formatActionFailure(invoked: Extract<ActionResult<unknown>, { ok: false
   return fields ? `${invoked.error} (${fields})` : invoked.error
 }
 
+async function handleResourceRead(
+  cfg: RpcDispatcherConfig,
+  id: string | number | null,
+  params: Record<string, unknown> | undefined,
+  ctx: RequestContext,
+  dev: boolean,
+): Promise<JsonRpcResponse> {
+  if (cfg.resourceMap.size === 0)
+    return { jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found: resources/read' } }
+  const uri = typeof params?.uri === 'string' ? params.uri : undefined
+  if (uri === undefined)
+    return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Missing resource uri' } }
+  const resource = cfg.resourceMap.get(uri)
+  if (resource === undefined)
+    return { jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown resource: ${uri}` } }
+  try {
+    const text = await resource.read(ctx)
+    return {
+      jsonrpc: '2.0',
+      id,
+      result: {
+        contents: [{ uri: resource.uri, mimeType: resource.mimeType, text }],
+      },
+    }
+  }
+  catch (err) {
+    const message = formatCaughtError(err, cfg.mapError, shouldExposeErrors(dev))
+    return { jsonrpc: '2.0', id, error: { code: -32603, message } }
+  }
+}
+
+export type BatchRateLimitCheck = (ctx: RequestContext, extraCalls: number) => Response | undefined
+
 export function createRpcDispatcher(cfg: RpcDispatcherConfig) {
   const hasResources = cfg.resourceMap.size > 0
   const availableNamesHint = cfg.toolMap.size > 0 && cfg.toolMap.size <= 12
@@ -229,30 +262,8 @@ export function createRpcDispatcher(cfg: RpcDispatcherConfig) {
         }
       }
 
-      case 'resources/read': {
-        if (!hasResources)
-          return { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${req.method}` } }
-        const uri = typeof req.params?.uri === 'string' ? req.params.uri : undefined
-        if (uri === undefined)
-          return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Missing resource uri' } }
-        const resource = cfg.resourceMap.get(uri)
-        if (resource === undefined)
-          return { jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown resource: ${uri}` } }
-        try {
-          const text = await resource.read(ctx)
-          return {
-            jsonrpc: '2.0',
-            id,
-            result: {
-              contents: [{ uri: resource.uri, mimeType: resource.mimeType, text }],
-            },
-          }
-        }
-        catch (err) {
-          const message = formatCaughtError(err, cfg.mapError, shouldExposeErrors(dev))
-          return { jsonrpc: '2.0', id, error: { code: -32603, message } }
-        }
-      }
+      case 'resources/read':
+        return handleResourceRead(cfg, id, req.params, ctx, dev)
 
       default:
         return {
@@ -263,7 +274,7 @@ export function createRpcDispatcher(cfg: RpcDispatcherConfig) {
     }
   }
 
-  async function handlePost(ctx: RequestContext, dev = false): Promise<Response> {
+  async function handlePost(ctx: RequestContext, dev = false, checkBatchRateLimit?: BatchRateLimitCheck): Promise<Response> {
     let payload: unknown
     try {
       payload = await ctx.request.json()
@@ -288,6 +299,11 @@ export function createRpcDispatcher(cfg: RpcDispatcherConfig) {
           },
           { status: 400 },
         )
+      }
+      if (checkBatchRateLimit !== undefined && payload.length > 1) {
+        const limited = checkBatchRateLimit(ctx, payload.length - 1)
+        if (limited !== undefined)
+          return limited
       }
       const responses: JsonRpcResponse[] = []
       for (const item of payload) {

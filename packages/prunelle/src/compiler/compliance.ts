@@ -21,7 +21,7 @@ import {
   RGAA_JSX_RULES,
   staticStringValueOf,
 } from './compliance-rgaa'
-import { formatDiagnostic, formatLoc, isComponentTag, jsxTagName } from './shared'
+import { formatDiagnostic, formatLoc, getLineStarts, isComponentTag, jsxTagName, lineIndexAtOffset, unwrapTsExpr } from './shared'
 
 export type ComplianceRule =
   | RgaaJsxRule
@@ -45,10 +45,14 @@ const COMPLIANCE_RULES = new Set<ComplianceRule>([
   'rgaa/accessibility-statement',
 ])
 
-const THIRD_PARTY_LINK_RELS = new Set(['stylesheet', 'preload', 'preconnect', 'dns-prefetch'])
+const THIRD_PARTY_LINK_RELS = new Set(['stylesheet', 'preload', 'preconnect', 'dns-prefetch', 'modulepreload', 'icon'])
+const THIRD_PARTY_SRC_TAGS = new Set(['script', 'iframe', 'img', 'video', 'audio', 'source', 'embed'])
+const THIRD_PARTY_SRCSET_TAGS = new Set(['img', 'source'])
+const INLINE_MAP_METHODS = new Set(['map', 'flatMap'])
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]', '0.0.0.0'])
 const DEFAULT_LEGAL_PATHS = new Set(['/mentions-legales', '/legal', '/legal-notice', '/imprint', '/impressum', '/cgu', '/cgv'])
 const ACCESSIBILITY_PATHS = new Set(['/accessibilite', '/accessibility', '/declaration-accessibilite', '/accessibility-statement'])
+const LOCALE_PREFIX_RE = /^\/(?:[a-z]{2}(?:-[a-z]{2})?|:[a-z_]\w*(?:=[^/]+)?\??|\[\[?[^\]]+\]\]?)(\/.+)$/i
 
 const LINE_IGNORE_RE = /(?:^|[\s{;(,])\/\/\s*prunelle-ignore(-file)?[ \t]+([^\r\n]+)/g
 const BLOCK_IGNORE_RE = /\/\*\s*prunelle-ignore(-file)?\s+([\s\S]*?)\*\//g
@@ -57,31 +61,9 @@ const CSS_IMPORT_RE = /@import\s+(?:url\(\s*)?(?:'([^']+)'|"([^"]+)"|([^'"\s);]+
 const CSS_URL_RE = /url\(\s*(?:'([^']+)'|"([^"]+)"|([^'"\s)]+))\s*\)/gi
 
 interface IgnoreMap {
-  lineStarts: number[]
+  lineStarts: readonly number[]
   fileRules: Set<ComplianceRule>
   lineRules: Map<number, Set<ComplianceRule>>
-}
-
-function buildLineStarts(code: string): number[] {
-  const starts = [0]
-  for (let i = 0; i < code.length; i++) {
-    if (code.charCodeAt(i) === 10)
-      starts.push(i + 1)
-  }
-  return starts
-}
-
-function offsetToLine(lineStarts: readonly number[], offset: number): number {
-  let lo = 0
-  let hi = lineStarts.length - 1
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1
-    if (lineStarts[mid]! <= offset)
-      lo = mid
-    else
-      hi = mid - 1
-  }
-  return lo + 1
 }
 
 function extractRules(text: string): ComplianceRule[] {
@@ -94,7 +76,7 @@ function extractRules(text: string): ComplianceRule[] {
 }
 
 export function parsePrunelleIgnores(code: string): IgnoreMap {
-  const lineStarts = buildLineStarts(code)
+  const lineStarts = getLineStarts(code)
   const fileRules = new Set<ComplianceRule>()
   const lineRules = new Map<number, Set<ComplianceRule>>()
 
@@ -107,8 +89,8 @@ export function parsePrunelleIgnores(code: string): IgnoreMap {
         fileRules.add(r)
       return
     }
-    const startLine = offsetToLine(lineStarts, start)
-    const endLine = offsetToLine(lineStarts, end)
+    const startLine = lineIndexAtOffset(lineStarts, start) + 1
+    const endLine = lineIndexAtOffset(lineStarts, end) + 1
     for (const line of [startLine, endLine, endLine + 1]) {
       let set = lineRules.get(line)
       if (set === undefined) {
@@ -131,7 +113,7 @@ export function parsePrunelleIgnores(code: string): IgnoreMap {
 function isIgnoredAt(ignores: IgnoreMap, rule: ComplianceRule, offset: number): boolean {
   if (ignores.fileRules.has(rule))
     return true
-  const line = offsetToLine(ignores.lineStarts, offset)
+  const line = lineIndexAtOffset(ignores.lineStarts, offset) + 1
   return ignores.lineRules.get(line)?.has(rule) === true
 }
 
@@ -187,41 +169,99 @@ interface AncestorState {
   labelDepth: number
   consentGateDepth: number
   interactiveAncestor: string | undefined
+  inLoop: boolean
 }
 
-function walkAst(value: unknown, enter: (node: Node) => void): void {
-  if (value === null || typeof value !== 'object')
-    return
-  if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i++)
-      walkAst(value[i], enter)
-    return
-  }
-  const node = value as Node
-  if (typeof node.type !== 'string')
-    return
-  enter(node)
-  const keys = visitorKeys[node.type]
-  if (keys !== undefined) {
-    for (let i = 0; i < keys.length; i++)
-      walkAst((node as unknown as Record<string, unknown>)[keys[i]!], enter)
-  }
+function isInlineMapCall(node: Node): node is Extract<Node, { type: 'CallExpression' }> {
+  if (node.type !== 'CallExpression' || node.arguments.length === 0)
+    return false
+  const callee = unwrapTsExpr(node.callee)
+  if (callee.type !== 'MemberExpression' || callee.computed || callee.property.type !== 'Identifier' || !INLINE_MAP_METHODS.has(callee.property.name))
+    return false
+  const first = node.arguments[0]!
+  if (first.type === 'SpreadElement')
+    return false
+  const cb = unwrapTsExpr(first)
+  return cb.type === 'ArrowFunctionExpression' || cb.type === 'FunctionExpression'
 }
 
-function collectLabelTargets(program: Program): Set<string> {
+function isFunctionNode(node: Node): boolean {
+  return node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression'
+}
+
+// Collects `<label for / htmlFor>` targets owned by the current component/function (including inline `.map()` callbacks, excluding nested functions).
+function collectDirectLabelTargets(root: Node | null | undefined): Set<string> {
   const targets = new Set<string>()
-  walkAst(program, (node) => {
-    if (node.type !== 'JSXElement')
+  const walkScope = (value: unknown, isRoot: boolean): void => {
+    if (value === null || typeof value !== 'object')
       return
-    const tag = jsxTagName(node.openingElement.name)
-    if (tag !== 'label')
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i++)
+        walkScope(value[i], false)
       return
-    const attrs = node.openingElement.attributes
-    const key = attrTargetKey(findAttr(attrs, 'for') ?? findAttr(attrs, 'htmlFor'))
-    if (key !== undefined)
-      targets.add(key)
-  })
+    }
+    const node = value as Node
+    if (typeof node.type !== 'string')
+      return
+    if (!isRoot && isFunctionNode(node))
+      return
+    if (isInlineMapCall(node)) {
+      walkScope(node.callee, false)
+      const cb = unwrapTsExpr(node.arguments[0]!)
+      if (cb.type === 'ArrowFunctionExpression' || cb.type === 'FunctionExpression')
+        walkScope(cb.body, false)
+      for (let i = 1; i < node.arguments.length; i++)
+        walkScope(node.arguments[i], false)
+      return
+    }
+    if (node.type === 'JSXElement' && jsxTagName(node.openingElement.name) === 'label') {
+      const attrs = node.openingElement.attributes
+      const key = attrTargetKey(findAttr(attrs, 'for') ?? findAttr(attrs, 'htmlFor'))
+      if (key !== undefined)
+        targets.add(key)
+    }
+    const keys = visitorKeys[node.type]
+    if (keys !== undefined) {
+      const rec = node as unknown as Record<string, unknown>
+      for (let i = 0; i < keys.length; i++)
+        walkScope(rec[keys[i]!], false)
+    }
+  }
+  walkScope(root, true)
   return targets
+}
+
+function reportThirdPartyAttr(
+  tag: string,
+  attrName: string,
+  attr: JSXAttribute | undefined,
+  filename: string,
+  ignores: IgnoreMap,
+  warnings: CompilerWarning[],
+  isSrcset = false,
+): void {
+  if (attr === undefined)
+    return
+  const raw = staticStringValueOf(attr.value)
+  if (raw === undefined)
+    return
+  const urls = isSrcset
+    ? raw.split(',').map(part => part.trim().split(/\s+/, 1)[0] ?? '').filter(Boolean)
+    : [raw]
+  for (const url of urls) {
+    const origin = thirdPartyOrigin(url)
+    if (origin === undefined)
+      continue
+    if (!isIgnoredAt(ignores, 'rgpd/third-party-url', attr.start)) {
+      warnings.push({
+        rule: 'rgpd/third-party-url',
+        urlOrigin: origin,
+        start: attr.start,
+        message: `[rgpd/third-party-url] <${tag} ${attrName}="${url}"> in ${filename} loads a third-party resource without consent: self-host it (e.g. @prunellejs/seo fonts or public/) or wrap it in <ConsentGate category="...">.`,
+      })
+    }
+    return
+  }
 }
 
 function checkThirdPartyElement(
@@ -232,36 +272,20 @@ function checkThirdPartyElement(
   warnings: CompilerWarning[],
 ): void {
   const attrs = element.openingElement.attributes
-  let attr: JSXAttribute | undefined
-  let attrName = ''
-  if (tag === 'script' || tag === 'iframe') {
-    attr = findAttr(attrs, 'src')
-    attrName = 'src'
-  }
-  else if (tag === 'link') {
+  if (THIRD_PARTY_SRC_TAGS.has(tag))
+    reportThirdPartyAttr(tag, 'src', findAttr(attrs, 'src'), filename, ignores, warnings)
+  if (THIRD_PARTY_SRCSET_TAGS.has(tag))
+    reportThirdPartyAttr(tag, 'srcset', findAttr(attrs, 'srcset'), filename, ignores, warnings, true)
+  if (tag === 'object')
+    reportThirdPartyAttr(tag, 'data', findAttr(attrs, 'data'), filename, ignores, warnings)
+  if (tag === 'link') {
     const relVal = staticStringValueOf(findAttr(attrs, 'rel')?.value ?? null)
     if (relVal === undefined)
       return
     const rels = relVal.toLowerCase().split(/\s+/)
-    if (!rels.some(r => THIRD_PARTY_LINK_RELS.has(r)))
-      return
-    attr = findAttr(attrs, 'href')
-    attrName = 'href'
+    if (rels.some(r => THIRD_PARTY_LINK_RELS.has(r)))
+      reportThirdPartyAttr(tag, 'href', findAttr(attrs, 'href'), filename, ignores, warnings)
   }
-  if (attr === undefined)
-    return
-  const url = staticStringValueOf(attr.value)
-  if (url === undefined)
-    return
-  const origin = thirdPartyOrigin(url)
-  if (origin === undefined || isIgnoredAt(ignores, 'rgpd/third-party-url', attr.start))
-    return
-  warnings.push({
-    rule: 'rgpd/third-party-url',
-    urlOrigin: origin,
-    start: attr.start,
-    message: `[rgpd/third-party-url] <${tag} ${attrName}="${url}"> in ${filename} loads a third-party resource without consent: self-host it (e.g. @prunellejs/seo fonts or public/) or wrap it in <ConsentGate category="...">.`,
-  })
 }
 
 function definitelyExits(stmt: Node): boolean {
@@ -283,54 +307,71 @@ export function checkCompliance(
   resolveTag: (tag: string) => string | undefined,
 ): void {
   const ignores = parsePrunelleIgnores(code)
-  const labelTargets = collectLabelTargets(program)
   const isIgnored = (rule: RgaaJsxRule, elementStart: number, attrStart?: number): boolean =>
     isIgnoredAt(ignores, rule, elementStart) || (attrStart !== undefined && isIgnoredAt(ignores, rule, attrStart))
 
-  const visitChildren = (node: Node, ancestors: AncestorState, scope: RgaaScope): void => {
+  const visitChildren = (node: Node, ancestors: AncestorState, scope: RgaaScope, labelTargets: ReadonlySet<string>): void => {
     const keys = visitorKeys[node.type]
     if (keys === undefined)
       return
     const rec = node as unknown as Record<string, unknown>
     for (let i = 0; i < keys.length; i++)
-      visit(rec[keys[i]!], ancestors, scope)
+      visit(rec[keys[i]!], ancestors, scope, labelTargets)
   }
 
-  const visit = (value: unknown, ancestors: AncestorState, scope: RgaaScope): void => {
+  const visit = (value: unknown, ancestors: AncestorState, scope: RgaaScope, labelTargets: ReadonlySet<string>): void => {
     if (value === null || typeof value !== 'object')
       return
     if (Array.isArray(value)) {
       for (let i = 0; i < value.length; i++)
-        visit(value[i], ancestors, scope)
+        visit(value[i], ancestors, scope, labelTargets)
       return
     }
     const node = value as Node
     if (typeof node.type !== 'string')
       return
 
-    if (node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression') {
-      visitChildren(node, ancestors, createRgaaScope())
+    if (isInlineMapCall(node)) {
+      visit(node.callee, ancestors, scope, labelTargets)
+      const cb = unwrapTsExpr(node.arguments[0]!)
+      if (cb.type === 'ArrowFunctionExpression' || cb.type === 'FunctionExpression') {
+        const loopAncestors: AncestorState = ancestors.inLoop ? ancestors : { ...ancestors, inLoop: true }
+        visitChildren(cb, loopAncestors, createRgaaScope(), labelTargets)
+      }
+      for (let i = 1; i < node.arguments.length; i++)
+        visit(node.arguments[i], ancestors, scope, labelTargets)
+      return
+    }
+
+    if (isFunctionNode(node)) {
+      const resetAncestors: AncestorState = {
+        labelDepth: 0,
+        consentGateDepth: ancestors.consentGateDepth,
+        interactiveAncestor: undefined,
+        inLoop: false,
+      }
+      visitChildren(node, resetAncestors, createRgaaScope(), collectDirectLabelTargets(node))
       return
     }
 
     if (node.type === 'ConditionalExpression') {
-      visit(node.test, ancestors, scope)
+      visit(node.test, ancestors, scope, labelTargets)
       const branchA = cloneRgaaScope(scope)
       const branchB = cloneRgaaScope(scope)
-      visit(node.consequent, ancestors, branchA)
-      visit(node.alternate, ancestors, branchB)
+      visit(node.consequent, ancestors, branchA, labelTargets)
+      visit(node.alternate, ancestors, branchB, labelTargets)
       mergeRgaaScope(scope, branchA)
       mergeRgaaScope(scope, branchB)
       return
     }
 
     if (node.type === 'IfStatement') {
-      visit(node.test, ancestors, scope)
+      visit(node.test, ancestors, scope, labelTargets)
       const branchA = cloneRgaaScope(scope)
-      visit(node.consequent, ancestors, branchA)
+      visit(node.consequent, ancestors, branchA, labelTargets)
       const branchB = cloneRgaaScope(scope)
       if (node.alternate !== null)
-        visit(node.alternate, ancestors, branchB)
+        visit(node.alternate, ancestors, branchB, labelTargets)
       if (!definitelyExits(node.consequent))
         mergeRgaaScope(scope, branchA)
       if (node.alternate !== null && !definitelyExits(node.alternate))
@@ -345,6 +386,7 @@ export function checkCompliance(
         checkRgaaElement(node, tag, {
           filename,
           inLabel: ancestors.labelDepth > 0,
+          inLoop: ancestors.inLoop,
           interactiveAncestor: ancestors.interactiveAncestor,
           labelTargets,
           scope,
@@ -354,7 +396,7 @@ export function checkCompliance(
         if (ancestors.consentGateDepth === 0)
           checkThirdPartyElement(node, tag, filename, ignores, warnings)
       }
-      visit(attrs, ancestors, scope)
+      visit(attrs, ancestors, scope, labelTargets)
       const opensLabel = tag === 'label' || (isComponentTag(tag) && hasNonEmptyAttr(attrs, 'label'))
       const opensConsentGate = resolveTag(tag) === 'ConsentGate'
       const nextInteractive = INTERACTIVE_ANCESTORS.has(tag) ? tag : ancestors.interactiveAncestor
@@ -363,16 +405,22 @@ export function checkCompliance(
             labelDepth: ancestors.labelDepth + (opensLabel ? 1 : 0),
             consentGateDepth: ancestors.consentGateDepth + (opensConsentGate ? 1 : 0),
             interactiveAncestor: nextInteractive,
+            inLoop: ancestors.inLoop,
           }
         : ancestors
-      visit(node.children, childAncestors, scope)
+      visit(node.children, childAncestors, scope, labelTargets)
       return
     }
 
-    visitChildren(node, ancestors, scope)
+    visitChildren(node, ancestors, scope, labelTargets)
   }
 
-  visit(program, { labelDepth: 0, consentGateDepth: 0, interactiveAncestor: undefined }, createRgaaScope())
+  visit(
+    program,
+    { labelDepth: 0, consentGateDepth: 0, interactiveAncestor: undefined, inLoop: false },
+    createRgaaScope(),
+    collectDirectLabelTargets(program),
+  )
 }
 
 /** Scans a CSS file for third-party `@import` or `url(...)` origins (RGPD), respecting `/* prunelle-ignore *\/` and config. */
@@ -430,6 +478,11 @@ function normalizePath(path: string): string {
   return withSlash.length > 1 && withSlash.endsWith('/') ? withSlash.slice(0, -1).toLowerCase() : withSlash.toLowerCase()
 }
 
+function stripLocalePrefix(normalizedPath: string): string {
+  const m = LOCALE_PREFIX_RE.exec(normalizedPath)
+  return m !== null ? m[1]! : normalizedPath
+}
+
 /** Checks project-level LCEN legal notice and RGAA accessibility statement routes. */
 export function checkRouteCompliance(pageRoutePaths: readonly string[], compliance?: ComplianceConfig | undefined): string[] {
   if (pageRoutePaths.length === 0)
@@ -440,8 +493,8 @@ export function checkRouteCompliance(pageRoutePaths: readonly string[], complian
   if (!isRuleIgnored('lcen/legal-notice', compliance)) {
     const custom = typeof compliance?.legalNotice === 'string' ? normalizePath(compliance.legalNotice) : undefined
     const hasLegal = custom !== undefined
-      ? normalized.has(custom)
-      : [...normalized].some(p => DEFAULT_LEGAL_PATHS.has(p))
+      ? normalized.has(custom) || [...normalized].some(p => stripLocalePrefix(p) === custom)
+      : [...normalized].some(p => DEFAULT_LEGAL_PATHS.has(p) || DEFAULT_LEGAL_PATHS.has(stripLocalePrefix(p)))
     if (!hasLegal) {
       const expected = custom ?? '/mentions-legales (or /legal)'
       out.push(formatDiagnostic('prunelle.config.ts:1:1', `[lcen/legal-notice] App has no legal notice route: add ${expected}, set compliance.legalNotice, or silence with compliance: { legalNotice: false }.`, 'warning'))
@@ -449,7 +502,7 @@ export function checkRouteCompliance(pageRoutePaths: readonly string[], complian
   }
 
   if (compliance?.publicBody === true && !isRuleIgnored('rgaa/accessibility-statement', compliance)) {
-    const hasA11y = [...normalized].some(p => ACCESSIBILITY_PATHS.has(p))
+    const hasA11y = [...normalized].some(p => ACCESSIBILITY_PATHS.has(p) || ACCESSIBILITY_PATHS.has(stripLocalePrefix(p)))
     if (!hasA11y) {
       out.push(formatDiagnostic('prunelle.config.ts:1:1', '[rgaa/accessibility-statement] Public-body site (compliance.publicBody: true) has no accessibility statement route: add /accessibilite (or /accessibility), or draft one with `prunelle a11y --draft`.', 'warning'))
     }

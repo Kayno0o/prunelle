@@ -232,7 +232,8 @@ function pruneUnusedDefs(root: JsonSchemaObject): void {
       for (const ref of found) {
         if (!ref.startsWith(prefix))
           continue
-        const name = ref.slice(prefix.length)
+        const rawSegment = ref.slice(prefix.length).split('/')[0] ?? ''
+        const name = rawSegment.replace(/~1/g, '/').replace(/~0/g, '~')
         if (!visitedDefs.has(name) && Object.prototype.hasOwnProperty.call(defsRecord, name)) {
           visitedDefs.add(name)
           referenced.add(name)

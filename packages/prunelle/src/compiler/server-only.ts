@@ -1,6 +1,7 @@
 // What must never reach a browser bundle, shared by `prunelle build` and `prunelle check`.
 
 import type { MemberExpression, Node, Program } from 'oxc-parser'
+import { visitorKeys } from 'oxc-parser'
 import { loadDeclarations } from './analyze'
 import { unwrapTsExpr } from './shared'
 
@@ -108,6 +109,16 @@ export const SERVER_ONLY_FILTER = new RegExp(`^(?:node:.+|bun:.+|${[...SERVER_ON
 
 // The client build inlines PUBLIC_* (from its own environment) and NODE_ENV; any other read ships a server variable name and crashes in the browser.
 const CLIENT_ENV_KEY = /^(?:PUBLIC_\w*|NODE_ENV)$/
+const IMPORT_META_SAFE_KEYS = new Set(['MODE', 'DEV', 'PROD'])
+const TS_EXPR_WRAPPERS = new Set([
+  'TSAsExpression',
+  'TSSatisfiesExpression',
+  'TSNonNullExpression',
+  'TSTypeAssertion',
+  'TSInstantiationExpression',
+])
+
+type EnvRootKind = 'process' | 'bun' | 'import.meta'
 
 function propKeyName(member: MemberExpression): string | undefined {
   if (!member.computed && member.property.type === 'Identifier')
@@ -117,13 +128,13 @@ function propKeyName(member: MemberExpression): string | undefined {
   return undefined
 }
 
-function isEnvRoot(node: Node, shadowed: ReadonlySet<string>): 'process' | 'bun' | undefined {
+function isEnvRoot(node: Node, shadowed: ReadonlySet<string>): EnvRootKind | undefined {
   const inner = unwrapTsExpr(node)
-  if (inner.type !== 'MemberExpression')
-    return undefined
-  if (propKeyName(inner) !== 'env')
+  if (inner.type !== 'MemberExpression' || propKeyName(inner) !== 'env')
     return undefined
   const obj = unwrapTsExpr(inner.object)
+  if (obj.type === 'MetaProperty' && obj.meta.name === 'import' && obj.property.name === 'meta')
+    return 'import.meta'
   if (obj.type === 'Identifier') {
     if (obj.name === 'process' && !shadowed.has('process'))
       return 'process'
@@ -146,181 +157,209 @@ function isEnvRoot(node: Node, shadowed: ReadonlySet<string>): 'process' | 'bun'
 export interface PrivateEnvMatch {
   offset: number
   kind: 'process' | 'bun'
+  /** More specific source (`'import.meta'`) while preserving `'process' | 'bun'` on `kind`. */
+  source?: EnvRootKind | undefined
 }
 
-/** Offset and source (`process` or `bun`) of the first private `process.env` or `Bun.env` read outside `load()`, or `undefined`. */
-export function findPrivateEnv(program: Program, isInlined: (key: string) => boolean = key => CLIENT_ENV_KEY.test(key)): PrivateEnvMatch | undefined {
-  let found: PrivateEnvMatch | undefined
-  const loadCode = new Set<Node>(loadDeclarations(program))
+interface EnvScanState {
+  found: PrivateEnvMatch | undefined
+  loadCode: ReadonlySet<Node>
+  isInlined: (key: string) => boolean
+  acceptOffset: ((offset: number) => boolean) | undefined
+}
 
-  function visitPattern(pattern: Node | null | undefined, shadowed: Set<string>): void {
-    if (found !== undefined || pattern === null || pattern === undefined)
-      return
-    switch (pattern.type) {
-      case 'Identifier':
-        shadowed.add(pattern.name)
-        return
-      case 'AssignmentPattern':
-        visit(pattern.right, shadowed)
-        visitPattern(pattern.left, shadowed)
-        return
-      case 'RestElement':
-        visitPattern(pattern.argument, shadowed)
-        return
-      case 'TSParameterProperty':
-        visitPattern(pattern.parameter, shadowed)
-        return
-      case 'ArrayPattern':
-        for (const el of pattern.elements) {
-          if (el !== null)
-            visitPattern(el, shadowed)
-        }
-        return
-      case 'ObjectPattern':
-        for (const prop of pattern.properties) {
-          if (prop.type === 'RestElement') {
-            visitPattern(prop.argument, shadowed)
-          }
-          else {
-            if (prop.computed)
-              visit(prop.key, shadowed)
-            visitPattern(prop.value, shadowed)
-          }
-        }
+function checkEnvMember(n: MemberExpression, shadowed: ReadonlySet<string>, state: EnvScanState): boolean {
+  const rootKind = isEnvRoot(n.object, shadowed)
+  if (rootKind !== undefined) {
+    if (state.acceptOffset !== undefined && !state.acceptOffset(n.start))
+      return true
+    if (rootKind === 'bun') {
+      state.found = { offset: n.start, kind: 'bun', source: 'bun' }
+      return true
     }
+    const key = propKeyName(n)
+    if (rootKind === 'import.meta') {
+      const allowed = key !== undefined && (IMPORT_META_SAFE_KEYS.has(key) || (key.startsWith('PUBLIC_') && state.isInlined(key)))
+      if (!allowed)
+        state.found = { offset: n.start, kind: 'process', source: 'import.meta' }
+      return true
+    }
+    if (key === undefined || !state.isInlined(key))
+      state.found = { offset: n.start, kind: 'process', source: 'process' }
+    return true
   }
-
-  function visitStatements(body: readonly Node[], shadowed: Set<string>): void {
-    for (const stmt of body) {
-      const decl = (stmt.type === 'ExportNamedDeclaration' || stmt.type === 'ExportDefaultDeclaration') ? stmt.declaration : stmt
-      if ((decl?.type === 'FunctionDeclaration' || decl?.type === 'ClassDeclaration') && decl.id !== null)
-        shadowed.add(decl.id.name)
-    }
-    for (const stmt of body) {
-      if (stmt.type === 'VariableDeclaration') {
-        for (const d of stmt.declarations) {
-          visit(d.init, shadowed)
-          visitPattern(d.id, shadowed)
-        }
-      }
-      else if (stmt.type === 'ExportNamedDeclaration' && stmt.declaration?.type === 'VariableDeclaration') {
-        for (const d of stmt.declaration.declarations) {
-          visit(d.init, shadowed)
-          visitPattern(d.id, shadowed)
-        }
-      }
-      else {
-        visit(stmt, shadowed)
-      }
-    }
+  const directKind = isEnvRoot(n, shadowed)
+  if (directKind !== undefined) {
+    if (state.acceptOffset === undefined || state.acceptOffset(n.start))
+      state.found = { offset: n.start, kind: directKind === 'bun' ? 'bun' : 'process', source: directKind }
+    return true
   }
+  return false
+}
 
-  function visit(node: unknown, shadowed: Set<string>): void {
-    if (found !== undefined || node === null || typeof node !== 'object')
+function visitEnvPattern(pattern: Node | null | undefined, shadowed: Set<string>, state: EnvScanState): void {
+  if (state.found !== undefined || pattern === null || pattern === undefined)
+    return
+  switch (pattern.type) {
+    case 'Identifier':
+      shadowed.add(pattern.name)
       return
-    if (Array.isArray(node)) {
-      for (let i = 0; i < node.length; i++)
-        visit(node[i], shadowed)
+    case 'AssignmentPattern':
+      visitEnvNode(pattern.right, shadowed, state)
+      visitEnvPattern(pattern.left, shadowed, state)
       return
-    }
-    const n = node as Node
-    if (typeof n.type !== 'string' || loadCode.has(n))
+    case 'RestElement':
+      visitEnvPattern(pattern.argument, shadowed, state)
       return
-
-    if (n.type === 'MemberExpression') {
-      const rootKind = isEnvRoot(n.object, shadowed)
-      if (rootKind !== undefined) {
-        // Bun.env is never statically inlined in browser bundles.
-        if (rootKind === 'bun') {
-          found = { offset: n.start, kind: 'bun' }
-          return
-        }
-        const key = propKeyName(n)
-        if (key === undefined || !isInlined(key))
-          found = { offset: n.start, kind: 'process' }
-        return
+    case 'TSParameterProperty':
+      visitEnvPattern(pattern.parameter, shadowed, state)
+      return
+    case 'ArrayPattern':
+      for (const el of pattern.elements) {
+        if (el !== null)
+          visitEnvPattern(el, shadowed, state)
       }
-      const directKind = isEnvRoot(n, shadowed)
-      if (directKind !== undefined) {
-        found = { offset: n.start, kind: directKind }
-        return
-      }
-    }
-
-    if (n.type === 'ArrowFunctionExpression' || n.type === 'FunctionExpression' || n.type === 'FunctionDeclaration') {
-      const next = new Set(shadowed)
-      if (n.type !== 'ArrowFunctionExpression' && n.id !== null)
-        next.add(n.id.name)
-      for (const p of n.params)
-        visitPattern(p, next)
-      visit(n.body, next)
       return
-    }
-    if (n.type === 'Program' || n.type === 'BlockStatement') {
-      visitStatements(n.body, new Set(shadowed))
-      return
-    }
-    if (n.type === 'CatchClause') {
-      const next = new Set(shadowed)
-      visitPattern(n.param, next)
-      visit(n.body, next)
-      return
-    }
-    if (n.type === 'ForInStatement' || n.type === 'ForOfStatement') {
-      visit(n.right, shadowed)
-      const next = new Set(shadowed)
-      if (n.left.type === 'VariableDeclaration') {
-        for (const d of n.left.declarations)
-          visitPattern(d.id, next)
-      }
-      else {
-        visit(n.left, shadowed)
-      }
-      visit(n.body, next)
-      return
-    }
-    if (n.type === 'ForStatement') {
-      const next = new Set(shadowed)
-      if (n.init !== null) {
-        if (n.init.type === 'VariableDeclaration') {
-          for (const d of n.init.declarations) {
-            visit(d.init, next)
-            visitPattern(d.id, next)
-          }
+    case 'ObjectPattern':
+      for (const prop of pattern.properties) {
+        if (prop.type === 'RestElement') {
+          visitEnvPattern(prop.argument, shadowed, state)
         }
         else {
-          visit(n.init, next)
+          if (prop.computed)
+            visitEnvNode(prop.key, shadowed, state)
+          visitEnvPattern(prop.value, shadowed, state)
         }
       }
-      visit(n.test, next)
-      visit(n.update, next)
-      visit(n.body, next)
-      return
-    }
-    if (n.type === 'TSAsExpression' || n.type === 'TSSatisfiesExpression' || n.type === 'TSNonNullExpression' || n.type === 'TSTypeAssertion' || n.type === 'TSInstantiationExpression') {
-      visit(n.expression, shadowed)
-      return
-    }
-    if (n.type.startsWith('TS'))
-      return
-    for (const [key, val] of Object.entries(n)) {
-      if (key === 'start' || key === 'end' || key === 'type')
-        continue
-      if (val !== null && typeof val === 'object')
-        visit(val, shadowed)
-    }
   }
-
-  visit(program, new Set())
-  return found
 }
 
-/** Byte offset of the first `process.env` or `Bun.env` read outside `load()` for a key the client build does not inline, or `undefined`. */
+function visitEnvStatements(body: readonly Node[], shadowed: Set<string>, state: EnvScanState): void {
+  for (const stmt of body) {
+    const decl = (stmt.type === 'ExportNamedDeclaration' || stmt.type === 'ExportDefaultDeclaration') ? stmt.declaration : stmt
+    if ((decl?.type === 'FunctionDeclaration' || decl?.type === 'ClassDeclaration') && decl.id !== null)
+      shadowed.add(decl.id.name)
+  }
+  for (const stmt of body) {
+    const varDecl = stmt.type === 'VariableDeclaration'
+      ? stmt
+      : stmt.type === 'ExportNamedDeclaration' && stmt.declaration?.type === 'VariableDeclaration'
+        ? stmt.declaration
+        : undefined
+    if (varDecl !== undefined) {
+      for (const d of varDecl.declarations) {
+        visitEnvNode(d.init, shadowed, state)
+        visitEnvPattern(d.id, shadowed, state)
+      }
+    }
+    else {
+      visitEnvNode(stmt, shadowed, state)
+    }
+  }
+}
+
+function visitEnvScoped(n: Node, shadowed: Set<string>, state: EnvScanState): boolean {
+  if (n.type === 'ArrowFunctionExpression' || n.type === 'FunctionExpression' || n.type === 'FunctionDeclaration') {
+    const next = new Set(shadowed)
+    if (n.type !== 'ArrowFunctionExpression' && n.id !== null)
+      next.add(n.id.name)
+    for (const p of n.params)
+      visitEnvPattern(p, next, state)
+    visitEnvNode(n.body, next, state)
+    return true
+  }
+  if (n.type === 'Program' || n.type === 'BlockStatement') {
+    visitEnvStatements(n.body, new Set(shadowed), state)
+    return true
+  }
+  if (n.type === 'CatchClause') {
+    const next = new Set(shadowed)
+    visitEnvPattern(n.param, next, state)
+    visitEnvNode(n.body, next, state)
+    return true
+  }
+  if (n.type === 'ForInStatement' || n.type === 'ForOfStatement') {
+    visitEnvNode(n.right, shadowed, state)
+    const next = new Set(shadowed)
+    if (n.left.type === 'VariableDeclaration')
+      for (const d of n.left.declarations) visitEnvPattern(d.id, next, state)
+    else
+      visitEnvNode(n.left, shadowed, state)
+    visitEnvNode(n.body, next, state)
+    return true
+  }
+  if (n.type === 'ForStatement') {
+    const next = new Set(shadowed)
+    if (n.init?.type === 'VariableDeclaration') {
+      for (const d of n.init.declarations) {
+        visitEnvNode(d.init, next, state)
+        visitEnvPattern(d.id, next, state)
+      }
+    }
+    else {
+      visitEnvNode(n.init, next, state)
+    }
+    visitEnvNode(n.test, next, state)
+    visitEnvNode(n.update, next, state)
+    visitEnvNode(n.body, next, state)
+    return true
+  }
+  return false
+}
+
+function visitEnvNode(node: unknown, shadowed: Set<string>, state: EnvScanState): void {
+  if (state.found !== undefined || node === null || typeof node !== 'object')
+    return
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i++)
+      visitEnvNode(node[i], shadowed, state)
+    return
+  }
+  const n = node as Node
+  if (typeof n.type !== 'string' || state.loadCode.has(n))
+    return
+  if (n.type === 'MemberExpression' && checkEnvMember(n, shadowed, state))
+    return
+  if (visitEnvScoped(n, shadowed, state))
+    return
+  if (n.type.startsWith('TS')) {
+    if (TS_EXPR_WRAPPERS.has(n.type))
+      visitEnvNode((n as { expression?: unknown }).expression, shadowed, state)
+    return
+  }
+  const keys = visitorKeys[n.type]
+  if (keys === undefined)
+    return
+  const rec = n as unknown as Record<string, unknown>
+  for (let i = 0; i < keys.length; i++) {
+    const val = rec[keys[i]!]
+    if (val !== null && typeof val === 'object')
+      visitEnvNode(val, shadowed, state)
+  }
+}
+
+/** Offset and source (`process`, `bun`, or `import.meta`) of the first private env read outside `load()`, or `undefined`. */
+export function findPrivateEnv(
+  program: Program,
+  isInlined: (key: string) => boolean = key => CLIENT_ENV_KEY.test(key),
+  acceptOffset?: (offset: number) => boolean,
+): PrivateEnvMatch | undefined {
+  const state: EnvScanState = {
+    found: undefined,
+    loadCode: new Set<Node>(loadDeclarations(program)),
+    isInlined,
+    acceptOffset,
+  }
+  visitEnvNode(program, new Set(), state)
+  return state.found
+}
+
+/** Byte offset of the first private `process.env`, `Bun.env`, or `import.meta.env` read outside `load()`, or `undefined`. */
 export function findPrivateEnvOffset(program: Program, isInlined: (key: string) => boolean = key => CLIENT_ENV_KEY.test(key)): number | undefined {
   return findPrivateEnv(program, isInlined)?.offset
 }
 
-/** True when the module reads `process.env` or `Bun.env` outside its `load()` (stripped from client code) for a key the client build does not inline. */
+/** True when the module reads private `process.env`, `Bun.env`, or `import.meta.env` outside its `load()` (stripped from client code). */
 export function readsPrivateEnv(program: Program, isInlined: (key: string) => boolean = key => CLIENT_ENV_KEY.test(key)): boolean {
   return findPrivateEnvOffset(program, isInlined) !== undefined
 }

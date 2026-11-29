@@ -7,6 +7,43 @@ function enforceRank(plugin: PrunellePlugin): number {
   return plugin.enforce === 'pre' ? 0 : plugin.enforce === 'post' ? 2 : 1
 }
 
+function splitScope(name: string): { scope: string | undefined, pkg: string } {
+  if (name.startsWith('@')) {
+    const slash = name.indexOf('/')
+    if (slash > 1 && slash < name.length - 1)
+      return { scope: name.slice(0, slash), pkg: name.slice(slash + 1) }
+  }
+  return { scope: undefined, pkg: name }
+}
+
+// Compares scoped plugin names without their shared `@scope/` prefix so short official plugins (`@prunellejs/cms` vs `@prunellejs/mcp`, `@prunellejs/seo` vs `@prunellejs/spa`) never false-positive as typos.
+function closestPluginName(depName: string, names: readonly string[]): string | undefined {
+  const dep = splitScope(depName)
+  if (dep.scope === undefined)
+    return closestName(depName, names.filter(n => splitScope(n).scope === undefined))
+
+  const sameScopePkgs: string[] = []
+  const byPkg = new Map<string, string>()
+  const samePkgScopes: string[] = []
+  const byScope = new Map<string, string>()
+  for (const known of names) {
+    const parts = splitScope(known)
+    if (parts.scope === dep.scope) {
+      sameScopePkgs.push(parts.pkg)
+      byPkg.set(parts.pkg, known)
+    }
+    else if (parts.scope !== undefined && parts.pkg === dep.pkg) {
+      samePkgScopes.push(parts.scope)
+      byScope.set(parts.scope, known)
+    }
+  }
+  const nearPkg = closestName(dep.pkg, sameScopePkgs)
+  if (nearPkg !== undefined)
+    return byPkg.get(nearPkg)
+  const nearScope = closestName(dep.scope, samePkgScopes)
+  return nearScope !== undefined ? byScope.get(nearScope) : undefined
+}
+
 /**
  * Sorts plugins stably by `enforce` (`'pre'` -> normal -> `'post'`) and `after` dependencies,
  * then fails fast if any plugin declares `readsLocals` for a key whose provider runs after it.
@@ -44,7 +81,7 @@ export function resolvePlugins(plugins: readonly PrunellePlugin[] | undefined): 
       const depIdx = indexByName.get(depName)
       // A name no plugin has is an optional dependency that is not installed, unless it is one typo away from one that is.
       if (depIdx === undefined) {
-        const near = closestName(depName, names)
+        const near = closestPluginName(depName, names)
         if (near !== undefined)
           throw new Error(`prunelle: plugin "${base[i]!.name}" runs \`after\` "${depName}", which no plugin is named: did you mean "${near}"?`)
         continue

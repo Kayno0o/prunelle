@@ -36,7 +36,7 @@ During `prunelle build` (both hybrid server builds and `--static` exports):
 
 - **Prerendered HTML pages**: reads every prerendered page, skips `/404`, `/500`, `/api/*`, `noindex` pages, and `exclude` rules, strips `<script>`, `<style>`, `<nav>`, `<footer>`, and any element with `data-search-ignore`, then extracts `<title>`, `<h1>`–`<h3>` headings, main body text, and `<html lang>`.
 - **`@prunellejs/content` collections**: pulls registered collections automatically, deduplicating and merging with prerendered pages by URL so titles, headings, tags, and body text stay in sync.
-- **Per-locale JSON emission**: writes one `<indexPath>/<locale>.json` file per locale via `emitPublic`, so both server builds and `--static` exports serve them cleanly.
+- **Per-locale JSON emission & `--compile` embedding**: writes one `<indexPath>/<locale>.json` file per locale via `emitPublic` (serving both server builds and `--static` exports), and embeds the built indexes in plugin build data so `GET /search` works inside `--compile` single-binary deploys with no external files on disk. At query time, documents are pre-normalized and tokenized once per index for fast repeated searches.
 
 Mark any section you want excluded from search indexing with `data-search-ignore`:
 

@@ -45,6 +45,7 @@ const DEFAULT_TIMEOUT_MS = 10_000
 
 // The few playwright-core types used here, so an app's typecheck never needs playwright-core installed.
 interface Page {
+  url(): string
   on(event: 'pageerror', listener: (error: Error) => void): void
   on(event: 'response', listener: (response: { status: () => number, url: () => string }) => void): void
   on(event: 'console', listener: (message: { type: () => string, text: () => string }) => void): void
@@ -67,8 +68,8 @@ interface Browser {
   close(): Promise<void>
 }
 
-// True once every island that hydrates on load has hydrated; the ones waiting to be seen, idle or touched are left to the test.
-const ISLANDS_HYDRATED = `[...document.querySelectorAll('pru-island')].every(e => ['visible', 'idle', 'interaction'].includes(e.getAttribute('h')) || e._d !== undefined)`
+// True once every island that hydrates on load has hydrated; the ones waiting to be seen, idle, touched or matching a media query are left to the test.
+const ISLANDS_HYDRATED = `[...document.querySelectorAll('pru-island')].every(e => { const h = e.getAttribute('h'); return h === 'visible' || h === 'idle' || h === 'interaction' || (h !== null && h.startsWith('media(')) || e._d !== undefined })`
 
 interface PlaywrightCore {
   chromium: { launch: (options: { headless: boolean, executablePath: string }) => Promise<Browser>, executablePath: () => string }
@@ -96,7 +97,7 @@ function findBrowser(playwright: PlaywrightCore, given: string | undefined): str
   return found
 }
 
-function wrapPage(page: Page, context: BrowserContext, timeout: number, url: string): BrowserPage {
+function wrapPage(page: Page, context: BrowserContext, timeout: number): BrowserPage {
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
   // A failed load logs a console error without its URL, so the response names it instead; the favicon browsers ask for unprompted is no mistake of the app.
@@ -109,7 +110,9 @@ function wrapPage(page: Page, context: BrowserContext, timeout: number, url: str
       errors.push(message.text())
   })
   return {
-    url,
+    get url() {
+      return page.url()
+    },
     errors,
     async evaluate(fn) {
       return await page.evaluate(fn as () => never)
@@ -166,19 +169,25 @@ export async function testBrowser(options: BrowserTestOptions): Promise<BrowserT
     origin,
     async open(path, openOptions) {
       const context = await browser.newContext(openOptions?.reducedMotion === true ? { reducedMotion: 'reduce' } : undefined)
-      const page = await context.newPage()
-      const url = new URL(path, origin).href
-      const wrapped = wrapPage(page, context, timeout, url)
-      // Not `networkidle`: a page that polls or streams never goes idle.
-      await page.goto(url, { waitUntil: 'load', timeout })
       try {
-        await page.waitForFunction(ISLANDS_HYDRATED, undefined, { timeout })
+        const page = await context.newPage()
+        const url = new URL(path, origin).href
+        const wrapped = wrapPage(page, context, timeout)
+        // Not `networkidle`: a page that polls or streams never goes idle.
+        await page.goto(url, { waitUntil: 'load', timeout })
+        try {
+          await page.waitForFunction(ISLANDS_HYDRATED, undefined, { timeout })
+        }
+        catch (error) {
+          const seen = wrapped.errors.length > 0 ? `; the page reported: ${wrapped.errors.join('; ')}` : ''
+          throw new Error(`prunelle: the islands of ${url} did not hydrate within ${timeout} ms${seen}.`, { cause: error })
+        }
+        return wrapped
       }
       catch (error) {
-        const seen = wrapped.errors.length > 0 ? `; the page reported: ${wrapped.errors.join('; ')}` : ''
-        throw new Error(`prunelle: the islands of ${url} did not hydrate within ${timeout} ms${seen}.`, { cause: error })
+        await context.close().catch(() => undefined)
+        throw error
       }
-      return wrapped
     },
     async close() {
       try {

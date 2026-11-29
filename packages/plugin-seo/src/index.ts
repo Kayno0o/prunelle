@@ -53,6 +53,58 @@ export interface SeoPluginOptions {
 const JS_SCANNER = new Bun.Transpiler({ loader: 'js' })
 const CANONICAL_LINK_RE = /<link rel="canonical" href="[^"]*">/
 const ABSOLUTE_URL_RE = /^(?:https?:)?\/\//i
+const META_TAG_RE = /<meta\b[^>]*>/gi
+const ROBOTS_NAME_RE = /\bname\s*=\s*(?:"robots"|'robots'|robots(?:\s|>|\/|$))/i
+const CONTENT_ATTR_RE = /\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i
+const NOINDEX_TOKEN_RE = /(?:^|[\s,])noindex(?:$|[\s,])/i
+const HTML_ENTITY_RE = /&(?:amp|lt|gt|quot|apos|#39|#x27|#34|#38|#60|#62);/gi
+const HTML_ENTITY_MAP: Record<string, string> = {
+  '&amp;': '&',
+  '&lt;': '<',
+  '&gt;': '>',
+  '&quot;': '"',
+  '&apos;': '\'',
+  '&#39;': '\'',
+  '&#x27;': '\'',
+  '&#34;': '"',
+  '&#38;': '&',
+  '&#60;': '<',
+  '&#62;': '>',
+}
+
+function decodeBasicHtmlEntities(text: string): string {
+  return text.includes('&') ? text.replace(HTML_ENTITY_RE, m => HTML_ENTITY_MAP[m.toLowerCase()] ?? m) : text
+}
+
+function hasNoindexMeta(html: string): boolean {
+  const headEnd = html.toLowerCase().indexOf('</head>')
+  const slice = headEnd === -1 ? html : html.slice(0, headEnd)
+  META_TAG_RE.lastIndex = 0
+  let match = META_TAG_RE.exec(slice)
+  while (match !== null) {
+    const tag = match[0]
+    if (ROBOTS_NAME_RE.test(tag)) {
+      const contentMatch = CONTENT_ATTR_RE.exec(tag)
+      const content = contentMatch?.[1] ?? contentMatch?.[2] ?? contentMatch?.[3]
+      if (content !== undefined && NOINDEX_TOKEN_RE.test(content))
+        return true
+    }
+    match = META_TAG_RE.exec(slice)
+  }
+  return false
+}
+
+function isPrerenderedNoindex(baseDir: string, relHtml: string): boolean {
+  const abs = join(baseDir, relHtml)
+  if (!existsSync(abs))
+    return false
+  try {
+    return hasNoindexMeta(readFileSync(abs, 'utf8'))
+  }
+  catch {
+    return false
+  }
+}
 
 function serializeJsonLd(schema: Record<string, unknown>): string {
   const payload = '@context' in schema ? schema : { '@context': 'https://schema.org', ...schema }
@@ -243,13 +295,14 @@ function emitSitemap(
   i18nCfg: ActiveI18nConfig | undefined,
 ): void {
   const excluded = new Set(options.sitemapExclude ?? [])
+  const prerenderBaseDir = ctx.prerenderDir ?? ctx.outDir
   const urls = new Set<string>()
   for (const r of ctx.routes) {
     if (isApiPath(r.path) || isErrorLikePath(r.path, i18nCfg) || isApiRouteFile(ctx.outDir, r.file))
       continue
     if (r.prerendered) {
-      for (const u of Object.keys(r.prerendered)) {
-        if (!excluded.has(u) && !isApiPath(u) && !isErrorLikePath(u, i18nCfg))
+      for (const [u, relHtml] of Object.entries(r.prerendered)) {
+        if (!excluded.has(u) && !isApiPath(u) && !isErrorLikePath(u, i18nCfg) && !isPrerenderedNoindex(prerenderBaseDir, relHtml))
           urls.add(u)
       }
     }
@@ -360,7 +413,9 @@ function applySeoHead(
 ): void {
   if (options.titleTemplate || options.name) {
     if (head.title !== undefined) {
-      if (options.titleTemplate && (!options.name || !head.title.includes(options.name))) {
+      const hasBrand = options.name !== undefined
+        && (head.title.includes(options.name) || decodeBasicHtmlEntities(head.title).includes(options.name))
+      if (options.titleTemplate && !hasBrand) {
         const safeTemplate = escAttr(options.titleTemplate)
         head.title = safeTemplate.replace('%s', () => head.title!)
       }
@@ -390,7 +445,7 @@ function applySeoHead(
   }
 
   if (activeSite && !head.headHtml.includes('rel="canonical"') && !errorRequests.has(ctx.request) && !isErrorLikePath(ctx.url.pathname, activeI18n)) {
-    const canonical = escAttr(`${activeSite}${ctx.url.pathname}`)
+    const canonical = escAttr(`${activeSite}${normalizePathname(ctx.url.pathname)}`)
     head.add(`<link rel="canonical" href="${canonical}">`)
     seoCanonicalRequests.add(ctx.request)
   }

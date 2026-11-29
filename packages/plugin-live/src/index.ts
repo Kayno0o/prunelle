@@ -216,13 +216,17 @@ function openRoomStream<TMember>(
       try {
         controller.enqueue(RETRY_CHUNK)
         state.join(room, sub)
-        onJoin?.(room, member)
         joined = true
+        onJoin?.(room, member)
       }
       catch (err) {
+        joined = false
         cleanup()
         throw err
       }
+
+      if (cleaned)
+        return
 
       if (pingMs > 0) {
         timer = setInterval(() => {

@@ -39,7 +39,7 @@ export default defineConfig({
 ```ts
 import { analytics, custom, matomo, plausible, umami } from '@prunellejs/analytics'
 
-// Plausible (Events API: POST <host>/api/event)
+// Plausible (Events API: POST <host>/api/event; third-party *.plausible.io defaults requiresConsent: true, self-hosted host stays false)
 plausible({ domain: 'example.com', host: 'https://stats.example.com' })
 
 // Umami (Collect API: POST <host>/api/send)
@@ -66,15 +66,16 @@ custom({
 - non-`GET` requests (`POST`, `HEAD`, etc.)
 - non-2xx responses and non-HTML responses (`application/json`, feeds, files)
 - static assets under `/_pru/` and the analytics endpoints themselves
+- `/auth` and `/auth/*` routes so verification, magic-link, or OAuth tokens are never sent to providers
 - speculative browser prefetches (`Sec-Purpose: prefetch`, `Purpose: prefetch`, `X-Moz: prefetch`)
 - common crawlers, monitors, and HTTP clients (configurable via `ignoreBots: false`)
 - any paths matched by `exclude` (path prefixes, `RegExp`s, or a `(ctx) => boolean` predicate)
 
-Every counted page view receives a `visitorId` hashed with `SHA-256(YYYY-MM-DD, secret, ip, userAgent, hostname)`. The hash rotates automatically at UTC midnight. By default `secret` is generated randomly per process (or read from `process.env.ANALYTICS_SECRET` / `options.secret` when running multiple replicas). No `Set-Cookie` header is ever emitted.
+Query strings and fragments are stripped from canonical URLs and `Referer` headers by default; pass `includeQueryParams: ['utm_source', ...]` to opt in per query parameter. Every counted page view receives a `visitorId` hashed with `SHA-256(YYYY-MM-DD, secret, ip, userAgent, hostname)`. The hash rotates automatically at UTC midnight. By default `secret` is generated randomly per process (or read from `process.env.ANALYTICS_SECRET` / `options.secret` when running multiple replicas). No `Set-Cookie` header is ever emitted. Outbound provider dispatches are capped at `maxPending: 64` concurrent requests so a slow upstream never backs up the server.
 
 ## Custom events & consent gating
 
-For interactions beyond page views (downloads, sign-ups, button clicks), `@prunellejs/analytics` mounts a first-party, CSRF-protected endpoint at `POST /_pru/analytics/event` (configurable via `eventEndpoint`, or disabled with `eventEndpoint: false`).
+For interactions beyond page views (downloads, sign-ups, button clicks), `@prunellejs/analytics` mounts a first-party, CSRF-protected endpoint at `POST /_pru/analytics/event` (configurable via `eventEndpoint`, or disabled with `eventEndpoint: false`), protected by a default `60/min` per-IP rate limit (`rateLimit: false` to disable).
 
 Call `trackEvent()` from an island using the browser-safe `@prunellejs/analytics/client` entrypoint:
 
@@ -90,7 +91,7 @@ export function DownloadButton() {
 }
 ```
 
-When consent is required (automatically enabled when `sendIp: true` or `provider.requiresConsent === true`, or explicitly enabled via `consentCategory: 'analytics'` / `requiresConsent: true`), both page views and `POST /_pru/analytics/event` check `ctx.consent.has(category)`. If the visitor has not granted consent, the event is silently dropped with HTTP `204` and never forwarded to the provider.
+When consent is required (automatically enabled when `sendIp: true` or `provider.requiresConsent === true`, or explicitly enabled via `consentCategory: 'analytics'` / `requiresConsent: true`), page views, `POST /_pru/analytics/event`, and Web Vitals (`webVitals.onVital` and `provider.sendVital`) all check `ctx.consent.has(category)`. If the visitor has not granted consent, the event is silently dropped with HTTP `204` and never forwarded to the provider or callback.
 
 ## Optional Web Vitals (`<1.5 KB`)
 
@@ -115,7 +116,7 @@ export default defineConfig({
 })
 ```
 
-When `webVitals` is enabled, the build emits a standalone `<1.5 KB` script asset (`/_pru/analytics-vitals-<hash>.js`) and adds a single `<script defer src="...">` tag to `<head>`. It observes `LCP`, `CLS`, `INP`, `FCP`, and `TTFB` using `PerformanceObserver` and beacons them to your first-party CSRF-protected `POST /_pru/analytics/vitals` endpoint via `navigator.sendBeacon` (falling back to `fetch(..., { keepalive: true })`). Because the script is same-origin, Prunelle's strict default CSP (`script-src 'self'`) needs no changes and `rgpd/third-party-url` stays silent.
+When `webVitals` is enabled, the build emits a standalone `<1.5 KB` script asset (`/_pru/analytics-vitals-<hash>.js`) and adds a single `<script defer src="...">` tag to `<head>`. It observes `LCP`, session-window `CLS`, p98 `INP`, `FCP`, and `TTFB` using `PerformanceObserver` and beacons them to your first-party CSRF-protected `POST /_pru/analytics/vitals` endpoint (rate-limited to `60/min` per IP by default) via `navigator.sendBeacon` (falling back to `fetch(..., { keepalive: true })`). Because the script is same-origin, Prunelle's strict default CSP (`script-src 'self'`) needs no changes and `rgpd/third-party-url` stays silent.
 
 ## CNIL audience-measurement exemption vs. consent required
 
@@ -136,7 +137,7 @@ A setup can qualify for the CNIL exemption when **all** of the following hold:
 You **must** declare `consent: { categories: ['analytics'] }` in `prunelle.config.ts` and gate measurement on `ctx.consent` whenever any of the following apply:
 
 - **Forwarding raw client IP addresses (`sendIp: true`)** — `@prunellejs/analytics` automatically sets `requiresConsent: true` (category `'analytics'`) when `sendIp: true`.
-- **Third-party SaaS endpoints without CNIL exemption guarantees** — if your analytics vendor processes data across customers or outside CNIL exemption terms, set `requiresConsent: true` on the provider (or `consentCategory: 'analytics'` on `analytics()`).
+- **Third-party SaaS endpoints without CNIL exemption guarantees** — `plausible()` targeting `*.plausible.io` automatically defaults `requiresConsent: true` (a self-hosted `host` stays `false`); for other third-party SaaS endpoints without CNIL exemption terms, set `requiresConsent: true` on the provider (or `consentCategory: 'analytics'` on `analytics()`).
 - **Custom behavioral, conversion, or cross-session tracking** — tracking user journeys, funnels, or user-linked custom events goes beyond aggregate audience measurement; set `consentCategory: 'analytics'` so events are only forwarded after consent is granted.
 
 ```ts

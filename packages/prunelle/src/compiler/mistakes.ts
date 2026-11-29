@@ -382,8 +382,11 @@ export function checkMistakes(
   guarded(element.start, () => checkRegionMarkup(tag, canonical, isElement, attributes, filename, element, resolveTag))
   if (isElement)
     guarded(element.start, () => checkKeepScroll(element, attributes, filename))
-  if (isElement && VOID_ELEMENTS.has(tag) && (filterMeaningfulChildren(element.children).length > 0 || staticAttr(attributes, 'children') !== undefined))
+  const childrenAttr = isElement ? staticAttr(attributes, 'children') : undefined
+  if (isElement && VOID_ELEMENTS.has(tag) && (filterMeaningfulChildren(element.children).length > 0 || childrenAttr !== undefined))
     guarded(element.start, () => { throw mistake(`<${tag}> with children`, filename, `a void element has no content; write <${tag} />`) })
+  else if (childrenAttr !== undefined)
+    guarded(childrenAttr.start, () => { throw mistake(`children attribute on <${tag}>`, filename, `pass children between tags, <${tag}>...</${tag}>`) })
   const className = isElement && staticAttr(attributes, 'class') !== undefined ? staticAttr(attributes, 'className') : undefined
   if (className !== undefined)
     guarded(className.start, () => { throw mistake('class and className', filename, 'keep one, they set the same attribute') })

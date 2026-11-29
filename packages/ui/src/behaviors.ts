@@ -13,6 +13,53 @@ export { toast } from './toast'
 export type { ToastItem } from './toast'
 export { useFieldContext }
 
+// ---- Safe href validation & SPA-friendly navigation ----
+
+const UNSAFE_HREF_RE = /^(?:javascript|vbscript|data):/i
+
+/** Returns a safe navigable URL (rejecting `javascript:`, `vbscript:`, and `data:` schemes even with control-char obfuscation), or `undefined`. */
+export function safeHref(href: string | undefined): string | undefined {
+  if (href === undefined)
+    return undefined
+  const trimmed = href.trim()
+  if (trimmed.length === 0)
+    return undefined
+  let cleaned = ''
+  for (let i = 0; i < trimmed.length; i++) {
+    const code = trimmed.charCodeAt(i)
+    if (code > 0x20 && code !== 0x7F)
+      cleaned += trimmed[i]
+  }
+  return UNSAFE_HREF_RE.test(cleaned) ? undefined : trimmed
+}
+
+/** Navigates to a safe href via a synthetic anchor click so `@prunellejs/spa` can intercept same-origin links, falling back to `location.assign`. */
+export function navigateSafeHref(href: string | undefined): boolean {
+  const safe = safeHref(href)
+  if (safe === undefined)
+    return false
+  if (typeof document !== 'undefined' && document.body !== null) {
+    const a = document.createElement('a')
+    a.href = safe
+    a.hidden = true
+    document.body.appendChild(a)
+    let prevented = false
+    try {
+      const ev = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })
+      a.dispatchEvent(ev)
+      prevented = ev.defaultPrevented
+    }
+    finally {
+      a.remove()
+    }
+    if (prevented)
+      return true
+  }
+  if (typeof location !== 'undefined')
+    location.assign(safe)
+  return true
+}
+
 // ---- Stable hydration-safe unique IDs for ARIA wiring ----
 
 export function nextUiId(prefix: string): string {
@@ -117,8 +164,14 @@ export interface ListPopupState {
 
 // In the top layer no overflow ancestor clips the popup, and the trigger as its `source` is the anchor CSS places it against and a click the browser does not count as outside.
 function showAnchored(el: HTMLElement, trigger: HTMLElement): void {
-  if (el.isConnected && !el.matches(':popover-open'))
-    el.showPopover({ source: trigger })
+  if (el.isConnected && !el.matches(':popover-open')) {
+    try {
+      el.showPopover({ source: trigger })
+    }
+    catch {
+      el.showPopover()
+    }
+  }
 }
 
 /** Shared popup open/close and keyboard list navigation for Menu and Select; the browser dismisses the popup on an outside click. */
@@ -127,6 +180,20 @@ export function createListPopup<T>(opts: ListPopupOptions<T>): ListPopupState {
   const highlighted = signal(findFirstEnabledIndex(opts.items(), opts.isDisabled))
   let rootEl: HTMLElement | undefined
   let lastOpenEvent: Event | undefined
+  // On browsers without `showPopover({ source })`, clicking the trigger light-dismisses the popover before `click` fires; suppress that click so it stays closed.
+  let pointerDownOnTrigger = false
+  let pointerDown = false
+  let suppressNextClick = false
+  let clearSuppressTimer: ReturnType<typeof setTimeout> | undefined
+
+  const scheduleSuppressReset = () => {
+    clearTimeout(clearSuppressTimer)
+    clearSuppressTimer = setTimeout(() => {
+      clearSuppressTimer = undefined
+      pointerDownOnTrigger = false
+      suppressNextClick = false
+    }, 50)
+  }
 
   const activeDescendantId = (): string | undefined => {
     const idx = highlighted.value
@@ -163,6 +230,22 @@ export function createListPopup<T>(opts: ListPopupOptions<T>): ListPopupState {
   effect(() => {
     if (!open.value)
       return
+    const onPointerDown = (e: Event) => {
+      const trigger = rootEl?.querySelector('[data-part="trigger"]')
+      pointerDownOnTrigger = trigger !== null && trigger !== undefined && trigger.contains(e.target as Node)
+      if (!pointerDownOnTrigger)
+        return
+      pointerDown = true
+      suppressNextClick = false
+      const onUp = () => {
+        pointerDown = false
+        document.removeEventListener('pointerup', onUp, true)
+        document.removeEventListener('pointercancel', onUp, true)
+        scheduleSuppressReset()
+      }
+      document.addEventListener('pointerup', onUp, true)
+      document.addEventListener('pointercancel', onUp, true)
+    }
     const onKey = (e: KeyboardEvent) => {
       if (e === lastOpenEvent)
         return
@@ -178,8 +261,12 @@ export function createListPopup<T>(opts: ListPopupOptions<T>): ListPopupState {
       if (open.peek() && highlighted.peek() !== prev)
         focusActive()
     }
+    document.addEventListener('pointerdown', onPointerDown, true)
     document.addEventListener('keydown', onKey)
-    onCleanup(() => document.removeEventListener('keydown', onKey))
+    onCleanup(() => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('keydown', onKey)
+    })
   })
 
   return {
@@ -189,10 +276,16 @@ export function createListPopup<T>(opts: ListPopupOptions<T>): ListPopupState {
     close,
     toggle(e) {
       e.stopPropagation()
-      if (open.value)
+      if (open.value) {
         close()
-      else
+      }
+      else if (suppressNextClick) {
+        suppressNextClick = false
+        pointerDownOnTrigger = false
+      }
+      else {
         openWith(false)
+      }
     },
     onTriggerKeyDown(e) {
       if (!open.value && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
@@ -207,7 +300,16 @@ export function createListPopup<T>(opts: ListPopupOptions<T>): ListPopupState {
     mountPopup(el) {
       if (el === undefined)
         return
-      el.addEventListener('toggle', e => (e as ToggleEvent).newState === 'closed' && close())
+      el.addEventListener('toggle', (e) => {
+        if ((e as ToggleEvent).newState !== 'closed')
+          return
+        if (open.peek() && pointerDownOnTrigger) {
+          suppressNextClick = true
+          if (!pointerDown)
+            scheduleSuppressReset()
+        }
+        close()
+      })
       queueMicrotask(() => {
         showAnchored(el, rootEl!.querySelector<HTMLElement>('[data-part="trigger"]')!)
         focusActive()

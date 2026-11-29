@@ -1,6 +1,6 @@
 // Warns on a browser global read while a component renders or its module loads: the server has no `window`, so the first request throws.
 
-import type { ArrowFunctionExpression, Node, Function as OxcFunction, Program } from 'oxc-parser'
+import type { ArrowFunctionExpression, Node, Function as OxcFunction, Program, Statement } from 'oxc-parser'
 import type { CompilerWarning } from './mistakes'
 import { walk } from './ast'
 import { walkScoped } from './scope'
@@ -20,14 +20,35 @@ const MENTIONS_RE = new RegExp(`\\b(?:${[...BROWSER_GLOBALS].join('|')})\\b`)
 // Array methods whose callback runs at once, so while the component renders.
 const EAGER_CALLBACK_METHODS = new Set(['map', 'flatMap', 'filter', 'forEach', 'reduce', 'some', 'every', 'find', 'findIndex', 'sort', 'toSorted'])
 
+const DEFINED_TYPEOF_VALUES = new Set(['object', 'function'])
+
 type FunctionNode = ArrowFunctionExpression | OxcFunction
 
 interface Read { name: string, start: number }
 
+interface GuardSpan {
+  start: number
+  end: number
+  globals: ReadonlySet<string>
+}
+
+interface GuardPolarity {
+  positive: Set<string>
+  negative: Set<string>
+}
+
 function topLevelFunctions(program: Program): Map<string, FunctionNode> {
   const fns = new Map<string, FunctionNode>()
   for (const stmt of program.body) {
-    const decl = (stmt.type === 'ExportNamedDeclaration' || stmt.type === 'ExportDefaultDeclaration') ? stmt.declaration : stmt
+    if (stmt.type === 'ExportDefaultDeclaration') {
+      const decl = unwrapTsExpr(stmt.declaration)
+      if (decl.type === 'FunctionDeclaration' || decl.type === 'FunctionExpression')
+        fns.set(decl.id?.name ?? 'default', decl)
+      else if (decl.type === 'ArrowFunctionExpression')
+        fns.set('default', decl)
+      continue
+    }
+    const decl = stmt.type === 'ExportNamedDeclaration' ? stmt.declaration : stmt
     if (decl?.type === 'FunctionDeclaration' && decl.id !== null) {
       fns.set(decl.id.name, decl)
     }
@@ -62,15 +83,87 @@ export function topLevelNames(program: Program): Set<string> {
   return names
 }
 
-/** Warns on each browser global the module reads at its top level, or while one of its components renders, itself or through a top-level helper it calls. */
-export function checkBrowserGlobals(program: Program, code: string, filename: string, warnings: CompilerWarning[]): void {
-  if (!MENTIONS_RE.test(code))
+function typeofBrowserGlobal(node: Node): string | undefined {
+  const inner = unwrapTsExpr(node)
+  if (inner.type === 'UnaryExpression' && inner.operator === 'typeof' && inner.argument.type === 'Identifier' && BROWSER_GLOBALS.has(inner.argument.name))
+    return inner.argument.name
+  return undefined
+}
+
+function stringLiteralValue(node: Node): string | undefined {
+  const inner = unwrapTsExpr(node)
+  return inner.type === 'Literal' && typeof inner.value === 'string' ? inner.value : undefined
+}
+
+function extractTypeofGuard(node: Node): GuardPolarity {
+  const positive = new Set<string>()
+  const negative = new Set<string>()
+  const inner = unwrapTsExpr(node)
+  if (inner.type === 'UnaryExpression' && inner.operator === '!') {
+    const sub = extractTypeofGuard(inner.argument)
+    return { positive: sub.negative, negative: sub.positive }
+  }
+  if (inner.type === 'LogicalExpression') {
+    const left = extractTypeofGuard(inner.left)
+    const right = extractTypeofGuard(inner.right)
+    if (inner.operator === '&&') {
+      for (const g of left.positive) positive.add(g)
+      for (const g of right.positive) positive.add(g)
+    }
+    else if (inner.operator === '||') {
+      for (const g of left.negative) negative.add(g)
+      for (const g of right.negative) negative.add(g)
+    }
+    return { positive, negative }
+  }
+  if (inner.type === 'BinaryExpression' && (inner.operator === '===' || inner.operator === '==' || inner.operator === '!==' || inner.operator === '!=')) {
+    const g = typeofBrowserGlobal(inner.left) ?? typeofBrowserGlobal(inner.right)
+    const lit = typeofBrowserGlobal(inner.left) !== undefined ? stringLiteralValue(inner.right) : stringLiteralValue(inner.left)
+    if (g !== undefined && lit !== undefined) {
+      const isNeg = inner.operator === '!==' || inner.operator === '!='
+      if (lit === 'undefined')
+        (isNeg ? positive : negative).add(g)
+      else if (DEFINED_TYPEOF_VALUES.has(lit))
+        (isNeg ? negative : positive).add(g)
+    }
+  }
+  return { positive, negative }
+}
+
+function definitelyExits(stmt: Statement): boolean {
+  if (stmt.type === 'ReturnStatement' || stmt.type === 'ThrowStatement')
+    return true
+  if (stmt.type === 'BlockStatement')
+    return stmt.body.length > 0 && definitelyExits(stmt.body[stmt.body.length - 1]!)
+  if (stmt.type === 'IfStatement')
+    return stmt.alternate !== null && definitelyExits(stmt.consequent) && definitelyExits(stmt.alternate)
+  return false
+}
+
+function collectEarlyReturnGuards(stmts: readonly Statement[], guards: GuardSpan[]): void {
+  const lastEnd = stmts[stmts.length - 1]?.end
+  if (lastEnd === undefined)
     return
-  const shadowing = topLevelNames(program)
-  const helpers = topLevelFunctions(program)
+  for (let i = 0; i < stmts.length - 1; i++) {
+    const stmt = stmts[i]!
+    if (stmt.type !== 'IfStatement' || !definitelyExits(stmt.consequent))
+      continue
+    const { negative } = extractTypeofGuard(stmt.test)
+    if (negative.size > 0)
+      guards.push({ start: stmts[i + 1]!.start, end: lastEnd, globals: negative })
+  }
+}
+
+function collectProgramMetadata(program: Program): { eagerCallbacks: WeakSet<Node>, calleeStarts: Set<number>, guards: GuardSpan[] } {
   const eagerCallbacks = new WeakSet<Node>()
   const calleeStarts = new Set<number>()
-  const guards: number[] = []
+  const guards: GuardSpan[] = []
+
+  const addGuard = (node: Node | null | undefined, globals: ReadonlySet<string>): void => {
+    if (node !== null && node !== undefined && globals.size > 0)
+      guards.push({ start: node.start, end: node.end, globals })
+  }
+
   walk(program, (node) => {
     if (node.type === 'CallExpression') {
       const callee = unwrapTsExpr(node.callee)
@@ -80,11 +173,38 @@ export function checkBrowserGlobals(program: Program, code: string, filename: st
         eagerCallbacks.add(unwrapTsExpr(node.arguments[0]))
     }
     else if (node.type === 'UnaryExpression' && node.operator === 'typeof' && node.argument.type === 'Identifier' && BROWSER_GLOBALS.has(node.argument.name)) {
-      guards.push(node.start)
+      guards.push({ start: node.argument.start, end: node.argument.end, globals: new Set([node.argument.name]) })
+    }
+    else if (node.type === 'IfStatement' || node.type === 'ConditionalExpression') {
+      const { positive, negative } = extractTypeofGuard(node.test)
+      addGuard(node.consequent, positive)
+      addGuard(node.alternate, negative)
+    }
+    else if (node.type === 'LogicalExpression') {
+      const { positive, negative } = extractTypeofGuard(node.left)
+      if (node.operator === '&&')
+        addGuard(node.right, positive)
+      else if (node.operator === '||')
+        addGuard(node.right, negative)
+    }
+    else if (node.type === 'BlockStatement' || node.type === 'Program') {
+      collectEarlyReturnGuards(node.body, guards)
     }
   })
-  // Code that checks `typeof window` (or another browser global) is written for both sides, so none of its reads is reported.
-  const isGuarded = (node: Node): boolean => guards.some(start => start >= node.start && start < node.end)
+
+  return { eagerCallbacks, calleeStarts, guards }
+}
+
+/** Warns on each browser global the module reads at its top level, or while one of its components renders, itself or through a top-level helper it calls. */
+export function checkBrowserGlobals(program: Program, code: string, filename: string, warnings: CompilerWarning[], jsxNodes?: WeakSet<Node>): void {
+  if (!MENTIONS_RE.test(code))
+    return
+  const shadowing = topLevelNames(program)
+  const helpers = topLevelFunctions(program)
+  const { eagerCallbacks, calleeStarts, guards } = collectProgramMetadata(program)
+
+  const isNameGuarded = (offset: number, name: string): boolean =>
+    guards.some(g => offset >= g.start && offset < g.end && (g.globals.has(name) || g.globals.has('window')))
 
   const readsOf = new Map<Node, Read[]>()
   const collect = (root: Node): Read[] => {
@@ -93,18 +213,21 @@ export function checkBrowserGlobals(program: Program, code: string, filename: st
       return known
     const reads: Read[] = []
     readsOf.set(root, reads)
-    if (isGuarded(root))
-      return reads
     walkScoped(root, {
       onFunction: fn => !eagerCallbacks.has(fn),
       onIdentifier: (id) => {
         if (BROWSER_GLOBALS.has(id.name) && !shadowing.has(id.name)) {
-          reads.push({ name: id.name, start: id.start })
+          if (!isNameGuarded(id.start, id.name))
+            reads.push({ name: id.name, start: id.start })
           return
         }
         const helper = calleeStarts.has(id.start) ? helpers.get(id.name) : undefined
-        if (helper !== undefined)
-          reads.push(...collect(helper))
+        if (helper !== undefined) {
+          for (const read of collect(helper)) {
+            if (!isNameGuarded(id.start, read.name))
+              reads.push(read)
+          }
+        }
       },
     })
     return reads
@@ -121,7 +244,7 @@ export function checkBrowserGlobals(program: Program, code: string, filename: st
   }
   report(collect(program), 'when the module loads')
   for (const [name, fn] of helpers) {
-    if (containsJsx(fn))
+    if (containsJsx(fn, jsxNodes))
       report(collect(fn), `while <${name}> renders`)
   }
 }

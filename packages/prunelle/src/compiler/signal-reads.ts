@@ -150,7 +150,7 @@ function bareSignal(expr: Node, lookup: SignalLookup): { name: string, start: nu
   if (node.type === 'ConditionalExpression')
     return bareSignal(node.test, lookup) ?? bareSignal(node.consequent, lookup) ?? bareSignal(node.alternate, lookup)
   if (node.type === 'UnaryExpression')
-    return bareSignal(node.argument, lookup)
+    return node.operator === 'typeof' || node.operator === 'void' ? undefined : bareSignal(node.argument, lookup)
   if (node.type === 'TemplateLiteral') {
     for (const part of node.expressions) {
       const found = bareSignal(part, lookup)
@@ -182,7 +182,7 @@ function jsxReads(node: Node): Node[] {
   return reads
 }
 
-// The expressions plain code tests: an if, a loop or a ternary condition, and the operand of `!`.
+// The expressions plain code tests or interpolates: an if/loop/ternary condition, a switch discriminant, template literal slots, and the operand of `!`.
 function codeTests(node: Node): Node[] {
   switch (node.type) {
     case 'IfStatement':
@@ -192,6 +192,10 @@ function codeTests(node: Node): Node[] {
       return [node.test]
     case 'ForStatement':
       return node.test === null ? [] : [node.test]
+    case 'SwitchStatement':
+      return [node.discriminant]
+    case 'TemplateLiteral':
+      return node.expressions
     case 'UnaryExpression':
       return node.operator === '!' ? [node.argument] : []
     default:

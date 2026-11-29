@@ -61,9 +61,9 @@ export const mail = createMailer({
 
 Send components directly with `await mail.send({ to, subject: 'Welcome!', body: <Welcome name="Ada" url="https://example.com" /> })`. Both `html` and a plain-text fallback are rendered automatically; Outlook MSO wrappers and `@media (prefers-color-scheme: dark)` styling are built into `Email`, `Section`, `Heading`, `Text`, `Button`, `Divider`, `Footer`, and `Link`.
 
-- **Transports (`MAIL_URL`)**: `smtp://[user:pass@]host[:port]` (STARTTLS + `AUTH PLAIN`/`LOGIN` on Bun sockets, zero npm deps), `smtps://[user:pass@]host[:port]`, `resend://<apiKey>`, and `postmark://<serverToken>`, or pass `smtp()`, `resend()`, `postmark()`, or `transportFromUrl()` explicitly.
+- **Transports (`MAIL_URL`)**: `smtp://[user:pass@]host[:port]` (STARTTLS + `AUTH PLAIN`/`LOGIN` on Bun sockets, zero npm deps; non-loopback SMTP refuses plaintext `AUTH` if `STARTTLS` is unavailable unless you explicitly opt in with `allowInsecureAuth: true` or `?allowInsecureAuth=true`), `smtps://[user:pass@]host[:port]`, `resend://<apiKey>`, and `postmark://<serverToken>`, or pass `smtp()`, `resend()`, `postmark()`, or `transportFromUrl()` explicitly.
 - **Retries**: `resend()` and `postmark()` retry `429`/`5xx` responses twice (`retries: 0` disables). When `@prunellejs/jobs` is also registered in `prunelle.config.ts`, failed sends enqueue a durable retry job keyed by `mail.id`.
-- **Dev outbox & previews**: Register `mail` in `prunelle.config.ts`. In development and tests, `/_pru/mail` lists both registered component previews (HTML + plain text) and sent messages in `mail.outbox`. In `NODE_ENV=production`, preview routes are never mounted and no outbox copy is kept in memory.
+- **Dev outbox & previews**: Register `mail` in `prunelle.config.ts`. `/_pru/mail` (and `/_pru/mail.json`) mount only in `prunelle dev` or tests (`NODE_ENV=test`), listing registered component previews (HTML + plain text) and sent messages in `mail.outbox`. Built servers outside tests never mount preview routes and keep no outbox copy in memory.
 
 ## `@prunellejs/icons`
 

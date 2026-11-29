@@ -29,6 +29,11 @@ export interface UseLiveOptions {
 const DEFAULT_BASE_DELAY_MS = 1_000
 const DEFAULT_MAX_DELAY_MS = 30_000
 const DEFAULT_MAX_RETRIES = 5
+const DEFAULT_INITIAL_MAX_RETRIES = 2
+
+function isPermanentHttpStatus(status: unknown): boolean {
+  return typeof status === 'number' && status >= 400 && status < 500 && status !== 408 && status !== 429
+}
 
 export function useLive<TMessage>(
   url: string,
@@ -40,6 +45,7 @@ export function useLive<TMessage>(
   let source: EventSource | undefined
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined
   let attempt = 0
+  let hasOpened = false
   let manuallyClosed = false
 
   const clearReconnectTimer = () => {
@@ -70,6 +76,7 @@ export function useLive<TMessage>(
     es.onopen = () => {
       if (source !== es || manuallyClosed)
         return
+      hasOpened = true
       attempt = 0
       status.value = 'open'
     }
@@ -78,16 +85,18 @@ export function useLive<TMessage>(
       if (source !== es || manuallyClosed)
         return
       const errStatus = (ev as { status?: unknown } | undefined)?.status
-      if (errStatus === 401 || errStatus === 403 || errStatus === 404) {
+      if (isPermanentHttpStatus(errStatus)) {
         es.close()
         source = undefined
         status.value = 'closed'
         return
       }
       if (es.readyState === EventSource.CLOSED) {
+        es.close()
         status.value = 'closed'
         source = undefined
-        if (attempt >= (options?.maxRetries ?? DEFAULT_MAX_RETRIES))
+        const maxRetries = options?.maxRetries ?? (hasOpened ? DEFAULT_MAX_RETRIES : DEFAULT_INITIAL_MAX_RETRIES)
+        if (attempt >= maxRetries)
           return
         const base = options?.baseDelayMs ?? DEFAULT_BASE_DELAY_MS
         const max = options?.maxDelayMs ?? DEFAULT_MAX_DELAY_MS

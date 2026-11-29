@@ -11,7 +11,7 @@ order: 3
 | :--- | :--- |
 | `prunelle new <dir> [--template minimal\|fullstack\|blog\|app] [--force]` | Scaffold a new project with `AGENTS.md`, `.mcp.json`, `prunelle/ts-plugin`, and `.gitignore`. |
 | `prunelle check [dir] [--no-typecheck] [--json] [--strict]` | Validate compiler rules, routes, links, forms vs. schemas, RGAA/RGPD/LCEN compliance, plugin checks, and TypeScript (`bun check` / `tsgo` / `tsc`). |
-| `prunelle inspect [dir] [--json]` | Statically list routes (groups, matchers, `cache`, `cacheable`), islands (trigger reason & `$hydrate`), actions, and plugin order without bundling. |
+| `prunelle inspect [dir] [--json]` | Statically list routes (groups, matchers, `cache`, accurate `autoPrerender`/`cacheable`), `statusPages`, `paramMatchers`, islands (trigger reason & `$hydrate`), actions, and plugin order without bundling. |
 | `prunelle docs <words...> [--json] [--limit <n>]` | Search `llms.txt` across `prunelle` and every installed `@prunellejs/*` package at their installed versions. |
 | `prunelle render <url> [-X method] [-d body] [-H header] [-b cookie] [-i] [--fresh]` | Render a route or API endpoint in-process via `testApp()` without binding a port or touching `dist/`. |
 | `prunelle mcp [dir] [--allow-write]` | Run the built-in stdio MCP server for coding agents (`check`, `inspect`, `build_analyze`, `build`, `render`, `docs`, `dev_errors`, and `prunelle://llms/*`). |
@@ -63,6 +63,7 @@ prunelle docs auth guard --json --limit 5
 - **Tools**: `check`, `inspect`, `build_analyze`, `build` (gated behind `--allow-write`), `render`, `docs`, and `dev_errors`.
 - **Resources**: `prunelle://llms/prunelle` and `prunelle://llms/@prunellejs/<name>` for every installed first-party package.
 - **Read-only by default**: Every path is confined to the project root, and tools that write build output to disk require starting `prunelle mcp --allow-write`.
+- **Fresh config on every call**: `prunelle mcp` reloads `prunelle.config.ts` fresh on every tool call so configuration edits take effect immediately without restarting the server.
 
 For exposing your app's own production `action()` handlers over HTTP, see [`@prunellejs/mcp`](/docs/plugins/mcp).
 
@@ -113,6 +114,7 @@ describe('app routes', () => {
 - `app.fetch(pathOrRequest, init?)`: Low-level request helper with cookie jar persistence.
 - `app.cookies` / `app.clearCookies()`: Inspect or reset cookies between test cases.
 - `app.errors`: Captures unhandled route, action, and plugin errors (`route GET /boom: message`).
+- `app.dispose()` / `await using app = await testApp(...)`: Runs plugin `onShutdown()` hooks and releases resources cleanly (supports explicit `await app.dispose()` or `Symbol.asyncDispose`).
 - **Isolated builds**: `testApp()` builds into `.prunelle-cache/test-*` (removed on exit) so tests never touch `dist/`. Pass `prebuilt: true` to reuse the latest build, `outDir` to build to a custom folder, or `dev: true` to return full dev error stacks in `500` responses.
 
 ### Unhandled errors & source maps
@@ -144,7 +146,8 @@ it('counts clicks', async () => {
 })
 ```
 
-- `browser.open(path, { reducedMotion? })`: Opens a fresh browser context and resolves once initial islands hydrate.
+- `browser.open(path, { reducedMotion? })`: Opens a fresh browser context and resolves once eager `load`/`client` islands hydrate (deferred `visible`, `idle`, `interaction`, and `media(...)` islands are left for the test to trigger).
+- `page.url`: Live getter reflecting the current browser URL across navigations and redirects.
 - `page.click(sel)`, `page.hover(sel)`, `page.fill(sel, value)`, `page.press(key)`, `page.text(sel)`: Drive and inspect the page (`press('Escape')`, `press('Tab')`, `press('ArrowRight')` exercise the browser's real keyboard pipeline).
 - `page.waitFor(sel | fn)` & `page.evaluate(fn)`: Wait on DOM state or evaluate expressions in the page.
 - `page.errors`: Collects page errors, `console.error` calls, and 4xx/5xx responses.

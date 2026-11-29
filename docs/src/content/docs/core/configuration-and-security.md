@@ -79,9 +79,13 @@ export default defineConfig({
 
 Passing a directive object merges onto `DEFAULT_CSP` (new `*-src` directives inherit `'self'` from `default-src` automatically, while `"'none'"` tightens a directive). Pass a full string to replace `DEFAULT_CSP` completely, or use `DEFAULT_CSP` and `extendCsp` from `prunelle/server`.
 
-## Reverse proxies (`trustProxy`)
+## Reverse proxies (`trustProxy`) & CSRF
 
 Forwarded headers (`X-Forwarded-Proto`, `X-Forwarded-Host`, `X-Forwarded-For`, and incoming `x-request-id`) are ignored unless `trustProxy` is set. Prunelle reads the right-most entries written by trusted hops so clients cannot spoof their IP or protocol. This governs `ctx.ip`, HTTPS cookie `Secure` flags, HSTS headers, and CSRF `Origin` checks.
+
+- **Safe-method CSRF allowlist**: `verifyOrigin()` skips CSRF verification only for `GET`, `HEAD`, and `OPTIONS`; every other HTTP method checks `Origin` / `Sec-Fetch-Site`. When `trustProxy` resolves a forwarded origin, only that forwarded origin (or `trustedOrigins`) is trusted.
+- **Standard API method exports**: File-based API routes only dispatch standard `HTTP_METHOD_EXPORTS` (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`).
+- **Cached-route private-read guard**: `prunelle check` and `prunelle build` walk cached routes, their ancestor layouts (including layout `load()`), and imported local modules to fail on reads of `ctx.cookies`, `ctx.locals`, `ctx.consent`, `ctx.ip`, `Cookie`/`Authorization` headers, `getActionError()`, or `<ConsentGate>`.
 
 ## Cookies
 

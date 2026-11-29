@@ -1003,9 +1003,10 @@ describe('reactivity regressions (#3628)', () => {
     const truncArr = store([1, 2, 3, 4])
     const s2 = effect(() => { void truncArr[2] })
     const s3 = effect(() => { void truncArr[3] })
+    expect(_storeDepsSize(truncArr)).toBe(2)
     s2()
     s3()
-    expect(_storeDepsSize(truncArr)).toBe(2)
+    expect(_storeDepsSize(truncArr)).toBe(0)
     truncArr.length = 1
     expect(_storeDepsSize(truncArr)).toBe(0)
 

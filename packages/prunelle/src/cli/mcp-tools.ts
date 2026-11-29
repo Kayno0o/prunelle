@@ -8,6 +8,7 @@ import { build } from '../build/index'
 import { isInside } from '../build/is-inside'
 import { processSuffix } from '../build/output'
 import { readDevErrorLog } from '../dev/error-log'
+import { loadConfig, runWithFreshConfig } from '../plugins/load'
 import { checkProject, diagnosticData } from './check'
 import { discoverLlmsDocs, searchLlmsDocs } from './docs'
 import { inspectProject } from './inspect'
@@ -282,6 +283,8 @@ async function runInspectTool(ctx: PrunelleMcpContext, args: Record<string, unkn
   const report = await inspectProject(targetDir)
   return jsonResult({
     routes: report.routes,
+    statusPages: report.statusPages,
+    paramMatchers: report.paramMatchers,
     islands: report.islands,
     actions: report.actions,
     plugins: report.plugins,
@@ -329,8 +332,11 @@ async function runBuildAnalyzeTool(ctx: PrunelleMcpContext, args: Record<string,
   }
   finally {
     rmSync(tempOutDir, { recursive: true, force: true })
-    if (!cacheExisted && existsSync(cacheDir) && readdirSync(cacheDir).length === 0)
-      rmSync(cacheDir, { recursive: true, force: true })
+    if (!cacheExisted && existsSync(cacheDir)) {
+      const remaining = readdirSync(cacheDir)
+      if (remaining.every(name => name === '.gitignore' || name.startsWith('brotli-')))
+        rmSync(cacheDir, { recursive: true, force: true })
+    }
   }
 }
 
@@ -351,9 +357,12 @@ async function runBuildTool(ctx: PrunelleMcpContext, args: Record<string, unknow
     autoPrerender,
     ...(wantReport ? { onAnalyze: (r: BundleReport) => { report = r } } : {}),
   })
+  const resolvedOutDir = explicitOutDir !== undefined
+    ? explicitOutDir
+    : resolve(targetDir, (await loadConfig(targetDir, { fresh: true })).outDir ?? 'dist')
   return jsonResult({
     ok: true,
-    outDir: explicitOutDir !== undefined ? relPosix(targetDir, explicitOutDir) : 'dist',
+    outDir: relPosix(targetDir, resolvedOutDir),
     routes: manifest.routes.map(r => r.path),
     routeCount: manifest.routes.length,
     assetCount: manifest.assets.length,
@@ -381,6 +390,7 @@ async function runRenderTool(ctx: PrunelleMcpContext, args: Record<string, unkno
     headers: result.headers,
     setCookies: result.setCookies,
     body: result.body,
+    ...(result.isBinary === true ? { isBinary: true, encoding: 'base64' } : {}),
     reusedBuild: result.reusedBuild,
     errors: result.errors,
   })
@@ -447,7 +457,7 @@ export async function callPrunelleTool(ctx: PrunelleMcpContext, name: string, ra
     throw new Error(`Unknown tool: ${name}`)
   try {
     const args = asArgsRecord(rawArgs)
-    return await handler(ctx, args)
+    return await runWithFreshConfig(() => handler(ctx, args))
   }
   catch (err) {
     return errorResult(err instanceof Error ? err.message : String(err))

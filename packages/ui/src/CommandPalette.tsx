@@ -3,7 +3,7 @@
 
 import type { Signal } from 'prunelle'
 import { computed, effect, onMount, signal } from 'prunelle'
-import { findFirstEnabledIndex, handleListKeyDown, isDialogBackdropClick, nextUiId, syncDialogOpen } from './behaviors'
+import { findFirstEnabledIndex, handleListKeyDown, isDialogBackdropClick, navigateSafeHref, nextUiId, syncDialogOpen } from './behaviors'
 
 export interface CommandItem {
   id: string
@@ -97,7 +97,7 @@ function selectCommandItem(item: CommandItem, isOpen: Signal<boolean>, onSelect?
   item.onSelect?.()
   onSelect?.(item.id)
   if (item.href)
-    window.location.assign(item.href)
+    navigateSafeHref(item.href)
 }
 
 export function CommandPalette(props: CommandPaletteProps) {
@@ -195,7 +195,7 @@ export function CommandPalette(props: CommandPaletteProps) {
               aria-label={inputLabel}
               aria-expanded={isOpen.value ? 'true' : 'false'}
               aria-autocomplete="list"
-              aria-controls={listId}
+              aria-controls={filtered.value.length > 0 ? listId : undefined}
               aria-activedescendant={activeOptionId()}
               placeholder={placeholder}
               value={query.value}
@@ -219,34 +219,37 @@ export function CommandPalette(props: CommandPaletteProps) {
               }}
             />
           </div>
-          <div id={listId} data-part="list" role="listbox" aria-label={inputLabel}>
-            {filtered.value.map((item, idx) => (
-              <button
-                key={item.id}
-                id={optionId(idx)}
-                type="button"
-                role="option"
-                tabindex={-1}
-                disabled={item.disabled}
-                aria-disabled={item.disabled ? 'true' : undefined}
-                data-part="item"
-                data-highlighted={activeIdx.value === idx ? 'true' : undefined}
-                aria-selected={activeIdx.value === idx ? 'true' : 'false'}
-                onMouseEnter={() => {
-                  if (!item.disabled)
-                    activeIdx.value = idx
-                }}
-                onClick={() => runItem(item)}
-              >
-                <span data-part="item-label">{item.label}</span>
-                {item.description && <span data-part="item-description">{item.description}</span>}
-                {item.shortcut && <kbd data-part="kbd">{item.shortcut}</kbd>}
-              </button>
-            ))}
-          </div>
-          {filtered.value.length === 0 && (
-            <p data-part="empty">{emptyLabel}</p>
-          )}
+          {filtered.value.length > 0
+            ? (
+                <div id={listId} data-part="list" role="listbox" aria-label={inputLabel}>
+                  {filtered.value.map((item, idx) => (
+                    <button
+                      key={item.id}
+                      id={optionId(idx)}
+                      type="button"
+                      role="option"
+                      tabindex={-1}
+                      disabled={item.disabled}
+                      aria-disabled={item.disabled ? 'true' : undefined}
+                      data-part="item"
+                      data-highlighted={activeIdx.value === idx ? 'true' : undefined}
+                      aria-selected={activeIdx.value === idx ? 'true' : 'false'}
+                      onMouseEnter={() => {
+                        if (!item.disabled)
+                          activeIdx.value = idx
+                      }}
+                      onClick={() => runItem(item)}
+                    >
+                      <span data-part="item-label">{item.label}</span>
+                      {item.description && <span data-part="item-description">{item.description}</span>}
+                      {item.shortcut && <kbd data-part="kbd">{item.shortcut}</kbd>}
+                    </button>
+                  ))}
+                </div>
+              )
+            : (
+                <p data-part="empty">{emptyLabel}</p>
+              )}
           <div class="kui-sr-only" role="status" aria-live="polite" aria-atomic="true">
             {statusText()}
           </div>

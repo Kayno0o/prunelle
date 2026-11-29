@@ -49,11 +49,10 @@ function insertRow<T>(parent: Node, row: Row<T>, anchor: Node | null): void {
     parent.insertBefore(list[i]!, anchor)
 }
 
-function removeRow<T>(parent: Node, row: Row<T>): void {
+function removeRow<T>(row: Row<T>): void {
   const list = row.nodes
   if (list === undefined) {
-    if (row.node !== null)
-      parent.removeChild(row.node)
+    row.node?.parentNode?.removeChild(row.node)
     return
   }
   const first = list[0]!
@@ -85,11 +84,12 @@ type RenderRow<T> = (item: Signal<T>, index?: Signal<number>) => Node | Document
 
 
 // While hydrating, a row that rendered no node of its own takes the server nodes the cursor moved over since `before`.
-function adoptRowNodes<T>(parent: Node, marker: Node | null, row: Row<T>, before: Node | null): void {
+function adoptRowNodes<T>(parent: Node, marker: Node | null, row: Row<T>, before: Node | null, prevSib: Node | null): void {
   const afterCursor = hydrateCursor()
   if (row.node === null && before !== null && before !== afterCursor) {
+    const start = before.parentNode === parent ? before : prevSib !== null ? prevSib.nextSibling : parent.firstChild
     const claimed: Node[] = []
-    for (let n: Node | null = before; n !== null && n !== afterCursor; n = n.nextSibling) {
+    for (let n: Node | null = start; n !== null && n !== afterCursor && n !== marker; n = n.nextSibling) {
       if (n.nodeType === 8 && (n as Comment).data === 'k]')
         break
       claimed.push(n)
@@ -129,8 +129,9 @@ function createRows<T>(parent: Node, marker: Node | null, items: readonly T[], n
   if (claimLoop(parent, () => {
     for (let i = 0; i < items.length; i++) {
       const before = hydrateCursor()
+      const prevSib = before?.previousSibling ?? null
       const row = newRow(items[i]!, i)
-      adoptRowNodes(parent, marker, row, before)
+      adoptRowNodes(parent, marker, row, before, prevSib)
       created[i] = row
     }
     end = hydrateCursor()
@@ -239,7 +240,7 @@ export function loop<T>(
         }
         else {
           for (let i = 0; i < prevLen; i++)
-            removeRow(parent, rows[i]!)
+            removeRow(rows[i]!)
         }
         rows = []
         return
@@ -309,7 +310,7 @@ export function loop<T>(
         for (let i = start; i < oldEnd; i++) {
           const row = rows[i]!
           disposeOwner(row.owner)
-          removeRow(parent, row)
+          removeRow(row)
         }
         rows = keepEnds(rows, start, oldEnd, newEnd, nextLen)
         return
@@ -364,7 +365,7 @@ export function loop<T>(
         if (used[i - start] === 0) {
           const row = rows[i]!
           disposeOwner(row.owner)
-          removeRow(parent, row)
+          removeRow(row)
         }
       }
 

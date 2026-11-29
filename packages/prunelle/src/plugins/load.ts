@@ -2,20 +2,36 @@
 
 import type { AppRuntimeContext } from './context'
 import type { PrunelleConfig } from './types'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { existsSync, readFileSync } from 'node:fs'
-import { join, relative, resolve } from 'node:path'
+import { join, relative, resolve, sep } from 'node:path'
 import { assertKnownConfigKeys } from './config'
 import { createAppContext, getAppContext, runWithAppContext } from './context'
 
 let configReloadSeq = 0
+const PRUNELLE_SRC_DIR = resolve(import.meta.dir, '..')
+const freshConfigStorage = new AsyncLocalStorage<boolean>()
 
-// In dev the query follows the file content: a save elsewhere reuses the loaded config and its plugin instances instead of re-running every factory.
-function configSpecifier(configPath: string, fresh: boolean, isDev: boolean): string {
+/** Runs `fn` with every nested `loadConfig()` bypassing Bun's module cache (used by long-lived processes such as `prunelle mcp`). */
+export function runWithFreshConfig<T>(fn: () => T): T {
+  return freshConfigStorage.run(true, fn)
+}
+
+function evictLocalConfigImports(absRoot: string): void {
+  const rootPrefix = absRoot.endsWith(sep) ? absRoot : `${absRoot}${sep}`
+  const pruPrefix = PRUNELLE_SRC_DIR.endsWith(sep) ? PRUNELLE_SRC_DIR : `${PRUNELLE_SRC_DIR}${sep}`
+  const nmSegment = `${sep}node_modules${sep}`
+  for (const cached of Object.keys(require.cache)) {
+    if (cached.startsWith(rootPrefix) && !cached.includes(nmSegment) && !cached.startsWith(pruPrefix))
+      delete require.cache[cached]
+  }
+}
+
+// Query follows file content so unchanged configs reuse loaded plugin instances while edits reload immediately; `fresh` forces a new evaluation.
+function configSpecifier(configPath: string, fresh: boolean): string {
   if (fresh)
     return `${configPath}?v=fresh-${++configReloadSeq}`
-  if (isDev)
-    return `${configPath}?v=${Bun.hash(readFileSync(configPath)).toString(36)}`
-  return configPath
+  return `${configPath}?v=${Bun.hash(readFileSync(configPath)).toString(36)}`
 }
 
 export async function loadConfig(
@@ -29,7 +45,10 @@ export async function loadConfig(
   const active = options?.appContext ?? getAppContext()
   const isDev = options?.dev ?? active?.dev ?? (process.env.PRUNELLE_DEV === '1')
   const resolvedNodeEnv = options?.nodeEnv ?? active?.nodeEnv
-  const spec = configSpecifier(configPath, options?.fresh === true, isDev)
+  const isFresh = options?.fresh ?? (freshConfigStorage.getStore() === true)
+  if (isFresh)
+    evictLocalConfigImports(absRoot)
+  const spec = configSpecifier(configPath, isFresh)
   const ctx = active !== undefined && active.root === absRoot
     ? active
     : createAppContext({

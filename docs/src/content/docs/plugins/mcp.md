@@ -110,13 +110,17 @@ Clients that load every MCP tool up front pay your whole `tools/list` on every t
 - Prefer one tool with an enum `op` / `kind` parameter over several near-identical tools.
 - Use `schemas` + `schemaRef` whenever two or more tools share a large nested object.
 
-## Bearer token security
+## Bearer token, origin & rate-limit security
 
 | State | HTTP response |
 | :--- | :--- |
 | Token unconfigured, missing env var, or missing file | `404 Not Found` (endpoint hidden) |
+| Untrusted browser `Origin` header | `403 Forbidden` |
 | Missing or invalid `Authorization: Bearer <token>` | `401 Unauthorized` (`WWW-Authenticate: Bearer`) |
 | Valid token (constant-time SHA-256 comparison) | `200 OK` JSON-RPC 2.0 (`202 Accepted` on notifications) |
+
+- **Origin validation**: Requests carrying a browser `Origin` header are checked against the server's same origin (or `trustedOrigins` in `prunelle.config.ts`). Non-browser clients omitting `Origin` pass through to bearer-token verification.
+- **Batch-aware rate limiting**: The endpoint ships with a default `120/min` per-IP rate limit (`rateLimit: { max, windowMs, key? } | false`), and JSON-RPC batches consume **1 rate-limit token per call** so batching cannot bypass throttling.
 
 <Callout title="Works cleanly in --compile binaries" tone="info">
 Because `@prunellejs/mcp` reads `token: { env: '...' }` or `token: { file: '...' }` at request time, secrets are never baked into your standalone binary and can be rotated on disk without rebuilding.

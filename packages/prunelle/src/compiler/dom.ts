@@ -12,9 +12,9 @@ import type {
 } from 'oxc-parser'
 import type { ModuleAnalysis } from './analyze'
 import type { WalkItem } from './emit'
-import type { HydrationMarker, MapCallMatch } from './shared'
+import type { ExprContext, HydrationMarker, MapCallMatch } from './shared'
 
-import { analyzeModule, loadDeclarations, parseTsx } from './analyze'
+import { analyzeModule, getExprContext, loadDeclarations, parseTsx } from './analyze'
 import { walk } from './ast'
 import { createDevSourceAttr } from './dev-source'
 import { collectStaticStyleNames, compileElementAttributes, compileRawTextChildren, formatSetTextOp, resolveComponentCallee } from './dom-attrs'
@@ -25,7 +25,6 @@ import { extractBlockKeyExpr, extractKeyExpr, literalArrayConsts, rewriteFreeIde
 import {
   cleanJsxText,
   containsJsx,
-  createExprContext,
   decodeHtmlEntities,
   escapeStaticText,
   filterMeaningfulChildren,
@@ -50,6 +49,502 @@ export interface CompileDomResult {
   analysis: ModuleAnalysis
 }
 
+const SUB_VAR_RE = /__SUB_\d+/g
+
+interface DomCompilerCtx {
+  code: string
+  analysis: ModuleAnalysis
+  jsxNodes: WeakSet<Node>
+  exprContext: ExprContext
+  staticArrays: ReadonlySet<string>
+  staticStyleNames: ReadonlySet<string>
+  devSrc: (el: JSXElement, tag: string) => string
+  templates: { name: string, html: string, isSvg?: boolean }[]
+  delegatedEvents: Set<string>
+  svgDepth: number
+  use: (name: string) => string
+  freshVar: (prefix?: string) => string
+  nextVarId: () => number
+  compileExpression: (node: Node, scopeRewrites: ReadonlyMap<string, string>) => string
+  compileLoopRow: ReturnType<typeof createPropCompiler>['compileLoopRow']
+  withPrelude: ReturnType<typeof createPropCompiler>['withPrelude']
+}
+
+interface ElementTreeState {
+  ops: string[]
+  walkPlan: WalkItem[]
+  childRefs: Map<string, string>
+  textSlotsByParent: Map<string, Set<number>>
+  rangeSlotsByParent: Map<string, Set<number>>
+  varAliases: Map<string, string>
+}
+
+function addSlot(map: Map<string, Set<number>>, parentVar: string, idx: number): void {
+  let s = map.get(parentVar)
+  if (s === undefined) {
+    s = new Set()
+    map.set(parentVar, s)
+  }
+  s.add(idx)
+}
+
+function remapSlotMap(map: Map<string, Set<number>>, aliases: ReadonlyMap<string, string>): void {
+  if (map.size === 0)
+    return
+  const moved: [string, string, Set<number>][] = []
+  for (const [k, v] of map) {
+    const target = aliases.get(k)
+    if (target !== undefined)
+      moved.push([k, target, v])
+  }
+  for (const [from, to, v] of moved) {
+    map.delete(from)
+    map.set(to, v)
+  }
+}
+
+function resolveElementAliases(tree: ElementTreeState): void {
+  const { varAliases, walkPlan, ops, textSlotsByParent, rangeSlotsByParent } = tree
+  if (varAliases.size === 0)
+    return
+  for (let i = 0; i < walkPlan.length; i++) {
+    const item = walkPlan[i]!
+    const mapped = varAliases.get(item.parentVar)
+    if (mapped !== undefined)
+      item.parentVar = mapped
+  }
+  remapSlotMap(textSlotsByParent, varAliases)
+  remapSlotMap(rangeSlotsByParent, varAliases)
+  const replaceFn = (match: string): string => varAliases.get(match) ?? match
+  for (let i = 0; i < ops.length; i++) {
+    const op = ops[i]!
+    if (op.includes('__SUB_'))
+      ops[i] = op.replace(SUB_VAR_RE, replaceFn)
+  }
+}
+
+function requestTreeChild(ctx: DomCompilerCtx, tree: ElementTreeState, parentVar: string, index: number): string {
+  const key = `${parentVar}:${index}`
+  const existing = tree.childRefs.get(key)
+  if (existing !== undefined)
+    return existing
+  const v = ctx.freshVar('_e')
+  tree.childRefs.set(key, v)
+  tree.walkPlan.push({ parentVar, index, varName: v })
+  return v
+}
+
+function compileComponentCall(ctx: DomCompilerCtx, node: JSXElement, scopeRewrites: ReadonlyMap<string, string>): string {
+  const tag = jsxTagName(node.openingElement.name)
+  // `Catch` itself stays server-side, so the `prunelle` an island imports does not pull the DOM runtime into every client build.
+  const callee = resolvePrunelleTag(tag, ctx.analysis.imports) === 'Catch' ? ctx.use('catchBoundary') : resolveComponentCallee(tag, scopeRewrites)
+  const attrs = node.openingElement.attributes
+  const hasSpread = attrs.some(a => a.type === 'JSXSpreadAttribute')
+  const segments: string[] = []
+  let currentObj: string[] = []
+
+  const flushObj = () => {
+    if (currentObj.length > 0) {
+      segments.push(`{ ${currentObj.join(', ')} }`)
+      currentObj = []
+    }
+  }
+
+  for (const attr of attrs) {
+    if (attr.type === 'JSXSpreadAttribute') {
+      flushObj()
+      segments.push(`(${ctx.compileExpression(attr.argument, scopeRewrites)})`)
+      continue
+    }
+    const name = jsxTagName(attr.name)
+    if (name === 'key' || name === '$hydrate')
+      continue
+
+    const propKey = /^[A-Za-z_$][\w$]*$/.test(name) ? name : JSON.stringify(name)
+    if (attr.value === null) {
+      currentObj.push(`${propKey}: true`)
+    }
+    else if (attr.value.type === 'Literal') {
+      currentObj.push(`${propKey}: ${JSON.stringify(attr.value.value)}`)
+    }
+    else if (attr.value.type === 'JSXExpressionContainer' && attr.value.expression.type !== 'JSXEmptyExpression') {
+      const expr = attr.value.expression
+      const exprCode = ctx.compileExpression(expr, scopeRewrites)
+      // Reactive getter for dynamic expressions; plain property for identifiers, constant literals/collections, and inline functions.
+      if (isStaticPropExpr(expr, scopeRewrites))
+        currentObj.push(`${propKey}: ${exprCode}`)
+      else
+        currentObj.push(`get ${propKey}() { return ${exprCode} }`)
+    }
+  }
+
+  const meaningful = filterMeaningfulChildren(node.children)
+  if (meaningful.length === 1) {
+    const child = meaningful[0]!
+    if (child.type === 'JSXText')
+      currentObj.push(`children: ${JSON.stringify(decodeHtmlEntities(cleanJsxText(child.value)))}`)
+    else if (isJsxNode(child))
+      currentObj.push(`get children() { return ${compileRootJsx(ctx, child, scopeRewrites)} }`)
+    else if (child.type === 'JSXExpressionContainer' && child.expression.type !== 'JSXEmptyExpression')
+      currentObj.push(`get children() { return ${matchJsxMapCall(child.expression, ctx.jsxNodes) !== undefined ? compileFragmentChildren(ctx, node.children, scopeRewrites) : ctx.compileExpression(child.expression, scopeRewrites)} }`)
+  }
+  else if (meaningful.length > 1) {
+    currentObj.push(`get children() { return ${compileFragmentChildren(ctx, node.children, scopeRewrites)} }`)
+  }
+
+  flushObj()
+
+  if (!hasSpread)
+    return `${callee}(${segments[0] ?? '{}'})`
+  if (segments.length === 1)
+    return `${callee}(${segments[0]!})`
+  return `${callee}(${ctx.use('mergeProps')}(${segments.join(', ')}))`
+}
+
+/** Compiles a `.map()` JSX loop into either `__eachStatic` or keyed `__loop`, reusable for both element children and fragments. */
+function compileLoopCall(
+  ctx: DomCompilerCtx,
+  match: MapCallMatch,
+  scopeRewrites: ReadonlyMap<string, string>,
+  skipArg = '',
+): { isStatic: boolean, call: (p: string, a: string) => string } {
+  const eachCode = ctx.compileExpression(match.target, scopeRewrites)
+  const params = match.params
+  const firstParam = params[0]
+  const secondParam = params[1]
+  const idxParam = secondParam?.type === 'Identifier'
+    ? secondParam.name
+    : secondParam?.type === 'AssignmentPattern' && secondParam.left.type === 'Identifier'
+      ? secondParam.left.name
+      : undefined
+
+  // Fast path: a const array literal (e.g. `NAV.map(...)`) renders once through `eachStatic`.
+  const isStaticArr = match.target.type === 'Identifier' && ctx.staticArrays.has(match.target.name) && !scopeRewrites.has(match.target.name)
+  if (isStaticArr) {
+    const rawParams = compileParamList(ctx.code, params, scopeRewrites, ctx.compileExpression)
+    const shadowed = withoutBindings(scopeRewrites, params)
+    const rowBody = match.isJsxBody ? compileRootJsx(ctx, match.body as JSXElement | JSXFragment, shadowed) : ctx.compileExpression(match.body, shadowed)
+    return {
+      isStatic: true,
+      call: (p, a) => `${ctx.use('eachStatic')}(${p}, ${a}, ${eachCode}, (${rawParams}) => ${rowBody}${skipArg})`,
+    }
+  }
+
+  const keyAst = match.isJsxBody ? extractKeyExpr(match.body) : extractBlockKeyExpr(match.body as BlockStatement)
+  const rowSig = ctx.freshVar('_r')
+  const idxSig = idxParam !== undefined ? ctx.freshVar('_i') : undefined
+  const keyRewrites = withoutBindings(scopeRewrites, params)
+  const { keyFn, rowRewrites, prelude } = ctx.compileLoopRow({ firstParam, idxParam, keyAst, rowSig, scopeRewrites, keyRewrites })
+  if (idxParam !== undefined && idxSig !== undefined)
+    rowRewrites.set(idxParam, `${idxSig}.value`)
+
+  const rawRowBody = match.isJsxBody ? compileRootJsx(ctx, match.body as JSXElement | JSXFragment, rowRewrites) : ctx.compileExpression(match.body, rowRewrites)
+  const rowBody = ctx.withPrelude(rawRowBody, match.body, prelude)
+  const rowParams = idxSig !== undefined ? `${rowSig}, ${idxSig}` : rowSig
+  return {
+    isStatic: false,
+    call: (p, a) => `${ctx.use('loop')}(${p}, ${a}, () => ${eachCode}, ${keyFn}, (${rowParams}) => ${rowBody}${skipArg})`,
+  }
+}
+
+function emitTextSlotOp(
+  ctx: DomCompilerCtx,
+  tree: ElementTreeState,
+  elVar: string,
+  domIndex: number,
+  marker: HydrationMarker,
+  open: string,
+  close: string,
+  exprCode: string,
+  expr: Node,
+  scopeRewrites: ReadonlyMap<string, string>,
+): { html: string, nextIndex: number } {
+  const txtVar = ctx.freshVar('_txt')
+  let html: string
+  let nextIndex: number
+  if (marker === 'none') {
+    html = ' '
+    nextIndex = domIndex + 1
+    tree.ops.push(`const ${txtVar} = ${ctx.use('firstText')}(${elVar});`)
+  }
+  else {
+    const markerVar = requestTreeChild(ctx, tree, elVar, domIndex)
+    if (marker === 'text') {
+      html = `${open} ${close}`
+      addSlot(tree.textSlotsByParent, elVar, domIndex + 1)
+      nextIndex = domIndex + 3
+    }
+    else {
+      html = `${open} `
+      nextIndex = domIndex + 2
+    }
+    tree.ops.push(`const ${txtVar} = ${ctx.use('textAfter')}(${markerVar});`)
+  }
+  tree.ops.push(formatSetTextOp(txtVar, exprCode, expr, scopeRewrites, ctx.use))
+  return { html, nextIndex }
+}
+
+function buildElementHtml(
+  ctx: DomCompilerCtx,
+  tree: ElementTreeState,
+  el: JSXElement,
+  elVar: string,
+  scopeRewrites: ReadonlyMap<string, string>,
+): string {
+  const tag = jsxTagName(el.openingElement.name)
+  const rawTextTag = RAW_TEXT_ELEMENTS.has(tag) ? tag as 'style' | 'script' : undefined
+  const postChildOps: string[] = []
+  const attrHtml = compileElementAttributes({
+    el,
+    tag,
+    elVar,
+    scopeRewrites,
+    staticStyleNames: ctx.staticStyleNames,
+    ops: tree.ops,
+    postChildOps,
+    delegatedEvents: ctx.delegatedEvents,
+    use: ctx.use,
+    freshVar: ctx.freshVar,
+    compileExpression: ctx.compileExpression,
+  })
+
+  let html = `<${tag}${ctx.devSrc(el, tag)}${attrHtml}>`
+  if (VOID_ELEMENTS.has(tag))
+    return html
+
+  if (rawTextTag !== undefined) {
+    html += compileRawTextChildren(el, rawTextTag, elVar, scopeRewrites, tree.ops, ctx.use, ctx.compileExpression)
+    return `${html}</${tag}>`
+  }
+
+  const planned = planChildSlots(el.children, { jsxNodes: ctx.jsxNodes, exprContext: ctx.exprContext })
+  let domIndex = 0
+  let prevWasStaticText = false
+
+  const claimRangeAnchor = (marker: HydrationMarker, open: string, close: string): string => {
+    if (marker !== 'range')
+      return 'null'
+    const v = requestTreeChild(ctx, tree, elVar, domIndex)
+    html += open + close
+    addSlot(tree.rangeSlotsByParent, elVar, domIndex + 1)
+    domIndex += 2
+    return v
+  }
+
+  const emitInsert = (valueCode: string, marker: HydrationMarker, open: string, close: string): void => {
+    if (marker === 'none') {
+      tree.ops.push(`${ctx.use('insert')}(${elVar}, () => ${valueCode}, null, null);`)
+    }
+    else if (marker === 'range-open') {
+      const startVar = requestTreeChild(ctx, tree, elVar, domIndex)
+      html += open
+      domIndex++
+      tree.ops.push(`${ctx.use('insert')}(${elVar}, () => ${valueCode}, null, ${startVar});`)
+    }
+    else {
+      const startVar = requestTreeChild(ctx, tree, elVar, domIndex)
+      const endVar = requestTreeChild(ctx, tree, elVar, domIndex + 1)
+      html += open + close
+      addSlot(tree.rangeSlotsByParent, elVar, domIndex + 1)
+      domIndex += 2
+      tree.ops.push(`${ctx.use('insert')}(${elVar}, () => ${valueCode}, ${endVar}, ${startVar});`)
+    }
+  }
+
+  const prevSvgDepth = ctx.svgDepth
+  if (tag === 'svg')
+    ctx.svgDepth = 1
+  else if (tag === 'foreignObject' || tag === 'math')
+    ctx.svgDepth = 0
+
+  try {
+    for (const { slot, marker, open, close, nodeCapable } of planned) {
+      if (slot.kind === 'static-text') {
+        html += escapeStaticText(slot.fromLiteral ? slot.text : decodeHtmlEntities(slot.text))
+        if (!prevWasStaticText) {
+          domIndex++
+          prevWasStaticText = true
+        }
+        continue
+      }
+
+      prevWasStaticText = false
+
+      if (slot.kind === 'element') {
+        const subOpsBefore = tree.ops.length
+        const subWalkBefore = tree.walkPlan.length
+        const placeholderVar = `__SUB_${ctx.nextVarId()}`
+        const subHtml = buildElementHtml(ctx, tree, slot.node, placeholderVar, scopeRewrites)
+        if (tree.ops.length > subOpsBefore || tree.walkPlan.length > subWalkBefore)
+          tree.varAliases.set(placeholderVar, requestTreeChild(ctx, tree, elVar, domIndex))
+        html += subHtml
+        domIndex++
+        continue
+      }
+
+      if (slot.kind === 'component' || slot.kind === 'fragment') {
+        const renderedCode = slot.kind === 'component'
+          ? compileComponentCall(ctx, slot.node, scopeRewrites)
+          : compileRootJsx(ctx, slot.node, scopeRewrites)
+        emitInsert(renderedCode, marker, open, close)
+        continue
+      }
+
+      if (slot.kind === 'loop') {
+        const anchorVar = claimRangeAnchor(marker, open, close)
+        const skipArg = marker === 'none' && domIndex > 0 ? `, ${domIndex}` : ''
+        const compiled = compileLoopCall(ctx, slot.match, scopeRewrites, skipArg)
+        tree.ops.push(`${compiled.call(elVar, anchorVar)};`)
+        continue
+      }
+
+      if (slot.kind === 'and-show') {
+        const anchorVar = claimRangeAnchor(marker, open, close)
+        const whenCode = ctx.compileExpression(slot.expr.left, scopeRewrites)
+        const trueCode = compileRootJsx(ctx, slot.right, scopeRewrites)
+        tree.ops.push(`${ctx.use('show')}(${elVar}, ${anchorVar}, () => ${whenCode}, () => ${trueCode});`)
+        continue
+      }
+
+      if (slot.kind === 'ternary-show') {
+        const anchorVar = claimRangeAnchor(marker, open, close)
+        const whenCode = ctx.compileExpression(slot.expr.test, scopeRewrites)
+        const trueCode = isJsxNode(slot.cons) ? compileRootJsx(ctx, slot.cons, scopeRewrites) : ctx.compileExpression(slot.cons, scopeRewrites)
+        const falseCode = isJsxNode(slot.alt) ? compileRootJsx(ctx, slot.alt, scopeRewrites) : ctx.compileExpression(slot.alt, scopeRewrites)
+        tree.ops.push(`${ctx.use('show')}(${elVar}, ${anchorVar}, () => ${whenCode}, () => ${trueCode}, () => ${falseCode});`)
+        continue
+      }
+
+      const exprCode = ctx.compileExpression(slot.expr, scopeRewrites)
+      if (nodeCapable) {
+        emitInsert(exprCode, marker, open, close)
+      }
+      else {
+        const res = emitTextSlotOp(ctx, tree, elVar, domIndex, marker, open, close, exprCode, slot.expr, scopeRewrites)
+        html += res.html
+        domIndex = res.nextIndex
+      }
+    }
+  }
+  finally {
+    ctx.svgDepth = prevSvgDepth
+  }
+
+  for (const op of postChildOps)
+    tree.ops.push(op)
+
+  return `${html}</${tag}>`
+}
+
+function compileElementTree(ctx: DomCompilerCtx, rootEl: JSXElement, scopeRewrites: ReadonlyMap<string, string>): string {
+  const rootVar = ctx.freshVar('_e')
+  const tree: ElementTreeState = {
+    ops: [],
+    walkPlan: [],
+    childRefs: new Map(),
+    textSlotsByParent: new Map(),
+    rangeSlotsByParent: new Map(),
+    varAliases: new Map(),
+  }
+
+  const html = buildElementHtml(ctx, tree, rootEl, rootVar, scopeRewrites)
+  resolveElementAliases(tree)
+
+  const rootTag = jsxTagName(rootEl.openingElement.name)
+  const tmplName = `_t${ctx.templates.length}`
+  const isSvg = ctx.svgDepth > 0 ? rootTag !== 'svg' : SVG_CHILD_TAGS.has(rootTag)
+  ctx.templates.push({ name: tmplName, html, isSvg })
+
+  const walkStmts = emitWalkStatements(rootVar, tree.walkPlan, tree.textSlotsByParent, tree.rangeSlotsByParent, ctx.use)
+  if (walkStmts.length === 0 && tree.ops.length === 0)
+    return `${tmplName}()`
+
+  return `(() => { const ${rootVar} = ${tmplName}(); ${walkStmts.join(' ')} ${tree.ops.join(' ')} return ${rootVar}; })()`
+}
+
+function compileFragmentChildren(ctx: DomCompilerCtx, children: readonly JSXChild[], scopeRewrites: ReadonlyMap<string, string>): string {
+  const planned = planChildSlots(children, { jsxNodes: ctx.jsxNodes, exprContext: ctx.exprContext, inFragment: true })
+  if (planned.length === 0)
+    return 'null'
+
+  const hasSiblings = planned.length > 1
+  // Coalesce consecutive static-text slots (e.g. `<>a{"b"}c</>`) so DOM matches the single merged SSR text node.
+  const items: string[] = []
+  let pendingStatic: string | undefined
+  const flushStatic = () => {
+    if (pendingStatic !== undefined) {
+      items.push(`${ctx.use('fragText')}(${JSON.stringify(pendingStatic)})`)
+      pendingStatic = undefined
+    }
+  }
+
+  const emitFragRangeOp = (hydrateCall: string, mountCall: string, needsRemoveChild: boolean): string => {
+    const removeProp = needsRemoveChild ? ', removeChild: (n) => n.parentNode && n.parentNode.removeChild(n)' : ''
+    return `(() => { const _s = ${ctx.use('claimRange')}(); if (_s !== null) { ${hydrateCall}; return null; } const _f = document.createDocumentFragment(); _f.appendChild(document.createComment("")); const _m = _f.appendChild(document.createComment("")); const _p = { insertBefore: (n, r) => (_m.parentNode || _f).insertBefore(n, r)${removeProp} }; ${mountCall}; return _f; })()`
+  }
+
+  for (const { slot, marker } of planned) {
+    if (slot.kind === 'static-text') {
+      const decoded = slot.fromLiteral ? slot.text : decodeHtmlEntities(slot.text)
+      pendingStatic = pendingStatic === undefined ? decoded : pendingStatic + decoded
+      continue
+    }
+    flushStatic()
+
+    if (slot.kind === 'element') {
+      items.push(compileRootJsx(ctx, slot.node, scopeRewrites))
+    }
+    else if (slot.kind === 'component' || slot.kind === 'fragment') {
+      const rendered = compileRootJsx(ctx, slot.node, scopeRewrites)
+      items.push(hasSiblings ? `${ctx.use('fragInsert')}(() => ${rendered})` : rendered)
+    }
+    else if (slot.kind === 'loop') {
+      const compiled = compileLoopCall(ctx, slot.match, scopeRewrites)
+      if (compiled.isStatic)
+        items.push(`(() => { const _s = ${ctx.use('claimRange')}(); if (_s !== null) { ${compiled.call('_s.parentNode', '_s')}; return null; } const _f = document.createDocumentFragment(); ${compiled.call('_f', 'null')}; return _f; })()`)
+      else
+        items.push(emitFragRangeOp(compiled.call('_s.parentNode', '_s'), compiled.call('_p', '_m'), true))
+    }
+    else if (slot.kind === 'and-show') {
+      const whenCode = ctx.compileExpression(slot.expr.left, scopeRewrites)
+      const trueCode = compileRootJsx(ctx, slot.right, scopeRewrites)
+      items.push(emitFragRangeOp(
+        `${ctx.use('show')}(_s.parentNode, _s, () => ${whenCode}, () => ${trueCode})`,
+        `${ctx.use('show')}(_p, _m, () => ${whenCode}, () => ${trueCode})`,
+        false,
+      ))
+    }
+    else if (slot.kind === 'ternary-show') {
+      const whenCode = ctx.compileExpression(slot.expr.test, scopeRewrites)
+      const trueCode = isJsxNode(slot.cons) ? compileRootJsx(ctx, slot.cons, scopeRewrites) : ctx.compileExpression(slot.cons, scopeRewrites)
+      const falseCode = isJsxNode(slot.alt) ? compileRootJsx(ctx, slot.alt, scopeRewrites) : ctx.compileExpression(slot.alt, scopeRewrites)
+      items.push(emitFragRangeOp(
+        `${ctx.use('show')}(_s.parentNode, _s, () => ${whenCode}, () => ${trueCode}, () => ${falseCode})`,
+        `${ctx.use('show')}(_p, _m, () => ${whenCode}, () => ${trueCode}, () => ${falseCode})`,
+        false,
+      ))
+    }
+    else {
+      const exprCode = ctx.compileExpression(slot.expr, scopeRewrites)
+      if (marker === 'range')
+        items.push(`${ctx.use('fragInsert')}(() => (${exprCode}))`)
+      else
+        items.push(`(() => { const _t = ${ctx.use('fragText')}("", true); ${formatSetTextOp('_t', `(${exprCode})`, slot.expr, scopeRewrites, ctx.use)} return _t; })()`)
+    }
+  }
+  flushStatic()
+
+  return items.length === 1 ? items[0]! : `${ctx.use('frag')}(${items.join(', ')})`
+}
+
+function compileRootJsx(ctx: DomCompilerCtx, node: JSXElement | JSXFragment, scopeRewrites: ReadonlyMap<string, string>): string {
+  if (node.type === 'JSXFragment')
+    return compileFragmentChildren(ctx, node.children, scopeRewrites)
+  return isComponentTag(jsxTagName(node.openingElement.name))
+    ? compileComponentCall(ctx, node, scopeRewrites)
+    : compileElementTree(ctx, node, scopeRewrites)
+}
+
 export function compileDom(filename: string, code: string, options: CompileDomOptions = {}): CompileDomResult {
   const program = options.analysis?.program ?? parseTsx(filename, code)
   const analysis = options.analysis ?? analyzeModule(filename, code, program)
@@ -60,7 +555,7 @@ export function compileDom(filename: string, code: string, options: CompileDomOp
   const staticArrays = literalArrayConsts(program)
   const loadNodes = new Set<Node>(loadDeclarations(program))
   const jsxNodes = analysis.jsxNodes
-  const exprContext = createExprContext(program, jsxNodes)
+  const exprContext = getExprContext(analysis)
   const staticStyleNames = collectStaticStyleNames(program, exprContext.primitiveVars)
   const devSrc = createDevSourceAttr(filename, code, options.devSourceRoot)
 
@@ -69,8 +564,6 @@ export function compileDom(filename: string, code: string, options: CompileDomOp
   const templates: { name: string, html: string, isSvg?: boolean }[] = []
   const delegatedEvents = new Set<string>()
   let varCounter = 0
-  // Tracks whether the current JSX tree is enclosed by `<svg>` (reset inside `<foreignObject>`).
-  let svgDepth = 0
 
   const use = (name: string): string => {
     used.add(name)
@@ -98,451 +591,32 @@ export function compileDom(filename: string, code: string, options: CompileDomOp
   function compileNestedComponent(fn: ArrowFunctionExpression | OxcFunction, outerRewrites: ReadonlyMap<string, string>): string | undefined {
     if (!containsJsx(fn.body, jsxNodes))
       return undefined
-    const firstParam = fn.params[0]
-    const destructured = extractDestructuredParam(firstParam)
-    if (destructured === undefined)
+    if (extractDestructuredParam(fn.params[0]) === undefined)
       return undefined
     return buildCompiledFunction(fn, outerRewrites)
   }
 
   function compileExpression(node: Node, scopeRewrites: ReadonlyMap<string, string>): string {
-    return rewriteFreeIdentifiers(code, node, scopeRewrites, jsxNodes, compileRootJsx, compileNestedComponent)
+    return rewriteFreeIdentifiers(code, node, scopeRewrites, jsxNodes, (n, r) => compileRootJsx(ctx, n, r), compileNestedComponent)
   }
 
-  function compileComponentCall(node: JSXElement, scopeRewrites: ReadonlyMap<string, string>): string {
-    const tag = jsxTagName(node.openingElement.name)
-    // `Catch` itself stays server-side, so the `prunelle` an island imports does not pull the DOM runtime into every client build.
-    const callee = resolvePrunelleTag(tag, analysis.imports) === 'Catch' ? use('catchBoundary') : resolveComponentCallee(tag, scopeRewrites)
-    const attrs = node.openingElement.attributes
-    const hasSpread = attrs.some(a => a.type === 'JSXSpreadAttribute')
-    const segments: string[] = []
-    let currentObj: string[] = []
-
-    const flushObj = () => {
-      if (currentObj.length > 0) {
-        segments.push(`{ ${currentObj.join(', ')} }`)
-        currentObj = []
-      }
-    }
-
-    for (const attr of attrs) {
-      if (attr.type === 'JSXSpreadAttribute') {
-        flushObj()
-        segments.push(`(${compileExpression(attr.argument, scopeRewrites)})`)
-        continue
-      }
-      const name = jsxTagName(attr.name)
-      if (name === 'key' || name === '$hydrate')
-        continue
-
-      const propKey = /^[A-Za-z_$][\w$]*$/.test(name) ? name : JSON.stringify(name)
-      if (attr.value === null) {
-        currentObj.push(`${propKey}: true`)
-      }
-      else if (attr.value.type === 'Literal') {
-        currentObj.push(`${propKey}: ${JSON.stringify(attr.value.value)}`)
-      }
-      else if (attr.value.type === 'JSXExpressionContainer' && attr.value.expression.type !== 'JSXEmptyExpression') {
-        const expr = attr.value.expression
-        const exprCode = compileExpression(expr, scopeRewrites)
-        // Reactive getter for dynamic expressions; plain property for identifiers, constant literals/collections, and inline functions.
-        if (isStaticPropExpr(expr, scopeRewrites))
-          currentObj.push(`${propKey}: ${exprCode}`)
-        else
-          currentObj.push(`get ${propKey}() { return ${exprCode} }`)
-      }
-    }
-
-    const meaningful = filterMeaningfulChildren(node.children)
-    if (meaningful.length === 1) {
-      const child = meaningful[0]!
-      if (child.type === 'JSXText')
-        currentObj.push(`children: ${JSON.stringify(decodeHtmlEntities(cleanJsxText(child.value)))}`)
-      else if (isJsxNode(child))
-        currentObj.push(`get children() { return ${compileRootJsx(child, scopeRewrites)} }`)
-      else if (child.type === 'JSXExpressionContainer' && child.expression.type !== 'JSXEmptyExpression')
-        currentObj.push(`get children() { return ${matchJsxMapCall(child.expression, jsxNodes) !== undefined ? compileFragmentChildren(node.children, scopeRewrites) : compileExpression(child.expression, scopeRewrites)} }`)
-    }
-    else if (meaningful.length > 1) {
-      currentObj.push(`get children() { return ${compileFragmentChildren(node.children, scopeRewrites)} }`)
-    }
-
-    flushObj()
-
-    if (!hasSpread) {
-      const propsObj = segments[0] ?? '{}'
-      return `${callee}(${propsObj})`
-    }
-    if (segments.length === 1)
-      return `${callee}(${segments[0]!})`
-    return `${callee}(${use('mergeProps')}(${segments.join(', ')}))`
-  }
-
-  /** Compiles a `.map()` JSX loop into either `__eachStatic` or keyed `__loop`, reusable for both element children and fragments. */
-  function compileLoopCall(
-    match: MapCallMatch,
-    scopeRewrites: ReadonlyMap<string, string>,
-    skipArg = '',
-  ): { isStatic: boolean, call: (p: string, a: string) => string } {
-    const eachCode = compileExpression(match.target, scopeRewrites)
-    const params = match.params
-    const firstParam = params[0]
-    const secondParam = params[1]
-    const idxParam = secondParam?.type === 'Identifier'
-      ? secondParam.name
-      : secondParam?.type === 'AssignmentPattern' && secondParam.left.type === 'Identifier'
-        ? secondParam.left.name
-        : undefined
-
-    // Fast path: a const array literal (e.g. `NAV.map(...)`) renders once through `eachStatic`.
-    const isStaticArr = match.target.type === 'Identifier' && staticArrays.has(match.target.name) && !scopeRewrites.has(match.target.name)
-    if (isStaticArr) {
-      const rawParams = compileParamList(code, params, scopeRewrites, compileExpression)
-      const shadowed = withoutBindings(scopeRewrites, params)
-      const rowBody = match.isJsxBody ? compileRootJsx(match.body as JSXElement | JSXFragment, shadowed) : compileExpression(match.body, shadowed)
-      return {
-        isStatic: true,
-        call: (p, a) => `${use('eachStatic')}(${p}, ${a}, ${eachCode}, (${rawParams}) => ${rowBody}${skipArg})`,
-      }
-    }
-
-    const keyAst = match.isJsxBody ? extractKeyExpr(match.body) : extractBlockKeyExpr(match.body as BlockStatement)
-    const rowSig = freshVar('_r')
-    const idxSig = idxParam !== undefined ? freshVar('_i') : undefined
-    const keyRewrites = withoutBindings(scopeRewrites, params)
-    const { keyFn, rowRewrites, prelude } = compileLoopRow({ firstParam, idxParam, keyAst, rowSig, scopeRewrites, keyRewrites })
-    if (idxParam !== undefined && idxSig !== undefined)
-      rowRewrites.set(idxParam, `${idxSig}.value`)
-
-    const rawRowBody = match.isJsxBody ? compileRootJsx(match.body as JSXElement | JSXFragment, rowRewrites) : compileExpression(match.body, rowRewrites)
-    const rowBody = withPrelude(rawRowBody, match.body, prelude)
-    const rowParams = idxSig !== undefined ? `${rowSig}, ${idxSig}` : rowSig
-    return {
-      isStatic: false,
-      call: (p, a) => `${use('loop')}(${p}, ${a}, () => ${eachCode}, ${keyFn}, (${rowParams}) => ${rowBody}${skipArg})`,
-    }
-  }
-
-  function compileElementTree(rootEl: JSXElement, scopeRewrites: ReadonlyMap<string, string>): string {
-    const ops: string[] = []
-    const rootVar = freshVar('_e')
-    const childRefs = new Map<string, string>() // "parentVar:index" -> varName
-
-    const walkPlan: WalkItem[] = []
-    const textSlotsByParent = new Map<string, Set<number>>()
-    const rangeSlotsByParent = new Map<string, Set<number>>()
-
-    const addSlot = (map: Map<string, Set<number>>, parentVar: string, idx: number) => {
-      let s = map.get(parentVar)
-      if (s === undefined) {
-        s = new Set()
-        map.set(parentVar, s)
-      }
-      s.add(idx)
-    }
-    const renameSlot = (map: Map<string, Set<number>>, from: string, to: string) => {
-      const slots = map.get(from)
-      if (slots !== undefined) {
-        map.delete(from)
-        map.set(to, slots)
-      }
-    }
-
-    function requestChild(parentVar: string, index: number): string {
-      const key = `${parentVar}:${index}`
-      const existing = childRefs.get(key)
-      if (existing !== undefined)
-        return existing
-      const v = freshVar('_e')
-      childRefs.set(key, v)
-      walkPlan.push({ parentVar, index, varName: v })
-      return v
-    }
-
-    function buildHtml(el: JSXElement, elVar: string): string {
-      const tag = jsxTagName(el.openingElement.name)
-      const rawTextTag = RAW_TEXT_ELEMENTS.has(tag) ? tag as 'style' | 'script' : undefined
-      const postChildOps: string[] = []
-      const attrHtml = compileElementAttributes({
-        el,
-        tag,
-        elVar,
-        scopeRewrites,
-        staticStyleNames,
-        ops,
-        postChildOps,
-        delegatedEvents,
-        use,
-        freshVar,
-        compileExpression,
-      })
-
-      let html = `<${tag}${devSrc(el, tag)}${attrHtml}>`
-      if (VOID_ELEMENTS.has(tag))
-        return html
-
-      if (rawTextTag !== undefined) {
-        html += compileRawTextChildren(el, rawTextTag, elVar, scopeRewrites, ops, use, compileExpression)
-        html += `</${tag}>`
-        return html
-      }
-
-      const planned = planChildSlots(el.children, { jsxNodes, exprContext })
-      let domIndex = 0
-      let prevWasStaticText = false
-
-      const claimRangeAnchor = (marker: HydrationMarker, open: string, close: string): string => {
-        if (marker !== 'range')
-          return 'null'
-        const v = requestChild(elVar, domIndex)
-        html += open + close
-        addSlot(rangeSlotsByParent, elVar, domIndex + 1)
-        domIndex += 2
-        return v
-      }
-
-      const emitInsert = (valueCode: string, marker: HydrationMarker, open: string, close: string): void => {
-        if (marker === 'none') {
-          ops.push(`${use('insert')}(${elVar}, () => ${valueCode}, null, null);`)
-        }
-        else if (marker === 'range-open') {
-          const startVar = requestChild(elVar, domIndex)
-          html += open
-          domIndex++
-          ops.push(`${use('insert')}(${elVar}, () => ${valueCode}, null, ${startVar});`)
-        }
-        else {
-          const startVar = requestChild(elVar, domIndex)
-          const endVar = requestChild(elVar, domIndex + 1)
-          html += open + close
-          addSlot(rangeSlotsByParent, elVar, domIndex + 1)
-          domIndex += 2
-          ops.push(`${use('insert')}(${elVar}, () => ${valueCode}, ${endVar}, ${startVar});`)
-        }
-      }
-
-      const prevSvgDepth = svgDepth
-      if (tag === 'svg')
-        svgDepth = 1
-      else if (tag === 'foreignObject' || tag === 'math')
-        svgDepth = 0
-
-      try {
-        for (const { slot, marker, open, close, nodeCapable } of planned) {
-          if (slot.kind === 'static-text') {
-            html += escapeStaticText(slot.fromLiteral ? slot.text : decodeHtmlEntities(slot.text))
-            if (!prevWasStaticText) {
-              domIndex++
-              prevWasStaticText = true
-            }
-            continue
-          }
-
-          prevWasStaticText = false
-
-          if (slot.kind === 'element') {
-            const subOpsBefore = ops.length
-            const subWalkBefore = walkPlan.length
-            const placeholderVar = `__SUB_${varCounter++}`
-            const subHtml = buildHtml(slot.node, placeholderVar)
-            const needed = ops.length > subOpsBefore || walkPlan.length > subWalkBefore
-            if (needed) {
-              const realVar = requestChild(elVar, domIndex)
-              for (let k = subOpsBefore; k < ops.length; k++)
-                ops[k] = ops[k]!.replaceAll(placeholderVar, realVar)
-              for (let k = subWalkBefore; k < walkPlan.length; k++) {
-                if (walkPlan[k]!.parentVar === placeholderVar)
-                  walkPlan[k]!.parentVar = realVar
-              }
-              renameSlot(textSlotsByParent, placeholderVar, realVar)
-              renameSlot(rangeSlotsByParent, placeholderVar, realVar)
-            }
-            html += subHtml
-            domIndex++
-            continue
-          }
-
-          if (slot.kind === 'component' || slot.kind === 'fragment') {
-            const renderedCode = slot.kind === 'component'
-              ? compileComponentCall(slot.node, scopeRewrites)
-              : compileRootJsx(slot.node, scopeRewrites)
-            emitInsert(renderedCode, marker, open, close)
-            continue
-          }
-
-          if (slot.kind === 'loop') {
-            const anchorVar = claimRangeAnchor(marker, open, close)
-            const skipArg = marker === 'none' && domIndex > 0 ? `, ${domIndex}` : ''
-            const compiled = compileLoopCall(slot.match, scopeRewrites, skipArg)
-            ops.push(`${compiled.call(elVar, anchorVar)};`)
-            continue
-          }
-
-          if (slot.kind === 'and-show') {
-            const anchorVar = claimRangeAnchor(marker, open, close)
-            const whenCode = compileExpression(slot.expr.left, scopeRewrites)
-            const trueCode = compileRootJsx(slot.right, scopeRewrites)
-            ops.push(`${use('show')}(${elVar}, ${anchorVar}, () => ${whenCode}, () => ${trueCode});`)
-            continue
-          }
-
-          if (slot.kind === 'ternary-show') {
-            const anchorVar = claimRangeAnchor(marker, open, close)
-            const whenCode = compileExpression(slot.expr.test, scopeRewrites)
-            const trueCode = isJsxNode(slot.cons)
-              ? compileRootJsx(slot.cons, scopeRewrites)
-              : compileExpression(slot.cons, scopeRewrites)
-            const falseCode = isJsxNode(slot.alt)
-              ? compileRootJsx(slot.alt, scopeRewrites)
-              : compileExpression(slot.alt, scopeRewrites)
-            ops.push(`${use('show')}(${elVar}, ${anchorVar}, () => ${whenCode}, () => ${trueCode}, () => ${falseCode});`)
-            continue
-          }
-
-          // Generic expression slot
-          const exprCode = compileExpression(slot.expr, scopeRewrites)
-          if (nodeCapable) {
-            emitInsert(exprCode, marker, open, close)
-          }
-          else {
-            const txtVar = freshVar('_txt')
-            if (marker === 'none') {
-              html += ' '
-              domIndex++
-              ops.push(`const ${txtVar} = ${use('firstText')}(${elVar});`)
-            }
-            else {
-              const markerVar = requestChild(elVar, domIndex)
-              if (marker === 'text') {
-                html += `${open} ${close}`
-                addSlot(textSlotsByParent, elVar, domIndex + 1)
-                domIndex += 3
-              }
-              else {
-                html += `${open} `
-                domIndex += 2
-              }
-              ops.push(`const ${txtVar} = ${use('textAfter')}(${markerVar});`)
-            }
-            ops.push(formatSetTextOp(txtVar, exprCode, slot.expr, scopeRewrites, use))
-          }
-        }
-      }
-      finally {
-        svgDepth = prevSvgDepth
-      }
-
-      for (const op of postChildOps)
-        ops.push(op)
-
-      html += `</${tag}>`
-      return html
-    }
-
-    const html = buildHtml(rootEl, rootVar)
-    const rootTag = jsxTagName(rootEl.openingElement.name)
-    const tmplName = `_t${templates.length}`
-    const isSvg = svgDepth > 0 ? rootTag !== 'svg' : SVG_CHILD_TAGS.has(rootTag)
-    templates.push({ name: tmplName, html, isSvg })
-
-    const walkStmts = emitWalkStatements(rootVar, walkPlan, textSlotsByParent, rangeSlotsByParent, use)
-
-    if (walkStmts.length === 0 && ops.length === 0)
-      return `${tmplName}()`
-
-    return `(() => { const ${rootVar} = ${tmplName}(); ${walkStmts.join(' ')} ${ops.join(' ')} return ${rootVar}; })()`
-  }
-
-  function compileFragmentChildren(children: readonly JSXChild[], scopeRewrites: ReadonlyMap<string, string>): string {
-    const planned = planChildSlots(children, { jsxNodes, exprContext, inFragment: true })
-    if (planned.length === 0)
-      return 'null'
-
-    const hasSiblings = planned.length > 1
-    // Coalesce consecutive static-text slots (e.g. `<>a{"b"}c</>`) so DOM matches the single merged SSR text node.
-    const items: string[] = []
-    let pendingStatic: string | undefined
-    const flushStatic = () => {
-      if (pendingStatic !== undefined) {
-        items.push(`${use('fragText')}(${JSON.stringify(pendingStatic)})`)
-        pendingStatic = undefined
-      }
-    }
-
-    const emitFragRangeOp = (hydrateCall: string, mountCall: string, needsRemoveChild: boolean): string => {
-      const removeProp = needsRemoveChild ? ', removeChild: (n) => n.parentNode && n.parentNode.removeChild(n)' : ''
-      return `(() => { const _s = ${use('claimRange')}(); if (_s !== null) { ${hydrateCall}; return null; } const _f = document.createDocumentFragment(); _f.appendChild(document.createComment("")); const _m = _f.appendChild(document.createComment("")); const _p = { insertBefore: (n, r) => (_m.parentNode || _f).insertBefore(n, r)${removeProp} }; ${mountCall}; return _f; })()`
-    }
-
-    for (const { slot, marker } of planned) {
-      if (slot.kind === 'static-text') {
-        const decoded = slot.fromLiteral ? slot.text : decodeHtmlEntities(slot.text)
-        pendingStatic = pendingStatic === undefined ? decoded : pendingStatic + decoded
-        continue
-      }
-      flushStatic()
-
-      if (slot.kind === 'element') {
-        items.push(compileRootJsx(slot.node, scopeRewrites))
-      }
-      else if (slot.kind === 'component' || slot.kind === 'fragment') {
-        const rendered = compileRootJsx(slot.node, scopeRewrites)
-        items.push(hasSiblings ? `${use('fragInsert')}(() => ${rendered})` : rendered)
-      }
-      else if (slot.kind === 'loop') {
-        const compiled = compileLoopCall(slot.match, scopeRewrites)
-        if (compiled.isStatic)
-          items.push(`(() => { const _s = ${use('claimRange')}(); if (_s !== null) { ${compiled.call('_s.parentNode', '_s')}; return null; } const _f = document.createDocumentFragment(); ${compiled.call('_f', 'null')}; return _f; })()`)
-        else
-          items.push(emitFragRangeOp(compiled.call('_s.parentNode', '_s'), compiled.call('_p', '_m'), true))
-      }
-      else if (slot.kind === 'and-show') {
-        const whenCode = compileExpression(slot.expr.left, scopeRewrites)
-        const trueCode = compileRootJsx(slot.right, scopeRewrites)
-        items.push(emitFragRangeOp(
-          `${use('show')}(_s.parentNode, _s, () => ${whenCode}, () => ${trueCode})`,
-          `${use('show')}(_p, _m, () => ${whenCode}, () => ${trueCode})`,
-          false,
-        ))
-      }
-      else if (slot.kind === 'ternary-show') {
-        const whenCode = compileExpression(slot.expr.test, scopeRewrites)
-        const trueCode = isJsxNode(slot.cons)
-          ? compileRootJsx(slot.cons, scopeRewrites)
-          : compileExpression(slot.cons, scopeRewrites)
-        const falseCode = isJsxNode(slot.alt)
-          ? compileRootJsx(slot.alt, scopeRewrites)
-          : compileExpression(slot.alt, scopeRewrites)
-        items.push(emitFragRangeOp(
-          `${use('show')}(_s.parentNode, _s, () => ${whenCode}, () => ${trueCode}, () => ${falseCode})`,
-          `${use('show')}(_p, _m, () => ${whenCode}, () => ${trueCode}, () => ${falseCode})`,
-          false,
-        ))
-      }
-      else {
-        const exprCode = compileExpression(slot.expr, scopeRewrites)
-        if (marker === 'range')
-          items.push(`${use('fragInsert')}(() => (${exprCode}))`)
-        else
-          items.push(`(() => { const _t = ${use('fragText')}("", true); ${formatSetTextOp('_t', `(${exprCode})`, slot.expr, scopeRewrites, use)} return _t; })()`)
-      }
-    }
-    flushStatic()
-
-    if (items.length === 1)
-      return items[0]!
-    return `${use('frag')}(${items.join(', ')})`
-  }
-
-  function compileRootJsx(node: JSXElement | JSXFragment, scopeRewrites: ReadonlyMap<string, string>): string {
-    if (node.type === 'JSXFragment')
-      return compileFragmentChildren(node.children, scopeRewrites)
-
-    const tag = jsxTagName(node.openingElement.name)
-    if (isComponentTag(tag))
-      return compileComponentCall(node, scopeRewrites)
-
-    return compileElementTree(node, scopeRewrites)
+  const ctx: DomCompilerCtx = {
+    code,
+    analysis,
+    jsxNodes,
+    exprContext,
+    staticArrays,
+    staticStyleNames,
+    devSrc,
+    templates,
+    delegatedEvents,
+    svgDepth: 0,
+    use,
+    freshVar,
+    nextVarId: () => varCounter++,
+    compileExpression,
+    compileLoopRow,
+    withPrelude,
   }
 
   walk(program, (node) => {
@@ -553,7 +627,7 @@ export function compileDom(filename: string, code: string, options: CompileDomOp
       return false
     }
     if (isJsxNode(node)) {
-      editor.replace(node.start, node.end, compileRootJsx(node, new Map()))
+      editor.replace(node.start, node.end, compileRootJsx(ctx, node, new Map()))
       return false
     }
     return undefined

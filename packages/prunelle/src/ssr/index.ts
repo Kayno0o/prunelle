@@ -334,8 +334,16 @@ function serializeIslandProps(props: Record<string, unknown>): string {
       throw new TypeError(`prunelle: island prop "${key}" is a function, which cannot reach the browser; define it inside the island, or import it there.`)
     if (typeof orig === 'object' && orig !== null && 'peek' in orig && 'value' in orig)
       throw new TypeError(`prunelle: island prop "${key}" is a signal; pass ${key}.value, or import the signal in the island from a shared module.`)
-    if (typeof orig === 'object' && orig !== null && !Array.isArray(orig) && Object.hasOwn(orig, '__k'))
-      return { __k: 'O', v: Object.entries(orig).filter(([, x]) => x !== undefined) }
+    if (typeof orig === 'object' && orig !== null && !Array.isArray(orig)) {
+      const proto = Object.getPrototypeOf(orig) as { constructor?: { name?: string } } | null
+      if (proto !== Object.prototype && proto !== null) {
+        const typeName = proto?.constructor?.name || 'Object'
+        const propName = key ? `"${key}"` : '(root)'
+        throw new TypeError(`prunelle: island prop ${propName} (${typeName}) cannot be serialized to the browser; pass a plain object, array, primitive, Date, Map, Set, URL, RegExp, or BigInt.`)
+      }
+      if (Object.hasOwn(orig, '__k'))
+        return { __k: 'O', v: Object.entries(orig).filter(([, x]) => x !== undefined) }
+    }
     return value
   })
 }

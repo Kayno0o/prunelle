@@ -1,6 +1,7 @@
 // `prunelle inspect [dir] [--json]`: fast static report of routes, islands, actions, and active plugins without running a full bundle.
 
 import type { ActionsByFile } from '../build/islands'
+import type { StatusPageKind } from '../build/manifest'
 import type { PrunelleConfig, PrunellePlugin, ServerPluginAPI } from '../plugins/index'
 import type { RouteCacheSpec } from '../server/route-cache'
 import { existsSync } from 'node:fs'
@@ -9,7 +10,7 @@ import { relPosix, walkRoutes } from '../build/files'
 import { ModuleGraph } from '../build/graph'
 import { analyzeIslands } from '../build/islands'
 import { buildActionEntries, buildRouteEntries } from '../build/manifest'
-import { hasRouteHandlerExport, routeGroupsOf, SPECIAL_ROUTE_FILES } from '../build/routes'
+import { discoverRouteMatchers, hasRouteHandlerExport, routeGroupsOf, SPECIAL_ROUTE_FILES } from '../build/routes'
 import { createAppContext, loadConfig, pickRuntimeConfig, resolvePlugins, runWithAppContext } from '../plugins/index'
 import { actionHash } from '../server/action'
 import { extractOptionalParams, extractPatternMatchers } from '../server/param-matchers'
@@ -55,8 +56,23 @@ export interface InspectPlugin {
   commands: string[]
 }
 
+export interface InspectStatusPage {
+  kind: StatusPageKind
+  dirPattern: string
+  file: string
+  layouts: string[]
+  inGroup?: boolean | undefined
+}
+
+export interface InspectParamMatcher {
+  name: string
+  file: string
+}
+
 export interface InspectReport {
   routes: InspectRoute[]
+  statusPages: InspectStatusPage[]
+  paramMatchers: InspectParamMatcher[]
   islands: InspectIsland[]
   actions: InspectAction[]
   plugins: InspectPlugin[]
@@ -78,7 +94,6 @@ async function discoverPluginRoutes(
     dev: false,
     nodeEnv: 'production',
   })
-  const services = new Map<string, unknown>()
   const shutdowns: (() => void | Promise<void>)[] = []
   const routes: InspectRoute[] = []
   const runtimeConfig = pickRuntimeConfig(config) as Readonly<Record<string, unknown>>
@@ -109,10 +124,8 @@ async function discoverPluginRoutes(
           },
           rateLimiter: () => ({ hit: () => 0 }),
           rewrite: () => {},
-          provide: (key, value) => {
-            services.set(key.name, value)
-          },
-          inject: key => services.get(key.name) as never,
+          provide: appCtx.provide,
+          inject: appCtx.inject,
           getBuildData: () => undefined,
           healthCheck: () => {},
           onShutdown: (fn) => {
@@ -193,7 +206,7 @@ export async function inspectProject(rootDir: string): Promise<InspectReport> {
   const toSrcRel = (srcFile: string): string => relPosix(root, srcFile)
   const islandKeys = new Map<string, string>([...islandPlan.targets.keys()].map(k => [k, k]))
 
-  const { routes: routeEntries } = buildRouteEntries({
+  const { routes: routeEntries, statusPages: statusPageEntries } = buildRouteEntries({
     graph,
     islands: islandPlan,
     islandChunks: islandKeys,
@@ -201,10 +214,33 @@ export async function inspectProject(rootDir: string): Promise<InspectReport> {
     islandCssUrl: new Map(),
     routesDir,
     pageFiles,
+    specialFiles,
     pluginCssFiles: [],
     isStatic: false,
+    autoPrerender: config.autoPrerender,
     toOutRel: toSrcRel,
   })
+
+  const { customFiles: customMatcherFiles } = discoverRouteMatchers({
+    root,
+    routesDir,
+    routeFiles: [...specialFiles, ...pageFiles],
+    loadAnalysis: file => graph.load(file),
+  })
+
+  const statusPages: InspectStatusPage[] = statusPageEntries
+    .map(sp => ({
+      kind: sp.kind,
+      dirPattern: sp.dirPattern,
+      file: sp.file,
+      layouts: sp.layouts,
+      ...(sp.inGroup === true ? { inGroup: true } : {}),
+    }))
+    .sort((a, b) => a.dirPattern.localeCompare(b.dirPattern) || a.kind.localeCompare(b.kind))
+
+  const paramMatchers: InspectParamMatcher[] = [...customMatcherFiles.entries()]
+    .map(([name, file]) => ({ name, file: toSrcRel(file) }))
+    .sort((a, b) => a.name.localeCompare(b.name))
 
   const fileRoutes: InspectRoute[] = routeEntries.map((entry, idx) => {
     const pageFile = pageFiles[idx]!
@@ -234,12 +270,18 @@ export async function inspectProject(rootDir: string): Promise<InspectReport> {
   const pluginRoutes = await discoverPluginRoutes(activePlugins, config, { root, outDir, assetPrefix, site })
 
   const islands: InspectIsland[] = [...islandPlan.targets.values()]
-    .map(target => ({
-      exportName: target.exportName,
-      file: toSrcRel(target.file),
-      reason: graph.analyses.get(target.file)?.exports.get(target.exportName)?.reason ?? 'is interactive',
-      hydrate: target.defaultHydrate ?? 'load',
-    }))
+    .map((target) => {
+      const analysis = graph.analyses.get(target.file)
+      const reason = target.local === undefined
+        ? analysis?.exports.get(target.exportName)?.reason
+        : analysis?.localIslands.get(target.local)?.reason
+      return {
+        exportName: target.local ?? target.exportName,
+        file: toSrcRel(target.file),
+        reason: reason ?? 'is interactive',
+        hydrate: target.defaultHydrate ?? 'load',
+      }
+    })
     .sort((a, b) => a.file.localeCompare(b.file) || a.exportName.localeCompare(b.exportName))
 
   const actions: InspectAction[] = buildActionEntries(actionsByFile, routesDir, toSrcRel)
@@ -261,6 +303,8 @@ export async function inspectProject(rootDir: string): Promise<InspectReport> {
 
   return {
     routes: [...fileRoutes, ...pluginRoutes],
+    statusPages,
+    paramMatchers,
     islands,
     actions,
     plugins,
@@ -300,6 +344,22 @@ export function formatInspectReport(report: InspectReport): string {
         parts.push(`middlewares=[${r.middlewares.join(', ')}]`)
       lines.push(`  ${parts.join('  ')}`)
     }
+  }
+
+  if (report.statusPages.length > 0) {
+    lines.push('', `Status Pages (${report.statusPages.length}):`)
+    for (const sp of report.statusPages) {
+      const parts: string[] = [sp.kind, sp.dirPattern, sp.file]
+      if (sp.layouts.length > 0)
+        parts.push(`layouts=[${sp.layouts.join(', ')}]`)
+      lines.push(`  ${parts.join('  ')}`)
+    }
+  }
+
+  if (report.paramMatchers.length > 0) {
+    lines.push('', `Param Matchers (${report.paramMatchers.length}):`)
+    for (const matcher of report.paramMatchers)
+      lines.push(`  ${matcher.name}  ${matcher.file}`)
   }
 
   lines.push('', `Islands (${report.islands.length}):`)

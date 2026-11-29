@@ -89,7 +89,17 @@ export function spread(el: Element, getProps: () => Record<string, unknown> | nu
   let lastRef: unknown
   const elRec = el as unknown as Record<string, unknown>
   // Delegated events share document-level dispatch with compiled handlers so stopPropagation() runs child->parent.
-  const delegatedTypes = new Set<string>()
+  // Stores [written handler, handler present before spread] so static handlers are restored or left intact.
+  const delegated = new Map<string, [unknown, unknown]>()
+  const releaseDelegated = (type: string, entry: [unknown, unknown]): void => {
+    const key = `$$${type}`
+    if (elRec[key] === entry[0]) {
+      if (entry[1] !== undefined)
+        elRec[key] = entry[1]
+      else
+        delete elRec[key]
+    }
+  }
   // One listener per non-delegated event type, calling whichever handler the props hold now.
   const handlers = new Map<string, (e: Event) => void>()
   const listen = (e: Event): void => {
@@ -102,9 +112,9 @@ export function spread(el: Element, getProps: () => Record<string, unknown> | nu
     for (const type of handlers.keys())
       el.removeEventListener(type, listen)
     handlers.clear()
-    for (const type of delegatedTypes)
-      delete elRec[`$$${type}`]
-    delegatedTypes.clear()
+    for (const [type, entry] of delegated)
+      releaseDelegated(type, entry)
+    delegated.clear()
   })
 
   effect(() => {
@@ -151,11 +161,17 @@ export function spread(el: Element, getProps: () => Record<string, unknown> | nu
         const type = event[1]!.toLowerCase()
         types.add(type)
         if (DELEGATED_EVENTS.has(type)) {
-          if (!delegatedTypes.has(type)) {
-            delegatedTypes.add(type)
+          const key = `$$${type}`
+          const entry = delegated.get(type)
+          if (entry === undefined) {
+            delegated.set(type, [v, elRec[key]])
             delegate([type])
+            elRec[key] = v
           }
-          elRec[`$$${type}`] = v
+          else if (elRec[key] === entry[0]) {
+            elRec[key] = v
+            entry[0] = v
+          }
         }
         else {
           if (!handlers.has(type))
@@ -177,10 +193,10 @@ export function spread(el: Element, getProps: () => Record<string, unknown> | nu
         setAttr(el, name, v)
     }
 
-    for (const type of delegatedTypes) {
+    for (const [type, entry] of delegated) {
       if (!types.has(type)) {
-        delegatedTypes.delete(type)
-        delete elRec[`$$${type}`]
+        delegated.delete(type)
+        releaseDelegated(type, entry)
       }
     }
     for (const type of handlers.keys()) {

@@ -25,7 +25,75 @@ export interface I18nOptions {
   site?: string | undefined
 }
 
-const INTERNAL_HREF_RE = /<a\b([^>]*?)\bhref="(\/[^"]*)"([^>]*)>/gi
+const HTML_TOKEN_RE = /<(\/?)(pre|code|textarea)(?=[\s>/])[^>]*>|<a\b([^>]*?)\bhref="(\/[^"]*)"([^>]*)>/gi
+const NON_HTML_EXT_RE = /\.(?:xml|json|txt|pdf|ico|png|jpe?g|gif|svg|webp|avif|webmanifest|zip|tar|gz|bz2|xz|7z|css|m?js|cjs|wasm|map|woff2?|ttf|otf|eot|mp3|mp4|webm|ogg|wav|csv|tsv|rss|atom|ics|vcf|epub|docx?|xlsx?|pptx?)$/i
+
+function isSkippedI18nPath(pathname: string, assetPrefix: string, assetPrefixSlash: string): boolean {
+  return pathname === assetPrefix
+    || pathname.startsWith(assetPrefixSlash)
+    || pathname === '/_i18n'
+    || pathname.startsWith('/_i18n/')
+    || pathname === '/api'
+    || pathname.startsWith('/api/')
+    || pathname === '/auth'
+    || pathname.startsWith('/auth/')
+    || NON_HTML_EXT_RE.test(pathname)
+}
+
+function localizeHtmlLinks(
+  html: string,
+  locale: string,
+  localeSet: ReadonlySet<string>,
+  assetPrefix: string,
+): string {
+  const assetPrefixSlash = `${assetPrefix}/`
+  const escapedLocale = escAttr(locale)
+  let inTextarea = false
+  let codePreDepth = 0
+  HTML_TOKEN_RE.lastIndex = 0
+  return html.replace(
+    HTML_TOKEN_RE,
+    (match, slash: string | undefined, skipTag: string | undefined, before: string | undefined, href: string | undefined, after: string | undefined) => {
+      if (skipTag !== undefined) {
+        const tag = skipTag.toLowerCase()
+        const isClosing = slash === '/'
+        const isSelfClosing = !isClosing && match.endsWith('/>')
+        if (inTextarea) {
+          if (isClosing && tag === 'textarea')
+            inTextarea = false
+        }
+        else if (tag === 'textarea') {
+          if (!isClosing && !isSelfClosing)
+            inTextarea = true
+        }
+        else if (isClosing) {
+          if (codePreDepth > 0)
+            codePreDepth--
+        }
+        else if (!isSelfClosing) {
+          codePreDepth++
+        }
+        return match
+      }
+      if (inTextarea || codePreDepth > 0 || href === undefined)
+        return match
+      const pre = before ?? ''
+      const post = after ?? ''
+      if (pre.includes('data-no-localize') || post.includes('data-no-localize') || href.startsWith('//'))
+        return match
+      const cut = href.search(/[?#]/)
+      const pathOnly = cut === -1 ? href : href.slice(0, cut)
+      if (isSkippedI18nPath(pathOnly, assetPrefix, assetPrefixSlash))
+        return match
+      const seg = pathOnly.slice(1).split('/', 1)[0]
+      if (seg !== undefined && localeSet.has(seg))
+        return match
+      // `href` is already extracted from a double-quoted HTML attribute; only escape the prepended locale segment to avoid double-escaping `&amp;`.
+      const prefixed = href === '/' ? `/${escapedLocale}` : `/${escapedLocale}${href}`
+      return `<a${pre}href="${prefixed}"${post}>`
+    },
+  )
+}
 
 function collapseLeadingSlashes(p: string): string {
   if (!p)
@@ -166,16 +234,8 @@ export function i18n(options: I18nOptions): PrunellePlugin {
           if (method !== 'GET' && method !== 'HEAD')
             return next()
           const rawPath = ctx.url.pathname
-          if (
-            rawPath === activeAssetPrefix
-            || rawPath.startsWith(assetPrefixSlash)
-            || rawPath === '/_i18n'
-            || rawPath.startsWith('/_i18n/')
-            || rawPath === '/api'
-            || rawPath.startsWith('/api/')
-          ) {
+          if (isSkippedI18nPath(rawPath, activeAssetPrefix, assetPrefixSlash))
             return next()
-          }
           if (stripLocalePrefix(rawPath, locales).locale !== undefined)
             return next()
           const target = localizePath(rawPath, defaultLocale, defaultLocale, locales, true)
@@ -217,20 +277,7 @@ export function i18n(options: I18nOptions): PrunellePlugin {
       // Prefix internal <a href="/..."> links for non-default locales only
       if (locale === defaultLocale && !prefixDefault)
         return html
-      const assetPrefixSlash = `${activeAssetPrefix}/`
-      const escapedLocale = escAttr(locale)
-      return html.replace(INTERNAL_HREF_RE, (match, before: string, href: string, after: string) => {
-        if (before.includes('data-no-localize') || after.includes('data-no-localize'))
-          return match
-        if (href.startsWith('//') || href === activeAssetPrefix || href.startsWith(assetPrefixSlash) || href.startsWith('/_i18n/'))
-          return match
-        const seg = href.slice(1).split(/[/?#]/, 1)[0]
-        if (seg !== undefined && localeSet.has(seg))
-          return match
-        // `href` is already extracted from a double-quoted HTML attribute; only escape the prepended locale segment to avoid double-escaping `&amp;`.
-        const prefixed = href === '/' ? `/${escapedLocale}` : `/${escapedLocale}${href}`
-        return `<a${before}href="${prefixed}"${after}>`
-      })
+      return localizeHtmlLinks(html, locale, localeSet, activeAssetPrefix)
     },
 
     check(ctx) {

@@ -357,6 +357,7 @@ describe('PrunellePlugin lifecycle, build-to-server handoff & HTTP/CSRF preceden
 
     const app = await testApp({
       root: dir,
+      trustedOrigins: ['https://client-proxy.example'],
       plugins: [auth, mcpPlugin, mail],
     })
 

@@ -11,7 +11,7 @@ import type { CompactSchemaOptions, JsonSchemaObject } from './schema'
 
 import { readFile, stat } from 'node:fs/promises'
 import { definePlugin } from 'prunelle/config'
-import { nodeEnv, safeEqual } from 'prunelle/server'
+import { isTrustedOrigin, nodeEnv, safeEqual } from 'prunelle/server'
 import { collectBudgetViolations, computeFootprint, formatMcpFootprint } from './footprint'
 import { createRpcDispatcher } from './rpc'
 import { isPlainRecord, isStandardSchema, normalizeObjectSchema, schemaToJsonSchema } from './schema'
@@ -429,6 +429,20 @@ function extractBearerToken(request: Request): string | undefined {
   return token && token.length > 0 ? token : undefined
 }
 
+function resolveRateLimitKey(limit: RateLimit<RequestContext>, ctx: RequestContext): string {
+  const custom = limit.key?.(ctx)
+  if (custom !== undefined)
+    return `k:${custom}`
+  return ctx.ip !== undefined && ctx.ip !== '' ? `ip:${ctx.ip}` : 'ip:unknown'
+}
+
+function mcpTooManyRequests(retryAfter: number): Response {
+  return Response.json(
+    { ok: false, status: 429, error: 'Too many requests' },
+    { status: 429, headers: { 'retry-after': String(retryAfter) } },
+  )
+}
+
 export function mcp<T extends Record<string, unknown>>(
   options: Omit<McpOptions, 'tools'> & { tools: McpToolsRecord<T> },
 ): PrunellePlugin
@@ -495,14 +509,46 @@ export function mcp(options: McpOptions): PrunellePlugin {
           warnSink(msg)
       }
 
+      const trustedOrigins = api.trustedOrigins.length > 0 ? new Set(api.trustedOrigins) : undefined
+      const checkOrigin = (ctx: RequestContext): Response | undefined => {
+        const origin = ctx.request.headers.get('origin')
+        if (origin === null)
+          return undefined
+        if (isTrustedOrigin(origin, ctx.request, trustedOrigins, api.trustProxy, ctx.url))
+          return undefined
+        return Response.json({ error: `Forbidden: untrusted origin ${origin}` }, { status: 403 })
+      }
+
+      const postLimiter = rateLimit !== undefined ? api.rateLimiter(rateLimit) : undefined
+      const consumePostTokens = postLimiter !== undefined && rateLimit !== undefined
+        ? (ctx: RequestContext, count: number): Response | undefined => {
+            const key = resolveRateLimitKey(rateLimit, ctx)
+            for (let i = 0; i < count; i++) {
+              const retryAfter = postLimiter.hit(key)
+              if (retryAfter > 0)
+                return mcpTooManyRequests(retryAfter)
+            }
+            return undefined
+          }
+        : undefined
+
       api.route('POST', endpoint, async (ctx) => {
+        const limited = consumePostTokens?.(ctx, 1)
+        if (limited !== undefined)
+          return limited
+        const originDenied = checkOrigin(ctx)
+        if (originDenied !== undefined)
+          return originDenied
         const denied = await authorize(ctx.request)
         if (denied !== undefined)
           return denied
-        return rpc.handlePost(ctx, api.dev)
-      }, { csrf: false, rateLimit })
+        return rpc.handlePost(ctx, api.dev, consumePostTokens)
+      }, { csrf: false })
 
       api.route('GET', endpoint, async (ctx) => {
+        const originDenied = checkOrigin(ctx)
+        if (originDenied !== undefined)
+          return originDenied
         const denied = await authorize(ctx.request)
         if (denied !== undefined)
           return denied
@@ -510,6 +556,9 @@ export function mcp(options: McpOptions): PrunellePlugin {
       }, { rateLimit })
 
       api.route('DELETE', endpoint, async (ctx) => {
+        const originDenied = checkOrigin(ctx)
+        if (originDenied !== undefined)
+          return originDenied
         const denied = await authorize(ctx.request)
         if (denied !== undefined)
           return denied

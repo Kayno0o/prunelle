@@ -107,20 +107,48 @@ export function decodeHtmlEntities(str: string): string {
   })
 }
 
-export function offsetToLineCol(code: string, offset: number): { line: number, col: number } {
-  let line = 1
-  let col = 1
-  const end = Math.min(Math.max(0, offset), code.length)
-  for (let i = 0; i < end; i++) {
-    if (code.charCodeAt(i) === 10) {
-      line++
-      col = 1
-    }
-    else {
-      col++
-    }
+const LINE_STARTS_CACHE_LIMIT = 64
+const lineStartsCache = new Map<string, number[]>()
+
+/** Returns sorted 0-based byte offsets where each line begins in `code`, cached in a bounded LRU map. */
+export function getLineStarts(code: string): readonly number[] {
+  const cached = lineStartsCache.get(code)
+  if (cached !== undefined)
+    return cached
+  const starts = [0]
+  let idx = code.indexOf('\n')
+  while (idx !== -1) {
+    starts.push(idx + 1)
+    idx = code.indexOf('\n', idx + 1)
   }
-  return { line, col }
+  if (lineStartsCache.size >= LINE_STARTS_CACHE_LIMIT) {
+    const oldest = lineStartsCache.keys().next().value
+    if (oldest !== undefined)
+      lineStartsCache.delete(oldest)
+  }
+  lineStartsCache.set(code, starts)
+  return starts
+}
+
+/** 0-based line index of `offset` in a precomputed `lineStarts` table, in O(log N). */
+export function lineIndexAtOffset(starts: readonly number[], offset: number): number {
+  let lo = 0
+  let hi = starts.length - 1
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1
+    if (starts[mid]! <= offset)
+      lo = mid
+    else
+      hi = mid - 1
+  }
+  return lo
+}
+
+export function offsetToLineCol(code: string, offset: number): { line: number, col: number } {
+  const end = Math.min(Math.max(0, offset), code.length)
+  const starts = getLineStarts(code)
+  const idx = lineIndexAtOffset(starts, end)
+  return { line: idx + 1, col: end - starts[idx]! + 1 }
 }
 
 export function formatLoc(filename: string, code: string, offset?: number): string {

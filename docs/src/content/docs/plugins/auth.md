@@ -31,8 +31,8 @@ export const auth = createAuth({
 
 - **`secret`**: In `NODE_ENV=production`, `secret` (or `AUTH_SECRET`) is **required** and must be at least **32 UTF-8 bytes**. An empty string is rejected in every environment. In development, omitting `secret` generates an ephemeral key per process.
 - **`site`**: Inherited from top-level `site` in `prunelle.config.ts` (or passed directly). Mailed verification/magic links and OAuth callbacks are built from it — never from the client-controlled `Host` header. Without it, mailed links work only on loopback hosts (`localhost` / `127.0.0.1`), and other hosts receive `500`.
-- **`minPasswordLength`**: Defaults to `12` (aligned with CNIL recommendations).
-- **`requireEmailVerification`**: Defaults to `true`. `POST /auth/signup` creates an unverified account, sends a one-time verification link (`kind: 'verify-email'`), and returns `202 { ok: true, verificationRequired: true }` without opening a session. `POST /auth/signin` refuses unverified accounts with `403`. Set `requireEmailVerification: false` only when intentionally allowing unverified password sessions.
+- **`minPasswordLength` / `maxPasswordLength`**: `minPasswordLength` defaults to `12` (aligned with CNIL recommendations), and `maxPasswordLength` defaults to `1024` (characters / UTF-8 bytes), enforced before Argon2id hashing.
+- **`requireEmailVerification`**: Defaults to `true`. `POST /auth/signup` creates an unverified account, sends a one-time verification link (`kind: 'verify-email'`, bound against pre-hijacking), and returns `202 { ok: true, verificationRequired: true }` without opening a session. `POST /auth/signin` refuses unverified accounts with `403`, and unverified OAuth callbacks do not open a session (or persist an unverified provider link) until the email is verified. Set `requireEmailVerification: false` only when intentionally allowing unverified password sessions.
 - **`trustProxy`**: Inherited from `prunelle.config.ts` (`false` by default). Rate limiting keys on `ctx.ip` plus the normalized email address across sign-up, sign-in, magic-link, verification, and OAuth endpoints.
 
 The object `createAuth()` returns is both your handle and the plugin. Register it in `prunelle.config.ts`:
@@ -97,7 +97,7 @@ await auth.pruneExpired()                           // Manual purge of expired s
 
 ## Custom `AuthStore`
 
-If you implement a custom `AuthStore` instead of `sqliteAuthStore()` or `memoryAuthStore()`, implement all lifecycle methods on the `AuthStore` interface:
+If you implement a custom `AuthStore` instead of `sqliteAuthStore()` or `memoryAuthStore()`, methods may be synchronous or return a `Promise` (plain Promise-returning wrappers work without needing `async` keywords). Implement all lifecycle methods on the `AuthStore` interface:
 
 - **`deleteUserOAuthAccounts(userId: string)`**: Deletes all OAuth provider links for `userId` (called when an unverified account is claimed via verified magic link or OAuth so a pre-account squatter cannot keep provider access).
 - **`deleteUser(userId: string)`**: Permanently deletes the user and cascades sessions, OAuth accounts, and verification tokens (matching both `userId` and email).
