@@ -40,6 +40,14 @@ export function computeVisitorId(input: VisitorIdInput): string {
 }
 
 /** Returns `true` when `userAgent` matches a known crawler, bot, monitor, or CLI HTTP client. */
+const VERSION_TAIL_RE = /(\d+)(?:\.\d+)+/g
+const MAX_USER_AGENT_CHARS = 160
+
+/** A User-Agent cut to what a count needs: versions kept to their major number, at most 160 characters. */
+export function coarseUserAgent(userAgent: string): string {
+  return userAgent.replace(VERSION_TAIL_RE, '$1').slice(0, MAX_USER_AGENT_CHARS)
+}
+
 export function isBotUserAgent(userAgent: string | null | undefined): boolean {
   if (userAgent === null || userAgent === undefined || userAgent === '')
     return false

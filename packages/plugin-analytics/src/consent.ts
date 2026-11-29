@@ -1,0 +1,31 @@
+// Whether counting waits for consent, and for which category: the app's options and where the provider's collector lives decide.
+
+import type { AnalyticsOptions } from './types'
+
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
+
+// A collector the publisher runs for itself: loopback, the site's own host, or a subdomain of it (`www.` ignored).
+function isOwnHost(host: string | undefined, site: string | undefined): boolean {
+  if (host === undefined)
+    return false
+  if (LOOPBACK_HOSTS.has(host))
+    return true
+  if (site === undefined || !URL.canParse(site))
+    return false
+  const base = new URL(site).hostname.toLowerCase().replace(/^www\./, '')
+  return host === base || host === `www.${base}` || host.endsWith(`.${base}`)
+}
+
+export function resolveConsentCategory(options: AnalyticsOptions, site: string | undefined): string | undefined {
+  if (options.consentCategory === false)
+    return undefined
+  if (typeof options.consentCategory === 'string') {
+    if (options.requiresConsent === false)
+      return undefined
+    const trimmed = options.consentCategory.trim()
+    return trimmed !== '' ? trimmed : 'analytics'
+  }
+  const { provider } = options
+  const needsConsent = options.requiresConsent ?? (options.sendIp === true || (provider.requiresConsent ?? !isOwnHost(provider.host, site)))
+  return needsConsent ? 'analytics' : undefined
+}

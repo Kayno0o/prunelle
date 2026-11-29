@@ -66,7 +66,9 @@ export interface AnalyticsEvent {
 
 export interface AnalyticsProvider {
   readonly name: string
-  /** Set `true` when the provider requires prior user consent (e.g. non-exempt third-party SaaS). */
+  /** Hostname that receives the measurements, when the provider has one: `analytics()` waives consent for it only when it is the app's own. */
+  readonly host?: string | undefined
+  /** `true` requires prior consent, `false` waives it; left out, `analytics()` requires it unless `host` is the app's own (the site's host, a subdomain of it, or loopback). */
   readonly requiresConsent?: boolean | undefined
   sendPageview(pageview: AnalyticsPageview): void | Promise<void>
   sendEvent?(event: AnalyticsEvent): void | Promise<void>
@@ -95,7 +97,7 @@ export interface UmamiOptions {
   host: string
   /** HTTP request timeout in milliseconds (default: `5000`). */
   timeoutMs?: number | undefined
-  /** Whether consent is required before sending to this Umami instance (default: `false`). */
+  /** Whether consent is required before sending to this Umami instance (default: `true`, unless `host` is the app's own: the site's host, a subdomain of it, or loopback). */
   requiresConsent?: boolean | undefined
   /** Custom `fetch` implementation (useful for tests or proxying). */
   fetch?: FetchLike | undefined
@@ -110,7 +112,7 @@ export interface MatomoOptions {
   tokenAuth?: string | undefined
   /** HTTP request timeout in milliseconds (default: `5000`). */
   timeoutMs?: number | undefined
-  /** Whether consent is required before sending to this Matomo instance (default: `false`). */
+  /** Whether consent is required before sending to this Matomo instance (default: `true`, unless `url` is the app's own: the site's host, a subdomain of it, or loopback). */
   requiresConsent?: boolean | undefined
   /** Custom `fetch` implementation (useful for tests or proxying). */
   fetch?: FetchLike | undefined
@@ -119,7 +121,7 @@ export interface MatomoOptions {
 export interface CustomAnalyticsOptions {
   /** Provider label for diagnostics (default: `'custom'`). */
   name?: string | undefined
-  /** Whether consent is required before sending to this provider (default: `false`). */
+  /** Whether consent is required before sending to this provider (default: `true`: a callback can send anywhere, so `false` is the app's word that it measures for the publisher alone). */
   requiresConsent?: boolean | undefined
   sendPageview: (pageview: AnalyticsPageview) => void | Promise<void>
   sendEvent?: ((event: AnalyticsEvent) => void | Promise<void>) | undefined
@@ -156,6 +158,10 @@ export interface AnalyticsOptions {
   ignoreBots?: boolean | undefined
   /** Paths, regexes, or predicate excluded from server-side page view counting (in addition to `/_pru/*`, `/auth/*`, and analytics endpoints). */
   exclude?: readonly (string | RegExp)[] | ((ctx: RequestContext) => boolean) | undefined
+  /** Names of the event props a custom event may carry (default: none, so props are dropped): a free-text prop is how personal data reaches a provider. Values are strings up to 100 characters, finite numbers or booleans. */
+  eventProps?: readonly string[] | undefined
+  /** First-party endpoint a visitor posts to so their views stop being counted, and deletes to resume (default: `'/_pru/analytics/opt-out'`; set `false` to remove it). It sets an essential cookie. */
+  optOutEndpoint?: string | false | undefined
   /** Allowlist of query parameter names to keep in reported `url` values (default: none — all query strings are stripped to prevent leaking tokens or PII). */
   includeQueryParams?: readonly string[] | undefined
   /** Override hostname used for visitor hashing and provider payloads. */

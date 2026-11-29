@@ -68,7 +68,7 @@ describe('@prunellejs/analytics query stripping & sensitive path exclusion (#58)
       site: 'https://example.com',
       plugins: [
         analytics({
-          provider: custom({
+          provider: custom({ requiresConsent: false,
             sendPageview: pv => { pageviews.push(pv) },
             sendEvent: ev => { events.push(ev) },
           }),
@@ -119,7 +119,7 @@ describe('@prunellejs/analytics query stripping & sensitive path exclusion (#58)
       root: dir,
       plugins: [
         analytics({
-          provider: custom({
+          provider: custom({ requiresConsent: false,
             sendPageview: pv => { pageviews.push(pv) },
           }),
           includeQueryParams: ['utm_source', 'utm_medium'],
@@ -242,7 +242,7 @@ describe('@prunellejs/analytics same-origin event URL confinement (#58)', () => 
       root: dir,
       plugins: [
         analytics({
-          provider: custom({
+          provider: custom({ requiresConsent: false,
             sendPageview() {},
             sendEvent: ev => { events.push(ev) },
           }),
@@ -304,7 +304,7 @@ describe('@prunellejs/analytics default rate limiting & bounded outbound concurr
       root: dir,
       plugins: [
         analytics({
-          provider: custom({ sendPageview() {} }),
+          provider: custom({ requiresConsent: false, sendPageview() {} }),
           webVitals: true,
         }),
       ],
@@ -326,7 +326,7 @@ describe('@prunellejs/analytics default rate limiting & bounded outbound concurr
       root: dir,
       plugins: [
         analytics({
-          provider: custom({ sendPageview() {} }),
+          provider: custom({ requiresConsent: false, sendPageview() {} }),
           rateLimit: false,
         }),
       ],
@@ -340,7 +340,7 @@ describe('@prunellejs/analytics default rate limiting & bounded outbound concurr
 
   test('bounds concurrent in-flight provider requests via maxPending and drops excess cleanly', async () => {
     expect(() => analytics({
-      provider: custom({ sendPageview() {} }),
+      provider: custom({ requiresConsent: false, sendPageview() {} }),
       maxPending: 0,
     })).toThrow(/prunelle:/)
 
@@ -354,7 +354,7 @@ describe('@prunellejs/analytics default rate limiting & bounded outbound concurr
       root: dir,
       plugins: [
         analytics({
-          provider: custom({
+          provider: custom({ requiresConsent: false,
             sendPageview() {
               started++
               active++

@@ -81,7 +81,7 @@ Query strings and fragments are stripped from canonical URLs and `Referer` heade
 
 For interactions beyond page views (downloads, sign-ups, button clicks), `@prunellejs/analytics` mounts a first-party, CSRF-protected endpoint at `POST /_pru/analytics/event` (configurable via `eventEndpoint`, or disabled with `eventEndpoint: false`), protected by a default `60/min` per-IP rate limit (`rateLimit: false` to disable).
 
-The event and Web Vitals endpoints cap what they accept. A body over 16 KiB gets `413`. An event is refused with `400` when its name is over 100 characters, its `url` or `path` over 2000, it has more than 30 props, a prop key is over 64 characters or a string value over 256. Bots (`ignoreBots`, on by default) get `204` on both endpoints and nothing is forwarded. In dev, every dropped event or vital logs one `@prunellejs/analytics: dropped event: <reason>` line, so a missing count can be traced.
+The event and Web Vitals endpoints cap what they accept. A body over 16 KiB gets `413`. An event is refused with `400` when its name is over 100 characters, its `url` or `path` over 2000, it has more than 30 props or a prop key is over 64 characters. Props are dropped unless their key is listed in `eventProps: ['plan', ...]` (none by default, since a free-text prop is how personal data reaches a provider), and a listed prop with a string value over 100 characters refuses the event. Bots (`ignoreBots`, on by default) get `204` on both endpoints and nothing is forwarded. In dev, every dropped event or vital logs one `@prunellejs/analytics: dropped event: <reason>` line, so a missing count can be traced.
 
 Call `trackEvent()` from an island using the browser-safe `@prunellejs/analytics/client` entrypoint:
 
@@ -97,7 +97,7 @@ export function DownloadButton() {
 }
 ```
 
-When consent is required (automatically enabled when `sendIp: true` or `provider.requiresConsent === true`, or explicitly enabled via `consentCategory: 'analytics'` / `requiresConsent: true`), page views, `POST /_pru/analytics/event`, and Web Vitals (`webVitals.onVital` and `provider.sendVital`) all check `ctx.consent.has(category)`. If the visitor has not granted consent, the event is silently dropped with HTTP `204` and never forwarded to the provider or callback.
+When consent is required (automatically enabled when `sendIp: true`, or when the provider requires it: `umami()` and `matomo()` do unless their host is the app's own, the `site` host, a subdomain of it or loopback, and `custom()` always does; or explicitly enabled via `consentCategory: 'analytics'` / `requiresConsent: true`), page views, `POST /_pru/analytics/event`, and Web Vitals (`webVitals.onVital` and `provider.sendVital`) all check `ctx.consent.has(category)`. If the visitor has not granted consent, the event is silently dropped with HTTP `204` and never forwarded to the provider or callback.
 
 The category must be one `consent.categories` declares in `prunelle.config.ts`, or no visitor could grant it and nothing would be counted: a production start refuses such a setup, and `prunelle dev` and `prunelle check` warn about it. `prunelle check` also warns when `sendIp: true` forwards IP addresses with consent turned off (`requiresConsent: false` or `consentCategory: false`).
 
@@ -138,15 +138,18 @@ A setup can qualify for the CNIL exemption when **all** of the following hold:
 - **No cookies and no persistent browser storage** — default `@prunellejs/analytics` emits zero cookies and touches neither `localStorage` nor `IndexedDB`.
 - **Daily-rotating hash, no cross-site tracking** — the default SHA-256 `visitorId` rotates at UTC midnight and is scoped to one hostname.
 - **No raw IP address forwarded** — `sendIp` is omitted or `false`.
-- **Self-hosted or CNIL-configured tool under the publisher's control** — e.g. self-hosted Matomo (configured per CNIL guidance), self-hosted Plausible, self-hosted Umami, or a first-party `custom()` sink where data is never reused by a third party or combined across sites.
-- **Strictly aggregate audience measurement** — measuring page views, referrers, and technical performance (Web Vitals) only, with user information and opt-out documented in your privacy notice.
+- **Self-hosted or CNIL-configured tool under the publisher's control** — e.g. Matomo or Umami on the site's own domain or a subdomain of it (the default waiver), self-hosted Plausible, or a first-party `custom()` sink where data is never reused by a third party or combined across sites. A collector on another domain counts as a third party until you say otherwise with `requiresConsent: false`, which is your statement that the CNIL conditions hold for it.
+- **Strictly aggregate audience measurement** — measuring page views, referrers, and technical performance (Web Vitals) only, with the user informed in your privacy notice. The plugin hands providers a User-Agent cut to major versions and 160 characters, and sends event props only when `eventProps` lists them.
+- **A way to object** - `POST /_pru/analytics/opt-out` sets an essential cookie (`pru_no_count`, one year) after which the visitor's page views, events and vitals are no longer counted, and `DELETE` on it counts them again. A form needs no JS: `<form method="post" action="/_pru/analytics/opt-out"><button>Stop counting my visits</button></form>` returns to the page it came from. This is the right to object of RGPD article 21, which the CNIL's page does not list among its conditions; `optOutEndpoint: false` removes the route.
+
+The conditions are those of the CNIL's page [Cookies : solutions pour les outils de mesure d'audience](https://www.cnil.fr/cookies-solutions-pour-les-outils-de-mesure-daudience) (article 82 of the loi Informatique et Libertés): a purpose limited to measuring the audience of the site or app for the publisher alone, anonymous statistics only, no cross-referencing with other processing, no tracking across sites or apps, and, for a processor serving several publishers, data collected, processed and stored separately for each. It recommends a 13-month lifetime for any identifier and at most 25 months of retention, which the daily-rotating hash and your provider's retention setting have to meet.
 
 ### NOT exempt — requires `consent: { categories: ['analytics'] }`
 
 You **must** declare `consent: { categories: ['analytics'] }` in `prunelle.config.ts` and gate measurement on `ctx.consent` whenever any of the following apply:
 
 - **Forwarding raw client IP addresses (`sendIp: true`)** — `@prunellejs/analytics` automatically sets `requiresConsent: true` (category `'analytics'`) when `sendIp: true`.
-- **Third-party SaaS endpoints without CNIL exemption guarantees** — `plausible()` targeting `*.plausible.io` automatically defaults `requiresConsent: true` (a self-hosted `host` stays `false`); for other third-party SaaS endpoints without CNIL exemption terms, set `requiresConsent: true` on the provider (or `consentCategory: 'analytics'` on `analytics()`).
+- **Third-party SaaS endpoints without CNIL exemption guarantees** — `plausible()` targeting `*.plausible.io` automatically defaults `requiresConsent: true` (a self-hosted `host` stays `false`), and so do `umami()` and `matomo()` on a host that is not the app's own and every `custom()` provider; set `requiresConsent: false` only when the tool meets the CNIL conditions above.
 - **Custom behavioral, conversion, or cross-session tracking** — tracking user journeys, funnels, or user-linked custom events goes beyond aggregate audience measurement; set `consentCategory: 'analytics'` so events are only forwarded after consent is granted.
 
 ```ts

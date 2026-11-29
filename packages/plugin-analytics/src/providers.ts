@@ -76,6 +76,10 @@ async function postUpstream(
   }
 }
 
+function hostnameOf(url: string): string | undefined {
+  return URL.canParse(url) ? new URL(url).hostname.toLowerCase() : undefined
+}
+
 function isThirdPartyPlausibleHost(host: string): boolean {
   if (!URL.canParse(host))
     return false
@@ -166,7 +170,8 @@ export function umami(options: UmamiOptions): AnalyticsProvider {
 
   return {
     name: 'umami',
-    requiresConsent: options.requiresConsent ?? false,
+    host: hostnameOf(host),
+    requiresConsent: options.requiresConsent,
     sendPageview: pv => send(pv),
     sendEvent: ev => send(ev, ev.name, ev.props),
   }
@@ -226,7 +231,8 @@ export function matomo(options: MatomoOptions): AnalyticsProvider {
 
   return {
     name: 'matomo',
-    requiresConsent: options.requiresConsent ?? false,
+    host: hostnameOf(endpoint),
+    requiresConsent: options.requiresConsent,
     sendPageview(pv) {
       const params = buildMatomoParams(siteId, pv, options.tokenAuth)
       params.set('action_name', pv.path)
@@ -249,7 +255,7 @@ export function matomo(options: MatomoOptions): AnalyticsProvider {
 export function custom(options: CustomAnalyticsOptions): AnalyticsProvider {
   return {
     name: options.name ?? 'custom',
-    requiresConsent: options.requiresConsent ?? false,
+    requiresConsent: options.requiresConsent,
     sendPageview: options.sendPageview,
     ...(options.sendEvent !== undefined ? { sendEvent: options.sendEvent } : {}),
     ...(options.sendVital !== undefined ? { sendVital: options.sendVital } : {}),

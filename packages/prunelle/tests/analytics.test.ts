@@ -23,6 +23,7 @@ const EXEC_SCRIPT_RE = /<script\b(?![^>]*type="speculationrules")/i
 import {
   analytics,
   buildWebVitalsScript,
+  coarseUserAgent,
   computeVisitorId,
   custom,
   matomo,
@@ -184,12 +185,13 @@ describe('@prunellejs/analytics server-side page views & providers (#11)', () =>
       site: 'https://example.com',
       plugins: [
         analytics({
-          provider: umami({
+          provider: umami({ requiresConsent: false,
             websiteId: 'site-uuid-123',
             host: 'https://umami.example.com/',
             fetch: transport.fetch,
           }),
           secret: 'test-secret-umami',
+          eventProps: ['tier', 'seats'],
         }),
       ],
     })
@@ -240,7 +242,7 @@ describe('@prunellejs/analytics server-side page views & providers (#11)', () =>
       site: 'https://example.com',
       plugins: [
         analytics({
-          provider: matomo({
+          provider: matomo({ requiresConsent: false,
             url: 'https://matomo.example.com',
             siteId: 42,
             tokenAuth: 'tok-secret',
@@ -325,7 +327,7 @@ describe('@prunellejs/analytics daily-rotating visitor hash & IP privacy (#11)',
       site: 'https://example.com',
       plugins: [
         analytics({
-          provider: custom({
+          provider: custom({ requiresConsent: false,
             sendPageview(pv) {
               pageviews.push(pv)
             },
@@ -372,7 +374,7 @@ describe('@prunellejs/analytics daily-rotating visitor hash & IP privacy (#11)',
       consent: { categories: ['analytics'] },
       plugins: [
         analytics({
-          provider: matomo({
+          provider: matomo({ requiresConsent: false,
             url: 'https://matomo.example.com',
             siteId: 7,
             tokenAuth: 'matomo-token',
@@ -430,6 +432,7 @@ describe('@prunellejs/analytics first-party events & consent (#11)', () => {
               events.push(ev)
             },
           }),
+          eventProps: ['plan', 'annual'],
         }),
       ],
     })
@@ -545,7 +548,7 @@ describe('@prunellejs/analytics optional Web Vitals (#11)', () => {
       root: dir,
       plugins: [
         analytics({
-          provider: custom({ sendPageview() {} }),
+          provider: custom({ requiresConsent: false, sendPageview() {} }),
         }),
       ],
     })
@@ -573,7 +576,7 @@ describe('@prunellejs/analytics optional Web Vitals (#11)', () => {
       root: dir,
       plugins: [
         analytics({
-          provider: custom({ sendPageview() {} }),
+          provider: custom({ requiresConsent: false, sendPageview() {} }),
           webVitals: {
             onVital(vital) {
               received.push(vital)
@@ -627,9 +630,9 @@ describe('@prunellejs/analytics optional Web Vitals (#11)', () => {
       { name: 'FCP', value: 900, rating: 'good', path: '/a' },
     ])
     expect((await app.post('/_pru/analytics/vitals', [{ name: 'UNKNOWN', value: 1 }])).status).toBe(400)
-    expect(() => analytics({ provider: custom({ sendPageview() {} }), webVitals: { sampleRate: 0 } })).toThrow('prunelle: @prunellejs/analytics webVitals.sampleRate must be above 0 and at most 1, got 0')
-    expect(() => analytics({ provider: custom({ sendPageview() {} }), webVitals: { sampleRate: 1.5 } })).toThrow('got 1.5')
-    expect(() => analytics({ provider: custom({ sendPageview() {} }), webVitals: { sampleRate: 1 } })).not.toThrow()
+    expect(() => analytics({ provider: custom({ requiresConsent: false, sendPageview() {} }), webVitals: { sampleRate: 0 } })).toThrow('prunelle: @prunellejs/analytics webVitals.sampleRate must be above 0 and at most 1, got 0')
+    expect(() => analytics({ provider: custom({ requiresConsent: false, sendPageview() {} }), webVitals: { sampleRate: 1.5 } })).toThrow('got 1.5')
+    expect(() => analytics({ provider: custom({ requiresConsent: false, sendPageview() {} }), webVitals: { sampleRate: 1 } })).not.toThrow()
     expect((await app.post('/_pru/analytics/vitals', Array.from({ length: 6 }, () => ({ name: 'LCP', value: 1, path: '/' })))).status).toBe(400)
 
     await app.app.dispose?.()
@@ -678,7 +681,7 @@ export default function Home() {
 })
 
 describe('@prunellejs/analytics consent it waits on (#105)', () => {
-  const noop = custom({ sendPageview() {} })
+  const noop = custom({ requiresConsent: false, sendPageview() {} })
   const requiresFor = (plugin: ReturnType<typeof analytics>, consentCategories: readonly string[]) =>
     plugin.requires!({ root: '/app', site: undefined, consentCategories })
   const checkWarnings = async (plugin: ReturnType<typeof analytics>): Promise<string[]> => {
@@ -718,10 +721,10 @@ describe('@prunellejs/analytics consent it waits on (#105)', () => {
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() {\n  return <main><h1>Home</h1></main>\n}\n')
     const config = (rest: string) => `import { analytics, custom } from '@prunellejs/analytics'\nimport { defineConfig } from 'prunelle/config'\n\nexport default defineConfig({\n  compliance: { legalNotice: false },\n  ${rest}\n})\n`
-    writeFileSync(join(dir, 'prunelle.config.ts'), config(`consent: { categories: { analytics: 'Audience measurement' } },\n  plugins: [analytics({ provider: custom({ sendPageview() {} }), sendIp: true })],`))
+    writeFileSync(join(dir, 'prunelle.config.ts'), config(`consent: { categories: { analytics: 'Audience measurement' } },\n  plugins: [analytics({ provider: custom({ requiresConsent: false, sendPageview() {} }), sendIp: true })],`))
     const declared = await checkProject(dir, { skipTypecheck: true })
     expect(declared.warnings.filter(w => w.includes('@prunellejs/analytics'))).toEqual([])
-    writeFileSync(join(dir, 'prunelle.config.ts'), config(`plugins: [analytics({ provider: custom({ sendPageview() {} }), sendIp: true, requiresConsent: false })],`))
+    writeFileSync(join(dir, 'prunelle.config.ts'), config(`plugins: [analytics({ provider: custom({ requiresConsent: false, sendPageview() {} }), sendIp: true, requiresConsent: false })],`))
     const forwarded = await checkProject(dir, { skipTypecheck: true })
     expect(forwarded.warnings.filter(w => w.includes('@prunellejs/analytics'))).toEqual([`prunelle.config.ts:1:1: warning: ${ipWarning}`])
   })
@@ -773,7 +776,8 @@ describe('#225 analytics caps, bots on every path, dev drop log, bounded errors,
       ...(extra.consent === true ? { consent: { categories: ['analytics'] } } : {}),
       plugins: [
         analytics({
-          provider: custom({ sendPageview() {}, sendEvent: (ev) => { events.push(ev) } }),
+          provider: custom({ requiresConsent: false, sendPageview() {}, sendEvent: (ev) => { events.push(ev) } }),
+          eventProps: ['s', ...Array.from({ length: 31 }, (_, i) => `k${i}`)],
           ...(extra.ignoreBots !== undefined ? { ignoreBots: extra.ignoreBots } : {}),
           ...(extra.consent === true ? { requiresConsent: true } : {}),
           ...(extra.webVitals === true ? { webVitals: { onVital: (v: WebVitalMetric) => { vitals.push(v) } } } : {}),
@@ -820,8 +824,8 @@ describe('#225 analytics caps, bots on every path, dev drop log, bounded errors,
     expect((await post({ name: 'a', path: `/${'a'.repeat(2000)}` })).status).toBe(400)
     expect((await post({ name: 'a', props: props(30) })).status).toBe(202)
     expect((await post({ name: 'a', props: props(31) })).status).toBe(400)
-    expect((await post({ name: 'a', props: { s: 'x'.repeat(256) } })).status).toBe(202)
-    expect((await post({ name: 'a', props: { s: 'x'.repeat(257) } })).status).toBe(400)
+    expect((await post({ name: 'a', props: { s: 'x'.repeat(100) } })).status).toBe(202)
+    expect((await post({ name: 'a', props: { s: 'x'.repeat(101) } })).status).toBe(400)
     expect(events).toHaveLength(4)
     await app.app.dispose?.()
   })
@@ -849,7 +853,7 @@ describe('#225 analytics caps, bots on every path, dev drop log, bounded errors,
     try {
       const dev = await eventApp('prunelle-analytics-log-dev-', { dev: true })
       await dev.app.post(EVENT, { name: 'a' }, BOT)
-      await dev.app.post(EVENT, { name: 'a', props: { s: 'x'.repeat(257) } })
+      await dev.app.post(EVENT, { name: 'a', props: { s: 'x'.repeat(101) } })
       const lines = warn.mock.calls.map(c => String(c[0]))
       expect(lines).toContain('@prunellejs/analytics: dropped event: bot user agent')
       expect(lines.some(l => l.startsWith('@prunellejs/analytics: dropped event: props invalid or past the caps'))).toBe(true)
@@ -894,8 +898,8 @@ describe('#225 analytics caps, bots on every path, dev drop log, bounded errors,
   test('refuses a timeoutMs that is not a positive finite number, naming the option', () => {
     const makers = {
       plausible: (timeoutMs: number) => plausible({ domain: 'example.com', timeoutMs }),
-      umami: (timeoutMs: number) => umami({ websiteId: 'w', host: 'https://u.example.com', timeoutMs }),
-      matomo: (timeoutMs: number) => matomo({ url: 'https://m.example.com', siteId: 1, timeoutMs }),
+      umami: (timeoutMs: number) => umami({ requiresConsent: false, websiteId: 'w', host: 'https://u.example.com', timeoutMs }),
+      matomo: (timeoutMs: number) => matomo({ requiresConsent: false, url: 'https://m.example.com', siteId: 1, timeoutMs }),
     }
     for (const make of Object.values(makers)) {
       for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY])
@@ -1050,5 +1054,79 @@ describe('#249 a spa prefetch is not a page view, and the visit that opens it fr
     expect((await consent.beacon('/about', { cookie })).status).toBe(204)
     expect(consent.views).toHaveLength(1)
     await consent.app.app.dispose?.()
+  })
+})
+
+describe('#277 consent by host, opt-out, coarse user agent and event props allowlist', () => {
+  const requiresFor = (plugin: ReturnType<typeof analytics>, site: string | undefined) =>
+    plugin.requires!({ root: '/app', site, consentCategories: [] })
+  const waits = (list: readonly string[]) => list.length === 1 && list[0]!.startsWith('counting waits for consent to "analytics"')
+  const send = () => undefined
+
+  test('umami and matomo need consent unless their host is the site, a subdomain of it, or loopback; custom always does', async () => {
+    const umamiOn = (host: string) => analytics({ provider: umami({ websiteId: 'w', host }) })
+    expect(waits(await requiresFor(umamiOn('https://stats.vendor.example'), 'https://example.com'))).toBe(true)
+    expect(waits(await requiresFor(umamiOn('https://stats.example.com'), undefined))).toBe(true)
+    expect(await requiresFor(umamiOn('https://stats.example.com'), 'https://www.example.com')).toEqual([])
+    expect(await requiresFor(umamiOn('https://example.com'), 'https://example.com')).toEqual([])
+    expect(waits(await requiresFor(umamiOn('https://notexample.com'), 'https://example.com'))).toBe(true)
+    expect(await requiresFor(umamiOn('http://localhost:3000'), undefined)).toEqual([])
+    expect(waits(await requiresFor(analytics({ provider: matomo({ url: 'https://m.vendor.example', siteId: 1 }) }), 'https://example.com'))).toBe(true)
+    expect(await requiresFor(analytics({ provider: matomo({ url: 'https://m.example.com', siteId: 1 }) }), 'https://example.com')).toEqual([])
+    expect(waits(await requiresFor(analytics({ provider: custom({ sendPageview: send }) }), 'https://example.com'))).toBe(true)
+    expect(await requiresFor(analytics({ provider: custom({ sendPageview: send, requiresConsent: false }) }), 'https://example.com')).toEqual([])
+    expect(await requiresFor(analytics({ provider: umami({ websiteId: 'w', host: 'https://stats.vendor.example', requiresConsent: false }) }), 'https://example.com')).toEqual([])
+  })
+
+  test('cuts a user agent to major versions and 160 characters', () => {
+    expect(coarseUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0.6478.127 Safari/537.36')).toBe('Mozilla/5 (Windows NT 10; Win64; x64) Chrome/126 Safari/537')
+    expect(coarseUserAgent('a'.repeat(400))).toHaveLength(160)
+  })
+
+  test('hands a provider the coarse user agent, and only the props the app lists', async () => {
+    const views: AnalyticsPageview[] = []
+    const events: AnalyticsEvent[] = []
+    const app = await testApp({
+      root: makeBasicApp('prunelle-analytics-coarse-'),
+      plugins: [analytics({ provider: custom({ requiresConsent: false, sendPageview: (pv) => { views.push(pv) }, sendEvent: (ev) => { events.push(ev) } }), eventProps: ['plan'] })],
+    })
+    await app.get('/', { 'user-agent': 'Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0.2' })
+    expect(views[0]!.userAgent).toBe('Mozilla/5 (X11; Linux x86_64; rv:128) Gecko/20100101 Firefox/128')
+    const csrf = { origin: 'http://localhost' }
+    await app.post('/_pru/analytics/event', { name: 'a', props: { plan: 'pro', email: 'x@example.com' } }, csrf)
+    await app.post('/_pru/analytics/event', { name: 'b', props: { email: 'x@example.com' } }, csrf)
+    expect(events.map(ev => ev.props)).toEqual([{ plan: 'pro' }, undefined])
+    await app.app.dispose?.()
+  })
+
+  test('stops counting a visitor who posts to the opt-out route, until they delete it', async () => {
+    const views: AnalyticsPageview[] = []
+    const events: AnalyticsEvent[] = []
+    const app = await testApp({
+      root: makeBasicApp('prunelle-analytics-optout-'),
+      plugins: [analytics({ provider: custom({ requiresConsent: false, sendPageview: (pv) => { views.push(pv) }, sendEvent: (ev) => { events.push(ev) } }) })],
+    })
+    const csrf = { origin: 'http://localhost' }
+    const out = await app.post('/_pru/analytics/opt-out', {}, csrf)
+    expect(out.status).toBe(204)
+    const cookie = out.headers.get('set-cookie')!
+    expect(cookie).toContain('pru_no_count=1')
+    const header = cookie.split(';')[0]!
+    const browser = { 'user-agent': 'Mozilla/5.0 Firefox/128.0' }
+    await app.get('/', { ...browser, cookie: header })
+    await app.post('/_pru/analytics/event', { name: 'a' }, { ...csrf, ...browser, cookie: header })
+    expect(views).toHaveLength(0)
+    expect(events).toHaveLength(0)
+
+    const form = await app.post('/_pru/analytics/opt-out', {}, { ...csrf, accept: 'text/html', referer: 'http://localhost/privacy?x=1' })
+    expect(form.status).toBe(303)
+    expect(form.headers.get('location')).toBe('/privacy?x=1')
+
+    const back = await app.fetch(new Request('http://localhost/_pru/analytics/opt-out', { method: 'DELETE', headers: csrf }))
+    expect(back.status).toBe(204)
+    expect(back.headers.get('set-cookie')).toContain('pru_no_count=;')
+    await app.get('/', browser)
+    expect(views).toHaveLength(1)
+    await app.app.dispose?.()
   })
 })

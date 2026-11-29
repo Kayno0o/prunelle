@@ -11,8 +11,10 @@ import type {
   WebVitalsOptions,
 } from './types'
 import { definePlugin } from 'prunelle/config'
+import { resolveConsentCategory } from './consent'
 import { escAttr } from 'prunelle/server'
 import {
+  coarseUserAgent,
   computeVisitorId,
   extractPrimaryLanguage,
   formatUtcDate,
@@ -28,7 +30,7 @@ import {
 import { buildWebVitalsScript, DEFAULT_VITALS_ENDPOINT, parseWebVitalPayloads } from './vitals'
 
 export { custom, matomo, plausible, umami } from './providers'
-export { computeVisitorId, formatUtcDate, isBotUserAgent, isPrefetchRequest } from './visitor'
+export { coarseUserAgent, computeVisitorId, formatUtcDate, isBotUserAgent, isPrefetchRequest } from './visitor'
 export { buildWebVitalsScript, DEFAULT_VITALS_ENDPOINT, rateWebVital } from './vitals'
 export type {
   AnalyticsEvent,
@@ -59,25 +61,16 @@ const MAX_PROP_KEYS = 30
 const MAX_URL_LEN = 2000
 const MAX_BODY_BYTES = 16 * 1024
 const MAX_PROP_KEY_LEN = 64
-const MAX_PROP_STR_LEN = 256
+const MAX_PROP_STR_LEN = 100
+export const DEFAULT_OPT_OUT_ENDPOINT = '/_pru/analytics/opt-out'
+/** The essential cookie that marks a visitor who opted out of being counted. */
+export const OPT_OUT_COOKIE = 'pru_no_count'
+const OPT_OUT_MAX_AGE_S = 365 * 24 * 60 * 60
 
 function normalizeEndpoint(raw: string): string {
   const trimmed = raw.trim()
   const withSlash = trimmed.startsWith('/') ? trimmed : `/${trimmed}`
   return withSlash.length > 1 && withSlash.endsWith('/') ? withSlash.slice(0, -1) : withSlash
-}
-
-function resolveConsentCategory(options: AnalyticsOptions): string | undefined {
-  if (options.consentCategory === false)
-    return undefined
-  if (typeof options.consentCategory === 'string') {
-    if (options.requiresConsent === false)
-      return undefined
-    const trimmed = options.consentCategory.trim()
-    return trimmed !== '' ? trimmed : 'analytics'
-  }
-  const needsConsent = options.requiresConsent ?? (options.sendIp === true || options.provider.requiresConsent === true)
-  return needsConsent ? 'analytics' : undefined
 }
 
 interface WebVitalsConfig {
@@ -101,17 +94,21 @@ function normalizeWebVitals(webVitals: AnalyticsOptions['webVitals']): WebVitals
   }
 }
 
-function sanitizeEventProps(raw: unknown): AnalyticsEventProps | undefined | null {
+// Keys outside `allowed` are dropped, never refused, so a client that sends more than the app lists still counts its event.
+function sanitizeEventProps(raw: unknown, allowed: ReadonlySet<string>): AnalyticsEventProps | undefined | null {
   if (raw === undefined || raw === null)
     return undefined
   if (typeof raw !== 'object' || Array.isArray(raw))
     return null
   const out: AnalyticsEventProps = {}
   let count = 0
+  let seen = 0
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
     const key = k.trim()
-    if (key === '' || key.length > MAX_PROP_KEY_LEN || count >= MAX_PROP_KEYS)
+    if (key === '' || key.length > MAX_PROP_KEY_LEN || ++seen > MAX_PROP_KEYS)
       return null
+    if (!allowed.has(key))
+      continue
     if (typeof v === 'string') {
       if (v.length > MAX_PROP_STR_LEN)
         return null
@@ -236,6 +233,7 @@ function parseEventPayload(
   site: string | undefined,
   overrideHostname: string | undefined,
   includeQueryParams: readonly string[] | undefined,
+  allowedProps: ReadonlySet<string>,
 ): { name: string, url: string, path: string, hostname: string, props?: AnalyticsEventProps | undefined } | string {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw))
     return 'payload is not an object'
@@ -247,7 +245,7 @@ function parseEventPayload(
     return `name is empty or over ${MAX_EVENT_NAME_LEN} characters`
   if ([obj.url, obj.path].some(v => typeof v === 'string' && v.length > MAX_URL_LEN))
     return `url or path over ${MAX_URL_LEN} characters`
-  const props = sanitizeEventProps(obj.props)
+  const props = sanitizeEventProps(obj.props, allowedProps)
   if (props === null)
     return `props invalid or past the caps (${MAX_PROP_KEYS} keys, ${MAX_PROP_KEY_LEN} character keys, ${MAX_PROP_STR_LEN} character strings)`
   const loc = resolveEventLocation(obj.url, obj.path, ctx, site, overrideHostname, includeQueryParams)
@@ -291,6 +289,8 @@ interface RuntimeConfig {
   includeQueryParams: readonly string[] | undefined
   overrideHostname: string | undefined
   consentCategory: string | undefined
+  allowedProps: ReadonlySet<string>
+  optOutEndpoint: string | false
   eventEndpoint: string | false
   viewEndpoint: string | false
   webVitals: WebVitalsConfig | undefined
@@ -306,6 +306,7 @@ function internalPathTest(cfg: RuntimeConfig, assetPrefix: string): (pathname: s
     || pathname.startsWith(`${assetPrefix}/`)
     || isDefaultSensitivePath(pathname)
     || (cfg.eventEndpoint !== false && pathname === cfg.eventEndpoint)
+    || (cfg.optOutEndpoint !== false && pathname === cfg.optOutEndpoint)
     || (cfg.webVitals !== undefined && pathname === cfg.webVitals.endpoint)
 }
 
@@ -340,10 +341,28 @@ function withView(res: Response, endpoint: string): Response {
   }
 }
 
+function isOptedOut(ctx: RequestContext): boolean {
+  return ctx.cookies.get(OPT_OUT_COOKIE) !== undefined
+}
+
+// POST stops counting this visitor, DELETE resumes it; a form post (no JS) is sent back to the page it came from.
+function createOptOutHandler(): (ctx: RequestContext) => Response {
+  return (ctx) => {
+    if (ctx.request.method === 'DELETE')
+      ctx.cookies.delete(OPT_OUT_COOKIE, { path: '/' })
+    else
+      ctx.cookies.set(OPT_OUT_COOKIE, '1', { path: '/', maxAge: OPT_OUT_MAX_AGE_S, httpOnly: true, sameSite: 'lax', category: 'essential' })
+    if (!(ctx.request.headers.get('accept') ?? '').includes('text/html'))
+      return new Response(null, { status: 204 })
+    const back = parseSameOriginCandidate(ctx.request.headers.get('referer'), ctx.url.origin, ctx.url.origin)
+    return new Response(null, { status: 303, headers: { location: back !== undefined ? `${back.pathname}${back.search}` : '/' } })
+  }
+}
+
 function isCountable(cfg: RuntimeConfig, ctx: RequestContext): boolean {
   if (cfg.ignoreBots && isBotUserAgent(ctx.request.headers.get('user-agent') ?? undefined))
     return false
-  if (isPathExcluded(ctx, cfg.exclude))
+  if (isPathExcluded(ctx, cfg.exclude) || isOptedOut(ctx))
     return false
   return cfg.consentCategory === undefined || ctx.consent.has(cfg.consentCategory)
 }
@@ -359,7 +378,7 @@ function countPageview(cfg: RuntimeConfig, site: string | undefined, dispatch: D
     ...loc,
     visitorId: cfg.visitorIdFor(ctx, loc.hostname, timestamp),
     ...(referrer !== undefined ? { referrer } : {}),
-    ...(userAgent !== undefined && userAgent !== '' ? { userAgent } : {}),
+    ...(userAgent !== undefined && userAgent !== '' ? { userAgent: coarseUserAgent(userAgent) } : {}),
     ...(language !== undefined ? { language } : {}),
     ...(cfg.sendIp && ctx.ip !== undefined ? { ip: ctx.ip } : {}),
     status,
@@ -412,7 +431,9 @@ function createEventHandler(
       logDrop(dev, 'event', parsedBody.reason)
       return ctx.deny(parsedBody.status, parsedBody.status === 413 ? 'Request body too large' : 'Invalid JSON body')
     }
-    const parsed = parseEventPayload(parsedBody.value, ctx, site, cfg.overrideHostname, cfg.includeQueryParams)
+    if (isOptedOut(ctx))
+      return new Response(null, { status: 204 })
+    const parsed = parseEventPayload(parsedBody.value, ctx, site, cfg.overrideHostname, cfg.includeQueryParams, cfg.allowedProps)
     if (typeof parsed === 'string') {
       logDrop(dev, 'event', parsed)
       return ctx.deny(400, 'Invalid analytics event payload')
@@ -430,7 +451,7 @@ function createEventHandler(
       ...parsed,
       visitorId: cfg.visitorIdFor(ctx, parsed.hostname, timestamp),
       ...(referrer !== undefined ? { referrer } : {}),
-      ...(userAgent !== undefined && userAgent !== '' ? { userAgent } : {}),
+      ...(userAgent !== undefined && userAgent !== '' ? { userAgent: coarseUserAgent(userAgent) } : {}),
       ...(language !== undefined ? { language } : {}),
       ...(cfg.sendIp && ctx.ip !== undefined ? { ip: ctx.ip } : {}),
       timestamp,
@@ -461,6 +482,8 @@ function createVitalsHandler(
       logDrop(dev, 'vital', parsedBody.reason)
       return ctx.deny(parsedBody.status, parsedBody.status === 413 ? 'Request body too large' : 'Invalid JSON body')
     }
+    if (isOptedOut(ctx))
+      return new Response(null, { status: 204 })
     const received = parseWebVitalPayloads(parsedBody.value, ctx.request)
     if (received === undefined) {
       logDrop(dev, 'vital', 'invalid Web Vital payload')
@@ -536,7 +559,9 @@ export function analytics(options: AnalyticsOptions): PrunellePlugin {
     exclude: options.exclude,
     includeQueryParams: options.includeQueryParams,
     overrideHostname: options.hostname,
-    consentCategory: resolveConsentCategory(options),
+    consentCategory: resolveConsentCategory(options, undefined),
+    allowedProps: new Set(options.eventProps),
+    optOutEndpoint: options.optOutEndpoint === false ? false : normalizeEndpoint(options.optOutEndpoint ?? DEFAULT_OPT_OUT_ENDPOINT),
     eventEndpoint,
     viewEndpoint,
     webVitals,
@@ -556,6 +581,7 @@ export function analytics(options: AnalyticsOptions): PrunellePlugin {
     name: '@prunellejs/analytics',
 
     requires(ctx) {
+      cfg.consentCategory = resolveConsentCategory(options, ctx.site)
       const category = cfg.consentCategory
       if (category === undefined || ctx.consentCategories.includes(category))
         return []
@@ -568,6 +594,7 @@ export function analytics(options: AnalyticsOptions): PrunellePlugin {
     },
 
     build(ctx) {
+      cfg.consentCategory = resolveConsentCategory(options, ctx.site)
       if (webVitals === undefined)
         return
       if (cfg.consentCategory !== undefined) {
@@ -584,6 +611,7 @@ export function analytics(options: AnalyticsOptions): PrunellePlugin {
       if (api.config?.prerender === true)
         return
 
+      cfg.consentCategory = resolveConsentCategory(options, api.site)
       const assetPrefix = api.assetPrefix.replace(/\/+$/, '')
       const isInternalPath = internalPathTest(cfg, assetPrefix)
       const pending = new Set<Promise<void>>()
@@ -615,6 +643,10 @@ export function analytics(options: AnalyticsOptions): PrunellePlugin {
       const routeOpts = { csrf: true, ...(rateLimit !== undefined ? { rateLimit } : {}) }
       if (eventEndpoint !== false)
         api.route('POST', eventEndpoint, createEventHandler(cfg, api.site, api.dev, dispatch), routeOpts)
+      if (cfg.optOutEndpoint !== false) {
+        api.route('POST', cfg.optOutEndpoint, createOptOutHandler(), { csrf: true })
+        api.route('DELETE', cfg.optOutEndpoint, createOptOutHandler(), { csrf: true })
+      }
       if (viewEndpoint !== false)
         api.route('POST', viewEndpoint, createViewHandler(cfg, isInternalPath, api.site, dispatch), routeOpts)
       if (webVitals !== undefined)
