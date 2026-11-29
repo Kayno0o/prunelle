@@ -96,14 +96,25 @@ const loaded = new Set(highlighter.getLoadedLanguages())
 // The TSX grammar renders every TypeScript listing as the TypeScript one does, and warming up one grammar instead of two takes 140 ms off a cold build.
 const GRAMMAR_OF: Record<string, string> = { ts: 'tsx', typescript: 'tsx' }
 
+// `light-dark()` already carries both colours; Shiki's per-theme custom properties beside it are read by nothing here and repeat every colour of every token, and both themes' transparent background paints nothing.
+const THEME_VARS_RE = /;--shiki-(?:light|dark)(?:-bg)?:[^;]*/g
+const NO_BACKGROUND = 'background-color:light-dark(transparent, transparent);'
+const dropThemeVars = (node: { properties: Record<string, unknown> }): void => {
+  const style = node.properties.style
+  if (typeof style === 'string')
+    node.properties.style = style.replace(THEME_VARS_RE, '').replace(NO_BACKGROUND, '')
+}
+
 export function highlight(code: string, language: string | undefined): string {
   const grammar = language === undefined ? undefined : GRAMMAR_OF[language] ?? language
   const lang = grammar !== undefined && loaded.has(grammar) ? grammar : 'text'
   const labelled: ShikiTransformer = {
     pre(node) {
+      dropThemeVars(node)
       if (lang !== 'text')
         node.properties['data-language'] = language!
     },
+    span: dropThemeVars,
   }
   return highlighter.codeToHtml(code, {
     lang,
