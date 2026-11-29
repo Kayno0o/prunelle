@@ -320,6 +320,20 @@ function queryTerms(query: string): string[] {
   return tokenize(query.slice(0, MAX_QUERY_LENGTH)).slice(0, MAX_QUERY_TERMS)
 }
 
+function resolveLocaleFilter(docs: readonly PreparedDoc[], rawLocale: string | undefined): string | undefined {
+  const lower = rawLocale?.trim().toLowerCase()
+  if (!lower)
+    return undefined
+  const dash = lower.indexOf('-')
+  if (dash <= 0)
+    return lower
+  for (const doc of docs) {
+    if (doc.localeLower === lower)
+      return lower
+  }
+  return lower.slice(0, dash)
+}
+
 /** Queries a `SearchIndex` with diacritic-insensitive prefix+token matching and title > heading > body ranking, reading the first 8 distinct terms of the query's first 128 characters. A body is matched through the index's vocabulary, so a result shows the lead of the page, not the sentence around the match. */
 export function queryIndex(source: SearchIndex | LegacySearchIndex, query: string, options?: SearchQueryOptions): SearchHit[] {
   const terms = queryTerms(query)
@@ -328,9 +342,9 @@ export function queryIndex(source: SearchIndex | LegacySearchIndex, query: strin
   const normPhrase = terms.join(' ')
   const limit = options?.limit ?? 20
   const excerptLength = options?.excerptLength ?? 180
-  const localeFilter = options?.locale?.toLowerCase()
 
   const { index, docs } = getPrepared(source)
+  const localeFilter = resolveLocaleFilter(docs, options?.locale)
   const bodyScores = terms.map(term => scoreBodies(index, term, docs.length))
   const candidates: Array<{ doc: SearchIndexDocument, score: number, matchedTerms: string[] }> = []
   for (let docId = 0; docId < docs.length; docId++) {

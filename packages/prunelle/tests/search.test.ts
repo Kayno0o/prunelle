@@ -871,4 +871,34 @@ describe('#192 search links only to routed, indexable pages on the site', () => 
     expect(doc.url).toBe('/a')
     expect(queryIndex(legacy, 'lead')).toHaveLength(1)
   })
+
+  it('falls back to the primary locale subtag when filtering regional locales (#184)', async () => {
+    const frIdx = buildSearchIndex([
+      { url: '/fr/faune', title: 'Éléphant', headings: [], body: 'Un éléphant dans la savane.', locale: 'fr' },
+      { url: '/en/fauna', title: 'Elephant', headings: [], body: 'An elephant on the savanna.', locale: 'en' },
+    ], { locale: 'fr' })
+
+    expect(queryIndex(frIdx, 'elephant', { locale: 'fr-CA' }).map(h => h.url)).toEqual(['/fr/faune'])
+    expect(queryIndex(frIdx, 'elephant', { locale: 'de-AT' })).toEqual([])
+
+    const mixedIdx = buildSearchIndex([
+      { url: '/fr-ca/faune', title: 'Éléphant du Québec', headings: [], body: 'Un éléphant.', locale: 'fr-CA' },
+      { url: '/fr/faune', title: 'Éléphant', headings: [], body: 'Un éléphant.', locale: 'fr' },
+    ], { locale: 'fr-CA' })
+    expect(queryIndex(mixedIdx, 'elephant', { locale: 'fr-CA' }).map(h => h.url)).toEqual(['/fr-ca/faune'])
+
+    const fakeFetch: typeof globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url === '/search-index/fr.json')
+        return new Response(JSON.stringify(frIdx), { status: 200, headers: { 'content-type': 'application/json' } })
+      return new Response('Not Found', { status: 404 })
+    }) as typeof globalThis.fetch
+
+    const hits = await searchSite('elephant', { locale: 'fr-CA', fetch: fakeFetch })
+    expect(hits.map(h => h.url)).toEqual(['/fr/faune'])
+
+    const source = createSearchSource({ locale: 'fr-CA', fetch: fakeFetch })
+    const items = await source.search('elephant')
+    expect(items.map(i => i.href)).toEqual(['/fr/faune'])
+  })
 })
