@@ -194,7 +194,7 @@ describe('Cross-plugin audit part 2 (#3635): @prunellejs/live, @prunellejs/mail,
   })
 
   describe('@prunellejs/live client', () => {
-    it('avoids duplicate message listeners when events includes "message" and caps retries on 401/403/404', async () => {
+    it('avoids duplicate message listeners when events includes "message" and caps retries with maxRetries', async () => {
       const origEventSource = globalThis.EventSource
       const instances: MockES[] = []
 
@@ -264,32 +264,7 @@ describe('Cross-plugin audit part 2 (#3635): @prunellejs/live, @prunellejs/mail,
         expect(received).toEqual([{ v: 1 }, { v: 2 }])
         dispose1()
 
-        // 2. Terminal 401/403/404 status stops immediately with zero retries
-        for (const status of [401, 403, 404]) {
-          const before = instances.length
-          let disposeAuth!: () => void
-          let conn!: ReturnType<typeof useLive<unknown>>
-          createRoot((d) => {
-            disposeAuth = d
-            conn = useLive('/api/protected', undefined, {
-              baseDelayMs: 5,
-              maxDelayMs: 10,
-              jitterMs: 0,
-            })
-          })
-          await Promise.resolve()
-
-          const authEs = instances[before]!
-          authEs.readyState = MockES.CLOSED
-          authEs.onerror?.({ status } as unknown as Event)
-          expect(conn.status.value).toBe('closed')
-
-          await Bun.sleep(30)
-          expect(instances.length).toBe(before + 1)
-          disposeAuth()
-        }
-
-        // 3. Standard browser EventSource (no status on error event) caps consecutive CLOSED retries
+        // 2. maxRetries caps consecutive CLOSED retries
         const beforeCap = instances.length
         let disposeCap!: () => void
         let capConn!: ReturnType<typeof useLive<unknown>>
@@ -298,7 +273,6 @@ describe('Cross-plugin audit part 2 (#3635): @prunellejs/live, @prunellejs/mail,
           capConn = useLive('/api/not-found', undefined, {
             baseDelayMs: 5,
             maxDelayMs: 10,
-            jitterMs: 0,
             maxRetries: 2,
           })
         })
@@ -319,6 +293,152 @@ describe('Cross-plugin audit part 2 (#3635): @prunellejs/live, @prunellejs/mail,
         await GlobalRegistrator.unregister()
         globalThis.EventSource = origEventSource
       }
+    })
+  })
+
+  describe('#233 @prunellejs/live client reconnects', () => {
+    class FakeSource {
+      static readonly CLOSED = 2
+      static all: FakeSource[] = []
+      readyState = 0
+      onopen: (() => void) | null = null
+      onerror: (() => void) | null = null
+      onmessage: ((ev: Event) => void) | null = null
+      named = new Map<string, (ev: Event) => void>()
+      constructor(public url: string) {
+        FakeSource.all.push(this)
+      }
+
+      addEventListener(type: string, fn: (ev: Event) => void) {
+        this.named.set(type, fn)
+      }
+
+      close() {
+        this.readyState = FakeSource.CLOSED
+      }
+
+      fail() {
+        this.readyState = FakeSource.CLOSED
+        this.onerror?.()
+      }
+    }
+
+    async function withLive(run: (live: typeof import('../../plugin-live/src/client')) => Promise<void>) {
+      const origEventSource = globalThis.EventSource
+      const origRandom = Math.random
+      FakeSource.all = []
+      globalThis.EventSource = FakeSource as unknown as typeof EventSource
+      GlobalRegistrator.register({ url: 'http://localhost/' })
+      Math.random = () => 0
+      try {
+        await run(await import('../../plugin-live/src/client'))
+      }
+      finally {
+        Math.random = origRandom
+        await GlobalRegistrator.unregister()
+        globalThis.EventSource = origEventSource
+      }
+    }
+
+    async function open(useLive: typeof import('../../plugin-live/src/client').useLive, onMessage?: (m: unknown, type: string) => void, options?: Parameters<typeof useLive>[2]) {
+      const { root } = await import('../src/reactivity/index')
+      let conn!: ReturnType<typeof useLive<unknown>>
+      let dispose!: () => void
+      root((d) => {
+        dispose = d
+        conn = useLive<unknown>('/live', onMessage, { baseDelayMs: 1, maxDelayMs: 2, ...options })
+      })
+      await Promise.resolve()
+      FakeSource.all[0]!.onopen?.()
+      return { conn, dispose }
+    }
+
+    const latest = () => FakeSource.all[FakeSource.all.length - 1]!
+
+    it('keeps reconnecting after it has opened, and maxRetries still caps it', async () => {
+      await withLive(async ({ useLive }) => {
+        const { dispose } = await open(useLive)
+        for (let i = 0; i < 8; i++) {
+          latest().fail()
+          await Bun.sleep(5)
+        }
+        expect(FakeSource.all.length).toBe(9)
+        dispose()
+
+        FakeSource.all = []
+        const capped = await open(useLive, undefined, { maxRetries: 2 })
+        for (let i = 0; i < 4; i++) {
+          latest().fail()
+          await Bun.sleep(5)
+        }
+        expect(FakeSource.all.length).toBe(3)
+        capped.dispose()
+      })
+    })
+
+    it('waits while the page is hidden and reconnects when it is shown or back online', async () => {
+      await withLive(async ({ useLive }) => {
+        let hidden = true
+        Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden })
+        const { conn, dispose } = await open(useLive)
+        latest().fail()
+        await Bun.sleep(5)
+        expect(FakeSource.all.length).toBe(1)
+        hidden = false
+        document.dispatchEvent(new Event('visibilitychange'))
+        expect(FakeSource.all.length).toBe(2)
+
+        Math.random = () => 1
+        latest().fail()
+        dispatchEvent(new Event('online'))
+        expect(FakeSource.all.length).toBe(3)
+        dispatchEvent(new Event('online'))
+        expect(FakeSource.all.length).toBe(3)
+
+        conn.close()
+        dispatchEvent(new Event('online'))
+        expect(FakeSource.all.length).toBe(3)
+        dispose()
+      })
+    })
+
+    it('waits a random share of the capped backoff', async () => {
+      await withLive(async ({ useLive }) => {
+        const delays: number[] = []
+        const origSetTimeout = globalThis.setTimeout
+        globalThis.setTimeout = ((fn: () => void, ms: number) => {
+          delays.push(ms)
+          return origSetTimeout(fn, 1_000)
+        }) as typeof setTimeout
+        try {
+          Math.random = () => 0.5
+          const { dispose } = await open(useLive, undefined, { baseDelayMs: 100, maxDelayMs: 1_000 })
+          latest().fail()
+          dispose()
+        }
+        finally {
+          globalThis.setTimeout = origSetTimeout
+        }
+        expect(delays).toEqual([50])
+      })
+    })
+
+    it('hands onMessage the event type and lets its errors through', async () => {
+      await withLive(async ({ useLive }) => {
+        const got: Array<[unknown, string]> = []
+        const { dispose } = await open(useLive, (m, type) => {
+          if (m === 'boom')
+            throw new Error('handler failed')
+          got.push([m, type])
+        }, { events: ['update'] })
+        const es = latest()
+        es.onmessage?.(new MessageEvent('message', { data: '1' }))
+        es.named.get('update')?.(new MessageEvent('update', { data: '2' }))
+        es.onmessage?.(new MessageEvent('message', { data: 'not json' }))
+        expect(got).toEqual([[1, 'message'], [2, 'update']])
+        expect(() => es.onmessage?.(new MessageEvent('message', { data: '"boom"' }))).toThrow('handler failed')
+        dispose()
+      })
     })
   })
 

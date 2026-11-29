@@ -1,4 +1,4 @@
-// Browser client helper for @prunellejs/live SSE rooms (~65 LOC, zero dependencies).
+// Browser client helper for @prunellejs/live SSE rooms (zero dependencies).
 
 import type { Signal } from 'prunelle'
 import { onMount, signal } from 'prunelle'
@@ -14,11 +14,9 @@ export interface LiveConnection<TMessage> {
 export interface UseLiveOptions {
   /** Base reconnect delay in milliseconds after EventSource enters CLOSED state (default: 1000). */
   baseDelayMs?: number | undefined
-  /** Maximum exponential backoff delay in milliseconds before jitter (default: 30000). */
+  /** Cap of the exponential backoff in milliseconds; each delay is a random value up to it (default: 30000). */
   maxDelayMs?: number | undefined
-  /** Maximum random jitter added in milliseconds (default: 30% of current delay). */
-  jitterMs?: number | undefined
-  /** Maximum consecutive failed reconnect attempts before staying closed (default: 5; resets on open). */
+  /** Consecutive failed reconnects before staying closed (default: unlimited once opened, 2 before; resets on open). */
   maxRetries?: number | undefined
   /** Named SSE `event:` types to listen for in addition to default unnamed `message` events. */
   events?: readonly string[] | undefined
@@ -28,16 +26,11 @@ export interface UseLiveOptions {
 
 const DEFAULT_BASE_DELAY_MS = 1_000
 const DEFAULT_MAX_DELAY_MS = 30_000
-const DEFAULT_MAX_RETRIES = 5
 const DEFAULT_INITIAL_MAX_RETRIES = 2
-
-function isPermanentHttpStatus(status: unknown): boolean {
-  return typeof status === 'number' && status >= 400 && status < 500 && status !== 408 && status !== 429
-}
 
 export function useLive<TMessage>(
   url: string,
-  onMessage?: (message: TMessage) => void,
+  onMessage?: (message: TMessage, type: string) => void,
   options?: UseLiveOptions,
 ): LiveConnection<TMessage> {
   const status = signal<LiveStatus>('connecting')
@@ -55,17 +48,35 @@ export function useLive<TMessage>(
     }
   }
 
+  // A closed connection the app did not close reconnects now; a hidden page waits until it is shown.
+  const wake = () => {
+    if (source !== undefined || document.hidden)
+      return
+    connect()
+  }
+
   const close = () => {
     manuallyClosed = true
     clearReconnectTimer()
     source?.close()
     source = undefined
     status.value = 'closed'
+    removeEventListener('online', wake)
+    document.removeEventListener('visibilitychange', wake)
+  }
+
+  const scheduleReconnect = () => {
+    const maxRetries = options?.maxRetries ?? (hasOpened ? Infinity : DEFAULT_INITIAL_MAX_RETRIES)
+    if (attempt >= maxRetries)
+      return
+    const cap = Math.min(options?.maxDelayMs ?? DEFAULT_MAX_DELAY_MS, (options?.baseDelayMs ?? DEFAULT_BASE_DELAY_MS) * 2 ** attempt++)
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = undefined
+      wake()
+    }, Math.random() * cap)
   }
 
   const connect = () => {
-    if (manuallyClosed)
-      return
     clearReconnectTimer()
     status.value = 'connecting'
     const es = options?.withCredentials !== undefined
@@ -81,36 +92,17 @@ export function useLive<TMessage>(
       status.value = 'open'
     }
 
-    es.onerror = (ev?: Event) => {
+    es.onerror = () => {
       if (source !== es || manuallyClosed)
         return
-      const errStatus = (ev as { status?: unknown } | undefined)?.status
-      if (isPermanentHttpStatus(errStatus)) {
-        es.close()
-        source = undefined
-        status.value = 'closed'
+      if (es.readyState !== EventSource.CLOSED) {
+        status.value = 'connecting'
         return
       }
-      if (es.readyState === EventSource.CLOSED) {
-        es.close()
-        status.value = 'closed'
-        source = undefined
-        const maxRetries = options?.maxRetries ?? (hasOpened ? DEFAULT_MAX_RETRIES : DEFAULT_INITIAL_MAX_RETRIES)
-        if (attempt >= maxRetries)
-          return
-        const base = options?.baseDelayMs ?? DEFAULT_BASE_DELAY_MS
-        const max = options?.maxDelayMs ?? DEFAULT_MAX_DELAY_MS
-        const exp = Math.min(max, base * 2 ** attempt++)
-        const maxJitter = options?.jitterMs ?? Math.max(1, Math.floor(exp * 0.3))
-        const jitter = maxJitter > 0 ? Math.floor(Math.random() * maxJitter) : 0
-        reconnectTimer = setTimeout(() => {
-          reconnectTimer = undefined
-          connect()
-        }, exp + jitter)
-      }
-      else {
-        status.value = 'connecting'
-      }
+      es.close()
+      status.value = 'closed'
+      source = undefined
+      scheduleReconnect()
     }
 
     const handleEvent = (ev: Event) => {
@@ -119,14 +111,15 @@ export function useLive<TMessage>(
       const data = (ev as MessageEvent<unknown>).data
       if (typeof data !== 'string')
         return
+      let parsed: TMessage
       try {
-        const parsed = JSON.parse(data) as TMessage
-        last.value = parsed
-        onMessage?.(parsed)
+        parsed = JSON.parse(data) as TMessage
       }
       catch {
-        // Ignore malformed non-JSON SSE frames.
+        return // a frame that is not JSON carries no message
       }
+      last.value = parsed
+      onMessage?.(parsed, ev.type)
     }
 
     es.onmessage = handleEvent
@@ -140,6 +133,8 @@ export function useLive<TMessage>(
 
   onMount(() => {
     manuallyClosed = false
+    addEventListener('online', wake)
+    document.addEventListener('visibilitychange', wake)
     connect()
     return close
   })

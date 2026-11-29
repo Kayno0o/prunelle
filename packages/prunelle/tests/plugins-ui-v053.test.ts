@@ -679,7 +679,7 @@ describe('Issue #70 — @prunellejs/live & @prunellejs/mcp fixes', () => {
     expect(rooms.size('sync-drop')).toBe(0)
   })
 
-  it('caps initial CLOSED retries on permanent browser HTTP errors and stops immediately on permanent 4xx statuses', async () => {
+  it('stops after 2 retries when the stream never opened', async () => {
     const origEventSource = globalThis.EventSource
     const instances: MockES[] = []
 
@@ -707,29 +707,13 @@ describe('Issue #70 — @prunellejs/live & @prunellejs/mcp fixes', () => {
     try {
       const { useLive } = await import('../../plugin-live/src/client')
 
-      // 1. Permanent 410 Gone stops immediately with 0 retries
-      const before410 = instances.length
-      let dispose410!: () => void
-      let conn410!: ReturnType<typeof useLive<unknown>>
-      createRoot((d) => {
-        dispose410 = d
-        conn410 = useLive('/live/gone', undefined, { baseDelayMs: 5, maxDelayMs: 10, jitterMs: 0 })
-      })
-      await Promise.resolve()
-      instances[before410]!.readyState = MockES.CLOSED
-      instances[before410]!.onerror?.({ status: 410 } as unknown as Event)
-      expect(conn410.status.value).toBe('closed')
-      await Bun.sleep(25)
-      expect(instances.length).toBe(before410 + 1)
-      dispose410()
-
-      // 2. Standard browser EventSource (no status) failing before ever opening caps default retries at 2 (3 total attempts)
+      // A connection that never opened stops after its default 2 retries (3 attempts in all)
       const beforeInit = instances.length
       let disposeInit!: () => void
       let connInit!: ReturnType<typeof useLive<unknown>>
       createRoot((d) => {
         disposeInit = d
-        connInit = useLive('/live/unauthorized', undefined, { baseDelayMs: 5, maxDelayMs: 10, jitterMs: 0 })
+        connInit = useLive('/live/unauthorized', undefined, { baseDelayMs: 5, maxDelayMs: 10 })
       })
       await Promise.resolve()
       for (let i = 0; i < 6; i++) {

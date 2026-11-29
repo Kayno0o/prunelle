@@ -612,7 +612,6 @@ Safe **bold** and [good link](https://example.com) and ![ok](/img/a.png).
             conn = useLive<{ v: number }>('/api/stream', m => received.push(m), {
               baseDelayMs: 15,
               maxDelayMs: 80,
-              jitterMs: 5,
             })
           })
           await Promise.resolve()

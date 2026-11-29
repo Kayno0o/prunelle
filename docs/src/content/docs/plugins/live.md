@@ -57,6 +57,8 @@ export function LiveBoard() {
 }
 ```
 
+`onMessage` receives the event type as its second argument, `'message'` or one of the names passed in `events: ['update']`. When the stream drops, `useLive` reconnects after a random delay up to a backoff that doubles from `baseDelayMs` (1 s) to `maxDelayMs` (30 s). Once the stream has opened it keeps trying until the app calls `close()` or sets `maxRetries`, so a deploy or a laptop sleep does not leave the page dead; a stream that never opened stops after 2 retries. It makes no attempt while the tab is hidden, and reconnects at once when the tab is shown again or the browser comes back online.
+
 <Callout title="HTTP/2 & reverse-proxy safe" tone="info">
 Prunelle sets `idleTimeout: 0` on `Bun.serve()`, emits periodic SSE `: ping` keepalives, cleans up aborted connections via `request.signal`, closes open streams cleanly on `SIGTERM`, and avoids the HTTP/2-forbidden `Connection: keep-alive` header.
 </Callout>
