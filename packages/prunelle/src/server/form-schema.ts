@@ -27,13 +27,7 @@ export type ExtractedFormSchema =
       vendor: string
     }
 
-interface JsonSchemaCapable {
-  '~standard'?: {
-    vendor?: unknown
-    jsonSchema?: {
-      input?: (opts: { target: string }) => Record<string, unknown>
-    } | undefined
-  } | undefined
+interface LegacyJsonSchemaCapable {
   toJSONSchema?: (() => Record<string, unknown>) | undefined
   jsonSchema?: Record<string, unknown> | undefined
 }
@@ -47,10 +41,9 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function readRawJsonSchema(schema: StandardSchemaV1): Record<string, unknown> | undefined {
-  const candidate = schema as unknown as JsonSchemaCapable
-  const stdJson = candidate['~standard']?.jsonSchema
+  const stdJson = schema['~standard']?.jsonSchema
   if (stdJson !== undefined && typeof stdJson.input === 'function') {
-    for (const target of ['draft-2020-12', 'draft-07']) {
+    for (const target of ['draft-2020-12', 'draft-07'] as const) {
       try {
         const out = stdJson.input({ target })
         if (isRecord(out))
@@ -61,6 +54,7 @@ function readRawJsonSchema(schema: StandardSchemaV1): Record<string, unknown> | 
       }
     }
   }
+  const candidate = schema as unknown as LegacyJsonSchemaCapable
   if (typeof candidate.toJSONSchema === 'function') {
     try {
       const out = candidate.toJSONSchema()
@@ -326,7 +320,7 @@ export function extractFormSchema(schema: StandardSchemaV1): ExtractedFormSchema
 
   const raw = readRawJsonSchema(schema)
   if (raw === undefined) {
-    const rawVendor = (schema as unknown as JsonSchemaCapable)['~standard']?.vendor
+    const rawVendor: unknown = schema['~standard']?.vendor
     const vendor = typeof rawVendor === 'string' && rawVendor.trim() !== '' ? rawVendor : 'unknown'
     const result: ExtractedFormSchema = { ok: false, vendor }
     schemaCache.set(schema, result)

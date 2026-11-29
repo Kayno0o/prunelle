@@ -5,6 +5,22 @@ export interface StandardSchemaIssue {
   readonly path?: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }> | undefined
 }
 
+export type StandardJSONSchemaTarget =
+  | 'draft-2020-12'
+  | 'draft-07'
+  | 'openapi-3.0'
+  | ({} & string)
+
+export interface StandardJSONSchemaOptions {
+  readonly target: StandardJSONSchemaTarget
+  readonly libraryOptions?: Record<string, unknown> | undefined
+}
+
+export interface StandardJSONSchemaConverter {
+  readonly input: (options: StandardJSONSchemaOptions) => Record<string, unknown>
+  readonly output?: ((options: StandardJSONSchemaOptions) => Record<string, unknown>) | undefined
+}
+
 export interface StandardSchemaV1<Input = unknown, Output = Input> {
   readonly '~standard': {
     readonly version: 1
@@ -17,6 +33,7 @@ export interface StandardSchemaV1<Input = unknown, Output = Input> {
         | { readonly issues: ReadonlyArray<StandardSchemaIssue> }
       >
     readonly types?: { readonly input: Input, readonly output: Output } | undefined
+    readonly jsonSchema?: StandardJSONSchemaConverter | undefined
   }
 }
 

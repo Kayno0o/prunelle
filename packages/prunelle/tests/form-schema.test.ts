@@ -36,7 +36,7 @@ function mockJsonSchema(jsonSchema: Record<string, unknown>, vendor = 'zod'): St
         input: () => jsonSchema,
       },
     },
-  } as unknown as StandardSchemaV1
+  }
 }
 
 describe('extractFormSchema (#4)', () => {
@@ -548,5 +548,79 @@ describe('an action module prunelle check cannot import (#144)', () => {
     expect(res.warnings).toEqual([
       expect.stringMatching(/^src\/routes\/contact\.tsx:4:\d+: warning: \[form\/unchecked\] src\/actions\/contact\.ts fails to import \(DATABASE_URL is not set\), so prunelle check cannot read its actions: the forms posting to them go unchecked for their fields and protection\. Move what fails into the action's handler, or make it import without the running app\.$/),
     ])
+  })
+})
+
+describe('StandardSchemaV1 jsonSchema extension (#73)', () => {
+  it('accepts ~standard.jsonSchema { input, output } without casts and runs checkAppForms field checks', async () => {
+    const schema: StandardSchemaV1<{ id: string }, { id: string }> = {
+      '~standard': {
+        version: 1,
+        vendor: 'art',
+        validate: (value: unknown) => {
+          const rec = value as Record<string, unknown>
+          return typeof rec?.id === 'string' && rec.id.length > 0
+            ? { value: { id: rec.id } }
+            : { issues: [{ message: 'id required', path: ['id'] }] }
+        },
+        jsonSchema: {
+          input: ({ target }) => (target === 'draft-2020-12' || target === 'draft-07'
+            ? { type: 'object', required: ['id'], properties: { id: { type: 'string', minLength: 1 } } }
+            : {}),
+          output: () => ({ type: 'object', required: ['id'], properties: { id: { type: 'string' } } }),
+        },
+      },
+    }
+    const extracted = extractFormSchema(schema)
+    expect(extracted.ok).toBe(true)
+    if (extracted.ok) {
+      expect(extracted.required.has('id')).toBe(true)
+      expect(extracted.fields.get('id')).toEqual({ required: true, minLength: 1 })
+    }
+
+    const dir = appWith({
+      'src/actions/forget.ts': `
+        import type { StandardSchemaV1 } from 'prunelle/server'
+        import { action } from 'prunelle/server'
+
+        const forgetSchema: StandardSchemaV1<{ id: string }, { id: string }> = {
+          '~standard': {
+            version: 1,
+            vendor: 'art',
+            validate: (value: unknown) => ({ value: value as { id: string } }),
+            jsonSchema: {
+              input: () => ({ type: 'object', required: ['id'], properties: { id: { type: 'string' } } }),
+              output: () => ({ type: 'object', required: ['id'], properties: { id: { type: 'string' } } }),
+            },
+          },
+        }
+        export const forget = action(forgetSchema, async input => ({ forgotten: input.id }), { protect: { honeypot: true } })
+      `,
+      'src/routes/forget.tsx': `
+        import { forget } from '../actions/forget'
+        export default function Forget() {
+          return (
+            <main>
+              <form action={forget} method="post">
+                <input name="id" />
+                <input name="typo" />
+                <button>Forget</button>
+              </form>
+            </main>
+          )
+        }
+      `,
+    })
+    const routesDir = join(dir, 'src/routes')
+    const routeFiles = walkRoutes(routesDir).sort()
+    const graph = new ModuleGraph(dir)
+    for (const f of routeFiles)
+      graph.load(f)
+
+    const res = await checkAppForms({ root: dir, routesDir, routeFiles, graph })
+    expect(res.warnings).toEqual([])
+    expect(res.errors).toHaveLength(1)
+    expect(res.errors[0]).toContain('[form/unknown-field]')
+    expect(res.errors[0]).toContain('"typo"')
   })
 })
