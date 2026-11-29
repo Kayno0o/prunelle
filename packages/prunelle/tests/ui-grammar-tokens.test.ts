@@ -178,6 +178,38 @@ describe('#32 @prunellejs/ui tokenized grammars, single focus ring & per-compone
   })
 })
 
+describe('#125 a browser without light-dark() paints the grammar\'s palette', () => {
+  const chromePath = [process.env.BUN_CHROME_PATH, chromium.executablePath(), '/usr/bin/chromium', '/usr/bin/google-chrome']
+    .find((p): p is string => typeof p === 'string' && p.length > 0 && existsSync(p)) ?? ''
+  const markup = '<button id="btn" data-ui="button" data-variant="solid" data-tone="accent">Save</button><p id="muted" style="color: var(--ui-muted); border: 1px solid var(--ui-line)">Note</p>'
+  const paint = `(() => { const s = (id, p) => getComputedStyle(document.getElementById(id) ?? document.body)[p]; return [s('body', 'backgroundColor'), s('body', 'color'), s('btn', 'backgroundColor'), s('btn', 'color'), s('muted', 'color'), s('muted', 'borderTopColor')] })()`
+
+  it.skipIf(chromePath === '')('resolves every :root token to its light value, or its dark one under prefers-color-scheme: dark, in every grammar', async () => {
+    const browser = await chromium.launch({ headless: true, executablePath: chromePath })
+    try {
+      const page = await browser.newPage()
+      for (const grammar of THEMED_GRAMMARS) {
+        const css = `${renderGrammarBaseCss(grammar)}\n${renderGrammarPartsCss(grammar, ['button'])}`
+        // An unknown function stands for light-dark() in a browser that lacks it: its declarations fail and `@supports not` holds.
+        const old = css.replaceAll('light-dark(', 'old-light-dark(')
+        for (const colorScheme of ['light', 'dark'] as const) {
+          await page.emulateMedia({ colorScheme })
+          await page.setContent(`<!doctype html><html><head><style>${css}</style></head><body>${markup}</body></html>`)
+          const modern: string[] = await page.evaluate(paint)
+          await page.setContent(`<!doctype html><html><head><style>${old}</style></head><body>${markup}</body></html>`)
+          expect({ grammar, colorScheme, paint: await page.evaluate(paint) }).toEqual({ grammar, colorScheme, paint: modern })
+        }
+      }
+      const editorial = renderGrammarBaseCss('editorial')
+      expect(editorial.split('--ui-paper:')).toHaveLength(4)
+      expect(editorial.split('--ui-radius:')).toHaveLength(2)
+    }
+    finally {
+      await browser.close()
+    }
+  })
+})
+
 describe('#110 Windows high contrast keeps every state @prunellejs/ui draws', () => {
   const chromePath = [process.env.BUN_CHROME_PATH, chromium.executablePath(), '/usr/bin/chromium', '/usr/bin/google-chrome']
     .find((p): p is string => typeof p === 'string' && p.length > 0 && existsSync(p)) ?? ''

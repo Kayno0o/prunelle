@@ -48,7 +48,11 @@ import { Button, Dialog } from '@prunellejs/ui'
 
 `Menu`, `Select`, and `Popover` open in the browser's top layer so an ancestor with `overflow: hidden` never clips them. CSS anchor positioning places each menu below its trigger and flips it automatically when the viewport runs out of room.
 
-Browsers that lack invoker commands or anchor positioning (such as Safari before 26.2 or Firefox before 147) dynamically load a ~700-byte fallback; modern browsers fetch nothing. The `ui()` plugin wires this check automatically on any page using `commandfor`, `Menu`, `Select`, or `Popover`.
+Browsers that lack invoker commands or anchor positioning (such as Safari before 26.2 or Firefox before 147) dynamically load an 850-byte (gzipped) fallback; modern browsers fetch nothing. The `ui()` plugin wires this check automatically on any page using `commandfor`, `Menu`, `Select`, or `Popover`.
+
+### Browser support
+
+The grammars are written for Chrome or Edge 123, Firefox 125 and Safari 17.5 (Baseline 2024), with CSS nesting, `@layer` and `light-dark()`. A browser from Safari 16.5, Chrome 120 or Firefox 117 on, which is where iPhone 8 and X stop, still gets the whole look: each grammar repeats its `:root` colours under `@supports not (color: light-dark(...))`, resolved by `prefers-color-scheme` (about 120 bytes gzipped). `Menu`, `Select` and `Popover` need the `popover` attribute, so Safari 17 or Firefox 125. Older browsers still get every page's content, links and forms.
 
 ```tsx
 import { Button, Card, CardBody, CardHeader, Switch } from '@prunellejs/ui'

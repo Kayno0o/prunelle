@@ -96,6 +96,50 @@ const DATA_UI_RE = /\[data-ui="([^"]+)"\]/g
 const DATA_LAYOUT_RE = /\[data-layout(?:="[^"]*")?\]/
 const PART_TAG_RE = /\/\*\s*@part:\s*([^*]+?)\s*\*\//
 const LEADING_COMMENT_RE = /^\s*(\/\*[\s\S]*?\*\/)/
+const ROOT_BLOCK_RE = /^\s*:root\s*\{([^{}]*)\}\s*$/
+
+const LIGHT_DARK = 'light-dark('
+
+/** `value` with each `light-dark(light, dark)` replaced by the argument of one scheme. */
+function pickScheme(value: string, dark: boolean): string {
+  let out = ''
+  let from = 0
+  for (let at = value.indexOf(LIGHT_DARK); at !== -1; at = value.indexOf(LIGHT_DARK, from)) {
+    let depth = 0
+    let comma = -1
+    let end = at + LIGHT_DARK.length
+    for (; end < value.length; end++) {
+      const ch = value[end]
+      if (ch === '(')
+        depth++
+      else if (ch === ')' && depth-- === 0)
+        break
+      else if (ch === ',' && depth === 0 && comma === -1)
+        comma = end
+    }
+    if (comma === -1 || end === value.length)
+      return value
+    const arg = dark ? value.slice(comma + 1, end) : value.slice(at + LIGHT_DARK.length, comma)
+    out += value.slice(from, at) + pickScheme(arg.trim(), dark)
+    from = end + 1
+  }
+  return out + value.slice(from)
+}
+
+// A browser without `light-dark()` (Safari before 17.5, the last on iPhone 8 and X being 16.7) drops every token using it, so the page loses its palette: it gets the `:root` tokens again, resolved by `prefers-color-scheme`.
+function colorSchemeFallback(baseBlocks: readonly string[]): string {
+  const decls: string[] = []
+  for (const block of baseBlocks) {
+    for (const decl of block.match(ROOT_BLOCK_RE)?.[1]?.split(';') ?? []) {
+      if (decl.includes(LIGHT_DARK))
+        decls.push(decl.trim())
+    }
+  }
+  if (decls.length === 0)
+    return ''
+  const root = (dark: boolean): string => `:root { ${decls.map(d => pickScheme(d, dark)).join('; ')}; }`
+  return `@supports not (color: light-dark(#000, #fff)) {\n  ${root(false)}\n  @media (prefers-color-scheme: dark) { ${root(true)} }\n}`
+}
 
 function resolveDataUiPart(name: string): UiComponentPart | undefined {
   if (name === 'table')
@@ -285,6 +329,9 @@ function parseGrammar(grammar: GrammarName): ParsedGrammar {
     }
   }
 
+  const fallback = colorSchemeFallback(baseBlocks)
+  if (fallback)
+    baseBlocks.push(fallback)
   const parsed: ParsedGrammar = { header, topRules, baseBlocks, partBlocks }
   cachedGrammars.set(grammar, parsed)
   return parsed
