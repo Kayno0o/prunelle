@@ -105,6 +105,10 @@ test('JSX types refuse unknown tags, unknown attrs, React/Solid spellings, and t
     <br>nope</br>,
     // @ts-expect-error iframe srcdoc is blocked by Prunelle
     <iframe srcdoc="<p>x</p>" />,
+    // @ts-expect-error prunelle has no <slot>: take children or a named prop (#303)
+    <slot />,
+    // @ts-expect-error prunelle has no named <slot>: pass a named prop (#303)
+    <slot name="footer" />,
     // Valid branded server action & string URL on form/button
     <form action={action(async () => 'ok')} method="post"><button formaction={action(async () => 'ok')}>Go</button></form>,
     <form action="/submit" method="post"><button formaction="/alt">Alt</button></form>,

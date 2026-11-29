@@ -163,7 +163,7 @@ function safePathname(rawUrl: string): string {
   }
 }
 
-/** Builds an `errorSink` callback for `devServer` that records unhandled runtime errors into `.prunelle-dev/last-errors.json`. */
+/** Builds an `errorSink` callback for `devServer` that records unhandled runtime errors into `.prunelle-dev/last-errors.jsonl`. */
 export function createDevRuntimeErrorSink(root: string): (info: ServerErrorInfo) => void {
   return (info) => {
     const message = info.error instanceof Error ? info.error.stack ?? info.error.message : String(info.error)

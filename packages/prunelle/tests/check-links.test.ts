@@ -527,4 +527,29 @@ export const posts = defineCollection({ dir: 'content/posts' })
     for (const w of warnings)
       expect(w).toContain('configuration-and-security.md:42:')
   })
+
+  it('ignores hidden dotfiles in public/ while keeping .well-known (#303)', async () => {
+    const root = makeTempApp({
+      'public/.env': 'SECRET=1\n',
+      'public/.hidden/secret.txt': 'nope\n',
+      'public/.well-known/security.txt': 'Contact: security@example.com\n',
+      'public/robots.txt': 'User-agent: *\n',
+      'src/routes/index.tsx': `
+export default function Home() {
+  return (
+    <div>
+      <a href="/.env">Bad dotfile</a>
+      <a href="/.hidden/secret.txt">Bad hidden dir</a>
+      <a href="/.well-known/security.txt">Ok well-known</a>
+      <a href="/robots.txt">Ok public</a>
+    </div>
+  )
+}
+`,
+    })
+    const warnings = await runCheckLinksOn(root)
+    expect(warnings).toHaveLength(2)
+    expect(warnings.some(w => w.includes('"/.env"'))).toBe(true)
+    expect(warnings.some(w => w.includes('"/.hidden/secret.txt"'))).toBe(true)
+  })
 })

@@ -70,31 +70,82 @@ export async function testsReached(root: string, changed: readonly string[]): Pr
   return [...reached].filter(file => TEST_FILE.test(file) && existsSync(join(root, file))).sort()
 }
 
-async function git(args: string[]): Promise<string> {
-  const proc = Bun.spawn(['git', ...args], { cwd: ROOT, stdout: 'pipe', stderr: 'inherit' })
+const REFUSED_HINT = 'pre-push: the push is refused; fix the failure above, or skip this check with git push --no-verify'
+
+async function git(args: string[], cwd = ROOT): Promise<string> {
+  const proc = Bun.spawn(['git', ...args], { cwd, stdout: 'pipe', stderr: 'inherit' })
   const out = await new Response(proc.stdout).text()
   if (await proc.exited !== 0)
     throw new Error(`pre-push: git ${args.join(' ')} failed`)
   return out
 }
 
-async function run(command: string[]): Promise<boolean> {
+async function tryGit(args: string[], cwd = ROOT): Promise<string | undefined> {
+  const proc = Bun.spawn(['git', ...args], { cwd, stdout: 'pipe', stderr: 'pipe' })
+  const out = await new Response(proc.stdout).text()
+  return await proc.exited === 0 ? out : undefined
+}
+
+async function resolveMergeBase(head: string, tryGitFn: (args: string[]) => Promise<string | undefined>, remote = 'origin'): Promise<string> {
+  const candidates = remote === 'origin'
+    ? ['refs/remotes/origin/HEAD', 'origin/main', 'main']
+    : [`refs/remotes/${remote}/HEAD`, `${remote}/main`, 'refs/remotes/origin/HEAD', 'origin/main', 'main']
+  for (const ref of candidates) {
+    const sha = (await tryGitFn(['merge-base', head, ref]))?.trim()
+    if (sha !== undefined && sha !== '')
+      return sha
+  }
+  throw new Error(`pre-push: could not find a merge-base for ${head} against ${candidates.join(', ')}`)
+}
+
+async function run(command: string[], cwd = ROOT): Promise<boolean> {
   console.log(`pre-push: ${command.join(' ')}`)
-  return await Bun.spawn(command, { cwd: ROOT, stdio: ['ignore', 'inherit', 'inherit'] }).exited === 0
+  return await Bun.spawn(command, { cwd, stdio: ['ignore', 'inherit', 'inherit'] }).exited === 0
+}
+
+export interface RunPrePushOptions {
+  root?: string | undefined
+  remote?: string | undefined
+  git?: ((args: string[]) => Promise<string>) | undefined
+  tryGit?: ((args: string[]) => Promise<string | undefined>) | undefined
+  run?: ((command: string[]) => Promise<boolean>) | undefined
+  logError?: ((message: string) => void) | undefined
+}
+
+/** Runs the pre-push check for git's stdin lines; returns `true` when the push may proceed. */
+export async function runPrePush(stdin: string, options: RunPrePushOptions = {}): Promise<boolean> {
+  const ranges = pushRanges(stdin)
+  if (ranges.length === 0)
+    return true
+  const root = options.root ?? ROOT
+  const gitFn = options.git ?? (args => git(args, root))
+  const tryGitFn = options.tryGit ?? (args => tryGit(args, root))
+  const runFn = options.run ?? (command => run(command, root))
+  const logError = options.logError ?? (message => console.error(message))
+  const changed = new Set<string>()
+  try {
+    for (const { base, head } of ranges) {
+      const from = base ?? await resolveMergeBase(head, tryGitFn, options.remote)
+      for (const file of (await gitFn(['diff', '--name-only', from, head])).split('\n')) {
+        if (file !== '')
+          changed.add(file)
+      }
+    }
+  }
+  catch (err) {
+    logError(err instanceof Error ? err.message : String(err))
+    logError(REFUSED_HINT)
+    return false
+  }
+  const tests = await testsReached(root, [...changed])
+  const ok = await runFn(['bun', 'run', 'check']) && (tests.length === 0 || await runFn(['bun', 'test', ...tests]))
+  if (!ok)
+    logError(REFUSED_HINT)
+  return ok
 }
 
 if (import.meta.main) {
-  const changed = new Set<string>()
-  for (const { base, head } of pushRanges(await Bun.stdin.text())) {
-    const from = base ?? (await git(['merge-base', head, 'origin/main'])).trim()
-    for (const file of (await git(['diff', '--name-only', from, head])).split('\n'))
-      if (file !== '')
-        changed.add(file)
-  }
-  const tests = await testsReached(ROOT, [...changed])
-  const ok = await run(['bun', 'run', 'check']) && (tests.length === 0 || await run(['bun', 'test', ...tests]))
-  if (!ok) {
-    console.error('pre-push: the push is refused; fix the failure above, or skip this check with git push --no-verify')
+  const ok = await runPrePush(await Bun.stdin.text(), { remote: process.argv[2] })
+  if (!ok)
     process.exit(1)
-  }
 }

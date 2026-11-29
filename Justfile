@@ -15,7 +15,7 @@ check:
 # Run tests: the whole suite, or only the files and flags given (`just test content.test.ts -t "#12"`)
 [positional-arguments]
 test *args:
-	if [ $# -eq 0 ]; then bun test packages/prunelle/tests; else bun test "$@"; fi
+	if [ $# -eq 0 ]; then bun test packages/prunelle/tests; else bun test --path-ignore-patterns='**/templates/**' "$@"; fi
 
 # Run the benchmark suite
 bench:

@@ -425,7 +425,7 @@ type VoidElementTagName =
   | 'link' | 'meta' | 'param' | 'source' | 'track' | 'wbr'
 
 type HtmlIntrinsicElements = {
-  [K in keyof HTMLElementTagNameMap]:
+  [K in Exclude<keyof HTMLElementTagNameMap, 'slot'>]:
   (K extends keyof HtmlElementOverrides
     ? Omit<HTMLAttributes<HTMLElementTagNameMap[K]>, keyof HtmlElementOverrides[K] | (K extends VoidElementTagName ? 'children' : never)> & HtmlElementOverrides[K]
     : Omit<HTMLAttributes<HTMLElementTagNameMap[K]>, K extends VoidElementTagName ? 'children' : never>)

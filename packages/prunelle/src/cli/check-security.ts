@@ -1,9 +1,12 @@
 // `prunelle check` warnings about what weakens an app's defences: dotfiles under public/, and the security opt-outs in its config.
 
+import type { Node } from 'oxc-parser'
 import type { SecurityHeadersOptions } from '../server/security'
 import { relative } from 'node:path'
+import { parseSync } from 'oxc-parser'
 import { isHiddenPublicPath, walkAllFiles } from '../build/files'
-import { formatDiagnostic } from '../compiler/shared'
+import { walk } from '../compiler/ast'
+import { formatDiagnostic, unwrapTsExpr } from '../compiler/shared'
 import { resolveCspPolicy } from '../server/security'
 
 /** One warning per dotfile in `public/` (other than `.well-known`): the build leaves it out, so it is either dead weight or a secret about to be committed. */
@@ -15,18 +18,82 @@ export function publicDotfileWarnings(publicDir: string, root: string): string[]
     .map(file => formatDiagnostic(`${relative(root, file.abs)}:1:1`, `[security/public-dotfile] "${file.rel}" is in public/ but the build does not copy dotfiles, so it is never served: delete it, or move it out of public/ (only .well-known/ is kept).`, 'warning'))
 }
 
-// `.redirect("https://…"` or `.redirect("//…"`: a literal address on another site, up to the closing parenthesis of the call.
-const EXTERNAL_REDIRECT_RE = /\.redirect\(\s*(['"`])(?:https?:)?\/\/[^)]*\)/g
+const EXTERNAL_URL_PREFIX_RE = /^(?:https?:)?\/\//i
+
+function isResponseObject(node: Node): boolean {
+  const expr = unwrapTsExpr(node)
+  if (expr.type === 'Identifier')
+    return expr.name === 'Response'
+  return expr.type === 'MemberExpression'
+    && !expr.computed
+    && expr.object.type === 'Identifier'
+    && expr.object.name === 'globalThis'
+    && expr.property.type === 'Identifier'
+    && expr.property.name === 'Response'
+}
+
+function leadingStringLiteral(node: Node): string | undefined {
+  const expr = unwrapTsExpr(node)
+  if (expr.type === 'Literal' && typeof expr.value === 'string')
+    return expr.value
+  if (expr.type === 'TemplateLiteral')
+    return expr.quasis[0]?.value.cooked ?? expr.quasis[0]?.value.raw ?? ''
+  return undefined
+}
+
+function allowsExternalRedirect(arg: Node | undefined): boolean {
+  if (arg === undefined || arg.type === 'SpreadElement')
+    return false
+  const expr = unwrapTsExpr(arg)
+  if (expr.type !== 'ObjectExpression')
+    return true
+  let external: boolean | undefined
+  for (const prop of expr.properties) {
+    if (prop.type === 'SpreadElement') {
+      external = true
+      continue
+    }
+    const key = !prop.computed && prop.key.type === 'Identifier'
+      ? prop.key.name
+      : prop.key.type === 'Literal' && typeof prop.key.value === 'string'
+        ? prop.key.value
+        : undefined
+    if (key !== 'external')
+      continue
+    const val = unwrapTsExpr(prop.value)
+    const definitelyNotTrue = (val.type === 'Literal' && val.value !== true)
+      || (val.type === 'Identifier' && val.name === 'undefined')
+    external = !definitelyNotTrue
+  }
+  return external === true
+}
 
 /** One warning per `ctx.redirect("https://other.site/…")` that lacks `{ external: true }`: since 0.x it throws at runtime. */
 export function externalRedirectWarnings(files: readonly string[], read: (file: string) => string, locate: (file: string, offset: number) => string): string[] {
   const warnings: string[] = []
   for (const file of files) {
     const code = read(file)
-    for (const match of code.matchAll(EXTERNAL_REDIRECT_RE)) {
-      if (!match[0].includes('external'))
-        warnings.push(formatDiagnostic(locate(file, match.index), '[security/external-redirect] ctx.redirect() to another site throws unless the app passes { external: true } as its third argument: add `{ external: true }` if the address is the app\'s own, and never pass one read from the request.', 'warning'))
-    }
+    if (!code.includes('.redirect('))
+      continue
+    const lang = file.endsWith('.tsx') || file.endsWith('.jsx') ? 'tsx' : 'ts'
+    const parsed = parseSync(file, code, { lang, sourceType: 'module' })
+    walk(parsed.program, (node) => {
+      if (node.type !== 'CallExpression')
+        return
+      const callee = unwrapTsExpr(node.callee)
+      if (callee.type !== 'MemberExpression' || callee.computed || callee.property.type !== 'Identifier' || callee.property.name !== 'redirect')
+        return
+      if (isResponseObject(callee.object))
+        return
+      const first = node.arguments[0]
+      if (first === undefined || first.type === 'SpreadElement')
+        return
+      const prefix = leadingStringLiteral(first)
+      if (prefix === undefined || !EXTERNAL_URL_PREFIX_RE.test(prefix))
+        return
+      if (!allowsExternalRedirect(node.arguments[2]))
+        warnings.push(formatDiagnostic(locate(file, callee.object.end), '[security/external-redirect] ctx.redirect() to another site throws unless the app passes { external: true } as its third argument: add `{ external: true }` if the address is the app\'s own, and never pass one read from the request.', 'warning'))
+    })
   }
   return warnings
 }
@@ -44,7 +111,7 @@ export function securityConfigWarnings(security: SecurityHeadersOptions | false 
   const csp = resolveCspPolicy(security)
   const loose = (csp ?? '').split(';')
     .map(part => part.trim().split(/\s+/))
-    .filter(([name, ...tokens]) => INLINE_CODE_DIRECTIVES.has(name!.toLowerCase()) && tokens.includes('\'unsafe-inline\''))
+    .filter(([name, ...tokens]) => INLINE_CODE_DIRECTIVES.has(name!.toLowerCase()) && tokens.some(token => token.toLowerCase() === '\'unsafe-inline\''))
     .map(([name]) => name!.toLowerCase())
   return loose.length === 0
     ? []

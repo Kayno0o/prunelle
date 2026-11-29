@@ -8,7 +8,7 @@ import type { ParamMatcher, ParamMatcherMap, ParsedPatternSegment } from '../ser
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { basename, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { isInNodeModules, relPosix, walkAllFiles, walkFiles } from '../build/files'
+import { isHiddenPublicPath, isInNodeModules, relPosix, walkAllFiles, walkFiles } from '../build/files'
 import { isInside } from '../build/is-inside'
 import { discoverRouteMatchers, fileToRoutePath, hasRouteHandlerExport, SPECIAL_ROUTE_FILES } from '../build/routes'
 import { walk } from '../compiler/ast'
@@ -236,7 +236,7 @@ function collectPublicPaths(publicDir: string, emittedPublic: readonly string[])
     out.add(clean === 'index.html' ? '/' : `/${clean.slice(0, -5)}`)
     if (clean.endsWith('/index.html')) out.add(`/${clean.slice(0, -'/index.html'.length)}`)
   }
-  if (existsSync(publicDir)) walkAllFiles(publicDir).forEach(abs => add(relPosix(publicDir, abs)))
+  if (existsSync(publicDir)) walkAllFiles(publicDir).forEach((abs) => { const rel = relPosix(publicDir, abs); if (!isHiddenPublicPath(rel)) add(rel) })
   emittedPublic.forEach(add)
   return out
 }

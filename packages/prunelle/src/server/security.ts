@@ -438,7 +438,7 @@ export function expectedOrigin(request: Request, trustProxy: TrustProxy, request
 function isSchemeMismatch(origin: string, expected: string): boolean {
   const seen = URL.parse(origin)
   const computed = URL.parse(expected)
-  return seen !== null && computed !== null && computed.protocol === 'http:' && seen.host === computed.host
+  return seen !== null && computed !== null && seen.protocol === 'https:' && computed.protocol === 'http:' && seen.host === computed.host
 }
 
 /** What to log when a POST is refused: the two origins compared, and the config keys that settle it. */
