@@ -4,6 +4,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createAuth, memoryAuthStore, oauthProvider, safeRedirect } from '../../plugin-auth/src/index'
+import { createAppContext, runWithAppContext } from '../src/plugins/context'
 import { sqliteAuthStore } from '../../plugin-auth/src/sqlite'
 import { createMailer } from '../../plugin-mail/src/index'
 import { testApp } from '../src/test/index'
@@ -381,6 +382,16 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
     expect(store.db.filename).toBe(dbPath)
     expect(store.db).toBe(store.db)
     store.close?.()
+    store.close?.()
+  })
+
+  test('a relative sqliteAuthStore path lands under the root of the app that opens it, not the working directory (#146)', async () => {
+    const root = join(TMP, 'app-root')
+    const ctx = createAppContext({ root, outDir: join(root, 'dist'), publicDir: join(root, 'dist/public'), assetPrefix: '', dev: false })
+    const store = sqliteAuthStore('data/rel.sqlite')
+    await runWithAppContext(ctx, () => store.getUserByEmail('a@example.com'))
+    expect(store.db.filename).toBe(join(root, 'data/rel.sqlite'))
+    expect(await Bun.file(join(process.cwd(), 'data/rel.sqlite')).exists()).toBe(false)
     store.close?.()
   })
 

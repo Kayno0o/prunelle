@@ -3,8 +3,9 @@
 
 import type { AuthSession, AuthStore, AuthUser, OAuthAccount, TokenKind, UserExport, VerificationToken } from './store'
 import { mkdirSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { dirname, isAbsolute, resolve } from 'node:path'
 import { Database } from 'bun:sqlite'
+import { getAppContext } from 'prunelle/internal/server'
 import { createSqliteStoreExt } from './sqlite-ext'
 import { keptInMemory, markSyncStore, normalizeEmail, toPublicUser } from './store'
 
@@ -229,12 +230,19 @@ export function sqliteAuthStore(dbOrPath: string | Database = ':memory:'): Sqlit
     return openSqliteAuthStore(dbOrPath)
   // A file opens at first use, so a build importing prunelle.config.ts creates no database.
   let opened: SqliteAuthStore | undefined
-  const open = (): SqliteAuthStore => (opened ??= openSqliteAuthStore(dbOrPath))
+  const open = (): SqliteAuthStore => (opened ??= openSqliteAuthStore(appPath(dbOrPath)))
   const target = Object.create(null) as SqliteAuthStore
   return markSyncStore(new Proxy(target, {
     get: (_, key) => key === 'close' && opened === undefined ? () => {} : Reflect.get(open(), key),
     has: (_, key) => Reflect.has(open(), key),
   }))
+}
+
+// A relative path belongs to the app: under its root, wherever the server was started from.
+function appPath(path: string): string {
+  if (path.startsWith('file:') || isAbsolute(path))
+    return path
+  return resolve(getAppContext()?.root ?? process.cwd(), path)
 }
 
 function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
