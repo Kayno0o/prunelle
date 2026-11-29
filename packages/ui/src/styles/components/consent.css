@@ -1,0 +1,38 @@
+@layer kui {
+  section[data-ui="consent"] {
+    position: fixed;
+    inset-inline: 1rem;
+    inset-block-end: 1rem;
+    z-index: 50;
+    max-inline-size: 40rem;
+    max-block-size: calc(100dvh - 2rem);
+    margin-inline: auto;
+    overflow: auto;
+  }
+  /* Refuse and Accept share the banner row at one width; on a page the preferences buttons keep their own. */
+  section[data-ui="consent"] [data-part="actions"] > button {
+    flex: 1 1 10rem;
+  }
+  [data-ui="consent"] {
+    & [data-part="actions"] {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+    & [data-part="choices"] {
+      display: grid;
+      margin: 0;
+      padding: 0;
+      border: 0;
+    }
+    & [data-part="choice"] {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      min-block-size: 2.75rem;
+    }
+    & [data-part="details"] > summary {
+      padding-block: 0.75rem;
+    }
+  }
+}

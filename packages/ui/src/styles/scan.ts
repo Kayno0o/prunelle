@@ -24,6 +24,12 @@ const DATA_UI_ALIASES: Readonly<Record<string, readonly UiComponentPart[]>> = {
   'command-root': ['command', 'button'],
 }
 
+// prunelle's own components that render `data-ui` markup styled here.
+const PRUNELLE_EXPORT_TO_PARTS: Readonly<Record<string, readonly UiComponentPart[]>> = {
+  ConsentBanner: ['consent', 'button'],
+  ConsentPreferences: ['consent', 'button'],
+}
+
 function isUiImportSource(specifier: string): boolean {
   if (specifier === '@prunellejs/ui')
     return true
@@ -64,9 +70,10 @@ function scanSingleFile(file: string): FileUiScan {
   for (const match of code.matchAll(IMPORT_STMT_RE)) {
     const clause = match[1]!
     const source = match[2]!
-    if (!isUiImportSource(source))
+    const fromPrunelle = source === 'prunelle'
+    if (!fromPrunelle && !isUiImportSource(source))
       continue
-    if (NAMESPACE_RE.test(clause)) {
+    if (!fromPrunelle && NAMESPACE_RE.test(clause)) {
       all = true
       break
     }
@@ -77,7 +84,7 @@ function scanSingleFile(file: string): FileUiScan {
         if (spec === '' || spec.startsWith('type '))
           continue
         const imported = spec.split(/\s+as\s+/)[0]!.trim()
-        const mapped = UI_EXPORT_TO_PARTS[imported]
+        const mapped = (fromPrunelle ? PRUNELLE_EXPORT_TO_PARTS : UI_EXPORT_TO_PARTS)[imported]
         if (mapped !== undefined) {
           for (const p of mapped)
             parts.add(p)

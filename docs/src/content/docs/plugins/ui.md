@@ -78,10 +78,10 @@ In the `prunelle` grammar, the eye is the sole ornament: a radio is a shut eye t
 Every grammar is built on three layers inside `@layer kui`:
 
 1. **`base.css`**: `box-sizing`, `.kui-sr-only`, `prefers-reduced-motion`, `[hidden]`, and one consistent `:focus-visible` ring (`outline: 2px solid var(--ui-focus-color, var(--ui-accent, currentColor))`). No grammar ever removes focus outlines, preserving RGAA 10.7 across every theme.
-2. **Per-component sheets (`components/<part>.css` + `themed/<part>.css`)**: structural layout, top-layer positioning, 44px mobile touch targets, and `--ui-*` token rules split into 20 component parts (`layout`, `button`, `card`, `badge`, `notice`, `field`, `checkbox`, `switch`, `radio-group`, `progress`, `accordion`, `tabs`, `dialog`, `drawer`, `command`, `popover`, `menu`, `select`, `toast`, `datatable`).
+2. **Per-component sheets (`components/<part>.css` + `themed/<part>.css`)**: structural layout, top-layer positioning, 44px mobile touch targets, and `--ui-*` token rules split into 21 component parts (`layout`, `button`, `card`, `badge`, `notice`, `consent`, `field`, `checkbox`, `switch`, `radio-group`, `progress`, `accordion`, `tabs`, `dialog`, `drawer`, `command`, `popover`, `menu`, `select`, `toast`, `datatable`).
 3. **Thin grammar sheets (`grammars/<name>.css`)**: `:root` CSS custom properties plus the small rules a token cannot express (Prunelle's eye controls, Orbit's starfield, Console's `[badge]` brackets).
 
-At build time, `ui()` scans each route's reachable imports so pages ship CSS only for the components they render, and `prunelle build` consolidates local stylesheets into at most one site-wide cached sheet plus one per-route sheet. Across apps and this docs site, that cuts shipped CSS by **19%–45%** gzip (dropping docs pages from 3 linked sheets to 1). See [Benchmarks](/docs/production/benchmarks).
+At build time, `ui()` scans each route's reachable imports so pages ship CSS only for the components they render (prunelle's `<ConsentBanner>` and `<ConsentPreferences>` count, and get the `consent` part), and `prunelle build` consolidates local stylesheets into at most one site-wide cached sheet plus one per-route sheet. Across apps and this docs site, that cuts shipped CSS by **19%–45%** gzip (dropping docs pages from 3 linked sheets to 1). See [Benchmarks](/docs/production/benchmarks).
 
 For custom tooling, `@prunellejs/ui/plugin` also exports `renderGrammarBaseCss(grammar)`, `renderGrammarPartsCss(grammar, parts)`, `UI_COMPONENT_PARTS`, and `UI_EXPORT_TO_PARTS`.
 

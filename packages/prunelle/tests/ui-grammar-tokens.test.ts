@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   GRAMMAR_NAMES,
@@ -10,6 +11,7 @@ import {
   UI_COMPONENT_PARTS,
   UI_EXPORT_TO_PARTS,
 } from '../../ui/src/plugin'
+import { createUiPartScanner } from '../../ui/src/styles/scan'
 
 const STYLES_DIR = join(import.meta.dir, '../../ui/src/styles')
 const THEMED_GRAMMARS = GRAMMAR_NAMES.filter(g => g !== 'bare')
@@ -49,6 +51,30 @@ describe('#32 @prunellejs/ui tokenized grammars, single focus ring & per-compone
     for (const grammar of ['editorial', 'workshop', 'console', 'soft'] as const) {
       const rawFile = readFileSync(grammarCssPath(grammar), 'utf8')
       expect(rawFile.length).toBeLessThan(7000)
+    }
+  })
+
+  it('styles prunelle\'s <ConsentBanner> and <ConsentPreferences> when a page imports them from prunelle', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'prunelle-ui-consent-'))
+    try {
+      const file = (name: string, code: string) => {
+        writeFileSync(join(dir, name), code)
+        return join(dir, name)
+      }
+      const scan = createUiPartScanner()
+      expect([...scan([file('banner.tsx', `import { ConsentBanner, signal } from 'prunelle'\n`)])].sort()).toEqual(['button', 'consent'])
+      expect([...scan([file('prefs.tsx', `import { ConsentPreferences as Prefs } from 'prunelle'\n`)])].sort()).toEqual(['button', 'consent'])
+      expect([...scan([file('ns.tsx', `import * as prunelle from 'prunelle'\n`)])]).toEqual([])
+      expect([...scan([file('other.tsx', `import { ConsentBanner } from 'somewhere-else'\n`)])]).toEqual([])
+
+      for (const grammar of GRAMMAR_NAMES) {
+        const css = renderGrammarPartsCss(grammar, ['consent'])
+        expect(css).toContain('section[data-ui="consent"]')
+        expect(css.includes('background: var(--ui-consent-bg'), grammar).toBe(grammar !== 'bare')
+      }
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
     }
   })
 

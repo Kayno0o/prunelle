@@ -15,6 +15,7 @@ export const UI_COMPONENT_PARTS = [
   'card',
   'badge',
   'notice',
+  'consent',
   'field',
   'checkbox',
   'switch',

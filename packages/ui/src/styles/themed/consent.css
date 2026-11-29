@@ -1,0 +1,33 @@
+@layer kui {
+  [data-ui="consent"] {
+    color: var(--ui-ink);
+    font-family: var(--ui-font-body);
+
+    & [data-part="title"] {
+      margin: 0 0 0.5rem;
+      font: var(--ui-consent-hf, 600 1.05rem/1.3 var(--ui-font-display, var(--ui-font-body)));
+    }
+    & [data-part="body"] > p {
+      margin: 0 0 0.75rem;
+    }
+    & [data-part="details"] {
+      margin-block-start: 0.75rem;
+    }
+    & [data-part="details"] > summary {
+      cursor: pointer;
+      color: var(--ui-muted);
+    }
+    & [data-part="choices"] {
+      margin-block: 0.75rem;
+    }
+    & [data-part="choice"] > input {
+      accent-color: var(--ui-accent);
+    }
+  }
+  section[data-ui="consent"] {
+    border: var(--ui-consent-bd, 1px solid var(--ui-line));
+    border-radius: var(--ui-radius);
+    background: var(--ui-consent-bg, var(--ui-surface));
+    padding: var(--ui-consent-pad, 1.15rem 1.25rem);
+  }
+}
