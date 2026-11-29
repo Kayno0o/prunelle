@@ -383,8 +383,7 @@ if (typeof document !== 'undefined') {
     if (link === null || link.hasAttribute('data-no-prefetch') || link.closest('[data-pru-prefetch]') === null)
       return
     const url = new URL(link.href, location.href)
-    if (url.origin === location.origin && `${url.pathname}${url.search}` !== `${location.pathname}${location.search}`)
-      {
+    if (url.origin === location.origin && `${url.pathname}${url.search}` !== `${location.pathname}${location.search}`) {
       const region = findRegion(link.getAttribute('data-pru-target')!)
       if (region !== null)
         void prefetch(url.href, pathOf(region))

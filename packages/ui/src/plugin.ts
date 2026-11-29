@@ -7,7 +7,7 @@ import type { GrammarName, UiComponentPart } from './styles/split'
 import { createHash } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { definePlugin, minifyCss, serviceKey } from 'prunelle/config'
+import { definePlugin, minifyCss, UI_KUI_LAYER_SERVICE } from 'prunelle/config'
 import { FALLBACK_FILE, FALLBACK_GUARD, FALLBACK_JS, withPlatformFallback } from './platform-fallback'
 import { createUiPartScanner } from './styles/scan'
 import {
@@ -30,10 +30,8 @@ export {
 }
 export type { GrammarName, UiComponentPart }
 
-const UI_KUI_LAYER_SERVICE = serviceKey<boolean>('prunelle.ui.kuiLayer')
-
 /** Returns the self-contained CSS source for a grammar (with `base.css` and component sheets inlined). */
-export function renderGrammarCss(grammar: GrammarName, _bareCss?: string): string {
+export function renderGrammarCss(grammar: GrammarName): string {
   return renderFullGrammarCss(grammar)
 }
 

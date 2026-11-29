@@ -5,9 +5,8 @@ import type { BunPlugin } from 'bun'
 import type { PrunellePlugin } from 'prunelle/config'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
-import { definePlugin, serviceKey } from 'prunelle/config'
+import { definePlugin, UI_KUI_LAYER_SERVICE } from 'prunelle/config'
 
-const UI_KUI_LAYER_SERVICE = serviceKey<boolean>('prunelle.ui.kuiLayer')
 // Declares @layer kui after Tailwind's base Preflight and before utilities so utilities override @prunellejs/ui without Preflight wiping component styles.
 const KUI_LAYER_ORDER_TAG = '<style>@layer properties,theme,base,kui,components,utilities;</style>'
 

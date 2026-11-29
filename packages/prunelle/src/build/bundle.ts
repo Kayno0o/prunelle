@@ -17,6 +17,7 @@ import { stampFiles, stampsMatch } from './graph'
 import { entryStaticImports, hydrateStrategies, writeClientEntries } from './client-entries'
 import { clientLeakError, islandKey } from './islands'
 import { pluginHookError } from './plugin-host'
+import { ensureCacheGitignore } from './precompress'
 import { PRUNELLE_SRC_ROOT, resolvePrunelleSpecifier } from './resolve'
 
 export interface BundleEnv {
@@ -292,8 +293,9 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[]): Prom
   }
 
   // Bun hashes an entry's path into its chunk name, so the entries sit at one path per app: a dev rebuild or a static stage then keeps every unchanged chunk name.
-  const entriesDir = join(root, 'node_modules/.cache/prunelle/entries')
+  const entriesDir = join(root, '.prunelle-cache/entries')
   mkdirSync(entriesDir, { recursive: true })
+  ensureCacheGitignore(dirname(entriesDir))
   const { entryPoints, islandEntryToKey, runtimeEntryPath, regionEntryPath } = writeClientEntries(env, entriesDir, { pluginClientEntries, regionClientEntries, hasClientOnlyHydrate, standaloneCss })
 
   const clientLeaks = new Set<string>()
