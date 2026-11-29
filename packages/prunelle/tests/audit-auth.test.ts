@@ -852,6 +852,35 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
       }
     })
 
+    test('a form refused for a last owner or a stale sign-in goes back to its page with a message auth.formMessage reads (#100)', async () => {
+      const { auth, app, user, signedInAt } = await signedIn('account-form-refusals')
+      const fromDashboard = { referer: 'http://localhost/dashboard?notice=signup.verification-sent' }
+      const messageAt = (res: Response) => auth.formMessage(new URL(res.headers.get('location')!, 'http://localhost'))
+      try {
+        const bob = await auth.createUser({ email: 'bob@example.com', password, emailVerified: true })
+        const shared = await auth.createOrg(user.id, { name: 'Shared' })
+        await auth.addOrgMember(shared.id, bob.id, 'member')
+
+        const lastOwner = await app.submit('/auth/me/delete', { confirm: 'on' }, fromDashboard)
+        expect(lastOwner.status).toBe(303)
+        expect(lastOwner.headers.get('location')).toBe('/dashboard?error=account.last-owner')
+        expect(messageAt(lastOwner)).toEqual({ code: 'account.last-owner', form: 'account', field: undefined, tone: 'danger', text: 'You are the last owner of an organization other members still use: make one of them owner, or delete the organization, before deleting your account' })
+
+        setSystemTime(new Date(signedInAt + minutes(11)))
+        const staleExport = await app.get('/auth/me/export', fromDashboard)
+        expect(staleExport.status).toBe(303)
+        expect(staleExport.headers.get('location')).toBe('/dashboard?error=account.reauth-required')
+        expect(messageAt(staleExport)?.text).toBe('Sign in again to confirm it is you: exporting or deleting an account needs a sign-in from the last 10 minutes')
+        const staleDelete = await app.submit('/auth/me/delete', { confirm: 'on' }, fromDashboard)
+        expect(staleDelete.headers.get('location')).toBe('/dashboard?error=account.reauth-required')
+        expect((await auth.listOrgMembers(shared.id)).map(m => m.userId).sort()).toEqual([bob.id, user.id].sort())
+      }
+      finally {
+        setSystemTime()
+        auth.dispose()
+      }
+    })
+
     test('deleting the account takes the organizations it alone belongs to, and refuses while it is the last owner of one with other members', async () => {
       const { store, auth, app, user } = await signedIn('account-delete-orgs')
       try {

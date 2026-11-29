@@ -4,7 +4,7 @@ import type { OrgError } from './orgs'
 import type { SessionManager } from './session'
 import type { AuthSession, AuthStore, AuthUser, PublicUser, UserExport } from './store'
 import { safeRedirect, wantsJson } from 'prunelle/server'
-import { fail } from './http'
+import { fail, formPagePath } from './http'
 import { orgsDeletedWithUser } from './orgs'
 import { toPublicUser } from './store'
 
@@ -53,14 +53,20 @@ interface AccountRoutesDeps<TUser extends AuthUser> {
   clearPendingCookie: (ctx: RequestContext) => void
 }
 
-const REAUTH_REQUIRED = 'Sign in again to confirm it is you: exporting or deleting an account needs a sign-in from the last 10 minutes'
+export const REAUTH_REQUIRED = 'Sign in again to confirm it is you: exporting or deleting an account needs a sign-in from the last 10 minutes'
+
+// A form or a link from a page goes back to it with the refusal's code, which `auth.formMessage(url)` reads; a JSON caller gets `json`.
+function refuse(ctx: RequestContext, code: 'account.reauth-required' | 'account.last-owner', json: () => Response): Response {
+  const back = formPagePath(ctx, 'error', code)
+  return back === undefined ? json() : ctx.redirect(back, 303)
+}
 
 async function freshSignin<TUser extends AuthUser>(ctx: RequestContext, sessions: SessionManager<TUser>): Promise<{ user: PublicUser<TUser>, session: AuthSession } | Response> {
   const resolved = await sessions.resolve(ctx)
   if (!resolved)
     return fail(ctx, 401, 'Authentication required')
   if (Date.now() - resolved.session.createdAt > FRESH_SIGNIN_MS)
-    return ctx.json({ ok: false, error: REAUTH_REQUIRED, code: 'reauth-required' }, { status: 403 })
+    return refuse(ctx, 'account.reauth-required', () => ctx.json({ ok: false, error: REAUTH_REQUIRED, code: 'reauth-required' }, { status: 403 }))
   return resolved
 }
 
@@ -83,7 +89,7 @@ export function registerAccountRoutes<TUser extends AuthUser>({ authRoute, sessi
     catch (err) {
       const status = (err as Partial<OrgError>).status
       if (status === 409)
-        return fail(ctx, 409, (err as Error).message.replace(/^prunelle: /, ''))
+        return refuse(ctx, 'account.last-owner', () => fail(ctx, 409, (err as Error).message.replace(/^prunelle: /, '')))
       throw err
     }
     clearPendingCookie(ctx)

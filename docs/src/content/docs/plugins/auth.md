@@ -71,7 +71,7 @@ export default defineConfig({
 
 ## Form errors without JavaScript
 
-A sign-up, sign-in or two-factor form that fails goes back to the page it was posted from, with a code in the URL: `/login?error=signin.invalid-credentials`. A sign-up awaiting email verification goes back with `?notice=signup.verification-sent`, rather than to its `redirect`, which a guard would bounce an unverified visitor from. The page reads the code with `auth.formMessage(url)`, which returns the form, the field when the message is about one, a tone and the text, and nothing for a code the plugin does not send:
+A sign-up, sign-in or two-factor form that fails goes back to the page it was posted from, with a code in the URL: `/login?error=signin.invalid-credentials`. An export link or a delete form refused for a stale sign-in or a last owner does the same, with `account.reauth-required` or `account.last-owner`; the `app` template shows both on its dashboard. A sign-up awaiting email verification goes back with `?notice=signup.verification-sent`, rather than to its `redirect`, which a guard would bounce an unverified visitor from. The page reads the code with `auth.formMessage(url)`, which returns the form, the field when the message is about one, a tone and the text, and nothing for a code the plugin does not send:
 
 ```tsx
 import type { PageProps } from 'prunelle'

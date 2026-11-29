@@ -1,5 +1,7 @@
 // The codes a form post carries back to its page in `?error=` or `?notice=`, and the message each one stands for.
 
+import { REAUTH_REQUIRED } from './account'
+
 export type AuthFormCode =
   | 'signin.invalid-credentials'
   | 'signin.email-not-verified'
@@ -11,11 +13,13 @@ export type AuthFormCode =
   | 'signup.verification-sent'
   | 'totp.code-required'
   | 'totp.invalid-code'
+  | 'account.reauth-required'
+  | 'account.last-owner'
 
 export interface AuthFormMessage {
   code: AuthFormCode
   /** The form the message belongs to, for a page holding several. */
-  form: 'signin' | 'signup' | 'totp'
+  form: 'signin' | 'signup' | 'totp' | 'account'
   /** The field the message is about, to show it beside that field; absent for a message about the whole form. */
   field?: 'email' | 'password' | 'code' | undefined
   tone: 'danger' | 'success'
@@ -38,6 +42,8 @@ export function authFormMessages(minPasswordLength: number, maxPasswordLength: n
     'signup.verification-sent': { code: 'signup.verification-sent', form: 'signup', tone: 'success', text: 'If that address can be registered, a verification link has been sent.' },
     'totp.code-required': danger('totp.code-required', 'code', 'Verification code is required'),
     'totp.invalid-code': danger('totp.invalid-code', 'code', 'Invalid verification code'),
+    'account.reauth-required': danger('account.reauth-required', undefined, REAUTH_REQUIRED),
+    'account.last-owner': danger('account.last-owner', undefined, 'You are the last owner of an organization other members still use: make one of them owner, or delete the organization, before deleting your account'),
   }
 }
 

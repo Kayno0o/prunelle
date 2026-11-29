@@ -15,11 +15,11 @@ export default function Privacy() {
       <p>To create your account and sign you in: your email address and a hash of your password, never the password itself. This is needed to provide the service you sign up for (RGPD art. 6.1.b).</p>
       <p>To keep you signed in and protect your account: a session cookie, which the site cannot work without and which therefore needs no consent, and for each session the name of your browser and a shortened IP address with its last part removed.</p>
       <h2>How long we keep it</h2>
-      <p>A session ends 30 days after your last visit, or when you sign out, and is then deleted. An account whose email address is not confirmed within 7 days is deleted. Your account is kept [to fill in: until you ask us to delete it, or for how long after your last sign-in].</p>
+      <p>A session ends 30 days after your last visit, or when you sign out, and is then deleted. An account whose email address is not confirmed within 7 days is deleted. Your account is kept until you delete it from your dashboard.</p>
       <h2>Who receives it</h2>
       <p>Nobody else: the data stays with our host, [to fill in: the host's name], and is not shared or sold.</p>
       <h2>Your rights</h2>
-      <p>You can ask to see, correct, export or delete your data, or object to its use, by writing to the address above. If you are not satisfied with our answer, you can complain to the CNIL (cnil.fr).</p>
+      <p>Once signed in, your <a href="/dashboard">dashboard</a> lets you download everything we keep about you and delete your account. To correct your data or object to its use, write to the address above. If you are not satisfied with our answer, you can complain to the CNIL (cnil.fr).</p>
     </section>
   )
 }
