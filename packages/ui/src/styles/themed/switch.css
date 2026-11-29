@@ -15,4 +15,9 @@
     background: var(--ui-sw-onbg, var(--ui-accent-fill, var(--ui-accent)));
     &::after { background: var(--ui-sw-onth, var(--ui-on-accent)); }
   }
+  @media (forced-colors: active) {
+    :root [data-ui="switch"] [data-part="track"]::after { background: ButtonText; }
+    :root [data-ui="switch"] input:checked + [data-part="track"] { background: Highlight; border-color: Highlight; }
+    :root [data-ui="switch"] input:checked + [data-part="track"]::after { background: HighlightText; }
+  }
 }

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'bun:test'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { chromium } from 'playwright-core'
 import {
   GRAMMAR_NAMES,
   grammarCssPath,
@@ -174,5 +175,46 @@ describe('#32 @prunellejs/ui tokenized grammars, single focus ring & per-compone
     expect(structIdx).toBeGreaterThan(-1)
     expect(themedIdx).toBeGreaterThan(structIdx)
     expect(overrideIdx).toBeGreaterThan(themedIdx)
+  })
+})
+
+describe('#110 Windows high contrast keeps every state @prunellejs/ui draws', () => {
+  const chromePath = [process.env.BUN_CHROME_PATH, chromium.executablePath(), '/usr/bin/chromium', '/usr/bin/google-chrome']
+    .find((p): p is string => typeof p === 'string' && p.length > 0 && existsSync(p)) ?? ''
+  const markup = `
+    <div data-ui="tabs"><div data-part="list" role="tablist"><button id="tab-on" data-part="trigger" role="tab" data-state="active">On</button><button id="tab-off" data-part="trigger" role="tab" data-state="inactive">Off</button></div></div>
+    <div data-ui="select"><div data-part="listbox" role="listbox" style="position:static;display:grid"><div id="opt-on" data-part="option" role="option" data-highlighted="true">On</div><div id="opt-off" data-part="option" role="option">Off</div></div></div>
+    <label data-ui="switch"><input type="checkbox" checked><span id="sw-on" data-part="track"></span><span data-part="label">On</span></label>
+    <label data-ui="switch"><input type="checkbox"><span id="sw-off" data-part="track"></span><span data-part="label">Off</span></label>
+    <button id="btn" data-ui="button" data-variant="solid" data-tone="accent">Save</button>
+    <label id="sw-locked" data-ui="switch" data-disabled="true"><input type="checkbox" disabled><span data-part="track"></span><span data-part="label">Locked</span></label>
+    <span id="gray" style="color: GrayText">probe</span>
+    <span id="hl-text" style="background: HighlightText">probe</span>`
+
+  it.skipIf(chromePath === '')('marks the active option and tab, the switch thumb and a filled button\'s edge with system colors in every grammar', async () => {
+    const browser = await chromium.launch({ headless: true, executablePath: chromePath })
+    try {
+      const page = await browser.newPage()
+      await page.emulateMedia({ forcedColors: 'active' })
+      for (const grammar of THEMED_GRAMMARS) {
+        await page.setContent(`<!doctype html><html><head><style>${renderGrammarCss(grammar)}</style></head><body>${markup}</body></html>`)
+        const seen = await page.evaluate(() => {
+          const style = (id: string, pseudo?: string) => getComputedStyle(document.getElementById(id)!, pseudo)
+          const edge = (s: CSSStyleDeclaration) => s.outlineStyle !== 'none' || (s.borderTopStyle !== 'none' && s.borderTopWidth !== '0px')
+          return {
+            option: [style('opt-on').outlineStyle, style('opt-off').outlineStyle],
+            tab: [style('tab-on').textDecorationLine, style('tab-off').textDecorationLine],
+            switchOn: [style('sw-on', '::after').backgroundColor === style('hl-text').backgroundColor, style('sw-on').backgroundColor !== style('sw-off').backgroundColor],
+            switchOff: style('sw-off').backgroundColor !== style('sw-off', '::after').backgroundColor,
+            button: edge(style('btn')),
+            disabled: style('sw-locked').color === style('gray').color,
+          }
+        })
+        expect(seen, grammar).toEqual({ option: ['solid', 'none'], tab: ['underline', 'none'], switchOn: [true, true], switchOff: true, button: true, disabled: true })
+      }
+    }
+    finally {
+      await browser.close()
+    }
   })
 })

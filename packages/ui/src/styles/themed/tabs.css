@@ -14,4 +14,7 @@
     &[data-state="active"] { color: var(--ui-tab-afg, var(--ui-ink)); background: var(--ui-tab-abg, transparent); box-shadow: var(--ui-tab-aind, inset 0 -2px 0 var(--ui-accent)); }
   }
   [data-ui="tabs"] [data-part="panel"] { padding: var(--ui-tab-ppad, 1rem 0 0); }
+  @media (forced-colors: active) {
+    :root [data-ui="tabs"] [data-part="trigger"][data-state="active"] { text-decoration: underline 2px; text-underline-offset: 0.3em; }
+  }
 }

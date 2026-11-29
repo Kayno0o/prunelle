@@ -18,4 +18,7 @@
     &[data-size="sm"] { min-block-size: max(var(--ui-touch-min, 0px), var(--ui-btn-sm-h, 0px)); font-size: var(--ui-btn-sm-fs, 0.8rem); padding: var(--ui-btn-sm-pad, 0.45rem 0.85rem); }
     &[data-size="lg"] { min-block-size: max(var(--ui-touch-min, 0px), var(--ui-btn-lg-h, 0px)); font-size: var(--ui-btn-lg-fs, 0.98rem); padding: var(--ui-btn-lg-pad, 0.85rem 1.5rem); }
   }
+  @media (forced-colors: active) {
+    :root [data-ui="button"]:not(:disabled) { border: 1px solid ButtonText; }
+  }
 }
