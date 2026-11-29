@@ -63,9 +63,15 @@ function checkedRows(rows: Row[], rowKey: string): Row[] {
 function Pager({ table, pageLabel, prevLabel, nextLabel }: { table: DataTableState<Row>, pageLabel: string, prevLabel: string, nextLabel: string }) {
   const turn = (by: number, other: Element | null) => {
     table.page.value += by
-    const atEnd = by < 0 ? table.page.peek() <= 1 : table.page.peek() >= table.totalPages.peek()
-    if (atEnd && other instanceof HTMLElement)
+    const page = table.page.peek()
+    const total = table.totalPages.peek()
+    const atEnd = by < 0 ? page <= 1 : page >= total
+    const otherEnabled = by < 0 ? page < total : page > 1
+    if (atEnd && otherEnabled && other instanceof HTMLButtonElement) {
+      // Enable before focusing: delegated onClick runs inside batch(), so reactive `disabled` updates flush after turn() returns.
+      other.disabled = false
       other.focus()
+    }
   }
   return (
     <div data-part="pagination" data-layout="split">

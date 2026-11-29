@@ -1028,6 +1028,31 @@ describe('#114 DataTable keeps focus, says what changed and names its rows', () 
     }
   })
 
+  it('moves focus to the opposite pager button on a 2-page table (#204)', () => {
+    const t = mountInBody(() => uiMods.DataTable!({ rows: rows.slice(0, 2), columns, pageSize: 1 }))
+    try {
+      const buttons = [...t.host.querySelectorAll<HTMLButtonElement>('[data-part="pagination"] button')]
+      const prev = buttons[0]!
+      const next = buttons[1]!
+      expect(prev.disabled).toBe(true)
+      expect(next.disabled).toBe(false)
+
+      next.focus()
+      next.click()
+      expect(prev.disabled).toBe(false)
+      expect(next.disabled).toBe(true)
+      expect(document.activeElement === prev).toBe(true)
+
+      prev.click()
+      expect(prev.disabled).toBe(true)
+      expect(next.disabled).toBe(false)
+      expect(document.activeElement === next).toBe(true)
+    }
+    finally {
+      t.dispose()
+    }
+  })
+
   it('says the new sort and the new page in status regions', () => {
     const t = mountInBody(() => uiMods.DataTable!({ rows, columns, pageSize: 1 }))
     try {
