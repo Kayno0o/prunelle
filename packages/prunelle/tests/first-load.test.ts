@@ -24,7 +24,7 @@ const brotli = (text: string): number => brotliCompressSync(Buffer.from(text), {
 const bytes = (n: number, fill = 7): Uint8Array => new Uint8Array(n).fill(fill)
 
 describe('first-load weight (#3644)', () => {
-  it('reads what a browser fetches from the markup: stylesheets, preloads, scripts, one icon, eager images', () => {
+  it('reads what a browser fetches from the markup: stylesheets, preloads, scripts, one icon, images lazy or not', () => {
     const html = [
       '<link rel="icon" href="/f.ico"><link rel="icon" href="/f.svg" type="image/svg+xml">',
       '<link rel="preload" href="/_pru/a.woff2" as="font" crossorigin>',
@@ -33,7 +33,32 @@ describe('first-load weight (#3644)', () => {
       '<script type="module" src="/_pru/r.js"></script>',
       '<img src="/eager.png"><img src="/lazy.png" loading="lazy">',
     ].join('')
-    expect(firstLoadUrls(html).sort()).toEqual(['/_pru/a.css', '/_pru/a.woff2', '/_pru/m.js', '/_pru/r.js', '/eager.png', '/f.svg'])
+    expect(firstLoadUrls(html).sort()).toEqual(['/_pru/a.css', '/_pru/a.woff2', '/_pru/m.js', '/_pru/r.js', '/eager.png', '/f.svg', '/lazy.png'])
+  })
+
+  it('#120 takes the source a 1920px browser picks from a picture or srcset, frames, posters, and media only when it autoplays or preloads', () => {
+    const urls = (html: string) => firstLoadUrls(html).sort()
+    expect(urls('<img src="/s.jpg" srcset="/s-480.jpg 480w, /s-1280.jpg 1280w, /s-960.jpg 960w">')).toEqual(['/s-1280.jpg'])
+    expect(urls('<img src="/d.jpg" srcset="/d-1x.jpg, /d-2x.jpg 2x">')).toEqual(['/d-2x.jpg'])
+    expect(urls('<picture><source type="image/avif" srcset="/p.avif 640w, /p-big.avif 1280w"><source type="image/webp" srcset="/p.webp 640w"><img src="/p.jpg"></picture><img src="/after.png">')).toEqual(['/after.png', '/p-big.avif'])
+    expect(urls('<picture><img src="/only.jpg"></picture>')).toEqual(['/only.jpg'])
+    expect(urls('<video poster="/v.jpg" src="/v.mp4"></video>')).toEqual(['/v.jpg'])
+    expect(urls('<video preload="none" poster="/n.jpg"><source src="/n.mp4"></video>')).toEqual(['/n.jpg'])
+    expect(urls('<video autoplay muted><source src="/a.webm" type="video/webm"><source src="/a.mp4"></video>')).toEqual(['/a.webm'])
+    expect(urls('<video autoplay src="/own.mp4"><source src="/ignored.mp4"></video>')).toEqual(['/own.mp4'])
+    expect(urls('<audio preload="auto" src="/a.mp3"></audio><audio preload src="/b.mp3"></audio><audio src="/c.mp3"></audio>')).toEqual(['/a.mp3', '/b.mp3'])
+    expect(urls('<video src="/x.mp4"></video><picture><source srcset="/after-video.avif"><img src="/no.jpg"></picture>')).toEqual(['/after-video.avif'])
+    expect(urls('<iframe src="/embed" title="Map"></iframe>')).toEqual(['/embed'])
+  })
+
+  it('#120 counts each third-party URL a page or its stylesheet fetches as a request it cannot weigh, and a data: URL as none', () => {
+    const dir = makeTemp('prunelle-first-load-ext-')
+    const client = join(dir, 'client')
+    mkdirSync(client, { recursive: true })
+    writeFileSync(join(client, 'a.css'), 'a{background:url(https://cdn.example/bg.png)}b{background:url(data:image/png;base64,AA==)}@font-face{font-family:f;src:url(//fonts.example/f.woff2)}')
+    const html = '<link rel="stylesheet" href="/_pru/a.css"><script src="https://cdn.example/x.js"></script><img src="https://cdn.example/bg.png"><img src="data:image/gif;base64,R0lGOD">'
+    const result = measureFirstLoad(firstLoadUrls(html), distLocator({ clientDir: client, assetPrefix: '/_pru', publicDirs: [] }))
+    expect({ files: result.files, external: result.external }).toEqual({ files: 1, external: 3 })
   })
 
   it('counts a preloaded font, a CSS url() font and a chunk a script imports, each once', () => {

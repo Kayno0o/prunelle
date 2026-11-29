@@ -92,13 +92,13 @@ describe('computeEcoIndex (#17)', () => {
       waterCl: 1.5,
     })
 
-    // Exact 10th quantile across all three inputs -> score 50, grade D (>50 is C), 2 gCO2e, 3 cl
-    expect(computeEcoIndex({ dom: 603, requests: 78, weightBytes: Math.round(1448.32 * 1024) })).toEqual({
+    // Exact 10th quantile across all three inputs -> score 50, grade D (>55 is C), 2 gCO2e, 3 cl
+    expect(computeEcoIndex({ dom: 603, requests: 78, weightBytes: 1_448_320 })).toEqual({
       grade: 'D',
       score: 50,
       dom: 603,
       requests: 78,
-      weightBytes: Math.round(1448.32 * 1024),
+      weightBytes: 1_448_320,
       ghgGrams: 2,
       waterCl: 3,
     })
@@ -112,6 +112,21 @@ describe('computeEcoIndex (#17)', () => {
       ghgGrams: 3,
       waterCl: 4.5,
     })
+  })
+})
+
+describe('#120 computeEcoIndex matches cnumr/ecoindex_python', () => {
+  // The reference's own test points (test/components/ecoindex/compute/test_ecoindex.py), its size in KB of 1000.
+  it.each([
+    [100, 100, 100, 72, 'B'],
+    [100, 100, 1000, 67, 'C'],
+    [100, 100, 10000, 58, 'C'],
+    [200, 200, 10000, 46, 'D'],
+    [2355, 267, 2493, 10, 'G'],
+    [240, 20, 331, 83, 'A'],
+  ] as const)('dom %d, requests %d, %d KB scores %d, grade %s', (dom, requests, kb, score, grade) => {
+    const result = computeEcoIndex({ dom, requests, weightBytes: kb * 1000 })
+    expect({ score: result.score, grade: result.grade }).toEqual({ score, grade })
   })
 })
 
@@ -129,7 +144,7 @@ describe('analyzeBundleWeights & bundle reports with EcoIndex (#17)', () => {
     writeFileSync(join(clientDir, 'app.css'), 'body{margin:0;font-family:sans-serif}')
     writeFileSync(join(publicDir, 'hero.png'), new Uint8Array(600 * 1024).fill(42))
 
-    const homeHtml = '<!DOCTYPE html><html><head><link rel="stylesheet" href="/_pru/app.css"></head><body><main><h1>Home</h1></main></body></html>'
+    const homeHtml = '<!DOCTYPE html><html><head><link rel="stylesheet" href="/_pru/app.css"><script src="https://cdn.example/a.js"></script></head><body><main><h1>Home</h1></main></body></html>'
     const lightHtml = '<!DOCTYPE html><html><head><link rel="stylesheet" href="/_pru/app.css"></head><body><article><h1>Light</h1><p>Short</p></article></body></html>'
     const manyItems = Array.from({ length: 450 }, (_, i) => `<li><span>Item ${i}</span></li>`).join('')
     const heavyHtml = `<!DOCTYPE html><html><head><link rel="stylesheet" href="/_pru/app.css"></head><body><article><h1>Heavy</h1><img src="/hero.png"><ul>${manyItems}</ul></article></body></html>`
@@ -187,8 +202,9 @@ describe('analyzeBundleWeights & bundle reports with EcoIndex (#17)', () => {
 
     expect(home.ecoIndex).toBeDefined()
     expect(home.ecoIndex!.grade).toBe('A')
-    expect(home.ecoIndex!.dom).toBe(6)
-    expect(home.ecoIndex!.requests).toBe(2) // HTML + app.css
+    expect(home.ecoIndex!.dom).toBe(7)
+    expect(home.ecoIndex!.requests).toBe(3) // HTML + app.css + the third-party script (#120)
+    expect(home.ecoIndex!.external).toBe(1)
     expect(home.ecoIndex!.url).toBeUndefined()
 
     expect(posts.ecoIndex).toBeDefined()
@@ -202,6 +218,7 @@ describe('analyzeBundleWeights & bundle reports with EcoIndex (#17)', () => {
 
     const text = formatBundleReport(report)
     expect(text).toContain('EcoIndex')
+    expect(text).toContain('  1 third-party request counted in the EcoIndex but not weighed\n')
     expect(text).toContain(`${home.ecoIndex!.grade} (${Math.round(home.ecoIndex!.score)})`)
     expect(text).toContain(`${posts.ecoIndex!.grade} (${Math.round(posts.ecoIndex!.score)})`)
     expect(text).toContain('/posts/heavy')

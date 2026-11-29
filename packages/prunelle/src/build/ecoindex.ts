@@ -23,10 +23,12 @@ export interface RouteEcoIndex {
   weightBytes: number
   ghgGrams: number
   waterCl: number
+  /** Third-party requests, counted in `requests` but not in `weightBytes`. */
+  external?: number | undefined
   url?: string | undefined
 }
 
-// Official GreenIT EcoIndex 20-quantile reference tables (DOM elements, HTTP requests, transfer size in KB).
+// The EcoIndex as computed by its reference implementation, cnumr/ecoindex_python at 8833bb3 (components/ecoindex/compute/ecoindex.py, data/quantiles.py, data/grades.py): 20-quantile tables of DOM elements, HTTP requests and transfer size in KB of 1000.
 const QUANTILES_DOM = [
   0, 47, 75, 159, 233, 298, 358, 417, 476, 537, 603,
   674, 753, 843, 949, 1076, 1237, 1459, 1801, 2479, 594601,
@@ -147,17 +149,17 @@ function computeQuantile(quantiles: readonly number[], value: number): number {
 }
 
 function gradeForScore(score: number): EcoIndexGrade {
-  if (score > 75)
+  if (score > 80)
     return 'A'
-  if (score > 65)
+  if (score > 70)
     return 'B'
-  if (score > 50)
+  if (score > 55)
     return 'C'
-  if (score > 35)
+  if (score > 40)
     return 'D'
-  if (score > 20)
+  if (score > 25)
     return 'E'
-  if (score > 5)
+  if (score > 10)
     return 'F'
   return 'G'
 }
@@ -169,9 +171,9 @@ export function computeEcoIndex(inputs: EcoIndexInputs): Omit<RouteEcoIndex, 'ur
   const weightBytes = Math.max(0, inputs.weightBytes)
   const qDom = computeQuantile(QUANTILES_DOM, dom)
   const qReq = computeQuantile(QUANTILES_REQ, requests)
-  const qSize = computeQuantile(QUANTILES_SIZE, weightBytes / 1024)
+  const qSize = computeQuantile(QUANTILES_SIZE, weightBytes / 1000)
   const raw = 100 - (5 * (3 * qDom + 2 * qReq + qSize)) / 6
-  const score = Math.round(Math.min(100, Math.max(0, raw)) * 10) / 10
+  const score = Math.round(Math.min(100, Math.max(0, raw)))
   const ghgGrams = Math.round((2 + (2 * (50 - score)) / 100) * 100) / 100
   const waterCl = Math.round((3 + (3 * (50 - score)) / 100) * 100) / 100
   return { grade: gradeForScore(score), score, dom, requests, weightBytes, ghgGrams, waterCl }
@@ -211,11 +213,10 @@ export function measureRouteEcoIndex(route: RouteManifestEntry, options: { prere
     const html = raw.toString('utf8')
     const htmlBytes = htmlServedSize(abs, raw)
     const load = measureFirstLoad(firstLoadUrls(html), options.locate, htmlBytes)
-    const eco = computeEcoIndex({
-      dom: countDomElements(html),
-      requests: 1 + load.files,
-      weightBytes: load.total,
-    })
+    const eco = {
+      ...computeEcoIndex({ dom: countDomElements(html), requests: 1 + load.files + load.external, weightBytes: load.total }),
+      ...(load.external > 0 ? { external: load.external } : {}),
+    }
     measured++
     if (worst === undefined || isWorse(eco, worst)) {
       worst = eco

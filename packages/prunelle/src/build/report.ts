@@ -237,6 +237,8 @@ export function formatBundleReport(report: BundleReport): string {
     )
     if (r.ecoIndex?.url !== undefined)
       lines.push(`  worst page: ${r.ecoIndex.url} (${r.ecoIndex.dom} DOM, ${r.ecoIndex.requests} req, ${kb(r.ecoIndex.weightBytes)} br, ${r.ecoIndex.ghgGrams} gCO2e)`)
+    if (r.ecoIndex?.external !== undefined)
+      lines.push(`  ${r.ecoIndex.external} third-party request${r.ecoIndex.external === 1 ? '' : 's'} counted in the EcoIndex but not weighed${r.ecoIndex.url === undefined ? '' : ` (on ${r.ecoIndex.url})`}`)
     for (const island of r.islands)
       lines.push(`  ${island.eager ? 'island' : 'island, deferred'}: ${islandLine(island)}`)
   }

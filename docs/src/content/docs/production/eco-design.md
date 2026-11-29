@@ -12,8 +12,10 @@ Prunelle treats eco-design as an engineering constraint: ship **0 KB** of JavaSc
 When you run `prunelle build --analyze` (including `--static`), Prunelle computes the [GreenIT EcoIndex](https://www.ecoindex.fr/comment-ca-marche/) grade (**A–G**) and score (**0–100**) for every prerendered route from three metrics measured on the actual emitted HTML and assets:
 
 - **DOM elements** — total opening element tags in the rendered HTML document.
-- **HTTP requests** — `1` for the HTML document plus every file a first visit fetches (stylesheets, eager scripts and static chunk imports, preloaded and `@font-face` fonts, eager images, and the favicon).
-- **Transfer weight** — brotli-compressed bytes of the HTML document and all first-visit assets.
+- **HTTP requests**: `1` for the HTML document plus every file a visit scrolled to the bottom fetches, as the EcoIndex measures: stylesheets, eager scripts and static chunk imports, preloaded and `@font-face` fonts, every image (lazy ones included; a `<picture>`'s first `<source>` and a `srcset`'s widest candidate, as at 1920x1080), `<iframe>` pages, video posters, media that autoplays or preloads, the favicon, and each third-party URL.
+- **Transfer weight**: brotli-compressed bytes of the HTML document and those files, in KB of 1000. A third-party file counts as a request, but its weight is unknown, so the report says how many were not weighed.
+
+The score, the grades (A above 80, B above 70, C above 55, D above 40, E above 25, F above 10) and the estimates follow the reference implementation, [cnumr/ecoindex_python](https://github.com/cnumr/ecoindex_python).
 
 From the score, Prunelle derives per-view estimates for greenhouse gas emissions (**gCO2e**) and water consumption (**cl**). For dynamic routes with `paths()`, Prunelle scores every prerendered URL and reports the **worst (lowest) score** with its URL so a heavy page cannot hide behind lighter siblings.
 
