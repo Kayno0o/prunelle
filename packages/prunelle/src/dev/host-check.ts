@@ -2,9 +2,15 @@
 
 const LOOPBACK_NAMES = new Set(['localhost', '127.0.0.1', '[::1]'])
 const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/
+const BAD_HOST_CHARS_RE = /[@/?#\\\s\u0000-\u001F\u007F]/
 
 function hostnameOf(host: string): string | undefined {
-  return URL.canParse(`http://${host}`) ? new URL(`http://${host}`).hostname : undefined
+  if (host.length === 0 || BAD_HOST_CHARS_RE.test(host) || !URL.canParse(`http://${host}`))
+    return undefined
+  const parsed = new URL(`http://${host}`)
+  if (parsed.username !== '' || parsed.password !== '' || parsed.pathname !== '/' || parsed.search !== '' || parsed.hash !== '')
+    return undefined
+  return parsed.hostname
 }
 
 /** Refuses with `421` a request whose `Host` is not loopback, `*.localhost`, an IP address, the bound `hostname` or the host of one of `origins`. */

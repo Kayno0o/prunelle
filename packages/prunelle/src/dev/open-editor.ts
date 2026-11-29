@@ -1,5 +1,6 @@
 // Opens a project source file at `line:col` in `$PRUNELLE_EDITOR` or `$VISUAL` on Alt-click in `prunelle dev`.
 
+import type { TrustProxy } from '../server/security'
 import { existsSync, realpathSync } from 'node:fs'
 import { relative, resolve } from 'node:path'
 import { isInside } from '../build/is-inside'
@@ -136,6 +137,17 @@ export function buildEditorCommand(editorSpec: string, loc: { file: string, line
 export interface OpenEditorOptions {
   env?: Record<string, string | undefined> | undefined
   spawn?: ((cmd: string[]) => void) | undefined
+  trustedOrigins?: ReadonlySet<string> | readonly string[] | undefined
+  trustProxy?: TrustProxy | undefined
+  remoteIp?: string | undefined
+}
+
+const IPV4_LOOPBACK_RE = /^127(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/
+
+function isLoopbackIp(ip: string): boolean {
+  const bare = ip.trim().toLowerCase().replace(/^\[|\]$/g, '')
+  const unmapped = bare.startsWith('::ffff:') ? bare.slice(7) : bare
+  return unmapped === '::1' || unmapped === '0:0:0:0:0:0:0:1' || IPV4_LOOPBACK_RE.test(unmapped)
 }
 
 export function openInEditor(
@@ -184,10 +196,18 @@ export async function handleOpenEditorRequest(
 ): Promise<Response> {
   if (request.method !== 'POST')
     return Response.json({ ok: false, error: 'Method Not Allowed' }, { status: 405, headers: { allow: 'POST' } })
-  const originCheck = verifyOrigin(request)
+  if (options?.remoteIp !== undefined && !isLoopbackIp(options.remoteIp))
+    return Response.json({ ok: false, error: 'Open-editor is only available from loopback addresses.' }, { status: 403 })
+  const trusted = options?.trustedOrigins === undefined
+    ? undefined
+    : options.trustedOrigins instanceof Set
+      ? options.trustedOrigins
+      : new Set(options.trustedOrigins)
+  const originCheck = verifyOrigin(request, trusted, options?.trustProxy ?? false)
   if (!originCheck.ok)
     return Response.json({ ok: false, error: originCheck.reason }, { status: 403 })
-  if (!(request.headers.get('content-type') ?? '').startsWith('application/json'))
+  const mediaType = (request.headers.get('content-type') ?? '').split(';', 1)[0]!.trim().toLowerCase()
+  if (mediaType !== 'application/json')
     return Response.json({ ok: false, error: 'Expected content-type: application/json.' }, { status: 415 })
 
   let rawSrc = ''

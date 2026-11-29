@@ -94,6 +94,10 @@ describe('the dev server Host check', () => {
     expect(createDevHostCheck('0.0.0.0', [])(request('mybox.lan:3000'))?.status).toBe(421)
     expect(createDevHostCheck(undefined, [undefined, 'not a url'])(request('mybox.lan:3000'))?.status).toBe(421)
     expect(createDevHostCheck(undefined, [])(request(''))?.status).toBe(421)
+    // #208: reject userinfo, paths, queries, fragments, backslashes and whitespace in Host
+    for (const bad of ['evil.example@localhost', 'user:pass@127.0.0.1:3000', 'localhost/evil', 'localhost?a=1', 'localhost#x', 'localhost\\evil', 'local host', 'localhost\tevil']) {
+      expect(createDevHostCheck(undefined, [])(request(bad))?.status).toBe(421)
+    }
   })
 
   it('applies the same check in the supervisor prunelle dev runs', async () => {
@@ -134,6 +138,76 @@ describe('open-editor', () => {
     expect(await open({ headers: { ...json, 'sec-fetch-site': 'cross-site' }, body })).toEqual({ status: 403, spawned: [] })
     expect(await open({ headers: { 'content-type': 'text/plain', 'origin': 'http://localhost:3000' }, body })).toEqual({ status: 415, spawned: [] })
     expect(await open({ query: '?src=src/a.tsx:1:1', headers: json, body: '{}' })).toEqual({ status: 400, spawned: [] })
+  })
+
+  it('honors trustedOrigins, trustProxy, case-insensitive content-type, and restricts to loopback clients (#208)', async () => {
+    const req = (headers: Record<string, string>, url = 'http://localhost:3000/_pru/open-editor') =>
+      new Request(url, { method: 'POST', headers, body })
+
+    // Case-insensitive Content-Type
+    const spawnedCase: string[][] = []
+    const caseRes = await handleOpenEditorRequest(
+      req({ 'content-type': 'Application/JSON; charset=utf-8', 'origin': 'http://localhost:3000' }),
+      root,
+      { env: { PRUNELLE_EDITOR: 'code' }, spawn: cmd => spawnedCase.push(cmd), remoteIp: '127.0.0.1' },
+    )
+    expect(caseRes.status).toBe(200)
+    expect(spawnedCase).toHaveLength(1)
+
+    // Tunnel Origin in trustedOrigins
+    const spawnedTunnel: string[][] = []
+    const tunnelRes = await handleOpenEditorRequest(
+      req({ 'content-type': 'application/json', 'origin': 'https://tunnel.example.net' }),
+      root,
+      { env: { PRUNELLE_EDITOR: 'code' }, spawn: cmd => spawnedTunnel.push(cmd), trustedOrigins: ['https://tunnel.example.net'], remoteIp: '::ffff:127.0.0.1' },
+    )
+    expect(tunnelRes.status).toBe(200)
+    expect(spawnedTunnel).toHaveLength(1)
+
+    // Behind TLS proxy with trustProxy
+    const spawnedProxy: string[][] = []
+    const proxyRes = await handleOpenEditorRequest(
+      req({ 'content-type': 'application/json', 'origin': 'https://dev.example.com', 'x-forwarded-proto': 'https', 'x-forwarded-host': 'dev.example.com' }),
+      root,
+      { env: { PRUNELLE_EDITOR: 'code' }, spawn: cmd => spawnedProxy.push(cmd), trustProxy: true, remoteIp: '::1' },
+    )
+    expect(proxyRes.status).toBe(200)
+    expect(spawnedProxy).toHaveLength(1)
+
+    // Non-browser LAN caller (no Origin / Sec-Fetch-Site) is blocked by loopback check
+    const spawnedLan: string[][] = []
+    const lanRes = await handleOpenEditorRequest(
+      req({ 'content-type': 'application/json' }, 'http://192.168.1.20:3000/_pru/open-editor'),
+      root,
+      { env: { PRUNELLE_EDITOR: 'code' }, spawn: cmd => spawnedLan.push(cmd), remoteIp: '192.168.1.50' },
+    )
+    expect(lanRes.status).toBe(403)
+    expect(spawnedLan).toHaveLength(0)
+
+    // End-to-end via devServer: trustedOrigins tunnel passes /_pru/open-editor
+    const dir = mkdtempSync(join(tmpdir(), 'prunelle-dev-208-'))
+    try {
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>home</h1> }\n')
+      writeFileSync(join(dir, 'prunelle.config.ts'), 'export default { trustedOrigins: [\'https://tunnel.example.net\'] }\n')
+      const dev = await devServer({ root: dir, port: 0 })
+      try {
+        const res = await fetch(`${dev.url}/_pru/open-editor`, {
+          method: 'POST',
+          headers: { 'content-type': 'Application/JSON', 'origin': 'https://tunnel.example.net' },
+          body: JSON.stringify({ src: 'src/routes/index.tsx:1:1' }),
+        })
+        // Editor may not be set (400) or opens (200), but must NOT be 403/415
+        expect(res.status).not.toBe(403)
+        expect(res.status).not.toBe(415)
+      }
+      finally {
+        await dev.stop()
+      }
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
 

@@ -4,6 +4,7 @@
 import type { Server } from 'bun'
 import type { BuildCacheStats } from '../build/graph'
 import type { PrunelleApp } from '../server/index'
+import type { TrustProxy } from '../server/security'
 import type { RecycleReason } from './protocol'
 import type { PendingBuild } from './queue'
 import { existsSync, readdirSync, rmSync } from 'node:fs'
@@ -79,6 +80,8 @@ async function handleAppFetch(
     reloadAssets: ReturnType<typeof makeDevReloadAssets>
     lastError: string | undefined
     app: PrunelleApp | undefined
+    trustedOrigins: readonly string[] | undefined
+    trustProxy: TrustProxy | undefined
   },
 ): Promise<Response> {
   const refused = state.checkHost?.(request)
@@ -89,12 +92,12 @@ async function handleAppFetch(
     srv.timeout(request, 0)
     return state.hub.events(request)
   }
+  const remoteIp = state.unix !== undefined ? request.headers.get(DEV_CLIENT_IP_HEADER) ?? undefined : srv.requestIP(request)?.address
   if (pathname === state.reloadAssets.openEditorPath)
-    return handleOpenEditorRequest(request, state.root)
+    return handleOpenEditorRequest(request, state.root, { trustedOrigins: state.trustedOrigins, trustProxy: state.trustProxy, remoteIp: remoteIp ?? '' })
   if (state.lastError !== undefined)
     return buildErrorResponse(request, state.lastError, state.reloadAssets.script)
 
-  const remoteIp = state.unix !== undefined ? request.headers.get(DEV_CLIENT_IP_HEADER) ?? undefined : srv.requestIP(request)?.address
   const res = await state.app!.handle(request, remoteIp)
   const ct = res.headers.get('content-type') ?? ''
   const isStreamedHtml = ct.includes('text/html') && request.method !== 'HEAD' && res.body !== null && !res.headers.has('content-length')
@@ -230,7 +233,7 @@ export async function devServer(options: DevServerOptions): Promise<{
     options,
     runtimeCfg.maxRequestBodySize ?? DEFAULT_MAX_REQUEST_BODY_SIZE,
     initialCfg.port,
-    (request, srv) => handleAppFetch(request, srv, { root, unix: options.unix, checkHost, hub, reloadAssets, lastError, app: current?.app }),
+    (request, srv) => handleAppFetch(request, srv, { root, unix: options.unix, checkHost, hub, reloadAssets, lastError, app: current?.app, trustedOrigins: activeCfg.trustedOrigins, trustProxy: activeCfg.trustProxy }),
   )
   let stopPromise: Promise<void> | undefined
 
