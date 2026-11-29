@@ -165,15 +165,24 @@ export async function finishRegion(ctx: RenderContext, options?: FinishRegionOpt
     let html = ctx.regionHtml
     if (html === undefined)
       return undefined
-    for (let i = 0; i < ctx.pending.length; i++) {
-      const chunk = ctx.pending[i]!
-      const range = findPlaceholderRange(html, chunk.id)
-      if (range === undefined)
-        continue
-      const settled = await settleChunkWithin(chunk, deadline, streamTimeout, runInScope)
-      if ('error' in settled)
-        reportError(chunk.id, settled.error)
-      html = html.slice(0, range[0]) + settled.html + html.slice(range[1])
+    const resolved = new Set<number>()
+    let progressed = true
+    while (progressed) {
+      progressed = false
+      for (let i = 0; i < ctx.pending.length; i++) {
+        const chunk = ctx.pending[i]!
+        if (resolved.has(chunk.id))
+          continue
+        const range = findPlaceholderRange(html, chunk.id)
+        if (range === undefined)
+          continue
+        resolved.add(chunk.id)
+        const settled = await settleChunkWithin(chunk, deadline, streamTimeout, runInScope)
+        if ('error' in settled)
+          reportError(chunk.id, settled.error)
+        html = html.slice(0, range[0]) + settled.html + html.slice(range[1])
+        progressed = true
+      }
     }
     return html
   }

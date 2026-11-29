@@ -1,8 +1,10 @@
 import { afterAll, describe, expect, it } from 'bun:test'
+import { Window } from 'happy-dom'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { checkProject } from '../src/cli/check'
+import { PRUNELLE_STREAM_SCRIPT } from '../src/ssr/context'
 import { testApp } from '../src/test/index'
 
 const tempDirs: string[] = []
@@ -208,5 +210,130 @@ describe('a region response carries the page title (#3622)', () => {
     const res = await app.get('/?q=moon', REGION)
     expect(decodeURIComponent(res.headers.get('x-pru-title')!)).toBe('moon &amp; co | site')
     expect((await app.get('/plain', REGION)).headers.has('x-pru-title')).toBe(false)
+  })
+})
+
+describe('nested Suspense inside an async child in regions and full-page streaming (#166)', () => {
+  it('resolves inner-first, outer-first, and three-level nested Suspense in region responses', async () => {
+    const dir = appWith({
+      'src/routes/inner-first.tsx': `
+        import { Region, Suspense } from 'prunelle'
+        import type { PrunelleChild } from 'prunelle'
+        async function Slow({ children }: { children?: PrunelleChild }) { await Bun.sleep(25); return <section><b>A</b>{children}</section> }
+        async function Fast() { await Bun.sleep(2); return <em>B</em> }
+        export default function Page() {
+          return <main><Region name="pane"><Suspense fallback={<i>fA</i>}><Slow><Suspense fallback={<i id="fb">fB</i>}><Fast /></Suspense></Slow></Suspense></Region></main>
+        }
+      `,
+      'src/routes/outer-first.tsx': `
+        import { Region, Suspense } from 'prunelle'
+        async function Inner() { await Bun.sleep(15); return <em>B</em> }
+        async function Outer() { await Bun.sleep(5); return <section><b>A</b><Suspense fallback={<i>fB</i>}><Inner /></Suspense></section> }
+        export default function Page() {
+          return <main><Region name="pane"><Suspense fallback={<i>fA</i>}><Outer /></Suspense></Region></main>
+        }
+      `,
+      'src/routes/three-levels.tsx': `
+        import { Region, Suspense } from 'prunelle'
+        import type { PrunelleChild } from 'prunelle'
+        async function L1({ children }: { children?: PrunelleChild }) { await Bun.sleep(30); return <div class="l1">{children}</div> }
+        async function L2({ children }: { children?: PrunelleChild }) { await Bun.sleep(15); return <div class="l2">{children}</div> }
+        async function L3() { await Bun.sleep(2); return <span>L3</span> }
+        export default function Page() {
+          return (
+            <main>
+              <Region name="pane">
+                <Suspense fallback={<i>f1</i>}>
+                  <L1>
+                    <Suspense fallback={<i>f2</i>}>
+                      <L2>
+                        <Suspense fallback={<i>f3</i>}>
+                          <L3 />
+                        </Suspense>
+                      </L2>
+                    </Suspense>
+                  </L1>
+                </Suspense>
+              </Region>
+            </main>
+          )
+        }
+      `,
+    })
+    const app = await testApp({ root: dir })
+    expect(await (await app.get('/inner-first', REGION)).text()).toBe('<section><b>A</b><em>B</em></section>')
+    expect(await (await app.get('/outer-first', REGION)).text()).toBe('<section><b>A</b><em>B</em></section>')
+    expect(await (await app.get('/three-levels', REGION)).text()).toBe('<div class="l1"><div class="l2"><span>L3</span></div></div>')
+  })
+
+  it('swaps inner-first and three-level nested templates immediately in full-page streaming without waiting for DOMContentLoaded', async () => {
+    const dir = appWith({
+      'src/routes/three-levels.tsx': `
+        import { Suspense } from 'prunelle'
+        import type { PrunelleChild } from 'prunelle'
+        async function L1({ children }: { children?: PrunelleChild }) { await Bun.sleep(30); return <div class="l1">{children}</div> }
+        async function L2({ children }: { children?: PrunelleChild }) { await Bun.sleep(15); return <div class="l2">{children}</div> }
+        async function L3() { await Bun.sleep(2); return <span>L3</span> }
+        export default function Page() {
+          return (
+            <main>
+              <Suspense fallback={<i>f1</i>}>
+                <L1>
+                  <Suspense fallback={<i>f2</i>}>
+                    <L2>
+                      <Suspense fallback={<i>f3</i>}>
+                        <L3 />
+                      </Suspense>
+                    </L2>
+                  </Suspense>
+                </L1>
+              </Suspense>
+            </main>
+          )
+        }
+      `,
+    })
+    const app = await testApp({ root: dir })
+    const fullHtml = await (await app.get('/three-levels')).text()
+    // Extract the streamed <template data-ks="..."> tags in emitted order (innermost first)
+    const templates = [...fullHtml.matchAll(/<template data-ks="\d+">[\s\S]*?<\/template>/g)].map(m => m[0])
+    expect(templates.length).toBe(3)
+
+    // 1. Live streaming: templates appended one by one while stream is still open (before DOMContentLoaded)
+    const win = new Window()
+    try {
+      const shellOnly = fullHtml.replace(/<template data-ks="\d+">[\s\S]*?<\/template>/g, '')
+      win.document.write(shellOnly)
+      // Run stream script against happy-dom document/MutationObserver
+      const fn = new Function('document', 'MutationObserver', PRUNELLE_STREAM_SCRIPT)
+      fn(win.document, win.MutationObserver)
+
+      for (const tplHtml of templates) {
+        const tmp = win.document.createElement('div')
+        tmp.innerHTML = tplHtml
+        win.document.body.appendChild(tmp.firstElementChild!)
+        await Bun.sleep(0)
+      }
+      // Must already be completely resolved BEFORE DOMContentLoaded fires
+      expect(win.document.querySelector('main')?.innerHTML).toBe('<div class="l1"><div class="l2"><span>L3</span></div></div>')
+      expect(win.document.querySelectorAll('template[data-ks]').length).toBe(0)
+    }
+    finally {
+      await win.happyDOM.close()
+    }
+
+    // 2. Buffered arrival: all templates already in DOM when DOMContentLoaded runs
+    const win2 = new Window()
+    try {
+      win2.document.write(fullHtml)
+      const fn = new Function('document', 'MutationObserver', PRUNELLE_STREAM_SCRIPT)
+      fn(win2.document, win2.MutationObserver)
+      win2.document.dispatchEvent(new win2.Event('DOMContentLoaded'))
+      expect(win2.document.querySelector('main')?.innerHTML).toBe('<div class="l1"><div class="l2"><span>L3</span></div></div>')
+      expect(win2.document.querySelectorAll('template[data-ks]').length).toBe(0)
+    }
+    finally {
+      await win2.happyDOM.close()
+    }
   })
 })
