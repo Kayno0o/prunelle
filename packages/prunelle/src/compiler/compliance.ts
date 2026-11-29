@@ -29,6 +29,10 @@ export type ComplianceRule =
   | 'rgpd/privacy-notice'
   | 'lcen/legal-notice'
   | 'rgaa/accessibility-statement'
+  | FormWarningRule
+
+/** The warnings of the form-vs-action check (`cli/check-forms.ts`), silenced like the compliance rules. */
+export type FormWarningRule = 'action/unguarded-public-form' | 'form/invalid-option' | 'form/schema-unsupported'
 
 export interface ComplianceConfig {
   /** Compliance rules to silence across the app. */
@@ -47,6 +51,9 @@ const COMPLIANCE_RULES = new Set<ComplianceRule>([
   'rgpd/privacy-notice',
   'lcen/legal-notice',
   'rgaa/accessibility-statement',
+  'action/unguarded-public-form',
+  'form/invalid-option',
+  'form/schema-unsupported',
 ])
 
 const THIRD_PARTY_LINK_RELS = new Set(['stylesheet', 'preload', 'preconnect', 'dns-prefetch', 'modulepreload', 'icon'])
@@ -123,7 +130,7 @@ export function parsePrunelleIgnores(code: string): IgnoreMap {
   return { lineStarts, fileRules, lineRules }
 }
 
-function isIgnoredAt(ignores: IgnoreMap, rule: ComplianceRule, offset: number): boolean {
+export function isIgnoredAt(ignores: IgnoreMap, rule: ComplianceRule, offset: number): boolean {
   if (ignores.fileRules.has(rule))
     return true
   const line = lineIndexAtOffset(ignores.lineStarts, offset) + 1

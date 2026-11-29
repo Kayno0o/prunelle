@@ -64,6 +64,15 @@ export default defineConfig({
 // prunelle-ignore-file rgpd/third-party-url
 ```
 
+The form check's warnings are silenced the same way: `action/unguarded-public-form` (a public form whose action has no `protect`, no rate limit and no middleware), `form/invalid-option` and `form/schema-unsupported`. Put the comment on the line above the `<form>` or `<option>`:
+
+```tsx
+{/* prunelle-ignore action/unguarded-public-form */}
+<form action={forget} method="post">
+```
+
+A form error, such as a field missing from the action's schema, cannot be silenced.
+
 ## One-declaration CNIL consent (`consent` & `<ConsentGate>`)
 
 Declare your non-essential cookie and embed categories once in `prunelle.config.ts`. Prunelle wires everything automatically with **0 KB of browser JS**:

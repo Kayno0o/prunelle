@@ -1,3 +1,4 @@
+import type { ComplianceConfig } from '../src/compiler/compliance'
 import type { StandardSchemaV1 } from '../src/server/standard-schema'
 import { afterAll, describe, expect, it } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -271,6 +272,21 @@ describe('checkAppForms static form checking (#4)', () => {
         }
         export const updateProfile = action(schema, async v => v, { protect: { honeypot: true } })
       `,
+      'src/routes/quiet.tsx': `
+        import { updateProfile } from '../actions/profile'
+        export default function QuietForm() {
+          return (
+            <form action={updateProfile} method="post">
+              <input name="email" />
+              <select name="role">
+                {/* prunelle-ignore form/invalid-option */}
+                <option value="superadmin">Superadmin</option>
+              </select>
+              <button type="submit">Save</button>
+            </form>
+          )
+        }
+      `,
       'src/routes/bad.tsx': `
         import { updateProfile } from '../actions/profile'
         export default function BadForm() {
@@ -301,6 +317,12 @@ describe('checkAppForms static form checking (#4)', () => {
     expect(res.warnings.some(w => w.includes('form/invalid-option') && w.includes('"superadmin"') && w.includes('user, editor'))).toBe(true)
     // Empty placeholder <option value=""> must NOT warn.
     expect(res.warnings.some(w => w.includes('value=""'))).toBe(false)
+
+    expect(res.warnings.filter(w => w.includes('form/invalid-option')).map(w => w.slice(0, w.indexOf(':')))).toEqual(['src/routes/bad.tsx'])
+
+    const ignored = await checkAppForms({ root: dir, routesDir, routeFiles, graph, compliance: { ignore: ['form/invalid-option'] } })
+    expect(ignored.warnings.some(w => w.includes('form/invalid-option'))).toBe(false)
+    expect(ignored.errors).toEqual(res.errors)
   })
 
   it('follows local components, handles prop-forwarded field names, array fields, and useAction(fn).action', async () => {
@@ -402,5 +424,71 @@ describe('checkAppForms static form checking (#4)', () => {
     const unsupported = res.warnings.filter(w => w.includes('form/schema-unsupported'))
     expect(unsupported).toHaveLength(1)
     expect(unsupported[0]).toContain('superstruct')
+  })
+
+  const ignoringApp = (): string => appWith({
+    'src/actions/forms.ts': `
+      import { action } from 'prunelle/server'
+      const customSchema = { '~standard': { version: 1 as const, vendor: 'superstruct', validate: (v: unknown) => ({ value: v }) } }
+      export const openA = action(async () => 'a')
+      export const openB = action(async () => 'b')
+      export const first = action(customSchema, async v => v, { protect: { honeypot: true } })
+      export const second = action(customSchema, async v => v, { protect: { honeypot: true } })
+    `,
+    'src/routes/index.tsx': `
+      import { first, openA, openB, second } from '../actions/forms'
+      export default function Page() {
+        return (
+          <main>
+            {/* prunelle-ignore action/unguarded-public-form */}
+            <form action={openA} method="post"><button>A</button></form>
+            {/* prunelle-ignore form/invalid-option */}
+            <form action={openB} method="post"><button>B</button></form>
+            {/* prunelle-ignore form/schema-unsupported */}
+            <form action={first} method="post"><input name="anything" /></form>
+            <form action={second} method="post"><input name="other" /></form>
+          </main>
+        )
+      }
+    `,
+    'src/routes/other.tsx': `
+      // prunelle-ignore-file action/unguarded-public-form
+      import { openA } from '../actions/forms'
+      export default function Other() {
+        return <main><form action={openA} method="post"><button>A</button></form></main>
+      }
+    `,
+    'src/routes/third.tsx': `
+      import { openB } from '../actions/forms'
+      export default function Third() {
+        // prunelle-ignore action/unguarded-public-form
+        return <main><form action={openB} method="post"><button>B</button></form></main>
+      }
+    `,
+  })
+
+  const checkIgnoringApp = async (compliance?: ComplianceConfig) => {
+    const dir = ignoringApp()
+    const routesDir = join(dir, 'src/routes')
+    const routeFiles = walkRoutes(routesDir).sort()
+    const graph = new ModuleGraph(dir)
+    for (const f of routeFiles)
+      graph.load(f)
+    return checkAppForms({ root: dir, routesDir, routeFiles, graph, compliance })
+  }
+
+  it('silences a form warning with prunelle-ignore above its form or for its file, and only the rule named', async () => {
+    const res = await checkIgnoringApp()
+    expect(res.errors).toEqual([])
+    expect(res.warnings.map(w => w.slice(0, w.indexOf(': warning:')) + w.slice(w.indexOf(' ['), w.indexOf(']') + 1))).toEqual([
+      'src/routes/index.tsx:9:13 [action/unguarded-public-form]',
+      'src/routes/index.tsx:12:13 [form/schema-unsupported]',
+    ])
+  })
+
+  it('silences a form warning across the app with compliance.ignore', async () => {
+    const res = await checkIgnoringApp({ ignore: ['action/unguarded-public-form'] })
+    expect(res.warnings).toHaveLength(1)
+    expect(res.warnings[0]).toContain('[form/schema-unsupported]')
   })
 })

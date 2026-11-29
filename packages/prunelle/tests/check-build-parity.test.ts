@@ -594,3 +594,34 @@ describe('process.env.NODE_ENV read by server code (#3681)', () => {
     expect(atOf(printed)).toEqual(expected)
   })
 })
+
+describe('the form check in prunelle check and prunelle build (#74, #83)', () => {
+  const actions = 'import { action } from \'prunelle/server\'\nexport const open = action(async () => \'open\')\nexport const timed = action(async () => \'timed\', { protect: { minTime: 1500 } })\n'
+
+  it('silences action/unguarded-public-form listed in compliance.ignore', async () => {
+    const dir = appWith('prunelle-74-ignore-', {
+      'prunelle.config.ts': 'export default { compliance: { legalNotice: false, ignore: [\'action/unguarded-public-form\'] } }\n',
+      'src/actions.ts': actions,
+      'src/routes/index.tsx': 'import { open } from \'../actions\'\nexport default function Home() { return <main><form action={open} method="post"><button>Go</button></form></main> }\n',
+    })
+    expect(await checkProject(dir, { skipTypecheck: true })).toMatchObject({ errors: [], warnings: [] })
+    const warn = spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await build({ root: dir, minify: false })
+      expect(warn.mock.calls.flat().filter(line => String(line).includes('action/unguarded-public-form'))).toEqual([])
+    }
+    finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('refuses a protect.minTime form on a prerendered page', async () => {
+    const dir = appWith('prunelle-83-frozen-', {
+      'prunelle.config.ts': 'export default { compliance: { legalNotice: false } }\n',
+      'src/actions.ts': actions,
+      'src/routes/index.tsx': 'import { timed } from \'../actions\'\nexport const prerender = true\nexport default function Home() { return <main><form action={timed} method="post"><button>Go</button></form></main> }\n',
+    })
+    expect((await checkProject(dir, { skipTypecheck: true })).errors).toEqual([expect.stringContaining('src/routes/index.tsx:3:47: error: [action/min-time-frozen] Form bound to action "timed" uses protect.minTime on src/routes/index.tsx, which exports prerender = true')])
+    await expect(build({ root: dir, minify: false })).rejects.toThrow('[action/min-time-frozen]')
+  })
+})

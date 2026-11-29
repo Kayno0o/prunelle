@@ -6,6 +6,7 @@
 import type { JSXAttribute, JSXElement, Node, Program } from 'oxc-parser'
 import type { ModuleGraph } from '../build/graph'
 import type { ModuleAnalysis } from '../compiler/analyze'
+import type { ComplianceConfig, FormWarningRule } from '../compiler/compliance'
 import type { ServerAction } from '../server/action'
 import { readFileSync } from 'node:fs'
 import { basename, dirname } from 'node:path'
@@ -13,6 +14,7 @@ import { isInNodeModules, isTsFile, relPosix } from '../build/files'
 import { isInside } from '../build/is-inside'
 import { resolvePrunelleSpecifier } from '../build/resolve'
 import { walk } from '../compiler/ast'
+import { isIgnoredAt, isRuleIgnored, parsePrunelleIgnores } from '../compiler/compliance'
 import { calleeName, formatDiagnostic, formatLoc, isComponentTag, jsxTagName, resolvePrunelleTag, unwrapTsExpr } from '../compiler/shared'
 import { staticLiteralOrTemplate, staticOptionText } from '../compiler/ssr-helpers'
 import { closestName } from '../plugins/config'
@@ -27,7 +29,12 @@ export interface FormCheckInput {
   graph: ModuleGraph
   /** Optional pre-read source map (falls back to `graph.source(file)`). */
   sources?: ReadonlyMap<string, string> | undefined
+  /** `compliance.ignore` silences a form warning across the app. */
+  compliance?: ComplianceConfig | undefined
 }
+
+/** Emits a form warning unless `compliance.ignore` or a `prunelle-ignore` comment at that place silences it; says whether it did. */
+type WarnAt = (rule: FormWarningRule, file: string, offset: number, message: string) => boolean
 
 export interface FormCheckResult {
   errors: string[]
@@ -473,17 +480,15 @@ function checkFormAgainstAction(
   locAt: (file: string, offset: number) => string,
   warnedVendors: Set<string>,
   errors: string[],
-  warnings: string[],
+  warn: WarnAt,
 ): void {
   const { exportName } = form.action
   if (act.schema === undefined) return
 
   const extracted = extractFormSchema(act.schema)
   if (!extracted.ok) {
-    if (!warnedVendors.has(extracted.vendor)) {
+    if (!warnedVendors.has(extracted.vendor) && warn('form/schema-unsupported', form.file, form.offset, `Action "${exportName}" uses a "${extracted.vendor}" schema that has no JSON Schema output; form field checks skipped.`))
       warnedVendors.add(extracted.vendor)
-      warnings.push(formatDiagnostic(locAt(form.file, form.offset), `[form/schema-unsupported] Action "${exportName}" uses a "${extracted.vendor}" schema that has no JSON Schema output; form field checks skipped.`, 'warning'))
-    }
     return
   }
 
@@ -510,7 +515,7 @@ function checkFormAgainstAction(
       const allowed = new Set(constraint.enumValues)
       for (const opt of field.options) {
         if (opt.value === '' || allowed.has(opt.value)) continue
-        warnings.push(formatDiagnostic(locAt(opt.file, opt.offset), `[form/invalid-option] <option value="${opt.value}"> on <select name="${field.name}"> is not allowed by action "${exportName}"'s schema (allowed: ${constraint.enumValues.join(', ')}).`, 'warning'))
+        warn('form/invalid-option', opt.file, opt.offset, `<option value="${opt.value}"> on <select name="${field.name}"> is not allowed by action "${exportName}"'s schema (allowed: ${constraint.enumValues.join(', ')}).`)
       }
     }
   }
@@ -549,6 +554,15 @@ export async function checkAppForms(input: FormCheckInput): Promise<FormCheckRes
 
   const sourceOf = (file: string): string => sources?.get(file) ?? graph.source(file)
   const locAt = (targetFile: string, offset: number): string => formatLoc(relPosix(root, targetFile), sourceOf(targetFile), offset)
+  const ignoresByFile = new Map<string, ReturnType<typeof parsePrunelleIgnores>>()
+  const warn: WarnAt = (rule, file, offset, message) => {
+    if (isRuleIgnored(rule, input.compliance)) return false
+    let ignores = ignoresByFile.get(file)
+    if (ignores === undefined) { ignores = parsePrunelleIgnores(sourceOf(file)); ignoresByFile.set(file, ignores) }
+    if (isIgnoredAt(ignores, rule, offset)) return false
+    warnings.push(formatDiagnostic(locAt(file, offset), `[${rule}] ${message}`, 'warning'))
+    return true
+  }
 
   for (const [file, analysis] of graph.analyses) {
     if (isInNodeModules(file) || !file.endsWith('.tsx') || !analysis.hasJsx) continue
@@ -562,12 +576,12 @@ export async function checkAppForms(input: FormCheckInput): Promise<FormCheckRes
       const act = mod?.[form.action.exportName]
       if (!isServerAction(act)) continue
 
-      checkFormAgainstAction(form, act, locAt, warnedVendors, errors, warnings)
+      checkFormAgainstAction(form, act, locAt, warnedVendors, errors, warn)
       if (act.protect?.minTime !== undefined)
         errors.push(...frozenTimestampErrors(form, pages, graph, locAt(form.file, form.offset), page => relPosix(root, page)))
 
       if (publicPage && !hasAncestorMiddleware(form.action.file) && act.protect === undefined && act.rateLimit === undefined)
-        warnings.push(formatDiagnostic(locAt(form.file, form.offset), `[action/unguarded-public-form] Public form action "${form.action.exportName}" has no protection: add { protect: { rateLimit, honeypot, minTime } } to action() or guard it with _middleware.ts.`, 'warning'))
+        warn('action/unguarded-public-form', form.file, form.offset, `Public form action "${form.action.exportName}" has no protection: add { protect: { rateLimit, honeypot, minTime } } to action(), guard it with _middleware.ts, or write // prunelle-ignore action/unguarded-public-form above the form when it needs none.`)
     }
   }
 

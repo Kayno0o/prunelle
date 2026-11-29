@@ -373,7 +373,7 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
   warnings.push(...collectProjectComplianceWarnings({ root, srcDir, routesDir, routeFiles, analyses, compliance, site }))
 
   // 3d. Form field / schema checks & public action protection warnings (#4, #5)
-  const formCheck = await checkAppForms({ root, routesDir, routeFiles, graph, sources })
+  const formCheck = await checkAppForms({ root, routesDir, routeFiles, graph, sources, compliance })
   errors.push(...formCheck.errors)
   warnings.push(...formCheck.warnings)
 

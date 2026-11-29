@@ -370,11 +370,11 @@ function collectNonEmptyClientAssets(clientDir: string, assetFiles: readonly str
   return { assets, builtClientAssets: new Set(assets) }
 }
 
-async function validateAppForms(root: string, routesDir: string, routeFiles: readonly string[], graph: ModuleGraph, isDev: boolean): Promise<void> {
-  const formCheck = await checkAppForms({ root, routesDir, routeFiles, graph })
+async function validateAppForms(run: BuildRun, routeFiles: readonly string[], graph: ModuleGraph): Promise<void> {
+  const formCheck = await checkAppForms({ root: run.root, routesDir: run.routesDir, routeFiles, graph, compliance: run.compliance })
   if (formCheck.errors.length > 0)
     throw new Error(formCheck.errors.join('\n'))
-  if (!isDev) {
+  if (!run.isDev) {
     for (const warning of formCheck.warnings)
       console.warn(warning)
   }
@@ -410,7 +410,7 @@ async function runBuild(run: BuildRun): Promise<BuildManifest> {
 
   const actionsByFile = collectActionsByFile(graph, root, assetPrefix)
   const islands = planCheckedIslands(root, routesDir, graph, pageFiles, specialFiles, isStatic)
-  await validateAppForms(root, routesDir, allRouteFiles, graph, isDev)
+  await validateAppForms(run, allRouteFiles, graph)
 
   mkdirSync(clientDir, { recursive: true })
   mkdirSync(serverDir, { recursive: true })
