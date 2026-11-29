@@ -31,14 +31,14 @@ const hash = (text: string): string => `'sha256-${new Bun.CryptoHasher('sha256')
 const PAGE = { 'src/routes/index.tsx': 'export default function Home() { return <main><a href="/about">About</a></main> }' }
 
 describe('plain page changes: view transitions and speculation rules, with 0 B of JS (#3641)', () => {
-  it('gives every page a view transition off under reduced motion, and a hover prefetch of same-origin links', async () => {
+  it('gives every page a view transition off under reduced motion, and a prefetch of same-origin links on press (#130)', async () => {
     const app = await testApp({ root: appWith(PAGE) })
     const res = await app.get('/')
     const html = await res.text()
     expect(html).toContain('<style>@media (prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style>')
     const rules = JSON.parse(/<script type="speculationrules">([\s\S]*?)<\/script>/.exec(html)![1]!)
     expect(rules.prefetch).toHaveLength(1)
-    expect(rules.prefetch[0].eagerness).toBe('moderate')
+    expect(rules.prefetch[0].eagerness).toBe('conservative')
     expect(rules.prerender).toBeUndefined()
     expect(rules.prefetch[0].where.and).toContainEqual({ href_matches: '/*' })
     expect(JSON.stringify(rules)).toContain('data-pru-no-prefetch')
@@ -92,7 +92,9 @@ describe('plain page changes: view transitions and speculation rules, with 0 B o
     expect(createNavigation({ prerender: false }).html).not.toContain('"prerender"')
     const on = JSON.parse(/>([^<]*)<\/script>/.exec(createNavigation({ prerender: true }).html)![1]!)
     expect(on.prerender[0].eagerness).toBe('moderate')
-    expect(on.prefetch[0].eagerness).toBe('moderate')
+    expect(on.prefetch[0].eagerness).toBe('conservative')
+    const hover = JSON.parse(/>([^<]*)<\/script>/.exec(createNavigation({ prefetch: 'moderate' }).html)![1]!)
+    expect(hover.prefetch[0].eagerness).toBe('moderate')
     const eager = JSON.parse(/>([^<]*)<\/script>/.exec(createNavigation({ prefetch: 'conservative', prerender: 'eager' }).html)![1]!)
     expect(eager.prerender[0].eagerness).toBe('eager')
     expect(eager.prefetch[0].eagerness).toBe('conservative')

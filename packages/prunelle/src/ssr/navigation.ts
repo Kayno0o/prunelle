@@ -10,7 +10,7 @@ export type Eagerness = 'conservative' | 'moderate' | 'eager'
 export interface NavigationConfig {
   /** Fades one page into the next with a cross-document view transition (`@view-transition { navigation: auto }`), off under `prefers-reduced-motion`. On by default, `false` leaves the browser's plain repaint. */
   viewTransitions?: boolean | undefined
-  /** When the browser fetches the page a same-origin link points at, through Speculation Rules: `'moderate'` (the default) on hover, `'conservative'` on press, `'eager'` as soon as it can, `false` never. A link, or an ancestor of it, with `data-pru-no-prefetch` is never fetched; neither is a `download` or `rel="nofollow"` link, a prunelle route (actions among them) or another origin's page. */
+  /** When the browser fetches the page a same-origin link points at, through Speculation Rules: `'conservative'` (the default) on press, `'moderate'` on hover (and, on phones, as a link scrolls into view), `'eager'` as soon as it can, `false` never. A link, or an ancestor of it, with `data-pru-no-prefetch` is never fetched; neither is a `download` or `rel="nofollow"` link, a prunelle route (actions among them) or another origin's page. */
   prefetch?: Eagerness | false | undefined
   /** Renders the page a link points at before it is followed, which runs its `load()`: off by default, `true` is `'moderate'`. */
   prerender?: Eagerness | boolean | undefined
@@ -64,7 +64,7 @@ export function createNavigation(config: NavigationConfig | undefined): Navigati
     html += `<style>${VIEW_TRANSITION_STYLE}</style>`
     styleHashes.push(cspSha256(VIEW_TRANSITION_STYLE))
   }
-  const prefetch = config?.prefetch === undefined ? 'moderate' : config.prefetch
+  const prefetch = config?.prefetch === undefined ? 'conservative' : config.prefetch
   const prerender = config?.prerender === true ? 'moderate' : config?.prerender || undefined
   if (prefetch !== false || prerender !== undefined) {
     const where = rulesWhere()

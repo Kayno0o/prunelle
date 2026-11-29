@@ -41,7 +41,7 @@ Any unknown key fails `prunelle check`, `prunelle dev`, and `prunelle build`, na
 | `trustedOrigins` | `undefined` | Extra origins allowed by CSRF checks (e.g. `['https://app.example.com']`). |
 | `trustProxy` | `false` | Reverse proxies in front of Prunelle: `true` for 1 hop, or `N` hops (e.g. `2` for CDN + nginx). |
 | `maxRequestBodySize` | `1048576` (1 MiB) | Maximum request body size before returning `413 Payload Too Large`. |
-| `navigation` | `{ viewTransitions: true, prefetch: 'moderate', prerender: false }` | Zero-JS cross-document view transitions and Speculation Rules: see [Page changes](/docs/core/routing-and-layouts#page-changes). |
+| `navigation` | `{ viewTransitions: true, prefetch: 'conservative', prerender: false }` | Zero-JS cross-document view transitions and Speculation Rules: see [Page changes](/docs/core/routing-and-layouts#page-changes). |
 | `routeCache` | `{ maxEntries: 500, maxBytes: 33554432 }` | Bounded in-memory LRU cache for routes exporting `cache` (`false` to disable). |
 | `autoPrerender` | `false` | Automatically prerender static pages that read nothing from the request or clock. |
 | `budget` | `undefined` | Page weight caps that fail `prunelle build` on a route over them: `{ js?: '40kb', firstLoad?: '500kb' }`, in bytes or KB. `js` caps gzipped eager JS (`--max-js` overrides it for one run), `firstLoad` the brotli bytes of a first visit. See [Eco-design & RGESN](/docs/production/eco-design). |

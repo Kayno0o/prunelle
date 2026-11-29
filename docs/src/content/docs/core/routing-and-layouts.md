@@ -144,14 +144,14 @@ header { view-transition-name: site-header; }
 .side { view-transition-name: side; }
 ```
 
-- **Speculation Rules prefetch on hover**: Same-origin links are prefetched on hover (`eagerness: moderate`). Prunelle automatically excludes external links, `/_pru/*` action URLs, `[download]`, `[rel~=nofollow]`, and any link or ancestor carrying `data-pru-no-prefetch` (use it on sign-out or state-changing links).
+- **Speculation Rules prefetch on press**: Same-origin links are prefetched as the pointer or finger goes down on them (`eagerness: conservative`), a head start on the click that never downloads a page nobody opens. `prefetch: 'moderate'` fetches on hover instead, and on phones as links scroll into view. Prunelle automatically excludes external links, `/_pru/*` action URLs, `[download]`, `[rel~=nofollow]`, and any link or ancestor carrying `data-pru-no-prefetch` (use it on sign-out or state-changing links).
 - **Opt-in prerender**: Prerendering executes `load()` before a click, so it is off by default. Configure all three in `prunelle.config.ts`:
 
 ```ts
 export default defineConfig({
   navigation: {
     viewTransitions: true,    // false: plain browser repaint
-    prefetch: 'moderate',     // 'conservative' (on press), 'eager', or false
+    prefetch: 'conservative', // 'moderate' (on hover), 'eager', or false
     prerender: false,         // true is 'moderate'; also 'conservative' or 'eager'
   },
 })
