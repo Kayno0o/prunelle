@@ -20,7 +20,7 @@ import { staticLiteralOrTemplate, staticOptionText } from '../compiler/ssr-helpe
 import { closestName } from '../plugins/config'
 import { isServerAction } from '../server/action'
 import { FORM_TIMESTAMP_FIELD, honeypotFieldName } from '../server/action-protect'
-import { extractFormSchema, lookupFieldConstraint } from '../server/form-schema'
+import { extractFormSchema, isRecord, lookupFieldConstraint } from '../server/form-schema'
 
 export interface FormCheckInput {
   root: string
@@ -474,6 +474,20 @@ function buildMiddlewareLookup(routesDir: string, routeFiles: readonly string[],
   return { hasAncestorMiddleware, pagesRendering }
 }
 
+/** The `patternProperties` keys of a schema as regexes: a field name one matches is a key the schema accepts. */
+function fieldPatterns(patternProperties: unknown): RegExp[] {
+  if (!isRecord(patternProperties))
+    return []
+  return Object.keys(patternProperties).flatMap((source) => {
+    try {
+      return [new RegExp(source, 'u')]
+    }
+    catch {
+      return []
+    }
+  })
+}
+
 function checkFormAgainstAction(
   form: CollectedForm,
   act: ServerAction<unknown, unknown>,
@@ -494,7 +508,9 @@ function checkFormAgainstAction(
 
   const hpField = honeypotFieldName(act.protect)
   const knownFields = [...extracted.fields.keys()]
-  const checkUnknown = extracted.fields.size > 0 || extracted.jsonSchema.additionalProperties === false
+  const extra = extracted.jsonSchema.additionalProperties
+  const checkUnknown = extra !== true && !isRecord(extra) && (extracted.fields.size > 0 || extra === false)
+  const patterns = fieldPatterns(extracted.jsonSchema.patternProperties)
   const sentFields = new Set<string>()
 
   for (const field of form.fields) {
@@ -504,7 +520,7 @@ function checkFormAgainstAction(
     sentFields.add(normalized)
 
     const constraint = lookupFieldConstraint(extracted.fields, field.name)
-    if (constraint === undefined && checkUnknown) {
+    if (constraint === undefined && checkUnknown && !patterns.some(re => re.test(normalized))) {
       const near = closestName(normalized, knownFields)
       const hint = near !== undefined ? `did you mean "${near}"?` : knownFields.length > 0 ? `known fields: ${knownFields.join(', ')}.` : 'the schema accepts no fields.'
       errors.push(formatDiagnostic(locAt(field.file, field.offset), `[form/unknown-field] Form field "${field.name}" does not exist on action "${exportName}"'s schema: ${hint}`, 'error'))

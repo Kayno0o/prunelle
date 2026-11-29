@@ -325,6 +325,34 @@ describe('checkAppForms static form checking (#4)', () => {
     expect(ignored.errors).toEqual(res.errors)
   })
 
+  it('accepts a field the schema lets through as an extra key, and still refuses one a closed schema rejects', async () => {
+    const schemaWith = (body: string): string => `{ '~standard': { version: 1 as const, vendor: 'zod', validate: (v: unknown) => ({ value: v }), jsonSchema: { input: () => ({ type: 'object', ${body} }) } } }`
+    const email = 'required: [\'email\'], properties: { email: { type: \'string\' } }'
+    const variants = {
+      loose: `${email}, additionalProperties: {}`,
+      catchall: `${email}, additionalProperties: { type: 'string' }`,
+      open: `${email}, additionalProperties: true`,
+      pattern: `${email}, patternProperties: { '^meta_': { type: 'string' } }`,
+      closed: `${email}, additionalProperties: false`,
+      closedPattern: `${email}, additionalProperties: false, patternProperties: {}`,
+      closedEmpty: 'properties: {}, additionalProperties: false',
+    }
+    const files: Record<string, string> = {}
+    for (const [name, extra] of Object.entries(variants)) {
+      files[`src/actions/${name}.ts`] = `import { action } from 'prunelle/server'\nexport const save = action(${schemaWith(extra)}, async v => v, { protect: { honeypot: true } })\n`
+      files[`src/routes/${name}.tsx`] = `import { save } from '../actions/${name}'\nexport default function F() { return <form action={save} method="post"><input name="email" /><input name="meta_color" /><button type="submit">Save</button></form> }\n`
+    }
+    const dir = appWith(files)
+    const routesDir = join(dir, 'src/routes')
+    const routeFiles = walkRoutes(routesDir).sort()
+    const graph = new ModuleGraph(dir)
+    for (const f of routeFiles)
+      graph.load(f)
+
+    const res = await checkAppForms({ root: dir, routesDir, routeFiles, graph })
+    expect(res.errors.filter(e => e.includes('[form/unknown-field]')).map(e => e.slice(0, e.indexOf(':')))).toEqual(['src/routes/closed.tsx', 'src/routes/closedEmpty.tsx', 'src/routes/closedEmpty.tsx', 'src/routes/closedPattern.tsx'])
+  })
+
   it('follows local components, handles prop-forwarded field names, array fields, and useAction(fn).action', async () => {
     const dir = appWith({
       'src/actions/order.ts': `

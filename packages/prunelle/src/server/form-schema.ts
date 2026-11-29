@@ -42,7 +42,7 @@ const SAFE_INT_MIN = Number.MIN_SAFE_INTEGER
 const SAFE_INT_MAX = Number.MAX_SAFE_INTEGER
 const schemaCache = new WeakMap<StandardSchemaV1, ExtractedFormSchema>()
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
