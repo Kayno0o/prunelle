@@ -1,6 +1,6 @@
 import type { AuthStore } from '../../plugin-auth/src/store'
 import { afterAll, describe, expect, setSystemTime, test } from 'bun:test'
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Database } from 'bun:sqlite'
@@ -1466,6 +1466,60 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
       }
       finally {
         auth.dispose()
+      }
+    })
+  })
+
+  describe('personal data kept by the auth plugin (#270)', () => {
+    for (const [storeOAuthProfile, expected] of [[undefined, undefined], [true, 'Pat Provider']] as const) {
+      test(`an OAuth sign-up ${storeOAuthProfile === true ? 'keeps' : 'drops'} the provider's name and avatar with storeOAuthProfile: ${String(storeOAuthProfile)}`, async () => {
+        const appDir = makeMinimalApp(`issue270-oauth-${String(storeOAuthProfile)}`)
+        const profile = { id: 'p-1', email: 'pat@example.com', emailVerified: true, name: 'Pat Provider', avatarUrl: 'https://cdn.example/pat.png' }
+        const mockOAuth = Bun.serve({
+          port: 0,
+          fetch(req) {
+            const url = new URL(req.url)
+            if (url.pathname === '/authorize') {
+              const cb = new URL(url.searchParams.get('redirect_uri')!)
+              cb.searchParams.set('code', 'code-1')
+              cb.searchParams.set('state', url.searchParams.get('state') ?? '')
+              return Response.redirect(cb.toString(), 302)
+            }
+            return url.pathname === '/token' ? Response.json({ access_token: 'tok-1' }) : new Response('not found', { status: 404 })
+          },
+        })
+        const origin = `http://127.0.0.1:${mockOAuth.port}`
+        const auth = createAuth({
+          secret: 'issue270-oauth-secret-32-bytes-min!!',
+          storeOAuthProfile,
+          providers: [oauthProvider({ id: 'mock', clientId: 'cid', clientSecret: 'csec', authorizeUrl: `${origin}/authorize`, tokenUrl: `${origin}/token`, scopes: ['email'], fetchProfile: async () => profile })],
+        })
+        try {
+          const app = await testApp({ root: appDir, plugins: [auth] })
+          const start = await app.get('/auth/oauth/mock')
+          const cb = new URL((await fetch(start.headers.get('location')!, { redirect: 'manual' })).headers.get('location')!)
+          expect((await app.get(cb.pathname + cb.search)).status).toBe(302)
+          const user = (await auth.store.getUserByEmail('pat@example.com'))!
+          expect(user.name).toBe(expected)
+          expect(user.avatarUrl).toBe(expected === undefined ? undefined : profile.avatarUrl)
+        }
+        finally {
+          mockOAuth.stop(true)
+          auth.dispose()
+        }
+      })
+    }
+
+    test('sqliteAuthStore creates its file readable by its owner alone and overwrites what it deletes', async () => {
+      const dbPath = join(TMP, 'issue270', 'nested', 'auth.sqlite')
+      const store = sqliteAuthStore(dbPath)
+      try {
+        expect(store.db.query<{ secure_delete: number }, []>('PRAGMA secure_delete').get()?.secure_delete).toBe(1)
+        expect(statSync(dbPath).mode & 0o777).toBe(0o600)
+        expect(statSync(`${dbPath}-wal`).mode & 0o777).toBe(0o600)
+      }
+      finally {
+        store.close?.()
       }
     })
   })

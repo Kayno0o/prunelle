@@ -98,6 +98,13 @@ const DEFAULT_PRUNE_INTERVAL_MS = 15 * 60 * 1000
 const MIN_PROD_SECRET_BYTES = 32
 const DEFAULT_MAX_PASSWORD_LENGTH = 1024
 
+// The request URL comes from the Host header, which the client controls: a link mailed to a victim must not point at it.
+function linkOrigin(site: string | undefined, url: URL): string | undefined {
+  if (site !== undefined)
+    return site
+  return LOOPBACK_HOSTS.has(url.hostname) ? url.origin : undefined
+}
+
 // Mailed links and OAuth callbacks start with `site`, so anything but an http(s) origin is a config mistake.
 function siteOrigin(value: string): string {
   const url = new URL(value)
@@ -202,6 +209,8 @@ export interface AuthOptions<TUser extends AuthUser = AuthUser> {
    * - `false`: do not record IP on sessions
    */
   storeIp?: boolean | 'truncate' | undefined
+  /** Whether an OAuth sign-up keeps the provider's display name and avatar URL on the new account (default: `false`, RGPD data minimisation: the account holds the email alone). */
+  storeOAuthProfile?: boolean | undefined
   /** Whether to record the `User-Agent` header on sessions (default: `true`). */
   storeUserAgent?: boolean | undefined
   /** TOTP second-factor configuration (`issuer`, `verifyPath`). */
@@ -458,12 +467,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
     return toPublicUser(created)
   }
 
-  // The request URL comes from the Host header, which the client controls: a link mailed to a victim must not point at it.
-  function mailedLinkOrigin(url: URL): string | undefined {
-    if (site !== undefined)
-      return site
-    return LOOPBACK_HOSTS.has(url.hostname) ? url.origin : undefined
-  }
+  const mailedLinkOrigin = (url: URL): string | undefined => linkOrigin(site, url)
 
   // Whoever signed up with an address before it was proven may hold its password, sessions and provider links; proving it hands the account to the owner alone.
   // The password goes first, so a squatter cannot sign in again between the purge and the update.
@@ -534,6 +538,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
       isSecureCookie,
       claimUnverified,
       insertUser,
+      storeProfile: options.storeOAuthProfile === true,
       createSessionForUser: sessions.createSessionForUser,
       observeAsync: sessions.observeAsync,
     })

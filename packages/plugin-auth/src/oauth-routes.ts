@@ -35,8 +35,20 @@ export interface OAuthRouteDeps<TUser extends AuthUser = AuthUser> {
   isSecureCookie: (ctx: RequestContext) => boolean
   claimUnverified: (user: TUser) => Promise<TUser>
   insertUser: (fields: Pick<AuthUser, 'email' | 'emailVerified'> & Partial<TUser>) => Promise<TUser>
+  /** Keep the provider's name and avatar URL on a new account. */
+  storeProfile: boolean
   createSessionForUser: (userId: string, ctx: RequestContext, knownUser?: PublicUser<TUser>) => Promise<unknown>
   observeAsync: <T>(value: T | Promise<T>) => T | Promise<T>
+}
+
+// The provider's name and avatar belong to the account only when the app asked to keep them.
+function profileFields(deps: Pick<OAuthRouteDeps, 'storeProfile'>, profile: OAuthProfile): { name?: string, avatarUrl?: string } {
+  if (!deps.storeProfile)
+    return {}
+  return {
+    ...(profile.name !== undefined ? { name: profile.name } : {}),
+    ...(profile.avatarUrl !== undefined ? { avatarUrl: profile.avatarUrl } : {}),
+  }
 }
 
 async function handleUnverifiedOAuthSignup<TUser extends AuthUser>(
@@ -50,12 +62,7 @@ async function handleUnverifiedOAuthSignup<TUser extends AuthUser>(
     console.error(`[prunelle/auth] refusing to mail a verification link for host ${ctx.url.host}: set the auth \`site\` option to the public origin`)
     return fail(ctx, 500, 'Verification links are not configured')
   }
-  const created = await deps.insertUser({
-    email: profile.email,
-    ...(profile.name !== undefined ? { name: profile.name } : {}),
-    ...(profile.avatarUrl !== undefined ? { avatarUrl: profile.avatarUrl } : {}),
-    emailVerified: false,
-  } as Pick<AuthUser, 'email' | 'emailVerified'> & Partial<TUser>)
+  const created = await deps.insertUser({ ...profileFields(deps, profile), email: profile.email, emailVerified: false } as Pick<AuthUser, 'email' | 'emailVerified'> & Partial<TUser>)
   try {
     await deps.issueLink('verify-email', created.id, created.email, linkOrigin, redirectTarget)
   }
@@ -109,12 +116,7 @@ async function resolveOAuthUser<TUser extends AuthUser>(
   else if (!byEmail) {
     if (requireEmailVerification && !profile.emailVerified)
       return handleUnverifiedOAuthSignup(deps, ctx, profile, redirectTarget)
-    userRecord = await deps.insertUser({
-      email: profile.email,
-      ...(profile.name !== undefined ? { name: profile.name } : {}),
-      ...(profile.avatarUrl !== undefined ? { avatarUrl: profile.avatarUrl } : {}),
-      emailVerified: profile.emailVerified,
-    } as Pick<AuthUser, 'email' | 'emailVerified'> & Partial<TUser>)
+    userRecord = await deps.insertUser({ ...profileFields(deps, profile), email: profile.email, emailVerified: profile.emailVerified } as Pick<AuthUser, 'email' | 'emailVerified'> & Partial<TUser>)
   }
   else {
     return fail(ctx, 409, 'An account with this email already exists; verify email to link')

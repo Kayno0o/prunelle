@@ -2,7 +2,7 @@
 // Works out-of-the-box in single-binary `prunelle build --compile` deployments.
 
 import type { AuthSession, AuthStore, AuthUser, OAuthAccount, TokenKind, UserExport, VerificationToken } from './store'
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, resolve } from 'node:path'
 import { Database } from 'bun:sqlite'
 import { getAppContext } from 'prunelle/internal/server'
@@ -97,6 +97,7 @@ function createSchema(db: Database): void {
     PRAGMA busy_timeout = 5000;
     PRAGMA journal_mode = WAL;
     PRAGMA foreign_keys = ON;
+    PRAGMA secure_delete = ON;
   `)
   adoptKayTables(db)
   db.exec(`
@@ -247,8 +248,12 @@ function appPath(path: string): string {
 
 function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
   const ownsDb = typeof dbOrPath === 'string'
-  if (ownsDb && dbOrPath !== ':memory:' && !dbOrPath.startsWith('file:'))
+  if (ownsDb && dbOrPath !== ':memory:' && !dbOrPath.startsWith('file:')) {
     mkdirSync(dirname(dbOrPath), { recursive: true })
+    // SQLite gives the -wal and -shm files the mode of the main file: accounts, hashes and sessions are for the server's user alone.
+    if (!existsSync(dbOrPath))
+      writeFileSync(dbOrPath, '', { mode: 0o600 })
+  }
   const db = ownsDb ? new Database(dbOrPath, { create: true }) : dbOrPath
   let closed = false
 
