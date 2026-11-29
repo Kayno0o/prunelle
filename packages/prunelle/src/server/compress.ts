@@ -17,6 +17,9 @@ const COMPRESSIBLE_EXACT = new Set([
   'application/atom+xml',
   'application/wasm',
   'image/svg+xml',
+  'image/x-icon',
+  'font/ttf',
+  'font/otf',
 ])
 
 export function isCompressibleType(contentType: string | null | undefined): boolean {

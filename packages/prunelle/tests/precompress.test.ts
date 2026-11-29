@@ -143,3 +143,12 @@ describe('brotli cache of the sidecars (#3684)', () => {
     expect(untracked.filter(line => line.includes('.prunelle-cache'))).toEqual([])
   })
 })
+
+describe('#127 sidecars of uncompressed font and icon formats', () => {
+  it('writes .br and .gz next to a .ttf, .otf and .ico, and none next to a .woff2', async () => {
+    const root = makeTemp('prunelle-127-')
+    const files = ['a.ttf', 'a.otf', 'a.ico', 'a.woff2'].map(name => pageIn(root, name))
+    await precompressFiles(files, 128, root)
+    expect(readdirSync(root).filter(name => name.startsWith('a.')).sort()).toEqual(['a.ico', 'a.ico.br', 'a.ico.gz', 'a.otf', 'a.otf.br', 'a.otf.gz', 'a.ttf', 'a.ttf.br', 'a.ttf.gz', 'a.woff2'])
+  })
+})

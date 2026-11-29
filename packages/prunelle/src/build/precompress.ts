@@ -10,7 +10,7 @@ import { getAppContext } from '../plugins/context'
 /** Brotli quality of the sidecars: written once per build, downloaded by every visitor, so the smallest the encoder makes. */
 export const BROTLI_QUALITY = 11
 
-const COMPRESSIBLE_EXTS = new Set(['.html', '.js', '.mjs', '.css', '.svg', '.xml', '.json', '.txt', '.webmanifest', '.wasm'])
+const COMPRESSIBLE_EXTS = new Set(['.html', '.js', '.mjs', '.css', '.svg', '.xml', '.json', '.txt', '.webmanifest', '.wasm', '.ttf', '.otf', '.ico'])
 const STALE_MS = 7 * 86_400_000
 
 const compress = promisify(brotliCompress)

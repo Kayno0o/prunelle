@@ -66,6 +66,12 @@ describe('Server compression primitives (compress.ts)', () => {
     expect(isCompressibleType(null)).toBe(false)
   })
 
+  it('compresses TTF, OTF and ICO files, which are not compressed already (#127)', () => {
+    expect(isCompressibleType('font/ttf')).toBe(true)
+    expect(isCompressibleType('font/otf')).toBe(true)
+    expect(isCompressibleType('image/x-icon')).toBe(true)
+  })
+
   it('enforces byte-budget LRU eviction and skips tiny payloads', () => {
     const cache = new CompressionCache(1024)
     const tiny = new TextEncoder().encode('hello')
