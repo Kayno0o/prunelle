@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { a11y, auditAccessibility, draftAccessibilityStatement, formatA11yReport, rgaaCriteriaForAxeRule } from '../src/a11y/index'
+import { a11y, auditAccessibility, draftAccessibilityStatement, formatA11yReport, inferComplianceStatus, rgaaCriteriaForAxeRule } from '../src/a11y/index'
 import { build } from '../src/build/index'
 import { checkProject } from '../src/cli/check'
 import { runCli } from '../src/cli/index'
@@ -249,6 +249,7 @@ export default function Home() {
         organization: 'Mairie Exemple',
         siteUrl: 'https://mairie.exemple.fr',
         contactEmail: 'accessibilite@mairie.exemple.fr',
+        audit: { date: new Date('2026-03-31T00:00:00Z'), rate: 75 },
       })
 
       expect(drafted.relativePath).toBe('src/routes/accessibilite.tsx')
@@ -300,12 +301,13 @@ export default function Home() {
 
     // Auditing with --draft writes the declaration and exits 0 even when violations exist
     const draftRel = 'src/routes/declaration-cli.tsx'
-    const draftCode = await runCli(['a11y', '--routes', '/broken', '--draft', draftRel], { cwd: appDir })
+    const draftCode = await runCli(['a11y', '--routes', '/broken', '--draft', draftRel, '--audit-date', '2026-03-31', '--rate', '100'], { cwd: appDir })
     expect(draftCode).toBe(0)
     const draftFile = join(appDir, draftRel)
     expect(existsSync(draftFile)).toBe(true)
     const draftSource = readFileSync(draftFile, 'utf8')
-    expect(draftSource).toContain('non conforme')
+    expect(draftSource).toContain('<strong>https://exemple.fr</strong> est <strong>totalement conforme</strong>')
+    expect(draftSource).toContain('achevé le <time dateTime="2026-03-31">31 mars 2026</time>')
     expect(draftSource).toContain('RGAA 1.1')
     expect(draftSource).toContain('/broken')
     rmSync(draftFile, { force: true })
@@ -339,4 +341,92 @@ export default function Home() {
       rmSync(outDir, { recursive: true, force: true })
     }
   }, 60_000)
+})
+
+describe('accessibility statement from a recorded manual audit (#106)', () => {
+  const day = new Date('2026-03-31T00:00:00Z')
+  const statementApp = (layout?: string): string => {
+    const dir = makeTempApp('prunelle-a11y-statement-')
+    writeFileSync(join(dir, 'prunelle.config.ts'), `export default { compliance: { legalNotice: false } }\n`)
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `export default function Home() {\n  return <main><h1>Accueil</h1></main>\n}\n`)
+    if (layout !== undefined)
+      writeFileSync(join(dir, 'src/routes/_layout.tsx'), layout)
+    return dir
+  }
+  const statementWarnings = async (dir: string): Promise<string[]> =>
+    (await checkProject(dir, { skipTypecheck: true })).warnings.filter(w => w.includes('rgaa/accessibility-statement'))
+
+  it('takes the compliance level from the manual audit rate alone', () => {
+    expect(inferComplianceStatus(undefined)).toBe('none')
+    expect(inferComplianceStatus({ date: day, rate: 49 })).toBe('none')
+    expect(inferComplianceStatus({ date: day, rate: 50 })).toBe('partial')
+    expect(inferComplianceStatus({ date: day, rate: 99.9 })).toBe('partial')
+    expect(inferComplianceStatus({ date: day, rate: 100 })).toBe('full')
+    expect(() => inferComplianceStatus({ date: day, rate: 101 })).toThrow('prunelle: the manual audit rate must be a percentage from 0 to 100, got 101.')
+    expect(() => inferComplianceStatus({ date: day, rate: -1 })).toThrow('got -1')
+    expect(() => inferComplianceStatus({ date: day, rate: Number.NaN })).toThrow('got NaN')
+    expect(() => inferComplianceStatus({ date: new Date('nope'), rate: 80 })).toThrow('prunelle: the manual audit date is not a valid date')
+  })
+
+  it('says "non conforme" with no audit and marks every missing fact instead of inventing one', () => {
+    const { content, status } = draftAccessibilityStatement({ root: '/app', write: false })
+    expect(status).toBe('none')
+    expect(content).toContain('est <strong>non conforme</strong> avec le référentiel général d\'amélioration de l\'accessibilité (RGAA), version 4.1.2 en l\'absence d\'audit de conformité RGAA 4.1.2.')
+    expect(content).toContain('Aucun audit de conformité manuel RGAA 4.1.2 n\'a encore été réalisé')
+    expect(content).toContain('<strong>[à compléter : nom de l\'organisme]</strong> s\'engage')
+    expect(content).toContain('s\'applique à <strong>[à compléter : adresse du site]</strong>')
+    expect(content).toContain('<li>Envoyer un courriel : [à compléter : adresse de contact accessibilité]</li>')
+    expect(content).not.toContain('mailto:')
+    expect(content).not.toContain('XX %')
+    expect(content).not.toContain('exemple.fr')
+  })
+
+  it('reports the audit with its own date and rate, apart from the day the statement is drawn up', () => {
+    const { content, status } = draftAccessibilityStatement({ root: '/app', write: false, audit: { date: day, rate: 87.5 }, date: new Date('2026-04-02T00:00:00Z'), contactEmail: 'a11y@mairie.fr' })
+    expect(status).toBe('partial')
+    expect(content).toContain('est <strong>partiellement conforme</strong> avec le référentiel général d\'amélioration de l\'accessibilité (RGAA), version 4.1.2 en raison des non-conformités listées ci-dessous.')
+    expect(content).toContain('L\'audit de conformité manuel RGAA 4.1.2, achevé le <time dateTime="2026-03-31">31 mars 2026</time>, révèle que <strong>87,5 %</strong> des critères')
+    expect(content).toContain('Cette déclaration a été établie le <time dateTime="2026-04-02">2 avril 2026</time>.')
+    expect(content).toContain('<li>Envoyer un courriel : <a href="mailto:a11y@mairie.fr">a11y@mairie.fr</a></li>')
+    const full = draftAccessibilityStatement({ root: '/app', write: false, audit: { date: day, rate: 100 } })
+    expect(full.content).toContain('est <strong>totalement conforme</strong> avec le référentiel général d\'amélioration de l\'accessibilité (RGAA), version 4.1.2.')
+  })
+
+  it('opens <main> only when no layout above the page renders one', () => {
+    const withMain = statementApp('export default function Layout(props: { children?: unknown }) {\n  return <main id="content">{props.children}</main>\n}\n')
+    const nested = draftAccessibilityStatement({ root: withMain, outPath: 'src/routes/aide/accessibilite.tsx', write: false }).content
+    expect(nested).toContain('      <article>\n        <h1>')
+    expect(nested).toContain('      </article>\n    </>')
+    expect(nested).not.toContain('<main>')
+    const withoutMain = statementApp('export default function Layout(props: { children?: unknown }) {\n  return <div>{props.children}</div>\n}\n')
+    const alone = draftAccessibilityStatement({ root: withoutMain, write: false }).content
+    expect(alone).toContain('      <main>\n        <h1>')
+    expect(alone).toContain('      </main>\n    </>')
+    rmSync(withMain, { recursive: true, force: true })
+    rmSync(withoutMain, { recursive: true, force: true })
+  })
+
+  it('prunelle check warns about a published statement still holding placeholders, on any site', async () => {
+    const dir = statementApp()
+    draftAccessibilityStatement({ root: dir })
+    expect(await statementWarnings(dir)).toEqual([
+      'src/routes/accessibilite.tsx:18:19: warning: [rgaa/accessibility-statement] The accessibility statement still holds "[à compléter ...]" placeholders: the RGAA requires it to name the publisher and the site it covers and to give a contact for accessibility feedback; replace every placeholder in src/routes/accessibilite.tsx.',
+    ])
+    draftAccessibilityStatement({ root: dir, organization: 'Mairie', siteUrl: 'https://mairie.fr', contactEmail: 'a11y@mairie.fr' })
+    expect(await statementWarnings(dir)).toEqual([])
+    draftAccessibilityStatement({ root: dir })
+    writeFileSync(join(dir, 'prunelle.config.ts'), `export default { compliance: { legalNotice: false, ignore: ['rgaa/accessibility-statement'] } }\n`)
+    expect(await statementWarnings(dir)).toEqual([])
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('prunelle a11y refuses --status and a rate without its date before auditing anything', async () => {
+    const dir = statementApp()
+    writeFileSync(join(dir, 'prunelle.config.ts'), `import { a11y } from 'prunelle/config'\nexport default { plugins: [a11y()] }\n`)
+    expect(await runCli(['a11y', '--draft', '--status', 'full'], { cwd: dir })).toBe(2)
+    expect(await runCli(['a11y', '--draft', '--rate', '80'], { cwd: dir })).toBe(2)
+    expect(await runCli(['a11y', '--draft', '--audit-date', '2026-03-31'], { cwd: dir })).toBe(2)
+    expect(existsSync(join(dir, 'src/routes/accessibilite.tsx'))).toBe(false)
+    rmSync(dir, { recursive: true, force: true })
+  })
 })

@@ -3,15 +3,15 @@
 import type { RouteManifestEntry } from '../build/manifest'
 import type { PrunellePlugin } from '../plugins/types'
 import type { BrowserTest, BrowserTestOptions } from '../test/browser'
-import type { ComplianceStatus } from './declaration'
 import type { RgaaCriterion } from './rgaa-map'
 import { resolve } from 'node:path'
 import { definePlugin } from '../plugins/config'
+import { loadConfig } from '../plugins/load'
 import { DEFAULT_DECLARATION_PATH, draftAccessibilityStatement } from './declaration'
 import { rgaaCriteriaForAxeRule } from './rgaa-map'
 
 export { DEFAULT_DECLARATION_PATH, draftAccessibilityStatement, inferComplianceStatus } from './declaration'
-export type { AccessibilityDeclarationOptions, AccessibilityDeclarationResult, ComplianceStatus } from './declaration'
+export type { AccessibilityDeclarationOptions, AccessibilityDeclarationResult, ComplianceStatus, ManualAudit } from './declaration'
 export { AXE_TO_RGAA, RGAA_CRITERIA, rgaaCriteriaForAxeRule } from './rgaa-map'
 export type { RgaaCriterion } from './rgaa-map'
 
@@ -100,7 +100,6 @@ export const DEFAULT_AXE_TAGS: readonly string[] = ['RGAAv4', 'wcag2a', 'wcag2aa
 
 const AXE_SPECIFIER = 'axe-core'
 const CLI_KIT_SPECIFIER = '@kaynooo/cli-kit'
-const COMPLIANCE_STATUSES = ['full', 'partial', 'none'] as const
 
 interface LoadedAxe {
   source: string
@@ -383,7 +382,9 @@ async function runA11yCommand(args: string[], root: string, pluginOptions: A11yP
     'json': { type: 'boolean', description: 'print the audit report as JSON on stdout' },
     'draft': { type: 'string', optional: { bare: '' }, description: 'write an editable RGAA 4.1.2 accessibility declaration page (default: src/routes/accessibilite.tsx)' },
     'out': { type: 'string', description: 'destination path for --draft (default: src/routes/accessibilite.tsx)' },
-    'status': { type: 'string', choices: COMPLIANCE_STATUSES, description: 'override declaration compliance status (full, partial, none)' },
+    'audit-date': { type: 'string', description: 'day the manual RGAA audit ended (YYYY-MM-DD), written into --draft with --rate' },
+    'rate': { type: 'string', description: 'applicable RGAA criteria the manual audit found met, in percent: 100 is totally, 50 or more partially compliant' },
+    'status': { type: 'string', description: 'removed: the level now follows --audit-date and --rate' },
     'org': { type: 'string', description: 'organization name written into --draft' },
     'contact': { type: 'string', description: 'contact email written into --draft' },
     'no-fail': { type: 'boolean', description: 'exit 0 even when accessibility violations are found' },
@@ -401,6 +402,14 @@ async function runA11yCommand(args: string[], root: string, pluginOptions: A11yP
     : pluginOptions.routes
   if (values.routes !== undefined && (rawRoutes === undefined || rawRoutes.length === 0))
     return badUsage('--routes requires at least one route path, e.g. --routes /,/about')
+
+  if (values.status !== undefined)
+    return badUsage('--status is gone: the compliance level follows the manual audit, so pass --audit-date YYYY-MM-DD and --rate <percent> (100 is totally, 50 or more partially compliant)')
+  if ((values['audit-date'] === undefined) !== (values.rate === undefined))
+    return badUsage('--audit-date and --rate go together: pass the day the manual RGAA audit ended and the percentage of criteria it found met')
+  const manualAudit = values['audit-date'] !== undefined && values.rate !== undefined
+    ? { date: new Date(`${values['audit-date']}T00:00:00Z`), rate: Number(values.rate) }
+    : undefined
 
   const wantDraft = values.draft !== undefined
   const draftDest = values.out
@@ -426,7 +435,8 @@ async function runA11yCommand(args: string[], root: string, pluginOptions: A11yP
       report,
       organization: values.org ?? pluginOptions.organization,
       contactEmail: values.contact ?? pluginOptions.contactEmail,
-      status: values.status as ComplianceStatus | undefined,
+      siteUrl: (await loadConfig(root)).site,
+      audit: manualAudit,
     })
   }
 

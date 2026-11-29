@@ -1,11 +1,18 @@
 // Generates an editable French RGAA 4.1.2 accessibility declaration page (Décret n° 2019-768).
 
 import type { A11yAuditReport } from './index'
-import { mkdirSync, writeFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { relPosix } from '../build/files'
 
 export type ComplianceStatus = 'full' | 'partial' | 'none'
+
+/** The manual RGAA audit a statement reports: the day it ended and the share of applicable criteria met. */
+export interface ManualAudit {
+  date: Date
+  /** Applicable RGAA criteria met, in percent (0 to 100). */
+  rate: number
+}
 
 export interface AccessibilityDeclarationOptions {
   /** Application root directory. */
@@ -20,9 +27,9 @@ export interface AccessibilityDeclarationOptions {
   siteUrl?: string | undefined
   /** Contact email for accessibility feedback (editable placeholder by default). */
   contactEmail?: string | undefined
-  /** Explicit compliance level override; inferred from `report` when omitted. */
-  status?: ComplianceStatus | undefined
-  /** Declaration date (defaults to today). */
+  /** The manual RGAA audit behind the compliance level; without one the statement says "non conforme". */
+  audit?: ManualAudit | undefined
+  /** Day the statement is drawn up (defaults to today). */
   date?: Date | undefined
   /** Write the generated TSX page to disk (default: `true`). */
   write?: boolean | undefined
@@ -40,6 +47,8 @@ export interface AccessibilityDeclarationResult {
 }
 
 export const DEFAULT_DECLARATION_PATH = 'src/routes/accessibilite.tsx'
+/** Marks a fact a drafted statement still lacks: `prunelle check` warns while a published statement holds one. */
+export const STATEMENT_PLACEHOLDER = '[à compléter'
 
 const STATUS_LABELS: Readonly<Record<ComplianceStatus, string>> = {
   full: 'totalement conforme',
@@ -47,16 +56,17 @@ const STATUS_LABELS: Readonly<Record<ComplianceStatus, string>> = {
   none: 'non conforme',
 }
 
-/** Infers RGAA compliance status from an automated audit report (never claims full compliance without explicit opt-in). */
-export function inferComplianceStatus(
-  report: A11yAuditReport | undefined,
-  override?: ComplianceStatus | undefined,
-): ComplianceStatus {
-  if (override !== undefined)
-    return override
-  if (report === undefined)
+/** The RGAA compliance level a manual audit supports: all criteria met, at least half, or less, or no audit at all. Automated checks never raise it. */
+export function inferComplianceStatus(audit: ManualAudit | undefined): ComplianceStatus {
+  if (audit === undefined)
     return 'none'
-  return report.totalViolations === 0 ? 'partial' : 'none'
+  if (Number.isNaN(audit.date.getTime()))
+    throw new Error('prunelle: the manual audit date is not a valid date: pass the day the audit ended, such as 2026-03-31.')
+  if (!(audit.rate >= 0 && audit.rate <= 100))
+    throw new Error(`prunelle: the manual audit rate must be a percentage from 0 to 100, got ${audit.rate}.`)
+  if (audit.rate === 100)
+    return 'full'
+  return audit.rate >= 50 ? 'partial' : 'none'
 }
 
 function escapeJsxText(value: string): string {
@@ -94,7 +104,6 @@ function renderNonConformities(report: A11yAuditReport | undefined): string {
       '          <p>',
       '            {/* TODO: compléter avec les non-conformités relevées lors de l\'audit manuel RGAA 4.1.2 */}',
       '            Aucune non-conformité n\'a été détectée par l\'audit automatisé axe-core.',
-      '            Les résultats d\'un audit manuel RGAA 4.1.2 complet doivent être renseignés ci-dessous.',
       '          </p>',
     ].join('\n')
   }
@@ -141,37 +150,45 @@ function renderAuditedRoutes(report: A11yAuditReport | undefined): string {
   ].join('\n')
 }
 
-function buildStatusParagraph(status: ComplianceStatus, siteUrl: string, report: A11yAuditReport | undefined): string {
-  const statusLabel = STATUS_LABELS[status]
-  const safeSite = escapeJsxText(siteUrl)
-  if (status === 'full') {
-    return [
-      `          {/* TODO: ne conserver "totalement conforme" qu'après validation d'un audit manuel RGAA 4.1.2 complet (100 % des critères applicables conformes). */}`,
-      `          <p>`,
-      `            <strong>${safeSite}</strong> est <strong>${statusLabel}</strong> avec le référentiel général d'amélioration de l'accessibilité (RGAA), version 4.1.2.`,
-      `          </p>`,
-    ].join('\n')
-  }
-  if (status === 'partial') {
-    const detail = report !== undefined
-      ? ` L'audit automatisé axe-core sur ${report.routes.length} page${report.routes.length === 1 ? '' : 's'} n'a relevé aucune violation, mais un audit manuel RGAA 4.1.2 reste nécessaire avant de déclarer une conformité totale.`
-      : ' Des non-conformités ou des vérifications manuelles RGAA 4.1.2 restent à compléter ci-dessous.'
-    return [
-      `          {/* TODO: mettre à jour le niveau de conformité et le taux après réalisation de l'audit manuel RGAA 4.1.2. */}`,
-      `          <p>`,
-      `            <strong>${safeSite}</strong> est <strong>${statusLabel}</strong> avec le référentiel général d'amélioration de l'accessibilité (RGAA), version 4.1.2.${escapeJsxText(detail)}`,
-      `          </p>`,
-    ].join('\n')
-  }
-  const reason = report !== undefined && report.totalViolations > 0
-    ? ` en raison des ${report.totalViolations} non-conformité${report.totalViolations === 1 ? '' : 's'} automatisée${report.totalViolations === 1 ? '' : 's'} recensée${report.totalViolations === 1 ? '' : 's'} ci-dessous`
-    : ' en l\'absence d\'audit de conformité RGAA 4.1.2 complet'
+function buildStatusParagraph(status: ComplianceStatus, siteUrl: string, audit: ManualAudit | undefined): string {
+  const reason = audit === undefined
+    ? ' en l\'absence d\'audit de conformité RGAA 4.1.2'
+    : status === 'full' ? '' : ' en raison des non-conformités listées ci-dessous'
   return [
-    `          {/* TODO: corriger les non-conformités listées puis réaliser un audit manuel RGAA 4.1.2. */}`,
     `          <p>`,
-    `            <strong>${safeSite}</strong> est <strong>${statusLabel}</strong> avec le référentiel général d'amélioration de l'accessibilité (RGAA), version 4.1.2${escapeJsxText(reason)}.`,
+    `            <strong>${escapeJsxText(siteUrl)}</strong> est <strong>${STATUS_LABELS[status]}</strong> avec le référentiel général d'amélioration de l'accessibilité (RGAA), version 4.1.2${escapeJsxText(reason)}.`,
     `          </p>`,
   ].join('\n')
+}
+
+function manualAuditParagraph(audit: ManualAudit | undefined): string {
+  if (audit === undefined)
+    return '          <p>Aucun audit de conformité manuel RGAA 4.1.2 n\'a encore été réalisé : seules les vérifications automatisées ci-dessus ont été menées.</p>'
+  const { iso, human } = formatFrenchDate(audit.date)
+  const rate = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 1 }).format(audit.rate)
+  return [
+    `          <p>`,
+    `            L'audit de conformité manuel RGAA 4.1.2, achevé le <time dateTime="${escapeAttr(iso)}">${escapeJsxText(human)}</time>, révèle que <strong>${rate} %</strong> des critères du RGAA version 4.1.2 sont respectés.`,
+    `          </p>`,
+  ].join('\n')
+}
+
+function contactLine(contactEmail: string | undefined): string {
+  if (contactEmail === undefined)
+    return `            <li>Envoyer un courriel : ${STATEMENT_PLACEHOLDER} : adresse de contact accessibilité]</li>`
+  return `            <li>Envoyer un courriel : <a href="mailto:${escapeAttr(contactEmail)}">${escapeJsxText(contactEmail)}</a></li>`
+}
+
+// The layouts above the page, nearest first, up to the app root: one already rendering <main> holds the statement, which must not open a second.
+function layoutRendersMain(root: string, dest: string): boolean {
+  for (let dir = dirname(dest); dir.startsWith(root); dir = dirname(dir)) {
+    const layout = join(dir, '_layout.tsx')
+    if (existsSync(layout) && /<main[\s>]/.test(readFileSync(layout, 'utf8')))
+      return true
+    if (dir === root)
+      break
+  }
+  return false
 }
 
 /** Generates (and optionally writes) a draft French RGAA 4.1.2 accessibility declaration page in TSX. */
@@ -179,18 +196,18 @@ export function draftAccessibilityStatement(options: AccessibilityDeclarationOpt
   const root = resolve(options.root)
   const dest = resolve(root, options.outPath ?? DEFAULT_DECLARATION_PATH)
   const relativePath = relPosix(root, dest)
-  const status = inferComplianceStatus(options.report, options.status)
-  const org = options.organization?.trim() || '[Nom de l\'organisme]'
-  const siteUrl = options.siteUrl?.trim() || '[https://exemple.fr]'
-  const contactEmail = options.contactEmail?.trim() || 'accessibilite@exemple.fr'
+  const status = inferComplianceStatus(options.audit)
+  const org = options.organization?.trim() || `${STATEMENT_PLACEHOLDER} : nom de l'organisme]`
+  const siteUrl = options.siteUrl?.trim() || `${STATEMENT_PLACEHOLDER} : adresse du site]`
   const { iso, human } = formatFrenchDate(options.date ?? new Date())
   const axeLabel = options.report?.axeVersion ? `axe-core ${options.report.axeVersion}` : 'axe-core'
   const routeCount = options.report?.routes.length ?? 0
   const violationCount = options.report?.totalViolations ?? 0
+  const wrapper = layoutRendersMain(root, dest) ? 'article' : 'main'
 
   const content = `// Brouillon de déclaration d'accessibilité RGAA 4.1.2 (Décret n° 2019-768) généré par \`prunelle a11y --draft\`.
-// TODO: Les vérifications automatisées axe-core ne couvrent qu'une partie des 106 critères du RGAA 4.1.2.
-// Complétez chaque mention entre crochets ([...]) et renseignez les résultats de votre audit manuel avant publication.
+// Les vérifications automatisées axe-core ne couvrent qu'une partie des 106 critères du RGAA 4.1.2 : le niveau de conformité vient de l'audit manuel (\`--audit-date\` et \`--rate\`).
+// Remplacez chaque mention entre crochets avant publication : \`prunelle check\` signale celles qui restent.
 
 import { Head } from 'prunelle'
 
@@ -202,7 +219,7 @@ export default function Accessibilite() {
       <Head>
         <title>Déclaration d'accessibilité</title>
       </Head>
-      <main>
+      <${wrapper}>
         <h1>Déclaration d'accessibilité</h1>
         <p>
           <strong>${escapeJsxText(org)}</strong> s'engage à rendre ses sites internet, intranet, extranet et ses progiciels
@@ -215,20 +232,17 @@ export default function Accessibilite() {
 
         <section>
           <h2>État de conformité</h2>
-${buildStatusParagraph(status, siteUrl, options.report)}
+${buildStatusParagraph(status, siteUrl, options.audit)}
         </section>
 
         <section>
           <h2>Résultats des tests</h2>
           <p>
-            L'audit automatisé réalisé via <code>prunelle a11y</code> (${escapeJsxText(axeLabel)}, règles WCAG 2.0 / 2.1 niveaux A et AA
-            mappées au RGAA 4.1) a porté sur <strong>${routeCount}</strong> page${routeCount === 1 ? '' : 's'} et a relevé{' '}
+            L'audit automatisé réalisé via <code>prunelle a11y</code> (${escapeJsxText(axeLabel)}, règles RGAA 4 d'axe-core et WCAG 2.1
+            niveaux A et AA) a porté sur <strong>${routeCount}</strong> page${routeCount === 1 ? '' : 's'} et a relevé{' '}
             <strong>${violationCount}</strong> violation${violationCount === 1 ? '' : 's'} automatisée${violationCount === 1 ? '' : 's'}.
           </p>
-          <p>
-            {/* TODO: remplacer par le taux de conformité issu de votre audit manuel RGAA 4.1.2 */}
-            L'audit de conformité manuel RGAA 4.1.2 révèle que <strong>[XX %]</strong> des critères du RGAA version 4.1.2 sont respectés.
-          </p>
+${manualAuditParagraph(options.audit)}
         </section>
 
         <section>
@@ -271,7 +285,7 @@ ${renderNonConformities(options.report)}
           <ul>
             <li>Navigateur : Chromium (headless via Playwright)</li>
             <li>Moteur d'analyse : ${escapeJsxText(axeLabel)}</li>
-            <li>{/* TODO: ajouter les combinaisons navigateur + lecteur d'écran testées manuellement (ex. Firefox + NVDA, Safari + VoiceOver) */}Lecteurs d'écran (audit manuel) : [À compléter]</li>
+            {/* TODO: ajouter les combinaisons navigateur et lecteur d'écran de l'audit manuel (ex. Firefox + NVDA, Safari + VoiceOver) */}
           </ul>
 
           <h3>Outils pour évaluer l'accessibilité</h3>
@@ -291,8 +305,8 @@ ${renderAuditedRoutes(options.report)}
             <strong>${escapeJsxText(siteUrl)}</strong> pour être orienté vers une alternative accessible ou obtenir le contenu sous une autre forme.
           </p>
           <ul>
-            <li>Envoyer un courriel : <a href="mailto:${escapeAttr(contactEmail)}">${escapeJsxText(contactEmail)}</a></li>
-            <li>Contacter : ${escapeJsxText(org)} — [Adresse postale / lien vers le formulaire de contact]</li>
+${contactLine(options.contactEmail?.trim() || undefined)}
+            {/* TODO: ajouter si besoin l'adresse postale ou le lien du formulaire de contact */}
           </ul>
         </section>
 
@@ -315,7 +329,7 @@ ${renderAuditedRoutes(options.report)}
             </li>
           </ul>
         </section>
-      </main>
+      </${wrapper}>
     </>
   )
 }

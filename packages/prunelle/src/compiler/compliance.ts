@@ -21,6 +21,7 @@ import {
   RGAA_JSX_RULES,
   staticStringValueOf,
 } from './compliance-rgaa'
+import { STATEMENT_PLACEHOLDER } from '../a11y/declaration'
 import { CSS_IMPORT_RE, CSS_URL_RE, parseOrigin, thirdPartyLoads, thirdPartyOrigin } from './compliance-urls'
 import { formatDiagnostic, formatLoc, getLineStarts, isComponentTag, jsxTagName, lineIndexAtOffset, unwrapTsExpr } from './shared'
 
@@ -70,9 +71,10 @@ const ACCESSIBILITY_PATHS = new Set(['/accessibilite', '/accessibility', '/decla
 // The marker the `prunelle new` legal and privacy notices put in front of every detail the publisher must supply.
 const TEMPLATE_PLACEHOLDER = '[to fill in'
 
-interface NoticeDetails { rule: ComplianceRule, page: string, law: string }
-const LEGAL_NOTICE_DETAILS: NoticeDetails = { rule: 'lcen/legal-notice', page: 'legal notice', law: 'French law (LCEN art. 1-1) requires the publisher\'s identity, address and phone, the publication director and the host\'s name, address and phone' }
-const PRIVACY_NOTICE_DETAILS: NoticeDetails = { rule: 'rgpd/privacy-notice', page: 'privacy notice', law: 'the RGPD (art. 13) requires the controller\'s identity and contact, the purposes and legal basis, the retention periods, the recipients and the rights of the people concerned' }
+interface NoticeDetails { rule: ComplianceRule, page: string, law: string, marker: string }
+const LEGAL_NOTICE_DETAILS: NoticeDetails = { rule: 'lcen/legal-notice', page: 'legal notice', law: 'French law (LCEN art. 1-1) requires the publisher\'s identity, address and phone, the publication director and the host\'s name, address and phone', marker: TEMPLATE_PLACEHOLDER }
+const PRIVACY_NOTICE_DETAILS: NoticeDetails = { rule: 'rgpd/privacy-notice', page: 'privacy notice', law: 'the RGPD (art. 13) requires the controller\'s identity and contact, the purposes and legal basis, the retention periods, the recipients and the rights of the people concerned', marker: TEMPLATE_PLACEHOLDER }
+const STATEMENT_DETAILS: NoticeDetails = { rule: 'rgaa/accessibility-statement', page: 'accessibility statement', law: 'the RGAA requires it to name the publisher and the site it covers and to give a contact for accessibility feedback', marker: STATEMENT_PLACEHOLDER }
 const LOCALE_PREFIX_RE = /^\/(?:[a-z]{2}(?:-[a-z]{2})?|:[a-z_]\w*(?:=[^/]+)?\??|\[\[?[^\]]+\]\]?)(\/.+)$/i
 
 const LINE_IGNORE_RE = /(?:^|[\s{;(,])\/\/\s*prunelle-ignore(-file)?[ \t]+([^\r\n]+)/g
@@ -455,11 +457,14 @@ function isLegalNoticePath(routePath: string, compliance: ComplianceConfig | und
   return matchesNoticePath(routePath, compliance?.legalNotice, DEFAULT_LEGAL_PATHS)
 }
 
+function isStatementPath(routePath: string): boolean {
+  return matchesNoticePath(routePath, undefined, ACCESSIBILITY_PATHS)
+}
+
 /** Checks project-level LCEN legal notice and RGAA accessibility statement routes. */
 export function checkRouteCompliance(pageRoutePaths: readonly string[], compliance?: ComplianceConfig | undefined): string[] {
   if (pageRoutePaths.length === 0)
     return []
-  const normalized = new Set(pageRoutePaths.map(normalizePath))
   const out: string[] = []
 
   if (!isRuleIgnored('lcen/legal-notice', compliance)) {
@@ -472,8 +477,7 @@ export function checkRouteCompliance(pageRoutePaths: readonly string[], complian
   }
 
   if (compliance?.publicBody === true && !isRuleIgnored('rgaa/accessibility-statement', compliance)) {
-    const hasA11y = [...normalized].some(p => ACCESSIBILITY_PATHS.has(p) || ACCESSIBILITY_PATHS.has(stripLocalePrefix(p)))
-    if (!hasA11y) {
+    if (!pageRoutePaths.some(isStatementPath)) {
       out.push(formatDiagnostic('prunelle.config.ts:1:1', '[rgaa/accessibility-statement] Public-body site (compliance.publicBody: true) has no accessibility statement route: add /accessibilite (or /accessibility), or draft one with `prunelle a11y --draft`.', 'warning'))
     }
   }
@@ -526,6 +530,9 @@ export function collectProjectComplianceWarnings(input: ProjectComplianceInput):
       warnings.push(...placeholderWarnings(relPosix(root, file), readFileSync(file, 'utf8'), LEGAL_NOTICE_DETAILS))
     if (matchesNoticePath(routePath, compliance?.privacyNotice, DEFAULT_PRIVACY_PATHS) && !isRuleIgnored('rgpd/privacy-notice', compliance))
       warnings.push(...placeholderWarnings(relPosix(root, file), readFileSync(file, 'utf8'), PRIVACY_NOTICE_DETAILS))
+    // Any site that publishes a statement, public body or not, publishes what it says.
+    if (isStatementPath(routePath) && !isRuleIgnored('rgaa/accessibility-statement', compliance))
+      warnings.push(...placeholderWarnings(relPosix(root, file), readFileSync(file, 'utf8'), STATEMENT_DETAILS))
   }
   warnings.push(...checkRouteCompliance(pagePaths, compliance))
   if (!isRuleIgnored('rgpd/privacy-notice', compliance) && !pagePaths.some(p => matchesNoticePath(p, compliance?.privacyNotice, DEFAULT_PRIVACY_PATHS)))
@@ -549,8 +556,8 @@ function privacyNoticeWarnings(root: string, tsxFiles: readonly string[], custom
 
 // One warning for the first unfilled detail: the publisher fills them all in one pass.
 function placeholderWarnings(relFile: string, code: string, notice: NoticeDetails): string[] {
-  const offset = code.indexOf(TEMPLATE_PLACEHOLDER)
+  const offset = code.indexOf(notice.marker)
   if (offset === -1)
     return []
-  return [formatDiagnostic(formatLoc(relFile, code, offset), `[${notice.rule}] The ${notice.page} still holds "${TEMPLATE_PLACEHOLDER} ...]" placeholders: ${notice.law}; replace every placeholder in ${relFile}.`, 'warning')]
+  return [formatDiagnostic(formatLoc(relFile, code, offset), `[${notice.rule}] The ${notice.page} still holds "${notice.marker} ...]" placeholders: ${notice.law}; replace every placeholder in ${relFile}.`, 'warning')]
 }

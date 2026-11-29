@@ -19,7 +19,7 @@ order: 3
 | `prunelle build [dir] [--static] [--compile [out]] [--auto-prerender] [--analyze] [--json] [--max-js <size>]` | Single-pass production build, static export, or standalone binary with optional bundle/EcoIndex report and eager JS budget check. |
 | `prunelle start [dir] [--port 3000] [--host [addr]]` | Serve a built `dist/` server or `--static` export on `Bun.serve()`, reloading new builds without restart. |
 | `prunelle upgrade [dir] [--no-install]` | Migrate a kay v2 app (or workspace) onto Prunelle. See [Upgrading from kay](/docs/production/upgrading-from-kay). |
-| `prunelle a11y [--routes /a,/b] [--all-static] [--json] [--draft [dest]] [--no-fail]` | Run `axe-core` in Chromium mapped to RGAA 4.1 and draft `src/routes/accessibilite.tsx` (via built-in `a11y()` plugin). |
+| `prunelle a11y [--routes /a,/b] [--all-static] [--json] [--draft [dest]] [--audit-date YYYY-MM-DD --rate <percent>] [--no-fail]` | Run `axe-core` in Chromium mapped to RGAA 4.1 and draft `src/routes/accessibilite.tsx` (via built-in `a11y()` plugin). |
 | `prunelle ui-eject <grammar> [dest]` | Eject a `@prunellejs/ui` CSS Grammar into one standalone stylesheet. |
 | `prunelle mcp-footprint` | Inspect `@prunellejs/mcp` tool sizes in bytes and estimated tokens. |
 | `prunelle i18n-check` | List missing translation keys across `@prunellejs/i18n` locales. |
@@ -176,6 +176,7 @@ export default defineConfig({
 prunelle a11y                                                  # Audit routes (exits 1 on violations)
 prunelle a11y --routes /,/contact --json --no-fail             # Machine-readable JSON report
 prunelle a11y --draft --org "Mon organisme" --contact a11y@ex.fr # Draft src/routes/accessibilite.tsx
+prunelle a11y --draft --audit-date 2026-03-31 --rate 87.5      # With the manual audit: "partiellement conforme"
 ```
 
-`axe-core` and `playwright-core` remain dev dependencies and never enter client or server bundles. Automated `axe-core` checks cover only part of RGAA 4.1.2 — review the drafted declaration and complete a manual RGAA audit before declaring `totalement conforme`.
+`axe-core` and `playwright-core` remain dev dependencies and never enter client or server bundles. Automated `axe-core` checks cover only part of RGAA 4.1.2, so they never set the compliance level. Without a manual audit the draft says "non conforme"; pass the day it ended (`--audit-date`) and the share of criteria it found met (`--rate`) to get "totalement conforme" at 100 %, "partiellement conforme" from 50 %. The site comes from `site` in `prunelle.config.ts`, and whatever the draft cannot know is written `[à compléter : ...]`: `prunelle check` warns about any left in a published statement, on every site. The draft opens its own `<main>` only when no layout above it renders one.
