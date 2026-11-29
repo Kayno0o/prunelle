@@ -61,7 +61,7 @@ const THIRD_PARTY_SRC_TAGS = new Set(['script', 'iframe', 'img', 'video', 'audio
 const THIRD_PARTY_SRCSET_TAGS = new Set(['img', 'source'])
 const INLINE_MAP_METHODS = new Set(['map', 'flatMap'])
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]', '0.0.0.0'])
-const DEFAULT_LEGAL_PATHS = new Set(['/mentions-legales', '/legal', '/legal-notice', '/imprint', '/impressum', '/cgu', '/cgv'])
+const DEFAULT_LEGAL_PATHS = new Set(['/mentions-legales', '/legal', '/legal-notice', '/imprint', '/impressum'])
 const DEFAULT_PRIVACY_PATHS = new Set(['/privacy', '/privacy-policy', '/confidentialite', '/politique-de-confidentialite', '/donnees-personnelles', '/datenschutz'])
 // An <input> collecting an email or a phone number, by its type or its name.
 const PERSONAL_DATA_INPUT_RE = /<input\b[^>]*?\b(?:type=["'](?:email|tel)["']|name=["'](?:email|phone|tel)["'])/

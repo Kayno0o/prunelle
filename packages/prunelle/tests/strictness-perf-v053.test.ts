@@ -455,6 +455,10 @@ describe('#62.5 compliance updates (RGPD media/links, RGAA img-alt/map-id/scoped
     expect(checkRouteCompliance(['/', '/[[lang]]/mentions-legales'])).toEqual([])
     expect(checkRouteCompliance(['/', '/about'])).toHaveLength(1)
   })
+
+  test.each([['/cgv'], ['/cgu'], ['/fr/cgv']])('lcen/legal-notice does not take terms of sale or use at %p for the legal notice', (terms) => {
+    expect(checkRouteCompliance(['/', terms])).toHaveLength(1)
+  })
 })
 
 describe('#62.6 ts-plugin parity & prunelle.config.ts discovery', () => {
