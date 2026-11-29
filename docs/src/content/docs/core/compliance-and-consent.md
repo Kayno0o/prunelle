@@ -133,7 +133,7 @@ export default function Home() {
 }
 ```
 
-`<ConsentBanner>` renders nothing once the visitor has decided. Until then it shows a zero-JS form with Refuse all and Accept all side by side, and the categories, by their labels, behind a "Choose" disclosure. Its texts are English by default: pass `title`, `accept`, `refuse`, `choose`, `save`, `legend` and the body as children to translate them. Put `<ConsentPreferences />` on the cookie policy page, so a visitor can change their choice there. It renders the same form with each category's current state ticked.
+`<ConsentBanner>` renders nothing once the visitor has decided. Until then it shows a zero-JS form with Refuse all and Accept all side by side, and the categories, by their labels, behind a "Choose" disclosure. Its texts are English by default: pass `title`, `accept`, `refuse`, `choose`, `save`, `legend`, `policyLabel` and the body as children to translate them. Put `<ConsentPreferences />` on the cookie policy page, so a visitor can change their choice there. It renders the same form with each category's current state ticked.
 
 The cookie keeps the time of the choice (`ctx.consent.decidedAt`) and the policy `version` from the config. Set `consent.version` and change it when the cookie policy changes: every visitor is then asked again. A custom form works the same way: category checkboxes (`<input type="checkbox" name="categories" value="analytics" />`) post to `/_pru/consent`, or send JSON with `{ categories: { analytics: true, media: false } }`, `{ acceptAll: true }`, or `{ rejectAll: true }`.
 

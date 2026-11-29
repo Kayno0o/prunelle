@@ -1,12 +1,11 @@
 {
   "files": {},
   "functionLines": {
-    "packages/plugin-auth/src/index.ts::createAuth": 259,
+    "packages/plugin-auth/src/index.ts::createAuth": 242,
     "packages/plugin-auth/src/session.ts::createSessionManager": 235,
     "packages/plugin-content/src/components.ts::parseLiteralValue": 240,
     "packages/plugin-mcp/src/rpc.ts::createRpcDispatcher": 167,
     "packages/prunelle/src/compiler/props.ts::createPropCompiler": 322,
-    "packages/prunelle/src/compiler/ssr-helpers.ts::emitSsrElementAttrs": 154,
     "packages/prunelle/src/compiler/ssr.ts::compileSsr": 254,
     "packages/prunelle/src/dom/loop.ts::loop": 223,
     "packages/prunelle/src/dom/loop.ts::loop.effect()": 163,
