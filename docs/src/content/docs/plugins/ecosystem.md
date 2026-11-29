@@ -118,7 +118,7 @@ tailwind({ css: 'src/app.css' })
 
 ## `@prunellejs/spa` (`regions()` & `spa()`)
 
-Plain multi-page navigation (`0 KB` JS, with view transitions and Speculation Rules) is the default. When part of a page needs to swap in place — such as a detail pane, filterable results, or "Load more" — add `regions()`. Reach for full-page `spa()` only when a `[data-persist]` island must stay mounted across routes.
+Plain multi-page navigation (`0 KB` JS, with view transitions and Speculation Rules) is the default. When part of a page needs to swap in place — such as a detail pane, filterable results, or "Load more" — add `regions()` (4.0 KB gzip, on the pages rendering a `<Region>`). Reach for full-page `spa()` (3.8 KB gzip on every page) only when a `[data-persist]` island must stay mounted across routes.
 
 ### Partial swaps with `regions()`
 
