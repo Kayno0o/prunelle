@@ -462,6 +462,14 @@ describe('#65 dev cache, CSS bundler/minifier, hot-swap stems, watchers & superv
     // Changing nodeEnv must invalidate client cache signature
     await build({ root: dir, outDir: '.b5', dev: true, nodeEnv: 'production', minify: false, prerender: false, copyPublic: false, cache })
     expect(cache.stats.clientBuilds).toBe(3)
+
+    // Changing lang must invalidate both client and server cache signatures (#218)
+    await build({ root: dir, outDir: '.b6', dev: true, lang: 'en', minify: false, prerender: false, copyPublic: false, cache })
+    const clientBefore = cache.stats.clientBuilds
+    const serverBefore = cache.stats.serverBuilds
+    await build({ root: dir, outDir: '.b7', dev: true, lang: 'fr', minify: false, prerender: false, copyPublic: false, cache })
+    expect(cache.stats.clientBuilds).toBe(clientBefore + 1)
+    expect(cache.stats.serverBuilds).toBe(serverBefore + 1)
   })
 
   it('gives distinct stable dev CSS bundle stems per route so hot-swap never swaps the wrong route sheet', async () => {

@@ -2,7 +2,7 @@
 
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { extname, join, posix } from 'node:path'
-import { appBrotliCacheDir, brotliSync } from './precompress'
+import { appBrotliCacheDir, brotliSync, COMPRESSIBLE_EXTS } from './precompress'
 
 // A static `import ... from "./x.js"` or `import "./x.js"` of an emitted chunk; `import("./x.js")` stays lazy and is left out.
 export const STATIC_CHUNK_IMPORT_RE = /\b(?:import|export)\s*(?:[^"'();]*?\bfrom\s*)?["'](\.\.?\/[^"']+\.js)["']/g
@@ -22,7 +22,6 @@ const FONT_FACE_RE = /@font-face\s*\{[^}]*\}/g
 const CSS_URL_RE = /url\(\s*(["']?)([^)"']+)\1\s*\)/g
 const CSS_IMPORT_RE = /@import\s+(?:url\(\s*)?["']([^"']+)["']/g
 const FETCHED_RELS = new Set(['stylesheet', 'modulepreload', 'preload'])
-const COMPRESSED_EXTS = new Set(['.html', '.js', '.mjs', '.css', '.svg', '.xml', '.json', '.txt', '.webmanifest'])
 const FONT_EXTS = new Set(['.woff2', '.woff', '.ttf', '.otf'])
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.svg', '.ico'])
 const SKIPPED_URL_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i
@@ -159,7 +158,7 @@ function servedSize(file: string): number {
   if (existsSync(sidecar))
     return statSync(sidecar).size
   const raw = readFileSync(file)
-  if (!COMPRESSED_EXTS.has(extname(file).toLowerCase()))
+  if (!COMPRESSIBLE_EXTS.has(extname(file).toLowerCase()))
     return raw.byteLength
   const key = `${file}:${raw.byteLength}`
   let packed = brotliCache.get(key)

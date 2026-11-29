@@ -218,7 +218,7 @@ function buildClientSignature(
     return ''
   return JSON.stringify({
     minify: env.minify,
-    assetPrefix: env.assetPrefix,
+    assetPrefix: env.assetPrefix, lang: env.lang,
     isDev: env.isDev,
     nodeEnv: env.nodeEnv ?? (env.isDev ? 'development' : 'production'),
     transforms: transformsKey,
@@ -515,7 +515,7 @@ export async function buildServer(env: BundleEnv, entries: string[], serverRoot:
   const serverSignature = cache !== undefined
     ? JSON.stringify({
         serverRoot,
-        assetPrefix: env.assetPrefix,
+        assetPrefix: env.assetPrefix, lang: env.lang,
         isDev: env.isDev,
         transforms: transforms.key,
         entries: [...entries].sort(),

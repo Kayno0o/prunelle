@@ -14,6 +14,7 @@ describe('#3549 compiled binary forwards runtime config', () => {
       outDir: 'dist',
       publicDir: 'public',
       port: 4000,
+      budget: { firstLoad: 500_000 },
       lang: 'fr',
       streamTimeout: 12345,
       ...({ customFlag: 'keep-me' } as Record<string, unknown>),
@@ -23,6 +24,7 @@ describe('#3549 compiled binary forwards runtime config', () => {
     expect(picked.outDir).toBeUndefined()
     expect(picked.publicDir).toBeUndefined()
     expect(picked.port).toBeUndefined()
+    expect('budget' in picked).toBe(false)
     expect(picked.lang).toBe('fr')
     expect(picked.streamTimeout).toBe(12345)
     expect(picked.customFlag).toBe('keep-me')

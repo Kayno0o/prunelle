@@ -160,8 +160,9 @@ async function planRoutes(options: PrerenderOptions, modules: Record<string, unk
       const mod = modules?.[route.file] as { paths?: () => Promise<string[]> | string[] } | undefined ?? {}
       if (typeof mod.paths === 'function') {
         hasPathsFn = true
-        const returned: unknown = await namedPathsError(route, routeSource(options, route), mod.paths)
-        assertPathUrls(returned, route.file)
+        const source = routeSource(options, route)
+        const returned: unknown = await namedPathsError(route, source, mod.paths)
+        assertPathUrls(returned, source)
         urls = returned
       }
       else {
@@ -222,8 +223,10 @@ export async function prerender(options: PrerenderOptions) {
             throw pageFailure(`prunelle build: prerender route "${u}" answered HTTP ${res.status}`, pageErrors.get(request.url))
           }
           // A page prunelle chose to prerender by itself falls back to request time quietly; one the app asked for is told.
-          if (task.route.autoPrerender !== true)
-            console.warn(`prunelle build: prerender route "${u}" (${routeSource(options, task.route)}) answered HTTP ${res.status}, ${task.route.path === u ? 'so it renders at request time instead: drop `prerender = true`' : 'so it is not prerendered and answers 404 in production: leave it out of paths()'}, or have it answer 200.`)
+          if (task.route.autoPrerender !== true) {
+            const isStaticRoute = !task.route.path.includes(':') && !task.route.path.includes('*')
+            console.warn(`prunelle build: prerender route "${u}" (${routeSource(options, task.route)}) answered HTTP ${res.status}, ${isStaticRoute ? 'so it renders at request time instead: drop `prerender = true`' : 'so it is not prerendered and answers 404 in production: leave it out of paths()'}, or have it answer 200.`)
+          }
           continue
         }
         const ct = res.headers.get('content-type')

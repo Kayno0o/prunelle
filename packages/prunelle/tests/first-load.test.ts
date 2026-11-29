@@ -116,6 +116,27 @@ describe('first-load weight (#3644)', () => {
     expect(home.firstLoad).toBeGreaterThan(6000)
     expect(formatBundleReport(report)).toContain('First load')
   })
+
+  it('counts brotli bytes for .ttf, .otf, .ico and .wasm assets without .br sidecars (#218)', () => {
+    const dir = makeTemp('prunelle-first-load-exts-')
+    const pub = join(dir, 'public')
+    mkdirSync(pub, { recursive: true })
+    const compressible = 'A'.repeat(2000)
+    const compressedLen = brotli(compressible)
+    expect(compressedLen).toBeLessThan(200)
+    writeFileSync(join(pub, 'a.ttf'), compressible)
+    writeFileSync(join(pub, 'b.otf'), compressible)
+    writeFileSync(join(pub, 'favicon.ico'), compressible)
+    writeFileSync(join(pub, 'mod.wasm'), compressible)
+
+    const result = measureFirstLoad(
+      ['/a.ttf', '/b.otf', '/favicon.ico', '/mod.wasm'],
+      distLocator({ clientDir: join(dir, 'client'), assetPrefix: '/_pru', publicDirs: [pub] }),
+    )
+    expect(result.fonts).toBe(compressedLen * 2)
+    expect(result.images).toBe(compressedLen)
+    expect(result.other).toBe(compressedLen)
+  })
 })
 
 describe('the runtime a plugin loads on every page (#3662)', () => {

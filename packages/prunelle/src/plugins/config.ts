@@ -6,19 +6,24 @@ export function defineConfig(config: PrunelleConfig): PrunelleConfig {
   return config
 }
 
-/** Forwards every runtime key from `prunelle.config.ts`, stripping build/CLI-only keys (`routesDir`, `outDir`, `publicDir`, `port`, `compliance`, `autoPrerender`). */
-export function pickRuntimeConfig(config: PrunelleConfig | undefined): ServerRuntimeConfig {
-  if (config === undefined)
-    return {}
-  const { routesDir: _r, outDir: _o, publicDir: _p, port: _pt, compliance: _c, autoPrerender: _ap, ...runtime } = config
-  return runtime
-}
-
 // Typed as records so that a key added to the config types without being listed here fails the typecheck.
 const RUNTIME_KEYS: Record<keyof ServerRuntimeConfig, true> = { site: true, lang: true, assetPrefix: true, security: true, trustedOrigins: true, trustProxy: true, maxRequestBodySize: true, navigation: true, streamTimeout: true, consent: true, compress: true, routeCache: true, healthCheck: true, onError: true, plugins: true }
 const BUILD_KEYS: Record<Exclude<keyof PrunelleConfig, keyof ServerRuntimeConfig>, true> = { port: true, routesDir: true, outDir: true, publicDir: true, compliance: true, autoPrerender: true, budget: true }
+const BUILD_KEY_SET = new Set<string>(Object.keys(BUILD_KEYS))
 const RUNTIME_CONFIG_KEYS = Object.keys(RUNTIME_KEYS) as (keyof ServerRuntimeConfig)[]
 const CONFIG_KEYS = [...RUNTIME_CONFIG_KEYS, ...Object.keys(BUILD_KEYS)]
+
+/** Forwards every runtime key from `prunelle.config.ts`, stripping build/CLI-only keys (`BUILD_KEYS`). */
+export function pickRuntimeConfig(config: PrunelleConfig | undefined): ServerRuntimeConfig {
+  if (config === undefined)
+    return {}
+  const runtime: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(config)) {
+    if (!BUILD_KEY_SET.has(key))
+      runtime[key] = value
+  }
+  return runtime as ServerRuntimeConfig
+}
 
 // Edit distance, two neighbours swapped counting as one edit.
 function editDistance(a: string, b: string): number {

@@ -233,6 +233,46 @@ describe('audit #3526 — Box 32: --static staging, non-200 failure, dynamic ski
     expect((error?.cause as Error).message).toBe('database down')
   })
 
+  test('classifies plugin-expanded static prerender routes accurately and names source file on invalid paths() (#218)', async () => {
+    const dir = makeTempProject('prunelle-prerender-expanded-static-')
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <p>ok</p> }')
+    writeFileSync(join(dir, 'src/routes/gone.tsx'), `
+      import { notFound } from 'prunelle/server'
+      export const prerender = true
+      export function load() { return notFound() }
+      export default function Gone() { return <p>gone</p> }
+    `)
+    const prefixer: PrunellePlugin = {
+      name: 'prefixer',
+      prerenderPaths(urls) {
+        return urls.map(u => (u === '/gone' ? '/fr/gone' : u))
+      },
+    }
+    const warnings: string[] = []
+    const warn = console.warn
+    console.warn = (message: string) => warnings.push(message)
+    try {
+      await build({ root: dir, plugins: [prefixer] })
+    }
+    finally {
+      console.warn = warn
+    }
+    expect(warnings.filter(w => w.includes('answered HTTP'))).toEqual([
+      'prunelle build: prerender route "/fr/gone" (src/routes/gone.tsx) answered HTTP 404, so it renders at request time instead: drop `prerender = true`, or have it answer 200.',
+    ])
+
+    const dir2 = makeTempProject('prunelle-prerender-invalid-paths-')
+    mkdirSync(join(dir2, 'src/routes/posts'), { recursive: true })
+    writeFileSync(join(dir2, 'src/routes/posts/[slug].tsx'), `
+      export const prerender = true
+      export function paths() { return ['not-leading-slash'] }
+      export default function Post() { return <p>post</p> }
+    `)
+    const error = await build({ root: dir2 }).then(() => undefined, (err: unknown) => err as Error)
+    expect(error?.message).toContain('src/routes/posts/[slug].tsx')
+    expect(error?.message).not.toContain('server/posts/[slug].js')
+  })
+
   // A dynamic page without paths() now fails --static: check-build-parity.test.ts (#3657).
   test('exports _404.tsx under --static', async () => {
     const dir = makeTempProject('prunelle-audit-box32-404-')
