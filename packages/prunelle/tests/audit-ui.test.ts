@@ -1081,6 +1081,15 @@ describe('#116 tab panels, Field hints, Select and disabled link buttons', () =>
   })
 })
 
+describe('#132 Field ships only its browser wiring to islands', () => {
+  it('leaves the server-only HTML scanner out of every client chunk', () => {
+    const clientDir = join(builtDir, 'dist/client')
+    const chunks = readdirSync(clientDir, { recursive: true, encoding: 'utf8' }).filter(f => f.endsWith('.js')).map(f => readFileSync(join(clientDir, f), 'utf8'))
+    expect(chunks.some(js => js.includes('isl-email'))).toBe(true)
+    expect(chunks.filter(js => js.includes('[^>"\'])*)>'))).toEqual([])
+  })
+})
+
 describe('#122 font stacks name their fonts', () => {
   it('no shipped stylesheet, page or card falls back on system-ui or ui-sans-serif, which Linux can resolve to a monospace face', () => {
     const packagesDir = join(import.meta.dir, '../..')

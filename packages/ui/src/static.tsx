@@ -202,6 +202,9 @@ function findFieldControlInNode(node: Node): Element | null {
 
 const RAW_HTML_BRAND = Symbol.for('pru.html')
 
+// The client build defines it, which drops the server-rendered HTML wiring (and its tag scanner) from islands: there a child is a DOM node.
+declare const PRUNELLE_BROWSER: boolean | undefined
+
 function wireFieldChildren(
   children: PrunelleChild,
   wiring: FieldControlWiring,
@@ -214,7 +217,7 @@ function wireFieldChildren(
     return children
   if (Array.isArray(children))
     return children.map(child => (state.done ? child : wireFieldChildren(child, wiring, err, hint, onControl, state)))
-  if ('__html' in children && (children as unknown as Record<symbol, unknown>)[RAW_HTML_BRAND] === true) {
+  if ((typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && '__html' in children && (children as unknown as Record<symbol, unknown>)[RAW_HTML_BRAND] === true) {
     const src = (children as Html).__html
     const patched = wireFieldHtml(src, wiring)
     if (patched !== src) {
