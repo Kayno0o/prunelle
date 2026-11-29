@@ -1,12 +1,18 @@
 // Finds an import no file or package answers, so check names it before build stops on it.
 
 import { dirname } from 'node:path'
+import { assertNoForeignImport } from '../compiler/foreign-imports'
+import { collectMistakes } from '../compiler/mistakes'
 
-const SKIPPED = /^(?:prunelle(?:\/|$)|~icons\/|virtual:)/
+const SKIPPED = /^(?:prunelle(?:\/|$)|@kayjs\/|~icons\/|virtual:)/
+
+function isRefusedForeignImport(file: string, source: string, specifiers: readonly { imported: string }[]): boolean {
+  return specifiers.some(s => collectMistakes(() => assertNoForeignImport(source, s.imported, file)).error !== undefined)
+}
 
 /** The problem with an import specifier Bun's resolver finds nothing for, or undefined when it resolves or prunelle resolves it itself. */
-export function unresolvedImport(file: string, rel: string, source: string): string | undefined {
-  if (SKIPPED.test(source))
+export function unresolvedImport(file: string, rel: string, source: string, specifiers: readonly { imported: string }[] = []): string | undefined {
+  if (SKIPPED.test(source) || isRefusedForeignImport(file, source, specifiers))
     return undefined
   try {
     Bun.resolveSync(source, dirname(file))

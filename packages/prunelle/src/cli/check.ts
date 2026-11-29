@@ -338,7 +338,7 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
       continue
     const rel = relPosix(root, file)
     for (const imp of analysis.imports) {
-      const unresolved = unresolvedImport(file, rel, imp.source)
+      const unresolved = unresolvedImport(file, rel, imp.source, imp.specifiers)
       if (unresolved !== undefined)
         errors.push(formatDiagnostic(locOf(root, file, sources, imp.start), unresolved))
       if (imp.source === '@prunellejs/auth') {

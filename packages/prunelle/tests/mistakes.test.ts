@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ModuleGraph } from '../src/build/graph'
 import { assertPathUrls, routeExportProblem } from '../src/build/routes'
+import { checkProject } from '../src/cli/check'
 import { analyzeModule, compileDom, compileSsr } from '../src/compiler/index'
 import { insert, spread } from '../src/dom/extras'
 import { jsx } from '../src/jsx-runtime'
@@ -403,6 +404,28 @@ describe('#253 prunelle refuses a primitive imported from another framework', ()
     accepts('<p />', 'import { type useState } from \'react\'')
     accepts('<p />', 'import { useState } from \'my-hooks\'')
     accepts('<p />', 'import { toString } from \'react\'')
+  })
+
+  test('#297 check skips unresolved-import for refused foreign-framework and @kayjs/* imports', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'prunelle-297-'))
+    try {
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      writeFileSync(join(dir, 'src/routes/index.tsx'), [
+        `import { useState } from 'react'`,
+        `import { action } from '@kayjs/kay/server'`,
+        `import { somethingElse } from 'nonexistent-prunelle-test-pkg'`,
+        `export default function Page() { return <p>{String(useState)}{String(action)}{String(somethingElse)}</p> }`,
+      ].join('\n'))
+      const result = await checkProject(dir, { skipTypecheck: true })
+      expect(result.errors.some(e => e.includes(`import { useState } from 'react'`) && e.includes('prunelle has no react'))).toBe(true)
+      expect(result.errors.some(e => e.includes(`import from '@kayjs/kay/server'`))).toBe(true)
+      expect(result.errors.some(e => e.includes('run bun add react'))).toBe(false)
+      expect(result.errors.some(e => e.includes('run bun add @kayjs/kay'))).toBe(false)
+      expect(result.errors.some(e => e.includes('run bun add nonexistent-prunelle-test-pkg'))).toBe(true)
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
 
