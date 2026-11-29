@@ -433,13 +433,41 @@ function extractBearerToken(request: Request): string | undefined {
 /** The shortest bearer token the endpoint accepts: 32 bytes, the size of a random key. */
 const MIN_TOKEN_BYTES = 32
 /** Wrong or missing bearer tokens one client may send per window before the endpoint answers 429. */
-const FAILED_AUTH_LIMIT = { max: 10, windowMs: 60_000 }
+const FAILED_AUTH_MAX = 10
+const FAILED_AUTH_WINDOW_MS = 60_000
 
 function mcpTooManyRequests(retryAfter: number): Response {
   return Response.json(
     { ok: false, status: 429, error: 'Too many requests' },
     { status: 429, headers: { 'retry-after': String(retryAfter) } },
   )
+}
+
+function createAuthorizer(
+  tokenSource: McpTokenSource | undefined,
+  readTokenFile: (filePath: string) => Promise<string | undefined>,
+  failedAuthLimit: RateLimit<RequestContext>,
+  failures: RateLimiter,
+): (ctx: RequestContext) => Promise<Response | undefined> {
+  return async (ctx) => {
+    const configured = await resolveToken(tokenSource, readTokenFile)
+    if (configured === undefined || Buffer.byteLength(configured) < MIN_TOKEN_BYTES)
+      return new Response('Not Found', { status: 404 })
+
+    const key = rateLimitKey(failedAuthLimit, ctx)
+    const retryAfter = failures.peek(key)
+    if (retryAfter > 0)
+      return mcpTooManyRequests(retryAfter)
+    const provided = extractBearerToken(ctx.request)
+    if (provided === undefined || !safeEqual(provided, configured)) {
+      failures.hit(key)
+      return Response.json(
+        { error: 'Unauthorized' },
+        { status: 401, headers: { 'www-authenticate': 'Bearer' } },
+      )
+    }
+    return undefined
+  }
 }
 
 export function mcp<T extends Record<string, unknown>>(
@@ -465,44 +493,6 @@ export function mcp(options: McpOptions): PrunellePlugin {
   const customWarn = options.budget !== false ? options.budget?.onWarn : undefined
   const warnSink = customWarn ?? ((msg: string) => console.warn(msg))
   const readTokenFile = createTokenFileReader()
-
-  const rpc = createRpcDispatcher({
-    serverName,
-    serverVersion,
-    instructions: options.instructions,
-    listedTools,
-    toolMap,
-    resourceMap,
-    listedResources,
-    formatResult: options.formatResult,
-    mapError: options.mapError,
-    limiterFor: limit => actionLimiter?.(limit),
-  })
-
-  // Set by server(): failed bearer attempts per client, counted apart from the call limit.
-  let failures: RateLimiter | undefined
-  // Set by server(): counts a tool's calls against the `rateLimit` of the action behind it.
-  let actionLimiter: ((limit: RateLimit<ActionContext>) => RateLimiter) | undefined
-
-  async function authorize(ctx: RequestContext): Promise<Response | undefined> {
-    const configured = await resolveToken(options.token, readTokenFile)
-    if (configured === undefined || Buffer.byteLength(configured) < MIN_TOKEN_BYTES)
-      return new Response('Not Found', { status: 404 })
-
-    const key = rateLimitKey(FAILED_AUTH_LIMIT, ctx)
-    const retryAfter = failures?.peek(key) ?? 0
-    if (retryAfter > 0)
-      return mcpTooManyRequests(retryAfter)
-    const provided = extractBearerToken(ctx.request)
-    if (provided === undefined || !safeEqual(provided, configured)) {
-      failures?.hit(key)
-      return Response.json(
-        { error: 'Unauthorized' },
-        { status: 401, headers: { 'www-authenticate': 'Bearer' } },
-      )
-    }
-    return undefined
-  }
 
   return definePlugin({
     name: '@prunellejs/mcp',
@@ -532,12 +522,27 @@ export function mcp(options: McpOptions): PrunellePlugin {
         return Response.json({ error: `Forbidden: untrusted origin ${origin}` }, { status: 403 })
       }
 
-      failures = api.rateLimiter(FAILED_AUTH_LIMIT)
-      actionLimiter = api.rateLimiter
-      const postLimiter = rateLimit !== undefined ? api.rateLimiter(rateLimit) : undefined
-      const consumePostTokens = postLimiter !== undefined && rateLimit !== undefined
+      const failedAuthLimit: RateLimit<RequestContext> = { max: FAILED_AUTH_MAX, windowMs: FAILED_AUTH_WINDOW_MS }
+      const failures = api.rateLimiter(failedAuthLimit)
+      const authorize = createAuthorizer(options.token, readTokenFile, failedAuthLimit, failures)
+      const rpc = createRpcDispatcher({
+        serverName,
+        serverVersion,
+        instructions: options.instructions,
+        listedTools,
+        toolMap,
+        resourceMap,
+        listedResources,
+        formatResult: options.formatResult,
+        mapError: options.mapError,
+        limiterFor: limit => api.rateLimiter(limit),
+      })
+
+      const serverRateLimit = rateLimit !== undefined ? { ...rateLimit } : undefined
+      const postLimiter = serverRateLimit !== undefined ? api.rateLimiter(serverRateLimit) : undefined
+      const consumePostTokens = postLimiter !== undefined && serverRateLimit !== undefined
         ? (ctx: RequestContext, count: number): Response | undefined => {
-            const key = rateLimitKey(rateLimit, ctx)
+            const key = rateLimitKey(serverRateLimit, ctx)
             for (let i = 0; i < count; i++) {
               const retryAfter = postLimiter.hit(key)
               if (retryAfter > 0)
@@ -568,7 +573,7 @@ export function mcp(options: McpOptions): PrunellePlugin {
         if (denied !== undefined)
           return denied
         return new Response('Method Not Allowed', { status: 405, headers: { allow: 'POST, DELETE' } })
-      }, { rateLimit })
+      }, { rateLimit: serverRateLimit })
 
       api.route('DELETE', endpoint, async (ctx) => {
         const originDenied = checkOrigin(ctx)
@@ -578,7 +583,7 @@ export function mcp(options: McpOptions): PrunellePlugin {
         if (denied !== undefined)
           return denied
         return new Response(null, { status: 204 })
-      }, { csrf: false, rateLimit })
+      }, { csrf: false, rateLimit: serverRateLimit })
     },
 
     check(ctx) {

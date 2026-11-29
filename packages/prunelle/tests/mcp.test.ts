@@ -897,4 +897,66 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
     expect(batchTooBig.status).toBe(400)
     expect((await batchTooBig.json() as { error: { message: string } }).error.message).toContain('Batch size exceeds limit')
   })
+
+  test('scopes failed-auth, action rateLimit, and missing-IP warning per server when one mcp() plugin is mounted twice (#291)', async () => {
+    const key = 'secret-mcp-token-123456-0123456789abcdef0123456789abcdef'
+    const limited = action(async () => ({ ok: true }), { rateLimit: { max: 2, windowMs: 60_000 } })
+    const plugin = mcp({ token: key, rateLimit: false, tools: { ping: { action: limited, description: 'Ping' } } })
+
+    const appA = await testApp({ root: fixtureDir, outDir: 'dist-mcp-291', plugins: [plugin] })
+    const appB = await testApp({ root: fixtureDir, outDir: 'dist-mcp-291', prebuilt: true, plugins: [plugin] })
+
+    const callTool = async (app: Awaited<ReturnType<typeof testApp>>, id: number) => {
+      const res = await app.fetch('/mcp/tools', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'authorization': `Bearer ${key}` },
+        body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'ping', arguments: {} } }),
+      })
+      return (await res.json() as { result: { isError?: boolean, content: Array<{ text: string }> } }).result
+    }
+    const pingWith = (app: Awaited<ReturnType<typeof testApp>>, token: string) => app.fetch('/mcp/tools', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'authorization': `Bearer ${token}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping', params: {} }),
+    })
+
+    // Exhaust action rateLimit on appA; appB must keep its own fresh counter.
+    expect((await callTool(appA, 1)).isError).toBeUndefined()
+    expect((await callTool(appA, 2)).isError).toBeUndefined()
+    expect((await callTool(appA, 3)).isError).toBe(true)
+
+    expect((await callTool(appB, 1)).isError).toBeUndefined()
+    expect((await callTool(appB, 2)).isError).toBeUndefined()
+    expect((await callTool(appB, 3)).isError).toBe(true)
+
+    // Exhaust failed-auth limit on appA; appA locks out with 429 while appB still accepts valid calls.
+    for (let i = 0; i < 10; i++)
+      expect((await pingWith(appA, `wrong-${i}`)).status).toBe(401)
+    expect((await pingWith(appA, key)).status).toBe(429)
+    expect((await pingWith(appB, key)).status).toBe(200)
+
+    // Production missing-IP warning fires independently for each server (FAILED_AUTH_LIMIT is not module-level).
+    const warns: string[] = []
+    const origWarn = console.warn
+    const prevEnv = process.env.NODE_ENV
+    console.warn = (...args: unknown[]) => {
+      warns.push(args.map(String).join(' '))
+    }
+    process.env.NODE_ENV = 'production'
+    try {
+      const prod1 = await testApp({ root: fixtureDir, outDir: 'dist-mcp-291', prebuilt: true, nodeEnv: 'production', plugins: [plugin] })
+      const prod2 = await testApp({ root: fixtureDir, outDir: 'dist-mcp-291', prebuilt: true, nodeEnv: 'production', plugins: [plugin] })
+      await pingWith(prod1, key)
+      await pingWith(prod2, key)
+      const missingIpWarns = warns.filter(w => w.includes('rateLimit ran with no client IP'))
+      expect(missingIpWarns).toHaveLength(2)
+    }
+    finally {
+      console.warn = origWarn
+      if (prevEnv === undefined)
+        delete process.env.NODE_ENV
+      else
+        process.env.NODE_ENV = prevEnv
+    }
+  })
 })
