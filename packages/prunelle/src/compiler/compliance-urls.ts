@@ -6,6 +6,7 @@ import { unwrapTsExpr } from './shared'
 
 // Hosts that only ever mean this machine, never a third party.
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]', '0.0.0.0'])
+const EXPR_PLACEHOLDER = '__prunelle_expr__'
 const LOADING_LINK_RELS = new Set(['stylesheet', 'preload', 'preconnect', 'dns-prefetch', 'modulepreload', 'prefetch', 'prerender', 'icon', 'apple-touch-icon', 'manifest'])
 const SRC_TAGS = new Set(['script', 'iframe', 'img', 'video', 'audio', 'source', 'embed', 'track'])
 const SRCSET_TAGS = new Set(['img', 'source'])
@@ -51,13 +52,13 @@ export function thirdPartyOrigin(rawUrl: string): string | undefined {
   }
 }
 
-// Every string an expression can evaluate to, as far as the source shows it: a template literal gives its leading text, which holds the origin.
+// Every string an expression can evaluate to, as far as the source shows it: template quasis are joined with a placeholder so CSS url(...) and multi-URL attributes stay intact across interpolations.
 function expressionStrings(expr: Expression): string[] {
   const node = unwrapTsExpr(expr)
   if (node.type === 'Literal')
     return typeof node.value === 'string' ? [node.value] : []
   if (node.type === 'TemplateLiteral')
-    return [node.quasis[0]?.value.cooked ?? '']
+    return [node.quasis.map(q => q.value.cooked ?? '').join(EXPR_PLACEHOLDER)]
   if (node.type === 'ConditionalExpression')
     return [...expressionStrings(node.consequent), ...expressionStrings(node.alternate)]
   if (node.type === 'LogicalExpression')
@@ -134,7 +135,8 @@ export function thirdPartyLoads(element: JSXElement, tag: string): ThirdPartyLoa
     if (attr === undefined)
       continue
     const seen = new Set<string>()
-    for (const url of attrStrings(attr).flatMap(urlsOf)) {
+    for (const rawUrl of attrStrings(attr).flatMap(urlsOf)) {
+      const url = rawUrl.split(EXPR_PLACEHOLDER, 1)[0]!
       const origin = thirdPartyOrigin(url)
       if (origin !== undefined && !seen.has(origin)) {
         seen.add(origin)

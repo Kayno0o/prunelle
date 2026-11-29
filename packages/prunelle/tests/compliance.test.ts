@@ -466,6 +466,25 @@ describe('RGPD third-party URL warnings in TSX and CSS (#3573)', () => {
     expect(third('<div style={{ width: 10 }} />')).toEqual([])
   })
 
+  test('#210 flags external URLs across all quasis of template literals in style and srcset', () => {
+    const third = (jsx: string, setup = '') => messagesOf(jsx, setup).filter(m => m.startsWith('[rgpd/third-party-url]')).map(m => m.slice(0, m.indexOf('> in ') + 1))
+    const setup = 'const id = 1, c = "red", a = "/a.png", b = "hero", host = "example.org"'
+    expect(third('<div style={`background: url(https://cdn.example.com/${id}.png)`} />', setup)).toEqual([
+      '[rgpd/third-party-url] <div style="https://cdn.example.com/">',
+    ])
+    expect(third('<div style={{ backgroundImage: `url(https://cdn.example.com/${id}.png)` }} />', setup)).toEqual([
+      '[rgpd/third-party-url] <div style="https://cdn.example.com/">',
+    ])
+    expect(third('<div style={`color: ${c}; background: url(https://cdn.example.com/bg.png)`} />', setup)).toEqual([
+      '[rgpd/third-party-url] <div style="https://cdn.example.com/bg.png">',
+    ])
+    expect(third('<img alt="" srcset={`${a} 1x, https://cdn.example.com/${b}.png 2x`} />', setup)).toEqual([
+      '[rgpd/third-party-url] <img srcset="https://cdn.example.com/">',
+    ])
+    // Dynamic host stays silent (no bogus placeholder origin)
+    expect(third('<img alt="" src={`https://${host}/a.png`} />', setup)).toEqual([])
+  })
+
   test('a <ConsentGate category="essential"> does not count as a gate, since it always renders', () => {
     const setup = 'import { ConsentGate } from "prunelle"'
     expect(rulesOf('<ConsentGate category="essential"><iframe src="https://www.youtube.com/embed/abc" title="Video" /></ConsentGate>', setup)).toEqual(['rgpd/third-party-url'])
