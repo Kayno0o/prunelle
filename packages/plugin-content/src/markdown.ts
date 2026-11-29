@@ -34,7 +34,8 @@ function findDefaultImageResolver(file: string | undefined): MarkdownImageResolv
 }
 
 // CommonMark §4.5: backtick fence info strings cannot contain backticks; fences cannot mix ` and ~.
-const FENCE_RE = /^(?:(`{3,})([^`\n]*)|(~{3,})([^\n]*))\n([\s\S]*?)^\1\3[ \t]*$/gm
+const FENCE_OPEN_RE = /^(?:(`{3,})([^`\n]*)|(~{3,})([^\n]*))$/
+const FENCE_CLOSE_RE = /^(`{3,}|~{3,})[ \t]*\r?$/
 let slotBatchId = 0
 
 function renderMarkdownInternal(
@@ -56,15 +57,7 @@ function renderMarkdownInternal(
 
   // 1. Extract fenced code blocks before component expansion so `<Tag>` inside ```code``` is never treated as a component
   if (options.highlight !== undefined || options.components !== undefined) {
-    processed = processed.replace(FENCE_RE, (
-      full,
-      btFence: string | undefined,
-      btInfo: string | undefined,
-      _tildeFence: string | undefined,
-      tildeInfo: string | undefined,
-      code: string,
-    ) => {
-      const info = btFence !== undefined ? (btInfo ?? '') : (tildeInfo ?? '')
+    processed = replaceFences(processed, (full, info, code) => {
       if (options.highlight !== undefined) {
         const lang = info.trim().split(/\s+/)[0] || undefined
         const idx = slots.length
@@ -183,4 +176,43 @@ export function renderMarkdown(body: string, options: RenderMarkdownOptions = {}
   readingMinutes: number
 } {
   return renderMarkdownInternal(body, options)
+}
+
+// Fenced blocks in one pass: closing lines are indexed by fence first, so an opener never closed costs one lookup, not a scan to the end.
+function replaceFences(md: string, replace: (full: string, info: string, code: string) => string): string {
+  const lines = md.split('\n')
+  const closers = new Map<string, number[]>()
+  lines.forEach((line, index) => {
+    const fence = FENCE_CLOSE_RE.exec(line)?.[1]
+    if (fence === undefined)
+      return
+    const list = closers.get(fence)
+    if (list === undefined)
+      closers.set(fence, [index])
+    else
+      list.push(index)
+  })
+  const cursors = new Map<string, number>()
+  const nextCloser = (fence: string, after: number): number => {
+    const list = closers.get(fence) ?? []
+    let cursor = cursors.get(fence) ?? 0
+    while (cursor < list.length && list[cursor]! <= after) cursor++
+    cursors.set(fence, cursor)
+    return list[cursor] ?? -1
+  }
+  const out: string[] = []
+  for (let i = 0; i < lines.length; i++) {
+    const open = FENCE_OPEN_RE.exec(lines[i]!)
+    const fence = open?.[1] ?? open?.[3]
+    const close = fence === undefined ? -1 : nextCloser(fence, i)
+    if (close === -1) {
+      out.push(lines[i]!)
+      continue
+    }
+    const body = lines.slice(i + 1, close)
+    const code = body.length > 0 ? `${body.join('\n')}\n` : ''
+    out.push(replace(lines.slice(i, close + 1).join('\n'), open![2] ?? open![4] ?? '', code))
+    i = close
+  }
+  return out.join('\n')
 }

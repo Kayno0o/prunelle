@@ -266,7 +266,7 @@ function sanitizePass(html: string, slotPrefixes: AllowedSlotPrefixes): string {
 
     if (!isClosing && DROP_CONTENT_TAGS.has(tagName)) {
       if (!selfClosing) {
-        const closeRe = new RegExp(`</${tagName}\\b[^>]*>`, 'gi')
+        const closeRe = new RegExp(`</${tagName}\\b[^<>]*>`, 'gi')
         closeRe.lastIndex = i
         const m = closeRe.exec(html)
         i = m ? m.index + m[0].length : len

@@ -336,15 +336,41 @@ function parseComponentProps(attrSrc: string): Record<string, unknown> {
   return props
 }
 
+// What one expansion pass has learnt about the source, so no scan is run twice over the same ground.
+export interface ScanMemo {
+  // Offsets a failed tag-end scan crossed outside any string or brace: a scan reaching one fails the same way.
+  failedAt?: Uint8Array
+  // Per tag name, the offset of the matching close tag (-1 for none), keyed by the end of the opening tag.
+  closes: Map<string, Map<number, number>>
+}
+
+export function createScanMemo(): ScanMemo {
+  return { closes: new Map() }
+}
+
+const MAX_BRACE_DEPTH = 32
+
 // Find the end of an opening JSX tag (`>` or `/>`), respecting strings and balanced `{...}` expressions.
-function findTagEnd(src: string, start: number): { end: number, selfClosing: boolean } | undefined {
+function findTagEnd(src: string, start: number, memo: ScanMemo): { end: number, selfClosing: boolean } | undefined {
   let i = start
   const len = src.length
   let braceDepth = 0
   let inStr: string | null = null
+  const crossed: number[] = []
+  const fail = (): undefined => {
+    const failedAt = memo.failedAt ??= new Uint8Array(len)
+    for (const at of crossed)
+      failedAt[at] = 1
+    return undefined
+  }
 
   while (i < len) {
     const c = src[i]!
+    if (inStr === null && braceDepth === 0) {
+      if (memo.failedAt?.[i] === 1)
+        return fail()
+      crossed.push(i)
+    }
     if (inStr !== null) {
       if (c === '\\') { i += 2; continue }
       if (c === inStr) inStr = null
@@ -357,7 +383,8 @@ function findTagEnd(src: string, start: number): { end: number, selfClosing: boo
       continue
     }
     if (c === '{') {
-      braceDepth++
+      if (++braceDepth > MAX_BRACE_DEPTH)
+        return fail()
       i++
       continue
     }
@@ -374,7 +401,7 @@ function findTagEnd(src: string, start: number): { end: number, selfClosing: boo
     }
     i++
   }
-  return undefined
+  return fail()
 }
 
 // Returns true when the character at `idx` is escaped by an odd number of preceding backslashes.
@@ -407,10 +434,17 @@ function matchInlineCodeSpan(src: string, start: number): number {
   return -1
 }
 
-function findMatchingCloseTag(md: string, tagName: string, start: number): number {
+// One pass pairs every opening tag it meets with its close, so the next unclosed tag of the same name is answered from the memo.
+function findMatchingCloseTag(md: string, tagName: string, start: number, memo: ScanMemo): number {
+  let closes = memo.closes.get(tagName)
+  const known = closes?.get(start)
+  if (known !== undefined)
+    return known
+  closes ??= new Map()
+  memo.closes.set(tagName, closes)
   const closeTag = `</${tagName}>`
   const len = md.length
-  let depth = 1
+  const open = [start]
   let pos = start
   while (pos < len) {
     const ch = md[pos]!
@@ -425,17 +459,17 @@ function findMatchingCloseTag(md: string, tagName: string, start: number): numbe
     }
     if (ch === '<') {
       if (md.startsWith(closeTag, pos)) {
-        depth--
-        if (depth === 0)
+        closes.set(open.pop()!, pos)
+        if (open.length === 0)
           return pos
         pos += closeTag.length
         continue
       }
       if (md.startsWith(`<${tagName}`, pos) && /[\s/>]/.test(md[pos + 1 + tagName.length] ?? '')) {
-        const innerEnd = findTagEnd(md, pos + 1 + tagName.length)
+        const innerEnd = findTagEnd(md, pos + 1 + tagName.length, memo)
         if (innerEnd !== undefined) {
           if (!innerEnd.selfClosing)
-            depth++
+            open.push(innerEnd.end)
           pos = innerEnd.end
           continue
         }
@@ -443,6 +477,8 @@ function findMatchingCloseTag(md: string, tagName: string, start: number): numbe
     }
     pos++
   }
+  for (const unclosed of open)
+    closes.set(unclosed, -1)
   return -1
 }
 
@@ -457,6 +493,7 @@ export function expandComponents(
   const names = Object.keys(components)
   if (names.length === 0)
     return md
+  const memo = createScanMemo()
 
   let out = ''
   let i = 0
@@ -496,7 +533,7 @@ export function expandComponents(
     }
 
     const tagName = match[1]!
-    const tagEnd = findTagEnd(md, lt + match[0].length)
+    const tagEnd = findTagEnd(md, lt + match[0].length, memo)
     if (!tagEnd) {
       out += md.slice(i, lt + 1)
       i = lt + 1
@@ -510,7 +547,7 @@ export function expandComponents(
 
     if (!tagEnd.selfClosing) {
       const closeTag = `</${tagName}>`
-      const closeIdx = findMatchingCloseTag(md, tagName, tagEnd.end)
+      const closeIdx = findMatchingCloseTag(md, tagName, tagEnd.end, memo)
       if (closeIdx !== -1) {
         const innerMd = md.slice(tagEnd.end, closeIdx).trim()
         const innerRendered = renderMarkdown(innerMd, options)

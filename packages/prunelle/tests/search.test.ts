@@ -696,3 +696,44 @@ describe('#131 a build writes the same index for the same pages', () => {
     expect(buildSearchIndex(docs, { generatedAt: '2026-01-01T00:00:00.000Z' }).generatedAt).toBe('2026-01-01T00:00:00.000Z')
   })
 })
+
+describe('#147 search extraction runs in linear time on hostile input', () => {
+  const timed = <T>(run: () => T): [number, T] => {
+    const start = performance.now()
+    const result = run()
+    return [performance.now() - start, result]
+  }
+  const md = (body: string) => extractMarkdownDocument({ collection: 'docs', slug: 's', data: {}, body } as never, '/s', 'en')
+  const page = (main: string, head = '') => extractHtmlDocument(`<html><head>${head}</head><body><main>${main}</main></body></html>`, '/x')
+
+  it.each([
+    ['a long heading line', `# a${' '.repeat(3000)}b`],
+    ['a run of <', '<'.repeat(150_000)],
+    ['a run of ![', '!['.repeat(40_000)],
+    ['a run of [a](', '[a]('.repeat(50_000)],
+  ])('Markdown: %s', (_name, body) => {
+    const [ms] = timed(() => md(body))
+    expect(ms).toBeLessThan(500)
+  })
+
+  it('a Markdown heading keeps a # that is no closing sequence', () => {
+    expect(md('# C#\n\n# Title ##\n\n## Sub #tag\n\n# a    b   ')?.headings).toEqual(['C#', 'Title', 'Sub #tag', 'a b'])
+  })
+
+  it.each([
+    ['a tag with no end', `<a${' '.repeat(6000)}x`, ''],
+    ['unclosed headings', '<h1>a'.repeat(100_000), ''],
+    ['unclosed comments', '<!--a'.repeat(40_000), ''],
+    ['unclosed titles', 'x', '<title>a'.repeat(25_000)],
+  ])('HTML: %s', (_name, main, head) => {
+    const [ms] = timed(() => page(main, head))
+    expect(ms).toBeLessThan(500)
+  })
+
+  it('HTML tags with attributes, self-closing or ignored still strip', () => {
+    const doc = page('<h2 class="t">One</h2><p>a<br/>b <img src="x" alt="y" /></p><div data-search-ignore />c<div data-search-ignore>gone</div><!-- note -->d<h1>x<h1>y</h1><!-- open', '<title>T</title>')
+    expect(doc?.title).toBe('T')
+    expect(doc?.headings).toEqual(['One', 'x y'])
+    expect(doc?.body).toBe('One a b c d x y <!-- open')
+  })
+})

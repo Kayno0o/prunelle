@@ -6,6 +6,7 @@ import { content, defineCollection, parseFrontmatter, renderMarkdown, renderRss 
 import { alternateLinks, formatDate, formatNumber, i18n, localizePath } from '../../plugin-i18n/src/index'
 import { images, shareCard } from '../../plugin-images/src/index'
 import { build } from '../src/build/index'
+import { sanitizeMarkdownHtml } from '../src/server/sanitize-html'
 import { devServer } from '../src/dev/index'
 import { testApp } from '../src/test/index'
 
@@ -834,5 +835,41 @@ describe('#128 the first Markdown image loads eagerly', () => {
 
   it('a loading the resolver gives wins', () => {
     expect(loadings('![A](/a.png)', src => ({ src, loading: 'lazy' }))).toEqual(['lazy'])
+  })
+})
+
+describe('#147 hostile Markdown renders in linear time', () => {
+  const timed = <T>(run: () => T): [number, T] => {
+    const start = performance.now()
+    const result = run()
+    return [performance.now() - start, result]
+  }
+  const Note = ({ children }: { children?: { __html: string } }) => `<aside>${children?.__html ?? ''}</aside>`
+  const code = (src: string, lang?: string) => `<pre data-lang="${lang ?? 'text'}">${src}</pre>`
+
+  it('unclosed fences are looked for once, and each fence closes only on its own length', () => {
+    const [ms] = timed(() => renderMarkdown('```a\n'.repeat(30_000), { highlight: code }))
+    expect(ms).toBeLessThan(500)
+    const html = (md: string) => renderMarkdown(md, { highlight: code }).html
+    expect(html('````md\n```js\nx\n```\n````\n\n~~~\nb\n~~~ \n')).toBe('<pre data-lang="md">```js\nx\n```</pre>\n<pre data-lang="text">b</pre>\n')
+    expect(html('```js\r\nx\r\n```\r\n')).toBe('<pre data-lang="js">x\r</pre>\n')
+    expect(html('~~~~\nlong\n~~~\n')).toBe('<pre><code>long\n~~~\n</code></pre>\n')
+  })
+
+  it('unclosed components and tags with no end are scanned once, and pairs after them still match', () => {
+    const [unclosedMs] = timed(() => renderMarkdown('<Note>\n'.repeat(15_000), { components: { Note } }))
+    expect(unclosedMs).toBeLessThan(500)
+    const [openMs] = timed(() => renderMarkdown('<Note a\n'.repeat(20_000), { components: { Note } }))
+    expect(openMs).toBeLessThan(500)
+    const [bracesMs] = timed(() => renderMarkdown('<Note {'.repeat(20_000), { components: { Note } }))
+    expect(bracesMs).toBeLessThan(500)
+    const html = renderMarkdown('<Note>\n\n<Note>inner <Note>deep</Note></Note>\n\n<Note "\n\n<Note>last</Note>', { components: { Note } }).html
+    expect(html).toBe('<aside></aside>\n<aside><p>inner</p>\n<aside><p>deep</p></aside></aside>\n<p>&lt;Note &quot;</p>\n<aside><p>last</p></aside>\n')
+  })
+
+  it('the sanitizer skips an unclosed script once', () => {
+    const [ms, html] = timed(() => sanitizeMarkdownHtml(`<p>a</p><script>${'</script '.repeat(60_000)}`))
+    expect(ms).toBeLessThan(500)
+    expect(html).toBe('<p>a</p>')
   })
 })

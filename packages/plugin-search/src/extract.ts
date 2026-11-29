@@ -50,14 +50,17 @@ const BLOCK_TAGS = new Set([
   'figcaption',
 ])
 
-const HTML_COMMENT_RE = /<!--[\s\S]*?-->/g
-const TAG_RE = /<(\/?)([a-z][a-z0-9:-]*)((?:\s+[^<>]*?)?)\s*(\/?)>/gi
-const HTML_LANG_RE = /<html\b[^>]*\blang\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i
-const TITLE_RE = /<title\b[^>]*>([\s\S]*?)<\/title>/i
-const META_TAG_RE = /<meta\b[^>]*>/gi
-const HEADING_RE = /<h([1-3])\b[^>]*>([\s\S]*?)<\/h\1>/gi
-const MAIN_OPEN_RE = /<main\b[^>]*>/i
-const BODY_OPEN_RE = /<body\b[^>]*>/i
+// Tag patterns stop at the next `<`, so a tag with no end costs one scan to there, never one to the end of the page.
+const TAG_RE = /<(\/?)([a-z][a-z0-9:-]*)([\s/][^<>]*)?>/gi
+const HTML_OPEN_RE = /<html\b[^<>]*>/i
+const HTML_LANG_RE = /<html\b[^<>]*\blang\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i
+const TITLE_OPEN_RE = /<title\b[^<>]*>/i
+const TITLE_CLOSE_RE = /<\/title>/gi
+const META_TAG_RE = /<meta\b[^<>]*>/gi
+const HEADING_OPEN_RE = /<h([1-3])\b[^<>]*>/gi
+const HEADING_CLOSE_RES: Record<string, RegExp> = { 1: /<\/h1>/gi, 2: /<\/h2>/gi, 3: /<\/h3>/gi }
+const MAIN_OPEN_RE = /<main\b[^<>]*>/i
+const BODY_OPEN_RE = /<body\b[^<>]*>/i
 const DATA_SEARCH_IGNORE_RE = /(?:^|\s)data-search-ignore(?:\s*=|\s|$)/i
 const WHITESPACE_RE = /\s+/g
 const NUMERIC_ENTITY_RE = /&#(?:x([0-9a-f]+)|(\d+));/gi
@@ -78,14 +81,15 @@ const NAMED_ENTITIES: Record<string, string> = {
   '&ldquo;': '“',
 }
 
-const MD_HEADING_RE = /^(#{1,3})\s+(.+?)\s*#*\s*$/
+const MD_HEADING_RE = /^#{1,3}[ \t]/
+const MD_HEADING_MARKS_RE = /^#+/
 const MD_FENCE_RE = /^(`{3,}|~{3,})/
-const MD_IMAGE_RE = /!\[([^\]]*)\]\([^)]*\)/g
-const MD_LINK_RE = /\[([^\]]+)\]\([^)]*\)/g
+const MD_IMAGE_RE = /!\[([^[\]]*)\]\([^()]*\)/g
+const MD_LINK_RE = /\[([^[\]]+)\]\([^()]*\)/g
 const MD_INLINE_RE = /[`*_~]/g
 const MD_QUOTE_RE = /^\s*>\s?/gm
 const MD_LIST_RE = /^\s*(?:[-*+]|\d+\.)\s+/gm
-const MD_HTML_TAG_RE = /<[^>]+>/g
+const MD_HTML_TAG_RE = /<[^<>]+>/g
 
 /** Decodes common named and numeric HTML entities. */
 export function decodeHtmlEntities(input: string): string {
@@ -134,7 +138,7 @@ function extractMetaDescription(html: string): string | undefined {
 
 /** Removes ignored subtrees (`<script>`, `<style>`, `<nav>`, `<footer>`, `[data-search-ignore]`) respecting nesting. */
 function stripIgnoredElements(html: string): string {
-  const withoutComments = html.replace(HTML_COMMENT_RE, ' ')
+  const withoutComments = stripComments(html)
   TAG_RE.lastIndex = 0
   let out = ''
   let lastIndex = 0
@@ -145,7 +149,7 @@ function stripIgnoredElements(html: string): string {
     const isClose = m[1] === '/'
     const tag = m[2]!.toLowerCase()
     const attrs = m[3] ?? ''
-    const isSelfClosing = m[4] === '/' || VOID_ELEMENTS.has(tag)
+    const isSelfClosing = attrs.trimEnd().endsWith('/') || VOID_ELEMENTS.has(tag)
 
     if (skipTag !== undefined) {
       if (!isClose && tag === skipTag && !isSelfClosing) {
@@ -186,7 +190,7 @@ function extractBalancedSection(html: string, tagName: 'main' | 'body', openRe: 
   if (open === null)
     return undefined
   const contentStart = open.index + open[0].length
-  const closeRe = new RegExp(`<(\\/?)${tagName}\\b[^>]*>`, 'gi')
+  const closeRe = new RegExp(`<(\\/?)${tagName}\\b[^<>]*>`, 'gi')
   closeRe.lastIndex = contentStart
   let depth = 1
   for (let m = closeRe.exec(html); m !== null; m = closeRe.exec(html)) {
@@ -203,15 +207,64 @@ function htmlToPlainText(fragment: string): string {
   return decodeHtmlEntities(spaced).replace(WHITESPACE_RE, ' ').trim()
 }
 
+// An opener with no closer stops the search for its kind: no later opener of that kind has one either.
+function stripComments(html: string): string {
+  let out = ''
+  let from = 0
+  for (let open = html.indexOf('<!--'); open !== -1; open = html.indexOf('<!--', from)) {
+    const close = html.indexOf('-->', open + 4)
+    if (close === -1)
+      break
+    out += `${html.slice(from, open)} `
+    from = close + 3
+  }
+  return out + html.slice(from)
+}
+
+function indexFrom(html: string, re: RegExp, from: number): RegExpExecArray | null {
+  re.lastIndex = from
+  return re.exec(html)
+}
+
+function extractTitle(html: string): string {
+  const open = TITLE_OPEN_RE.exec(html)
+  if (open === null)
+    return ''
+  const from = open.index + open[0].length
+  const close = indexFrom(html, TITLE_CLOSE_RE, from)
+  return close === null ? '' : htmlToPlainText(html.slice(from, close.index))
+}
+
 function extractHeadings(fragment: string): string[] {
   const headings: string[] = []
-  HEADING_RE.lastIndex = 0
-  for (let m = HEADING_RE.exec(fragment); m !== null; m = HEADING_RE.exec(fragment)) {
-    const text = htmlToPlainText(m[2] ?? '')
+  const unclosed = new Set<string>()
+  HEADING_OPEN_RE.lastIndex = 0
+  for (let m = HEADING_OPEN_RE.exec(fragment); m !== null; m = HEADING_OPEN_RE.exec(fragment)) {
+    const level = m[1]!
+    if (unclosed.has(level))
+      continue
+    const from = m.index + m[0].length
+    const close = indexFrom(fragment, HEADING_CLOSE_RES[level]!, from)
+    if (close === null) {
+      unclosed.add(level)
+      continue
+    }
+    const text = htmlToPlainText(fragment.slice(from, close.index))
     if (text.length > 0 && !headings.includes(text))
       headings.push(text)
+    HEADING_OPEN_RE.lastIndex = close.index + close[0].length
   }
   return headings
+}
+
+// CommonMark: a closing run of `#` counts only after a space, so `# C#` keeps its `#`.
+function markdownHeadingText(line: string): string {
+  const text = line.replace(MD_HEADING_MARKS_RE, '').trim()
+  let end = text.length
+  while (end > 0 && text[end - 1] === '#') end--
+  if (end === text.length)
+    return text
+  return end === 0 || text[end - 1] === ' ' || text[end - 1] === '\t' ? text.slice(0, end).trimEnd() : text
 }
 
 export function normalizeUrlPath(url: string): string {
@@ -234,7 +287,7 @@ export function extractHtmlDocument(html: string, url: string, options?: Extract
   if (options?.includeNoindex !== true && hasMetaNoindex(html))
     return undefined
 
-  const htmlTagMatch = /<html\b[^>]*>/i.exec(html)
+  const htmlTagMatch = HTML_OPEN_RE.exec(html)
   if (htmlTagMatch !== null && DATA_SEARCH_IGNORE_RE.test(htmlTagMatch[0]))
     return undefined
 
@@ -242,8 +295,7 @@ export function extractHtmlDocument(html: string, url: string, options?: Extract
   const detectedLang = (langMatch?.[1] ?? langMatch?.[2] ?? langMatch?.[3])?.trim()
   const locale = options?.fallbackLocale ?? (detectedLang && detectedLang.length > 0 ? detectedLang : 'en')
 
-  const titleMatch = TITLE_RE.exec(html)
-  const rawTitle = titleMatch !== null ? htmlToPlainText(titleMatch[1] ?? '') : ''
+  const rawTitle = extractTitle(html)
   const description = extractMetaDescription(html)
 
   const stripped = stripIgnoredElements(html)
@@ -308,9 +360,9 @@ export function extractMarkdownDocument(
       continue
     }
     if (!inFence) {
-      const heading = MD_HEADING_RE.exec(line.trim())
-      if (heading !== null) {
-        const text = heading[2]!
+      const trimmed = line.trim()
+      if (MD_HEADING_RE.test(trimmed)) {
+        const text = markdownHeadingText(trimmed)
           .replace(MD_IMAGE_RE, '$1')
           .replace(MD_LINK_RE, '$1')
           .replace(MD_INLINE_RE, '')
