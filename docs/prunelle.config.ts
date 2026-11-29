@@ -64,7 +64,7 @@ const docsAssets = {
 export default defineConfig({
   site: SITE,
   lang: 'en',
-  // Open-source MIT documentation site; no commercial legal notice route needed.
+  // The legal notice waits on the host's name, address and phone (kaynooo/prunelle#107).
   compliance: { legalNotice: false },
   plugins: [
     ui({ grammar: 'prunelle', emitGrammars: true }),
@@ -94,6 +94,7 @@ export default defineConfig({
       },
       extraUrls: () => [
         '/grammars',
+        '/accessibilite',
         ...docs.paths('/docs'),
       ],
     }),

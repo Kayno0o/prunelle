@@ -43,6 +43,8 @@ export default function Layout({ children, url }: { children: PrunelleChild, url
           {' '}
           <a href="https://github.com/Kayno0o/prunelle">source on GitHub</a>
           .
+          {' '}
+          <a href="/accessibilite" lang="fr">Accessibilité : non conforme</a>
         </p>
       </footer>
     </>
