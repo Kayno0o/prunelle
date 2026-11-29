@@ -280,7 +280,8 @@ describe('DX Guardrails, Rich Island Props, Progressive Form Errors & Tailwind A
           },
         },
       }
-      export const signup = action(schema, async (input) => ({ email: input.email }))
+      // A schema with no JSON Schema names no field, so the action lists what an error may put back (#264).
+      export const signup = action(schema, async (input) => ({ email: input.email }), { flashFields: ['email'] })
     `)
 
     writeFileSync(join(dir, 'src/routes/index.tsx'), `
