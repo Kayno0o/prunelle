@@ -10,9 +10,9 @@
     "/table": 12204
   },
   "examples/noticeboard": {
-    "/": 16812,
-    "/login": 10468,
-    "/notices/:id": 10468
+    "/": 16998,
+    "/login": 10654,
+    "/notices/:id": 10654
   },
   "examples/showcase": {
     "/account": 10704,

@@ -15,6 +15,7 @@ import { loop } from '../src/dom/loop'
 import { onCleanup, onMount, signal } from '../src/reactivity/index'
 import { store } from '../src/reactivity/store'
 import { createRenderContext, runWithRenderContext } from '../src/ssr/context'
+import { styleText } from '../src/style'
 import * as ssrRt from '../src/ssr/index'
 import { writeIslandChunk } from './built-island'
 
@@ -266,6 +267,11 @@ describe('Audit #3526 Batch 2 — Compiler, SSR & DOM', () => {
     ['a custom property', { '--Gap': 4, '--tone': 'red' }, '--Gap:4;--tone:red;'],
     ['vendor prefixes', { WebkitLineClamp: 2, msTransform: 'none' }, '-webkit-line-clamp:2;-ms-transform:none;'],
     ['a kebab-case key', { 'margin-top': 8 }, 'margin-top:8px;'],
+    ['a value that ends its declaration, dropped', { color: 'red;background:url(//x)', top: 0 }, 'top:0px;'],
+    ['a brace or an unclosed parenthesis, dropped', { color: 'red {', margin: 'calc(1px', top: 0 }, 'top:0px;'],
+    ['a non-finite number, dropped', { width: Number.NaN, height: Number.POSITIVE_INFINITY, top: 0 }, 'top:0px;'],
+    ['a key that is not a property name, dropped', { 'color:red;background': 'x', top: 0 }, 'top:0px;'],
+    ['a data URL', { backgroundImage: 'url(data:image/png;base64,AA==)' }, 'background-image:url(data:image/png;base64,AA==);'],
   ])('a style object with %s renders the same CSS on the server and in the browser', async (_, style, css) => {
     expect(ssrRt.ssrStyle(style)).toBe(` style="${css}"`)
     await withDom(() => {
@@ -275,6 +281,19 @@ describe('Audit #3526 Batch 2 — Compiler, SSR & DOM', () => {
       expected.style.cssText = css
       expect(el.style.cssText).toBe(expected.style.cssText)
     })
+  })
+
+  test('a style value keeps a ; the CSS parser reads as part of it, and loses one hidden from the check', () => {
+    expect(styleText({ content: '";"', fontFamily: '\'A;B\', serif', top: 0 })).toBe('content:";";font-family:\'A;B\', serif;top:0px;')
+    expect(styleText({ content: '"a\\";b"' })).toBe('content:"a\\";b";')
+    expect(styleText({
+      color: '\\(;background:url(//x);a:b)',
+      margin: '/*(*/;background:url(//x);x:y)',
+      content: '"a\n;background:url(//x)"',
+      quotes: '"open',
+      padding: 'a)b(',
+      top: 0,
+    })).toBe('top:0px;')
   })
 
   // ---- Audit line 21: Script/style raw text escaping ----

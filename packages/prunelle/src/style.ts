@@ -20,10 +20,41 @@ function cssName(key: string): string {
   return MS_PREFIX.test(key) ? `-${name}` : name
 }
 
+const PROPERTY_NAME = /^-{0,2}[a-z][\w-]*$/i
+
+// Whether `value` stays one declaration value: a `;`, `{` or `}` outside quotes and parentheses, a comment, a raw newline, or a quote or parenthesis left open would end it and let the rest add declarations.
+function isOneValue(value: string): boolean {
+  let depth = 0
+  let quote = ''
+  for (let i = 0; i < value.length; i++) {
+    const c = value[i]!
+    if (c === '\\')
+      i++
+    else if (c === '\n' || c === '\r' || c === '\f')
+      return false
+    else if (quote !== '')
+      quote = c === quote ? '' : quote
+    else if (c === '"' || c === '\'')
+      quote = c
+    else if (c === '/' && value[i + 1] === '*')
+      return false
+    else if (c === '(')
+      depth++
+    else if (c === ')' && --depth < 0)
+      return false
+    else if (depth === 0 && (c === ';' || c === '{' || c === '}'))
+      return false
+  }
+  return quote === '' && depth === 0
+}
+
+/** The CSS text of a style object. A declaration that could not stay one is dropped, as a browser drops an invalid one: a key that is not a property name, a non-finite number, a string value `isOneValue` refuses. */
 export function styleText(style: Record<string, unknown>): string {
   let out = ''
   for (const [key, value] of Object.entries(style)) {
-    if (value == null || value === '' || value === false)
+    if (value == null || value === '' || value === false || !PROPERTY_NAME.test(key))
+      continue
+    if (typeof value === 'number' ? !Number.isFinite(value) : !isOneValue(String(value)))
       continue
     const name = cssName(key)
     const px = typeof value === 'number' && !name.startsWith('--') && !UNITLESS.has(name)
