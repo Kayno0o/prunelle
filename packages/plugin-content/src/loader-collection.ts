@@ -67,7 +67,7 @@ async function validateLoadedEntriesForCheck(params: {
   defaultLocale: string
   locales: readonly string[] | undefined
   schema: StandardSchemaV1 | undefined
-  load: LoaderCollectionOptions<unknown>['load']
+  load: (ctx: { locale?: string | undefined }) => Promise<LoadedEntryInput[]>
 }): Promise<string[]> {
   const { name, root, sourceFile, localized, defaultLocale, locales, schema, load } = params
   const prefix = formatCheckPrefix(root, sourceFile)
@@ -122,10 +122,78 @@ async function validateLoadedEntriesForCheck(params: {
   return errors
 }
 
+const DEFAULT_TIMEOUT_MS = 30_000
+
+function checkDurations(name: string, { ttlMs, timeoutMs }: { ttlMs?: number | undefined, timeoutMs?: number | undefined }): void {
+  if (ttlMs !== undefined && !(ttlMs >= 0))
+    throw new Error(`@prunellejs/content: collection "${name}" has ttlMs ${ttlMs}: give 0 or a positive number of milliseconds.`)
+  if (timeoutMs !== undefined && !(Number.isFinite(timeoutMs) && timeoutMs > 0))
+    throw new Error(`@prunellejs/content: collection "${name}" has timeoutMs ${timeoutMs}: give a positive number of milliseconds.`)
+}
+
+interface SharedLoad<TData> {
+  pending: Promise<ContentEntry<TData>[]>
+  // When the load finished, once it did: from then on it is reused for ttlMs.
+  doneAt?: number
+}
+
+// Runs a collection's loader with a signal, and fails when the signal aborts even if the loader ignores it.
+function createLoadRunner(name: string, timeoutMs: number, load: LoaderCollectionOptions<unknown>['load']) {
+  const running = new Set<AbortController>()
+  async function run(ctx: { locale?: string | undefined }): Promise<LoadedEntryInput[]> {
+    const controller = new AbortController()
+    running.add(controller)
+    const timer = setTimeout(() => controller.abort(new Error(`@prunellejs/content: collection "${name}" loader took over ${timeoutMs} ms: raise timeoutMs, or make the source answer sooner.`)), timeoutMs)
+    try {
+      return await new Promise<LoadedEntryInput[]>((resolve, reject) => {
+        controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true })
+        Promise.resolve(load({ ...ctx, signal: controller.signal })).then(resolve, reject)
+      })
+    }
+    finally {
+      clearTimeout(timer)
+      running.delete(controller)
+    }
+  }
+  function cancelAll(): void {
+    for (const controller of running)
+      controller.abort(new Error(`@prunellejs/content: collection "${name}" load was cancelled: its cache was cleared.`))
+  }
+  return { run, cancelAll }
+}
+
+// At runtime, per locale, the load every request shares while it runs and for ttlMs after.
+function createSharedLoads<TData>(ttlMs: number) {
+  let shared = new Map<string, SharedLoad<TData>>()
+  function get(key: string, start: () => Promise<ContentEntry<TData>[]>): Promise<ContentEntry<TData>[]> {
+    const hit = shared.get(key)
+    if (hit !== undefined && (hit.doneAt === undefined || Date.now() - hit.doneAt < ttlMs))
+      return hit.pending
+    // A load cleared while it ran forgets itself from its own map, never from the one that replaced it.
+    const map = shared
+    const load: SharedLoad<TData> = { pending: start() }
+    const forget = (): void => {
+      map.delete(key)
+    }
+    map.set(key, load)
+    load.pending.then(() => {
+      if (ttlMs > 0)
+        load.doneAt = Date.now()
+      else
+        forget()
+    }, forget)
+    return load.pending
+  }
+  return { get, clear: () => { shared = new Map() } }
+}
+
 export function createLoaderCollection<TData = Record<string, unknown>>(
   options: LoaderCollectionOptions<TData>,
 ): AsyncCollection<TData> {
   const name = options.name ?? 'collection'
+  checkDurations(name, options)
+  const ttlMs = options.ttlMs ?? 0
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
   const localized = options.localized ?? false
   const getDefaultLocale = (): string => options.defaultLocale ?? currentApp.defaultLocale() ?? 'en'
   const allowsDrafts = (): boolean => options.includeDrafts ?? isDevMode()
@@ -136,13 +204,16 @@ export function createLoaderCollection<TData = Record<string, unknown>>(
   let requestCache = new WeakMap<RequestContext, Map<string, Promise<ContentEntry<TData>[]>>>()
   let lastBuildCtx: WeakRef<AppRuntimeContext> | undefined
   let cacheVersion = 0
+  const runner = createLoadRunner(name, timeoutMs, options.load)
+  const shared = createSharedLoads<TData>(ttlMs)
 
-  function resolveCacheMap(): Map<string, Promise<ContentEntry<TData>[]>> | undefined {
+  // The cache of the build, or of the request (`runtime`), the current code runs in.
+  function resolveCacheMap(): { bucket: Map<string, Promise<ContentEntry<TData>[]>>, runtime: boolean } | undefined {
     const reqCtx = currentRequest()?.ctx
     const appCtx = getAppContext()
     if (reqCtx === undefined && appCtx !== undefined) {
       lastBuildCtx = new WeakRef(appCtx)
-      return getOrCreateLocaleMap(buildCache, appCtx)
+      return { bucket: getOrCreateLocaleMap(buildCache, appCtx), runtime: false }
     }
     if (reqCtx !== undefined) {
       const buildCtx = lastBuildCtx?.deref()
@@ -152,16 +223,17 @@ export function createLoaderCollection<TData = Record<string, unknown>>(
         && appCtx.root === buildCtx.root
         && appCtx.outDir === buildCtx.outDir
       )
-        return getOrCreateLocaleMap(buildCache, buildCtx)
+        return { bucket: getOrCreateLocaleMap(buildCache, buildCtx), runtime: false }
       if (appCtx?.inject(CONTENT_PRERENDER_SERVICE) === true)
-        return getOrCreateLocaleMap(buildCache, appCtx)
-      return getOrCreateLocaleMap(requestCache, reqCtx)
+        return { bucket: getOrCreateLocaleMap(buildCache, appCtx), runtime: false }
+      return { bucket: getOrCreateLocaleMap(requestCache, reqCtx), runtime: true }
     }
     return undefined
   }
 
+
   async function loadValidatedEntries(targetLocale: string | undefined): Promise<ContentEntry<TData>[]> {
-    const rawEntries = await options.load(localized ? { locale: targetLocale } : {})
+    const rawEntries = await runner.run(localized ? { locale: targetLocale } : {})
     const entries: ContentEntry<TData>[] = []
     for (const raw of rawEntries) {
       if (localized && raw.locale !== undefined && raw.locale !== targetLocale)
@@ -198,19 +270,19 @@ export function createLoaderCollection<TData = Record<string, unknown>>(
   function loadCached(locale?: string): Promise<ContentEntry<TData>[]> {
     const targetLocale = localized ? (locale ?? getDefaultLocale()) : undefined
     const cacheKey = targetLocale ?? ''
-    const bucket = resolveCacheMap()
-    if (bucket !== undefined) {
-      const hit = bucket.get(cacheKey)
-      if (hit !== undefined)
-        return hit
-      const pending = loadValidatedEntries(targetLocale).catch((err) => {
-        bucket.delete(cacheKey)
-        throw err
-      })
-      bucket.set(cacheKey, pending)
-      return pending
-    }
-    return loadValidatedEntries(targetLocale)
+    const scope = resolveCacheMap()
+    if (scope === undefined)
+      return loadValidatedEntries(targetLocale)
+    const { bucket, runtime } = scope
+    const hit = bucket.get(cacheKey)
+    if (hit !== undefined)
+      return hit
+    const pending = (runtime ? shared.get(cacheKey, () => loadValidatedEntries(targetLocale)) : loadValidatedEntries(targetLocale)).catch((err) => {
+      bucket.delete(cacheKey)
+      throw err
+    })
+    bucket.set(cacheKey, pending)
+    return pending
   }
 
   async function all(locale?: string): Promise<ContentEntry<TData>[]> {
@@ -234,6 +306,8 @@ export function createLoaderCollection<TData = Record<string, unknown>>(
       buildCache = new WeakMap()
       requestCache = new WeakMap()
       lastBuildCtx = undefined
+      shared.clear()
+      runner.cancelAll()
       cacheVersion++
     },
     [COLLECTION_VERSION_KEY]: () => cacheVersion,
@@ -245,7 +319,7 @@ export function createLoaderCollection<TData = Record<string, unknown>>(
       defaultLocale: getDefaultLocale(),
       locales: options.locales,
       schema: options.schema,
-      load: options.load,
+      load: runner.run,
     }),
     [COLLECTION_DIR_FOR_ROOT_KEY]: () => undefined,
     [COLLECTION_META_KEY]: () => ({

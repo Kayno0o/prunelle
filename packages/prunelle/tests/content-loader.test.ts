@@ -1,6 +1,6 @@
 import type { ContentCollectionDescriptor } from 'prunelle/config'
 import type { StandardSchemaV1 } from 'prunelle/server'
-import { afterAll, describe, expect, it } from 'bun:test'
+import { afterAll, describe, expect, it, setSystemTime } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,6 +9,7 @@ import { content, defineCollection, renderRss, renderRssAsync } from '../../plug
 import { build } from '../src/build/index'
 import { checkProject } from '../src/cli/check'
 import { createAppContext, runWithAppContext } from '../src/plugins/index'
+import { runInRequest } from '../src/server/request-scope'
 import { testApp } from '../src/test/index'
 
 const CONTENT_PKG = join(import.meta.dir, '../../plugin-content/src/index.ts')
@@ -672,5 +673,126 @@ describe('@prunellejs/content — Loader-backed collections (#26) & CONTENT_COLL
     expect(checked.errors).toEqual([])
     expect(checked.ok).toBe(true)
     void discoveredFromService
+  })
+})
+
+describe('#196 loader collections share loads across requests and time out', () => {
+  // Each call is its own request, as the server runs a page.
+  const inRequest = <T>(fn: () => Promise<T>): Promise<T> => runInRequest({ ctx: {} as never, actions: {} as never }, fn)
+
+  it('keeps the entries of a load for ttlMs across requests, then loads again', async () => {
+    setSystemTime(new Date('2026-01-01T00:00:00Z'))
+    try {
+      let loads = 0
+      const col = defineCollection({ name: 'ttl', ttlMs: 60_000, load: async () => [{ slug: 'a', data: { n: ++loads } }] })
+      expect((await inRequest(() => col.get('a')))?.data.n).toBe(1)
+      setSystemTime(new Date('2026-01-01T00:00:59.999Z'))
+      expect((await inRequest(() => col.get('a')))?.data.n).toBe(1)
+      setSystemTime(new Date('2026-01-01T00:01:00Z'))
+      expect((await inRequest(() => col.get('a')))?.data.n).toBe(2)
+    }
+    finally {
+      setSystemTime()
+    }
+  })
+
+  it('loads on each request without ttlMs', async () => {
+    let loads = 0
+    const col = defineCollection({ name: 'fresh', load: async () => [{ slug: 'a', data: { n: ++loads } }] })
+    expect((await inRequest(() => col.get('a')))?.data.n).toBe(1)
+    expect((await inRequest(() => col.get('a')))?.data.n).toBe(2)
+  })
+
+  it('shares a load in flight between concurrent requests of one locale', async () => {
+    const loads: Array<string | undefined> = []
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const col = defineCollection({
+      name: 'dedupe',
+      localized: true,
+      defaultLocale: 'en',
+      load: async ({ locale }) => {
+        loads.push(locale)
+        await gate
+        return [{ slug: 'a', data: {} }]
+      },
+    })
+    const pending = [inRequest(() => col.all()), inRequest(() => col.all()), inRequest(() => col.all('fr'))]
+    release()
+    expect((await Promise.all(pending)).map(entries => entries.length)).toEqual([1, 1, 1])
+    expect(loads).toEqual(['en', 'fr'])
+  })
+
+  it('does not keep a failed load', async () => {
+    let loads = 0
+    const col = defineCollection({
+      name: 'flaky',
+      ttlMs: 60_000,
+      load: async () => {
+        if (++loads === 1)
+          throw new Error('upstream down')
+        return [{ slug: 'a', data: {} }]
+      },
+    })
+    await expect(inRequest(() => col.all())).rejects.toThrow('upstream down')
+    expect(await inRequest(() => col.all())).toHaveLength(1)
+  })
+
+  it('rejects a load that runs past timeoutMs and aborts its signal, even when the loader ignores it', async () => {
+    let seen: AbortSignal | undefined
+    const col = defineCollection({
+      name: 'slow',
+      timeoutMs: 20,
+      load: ({ signal }) => {
+        seen = signal
+        return new Promise(() => {})
+      },
+    })
+    await expect(inRequest(() => col.all())).rejects.toThrow('@prunellejs/content: collection "slow" loader took over 20 ms: raise timeoutMs, or make the source answer sooner.')
+    expect(seen?.aborted).toBe(true)
+  })
+
+  it('aborts the signal of a load in flight when the cache is cleared', async () => {
+    let seen: AbortSignal | undefined
+    const col = defineCollection({
+      name: 'reload',
+      load: ({ signal }) => {
+        seen = signal
+        return new Promise(() => {})
+      },
+    })
+    const pending = inRequest(() => col.all())
+    col.clearCache()
+    await expect(pending).rejects.toThrow('@prunellejs/content: collection "reload" load was cancelled: its cache was cleared.')
+    expect(seen?.aborted).toBe(true)
+  })
+
+  it('refuses a ttlMs or timeoutMs that is not a usable duration', () => {
+    expect(() => defineCollection({ name: 'x', timeoutMs: 0, load: () => [] })).toThrow('@prunellejs/content: collection "x" has timeoutMs 0: give a positive number of milliseconds.')
+    expect(() => defineCollection({ name: 'x', timeoutMs: Infinity, load: () => [] })).toThrow('@prunellejs/content: collection "x" has timeoutMs Infinity: give a positive number of milliseconds.')
+    expect(() => defineCollection({ name: 'x', ttlMs: -1, load: () => [] })).toThrow('@prunellejs/content: collection "x" has ttlMs -1: give 0 or a positive number of milliseconds.')
+    expect(() => defineCollection({ name: 'x', ttlMs: Number.NaN, load: () => [] })).toThrow('@prunellejs/content: collection "x" has ttlMs NaN: give 0 or a positive number of milliseconds.')
+    expect(() => defineCollection({ name: 'x', ttlMs: 0, timeoutMs: 1, load: () => [] })).not.toThrow()
+    expect(() => defineCollection({ name: 'x', ttlMs: Infinity, load: () => [] })).not.toThrow()
+  })
+
+  it('keeps the load that replaced a cancelled one', async () => {
+    let loads = 0
+    const col = defineCollection({
+      name: 'replaced',
+      ttlMs: 60_000,
+      load: async () => {
+        if (++loads === 1)
+          await new Promise(() => {})
+        return [{ slug: 'a', data: {} }]
+      },
+    })
+    const cancelled = inRequest(() => col.all())
+    col.clearCache()
+    const replacing = inRequest(() => col.all())
+    await expect(cancelled).rejects.toThrow('load was cancelled')
+    await replacing
+    await inRequest(() => col.all())
+    expect(loads).toBe(2)
   })
 })

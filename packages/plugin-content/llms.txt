@@ -22,7 +22,9 @@ Shared options:
 ## Caching (Loader-Backed Collections)
 
 - During `prunelle build` / prerendering: `load()` is cached per `(build, locale)` so it runs **once** across `paths()`, prerendered pages, and feeds.
-- At runtime: `load()` is cached per request (`currentRequest()?.ctx`), so layout, `load()`, and page share one fetch while the next request gets fresh data.
+- At runtime: `load()` is cached per request (`currentRequest()?.ctx`), so layout, `load()`, and page share one fetch while the next request gets fresh data. Requests arriving while a load of the same locale runs share it.
+- `ttlMs` keeps the entries of a finished load for every request that long, per locale (default `0`; `Infinity` until `clearCache()`); a failed load is not kept.
+- `load({ locale, signal })`: pass `signal` to `fetch()` or the database client. It aborts after `timeoutMs` (default `30000`) or on `clearCache()`, and the load then fails even if the loader ignores it. `ttlMs < 0` or a `timeoutMs` that is not a positive finite number throws at `defineCollection`.
 - Call `col.clearCache()` to drop cached entries.
 
 ## Collection & Entry API

@@ -99,7 +99,9 @@ export async function load({ params }: { params: { slug: string } }) {
 ### Caching & localization
 
 - **Build-time caching**: during `prunelle build`, `load()` runs **once per locale** and is shared across `paths()`, all prerendered pages, and RSS feeds.
-- **Per-request caching**: on a running server, `load()` is cached per incoming request — layouts, `load()`, and pages share a single fetch, while the next request reads fresh data from your CMS. Call `articles.clearCache()` to drop any cached entries manually.
+- **Per-request caching**: on a running server, `load()` is cached per incoming request — layouts, `load()`, and pages share a single fetch, while the next request reads fresh data from your CMS. Requests that arrive while a load of the same locale is running share it. Call `articles.clearCache()` to drop any cached entries manually.
+- **Keeping results**: `ttlMs: 60_000` lets every request reuse the entries of a finished load for a minute, per locale. A failed load is not kept, so the next request tries again.
+- **Timeouts**: `load({ locale, signal })` receives a signal to pass to `fetch()` or your database client. It aborts after `timeoutMs` (30 seconds by default) or when the cache is cleared, and the load then fails with a message naming the collection, even if the loader ignores the signal.
 - **Localized CMS entries**: set `localized: true` (and optionally `locales: ['en', 'fr']` for `prunelle check`). Your `load({ locale })` function can query the CMS for that locale directly, or return all locales with `locale` set on each item and Prunelle will filter to the requested locale automatically.
 
 ## Automatic `@prunellejs/images` optimization

@@ -82,6 +82,8 @@ export interface RenderMarkdownOptions {
 export interface CollectionLoadContext {
   /** Requested locale when `localized: true`; `undefined` otherwise. */
   readonly locale?: string | undefined
+  /** Aborted after `timeoutMs` or when the collection's cache is cleared: pass it to `fetch()` or the database client. */
+  readonly signal: AbortSignal
 }
 
 export interface LoadedEntryInput {
@@ -98,7 +100,7 @@ export interface LoadedEntryInput {
 }
 
 export type CollectionLoader = (
-  ctx?: CollectionLoadContext,
+  ctx: CollectionLoadContext,
 ) => LoadedEntryInput[] | Promise<LoadedEntryInput[]>
 
 export interface BaseCollectionOptions<TData = Record<string, unknown>> {
@@ -149,6 +151,10 @@ export interface LoaderCollectionOptions<TData = Record<string, unknown>> extend
   dir?: undefined
   /** Async or sync loader returning entries from a headless CMS, database, or API. */
   load: CollectionLoader
+  /** At runtime, how long every request reuses the entries of a finished load, per locale (default: 0, a load per request; `Infinity` keeps them until the cache is cleared). */
+  ttlMs?: number | undefined
+  /** How long a load may run before its signal aborts and the load fails (default: 30,000). */
+  timeoutMs?: number | undefined
 }
 
 export interface LoaderCollectionOptionsWithSchema<TData> extends Omit<LoaderCollectionOptions<TData>, 'schema'> {
