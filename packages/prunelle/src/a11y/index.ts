@@ -40,6 +40,8 @@ export interface A11yRouteReport {
   violations: A11yViolation[]
   passes: number
   incomplete: number
+  /** What axe could not decide (axe's `incomplete`), to check by hand: same shape as a violation. */
+  toCheck: A11yViolation[]
   pageErrors: string[]
 }
 
@@ -61,7 +63,7 @@ export interface A11yAuditOptions {
   routes?: readonly string[] | undefined
   /** Include static non-dynamic HTML routes even when prerendered routes exist. */
   includeAllStatic?: boolean | undefined
-  /** Axe WCAG tags to evaluate (default: `['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']`). */
+  /** Axe tags to evaluate (default: `['RGAAv4', 'wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']`, axe's RGAA rules plus WCAG 2.1 A and AA). */
   tags?: readonly string[] | undefined
   /** Chrome or Chromium executable path (forwarded to `testBrowser`). */
   browserPath?: string | undefined
@@ -80,7 +82,7 @@ export interface A11yPluginOptions {
   routes?: readonly string[] | undefined
   /** Include static non-dynamic HTML routes alongside prerendered routes (default: `false`). */
   includeAllStatic?: boolean | undefined
-  /** Axe WCAG tags to evaluate (default: `['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']`). */
+  /** Axe tags to evaluate (default: `['RGAAv4', 'wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']`, axe's RGAA rules plus WCAG 2.1 A and AA). */
   tags?: readonly string[] | undefined
   /** Default destination path for `prunelle a11y --draft` (default: `'src/routes/accessibilite.tsx'`). */
   declarationPath?: string | undefined
@@ -94,7 +96,7 @@ export interface A11yPluginOptions {
   timeout?: number | undefined
 }
 
-export const DEFAULT_AXE_TAGS: readonly string[] = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']
+export const DEFAULT_AXE_TAGS: readonly string[] = ['RGAAv4', 'wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']
 
 const AXE_SPECIFIER = 'axe-core'
 const CLI_KIT_SPECIFIER = '@kaynooo/cli-kit'
@@ -124,7 +126,7 @@ interface RawAxeViolation {
 interface RawAxeRunResult {
   violations: RawAxeViolation[]
   passes: number
-  incomplete: number
+  incomplete: RawAxeViolation[]
 }
 
 interface TestBrowserModule {
@@ -227,7 +229,7 @@ function mapAxeViolations(rawViolations: readonly RawAxeViolation[]): A11yViolat
     help: v.help,
     helpUrl: v.helpUrl,
     tags: Array.isArray(v.tags) ? v.tags.map(String) : [],
-    rgaa: rgaaCriteriaForAxeRule(v.id),
+    rgaa: rgaaCriteriaForAxeRule(v.id, Array.isArray(v.tags) ? v.tags : []),
     nodes: (Array.isArray(v.nodes) ? v.nodes : []).map(n => ({
       target: Array.isArray(n.target) ? n.target.map(String) : [],
       html: typeof n.html === 'string' ? n.html : '',
@@ -243,22 +245,23 @@ async function auditRoute(browser: BrowserTest, route: string, axeSource: string
     const runExpr = `(() => {
       if (!window.axe || typeof window.axe.run !== 'function')
         throw new Error('axe-core failed to initialize in page');
-      return window.axe.run(document, ${JSON.stringify({ runOnly: { type: 'tag', values: tags } })}).then((res) => ({
-        violations: res.violations.map((v) => ({
-          id: v.id,
-          impact: v.impact || 'moderate',
-          description: v.description,
-          help: v.help,
-          helpUrl: v.helpUrl,
-          tags: v.tags,
-          nodes: v.nodes.map((n) => ({
-            target: Array.isArray(n.target) ? n.target.map(String) : [],
-            html: n.html || '',
-            failureSummary: n.failureSummary || undefined,
-          })),
+      const toPlain = (v) => ({
+        id: v.id,
+        impact: v.impact || 'moderate',
+        description: v.description,
+        help: v.help,
+        helpUrl: v.helpUrl,
+        tags: v.tags,
+        nodes: v.nodes.map((n) => ({
+          target: Array.isArray(n.target) ? n.target.map(String) : [],
+          html: n.html || '',
+          failureSummary: n.failureSummary || undefined,
         })),
+      });
+      return window.axe.run(document, ${JSON.stringify({ runOnly: { type: 'tag', values: tags } })}).then((res) => ({
+        violations: res.violations.map(toPlain),
         passes: res.passes.length,
-        incomplete: res.incomplete.length,
+        incomplete: res.incomplete.map(toPlain),
       }));
     })()`
     const raw = await page.evaluate<RawAxeRunResult>(runExpr)
@@ -267,7 +270,8 @@ async function auditRoute(browser: BrowserTest, route: string, axeSource: string
       url: page.url,
       violations: mapAxeViolations(raw.violations),
       passes: raw.passes,
-      incomplete: raw.incomplete,
+      incomplete: raw.incomplete.length,
+      toCheck: mapAxeViolations(raw.incomplete),
       pageErrors: [...page.errors],
     }
   }
@@ -333,25 +337,31 @@ export function formatA11yReport(report: A11yAuditReport): string {
     return lines.join('\n')
   }
 
+  const rgaaOf = (v: A11yViolation): string => v.rgaa.length > 0 ? ` (RGAA ${v.rgaa.map(c => c.id).join(', ')})` : ''
+  const elements = (count: number): string => `${count} ${count === 1 ? 'element' : 'elements'}`
+  const details = (v: A11yViolation): void => {
+    lines.push(`      ${v.help}`)
+    const firstSelector = v.nodes[0]?.target.join(' > ')
+    if (firstSelector)
+      lines.push(`      Selector: ${firstSelector}`)
+    lines.push(`      Help: ${v.helpUrl}`)
+  }
   for (const r of report.routes) {
     if (r.violations.length === 0) {
       lines.push(`  ✓ ${r.route} (0 violations, ${r.passes} passes)`)
-      continue
     }
-    const routeNodes = r.violations.reduce((sum, v) => sum + v.nodes.length, 0)
-    const vWord = r.violations.length === 1 ? 'violation' : 'violations'
-    const eWord = routeNodes === 1 ? 'element' : 'elements'
-    lines.push(`  ✗ ${r.route} (${r.violations.length} ${vWord}, ${routeNodes} ${eWord})`)
+    else {
+      const routeNodes = r.violations.reduce((sum, v) => sum + v.nodes.length, 0)
+      lines.push(`  ✗ ${r.route} (${r.violations.length} ${r.violations.length === 1 ? 'violation' : 'violations'}, ${elements(routeNodes)})`)
+    }
     for (const v of r.violations) {
-      const rgaaSuffix = v.rgaa.length > 0 ? ` (RGAA ${v.rgaa.map(c => c.id).join(', ')})` : ''
-      const count = v.nodes.length
-      const elemWord = count === 1 ? 'element' : 'elements'
-      lines.push(`    [${v.impact}] ${v.id}${rgaaSuffix} — ${count} ${elemWord}`)
-      lines.push(`      ${v.help}`)
-      const firstSelector = v.nodes[0]?.target.join(' > ')
-      if (firstSelector)
-        lines.push(`      Selector: ${firstSelector}`)
-      lines.push(`      Help: ${v.helpUrl}`)
+      lines.push(`    [${v.impact}] ${v.id}${rgaaOf(v)} — ${elements(v.nodes.length)}`)
+      details(v)
+    }
+    // axe's `incomplete`: it found the elements but cannot tell whether they pass.
+    for (const v of r.toCheck) {
+      lines.push(`    to check by hand: ${v.id}${rgaaOf(v)}, ${elements(v.nodes.length)}`)
+      details(v)
     }
   }
 

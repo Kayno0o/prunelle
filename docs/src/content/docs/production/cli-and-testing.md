@@ -156,7 +156,7 @@ it('counts clicks', async () => {
 
 ## Accessibility audit & RGAA declaration (`a11y()`)
 
-The built-in `a11y()` plugin in `prunelle/config` adds `prunelle a11y`, which opens your rendered routes in Chromium via `testBrowser()`, runs `axe-core` (WCAG 2.0/2.1 A & AA), maps violations to French RGAA 4.1 criteria, and can draft an editable RGAA 4.1.2 accessibility declaration page:
+The built-in `a11y()` plugin in `prunelle/config` adds `prunelle a11y`, which opens your rendered routes in Chromium via `testBrowser()`, runs `axe-core` with its RGAA 4 rules (tag `RGAAv4`) and WCAG 2.0/2.1 A & AA, maps each violation to the RGAA 4.1 criterion axe-core names for it, lists what axe-core could not decide as "to check by hand", and can draft an editable RGAA 4.1.2 accessibility declaration page:
 
 ```bash
 bun add -d axe-core playwright-core

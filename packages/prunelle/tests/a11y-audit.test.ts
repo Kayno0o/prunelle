@@ -105,7 +105,9 @@ export default function Broken() {
         <button type="button"></button>
         {/* prunelle-ignore rgaa/form-label */}
         <input type="text" name="email" />
+        <p style="background-image: url(data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==)">Texte sur une image de fond</p>
       </main>
+      <p>Texte hors de tout repère</p>
     </>
   )
 }
@@ -124,13 +126,37 @@ export default function Broken() {
     expect(rgaaCriteriaForAxeRule('heading-order').map(c => c.id)).toEqual(['9.1'])
     expect(rgaaCriteriaForAxeRule('landmark-one-main').map(c => c.id)).toEqual(['9.2'])
     expect(rgaaCriteriaForAxeRule('label').map(c => c.id)).toEqual(['11.1'])
-    expect(rgaaCriteriaForAxeRule('link-name').map(c => c.id)).toContain('6.1')
-    expect(rgaaCriteriaForAxeRule('button-name').map(c => c.id)).toEqual(['7.1'])
+    expect(rgaaCriteriaForAxeRule('link-name').map(c => c.id)).toEqual(['6.2'])
+    expect(rgaaCriteriaForAxeRule('button-name').map(c => c.id)).toEqual(['11.9'])
     expect(rgaaCriteriaForAxeRule('aria-valid-attr-value').map(c => c.id)).toEqual(['7.1'])
     expect(rgaaCriteriaForAxeRule('frame-title').map(c => c.id)).toEqual(['2.1'])
     expect(rgaaCriteriaForAxeRule('td-headers-attr').map(c => c.id)).toEqual(['5.7'])
     expect(rgaaCriteriaForAxeRule('bypass').map(c => c.id)).toEqual(['12.7'])
     expect(rgaaCriteriaForAxeRule('meta-viewport').map(c => c.id)).toEqual(['10.4'])
+  })
+
+  it('maps every rule axe-core tags with an RGAA test to the criterion axe names, with its label', async () => {
+    expect(rgaaCriteriaForAxeRule('link-in-text-block').map(c => c.id)).toEqual(['10.6'])
+    expect(rgaaCriteriaForAxeRule('video-caption').map(c => c.id)).toEqual(['4.3'])
+    expect(rgaaCriteriaForAxeRule('th-has-data-cells').map(c => c.id)).toEqual(['5.7'])
+    expect(rgaaCriteriaForAxeRule('valid-lang').map(c => c.id)).toEqual(['8.8'])
+    expect(rgaaCriteriaForAxeRule('region').map(c => c.id)).toEqual(['9.2'])
+    expect(rgaaCriteriaForAxeRule('skip-link').map(c => c.id)).toEqual(['12.7'])
+    // A result's own tags win over the table, so a newer axe-core that moves a rule is followed.
+    expect(rgaaCriteriaForAxeRule('image-alt', ['wcag2a', 'RGAAv4', 'RGAA-1.1.1', 'RGAA-1.1.2', 'RGAA-1.2.1']).map(c => c.id)).toEqual(['1.1', '1.2'])
+
+    // Pinned to the axe-core installed here: an upgrade that moves a rule fails this until the table follows.
+    const axe = await import('axe-core') as unknown as { getRules: () => Array<{ ruleId: string, tags: string[] }> }
+    const drift: string[] = []
+    for (const rule of axe.getRules()) {
+      const fromAxe = [...new Set(rule.tags.filter(t => t.startsWith('RGAA-')).map(t => t.slice(5).split('.').slice(0, 2).join('.')))]
+      if (fromAxe.length === 0)
+        continue
+      const mapped = rgaaCriteriaForAxeRule(rule.ruleId)
+      if (mapped.map(c => c.id).join() !== fromAxe.join() || mapped.some(c => c.label === ''))
+        drift.push(`${rule.ruleId}: axe ${fromAxe.join(',')}, table ${mapped.map(c => c.id).join(',')}`)
+    }
+    expect(drift).toEqual([])
   })
 
   it('audits prerendered routes with axe-core in Chromium, reports clean vs broken routes with RGAA 4.1 criteria', async () => {
@@ -155,7 +181,16 @@ export default function Broken() {
     expect(imgViolation.nodes.length).toBe(1)
 
     const btnViolation = broken.violations.find(v => v.id === 'button-name')!
-    expect(btnViolation.rgaa.map(c => c.id)).toEqual(['7.1'])
+    expect(btnViolation.rgaa.map(c => c.id)).toEqual(['11.9'])
+
+    // axe's RGAA rules run too: content outside every landmark fails RGAA 9.2.
+    expect(report.tags).toContain('RGAAv4')
+    expect(broken.violations.find(v => v.id === 'region')!.rgaa.map(c => c.id)).toEqual(['9.2'])
+
+    // What axe cannot decide is reported to check by hand, not dropped.
+    const contrast = broken.toCheck.find(v => v.id === 'color-contrast')!
+    expect(contrast.rgaa.map(c => c.id)).toEqual(['3.2'])
+    expect(contrast.nodes.length).toBe(1)
 
     const labelViolation = broken.violations.find(v => v.id === 'label')!
     expect(labelViolation.rgaa.map(c => c.id)).toEqual(['11.1'])
@@ -164,7 +199,8 @@ export default function Broken() {
     expect(formatted).toContain('✓ / (0 violations')
     expect(formatted).toContain('✗ /broken')
     expect(formatted).toContain('RGAA 1.1')
-    expect(formatted).toContain('RGAA 7.1')
+    expect(formatted).toContain('RGAA 11.9')
+    expect(formatted).toContain('to check by hand: color-contrast (RGAA 3.2), 1 element')
     expect(formatted).toContain('RGAA 11.1')
   }, 60_000)
 
