@@ -121,7 +121,7 @@ Read `nodeEnv()` instead of `process.env.NODE_ENV` in server code. `prunelle bui
 
 In addition to `action()` and `defineEnv()`, `prunelle/server` exports small zero-dependency helpers shared with first-party plugins:
 
-- **Rate limiting**: `createRateLimitStore({ maxKeys?, maxHits? })` creates a standalone sliding-window store (`.limiter({ max, windowMs }).hit(key)` returns `0` when allowed or the seconds to wait). Inside plugins, prefer `api.rateLimiter()`.
+- **Rate limiting**: `createRateLimitStore({ maxKeys?, maxHits? })` creates a standalone sliding-window store (`.limiter({ max, windowMs }).hit(key)` returns `0` when allowed or the seconds to wait). Inside plugins, prefer `api.rateLimiter()`. A limit without its own `key` counts the client's network rather than its exact address: an IPv4 address without its port or `::ffff:` mapping, and for IPv6 the /64, since one host can use any of its 2^64 addresses. `rateLimitAddress(ip)` returns that key for a custom limiter.
 - **Standard Schema validation**: `validateSchema(schema, input)`, `validateSchemaSync(schema, input)`, `formatSchemaIssues(issues)`, and `formatIssuePath(issue)`.
 - **HTML & JSON escaping**: `raw(html)` marks trusted HTML for `innerHTML`, `esc(text)` and `escAttr(value)` escape HTML text/attributes, and `escJson(json)` makes JSON safe inside `<script>` tags.
 - **HTTP security**: `getClientIp`, `isHttpsRequest`, `isTrustedOrigin`, `verifyOrigin`, `safeRedirect`, `safeEqual`, `wantsJson`, and `readStringFields`.

@@ -11,6 +11,7 @@ import type { CompactSchemaOptions, JsonSchemaObject } from './schema'
 
 import { readFile, stat } from 'node:fs/promises'
 import { definePlugin } from 'prunelle/config'
+import { rateLimitKey } from 'prunelle/internal/server'
 import { isTrustedOrigin, nodeEnv, safeEqual } from 'prunelle/server'
 import { collectBudgetViolations, computeFootprint, formatMcpFootprint } from './footprint'
 import { createRpcDispatcher } from './rpc'
@@ -429,13 +430,6 @@ function extractBearerToken(request: Request): string | undefined {
   return token && token.length > 0 ? token : undefined
 }
 
-function resolveRateLimitKey(limit: RateLimit<RequestContext>, ctx: RequestContext): string {
-  const custom = limit.key?.(ctx)
-  if (custom !== undefined)
-    return `k:${custom}`
-  return ctx.ip !== undefined && ctx.ip !== '' ? `ip:${ctx.ip}` : 'ip:unknown'
-}
-
 function mcpTooManyRequests(retryAfter: number): Response {
   return Response.json(
     { ok: false, status: 429, error: 'Too many requests' },
@@ -522,7 +516,7 @@ export function mcp(options: McpOptions): PrunellePlugin {
       const postLimiter = rateLimit !== undefined ? api.rateLimiter(rateLimit) : undefined
       const consumePostTokens = postLimiter !== undefined && rateLimit !== undefined
         ? (ctx: RequestContext, count: number): Response | undefined => {
-            const key = resolveRateLimitKey(rateLimit, ctx)
+            const key = rateLimitKey(rateLimit, ctx)
             for (let i = 0; i < count; i++) {
               const retryAfter = postLimiter.hit(key)
               if (retryAfter > 0)

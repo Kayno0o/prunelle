@@ -11,7 +11,7 @@ import { ACTION_ERROR_COOKIE, hydrateActionErrorFlash } from '../src/server/acti
 import { signFormTimestamp, verifyActionProtection, verifyFormTimestamp } from '../src/server/action-protect'
 import { CookieStore } from '../src/server/cookies'
 import { acceptsHtml, wantsJson } from '../src/server/http'
-import { createRateLimitStore, hitFor } from '../src/server/rate-limit'
+import { createRateLimitStore, hitFor, rateLimitAddress, rateLimitKey } from '../src/server/rate-limit'
 import { readStringFields } from '../src/server/request-body'
 import { inlineStyleHashes, injectMetaCsp, isTrustedOrigin, verifyOrigin } from '../src/server/security'
 import { testApp } from '../src/test/index'
@@ -465,6 +465,40 @@ describe('Issue #56 — action rate-limit ordering, URL-bound _pru_ts, header ca
     }
     finally {
       await app.app.dispose?.()
+    }
+  })
+
+  it.each([
+    ['an IPv4 address', '203.0.113.9', '203.0.113.9'],
+    ['an IPv4 address with its port', '203.0.113.9:51234', '203.0.113.9'],
+    ['an IPv4-mapped IPv6 address', '::ffff:203.0.113.9', '203.0.113.9'],
+    ['a full IPv6 address', '2001:0db8:0001:0002:aaaa:bbbb:cccc:dddd', '2001:db8:1:2::/64'],
+    ['a compressed IPv6 address', '2001:db8::5', '2001:db8:0:0::/64'],
+    ['a compressed IPv6 address with a long tail', '2001:db8:1::2:3:4:5', '2001:db8:1:0::/64'],
+    ['an address that is all tail', '::1', '0:0:0:0::/64'],
+    ['a bracketed IPv6 address with a port and a zone', '[fe80::1%eth0]:8080', 'fe80:0:0:0::/64'],
+    ['a NAT64 address with a dotted ending', '64:ff9b::203.0.113.9', '64:ff9b:0:0::/64'],
+    ['a dotted ending that pulls the tail into the network', '1::2:3:4:5:6.7.8.9', '1:0:2:3::/64'],
+    ['an address with two ::', 'a:b:c:d::e::f', 'a:b:c:d::e::f'],
+    ['too few groups and no ::', '1:2:3', '1:2:3'],
+    ['something that is not an address', 'a:b::c::d', 'a:b::c::d'],
+    ['a group that is not hexadecimal', '2001:zz::1', '2001:zz::1'],
+  ])('rateLimitAddress counts %s as one client', (_, ip, expected) => {
+    expect(rateLimitAddress(ip)).toBe(expected)
+  })
+
+  it('counts every address of one IPv6 /64 against the same limit', () => {
+    const store = createRateLimitStore()
+    try {
+      const limiter = store.limiter({ max: 1, windowMs: 60_000 })
+      const limit = { max: 1, windowMs: 60_000 }
+      expect(hitFor(limiter, limit, { ip: '2001:db8:1:2::a' })).toBe(0)
+      expect(hitFor(limiter, limit, { ip: '2001:db8:1:2:ffff::b' })).toBeGreaterThan(0)
+      expect(hitFor(limiter, limit, { ip: '2001:db8:1:3::a' })).toBe(0)
+      expect(rateLimitKey(limit, { ip: '203.0.113.9:443' })).toBe('ip:203.0.113.9')
+    }
+    finally {
+      store.close()
     }
   })
 

@@ -141,16 +141,44 @@ export function tooManyRequests(retryAfter: number): Response {
 
 let warnedMissingIp = false
 
-/** Counts `ctx` against `limiter` by the limit's key, else the client address; returns 0 or the seconds to wait. */
-export function hitFor<Ctx extends { ip?: string | undefined }>(limiter: RateLimiter, limit: RateLimit<Ctx>, ctx: Ctx): number {
+const BRACKETED_RE = /^\[([^\]]+)\](?::\d+)?$/
+const IPV4_PORT_RE = /^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/
+const MAPPED_IPV4_RE = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i
+const HEXTET_RE = /^[\da-f]{1,4}$/i
+
+/** The address a rate limit counts: an IPv4 address without its port or its `::ffff:` mapping, or the /64 network of an IPv6 address, any of whose 2^64 addresses one host may use. */
+export function rateLimitAddress(ip: string): string {
+  const bare = BRACKETED_RE.exec(ip)?.[1] ?? IPV4_PORT_RE.exec(ip)?.[1] ?? ip
+  const addr = MAPPED_IPV4_RE.exec(bare)?.[1] ?? bare
+  const halves = addr.split('::')
+  if (!addr.includes(':') || halves.length > 2)
+    return addr
+  const head = halves[0] === '' ? [] : halves[0]!.split(':')
+  const tail = halves[1] ? halves[1].split(':') : []
+  // A dotted IPv4 ending holds the last two groups.
+  const tailGroups = tail.length + (tail.at(-1)?.includes('.') === true ? 1 : 0)
+  const zeros = halves.length === 2 ? 8 - head.length - tailGroups : 0
+  const groups = [...head, ...Array.from({ length: Math.max(0, zeros) }, () => '0'), ...tail].slice(0, 4)
+  if (groups.length < 4 || !groups.every(g => HEXTET_RE.test(g)))
+    return addr
+  return `${groups.map(g => Number.parseInt(g, 16).toString(16)).join(':')}::/64`
+}
+
+/** The key `limit` counts `ctx` under: the limit's own `key`, else the client's network (`rateLimitAddress`), else one shared fallback that warns in production. */
+export function rateLimitKey<Ctx extends { ip?: string | undefined }>(limit: RateLimit<Ctx>, ctx: Ctx): string {
   const custom = limit.key?.(ctx)
   if (custom !== undefined)
-    return limiter.hit(`k:${custom}`)
+    return `k:${custom}`
   if (ctx.ip !== undefined && ctx.ip !== '')
-    return limiter.hit(`ip:${ctx.ip}`)
+    return `ip:${rateLimitAddress(ctx.ip)}`
   if (!warnedMissingIp && nodeEnv() === 'production') {
     warnedMissingIp = true
     console.warn('prunelle: rateLimit ran with no client IP (ctx.ip is undefined); configure trustProxy in prunelle.config.ts or pass remoteIp to app.handle() so callers do not share one fallback bucket.')
   }
-  return limiter.hit('ip:unknown')
+  return 'ip:unknown'
+}
+
+/** Counts `ctx` against `limiter` under `rateLimitKey`; returns 0 or the seconds to wait. */
+export function hitFor<Ctx extends { ip?: string | undefined }>(limiter: RateLimiter, limit: RateLimit<Ctx>, ctx: Ctx): number {
+  return limiter.hit(rateLimitKey(limit, ctx))
 }

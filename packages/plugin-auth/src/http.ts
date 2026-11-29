@@ -3,7 +3,7 @@
 import type { PluginRouteOptions, ServerPluginAPI } from 'prunelle/config'
 import type { RateLimiter, RequestContext, TrustProxy } from 'prunelle/server'
 import type { AuthFormMessage } from './form-messages'
-import { getClientIp, readStringFields, safeRedirect, wantsJson } from 'prunelle/server'
+import { getClientIp, rateLimitAddress, readStringFields, safeRedirect, wantsJson } from 'prunelle/server'
 import { normalizeEmail } from './store'
 
 export function fail(ctx: RequestContext, status: number, error: string): Response {
@@ -151,7 +151,7 @@ export function authLimits(limiter: RateLimiter | undefined, getTrustProxy: () =
     return refused
   }
   return {
-    limitIp: (ctx, scope) => limitKey(ctx, `${scope}:ip:${resolveClientIp(ctx, getTrustProxy())}`),
+    limitIp: (ctx, scope) => limitKey(ctx, `${scope}:ip:${rateLimitAddress(resolveClientIp(ctx, getTrustProxy()))}`),
     limitEmail(ctx, scope, email) {
       const normalized = normalizeEmail(email ?? '')
       return normalized ? limitKey(ctx, `${scope}:email:${normalized}`) : undefined

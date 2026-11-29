@@ -390,6 +390,12 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
         currentIp = '203.0.113.11'
         const a3 = await app2.post('/auth/signin', { email: 'p3@example.com', password: 'x' }, { 'x-forwarded-for': '198.51.100.1' })
         expect(a3.status).toBe(401) // New ctx.ip gets its own bucket!
+
+        // Two addresses of one IPv6 /64 are one client
+        currentIp = '2001:db8:1:2::a'
+        expect((await app2.post('/auth/signin', { email: 'p4@example.com', password: 'x' })).status).toBe(401)
+        currentIp = '2001:db8:1:2:ffff::b'
+        expect((await app2.post('/auth/signin', { email: 'p5@example.com', password: 'x' })).status).toBe(429)
       }
       finally {
         authCtxIp.dispose()

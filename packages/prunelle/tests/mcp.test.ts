@@ -243,6 +243,18 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
     expect((await ping(tight)).status).toBe(200)
     expect((await ping(tight)).status).toBe(429)
 
+    let ip = '2001:db8:1:2::a'
+    const injectIp = { name: 'inject-ip', server(api: { use: (mw: (ctx: Record<string, unknown>, next: () => Promise<Response>) => Promise<Response>) => void }) {
+      api.use(async (ctx, next) => {
+        ctx.ip = ip
+        return next()
+      })
+    } }
+    const perNetwork = await testApp({ root: fixtureDir, outDir: 'dist-rate-limit', prebuilt: true, plugins: [injectIp as never, mcp({ token: key, tools, rateLimit: { max: 1, windowMs: 60_000 } })] })
+    expect((await ping(perNetwork)).status).toBe(200)
+    ip = '2001:db8:1:2:ffff::b'
+    expect((await ping(perNetwork)).status).toBe(429)
+
     const off = await testApp({ root: fixtureDir, outDir: 'dist-rate-limit', prebuilt: true, plugins: [mcp({ token: key, tools, rateLimit: false })] })
     for (let i = 0; i < 121; i++)
       expect((await ping(off)).status).toBe(200)
