@@ -44,6 +44,8 @@ export interface RouteManifestEntry {
   /** The route, a layout or a component it renders imports `<Region>`. */
   usesRegion?: boolean | undefined
   prerender?: boolean | undefined
+  /** Prerendered only because `autoPrerender` found it static, so the build may render it at request time instead. */
+  autoPrerender?: boolean | undefined
   /** Route response cache policy from `export const cache = ...`. */
   cache?: RouteCacheSpec | undefined
   /** True when static analysis proves the page reads nothing from the request or clock. */
@@ -293,6 +295,7 @@ export function buildRouteEntries(options: {
       usesRenderContext,
       usesRegion,
       prerender: analysis?.hasPrerender || options.isStatic || autoPre,
+      ...(autoPre && analysis?.hasPrerender !== true && !options.isStatic ? { autoPrerender: true } : {}),
       ...(cache !== undefined ? { cache } : {}),
       ...(cacheable ? { cacheable: true } : {}),
     }

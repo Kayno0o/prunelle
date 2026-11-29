@@ -343,4 +343,84 @@ describe('public form action protection end-to-end (#5)', () => {
     expect(unguarded[0]).toContain('publicOpen')
     expect(unguarded[0]).toContain('protect')
   })
+
+  it('refuses in checkAppForms a minTime form on a prerendered or cached page, whose signed timestamp would be rendered once', async () => {
+    const dir = appWith({
+      'src/actions/forms.ts': `
+        import { action } from 'prunelle/server'
+        export const timed = action(async () => 'timed', { protect: { minTime: 1500 } })
+        export const trapped = action(async () => 'trapped', { protect: { honeypot: true } })
+      `,
+      'src/routes/static.tsx': `
+        import { timed, trapped } from '../actions/forms'
+        export const prerender = true
+        export default function Static() {
+          return <main><form action={timed} method="post"><button>Send</button></form><form action={trapped} method="post"><button>Trap</button></form></main>
+        }
+      `,
+      'src/routes/news/_layout.tsx': `
+        import type { JSX } from 'prunelle'
+        import { timed } from '../../actions/forms'
+        export default function Layout(props: { children: JSX.Element }) {
+          return <div>{props.children}<form action={timed} method="post"><button>Subscribe</button></form></div>
+        }
+      `,
+      'src/routes/news/index.tsx': `
+        export const cache = '5m'
+        export default function News() { return <main>News</main> }
+      `,
+      'src/routes/live.tsx': `
+        import { timed } from '../actions/forms'
+        export default function Live() {
+          return <main><form action={timed} method="post"><button>Send</button></form></main>
+        }
+      `,
+    })
+
+    const routesDir = join(dir, 'src/routes')
+    const routeFiles = walkRoutes(routesDir).sort()
+    const graph = new ModuleGraph(dir)
+    for (const f of routeFiles)
+      graph.load(f)
+
+    const result = await checkAppForms({ root: dir, routesDir, routeFiles, graph })
+    expect(result.errors).toHaveLength(2)
+    expect(result.errors[0]).toStartWith('src/routes/news/_layout.tsx:')
+    expect(result.errors[0]).toContain('[action/min-time-frozen] Form bound to action "timed" uses protect.minTime on src/routes/news/index.tsx, which exports cache')
+    expect(result.errors[1]).toStartWith('src/routes/static.tsx:')
+    expect(result.errors[1]).toContain('[action/min-time-frozen] Form bound to action "timed" uses protect.minTime on src/routes/static.tsx, which exports prerender = true')
+  })
+
+  const timedFormApp = (): string => appWith({
+    'src/actions/forms.ts': `
+      import { action } from 'prunelle/server'
+      export const timed = action(async () => 'timed', { protect: { minTime: 1500 } })
+    `,
+    'src/routes/index.tsx': `
+      import { timed } from '../actions/forms'
+      export default function Home() {
+        return <main><form action={timed} method="post"><button>Send</button></form></main>
+      }
+    `,
+    'src/routes/about.tsx': `
+      export default function About() { return <main>About</main> }
+    `,
+  })
+
+  it('renders a minTime form page at request time instead of auto-prerendering it', async () => {
+    await using app = await testApp({ root: timedFormApp(), autoPrerender: true })
+    const routes = app.manifest?.routes ?? []
+    expect(routes.find(r => r.path === '/')?.prerender).toBe(false)
+    expect(routes.find(r => r.path === '/')?.prerendered).toBeUndefined()
+    expect(routes.find(r => r.path === '/about')?.prerendered).toEqual({ '/about': 'prerendered/about/index.html' })
+    const token = async (): Promise<string | undefined> => /name="_pru_ts" value="([^"]+)"/.exec(await (await app.get('/')).text())?.[1]
+    const first = await token()
+    await Bun.sleep(5)
+    expect(await token()).not.toBe(first)
+  })
+
+  it('refuses a static export of a page holding a minTime form', async () => {
+    const { build } = await import('../src/build/index')
+    await expect(build({ root: timedFormApp(), static: true, minify: false })).rejects.toThrow('prunelle build --static: "/" renders a form whose action uses protect.minTime')
+  })
 })

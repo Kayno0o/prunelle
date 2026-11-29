@@ -453,19 +453,18 @@ function buildMiddlewareLookup(routesDir: string, routeFiles: readonly string[],
     })
   }
 
-  const isOnPublicPage = (file: string): boolean => {
+  // Every page that renders `file`, through imports and through the layouts above it.
+  const pagesRendering = (file: string): string[] => {
     const seen = new Set<string>([file])
     const queue = [file]
     for (let i = 0; i < queue.length; i++) {
-      const cur = queue[i]!
-      if (pageRouteSet.has(cur) && !hasAncestorMiddleware(cur)) return true
-      for (const parent of importers.get(cur) ?? [])
+      for (const parent of importers.get(queue[i]!) ?? [])
         if (!seen.has(parent)) { seen.add(parent); queue.push(parent) }
     }
-    return false
+    return queue.filter(cur => pageRouteSet.has(cur))
   }
 
-  return { hasAncestorMiddleware, isOnPublicPage }
+  return { hasAncestorMiddleware, pagesRendering }
 }
 
 function checkFormAgainstAction(
@@ -527,6 +526,18 @@ function checkFormAgainstAction(
   }
 }
 
+/** A `protect.minTime` form on a prerendered or cached page: its signed `_pru_ts` is rendered once and handed to every visitor. */
+function frozenTimestampErrors(form: CollectedForm, pages: readonly string[], graph: ModuleGraph, loc: string, relOf: (file: string) => string): string[] {
+  const errors: string[] = []
+  for (const page of pages) {
+    const analysis = graph.analyses.get(page)
+    const frozenBy = analysis?.hasPrerender === true ? 'prerender = true' : analysis?.cache !== undefined ? 'cache' : undefined
+    if (frozenBy === undefined) continue
+    errors.push(formatDiagnostic(loc, `[action/min-time-frozen] Form bound to action "${form.action.exportName}" uses protect.minTime on ${relOf(page)}, which exports ${frozenBy}: its signed timestamp is rendered once for every visitor, so bots pass minTime at once and every submit is refused 24 h after the render. Remove ${frozenBy === 'cache' ? 'the cache export' : 'prerender = true'} from ${relOf(page)}, or drop minTime and keep honeypot and rateLimit.`, 'error'))
+  }
+  return errors
+}
+
 /** Checks every `<form action={fn}>` across the app against its action's schema and public protection config. */
 export async function checkAppForms(input: FormCheckInput): Promise<FormCheckResult> {
   const { root, routesDir, routeFiles, graph, sources } = input
@@ -534,7 +545,7 @@ export async function checkAppForms(input: FormCheckInput): Promise<FormCheckRes
   const warnings: string[] = []
   const moduleCache = new Map<string, Record<string, unknown> | null>()
   const warnedVendors = new Set<string>()
-  const { hasAncestorMiddleware, isOnPublicPage } = buildMiddlewareLookup(routesDir, routeFiles, graph)
+  const { hasAncestorMiddleware, pagesRendering } = buildMiddlewareLookup(routesDir, routeFiles, graph)
 
   const sourceOf = (file: string): string => sources?.get(file) ?? graph.source(file)
   const locAt = (targetFile: string, offset: number): string => formatLoc(relPosix(root, targetFile), sourceOf(targetFile), offset)
@@ -544,13 +555,16 @@ export async function checkAppForms(input: FormCheckInput): Promise<FormCheckRes
     const forms = collectModuleForms(file, analysis, graph)
     if (forms.length === 0) continue
 
-    const publicPage = isOnPublicPage(file)
+    const pages = pagesRendering(file)
+    const publicPage = pages.some(page => !hasAncestorMiddleware(page))
     for (const form of forms) {
       const mod = await loadActionModule(form.action.file, moduleCache)
       const act = mod?.[form.action.exportName]
       if (!isServerAction(act)) continue
 
       checkFormAgainstAction(form, act, locAt, warnedVendors, errors, warnings)
+      if (act.protect?.minTime !== undefined)
+        errors.push(...frozenTimestampErrors(form, pages, graph, locAt(form.file, form.offset), page => relPosix(root, page)))
 
       if (publicPage && !hasAncestorMiddleware(form.action.file) && act.protect === undefined && act.rateLimit === undefined)
         warnings.push(formatDiagnostic(locAt(form.file, form.offset), `[action/unguarded-public-form] Public form action "${form.action.exportName}" has no protection: add { protect: { rateLimit, honeypot, minTime } } to action() or guard it with _middleware.ts.`, 'warning'))

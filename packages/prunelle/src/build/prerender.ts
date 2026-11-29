@@ -2,8 +2,9 @@
 
 import type { PrunellePlugin } from '../plugins/index'
 import type { RouteManifestEntry } from './manifest'
-import { mkdirSync, writeFileSync } from 'node:fs'
-import { dirname, extname, resolve } from 'node:path'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, extname, join, resolve } from 'node:path'
+import { FORM_TIMESTAMP_FIELD } from '../server/action-protect'
 import { prerenderOrigin } from '../server/prerendered'
 import { decodeRequestPath } from '../server/request-path'
 import { inlineStyleHashes, injectMetaCsp } from '../server/security'
@@ -114,6 +115,57 @@ export function pageFailure(head: string, error: unknown): Error {
   return new Error(`${head}: ${error.message}${frames}`, { cause: error })
 }
 
+const TIMESTAMP_INPUT = `name="${FORM_TIMESTAMP_FIELD}"`
+
+interface RenderTask {
+  route: RouteManifestEntry
+  url: string
+  relOut?: string | undefined
+  hashes?: string[] | undefined
+  /** The page holds a `protect.minTime` form, whose token must be signed per request. */
+  signsTimestamp?: boolean | undefined
+}
+
+/** The URLs to render for each route: its own path, or what its `paths()` and the plugins' `prerenderPaths` return. */
+async function planRoutes(options: PrerenderOptions, modules: Record<string, unknown> | undefined): Promise<{ route: RouteManifestEntry, tasks: RenderTask[] }[]> {
+  const routePlans: { route: RouteManifestEntry, tasks: RenderTask[] }[] = []
+  for (const route of options.routes) {
+    let urls: string[] = []
+    let hasPathsFn = false
+    if (!route.path.includes(':') && !route.path.includes('*')) {
+      urls = [route.path]
+    }
+    else {
+      const mod = modules?.[route.file] as { paths?: () => Promise<string[]> | string[] } | undefined ?? {}
+      if (typeof mod.paths === 'function') {
+        hasPathsFn = true
+        const returned: unknown = await mod.paths()
+        assertPathUrls(returned, route.file)
+        urls = returned
+      }
+      else {
+        console.warn(`prunelle build${options.isStatic ? ' --static' : ''}: skipping dynamic route "${route.path}" (${route.file}) because it does not export a paths() function.`)
+      }
+    }
+
+    for (const plugin of options.plugins) {
+      if (plugin.prerenderPaths !== undefined && (urls.length > 0 || hasPathsFn))
+        urls = await runPluginHook(plugin, 'prerenderPaths', () => plugin.prerenderPaths!(urls, route))
+    }
+
+    urls = [...new Set(urls.map(normalizePrerenderUrl))]
+
+    if (urls.length === 0) {
+      if (hasPathsFn)
+        route.prerendered = {}
+      continue
+    }
+
+    routePlans.push({ route, tasks: urls.map(url => ({ route, url })) })
+  }
+  return routePlans
+}
+
 /** Renders every route to HTML, records `route.prerendered`, and returns the server and entry the pages were rendered with. */
 export async function prerender(options: PrerenderOptions) {
   const { root, outDir, prerenderDir, isStatic } = options
@@ -128,49 +180,8 @@ export async function prerender(options: PrerenderOptions) {
   const origin = prerenderOrigin(options.site)
   mkdirSync(prerenderDir, { recursive: true })
 
-  interface RenderTask {
-    url: string
-    relOut?: string | undefined
-    hashes?: string[] | undefined
-  }
-  const routePlans: { route: RouteManifestEntry, tasks: RenderTask[] }[] = []
-
   try {
-    for (const route of options.routes) {
-      let urls: string[] = []
-      let hasPathsFn = false
-      if (!route.path.includes(':') && !route.path.includes('*')) {
-        urls = [route.path]
-      }
-      else {
-        const mod = entry?.modules[route.file] as { paths?: () => Promise<string[]> | string[] } | undefined ?? {}
-        if (typeof mod.paths === 'function') {
-          hasPathsFn = true
-          const returned: unknown = await mod.paths()
-          assertPathUrls(returned, route.file)
-          urls = returned
-        }
-        else {
-          console.warn(`prunelle build${isStatic ? ' --static' : ''}: skipping dynamic route "${route.path}" (${route.file}) because it does not export a paths() function.`)
-        }
-      }
-
-      for (const plugin of options.plugins) {
-        if (plugin.prerenderPaths !== undefined && (urls.length > 0 || hasPathsFn))
-          urls = await runPluginHook(plugin, 'prerenderPaths', () => plugin.prerenderPaths!(urls, route))
-      }
-
-      urls = [...new Set(urls.map(normalizePrerenderUrl))]
-
-      if (urls.length === 0) {
-        if (hasPathsFn)
-          route.prerendered = {}
-        continue
-      }
-
-      routePlans.push({ route, tasks: urls.map(url => ({ url })) })
-    }
-
+    const routePlans = await planRoutes(options, entry?.modules)
     const allTasks = routePlans.flatMap(plan => plan.tasks)
     let nextIdx = 0
     let failed = false
@@ -196,6 +207,14 @@ export async function prerender(options: PrerenderOptions) {
         mkdirSync(dirname(absOut), { recursive: true })
         if ((ct ?? '').toLowerCase().includes('text/html')) {
           const html = await res.text()
+          if (html.includes(TIMESTAMP_INPUT)) {
+            if (task.route.autoPrerender === true) {
+              task.signsTimestamp = true
+              continue
+            }
+            failed = true
+            throw new Error(`prunelle build${isStatic ? ' --static' : ''}: "${u}" renders a form whose action uses protect.minTime, so its signed timestamp would be fixed at build time: every submit is refused 24 h later and bots pass minTime at once. Serve the page from the server${isStatic ? ' instead of a static export' : ' (drop prerender = true)'}, or drop minTime and keep honeypot and rateLimit.`)
+          }
           writeFileSync(absOut, isStatic ? injectMetaCsp(html, res.headers.get('content-security-policy')) : html)
           const hashes = inlineStyleHashes(html)
           if (hashes.length > 0)
@@ -212,6 +231,16 @@ export async function prerender(options: PrerenderOptions) {
     await Promise.all(Array.from({ length: workers }, () => runWorker()))
 
     for (const { route, tasks } of routePlans) {
+      if (tasks.some(task => task.signsTimestamp === true)) {
+        // A protect.minTime form signs its timestamp on each request: the whole route renders at request time.
+        for (const task of tasks) {
+          if (task.relOut !== undefined)
+            rmSync(join(outDir, task.relOut), { force: true })
+        }
+        route.prerender = false
+        route.autoPrerender = undefined
+        continue
+      }
       const map: Record<string, string> = {}
       const styleHashes: Record<string, string[]> = {}
       for (const task of tasks) {
