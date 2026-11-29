@@ -402,21 +402,6 @@ export function getClientIp(request: Request, trustProxy: TrustProxy = false, re
   return remoteIp || undefined
 }
 
-const sha256 = (text: string): Buffer => new Bun.CryptoHasher('sha256').update(text).digest()
-
-/**
- * Compares two secrets (tokens, MACs, OAuth states) in constant time: both are hashed first, so neither their content nor their length shows in the timing.
- * The digests are XORed byte by byte rather than passed to `node:crypto`, which would add 2 MB to the server's RSS.
- */
-export function safeEqual(a: string, b: string): boolean {
-  const x = sha256(a)
-  const y = sha256(b)
-  let diff = 0
-  for (let i = 0; i < x.length; i++)
-    diff |= x[i]! ^ y[i]!
-  return diff === 0
-}
-
 /** `target` trimmed when it is a path on this site, else `fallback`: an absolute or protocol-relative URL, a backslash or a control character is refused. */
 export function safeRedirect(target: string | null | undefined, fallback = '/'): string {
   const path = target?.trim()

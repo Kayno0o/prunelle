@@ -3,18 +3,9 @@
 import type { ActionContext } from './action'
 import type { RateLimit } from './rate-limit'
 import { getAppContext } from '../plugins/context'
-import { appSecret, deriveKey } from './app-secret'
+import { appSecret, deriveKey, safeEqual } from './app-secret'
 import { nodeEnv } from './env'
 import { assertRateLimit } from './rate-limit'
-
-function constantTimeEqual(a: string, b: string): boolean {
-  const x = new Bun.CryptoHasher('sha256').update(a).digest()
-  const y = new Bun.CryptoHasher('sha256').update(b).digest()
-  let diff = 0
-  for (let i = 0; i < x.length; i++)
-    diff |= x[i]! ^ y[i]!
-  return diff === 0
-}
 
 export const DEFAULT_HONEYPOT_FIELD = '_pru_hp'
 export const FORM_TIMESTAMP_FIELD = '_pru_ts'
@@ -105,7 +96,7 @@ export function verifyFormTimestamp(
   if (!DIGITS_RE.test(tsStr))
     return { ok: false, reason: 'Invalid form timestamp' }
   const expected = timestampSignature(timestampPayload(tsStr, actionUrl))
-  if (!constantTimeEqual(sig, expected))
+  if (!safeEqual(sig, expected))
     return { ok: false, reason: 'Invalid form timestamp' }
   const ts = Number(tsStr)
   if (!Number.isFinite(ts))
