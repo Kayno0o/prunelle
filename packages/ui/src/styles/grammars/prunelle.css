@@ -220,6 +220,17 @@
       }
     }
   }
+  /* @part: checkbox */
+  @media (forced-colors: active) {
+    :root [data-ui="checkbox"] input[type="checkbox"] {
+      border: 1.5px solid ButtonText;
+      background: Canvas;
+      &:checked { border-color: Highlight; background: Highlight; }
+      &:checked::after { border-color: HighlightText; }
+      &:disabled { border-color: GrayText; }
+      &:disabled:checked { border-color: GrayText; background: GrayText; }
+    }
+  }
 
   /* The eye. A shut eye is its lower lid, a curve painted as the control's background; opening it fades the lid, grows the almond (::before) to full height and shows the pupil (::after), an upright oval. */
   [data-ui="radio-group"] input[type="radio"],
@@ -281,6 +292,20 @@
       &:disabled { cursor: not-allowed; }
     }
   }
+  /* @part: radio-group */
+  @media (forced-colors: active) {
+    :root [data-ui="radio-group"] input[type="radio"] {
+      border: 1.5px solid ButtonText;
+      border-radius: 50%;
+      background: Canvas;
+      &::before { display: none; }
+      &::after { inline-size: 50%; block-size: 50%; background: HighlightText; }
+      &:checked { border-color: Highlight; background: Highlight; }
+      &:checked::after { opacity: 1; transform: none; }
+      &:disabled { border-color: GrayText; }
+      &:disabled:checked { border-color: GrayText; background: GrayText; }
+    }
+  }
 
   /* Switch: the input is the visible track (and carries base.css's focus-visible ring), the track part its sliding eye knob. */
   [data-ui="switch"] {
@@ -331,6 +356,36 @@
   [data-ui="switch"] input:checked + [data-part="track"] {
     inset-inline-start: 18px;
     &::after { inset-inline-start: auto; transform: scaleY(var(--ui-lid)); }
+  }
+  /* @part: switch */
+  @media (forced-colors: active) {
+    :root [data-ui="switch"] input[type="checkbox"] {
+      border: 1.5px solid ButtonText;
+      background: Canvas;
+      &:checked { border-color: Highlight; background: Highlight; }
+      &:disabled { border-color: GrayText; }
+      &:disabled:checked { border-color: GrayText; background: GrayText; }
+    }
+    :root [data-ui="switch"] [data-part="track"] {
+      border: 1.5px solid ButtonText;
+      background: Canvas;
+      &::before { display: none; }
+      &::after { inline-size: 6px; block-size: 6px; border-radius: 50%; opacity: 1; transform: none; background: ButtonText; }
+    }
+    :root [data-ui="switch"] input:checked + [data-part="track"] {
+      border-color: HighlightText;
+      background: Highlight;
+      &::after { background: HighlightText; }
+    }
+    :root [data-ui="switch"] input:disabled + [data-part="track"] {
+      border-color: GrayText;
+      &::after { background: GrayText; }
+    }
+    :root [data-ui="switch"] input:disabled:checked + [data-part="track"] {
+      border-color: Canvas;
+      background: GrayText;
+      &::after { background: Canvas; }
+    }
   }
 
   /* Progress: the native bar stays for assistive tech and the eye shows it. */
