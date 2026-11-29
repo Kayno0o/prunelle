@@ -685,7 +685,7 @@ describe('Box 21 — Dialog, Drawer, Field, DataTable search & CommandPalette la
       expect(arrowSpan).toBeTruthy()
       expect(arrowSpan.textContent).toContain('↑')
 
-      expect(t.host.querySelector('td[data-part="select-col"] input')?.getAttribute('aria-label')).toBe('Sélectionner la ligne 1')
+      expect(t.host.querySelector('td[data-part="select-col"] input')?.getAttribute('aria-label')).toBe('Sélectionner la ligne A')
       expect(t.host.textContent).toContain('Précédent')
       expect(t.host.textContent).toContain('Suivant')
       expect(c.host.querySelector('[data-part="input"]')?.getAttribute('aria-label')).toBe('Rechercher une action')
@@ -935,6 +935,101 @@ describe('#111 toasts stay readable and keep keyboard focus', () => {
       toastApi.clear()
       t.dispose()
       input.remove()
+    }
+  })
+})
+
+describe('#114 DataTable keeps focus, says what changed and names its rows', () => {
+  const rows = [
+    { id: 'u1', name: 'Alice', city: 'Lyon' },
+    { id: 'u2', name: 'Bob', city: 'Nantes' },
+    { id: 'u3', name: 'Chloé', city: 'Lille' },
+  ]
+  const columns = [{ key: 'name', label: 'Name' }, { key: 'city', label: 'City' }]
+
+  it('moves focus to the other pager button when the focused one disables itself', () => {
+    const t = mountInBody(() => uiMods.DataTable!({ rows: [...rows, { id: 'u4', name: 'Dan', city: 'Brest' }], columns, pageSize: 1 }))
+    try {
+      const buttons = [...t.host.querySelectorAll<HTMLButtonElement>('[data-part="pagination"] button')]
+      const prev = buttons[0]!
+      const next = buttons[1]!
+      next.focus()
+      next.click()
+      next.click()
+      expect(document.activeElement).toBe(next)
+      next.click()
+      expect(document.activeElement).toBe(prev)
+      prev.click()
+      prev.click()
+      prev.click()
+      expect(document.activeElement).toBe(next)
+    }
+    finally {
+      t.dispose()
+    }
+  })
+
+  it('says the new sort and the new page in status regions', () => {
+    const t = mountInBody(() => uiMods.DataTable!({ rows, columns, pageSize: 1 }))
+    try {
+      const said = () => t.host.querySelector('[data-part="announce"]')!
+      expect(said().getAttribute('role')).toBe('status')
+      const sort = t.host.querySelector<HTMLButtonElement>('button[data-part="sort"]')!
+      sort.click()
+      expect(said().textContent).toBe('Name, ascending')
+      sort.click()
+      expect(said().textContent).toBe('Name, descending')
+      const pager = t.host.querySelector('[data-part="pagination"] [data-part="meta"]')!
+      expect(pager.getAttribute('role')).toBe('status')
+      expect(pager.textContent).toBe('Page 1 / 3')
+    }
+    finally {
+      t.dispose()
+    }
+  })
+
+  it('names each row checkbox from the first column, or from rowLabelKey', () => {
+    const t = mountInBody(() => uiMods.DataTable!({ rows, columns, selectable: true }))
+    const byCity = mountInBody(() => uiMods.DataTable!({ rows, columns, selectable: true, rowLabelKey: 'city' }))
+    try {
+      const names = (host: HTMLElement) => [...host.querySelectorAll('tbody input[type="checkbox"]')].map(i => i.getAttribute('aria-label'))
+      expect(names(t.host)).toEqual(['Select row Alice', 'Select row Bob', 'Select row Chloé'])
+      expect(names(byCity.host)).toEqual(['Select row Lyon', 'Select row Nantes', 'Select row Lille'])
+    }
+    finally {
+      t.dispose()
+      byCity.dispose()
+    }
+  })
+
+  it('selects and clears every row the filter shows from the header, mixed in between', () => {
+    const t = mountInBody(() => uiMods.DataTable!({ rows, columns, selectable: true }))
+    try {
+      const all = t.host.querySelector<HTMLInputElement>('thead input[type="checkbox"]')!
+      const search = t.host.querySelector<HTMLInputElement>('[data-part="search"]')!
+      const rowBoxes = () => [...t.host.querySelectorAll<HTMLInputElement>('tbody input[type="checkbox"]')]
+      expect(all.getAttribute('aria-label')).toBe('Select all rows')
+      expect([all.checked, all.indeterminate]).toEqual([false, false])
+      rowBoxes()[0]!.click()
+      expect([all.checked, all.indeterminate]).toEqual([false, true])
+      search.value = 'l'
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+      all.click()
+      search.value = ''
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+      // "l" matches Alice, Lyon, Lille and Chloé: Bob alone stays out.
+      expect(rowBoxes().map(b => b.checked)).toEqual([true, false, true])
+      expect([all.checked, all.indeterminate]).toEqual([false, true])
+      rowBoxes()[1]!.click()
+      expect([all.checked, all.indeterminate]).toEqual([true, false])
+      all.click()
+      expect(rowBoxes().map(b => b.checked)).toEqual([false, false, false])
+      search.value = 'zzz'
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+      expect(all.checked).toBe(false)
+    }
+    finally {
+      t.dispose()
     }
   })
 })

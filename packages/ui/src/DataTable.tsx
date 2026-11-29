@@ -1,6 +1,8 @@
 /** @jsxImportSource prunelle */
 // Interactive DataTable island powered by headless `createDataTable()` signals (sort, filter, select, paginate).
 
+import type { DataTableState } from './table-state'
+import { effect, signal } from 'prunelle'
 import { createDataTable } from './table-state'
 
 export interface DataTableColumn {
@@ -13,6 +15,8 @@ export interface DataTableProps {
   rows: Array<Record<string, string | number>>
   columns: DataTableColumn[]
   rowKey?: string | undefined
+  /** Column whose value names a row's checkbox; the first column by default. */
+  rowLabelKey?: string | undefined
   pageSize?: number | undefined
   searchable?: boolean | undefined
   selectable?: boolean | undefined
@@ -22,12 +26,56 @@ export interface DataTableProps {
   searchLabel?: string | undefined
   selectColumnLabel?: string | undefined
   selectRowLabel?: string | undefined
+  selectAllLabel?: string | undefined
+  ascendingLabel?: string | undefined
+  descendingLabel?: string | undefined
   rowsLabel?: string | undefined
   selectedLabel?: string | undefined
   pageLabel?: string | undefined
   prevLabel?: string | undefined
   nextLabel?: string | undefined
   emptyLabel?: string | undefined
+}
+
+type Row = Record<string, string | number>
+
+// When a pager button disables itself, focus moves to the other one instead of falling to <body>.
+function Pager({ table, pageLabel, prevLabel, nextLabel }: { table: DataTableState<Row>, pageLabel: string, prevLabel: string, nextLabel: string }) {
+  const turn = (by: number, other: Element | null) => {
+    table.page.value += by
+    const atEnd = by < 0 ? table.page.peek() <= 1 : table.page.peek() >= table.totalPages.peek()
+    if (atEnd && other instanceof HTMLElement)
+      other.focus()
+  }
+  return (
+    <div data-part="pagination" data-layout="split">
+      <span data-part="meta" role="status">
+        {`${pageLabel} ${table.page.value} / ${table.totalPages.value}`}
+      </span>
+      <div data-layout="cluster">
+        <button
+          data-ui="button"
+          data-variant="outline"
+          data-size="sm"
+          type="button"
+          disabled={table.page.value <= 1}
+          onClick={e => turn(-1, e.currentTarget.nextElementSibling)}
+        >
+          {prevLabel}
+        </button>
+        <button
+          data-ui="button"
+          data-variant="outline"
+          data-size="sm"
+          type="button"
+          disabled={table.page.value >= table.totalPages.value}
+          onClick={e => turn(1, e.currentTarget.previousElementSibling)}
+        >
+          {nextLabel}
+        </button>
+      </div>
+    </div>
+  )
 }
 
 export function DataTable(props: DataTableProps) {
@@ -40,6 +88,9 @@ export function DataTable(props: DataTableProps) {
   const searchLabel = props.searchLabel ?? 'Search'
   const selectColumnLabel = props.selectColumnLabel ?? 'Select'
   const selectRowLabel = props.selectRowLabel ?? 'Select row'
+  const selectAllLabel = props.selectAllLabel ?? 'Select all rows'
+  const ascendingLabel = props.ascendingLabel ?? 'ascending'
+  const descendingLabel = props.descendingLabel ?? 'descending'
   const rowsLabel = props.rowsLabel ?? 'rows'
   const selectedLabel = props.selectedLabel ?? 'selected'
   const pageLabel = props.pageLabel ?? 'Page'
@@ -47,8 +98,11 @@ export function DataTable(props: DataTableProps) {
   const nextLabel = props.nextLabel ?? 'Next'
   const emptyLabel = props.emptyLabel ?? 'No matching rows.'
   const columns = props.columns
-  const keyOf = (r: Record<string, string | number>) => String(r[rowKey] ?? '')
+  const keyOf = (r: Row) => String(r[rowKey] ?? '')
+  const labelKey = props.rowLabelKey ?? columns[0]?.key ?? rowKey
   const sortOf = (k: string) => (table.sortBy.value === k ? table.sortDir.value : undefined)
+  // What a sort just changed, for screen readers: aria-sort alone changes silently.
+  const said = signal('')
 
   const table = createDataTable({
     rows: () => props.rows,
@@ -56,6 +110,10 @@ export function DataTable(props: DataTableProps) {
     pageSize: props.pageSize ?? 10,
     searchText: r => columns.map(c => String(r[c.key] ?? '')).join(' '),
   })
+  // The header checkbox covers the rows the filter shows.
+  const shownKeys = () => table.filtered.value.map(keyOf)
+  const allShownSelected = () => shownKeys().length > 0 && shownKeys().every(k => table.selected.value.has(k))
+  const someShownSelected = () => shownKeys().some(k => table.selected.value.has(k))
 
   return (
     <div data-ui="datatable">
@@ -86,6 +144,13 @@ export function DataTable(props: DataTableProps) {
               {selectable && (
                 <th scope="col" data-part="select-col">
                   <span class="kui-sr-only">{selectColumnLabel}</span>
+                  <input
+                    type="checkbox"
+                    aria-label={selectAllLabel}
+                    checked={allShownSelected()}
+                    ref={(el: HTMLInputElement) => effect(() => { el.indeterminate = someShownSelected() && !allShownSelected() })}
+                    onChange={() => table.setSelected(shownKeys(), !allShownSelected())}
+                  />
                 </th>
               )}
               {columns.map(col => (
@@ -100,7 +165,10 @@ export function DataTable(props: DataTableProps) {
                           type="button"
                           data-part="sort"
                           data-active={sortOf(col.key) ? 'true' : undefined}
-                          onClick={() => table.toggleSort(col.key)}
+                          onClick={() => {
+                            table.toggleSort(col.key)
+                            said.value = `${col.label}, ${table.sortDir.peek() === 'asc' ? ascendingLabel : descendingLabel}`
+                          }}
                         >
                           {col.label}
                           <span aria-hidden="true">{sortOf(col.key) === 'asc' ? ' ↑' : sortOf(col.key) === 'desc' ? ' ↓' : ''}</span>
@@ -127,7 +195,7 @@ export function DataTable(props: DataTableProps) {
                         <input
                           type="checkbox"
                           checked={table.isSelected(keyOf(row))}
-                          aria-label={`${selectRowLabel} ${keyOf(row)}`}
+                          aria-label={`${selectRowLabel} ${String(row[labelKey] ?? keyOf(row))}`}
                           onChange={() => table.toggleSelect(keyOf(row))}
                         />
                       </td>
@@ -141,35 +209,8 @@ export function DataTable(props: DataTableProps) {
         </table>
       </div>
 
-      {table.totalPages.value > 1 && (
-        <div data-part="pagination" data-layout="split">
-          <span data-part="meta">
-            {`${pageLabel} ${table.page.value} / ${table.totalPages.value}`}
-          </span>
-          <div data-layout="cluster">
-            <button
-              data-ui="button"
-              data-variant="outline"
-              data-size="sm"
-              type="button"
-              disabled={table.page.value <= 1}
-              onClick={() => { table.page.value-- }}
-            >
-              {prevLabel}
-            </button>
-            <button
-              data-ui="button"
-              data-variant="outline"
-              data-size="sm"
-              type="button"
-              disabled={table.page.value >= table.totalPages.value}
-              onClick={() => { table.page.value++ }}
-            >
-              {nextLabel}
-            </button>
-          </div>
-        </div>
-      )}
+      {table.totalPages.value > 1 && <Pager table={table} pageLabel={pageLabel} prevLabel={prevLabel} nextLabel={nextLabel} />}
+      <span data-part="announce" class="kui-sr-only" role="status">{said.value}</span>
     </div>
   )
 }

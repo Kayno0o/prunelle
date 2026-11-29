@@ -21,6 +21,8 @@ export interface DataTableState<T> {
   readonly totalPages: ReadonlySignal<number>
   toggleSort(col: keyof T): void
   toggleSelect(key: string | number): void
+  /** Selects (`on`) or clears every key given, notifying only the rows that change. */
+  setSelected(keys: Iterable<string | number>, on: boolean): void
   isSelected(key: string | number): boolean
   clearSelection(): void
 }
@@ -73,6 +75,20 @@ export function createDataTable<T>(options: DataTableOptions<T>): DataTableState
     return filtered.value.slice(start, start + pageSize)
   })
 
+  const setSelected = (keys: Iterable<string | number>, on: boolean) => {
+    const next = new Set(selected.peek())
+    for (const key of keys) {
+      if (on)
+        next.add(key)
+      else
+        next.delete(key)
+      const perRow = rowSelected.get(key)
+      if (perRow !== undefined)
+        perRow.value = on
+    }
+    selected.value = next
+  }
+
   return {
     query,
     sortBy,
@@ -92,17 +108,9 @@ export function createDataTable<T>(options: DataTableOptions<T>): DataTableState
       }
     },
     toggleSelect(key) {
-      const next = new Set(selected.peek())
-      const willSelect = !next.has(key)
-      if (willSelect)
-        next.add(key)
-      else
-        next.delete(key)
-      selected.value = next
-      const perRow = rowSelected.get(key)
-      if (perRow !== undefined)
-        perRow.value = willSelect
+      setSelected([key], !selected.peek().has(key))
     },
+    setSelected,
     isSelected(key) {
       let perRow = rowSelected.get(key)
       if (perRow === undefined) {
