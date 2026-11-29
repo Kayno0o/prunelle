@@ -428,6 +428,45 @@ describe('RGPD third-party URL warnings in TSX and CSS (#3573)', () => {
     )).toEqual([])
   })
 
+  test('flags posters, tracks, SVG hrefs, inline styles, prefetch and manifest links, and URLs built by an expression', () => {
+    const third = (jsx: string, setup = '') => messagesOf(jsx, setup).filter(m => m.startsWith('[rgpd/third-party-url]')).map(m => m.slice(0, m.indexOf('> in ') + 1))
+    expect(third('<video poster="https://cdn.example.com/poster.jpg" />')).toEqual(['[rgpd/third-party-url] <video poster="https://cdn.example.com/poster.jpg">'])
+    expect(third('<track src="https://cdn.example.com/subs.vtt" />')).toEqual(['[rgpd/third-party-url] <track src="https://cdn.example.com/subs.vtt">'])
+    expect(third('<svg><image href="https://cdn.example.com/a.png" /></svg>')).toEqual(['[rgpd/third-party-url] <image href="https://cdn.example.com/a.png">'])
+    expect(third('<svg><use xlink:href="https://cdn.example.com/s.svg#i" /></svg>')).toEqual(['[rgpd/third-party-url] <use xlink:href="https://cdn.example.com/s.svg#i">'])
+    expect(third('<div style="background: url(https://cdn.example.com/bg.png)" />')).toEqual(['[rgpd/third-party-url] <div style="https://cdn.example.com/bg.png">'])
+    expect(third('<div style={{ backgroundImage: \'url("https://cdn.example.com/bg.png")\' }} />')).toEqual(['[rgpd/third-party-url] <div style="https://cdn.example.com/bg.png">'])
+    expect(third('<link rel="prefetch" href="https://cdn.example.com/next.js" />')).toEqual(['[rgpd/third-party-url] <link href="https://cdn.example.com/next.js">'])
+    expect(third('<link rel="manifest" href="https://cdn.example.com/app.webmanifest" />')).toEqual(['[rgpd/third-party-url] <link href="https://cdn.example.com/app.webmanifest">'])
+    expect(third('<img alt="" src={`https://cdn.example.com/${id}.png`} />', 'const id = 1')).toEqual(['[rgpd/third-party-url] <img src="https://cdn.example.com/">'])
+    expect(third('<img alt="" src={big ? \'/a.png\' : \'https://cdn.example.com/b.png\'} />', 'const big = true')).toEqual(['[rgpd/third-party-url] <img src="https://cdn.example.com/b.png">'])
+    expect(third('<img alt="" src={url ?? \'https://cdn.example.com/b.png\'} />', 'const url = undefined')).toEqual(['[rgpd/third-party-url] <img src="https://cdn.example.com/b.png">'])
+
+    expect(third('<img alt="" srcset="https://a.example.com/1.png 1x, https://b.example.com/2.png 2x" />')).toEqual(['[rgpd/third-party-url] <img srcset="https://a.example.com/1.png">'])
+
+    expect(third('<svg><use href="#icon" /></svg>')).toEqual([])
+    expect(third('<img alt="" src={`${base}/a.png`} />', 'const base = "/x"')).toEqual([])
+    expect(third('<div style={{ width: 10 }} />')).toEqual([])
+  })
+
+  test('a <ConsentGate category="essential"> does not count as a gate, since it always renders', () => {
+    const setup = 'import { ConsentGate } from "prunelle"'
+    expect(rulesOf('<ConsentGate category="essential"><iframe src="https://www.youtube.com/embed/abc" title="Video" /></ConsentGate>', setup)).toEqual(['rgpd/third-party-url'])
+    expect(rulesOf('<ConsentGate category="media"><iframe src="https://www.youtube.com/embed/abc" title="Video" /></ConsentGate>', setup)).toEqual([])
+  })
+
+  test('prunelle check reads stylesheets under public/ for third-party URLs', async () => {
+    const dir = makeTemp('prunelle-public-css-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    mkdirSync(join(dir, 'public/css'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <p>Hi</p> }\n')
+    writeFileSync(join(dir, 'public/css/site.css'), 'body { background: url("https://cdn.example.com/bg.png"); }\n')
+    const res = await checkProject(dir, { skipTypecheck: true })
+    expect(res.warnings.filter(w => w.includes('[rgpd/third-party-url]'))).toEqual([
+      'public/css/site.css:1:25: warning: [rgpd/third-party-url] "https://cdn.example.com/bg.png" in public/css/site.css loads a third-party resource without consent: self-host it (e.g. @prunellejs/seo fonts or public/) or gate it with <ConsentGate category="...">.',
+    ])
+  })
+
   test('flags third-party @import and url(...) in CSS while skipping comments, relative URLs, localhost, and site origin', () => {
     const css = [
       '/* @import url("https://ignored-comment.example.com/a.css"); */',

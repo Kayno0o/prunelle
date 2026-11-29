@@ -1,11 +1,11 @@
 // French web law compliance checks (RGAA, RGPD, LCEN): static TSX/CSS warnings and route-level checks with explicit silencing.
 
-import type { JSXAttribute, JSXElement, Node, Program } from 'oxc-parser'
+import type { JSXElement, Node, Program } from 'oxc-parser'
 import type { ModuleAnalysis } from './analyze'
 import type { RgaaJsxRule, RgaaScope } from './compliance-rgaa'
 import type { CompilerWarning } from './mistakes'
 import { existsSync, readFileSync } from 'node:fs'
-import { basename } from 'node:path'
+import { basename, join } from 'node:path'
 import { visitorKeys } from 'oxc-parser'
 import { relPosix, walkFiles } from '../build/files'
 import { fileToRoutePath } from '../build/routes'
@@ -21,6 +21,7 @@ import {
   RGAA_JSX_RULES,
   staticStringValueOf,
 } from './compliance-rgaa'
+import { CSS_IMPORT_RE, CSS_URL_RE, parseOrigin, thirdPartyLoads, thirdPartyOrigin } from './compliance-urls'
 import { formatDiagnostic, formatLoc, getLineStarts, isComponentTag, jsxTagName, lineIndexAtOffset, unwrapTsExpr } from './shared'
 
 export type ComplianceRule =
@@ -56,11 +57,7 @@ const COMPLIANCE_RULES = new Set<ComplianceRule>([
   'form/schema-unsupported',
 ])
 
-const THIRD_PARTY_LINK_RELS = new Set(['stylesheet', 'preload', 'preconnect', 'dns-prefetch', 'modulepreload', 'icon'])
-const THIRD_PARTY_SRC_TAGS = new Set(['script', 'iframe', 'img', 'video', 'audio', 'source', 'embed'])
-const THIRD_PARTY_SRCSET_TAGS = new Set(['img', 'source'])
 const INLINE_MAP_METHODS = new Set(['map', 'flatMap'])
-const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]', '0.0.0.0'])
 const DEFAULT_LEGAL_PATHS = new Set(['/mentions-legales', '/legal', '/legal-notice', '/imprint', '/impressum'])
 const DEFAULT_PRIVACY_PATHS = new Set(['/privacy', '/privacy-policy', '/confidentialite', '/politique-de-confidentialite', '/donnees-personnelles', '/datenschutz'])
 // An <input> collecting an email or a phone number, by its type or its name.
@@ -77,8 +74,6 @@ const LOCALE_PREFIX_RE = /^\/(?:[a-z]{2}(?:-[a-z]{2})?|:[a-z_]\w*(?:=[^/]+)?\??|
 const LINE_IGNORE_RE = /(?:^|[\s{;(,])\/\/\s*prunelle-ignore(-file)?[ \t]+([^\r\n]+)/g
 const BLOCK_IGNORE_RE = /\/\*\s*prunelle-ignore(-file)?\s+([\s\S]*?)\*\//g
 const CSS_COMMENT_RE = /\/\*[\s\S]*?\*\//g
-const CSS_IMPORT_RE = /@import\s+(?:url\(\s*)?(?:'([^']+)'|"([^"]+)"|([^'"\s);]+))/gi
-const CSS_URL_RE = /url\(\s*(?:'([^']+)'|"([^"]+)"|([^'"\s)]+))\s*\)/gi
 
 interface IgnoreMap {
   lineStarts: readonly number[]
@@ -143,36 +138,6 @@ export function isRuleIgnored(rule: ComplianceRule, compliance?: ComplianceConfi
   if (rule === 'rgpd/privacy-notice' && compliance?.privacyNotice === false)
     return true
   return compliance?.ignore?.includes(rule) === true
-}
-
-export function parseOrigin(url: string | undefined): string | undefined {
-  if (url === undefined || url.trim() === '')
-    return undefined
-  try {
-    return new URL(url.trim()).origin
-  }
-  catch {
-    return undefined
-  }
-}
-
-/** Returns the external origin when `rawUrl` points to a non-localhost third-party URL, or `undefined` otherwise. */
-export function thirdPartyOrigin(rawUrl: string): string | undefined {
-  const trimmed = rawUrl.trim()
-  if (!/^(?:https?:)?\/\//i.test(trimmed))
-    return undefined
-  try {
-    const parsed = new URL(trimmed.startsWith('//') ? `https:${trimmed}` : trimmed)
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')
-      return undefined
-    const host = parsed.hostname.toLowerCase()
-    if (LOCAL_HOSTS.has(host) || host.endsWith('.localhost'))
-      return undefined
-    return parsed.origin
-  }
-  catch {
-    return undefined
-  }
 }
 
 /** Whether a compiler warning should be surfaced given `compliance` and `site` config. */
@@ -253,39 +218,6 @@ function collectDirectLabelTargets(root: Node | null | undefined): Set<string> {
   return targets
 }
 
-function reportThirdPartyAttr(
-  tag: string,
-  attrName: string,
-  attr: JSXAttribute | undefined,
-  filename: string,
-  ignores: IgnoreMap,
-  warnings: CompilerWarning[],
-  isSrcset = false,
-): void {
-  if (attr === undefined)
-    return
-  const raw = staticStringValueOf(attr.value)
-  if (raw === undefined)
-    return
-  const urls = isSrcset
-    ? raw.split(',').map(part => part.trim().split(/\s+/, 1)[0] ?? '').filter(Boolean)
-    : [raw]
-  for (const url of urls) {
-    const origin = thirdPartyOrigin(url)
-    if (origin === undefined)
-      continue
-    if (!isIgnoredAt(ignores, 'rgpd/third-party-url', attr.start)) {
-      warnings.push({
-        rule: 'rgpd/third-party-url',
-        urlOrigin: origin,
-        start: attr.start,
-        message: `[rgpd/third-party-url] <${tag} ${attrName}="${url}"> in ${filename} loads a third-party resource without consent: self-host it (e.g. @prunellejs/seo fonts or public/) or wrap it in <ConsentGate category="...">.`,
-      })
-    }
-    return
-  }
-}
-
 function checkThirdPartyElement(
   element: JSXElement,
   tag: string,
@@ -293,21 +225,21 @@ function checkThirdPartyElement(
   ignores: IgnoreMap,
   warnings: CompilerWarning[],
 ): void {
-  const attrs = element.openingElement.attributes
-  if (THIRD_PARTY_SRC_TAGS.has(tag))
-    reportThirdPartyAttr(tag, 'src', findAttr(attrs, 'src'), filename, ignores, warnings)
-  if (THIRD_PARTY_SRCSET_TAGS.has(tag))
-    reportThirdPartyAttr(tag, 'srcset', findAttr(attrs, 'srcset'), filename, ignores, warnings, true)
-  if (tag === 'object')
-    reportThirdPartyAttr(tag, 'data', findAttr(attrs, 'data'), filename, ignores, warnings)
-  if (tag === 'link') {
-    const relVal = staticStringValueOf(findAttr(attrs, 'rel')?.value ?? null)
-    if (relVal === undefined)
-      return
-    const rels = relVal.toLowerCase().split(/\s+/)
-    if (rels.some(r => THIRD_PARTY_LINK_RELS.has(r)))
-      reportThirdPartyAttr(tag, 'href', findAttr(attrs, 'href'), filename, ignores, warnings)
+  for (const load of thirdPartyLoads(element, tag)) {
+    if (isIgnoredAt(ignores, 'rgpd/third-party-url', load.start))
+      continue
+    warnings.push({
+      rule: 'rgpd/third-party-url',
+      urlOrigin: load.origin,
+      start: load.start,
+      message: `[rgpd/third-party-url] <${tag} ${load.attr}="${load.url}"> in ${filename} loads a third-party resource without consent: self-host it (e.g. @prunellejs/seo fonts or public/) or wrap it in <ConsentGate category="...">.`,
+    })
   }
+}
+
+// A gate on the essential category always renders its children, so it holds nothing back until consent.
+function opensConsentGate(element: JSXElement, resolvedTag: string | undefined): boolean {
+  return resolvedTag === 'ConsentGate' && staticStringValueOf(findAttr(element.openingElement.attributes, 'category')?.value ?? null) !== 'essential'
 }
 
 function definitelyExits(stmt: Node): boolean {
@@ -420,12 +352,12 @@ export function checkCompliance(
       }
       visit(attrs, ancestors, scope, labelTargets)
       const opensLabel = tag === 'label' || (isComponentTag(tag) && hasNonEmptyAttr(attrs, 'label'))
-      const opensConsentGate = resolveTag(tag) === 'ConsentGate'
+      const opensGate = opensConsentGate(node, resolveTag(tag))
       const nextInteractive = INTERACTIVE_ANCESTORS.has(tag) ? tag : ancestors.interactiveAncestor
-      const childAncestors = opensLabel || opensConsentGate || nextInteractive !== ancestors.interactiveAncestor
+      const childAncestors = opensLabel || opensGate || nextInteractive !== ancestors.interactiveAncestor
         ? {
             labelDepth: ancestors.labelDepth + (opensLabel ? 1 : 0),
-            consentGateDepth: ancestors.consentGateDepth + (opensConsentGate ? 1 : 0),
+            consentGateDepth: ancestors.consentGateDepth + (opensGate ? 1 : 0),
             interactiveAncestor: nextInteractive,
             inLoop: ancestors.inLoop,
           }
@@ -566,7 +498,9 @@ export function collectProjectComplianceWarnings(input: ProjectComplianceInput):
         keep: entry => entry.name.endsWith('.css') || entry.name.endsWith('.tsx'),
       }).sort()
     : []
-  for (const cssFile of srcFiles.filter(file => file.endsWith('.css'))) {
+  // public/ is served as is, so its stylesheets load whatever they point at too.
+  const publicCss = walkFiles(join(root, 'public'), { keep: entry => entry.name.endsWith('.css') }).sort()
+  for (const cssFile of [...srcFiles.filter(file => file.endsWith('.css')), ...publicCss]) {
     const code = readFileSync(cssFile, 'utf8')
     warnings.push(...checkCssCompliance(relPosix(root, cssFile), code, compliance, site))
   }

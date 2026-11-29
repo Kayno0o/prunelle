@@ -1,0 +1,145 @@
+// The third-party URLs a JSX element makes the browser load, for the rgpd/third-party-url rule.
+
+import type { Expression, JSXAttribute, JSXAttributeItem, JSXElement } from 'oxc-parser'
+import { findAttr } from './compliance-rgaa'
+import { unwrapTsExpr } from './shared'
+
+// Hosts that only ever mean this machine, never a third party.
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]', '0.0.0.0'])
+const LOADING_LINK_RELS = new Set(['stylesheet', 'preload', 'preconnect', 'dns-prefetch', 'modulepreload', 'prefetch', 'prerender', 'icon', 'apple-touch-icon', 'manifest'])
+const SRC_TAGS = new Set(['script', 'iframe', 'img', 'video', 'audio', 'source', 'embed', 'track'])
+const SRCSET_TAGS = new Set(['img', 'source'])
+// SVG elements whose href fetches a resource.
+const SVG_HREF_TAGS = new Set(['image', 'use', 'feImage'])
+export const CSS_IMPORT_RE = /@import\s+(?:url\(\s*)?(?:'([^']+)'|"([^"]+)"|([^'"\s);]+))/gi
+export const CSS_URL_RE = /url\(\s*(?:'([^']+)'|"([^"]+)"|([^'"\s)]+))\s*\)/gi
+
+export interface ThirdPartyLoad {
+  attr: string
+  url: string
+  origin: string
+  start: number
+}
+
+export function parseOrigin(url: string | undefined): string | undefined {
+  if (url === undefined || url.trim() === '')
+    return undefined
+  try {
+    return new URL(url.trim()).origin
+  }
+  catch {
+    return undefined
+  }
+}
+
+/** Returns the external origin when `rawUrl` points to a non-localhost third-party URL, or `undefined` otherwise. */
+export function thirdPartyOrigin(rawUrl: string): string | undefined {
+  const trimmed = rawUrl.trim()
+  if (!/^(?:https?:)?\/\//i.test(trimmed))
+    return undefined
+  try {
+    const parsed = new URL(trimmed.startsWith('//') ? `https:${trimmed}` : trimmed)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')
+      return undefined
+    const host = parsed.hostname.toLowerCase()
+    if (LOCAL_HOSTS.has(host) || host.endsWith('.localhost'))
+      return undefined
+    return parsed.origin
+  }
+  catch {
+    return undefined
+  }
+}
+
+// Every string an expression can evaluate to, as far as the source shows it: a template literal gives its leading text, which holds the origin.
+function expressionStrings(expr: Expression): string[] {
+  const node = unwrapTsExpr(expr)
+  if (node.type === 'Literal')
+    return typeof node.value === 'string' ? [node.value] : []
+  if (node.type === 'TemplateLiteral')
+    return [node.quasis[0]?.value.cooked ?? '']
+  if (node.type === 'ConditionalExpression')
+    return [...expressionStrings(node.consequent), ...expressionStrings(node.alternate)]
+  if (node.type === 'LogicalExpression')
+    return [...expressionStrings(node.left), ...expressionStrings(node.right)]
+  if (node.type === 'ObjectExpression') {
+    return node.properties.flatMap(prop => prop.type === 'Property' ? expressionStrings(prop.value) : [])
+  }
+  return []
+}
+
+function attrStrings(attr: JSXAttribute): string[] {
+  const value = attr.value
+  if (value === null)
+    return []
+  if (value.type === 'Literal')
+    return typeof value.value === 'string' ? [value.value] : []
+  if (value.type === 'JSXExpressionContainer' && value.expression.type !== 'JSXEmptyExpression')
+    return expressionStrings(value.expression)
+  return []
+}
+
+function matches(re: RegExp, text: string): string[] {
+  const out: string[] = []
+  re.lastIndex = 0
+  for (let m = re.exec(text); m !== null; m = re.exec(text)) {
+    const url = m[1] ?? m[2] ?? m[3]
+    if (url !== undefined)
+      out.push(url)
+  }
+  return out
+}
+
+type UrlsOf = (text: string) => string[]
+const whole: UrlsOf = text => [text]
+const srcsetUrls: UrlsOf = text => text.split(',').map(part => part.trim().split(/\s+/, 1)[0] ?? '').filter(Boolean)
+const cssUrls: UrlsOf = text => matches(CSS_URL_RE, text)
+
+// `xlink:href`, the only namespaced href there is.
+function findXlinkHref(attributes: readonly JSXAttributeItem[]): JSXAttribute | undefined {
+  for (const attr of attributes) {
+    if (attr.type === 'JSXAttribute' && attr.name.type === 'JSXNamespacedName' && attr.name.name.name === 'href')
+      return attr
+  }
+  return undefined
+}
+
+// The attributes of `tag` that load a resource, each with how its value lists URLs.
+function loadingAttrs(element: JSXElement, tag: string): Array<[string, JSXAttribute | undefined, UrlsOf]> {
+  const attrs = element.openingElement.attributes
+  const out: Array<[string, JSXAttribute | undefined, UrlsOf]> = [['style', findAttr(attrs, 'style'), cssUrls]]
+  if (SRC_TAGS.has(tag))
+    out.push(['src', findAttr(attrs, 'src'), whole])
+  if (SRCSET_TAGS.has(tag))
+    out.push(['srcset', findAttr(attrs, 'srcset'), srcsetUrls])
+  if (tag === 'video')
+    out.push(['poster', findAttr(attrs, 'poster'), whole])
+  if (tag === 'object')
+    out.push(['data', findAttr(attrs, 'data'), whole])
+  if (SVG_HREF_TAGS.has(tag))
+    out.push(['href', findAttr(attrs, 'href'), whole], ['xlink:href', findXlinkHref(attrs), whole])
+  if (tag === 'link') {
+    const rel = findAttr(attrs, 'rel')
+    const loads = rel !== undefined && attrStrings(rel).some(value => value.toLowerCase().split(/\s+/).some(r => LOADING_LINK_RELS.has(r)))
+    if (loads)
+      out.push(['href', findAttr(attrs, 'href'), whole])
+  }
+  return out
+}
+
+/** The first third-party URL each loading attribute of a plain element points at. */
+export function thirdPartyLoads(element: JSXElement, tag: string): ThirdPartyLoad[] {
+  const out: ThirdPartyLoad[] = []
+  for (const [name, attr, urlsOf] of loadingAttrs(element, tag)) {
+    if (attr === undefined)
+      continue
+    for (const url of attrStrings(attr).flatMap(urlsOf)) {
+      const origin = thirdPartyOrigin(url)
+      if (origin !== undefined) {
+        out.push({ attr: name, url, origin, start: attr.start })
+        break
+      }
+    }
+  }
+  return out
+}
