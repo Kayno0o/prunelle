@@ -616,3 +616,42 @@ describe('#124 a revisit revalidates instead of downloading the page again, and 
     expect(routeCacheKey(new URL('https://a.example/p'))).toBe('a.example/p')
   })
 })
+
+describe('#229 route cache byte count after an entry is replaced or removed', () => {
+  const spec = buildRouteCacheSpec(60_000)
+  const html = `<main>${'hello prunelle '.repeat(100)}</main>`
+  const zstd = (path: string): Request => new Request(`http://localhost${path}`, { headers: { 'accept-encoding': 'zstd' } })
+
+  it('does not count the compressed variant of an entry a newer set replaced', () => {
+    const cache = new RouteCache()
+    const old = cache.set('/a', html, {}, spec, 1000)!
+    cache.set('/a', html, {}, spec, 1000)
+    const before = cache.bytes
+    expect(cache.respondHit(old, zstd('/a'), 'r1', new CompressionCache(), 1000).headers.get('content-encoding')).toBe('zstd')
+    expect(cache.bytes).toBe(before)
+  })
+
+  it('does not count the compressed variant of an entry that was deleted, expired or cleared', () => {
+    const cache = new RouteCache()
+    const compress = new CompressionCache()
+    const deleted = cache.set('/d', html, {}, spec, 1000)!
+    cache.delete('/d')
+    cache.respondHit(deleted, zstd('/d'), 'r1', compress, 1000)
+    const expired = cache.set('/e', html, {}, spec, 1000)!
+    expect(cache.lookup('/e', 1000 + 2 * 60_000)).toBeUndefined()
+    cache.respondHit(expired, zstd('/e'), 'r2', compress, 1000)
+    const cleared = cache.set('/c', html, {}, spec, 1000)!
+    cache.clear()
+    cache.respondHit(cleared, zstd('/c'), 'r3', compress, 1000)
+    expect(cache.bytes).toBe(0)
+  })
+
+  it('still counts the compressed variant of a stored entry', () => {
+    const cache = new RouteCache()
+    const entry = cache.set('/a', html, {}, spec, 1000)!
+    const raw = cache.bytes
+    cache.respondHit(entry, zstd('/a'), 'r1', new CompressionCache(), 1000)
+    expect(cache.bytes).toBeGreaterThan(raw)
+    expect(cache.bytes).toBe(entry.bytes)
+  })
+})

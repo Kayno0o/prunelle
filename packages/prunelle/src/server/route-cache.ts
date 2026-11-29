@@ -31,6 +31,8 @@ export interface RouteCacheSingleflightResult {
 }
 
 export interface CachedRouteEntry {
+  /** The key it is stored under, so a holder can tell whether it is still the stored entry. */
+  key: string
   html: string
   bytes: number
   headers: Record<string, string>
@@ -248,6 +250,7 @@ export class RouteCache {
       this.#map.delete(key)
     }
     const entry: CachedRouteEntry = {
+      key,
       html,
       bytes: rawBytes,
       headers,
@@ -374,7 +377,7 @@ export class RouteCache {
       if (buf === null) {
         entry.compressed[enc] = null
       }
-      else if (entry.bytes + buf.byteLength <= this.#maxBytes) {
+      else if (this.#map.get(entry.key) === entry && entry.bytes + buf.byteLength <= this.#maxBytes) {
         entry.compressed[enc] = buf
         entry.bytes += buf.byteLength
         this.#totalBytes += buf.byteLength
