@@ -30,7 +30,7 @@ describe('@prunellejs/auth v0.5.1 security & session fixes (#57)', () => {
       ['memoryAuthStore', () => memoryAuthStore()] as const,
       ['sqliteAuthStore', () => sqliteAuthStore(':memory:')] as const,
     ]) {
-      test(`${label}: victim re-signing up after squatter replaces password/name, invalidates old verify link, and revokes prior sessions/OAuth`, async () => {
+      test(`${label}: victim re-signing up after squatter clears the contested password and name, invalidates old verify link, and revokes prior sessions/OAuth`, async () => {
         const appDir = makeMinimalApp(`squat-${label}`)
         const mailed: Array<{ to: string, url: string }> = []
         const store = makeStore()
@@ -101,22 +101,23 @@ describe('@prunellejs/auth v0.5.1 security & session fixes (#57)', () => {
             createdAt: Date.now(),
           })
 
-          // Victim verifies with their own link -> succeeds with victim's password & name.
+          // The mailbox owner's click signs them in; the contested name is not kept, since either party may have typed it.
           const okVerify = await app.post('/auth/verify-email', { token: victimToken })
           expect(okVerify.status).toBe(200)
-          const verifyBody = await okVerify.json() as { ok: boolean, user: { email: string, name: string, emailVerified: boolean } }
+          const verifyBody = await okVerify.json() as { ok: boolean, user: { email: string, name?: string, emailVerified: boolean } }
           expect(verifyBody.user.email).toBe('victim@example.com')
-          expect(verifyBody.user.name).toBe('Victim')
+          expect(verifyBody.user.name).toBeUndefined()
           expect(verifyBody.user.emailVerified).toBe(true)
+          expect(app.cookies.has('pru_session')).toBe(true)
 
           // Pre-verification session & OAuth link were revoked on /verify-email.
           expect(await store.getSession(sha256Hex('pre-verify-sess'))).toBeUndefined()
           expect(await store.getOAuthAccount('evil-idp', 'att-2')).toBeUndefined()
 
-          // Attacker password fails; victim password succeeds.
+          // Neither typed password opens the account: the owner cannot tell whose link they clicked.
           app.clearCookies()
           expect((await app.post('/auth/signin', { email: 'victim@example.com', password: 'attacker-password-123' })).status).toBe(401)
-          expect((await app.post('/auth/signin', { email: 'victim@example.com', password: 'victim-password-456' })).status).toBe(200)
+          expect((await app.post('/auth/signin', { email: 'victim@example.com', password: 'victim-password-456' })).status).toBe(401)
         }
         finally {
           auth.dispose()
@@ -147,8 +148,16 @@ describe('@prunellejs/auth v0.5.1 security & session fixes (#57)', () => {
         expect(verifyOld.status).toBe(400)
         expect((await auth.store.getUserByEmail('alice@example.com'))?.emailVerified).toBe(false)
 
-        // Attacker still cannot sign in.
-        expect((await app.post('/auth/signin', { email: 'alice@example.com', password: 'attacker-override-pw' })).status).toBe(403)
+        // Attacker still cannot sign in: the contested account has no password at all.
+        expect((await app.post('/auth/signin', { email: 'alice@example.com', password: 'attacker-override-pw' })).status).toBe(401)
+
+        // Alice clicks the link the attacker's sign-up mailed her: she is signed in, and the attacker's password never takes effect.
+        const newestToken = new URL(mailed[1]!.url).searchParams.get('token')!
+        expect((await app.post('/auth/verify-email', { token: newestToken })).status).toBe(200)
+        expect(app.cookies.has('pru_session')).toBe(true)
+        app.clearCookies()
+        expect((await app.post('/auth/signin', { email: 'alice@example.com', password: 'attacker-override-pw' })).status).toBe(401)
+        expect((await app.post('/auth/signin', { email: 'alice@example.com', password: 'alice-real-password' })).status).toBe(401)
       }
       finally {
         auth.dispose()

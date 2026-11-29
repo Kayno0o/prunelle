@@ -31,24 +31,22 @@ function respondVerificationAccepted(ctx: RequestContext, redirectTarget: string
   return ctx.redirect(redirectTarget, 303)
 }
 
+// A second sign-up on an unverified address contests it: the mailbox owner cannot tell whose mailed link they click, so neither party's password or name is kept, and the link alone signs the owner in (#75).
 async function reRegisterUnverified<TUser extends AuthUser>(
   deps: AuthRoutesDeps<TUser>,
   existing: TUser,
   password: string,
-  name: string | undefined,
   linkOrigin: string | undefined,
   redirectTarget: string,
 ): Promise<boolean> {
   const { store, sessions, issueLink } = deps
-  const passwordHash = await hashPassword(password)
+  // Same Argon2id cost as a first sign-up, so timing does not reveal a pending account.
+  await hashPassword(password)
   const prevHash = existing.passwordHash
   const prevName = existing.name
   await sessions.observeAsync(store.deleteUserSessions(existing.id))
   await sessions.observeAsync(store.deleteUserOAuthAccounts(existing.id))
-  const patch = {
-    passwordHash,
-    ...(name !== undefined ? { name } : {}),
-  } as Partial<Omit<TUser, 'id' | 'createdAt'>>
+  const patch = { passwordHash: undefined, name: undefined } as Partial<Omit<TUser, 'id' | 'createdAt'>>
   await sessions.observeAsync(store.updateUser(existing.id, patch))
   try {
     await issueLink('verify-email', existing.id, existing.email, linkOrigin, redirectTarget)
@@ -170,7 +168,7 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
       const existing = await sessions.observeAsync(store.getUserByEmail(email))
       if (existing) {
         if (!existing.emailVerified) {
-          const sent = await reRegisterUnverified(deps, existing, password, name, linkOrigin, redirectTarget)
+          const sent = await reRegisterUnverified(deps, existing, password, linkOrigin, redirectTarget)
           if (!sent)
             return fail(ctx, 500, 'Unable to send verification email')
         }
