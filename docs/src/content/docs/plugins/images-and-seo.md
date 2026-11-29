@@ -110,3 +110,4 @@ When `@prunellejs/seo` is enabled, `prunelle check` warns with file, line, and f
 - Duplicate titles or descriptions across static or prerendered pages (`[seo/duplicate-title]`, `[seo/duplicate-description]`)
 - `noindex` pages still included in the sitemap (`[seo/noindex-in-sitemap]`)
 - Missing share image (`og:image` / `seo({ image })`) when `site` is set (`[seo/missing-image]`)
+- A `seo({ image })` path with no file in `publicDir` (`[seo/missing-image-file]`)

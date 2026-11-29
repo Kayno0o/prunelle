@@ -84,6 +84,8 @@ export interface FinalizeBuildContext {
 export interface CheckPluginContext {
   readonly root: string
   readonly routesDir: string
+  /** The app's own static folder (`publicDir`, `public/` by default), as `prunelle check` resolved it. */
+  readonly publicDir?: string | undefined
   /** Report a validation error from `prunelle check`. */
   error(message: string): void
   /** Report what may be intended but usually is not; `prunelle check --strict` fails on it. */

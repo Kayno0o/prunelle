@@ -360,10 +360,10 @@ describe('Milestone 4: prunelle new scaffolder & prunelle check validator', () =
       const { files } = scaffoldProject(dir, { template })
       linkWorkspacePackages(dir)
 
-      // The accessibility statement, the legal notice, and the app template's privacy notice, ship with placeholders only their publisher can fill in, and the app template's mail server is the publisher's to set, so a fresh app warns about them and nothing else.
+      // The accessibility statement, the legal notice, and the app template's privacy notice, ship with placeholders only their publisher can fill in, the app template's mail server is the publisher's to set, and so is the blog's share image, so a fresh app warns about them and nothing else.
       const checked = await checkProject(dir, { skipTypecheck: true })
       expect(checked).toMatchObject({ ok: true, errors: [] })
-      expect(checked.warnings).toHaveLength(template === 'app' ? 5 : 2)
+      expect(checked.warnings).toHaveLength(template === 'app' ? 5 : template === 'blog' ? 3 : 2)
       expect(checked.warnings[0]).toStartWith('src/routes/accessibilite.tsx:18:')
       expect(checked.warnings[0]).toContain('[rgaa/accessibility-statement]')
       expect(checked.warnings[1]).toStartWith('src/routes/legal.tsx:13:')
@@ -376,6 +376,8 @@ describe('Milestone 4: prunelle new scaffolder & prunelle check validator', () =
           'prunelle.config.ts:1:1: warning: @prunellejs/mail: no sender, so mail goes out from noreply@localhost: set `MAIL_FROM`, or pass `from` to `createMailer()`. (a production start refuses until it is set)',
         ])
       }
+      if (template === 'blog')
+        expect(checked.warnings[2]).toContain('[seo/missing-image-file] seo({ image }) is "/og.png", but public/og.png does not exist')
       expect((await build({ root: dir })).routes.map(r => r.path)).toContain('/')
       const json = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { name: string, scripts: Record<string, string>, dependencies: Record<string, string>, devDependencies: Record<string, string> }
       expect(json.name).toBe('my-app')

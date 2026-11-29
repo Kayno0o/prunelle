@@ -169,6 +169,7 @@ describe('Ecosystem plugins (@prunellejs/icons, @prunellejs/images, @prunellejs/
     expect(html).toContain('<link rel="preload" href="/_pru/fonts/')
     expect(html).toContain('<link rel="manifest" href="/manifest.webmanifest">')
     expect(html).toContain('<link rel="icon" href="/favicon.svg" type="image/svg+xml">')
+    expect(html).not.toContain('data:,')
     // Inline SVG icons (including flipped alias!)
     expect(html).toContain('<path d="M5 12h14m-6-6l6 6-6 6"/>')
     expect(html).toContain('scale(-1 1)')

@@ -369,6 +369,18 @@ function checkConfigOptions(options: SeoPluginOptions, siteConfigured: boolean, 
   }
 }
 
+const REMOTE_URL_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i
+
+// A share image served by the app itself has to be a file of its public folder, or every preview of every page shows a broken image.
+function checkImageFile(ctx: CheckPluginContext, image: string | undefined): void {
+  const path = image?.trim().split(/[?#]/)[0]
+  if (path === undefined || path === '' || ctx.publicDir === undefined || REMOTE_URL_RE.test(path))
+    return
+  const file = join(ctx.publicDir, decodeURIComponent(path.replace(/^\/+/, '')))
+  if (!existsSync(file))
+    ctx.warn(formatWarn('prunelle.config.ts', undefined, 0, 'missing-image-file', `seo({ image }) is "${image}", but ${relative(ctx.root, file)} does not exist, so share previews show no image`, `add the image to ${relative(ctx.root, ctx.publicDir) || '.'}/, or point \`image\` at a file there or at an absolute URL`))
+}
+
 function lastOwned(entries: readonly TextEntry[], file: string, code: string, fromLayout: boolean): OwnedEntry | undefined {
   const last = entries[entries.length - 1]
   return last === undefined ? undefined : { value: last.value, file, code, offset: last.offset, fromLayout }
@@ -576,6 +588,7 @@ export function checkSeo(ctx: CheckPluginContext, options: SeoPluginOptions, act
   const siteConfigured = hasConfiguredSite(ctx.root, options, activeSite)
   const excluded = new Set((options.sitemapExclude ?? []).map(normalizePath))
   checkConfigOptions(options, siteConfigured, ctx.warn)
+  checkImageFile(ctx, options.image)
   const state = checkStaticRoutes(ctx, options, siteConfigured, excluded)
   checkPrerenderedHtml(ctx, options, excluded, state)
 }

@@ -547,6 +547,11 @@ export interface DocumentOptions {
   navigation?: string | undefined
 }
 
+// A tab icon link (`icon`, `shortcut icon`); an `apple-touch-icon` alone still leaves the browser asking for /favicon.ico.
+const TAB_ICON_RE = /<link\b[^>]*\brel=["']?(?:[^"'>]*\s)?icon(?=[\s"'>])/i
+// Named in a page with no icon of its own: the browser takes it as the icon and never requests /favicon.ico, which most apps answer with a 404.
+const EMPTY_ICON = '<link rel="icon" href="data:,">'
+
 export function renderDocument(options: DocumentOptions): string {
   const { body, head = '', headTags, lang = 'en', htmlAttrs, runtimeScript, alwaysLoadRuntime, regionScript, preloadChunks, chunkImports, styles, hasIslands, hasSuspense, navigation } = options
   let headExtra = head
@@ -555,6 +560,9 @@ export function renderDocument(options: DocumentOptions): string {
     for (const tag of headTags)
       headExtra += tag
   }
+
+  if (!TAB_ICON_RE.test(headExtra))
+    headExtra += EMPTY_ICON
 
   if (styles !== undefined) {
     for (const href of styles)

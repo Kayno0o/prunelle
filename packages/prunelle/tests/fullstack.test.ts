@@ -97,6 +97,32 @@ export default function Home({ locals }: { locals: Record<string, unknown> }) {
 }
 `)
 
+writeFixture('src/routes/branded.tsx', `
+import { Head } from 'prunelle'
+
+export default function Branded() {
+  return (
+    <>
+      <Head><link rel="shortcut icon" href="/brand.svg" type="image/svg+xml" /><link rel="apple-touch-icon" href="/touch.png" /></Head>
+      <h1>Branded</h1>
+    </>
+  )
+}
+`)
+
+writeFixture('src/routes/touch-only.tsx', `
+import { Head } from 'prunelle'
+
+export default function TouchOnly() {
+  return (
+    <>
+      <Head><link rel="apple-touch-icon" href="/touch.png" /></Head>
+      <h1>Touch only</h1>
+    </>
+  )
+}
+`)
+
 writeFixture('src/routes/posts/[slug].tsx', `
 import { Head } from 'prunelle'
 
@@ -279,10 +305,18 @@ describe('Prunelle Milestone 2 full-stack features', () => {
     expect(homeHtml).not.toContain('<title>Default Site</title>')
     expect(homeHtml).toContain('<meta name="generator" content="prunelle">')
     expect(homeHtml).toContain('<div class="root-layout"><h1>Home (from-root-mw)</h1></div>')
+    // #135: a page with no icon of its own names an empty one, so the browser never asks for /favicon.ico.
+    expect(homeHtml.match(/rel="icon"/g)).toEqual(['rel="icon"'])
+    expect(homeHtml).toContain('<link rel="icon" href="data:,">')
+    const brandedHtml = await (await app.get('/branded')).text()
+    expect(brandedHtml).toContain('href="/brand.svg"')
+    expect(brandedHtml).not.toContain('data:,')
+    expect(await (await app.get('/touch-only')).text()).toContain('<link rel="icon" href="data:,">')
 
     // 2. Dynamic [slug] route + prerendered static HTML
     const prePath = join(fixtureDir, 'dist/prerendered/posts/hello-world/index.html')
     expect(existsSync(prePath)).toBe(true)
+    expect(readFileSync(prePath, 'utf8')).toContain('<link rel="icon" href="data:,">')
     const preRes = await app.get('/posts/hello-world')
     expect(preRes.status).toBe(200)
     expect(await preRes.text()).toContain('Slug is hello-world')

@@ -346,10 +346,52 @@ describe('@prunellejs/seo prunelle check diagnostics (#15)', () => {
     expect(withDefaultImg.warnings).toEqual([])
   })
 
+  it('warns when seo({ image }) names a file the public folder does not hold (#135)', async () => {
+    const dir = makeTemp('prunelle-seo-image-file-')
+    linkPackages(dir)
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `
+      import { Head } from 'prunelle'
+      export default function Home() {
+        return <Head><title>Home</title><meta name="description" content="Home page." /></Head>
+      }
+    `)
+    const configure = (image: string, publicDir?: string): void => writeFileSync(join(dir, 'prunelle.config.ts'), `
+      import { defineConfig } from 'prunelle/config'
+      import { seo } from '@prunellejs/seo'
+      export default defineConfig({
+        site: 'https://example.test',
+        compliance: { legalNotice: false },
+        ${publicDir === undefined ? '' : `publicDir: '${publicDir}',`}
+        plugins: [seo({ image: '${image}' })],
+      })
+    `)
+    const imageWarnings = async (): Promise<string[]> =>
+      (await checkProject(dir, { skipTypecheck: true })).warnings.filter(w => w.includes('[seo/missing-image-file]'))
+
+    configure('/og.png')
+    const missing = await imageWarnings()
+    expect(missing).toHaveLength(1)
+    expect(missing[0]).toContain('public/og.png does not exist')
+
+    mkdirSync(join(dir, 'static/cards'), { recursive: true })
+    writeFileSync(join(dir, 'static/cards/og.png'), 'png')
+    configure('/cards/og.png?v=2', 'static')
+    expect(await imageWarnings()).toEqual([])
+
+    configure('/cards/og.png')
+    expect(await imageWarnings()).toHaveLength(1)
+
+    configure('https://cdn.example.test/og.png')
+    expect(await imageWarnings()).toEqual([])
+  })
+
   it('catches duplicate titles/descriptions across prerendered dynamic pages after build via checkProject()', async () => {
     const dir = makeTemp('prunelle-seo-prerender-')
     linkPackages(dir)
     mkdirSync(join(dir, 'src/routes/posts'), { recursive: true })
+    mkdirSync(join(dir, 'public'))
+    writeFileSync(join(dir, 'public/og.png'), 'png')
 
     writeFileSync(join(dir, 'prunelle.config.ts'), `
       import { defineConfig } from 'prunelle/config'
