@@ -40,7 +40,7 @@
 
 - `jobs.schedule(name, cronExpr, handler, { timeZone })`:
   - Standard 5-field cron (`minute hour dom month dow`: `*`, `*/n`, `a-b`, `a-b/n`, lists `a,b,c`, month/weekday names `JAN-DEC`/`SUN-SAT`, macros `@hourly`/`@daily`/`@weekly`/`@monthly`/`@yearly`).
-  - Evaluated in `timeZone` (default `'UTC'`) via `Intl.DateTimeFormat`; both `cronExpr` and `timeZone` are validated eagerly.
+  - Evaluated in `timeZone` (default `'UTC'`) via `Intl.DateTimeFormat`; both `cronExpr` and `timeZone` are validated eagerly. Fixed-hour schedules skipped by a spring-forward DST gap run at the next valid instant and repeated autumn hours run once; wildcard-hour schedules (`0 * * * *`) keep running once per real hour.
   - Each `(schedule_name, tick_ms)` is claimed atomically in SQLite (`WAL` + `BEGIN IMMEDIATE` + primary key), guaranteeing two processes sharing the same SQLite file never run the same tick twice.
 
 ## Server Lifecycle, Health & Mail Integration

@@ -517,6 +517,124 @@ describe('@prunellejs/jobs (#9)', () => {
       expect(nextCronTick(paris9am, Date.UTC(2026, 0, 15, 8, 0), 'Europe/Paris')).toBe(Date.UTC(2026, 0, 16, 8, 0))
     })
 
+    it('handles spring DST gaps, autumn repeats, midnight gaps, hourly schedules, and half-hour zones (#151)', async () => {
+      const collectTicks = (expr: string, tz: string, from: string, to: string): string[] => {
+        const s = parseCron(expr)
+        let t = Date.parse(from)
+        const end = Date.parse(to)
+        const out: string[] = []
+        for (;;) {
+          t = nextCronTick(s, t, tz)
+          if (t > end)
+            break
+          out.push(new Date(t).toISOString())
+        }
+        return out
+      }
+
+      // 1. Europe/Paris spring forward gap (2026-03-29: 01:59 CET -> 03:00 CEST)
+      expect(collectTicks('30 2 * * *', 'Europe/Paris', '2026-03-28T00:00:00Z', '2026-03-31T00:00:00Z')).toEqual([
+        '2026-03-28T01:30:00.000Z',
+        '2026-03-29T01:00:00.000Z',
+        '2026-03-30T00:30:00.000Z',
+      ])
+      const paris230 = parseCron('30 2 * * *')
+      expect(matchesCron(paris230, Date.parse('2026-03-29T00:59:00Z'), 'Europe/Paris')).toBe(false)
+      expect(matchesCron(paris230, Date.parse('2026-03-29T01:00:00Z'), 'Europe/Paris')).toBe(true)
+      expect(matchesCron(paris230, Date.parse('2026-03-29T01:01:00Z'), 'Europe/Paris')).toBe(false)
+
+      // 2. Europe/Paris autumn fall-back repeat (2026-10-25: 02:00..02:59 occurs twice)
+      expect(collectTicks('30 2 * * *', 'Europe/Paris', '2026-10-24T00:00:00Z', '2026-10-27T00:00:00Z')).toEqual([
+        '2026-10-24T00:30:00.000Z',
+        '2026-10-25T00:30:00.000Z',
+        '2026-10-26T01:30:00.000Z',
+      ])
+      expect(matchesCron(paris230, Date.parse('2026-10-25T00:30:00Z'), 'Europe/Paris')).toBe(true)
+      expect(matchesCron(paris230, Date.parse('2026-10-25T01:30:00Z'), 'Europe/Paris')).toBe(false)
+
+      // 3. Midnight gap: America/Sao_Paulo 2018-11-04 (23:59 Sat -> 01:00 Sun)
+      expect(collectTicks('30 0 * * *', 'America/Sao_Paulo', '2018-11-03T00:00:00Z', '2018-11-06T00:00:00Z')).toEqual([
+        '2018-11-03T03:30:00.000Z',
+        '2018-11-04T03:00:00.000Z',
+        '2018-11-05T02:30:00.000Z',
+      ])
+      expect(nextCronTick(parseCron('30 0 * * SUN'), Date.parse('2018-11-03T00:00:00Z'), 'America/Sao_Paulo'))
+        .toBe(Date.parse('2018-11-04T03:00:00.000Z'))
+
+      // 4. Hourly `0 * * * *` keeps one run per real hour across both transitions
+      expect(collectTicks('0 * * * *', 'Europe/Paris', '2026-03-28T22:30:00Z', '2026-03-29T02:30:00Z')).toEqual([
+        '2026-03-28T23:00:00.000Z',
+        '2026-03-29T00:00:00.000Z',
+        '2026-03-29T01:00:00.000Z',
+        '2026-03-29T02:00:00.000Z',
+      ])
+      expect(collectTicks('0 * * * *', 'Europe/Paris', '2026-10-24T22:30:00Z', '2026-10-25T02:30:00Z')).toEqual([
+        '2026-10-24T23:00:00.000Z',
+        '2026-10-25T00:00:00.000Z',
+        '2026-10-25T01:00:00.000Z',
+        '2026-10-25T02:00:00.000Z',
+      ])
+
+      // 5. Half-hour zones: Asia/Kolkata (UTC+05:30) and Australia/Lord_Howe (30-min DST)
+      expect(collectTicks('30 2 * * *', 'Asia/Kolkata', '2026-03-28T18:00:00Z', '2026-03-30T18:00:00Z')).toEqual([
+        '2026-03-28T21:00:00.000Z',
+        '2026-03-29T21:00:00.000Z',
+      ])
+      // Lord Howe spring forward: 2026-10-04 01:59 (+10:30) -> 02:30 (+11:00) at 2026-10-03T15:30Z
+      expect(collectTicks('15 2 * * *', 'Australia/Lord_Howe', '2026-10-02T12:00:00Z', '2026-10-05T12:00:00Z')).toEqual([
+        '2026-10-02T15:45:00.000Z',
+        '2026-10-03T15:30:00.000Z',
+        '2026-10-04T15:15:00.000Z',
+      ])
+      // 02:45 still exists on Lord Howe spring day -> not shifted
+      expect(nextCronTick(parseCron('45 2 * * *'), Date.parse('2026-10-03T12:00:00Z'), 'Australia/Lord_Howe'))
+        .toBe(Date.parse('2026-10-03T15:45:00.000Z'))
+      // Lord Howe autumn fall-back: 2026-04-05 01:30..01:59 repeated (14:30Z..14:59Z and 15:00Z..15:29Z)
+      expect(collectTicks('45 1 * * *', 'Australia/Lord_Howe', '2026-04-03T12:00:00Z', '2026-04-06T12:00:00Z')).toEqual([
+        '2026-04-03T14:45:00.000Z',
+        '2026-04-04T14:45:00.000Z',
+        '2026-04-05T15:15:00.000Z',
+      ])
+
+      // 6. End-to-end runner: daily schedule fires once on spring gap and once on autumn repeat; hourly fires every real hour
+      const jobs = createJobs()
+      const dailyTicks: string[] = []
+      const hourlyTicks: string[] = []
+      jobs.schedule('daily-paris', '30 2 * * *', (ctx) => {
+        dailyTicks.push(ctx.scheduledAt.toISOString())
+      }, { timeZone: 'Europe/Paris' })
+      jobs.schedule('hourly-paris', '0 * * * *', (ctx) => {
+        hourlyTicks.push(ctx.scheduledAt.toISOString())
+      }, { timeZone: 'Europe/Paris' })
+
+      try {
+        // Spring window: 2026-03-29 00:00Z .. 02:00Z
+        for (let t = Date.parse('2026-03-29T00:00:00Z'); t <= Date.parse('2026-03-29T02:00:00Z'); t += 60_000)
+          await jobs.runDueSchedules(t)
+        expect(dailyTicks).toEqual(['2026-03-29T01:00:00.000Z'])
+        expect(hourlyTicks).toEqual([
+          '2026-03-29T00:00:00.000Z',
+          '2026-03-29T01:00:00.000Z',
+          '2026-03-29T02:00:00.000Z',
+        ])
+
+        dailyTicks.length = 0
+        hourlyTicks.length = 0
+        // Autumn window: 2026-10-25 00:00Z .. 02:00Z
+        for (let t = Date.parse('2026-10-25T00:00:00Z'); t <= Date.parse('2026-10-25T02:00:00Z'); t += 60_000)
+          await jobs.runDueSchedules(t)
+        expect(dailyTicks).toEqual(['2026-10-25T00:30:00.000Z'])
+        expect(hourlyTicks).toEqual([
+          '2026-10-25T00:00:00.000Z',
+          '2026-10-25T01:00:00.000Z',
+          '2026-10-25T02:00:00.000Z',
+        ])
+      }
+      finally {
+        await jobs.dispose()
+      }
+    })
+
     it('guarantees a scheduled tick executes at most once across two concurrent workers and two OS processes', async () => {
       const dir = makeTemp('prunelle-jobs-sched-lock-')
       const dbPath = join(dir, 'sched.db')

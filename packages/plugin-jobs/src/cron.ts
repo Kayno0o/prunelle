@@ -276,37 +276,148 @@ function matchesDay(schedule: ParsedCron, day: number, dow: number): boolean {
   return domOk && dowOk
 }
 
-export function matchesCron(schedule: ParsedCron, tsMs: number, timeZone = 'UTC'): boolean {
-  const parts = getZonedParts(tsMs, timeZone)
+const MINUTE_MS = 60_000
+const MAX_DST_SHIFT_MS = 3 * 60 * MINUTE_MS
+const MAX_SEARCH_SPAN_MS = 5 * 366 * 24 * 60 * MINUTE_MS
+
+function isUtcZone(timeZone: string): boolean {
+  return timeZone === 'UTC' || timeZone === 'Etc/UTC'
+}
+
+function wallMsFromParts(parts: ZonedDateParts): number {
+  return Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute)
+}
+
+function offsetAt(minuteMs: number, timeZone: string): number {
+  return wallMsFromParts(getZonedParts(minuteMs, timeZone)) - minuteMs
+}
+
+function matchesParts(schedule: ParsedCron, parts: ZonedDateParts): boolean {
   return schedule.minutes.has(parts.minute)
     && schedule.hours.has(parts.hour)
     && schedule.months.has(parts.month)
     && matchesDay(schedule, parts.day, parts.dow)
 }
 
-const MINUTE_MS = 60_000
-const MAX_SEARCH_SPAN_MS = 5 * 366 * 24 * 60 * MINUTE_MS
+/** True when `minuteMs` is the first valid instant after a spring-forward jump whose skipped wall-clock minutes match `schedule`. */
+function matchesSpringGap(schedule: ParsedCron, minuteMs: number, parts: ZonedDateParts, timeZone: string): boolean {
+  const currWall = wallMsFromParts(parts)
+  const prevWall = wallMsFromParts(getZonedParts(minuteMs - MINUTE_MS, timeZone))
+  const gap = currWall - prevWall
+  if (gap <= MINUTE_MS || gap > MAX_DST_SHIFT_MS + MINUTE_MS)
+    return false
+  for (let w = prevWall + MINUTE_MS; w < currWall; w += MINUTE_MS) {
+    const d = new Date(w)
+    if (
+      schedule.minutes.has(d.getUTCMinutes())
+      && schedule.hours.has(d.getUTCHours())
+      && schedule.months.has(d.getUTCMonth() + 1)
+      && matchesDay(schedule, d.getUTCDate(), d.getUTCDay())
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+/** True when `minuteMs` is the second (fall-back) occurrence of an ambiguous local wall-clock minute. */
+function isRepeatedWallMinute(minuteMs: number, parts: ZonedDateParts, timeZone: string): boolean {
+  const currWall = wallMsFromParts(parts)
+  const currOffset = currWall - minuteMs
+  const probeOffset = offsetAt(minuteMs - MAX_DST_SHIFT_MS, timeZone)
+  if (probeOffset <= currOffset)
+    return false
+  const shift = probeOffset - currOffset
+  return wallMsFromParts(getZonedParts(minuteMs - shift, timeZone)) === currWall
+}
+
+/** Binary-searches `(loMs, hiMs]` for the first UTC minute whose timezone offset is strictly greater than `loOffset`. */
+function findSpringTransition(loMs: number, hiMs: number, loOffset: number, timeZone: string): number {
+  let lo = loMs
+  let hi = hiMs
+  while (hi - lo > MINUTE_MS) {
+    const mid = floorToMinute(lo + Math.floor((hi - lo) / 2))
+    if (offsetAt(mid, timeZone) > loOffset)
+      hi = mid
+    else
+      lo = mid
+  }
+  return hi
+}
+
+export function matchesCron(schedule: ParsedCron, tsMs: number, timeZone = 'UTC'): boolean {
+  const minuteMs = floorToMinute(tsMs)
+  const parts = getZonedParts(minuteMs, timeZone)
+  const direct = matchesParts(schedule, parts)
+
+  // Wildcard-hour schedules (e.g. `0 * * * *`, `*/15 * * * *`) run on every matching local clock tick (once per real hour across DST).
+  if (isUtcZone(timeZone) || schedule.hours.size === 24)
+    return direct
+
+  if (direct)
+    return !isRepeatedWallMinute(minuteMs, parts, timeZone)
+
+  return matchesSpringGap(schedule, minuteMs, parts, timeZone)
+}
+
+function advanceCursor(
+  cursor: number,
+  currOffset: number,
+  step: number,
+  timeZone: string,
+  utc: boolean,
+): { cursor: number, prevOffset: number } {
+  const next = cursor + step
+  if (!utc && step > MINUTE_MS) {
+    const nextOffset = offsetAt(next, timeZone)
+    if (nextOffset > currOffset) {
+      const transition = findSpringTransition(cursor, next, currOffset, timeZone)
+      return { cursor: transition, prevOffset: offsetAt(transition - MINUTE_MS, timeZone) }
+    }
+    return { cursor: next, prevOffset: nextOffset }
+  }
+  return { cursor: next, prevOffset: currOffset }
+}
 
 /** Computes the next exact minute boundary (UTC epoch ms) strictly after `afterMs` matching `schedule` in `timeZone`. */
 export function nextCronTick(schedule: ParsedCron, afterMs: number, timeZone = 'UTC'): number {
   assertValidTimeZone(timeZone)
   let cursor = (Math.floor(afterMs / MINUTE_MS) + 1) * MINUTE_MS
   const limit = cursor + MAX_SEARCH_SPAN_MS
+  const utc = isUtcZone(timeZone)
+  const dstAware = !utc && schedule.hours.size < 24
+  let prevOffset = utc ? 0 : offsetAt(cursor - MINUTE_MS, timeZone)
 
   while (cursor <= limit) {
     const parts = getZonedParts(cursor, timeZone)
+    const currOffset = utc ? 0 : wallMsFromParts(parts) - cursor
+
+    if (dstAware && currOffset > prevOffset && matchesSpringGap(schedule, cursor, parts, timeZone))
+      return cursor
+
     if (!schedule.months.has(parts.month) || !matchesDay(schedule, parts.day, parts.dow)) {
-      if (parts.hour < 22)
-        cursor += (22 - parts.hour) * 60 * MINUTE_MS
-      else
-        cursor += Math.min(30, 60 - parts.minute) * MINUTE_MS
+      const step = parts.hour < 21
+        ? (21 - parts.hour) * 60 * MINUTE_MS
+        : Math.min(30, 60 - parts.minute) * MINUTE_MS
+      const adv = advanceCursor(cursor, currOffset, step, timeZone, utc)
+      cursor = adv.cursor
+      prevOffset = adv.prevOffset
       continue
     }
     if (!schedule.hours.has(parts.hour)) {
-      cursor += Math.min(30, 60 - parts.minute) * MINUTE_MS
+      const step = Math.min(30, 60 - parts.minute) * MINUTE_MS
+      const adv = advanceCursor(cursor, currOffset, step, timeZone, utc)
+      cursor = adv.cursor
+      prevOffset = adv.prevOffset
       continue
     }
     if (!schedule.minutes.has(parts.minute)) {
+      prevOffset = currOffset
+      cursor += MINUTE_MS
+      continue
+    }
+    if (dstAware && isRepeatedWallMinute(cursor, parts, timeZone)) {
+      prevOffset = currOffset
       cursor += MINUTE_MS
       continue
     }

@@ -107,7 +107,7 @@ jobs.schedule('weekly-digest', '0 9 * * MON', async (ctx) => {
 }, { timeZone: 'Europe/Paris' })
 ```
 
-- **IANA timezones**: Expressions are evaluated in `timeZone` (default `'UTC'`) via `Intl.DateTimeFormat`, handling daylight saving transitions cleanly. Both `cronExpr` and `timeZone` are validated eagerly on registration.
+- **IANA timezones**: Expressions are evaluated in `timeZone` (default `'UTC'`) via `Intl.DateTimeFormat`, handling daylight saving transitions cleanly — fixed-hour schedules skipped by a spring-forward gap run at the next valid instant and repeated autumn hours run once, while wildcard-hour schedules (`0 * * * *`) keep running once per real hour. Both `cronExpr` and `timeZone` are validated eagerly on registration.
 - **Multi-process single-execution lock**: Each `(schedule_name, tick_ms)` tick is claimed atomically in SQLite (`WAL` + `BEGIN IMMEDIATE` + primary key), ensuring two worker processes sharing the same SQLite file never execute the same tick twice.
 
 ## Lifecycle, health check & `@prunellejs/mail` integration
