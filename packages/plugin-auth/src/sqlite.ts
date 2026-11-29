@@ -222,7 +222,22 @@ function exportSqliteUser(
   }
 }
 
-export function sqliteAuthStore(dbOrPath: string | Database = ':memory:'): AuthStore & { readonly db: Database } {
+type SqliteAuthStore = AuthStore & { readonly db: Database }
+
+export function sqliteAuthStore(dbOrPath: string | Database = ':memory:'): SqliteAuthStore {
+  if (typeof dbOrPath !== 'string' || dbOrPath === ':memory:')
+    return openSqliteAuthStore(dbOrPath)
+  // A file opens at first use, so a build importing prunelle.config.ts creates no database.
+  let opened: SqliteAuthStore | undefined
+  const open = (): SqliteAuthStore => (opened ??= openSqliteAuthStore(dbOrPath))
+  const target = Object.create(null) as SqliteAuthStore
+  return markSyncStore(new Proxy(target, {
+    get: (_, key) => key === 'close' && opened === undefined ? () => {} : Reflect.get(open(), key),
+    has: (_, key) => Reflect.has(open(), key),
+  }))
+}
+
+function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
   const ownsDb = typeof dbOrPath === 'string'
   if (ownsDb && dbOrPath !== ':memory:' && !dbOrPath.startsWith('file:'))
     mkdirSync(dirname(dbOrPath), { recursive: true })

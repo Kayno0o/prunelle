@@ -368,6 +368,22 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
     }
   })
 
+  test('sqliteAuthStore on a file creates it at first use, so importing the config at build creates no database (#141)', async () => {
+    const dbPath = join(TMP, 'lazy', 'data', 'auth.sqlite')
+    const unused = sqliteAuthStore(dbPath)
+    unused.close?.()
+    expect(await Bun.file(dbPath).exists()).toBe(false)
+
+    const store = sqliteAuthStore(dbPath)
+    expect(await Bun.file(dbPath).exists()).toBe(false)
+    expect(await store.getUserByEmail('a@example.com')).toBeUndefined()
+    expect(await Bun.file(dbPath).exists()).toBe(true)
+    expect(store.db.filename).toBe(dbPath)
+    expect(store.db).toBe(store.db)
+    store.close?.()
+    store.close?.()
+  })
+
   // The database a kay app wrote, rebuilt from prunelle's schema under kay's table and index names.
   function kayDatabase(): Database {
     const db = new Database(':memory:')
