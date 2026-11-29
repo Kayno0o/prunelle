@@ -8,7 +8,7 @@ import { relPosix } from './files'
 export const OUTPUT_MARKER = '.prunelle-output'
 
 /** Throws unless `outDir` is missing, empty, or a folder prunelle built: replacing it must never delete someone's files. */
-export function assertOwnOutDir(root: string, outDir: string, _assetPrefix?: string): void {
+export function assertOwnOutDir(root: string, outDir: string): void {
   if (!existsSync(outDir))
     return
   const names = new Set(readdirSync(outDir))

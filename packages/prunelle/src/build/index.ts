@@ -176,7 +176,7 @@ export async function build(options: BuildOptions): Promise<BuildManifest> {
   const stageDir = stageDirFor(finalOutDir, stageSuffix)
   const outDir = options.static ? join(cacheBaseDir, `${STATIC_STAGE_PREFIX}${stageSuffix}`) : stageDir
   const assetPrefix = normalizeAssetPrefix(options.assetPrefix ?? fileConfig.assetPrefix ?? '/_pru')
-  assertOwnOutDir(root, finalOutDir, assetPrefix)
+  assertOwnOutDir(root, finalOutDir)
   removeStaleStages(finalOutDir)
   removeDeadProcessDirs(cacheBaseDir, STATIC_STAGE_PREFIX)
   const site = (options.site ?? fileConfig.site)?.replace(/\/$/, '') || undefined
