@@ -78,6 +78,10 @@ function discoverStaticCollectionDirs(root: string): string[] {
   return found
 }
 
+function feedFile(feed: ContentFeed): string {
+  return (feed.path ?? '/rss.xml').replace(/^\/+/, '')
+}
+
 export function content<const TDataList extends readonly unknown[] = readonly unknown[]>(options?: {
   feeds?: { [K in keyof TDataList]: RssFeedConfig<TDataList[K], AnyCollection<TDataList[K]>> } | undefined
   collections?: readonly AnyCollection<unknown>[] | undefined
@@ -166,10 +170,15 @@ export function content(options: { feeds?: readonly ContentFeed[] | undefined, c
     },
     async build(ctx) {
       ctx.provide(CONTENT_COLLECTIONS_SERVICE, collectionsService)
+      const emittedFeeds: string[] = []
       for (const feed of feeds) {
-        const rel = (feed.path ?? '/rss.xml').replace(/^\/+/, '')
+        const rel = feedFile(feed)
         ctx.emitPublic(rel, await renderRssAsync({ ...feed, site: feed.site ?? ctx.site } as RssFeedConfig<unknown, AnyCollection<unknown>>))
+        // A loader-backed feed changes without a rebuild, so it keeps its runtime route over the built file.
+        if (feed.collection.dir !== undefined)
+          emittedFeeds.push(rel)
       }
+      ctx.setData({ emittedFeeds })
     },
     afterPrerender(ctx) {
       ctx.provide(CONTENT_COLLECTIONS_SERVICE, collectionsService)
@@ -178,8 +187,12 @@ export function content(options: { feeds?: readonly ContentFeed[] | undefined, c
       api.provide(CONTENT_COLLECTIONS_SERVICE, collectionsService)
       if (api.config?.prerender === true)
         api.provide(CONTENT_PRERENDER_SERVICE, true)
+      const emitted = new Set(api.getBuildData<{ emittedFeeds?: string[] }>()?.emittedFeeds ?? [])
       for (const feed of feeds) {
         const path = feed.path ?? '/rss.xml'
+        // Plugin routes shadow public files: a production server serves the file the build already wrote.
+        if (!api.dev && emitted.has(feedFile(feed)))
+          continue
         const isFileBacked = feed.collection.dir !== undefined
         let memo: { xml: string, etag: string, version: number } | undefined
         api.route('GET', path, async (ctx) => {

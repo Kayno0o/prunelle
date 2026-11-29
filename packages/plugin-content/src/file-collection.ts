@@ -251,6 +251,9 @@ export function createFileCollection<TData = Record<string, unknown>>(
       const cachedSlug = slugCache.get(scanDir)?.get(clean)
       if (cachedSlug !== undefined)
         return cachedSlug
+      // The scan listed every entry: a slug absent from it has no file, so there is nothing to probe.
+      if (allCache.has(scanDir))
+        return undefined
     }
     const candidate = findEntryFileCandidate(scanDir, clean)
     let found: ContentEntry<TData> | undefined

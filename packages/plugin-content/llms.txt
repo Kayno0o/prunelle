@@ -17,7 +17,7 @@ Shared options:
 - `schema`: optional Standard Schema v1 (`Zod`, `Valibot`, `ArkType`, custom) validating frontmatter / loaded `data` into `entry.data` (file-backed is synchronous; loader-backed supports both sync and async validators).
 - `localized`: `true` reads `<dir>/<locale>/<slug>.md` for file collections, or passes `{ locale }` to `load()` and filters entries whose `entry.locale` is set for loaded collections; `defaultLocale` defaults to the app's i18n default or `'en'`; `locales` lists known locales for `prunelle check`, search, and CMS.
 - `render`: lazy async factory `async () => ({ highlight, components, headingLinks, resolveImage, trusted })` so index pages, config, and RSS never import Shiki or TSX components until `await entry.render()` runs.
-- Direct options: `highlight(code, lang)`, `components` (MDX-lite TSX components usable inside Markdown), `headingLinks` (`true` wraps `h2`–`h6` in `#id` anchor links), `resolveImage` (auto-wired with `@prunellejs/images`; pass `false` to disable; the first image gets `loading="eager"`, the others `lazy`, unless it returns a `loading`), `trusted` (default `false`; HTML is sanitized unless `true`), `includeDrafts` (defaults to `true` in `prunelle dev` / `testApp({ dev: true })` and `false` in `prunelle build` / production; RSS feeds always leave drafts out), `sort(a, b)` (default newest `date` first, then `slug`).
+- Direct options: `highlight(code, lang)`, `components` (MDX-lite TSX components usable inside Markdown; a non-literal prop like `tone={someVar}` and an unregistered `<Foo />` tag throw naming the file, and `__proto__`, `constructor` and `prototype` props are dropped), `headingLinks` (`true` wraps `h2`–`h6` in `#id` anchor links), `resolveImage` (auto-wired with `@prunellejs/images`; pass `false` to disable; the first image gets `loading="eager"`, the others `lazy`, unless it returns a `loading`), `trusted` (default `false`; HTML is sanitized unless `true`), `includeDrafts` (defaults to `true` in `prunelle dev` / `testApp({ dev: true })` and `false` in `prunelle build` / production; RSS feeds always leave drafts out), `sort(a, b)` (default newest `date` first, then `slug`).
 
 ## Caching (Loader-Backed Collections)
 
@@ -25,7 +25,7 @@ Shared options:
 - At runtime: `load()` is cached per request (`currentRequest()?.ctx`), so layout, `load()`, and page share one fetch while the next request gets fresh data. Requests arriving while a load of the same locale runs share it.
 - `ttlMs` keeps the entries of a finished load for every request that long, per locale (default `0`; `Infinity` until `clearCache()`); a failed load is not kept.
 - `load({ locale, signal })`: pass `signal` to `fetch()` or the database client. It aborts after `timeoutMs` (default `30000`) or on `clearCache()`, and the load then fails even if the loader ignores it. `ttlMs < 0` or a `timeoutMs` that is not a positive finite number throws at `defineCollection`.
-- Call `col.clearCache()` to drop cached entries.
+- Call `col.clearCache()` to drop cached entries. In production a file collection trusts its first scan: a file added afterwards is seen after `clearCache()` (the CMS plugin calls it on every write).
 
 ## Collection & Entry API
 
@@ -39,7 +39,7 @@ Shared options:
 ## Plugin Setup (`content({ feeds?, collections? })`)
 
 - Register `content(...)` in `prunelle.config.ts` to auto-discover file-backed and loader-backed collections for `prunelle check`, `prunelle dev` file watching, and `CONTENT_COLLECTIONS_SERVICE` (provided in `build`, `afterPrerender`, `server`, and `check` for downstream plugins). A `src/` file that calls `defineCollection` but fails to import is reported once with its error, and tried again when it changes.
-- `feeds`: array of `RssFeedConfig` (`{ path? ('/rss.xml'), title, description, site? (inherits PrunelleConfig.site), collection, locale?, linkPrefix?, mapItem? }`), supporting both file-backed and loader-backed collections. Emitted as static public files in `build()` and served with `ETag`/`304` on `GET <path>` in `server()`. Use `renderRss()` for synchronous file collections and `await renderRssAsync()` for either.
+- `feeds`: array of `RssFeedConfig` (`{ path? ('/rss.xml'), title, description, site? (inherits PrunelleConfig.site), collection, locale?, linkPrefix?, mapItem? }`), supporting both file-backed and loader-backed collections. Emitted as static public files in `build()`. A production server serves the built file of a file-backed feed (the static server's `ETag`/`304`); a loader-backed feed and `prunelle dev` keep the live route on `GET <path>` with its own `ETag`/`304`. Use `renderRss()` for synchronous file collections and `await renderRssAsync()` for either.
 
 ## Snippets
 

@@ -124,6 +124,8 @@ Supports **bold**, lists, and fenced code blocks inside components.
 </Note>
 ```
 
+A prop value must be a literal: `{someVar}` throws, naming the file and the prop. A capitalised tag that is not registered (`<Foo />`) throws too, naming the file, the tag and the registered components, once a collection registers any: wrap prose like `Array<T>` in backticks. The props `__proto__`, `constructor` and `prototype` are never passed to a component.
+
 ## RSS feeds (`content`)
 
 `content({ feeds })` works with both file-backed and loader-backed collections, inheriting `site` from top-level `prunelle.config.ts` (or accepting a per-feed `site`):
@@ -148,5 +150,7 @@ export default defineConfig({
   ],
 })
 ```
+
+In production a feed of a file-backed collection is served from the file `prunelle build` wrote (with the static server's own `ETag`/`304`), not from a live route. A loader-backed feed keeps its live route, since its data changes without a rebuild, and `prunelle dev` keeps the live route for both.
 
 For manual XML generation outside the plugin, use `renderRss(feed)` for file-backed collections or `await renderRssAsync(feed)` for either file-backed or loader-backed collections.

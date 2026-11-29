@@ -256,8 +256,14 @@ function parseLiteralValue(src: string): unknown {
   return value
 }
 
+// Prop names that would reach the prototype chain are dropped, however the value is written.
+function setProp(props: Record<string, unknown>, name: string, value: unknown): void {
+  if (name !== '__proto__' && name !== 'constructor' && name !== 'prototype')
+    props[name] = value
+}
+
 // Parse JSX-style attributes inside embedded Markdown components: title="hi" count={42} rows={[...]} flag
-function parseComponentProps(attrSrc: string): Record<string, unknown> {
+function parseComponentProps(attrSrc: string, tag: string, file: string | undefined): Record<string, unknown> {
   const props: Record<string, unknown> = {}
   let i = 0
   const len = attrSrc.length
@@ -276,7 +282,7 @@ function parseComponentProps(attrSrc: string): Record<string, unknown> {
 
     while (i < len && /\s/.test(attrSrc[i]!)) i++
     if (attrSrc[i] !== '=') {
-      props[name] = true
+      setProp(props, name, true)
       continue
     }
     i++ // skip '='
@@ -299,8 +305,7 @@ function parseComponentProps(attrSrc: string): Record<string, unknown> {
         val += attrSrc[i]!
         i++
       }
-      if (name !== '__proto__' && name !== 'constructor' && name !== 'prototype')
-        props[name] = val
+      setProp(props, name, val)
       if (i < len) i++
     }
     else if (ch === '{') {
@@ -326,10 +331,10 @@ function parseComponentProps(attrSrc: string): Record<string, unknown> {
       const expr = attrSrc.slice(exprStart, i).trim()
       i++ // skip closing '}'
       try {
-        props[name] = parseLiteralValue(expr)
+        setProp(props, name, parseLiteralValue(expr))
       }
       catch {
-        // Reject/ignore arbitrary non-literal JS expressions
+        throw new Error(`@prunellejs/content: the prop "${name}" of <${tag}> in "${file ?? 'the markdown source'}" is not a literal (${expr}): write a string, number, boolean, array or object literal, or compute the value inside the component.`)
       }
     }
   }
@@ -526,7 +531,9 @@ export function expandComponents(
     }
 
     const match = /^<([A-Z][\w]*)(?=[\s/>])/.exec(md.slice(lt))
-    if (!match || !Object.hasOwn(components, match[1]!)) {
+    if (match && !Object.hasOwn(components, match[1]!))
+      throw new Error(`@prunellejs/content: unknown component <${match[1]}> in "${options.file ?? 'the markdown source'}": registered components are ${names.join(', ')}; register it in the \`components\` option, or wrap the text in backticks if it is not a component.`)
+    if (!match) {
       out += md.slice(i, lt + 1)
       i = lt + 1
       continue
@@ -542,7 +549,7 @@ export function expandComponents(
 
     out += md.slice(i, lt)
     const attrSrc = md.slice(lt + match[0].length, tagEnd.selfClosing ? tagEnd.end - 2 : tagEnd.end - 1)
-    const props = parseComponentProps(attrSrc)
+    const props = parseComponentProps(attrSrc, tagName, options.file)
     let afterIndex = tagEnd.end
 
     if (!tagEnd.selfClosing) {

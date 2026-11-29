@@ -2,7 +2,6 @@
   "emptyCatches": {
     "packages/plugin-auth/src/index.ts": 1,
     "packages/plugin-auth/src/routes.ts": 1,
-    "packages/plugin-content/src/components.ts": 1,
     "packages/plugin-live/src/client.ts": 1,
     "packages/plugin-live/src/index.ts": 1,
     "packages/plugin-mcp/src/format.ts": 2,

@@ -131,6 +131,7 @@ Hidden from production.
     writeFileSync(join(dir, 'content/outside.md'), '---\ntitle: Outside\n---\nPrivate.\n')
     mkdirSync(join(contentDir, 'nested'))
     writeFileSync(join(contentDir, 'nested/deep.md'), '---\ntitle: Deep\n---\nNested.\n')
+    posts.clearCache()
     expect(posts.get('../outside')).toBeUndefined()
     expect(posts.get('nested/../../outside')).toBeUndefined()
     expect(posts.get('nested/deep')?.data.title).toBe('Deep')
@@ -736,8 +737,10 @@ Contenu francais.
     })
 
     // 1. Both /rss.xml (en) and /fr/rss.xml (fr) registered with i18n active
+    // dev: true keeps the live routes, which a production server replaces with the built files (#223).
     const app = await testApp({
       root: dir,
+      dev: true,
       site: 'https://example.com',
       plugins: [
         i18n({ locales: ['en', 'fr'], defaultLocale: 'en', site: 'https://example.com' }),
@@ -914,5 +917,63 @@ describe('#194 RSS feeds stay valid XML', () => {
     })
     expect(xml).toContain('<title>Feed</title>')
     expect(xml).toContain('<item><title>AB\t\n\r😀 &amp; &lt;b&gt; &quot;q&quot; &apos;s&apos;</title><link>https://prunelle.dev/p</link><guid>https://prunelle.dev/p</guid><description>D</description></item>')
+  })
+})
+
+describe('#223 content reads what it can trust, and says what it drops', () => {
+  const Note = (props: Record<string, unknown>): string =>
+    `<i data-keys="${Object.keys(props).join(',')}" data-injected="${String(props.injected)}"></i>`
+
+  it('serves the prebuilt rss.xml of a file-backed feed instead of a live route', async () => {
+    const dir = makeTemp('prunelle-rss-prebuilt-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    mkdirSync(join(dir, 'content/posts'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Home</h1> }\n')
+    writeFileSync(join(dir, 'content/posts/a.md'), '---\ntitle: Alpha\ndate: 2026-11-01\n---\nBody\n')
+    const posts = defineCollection({ dir: join(dir, 'content/posts') })
+    const plugin = content({ feeds: [{ path: '/rss.xml', title: 'T', description: 'D', site: 'https://prunelle.dev', collection: posts }] })
+
+    await build({ root: dir, plugins: [plugin] })
+    expect(readFileSync(join(dir, 'dist/public/rss.xml'), 'utf8')).toContain('<title>Alpha</title>')
+    writeFileSync(join(dir, 'dist/public/rss.xml'), '<rss>prebuilt marker</rss>')
+
+    const prebuilt = await testApp({ root: dir, plugins: [plugin], prebuilt: true })
+    expect(await (await prebuilt.get('/rss.xml')).text()).toBe('<rss>prebuilt marker</rss>')
+    const live = await testApp({ root: dir, plugins: [plugin] })
+    expect(await (await live.get('/rss.xml')).text()).toContain('<title>Alpha</title>')
+
+    // dev keeps the live route: an entry added after the build shows at once
+    const devApp = await testApp({ root: dir, plugins: [plugin], dev: true })
+    writeFileSync(join(dir, 'content/posts/b.md'), '---\ntitle: Beta\ndate: 2026-11-02\n---\nBody\n')
+    expect(await (await devApp.get('/rss.xml')).text()).toContain('<title>Beta</title>')
+  })
+
+  it('answers a slug missing from a scanned collection without probing the disk again', () => {
+    const dir = makeTemp('prunelle-collection-trust-')
+    writeFileSync(join(dir, 'a.md'), '---\ntitle: A\n---\nBody\n')
+    const posts = defineCollection({ dir })
+    expect(posts.all().map(e => e.slug)).toEqual(['a'])
+    expect(posts.get('late')).toBeUndefined()
+    writeFileSync(join(dir, 'late.md'), '---\ntitle: Late\n---\nBody\n')
+    expect(posts.get('late')).toBeUndefined()
+    expect(posts.get('a')?.data).toEqual({ title: 'A' })
+  })
+
+  it('refuses a prototype key as a component prop however it is written', () => {
+    const html = renderMarkdown('<Note tone="a" __proto__={{ injected: "yes" }} constructor={1} prototype />', { components: { Note } }).html
+    expect(html).toContain('data-keys="tone"')
+    expect(html).toContain('data-injected="undefined"')
+  })
+
+  it('throws on a non-literal component prop, naming the file and the prop', () => {
+    expect(() => renderMarkdown('<Note tone={someVar} />', { components: { Note }, file: '/site/post.md' }))
+      .toThrow('@prunellejs/content: the prop "tone" of <Note> in "/site/post.md" is not a literal')
+    expect(renderMarkdown('<Note tone={"ok"} count={[1, 2]} />', { components: { Note }, file: '/site/post.md' }).html).toContain('data-keys="tone,count"')
+  })
+
+  it('throws on an unknown component tag, naming the file, the tag and the registered components', () => {
+    expect(() => renderMarkdown('Hello\n\n<Foo />\n', { components: { Note, Badge: Note }, file: '/site/post.md' }))
+      .toThrow('@prunellejs/content: unknown component <Foo> in "/site/post.md": registered components are Note, Badge')
+    expect(renderMarkdown('A `<Foo />` span and <b>html</b>\n\n```\n<Foo />\n```\n', { components: { Note } }).html).toContain('<b>html</b>')
   })
 })

@@ -852,3 +852,25 @@ describe('#221 collection discovery reports broken files and rereads only what c
     expect(names(dir)).toEqual(['added', 'grown'])
   })
 })
+
+describe('#223 a loader-backed feed keeps its runtime route over the prebuilt file', () => {
+  it('serves the live feed after a build wrote rss.xml', async () => {
+    const dir = makeTemp('prunelle-loader-rss-prebuilt-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Home</h1> }\n')
+    const title = 'Built'
+    const cms = defineCollection({
+      name: 'cms-223',
+      schema: articleSchema,
+      async load() {
+        return [{ slug: 'one', data: { title, date: '2026-11-20' }, body: 'x' }]
+      },
+    })
+    const plugin = content({ feeds: [{ path: '/rss.xml', title: 'T', description: 'D', site: 'https://example.com', collection: cms }] })
+    await build({ root: dir, plugins: [plugin] })
+    expect(readFileSync(join(dir, 'dist/public/rss.xml'), 'utf8')).toContain('<title>Built</title>')
+    writeFileSync(join(dir, 'dist/public/rss.xml'), '<rss>prebuilt marker</rss>')
+    const app = await testApp({ root: dir, plugins: [plugin], prebuilt: true })
+    expect(await (await app.get('/rss.xml')).text()).toContain('<title>Built</title>')
+  })
+})
