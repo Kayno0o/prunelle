@@ -6,6 +6,9 @@ const COMBINING_MARKS_RE = /[\u0300-\u036f]/g
 const TOKEN_RE = /[\p{L}\p{N}]+/gu
 const ASCII_TOKEN_RE = /[a-z0-9]+/g
 const WHITESPACE_RE = /\s+/g
+// Scoring scans every document once per term, so a query is cut here before it reaches the index.
+const MAX_QUERY_LENGTH = 128
+const MAX_QUERY_TERMS = 8
 const LIGATURE_RE = /[æÆœŒßøØłŁđĐ]/g
 const HTML_ESC_RE = /[&<>"']/g
 const HTML_ESC_MAP: Record<string, string> = {
@@ -267,7 +270,7 @@ function findTermSpans(map: NormalizedMap, terms: readonly string[]): Span[] {
 export function highlightMatches(text: string, query: string): HighlightSegment[] {
   if (text.length === 0)
     return []
-  const terms = tokenize(query)
+  const terms = queryTerms(query)
   if (terms.length === 0)
     return [{ text, match: false }]
   const map = buildNormalizedMap(text)
@@ -422,9 +425,13 @@ export function buildExcerpt(body: string, terms: readonly string[], maxLength =
   return `${prefix}${clean.slice(start, end).trim()}${suffix}`
 }
 
-/** Queries a `SearchIndex` with diacritic-insensitive prefix+token matching and title > heading > body ranking. */
+function queryTerms(query: string): string[] {
+  return tokenize(query.slice(0, MAX_QUERY_LENGTH)).slice(0, MAX_QUERY_TERMS)
+}
+
+/** Queries a `SearchIndex` with diacritic-insensitive prefix+token matching and title > heading > body ranking, reading the first 8 distinct terms of the query's first 128 characters. */
 export function queryIndex(index: SearchIndex, query: string, options?: SearchQueryOptions): SearchHit[] {
-  const terms = tokenize(query)
+  const terms = queryTerms(query)
   if (terms.length === 0)
     return []
   const normPhrase = terms.join(' ')

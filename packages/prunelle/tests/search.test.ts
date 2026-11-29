@@ -116,6 +116,26 @@ describe('#12 @prunellejs/search — engine, ranking, excerpts, and highlighting
     expect(queryIndex(index, '   ')).toEqual([])
   })
 
+  it('reads only the first 8 distinct terms and the first 128 characters of a query, so one request cannot scan the index for thousands of terms', () => {
+    const index = buildSearchIndex([{
+      url: '/terms',
+      title: 'Terms',
+      headings: [],
+      body: 'one two three four five six seven eight',
+      locale: 'en',
+    }])
+
+    // A 9th term the document lacks would fail the AND match if it were read.
+    const nine = queryIndex(index, 'one two three four five six seven eight nine')
+    expect(nine.map(h => h.url)).toEqual(['/terms'])
+    expect(nine[0]!.matchedTerms).toEqual(['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'])
+
+    // A term that starts past character 128 is not read either.
+    const long = queryIndex(index, `one${' '.repeat(125)}zzz`)
+    expect(long.map(h => h.url)).toEqual(['/terms'])
+    expect(queryIndex(index, `one${' '.repeat(124)}zzz`)).toEqual([])
+  })
+
   it('generates centered excerpts and diacritic-preserving highlight segments & safe HTML', () => {
     const longBody = `${'Introductory filler words here. '.repeat(8)}Prunelle builds compact Café indexes for instant résumé lookup without third-party SaaS.${' Trailing text continues here.'.repeat(6)}`
     const index = buildSearchIndex([{
@@ -455,6 +475,31 @@ describe('#12 @prunellejs/search — hybrid build, --static export, content coll
     finally {
       await app.app.dispose?.()
     }
+  })
+
+  it('rate-limits GET /search per client, 60 a minute by default, and takes `rateLimit` to change or disable it', async () => {
+    const dir = makeTemp('prunelle-search-limit-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <main><h1>Home</h1></main> }\n')
+
+    const statuses = async (plugin: ReturnType<typeof search>, count: number): Promise<number[]> => {
+      const app = await testApp({ root: dir, plugins: [mockCollectionsPlugin([makeCollectionDescriptor()]), plugin], dev: true })
+      try {
+        const seen: number[] = []
+        for (let i = 0; i < count; i++)
+          seen.push((await app.get('/search?q=islands')).status)
+        return seen
+      }
+      finally {
+        await app.app.dispose?.()
+      }
+    }
+
+    const byDefault = await statuses(search(), 61)
+    expect(byDefault.slice(0, 60).every(s => s === 200)).toBe(true)
+    expect(byDefault[60]).toBe(429)
+    expect(await statuses(search({ rateLimit: { max: 1, windowMs: 60_000 } }), 2)).toEqual([200, 429])
+    expect((await statuses(search({ rateLimit: false }), 61)).includes(429)).toBe(false)
   })
 })
 

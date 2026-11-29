@@ -389,6 +389,7 @@ export function search(options: SearchPluginOptions = {}): PrunellePlugin {
       }
 
       if (routePath !== undefined) {
+        const rateLimit = options.rateLimit === false ? undefined : options.rateLimit ?? { max: 60, windowMs: 60_000 }
         api.route('GET', routePath, async (ctx) => {
           const query = ctx.url.searchParams.get('q') ?? ''
           const locals = ctx.locals as Record<string, unknown>
@@ -408,7 +409,7 @@ export function search(options: SearchPluginOptions = {}): PrunellePlugin {
             labels: options.labels,
           })
           return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } })
-        })
+        }, { rateLimit })
       }
     },
   })

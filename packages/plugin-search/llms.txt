@@ -20,6 +20,7 @@ Register `search()` in `prunelle.config.ts` (runs `after: ['@prunellejs/i18n', '
 - `maxBodyLength`: per-document body text cap in characters (default `20000`).
 - `limit`: default max results on the `/search` route (default `20`).
 - `excerptLength`: default snippet length in characters (default `180`).
+- `rateLimit`: searches one client may run on the `/search` route (default `{ max: 60, windowMs: 60_000 }` per address, `false` disables). `queryIndex()` reads the first 8 distinct terms of a query's first 128 characters.
 - `labels`: optional UI copy overrides for the zero-JS `/search` page.
 
 ## Client & `<CommandPalette>` Integration

@@ -46,7 +46,7 @@ Mark any section you want excluded from search indexing with `data-search-ignore
 
 ## Zero-JS search page (`GET /search`)
 
-Out of the box, `search()` mounts `GET /search` (and `/fr/search` when `@prunellejs/i18n` is active). It renders an accessible HTML5 page with `<form method="get" action="/search">`, `<input type="search" name="q">`, and `<mark>`-highlighted results — **0 B of JavaScript required**.
+Out of the box, `search()` mounts `GET /search` (and `/fr/search` when `@prunellejs/i18n` is active). It renders an accessible HTML5 page with `<form method="get" action="/search">`, `<input type="search" name="q">`, and `<mark>`-highlighted results — **0 B of JavaScript required**. One client may run 60 searches a minute (`rateLimit` changes it, `false` turns it off), and a query is read up to its first 8 distinct terms and 128 characters, so a long query cannot make one request scan the index thousands of times.
 
 To build your own custom `/search` page while reusing the exact same ranking and highlighting engine, pass `route: false` and import `queryIndex` and `renderHighlightedHtml` from `@prunellejs/search`:
 

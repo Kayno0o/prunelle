@@ -1,5 +1,7 @@
 // Shared browser-safe types for @prunellejs/search and @prunellejs/search/client.
 
+import type { RateLimit, RequestContext } from 'prunelle/server'
+
 export interface SearchDocument {
   /** Normalized site-relative URL path (e.g. '/docs/routing' or '/fr/docs/routing'). */
   url: string
@@ -96,6 +98,8 @@ export interface SearchPluginOptions {
   limit?: number | undefined
   /** Default excerpt length for the built-in `/search` page (default: 180). */
   excerptLength?: number | undefined
+  /** Searches one client may run on the built-in `/search` page (default: 60 per minute per address; `false` disables). */
+  rateLimit?: RateLimit<RequestContext> | false | undefined
   /** Extra documents merged into the index alongside prerendered pages and content collections. */
   documents?: readonly SearchDocument[] | (() => readonly SearchDocument[] | Promise<readonly SearchDocument[]>) | undefined
   /** Transform or filter out (`undefined`) any document before indexing. */
