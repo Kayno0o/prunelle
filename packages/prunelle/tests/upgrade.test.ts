@@ -154,6 +154,40 @@ describe('prunelle upgrade moves a kay v2 app onto prunelle (#27)', () => {
     expect(read(dir, '.forgejo/workflows/ci.yml')).toBe(lines('jobs:', '  test:', '    runs-on: kay', '    steps:', '      - run: prunelle check'))
   })
 
+  it('leaves a user or prose named kay alone in package.json scripts and AGENTS.md, renaming only CLI calls (#165)', () => {
+    const dir = appWith({
+      'package.json': `${JSON.stringify({
+        name: 'x',
+        scripts: {
+          dev: 'kay dev',
+          build: 'bunx kay build',
+          ci: 'kay check && kay build',
+          a11y: 'kay a11y --draft',
+          deploy: 'ssh kay@host \'sudo -u kay restart\'',
+          who: 'echo kay',
+        },
+        dependencies: { '@kayjs/kay': '^2.0.0' },
+      }, null, 2)}\n`,
+      'AGENTS.md': lines(
+        'Ask kay about the deploy.',
+        'Run `kay dev`, `bunx kay build`, or `kay check && kay build`.',
+      ),
+    })
+    upgradeProject(dir)
+    expect(JSON.parse(read(dir, 'package.json')).scripts).toEqual({
+      dev: 'prunelle dev',
+      build: 'bunx prunelle build',
+      ci: 'prunelle check && prunelle build',
+      a11y: 'prunelle a11y --draft',
+      deploy: 'ssh kay@host \'sudo -u kay restart\'',
+      who: 'echo kay',
+    })
+    expect(read(dir, 'AGENTS.md')).toBe(lines(
+      'Ask kay about the deploy.',
+      'Run `prunelle dev`, `bunx prunelle build`, or `prunelle check && prunelle build`.',
+    ))
+  })
+
   it('leaves a file reached through a symbolic link alone, the app\'s own or outside it (#142)', () => {
     const outside = appWith({ 'shared.ts': 'import { signal } from \'@kayjs/kay\'\n', 'ci.yml': '- run: bunx kay check\n' })
     const dir = appWith({ 'src/own.ts': 'import { signal } from \'@kayjs/kay\'\n' })
@@ -200,7 +234,7 @@ describe('prunelle upgrade moves a kay v2 app onto prunelle (#27)', () => {
     expect(upgradeProject(dir).changed).toEqual(['AGENTS.md', 'CLAUDE.md'])
     expect(read(dir, 'AGENTS.md')).toBe(lines(
       `Built with prunelle (\`prunelle@^${pkg.version}\`, \`@prunellejs/ui@^${pkg.version}\`).`,
-      'Built with prunelle. Read `node_modules/prunelle/llms.txt` before writing prunelle code, and `node_modules/@prunellejs/ui/llms.txt`.',
+      'Built with prunelle. Read `node_modules/prunelle/llms.txt` before writing kay code, and `node_modules/@prunellejs/ui/llms.txt`.',
       'Find an icon with `bunx prunelle icons-find <words>`; the settings live in `prunelle.config.ts`.',
     ))
     expect(read(dir, 'CLAUDE.md')).toBe('@node_modules/prunelle/llms.txt\n')

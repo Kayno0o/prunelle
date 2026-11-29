@@ -36,10 +36,8 @@ const WIRE_RULES: [RegExp, string][] = [
   [/\bkay:(consent|navigate|region)\b/g, 'pru:$1'],
   [/\bkay_(session|consent)\b/g, 'pru_$1'],
 ]
-// The kay CLI in a script or the agent instructions, which name nothing else kay; the PATH_RULES run first, so `kay.config` and `.kay-cache` are gone by then.
-const CLI_RULE: [RegExp, string] = [/(?<![\w.@/-])kay(?![\w.:/-])/g, 'prunelle']
-// The kay CLI where a build or CI file runs it, after a runner or before one of its commands, so a user or a runner label named kay stays (#142).
-const KAY_COMMAND = String.raw`(?:new|check|inspect|docs|render|mcp|dev|build|eco|start|upgrade|test|[a-z]+-[a-z-]+)(?![\w:-])`
+// The kay CLI where a script, build, CI or agent file runs it, after a runner or before one of its commands, so a user, label or prose named kay stays (#142, #165).
+const KAY_COMMAND = String.raw`(?:new|check|inspect|docs|render|mcp|dev|build|eco|a11y|start|upgrade|test|[a-z]+-[a-z-]+)(?![\w:-])`
 const RUN_CLI_RULES: [RegExp, string][] = [
   [/(?<=\b(?:bunx|npx|bun(?:\s+(?:x|run))?)\s+|"bunx",\s*")kay(?![\w.:/-])/g, 'prunelle'],
   [new RegExp(String.raw`(?<![\w.@/-])kay(?=(?:\s+|",\s*")${KAY_COMMAND})`, 'g'), 'prunelle'],
@@ -99,10 +97,8 @@ function upgradeDir(root: string, inheritedAliases?: ReadonlyMap<string, string>
       write(file, text, upgradeGitignore(text, isApp))
     else if (CONFIG_FILE_RE.test(file))
       write(file, text, apply(text, PATH_RULES))
-    else if (BUILD_FILE_RE.test(file))
+    else if (BUILD_FILE_RE.test(file) || AGENT_FILE_RE.test(file))
       write(file, text, apply(apply(text, PATH_RULES), RUN_CLI_RULES))
-    else if (AGENT_FILE_RE.test(file))
-      write(file, text, apply(apply(text, PATH_RULES), [CLI_RULE]))
   }
   for (const dir of CI_DIRS) {
     if (!existsSync(join(root, dir)))
@@ -318,7 +314,7 @@ function upgradePackageJson(text: string): string {
   }
   const scripts = json.scripts as Record<string, string> | undefined
   if (scripts !== undefined)
-    json.scripts = Object.fromEntries(Object.entries(scripts).map(([name, cmd]) => [name, apply(apply(cmd, PATH_RULES), [CLI_RULE])]))
+    json.scripts = Object.fromEntries(Object.entries(scripts).map(([name, cmd]) => [name, apply(apply(cmd, PATH_RULES), RUN_CLI_RULES)]))
   const after = JSON.stringify(json, null, indent)
   return after === before ? text : `${after}\n`
 }
