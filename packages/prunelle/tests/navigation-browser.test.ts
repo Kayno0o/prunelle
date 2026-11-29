@@ -17,7 +17,8 @@ function write(file: string, text: string): void {
 beforeAll(async () => {
   mkdirSync(join(dir, 'node_modules/@prunellejs'), { recursive: true })
   symlinkSync(join(import.meta.dir, '..'), join(dir, 'node_modules/prunelle'), 'dir')
-  write('prunelle.config.ts', `import { defineConfig } from 'prunelle/config'\nexport default defineConfig({})`)
+  // Hover prefetch is the 'moderate' opt-in since #130: the default waits for the press.
+  write('prunelle.config.ts', `import { defineConfig } from 'prunelle/config'\nexport default defineConfig({ navigation: { prefetch: 'moderate' } })`)
   // Notes what the page change did: a view transition on arrival, in the storage the next test reads.
   write('public/probe.js', `addEventListener('pagereveal', e => sessionStorage.setItem('vt:' + location.pathname, e.viewTransition ? 'yes' : 'no'))`)
   write('src/components/Side.tsx', `
@@ -103,7 +104,7 @@ describe('a marked panel keeps its scroll across page loads (#3639)', () => {
   })
 })
 
-describe('plain page changes: view transition and prefetch on hover (#3641)', () => {
+describe('plain page changes: view transition and prefetch on hover when opted in (#3641, #130)', () => {
   // Each page records its own reveal: the first page's must land before the click, or the browser skips the transition, and the second page's is the one read.
   it('runs a view transition on a page change, and none for a visitor asking for less motion', async () => {
     const page = await browser.open('/')

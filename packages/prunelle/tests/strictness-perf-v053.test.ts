@@ -404,8 +404,8 @@ describe('#62.5 compliance updates (RGPD media/links, RGAA img-alt/map-id/scoped
     analyzeModule('Page.tsx', code).warnings.map(w => w.rule).filter((r): r is NonNullable<typeof r> => r !== undefined)
 
   test('rgpd/third-party-url covers img src/srcset, video, audio, source, object, embed, modulepreload, and icon', () => {
-    expect(rulesOf(`export default function P() { return <img src="https://cdn.example.com/a.jpg" alt="a" /> }`)).toEqual(['rgpd/third-party-url'])
-    expect(rulesOf(`export default function P() { return <img src="/a.jpg" srcset="/a.jpg 1x, https://cdn.example.com/a@2x.jpg 2x" alt="a" /> }`)).toEqual(['rgpd/third-party-url'])
+    expect(rulesOf(`export default function P() { return <img width="1" height="1" src="https://cdn.example.com/a.jpg" alt="a" /> }`)).toEqual(['rgpd/third-party-url'])
+    expect(rulesOf(`export default function P() { return <img width="1" height="1" src="/a.jpg" srcset="/a.jpg 1x, https://cdn.example.com/a@2x.jpg 2x" alt="a" /> }`)).toEqual(['rgpd/third-party-url'])
     expect(rulesOf(`export default function P() { return <video src="https://cdn.example.com/v.mp4" /> }`)).toEqual(['rgpd/third-party-url'])
     expect(rulesOf(`export default function P() { return <audio src="https://cdn.example.com/a.mp3" /> }`)).toEqual(['rgpd/third-party-url'])
     expect(rulesOf(`export default function P() { return <picture><source src="https://cdn.example.com/a.webp" /></picture> }`)).toEqual(['rgpd/third-party-url'])
@@ -416,9 +416,9 @@ describe('#62.5 compliance updates (RGPD media/links, RGAA img-alt/map-id/scoped
   })
 
   test('rgaa/img-alt flags alt={undefined} and alt={false}', () => {
-    expect(rulesOf(`export default function P() { return <img src="/a.png" alt={undefined} /> }`)).toEqual(['rgaa/img-alt'])
-    expect(rulesOf(`export default function P() { return <img src="/a.png" alt={false} /> }`)).toEqual(['rgaa/img-alt'])
-    expect(rulesOf(`export default function P() { return <img src="/a.png" alt="" /> }`)).toEqual([])
+    expect(rulesOf(`export default function P() { return <img width="1" height="1" src="/a.png" alt={undefined} /> }`)).toEqual(['rgaa/img-alt'])
+    expect(rulesOf(`export default function P() { return <img width="1" height="1" src="/a.png" alt={false} /> }`)).toEqual(['rgaa/img-alt'])
+    expect(rulesOf(`export default function P() { return <img width="1" height="1" src="/a.png" alt="" /> }`)).toEqual([])
   })
 
   test('rgaa/duplicate-id flags static id inside .map() and allows dynamic ids', () => {
