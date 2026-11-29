@@ -89,8 +89,13 @@ interface CompiledStatusPage {
   doc: DocumentOptions
 }
 
+interface StatusPageHit {
+  page: CompiledStatusPage
+  params?: Record<string, string>
+}
+
 interface StatusPageLookup {
-  find: (kind: StatusPageKind, url?: URL, routeFile?: string) => { page: CompiledStatusPage, params?: Record<string, string> } | undefined
+  findAll: (kind: StatusPageKind, url?: URL, routeFile?: string) => StatusPageHit[]
 }
 
 function dirnamePrefix(file: string): string {
@@ -184,7 +189,16 @@ function buildStatusPageLookup(
   }
 
   return {
-    find(kind, url, routeFile) {
+    findAll(kind, url, routeFile) {
+      const out: StatusPageHit[] = []
+      const seen = new Set<CompiledStatusPage>()
+      const push = (page: CompiledStatusPage, params?: Record<string, string>) => {
+        if (seen.has(page))
+          return
+        seen.add(page)
+        out.push(params !== undefined ? { page, params } : { page })
+      }
+
       if (routeFile !== undefined) {
         const dirMap = byDirPrefix.get(kind)
         if (dirMap !== undefined) {
@@ -192,27 +206,27 @@ function buildStatusPageLookup(
           while (dir !== undefined) {
             const hit = dirMap.get(dir)
             if (hit !== undefined)
-              return { page: hit }
+              push(hit)
             if (dir === routesPrefix || !dir.startsWith(routesPrefix))
               break
             dir = parentDirPrefix(dir)
           }
           const rootHit = dirMap.get(routesPrefix)
           if (rootHit !== undefined)
-            return { page: rootHit }
+            push(rootHit)
         }
-        return undefined
+        return out
       }
 
       const decoded = decodeRequestPath(url?.pathname ?? '/')
       if (decoded === undefined)
-        return undefined
+        return out
       const urlRouter = byUrlRouter.get(kind)
       if (urlRouter !== undefined) {
         for (let i = decoded.segments.length; i >= 0; i--) {
           const matched = urlRouter.match(pathPrefix(decoded, i))
           if (matched !== undefined)
-            return { page: matched.data, params: matched.params }
+            push(matched.data, matched.params)
         }
       }
       const fallbackGroup = groupUrlRouter.get(kind)
@@ -220,10 +234,10 @@ function buildStatusPageLookup(
         for (let i = decoded.segments.length; i >= 0; i--) {
           const matched = fallbackGroup.match(pathPrefix(decoded, i))
           if (matched !== undefined)
-            return { page: matched.data, params: matched.params }
+            push(matched.data, matched.params)
         }
       }
-      return undefined
+      return out
     },
   }
 }
@@ -321,11 +335,11 @@ export function createFallbackPages(options: FallbackPagesOptions) {
 
   async function buildErrorResponse(error: unknown, url?: URL, req?: Request, ctx?: RequestContext, routeFile?: string): Promise<Response> {
     const effUrl = url ?? new URL('http://localhost/500')
-    const found = lookup.find('error', effUrl, routeFile)
-    if (found !== undefined) {
+    const candidates = lookup.findAll('error', effUrl, routeFile)
+    // Outside dev the page gets a bare error: a thrown message can name a host, a table or a credential, and it lands in HTML anyone can load.
+    const shown = options.dev ? error : Object.assign(new Error('Internal Server Error'), { stack: 'Error: Internal Server Error' })
+    for (const found of candidates) {
       const params = ctx !== undefined && Object.keys(ctx.params).length > 0 ? ctx.params : (found.params ?? {})
-      // Outside dev the page gets a bare error: a thrown message can name a host, a table or a credential, and it lands in HTML anyone can load.
-      const shown = options.dev ? error : Object.assign(new Error('Internal Server Error'), { stack: 'Error: Internal Server Error' })
       const rendered = await renderCompiledStatusPage(
         found.page,
         500,
@@ -338,13 +352,19 @@ export function createFallbackPages(options: FallbackPagesOptions) {
       if (rendered !== undefined)
         return rendered
     }
-    return new Response(req?.method === 'HEAD' ? null : (options.dev ? errorDetail(error) : 'Internal Server Error'), { status: 500, headers: { 'content-type': 'text/plain; charset=utf-8' } })
+    const text = options.dev ? errorDetail(error) : 'Internal Server Error'
+    if (candidates.length > 0) {
+      return new Response(req?.method === 'HEAD' ? null : minimalStatusHtml(500, text, options.lang), {
+        status: 500,
+        headers: htmlHeaders(false, false, true, fallbackHeadStyleHashes),
+      })
+    }
+    return new Response(req?.method === 'HEAD' ? null : text, { status: 500, headers: { 'content-type': 'text/plain; charset=utf-8' } })
   }
 
   async function buildNotFoundResponse(url?: URL, req?: Request, ctx?: RequestContext, routeFile?: string): Promise<Response> {
     const effUrl = url ?? new URL('http://localhost/404')
-    const found = lookup.find('404', effUrl, routeFile)
-    if (found !== undefined) {
+    for (const found of lookup.findAll('404', effUrl, routeFile)) {
       const params = ctx !== undefined && Object.keys(ctx.params).length > 0 ? ctx.params : (found.params ?? {})
       const rendered = await renderCompiledStatusPage(
         found.page,
@@ -363,13 +383,17 @@ export function createFallbackPages(options: FallbackPagesOptions) {
 
   async function renderDenied(denied: DeniedInfo, url: URL, req: Request, ctx?: RequestContext, routeFile?: string): Promise<Response> {
     const statusKey = String(denied.status)
-    const statusHit = STATUS_KINDS.has(statusKey) ? lookup.find(statusKey as StatusPageKind, url, routeFile) : undefined
-    const found = statusHit ?? lookup.find('error', url, routeFile)
-    if (found !== undefined) {
+    const statusHits = STATUS_KINDS.has(statusKey) ? lookup.findAll(statusKey as StatusPageKind, url, routeFile) : []
+    for (const found of statusHits) {
       const params = ctx !== undefined && Object.keys(ctx.params).length > 0 ? ctx.params : (found.params ?? {})
-      const props = statusHit !== undefined
-        ? { status: denied.status, message: denied.message, url, params, locals: ctx?.locals ?? {} }
-        : { error: new Error(denied.message), status: denied.status, message: denied.message, url, params, locals: ctx?.locals ?? {} }
+      const props = { status: denied.status, message: denied.message, url, params, locals: ctx?.locals ?? {} }
+      const rendered = await renderCompiledStatusPage(found.page, denied.status, props, url, params, req, ctx)
+      if (rendered !== undefined)
+        return rendered
+    }
+    for (const found of lookup.findAll('error', url, routeFile)) {
+      const params = ctx !== undefined && Object.keys(ctx.params).length > 0 ? ctx.params : (found.params ?? {})
+      const props = { error: new Error(denied.message), status: denied.status, message: denied.message, url, params, locals: ctx?.locals ?? {} }
       const rendered = await renderCompiledStatusPage(found.page, denied.status, props, url, params, req, ctx)
       if (rendered !== undefined)
         return rendered

@@ -7,7 +7,7 @@ order: 5
 
 ## Document `<Head>`
 
-Place `<Head>` anywhere inside a layout or page. Prunelle collects all tags during SSR and hoists them into `<head>`. When multiple `<title>` tags render, the innermost page `<title>` wins:
+Place `<Head>` anywhere inside a layout or page. Prunelle collects all tags during SSR and hoists them into `<head>`. When a page and a layout both emit `<title>`, `<meta name="description">`, `og:*`, `twitter:*`, or `<link rel="canonical">`, the innermost page tag wins:
 
 ```tsx
 import { Head } from 'prunelle'

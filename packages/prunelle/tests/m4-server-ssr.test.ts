@@ -1,0 +1,144 @@
+// Regression tests for Milestone 4 server & SSR issues (#240, #176, #175, #174, #173).
+
+import { afterAll, describe, expect, it } from 'bun:test'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { testApp } from '../src/test/index'
+
+const PRUNELLE_PKG_DIR = join(import.meta.dir, '..')
+const tempDirs: string[] = []
+
+function makeApp(prefix: string, files: Record<string, string>): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  tempDirs.push(dir)
+  mkdirSync(join(dir, 'node_modules'), { recursive: true })
+  symlinkSync(PRUNELLE_PKG_DIR, join(dir, 'node_modules/prunelle'), 'dir')
+  for (const [file, content] of Object.entries(files)) {
+    const abs = join(dir, file)
+    mkdirSync(join(abs, '..'), { recursive: true })
+    writeFileSync(abs, content)
+  }
+  return dir
+}
+
+afterAll(() => {
+  for (const dir of tempDirs)
+    rmSync(dir, { recursive: true, force: true })
+})
+
+describe('#240 throwing error page fallback and duplicate head meta tags', () => {
+  it('falls back to parent _error.tsx when a nested _error.tsx throws, then plain HTML if all throw', async () => {
+    const root = makeApp('prunelle-240-error-chain-', {
+      'src/routes/_layout.tsx': `
+        export default function RootLayout({ children }: { children: unknown }) {
+          return <div data-layout="root">{children}</div>
+        }
+      `,
+      'src/routes/_error.tsx': `
+        export default function RootError({ status }: { status: number }) {
+          return <main data-error="root">Root Error {status}</main>
+        }
+      `,
+      'src/routes/deep/_error.tsx': `
+        export default function DeepError(): never {
+          throw new Error('nested error page exploded')
+        }
+      `,
+      'src/routes/deep/boom.tsx': `
+        export default function DeepBoom(): never {
+          throw new Error('route exploded')
+        }
+      `,
+    })
+
+    const app = await testApp({ root, onError: () => {} })
+    const res = await app.get('/deep/boom')
+    expect(res.status).toBe(500)
+    expect(res.headers.get('content-type')).toContain('text/html')
+    const html = await res.text()
+    expect(html).toContain('data-layout="root"')
+    expect(html).toContain('data-error="root"')
+    expect(html).toContain('Root Error 500')
+
+    // When all error pages throw, falls back to clean minimal HTML instead of plain text
+    const allThrowRoot = makeApp('prunelle-240-all-throw-', {
+      'src/routes/_error.tsx': `
+        export default function RootError(): never {
+          throw new Error('root error exploded')
+        }
+      `,
+      'src/routes/deep/_error.tsx': `
+        export default function DeepError(): never {
+          throw new Error('deep error exploded')
+        }
+      `,
+      'src/routes/deep/boom.tsx': `
+        export default function DeepBoom(): never {
+          throw new Error('route exploded')
+        }
+      `,
+    })
+    const allThrowApp = await testApp({ root: allThrowRoot, onError: () => {} })
+    const fallbackRes = await allThrowApp.get('/deep/boom')
+    expect(fallbackRes.status).toBe(500)
+    expect(fallbackRes.headers.get('content-type')).toContain('text/html')
+    const fallbackHtml = await fallbackRes.text()
+    expect(fallbackHtml).toContain('<h1>500</h1>')
+    expect(fallbackHtml).toContain('Internal Server Error')
+  })
+
+  it('deduplicates description, og:*, twitter:* and canonical in <Head> so the innermost wins', async () => {
+    const root = makeApp('prunelle-240-head-dedupe-', {
+      'src/routes/_layout.tsx': `
+        import { Head } from 'prunelle'
+        export default function Layout({ children }: { children: unknown }) {
+          return (
+            <>
+              <Head>
+                <title>Layout Title</title>
+                <meta name="description" content="layout" />
+                <meta property="og:title" content="Layout OG" />
+                <meta property="og:site_name" content="SiteName" />
+                <meta name="twitter:card" content="summary" />
+                <link rel="canonical" href="https://example.test/layout" />
+              </Head>
+              <main>{children}</main>
+            </>
+          )
+        }
+      `,
+      'src/routes/index.tsx': `
+        import { Head } from 'prunelle'
+        export default function Home() {
+          return (
+            <>
+              <Head>
+                <title>Page Title</title>
+                <meta name="description" content="page" />
+                <meta property="og:title" content="Page OG" />
+                <meta name="twitter:card" content="summary_large_image" />
+                <link rel="canonical" href="https://example.test/page" />
+              </Head>
+              <h1>Hi</h1>
+            </>
+          )
+        }
+      `,
+    })
+
+    const app = await testApp({ root })
+    const html = await (await app.get('/')).text()
+    expect(html).toContain('<title>Page Title</title>')
+    expect(html).not.toContain('Layout Title')
+    expect(html).toContain('content="page"')
+    expect(html).not.toContain('content="layout"')
+    expect(html).toContain('content="Page OG"')
+    expect(html).not.toContain('content="Layout OG"')
+    expect(html).toContain('content="SiteName"')
+    expect(html).toContain('content="summary_large_image"')
+    expect(html).not.toContain('content="summary"')
+    expect(html).toContain('href="https://example.test/page"')
+    expect(html).not.toContain('href="https://example.test/layout"')
+  })
+})

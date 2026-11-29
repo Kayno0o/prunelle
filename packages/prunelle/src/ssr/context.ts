@@ -27,6 +27,7 @@ export interface PendingChunk {
 
 export interface RenderContext {
   headParts: string[]
+  headKeys: Set<string>
   title: string | undefined
   pending: PendingChunk[]
   nextId: number
@@ -207,6 +208,7 @@ export function createRenderContext(
 ): RenderContext {
   return {
     headParts: [],
+    headKeys: new Set(),
     title: undefined,
     pending: [],
     nextId: 0,
@@ -274,6 +276,53 @@ export function currentRenderContext(): RenderContext | undefined {
 }
 
 const TITLE_RE = /<title\b[^>]*>([\s\S]*?)<\/title>/gi
+const HEAD_DEDUPE_TAG_RE = /<(meta|link)\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi
+const HEAD_ATTR_RE = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g
+
+function headTagDedupeKey(tag: string, attrs: string): string | undefined {
+  let name = ''
+  let property = ''
+  let rel = ''
+  HEAD_ATTR_RE.lastIndex = 0
+  let m: RegExpExecArray | null
+  while ((m = HEAD_ATTR_RE.exec(attrs)) !== null) {
+    const attrName = m[1]!.toLowerCase()
+    const attrVal = (m[2] ?? m[3] ?? m[4] ?? '').trim().toLowerCase()
+    if (attrName === 'name')
+      name = attrVal
+    else if (attrName === 'property')
+      property = attrVal
+    else if (attrName === 'rel')
+      rel = attrVal
+  }
+  if (tag === 'meta') {
+    if (name === 'description' || name.startsWith('og:') || name.startsWith('twitter:'))
+      return `meta:${name}`
+    if (property.startsWith('og:') || property.startsWith('twitter:'))
+      return `meta:${property}`
+    return undefined
+  }
+  if (tag === 'link' && rel.split(/\s+/).includes('canonical'))
+    return 'link:canonical'
+  return undefined
+}
+
+function dedupeHeadTags(html: string, seen: Set<string>): string {
+  const added: string[] = []
+  HEAD_DEDUPE_TAG_RE.lastIndex = 0
+  const out = html.replace(HEAD_DEDUPE_TAG_RE, (full, rawTag: string, attrs: string) => {
+    const key = headTagDedupeKey(rawTag.toLowerCase(), attrs)
+    if (key === undefined)
+      return full
+    if (seen.has(key))
+      return ''
+    added.push(key)
+    return full
+  })
+  for (const key of added)
+    seen.add(key)
+  return out
+}
 
 /** Renders `children`, or `fallback` when they throw or reject; the compiler hands it `children` as a getter, so they render inside the try. */
 export function Catch(props: CatchProps): Html | Promise<Html> {
@@ -312,7 +361,7 @@ export function ConsentPreferences(props: ConsentTexts): Html {
   return raw(renderConsentPreferences(renderStorage.getStore()?.consent, props))
 }
 
-/** Collects document <head> tags during SSR; innermost <title> wins. */
+/** Collects document <head> tags during SSR; innermost <title>, description, og:*, twitter:* and canonical win. */
 export function Head(props: { children?: PrunelleChild }): Html {
   const ctx = renderStorage.getStore()
   if (ctx === undefined)
@@ -327,6 +376,8 @@ export function Head(props: { children?: PrunelleChild }): Html {
     TITLE_RE.lastIndex = 0
     html = html.replace(TITLE_RE, '')
   }
+  if (html !== '')
+    html = dedupeHeadTags(html, ctx.headKeys)
   if (html !== '')
     ctx.headParts.push(html)
 
