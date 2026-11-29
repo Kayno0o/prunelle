@@ -504,15 +504,15 @@ describe('@prunellejs/jobs (#9)', () => {
   describe('requires(), healthCheck(), and graceful onShutdown()', () => {
     it('refuses in-memory DB in production unless allowMemoryInProd: true or file path is given', async () => {
       const memJobs = createJobs()
-      const unmet = await memJobs.requires!({ root: '/tmp', site: undefined })
+      const unmet = await memJobs.requires!({ root: '/tmp', site: undefined, consentCategories: [] })
       expect(unmet).toHaveLength(1)
       expect(unmet[0]).toContain("createJobs({ db: 'data/jobs.db' })")
 
       const allowedMem = createJobs({ allowMemoryInProd: true })
-      expect(await allowedMem.requires!({ root: '/tmp', site: undefined })).toEqual([])
+      expect(await allowedMem.requires!({ root: '/tmp', site: undefined, consentCategories: [] })).toEqual([])
 
       const fileJobs = createJobs({ db: 'data/jobs.db' })
-      expect(await fileJobs.requires!({ root: '/tmp', site: undefined })).toEqual([])
+      expect(await fileJobs.requires!({ root: '/tmp', site: undefined, consentCategories: [] })).toEqual([])
 
       const dir = makeTemp('prunelle-jobs-prod-req-')
       mkdirSync(join(dir, 'src/routes'), { recursive: true })

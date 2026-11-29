@@ -484,7 +484,7 @@ describe('PrunellePlugin.requires: what a plugin needs to run in production (#36
       throw new Error('boom')
     },
   })
-  const ctx = { root: '/app', site: undefined }
+  const ctx = { root: '/app', site: undefined, consentCategories: [] }
 
   function appDir(): string {
     const dir = makeTemp('prunelle-requires-')

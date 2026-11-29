@@ -421,7 +421,7 @@ describe('@prunellejs/mail v0.5 (#14)', () => {
         const mailer = createMailer({ from: 'Sender <sender@example.test>' })
 
         expect(mailer.isConfigured()).toBe(true)
-        expect(await mailer.requires!({ root: '/app', site: undefined })).toEqual([])
+        expect(await mailer.requires!({ root: '/app', site: undefined, consentCategories: [] })).toEqual([])
 
         await mailer.send({
           to: ['Bob <bob@example.test>', 'carol@example.test'],

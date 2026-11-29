@@ -98,6 +98,8 @@ export interface RequiresPluginContext {
   readonly root: string
   /** `PrunelleConfig.site`, when the app sets it. */
   readonly site: string | undefined
+  /** The categories `consent.categories` declares, `essential` left out; empty when the app declares none. */
+  readonly consentCategories: readonly string[]
 }
 
 export interface PluginRouteOptions {

@@ -365,6 +365,19 @@ function createVitalsHandler(
   }
 }
 
+// Under consent, the page loads the collector from here: a visitor who granted the category gets it and anyone else an empty script, so the HTML stays the same for every visitor and a prerendered or cached page stays safe.
+function createVitalsScriptHandler(script: string, category: string): (ctx: RequestContext) => Response {
+  const version = hashScript(script)
+  return (ctx) => {
+    const granted = ctx.consent.has(category)
+    const etag = `"${granted ? version : 'off'}"`
+    const headers = { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'private, no-cache', 'etag': etag }
+    if (ctx.request.headers.get('if-none-match') === etag)
+      return new Response(null, { status: 304, headers })
+    return new Response(granted ? script : '', { headers })
+  }
+}
+
 /**
  * CNIL-compliant first-party analytics plugin for Prunelle.
  *
@@ -412,9 +425,25 @@ export function analytics(options: AnalyticsOptions): PrunellePlugin {
   return definePlugin({
     name: '@prunellejs/analytics',
 
+    requires(ctx) {
+      const category = cfg.consentCategory
+      if (category === undefined || ctx.consentCategories.includes(category))
+        return []
+      return [`counting waits for consent to "${category}", which consent.categories in prunelle.config.ts does not declare, so no visitor can grant it and nothing is counted: declare it, such as consent: { categories: { ${category}: 'Audience measurement' } }`]
+    },
+
+    check(ctx) {
+      if (cfg.sendIp && cfg.consentCategory === undefined)
+        ctx.warn("@prunellejs/analytics: sendIp: true forwards each visitor's IP address to the provider without their consent: drop sendIp, or remove requiresConsent: false and consentCategory: false so counting waits for consent.")
+    },
+
     build(ctx) {
       if (webVitals === undefined)
         return
+      if (cfg.consentCategory !== undefined) {
+        ctx.addHead(`<script defer src="${escAttr(`${webVitals.endpoint}.js`)}"></script>`)
+        return
+      }
       const script = buildWebVitalsScript(webVitals.endpoint)
       const assetUrl = ctx.emitAsset(`analytics-vitals-${hashScript(script)}.js`, script)
       ctx.addHead(`<script defer src="${escAttr(assetUrl)}"></script>`)
@@ -457,6 +486,8 @@ export function analytics(options: AnalyticsOptions): PrunellePlugin {
         api.route('POST', eventEndpoint, createEventHandler(cfg, api.site, dispatch), routeOpts)
       if (webVitals !== undefined)
         api.route('POST', webVitals.endpoint, createVitalsHandler(cfg, webVitals, api.dev, dispatch), routeOpts)
+      if (webVitals !== undefined && cfg.consentCategory !== undefined)
+        api.route('GET', `${webVitals.endpoint}.js`, createVitalsScriptHandler(buildWebVitalsScript(webVitals.endpoint), cfg.consentCategory))
 
       api.onShutdown(async () => {
         if (pending.size > 0)

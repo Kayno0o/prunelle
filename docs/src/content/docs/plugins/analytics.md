@@ -93,6 +93,8 @@ export function DownloadButton() {
 
 When consent is required (automatically enabled when `sendIp: true` or `provider.requiresConsent === true`, or explicitly enabled via `consentCategory: 'analytics'` / `requiresConsent: true`), page views, `POST /_pru/analytics/event`, and Web Vitals (`webVitals.onVital` and `provider.sendVital`) all check `ctx.consent.has(category)`. If the visitor has not granted consent, the event is silently dropped with HTTP `204` and never forwarded to the provider or callback.
 
+The category must be one `consent.categories` declares in `prunelle.config.ts`, or no visitor could grant it and nothing would be counted: a production start refuses such a setup, and `prunelle dev` and `prunelle check` warn about it. `prunelle check` also warns when `sendIp: true` forwards IP addresses with consent turned off (`requiresConsent: false` or `consentCategory: false`).
+
 ## Optional Web Vitals (`<1.5 KB`)
 
 Web Vitals collection is **off by default** (`0 B` of client JS). Opt in with `webVitals`:
@@ -116,7 +118,7 @@ export default defineConfig({
 })
 ```
 
-When `webVitals` is enabled, the build emits a standalone `<1.5 KB` script asset (`/_pru/analytics-vitals-<hash>.js`) and adds a single `<script defer src="...">` tag to `<head>`. It observes `LCP`, session-window `CLS`, p98 `INP`, `FCP`, and `TTFB` using `PerformanceObserver` and beacons them to your first-party CSRF-protected `POST /_pru/analytics/vitals` endpoint (rate-limited to `60/min` per IP by default) via `navigator.sendBeacon` (falling back to `fetch(..., { keepalive: true })`). Because the script is same-origin, Prunelle's strict default CSP (`script-src 'self'`) needs no changes and `rgpd/third-party-url` stays silent.
+When `webVitals` is enabled, the build emits a standalone `<1.5 KB` script asset (`/_pru/analytics-vitals-<hash>.js`) and adds a single `<script defer src="...">` tag to `<head>`. It observes `LCP`, session-window `CLS`, p98 `INP`, `FCP`, and `TTFB` using `PerformanceObserver` and beacons them to your first-party CSRF-protected `POST /_pru/analytics/vitals` endpoint (rate-limited to `60/min` per IP by default) via `navigator.sendBeacon` (falling back to `fetch(..., { keepalive: true })`). When consent is required, the tag points at `GET /_pru/analytics/vitals.js` instead, which answers the script only to a visitor who granted the category and an empty script to anyone else: the page is the same for every visitor, so it can still be prerendered or cached, and nothing is measured before consent. Because the script is same-origin, Prunelle's strict default CSP (`script-src 'self'`) needs no changes and `rgpd/third-party-url` stays silent.
 
 ## CNIL audience-measurement exemption vs. consent required
 

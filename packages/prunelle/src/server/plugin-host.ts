@@ -215,7 +215,7 @@ export async function createServerPluginHost(options: ServerPluginHostOptions) {
 
     if (config.prerender !== true || config.static === true) {
       const production = !options.dev && (appCtx.nodeEnv ?? process.env.NODE_ENV) === 'production'
-      await runWithAppContext(appCtx, () => enforceRequirements(plugins, { root: options.root, site: options.site }, production))
+      await runWithAppContext(appCtx, () => enforceRequirements(plugins, { root: options.root, site: options.site, consentCategories: consentConfig?.categories ?? [] }, production))
     }
     for (const plugin of plugins) {
       if (plugin.server !== undefined) {

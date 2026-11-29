@@ -656,3 +656,84 @@ export default function Home() {
     expect(thirdPartyWarnings).toEqual([])
   })
 })
+
+describe('@prunellejs/analytics consent it waits on (#105)', () => {
+  const noop = custom({ sendPageview() {} })
+  const requiresFor = (plugin: ReturnType<typeof analytics>, consentCategories: readonly string[]) =>
+    plugin.requires!({ root: '/app', site: undefined, consentCategories })
+  const checkWarnings = async (plugin: ReturnType<typeof analytics>): Promise<string[]> => {
+    const warnings: string[] = []
+    await plugin.check!({ root: '/app', routesDir: '/app/src/routes', error() {}, warn: message => warnings.push(message) })
+    return warnings
+  }
+  const undeclared = (category: string) => `counting waits for consent to "${category}", which consent.categories in prunelle.config.ts does not declare, so no visitor can grant it and nothing is counted: declare it, such as consent: { categories: { ${category}: 'Audience measurement' } }`
+  const ipWarning = "@prunellejs/analytics: sendIp: true forwards each visitor's IP address to the provider without their consent: drop sendIp, or remove requiresConsent: false and consentCategory: false so counting waits for consent."
+
+  test('requires() names a consent category the app does not declare', async () => {
+    expect(await requiresFor(analytics({ provider: noop, sendIp: true }), [])).toEqual([undeclared('analytics')])
+    expect(await requiresFor(analytics({ provider: noop, sendIp: true }), ['analytics'])).toEqual([])
+    expect(await requiresFor(analytics({ provider: noop, consentCategory: 'stats' }), ['analytics'])).toEqual([undeclared('stats')])
+    expect(await requiresFor(analytics({ provider: noop }), [])).toEqual([])
+  })
+
+  test('a production start refuses analytics waiting on an undeclared category, and starts once it is declared', async () => {
+    const dir = makeBasicApp('prunelle-analytics-requires-')
+    await expect(testApp({ root: dir, nodeEnv: 'production', plugins: [analytics({ provider: noop, sendIp: true })] }))
+      .rejects.toThrow(`@prunellejs/analytics: ${undeclared('analytics')}`)
+    const app = await testApp({ root: dir, nodeEnv: 'production', consent: { categories: ['analytics'] }, plugins: [analytics({ provider: noop, sendIp: true })] })
+    expect((await app.get('/')).status).toBe(200)
+    await app.app.dispose?.()
+  })
+
+  test('check() warns about an IP address forwarded without consent', async () => {
+    expect(await checkWarnings(analytics({ provider: noop, sendIp: true, requiresConsent: false }))).toEqual([ipWarning])
+    expect(await checkWarnings(analytics({ provider: noop, sendIp: true, consentCategory: false }))).toEqual([ipWarning])
+    expect(await checkWarnings(analytics({ provider: noop, sendIp: true }))).toEqual([])
+    expect(await checkWarnings(analytics({ provider: noop, requiresConsent: false }))).toEqual([])
+  })
+
+  test('prunelle check reads the declared categories and warns about the IP', async () => {
+    const dir = makeTemp('prunelle-analytics-check-consent-')
+    linkAnalyticsPackages(dir)
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() {\n  return <main><h1>Home</h1></main>\n}\n')
+    const config = (rest: string) => `import { analytics, custom } from '@prunellejs/analytics'\nimport { defineConfig } from 'prunelle/config'\n\nexport default defineConfig({\n  compliance: { legalNotice: false },\n  ${rest}\n})\n`
+    writeFileSync(join(dir, 'prunelle.config.ts'), config(`consent: { categories: { analytics: 'Audience measurement' } },\n  plugins: [analytics({ provider: custom({ sendPageview() {} }), sendIp: true })],`))
+    const declared = await checkProject(dir, { skipTypecheck: true })
+    expect(declared.warnings.filter(w => w.includes('@prunellejs/analytics'))).toEqual([])
+    writeFileSync(join(dir, 'prunelle.config.ts'), config(`plugins: [analytics({ provider: custom({ sendPageview() {} }), sendIp: true, requiresConsent: false })],`))
+    const forwarded = await checkProject(dir, { skipTypecheck: true })
+    expect(forwarded.warnings.filter(w => w.includes('@prunellejs/analytics'))).toEqual([`prunelle.config.ts:1:1: warning: ${ipWarning}`])
+  })
+
+  test('under consent, the vitals script comes from a route that answers it only to a visitor who granted the category', async () => {
+    const dir = makeBasicApp('prunelle-analytics-vitals-consent-')
+    const app = await testApp({
+      root: dir,
+      consent: { categories: ['analytics'] },
+      plugins: [analytics({ provider: custom({ sendPageview() {}, requiresConsent: true }), webVitals: true })],
+    })
+    expect(app.manifest!.assets.filter(a => a.includes('vitals'))).toEqual([])
+    expect(await (await app.get('/')).text()).toContain('<script defer src="/_pru/analytics/vitals.js"></script>')
+
+    const refused = await app.get('/_pru/analytics/vitals.js')
+    expect(refused.status).toBe(200)
+    expect(refused.headers.get('content-type')).toBe('text/javascript; charset=utf-8')
+    expect(refused.headers.get('cache-control')).toBe('private, no-cache')
+    expect(refused.headers.get('etag')).toBe('"off"')
+    expect(await refused.text()).toBe('')
+
+    await app.post('/_pru/consent', { categories: ['analytics'] })
+    const cookie = `pru_consent=${encodeURIComponent(app.cookies.get('pru_consent')!)}`
+    const script = buildWebVitalsScript('/_pru/analytics/vitals')
+    const granted = await app.fetch(new Request('http://localhost/_pru/analytics/vitals.js', { headers: { cookie, 'if-none-match': '"off"' } }))
+    expect(granted.status).toBe(200)
+    expect(await granted.text()).toBe(script)
+    const etag = granted.headers.get('etag')!
+    expect(etag).not.toBe('"off"')
+
+    const unchanged = await app.fetch(new Request('http://localhost/_pru/analytics/vitals.js', { headers: { cookie, 'if-none-match': etag } }))
+    expect(unchanged.status).toBe(304)
+    await app.app.dispose?.()
+  })
+})

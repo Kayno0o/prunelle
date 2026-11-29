@@ -373,19 +373,19 @@ describe('@prunellejs/files production requirements & --static refusal', () => {
 
     try {
       const memDefault = createFiles()
-      const unmet = await memDefault.requires!({ root: '/tmp', site: undefined })
+      const unmet = await memDefault.requires!({ root: '/tmp', site: undefined, consentCategories: [] })
       expect(unmet.length).toBe(2)
       expect(unmet.some(m => m.includes('memoryFiles()'))).toBe(true)
       expect(unmet.some(m => m.includes('FILES_SECRET'))).toBe(true)
 
       const memOptIn = createFiles({ allowMemoryInProd: true, secret: TEST_SECRET })
-      expect(await memOptIn.requires!({ root: '/tmp', site: undefined })).toEqual([])
+      expect(await memOptIn.requires!({ root: '/tmp', site: undefined, consentCategories: [] })).toEqual([])
 
       const diskReady = createFiles({ store: diskFiles(makeTemp('prunelle-files-req-')), secret: TEST_SECRET })
-      expect(await diskReady.requires!({ root: '/tmp', site: undefined })).toEqual([])
+      expect(await diskReady.requires!({ root: '/tmp', site: undefined, consentCategories: [] })).toEqual([])
 
       const shortSecret = createFiles({ store: diskFiles(makeTemp('prunelle-files-short-')), secret: 'too-short' })
-      const shortUnmet = await shortSecret.requires!({ root: '/tmp', site: undefined })
+      const shortUnmet = await shortSecret.requires!({ root: '/tmp', site: undefined, consentCategories: [] })
       expect(shortUnmet.length).toBe(1)
       expect(shortUnmet[0]).toContain('32 bytes')
     }
