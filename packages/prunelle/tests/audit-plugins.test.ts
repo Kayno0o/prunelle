@@ -695,13 +695,13 @@ Safe **bold** and [good link](https://example.com) and ![ok](/img/a.png).
         const logoutLink = document.getElementById('logout')!
         logoutLink.dispatchEvent(new Event('pointerover', { bubbles: true }))
         logoutLink.dispatchEvent(new Event('focusin', { bubbles: true }))
-        await Bun.sleep(10)
+        await Bun.sleep(100)
         expect(fetchedUrls).not.toContain('http://localhost/logout')
 
-        // Hovering a link WITH data-pru-prefetch DOES prefetch
+        // Hovering a link WITH data-pru-prefetch DOES prefetch, after the 80 ms hover intent (#234)
         const optInLink = document.getElementById('optin')!
         optInLink.dispatchEvent(new Event('pointerover', { bubbles: true }))
-        await Bun.sleep(10)
+        await Bun.sleep(100)
         expect(fetchedUrls).toContain('http://localhost/about')
 
         // 2. Box 23 + Box 38 (#100%): Navigate to /about#100% -> does not throw, focuses the section the hash names (#113), announces title!
