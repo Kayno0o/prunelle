@@ -6,6 +6,8 @@ import { safeEqual } from 'prunelle/server'
 import { FilesError } from './types'
 
 const MAX_KEY_LENGTH = 1024
+// POSIX NAME_MAX is 255 UTF-8 bytes and disk metadata appends `.json` (5 bytes); capping each segment at 240 UTF-8 bytes keeps memory and disk aligned.
+const MAX_SEGMENT_BYTES = 240
 const MAX_DECODE_PASSES = 6
 // Matches ASCII C0 controls (including NUL 0x00) and DEL (0x7f).
 // eslint-disable-next-line no-control-regex
@@ -39,6 +41,8 @@ function safeDecodeOnce(value: string): string {
 function assertSafeSegment(segment: string, label: string): void {
   if (segment.length === 0)
     invalidKey(label, 'empty path segment is not allowed')
+  if (Buffer.byteLength(segment, 'utf8') > MAX_SEGMENT_BYTES)
+    invalidKey(label, `segment exceeds ${MAX_SEGMENT_BYTES} UTF-8 bytes`)
   if (segment === '.' || segment === '..')
     invalidKey(label, 'path traversal segment ("." or "..") is not allowed')
   if (ENCODED_DOT_TOKEN_RE.test(segment))
@@ -121,6 +125,16 @@ export function keyMatchesPrefix(key: string, normalizedPrefix: string): boolean
   if (normalizedPrefix === '')
     return true
   return key === normalizedPrefix || key.startsWith(`${normalizedPrefix}/`)
+}
+
+/** Returns `true` when two distinct normalized keys would collide in hierarchical object or `.json` metadata trees. */
+export function keysConflict(a: string, b: string): boolean {
+  if (a === b)
+    return false
+  return b.startsWith(`${a}/`)
+    || a.startsWith(`${b}/`)
+    || b.startsWith(`${a}.json/`)
+    || a.startsWith(`${b}.json/`)
 }
 
 /** Validates `key` and percent-encodes each path segment for safe inclusion in a URL pathname. */

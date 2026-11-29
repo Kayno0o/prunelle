@@ -93,7 +93,7 @@ Every upload enforces:
 - **Empty-file check**: 0-byte inputs fail with `FilesError` (`400`) unless `allowEmpty: true`.
 - **Size limit**: Inputs larger than `maxSize` fail with `FilesError('FILE_TOO_LARGE', ..., 413)`.
 - **MIME allowlist**: Unrecognized or disallowed magic bytes fail with `FilesError` (`415`).
-- **Traversal defense**: `../`, `..\`, leading `/`, backslashes, NUL/control characters, `.` / `..` segments, and single- or multi-encoded `%2e%2e`, `%252e%252e`, `%2f`, `%5c`, `%00` are rejected everywhere across `put()`, `get()`, `stat()`, `list()`, `delete()`, `deleteWhere()`, and HTTP serving.
+- **Traversal defense & key rules**: `../`, `..\`, leading `/`, backslashes, NUL/control characters, `.` / `..` segments, segments longer than 240 UTF-8 bytes, and single- or multi-encoded `%2e%2e`, `%252e%252e`, `%2f`, `%5c`, `%00` are rejected everywhere across `put()`, `get()`, `stat()`, `list()`, `delete()`, `deleteWhere()`, and HTTP serving. Keys that collide with an existing key's directory or metadata path (e.g. `col` and `col/b`, or `m` and `m.json/x`) fail with `FilesError` (`409`) before anything is written on both `memoryFiles()` and `diskFiles()`.
 
 Read and inspect stored objects programmatically with `await files.get(key)`, `await files.stat(key)`, and `await files.list(prefix?)`.
 

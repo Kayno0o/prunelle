@@ -36,7 +36,7 @@
 - `files.url(key)` -> `/files/<encodedKey>` (serves public files directly; private files return `403`).
 - `files.signedUrl(key, ttl)` -> `/files/<encodedKey>?exp=<unix>&sig=<hmac>` (`ttl`: seconds or `'30s'` / `'10m'` / `'1h'` / `'7d'`). Verified in constant time; missing, tampered, or expired signatures return `403`.
 - `await files.delete(key)` (idempotent) and `await files.deleteWhere(prefix)` (RGPD erasure on segment boundaries, e.g. `'users/42'` never touches `'users/420'`).
-- Path traversal defense: `../`, `..\`, leading `/`, NUL/control chars, backslashes, `.` / `..`, and single- or multi-encoded `%2e%2e`, `%252e%252e`, `%2f`, `%5c`, `%00` are rejected everywhere.
+- Path traversal & key limits: `../`, `..\`, leading `/`, NUL/control chars, backslashes, `.` / `..`, segments over 240 UTF-8 bytes, and single- or multi-encoded `%2e%2e`, `%252e%252e`, `%2f`, `%5c`, `%00` are rejected everywhere; conflicting file/prefix keys (e.g. `col` and `col/b`, or `m` and `m.json/x`) fail with `FilesError('INVALID_KEY', ..., 409)` on both `memoryFiles` and `diskFiles`.
 
 ## HTTP Serving (`GET ${basePath}/*key`)
 

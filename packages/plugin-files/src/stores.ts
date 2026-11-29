@@ -7,7 +7,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSy
 import { dirname, join, resolve } from 'node:path'
 import { S3Client } from 'bun'
 import { isInside } from 'prunelle/config'
-import { keyMatchesPrefix, normalizeFileKey, normalizeFilePrefix } from './keys'
+import { keyMatchesPrefix, keysConflict, normalizeFileKey, normalizeFilePrefix } from './keys'
 import { FilesError } from './types'
 
 interface SerializedMeta {
@@ -68,6 +68,25 @@ function isEnoent(error: unknown): boolean {
   return code === 'ENOENT' || code === 'ENOTDIR'
 }
 
+function isMissingOrDir(error: unknown): boolean {
+  if (isEnoent(error))
+    return true
+  if (error === null || typeof error !== 'object')
+    return false
+  return (error as { code?: unknown }).code === 'EISDIR'
+}
+
+function isRegularFile(path: string): boolean {
+  try {
+    return lstatSync(path).isFile()
+  }
+  catch (error) {
+    if (isEnoent(error))
+      return false
+    throw error
+  }
+}
+
 function isS3NotFound(error: unknown): boolean {
   if (error === null || typeof error !== 'object')
     return false
@@ -87,6 +106,10 @@ export function memoryFiles(): FileStore {
     kind: 'memory',
     put(record: FilePutRecord): void {
       const key = normalizeFileKey(record.key)
+      for (const existing of entries.keys()) {
+        if (keysConflict(existing, key))
+          throw new FilesError('INVALID_KEY', `@prunellejs/files: key "${key}" conflicts with existing key "${existing}".`, 409)
+      }
       const bytes = new Uint8Array(record.bytes)
       entries.set(key, {
         key,
@@ -166,10 +189,39 @@ function resolveDiskPath(baseDir: string, relKey: string): string {
   return target
 }
 
-function writeFileAtomic(targetPath: string, data: Uint8Array | string): void {
+function assertNoDiskConflict(baseDir: string, relPath: string, key: string): void {
+  if (!existsSync(baseDir))
+    return
+  const parts = relPath.split('/')
+  let current = baseDir
+  for (let i = 0; i < parts.length - 1; i++) {
+    current = join(current, parts[i]!)
+    if (!existsSync(current))
+      return
+    const st = lstatSync(current)
+    if (!st.isDirectory()) {
+      throw new FilesError(
+        'INVALID_KEY',
+        `@prunellejs/files: key "${key}" conflicts with an existing key at "${parts.slice(0, i + 1).join('/')}".`,
+        409,
+      )
+    }
+  }
+  const target = join(current, parts[parts.length - 1]!)
+  if (existsSync(target) && lstatSync(target).isDirectory()) {
+    throw new FilesError(
+      'INVALID_KEY',
+      `@prunellejs/files: key "${key}" conflicts with existing keys under "${relPath}/".`,
+      409,
+    )
+  }
+}
+
+function writeFileAtomic(tmpDir: string, targetPath: string, data: Uint8Array | string): void {
   const parent = dirname(targetPath)
   mkdirSync(parent, { recursive: true })
-  const tmpPath = join(parent, `.tmp-${randomBytes(8).toString('hex')}`)
+  mkdirSync(tmpDir, { recursive: true })
+  const tmpPath = join(tmpDir, `${randomBytes(12).toString('hex')}.tmp`)
   writeFileSync(tmpPath, data)
   try {
     renameSync(tmpPath, targetPath)
@@ -188,6 +240,8 @@ function writeFileAtomic(targetPath: string, data: Uint8Array | string): void {
 
 function removeFileIfExists(path: string): boolean {
   try {
+    if (lstatSync(path).isDirectory())
+      return false
     unlinkSync(path)
     return true
   }
@@ -229,7 +283,7 @@ function collectDiskMeta(dir: string, realMetaRoot: string, normalizedPrefix: st
 
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i]!
-    if (entry.isSymbolicLink() || entry.name.startsWith('.tmp-'))
+    if (entry.isSymbolicLink())
       continue
     const full = join(dir, entry.name)
     const realFull = realpathSync(full)
@@ -259,6 +313,7 @@ export function diskFiles(dir: string): FileStore {
   const rootDir = resolve(dir)
   const objectsDir = join(rootDir, 'objects')
   const metaDir = join(rootDir, 'meta')
+  const tmpDir = join(rootDir, '.tmp')
 
   const readDiskMeta = (normKey: string): FileMetadata | undefined => {
     const metaPath = resolveDiskPath(metaDir, `${normKey}.json`)
@@ -266,7 +321,7 @@ export function diskFiles(dir: string): FileStore {
       return parseMetaJson(readFileSync(metaPath, 'utf8'))
     }
     catch (error) {
-      if (isEnoent(error))
+      if (isMissingOrDir(error))
         return undefined
       throw error
     }
@@ -288,12 +343,17 @@ export function diskFiles(dir: string): FileStore {
     kind: 'disk',
     put(record: FilePutRecord): void {
       const key = normalizeFileKey(record.key)
-      mkdirSync(objectsDir, { recursive: true })
-      mkdirSync(metaDir, { recursive: true })
       const objectPath = resolveDiskPath(objectsDir, key)
       const metaPath = resolveDiskPath(metaDir, `${key}.json`)
+      resolveDiskPath(rootDir, '.tmp')
+      assertNoDiskConflict(objectsDir, key, key)
+      assertNoDiskConflict(metaDir, `${key}.json`, key)
 
-      writeFileAtomic(objectPath, record.bytes)
+      mkdirSync(objectsDir, { recursive: true })
+      mkdirSync(metaDir, { recursive: true })
+
+      const existedBefore = isRegularFile(objectPath)
+      writeFileAtomic(tmpDir, objectPath, record.bytes)
       const serialized: SerializedMeta = {
         key,
         contentType: record.contentType,
@@ -302,7 +362,16 @@ export function diskFiles(dir: string): FileStore {
         public: record.public,
         updatedAt: record.updatedAt,
       }
-      writeFileAtomic(metaPath, JSON.stringify(serialized))
+      try {
+        writeFileAtomic(tmpDir, metaPath, JSON.stringify(serialized))
+      }
+      catch (error) {
+        if (!existedBefore) {
+          removeFileIfExists(objectPath)
+          pruneEmptyDirs(dirname(objectPath), objectsDir)
+        }
+        throw error
+      }
     },
     get(key: string): StoredFile | undefined {
       const norm = normalizeFileKey(key)
@@ -315,7 +384,7 @@ export function diskFiles(dir: string): FileStore {
         return { ...meta, bytes, size: bytes.byteLength }
       }
       catch (error) {
-        if (isEnoent(error))
+        if (isMissingOrDir(error))
           return undefined
         throw error
       }
@@ -326,7 +395,7 @@ export function diskFiles(dir: string): FileStore {
       if (meta === undefined)
         return undefined
       const objectPath = resolveDiskPath(objectsDir, norm)
-      return existsSync(objectPath) ? meta : undefined
+      return isRegularFile(objectPath) ? meta : undefined
     },
     delete(key: string): boolean {
       return removeOne(normalizeFileKey(key))

@@ -699,3 +699,76 @@ describe('@prunellejs/files end-to-end testApp() upload action, signed URLs, cac
     expect(formatAttachmentDisposition(`x/café (1)*'.svg`)).toBe(`attachment; filename="cafe (1)*'.svg"; filename*=UTF-8''caf%C3%A9%20%281%29%2A%27.svg`)
   })
 })
+
+describe('@prunellejs/files key limits, collision parity & .tmp- keys (#185)', () => {
+  for (const kind of ['memory', 'disk'] as const) {
+    it(`${kind}: refuses overlong segments and colliding keys with FilesError before writing anything`, async () => {
+      const storageDir = kind === 'disk' ? makeTemp('prunelle-files-185-col-') : undefined
+      const store = kind === 'disk' ? diskFiles(storageDir!) : memoryFiles()
+      const files = createFiles({ store, secret: TEST_SECRET, allow: ['image/png', 'text/plain'] })
+
+      // Last segment of 250..255 bytes must fail with FilesError before anything hits storage
+      for (const len of [250, 251, 255]) {
+        const longSeg = 'a'.repeat(len)
+        await expect(files.put(PNG_BYTES, { key: `dir/${longSeg}` })).rejects.toThrow(FilesError)
+        if (storageDir !== undefined)
+          expect(existsSync(join(storageDir, 'objects', 'dir', longSeg))).toBe(false)
+      }
+      // Multibyte UTF-8 segment exceeding byte cap must also fail
+      const utf8Long = 'é'.repeat(130) // 260 UTF-8 bytes
+      await expect(files.put(PNG_BYTES, { key: utf8Long })).rejects.toThrow(FilesError)
+
+      // Hierarchy collision: put('col') then put('col/b')
+      await files.put(PNG_BYTES, { key: 'col' })
+      await expect(files.put(PNG_BYTES, { key: 'col/b' })).rejects.toThrow(FilesError)
+      expect(await files.stat('col')).toBeDefined()
+      expect(await files.stat('col/b')).toBeUndefined()
+
+      // Reverse hierarchy collision: put('tree/leaf') then put('tree')
+      await files.put(PNG_BYTES, { key: 'tree/leaf' })
+      await expect(files.put(PNG_BYTES, { key: 'tree' })).rejects.toThrow(FilesError)
+      expect(await files.stat('tree/leaf')).toBeDefined()
+      expect(await files.stat('tree')).toBeUndefined()
+      expect(await files.delete('tree')).toBe(false)
+
+      // Metadata-suffix collision: put('m') then put('m.json/x')
+      await files.put(PNG_BYTES, { key: 'm' })
+      await expect(files.put(PNG_BYTES, { key: 'm.json/x' })).rejects.toThrow(FilesError)
+      if (storageDir !== undefined)
+        expect(existsSync(join(storageDir, 'objects', 'm.json', 'x'))).toBe(false)
+      expect(await files.stat('m')).toBeDefined()
+      expect(await files.stat('m.json/x')).toBeUndefined()
+
+      // Reverse metadata-suffix collision: put('n.json/x') then put('n')
+      await files.put(PNG_BYTES, { key: 'n.json/x' })
+      await expect(files.put(PNG_BYTES, { key: 'n' })).rejects.toThrow(FilesError)
+      if (storageDir !== undefined)
+        expect(existsSync(join(storageDir, 'objects', 'n'))).toBe(false)
+      expect(await files.stat('n.json/x')).toBeDefined()
+      expect(await files.stat('n')).toBeUndefined()
+      expect(await files.get('n')).toBeUndefined()
+      expect(await files.delete('n')).toBe(false)
+
+      // Non-colliding sibling keys like 'm' and 'm.json' still coexist cleanly
+      await files.put(TEXT_BYTES, { key: 'm.json' })
+      expect(await files.stat('m')).toBeDefined()
+      expect(await files.stat('m.json')).toBeDefined()
+    })
+
+    it(`${kind}: keys with .tmp- segments are visible to list() and erased by deleteWhere()`, async () => {
+      const store = kind === 'disk' ? diskFiles(makeTemp('prunelle-files-185-tmp-')) : memoryFiles()
+      const files = createFiles({ store, secret: TEST_SECRET, allow: ['image/png'] })
+
+      await files.put(PNG_BYTES, { key: 'users/42/.tmp-x' })
+      await files.put(PNG_BYTES, { key: 'users/42/.tmp-dir/nested.png' })
+
+      const listed = await files.list('users/42')
+      expect(listed.map(m => m.key)).toEqual(['users/42/.tmp-dir/nested.png', 'users/42/.tmp-x'])
+
+      const deleted = await files.deleteWhere('users/42')
+      expect(deleted).toBe(2)
+      expect(await files.list('users/42')).toEqual([])
+      expect(await files.get('users/42/.tmp-x')).toBeUndefined()
+    })
+  }
+})
