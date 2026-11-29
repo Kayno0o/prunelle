@@ -228,4 +228,8 @@ Prunelle stores 200 HTML responses (and their compressed variants) in a bounded 
 
 To prevent leaking per-visitor state, `prunelle check` and `prunelle build` walk cached routes, ancestor `_layout.tsx` files (including layout `load()`), and imported local modules, failing whenever any of them reads `ctx.cookies`, `ctx.locals`, `ctx.consent`, `ctx.ip`, `Cookie`/`Authorization` headers, `getActionError()`, or `<ConsentGate>`.
 
+The walk also follows `ctx`, `props` and `request` through an alias (`const c = ctx`) and into a helper in the same file or in an imported local module, so `function who(c) { return c.cookies.get('sid') }` called as `who(ctx)` fails the same way. A call it cannot follow, such as `auth.getUser(ctx)`, fails too, because the callee may read anything. Headers count when the key is not a literal (`headers.get(key)`), when the whole set is read (`Object.fromEntries(request.headers)`, `headers.entries()`), or by bracket access (`request.headers['Cookie']`). A helper that reads only `ctx.params` or a literal header such as `accept-language` passes.
+
+Analysis cannot see every read, so the server also checks at runtime. A cached route whose render touches `ctx.cookies`, `ctx.locals`, `ctx.consent`, `ctx.ip`, or the `Cookie` or `Authorization` header is not stored: the response goes out with `Cache-Control: private, no-store`, and the next visitor gets a fresh render.
+
 Static pages that export no `load()`, are not `async`, sit outside `_middleware.ts`, and read nothing from the request or clock are reported as `cacheable` by `prunelle inspect`. Enable `autoPrerender: true` in `prunelle.config.ts` (or pass `prunelle build --auto-prerender`) to prerender them automatically at build time.
