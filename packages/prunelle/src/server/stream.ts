@@ -78,7 +78,7 @@ export function streamDocument(
   let endedEarly = false
 
   const safeEnqueue = (controller: ReadableStreamDefaultController<Uint8Array>, data: Uint8Array): void => {
-    if (closed || abortCtrl.signal.aborted)
+    if (closed || (abortCtrl.signal.aborted && !endedEarly))
       return
     try {
       controller.enqueue(data)
@@ -122,13 +122,8 @@ export function streamDocument(
         }
         await flushPending()
         if (!closed && (endedEarly || !abortCtrl.signal.aborted)) {
+          safeEnqueue(controller, textEncoder.encode(tailHtml))
           closed = true
-          try {
-            controller.enqueue(textEncoder.encode(tailHtml))
-          }
-          catch {
-            // the client went away between the last boundary and the tail
-          }
           safeClose(controller)
         }
       }
