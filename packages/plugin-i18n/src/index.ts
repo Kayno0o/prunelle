@@ -28,11 +28,40 @@ export interface I18nOptions {
   site?: string | undefined
 }
 
-const HTML_TOKEN_RE = /<(\/?)(pre|code|textarea)(?=[\s>/])[^>]*>|<a(?=[\s>/])((?:[^>"']|"[^"]*"|'[^']*')*)>/gi
-// One attribute of a start tag: its leading space, its name, and the value when it is quoted.
-const ATTR_RE = /(\s)([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'))?/g
-const NO_LOCALIZE_RE = /\sdata-no-localize(?=[\s=/]|$)/i
+const HTML_TOKEN_RE = /<(\/?)(pre|code|textarea)(?=[\s>/])[^<>]*>|<a(?=[\s>/])((?:[^<>"']|"[^"]*"|'[^']*')*)>/gi
+// One attribute of a start tag: optional leading separator, name, and optional `= value` (quoted or unquoted).
+const ATTR_RE = /([\s/]*)([^\s"'<>/=]+)(?:(\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s<>]+)))?/g
 const NON_HTML_EXT_RE = /\.(?:xml|json|txt|pdf|ico|png|jpe?g|gif|svg|webp|avif|webmanifest|zip|tar|gz|bz2|xz|7z|css|m?js|cjs|wasm|map|woff2?|ttf|otf|eot|mp3|mp4|webm|ogg|wav|csv|tsv|rss|atom|ics|vcf|epub|docx?|xlsx?|pptx?)$/i
+
+function rewriteAnchorAttrs(attrs: string, localizeHref: (href: string) => string | undefined): string {
+  ATTR_RE.lastIndex = 0
+  let seenHref = false
+  let hrefReplacement: { start: number, end: number, text: string } | undefined
+  let match: RegExpExecArray | null
+  while ((match = ATTR_RE.exec(attrs)) !== null) {
+    const name = match[2]!.toLowerCase()
+    if (name === 'data-no-localize')
+      return attrs
+    if (name === 'href' && !seenHref) {
+      seenHref = true
+      const double = match[4]
+      const single = match[5]
+      const value = double ?? single
+      const next = value !== undefined ? localizeHref(value) : undefined
+      if (next !== undefined) {
+        const quote = double !== undefined ? '"' : '\''
+        hrefReplacement = {
+          start: match.index,
+          end: match.index + match[0].length,
+          text: `${match[1]}${match[2]}${match[3]}${quote}${next}${quote}`,
+        }
+      }
+    }
+  }
+  if (hrefReplacement === undefined)
+    return attrs
+  return `${attrs.slice(0, hrefReplacement.start)}${hrefReplacement.text}${attrs.slice(hrefReplacement.end)}`
+}
 
 function isSkippedI18nPath(pathname: string, assetPrefix: string, assetPrefixSlash: string): boolean {
   return pathname === assetPrefix
@@ -94,17 +123,10 @@ function localizeHtmlLinks(
         }
         return match
       }
-      if (inTextarea || codePreDepth > 0 || attrs === undefined || NO_LOCALIZE_RE.test(attrs))
+      if (inTextarea || codePreDepth > 0 || attrs === undefined)
         return match
-      const rewritten = attrs.replace(ATTR_RE, (attr, space: string, name: string, double: string | undefined, single: string | undefined) => {
-        const value = double ?? single
-        const next = name.toLowerCase() === 'href' && value !== undefined ? localizeHref(value) : undefined
-        if (next === undefined)
-          return attr
-        const quote = double !== undefined ? '"' : "'"
-        return `${space}${name}=${quote}${next}${quote}`
-      })
-      return `<a${rewritten}>`
+      const rewritten = rewriteAnchorAttrs(attrs, localizeHref)
+      return rewritten === attrs ? match : `<a${rewritten}>`
     },
   )
 }

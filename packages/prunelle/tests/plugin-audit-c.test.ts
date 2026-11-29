@@ -762,3 +762,41 @@ describe('#288 @prunellejs/i18n canonical redirect on dynamic prerendered and SS
     expect(await feedPrefixed.json()).toEqual({ feed: true })
   })
 })
+
+describe('#301 @prunellejs/i18n <a href> localizer is linear and tokenizes attributes accurately', () => {
+  const plugin = i18n({ locales: ['en', 'fr'], defaultLocale: 'en' })
+  const rewrite = async (html: string): Promise<string> => plugin.transformHtml!(html, { locals: { locale: 'fr' } } as never)
+
+  it('stays linear on repeated unclosed <a tags', async () => {
+    const hostile = '<a '.repeat(16000)
+    const start = performance.now()
+    const out = await rewrite(hostile)
+    const elapsed = performance.now() - start
+    expect(out).toBe(hostile)
+    expect(elapsed).toBeLessThan(100)
+  })
+
+  it('does not treat data-no-localize inside attribute values as an opt-out attribute', async () => {
+    expect(await rewrite('<a title="use data-no-localize here" href="/about">About</a>'))
+      .toBe('<a title="use data-no-localize here" href="/fr/about">About</a>')
+    expect(await rewrite(`<a title='data-no-localize' href='/about'>About</a>`))
+      .toBe(`<a title='data-no-localize' href='/fr/about'>About</a>`)
+    expect(await rewrite('<a title=data-no-localize href="/about">About</a>'))
+      .toBe('<a title=data-no-localize href="/fr/about">About</a>')
+    expect(await rewrite('<a data-no-localize-extra href="/about">About</a>'))
+      .toBe('<a data-no-localize-extra href="/fr/about">About</a>')
+  })
+
+  it('localizes href immediately following a quoted attribute without whitespace, and still respects adjacent data-no-localize', async () => {
+    expect(await rewrite('<a class="x"href="/about">About</a>'))
+      .toBe('<a class="x"href="/fr/about">About</a>')
+    expect(await rewrite(`<a class='x'href='/about'>About</a>`))
+      .toBe(`<a class='x'href='/fr/about'>About</a>`)
+    expect(await rewrite('<a title="a<b" href="/about">About</a>'))
+      .toBe('<a title="a<b" href="/fr/about">About</a>')
+    expect(await rewrite('<a class="x"data-no-localize href="/about">About</a>'))
+      .toBe('<a class="x"data-no-localize href="/about">About</a>')
+    expect(await rewrite('<a href="/about"data-no-localize>About</a>'))
+      .toBe('<a href="/about"data-no-localize>About</a>')
+  })
+})
