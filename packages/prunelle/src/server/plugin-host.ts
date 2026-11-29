@@ -45,6 +45,7 @@ export interface ServerPluginHostOptions {
   assetPrefix: string
   site: string | undefined
   dev: boolean
+  devExposed: boolean
   trustProxy: TrustProxy
   trustedOriginsList: readonly string[]
   trustedOrigins: Set<string> | undefined
@@ -224,6 +225,7 @@ export async function createServerPluginHost(options: ServerPluginHostOptions) {
           assetPrefix: options.assetPrefix,
           site: options.site,
           dev: options.dev,
+          devExposed: options.devExposed,
           trustProxy,
           trustedOrigins: options.trustedOriginsList,
           config: readonlyRuntimeConfig,

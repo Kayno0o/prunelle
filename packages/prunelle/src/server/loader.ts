@@ -72,6 +72,7 @@ export async function startBuiltApp(options: ServerOptions): Promise<{ app: Prun
     outDir,
     publicDir: join(outDir, 'public'),
     dev: options.dev ?? devFromEnv(),
+    devHost: options.devHost,
     nodeEnv: options.nodeEnv,
     errorSink: options.errorSink,
     prerender: options.prerender,

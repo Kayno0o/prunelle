@@ -132,6 +132,8 @@ export interface ServerPluginAPI {
   readonly assetPrefix: string
   readonly site?: string | undefined
   readonly dev: boolean
+  /** True when `prunelle dev --host` binds an address other machines reach (`0.0.0.0`, a LAN address): a dev-only route that writes or reveals data then needs a guard. */
+  readonly devExposed: boolean
   /** Readonly server security configuration so plugins inherit `trustProxy` / `trustedOrigins` without overriding them. */
   readonly trustProxy: TrustProxy
   readonly trustedOrigins: readonly string[]

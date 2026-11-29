@@ -67,6 +67,8 @@ export function cms(options: CmsOptions = {}): PrunellePlugin {
     server(api) {
       if (!api.dev)
         return
+      if (api.devExposed && options.guard === undefined)
+        throw new Error('@prunellejs/cms: prunelle dev --host binds an address other machines reach, and the CMS would let them read drafts and write content files: pass cms({ guard: ctx => ... }) to let only you in, or run prunelle dev without --host.')
       if (inlineEnabled) {
         api.provide(CMS_INLINE_ENABLED_SERVICE, true)
         registerInlineCmsRoutes(api, { basePath, guard: options.guard })

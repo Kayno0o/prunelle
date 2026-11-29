@@ -78,6 +78,7 @@ export async function devSupervisor(options: DevSupervisorOptions): Promise<{ ur
       root,
       routesDir: options.routesDir,
       unix: socket,
+      hostname: options.hostname,
       ...(options.maxRequestBodySize !== undefined ? { maxRequestBodySize: options.maxRequestBodySize } : {}),
       maxRssMb: options.maxRssMb ?? DEFAULT_MAX_RSS_MB,
     }

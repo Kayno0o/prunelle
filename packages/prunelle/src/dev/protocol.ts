@@ -12,6 +12,8 @@ export interface DevChildOptions {
   root: string
   routesDir?: string | undefined
   unix: string
+  /** The address the parent binds, which the app's plugins see as `api.devExposed`. */
+  hostname?: string | undefined
   maxRequestBodySize?: number | undefined
   maxRssMb?: number | undefined
 }

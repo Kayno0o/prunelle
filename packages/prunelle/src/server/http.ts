@@ -126,6 +126,8 @@ export interface ServerOptions extends ServerRuntimeConfig {
   outDir?: string | undefined
   port?: number | undefined
   dev?: boolean | undefined
+  /** @internal The address `prunelle dev` binds, from which plugins get `api.devExposed`. */
+  devHost?: string | undefined
   nodeEnv?: string | undefined
   /** @internal Imports a built server module by absolute path; `prunelle dev` passes one that keeps unchanged modules loaded. */
   importModule?: ((path: string) => Promise<Record<string, unknown>>) | undefined
@@ -191,6 +193,7 @@ export interface EmbeddedServerConfig extends ServerRuntimeConfig {
   outDir?: string | undefined
   publicDir?: string | undefined
   dev?: boolean | undefined
+  devHost?: string | undefined
   nodeEnv?: string | undefined
   errorSink?: ((info: ServerErrorInfo) => void) | undefined
   prerender?: boolean | undefined

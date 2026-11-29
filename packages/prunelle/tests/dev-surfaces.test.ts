@@ -1,5 +1,6 @@
 // Dev-only surfaces (the CMS write routes, the mail outbox, open-editor) must not reach production or another site.
 
+import type { ServerPluginAPI } from '../src/plugins/types'
 import { afterAll, afterEach, describe, expect, it } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -8,6 +9,7 @@ import { createDevHostCheck } from '../src/dev/host-check'
 import { devServer } from '../src/dev/index'
 import { devSupervisor } from '../src/dev/supervisor'
 import { createServerFromEmbedded, devFromEnv } from '../src/server/index'
+import { cms } from '../../plugin-cms/src/index'
 
 const emptyApp = { manifest: { runtimeScript: undefined, styles: [], routes: [], actions: [], islands: {}, assets: [], publicFiles: [] }, modules: {}, assets: {} }
 
@@ -105,5 +107,44 @@ describe('the dev server Host check', () => {
     finally {
       await dev.stop()
     }
+  })
+})
+
+describe('api.devExposed and the CMS guard', () => {
+  const tempDirs: string[] = []
+  afterAll(() => {
+    for (const d of tempDirs)
+      rmSync(d, { recursive: true, force: true })
+  })
+  const exposedUnder = async (hostname: string | undefined): Promise<unknown> => {
+    const dir = mkdtempSync(join(tmpdir(), 'prunelle-dev-exposed-'))
+    tempDirs.push(dir)
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>home</h1> }\n')
+    writeFileSync(join(dir, 'prunelle.config.ts'), 'export default { plugins: [{ name: \'probe\', server(api) { api.route(\'GET\', \'/__exposed\', () => Response.json(api.devExposed)) } }] }\n')
+    const unix = join(dir, 'dev.sock')
+    const dev = await devServer({ root: dir, unix, hostname })
+    try {
+      return await (await fetch('http://localhost/__exposed', { unix })).json()
+    }
+    finally {
+      await dev.stop()
+    }
+  }
+
+  it('tells plugins whether prunelle dev binds an address other machines reach', async () => {
+    expect(await exposedUnder('0.0.0.0')).toBe(true)
+    expect(await exposedUnder('192.168.1.20')).toBe(true)
+    expect(await exposedUnder('127.0.0.1')).toBe(false)
+    expect(await exposedUnder('::1')).toBe(false)
+    expect(await exposedUnder('[::1]')).toBe(false)
+    expect(await exposedUnder(undefined)).toBe(false)
+  })
+
+  it('stops the CMS from starting on an exposed dev server without a guard', () => {
+    const api = (devExposed: boolean) => ({ dev: true, devExposed, provide: () => {}, use: () => {}, route: () => {}, inject: () => undefined }) as unknown as ServerPluginAPI
+    expect(() => cms().server!(api(true))).toThrow('@prunellejs/cms: prunelle dev --host binds an address other machines reach')
+    expect(() => cms({ guard: () => true }).server!(api(true))).not.toThrow()
+    expect(() => cms().server!(api(false))).not.toThrow()
   })
 })

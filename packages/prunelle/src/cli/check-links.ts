@@ -166,7 +166,7 @@ async function probeSinglePlugin(
   const inject = <T>(key: { readonly name: string }) => state.services.get(key.name) as T | undefined
   if (plugin.server !== undefined) {
     const api: ServerPluginAPI = {
-      root, outDir, assetPrefix, site, dev: false,
+      root, outDir, assetPrefix, site, dev: false, devExposed: false,
       trustProxy: config.trustProxy ?? false, trustedOrigins: config.trustedOrigins ?? [],
       config: pickRuntimeConfig(config) as Readonly<Record<string, unknown>>,
       use: (_mw, opts) => { if (plugin.name === '@prunellejs/seo' && typeof opts?.scope === 'string' && opts.scope.startsWith('/')) state.routes.push(opts.scope) },

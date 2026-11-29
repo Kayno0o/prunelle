@@ -137,7 +137,7 @@ export async function devServer(options: DevServerOptions): Promise<{
     routesDir: options.routesDir,
     schedule: kind => kind === 'config' && recycle !== undefined ? recycle('config') : queue.schedule(kind),
   })
-  const serverOptions = { root, dev: true, compress: false, errorSink: createDevRuntimeErrorSink(root), ...(options.maxRequestBodySize !== undefined ? { maxRequestBodySize: options.maxRequestBodySize } : {}) }
+  const serverOptions = { root, dev: true, devHost: options.hostname ?? '127.0.0.1', compress: false, errorSink: createDevRuntimeErrorSink(root), ...(options.maxRequestBodySize !== undefined ? { maxRequestBodySize: options.maxRequestBodySize } : {}) }
 
   let buildNum = 0
   let current: { app: PrunelleApp, outDir: string } | undefined

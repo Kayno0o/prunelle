@@ -440,6 +440,12 @@ export function isTrustedOrigin(
 }
 
 /** Rejects cross-site state-changing requests based on Origin / Sec-Fetch-Site headers. */
+/** Whether `host` (a hostname or a bind address, IPv6 with or without brackets) names this machine alone. */
+export function isLoopbackHost(host: string): boolean {
+  const bare = host.toLowerCase().replace(/^\[|\]$/g, '')
+  return bare === 'localhost' || bare === '127.0.0.1' || bare === '::1'
+}
+
 export function verifyOrigin(
   request: Request,
   trustedOrigins?: ReadonlySet<string>,

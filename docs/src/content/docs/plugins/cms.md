@@ -34,6 +34,8 @@ export default defineConfig({
 
 ### Guard behavior
 
+The guard is optional while `prunelle dev` listens on loopback, its default. With `prunelle dev --host` on an address other machines reach (`0.0.0.0`, a LAN address), the CMS refuses to start without one, since anyone on the network could otherwise read drafts and write content files.
+
 If `guard` is provided, it runs on every CMS route:
 
 - Returning `true` allows the request.

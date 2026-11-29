@@ -43,7 +43,7 @@ import { createRouteCache } from './route-cache'
 import { compileRouteTable, createCompiledRouteRenderer, routeMethodHandler } from './route-table'
 import { actionRoutePrefix, createAncestorMiddlewareLookup, inferRoutesServerPrefix, methodNotAllowed } from './routing'
 import { isPlainRead, isRead, serveHandlers } from './serve-handlers'
-import { buildSecurityHeaderEntries, resolveHstsValue, verifyOrigin } from './security'
+import { buildSecurityHeaderEntries, isLoopbackHost, resolveHstsValue, verifyOrigin } from './security'
 import { createStreamTracker } from './stream'
 
 /**
@@ -68,7 +68,7 @@ export type { EmbeddedServerConfig, ExtractRouteParams, PrunelleApp, LayoutProps
 export { createServer } from './loader'
 export { buildRouteCacheSpec, createRouteCache, formatCacheSpec, parseCacheDuration, RouteCache } from './route-cache'
 export type { CachedRouteEntry, RouteCacheOptions, RouteCacheSpec } from './route-cache'
-export { DEFAULT_CSP, DEFAULT_HSTS, DEFAULT_PERMISSIONS_POLICY, getClientIp, isHttpsRequest, isTrustedOrigin, PRUNELLE_ISLAND_STYLE_HASH, PRUNELLE_STREAM_SCRIPT_HASH, PRUNELLE_SUSPENSE_STYLE_HASH, verifyOrigin, withCspHashes } from './security'
+export { DEFAULT_CSP, DEFAULT_HSTS, DEFAULT_PERMISSIONS_POLICY, getClientIp, isHttpsRequest, isLoopbackHost, isTrustedOrigin, PRUNELLE_ISLAND_STYLE_HASH, PRUNELLE_STREAM_SCRIPT_HASH, PRUNELLE_SUSPENSE_STYLE_HASH, verifyOrigin, withCspHashes } from './security'
 export type { SecurityHeadersOptions, TrustProxy } from './security'
 export { formatIssuePath, formatSchemaIssues, validateSchema, validateSchemaSync } from './standard-schema'
 export type { InferInput, InferOutput, StandardSchemaIssue, StandardSchemaV1, ValidationFailure, ValidationResult, ValidationSuccess } from './standard-schema'
@@ -285,6 +285,19 @@ function createNotFoundRenderer(deps: NotFoundRendererDeps) {
   }
 }
 
+/** The security headers every response carries, and the helpers that put them on a response built without them. */
+function createSecurityResponders(security: EmbeddedServerConfig['security'], trustProxy: TrustProxy, isDev: boolean) {
+  const securityEntries = buildSecurityHeaderEntries(security)
+  const securityRecord: Record<string, string> = Object.fromEntries(securityEntries)
+  const nosniffHeader: Record<string, string> = security !== false && (security?.contentTypeOptions ?? true) ? { 'x-content-type-options': 'nosniff' } : {}
+  const hstsValue = resolveHstsValue(security)
+  const withHsts = (res: Response, request: Request): Response => applyHstsHeader(res, request, hstsValue, trustProxy, isDev)
+  // The one way out of every response not built with the security headers already in place.
+  const finish = (res: Response, request: Request, cookieStore?: CookieStore, requestId?: string, serverTiming?: string): Response =>
+    withHsts(finalizeResponse(res, cookieStore, securityEntries, requestId, serverTiming), request)
+  return { securityRecord, nosniffHeader, withHsts, finish, serverError: makeServerError(securityRecord), fileGone: makeFileGone(securityRecord) }
+}
+
 export async function createServerFromEmbedded(config: EmbeddedServerConfig): Promise<PrunelleApp> {
   const { manifest, modules, assets, publicAssets = {}, publicEtags = {}, prerendered = {}, prerenderedFiles = {}, prerenderedEtags = {}, lang = 'en', security } = config
   const plugins = resolvePlugins(config.plugins)
@@ -307,17 +320,8 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
   const document = createDocumentHooks({ plugins, lang, trustProxy, notifyError })
   const { hasHeadHooks, hasHtmlTransformers, resolveDocumentHead, applyHtmlTransforms } = document
 
-  const securityEntries = buildSecurityHeaderEntries(security)
-  const securityRecord: Record<string, string> = Object.fromEntries(securityEntries)
-  const nosniffHeader: Record<string, string> = security !== false && (security?.contentTypeOptions ?? true) ? { 'x-content-type-options': 'nosniff' } : {}
-  const hstsValue = resolveHstsValue(security)
-  const withHsts = (res: Response, request: Request): Response => applyHstsHeader(res, request, hstsValue, trustProxy, isDev)
-  // The one way out of every response not built with the security headers already in place.
-  const finish = (res: Response, request: Request, cookieStore?: CookieStore, requestId?: string, serverTiming?: string): Response =>
-    withHsts(finalizeResponse(res, cookieStore, securityEntries, requestId, serverTiming), request)
+  const { securityRecord, nosniffHeader, withHsts, finish, serverError, fileGone } = createSecurityResponders(security, trustProxy, isDev)
   const resolveRequestId = createRequestIdResolver(trustProxy)
-  const serverError = makeServerError(securityRecord)
-  const fileGone = makeFileGone(securityRecord)
   const navigation = createNavigation(config.navigation)
   const htmlHeaders = createHtmlHeaders(security, securityRecord, navigation, plugins)
   const streams = createStreamTracker()
@@ -354,6 +358,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
     assetPrefix,
     site,
     dev: isDev,
+    devExposed: config.devHost !== undefined && !isLoopbackHost(config.devHost),
     trustProxy,
     trustedOriginsList,
     trustedOrigins,

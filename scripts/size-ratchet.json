@@ -12,7 +12,7 @@
     "packages/prunelle/src/compiler/ssr.ts::compileSsr": 254,
     "packages/prunelle/src/dom/loop.ts::loop": 223,
     "packages/prunelle/src/dom/loop.ts::loop.effect()": 163,
-    "packages/prunelle/src/server/index.ts::createServerFromEmbedded": 264
+    "packages/prunelle/src/server/index.ts::createServerFromEmbedded": 257
   },
   "functionComplexity": {
     "packages/plugin-mcp/src/schema.ts::compactSchemaNode": 63,

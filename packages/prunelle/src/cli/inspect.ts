@@ -110,6 +110,7 @@ async function discoverPluginRoutes(
           assetPrefix,
           site,
           dev: false,
+          devExposed: false,
           trustProxy: config.trustProxy ?? false,
           trustedOrigins: config.trustedOrigins ?? [],
           config: runtimeConfig,

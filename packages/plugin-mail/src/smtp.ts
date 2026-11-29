@@ -3,6 +3,7 @@
 
 import type { Socket, SocketHandler, TLSOptions } from 'bun'
 import type { MailTransport, SentMail } from './types'
+import { isLoopbackHost } from 'prunelle/internal/server'
 import { assertNoHeaderInjection, extractEmailAddress } from './types'
 
 export interface SmtpOptions {
@@ -41,11 +42,6 @@ function validateEhloHost(value: string): string {
   if (value.length === 0 || WHITESPACE_OR_ANGLE_RE.test(value))
     throw new RangeError('@prunellejs/mail (smtp): `ehloHost` must be a non-empty hostname without whitespace or angle brackets')
   return value
-}
-
-function isLoopbackHost(host: string): boolean {
-  const bare = host.toLowerCase().replace(/^\[|\]$/g, '')
-  return bare === 'localhost' || bare === '127.0.0.1' || bare === '::1'
 }
 
 function encodeRfc2047(value: string): string {
