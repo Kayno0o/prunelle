@@ -484,6 +484,13 @@ describe('@prunellejs/jobs (#9)', () => {
       expect([...daily.minutes]).toEqual([0])
       expect([...daily.hours]).toEqual([0])
 
+      // #186: day-of-week step starting at 7 (Sunday) must not produce an empty set
+      const sundayStep = parseCron('0 0 * * 7/2')
+      expect([...sundayStep.dow]).toEqual([0, 2, 4, 6])
+      expect([...parseCron('0 0 * * 7/3').dow]).toEqual([0, 3, 6])
+      expect([...parseCron('0 0 * * 5-7').dow]).toEqual([5, 6, 0])
+      expect(nextCronTick(sundayStep, Date.UTC(2026, 2, 28, 0, 0), 'UTC')).toBe(Date.UTC(2026, 2, 29, 0, 0))
+
       expect(() => parseCron('')).toThrow(RangeError)
       expect(() => parseCron('* * *')).toThrow(RangeError)
       expect(() => parseCron('60 * * * *')).toThrow(RangeError)

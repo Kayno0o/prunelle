@@ -199,13 +199,14 @@ function parseFieldSegment(segment: string, spec: FieldSpec, expr: string, out: 
     throw new RangeError(`@prunellejs/jobs: invalid cron expression "${expr}": malformed ${spec.label} range "${segment}".`)
 
   if (dashParts.length === 1) {
-    const start = parseAtom(dashParts[0]!, spec, expr)
+    const rawStart = parseAtom(dashParts[0]!, spec, expr)
+    const start = wrapSeven && rawStart === 7 ? 0 : rawStart
     if (slashParts.length === 2) {
       const end = wrapSeven ? 6 : spec.max
       addRange(out, start, end, step, wrapSeven)
     }
     else {
-      out.add(wrapSeven && start === 7 ? 0 : start)
+      out.add(start)
     }
     return
   }
