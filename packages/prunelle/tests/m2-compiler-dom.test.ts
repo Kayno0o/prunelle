@@ -5,10 +5,14 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { compileDom, compileSsr } from '../src/compiler/index'
+import * as domExtras from '../src/dom/extras'
 import { insert, show } from '../src/dom/extras'
+import * as domCore from '../src/dom/index'
 import { hydrate, template } from '../src/dom/index'
 import { defineIslandElement } from '../src/dom/island'
-import { computed, root, signal } from '../src/reactivity/index'
+import * as domLoop from '../src/dom/loop'
+import { computed, effect, root, signal } from '../src/reactivity/index'
 import { store } from '../src/reactivity/store'
 import { writeIslandChunk } from './built-island'
 
@@ -438,5 +442,106 @@ describe('#155 store array search methods find raw objects', () => {
     expect(s.indexOf('x')).toBe(2)
     expect(s.lastIndexOf(undefined)).toBe(4)
     expect(s.includes('missing')).toBe(false)
+  })
+})
+
+describe('#156 prop primitive analysis does not leak across components in one file', () => {
+  it('uses insert() instead of setText() when a second component is untyped, interface-typed, or type-alias-typed', () => {
+    const cases: [string, string][] = [
+      ['untyped second component', `
+        export function A(props: { title: string }) { return <p>{props.title}</p> }
+        export function C(props) { return <p onClick={() => 1}>{props.title}</p> }
+      `],
+      ['untyped component before typed component', `
+        export function C(props) { return <p onClick={() => 1}>{props.title}</p> }
+        export function A(props: { title: string }) { return <p>{props.title}</p> }
+      `],
+      ['interface-typed second component', `
+        interface CProps { title: unknown }
+        export function A(props: { title: string }) { return <p>{props.title}</p> }
+        export function C(props: CProps) { return <p onClick={() => 1}>{props.title}</p> }
+      `],
+      ['type-alias-typed second component', `
+        type CProps = { title: unknown }
+        export function A(props: { title: string }) { return <p>{props.title}</p> }
+        export function C(props: CProps) { return <p onClick={() => 1}>{props.title}</p> }
+      `],
+      ['destructured { title }', `
+        export function A({ title }: { title: string }) { return <p>{title}</p> }
+        export function C({ title }) { return <p onClick={() => 1}>{title}</p> }
+      `],
+      ['destructured nested object { meta }', `
+        export function A({ meta }: { meta: { title: string } }) { return <p>{meta.title}</p> }
+        export function C({ meta }) { return <p onClick={() => 1}>{meta.title}</p> }
+      `],
+      ['local const variable shadowing props', `
+        export function A(props: { title: string }) { return <p>{props.title}</p> }
+        export function C() {
+          const props = { title: <b>bold</b> }
+          return <p onClick={() => 1}>{props.title}</p>
+        }
+      `],
+      ['second untyped .map(item => ...) in same file as typed array', `
+        export function A({ items }: { items: { label: string }[] }) { return <ul>{items.map(item => <li>{item.label}</li>)}</ul> }
+        export function C({ other }) { return <ul onClick={() => 1}>{other.map(item => <li>{item.label}</li>)}</ul> }
+      `],
+    ]
+
+    for (const [label, src] of cases) {
+      const dom = compileDom('P.tsx', src).code
+      expect(dom, label).not.toContain('__setText(')
+      expect(dom, label).toContain('__insert(')
+    }
+
+    // With a sibling text node, SSR and DOM both emit range markers matching insert().
+    const withSibling = `
+      export function A(props: { title: string }) { return <p>Hi {props.title}</p> }
+      export function C(props) { return <p onClick={() => 1}>Hi {props.title}</p> }
+    `
+    expect(compileDom('S.tsx', withSibling).code).not.toContain('__setText(')
+    expect(compileSsr('S.tsx', withSibling).code).toContain('<!--k[-->')
+  })
+
+  it('keeps setText() when a prop is primitive in every component, and keeps separate files independent', () => {
+    const bothPrimitive = `
+      export function A(props: { title: string }) { return <p>{props.title}</p> }
+      export function B(props: { title: string, extra: unknown }) { return <p>{props.title}{props.extra}</p> }
+    `
+    const domBoth = compileDom('Both.tsx', bothPrimitive).code
+    expect(domBoth).toContain('__setText(')
+    expect(domBoth).toContain('__insert(')
+
+    const fileA = `export function A(props: { title: string }) { return <p>{props.title}</p> }`
+    const fileC = `export function C(props) { return <p onClick={() => 1}>{props.title}</p> }`
+    expect(compileDom('A.tsx', fileA).code).toContain('__setText(')
+    expect(compileDom('C.tsx', fileC).code).not.toContain('__setText(')
+    expect(compileDom('C.tsx', fileC).code).toContain('__insert(')
+  })
+
+  it('renders a JSX prop passed to an untyped component as a DOM element rather than escaped text', async () => {
+    GlobalRegistrator.register()
+    try {
+      const src = `
+        export function A(props: { title: string }) { return <p>{props.title}</p> }
+        export function C(props) { return <p onClick={() => 1}>{props.title}</p> }
+      `
+      const compiled = compileDom('P.tsx', src).code
+      const js = new Bun.Transpiler({ loader: 'ts' }).transformSync(compiled)
+      const runtime: Record<string, unknown> = { ...domCore, ...domExtras, ...domLoop }
+      const names = Object.keys(runtime)
+      const body = `${js.replace(/^\s*import .*\n/gm, '').replace(/export function /g, 'function ')}\nreturn { A, C }`
+      const { C } = new Function(...names.map(n => `__${n}`), 'signal', 'effect', body)(...names.map(n => runtime[n]), signal, effect) as {
+        C: (props: Record<string, unknown>) => Node
+      }
+      const host = document.createElement('div')
+      const bold = document.createElement('b')
+      bold.textContent = 'bold'
+      const dispose = domCore.mount(host, () => C({ title: bold }))
+      expect(host.innerHTML).toBe('<p><b>bold</b></p>')
+      dispose()
+    }
+    finally {
+      await GlobalRegistrator.unregister()
+    }
   })
 })

@@ -147,20 +147,40 @@ function mapTargetArrayName(target: Node): string | undefined {
   return undefined
 }
 
+function markAmbiguousPropObject(
+  name: string,
+  map: Map<string, Set<string>>,
+  ambiguous: Set<string>,
+): void {
+  map.delete(name)
+  ambiguous.add(name)
+}
+
 function registerTypedParamKeys(
   name: string,
   keys: Set<string>,
-  primitivePropKeys: Map<string, Set<string>>,
-  ambiguousPropObjects: Set<string>,
+  map: Map<string, Set<string>>,
+  ambiguous: Set<string>,
 ): void {
-  if (ambiguousPropObjects.has(name))
+  if (ambiguous.has(name))
     return
-  if (primitivePropKeys.has(name)) {
-    primitivePropKeys.delete(name)
-    ambiguousPropObjects.add(name)
+  const prev = map.get(name)
+  if (prev !== undefined) {
+    const shared = new Set<string>()
+    for (const k of prev) {
+      if (keys.has(k))
+        shared.add(k)
+    }
+    if (shared.size > 0)
+      map.set(name, shared)
+    else
+      markAmbiguousPropObject(name, map, ambiguous)
     return
   }
-  primitivePropKeys.set(name, keys)
+  if (keys.size > 0)
+    map.set(name, keys)
+  else
+    markAmbiguousPropObject(name, map, ambiguous)
 }
 
 function rootIdentifierName(node: Node): string | undefined {
@@ -228,10 +248,23 @@ interface ParamTypeState {
   nonPrimNames: Set<string>
   sigCandidates: Set<string>
   nonSigNames: Set<string>
+  propsParams: Set<string>
   primitivePropKeys: Map<string, Set<string>>
   ambiguousPropObjects: Set<string>
   arrayElemPrimKeys: Map<string, Set<string>>
+  ambiguousArrayObjects: Set<string>
   markNonPrim: (pat: Node | null | undefined) => void
+}
+
+function markPatternUnknownObjects(pat: Node | null | undefined, state: ParamTypeState): void {
+  if (pat === null || pat === undefined)
+    return
+  const names = new Set<string>()
+  collectPatternNames(pat, names)
+  for (const name of names) {
+    markAmbiguousPropObject(name, state.primitivePropKeys, state.ambiguousPropObjects)
+    markAmbiguousPropObject(name, state.arrayElemPrimKeys, state.ambiguousArrayObjects)
+  }
 }
 
 function recordObjectPatternTypes(pat: ObjectPattern, typeNode: Node | null | undefined, state: ParamTypeState): void {
@@ -239,6 +272,7 @@ function recordObjectPatternTypes(pat: ObjectPattern, typeNode: Node | null | un
   for (const prop of pat.properties) {
     if (prop.type === 'RestElement') {
       state.markNonPrim(prop.argument)
+      markPatternUnknownObjects(prop.argument, state)
       continue
     }
     const key = !prop.computed ? memberPropKey(prop.key) : undefined
@@ -247,22 +281,76 @@ function recordObjectPatternTypes(pat: ObjectPattern, typeNode: Node | null | un
       if (info.prims.has(key)) {
         state.primCandidates.add(val.name)
         state.nonSigNames.add(val.name)
+        markPatternUnknownObjects(val, state)
         continue
       }
       if (info.primSignals.has(key)) {
         state.sigCandidates.add(val.name)
         state.nonPrimNames.add(val.name)
+        markPatternUnknownObjects(val, state)
         continue
       }
       const elemPrims = info.arrayElemPrims.get(key)
       if (elemPrims !== undefined)
-        state.arrayElemPrimKeys.set(val.name, elemPrims)
+        registerTypedParamKeys(val.name, elemPrims, state.arrayElemPrimKeys, state.ambiguousArrayObjects)
+      else
+        markAmbiguousPropObject(val.name, state.arrayElemPrimKeys, state.ambiguousArrayObjects)
       const nested = info.nestedPrims.get(key)
       if (nested !== undefined)
         registerTypedParamKeys(val.name, nested, state.primitivePropKeys, state.ambiguousPropObjects)
+      else
+        markAmbiguousPropObject(val.name, state.primitivePropKeys, state.ambiguousPropObjects)
+      state.markNonPrim(val)
+      continue
     }
     state.markNonPrim(val)
+    markPatternUnknownObjects(val, state)
   }
+}
+
+function recordParam(
+  param: ParamPattern,
+  isComponentFirstParam: boolean,
+  isMapItemParam: boolean,
+  isMapIndexParam: boolean,
+  state: ParamTypeState,
+): void {
+  const inner = param.type === 'AssignmentPattern' ? param.left : param
+  if (inner.type === 'ObjectPattern') {
+    recordObjectPatternTypes(inner, inner.typeAnnotation?.typeAnnotation, state)
+    return
+  }
+  if (inner.type === 'Identifier') {
+    const ann = inner.typeAnnotation?.typeAnnotation
+    if (isMapIndexParam || isPrimitiveTypeNode(ann)) {
+      state.primCandidates.add(inner.name)
+      state.nonSigNames.add(inner.name)
+      markPatternUnknownObjects(inner, state)
+      return
+    }
+    if (isPrimitiveSignalTypeNode(ann)) {
+      state.sigCandidates.add(inner.name)
+      state.nonPrimNames.add(inner.name)
+      markPatternUnknownObjects(inner, state)
+      return
+    }
+    if (isComponentFirstParam)
+      state.propsParams.add(inner.name)
+    const info = extractTypeLiteralPrimitives(ann)
+    if (info !== undefined)
+      registerTypedParamKeys(inner.name, info.prims, state.primitivePropKeys, state.ambiguousPropObjects)
+    else if (!isMapItemParam)
+      markAmbiguousPropObject(inner.name, state.primitivePropKeys, state.ambiguousPropObjects)
+    const elemPrims = extractArrayElementPrimitives(ann)
+    if (elemPrims !== undefined)
+      registerTypedParamKeys(inner.name, elemPrims, state.arrayElemPrimKeys, state.ambiguousArrayObjects)
+    else
+      markAmbiguousPropObject(inner.name, state.arrayElemPrimKeys, state.ambiguousArrayObjects)
+    state.markNonPrim(inner)
+    return
+  }
+  state.markNonPrim(inner)
+  markPatternUnknownObjects(inner, state)
 }
 
 /**
@@ -278,6 +366,7 @@ export function createExprContext(program: Program, jsxNodes: WeakSet<Node>): Ex
   const primitivePropKeys = new Map<string, Set<string>>()
   const ambiguousPropObjects = new Set<string>()
   const arrayElemPrimKeys = new Map<string, Set<string>>()
+  const ambiguousArrayObjects = new Set<string>()
   const jsxVars = new Set<string>()
   const deferredInits: { name: string, init: Node, isSignal: boolean, signalKind?: 'signal' | 'computed' }[] = []
 
@@ -293,59 +382,32 @@ export function createExprContext(program: Program, jsxNodes: WeakSet<Node>): Ex
     nonPrimNames,
     sigCandidates,
     nonSigNames,
+    propsParams,
     primitivePropKeys,
     ambiguousPropObjects,
     arrayElemPrimKeys,
+    ambiguousArrayObjects,
     markNonPrim,
   }
 
-  const recordParam = (param: ParamPattern, isComponentFirstParam: boolean, isMapIndexParam: boolean): void => {
-    const inner = param.type === 'AssignmentPattern' ? param.left : param
-    if (inner.type === 'ObjectPattern') {
-      recordObjectPatternTypes(inner, inner.typeAnnotation?.typeAnnotation, paramState)
-      return
-    }
-    if (inner.type === 'Identifier') {
-      const ann = inner.typeAnnotation?.typeAnnotation
-      if (isMapIndexParam || isPrimitiveTypeNode(ann)) {
-        primCandidates.add(inner.name)
-        nonSigNames.add(inner.name)
-        return
-      }
-      if (isPrimitiveSignalTypeNode(ann)) {
-        sigCandidates.add(inner.name)
-        nonPrimNames.add(inner.name)
-        return
-      }
-      if (isComponentFirstParam)
-        propsParams.add(inner.name)
-      const info = extractTypeLiteralPrimitives(ann)
-      if (info !== undefined)
-        registerTypedParamKeys(inner.name, info.prims, primitivePropKeys, ambiguousPropObjects)
-      const elemPrims = extractArrayElementPrimitives(ann)
-      if (elemPrims !== undefined)
-        arrayElemPrimKeys.set(inner.name, elemPrims)
-    }
-    markNonPrim(inner)
-  }
-
   const mapCallbacks = new WeakSet<Node>()
-  const mapItemTargets: { targetName: string, paramName: string }[] = []
+  const mapItemTargets = new Map<Node, { targetName: string, paramName: string }>()
   walk(program, (node) => {
     const mapMatch = matchJsxMapCall(node, jsxNodes)
     if (mapMatch !== undefined) {
       mapCallbacks.add(mapMatch.cb)
       const targetName = mapTargetArrayName(mapMatch.target)
       const first = mapMatch.params[0]
-      const paramName = first?.type === 'Identifier' ? first.name : undefined
+      const paramName = first?.type === 'Identifier' && first.typeAnnotation == null ? first.name : undefined
       if (targetName !== undefined && paramName !== undefined)
-        mapItemTargets.push({ targetName, paramName })
+        mapItemTargets.set(mapMatch.cb, { targetName, paramName })
     }
   })
 
   walk(program, (node) => {
     if (node.type === 'VariableDeclaration') {
       for (const d of node.declarations) {
+        markPatternUnknownObjects(d.id, paramState)
         if (d.init !== null && containsJsx(d.init, jsxNodes))
           collectPatternNames(d.id, jsxVars)
         if (d.id.type === 'Identifier') {
@@ -382,19 +444,24 @@ export function createExprContext(program: Program, jsxNodes: WeakSet<Node>): Ex
     }
     if (node.type === 'ImportSpecifier' || node.type === 'ImportDefaultSpecifier' || node.type === 'ImportNamespaceSpecifier') {
       markNonPrim(node.local)
+      markPatternUnknownObjects(node.local, paramState)
       return
     }
-    if (node.type === 'FunctionDeclaration' || node.type === 'ClassDeclaration')
+    if (node.type === 'FunctionDeclaration' || node.type === 'ClassDeclaration') {
       markNonPrim(node.id)
+      markPatternUnknownObjects(node.id, paramState)
+    }
     if (node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression') {
       const isMapCb = mapCallbacks.has(node)
+      const isMapItemCb = mapItemTargets.has(node)
       const isComponent = !isMapCb && node.body !== null && containsJsx(node.body, jsxNodes)
       for (let i = 0; i < node.params.length; i++)
-        recordParam(node.params[i]!, isComponent && i === 0, isMapCb && i === 1)
+        recordParam(node.params[i]!, isComponent && i === 0, isMapItemCb && i === 0, isMapCb && i === 1, paramState)
       return
     }
     if (node.type === 'CatchClause') {
       markNonPrim(node.param)
+      markPatternUnknownObjects(node.param, paramState)
       return
     }
     if (node.type === 'AssignmentExpression') {
@@ -419,10 +486,12 @@ export function createExprContext(program: Program, jsxNodes: WeakSet<Node>): Ex
     }
   })
 
-  for (const { targetName, paramName } of mapItemTargets) {
+  for (const { targetName, paramName } of mapItemTargets.values()) {
     const elemPrims = arrayElemPrimKeys.get(targetName)
     if (elemPrims !== undefined)
       registerTypedParamKeys(paramName, elemPrims, primitivePropKeys, ambiguousPropObjects)
+    else
+      markAmbiguousPropObject(paramName, primitivePropKeys, ambiguousPropObjects)
   }
 
   for (const n of nonPrimNames)
