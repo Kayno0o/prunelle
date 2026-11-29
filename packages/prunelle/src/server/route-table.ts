@@ -19,6 +19,7 @@ import type { RequestKind } from './plugin-host'
 import type { RouteCache, RouteCacheSingleflightResult, RouteCacheSpec } from './route-cache'
 import type { FastHandler, FastStaticPageOptions } from './routing'
 import type { TrustProxy } from './security'
+import type { StreamTracker } from './stream'
 import { runWithAppContext } from '../plugins/index'
 import { createRenderContext, runWithRenderContext } from '../ssr/context'
 import { raw, renderDocument, ssrChild, ssrIsland } from '../ssr/index'
@@ -154,6 +155,8 @@ export interface CompiledRouteRendererDeps {
   applyHtmlTransforms: DocumentHooks['applyHtmlTransforms']
   hasHtmlTransformers: boolean
   streamTimeout: number
+  /** Where a streamed page registers, so shutdown can end it. */
+  streams?: Pick<StreamTracker, 'trackPage'> | undefined
   compressCache: CompressionCache | undefined
   routeCache: RouteCache | undefined
   notifyError: NotifyError
@@ -208,7 +211,7 @@ async function renderPageDocument(
     rctx.headersFlushed = true
     endTimer(timing, 'stream', streamStart)
     const transformChunk = deps.hasHtmlTransformers ? (html: string) => deps.applyHtmlTransforms(html, ctx.url, ctx.request, ctx) : undefined
-    const response = await compressedHtmlStream(streamDocument(shell, rctx, deps.streamTimeout, error => deps.notifyError(error, ctx.request, 'route', ctx.requestId), transformChunk), 200, withRegionVary(deps.htmlHeaders(hasIslands, true, true, streamStyleHashes), hasRegions), ctx.request, deps.compressCache)
+    const response = await compressedHtmlStream(streamDocument(shell, rctx, deps.streamTimeout, error => deps.notifyError(error, ctx.request, 'route', ctx.requestId), transformChunk, deps.streams), 200, withRegionVary(deps.htmlHeaders(hasIslands, true, true, streamStyleHashes), hasRegions), ctx.request, deps.compressCache)
     return { kind: 'stream', response }
   }
 

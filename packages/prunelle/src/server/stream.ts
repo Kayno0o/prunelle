@@ -59,6 +59,7 @@ export function streamDocument(
   streamTimeout: number,
   onBoundaryError: (error: unknown) => void,
   transformChunk?: (html: string) => string | Promise<string>,
+  tracker?: Pick<StreamTracker, 'trackPage'>,
 ): ReadableStream<Uint8Array> {
   let splitAt = shell.lastIndexOf(STREAM_TAIL_MARK)
   let tailOffset = STREAM_TAIL_MARK.length
@@ -73,6 +74,8 @@ export function streamDocument(
   const abortCtrl = new AbortController()
   let closed = false
   const deadline = Date.now() + streamTimeout
+  // Shutdown stops waiting for the pending boundaries; the document still gets its tail.
+  let endedEarly = false
 
   const safeEnqueue = (controller: ReadableStreamDefaultController<Uint8Array>, data: Uint8Array): void => {
     if (closed || abortCtrl.signal.aborted)
@@ -89,6 +92,10 @@ export function streamDocument(
 
   return new ReadableStream<Uint8Array>({
     async start(controller) {
+      const untrack = tracker?.trackPage(() => {
+        endedEarly = true
+        abortCtrl.abort()
+      })
       try {
         safeEnqueue(controller, textEncoder.encode(openingHtml))
         // A resolved boundary can render boundaries of its own, so each flush also drains the ones it added.
@@ -114,13 +121,19 @@ export function streamDocument(
           }))
         }
         await flushPending()
-        if (!closed && !abortCtrl.signal.aborted) {
-          safeEnqueue(controller, textEncoder.encode(tailHtml))
+        if (!closed && (endedEarly || !abortCtrl.signal.aborted)) {
           closed = true
+          try {
+            controller.enqueue(textEncoder.encode(tailHtml))
+          }
+          catch {
+            // the client went away between the last boundary and the tail
+          }
           safeClose(controller)
         }
       }
       finally {
+        untrack?.()
         rctx.aborted = true
       }
     },
@@ -197,14 +210,28 @@ function trackEventStream(res: Response, active: Set<() => void>, disableTimeout
   return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers })
 }
 
-/** Tracks active SSE streams so graceful shutdown can end them before `server.stop()` drains in-flight requests. */
-export function createStreamTracker() {
+export interface StreamTracker {
+  track: (res: Response, disableTimeout?: () => void) => Response
+  /** Registers a streamed page's way to end early; the returned function drops it once the page is done. */
+  trackPage: (end: () => void) => () => void
+  closeAll: () => Promise<void>
+}
+
+/** Tracks active SSE streams and streamed pages so graceful shutdown can end them before `server.stop()` drains in-flight requests. */
+export function createStreamTracker(): StreamTracker {
   const active = new Set<() => void>()
+  const pages = new Set<() => void>()
   return {
-    track: (res: Response, disableTimeout?: () => void): Response => trackEventStream(res, active, disableTimeout),
-    closeAll: (): Promise<void> => {
+    track: (res, disableTimeout) => trackEventStream(res, active, disableTimeout),
+    trackPage: (end) => {
+      pages.add(end)
+      return () => { pages.delete(end) }
+    },
+    closeAll: () => {
       for (const close of [...active])
         close()
+      for (const end of [...pages])
+        end()
       return Promise.resolve()
     },
   }

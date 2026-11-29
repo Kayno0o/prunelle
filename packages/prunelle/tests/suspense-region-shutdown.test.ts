@@ -701,3 +701,66 @@ describe('#3632 — 5. Graceful shutdown drain order and re-entrancy', () => {
     expect(readFileSync(logFile, 'utf8')).toBe('dispose\n')
   }, 30_000)
 })
+
+describe('#231 shutdown ends a page that is still streaming Suspense boundaries', () => {
+  const slowPage = `
+    import { Suspense } from 'prunelle'
+    async function Slow() {
+      await new Promise(resolve => setTimeout(resolve, 5000))
+      return <p>late</p>
+    }
+    export default function Page() {
+      return <main><Suspense fallback={<p>loading</p>}><Slow /></Suspense></main>
+    }
+  `
+
+  it('closeStreams ends a pending Suspense page with its document tail, long before the boundary resolves', async () => {
+    const dir = appWith({ 'src/routes/index.tsx': slowPage })
+    const app = await testApp({ root: dir, streamTimeout: 30_000 })
+    try {
+      const res = await app.get('/')
+      const reading = res.text()
+      await Bun.sleep(50)
+      const started = Date.now()
+      await app.app.closeStreams?.()
+      const html = await reading
+      expect(Date.now() - started).toBeLessThan(2000)
+      expect(html).toContain('<p>loading</p>')
+      expect(html).not.toContain('<p>late</p>')
+      expect(html.trimEnd().endsWith('</html>')).toBe(true)
+    }
+    finally {
+      await app.dispose()
+    }
+  })
+
+  it('a finished stream is not tracked any more, and a cancelled one still aborts its render', async () => {
+    const ended: (() => void)[] = []
+    const tracker = { trackPage: (end: () => void) => { ended.push(end); return () => { ended.splice(ended.indexOf(end), 1) } } }
+    const pendingPage = () => {
+      const rctx = createRenderContext()
+      let resolve!: (value: unknown) => void
+      const promise = new Promise((done) => { resolve = done })
+      const body = runWithRenderContext(rctx, () => ssrChild(Suspense({ fallback: raw('<i>wait</i>'), children: promise as never })))
+      return { rctx, body, resolve }
+    }
+
+    const done = pendingPage()
+    const finished = new Response(streamDocument(`<body>${done.body}${STREAM_TAIL_MARK}</body>`, done.rctx, 1000, () => {}, undefined, tracker)).text()
+    await Bun.sleep(10)
+    expect(ended).toHaveLength(1)
+    done.resolve(raw('<p>ok</p>'))
+    expect(await finished).toContain('<p>ok</p>')
+    expect(ended).toHaveLength(0)
+
+    const cancelled = pendingPage()
+    const stream = streamDocument(`<body>${cancelled.body}${STREAM_TAIL_MARK}</body>`, cancelled.rctx, 1000, () => {}, undefined, tracker)
+    const reader = stream.getReader()
+    await reader.read()
+    expect(ended).toHaveLength(1)
+    await reader.cancel()
+    await Bun.sleep(10)
+    expect(cancelled.rctx.aborted).toBe(true)
+    expect(ended).toHaveLength(0)
+  })
+})

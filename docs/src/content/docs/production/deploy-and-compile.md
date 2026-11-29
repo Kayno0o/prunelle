@@ -41,7 +41,7 @@ Every response also carries an `x-request-id` header (reusing a safe incoming `x
 
 ## Graceful shutdown
 
-`prunelle start` and compiled binaries shut down gracefully on `SIGTERM`, `SIGINT`, or `SIGHUP`, so rolling deploys drop no requests. The server stops accepting new connections, `@prunellejs/live` closes open streams, and each plugin's `api.onShutdown()` hook runs. The process exits `0` once in-flight requests finish, or cuts stragglers and exits `1` after 10 seconds.
+`prunelle start` and compiled binaries shut down gracefully on `SIGTERM`, `SIGINT`, or `SIGHUP`, so rolling deploys drop no requests. The server stops accepting new connections, `@prunellejs/live` closes open streams, a page still streaming `<Suspense>` boundaries ends with its document tail (its unresolved fallbacks stay), and each plugin's `api.onShutdown()` hook runs. The process exits `0` once in-flight requests finish, or cuts stragglers and exits `1` after 10 seconds.
 
 ## Atomic `dist/` replacement & zero-downtime reload
 
