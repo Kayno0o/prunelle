@@ -7,8 +7,6 @@ import { safeEqual, safeRedirect } from 'prunelle/server'
 import { randomToken, sha256Hex } from './crypto'
 import { normalizeEmail } from './store'
 
-const MAIL_DELAY_MIN_MS = 5
-const MAIL_DELAY_MAX_MS = 2000
 const LINK_PATHS = { 'magic-link': 'magic-link/verify', 'verify-email': 'verify-email' } as const
 const LINK_MAILS = {
   'magic-link': { subject: 'Your sign-in link', text: 'Sign in using this one-time link', html: 'Click to sign in', label: 'Sign in' },
@@ -33,21 +31,11 @@ export function buildMailDeliverer(
   }
 }
 
-function createMailDelayTracker(): { observe: (ms: number) => void, pad: () => Promise<void> } {
-  let ewmaMs: number | undefined
-  return {
-    observe(ms: number) {
-      const clamped = Math.min(MAIL_DELAY_MAX_MS, Math.max(0, ms))
-      ewmaMs = ewmaMs === undefined ? clamped : ewmaMs * 0.7 + clamped * 0.3
-    },
-    async pad() {
-      if (ewmaMs === undefined || ewmaMs < MAIL_DELAY_MIN_MS)
-        return
-      const jittered = Math.min(MAIL_DELAY_MAX_MS, Math.round(ewmaMs * (0.85 + Math.random() * 0.3)))
-      if (jittered >= MAIL_DELAY_MIN_MS)
-        await Bun.sleep(jittered)
-    },
-  }
+type MailDeliverer = (mail: AuthMailPayload) => void | Promise<void>
+
+/** A mail sent after the response, so a taken and a new address take the same time to answer; `onFailure` undoes what the sign-up did when it cannot be sent. */
+export interface MailInBackground {
+  onFailure: () => void | Promise<void>
 }
 
 export interface LinkServiceDeps<TUser extends AuthUser = AuthUser> {
@@ -61,7 +49,6 @@ export interface LinkServiceDeps<TUser extends AuthUser = AuthUser> {
 
 export function createLinkService<TUser extends AuthUser = AuthUser>(deps: LinkServiceDeps<TUser>) {
   const { store, sessions, basePath, defaultRedirect, tokenTtlMs, deliverMail } = deps
-  const mailDelay = createMailDelayTracker()
 
   async function issueLink(
     kind: 'magic-link' | 'verify-email',
@@ -69,6 +56,7 @@ export function createLinkService<TUser extends AuthUser = AuthUser>(deps: LinkS
     email: string,
     origin: string | undefined,
     redirectTo: string | undefined,
+    background?: MailInBackground,
   ): Promise<string> {
     const normalized = normalizeEmail(email)
     const boundUser = kind === 'verify-email' && userId !== undefined ? await sessions.observeAsync(store.getUserById(userId)) : undefined
@@ -87,30 +75,47 @@ export function createLinkService<TUser extends AuthUser = AuthUser>(deps: LinkS
     const url = origin !== undefined ? `${origin.replace(/\/$/, '')}${path}` : path
 
     if (deliverMail && origin !== undefined) {
-      const mail = LINK_MAILS[kind]
-      const startedAt = performance.now()
-      try {
-        await deliverMail({
-          to: normalized,
-          subject: mail.subject,
-          text: `${mail.text}: ${url}`,
-          html: `<p>${mail.html}: <a href="${url}">${mail.label}</a></p>`,
-          url,
-          kind,
-        })
-        mailDelay.observe(performance.now() - startedAt)
-      }
-      catch (err) {
-        try {
-          await sessions.observeAsync(store.consumeToken(tokenHash, kind))
-        }
-        catch (cleanupErr) {
-          console.error('[prunelle/auth] failed to clean up token after mail error:', cleanupErr)
-        }
-        throw err
-      }
+      const delivery = deliverLink(deliverMail, kind, normalized, url, tokenHash)
+      if (background === undefined)
+        await delivery
+      else
+        void delivery.catch(err => failBackgroundMail(err, background))
     }
     return url
+  }
+
+  // Mails the link; a mail that cannot be sent takes its token back, so a link that never arrived cannot be used.
+  async function deliverLink(send: MailDeliverer, kind: 'magic-link' | 'verify-email', to: string, url: string, tokenHash: string): Promise<void> {
+    const mail = LINK_MAILS[kind]
+    try {
+      await send({
+        to,
+        subject: mail.subject,
+        text: `${mail.text}: ${url}`,
+        html: `<p>${mail.html}: <a href="${url}">${mail.label}</a></p>`,
+        url,
+        kind,
+      })
+    }
+    catch (err) {
+      try {
+        await sessions.observeAsync(store.consumeToken(tokenHash, kind))
+      }
+      catch (cleanupErr) {
+        console.error('[prunelle/auth] failed to clean up token after mail error:', cleanupErr)
+      }
+      throw err
+    }
+  }
+
+  async function failBackgroundMail(err: unknown, background: MailInBackground): Promise<void> {
+    console.error('[prunelle/auth] could not send a verification mail:', err)
+    try {
+      await background.onFailure()
+    }
+    catch (rollbackErr) {
+      console.error('[prunelle/auth] failed to roll back after a mail error:', rollbackErr)
+    }
   }
 
   async function sendVerificationEmail(email: string, origin: string, redirectTo?: string): Promise<string> {
@@ -145,6 +150,5 @@ export function createLinkService<TUser extends AuthUser = AuthUser>(deps: LinkS
     sendVerificationEmail,
     sendMagicLink,
     consumeLink,
-    equalizeSignupMailDelay: () => deliverMail ? mailDelay.pad() : Promise.resolve(),
   }
 }

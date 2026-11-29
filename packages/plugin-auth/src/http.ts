@@ -130,10 +130,13 @@ export function createAuthRouteRegistrar(
   }
 }
 
+// Whitespace, and the characters that split or wrap an address list.
+const EMAIL_FORBIDDEN_RE = /[\s,;<>]/
+
 export function isValidEmail(email: string): boolean {
   const e = email.trim()
   const at = e.indexOf('@')
-  return at > 0 && at === e.lastIndexOf('@') && e.indexOf('.', at + 2) > at + 1 && !/\s/.test(e)
+  return at > 0 && at === e.lastIndexOf('@') && e.indexOf('.', at + 2) > at + 1 && !EMAIL_FORBIDDEN_RE.test(e)
 }
 
 export function resolveClientIp(ctx: RequestContext, trustProxy: TrustProxy): string {

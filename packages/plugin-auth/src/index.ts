@@ -475,7 +475,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
   }
 
   const links = createLinkService({ store, sessions, basePath, defaultRedirect, tokenTtlMs, deliverMail })
-  const { issueLink, sendVerificationEmail, sendMagicLink, consumeLink, equalizeSignupMailDelay } = links
+  const { issueLink, sendVerificationEmail, sendMagicLink, consumeLink } = links
 
   const guard = (guardOpts?: GuardOptions<TUser>): Middleware => createAuthGuard(sessions.resolve, orgs, guardOpts)
 
@@ -506,7 +506,6 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
       requireEmailVerification,
       hasMailTransport,
       mailedLinkOrigin,
-      equalizeSignupMailDelay,
       createUser,
       insertUser,
       claimUnverified,

@@ -4,6 +4,7 @@ import type { RequestContext } from 'prunelle/server'
 import type { AuthFormMessage, AuthFormMessages } from './form-messages'
 import type { AuthLimits, AuthRouteRegistrar } from './http'
 import type { CreateUserInput } from './index'
+import type { MailInBackground } from './links'
 import type { SessionManager } from './session'
 import type { AuthStore, AuthUser, PublicUser } from './store'
 import type { TotpManager } from './totp'
@@ -45,13 +46,16 @@ async function reRegisterUnverified<TUser extends AuthUser>(
   await sessions.observeAsync(store.deleteUserOAuthAccounts(existing.id))
   const patch = { passwordHash: undefined, name: undefined } as Partial<Omit<TUser, 'id' | 'createdAt'>>
   await sessions.observeAsync(store.updateUser(existing.id, patch))
+  const restore = async (): Promise<void> => {
+    await sessions.observeAsync(store.updateUser(existing.id, { passwordHash: prevHash, name: prevName } as Partial<Omit<TUser, 'id' | 'createdAt'>>))
+  }
   try {
-    await issueLink('verify-email', existing.id, existing.email, linkOrigin, redirectTarget)
+    await issueLink('verify-email', existing.id, existing.email, linkOrigin, redirectTarget, { onFailure: restore })
     return true
   }
   catch {
     try {
-      await sessions.observeAsync(store.updateUser(existing.id, { passwordHash: prevHash, name: prevName } as Partial<Omit<TUser, 'id' | 'createdAt'>>))
+      await restore()
     }
     catch (rollbackErr) {
       console.error('[prunelle/auth] failed to roll back unverified signup update:', rollbackErr)
@@ -74,11 +78,10 @@ export interface AuthRoutesDeps<TUser extends AuthUser = AuthUser> {
   requireEmailVerification: boolean
   hasMailTransport: boolean
   mailedLinkOrigin: (url: URL) => string | undefined
-  equalizeSignupMailDelay: () => Promise<void>
   createUser: (input: CreateUserInput<TUser>) => Promise<PublicUser<TUser>>
   insertUser: (fields: Pick<AuthUser, 'email' | 'emailVerified'> & Partial<TUser>) => Promise<TUser>
   claimUnverified: (user: TUser) => Promise<TUser>
-  issueLink: (kind: 'magic-link' | 'verify-email', userId: string | undefined, email: string, origin: string | undefined, redirectTo: string | undefined) => Promise<string>
+  issueLink: (kind: 'magic-link' | 'verify-email', userId: string | undefined, email: string, origin: string | undefined, redirectTo: string | undefined, background?: MailInBackground) => Promise<string>
   consumeLink: (kind: 'magic-link' | 'verify-email', rawToken: string) => Promise<{ email: string, user: TUser | undefined } | undefined>
   sendMagicLink: (email: string, origin: string, redirectTo?: string) => Promise<string>
 }
@@ -89,7 +92,7 @@ async function signUpPendingVerification<TUser extends AuthUser>(
   ctx: RequestContext,
   input: { email: string, password: string, name: string | undefined, redirectTarget: string },
 ): Promise<Response> {
-  const { store, sessions, messages, hasMailTransport, mailedLinkOrigin, equalizeSignupMailDelay, createUser, issueLink } = deps
+  const { store, sessions, messages, hasMailTransport, mailedLinkOrigin, createUser, issueLink } = deps
   const { email, password, name, redirectTarget } = input
   const linkOrigin = mailedLinkOrigin(ctx.url)
   if (hasMailTransport && linkOrigin === undefined) {
@@ -105,9 +108,8 @@ async function signUpPendingVerification<TUser extends AuthUser>(
         return fail(ctx, 500, 'Unable to send verification email')
     }
     else {
-      // Equalize Argon2id + mail-delivery timing so signup does not reveal already-verified emails.
+      // The same Argon2id cost as a new address, and no mail inside the request on either path, so timing does not reveal a verified account.
       await hashPassword(password)
-      await equalizeSignupMailDelay()
     }
     return respondVerificationAccepted(ctx, redirectTarget, messages['signup.verification-sent'])
   }
@@ -123,14 +125,15 @@ async function signUpPendingVerification<TUser extends AuthUser>(
   }
 
   try {
-    await issueLink('verify-email', user.id, user.email, linkOrigin, redirectTarget)
+    // A mail outage deletes the account once the send fails, so it does not lock the address out.
+    await issueLink('verify-email', user.id, user.email, linkOrigin, redirectTarget, { onFailure: async () => { await sessions.observeAsync(store.deleteUser(user.id)) } })
   }
   catch {
     try {
       await sessions.observeAsync(store.deleteUser(user.id))
     }
     catch {
-      // Best-effort rollback so a mail outage does not permanently lock out the email address.
+      // Best-effort rollback so a store outage does not permanently lock out the email address.
     }
     return fail(ctx, 500, 'Unable to send verification email')
   }

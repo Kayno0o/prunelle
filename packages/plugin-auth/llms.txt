@@ -34,6 +34,7 @@
 
 ## Mounted Routes (default `basePath = '/auth'`) & `ctx.locals`
 
+- A sign-up mails its verification link after the answer, whatever the address (a failed send is logged and undone), and an address with whitespace, `,`, `;`, `<` or `>` is refused.
 - Core: `GET /auth/session`, `POST /auth/signup`, `POST /auth/signin`, `POST /auth/signout`, `GET|POST /auth/verify-email`, `POST /auth/magic-link`, `GET|POST /auth/magic-link/verify`, `GET /auth/oauth/:provider`, `GET /auth/oauth/:provider/callback`.
 - Account (RGPD art. 15, 17, 20), both refusing `401` when signed out and `403` `{ code: 'reauth-required' }` when the session opened more than 10 minutes ago (`FRESH_SIGNIN_MS`): `GET /auth/me/export` downloads `auth.exportUser()` as `account.json`; `POST /auth/me/delete` runs `auth.deleteUser()`, signs out and answers `{ ok: true }` or redirects to `redirect` (default `/`). Deleting takes the orgs the user alone belongs to and refuses `409` while they are the last owner of one with other members.
 - TOTP 2FA (works without JS via HTML forms or JSON):

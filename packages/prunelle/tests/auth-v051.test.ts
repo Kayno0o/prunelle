@@ -184,8 +184,10 @@ describe('@prunellejs/auth v0.5.1 security & session fixes (#57)', () => {
         const firstToken = new URL(mailed[0]!).searchParams.get('token')!
 
         failMail = true
+        // The mail goes after the answer, so a taken and a new address answer alike; the rollback follows the failed send.
         const failedResend = await app.post('/auth/signup', { email: 'bob@example.com', password: 'second-password-456', name: 'Other' })
-        expect(failedResend.status).toBe(500)
+        expect(failedResend.status).toBe(202)
+        await Bun.sleep(30)
 
         // Original password & name were restored, so firstToken still verifies Bob's first password.
         const verify = await app.post('/auth/verify-email', { token: firstToken })
@@ -482,36 +484,55 @@ describe('@prunellejs/auth v0.5.1 security & session fixes (#57)', () => {
       }
     })
 
-    test('POST /signup pads verified-email response with observed mail delay without sending mail', async () => {
+    test('POST /signup answers before the mail is sent, for a new, an unverified and a verified address alike', async () => {
       const appDir = makeMinimalApp('signup-timing')
       const mailed: string[] = []
       const auth = createAuth({
         secret: 'v051-timing-secret-32-bytes-minimum!',
         site: 'https://app.example',
         sendMail: async (m) => {
-          await Bun.sleep(60)
+          await Bun.sleep(400)
           mailed.push(m.url)
         },
       })
       try {
         const app = await testApp({ root: appDir, plugins: [auth] })
+        const timed = async (password: string): Promise<{ status: number, ms: number }> => {
+          const t0 = performance.now()
+          const res = await app.post('/auth/signup', { email: 'timed@example.com', password })
+          return { status: res.status, ms: performance.now() - t0 }
+        }
 
-        const first = await app.post('/auth/signup', { email: 'timed@example.com', password: 'strong-password-123' })
-        expect(first.status).toBe(202)
-        expect(mailed.length).toBe(1)
+        const first = await timed('strong-password-123')
+        const unverified = await timed('other-password-456')
+        expect([first.status, unverified.status]).toEqual([202, 202])
+        expect(mailed.length).toBe(0)
+        await Bun.sleep(900)
+        expect(mailed.length).toBe(2)
 
-        const token = new URL(mailed[0]!).searchParams.get('token')!
+        const token = new URL(mailed[1]!).searchParams.get('token')!
         expect((await app.post('/auth/verify-email', { token })).status).toBe(200)
         app.clearCookies()
+        const verified = await timed('other-password-999')
+        expect(verified.status).toBe(202)
+        expect(mailed.length).toBe(2) // no mail sent for verified account
 
-        const t0 = performance.now()
-        const repeat = await app.post('/auth/signup', { email: 'timed@example.com', password: 'other-password-999' })
-        const elapsed = performance.now() - t0
+        // None of the three waits for the 400 ms mail.
+        expect(Math.max(first.ms, unverified.ms, verified.ms)).toBeLessThan(300)
+      }
+      finally {
+        auth.dispose()
+      }
+    })
 
-        expect(repeat.status).toBe(202)
-        expect(mailed.length).toBe(1) // no mail sent for verified account
-        // Argon2id + padded ~60ms EWMA mail delay (0.85x min = ~51ms) -> should be well above 45ms.
-        expect(elapsed).toBeGreaterThanOrEqual(45)
+    test('POST /signup refuses an address with a comma, a semicolon or an angle bracket', async () => {
+      const appDir = makeMinimalApp('signup-email-chars')
+      const auth = createAuth({ secret: 'v051-email-chars-secret-32-bytes-min!', requireEmailVerification: false })
+      try {
+        const app = await testApp({ root: appDir, plugins: [auth] })
+        for (const email of ['a@example.com,b@example.com', 'a@example.com;b@example.com', '<a@example.com>', 'Al <a@example.com>'])
+          expect((await app.post('/auth/signup', { email, password: 'strong-password-123' })).status).toBe(400)
+        expect((await app.post('/auth/signup', { email: 'a.b+c@example.com', password: 'strong-password-123' })).status).toBe(201)
       }
       finally {
         auth.dispose()

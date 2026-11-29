@@ -1260,7 +1260,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
       }
     })
 
-    test('4. /signup rolls back on mail delivery failure and avoids email enumeration when verification is required', async () => {
+    test('4. /signup rolls back after a mail delivery failure and avoids email enumeration when verification is required', async () => {
       const appDir = makeMinimalApp('issue3634-signup-rollback')
       let failMail = true
       const mailed: Array<{ to: string, url: string }> = []
@@ -1276,9 +1276,10 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
       try {
         const app = await testApp({ root: appDir, plugins: [auth] })
 
-        // Mail outage during signup returns 500 and rolls back the unverified user
+        // A mail outage answers like any sign-up, then rolls back the unverified user once the send fails
         const failed = await app.post('/auth/signup', { email: 'retry@example.com', password: 'strong-password-123' })
-        expect(failed.status).toBe(500)
+        expect(failed.status).toBe(202)
+        await Bun.sleep(30)
         expect(await auth.store.getUserByEmail('retry@example.com')).toBeUndefined()
 
         // Once mail recovers, the same email can sign up without lockout
