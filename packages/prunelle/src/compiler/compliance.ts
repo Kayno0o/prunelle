@@ -514,6 +514,7 @@ export interface ProjectComplianceInput {
   root: string
   srcDir: string
   routesDir: string
+  publicDir?: string | undefined
   routeFiles: readonly string[]
   analyses: ReadonlyMap<string, ModuleAnalysis>
   compliance?: ComplianceConfig | undefined
@@ -534,6 +535,7 @@ export function pluginSetsLang(plugins: readonly { name: string }[]): boolean {
 /** Collects project-level CSS third-party URL warnings and the LCEN, RGPD and RGAA notice warnings for `prunelle check` and production `prunelle build`. */
 export function collectProjectComplianceWarnings(input: ProjectComplianceInput): string[] {
   const { root, srcDir, routesDir, routeFiles, analyses, compliance, consentMaxAge, site, lang, langFromPlugin } = input
+  const publicDir = input.publicDir ?? join(root, 'public')
   const warnings: string[] = []
   if (consentMaxAge !== undefined && consentMaxAge > CNIL_CHOICE_MAX_AGE && !isRuleIgnored('rgpd/consent-retention', compliance))
     warnings.push(formatDiagnostic('prunelle.config.ts:1:1', `[rgpd/consent-retention] consent.maxAge keeps the visitor's choice ${Math.round(consentMaxAge / 86_400)} days, past the 6 months the CNIL recommends before asking again: lower it to 15552000 (180 days) or remove it.`, 'warning'))
@@ -544,8 +546,8 @@ export function collectProjectComplianceWarnings(input: ProjectComplianceInput):
         keep: entry => entry.name.endsWith('.css') || entry.name.endsWith('.tsx'),
       }).sort()
     : []
-  // public/ is served as is, so its stylesheets load whatever they point at too.
-  const publicCss = walkFiles(join(root, 'public'), { keep: entry => entry.name.endsWith('.css') }).sort()
+  // publicDir is served as is, so its stylesheets load whatever they point at too.
+  const publicCss = walkFiles(publicDir, { keep: entry => entry.isFile() && entry.name.endsWith('.css') }).sort()
   for (const cssFile of [...srcFiles.filter(file => file.endsWith('.css')), ...publicCss]) {
     const code = readFileSync(cssFile, 'utf8')
     warnings.push(...checkCssCompliance(relPosix(root, cssFile), code, compliance, site))
@@ -573,7 +575,7 @@ export function collectProjectComplianceWarnings(input: ProjectComplianceInput):
   warnings.push(...checkRouteCompliance(pagePaths, compliance))
   if (pagePaths.length > 0 && lang === undefined && langFromPlugin !== true && !isRuleIgnored('rgaa/document-lang', compliance))
     warnings.push(formatDiagnostic('prunelle.config.ts:1:1', '[rgaa/document-lang] No lang in prunelle.config.ts, so every page says <html lang="en"> and @prunellejs/ui speaks English: set lang: \'fr\' (or the language your pages are written in).', 'warning'))
-  warnings.push(...largePublicFileWarnings(root, isRuleIgnored('rgesn/large-public-file', compliance)))
+  warnings.push(...largePublicFileWarnings(root, isRuleIgnored('rgesn/large-public-file', compliance), publicDir))
   if (!isRuleIgnored('rgpd/privacy-notice', compliance) && !pagePaths.some(p => matchesNoticePath(p, compliance?.privacyNotice, DEFAULT_PRIVACY_PATHS)))
     warnings.push(...privacyNoticeWarnings(root, srcFiles.filter(file => file.endsWith('.tsx')), compliance?.privacyNotice))
   return warnings

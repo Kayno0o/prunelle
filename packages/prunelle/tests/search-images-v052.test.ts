@@ -534,6 +534,21 @@ describe('#102 @prunellejs/images strips EXIF from every file it ships', () => {
     }
   })
 
+  it('#212 respects custom publicDir, sorts warnings deterministically, and skips directories/broken symlinks', async () => {
+    const dir = makeTemp('prunelle-exif-212-')
+    mkdirSync(join(dir, 'static/fake.jpg'), { recursive: true })
+    writeFileSync(join(dir, 'static/z.jpg'), jpeg(jfif, exif(6), sof, scan))
+    writeFileSync(join(dir, 'static/a.jpg'), jpeg(jfif, exif(6), sof, scan))
+    symlinkSync(join(dir, 'static/does-not-exist.jpg'), join(dir, 'static/broken.jpg'))
+
+    const warnings: string[] = []
+    await images().check!({ root: dir, routesDir: join(dir, 'src/routes'), publicDir: join(dir, 'static'), error: () => {}, warn: w => warnings.push(w) })
+    expect(warnings).toEqual([
+      '@prunellejs/images: static/a.jpg carries EXIF metadata (GPS position, camera serial) that every visitor can download: import it from src/ so the build strips it, or strip it yourself (`magick static/a.jpg +profile "!icc,*" static/a.jpg`, which keeps the ICC colour profile).',
+      '@prunellejs/images: static/z.jpg carries EXIF metadata (GPS position, camera serial) that every visitor can download: import it from src/ so the build strips it, or strip it yourself (`magick static/z.jpg +profile "!icc,*" static/z.jpg`, which keeps the ICC colour profile).',
+    ])
+  })
+
   it('a build without ImageMagick emits an imported photo without its EXIF', async () => {
     const dir = makeTemp('prunelle-exif-build-')
     mkdirSync(join(dir, 'src/routes'), { recursive: true })

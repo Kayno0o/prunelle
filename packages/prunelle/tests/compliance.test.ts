@@ -1206,6 +1206,20 @@ describe('#121 eco-design (RGESN) checks', () => {
     expect(ecoRulesOf('<picture><source srcset="/a.avif 480w" type="image/avif" /><img src="/a.png" alt="" width="10" height="10" /></picture>')).toEqual(['rgesn/img-sizes'])
     expect(ecoRulesOf('<img src="/a.png" alt="" width="10" height="10" srcset="/a-480.png 480w" sizes="50vw" />')).toEqual([])
     expect(ecoRulesOf('<img src="/a.png" alt="" width="10" height="10" srcset="/a.png 1x, /a@2x.png 2x" />')).toEqual([])
+    expect(ecoRulesOf('<img srcset="/a-480.png 480w, /a-960.png 960w" {...props} />', 'const props = { sizes: "50vw", width: 10, height: 10 }')).toEqual([])
+  })
+
+  test('#212 custom publicDir is scanned for public CSS third-party URLs and oversized files', async () => {
+    const dir = makeTemp('prunelle-212-public-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    mkdirSync(join(dir, 'static/css'), { recursive: true })
+    writeFileSync(join(dir, 'prunelle.config.ts'), `export default { lang: 'en', publicDir: 'static', compliance: { legalNotice: false } }\n`)
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <p>home</p> }\n')
+    writeFileSync(join(dir, 'static/css/site.css'), 'body { background: url("https://cdn.example.com/bg.png"); }\n')
+    writeFileSync(join(dir, 'static/heavy.bin'), Buffer.alloc(1_100_000))
+    const res = await checkProject(dir, { skipTypecheck: true })
+    expect(res.warnings.some(w => w.includes('[rgpd/third-party-url]') && w.includes('static/css/site.css'))).toBe(true)
+    expect(res.warnings.some(w => w.includes('[rgesn/large-public-file]') && w.includes('static/heavy.bin'))).toBe(true)
   })
 
   test('rgesn/large-public-file flags a file in public/ past 1 MB, and an ignore silences it', async () => {

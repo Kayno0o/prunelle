@@ -242,6 +242,7 @@ function emitBuildWarnings(run: BuildRun, graph: ModuleGraph, routeFiles: readon
       root: run.root,
       srcDir: join(run.root, 'src'),
       routesDir: run.routesDir,
+      publicDir: run.publicDir,
       routeFiles,
       analyses: graph.analyses,
       compliance: run.compliance,

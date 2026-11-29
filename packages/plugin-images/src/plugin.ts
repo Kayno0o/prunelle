@@ -8,7 +8,7 @@ import type { ImageAsset } from './helpers'
 import type { CachedImageMeta, VariantPipelineConfig } from './pipeline'
 import type { RuntimeImageStore } from './runtime'
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, extname, join, resolve } from 'node:path'
+import { dirname, extname, join, relative, resolve } from 'node:path'
 import { CONTENT_IMAGE_RESOLVER_SERVICE, definePlugin, isInside } from 'prunelle/config'
 import { getAppContext } from 'prunelle/internal/server'
 import type { KnownImages } from './cache'
@@ -64,17 +64,28 @@ const DEFAULT_FORMATS: ('avif' | 'webp')[] = ['avif', 'webp']
 const PUBLIC_IMAGE = /\.(?:png|jpe?g|webp)$/i
 const PERSONAL_METADATA = new Set(['exif', 'xmp', 'iptc'])
 
-// Files in public/ are served as they are, so a photo there hands its GPS position and camera serial to every visitor.
-function publicImageMetadataWarnings(publicDir: string): string[] {
+function walkPublicImages(dir: string, out: string[] = []): string[] {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const abs = join(dir, entry.name)
+    if (entry.isDirectory())
+      walkPublicImages(abs, out)
+    else if (entry.isFile() && PUBLIC_IMAGE.test(entry.name))
+      out.push(abs)
+  }
+  return out
+}
+
+// Files in publicDir are served as they are, so a photo there hands its GPS position and camera serial to every visitor.
+function publicImageMetadataWarnings(root: string, publicDir: string): string[] {
   if (!existsSync(publicDir))
     return []
   const warnings: string[] = []
-  for (const rel of readdirSync(publicDir, { recursive: true, encoding: 'utf8' })) {
-    if (!PUBLIC_IMAGE.test(rel))
-      continue
-    const kinds = stripImageMetadata(new Uint8Array(readFileSync(join(publicDir, rel)))).removed.filter(kind => PERSONAL_METADATA.has(kind))
-    if (kinds.length > 0)
-      warnings.push(`@prunellejs/images: public/${rel} carries ${kinds.map(k => k.toUpperCase()).join(' and ')} metadata (GPS position, camera serial) that every visitor can download: import it from src/ so the build strips it, or strip it yourself (\`magick public/${rel} +profile "!icc,*" public/${rel}\`, which keeps the ICC colour profile).`)
+  for (const abs of walkPublicImages(publicDir).sort()) {
+    const kinds = stripImageMetadata(new Uint8Array(readFileSync(abs))).removed.filter(kind => PERSONAL_METADATA.has(kind))
+    if (kinds.length > 0) {
+      const rel = relative(root, abs).replace(/\\/g, '/')
+      warnings.push(`@prunellejs/images: ${rel} carries ${kinds.map(k => k.toUpperCase()).join(' and ')} metadata (GPS position, camera serial) that every visitor can download: import it from src/ so the build strips it, or strip it yourself (\`magick ${rel} +profile "!icc,*" ${rel}\`, which keeps the ICC colour profile).`)
+    }
   }
   return warnings
 }
@@ -82,7 +93,7 @@ function publicImageMetadataWarnings(publicDir: string): string[] {
 function checkImages(ctx: CheckPluginContext): void {
   if (!hasMagick())
     ctx.error(MISSING_MAGICK_MESSAGE)
-  for (const warning of publicImageMetadataWarnings(join(ctx.root, 'public')))
+  for (const warning of publicImageMetadataWarnings(ctx.root, ctx.publicDir ?? join(ctx.root, 'public')))
     ctx.warn(warning)
 }
 
