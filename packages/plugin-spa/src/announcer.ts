@@ -15,6 +15,9 @@ function applySrOnlyStyle(el: HTMLElement): void {
   s.border = '0'
 }
 
+
+// A screen reader speaks a live region's change only once the region is in the page, and only when its text differs:
+// the region is emptied now and filled on the next frame, so a new region, a moved one and a repeated title are all heard.
 export function announce(text: string): void {
   let region = document.getElementById(ANNOUNCER_ID)
   if (region === null) {
@@ -26,5 +29,8 @@ export function announce(text: string): void {
     applySrOnlyStyle(region)
     document.body.appendChild(region)
   }
-  region.textContent = text
+  region.textContent = ''
+  requestAnimationFrame(() => {
+    region.textContent = text
+  })
 }

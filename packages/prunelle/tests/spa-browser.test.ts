@@ -30,15 +30,16 @@ beforeAll(async () => {
     import '../shared.css'
     import '../a.css'
     import '../scroll.css'
+    import { Head } from 'prunelle'
     ${lines}
-    export default function A() { return <main><h1>A</h1><a id="to-c" href="/c">C</a><div id="inner" data-pru-keep-scroll="inner">{lines(40)}</div>{lines(80)}</main> }
+    export default function A() { return <main><Head><title>Page A</title></Head><h1>A</h1><a id="to-c" href="/c">C</a><div id="inner" data-pru-keep-scroll="inner">{lines(40)}</div>{lines(80)}</main> }
   `)
   writeFileSync(join(dir, 'src/routes/c.tsx'), `
     import '../c.css'
     import '../scroll.css'
     import '../shared.css'
     ${lines}
-    export default function C() { return <main><h1>C</h1><a id="to-a" href="/a">A</a><div id="inner" data-pru-keep-scroll="inner">{lines(40)}</div>{lines(80)}</main> }
+    export default function C() { return <main><h1>C</h1><a id="to-a" href="/a">A</a><div id="inner" data-pru-keep-scroll="inner">{lines(40)}</div>{lines(80)}<h2 id="end">End</h2></main> }
   `)
   writeFileSync(join(dir, 'src/routes/r.tsx'), `
     import { Region } from 'prunelle'
@@ -140,5 +141,49 @@ describe('spa() swaps whole pages without losing scroll or style order (#3642)',
     expect(await page.evaluate('location.search')).toBe('?n=2')
     expect(await page.evaluate('window.__marker')).toBe(1)
     expect(page.errors).toEqual([])
+  }, 30_000)
+})
+
+describe('#113 every swap is announced, and a hash link keeps its focus target', () => {
+  // Logs each text the announcer holds when a mutation batch ends, with the frame it was seen in.
+  const recordAnnouncer = `(() => {
+    window.__frame = 0
+    const tick = () => { window.__frame++; requestAnimationFrame(tick) }
+    requestAnimationFrame(tick)
+    window.__said = []
+    new MutationObserver(() => {
+      const text = document.getElementById('__pru-spa-announcer')?.textContent
+      const last = window.__said.at(-1)
+      if (text !== undefined && text !== last?.text)
+        window.__said.push({ text, frame: window.__frame })
+    }).observe(document, { subtree: true, childList: true, characterData: true })
+  })()`
+  // What the announcer held since the last mark, and whether its last text came on a later frame than the one before.
+  const mark = 'window.__mark = window.__said.length'
+  const saidSinceMark = `(() => { const said = window.__said.slice(window.__mark); return [said.map(s => s.text), said.at(-1)?.frame > said.at(-2)?.frame] })()`
+
+  it('empties the region, then says the title on a later frame, on the first swap and on a repeat of the same title', async () => {
+    const page = await open('/a')
+    await page.evaluate(recordAnnouncer)
+    const title = await page.evaluate('document.title')
+    await page.evaluate('(() => { const a = document.createElement("a"); a.id = "again"; a.href = "/a?again=1"; document.querySelector("main").append(a) })()')
+    await page.evaluate(mark)
+    await click(page, 'again')
+    await page.waitFor(() => location.search === '?again=1' && document.getElementById('__pru-spa-announcer')?.textContent !== '')
+    expect(await page.evaluate(saidSinceMark)).toEqual([['', title], true])
+    await page.evaluate('(() => { const a = document.createElement("a"); a.id = "again2"; a.href = "/a?again=2"; document.querySelector("main").append(a) })()')
+    await page.evaluate(mark)
+    await click(page, 'again2')
+    await page.waitFor(() => location.search === '?again=2')
+    await page.evaluate('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
+    expect(await page.evaluate(saidSinceMark)).toEqual([['', title], true])
+  }, 30_000)
+
+  it('focuses the section a link to another page\'s hash scrolls to', async () => {
+    const page = await open('/a')
+    await page.evaluate('(() => { const a = document.createElement("a"); a.id = "to-end"; a.href = "/c#end"; document.querySelector("main").append(a) })()')
+    await click(page, 'to-end')
+    await page.waitFor(() => document.querySelector('h1')?.textContent === 'C')
+    expect(await page.evaluate('document.activeElement?.id')).toBe('end')
   }, 30_000)
 })

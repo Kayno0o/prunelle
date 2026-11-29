@@ -102,8 +102,9 @@ function resolveSuspenseTemplates(doc: Document): void {
   }
 }
 
-function focusPrimaryLandmark(): void {
-  const target = document.querySelector<HTMLElement>('main') ?? document.querySelector<HTMLElement>('h1')
+// Focus goes where a full page load would start it: the section a hash names, else the main landmark.
+function focusPrimaryLandmark(anchor: HTMLElement | null): void {
+  const target = anchor ?? document.querySelector<HTMLElement>('main') ?? document.querySelector<HTMLElement>('h1')
   if (target === null)
     return
   if (!target.hasAttribute('tabindex'))
@@ -345,6 +346,7 @@ export async function navigate(url: string, push = true, restore?: EntryScroll, 
           void import(fbUrl.href)
       }
 
+      let anchor: HTMLElement | null = null
       if (restore !== undefined) {
         restoreScroll(restore)
       }
@@ -356,7 +358,7 @@ export async function navigate(url: string, push = true, restore?: EntryScroll, 
         catch {
           // Malformed percent-encoding in hash: use the raw fragment id.
         }
-        const anchor = document.getElementById(anchorId)
+        anchor = document.getElementById(anchorId)
         if (anchor !== null)
           anchor.scrollIntoView()
         else
@@ -366,7 +368,7 @@ export async function navigate(url: string, push = true, restore?: EntryScroll, 
         window.scrollTo(0, 0)
       }
 
-      focusPrimaryLandmark()
+      focusPrimaryLandmark(anchor)
       announce(document.title)
 
       window.dispatchEvent(new CustomEvent('pru:navigate', { detail: { url: nextFullUrl } }))
