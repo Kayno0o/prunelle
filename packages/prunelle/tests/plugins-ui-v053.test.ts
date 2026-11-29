@@ -466,11 +466,19 @@ describe('Issue #70 — @prunellejs/ui RGAA & cross-browser regressions', () => 
         opts[0]!.click()
         expect(assignedUrls).toEqual([])
 
-        // Click Go Docs -> dispatches synthetic anchor click (SPA-interceptable), falls back to location.assign if not intercepted
+        // Click Go Docs -> one synthetic anchor click (SPA-interceptable), which the browser follows itself: no second navigation through location.assign (#245)
         openCmd.value = true
+        const clicked: string[] = []
+        const onAnchorClick = (ev: Event) => {
+          if (ev.target instanceof HTMLAnchorElement)
+            clicked.push(ev.target.getAttribute('href') ?? '')
+        }
+        document.addEventListener('click', onAnchorClick)
         const opts2 = [...cmdBox.host.querySelectorAll<HTMLButtonElement>('[role="option"]')]
         opts2[1]!.click()
-        expect(assignedUrls).toEqual(['/docs'])
+        document.removeEventListener('click', onAnchorClick)
+        expect(clicked).toEqual(['/docs'])
+        expect(assignedUrls).toEqual([])
       }
       finally {
         cmdBox.dispose()
