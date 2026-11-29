@@ -810,3 +810,119 @@ describe('#170 @prunellejs/images handles SVG, ICO, BMP, and TIFF in Markdown wi
     expect(rendered.html).toContain('src="./weird.tiff"')
   })
 })
+
+describe('#171 rotated PNG, AVIF, and WebP dimensions and stripped orientation', () => {
+  const crcTable = new Uint32Array(256)
+  for (let n = 0; n < 256; n++) {
+    let c = n
+    for (let k = 0; k < 8; k++) c = (c & 1) !== 0 ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1)
+    crcTable[n] = c >>> 0
+  }
+  const crc32 = (buf: Uint8Array): number => {
+    let c = 0xFFFFFFFF
+    for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]!) & 0xFF]! ^ (c >>> 8)
+    return (c ^ 0xFFFFFFFF) >>> 0
+  }
+  const pngChunk = (type: string, data: Uint8Array): Uint8Array => {
+    const out = new Uint8Array(12 + data.length)
+    const view = new DataView(out.buffer)
+    view.setUint32(0, data.length)
+    for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i)
+    out.set(data, 8)
+    view.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)))
+    return out
+  }
+  // Little-endian TIFF with Orientation + a GPS IFD pointer (simulates real phone EXIF).
+  const tiffWithGps = (orientation: number): Uint8Array => new Uint8Array([
+    0x49, 0x49, 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00,
+    0x02, 0x00,
+    0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, orientation, 0x00, 0x00, 0x00,
+    0x25, 0x88, 0x04, 0x00, 0x01, 0x00, 0x00, 0x00, 0x26, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00,
+  ])
+
+  it('reads displayed dimensions of rotated PNG (orNT and eXIf) and AVIF (irot) matching magick -auto-orient variants', async () => {
+    const dir = makeTemp('prunelle-171-orient-')
+    const pngRightTop = join(dir, 'right-top.png')
+    const avifRightTop = join(dir, 'right-top.avif')
+    const avifLeftBottom = join(dir, 'left-bottom.avif')
+    const avifBottomRight = join(dir, 'bottom-right.avif')
+
+    expect(Bun.spawnSync(['magick', '-size', '20x10', 'xc:red', '-orient', 'RightTop', pngRightTop]).exitCode).toBe(0)
+    expect(Bun.spawnSync(['magick', '-size', '20x10', 'xc:red', '-orient', 'RightTop', avifRightTop]).exitCode).toBe(0)
+    expect(Bun.spawnSync(['magick', '-size', '20x10', 'xc:red', '-orient', 'LeftBottom', avifLeftBottom]).exitCode).toBe(0)
+    expect(Bun.spawnSync(['magick', '-size', '20x10', 'xc:red', '-orient', 'BottomRight', avifBottomRight]).exitCode).toBe(0)
+
+    const pngDims = readImageDimensions(new Uint8Array(readFileSync(pngRightTop)))
+    expect(pngDims).toEqual({ width: 10, height: 20 })
+    const avifRtDims = readImageDimensions(new Uint8Array(readFileSync(avifRightTop)))
+    expect(avifRtDims).toEqual({ width: 10, height: 20 })
+    expect(readImageDimensions(new Uint8Array(readFileSync(avifLeftBottom)))).toEqual({ width: 10, height: 20 })
+    expect(readImageDimensions(new Uint8Array(readFileSync(avifBottomRight)))).toEqual({ width: 20, height: 10 })
+
+    // Encoded variants match the reported displayed dimensions for both PNG and AVIF
+    const cfg = { widths: [], formats: ['webp' as const], quality: 80, avifQuality: 55, cachePrefix: '' }
+    for (const [label, src, dims] of [['png', pngRightTop, pngDims!], ['avif', avifRightTop, avifRtDims!]] as const) {
+      const jobs = planVariantJobs(dims, label, 'h', dir, cfg)
+      expect((await encodeVariants(src, jobs)).length).toBe(1)
+      const variantDims = readImageDimensions(new Uint8Array(readFileSync(jobs[0]!.cachedFile)))
+      expect(variantDims).toEqual({ width: 10, height: 20 })
+    }
+  })
+
+  it('reads and preserves orientation in PNG eXIf and WebP EXIF when stripping metadata', () => {
+    const dir = makeTemp('prunelle-171-strip-')
+
+    // 1. PNG with eXIf (orientation 6 + GPS) and tEXt
+    const basePng = join(dir, 'base.png')
+    expect(Bun.spawnSync(['magick', '-size', '20x10', 'xc:red', basePng]).exitCode).toBe(0)
+    const pb = new Uint8Array(readFileSync(basePng))
+    const exifChunk = pngChunk('eXIf', tiffWithGps(6))
+    const pngWithExif = new Uint8Array(pb.length + exifChunk.length)
+    pngWithExif.set(pb.subarray(0, 33), 0)
+    pngWithExif.set(exifChunk, 33)
+    pngWithExif.set(pb.subarray(33), 33 + exifChunk.length)
+
+    expect(readImageDimensions(pngWithExif)).toEqual({ width: 10, height: 20 })
+    const strippedPng = stripImageMetadata(pngWithExif)
+    expect(strippedPng.removed).toContain('exif')
+    expect(readImageDimensions(strippedPng.bytes)).toEqual({ width: 10, height: 20 })
+    // Verify stripped PNG has valid CRC and ImageMagick sees RightTop (and GPS tag 0x8825 is gone)
+    const strippedPngFile = join(dir, 'stripped.png')
+    writeFileSync(strippedPngFile, strippedPng.bytes)
+    const pngId = new TextDecoder().decode(Bun.spawnSync(['magick', 'identify', '-format', '%w %h %[orientation]', strippedPngFile]).stdout).trim()
+    expect(pngId).toBe('20 10 RightTop')
+
+    // 2. WebP with VP8X + XMP + EXIF (orientation 6 + GPS)
+    const baseWebp = join(dir, 'base.webp')
+    expect(Bun.spawnSync(['magick', '-size', '20x10', 'xc:red', baseWebp]).exitCode).toBe(0)
+    const wb = new Uint8Array(readFileSync(baseWebp))
+    const vp8Payload = wb.subarray(12)
+    const vp8x = new Uint8Array([0x56, 0x50, 0x38, 0x58, 10, 0, 0, 0, 0x0C, 0, 0, 0, 19, 0, 0, 9, 0, 0])
+    const xmp = new Uint8Array([0x58, 0x4D, 0x50, 0x20, 4, 0, 0, 0, 0x3C, 0x78, 0x2F, 0x3E])
+    const exifData = tiffWithGps(6)
+    const exifWebp = new Uint8Array(8 + exifData.length)
+    exifWebp.set([0x45, 0x58, 0x49, 0x46])
+    new DataView(exifWebp.buffer).setUint32(4, exifData.length, true)
+    exifWebp.set(exifData, 8)
+    const bodyLen = vp8x.length + xmp.length + vp8Payload.length + exifWebp.length
+    const webpWithExif = new Uint8Array(12 + bodyLen)
+    webpWithExif.set([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50])
+    new DataView(webpWithExif.buffer).setUint32(4, bodyLen + 4, true)
+    webpWithExif.set(vp8x, 12)
+    webpWithExif.set(xmp, 12 + vp8x.length)
+    webpWithExif.set(vp8Payload, 12 + vp8x.length + xmp.length)
+    webpWithExif.set(exifWebp, 12 + vp8x.length + xmp.length + vp8Payload.length)
+
+    expect(readImageDimensions(webpWithExif)).toEqual({ width: 10, height: 20 })
+    const strippedWebp = stripImageMetadata(webpWithExif)
+    expect(strippedWebp.removed).toEqual(['xmp', 'exif'])
+    expect(readImageDimensions(strippedWebp.bytes)).toEqual({ width: 10, height: 20 })
+    // VP8X flags: XMP (0x04) cleared, EXIF (0x08) kept
+    expect(strippedWebp.bytes[20]! & 0x0C).toBe(0x08)
+    const strippedWebpFile = join(dir, 'stripped.webp')
+    writeFileSync(strippedWebpFile, strippedWebp.bytes)
+    const webpId = new TextDecoder().decode(Bun.spawnSync(['magick', 'identify', '-format', '%w %h %[orientation]', strippedWebpFile]).stdout).trim()
+    expect(webpId).toBe('20 10 RightTop')
+  })
+})

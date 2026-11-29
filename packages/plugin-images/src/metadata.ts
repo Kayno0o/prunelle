@@ -23,13 +23,19 @@ function concat(parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
   return out
 }
 
-// The EXIF Orientation tag of IFD0, so a stripped photo still displays the right way up.
+// The EXIF Orientation tag of IFD0 (from either raw TIFF or an `Exif\0\0`-prefixed payload), so a stripped photo still displays the right way up.
 function exifOrientation(payload: Uint8Array): number | undefined {
-  const tiff = payload.subarray(EXIF_HEADER.length)
+  const hasPrefix = payload.length >= EXIF_HEADER.length && EXIF_HEADER.every((b, i) => payload[i] === b)
+  const tiff = hasPrefix ? payload.subarray(EXIF_HEADER.length) : payload
   if (tiff.length < 8)
     return undefined
   const view = new DataView(tiff.buffer, tiff.byteOffset, tiff.byteLength)
-  const little = tiff[0] === 0x49
+  const order = view.getUint16(0)
+  if (order !== 0x4949 && order !== 0x4D4D)
+    return undefined
+  const little = order === 0x4949
+  if (view.getUint16(2, little) !== 42)
+    return undefined
   const ifd = view.getUint32(4, little)
   if (ifd + 2 > tiff.length)
     return undefined
@@ -44,14 +50,52 @@ function exifOrientation(payload: Uint8Array): number | undefined {
   return undefined
 }
 
-// An APP1 segment holding only an Orientation tag.
-function orientationSegment(orientation: number): Uint8Array {
+// A minimal big-endian TIFF IFD0 carrying only the Orientation tag (26 bytes, even length).
+function orientationTiff(orientation: number): Uint8Array {
   return new Uint8Array([
-    0xFF, 0xE1, 0x00, 0x22, ...EXIF_HEADER,
     0x4D, 0x4D, 0x00, 0x2A, 0x00, 0x00, 0x00, 0x08,
     0x00, 0x01, 0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, orientation >> 8, orientation & 0xFF, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00,
   ])
+}
+
+// An APP1 segment holding only an Orientation tag.
+function orientationSegment(orientation: number): Uint8Array {
+  return new Uint8Array([0xFF, 0xE1, 0x00, 0x22, ...EXIF_HEADER, ...orientationTiff(orientation)])
+}
+
+const CRC32_TABLE = new Uint32Array(256)
+for (let n = 0; n < 256; n++) {
+  let c = n
+  for (let k = 0; k < 8; k++) c = (c & 1) !== 0 ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1)
+  CRC32_TABLE[n] = c >>> 0
+}
+
+function crc32(bytes: Uint8Array): number {
+  let c = 0xFFFFFFFF
+  for (let i = 0; i < bytes.length; i++)
+    c = CRC32_TABLE[(c ^ bytes[i]!) & 0xFF]! ^ (c >>> 8)
+  return (c ^ 0xFFFFFFFF) >>> 0
+}
+
+function pngOrientationChunk(orientation: number): Uint8Array {
+  const tiff = orientationTiff(orientation)
+  const chunk = new Uint8Array(12 + tiff.length)
+  const view = new DataView(chunk.buffer)
+  view.setUint32(0, tiff.length)
+  chunk.set([0x65, 0x58, 0x49, 0x66], 4)
+  chunk.set(tiff, 8)
+  view.setUint32(8 + tiff.length, crc32(chunk.subarray(4, 8 + tiff.length)))
+  return chunk
+}
+
+function webpOrientationChunk(orientation: number): Uint8Array {
+  const tiff = orientationTiff(orientation)
+  const chunk = new Uint8Array(8 + tiff.length)
+  chunk.set([0x45, 0x58, 0x49, 0x46], 0)
+  new DataView(chunk.buffer).setUint32(4, tiff.length, true)
+  chunk.set(tiff, 8)
+  return chunk
 }
 
 function jpegSegmentKind(marker: number, payload: Uint8Array): ImageMetadataKind | undefined {
@@ -130,21 +174,29 @@ function stripPng(bytes: Uint8Array<ArrayBuffer>): StrippedImage {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const kept: Uint8Array[] = [bytes.subarray(0, 8)]
   const removed = new Set<ImageMetadataKind>()
+  let orientation: number | undefined
   let at = 8
   while (at + 12 <= bytes.length) {
-    const end = at + 12 + view.getUint32(at)
-    if (end > bytes.length)
+    const size = view.getUint32(at)
+    const end = at + 12 + size
+    if (size > bytes.length - at - 12 || end > bytes.length)
       return { bytes, removed: [] }
     const type = ascii(bytes, at + 4, 4)
     const kind = type === 'iTXt' && ascii(bytes, at + 8, 17) === 'XML:com.adobe.xmp' ? 'xmp' : PNG_METADATA[type]
-    if (kind === undefined)
+    if (kind === undefined) {
       kept.push(bytes.subarray(at, end))
-    else
+    }
+    else {
       removed.add(kind)
+      if (kind === 'exif')
+        orientation ??= exifOrientation(bytes.subarray(at + 8, at + 8 + size))
+    }
     at = end
   }
   if (at !== bytes.length || removed.size === 0)
     return { bytes, removed: [] }
+  if (orientation !== undefined && orientation > 1 && orientation <= 8)
+    kept.splice(kept.length > 1 ? 2 : 1, 0, pngOrientationChunk(orientation))
   return { bytes: concat(kept), removed: [...removed] }
 }
 
@@ -154,24 +206,32 @@ function stripWebp(bytes: Uint8Array<ArrayBuffer>): StrippedImage {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const kept: Uint8Array[] = []
   const removed = new Set<ImageMetadataKind>()
+  let orientation: number | undefined
   let at = 12
   while (at + 8 <= bytes.length) {
     const size = view.getUint32(at + 4, true)
     const end = Math.min(at + 8 + size + (size & 1), bytes.length)
-    if (at + 8 + size > bytes.length)
+    if (size > bytes.length - at - 8 || at + 8 + size > bytes.length)
       return { bytes, removed: [] }
     const kind = WEBP_METADATA[ascii(bytes, at, 4)]
-    if (kind === undefined)
+    if (kind === undefined) {
       kept.push(bytes.slice(at, end))
-    else
+    }
+    else {
       removed.add(kind)
+      if (kind === 'exif')
+        orientation ??= exifOrientation(bytes.subarray(at + 8, at + 8 + size))
+    }
     at = end
   }
   if (removed.size === 0)
     return { bytes, removed: [] }
+  const keptOrientation = orientation !== undefined && orientation > 1 && orientation <= 8 ? orientation : undefined
   const vp8x = kept.find(chunk => ascii(chunk, 0, 4) === 'VP8X')
   if (vp8x !== undefined)
-    vp8x[8] = vp8x[8]! & ~0x0C
+    vp8x[8] = keptOrientation !== undefined ? ((vp8x[8]! & ~0x04) | 0x08) : (vp8x[8]! & ~0x0C)
+  if (keptOrientation !== undefined)
+    kept.push(webpOrientationChunk(keptOrientation))
   const body = concat(kept)
   const header = new Uint8Array(12)
   header.set(bytes.subarray(0, 12))
@@ -179,7 +239,7 @@ function stripWebp(bytes: Uint8Array<ArrayBuffer>): StrippedImage {
   return { bytes: concat([header, body]), removed: [...removed] }
 }
 
-/** Removes EXIF (GPS position, device serial), XMP, IPTC and text metadata from a JPEG, PNG or WebP file; a JPEG keeps its orientation. Other formats and unreadable files come back unchanged. */
+/** Removes EXIF (GPS position, device serial), XMP, IPTC and text metadata from a JPEG, PNG or WebP file while preserving its EXIF orientation. Other formats and unreadable files come back unchanged. */
 export function stripImageMetadata(bytes: Uint8Array<ArrayBuffer>): StrippedImage {
   if (bytes[0] === 0xFF && bytes[1] === 0xD8)
     return stripJpeg(bytes)

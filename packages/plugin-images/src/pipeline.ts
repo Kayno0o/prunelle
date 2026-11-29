@@ -199,8 +199,8 @@ export async function encodeVariants(srcPath: string, jobs: readonly VariantEnco
   return jobs.filter(job => existsSync(job.cachedFile))
 }
 
-// Bumped when the same source and options give other variants or sizes, so a cache from before is not reused: 2 sizes photos after their EXIF orientation (#3676), 3 keeps their ICC profile (#257).
-const VARIANT_CACHE_VERSION = 3
+// Bumped when the same source and options give other variants or sizes, so a cache from before is not reused: 2 sizes photos after their EXIF orientation (#3676), 3 keeps their ICC profile (#257), 4 sizes rotated PNG, WebP and AVIF after their orientation (#171).
+const VARIANT_CACHE_VERSION = 4
 
 export function computeImageKey(srcPath: string, rawBytes: Uint8Array, cfg: VariantPipelineConfig): { hash: string, stem: string, rawFileName: string } {
   const ext = extname(srcPath).toLowerCase()

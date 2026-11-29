@@ -12,12 +12,9 @@ export function readImageDimensions(bytes: Uint8Array): { width: number, height:
     return undefined
   const view = new DataView(bytes.buffer, bytes.byteOffset, len)
 
-  // PNG: 89 50 4E 47 0D 0A 1A 0A, IHDR width@16, height@20 (uint32BE)
-  if (len >= 24 && view.getUint32(0) === 0x89504E47 && view.getUint32(4) === 0x0D0A1A0A) {
-    const width = view.getUint32(16)
-    const height = view.getUint32(20)
-    return width > 0 && height > 0 ? { width, height } : undefined
-  }
+  // PNG: 89 50 4E 47 0D 0A 1A 0A, IHDR width@16, height@20 (uint32BE) + optional eXIf/orNT orientation
+  if (len >= 24 && view.getUint32(0) === 0x89504E47 && view.getUint32(4) === 0x0D0A1A0A)
+    return pngDimensions(bytes, view)
 
   // GIF87a / GIF89a: width@6, height@8 (uint16LE)
   if (len >= 10 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38 && (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61) {
@@ -41,7 +38,50 @@ export function readImageDimensions(bytes: Uint8Array): { width: number, height:
   return svgDimensions(bytes)
 }
 
-/** WebP, RIFF....WEBP: the VP8X, VP8L or VP8 chunk's size. */
+function applyOrientation(width: number, height: number, orientation: number): { width: number, height: number } {
+  return orientation >= 5 && orientation <= 8 ? { width: height, height: width } : { width, height }
+}
+
+/** Reads EXIF orientation from a payload that holds either raw TIFF bytes (`II`/`MM`) or an `Exif\0\0` prefix followed by TIFF. */
+function rawOrPrefixedExifOrientation(view: DataView, start: number, end: number): number {
+  if (end - start >= 14 && view.getUint32(start) === 0x45786966 && view.getUint16(start + 4) === 0)
+    return tiffIfdInfo(view, start + 6, end).orientation
+  return tiffIfdInfo(view, start, end).orientation
+}
+
+/** PNG: IHDR width/height, swapped when an eXIf or ImageMagick orNT chunk carries orientation 5..8. */
+function pngDimensions(bytes: Uint8Array, view: DataView): { width: number, height: number } | undefined {
+  const width = view.getUint32(16)
+  const height = view.getUint32(20)
+  if (width === 0 || height === 0)
+    return undefined
+  const len = bytes.byteLength
+  let orientation = 1
+  let at = 8
+  while (at + 12 <= len) {
+    const size = view.getUint32(at)
+    const dataStart = at + 8
+    const dataEnd = dataStart + size
+    if (size > len - at - 12)
+      break
+    const type = view.getUint32(at + 4)
+    if (type === 0x65584966) {
+      // Standard PNG eXIf chunk (raw TIFF, or Exif\0\0 + TIFF).
+      orientation = rawOrPrefixedExifOrientation(view, dataStart, dataEnd)
+    }
+    else if (type === 0x6F724E54 && size >= 1 && orientation === 1) {
+      // ImageMagick orNT chunk: single-byte EXIF orientation (1..8).
+      orientation = bytes[dataStart]!
+    }
+    else if (type === 0x49454E44) {
+      break
+    }
+    at = dataEnd + 4
+  }
+  return applyOrientation(width, height, orientation)
+}
+
+/** WebP, RIFF....WEBP: the VP8X, VP8L or VP8 chunk's size, swapped when a VP8X EXIF chunk carries orientation 5..8. */
 function webpDimensions(bytes: Uint8Array, view: DataView): { width: number, height: number } | undefined {
   const len = bytes.byteLength
   const chunk = view.getUint32(12)
@@ -49,7 +89,19 @@ function webpDimensions(bytes: Uint8Array, view: DataView): { width: number, hei
   if (chunk === 0x56503858) {
     const width = 1 + (bytes[24]! | (bytes[25]! << 8) | (bytes[26]! << 16))
     const height = 1 + (bytes[27]! | (bytes[28]! << 8) | (bytes[29]! << 16))
-    return { width, height }
+    let orientation = 1
+    let at = 12
+    while (at + 8 <= len) {
+      const size = view.getUint32(at + 4, true)
+      if (size > len - at - 8)
+        break
+      if (view.getUint32(at) === 0x45584946) {
+        orientation = rawOrPrefixedExifOrientation(view, at + 8, at + 8 + size)
+        break
+      }
+      at += 8 + size + (size & 1)
+    }
+    return applyOrientation(width, height, orientation)
   }
   // VP8L lossless
   if (chunk === 0x5650384C && len >= 25 && bytes[20] === 0x2F) {
@@ -65,9 +117,166 @@ function webpDimensions(bytes: Uint8Array, view: DataView): { width: number, hei
   return undefined
 }
 
-/** AVIF / HEIF (ISOBMFF): ftyp, then meta -> iprp -> ipco -> the 'ispe' full box, its version and flags then uint32BE width and height. */
+interface IsoBox {
+  type: number
+  payloadStart: number
+  end: number
+}
+
+function readIsoBox(view: DataView, at: number, limit: number): IsoBox | undefined {
+  if (at + 8 > limit)
+    return undefined
+  let size = view.getUint32(at)
+  const type = view.getUint32(at + 4)
+  let headerLen = 8
+  if (size === 0) {
+    size = limit - at
+  }
+  else if (size === 1) {
+    if (at + 16 > limit)
+      return undefined
+    const hi = view.getUint32(at + 8)
+    const lo = view.getUint32(at + 12)
+    if (hi > 0x1FFFFF)
+      return undefined
+    size = hi * 0x100000000 + lo
+    headerLen = 16
+  }
+  if (size < headerLen || at + size > limit)
+    return undefined
+  return { type, payloadStart: at + headerLen, end: at + size }
+}
+
+function parseIpmaBox(bytes: Uint8Array, view: DataView, start: number, end: number, assocs: Map<number, number[]>): void {
+  if (start + 8 > end)
+    return
+  const version = bytes[start]!
+  const largeProp = (bytes[start + 3]! & 1) !== 0
+  const entryCount = view.getUint32(start + 4)
+  let cur = start + 8
+  for (let e = 0; e < entryCount; e++) {
+    const idSize = version < 1 ? 2 : 4
+    if (cur + idSize + 1 > end)
+      return
+    const itemId = version < 1 ? view.getUint16(cur) : view.getUint32(cur)
+    cur += idSize
+    const assocCount = bytes[cur++]!
+    let list = assocs.get(itemId)
+    if (list === undefined) {
+      list = []
+      assocs.set(itemId, list)
+    }
+    for (let a = 0; a < assocCount; a++) {
+      if (largeProp) {
+        if (cur + 2 > end)
+          return
+        list.push(view.getUint16(cur) & 0x7FFF)
+        cur += 2
+      }
+      else {
+        if (cur + 1 > end)
+          return
+        list.push(bytes[cur++]! & 0x7F)
+      }
+    }
+  }
+}
+
+function parseIprpBox(
+  bytes: Uint8Array,
+  view: DataView,
+  start: number,
+  end: number,
+  ispes: Map<number, { width: number, height: number }>,
+  irots: Map<number, number>,
+  assocs: Map<number, number[]>,
+): void {
+  let at = start
+  while (at < end) {
+    const box = readIsoBox(view, at, end)
+    if (box === undefined)
+      break
+    if (box.type === 0x6970636F) {
+      // ipco: 1-based property list
+      let pAt = box.payloadStart
+      let idx = 1
+      while (pAt < box.end) {
+        const prop = readIsoBox(view, pAt, box.end)
+        if (prop === undefined)
+          break
+        if (prop.type === 0x69737065 && prop.end - prop.payloadStart >= 12) {
+          const width = view.getUint32(prop.payloadStart + 4)
+          const height = view.getUint32(prop.payloadStart + 8)
+          if (width > 0 && height > 0 && width <= 65535 && height <= 65535)
+            ispes.set(idx, { width, height })
+        }
+        else if (prop.type === 0x69726F74 && prop.end - prop.payloadStart >= 1) {
+          irots.set(idx, bytes[prop.payloadStart]! & 0x03)
+        }
+        idx++
+        pAt = prop.end
+      }
+    }
+    else if (box.type === 0x69706D61) {
+      parseIpmaBox(bytes, view, box.payloadStart, box.end, assocs)
+    }
+    at = box.end
+  }
+}
+
+/** AVIF / HEIF (ISOBMFF): meta -> pitm + iprp (ipco ispe/irot + ipma), swapping width and height for 90°/270° irot. */
 function isobmffDimensions(bytes: Uint8Array, view: DataView): { width: number, height: number } | undefined {
-  for (let i = 12; i + 16 <= bytes.byteLength; i++) {
+  const len = bytes.byteLength
+  let at = 0
+  while (at < len) {
+    const box = readIsoBox(view, at, len)
+    if (box === undefined)
+      break
+    if (box.type === 0x6D657461 && box.payloadStart + 4 <= box.end) {
+      let primaryId: number | undefined
+      const ispes = new Map<number, { width: number, height: number }>()
+      const irots = new Map<number, number>()
+      const assocs = new Map<number, number[]>()
+      let mAt = box.payloadStart + 4
+      while (mAt < box.end) {
+        const child = readIsoBox(view, mAt, box.end)
+        if (child === undefined)
+          break
+        if (child.type === 0x7069746D && child.end - child.payloadStart >= 6) {
+          const version = bytes[child.payloadStart]!
+          if (version === 0)
+            primaryId = view.getUint16(child.payloadStart + 4)
+          else if (child.end - child.payloadStart >= 8)
+            primaryId = view.getUint32(child.payloadStart + 4)
+        }
+        else if (child.type === 0x69707270) {
+          parseIprpBox(bytes, view, child.payloadStart, child.end, ispes, irots, assocs)
+        }
+        mAt = child.end
+      }
+      const itemProps = primaryId !== undefined ? assocs.get(primaryId) : undefined
+      let dims: { width: number, height: number } | undefined
+      let angle = 0
+      if (itemProps !== undefined) {
+        for (const propIdx of itemProps) {
+          dims ??= ispes.get(propIdx)
+          const rot = irots.get(propIdx)
+          if (rot !== undefined)
+            angle = (angle + rot) & 3
+        }
+      }
+      else {
+        dims = ispes.values().next().value
+        for (const rot of irots.values())
+          angle = (angle + rot) & 3
+      }
+      if (dims !== undefined)
+        return (angle & 1) === 1 ? { width: dims.height, height: dims.width } : dims
+    }
+    at = box.end
+  }
+  // Fallback for minimal fixtures that embed an 'ispe' box without a full meta container.
+  for (let i = 12; i + 16 <= len; i++) {
     if (bytes[i] === 0x69 && bytes[i + 1] === 0x73 && bytes[i + 2] === 0x70 && bytes[i + 3] === 0x65) {
       const width = view.getUint32(i + 8)
       const height = view.getUint32(i + 12)
@@ -117,7 +326,7 @@ function jpegDimensions(bytes: Uint8Array, view: DataView): { width: number, hei
 }
 
 /** Reads ImageWidth (0x0100), ImageLength (0x0101), and Orientation (0x0112) from a TIFF header's first IFD. */
-function tiffIfdInfo(view: DataView, tiff: number, end: number): { width?: number, height?: number, orientation: number } {
+function tiffIfdInfo(view: DataView, tiff: number, end: number): { width?: number | undefined, height?: number | undefined, orientation: number } {
   if (end - tiff < 8)
     return { orientation: 1 }
   const order = view.getUint16(tiff)
