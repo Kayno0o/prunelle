@@ -25,12 +25,14 @@ export { renderSearchPage } from './page'
 export type {
   BuildSearchIndexOptions,
   HighlightSegment,
+  LegacySearchIndex,
   SearchBuildData,
   SearchCommandItem,
   SearchCommandSource,
   SearchDocument,
   SearchHit,
   SearchIndex,
+  SearchIndexDocument,
   SearchPageLabels,
   SearchPluginOptions,
   SearchQueryOptions,
@@ -289,6 +291,7 @@ function createRuntimeIndexLoader(
       locales: locales ?? i18n?.locales,
       defaultLocale,
       maxBodyLength: options.maxBodyLength,
+      excerptLength: options.excerptLength,
     })
   }
 
@@ -299,7 +302,7 @@ function createRuntimeIndexLoader(
       ?? indexes.get(lower)
       ?? indexes.get(primary)
       ?? indexes.get(defaultLocale)
-      ?? { version: 1, locale, documents: [] }
+      ?? { version: 2, locale, documents: [], terms: [], postings: [] }
   }
 
   const buildLiveIndex = async (locale: string): Promise<SearchIndex> => {
@@ -367,6 +370,7 @@ export function search(options: SearchPluginOptions = {}): PrunellePlugin {
         locales: i18n?.locales,
         defaultLocale,
         maxBodyLength: options.maxBodyLength,
+        excerptLength: options.excerptLength,
       })
 
       const files: Record<string, string> = {}

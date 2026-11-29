@@ -84,7 +84,7 @@ describe('#69 @prunellejs/search — pre-normalized index, --compile buildData, 
       url: '/docs/fresh-addition',
       title: 'Zebrafisch Unique Entry',
       headings: ['Fresh'],
-      body: 'Newly pushed document after initial query.',
+      excerpt: 'Newly pushed document after initial query.',
       locale: 'en',
     })
     const afterPush = queryIndex(index, 'zebrafisch')

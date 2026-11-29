@@ -19,10 +19,36 @@ export interface SearchDocument {
   tags?: string[] | undefined
 }
 
-export interface SearchIndex {
-  version: 1
+/** What the index keeps of a page: everything but its body, whose words live in `terms`/`postings`, and the lead of the body as `excerpt`. */
+export interface SearchIndexDocument {
+  url: string
+  title: string
+  headings: string[]
+  /** The lead of the page body (its description or headings when it has no body), shown under a hit. */
+  excerpt: string
+  locale: string
+  description?: string | undefined
+  tags?: string[] | undefined
+}
+
+/** The body words of an index: `terms` sorted, `postings[i]` the documents holding `terms[i]` as `gap * 6 + min(count, 6) - 1`. */
+export interface SearchIndexTerms {
+  terms: string[]
+  postings: number[][]
+}
+
+export interface SearchIndex extends SearchIndexTerms {
+  version: 2
   locale: string
   /** Only when the build passed one: an index without it is the same file for the same pages, so its ETag survives a deploy. */
+  generatedAt?: string | undefined
+  documents: SearchIndexDocument[]
+}
+
+/** An index built before version 2: whole page bodies, indexed on first query. */
+export interface LegacySearchIndex {
+  version: 1
+  locale: string
   generatedAt?: string | undefined
   documents: SearchDocument[]
 }
@@ -54,8 +80,10 @@ export interface SearchQueryOptions {
 export interface BuildSearchIndexOptions {
   /** Locale label stored on the built index (default: 'en'). */
   locale?: string | undefined
-  /** Maximum number of body characters kept per document (default: 20000). */
+  /** Maximum number of body characters indexed per document (default: 20000). */
   maxBodyLength?: number | undefined
+  /** The excerpt length a search shows (default: 180); each document stores twice that of its body. */
+  excerptLength?: number | undefined
   /** A timestamp written into the index (default: none, so the same pages give the same file). */
   generatedAt?: string | undefined
 }

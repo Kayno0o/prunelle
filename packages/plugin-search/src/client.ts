@@ -73,15 +73,17 @@ async function fetchFirstValidIndex(urls: readonly string[], fetchImpl: typeof g
     const res = await fetchImpl(url, { headers: { accept: 'application/json' } })
     if (res.ok) {
       const data = (await res.json()) as Partial<SearchIndex>
-      if (Array.isArray(data.documents)) {
+      if (data.version === 2 && Array.isArray(data.documents) && Array.isArray(data.terms) && Array.isArray(data.postings)) {
         return {
-          version: 1,
+          version: 2,
           locale: typeof data.locale === 'string' ? data.locale : 'en',
           ...(typeof data.generatedAt === 'string' ? { generatedAt: data.generatedAt } : {}),
           documents: data.documents,
+          terms: data.terms,
+          postings: data.postings,
         }
       }
-      throw new Error(`prunelle: invalid search index JSON at "${url}"`)
+      throw new Error(`prunelle: invalid search index JSON at "${url}": expected a version 2 index (documents, terms, postings), rebuild the site with this @prunellejs/search`)
     }
     lastStatus = res.status
     if (res.status !== 404)
@@ -165,7 +167,7 @@ export function createSearchSource(options?: SearchSourceOptions): SearchCommand
         return index.documents.slice(0, cap).map(doc => mapHit({
           url: doc.url,
           title: doc.title,
-          excerpt: buildExcerpt(doc.description ?? doc.body, [], excerptLen),
+          excerpt: buildExcerpt(doc.description ?? doc.excerpt, [], excerptLen),
           score: 0,
           headings: doc.headings,
           locale: doc.locale,

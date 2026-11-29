@@ -2,6 +2,7 @@
 
 import type { ContentCollectionEntrySummary } from 'prunelle/config'
 import type { BuildSearchIndexOptions, SearchDocument, SearchIndex } from './types'
+import { buildTerms, toIndexDocument } from './inverted'
 
 const VOID_ELEMENTS = new Set([
   'area',
@@ -450,18 +451,20 @@ export function buildSearchIndex(documents: readonly SearchDocument[], options?:
   }
 
   const sorted = [...byUrl.values()].sort((a, b) => a.url.localeCompare(b.url))
+  const excerptStore = (options?.excerptLength ?? 180) * 2
   return {
-    version: 1,
+    version: 2,
     locale: options?.locale ?? sorted[0]?.locale ?? 'en',
     ...(options?.generatedAt !== undefined ? { generatedAt: options.generatedAt } : {}),
-    documents: sorted,
+    documents: sorted.map(doc => toIndexDocument(doc, excerptStore)),
+    ...buildTerms(sorted),
   }
 }
 
 /** Splits documents by locale and builds one `SearchIndex` per locale. */
 export function buildLocaleIndexes(
   documents: readonly SearchDocument[],
-  options?: { locales?: readonly string[] | undefined, defaultLocale?: string | undefined, maxBodyLength?: number | undefined, generatedAt?: string | undefined },
+  options?: { locales?: readonly string[] | undefined, defaultLocale?: string | undefined, maxBodyLength?: number | undefined, excerptLength?: number | undefined, generatedAt?: string | undefined },
 ): Map<string, SearchIndex> {
   const defaultLocale = options?.defaultLocale ?? 'en'
   const grouped = new Map<string, SearchDocument[]>()
@@ -488,6 +491,7 @@ export function buildLocaleIndexes(
     indexes.set(locale, buildSearchIndex(docs, {
       locale,
       maxBodyLength: options?.maxBodyLength,
+      excerptLength: options?.excerptLength,
       generatedAt,
     }))
   }

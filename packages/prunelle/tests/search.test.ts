@@ -393,9 +393,8 @@ describe('#12 @prunellejs/search — hybrid build, --static export, content coll
     expect(enIndex.locale).toBe('en')
     expect(enIndex.documents.map(d => d.url)).toEqual(['/', '/blog/islands-guide', '/docs/routing'])
     expect(enIndex.documents.some(d => d.url.includes('secret') || d.url.includes('404') || d.url.includes('api'))).toBe(false)
-    expect(enIndex.documents.find(d => d.url === '/')!.body).not.toContain('NavOnlyToken')
-    expect(enIndex.documents.find(d => d.url === '/')!.body).not.toContain('FooterOnlyToken')
-    expect(enIndex.documents.find(d => d.url === '/')!.body).not.toContain('IgnoreMeBanner')
+    expect(enIndex.version).toBe(2)
+    expect(JSON.stringify(enIndex)).not.toMatch(/NavOnlyToken|FooterOnlyToken|IgnoreMeBanner/i)
 
     expect(frIndex.locale).toBe('fr')
     expect(frIndex.documents.map(d => d.url)).toEqual(['/fr', '/fr/blog/islands-guide', '/fr/docs/routing'])
@@ -553,11 +552,7 @@ describe('#12 @prunellejs/search/client — lazy fetch, CommandPalette integrati
     GlobalRegistrator.register()
     try {
       document.documentElement.lang = 'fr-FR'
-      const frIndex: SearchIndex = {
-        version: 1,
-        locale: 'fr',
-        generatedAt: '2026-01-01T00:00:00.000Z',
-        documents: [
+      const frIndex: SearchIndex = buildSearchIndex([
           {
             url: '/fr/docs/routage',
             title: 'Routage par fichiers',
@@ -572,8 +567,7 @@ describe('#12 @prunellejs/search/client — lazy fetch, CommandPalette integrati
             body: 'Un bon café accompagne toujours la lecture de la documentation.',
             locale: 'fr',
           },
-        ],
-      }
+        ], { locale: 'fr', generatedAt: '2026-01-01T00:00:00.000Z' })
 
       const requestedUrls: string[] = []
       const fakeFetch: typeof globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -705,9 +699,56 @@ describe('#112 the standalone /search page is readable and labelled', () => {
 describe('#131 a build writes the same index for the same pages', () => {
   it('leaves the timestamp out unless one is given', () => {
     const docs = [{ url: '/a', title: 'A', headings: [], body: 'Alpha.', locale: 'en' }]
-    expect(buildSearchIndex(docs)).toEqual({ version: 1, locale: 'en', documents: [{ url: '/a', title: 'A', headings: [], body: 'Alpha.', locale: 'en' }] })
+    expect(buildSearchIndex(docs)).toEqual({ version: 2, locale: 'en', documents: [{ url: '/a', title: 'A', headings: [], excerpt: 'Alpha.', locale: 'en' }], terms: ['alpha'], postings: [[0]] })
     expect([...buildLocaleIndexes(docs).values()][0]).not.toHaveProperty('generatedAt')
     expect(buildSearchIndex(docs, { generatedAt: '2026-01-01T00:00:00.000Z' }).generatedAt).toBe('2026-01-01T00:00:00.000Z')
+  })
+})
+
+describe('#279 the index is inverted and keeps excerpts, not page bodies', () => {
+  const doc = (url: string, title: string, body: string) => ({ url, title, headings: [], body, locale: 'en' })
+
+  it('stores the lead of each body and a sorted vocabulary with gap-coded postings', () => {
+    const tail = 'zzzfarawaytoken'
+    const index = buildSearchIndex([
+      doc('/a', 'A', `alpha beta alpha ${'filler '.repeat(120)}${tail}`),
+      doc('/b', 'B', 'beta gamma'),
+      doc('/c', 'C', `${'beta '.repeat(9)}delta`),
+    ])
+    expect(index.documents.every(d => !('body' in d))).toBe(true)
+    expect(index.documents[0]!.excerpt.length).toBeLessThanOrEqual(360)
+    expect(index.documents[0]!.excerpt.startsWith('alpha beta alpha')).toBe(true)
+    expect(index.terms).toEqual([...index.terms].sort())
+    expect(index.terms).toContain(tail)
+    // alpha: doc 0 twice; beta: doc 0 once, doc 1 once, doc 2 nine times (kept as 6); each number is gap * 6 + count - 1.
+    expect(index.postings[index.terms.indexOf('alpha')]).toEqual([1])
+    expect(index.postings[index.terms.indexOf('beta')]).toEqual([0, 6, 11])
+    expect(JSON.stringify(index).length).toBeLessThan(JSON.stringify(index.documents).length + 600)
+  })
+
+  it('finds a word deep in a body through the vocabulary and shows the lead of the page', () => {
+    const index = buildSearchIndex([doc('/long', 'Long', `Opening words of the page. ${'filler '.repeat(300)}needleword`), doc('/other', 'Other', 'nothing here')])
+    const [hit] = queryIndex(index, 'needleword')
+    expect(hit!.url).toBe('/long')
+    expect(hit!.excerpt.startsWith('Opening words of the page.')).toBe(true)
+    expect(queryIndex(index, 'needle').map(h => h.url)).toEqual(['/long'])
+    expect(queryIndex(index, 'eedlew').map(h => h.url)).toEqual(['/long'])
+  })
+
+  it('ranks a body match as an exact word, then a word prefix, then inside a word, with a bonus per extra hit', () => {
+    const index = buildSearchIndex([
+      doc('/once', 'Once', 'say alpha now'),
+      doc('/thrice', 'Thrice', 'alpha alpha alpha'),
+      doc('/prefix', 'Prefix', 'say alphabet now'),
+      doc('/inside', 'Inside', 'say unalphabetical now'),
+    ])
+    const hits = queryIndex(index, 'alpha')
+    expect(hits.map(h => [h.url, h.score])).toEqual([['/thrice', 3.8], ['/once', 3], ['/prefix', 2], ['/inside', 1]])
+  })
+
+  it('still answers from an index written with whole bodies (version 1)', () => {
+    const legacy = { version: 1 as const, locale: 'en', documents: [doc('/old', 'Old', 'legacy body about espresso machines')] }
+    expect(queryIndex(legacy, 'espresso').map(h => h.url)).toEqual(['/old'])
   })
 })
 
