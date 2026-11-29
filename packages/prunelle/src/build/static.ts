@@ -22,6 +22,28 @@ import { pageFailure } from './prerender'
 import { writeStaticHostFiles } from './static-headers'
 
 const LEADING_SLASH_RE = /^\//
+const REMOTE_ASSET_PREFIX_RE = /^(?:https?:)?\/\//i
+
+/** Validates `assetPrefix`: must be a root-relative path (`/assets`) or an absolute URL (`https://cdn.example.com/_pru`). */
+export function normalizeAssetPrefix(raw: string): string {
+  const hint = `prunelle: invalid assetPrefix ${JSON.stringify(raw)}: use a path starting with "/" (e.g. "/_pru") or an absolute URL (e.g. "https://cdn.example.com/_pru").`
+  if (raw === '' || /[\s?#]/.test(raw))
+    throw new Error(hint)
+  if (REMOTE_ASSET_PREFIX_RE.test(raw)) {
+    try {
+      const url = new URL(raw.startsWith('//') ? `https:${raw}` : raw)
+      if (url.hostname === '' || url.search !== '' || url.hash !== '')
+        throw new Error(hint)
+    }
+    catch {
+      throw new Error(hint)
+    }
+    return raw.replace(/\/+$/, '')
+  }
+  if (!raw.startsWith('/') || raw.split('/').some(seg => seg === '..' || seg.includes('\\')))
+    throw new Error(hint)
+  return raw.replace(/\/+$/, '')
+}
 
 export interface StaticExportOptions {
   /** The app's folder, whose `.prunelle-cache/` keeps the brotli of what was compressed before. */
@@ -189,8 +211,8 @@ export async function exportStatic(options: StaticExportOptions): Promise<void> 
   if (options.notFoundEmitted !== true)
     await emitStaticNotFoundPages(options)
 
-  // Client assets go to <stage>/_pru/..., public files to <stage>/...
-  const assetDir = join(stageDir, options.assetPrefix.replace(LEADING_SLASH_RE, ''))
+  // Root-relative prefixes mirror the URL path under <stage>/; absolute CDN prefixes land in <stage>/client/ like the server build.
+  const assetDir = join(stageDir, REMOTE_ASSET_PREFIX_RE.test(options.assetPrefix) ? 'client' : options.assetPrefix.replace(LEADING_SLASH_RE, ''))
   for (const rel of options.assets)
     copyInto(assetDir, rel, join(clientDir, rel))
   // Also pick up files written directly into the public folder without registering them.

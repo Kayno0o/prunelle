@@ -38,7 +38,7 @@ import { parseByteSize } from './byte-size'
 import { SERVER_ENTRY_FILE, serverEntrySource } from './server-entry'
 import { PRUNELLE_SRC_ROOT, resolvePrunelleSpecifier } from './resolve'
 import { ancestorFiles, assertNoRouteConflicts, discoverRouteMatchers, fileToRoutePath, hasRouteHandlerExport, missingPathsProblem, normalizeRoutePattern, routeExportProblem, routeFileProblem, SPECIAL_ROUTE_FILES } from './routes'
-import { emitStaticNotFoundPages, exportStatic } from './static'
+import { emitStaticNotFoundPages, exportStatic, normalizeAssetPrefix } from './static'
 import { findUnknownStatusPages } from './status-pages'
 import { consolidateStylesheets } from './style-bundles'
 
@@ -175,7 +175,7 @@ export async function build(options: BuildOptions): Promise<BuildManifest> {
   const stageSuffix = processSuffix()
   const stageDir = stageDirFor(finalOutDir, stageSuffix)
   const outDir = options.static ? join(cacheBaseDir, `${STATIC_STAGE_PREFIX}${stageSuffix}`) : stageDir
-  const assetPrefix = (options.assetPrefix ?? fileConfig.assetPrefix ?? '/_pru').replace(/\/$/, '')
+  const assetPrefix = normalizeAssetPrefix(options.assetPrefix ?? fileConfig.assetPrefix ?? '/_pru')
   assertOwnOutDir(root, finalOutDir, assetPrefix)
   removeStaleStages(finalOutDir)
   removeDeadProcessDirs(cacheBaseDir, STATIC_STAGE_PREFIX)
@@ -194,28 +194,9 @@ export async function build(options: BuildOptions): Promise<BuildManifest> {
 
   try {
     return await runWithAppContext(appCtx, () => runBuild({
-      options,
-      root,
-      plugins: resolvePlugins(options.plugins ?? fileConfig.plugins),
-      routesDir,
-      publicDir,
-      finalOutDir,
-      stageDir,
-      outDir,
-      stageSuffix,
-      assetPrefix,
-      site,
-      lang: options.lang ?? fileConfig.lang,
-      budget: resolveBudget(options.maxJs, fileConfig.budget),
-      defaultPort: fileConfig.port,
-      compliance: fileConfig.compliance,
-      consentMaxAge: fileConfig.consent?.maxAge,
-      autoPrerender: options.autoPrerender ?? fileConfig.autoPrerender ?? false,
-      minify: options.minify ?? true,
-      isDev,
-      nodeEnv: effectiveNodeEnv,
-      appCtx,
-      publicFiles,
+      options, root, plugins: resolvePlugins(options.plugins ?? fileConfig.plugins), routesDir, publicDir, finalOutDir, stageDir, outDir, stageSuffix, assetPrefix, site,
+      lang: options.lang ?? fileConfig.lang, budget: resolveBudget(options.maxJs, fileConfig.budget), defaultPort: fileConfig.port, compliance: fileConfig.compliance,
+      consentMaxAge: fileConfig.consent?.maxAge, autoPrerender: options.autoPrerender ?? fileConfig.autoPrerender ?? false, minify: options.minify ?? true, isDev, nodeEnv: effectiveNodeEnv, appCtx, publicFiles,
     }))
   }
   finally {
@@ -369,15 +350,33 @@ function copyPublicFiles(publicDir: string, outPublicDir: string, publicFiles: P
   }
 }
 
-function collectNonEmptyClientAssets(clientDir: string, assetFiles: readonly string[]): { assets: string[], builtClientAssets: Set<string> } {
+function collectNonEmptyClientAssets(
+  clientDir: string,
+  assetPrefix: string,
+  client: { assetFiles: readonly string[], srcCssToUrl: Map<string, string>, islandCssUrl: Map<string, string>, styleUrls: string[] },
+): { assets: string[], builtClientAssets: Set<string> } {
   const assets: string[] = []
-  for (const rel of assetFiles) {
+  const dropped = new Set<string>()
+  for (const rel of client.assetFiles) {
     const abs = join(clientDir, rel)
     const size = fileSize(abs)
-    if (size === 0)
-      rmSync(abs, { force: true })
-    else if (size !== undefined)
+    if (size === 0 || size === undefined) {
+      if (size === 0)
+        rmSync(abs, { force: true })
+      dropped.add(`${assetPrefix}/${rel}`)
+    }
+    else {
       assets.push(rel)
+    }
+  }
+  if (dropped.size > 0) {
+    for (const map of [client.srcCssToUrl, client.islandCssUrl]) {
+      for (const [k, url] of map) {
+        if (dropped.has(url))
+          map.delete(k)
+      }
+    }
+    client.styleUrls = client.styleUrls.filter(url => !dropped.has(url))
   }
   return { assets, builtClientAssets: new Set(assets) }
 }
@@ -475,7 +474,7 @@ async function runBuild(run: BuildRun): Promise<BuildManifest> {
   if (options.cache !== undefined)
     refreshCacheWatches(options.cache, graph, [...pluginCssFiles, ...(hasConfigFile ? [configSrc] : [])])
 
-  const { assets, builtClientAssets } = collectNonEmptyClientAssets(clientDir, client.assetFiles)
+  const { assets, builtClientAssets } = collectNonEmptyClientAssets(clientDir, assetPrefix, client)
 
   const { routes, statusPages, globalStyles, routeSourceFiles, globalSourceFiles } = buildRouteEntries({
     graph, islands, islandChunks: client.islandChunks, srcCssToUrl: client.srcCssToUrl, islandCssUrl: client.islandCssUrl,

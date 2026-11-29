@@ -36,25 +36,27 @@ function extForContentType(contentType: string | null): string {
   return CONTENT_TYPE_EXT[mime] ?? ''
 }
 
-function assertSafePrerenderPath(raw: string, original: string): string {
+function assertSafePrerenderPath(raw: string, original: string, routeLabel: string): string {
   const decoded = decodeRequestPath(raw)
   if (decoded?.staticPath === undefined)
-    throw new Error(`prunelle build: unsafe or malformed prerender path "${original}".`)
+    throw new Error(`prunelle build: unsafe or malformed prerender path "${original}" from ${routeLabel}.`)
   if (decoded.staticPath.split('/').some(seg => seg === '..' || seg.includes('\\') || seg.includes('\0')))
-    throw new Error(`prunelle build: prerender path "${original}" escapes output directory.`)
+    throw new Error(`prunelle build: prerender path "${original}" from ${routeLabel} escapes output directory.`)
   return decoded.staticPath
 }
 
-function normalizePrerenderUrl(urlStr: string): string {
-  assertSafePrerenderPath(urlStr.split(/[?#]/, 1)[0] ?? '', urlStr)
+function normalizePrerenderUrl(urlStr: string, routeLabel: string): string {
+  if (urlStr.includes('?') || urlStr.includes('#'))
+    throw new Error(`prunelle build: prerender path "${urlStr}" from ${routeLabel} cannot contain "?" or "#": percent-encode it (e.g. %3F or %23) or remove the query/hash.`)
+  assertSafePrerenderPath(urlStr, urlStr, routeLabel)
   let pathname: string
   try {
     pathname = new URL(urlStr, 'http://localhost').pathname
   }
   catch {
-    throw new Error(`prunelle build: invalid prerender path "${urlStr}".`)
+    throw new Error(`prunelle build: invalid prerender path "${urlStr}" from ${routeLabel}.`)
   }
-  const staticPath = assertSafePrerenderPath(pathname, urlStr)
+  const staticPath = assertSafePrerenderPath(pathname, urlStr, routeLabel)
   return staticPath.length > 1 && staticPath.endsWith('/') ? (staticPath.replace(TRAILING_SLASHES_RE, '') || '/') : staticPath
 }
 
@@ -107,11 +109,15 @@ export interface PrerenderOptions {
 
 const ROUTE_SOURCE_EXTENSIONS = ['.tsx', '.ts', '.jsx', '.js', '.mdx', '.md']
 
-// The source file of a built route module (`server/posts/[slug].js` is `src/routes/posts/[slug].tsx`), as messages name it.
+// The source file of a built route module (`server/posts/[slug].js` or `server/src/routes/posts/[slug].js` is `src/routes/posts/[slug].tsx`).
 function routeSource(options: PrerenderOptions, route: RouteManifestEntry): string {
-  const stem = join(options.routesDir, route.file.replace(/^server\//, '').replace(/\.js$/, ''))
-  const source = ROUTE_SOURCE_EXTENSIONS.map(ext => `${stem}${ext}`).find(file => existsSync(file))
-  return source === undefined ? route.file : relPosix(options.root, source)
+  const stripped = route.file.replace(/^server\//, '').replace(/\.js$/, '')
+  for (const base of [options.routesDir, options.root]) {
+    const source = ROUTE_SOURCE_EXTENSIONS.map(ext => `${join(base, stripped)}${ext}`).find(file => existsSync(file))
+    if (source !== undefined)
+      return relPosix(options.root, source)
+  }
+  return route.file
 }
 
 // The build fails through the CLI, which prints only the message: the page's own error and its stack go in it.
@@ -175,7 +181,8 @@ async function planRoutes(options: PrerenderOptions, modules: Record<string, unk
         urls = await runPluginHook(plugin, 'prerenderPaths', () => plugin.prerenderPaths!(urls, route))
     }
 
-    urls = [...new Set(urls.map(normalizePrerenderUrl))]
+    const routeLabel = `"${route.path}" (${routeSource(options, route)})`
+    urls = [...new Set(urls.map(u => normalizePrerenderUrl(u, routeLabel)))]
 
     if (urls.length === 0) {
       if (hasPathsFn)
@@ -205,6 +212,7 @@ export async function prerender(options: PrerenderOptions) {
   try {
     const routePlans = await planRoutes(options, entry?.modules)
     const allTasks = routePlans.flatMap(plan => plan.tasks)
+    const claimedFiles = new Map<string, { url: string, source: string }>()
     let nextIdx = 0
     let failed = false
     const runWorker = async (): Promise<void> => {
@@ -231,6 +239,14 @@ export async function prerender(options: PrerenderOptions) {
         }
         const ct = res.headers.get('content-type')
         const absOut = resolvePrerenderPath(prerenderDir, u, isStatic, ct)
+        const relOut = relPosix(isStatic ? prerenderDir : outDir, absOut)
+        const source = routeSource(options, task.route)
+        const prev = claimedFiles.get(absOut)
+        if (prev !== undefined) {
+          failed = true
+          throw new Error(`prunelle build: prerendered file "${relOut}" is written by both "${prev.url}" (${prev.source}) and "${u}" (${source}).`)
+        }
+        claimedFiles.set(absOut, { url: u, source })
         mkdirSync(dirname(absOut), { recursive: true })
         if ((ct ?? '').toLowerCase().includes('text/html')) {
           const html = await res.text()
@@ -250,7 +266,7 @@ export async function prerender(options: PrerenderOptions) {
         else {
           writeFileSync(absOut, new Uint8Array(await res.arrayBuffer()))
         }
-        task.relOut = relPosix(isStatic ? prerenderDir : outDir, absOut)
+        task.relOut = relOut
       }
     }
 

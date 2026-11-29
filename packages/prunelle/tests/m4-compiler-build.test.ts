@@ -1,5 +1,9 @@
-import { describe, expect, test } from 'bun:test'
+import { afterAll, describe, expect, test } from 'bun:test'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Window } from 'happy-dom'
+import { build } from '../src/build/index'
 import { compileDom } from '../src/compiler/dom'
 import { compileSsr } from '../src/compiler/ssr'
 import { setProp } from '../src/dom/attrs'
@@ -284,5 +288,93 @@ export function Newlines(val, preText, p) {
     expect(html).toContain('<pre id="pre-plain">abc</pre>')
     expect(html).toContain('<pre id="pre-dyn">\n\nline1\nline2</pre>')
     expect(html).toContain('<pre id="pre-code"><code>\nabc</code></pre>')
+  })
+})
+
+const tempDirs: string[] = []
+const repoRoot = join(import.meta.dir, '../../..')
+
+function makeAppDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  tempDirs.push(dir)
+  mkdirSync(join(dir, 'node_modules/@prunellejs'), { recursive: true })
+  symlinkSync(join(repoRoot, 'packages/prunelle'), join(dir, 'node_modules/prunelle'))
+  mkdirSync(join(dir, 'src/routes'), { recursive: true })
+  writeFileSync(join(dir, 'prunelle.config.ts'), `export default { lang: 'en', compliance: { legalNotice: false } }\n`)
+  return dir
+}
+
+afterAll(() => {
+  for (const d of tempDirs)
+    rmSync(d, { recursive: true, force: true })
+})
+
+describe('#180 build output edge configurations', () => {
+  test('1. empty or comment-only CSS file is deleted and its URL is dropped from manifest and route styles', async () => {
+    const dir = makeAppDir('prunelle-180-css-')
+    writeFileSync(join(dir, 'src/empty.css'), '/* nothing yet */\n')
+    writeFileSync(join(dir, 'src/real.css'), 'body { color: red; }\n')
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `
+import '../empty.css'
+import '../real.css'
+export default function Home() { return <main><h1>Hi</h1></main> }
+`)
+    const manifest = await build({ root: dir })
+    const route = manifest.routes.find(r => r.path === '/')!
+    expect(manifest.styles.some(u => u.includes('empty'))).toBe(false)
+    expect((route.styles ?? []).some(u => u.includes('empty'))).toBe(false)
+    // Every linked stylesheet actually exists in dist/client
+    for (const url of route.styles ?? []) {
+      const rel = url.replace(/^\/_pru\//, '')
+      expect(existsSync(join(dir, 'dist/client', rel))).toBe(true)
+    }
+    expect((route.styles ?? []).length).toBeGreaterThan(0)
+  })
+
+  test('2. assetPrefix rejects relative paths without a leading / or absolute URL', async () => {
+    const dir = makeAppDir('prunelle-180-prefix-')
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `export default function Home() { return <main><h1>Hi</h1></main> }\n`)
+    await expect(build({ root: dir, assetPrefix: 'assets' })).rejects.toThrow(/assetPrefix.*"assets".*\/|absolute URL/i)
+    await expect(build({ root: dir, assetPrefix: '' })).rejects.toThrow(/assetPrefix/i)
+    await expect(build({ root: dir, assetPrefix: '/assets?v=1' })).rejects.toThrow(/assetPrefix/i)
+  })
+
+  test('3. --static export with an absolute assetPrefix puts assets in dist/client/ instead of dist/https:/...', async () => {
+    const dir = makeAppDir('prunelle-180-static-cdn-')
+    writeFileSync(join(dir, 'src/site.css'), 'body { margin: 0; }\n')
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `
+import '../site.css'
+export default function Home() { return <main><h1>CDN</h1></main> }
+`)
+    await build({ root: dir, static: true, assetPrefix: 'https://cdn.example.com/_pru' })
+    expect(existsSync(join(dir, 'dist/https:'))).toBe(false)
+    expect(existsSync(join(dir, 'dist/client'))).toBe(true)
+    expect(readdirSync(join(dir, 'dist/client')).some(f => f.endsWith('.css'))).toBe(true)
+  })
+
+  test('4. two prerendered routes mapping to the same output file fail the build naming both routes', async () => {
+    const dir = makeAppDir('prunelle-180-dup-prerender-')
+    writeFileSync(join(dir, 'src/routes/a.tsx'), `
+export const prerender = true
+export function GET() { return Response.json({ from: 'a' }) }
+`)
+    writeFileSync(join(dir, 'src/routes/a.json.tsx'), `
+export const prerender = true
+export function GET() { return Response.json({ from: 'a.json' }) }
+`)
+    await expect(build({ root: dir })).rejects.toThrow(/prerendered\/a\.json.*\/a.*\/a\.json|prerendered\/a\.json.*\/a\.json.*\/a/s)
+  })
+
+  test('5. paths() returning values containing ? or # fails naming the route, and %2F also names the route', async () => {
+    for (const bad of ['/tags/c#', '/tags/q?x', '/tags/a%2Fb']) {
+      const dir = makeAppDir('prunelle-180-bad-paths-')
+      mkdirSync(join(dir, 'src/routes/tags'), { recursive: true })
+      writeFileSync(join(dir, 'src/routes/tags/[slug].tsx'), `
+export const prerender = true
+export function paths() { return [${JSON.stringify(bad)}] }
+export default function Tag() { return <main><h1>Tag</h1></main> }
+`)
+      await expect(build({ root: dir })).rejects.toThrow(/\/tags\/:slug.*src\/routes\/tags\/\[slug\]\.tsx/)
+    }
   })
 })
