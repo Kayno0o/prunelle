@@ -729,4 +729,42 @@ describe('a --static export tells its host the security headers and redirects', 
     await build({ root: server, minify: false, plugins: [seo({ redirects })] })
     expect(existsSync(join(server, 'dist/public/_redirects'))).toBe(false)
   })
+
+  it('skips non-3xx _redirects, keeps report-uri and sandbox CSP, and rejects unsafe redirect tokens (#293)', async () => {
+    const dir = appWith({
+      'public/_redirects': [
+        '/app /index.html 200',
+        '/gone /410.html 410',
+        '/ok /target 307',
+        '/temp /dest 303!',
+        '/semi /bad;evil 301',
+        '/brace/{x} /b 301',
+        '/close /b}c 301',
+        '/quote /"evil" 301',
+        '/var /$uri 301',
+      ].join('\n'),
+      'prunelle.config.ts': `export default { security: { csp: "default-src 'self'; frame-ancestors 'none'; report-uri /csp-report; sandbox allow-scripts" } }`,
+    })
+    await build({ root: dir, static: true, minify: false })
+
+    const headers = read(dir, '_headers')
+    const caddy = read(dir, 'prunelle.caddy')
+    const nginx = read(dir, 'prunelle.nginx.conf')
+
+    for (const file of [headers, caddy, nginx]) {
+      expect(file).toContain('frame-ancestors \'none\'')
+      expect(file).toContain('report-uri /csp-report')
+      expect(file).toContain('sandbox allow-scripts')
+    }
+
+    expect(caddy).toContain('redir /ok /target 307\n')
+    expect(caddy).toContain('redir /temp /dest 303\n')
+    expect(nginx).toContain('location = /ok { return 307 /target; }\n')
+    expect(nginx).toContain('location = /temp { return 303 /dest; }\n')
+
+    for (const forbidden of ['/app', '/gone', '200', '410', '/semi', '/brace', '/close', '/quote', '/var', '$uri']) {
+      expect(caddy).not.toContain(forbidden)
+      expect(nginx).not.toContain(forbidden)
+    }
+  })
 })

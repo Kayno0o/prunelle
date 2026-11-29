@@ -104,9 +104,9 @@ Browsers ignore `frame-ancestors`, `report-uri`, and `sandbox` inside `<meta>` t
 - `prunelle.caddy`: directives for a Caddy site block, `import /path/to/dist/prunelle.caddy`.
 - `prunelle.nginx.conf`: `add_header` lines for an nginx `server` block, `include /path/to/dist/prunelle.nginx.conf;`.
 
-They carry `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy`, `Strict-Transport-Security` (on HTTPS) and a `Content-Security-Policy` of the directives a page's own policy does not set (`frame-ancestors`, `base-uri`, `form-action`, `object-src`). A `_headers` file in `public/` is kept as it is.
+They carry `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy`, `Strict-Transport-Security` (on HTTPS) and a `Content-Security-Policy` of the directives a page's own policy does not set (`frame-ancestors`, `base-uri`, `form-action`, `object-src`, `report-uri`, `sandbox`). A `_headers` file in `public/` is kept as it is.
 
-The rules of `dist/_redirects` (`from to [status]`, one per line; the `redirects` of `@prunellejs/seo` are written there, and a file in `public/` is read too) become `redir` lines in the Caddy snippet and `location = ... { return ...; }` blocks in the nginx one. A source with `*` or `:` is left to `_redirects`, which Netlify and Cloudflare Pages read themselves. The snippets are served like any file of `dist/`.
+The 3xx redirect rules of `dist/_redirects` (`from to [status]`, one per line; the `redirects` of `@prunellejs/seo` are written there, and a file in `public/` is read too) become `redir` lines in the Caddy snippet and `location = ... { return ...; }` blocks in the nginx one. Non-3xx rewrites/status codes and sources with `*` or `:` are left to `_redirects`, which Netlify and Cloudflare Pages read themselves. The snippets are served like any file of `dist/`.
 
 `prunelle start` also serves a `--static` export directly from an in-memory file index (`17.1 µs` per `200`, `2.0 µs` per `304`), with `ETag`, `304`, `HEAD`, and automatic pickup of new static builds without restart.
 
