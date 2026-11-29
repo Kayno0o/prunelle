@@ -34,6 +34,20 @@ a:not([data-ui]) {
   text-underline-offset: 4px;
 }
 
+.skip-link {
+  position: absolute;
+  inset-inline-start: var(--gutter);
+  top: -6rem;
+  z-index: 100;
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 2.75rem;
+  padding: 0 1rem;
+  background: var(--ui-paper);
+  border: 1px solid var(--ui-line);
+}
+.skip-link:focus { top: 1rem; }
+
 a:not([data-ui]):focus-visible,
 summary:focus-visible {
   outline: 2px solid var(--ui-accent);

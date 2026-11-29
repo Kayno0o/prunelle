@@ -69,7 +69,7 @@ export default function HomePage() {
       </Head>
       <RunningHead left="A web framework for Bun" right={`Version ${pkg.version}`} />
 
-      <main class="title-page">
+      <div class="title-page">
         <div>
           <p class="kicker">
             {`prunelle ${pkg.version} · `}
@@ -117,7 +117,7 @@ export default function HomePage() {
             </ol>
           </nav>
         </div>
-      </main>
+      </div>
 
       <section class="pillars" aria-label="Core principles">
         <ol>

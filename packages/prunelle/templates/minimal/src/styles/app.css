@@ -20,3 +20,13 @@ button {
   cursor: pointer;
 }
 button:hover { background: #f3f4f6; }
+.site-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  max-width: 44rem;
+  margin: 0 auto 2rem;
+  padding: 0.5rem 1.5rem 0;
+  border-top: 1px solid #e5e7eb;
+}
+.site-footer a { display: inline-flex; align-items: center; min-height: 2.75rem; color: #4b5563; }

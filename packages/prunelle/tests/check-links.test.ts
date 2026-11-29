@@ -1,7 +1,7 @@
 import type { ModuleAnalysis } from '../src/compiler/analyze'
 import type { PrunelleConfig, PrunellePlugin } from '../src/plugins/index'
 import { afterAll, describe, expect, it } from 'bun:test'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { createAuth } from '../../plugin-auth/src/index'
@@ -11,6 +11,7 @@ import { seo } from '../../plugin-seo/src/index'
 import { isNotSourceDir, isTsFile, walkFiles, walkRoutes } from '../src/build/files'
 import { ModuleGraph } from '../src/build/graph'
 import { checkAppLinks } from '../src/cli/check-links'
+import { scaffoldProject } from '../src/cli/new'
 import { analyzeModule } from '../src/compiler/analyze'
 import { definePlugin, loadConfig, resolvePlugins } from '../src/plugins/index'
 import { linkWorkspacePackages } from './link-workspace'
@@ -507,14 +508,10 @@ export const posts = defineCollection({ dir: 'content/posts' })
   })
 
   it('produces zero false positives on all 4 prunelle new templates', async () => {
-    const prunellePkgDir = resolve(import.meta.dir, '..')
-    const templatesDir = join(prunellePkgDir, 'templates')
-    const sharedDir = join(templatesDir, '_shared')
     for (const name of ['minimal', 'app', 'blog', 'fullstack'] as const) {
       const dir = mkdtempSync(join(tmpdir(), `prunelle-tpl-links-${name}-`))
       TEMP_ROOTS.push(dir)
-      cpSync(sharedDir, dir, { recursive: true })
-      cpSync(join(templatesDir, name), dir, { recursive: true })
+      scaffoldProject(dir, { template: name })
       linkWorkspacePackages(dir)
       const warnings = await runCheckLinksFromConfig(dir)
       expect(warnings, `template "${name}" should have 0 broken link warnings`).toEqual([])

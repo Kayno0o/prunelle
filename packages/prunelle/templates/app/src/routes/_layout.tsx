@@ -10,6 +10,7 @@ export default function Layout({ children, locals }: LayoutProps) {
       <Head>
         <title>__APP_NAME__</title>
       </Head>
+      <a href="#main" class="skip-link">Skip to content</a>
       <div class="wrap">
         <header data-layout="split" class="site-header">
           <a href="/" class="site-brand">__APP_NAME__</a>
@@ -24,11 +25,12 @@ export default function Layout({ children, locals }: LayoutProps) {
               )
             : <Button href="/login" variant="outline" size="sm">Sign in</Button>}
         </header>
-        <main>{children}</main>
+        <main id="main">{children}</main>
         <footer class="site-footer">
           <Cluster>
             <a href="/legal">Legal notice</a>
             <a href="/privacy">Privacy</a>
+            <a href="/accessibilite" lang="fr">Accessibilité : non conforme</a>
           </Cluster>
         </footer>
       </div>

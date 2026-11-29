@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import type { A11yAuditReport } from '../src/a11y/index'
 import { a11y, auditAccessibility, draftAccessibilityStatement, formatA11yReport, inferComplianceStatus, rgaaCriteriaForAxeRule } from '../src/a11y/index'
 import { build } from '../src/build/index'
 import { checkProject } from '../src/cli/check'
@@ -353,6 +354,15 @@ describe('accessibility statement from a recorded manual audit (#106)', () => {
       writeFileSync(join(dir, 'src/routes/_layout.tsx'), layout)
     return dir
   }
+  const auditOf = (routes: string[]): A11yAuditReport => ({
+    root: '/app',
+    auditedAt: '2026-03-31T00:00:00.000Z',
+    tags: ['wcag2a'],
+    routes: routes.map(route => ({ route, url: `http://127.0.0.1${route}`, violations: [], passes: 12, incomplete: 0, toCheck: [], pageErrors: [] })),
+    totalViolations: 0,
+    totalNodes: 0,
+    ok: true,
+  })
   const statementWarnings = async (dir: string): Promise<string[]> =>
     (await checkProject(dir, { skipTypecheck: true })).warnings.filter(w => w.includes('rgaa/accessibility-statement'))
 
@@ -392,15 +402,34 @@ describe('accessibility statement from a recorded manual audit (#106)', () => {
     expect(full.content).toContain('est <strong>totalement conforme</strong> avec le référentiel général d\'amélioration de l\'accessibilité (RGAA), version 4.1.2.')
   })
 
+  it('claims no automated result before an audit ran, and asks for the audited pages (#107)', () => {
+    const none = draftAccessibilityStatement({ root: '/app', write: false }).content
+    expect(none).toContain('<p>Aucun audit automatisé n\'a encore été réalisé.</p>')
+    expect(none).toContain('<p>Aucun audit n\'a encore été réalisé : les non-conformités ne sont pas encore connues.</p>')
+    expect(none).toContain('<li>[à compléter : pages de l\'échantillon audité]</li>')
+    expect(none).toContain('<li>[à compléter : navigateurs et technologies d\'assistance de l\'audit]</li>')
+    expect(none).toContain('<p>Aucun audit de conformité manuel RGAA 4.1.2 n\'a encore été réalisé.</p>')
+    expect(none).not.toContain('a porté sur')
+    expect(none).not.toContain('Playwright')
+    expect(none).not.toContain('TODO : lister')
+    const audited = draftAccessibilityStatement({ root: '/app', write: false, report: auditOf(['/', '/contact']) }).content
+    expect(audited).toContain('a porté sur <strong>2</strong> pages et a relevé{\' \'}')
+    expect(audited).toContain('Aucune non-conformité n\'a été détectée par l\'audit automatisé axe-core.')
+    expect(audited).toContain('<li><code>/contact</code> (0 violation automatisée)</li>')
+    expect(audited).toContain('<li>Navigateur : Chromium (headless via Playwright)</li>')
+    expect(audited).toContain('seules les vérifications automatisées ci-dessus ont été menées.</p>')
+    expect(audited).not.toContain('[à compléter : pages')
+  })
+
   it('opens <main> only when no layout above the page renders one', () => {
     const withMain = statementApp('export default function Layout(props: { children?: unknown }) {\n  return <main id="content">{props.children}</main>\n}\n')
     const nested = draftAccessibilityStatement({ root: withMain, outPath: 'src/routes/aide/accessibilite.tsx', write: false }).content
-    expect(nested).toContain('      <article>\n        <h1>')
+    expect(nested).toContain('      <article lang="fr">\n        <h1>')
     expect(nested).toContain('      </article>\n    </>')
-    expect(nested).not.toContain('<main>')
+    expect(nested).not.toContain('<main')
     const withoutMain = statementApp('export default function Layout(props: { children?: unknown }) {\n  return <div>{props.children}</div>\n}\n')
     const alone = draftAccessibilityStatement({ root: withoutMain, write: false }).content
-    expect(alone).toContain('      <main>\n        <h1>')
+    expect(alone).toContain('      <main lang="fr">\n        <h1>')
     expect(alone).toContain('      </main>\n    </>')
     rmSync(withMain, { recursive: true, force: true })
     rmSync(withoutMain, { recursive: true, force: true })
@@ -410,9 +439,9 @@ describe('accessibility statement from a recorded manual audit (#106)', () => {
     const dir = statementApp()
     draftAccessibilityStatement({ root: dir })
     expect(await statementWarnings(dir)).toEqual([
-      'src/routes/accessibilite.tsx:18:19: warning: [rgaa/accessibility-statement] The accessibility statement still holds "[à compléter ...]" placeholders: the RGAA requires it to name the publisher and the site it covers and to give a contact for accessibility feedback; replace every placeholder in src/routes/accessibilite.tsx.',
+      'src/routes/accessibilite.tsx:18:19: warning: [rgaa/accessibility-statement] The accessibility statement still holds "[à compléter ...]" placeholders: the RGAA requires it to name the publisher, the site it covers and the pages audited, and to give a contact for accessibility feedback; replace every placeholder in src/routes/accessibilite.tsx.',
     ])
-    draftAccessibilityStatement({ root: dir, organization: 'Mairie', siteUrl: 'https://mairie.fr', contactEmail: 'a11y@mairie.fr' })
+    draftAccessibilityStatement({ root: dir, organization: 'Mairie', siteUrl: 'https://mairie.fr', contactEmail: 'a11y@mairie.fr', report: auditOf(['/']) })
     expect(await statementWarnings(dir)).toEqual([])
     draftAccessibilityStatement({ root: dir })
     writeFileSync(join(dir, 'prunelle.config.ts'), `export default { compliance: { legalNotice: false, ignore: ['rgaa/accessibility-statement'] } }\n`)

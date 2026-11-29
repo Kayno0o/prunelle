@@ -15,7 +15,7 @@ export default async function BlogIndex() {
       {list.map(post => (
         <Card key={post.slug}>
           <CardHeader>
-            <a href={`/blog/${post.slug}`} class="post-link">{post.data.title}</a>
+            <h2 class="card-title"><a href={`/blog/${post.slug}`} class="post-link">{post.data.title}</a></h2>
           </CardHeader>
           <CardBody>
             <p class="post-desc">{post.data.description ?? ''}</p>

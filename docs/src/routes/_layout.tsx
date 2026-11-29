@@ -14,6 +14,7 @@ export default function Layout({ children, url }: { children: PrunelleChild, url
 
   return (
     <>
+      <a class="skip-link" href="#main">Skip to content</a>
       <header class="mast">
         <a class="brand" href="/">
           <Mark />
@@ -27,7 +28,7 @@ export default function Layout({ children, url }: { children: PrunelleChild, url
           <SearchIsland items={searchItems} />
         </nav>
       </header>
-      {children}
+      <main id="main">{children}</main>
       <footer class="colophon">
         <a class="brand" href="/">
           <Mark />

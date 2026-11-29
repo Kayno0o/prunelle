@@ -46,7 +46,7 @@ export default function GrammarsPage() {
       </Head>
       <RunningHead left="@prunellejs/ui" right="Grammars" />
 
-      <main class="plates">
+      <div class="plates">
         <Stack gap="2rem">
           <div>
             <h1>Same DOM. Six structurally different apps.</h1>
@@ -144,7 +144,7 @@ export default function GrammarsPage() {
             </Card>
           </Grid>
         </Stack>
-      </main>
+      </div>
     </>
   )
 }

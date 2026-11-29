@@ -98,6 +98,8 @@ function formatFrenchDate(date: Date): { iso: string, human: string } {
 }
 
 function renderNonConformities(report: A11yAuditReport | undefined): string {
+  if (report === undefined)
+    return '          <p>Aucun audit n\'a encore été réalisé : les non-conformités ne sont pas encore connues.</p>'
   const routesWithIssues = report?.routes.filter(r => r.violations.length > 0) ?? []
   if (routesWithIssues.length === 0) {
     return [
@@ -133,7 +135,7 @@ function renderAuditedRoutes(report: A11yAuditReport | undefined): string {
   if (routes.length === 0) {
     return [
       '          <ul>',
-      '            <li><code>/</code> — Page d\'accueil (TODO : lister l\'échantillon complet audité)</li>',
+      `            <li>${STATEMENT_PLACEHOLDER} : pages de l'échantillon audité]</li>`,
       '          </ul>',
     ].join('\n')
   }
@@ -150,6 +152,30 @@ function renderAuditedRoutes(report: A11yAuditReport | undefined): string {
   ].join('\n')
 }
 
+function automatedResultParagraph(report: A11yAuditReport | undefined, axeLabel: string): string {
+  if (report === undefined)
+    return '          <p>Aucun audit automatisé n\'a encore été réalisé.</p>'
+  const routeCount = report.routes.length
+  const violationCount = report.totalViolations
+  return [
+    '          <p>',
+    `            L'audit automatisé réalisé via <code>prunelle a11y</code> (${escapeJsxText(axeLabel)}, règles RGAA 4 d'axe-core et WCAG 2.1`,
+    `            niveaux A et AA) a porté sur <strong>${routeCount}</strong> page${routeCount === 1 ? '' : 's'} et a relevé{' '}`,
+    `            <strong>${violationCount}</strong> violation${violationCount === 1 ? '' : 's'} automatisée${violationCount === 1 ? '' : 's'}.`,
+    '          </p>',
+  ].join('\n')
+}
+
+function testEnvironmentItems(report: A11yAuditReport | undefined, axeLabel: string): string {
+  if (report === undefined)
+    return `            <li>${STATEMENT_PLACEHOLDER} : navigateurs et technologies d'assistance de l'audit]</li>`
+  return [
+    '            <li>Navigateur : Chromium (headless via Playwright)</li>',
+    `            <li>Moteur d'analyse : ${escapeJsxText(axeLabel)}</li>`,
+    '            {/* TODO: ajouter les combinaisons navigateur et lecteur d\'écran de l\'audit manuel (ex. Firefox + NVDA, Safari + VoiceOver) */}',
+  ].join('\n')
+}
+
 function buildStatusParagraph(status: ComplianceStatus, siteUrl: string, audit: ManualAudit | undefined): string {
   const reason = audit === undefined
     ? ' en l\'absence d\'audit de conformité RGAA 4.1.2'
@@ -161,7 +187,9 @@ function buildStatusParagraph(status: ComplianceStatus, siteUrl: string, audit: 
   ].join('\n')
 }
 
-function manualAuditParagraph(audit: ManualAudit | undefined): string {
+function manualAuditParagraph(audit: ManualAudit | undefined, automated: boolean): string {
+  if (audit === undefined && !automated)
+    return '          <p>Aucun audit de conformité manuel RGAA 4.1.2 n\'a encore été réalisé.</p>'
   if (audit === undefined)
     return '          <p>Aucun audit de conformité manuel RGAA 4.1.2 n\'a encore été réalisé : seules les vérifications automatisées ci-dessus ont été menées.</p>'
   const { iso, human } = formatFrenchDate(audit.date)
@@ -201,8 +229,6 @@ export function draftAccessibilityStatement(options: AccessibilityDeclarationOpt
   const siteUrl = options.siteUrl?.trim() || `${STATEMENT_PLACEHOLDER} : adresse du site]`
   const { iso, human } = formatFrenchDate(options.date ?? new Date())
   const axeLabel = options.report?.axeVersion ? `axe-core ${options.report.axeVersion}` : 'axe-core'
-  const routeCount = options.report?.routes.length ?? 0
-  const violationCount = options.report?.totalViolations ?? 0
   const wrapper = layoutRendersMain(root, dest) ? 'article' : 'main'
 
   const content = `// Brouillon de déclaration d'accessibilité RGAA 4.1.2 (Décret n° 2019-768) généré par \`prunelle a11y --draft\`.
@@ -219,7 +245,7 @@ export default function Accessibilite() {
       <Head>
         <title>Déclaration d'accessibilité</title>
       </Head>
-      <${wrapper}>
+      <${wrapper} lang="fr">
         <h1>Déclaration d'accessibilité</h1>
         <p>
           <strong>${escapeJsxText(org)}</strong> s'engage à rendre ses sites internet, intranet, extranet et ses progiciels
@@ -237,12 +263,8 @@ ${buildStatusParagraph(status, siteUrl, options.audit)}
 
         <section>
           <h2>Résultats des tests</h2>
-          <p>
-            L'audit automatisé réalisé via <code>prunelle a11y</code> (${escapeJsxText(axeLabel)}, règles RGAA 4 d'axe-core et WCAG 2.1
-            niveaux A et AA) a porté sur <strong>${routeCount}</strong> page${routeCount === 1 ? '' : 's'} et a relevé{' '}
-            <strong>${violationCount}</strong> violation${violationCount === 1 ? '' : 's'} automatisée${violationCount === 1 ? '' : 's'}.
-          </p>
-${manualAuditParagraph(options.audit)}
+${automatedResultParagraph(options.report, axeLabel)}
+${manualAuditParagraph(options.audit, options.report !== undefined)}
         </section>
 
         <section>
@@ -280,12 +302,10 @@ ${renderNonConformities(options.report)}
 
           <h3>Environnement de test</h3>
           <p>
-            Les vérifications automatisées de restitution de contenus ont été réalisées dans l'environnement suivant :
+            Les vérifications de restitution de contenus ont été réalisées dans l'environnement suivant :
           </p>
           <ul>
-            <li>Navigateur : Chromium (headless via Playwright)</li>
-            <li>Moteur d'analyse : ${escapeJsxText(axeLabel)}</li>
-            {/* TODO: ajouter les combinaisons navigateur et lecteur d'écran de l'audit manuel (ex. Firefox + NVDA, Safari + VoiceOver) */}
+${testEnvironmentItems(options.report, axeLabel)}
           </ul>
 
           <h3>Outils pour évaluer l'accessibilité</h3>

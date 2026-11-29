@@ -3,6 +3,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import pkg from '../../package.json' with { type: 'json' }
+import { draftAccessibilityStatement } from '../a11y/declaration'
 import { isNotSourceDir, relPosix, walkFiles } from '../build/files'
 
 export type ScaffoldTemplate = 'minimal' | 'fullstack' | 'blog' | 'app'
@@ -37,5 +38,7 @@ export function scaffoldProject(targetDir: string, options: ScaffoldOptions = {}
       written.push(rel)
     }
   }
+  // Drafted rather than copied, so it is dated on the day the app is made and never drifts from what `prunelle a11y --draft` writes.
+  written.push(draftAccessibilityStatement({ root }).relativePath)
   return { root, files: written }
 }
