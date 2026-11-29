@@ -64,7 +64,7 @@ jobs:
             exit 0
           fi
           if ! command -v npm >/dev/null 2>&1 || ! npm stage --help >/dev/null 2>&1; then
-            bun add -g npm@latest
+            bun add -g npm@12.2.2
             export PATH="$HOME/.bun/bin:$PATH"
           fi
           trap 'rm -f ~/.npmrc' EXIT
