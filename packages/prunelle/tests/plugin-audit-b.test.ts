@@ -440,6 +440,70 @@ describe('Cross-plugin audit part 2 (#3635): @prunellejs/live, @prunellejs/mail,
         dispose()
       })
     })
+
+    it('#289 enforces maxRetries on visibilitychange and online events', async () => {
+      await withLive(async ({ useLive }) => {
+        // 1. maxRetries: 0 never reconnects on visibilitychange or online
+        const { dispose: disposeZero } = await open(useLive, undefined, { maxRetries: 0 })
+        expect(FakeSource.all.length).toBe(1)
+        latest().fail()
+        document.dispatchEvent(new Event('visibilitychange'))
+        dispatchEvent(new Event('online'))
+        expect(FakeSource.all.length).toBe(1)
+        disposeZero()
+
+        // 2. A stream that never opened stops after 2 retries and ignores visibilitychange / online
+        FakeSource.all = []
+        const { root } = await import('../src/reactivity/index')
+        let disposeBroken!: () => void
+        root((d) => {
+          disposeBroken = d
+          useLive('/missing', undefined, { baseDelayMs: 1, maxDelayMs: 2 })
+        })
+        await Promise.resolve()
+        expect(FakeSource.all.length).toBe(1)
+        for (let i = 0; i < 3; i++) {
+          latest().fail()
+          await Bun.sleep(5)
+        }
+        expect(FakeSource.all.length).toBe(3)
+        document.dispatchEvent(new Event('visibilitychange'))
+        dispatchEvent(new Event('online'))
+        expect(FakeSource.all.length).toBe(3)
+        disposeBroken()
+      })
+    })
+
+    it('#289 caps backoff exponent so baseDelayMs: 0 never produces NaN delay after many retries', async () => {
+      await withLive(async ({ useLive }) => {
+        const delays: number[] = []
+        const callbacks: Array<() => void> = []
+        const origSetTimeout = globalThis.setTimeout
+        const origClearTimeout = globalThis.clearTimeout
+        globalThis.setTimeout = ((fn: () => void, ms: number) => {
+          delays.push(ms)
+          callbacks.push(fn)
+          return callbacks.length as unknown as ReturnType<typeof setTimeout>
+        }) as typeof setTimeout
+        globalThis.clearTimeout = (() => {}) as typeof clearTimeout
+        try {
+          Math.random = () => 0.5
+          const { dispose } = await open(useLive, undefined, { baseDelayMs: 0, maxDelayMs: 1_000 })
+          // Exceed 1024 consecutive retries (where 2 ** 1024 overflows to Infinity -> 0 * Infinity = NaN)
+          for (let i = 0; i < 1030; i++) {
+            latest().fail()
+            callbacks.pop()?.()
+          }
+          dispose()
+        }
+        finally {
+          globalThis.setTimeout = origSetTimeout
+          globalThis.clearTimeout = origClearTimeout
+        }
+        expect(delays.length).toBe(1030)
+        expect(delays.every(d => Number.isFinite(d) && d === 0)).toBe(true)
+      })
+    })
   })
 
   describe('@prunellejs/mail', () => {

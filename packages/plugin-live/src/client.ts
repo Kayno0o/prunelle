@@ -40,6 +40,7 @@ export function useLive<TMessage>(
   let attempt = 0
   let hasOpened = false
   let manuallyClosed = false
+  let exhausted = false
 
   const clearReconnectTimer = () => {
     if (reconnectTimer !== undefined) {
@@ -48,9 +49,14 @@ export function useLive<TMessage>(
     }
   }
 
+  const detachWake = () => {
+    removeEventListener('online', wake)
+    document.removeEventListener('visibilitychange', wake)
+  }
+
   // A closed connection the app did not close reconnects now; a hidden page waits until it is shown.
   const wake = () => {
-    if (source !== undefined || document.hidden)
+    if (source !== undefined || document.hidden || manuallyClosed || exhausted)
       return
     connect()
   }
@@ -61,15 +67,18 @@ export function useLive<TMessage>(
     source?.close()
     source = undefined
     status.value = 'closed'
-    removeEventListener('online', wake)
-    document.removeEventListener('visibilitychange', wake)
+    detachWake()
   }
 
   const scheduleReconnect = () => {
     const maxRetries = options?.maxRetries ?? (hasOpened ? Infinity : DEFAULT_INITIAL_MAX_RETRIES)
-    if (attempt >= maxRetries)
+    if (attempt >= maxRetries) {
+      exhausted = true
+      detachWake()
       return
-    const cap = Math.min(options?.maxDelayMs ?? DEFAULT_MAX_DELAY_MS, (options?.baseDelayMs ?? DEFAULT_BASE_DELAY_MS) * 2 ** attempt++)
+    }
+    const exp = Math.min(attempt++, 30)
+    const cap = Math.min(options?.maxDelayMs ?? DEFAULT_MAX_DELAY_MS, (options?.baseDelayMs ?? DEFAULT_BASE_DELAY_MS) * 2 ** exp)
     reconnectTimer = setTimeout(() => {
       reconnectTimer = undefined
       wake()
@@ -133,6 +142,7 @@ export function useLive<TMessage>(
 
   onMount(() => {
     manuallyClosed = false
+    exhausted = false
     addEventListener('online', wake)
     document.addEventListener('visibilitychange', wake)
     connect()
