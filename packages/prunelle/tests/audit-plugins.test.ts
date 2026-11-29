@@ -763,6 +763,7 @@ Safe **bold** and [good link](https://example.com) and ![ok](/img/a.png).
       const pkgDir = join(workDir, 'packages/sample')
       mkdirSync(mockBin, { recursive: true })
       mkdirSync(pkgDir, { recursive: true })
+      writeFileSync(join(workDir, 'LICENSE'), 'MIT License\n')
 
       writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({
         name: '@prunellejs/sample',
@@ -820,6 +821,49 @@ exit 0
         stderr: 'pipe',
       })
       expect(okProc.exitCode).toBe(0)
+    })
+
+    // #137: MIT asks for the notice in every copy, and npm takes a package's LICENSE into its tarball.
+    it('packs and publishes each package with the root LICENSE, and leaves none behind (#137)', () => {
+      const workDir = makeTemp('prunelle-publish-licence-')
+      const mockBin = join(workDir, 'bin')
+      const pkgDir = join(workDir, 'packages/sample')
+      mkdirSync(mockBin, { recursive: true })
+      mkdirSync(pkgDir, { recursive: true })
+      writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: '@prunellejs/sample', version: '0.1.0' }))
+      // The mock records the LICENSE it finds beside package.json when it packs or publishes, and fails when FAIL is set.
+      writeFileSync(join(mockBin, 'bun'), `#!/bin/sh
+[ "$1 $2" = "pm view" ] && exit 1
+cat LICENSE >> "${workDir}/seen" 2>/dev/null || echo none >> "${workDir}/seen"
+[ -n "\${FAIL:-}" ] && exit 1
+if [ "$1 $2" = "pm pack" ]; then
+  while [ $# -gt 0 ]; do [ "$1" = "--filename" ] && touch "$2"; shift; done
+fi
+exit 0
+`)
+      writeFileSync(join(mockBin, 'npm'), '#!/bin/sh\nexit 0\n')
+      chmodSync(join(mockBin, 'bun'), 0o755)
+      chmodSync(join(mockBin, 'npm'), 0o755)
+      const run = (args: string[], env: Record<string, string> = {}): { code: number, out: string, seen: string } => {
+        rmSync(join(workDir, 'seen'), { force: true })
+        const proc = Bun.spawnSync(['sh', join(REPO_ROOT, 'scripts/publish-packages.sh'), ...args], {
+          cwd: workDir,
+          env: { ...process.env, ...env, PATH: `${mockBin}:${process.env.PATH ?? ''}` },
+          stdout: 'pipe',
+          stderr: 'pipe',
+        })
+        return { code: proc.exitCode, out: proc.stdout.toString(), seen: existsSync(join(workDir, 'seen')) ? readFileSync(join(workDir, 'seen'), 'utf8') : '' }
+      }
+
+      expect(run(['https://registry.example.test/'])).toEqual({ code: 1, out: `No LICENSE in ${workDir}: run this from the repository root\n`, seen: '' })
+
+      writeFileSync(join(workDir, 'LICENSE'), 'MIT License\nCopyright (c) 2026 Test\n')
+      expect(run(['https://registry.example.test/'])).toMatchObject({ code: 0, seen: 'MIT License\nCopyright (c) 2026 Test\n' })
+      expect(existsSync(join(pkgDir, 'LICENSE'))).toBe(false)
+      expect(run(['--stage', 'https://registry.example.test/'])).toMatchObject({ code: 0, seen: 'MIT License\nCopyright (c) 2026 Test\n' })
+      expect(existsSync(join(pkgDir, 'LICENSE'))).toBe(false)
+      expect(run(['https://registry.example.test/'], { FAIL: '1' }).code).toBe(1)
+      expect(existsSync(join(pkgDir, 'LICENSE'))).toBe(false)
     })
   })
 })

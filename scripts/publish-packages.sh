@@ -4,6 +4,7 @@
 # With --stage, tarballs are packed by bun and submitted via `npm stage publish`
 # for stage-only npm tokens (E_STAGE_REQUIRED).
 # Versions already present on the registry are skipped so reruns are idempotent.
+# Each tarball carries the root LICENSE, as MIT asks of every copy: it is copied into the package for the publish only.
 set -eu
 
 stage=false
@@ -13,6 +14,12 @@ if [ "${1:-}" = "--stage" ]; then
 fi
 
 registry="$1"
+
+license="$PWD/LICENSE"
+if [ ! -f "$license" ]; then
+  echo "No LICENSE in $PWD: run this from the repository root"
+  exit 1
+fi
 
 wrong=$(cat .npmrc packages/*/.npmrc 2>/dev/null | grep '^@prunellejs:registry=' | grep -vxF "@prunellejs:registry=$registry" || true)
 if [ -n "$wrong" ]; then
@@ -67,6 +74,10 @@ for dir in packages/*/; do
   (
     set -eu
     cd "$dir"
-    publish
+    cp "$license" LICENSE
+    status=0
+    publish || status=$?
+    rm -f LICENSE
+    exit "$status"
   )
 done
