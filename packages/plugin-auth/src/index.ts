@@ -17,6 +17,7 @@ import type {
   OrgInvitation,
   OrgMembership,
   PasskeySummary,
+  PruneOptions,
   PublicUser,
   UserExport,
   UserOrgSummary,
@@ -77,6 +78,7 @@ export type {
   OrgMembership,
   PasskeyRecord,
   PasskeySummary,
+  PruneOptions,
   PublicUser,
   RecoveryCodeRecord,
   TokenKind,
@@ -151,6 +153,8 @@ export interface AuthOptions<TUser extends AuthUser = AuthUser> {
   renewalIntervalSeconds?: number | undefined
   /** Magic-link / verification token lifetime in seconds (default: 15 minutes). */
   tokenTtlSeconds?: number | undefined
+  /** Seconds a sign-up whose email was never verified is kept before the prune deletes it with its data (default: 7 days; `false` keeps it). Applies only while `requireEmailVerification` is on. */
+  unverifiedTtlSeconds?: number | false | undefined
   /** Minimum password length (default: 12, aligned with CNIL guidance). */
   minPasswordLength?: number | undefined
   /** Maximum password length in characters / UTF-8 bytes before Argon2id hashing (default: 1024). */
@@ -259,7 +263,21 @@ export interface Auth<TUser extends AuthUser = AuthUser> extends PrunellePlugin 
   dispose(): void
 }
 
+const NO_MAILER = '`requireEmailVerification` is on but no mailer is set, so no sign-up can ever be verified: pass `mailer` (`createMailer()` from `@prunellejs/mail`) or `sendMail`, or set `requireEmailVerification: false`.'
+const DEFAULT_UNVERIFIED_TTL_SECONDS = 7 * 24 * 60 * 60
+
+function unverifiedPruneOptions(ttlSeconds: number | false | undefined, requireEmailVerification: boolean): () => PruneOptions | undefined {
+  if (!requireEmailVerification || ttlSeconds === false)
+    return () => undefined
+  const ttlMs = (ttlSeconds ?? DEFAULT_UNVERIFIED_TTL_SECONDS) * 1000
+  return () => ({ unverifiedCreatedBefore: Date.now() - ttlMs })
+}
+
 const STORE_IN_MEMORY = '`store` keeps accounts and sessions in memory, so a restart signs everyone out and loses every account: pass `store: sqliteAuthStore(\'data/auth.db\')` from `@prunellejs/auth/sqlite`, or your own `AuthStore`.'
+
+function isSecureRequest(ctx: RequestContext, trustProxy: Parameters<typeof isHttpsRequest>[1]): boolean {
+  return ctx.url.protocol === 'https:' || isHttpsRequest(ctx.request, trustProxy) || nodeEnv() === 'production'
+}
 
 function resolveSecret(optionSecret: string | undefined): string {
   if (optionSecret !== undefined && optionSecret.trim().length === 0)
@@ -300,13 +318,11 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
   let trustProxy = options.trustProxy ?? false
 
   const pruneIntervalMs = options.pruneIntervalMs === false ? undefined : (options.pruneIntervalMs ?? DEFAULT_PRUNE_INTERVAL_MS)
+  const pruneOptions = unverifiedPruneOptions(options.unverifiedTtlSeconds, requireEmailVerification)
   const providers = new Map<string, OAuthProvider>((options.providers ?? []).map(p => [p.id, p]))
   const messages = authFormMessages(minPasswordLength, maxPasswordLength)
 
-  const isSecureCookie = (ctx: RequestContext): boolean =>
-    ctx.url.protocol === 'https:'
-    || isHttpsRequest(ctx.request, trustProxy)
-    || nodeEnv() === 'production'
+  const isSecureCookie = (ctx: RequestContext): boolean => isSecureRequest(ctx, trustProxy)
 
   const sessions = createSessionManager({
     store,
@@ -354,7 +370,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
       return undefined
     const timer = setInterval(() => {
       try {
-        void Promise.resolve(store.pruneExpired?.()).catch(() => {})
+        void Promise.resolve(store.pruneExpired?.(pruneOptions())).catch(() => {})
         sessions.sweepRenewedAt()
         passkeys.pruneChallenges()
       }
@@ -491,7 +507,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
     name: '@prunellejs/auth',
     enforce: 'pre',
     providesLocals: ['user', 'session', 'org', 'orgMembership'],
-    requires: () => isKeptInMemory(store) ? [STORE_IN_MEMORY] : [],
+    requires: () => [...(isKeptInMemory(store) ? [STORE_IN_MEMORY] : []), ...(requireEmailVerification && deliverMail === undefined ? [NO_MAILER] : [])],
     server(api) {
       if (options.trustProxy === undefined)
         trustProxy = api.trustProxy
@@ -564,7 +580,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
     exportUser: async userId => await sessions.observeAsync(store.exportUser(userId)),
     deleteUser: async (userId) => { await sessions.observeAsync(store.deleteUser(userId)) },
     async pruneExpired() {
-      await store.pruneExpired?.()
+      await store.pruneExpired?.(pruneOptions())
       sessions.sweepRenewedAt()
       passkeys.pruneChallenges()
     },

@@ -12,6 +12,7 @@
   "dependencies": {
     "prunelle": "__PRUNELLE_VERSION__",
     "@prunellejs/auth": "__PRUNELLE_VERSION__",
+    "@prunellejs/mail": "__PRUNELLE_VERSION__",
     "@prunellejs/ui": "__PRUNELLE_VERSION__"
   },
   "devDependencies": {

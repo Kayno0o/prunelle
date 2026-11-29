@@ -374,15 +374,19 @@ describe('Milestone 4: prunelle new scaffolder & prunelle check validator', () =
       const { files } = scaffoldProject(dir, { template })
       linkPrunelle(dir)
 
-      // The legal notice, and the app template's privacy notice, ship with placeholders only their publisher can fill in, so a fresh app warns about them and nothing else.
+      // The legal notice, and the app template's privacy notice, ship with placeholders only their publisher can fill in, and the app template's mail server is the publisher's to set, so a fresh app warns about them and nothing else.
       const checked = await checkProject(dir, { skipTypecheck: true })
       expect(checked).toMatchObject({ ok: true, errors: [] })
-      expect(checked.warnings).toHaveLength(template === 'app' ? 2 : 1)
+      expect(checked.warnings).toHaveLength(template === 'app' ? 4 : 1)
       expect(checked.warnings[0]).toStartWith('src/routes/legal.tsx:13:')
       expect(checked.warnings[0]).toContain('[lcen/legal-notice]')
       if (template === 'app') {
         expect(checked.warnings[1]).toStartWith('src/routes/privacy.tsx:13:')
         expect(checked.warnings[1]).toContain('[rgpd/privacy-notice]')
+        expect(checked.warnings.slice(2)).toEqual([
+          'prunelle.config.ts:1:1: warning: @prunellejs/mail: no transport, so every send() throws: set `MAIL_URL` or `RESEND_API_KEY`, or pass `transport` to `createMailer()` (`optional: true` drops mail instead). (a production start refuses until it is set)',
+          'prunelle.config.ts:1:1: warning: @prunellejs/mail: no sender, so mail goes out from noreply@localhost: set `MAIL_FROM`, or pass `from` to `createMailer()`. (a production start refuses until it is set)',
+        ])
       }
       expect((await build({ root: dir })).routes.map(r => r.path)).toContain('/')
       const json = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { name: string, scripts: Record<string, string>, dependencies: Record<string, string>, devDependencies: Record<string, string> }

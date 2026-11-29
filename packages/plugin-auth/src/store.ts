@@ -88,8 +88,13 @@ export interface AuthStore<TUser extends AuthUser = AuthUser> extends AuthStoreE
   createToken(token: VerificationToken): void | Promise<void>
   consumeToken(tokenHash: string, kind: TokenKind): VerificationToken | undefined | Promise<VerificationToken | undefined>
 
-  pruneExpired(): void | Promise<void>
+  pruneExpired(options?: PruneOptions): void | Promise<void>
   close?(): void | Promise<void>
+}
+
+export interface PruneOptions {
+  /** Also delete every user whose email was never verified and who was created before this time (ms), with all their data. */
+  unverifiedCreatedBefore?: number | undefined
 }
 
 export function normalizeEmail(email: string): string {
@@ -133,6 +138,30 @@ export function markSyncStore<T extends object>(store: T): T {
 /** Whether `store` is a known built-in synchronous `AuthStore`. */
 export function isKnownSyncStore(store: object): boolean {
   return syncStores.has(store)
+}
+
+function deleteMemoryUser<TUser extends AuthUser>(
+  state: MemoryState<TUser>,
+  ext: ReturnType<typeof createMemoryStoreExt>,
+  userId: string,
+): void {
+  const cur = state.users.get(userId)
+  state.users.delete(userId)
+  if (cur)
+    state.usersByEmail.delete(cur.email)
+  for (const [k, s] of state.sessions) {
+    if (s.userId === userId)
+      state.sessions.delete(k)
+  }
+  for (const [k, a] of state.oauth) {
+    if (a.userId === userId)
+      state.oauth.delete(k)
+  }
+  for (const [k, t] of state.tokens) {
+    if (t.userId === userId || (cur && t.email === cur.email))
+      state.tokens.delete(k)
+  }
+  ext.deleteUserExt(userId, cur?.email)
 }
 
 function exportMemoryUser<TUser extends AuthUser>(
@@ -208,23 +237,7 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
       return next
     },
     deleteUser(userId) {
-      const cur = state.users.get(userId)
-      state.users.delete(userId)
-      if (cur)
-        state.usersByEmail.delete(cur.email)
-      for (const [k, s] of state.sessions) {
-        if (s.userId === userId)
-          state.sessions.delete(k)
-      }
-      for (const [k, a] of state.oauth) {
-        if (a.userId === userId)
-          state.oauth.delete(k)
-      }
-      for (const [k, t] of state.tokens) {
-        if (t.userId === userId || (cur && t.email === cur.email))
-          state.tokens.delete(k)
-      }
-      ext.deleteUserExt(userId, cur?.email)
+      deleteMemoryUser(state, ext, userId)
     },
     exportUser(userId) {
       return exportMemoryUser(state, ext, userId)
@@ -294,7 +307,7 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
         return undefined
       return tok
     },
-    pruneExpired() {
+    pruneExpired(options) {
       const now = Date.now()
       for (const [k, s] of state.sessions) {
         if (s.expiresAt <= now)
@@ -305,6 +318,13 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
           state.tokens.delete(k)
       }
       ext.pruneExpiredExt(now)
+      const cutoff = options?.unverifiedCreatedBefore
+      if (cutoff === undefined)
+        return
+      for (const user of [...state.users.values()]) {
+        if (!user.emailVerified && user.createdAt < cutoff)
+          deleteMemoryUser(state, ext, user.id)
+      }
     },
   }))
 }

@@ -1,5 +1,5 @@
 import type { AuthStore } from '../../plugin-auth/src/store'
-import { afterAll, describe, expect, test } from 'bun:test'
+import { afterAll, describe, expect, setSystemTime, test } from 'bun:test'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -612,7 +612,58 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
         expect(await store.consumeToken('tok-user', 'verify-email')).toBeUndefined()
         expect(await store.consumeToken('tok-email-only', 'magic-link')).toBeUndefined()
       })
+
+      test(`${label}: pruneExpired deletes unverified accounts created before the cutoff, with their tokens`, async () => {
+        const store: AuthStore = createStore()
+        const cutoff = 1_000_000
+        const user = (id: string, createdAt: number, emailVerified: boolean) =>
+          store.createUser({ id, email: `${id}@example.com`, role: 'user', emailVerified, createdAt, updatedAt: createdAt })
+        await user('stale', cutoff - 1, false)
+        await user('at-cutoff', cutoff, false)
+        await user('verified', cutoff - 1, true)
+        await store.createToken({ tokenHash: 'tok-stale', userId: 'stale', email: 'stale@example.com', kind: 'verify-email', expiresAt: Date.now() + 60_000 })
+
+        await store.pruneExpired()
+        expect((await store.getUserById('stale'))?.id).toBe('stale')
+
+        await store.pruneExpired({ unverifiedCreatedBefore: cutoff })
+        expect(await store.getUserById('stale')).toBeUndefined()
+        expect(await store.consumeToken('tok-stale', 'verify-email')).toBeUndefined()
+        expect((await store.getUserById('at-cutoff'))?.id).toBe('at-cutoff')
+        expect((await store.getUserById('verified'))?.id).toBe('verified')
+      })
     }
+
+    test('auth.pruneExpired drops sign-ups left unverified past unverifiedTtlSeconds, 7 days by default', async () => {
+      const day = 24 * 60 * 60 * 1000
+      const now = Date.UTC(2026, 10, 29)
+      const secret = 'audit-box19-unverified-secret-32-bytes!'
+      const sendMail = async () => {}
+      const survivors = async (options: Parameters<typeof createAuth>[0]): Promise<string[]> => {
+        const store = memoryAuthStore()
+        for (const [id, age] of [['older', 7 * day + 1], ['week', 7 * day], ['hour', 60 * 60 * 1000 + 1]] as const)
+          await store.createUser({ id, email: `${id}@example.com`, role: 'user', emailVerified: false, createdAt: now - age, updatedAt: now - age })
+        const auth = createAuth({ secret, store, pruneIntervalMs: false, ...options })
+        setSystemTime(new Date(now))
+        try {
+          await auth.pruneExpired()
+        }
+        finally {
+          setSystemTime()
+          auth.dispose()
+        }
+        const kept: string[] = []
+        for (const id of ['older', 'week', 'hour']) {
+          if (await store.getUserById(id))
+            kept.push(id)
+        }
+        return kept
+      }
+      expect(await survivors({ sendMail })).toEqual(['week', 'hour'])
+      expect(await survivors({ sendMail, unverifiedTtlSeconds: 60 * 60 })).toEqual([])
+      expect(await survivors({ sendMail, unverifiedTtlSeconds: false })).toEqual(['older', 'week', 'hour'])
+      expect(await survivors({ requireEmailVerification: false })).toEqual(['older', 'week', 'hour'])
+    })
 
     test('the prune timer runs per server, so a server sharing the plugin keeps pruning after another one shuts down', async () => {
       const store = sqliteAuthStore(':memory:')
@@ -631,11 +682,14 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
         await store.createUser({ id: 'u-prune', email: 'prune@example.com', role: 'user', emailVerified: true, createdAt: now, updatedAt: now })
         await store.createSession({ id: 'exp-sess', userId: 'u-prune', createdAt: now - 5000, expiresAt: now - 10 })
         await store.createToken({ tokenHash: 'exp-tok', userId: 'u-prune', email: 'prune@example.com', kind: 'magic-link', expiresAt: now - 10 })
+        const eightDaysAgo = now - 8 * 24 * 60 * 60 * 1000
+        await store.createUser({ id: 'u-stale', email: 'stale@example.com', role: 'user', emailVerified: false, createdAt: eightDaysAgo, updatedAt: eightDaysAgo })
         const deadline = Date.now() + 2000
-        while (count('prunelle_auth_sessions') + count('prunelle_auth_tokens') > 0 && Date.now() < deadline)
+        while (count('prunelle_auth_sessions') + count('prunelle_auth_tokens') + count('prunelle_auth_users') > 1 && Date.now() < deadline)
           await Bun.sleep(10)
         expect(count('prunelle_auth_sessions')).toBe(0)
         expect(count('prunelle_auth_tokens')).toBe(0)
+        expect(store.db.query<{ id: string }, []>('SELECT id FROM prunelle_auth_users').all()).toEqual([{ id: 'u-prune' }])
       }
       finally {
         await second.app.dispose?.()

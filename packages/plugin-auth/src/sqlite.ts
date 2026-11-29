@@ -110,6 +110,7 @@ function createSchema(db: Database): void {
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
     );
+    CREATE INDEX IF NOT EXISTS idx_prunelle_auth_users_unverified ON prunelle_auth_users(created_at) WHERE email_verified = 0;
 
     CREATE TABLE IF NOT EXISTS prunelle_auth_sessions (
       id TEXT PRIMARY KEY,
@@ -145,6 +146,7 @@ function createSchema(db: Database): void {
 function prepareCoreQueries(db: Database) {
   return {
     qUserById: db.query<UserRow, [string]>('SELECT * FROM prunelle_auth_users WHERE id = ?'),
+    qUnverifiedUserIds: db.query<{ id: string }, [number]>('SELECT id FROM prunelle_auth_users WHERE email_verified = 0 AND created_at < ?'),
     qUserByEmail: db.query<UserRow, [string]>('SELECT * FROM prunelle_auth_users WHERE email = ?'),
     qInsertUser: db.query<null, [string, string, string | null, string | null, string, number, string | null, number, number]>(
       'INSERT INTO prunelle_auth_users (id, email, name, avatar_url, role, email_verified, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -180,6 +182,24 @@ function prepareCoreQueries(db: Database) {
   }
 }
 
+/** Deletes a user with its sessions, OAuth links, tokens and extension rows, in one transaction. */
+function userDeletion(
+  db: Database,
+  q: ReturnType<typeof prepareCoreQueries>,
+  ext: ReturnType<typeof createSqliteStoreExt>,
+): (userId: string) => void {
+  return db.transaction((userId: string) => {
+    const user = q.qUserById.get(userId)
+    q.qDelUserSessions.run(userId)
+    q.qDelUserOAuth.run(userId)
+    q.qDelUserTokens.run(userId)
+    if (user)
+      q.qDelEmailTokens.run(user.email)
+    ext.deleteUserExt(userId, user?.email)
+    q.qDelUser.run(userId)
+  })
+}
+
 export function sqliteAuthStore(dbOrPath: string | Database = ':memory:'): AuthStore & { readonly db: Database } {
   const ownsDb = typeof dbOrPath === 'string'
   if (ownsDb && dbOrPath !== ':memory:' && !dbOrPath.startsWith('file:'))
@@ -188,25 +208,17 @@ export function sqliteAuthStore(dbOrPath: string | Database = ':memory:'): AuthS
   let closed = false
 
   createSchema(db)
+  const queries = prepareCoreQueries(db)
   const {
-    qUserById, qUserByEmail, qInsertUser, qUpdateUser, qDelUser,
+    qUserById, qUnverifiedUserIds, qUserByEmail, qInsertUser, qUpdateUser,
     qGetSession, qListUserSessions, qInsertSession, qTouchSession, qDelSession, qDelUserSessions,
     qGetOAuth, qListUserOAuth, qLinkOAuth, qDelUserOAuth,
-    qInsertToken, qConsumeToken, qDelUserTokens, qDelEmailTokens,
-  } = prepareCoreQueries(db)
+    qInsertToken, qConsumeToken,
+  } = queries
 
   const ext = createSqliteStoreExt(db)
 
-  const delUserTx = db.transaction((userId: string) => {
-    const user = qUserById.get(userId)
-    qDelUserSessions.run(userId)
-    qDelUserOAuth.run(userId)
-    qDelUserTokens.run(userId)
-    if (user)
-      qDelEmailTokens.run(user.email)
-    ext.deleteUserExt(userId, user?.email)
-    qDelUser.run(userId)
-  })
+  const delUserTx = userDeletion(db, queries, ext)
 
   function listActiveSessions(userId: string, now = Date.now()): AuthSession[] {
     return qListUserSessions.all(userId, now).map(row => rowToSession(row)!)
@@ -222,11 +234,16 @@ export function sqliteAuthStore(dbOrPath: string | Database = ':memory:'): AuthS
       if (ownsDb)
         db.close()
     },
-    pruneExpired() {
+    pruneExpired(options) {
       const now = Date.now()
       db.run('DELETE FROM prunelle_auth_sessions WHERE expires_at <= ?', [now])
       db.run('DELETE FROM prunelle_auth_tokens WHERE expires_at <= ?', [now])
       ext.pruneExpiredExt(now)
+      const cutoff = options?.unverifiedCreatedBefore
+      if (cutoff !== undefined) {
+        for (const { id } of qUnverifiedUserIds.all(cutoff))
+          delUserTx(id)
+      }
     },
     getUserById(id) {
       return rowToUser(qUserById.get(id))

@@ -558,17 +558,31 @@ describe('PrunellePlugin.requires: what a plugin needs to run in production (#36
   it('@prunellejs/auth requires a store that outlives the process', async () => {
     const { sqliteAuthStore } = await import('../../plugin-auth/src/sqlite')
     const secret = 'test-secret-012345678901234567890123'
+    const sendMail = async () => {}
     const message = '`store` keeps accounts and sessions in memory, so a restart signs everyone out and loses every account: pass `store: sqliteAuthStore(\'data/auth.db\')` from `@prunellejs/auth/sqlite`, or your own `AuthStore`.'
-    expect(await createAuth({ secret }).requires!(ctx)).toEqual([message])
-    expect(await createAuth({ secret, store: memoryAuthStore() }).requires!(ctx)).toEqual([message])
-    expect(await createAuth({ secret, store: sqliteAuthStore() }).requires!(ctx)).toEqual([message])
-    expect(await createAuth({ secret, store: sqliteAuthStore(join(makeTemp('prunelle-auth-db-'), 'auth.db')) }).requires!(ctx)).toEqual([])
+    expect(await createAuth({ secret, sendMail }).requires!(ctx)).toEqual([message])
+    expect(await createAuth({ secret, sendMail, store: memoryAuthStore() }).requires!(ctx)).toEqual([message])
+    expect(await createAuth({ secret, sendMail, store: sqliteAuthStore() }).requires!(ctx)).toEqual([message])
+    expect(await createAuth({ secret, sendMail, store: sqliteAuthStore(join(makeTemp('prunelle-auth-db-'), 'auth.db')) }).requires!(ctx)).toEqual([])
+  })
+
+  it('@prunellejs/auth requires a mailer while sign-ups must verify their address', async () => {
+    const { sqliteAuthStore } = await import('../../plugin-auth/src/sqlite')
+    const secret = 'test-secret-012345678901234567890123'
+    const store = sqliteAuthStore(join(makeTemp('prunelle-auth-mail-'), 'auth.db'))
+    const mailer = { async send() {} }
+    expect(await createAuth({ secret, store }).requires!(ctx)).toEqual([
+      '`requireEmailVerification` is on but no mailer is set, so no sign-up can ever be verified: pass `mailer` (`createMailer()` from `@prunellejs/mail`) or `sendMail`, or set `requireEmailVerification: false`.',
+    ])
+    expect(await createAuth({ secret, store, sendMail: async () => {} }).requires!(ctx)).toEqual([])
+    expect(await createAuth({ secret, store, mailer }).requires!(ctx)).toEqual([])
+    expect(await createAuth({ secret, store, requireEmailVerification: false }).requires!(ctx)).toEqual([])
   })
 
   it('@prunellejs/mail requires a transport and a sender, a transport only when mail is not optional', async () => {
     const transport = { async send() {} }
     expect(await createMailer().requires!(ctx)).toEqual([
-      'no transport, so every send() throws: set `RESEND_API_KEY`, or pass `transport` to `createMailer()` (`optional: true` drops mail instead).',
+      'no transport, so every send() throws: set `MAIL_URL` or `RESEND_API_KEY`, or pass `transport` to `createMailer()` (`optional: true` drops mail instead).',
       'no sender, so mail goes out from noreply@localhost: set `MAIL_FROM`, or pass `from` to `createMailer()`.',
     ])
     expect(await createMailer({ optional: true, from: 'a@b.test' }).requires!(ctx)).toEqual([])

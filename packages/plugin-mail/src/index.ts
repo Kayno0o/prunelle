@@ -185,7 +185,7 @@ export function createMailer(options: MailerOptions = {}): Mailer {
     requires() {
       const unmet: string[] = []
       if (getTransport() === undefined && !options.optional)
-        unmet.push('no transport, so every send() throws: set `RESEND_API_KEY`, or pass `transport` to `createMailer()` (`optional: true` drops mail instead).')
+        unmet.push('no transport, so every send() throws: set `MAIL_URL` or `RESEND_API_KEY`, or pass `transport` to `createMailer()` (`optional: true` drops mail instead).')
       if ((options.from ?? process.env.MAIL_FROM) === undefined)
         unmet.push('no sender, so mail goes out from noreply@localhost: set `MAIL_FROM`, or pass `from` to `createMailer()`.')
       return unmet
