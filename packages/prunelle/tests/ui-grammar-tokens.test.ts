@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium } from 'playwright-core'
@@ -9,10 +9,12 @@ import {
   renderGrammarBaseCss,
   renderGrammarCss,
   renderGrammarPartsCss,
+  ui,
   UI_COMPONENT_PARTS,
   UI_EXPORT_TO_PARTS,
 } from '../../ui/src/plugin'
 import { createUiPartScanner } from '../../ui/src/styles/scan'
+import { build } from '../src/build/index'
 
 const STYLES_DIR = join(import.meta.dir, '../../ui/src/styles')
 const THEMED_GRAMMARS = GRAMMAR_NAMES.filter(g => g !== 'bare')
@@ -73,6 +75,45 @@ describe('#32 @prunellejs/ui tokenized grammars, single focus ring & per-compone
         expect(css).toContain('section[data-ui="consent"]')
         expect(css.includes('background: var(--ui-consent-bg'), grammar).toBe(grammar !== 'bare')
       }
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('scans named and star re-exports from @prunellejs/ui and prunelle in app barrels (#172)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'prunelle-ui-barrel-'))
+    try {
+      const file = (name: string, code: string) => {
+        writeFileSync(join(dir, name), code)
+        return join(dir, name)
+      }
+      const scan = createUiPartScanner()
+      expect([...scan([file('named.ts', `export { Button, Card } from '@prunellejs/ui'\n`)])].sort()).toEqual(['button', 'card'])
+      expect([...scan([file('aliased.ts', `export { Button as Btn, type ButtonProps, Card as Box } from '@prunellejs/ui'\n`)])].sort()).toEqual(['button', 'card'])
+      expect([...scan([file('compact.ts', `export{Badge}from'@prunellejs/ui'\n`)])].sort()).toEqual(['badge'])
+      expect([...scan([file('star.ts', `export * from '@prunellejs/ui'\n`)])].sort()).toEqual([...UI_COMPONENT_PARTS].sort())
+      expect([...scan([file('star-ns.ts', `export * as UI from '@prunellejs/ui'\n`)])].sort()).toEqual([...UI_COMPONENT_PARTS].sort())
+      expect([...scan([file('type-named.ts', `export type { ButtonProps } from '@prunellejs/ui'\n`)])]).toEqual([])
+      expect([...scan([file('type-star.ts', `export type * from '@prunellejs/ui'\n`)])]).toEqual([])
+      expect([...scan([file('consent.ts', `export { ConsentBanner } from 'prunelle'\n`)])].sort()).toEqual(['button', 'consent'])
+      expect([...scan([file('prunelle-star.ts', `export * from 'prunelle'\n`)])]).toEqual([])
+      expect([...scan([file('mixed.tsx', `export function Home() { const n = 2 * 3; return <div>{n}</div> }\nexport { Button } from '@prunellejs/ui'\n`)])]).toEqual(['button'])
+      expect([...scan([file('after-export.tsx', `export const x = { a: 1 }\nimport { Card } from '@prunellejs/ui'\n`)])]).toEqual(['card'])
+
+      // End-to-end build: a route importing Button via an app barrel receives Button CSS.
+      const uiEntry = join(import.meta.dir, '../../ui/src/index.ts')
+      const appDir = join(dir, 'app')
+      mkdirSync(join(appDir, 'src/components'), { recursive: true })
+      mkdirSync(join(appDir, 'src/routes'), { recursive: true })
+      writeFileSync(join(appDir, 'src/components/ui.ts'), `export { Button, Card } from ${JSON.stringify(uiEntry)}\n`)
+      writeFileSync(join(appDir, 'src/routes/index.tsx'), `import { Button } from '../components/ui'\nexport default function Home() { return <main><Button>Go</Button></main> }\n`)
+      const manifest = await build({ root: appDir, plugins: [ui({ grammar: 'editorial' })] })
+      const css = manifest.styles
+        .map(href => readFileSync(join(appDir, 'dist/client', href.replace('/_pru/', '')), 'utf8'))
+        .join('\n')
+      expect(css).toContain('[data-ui="button"]')
+      expect(css).toContain('[data-ui="card"]')
     }
     finally {
       rmSync(dir, { recursive: true, force: true })
