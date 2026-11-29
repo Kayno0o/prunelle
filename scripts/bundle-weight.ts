@@ -6,6 +6,7 @@ import type { PrunellePlugin } from 'prunelle'
 import { analyzeBundleWeights, build } from 'prunelle/build'
 import { fail, parse, runMain } from '@kaynooo/cli-kit'
 import { regions, spa } from '../packages/plugin-spa/src/index'
+import { writeFigures } from './weight-figures'
 
 const ROOT = resolve(import.meta.dir, '..')
 const BASELINE = join(import.meta.dir, 'bundle-weight.json')
@@ -78,13 +79,13 @@ process.exitCode = await runMain({
   run: async (args) => {
     const { values } = parse(args, USAGE, {
       check: { type: 'boolean', description: `fail when a page's eager JS grows more than ${TOLERANCE} B past the baseline, or at all past 0 B (CI runs it)` },
-      update: { type: 'boolean', description: 'record the current weights as the baseline, to commit with the change that moved them' },
+      update: { type: 'boolean', description: 'record the current weights as the baseline, and the bench-app figures the README and docs quote, to commit with the change that moved them' },
     }, { exits: [[0, 'no page grew past the baseline'], [1, 'a page grew past it'], [2, 'a usage error']] })
 
     const current = await measure(values.check !== true && values.update !== true)
     if (values.update === true) {
       await Bun.write(BASELINE, `${JSON.stringify(current, null, 2)}\n`)
-      console.log(`wrote ${BASELINE.slice(ROOT.length + 1)}`)
+      console.log(`wrote ${[BASELINE.slice(ROOT.length + 1), ...await writeFigures(current)].join(', ')}`)
       return 0
     }
 

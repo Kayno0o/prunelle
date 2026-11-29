@@ -1,5 +1,5 @@
 // Regression tests for #3609: every public export of prunelle and prunelle/server stays
-// documented in packages/prunelle/llms.txt, and all 13 first-party packages ship their own llms.txt.
+// documented in packages/prunelle/llms.txt, and every first-party package ships their own llms.txt.
 
 import { describe, expect, test } from 'bun:test'
 import { existsSync, readFileSync } from 'node:fs'
@@ -66,5 +66,20 @@ describe('#3609 llms.txt export sync & first-party package coverage', () => {
       expect(pack.exitCode).toBe(0)
       expect(pack.stdout.toString()).toMatch(/packed [\d.]+K?B llms\.txt/)
     }
+  })
+})
+
+describe('#247 quoted page weights follow scripts/bundle-weight.json', () => {
+  test('the README and docs figures equal the recorded bench-app weights', async () => {
+    const { figureEdits } = await import('../../../scripts/weight-figures')
+    const weights = await Bun.file(join(REPO_ROOT, 'scripts/bundle-weight.json')).json()
+    const stale = (await figureEdits(weights)).map(edit => edit.file)
+    expect(stale, 'run `bun run bench:weight --update` to rewrite them').toEqual([])
+  })
+
+  test('formats a weight in KB of 1,024 B', async () => {
+    const { formatKb } = await import('../../../scripts/weight-figures')
+    expect(formatKb(4199)).toBe('4.10 KB')
+    expect(formatKb(8540)).toBe('8.34 KB')
   })
 })

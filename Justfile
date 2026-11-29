@@ -53,7 +53,7 @@ showcase:
 noticeboard:
 	cd examples/noticeboard && bun run dev
 
-# Dry-run pack all 13 workspace packages
+# Dry-run pack every workspace package
 pack:
 	@for dir in packages/*/; do echo "=== $dir ==="; (cd "$dir" && bun pm pack --dry-run) || exit 1; done
 
@@ -74,7 +74,7 @@ minor: (release "minor")
 # Cut next major release (vX.0.0)
 major: (release "major")
 
-# Bump all 13 packages in lockstep, verify, tag, push atomically, watch Forgejo CI, then publish the release notes
+# Bump every package in lockstep, verify, tag, push atomically, watch Forgejo CI, then publish the release notes
 release level:
 	#!/usr/bin/env bash
 	set -euo pipefail

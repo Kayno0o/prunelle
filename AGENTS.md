@@ -40,4 +40,4 @@ Non-goals: React compatibility, Node or Deno as runtimes, a virtual DOM, SPA nav
 2. While working, run `just check` and the tests the change reaches: `just test <file>`. CI runs `bun run verify` (the full suite, Chromium included) on every push, so run it locally only before a release.
 3. Commit with a Conventional Commit title naming the issue, e.g. `feat(content): validate frontmatter in prunelle check and auto-register collections (#12)`.
 4. After a push, `just ci <sha>` waits for its run and prints what failed. A red run on `main` is fixed by whoever pushed it.
-5. Releases go through `just patch` or `just minor`: they bump all 13 packages together, run `verify`, then push `main` and its tag at once.
+5. Releases go through `just patch` or `just minor`: they bump every package together, run `verify`, then push `main` and its tag at once.

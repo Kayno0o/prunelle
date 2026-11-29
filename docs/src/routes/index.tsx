@@ -44,7 +44,7 @@ const HIGHLIGHTS = [
 ]
 
 const BENCH = [
-  { name: 'prunelle', products: '3.82 KB', table: '6.91 KB', ssr: '5,484/s', rows: '219.1 ms', build: '26.4 ms' },
+  { name: 'prunelle', products: '4.10 KB', table: '8.34 KB', ssr: '5,484/s', rows: '219.1 ms', build: '26.4 ms' },
   { name: 'kay v1', products: '9.90 KB', table: '12.50 KB', ssr: '3,983/s', rows: '262.0 ms', build: '460 ms' },
   { name: 'SolidStart', products: '8.20 KB', table: '8.20 KB', ssr: '1,712/s', rows: '226.0 ms', build: '140 ms' },
   { name: 'SvelteKit', products: '22.50 KB', table: '22.50 KB', ssr: '3,861/s', rows: '232.0 ms', build: '90 ms' },

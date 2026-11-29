@@ -1,4 +1,4 @@
-# Kay v1 vs Kay v2 — Real-App Benchmarks
+# kay v1 vs prunelle: real-app benchmarks
 
 Measured before kay v2 became prunelle: every v2 figure below is prunelle's, under its old names.
 
