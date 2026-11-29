@@ -19,6 +19,9 @@ const DEFAULT_RECORD_SIZE = 4096
 const DEFAULT_TTL_SECONDS = 86_400
 const HEADER_SIZE = 86
 const AES_GCM_TAG_BYTES = 16
+// RFC 8030 §7.2 / RFC 8291 §4 cap the encrypted HTTP body at 4096 bytes (3993 bytes of single-record plaintext).
+const MAX_WEB_PUSH_BODY_BYTES = 4096
+const MAX_WEB_PUSH_PLAINTEXT_BYTES = MAX_WEB_PUSH_BODY_BYTES - HEADER_SIZE - AES_GCM_TAG_BYTES - 1
 const MAX_TOPIC_LEN = 32
 const TOPIC_RE = /^[A-Za-z0-9_-]+$/
 const VALID_URGENCIES = new Set(['very-low', 'low', 'normal', 'high'])
@@ -97,6 +100,17 @@ export interface EncryptWebPushOptions {
   asKeyPair?: CryptoKeyPair | undefined
 }
 
+function assertWebPushPayloadLimit(plaintextBytes: number, rs: number): void {
+  const maxChunkPlain = rs - AES_GCM_TAG_BYTES - 1
+  const records = Math.max(1, Math.ceil(plaintextBytes / maxChunkPlain))
+  const encryptedBytes = HEADER_SIZE + plaintextBytes + records * (AES_GCM_TAG_BYTES + 1)
+  if (encryptedBytes > MAX_WEB_PUSH_BODY_BYTES) {
+    throw new Error(
+      `prunelle: @prunellejs/pwa Web Push payload is ${plaintextBytes} bytes (${encryptedBytes} bytes encrypted), exceeding the ${MAX_WEB_PUSH_PLAINTEXT_BYTES}-byte plaintext / ${MAX_WEB_PUSH_BODY_BYTES}-byte encrypted body limit (RFC 8030/8291)`,
+    )
+  }
+}
+
 /**
  * Encrypts a Web Push payload according to RFC 8291 (`aes128gcm`, RFC 8188 content coding).
  * Returns the complete HTTP request body (`salt || rs || idlen || keyid || ciphertext`).
@@ -114,6 +128,9 @@ export async function encryptWebPushPayload(
   const rs = options?.recordSize ?? DEFAULT_RECORD_SIZE
   if (!Number.isInteger(rs) || rs < AES_GCM_TAG_BYTES + 2)
     throw new Error(`prunelle: @prunellejs/pwa invalid aes128gcm recordSize (${String(rs)})`)
+
+  const rawPlaintext = typeof plaintext === 'string' ? ENCODER.encode(plaintext) : plaintext
+  assertWebPushPayloadLimit(rawPlaintext.byteLength, rs)
 
   const asKeyPair = options?.asKeyPair ?? await crypto.subtle.generateKey(
     { name: 'ECDH', namedCurve: 'P-256' },
@@ -145,7 +162,6 @@ export async function encryptWebPushPayload(
   header[20] = asPublicBytes.byteLength
   header.set(asPublicBytes, 21)
 
-  const rawPlaintext = typeof plaintext === 'string' ? ENCODER.encode(plaintext) : plaintext
   const maxChunkPlain = rs - AES_GCM_TAG_BYTES - 1
   const chunks: Uint8Array[] = [header]
 
@@ -229,8 +245,8 @@ export async function decryptWebPushPayload(
   return concatBytes(...plainParts)
 }
 
-function isPrivateOrBlockedIpv4(a: number, b: number): boolean {
-  if (a === 0 || a === 10 || a === 127)
+function isPrivateOrBlockedIpv4(a: number, b: number, c: number): boolean {
+  if (a === 0 || a === 10 || a === 127 || a >= 224)
     return true
   if (a === 100 && b >= 64 && b <= 127)
     return true
@@ -238,11 +254,11 @@ function isPrivateOrBlockedIpv4(a: number, b: number): boolean {
     return true
   if (a === 172 && b >= 16 && b <= 31)
     return true
-  if (a === 192 && b === 168)
+  if (a === 192 && (b === 168 || (b === 0 && (c === 0 || c === 2)) || (b === 88 && c === 99)))
     return true
-  if (a >= 224)
+  if (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100)))
     return true
-  return false
+  return a === 203 && b === 0 && c === 113
 }
 
 function parseIpv4Octets(host: string): [number, number, number, number] | undefined {
@@ -299,20 +315,48 @@ function expandIpv6Groups(raw: string): number[] | undefined {
   return [...left, ...Array<number>(missing).fill(0), ...right]
 }
 
+function isBlockedSpecialIpv6Prefix(g: readonly number[]): boolean {
+  const g0 = g[0]!
+  const g1 = g[1]!
+  const g2 = g[2]!
+  // 64:ff9b::/96 (RFC 6052 well-known NAT64) and 64:ff9b:1::/48 (RFC 8215 local-use NAT64)
+  if (g0 === 0x0064 && g1 === 0xFF9B && ((g2 === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) || g2 === 0x0001))
+    return true
+  // 100::/64 (RFC 6666 discard-only)
+  if (g0 === 0x0100 && g1 === 0 && g2 === 0 && g[3] === 0)
+    return true
+  // 2001::/32 (Teredo), 2001:2::/48 (benchmarking), 2001:10::/28 & 2001:20::/28 (ORCHID), 2001:db8::/32 (documentation)
+  if (g0 === 0x2001) {
+    const orchid = g1 & 0xFFF0
+    if (g1 === 0 || g1 === 0x0DB8 || (g1 === 0x0002 && g2 === 0) || orchid === 0x0010 || orchid === 0x0020)
+      return true
+  }
+  // 2002::/16 (RFC 3056 / 7526 deprecated 6to4)
+  return g0 === 0x2002
+}
+
 function isBlockedIpv6(host: string): boolean {
   const groups = expandIpv6Groups(host)
   if (groups === undefined)
-    return false
-  const allZeroPrefix = groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0
-  // :: (unspecified) or ::1 (loopback)
-  if (allZeroPrefix && groups[5] === 0 && groups[6] === 0 && (groups[7] === 0 || groups[7] === 1))
     return true
-  // ::ffff:a.b.c.d (IPv4-mapped)
-  if (allZeroPrefix && groups[5] === 0xFFFF)
-    return isPrivateOrBlockedIpv4(groups[6]! >> 8, groups[6]! & 0xFF)
-  // fc00::/7 (unique local), fe80::/10 (link-local), ff00::/8 (multicast)
+  const zero0To3 = groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0
+  // ::/96 (unspecified ::, loopback ::1, deprecated IPv4-compatible ::a.b.c.d)
+  if (zero0To3 && groups[4] === 0 && groups[5] === 0)
+    return true
+  // ::ffff:0:0/96 (IPv4-mapped)
+  if (zero0To3 && groups[4] === 0 && groups[5] === 0xFFFF)
+    return isPrivateOrBlockedIpv4(groups[6]! >> 8, groups[6]! & 0xFF, groups[7]! >> 8)
+  // ::ffff:0:0:0/96 (RFC 2765 IPv4-translated)
+  if (zero0To3 && groups[4] === 0xFFFF && groups[5] === 0)
+    return true
+  if (isBlockedSpecialIpv6Prefix(groups))
+    return true
+  // fc00::/7 (unique local), fe80::/10 (link-local), fec0::/10 (deprecated site-local), ff00::/8 (multicast)
   const first = groups[0]!
-  return (first & 0xFE00) === 0xFC00 || (first & 0xFFC0) === 0xFE80 || (first & 0xFF00) === 0xFF00
+  return (first & 0xFE00) === 0xFC00
+    || (first & 0xFFC0) === 0xFE80
+    || (first & 0xFFC0) === 0xFEC0
+    || (first & 0xFF00) === 0xFF00
 }
 
 /** Validates a Web Push subscription endpoint URL against SSRF (requires `https:` and blocks loopback/private hosts unless `allowInsecureEndpoint` is true). */
@@ -342,7 +386,7 @@ export function validatePushEndpoint(endpoint: string, allowInsecureEndpoint = f
     throw new Error(`prunelle: @prunellejs/pwa refused push endpoint on loopback host "${url.hostname}"`)
 
   const ipv4 = parseIpv4Octets(host)
-  if (ipv4 !== undefined && isPrivateOrBlockedIpv4(ipv4[0], ipv4[1]))
+  if (ipv4 !== undefined && isPrivateOrBlockedIpv4(ipv4[0], ipv4[1], ipv4[2]))
     throw new Error(`prunelle: @prunellejs/pwa refused push endpoint on private or loopback IP "${url.hostname}"`)
 
   if (host.includes(':') && isBlockedIpv6(host))
@@ -375,7 +419,9 @@ export async function sendWebPush(
     throw new Error('prunelle: @prunellejs/pwa push topic must be 1..32 URL-safe base64 characters')
 
   const serialized = typeof payload === 'string' ? payload : JSON.stringify(payload)
-  const encryptedBody = await encryptWebPushPayload(subscription.keys, serialized)
+  const plaintextBytes = ENCODER.encode(serialized)
+  assertWebPushPayloadLimit(plaintextBytes.byteLength, DEFAULT_RECORD_SIZE)
+  const encryptedBody = await encryptWebPushPayload(subscription.keys, plaintextBytes)
   const { authorization } = await createVapidAuthorizationHeader({
     audience: endpointUrl.origin,
     vapid,

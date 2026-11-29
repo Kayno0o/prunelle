@@ -997,3 +997,80 @@ export default defineConfig({
     }
   })
 })
+
+describe('@prunellejs/pwa — Web Push payload limit & non-public endpoint ranges (#187)', () => {
+  test('refuses payloads over the 3993-byte plaintext / 4096-byte body limit before sending, while accepting 3993 bytes', async () => {
+    const vapid = await generateVapidKeys()
+    const { keyPair, subscription } = await makeSubscriber()
+
+    let fetchCalls = 0
+    let lastBodyLen = 0
+    const handle = pwa({
+      push: {
+        publicKey: vapid.publicKey,
+        privateKey: vapid.privateKey,
+        subject: 'https://app.example.com',
+        fetch: async (_input, init) => {
+          fetchCalls++
+          lastBodyLen = init?.body instanceof Uint8Array ? init.body.byteLength : 0
+          return new Response(null, { status: 201 })
+        },
+      },
+    })
+
+    // Exact 3993-byte plaintext encrypts to exactly 4096 bytes and succeeds
+    const maxPlain = 'a'.repeat(3993)
+    const okRes = await handle.push(subscription, maxPlain)
+    expect(okRes).toEqual({ ok: true, status: 201, gone: false })
+    expect(fetchCalls).toBe(1)
+    expect(lastBodyLen).toBe(4096)
+
+    const okEnc = await encryptWebPushPayload(subscription.keys, maxPlain)
+    expect(okEnc.byteLength).toBe(4096)
+    expect(new TextDecoder().decode(await decryptWebPushPayload(okEnc, keyPair, subscription.keys.auth))).toBe(maxPlain)
+
+    // 3994-byte and 4079-byte payloads are refused before calling fetch, naming the limit
+    for (const oversized of ['a'.repeat(3994), 'a'.repeat(4079), 'é'.repeat(2000)]) {
+      await expect(handle.push(subscription, oversized)).rejects.toThrow(/3993|4096/)
+      await expect(encryptWebPushPayload(subscription.keys, oversized)).rejects.toThrow(/3993|4096/)
+    }
+    expect(fetchCalls).toBe(1)
+  })
+
+  test('blocks non-public IPv4 special-purpose ranges and IPv6 IPv4-compatible/NAT64/6to4/Teredo/doc ranges', () => {
+    for (const blocked of [
+      'https://[::127.0.0.1]/send',
+      'https://[::10.0.0.1]/send',
+      'https://[::ffff:192.0.0.1]/send',
+      'https://[::ffff:198.18.0.1]/send',
+      'https://[::ffff:0:127.0.0.1]/send',
+      'https://[64:ff9b::7f00:1]/send',
+      'https://[64:ff9b:1::1]/send',
+      'https://[2002:7f00:1::]/send',
+      'https://[2001::1]/send',
+      'https://[2001:db8::1]/send',
+      'https://[2001:2::1]/send',
+      'https://[100::1]/send',
+      'https://[fec0::1]/send',
+      'https://198.18.0.1/send',
+      'https://198.19.255.254/send',
+      'https://192.0.0.1/send',
+      'https://192.0.2.1/send',
+      'https://198.51.100.1/send',
+      'https://203.0.113.1/send',
+      'https://192.88.99.1/send',
+    ]) {
+      expect(() => validatePushEndpoint(blocked)).toThrow(/prunelle:/)
+    }
+
+    // Genuine public IPv4, IPv6, and domain endpoints remain allowed
+    for (const allowed of [
+      'https://fcm.googleapis.com/fcm/send/abc',
+      'https://8.8.8.8/send',
+      'https://[2001:4860:4860::8888]/send',
+      'https://[2606:4700:4700::1111]/send',
+    ]) {
+      expect(validatePushEndpoint(allowed).protocol).toBe('https:')
+    }
+  })
+})

@@ -18,7 +18,7 @@ Register in `prunelle.config.ts` `plugins` (runs after `@prunellejs/seo` automat
 - **Web Push (`pwa.push(subscription, payload, opts?)`)**:
   - Reads `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` from `options.push` or env.
   - Generate keys with `prunelle pwa-vapid` (supports `--json` and `--subject mailto:...`).
-  - Validates `subscription.endpoint` (`https:` only, blocks loopback/private/link-local IPs unless `allowInsecureEndpoint: true` for tests), encrypts with RFC 8291 `aes128gcm`, signs RFC 8292 ES256 VAPID header, and returns `{ ok, status, gone }` (`gone: true` on `404`/`410`).
+  - Validates `subscription.endpoint` (`https:` only, blocks loopback/private/link-local/special-purpose IPv4 & IPv6 ranges unless `allowInsecureEndpoint: true` for tests), refuses payloads over 3,993 UTF-8 plaintext bytes (4,096-byte RFC 8030/8291 body limit) before sending, encrypts with RFC 8291 `aes128gcm`, signs RFC 8292 ES256 VAPID header, and returns `{ ok, status, gone }` (`gone: true` on `404`/`410`).
   - Exposes `GET /_pru/pwa/vapid` (`push.publicKeyPath`, or `false` to disable) returning `{ publicKey }` when configured.
   - Set `push: false` to omit SW `push`/`notificationclick` listeners and the VAPID endpoint.
 - **Manifest installability check (`prunelle check`)**: reads `WEB_MANIFEST_SERVICE` from `@prunellejs/seo` or `public/manifest.webmanifest` / `public/manifest.json` and emits `[pwa/manifest-missing]`, `[pwa/manifest-name]`, `[pwa/manifest-start-url]`, `[pwa/manifest-display]`, and `[pwa/manifest-icons]` warnings.

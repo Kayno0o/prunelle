@@ -114,7 +114,7 @@ if (result.gone) {
 }
 ```
 
-`pwa.push()` validates `subscription.endpoint` before sending (`https:` only, blocking loopback, private, and link-local IP ranges against SSRF; pass `allowInsecureEndpoint: true` only in tests), encrypts the payload with RFC 8291 `aes128gcm`, signs the RFC 8292 VAPID `Authorization` header, and returns `{ ok, status, gone }`.
+`pwa.push()` validates `subscription.endpoint` before sending (`https:` only, blocking loopback, private, link-local, and non-public special-purpose IPv4/IPv6 ranges against SSRF; pass `allowInsecureEndpoint: true` only in tests), refuses payloads over 3,993 plaintext UTF-8 bytes (the RFC 8030/8291 4,096-byte encrypted body limit) before making a request, encrypts the payload with RFC 8291 `aes128gcm`, signs the RFC 8292 VAPID `Authorization` header, and returns `{ ok, status, gone }`.
 
 ## `prunelle check` manifest installability checks
 
