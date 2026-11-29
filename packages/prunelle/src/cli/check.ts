@@ -1,6 +1,5 @@
 // `prunelle check [dir]`: validates routes, Prunelle compiler & island rules (unified with `prunelle build`), config, and TypeScript types.
 
-import type { IslandValueUse } from '../build/island-promote'
 import type { IslandIssue } from '../build/islands'
 import type { ModuleAnalysis } from '../compiler/analyze'
 import type { ComplianceConfig } from '../compiler/compliance'
@@ -9,13 +8,14 @@ import { existsSync, readFileSync } from 'node:fs'
 import { basename, join, relative, resolve } from 'node:path'
 import { isInNodeModules, isNotSourceDir, isTsFile, relPosix, walkFiles, walkRoutes } from '../build/files'
 import { ModuleGraph } from '../build/graph'
+import { formatIslandValueWarnings } from '../build/island-promote'
 import { nodeEnvWarning, renderProblems, serverNodeEnvReads } from '../build/render-rules'
 import { analyzeIslands } from '../build/islands'
 import { ancestorFiles, discoverRouteMatchers, fileToRoutePath, hasRouteHandlerExport, missingPathsProblem, normalizeRoutePattern, routeExportProblemLocation, routeFileProblem, SPECIAL_ROUTE_FILES } from '../build/routes'
 import { findUnknownStatusPages } from '../build/status-pages'
 import { analyzeModule } from '../compiler/analyze'
 import { findCachedRoutePrivateReads } from '../compiler/cacheability'
-import { collectProjectComplianceWarnings, isIgnoredAt, isRuleIgnored, parsePrunelleIgnores, pluginSetsLang, shouldEmitWarning } from '../compiler/compliance'
+import { collectProjectComplianceWarnings, pluginSetsLang, shouldEmitWarning } from '../compiler/compliance'
 import { collectMistakes, PrunelleMistake, serverOnlyTagError } from '../compiler/mistakes'
 import { DIAGNOSTIC_PREFIX_RE, formatDiagnostic, formatLoc } from '../compiler/shared'
 import { createAppContext, loadConfig, resolvePlugins, runWithAppContext } from '../plugins/index'
@@ -143,16 +143,6 @@ function loadCheckedModule(
     ? formatDiagnostic(locOf(root, file, sources, error.start), msg.replaceAll(file, rel))
     : normalizeDiagnosticPath(root, file, msg))
   return undefined
-}
-
-// An imported island read as a value hydrates what holds it whole: a warning, as a table of islands may mean it.
-function islandValueWarnings(uses: readonly IslandValueUse[], root: string, sources: Map<string, string>, compliance: ComplianceConfig | undefined): string[] {
-  const rule = 'rgesn/island-by-value'
-  if (isRuleIgnored(rule, compliance))
-    return []
-  return uses
-    .filter(use => !isIgnoredAt(parsePrunelleIgnores(sourceOf(use.file, sources)), rule, use.offset))
-    .map(use => formatDiagnostic(locOf(root, use.file, sources, use.offset), `[${rule}] ${use.name} is an island read as a value, not rendered as <${use.name} />, so what holds it hydrates as an island and ships its code too: render <${use.name} /> itself where it shows, or // prunelle-ignore ${rule} when the whole component should hydrate.`, 'warning'))
 }
 
 function formatIslandIssue(issue: IslandIssue, root: string, sources: Map<string, string>): string {
@@ -325,7 +315,7 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
   })
   for (const issue of islands.issues)
     errors.push(formatIslandIssue(issue, root, sources))
-  warnings.push(...islandValueWarnings(islands.valueUses, root, sources, compliance))
+  warnings.push(...formatIslandValueWarnings(islands.valueUses, root, graph, f => sourceOf(f, sources), compliance))
   for (const { file, warning } of islands.promotedWarnings) {
     if (shouldEmitWarning(warning, compliance, site))
       warnings.push(formatDiagnostic(locOf(root, file, sources, warning.start), warning.message.replaceAll(file, relPosix(root, file)), 'warning'))

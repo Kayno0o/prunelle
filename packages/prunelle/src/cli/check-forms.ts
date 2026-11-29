@@ -588,10 +588,8 @@ export async function checkAppForms(input: FormCheckInput): Promise<FormCheckRes
     for (const form of forms) {
       const loaded = await loadActionModule(form.action.file, moduleCache)
       if ('failure' in loaded) {
-        if (!unimportable.has(form.action.file)) {
+        if (!unimportable.has(form.action.file) && warn('form/unchecked', form.file, form.offset, `${relPosix(root, form.action.file)} fails to import (${loaded.failure}), so prunelle check cannot read its actions: the forms posting to them go unchecked for their fields and protection. Move what fails into the action's handler, or make it import without the running app.`))
           unimportable.add(form.action.file)
-          warn('form/unchecked', form.file, form.offset, `${relPosix(root, form.action.file)} fails to import (${loaded.failure}), so prunelle check cannot read its actions: the forms posting to them go unchecked for their fields and protection. Move what fails into the action's handler, or make it import without the running app.`)
-        }
         continue
       }
       const act = loaded.mod[form.action.exportName]

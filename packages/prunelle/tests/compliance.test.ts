@@ -737,6 +737,64 @@ describe('Silencing comments and project-level checks (LCEN, RGAA publicBody, si
     expect(unfilled[0]).toContain('[rgpd/privacy-notice] The privacy notice still holds')
     expect(await project(`export default { lang: 'en', compliance: { privacyNotice: false } }\n`, { 'src/routes/privacy.tsx': 'export default function Privacy() { return <p>[to fill in: contact]</p> }\n' })).toEqual([])
   })
+
+  test('#211 rgpd/privacy-notice and placeholder warnings honor prunelle-ignore, skip comments, and use AST for personal-data inputs', async () => {
+    const quiet = makeTemp('prunelle-211-quiet-')
+    mkdirSync(join(quiet, 'src/routes'), { recursive: true })
+    writeFileSync(join(quiet, 'prunelle.config.ts'), `export default { lang: 'en' }\n`)
+    writeFileSync(join(quiet, 'src/routes/mentions-legales.tsx'), [
+      '// [to fill in comment only]',
+      'export default function Legal() {',
+      '  return <main>{/* [to fill in jsx comment] */}<p>Acme SAS</p>{/* prunelle-ignore lcen/legal-notice */}<p>[to fill in ignored]</p></main>',
+      '}',
+    ].join('\n'))
+    writeFileSync(join(quiet, 'src/routes/contact.tsx'), [
+      'export default function Contact() {',
+      '  return (',
+      '    <main>',
+      '      {/* <input type="email" /> */}',
+      '      {/* prunelle-ignore rgpd/privacy-notice */}',
+      '      <label>Email <input type="email" autocomplete="email" /></label>',
+      '    </main>',
+      '  )',
+      '}',
+    ].join('\n'))
+    const quietRes = await checkProject(quiet, { skipTypecheck: true })
+    expect(quietRes.warnings.filter(w => w.includes('[rgpd/privacy-notice]') || w.includes('[lcen/legal-notice]'))).toEqual([])
+
+    const arrowDir = makeTemp('prunelle-211-arrow-')
+    mkdirSync(join(arrowDir, 'src/routes'), { recursive: true })
+    writeFileSync(join(arrowDir, 'prunelle.config.ts'), `export default { lang: 'en', compliance: { legalNotice: false } }\n`)
+    writeFileSync(join(arrowDir, 'src/routes/arrow.tsx'), [
+      'export default function Arrow() {',
+      '  const set = (_v: string) => {}',
+      '  return <label>Email <input onInput={e => set(e.currentTarget.value)} type="email" autocomplete="email" /></label>',
+      '}',
+    ].join('\n'))
+    const arrowRes = await checkProject(arrowDir, { skipTypecheck: true })
+    expect(arrowRes.warnings.filter(w => w.includes('[rgpd/privacy-notice]'))).toHaveLength(1)
+
+    const exprDir = makeTemp('prunelle-211-expr-')
+    mkdirSync(join(exprDir, 'src/routes'), { recursive: true })
+    writeFileSync(join(exprDir, 'prunelle.config.ts'), `export default { lang: 'en', compliance: { legalNotice: false } }\n`)
+    writeFileSync(join(exprDir, 'src/routes/expr.tsx'), `export default function Expr() { return <label>Email <input type={'email'} autocomplete="email" /></label> }\n`)
+    const exprRes = await checkProject(exprDir, { skipTypecheck: true })
+    expect(exprRes.warnings.filter(w => w.includes('[rgpd/privacy-notice]'))).toHaveLength(1)
+
+    const realPh = makeTemp('prunelle-211-ph-')
+    mkdirSync(join(realPh, 'src/routes'), { recursive: true })
+    writeFileSync(join(realPh, 'prunelle.config.ts'), `export default { lang: 'en' }\n`)
+    writeFileSync(join(realPh, 'src/routes/mentions-legales.tsx'), [
+      '// [to fill in comment]',
+      'export default function Legal() {',
+      '  return <main><p>[to fill in company]</p></main>',
+      '}',
+    ].join('\n'))
+    const phRes = await checkProject(realPh, { skipTypecheck: true })
+    const phWarnings = phRes.warnings.filter(w => w.includes('[lcen/legal-notice]'))
+    expect(phWarnings).toHaveLength(1)
+    expect(phWarnings[0]).toContain('src/routes/mentions-legales.tsx:3:')
+  })
 })
 
 describe('One-declaration CNIL/RGPD consent gating (#3573)', () => {

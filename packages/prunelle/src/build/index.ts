@@ -26,6 +26,7 @@ import { assertSafeOutDir, fileSize, isHiddenPublicPath, isInNodeModules, relPos
 import { isInside } from './is-inside'
 import { ModuleGraph } from './graph'
 import { nodeEnvWarning, renderProblems, serverNodeEnvReads } from './render-rules'
+import { formatIslandValueWarnings } from './island-promote'
 import { planIslands } from './islands'
 import { buildActionEntries, buildRouteEntries } from './manifest'
 import { createPluginHost, createPublicFiles } from './plugin-host'
@@ -238,19 +239,7 @@ function emitBuildWarnings(run: BuildRun, graph: ModuleGraph, routeFiles: readon
     }
   }
   if (!run.isDev) {
-    const projectWarnings = collectProjectComplianceWarnings({
-      root: run.root,
-      srcDir: join(run.root, 'src'),
-      routesDir: run.routesDir,
-      publicDir: run.publicDir,
-      routeFiles,
-      analyses: graph.analyses,
-      compliance: run.compliance,
-      consentMaxAge: run.consentMaxAge,
-      site: run.site,
-      lang: run.lang,
-      langFromPlugin: pluginSetsLang(run.plugins),
-    })
+    const projectWarnings = collectProjectComplianceWarnings({ root: run.root, srcDir: join(run.root, 'src'), routesDir: run.routesDir, publicDir: run.publicDir, routeFiles, analyses: graph.analyses, compliance: run.compliance, consentMaxAge: run.consentMaxAge, site: run.site, lang: run.lang, langFromPlugin: pluginSetsLang(run.plugins) })
     for (const warning of projectWarnings)
       console.warn(warning)
   }
@@ -433,6 +422,10 @@ async function runBuild(run: BuildRun): Promise<BuildManifest> {
 
   const actionsByFile = collectActionsByFile(graph, root, assetPrefix)
   const islands = planCheckedIslands(root, routesDir, graph, pageFiles, specialFiles, isStatic)
+  if (!isDev) {
+    for (const warning of formatIslandValueWarnings(islands.valueUses, root, graph, f => graph.source(f), run.compliance))
+      console.warn(warning)
+  }
   await validateAppForms(run, allRouteFiles, graph)
 
   mkdirSync(clientDir, { recursive: true })

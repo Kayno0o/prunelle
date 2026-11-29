@@ -624,4 +624,67 @@ describe('the form check in prunelle check and prunelle build (#74, #83)', () =>
     expect((await checkProject(dir, { skipTypecheck: true })).errors).toEqual([expect.stringContaining('src/routes/index.tsx:3:47: error: [action/min-time-frozen] Form bound to action "timed" uses protect.minTime on src/routes/index.tsx, which exports prerender = true')])
     await expect(build({ root: dir, minify: false })).rejects.toThrow('[action/min-time-frozen]')
   })
+
+  it('#211 ignoring form/unchecked on one form does not suppress it on a second un-ignored form', async () => {
+    const dir = appWith('prunelle-211-unchecked-', {
+      'prunelle.config.ts': 'export default { lang: \'en\', compliance: { legalNotice: false } }\n',
+      'src/broken.ts': 'import { action } from \'prunelle/server\'\nthrow new Error(\'boom-211\')\nexport const save = action(async () => \'ok\')\n',
+      'src/routes/index.tsx': [
+        'import { save } from \'../broken\'',
+        'export default function Home() {',
+        '  return (',
+        '    <main>',
+        '      {/* prunelle-ignore form/unchecked */}',
+        '      <form action={save} method="post"><button>First</button></form>',
+        '      <form action={save} method="post"><button>Second</button></form>',
+        '    </main>',
+        '  )',
+        '}',
+      ].join('\n'),
+    })
+    const res = await checkProject(dir, { skipTypecheck: true })
+    const unchecked = res.warnings.filter(w => w.includes('[form/unchecked]'))
+    expect(unchecked).toHaveLength(1)
+    expect(unchecked[0]).toContain('src/routes/index.tsx:7:')
+  })
+
+  it('#211 emits rgesn/island-by-value in production build and reports a second un-ignored value read', async () => {
+    const dir = appWith('prunelle-211-island-val-', {
+      'prunelle.config.ts': 'export default { lang: \'en\', compliance: { legalNotice: false } }\n',
+      'src/components/Counter.tsx': 'import { signal } from \'prunelle\'\nexport default function Counter() { const n = signal(0); return <button type="button" onClick={() => n.value++}>{n.value}</button> }\n',
+      'src/routes/index.tsx': [
+        'import Counter from \'../components/Counter\'',
+        '// prunelle-ignore rgesn/island-by-value',
+        'const First = Counter',
+        'const Second = Counter',
+        'export default function Home() { return <main><First /><Second /></main> }',
+      ].join('\n'),
+      'src/routes/same-binding.tsx': [
+        'import Counter from \'../components/Counter\'',
+        'export default function Same() {',
+        '  // prunelle-ignore rgesn/island-by-value',
+        '  const A = Counter',
+        '  const B = Counter',
+        '  return <main><A /><B /></main>',
+        '}',
+      ].join('\n'),
+    })
+    const checked = await checkProject(dir, { skipTypecheck: true })
+    const checkWarnings = checked.warnings.filter(w => w.includes('[rgesn/island-by-value]'))
+    expect(checkWarnings).toHaveLength(2)
+    expect(checkWarnings.some(w => w.includes('src/routes/index.tsx:4:'))).toBe(true)
+    expect(checkWarnings.some(w => w.includes('src/routes/same-binding.tsx:5:'))).toBe(true)
+
+    const warn = spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await build({ root: dir, minify: false })
+      const buildWarnings = warn.mock.calls.flat().map(String).filter(w => w.includes('[rgesn/island-by-value]'))
+      expect(buildWarnings).toHaveLength(2)
+      expect(buildWarnings.some(w => w.includes('src/routes/index.tsx:4:'))).toBe(true)
+      expect(buildWarnings.some(w => w.includes('src/routes/same-binding.tsx:5:'))).toBe(true)
+    }
+    finally {
+      warn.mockRestore()
+    }
+  })
 })

@@ -1,12 +1,16 @@
 // Which modules run in the browser: following re-exports to the binding they name, and promoting what reads an interactive import.
 
 import type { ModuleAnalysis } from '../compiler/analyze'
+import type { ComplianceConfig } from '../compiler/compliance'
 import type { CompilerWarning } from '../compiler/mistakes'
 import type { IslandIssue } from './islands'
 import type { ModuleGraph } from './graph'
 import { wholeLoadShippedWarning } from '../compiler/analyze'
+import { isIgnoredAt, isRuleIgnored, parsePrunelleIgnores } from '../compiler/compliance'
 import { withStateReads } from '../compiler/interactivity'
-import { isInNodeModules, isTsFile } from './files'
+import { walkScoped } from '../compiler/scope'
+import { formatDiagnostic, formatLoc } from '../compiler/shared'
+import { isInNodeModules, isTsFile, relPosix } from './files'
 
 export type LoadModule = (file: string) => ModuleAnalysis | undefined
 
@@ -120,15 +124,72 @@ function interactivityChanged(prev: ModuleAnalysis, next: { isInteractive: boole
 }
 
 /** An imported island a module reads as a value (`const D = Counter`, `{ C: Counter }`, `c={Counter}`), which makes what holds it an island. */
-export interface IslandValueUse { file: string, offset: number, name: string }
+export interface IslandValueUse { file: string, offset: number, offsets?: readonly number[] | undefined, name: string }
 
 /** A compiler warning that only applies once a module is promoted to an island across files. */
 export interface PromotedWarning { file: string, warning: CompilerWarning }
 
 const COMPONENT_NAME_RE = /^[A-Z]/
 
-// The first place `analysis` reads `local` as a value, its bindings being in source order.
-const firstValueRead = (analysis: ModuleAnalysis, local: string): number | undefined => analysis.bindings.map(b => b.valueRefs.get(local)).find(offset => offset !== undefined)
+// Every binding's value read of `local`, in source order.
+const allValueReads = (analysis: ModuleAnalysis, local: string): number[] =>
+  analysis.bindings.map(b => b.valueRefs.get(local)).filter((offset): offset is number => offset !== undefined)
+
+// All unshadowed non-JSX value reads of `local` in `analysis.program`, used only when a line-ignore hides the first recorded offset.
+function allProgramValueReads(analysis: ModuleAnalysis, local: string): number[] {
+  const offsets: number[] = []
+  for (const stmt of analysis.program.body) {
+    if (stmt.type === 'ImportDeclaration' || stmt.type === 'ExportAllDeclaration')
+      continue
+    const target = stmt.type === 'ExportNamedDeclaration' ? stmt.declaration : stmt
+    if (target === null)
+      continue
+    walkScoped(target, {
+      onIdentifier(id) {
+        if (id.name === local)
+          offsets.push(id.start)
+      },
+    })
+  }
+  return offsets
+}
+
+/** Formats `[rgesn/island-by-value]` warnings for `prunelle check` and production `prunelle build`, honoring `compliance.ignore` and `prunelle-ignore`. */
+export function formatIslandValueWarnings(
+  uses: readonly IslandValueUse[],
+  root: string,
+  graph: Pick<ModuleGraph, 'analyses'>,
+  sourceOf: (file: string) => string,
+  compliance: ComplianceConfig | undefined,
+): string[] {
+  const rule = 'rgesn/island-by-value'
+  if (uses.length === 0 || isRuleIgnored(rule, compliance))
+    return []
+  const ignoresByFile = new Map<string, ReturnType<typeof parsePrunelleIgnores>>()
+  const warnings: string[] = []
+  for (const use of uses) {
+    const code = sourceOf(use.file)
+    let ignores = ignoresByFile.get(use.file)
+    if (ignores === undefined) {
+      ignores = parsePrunelleIgnores(code)
+      ignoresByFile.set(use.file, ignores)
+    }
+    if (ignores.fileRules.has(rule))
+      continue
+    const recorded = use.offsets ?? [use.offset]
+    let offset = recorded.find(o => !isIgnoredAt(ignores, rule, o))
+    if (offset === undefined) {
+      const analysis = graph.analyses.get(use.file)
+      if (analysis !== undefined)
+        offset = allProgramValueReads(analysis, use.name).find(o => !isIgnoredAt(ignores, rule, o))
+    }
+    if (offset === undefined)
+      continue
+    const rel = relPosix(root, use.file)
+    warnings.push(formatDiagnostic(formatLoc(rel, code, offset), `[${rule}] ${use.name} is an island read as a value, not rendered as <${use.name} />, so what holds it hydrates as an island and ships its code too: render <${use.name} /> itself where it shows, or // prunelle-ignore ${rule} when the whole component should hydrate.`, 'warning'))
+  }
+  return warnings
+}
 
 export function createPromoter(
   graph: ModuleGraph,
@@ -173,11 +234,11 @@ export function createPromoter(
   const recordValueUses = (file: string, analysis: ModuleAnalysis): void => {
     for (const imp of analysis.imports) {
       for (const spec of imp.specifiers) {
-        const offset = spec.imported === '*' || !COMPONENT_NAME_RE.test(spec.local) ? undefined : firstValueRead(analysis, spec.local)
-        if (offset === undefined || reportedValueUses.has(`${file}#${spec.local}`) || interactiveKind(file, imp.source, spec.imported) !== 'export')
+        const offsets = spec.imported === '*' || !COMPONENT_NAME_RE.test(spec.local) ? [] : allValueReads(analysis, spec.local)
+        if (offsets.length === 0 || reportedValueUses.has(`${file}#${spec.local}`) || interactiveKind(file, imp.source, spec.imported) !== 'export')
           continue
         reportedValueUses.add(`${file}#${spec.local}`)
-        valueUses.push({ file, offset, name: spec.local })
+        valueUses.push({ file, offset: offsets[0]!, offsets, name: spec.local })
       }
     }
   }

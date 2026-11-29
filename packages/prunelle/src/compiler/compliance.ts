@@ -7,9 +7,10 @@ import type { RgaaJsxRule, RgaaScope } from './compliance-rgaa'
 import type { CompilerWarning } from './mistakes'
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
-import { visitorKeys } from 'oxc-parser'
+import { parseSync, visitorKeys } from 'oxc-parser'
 import { relPosix, walkFiles } from '../build/files'
 import { fileToRoutePath } from '../build/routes'
+import { walk } from './ast'
 import {
   attrTargetKey,
   checkRgaaComponent,
@@ -81,8 +82,9 @@ const DEFAULT_LEGAL_PATHS = new Set(['/mentions-legales', '/legal', '/legal-noti
 const DEFAULT_PRIVACY_PATHS = new Set(['/privacy', '/privacy-policy', '/confidentialite', '/politique-de-confidentialite', '/donnees-personnelles', '/datenschutz'])
 // A component named Label (or ui.Label) wraps its control like <label>.
 const LABEL_COMPONENT_RE = /(?:^|\.)Label$/
-// An <input> collecting an email or a phone number, by its type or its name.
-const PERSONAL_DATA_INPUT_RE = /<input\b[^>]*?\b(?:type=["'](?:email|tel)["']|name=["'](?:email|phone|tel)["'])/
+// `<input>` type/name values that collect an email address or a phone number.
+const PERSONAL_DATA_TYPES = new Set(['email', 'tel'])
+const PERSONAL_DATA_NAMES = new Set(['email', 'phone', 'tel'])
 const ACCESSIBILITY_PATHS = new Set(['/accessibilite', '/accessibility', '/declaration-accessibilite', '/accessibility-statement'])
 const ECO_DECLARATION_PATHS = new Set(['/ecoconception', '/declaration-ecoconception', '/eco-design'])
 // The marker the `prunelle new` legal and privacy notices put in front of every detail the publisher must supply.
@@ -576,29 +578,76 @@ export function collectProjectComplianceWarnings(input: ProjectComplianceInput):
   if (pagePaths.length > 0 && lang === undefined && langFromPlugin !== true && !isRuleIgnored('rgaa/document-lang', compliance))
     warnings.push(formatDiagnostic('prunelle.config.ts:1:1', '[rgaa/document-lang] No lang in prunelle.config.ts, so every page says <html lang="en"> and @prunellejs/ui speaks English: set lang: \'fr\' (or the language your pages are written in).', 'warning'))
   warnings.push(...largePublicFileWarnings(root, isRuleIgnored('rgesn/large-public-file', compliance), publicDir))
-  if (!isRuleIgnored('rgpd/privacy-notice', compliance) && !pagePaths.some(p => matchesNoticePath(p, compliance?.privacyNotice, DEFAULT_PRIVACY_PATHS)))
-    warnings.push(...privacyNoticeWarnings(root, srcFiles.filter(file => file.endsWith('.tsx')), compliance?.privacyNotice))
+  if (!isRuleIgnored('rgpd/privacy-notice', compliance) && !pagePaths.some(p => matchesNoticePath(p, compliance?.privacyNotice, DEFAULT_PRIVACY_PATHS))) {
+    const tsxFiles = [...new Set([...srcFiles.filter(file => file.endsWith('.tsx')), ...routeFiles.filter(file => file.endsWith('.tsx'))])].sort()
+    warnings.push(...privacyNoticeWarnings(root, tsxFiles, analyses, compliance?.privacyNotice))
+  }
   return warnings
 }
 
-// One warning, at the first form field collecting an email or a phone number: a single privacy page covers every form.
-function privacyNoticeWarnings(root: string, tsxFiles: readonly string[], custom: string | false | undefined): string[] {
+function isPersonalDataInput(el: JSXElement): boolean {
+  if (jsxTagName(el.openingElement.name) !== 'input')
+    return false
+  const attrs = el.openingElement.attributes
+  const typeAttr = findAttr(attrs, 'type')
+  const typeVal = typeAttr === undefined ? undefined : staticStringValueOf(typeAttr.value)?.toLowerCase()
+  if (typeVal !== undefined && PERSONAL_DATA_TYPES.has(typeVal))
+    return true
+  const nameAttr = findAttr(attrs, 'name')
+  const nameVal = nameAttr === undefined ? undefined : staticStringValueOf(nameAttr.value)?.toLowerCase()
+  return nameVal !== undefined && PERSONAL_DATA_NAMES.has(nameVal)
+}
+
+function findPersonalDataInputOffset(program: Program, ignores: IgnoreMap): number | undefined {
+  let found: number | undefined
+  walk(program, (node): boolean | undefined => {
+    if (found !== undefined)
+      return false
+    if (node.type === 'JSXElement' && isPersonalDataInput(node) && !isIgnoredAt(ignores, 'rgpd/privacy-notice', node.start)) {
+      found = node.start
+      return false
+    }
+    return undefined
+  })
+  return found
+}
+
+// One warning, at the first un-ignored form field collecting an email or a phone number: a single privacy page covers every form.
+function privacyNoticeWarnings(root: string, tsxFiles: readonly string[], analyses: ReadonlyMap<string, ModuleAnalysis>, custom: string | false | undefined): string[] {
   for (const file of tsxFiles) {
+    const analysis = analyses.get(file)
+    if (analysis !== undefined && !analysis.hasJsx)
+      continue
     const code = readFileSync(file, 'utf8')
-    const match = PERSONAL_DATA_INPUT_RE.exec(code)
-    if (match === null)
+    const ignores = parsePrunelleIgnores(code)
+    if (ignores.fileRules.has('rgpd/privacy-notice'))
+      continue
+    const program = analysis?.program ?? parseSync(file, code, { lang: 'tsx' }).program
+    const offset = findPersonalDataInputOffset(program, ignores)
+    if (offset === undefined)
       continue
     const relFile = relPosix(root, file)
     const expected = typeof custom === 'string' ? normalizePath(custom) : '/privacy (or /confidentialite)'
-    return [formatDiagnostic(formatLoc(relFile, code, match.index), `[rgpd/privacy-notice] ${relFile} collects an email or a phone number but the app has no privacy notice route: RGPD art. 13 requires telling people, as their data is collected, who processes it, why, for how long and what their rights are; add ${expected} and link it beside the form, set compliance.privacyNotice, or silence with compliance: { privacyNotice: false }.`, 'warning')]
+    return [formatDiagnostic(formatLoc(relFile, code, offset), `[rgpd/privacy-notice] ${relFile} collects an email or a phone number but the app has no privacy notice route: RGPD art. 13 requires telling people, as their data is collected, who processes it, why, for how long and what their rights are; add ${expected} and link it beside the form, set compliance.privacyNotice, or silence with compliance: { privacyNotice: false }.`, 'warning')]
   }
   return []
 }
 
-// One warning for the first unfilled detail: the publisher fills them all in one pass.
+// One warning for the first unfilled detail outside comments and ignores: the publisher fills them all in one pass.
 function placeholderWarnings(relFile: string, code: string, notice: NoticeDetails): string[] {
-  const offset = code.indexOf(notice.marker)
-  if (offset === -1)
+  if (!code.includes(notice.marker))
     return []
-  return [formatDiagnostic(formatLoc(relFile, code, offset), `[${notice.rule}] The ${notice.page} still holds "${notice.marker} ...]" placeholders: ${notice.law}; replace every placeholder in ${relFile}.`, 'warning')]
+  const ignores = parsePrunelleIgnores(code)
+  if (ignores.fileRules.has(notice.rule))
+    return []
+  const comments = parseSync(relFile, code, { lang: relFile.endsWith('.tsx') ? 'tsx' : 'ts' }).comments
+  const inComment = (offset: number): boolean => comments.some(c => offset >= c.start && offset < c.end)
+  for (let from = 0; ;) {
+    const offset = code.indexOf(notice.marker, from)
+    if (offset === -1)
+      return []
+    if (!inComment(offset) && !isIgnoredAt(ignores, notice.rule, offset))
+      return [formatDiagnostic(formatLoc(relFile, code, offset), `[${notice.rule}] The ${notice.page} still holds "${notice.marker} ...]" placeholders: ${notice.law}; replace every placeholder in ${relFile}.`, 'warning')]
+    from = offset + notice.marker.length
+  }
 }
