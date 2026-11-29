@@ -1534,4 +1534,58 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
       expect(isValidEmail('user@example.com')).toBe(true)
     })
   })
+
+  describe('SQLite 0600 file creation (#283)', () => {
+    test('creates new DB file with 0600 atomically without truncating an existing database', async () => {
+      const dbPath = join(TMP, 'issue283', 'auth.sqlite')
+      const store1 = sqliteAuthStore(dbPath)
+      const now = Date.now()
+      try {
+        store1.createUser({
+          id: 'u-283',
+          email: 'keep@example.com',
+          role: 'user',
+          emailVerified: true,
+          createdAt: now,
+          updatedAt: now,
+        })
+        expect(statSync(dbPath).mode & 0o777).toBe(0o600)
+
+        // Opening a second store on the same path must not truncate the database
+        const store2 = sqliteAuthStore(dbPath)
+        try {
+          expect((await store2.getUserByEmail('keep@example.com'))?.id).toBe('u-283')
+        }
+        finally {
+          store2.close?.()
+        }
+      }
+      finally {
+        store1.close?.()
+      }
+
+      // Concurrent opens on a fresh path must all see the DB intact with 0600 permissions
+      const racePath = join(TMP, 'issue283', 'race.sqlite')
+      const stores = Array.from({ length: 4 }, () => sqliteAuthStore(racePath))
+      try {
+        await Promise.all(stores.map(async (s, i) => {
+          s.createUser({
+            id: `u-race-${i}`,
+            email: `race-${i}@example.com`,
+            role: 'user',
+            emailVerified: true,
+            createdAt: now,
+            updatedAt: now,
+          })
+        }))
+        expect(statSync(racePath).mode & 0o777).toBe(0o600)
+        for (let i = 0; i < 4; i++)
+          expect((await stores[0]!.getUserByEmail(`race-${i}@example.com`))?.id).toBe(`u-race-${i}`)
+      }
+      finally {
+        for (const s of stores)
+          s.close?.()
+      }
+    })
+  })
 })

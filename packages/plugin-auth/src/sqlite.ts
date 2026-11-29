@@ -2,7 +2,7 @@
 // Works out-of-the-box in single-binary `prunelle build --compile` deployments.
 
 import type { AuthSession, AuthStore, AuthUser, OAuthAccount, TokenKind, UserExport, VerificationToken } from './store'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, resolve } from 'node:path'
 import { Database } from 'bun:sqlite'
 import { getAppContext } from 'prunelle/internal/server'
@@ -246,14 +246,22 @@ function appPath(path: string): string {
   return resolve(getAppContext()?.root ?? process.cwd(), path)
 }
 
+// SQLite gives the -wal and -shm files the mode of the main file: accounts, hashes and sessions are for the server's user alone.
+function ensurePrivateDbFile(dbPath: string): void {
+  mkdirSync(dirname(dbPath), { recursive: true })
+  try {
+    writeFileSync(dbPath, '', { mode: 0o600, flag: 'wx' })
+  }
+  catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST')
+      throw err
+  }
+}
+
 function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
   const ownsDb = typeof dbOrPath === 'string'
-  if (ownsDb && dbOrPath !== ':memory:' && !dbOrPath.startsWith('file:')) {
-    mkdirSync(dirname(dbOrPath), { recursive: true })
-    // SQLite gives the -wal and -shm files the mode of the main file: accounts, hashes and sessions are for the server's user alone.
-    if (!existsSync(dbOrPath))
-      writeFileSync(dbOrPath, '', { mode: 0o600 })
-  }
+  if (ownsDb && dbOrPath !== ':memory:' && !dbOrPath.startsWith('file:'))
+    ensurePrivateDbFile(dbOrPath)
   const db = ownsDb ? new Database(dbOrPath, { create: true }) : dbOrPath
   let closed = false
 
