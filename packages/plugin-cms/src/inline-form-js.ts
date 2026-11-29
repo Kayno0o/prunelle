@@ -23,9 +23,48 @@ export const INLINE_FORM_JS = `
     return out;
   }
 
+  function formatTagsValue(value) {
+    if (!Array.isArray(value)) return String(value);
+    return value.map((item) => {
+      const str = String(item);
+      return /[,\\"\\r\\n]|^\\s|\\s$/.test(str) ? '"' + str.replaceAll('"', '""') + '"' : str;
+    }).join(', ');
+  }
+
+  function parseTagsValue(raw) {
+    const tags = [];
+    let i = 0;
+    while (i < raw.length) {
+      while (i < raw.length && ' \\t,\\r\\n'.includes(raw[i])) i++;
+      if (i >= raw.length) break;
+      if (raw[i] === '"') {
+        i++;
+        let val = '';
+        while (i < raw.length) {
+          if (raw[i] === '"') {
+            if (raw[i + 1] === '"') { val += '"'; i += 2; continue; }
+            i++;
+            break;
+          }
+          val += raw[i++];
+        }
+        let tail = '';
+        while (i < raw.length && raw[i] !== ',' && raw[i] !== '\\r' && raw[i] !== '\\n') tail += raw[i++];
+        const combined = tail.trim() ? val + tail.trimEnd() : val;
+        if (combined.length > 0) tags.push(combined);
+      } else {
+        const start = i;
+        while (i < raw.length && raw[i] !== ',' && raw[i] !== '\\r' && raw[i] !== '\\n') i++;
+        const clean = raw.slice(start, i).trim();
+        if (clean.length > 0) tags.push(clean);
+      }
+    }
+    return tags;
+  }
+
   function formatFieldValue(field, value) {
     if (value === undefined || value === null) return '';
-    if (field.kind === 'tags') return Array.isArray(value) ? value.map(String).join(', ') : String(value);
+    if (field.kind === 'tags') return formatTagsValue(value);
     const str = String(value);
     if (field.kind === 'date' && /^\\d{4}-\\d{2}-\\d{2}T/.test(str)) return str.slice(0, 10);
     if (field.kind === 'datetime' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}/.test(str)) return str.slice(0, 16);
@@ -48,10 +87,7 @@ export const INLINE_FORM_JS = `
       const n = Number(t);
       return Number.isFinite(n) ? n : raw;
     }
-    if (field.kind === 'tags') {
-      const items = raw.split(/[,\\r\\n]+/).map(s => s.trim()).filter(Boolean);
-      return items;
-    }
+    if (field.kind === 'tags') return parseTagsValue(raw);
     if (field.kind === 'enum') {
       if (raw === '' && !field.required) return undefined;
       if (field.enumType === 'number') {
@@ -295,7 +331,7 @@ export const INLINE_FORM_JS = `
       });
       wrap.appendChild(control);
       const hint = field.kind === 'tags'
-        ? (field.description ? field.description + ' (comma-separated)' : 'Comma-separated list of tags')
+        ? (field.description ? field.description + ' (comma-separated; quote tags containing commas)' : 'Comma-separated list of tags (quote tags containing commas)')
         : field.description;
       appendMeta(wrap, id, hint, err);
       return wrap;

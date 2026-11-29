@@ -93,7 +93,7 @@ All `POST` routes enforce CSRF protection (`{ csrf: true }`) and every form acti
 | `enum` (`string` or `number`) | `<select>` |
 | `boolean` | Accessible switch (`<input type="checkbox" role="switch">`) |
 | `number` / `integer` | `<input type="number">` with `min`, `max`, `step` |
-| `array` of `string` | Comma-separated tags input |
+| `array` of `string` | Comma-separated tags input (tags with commas or quotes are double-quoted) |
 | nested `object` with `properties` | `<fieldset>` with dotted names (`author.name`) |
 | `array` of `object` with `properties` | Repeatable rows (`items[0].title`, ...) with Add / Remove / Move buttons |
 | Markdown body | `<textarea name="__body">` with progressive live preview |

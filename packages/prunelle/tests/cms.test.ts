@@ -5,7 +5,8 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, 
 import { join, relative } from 'node:path'
 import { tmpdir } from 'node:os'
 import { CONTENT_COLLECTIONS_SERVICE, definePlugin } from 'prunelle/config'
-import { validateSlug } from '../../plugin-cms/src/form-data'
+import { formatTagsInput, parseFormSubmission, parseTagsInput, validateSlug } from '../../plugin-cms/src/form-data'
+import { INLINE_FORM_JS } from '../../plugin-cms/src/inline-form-js'
 import { cms } from '../../plugin-cms/src/index'
 import { replaceEntryFile } from '../../plugin-cms/src/write-file'
 import { mergeFrontmatterYaml } from '../../plugin-cms/src/yaml-serialize'
@@ -1082,5 +1083,92 @@ Body.
       new Set(['title', 'publishedAt', 'updatedAt']),
     )
     expect(changed).toContain('publishedAt: "2025-02-01T00:00:00.000Z"   # launch day\n')
+  })
+})
+
+describe('#168 cms preserves tags containing commas across save', () => {
+  it('round-trips tags containing commas, quotes and surrounding spaces without splitting', async () => {
+    const dir = makeTemp('prunelle-cms-tags-comma-')
+    makeSimpleApp(dir)
+    const postsDir = join(dir, 'content/posts')
+    mkdirSync(postsDir, { recursive: true })
+    const originalTags = ['Paris, France', 'bun', 'say "hi"', ' padded ']
+    writeFileSync(join(postsDir, 'trip.md'), `---
+title: Road Trip
+status: published
+rating: 5
+tags:
+  - "Paris, France"
+  - bun
+  - 'say "hi"'
+  - " padded "
+---
+
+Body.
+`)
+
+    const postsCol = makeFileCollection({ name: 'posts', dir: postsDir, schema: makeRichSchema() })
+    const app = await testApp({
+      root: dir,
+      dev: true,
+      plugins: [mockContentPlugin([postsCol.descriptor]), cms()],
+    })
+
+    // Load the editor page and extract the exact value rendered for the `tags` input
+    const getRes = await app.fetch('/_pru/cms/posts/trip')
+    expect(getRes.status).toBe(200)
+    const html = await getRes.text()
+    const match = html.match(/name="tags"\s+value="([^"]*)"/)
+    expect(match).not.toBeNull()
+    const renderedTagsValue = match![1]!
+      .replaceAll('&quot;', '"')
+      .replaceAll('&#39;', '\'')
+      .replaceAll('&lt;', '<')
+      .replaceAll('&gt;', '>')
+      .replaceAll('&amp;', '&')
+
+    // Save the form without editing the tags field
+    const postRes = await app.fetch(postForm('http://localhost/_pru/cms/posts/trip', {
+      title: 'Road Trip',
+      status: 'published',
+      rating: '5',
+      tags: renderedTagsValue,
+      __body: 'Body.',
+    }))
+    expect(postRes.status).toBe(303)
+
+    const saved = parseTestFrontmatter(readFileSync(join(postsDir, 'trip.md'), 'utf8'))
+    expect(saved.data.tags).toEqual(originalTags)
+  })
+
+  it('formats and parses plain, quoted, escaped-quote, and mixed tags consistently in server and inline JS', () => {
+    const cases: string[][] = [
+      ['bun', 'prunelle'],
+      ['Paris, France'],
+      ['Paris, France', 'Lyon, France', 'bun'],
+      ['say "hi"', '"quoted"', 'a, "b"'],
+      [' leading', 'trailing ', '  both  '],
+    ]
+    const tagsField = [{ key: 'tags', path: 'tags', kind: 'tags' as const, label: 'Tags', required: false, nullable: false }]
+    const inlineHelpers = new Function(`${INLINE_FORM_JS}\nreturn { formatTagsValue, parseTagsValue }`)() as {
+      formatTagsValue: (v: unknown) => string
+      parseTagsValue: (s: string) => string[]
+    }
+
+    for (const tags of cases) {
+      const formatted = formatTagsInput(tags)
+      expect(parseTagsInput(formatted)).toEqual(tags)
+      const fd = new FormData()
+      fd.append('tags', formatted)
+      expect(parseFormSubmission(fd, tagsField)).toEqual({ tags })
+      expect(inlineHelpers.formatTagsValue(tags)).toBe(formatted)
+      expect(inlineHelpers.parseTagsValue(formatted)).toEqual(tags)
+    }
+
+    // Plain hand-typed input with unquoted commas, newlines, and embedded quotes stays intuitive
+    expect(parseTagsInput('cms, dev, bun')).toEqual(['cms', 'dev', 'bun'])
+    expect(parseTagsInput('10" screen, wood')).toEqual(['10" screen', 'wood'])
+    expect(parseTagsInput('a\nb\r\nc')).toEqual(['a', 'b', 'c'])
+    expect(inlineHelpers.parseTagsValue('10" screen, wood')).toEqual(['10" screen', 'wood'])
   })
 })

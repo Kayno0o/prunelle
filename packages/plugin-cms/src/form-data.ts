@@ -15,6 +15,65 @@ const UNSAFE_SLUG_CHAR_RE = /[\0-\x1F\x7F\\]/
 const MAX_SLUG_SEGMENT_BYTES = 252 // 255 minus the `.md` suffix
 const MAX_ENTRY_PATH_BYTES = 4000 // PATH_MAX 4096 minus room for the temp file of a save
 const MAX_REPEATABLE_ROWS = 500
+const TAG_NEEDS_QUOTE_RE = /[,"\r\n]|^\s|\s$/
+
+/** Formats a tags array for a single text input, CSV-quoting any tag with commas, quotes, line breaks, or outer spaces. */
+export function formatTagsInput(value: unknown): string {
+  if (!Array.isArray(value))
+    return String(value)
+  return value.map((item) => {
+    const str = String(item)
+    return TAG_NEEDS_QUOTE_RE.test(str) ? `"${str.replaceAll('"', '""')}"` : str
+  }).join(', ')
+}
+
+/** Parses a comma/newline-separated tags string, honoring RFC 4180 double-quoted tags so commas inside a tag stay intact. */
+export function parseTagsInput(raw: string): string[] {
+  const tags: string[] = []
+  const len = raw.length
+  let i = 0
+  while (i < len) {
+    while (i < len && (raw[i] === ' ' || raw[i] === '\t' || raw[i] === ',' || raw[i] === '\r' || raw[i] === '\n'))
+      i++
+    if (i >= len)
+      break
+    if (raw[i] === '"') {
+      i++
+      let val = ''
+      while (i < len) {
+        const ch = raw[i]!
+        if (ch === '"') {
+          if (raw[i + 1] === '"') {
+            val += '"'
+            i += 2
+            continue
+          }
+          i++
+          break
+        }
+        val += ch
+        i++
+      }
+      let tail = ''
+      while (i < len && raw[i] !== ',' && raw[i] !== '\r' && raw[i] !== '\n') {
+        tail += raw[i]!
+        i++
+      }
+      const combined = tail.trim().length > 0 ? `${val}${tail.trimEnd()}` : val
+      if (combined.length > 0)
+        tags.push(combined)
+    }
+    else {
+      const start = i
+      while (i < len && raw[i] !== ',' && raw[i] !== '\r' && raw[i] !== '\n')
+        i++
+      const clean = raw.slice(start, i).trim()
+      if (clean.length > 0)
+        tags.push(clean)
+    }
+  }
+  return tags
+}
 
 export interface ParsedRowAction {
   readonly op: 'add' | 'remove' | 'up' | 'down'
@@ -223,13 +282,8 @@ function parseFieldEntry(formData: FormData, field: CmsField, name: string): { v
       if (all.length === 0)
         return { value: undefined, present: false }
       const tags: string[] = []
-      for (const chunk of all) {
-        for (const item of chunk.split(/[,\r\n]+/)) {
-          const clean = item.trim()
-          if (clean.length > 0)
-            tags.push(clean)
-        }
-      }
+      for (const chunk of all)
+        tags.push(...parseTagsInput(chunk))
       return { value: tags, present: tags.length > 0 }
     }
     case 'object': {

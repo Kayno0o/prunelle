@@ -48,7 +48,7 @@ Extracts JSON Schema from each collection's Standard Schema (`~standard.jsonSche
 - `enum` (`<select>` for string or number enums)
 - `boolean` (accessible `<input type="checkbox" role="switch">`)
 - `number` / `integer` (`<input type="number">` with `min`, `max`, `step`)
-- `array` of `string` (tags input)
+- `array` of `string` (comma-separated tags input; tags containing commas or quotes are CSV-quoted)
 - nested `object` (`<fieldset>` with dotted field names like `author.name`)
 - `array` of `object` (repeatable rows like `items[0].title` with no-JS Add/Remove/Move buttons)
 - Markdown body (`<textarea name="__body">` with progressive live preview)
