@@ -4,8 +4,10 @@ import type { IconifyIcon, IconSet } from './types'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 
-const SVG_RE = /<svg\b([^>]*)>([\s\S]*)<\/svg\s*>/i
+const SVG_RE = /<svg\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*)<\/svg\s*>/i
 const ATTR_RE = /([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g
+const TAG_RE = /<[a-z][\w:-]*(?:[^>"']|"[^"]*"|'[^']*')*>/gi
+const TAG_ATTR_RE = /([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g
 const COMMENT_RE = /<!--[\s\S]*?-->/g
 const NUMBER_RE = /^\s*(-?[\d.]+)(?:px)?\s*$/
 const BOX_SEPARATOR_RE = /[\s,]+/
@@ -21,8 +23,21 @@ export interface SvgDirSet {
 }
 
 const SCRIPT_TAG_RE = /<script\b/i
-const EVENT_ATTR_RE = /<[^>]*\son[a-z]+\s*=/i
-const SCRIPT_URL_RE = /javascript\s*:/i
+const EVENT_ATTR_RE = /(?:[\s/"'])on[a-z]+\s*=/i
+const HTML_ENTITY_RE = /&(?:#x([0-9a-f]+);?|#(\d+);?|([a-z]+);)/gi
+const JAVASCRIPT_URL_RE = /(?:^|;)javascript:/i
+const VBSCRIPT_URL_RE = /(?:^|;)vbscript:/i
+const DATA_HTML_URL_RE = /(?:^|;)data:text\/html/i
+const NAMED_ENTITIES: Record<string, string> = {
+  colon: ':',
+  tab: '\t',
+  newline: '\n',
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: '\'',
+}
 
 function attributes(source: string): Map<string, string> {
   const found = new Map<string, string>()
@@ -36,15 +51,51 @@ function number(value: string | undefined): number | undefined {
   return match === null ? undefined : Number(match[1])
 }
 
+function decodeHtmlEntities(value: string): string {
+  return value.replace(HTML_ENTITY_RE, (full, hex?: string, dec?: string, named?: string) => {
+    if (hex !== undefined || dec !== undefined) {
+      const code = hex !== undefined ? Number.parseInt(hex, 16) : Number.parseInt(dec!, 10)
+      return Number.isFinite(code) && code >= 0 && code <= 0x10FFFF ? String.fromCodePoint(code) : ''
+    }
+    return NAMED_ENTITIES[named!.toLowerCase()] ?? full
+  })
+}
+
+function stripAsciiControlAndSpace(value: string): string {
+  let out = ''
+  for (let i = 0; i < value.length; i++) {
+    if (value.charCodeAt(i) > 0x20)
+      out += value[i]
+  }
+  return out
+}
+
+function urlHazard(rawValue: string): string | undefined {
+  const normalized = stripAsciiControlAndSpace(decodeHtmlEntities(rawValue))
+  if (JAVASCRIPT_URL_RE.test(normalized))
+    return 'a javascript: URL'
+  if (VBSCRIPT_URL_RE.test(normalized))
+    return 'a vbscript: URL'
+  if (DATA_HTML_URL_RE.test(normalized))
+    return 'a data:text/html URL'
+  return undefined
+}
+
 /** What an SVG file's source holds that runs script once the icon is inlined in a page, undefined when it holds none. */
 export function svgHazard(source: string): string | undefined {
   const text = source.replace(COMMENT_RE, '')
   if (SCRIPT_TAG_RE.test(text))
     return 'a <script> element'
-  if (EVENT_ATTR_RE.test(text))
-    return 'an on* event attribute'
-  if (SCRIPT_URL_RE.test(text))
-    return 'a javascript: URL'
+  for (const [tag] of text.matchAll(TAG_RE)) {
+    const inner = tag.slice(1, -1)
+    if (EVENT_ATTR_RE.test(inner))
+      return 'an on* event attribute'
+    for (const [, , double, single, unquoted] of inner.matchAll(TAG_ATTR_RE)) {
+      const hazard = urlHazard(double ?? single ?? unquoted ?? '')
+      if (hazard !== undefined)
+        return hazard
+    }
+  }
   return undefined
 }
 

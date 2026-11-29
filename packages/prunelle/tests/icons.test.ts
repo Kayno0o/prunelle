@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { iconData } from '../../plugin-icons/src/icon-data'
 import { licenceProblem } from '../../plugin-icons/src/licence'
 import { icons } from '../../plugin-icons/src/plugin'
-import { svgIcon } from '../../plugin-icons/src/svg-dir'
+import { svgHazard, svgIcon } from '../../plugin-icons/src/svg-dir'
 import { build } from '../src/build/index'
 import { checkProject } from '../src/cli/check'
 import { createServer } from '../src/server/index'
@@ -287,6 +287,29 @@ describe('svgIcon', () => {
     const icon = svgIcon(`<svg viewBox="0 0 8 8" fill='x" onload="alert(1)'><path d="M0 0h8"/></svg>`)
 
     expect(icon).toEqual({ body: '<g fill="x&quot; onload=&quot;alert(1)"><path d="M0 0h8"/></g>', left: 0, top: 0, width: 8, height: 8 })
+  })
+
+  it('does not split <svg> on > inside a quoted attribute and reports its hazard (#285)', () => {
+    const raw = '<svg viewBox="0 0 8 8" fill="x><img/onerror=alert(1)>"><path d="M0 0h8"/></svg>'
+    const icon = svgIcon(raw)
+
+    expect(icon).toEqual({ body: '<g fill="x&gt;&lt;img/onerror=alert(1)&gt;"><path d="M0 0h8"/></g>', left: 0, top: 0, width: 8, height: 8 })
+    expect(svgHazard(raw)).toBe('an on* event attribute')
+  })
+
+  it('catches HTML5 delimiter, quoted >, entity, control-char, vbscript and data:text/html bypasses in svgHazard (#285)', () => {
+    const svg = (inner: string): string => `<svg viewBox="0 0 8 8">${inner}</svg>`
+
+    expect(svgHazard(svg('<path/onload="alert(1)"/>'))).toBe('an on* event attribute')
+    expect(svgHazard(svg('<path d="M0 0"onload="alert(1)"/>'))).toBe('an on* event attribute')
+    expect(svgHazard(svg('<path d=\'M0 0\'onload=\'alert(1)\'/>'))).toBe('an on* event attribute')
+    expect(svgHazard(svg('<path data-x=">" onload="alert(1)"/>'))).toBe('an on* event attribute')
+    expect(svgHazard(svg('<a href="&#106;avascript:alert(1)"><path d="M0 0"/></a>'))).toBe('a javascript: URL')
+    expect(svgHazard(svg('<a href="&#x6A;avascript&colon;alert(1)"><path d="M0 0"/></a>'))).toBe('a javascript: URL')
+    expect(svgHazard(svg('<a href="java\tscript:alert(1)"><path d="M0 0"/></a>'))).toBe('a javascript: URL')
+    expect(svgHazard(svg('<a href="vbscript:msgbox(1)"><path d="M0 0"/></a>'))).toBe('a vbscript: URL')
+    expect(svgHazard(svg('<a href="data:text/html;base64,PHNjcmlwdD4="><path d="M0 0"/></a>'))).toBe('a data:text/html URL')
+    expect(svgHazard(svg('<path fill="currentColor" d="M0 0h8"/>'))).toBeUndefined()
   })
 })
 
