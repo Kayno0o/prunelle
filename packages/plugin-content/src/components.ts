@@ -343,7 +343,7 @@ function parseComponentProps(attrSrc: string, tag: string, file: string | undefi
 
 // What one expansion pass has learnt about the source, so no scan is run twice over the same ground.
 export interface ScanMemo {
-  // Offsets a failed tag-end scan crossed outside any string or brace: a scan reaching one fails the same way.
+  // Per-offset 4-bit mask of failed tag-end states at braceDepth === 0: bit 0 none, bit 1 `"`, bit 2 `'`, bit 3 `` ` ``.
   failedAt?: Uint8Array
   // Per tag name, the offset of the matching close tag (-1 for none), keyed by the end of the opening tag.
   closes: Map<string, Map<number, number>>
@@ -355,6 +355,14 @@ export function createScanMemo(): ScanMemo {
 
 const MAX_BRACE_DEPTH = 32
 
+function strStateBit(inStr: string | null): number {
+  if (inStr === null)
+    return 1
+  if (inStr === '"')
+    return 2
+  return inStr === '\'' ? 4 : 8
+}
+
 // Find the end of an opening JSX tag (`>` or `/>`), respecting strings and balanced `{...}` expressions.
 function findTagEnd(src: string, start: number, memo: ScanMemo): { end: number, selfClosing: boolean } | undefined {
   let i = start
@@ -364,17 +372,20 @@ function findTagEnd(src: string, start: number, memo: ScanMemo): { end: number, 
   const crossed: number[] = []
   const fail = (): undefined => {
     const failedAt = memo.failedAt ??= new Uint8Array(len)
-    for (const at of crossed)
-      failedAt[at] = 1
+    for (let k = 0; k < crossed.length; k += 2) {
+      const at = crossed[k]!
+      failedAt[at] = (failedAt[at] ?? 0) | crossed[k + 1]!
+    }
     return undefined
   }
 
   while (i < len) {
     const c = src[i]!
-    if (inStr === null && braceDepth === 0) {
-      if (memo.failedAt?.[i] === 1)
+    if (braceDepth === 0) {
+      const bit = strStateBit(inStr)
+      if (((memo.failedAt?.[i] ?? 0) & bit) !== 0)
         return fail()
-      crossed.push(i)
+      crossed.push(i, bit)
     }
     if (inStr !== null) {
       if (c === '\\') { i += 2; continue }

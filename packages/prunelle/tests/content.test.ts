@@ -977,3 +977,24 @@ describe('#223 content reads what it can trust, and says what it drops', () => {
     expect(renderMarkdown('A `<Foo />` span and <b>html</b>\n\n```\n<Foo />\n```\n', { components: { Note } }).html).toContain('<b>html</b>')
   })
 })
+
+describe('#300 findTagEnd stays linear on repeated unclosed tags with escaped quotes', () => {
+  const Card = ({ label, children }: { label?: string, children?: { __html: string } }) =>
+    `<section data-label="${label ?? ''}">${children?.__html ?? ''}</section>`
+
+  it('parses repeated unclosed tags with escaped quotes in linear time', () => {
+    for (const q of ['"', '\'', '`']) {
+      const md = `<Card a=${q} ${`<Card \\${q}`.repeat(8000)}`
+      const start = performance.now()
+      renderMarkdown(md, { components: { Card } })
+      const elapsed = performance.now() - start
+      expect(elapsed).toBeLessThan(100)
+    }
+  })
+
+  it('still expands valid components with escaped quotes inside props', () => {
+    const html = renderMarkdown('<Card label="a \\"quoted\\" tag">ok</Card>\n\n<Card label=\'b \\\'single\\\'\' />', { components: { Card } }).html
+    expect(html).toContain('<section data-label="a "quoted" tag"><p>ok</p></section>')
+    expect(html).toContain('<section data-label="b \'single\'"></section>')
+  })
+})
