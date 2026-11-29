@@ -187,6 +187,25 @@ function buildCommand(cwd: string): Commands[string] {
   }
 }
 
+function ecoCommand(cwd: string): Commands[string] {
+  return {
+    summary: 'judge the RGESN eco-design criteria prunelle can measure, and draft the declaration',
+    run: async (args) => {
+      const { values, positionals: [dir] } = parse(args, 'prunelle eco [options] [dir]: builds the app and judges the RGESN 2024 criteria prunelle can measure', {
+        declaration: { type: 'string', optional: { bare: '' }, description: 'write an editable RGESN 2024 eco-design declaration page (default: src/routes/ecoconception.tsx)' },
+        service: { type: 'string', description: 'the service\'s name, written into --declaration' },
+        org: { type: 'string', description: 'the entity running the evaluation, written into --declaration' },
+        contact: { type: 'string', description: 'the contact email, written into --declaration' },
+        root: ROOT,
+      }, { positionals: ['[dir]'], exits: [OK, [1, 'the build failed'], USAGE_EXIT] })
+      const { formatEcoResult, runEco } = await import('../eco/index')
+      const result = await failing('eco', () => runEco({ root: rootOf(cwd, values.root, dir), declaration: values.declaration, service: values.service, organization: values.org, contactEmail: values.contact }))
+      console.log(formatEcoResult(result))
+      return 0
+    },
+  }
+}
+
 const SERVE_EXITS: ExitRow[] = [[0, 'the server started'], [1, 'the config or the server failed to load'], USAGE_EXIT]
 
 function startCommand(cwd: string): Commands[string] {
@@ -313,6 +332,7 @@ export function builtinCommands(cwd: string): Commands {
     mcp: mcpCommand(cwd),
     dev: devCommand(cwd),
     build: buildCommand(cwd),
+    eco: ecoCommand(cwd),
     start: startCommand(cwd),
     upgrade: upgradeCommand(cwd),
   }

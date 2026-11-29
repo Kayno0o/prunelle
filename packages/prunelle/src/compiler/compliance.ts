@@ -32,6 +32,7 @@ export type ComplianceRule =
   | RgaaJsxRule
   | EcoJsxRule
   | 'rgesn/large-public-file'
+  | 'rgesn/declaration'
   | 'rgpd/third-party-url'
   | 'rgpd/consent-retention'
   | 'rgpd/privacy-notice'
@@ -58,6 +59,7 @@ const COMPLIANCE_RULES = new Set<ComplianceRule>([
   ...RGAA_JSX_RULES,
   ...ECO_JSX_RULES,
   'rgesn/large-public-file',
+  'rgesn/declaration',
   'rgpd/third-party-url',
   'rgpd/consent-retention',
   'rgpd/privacy-notice',
@@ -79,12 +81,14 @@ const LABEL_COMPONENT_RE = /(?:^|\.)Label$/
 // An <input> collecting an email or a phone number, by its type or its name.
 const PERSONAL_DATA_INPUT_RE = /<input\b[^>]*?\b(?:type=["'](?:email|tel)["']|name=["'](?:email|phone|tel)["'])/
 const ACCESSIBILITY_PATHS = new Set(['/accessibilite', '/accessibility', '/declaration-accessibilite', '/accessibility-statement'])
+const ECO_DECLARATION_PATHS = new Set(['/ecoconception', '/declaration-ecoconception', '/eco-design'])
 // The marker the `prunelle new` legal and privacy notices put in front of every detail the publisher must supply.
 const TEMPLATE_PLACEHOLDER = '[to fill in'
 
 interface NoticeDetails { rule: ComplianceRule, page: string, law: string, marker: string }
 const LEGAL_NOTICE_DETAILS: NoticeDetails = { rule: 'lcen/legal-notice', page: 'legal notice', law: 'French law (LCEN art. 1-1) requires the publisher\'s identity, address and phone, the publication director and the host\'s name, address and phone', marker: TEMPLATE_PLACEHOLDER }
 const PRIVACY_NOTICE_DETAILS: NoticeDetails = { rule: 'rgpd/privacy-notice', page: 'privacy notice', law: 'the RGPD (art. 13) requires the controller\'s identity and contact, the purposes and legal basis, the retention periods, the recipients and the rights of the people concerned', marker: TEMPLATE_PLACEHOLDER }
+const ECO_DECLARATION_DETAILS: NoticeDetails = { rule: 'rgesn/declaration', page: 'eco-design declaration', law: 'the RGESN 2024 asks it to name the service, the evaluating entity and a contact, the minimum hardware profile and the planned actions, and to justify each criterion', marker: STATEMENT_PLACEHOLDER }
 const STATEMENT_DETAILS: NoticeDetails = { rule: 'rgaa/accessibility-statement', page: 'accessibility statement', law: 'the RGAA requires it to name the publisher, the site it covers and the pages audited, and to give a contact for accessibility feedback', marker: STATEMENT_PLACEHOLDER }
 const LOCALE_PREFIX_RE = /^\/(?:[a-z]{2}(?:-[a-z]{2})?|:[a-z_]\w*(?:=[^/]+)?\??|\[\[?[^\]]+\]\]?)(\/.+)$/i
 
@@ -560,6 +564,8 @@ export function collectProjectComplianceWarnings(input: ProjectComplianceInput):
     // Any site that publishes a statement, public body or not, publishes what it says.
     if (isStatementPath(routePath) && !isRuleIgnored('rgaa/accessibility-statement', compliance))
       warnings.push(...placeholderWarnings(relPosix(root, file), readFileSync(file, 'utf8'), STATEMENT_DETAILS))
+    if (matchesNoticePath(routePath, undefined, ECO_DECLARATION_PATHS) && !isRuleIgnored('rgesn/declaration', compliance))
+      warnings.push(...placeholderWarnings(relPosix(root, file), readFileSync(file, 'utf8'), ECO_DECLARATION_DETAILS))
   }
   warnings.push(...checkRouteCompliance(pagePaths, compliance))
   if (pagePaths.length > 0 && lang === undefined && langFromPlugin !== true && !isRuleIgnored('rgaa/document-lang', compliance))

@@ -84,6 +84,25 @@ The French **RGESN** (*Référentiel Général d'Écoconception de Services Num�
 | **Backend** | Flat-string SSR with no virtual DOM; precompressed `.br`/`.gz` sidecars; standalone `--compile` binary with `15.1 ms` cold boot and `9.3 MiB` anonymous RSS. | `prunelle check` catches server/client mistakes at build time; `prunelle dev` exposes `Server-Timing` breakdowns (`middleware`, `load`, `render`, `stream`). | Index database queries, avoid N+1 loads in `load()`, bound background jobs, and stream or paginate large responses. |
 | **Hosting** (*Hébergement*) | Runs as a static export on any CDN (`prunelle build --static`) or a single low-memory Bun binary (`prunelle build --compile`) with `/_pru/health` probes and graceful shutdown. | Built-in `/_pru/health` and `--health` probe simplify right-sized container orchestration. | Pick a low-carbon hosting provider (PUE, WUE, energy mix), locate servers near users, and scale down idle environments. |
 
+## The eco-design declaration
+
+The RGESN asks a service to publish an eco-design declaration: who evaluated it, a contact, the minimum hardware it runs on, its objectives and the verdict on each criterion. `prunelle eco` builds the app and judges the criteria prunelle can measure:
+
+| Criterion | What prunelle reads |
+| :--- | :--- |
+| 4.1 Autoplay | `rgesn/autoplay` in `prunelle check` |
+| 4.4 Third-party services | `rgpd/third-party-url` in `prunelle check` |
+| 6.1 Weight and requests per screen | `budget.firstLoad`, and the busiest page's request count (the request limit stays yours to set) |
+| 6.3 Compression | `compress` in `prunelle.config.ts` |
+| 6.5 Unused resources | the pages that ship no JavaScript (images, fonts and data stay yours to judge) |
+| 6.7 One domain for static files | `assetPrefix` |
+
+```bash
+prunelle eco --declaration --service "Mon service" --org "Mon organisme" --contact eco@example.fr
+```
+
+`--declaration` writes `src/routes/ecoconception.tsx`: a French page laid out like the State's declaration tool, with each prerendered page's EcoIndex, those verdicts, and an `[à compléter ...]` placeholder for every fact prunelle cannot know. `prunelle check` warns `rgesn/declaration` until none is left.
+
 ## Keeping pages at grade A
 
 1. **Prerender pages that do not vary per visitor** (`export const prerender = true`, `autoPrerender: true`, or `prunelle build --static`) so they are compressed once at build time and scored by EcoIndex.

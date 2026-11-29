@@ -69,7 +69,7 @@ export function inferComplianceStatus(audit: ManualAudit | undefined): Complianc
   return audit.rate >= 50 ? 'partial' : 'none'
 }
 
-function escapeJsxText(value: string): string {
+export function escapeJsxText(value: string): string {
   return value
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
@@ -78,7 +78,7 @@ function escapeJsxText(value: string): string {
     .replaceAll('}', '&#125;')
 }
 
-function escapeAttr(value: string): string {
+export function escapeAttr(value: string): string {
   return value
     .replaceAll('&', '&amp;')
     .replaceAll('"', '&quot;')
@@ -86,7 +86,7 @@ function escapeAttr(value: string): string {
     .replaceAll('>', '&gt;')
 }
 
-function formatFrenchDate(date: Date): { iso: string, human: string } {
+export function formatFrenchDate(date: Date): { iso: string, human: string } {
   const iso = date.toISOString().slice(0, 10)
   const human = new Intl.DateTimeFormat('fr-FR', {
     day: 'numeric',
@@ -208,7 +208,7 @@ function contactLine(contactEmail: string | undefined): string {
 }
 
 // The layouts above the page, nearest first, up to the app root: one already rendering <main> holds the statement, which must not open a second.
-function layoutRendersMain(root: string, dest: string): boolean {
+export function layoutRendersMain(root: string, dest: string): boolean {
   for (let dir = dirname(dest); dir.startsWith(root); dir = dirname(dir)) {
     const layout = join(dir, '_layout.tsx')
     if (existsSync(layout) && /<main[\s>]/.test(readFileSync(layout, 'utf8')))

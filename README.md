@@ -136,6 +136,7 @@ prunelle mcp [--allow-write]                # Stdio MCP server for coding agents
 prunelle dev [--port 3000] [--host [addr]]  # Fast rebuild + live reload + Alt-click jump to TSX in $PRUNELLE_EDITOR/$VISUAL
 prunelle build [--analyze] [--max-js 40kb]  # Production build; per-route islands, EcoIndex, fonts & first-load report; fails past --max-js or budget in prunelle.config.ts
 prunelle build --static                     # Pure static HTML export (or --auto-prerender for cacheable pages)
+prunelle eco --declaration                  # RGESN criteria prunelle can judge, and a draft eco-design declaration page
 prunelle build --compile [out]              # Single standalone executable
 prunelle start [--port 3000] [--host [addr]] # Serve the built app or static export, reloading each new build
 prunelle upgrade [--no-install]             # Move an app written for kay v2 onto prunelle

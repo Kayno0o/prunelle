@@ -17,6 +17,7 @@ order: 3
 | `prunelle mcp [dir] [--allow-write]` | Run the built-in stdio MCP server for coding agents (`check`, `inspect`, `build_analyze`, `build`, `render`, `docs`, `dev_errors`, and `prunelle://llms/*`). |
 | `prunelle dev [dir] [--port 3000] [--host [addr]]` | Fast incremental dev server with live reload and Alt-click jump-to-source (`127.0.0.1` default; pass `--host` for `0.0.0.0`). |
 | `prunelle build [dir] [--static] [--compile [out]] [--auto-prerender] [--analyze] [--json] [--max-js <size>]` | Single-pass production build, static export, or standalone binary with optional bundle/EcoIndex report and eager JS budget check. |
+| `prunelle eco [dir] [--declaration [path]] [--service <name>] [--org <name>] [--contact <email>]` | Builds the app and judges the RGESN 2024 criteria prunelle can measure; `--declaration` drafts the French eco-design declaration page. See [Eco-design & RGESN](/docs/production/eco-design). |
 | `prunelle start [dir] [--port 3000] [--host [addr]]` | Serve a built `dist/` server or `--static` export on `Bun.serve()`, reloading new builds without restart. |
 | `prunelle upgrade [dir] [--no-install]` | Migrate a kay v2 app (or workspace) onto Prunelle. See [Upgrading from kay](/docs/production/upgrading-from-kay). |
 | `prunelle a11y [--routes /a,/b] [--all-static] [--json] [--draft [dest]] [--audit-date YYYY-MM-DD --rate <percent>] [--no-fail]` | Run `axe-core` in Chromium mapped to RGAA 4.1 and draft `src/routes/accessibilite.tsx` (via built-in `a11y()` plugin). |
