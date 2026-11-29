@@ -2,15 +2,13 @@
 
 import type { ContentCollectionsService, PrunellePlugin } from 'prunelle/config'
 import type { RequestContext } from 'prunelle/server'
-import type { CmsGuard } from './shared'
+import type { CmsGuard } from './guard'
 import { CMS_INLINE_ENABLED_SERVICE, CONTENT_COLLECTIONS_SERVICE, definePlugin } from 'prunelle/config'
 import { escAttr } from 'prunelle/server'
-import { registerCmsRoutes } from './handlers'
-import { registerInlineCmsRoutes } from './inline-handlers'
 import { checkCollectionSchema } from './schema'
-import { runGuard } from './shared'
+import { runGuard } from './guard'
 
-export type { CmsGuard } from './shared'
+export type { CmsGuard } from './guard'
 export type { CmsField, CmsFieldKind, CmsSchemaIssue, ParsedCmsSchema } from './schema'
 
 export interface CmsOptions {
@@ -64,11 +62,13 @@ export function cms(options: CmsOptions = {}): PrunellePlugin {
           ctx.error(err)
       }
     },
-    server(api) {
+    async server(api) {
       if (!api.dev)
         return
       if (api.devExposed && options.guard === undefined)
         throw new Error('@prunellejs/cms: prunelle dev --host binds an address other machines reach, and the CMS would let them read drafts and write content files: pass cms({ guard: ctx => ... }) to let only you in, or run prunelle dev without --host.')
+      // Loaded in dev only: a production server never pays for the editor's handlers, pages and scripts.
+      const [{ registerCmsRoutes }, { registerInlineCmsRoutes }] = await Promise.all([import('./handlers'), import('./inline-handlers')])
       if (inlineEnabled) {
         api.provide(CMS_INLINE_ENABLED_SERVICE, true)
         registerInlineCmsRoutes(api, { basePath, guard: options.guard })

@@ -976,3 +976,17 @@ Body.
     // Form posts cannot carry one: multipart and urlencoded decoding already turn it into U+FFFD.
   })
 })
+
+describe('#224 a production server does not load the CMS editor', () => {
+  it('imports no handler, page or editor script outside dev', () => {
+    const entry = join(import.meta.dir, '../../plugin-cms/src/index.ts')
+    const script = `const { cms } = await import(${JSON.stringify(entry)})
+await cms().server({ dev: false })
+console.log(JSON.stringify(Object.keys(require.cache).filter(k => k.includes('/plugin-cms/src/')).map(k => k.slice(k.lastIndexOf('/') + 1))))`
+    const run = Bun.spawnSync(['bun', '-e', script], { cwd: join(import.meta.dir, '../../..') })
+    const loaded = JSON.parse(run.stdout.toString()) as string[]
+    expect(loaded).toContain('index.ts')
+    for (const editor of ['handlers.ts', 'inline-handlers.ts', 'form-data.ts', 'render.ts', 'assets.ts', 'yaml-serialize.ts'])
+      expect(loaded).not.toContain(editor)
+  })
+})

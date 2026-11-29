@@ -14,7 +14,7 @@ Register `cms()` in `prunelle.config.ts` alongside `content()` from `@prunellejs
 - `basePath?: string`: URL prefix where the dev CMS is mounted (default `'/_pru/cms'`).
 - `inline?: boolean`: inject the dev-only Shadow DOM in-page editing overlay on pages that read file-backed collections (default `true`; set `false` for `/_pru/cms`-only editing).
 
-## Mounted Routes (dev-only — never mounted when `dev: false` or on `--static`)
+## Mounted Routes (dev-only — never mounted when `dev: false` or on `--static`, and their code is not even loaded then)
 
 - `GET /_pru/cms` — list all collections with entry counts and links to create entries.
 - `GET /_pru/cms/:collection` — list entries with optional `?locale=...` switching and `?q=...` filtering.

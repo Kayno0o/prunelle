@@ -31,9 +31,17 @@ function loadDefaultTailwindPlugin(root: string): BunPlugin | undefined {
       if (plugin !== undefined && typeof plugin.setup === 'function')
         return plugin
     }
-    catch {}
+    catch (err) {
+      if (!isMissingTailwindPlugin(err))
+        throw new Error(`@prunellejs/tailwind: "bun-plugin-tailwind" is installed but failed to load: ${err instanceof Error ? err.message : String(err)}. Reinstall it with \`bun add -d bun-plugin-tailwind\`, or pass tailwind({ bunPlugin }).`, { cause: err })
+    }
   }
   return undefined
+}
+
+// Absent from this base, as opposed to installed and broken (a missing dependency of its own names another module).
+function isMissingTailwindPlugin(err: unknown): boolean {
+  return err instanceof Error && err.message.startsWith('Cannot find module \'bun-plugin-tailwind\'')
 }
 
 export function tailwind(options: TailwindPluginOptions = {}): PrunellePlugin {

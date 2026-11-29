@@ -7,7 +7,6 @@
     "packages/plugin-mcp/src/format.ts": 2,
     "packages/plugin-mcp/src/schema.ts": 2,
     "packages/plugin-spa/src/client.ts": 1,
-    "packages/plugin-tailwind/src/index.ts": 1,
     "packages/prunelle/src/build/bundle.ts": 1,
     "packages/prunelle/src/build/graph.ts": 1,
     "packages/prunelle/src/build/index.ts": 1,

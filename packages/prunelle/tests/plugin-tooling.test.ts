@@ -291,3 +291,39 @@ export default { plugins: [tailwind()] }
     }
   })
 })
+
+describe('#224 @prunellejs/tailwind reports a broken bun-plugin-tailwind', () => {
+  const appWithPlugin = (main: string): string => {
+    const dir = mkdtempSync(join(tmpdir(), 'prunelle-tw-broken-'))
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    mkdirSync(join(dir, 'node_modules/bun-plugin-tailwind'), { recursive: true })
+    writeFileSync(join(dir, 'package.json'), '{ "name": "app" }\n')
+    writeFileSync(join(dir, 'src/app.css'), 'body { margin: 0; }\n')
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <p>tw</p> }\n')
+    writeFileSync(join(dir, 'node_modules/bun-plugin-tailwind/package.json'), '{ "name": "bun-plugin-tailwind", "main": "index.js" }\n')
+    writeFileSync(join(dir, 'node_modules/bun-plugin-tailwind/index.js'), main)
+    return dir
+  }
+
+  test('fails the build with the error the plugin threw on load', async () => {
+    const dir = appWithPlugin('throw new Error(\'needs tailwindcss 4\')\n')
+    try {
+      const failure = await build({ root: dir, plugins: [tailwind()] }).then(() => undefined, (err: unknown) => err as Error)
+      expect(failure?.message).toBe('@prunellejs/tailwind: "bun-plugin-tailwind" is installed but failed to load: needs tailwindcss 4. Reinstall it with `bun add -d bun-plugin-tailwind`, or pass tailwind({ bunPlugin }).')
+      expect((failure?.cause as Error).message).toBe('needs tailwindcss 4')
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('fails the build naming a dependency the plugin cannot find', async () => {
+    const dir = appWithPlugin('require(\'tailwindcss-gone\')\n')
+    try {
+      await expect(build({ root: dir, plugins: [tailwind()] })).rejects.toThrow('@prunellejs/tailwind: "bun-plugin-tailwind" is installed but failed to load: Cannot find module \'tailwindcss-gone\'')
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})

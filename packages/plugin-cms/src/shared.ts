@@ -2,6 +2,8 @@
 
 import type { ContentCollectionDescriptor, ContentCollectionsService } from 'prunelle/config'
 import type { RequestContext } from 'prunelle/server'
+import type { CmsGuard } from './guard'
+import { runGuard } from './guard'
 import type { CmsField } from './schema'
 import { formatIssuePath } from 'prunelle/server'
 import { normalizeFieldErrorPath } from './form-data'
@@ -9,7 +11,8 @@ import { extractJsonSchema, parseJsonSchemaFields } from './schema'
 
 export const LONE_SURROGATE_MESSAGE = 'Contains an unpaired UTF-16 surrogate character; remove it.'
 
-export type CmsGuard = (ctx: RequestContext) => boolean | Response | Promise<boolean | Response>
+export type { CmsGuard } from './guard'
+export { runGuard, textResponse } from './guard'
 
 export interface CmsHandlerConfig {
   readonly basePath: string
@@ -23,23 +26,7 @@ export function htmlResponse(html: string, status = 200): Response {
   })
 }
 
-export function textResponse(text: string, status: number): Response {
-  return new Response(text, {
-    status,
-    headers: { 'content-type': 'text/plain; charset=utf-8' },
-  })
-}
 
-export async function runGuard(guard: CmsGuard | undefined, ctx: RequestContext): Promise<Response | undefined> {
-  if (guard === undefined)
-    return undefined
-  const decision = await guard(ctx)
-  if (decision instanceof Response)
-    return decision
-  if (decision === false)
-    return textResponse('Forbidden', 403)
-  return undefined
-}
 
 export function wrapGuarded(
   guard: CmsGuard | undefined,

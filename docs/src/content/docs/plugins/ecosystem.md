@@ -117,6 +117,8 @@ import { tailwind } from '@prunellejs/tailwind'
 tailwind({ css: 'src/app.css' })
 ```
 
+Without `bun-plugin-tailwind`, the build warns and `prunelle check` fails. An installed one that throws while loading, or misses a dependency of its own, fails the build with its error.
+
 ## `@prunellejs/spa` (`regions()` & `spa()`)
 
 Plain multi-page navigation (`0 KB` JS, with view transitions and Speculation Rules) is the default. When part of a page needs to swap in place — such as a detail pane, filterable results, or "Load more" — add `regions()` (4.0 KB gzip, on the pages rendering a `<Region>`). Reach for full-page `spa()` (3.8 KB gzip on every page) only when a `[data-persist]` island must stay mounted across routes.
