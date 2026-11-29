@@ -48,8 +48,11 @@ async function reRegisterUnverified<TUser extends AuthUser>(
   await sessions.observeAsync(store.deleteUserSessions(existing.id))
   await sessions.observeAsync(store.deleteUserOAuthAccounts(existing.id))
   const patch = { passwordHash: undefined, name: undefined } as Partial<Omit<TUser, 'id' | 'createdAt'>>
-  await sessions.observeAsync(store.updateUser(existing.id, patch))
+  const cleared = await sessions.observeAsync(store.updateUser(existing.id, patch))
   const restore = async (): Promise<void> => {
+    const cur = await sessions.observeAsync(store.getUserById(existing.id))
+    if (!cur || cur.emailVerified || cur.updatedAt !== cleared?.updatedAt)
+      return
     await sessions.observeAsync(store.updateUser(existing.id, { passwordHash: prevHash, name: prevName } as Partial<Omit<TUser, 'id' | 'createdAt'>>))
   }
   try {
@@ -127,13 +130,19 @@ async function signUpPendingVerification<TUser extends AuthUser>(
     throw err
   }
 
+  const deleteIfUnchanged = async (): Promise<void> => {
+    const cur = await sessions.observeAsync(store.getUserById(user.id))
+    if (!cur || cur.emailVerified || cur.updatedAt !== user.updatedAt)
+      return
+    await sessions.observeAsync(store.deleteUser(user.id))
+  }
   try {
     // A mail outage deletes the account once the send fails, so it does not lock the address out.
-    await issueLink('verify-email', user.id, user.email, linkOrigin, redirectTarget, { onFailure: async () => { await sessions.observeAsync(store.deleteUser(user.id)) } })
+    await issueLink('verify-email', user.id, user.email, linkOrigin, redirectTarget, { onFailure: deleteIfUnchanged })
   }
   catch {
     try {
-      await sessions.observeAsync(store.deleteUser(user.id))
+      await deleteIfUnchanged()
     }
     catch {
       // Best-effort rollback so a store outage does not permanently lock out the email address.

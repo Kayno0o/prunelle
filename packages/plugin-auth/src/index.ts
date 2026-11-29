@@ -564,7 +564,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
         stopPruneTimer?.()
         activeServers = Math.max(0, activeServers - 1)
         if (activeServers === 0)
-          await store.close?.()
+          await links.drain().then(() => store.close?.())
       })
 
       // Sync stores resolve lazily on first read of ctx.locals.user/session; async or unknown Promise-returning stores await before next().

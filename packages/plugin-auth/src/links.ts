@@ -49,6 +49,7 @@ export interface LinkServiceDeps<TUser extends AuthUser = AuthUser> {
 
 export function createLinkService<TUser extends AuthUser = AuthUser>(deps: LinkServiceDeps<TUser>) {
   const { store, sessions, basePath, defaultRedirect, tokenTtlMs, deliverMail } = deps
+  const pendingDeliveries = new Set<Promise<void>>()
 
   async function issueLink(
     kind: 'magic-link' | 'verify-email',
@@ -76,10 +77,13 @@ export function createLinkService<TUser extends AuthUser = AuthUser>(deps: LinkS
 
     if (deliverMail && origin !== undefined) {
       const delivery = deliverLink(deliverMail, kind, normalized, url, tokenHash)
-      if (background === undefined)
+      if (background === undefined) {
         await delivery
-      else
-        void delivery.catch(err => failBackgroundMail(err, background))
+      }
+      else {
+        const tracked = delivery.catch(err => failBackgroundMail(err, background)).finally(() => { pendingDeliveries.delete(tracked) })
+        pendingDeliveries.add(tracked)
+      }
     }
     return url
   }
@@ -145,10 +149,30 @@ export function createLinkService<TUser extends AuthUser = AuthUser>(deps: LinkS
     return { email: consumed.email, user }
   }
 
+  async function drain(timeoutMs = 5_000): Promise<void> {
+    if (pendingDeliveries.size === 0)
+      return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([
+        Promise.allSettled([...pendingDeliveries]),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, timeoutMs)
+          timer.unref?.()
+        }),
+      ])
+    }
+    finally {
+      if (timer !== undefined)
+        clearTimeout(timer)
+    }
+  }
+
   return {
     issueLink,
     sendVerificationEmail,
     sendMagicLink,
     consumeLink,
+    drain,
   }
 }

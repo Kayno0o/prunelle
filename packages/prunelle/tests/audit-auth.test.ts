@@ -1588,4 +1588,143 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
       }
     })
   })
+
+  describe('background signup rollback hardening (#280)', () => {
+    test('failing contesting background mail does not restore attacker password onto a verified account', async () => {
+      const appDir = makeMinimalApp('issue280-restore-guard')
+      let failContestMail!: (err: Error) => void
+      let mailCount = 0
+      let magicUrl = ''
+      const auth = createAuth({
+        secret: 'issue280-restore-secret-32-bytes-ok!!',
+        requireEmailVerification: true,
+        rateLimit: false,
+        sendMail(mail) {
+          if (mail.kind === 'magic-link') {
+            magicUrl = mail.url
+            return
+          }
+          mailCount++
+          if (mailCount === 2) {
+            return new Promise<void>((_, reject) => {
+              failContestMail = reject
+            })
+          }
+          return undefined
+        },
+      })
+      try {
+        const app = await testApp({ root: appDir, plugins: [auth] })
+
+        // 1. Attacker pre-registers unverified account with attacker's password
+        expect((await app.post('/auth/signup', { email: 'victim@example.com', password: 'attacker-password-123', name: 'Mallory' })).status).toBe(202)
+        await Bun.sleep(10)
+
+        // 2. Contesting signup clears password/name and starts background verification mail #2
+        expect((await app.post('/auth/signup', { email: 'victim@example.com', password: 'other-password-123', name: 'Other' })).status).toBe(202)
+        await Bun.sleep(10)
+        expect(mailCount).toBe(2)
+
+        // 3. Real owner verifies via magic link while mail #2 is still in flight
+        expect((await app.post('/auth/magic-link', { email: 'victim@example.com' })).status).toBe(200)
+        const token = new URL(magicUrl).searchParams.get('token')!
+        expect((await app.post('/auth/magic-link/verify', { token })).status).toBe(200)
+        const verified = (await auth.store.getUserByEmail('victim@example.com'))!
+        expect(verified.emailVerified).toBe(true)
+
+        // 4. Mail #2 now fails: restore() must NOT write attacker's passwordHash/name back
+        failContestMail(new Error('SMTP timeout'))
+        await Bun.sleep(20)
+
+        const after = (await auth.store.getUserByEmail('victim@example.com'))!
+        expect(after.emailVerified).toBe(true)
+        expect(after.name).toBeUndefined()
+        app.clearCookies()
+        const attackerSignin = await app.post('/auth/signin', { email: 'victim@example.com', password: 'attacker-password-123' })
+        expect(attackerSignin.status).toBe(401)
+      }
+      finally {
+        auth.dispose()
+      }
+    })
+
+    test('failing initial signup background mail does not delete a verified account', async () => {
+      const appDir = makeMinimalApp('issue280-delete-guard')
+      let failSignupMail!: (err: Error) => void
+      let magicUrl = ''
+      const auth = createAuth({
+        secret: 'issue280-delete-secret-32-bytes-ok!!!',
+        requireEmailVerification: true,
+        rateLimit: false,
+        sendMail(mail) {
+          if (mail.kind === 'magic-link') {
+            magicUrl = mail.url
+            return
+          }
+          return new Promise<void>((_, reject) => {
+            failSignupMail = reject
+          })
+        },
+      })
+      try {
+        const app = await testApp({ root: appDir, plugins: [auth] })
+
+        // 1. Initial signup creates unverified user and fires background mail
+        expect((await app.post('/auth/signup', { email: 'bob@example.com', password: 'bob-password-123' })).status).toBe(202)
+        await Bun.sleep(10)
+
+        // 2. Bob verifies via magic link while initial verification mail is still pending
+        expect((await app.post('/auth/magic-link', { email: 'bob@example.com' })).status).toBe(200)
+        const token = new URL(magicUrl).searchParams.get('token')!
+        expect((await app.post('/auth/magic-link/verify', { token })).status).toBe(200)
+
+        // 3. Initial background mail fails: onFailure must NOT delete Bob's verified account
+        failSignupMail(new Error('SMTP timeout'))
+        await Bun.sleep(20)
+
+        const after = await auth.store.getUserByEmail('bob@example.com')
+        expect(after?.emailVerified).toBe(true)
+        const sess = await app.get('/auth/session')
+        expect(((await sess.json()) as { user: { email: string } | null }).user?.email).toBe('bob@example.com')
+      }
+      finally {
+        auth.dispose()
+      }
+    })
+
+    test('server shutdown drains in-flight background mail sends before closing the store', async () => {
+      const appDir = makeMinimalApp('issue280-shutdown-drain')
+      const base = memoryAuthStore()
+      const events: string[] = []
+      let closed = false
+      const store: AuthStore = {
+        ...base,
+        deleteUser(id) {
+          events.push(closed ? 'delete-after-close' : 'delete-before-close')
+          return base.deleteUser(id)
+        },
+        close() {
+          closed = true
+          events.push('close')
+          return base.close?.()
+        },
+      }
+      const auth = createAuth({
+        store,
+        secret: 'issue280-drain-secret-32-bytes-ok!!!!',
+        requireEmailVerification: true,
+        rateLimit: false,
+        async sendMail() {
+          await Bun.sleep(40)
+          throw new Error('SMTP unavailable')
+        },
+      })
+      const app = await testApp({ root: appDir, plugins: [auth] })
+      expect((await app.post('/auth/signup', { email: 'drain@example.com', password: 'drain-password-123' })).status).toBe(202)
+      await app.app.dispose?.()
+
+      expect(events).toEqual(['delete-before-close', 'close'])
+      expect(await base.getUserByEmail('drain@example.com')).toBeUndefined()
+    })
+  })
 })
