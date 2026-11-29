@@ -4,6 +4,7 @@ import { resolve } from 'node:path'
 import { fail, parse, runMain } from '@kaynooo/cli-kit'
 
 const ROOT = resolve(import.meta.dir, '..')
+const JSCPD = resolve(ROOT, 'node_modules/.bin/jscpd')
 const MIN_LINES = '15'
 const MIN_TOKENS = '70'
 const DEFAULT_THRESHOLD = '0.5'
@@ -16,20 +17,15 @@ if (import.meta.main) {
     run: async (args) => {
       const { values } = parse(args, USAGE, {
         threshold: { type: 'string', description: `max duplicated percentage allowed (default: ${DEFAULT_THRESHOLD})` },
-        strict: { type: 'boolean', description: 'fail if jscpd is not installed on PATH instead of skipping' },
-      }, { exits: [[0, 'duplication is within threshold (or jscpd skipped)'], [1, 'duplication exceeded threshold'], [2, 'a usage error']] })
+      }, { exits: [[0, 'duplication is within threshold'], [1, 'duplication exceeded threshold, or jscpd is missing'], [2, 'a usage error']] })
 
-      const bin = Bun.which('jscpd')
-      if (bin === null) {
-        if (values.strict === true)
-          return fail('jscpd is not installed on PATH', 1, 'install it with `bun add -g jscpd`')
-        console.log('↷ dup-check skipped (jscpd not installed on PATH)')
-        return 0
-      }
+      // A pinned dev dependency, run with Bun: a missing jscpd fails instead of turning the check off.
+      if (!(await Bun.file(JSCPD).exists()))
+        return fail('jscpd is not installed', 1, 'run `bun install`: jscpd is a dev dependency')
 
       const threshold = values.threshold ?? DEFAULT_THRESHOLD
       const proc = Bun.spawn(
-        [bin, 'packages', '--pattern', '**/src/**/*.{ts,tsx}', '--min-lines', MIN_LINES, '--min-tokens', MIN_TOKENS, '--threshold', threshold, '--silent'],
+        [process.execPath, JSCPD, 'packages', '--pattern', '**/src/**/*.{ts,tsx}', '--min-lines', MIN_LINES, '--min-tokens', MIN_TOKENS, '--threshold', threshold, '--silent'],
         { cwd: ROOT, stdout: 'pipe', stderr: 'pipe' },
       )
       const [stdout, stderr, code] = await Promise.all([
@@ -41,7 +37,7 @@ if (import.meta.main) {
       if (code !== 0) {
         // Re-run without --silent to print exact clone locations.
         const detail = Bun.spawn(
-          [bin, 'packages', '--pattern', '**/src/**/*.{ts,tsx}', '--min-lines', MIN_LINES, '--min-tokens', MIN_TOKENS, '--threshold', threshold],
+          [process.execPath, JSCPD, 'packages', '--pattern', '**/src/**/*.{ts,tsx}', '--min-lines', MIN_LINES, '--min-tokens', MIN_TOKENS, '--threshold', threshold],
           { cwd: ROOT, stdout: 'inherit', stderr: 'inherit' },
         )
         await detail.exited

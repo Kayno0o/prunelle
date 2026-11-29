@@ -34,9 +34,6 @@ jobs:
       - name: Install project deps
         run: bun install --silent --frozen-lockfile
 
-      - name: Install jscpd for duplication check
-        run: command -v jscpd >/dev/null || bun add -g jscpd || true
-
       - name: Week of the apk cache
         id: week
         run: echo "week=$(date +%G-%V)" >> "$GITHUB_OUTPUT"
