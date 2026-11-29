@@ -321,6 +321,30 @@ describe('@prunellejs/auth — Organizations, Invitations & Org-Scoped Guards (#
     }
   })
 
+  test('an org invite to an invalid email answers 400 without the prunelle prefix, as /magic-link does (#198)', async () => {
+    const appDir = join(TMP, 'orgs-invite-bad-email')
+    mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
+    writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+    const auth = createAuth({ secret: 'orgs-invite-bad-email-secret-at-least-32-bytes!', requireEmailVerification: false, rateLimit: { max: 100 }, sendMail() {} })
+    const app = await testApp({ root: appDir, plugins: [auth] })
+    try {
+      await auth.createUser({ email: 'alice@example.com', password: 'strong-password-alice-123', emailVerified: true })
+      const cookie = extractCookie(await app.post('/auth/signin', { email: 'alice@example.com', password: 'strong-password-alice-123' }), 'pru_session')!
+      app.clearCookies()
+      const headers = { cookie, 'accept': 'application/json', 'content-type': 'application/json', 'origin': 'http://localhost' }
+      const { org } = await (await app.fetch('/auth/orgs', { method: 'POST', headers, body: JSON.stringify({ name: 'Acme' }) })).json() as { org: { id: string } }
+      const res = await app.fetch('/auth/orgs/invite', { method: 'POST', headers, body: JSON.stringify({ orgId: org.id, email: 'not-an-email', role: 'member' }) })
+      expect(res.status).toBe(400)
+      const text = await res.text()
+      expect(text).toContain('valid email address')
+      expect(text).not.toContain('prunelle: ')
+    }
+    finally {
+      await app.dispose()
+      auth.dispose()
+    }
+  })
+
   test('unauthenticated org invites do not exhaust mailLimit, and mailLimit is shared across mail routes (#198)', async () => {
     const appDir = join(TMP, 'orgs-invite-limit-198')
     mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })

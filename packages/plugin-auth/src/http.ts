@@ -125,8 +125,8 @@ export function createAuthRouteRegistrar(
   }
 }
 
-// Control characters (C0/DEL), whitespace, and the characters that split or wrap an address list.
-const EMAIL_FORBIDDEN_RE = /[\u0000-\u001F\u007F\s,;<>]/
+// Control characters (C0, DEL, C1 such as U+0085), whitespace, and the characters that split or wrap an address list.
+const EMAIL_FORBIDDEN_RE = /[\u0000-\u001F\u007F-\u009F\s,;<>]/
 
 export function isValidEmail(email: string): boolean {
   const e = email.trim()

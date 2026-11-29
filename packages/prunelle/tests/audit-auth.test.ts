@@ -1573,6 +1573,12 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
       expect(isValidEmail('user\x7F@example.com')).toBe(false)
       expect(isValidEmail('user@example.com')).toBe(true)
     })
+
+    test('isValidEmail rejects the C1 control characters, U+0085 included', () => {
+      expect(isValidEmail('user\u0085@example.com')).toBe(false)
+      expect(isValidEmail('user@exam\u0085ple.com')).toBe(false)
+      expect(isValidEmail('user\u009F@example.com')).toBe(false)
+    })
   })
 
   describe('SQLite 0600 file creation (#283)', () => {

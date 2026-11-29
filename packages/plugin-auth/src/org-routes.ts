@@ -153,7 +153,7 @@ export function registerOrgRoutes<TUser extends AuthUser = AuthUser>(deps: OrgRo
 
     const email = normalizeEmail(body.email ?? '')
     if (!isValidEmail(email))
-      return fail(ctx, 400, 'prunelle: please enter a valid email address')
+      return fail(ctx, 400, 'Please enter a valid email address')
 
     const linkOrigin = mailedLinkOrigin(ctx.url)
     if (hasMailTransport && linkOrigin === undefined) {
