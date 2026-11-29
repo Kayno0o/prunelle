@@ -71,7 +71,7 @@ Measured in headless Chromium (median of 5 fresh browser contexts navigating `/`
 - Second-visit `DOMContentLoaded` on `/docs/plugins/ui` (100% cached CSS): **5.10 ms**.
 
 <Callout title="Zero client JS regressions" tone="tip">
-v0.3.0 added **0 bytes** of eager client JS across `bench-app`, `examples/noticeboard`, `examples/showcase`, and this docs site. CI fails any commit that grows a tracked route's eager JS by more than 100 B.
+v0.3.0 added **0 bytes** of eager client JS across `bench-app`, `examples/noticeboard`, `examples/showcase`, and this docs site. CI fails any commit that grows a tracked route's eager JS by more than 100 B, and a route recorded at 0 B, such as `bench-app`'s `/about`, that ships any JS at all.
 </Callout>
 
 ## Real-world apps

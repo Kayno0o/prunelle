@@ -64,8 +64,9 @@ function compare(baseline: Weights, current: Weights): { lines: string[], grown:
         lines.push(`${name}: gone, was ${before} B`)
       else
         lines.push(`${name}: ${before} B -> ${after} B (${after > before ? '+' : ''}${after - before} B)`)
-      if (before !== undefined && after !== undefined && after - before > TOLERANCE)
-        grown.push(`${name} grew ${after - before} B`)
+      // A page at 0 B has no tolerance: a static page that ships any JS is a regression whatever its size.
+      if (before !== undefined && after !== undefined && after - before > (before === 0 ? 0 : TOLERANCE))
+        grown.push(`${name} grew ${after - before} B${before === 0 ? ' from 0 B' : ''}`)
     }
   }
   return { lines, grown }
@@ -76,7 +77,7 @@ process.exitCode = await runMain({
   usage: false,
   run: async (args) => {
     const { values } = parse(args, USAGE, {
-      check: { type: 'boolean', description: `fail when a page's eager JS grows more than ${TOLERANCE} B past the baseline (CI runs it)` },
+      check: { type: 'boolean', description: `fail when a page's eager JS grows more than ${TOLERANCE} B past the baseline, or at all past 0 B (CI runs it)` },
       update: { type: 'boolean', description: 'record the current weights as the baseline, to commit with the change that moved them' },
     }, { exits: [[0, 'no page grew past the baseline'], [1, 'a page grew past it'], [2, 'a usage error']] })
 
@@ -91,7 +92,7 @@ process.exitCode = await runMain({
     const { lines, grown } = compare(baseline, current)
     console.log(lines.length === 0 ? 'every page weighs what the baseline says' : lines.join('\n'))
     if (values.check === true && grown.length > 0)
-      return fail(`${grown.join(', ')}, past the ${TOLERANCE} B tolerance`, 1, 'make the page lighter, or record the growth with `bun run bench:weight --update` and commit scripts/bundle-weight.json with the change')
+      return fail(`${grown.join(', ')}, past the ${TOLERANCE} B tolerance (0 B for a page at 0 B)`, 1, 'make the page lighter, or record the growth with `bun run bench:weight --update` and commit scripts/bundle-weight.json with the change')
     return 0
   },
 })
