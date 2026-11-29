@@ -282,6 +282,12 @@ describe('svgIcon', () => {
   it('refuses a file with no <svg> element', () => {
     expect(svgIcon('<!-- <svg viewBox="0 0 1 1"></svg> -->')).toBe('holds no <svg> element')
   })
+
+  it('escapes a root paint attribute whose single-quoted value holds a double quote (#276)', () => {
+    const icon = svgIcon(`<svg viewBox="0 0 8 8" fill='x" onload="alert(1)'><path d="M0 0h8"/></svg>`)
+
+    expect(icon).toEqual({ body: '<g fill="x&quot; onload=&quot;alert(1)"><path d="M0 0h8"/></g>', left: 0, top: 0, width: 8, height: 8 })
+  })
 })
 
 describe('a folder of .svg files as a set', () => {
@@ -361,6 +367,26 @@ describe('a folder of .svg files as a set', () => {
 
     expect((await checkProject(root, { skipTypecheck: true })).errors.filter(error => error.includes('@prunellejs/icons')))
       .toEqual(['src/icons/logo.svg:1:1: error: @prunellejs/icons: this file has no viewBox, nor a width and height, to size it: add viewBox="0 0 <width> <height>" to its <svg>.'])
+  })
+
+  it('warns in prunelle check about a script, an event attribute or a javascript: URL in a file, and about a clean one not at all (#276)', async () => {
+    const svg = (inner: string): string => `<svg viewBox="0 0 8 8">${inner}</svg>`
+    const root = linkedApp({
+      ...page('~icons/local/clean'),
+      'src/icons/clean.svg': svg('<path d="M0 0h8"/>'),
+      'src/icons/script.svg': svg('<script>alert(1)</script>'),
+      'src/icons/event.svg': svg('<path onload="alert(1)" d="M0 0h8"/>'),
+      'src/icons/link.svg': svg('<a href="javascript:alert(1)"><path d="M0 0h8"/></a>'),
+      'src/icons/commented.svg': svg('<!-- <script>alert(1)</script> --><path d="M0 0h8"/>'),
+      'prunelle.config.ts': `import { icons } from '@prunellejs/icons/plugin'\nexport default { plugins: [icons()] }\n`,
+    })
+    const warning = (file: string, what: string): string => `src/icons/${file}.svg:1:1: warning: [icons/svg-script] this file holds ${what}, which runs once the icon is inlined in a page: remove it from the file, or take the icon from a source you trust.`
+
+    expect((await checkProject(root, { skipTypecheck: true })).warnings.filter(w => w.includes('[icons/svg-script]')).sort()).toEqual([
+      warning('event', 'an on* event attribute'),
+      warning('link', 'a javascript: URL'),
+      warning('script', 'a <script> element'),
+    ])
   })
 
   it('fails prunelle check on a dirs folder that does not exist or a prefix that is no set name', async () => {

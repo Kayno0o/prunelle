@@ -106,7 +106,7 @@ import arrowRight from '~icons/tabler/arrow-right'
 <Icon icon={arrowRight} class="size-4" />
 ```
 
-- **Local SVGs**: Place `.svg` files in `src/icons/` and import them as `~icons/local/<name>` (each needs a `viewBox`, or `width` and `height`). Configure extra folders with `icons({ dirs: { brand: 'assets/brand' } })`. `prunelle dev` reloads edited SVGs automatically.
+- **Local SVGs**: Place `.svg` files in `src/icons/` and import them as `~icons/local/<name>` (each needs a `viewBox`, or `width` and `height`). Configure extra folders with `icons({ dirs: { brand: 'assets/brand' } })`. `prunelle dev` reloads edited SVGs automatically. A file is inlined as is into every page that imports it, so `prunelle check` warns `[icons/svg-script]` when one holds a `<script>`, an `on*` event attribute or a `javascript:` URL.
 - **Accessibility**: `<Icon>` forwards SVG attributes and overrides `width`, `height`, and `viewBox`. Icons with a non-blank `aria-label` or `aria-labelledby` receive `role="img"`; decorative icons receive `aria-hidden="true"`.
 - **Compile checks**: Missing icon names or sets fail `prunelle check` and `prunelle build`, suggesting the closest match.
 - **Licences**: `prunelle check` warns `[icons/licence]` at the first import of an installed set whose licence asks something of the app: a credit (CC BY, as about 50 Iconify sets are), sharing the app under the same licence (GPL, LGPL, AGPL, CC BY-SA), no commercial use (CC BY-NC), or no licence named at all. MIT, Apache, ISC, BSD, OFL, MPL, CC0 and Unlicense sets, your own folders and `icons({ sets })` never warn.

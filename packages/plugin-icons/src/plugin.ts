@@ -120,8 +120,11 @@ export function icons(options: IconsPluginOptions = {}): PrunellePlugin {
           ctx.error(`@prunellejs/icons: icons({ dirs }) reads the set "${prefix}" from ${dir}, which does not exist.`)
       }
       for (const prefix of lookup.dirs.keys()) {
-        for (const [name, problem] of (await lookup.dirSet(prefix))?.problems ?? [])
+        const dirSet = await lookup.dirSet(prefix)
+        for (const [name, problem] of dirSet?.problems ?? [])
           ctx.error(`${relative(ctx.root, join(lookup.dirs.get(prefix)!, `${name}.svg`))}:1:1: error: @prunellejs/icons: this file ${problem}.`)
+        for (const [name, hazard] of dirSet?.hazards ?? [])
+          ctx.warn(`${relative(ctx.root, join(lookup.dirs.get(prefix)!, `${name}.svg`))}:1:1: warning: [icons/svg-script] this file holds ${hazard}, which runs once the icon is inlined in a page: remove it from the file, or take the icon from a source you trust.`)
       }
       // Where each installed set is first imported, for the one warning its licence may need.
       const firstImport = new Map<string, string>()
