@@ -8,6 +8,8 @@ import { applyOutputBudget, finalizeToolValue, formatFieldErrors, formatResponse
 
 export const MCP_PROTOCOL_VERSION = '2025-03-26'
 export const MAX_BATCH_SIZE = 50
+/** No batched call starts once a batch has run this long, so one request cannot hold the server for 50 slow calls. */
+export const BATCH_TIME_BUDGET_MS = 30_000
 
 export interface McpToolAnnotations {
   title?: string | undefined
@@ -129,6 +131,24 @@ async function handleResourceRead(
 }
 
 export type BatchRateLimitCheck = (ctx: RequestContext, extraCalls: number) => Response | undefined
+
+function budgetSpent(item: unknown): JsonRpcResponse | null {
+  const id = typeof item === 'object' && item !== null ? (item as Partial<JsonRpcRequest>).id : undefined
+  if (id === undefined)
+    return null
+  return { jsonrpc: '2.0', id, error: { code: -32000, message: `Batch time budget of ${BATCH_TIME_BUDGET_MS / 1000} s spent before this call started: send it again in a new request` } }
+}
+
+async function runBatch(payload: readonly unknown[], handle: (item: unknown) => Promise<JsonRpcResponse | null>): Promise<JsonRpcResponse[]> {
+  const responses: JsonRpcResponse[] = []
+  const deadline = Date.now() + BATCH_TIME_BUDGET_MS
+  for (const item of payload) {
+    const res = Date.now() < deadline ? await handle(item) : budgetSpent(item)
+    if (res !== null)
+      responses.push(res)
+  }
+  return responses
+}
 
 export function createRpcDispatcher(cfg: RpcDispatcherConfig) {
   const hasResources = cfg.resourceMap.size > 0
@@ -305,12 +325,7 @@ export function createRpcDispatcher(cfg: RpcDispatcherConfig) {
         if (limited !== undefined)
           return limited
       }
-      const responses: JsonRpcResponse[] = []
-      for (const item of payload) {
-        const res = await handleMessage(item, ctx, dev)
-        if (res !== null)
-          responses.push(res)
-      }
+      const responses = await runBatch(payload, item => handleMessage(item, ctx, dev))
       if (responses.length === 0)
         return new Response(null, { status: 202 })
       return Response.json(responses, { status: 200 })

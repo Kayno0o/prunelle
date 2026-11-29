@@ -120,7 +120,7 @@ Clients that load every MCP tool up front pay your whole `tools/list` on every t
 | Valid token (constant-time SHA-256 comparison) | `200 OK` JSON-RPC 2.0 (`202 Accepted` on notifications) |
 
 - **Origin validation**: Requests carrying a browser `Origin` header are checked against the server's same origin (or `trustedOrigins` in `prunelle.config.ts`). Non-browser clients omitting `Origin` pass through to bearer-token verification.
-- **Batch-aware rate limiting**: The endpoint ships with a default `120/min` per-IP rate limit (`rateLimit: { max, windowMs, key? } | false`), and JSON-RPC batches consume **1 rate-limit token per call** so batching cannot bypass throttling.
+- **Batch-aware rate limiting**: The endpoint ships with a default `120/min` per-IP rate limit (`rateLimit: { max, windowMs, key? } | false`), and JSON-RPC batches consume **1 rate-limit token per call** so batching cannot bypass throttling. A batch holds at most 50 calls, and none starts once the batch has run 30 s: each skipped request gets a `-32000` error asking the client to send it again.
 
 <Callout title="Works cleanly in --compile binaries" tone="info">
 Because `@prunellejs/mcp` reads `token: { env: '...' }` or `token: { file: '...' }` at request time, secrets are never baked into your standalone binary and can be rotated on disk without rebuilding.

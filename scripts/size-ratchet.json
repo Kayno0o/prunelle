@@ -5,7 +5,7 @@
     "packages/plugin-auth/src/session.ts::createSessionManager": 241,
     "packages/plugin-auth/src/sqlite.ts::sqliteAuthStore": 164,
     "packages/plugin-content/src/components.ts::parseLiteralValue": 240,
-    "packages/plugin-mcp/src/rpc.ts::createRpcDispatcher": 174,
+    "packages/plugin-mcp/src/rpc.ts::createRpcDispatcher": 169,
     "packages/prunelle/src/compiler/expr-context.ts::createExprContext": 167,
     "packages/prunelle/src/compiler/props.ts::createPropCompiler": 322,
     "packages/prunelle/src/compiler/ssr-helpers.ts::emitSsrElementAttrs": 154,

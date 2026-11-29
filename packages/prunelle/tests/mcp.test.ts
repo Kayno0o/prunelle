@@ -1,5 +1,5 @@
 import type { StandardSchemaV1 } from 'prunelle/server'
-import { afterAll, describe, expect, test } from 'bun:test'
+import { afterAll, describe, expect, setSystemTime, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -258,6 +258,38 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
     const off = await testApp({ root: fixtureDir, outDir: 'dist-rate-limit', prebuilt: true, plugins: [mcp({ token: key, tools, rateLimit: false })] })
     for (let i = 0; i < 121; i++)
       expect((await ping(off)).status).toBe(200)
+  })
+
+  test('starts no batched call once the batch has run 30 s, answering each skipped request with an error', async () => {
+    const key = 'secret-mcp-token-123456'
+    let runs = 0
+    const tools = {
+      slow: mcpTool({
+        description: 'Takes 20 s',
+        handler: () => {
+          runs++
+          setSystemTime(Date.now() + 20_000)
+          return 'done'
+        },
+      }),
+    }
+    const app = await testApp({ root: fixtureDir, outDir: 'dist-batch-budget', plugins: [mcp({ token: key, tools })] })
+    const call = (id: number | undefined) => ({ jsonrpc: '2.0', ...(id === undefined ? {} : { id }), method: 'tools/call', params: { name: 'slow' } })
+    try {
+      setSystemTime(Date.UTC(2026, 10, 29, 12))
+      const res = await app.fetch('/mcp/tools', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'authorization': `Bearer ${key}` },
+        body: JSON.stringify([call(1), call(2), call(3), call(undefined), call(5)]),
+      })
+      const body = await res.json() as Array<{ id: number, result?: unknown, error?: { code: number, message: string } }>
+      expect(runs).toBe(2)
+      expect(body.map(r => [r.id, r.error?.code ?? 'ok'])).toEqual([[1, 'ok'], [2, 'ok'], [3, -32000], [5, -32000]])
+      expect(body[2]!.error!.message).toBe('Batch time budget of 30 s spent before this call started: send it again in a new request')
+    }
+    finally {
+      setSystemTime()
+    }
   })
 
   test('supports env var and key file bearer token sources', async () => {
