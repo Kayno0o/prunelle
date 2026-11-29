@@ -44,10 +44,82 @@ function validateEhloHost(value: string): string {
   return value
 }
 
+// An encoded word is at most 75 characters: 45 bytes of text make 60 base64 characters plus the 12 of `=?UTF-8?B?` and `?=`.
+const ENCODED_WORD_MAX_BYTES = 45
+const HEADER_LINE_MAX = 78
+const QP_LINE_MAX = 76
+const ANGLE_ADDRESS_RE = /^\s*(.*?)\s*(<[^<>]+>)\s*$/
+const QUOTED_NAME_RE = /^"(.*)"$/
+
+/** Splits non-ASCII text into space-separated RFC 2047 encoded words, never cutting a UTF-8 sequence. */
 function encodeRfc2047(value: string): string {
   if (!NON_ASCII_RE.test(value))
     return value
-  return `=?UTF-8?B?${Buffer.from(value, 'utf8').toString('base64')}?=`
+  const words: string[] = []
+  let chunk = ''
+  let chunkBytes = 0
+  for (const char of value) {
+    const bytes = Buffer.byteLength(char, 'utf8')
+    if (chunkBytes + bytes > ENCODED_WORD_MAX_BYTES) {
+      words.push(chunk)
+      chunk = ''
+      chunkBytes = 0
+    }
+    chunk += char
+    chunkBytes += bytes
+  }
+  words.push(chunk)
+  return words.map(word => `=?UTF-8?B?${Buffer.from(word, 'utf8').toString('base64')}?=`).join(' ')
+}
+
+/** Encodes the display name of `Name <addr>` when it is not ASCII; anything else is returned as it is. */
+function encodeAddressHeader(address: string): string {
+  const match = ANGLE_ADDRESS_RE.exec(address)
+  if (match === null || !NON_ASCII_RE.test(match[1]!))
+    return address
+  const name = match[1]!.replace(QUOTED_NAME_RE, '$1').replace(/\\(.)/g, '$1')
+  return `${encodeRfc2047(name)} ${match[2]!}`
+}
+
+/** Folds a header at whitespace so no line passes 78 characters (RFC 5322 §2.2.3); a token longer than that stays whole. */
+function foldHeader(name: string, value: string): string {
+  const lines: string[] = []
+  let line = `${name}:`
+  for (const token of value.split(' ')) {
+    if (line.length + 1 + token.length > HEADER_LINE_MAX) {
+      lines.push(line)
+      line = ` ${token}`
+    }
+    else {
+      line += ` ${token}`
+    }
+  }
+  lines.push(line)
+  return lines.join('\r\n')
+}
+
+function quotedPrintableLine(line: string): string {
+  const bytes = Buffer.from(line, 'utf8')
+  const out: string[] = []
+  let current = ''
+  for (const [i, byte] of bytes.entries()) {
+    const isLast = i === bytes.length - 1
+    const literal = (byte >= 33 && byte <= 126 && byte !== 61) || ((byte === 32 || byte === 9) && !isLast)
+    const token = literal ? String.fromCharCode(byte) : `=${byte.toString(16).toUpperCase().padStart(2, '0')}`
+    const fits = isLast ? current.length + token.length <= QP_LINE_MAX : current.length + token.length < QP_LINE_MAX
+    if (!fits) {
+      out.push(`${current}=`)
+      current = ''
+    }
+    current += token
+  }
+  out.push(current)
+  return out.join('\r\n')
+}
+
+/** RFC 2045 quoted-printable: 7-bit, lines of at most 76 characters with soft breaks, so the body needs neither 8BITMIME nor a line under 998. */
+function encodeQuotedPrintable(text: string): string {
+  return normalizeCrlf(text).split('\r\n').map(quotedPrintableLine).join('\r\n')
 }
 
 function normalizeCrlf(text: string): string {
@@ -65,10 +137,10 @@ export function dotStuffSmtpData(rawMessage: string): string {
 export function buildMimeMessage(mail: SentMail, domain = 'localhost'): string {
   const safeDomain = validateEhloHost(domain)
   const headers = [
-    `From: ${mail.from}`,
-    `To: ${mail.to.join(', ')}`,
-    ...(mail.replyTo !== undefined ? [`Reply-To: ${mail.replyTo}`] : []),
-    `Subject: ${encodeRfc2047(mail.subject)}`,
+    foldHeader('From', encodeAddressHeader(mail.from)),
+    foldHeader('To', mail.to.map(encodeAddressHeader).join(', ')),
+    ...(mail.replyTo !== undefined ? [foldHeader('Reply-To', encodeAddressHeader(mail.replyTo))] : []),
+    foldHeader('Subject', encodeRfc2047(mail.subject)),
     `Date: ${new Date(mail.sentAt).toUTCString()}`,
     `Message-ID: <${mail.id}@${safeDomain}>`,
     'MIME-Version: 1.0',
@@ -85,26 +157,26 @@ export function buildMimeMessage(mail: SentMail, domain = 'localhost'): string {
       '',
       `--${boundary}`,
       'Content-Type: text/plain; charset=utf-8',
-      'Content-Transfer-Encoding: 8bit',
+      'Content-Transfer-Encoding: quoted-printable',
       '',
-      normalizeCrlf(mail.text!),
+      encodeQuotedPrintable(mail.text!),
       `--${boundary}`,
       'Content-Type: text/html; charset=utf-8',
-      'Content-Transfer-Encoding: 8bit',
+      'Content-Transfer-Encoding: quoted-printable',
       '',
-      normalizeCrlf(mail.html!),
+      encodeQuotedPrintable(mail.html!),
       `--${boundary}--`,
       '',
     ].join('\r\n')
   }
 
   if (hasHtml) {
-    headers.push('Content-Type: text/html; charset=utf-8', 'Content-Transfer-Encoding: 8bit')
-    return `${headers.join('\r\n')}\r\n\r\n${normalizeCrlf(mail.html!)}\r\n`
+    headers.push('Content-Type: text/html; charset=utf-8', 'Content-Transfer-Encoding: quoted-printable')
+    return `${headers.join('\r\n')}\r\n\r\n${encodeQuotedPrintable(mail.html!)}\r\n`
   }
 
-  headers.push('Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: 8bit')
-  return `${headers.join('\r\n')}\r\n\r\n${normalizeCrlf(mail.text ?? '')}\r\n`
+  headers.push('Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: quoted-printable')
+  return `${headers.join('\r\n')}\r\n\r\n${encodeQuotedPrintable(mail.text ?? '')}\r\n`
 }
 
 interface PendingRead {
@@ -508,15 +580,8 @@ export function smtp(options: SmtpOptions): MailTransport {
         if (dataRes.code !== 250)
           throw new Error(`@prunellejs/mail (smtp): DATA rejected with ${dataRes.code} ${dataRes.lines.join(' ')}`)
 
-        await conn.writeAll('QUIT\r\n')
-        try {
-          await conn.readResponse()
-        }
-        catch (quitErr) {
-          // Some SMTP servers close the socket right after receiving QUIT without sending 221.
-          if (!(quitErr instanceof Error) || !quitErr.message.includes('closed'))
-            throw quitErr
-        }
+        // The server has accepted the mail: a QUIT that stalls, fails or gets no 221 must not make the caller retry and send it twice.
+        await conn.writeAll('QUIT\r\n').then(() => conn.readResponse()).catch(() => undefined)
       }
       finally {
         conn.close()

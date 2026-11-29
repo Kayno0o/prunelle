@@ -6,9 +6,12 @@ import { join } from 'node:path'
 import {
   buildMimeMessage,
   createMailer,
+  Email,
   postmark,
+  renderMail,
   resend,
   smtp,
+  Text,
   transportFromUrl,
 } from '../../plugin-mail/src/index'
 import { testApp } from '../src/test/index'
@@ -40,14 +43,18 @@ interface MockServerOptions {
   hostname?: string
   ehloLines?: string[]
   starttlsReply?: string
+  /** Never answer QUIT, as a server that stalls after accepting the data. */
+  silentQuit?: boolean
 }
 
 function startSmtpServer(options: MockServerOptions = {}): {
   port: number
   commands: string[]
+  messages: string[]
   stop: () => void
 } {
   const commands: string[] = []
+  const messages: string[] = []
   const ehloLines = options.ehloLines ?? ['250-mock.local', '250 AUTH PLAIN']
 
   interface State {
@@ -72,6 +79,7 @@ function startSmtpServer(options: MockServerOptions = {}): {
             const endIdx = state.buf.indexOf('\r\n.\r\n')
             if (endIdx === -1)
               break
+            messages.push(state.buf.slice(0, endIdx + 2))
             state.buf = state.buf.slice(endIdx + 5)
             state.inData = false
             socket.write('250 2.0.0 OK\r\n')
@@ -101,6 +109,9 @@ function startSmtpServer(options: MockServerOptions = {}): {
             state.inData = true
             socket.write('354 Start mail input\r\n')
           }
+          else if (upper === 'QUIT' && options.silentQuit === true) {
+            // no reply
+          }
           else if (upper === 'QUIT') {
             socket.write('221 2.0.0 Bye\r\n')
             socket.end()
@@ -117,6 +128,7 @@ function startSmtpServer(options: MockServerOptions = {}): {
   return {
     port: server.port,
     commands,
+    messages,
     stop: () => server.stop(true),
   }
 }
@@ -556,5 +568,100 @@ describe('@prunellejs/mail v0.5.1 (#60)', () => {
         await testEnvApp.app.dispose?.()
       }
     })
+  })
+})
+
+function headerBlock(message: string): string {
+  return message.slice(0, message.indexOf('\r\n\r\n')).replace(/\r\n(?=[ \t])/g, '')
+}
+
+function decodeQuotedPrintable(body: string): string {
+  const bytes = body.replace(/=\r\n/g, '').replace(/=([0-9A-F]{2})/g, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)))
+  return Buffer.from(bytes, 'latin1').toString('utf8')
+}
+
+function longestLine(text: string): number {
+  return Math.max(...text.split('\r\n').map(line => line.length))
+}
+
+describe('#227 smtp messages respect the line, header and encoding limits', () => {
+  const base: SentMail = { ...sampleMail('mail-227'), sentAt: '2026-01-01T00:00:00.000Z' }
+
+  it('sends bodies as 7-bit quoted-printable that decodes back, with lines of at most 76 characters', () => {
+    const html = `<p>Café ☕ 😀 ${'é'.repeat(3_000)} </p>`
+    const message = buildMimeMessage({ ...base, text: 'Café ☕ \nplain', html })
+    expect(message).toContain('Content-Transfer-Encoding: quoted-printable')
+    expect(message).not.toContain('8bit')
+    expect(message).toMatch(/^[\x00-\x7F]*$/)
+    expect(longestLine(message)).toBeLessThanOrEqual(76)
+    expect(message).toContain('Caf=C3=A9 =E2=98=95=20\r\nplain')
+    const htmlPart = message.slice(message.indexOf('Content-Type: text/html'), message.lastIndexOf('\r\n--'))
+    expect(decodeQuotedPrintable(htmlPart.slice(htmlPart.indexOf('\r\n\r\n') + 4).trimEnd())).toBe(html)
+  })
+
+  it('encodes the equals sign and keeps a line of exactly 76 characters whole', () => {
+    const body = (text: string): string => buildMimeMessage({ ...base, text }).split('\r\n\r\n')[1]!
+    expect(body('a=b')).toBe('a=3Db\r\n')
+    expect(body('a'.repeat(76))).toBe(`${'a'.repeat(76)}\r\n`)
+    expect(body('a'.repeat(77))).toBe(`${'a'.repeat(75)}=\r\naa\r\n`)
+  })
+
+  it('sends an Email component page without a line past 76 characters', async () => {
+    const { html, text } = await renderMail(Email({ title: 'Bonjour', children: Text({ children: 'Voilà un texte accentué' }) }))
+    expect(longestLine(html)).toBeGreaterThan(998)
+    const server = startSmtpServer()
+    try {
+      await smtp({ host: '127.0.0.1', port: server.port, timeoutMs: 2_000 }).send({ ...base, html, text })
+      const sent = server.messages[0]!
+      expect(longestLine(sent)).toBeLessThanOrEqual(76)
+    }
+    finally {
+      server.stop()
+    }
+  })
+
+  it('folds long headers at 78 characters without losing a recipient', () => {
+    const to = Array.from({ length: 10 }, (_, i) => `Recipient Number ${i} <recipient${i}@example.test>`)
+    const raw = buildMimeMessage({ ...base, to, subject: 'word '.repeat(40).trim() })
+    expect(longestLine(raw.slice(0, raw.indexOf('\r\n\r\n')))).toBeLessThanOrEqual(78)
+    expect(headerBlock(raw)).toContain(`To: ${to.join(', ')}`)
+    expect(headerBlock(raw)).toContain(`Subject: ${'word '.repeat(40).trim()}`)
+  })
+
+  it('encodes a non-ASCII display name as an encoded word and leaves a plain quoted name alone', () => {
+    const raw = headerBlock(buildMimeMessage({
+      ...base,
+      from: '"Zoë \\"Z\\" Müller" <zoe@example.test>',
+      to: ['"Doe, John" <john@example.test>', 'Zoë <zoe2@example.test>'],
+      replyTo: 'Zoë <reply@example.test>',
+    }))
+    expect(raw).toContain('From: =?UTF-8?B?Wm/DqyAiWiIgTcO8bGxlcg==?= <zoe@example.test>')
+    expect(raw).toContain('To: "Doe, John" <john@example.test>, =?UTF-8?B?Wm/Dqw==?= <zoe2@example.test>')
+    expect(raw).toContain('Reply-To: =?UTF-8?B?Wm/Dqw==?= <reply@example.test>')
+  })
+
+  it('splits a long subject into encoded words of at most 75 characters that each decode to whole characters', () => {
+    const subject = `${'é'.repeat(70)}${'😀'.repeat(60)}`
+    const raw = buildMimeMessage({ ...base, subject })
+    const unfolded = headerBlock(raw)
+    const words = [...unfolded.matchAll(/=\?UTF-8\?B\?([A-Za-z0-9+/=]+)\?=/g)]
+    expect(words.length).toBeGreaterThan(2)
+    expect(raw.slice(0, raw.indexOf('\r\n\r\n')).split('\r\n').every(line => line.length <= 78)).toBe(true)
+    for (const word of words)
+      expect(word[0]!.length).toBeLessThanOrEqual(75)
+    const decoded = words.map(word => new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(word[1]!, 'base64'))).join('')
+    expect(decoded).toBe(subject)
+  })
+
+  it('counts the mail as sent when QUIT gets no answer after the data was accepted', async () => {
+    const server = startSmtpServer({ silentQuit: true })
+    try {
+      await smtp({ host: '127.0.0.1', port: server.port, timeoutMs: 300 }).send(base)
+      expect(server.commands.at(-1)).toBe('QUIT')
+      expect(server.messages).toHaveLength(1)
+    }
+    finally {
+      server.stop()
+    }
   })
 })
