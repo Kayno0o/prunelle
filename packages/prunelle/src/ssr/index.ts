@@ -122,8 +122,19 @@ export function raw(html: string): Html {
   return { __html: html, [RAW_HTML]: true } as unknown as Html
 }
 
+/** HTML strips one leading newline after `<textarea>` and `<pre>`; double it so the parsed text keeps it. */
+export function ssrLeadNl(html: string): string {
+  return html.startsWith('\n') || html.startsWith('\r') ? `\n${html}` : html
+}
+
 export function ssrAttr(name: string, value: unknown, tag?: string): string {
-  if (value == null || isBlockedAttr(name))
+  if (value == null || isBlockedAttr(name) || name === 'indeterminate')
+    return ''
+  if (name === 'checked' || name === 'selected' || name === 'muted') {
+    assertRenderable(value, name)
+    return value ? ` ${name}` : ''
+  }
+  if (name === 'value' && typeof value === 'boolean')
     return ''
   if (typeof value === 'boolean') {
     if (isStringBoolAttr(name))
@@ -165,7 +176,7 @@ export function ssrSpread(props: Record<string, unknown> | null | undefined, tag
     if (rawKey === 'dangerouslySetInnerHTML')
       throw new TypeError(SPREAD_DANGEROUS_HTML)
     const name = rawKey === 'className' ? 'class' : rawKey === 'htmlFor' ? 'for' : rawKey
-    if (isBlockedAttr(name))
+    if (isBlockedAttr(name) || ((tag === 'textarea' || tag === 'select') && name === 'value'))
       continue
     if (trackForm && value !== undefined) {
       const bit = FORM_ATTR_BITS[name.toLowerCase()]

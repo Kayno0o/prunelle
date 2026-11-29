@@ -135,7 +135,11 @@ export function staticLiteralOrTemplate(node: Node): { ok: true, value: string |
 }
 
 export function formatStaticAttrValue(name: string, value: string | number | boolean | null, tag?: string): string {
-  if (value === null || isBlockedAttr(name))
+  if (value === null || isBlockedAttr(name) || name === 'indeterminate')
+    return ''
+  if (name === 'checked' || name === 'selected' || name === 'muted')
+    return value ? ` ${name}` : ''
+  if (name === 'value' && typeof value === 'boolean')
     return ''
   if (typeof value === 'boolean') {
     if (isStringBoolAttr(name))
@@ -264,7 +268,7 @@ export function serializeComponentProps(
 export interface SelectValueBinding {
   staticValue?: string | undefined
   expr?: string | undefined
-  multiple: boolean
+  multiple: boolean | string
 }
 
 export function isSimpleValueExpr(node: Node): boolean {
@@ -300,16 +304,17 @@ export function formatOptionSelectedExpr(
     return { staticSelected: selectVal.staticValue === optVal.staticValue }
   const sv = selectVal.staticValue !== undefined ? JSON.stringify(selectVal.staticValue) : selectVal.expr!
   const ov = optVal.staticValue !== undefined ? JSON.stringify(optVal.staticValue) : optVal.expr!
-  if (selectVal.multiple) {
+  const scalarEq = optVal.staticValue !== undefined
+    ? `${sv} != null && typeof ${sv} !== "boolean" && String(${sv}) === ${ov}`
+    : `${sv} != null && typeof ${sv} !== "boolean" && ${ov} != null && String(${sv}) === String(${ov})`
+  if (selectVal.multiple !== false) {
+    const isMulti = selectVal.multiple === true ? `Array.isArray(${sv})` : `(${selectVal.multiple} && Array.isArray(${sv}))`
     const cond = optVal.staticValue !== undefined
-      ? `Array.isArray(${sv}) ? ${sv}.some((_x) => String(_x) === ${ov}) : (${sv} != null && String(${sv}) === ${ov})`
-      : `${ov} != null && (Array.isArray(${sv}) ? ${sv}.some((_x) => String(_x) === String(${ov})) : (${sv} != null && String(${sv}) === String(${ov})))`
+      ? `${isMulti} ? ${sv}.some((_x) => String(_x) === ${ov}) : (${scalarEq})`
+      : `${ov} != null && (${isMulti} ? ${sv}.some((_x) => String(_x) === String(${ov})) : (${scalarEq}))`
     return { expr: `((${cond}) ? " selected" : "")` }
   }
-  const cond = optVal.staticValue !== undefined
-    ? `${sv} != null && String(${sv}) === ${ov}`
-    : `${sv} != null && ${ov} != null && String(${sv}) === String(${ov})`
-  return { expr: `((${cond}) ? " selected" : "")` }
+  return { expr: `((${scalarEq}) ? " selected" : "")` }
 }
 
 export interface SsrElementAttrsContext {
@@ -388,6 +393,32 @@ function emitSsrExprAttr(
   return undefined
 }
 
+function emitSsrSpreadAttrs(
+  ctx: SsrElementAttrsContext,
+  attrs: readonly JSXAttributeItem[],
+  spreadEntries: readonly string[],
+  selectIsMultiple: boolean,
+): Pick<SsrElementAttrsResult, 'textareaValue' | 'nextSelectValue'> {
+  const { tag, parts, flushParts, pushStmt, nextId, use, compileSubExpression } = ctx
+  if (spreadEntries.length === 0)
+    return { textareaValue: undefined, nextSelectValue: undefined }
+  const soleSpread = spreadEntries.length === 1 && attrs.length === 1
+    ? compileSubExpression((attrs[0] as Extract<JSXAttributeItem, { type: 'JSXSpreadAttribute' }>).argument)
+    : undefined
+  const propsExpr = soleSpread ?? `{ ${spreadEntries.join(', ')} }`
+  if (tag === 'textarea' || tag === 'select') {
+    const spVar = `_sp${nextId()}`
+    flushParts()
+    pushStmt(`const ${spVar} = ${propsExpr};`)
+    parts.pushExpr(`${use('ssrSpread')}(${spVar}, ${JSON.stringify(tag)})`)
+    if (tag === 'textarea')
+      return { textareaValue: { expr: `${spVar}?.value` }, nextSelectValue: undefined }
+    return { textareaValue: undefined, nextSelectValue: { expr: `${spVar}?.value`, multiple: selectIsMultiple || `${spVar}?.multiple` } }
+  }
+  parts.pushExpr(`${use('ssrSpread')}(${propsExpr}, ${JSON.stringify(tag)})`)
+  return { textareaValue: undefined, nextSelectValue: undefined }
+}
+
 /** Emits an HTML/SVG element's SSR opening attributes, handling spreads, `<textarea value>`, and `<select value>`/`<option>`. */
 export function emitSsrElementAttrs(ctx: SsrElementAttrsContext): SsrElementAttrsResult {
   const { node, tag, parts, activeSelectValue, flushParts, pushStmt, nextId, use, compileSubExpression } = ctx
@@ -430,7 +461,7 @@ export function emitSsrElementAttrs(ctx: SsrElementAttrsContext): SsrElementAttr
     if (isBlockedAttr(name))
       continue
 
-    if (isTextarea && name === 'value') {
+    if (!hasSpread && isTextarea && name === 'value') {
       if (attr.value?.type === 'Literal') {
         textareaValue = { staticText: String(attr.value.value) }
       }
@@ -444,14 +475,14 @@ export function emitSsrElementAttrs(ctx: SsrElementAttrsContext): SsrElementAttr
       continue
     }
 
-    if (isSelect && name === 'value') {
+    if (!hasSpread && isSelect && name === 'value') {
       if (attr.value?.type === 'Literal') {
         nextSelectValue = { staticValue: String(attr.value.value), multiple: selectIsMultiple }
       }
       else if (attr.value?.type === 'JSXExpressionContainer' && attr.value.expression.type !== 'JSXEmptyExpression') {
         const lit = staticLiteralOrTemplate(attr.value.expression)
         if (lit.ok) {
-          if (lit.value !== null)
+          if (lit.value !== null && typeof lit.value !== 'boolean')
             nextSelectValue = { staticValue: String(lit.value), multiple: selectIsMultiple }
         }
         else {
@@ -514,15 +545,8 @@ export function emitSsrElementAttrs(ctx: SsrElementAttrsContext): SsrElementAttr
     }
   }
 
-  if (hasSpread) {
-    if (spreadEntries.length === 1 && attrs.length === 1) {
-      const spreadAttr = attrs[0] as Extract<typeof attrs[number], { type: 'JSXSpreadAttribute' }>
-      parts.pushExpr(`${use('ssrSpread')}(${compileSubExpression(spreadAttr.argument)}, ${JSON.stringify(tag)})`)
-    }
-    else if (spreadEntries.length > 0) {
-      parts.pushExpr(`${use('ssrSpread')}({ ${spreadEntries.join(', ')} }, ${JSON.stringify(tag)})`)
-    }
-  }
+  if (hasSpread)
+    ({ textareaValue, nextSelectValue } = emitSsrSpreadAttrs(ctx, attrs, spreadEntries, selectIsMultiple))
 
   if (isOption && activeSelectValue !== undefined && !optionHasExplicitSelected) {
     if (optionValue === undefined) {

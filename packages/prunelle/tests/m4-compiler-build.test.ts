@@ -1,8 +1,11 @@
 import { describe, expect, test } from 'bun:test'
+import { Window } from 'happy-dom'
 import { compileDom } from '../src/compiler/dom'
 import { compileSsr } from '../src/compiler/ssr'
+import { setProp } from '../src/dom/attrs'
 import { effect, onCleanup, root, signal } from '../src/index'
-import { esc, raw, ssrAttr, ssrChild } from '../src/ssr/index'
+import * as ssrRt from '../src/ssr/index'
+import { esc, raw, ssrAttr, ssrChild, ssrSpread } from '../src/ssr/index'
 import { styleText } from '../src/style'
 import { assertRenderable } from '../src/unrenderable'
 
@@ -153,5 +156,133 @@ export function Comp() {
     expect(esc(new Custom())).toBe('ok')
     expect(esc(new URL('https://prunelle.dev/'))).toBe('https://prunelle.dev/')
     expect(() => assertRenderable(['a', 'b'], 'text')).not.toThrow()
+  })
+})
+
+function evalSsr(src: string, fnName: string, ...args: unknown[]): string {
+  const ssr = compileSsr('Page.tsx', src)
+  const body = ssr.code
+    .replace(/^export\s+/gm, '')
+    .replace(/^import\s+.*$/gm, '')
+  const fn = new Function(...Object.keys(ssrRt).map(k => `__${k}`), 'args', `${body}\nreturn ${fnName}(...args).__html`)
+  return fn(...Object.values(ssrRt), args) as string
+}
+
+describe('#177 SSR and DOM parity on form control values', () => {
+  test('1. SSR renders value on spread <textarea> and selects matching <option> on spread <select>', () => {
+    const src = `
+export function Form(pTa, pSel, pMulti) {
+  return (
+    <div>
+      <textarea {...pTa} />
+      <textarea value="fallback" {...{ name: 't2' }} />
+      <textarea value="old" {...{ value: 'override', name: 't3' }} />
+      <select {...pSel}>
+        <option value="a">A</option>
+        <option value="b">B</option>
+      </select>
+      <select {...pMulti}>
+        <option value="x">X</option>
+        <option value="y">Y</option>
+        <option value="z">Z</option>
+      </select>
+    </div>
+  )
+}
+`
+    const html = evalSsr(
+      src,
+      'Form',
+      { value: 'hi', name: 'a' },
+      { value: 'b', name: 'pick' },
+      { value: ['x', 'z'], multiple: true, name: 'tags' },
+    )
+    expect(html).toContain('<textarea name="a">hi</textarea>')
+    expect(html).not.toContain('<textarea value=')
+    expect(html).toContain('<textarea name="t2">fallback</textarea>')
+    expect(html).toContain('<textarea name="t3">override</textarea>')
+    expect(html).toContain('<select name="pick"><option value="a">A</option><option value="b" selected>B</option></select>')
+    expect(html).toContain('<select multiple name="tags"><option value="x" selected>X</option><option value="y">Y</option><option value="z" selected>Z</option></select>')
+    expect(ssrSpread({ value: 'hi', name: 'a' }, 'textarea')).toBe(' name="a"')
+    expect(ssrSpread({ value: 'b', name: 'pick' }, 'select')).toBe(' name="pick"')
+  })
+
+  test('2. checked/selected/muted and value={false} follow one rule across SSR and DOM', () => {
+    // SSR runtime
+    expect(ssrAttr('checked', 0)).toBe('')
+    expect(ssrAttr('checked', '')).toBe('')
+    expect(ssrAttr('checked', false)).toBe('')
+    expect(ssrAttr('checked', 1)).toBe(' checked')
+    expect(ssrAttr('checked', true)).toBe(' checked')
+    expect(ssrAttr('selected', 0)).toBe('')
+    expect(ssrAttr('muted', '')).toBe('')
+    expect(ssrAttr('value', false)).toBe('')
+    expect(ssrAttr('value', true)).toBe('')
+    expect(ssrAttr('value', 0)).toBe(' value="0"')
+
+    // SSR static compile folding
+    const html = evalSsr(`
+export function Inputs() {
+  return <div>
+    <input id="c0" type="checkbox" checked={0} />
+    <input id="ce" type="checkbox" checked={''} />
+    <input id="c1" type="checkbox" checked={1} />
+    <input id="vf" value={false} />
+  </div>
+}
+`, 'Inputs')
+    expect(html).toContain('<input id="c0" type="checkbox">')
+    expect(html).toContain('<input id="ce" type="checkbox">')
+    expect(html).toContain('<input id="c1" type="checkbox" checked>')
+    expect(html).toContain('<input id="vf">')
+
+    // DOM setProp parity
+    const win = new Window()
+    const chk = win.document.createElement('input') as unknown as HTMLInputElement
+    chk.type = 'checkbox'
+    setProp(chk, 'checked', 0)
+    expect(chk.checked).toBe(false)
+    setProp(chk, 'checked', '')
+    expect(chk.checked).toBe(false)
+    setProp(chk, 'checked', 1)
+    expect(chk.checked).toBe(true)
+
+    const txt = win.document.createElement('input') as unknown as HTMLInputElement
+    txt.value = 'prev'
+    setProp(txt, 'value', false)
+    expect(txt.value).toBe('')
+    setProp(txt, 'value', true)
+    expect(txt.value).toBe('')
+    setProp(txt, 'value', 0)
+    expect(txt.value).toBe('0')
+    win.close()
+  })
+
+  test('3. <textarea> and <pre> preserve a leading newline across HTML parsing in SSR', () => {
+    const src = `
+export function Newlines(val, preText, p) {
+  return (
+    <div>
+      <textarea id="ta-static" value={'\\nabc'} />
+      <textarea id="ta-plain" value={'abc'} />
+      <textarea id="ta-dyn" value={val} />
+      <textarea id="ta-spread" {...p} />
+      <pre id="pre-static">{'\\nabc'}</pre>
+      <pre id="pre-plain">{'abc'}</pre>
+      <pre id="pre-dyn">{preText}</pre>
+      <pre id="pre-code"><code>{'\\nabc'}</code></pre>
+    </div>
+  )
+}
+`
+    const html = evalSsr(src, 'Newlines', '\ndyn', '\nline1\nline2', { value: '\nfrom-spread' })
+    expect(html).toContain('<textarea id="ta-static">\n\nabc</textarea>')
+    expect(html).toContain('<textarea id="ta-plain">abc</textarea>')
+    expect(html).toContain('<textarea id="ta-dyn">\n\ndyn</textarea>')
+    expect(html).toContain('<textarea id="ta-spread">\n\nfrom-spread</textarea>')
+    expect(html).toContain('<pre id="pre-static">\n\nabc</pre>')
+    expect(html).toContain('<pre id="pre-plain">abc</pre>')
+    expect(html).toContain('<pre id="pre-dyn">\n\nline1\nline2</pre>')
+    expect(html).toContain('<pre id="pre-code"><code>\nabc</code></pre>')
   })
 })

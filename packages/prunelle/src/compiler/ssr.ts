@@ -224,6 +224,10 @@ function compileSsrExprAsString(
   return `${use('esc')}(${compileSubExpression(expr)})`
 }
 
+function pushLeadNlStatic(parts: StringParts, text: string): void {
+  parts.pushStatic(text.startsWith('\n') || text.startsWith('\r') ? `\n${text}` : text)
+}
+
 function createIdCounter(code: string): () => number {
   const used = new Set<number>()
   for (const m of code.matchAll(/\b_[A-Za-z_]+(\d+)\b/g))
@@ -307,7 +311,7 @@ export function compileSsr(filename: string, code: string, options: CompileSsrOp
 
     parts.pushStatic(`<${tag}${devSrc(node, tag)}`)
     const isTextarea = tag === 'textarea'
-    const isSelect = tag === 'select'
+    const needsLeadNl = isTextarea || tag === 'pre'
     const compileAttrExpr = actionOverride !== undefined ? (n: Node) => (n === actionOverride.node ? actionOverride.ident : compileSubExpression(n)) : compileSubExpression
     const { innerHtmlExpr, textareaValue, nextSelectValue } = emitSsrElementAttrs({ node, tag, parts, activeSelectValue, flushParts, pushStmt, nextId, use, compileSubExpression: compileAttrExpr })
     if (FORM_CONTROL_TAGS.has(tag))
@@ -317,18 +321,18 @@ export function compileSsr(filename: string, code: string, options: CompileSsrOp
       return
 
     const prevSelectValue = activeSelectValue
-    if (isSelect)
+    if (tag === 'select')
       activeSelectValue = nextSelectValue
 
     try {
       if (innerHtmlExpr !== undefined)
-        parts.pushExpr(innerHtmlExpr)
+        parts.pushExpr(needsLeadNl ? `${use('ssrLeadNl')}(${innerHtmlExpr})` : innerHtmlExpr)
       else if (isTextarea && textareaValue !== undefined && filterMeaningfulChildren(node.children).length === 0)
-        textareaValue.staticText !== undefined ? parts.pushStatic(escapeStaticText(textareaValue.staticText)) : textareaValue.expr !== undefined && parts.pushExpr(`${use('esc')}(${textareaValue.expr})`)
-      else if (tag === 'style') {
-        const styleExpr = compileChildrenListToStringExpr(node.children, false, false, 'style')
-        if (styleExpr !== '""')
-          parts.pushExpr(`${use('ssrStyleBlock')}(${styleExpr})`)
+        textareaValue.staticText !== undefined ? pushLeadNlStatic(parts, escapeStaticText(textareaValue.staticText)) : textareaValue.expr !== undefined && parts.pushExpr(`${use('ssrLeadNl')}(${use('esc')}(${textareaValue.expr}))`)
+      else if (tag === 'style' || needsLeadNl) {
+        const bodyExpr = tag === 'style' ? compileChildrenListToStringExpr(node.children, false, false, 'style') : compileChildrenListToStringExpr(node.children)
+        if (bodyExpr !== '""')
+          parts.pushExpr(`${use(tag === 'style' ? 'ssrStyleBlock' : 'ssrLeadNl')}(${bodyExpr})`)
       }
       else
         emitChildrenIntoBuffer(node.children, bufVar, parts, flushParts, pushStmt, RAW_TEXT_ELEMENTS.has(tag) ? tag as 'style' | 'script' : undefined)

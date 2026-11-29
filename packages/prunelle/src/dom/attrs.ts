@@ -64,7 +64,7 @@ export function setAttr(el: Element, name: string, value: unknown): void {
 
 export function setProp(el: Element, name: string, value: unknown): void {
   const next = name === 'value'
-    ? (value == null ? '' : String(value))
+    ? (value == null || typeof value === 'boolean' ? '' : String(value))
     : Boolean(value)
   const rec = el as unknown as Record<string, unknown>
   if (rec[name] !== next)
