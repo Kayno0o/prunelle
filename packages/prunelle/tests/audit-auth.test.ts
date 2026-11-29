@@ -1402,4 +1402,70 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
       }
     })
   })
+
+  describe('session lifetime and cookie name (#267)', () => {
+    const https = { 'x-forwarded-proto': 'https', 'x-forwarded-host': 'app.example', 'origin': 'https://app.example' }
+
+    test('a session used often still ends at absoluteTtlSeconds, and absoluteTtlSeconds: false lets it go on', async () => {
+      const appDir = makeMinimalApp('issue267-absolute')
+      const run = async (absoluteTtlSeconds: number | false): Promise<unknown> => {
+        const auth = createAuth({ secret: 'issue267-absolute-secret-32-bytes-min!', requireEmailVerification: false, sessionTtlSeconds: 120, absoluteTtlSeconds, renewalIntervalSeconds: 0 })
+        const app = await testApp({ root: appDir, plugins: [auth] })
+        const start = Date.now()
+        try {
+          expect((await app.post('/auth/signup', { email: `abs-${String(absoluteTtlSeconds)}@example.com`, password: 'strong-password-123' })).status).toBe(201)
+          for (const seconds of [100, 200, 290]) {
+            setSystemTime(new Date(start + seconds * 1000))
+            expect(((await (await app.get('/auth/session')).json()) as { user: unknown }).user).not.toBeNull()
+          }
+          setSystemTime(new Date(start + 310 * 1000))
+          return ((await (await app.get('/auth/session')).json()) as { user: unknown }).user
+        }
+        finally {
+          setSystemTime()
+          auth.dispose()
+        }
+      }
+      expect(await run(300)).toBeNull()
+      expect(await run(false)).not.toBeNull()
+    })
+
+    test('over https the session cookie is __Host- prefixed, over http it keeps its name', async () => {
+      const appDir = makeMinimalApp('issue267-host')
+      const auth = createAuth({ secret: 'issue267-host-secret-32-bytes-minimum!', requireEmailVerification: false, trustProxy: true })
+      try {
+        const app = await testApp({ root: appDir, trustProxy: true, plugins: [auth] })
+        const secure = await app.post('/auth/signup', { email: 'host@example.com', password: 'strong-password-123' }, https)
+        const cookie = secure.headers.getSetCookie().find(c => c.startsWith('__Host-pru_session='))!
+        expect(cookie).toContain('Secure')
+        expect(cookie).toContain('Path=/')
+        expect(cookie).not.toContain('Domain')
+        app.clearCookies()
+        const plain = await app.post('/auth/signin', { email: 'host@example.com', password: 'strong-password-123' })
+        expect(plain.headers.getSetCookie().some(c => c.startsWith('pru_session='))).toBe(true)
+        expect(plain.headers.getSetCookie().some(c => c.startsWith('__Host-'))).toBe(false)
+      }
+      finally {
+        auth.dispose()
+      }
+    })
+
+    test('a session under the old cookie name keeps working over https and moves to the new name', async () => {
+      const appDir = makeMinimalApp('issue267-legacy')
+      const auth = createAuth({ secret: 'issue267-legacy-secret-32-bytes-min!!', requireEmailVerification: false, trustProxy: true })
+      try {
+        const app = await testApp({ root: appDir, trustProxy: true, plugins: [auth] })
+        await app.post('/auth/signup', { email: 'legacy@example.com', password: 'strong-password-123' })
+        const token = app.cookies.get('pru_session')!
+        const first = await app.get('/auth/session', https)
+        expect(((await first.json()) as { user: unknown }).user).not.toBeNull()
+        expect(first.headers.getSetCookie().find(c => c.startsWith('__Host-pru_session='))).toContain(token)
+        const second = await app.get('/auth/session', https)
+        expect(((await second.json()) as { user: unknown }).user).not.toBeNull()
+      }
+      finally {
+        auth.dispose()
+      }
+    })
+  })
 })
