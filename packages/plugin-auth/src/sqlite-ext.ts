@@ -8,7 +8,9 @@ import type {
   OrgInvitation,
   OrgMembership,
   PasskeyRecord,
+  RemoveOrgMemberResult,
   TotpRecord,
+  UpdateOrgMemberRoleResult,
   UserExportExt,
   UserOrgSummary,
 } from './store-ext'
@@ -240,6 +242,7 @@ interface ExtQueries {
   getOrgBySlug: Statement<OrgRow, [string]>
   delOrg: Statement<null, [string]>
   getMember: Statement<OrgMemberRow, [string, string]>
+  countOrgOwners: Statement<{ count: number }, [string]>
   listMembers: Statement<OrgMemberRow, [string]>
   listUserOrgs: Statement<UserOrgJoinRow, [string]>
   insertMember: Statement<null, [string, string, string, number]>
@@ -277,6 +280,7 @@ function prepareExtQueries(db: Database): ExtQueries {
     getOrgBySlug: db.query('SELECT * FROM prunelle_auth_orgs WHERE slug = ?'),
     delOrg: db.query('DELETE FROM prunelle_auth_orgs WHERE id = ?'),
     getMember: db.query('SELECT * FROM prunelle_auth_org_members WHERE org_id = ? AND user_id = ?'),
+    countOrgOwners: db.query('SELECT COUNT(*) AS count FROM prunelle_auth_org_members WHERE org_id = ? AND role = \'owner\''),
     listMembers: db.query('SELECT * FROM prunelle_auth_org_members WHERE org_id = ? ORDER BY created_at ASC'),
     listUserOrgs: db.query('SELECT o.id, o.slug, o.name, o.created_at, o.updated_at, m.role, m.created_at AS joined_at FROM prunelle_auth_org_members m JOIN prunelle_auth_orgs o ON o.id = m.org_id WHERE m.user_id = ? ORDER BY m.created_at ASC'),
     insertMember: db.query('INSERT OR REPLACE INTO prunelle_auth_org_members (org_id, user_id, role, created_at) VALUES (?, ?, ?, ?)'),
@@ -378,10 +382,29 @@ function buildTotpAndPasskeyMethods(db: Database, ensure: () => ExtQueries): Pic
   }
 }
 
-function buildOrgMethods(ensure: () => ExtQueries): Pick<
+function buildOrgMethods(db: Database, ensure: () => ExtQueries): Pick<
   Required<AuthStoreExt>,
-  'createOrg' | 'getOrgById' | 'getOrgBySlug' | 'deleteOrg' | 'getOrgMember' | 'listOrgMembers' | 'listUserOrgMemberships' | 'addOrgMember' | 'updateOrgMemberRole' | 'removeOrgMember' | 'createOrgInvite' | 'getOrgInviteByTokenHash' | 'listOrgInvites' | 'deleteOrgInvite' | 'consumeOrgInvite'
+  'createOrg' | 'getOrgById' | 'getOrgBySlug' | 'deleteOrg' | 'getOrgMember' | 'listOrgMembers' | 'listUserOrgMemberships' | 'addOrgMember' | 'updateOrgMemberRole' | 'updateOrgMemberRoleIfNotLastOwner' | 'removeOrgMember' | 'removeOrgMemberIfNotLastOwner' | 'createOrgInvite' | 'getOrgInviteByTokenHash' | 'listOrgInvites' | 'deleteOrgInvite' | 'consumeOrgInvite'
 > {
+  const updateRoleGuarded = db.transaction((q: ExtQueries, orgId: string, userId: string, role: string): UpdateOrgMemberRoleResult => {
+    const cur = rowToMember(q.getMember.get(orgId, userId))
+    if (!cur)
+      return { status: 'not-found' }
+    if (cur.role === 'owner' && role !== 'owner' && q.countOrgOwners.get(orgId)!.count <= 1)
+      return { status: 'last-owner' }
+    const updated = rowToMember(q.updateMemberRole.get(role, orgId, userId))
+    return updated ? { status: 'updated', membership: updated } : { status: 'not-found' }
+  })
+
+  const removeMemberGuarded = db.transaction((q: ExtQueries, orgId: string, userId: string): RemoveOrgMemberResult => {
+    const cur = rowToMember(q.getMember.get(orgId, userId))
+    if (!cur)
+      return 'not-found'
+    if (cur.role === 'owner' && q.countOrgOwners.get(orgId)!.count <= 1)
+      return 'last-owner'
+    return q.delMember.get(orgId, userId) !== null ? 'removed' : 'not-found'
+  })
+
   return {
     createOrg(org) {
       const norm: Organization = { ...org, slug: org.slug.toLowerCase() }
@@ -417,8 +440,14 @@ function buildOrgMethods(ensure: () => ExtQueries): Pick<
     updateOrgMemberRole(orgId, userId, role) {
       return rowToMember(ensure().updateMemberRole.get(role, orgId, userId))
     },
+    updateOrgMemberRoleIfNotLastOwner(orgId, userId, role) {
+      return updateRoleGuarded.immediate(ensure(), orgId, userId, role)
+    },
     removeOrgMember(orgId, userId) {
       return ensure().delMember.get(orgId, userId) !== null
+    },
+    removeOrgMemberIfNotLastOwner(orgId, userId) {
+      return removeMemberGuarded.immediate(ensure(), orgId, userId)
     },
     createOrgInvite(invite) {
       const norm: OrgInvitation = { ...invite, email: invite.email.trim().toLowerCase() }
@@ -467,7 +496,7 @@ export function createSqliteStoreExt(db: Database): SqliteStoreExtHooks {
 
   const methods: Required<AuthStoreExt> = {
     ...buildTotpAndPasskeyMethods(db, ensure),
-    ...buildOrgMethods(ensure),
+    ...buildOrgMethods(db, ensure),
   }
 
   return {

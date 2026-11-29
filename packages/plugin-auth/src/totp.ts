@@ -7,6 +7,7 @@ import type { AuthStore, AuthUser, RecoveryCodeRecord } from './store'
 import { safeEqual, wantsJson } from 'prunelle/server'
 import { decryptSecret, encryptSecret, randomToken, sha256Hex, signPayload, verifyPayload } from './crypto'
 import { authCookie } from './http'
+import { createKeyedLock } from './store-ext'
 
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
 const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
@@ -173,26 +174,6 @@ function requireTotpStore<TUser extends AuthUser>(store: AuthStore<TUser>) {
     setRecoveryCodes: store.setRecoveryCodes.bind(store),
     consumeRecoveryCode: store.consumeRecoveryCode.bind(store),
     deleteRecoveryCodes: store.deleteRecoveryCodes.bind(store),
-  }
-}
-
-function createKeyedLock() {
-  const queues = new Map<string, Promise<void>>()
-  return async function withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
-    const prev = queues.get(key) ?? Promise.resolve()
-    let release!: () => void
-    const current = new Promise<void>((resolve) => { release = resolve })
-    const tail = prev.then(() => current)
-    queues.set(key, tail)
-    await prev
-    try {
-      return await fn()
-    }
-    finally {
-      release()
-      if (queues.get(key) === tail)
-        queues.delete(key)
-    }
   }
 }
 

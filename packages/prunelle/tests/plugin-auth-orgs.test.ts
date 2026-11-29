@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from 'bun:test'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { AuthMailPayload } from '../../plugin-auth/src/index'
+import type { AuthMailPayload, AuthStore } from '../../plugin-auth/src/index'
 import { createAuth, memoryAuthStore } from '../../plugin-auth/src/index'
 import { sqliteAuthStore } from '../../plugin-auth/src/sqlite'
 import { testApp } from '../src/test/index'
@@ -363,4 +363,79 @@ describe('@prunellejs/auth — Organizations, Invitations & Org-Scoped Guards (#
       auth.dispose()
     }
   })
+
+  for (const [label, makeStore] of [
+    ['memoryAuthStore', () => memoryAuthStore()],
+    ['sqliteAuthStore', () => sqliteAuthStore(':memory:')],
+    ['asyncCustomStore', (): AuthStore => {
+      const inner = memoryAuthStore()
+      const delay = async <T>(v: T | Promise<T>): Promise<T> => {
+        await Promise.resolve()
+        return await v
+      }
+      const { updateOrgMemberRoleIfNotLastOwner: _u, removeOrgMemberIfNotLastOwner: _r, ...rest } = inner
+      return {
+        ...rest,
+        getOrgMember: (o, u) => delay(inner.getOrgMember!(o, u)),
+        listOrgMembers: o => delay(inner.listOrgMembers!(o)),
+        updateOrgMemberRole: (o, u, r) => delay(inner.updateOrgMemberRole!(o, u, r)),
+        removeOrgMember: (o, u) => delay(inner.removeOrgMember!(o, u)),
+      }
+    }],
+  ] as const) {
+    test(`${label}: concurrent removal/demotion of the two last owners refuses one and keeps an owner (#149)`, async () => {
+      const store = makeStore()
+      const auth = createAuth({ store, secret: 'concurrent-owner-secret-at-least-32-bytes!', requireEmailVerification: false })
+      try {
+        const a = await auth.createUser({ email: 'a@b.co', password: 'longpassword123', emailVerified: true })
+        const b = await auth.createUser({ email: 'b@b.co', password: 'longpassword123', emailVerified: true })
+
+        // Case 1: two concurrent removals
+        const org1 = await auth.createOrg(a.id, { name: 'Acme One' })
+        await auth.addOrgMember(org1.id, b.id, 'owner')
+        const res1 = await Promise.allSettled([
+          auth.removeOrgMember(org1.id, a.id),
+          auth.removeOrgMember(org1.id, b.id),
+        ])
+        expect(res1.filter(r => r.status === 'fulfilled')).toHaveLength(1)
+        expect(res1.filter(r => r.status === 'rejected')).toHaveLength(1)
+        const members1 = await auth.listOrgMembers(org1.id)
+        expect(members1.filter(m => m.role === 'owner')).toHaveLength(1)
+
+        // Case 2: two concurrent demotions
+        const org2 = await auth.createOrg(a.id, { name: 'Acme Two' })
+        await auth.addOrgMember(org2.id, b.id, 'owner')
+        const res2 = await Promise.allSettled([
+          auth.updateOrgMemberRole(org2.id, a.id, 'member'),
+          auth.updateOrgMemberRole(org2.id, b.id, 'admin'),
+        ])
+        expect(res2.filter(r => r.status === 'fulfilled')).toHaveLength(1)
+        expect(res2.filter(r => r.status === 'rejected')).toHaveLength(1)
+        const members2 = await auth.listOrgMembers(org2.id)
+        expect(members2.filter(m => m.role === 'owner')).toHaveLength(1)
+
+        // Case 3: one concurrent removal and one concurrent demotion
+        const org3 = await auth.createOrg(a.id, { name: 'Acme Three' })
+        await auth.addOrgMember(org3.id, b.id, 'owner')
+        const res3 = await Promise.allSettled([
+          auth.removeOrgMember(org3.id, a.id),
+          auth.updateOrgMemberRole(org3.id, b.id, 'member'),
+        ])
+        expect(res3.filter(r => r.status === 'fulfilled')).toHaveLength(1)
+        const rejected3 = res3.filter((r): r is PromiseRejectedResult => r.status === 'rejected')
+        expect(rejected3).toHaveLength(1)
+        expect((rejected3[0]!.reason as { status?: number }).status).toBe(400)
+        expect(String(rejected3[0]!.reason)).toMatch(/cannot (?:remove|demote) the last owner/)
+        const members3 = await auth.listOrgMembers(org3.id)
+        expect(members3.filter(m => m.role === 'owner')).toHaveLength(1)
+
+        // Non-member operations still return undefined / false
+        expect(await auth.updateOrgMemberRole(org3.id, 'nonexistent', 'admin')).toBeUndefined()
+        expect(await auth.removeOrgMember(org3.id, 'nonexistent')).toBe(false)
+      }
+      finally {
+        auth.dispose()
+      }
+    })
+  }
 })

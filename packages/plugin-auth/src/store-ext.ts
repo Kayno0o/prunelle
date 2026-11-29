@@ -83,6 +83,36 @@ export interface UserExportExt {
   invitations?: Array<{ id: string, orgId: string, email: string, role: string, expiresAt: number, createdAt: number }> | undefined
 }
 
+export type UpdateOrgMemberRoleResult
+  = | { status: 'updated', membership: OrgMembership }
+    | { status: 'not-found' }
+    | { status: 'last-owner' }
+
+export type RemoveOrgMemberResult = 'removed' | 'not-found' | 'last-owner'
+
+/** Serializes async operations sharing a key within one process, cleaning up map entries once idle. */
+export function createKeyedLock(): <T>(key: string, fn: () => Promise<T>) => Promise<T> {
+  const queues = new Map<string, Promise<void>>()
+  return async function withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const prev = queues.get(key) ?? Promise.resolve()
+    let release!: () => void
+    const current = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const tail = prev.then(() => current)
+    queues.set(key, tail)
+    await prev
+    try {
+      return await fn()
+    }
+    finally {
+      release()
+      if (queues.get(key) === tail)
+        queues.delete(key)
+    }
+  }
+}
+
 export interface AuthStoreExt {
   getTotp?(userId: string): TotpRecord | undefined | Promise<TotpRecord | undefined>
   setTotp?(record: TotpRecord): void | Promise<void>
@@ -109,7 +139,9 @@ export interface AuthStoreExt {
   listUserOrgMemberships?(userId: string): UserOrgSummary[] | Promise<UserOrgSummary[]>
   addOrgMember?(membership: OrgMembership): OrgMembership | Promise<OrgMembership>
   updateOrgMemberRole?(orgId: string, userId: string, role: string): OrgMembership | undefined | Promise<OrgMembership | undefined>
+  updateOrgMemberRoleIfNotLastOwner?(orgId: string, userId: string, role: string): UpdateOrgMemberRoleResult | Promise<UpdateOrgMemberRoleResult>
   removeOrgMember?(orgId: string, userId: string): boolean | Promise<boolean>
+  removeOrgMemberIfNotLastOwner?(orgId: string, userId: string): RemoveOrgMemberResult | Promise<RemoveOrgMemberResult>
   createOrgInvite?(invite: OrgInvitation): OrgInvitation | Promise<OrgInvitation>
   getOrgInviteByTokenHash?(tokenHash: string): OrgInvitation | undefined | Promise<OrgInvitation | undefined>
   listOrgInvites?(orgId: string): OrgInvitation[] | Promise<OrgInvitation[]>
@@ -233,6 +265,15 @@ function buildMemoryTotpPasskeyMethods(state: MemoryExtState) {
   }
 }
 
+function countMemoryOrgOwners(state: MemoryExtState, orgId: string): number {
+  let owners = 0
+  for (const m of state.orgMembers.values()) {
+    if (m.orgId === orgId && m.role === 'owner')
+      owners++
+  }
+  return owners
+}
+
 function buildMemoryOrgMethods(state: MemoryExtState) {
   return {
     createOrg(org: Organization): Organization {
@@ -305,8 +346,26 @@ function buildMemoryOrgMethods(state: MemoryExtState) {
       cur.role = role
       return { ...cur }
     },
+    updateOrgMemberRoleIfNotLastOwner(orgId: string, userId: string, role: string): UpdateOrgMemberRoleResult {
+      const cur = state.orgMembers.get(memberKey(orgId, userId))
+      if (!cur)
+        return { status: 'not-found' }
+      if (cur.role === 'owner' && role !== 'owner' && countMemoryOrgOwners(state, orgId) <= 1)
+        return { status: 'last-owner' }
+      cur.role = role
+      return { status: 'updated', membership: { ...cur } }
+    },
     removeOrgMember(orgId: string, userId: string): boolean {
       return state.orgMembers.delete(memberKey(orgId, userId))
+    },
+    removeOrgMemberIfNotLastOwner(orgId: string, userId: string): RemoveOrgMemberResult {
+      const key = memberKey(orgId, userId)
+      const cur = state.orgMembers.get(key)
+      if (!cur)
+        return 'not-found'
+      if (cur.role === 'owner' && countMemoryOrgOwners(state, orgId) <= 1)
+        return 'last-owner'
+      return state.orgMembers.delete(key) ? 'removed' : 'not-found'
     },
     createOrgInvite(invite: OrgInvitation): OrgInvitation {
       const copy: OrgInvitation = { ...invite, email: invite.email.trim().toLowerCase() }

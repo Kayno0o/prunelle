@@ -8,6 +8,7 @@ import { safeRedirect, wantsJson } from 'prunelle/server'
 import { randomToken, sha256Hex } from './crypto'
 import { escapeHtml, fail, isValidEmail } from './http'
 import { normalizeEmail } from './store'
+import { createKeyedLock } from './store-ext'
 
 const ORG_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 const DEFAULT_ORG_INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000
@@ -216,6 +217,7 @@ export function createOrgManager<TUser extends AuthUser = AuthUser>(deps: OrgMan
   const { store, sessions } = deps
   const inviteTtlMs = deps.orgInviteTtlMs ?? DEFAULT_ORG_INVITE_TTL_MS
   const invites = createInviteMethods(deps, inviteTtlMs)
+  const withOrgLock = createKeyedLock()
 
   async function getOrg(idOrSlug: string): Promise<Organization | undefined> {
     const os = requireOrgStore(store)
@@ -319,20 +321,36 @@ export function createOrgManager<TUser extends AuthUser = AuthUser>(deps: OrgMan
       const cleanRole = role.trim()
       if (!cleanRole)
         throw orgError(400, 'prunelle: organization role is required')
-      const current = await sessions.observeAsync(os.getOrgMember(orgId, userId))
-      if (!current)
-        return undefined
-      if (current.role === 'owner' && cleanRole !== 'owner')
-        await assertNotLastOwner(orgId, userId, 'demote')
-      return await sessions.observeAsync(os.updateOrgMemberRole(orgId, userId, cleanRole))
+      if (store.updateOrgMemberRoleIfNotLastOwner) {
+        const res = await sessions.observeAsync(store.updateOrgMemberRoleIfNotLastOwner(orgId, userId, cleanRole))
+        if (res.status === 'last-owner')
+          throw orgError(400, 'prunelle: cannot demote the last owner of an organization')
+        return res.status === 'updated' ? res.membership : undefined
+      }
+      return withOrgLock(orgId, async () => {
+        const current = await sessions.observeAsync(os.getOrgMember(orgId, userId))
+        if (!current)
+          return undefined
+        if (current.role === 'owner' && cleanRole !== 'owner')
+          await assertNotLastOwner(orgId, userId, 'demote')
+        return await sessions.observeAsync(os.updateOrgMemberRole(orgId, userId, cleanRole))
+      })
     },
 
     async removeOrgMember(orgId, userId) {
       const os = requireOrgStore(store)
-      const existing = await assertNotLastOwner(orgId, userId, 'remove')
-      if (!existing)
-        return false
-      return await sessions.observeAsync(os.removeOrgMember(orgId, userId))
+      if (store.removeOrgMemberIfNotLastOwner) {
+        const res = await sessions.observeAsync(store.removeOrgMemberIfNotLastOwner(orgId, userId))
+        if (res === 'last-owner')
+          throw orgError(400, 'prunelle: cannot remove the last owner of an organization')
+        return res === 'removed'
+      }
+      return withOrgLock(orgId, async () => {
+        const existing = await assertNotLastOwner(orgId, userId, 'remove')
+        if (!existing)
+          return false
+        return await sessions.observeAsync(os.removeOrgMember(orgId, userId))
+      })
     },
 
     ...invites,
