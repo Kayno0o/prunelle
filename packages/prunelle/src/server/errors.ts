@@ -20,10 +20,14 @@ import { styleHashesOf } from './security'
 
 export type NotifyError = (error: unknown, request: Request, source: ServerErrorInfo['source'], requestId?: string) => void
 
-/** The text of an error a dev response shows: its stack, which starts with its message. */
-export const errorDetail = (error: unknown): string => error instanceof Error ? error.stack ?? error.message : String(error)
+const describeNonError = (error: unknown): string => error instanceof Response
+  ? `prunelle: a Response (HTTP ${error.status}) was thrown instead of returned; return it from load() or the route handler instead.`
+  : String(error)
 
-const errorMessage = (error: unknown): string => error instanceof Error ? error.message : String(error)
+/** The text of an error a dev response shows: its stack, which starts with its message. */
+export const errorDetail = (error: unknown): string => error instanceof Error ? error.stack ?? error.message : describeNonError(error)
+
+const errorMessage = (error: unknown): string => error instanceof Error ? error.message : describeNonError(error)
 
 const HTML_ESCAPE_RE = /[&<>"']/g
 const HTML_ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
@@ -57,11 +61,14 @@ export function createErrorNotifier(onError: ((info: ServerErrorInfo) => void) |
       errorHooks.push({ owner: p.name, hook: p.onError })
   }
   return (error, request, source, requestId) => {
-    const info: ServerErrorInfo = requestId !== undefined ? { error, request, source, requestId } : { error, request, source }
+    const normalized = error instanceof Response
+      ? (void error.body?.cancel().catch(() => undefined), new Error(describeNonError(error)))
+      : error
+    const info: ServerErrorInfo = requestId !== undefined ? { error: normalized, request, source, requestId } : { error: normalized, request, source }
     options.sink?.(info)
     if (errorHooks.length === 0 && (options.dev === true || options.sink === undefined)) {
       const idSuffix = requestId !== undefined ? ` [${requestId}]` : ''
-      console.error(`prunelle: unhandled error in ${source} ${request.method} ${new URL(request.url).pathname}${idSuffix}`, error)
+      console.error(`prunelle: unhandled error in ${source} ${request.method} ${new URL(request.url).pathname}${idSuffix}`, normalized)
     }
     for (const { owner, hook } of errorHooks) {
       try {

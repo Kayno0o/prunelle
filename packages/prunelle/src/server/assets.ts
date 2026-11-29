@@ -34,16 +34,34 @@ export interface PrerenderedSources {
   isFast: (urlPath: string, route: RouteManifestEntry) => boolean
 }
 
-const EXTRA_PRERENDER_MIME: Record<string, string> = {
+/** Shared MIME table for `public/`, hashed assets, prerendered files and `prunelle start --static`. */
+export const STATIC_MIME: Readonly<Record<string, string>> = {
+  ...MIME,
   '.htm': 'text/html; charset=utf-8',
   '.rss': 'application/rss+xml; charset=utf-8',
   '.atom': 'application/atom+xml; charset=utf-8',
   '.ics': 'text/calendar; charset=utf-8',
   '.csv': 'text/csv; charset=utf-8',
+  '.vtt': 'text/vtt; charset=utf-8',
+  '.geojson': 'application/geo+json; charset=utf-8',
+  '.mp3': 'audio/mpeg',
+  '.ogg': 'audio/ogg',
+  '.oga': 'audio/ogg',
+  '.ogv': 'video/ogg',
+  '.m4a': 'audio/mp4',
+  '.wav': 'audio/wav',
+  '.flac': 'audio/flac',
+  '.opus': 'audio/opus',
+  '.zip': 'application/zip',
+}
+
+/** MIME type for a file extension, falling back to `application/octet-stream`. */
+export function staticMime(ext: string): string {
+  return STATIC_MIME[ext.toLowerCase()] ?? 'application/octet-stream'
 }
 
 function prerenderedMime(ext: string, filePath: string | undefined): string {
-  const mapped = MIME[ext] ?? EXTRA_PRERENDER_MIME[ext]
+  const mapped = STATIC_MIME[ext.toLowerCase()]
   if (mapped !== undefined)
     return mapped
   if (filePath !== undefined) {
@@ -74,7 +92,7 @@ export function createAssets(options: AssetsOptions) {
 
   const registerPublic = (rel: string, body: EmbeddedBody, etag?: string, sidecars: ReturnType<typeof sidecarsOf> = { br: undefined, gz: undefined }): void => {
     const cleanRel = rel.replace(/^\/+/, '')
-    const type = MIME[extname(cleanRel).toLowerCase()] ?? 'application/octet-stream'
+    const type = staticMime(extname(cleanRel))
     publicMap.set(`/${cleanRel}`, servedFile({
       key: `p:/${cleanRel}`,
       source: embedded(body),
@@ -105,7 +123,7 @@ export function createAssets(options: AssetsOptions) {
   for (const [rel, body] of Object.entries(assets)) {
     if ((rel.endsWith('.br') || rel.endsWith('.gz')) && rel.slice(0, -3) in assets)
       continue
-    const type = MIME[extname(rel).toLowerCase()] ?? 'application/octet-stream'
+    const type = staticMime(extname(rel))
     const sidecar = (ext: 'br' | 'gz'): FileSource | undefined => {
       const source = assets[`${rel}.${ext}`] ?? (typeof body === 'string' && existsSync(`${body}.${ext}`) ? `${body}.${ext}` : undefined)
       return source === undefined ? undefined : embedded(source)

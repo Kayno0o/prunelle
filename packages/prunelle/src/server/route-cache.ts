@@ -356,19 +356,18 @@ export class RouteCache {
       headers.age = age
     if (serverTiming !== undefined)
       headers['server-timing'] = serverTiming
+    if (compressCache !== undefined)
+      headers.vary = mergeVaryValue(headers.vary, 'Accept-Encoding')
     if (etagMatches(request.headers.get('if-none-match'), headers.etag!))
       return markCompressionHandled(new Response(null, { status: 304, headers }))
 
-    if (compressCache !== undefined) {
-      headers.vary = mergeVaryValue(headers.vary, 'Accept-Encoding')
-      if (request.method !== 'HEAD') {
-        const enc = pickEncoding(request.headers.get('accept-encoding'))
-        if (enc !== undefined) {
-          const compressed = this.#getOrCompress(entry, html, enc)
-          if (compressed !== null) {
-            headers['content-encoding'] = enc
-            return markCompressionHandled(new Response(compressed, { status: 200, headers }))
-          }
+    if (compressCache !== undefined && request.method !== 'HEAD') {
+      const enc = pickEncoding(request.headers.get('accept-encoding'))
+      if (enc !== undefined) {
+        const compressed = this.#getOrCompress(entry, html, enc)
+        if (compressed !== null) {
+          headers['content-encoding'] = enc
+          return markCompressionHandled(new Response(compressed, { status: 200, headers }))
         }
       }
     }

@@ -24,7 +24,7 @@ import { runWithAppContext } from '../plugins/index'
 import { createRenderContext, runWithRenderContext } from '../ssr/context'
 import { raw, renderDocument, ssrChild, ssrIsland } from '../ssr/index'
 import { ACTION_ERROR_COOKIE, hydrateActionErrorFlash } from './action'
-import { compressedHtmlResponse, compressedHtmlStream, markCompressionHandled } from './compress'
+import { compressedHtmlResponse, compressedHtmlStream, markCompressionHandled, mergeVaryValue } from './compress'
 import { addedInlineStyleHashes, headTagStyleHashes, mergeStyleHashes, resolveRenderedIslands, revivePreload } from './document'
 import { endTimer, startTimer } from './health'
 import { isNotFound, makeRequestContext, runChain } from './http'
@@ -207,7 +207,10 @@ async function renderPageDocument(
     if (ctx.request.method === 'HEAD') {
       rctx.aborted = true
       endTimer(timing, 'stream', streamStart)
-      return { kind: 'stream', response: markCompressionHandled(new Response(null, { status: 200, headers: withRegionVary(deps.htmlHeaders(hasIslands, true, true, trustedStyleHashes), hasRegions) })) }
+      const headers = withRegionVary(deps.htmlHeaders(hasIslands, true, true, trustedStyleHashes), hasRegions)
+      if (deps.compressCache !== undefined)
+        headers.vary = mergeVaryValue(headers.vary, 'Accept-Encoding')
+      return { kind: 'stream', response: markCompressionHandled(new Response(null, { status: 200, headers })) }
     }
     disableTimeout?.()
     const docShell = renderDocument({ ...doc, body: body + STREAM_TAIL_MARK, head: docHead.head, lang: docHead.lang, htmlAttrs: docHead.htmlAttrs, preloadChunks, hasIslands, hasSuspense: true })
@@ -260,6 +263,10 @@ async function revalidateCompiledRoute(
               nonCacheable = true
               return new Response(null, { status: 404 })
             }
+            if (error instanceof Response) {
+              void error.body?.cancel().catch(() => undefined)
+              throw new Error(`prunelle: load() threw a Response (HTTP ${error.status}) instead of returning it; return the Response from load() instead.`)
+            }
             throw error
           }
           if (isNotFound(data) || data instanceof Response) {
@@ -299,6 +306,10 @@ async function runCompiledRouteLoad(
     catch (error) {
       if (isNotFound(error))
         return { kind: 'response', response: await deps.buildNotFoundResponse(ctx.url, ctx.request, ctx, entry.file) }
+      if (error instanceof Response) {
+        void error.body?.cancel().catch(() => undefined)
+        throw new Error(`prunelle: load() threw a Response (HTTP ${error.status}) instead of returning it; return the Response from load() instead.`)
+      }
       throw error
     }
     endTimer(timing, 'load', loadStart)

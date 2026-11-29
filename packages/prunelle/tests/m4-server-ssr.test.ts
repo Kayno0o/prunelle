@@ -6,10 +6,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { normalizeConsentConfig } from '../src/server/consent'
 import { CookieStore } from '../src/server/cookies'
+import { errorDetail } from '../src/server/errors'
 import { rateLimitAddress } from '../src/server/rate-limit'
 import { Router } from '../src/server/router'
 import { sanitizeMarkdownHtml } from '../src/server/sanitize-html'
 import { safeRedirect } from '../src/server/security'
+import { createStaticDirServer } from '../src/server/static-dir'
 import { KEEP_SCROLL_SCRIPT } from '../src/ssr/navigation'
 import { testApp } from '../src/test/index'
 
@@ -279,5 +281,139 @@ describe('#174 router empty segments, cookie lone surrogates, safeRedirect non-A
     // Pure IPv6 still uses /64
     expect(rateLimitAddress('::1')).toBe('0:0:0:0::/64')
     expect(rateLimitAddress('2001:0db8:0001:0002::5')).toBe('2001:db8:1:2::/64')
+  })
+})
+
+describe('#173 route-cache 304 Vary, public/ MIME types, streamed HEAD Vary, and thrown Response in load()', () => {
+  it('repeats Vary: Accept-Encoding on route-cache 304 Not Modified responses', async () => {
+    const root = makeApp('prunelle-173-cache-304-vary-', {
+      'src/routes/index.tsx': `
+        export const cache = '1m'
+        export default function Home() {
+          return <main><h1>Cached Page</h1><p>{'hello '.repeat(80)}</p></main>
+        }
+      `,
+    })
+
+    const app = await testApp({ root })
+    const first = await app.get('/', { 'accept-encoding': 'gzip' })
+    expect(first.status).toBe(200)
+    const etag = first.headers.get('etag')
+    expect(etag).toBeTruthy()
+    expect(first.headers.get('vary')).toContain('Accept-Encoding')
+
+    const second = await app.get('/', { 'if-none-match': etag!, 'accept-encoding': 'gzip' })
+    expect(second.status).toBe(304)
+    expect(second.headers.get('vary')).toContain('Accept-Encoding')
+  })
+
+  it('serves common public/ and static-dir file extensions with proper MIME types instead of application/octet-stream', async () => {
+    const root = makeApp('prunelle-173-public-mime-', {
+      'src/routes/index.tsx': 'export default function Home() { return <p>ok</p> }\n',
+      'public/data.csv': 'a,b\n1,2\n',
+      'public/cap.vtt': 'WEBVTT\n\n00:00.000 --> 00:01.000\nHi\n',
+      'public/song.mp3': 'fake-mp3',
+      'public/sound.ogg': 'fake-ogg',
+      'public/clip.m4a': 'fake-m4a',
+      'public/archive.zip': 'fake-zip',
+      'public/map.geojson': '{"type":"FeatureCollection","features":[]}',
+    })
+
+    const app = await testApp({ root })
+    const expected: Record<string, string> = {
+      '/data.csv': 'text/csv; charset=utf-8',
+      '/cap.vtt': 'text/vtt; charset=utf-8',
+      '/song.mp3': 'audio/mpeg',
+      '/sound.ogg': 'audio/ogg',
+      '/clip.m4a': 'audio/mp4',
+      '/archive.zip': 'application/zip',
+      '/map.geojson': 'application/geo+json; charset=utf-8',
+    }
+    for (const [path, mime] of Object.entries(expected)) {
+      const res = await app.get(path)
+      expect(res.status).toBe(200)
+      expect(res.headers.get('content-type')).toBe(mime)
+    }
+
+    // Static-dir server uses the exact same MIME table
+    const staticApp = createStaticDirServer(join(root, 'public'), '/_pru', undefined, false, false)
+    try {
+      for (const [path, mime] of Object.entries(expected)) {
+        const res = await staticApp.handle(new Request(`http://localhost${path}`))
+        expect(res.status).toBe(200)
+        expect(res.headers.get('content-type')).toBe(mime)
+      }
+    }
+    finally {
+      await staticApp.dispose?.()
+    }
+  })
+
+  it('includes Vary: Accept-Encoding on HEAD requests to streamed <Suspense> pages', async () => {
+    const root = makeApp('prunelle-173-stream-head-vary-', {
+      'src/routes/index.tsx': `
+        import { Suspense } from 'prunelle'
+        async function Slow() {
+          await Bun.sleep(5)
+          return <p>done</p>
+        }
+        export default function Page() {
+          return <main><Suspense fallback={<p>wait</p>}><Slow /></Suspense></main>
+        }
+      `,
+    })
+
+    const app = await testApp({ root })
+    const getRes = await app.get('/', { 'accept-encoding': 'gzip' })
+    expect(getRes.status).toBe(200)
+    expect(getRes.headers.get('vary')).toContain('Accept-Encoding')
+
+    const headRes = await app.fetch('/', { method: 'HEAD', headers: { 'accept-encoding': 'gzip' } })
+    expect(headRes.status).toBe(200)
+    expect(headRes.headers.get('vary')).toContain('Accept-Encoding')
+    expect(await headRes.text()).toBe('')
+  })
+
+  it('reports a clear error telling the developer to return a Response instead of throwing it from load()', async () => {
+    expect(errorDetail(new Response('gone', { status: 410 }))).toContain('return')
+    expect(errorDetail(new Response('gone', { status: 410 }))).not.toContain('[object Response]')
+
+    const root = makeApp('prunelle-173-throw-response-', {
+      'src/routes/items/[id].tsx': `
+        export async function load() {
+          throw new Response('gone', { status: 410 })
+        }
+        export default function Item() { return <p>item</p> }
+      `,
+      'src/routes/static-throw.tsx': `
+        export async function load() {
+          throw new Response('gone', { status: 410 })
+        }
+        export default function StaticThrow() { return <p>x</p> }
+      `,
+    })
+
+    const reported: string[] = []
+    const app = await testApp({
+      root,
+      dev: true,
+      onError: info => reported.push(info.error instanceof Error ? info.error.message : String(info.error)),
+    })
+
+    const dynRes = await app.get('/items/42')
+    expect(dynRes.status).toBe(500)
+    const dynText = await dynRes.text()
+    expect(dynText).toContain('410')
+    expect(dynText).toContain('return')
+    expect(dynText).not.toContain('[object Response]')
+
+    const staticRes = await app.get('/static-throw')
+    expect(staticRes.status).toBe(500)
+    const staticText = await staticRes.text()
+    expect(staticText).toContain('410')
+    expect(staticText).toContain('return')
+    expect(staticText).not.toContain('[object Response]')
+
+    expect(reported.every(m => m.includes('return') && !m.includes('[object Response]'))).toBe(true)
   })
 })

@@ -11,22 +11,15 @@ import { extname, join, resolve } from 'node:path'
 import { isInside } from '../build/is-inside'
 import { resolvePlugins } from '../plugins/index'
 import { createNavigation, cspSha256 } from '../ssr/navigation'
+import { staticMime } from './assets'
 import { CompressionCache, isCompressibleType } from './compress'
 import { createErrorNotifier } from './errors'
-import { applyHstsHeader, MIME } from './http'
+import { applyHstsHeader } from './http'
 import { decodeRequestPath } from './request-path'
 import { buildSecurityHeaderEntries, inlineStyleHashes, PRUNELLE_ISLAND_STYLE_HASH, resolveCspPolicy, resolveHstsValue, withCspHashes } from './security'
 import { createFileServer, servedFile } from './served-file'
 
 const isRead = (request: Request): boolean => request.method === 'GET' || request.method === 'HEAD'
-
-const EXTRA_STATIC_MIME: Record<string, string> = {
-  '.htm': 'text/html; charset=utf-8',
-  '.rss': 'application/rss+xml; charset=utf-8',
-  '.atom': 'application/atom+xml; charset=utf-8',
-  '.ics': 'text/calendar; charset=utf-8',
-  '.csv': 'text/csv; charset=utf-8',
-}
 
 export interface StaticDirExtraOptions {
   navigation?: NavigationConfig | undefined
@@ -141,7 +134,7 @@ export function createStaticDirServer(
 
   function entryFor(rel: string, path: string, all: ReadonlyMap<string, string>): ServedFile {
     const ext = extname(rel).toLowerCase()
-    const type = MIME[ext] ?? EXTRA_STATIC_MIME[ext] ?? 'application/octet-stream'
+    const type = staticMime(ext)
     const isHtml = ext === '.html' || ext === '.htm'
     // An exported page's CSP gains the hashes of its own `<style>` blocks.
     const csp = isHtml && htmlCsp !== undefined ? withCspHashes(htmlCsp, { styleHashes: inlineStyleHashes(readFileSync(path, 'utf8')) }) : undefined
