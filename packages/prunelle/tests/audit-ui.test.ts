@@ -3,6 +3,7 @@ import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { toast } from '../../ui/src/toast'
 import type { Signal } from '../src/reactivity/index'
 import { build } from '../src/build/index'
 import { testApp } from '../src/test/index'
@@ -90,12 +91,7 @@ function parseRootTokens(css: string): GrammarTokens {
 let builtDir = ''
 let mountFn!: (container: Element, render: () => Node | DocumentFragment | null) => () => void
 let signal!: <T>(initial: T) => Signal<T>
-let toastApi!: {
-  items: Signal<Array<{ id: string, title: string }>>
-  show: (title: string, description?: string, durationMs?: number) => string
-  dismiss: (id: string) => void
-  clear: () => void
-}
+let toastApi!: typeof toast
 let uiMods: Record<string, (...args: any[]) => any> = {}
 let ssrHtml = ''
 
@@ -790,6 +786,155 @@ describe('Box 21 — Dialog, Drawer, Field, DataTable search & CommandPalette la
     finally {
       globalThis.clearTimeout = origClearTimeout
       toastApi.clear()
+    }
+  })
+})
+
+describe('#111 toasts stay readable and keep keyboard focus', () => {
+  // Records each dismiss delay the store schedules, with the clock under the test's hand.
+  function withTimers(run: (delays: number[], clock: { now: number }) => void) {
+    const delays: number[] = []
+    const clock = { now: 0 }
+    const origSetTimeout = globalThis.setTimeout
+    const origNow = Date.now
+    globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+      delays.push(ms ?? 0)
+      return origSetTimeout(fn, 3_600_000)
+    }) as typeof setTimeout
+    Date.now = () => clock.now
+    try {
+      run(delays, clock)
+    }
+    finally {
+      globalThis.setTimeout = origSetTimeout
+      Date.now = origNow
+      toastApi.clear()
+    }
+  }
+
+  it('keeps an error until it is dismissed, unless the call gives a duration', () => {
+    withTimers((delays) => {
+      toastApi.danger('Payment failed')
+      toastApi.error('Upload failed')
+      expect(delays).toEqual([])
+      toastApi.danger('Payment failed', undefined, 3000)
+      expect(delays).toEqual([3000])
+    })
+  })
+
+  it('stays from 4.5 s to 15 s depending on how much there is to read', () => {
+    withTimers((delays) => {
+      toastApi.show('Saved')
+      toastApi.success('Saved', 'x'.repeat(115))
+      toastApi.info('x'.repeat(500))
+      expect(delays).toEqual([4500, 8200, 15_000])
+    })
+  })
+
+  it('resumes a paused toast with the time it had left', () => {
+    withTimers((delays, clock) => {
+      const t = mountInBody(() => uiMods.Toaster!({}))
+      try {
+        toastApi.show('Saved')
+        const toaster = t.host.querySelector('[data-ui="toaster"]')!
+        toaster.dispatchEvent(new MouseEvent('mouseleave'))
+        expect(delays).toEqual([4500])
+        clock.now = 1000
+        toaster.dispatchEvent(new MouseEvent('mouseenter'))
+        clock.now = 2000
+        toaster.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+        toaster.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+        expect(delays).toEqual([4500])
+        clock.now = 9000
+        toaster.dispatchEvent(new MouseEvent('mouseleave'))
+        expect(delays).toEqual([4500, 3500])
+        toaster.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+        toaster.dispatchEvent(new MouseEvent('mouseenter'))
+        toaster.dispatchEvent(new MouseEvent('mouseleave'))
+        expect(delays).toEqual([4500, 3500])
+      }
+      finally {
+        t.dispose()
+      }
+    })
+  })
+
+  it('holds a toast that arrives while the stack is hovered', () => {
+    withTimers((delays, clock) => {
+      const t = mountInBody(() => uiMods.Toaster!({}))
+      try {
+        const toaster = t.host.querySelector('[data-ui="toaster"]')!
+        toaster.dispatchEvent(new MouseEvent('mouseenter'))
+        toastApi.show('Saved')
+        clock.now = 9000
+        toaster.dispatchEvent(new MouseEvent('mouseleave'))
+        expect(delays).toEqual([4500, 4500])
+      }
+      finally {
+        t.dispose()
+      }
+    })
+  })
+
+  it('leaves focus alone when a toast is closed from elsewhere, else moves it to the next toast, the previous one, then back where it came from', () => {
+    const before = document.createElement('button')
+    document.body.appendChild(before)
+    const t = mountInBody(() => uiMods.Toaster!({}))
+    try {
+      toastApi.show('One', undefined, 0)
+      toastApi.show('Two', undefined, 0)
+      toastApi.show('Three', undefined, 0)
+      const closeOf = (title: string) => [...t.host.querySelectorAll('[data-ui="toast"]')]
+        .find(el => el.querySelector('[data-part="title"]')?.textContent === title)!
+        .querySelector<HTMLButtonElement>('[data-part="close"]')!
+      const titleOfFocus = () => document.activeElement?.closest('[data-ui="toast"]')?.querySelector('[data-part="title"]')?.textContent
+      before.focus()
+      closeOf('One').click()
+      expect(document.activeElement).toBe(before)
+      toastApi.show('One', undefined, 0)
+      closeOf('Three').focus()
+      closeOf('Three').click()
+      expect(titleOfFocus()).toBe('One')
+      closeOf('One').click()
+      expect(titleOfFocus()).toBe('Two')
+      closeOf('Two').click()
+      expect(document.activeElement).toBe(before)
+      // Focus has left, so the next toast runs its timer.
+      withTimers((delays, clock) => {
+        toastApi.show('Four')
+        const toaster = t.host.querySelector('[data-ui="toaster"]')!
+        clock.now = 1000
+        toaster.dispatchEvent(new MouseEvent('mouseenter'))
+        toaster.dispatchEvent(new MouseEvent('mouseleave'))
+        expect(delays).toEqual([4500, 3500])
+      })
+    }
+    finally {
+      toastApi.clear()
+      t.dispose()
+      before.remove()
+    }
+  })
+
+  it('dismisses with Escape only while focus is in the toaster', () => {
+    const input = document.createElement('input')
+    document.body.appendChild(input)
+    const t = mountInBody(() => uiMods.Toaster!({}))
+    try {
+      toastApi.show('One', undefined, 0)
+      toastApi.show('Two', undefined, 0)
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      expect(toastApi.items.value.map(x => x.title)).toEqual(['One', 'Two'])
+      const close = t.host.querySelector('[data-part="close"]')!
+      close.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+      expect(toastApi.items.value.map(x => x.title)).toEqual(['One', 'Two'])
+      close.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      expect(toastApi.items.value.map(x => x.title)).toEqual(['Two'])
+    }
+    finally {
+      toastApi.clear()
+      t.dispose()
+      input.remove()
     }
   })
 })

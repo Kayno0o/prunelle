@@ -211,7 +211,7 @@ describe('Issue #70 — @prunellejs/spa navigation safety, fallback loading & sk
 })
 
 describe('Issue #70 — @prunellejs/ui RGAA & cross-browser regressions', () => {
-  it('fixes trigger-click reopen loop, Select triggerId reactivity, Toaster live regions/hover-pause/Escape, DataTable empty state, CommandPalette/Menu safe href & empty listbox, and ControlledDialog close fallback', async () => {
+  it('fixes trigger-click reopen loop, Select triggerId reactivity, Toaster live regions, DataTable empty state, CommandPalette/Menu safe href & empty listbox, and ControlledDialog close fallback', async () => {
     const dir = appWith('prunelle-70-ui-', {
       'src/components/Harness.tsx': `
         import { signal } from 'prunelle'
@@ -397,35 +397,18 @@ describe('Issue #70 — @prunellejs/ui RGAA & cross-browser regressions', () => 
         fieldWrapper.remove()
       }
 
-      // 3. Toaster: no nested live regions, role="alert" for error/danger, hover/focus pauses auto-dismiss, Escape dismisses
+      // 3. Toaster: no nested live regions, role="alert" for error/danger (pausing and Escape: audit-ui #111)
       const toasterBox = mountBox(() => h.Toaster({}))
       try {
         const wrapper = toasterBox.host.querySelector<HTMLElement>('[data-ui="toaster"]')!
         expect(wrapper.getAttribute('aria-live')).toBeNull()
 
-        h.toast.show('Saved', undefined, 60)
+        h.toast.show('Saved', undefined, 0)
         h.toast.error('Failed', 'Disk full', 0)
         const toasts = [...toasterBox.host.querySelectorAll<HTMLElement>('[data-ui="toast"]')]
         expect(toasts.length).toBe(2)
         expect(toasts[0]!.getAttribute('role')).toBe('status')
         expect(toasts[1]!.getAttribute('role')).toBe('alert')
-
-        // Hover pauses auto-dismiss timer on the 60ms toast
-        toasts[0]!.dispatchEvent(new MouseEvent('mouseenter'))
-        await Bun.sleep(90)
-        expect(h.toast.items.value.length).toBe(2)
-
-        // Focus also keeps timer paused after mouse leaves
-        wrapper.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
-        toasts[0]!.dispatchEvent(new MouseEvent('mouseleave'))
-        await Bun.sleep(90)
-        expect(h.toast.items.value.length).toBe(2)
-
-        // Escape dismisses toast
-        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
-        expect(h.toast.items.value.length).toBe(1)
-        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
-        expect(h.toast.items.value.length).toBe(0)
       }
       finally {
         h.toast.clear()

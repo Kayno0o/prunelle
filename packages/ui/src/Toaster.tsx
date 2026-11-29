@@ -1,107 +1,72 @@
 /** @jsxImportSource prunelle */
 // Live-region Toast stack driven by the reactive `toast` store.
 
-import { effect, onCleanup } from 'prunelle'
-import { toast } from './toast'
+import { effect } from 'prunelle'
+import { pauseToasts, resumeToasts, toast } from './toast'
 
 export interface ToasterProps {
   dismissLabel?: string | undefined
 }
 
-const TOAST_STORE_KEY = Symbol.for('pru.ui.toasts')
-const RESUME_DURATION_MS = 4500
-
-interface SharedToastTimers {
-  t: Map<string, ReturnType<typeof setTimeout>>
-}
-
-function getTimerMap(): Map<string, ReturnType<typeof setTimeout>> | undefined {
-  if (typeof document === 'undefined')
-    return undefined
-  return (document as unknown as Record<symbol, SharedToastTimers | undefined>)[TOAST_STORE_KEY]?.t
-}
-
 export function Toaster({ dismissLabel = 'Dismiss' }: ToasterProps = {}) {
-  let hoveredToaster = false
-  let focusedToaster = false
-  const hoveredToasts = new Set<string>()
-  const pausedIds = new Set<string>()
+  let hovered = false
+  let focused = false
+  // Where focus was before it entered the toaster, given back when the last toast closes.
+  let returnTo: HTMLElement | null = null
 
-  const isPaused = () => hoveredToaster || focusedToaster || hoveredToasts.size > 0
-
-  const pauseTimers = () => {
-    const timers = getTimerMap()
-    if (timers === undefined)
-      return
-    for (const item of toast.items.peek()) {
-      const handle = timers.get(item.id)
-      if (handle !== undefined) {
-        clearTimeout(handle)
-        timers.delete(item.id)
-        pausedIds.add(item.id)
-      }
-    }
+  const resume = () => {
+    if (!hovered && !focused)
+      resumeToasts()
   }
 
-  const resumeTimers = () => {
-    if (isPaused())
-      return
-    const timers = getTimerMap()
-    if (timers === undefined) {
-      pausedIds.clear()
-      return
-    }
-    const active = new Set(toast.items.peek().map(x => x.id))
-    for (const id of pausedIds) {
-      if (active.has(id) && !timers.has(id))
-        timers.set(id, setTimeout(() => toast.dismiss(id), RESUME_DURATION_MS))
-    }
-    pausedIds.clear()
-  }
-
+  // A toast pushed while the stack is hovered or focused waits too.
   effect(() => {
-    const items = toast.items.value
-    if (items.length === 0)
-      return
-    if (isPaused())
-      pauseTimers()
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented)
-        return
-      const current = toast.items.peek()
-      if (current.length === 0)
-        return
-      const activeEl = typeof document !== 'undefined' ? document.activeElement : null
-      const focusedId = activeEl?.closest?.('[data-ui="toast"]')?.getAttribute('data-toast-id')
-      const targetId = focusedId && current.some(x => x.id === focusedId)
-        ? focusedId
-        : current[current.length - 1]!.id
-      toast.dismiss(targetId)
-    }
-    document.addEventListener('keydown', onKeyDown)
-    onCleanup(() => document.removeEventListener('keydown', onKeyDown))
+    if (toast.items.value.length > 0 && (hovered || focused))
+      pauseToasts()
   })
+
+  // Closing the focused toast moves focus to the next one, else the previous one, else back where it came from.
+  const close = (item: HTMLElement) => {
+    const root = item.closest<HTMLElement>('[data-ui="toaster"]')
+    const hadFocus = item.contains(document.activeElement)
+    const sibling = (item.nextElementSibling ?? item.previousElementSibling)?.querySelector<HTMLElement>('[data-part="close"]')
+    toast.dismiss(item.getAttribute('data-toast-id') ?? '')
+    if (!hadFocus)
+      return
+    const target = sibling ?? returnTo
+    if (target?.isConnected)
+      target.focus()
+    if (root !== null && !root.contains(document.activeElement)) {
+      focused = false
+      returnTo = null
+      resume()
+    }
+  }
 
   return (
     <div
       data-ui="toaster"
       onMouseEnter={() => {
-        hoveredToaster = true
-        pauseTimers()
+        hovered = true
+        pauseToasts()
       }}
       onMouseLeave={() => {
-        hoveredToaster = false
-        resumeTimers()
+        hovered = false
+        resume()
       }}
-      onFocusIn={() => {
-        focusedToaster = true
-        pauseTimers()
+      onFocusIn={(e) => {
+        const from = e.relatedTarget
+        if (from instanceof HTMLElement && !e.currentTarget.contains(from))
+          returnTo = from
+        focused = true
+        pauseToasts()
       }}
       onFocusOut={(e) => {
         const next = e.relatedTarget as Node | null
         if (next === null || !e.currentTarget.contains(next)) {
-          focusedToaster = false
-          resumeTimers()
+          focused = false
+          returnTo = null
+          resume()
         }
       }}
     >
@@ -113,13 +78,11 @@ export function Toaster({ dismissLabel = 'Dismiss' }: ToasterProps = {}) {
           data-tone={item.tone}
           role={item.tone === 'danger' ? 'alert' : 'status'}
           aria-atomic="true"
-          onMouseEnter={() => {
-            hoveredToasts.add(item.id)
-            pauseTimers()
-          }}
-          onMouseLeave={() => {
-            hoveredToasts.delete(item.id)
-            resumeTimers()
+          onKeyDown={(e) => {
+            if (e.key !== 'Escape' || e.defaultPrevented)
+              return
+            e.preventDefault()
+            close(e.currentTarget)
           }}
         >
           <div>
@@ -130,7 +93,7 @@ export function Toaster({ dismissLabel = 'Dismiss' }: ToasterProps = {}) {
             data-part="close"
             type="button"
             aria-label={dismissLabel}
-            onClick={() => toast.dismiss(item.id)}
+            onClick={e => close(e.currentTarget.closest<HTMLElement>('[data-ui="toast"]')!)}
           >
             ✕
           </button>
