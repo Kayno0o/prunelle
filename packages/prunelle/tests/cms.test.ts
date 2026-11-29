@@ -8,6 +8,7 @@ import { CONTENT_COLLECTIONS_SERVICE, definePlugin } from 'prunelle/config'
 import { validateSlug } from '../../plugin-cms/src/form-data'
 import { cms } from '../../plugin-cms/src/index'
 import { replaceEntryFile } from '../../plugin-cms/src/write-file'
+import { mergeFrontmatterYaml } from '../../plugin-cms/src/yaml-serialize'
 import { content, defineCollection } from '../../plugin-content/src/index'
 import { build } from '../src/build/index'
 import { checkProject } from '../src/cli/check'
@@ -988,5 +989,98 @@ console.log(JSON.stringify(Object.keys(require.cache).filter(k => k.includes('/p
     expect(loaded).toContain('index.ts')
     for (const editor of ['handlers.ts', 'inline-handlers.ts', 'form-data.ts', 'render.ts', 'assets.ts', 'yaml-serialize.ts'])
       expect(loaded).not.toContain(editor)
+  })
+})
+
+describe('#290 mergeFrontmatterYaml Unicode keys, comment-only frontmatter and Dates', () => {
+  it('preserves unquoted non-ASCII keys and escaped single-quoted keys without deleting or duplicating them', () => {
+    const source = `---
+title: Old
+café: oui   # keep non-ascii
+日本語: 1
+'it''s': fine
+items:
+- name: Keep sequence
+---
+
+Body.
+`
+    // Editing only owned `title` must preserve unquoted Unicode and single-quoted siblings
+    const edited = mergeFrontmatterYaml(source, { title: 'New' }, new Set(['title']))
+    expect(edited).toBeDefined()
+    expect(edited).toContain('title: New\n')
+    expect(edited).toContain('café: oui   # keep non-ascii\n')
+    expect(edited).toContain('日本語: 1\n')
+    expect(edited).toContain('\'it\'\'s\': fine\n')
+    expect(edited).toContain('items:\n- name: Keep sequence')
+
+    // Merging full data must not duplicate existing Unicode or escaped single-quoted keys
+    const unchanged = mergeFrontmatterYaml(
+      source,
+      { title: 'Old', 'café': 'oui', '日本語': 1, 'it\'s': 'fine', 'items': [{ name: 'Keep sequence' }] },
+      undefined,
+    )
+    expect(unchanged).toBeDefined()
+    expect(unchanged!.match(/café/g)).toHaveLength(1)
+    expect(unchanged!.match(/日本語/g)).toHaveLength(1)
+    expect(unchanged!.match(/it''s/g)).toHaveLength(1)
+    expect(unchanged).not.toContain('"café"')
+    expect(unchanged).not.toContain('"it\'s"')
+    expect(Bun.YAML.parse(unchanged!)).toEqual({
+      'title': 'Old',
+      'café': 'oui',
+      '日本語': 1,
+      'it\'s': 'fine',
+      'items': [{ name: 'Keep sequence' }],
+    })
+  })
+
+  it('preserves comments in comment-only frontmatter while still rejecting non-mapping null scalars', () => {
+    const commentOnly = '---\n# header comment\n# second line\n---\n\nBody.\n'
+    const merged = mergeFrontmatterYaml(commentOnly, { title: 'Hello' }, undefined)
+    expect(merged).toBeDefined()
+    expect(merged).toContain('# header comment')
+    expect(merged).toContain('# second line')
+    expect(merged).toContain('title: Hello')
+    expect(Bun.YAML.parse(merged!)).toEqual({ title: 'Hello' })
+
+    // Explicit `null` scalar is not a comment-only mapping and must fall back cleanly
+    expect(mergeFrontmatterYaml('---\nnull\n---\n', { title: 'Hello' }, undefined)).toBeUndefined()
+  })
+
+  it('keeps original line and trailing comment for unchanged Date fields', () => {
+    const source = `---
+title: Old
+publishedAt: 2025-01-15   # launch day
+updatedAt: "2025-01-15T10:20:30.000Z"   # exact iso
+---
+
+Body.
+`
+    const merged = mergeFrontmatterYaml(
+      source,
+      {
+        title: 'New',
+        publishedAt: new Date('2025-01-15T00:00:00.000Z'),
+        updatedAt: new Date('2025-01-15T10:20:30.000Z'),
+      },
+      new Set(['title', 'publishedAt', 'updatedAt']),
+    )
+    expect(merged).toBeDefined()
+    expect(merged).toContain('title: New\n')
+    expect(merged).toContain('publishedAt: 2025-01-15   # launch day\n')
+    expect(merged).toContain('updatedAt: "2025-01-15T10:20:30.000Z"   # exact iso')
+
+    // Changed Date updates properly without losing trailing comment on plain line
+    const changed = mergeFrontmatterYaml(
+      source,
+      {
+        title: 'New',
+        publishedAt: new Date('2025-02-01T00:00:00.000Z'),
+        updatedAt: new Date('2025-01-15T10:20:30.000Z'),
+      },
+      new Set(['title', 'publishedAt', 'updatedAt']),
+    )
+    expect(changed).toContain('publishedAt: "2025-02-01T00:00:00.000Z"   # launch day\n')
   })
 })

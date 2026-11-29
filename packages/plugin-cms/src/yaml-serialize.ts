@@ -2,8 +2,10 @@
 
 const YAML_PLAIN_SAFE_RE = /^[a-zA-Z0-9][a-zA-Z0-9 _./@+-]*$/
 const YAML_RESERVED_RE = /^(?:true|false|yes|no|on|off|null|~|[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?|0x[0-9a-f]+|0o[0-7]+|\.inf|-\.inf|\.nan)$/i
-const TOP_KEY_RE = /^("(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_.$@-]+)[ \t]*:(?=\s|$)/
+const TOP_KEY_RE = /^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|(?![-?:](?:[ \t]|$))(?:[^\s#&*!|>'"%@`[\]{},:]|:(?=\S))(?:[^\s:]|:(?=\S))*(?:[ \t]+(?!#)(?:[^\s:]|:(?=\S))+)*)[ \t]*:(?=\s|$)/
 const FRONTMATTER_RE = /^---\n(?:([\s\S]*?)\n)?---[ \t]*(?:\n|$)/
+const COMMENT_ONLY_LINE_RE = /^[ \t]*(?:#.*)?$/
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}))?$/
 
 function serializeYamlScalar(value: unknown): string {
   if (value === null || value === undefined)
@@ -106,7 +108,7 @@ function decodeKey(raw: string): string {
       return raw
     }
   }
-  return raw.startsWith('\'') ? raw.slice(1, -1) : raw
+  return raw.startsWith('\'') ? raw.slice(1, -1).replace(/''/g, '\'') : raw
 }
 
 // A top-level key owns the indented lines under it; comment and blank lines before the next key lead that key.
@@ -131,7 +133,21 @@ function splitSegments(lines: readonly string[]): { segments: Segment[], tail: s
   return { segments, tail: pending }
 }
 
+function toIsoDate(value: unknown): string | undefined {
+  if (value instanceof Date)
+    return Number.isNaN(value.getTime()) ? undefined : value.toISOString()
+  if (typeof value === 'string' && ISO_DATE_RE.test(value)) {
+    const parsed = new Date(value)
+    return Number.isNaN(parsed.getTime()) ? undefined : parsed.toISOString()
+  }
+  return undefined
+}
+
 function sameValue(a: unknown, b: unknown): boolean {
+  if (a instanceof Date || b instanceof Date) {
+    const isoA = toIsoDate(a)
+    return isoA !== undefined && isoA === toIsoDate(b)
+  }
   if (Array.isArray(a) || Array.isArray(b))
     return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => sameValue(v, b[i]))
   if (isRecord(a) && isRecord(b)) {
@@ -144,7 +160,7 @@ function sameValue(a: unknown, b: unknown): boolean {
 
 // Keeps a `# note` after a plain one-line scalar when its value changes.
 function trailingComment(oldLines: readonly string[], value: unknown): string {
-  if (oldLines.length !== 1 || value === null || typeof value === 'object')
+  if (oldLines.length !== 1 || value === null || (typeof value === 'object' && !(value instanceof Date)))
     return ''
   const line = oldLines[0]!
   const match = /\s+#.*$/.exec(line)
@@ -170,6 +186,8 @@ function parseYamlMapping(yaml: string): Record<string, unknown> | undefined {
     return {}
   try {
     const parsed: unknown = Bun.YAML.parse(yaml)
+    if (parsed === null || parsed === undefined)
+      return yaml.split('\n').every(line => COMMENT_ONLY_LINE_RE.test(line)) ? {} : undefined
     return isRecord(parsed) ? parsed : undefined
   }
   catch {
@@ -205,10 +223,13 @@ export function mergeFrontmatterYaml(
     else
       out.push(...rewriteSegment(segment, value))
   }
+  if (segments.length === 0 && tail.some(line => line.trim() !== ''))
+    out.push(...tail)
   for (const [key, value] of Object.entries(data)) {
     if (!seen.has(key) && value !== undefined)
       out.push(...serializeYamlObject({ [key]: value }, 0))
   }
-  out.push(...tail)
+  if (segments.length > 0)
+    out.push(...tail)
   return out.join('\n').replace(/\n+$/, '')
 }
