@@ -158,25 +158,49 @@ const warnedMissingIp = new WeakSet<object>()
 
 const BRACKETED_RE = /^\[([^\]]+)\](?::\d+)?$/
 const IPV4_PORT_RE = /^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/
-const MAPPED_IPV4_RE = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i
+const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/
 const HEXTET_RE = /^[\da-f]{1,4}$/i
+
+function parseIpv6Groups(parts: readonly string[], allowDottedLast: boolean): number[] | undefined {
+  const out: number[] = []
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i]!
+    if (allowDottedLast && i === parts.length - 1 && part.includes('.')) {
+      const m = IPV4_RE.exec(part)
+      if (m === null)
+        return undefined
+      const octets = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])]
+      if (octets.some(o => o > 255))
+        return undefined
+      out.push((octets[0]! << 8) | octets[1]!, (octets[2]! << 8) | octets[3]!)
+      continue
+    }
+    if (!HEXTET_RE.test(part))
+      return undefined
+    out.push(Number.parseInt(part, 16))
+  }
+  return out
+}
 
 /** The address a rate limit counts: an IPv4 address without its port or its `::ffff:` mapping, or the /64 network of an IPv6 address, any of whose 2^64 addresses one host may use. */
 export function rateLimitAddress(ip: string): string {
   const bare = BRACKETED_RE.exec(ip)?.[1] ?? IPV4_PORT_RE.exec(ip)?.[1] ?? ip
-  const addr = MAPPED_IPV4_RE.exec(bare)?.[1] ?? bare
+  const pct = bare.indexOf('%')
+  const addr = pct === -1 ? bare : bare.slice(0, pct)
   const halves = addr.split('::')
   if (!addr.includes(':') || halves.length > 2)
-    return addr
-  const head = halves[0] === '' ? [] : halves[0]!.split(':')
-  const tail = halves[1] ? halves[1].split(':') : []
-  // A dotted IPv4 ending holds the last two groups.
-  const tailGroups = tail.length + (tail.at(-1)?.includes('.') === true ? 1 : 0)
-  const zeros = halves.length === 2 ? 8 - head.length - tailGroups : 0
-  const groups = [...head, ...Array.from({ length: Math.max(0, zeros) }, () => '0'), ...tail].slice(0, 4)
-  if (groups.length < 4 || !groups.every(g => HEXTET_RE.test(g)))
-    return addr
-  return `${groups.map(g => Number.parseInt(g, 16).toString(16)).join(':')}::/64`
+    return bare
+  const head = parseIpv6Groups(halves[0] === '' ? [] : halves[0]!.split(':'), halves.length === 1)
+  const tail = parseIpv6Groups(halves[1] ? halves[1].split(':') : [], halves.length === 2)
+  if (head === undefined || tail === undefined)
+    return bare
+  const zeros = halves.length === 2 ? 8 - head.length - tail.length : 0
+  if (zeros < 0 || head.length + zeros + tail.length !== 8)
+    return bare
+  const full = [...head, ...Array.from({ length: zeros }, () => 0), ...tail]
+  if (full[0] === 0 && full[1] === 0 && full[2] === 0 && full[3] === 0 && full[4] === 0 && full[5] === 0xFFFF)
+    return `${full[6]! >> 8}.${full[6]! & 0xFF}.${full[7]! >> 8}.${full[7]! & 0xFF}`
+  return `${full.slice(0, 4).map(g => g.toString(16)).join(':')}::/64`
 }
 
 /** The key `limit` counts `ctx` under: the limit's own `key`, else the client's network (`rateLimitAddress`), else one shared fallback that warns in production. */

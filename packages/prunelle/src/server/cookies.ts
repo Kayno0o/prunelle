@@ -73,7 +73,14 @@ function serializeCookie(name: string, value: string, options: CookieOptions = {
   if (sameSite === 'none' && !secure)
     throw new Error(`prunelle: Cookie "${name}" with sameSite: "none" requires secure: true`)
 
-  let out = `${name}=${encodeURIComponent(value)}`
+  let encoded: string
+  try {
+    encoded = encodeURIComponent(value)
+  }
+  catch {
+    throw new TypeError(`prunelle: invalid cookie value for "${name}": contains an unpaired UTF-16 surrogate; sanitize with value.toWellFormed() before setting the cookie.`)
+  }
+  let out = `${name}=${encoded}`
   out += `; Path=${path}`
   if (options.domain !== undefined)
     out += `; Domain=${options.domain}`

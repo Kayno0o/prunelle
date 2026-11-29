@@ -402,18 +402,28 @@ export function getClientIp(request: Request, trustProxy: TrustProxy = false, re
   return remoteIp || undefined
 }
 
-/** `target` trimmed when it is a path on this site, else `fallback`: an absolute or protocol-relative URL, a backslash or a control character is refused. */
+/** `target` trimmed when it is a path on this site, else `fallback`: an absolute or protocol-relative URL, a backslash or a control character is refused, and non-ASCII characters are percent-encoded. */
 export function safeRedirect(target: string | null | undefined, fallback = '/'): string {
   const path = target?.trim()
   if (path === undefined || !path.startsWith('/') || path.startsWith('//') || path.includes('\\'))
     return fallback
   // CR, LF and NUL split the Location header, and a browser drops a tab or newline from a URL, which turns `/\t/host` into `//host`.
+  let hasNonAscii = false
   for (let i = 0; i < path.length; i++) {
     const code = path.charCodeAt(i)
     if (code < 0x20 || code === 0x7F)
       return fallback
+    if (code > 0x7E)
+      hasNonAscii = true
   }
-  return path
+  if (!hasNonAscii)
+    return path
+  try {
+    return path.replace(/[^\x00-\x7F]+/g, chunk => encodeURI(chunk))
+  }
+  catch {
+    return fallback
+  }
 }
 
 /** Returns true when `origin` matches the request's trusted forwarded origin (or direct origin when none is forwarded) or `trustedOrigins`. */

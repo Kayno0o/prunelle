@@ -5,7 +5,11 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { normalizeConsentConfig } from '../src/server/consent'
+import { CookieStore } from '../src/server/cookies'
+import { rateLimitAddress } from '../src/server/rate-limit'
+import { Router } from '../src/server/router'
 import { sanitizeMarkdownHtml } from '../src/server/sanitize-html'
+import { safeRedirect } from '../src/server/security'
 import { KEEP_SCROLL_SCRIPT } from '../src/ssr/navigation'
 import { testApp } from '../src/test/index'
 
@@ -217,5 +221,63 @@ describe('#175 reserved consent category names and HTML sanitizer closing tags /
     expect(sanitizeMarkdownHtml('<p>a <3 b</p><p>c > d</p>')).toBe('<p>a &lt;3 b</p><p>c > d</p>')
     expect(sanitizeMarkdownHtml('<p>x < y and z <= 5</p>')).toBe('<p>x &lt; y and z &lt;= 5</p>')
     expect(sanitizeMarkdownHtml('trailing <unclosed')).toBe('trailing &lt;unclosed')
+  })
+})
+
+describe('#174 router empty segments, cookie lone surrogates, safeRedirect non-ASCII, and IPv4-mapped IPv6 rate-limit buckets', () => {
+  it('refuses empty path segments in dynamic, multi-param, optional, and catch-all routes', () => {
+    const router = new Router<string>()
+    router.add('/blog/:slug', 'blog-post')
+    router.add('/x/:a/:b', 'ab')
+    router.add('/:lang?/shop', 'shop')
+    router.add('/docs/*rest', 'docs')
+
+    expect(router.match('/blog//')).toBeUndefined()
+    expect(router.match('/x//b')).toBeUndefined()
+    expect(router.match('//shop')).toBeUndefined()
+    expect(router.match('/docs//a')).toBeUndefined()
+    expect(router.match('/docs//')).toBeUndefined()
+
+    // Valid paths still match as expected
+    expect(router.match('/blog/hello')).toEqual({ data: 'blog-post', params: { slug: 'hello' } })
+    expect(router.match('/shop')).toEqual({ data: 'shop', params: {} })
+    expect(router.match('/fr/shop')).toEqual({ data: 'shop', params: { lang: 'fr' } })
+    expect(router.match('/docs')).toEqual({ data: 'docs', params: { rest: '' } })
+  })
+
+  it('throws a clear prunelle error naming the cookie when a value contains a lone UTF-16 surrogate', () => {
+    const store = new CookieStore(null, false)
+    expect(() => store.set('session_note', '\ud800', { category: 'essential' })).toThrow(/^prunelle: .*session_note/)
+    expect(() => store.set('session_note', '\udc00', { category: 'essential' })).toThrow(/^prunelle: .*session_note/)
+    // Valid surrogate pairs still work
+    store.set('emoji', '😀', { category: 'essential' })
+    expect(store.get('emoji')).toBe('😀')
+  })
+
+  it('percent-encodes non-ASCII paths in safeRedirect so Location headers never throw, and falls back on lone surrogates', () => {
+    const cafe = safeRedirect('/café')
+    expect(cafe).toBe('/caf%C3%A9')
+    expect(() => new Response(null, { status: 303, headers: { location: cafe } })).not.toThrow()
+
+    const jp = safeRedirect('/日本語?q=東京#見出し')
+    expect(jp).toBe('/%E6%97%A5%E6%9C%AC%E8%AA%9E?q=%E6%9D%B1%E4%BA%AC#%E8%A6%8B%E5%87%BA%E3%81%97')
+    expect(() => new Response(null, { status: 303, headers: { location: jp } })).not.toThrow()
+
+    // Already percent-encoded ASCII is not double-encoded
+    expect(safeRedirect('/café/%20ok?a=1')).toBe('/caf%C3%A9/%20ok?a=1')
+    // Lone surrogate falls back safely
+    expect(safeRedirect('/\ud800', '/fallback')).toBe('/fallback')
+  })
+
+  it('normalizes IPv4-mapped IPv6 addresses in hex and expanded forms to their IPv4 address', () => {
+    expect(rateLimitAddress('::ffff:c0a8:1')).toBe('192.168.0.1')
+    expect(rateLimitAddress('::ffff:7f00:1')).toBe('127.0.0.1')
+    expect(rateLimitAddress('0:0:0:0:0:ffff:1.2.3.4')).toBe('1.2.3.4')
+    expect(rateLimitAddress('0:0:0:0:0:FFFF:C0A8:0001')).toBe('192.168.0.1')
+    expect(rateLimitAddress('[::ffff:c0a8:1]:443')).toBe('192.168.0.1')
+    expect(rateLimitAddress('::ffff:1.2.3.4')).toBe('1.2.3.4')
+    // Pure IPv6 still uses /64
+    expect(rateLimitAddress('::1')).toBe('0:0:0:0::/64')
+    expect(rateLimitAddress('2001:0db8:0001:0002::5')).toBe('2001:db8:1:2::/64')
   })
 })

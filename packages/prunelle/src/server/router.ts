@@ -202,9 +202,9 @@ export class Router<T> {
     }
 
     const parts = path.segments
-    // A param never receives a separator, a NUL or a dot segment, encoded or not: joined into a path, it would walk out of the folder it names.
-    const dotSegment = (k: number): boolean => parts[k] === '.' || parts[k] === '..'
-    const refused = (k: number): boolean => path.encoded?.has(k) === true || dotSegment(k)
+    // A param never receives an empty segment, a separator, a NUL or a dot segment, encoded or not: joined into a path, it would walk out of the folder it names.
+    const invalidSegment = (k: number): boolean => parts[k] === '' || parts[k] === '.' || parts[k] === '..'
+    const refused = (k: number): boolean => path.encoded?.has(k) === true || invalidSegment(k)
 
     for (let i = 0; i < dynLen; i++) {
       const route = this.#dynamicRoutes[i]!
@@ -220,7 +220,7 @@ export class Router<T> {
         const seg = segs[j]!
         if (seg.kind === SegmentKind.CatchAll) {
           for (let k = j; k < parts.length; k++) {
-            if ((route.encodedSlashes ? dotSegment(k) : refused(k)) || !segmentMatchesParam(seg, parts[k]!)) {
+            if ((route.encodedSlashes ? invalidSegment(k) : refused(k)) || !segmentMatchesParam(seg, parts[k]!)) {
               matched = false
               break
             }
