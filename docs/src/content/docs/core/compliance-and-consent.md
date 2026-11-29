@@ -30,7 +30,7 @@ Every rule reports the exact `file:line:col` and how to fix it:
 | `rgaa/autofocus` | `autofocus` / `autoFocus` attribute that moves keyboard focus unexpectedly on page load. |
 | `rgaa/meta-refresh` | `<meta http-equiv="refresh">` automatic redirect or reload. |
 | `rgpd/third-party-url` | Third-party URL on `<script src>`, `<link rel="stylesheet\|preload\|preconnect\|dns-prefetch\|modulepreload\|icon">`, `<iframe src>`, `<img src/srcset>`, `<video>`, `<audio>`, `<source>`, `<object data>`, `<embed>`, or CSS `@import`/`url(...)` outside `<ConsentGate>` (same-origin `site` and `localhost` are excluded). |
-| `lcen/legal-notice` | Page app missing a legal notice route (`/mentions-legales`, `/legal`, `/legal-notice`, `/imprint`, `/impressum`, `/cgu`, `/cgv`, localized variants like `/fr/mentions-legales` or `/[lang]/mentions-legales`, or custom `compliance.legalNotice`). Skipped for API-only apps. |
+| `lcen/legal-notice` | Page app missing a legal notice route (`/mentions-legales`, `/legal`, `/legal-notice`, `/imprint`, `/impressum`, `/cgu`, `/cgv`, localized variants like `/fr/mentions-legales` or `/[lang]/mentions-legales`, or custom `compliance.legalNotice`), or a legal notice route that still holds a `[to fill in` placeholder from the `prunelle new` template. Skipped for API-only apps. |
 | `rgaa/accessibility-statement` | When `compliance: { publicBody: true }` is set, missing an accessibility statement route (`/accessibilite`, `/accessibility`, `/declaration-accessibilite`, or `/accessibility-statement`). |
 
 <Callout title="Runtime RGAA audit" tone="tip">

@@ -52,6 +52,8 @@ const INLINE_MAP_METHODS = new Set(['map', 'flatMap'])
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]', '0.0.0.0'])
 const DEFAULT_LEGAL_PATHS = new Set(['/mentions-legales', '/legal', '/legal-notice', '/imprint', '/impressum', '/cgu', '/cgv'])
 const ACCESSIBILITY_PATHS = new Set(['/accessibilite', '/accessibility', '/declaration-accessibilite', '/accessibility-statement'])
+// The marker the `prunelle new` legal notice template puts in front of every detail the publisher must supply.
+const LEGAL_PLACEHOLDER = '[to fill in'
 const LOCALE_PREFIX_RE = /^\/(?:[a-z]{2}(?:-[a-z]{2})?|:[a-z_]\w*(?:=[^/]+)?\??|\[\[?[^\]]+\]\]?)(\/.+)$/i
 
 const LINE_IGNORE_RE = /(?:^|[\s{;(,])\/\/\s*prunelle-ignore(-file)?[ \t]+([^\r\n]+)/g
@@ -483,6 +485,14 @@ function stripLocalePrefix(normalizedPath: string): string {
   return m !== null ? m[1]! : normalizedPath
 }
 
+function isLegalNoticePath(routePath: string, compliance: ComplianceConfig | undefined): boolean {
+  const path = normalizePath(routePath)
+  const custom = typeof compliance?.legalNotice === 'string' ? normalizePath(compliance.legalNotice) : undefined
+  if (custom !== undefined)
+    return path === custom || stripLocalePrefix(path) === custom
+  return DEFAULT_LEGAL_PATHS.has(path) || DEFAULT_LEGAL_PATHS.has(stripLocalePrefix(path))
+}
+
 /** Checks project-level LCEN legal notice and RGAA accessibility statement routes. */
 export function checkRouteCompliance(pageRoutePaths: readonly string[], compliance?: ComplianceConfig | undefined): string[] {
   if (pageRoutePaths.length === 0)
@@ -492,9 +502,7 @@ export function checkRouteCompliance(pageRoutePaths: readonly string[], complian
 
   if (!isRuleIgnored('lcen/legal-notice', compliance)) {
     const custom = typeof compliance?.legalNotice === 'string' ? normalizePath(compliance.legalNotice) : undefined
-    const hasLegal = custom !== undefined
-      ? normalized.has(custom) || [...normalized].some(p => stripLocalePrefix(p) === custom)
-      : [...normalized].some(p => DEFAULT_LEGAL_PATHS.has(p) || DEFAULT_LEGAL_PATHS.has(stripLocalePrefix(p)))
+    const hasLegal = pageRoutePaths.some(p => isLegalNoticePath(p, compliance))
     if (!hasLegal) {
       const expected = custom ?? '/mentions-legales (or /legal)'
       out.push(formatDiagnostic('prunelle.config.ts:1:1', `[lcen/legal-notice] App has no legal notice route: add ${expected}, set compliance.legalNotice, or silence with compliance: { legalNotice: false }.`, 'warning'))
@@ -542,9 +550,21 @@ export function collectProjectComplianceWarnings(input: ProjectComplianceInput):
     if (basename(file).startsWith('_'))
       continue
     const analysis = analyses.get(file)
-    if (analysis !== undefined && analysis.exportedNames.includes('default'))
-      pagePaths.push(fileToRoutePath(routesDir, file))
+    if (analysis === undefined || !analysis.exportedNames.includes('default'))
+      continue
+    const routePath = fileToRoutePath(routesDir, file)
+    pagePaths.push(routePath)
+    if (isLegalNoticePath(routePath, compliance) && !isRuleIgnored('lcen/legal-notice', compliance))
+      warnings.push(...legalPlaceholderWarnings(relPosix(root, file), readFileSync(file, 'utf8')))
   }
   warnings.push(...checkRouteCompliance(pagePaths, compliance))
   return warnings
+}
+
+// One warning for the first unfilled detail: the publisher fills them all in one pass.
+function legalPlaceholderWarnings(relFile: string, code: string): string[] {
+  const offset = code.indexOf(LEGAL_PLACEHOLDER)
+  if (offset === -1)
+    return []
+  return [formatDiagnostic(formatLoc(relFile, code, offset), `[lcen/legal-notice] The legal notice still holds "${LEGAL_PLACEHOLDER} ...]" placeholders: French law (LCEN art. 1-1) requires the publisher's identity, address and phone, the publication director and the host's name, address and phone; replace every placeholder in ${relFile}.`, 'warning')]
 }

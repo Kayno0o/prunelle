@@ -601,6 +601,31 @@ describe('Silencing comments and project-level checks (LCEN, RGAA publicBody, si
     writeFileSync(join(disabledDir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Hi</h1> }\n')
     expect((await checkProject(disabledDir, { skipTypecheck: true })).warnings).toEqual([])
   })
+
+  test('warns on a legal notice route that still holds a "[to fill in" placeholder, naming its line', async () => {
+    const legal = (body: string) => `export default function Legal() {\n  return (\n    <section>\n      <h1>Legal Notice</h1>\n      ${body}\n    </section>\n  )\n}\n`
+    const project = async (config: string, file: string, body: string) => {
+      const dir = makeTemp('prunelle-compliance-legal-placeholder-')
+      mkdirSync(join(dir, 'src/routes/info'), { recursive: true })
+      if (config !== '')
+        writeFileSync(join(dir, 'prunelle.config.ts'), config)
+      writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Hi</h1> }\n')
+      writeFileSync(join(dir, 'src/routes', file), legal(body))
+      return (await checkProject(dir, { skipTypecheck: true })).warnings
+    }
+
+    const unfilled = await project('', 'legal.tsx', '<p>Host: [to fill in: the host\'s name, address and phone number]</p>')
+    expect(unfilled).toHaveLength(1)
+    expect(unfilled[0]).toContain('src/routes/legal.tsx:5:')
+    expect(unfilled[0]).toContain('[lcen/legal-notice]')
+    expect(unfilled[0]).toContain('[to fill in')
+
+    expect(await project('', 'legal.tsx', '<p>Host: OVH SAS, 2 rue Kellermann, 59100 Roubaix, 1007</p>')).toEqual([])
+    expect(await project(`export default { compliance: { legalNotice: '/info/legal-notice' } }\n`, 'info/legal-notice.tsx', '<p>[to fill in: publisher]</p>')).toHaveLength(1)
+    expect(await project(`export default { compliance: { legalNotice: false } }\n`, 'legal.tsx', '<p>[to fill in: publisher]</p>')).toEqual([])
+    // Another page quoting the marker is not the legal notice.
+    expect(await project('', 'info/help.tsx', '<p>[to fill in: anything]</p>')).toHaveLength(1)
+  })
 })
 
 describe('One-declaration CNIL/RGPD consent gating (#3573)', () => {
