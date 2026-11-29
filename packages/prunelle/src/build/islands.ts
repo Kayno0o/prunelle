@@ -3,14 +3,16 @@
 import type { ModuleAnalysis } from '../compiler/analyze'
 import type { ServerOnlyInIsland } from '../compiler/interactivity'
 import type { ModuleGraph } from './graph'
+import type { IslandValueUse, LoadModule } from './island-promote'
 import { basename, extname } from 'node:path'
 import { asyncInteractiveError } from '../compiler/analyze'
-import { findCrossFileServerOnly, withStateReads } from '../compiler/interactivity'
+import { findCrossFileServerOnly } from '../compiler/interactivity'
 import { collectMistakes, serverOnlyTagError } from '../compiler/mistakes'
 import { findPrivateEnv, isServerOnlyModule } from '../compiler/server-only'
 import { checkBareSignals } from '../compiler/signal-reads'
 import { clientNeeds, clientView } from './client-prune'
 import { isInNodeModules, isTsFile, relPosix } from './files'
+import { collectExportedSignals, createPromoter, resolveExportTarget } from './island-promote'
 
 /** A component that is not an island, as a module renders it. */
 export interface StaticTag { async: boolean }
@@ -53,6 +55,8 @@ export interface IslandPlan {
   clientKeep: Map<string, Set<string>>
   /** Island and reachability issues found during analysis. */
   issues: IslandIssue[]
+  /** Imported islands read as values, each making what holds it an island (`prunelle check` warns). */
+  valueUses: IslandValueUse[]
 }
 
 export interface AnalyzeIslandsOptions {
@@ -68,9 +72,7 @@ export interface AnalyzeIslandsOptions {
   checkLeaks?: boolean | undefined
 }
 
-type LoadModule = (file: string) => ModuleAnalysis | undefined
-
-const MAX_REEXPORT_DEPTH = 8
+const EMPTY_SET = new Set<string>()
 
 export function islandKey(target: { file: string, exportName: string }): string {
   return `${target.file}#${target.exportName}`
@@ -83,201 +85,6 @@ export function isStubbedActionFile(analysis: ModuleAnalysis | undefined): boole
 
 export function clientLeakError(leaks: Set<string>): Error {
   return new Error(`prunelle build (client): server code is reachable from an island:\n${[...leaks].map(l => `  ${l}`).join('\n')}\nMove server logic to a server action or async server component.`)
-}
-
-/** Follows `export { x } from './y'` and `export * from './y'` chains using `load` so parse errors are never swallowed. */
-function resolveExportTarget(
-  graph: ModuleGraph,
-  load: LoadModule,
-  file: string,
-  exportName: string,
-  depth = 0,
-  seen = new Set<string>(),
-): { file: string, exportName: string } | undefined {
-  if (depth > MAX_REEXPORT_DEPTH)
-    return { file, exportName }
-  const key = `${file}\0${exportName}`
-  if (seen.has(key))
-    return { file, exportName }
-  seen.add(key)
-
-  const analysis = load(file)
-  if (analysis === undefined)
-    return undefined
-  const direct = analysis.reexports.find(r => r.exported === exportName)
-  if (direct !== undefined) {
-    const next = graph.resolve(file, direct.source)
-    if (next !== undefined && isTsFile(next))
-      return resolveExportTarget(graph, load, next, direct.local, depth + 1, seen)
-  }
-
-  if (analysis.exportedNames.includes(exportName))
-    return { file, exportName }
-
-  // Follow `export * from './y'` barrel re-exports (named exports only, per ESM spec `export *` never re-exports `default`).
-  if (exportName !== 'default') {
-    for (const re of analysis.reexports) {
-      if (re.exported !== '*')
-        continue
-      const next = graph.resolve(file, re.source)
-      if (next === undefined || !isTsFile(next))
-        continue
-      const candidate = resolveExportTarget(graph, load, next, exportName, depth + 1, seen)
-      if (candidate !== undefined && load(candidate.file)?.exportedNames.includes(candidate.exportName))
-        return candidate
-    }
-  }
-
-  return { file, exportName }
-}
-
-const EMPTY_SET = new Set<string>()
-
-function moduleHasInteractiveExport(graph: ModuleGraph, load: LoadModule, file: string, seen = new Set<string>()): boolean {
-  if (seen.has(file))
-    return false
-  seen.add(file)
-  const analysis = graph.analyses.get(file) ?? load(file)
-  if (analysis === undefined)
-    return false
-  if (analysis.stateExports.length > 0 || [...analysis.exports.values()].some(e => e.interactive))
-    return true
-  for (const re of analysis.reexports) {
-    const next = graph.resolve(file, re.source)
-    if (next === undefined || !isTsFile(next))
-      continue
-    if (re.exported === '*') {
-      if (moduleHasInteractiveExport(graph, load, next, seen))
-        return true
-    }
-    else {
-      const target = resolveExportTarget(graph, load, next, re.local)
-      const targetAnalysis = target === undefined ? undefined : (graph.analyses.get(target.file) ?? load(target.file))
-      if (target !== undefined && (targetAnalysis?.stateExports.includes(target.exportName) === true || targetAnalysis?.exports.get(target.exportName)?.interactive === true))
-        return true
-    }
-  }
-  return false
-}
-
-function collectExportedSignals(graph: ModuleGraph, load: LoadModule, file: string, out: Set<string>, seen = new Set<string>()): void {
-  if (seen.has(file))
-    return
-  seen.add(file)
-  const analysis = graph.analyses.get(file) ?? load(file)
-  if (analysis === undefined)
-    return
-  for (const name of analysis.signalExports)
-    out.add(name)
-  for (const re of analysis.reexports) {
-    const next = graph.resolve(file, re.source)
-    if (next === undefined || !isTsFile(next))
-      continue
-    if (re.exported === '*') {
-      collectExportedSignals(graph, load, next, out, seen)
-    }
-    else {
-      const target = resolveExportTarget(graph, load, next, re.local)
-      if (target !== undefined && (graph.analyses.get(target.file) ?? load(target.file))?.signalExports.includes(target.exportName) === true)
-        out.add(re.exported)
-    }
-  }
-}
-
-function interactivityChanged(prev: ModuleAnalysis, next: { isInteractive: boolean, exports: Map<string, { interactive: boolean }>, localIslands: Map<string, unknown> }): boolean {
-  if (prev.isInteractive !== next.isInteractive)
-    return true
-  for (const [name, fact] of next.exports) {
-    if (prev.exports.get(name)?.interactive !== fact.interactive)
-      return true
-  }
-  return next.localIslands.size !== prev.localIslands.size || [...next.localIslands.keys()].some(name => !prev.localIslands.has(name))
-}
-
-function createPromoter(graph: ModuleGraph, load: LoadModule, issues: IslandIssue[]): { promoteAll: () => void, loadPromoted: LoadModule } {
-  const initialAsyncInteractive = new Set<string>()
-  const initialServerOnly = new Set<string>()
-  const reportedAsync = new Set<string>()
-  const reportedServerOnly = new Set<string>()
-
-  const recordInitial = (file: string, a: ModuleAnalysis): void => {
-    if (a.hasAsyncDefault && a.exports.get('default')?.interactive === true)
-      initialAsyncInteractive.add(file)
-    if (a.serverOnly !== undefined)
-      initialServerOnly.add(file)
-  }
-  for (const [file, a] of graph.analyses)
-    recordInitial(file, a)
-
-  const isInteractiveTarget = (file: string, source: string, imported: string): boolean => {
-    const resolved = graph.resolve(file, source)
-    if (resolved === undefined || !isTsFile(resolved))
-      return false
-    if (imported === '*')
-      return moduleHasInteractiveExport(graph, load, resolved)
-    const target = resolveExportTarget(graph, load, resolved, imported)
-    if (target === undefined)
-      return false
-    const targetAnalysis = graph.analyses.get(target.file) ?? load(target.file)
-    return targetAnalysis?.stateExports.includes(target.exportName) === true
-      || targetAnalysis?.exports.get(target.exportName)?.interactive === true
-  }
-
-  const promoteOne = (file: string): boolean => {
-    if (isInNodeModules(file) || !isTsFile(file))
-      return false
-    const analysis = graph.analyses.get(file)
-    if (analysis === undefined)
-      return false
-    const promoted = withStateReads(analysis, (imp, imported) => isInteractiveTarget(file, imp.source, imported))
-    if (promoted === undefined)
-      return false
-    const page = promoted.exports.get('default')
-    if (analysis.hasAsyncDefault && page?.interactive === true) {
-      if (!initialAsyncInteractive.has(file) && !reportedAsync.has(file)) {
-        reportedAsync.add(file)
-        issues.push({ kind: 'async-interactive', file, offset: page.offset ?? 0, reason: page.reason })
-      }
-      return false
-    }
-    if (promoted.serverOnly !== undefined) {
-      if (!initialServerOnly.has(file) && !reportedServerOnly.has(file)) {
-        reportedServerOnly.add(file)
-        issues.push({ kind: 'server-only-tag', file, serverOnly: promoted.serverOnly })
-      }
-      return false
-    }
-    if (!interactivityChanged(analysis, promoted))
-      return false
-    graph.analyses.set(file, { ...analysis, ...promoted })
-    return true
-  }
-
-  const promoteAll = (): void => {
-    for (let pass = 0; pass < MAX_REEXPORT_DEPTH; pass++) {
-      let changed = false
-      for (const file of [...graph.analyses.keys()]) {
-        if (promoteOne(file))
-          changed = true
-      }
-      if (!changed)
-        break
-    }
-  }
-
-  const loadPromoted: LoadModule = (file: string): ModuleAnalysis | undefined => {
-    const existed = graph.analyses.has(file)
-    const analysis = graph.analyses.get(file) ?? load(file)
-    if (analysis === undefined)
-      return undefined
-    if (!existed) {
-      recordInitial(file, analysis)
-      promoteAll()
-    }
-    return graph.analyses.get(file) ?? analysis
-  }
-
-  return { promoteAll, loadPromoted }
 }
 
 function checkImportedBareSignals(graph: ModuleGraph, load: LoadModule, root: string, issues: IslandIssue[]): void {
@@ -551,7 +358,8 @@ export function analyzeIslands(options: AnalyzeIslandsOptions): IslandPlan {
   }
 
   // A component or hook reading reactive state or calling an interactive hook runs in the browser too. The promoted analysis lives in this run's map only, so the cached one still reflects the file alone.
-  const { promoteAll, loadPromoted } = createPromoter(graph, load, issues)
+  const valueUses: IslandValueUse[] = []
+  const { promoteAll, loadPromoted } = createPromoter(graph, load, issues, valueUses)
   promoteAll()
   checkImportedBareSignals(graph, load, root, issues)
   checkCrossFileServerOnlyTags(graph, load, issues)
@@ -592,7 +400,7 @@ export function analyzeIslands(options: AnalyzeIslandsOptions): IslandPlan {
   }
 
   const { reach, clientFiles, cssFiles } = walkIslandReach(graph, load, [...rootFiles], clientKeep, options.checkLeaks === true, issues)
-  return { targets, pageBindings, staticTags, cssFiles, reach, clientFiles, clientKeep, issues }
+  return { targets, pageBindings, staticTags, cssFiles, reach, clientFiles, clientKeep, issues, valueUses }
 }
 
 function clientKeepOf(targets: Iterable<IslandTarget>, load: LoadModule): Map<string, Set<string>> {

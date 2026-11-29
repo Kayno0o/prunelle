@@ -33,6 +33,7 @@ export type ComplianceRule =
   | EcoJsxRule
   | 'rgesn/large-public-file'
   | 'rgesn/declaration'
+  | 'rgesn/island-by-value'
   | 'rgpd/third-party-url'
   | 'rgpd/consent-retention'
   | 'rgpd/privacy-notice'
@@ -60,6 +61,7 @@ const COMPLIANCE_RULES = new Set<ComplianceRule>([
   ...ECO_JSX_RULES,
   'rgesn/large-public-file',
   'rgesn/declaration',
+  'rgesn/island-by-value',
   'rgpd/third-party-url',
   'rgpd/consent-retention',
   'rgpd/privacy-notice',

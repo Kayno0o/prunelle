@@ -1,5 +1,6 @@
 // `prunelle check [dir]`: validates routes, Prunelle compiler & island rules (unified with `prunelle build`), config, and TypeScript types.
 
+import type { IslandValueUse } from '../build/island-promote'
 import type { IslandIssue } from '../build/islands'
 import type { ModuleAnalysis } from '../compiler/analyze'
 import type { ComplianceConfig } from '../compiler/compliance'
@@ -14,7 +15,7 @@ import { ancestorFiles, discoverRouteMatchers, fileToRoutePath, hasRouteHandlerE
 import { findUnknownStatusPages } from '../build/status-pages'
 import { analyzeModule } from '../compiler/analyze'
 import { findCachedRoutePrivateReads } from '../compiler/cacheability'
-import { collectProjectComplianceWarnings, pluginSetsLang, shouldEmitWarning } from '../compiler/compliance'
+import { collectProjectComplianceWarnings, isIgnoredAt, isRuleIgnored, parsePrunelleIgnores, pluginSetsLang, shouldEmitWarning } from '../compiler/compliance'
 import { collectMistakes, PrunelleMistake, serverOnlyTagError } from '../compiler/mistakes'
 import { DIAGNOSTIC_PREFIX_RE, formatDiagnostic, formatLoc } from '../compiler/shared'
 import { createAppContext, loadConfig, resolvePlugins, runWithAppContext } from '../plugins/index'
@@ -140,6 +141,16 @@ function loadCheckedModule(
     ? formatDiagnostic(locOf(root, file, sources, error.start), msg.replaceAll(file, rel))
     : normalizeDiagnosticPath(root, file, msg))
   return undefined
+}
+
+// An imported island read as a value hydrates what holds it whole: a warning, as a table of islands may mean it.
+function islandValueWarnings(uses: readonly IslandValueUse[], root: string, sources: Map<string, string>, compliance: ComplianceConfig | undefined): string[] {
+  const rule = 'rgesn/island-by-value'
+  if (isRuleIgnored(rule, compliance))
+    return []
+  return uses
+    .filter(use => !isIgnoredAt(parsePrunelleIgnores(sourceOf(use.file, sources)), rule, use.offset))
+    .map(use => formatDiagnostic(locOf(root, use.file, sources, use.offset), `[${rule}] ${use.name} is an island read as a value, not rendered as <${use.name} />, so what holds it hydrates as an island and ships its code too: render <${use.name} /> itself where it shows, or // prunelle-ignore ${rule} when the whole component should hydrate.`, 'warning'))
 }
 
 function formatIslandIssue(issue: IslandIssue, root: string, sources: Map<string, string>): string {
@@ -312,6 +323,7 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
   })
   for (const issue of islands.issues)
     errors.push(formatIslandIssue(issue, root, sources))
+  warnings.push(...islandValueWarnings(islands.valueUses, root, sources, compliance))
 
   // 3b. Static guardrails: non-serializable island props, route exports, route conflicts, missing paths()
   const seenRoutes = new Map<string, string>()

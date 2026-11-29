@@ -241,3 +241,30 @@ describe('a same-file widget is its own island (#3661)', () => {
     }
   }, 60_000)
 })
+
+describe('an imported island used as a value (#145)', () => {
+  it('warns where it is read, as it makes what holds it an island, and stays quiet on a tag, a hook call and a shared signal', async () => {
+    const dir = appWith({
+      'src/components/Counter.tsx': `${counter}\nexport default Counter\nexport function useCount() { return signal(0) }\nexport const Theme = signal('light')\n`,
+      'src/routes/direct.tsx': 'import Counter from \'../components/Counter\'\nexport default function P() { return <main><Counter start={1} /></main> }\n',
+      'src/routes/alias.tsx': 'import Counter from \'../components/Counter\'\nconst D = Counter\nexport default function P() { return <main><D start={1} /></main> }\n',
+      'src/routes/member.tsx': 'import Counter from \'../components/Counter\'\nconst item = { C: Counter }\nexport default function P() { return <main><item.C start={1} /></main> }\n',
+      'src/routes/prop.tsx': [
+        'import Counter from \'../components/Counter\'',
+        'function Slot(props: { c: (p: { start: number }) => unknown }) { const C = props.c; return <div><C start={1} /></div> }',
+        'export default function P() { return <main><Slot c={Counter} /></main> }',
+      ].join('\n'),
+      'src/routes/hook.tsx': 'import { Theme, useCount } from \'../components/Counter\'\nconst count = useCount\nconst theme = Theme\nexport default function P() { const n = count(); return <main class={theme.value}>{n.value}</main> }\n',
+      'src/routes/ignored.tsx': 'import Counter from \'../components/Counter\'\n// prunelle-ignore rgesn/island-by-value\nconst D = Counter\nexport default function P() { return <main><D start={1} /></main> }\n',
+    })
+    const { warnings } = await checkProject(dir, { skipTypecheck: true })
+    const fix = 'render <Counter /> itself where it shows, or // prunelle-ignore rgesn/island-by-value when the whole component should hydrate.'
+    expect(warnings.filter(w => w.includes('[rgesn/island-by-value]'))).toEqual([
+      `src/routes/alias.tsx:2:11: warning: [rgesn/island-by-value] Counter is an island read as a value, not rendered as <Counter />, so what holds it hydrates as an island and ships its code too: ${fix}`,
+      `src/routes/member.tsx:2:19: warning: [rgesn/island-by-value] Counter is an island read as a value, not rendered as <Counter />, so what holds it hydrates as an island and ships its code too: ${fix}`,
+      `src/routes/prop.tsx:3:53: warning: [rgesn/island-by-value] Counter is an island read as a value, not rendered as <Counter />, so what holds it hydrates as an island and ships its code too: ${fix}`,
+    ])
+    writeFileSync(join(dir, 'prunelle.config.ts'), 'export default { compliance: { ignore: [\'rgesn/island-by-value\'] } }\n')
+    expect((await checkProject(dir, { skipTypecheck: true })).warnings.filter(w => w.includes('[rgesn/island-by-value]'))).toEqual([])
+  })
+})
