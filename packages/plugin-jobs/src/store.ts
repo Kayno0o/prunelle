@@ -70,6 +70,7 @@ export interface JobsStore {
   completeJob(id: string, workerId: string, now: number): void
   rescheduleJob(id: string, workerId: string, nextRunAt: number, errorMessage: string, now: number): void
   failJob(id: string, workerId: string, errorMessage: string, now: number): void
+  renewOwnerLeases(workerId: string, leaseExpiresAt: number, now: number): number
   releaseOwnerJobs(workerId: string, now: number): number
   claimScheduleTick(scheduleName: string, tickMs: number, workerId: string, now: number): boolean
   finishScheduleTick(scheduleName: string, tickMs: number, status: 'completed' | 'failed', errorMessage: string | undefined, now: number): void
@@ -212,6 +213,12 @@ function prepareQueries(db: Database) {
            lease_expires_at = NULL,
            updated_at = ?
        WHERE id = ? AND lease_owner = ?`,
+    ),
+    renewOwnerLeases: db.query<null, [number, number, string]>(
+      `UPDATE prunelle_jobs
+       SET lease_expires_at = ?,
+           updated_at = ?
+       WHERE status = 'running' AND lease_owner = ?`,
     ),
     releaseOwner: db.query<null, [number, string]>(
       `UPDATE prunelle_jobs
@@ -364,6 +371,7 @@ export function createSqliteJobsStore(dbOrPath: string | Database = ':memory:'):
     failJob: (id, workerId, errorMessage, now) => {
       q.fail.run(errorMessage, now, id, workerId)
     },
+    renewOwnerLeases: (workerId, leaseExpiresAt, now) => q.renewOwnerLeases.run(leaseExpiresAt, now, workerId).changes,
     releaseOwnerJobs: (workerId, now) => q.releaseOwner.run(now, workerId).changes,
     claimScheduleTick: (name, tickMs, workerId, now) => claimScheduleTx.immediate(name, tickMs, workerId, now),
     finishScheduleTick: (name, tickMs, status, errorMessage, now) => {

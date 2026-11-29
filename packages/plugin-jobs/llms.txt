@@ -17,7 +17,7 @@
 - `pollIntervalMs`: background worker poll interval in ms (default `500`).
 - `scheduleIntervalMs`: background cron check interval in ms (default `1000`).
 - `concurrency`: max concurrent jobs per worker (default `4`).
-- `leaseMs`: running-job lease duration in ms before a crashed worker's job is reclaimed (default `60_000`).
+- `leaseMs`: running-job lease duration in ms (renewed automatically while the worker is alive) before a crashed worker's job is reclaimed (default `60_000`).
 - `shutdownTimeoutMs`: max ms `onShutdown()` waits for in-flight jobs before releasing remaining claims back to `pending` (default `5000`).
 - `defaultAttempts`: default max attempts per job (default `3`).
 - `defaultBackoff`: `'exponential' | 'fixed' | number` (default `'exponential'`, base `backoffBaseMs` `1000` ms, capped at `maxBackoffMs` `3_600_000` ms).

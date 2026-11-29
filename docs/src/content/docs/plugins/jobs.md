@@ -53,7 +53,7 @@ export default defineConfig({
 | `pollIntervalMs` | `500` | Worker queue polling interval in milliseconds. |
 | `scheduleIntervalMs` | `1000` | Background cron check interval in milliseconds. |
 | `concurrency` | `4` | Maximum concurrent jobs running in a single worker process. |
-| `leaseMs` | `60_000` | Running-job lease duration before a crashed worker's claim is automatically reclaimed. |
+| `leaseMs` | `60_000` | Running-job lease duration (renewed automatically while the worker is alive) before a crashed worker's claim is automatically reclaimed. |
 | `shutdownTimeoutMs` | `5000` | Maximum wait during `onShutdown()` for in-flight jobs to finish before releasing remaining claims back to `pending`. |
 | `defaultAttempts` | `3` | Default maximum attempts per job before marking it `failed`. |
 | `defaultBackoff` | `'exponential'` | `'exponential'`, `'fixed'`, or a fixed delay in ms (`backoffBaseMs`: `1000`, capped at `maxBackoffMs`: `3_600_000`). |

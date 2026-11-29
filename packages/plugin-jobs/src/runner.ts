@@ -77,12 +77,48 @@ interface RuntimeState {
   readonly inFlight: Set<Promise<void>>
   readonly abortController: AbortController
   activeJobs: number
+  activeLeaseCount: number
   started: boolean
   stopping: boolean
   releasedOnShutdown: boolean
   shutdownPromise: Promise<void> | undefined
   pollTimer: ReturnType<typeof setInterval> | undefined
   scheduleTimer: ReturnType<typeof setInterval> | undefined
+  leaseTimer: ReturnType<typeof setInterval> | undefined
+}
+
+const MAX_TIMER_MS = 2_147_483_647
+
+function leaseRenewIntervalMs(leaseMs: number): number {
+  return Math.max(1, Math.min(Math.floor(leaseMs / 3), MAX_TIMER_MS))
+}
+
+function renewActiveLeases(state: RuntimeState, now = state.cfg.now()): void {
+  if (state.activeLeaseCount === 0 || state.releasedOnShutdown || state.cfg.store.isClosed())
+    return
+  state.cfg.store.renewOwnerLeases(state.workerId, now + state.cfg.leaseMs, now)
+}
+
+function stopLeaseHeartbeat(state: RuntimeState): void {
+  if (state.leaseTimer !== undefined) {
+    clearInterval(state.leaseTimer)
+    state.leaseTimer = undefined
+  }
+}
+
+function acquireLeaseHeartbeat(state: RuntimeState): void {
+  state.activeLeaseCount++
+  if (state.leaseTimer === undefined && !state.releasedOnShutdown && !state.cfg.store.isClosed()) {
+    state.leaseTimer = setInterval(() => renewActiveLeases(state), leaseRenewIntervalMs(state.cfg.leaseMs))
+    unrefTimer(state.leaseTimer)
+  }
+}
+
+function releaseLeaseHeartbeat(state: RuntimeState): void {
+  if (state.activeLeaseCount > 0)
+    state.activeLeaseCount--
+  if (state.activeLeaseCount === 0)
+    stopLeaseHeartbeat(state)
 }
 
 function errorToMessage(err: unknown): string {
@@ -183,10 +219,13 @@ function pollAvailableJobs(state: RuntimeState): void {
     return
 
   while (!state.stopping && !cfg.store.isClosed() && state.activeJobs < cfg.concurrency) {
+    const now = cfg.now()
+    if (state.activeLeaseCount > 0)
+      renewActiveLeases(state, now)
     const claimed = cfg.store.claimNext({
       queues,
       workerId,
-      now: cfg.now(),
+      now,
       leaseMs: cfg.leaseMs,
       includeDelayed: false,
       resolveMaxAttempts: (queue, currentMax) => getQueue(state, queue)?.attempts ?? currentMax,
@@ -194,8 +233,10 @@ function pollAvailableJobs(state: RuntimeState): void {
     if (claimed === undefined)
       break
     state.activeJobs++
+    acquireLeaseHeartbeat(state)
     const task = executeClaimedJob(state, claimed, cfg.now).finally(() => {
       state.activeJobs--
+      releaseLeaseHeartbeat(state)
       state.inFlight.delete(task)
       if (state.started && !state.stopping && !cfg.store.isClosed())
         queueMicrotask(() => pollAvailableJobs(state))
@@ -279,12 +320,14 @@ export function createJobsRuntime(cfg: JobsRuntimeConfig): JobsRuntime {
     inFlight: new Set(),
     abortController: new AbortController(),
     activeJobs: 0,
+    activeLeaseCount: 0,
     started: false,
     stopping: false,
     releasedOnShutdown: false,
     shutdownPromise: undefined,
     pollTimer: undefined,
     scheduleTimer: undefined,
+    leaseTimer: undefined,
   }
 
   async function enqueue<T = unknown>(name: string, data: T, options?: EnqueueOptions): Promise<EnqueueResult> {
@@ -334,7 +377,12 @@ export function createJobsRuntime(cfg: JobsRuntimeConfig): JobsRuntime {
       })
       if (claimed === undefined)
         break
+      const renewDuringDrain = options?.now === undefined
+      if (renewDuringDrain)
+        acquireLeaseHeartbeat(state)
       const task = executeClaimedJob(state, claimed, nowFn).finally(() => {
+        if (renewDuringDrain)
+          releaseLeaseHeartbeat(state)
         state.inFlight.delete(task)
       })
       state.inFlight.add(task)
@@ -379,6 +427,7 @@ export function createJobsRuntime(cfg: JobsRuntimeConfig): JobsRuntime {
         state.releasedOnShutdown = true
         state.abortController.abort(new Error('@prunellejs/jobs: shutdown timeout exceeded'))
       }
+      stopLeaseHeartbeat(state)
       if (!cfg.store.isClosed()) {
         cfg.store.releaseOwnerJobs(state.workerId, cfg.now())
         cfg.store.close()

@@ -176,6 +176,85 @@ describe('@prunellejs/jobs (#9)', () => {
         await recovered.dispose()
       }
     })
+
+    it('renews leases for live handlers that outlive leaseMs so they run once and complete (#148)', async () => {
+      const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+      const jobs = createJobs({ leaseMs: 60, pollIntervalMs: 15, concurrency: 4, shutdownTimeoutMs: 1500 })
+      const log: string[] = []
+      jobs.queue('slow-multi', async (_d, ctx) => {
+        log.push(`multi:start:${ctx.attempt}`)
+        await sleep(220)
+        log.push(`multi:end:${ctx.attempt}`)
+      }, { attempts: 3 })
+      jobs.queue('slow-single', async (_d, ctx) => {
+        log.push(`single:start:${ctx.attempt}`)
+        await sleep(220)
+        log.push(`single:end:${ctx.attempt}`)
+      }, { attempts: 1 })
+
+      try {
+        const multi = await jobs.enqueue('slow-multi', {})
+        const single = await jobs.enqueue('slow-single', {})
+        jobs.start()
+        const deadline = Date.now() + 2000
+        while (Date.now() < deadline && (jobs.get(multi.id)?.status === 'pending' || jobs.get(multi.id)?.status === 'running' || jobs.get(single.id)?.status === 'pending' || jobs.get(single.id)?.status === 'running'))
+          await sleep(20)
+
+        expect(jobs.get(multi.id)?.status).toBe('completed')
+        expect(jobs.get(multi.id)?.attempts).toBe(1)
+        expect(jobs.get(multi.id)?.lastError).toBeUndefined()
+        expect(jobs.get(single.id)?.status).toBe('completed')
+        expect(jobs.get(single.id)?.attempts).toBe(1)
+        expect(jobs.get(single.id)?.lastError).toBeUndefined()
+        expect(log.filter(e => e.startsWith('multi:'))).toEqual(['multi:start:1', 'multi:end:1'])
+        expect(log.filter(e => e.startsWith('single:'))).toEqual(['single:start:1', 'single:end:1'])
+      }
+      finally {
+        await jobs.dispose()
+      }
+    })
+
+    it('keeps a live slow job from being stolen by a second worker sharing the same SQLite DB (#148)', async () => {
+      const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+      const dir = makeTemp('prunelle-jobs-multi-worker-lease-')
+      const dbPath = join(dir, 'jobs.db')
+      const runs: string[] = []
+
+      const workerA = createJobs({ db: dbPath, leaseMs: 60, pollIntervalMs: 500, concurrency: 1, shutdownTimeoutMs: 1500 })
+      const workerB = createJobs({ db: dbPath, leaseMs: 60, pollIntervalMs: 15, concurrency: 2, shutdownTimeoutMs: 1500 })
+
+      workerA.queue('slow', async (_d, ctx) => {
+        runs.push(`A:${ctx.attempt}`)
+        await sleep(220)
+      }, { attempts: 3 })
+      workerB.queue('slow', async (_d, ctx) => {
+        runs.push(`B:${ctx.attempt}`)
+        await sleep(220)
+      }, { attempts: 3 })
+
+      try {
+        const job = await workerA.enqueue('slow', {})
+        workerA.start()
+        // Wait until workerA has claimed the job before starting workerB.
+        const claimDeadline = Date.now() + 1000
+        while (Date.now() < claimDeadline && workerA.get(job.id)?.status !== 'running')
+          await sleep(5)
+        expect(workerA.get(job.id)?.status).toBe('running')
+
+        workerB.start()
+        const doneDeadline = Date.now() + 2000
+        while (Date.now() < doneDeadline && workerA.get(job.id)?.status !== 'completed')
+          await sleep(20)
+
+        expect(workerA.get(job.id)?.status).toBe('completed')
+        expect(workerA.get(job.id)?.attempts).toBe(1)
+        expect(runs).toEqual(['A:1'])
+      }
+      finally {
+        await workerB.dispose()
+        await workerA.dispose()
+      }
+    })
   })
 
   describe('deduplication by key', () => {
