@@ -98,7 +98,7 @@ export async function prefetch(url: string, region?: string): Promise<void> {
 
   const task = (async (): Promise<PrefetchEntry | undefined> => {
     try {
-      const res = await fetch(clean.href, { headers: region === undefined ? { 'x-pru-spa': '1', 'accept': HTML_ACCEPT, 'purpose': 'prefetch' } : { 'x-pru-region': region, 'purpose': 'prefetch' } })
+      const res = await fetch(clean.href, { headers: { ...(region === undefined ? { 'x-pru-spa': '1' } : { 'x-pru-region': region }), 'accept': HTML_ACCEPT, 'purpose': 'prefetch' } })
       if (!res.ok || !(res.headers.get('content-type') ?? '').includes('text/html')) {
         void res.body?.cancel()
         return undefined

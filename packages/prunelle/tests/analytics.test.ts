@@ -1152,4 +1152,59 @@ describe('#277 consent by host, opt-out, coarse user agent and event props allow
 
     await app.app.dispose?.()
   })
+
+  test('skips custom viewEndpoint as internal and drops opted-out events/vitals before JSON parsing with dev log (#304)', async () => {
+    const views: AnalyticsPageview[] = []
+    const app = await testApp({
+      root: makeBasicApp('prunelle-analytics-304-'),
+      dev: true,
+      plugins: [
+        analytics({
+          provider: custom({ requiresConsent: false, sendPageview: (pv) => { views.push(pv) } }),
+          viewEndpoint: '/stats/view',
+          webVitals: true,
+        }),
+      ],
+    })
+    const warnings: string[] = []
+    const origWarn = console.warn
+    console.warn = (...args: unknown[]) => { warnings.push(args.map(String).join(' ')) }
+    try {
+      const csrf = { origin: 'http://localhost' }
+      const browser = { 'user-agent': 'Mozilla/5.0 Firefox/128.0' }
+      // Custom viewEndpoint must be treated as an internal path (beacon targeting it counts nothing).
+      const selfBeacon = await app.fetch(new Request('http://localhost/stats/view', {
+        method: 'POST',
+        headers: { ...csrf, ...browser },
+        body: '/stats/view',
+      }))
+      expect(selfBeacon.status).toBe(204)
+      expect(views).toHaveLength(0)
+
+      // Opted-out event & vital requests skip JSON parsing (even malformed JSON returns 204, not 400) and log in dev.
+      const optOut = await app.post('/_pru/analytics/opt-out', {}, csrf)
+      const cookie = optOut.headers.get('set-cookie')!.split(';')[0]!
+
+      const evRes = await app.fetch(new Request('http://localhost/_pru/analytics/event', {
+        method: 'POST',
+        headers: { ...csrf, ...browser, cookie, 'content-type': 'application/json' },
+        body: '{not-valid-json',
+      }))
+      expect(evRes.status).toBe(204)
+
+      const vitRes = await app.fetch(new Request('http://localhost/_pru/analytics/vitals', {
+        method: 'POST',
+        headers: { ...csrf, ...browser, cookie, 'content-type': 'application/json' },
+        body: '{not-valid-json',
+      }))
+      expect(vitRes.status).toBe(204)
+
+      expect(warnings).toContain('@prunellejs/analytics: dropped event: visitor opted out')
+      expect(warnings).toContain('@prunellejs/analytics: dropped vital: visitor opted out')
+    }
+    finally {
+      console.warn = origWarn
+      await app.app.dispose?.()
+    }
+  })
 })

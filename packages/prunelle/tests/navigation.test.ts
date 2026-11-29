@@ -209,4 +209,54 @@ describe('spa same-page #hash scroll saving and popstate fallback (#299)', () =>
       await GlobalRegistrator.unregister()
     }
   })
+
+  it('sends Accept: text/html on region prefetch and region swaps, and cancels unread non-HTML bodies (#304)', async () => {
+    GlobalRegistrator.register({ url: 'http://localhost/' })
+    const origFetch = globalThis.fetch
+    try {
+      document.body.innerHTML = '<main><div data-pru-region="results">old</div><a id="go" href="/items" data-pru-target="results">Items</a></main>'
+      const seenHeaders: Array<Record<string, string>> = []
+      let cancelCount = 0
+      globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const h: Record<string, string> = {}
+        new Headers(init?.headers).forEach((v, k) => { h[k.toLowerCase()] = v })
+        seenHeaders.push(h)
+        // Return non-HTML JSON response with a mock cancellable body.
+        const res = new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+        const origCancel = res.body!.cancel.bind(res.body)
+        Object.defineProperty(res, 'body', {
+          value: { cancel: () => { cancelCount++; return origCancel() } },
+        })
+        return res
+      }) as typeof globalThis.fetch
+
+      const { prefetch, prefetchCache } = await import(`../../plugin-spa/src/prefetch.ts?spa304=${Date.now()}`)
+      prefetchCache.clear()
+      await prefetch('/prefetched', 'results')
+      expect(seenHeaders[0]).toEqual({
+        'accept': 'text/html',
+        'purpose': 'prefetch',
+        'x-pru-region': 'results',
+      })
+      expect(cancelCount).toBe(1)
+
+      await import(`../../plugin-spa/src/regions.ts?spa304=${Date.now()}`)
+      const link = document.getElementById('go')!
+      // Intercept navigation fallback so happy-dom does not attempt real navigation when load() returns undefined.
+      link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }))
+      await Bun.sleep(20)
+      expect(seenHeaders[1]).toEqual({
+        'accept': 'text/html',
+        'x-pru-region': 'results',
+      })
+      expect(cancelCount).toBe(2)
+    }
+    finally {
+      globalThis.fetch = origFetch
+      await GlobalRegistrator.unregister()
+    }
+  })
 })

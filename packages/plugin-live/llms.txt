@@ -16,7 +16,7 @@
   - `room`: room name or `(ctx: RequestContext) => string` (default `'default'`).
   - `member`: `(ctx: RequestContext) => TMember | Promise<TMember>` (required when `path` is set).
   - `authorize`: `(ctx, room) => boolean | Response | Promise<boolean | Response>` (`false` → `403`); runs after the connection caps (`429` per client, `503` per room or total). Without it the channel is public and `prunelle check` warns `[live/authorize]`: pass `authorize: () => true` to say so.
-  - `pingMs`: keepalive interval in ms (default `20000`, `0` disables); one timer per interval serves every subscriber. A throwing `onJoin` or `onLeave` is logged, and the stream still closes and frees its slot.
+  - `pingMs`: keepalive interval in ms (default `20000`, `0` disables); one timer per interval serves every subscriber. A throwing `onJoin` cleans up, frees its slot and rethrows; a throwing `onLeave` is caught and logged, and the stream still closes and frees its slot.
   - `onJoin(room, member)`, `onLeave(room, member)`.
 - Manual route mode (omit `path`): no route mounted; return `rooms.stream(ctx, { room, member, pingMs?, onJoin?, onLeave?, ...limits })` from a `GET` route handler.
 - `ConnectionLimits`: `maxConnectionsPerRoom` (`1000`), `maxConnectionsPerClient` (`10`, returns `429`), `maxTotalConnections` (`10000`, returns `503`), `clientKey(ctx)` (defaults to `ctx.ip`), `highWaterMark` (`64`).

@@ -62,7 +62,7 @@ const HEADING_OPEN_RE = /<h([1-3])\b[^<>]*>/gi
 const HEADING_CLOSE_RES: Record<string, RegExp> = { 1: /<\/h1>/gi, 2: /<\/h2>/gi, 3: /<\/h3>/gi }
 const MAIN_OPEN_RE = /<main\b[^<>]*>/i
 const BODY_OPEN_RE = /<body\b[^<>]*>/i
-const DATA_SEARCH_IGNORE_RE = /(?:^|\s)data-search-ignore(?:\s*=|\s|$)/i
+const DATA_SEARCH_IGNORE_RE = /(?:^|\s)data-search-ignore(?:\s*=|[\s/>]|$)/i
 const WHITESPACE_RE = /\s+/g
 const NUMERIC_ENTITY_RE = /&#(?:x([0-9a-f]+)|(\d+));/gi
 const NAMED_ENTITY_RE = /&(?:amp|lt|gt|quot|apos|nbsp|ndash|mdash|hellip|rsquo|lsquo|rdquo|ldquo);/gi

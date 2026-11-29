@@ -11,7 +11,7 @@
 import type { PrefetchEntry } from './prefetch'
 import type { EntryScroll } from './swap'
 import { announce } from './announcer'
-import { countView, fetchKeyOf, getCachedHtml, getDocId, inflightPrefetch, isSameDocRegionState, listenIntent, prefetch, prefetchCache } from './prefetch'
+import { countView, fetchKeyOf, getCachedHtml, getDocId, HTML_ACCEPT, inflightPrefetch, isSameDocRegionState, listenIntent, prefetch, prefetchCache } from './prefetch'
 import { entryScroll, readScrolls, restoreScroll, saveScroll, swapInTransition, trackScroll, writeScrolls } from './swap'
 
 const BUSY_DELAY = 150
@@ -78,11 +78,13 @@ async function load(swap: Swap, region: string, signal: AbortSignal): Promise<Pr
     prefetchCache.delete(key)
     return ready
   }
-  const res = await fetch(fetchKeyOf(url), { headers: { 'x-pru-region': region }, signal, ...(post === undefined ? {} : { method: 'POST', body: post.body }) })
+  const res = await fetch(fetchKeyOf(url), { headers: { 'x-pru-region': region, 'accept': HTML_ACCEPT }, signal, ...(post === undefined ? {} : { method: 'POST', body: post.body }) })
   if (post !== undefined)
     swap.landed = res.url
-  if (!res.ok || !(res.headers.get('content-type') ?? '').includes('text/html'))
+  if (!res.ok || !(res.headers.get('content-type') ?? '').includes('text/html')) {
+    void res.body?.cancel()
     return undefined
+  }
   return { html: await res.text(), url: res.url || fetchKeyOf(url), ts: Date.now(), region: res.headers.get('x-pru-region'), title: res.headers.get('x-pru-title') }
 }
 

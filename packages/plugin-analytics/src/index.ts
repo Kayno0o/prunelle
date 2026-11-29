@@ -151,6 +151,7 @@ function internalPathTest(cfg: RuntimeConfig, assetPrefix: string): (pathname: s
     || pathname.startsWith(`${assetPrefix}/`)
     || isDefaultSensitivePath(pathname)
     || (cfg.eventEndpoint !== false && pathname === cfg.eventEndpoint)
+    || (cfg.viewEndpoint !== false && pathname === cfg.viewEndpoint)
     || (cfg.optOutEndpoint !== false && pathname === cfg.optOutEndpoint)
     || (cfg.webVitals !== undefined && pathname === cfg.webVitals.endpoint)
 }
@@ -263,13 +264,15 @@ function createEventHandler(
       logDrop(dev, 'event', 'bot user agent')
       return new Response(null, { status: 204 })
     }
+    if (isOptedOut(ctx)) {
+      logDrop(dev, 'event', 'visitor opted out')
+      return new Response(null, { status: 204 })
+    }
     const parsedBody = await readJsonBody(ctx.request)
     if (!parsedBody.ok) {
       logDrop(dev, 'event', parsedBody.reason)
       return ctx.deny(parsedBody.status, parsedBody.status === 413 ? 'Request body too large' : 'Invalid JSON body')
     }
-    if (isOptedOut(ctx))
-      return new Response(null, { status: 204 })
     const parsed = parseEventPayload(parsedBody.value, ctx, site, cfg.overrideHostname, cfg.includeQueryParams, cfg.allowedProps)
     if (typeof parsed === 'string') {
       logDrop(dev, 'event', parsed)
@@ -314,13 +317,15 @@ function createVitalsHandler(
       logDrop(dev, 'vital', 'bot user agent')
       return new Response(null, { status: 204 })
     }
+    if (isOptedOut(ctx)) {
+      logDrop(dev, 'vital', 'visitor opted out')
+      return new Response(null, { status: 204 })
+    }
     const parsedBody = await readJsonBody(ctx.request)
     if (!parsedBody.ok) {
       logDrop(dev, 'vital', parsedBody.reason)
       return ctx.deny(parsedBody.status, parsedBody.status === 413 ? 'Request body too large' : 'Invalid JSON body')
     }
-    if (isOptedOut(ctx))
-      return new Response(null, { status: 204 })
     const received = parseWebVitalPayloads(parsedBody.value, ctx.request)
     if (received === undefined) {
       logDrop(dev, 'vital', 'invalid Web Vital payload')

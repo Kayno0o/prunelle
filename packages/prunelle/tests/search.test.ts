@@ -901,4 +901,9 @@ describe('#192 search links only to routed, indexable pages on the site', () => 
     const items = await source.search('elephant')
     expect(items.map(i => i.href)).toEqual(['/fr/faune'])
   })
+
+  it('excludes pages with bare <html data-search-ignore> from HTML extraction (#304)', () => {
+    expect(extractHtmlDocument('<html data-search-ignore><head><title>Hidden</title></head><body><main>Secret</main></body></html>', '/hidden')).toBeUndefined()
+    expect(extractHtmlDocument('<html lang="fr" data-search-ignore><body><main>Secret</main></body></html>', '/fr/hidden')).toBeUndefined()
+  })
 })
