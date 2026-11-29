@@ -3,7 +3,7 @@
 import type { PrunelleLocals, RequestContext, TrustProxy } from 'prunelle/server'
 import type { AuthSession, AuthStore, AuthUser, PublicUser } from './store'
 import { randomToken, sha256Hex } from './crypto'
-import { formatSessionIp, resolveClientIp } from './http'
+import { authCookie, formatSessionIp, resolveClientIp } from './http'
 import { isKnownSyncStore, toPublicUser } from './store'
 
 const AsyncFunctionCtor = Object.getPrototypeOf(async () => {}).constructor
@@ -132,13 +132,7 @@ export function createSessionManager<TUser extends AuthUser = AuthUser>(deps: Se
   }
 
   function setSessionCookie(ctx: RequestContext, rawToken: string): void {
-    ctx.cookies.set(cookieName, rawToken, {
-      path: '/',
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: isSecureCookie(ctx),
-      maxAge: Math.floor(sessionTtlMs / 1000),
-    })
+    ctx.cookies.set(cookieName, rawToken, authCookie(isSecureCookie(ctx), Math.floor(sessionTtlMs / 1000)))
   }
 
   function setResolvedUser(ctx: RequestContext, pub: PublicUser<TUser>): void {

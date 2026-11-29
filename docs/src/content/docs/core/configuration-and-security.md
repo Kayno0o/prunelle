@@ -44,7 +44,7 @@ Any unknown key fails `prunelle check`, `prunelle dev`, and `prunelle build`, na
 | `navigation` | `{ viewTransitions: true, prefetch: 'moderate', prerender: false }` | Zero-JS cross-document view transitions and Speculation Rules: see [Page changes](/docs/core/routing-and-layouts#page-changes). |
 | `routeCache` | `{ maxEntries: 500, maxBytes: 33554432 }` | Bounded in-memory LRU cache for routes exporting `cache` (`false` to disable). |
 | `autoPrerender` | `false` | Automatically prerender static pages that read nothing from the request or clock. |
-| `consent` | `undefined` | CNIL/RGPD consent categories, cookie name (`'pru_consent'`), retention (`180` days), and `POST` endpoint (`'/_pru/consent'`). |
+| `consent` | `undefined` | CNIL/RGPD consent categories, cookie name (`'pru_consent'`), retention (`180` days), `POST` endpoint (`'/_pru/consent'`), and policy `version` (changing it asks every visitor again). |
 | `compliance` | `undefined` | French web law check overrides (`{ ignore?, publicBody?, legalNotice?, privacyNotice? }`). See [Compliance & Consent](/docs/core/compliance-and-consent). |
 | `streamTimeout` | `30000` | Milliseconds a `<Suspense>` boundary may wait before failing. |
 | `compress` | `true` (prod) / `false` (dev) | Serves precompressed `.br`/`.gz` sidecars and compresses dynamic or streamed responses on the fly (zstd, gzip). |

@@ -6,6 +6,7 @@ import type { SessionManager } from './session'
 import type { AuthStore, AuthUser, RecoveryCodeRecord } from './store'
 import { safeEqual } from 'prunelle/server'
 import { decryptSecret, encryptSecret, randomToken, sha256Hex, signPayload, verifyPayload } from './crypto'
+import { authCookie } from './http'
 
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
 const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
@@ -312,13 +313,7 @@ export function createTotpManager<TUser extends AuthUser = AuthUser>(deps: TotpM
         methods,
         exp: Date.now() + PENDING_2FA_TTL_MS,
       }
-      ctx.cookies.set(twoFactorCookieName, signPayload(secret, payload), {
-        path: '/',
-        httpOnly: true,
-        sameSite: 'lax',
-        secure: isSecureCookie(ctx),
-        maxAge: Math.floor(PENDING_2FA_TTL_MS / 1000),
-      })
+      ctx.cookies.set(twoFactorCookieName, signPayload(secret, payload), authCookie(isSecureCookie(ctx), Math.floor(PENDING_2FA_TTL_MS / 1000)))
     },
 
     readPendingCookie(ctx) {

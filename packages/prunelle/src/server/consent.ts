@@ -10,7 +10,10 @@ export const DEFAULT_CONSENT_COOKIE = 'pru_consent'
 /** 180 days in seconds (CNIL 6-month guideline for consent retention). */
 export const DEFAULT_CONSENT_MAX_AGE = 15_552_000
 export const DEFAULT_CONSENT_ENDPOINT = '/_pru/consent'
-const COOKIE_VERSION_PREFIX = 'v1:'
+// v1 held the granted categories alone; v2 adds when the visitor chose and the policy version they chose under.
+const LEGACY_COOKIE_PREFIX = 'v1:'
+const COOKIE_PREFIX = 'v2:'
+const POLICY_VERSION_RE = /^[\w.-]{1,32}$/
 
 export interface ConsentConfig {
   /** Non-essential consent categories (e.g. `['analytics', 'media']` or `{ analytics: 'Audience measurement' }`). */
@@ -21,11 +24,19 @@ export interface ConsentConfig {
   maxAge?: number | undefined
   /** POST endpoint path handling consent form submissions (default: `'/_pru/consent'`). */
   endpoint?: string | undefined
+  /** Version of the cookie policy (letters, digits, `.`, `-`, `_`): changing it asks every visitor again. */
+  version?: string | undefined
 }
 
 export interface RequestConsent {
   readonly decided: boolean
+  /** When the visitor made the choice in force, kept in the consent cookie as proof. */
+  readonly decidedAt: Date | undefined
   readonly categories: readonly string[]
+  /** Each category's label, from `consent.categories`, the name itself when given as a list. */
+  readonly labels: Readonly<Record<string, string>>
+  /** Path the consent form posts to. */
+  readonly endpoint: string
   has(category: string): boolean
   all(): Record<string, boolean>
 }
@@ -33,14 +44,19 @@ export interface RequestConsent {
 export interface NormalizedConsentConfig {
   readonly categories: readonly string[]
   readonly categorySet: ReadonlySet<string>
+  readonly labels: Readonly<Record<string, string>>
   readonly cookieName: string
   readonly maxAge: number
   readonly endpoint: string
+  readonly version: string
 }
 
 const EMPTY_CONSENT: RequestConsent = {
   decided: false,
+  decidedAt: undefined,
   categories: [],
+  labels: {},
+  endpoint: DEFAULT_CONSENT_ENDPOINT,
   has: category => category === 'essential',
   all: () => ({}),
 }
@@ -49,8 +65,10 @@ export function normalizeConsentConfig(config: ConsentConfig | undefined): Norma
   if (config === undefined)
     return undefined
   const rawList = Array.isArray(config.categories) ? config.categories : Object.keys(config.categories)
+  const given: Readonly<Record<string, string>> = Array.isArray(config.categories) ? {} : config.categories as Readonly<Record<string, string>>
   const categories: string[] = []
   const categorySet = new Set<string>()
+  const labels: Record<string, string> = {}
   for (const item of rawList) {
     const name = item.trim()
     if (name === '' || name === 'essential' || categorySet.has(name))
@@ -59,49 +77,67 @@ export function normalizeConsentConfig(config: ConsentConfig | undefined): Norma
       throw new Error(`prunelle: consent category "${name}" cannot contain "," or ":"`)
     categorySet.add(name)
     categories.push(name)
+    labels[name] = given[item]?.trim() || name
   }
+  const version = config.version?.trim() ?? ''
+  if (version !== '' && !POLICY_VERSION_RE.test(version))
+    throw new Error(`prunelle: consent version "${config.version}" must be 1 to 32 letters, digits, ".", "-" or "_", such as '2026-11' or '3'`)
   const rawEndpoint = (config.endpoint ?? DEFAULT_CONSENT_ENDPOINT).trim()
   const endpoint = rawEndpoint.startsWith('/') ? rawEndpoint : `/${rawEndpoint}`
   return {
     categories,
     categorySet,
+    labels,
     cookieName: config.cookieName ?? DEFAULT_CONSENT_COOKIE,
     maxAge: config.maxAge ?? DEFAULT_CONSENT_MAX_AGE,
     endpoint,
+    version,
   }
 }
 
-export function parseConsentCookie(raw: string | undefined, declared: ReadonlySet<string>): { decided: boolean, granted: Set<string> } {
+interface ParsedConsent { decided: boolean, decidedAt: Date | undefined, granted: Set<string> }
+
+function grantedOf(list: string, declared: ReadonlySet<string>): Set<string> {
   const granted = new Set<string>()
-  if (raw === undefined || !raw.startsWith(COOKIE_VERSION_PREFIX))
-    return { decided: false, granted }
-  const payload = raw.slice(COOKIE_VERSION_PREFIX.length)
-  if (payload !== '') {
-    for (const part of payload.split(',')) {
-      const cat = part.trim()
-      if (declared.has(cat))
-        granted.add(cat)
-    }
+  for (const part of list.split(',')) {
+    const cat = part.trim()
+    if (declared.has(cat))
+      granted.add(cat)
   }
-  return { decided: true, granted }
+  return granted
 }
 
-export function serializeConsentCookie(granted: ReadonlySet<string>, declared: readonly string[]): string {
-  const ordered: string[] = []
-  for (const cat of declared) {
-    if (granted.has(cat))
-      ordered.push(cat)
-  }
-  return `${COOKIE_VERSION_PREFIX}${ordered.join(',')}`
+/** Reads `v2:<seconds>:<policy version>:<categories>`; a choice made under another policy version counts as no choice. */
+export function parseConsentCookie(raw: string | undefined, declared: ReadonlySet<string>, version = ''): ParsedConsent {
+  const none: ParsedConsent = { decided: false, decidedAt: undefined, granted: new Set() }
+  if (raw === undefined)
+    return none
+  if (raw.startsWith(LEGACY_COOKIE_PREFIX))
+    return version === '' ? { decided: true, decidedAt: undefined, granted: grantedOf(raw.slice(LEGACY_COOKIE_PREFIX.length), declared) } : none
+  if (!raw.startsWith(COOKIE_PREFIX))
+    return none
+  const [seconds, storedVersion, list] = raw.slice(COOKIE_PREFIX.length).split(':')
+  const at = Number(seconds)
+  if (list === undefined || storedVersion !== version || !Number.isSafeInteger(at) || at <= 0)
+    return none
+  return { decided: true, decidedAt: new Date(at * 1000), granted: grantedOf(list, declared) }
+}
+
+export function serializeConsentCookie(granted: ReadonlySet<string>, declared: readonly string[], version = '', decidedAt = new Date()): string {
+  const ordered = declared.filter(cat => granted.has(cat))
+  return `${COOKIE_PREFIX}${Math.floor(decidedAt.getTime() / 1000)}:${version}:${ordered.join(',')}`
 }
 
 export function createRequestConsent(rawCookie: string | undefined, config: NormalizedConsentConfig | undefined): RequestConsent {
   if (config === undefined)
     return EMPTY_CONSENT
-  const { decided, granted } = parseConsentCookie(rawCookie, config.categorySet)
+  const { decided, decidedAt, granted } = parseConsentCookie(rawCookie, config.categorySet, config.version)
   return {
     decided,
+    decidedAt,
     categories: config.categories,
+    labels: config.labels,
+    endpoint: config.endpoint,
     has(category: string): boolean {
       return category === 'essential' || granted.has(category)
     },
@@ -232,7 +268,7 @@ export function registerConsentRoute(
     if (!parsed.ok)
       return ctx.deny(400, parsed.error)
 
-    const cookieVal = serializeConsentCookie(parsed.granted, config.categories)
+    const cookieVal = serializeConsentCookie(parsed.granted, config.categories, config.version)
     ctx.cookies.set(config.cookieName, cookieVal, {
       httpOnly: true,
       sameSite: 'lax',

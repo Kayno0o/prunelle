@@ -1,11 +1,13 @@
 // Per-request SSR context for <Head> metadata, streaming <Suspense>, rendered island tracking,
 // universal createContext/useContext, and deterministic hydration-safe useId().
 
-import type { CatchProps, ConsentGateProps } from '../context'
+import type { CatchProps, ConsentBannerProps, ConsentGateProps, ConsentTexts } from '../context'
 import type { Html, PrunelleChild } from '../jsx-runtime'
+import type { RequestConsent } from '../server/consent'
 import type { FieldConstraint } from '../server/form-schema'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { registerServerContextBridge } from '../context'
+import { renderConsentBanner, renderConsentPreferences } from './consent-banner'
 import { raw, ssrChild } from './index'
 import { Region } from './region'
 
@@ -60,8 +62,8 @@ export interface RenderContext {
   warnedStreamStyle: boolean
   /** True once the stream/region finished, timed out, was aborted, or was discarded (e.g. HEAD). */
   aborted: boolean
-  /** Request consent state used by `<ConsentGate>`. */
-  consent: { has(category: string): boolean } | undefined
+  /** Request consent state used by `<ConsentGate>`, `<ConsentBanner>` and `<ConsentPreferences>`. */
+  consent: RequestConsent | undefined
   /** Reports an error a `<Catch>` rendered its fallback for, to the app's error hook. */
   onCaught: ((error: unknown) => void) | undefined
   /** Actions referenced via `useAction(fn).action` during this request, keyed by action URL. */
@@ -180,6 +182,12 @@ registerServerContextBridge({
   consentGate(props) {
     return ConsentGate(props)
   },
+  consentBanner(props) {
+    return ConsentBanner(props)
+  },
+  consentPreferences(props) {
+    return ConsentPreferences(props)
+  },
   head(props) {
     return Head(props)
   },
@@ -194,7 +202,7 @@ registerServerContextBridge({
 export function createRenderContext(
   region?: string,
   ancestors: ReadonlySet<string> = new Set(),
-  consent?: { has(category: string): boolean },
+  consent?: RequestConsent,
   onCaught?: (error: unknown) => void,
 ): RenderContext {
   return {
@@ -294,6 +302,14 @@ export function ConsentGate(props: ConsentGateProps): Html {
   const ctx = renderStorage.getStore()
   const granted = props.category === 'essential' || ctx?.consent?.has(props.category) === true
   return raw(ssrChild(granted ? props.children : props.fallback))
+}
+
+export function ConsentBanner(props: ConsentBannerProps): Html {
+  return raw(renderConsentBanner(renderStorage.getStore()?.consent, props))
+}
+
+export function ConsentPreferences(props: ConsentTexts): Html {
+  return raw(renderConsentPreferences(renderStorage.getStore()?.consent, props))
 }
 
 /** Collects document <head> tags during SSR; innermost <title> wins. */

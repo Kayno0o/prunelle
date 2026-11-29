@@ -1,10 +1,14 @@
-import { afterAll, describe, expect, test } from 'bun:test'
+import { afterAll, describe, expect, setSystemTime, spyOn, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { build } from '../src/build/index'
 import { checkProject } from '../src/cli/check'
 import { analyzeModule, checkCssCompliance, compileDom, compileSsr } from '../src/compiler/index'
+import { createAppContext, runWithAppContext } from '../src/plugins/context'
+import { createRequestConsent, normalizeConsentConfig, parseConsentCookie, serializeConsentCookie } from '../src/server/consent'
+import { CookieStore } from '../src/server/cookies'
+import { renderConsentBanner, renderConsentPreferences } from '../src/ssr/consent-banner'
 import { testApp } from '../src/test/index'
 
 const tempDirs: string[] = []
@@ -805,7 +809,7 @@ describe('One-declaration CNIL/RGPD consent gating (#3573)', () => {
     expect(formRes.status).toBe(303)
     expect(formRes.headers.get('location')).toBe('/?from=banner')
     const setCookie = formRes.headers.get('set-cookie') ?? ''
-    expect(setCookie).toContain('pru_consent=v1%3Aanalytics')
+    expect(setCookie).toMatch(/pru_consent=v2%3A\d+%3A%3Aanalytics;/)
     expect(setCookie).toContain('HttpOnly')
     expect(setCookie).toContain('SameSite=Lax')
     expect(setCookie).toContain('Max-Age=15552000')
@@ -844,7 +848,7 @@ describe('One-declaration CNIL/RGPD consent gating (#3573)', () => {
       body: rejectBody,
     }))
     expect(rejectRes.status).toBe(303)
-    expect(app.cookies.get('pru_consent')).toBe('v1:')
+    expect(app.cookies.get('pru_consent')).toMatch(/^v2:\d+::$/)
 
     const afterReject = await app.get('/')
     const rejectedHtml = await afterReject.text()
@@ -853,6 +857,166 @@ describe('One-declaration CNIL/RGPD consent gating (#3573)', () => {
     expect(rejectedHtml).toContain('&quot;decided&quot;:true')
     expect(app.cookies.get('ga_id')).toBeUndefined()
     expect(app.cookies.get('yt_pref')).toBeUndefined()
+  })
+})
+
+describe('#104 consent banner, stamped and versioned choice, retention and uncategorized cookies', () => {
+  const config = normalizeConsentConfig({ categories: { analytics: 'Audience measurement', media: 'External video embeds' }, version: '2' })!
+  const declared = config.categorySet
+  const banner = '<section data-ui="consent" aria-labelledby="pru-consent-title"><h2 id="pru-consent-title" data-part="title">Cookies</h2>'
+    + '<div data-part="body"><p>This site would like to set cookies for: Audience measurement, External video embeds. You can accept or refuse them, and change your mind at any time.</p><p><a href="/cookies">Cookie policy</a></p></div>'
+    + '<form method="post" action="/_pru/consent" data-part="form"><div data-part="actions">'
+    + '<button type="submit" name="action" value="reject-all" data-ui="button">Refuse all</button><button type="submit" name="action" value="accept-all" data-ui="button">Accept all</button></div>'
+    + '<details data-part="details"><summary>Choose</summary><fieldset data-part="choices"><legend>Cookies by purpose</legend>'
+    + '<label data-part="choice"><input type="checkbox" name="categories" value="analytics"> Audience measurement</label>'
+    + '<label data-part="choice"><input type="checkbox" name="categories" value="media"> External video embeds</label></fieldset>'
+    + '<button type="submit" name="action" value="save" data-ui="button">Save my choices</button></details></form></section>'
+
+  test('the cookie keeps when the choice was made and under which policy version, and a new version asks again', () => {
+    expect(serializeConsentCookie(new Set(['media', 'analytics']), config.categories, '2', new Date(1_764_400_000_500))).toBe('v2:1764400000:2:analytics,media')
+    expect(parseConsentCookie('v2:1764400000:2:analytics,unknown', declared, '2')).toEqual({ decided: true, decidedAt: new Date(1_764_400_000_000), granted: new Set(['analytics']) })
+    expect(parseConsentCookie('v2:1764400000:2:', declared, '2')).toEqual({ decided: true, decidedAt: new Date(1_764_400_000_000), granted: new Set() })
+
+    const undecided = { decided: false, decidedAt: undefined, granted: new Set<string>() }
+    expect(parseConsentCookie('v2:1764400000:1:analytics', declared, '2')).toEqual(undecided)
+    expect(parseConsentCookie('v2:0:2:analytics', declared, '2')).toEqual(undecided)
+    expect(parseConsentCookie('v2:soon:2:analytics', declared, '2')).toEqual(undecided)
+    expect(parseConsentCookie('v2:1764400000:2', declared, '2')).toEqual(undecided)
+    expect(parseConsentCookie('v3:1764400000:2:analytics', declared, '2')).toEqual(undecided)
+    expect(parseConsentCookie(undefined, declared, '2')).toEqual(undecided)
+    // A choice stored before the timestamp existed holds until the app sets a policy version.
+    expect(parseConsentCookie('v1:analytics', declared)).toEqual({ decided: true, decidedAt: undefined, granted: new Set(['analytics']) })
+    expect(parseConsentCookie('v1:analytics', declared, '2')).toEqual(undecided)
+
+    expect(config.labels).toEqual({ analytics: 'Audience measurement', media: 'External video embeds' })
+    expect(normalizeConsentConfig({ categories: ['analytics'] })!.labels).toEqual({ analytics: 'analytics' })
+    expect(() => normalizeConsentConfig({ categories: ['analytics'], version: '2026:11' })).toThrow('prunelle: consent version "2026:11" must be 1 to 32 letters, digits, ".", "-" or "_", such as \'2026-11\' or \'3\'')
+  })
+
+  test('<ConsentBanner> asks until the visitor decides, and <ConsentPreferences> shows the choice in force', () => {
+    expect(renderConsentBanner(createRequestConsent(undefined, config), { policyHref: '/cookies' })).toBe(banner)
+    expect(renderConsentBanner(createRequestConsent('v2:1764400000:2:', config), {})).toBe('')
+    expect(renderConsentBanner(createRequestConsent(undefined, config), { title: 'Témoins', children: 'Texte', accept: 'Accepter', refuse: 'Refuser', choose: 'Choisir', save: 'Enregistrer', legend: 'Par usage' }))
+      .toContain('<h2 id="pru-consent-title" data-part="title">Témoins</h2><div data-part="body">Texte</div>')
+    expect(renderConsentBanner(undefined, {})).toBe('')
+
+    expect(renderConsentPreferences(createRequestConsent('v2:1764400000:2:media', config), {})).toBe(
+      '<form method="post" action="/_pru/consent" data-ui="consent" data-part="preferences"><fieldset data-part="choices"><legend>Cookies by purpose</legend>'
+      + '<label data-part="choice"><input type="checkbox" name="categories" value="analytics"> Audience measurement</label>'
+      + '<label data-part="choice"><input type="checkbox" name="categories" value="media" checked> External video embeds</label></fieldset>'
+      + '<div data-part="actions"><button type="submit" name="action" value="save" data-ui="button">Save my choices</button>'
+      + '<button type="submit" name="action" value="reject-all" data-ui="button">Refuse all</button><button type="submit" name="action" value="accept-all" data-ui="button">Accept all</button></div></form>',
+    )
+
+    expect(() => renderConsentBanner(createRequestConsent(undefined, undefined), {})).toThrow('prunelle: <ConsentBanner> has no consent category to ask about: declare them in prunelle.config.ts, such as consent: { categories: { analytics: \'Audience measurement\' } }.')
+    expect(() => renderConsentPreferences(createRequestConsent(undefined, undefined), {})).toThrow('prunelle: <ConsentPreferences> has no consent category')
+  })
+
+  test('a page renders the banner until the form posts a choice, stamped with the time and policy version', async () => {
+    const dir = makeTemp('prunelle-consent-banner-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'prunelle.config.ts'), `export default { consent: { categories: { analytics: 'Audience measurement', media: 'External video embeds' }, version: '2' }, compliance: { legalNotice: false } }`)
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `
+      import type { RouteContext } from 'prunelle'
+      import { ConsentBanner } from 'prunelle'
+      export function load(ctx: RouteContext) { return { at: ctx.consent.decidedAt?.toISOString() ?? 'none' } }
+      export default function Home({ data }: { data: { at: string } }) { return <main><p id="at">{data.at}</p><ConsentBanner policyHref="/cookies" /></main> }
+    `)
+    writeFileSync(join(dir, 'src/routes/cookies.tsx'), `
+      import { ConsentPreferences } from 'prunelle'
+      export default function Cookies() { return <main><ConsentPreferences /></main> }
+    `)
+    const app = await testApp({ root: dir, autoPrerender: true })
+    expect(app.manifest!.runtimeScript).toBeUndefined()
+    // Each visitor sees their own choice, so the page is never prerendered once for all.
+    expect(app.manifest!.routes.find(r => r.path === '/')?.cacheable).toBeUndefined()
+    expect(app.manifest!.routes.find(r => r.path === '/cookies')?.cacheable).toBeUndefined()
+    const first = await (await app.get('/')).text()
+    expect(first).toContain(banner)
+    expect(first).toContain('<p id="at">none</p>')
+
+    setSystemTime(new Date(1_764_400_000_000))
+    try {
+      const saved = await app.fetch(new Request('http://localhost/_pru/consent', {
+        method: 'POST',
+        headers: { 'origin': 'http://localhost', 'referer': 'http://localhost/', 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams([['action', 'save'], ['categories', 'media']]),
+      }))
+      expect(saved.status).toBe(303)
+    }
+    finally {
+      setSystemTime()
+    }
+    expect(app.cookies.get('pru_consent')).toBe('v2:1764400000:2:media')
+    const after = await (await app.get('/')).text()
+    expect(after).not.toContain('data-ui="consent"')
+    expect(after).toContain('<p id="at">2025-11-29T07:06:40.000Z</p>')
+    expect(await (await app.get('/cookies')).text()).toContain('value="media" checked>')
+
+    // A choice stored under an older policy version brings the banner back.
+    const stale = await app.fetch(new Request('http://localhost/', { headers: { cookie: 'pru_consent=v2%3A1764400000%3A1%3Amedia' } }))
+    expect(await stale.text()).toContain(banner)
+  })
+
+  test('<ConsentBanner> and <ConsentPreferences> are refused in an island and on a cached route', async () => {
+    for (const tag of ['ConsentBanner', 'ConsentPreferences']) {
+      const code = `
+        import { ${tag}, signal } from 'prunelle'
+        export default function Island() {
+          const n = signal(0)
+          return <div><button type="button" onClick={() => n.value++}>{n.value}</button><${tag} /></div>
+        }
+      `
+      expect(() => compileSsr('Island.tsx', code)).toThrow(`<${tag}> in an island`)
+    }
+    const dir = makeTemp('prunelle-consent-cached-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'prunelle.config.ts'), `export default { consent: { categories: ['analytics'] }, compliance: { legalNotice: false } }`)
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `import { ConsentBanner } from 'prunelle'\nexport const cache = '1h'\nexport default function Home() { return <main><ConsentBanner /></main> }\n`)
+    const checked = await checkProject(dir, { skipTypecheck: true })
+    expect(checked.errors.some(e => e.includes('<ConsentBanner>'))).toBe(true)
+  })
+
+  test('prunelle check warns when consent.maxAge keeps a choice past 6 months', async () => {
+    const warningsFor = async (consent: string, compliance = '{ legalNotice: false }') => {
+      const dir = makeTemp('prunelle-consent-age-')
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      writeFileSync(join(dir, 'prunelle.config.ts'), `export default { consent: ${consent}, compliance: ${compliance} }`)
+      writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <p>home</p> }\n')
+      return (await checkProject(dir, { skipTypecheck: true })).warnings
+    }
+    expect(await warningsFor(`{ categories: ['analytics'], maxAge: 15552001 }`)).toEqual([
+      'prunelle.config.ts:1:1: warning: [rgpd/consent-retention] consent.maxAge keeps the visitor\'s choice 180 days, past the 6 months the CNIL recommends before asking again: lower it to 15552000 (180 days) or remove it.',
+    ])
+    expect(await warningsFor(`{ categories: ['analytics'], maxAge: 31536000 }`)).toEqual([
+      'prunelle.config.ts:1:1: warning: [rgpd/consent-retention] consent.maxAge keeps the visitor\'s choice 365 days, past the 6 months the CNIL recommends before asking again: lower it to 15552000 (180 days) or remove it.',
+    ])
+    expect(await warningsFor(`{ categories: ['analytics'], maxAge: 15552000 }`)).toEqual([])
+    expect(await warningsFor(`{ categories: ['analytics'], maxAge: 31536000 }`, `{ legalNotice: false, ignore: ['rgpd/consent-retention'] }`)).toEqual([])
+  })
+
+  test('prunelle dev warns once per cookie set without a category, and never in production', () => {
+    const warn = spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const appContext = (dev: boolean) => createAppContext({ root: '/app', outDir: '/app/dist', publicDir: '/app/dist/public', assetPrefix: '/_pru', dev })
+      const setCookies = () => {
+        const jar = new CookieStore(null, false, () => true)
+        jar.set('pru_test_theme', 'dark')
+        jar.set('pru_test_theme', 'light')
+        jar.set('pru_test_sid', 'x', { category: 'essential' })
+        jar.set('pru_test_ga', 'x', { category: 'analytics' })
+      }
+      runWithAppContext(appContext(false), setCookies)
+      expect(warn).not.toHaveBeenCalled()
+      runWithAppContext(appContext(true), setCookies)
+      runWithAppContext(appContext(true), setCookies)
+      expect(warn.mock.calls).toEqual([[
+        'prunelle: cookie "pru_test_theme" was set without a category, so it counts as essential and is set without consent: pass { category: \'essential\' } when the site cannot work without it, or its consent category (such as \'analytics\') so it waits for the visitor\'s consent.',
+      ]])
+    }
+    finally {
+      warn.mockRestore()
+    }
   })
 })
 

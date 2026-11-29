@@ -30,6 +30,7 @@ Every rule reports the exact `file:line:col` and how to fix it:
 | `rgaa/autofocus` | `autofocus` / `autoFocus` attribute that moves keyboard focus unexpectedly on page load. |
 | `rgaa/meta-refresh` | `<meta http-equiv="refresh">` automatic redirect or reload. |
 | `rgpd/third-party-url` | Third-party URL on `<script src>`, `<link rel="stylesheet\|preload\|preconnect\|dns-prefetch\|modulepreload\|prefetch\|prerender\|icon\|apple-touch-icon\|manifest">`, `<iframe src>`, `<img src/srcset>`, `<video src/poster>`, `<audio>`, `<source>`, `<track>`, `<object data>`, `<embed>`, SVG `<image>`/`<use>`/`<feImage>` `href`, a `style` attribute's `url(...)`, or CSS `@import`/`url(...)` in `src/` or `public/`, outside `<ConsentGate>` (same-origin `site` and `localhost` are excluded). The check reads strings, the leading text of a template literal, and both sides of `a ? b : c` and `a ?? b`. A `<ConsentGate category="essential">` always renders its children, so it does not count as a gate. |
+| `rgpd/consent-retention` | `consent.maxAge` keeps the visitor's choice longer than the 6 months (`15552000` seconds) the CNIL recommends before asking again. |
 | `lcen/legal-notice` | Page app missing a legal notice route (`/mentions-legales`, `/legal`, `/legal-notice`, `/imprint`, `/impressum`, localized variants like `/fr/mentions-legales` or `/[lang]/mentions-legales`, or custom `compliance.legalNotice`), or a legal notice route that still holds a `[to fill in` placeholder from the `prunelle new` template. Skipped for API-only apps. |
 | `rgpd/privacy-notice` | A `.tsx` file in `src/` has an `<input>` collecting an email or a phone number (`type="email"`, `type="tel"`, or `name="email"`, `"phone"` or `"tel"`) and the app has no privacy notice route (`/privacy`, `/privacy-policy`, `/confidentialite`, `/politique-de-confidentialite`, `/donnees-personnelles`, `/datenschutz`, their localized variants, or custom `compliance.privacyNotice`), or a privacy notice route still holds a `[to fill in` placeholder. The `app` template ships `/privacy`, written for what `@prunellejs/auth` stores, and links it under its sign-up form. |
 | `rgaa/accessibility-statement` | When `compliance: { publicBody: true }` is set, missing an accessibility statement route (`/accessibilite`, `/accessibility`, `/declaration-accessibilite`, or `/accessibility-statement`). |
@@ -80,8 +81,9 @@ Declare your non-essential cookie and embed categories once in `prunelle.config.
 - A CSRF-protected `POST /_pru/consent` endpoint supporting both zero-JS HTML `<form>` posts (`303` redirect) and JSON (`200`).
 - An `HttpOnly; SameSite=Lax` cookie (`pru_consent` by default, `180`-day CNIL retention).
 - `ctx.consent` on every request (`decided`, `categories`, `has(category)`, `all()`).
-- Automatic enforcement on `ctx.cookies.set(name, val, { category })`, refusing non-essential cookies until the visitor grants that category.
+- Automatic enforcement on `ctx.cookies.set(name, val, { category })`, refusing non-essential cookies until the visitor grants that category. A cookie set with no `category` counts as essential, and `prunelle dev` warns about it once.
 - Server-only `<ConsentGate category="..." fallback={...}>` (refused inside islands so third-party markup never leaks to the browser before consent).
+- Server-only `<ConsentBanner>`, shown until the visitor decides, and `<ConsentPreferences>`, which shows the choice in force so it can be withdrawn as easily as it was given.
 
 ```ts
 // prunelle.config.ts
@@ -99,33 +101,28 @@ export default defineConfig({
 
 ```tsx
 // src/routes/index.tsx
-import type { PageProps, RouteContext } from 'prunelle'
-import { ConsentGate } from 'prunelle'
+import type { RouteContext } from 'prunelle'
+import { ConsentBanner, ConsentGate } from 'prunelle'
 
 export function load(ctx: RouteContext) {
   // Refused until the visitor grants 'analytics' consent
   ctx.cookies.set('visitor_id', 'v_123', { category: 'analytics' })
-  return { decided: ctx.consent.decided }
 }
 
-export default function Home({ data }: PageProps<typeof load>) {
+export default function Home() {
   return (
     <main>
       <ConsentGate category="media" fallback={<p>Accept media cookies to load this video.</p>}>
         <iframe src="https://video.example.com/embed/demo" title="Demo video" />
       </ConsentGate>
-
-      {!data.decided && (
-        <form method="post" action="/_pru/consent">
-          <button type="submit" name="action" value="accept-all">Accept all</button>
-          <button type="submit" name="action" value="reject-all">Reject all</button>
-        </form>
-      )}
+      <ConsentBanner policyHref="/cookies" />
     </main>
   )
 }
 ```
 
-Granular checkboxes (`<input type="checkbox" name="analytics" />`) work with the same zero-JS form, or send JSON `POST /_pru/consent` with `{ categories: { analytics: true, media: false } }`, `{ acceptAll: true }`, or `{ rejectAll: true }`.
+`<ConsentBanner>` renders nothing once the visitor has decided. Until then it shows a zero-JS form with Refuse all and Accept all side by side, and the categories, by their labels, behind a "Choose" disclosure. Its texts are English by default: pass `title`, `accept`, `refuse`, `choose`, `save`, `legend` and the body as children to translate them. Put `<ConsentPreferences />` on the cookie policy page, so a visitor can change their choice there. It renders the same form with each category's current state ticked.
+
+The cookie keeps the time of the choice (`ctx.consent.decidedAt`) and the policy `version` from the config. Set `consent.version` and change it when the cookie policy changes: every visitor is then asked again. A custom form works the same way: category checkboxes (`<input type="checkbox" name="categories" value="analytics" />`) post to `/_pru/consent`, or send JSON with `{ categories: { analytics: true, media: false } }`, `{ acceptAll: true }`, or `{ rejectAll: true }`.
 
 For eco-design budgets and GreenIT EcoIndex scoring, see [Eco-design & RGESN](/docs/production/eco-design).

@@ -370,7 +370,7 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
   }
 
   // 3d. French web law compliance checks (CSS third-party URLs, LCEN legal notice, RGAA accessibility statement)
-  warnings.push(...collectProjectComplianceWarnings({ root, srcDir, routesDir, routeFiles, analyses, compliance, site }))
+  warnings.push(...collectProjectComplianceWarnings({ root, srcDir, routesDir, routeFiles, analyses, compliance, consentMaxAge: loadedConfig.consent?.maxAge, site }))
 
   // 3d. Form field / schema checks & public action protection warnings (#4, #5)
   const formCheck = await checkAppForms({ root, routesDir, routeFiles, graph, sources, compliance })

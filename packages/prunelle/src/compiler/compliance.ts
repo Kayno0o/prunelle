@@ -27,6 +27,7 @@ import { formatDiagnostic, formatLoc, getLineStarts, isComponentTag, jsxTagName,
 export type ComplianceRule =
   | RgaaJsxRule
   | 'rgpd/third-party-url'
+  | 'rgpd/consent-retention'
   | 'rgpd/privacy-notice'
   | 'lcen/legal-notice'
   | 'rgaa/accessibility-statement'
@@ -49,6 +50,7 @@ export interface ComplianceConfig {
 const COMPLIANCE_RULES = new Set<ComplianceRule>([
   ...RGAA_JSX_RULES,
   'rgpd/third-party-url',
+  'rgpd/consent-retention',
   'rgpd/privacy-notice',
   'lcen/legal-notice',
   'rgaa/accessibility-statement',
@@ -57,6 +59,8 @@ const COMPLIANCE_RULES = new Set<ComplianceRule>([
   'form/schema-unsupported',
 ])
 
+// The CNIL recommends keeping a cookie choice, consent or refusal, 6 months before asking again.
+const CNIL_CHOICE_MAX_AGE = 15_552_000
 const INLINE_MAP_METHODS = new Set(['map', 'flatMap'])
 const DEFAULT_LEGAL_PATHS = new Set(['/mentions-legales', '/legal', '/legal-notice', '/imprint', '/impressum'])
 const DEFAULT_PRIVACY_PATHS = new Set(['/privacy', '/privacy-policy', '/confidentialite', '/politique-de-confidentialite', '/donnees-personnelles', '/datenschutz'])
@@ -484,13 +488,17 @@ export interface ProjectComplianceInput {
   routeFiles: readonly string[]
   analyses: ReadonlyMap<string, ModuleAnalysis>
   compliance?: ComplianceConfig | undefined
+  /** `consent.maxAge` from the config, in seconds. */
+  consentMaxAge?: number | undefined
   site?: string | undefined
 }
 
 /** Collects project-level CSS third-party URL warnings and the LCEN, RGPD and RGAA notice warnings for `prunelle check` and production `prunelle build`. */
 export function collectProjectComplianceWarnings(input: ProjectComplianceInput): string[] {
-  const { root, srcDir, routesDir, routeFiles, analyses, compliance, site } = input
+  const { root, srcDir, routesDir, routeFiles, analyses, compliance, consentMaxAge, site } = input
   const warnings: string[] = []
+  if (consentMaxAge !== undefined && consentMaxAge > CNIL_CHOICE_MAX_AGE && !isRuleIgnored('rgpd/consent-retention', compliance))
+    warnings.push(formatDiagnostic('prunelle.config.ts:1:1', `[rgpd/consent-retention] consent.maxAge keeps the visitor's choice ${Math.round(consentMaxAge / 86_400)} days, past the 6 months the CNIL recommends before asking again: lower it to 15552000 (180 days) or remove it.`, 'warning'))
 
   const srcFiles = existsSync(srcDir)
     ? walkFiles(srcDir, {

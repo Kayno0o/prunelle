@@ -138,6 +138,7 @@ interface BuildRun {
   site: string | undefined
   defaultPort: number | undefined
   compliance: ComplianceConfig | undefined
+  consentMaxAge: number | undefined
   autoPrerender: boolean
   minify: boolean
   isDev: boolean
@@ -198,6 +199,7 @@ export async function build(options: BuildOptions): Promise<BuildManifest> {
       site,
       defaultPort: fileConfig.port,
       compliance: fileConfig.compliance,
+      consentMaxAge: fileConfig.consent?.maxAge,
       autoPrerender: options.autoPrerender ?? fileConfig.autoPrerender ?? false,
       minify: options.minify ?? true,
       isDev,
@@ -234,6 +236,7 @@ function emitBuildWarnings(run: BuildRun, graph: ModuleGraph, routeFiles: readon
       routeFiles,
       analyses: graph.analyses,
       compliance: run.compliance,
+      consentMaxAge: run.consentMaxAge,
       site: run.site,
     })
     for (const warning of projectWarnings)

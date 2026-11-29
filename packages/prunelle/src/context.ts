@@ -21,6 +21,26 @@ export interface ConsentGateProps {
   children?: PrunelleChild
 }
 
+/** The button and legend texts of `<ConsentBanner>` and `<ConsentPreferences>`, English by default. */
+export interface ConsentTexts {
+  accept?: string | undefined
+  refuse?: string | undefined
+  save?: string | undefined
+  /** Legend of the checkbox list (default: `'Cookies by purpose'`). */
+  legend?: string | undefined
+}
+
+export interface ConsentBannerProps extends ConsentTexts {
+  /** Heading of the banner (default: `'Cookies'`). */
+  title?: string | undefined
+  /** What the cookies are for; by default a sentence listing each category's label. */
+  children?: PrunelleChild
+  /** The cookie or privacy policy page, linked under the text. */
+  policyHref?: string | undefined
+  /** Text of the disclosure holding the checkboxes (default: `'Choose'`). */
+  choose?: string | undefined
+}
+
 export interface CatchProps {
   /** Rendered in place of `children` when they throw; a function gets the error and a `retry` that renders the children again (a no-op on the server). */
   fallback?: PrunelleChild | ((error: unknown, retry: () => void) => PrunelleChild)
@@ -30,6 +50,8 @@ export interface CatchProps {
 export interface ServerContextBridge {
   region(props: RegionProps): PrunelleChild
   consentGate(props: ConsentGateProps): PrunelleChild
+  consentBanner(props: ConsentBannerProps): PrunelleChild
+  consentPreferences(props: ConsentTexts): PrunelleChild
   getContext(key: symbol): { found: true, value: unknown } | undefined
   runWithContext<T>(key: symbol, value: unknown, fn: () => T): T
   nextId(): string | undefined
@@ -81,6 +103,18 @@ export function Region(props: RegionProps): PrunelleChild {
 export function ConsentGate(props: ConsentGateProps): PrunelleChild {
   const bridge = getServerBridge()
   return bridge !== undefined ? bridge.consentGate(props) : (props.fallback ?? null)
+}
+
+/** Asks for consent until the visitor accepts, refuses or picks categories: a zero-JS form posting to the consent endpoint, with Accept and Refuse given the same weight. Server-only. */
+export function ConsentBanner(props: ConsentBannerProps): PrunelleChild {
+  const bridge = getServerBridge()
+  return bridge !== undefined ? bridge.consentBanner(props) : null
+}
+
+/** The visitor's current choice per category, to change or withdraw it as easily as it was given: put it on the cookie policy page or behind a footer link. Server-only. */
+export function ConsentPreferences(props: ConsentTexts): PrunelleChild {
+  const bridge = getServerBridge()
+  return bridge !== undefined ? bridge.consentPreferences(props) : null
 }
 
 export interface Context<T> {

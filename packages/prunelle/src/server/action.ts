@@ -446,6 +446,7 @@ export async function executeAction(
       httpOnly: true,
       sameSite: 'lax',
       maxAge: 60,
+      category: 'essential',
     })
     return new Response(null, { status: 303, headers: { location: back.href } })
   }

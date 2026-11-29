@@ -5,6 +5,7 @@ import type { SessionManager } from './session'
 import type { AuthStore, AuthUser, PasskeyRecord, PasskeySummary } from './store'
 import { safeEqual } from 'prunelle/server'
 import { fromBase64Url, randomToken, sha256Bytes, signPayload, toBase64Url, verifyPayload } from './crypto'
+import { authCookie } from './http'
 import { toPasskeySummary } from './store'
 import { COSE_ALG_EDDSA, COSE_ALG_ES256, COSE_ALG_RS256, coseKeyToJwk, decodeCbor, parseAuthenticatorData, verifyWebAuthnSignature } from './webauthn-crypto'
 
@@ -291,13 +292,7 @@ export function createPasskeyManager<TUser extends AuthUser = AuthUser>(deps: Pa
       ...(userId !== undefined ? { userId } : {}),
       exp,
     }
-    ctx.cookies.set(challengeCookieName, signPayload(secret, payload), {
-      path: '/',
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: isSecureCookie(ctx),
-      maxAge: Math.floor(CHALLENGE_TTL_MS / 1000),
-    })
+    ctx.cookies.set(challengeCookieName, signPayload(secret, payload), authCookie(isSecureCookie(ctx), Math.floor(CHALLENGE_TTL_MS / 1000)))
     return challenge
   }
 

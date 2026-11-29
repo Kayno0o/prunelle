@@ -1,5 +1,7 @@
 // Typed cookie jar for RequestContext (lazy Cookie header parsing, validated & deduplicated Set-Cookie serialization).
 
+import { getAppContext } from '../plugins/context'
+
 export interface CookieOptions {
   path?: string | undefined
   domain?: string | undefined
@@ -8,8 +10,18 @@ export interface CookieOptions {
   httpOnly?: boolean | undefined
   secure?: boolean | undefined
   sameSite?: 'strict' | 'lax' | 'none' | undefined
-  /** Consent category required before setting this cookie (omit or `'essential'` for strictly necessary cookies). */
+  /** Consent category required before setting this cookie, or `'essential'` for a cookie the site cannot work without; omitted, it counts as essential and `prunelle dev` warns. */
   category?: string | undefined
+}
+
+const warnedUncategorized = new Set<string>()
+
+// Once per cookie name and process, in dev only: production has no one to read it.
+function warnUncategorized(name: string): void {
+  if (warnedUncategorized.has(name) || getAppContext()?.dev !== true)
+    return
+  warnedUncategorized.add(name)
+  console.warn(`prunelle: cookie "${name}" was set without a category, so it counts as essential and is set without consent: pass { category: 'essential' } when the site cannot work without it, or its consent category (such as 'analytics') so it waits for the visitor's consent.`)
 }
 
 export interface Cookies {
@@ -110,7 +122,9 @@ export class CookieStore implements Cookies {
   }
 
   set(name: string, value: string, options?: CookieOptions): void {
-    if (options?.category !== undefined && options.category !== 'essential') {
+    if (options?.category === undefined)
+      warnUncategorized(name)
+    else if (options.category !== 'essential') {
       if (this.#isConsentGranted === undefined || !this.#isConsentGranted(options.category))
         return
     }

@@ -5,7 +5,7 @@ import { safeEqual, safeRedirect } from 'prunelle/server'
 import type { OAuthProfile, OAuthProvider } from './oauth'
 import type { AuthStore, AuthUser, PublicUser } from './store'
 import { pkceChallenge, randomToken, signPayload, verifyPayload } from './crypto'
-import { fail, withNoStore } from './http'
+import { authCookie, fail, withNoStore } from './http'
 import { OAUTH_FETCH_TIMEOUT_MS } from './oauth'
 import { normalizeEmail, toPublicUser } from './store'
 
@@ -158,13 +158,7 @@ export function registerOAuthRoutes<TUser extends AuthUser = AuthUser>(deps: OAu
       exp: Date.now() + 10 * 60 * 1000,
     } satisfies OAuthStateCookie)
 
-    ctx.cookies.set(stateCookieName, cookieVal, {
-      path: '/',
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: deps.isSecureCookie(ctx),
-      maxAge: 600,
-    })
+    ctx.cookies.set(stateCookieName, cookieVal, authCookie(deps.isSecureCookie(ctx), 600))
 
     const callbackUrl = callbackUrlFor(ctx, provider)
     const authUrl = new URL(provider.authorizeUrl)

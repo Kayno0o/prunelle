@@ -1,11 +1,16 @@
 // Request parsing and client-address helpers shared by the auth routes.
 
 import type { PluginRouteOptions, ServerPluginAPI } from 'prunelle/config'
-import type { RateLimiter, RequestContext, TrustProxy } from 'prunelle/server'
+import type { CookieOptions, RateLimiter, RequestContext, TrustProxy } from 'prunelle/server'
 import type { AuthFormMessage } from './form-messages'
 import type { RateLimitOptions } from './index'
 import { getClientIp, rateLimitAddress, readStringFields, safeRedirect, wantsJson } from 'prunelle/server'
 import { normalizeEmail } from './store'
+
+/** Every auth cookie: HttpOnly and Lax, and essential, since no one can sign in without it. */
+export function authCookie(secure: boolean, maxAgeSeconds: number): CookieOptions {
+  return { path: '/', httpOnly: true, sameSite: 'lax', secure, maxAge: maxAgeSeconds, category: 'essential' }
+}
 
 export function fail(ctx: RequestContext, status: number, error: string): Response {
   return ctx.json({ ok: false, error }, { status })
