@@ -223,7 +223,7 @@ function devCommand(cwd: string): Commands[string] {
       const port = parsePort(values.port ?? (process.env.PORT || config.port), 3000)
       const hostname = values.host ?? (process.env.HOST || '127.0.0.1')
       const { devSupervisor } = await import('../dev/supervisor')
-      const dev = await failing('dev', async () => devSupervisor({ root, port, hostname, maxRequestBodySize: resolveServerConfig(config, {}).maxRequestBodySize }))
+      const dev = await failing('dev', async () => devSupervisor({ root, port, hostname, maxRequestBodySize: resolveServerConfig(config, {}).maxRequestBodySize, allowedOrigins: [config.site, ...config.trustedOrigins ?? []] }))
       for (const signal of ['SIGINT', 'SIGTERM'] as const)
         process.once(signal, () => void dev.stop().finally(() => process.exit(0)))
       return 0

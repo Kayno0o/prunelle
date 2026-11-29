@@ -1,6 +1,12 @@
 // Dev-only surfaces (the CMS write routes, the mail outbox, open-editor) must not reach production or another site.
 
-import { afterEach, describe, expect, it } from 'bun:test'
+import { afterAll, afterEach, describe, expect, it } from 'bun:test'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createDevHostCheck } from '../src/dev/host-check'
+import { devServer } from '../src/dev/index'
+import { devSupervisor } from '../src/dev/supervisor'
 import { createServerFromEmbedded, devFromEnv } from '../src/server/index'
 
 const emptyApp = { manifest: { runtimeScript: undefined, styles: [], routes: [], actions: [], islands: {}, assets: [], publicFiles: [] }, modules: {}, assets: {} }
@@ -36,5 +42,68 @@ describe('PRUNELLE_DEV', () => {
     process.env.PRUNELLE_DEV = '1'
     const app = await createServerFromEmbedded({ ...emptyApp, dev: false })
     await app.dispose?.()
+  })
+})
+
+describe('the dev server Host check', () => {
+  const tempDirs: string[] = []
+  afterAll(() => {
+    for (const d of tempDirs)
+      rmSync(d, { recursive: true, force: true })
+  })
+  const appDir = (): string => {
+    const dir = mkdtempSync(join(tmpdir(), 'prunelle-dev-host-'))
+    tempDirs.push(dir)
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>home</h1> }\n')
+    writeFileSync(join(dir, 'prunelle.config.ts'), 'export default { site: \'https://dev.example.com\', trustedOrigins: [\'https://tunnel.example.net:8443\'] }\n')
+    return dir
+  }
+  const statusFor = async (url: string, host: string, path = '/'): Promise<number> => (await fetch(`${url}${path}`, { headers: { host } })).status
+
+  it('answers loopback names, IP addresses and the site and trustedOrigins hosts, and refuses any other Host with 421', async () => {
+    const dev = await devServer({ root: appDir(), port: 0 })
+    try {
+      const port = new URL(dev.url).port
+      expect(await statusFor(dev.url, `localhost:${port}`)).toBe(200)
+      expect(await statusFor(dev.url, `127.0.0.1:${port}`)).toBe(200)
+      expect(await statusFor(dev.url, `[::1]:${port}`)).toBe(200)
+      expect(await statusFor(dev.url, `app.localhost:${port}`)).toBe(200)
+      expect(await statusFor(dev.url, `192.168.1.20:${port}`)).toBe(200)
+      expect(await statusFor(dev.url, 'dev.example.com')).toBe(200)
+      expect(await statusFor(dev.url, 'tunnel.example.net:8443')).toBe(200)
+      const refused = await fetch(`${dev.url}/`, { headers: { host: `rebind.example:${port}` } })
+      expect(refused.status).toBe(421)
+      expect(await refused.text()).toStartWith('prunelle dev: refused Host "rebind.example"')
+      expect(await statusFor(dev.url, `localhost.rebind.example:${port}`)).toBe(421)
+      expect(await statusFor(dev.url, `rebind.example:${port}`, '/_pru/dev-events')).toBe(421)
+      expect(await statusFor(dev.url, `rebind.example:${port}`, '/_pru/open-editor?src=/etc/passwd')).toBe(421)
+    }
+    finally {
+      await dev.stop()
+    }
+  })
+
+  it('answers the name given to --host and any IPv6 address, but not every name when bound to all interfaces', () => {
+    const request = (host: string) => new Request('http://localhost/', { headers: { host } })
+    expect(createDevHostCheck('mybox.lan', [])(request('mybox.lan:3000'))).toBeUndefined()
+    expect(createDevHostCheck('::', [])(request('[fd00::5]:3000'))).toBeUndefined()
+    expect(createDevHostCheck('0.0.0.0', [])(request('mybox.lan:3000'))?.status).toBe(421)
+    expect(createDevHostCheck(undefined, [undefined, 'not a url'])(request('mybox.lan:3000'))?.status).toBe(421)
+    expect(createDevHostCheck(undefined, [])(request(''))?.status).toBe(421)
+  })
+
+  it('applies the same check in the supervisor prunelle dev runs', async () => {
+    const dev = await devSupervisor({ root: appDir(), port: 0, allowedOrigins: ['https://dev.example.com'] })
+    try {
+      const port = new URL(dev.url).port
+      expect(await statusFor(dev.url, `localhost:${port}`)).toBe(200)
+      expect(await statusFor(dev.url, 'dev.example.com')).toBe(200)
+      expect(await statusFor(dev.url, `rebind.example:${port}`)).toBe(421)
+      expect(await statusFor(dev.url, `rebind.example:${port}`, '/_pru/dev-events')).toBe(421)
+    }
+    finally {
+      await dev.stop()
+    }
   })
 })

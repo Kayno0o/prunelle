@@ -15,6 +15,7 @@ import { DEFAULT_MAX_REQUEST_BODY_SIZE } from '../server/http'
 import { createServer } from '../server/index'
 import { createDevRuntimeErrorSink, recordDevBuildError } from './error-log'
 import { createModuleStore } from './modules'
+import { createDevHostCheck } from './host-check'
 import { handleOpenEditorRequest } from './open-editor'
 import { DEV_CLIENT_IP_HEADER } from './protocol'
 import { createRebuildQueue } from './queue'
@@ -73,12 +74,16 @@ async function handleAppFetch(
   state: {
     root: string
     unix: string | undefined
+    checkHost: ((request: Request) => Response | undefined) | undefined
     hub: ReturnType<typeof createReloadHub> | undefined
     reloadAssets: ReturnType<typeof makeDevReloadAssets>
     lastError: string | undefined
     app: PrunelleApp | undefined
   },
 ): Promise<Response> {
+  const refused = state.checkHost?.(request)
+  if (refused !== undefined)
+    return refused
   const { pathname } = new URL(request.url)
   if (state.hub !== undefined && pathname === state.reloadAssets.eventsPath) {
     srv.timeout(request, 0)
@@ -219,11 +224,13 @@ export async function devServer(options: DevServerOptions): Promise<{
   }
 
   const runtimeCfg = resolveServerConfig(initialCfg, { maxRequestBodySize: options.maxRequestBodySize })
+  // Behind the supervisor's socket, the supervisor has checked the Host already.
+  const checkHost = options.unix === undefined ? createDevHostCheck(options.hostname, [initialCfg.site, ...initialCfg.trustedOrigins ?? []]) : undefined
   const { server, url } = startDevHttpServer(
     options,
     runtimeCfg.maxRequestBodySize ?? DEFAULT_MAX_REQUEST_BODY_SIZE,
     initialCfg.port,
-    (request, srv) => handleAppFetch(request, srv, { root, unix: options.unix, hub, reloadAssets, lastError, app: current?.app }),
+    (request, srv) => handleAppFetch(request, srv, { root, unix: options.unix, checkHost, hub, reloadAssets, lastError, app: current?.app }),
   )
   let stopPromise: Promise<void> | undefined
 

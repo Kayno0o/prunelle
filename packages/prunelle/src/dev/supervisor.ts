@@ -7,6 +7,7 @@ import { existsSync, mkdtempSync, rmSync, watch } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { recordDevCrashError } from './error-log'
+import { createDevHostCheck } from './host-check'
 import { DEV_CHILD_ENV, DEV_CLIENT_IP_HEADER } from './protocol'
 import { buildErrorResponse, createReloadHub, makeDevReloadAssets } from './reload'
 
@@ -18,6 +19,8 @@ export interface DevSupervisorOptions {
   maxRequestBodySize?: number | undefined
   /** The app process is replaced once its RSS passes this after a rebuild. */
   maxRssMb?: number | undefined
+  /** Origins besides loopback and IP addresses the server answers under: the config's `site` and `trustedOrigins`. */
+  allowedOrigins?: readonly (string | undefined)[] | undefined
 }
 
 interface Child {
@@ -140,12 +143,16 @@ export async function devSupervisor(options: DevSupervisorOptions): Promise<{ ur
   ready = spawnChild()
   await ready
 
+  const checkHost = createDevHostCheck(options.hostname, options.allowedOrigins ?? [])
   const server = Bun.serve({
     port: options.port ?? 3000,
     hostname: options.hostname ?? '127.0.0.1',
     idleTimeout: 30,
     maxRequestBodySize: options.maxRequestBodySize ?? DEFAULT_SUPERVISOR_MAX_BODY,
     async fetch(request, srv) {
+      const refused = checkHost(request)
+      if (refused !== undefined)
+        return refused
       const url = new URL(request.url)
       if (url.pathname === reloadAssets.eventsPath) {
         srv.timeout(request, 0)
