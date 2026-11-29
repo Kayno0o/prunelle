@@ -79,7 +79,7 @@ When a new build lands, a running `prunelle start` loads it in-process without r
 
 To keep deferred island chunks working for pages loaded right before a deploy, each build carries forward dropped hashed client files from the previous build (via hard links, or copies if unsupported) for one deploy cycle before removing them.
 
-Prunelle marks its build directory with `.prunelle-output` and refuses to overwrite an `outDir` containing unrecognized files, preventing a mistyped `outDir` from wiping unrelated data.
+Prunelle marks its build directory with `.prunelle-output` and refuses to overwrite an `outDir` containing unrecognized files, preventing a mistyped `outDir` from wiping unrelated data. An existing folder without the marker is replaced only when it is empty or looks like an older prunelle build (a `manifest.json` beside a `server/` folder, or a `_pru/` or `_kay/` folder). A folder that merely holds a subfolder named like a custom `assetPrefix` (`docs/assets/` with `assetPrefix: '/assets'`) is refused, so delete it or pick another `outDir`. An `outDir` inside `publicDir` is refused at build as well, because the server bundle would be served as public files: set it outside `public/`, for example `dist`.
 
 ## Static HTML export (`prunelle build --static`)
 
