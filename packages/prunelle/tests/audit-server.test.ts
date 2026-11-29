@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { brotliCompressSync, gzipSync } from 'node:zlib'
 import { build } from '../src/build/index'
 import { devServer } from '../src/dev/index'
+import { createAppContext, getAppContext, importWithAppContext, runWithAppContext } from '../src/plugins/context'
 import {
   CompressionCache,
   createServer,
@@ -1665,5 +1666,80 @@ describe('#281 ctx.redirect origin and scheme hardening', () => {
     const { ctx } = makeRequestContext(proxied, {}, { trustProxy: true })
     expect(ctx.redirect('https://app.example.com/home').headers.get('location')).toBe('https://app.example.com/home')
     expect(() => ctx.redirect('http://internal:3000/home')).toThrow('leaves https://app.example.com')
+  })
+})
+
+describe('#200 importWithAppContext concurrency and nesting', () => {
+  const mkCtx = (root: string, nodeEnv: string) =>
+    createAppContext({ root, outDir: `${root}/dist`, publicDir: `${root}/public`, assetPrefix: '/_pru', dev: false, nodeEnv })
+
+  it('serializes concurrent out-of-order calls and leaves getAppContext() undefined afterward', async () => {
+    const ctxA = mkCtx('/app-a', 'production')
+    const ctxB = mkCtx('/app-b', 'development')
+    const seen: string[] = []
+    const [resA, resB] = await Promise.all([
+      importWithAppContext(ctxA, async () => {
+        await Bun.sleep(5)
+        seen.push(`a:${getAppContext()?.root}`)
+        return 'A'
+      }),
+      importWithAppContext(ctxB, async () => {
+        await Bun.sleep(25)
+        seen.push(`b:${getAppContext()?.root}`)
+        return 'B'
+      }),
+    ])
+    expect(resA).toBe('A')
+    expect(resB).toBe('B')
+    expect(seen).toEqual(['a:/app-a', 'b:/app-b'])
+    expect(getAppContext()).toBeUndefined()
+  })
+
+  it('allows nested importWithAppContext without deadlocking and restores outer context', async () => {
+    const outer = mkCtx('/outer', 'production')
+    const inner = mkCtx('/inner', 'development')
+    const order: (string | undefined)[] = []
+    await importWithAppContext(outer, async () => {
+      order.push(getAppContext()?.root)
+      await importWithAppContext(inner, async () => {
+        await Bun.sleep(5)
+        order.push(getAppContext()?.root)
+      })
+      order.push(getAppContext()?.root)
+    })
+    expect(order).toEqual(['/outer', '/inner', '/outer'])
+    expect(getAppContext()).toBeUndefined()
+  })
+
+  it('recovers when a queued import throws and isolates concurrent calls inside runWithAppContext', async () => {
+    const ctxA = mkCtx('/fail-a', 'production')
+    const ctxB = mkCtx('/ok-b', 'development')
+    const [r1, r2] = await Promise.allSettled([
+      importWithAppContext(ctxA, async () => {
+        await Bun.sleep(5)
+        throw new Error('boom')
+      }),
+      importWithAppContext(ctxB, async () => {
+        await Bun.sleep(10)
+        return getAppContext()?.root
+      }),
+    ])
+    expect(r1.status).toBe('rejected')
+    expect(r2).toEqual({ status: 'fulfilled', value: '/ok-b' })
+    expect(getAppContext()).toBeUndefined()
+
+    const parent = mkCtx('/parent', 'test')
+    const roots = await runWithAppContext(parent, () => Promise.all([
+      importWithAppContext(ctxA, async () => {
+        await Bun.sleep(5)
+        return getAppContext()?.root
+      }),
+      importWithAppContext(ctxB, async () => {
+        await Bun.sleep(15)
+        return getAppContext()?.root
+      }),
+    ]))
+    expect(roots).toEqual(['/fail-a', '/ok-b'])
+    expect(getAppContext()).toBeUndefined()
   })
 })

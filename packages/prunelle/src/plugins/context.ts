@@ -62,20 +62,48 @@ export function runWithAppContext<T>(ctx: AppRuntimeContext, fn: () => T): T {
 }
 
 // Bun does not carry an AsyncLocalStorage store into the top level of a module imported inside `run()` (1.4.5), so the context of a config being imported is also kept here.
-let importing: AppRuntimeContext | undefined
+// Shared on `globalThis` alongside `appStorage` so dual module instances coordinate, and serialized across non-nested calls so out-of-order imports cannot leak `current`.
+interface ImportFallbackState {
+  current: AppRuntimeContext | undefined
+  tail: Promise<void>
+  inImport: AsyncLocalStorage<boolean>
+}
+
+const IMPORT_STATE_KEY = Symbol.for('pru.app.importState')
+const importState: ImportFallbackState = (
+  (globalThis as Record<symbol, ImportFallbackState | undefined>)[IMPORT_STATE_KEY]
+    ??= { current: undefined, tail: Promise.resolve(), inImport: new AsyncLocalStorage<boolean>() }
+)
+
+async function runImporting<T>(ctx: AppRuntimeContext, load: () => Promise<T>): Promise<T> {
+  const outer = importState.current
+  importState.current = ctx
+  try {
+    return await importState.inImport.run(true, () => runWithAppContext(ctx, load))
+  }
+  finally {
+    importState.current = outer
+  }
+}
 
 /** Imports with `ctx` as the app context, the imported modules' top-level code included. */
 export async function importWithAppContext<T>(ctx: AppRuntimeContext, load: () => Promise<T>): Promise<T> {
-  const outer = importing
-  importing = ctx
+  if (importState.inImport.getStore() === true)
+    return runImporting(ctx, load)
+  const prev = importState.tail
+  let release!: () => void
+  importState.tail = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await prev
   try {
-    return await runWithAppContext(ctx, load)
+    return await runImporting(ctx, load)
   }
   finally {
-    importing = outer
+    release()
   }
 }
 
 export function getAppContext(): AppRuntimeContext | undefined {
-  return appStorage.getStore() ?? importing
+  return appStorage.getStore() ?? importState.current
 }
