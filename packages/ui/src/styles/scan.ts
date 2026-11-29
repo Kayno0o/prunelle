@@ -9,7 +9,13 @@ import { UI_COMPONENT_PARTS, UI_EXPORT_TO_PARTS } from './split'
 const PART_SET = new Set<string>(UI_COMPONENT_PARTS)
 const UI_SRC_DIR = resolve(import.meta.dir, '..')
 
-const IMPORT_EXPORT_RE = /\b(?:import\b\s*((?!type\b)[A-Za-z_$][\w$]*(?:\s*,\s*(?:\*\s+as\s+[A-Za-z_$][\w$]*|\{[^{}]*\}))?|\*\s+as\s+[A-Za-z_$][\w$]*|\{[^{}]*\})|export\b\s*(\*(?:\s+as\s+[A-Za-z_$][\w$]*)?|\{[^{}]*\}))\s*\bfrom\s*['"]([^'"]+)['"]/g
+const COMMENT_SRC = '//[^\\n]*|/\\*[\\s\\S]*?\\*/'
+const WS_SRC = `(?:\\s|${COMMENT_SRC})*`
+const NAMED_LIST_SRC = `\\{(?:[^/{}]|${COMMENT_SRC}|/(?![/*]))*\\}`
+const IMPORT_EXPORT_RE = new RegExp(
+  `\\b(?:import\\b${WS_SRC}((?!type\\b)[A-Za-z_$][\\w$]*(?:${WS_SRC},${WS_SRC}(?:\\*${WS_SRC}as${WS_SRC}[A-Za-z_$][\\w$]*|${NAMED_LIST_SRC}))?|\\*${WS_SRC}as${WS_SRC}[A-Za-z_$][\\w$]*|${NAMED_LIST_SRC})|export\\b${WS_SRC}(\\*(?:${WS_SRC}as${WS_SRC}[A-Za-z_$][\\w$]*)?|${NAMED_LIST_SRC}))${WS_SRC}\\bfrom${WS_SRC}['"]([^'"]+)['"]`,
+  'g',
+)
 const NAMED_LIST_RE = /\{([\s\S]*?)\}/
 const NAMESPACE_RE = /^\s*\*(?:\s+as\s+[A-Za-z_$][\w$]*)?\s*$|,\s*\*\s+as\s+[A-Za-z_$][\w$]*/
 const COMMENT_RE = /\/\/[^\n]*|\/\*[\s\S]*?\*\//g
@@ -69,7 +75,7 @@ function scanSingleFile(file: string): FileUiScan {
   let all = false
 
   for (const match of code.matchAll(IMPORT_EXPORT_RE)) {
-    const clause = (match[1] ?? match[2])!
+    const clause = ((match[1] ?? match[2])!).replace(COMMENT_RE, ' ')
     const source = match[3]!
     const fromPrunelle = source === 'prunelle'
     if (!fromPrunelle && !isUiImportSource(source))
@@ -80,7 +86,7 @@ function scanSingleFile(file: string): FileUiScan {
     }
     const named = NAMED_LIST_RE.exec(clause)
     if (named !== null) {
-      for (const rawSpec of named[1]!.replace(COMMENT_RE, '').split(',')) {
+      for (const rawSpec of named[1]!.split(',')) {
         const spec = rawSpec.trim()
         if (spec === '' || /^type\s+/.test(spec))
           continue

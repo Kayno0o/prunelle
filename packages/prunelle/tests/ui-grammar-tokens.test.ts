@@ -120,6 +120,26 @@ describe('#32 @prunellejs/ui tokenized grammars, single focus ring & per-compone
     }
   })
 
+  it('strips line and block comments inside and around import lists (#191)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'prunelle-ui-comments-'))
+    try {
+      const file = (name: string, code: string) => {
+        writeFileSync(join(dir, name), code)
+        return join(dir, name)
+      }
+      const scan = createUiPartScanner()
+      expect([...scan([file('line.tsx', `import {\n  Toaster // the toasts\n} from '@prunellejs/ui'\n`)])]).toEqual(['toast'])
+      expect([...scan([file('block.tsx', `import {\n  Toaster /* the toasts */,\n  /* lead */ Button\n} from '@prunellejs/ui'\n`)])].sort()).toEqual(['button', 'toast'])
+      expect([...scan([file('braces-line.tsx', `import {\n  // { toasts }\n  Toaster\n} from '@prunellejs/ui'\n`)])]).toEqual(['toast'])
+      expect([...scan([file('braces-block.tsx', `import {\n  Toaster /* { toast } */,\n  Card\n} from '@prunellejs/ui'\n`)])].sort()).toEqual(['card', 'toast'])
+      expect([...scan([file('adjacent-block.tsx', `import {\n  Toaster/*alias*/as T,\n  type/*kind*/ButtonProps,\n  Badge\n} from '@prunellejs/ui'\n`)])].sort()).toEqual(['badge', 'toast'])
+      expect([...scan([file('around.tsx', `import /* ui */ { Toaster } /* from ui */ from '@prunellejs/ui'\n`)])]).toEqual(['toast'])
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('maps every UI component export to valid UI_COMPONENT_PARTS including transitive dependencies', () => {
     const valid = new Set<string>(UI_COMPONENT_PARTS)
     for (const [exportName, parts] of Object.entries(UI_EXPORT_TO_PARTS)) {
