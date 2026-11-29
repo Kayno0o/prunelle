@@ -98,13 +98,16 @@ async function signUpPendingVerification<TUser extends AuthUser>(
   ctx: RequestContext,
   input: { email: string, password: string, name: string | undefined, redirectTarget: string },
 ): Promise<Response> {
-  const { store, sessions, messages, hasMailTransport, mailedLinkOrigin, createUser, issueLink } = deps
+  const { limits, store, sessions, messages, hasMailTransport, mailedLinkOrigin, createUser, issueLink } = deps
   const { email, password, name, redirectTarget } = input
   const linkOrigin = mailedLinkOrigin(ctx.url)
   if (hasMailTransport && linkOrigin === undefined) {
     console.error(`[prunelle/auth] refusing to mail a verification link for host ${ctx.url.host}: set the auth \`site\` option to the public origin`)
     return fail(ctx, 500, 'Verification links are not configured')
   }
+  const limited = limits.limitMail(ctx, email)
+  if (limited)
+    return limited
 
   const existing = await sessions.observeAsync(store.getUserByEmail(email))
   if (existing) {
@@ -213,7 +216,7 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
     })
   })
 
-  authRoute('POST', '/signup', { limit: 'signup', mailLimit: 'signup', readBody: true }, async (ctx, body) => {
+  authRoute('POST', '/signup', { limit: 'signup', readBody: true }, async (ctx, body) => {
     const email = normalizeEmail(body.email ?? '')
     const password = body.password ?? ''
     const name = body.name?.trim() || undefined
@@ -298,7 +301,7 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
     return ctx.redirect(safeRedirect(ctx.url.searchParams.get('redirect'), defaultRedirect), 303)
   })
 
-  authRoute('POST', '/magic-link', { limit: 'magic', mailLimit: 'magic', readBody: true }, async (ctx, body) => {
+  authRoute('POST', '/magic-link', { limit: 'magic', readBody: true }, async (ctx, body) => {
     const email = normalizeEmail(body.email ?? '')
     if (!isValidEmail(email))
       return fail(ctx, 400, 'Please enter a valid email address')
@@ -308,6 +311,9 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
       console.error(`[prunelle/auth] refusing to mail a sign-in link for host ${ctx.url.host}: set the auth \`site\` option to the public origin`)
       return fail(ctx, 500, 'Sign-in links are not configured')
     }
+    const limited = limits.limitMail(ctx, email)
+    if (limited)
+      return limited
     await sendMagicLink(email, linkOrigin, body.redirect ?? body.next)
     return ctx.json({ ok: true, message: 'If that address can sign in, a link has been sent.' })
   })

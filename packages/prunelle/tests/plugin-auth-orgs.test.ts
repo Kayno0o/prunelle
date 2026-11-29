@@ -320,4 +320,47 @@ describe('@prunellejs/auth — Organizations, Invitations & Org-Scoped Guards (#
       auth.dispose()
     }
   })
+
+  test('unauthenticated org invites do not exhaust mailLimit, and mailLimit is shared across mail routes (#198)', async () => {
+    const appDir = join(TMP, 'orgs-invite-limit-198')
+    mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
+    writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+    const auth = createAuth({
+      secret: 'orgs-invite-198-secret-at-least-32-bytes!!',
+      requireEmailVerification: true,
+      rateLimit: { max: 100, mailsPerAddress: 3 },
+      sendMail() {},
+    })
+    const app = await testApp({ root: appDir, plugins: [auth] })
+    try {
+      await auth.createUser({ email: 'admin@example.com', password: 'strong-password-admin-123', emailVerified: true })
+      const cookie = extractCookie(await app.post('/auth/signin', { email: 'admin@example.com', password: 'strong-password-admin-123' }), 'pru_session')!
+      app.clearCookies()
+      const authHeaders = { cookie, 'accept': 'application/json', 'content-type': 'application/json', 'origin': 'http://localhost' }
+      const anonHeaders = { 'accept': 'application/json', 'content-type': 'application/json', 'origin': 'http://localhost' }
+      const { org } = await (await app.fetch('/auth/orgs', { method: 'POST', headers: authHeaders, body: JSON.stringify({ name: 'Beta' }) })).json() as { org: { id: string } }
+
+      // 3 unauthenticated org invites for victim@example.com must return 401 and NOT burn mail quota
+      for (let i = 0; i < 3; i++) {
+        const res = await app.fetch('/auth/orgs/invite', { method: 'POST', headers: anonHeaders, body: JSON.stringify({ orgId: org.id, email: 'victim@example.com', role: 'member' }) })
+        expect(res.status).toBe(401)
+      }
+
+      // Legitimate admin can still invite victim@example.com (1/3)
+      const inviteRes = await app.fetch('/auth/orgs/invite', { method: 'POST', headers: authHeaders, body: JSON.stringify({ orgId: org.id, email: 'victim@example.com', role: 'member' }) })
+      expect(inviteRes.status).toBe(201)
+
+      // Combined cap across auth mail routes: 1 org invite + 1 magic-link + 1 signup = 3; 4th is 429
+      const magicRes = await app.post('/auth/magic-link', { email: 'victim@example.com' })
+      expect(magicRes.status).toBe(200)
+      const signupRes = await app.post('/auth/signup', { email: 'victim@example.com', password: 'valid-password-123' })
+      expect(signupRes.status).toBe(202)
+      const fourthRes = await app.post('/auth/magic-link', { email: 'victim@example.com' })
+      expect(fourthRes.status).toBe(429)
+    }
+    finally {
+      await app.dispose()
+      auth.dispose()
+    }
+  })
 })

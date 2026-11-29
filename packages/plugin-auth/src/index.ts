@@ -522,7 +522,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
     })
     registerTotpRoutes({ authRoute, store, sessions, totp, basePath, defaultRedirect, messages })
     registerPasskeyRoutes({ authRoute, store, sessions, passkeys, totp, defaultRedirect, requireEmailVerification })
-    registerOrgRoutes({ authRoute, sessions, orgs, defaultRedirect, hasMailTransport, mailedLinkOrigin })
+    registerOrgRoutes({ authRoute, limits: authLimitsObj, sessions, orgs, defaultRedirect, hasMailTransport, mailedLinkOrigin })
     registerAccountRoutes({ authRoute, sessions, account, clearPendingCookie: ctx => totp.clearPendingCookie(ctx) })
     registerOAuthRoutes({
       route: (method, path, handler) => api.route(method, path, handler),

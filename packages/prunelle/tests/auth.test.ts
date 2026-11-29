@@ -707,4 +707,47 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
       auth.dispose()
     }
   })
+
+  test('mailLimit runs only after validation and skips signup when requireEmailVerification is false (#198)', async () => {
+    const appDir = join(TMP, 'issue198-signup-mail-limit')
+    mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
+    writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+
+    // 1. Invalid signups (short password) must not burn the mail quota
+    const auth1 = createAuth({
+      secret: 'issue198-validation-secret-32-bytes!!',
+      requireEmailVerification: true,
+      rateLimit: { max: 100, mailsPerAddress: 3 },
+      sendMail() {},
+    })
+    try {
+      const app1 = await testApp({ root: appDir, plugins: [auth1] })
+      for (let i = 0; i < 3; i++) {
+        const bad = await app1.post('/auth/signup', { email: 'fresh@example.com', password: 'short' })
+        expect(bad.status).toBe(400)
+      }
+      const good = await app1.post('/auth/signup', { email: 'fresh@example.com', password: 'valid-password-123' })
+      expect(good.status).toBe(202)
+    }
+    finally {
+      auth1.dispose()
+    }
+
+    // 2. requireEmailVerification: false never enforces mailLimit on signup
+    const auth2 = createAuth({
+      secret: 'issue198-no-verify-secret-32-bytes!!!',
+      requireEmailVerification: false,
+      rateLimit: { max: 100, mailsPerAddress: 2 },
+    })
+    try {
+      const app2 = await testApp({ root: appDir, prebuilt: true, plugins: [auth2] })
+      expect((await app2.post('/auth/signup', { email: 'noverify@example.com', password: 'valid-password-123' })).status).toBe(201)
+      expect((await app2.post('/auth/signup', { email: 'noverify@example.com', password: 'valid-password-123' })).status).toBe(409)
+      expect((await app2.post('/auth/signup', { email: 'noverify@example.com', password: 'valid-password-123' })).status).toBe(409)
+      expect((await app2.post('/auth/signup', { email: 'noverify@example.com', password: 'valid-password-123' })).status).toBe(409)
+    }
+    finally {
+      auth2.dispose()
+    }
+  })
 })

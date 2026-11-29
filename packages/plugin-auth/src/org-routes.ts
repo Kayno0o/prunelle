@@ -1,15 +1,17 @@
 // HTTP routes for organizations: create, invite, accept invitation, update member role, remove/leave member.
 
 import type { RequestContext } from 'prunelle/server'
-import type { AuthRouteRegistrar } from './http'
+import type { AuthLimits, AuthRouteRegistrar } from './http'
 import type { OrgError, OrgManager } from './orgs'
 import type { SessionManager } from './session'
 import type { AuthUser, Organization } from './store'
 import { safeRedirect, wantsJson } from 'prunelle/server'
-import { fail, linkConfirmPage } from './http'
+import { fail, isValidEmail, linkConfirmPage } from './http'
+import { normalizeEmail } from './store'
 
 export interface OrgRoutesDeps<TUser extends AuthUser = AuthUser> {
   authRoute: AuthRouteRegistrar
+  limits: AuthLimits
   sessions: SessionManager<TUser>
   orgs: OrgManager
   defaultRedirect: string
@@ -107,7 +109,7 @@ function registerOrgMemberRoutes<TUser extends AuthUser>(
 }
 
 export function registerOrgRoutes<TUser extends AuthUser = AuthUser>(deps: OrgRoutesDeps<TUser>): void {
-  const { authRoute, sessions, orgs, defaultRedirect, hasMailTransport, mailedLinkOrigin } = deps
+  const { authRoute, limits, sessions, orgs, defaultRedirect, hasMailTransport, mailedLinkOrigin } = deps
 
   async function resolveOrgParam(body: Record<string, string>): Promise<Organization | undefined> {
     const ref = (body.orgId ?? body.org ?? body.slug ?? '').trim()
@@ -132,7 +134,7 @@ export function registerOrgRoutes<TUser extends AuthUser = AuthUser>(deps: OrgRo
     }
   })
 
-  authRoute('POST', '/orgs/invite', { limit: 'orgs-invite', mailLimit: 'orgs-invite', readBody: true }, async (ctx, body) => {
+  authRoute('POST', '/orgs/invite', { limit: 'orgs-invite', readBody: true }, async (ctx, body) => {
     const resolved = await sessions.resolve(ctx)
     if (!resolved)
       return fail(ctx, 401, 'Authentication required')
@@ -149,16 +151,24 @@ export function registerOrgRoutes<TUser extends AuthUser = AuthUser>(deps: OrgRo
     if (role === 'owner' && caller.role !== 'owner')
       return fail(ctx, 403, 'Only organization owners can invite another owner')
 
+    const email = normalizeEmail(body.email ?? '')
+    if (!isValidEmail(email))
+      return fail(ctx, 400, 'prunelle: please enter a valid email address')
+
     const linkOrigin = mailedLinkOrigin(ctx.url)
     if (hasMailTransport && linkOrigin === undefined) {
       console.error(`[prunelle/auth] refusing to mail an organization invite for host ${ctx.url.host}: set the auth \`site\` option to the public origin`)
       return fail(ctx, 500, 'Invitation links are not configured')
     }
 
+    const limited = limits.limitMail(ctx, email)
+    if (limited)
+      return limited
+
     const redirectTarget = safeRedirect(body.redirect ?? body.next, defaultRedirect)
     try {
       const { invitation } = await orgs.inviteToOrg(org.id, {
-        email: body.email ?? '',
+        email,
         role,
         invitedBy: resolved.user.id,
         origin: linkOrigin,

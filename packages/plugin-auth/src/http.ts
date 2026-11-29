@@ -96,7 +96,7 @@ export async function parseJsonBody(ctx: RequestContext): Promise<Record<string,
 export type AuthRouteRegistrar = (
   method: 'GET' | 'POST',
   path: string,
-  routeCfg: { limit?: string, mailLimit?: string, readBody?: boolean },
+  routeCfg: { limit?: string, readBody?: boolean },
   handler: (ctx: RequestContext, body: Record<string, string>) => Response | Promise<Response>,
 ) => void
 
@@ -120,11 +120,6 @@ export function createAuthRouteRegistrar(
           return withNoStore(parsed)
         body = parsed
       }
-      if (routeCfg.mailLimit !== undefined) {
-        const limited = limits.limitMail(ctx, routeCfg.mailLimit, body.email)
-        if (limited)
-          return withNoStore(limited)
-      }
       return withNoStore(await handler(ctx, body))
     }, method === 'POST' ? authRouteOpts : undefined)
   }
@@ -146,8 +141,8 @@ export function resolveClientIp(ctx: RequestContext, trustProxy: TrustProxy): st
 export interface AuthLimits {
   /** The 429 to answer when this address is past the limit of `scope`, else `undefined`. */
   limitIp: (ctx: RequestContext, scope: string) => Response | undefined
-  /** The same per email across addresses, at the mail limit, for the forms that mail it; nothing is counted without an email. */
-  limitMail: (ctx: RequestContext, scope: string, email: string | undefined) => Response | undefined
+  /** The same per normalized email across addresses and mail routes, at the mail limit; nothing is counted without an email. */
+  limitMail: (ctx: RequestContext, email: string | undefined) => Response | undefined
   /** The 429 to answer, before the password is checked, when this account is past its wrong passwords across addresses. */
   refuseLockedAccount: (ctx: RequestContext, email: string) => Response | undefined
   /** Counts a wrong password against the account. */
@@ -181,9 +176,9 @@ function tooMany(ctx: RequestContext, retryAfter: number): Response | undefined 
 export function authLimits(limiters: AuthLimiters | undefined, getTrustProxy: () => TrustProxy): AuthLimits {
   return {
     limitIp: (ctx, scope) => tooMany(ctx, limiters?.attempts.hit(`${scope}:ip:${rateLimitAddress(resolveClientIp(ctx, getTrustProxy()))}`) ?? 0),
-    limitMail(ctx, scope, email) {
+    limitMail(ctx, email) {
       const normalized = normalizeEmail(email ?? '')
-      return normalized ? tooMany(ctx, limiters?.mails.hit(`${scope}:${normalized}`) ?? 0) : undefined
+      return normalized ? tooMany(ctx, limiters?.mails.hit(normalized) ?? 0) : undefined
     },
     refuseLockedAccount: (ctx, email) => tooMany(ctx, email ? limiters?.failures.peek(`signin:${email}`) ?? 0 : 0),
     countFailedSignin(email) {

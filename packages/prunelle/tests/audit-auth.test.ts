@@ -437,12 +437,12 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
         expect(m2.status).toBe(200)
         expect(m3.status).toBe(429)
 
-        // Sign-up: distinct IPs, same email -> blocked on 3rd attempt
-        const u1 = await app.post('/auth/signup', { email: 'Dup@Example.com', password: 'short' }, { 'x-forwarded-for': '10.2.0.1' })
-        const u2 = await app.post('/auth/signup', { email: 'dup@example.com', password: 'short' }, { 'x-forwarded-for': '10.2.0.2' })
-        const u3 = await app.post('/auth/signup', { email: 'dup@example.com', password: 'short' }, { 'x-forwarded-for': '10.2.0.3' })
-        expect(u1.status).toBe(400)
-        expect(u2.status).toBe(400)
+        // Sign-up: distinct IPs, same email -> blocked on 3rd valid attempt
+        const u1 = await app.post('/auth/signup', { email: 'Dup@Example.com', password: 'password1234' }, { 'x-forwarded-for': '10.2.0.1' })
+        const u2 = await app.post('/auth/signup', { email: 'dup@example.com', password: 'password1234' }, { 'x-forwarded-for': '10.2.0.2' })
+        const u3 = await app.post('/auth/signup', { email: 'dup@example.com', password: 'password1234' }, { 'x-forwarded-for': '10.2.0.3' })
+        expect(u1.status).toBe(202)
+        expect(u2.status).toBe(202)
         expect(u3.status).toBe(429)
 
         // Reverse-proxy Origin verification works when trustProxy: true
