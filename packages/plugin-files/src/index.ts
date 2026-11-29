@@ -6,7 +6,7 @@ import type { FileInput, FileMetadata, Files, FilesOptions, FileStore, PutFileOp
 import { createHash, randomBytes } from 'node:crypto'
 import { definePlugin } from 'prunelle/config'
 import { nodeEnv } from 'prunelle/server'
-import { encodeKeySegments, normalizeBasePath, normalizeFileKey, normalizeFilePrefix, parseTtlSeconds, sanitizeFilenameStem, signFileUrl, verifyFileSignature } from './keys'
+import { encodeKeySegments, formatAttachmentDisposition, normalizeBasePath, normalizeFileKey, normalizeFilePrefix, parseTtlSeconds, sanitizeFilenameStem, signFileUrl, verifyFileSignature } from './keys'
 import { DEFAULT_ALLOWED_MIMES, extensionForMime, mimeMatchesAllowlist, sniffMime } from './sniff'
 import { memoryFiles } from './stores'
 import { FilesError } from './types'
@@ -68,12 +68,6 @@ function etagMatches(ifNoneMatch: string | null, quotedEtag: string): boolean {
       return true
   }
   return false
-}
-
-function safeDownloadFilename(key: string): string {
-  const base = key.split('/').pop() ?? 'download'
-  const cleaned = base.replace(/["\\\r\n;]/g, '_').trim()
-  return cleaned.length > 0 ? cleaned : 'download'
 }
 
 async function readInputBytes(input: FileInput, maxSize: number): Promise<{ bytes: Uint8Array, inferredName: string | undefined }> {
@@ -173,7 +167,7 @@ function buildServeResponse(
   })
 
   if (ACTIVE_CONTENT_TYPES.has(file.contentType.toLowerCase())) {
-    headers.set('content-disposition', `attachment; filename="${safeDownloadFilename(key)}"`)
+    headers.set('content-disposition', formatAttachmentDisposition(key))
     headers.set('content-security-policy', "default-src 'none'; sandbox")
   }
 

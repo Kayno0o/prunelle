@@ -215,3 +215,50 @@ export function sanitizeFilenameStem(filename: string | undefined): string {
     .slice(0, 40)
   return clean
 }
+
+// RFC 5987 §3.2.1 `attr-char` byte allowlist.
+const RFC5987_ATTR_CHAR = new Set<number>(
+  Array.from("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$&+-.^_`|~", c => c.charCodeAt(0)),
+)
+
+function encodeRfc5987(value: string): string {
+  const bytes = new TextEncoder().encode(value)
+  let out = ''
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i]!
+    out += RFC5987_ATTR_CHAR.has(b)
+      ? String.fromCharCode(b)
+      : `%${b.toString(16).toUpperCase().padStart(2, '0')}`
+  }
+  return out
+}
+
+function asciiFallbackFilename(name: string): string {
+  const ascii = name
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036F]/g, '')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[^\x20-\x7E]|["\\;]/g, '_')
+    .trim()
+  if (ascii.length === 0)
+    return 'download'
+  const dot = ascii.lastIndexOf('.')
+  const stem = dot > 0 ? ascii.slice(0, dot) : ascii
+  const ext = dot > 0 ? ascii.slice(dot) : ''
+  if (/[a-zA-Z0-9]/.test(stem))
+    return ascii
+  return ext.length > 1 && /^\.[a-zA-Z0-9]+$/.test(ext) ? `download${ext}` : 'download'
+}
+
+/** Formats an RFC 6266 / RFC 5987 `Content-Disposition: attachment` header value for a file key. */
+export function formatAttachmentDisposition(key: string): string {
+  const base = (key.split('/').pop() ?? '')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001F\u007F]/g, '')
+    .trim()
+  const raw = base.length > 0 ? base : 'download'
+  const fallback = asciiFallbackFilename(raw)
+  if (fallback === raw)
+    return `attachment; filename="${fallback}"`
+  return `attachment; filename="${fallback}"; filename*=UTF-8''${encodeRfc5987(raw)}`
+}

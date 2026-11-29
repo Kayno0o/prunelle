@@ -15,6 +15,7 @@ import {
   s3Files,
   sniffMime,
 } from '../../plugin-files/src/index'
+import { formatAttachmentDisposition } from '../../plugin-files/src/keys'
 import { build } from '../src/build/index'
 import { testApp } from '../src/test/index'
 
@@ -656,5 +657,45 @@ describe('@prunellejs/files end-to-end testApp() upload action, signed URLs, cac
     expect((await app.get(pubData.url)).status).toBe(404)
     expect((await app.get(privData.signedUrl)).status).toBe(404)
     expect((await app.get(svgData.url)).status).toBe(200)
+  })
+
+  it('encodes Content-Disposition with RFC 6266/5987 for non-latin, punctuation, and emoji filenames (#152)', async () => {
+    const dir = makeTemp('prunelle-files-disp-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <main>ok</main> }\n')
+
+    const files = createFiles({
+      store: memoryFiles(),
+      secret: TEST_SECRET,
+      allow: ['image/svg+xml', 'text/html'],
+    })
+
+    const cases: Array<{ key: string, bytes: Uint8Array, expected: string }> = [
+      { key: 'x/logo.svg', bytes: SVG_BYTES, expected: 'attachment; filename="logo.svg"' },
+      { key: 'x/日本語.svg', bytes: SVG_BYTES, expected: `attachment; filename="download.svg"; filename*=UTF-8''%E6%97%A5%E6%9C%AC%E8%AA%9E.svg` },
+      { key: 'x/ö.svg', bytes: SVG_BYTES, expected: `attachment; filename="o.svg"; filename*=UTF-8''%C3%B6.svg` },
+      { key: 'x/café.html', bytes: HTML_BYTES, expected: `attachment; filename="cafe.html"; filename*=UTF-8''caf%C3%A9.html` },
+      { key: 'x/a"b.svg', bytes: SVG_BYTES, expected: `attachment; filename="a_b.svg"; filename*=UTF-8''a%22b.svg` },
+      { key: 'x/a;b.svg', bytes: SVG_BYTES, expected: `attachment; filename="a_b.svg"; filename*=UTF-8''a%3Bb.svg` },
+      { key: 'x/🚀.svg', bytes: SVG_BYTES, expected: `attachment; filename="download.svg"; filename*=UTF-8''%F0%9F%9A%80.svg` },
+    ]
+
+    for (const c of cases)
+      await files.put(c.bytes, { key: c.key, public: true })
+
+    await using app = await testApp({ root: dir, plugins: [files] })
+    for (const c of cases) {
+      const res = await app.get(files.url(c.key))
+      expect(res.status).toBe(200)
+      const disp = res.headers.get('content-disposition')
+      expect(disp).toBe(c.expected)
+      // Every byte of the header value must be printable ASCII (0x20-0x7E)
+      // eslint-disable-next-line no-control-regex
+      expect(/^[\x20-\x7E]+$/.test(disp!)).toBe(true)
+    }
+
+    // Backslash (refused by normalizeFileKey, still hardened in header formatter) and RFC 5987 non-attr-chars
+    expect(formatAttachmentDisposition('x/a\\b.svg')).toBe(`attachment; filename="a_b.svg"; filename*=UTF-8''a%5Cb.svg`)
+    expect(formatAttachmentDisposition(`x/café (1)*'.svg`)).toBe(`attachment; filename="cafe (1)*'.svg"; filename*=UTF-8''caf%C3%A9%20%281%29%2A%27.svg`)
   })
 })
