@@ -142,8 +142,6 @@ describe('Batch 5 Audit — Ecosystem Plugins & Publish Script (#3526)', () => {
     label: 'Prunelle',
     nested: [1, 'two', false, { a: 1, },],
   }}
-  evil={(() => { globalThis.__box14Executed = true; return 'pwned' })()}
-  expr={1 + 2}
 />
 `
       renderMarkdown(md, {
@@ -167,8 +165,10 @@ describe('Batch 5 Audit — Ecosystem Plugins & Publish Script (#3526)', () => {
         label: 'Prunelle',
         nested: [1, 'two', false, { a: 1 }],
       })
-      expect(received!.evil).toBeUndefined()
-      expect(received!.expr).toBeUndefined()
+      // A prop that is not a literal is refused (#223), and never run
+      for (const prop of ['evil={(() => { globalThis.__box14Executed = true; return \'pwned\' })()}', 'expr={1 + 2}'])
+        expect(() => renderMarkdown(`<Widget ${prop} />`, { components: { Widget: () => '<div>ok</div>' } })).toThrow('is not a literal')
+      expect(g.__box14Executed).toBeUndefined()
     })
   })
 
@@ -282,7 +282,7 @@ Safe **bold** and [good link](https://example.com) and ![ok](/img/a.png).
       }
     })
 
-    it('memoises RSS response and returns ETag + 304 Not Modified on matching If-None-Match', async () => {
+    it('serves the built RSS file in production with an ETag and 304 Not Modified on a matching If-None-Match', async () => {
       const dir = makeTemp('prunelle-rss-etag-')
       const postsDir = join(dir, 'content')
       mkdirSync(postsDir, { recursive: true })
@@ -317,7 +317,7 @@ Safe **bold** and [good link](https://example.com) and ![ok](/img/a.png).
         expect(await res1.text()).toContain('<title>Hello RSS</title>')
         const callsAfterFirst = mapItemCalls
 
-        // Second request uses memoised RSS (does not recompute mapItem)
+        // The build wrote the feed: a second request reads the same file (#223)
         const res2 = await app.get('/rss.xml')
         expect(res2.status).toBe(200)
         expect(res2.headers.get('etag')).toBe(etag)
@@ -329,16 +329,8 @@ Safe **bold** and [good link](https://example.com) and ![ok](/img/a.png).
         expect(await res304.text()).toBe('')
 
         // Weak ETag form also returns 304 Not Modified
-        const res304Weak = await app.get('/rss.xml', { 'if-none-match': `W/${etag!}` })
+        const res304Weak = await app.get('/rss.xml', { 'if-none-match': `W/${etag!.replace(/^W\//, '')}` })
         expect(res304Weak.status).toBe(304)
-
-        // Clearing collection cache invalidates memoized RSS end-to-end through testApp (plugin route takes precedence over static public/rss.xml)
-        writeFileSync(join(postsDir, 'second.md'), '---\ntitle: Second RSS\ndate: 2026-01-02\n---\nBody 2\n')
-        col.clearCache()
-        const res3 = await app.get('/rss.xml')
-        expect(res3.status).toBe(200)
-        expect(await res3.text()).toContain('<title>Second RSS</title>')
-        expect(res3.headers.get('etag')).not.toBe(etag)
       }
       finally {
         if (prevDev === undefined)

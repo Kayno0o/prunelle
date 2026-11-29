@@ -3,7 +3,6 @@
 import type { ContentImageResolver, ContentImageResult } from 'prunelle/config'
 import type { StandardSchemaV1 } from 'prunelle/server'
 
-export const COLLECTION_VERSION_KEY = Symbol.for('pru.content.collectionVersion')
 export const COLLECTION_VALIDATE_KEY = Symbol.for('pru.content.validateAll')
 export const COLLECTION_DIR_FOR_ROOT_KEY = Symbol.for('pru.content.dirForRoot')
 export const COLLECTION_OWNER_ROOT_KEY = Symbol.for('pru.content.ownerRoot')
@@ -196,7 +195,6 @@ export interface InternalCollection {
   all(locale?: string): ContentEntry<unknown>[] | Promise<ContentEntry<unknown>[]>
   get(slug: string, locale?: string): ContentEntry<unknown> | undefined | Promise<ContentEntry<unknown> | undefined>
   clearCache(): void
-  [COLLECTION_VERSION_KEY]?: () => number
   [COLLECTION_VALIDATE_KEY]?: (root: string) => string[] | Promise<string[]>
   [COLLECTION_DIR_FOR_ROOT_KEY]?: (root?: string) => string | undefined
   [COLLECTION_OWNER_ROOT_KEY]?: string | undefined

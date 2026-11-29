@@ -12,7 +12,7 @@ import {
   COLLECTION_DIR_FOR_ROOT_KEY,
   COLLECTION_OWNER_ROOT_KEY,
   COLLECTION_VALIDATE_KEY,
-  COLLECTION_VERSION_KEY,
+
   DEFINE_COLLECTION_RE,
   discoverAppCollections,
   registeredCollections,
@@ -193,22 +193,9 @@ export function content(options: { feeds?: readonly ContentFeed[] | undefined, c
         // Plugin routes shadow public files: a production server serves the file the build already wrote.
         if (!api.dev && emitted.has(feedFile(feed)))
           continue
-        const isFileBacked = feed.collection.dir !== undefined
-        let memo: { xml: string, etag: string, version: number } | undefined
         api.route('GET', path, async (ctx) => {
-          const versionFn = (feed.collection as unknown as Record<symbol, (() => number) | undefined>)[COLLECTION_VERSION_KEY]
-          const version = versionFn ? versionFn() : -1
-          let current: { xml: string, etag: string }
-          if (isFileBacked && !api.dev && memo !== undefined && memo.version === version) {
-            current = memo
-          }
-          else {
-            const xml = await renderRssAsync({ ...feed, site: feed.site ?? api.site } as RssFeedConfig<unknown, AnyCollection<unknown>>)
-            const etag = `"${Bun.hash(xml).toString(36)}"`
-            current = { xml, etag }
-            if (isFileBacked)
-              memo = { xml, etag, version }
-          }
+          const xml = await renderRssAsync({ ...feed, site: feed.site ?? api.site } as RssFeedConfig<unknown, AnyCollection<unknown>>)
+          const current = { xml, etag: `"${Bun.hash(xml).toString(36)}"` }
           if (etagMatches(ctx.request.headers.get('if-none-match'), current.etag)) {
             return new Response(null, {
               status: 304,

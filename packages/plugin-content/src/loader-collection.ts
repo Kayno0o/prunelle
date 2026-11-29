@@ -28,7 +28,6 @@ import {
   COLLECTION_DIR_FOR_ROOT_KEY,
   COLLECTION_META_KEY,
   COLLECTION_VALIDATE_KEY,
-  COLLECTION_VERSION_KEY,
 } from './types'
 
 function cleanSlug(rawSlug: unknown, collectionName: string): string {
@@ -203,7 +202,6 @@ export function createLoaderCollection<TData = Record<string, unknown>>(
   let buildCache = new WeakMap<AppRuntimeContext, Map<string, Promise<ContentEntry<TData>[]>>>()
   let requestCache = new WeakMap<RequestContext, Map<string, Promise<ContentEntry<TData>[]>>>()
   let lastBuildCtx: WeakRef<AppRuntimeContext> | undefined
-  let cacheVersion = 0
   const runner = createLoadRunner(name, timeoutMs, options.load)
   const shared = createSharedLoads<TData>(ttlMs)
 
@@ -308,9 +306,7 @@ export function createLoaderCollection<TData = Record<string, unknown>>(
       lastBuildCtx = undefined
       shared.clear()
       runner.cancelAll()
-      cacheVersion++
     },
-    [COLLECTION_VERSION_KEY]: () => cacheVersion,
     [COLLECTION_VALIDATE_KEY]: (root: string) => validateLoadedEntriesForCheck({
       name,
       root,

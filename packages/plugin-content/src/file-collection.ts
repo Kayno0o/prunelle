@@ -28,7 +28,6 @@ import {
   COLLECTION_DIR_FOR_ROOT_KEY,
   COLLECTION_META_KEY,
   COLLECTION_VALIDATE_KEY,
-  COLLECTION_VERSION_KEY,
 } from './types'
 
 export function resolveCollectionDir(dir: string, explicitRoot?: string): string {
@@ -173,7 +172,6 @@ export function createFileCollection<TData = Record<string, unknown>>(
   const cache = new Map<string, { mtimeMs: number, entry: ContentEntry<TData> }>()
   const allCache = new Map<string, ContentEntry<TData>[]>()
   const slugCache = new Map<string, Map<string, ContentEntry<TData>>>()
-  let cacheVersion = 0
 
   const visible = (entry: ContentEntry<TData>): ContentEntry<TData> | null =>
     !allowsDrafts() && isDraft(entry.data) ? null : entry
@@ -289,9 +287,7 @@ export function createFileCollection<TData = Record<string, unknown>>(
       cache.clear()
       allCache.clear()
       slugCache.clear()
-      cacheVersion++
     },
-    [COLLECTION_VERSION_KEY]: () => cacheVersion,
     [COLLECTION_VALIDATE_KEY]: (root: string) => validateCollectionFiles(resolveCollectionDir(options.dir, root), root, options.schema),
     [COLLECTION_DIR_FOR_ROOT_KEY]: (root?: string) => resolveCollectionDir(options.dir, root),
     [COLLECTION_META_KEY]: (root?: string) => {
