@@ -21,6 +21,11 @@ export const RGAA_JSX_RULES = [
   'rgaa/click-without-key',
   'rgaa/autofocus',
   'rgaa/meta-refresh',
+  'rgaa/role-without-focus',
+  'rgaa/mouse-only',
+  'rgaa/frame-title',
+  'rgaa/empty-heading',
+  'rgaa/autocomplete',
 ] as const
 
 export type RgaaJsxRule = (typeof RGAA_JSX_RULES)[number]
@@ -32,6 +37,18 @@ const NATIVE_CLICKABLE_TAGS = new Set(['a', 'button', 'input', 'select', 'textar
 const TABLE_STRUCTURAL_TAGS = new Set(['thead', 'tbody', 'tfoot', 'tr'])
 const HEADING_LEVELS: Record<string, number> = { h1: 1, h2: 2, h3: 3, h4: 4, h5: 5, h6: 6 }
 const PRESENTATIONAL_ROLES = new Set(['presentation', 'none'])
+// Roles a user operates directly, so the element needs a tabindex to be reached from the keyboard.
+const FOCUSABLE_ROLES = new Set(['button', 'link', 'checkbox', 'switch', 'radio', 'slider', 'spinbutton', 'textbox', 'searchbox', 'combobox', 'tab'])
+// Items of a composite widget, moved through with arrow keys: hovering them to highlight is not hover-only behaviour.
+const COMPOSITE_ITEM_ROLES = new Set(['option', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'treeitem', 'gridcell', 'row', 'tab'])
+// Field names that collect personal data, normalized (lowercase, no `-` or `_`), with the autocomplete token they need (RGAA 11.13).
+const AUTOCOMPLETE_BY_NAME = new Map(Object.entries({
+  email: 'email', tel: 'tel', phone: 'tel', name: 'name', fullname: 'name',
+  givenname: 'given-name', firstname: 'given-name', familyname: 'family-name', lastname: 'family-name', surname: 'family-name',
+  address: 'street-address', streetaddress: 'street-address', postalcode: 'postal-code', zip: 'postal-code', zipcode: 'postal-code', postcode: 'postal-code',
+  city: 'address-level2', country: 'country-name', username: 'username', organization: 'organization',
+}))
+const NAME_SEPARATORS_RE = /[-_]/g
 const INT_RE = /^-?\d+$/
 const NUM_RE = /^-?(?:\d+\.?\d*|\.\d+)$/
 const TABINDEX_NUM_RE = /^[+-]?\d+(?:\.\d+)?$/
@@ -155,11 +172,25 @@ export function attrTargetKey(attr: JSXAttribute | undefined): string | undefine
   if (str !== undefined && str.trim() !== '')
     return `s:${str}`
   if (attr.value.type === 'JSXExpressionContainer' && attr.value.expression.type !== 'JSXEmptyExpression') {
-    const expr = unwrapTsExpr(attr.value.expression)
-    if (expr.type === 'Identifier')
-      return `i:${expr.name}`
+    const path = staticPath(attr.value.expression)
+    if (path !== undefined)
+      return `i:${path}`
   }
   return undefined
+}
+
+// `ids`, `ids.name` and `ids['name']` as one dotted path, so `for` and `id` holding the same expression match.
+function staticPath(node: Node): string | undefined {
+  const expr = unwrapTsExpr(node)
+  if (expr.type === 'Identifier')
+    return expr.name
+  if (expr.type !== 'MemberExpression')
+    return undefined
+  const object = staticPath(expr.object)
+  const property = !expr.computed && expr.property.type === 'Identifier'
+    ? expr.property.name
+    : expr.property.type === 'Literal' && typeof expr.property.value === 'string' ? expr.property.value : undefined
+  return object !== undefined && property !== undefined ? `${object}.${property}` : undefined
 }
 
 export function hasNonEmptyAttr(attributes: readonly JSXAttributeItem[], name: string): boolean {
@@ -480,12 +511,69 @@ function checkStructureAndIdentity(element: JSXElement, tag: string, spread: boo
   }
 }
 
+function hasHandler(attributes: readonly JSXAttributeItem[], names: readonly string[]): boolean {
+  return names.some((name) => {
+    const attr = findAttr(attributes, name)
+    return attr !== undefined && !isExplicitlyFalsyExpr(attr.value)
+  })
+}
+
+// Keyboard reach: an operable role without tabindex, hover-only handlers, and a link that goes nowhere.
+function checkKeyboardReach(element: JSXElement, tag: string, ctx: RgaaElementContext): void {
+  const attrs = element.openingElement.attributes
+  const role = staticStringValueOf(findAttr(attrs, 'role')?.value ?? null)?.trim().split(/\s+/)[0]
+  if (role !== undefined && FOCUSABLE_ROLES.has(role) && !NATIVE_CLICKABLE_TAGS.has(tag) && findAttrLower(attrs, 'tabindex') === undefined)
+    emitWarning(ctx, 'rgaa/role-without-focus', element.start, `[rgaa/role-without-focus] <${tag} role="${role}"> in ${ctx.filename} cannot be reached from the keyboard: add tabIndex={0}, or use the native element (<button>, <a href>, <input>).`)
+
+  if (role === undefined || !COMPOSITE_ITEM_ROLES.has(role)) {
+    const enterOnly = hasHandler(attrs, ['onMouseEnter', 'onMouseOver']) && !hasHandler(attrs, ['onFocus', 'onFocusIn'])
+    const leaveOnly = hasHandler(attrs, ['onMouseLeave', 'onMouseOut']) && !hasHandler(attrs, ['onBlur', 'onFocusOut'])
+    if (enterOnly || leaveOnly) {
+      const pair = enterOnly ? 'onMouseEnter or onMouseOver with onFocus or onFocusIn' : 'onMouseLeave or onMouseOut with onBlur or onFocusOut'
+      emitWarning(ctx, 'rgaa/mouse-only', element.start, `[rgaa/mouse-only] <${tag}> in ${ctx.filename} reacts to the mouse only: pair ${pair}, so keyboard users get the same behaviour.`)
+    }
+  }
+
+  const href = tag === 'a' ? staticStringValueOf(findAttr(attrs, 'href')?.value ?? null)?.trim() : undefined
+  if (href === '#' || href?.toLowerCase().startsWith('javascript:') === true)
+    emitWarning(ctx, 'rgaa/link-as-button', element.start, `[rgaa/link-as-button] <a href="${href}"> in ${ctx.filename} goes nowhere: use <button type="button"> for an action, or link to a page or an #id.`)
+}
+
+// Elements whose name or content assistive tools read out: a frame, a heading, an SVG drawn as an image.
+function checkMissingNames(element: JSXElement, tag: string, ctx: RgaaElementContext): void {
+  const attrs = element.openingElement.attributes
+  if (tag === 'iframe' && !isAriaHidden(attrs) && !hasLabelAttr(attrs))
+    emitWarning(ctx, 'rgaa/frame-title', element.start, `[rgaa/frame-title] <iframe> in ${ctx.filename} has no title: add title="..." naming what the frame holds.`)
+
+  if (HEADING_LEVELS[tag] !== undefined && !hasLabelAttr(attrs) && !hasAccessibleName(element.children))
+    emitWarning(ctx, 'rgaa/empty-heading', element.start, `[rgaa/empty-heading] <${tag}> in ${ctx.filename} is empty: give it text, or remove it.`)
+
+  const role = staticStringValueOf(findAttr(attrs, 'role')?.value ?? null)?.trim()
+  if (tag === 'svg' && role === 'img' && !isAriaHidden(attrs) && !hasAccessibleName([element]))
+    emitWarning(ctx, 'rgaa/accessible-name', element.start, `[rgaa/accessible-name] <svg role="img"> in ${ctx.filename} has no accessible name: add aria-label="..." or a <title> child.`)
+}
+
+// A field collecting personal data names its purpose, so browsers and assistive tools can fill it (RGAA 11.13).
+function checkAutocomplete(element: JSXElement, tag: string, ctx: RgaaElementContext): void {
+  const attrs = element.openingElement.attributes
+  if ((tag !== 'input' && tag !== 'select') || findAttrLower(attrs, 'autocomplete') !== undefined)
+    return
+  const type = tag === 'input' ? (staticStringValueOf(findAttr(attrs, 'type')?.value ?? null)?.toLowerCase() ?? 'text') : 'text'
+  const name = staticStringValueOf(findAttr(attrs, 'name')?.value ?? null)
+  const token = type === 'email' || type === 'tel'
+    ? type
+    : type === 'text' && name !== undefined ? AUTOCOMPLETE_BY_NAME.get(name.toLowerCase().replace(NAME_SEPARATORS_RE, '')) : undefined
+  if (token !== undefined)
+    emitWarning(ctx, 'rgaa/autocomplete', element.start, `[rgaa/autocomplete] <${tag}${name !== undefined ? ` name="${name}"` : ''}> in ${ctx.filename} collects personal data without autocomplete: add autocomplete="${token}".`)
+}
+
 /** Runs all static RGAA JSX compliance checks on an intrinsic HTML element. */
 export function checkRgaaElement(element: JSXElement, tag: string, ctx: RgaaElementContext): void {
   const attrs = element.openingElement.attributes
   const spread = hasSpread(attrs)
 
-  if (tag === 'img' && !spread) {
+  // RGAA 1.2 accepts role="presentation" or aria-hidden as well as alt="" for a decorative image.
+  if (tag === 'img' && !spread && !isPresentational(attrs) && !isAriaHidden(attrs)) {
     const altAttr = findAttr(attrs, 'alt')
     if (altAttr === undefined || isExplicitlyFalsyExpr(altAttr.value))
       emitWarning(ctx, 'rgaa/img-alt', element.start, `[rgaa/img-alt] <img> in ${ctx.filename} is missing an alt attribute: add alt="description" or alt="" for decorative images.`, altAttr?.start)
@@ -505,4 +593,9 @@ export function checkRgaaElement(element: JSXElement, tag: string, ctx: RgaaElem
   checkRoleAndAria(element, tag, ctx)
   checkFocusAndInteraction(element, tag, spread, ctx)
   checkStructureAndIdentity(element, tag, spread, ctx)
+  if (!spread) {
+    checkKeyboardReach(element, tag, ctx)
+    checkMissingNames(element, tag, ctx)
+    checkAutocomplete(element, tag, ctx)
+  }
 }

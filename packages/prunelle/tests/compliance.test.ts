@@ -44,8 +44,8 @@ describe('RGAA static JSX compliance warnings (#3573)', () => {
   })
 
   test('rgaa/form-label flags unlabelled inputs, selects, and textareas', () => {
-    expect(rulesOf('<input name="email" type="email" />')).toEqual(['rgaa/form-label'])
-    expect(rulesOf('<select name="country"><option>FR</option></select>')).toEqual(['rgaa/form-label'])
+    expect(rulesOf('<input name="email" type="email" autocomplete="email" />')).toEqual(['rgaa/form-label'])
+    expect(rulesOf('<select name="country" autocomplete="country-name"><option>FR</option></select>')).toEqual(['rgaa/form-label'])
     expect(rulesOf('<textarea name="bio" />')).toEqual(['rgaa/form-label'])
 
     // Exempt input types
@@ -60,10 +60,10 @@ describe('RGAA static JSX compliance warnings (#3573)', () => {
     expect(rulesOf('<input name="q" aria-labelledby="search-heading" />')).toEqual([])
     expect(rulesOf('<input name="q" title="Search" />')).toEqual([])
     expect(rulesOf('<input {...fieldProps} />', 'const fieldProps = { name: "q" }')).toEqual([])
-    expect(rulesOf('<label>Email <input name="email" type="email" /></label>')).toEqual([])
-    expect(rulesOf('<><label for="email">Email</label><input id="email" name="email" /></>')).toEqual([])
-    expect(rulesOf('<><label htmlFor={id}>Email</label><input id={id} name="email" /></>', 'const id = "f1"')).toEqual([])
-    expect(rulesOf('<Field label="Email"><input name="email" /></Field>', 'const Field = (p: any) => <div>{p.children}</div>')).toEqual([])
+    expect(rulesOf('<label>Email <input name="email" type="email" autocomplete="email" /></label>')).toEqual([])
+    expect(rulesOf('<><label for="email">Email</label><input id="email" name="email" autocomplete="email" /></>')).toEqual([])
+    expect(rulesOf('<><label htmlFor={id}>Email</label><input id={id} name="email" autocomplete="email" /></>', 'const id = "f1"')).toEqual([])
+    expect(rulesOf('<Field label="Email"><input name="email" autocomplete="email" /></Field>', 'const Field = (p: any) => <div>{p.children}</div>')).toEqual([])
   })
 
   test('rgaa/accessible-name flags empty or icon-only <button> and <a>', () => {
@@ -193,11 +193,11 @@ describe('RGAA extended static JSX compliance warnings (#7)', () => {
     expect(rulesOf('<div role="">Empty</div>')).toEqual(['rgaa/unknown-role'])
     expect(messagesOf('<div role="btn">Click</div>')[0]).toContain('[rgaa/unknown-role]')
 
-    expect(rulesOf('<div role="button">Click</div>')).toEqual([])
+    expect(rulesOf('<div role="button" tabIndex={0}>Click</div>')).toEqual([])
     expect(rulesOf('<div role="presentation">Layout</div>')).toEqual([])
     expect(rulesOf('<div role="none">Layout</div>')).toEqual([])
     expect(rulesOf('<div role="doc-tip" />')).toEqual(['rgaa/unknown-role'])
-    expect(rulesOf('<div role="switch button">Fallback</div>')).toEqual([])
+    expect(rulesOf('<div role="switch button" tabIndex={0}>Fallback</div>')).toEqual([])
     expect(rulesOf('<div role="status">Saved</div>')).toEqual([])
     expect(rulesOf('<div role={dynamicRole}>Dyn</div>', 'const dynamicRole = "region"')).toEqual([])
 
@@ -226,7 +226,7 @@ describe('RGAA extended static JSX compliance warnings (#7)', () => {
   test('rgaa/invalid-aria-value flags invalid literal values for boolean, tristate, enum, and numeric aria-* attrs', () => {
     expect(rulesOf('<div aria-hidden="yes" />')).toEqual(['rgaa/invalid-aria-value'])
     expect(rulesOf('<button type="button" aria-expanded="open">Menu</button>')).toEqual(['rgaa/invalid-aria-value'])
-    expect(rulesOf('<div role="checkbox" aria-checked="partial" />')).toEqual(['rgaa/invalid-aria-value'])
+    expect(rulesOf('<div role="checkbox" tabIndex={0} aria-checked="partial" />')).toEqual(['rgaa/invalid-aria-value'])
     expect(rulesOf('<div aria-live="loud" />')).toEqual(['rgaa/invalid-aria-value'])
     expect(rulesOf('<div aria-orientation="diagonal" />')).toEqual(['rgaa/invalid-aria-value'])
     expect(rulesOf('<div aria-sort="up" />')).toEqual(['rgaa/invalid-aria-value'])
@@ -235,14 +235,14 @@ describe('RGAA extended static JSX compliance warnings (#7)', () => {
     expect(rulesOf('<input aria-label="Email" aria-invalid="bad" />')).toEqual(['rgaa/invalid-aria-value'])
     expect(rulesOf('<input aria-label="City" aria-autocomplete="yes" />')).toEqual(['rgaa/invalid-aria-value'])
     expect(rulesOf('<div role="heading" aria-level="two">Title</div>')).toEqual(['rgaa/invalid-aria-value'])
-    expect(rulesOf('<div role="slider" aria-valuenow="half" />')).toEqual(['rgaa/invalid-aria-value'])
+    expect(rulesOf('<div role="slider" tabIndex={0} aria-valuenow="half" />')).toEqual(['rgaa/invalid-aria-value'])
     expect(messagesOf('<div aria-hidden="yes" />')[0]).toContain('[rgaa/invalid-aria-value]')
 
     // Valid literals, booleans, undefined, and dynamic expressions
     expect(rulesOf('<div aria-hidden={true} />')).toEqual([])
     expect(rulesOf('<div aria-hidden="false" />')).toEqual([])
     expect(rulesOf('<button type="button" aria-expanded={false}>Menu</button>')).toEqual([])
-    expect(rulesOf('<div role="checkbox" aria-checked="mixed" />')).toEqual([])
+    expect(rulesOf('<div role="checkbox" tabIndex={0} aria-checked="mixed" />')).toEqual([])
     expect(rulesOf('<div aria-live="polite" aria-atomic={true} aria-relevant="additions text" />')).toEqual([])
     expect(rulesOf('<div aria-orientation="horizontal" aria-sort="ascending" />')).toEqual([])
     expect(rulesOf('<a href="/" aria-current="page">Home</a>')).toEqual([])
@@ -250,7 +250,7 @@ describe('RGAA extended static JSX compliance warnings (#7)', () => {
     expect(rulesOf('<button type="button" aria-haspopup="menu">Menu</button>')).toEqual([])
     expect(rulesOf('<input aria-label="Email" aria-invalid="spelling" aria-autocomplete="list" />')).toEqual([])
     expect(rulesOf('<div role="heading" aria-level={2} aria-posinset="1" aria-setsize={-1} />')).toEqual([])
-    expect(rulesOf('<div role="slider" aria-valuemin={0} aria-valuemax="100" aria-valuenow="42.5" />')).toEqual([])
+    expect(rulesOf('<div role="slider" tabIndex={0} aria-valuemin={0} aria-valuemax="100" aria-valuenow="42.5" />')).toEqual([])
     expect(rulesOf('<div aria-hidden={isHidden} aria-live={mode} aria-level={undefined} />', 'const isHidden = true; const mode = "polite"')).toEqual([])
 
     expect(rawRules(`
@@ -685,19 +685,19 @@ describe('Silencing comments and project-level checks (LCEN, RGAA publicBody, si
     const form = (input: string) => `export default function Page() {\n  return (\n    <form method="post">\n      <label>Field ${input}</label>\n    </form>\n  )\n}\n`
     const privacy = 'export default function Privacy() { return <h1>Privacy</h1> }\n'
 
-    const email = await project('', { 'src/routes/signup.tsx': form('<input name="email" type="email" required />') })
+    const email = await project('', { 'src/routes/signup.tsx': form('<input name="email" type="email" autocomplete="email" required />') })
     expect(email).toHaveLength(1)
     expect(email[0]).toContain('src/routes/signup.tsx:4:')
     expect(email[0]).toContain('[rgpd/privacy-notice]')
 
-    expect(await project('', { 'src/routes/contact.tsx': form('<input name="mobile" type="tel" />') })).toHaveLength(1)
-    expect(await project('', { 'src/routes/index.tsx': 'export default function Home() { return <h1>Hi</h1> }\n', 'src/components/Newsletter.tsx': form('<input type="email" name="address" />') })).toHaveLength(1)
+    expect(await project('', { 'src/routes/contact.tsx': form('<input name="mobile" type="tel" autocomplete="tel" />') })).toHaveLength(1)
+    expect(await project('', { 'src/routes/index.tsx': 'export default function Home() { return <h1>Hi</h1> }\n', 'src/components/Newsletter.tsx': form('<input type="email" name="address" autocomplete="email" />') })).toHaveLength(1)
     expect(await project('', { 'src/routes/search.tsx': form('<input type="search" name="q" />') })).toEqual([])
-    expect(await project('', { 'src/routes/signup.tsx': form('<input type="email" name="email" />'), 'src/routes/privacy.tsx': privacy })).toEqual([])
-    expect(await project('', { 'src/routes/signup.tsx': form('<input type="email" name="email" />'), 'src/routes/confidentialite.tsx': privacy })).toEqual([])
-    expect(await project(`export default { compliance: { privacyNotice: '/info/donnees' } }\n`, { 'src/routes/signup.tsx': form('<input type="email" name="email" />'), 'src/routes/info/donnees.tsx': privacy })).toEqual([])
-    expect(await project(`export default { compliance: { privacyNotice: '/info/donnees' } }\n`, { 'src/routes/signup.tsx': form('<input type="email" name="email" />'), 'src/routes/privacy.tsx': privacy })).toHaveLength(1)
-    expect(await project(`export default { compliance: { privacyNotice: false } }\n`, { 'src/routes/signup.tsx': form('<input type="email" name="email" />') })).toEqual([])
+    expect(await project('', { 'src/routes/signup.tsx': form('<input type="email" name="email" autocomplete="email" />'), 'src/routes/privacy.tsx': privacy })).toEqual([])
+    expect(await project('', { 'src/routes/signup.tsx': form('<input type="email" name="email" autocomplete="email" />'), 'src/routes/confidentialite.tsx': privacy })).toEqual([])
+    expect(await project(`export default { compliance: { privacyNotice: '/info/donnees' } }\n`, { 'src/routes/signup.tsx': form('<input type="email" name="email" autocomplete="email" />'), 'src/routes/info/donnees.tsx': privacy })).toEqual([])
+    expect(await project(`export default { compliance: { privacyNotice: '/info/donnees' } }\n`, { 'src/routes/signup.tsx': form('<input type="email" name="email" autocomplete="email" />'), 'src/routes/privacy.tsx': privacy })).toHaveLength(1)
+    expect(await project(`export default { compliance: { privacyNotice: false } }\n`, { 'src/routes/signup.tsx': form('<input type="email" name="email" autocomplete="email" />') })).toEqual([])
 
     const unfilled = await project('', { 'src/routes/privacy.tsx': 'export default function Privacy() {\n  return <p>Write to [to fill in: a contact email].</p>\n}\n' })
     expect(unfilled).toHaveLength(1)
@@ -1045,4 +1045,83 @@ test('the consent redirect stays on the site, from the form field and from the R
   expect(await locationAfter({}, 'http://localhost/b?c=1')).toBe('/b?c=1')
   expect(await locationAfter({}, 'http://localhost//evil.example/x')).toBe('/')
   expect(await locationAfter({}, 'http://localhost/\\evil.example/x')).toBe('/')
+})
+
+describe('#115 RGAA checks: no warning on correct labels and decorative images, and the seven misses caught', () => {
+  test('a Label component wraps its control, and for/id match on a static member path', () => {
+    expect(rulesOf('<Label>Name <input name="n" /></Label>', `import { Label } from './ui'`)).toEqual([])
+    expect(rulesOf('<ui.Label>Name <input name="n" /></ui.Label>', `import * as ui from './ui'`)).toEqual([])
+    expect(rulesOf(`<><label for={ids.name}>Name</label><input id={ids.name} /></>`, `const ids = { name: 'n' }`)).toEqual([])
+    expect(rulesOf(`<><label for={ids['name']}>Name</label><input id={ids['name']} /></>`, `const ids = { name: 'n' }`)).toEqual([])
+    expect(rulesOf(`<><label for={ids.name}>Name</label><input id={ids.other} /></>`, `const ids = { name: 'n', other: 'o' }`)).toEqual(['rgaa/form-label'])
+  })
+
+  test('an image marked decorative with role="presentation" or aria-hidden needs no alt', () => {
+    expect(rulesOf('<img src="/a.png" role="presentation" />')).toEqual([])
+    expect(rulesOf('<img src="/a.png" role="none" />')).toEqual([])
+    expect(rulesOf('<img src="/a.png" aria-hidden="true" />')).toEqual([])
+    expect(rulesOf('<img src="/a.png" aria-hidden="false" />')).toEqual(['rgaa/img-alt'])
+  })
+
+  test('rgaa/role-without-focus flags an interactive role the keyboard cannot reach', () => {
+    expect(rulesOf('<div role="button" onClick={go} onKeyDown={go}>Go</div>', 'const go = () => {}')).toEqual(['rgaa/role-without-focus'])
+    expect(rulesOf('<div role="button" tabIndex={0} onClick={go} onKeyDown={go}>Go</div>', 'const go = () => {}')).toEqual([])
+    expect(rulesOf('<span role="checkbox" tabindex="0" aria-checked="false">A</span>')).toEqual([])
+    expect(rulesOf('<li role="option" aria-selected="false">A</li>')).toEqual([])
+    expect(rulesOf('<button role="tab">A</button>')).toEqual([])
+    expect(rulesOf('<div role="button" {...props}>Go</div>', 'const props = { tabIndex: 0 }')).toEqual([])
+  })
+
+  test('rgaa/mouse-only flags hover handlers with no focus pair', () => {
+    expect(rulesOf('<div onMouseEnter={go}>Hover</div>', 'const go = () => {}')).toEqual(['rgaa/mouse-only'])
+    expect(rulesOf('<div onMouseOver={go}>Hover</div>', 'const go = () => {}')).toEqual(['rgaa/mouse-only'])
+    expect(rulesOf('<div onMouseLeave={go}>Hover</div>', 'const go = () => {}')).toEqual(['rgaa/mouse-only'])
+    expect(rulesOf('<div onMouseOut={go}>Hover</div>', 'const go = () => {}')).toEqual(['rgaa/mouse-only'])
+    expect(rulesOf('<button type="button" onMouseEnter={go} onFocus={undefined}>Hover</button>', 'const go = () => {}')).toEqual(['rgaa/mouse-only'])
+    expect(rulesOf('<div onMouseEnter={go} onFocusIn={go}>Hover</div>', 'const go = () => {}')).toEqual([])
+    expect(rulesOf('<button type="button" onMouseOver={go} onFocus={go}>Hover</button>', 'const go = () => {}')).toEqual([])
+    expect(rulesOf('<div onMouseLeave={go} onFocusOut={go}>Hover</div>', 'const go = () => {}')).toEqual([])
+    expect(rulesOf('<button type="button" onMouseOut={go} onBlur={go}>Hover</button>', 'const go = () => {}')).toEqual([])
+    expect(rulesOf('<li role="option" aria-selected="false" onMouseEnter={go}>A</li>', 'const go = () => {}')).toEqual([])
+  })
+
+  test('rgaa/frame-title flags an iframe without a title', () => {
+    expect(rulesOf('<iframe src="/embed" />')).toEqual(['rgaa/frame-title'])
+    expect(rulesOf('<iframe src="/embed" title="" />')).toEqual(['rgaa/frame-title'])
+    expect(rulesOf('<iframe src="/embed" title="Map of the shop" />')).toEqual([])
+    expect(rulesOf('<iframe src="/embed" aria-hidden="true" />')).toEqual([])
+  })
+
+  test('rgaa/empty-heading flags a heading with nothing to read', () => {
+    expect(rulesOf('<h2></h2>')).toEqual(['rgaa/empty-heading'])
+    expect(rulesOf('<h2>  </h2>')).toEqual(['rgaa/empty-heading'])
+    expect(rulesOf('<h2>{title}</h2>', `const title = 'A'`)).toEqual([])
+    expect(rulesOf('<h2 aria-label="Results" />')).toEqual([])
+  })
+
+  test('rgaa/link-as-button flags a link to "#" or to javascript:', () => {
+    expect(rulesOf('<a href="#">Top</a>')).toEqual(['rgaa/link-as-button'])
+    expect(rulesOf('<a href="javascript:void(0)">Go</a>')).toEqual(['rgaa/link-as-button'])
+    expect(rulesOf('<a href="#top">Top</a>')).toEqual([])
+  })
+
+  test('rgaa/accessible-name flags an svg role="img" with no name', () => {
+    expect(rulesOf('<svg role="img" viewBox="0 0 1 1"><path d="M0 0" /></svg>')).toEqual(['rgaa/accessible-name'])
+    expect(rulesOf('<svg role="img" aria-label="Logo" viewBox="0 0 1 1" />')).toEqual([])
+    expect(rulesOf('<svg role="img" viewBox="0 0 1 1"><title>Logo</title></svg>')).toEqual([])
+    expect(rulesOf('<svg aria-hidden="true" viewBox="0 0 1 1" />')).toEqual([])
+    expect(rulesOf('<svg role="img" aria-hidden="true" viewBox="0 0 1 1" />')).toEqual([])
+  })
+
+  test('rgaa/autocomplete flags a personal-data field without autocomplete, naming the token', () => {
+    expect(rulesOf('<label>Email <input type="email" name="mail" /></label>')).toEqual(['rgaa/autocomplete'])
+    expect(messagesOf('<label>Email <input type="email" name="mail" /></label>')[0]).toContain('autocomplete="email"')
+    expect(rulesOf('<label>Phone <input type="tel" name="n" /></label>')).toEqual(['rgaa/autocomplete'])
+    expect(rulesOf('<label>Email <input name="email" /></label>')).toEqual(['rgaa/autocomplete'])
+    expect(messagesOf('<label>Surname <input name="family-name" /></label>')[0]).toContain('autocomplete="family-name"')
+    expect(rulesOf('<label>Email <input type="email" name="email" autocomplete="email" /></label>')).toEqual([])
+    expect(rulesOf('<input type="hidden" name="email" value="a@b.c" />')).toEqual([])
+    expect(rulesOf('<label>Query <input type="search" name="q" /></label>')).toEqual([])
+    expect(messagesOf('<label>Country <select name="country"><option>FR</option></select></label>')[0]).toContain('autocomplete="country-name"')
+  })
 })

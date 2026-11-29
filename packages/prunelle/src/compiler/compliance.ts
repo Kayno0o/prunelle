@@ -65,6 +65,8 @@ const CNIL_CHOICE_MAX_AGE = 15_552_000
 const INLINE_MAP_METHODS = new Set(['map', 'flatMap'])
 const DEFAULT_LEGAL_PATHS = new Set(['/mentions-legales', '/legal', '/legal-notice', '/imprint', '/impressum'])
 const DEFAULT_PRIVACY_PATHS = new Set(['/privacy', '/privacy-policy', '/confidentialite', '/politique-de-confidentialite', '/donnees-personnelles', '/datenschutz'])
+// A component named Label (or ui.Label) wraps its control like <label>.
+const LABEL_COMPONENT_RE = /(?:^|\.)Label$/
 // An <input> collecting an email or a phone number, by its type or its name.
 const PERSONAL_DATA_INPUT_RE = /<input\b[^>]*?\b(?:type=["'](?:email|tel)["']|name=["'](?:email|phone|tel)["'])/
 const ACCESSIBILITY_PATHS = new Set(['/accessibilite', '/accessibility', '/declaration-accessibilite', '/accessibility-statement'])
@@ -357,7 +359,7 @@ export function checkCompliance(
           checkThirdPartyElement(node, tag, filename, ignores, warnings)
       }
       visit(attrs, ancestors, scope, labelTargets)
-      const opensLabel = tag === 'label' || (isComponentTag(tag) && hasNonEmptyAttr(attrs, 'label'))
+      const opensLabel = tag === 'label' || (isComponentTag(tag) && (LABEL_COMPONENT_RE.test(tag) || hasNonEmptyAttr(attrs, 'label')))
       const opensGate = opensConsentGate(node, resolveTag(tag))
       const nextInteractive = INTERACTIVE_ANCESTORS.has(tag) ? tag : ancestors.interactiveAncestor
       const childAncestors = opensLabel || opensGate || nextInteractive !== ancestors.interactiveAncestor

@@ -13,13 +13,13 @@ Every rule reports the exact `file:line:col` and how to fix it:
 
 | Rule | What it checks |
 | :--- | :--- |
-| `rgaa/img-alt` | `<img>` missing an `alt` attribute, or passing `alt={undefined}` / `alt={false}` (`alt=""` is accepted for decorative images). |
-| `rgaa/form-label` | `<input>` (except `hidden`, `submit`, `reset`, `button`, `image`), `<select>`, or `<textarea>` without an enclosing `<label>`, matching `<label for>`, `aria-label`, `aria-labelledby`, or `title`. |
-| `rgaa/accessible-name` | Empty or icon-only `<button>` or `<a>` with no visible text, `aria-label`, `aria-labelledby`, `title`, or labelled child image/icon. |
+| `rgaa/img-alt` | `<img>` missing an `alt` attribute, or passing `alt={undefined}` / `alt={false}` (`alt=""`, `role="presentation"` and `aria-hidden="true"` are accepted for decorative images). |
+| `rgaa/form-label` | `<input>` (except `hidden`, `submit`, `reset`, `button`, `image`), `<select>`, or `<textarea>` without an enclosing `<label>`, matching `<label for>`, `aria-label`, `aria-labelledby`, or `title`. A component named `Label` wraps its control like `<label>`, and `for={ids.name}` matches `id={ids.name}`. |
+| `rgaa/accessible-name` | Empty or icon-only `<button>` or `<a>` with no visible text, `aria-label`, `aria-labelledby`, `title`, or labelled child image/icon; an `<svg role="img">` without `aria-label`, `aria-labelledby` or a `<title>` child. |
 | `rgaa/duplicate-id` | Duplicate literal `id` attribute within the same component, or a static `id` inside `.map()` / `.flatMap()`. |
 | `rgaa/positive-tabindex` | Positive `tabindex` (`> 0`), which disrupts natural keyboard focus order (use `0` or `-1`). |
 | `rgaa/nested-control` | Interactive element (`<a>`, `<button>`, `<input>`, `<select>`, `<textarea>`, `<summary>`) nested inside `<a>`, `<button>`, or `<summary>`. |
-| `rgaa/link-as-button` | `<a>` without `href` that has an `onClick` handler (use `<button type="button">` or add `href`). |
+| `rgaa/link-as-button` | `<a>` without `href` that has an `onClick` handler, or an `<a href="#">` or `href="javascript:..."` that goes nowhere (use `<button type="button">` or link to a page or an `#id`). |
 | `rgaa/unknown-role` | Literal `role="..."` containing a token that is not a valid concrete WAI-ARIA role. |
 | `rgaa/unknown-aria` | `aria-*` attribute name that is not a valid WAI-ARIA attribute. |
 | `rgaa/invalid-aria-value` | Literal `aria-*` value that does not match its WAI-ARIA type (boolean, tristate, token enum, or numeric). |
@@ -27,6 +27,11 @@ Every rule reports the exact `file:line:col` and how to fix it:
 | `rgaa/table-without-header` | Data `<table>` with no `<th>` header cell (unless `role="presentation"` or `role="none"`). |
 | `rgaa/fieldset-without-legend` | `<fieldset>` without a `<legend>` element. |
 | `rgaa/click-without-key` | `onClick` on a non-interactive HTML element without `onKeyDown`, `onKeyUp`, or `onKeyPress`. |
+| `rgaa/role-without-focus` | An operable role (`button`, `link`, `checkbox`, `switch`, `radio`, `slider`, `spinbutton`, `textbox`, `searchbox`, `combobox`, `tab`) on a non-native element without `tabIndex`, so the keyboard cannot reach it. |
+| `rgaa/mouse-only` | `onMouseEnter` / `onMouseOver` without `onFocus` / `onFocusIn`, or `onMouseLeave` / `onMouseOut` without `onBlur` / `onFocusOut`. Items of a composite widget (`option`, `menuitem`, `treeitem`, `row`, `gridcell`, `tab`) are left alone. |
+| `rgaa/frame-title` | `<iframe>` without a `title`, `aria-label` or `aria-labelledby`, unless `aria-hidden="true"`. |
+| `rgaa/empty-heading` | `<h1>` to `<h6>` with no text, expression child or `aria-label`. |
+| `rgaa/autocomplete` | An `<input type="email">`, `<input type="tel">`, or a text `<input>` or `<select>` named for personal data (`email`, `phone`, `name`, `given-name`, `family-name`, `address`, `postal-code`, `city`, `country`, `username`, `organization`) without `autocomplete`; the warning names the token to add. |
 | `rgaa/autofocus` | `autofocus` / `autoFocus` attribute that moves keyboard focus unexpectedly on page load. |
 | `rgaa/meta-refresh` | `<meta http-equiv="refresh">` automatic redirect or reload. |
 | `rgpd/third-party-url` | Third-party URL on `<script src>`, `<link rel="stylesheet\|preload\|preconnect\|dns-prefetch\|modulepreload\|prefetch\|prerender\|icon\|apple-touch-icon\|manifest">`, `<iframe src>`, `<img src/srcset>`, `<video src/poster>`, `<audio>`, `<source>`, `<track>`, `<object data>`, `<embed>`, SVG `<image>`/`<use>`/`<feImage>` `href`, a `style` attribute's `url(...)`, or CSS `@import`/`url(...)` in `src/` or `public/`, outside `<ConsentGate>` (same-origin `site` and `localhost` are excluded). The check reads strings, the leading text of a template literal, and both sides of `a ? b : c` and `a ?? b`. A `<ConsentGate category="essential">` always renders its children, so it does not count as a gate. |
