@@ -5,6 +5,7 @@ import type { BuildPluginContext, FinalizeBuildContext, PrunellePlugin } from '.
 import type { RouteManifestEntry, StatusPageManifestEntry } from './manifest'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { relPosix } from './files'
 import { isInside } from './is-inside'
 import { precompressFiles } from './precompress'
 
@@ -18,9 +19,10 @@ function cleanRel(relPath: string): string {
 /** The clean relative path of a file a plugin writes under `base`, or a throw naming the plugin when it climbs out of `base`. */
 function confinedRel(plugin: string, what: string, base: string, relPath: string): string {
   const clean = cleanRel(relPath)
-  if (!isInside(base, resolve(base, clean)))
+  const target = resolve(base, clean)
+  if (!isInside(base, target))
     throw new Error(`prunelle build: plugin "${plugin}" ${what}("${relPath}") leaves the output folder: use a relative path without "..".`)
-  return clean
+  return relPosix(base, target)
 }
 
 export interface PublicFiles {

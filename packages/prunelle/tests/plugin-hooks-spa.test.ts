@@ -1,6 +1,6 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { afterAll, describe, expect, it } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { build } from '../src/build/index'
@@ -259,11 +259,35 @@ describe('build output confinement and dotfiles in public/', () => {
     await expect(build({ root: dir, plugins: [plugin] })).rejects.toThrow('plugin "sneaky" emitPublic("a/../../escaped.txt") leaves the output folder')
   })
 
-  it('still accepts a nested relative emitAsset path', async () => {
+  it('normalizes a nested relative emitAsset/emitPublic path in manifest, return URL, and server (#295)', async () => {
     const dir = appWith('prunelle-emit-nested-', {})
-    const plugin = { name: 'fine', build(ctx: import('../src/plugins/index').BuildPluginContext) { ctx.emitAsset('fonts/../fonts/a.txt', 'x') } }
+    let assetHref = ''
+    let publicHref = ''
+    const plugin = {
+      name: 'fine',
+      build(ctx: import('../src/plugins/index').BuildPluginContext) {
+        assetHref = ctx.emitAsset('fonts/../fonts/a.txt', 'hello-asset')
+        publicHref = ctx.emitPublic('a/../b.txt', 'hello-public')
+      },
+    }
     await build({ root: dir, plugins: [plugin] })
+    const manifest = JSON.parse(readFileSync(join(dir, 'dist/manifest.json'), 'utf8')) as { assets: string[], publicFiles: string[] }
     expect(existsSync(join(dir, 'dist/client/fonts/a.txt'))).toBe(true)
+    expect(existsSync(join(dir, 'dist/public/b.txt'))).toBe(true)
+    expect(assetHref).toBe('/_pru/fonts/a.txt')
+    expect(publicHref).toBe('/b.txt')
+    expect(manifest.assets).toContain('fonts/a.txt')
+    expect(manifest.assets).not.toContain('fonts/../fonts/a.txt')
+    expect(manifest.publicFiles).toContain('b.txt')
+    expect(manifest.publicFiles).not.toContain('a/../b.txt')
+
+    const app = await createServer({ root: dir, plugins: [plugin] })
+    const assetRes = await app.handle(new Request('http://localhost/_pru/fonts/a.txt'))
+    expect(assetRes.status).toBe(200)
+    expect(await assetRes.text()).toBe('hello-asset')
+    const pubRes = await app.handle(new Request('http://localhost/b.txt'))
+    expect(pubRes.status).toBe(200)
+    expect(await pubRes.text()).toBe('hello-public')
   })
 
   it('leaves dotfiles out of dist/public except .well-known, and prunelle check warns about each', async () => {
