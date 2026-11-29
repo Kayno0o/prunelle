@@ -8,11 +8,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { SearchDocument, SearchIndex } from '@prunellejs/search'
 import { buildSearchIndex, normalizeText, queryIndex, renderSearchPage, search } from '@prunellejs/search'
+import { renderMarkdown } from '../../plugin-content/src/markdown'
 import { shareCard } from '../../plugin-images/src/card'
 import { runtimeStoreLimits } from '../../plugin-images/src/cache'
+import { readImageDimensions } from '../../plugin-images/src/dimensions'
 import { stripImageMetadata } from '../../plugin-images/src/metadata'
 import { encodeVariants, planVariantJobs } from '../../plugin-images/src/pipeline'
-import { images, optimizeImageFile } from '../../plugin-images/src/plugin'
+import { createMarkdownImageResolver, images, optimizeImageFile } from '../../plugin-images/src/plugin'
 import {
   computeEtag,
   createRuntimeImageStore,
@@ -700,5 +702,111 @@ describe('#257 @prunellejs/images prunes its og and md cache, sizes its stores a
     }
     for (const bytes of [webp, avif, runtimeWebp, runtimeAvif])
       expect(has(bytes, 'GPS')).toBe(false)
+  })
+})
+
+describe('#170 @prunellejs/images handles SVG, ICO, BMP, and TIFF in Markdown without failing', () => {
+  it('resolves SVG (with/without size), ICO, BMP, TIF, and TIFF without throwing', () => {
+    const dir = makeTemp('prunelle-170-md-')
+    const outPublicDir = join(dir, 'dist/public')
+    const cacheDir = join(dir, '.cache')
+    const mdFile = join(dir, 'post.md')
+
+    // SVGs: explicit width/height, viewBox-only, and unsized
+    writeFileSync(join(dir, 'sized.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40"><rect width="120" height="40"/></svg>')
+    writeFileSync(join(dir, 'vbox.svg'), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 60"><circle cx="40" cy="30" r="20"/></svg>')
+    writeFileSync(join(dir, 'bare.svg'), '<svg xmlns="http://www.w3.org/2000/svg"><circle r="5"/></svg>')
+
+    // Valid 32x32 ICO (1 entry)
+    const ico = new Uint8Array(22)
+    ico.set([0, 0, 1, 0, 1, 0, 32, 32])
+    writeFileSync(join(dir, 'icon.ico'), ico)
+
+    // Valid 16x12 BMP (BITMAPINFOHEADER)
+    const bmp = new Uint8Array(54)
+    bmp[0] = 0x42
+    bmp[1] = 0x4D
+    const bmpView = new DataView(bmp.buffer)
+    bmpView.setUint32(14, 40, true)
+    bmpView.setInt32(18, 16, true)
+    bmpView.setInt32(22, 12, true)
+    writeFileSync(join(dir, 'pic.bmp'), bmp)
+
+    // Valid 24x18 little-endian TIFF (IFD0 with ImageWidth=24, ImageLength=18)
+    const tiff = new Uint8Array(40)
+    const tiffView = new DataView(tiff.buffer)
+    tiffView.setUint16(0, 0x4949)
+    tiffView.setUint16(2, 42, true)
+    tiffView.setUint32(4, 8, true)
+    tiffView.setUint16(8, 2, true)
+    // Tag 0x0100 ImageWidth (LONG) = 24
+    tiffView.setUint16(10, 0x0100, true)
+    tiffView.setUint16(12, 4, true)
+    tiffView.setUint32(14, 1, true)
+    tiffView.setUint32(18, 24, true)
+    // Tag 0x0101 ImageLength (LONG) = 18
+    tiffView.setUint16(22, 0x0101, true)
+    tiffView.setUint16(24, 4, true)
+    tiffView.setUint32(26, 1, true)
+    tiffView.setUint32(30, 18, true)
+    writeFileSync(join(dir, 'scan.tif'), tiff)
+    writeFileSync(join(dir, 'scan.tiff'), tiff)
+
+    // Unreadable exotic ICO/BMP/TIFF fall back cleanly instead of throwing
+    writeFileSync(join(dir, 'weird.ico'), 'not-an-ico')
+    writeFileSync(join(dir, 'weird.bmp'), 'not-a-bmp')
+    writeFileSync(join(dir, 'weird.tiff'), 'not-a-tiff')
+
+    const resolver = createMarkdownImageResolver({ root: dir, outPublicDir, cacheDir })
+
+    const sized = resolver('./sized.svg', mdFile)
+    expect(sized?.src).toMatch(/^\/img\/sized-.*\.svg$/)
+    expect(sized?.width).toBe(120)
+    expect(sized?.height).toBe(40)
+    expect(sized?.srcset).toBeUndefined()
+
+    const vbox = resolver('./vbox.svg', mdFile)
+    expect(vbox?.src).toMatch(/^\/img\/vbox-.*\.svg$/)
+    expect(vbox?.width).toBe(80)
+    expect(vbox?.height).toBe(60)
+
+    const bare = resolver('./bare.svg', mdFile)
+    expect(bare?.src).toMatch(/^\/img\/bare-.*\.svg$/)
+    expect(bare?.width).toBeUndefined()
+    expect(bare?.height).toBeUndefined()
+
+    const icon = resolver('./icon.ico', mdFile)
+    expect(icon?.src).toMatch(/^\/img\/icon-.*\.ico$/)
+    expect(icon?.width).toBe(32)
+    expect(icon?.height).toBe(32)
+
+    const pic = resolver('./pic.bmp', mdFile)
+    expect(pic?.width).toBe(16)
+    expect(pic?.height).toBe(12)
+
+    const tif = resolver('./scan.tif', mdFile)
+    expect(tif?.width).toBe(24)
+    expect(tif?.height).toBe(18)
+
+    const tiffRes = resolver('./scan.tiff', mdFile)
+    expect(tiffRes?.width).toBe(24)
+    expect(tiffRes?.height).toBe(18)
+
+    expect(resolver('./weird.ico', mdFile)).toBeUndefined()
+    expect(resolver('./weird.bmp', mdFile)).toBeUndefined()
+    expect(resolver('./weird.tiff', mdFile)).toBeUndefined()
+
+    // Full Markdown render succeeds for all of them
+    const md = [
+      '![Sized](./sized.svg)',
+      '![Bare](./bare.svg)',
+      '![Icon](./icon.ico)',
+      '![Weird](./weird.tiff)',
+    ].join('\n\n')
+    const rendered = renderMarkdown(md, { file: mdFile, resolveImage: resolver })
+    expect(rendered.html).toContain('width="120" height="40"')
+    expect(rendered.html).toContain('alt="Bare"')
+    expect(rendered.html).not.toContain('width="0"')
+    expect(rendered.html).toContain('src="./weird.tiff"')
   })
 })

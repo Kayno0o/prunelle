@@ -63,6 +63,10 @@ const DEFAULT_WIDTHS = [320, 640, 960, 1280, 1920]
 const DEFAULT_FORMATS: ('avif' | 'webp')[] = ['avif', 'webp']
 const PUBLIC_IMAGE = /\.(?:png|jpe?g|webp)$/i
 const PERSONAL_METADATA = new Set(['exif', 'xmp', 'iptc'])
+// Formats shipped as-is rather than rasterized to AVIF/WebP variants.
+const RAW_ONLY_IMAGE_EXTS = new Set(['.svg', '.ico'])
+// Non-core Markdown image formats that fall back to the original <img> when their header cannot be parsed.
+const FALLBACK_MARKDOWN_EXTS = new Set(['.ico', '.bmp', '.tif', '.tiff'])
 
 function walkPublicImages(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -349,7 +353,8 @@ export function optimizeImageFile(absPath: string, options: OptimizeImageFileOpt
   }
   const appCtx = getAppContext()
   const rawBytes = stripImageMetadata(new Uint8Array(readFileSync(absPath))).bytes
-  const dims = readImageDimensions(rawBytes)
+  const isRawOnly = RAW_ONLY_IMAGE_EXTS.has(ext)
+  const dims = readImageDimensions(rawBytes) ?? (ext === '.svg' ? { width: 0, height: 0 } : undefined)
   if (dims === undefined)
     throw new Error(`@prunellejs/images: could not determine dimensions for "${absPath}"`)
 
@@ -359,8 +364,13 @@ export function optimizeImageFile(absPath: string, options: OptimizeImageFileOpt
 
   // Runtime server mode (including --compile): never write to dist/public or block on Bun.spawnSync.
   const runtimeStore = options.outPublicDir === undefined ? appCtx?.inject(RUNTIME_IMAGE_STORE_SERVICE) : undefined
-  if (runtimeStore !== undefined && !inBuild)
+  if (runtimeStore !== undefined && !inBuild) {
+    if (isRawOnly) {
+      runtimeStore.setStatic(`/img/${rawFileName}`, rawBytes, mimeForImageExt(ext))
+      return { src: `/img/${rawFileName}`, width: dims.width, height: dims.height }
+    }
     return optimizeForRuntime(absPath, ext, rawBytes, dims, stem, hash, rawFileName, cacheRoot, pipelineCfg, runtimeStore)
+  }
 
   const outPublicDir = resolve(options.outPublicDir ?? appCtx?.publicDir ?? 'dist/public')
   const imgOutDir = join(outPublicDir, 'img')
@@ -371,7 +381,7 @@ export function optimizeImageFile(absPath: string, options: OptimizeImageFileOpt
     return { src: `/img/${rawFileName}`, width: dims.width, height: dims.height }
   }
 
-  if (!hasMagick())
+  if (isRawOnly || !hasMagick())
     return emitRaw()
 
   const metaPath = join(cacheRoot, `md-${stem}-${hash}.json`)
@@ -451,7 +461,10 @@ export function createMarkdownImageResolver(options: MarkdownImageResolverOption
     }
     if (!isInside(realBoundary, realTarget))
       return undefined
-    if (!ALLOWED_IMAGE_EXTS.has(extname(realTarget).toLowerCase()))
+    const targetExt = extname(realTarget).toLowerCase()
+    if (!ALLOWED_IMAGE_EXTS.has(targetExt))
+      return undefined
+    if (FALLBACK_MARKDOWN_EXTS.has(targetExt) && readImageDimensions(new Uint8Array(readFileSync(realTarget))) === undefined)
       return undefined
 
     const asset = optimizeImageFile(realTarget, options)
@@ -461,8 +474,8 @@ export function createMarkdownImageResolver(options: MarkdownImageResolverOption
       ...(srcset !== undefined ? { srcset } : {}),
       ...(asset.avifSrcset !== undefined && asset.webpSrcset !== undefined ? { avifSrcset: asset.avifSrcset } : {}),
       ...(srcset !== undefined ? { sizes } : {}),
-      width: asset.width,
-      height: asset.height,
+      ...(asset.width > 0 ? { width: asset.width } : {}),
+      ...(asset.height > 0 ? { height: asset.height } : {}),
     }
   }
 }
