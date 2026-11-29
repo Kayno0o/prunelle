@@ -904,3 +904,151 @@ describe('#225 analytics caps, bots on every path, dev drop log, bounded errors,
     }
   })
 })
+
+describe('#249 a spa prefetch is not a page view, and the visit that opens it from the cache is counted by a beacon', () => {
+  const FIREFOX = 'Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/128.0'
+  const VIEW = '/_pru/analytics/view'
+
+  async function setup(options: { ignoreBots?: boolean, viewEndpoint?: string | false, consent?: boolean, exclude?: readonly string[] } = {}) {
+    const views: AnalyticsPageview[] = []
+    const app = await testApp({
+      root: makeBasicApp('prunelle-analytics-view-'),
+      site: 'https://example.com',
+      ...(options.consent === true ? { consent: { categories: ['analytics'] } } : {}),
+      plugins: [analytics({
+        provider: custom({ requiresConsent: options.consent === true, sendPageview(pv) { views.push(pv) } }),
+        secret: 'view-secret',
+        ...(options.viewEndpoint !== undefined ? { viewEndpoint: options.viewEndpoint } : {}),
+        ...(options.exclude !== undefined ? { exclude: options.exclude } : {}),
+      })],
+    })
+    const beacon = (body: string, headers: Record<string, string> = {}) => app.fetch(new Request(`http://localhost${options.viewEndpoint === undefined || options.viewEndpoint === false ? VIEW : options.viewEndpoint}`, {
+      method: 'POST',
+      headers: { 'origin': 'http://localhost', 'content-type': 'text/plain;charset=UTF-8', 'user-agent': FIREFOX, ...headers },
+      body,
+    }))
+    return { app, views, beacon }
+  }
+
+  test('a prefetch is not counted and carries x-pru-view; the same page without the header is counted', async () => {
+    const { app, views } = await setup()
+    const prefetched = await app.get('/', { 'user-agent': FIREFOX, 'purpose': 'prefetch', 'x-pru-spa': '1' })
+    expect(prefetched.status).toBe(200)
+    expect(prefetched.headers.get('x-pru-view')).toBe(VIEW)
+    expect(views).toHaveLength(0)
+    const navigated = await app.get('/', { 'user-agent': FIREFOX, 'x-pru-spa': '1' })
+    expect(navigated.headers.get('x-pru-view')).toBeNull()
+    expect(views).toHaveLength(1)
+    await app.app.dispose?.()
+  })
+
+  test('a prefetch that would not be counted gets no header: bot, excluded path, not HTML, 404', async () => {
+    const { app, views } = await setup({ exclude: ['/about'] })
+    expect((await app.get('/', { 'user-agent': 'Googlebot/2.1 (+http://www.google.com/bot.html)', 'purpose': 'prefetch' })).headers.get('x-pru-view')).toBeNull()
+    expect((await app.get('/about', { 'user-agent': FIREFOX, 'purpose': 'prefetch' })).headers.get('x-pru-view')).toBeNull()
+    expect((await app.get('/api', { 'user-agent': FIREFOX, 'purpose': 'prefetch' })).headers.get('x-pru-view')).toBeNull()
+    expect((await app.get('/nope', { 'user-agent': FIREFOX, 'purpose': 'prefetch' })).headers.get('x-pru-view')).toBeNull()
+    expect(views).toHaveLength(0)
+    await app.app.dispose?.()
+  })
+
+  test('without consent a prefetch gets no header, and with it the header', async () => {
+    const { app, views } = await setup({ consent: true })
+    const before = await app.get('/', { 'user-agent': FIREFOX, 'purpose': 'prefetch' })
+    expect(before.headers.get('x-pru-view')).toBeNull()
+    await app.post('/_pru/consent', { categories: ['analytics'] })
+    const cookie = `pru_consent=${encodeURIComponent(app.cookies.get('pru_consent')!)}`
+    const after = await app.get('/', { 'user-agent': FIREFOX, 'purpose': 'prefetch', cookie })
+    expect(after.headers.get('x-pru-view')).toBe(VIEW)
+    expect(views).toHaveLength(0)
+    await app.app.dispose?.()
+  })
+
+  test('viewEndpoint: false counts no prefetch and sends no header', async () => {
+    const { app, views } = await setup({ viewEndpoint: false })
+    const res = await app.get('/', { 'user-agent': FIREFOX, 'purpose': 'prefetch' })
+    expect(res.headers.get('x-pru-view')).toBeNull()
+    expect((await app.fetch(new Request(`http://localhost${VIEW}`, { method: 'POST', headers: { origin: 'http://localhost' }, body: '/' }))).status).toBe(404)
+    expect(views).toHaveLength(0)
+    await app.app.dispose?.()
+  })
+
+  test('a custom viewEndpoint is the header value and the route', async () => {
+    const { app, views, beacon } = await setup({ viewEndpoint: '/stats/view/' })
+    expect((await app.get('/', { 'user-agent': FIREFOX, 'purpose': 'prefetch' })).headers.get('x-pru-view')).toBe('/stats/view')
+    expect((await beacon('/about')).status).toBe(204)
+    expect(views).toHaveLength(1)
+    await app.app.dispose?.()
+  })
+
+  test('the beacon counts one page view for the path in its body, with the referrer of the page left and the query stripped', async () => {
+    const { app, views, beacon } = await setup()
+    const res = await beacon('/about?token=secret', { referer: 'https://example.com/?from=1' })
+    expect(res.status).toBe(204)
+    expect(views).toHaveLength(1)
+    expect(views[0]!.url).toBe('https://example.com/about')
+    expect(views[0]!.path).toBe('/about')
+    expect(views[0]!.referrer).toBe('https://example.com/')
+    expect(views[0]!.visitorId).toMatch(/^[0-9a-f]{64}$/)
+    await app.app.dispose?.()
+  })
+
+  test('the beacon and the middleware give one visitor the same id', async () => {
+    const { app, views, beacon } = await setup()
+    await app.get('/', { 'user-agent': FIREFOX })
+    await beacon('/about')
+    expect(views).toHaveLength(2)
+    expect(views[1]!.visitorId).toBe(views[0]!.visitorId)
+    await app.app.dispose?.()
+  })
+
+  test('the beacon refuses anything but a same-origin path with a 400, and counts nothing', async () => {
+    const { app, views, beacon } = await setup()
+    for (const bad of ['', '//evil.example/x', '/\\evil.example', '//localhost/about', '/\\localhost/about', '/\t/evil.example/x', 'https://example.com/about', 'about', `/${'a'.repeat(2000)}`])
+      expect([bad.slice(0, 20), (await beacon(bad)).status]).toEqual([bad.slice(0, 20), 400])
+    expect(views).toHaveLength(0)
+    await app.app.dispose?.()
+  })
+
+  test('the beacon is rate limited like the event endpoint', async () => {
+    const { app, views, beacon } = await setup()
+    const statuses: number[] = []
+    for (let i = 0; i < 61; i++)
+      statuses.push((await beacon('/about')).status)
+    expect(statuses.filter(s => s === 204)).toHaveLength(60)
+    expect(statuses.at(-1)).toBe(429)
+    expect(views).toHaveLength(60)
+    await app.app.dispose?.()
+  })
+
+  test('the beacon is behind the CSRF check', async () => {
+    const { app, views, beacon } = await setup()
+    expect((await beacon('/about', { origin: 'https://evil.example' })).status).toBe(403)
+    expect(views).toHaveLength(0)
+    await app.app.dispose?.()
+  })
+
+  test('the beacon drops a bot, an excluded path and a visitor without consent, with 204', async () => {
+    const bot = await setup()
+    expect((await bot.beacon('/about', { 'user-agent': 'Googlebot/2.1 (+http://www.google.com/bot.html)' })).status).toBe(204)
+    expect(bot.views).toHaveLength(0)
+    await bot.app.app.dispose?.()
+
+    const excluded = await setup({ exclude: ['/about'] })
+    expect((await excluded.beacon('/about/team')).status).toBe(204)
+    expect((await excluded.beacon('/auth/login')).status).toBe(204)
+    expect(excluded.views).toHaveLength(0)
+    expect((await excluded.beacon('/')).status).toBe(204)
+    expect(excluded.views).toHaveLength(1)
+    await excluded.app.app.dispose?.()
+
+    const consent = await setup({ consent: true })
+    expect((await consent.beacon('/about')).status).toBe(204)
+    expect(consent.views).toHaveLength(0)
+    await consent.app.post('/_pru/consent', { categories: ['analytics'] })
+    const cookie = `pru_consent=${encodeURIComponent(consent.app.cookies.get('pru_consent')!)}`
+    expect((await consent.beacon('/about', { cookie })).status).toBe(204)
+    expect(consent.views).toHaveLength(1)
+    await consent.app.app.dispose?.()
+  })
+})

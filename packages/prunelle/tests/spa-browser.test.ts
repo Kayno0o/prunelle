@@ -30,6 +30,16 @@ beforeAll(async () => {
       api.route('GET', '/probe.js', () => new Response('export {}', { headers: { 'content-type': 'text/javascript' } }))
       api.route('GET', '/slow.css', () => new Response('.slow{margin:0}', { headers: { 'content-type': 'text/css' } }))
       api.route('GET', '/_hits', ctx => ctx.json(hits))
+      // What @prunellejs/analytics does: a prefetch of a page with ?view=1 is answered with x-pru-view, and the beacon is recorded.
+      const views = []
+      api.use(async (ctx, next) => {
+        const res = await next()
+        if (ctx.request.headers.get('purpose') === 'prefetch' && ctx.url.searchParams.has('view'))
+          res.headers.set('x-pru-view', '/_view')
+        return res
+      })
+      api.route('POST', '/_view', async ctx => { views.push({ body: await ctx.request.text(), referer: ctx.request.headers.get('referer') }); return new Response(null, { status: 204 }) })
+      api.route('GET', '/_views', ctx => ctx.json(views))
     } }
     export default defineConfig({ plugins: [spa(), regions(), extra, files] })
   `)
@@ -384,5 +394,79 @@ describe('#234 a slow navigation is marked busy, and prefetch waits for intent a
     await click(page, 'slow')
     await page.waitFor(() => document.querySelector('h1')?.textContent === 'Slow')
     expect((await page.evaluate<string[]>('window.__added')).filter(rel => rel !== 'modulepreload' ? rel === 'stylesheet' : true)).toEqual(['modulepreload', 'stylesheet'])
+  }, 30_000)
+})
+
+describe('#249 a page opened from the prefetch cache is posted to the view endpoint the server named', () => {
+  const viewsOf = async (): Promise<{ body: string, referer: string }[]> => (await (await fetch(`${browser.origin}/_views`)).json()) as { body: string, referer: string }[]
+  const hover = (page: BrowserPage, id: string) => page.evaluate(`document.getElementById(${JSON.stringify(id)}).dispatchEvent(new PointerEvent("pointerover", { bubbles: true }))`)
+  const warm = 'host.setAttribute("data-pru-prefetch", "")'
+
+  it('sends purpose: prefetch on a prefetch and none on a navigation', async () => {
+    const page = await open('/a')
+    await page.evaluate(() => {
+      const w = window as unknown as { __purpose: (string | null)[][] }
+      const real = fetch
+      w.__purpose = []
+      ;(window as unknown as { fetch: Spy }).fetch = (url, init) => { w.__purpose.push([String(url), new Headers(init?.headers).get('purpose')]); return real(url, init) }
+    })
+    await addLink(page, 'warm', '/c?purpose=1', warm)
+    await hover(page, 'warm')
+    await page.waitFor(() => (window as unknown as { __purpose: string[][] }).__purpose.length === 1)
+    await addLink(page, 'go', '/c?purpose=2')
+    await click(page, 'go')
+    await page.waitFor(() => (window as unknown as { __purpose: string[][] }).__purpose.length === 2)
+    expect(await page.evaluate('window.__purpose.map(([, purpose]) => purpose)')).toEqual(['prefetch', null])
+  }, 30_000)
+
+  it('posts the path and query once when a navigation takes a prefetched page that carried x-pru-view, from the page it left', async () => {
+    const page = await open('/a')
+    await addLink(page, 'warm', '/c?view=1', warm)
+    await hover(page, 'warm')
+    await Bun.sleep(300)
+    await click(page, 'warm')
+    await page.waitFor(() => document.querySelector('h1')?.textContent === 'C')
+    await Bun.sleep(300)
+    expect((await viewsOf()).filter(v => v.body === '/c?view=1')).toEqual([{ body: '/c?view=1', referer: `${browser.origin}/a` }])
+  }, 30_000)
+
+  it('posts nothing for a prefetched page the server did not name an endpoint for, nor for a navigation that was not prefetched', async () => {
+    const page = await open('/a')
+    await page.evaluate('window.__beacons = []; navigator.sendBeacon = (...args) => { window.__beacons.push(args); return true }')
+    await addLink(page, 'warm', '/c?plain=1', warm)
+    await hover(page, 'warm')
+    await Bun.sleep(300)
+    await click(page, 'warm')
+    await page.waitFor(() => document.querySelector('h1')?.textContent === 'C')
+    const other = await open('/a')
+    await addLink(other, 'cold', '/c?view=2')
+    await click(other, 'cold')
+    await other.waitFor(() => document.querySelector('h1')?.textContent === 'C')
+    await Bun.sleep(300)
+    expect((await viewsOf()).filter(v => v.body === '/c?plain=1' || v.body === '/c?view=2')).toEqual([])
+    expect(await page.evaluate('window.__beacons')).toEqual([])
+  }, 30_000)
+
+  it('posts once a page whose prefetch was still in flight when the visitor clicked', async () => {
+    const page = await open('/a')
+    await addLink(page, 'warm', '/slow?view=1', warm)
+    await hover(page, 'warm')
+    await Bun.sleep(150)
+    await click(page, 'warm')
+    await page.waitFor(() => document.querySelector('h1')?.textContent === 'Slow')
+    await Bun.sleep(300)
+    expect((await viewsOf()).filter(v => v.body === '/slow?view=1')).toHaveLength(1)
+  }, 30_000)
+
+  it('posts a region swap taken from a prefetched region answer', async () => {
+    const page = await open('/r')
+    await page.evaluate('document.getElementById("next").setAttribute("href", "/r?n=3&view=1")')
+    await page.evaluate('document.getElementById("next").parentElement.setAttribute("data-pru-prefetch", "")')
+    await hover(page, 'next')
+    await Bun.sleep(300)
+    await click(page, 'next')
+    await page.waitFor(() => document.getElementById('n')?.textContent === 'n=3')
+    await Bun.sleep(300)
+    expect((await viewsOf()).filter(v => v.body === '/r?n=3&view=1')).toHaveLength(1)
   }, 30_000)
 })

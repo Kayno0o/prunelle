@@ -67,11 +67,15 @@ custom({
 - non-2xx responses and non-HTML responses (`application/json`, feeds, files)
 - static assets under `/_pru/` and the analytics endpoints themselves
 - `/auth` and `/auth/*` routes so verification, magic-link, or OAuth tokens are never sent to providers
-- speculative browser prefetches (`Sec-Purpose: prefetch`, `Purpose: prefetch`, `X-Moz: prefetch`)
+- speculative browser prefetches and `@prunellejs/spa` prefetches (`Sec-Purpose: prefetch`, `Purpose: prefetch`, `X-Moz: prefetch`), which are counted when the visitor opens the page, see below
 - common crawlers, monitors, and HTTP clients (configurable via `ignoreBots: false`)
 - any paths matched by `exclude` (path prefixes, `RegExp`s, or a `(ctx) => boolean` predicate)
 
 Query strings and fragments are stripped from canonical URLs and `Referer` headers by default; pass `includeQueryParams: ['utm_source', ...]` to opt in per query parameter. Every counted page view receives a `visitorId` hashed with `SHA-256(YYYY-MM-DD, secret, ip, userAgent, hostname)`. The hash rotates automatically at UTC midnight. By default `secret` is generated randomly per process (or read from `process.env.ANALYTICS_SECRET` / `options.secret` when running multiple replicas). No `Set-Cookie` header is ever emitted. Outbound provider dispatches are capped at `maxPending: 64` concurrent requests so a slow upstream never backs up the server. Each provider takes a `timeoutMs` (5000 by default) that must be a positive finite number, or `plausible()`, `umami()` and `matomo()` throw when the plugin is set up. A failing provider's error keeps the first 300 characters of its response.
+
+### Pages opened from the spa prefetch cache
+
+`@prunellejs/spa` prefetches a link inside `[data-pru-prefetch]` with `Purpose: prefetch`. A hovered link is not a visit, so that request is not counted. The page the visitor then opens from the cache makes no request, so the server could not count it either. Instead, the prefetch response that would have been counted carries `x-pru-view: /_pru/analytics/view`, and when spa renders the page from its cache it posts the page path and query to that address with `navigator.sendBeacon`. The endpoint counts one page view through the same checks as the middleware (visitor hash, consent, bots, `exclude`, query stripping, and the `Referer` of the page the visitor left), refuses a body that is not a same-origin path with `400` and answers `204`. It is CSRF-protected and rate-limited like the event endpoint. A prefetch that would not be counted (a bot, an excluded path, no consent) gets no header, so nothing is posted. Change the path with `viewEndpoint`, or set `viewEndpoint: false` to count no prefetched page at all. The page stays at 0 B of JS from analytics: the few bytes are in spa.
 
 ## Custom events & consent gating
 

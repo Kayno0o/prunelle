@@ -11,7 +11,7 @@
 import type { PrefetchEntry } from './prefetch'
 import type { EntryScroll } from './swap'
 import { announce } from './announcer'
-import { fetchKeyOf, getCachedHtml, getDocId, inflightPrefetch, isSameDocRegionState, listenIntent, prefetch, prefetchCache } from './prefetch'
+import { countView, fetchKeyOf, getCachedHtml, getDocId, inflightPrefetch, isSameDocRegionState, listenIntent, prefetch, prefetchCache } from './prefetch'
 import { entryScroll, readScrolls, restoreScroll, saveScroll, swapInTransition, trackScroll, writeScrolls } from './swap'
 
 const BUSY_DELAY = 150
@@ -255,6 +255,7 @@ async function swapRegion(swap: Swap): Promise<boolean> {
       return false
     if (swap.url.hash && !finalUrl.hash)
       finalUrl.hash = swap.url.hash
+    countView(entry.view, finalUrl)
     await apply(region, content, swap, finalUrl)
     return true
   }

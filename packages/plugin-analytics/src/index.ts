@@ -49,9 +49,11 @@ export type {
 export type { VisitorIdInput } from './visitor'
 
 export const DEFAULT_EVENT_ENDPOINT = '/_pru/analytics/event'
+export const DEFAULT_VIEW_ENDPOINT = '/_pru/analytics/view'
 export const DEFAULT_MAX_PENDING = 64
 export const DEFAULT_RATE_LIMIT: RateLimit<RequestContext> = { max: 60, windowMs: 60_000 }
 
+const VIEW_HEADER = 'x-pru-view'
 const MAX_EVENT_NAME_LEN = 100
 const MAX_PROP_KEYS = 30
 const MAX_URL_LEN = 2000
@@ -176,12 +178,13 @@ function resolveEventLocation(
   return resolveCanonicalLocation(targetUrl, site, overrideHostname, includeQueryParams)
 }
 
-type JsonBody = { ok: true, value: unknown } | { ok: false, status: 400 | 413, reason: string }
+type BodyFailure = { ok: false, status: 400 | 413, reason: string }
+type JsonBody = { ok: true, value: unknown } | BodyFailure
 
-const TOO_LARGE: JsonBody = { ok: false, status: 413, reason: `body over ${MAX_BODY_BYTES} bytes` }
+const TOO_LARGE: BodyFailure = { ok: false, status: 413, reason: `body over ${MAX_BODY_BYTES} bytes` }
 
 // Reads at most MAX_BODY_BYTES: a larger declared length is refused before reading, and a stream that outgrows it is cancelled.
-async function readBodyText(request: Request): Promise<string | JsonBody> {
+async function readBodyText(request: Request): Promise<string | BodyFailure> {
   if (Number(request.headers.get('content-length')) > MAX_BODY_BYTES)
     return TOO_LARGE
   if (request.body === null)
@@ -289,55 +292,107 @@ interface RuntimeConfig {
   overrideHostname: string | undefined
   consentCategory: string | undefined
   eventEndpoint: string | false
+  viewEndpoint: string | false
   webVitals: WebVitalsConfig | undefined
   now: () => Date
   onError: AnalyticsOptions['onError']
   visitorIdFor: (ctx: RequestContext, hostname: string, timestamp: Date) => string
 }
 
-function createPageviewMiddleware(
-  cfg: RuntimeConfig,
-  assetPrefix: string,
-  site: string | undefined,
-  dispatch: DispatchFn,
-): Middleware {
-  const isInternalPath = (pathname: string): boolean =>
+// The paths no page view counts: the assets, the auth pages and the plugin's own endpoints.
+function internalPathTest(cfg: RuntimeConfig, assetPrefix: string): (pathname: string) => boolean {
+  return pathname =>
     pathname === assetPrefix
     || pathname.startsWith(`${assetPrefix}/`)
     || isDefaultSensitivePath(pathname)
     || (cfg.eventEndpoint !== false && pathname === cfg.eventEndpoint)
     || (cfg.webVitals !== undefined && pathname === cfg.webVitals.endpoint)
+}
 
+function createPageviewMiddleware(
+  cfg: RuntimeConfig,
+  isInternalPath: (pathname: string) => boolean,
+  site: string | undefined,
+  dispatch: DispatchFn,
+): Middleware {
   return async (ctx, next) => {
     const res = await next()
-    if (ctx.request.method !== 'GET' || isInternalPath(ctx.url.pathname) || !isHtmlSuccessResponse(res))
+    if (ctx.request.method !== 'GET' || isInternalPath(ctx.url.pathname) || !isHtmlSuccessResponse(res) || !isCountable(cfg, ctx))
       return res
-    if (isPrefetchRequest(ctx.request))
+    if (!isPrefetchRequest(ctx.request)) {
+      countPageview(cfg, site, dispatch, ctx, res.status)
       return res
-    const userAgent = ctx.request.headers.get('user-agent') ?? undefined
-    if (cfg.ignoreBots && isBotUserAgent(userAgent))
-      return res
-    if (isPathExcluded(ctx, cfg.exclude))
-      return res
-    if (cfg.consentCategory !== undefined && !ctx.consent.has(cfg.consentCategory))
-      return res
-
-    const timestamp = cfg.now()
-    const loc = resolveCanonicalLocation(ctx.url, site, cfg.overrideHostname, cfg.includeQueryParams)
-    const referrer = sanitizeReferrer(ctx.request.headers.get('referer'))
-    const language = extractPrimaryLanguage(ctx.request)
-    const pageview: AnalyticsPageview = {
-      ...loc,
-      visitorId: cfg.visitorIdFor(ctx, loc.hostname, timestamp),
-      ...(referrer !== undefined ? { referrer } : {}),
-      ...(userAgent !== undefined && userAgent !== '' ? { userAgent } : {}),
-      ...(language !== undefined ? { language } : {}),
-      ...(cfg.sendIp && ctx.ip !== undefined ? { ip: ctx.ip } : {}),
-      status: res.status,
-      timestamp,
     }
-    dispatch(() => cfg.provider.sendPageview(pageview), 'pageview')
+    return cfg.viewEndpoint === false ? res : withView(res, cfg.viewEndpoint)
+  }
+}
+
+// A page the visitor opens from the spa prefetch cache makes no request: the header tells spa where to post it.
+function withView(res: Response, endpoint: string): Response {
+  try {
+    res.headers.set(VIEW_HEADER, endpoint)
     return res
+  }
+  catch {
+    const headers = new Headers(res.headers)
+    headers.set(VIEW_HEADER, endpoint)
+    return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
+  }
+}
+
+function isCountable(cfg: RuntimeConfig, ctx: RequestContext): boolean {
+  if (cfg.ignoreBots && isBotUserAgent(ctx.request.headers.get('user-agent') ?? undefined))
+    return false
+  if (isPathExcluded(ctx, cfg.exclude))
+    return false
+  return cfg.consentCategory === undefined || ctx.consent.has(cfg.consentCategory)
+}
+
+// `ctx.url` is the page counted: the request's own URL for the middleware, the path in the body for the view beacon.
+function countPageview(cfg: RuntimeConfig, site: string | undefined, dispatch: DispatchFn, ctx: RequestContext, status: number): void {
+  const userAgent = ctx.request.headers.get('user-agent') ?? undefined
+  const timestamp = cfg.now()
+  const loc = resolveCanonicalLocation(ctx.url, site, cfg.overrideHostname, cfg.includeQueryParams)
+  const referrer = sanitizeReferrer(ctx.request.headers.get('referer'))
+  const language = extractPrimaryLanguage(ctx.request)
+  const pageview: AnalyticsPageview = {
+    ...loc,
+    visitorId: cfg.visitorIdFor(ctx, loc.hostname, timestamp),
+    ...(referrer !== undefined ? { referrer } : {}),
+    ...(userAgent !== undefined && userAgent !== '' ? { userAgent } : {}),
+    ...(language !== undefined ? { language } : {}),
+    ...(cfg.sendIp && ctx.ip !== undefined ? { ip: ctx.ip } : {}),
+    status,
+    timestamp,
+  }
+  dispatch(() => cfg.provider.sendPageview(pageview), 'pageview')
+}
+
+// The body is the page path and query, as `navigator.sendBeacon` sends it: anything that does not resolve to a path of this origin is refused.
+function parseViewPath(raw: string, origin: string): URL | undefined {
+  if (raw.length > MAX_URL_LEN || !raw.startsWith('/') || raw.startsWith('//') || raw.startsWith('/\\') || !URL.canParse(raw, origin))
+    return undefined
+  const url = new URL(raw, origin)
+  return url.origin === origin ? url : undefined
+}
+
+function createViewHandler(
+  cfg: RuntimeConfig,
+  isInternalPath: (pathname: string) => boolean,
+  site: string | undefined,
+  dispatch: DispatchFn,
+): (ctx: RequestContext) => Promise<Response> {
+  return async (ctx) => {
+    const body = await readBodyText(ctx.request)
+    if (typeof body !== 'string')
+      return ctx.deny(body.status, body.status === 413 ? 'Request body too large' : 'Invalid view body')
+    const page = parseViewPath(body.trim(), ctx.url.origin)
+    if (page === undefined)
+      return ctx.deny(400, 'Invalid analytics view: the body is the page path')
+    const view = Object.create(ctx, { url: { value: page } }) as RequestContext
+    if (!isInternalPath(page.pathname) && isCountable(cfg, view))
+      countPageview(cfg, site, dispatch, view, 200)
+    return new Response(null, { status: 204 })
   }
 }
 
@@ -469,6 +524,9 @@ export function analytics(options: AnalyticsOptions): PrunellePlugin {
   const eventEndpoint = options.eventEndpoint === false
     ? false
     : normalizeEndpoint(options.eventEndpoint ?? DEFAULT_EVENT_ENDPOINT)
+  const viewEndpoint = options.viewEndpoint === false
+    ? false
+    : normalizeEndpoint(options.viewEndpoint ?? DEFAULT_VIEW_ENDPOINT)
   const rateLimit = options.rateLimit === false ? undefined : options.rateLimit ?? DEFAULT_RATE_LIMIT
 
   const cfg: RuntimeConfig = {
@@ -480,6 +538,7 @@ export function analytics(options: AnalyticsOptions): PrunellePlugin {
     overrideHostname: options.hostname,
     consentCategory: resolveConsentCategory(options),
     eventEndpoint,
+    viewEndpoint,
     webVitals,
     now: options.now ?? (() => new Date()),
     onError: options.onError,
@@ -526,6 +585,7 @@ export function analytics(options: AnalyticsOptions): PrunellePlugin {
         return
 
       const assetPrefix = api.assetPrefix.replace(/\/+$/, '')
+      const isInternalPath = internalPathTest(cfg, assetPrefix)
       const pending = new Set<Promise<void>>()
       const dispatch: DispatchFn = (fn, kind) => {
         if (pending.size >= maxPending)
@@ -550,11 +610,13 @@ export function analytics(options: AnalyticsOptions): PrunellePlugin {
       }
 
       // `scope: 'all'` counts both dynamic and prerendered pages without shipping any client JS.
-      api.use(createPageviewMiddleware(cfg, assetPrefix, api.site, dispatch), { scope: 'all' })
+      api.use(createPageviewMiddleware(cfg, isInternalPath, api.site, dispatch), { scope: 'all' })
 
       const routeOpts = { csrf: true, ...(rateLimit !== undefined ? { rateLimit } : {}) }
       if (eventEndpoint !== false)
         api.route('POST', eventEndpoint, createEventHandler(cfg, api.site, api.dev, dispatch), routeOpts)
+      if (viewEndpoint !== false)
+        api.route('POST', viewEndpoint, createViewHandler(cfg, isInternalPath, api.site, dispatch), routeOpts)
       if (webVitals !== undefined)
         api.route('POST', webVitals.endpoint, createVitalsHandler(cfg, webVitals, api.dev, dispatch), routeOpts)
       if (webVitals !== undefined && cfg.consentCategory !== undefined)

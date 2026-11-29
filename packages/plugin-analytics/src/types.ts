@@ -148,6 +148,8 @@ export interface AnalyticsOptions {
   consentCategory?: string | false | undefined
   /** First-party POST endpoint for custom events (default: `'/_pru/analytics/event'`; set `false` to disable). */
   eventEndpoint?: string | false | undefined
+  /** First-party POST endpoint that counts a page a spa visitor opens from its prefetch cache (default: `'/_pru/analytics/view'`; set `false` to count no prefetched page). A prefetch is never counted: its response names this path in `x-pru-view`, and `@prunellejs/spa` posts the page to it when the visitor opens the page. */
+  viewEndpoint?: string | false | undefined
   /** Enable first-party Web Vitals collection (default: `false`, emitting 0 B of JS). */
   webVitals?: boolean | WebVitalsOptions | undefined
   /** Skip common crawler/bot User-Agents for page views (default: `true`). */

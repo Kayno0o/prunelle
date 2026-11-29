@@ -7,7 +7,7 @@
 
 import type { EntryScroll } from './swap'
 import { ANNOUNCER_ID, announce } from './announcer'
-import { fetchKeyOf, getCachedHtml, HTML_ACCEPT, inflightPrefetch, isSameDocRegionState, listenIntent, nextDocId, prefetch, prefetchCache, setDocId } from './prefetch'
+import { countView, fetchKeyOf, getCachedHtml, HTML_ACCEPT, inflightPrefetch, isSameDocRegionState, listenIntent, nextDocId, prefetch, prefetchCache, setDocId } from './prefetch'
 import { entryScroll, readScrolls, restoreScroll, saveScroll, swapInTransition, trackScroll, writeScrolls } from './swap'
 
 export { prefetch }
@@ -230,11 +230,11 @@ async function prepareHeadStyles(nextDoc: Document): Promise<{ commit: () => voi
   }
 }
 
-async function fetchPageHtml(fetchKey: string, signal: AbortSignal): Promise<{ html: string, url: string, csp: string | null | undefined } | undefined> {
+async function fetchPageHtml(fetchKey: string, signal: AbortSignal): Promise<{ html: string, url: string, csp: string | null | undefined, view?: string | null | undefined } | undefined> {
   const cached = getCachedHtml(fetchKey)
   if (cached !== undefined) {
     prefetchCache.delete(fetchKey)
-    return { html: cached.html, url: cached.url, csp: cached.csp }
+    return { html: cached.html, url: cached.url, csp: cached.csp, view: cached.view }
   }
   const pending = inflightPrefetch.get(fetchKey)
   const prefetched = pending !== undefined ? await pending : undefined
@@ -242,7 +242,7 @@ async function fetchPageHtml(fetchKey: string, signal: AbortSignal): Promise<{ h
     return undefined
   if (prefetched !== undefined) {
     prefetchCache.delete(fetchKey)
-    return { html: prefetched.html, url: prefetched.url, csp: prefetched.csp }
+    return { html: prefetched.html, url: prefetched.url, csp: prefetched.csp, view: prefetched.view }
   }
   const res = await fetch(fetchKey, {
     headers: { 'x-pru-spa': '1', accept: HTML_ACCEPT },
@@ -277,7 +277,7 @@ export async function navigate(url: string, push = true, restore?: EntryScroll, 
       location.assign(url)
       return
     }
-    const { html, url: finalUrl, csp } = fetched
+    const { html, url: finalUrl, csp, view } = fetched
 
     const nextFullUrl = hash && !finalUrl.includes('#') ? `${finalUrl}${hash}` : finalUrl
     const nextParsed = new URL(nextFullUrl, location.href)
@@ -388,6 +388,7 @@ export async function navigate(url: string, push = true, restore?: EntryScroll, 
       window.dispatchEvent(new CustomEvent('pru:navigate', { detail: { url: nextFullUrl } }))
     }
 
+    countView(view, nextParsed)
     await swapInTransition(applySwap)
   }
   catch (err) {

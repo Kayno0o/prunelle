@@ -10,6 +10,8 @@ export interface PrefetchEntry {
   title: string | null
   /** Response Content-Security-Policy header, used by spa() to detect blocked destination <style> tags. */
   csp?: string | null | undefined
+  /** The `x-pru-view` the server answered a prefetch with: where to post the page when the visitor opens it, since a cache hit makes no request for the server to count. */
+  view?: string | null | undefined
 }
 
 export const HTML_ACCEPT = 'text/html'
@@ -78,6 +80,12 @@ function putCachedHtml(href: string, entry: PrefetchEntry): void {
   }
 }
 
+/** Tells the server a page was opened from the cache, when it asked to be told. */
+export function countView(view: string | null | undefined, url: URL): void {
+  if (view)
+    navigator.sendBeacon(view, `${url.pathname}${url.search}`)
+}
+
 export async function prefetch(url: string, region?: string): Promise<void> {
   const clean = new URL(url, location.href)
   clean.hash = ''
@@ -90,12 +98,12 @@ export async function prefetch(url: string, region?: string): Promise<void> {
 
   const task = (async (): Promise<PrefetchEntry | undefined> => {
     try {
-      const res = await fetch(clean.href, { headers: region === undefined ? { 'x-pru-spa': '1', accept: HTML_ACCEPT } : { 'x-pru-region': region } })
+      const res = await fetch(clean.href, { headers: region === undefined ? { 'x-pru-spa': '1', 'accept': HTML_ACCEPT, 'purpose': 'prefetch' } : { 'x-pru-region': region, 'purpose': 'prefetch' } })
       if (!res.ok || !(res.headers.get('content-type') ?? '').includes('text/html')) {
         void res.body?.cancel()
         return undefined
       }
-      const entry: PrefetchEntry = { html: await res.text(), url: res.url || clean.href, ts: Date.now(), region: res.headers.get('x-pru-region'), title: res.headers.get('x-pru-title'), csp: res.headers.get('content-security-policy') }
+      const entry: PrefetchEntry = { html: await res.text(), url: res.url || clean.href, ts: Date.now(), region: res.headers.get('x-pru-region'), title: res.headers.get('x-pru-title'), csp: res.headers.get('content-security-policy'), view: res.headers.get('x-pru-view') }
       putCachedHtml(key, entry)
       return entry
     }
