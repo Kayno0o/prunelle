@@ -612,7 +612,6 @@ export function analyzeModule(filename: string, code: string, program: Program =
   const loadNodes = loadDeclarations(program)
   const body = scanBody(program, filename, code, imports, decls, warnings, new Set(loadNodes))
   checkBareSignals(program, imports.signalCallees, filename)
-  checkBodyPropsDestructure(program, code, body.bindings, filename, warnings)
   const jsxNodes = body.hasJsx ? computeJsxNodes(program) : new WeakSet<Node>()
   if (body.hasJsx) {
     checkCompliance(program, filename, code, warnings, tag => resolvePrunelleTag(tag, imports.imports))
@@ -625,6 +624,8 @@ export function analyzeModule(filename: string, code: string, program: Program =
   }
   const hasAsyncDefault = decls.hasAsyncDefault || (decls.defaultLocal !== undefined && decls.asyncLocals.has(decls.defaultLocal))
   const interactivity = resolveInteractivity(body.bindings, decls.exportLocals)
+  if (body.hasJsx)
+    checkBodyPropsDestructure(program, code, interactivity.browserSpans, jsxNodes, filename, warnings)
   const page = interactivity.exports.get('default')
   if (hasAsyncDefault && page?.interactive === true)
     guarded(page.offset ?? 0, () => { throw asyncInteractiveError(filename, page.reason, page.offset) })

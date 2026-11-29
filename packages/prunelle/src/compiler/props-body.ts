@@ -1,9 +1,8 @@
 // Warns on `const { a } = props` in a component that runs in the browser: only a destructured parameter is rewritten to stay reactive, and a read of stable objects in the body can be meant.
 
 import type { Function as FunctionNode, Node, Program } from 'oxc-parser'
-import type { BindingFacts } from './interactivity'
 import type { CompilerWarning } from './mistakes'
-import { unwrapTsExpr } from './shared'
+import { containsJsx, unwrapTsExpr } from './shared'
 
 function isFunction(node: Node | null | undefined): node is FunctionNode {
   return node !== null && node !== undefined && (node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression')
@@ -28,14 +27,23 @@ function declaredFunctions(stmt: Node): FunctionNode[] {
 }
 
 /** Warns on a top-level statement of a browser component's body that destructures its first parameter, with the parameter form as the fix. */
-export function checkBodyPropsDestructure(program: Program, code: string, bindings: readonly BindingFacts[], filename: string, warnings: CompilerWarning[]): void {
-  const inBrowser = bindings.filter(b => b.fact !== undefined)
+export function checkBodyPropsDestructure(
+  program: Program,
+  code: string,
+  browserSpans: readonly [number, number][],
+  jsxNodes: WeakSet<Node>,
+  filename: string,
+  warnings: CompilerWarning[],
+): void {
+  if (browserSpans.length === 0)
+    return
   for (const stmt of program.body) {
-    if (!inBrowser.some(b => b.start >= stmt.start && b.end <= stmt.end))
-      continue
     for (const fn of declaredFunctions(stmt)) {
-      const param = fn.params[0]
-      if (param?.type !== 'Identifier' || fn.body?.type !== 'BlockStatement')
+      if (!browserSpans.some(([s, e]) => fn.start >= s && fn.end <= e))
+        continue
+      const rawParam = fn.params[0]
+      const param = rawParam?.type === 'AssignmentPattern' ? rawParam.left : rawParam
+      if (param?.type !== 'Identifier' || fn.body?.type !== 'BlockStatement' || !containsJsx(fn.body, jsxNodes))
         continue
       for (const inner of fn.body.body) {
         if (inner.type !== 'VariableDeclaration')

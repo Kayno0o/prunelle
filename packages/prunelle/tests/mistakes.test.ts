@@ -456,4 +456,49 @@ describe('#254 prunelle warns on props destructured in the body of a component t
     expect(warned(`export const view = ${handler}`)).toEqual([])
     expect(warned(`export class K {\n  render() { return ${handler} }\n}`)).toEqual([])
   })
+
+  test('#286 catches display children, transitive islands and defaulted props, and skips non-JSX composables', () => {
+    const displayChild = `
+      import { signal } from 'prunelle'
+      function Badge(props: { count: number }) {
+        const { count } = props
+        return <span>{count}</span>
+      }
+      export default function Counter() {
+        const n = signal(0)
+        return <button onClick={() => n.value++}>+<Badge count={n.value} /></button>
+      }
+    `
+    expect(warned(displayChild)).toEqual([expect.stringMatching(/`const \{ count \} = props` in Counter\.tsx reads the props once/)])
+
+    const transitive = `
+      import { signal } from 'prunelle'
+      function useCount() { return signal(0) }
+      export default function Counter(props: { x: number }) {
+        const { x } = props
+        const n = useCount()
+        return <p>{x + n.value}</p>
+      }
+    `
+    expect(warned(transitive)).toEqual([expect.stringMatching(/`const \{ x \} = props` in Counter\.tsx reads the props once/)])
+
+    const defaulted = `
+      import { signal } from 'prunelle'
+      export default function Counter(props: { x?: number } = {}) {
+        const { x } = props
+        const n = signal(0)
+        return <p>{(x ?? 0) + n.value}</p>
+      }
+    `
+    expect(warned(defaulted)).toEqual([expect.stringMatching(/`const \{ x \} = props` in Counter\.tsx reads the props once/)])
+
+    const composable = `
+      import { signal } from 'prunelle'
+      export function usePagination(opts: { page: number }) {
+        const { page } = opts
+        return signal(page)
+      }
+    `
+    expect(warned(composable)).toEqual([])
+  })
 })
