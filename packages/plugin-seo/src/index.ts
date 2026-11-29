@@ -439,17 +439,17 @@ function registerRedirects(
       const source = normalizePathname(from)
       api.use((ctx, next) => {
         const read = ctx.request.method === 'GET' || ctx.request.method === 'HEAD'
-        return read && normalizePathname(ctx.url.pathname) === source ? ctx.redirect(to, status) : next()
+        return read && normalizePathname(ctx.url.pathname) === source ? ctx.redirect(to, status, { external: true }) : next()
       }, { scope: source })
       continue
     }
     api.route('GET', from, (ctx) => {
       if (i18nCfg === undefined)
-        return ctx.redirect(to, status)
+        return ctx.redirect(to, status, { external: true })
       const locale = 'locale' in ctx.locals && typeof ctx.locals.locale === 'string'
         ? ctx.locals.locale
         : i18nCfg.defaultLocale
-      return ctx.redirect(localizeRedirectTarget(to, locale, i18nCfg), status)
+      return ctx.redirect(localizeRedirectTarget(to, locale, i18nCfg), status, { external: true })
     })
   }
 }

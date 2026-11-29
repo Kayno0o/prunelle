@@ -285,7 +285,7 @@ describe('useAction progressive form controller (#3555)', () => {
         ctx.cookies.set('just_ran', 'yes', { httpOnly: true })
         return ctx.redirect('/dashboard', 303)
       })
-      export const goStripe = action(async (ctx) => ctx.redirect('https://checkout.stripe.com/c/pay_123', 303))
+      export const goStripe = action(async (ctx) => ctx.redirect('https://checkout.stripe.com/c/pay_123', 303, { external: true }))
     `)
     writeFileSync(join(dir, 'src/routes/dashboard.tsx'), `
       let renders = 0
@@ -311,7 +311,7 @@ describe('useAction progressive form controller (#3555)', () => {
     const seenInits: RequestInit[] = []
     const origFetch = globalThis.fetch
     const origLocation = (globalThis as { location?: unknown }).location
-    ;(globalThis as { location?: unknown }).location = { assign: (u: string) => assigned.push(u) }
+    ;(globalThis as { location?: unknown }).location = { assign: (u: string) => assigned.push(u), href: 'http://localhost/', origin: 'http://localhost' }
     globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
       seenInits.push(init ?? {})
       const u = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
@@ -332,6 +332,13 @@ describe('useAction progressive form controller (#3555)', () => {
       // 2. Cross-origin redirect: returns 204 + x-pru-redirect instead of failing CORS inside fetch
       const s2 = await Promise.race([actionStub(stripeUrl)(undefined), Bun.sleep(20).then(() => 'pending')])
       expect(s2).toBe('pending')
+      expect(assigned).toEqual(['/dashboard', 'https://checkout.stripe.com/c/pay_123'])
+
+      // 2b. A cross-site target the action did not mark { external: true } is refused, and nothing navigates
+      for (const to of ['https://evil.example/x', '//evil.example/x']) {
+        globalThis.fetch = (async () => new Response(null, { status: 204, headers: { 'x-pru-redirect': to } })) as unknown as typeof fetch
+        expect(await actionStub('/_pru/action/p')({})).toEqual({ ok: false, status: 0, error: 'Redirect to another site refused' })
+      }
       expect(assigned).toEqual(['/dashboard', 'https://checkout.stripe.com/c/pay_123'])
 
       // 3. Raw 302 Location header (manual redirect from non-Prunelle server) navigates without double-fetch
@@ -365,5 +372,28 @@ describe('useAction progressive form controller (#3555)', () => {
       globalThis.fetch = origFetch
       ;(globalThis as { location?: unknown }).location = origLocation
     }
+  })
+
+  it('ctx.redirect stays on this site unless the app passes { external: true }', async () => {
+    const dir = makeTemp('prunelle-redirect-origin-')
+    mkdirSync(join(dir, 'src/routes/api'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/api/go.ts'), `
+      export function GET(ctx) { return ctx.redirect(ctx.url.searchParams.get('to') ?? '/', 302) }
+    `)
+    writeFileSync(join(dir, 'src/routes/api/out.ts'), `
+      export function GET(ctx) { return ctx.redirect(ctx.url.searchParams.get('to') ?? '/', 302, { external: true }) }
+    `)
+    const app = await testApp({ root: dir })
+    const via = async (route: string, to: string) => app.get(`/api/${route}?to=${encodeURIComponent(to)}`)
+
+    for (const to of ['/ok?a=1', 'ok/relative', '?q=1', '#h', 'http://localhost/abs']) {
+      const res = await via('go', to)
+      expect([res.status, res.headers.get('location')]).toEqual([302, to])
+    }
+    for (const to of ['https://evil.example/x', '//evil.example/x', '/\\evil.example', 'javascript:alert(1)']) {
+      expect((await via('go', to)).status).toBe(500)
+    }
+    const out = await via('out', 'https://pay.example/c/1')
+    expect([out.status, out.headers.get('location')]).toEqual([302, 'https://pay.example/c/1'])
   })
 })

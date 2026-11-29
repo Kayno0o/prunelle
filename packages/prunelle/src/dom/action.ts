@@ -148,6 +148,8 @@ export function actionStub<Input = unknown, Output = unknown>(url: string): Clie
     if (to) {
       if (typeof location !== 'undefined') {
         try {
+          if (typeof location.href === 'string' && h.get('x-pru-redirect-external') !== '1' && new URL(to, location.href).origin !== new URL(location.href).origin)
+            throw new Error('Redirect to another site refused')
           location.assign(to)
         }
         catch (err) {

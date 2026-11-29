@@ -159,6 +159,7 @@ describe('public form action protection end-to-end (#5)', () => {
           calls++
           return { received: input }
         }, {
+          flashFields: ['email', 'message'],
           protect: {
             rateLimit: { max: 2, windowMs: 60_000 },
             honeypot: true,

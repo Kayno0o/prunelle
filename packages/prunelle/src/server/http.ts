@@ -154,7 +154,8 @@ export interface RequestContext<Params = Record<string, string>> {
   readonly region?: string | undefined
   json: (data: unknown, init?: ResponseInit) => Response
   text: (body: string, init?: ResponseInit) => Response
-  redirect: (location: string, status?: 301 | 302 | 303 | 307 | 308) => Response
+  /** A redirect to a path or a URL of this site; one to another site throws unless `{ external: true }` says the app chose that target (never one read from the request). */
+  redirect: (location: string, status?: 301 | 302 | 303 | 307 | 308, options?: RedirectOptions) => Response
   deny: (status: number, message: string, fieldErrors?: Record<string, string>) => Response
 }
 
@@ -287,7 +288,36 @@ export function getDeniedInfo(res: Response): DeniedInfo | undefined {
   return DENIED_RESPONSES.get(res)
 }
 
-const redirect: RequestContext['redirect'] = (location, status = 302) => new Response(null, { status, headers: { location } })
+export interface RedirectOptions {
+  /** Allows a target on another site: a payment page, an identity provider, a redirect rule the app wrote itself. */
+  external?: boolean | undefined
+}
+
+const EXTERNAL_REDIRECTS = new WeakSet<Response>()
+
+/** Whether `res` came from `ctx.redirect(url, status, { external: true })`: the one kind of cross-site redirect an island's action call follows. */
+export function isExternalRedirect(res: Response): boolean {
+  return EXTERNAL_REDIRECTS.has(res)
+}
+
+function sameOrigin(location: string, base: URL): boolean {
+  try {
+    return new URL(location, base).origin === base.origin
+  }
+  catch {
+    return false
+  }
+}
+
+const makeRedirect = (base: URL): RequestContext['redirect'] => (location, status = 302, options) => {
+  const external = options?.external === true
+  if (!external && !sameOrigin(location, base))
+    throw new Error(`prunelle: ctx.redirect("${location}") leaves ${base.origin}: redirect to a path of this site, or pass { external: true } as the third argument when the app chose that address itself (never one read from the request, which makes an open redirect).`)
+  const res = new Response(null, { status, headers: { location } })
+  if (external)
+    EXTERNAL_REDIRECTS.add(res)
+  return res
+}
 const deny: RequestContext['deny'] = (status, message, fieldErrors) => {
   const res = Response.json({ ok: false, status, error: message, fieldErrors }, { status })
   DENIED_RESPONSES.set(res, { status, message, fieldErrors })
@@ -336,9 +366,10 @@ export function makeRequestContext(
   const requestId = opts?.requestId ?? resolveFallbackRequestId(request, trustProxy)
   let cachedIp: string | undefined
   let ipComputed = false
+  const url = opts?.url ?? new URL(request.url)
   const ctx: RequestContext = {
     request,
-    url: opts?.url ?? new URL(request.url),
+    url,
     params,
     cookies: cookieStore,
     get consent() {
@@ -362,7 +393,7 @@ export function makeRequestContext(
     },
     json,
     text,
-    redirect,
+    redirect: makeRedirect(url),
     deny,
   }
   return { ctx, cookieStore }

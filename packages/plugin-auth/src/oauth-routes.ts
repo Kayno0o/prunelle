@@ -172,7 +172,7 @@ export function registerOAuthRoutes<TUser extends AuthUser = AuthUser>(deps: OAu
       authUrl.searchParams.set('code_challenge', pkceChallenge(verifier))
       authUrl.searchParams.set('code_challenge_method', 'S256')
     }
-    return ctx.redirect(authUrl.toString(), 302)
+    return ctx.redirect(authUrl.toString(), 302, { external: true })
   })
 
   noStoreRoute('GET', `${basePath}/oauth/:provider/callback`, async (ctx) => {

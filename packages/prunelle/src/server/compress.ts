@@ -383,7 +383,8 @@ export function compressedHtmlResponse(
   if (cache !== undefined && !noTransform && request.method !== 'HEAD') {
     const enc = pickEncoding(request.headers.get('accept-encoding'))
     if (enc !== undefined && html.length >= MIN_COMPRESS_BYTES) {
-      const staticKey = reuse ? `s:${Bun.hash.wyhash(html).toString(36)}:${html.length}` : undefined
+      // SHA-256 of the page, so two pages never share a kept body: a 64-bit hash could be made to collide by a page that renders the query string.
+      const staticKey = reuse ? `s:${new Bun.CryptoHasher('sha256').update(html).digest('base64url')}` : undefined
       let compressed = staticKey !== undefined ? cache.get(`${enc}:${staticKey}`) : undefined
       if (compressed === undefined)
         compressed = cache.compress(html, enc, staticKey)

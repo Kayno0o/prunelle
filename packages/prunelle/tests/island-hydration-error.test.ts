@@ -493,6 +493,7 @@ describe('#235 island and event runtime failures', () => {
     const prevTimeout = globalThis.setTimeout
     const delays: unknown[] = []
     const assigned: string[] = []
+    ;(window as unknown as { happyDOM: { setURL: (url: string) => void } }).happyDOM.setURL('http://localhost/')
     Object.defineProperty(window.location, 'assign', { configurable: true, value: (u: string) => { assigned.push(u) } })
     globalThis.fetch = (async () => new Response('', { status: 200, headers: { 'x-pru-redirect': '/next' } })) as unknown as typeof fetch
     globalThis.setTimeout = ((cb: () => void, ms?: number) => { delays.push(ms); cb(); return 0 }) as unknown as typeof setTimeout

@@ -444,4 +444,19 @@ describe('per-response HTML compression (#3652)', () => {
     expect(await bodyOf(once)).toEqual(Bun.gzipSync(html, { level: 3 }))
     expect(await bodyOf(kept)).toEqual(Bun.gzipSync(html, { level: 6 }))
   })
+
+  it('keeps two different pages apart even when their 64-bit hashes collide', async () => {
+    const pageA = `<!doctype html><main>${'a'.repeat(2000)}</main>`
+    const pageB = `<!doctype html><main>${'b'.repeat(2000)}</main>`
+    const collide = spyOn(Bun.hash, 'wyhash').mockReturnValue(7n)
+    try {
+      const cache = new CompressionCache()
+      await bodyOf(compressedHtmlResponse(pageA, 200, headers, requestFor('gzip'), cache, true))
+      const second = compressedHtmlResponse(pageB, 200, headers, requestFor('gzip'), cache, true)
+      expect(new TextDecoder().decode(Bun.gunzipSync(await bodyOf(second)))).toBe(pageB)
+    }
+    finally {
+      collide.mockRestore()
+    }
+  })
 })

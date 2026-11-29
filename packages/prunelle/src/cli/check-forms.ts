@@ -512,7 +512,7 @@ function checkFormAgainstAction(
 
   const extracted = extractFormSchema(act.schema)
   if (!extracted.ok) {
-    if (!warnedVendors.has(extracted.vendor) && warn('form/schema-unsupported', form.file, form.offset, `Action "${exportName}" uses a "${extracted.vendor}" schema that has no JSON Schema output; form field checks skipped.`))
+    if (!warnedVendors.has(extracted.vendor) && warn('form/schema-unsupported', form.file, form.offset, `Action "${exportName}" uses a "${extracted.vendor}" schema that has no JSON Schema output; form field checks skipped, and an error puts no field back in the form unless the action lists them in flashFields.`))
       warnedVendors.add(extracted.vendor)
     return
   }

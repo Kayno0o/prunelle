@@ -750,7 +750,8 @@ describe('zero-JS action deny flash, RGPD filtering, and cookie lifecycle (#3627
 
       writeFileSync(join(dir, 'src/actions/account.ts'), `
         import { action } from 'prunelle/server'
-        const passAll = { '~standard': { version: 1 as const, vendor: 'test', validate: (v: unknown) => ({ value: v as Record<string, string> }) } }
+        const names = ['email', 'description', 'subscribe', 'article', 'souvenir', 'avenir', 'mot_de_passe', 'motDePasse', 'mdp', 'user_mdp', 'rib', 'mon_rib', 'nir', 'numero_nir', 'carte_bancaire', 'secu', 'sécu', 'cb', 'code_cb', 'bic', 'sepa', 'cle_api', 'clé', 'date_naissance', 'santé']
+        const passAll = { '~standard': { version: 1 as const, vendor: 'test', jsonSchema: { input: () => ({ type: 'object', properties: Object.fromEntries(names.map(n => [n, { type: 'string' }])) }) }, validate: (v: unknown) => ({ value: v as Record<string, string> }) } }
         export const register = action(passAll, async (_input, ctx) => ctx.deny(422, 'Email déjà utilisé', { email: 'Déjà pris' }))
         export const forbidden = action(async (ctx) => ctx.deny(403, 'Accès refusé'))
         export const customRedirect = action(async (ctx) => ctx.redirect('/thanks', 303))

@@ -283,4 +283,18 @@ describe('build output confinement and dotfiles in public/', () => {
     const warnings = (await checkProject(dir, { skipTypecheck: true })).warnings.filter(w => w.includes('security/public-dotfile'))
     expect(warnings.map(w => w.split(':')[0])).toEqual(['public/.DS_Store', 'public/.env', 'public/assets/.hidden/a.txt'])
   })
+
+  it('prunelle check warns on a literal ctx.redirect to another site without { external: true }', async () => {
+    const dir = appWith('prunelle-check-external-redirect-', {
+      'src/routes/pay.ts': [
+        'export function GET(ctx) { return ctx.redirect("https://pay.example/c/1", 303) }',
+        'export function POST(ctx) { return ctx.redirect("//cdn.example/x") }',
+        'export function PUT(ctx) { return ctx.redirect("https://pay.example/c/2", 303, { external: true }) }',
+        'export function DELETE(ctx) { return ctx.redirect("/home") }',
+        '',
+      ].join('\n'),
+    })
+    const warnings = (await checkProject(dir, { skipTypecheck: true })).warnings.filter(w => w.includes('security/external-redirect'))
+    expect(warnings.map(w => w.split(': ')[0])).toEqual(['src/routes/pay.ts:1:38', 'src/routes/pay.ts:2:39'])
+  })
 })

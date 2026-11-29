@@ -284,6 +284,7 @@ export function registerConsentRoute(
       return ctx.json({ ok: true, decided: true, consent })
     }
     const target = resolveConsentRedirect(ctx.request, ctx.url, parsed.redirect, trustedOrigins, trustProxy)
-    return ctx.redirect(target, 303)
+    // resolveConsentRedirect only returns this site or a trusted origin.
+    return ctx.redirect(target, 303, { external: true })
   }, { csrf: true })
 }

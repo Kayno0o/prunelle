@@ -12,7 +12,7 @@
     "packages/prunelle/src/cli/inspect.ts": 2,
     "packages/prunelle/src/dom/action.ts": 1,
     "packages/prunelle/src/server/action-registry.ts": 2,
-    "packages/prunelle/src/server/action.ts": 2,
+    "packages/prunelle/src/server/action.ts": 1,
     "packages/prunelle/src/server/http.ts": 1,
     "packages/prunelle/src/server/page.ts": 1
   }

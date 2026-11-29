@@ -467,6 +467,11 @@ describe('Audit #3526 Batch 1 — Server, Security, Compression, CLI & Dev', () 
           '~standard': {
             version: 1 as const,
             vendor: 'test',
+            jsonSchema: { input: () => ({ type: 'object', properties: {
+              email: { type: 'string' }, password: { type: 'string' }, pin: { type: 'string' }, iban: { type: 'string' }, cvv: { type: 'string' },
+              secret: { type: 'string' }, token: { type: 'string' }, hugeField: { type: 'string' }, pw: { type: 'string' }, pass: { type: 'string' },
+              pswd: { type: 'string' }, keepsake: { type: 'string', format: 'password' }, city: { type: 'string' },
+            } }) },
             validate() {
               return { issues: [{ message: 'Invalid submission', path: ['email'] }] }
             },
@@ -494,6 +499,12 @@ describe('Audit #3526 Batch 1 — Server, Security, Compression, CLI & Dev', () 
       fd.append('cvv', '999')
       fd.append('secret', 's3cr3t')
       fd.append('token', 'tok_abc')
+      fd.append('pw', 'p1')
+      fd.append('pass', 'p2')
+      fd.append('pswd', 'p3')
+      fd.append('keepsake', 'p4')
+      fd.append('city', 'Lyon')
+      fd.append('undeclared', 'not in the schema')
       fd.append('hugeField', 'x'.repeat(5000))
       for (let i = 0; i < 20; i++)
         fd.append(`note_${i}`, `val_${i}_` + 'a'.repeat(300))
@@ -517,8 +528,12 @@ describe('Audit #3526 Batch 1 — Server, Security, Compression, CLI & Dev', () 
 
       // Decode flash payload and verify sensitive fields are NEVER echoed
       const rawVal = setCookie!.split(';')[0]!.split('=').slice(1).join('=')
-      const decoded = JSON.parse(decodeURIComponent(rawVal)) as { values?: Record<string, string> }
+      const signed = decodeURIComponent(rawVal)
+      const decoded = JSON.parse(signed.slice(signed.indexOf('.') + 1)) as { values?: Record<string, string> }
       expect(decoded.values?.email).toBe('alice@example.com')
+      expect(decoded.values?.city).toBe('Lyon')
+      for (const name of ['pw', 'pass', 'pswd', 'keepsake', 'undeclared'])
+        expect(decoded.values?.[name]).toBeUndefined()
       expect(decoded.values?.password).toBeUndefined()
       expect(decoded.values?.pin).toBeUndefined()
       expect(decoded.values?.iban).toBeUndefined()
@@ -578,7 +593,8 @@ describe('Audit #3526 Batch 1 — Server, Security, Compression, CLI & Dev', () 
       expect(setCookie).toBeDefined()
       expect(setCookie).not.toContain('; Secure')
       const rawVal = setCookie.split(';')[0]!.split('=').slice(1).join('=')
-      const decoded = JSON.parse(decodeURIComponent(rawVal)) as { values?: Record<string, string> }
+      const signed = decodeURIComponent(rawVal)
+      const decoded = JSON.parse(signed.slice(signed.indexOf('.') + 1)) as { values?: Record<string, string> }
       expect(decoded.values).toEqual({ email: 'bob@example.com' })
     })
   })

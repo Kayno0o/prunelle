@@ -2,88 +2,26 @@
 
 import type { ActionProtectOptions } from './action-protect'
 import type { Cookies } from './cookies'
+import type { RequestContext } from './http'
 import type { PrunelleLocals } from './index'
 import type { RateLimit, RateLimiter } from './rate-limit'
 import type { TrustProxy } from './security'
 import type { InferInput, InferOutput, StandardSchemaIssue, StandardSchemaV1, ValidationFailure, ValidationResult } from './standard-schema'
+import { ACTION_ERROR_COOKIE, buildActionErrorFlash, flashAllowlist } from './action-flash'
 import { assertActionProtect, needsProtectBody, verifyActionProtection } from './action-protect'
-import { wantsJson } from './http'
+import { isExternalRedirect, wantsJson } from './http'
 import { assertRateLimit, hitFor, tooManyRequests } from './rate-limit'
 import { currentRequest } from './request-scope'
 import { isTrustedOrigin } from './security'
 import { validateSchema } from './standard-schema'
 
+export { ACTION_ERROR_COOKIE, hydrateActionErrorFlash } from './action-flash'
 export type { ActionProtectOptions } from './action-protect'
 
 declare module './index' {
   interface PrunelleLocals {
     actionError?: ActionErrorFlash | undefined
   }
-}
-
-export const ACTION_ERROR_COOKIE = '__pru_action_err'
-
-const MAX_FLASH_COOKIE_BYTES = 3500
-const MAX_FLASH_FIELD_CHARS = 512
-// Substrings that are unambiguously sensitive even inside compound identifiers.
-const SENSITIVE_SUBSTRING_RE = /password|passwd|passphrase|passcode|motdepasse|secret|token|jeton|credit|debit|card|carte|iban|routing|account|compte|bank|banque|bancaire|securite|vitale|passeport|passport|fiscal|impot|crypto|sante|medical|health|biometr|credential|private|session|bearer|csrf|xsrf|naissance/i
-// Short acronyms/words matched only on token boundaries (after camelCase/punctuation/accent normalization) to avoid false positives like `subscribe`, `article`, `souvenir`, or `description`.
-const SENSITIVE_TOKEN_RE = /\b(?:mot de passe|mdp|pwd|pin|cvv|cvc|csc|ccv|rib|bic|sepa|cb|nir|secu|insee|cni|siret|siren|permis|ssn|sin|nin|tin|pan|otp|totp|mfa|2fa|auth|key|cle|code|tax|jwt)\b/i
-
-function isSensitiveField(name: string): boolean {
-  const normalized = name
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-    .replace(/[^a-zA-Z0-9]+/g, ' ')
-    .trim()
-  return SENSITIVE_SUBSTRING_RE.test(normalized) || SENSITIVE_TOKEN_RE.test(normalized)
-}
-
-function parseStringRecord(raw: unknown): Record<string, string> | undefined {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw))
-    return undefined
-  const out: Record<string, string> = Object.create(null)
-  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    if (typeof v !== 'string')
-      return undefined
-    out[k] = v
-  }
-  return out
-}
-
-function parseActionErrorFlash(raw: unknown): ActionErrorFlash | undefined {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw))
-    return undefined
-  const rec = raw as Record<string, unknown>
-  if (typeof rec.action !== 'string' || typeof rec.error !== 'string')
-    return undefined
-  const fieldErrors = rec.fieldErrors === undefined ? undefined : parseStringRecord(rec.fieldErrors)
-  if (rec.fieldErrors !== undefined && fieldErrors === undefined)
-    return undefined
-  const values = rec.values === undefined ? undefined : parseStringRecord(rec.values)
-  if (rec.values !== undefined && values === undefined)
-    return undefined
-  return {
-    action: rec.action,
-    error: rec.error,
-    ...(fieldErrors !== undefined ? { fieldErrors } : {}),
-    ...(values !== undefined ? { values } : {}),
-  }
-}
-
-/** Hydrates `ctx.locals.actionError` from `__pru_action_err` without clearing the cookie yet; returns true when the cookie was present. */
-export function hydrateActionErrorFlash(ctx: Pick<ActionContext, 'cookies' | 'locals'>): boolean {
-  const rawFlash = ctx.cookies.get(ACTION_ERROR_COOKIE)
-  if (rawFlash === undefined)
-    return false
-  try {
-    const parsed = parseActionErrorFlash(JSON.parse(rawFlash))
-    if (parsed !== undefined)
-      ctx.locals.actionError = parsed
-  }
-  catch {}
-  return true
 }
 
 /** Converts 3xx action/middleware redirects into a 204 + `x-pru-redirect` header for `actionStub` (`x-pru-action: 1`), preventing double-fetch and cross-origin CORS failures in browsers. */
@@ -97,11 +35,14 @@ export function finishActionRedirect(res: Response, request: Request): Response 
   for (const cookie of res.headers.getSetCookie())
     headers.append('set-cookie', cookie)
   headers.set('x-pru-redirect', location)
+  // The call from an island follows a target on another site only when the app said it chose it.
+  if (isExternalRedirect(res))
+    headers.set('x-pru-redirect-external', '1')
   return new Response(null, { status: 204, headers })
 }
 
 export interface ActionOptions {
-  /** Explicit allowlist of form field names permitted in the progressive-form validation error flash cookie. */
+  /** The form fields an error puts back in the form, in place of the fields the schema declares (minus anything that reads as a secret); a schema with no JSON Schema output declares none, so list them here. */
   flashFields?: readonly string[] | undefined
   /** How often one client may submit it: past `max` per `windowMs`, a call from script gets a 429 with `Retry-After` and a form comes back with the error. */
   rateLimit?: RateLimit<ActionContext> | undefined
@@ -126,7 +67,7 @@ export interface ActionContext {
   cookies: Cookies
   locals: PrunelleLocals
   ip?: string | undefined
-  redirect: (location: string, status?: 301 | 302 | 303 | 307 | 308) => Response
+  redirect: RequestContext['redirect']
   deny: (status: number, message: string, fieldErrors?: Record<string, string>) => Response
 }
 
@@ -321,64 +262,6 @@ async function retryWithFormArrays(schema: StandardSchemaV1, body: Record<string
   return kept.length === wrapped.length ? second : validateSchema(schema, retried)
 }
 
-function encodedFlashSize(flash: ActionErrorFlash): number {
-  return Buffer.byteLength(encodeURIComponent(JSON.stringify(flash)), 'utf8')
-}
-
-function buildActionErrorFlash(
-  actionUrl: string,
-  error: string,
-  fieldErrors: Record<string, string> | undefined,
-  rawBody: unknown,
-  flashFields?: readonly string[],
-): string {
-  const trimmedError = error.length > 256 ? error.slice(0, 256) : error
-  const base: ActionErrorFlash = {
-    action: actionUrl,
-    error: trimmedError,
-  }
-  if (fieldErrors !== undefined) {
-    const safeErrors: Record<string, string> = Object.create(null)
-    base.fieldErrors = safeErrors
-    for (const [k, msg] of Object.entries(fieldErrors)) {
-      const trimmed = msg.length > 256 ? msg.slice(0, 256) : msg
-      safeErrors[k] = trimmed
-      if (encodedFlashSize(base) > MAX_FLASH_COOKIE_BYTES) {
-        delete safeErrors[k]
-        break
-      }
-    }
-  }
-
-  const allowSet = flashFields !== undefined ? new Set(flashFields) : undefined
-  const values: Record<string, string> = Object.create(null)
-  if (rawBody !== null && typeof rawBody === 'object') {
-    for (const [k, v] of Object.entries(rawBody as Record<string, unknown>)) {
-      if (typeof v !== 'string' || v.length > MAX_FLASH_FIELD_CHARS)
-        continue
-      if (allowSet !== undefined) {
-        if (!allowSet.has(k))
-          continue
-      }
-      else if (isSensitiveField(k)) {
-        continue
-      }
-      values[k] = v
-      const candidate: ActionErrorFlash = { ...base, values }
-      if (encodedFlashSize(candidate) > MAX_FLASH_COOKIE_BYTES) {
-        delete values[k]
-        break
-      }
-    }
-  }
-
-  const finalFlash: ActionErrorFlash = {
-    ...base,
-    ...(Object.keys(values).length > 0 ? { values } : {}),
-  }
-  return JSON.stringify(finalFlash)
-}
-
 /** Programmatic action invocation with Standard Schema validation (used by `ServerPluginAPI.invokeAction` inside middleware chains). */
 export async function invokeActionCore<I, O>(
   act: ServerAction<I, O>,
@@ -442,7 +325,7 @@ export async function executeAction(
     const back = json ? undefined : trustedReferer(request, trustedOrigins, trustProxy, ctx.url)
     if (back === undefined)
       return undefined
-    ctx.cookies.set(ACTION_ERROR_COOKIE, buildActionErrorFlash(act.url, error, fieldErrors, rawBody, act.flashFields), {
+    ctx.cookies.set(ACTION_ERROR_COOKIE, buildActionErrorFlash(act.url, error, fieldErrors, rawBody, flashAllowlist(act)), {
       httpOnly: true,
       sameSite: 'lax',
       maxAge: 60,

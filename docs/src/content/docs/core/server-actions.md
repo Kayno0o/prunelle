@@ -32,6 +32,8 @@ export const savePreferences = action(
 
 Actions taking no input can omit the schema: `export const signOut = action(async ctx => ctx.redirect('/'))`.
 
+`ctx.redirect()` stays on your site: a target on another origin throws, because a `?next=` read from the request would be an open redirect. For an address the app chose itself (a payment page, an identity provider), pass `{ external: true }`: `ctx.redirect(url, 303, { external: true })`. A call from an island follows a cross-site redirect only when it was made that way.
+
 Inside the handler, `ctx` provides `request`, `url`, `params`, `cookies`, `locals`, `ip`, `requestId`, `redirect(location, status?)`, and `deny(status, message, fieldErrors?)`.
 
 ## Zero-JS progressive `<form>`
@@ -62,7 +64,7 @@ No client JavaScript is shipped. Form fields are parsed, validated, and executed
 
 - **Array fields**: Fields declared as arrays in your schema always arrive as arrays — even when zero or one checkbox is checked or one option is selected.
 - **Validation error flash**: Failed HTML form submissions store `fieldErrors` and safe submitted `values` in a short-lived `HttpOnly` cookie and reply with a `303` redirect to the trusted `Referer`. Read and clear it on the next render with `getActionError(locals)`.
-- **Sensitive fields**: Password, token, secret, card, and similar fields are stripped from flashed values automatically. Pass `{ flashFields: ['project', 'target'] }` as the third argument to `action()` for an explicit allowlist.
+- **Which values come back**: only the fields your schema declares are flashed, and never one that reads as a secret (password, token, card, `format: "password"`). A schema with no JSON Schema output declares none: pass `{ flashFields: ['project', 'target'] }` as the third argument to `action()` to name them, which also overrides the filter. The cookie is signed with `PRUNELLE_FORM_SECRET` or `AUTH_SECRET` (random per process when neither is set), so a forged one is ignored.
 
 ### Automatic HTML5 constraints & static checks (0 B JS)
 

@@ -8,6 +8,7 @@ import { isUnsafeUrlAttr } from '../src/attrs'
 import { defineIslandElement } from '../src/dom/island'
 import { definePlugin } from '../src/plugins/index'
 import { ACTION_ERROR_COOKIE, hydrateActionErrorFlash } from '../src/server/action'
+import { signPayload } from '../src/server/app-secret'
 import { signFormTimestamp, verifyActionProtection, verifyFormTimestamp } from '../src/server/action-protect'
 import { CookieStore } from '../src/server/cookies'
 import { acceptsHtml, wantsJson } from '../src/server/http'
@@ -256,7 +257,7 @@ describe('Issue #55 — server, CSP, URL attribute, island & flash hardening', (
       'not-json',
     ]
     for (const raw of malformed) {
-      const cookies = new CookieStore(`${ACTION_ERROR_COOKIE}=${encodeURIComponent(raw)}`)
+      const cookies = new CookieStore(`${ACTION_ERROR_COOKIE}=${encodeURIComponent(signPayload('action-flash', raw))}`)
       const locals: PrunelleLocals = {}
       expect(hydrateActionErrorFlash({ cookies, locals })).toBe(true)
       expect(locals.actionError).toBeUndefined()
@@ -268,13 +269,30 @@ describe('Issue #55 — server, CSP, URL attribute, island & flash hardening', (
       fieldErrors: { email: 'Required' },
       values: { email: 'a@b.c' },
     })
-    const cookies = new CookieStore(`${ACTION_ERROR_COOKIE}=${encodeURIComponent(validRaw)}`)
+    const cookies = new CookieStore(`${ACTION_ERROR_COOKIE}=${encodeURIComponent(signPayload('action-flash', validRaw))}`)
     const locals: PrunelleLocals = {}
     expect(hydrateActionErrorFlash({ cookies, locals })).toBe(true)
     expect(locals.actionError?.action).toBe('/_pru/action/save-1')
     expect(locals.actionError?.values?.email).toBe('a@b.c')
     expect(Object.getPrototypeOf(locals.actionError?.values)).toBeNull()
     expect(Object.getPrototypeOf(locals.actionError?.fieldErrors)).toBeNull()
+  })
+
+  it('hydrateActionErrorFlash ignores a flash cookie that is unsigned, forged or signed for another purpose', () => {
+    const payload = JSON.stringify({ action: '/_pru/action/save-1', error: 'Forged' })
+    const signed = signPayload('action-flash', payload)
+    const dot = signed.indexOf('.')
+    const forged = `${signed.slice(0, dot - 1)}${signed[dot - 1] === 'A' ? 'B' : 'A'}${signed.slice(dot)}`
+    for (const raw of [payload, forged, signPayload('form-timestamp', payload), `.${payload}`]) {
+      const cookies = new CookieStore(`${ACTION_ERROR_COOKIE}=${encodeURIComponent(raw)}`)
+      const locals: PrunelleLocals = {}
+      expect(hydrateActionErrorFlash({ cookies, locals })).toBe(true)
+      expect(locals.actionError).toBeUndefined()
+    }
+    const cookies = new CookieStore(`${ACTION_ERROR_COOKIE}=${encodeURIComponent(signed)}`)
+    const locals: PrunelleLocals = {}
+    hydrateActionErrorFlash({ cookies, locals })
+    expect(locals.actionError?.error).toBe('Forged')
   })
 })
 
