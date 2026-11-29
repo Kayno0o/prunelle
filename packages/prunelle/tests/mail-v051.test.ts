@@ -779,3 +779,149 @@ describe('mail hardening (#269)', () => {
     }
   })
 })
+
+describe('smtp reply cap, connect deadline, and header folding (#292)', () => {
+  it('drops a server that packs >100 replies into a single <64 KiB chunk', async () => {
+    const server = Bun.listen({
+      hostname: '127.0.0.1',
+      port: 0,
+      socket: {
+        open(socket) {
+          socket.write(`220 hi\r\n${'250 ok\r\n'.repeat(500)}`)
+        },
+        data() {},
+        error() {},
+      },
+    })
+    try {
+      await expect(smtp({ host: '127.0.0.1', port: server.port, timeoutMs: 2_000 }).send(sampleMail())).rejects.toThrow('more than 100 replies')
+    }
+    finally {
+      server.stop(true)
+    }
+  })
+
+  it('drops a server that queues multiple <64 KiB replies past 64 KiB total', async () => {
+    const reply20K = `${'250-'.padEnd(1020, 'a')}\r\n`.repeat(20) + '250 end\r\n'
+    let sent = false
+    const server = Bun.listen({
+      hostname: '127.0.0.1',
+      port: 0,
+      socket: {
+        open(socket) {
+          socket.write('220 hi\r\n')
+        },
+        data(socket) {
+          if (sent)
+            return
+          sent = true
+          // Send 5 separate 20 KiB replies: 1 answers EHLO, 4 remain queued (80 KiB > 64 KiB).
+          for (let i = 0; i < 5; i++)
+            socket.write(reply20K)
+        },
+        error() {},
+      },
+    })
+    try {
+      await expect(smtp({ host: '127.0.0.1', port: server.port, timeoutMs: 2_000 }).send(sampleMail())).rejects.toThrow('reply passed')
+    }
+    finally {
+      server.stop(true)
+    }
+  })
+
+  it('counts reply bytes in UTF-8 wire bytes rather than UTF-16 code units', async () => {
+    // 18_000 4-byte emoji = 72_000 UTF-8 bytes (> 64 KiB) but only 36_000 UTF-16 code units (< 64 KiB).
+    const server = Bun.listen({
+      hostname: '127.0.0.1',
+      port: 0,
+      socket: {
+        open(socket) {
+          socket.write(`220 ${'😀'.repeat(18_000)}\r\n`)
+        },
+        data() {},
+        error() {},
+      },
+    })
+    try {
+      await expect(smtp({ host: '127.0.0.1', port: server.port, timeoutMs: 2_000 }).send(sampleMail())).rejects.toThrow('reply passed')
+    }
+    finally {
+      server.stop(true)
+    }
+  })
+
+  it('aborts a stalled connect() when deadlineMs < timeoutMs and closes a late socket without unhandled rejections', async () => {
+    const originalConnect = Bun.connect
+    let ended = false
+    let resolveConnect: ((sock: unknown) => void) | undefined
+    let rejectConnect: ((err: Error) => void) | undefined
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason)
+    }
+
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      Bun.connect = (() => new Promise((resolve) => {
+        resolveConnect = resolve
+      })) as unknown as typeof Bun.connect
+      const started = performance.now()
+      const t1 = smtp({ host: '127.0.0.1', port: 2525, timeoutMs: 1_500, deadlineMs: 40 })
+      await expect(t1.send(sampleMail())).rejects.toThrow('deadline')
+      expect(performance.now() - started).toBeLessThan(500)
+
+      resolveConnect!({
+        end() {
+          ended = true
+        },
+      })
+      await Bun.sleep(10)
+      expect(ended).toBe(true)
+
+      Bun.connect = (() => new Promise((_resolve, reject) => {
+        rejectConnect = reject
+      })) as unknown as typeof Bun.connect
+      const t2 = smtp({ host: '127.0.0.1', port: 2525, timeoutMs: 1_500, deadlineMs: 40 })
+      await expect(t2.send(sampleMail())).rejects.toThrow('deadline')
+
+      rejectConnect!(new Error('late ECONNREFUSED'))
+      await Bun.sleep(20)
+      expect(unhandled).toEqual([])
+    }
+    finally {
+      Bun.connect = originalConnect
+      process.off('unhandledRejection', onUnhandled)
+    }
+  })
+
+  it('foldHeader never emits whitespace-only continuation lines or empty first header lines', () => {
+    const base: SentMail = { ...sampleMail('mail-292'), sentAt: '2026-01-01T00:00:00.000Z' }
+
+    const consecSpaces = `${'a'.repeat(69)}  ${'b'.repeat(78)}`
+    const rawConsec = buildMimeMessage({ ...base, subject: consecSpaces })
+    const headersConsec = rawConsec.slice(0, rawConsec.indexOf('\r\n\r\n')).split('\r\n')
+    expect(headersConsec.some(line => /^[ \t]*$/.test(line))).toBe(false)
+    expect(headerBlock(rawConsec)).toContain(`Subject: ${consecSpaces}`)
+
+    const trailingSpace = `${'a'.repeat(69)} `
+    const rawTrailing = buildMimeMessage({ ...base, subject: trailingSpace })
+    const headersTrailing = rawTrailing.slice(0, rawTrailing.indexOf('\r\n\r\n')).split('\r\n')
+    expect(headersTrailing.some(line => /^[ \t]*$/.test(line))).toBe(false)
+    expect(headerBlock(rawTrailing)).toContain(`Subject: ${trailingSpace}`)
+
+    const nonAscii = 'é'.repeat(25)
+    const rawNonAscii = buildMimeMessage({ ...base, subject: nonAscii })
+    const headerTextNonAscii = rawNonAscii.slice(0, rawNonAscii.indexOf('\r\n\r\n'))
+    expect(headerTextNonAscii).not.toContain('Subject:\r\n')
+    expect(headerTextNonAscii.split('\r\n').every(line => line.length <= 78)).toBe(true)
+    const words = [...headerBlock(rawNonAscii).matchAll(/=\?UTF-8\?B\?([A-Za-z0-9+/=]+)\?=/g)]
+    const decoded = words.map(word => new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(word[1]!, 'base64'))).join('')
+    expect(decoded).toBe(nonAscii)
+
+    const longToken = `https://example.test/${'x'.repeat(80)}`
+    const rawLong = buildMimeMessage({ ...base, subject: longToken })
+    expect(rawLong).not.toContain('Subject:\r\n')
+    expect(headerBlock(rawLong)).toContain(`Subject: ${longToken}`)
+  })
+})

@@ -4,7 +4,10 @@
 import type { Socket, SocketHandler, TLSOptions } from 'bun'
 import type { MailTransport, SentMail } from './types'
 import { isLoopbackHost } from 'prunelle/internal/server'
-import { assertNoHeaderInjection, extractEmailAddress } from './types'
+import { buildMimeMessage, dotStuffSmtpData, validateEhloHost } from './mime'
+import { extractEmailAddress } from './types'
+
+export { buildMimeMessage, dotStuffSmtpData } from './mime'
 
 export interface SmtpOptions {
   host: string
@@ -43,152 +46,6 @@ const DEFAULT_SMTP_CONNECTIONS = 4
 const MAX_REPLY_BYTES = 64 * 1024
 const MAX_QUEUED_REPLIES = 100
 const SMTP_LINE_RE = /^(\d{3})([ -])(.*)$/
-const NON_ASCII_RE = /[^\x20-\x7E]/
-const WHITESPACE_OR_ANGLE_RE = /[\s<>]/
-
-function validateEhloHost(value: string): string {
-  assertNoHeaderInjection(value, 'ehloHost')
-  if (value.length === 0 || WHITESPACE_OR_ANGLE_RE.test(value))
-    throw new RangeError('@prunellejs/mail (smtp): `ehloHost` must be a non-empty hostname without whitespace or angle brackets')
-  return value
-}
-
-// An encoded word is at most 75 characters: 45 bytes of text make 60 base64 characters plus the 12 of `=?UTF-8?B?` and `?=`.
-const ENCODED_WORD_MAX_BYTES = 45
-const HEADER_LINE_MAX = 78
-const QP_LINE_MAX = 76
-const ANGLE_ADDRESS_RE = /^\s*(.*?)\s*(<[^<>]+>)\s*$/
-const QUOTED_NAME_RE = /^"(.*)"$/
-
-/** Splits non-ASCII text into space-separated RFC 2047 encoded words, never cutting a UTF-8 sequence. */
-function encodeRfc2047(value: string): string {
-  if (!NON_ASCII_RE.test(value))
-    return value
-  const words: string[] = []
-  let chunk = ''
-  let chunkBytes = 0
-  for (const char of value) {
-    const bytes = Buffer.byteLength(char, 'utf8')
-    if (chunkBytes + bytes > ENCODED_WORD_MAX_BYTES) {
-      words.push(chunk)
-      chunk = ''
-      chunkBytes = 0
-    }
-    chunk += char
-    chunkBytes += bytes
-  }
-  words.push(chunk)
-  return words.map(word => `=?UTF-8?B?${Buffer.from(word, 'utf8').toString('base64')}?=`).join(' ')
-}
-
-/** Encodes the display name of `Name <addr>` when it is not ASCII; anything else is returned as it is. */
-function encodeAddressHeader(address: string): string {
-  const match = ANGLE_ADDRESS_RE.exec(address)
-  if (match === null || !NON_ASCII_RE.test(match[1]!))
-    return address
-  const name = match[1]!.replace(QUOTED_NAME_RE, '$1').replace(/\\(.)/g, '$1')
-  return `${encodeRfc2047(name)} ${match[2]!}`
-}
-
-/** Folds a header at whitespace so no line passes 78 characters (RFC 5322 §2.2.3); a token longer than that stays whole. */
-function foldHeader(name: string, value: string): string {
-  const lines: string[] = []
-  let line = `${name}:`
-  for (const token of value.split(' ')) {
-    if (line.length + 1 + token.length > HEADER_LINE_MAX) {
-      lines.push(line)
-      line = ` ${token}`
-    }
-    else {
-      line += ` ${token}`
-    }
-  }
-  lines.push(line)
-  return lines.join('\r\n')
-}
-
-function quotedPrintableLine(line: string): string {
-  const bytes = Buffer.from(line, 'utf8')
-  const out: string[] = []
-  let current = ''
-  for (const [i, byte] of bytes.entries()) {
-    const isLast = i === bytes.length - 1
-    const literal = (byte >= 33 && byte <= 126 && byte !== 61) || ((byte === 32 || byte === 9) && !isLast)
-    const token = literal ? String.fromCharCode(byte) : `=${byte.toString(16).toUpperCase().padStart(2, '0')}`
-    const fits = isLast ? current.length + token.length <= QP_LINE_MAX : current.length + token.length < QP_LINE_MAX
-    if (!fits) {
-      out.push(`${current}=`)
-      current = ''
-    }
-    current += token
-  }
-  out.push(current)
-  return out.join('\r\n')
-}
-
-/** RFC 2045 quoted-printable: 7-bit, lines of at most 76 characters with soft breaks, so the body needs neither 8BITMIME nor a line under 998. */
-function encodeQuotedPrintable(text: string): string {
-  return normalizeCrlf(text).split('\r\n').map(quotedPrintableLine).join('\r\n')
-}
-
-function normalizeCrlf(text: string): string {
-  return text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n/g, '\r\n')
-}
-
-/** Applies RFC 5321 §4.5.2 dot-stuffing and appends the terminating `\r\n.\r\n`. */
-export function dotStuffSmtpData(rawMessage: string): string {
-  const normalized = normalizeCrlf(rawMessage)
-  const stuffed = normalized.replace(/(^|\r\n)\./g, '$1..')
-  return stuffed.endsWith('\r\n') ? `${stuffed}.\r\n` : `${stuffed}\r\n.\r\n`
-}
-
-/** Builds an RFC 5322 + MIME message (using `multipart/alternative` when both `text` and `html` are present). */
-export function buildMimeMessage(mail: SentMail, domain = 'localhost'): string {
-  const safeDomain = validateEhloHost(domain)
-  for (const [label, value] of [['from', mail.from], ['replyTo', mail.replyTo ?? ''], ['subject', mail.subject], ['id', mail.id], ...mail.to.map(to => ['to', to] as const)] as const)
-    assertNoHeaderInjection(value, label)
-  const headers = [
-    foldHeader('From', encodeAddressHeader(mail.from)),
-    foldHeader('To', mail.to.map(encodeAddressHeader).join(', ')),
-    ...(mail.replyTo !== undefined ? [foldHeader('Reply-To', encodeAddressHeader(mail.replyTo))] : []),
-    foldHeader('Subject', encodeRfc2047(mail.subject)),
-    `Date: ${new Date(mail.sentAt).toUTCString()}`,
-    `Message-ID: <${mail.id}@${safeDomain}>`,
-    'MIME-Version: 1.0',
-  ]
-
-  const hasText = mail.text !== undefined
-  const hasHtml = mail.html !== undefined
-
-  if (hasText && hasHtml) {
-    const boundary = `----=_PruMail_${mail.id.replace(/[^A-Za-z0-9]/g, '')}`
-    headers.push(`Content-Type: multipart/alternative; boundary="${boundary}"`)
-    return [
-      headers.join('\r\n'),
-      '',
-      `--${boundary}`,
-      'Content-Type: text/plain; charset=utf-8',
-      'Content-Transfer-Encoding: quoted-printable',
-      '',
-      encodeQuotedPrintable(mail.text!),
-      `--${boundary}`,
-      'Content-Type: text/html; charset=utf-8',
-      'Content-Transfer-Encoding: quoted-printable',
-      '',
-      encodeQuotedPrintable(mail.html!),
-      `--${boundary}--`,
-      '',
-    ].join('\r\n')
-  }
-
-  if (hasHtml) {
-    headers.push('Content-Type: text/html; charset=utf-8', 'Content-Transfer-Encoding: quoted-printable')
-    return `${headers.join('\r\n')}\r\n\r\n${encodeQuotedPrintable(mail.html!)}\r\n`
-  }
-
-  headers.push('Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: quoted-printable')
-  return `${headers.join('\r\n')}\r\n\r\n${encodeQuotedPrintable(mail.text ?? '')}\r\n`
-}
 
 interface PendingRead {
   resolve: (res: SmtpResponse) => void
@@ -202,15 +59,24 @@ interface PendingDrain {
   timer: ReturnType<typeof setTimeout>
 }
 
+interface QueuedResponse {
+  res: SmtpResponse
+  bytes: number
+}
+
+const EMPTY_BYTES = new Uint8Array(0)
+
 class SmtpConnection {
   private socket: Socket<undefined> | undefined
-  private buffer = ''
+  private rawBuffer: Uint8Array = EMPTY_BYTES
   private multiCode: number | undefined
   private multiLines: string[] = []
-  private readonly responses: SmtpResponse[] = []
+  private readonly responses: QueuedResponse[] = []
   private unexpectedLines = 0
   private replyBytes = 0
+  private currentReplyBytes = 0
   private generation = 0
+  private pendingConnect: { reject: (err: Error) => void, timer: ReturnType<typeof setTimeout> } | undefined
   private pendingRead: PendingRead | undefined
   private pendingDrain: PendingDrain | undefined
   private pendingHandshake: { resolve: () => void, reject: (err: Error) => void, timer: ReturnType<typeof setTimeout> } | undefined
@@ -221,12 +87,13 @@ class SmtpConnection {
   constructor(private readonly timeoutMs: number) {}
 
   private resetParser(): void {
-    this.buffer = ''
+    this.rawBuffer = EMPTY_BYTES
     this.multiCode = undefined
     this.multiLines = []
     this.responses.length = 0
     this.unexpectedLines = 0
     this.replyBytes = 0
+    this.currentReplyBytes = 0
     this.decoder = new TextDecoder()
   }
 
@@ -235,7 +102,7 @@ class SmtpConnection {
       data: (_socket, chunk) => {
         if (gen !== this.generation)
           return
-        this.onChunk(this.decoder.decode(chunk, { stream: true }))
+        this.onChunk(chunk)
       },
       drain: () => {
         if (gen !== this.generation)
@@ -279,84 +146,99 @@ class SmtpConnection {
     }
   }
 
-  private onChunk(text: string): void {
-    this.replyBytes += text.length
-    if (this.replyBytes > MAX_REPLY_BYTES || this.responses.length > MAX_QUEUED_REPLIES) {
-      this.fail(new Error(`@prunellejs/mail (smtp): the server's reply passed ${MAX_REPLY_BYTES} bytes, so the connection was dropped`))
-      this.close()
-      return
-    }
-    this.buffer += text
-    for (;;) {
-      const nl = this.buffer.indexOf('\n')
-      if (nl === -1)
-        break
-      const line = this.buffer.slice(0, nl).replace(/\r$/, '')
-      this.buffer = this.buffer.slice(nl + 1)
-      this.parseLine(line)
-    }
+  private dropLimit(message: string): void {
+    this.responses.length = 0
+    this.replyBytes = 0
+    this.currentReplyBytes = 0
+    this.fail(new Error(message))
+    this.close()
   }
 
-  private parseLine(line: string): void {
+  private onChunk(chunk: Uint8Array): void {
+    this.replyBytes += chunk.byteLength
+    if (this.replyBytes > MAX_REPLY_BYTES) {
+      this.dropLimit(`@prunellejs/mail (smtp): the server's reply passed ${MAX_REPLY_BYTES} bytes, so the connection was dropped`)
+      return
+    }
+    const data = this.rawBuffer.length === 0 ? chunk : Buffer.concat([this.rawBuffer, chunk])
+    let offset = 0
+    while (!this.closed) {
+      const nl = data.indexOf(0x0a, offset)
+      if (nl === -1)
+        break
+      const lineBytes = nl + 1 - offset
+      const end = nl > offset && data[nl - 1] === 0x0d ? nl - 1 : nl
+      const line = this.decoder.decode(data.subarray(offset, end))
+      offset = nl + 1
+      this.parseLine(line, lineBytes)
+    }
+    this.rawBuffer = this.closed || offset >= data.length ? EMPTY_BYTES : Uint8Array.from(data.subarray(offset))
+  }
+
+  private parseLine(line: string, lineBytes: number): void {
     const match = SMTP_LINE_RE.exec(line)
     if (match === null) {
-      if (this.multiCode !== undefined)
+      if (this.multiCode !== undefined) {
+        this.currentReplyBytes += lineBytes
         this.multiLines.push(line)
-      else
+      }
+      else {
         this.unexpectedLines++
+      }
       return
     }
     const code = Number(match[1])
     const sep = match[2]
     const msg = match[3] ?? ''
+    this.currentReplyBytes += lineBytes
     if (sep === '-') {
       this.multiCode = code
       this.multiLines.push(msg)
       return
     }
     const lines = this.multiCode === code ? [...this.multiLines, msg] : [msg]
+    const bytes = this.currentReplyBytes
     this.multiCode = undefined
     this.multiLines = []
-    this.deliverResponse({ code, lines })
+    this.currentReplyBytes = 0
+    this.deliverResponse({ code, lines }, bytes)
   }
 
-  private deliverResponse(res: SmtpResponse): void {
-    this.replyBytes = 0
+  private deliverResponse(res: SmtpResponse, bytes: number): void {
     const waiter = this.pendingRead
     if (waiter !== undefined) {
+      this.replyBytes = Math.max(0, this.replyBytes - bytes)
       this.pendingRead = undefined
       clearTimeout(waiter.timer)
       waiter.resolve(res)
       return
     }
-    this.responses.push(res)
+    if (this.responses.length >= MAX_QUEUED_REPLIES) {
+      this.dropLimit(`@prunellejs/mail (smtp): the server queued more than ${MAX_QUEUED_REPLIES} replies, so the connection was dropped`)
+      return
+    }
+    this.responses.push({ res, bytes })
   }
 
   private fail(err: Error): void {
     if (this.fatalError === undefined)
       this.fatalError = err
-    const r = this.pendingRead
-    if (r !== undefined) {
-      this.pendingRead = undefined
-      clearTimeout(r.timer)
-      r.reject(err)
+    for (const waiter of [this.pendingConnect, this.pendingRead, this.pendingDrain, this.pendingHandshake]) {
+      if (waiter !== undefined) {
+        clearTimeout(waiter.timer)
+        waiter.reject(err)
+      }
     }
-    const d = this.pendingDrain
-    if (d !== undefined) {
-      this.pendingDrain = undefined
-      clearTimeout(d.timer)
-      d.reject(err)
-    }
-    const h = this.pendingHandshake
-    if (h !== undefined) {
-      this.pendingHandshake = undefined
-      clearTimeout(h.timer)
-      h.reject(err)
-    }
+    this.pendingConnect = undefined
+    this.pendingRead = undefined
+    this.pendingDrain = undefined
+    this.pendingHandshake = undefined
   }
 
   async connect(host: string, port: number, tls: TLSOptions | false): Promise<void> {
-    let timedOut = false
+    if (this.closed || this.fatalError !== undefined)
+      throw this.fatalError ?? new Error('@prunellejs/mail (smtp): connection closed')
+    let aborted = false
     const gen = this.generation
     const connectPromise = Bun.connect<undefined>({
       hostname: host,
@@ -364,15 +246,22 @@ class SmtpConnection {
       tls: tls === false ? false : tls,
       socket: this.makeHandler(gen),
     })
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        timedOut = true
+    const waiterPromise = new Promise<never>((_, reject) => {
+      const timer = setTimeout(() => {
+        aborted = true
+        this.pendingConnect = undefined
         reject(new Error(`@prunellejs/mail (smtp): connect timed out after ${this.timeoutMs}ms`))
       }, this.timeoutMs)
+      this.pendingConnect = {
+        reject: (err) => {
+          aborted = true
+          reject(err)
+        },
+        timer,
+      }
     })
     try {
-      const sock = await Promise.race([connectPromise, timeoutPromise])
+      const sock = await Promise.race([connectPromise, waiterPromise])
       if (this.closed) {
         sock.end()
         throw this.fatalError ?? new Error('@prunellejs/mail (smtp): connection closed')
@@ -380,7 +269,7 @@ class SmtpConnection {
       this.socket = sock
     }
     catch (err) {
-      if (timedOut) {
+      if (aborted) {
         this.generation++
         // Close a late-resolving socket and swallow late rejections so none become unhandled.
         void connectPromise.then(
@@ -393,17 +282,17 @@ class SmtpConnection {
       throw err
     }
     finally {
-      if (timer !== undefined)
-        clearTimeout(timer)
+      if (this.pendingConnect !== undefined) {
+        clearTimeout(this.pendingConnect.timer)
+        this.pendingConnect = undefined
+      }
     }
   }
 
   async upgradeTls(tls: TLSOptions): Promise<void> {
     if (this.socket === undefined)
       throw new Error('@prunellejs/mail (smtp): socket is not connected')
-    const trailingBytes = this.decoder.decode()
-    const hasBufferedPlaintext = trailingBytes.length > 0
-      || this.buffer.length > 0
+    const hasBufferedPlaintext = this.rawBuffer.length > 0
       || this.responses.length > 0
       || this.multiCode !== undefined
       || this.multiLines.length > 0
@@ -426,8 +315,11 @@ class SmtpConnection {
   }
 
   readResponse(): Promise<SmtpResponse> {
-    if (this.responses.length > 0)
-      return Promise.resolve(this.responses.shift()!)
+    if (this.responses.length > 0) {
+      const next = this.responses.shift()!
+      this.replyBytes = Math.max(0, this.replyBytes - next.bytes)
+      return Promise.resolve(next.res)
+    }
     if (this.fatalError !== undefined)
       return Promise.reject(this.fatalError)
     return new Promise<SmtpResponse>((resolve, reject) => {
@@ -472,6 +364,7 @@ class SmtpConnection {
 
   /** Ends the send: whatever waits on this connection fails with `err`. */
   abort(err: Error): void {
+    this.responses.length = 0
     this.fail(err)
     this.close()
   }
@@ -479,18 +372,14 @@ class SmtpConnection {
   close(): void {
     this.closed = true
     this.generation++
-    if (this.pendingRead !== undefined) {
-      clearTimeout(this.pendingRead.timer)
-      this.pendingRead = undefined
+    for (const waiter of [this.pendingConnect, this.pendingRead, this.pendingDrain, this.pendingHandshake]) {
+      if (waiter !== undefined)
+        clearTimeout(waiter.timer)
     }
-    if (this.pendingDrain !== undefined) {
-      clearTimeout(this.pendingDrain.timer)
-      this.pendingDrain = undefined
-    }
-    if (this.pendingHandshake !== undefined) {
-      clearTimeout(this.pendingHandshake.timer)
-      this.pendingHandshake = undefined
-    }
+    this.pendingConnect = undefined
+    this.pendingRead = undefined
+    this.pendingDrain = undefined
+    this.pendingHandshake = undefined
     if (this.socket !== undefined) {
       this.socket.end()
       this.socket = undefined
