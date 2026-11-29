@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pruneForClient } from '../src/build/client-prune'
-import { build } from '../src/build/index'
+import { analyzeBundleWeights, build } from '../src/build/index'
 import { checkProject } from '../src/cli/check'
 import { runCli } from '../src/cli/index'
 import { parseTsx } from '../src/compiler/analyze'
@@ -266,5 +266,54 @@ describe('an imported island used as a value (#145)', () => {
     ])
     writeFileSync(join(dir, 'prunelle.config.ts'), 'export default { compliance: { ignore: [\'rgesn/island-by-value\'] } }\n')
     expect((await checkProject(dir, { skipTypecheck: true })).warnings.filter(w => w.includes('[rgesn/island-by-value]'))).toEqual([])
+  })
+})
+
+describe('only islands a page renders count (#162)', () => {
+  it('ships 0 KB of JS when importing only a constant from an island file, and never preloads an unused default island', async () => {
+    const dir = appWith({
+      'src/components/Counter.tsx': [
+        'import { signal } from \'prunelle\'',
+        'export const LABEL = \'hello-label\'',
+        'export default function Counter() { const n = signal(0); return <button type="button" onClick={() => n.value++}>{n.value}</button> }',
+        'export function Widget() { const open = signal(false); return <button type="button" onClick={() => open.value = !open.value}>{open.value ? \'open\' : \'closed\'}</button> }',
+      ].join('\n'),
+      'src/routes/a.tsx': 'import Counter from \'../components/Counter\'\nexport default function A() { return <main><Counter /></main> }\n',
+      'src/routes/b.tsx': 'import { LABEL } from \'../components/Counter\'\nexport default function B() { return <main><p>{LABEL}</p></main> }\n',
+      'src/routes/c.tsx': 'import { Widget } from \'../components/Counter\'\nexport default function C() { return <main><Widget /></main> }\n',
+      'src/routes/page-island.tsx': 'import { signal } from \'prunelle\'\nexport default function PageIsland() { const n = signal(0); return <button type="button" onClick={() => n.value++}>{n.value}</button> }\n',
+    })
+
+    const manifest = await build({ root: dir, minify: false, prerender: false })
+    const routeA = manifest.routes.find(r => r.path === '/a')!
+    const routeB = manifest.routes.find(r => r.path === '/b')!
+    const routeC = manifest.routes.find(r => r.path === '/c')!
+    const routePage = manifest.routes.find(r => r.path === '/page-island')!
+
+    const defaultChunk = manifest.islands[join(dir, 'src/components/Counter.tsx#default')]!
+    const widgetChunk = manifest.islands[join(dir, 'src/components/Counter.tsx#Widget')]!
+    const pageChunk = manifest.islands[join(dir, 'src/routes/page-island.tsx#default')]!
+
+    expect(routeA.islandChunks).toEqual([defaultChunk])
+    expect(routeB.islandChunks).toEqual([])
+    expect(routeB.eagerIslandChunks ?? []).toEqual([])
+    expect(routeC.islandChunks).toEqual([widgetChunk])
+    expect(routeC.eagerIslandChunks ?? []).toEqual([widgetChunk])
+    expect(routePage.islandChunks).toEqual([pageChunk])
+
+    const weights = analyzeBundleWeights(manifest, join(dir, 'dist/client'))
+    const weightB = weights.routes.find(r => r.path === '/b')!
+    expect(weightB.jsFiles).toBe(0)
+    expect(weightB.jsGzip).toBe(0)
+
+    const app = await testApp({ root: dir, prebuilt: true })
+    const htmlB = await (await app.get('/b')).text()
+    expect(htmlB).toContain('hello-label')
+    expect(htmlB).not.toContain('<script type="module"')
+    expect(htmlB).not.toContain('modulepreload')
+
+    const htmlC = await (await app.get('/c')).text()
+    expect(htmlC).toContain(widgetChunk)
+    expect(htmlC).not.toContain(defaultChunk)
   })
 })

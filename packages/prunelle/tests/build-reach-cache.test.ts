@@ -138,11 +138,13 @@ function referenceReach(graph: Pick<ModuleGraph, 'analyses' | 'localDeps' | 'res
     if (analysis === undefined)
       return
     if (analysis.isInteractive) {
-      const chunk = chunks.get(`${file}#default`)
-      if (chunk !== undefined) {
-        reach.chunks.add(chunk)
-        if (analysis.defaultHydrate === undefined || analysis.defaultHydrate === 'load')
-          reach.eager.add(chunk)
+      if (file === root) {
+        const chunk = chunks.get(`${file}#default`)
+        if (chunk !== undefined) {
+          reach.chunks.add(chunk)
+          if (analysis.defaultHydrate === undefined || analysis.defaultHydrate === 'load')
+            reach.eager.add(chunk)
+        }
       }
       if (analysis.staticJsxTags.size === 0)
         return
@@ -165,7 +167,7 @@ function referenceReach(graph: Pick<ModuleGraph, 'analyses' | 'localDeps' | 'res
     const analysis = analyses.get(file)
     if (analysis === undefined)
       return
-    if (analysis.isInteractive) {
+    if (file === root && analysis.isInteractive) {
       const css = islandCss.get(`${file}#default`)
       if (css !== undefined)
         reach.styles.add(css)

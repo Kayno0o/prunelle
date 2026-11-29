@@ -39,13 +39,15 @@ export function createReachWalker(graph: ModuleGraph, islands: IslandPlan, islan
   }
 
   /** Adds the island chunks of a file reached at level 0; true when its imports ship inside the island and the level stops there. */
-  function addIslandChunks(file: string, analysis: ModuleAnalysis, reach: FileReach): boolean {
+  function addIslandChunks(file: string, isRoot: boolean, analysis: ModuleAnalysis, reach: FileReach): boolean {
     if (analysis.isInteractive) {
-      const chunk = islandChunks.get(`${file}#default`)
-      if (chunk !== undefined) {
-        reach.chunks.add(chunk)
-        if (analysis.defaultHydrate === undefined || analysis.defaultHydrate === 'load')
-          reach.eager.add(chunk)
+      if (isRoot) {
+        const chunk = islandChunks.get(`${file}#default`)
+        if (chunk !== undefined) {
+          reach.chunks.add(chunk)
+          if (analysis.defaultHydrate === undefined || analysis.defaultHydrate === 'load')
+            reach.eager.add(chunk)
+        }
       }
       // Imports rendered only inside the module's islands ship within them; a static component beside an island renders its own.
       if (analysis.staticJsxTags.size === 0)
@@ -88,14 +90,14 @@ export function createReachWalker(graph: ModuleGraph, islands: IslandPlan, islan
 
       let pruned = false
       if (atIslands)
-        pruned = addIslandChunks(file, analysis, reach)
+        pruned = addIslandChunks(file, file === root, analysis, reach)
       if (atImports && !reach.usesRenderContext && analysis.usesRenderContext)
         reach.usesRenderContext = true
       if (atImports && !reach.usesRegion && analysis.imports.some(imp => REGION_SOURCES.has(imp.source) && imp.specifiers.some(s => s.imported === 'Region' || s.imported === '*')))
         reach.usesRegion = true
 
       if (atRendered) {
-        if (analysis.isInteractive) {
+        if (file === root && analysis.isInteractive) {
           const islCss = islandCssUrl.get(`${file}#default`)
           if (islCss !== undefined)
             reach.styles.add(islCss)
