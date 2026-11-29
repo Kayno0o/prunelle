@@ -33,6 +33,8 @@ Variants are encoded with ImageMagick (`magick` on `PATH`). At most half your CP
 
 EXIF orientation is respected automatically: a sideways phone photo reports its displayed width and height, matching its generated variants.
 
+Every image the build ships loses its EXIF, XMP, IPTC and text metadata, so a phone photo does not publish where it was taken or the serial of the camera. This holds for the original file too, when ImageMagick is missing or fails; a JPEG keeps only its orientation. Files under `public/` are copied as they are, so `prunelle check` warns about each JPEG, PNG or WebP there that still carries EXIF, XMP or IPTC: import it from `src/` instead, or strip it with `magick <file> -strip <file>`.
+
 Render responsive images with `<Picture>` or `image()`:
 
 ```tsx

@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import type { SearchDocument, SearchIndex } from '@prunellejs/search'
 import { buildSearchIndex, normalizeText, queryIndex, renderSearchPage, search } from '@prunellejs/search'
 import { shareCard } from '../../plugin-images/src/card'
+import { stripImageMetadata } from '../../plugin-images/src/metadata'
 import { images, optimizeImageFile } from '../../plugin-images/src/plugin'
 import {
   computeEtag,
@@ -426,4 +427,94 @@ cat "${pngFile}"
   })
 })
 
-void images
+describe('#102 @prunellejs/images strips EXIF from every file it ships', () => {
+  const seg = (marker: number, payload: number[]) => [0xFF, marker, (payload.length + 2) >> 8, (payload.length + 2) & 0xFF, ...payload]
+  // Little-endian TIFF whose IFD0 holds an Orientation and a GPS IFD pointer.
+  const exif = (orientation: number) => seg(0xE1, [0x45, 0x78, 0x69, 0x66, 0, 0, 0x49, 0x49, 0x2A, 0, 8, 0, 0, 0, 2, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, orientation, 0, 0, 0, 0x25, 0x88, 4, 0, 1, 0, 0, 0, 0x26, 0, 0, 0, 0, 0, 0, 0])
+  const jfif = seg(0xE0, [0x4A, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0])
+  const sof = seg(0xC0, [8, 0, 16, 0, 32, 1, 1, 0x11, 0])
+  const scan = [0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0, 0x12, 0x34, 0xFF, 0xD9]
+  const jpeg = (...parts: number[][]) => new Uint8Array([0xFF, 0xD8, ...parts.flat()])
+  const orientedSix = [0xFF, 0xE1, 0, 0x22, 0x45, 0x78, 0x69, 0x66, 0, 0, 0x4D, 0x4D, 0, 0x2A, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0]
+  const text = (s: string) => [...s].map(c => c.charCodeAt(0))
+  const chunk = (type: string, data: number[]) => [0, 0, 0, data.length, ...text(type), ...data, 0, 0, 0, 0]
+  const png = (...chunks: number[][]) => new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, ...chunks.flat()])
+  const ihdr = chunk('IHDR', [0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0])
+  const idat = chunk('IDAT', [1, 2, 3])
+  const iend = chunk('IEND', [])
+
+  it('drops EXIF, XMP, IPTC and comments from a JPEG, keeping its orientation after the JFIF header', () => {
+    const xmp = seg(0xE1, text('http://ns.adobe.com/xap/1.0/\0<x/>'))
+    const stripped = stripImageMetadata(jpeg(jfif, exif(6), xmp, seg(0xED, [1, 2]), seg(0xFE, text('Ada')), sof, scan))
+    expect([...stripped.bytes]).toEqual([...jpeg(jfif, orientedSix, sof, scan)])
+    expect(stripped.removed).toEqual(['exif', 'xmp', 'iptc', 'comment'])
+
+    expect([...stripImageMetadata(jpeg(exif(6), sof, scan)).bytes]).toEqual([...jpeg(orientedSix, sof, scan)])
+    expect([...stripImageMetadata(jpeg(jfif, exif(1), sof, scan)).bytes]).toEqual([...jpeg(jfif, sof, scan)])
+  })
+
+  it('returns a JPEG without metadata, or one it cannot read, as it came', () => {
+    const clean = jpeg(jfif, sof, scan)
+    expect(stripImageMetadata(clean)).toEqual({ bytes: clean, removed: [] })
+    const truncated = jpeg(jfif, exif(6)).subarray(0, 30)
+    expect(stripImageMetadata(truncated)).toEqual({ bytes: truncated, removed: [] })
+  })
+
+  it('drops eXIf and text chunks from a PNG, and EXIF and XMP chunks from a WebP with their VP8X flags', () => {
+    const pngStripped = stripImageMetadata(png(ihdr, chunk('eXIf', [1, 2]), chunk('tEXt', text('Author\0Ada')), chunk('iTXt', text('XML:com.adobe.xmp\0')), idat, iend))
+    expect([...pngStripped.bytes]).toEqual([...png(ihdr, idat, iend)])
+    expect(pngStripped.removed).toEqual(['exif', 'text', 'xmp'])
+
+    const riff = (size: number) => [...text('RIFF'), size & 0xFF, size >> 8, 0, 0, ...text('WEBP')]
+    const vp8x = (flags: number) => [...text('VP8X'), 10, 0, 0, 0, flags, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    const vp8 = [...text('VP8 '), 4, 0, 0, 0, 9, 9, 9, 9]
+    // The odd-sized XMP chunk is padded to an even length before the frame that follows it.
+    const webpStripped = stripImageMetadata(new Uint8Array([...riff(4 + 18 + 12 + 12 + 10), ...vp8x(0x1C), ...text('XMP '), 3, 0, 0, 0, 1, 2, 3, 0, ...vp8, ...text('EXIF'), 2, 0, 0, 0, 1, 2]))
+    expect([...webpStripped.bytes]).toEqual([...riff(4 + 18 + 12), ...vp8x(0x10), ...vp8])
+    expect(webpStripped.removed).toEqual(['xmp', 'exif'])
+  })
+
+  it('ships a stripped copy when ImageMagick is missing, and prunelle check names each public/ image still carrying EXIF', async () => {
+    const dir = makeTemp('prunelle-exif-')
+    const photo = join(dir, 'photo.jpg')
+    writeFileSync(photo, jpeg(jfif, exif(6), sof, scan))
+    const prevPath = process.env.PATH
+    process.env.PATH = join(dir, 'no-bin')
+    try {
+      const out = join(dir, 'out')
+      const asset = optimizeImageFile(photo, { outPublicDir: out, cacheDir: join(dir, 'cache') })
+      expect([asset.width, asset.height]).toEqual([16, 32])
+      expect([...readFileSync(join(out, asset.src))]).toEqual([...jpeg(jfif, orientedSix, sof, scan)])
+
+      mkdirSync(join(dir, 'public/team'), { recursive: true })
+      writeFileSync(join(dir, 'public/team/ada.jpg'), jpeg(jfif, exif(6), sof, scan))
+      writeFileSync(join(dir, 'public/logo.jpg'), jpeg(jfif, sof, scan))
+      writeFileSync(join(dir, 'public/chart.png'), png(ihdr, chunk('tEXt', text('Software\0GIMP')), idat, iend))
+      writeFileSync(join(dir, 'public/notes.txt'), jpeg(jfif, exif(6), sof, scan))
+      const warnings: string[] = []
+      await images().check!({ root: dir, routesDir: join(dir, 'src/routes'), error: () => {}, warn: w => warnings.push(w) })
+      expect(warnings).toEqual(['@prunellejs/images: public/team/ada.jpg carries EXIF metadata (GPS position, camera serial) that every visitor can download: import it from src/ so the build strips it, or strip it yourself (`magick public/team/ada.jpg -strip public/team/ada.jpg`).'])
+    }
+    finally {
+      process.env.PATH = prevPath
+    }
+  })
+
+  it('a build without ImageMagick emits an imported photo without its EXIF', async () => {
+    const dir = makeTemp('prunelle-exif-build-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'src/photo.jpg'), jpeg(jfif, exif(6), sof, scan))
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `import photo from '../photo.jpg'\nexport default function Home() { return <img src={photo.src} alt="" width={photo.width} height={photo.height} /> }\n`)
+    const prevPath = process.env.PATH
+    process.env.PATH = join(dir, 'no-bin')
+    let assets: string[]
+    try {
+      assets = (await build({ root: dir, plugins: [images()] })).assets.filter(a => a.endsWith('.jpg'))
+    }
+    finally {
+      process.env.PATH = prevPath
+    }
+    expect(assets).toHaveLength(1)
+    expect([...readFileSync(join(dir, 'dist/client', assets[0]!))]).toEqual([...jpeg(jfif, orientedSix, sof, scan)])
+  })
+})

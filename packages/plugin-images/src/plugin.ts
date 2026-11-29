@@ -2,7 +2,7 @@
 // Built strictly on the public PrunellePlugin API (bunPlugins + build(ctx).emitAsset).
 
 import type { BunPlugin } from 'bun'
-import type { PrunellePlugin } from 'prunelle/config'
+import type { CheckPluginContext, PrunellePlugin } from 'prunelle/config'
 import type { ShareCardDefaults } from './card'
 import type { ImageAsset } from './helpers'
 import type { CachedImageMeta, VariantPipelineConfig } from './pipeline'
@@ -13,6 +13,7 @@ import { CONTENT_IMAGE_RESOLVER_SERVICE, definePlugin, isInside } from 'prunelle
 import { getAppContext } from 'prunelle/internal/server'
 import { SHARE_CARD_CONFIG_SERVICE } from './card'
 import { readImageDimensions } from './dimensions'
+import { stripImageMetadata } from './metadata'
 import {
   ALLOWED_IMAGE_EXTS,
   assembleImageAsset,
@@ -58,6 +59,31 @@ export interface ImagesPluginOptions {
 
 const DEFAULT_WIDTHS = [320, 640, 960, 1280, 1920]
 const DEFAULT_FORMATS: ('avif' | 'webp')[] = ['avif', 'webp']
+const PUBLIC_IMAGE = /\.(?:png|jpe?g|webp)$/i
+const PERSONAL_METADATA = new Set(['exif', 'xmp', 'iptc'])
+
+// Files in public/ are served as they are, so a photo there hands its GPS position and camera serial to every visitor.
+function publicImageMetadataWarnings(publicDir: string): string[] {
+  if (!existsSync(publicDir))
+    return []
+  const warnings: string[] = []
+  for (const rel of readdirSync(publicDir, { recursive: true, encoding: 'utf8' })) {
+    if (!PUBLIC_IMAGE.test(rel))
+      continue
+    const kinds = stripImageMetadata(new Uint8Array(readFileSync(join(publicDir, rel)))).removed.filter(kind => PERSONAL_METADATA.has(kind))
+    if (kinds.length > 0)
+      warnings.push(`@prunellejs/images: public/${rel} carries ${kinds.map(k => k.toUpperCase()).join(' and ')} metadata (GPS position, camera serial) that every visitor can download: import it from src/ so the build strips it, or strip it yourself (\`magick public/${rel} -strip public/${rel}\`).`)
+  }
+  return warnings
+}
+
+function checkImages(ctx: CheckPluginContext): void {
+  if (!hasMagick())
+    ctx.error(MISSING_MAGICK_MESSAGE)
+  for (const warning of publicImageMetadataWarnings(join(ctx.root, 'public')))
+    ctx.warn(warning)
+}
+
 const MISSING_MAGICK_MESSAGE = '@prunellejs/images: ImageMagick ("magick") was not found on PATH; AVIF/WebP optimization is disabled. Install ImageMagick to enable responsive image optimization.'
 
 interface PersistedImagesConfig {
@@ -92,10 +118,7 @@ export function images(options: ImagesPluginOptions = {}): PrunellePlugin {
 
   return definePlugin({
     name: '@prunellejs/images',
-    check(ctx) {
-      if (!hasMagick())
-        ctx.error(MISSING_MAGICK_MESSAGE)
-    },
+    check: checkImages,
     bunPlugins: ({ root, assetPrefix }): BunPlugin[] => {
       const cacheRoot = resolve(root, cacheDirRel)
       lastCacheRoot = cacheRoot
@@ -112,7 +135,7 @@ export function images(options: ImagesPluginOptions = {}): PrunellePlugin {
             if (args.path.includes('/node_modules/'))
               return undefined
 
-            const rawBytes = new Uint8Array(readFileSync(args.path))
+            const rawBytes = stripImageMetadata(new Uint8Array(readFileSync(args.path))).bytes
             const { hash, stem, rawFileName } = computeImageKey(args.path, rawBytes, pipelineCfg)
             const emitRaw = (width: number, height: number) => {
               const rel = `img/${rawFileName}`
@@ -308,7 +331,7 @@ export function optimizeImageFile(absPath: string, options: OptimizeImageFileOpt
     cachePrefix: 'md-',
   }
   const appCtx = getAppContext()
-  const rawBytes = new Uint8Array(readFileSync(absPath))
+  const rawBytes = stripImageMetadata(new Uint8Array(readFileSync(absPath))).bytes
   const dims = readImageDimensions(rawBytes)
   if (dims === undefined)
     throw new Error(`@prunellejs/images: could not determine dimensions for "${absPath}"`)
