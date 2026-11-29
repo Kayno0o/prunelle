@@ -2,9 +2,14 @@
 
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { insert, show } from '../src/dom/extras'
-import { hydrate } from '../src/dom/index'
+import { hydrate, template } from '../src/dom/index'
+import { defineIslandElement } from '../src/dom/island'
 import { root, signal } from '../src/reactivity/index'
+import { writeIslandChunk } from './built-island'
 
 describe('#153 nested arrays in DOM insert and show', () => {
   beforeEach(() => {
@@ -106,5 +111,248 @@ describe('#153 nested arrays in DOM insert and show', () => {
     expect(ul.innerHTML).toBe('<!--k[--><li>a</li><li>b</li><li>c</li><!--k]-->')
     expect(Array.from(ul.querySelectorAll('li'))).toEqual(existing)
     dispose()
+  })
+})
+
+describe('#154 island moved out and back in while chunk loads', () => {
+  const dirs: string[] = []
+  const g = globalThis as Record<string, unknown>
+
+  function makeDeferredChunk(key: string): { chunk: string, release: () => void, hydrated: () => number } {
+    const dir = mkdtempSync(join(tmpdir(), 'prunelle-154-'))
+    dirs.push(dir)
+    const chunk = join(dir, `${key}.mjs`)
+    let resolveGate!: () => void
+    const gate = new Promise<void>((r) => { resolveGate = r })
+    let count = 0
+    g[key] = {
+      gate,
+      template,
+      onHydrate: () => { count++ },
+    }
+    writeIslandChunk(chunk, `
+      await globalThis[${JSON.stringify(key)}].gate
+      export default function Box() {
+        const ctx = globalThis[${JSON.stringify(key)}]
+        ctx.onHydrate()
+        return ctx.template('<button type="button">ok</button>')()
+      }
+    `)
+    return { chunk, release: resolveGate, hydrated: () => count }
+  }
+
+  async function flush(ms = 15): Promise<void> {
+    await new Promise(r => setTimeout(r, ms))
+  }
+
+  beforeEach(() => {
+    GlobalRegistrator.register()
+    defineIslandElement()
+  })
+
+  afterEach(async () => {
+    for (const key of Object.keys(g)) {
+      if (key.startsWith('__pru154_'))
+        delete g[key]
+    }
+    await GlobalRegistrator.unregister()
+    for (const d of dirs.splice(0))
+      rmSync(d, { recursive: true, force: true })
+  })
+
+  it('re-arms interaction strategy when removed and re-appended while first load is in flight', async () => {
+    const { chunk, release, hydrated } = makeDeferredChunk('__pru154_inter')
+    const el = document.createElement('pru-island')
+    el.setAttribute('c', chunk)
+    el.setAttribute('h', 'interaction')
+    el.innerHTML = '<button type="button">ok</button>'
+    document.body.appendChild(el)
+
+    // First click starts chunk load 1.
+    el.querySelector('button')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    // Remove, let disconnectedCallback microtask bump token, then re-append (installs token 3 strategy).
+    el.remove()
+    await Promise.resolve()
+    document.body.appendChild(el)
+
+    // Load 1 resolves with stale token — must not clear token 3's listeners.
+    release()
+    await flush()
+    expect(hydrated()).toBe(0)
+
+    // Second click triggers token 3 and hydrates.
+    el.querySelector('button')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    await flush()
+    expect(hydrated()).toBe(1)
+  })
+
+  it('re-arms visible strategy when removed and re-appended while first load is in flight', async () => {
+    const callbacks: ((entries: { isIntersecting: boolean }[]) => void)[] = []
+    let activeCount = 0
+    class FakeIO {
+      cb: (entries: { isIntersecting: boolean }[]) => void
+      active = false
+      constructor(cb: (entries: { isIntersecting: boolean }[]) => void) {
+        this.cb = cb
+        callbacks.push(cb)
+      }
+      observe(): void {
+        if (!this.active) {
+          this.active = true
+          activeCount++
+        }
+      }
+      disconnect(): void {
+        if (this.active) {
+          this.active = false
+          activeCount--
+        }
+      }
+    }
+    const origIO = g.IntersectionObserver
+    g.IntersectionObserver = FakeIO
+    try {
+      const { chunk, release, hydrated } = makeDeferredChunk('__pru154_vis')
+      const el = document.createElement('pru-island')
+      el.setAttribute('c', chunk)
+      el.setAttribute('h', 'visible')
+      el.innerHTML = '<button type="button">ok</button>'
+      document.body.appendChild(el)
+
+      // First intersection starts load 1.
+      callbacks[0]!([{ isIntersecting: true }])
+      el.remove()
+      await Promise.resolve()
+      document.body.appendChild(el)
+      expect(callbacks.length).toBe(2)
+      expect(activeCount).toBe(1)
+
+      // Stale load 1 resolves — must NOT disconnect the second observer.
+      release()
+      await flush()
+      expect(hydrated()).toBe(0)
+      expect(activeCount).toBe(1)
+
+      // Second observer fires -> hydrates.
+      callbacks[1]!([{ isIntersecting: true }])
+      await flush()
+      expect(hydrated()).toBe(1)
+    }
+    finally {
+      g.IntersectionObserver = origIO
+    }
+  })
+
+  it('re-arms media strategy when removed and re-appended while first load is in flight', async () => {
+    const listeners = new Set<() => void>()
+    let matches = false
+    const origMatchMedia = g.matchMedia
+    g.matchMedia = () => ({
+      get matches() { return matches },
+      addEventListener: (_: string, fn: () => void) => { listeners.add(fn) },
+      removeEventListener: (_: string, fn: () => void) => { listeners.delete(fn) },
+    })
+    try {
+      const { chunk, release, hydrated } = makeDeferredChunk('__pru154_media')
+      const el = document.createElement('pru-island')
+      el.setAttribute('c', chunk)
+      el.setAttribute('h', 'media(min-width: 600px)')
+      el.innerHTML = '<button type="button">ok</button>'
+      document.body.appendChild(el)
+
+      // Trigger media match -> starts load 1.
+      matches = true
+      for (const fn of [...listeners]) fn()
+      // Reset matches before re-inserting so new connection attaches a fresh listener.
+      matches = false
+      el.remove()
+      await Promise.resolve()
+      document.body.appendChild(el)
+      expect(listeners.size).toBe(1)
+
+      // Stale load 1 resolves — must NOT remove the new matchMedia listener.
+      release()
+      await flush()
+      expect(hydrated()).toBe(0)
+      expect(listeners.size).toBe(1)
+
+      // Media matches again -> hydrates.
+      matches = true
+      for (const fn of [...listeners]) fn()
+      await flush()
+      expect(hydrated()).toBe(1)
+    }
+    finally {
+      g.matchMedia = origMatchMedia
+    }
+  })
+
+  it('re-arms idle strategy when removed and re-appended while first load is in flight', async () => {
+    const scheduled = new Map<number, () => void>()
+    let seq = 0
+    const origReq = g.requestIdleCallback
+    const origCancel = g.cancelIdleCallback
+    g.requestIdleCallback = (cb: () => void) => {
+      const id = ++seq
+      scheduled.set(id, cb)
+      return id
+    }
+    g.cancelIdleCallback = (id: number) => {
+      scheduled.delete(id)
+    }
+    try {
+      const { chunk, release, hydrated } = makeDeferredChunk('__pru154_idle')
+      const el = document.createElement('pru-island')
+      el.setAttribute('c', chunk)
+      el.setAttribute('h', 'idle')
+      el.innerHTML = '<button type="button">ok</button>'
+      document.body.appendChild(el)
+
+      // Trigger first idle callback -> starts load 1.
+      const cb1 = scheduled.get(1)!
+      scheduled.delete(1)
+      cb1()
+
+      el.remove()
+      await Promise.resolve()
+      document.body.appendChild(el)
+      expect(scheduled.has(2)).toBe(true)
+
+      // Stale load 1 resolves — must NOT cancel idle callback 2.
+      release()
+      await flush()
+      expect(hydrated()).toBe(0)
+      expect(scheduled.has(2)).toBe(true)
+
+      // Fire idle callback 2 -> hydrates.
+      scheduled.get(2)!()
+      await flush()
+      expect(hydrated()).toBe(1)
+    }
+    finally {
+      g.requestIdleCallback = origReq
+      g.cancelIdleCallback = origCancel
+    }
+  })
+
+  it('hydrates cleanly on a synchronous DOM move (list reorder) while chunk loads', async () => {
+    const { chunk, release, hydrated } = makeDeferredChunk('__pru154_move')
+    const list = document.createElement('div')
+    const sibling = document.createElement('span')
+    const el = document.createElement('pru-island')
+    el.setAttribute('c', chunk)
+    el.setAttribute('h', 'interaction')
+    el.innerHTML = '<button type="button">ok</button>'
+    list.append(el, sibling)
+    document.body.appendChild(list)
+
+    el.querySelector('button')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    // Synchronous reorder moves el without unmounting it across microtasks.
+    list.appendChild(el)
+    await Promise.resolve()
+
+    release()
+    await flush()
+    expect(hydrated()).toBe(1)
   })
 })

@@ -136,6 +136,35 @@ function isAllowedChunkUrl(chunk: string): boolean {
   return !/^(?:javascript|data|vbscript):/i.test(chunk)
 }
 
+function watchVisible(root: HTMLElement, onVisible: () => void): (() => void) | undefined {
+  if (typeof IntersectionObserver === 'undefined') {
+    onVisible()
+    return undefined
+  }
+  const targets: Element[] = []
+  collectVisibleTargets(root, targets)
+  let restoreDisplay: (() => void) | undefined
+  if (targets.length === 0) {
+    const display = typeof getComputedStyle === 'function' ? getComputedStyle(root).display : 'contents'
+    if (display === 'contents' || display === '') {
+      const prev = root.style.display
+      root.style.display = 'inline'
+      restoreDisplay = () => { root.style.display = prev }
+    }
+    targets.push(root)
+  }
+  const io = new IntersectionObserver((entries) => {
+    if (entries.some(e => e.isIntersecting))
+      onVisible()
+  }, { rootMargin: '200px' })
+  for (const target of targets)
+    io.observe(target)
+  return () => {
+    io.disconnect()
+    restoreDisplay?.()
+  }
+}
+
 let clientIslandIdSeq = 0
 
 export function defineIslandElement(): void {
@@ -150,7 +179,9 @@ export function defineIslandElement(): void {
     _s = false
     _t = 0
 
-    _clearStrategy(): void {
+    _clearStrategy(token?: number): void {
+      if (token !== undefined && token !== this._t)
+        return
       this._c?.()
       this._c = undefined
     }
@@ -163,32 +194,7 @@ export function defineIslandElement(): void {
 
       const h = this.getAttribute('h')
       if ((typeof PRUNELLE_VISIBLE === 'undefined' || PRUNELLE_VISIBLE) && h === 'visible') {
-        if (typeof IntersectionObserver === 'undefined') {
-          void this._l(false, token)
-          return
-        }
-        const targets: Element[] = []
-        collectVisibleTargets(this, targets)
-        let restoreDisplay: (() => void) | undefined
-        if (targets.length === 0) {
-          const display = typeof getComputedStyle === 'function' ? getComputedStyle(this).display : 'contents'
-          if (display === 'contents' || display === '') {
-            const prev = this.style.display
-            this.style.display = 'inline'
-            restoreDisplay = () => { this.style.display = prev }
-          }
-          targets.push(this)
-        }
-        const io = new IntersectionObserver((entries) => {
-          if (entries.some(e => e.isIntersecting))
-            void this._l(false, token)
-        }, { rootMargin: '200px' })
-        this._c = () => {
-          io.disconnect()
-          restoreDisplay?.()
-        }
-        for (const target of targets)
-          io.observe(target)
+        this._c = watchVisible(this, () => void this._l(false, token))
         return
       }
       if ((typeof PRUNELLE_IDLE === 'undefined' || PRUNELLE_IDLE) && h === 'idle') {
@@ -242,13 +248,17 @@ export function defineIslandElement(): void {
 
     // Resolves false when the chunk failed to load or hydrate.
     async _l(clientOnly: boolean, token: number, keepStrategy = false, after?: () => void): Promise<boolean> {
+      if (token !== this._t)
+        return true
       if (!keepStrategy)
-        this._clearStrategy()
+        this._clearStrategy(token)
       const chunk = this.getAttribute('c')
-      if (!chunk || !isAllowedChunkUrl(chunk) || token !== this._t || !this.isConnected || this._d !== undefined) {
+      if (!chunk || !isAllowedChunkUrl(chunk) || !this.isConnected || this._d !== undefined) {
         if (chunk && !isAllowedChunkUrl(chunk))
           console.error(`[pru-island] refused chunk URL ${chunk}: it must be on this origin.`)
-        this._clearStrategy()
+        this._clearStrategy(token)
+        if (!this.isConnected)
+          this._s = false
         return true
       }
 
@@ -263,11 +273,14 @@ export function defineIslandElement(): void {
         const raw = this._p ?? this.getAttribute('p')
         const [loaded, revive] = await Promise.all([import(chunk) as Promise<IslandModule>, raw?.includes('"__k":') ? reviver() : undefined])
         mod = loaded
-        if (!this.isConnected || token !== this._t || this._d !== undefined) {
-          this._clearStrategy()
+        if (token !== this._t)
+          return true
+        this._clearStrategy(token)
+        if (!this.isConnected || this._d !== undefined) {
+          if (!this.isConnected)
+            this._s = false
           return true
         }
-        this._clearStrategy()
 
         const props = (raw ? revive?.parseIslandProps(raw) ?? JSON.parse(raw) : {}) as Record<string, unknown>
         const slot = extractOwnSlot(this) ?? this._slot ?? null
@@ -282,6 +295,8 @@ export function defineIslandElement(): void {
           : loaded.hydrate(this, render, idPrefix)
         if (!this.isConnected || token !== this._t) {
           dispose()
+          if (token === this._t)
+            this._s = false
           return true
         }
         this._d = dispose
@@ -290,7 +305,7 @@ export function defineIslandElement(): void {
       }
       catch (err) {
         if (!keepStrategy)
-          this._clearStrategy()
+          this._clearStrategy(token)
         dispose?.()
         // The chunk URL is a hash; in dev the component's own name says which island failed.
         console.error(`[pru-island] failed to hydrate ${process.env.NODE_ENV !== 'production' && mod?.default?.name ? `<${mod.default.name}> (${chunk})` : chunk}:`, err)
