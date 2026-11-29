@@ -408,7 +408,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
     ;({ router, fastStaticPages } = compileRouteTable({
       manifest, modules, paramMatchers, lang, alwaysLoadRuntime, navigation: navigation.html, middlewaresFor,
       pluginIntercepts: path => hasPluginRewrites || hasHeadHooks || hasHtmlTransformers || pluginRouter.match(literalPath(path)) !== undefined,
-      fast: { trustProxy, httpsSite, consent, htmlHeaders, compressCache, routeCache, actions, buildNotFoundResponse: fallbacks.buildNotFoundResponse, renderError, renderDenied, notifyError, finish, withHsts, dev: isDev, resolveRequestId },
+      fast: { trustProxy, httpsSite, consent, htmlHeaders, compressCache, actions, buildNotFoundResponse: fallbacks.buildNotFoundResponse, renderError, renderDenied, notifyError, finish, withHsts, dev: isDev, resolveRequestId },
     }))
     const collected = files.collectPrerendered(manifest.routes, {
       prerendered, prerenderedFiles, prerenderedEtags,
