@@ -237,23 +237,34 @@ function clearInserted(current: Node | Node[] | null): void {
   }
 }
 
-// Inserts the nodes and texts of a rendered array before the marker; a fragment contributes its children.
-function insertAll(parent: Node, marker: Node | null, items: unknown[]): Node[] {
+// Inserts the nodes and texts of a rendered array before the marker; nested arrays flatten and fragments contribute their children.
+function insertAll(parent: Node, marker: Node | null, items: unknown[], ssrNodes?: Node[]): Node[] {
   const f = document.createDocumentFragment()
   const nodes: Node[] = []
-  for (const item of items) {
-    if (item instanceof Node) {
-      if (item.nodeType === 11)
-        nodes.push(...Array.from(item.childNodes))
-      else
-        nodes.push(item)
-      f.appendChild(item)
+  const append = (list: unknown[]): void => {
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i]
+      if (Array.isArray(item)) {
+        append(item)
+      }
+      else if (item instanceof Node) {
+        if (item.nodeType === 11)
+          nodes.push(...Array.from(item.childNodes))
+        else
+          nodes.push(item)
+        f.appendChild(item)
+      }
+      else if (item != null && typeof item !== 'boolean' && item !== '') {
+        const t = document.createTextNode(String(item))
+        nodes.push(t)
+        f.appendChild(t)
+      }
     }
-    else if (item != null && typeof item !== 'boolean' && item !== '') {
-      const t = document.createTextNode(String(item))
-      nodes.push(t)
-      f.appendChild(t)
-    }
+  }
+  append(items)
+  if (ssrNodes !== undefined) {
+    const kept = new Set(nodes)
+    clearInserted(ssrNodes.filter(n => !kept.has(n)))
   }
   parent.insertBefore(f, marker)
   return nodes
@@ -377,11 +388,7 @@ export function insert(parent: Node, value: () => unknown, marker: Node | null =
 
     if (Array.isArray(next)) {
       clearRendered(current)
-      if (ssrNodes !== undefined) {
-        const kept = new Set(next)
-        clearInserted(ssrNodes.filter(n => !kept.has(n)))
-      }
-      current = insertAll(host, marker, next)
+      current = insertAll(host, marker, next, ssrNodes)
     }
   })
 }
@@ -566,12 +573,7 @@ export function show(
       return
     }
 
-    if (Array.isArray(rendered)) {
-      if (res.nodes !== undefined) {
-        const kept = new Set(rendered)
-        clearInserted(res.nodes.filter(n => !kept.has(n)))
-      }
-      nodes = insertAll(parent, marker, rendered)
-    }
+    if (Array.isArray(rendered))
+      nodes = insertAll(parent, marker, rendered, res.nodes)
   })
 }
