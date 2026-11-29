@@ -557,11 +557,16 @@ function checkPrerenderedHtml(ctx: CheckPluginContext, options: SeoPluginOptions
 
   const seenTitles = new Map<string, string>()
   const seenDescs = new Map<string, string>()
+  const publicDir = ctx.publicDir ?? join(ctx.root, 'public')
   for (const file of collectHtmlFiles(htmlRoot, htmlRoot === outDir)) {
     const url = htmlFileToUrl(htmlRoot, file)
     if (isSkippedPath(url)) continue
+    const html = readFileSync(file)
+    // A static export copies public/ beside its pages: a file that is still byte for byte the app's own is no page of the app (#72).
+    const shipped = join(publicDir, relative(htmlRoot, file))
+    if (htmlRoot === outDir && existsSync(shipped) && readFileSync(shipped).equals(html)) continue
     const relFile = relPosix(ctx.root, file)
-    const { title, description, noindex } = parsePrerenderedHead(readFileSync(file, 'utf8'))
+    const { title, description, noindex } = parsePrerenderedHead(html.toString('utf8'))
 
     if (title !== undefined) {
       if (title.length > MAX_TITLE && !state.longTitleUrls.has(url))

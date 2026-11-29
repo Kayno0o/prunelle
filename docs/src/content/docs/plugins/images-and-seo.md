@@ -107,7 +107,7 @@ When `@prunellejs/seo` is enabled, `prunelle check` warns with file, line, and f
 - Missing `site` (`[seo/missing-site]`)
 - Pages without a `<title>` or meta description (`[seo/missing-title]`, `[seo/missing-description]`)
 - Titles over 60 characters or descriptions over 160 characters (`[seo/long-title]`, `[seo/long-description]`)
-- Duplicate titles or descriptions across static or prerendered pages (`[seo/duplicate-title]`, `[seo/duplicate-description]`)
+- Duplicate titles or descriptions across static or prerendered pages (`[seo/duplicate-title]`, `[seo/duplicate-description]`); HTML files shipped as they are from `public/` are no pages of the app and are left out
 - `noindex` pages still included in the sitemap (`[seo/noindex-in-sitemap]`)
 - Missing share image (`og:image` / `seo({ image })`) when `site` is set (`[seo/missing-image]`)
 - A `seo({ image })` path with no file in `publicDir` (`[seo/missing-image-file]`)

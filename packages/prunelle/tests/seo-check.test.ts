@@ -386,6 +386,50 @@ describe('@prunellejs/seo prunelle check diagnostics (#15)', () => {
     expect(await imageWarnings()).toEqual([])
   })
 
+  it('leaves the HTML files shipped from public/ out of the prerendered-page rules, under --static and a server build (#72)', async () => {
+    const dir = makeTemp('prunelle-seo-public-html-')
+    linkPackages(dir)
+    const page = (name: string) => `
+      import { Head } from 'prunelle'
+      export const prerender = true
+      export default function ${name}() {
+        return <main><Head><title>Same title</title><meta name="description" content="${name} page." /></Head><h1>${name}</h1></main>
+      }
+    `
+    const demo = '<!doctype html><html><head><title>Demo shop</title><meta name="description" content="A demo shop."></head><body>demo</body></html>'
+    for (const [path, content] of Object.entries({
+      'prunelle.config.ts': `
+        import { defineConfig } from 'prunelle/config'
+        import { seo } from '@prunellejs/seo'
+        export default defineConfig({ compliance: { legalNotice: false }, plugins: [seo({ name: 'Blog' })] })
+      `,
+      'src/routes/index.tsx': page('Home'),
+      'src/routes/about.tsx': page('About'),
+      'public/demo/shop.html': demo,
+      'public/demo/shop/index.html': demo,
+      'public/demo/cart/index.html': demo,
+      'public/404.html': demo.replace('Demo shop', 'y'.repeat(70)),
+      'src/routes/_404.tsx': `export default function NotFound() { return <h1>Not found</h1> }\n`,
+    })) {
+      mkdirSync(join(dir, path, '..'), { recursive: true })
+      writeFileSync(join(dir, path), content)
+    }
+    const pageWarnings = async (): Promise<string[]> => (await checkProject(dir, { skipTypecheck: true })).warnings
+      .filter(w => /\[seo\/(?:duplicate|long|noindex)/.test(w))
+      .map(w => w.replace(/^[^ ]+ warning: /, ''))
+    const titleClash = '[seo/duplicate-title] route "/" has the same <title> ("Same title") as "/about" (src/routes/about.tsx): give each page a unique <title>.'
+
+    await build({ root: dir, static: true })
+    expect(await pageWarnings()).toEqual([titleClash])
+
+    // An exported file that no longer matches its public/ original is checked as a page.
+    writeFileSync(join(dir, 'dist/demo/cart/index.html'), demo.replace('Demo shop', 'x'.repeat(70)))
+    expect(await pageWarnings()).toEqual([titleClash, '[seo/long-title] prerendered page "/demo/cart" has a 70-character <title> (recommended max 60): shorten the title to 60 characters or fewer.'])
+
+    await build({ root: dir })
+    expect(await pageWarnings()).toEqual([titleClash])
+  })
+
   it('catches duplicate titles/descriptions across prerendered dynamic pages after build via checkProject()', async () => {
     const dir = makeTemp('prunelle-seo-prerender-')
     linkPackages(dir)
