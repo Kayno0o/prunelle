@@ -121,16 +121,14 @@ describe('#59: @prunellejs/content Markdown XSS & component prop fixes', () => {
       },
     })
 
-    const rendered = renderMarkdown(
-      '<Note title="Say \\"hello\\"" single=\'It\\\'s \\\\ok\' regex="\\d+" />\n\n<InheritedTag />',
-      { components },
-    )
+    renderMarkdown('<Note title="Say \\"hello\\"" single=\'It\\\'s \\\\ok\' regex="\\d+" />', { components })
 
     expect(seen).toHaveLength(1)
     expect(seen[0]?.title).toBe('Say "hello"')
     expect(seen[0]?.single).toBe('It\'s \\ok')
     expect(seen[0]?.regex).toBe('\\d+')
-    expect(rendered.html).not.toContain('data-inherited="boom"')
+    // An inherited key is no component: the tag is refused as unknown, never rendered (#223).
+    expect(() => renderMarkdown('<InheritedTag />', { components })).toThrow('@prunellejs/content: unknown component <InheritedTag> in "the markdown source": registered components are Note;')
   })
 })
 
