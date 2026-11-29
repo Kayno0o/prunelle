@@ -4,6 +4,7 @@
 import type { Signal } from 'prunelle'
 import { onMount, signal } from 'prunelle'
 import { createListPopup, nextUiId, useFieldContext } from './behaviors'
+import * as SELECT_LABELS from './labels/select'
 
 export interface SelectOption {
   value: string
@@ -29,7 +30,7 @@ export function Select(props: SelectProps) {
   const listboxId = `${baseId}-listbox`
   const optionId = (idx: number) => `${baseId}-opt-${idx}`
   const name = props.name
-  const placeholder = props.placeholder ?? 'Select…'
+  const placeholder = props.placeholder ?? SELECT_LABELS.placeholder
   const ariaLabel = props.ariaLabel
 
   const selected = props.value ?? signal(props.defaultValue ?? '')

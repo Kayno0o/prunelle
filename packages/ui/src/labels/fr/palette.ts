@@ -1,0 +1,8 @@
+export const placeholder = 'Tapez une commande ou cherchez…'
+export const input = 'Rechercher une commande'
+export const palette = 'Palette de commandes'
+export const trigger = 'Rechercher (⌘K)'
+export const empty = 'Aucune commande ne correspond.'
+export const noResults = 'Aucun résultat'
+export const result = 'résultat'
+export const results = 'résultats'

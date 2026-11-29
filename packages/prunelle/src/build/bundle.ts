@@ -25,6 +25,8 @@ export interface BundleEnv {
   clientDir: string
   serverDir: string
   assetPrefix: string
+  /** `lang` from the config, handed to plugin `bunPlugins` factories. */
+  lang?: string | undefined
   minify: boolean
   isDev: boolean
   nodeEnv?: string | undefined
@@ -93,11 +95,11 @@ const PRUNELLE_SCOPE_RE = /^@prunellejs\//
 const LEADING_DOT_SLASH_RE = /^\.\//
 const EXTERNAL_PRUNELLE_SPECIFIERS = new Set(['prunelle/build', 'prunelle/test'])
 
-export function pluginBunPlugins(env: Pick<BundleEnv, 'plugins' | 'root' | 'assetPrefix' | 'minify'>, target: BuildPluginTarget): BunPlugin[] {
-  const { root, assetPrefix, minify } = env
+export function pluginBunPlugins(env: Pick<BundleEnv, 'plugins' | 'root' | 'assetPrefix' | 'minify' | 'lang'>, target: BuildPluginTarget): BunPlugin[] {
+  const { root, assetPrefix, minify, lang } = env
   return env.plugins.flatMap((p) => {
     const bp = p.bunPlugins
-    return typeof bp === 'function' ? bp({ root, assetPrefix, minify, target }) : bp ?? []
+    return typeof bp === 'function' ? bp({ root, assetPrefix, minify, target, lang }) : bp ?? []
   })
 }
 

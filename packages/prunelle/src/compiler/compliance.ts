@@ -32,6 +32,7 @@ export type ComplianceRule =
   | 'rgpd/consent-retention'
   | 'rgpd/privacy-notice'
   | 'lcen/legal-notice'
+  | 'rgaa/document-lang'
   | 'rgaa/accessibility-statement'
   | FormWarningRule
 
@@ -55,6 +56,7 @@ const COMPLIANCE_RULES = new Set<ComplianceRule>([
   'rgpd/consent-retention',
   'rgpd/privacy-notice',
   'lcen/legal-notice',
+  'rgaa/document-lang',
   'rgaa/accessibility-statement',
   'action/unguarded-public-form',
   'form/invalid-option',
@@ -504,11 +506,20 @@ export interface ProjectComplianceInput {
   /** `consent.maxAge` from the config, in seconds. */
   consentMaxAge?: number | undefined
   site?: string | undefined
+  /** `lang` from the config. */
+  lang?: string | undefined
+  /** A plugin sets `<html lang>` per request, so a missing `lang` is not a mistake. */
+  langFromPlugin?: boolean | undefined
+}
+
+/** True when a plugin sets `<html lang>` from the request's locale (`@prunellejs/i18n`). */
+export function pluginSetsLang(plugins: readonly { name: string }[]): boolean {
+  return plugins.some(p => p.name === '@prunellejs/i18n')
 }
 
 /** Collects project-level CSS third-party URL warnings and the LCEN, RGPD and RGAA notice warnings for `prunelle check` and production `prunelle build`. */
 export function collectProjectComplianceWarnings(input: ProjectComplianceInput): string[] {
-  const { root, srcDir, routesDir, routeFiles, analyses, compliance, consentMaxAge, site } = input
+  const { root, srcDir, routesDir, routeFiles, analyses, compliance, consentMaxAge, site, lang, langFromPlugin } = input
   const warnings: string[] = []
   if (consentMaxAge !== undefined && consentMaxAge > CNIL_CHOICE_MAX_AGE && !isRuleIgnored('rgpd/consent-retention', compliance))
     warnings.push(formatDiagnostic('prunelle.config.ts:1:1', `[rgpd/consent-retention] consent.maxAge keeps the visitor's choice ${Math.round(consentMaxAge / 86_400)} days, past the 6 months the CNIL recommends before asking again: lower it to 15552000 (180 days) or remove it.`, 'warning'))
@@ -544,6 +555,8 @@ export function collectProjectComplianceWarnings(input: ProjectComplianceInput):
       warnings.push(...placeholderWarnings(relPosix(root, file), readFileSync(file, 'utf8'), STATEMENT_DETAILS))
   }
   warnings.push(...checkRouteCompliance(pagePaths, compliance))
+  if (pagePaths.length > 0 && lang === undefined && langFromPlugin !== true && !isRuleIgnored('rgaa/document-lang', compliance))
+    warnings.push(formatDiagnostic('prunelle.config.ts:1:1', '[rgaa/document-lang] No lang in prunelle.config.ts, so every page says <html lang="en"> and @prunellejs/ui speaks English: set lang: \'fr\' (or the language your pages are written in).', 'warning'))
   if (!isRuleIgnored('rgpd/privacy-notice', compliance) && !pagePaths.some(p => matchesNoticePath(p, compliance?.privacyNotice, DEFAULT_PRIVACY_PATHS)))
     warnings.push(...privacyNoticeWarnings(root, srcFiles.filter(file => file.endsWith('.tsx')), compliance?.privacyNotice))
   return warnings

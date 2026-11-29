@@ -379,6 +379,7 @@ describe('RGAA extended static JSX compliance warnings (#7)', () => {
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     writeFileSync(join(dir, 'prunelle.config.ts'), `
       export default {
+        lang: 'en',
         compliance: {
           legalNotice: false,
           ignore: ['rgaa/autofocus', 'rgaa/positive-tabindex', 'rgaa/click-without-key'],
@@ -549,6 +550,7 @@ describe('Silencing comments and project-level checks (LCEN, RGAA publicBody, si
 
     writeFileSync(join(dir, 'prunelle.config.ts'), `
       export default {
+        lang: 'en',
         site: 'https://acme.fr',
         compliance: { publicBody: true },
       }
@@ -615,6 +617,7 @@ describe('Silencing comments and project-level checks (LCEN, RGAA publicBody, si
     writeFileSync(join(cleanDir, 'src/routes/accessibilite.tsx'), 'export default function A11y() { return <h1>Accessibilité</h1> }\n')
     writeFileSync(join(cleanDir, 'prunelle.config.ts'), `
       export default {
+        lang: 'en',
         site: 'https://acme.fr',
         compliance: { publicBody: true, ignore: ['rgaa/img-alt', 'rgpd/third-party-url'] },
       }
@@ -633,14 +636,14 @@ describe('Silencing comments and project-level checks (LCEN, RGAA publicBody, si
 
     const customDir = makeTemp('prunelle-compliance-custom-legal-')
     mkdirSync(join(customDir, 'src/routes/info'), { recursive: true })
-    writeFileSync(join(customDir, 'prunelle.config.ts'), `export default { compliance: { legalNotice: '/info/legal-notice' } }\n`)
+    writeFileSync(join(customDir, 'prunelle.config.ts'), `export default { lang: 'en', compliance: { legalNotice: '/info/legal-notice' } }\n`)
     writeFileSync(join(customDir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Hi</h1> }\n')
     writeFileSync(join(customDir, 'src/routes/info/legal-notice.tsx'), 'export default function Legal() { return <h1>Legal</h1> }\n')
     expect((await checkProject(customDir, { skipTypecheck: true })).warnings).toEqual([])
 
     const disabledDir = makeTemp('prunelle-compliance-no-legal-')
     mkdirSync(join(disabledDir, 'src/routes'), { recursive: true })
-    writeFileSync(join(disabledDir, 'prunelle.config.ts'), `export default { compliance: { legalNotice: false } }\n`)
+    writeFileSync(join(disabledDir, 'prunelle.config.ts'), `export default { lang: 'en', compliance: { legalNotice: false } }\n`)
     writeFileSync(join(disabledDir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Hi</h1> }\n')
     expect((await checkProject(disabledDir, { skipTypecheck: true })).warnings).toEqual([])
   })
@@ -650,8 +653,7 @@ describe('Silencing comments and project-level checks (LCEN, RGAA publicBody, si
     const project = async (config: string, file: string, body: string) => {
       const dir = makeTemp('prunelle-compliance-legal-placeholder-')
       mkdirSync(join(dir, 'src/routes/info'), { recursive: true })
-      if (config !== '')
-        writeFileSync(join(dir, 'prunelle.config.ts'), config)
+      writeFileSync(join(dir, 'prunelle.config.ts'), config || `export default { lang: 'en' }\n`)
       writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Hi</h1> }\n')
       writeFileSync(join(dir, 'src/routes', file), legal(body))
       return (await checkProject(dir, { skipTypecheck: true })).warnings
@@ -664,8 +666,8 @@ describe('Silencing comments and project-level checks (LCEN, RGAA publicBody, si
     expect(unfilled[0]).toContain('[to fill in')
 
     expect(await project('', 'legal.tsx', '<p>Host: OVH SAS, 2 rue Kellermann, 59100 Roubaix, 1007</p>')).toEqual([])
-    expect(await project(`export default { compliance: { legalNotice: '/info/legal-notice' } }\n`, 'info/legal-notice.tsx', '<p>[to fill in: publisher]</p>')).toHaveLength(1)
-    expect(await project(`export default { compliance: { legalNotice: false } }\n`, 'legal.tsx', '<p>[to fill in: publisher]</p>')).toEqual([])
+    expect(await project(`export default { lang: 'en', compliance: { legalNotice: '/info/legal-notice' } }\n`, 'info/legal-notice.tsx', '<p>[to fill in: publisher]</p>')).toHaveLength(1)
+    expect(await project(`export default { lang: 'en', compliance: { legalNotice: false } }\n`, 'legal.tsx', '<p>[to fill in: publisher]</p>')).toEqual([])
     // Another page quoting the marker is not the legal notice.
     expect(await project('', 'info/help.tsx', '<p>[to fill in: anything]</p>')).toHaveLength(1)
   })
@@ -673,8 +675,7 @@ describe('Silencing comments and project-level checks (LCEN, RGAA publicBody, si
   test('warns on a form collecting an email or phone number while the app has no privacy notice route', async () => {
     const project = async (config: string, files: Record<string, string>) => {
       const dir = makeTemp('prunelle-compliance-privacy-')
-      if (config !== '')
-        writeFileSync(join(dir, 'prunelle.config.ts'), config)
+      writeFileSync(join(dir, 'prunelle.config.ts'), config || `export default { lang: 'en' }\n`)
       const all: Record<string, string> = { 'src/routes/legal.tsx': 'export default function Legal() { return <h1>Legal</h1> }\n', ...files }
       for (const [file, code] of Object.entries(all)) {
         mkdirSync(join(dir, file, '..'), { recursive: true })
@@ -695,15 +696,15 @@ describe('Silencing comments and project-level checks (LCEN, RGAA publicBody, si
     expect(await project('', { 'src/routes/search.tsx': form('<input type="search" name="q" />') })).toEqual([])
     expect(await project('', { 'src/routes/signup.tsx': form('<input type="email" name="email" autocomplete="email" />'), 'src/routes/privacy.tsx': privacy })).toEqual([])
     expect(await project('', { 'src/routes/signup.tsx': form('<input type="email" name="email" autocomplete="email" />'), 'src/routes/confidentialite.tsx': privacy })).toEqual([])
-    expect(await project(`export default { compliance: { privacyNotice: '/info/donnees' } }\n`, { 'src/routes/signup.tsx': form('<input type="email" name="email" autocomplete="email" />'), 'src/routes/info/donnees.tsx': privacy })).toEqual([])
-    expect(await project(`export default { compliance: { privacyNotice: '/info/donnees' } }\n`, { 'src/routes/signup.tsx': form('<input type="email" name="email" autocomplete="email" />'), 'src/routes/privacy.tsx': privacy })).toHaveLength(1)
-    expect(await project(`export default { compliance: { privacyNotice: false } }\n`, { 'src/routes/signup.tsx': form('<input type="email" name="email" autocomplete="email" />') })).toEqual([])
+    expect(await project(`export default { lang: 'en', compliance: { privacyNotice: '/info/donnees' } }\n`, { 'src/routes/signup.tsx': form('<input type="email" name="email" autocomplete="email" />'), 'src/routes/info/donnees.tsx': privacy })).toEqual([])
+    expect(await project(`export default { lang: 'en', compliance: { privacyNotice: '/info/donnees' } }\n`, { 'src/routes/signup.tsx': form('<input type="email" name="email" autocomplete="email" />'), 'src/routes/privacy.tsx': privacy })).toHaveLength(1)
+    expect(await project(`export default { lang: 'en', compliance: { privacyNotice: false } }\n`, { 'src/routes/signup.tsx': form('<input type="email" name="email" autocomplete="email" />') })).toEqual([])
 
     const unfilled = await project('', { 'src/routes/privacy.tsx': 'export default function Privacy() {\n  return <p>Write to [to fill in: a contact email].</p>\n}\n' })
     expect(unfilled).toHaveLength(1)
     expect(unfilled[0]).toContain('src/routes/privacy.tsx:2:')
     expect(unfilled[0]).toContain('[rgpd/privacy-notice] The privacy notice still holds')
-    expect(await project(`export default { compliance: { privacyNotice: false } }\n`, { 'src/routes/privacy.tsx': 'export default function Privacy() { return <p>[to fill in: contact]</p> }\n' })).toEqual([])
+    expect(await project(`export default { lang: 'en', compliance: { privacyNotice: false } }\n`, { 'src/routes/privacy.tsx': 'export default function Privacy() { return <p>[to fill in: contact]</p> }\n' })).toEqual([])
   })
 })
 
@@ -726,6 +727,7 @@ describe('One-declaration CNIL/RGPD consent gating (#3573)', () => {
 
     writeFileSync(join(dir, 'prunelle.config.ts'), `
       export default {
+        lang: 'en',
         consent: {
           categories: { analytics: 'Audience measurement', media: 'External video embeds' },
         },
@@ -915,7 +917,7 @@ describe('#104 consent banner, stamped and versioned choice, retention and uncat
   test('a page renders the banner until the form posts a choice, stamped with the time and policy version', async () => {
     const dir = makeTemp('prunelle-consent-banner-')
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
-    writeFileSync(join(dir, 'prunelle.config.ts'), `export default { consent: { categories: { analytics: 'Audience measurement', media: 'External video embeds' }, version: '2' }, compliance: { legalNotice: false } }`)
+    writeFileSync(join(dir, 'prunelle.config.ts'), `export default { lang: 'en', consent: { categories: { analytics: 'Audience measurement', media: 'External video embeds' }, version: '2' }, compliance: { legalNotice: false } }`)
     writeFileSync(join(dir, 'src/routes/index.tsx'), `
       import type { RouteContext } from 'prunelle'
       import { ConsentBanner } from 'prunelle'
@@ -971,7 +973,7 @@ describe('#104 consent banner, stamped and versioned choice, retention and uncat
     }
     const dir = makeTemp('prunelle-consent-cached-')
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
-    writeFileSync(join(dir, 'prunelle.config.ts'), `export default { consent: { categories: ['analytics'] }, compliance: { legalNotice: false } }`)
+    writeFileSync(join(dir, 'prunelle.config.ts'), `export default { lang: 'en', consent: { categories: ['analytics'] }, compliance: { legalNotice: false } }`)
     writeFileSync(join(dir, 'src/routes/index.tsx'), `import { ConsentBanner } from 'prunelle'\nexport const cache = '1h'\nexport default function Home() { return <main><ConsentBanner /></main> }\n`)
     const checked = await checkProject(dir, { skipTypecheck: true })
     expect(checked.errors.some(e => e.includes('<ConsentBanner>'))).toBe(true)
@@ -981,7 +983,7 @@ describe('#104 consent banner, stamped and versioned choice, retention and uncat
     const warningsFor = async (consent: string, compliance = '{ legalNotice: false }') => {
       const dir = makeTemp('prunelle-consent-age-')
       mkdirSync(join(dir, 'src/routes'), { recursive: true })
-      writeFileSync(join(dir, 'prunelle.config.ts'), `export default { consent: ${consent}, compliance: ${compliance} }`)
+      writeFileSync(join(dir, 'prunelle.config.ts'), `export default { lang: 'en', consent: ${consent}, compliance: ${compliance} }`)
       writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <p>home</p> }\n')
       return (await checkProject(dir, { skipTypecheck: true })).warnings
     }
@@ -1023,7 +1025,7 @@ describe('#104 consent banner, stamped and versioned choice, retention and uncat
 test('the consent redirect stays on the site, from the form field and from the Referer (#3654)', async () => {
   const dir = makeTemp('prunelle-consent-redirect-')
   mkdirSync(join(dir, 'src/routes'), { recursive: true })
-  writeFileSync(join(dir, 'prunelle.config.ts'), `export default { consent: { categories: { analytics: 'Audience' } }, compliance: { legalNotice: false } }`)
+  writeFileSync(join(dir, 'prunelle.config.ts'), `export default { lang: 'en', consent: { categories: { analytics: 'Audience' } }, compliance: { legalNotice: false } }`)
   writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <p>home</p> }')
   const app = await testApp({ root: dir })
   const locationAfter = async (fields: Record<string, string>, referer: string): Promise<string | null> => {
@@ -1142,5 +1144,27 @@ describe('#116 an unnamed ui Select is flagged', () => {
     expect(rulesOf('<><label for="plan">Plan</label><Select id="other" options={opts} /></>', ui)).toEqual(['rgaa/form-label'])
     expect(rulesOf('<Select {...props} options={opts} />', `${ui}\nconst props = { ariaLabel: 'Plan' }`)).toEqual([])
     expect(rulesOf('<Picker options={opts} />', `const Picker = (p: any) => <div />\nconst opts = []`)).toEqual([])
+  })
+})
+
+describe('#118 prunelle check warns when nothing sets the document language', () => {
+  const warningsFor = async (config: string): Promise<string[]> => {
+    const dir = makeTemp('prunelle-lang-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'prunelle.config.ts'), `export default ${config}`)
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <p>home</p> }\n')
+    return (await checkProject(dir, { skipTypecheck: true })).warnings
+  }
+
+  test('no lang and no i18n plugin warns rgaa/document-lang, naming the fix', async () => {
+    expect(await warningsFor(`{ compliance: { legalNotice: false } }`)).toEqual([
+      'prunelle.config.ts:1:1: warning: [rgaa/document-lang] No lang in prunelle.config.ts, so every page says <html lang="en"> and @prunellejs/ui speaks English: set lang: \'fr\' (or the language your pages are written in).',
+    ])
+  })
+
+  test('a lang, the i18n plugin, or an ignore keeps it quiet', async () => {
+    expect(await warningsFor(`{ lang: 'fr', compliance: { legalNotice: false } }`)).toEqual([])
+    expect(await warningsFor(`{ plugins: [{ name: '@prunellejs/i18n' }], compliance: { legalNotice: false } }`)).toEqual([])
+    expect(await warningsFor(`{ compliance: { legalNotice: false, ignore: ['rgaa/document-lang'] } }`)).toEqual([])
   })
 })

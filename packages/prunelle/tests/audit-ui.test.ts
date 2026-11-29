@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { toast } from '../../ui/src/toast'
@@ -1275,5 +1275,62 @@ describe('Box 40 — ControlledDialog, ControlledDrawer, CommandPalette: open={s
         expect(block, `${name} dialog should not have direct non-zero padding`).not.toMatch(/^\s*padding:\s*[1-9]/m)
       expect(css, `${name} dialog should style > [data-part="panel"]`).toContain('> [data-part="panel"]')
     }
+  })
+})
+
+describe('#118 a French app gets French ui labels and ships no English ones', () => {
+  it('gives every English label module a French twin with the same labels', async () => {
+    const dir = join(import.meta.dir, '../../ui/src/labels')
+    const names = readdirSync(dir).filter(name => name.endsWith('.ts')).sort()
+    expect(names).toEqual(['dialog.ts', 'palette.ts', 'select.ts', 'table.ts', 'toaster.ts'])
+    for (const name of names) {
+      const en = Object.keys(await import(join(dir, name))).sort()
+      const fr = Object.keys(await import(join(dir, 'fr', name))).sort()
+      expect({ name, labels: fr }).toEqual({ name, labels: en })
+    }
+  })
+
+  it('renders and hydrates the ui defaults in French when lang is fr, keeping English for other languages', async () => {
+    const page = `
+      import { DataTable, Dialog, Select, Toaster } from ${JSON.stringify(UI_ENTRY)}
+      export default function Page() {
+        return (
+          <main>
+            <Dialog id="d" triggerLabel="Ouvrir"><p>Corps</p></Dialog>
+            <Select ariaLabel="Offre" options={[{ value: 'a', label: 'A' }]} />
+            <DataTable pageSize={1} rows={[{ id: '1', name: 'Ada' }, { id: '2', name: 'Bob' }]} columns={[{ key: 'name', label: 'Nom' }]} />
+            <Toaster />
+          </main>
+        )
+      }
+    `
+    const site = async (lang: string) => {
+      const dir = makeTemp(`prunelle-ui-${lang}-`)
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      writeFileSync(join(dir, 'src/routes/index.tsx'), page)
+      const plugins = [ui({ grammar: false })]
+      const manifest = await build({ root: dir, plugins, lang })
+      const app = await testApp({ root: dir, plugins, prebuilt: true, lang })
+      const html = await (await app.get('/')).text()
+      const tableChunk = Object.entries(manifest.islands).find(([k]) => k.endsWith('#DataTable'))![1]
+      const js = readFileSync(join(dir, 'dist/client', tableChunk.replace('/_pru/', '')), 'utf8')
+      const shared = readdirSync(join(dir, 'dist/client')).filter(f => f.endsWith('.js')).map(f => readFileSync(join(dir, 'dist/client', f), 'utf8')).join('\n')
+      return { html, js, shared }
+    }
+
+    const fr = await site('fr-FR')
+    expect(fr.html).toContain('aria-label="Fermer"')
+    expect(fr.html).toContain('Choisir…')
+    expect(fr.html).toContain('Suivante')
+    expect(fr.html).toContain('placeholder="Filtrer les lignes…"')
+    expect(fr.js).toContain('Suivante')
+    expect(fr.shared).not.toContain('Filter rows')
+    expect(fr.shared).not.toContain('Dismiss')
+
+    const de = await site('de')
+    expect(de.html).toContain('aria-label="Close"')
+    expect(de.html).toContain('Next')
+    expect(de.js).toContain('Next')
+    expect(de.shared).not.toContain('Suivante')
   })
 })

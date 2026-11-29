@@ -11,5 +11,6 @@ export const auth = createAuth({
 })
 
 export default defineConfig({
+  lang: 'en',
   plugins: [auth, ui({ grammar: false, emitGrammars: true })],
 })

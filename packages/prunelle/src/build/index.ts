@@ -14,7 +14,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync,
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { checkAppForms } from '../cli/check-forms'
 import { findCachedRoutePrivateReads } from '../compiler/cacheability'
-import { collectProjectComplianceWarnings, shouldEmitWarning } from '../compiler/compliance'
+import { collectProjectComplianceWarnings, pluginSetsLang, shouldEmitWarning } from '../compiler/compliance'
 import { formatCodeFrame, formatDiagnostic, formatLoc } from '../compiler/shared'
 import { createAppContext, loadConfig, resolvePlugins, runWithAppContext } from '../plugins/index'
 import { actionHash } from '../server/action'
@@ -54,6 +54,8 @@ export interface BuildOptions {
   minify?: boolean | undefined
   assetPrefix?: string | undefined
   site?: string | undefined
+  /** `<html lang>` of every page; defaults to `lang` in `prunelle.config.ts`. */
+  lang?: string | undefined
   plugins?: PrunellePlugin[] | undefined
   /** Reusable incremental cache for `prunelle dev` (skips re-parsing/re-compiling unchanged files). */
   cache?: BuildCache | undefined
@@ -136,6 +138,7 @@ interface BuildRun {
   stageSuffix: string
   assetPrefix: string
   site: string | undefined
+  lang: string | undefined
   defaultPort: number | undefined
   compliance: ComplianceConfig | undefined
   consentMaxAge: number | undefined
@@ -197,6 +200,7 @@ export async function build(options: BuildOptions): Promise<BuildManifest> {
       stageSuffix,
       assetPrefix,
       site,
+      lang: options.lang ?? fileConfig.lang,
       defaultPort: fileConfig.port,
       compliance: fileConfig.compliance,
       consentMaxAge: fileConfig.consent?.maxAge,
@@ -238,6 +242,8 @@ function emitBuildWarnings(run: BuildRun, graph: ModuleGraph, routeFiles: readon
       compliance: run.compliance,
       consentMaxAge: run.consentMaxAge,
       site: run.site,
+      lang: run.lang,
+      langFromPlugin: pluginSetsLang(run.plugins),
     })
     for (const warning of projectWarnings)
       console.warn(warning)
@@ -423,7 +429,7 @@ async function runBuild(run: BuildRun): Promise<BuildManifest> {
     .map(c => resolve(root, c))
     .filter(c => existsSync(c))
   const wantsAnalyze = wantsBundleAnalysis(options)
-  const env = { root, outDir, clientDir, serverDir, assetPrefix, minify: run.minify, isDev, nodeEnv: run.nodeEnv, analyze: wantsAnalyze, graph, cache: options.cache, plugins, actionsByFile, islands }
+  const env = { root, outDir, clientDir, serverDir, assetPrefix, lang: run.lang, minify: run.minify, isDev, nodeEnv: run.nodeEnv, analyze: wantsAnalyze, graph, cache: options.cache, plugins, actionsByFile, islands }
 
   const routeEntryFiles = new Set([...specialFiles, ...pageFiles])
   const standaloneActionFiles = [...actionsByFile.keys()].filter(f => !routeEntryFiles.has(f))

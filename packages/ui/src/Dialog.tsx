@@ -6,6 +6,7 @@ import type { PrunelleChild, Signal } from 'prunelle'
 import type { ButtonVariant } from './static'
 import { effect } from 'prunelle'
 import { nextUiId, syncDialogOpen } from './behaviors'
+import * as DIALOG_LABELS from './labels/dialog'
 
 export interface DialogProps {
   id?: string | undefined
@@ -55,7 +56,7 @@ function dialogAttrs(props: Shared, kind: Kind, ids: DialogIds) {
     'data-side': kind === 'drawer' ? (props.side ?? 'right') : undefined,
     'data-part': 'content',
     'aria-labelledby': props.title ? ids.titleId : undefined,
-    'aria-label': !props.title ? (props.ariaLabel ?? (kind === 'drawer' ? 'Drawer' : 'Dialog')) : undefined,
+    'aria-label': !props.title ? (props.ariaLabel ?? (kind === 'drawer' ? DIALOG_LABELS.drawer : DIALOG_LABELS.dialog)) : undefined,
     'aria-describedby': props.description ? ids.descId : undefined,
   }
 }
@@ -69,7 +70,7 @@ function closeButtonAttrs(dialog: Shared, ids: DialogIds) {
     'type': 'button' as const,
     'commandfor': ids.baseId,
     'command': 'close' as const,
-    'aria-label': dialog.closeLabel ?? 'Close',
+    'aria-label': dialog.closeLabel ?? DIALOG_LABELS.close,
   }
 }
 

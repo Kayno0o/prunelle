@@ -3,6 +3,7 @@
 
 import type { DataTableState } from './table-state'
 import { effect, signal } from 'prunelle'
+import * as TABLE_LABELS from './labels/table'
 import { createDataTable } from './table-state'
 
 export interface DataTableColumn {
@@ -84,19 +85,19 @@ export function DataTable(props: DataTableProps) {
   const selectable = props.selectable ?? false
   const caption = props.caption
   const ariaLabel = props.ariaLabel
-  const placeholder = props.placeholder ?? 'Filter rows...'
-  const searchLabel = props.searchLabel ?? 'Search'
-  const selectColumnLabel = props.selectColumnLabel ?? 'Select'
-  const selectRowLabel = props.selectRowLabel ?? 'Select row'
-  const selectAllLabel = props.selectAllLabel ?? 'Select all rows'
-  const ascendingLabel = props.ascendingLabel ?? 'ascending'
-  const descendingLabel = props.descendingLabel ?? 'descending'
-  const rowsLabel = props.rowsLabel ?? 'rows'
-  const selectedLabel = props.selectedLabel ?? 'selected'
-  const pageLabel = props.pageLabel ?? 'Page'
-  const prevLabel = props.prevLabel ?? 'Prev'
-  const nextLabel = props.nextLabel ?? 'Next'
-  const emptyLabel = props.emptyLabel ?? 'No matching rows.'
+  const placeholder = props.placeholder ?? TABLE_LABELS.placeholder
+  const searchLabel = props.searchLabel ?? TABLE_LABELS.search
+  const selectColumnLabel = props.selectColumnLabel ?? TABLE_LABELS.selectColumn
+  const selectRowLabel = props.selectRowLabel ?? TABLE_LABELS.selectRow
+  const selectAllLabel = props.selectAllLabel ?? TABLE_LABELS.selectAll
+  const ascendingLabel = props.ascendingLabel ?? TABLE_LABELS.ascending
+  const descendingLabel = props.descendingLabel ?? TABLE_LABELS.descending
+  const rowsLabel = props.rowsLabel ?? TABLE_LABELS.rows
+  const selectedLabel = props.selectedLabel ?? TABLE_LABELS.selected
+  const pageLabel = props.pageLabel ?? TABLE_LABELS.page
+  const prevLabel = props.prevLabel ?? TABLE_LABELS.prev
+  const nextLabel = props.nextLabel ?? TABLE_LABELS.next
+  const emptyLabel = props.emptyLabel ?? TABLE_LABELS.empty
   const columns = props.columns
   const keyOf = (r: Row) => String(r[rowKey] ?? '')
   const labelKey = props.rowLabelKey ?? columns[0]?.key ?? rowKey

@@ -4,6 +4,7 @@
 import type { Signal } from 'prunelle'
 import { computed, effect, onMount, signal } from 'prunelle'
 import { findFirstEnabledIndex, handleListKeyDown, isDialogBackdropClick, navigateSafeHref, nextUiId, syncDialogOpen } from './behaviors'
+import * as PALETTE_LABELS from './labels/palette'
 
 export interface CommandItem {
   id: string
@@ -104,14 +105,14 @@ export function CommandPalette(props: CommandPaletteProps) {
   const baseId = props.id ?? nextUiId('kui-cmd')
   const listId = `${baseId}-list`
   const optionId = (idx: number) => `${baseId}-opt-${idx}`
-  const placeholder = props.placeholder ?? 'Type a command or search...'
-  const inputLabel = props.inputLabel ?? 'Search commands'
-  const ariaLabel = props.ariaLabel ?? 'Command palette'
-  const triggerLabel = props.triggerLabel ?? 'Search (⌘K)'
-  const emptyLabel = props.emptyLabel ?? 'No matching commands.'
-  const noResultsLabel = props.noResultsLabel ?? 'No results'
-  const resultLabel = props.resultLabel ?? 'result'
-  const resultsLabel = props.resultsLabel ?? 'results'
+  const placeholder = props.placeholder ?? PALETTE_LABELS.placeholder
+  const inputLabel = props.inputLabel ?? PALETTE_LABELS.input
+  const ariaLabel = props.ariaLabel ?? PALETTE_LABELS.palette
+  const triggerLabel = props.triggerLabel ?? PALETTE_LABELS.trigger
+  const emptyLabel = props.emptyLabel ?? PALETTE_LABELS.empty
+  const noResultsLabel = props.noResultsLabel ?? PALETTE_LABELS.noResults
+  const resultLabel = props.resultLabel ?? PALETTE_LABELS.result
+  const resultsLabel = props.resultsLabel ?? PALETTE_LABELS.results
   const staticItems = props.items ?? []
 
   const isOpen = props.open ?? signal(false)

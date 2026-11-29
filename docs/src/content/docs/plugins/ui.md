@@ -25,6 +25,8 @@ export default defineConfig({
 
 Available grammars: `'prunelle'` · `'orbit'` · `'editorial'` · `'workshop'` · `'console'` · `'soft'` · `'bare'` · `false` (skip injecting CSS). Pass `emitGrammars: true` (or a grammar list) to also emit standalone `/grammars/<name>.css` files for runtime theme switching.
 
+Built-in labels (the Dialog close button, Toaster's dismiss, Select's placeholder, the CommandPalette and DataTable texts) follow `lang` in `prunelle.config.ts`: French for `'fr'` or `'fr-*'`, English otherwise. A page ships them in that one language. Each label prop overrides them, so an app with several locales passes them for the locales other than `lang`.
+
 ## Primitives
 
 - **0 KB JS static & layout primitives**: `Stack`, `Cluster`, `Grid`, `Sidebar`, `Split`, `Button`, `Card` (`CardHeader`, `CardBody`, `CardFooter`), `Badge`, `Notice`, `Field` (`FieldContext` / `useFieldContext`), `Switch`, `Checkbox`, `RadioGroup`, `Progress`, `Accordion` (`AccordionItem`), `Popover`, `Dialog`, `Drawer`.

@@ -14,7 +14,7 @@ import { ancestorFiles, discoverRouteMatchers, fileToRoutePath, hasRouteHandlerE
 import { findUnknownStatusPages } from '../build/status-pages'
 import { analyzeModule } from '../compiler/analyze'
 import { findCachedRoutePrivateReads } from '../compiler/cacheability'
-import { collectProjectComplianceWarnings, shouldEmitWarning } from '../compiler/compliance'
+import { collectProjectComplianceWarnings, pluginSetsLang, shouldEmitWarning } from '../compiler/compliance'
 import { collectMistakes, PrunelleMistake, serverOnlyTagError } from '../compiler/mistakes'
 import { DIAGNOSTIC_PREFIX_RE, formatDiagnostic, formatLoc } from '../compiler/shared'
 import { createAppContext, loadConfig, resolvePlugins, runWithAppContext } from '../plugins/index'
@@ -373,7 +373,7 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
   }
 
   // 3d. French web law compliance checks (CSS third-party URLs, LCEN legal notice, RGAA accessibility statement)
-  warnings.push(...collectProjectComplianceWarnings({ root, srcDir, routesDir, routeFiles, analyses, compliance, consentMaxAge: loadedConfig.consent?.maxAge, site }))
+  warnings.push(...collectProjectComplianceWarnings({ root, srcDir, routesDir, routeFiles, analyses, compliance, consentMaxAge: loadedConfig.consent?.maxAge, site, lang: loadedConfig.lang, langFromPlugin: pluginSetsLang(plugins) }))
 
   // 3d. Form field / schema checks & public action protection warnings (#4, #5)
   const formCheck = await checkAppForms({ root, routesDir, routeFiles, graph, sources, compliance })

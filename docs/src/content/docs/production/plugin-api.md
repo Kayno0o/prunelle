@@ -57,7 +57,7 @@ export function myPlugin() {
     inlineScripts: [],
 
     // Native Bun.build plugins per target ('client' | 'server' | 'compile')
-    bunPlugins: ({ root, assetPrefix, minify, target }) => [],
+    bunPlugins: ({ root, assetPrefix, minify, target, lang }) => [],
 
     // Global CSS files or optional client bootstrap script (clientEntry loads on every page; regionClientEntry only on routes rendering <Region>)
     css: ['src/plugin.css'],

@@ -2,13 +2,14 @@
 // Live-region Toast stack driven by the reactive `toast` store.
 
 import { effect } from 'prunelle'
+import { dismiss } from './labels/toaster'
 import { pauseToasts, resumeToasts, toast } from './toast'
 
 export interface ToasterProps {
   dismissLabel?: string | undefined
 }
 
-export function Toaster({ dismissLabel = 'Dismiss' }: ToasterProps = {}) {
+export function Toaster({ dismissLabel = dismiss }: ToasterProps = {}) {
   let hovered = false
   let focused = false
   // Where focus was before it entered the toaster, given back when the last toast closes.

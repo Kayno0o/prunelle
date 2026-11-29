@@ -31,7 +31,7 @@ Any unknown key fails `prunelle check`, `prunelle dev`, and `prunelle build`, na
 | Option | Default | Purpose |
 | :--- | :--- | :--- |
 | `site` | `undefined` | Public origin (e.g. `'https://example.com'`), inherited by `@prunellejs/seo`, `@prunellejs/i18n`, `@prunellejs/content`, `@prunellejs/images`, and `@prunellejs/auth`. |
-| `lang` | `'en'` | Default `<html lang="...">` attribute. |
+| `lang` | `'en'` | Default `<html lang="...">` attribute, and the language of `@prunellejs/ui`'s built-in labels (French for `'fr'` or `'fr-*'`, English otherwise). With no `lang` and no `@prunellejs/i18n`, `prunelle check` warns `rgaa/document-lang`. |
 | `port` | `3000` | Default port for `prunelle start` (overridden by `PORT` or `--port`). |
 | `routesDir` | `'src/routes'` | Directory scanned for file-based routes. |
 | `outDir` | `'dist'` | Build output directory. |

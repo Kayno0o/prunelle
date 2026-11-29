@@ -1,11 +1,12 @@
 // @prunellejs/ui PrunellePlugin — wires a pure CSS Grammar (`editorial | workshop | console | soft | orbit | prunelle | bare`)
 // and adds `prunelle ui-eject <grammar> [dest]` so apps can copy & own the entire look in ONE CSS file.
 
+import type { BunPlugin } from 'bun'
 import type { BuildPluginContext, PrunellePlugin } from 'prunelle/config'
 import type { GrammarName, UiComponentPart } from './styles/split'
 import { createHash } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { definePlugin, minifyCss, serviceKey } from 'prunelle/config'
 import { FALLBACK_FILE, FALLBACK_GUARD, FALLBACK_JS, withPlatformFallback } from './platform-fallback'
 import { createUiPartScanner } from './styles/scan'
@@ -128,6 +129,25 @@ function emitGrammarStyles(ctx: BuildPluginContext, grammar: GrammarName): void 
   }
 }
 
+const LABELS_DIR = join(import.meta.dir, 'labels')
+const LABELS_FILTER = new RegExp(`^${LABELS_DIR.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\\\/](\\w+)\\.ts$`)
+const FRENCH_RE = /^fr(?:-|$)/i
+
+// A French app loads labels/fr/<name>.ts wherever ui imports labels/<name>.ts, so each island ships its own labels in one language.
+function frenchLabels(lang: string | undefined): BunPlugin[] {
+  if (lang === undefined || !FRENCH_RE.test(lang))
+    return []
+  return [{
+    name: 'prunelle-ui-labels',
+    setup(build) {
+      build.onLoad({ filter: LABELS_FILTER }, async args => ({
+        contents: await Bun.file(join(LABELS_DIR, 'fr', `${LABELS_FILTER.exec(args.path)![1]}.ts`)).text(),
+        loader: 'ts',
+      }))
+    },
+  }]
+}
+
 export function ui(options: UiPluginOptions = {}): PrunellePlugin {
   const grammar = options.grammar === undefined ? 'editorial' : options.grammar
   const emit = resolveEmitGrammars(options.emitGrammars)
@@ -135,6 +155,7 @@ export function ui(options: UiPluginOptions = {}): PrunellePlugin {
   return definePlugin({
     name: '@prunellejs/ui',
     inlineScripts: [FALLBACK_GUARD],
+    bunPlugins: ({ lang }) => frenchLabels(lang),
     build(ctx) {
       ctx.emitAsset(FALLBACK_FILE, FALLBACK_JS)
       if (grammar !== false) {

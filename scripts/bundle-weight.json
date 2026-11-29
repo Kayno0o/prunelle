@@ -10,18 +10,18 @@
     "/table": 12233
   },
   "examples/noticeboard": {
-    "/": 17031,
-    "/login": 10664,
-    "/notices/:id": 10664
+    "/": 17046,
+    "/login": 10669,
+    "/notices/:id": 10669
   },
   "examples/showcase": {
-    "/account": 10744,
-    "/": 20869
+    "/account": 10741,
+    "/": 20978
   },
   "docs": {
     "/accessibilite": 1483,
     "/docs/*slug": 1483,
-    "/grammars": 14647,
+    "/grammars": 14648,
     "/": 1483
   }
 }

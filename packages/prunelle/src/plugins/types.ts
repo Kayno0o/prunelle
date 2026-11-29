@@ -202,7 +202,7 @@ export interface PrunellePlugin {
   /** Code transform run during client & server compilation (`.ts` and `.tsx`). */
   transform?: (code: string, id: string, target: 'server' | 'client') => string | undefined | void
   /** Native Bun.build plugins (e.g. bun-plugin-tailwind, images, icons). Factory is invoked per build target. */
-  bunPlugins?: BunPlugin[] | ((info: { root: string, assetPrefix: string, minify: boolean, target: BuildPluginTarget }) => BunPlugin[]) | undefined
+  bunPlugins?: BunPlugin[] | ((info: { root: string, assetPrefix: string, minify: boolean, target: BuildPluginTarget, lang?: string | undefined }) => BunPlugin[]) | undefined
   /** Global CSS files to bundle and inject as <link rel="stylesheet"> in <head>. */
   css?: string[] | undefined
   /** Mutate `<html lang>`, `htmlAttrs`, `<title>`, or append tags to `<head>` before core renders the document once. */
