@@ -1,6 +1,6 @@
 {
   "name": "@prunellejs/spa",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "description": "Opt-in SPA navigation with persistent islands plugin for Prunelle",
   "license": "MIT",
   "type": "module",
@@ -26,6 +26,6 @@
     "directory": "packages/plugin-spa"
   },
   "peerDependencies": {
-    "prunelle": "^0.5.2"
+    "prunelle": "^0.5.3"
   }
 }

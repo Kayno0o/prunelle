@@ -1,6 +1,6 @@
 {
   "name": "@prunellejs/analytics",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "description": "CNIL-compliant server-side first-party audience measurement, custom events, and optional Web Vitals plugin for Prunelle",
   "license": "MIT",
   "type": "module",
@@ -22,6 +22,6 @@
     "directory": "packages/plugin-analytics"
   },
   "peerDependencies": {
-    "prunelle": "^0.5.2"
+    "prunelle": "^0.5.3"
   }
 }
