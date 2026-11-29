@@ -195,7 +195,7 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
     })
     expect(res404.status).toBe(404)
 
-    const key = 'secret-mcp-token-123456'
+    const key = 'secret-mcp-token-123456-0123456789abcdef0123456789abcdef'
     const secured = await testApp({
       root: fixtureDir,
       outDir: 'dist-secured',
@@ -224,8 +224,56 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
     expect(getMethod.status).toBe(405)
   })
 
+  test('refuses a token under 32 bytes: requires() says so and the endpoint answers 404 (#274)', async () => {
+    const short = 'short-mcp-token-1234567890'
+    const tools = { list: { action: listNotes, description: 'List notes' } }
+    expect(await mcp({ token: short, tools }).requires!({ root: fixtureDir, site: undefined, consentCategories: [] }))
+      .toEqual(['the `token` is under 32 bytes, so the endpoint answers 404 to every call: use 32 random bytes or more, such as `openssl rand -hex 32`.'])
+    const app = await testApp({ root: fixtureDir, outDir: 'dist-short-token', plugins: [mcp({ token: short, tools })] })
+    const res = await app.fetch('/mcp/tools', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'authorization': `Bearer ${short}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping', params: {} }),
+    })
+    expect(res.status).toBe(404)
+  })
+
+  test('answers 429 to a client past 10 failed bearer attempts a minute, even with the right token (#274)', async () => {
+    const key = 'secret-mcp-token-123456-0123456789abcdef0123456789abcdef'
+    const app = await testApp({ root: fixtureDir, outDir: 'dist-failed-auth', plugins: [mcp({ token: key, rateLimit: false, tools: { list: { action: listNotes, description: 'List notes' } } })] })
+    const ping = (token: string) => app.fetch('/mcp/tools', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'authorization': `Bearer ${token}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping', params: {} }),
+    })
+    for (let i = 0; i < 10; i++)
+      expect((await ping(`wrong-${i}`)).status).toBe(401)
+    const locked = await ping(key)
+    expect(locked.status).toBe(429)
+    expect(Number(locked.headers.get('retry-after'))).toBeGreaterThan(0)
+  })
+
+  test('applies the rateLimit of the action behind a tool, and counts the machine client apart (#274)', async () => {
+    const key = 'secret-mcp-token-123456-0123456789abcdef0123456789abcdef'
+    const limited = action(async () => ({ ok: true }), { rateLimit: { max: 2, windowMs: 60_000 } })
+    const app = await testApp({ root: fixtureDir, outDir: 'dist-action-limit', plugins: [mcp({ token: key, rateLimit: false, tools: { ping: { action: limited, description: 'Ping' } } })] })
+    const call = async (id: number) => {
+      const res = await app.fetch('/mcp/tools', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'authorization': `Bearer ${key}` },
+        body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'ping', arguments: {} } }),
+      })
+      return (await res.json() as { result: { isError?: boolean, content: Array<{ text: string }> } }).result
+    }
+    expect((await call(1)).isError).toBeUndefined()
+    expect((await call(2)).isError).toBeUndefined()
+    const spent = await call(3)
+    expect(spent.isError).toBe(true)
+    expect(spent.content[0]!.text).toMatch(/^Too many requests to ping: retry after \d+ s$/)
+  })
+
   test('limits calls to 120 a minute per client by default, overridable and off with rateLimit: false (#3673)', async () => {
-    const key = 'secret-mcp-token-123456'
+    const key = 'secret-mcp-token-123456-0123456789abcdef0123456789abcdef'
     const ping = (app: Awaited<ReturnType<typeof testApp>>) => app.fetch('/mcp/tools', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'authorization': `Bearer ${key}` },
@@ -261,7 +309,7 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
   })
 
   test('starts no batched call once the batch has run 30 s, answering each skipped request with an error', async () => {
-    const key = 'secret-mcp-token-123456'
+    const key = 'secret-mcp-token-123456-0123456789abcdef0123456789abcdef'
     let runs = 0
     const tools = {
       slow: mcpTool({
@@ -295,9 +343,9 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
   test('supports env var and key file bearer token sources', async () => {
     const envVar = 'PRUNELLE_TEST_MCP_TOKEN'
     const prev = process.env[envVar]
-    process.env[envVar] = 'env-token-xyz'
+    process.env[envVar] = 'env-token-xyz-0123456789abcdef0123456789abcdef'
     const keyFile = join(fixtureDir, 'mcp.key')
-    writeFileSync(keyFile, 'file-token-abc\n')
+    writeFileSync(keyFile, 'file-token-abc-0123456789abcdef0123456789abcdef\n')
 
     try {
       const envApp = await testApp({
@@ -307,7 +355,7 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
       })
       const envOk = await envApp.fetch('/mcp/tools', {
         method: 'POST',
-        headers: { 'content-type': 'application/json', 'authorization': 'Bearer env-token-xyz' },
+        headers: { 'content-type': 'application/json', 'authorization': 'Bearer env-token-xyz-0123456789abcdef0123456789abcdef' },
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping', params: {} }),
       })
       expect(envOk.status).toBe(200)
@@ -320,7 +368,7 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
       })
       const fileOk = await fileApp.fetch('/custom/mcp', {
         method: 'POST',
-        headers: { 'content-type': 'application/json', 'authorization': 'Bearer file-token-abc' },
+        headers: { 'content-type': 'application/json', 'authorization': 'Bearer file-token-abc-0123456789abcdef0123456789abcdef' },
         body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'ping', params: {} }),
       })
       expect(fileOk.status).toBe(200)
@@ -329,11 +377,11 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
       const fnApp = await testApp({
         root: fixtureDir,
         outDir: 'dist-fn-token',
-        plugins: [mcp({ path: '/fn/mcp', token: async () => 'fn-token-999', tools: { list: { action: listNotes, description: 'List notes' } } })],
+        plugins: [mcp({ path: '/fn/mcp', token: async () => 'fn-token-999-0123456789abcdef0123456789abcdef', tools: { list: { action: listNotes, description: 'List notes' } } })],
       })
       const fnOk = await fnApp.fetch('/fn/mcp', {
         method: 'POST',
-        headers: { 'content-type': 'application/json', 'authorization': 'Bearer fn-token-999' },
+        headers: { 'content-type': 'application/json', 'authorization': 'Bearer fn-token-999-0123456789abcdef0123456789abcdef' },
         body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'ping', params: {} }),
       })
       expect(fnOk.status).toBe(200)
@@ -349,7 +397,7 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
 
   test('handles initialize, notifications, tools/list, tools/call, validation, and domain errors', async () => {
     notes.length = 0
-    const key = 'mcp-key-0123456789'
+    const key = 'mcp-key-0123456789-0123456789abcdef0123456789abcdef'
     const app = await testApp({
       root: fixtureDir,
       outDir: 'dist-rpc',
@@ -490,7 +538,7 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
   })
 
   test('supports format hook, pruneEmpty, maxOutputChars, annotations, fieldErrors, 3xx redirects, and JSON minification', async () => {
-    const key = 'mcp-efficiency-key'
+    const key = 'mcp-efficiency-key-0123456789abcdef0123456789abcdef'
     const denyWithFields = action(async (ctx) => {
       return ctx.deny(422, 'Validation failed', { title: 'must be kebab-case', body: 'too short' })
     })
@@ -698,7 +746,7 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
   })
 
   test('supports shared schemas (schemaRef + describe_schema), resources, budget warnings, and footprint command', async () => {
-    const key = 'mcp-resources-key'
+    const key = 'mcp-resources-key-0123456789abcdef0123456789abcdef'
     const warnings: string[] = []
     const bigDescription = `Detailed description ${'x'.repeat(220)}`
 

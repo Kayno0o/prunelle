@@ -4,7 +4,7 @@
     "packages/plugin-auth/src/index.ts::createAuth": 259,
     "packages/plugin-auth/src/session.ts::createSessionManager": 235,
     "packages/plugin-content/src/components.ts::parseLiteralValue": 240,
-    "packages/plugin-mcp/src/rpc.ts::createRpcDispatcher": 169,
+    "packages/plugin-mcp/src/rpc.ts::createRpcDispatcher": 167,
     "packages/prunelle/src/compiler/expr-context.ts::createExprContext": 167,
     "packages/prunelle/src/compiler/props.ts::createPropCompiler": 322,
     "packages/prunelle/src/compiler/ssr-helpers.ts::emitSsrElementAttrs": 154,

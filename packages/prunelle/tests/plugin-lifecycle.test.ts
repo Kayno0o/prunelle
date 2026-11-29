@@ -348,7 +348,7 @@ describe('PrunellePlugin lifecycle, build-to-server handoff & HTTP/CSRF preceden
     })
 
     const mcpPlugin = mcp({
-      token: 'secret-mcp-token-1234',
+      token: 'secret-mcp-token-1234-0123456789abcdef0123456789abcdef',
       tools: {},
     })
 
@@ -390,7 +390,7 @@ describe('PrunellePlugin lifecycle, build-to-server handoff & HTTP/CSRF preceden
       method: 'POST',
       headers: {
         'origin': 'https://client-proxy.example',
-        'authorization': 'Bearer secret-mcp-token-1234',
+        'authorization': 'Bearer secret-mcp-token-1234-0123456789abcdef0123456789abcdef',
         'content-type': 'application/json',
       },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
@@ -401,7 +401,7 @@ describe('PrunellePlugin lifecycle, build-to-server handoff & HTTP/CSRF preceden
       method: 'DELETE',
       headers: {
         'origin': 'https://client-proxy.example',
-        'authorization': 'Bearer secret-mcp-token-1234',
+        'authorization': 'Bearer secret-mcp-token-1234-0123456789abcdef0123456789abcdef',
       },
     })
     expect(mcpDelete.status).toBe(204)
@@ -621,7 +621,7 @@ describe('PrunellePlugin.requires: what a plugin needs to run in production (#36
     const noToken = ['no `token`, so the endpoint answers 404 to every call: pass `token: { env: \'MCP_TOKEN\' }` and set `MCP_TOKEN`, or `token: { file }`.']
     expect(await mcp({ tools: {} }).requires!(ctx)).toEqual(noToken)
     expect(await mcp({ tools: {}, token: { env: 'PRUNELLE_TEST_UNSET_MCP_TOKEN' } }).requires!(ctx)).toEqual(noToken)
-    expect(await mcp({ tools: {}, token: 'secret-token' }).requires!(ctx)).toEqual([])
+    expect(await mcp({ tools: {}, token: 'secret-token-0123456789abcdef0123456789abcdef' }).requires!(ctx)).toEqual([])
     expect(await seo().requires!(ctx)).toEqual(['no `site`, so pages go out with no canonical link, no absolute `og:image` and no sitemap: set `site` in `prunelle.config.ts` (or pass it to `seo()`).'])
     expect(await seo().requires!({ ...ctx, site: 'https://example.test' })).toEqual([])
     expect(await seo({ site: 'https://example.test' }).requires!(ctx)).toEqual([])

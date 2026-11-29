@@ -114,11 +114,14 @@ Clients that load every MCP tool up front pay your whole `tools/list` on every t
 
 | State | HTTP response |
 | :--- | :--- |
-| Token unconfigured, missing env var, or missing file | `404 Not Found` (endpoint hidden) |
+| Token unconfigured, missing env var or file, or under 32 bytes | `404 Not Found` (endpoint hidden) |
+| More than 10 failed bearer attempts a minute from one client | `429 Too Many Requests` (`Retry-After`), even with the right token |
 | Untrusted browser `Origin` header | `403 Forbidden` |
 | Missing or invalid `Authorization: Bearer <token>` | `401 Unauthorized` (`WWW-Authenticate: Bearer`) |
 | Valid token (constant-time SHA-256 comparison) | `200 OK` JSON-RPC 2.0 (`202 Accepted` on notifications) |
 
+- **Token strength**: The token must be 32 bytes or more, such as the output of `openssl rand -hex 32`; a shorter one leaves the endpoint answering `404` and `prunelle check` says so.
+- **Action guards**: A tool backed by an `action()` counts each call against that action's own `rateLimit` (or `protect.rateLimit`), in a counter apart from the one the web form uses, and answers an error result once it is spent. `protect.honeypot` and `protect.minTime` are not applied: they guard a form a browser rendered, which a client holding the bearer token never has.
 - **Origin validation**: Requests carrying a browser `Origin` header are checked against the server's same origin (or `trustedOrigins` in `prunelle.config.ts`). Non-browser clients omitting `Origin` pass through to bearer-token verification.
 - **Batch-aware rate limiting**: The endpoint ships with a default `120/min` per-IP rate limit (`rateLimit: { max, windowMs, key? } | false`), and JSON-RPC batches consume **1 rate-limit token per call** so batching cannot bypass throttling. A batch holds at most 50 calls, and none starts once the batch has run 30 s: each skipped request gets a `-32000` error asking the client to send it again.
 

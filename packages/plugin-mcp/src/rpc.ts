@@ -1,8 +1,9 @@
 // JSON-RPC 2.0 & MCP Streamable HTTP (2025-03-26) dispatcher with bounded batch execution.
 
-import type { ActionContext, ActionResult, RequestContext, ServerAction, StandardSchemaV1 } from 'prunelle/server'
+import type { ActionContext, ActionResult, RateLimit, RateLimiter, RequestContext, ServerAction, StandardSchemaV1 } from 'prunelle/server'
 import type { McpPruneMode, McpToolResult } from './format'
 import type { JsonSchemaObject } from './schema'
+import { rateLimitKey } from 'prunelle/internal/server'
 import { formatSchemaIssues, nodeEnv, validateSchema } from 'prunelle/server'
 import { applyOutputBudget, finalizeToolValue, formatFieldErrors, formatResponseResult } from './format'
 
@@ -68,6 +69,8 @@ export interface RpcDispatcherConfig {
   listedResources: readonly { uri: string, name: string, description?: string, mimeType: string }[]
   formatResult?: ((output: unknown, toolName: string, input: unknown) => unknown) | undefined
   mapError?: ((error: unknown) => string | { message: string } | undefined) | undefined
+  /** A limiter counting under `limit`, or undefined before the server runs; one per action is kept. */
+  limiterFor?: ((limit: RateLimit<ActionContext>) => RateLimiter | undefined) | undefined
 }
 
 function shouldExposeErrors(dev: boolean): boolean {
@@ -150,11 +153,39 @@ async function runBatch(payload: readonly unknown[], handle: (item: unknown) => 
   return responses
 }
 
+// The action's own `rateLimit`, which `executeAction` applies to a web submit and a tool call would skip. `protect.honeypot` and `protect.minTime` guard a rendered form, which an authenticated machine client never has.
+function createActionGuard(limiterFor: RpcDispatcherConfig['limiterFor']): (act: ServerAction<unknown, unknown>, ctx: RequestContext) => number {
+  const limiters = new WeakMap<object, RateLimiter>()
+  return (act, ctx) => {
+    if (act.rateLimit === undefined)
+      return 0
+    let limiter = limiters.get(act)
+    if (limiter === undefined) {
+      limiter = limiterFor?.(act.rateLimit)
+      if (limiter === undefined)
+        return 0
+      limiters.set(act, limiter)
+    }
+    return limiter.hit(rateLimitKey(act.rateLimit, ctx))
+  }
+}
+
+async function shapeResult(cfg: RpcDispatcherConfig, tool: ResolvedToolEntry, name: string, rawResult: unknown, input: unknown): Promise<McpToolResult> {
+  if (rawResult instanceof Response)
+    return formatResponseResult(rawResult, tool.pruneEmpty)
+  const formatted = tool.format !== undefined
+    ? tool.format(rawResult, input)
+    : (cfg.formatResult !== undefined ? cfg.formatResult(rawResult, name, input) : rawResult)
+  return finalizeToolValue(formatted, tool.pruneEmpty)
+}
+
 export function createRpcDispatcher(cfg: RpcDispatcherConfig) {
   const hasResources = cfg.resourceMap.size > 0
   const availableNamesHint = cfg.toolMap.size > 0 && cfg.toolMap.size <= 12
     ? ` (available: ${[...cfg.toolMap.keys()].join(', ')})`
     : ''
+
+  const actionRetryAfter = createActionGuard(cfg.limiterFor)
 
   async function callTool(name: string, args: unknown, ctx: RequestContext, dev: boolean): Promise<McpToolResult> {
     const tool = cfg.toolMap.get(name)
@@ -179,6 +210,13 @@ export function createRpcDispatcher(cfg: RpcDispatcherConfig) {
     try {
       let rawResult: unknown
       if (tool.action !== undefined) {
+        const retryAfter = actionRetryAfter(tool.action, ctx)
+        if (retryAfter > 0) {
+          return {
+            content: [{ type: 'text', text: `Too many requests to ${name}: retry after ${retryAfter} s` }],
+            isError: true,
+          }
+        }
         const invoked = await tool.action(input)
         if (!invoked.ok) {
           return applyOutputBudget({
@@ -191,17 +229,7 @@ export function createRpcDispatcher(cfg: RpcDispatcherConfig) {
       else {
         rawResult = await tool.handler(input, ctx)
       }
-      let mcpResult: McpToolResult
-      if (rawResult instanceof Response) {
-        mcpResult = await formatResponseResult(rawResult, tool.pruneEmpty)
-      }
-      else {
-        const formatted = tool.format !== undefined
-          ? tool.format(rawResult, input)
-          : (cfg.formatResult !== undefined ? cfg.formatResult(rawResult, name, input) : rawResult)
-        mcpResult = await finalizeToolValue(formatted, tool.pruneEmpty)
-      }
-      return applyOutputBudget(mcpResult, tool.maxOutputChars)
+      return applyOutputBudget(await shapeResult(cfg, tool, name, rawResult, input), tool.maxOutputChars)
     }
     catch (err) {
       const message = formatCaughtError(err, cfg.mapError, shouldExposeErrors(dev))

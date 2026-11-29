@@ -239,7 +239,7 @@ describe('one bundled entry assembles the app (#3577)', () => {
         import { defineConfig } from 'prunelle/config'
         import { addNote } from './src/routes/admin/notes'
         export default defineConfig({
-          plugins: [mcp({ token: 'mcp-key-0123456789', tools: { add: { action: addNote, description: 'Adds a note.' } } })],
+          plugins: [mcp({ token: 'mcp-key-0123456789-0123456789abcdef0123456789abcdef', tools: { add: { action: addNote, description: 'Adds a note.' } } })],
         })
       `,
       'src/routes/index.tsx': 'export default function Home() { return <h1>Home</h1> }\n',
@@ -249,7 +249,7 @@ describe('one bundled entry assembles the app (#3577)', () => {
     try {
       const res = await app.fetch('/mcp/tools', {
         method: 'POST',
-        headers: { 'content-type': 'application/json', 'accept': 'application/json, text/event-stream', 'authorization': 'Bearer mcp-key-0123456789' },
+        headers: { 'content-type': 'application/json', 'accept': 'application/json, text/event-stream', 'authorization': 'Bearer mcp-key-0123456789-0123456789abcdef0123456789abcdef' },
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'add', arguments: {} } }),
       })
       const json = await res.json() as { result: { content: Array<{ text: string }>, isError?: boolean } }
