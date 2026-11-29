@@ -328,10 +328,17 @@ export function createRooms<TMessage, TMember = undefined>(
       if (pending.has(room))
         return
       pending.add(room)
+      // Nothing awaits this microtask, so a throwing builder or an unencodable message (a BigInt) would exit the process.
       queueMicrotask(() => {
         pending.delete(room)
-        if (size(room) > 0)
+        if (size(room) === 0)
+          return
+        try {
           publish(room, build(room), event)
+        }
+        catch (error) {
+          console.error(`@prunellejs/live: coalesced message for room "${room}" was dropped:`, error)
+        }
       })
     }
   }

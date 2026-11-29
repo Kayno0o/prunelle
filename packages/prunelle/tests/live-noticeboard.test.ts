@@ -30,6 +30,31 @@ describe('@prunellejs/live + full-stack examples/noticeboard (auth + mail + live
     expect(received[0]).toContain('"count":2')
   })
 
+  it('logs a coalesced message that cannot be encoded instead of throwing out of the microtask, and keeps publishing', async () => {
+    const rooms = createRooms<{ n: number | bigint }, string>()
+    const received: string[] = []
+    const decoder = new TextDecoder()
+    rooms.join('r1', { id: '1', member: 'a', send: (c: Uint8Array) => received.push(decoder.decode(c)), close: () => {} })
+    let next: number | bigint = 1n
+    const send = rooms.coalesce(() => ({ n: next }))
+    const logged: unknown[][] = []
+    const originalError = console.error
+    console.error = (...args: unknown[]) => { logged.push(args) }
+    try {
+      send('r1')
+      await Promise.resolve()
+      next = 2
+      send('r1')
+      await Promise.resolve()
+    }
+    finally {
+      console.error = originalError
+    }
+    expect(logged.length).toBe(1)
+    expect(String(logged[0]![0])).toContain('@prunellejs/live')
+    expect(received).toEqual(['data: {"n":2}\n\n'])
+  })
+
   it('builds and runs examples/noticeboard end-to-end across two live Chromium tabs (presence, dialog action, live toast, mail outbox, detail route & 404)', async () => {
     const manifest = await build({ root: NOTICEBOARD_ROOT, minify: true })
     expect(manifest.routes.length).toBeGreaterThanOrEqual(3)
