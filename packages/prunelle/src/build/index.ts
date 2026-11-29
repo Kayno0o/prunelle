@@ -592,7 +592,7 @@ async function landBuild(run: BuildRun, built: BuiltOutput): Promise<void> {
   const prerenderRoutes = options.prerender !== false || isStatic ? manifest.routes.filter(r => r.prerender) : []
   const prerenderDir = isStatic ? run.stageDir : join(outDir, 'prerendered')
   const prerendered = prerenderRoutes.length > 0 || isStatic
-    ? await prerender({ root, outDir, assetPrefix, site: run.site, plugins, pluginOverride: options.plugins, isDev, nodeEnv: run.nodeEnv, isStatic, prerenderDir, routes: prerenderRoutes })
+    ? await prerender({ root, outDir, assetPrefix, site: run.site, plugins, pluginOverride: options.plugins, isDev, nodeEnv: run.nodeEnv, isStatic, prerenderDir, routes: prerenderRoutes, routesDir: run.routesDir })
     : undefined
 
   try {

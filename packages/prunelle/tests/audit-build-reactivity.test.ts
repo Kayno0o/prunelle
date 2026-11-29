@@ -1,3 +1,4 @@
+import type { PrunellePlugin } from '../src/plugins/types'
 import { afterAll, describe, expect, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -169,6 +170,67 @@ describe('audit #3526 — Box 32: --static staging, non-200 failure, dynamic ski
 
     expect(error?.message).toStartWith('prunelle build: prerender route "/broken" answered HTTP 500: render failure in Broken\n')
     expect(error?.message).toContain('at Broken')
+  })
+
+  test('warns when a page asked to prerender answers other than 200, naming its URL and status (#143)', async () => {
+    const dir = makeTempProject('prunelle-prerender-skip-')
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <p>ok</p> }')
+    writeFileSync(join(dir, 'src/routes/gone.tsx'), `
+      import { notFound } from 'prunelle/server'
+      export const prerender = true
+      export function load() { return notFound() }
+      export default function Gone() { return <p>gone</p> }
+    `)
+    mkdirSync(join(dir, 'src/routes/posts'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/posts/[slug].tsx'), `
+      import { notFound } from 'prunelle/server'
+      export const prerender = true
+      export function paths() { return ['/posts/a', '/posts/b'] }
+      export function load(ctx: { params: { slug: string } }) { return ctx.params.slug === 'b' ? notFound() : { slug: ctx.params.slug } }
+      export default function Post(props: { data: { slug: string } }) { return <p>{props.data.slug}</p> }
+    `)
+    const warnings: string[] = []
+    const warn = console.warn
+    console.warn = (message: string) => warnings.push(message)
+    try {
+      await build({ root: dir })
+    }
+    finally {
+      console.warn = warn
+    }
+    expect(warnings.filter(w => w.includes('answered HTTP'))).toEqual([
+      'prunelle build: prerender route "/gone" (src/routes/gone.tsx) answered HTTP 404, so it renders at request time instead: drop `prerender = true`, or have it answer 200.',
+      'prunelle build: prerender route "/posts/b" (src/routes/posts/[slug].tsx) answered HTTP 404, so it is not prerendered and answers 404 in production: leave it out of paths(), or have it answer 200.',
+    ])
+  })
+
+  test('leaves quiet a page prunelle chose to prerender that a middleware redirects (#143)', async () => {
+    const dir = makeTempProject('prunelle-prerender-auto-skip-')
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <p>ok</p> }')
+    const moved: PrunellePlugin = { name: 'moved', server(api) { api.use((ctx, next) => ctx.url.pathname === '/' ? Response.redirect(`${ctx.url.origin}/fr/`, 302) : next()) } }
+    const warnings: string[] = []
+    const warn = console.warn
+    console.warn = (message: string) => warnings.push(message)
+    try {
+      await build({ root: dir, autoPrerender: true, plugins: [moved] })
+    }
+    finally {
+      console.warn = warn
+    }
+    expect(warnings.filter(w => w.includes('answered HTTP'))).toEqual([])
+  })
+
+  test('names the route whose paths() throws (#143)', async () => {
+    const dir = makeTempProject('prunelle-prerender-paths-throw-')
+    mkdirSync(join(dir, 'src/routes/posts'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/posts/[slug].tsx'), `
+      export const prerender = true
+      export function paths(): string[] { throw new Error('database down') }
+      export default function Post() { return <p>post</p> }
+    `)
+    const error = await build({ root: dir }).then(() => undefined, (err: unknown) => err as Error)
+    expect(error?.message).toBe('prunelle build: paths() of "/posts/:slug" (src/routes/posts/[slug].tsx) threw: database down')
+    expect((error?.cause as Error).message).toBe('database down')
   })
 
   // A dynamic page without paths() now fails --static: check-build-parity.test.ts (#3657).

@@ -179,7 +179,7 @@ export function paths() {
 }
 ```
 
-Dynamic routes with `prerender = true` must export `paths()` — without it, `prunelle check` and `prunelle build` fail at the `prerender` export. Requests for unlisted params return `404` instead of falling back to SSR. Prerendering is skipped in `prunelle dev` so routes render on demand, and runs concurrently in `prunelle build` and `prunelle build --static`.
+Dynamic routes with `prerender = true` must export `paths()` — without it, `prunelle check` and `prunelle build` fail at the `prerender` export. Requests for unlisted params return `404` instead of falling back to SSR, and so does a listed URL that answered other than `200` at build, which `prunelle build` warns about with its URL and status (a static page that does is served by the server instead). A `paths()` that throws fails the build, naming its route. Prerendering is skipped in `prunelle dev` so routes render on demand, and runs concurrently in `prunelle build` and `prunelle build --static`.
 
 ## Route caching (`export const cache`) & auto-prerendering
 

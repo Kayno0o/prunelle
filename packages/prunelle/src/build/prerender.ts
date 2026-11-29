@@ -2,7 +2,7 @@
 
 import type { PrunellePlugin } from '../plugins/index'
 import type { RouteManifestEntry } from './manifest'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, extname, join, resolve } from 'node:path'
 import { FORM_TIMESTAMP_FIELD } from '../server/action-protect'
 import { prerenderOrigin } from '../server/prerendered'
@@ -101,6 +101,17 @@ export interface PrerenderOptions {
   /** Where the HTML lands: the static stage dir, or `<outDir>/prerendered`. */
   prerenderDir: string
   routes: RouteManifestEntry[]
+  /** The app's routes folder, to name a route's source file in messages. */
+  routesDir: string
+}
+
+const ROUTE_SOURCE_EXTENSIONS = ['.tsx', '.ts', '.jsx', '.js', '.mdx', '.md']
+
+// The source file of a built route module (`server/posts/[slug].js` is `src/routes/posts/[slug].tsx`), as messages name it.
+function routeSource(options: PrerenderOptions, route: RouteManifestEntry): string {
+  const stem = join(options.routesDir, route.file.replace(/^server\//, '').replace(/\.js$/, ''))
+  const source = ROUTE_SOURCE_EXTENSIONS.map(ext => `${stem}${ext}`).find(file => existsSync(file))
+  return source === undefined ? route.file : relPosix(options.root, source)
 }
 
 // The build fails through the CLI, which prints only the message: the page's own error and its stack go in it.
@@ -126,6 +137,16 @@ interface RenderTask {
   signsTimestamp?: boolean | undefined
 }
 
+// A route's paths(), whose throw names the route it came from.
+async function namedPathsError(route: RouteManifestEntry, source: string, paths: () => Promise<string[]> | string[]): Promise<unknown> {
+  try {
+    return await paths()
+  }
+  catch (error) {
+    throw new Error(`prunelle build: paths() of "${route.path}" (${source}) threw: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
+  }
+}
+
 /** The URLs to render for each route: its own path, or what its `paths()` and the plugins' `prerenderPaths` return. */
 async function planRoutes(options: PrerenderOptions, modules: Record<string, unknown> | undefined): Promise<{ route: RouteManifestEntry, tasks: RenderTask[] }[]> {
   const routePlans: { route: RouteManifestEntry, tasks: RenderTask[] }[] = []
@@ -139,12 +160,12 @@ async function planRoutes(options: PrerenderOptions, modules: Record<string, unk
       const mod = modules?.[route.file] as { paths?: () => Promise<string[]> | string[] } | undefined ?? {}
       if (typeof mod.paths === 'function') {
         hasPathsFn = true
-        const returned: unknown = await mod.paths()
+        const returned: unknown = await namedPathsError(route, routeSource(options, route), mod.paths)
         assertPathUrls(returned, route.file)
         urls = returned
       }
       else {
-        console.warn(`prunelle build${options.isStatic ? ' --static' : ''}: skipping dynamic route "${route.path}" (${route.file}) because it does not export a paths() function.`)
+        console.warn(`prunelle build${options.isStatic ? ' --static' : ''}: skipping dynamic route "${route.path}" (${routeSource(options, route)}) because it does not export a paths() function.`)
       }
     }
 
@@ -200,6 +221,9 @@ export async function prerender(options: PrerenderOptions) {
             failed = true
             throw pageFailure(`prunelle build: prerender route "${u}" answered HTTP ${res.status}`, pageErrors.get(request.url))
           }
+          // A page prunelle chose to prerender by itself falls back to request time quietly; one the app asked for is told.
+          if (task.route.autoPrerender !== true)
+            console.warn(`prunelle build: prerender route "${u}" (${routeSource(options, task.route)}) answered HTTP ${res.status}, ${task.route.path === u ? 'so it renders at request time instead: drop `prerender = true`' : 'so it is not prerendered and answers 404 in production: leave it out of paths()'}, or have it answer 200.`)
           continue
         }
         const ct = res.headers.get('content-type')
