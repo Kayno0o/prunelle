@@ -40,8 +40,11 @@ async function reRegisterUnverified<TUser extends AuthUser>(
   const { store, sessions, issueLink } = deps
   // Same Argon2id cost as a first sign-up, so timing does not reveal a pending account.
   await hashPassword(password)
-  const prevHash = existing.passwordHash
-  const prevName = existing.name
+  const latest = await sessions.observeAsync(store.getUserById(existing.id))
+  if (!latest || latest.emailVerified)
+    return true
+  const prevHash = latest.passwordHash
+  const prevName = latest.name
   await sessions.observeAsync(store.deleteUserSessions(existing.id))
   await sessions.observeAsync(store.deleteUserOAuthAccounts(existing.id))
   const patch = { passwordHash: undefined, name: undefined } as Partial<Omit<TUser, 'id' | 'createdAt'>>

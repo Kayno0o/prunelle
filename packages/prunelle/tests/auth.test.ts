@@ -1,3 +1,4 @@
+import type { AuthStore } from '../../plugin-auth/src/store'
 import { afterAll, describe, expect, test } from 'bun:test'
 import { Database } from 'bun:sqlite'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -642,5 +643,68 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
     expect(renewCalls).toBe(1)
 
     auth.dispose()
+  })
+
+  test('reRegisterUnverified re-checks emailVerified after hashPassword (#209)', async () => {
+    const appDir = join(TMP, 'issue209-reregister-race')
+    mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
+    writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+
+    const mailed: string[] = []
+    const baseStore = memoryAuthStore()
+    let onContestLookup: (() => void) | undefined
+    const store: AuthStore = {
+      ...baseStore,
+      getUserByEmail(email) {
+        const res = baseStore.getUserByEmail(email)
+        const hook = onContestLookup
+        if (hook) {
+          onContestLookup = undefined
+          queueMicrotask(hook)
+        }
+        return res
+      },
+    }
+
+    const auth = createAuth({
+      store,
+      secret: 'issue209-reregister-race-secret-32b!!',
+      requireEmailVerification: true,
+      rateLimit: false,
+      sendMail: (m) => { mailed.push(m.url) },
+    })
+    try {
+      const app = await testApp({ root: appDir, plugins: [auth] })
+
+      // 1. Original user signs up and receives verification link
+      const first = await app.post('/auth/signup', { email: 'alice@example.com', password: 'alice-password-123', name: 'Alice' })
+      expect(first.status).toBe(202)
+      await Bun.sleep(10)
+      expect(mailed.length).toBe(1)
+      const token = new URL(mailed[0]!).searchParams.get('token')!
+
+      // 2. While a contesting signup is inside Argon2id hashPassword(), Alice verifies her email
+      let verifyPromise: Promise<Response> | undefined
+      onContestLookup = () => {
+        verifyPromise = app.post('/auth/verify-email', { token })
+      }
+      const contest = await app.post('/auth/signup', { email: 'alice@example.com', password: 'attacker-password-123', name: 'Mallory' })
+      expect(contest.status).toBe(202)
+      const verifiedRes = await verifyPromise!
+      expect(verifiedRes.status).toBe(200)
+
+      // Alice's verified session, password, and name must remain intact
+      const sessionRes = await app.get('/auth/session')
+      const sessionData = await sessionRes.json() as { user: { email: string, name?: string } | null }
+      expect(sessionData.user?.email).toBe('alice@example.com')
+      expect(sessionData.user?.name).toBe('Alice')
+
+      app.clearCookies()
+      const signin = await app.post('/auth/signin', { email: 'alice@example.com', password: 'alice-password-123' })
+      expect(signin.status).toBe(200)
+    }
+    finally {
+      auth.dispose()
+    }
   })
 })
