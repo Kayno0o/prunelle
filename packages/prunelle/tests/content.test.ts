@@ -998,3 +998,46 @@ describe('#300 findTagEnd stays linear on repeated unclosed tags with escaped qu
     expect(html).toContain('<section data-label="b \'single\'"></section>')
   })
 })
+
+describe('#167 leading UTF-8 BOM is stripped before frontmatter parsing', () => {
+  it('parses frontmatter and strips the BOM from files saved with a UTF-8 BOM', () => {
+    expect(parseFrontmatter('\uFEFF---\ntitle: a\n---\nbody')).toEqual({ data: { title: 'a' }, body: 'body' })
+    expect(parseFrontmatter('\uFEFF---\r\ntitle: a\r\n---\r\nbody')).toEqual({ data: { title: 'a' }, body: 'body' })
+    expect(parseFrontmatter('\uFEFF---\n---\nBody')).toEqual({ data: {}, body: 'Body' })
+    expect(parseFrontmatter('\uFEFF# Heading\n')).toEqual({ data: {}, body: '# Heading\n' })
+  })
+
+  it('loads and validates BOM-prefixed markdown files in a file collection', async () => {
+    const dir = makeTemp('prunelle-content-bom-')
+    mkdirSync(join(dir, 'content/posts'), { recursive: true })
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Home</h1> }\n')
+    writeFileSync(join(dir, 'content/posts/bom.md'), '\uFEFF---\r\ntitle: From Windows\r\n---\r\nHello BOM.\r\n')
+    writeFileSync(join(dir, 'content/posts/bad.md'), '\uFEFF---\ntitle: 123\n---\nInvalid.\n')
+
+    const titleSchema = {
+      '~standard': {
+        version: 1 as const,
+        vendor: 'test',
+        validate: (raw: unknown) => typeof (raw as { title?: unknown }).title === 'string'
+          ? { value: raw as { title: string } }
+          : { issues: [{ message: 'Expected a string', path: ['title'] }] },
+      },
+    }
+
+    const posts = defineCollection({ dir: join(dir, 'content/posts'), schema: titleSchema })
+    const entry = posts.get('bom')
+    expect(entry?.data).toEqual({ title: 'From Windows' })
+    expect(entry?.body).toBe('Hello BOM.\n')
+
+    const errors: string[] = []
+    await content({ collections: [posts] }).check!({
+      root: dir,
+      files: [],
+      error: (msg: string) => errors.push(msg),
+      warn() {},
+    } as never)
+    expect(errors.some(e => e.includes('bom.md'))).toBe(false)
+    expect(errors).toContain('content/posts/bad.md:2:1: error: @prunellejs/content: title: Expected a string')
+  })
+})

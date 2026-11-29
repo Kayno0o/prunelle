@@ -2,6 +2,12 @@
 
 const CLOSING_LINE_RE = /^---[ \t]*$/
 
+// Strips a leading UTF-8 BOM and normalizes CRLF to LF before frontmatter splitting.
+function normalizeSource(source: string): string {
+  const withoutBom = source.charCodeAt(0) === 0xFEFF ? source.slice(1) : source
+  return withoutBom.replace(/\r\n/g, '\n')
+}
+
 // The YAML between the opening `---` line and the first line that is exactly `---` (the empty block included), and where the body starts.
 function splitFrontmatter(normalized: string): { yaml: string, bodyStart: number } | undefined {
   if (!normalized.startsWith('---\n'))
@@ -21,7 +27,7 @@ function splitFrontmatter(normalized: string): { yaml: string, bodyStart: number
 
 /** Parses full nested YAML frontmatter using Bun's native Zig `Bun.YAML.parse`. */
 export function parseFrontmatter(source: string): { data: Record<string, unknown>, body: string } {
-  const normalized = source.replace(/\r\n/g, '\n')
+  const normalized = normalizeSource(source)
   const split = splitFrontmatter(normalized)
   if (split === undefined)
     return { data: {}, body: normalized }
@@ -38,7 +44,7 @@ export function parseFrontmatter(source: string): { data: Record<string, unknown
 
 /** Finds the 1-based line number of a top-level frontmatter key for `prunelle check` diagnostics. */
 export function findFrontmatterFieldLine(rawSource: string, fieldPath: string | undefined): number {
-  const normalized = rawSource.replace(/\r\n/g, '\n')
+  const normalized = normalizeSource(rawSource)
   const split = splitFrontmatter(normalized)
   if (split === undefined)
     return 1
