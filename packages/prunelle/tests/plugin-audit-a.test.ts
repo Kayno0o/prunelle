@@ -956,3 +956,49 @@ describe('@prunellejs/seo writes a valid sitemap whatever the URLs hold (#194)',
     expect(sitemap).toContain('<loc>https://example.test/ab?x=1&amp;y=&apos;2&apos;</loc>')
   })
 })
+
+describe('@prunellejs/seo keeps list pages apart and splits a large sitemap (#222)', () => {
+  it('keeps a page number of 2 or more in the canonical link, and no other query', async () => {
+    const dir = makeTemp('prunelle-canonical-page-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/blog.tsx'), 'export default function Blog() { return <h1>Blog</h1> }\n')
+    const plugins = [seo({ name: 'Demo' })]
+    await build({ root: dir, site: 'https://example.test', plugins })
+    const app = await createServer({ root: dir, site: 'https://example.test', plugins })
+    const canonicalOf = async (path: string): Promise<string | undefined> =>
+      (await (await app.handle(new Request(`http://localhost${path}`))).text()).match(/<link rel="canonical" href="([^"]*)">/)?.[1]
+    expect(await canonicalOf('/blog?page=2&utm_source=x')).toBe('https://example.test/blog?page=2')
+    expect(await canonicalOf('/blog?page=10')).toBe('https://example.test/blog?page=10')
+    for (const query of ['', '?page=1', '?page=0', '?page=2.5', '?page=abc', '?page=02', '?utm_source=x'])
+      expect(await canonicalOf(`/blog${query}`)).toBe('https://example.test/blog')
+  })
+
+  it('writes a sitemap index past 50,000 URLs, 50,000 URLs per file', { timeout: 30_000 }, async () => {
+    const dir = makeTemp('prunelle-sitemap-split-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Home</h1> }\n')
+    const extra = (count: number) => () => Array.from({ length: count }, (_, i) => `/p/${String(i).padStart(5, '0')}`)
+    await build({ root: dir, site: 'https://example.test', plugins: [seo({ name: 'Demo', extraUrls: extra(49_999) })] })
+    const single = readFileSync(join(dir, 'dist/public/sitemap.xml'), 'utf8')
+    expect(single.match(/<url>/g)).toHaveLength(50_000)
+    expect(existsSync(join(dir, 'dist/public/sitemap-1.xml'))).toBe(false)
+
+    await build({ root: dir, site: 'https://example.test', plugins: [seo({ name: 'Demo', extraUrls: extra(50_000) })] })
+    expect(readFileSync(join(dir, 'dist/public/sitemap.xml'), 'utf8')).toBe('<?xml version="1.0" encoding="UTF-8"?>\n<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <sitemap><loc>https://example.test/sitemap-1.xml</loc></sitemap>\n  <sitemap><loc>https://example.test/sitemap-2.xml</loc></sitemap>\n</sitemapindex>\n')
+    const first = readFileSync(join(dir, 'dist/public/sitemap-1.xml'), 'utf8')
+    const second = readFileSync(join(dir, 'dist/public/sitemap-2.xml'), 'utf8')
+    expect(first.match(/<url>/g)).toHaveLength(50_000)
+    expect(first).toStartWith('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url><loc>https://example.test/</loc></url>\n')
+    expect(second).toBe('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url><loc>https://example.test/p/49999</loc></url>\n</urlset>\n')
+  })
+
+  it('keeps the hreflang alternates in a split sitemap', { timeout: 60_000 }, async () => {
+    const dir = makeTemp('prunelle-sitemap-split-i18n-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Home</h1> }\n')
+    const extraUrls = () => Array.from({ length: 50_000 }, (_, i) => `/p/${String(i).padStart(5, '0')}`)
+    await build({ root: dir, site: 'https://example.test', plugins: [i18n({ locales: ['en', 'fr'], defaultLocale: 'en' }), seo({ name: 'Demo', extraUrls })] })
+    expect(readFileSync(join(dir, 'dist/public/sitemap.xml'), 'utf8')).toContain('<sitemap><loc>https://example.test/sitemap-2.xml</loc></sitemap>')
+    expect(readFileSync(join(dir, 'dist/public/sitemap-1.xml'), 'utf8')).toStartWith('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">\n  <url><loc>https://example.test/</loc><xhtml:link rel="alternate" hreflang="en" href="https://example.test/"/><xhtml:link rel="alternate" hreflang="fr" href="https://example.test/fr"/></url>\n')
+  })
+})

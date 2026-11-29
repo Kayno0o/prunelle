@@ -81,6 +81,8 @@ seo({
 })
 ```
 
+The canonical link is the page's path on `site`. A list page past the first keeps its number (`/blog?page=2`), so each page of a paginated list is indexed on its own; every other query parameter, such as `utm_source`, is left out. Past 50,000 URLs, `/sitemap.xml` becomes a sitemap index over `sitemap-1.xml`, `sitemap-2.xml` and so on, 50,000 URLs each, the most one file may hold.
+
 ### Web manifest icons & `@prunellejs/pwa` integration
 
 When `manifest` is configured, `@prunellejs/seo` emits `/manifest.webmanifest` and publishes its resolved metadata through `WEB_MANIFEST_SERVICE` (`prunelle/config`):

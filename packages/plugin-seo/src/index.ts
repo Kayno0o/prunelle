@@ -53,6 +53,8 @@ export interface SeoPluginOptions {
 
 const JS_SCANNER = new Bun.Transpiler({ loader: 'js' })
 const CANONICAL_LINK_RE = /<link rel="canonical" href="[^"]*">/
+// A list page past the first, the one query parameter a canonical link keeps: page 1 is the bare URL.
+const LIST_PAGE_RE = /^(?:[2-9]|[1-9]\d+)$/
 const ABSOLUTE_URL_RE = /^(?:https?:)?\/\//i
 const META_TAG_RE = /<meta\b[^>]*>/gi
 const ROBOTS_NAME_RE = /\bname\s*=\s*(?:"robots"|'robots'|robots(?:\s|>|\/|$))/i
@@ -396,15 +398,32 @@ function emitSitemap(
         .map(a => `<xhtml:link rel="alternate" hreflang="${escXml(a.locale)}" href="${escXml(`${site}${a.path === '/' ? '/' : a.path}`)}"/>`)
         .join('')
       return `  <url><loc>${escXml(`${site}${u === '/' ? '/' : u}`)}</loc>${alts}</url>`
-    }).join('\n')
-    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">\n${entries}\n</urlset>\n`
-    ctx.emitPublic('sitemap.xml', xml)
+    })
+    writeSitemaps(ctx, site, entries, ' xmlns:xhtml="http://www.w3.org/1999/xhtml"')
   }
   else {
-    const entries = sortedUrls.map(u => `  <url><loc>${escXml(`${site}${u === '/' ? '/' : u}`)}</loc></url>`).join('\n')
-    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${entries}\n</urlset>\n`
-    ctx.emitPublic('sitemap.xml', xml)
+    writeSitemaps(ctx, site, sortedUrls.map(u => `  <url><loc>${escXml(`${site}${u === '/' ? '/' : u}`)}</loc></url>`), '')
   }
+}
+
+// The most URLs one sitemap file may hold (sitemaps.org).
+const SITEMAP_MAX_URLS = 50_000
+
+// One `sitemap.xml`, or past SITEMAP_MAX_URLS, numbered files under a `sitemap.xml` index so robots.txt keeps its link.
+function writeSitemaps(ctx: FinalizeBuildContext, site: string, entries: readonly string[], namespaces: string): void {
+  const urlset = (part: readonly string[]): string =>
+    `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"${namespaces}>\n${part.join('\n')}\n</urlset>\n`
+  if (entries.length <= SITEMAP_MAX_URLS) {
+    ctx.emitPublic('sitemap.xml', urlset(entries))
+    return
+  }
+  const index: string[] = []
+  for (let start = 0; start < entries.length; start += SITEMAP_MAX_URLS) {
+    const file = `sitemap-${index.length + 1}.xml`
+    ctx.emitPublic(file, urlset(entries.slice(start, start + SITEMAP_MAX_URLS)))
+    index.push(`  <sitemap><loc>${escXml(`${site}/${file}`)}</loc></sitemap>`)
+  }
+  ctx.emitPublic('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${index.join('\n')}\n</sitemapindex>\n`)
 }
 
 function registerRedirects(
@@ -492,7 +511,9 @@ function applySeoHead(
   }
 
   if (activeSite && !head.headHtml.includes('rel="canonical"') && !errorRequests.has(ctx.request) && !isErrorLikePath(ctx.url.pathname, activeI18n)) {
-    const canonical = escAttr(`${activeSite}${normalizePathname(ctx.url.pathname)}`)
+    const page = ctx.url.searchParams.get('page')
+    const pageQuery = page !== null && LIST_PAGE_RE.test(page) ? `?page=${page}` : ''
+    const canonical = escAttr(`${activeSite}${normalizePathname(ctx.url.pathname)}${pageQuery}`)
     head.add(`<link rel="canonical" href="${canonical}">`)
     seoCanonicalRequests.add(ctx.request)
   }
