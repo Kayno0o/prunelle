@@ -377,7 +377,8 @@ describe('reactivity kernel', () => {
       user.value = 2
       open.value = false
     })).toThrow('cleanup boom')
-    expect(parentRuns).toBe(1)
+    // Initial run + single update run (not re-run a second time in the same flush).
+    expect(parentRuns).toBe(2)
     dispose()
   })
 

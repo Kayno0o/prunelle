@@ -301,9 +301,17 @@ class EffectNode implements SubNode, Owner {
     if (this.f & F.DISPOSED)
       return
     this.f &= ~(F.DIRTY | F.CHECK)
-    releaseOwned(this)
-    if (this.f & F.DISPOSED)
+    let errors: unknown[] | undefined
+    try {
+      releaseOwned(this)
+    }
+    catch (err) {
+      errors = [err]
+    }
+    if (this.f & F.DISPOSED) {
+      throwErrors(errors)
       return
+    }
     const prevSub = currentSub
     const prevOwner = currentOwner
     this.f |= F.RUNNING
@@ -320,12 +328,16 @@ class EffectNode implements SubNode, Owner {
           ;(this.cl ??= []).unshift(ret)
       }
     }
+    catch (err) {
+      ;(errors ??= []).push(err)
+    }
     finally {
       unlinkRemaining(this)
       this.f &= ~F.RUNNING
       currentSub = prevSub
       currentOwner = prevOwner
     }
+    throwErrors(errors)
   }
 }
 
