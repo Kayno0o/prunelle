@@ -108,7 +108,8 @@ export async function compileExecutable(opts: CompileExecutableOptions): Promise
     try {
       res = await Bun.build({
         entrypoints: [entryPath],
-        compile: { outfile },
+        // The host passes the environment: a .env or bunfig.toml (with its preload) in whatever cwd the binary starts in is not the app's.
+        compile: { outfile, autoloadDotenv: false, autoloadBunfig: false },
         minify: true,
         plugins: [prunelleResolvePlugin, ...bunPlugins],
       })

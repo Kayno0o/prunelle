@@ -29,6 +29,7 @@ prunelle build --compile ./server
 
 - **Cold boot + first page**: **~15 ms** (`15.1 ms` measured on Bun 1.4.5, `9.3 MiB` anonymous RSS / `49.2 MiB` total VmRSS; see [Benchmarks](/docs/production/benchmarks))
 - **`NODE_ENV`** defaults to `production` inside compiled binaries
+- **Environment**: the binary reads no `.env` and no `bunfig.toml` from the folder it starts in, so a stray file there cannot change its settings or preload code. The host passes the environment: `Environment=`/`EnvironmentFile=` in a systemd unit, `environment:`/`env_file:` in Compose, or `ENV` in a Dockerfile. `PRUNELLE_DEV=1` is refused at start.
 - **SQLite (`bun:sqlite`)** works out of the box alongside the binary
 - **Built-in health check & container `HEALTHCHECK`**: Every server exposes `GET /_pru/health` (or `${assetPrefix}/health`), answering `200 { ok: true }` (`Cache-Control: no-store`) or `503 { ok: false, checks }` when an app `healthCheck` or plugin `api.healthCheck(name, fn)` fails. Compiled binaries accept `--health` so Dockerfiles need no `curl`:
 

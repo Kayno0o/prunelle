@@ -27,6 +27,7 @@ import { createActionRegistry } from './action-registry'
 import { createAssets } from './assets'
 import { CompressionCache, maybeCompressResponse } from './compress'
 import { normalizeConsentConfig } from './consent'
+import { devFromEnv } from './env'
 import { createDocumentHooks, createHtmlHeaders, withPluginHtmlCsp } from './document'
 import { createErrorNotifier, createFallbackPages, devErrorResponse } from './errors'
 import { collectHealthChecks, createHealthHandler, createRequestIdResolver, createTiming, formatServerTiming, runTimedChain, withRequestId } from './health'
@@ -60,7 +61,7 @@ export { CompressionCache, isCompressibleType, pickEncoding, pickPrecompressedEn
 export type { CompressionEncoding, PrecompressedEncoding } from './compress'
 export type { RequestConsent } from './consent'
 export type { CookieOptions, Cookies } from './cookies'
-export { defineEnv, nodeEnv } from './env'
+export { defineEnv, devFromEnv, nodeEnv } from './env'
 export type { HealthCheckConfig, HealthCheckFn, HealthCheckResult } from './health'
 export { DEFAULT_MAX_REQUEST_BODY_SIZE, notFound } from './http'
 export type { EmbeddedServerConfig, ExtractRouteParams, PrunelleApp, LayoutProps, LoaderData, LoaderFn, Middleware, NotFoundResult, PageProps, ParamMatcherTypes, RequestContext, RouteContext, ServerOptions, StatusPageProps } from './http'
@@ -295,7 +296,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
   const consent = normalizeConsentConfig(config.consent)
   const maxRequestBodySize = config.maxRequestBodySize ?? DEFAULT_MAX_REQUEST_BODY_SIZE
   const streamTimeout = config.streamTimeout ?? DEFAULT_STREAM_TIMEOUT
-  const isDev = config.dev ?? (process.env.PRUNELLE_DEV === '1')
+  const isDev = config.dev ?? devFromEnv()
   const serverRoot = config.root ?? process.cwd()
   const serverOutDir = config.outDir ?? join(serverRoot, 'dist')
   const serverPublicDir = config.publicDir ?? join(serverOutDir, 'public')

@@ -7,6 +7,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { SERVER_ENTRY_FILE } from '../build/server-entry'
 import { loadConfig, resolveServerConfig } from '../plugins/index'
+import { devFromEnv } from './env'
 import { createStaticDirServer } from './static-dir'
 
 let serverLoadSeq = 0
@@ -70,7 +71,7 @@ export async function startBuiltApp(options: ServerOptions): Promise<{ app: Prun
     root,
     outDir,
     publicDir: join(outDir, 'public'),
-    dev: options.dev ?? (process.env.PRUNELLE_DEV === '1'),
+    dev: options.dev ?? devFromEnv(),
     nodeEnv: options.nodeEnv,
     errorSink: options.errorSink,
     prerender: options.prerender,
@@ -114,7 +115,7 @@ async function serveStaticDir(options: ServerOptions, root: string, outDir: stri
     options.security ?? config.security,
     (options.compress ?? config.compress) !== false,
     options.trustProxy ?? config.trustProxy ?? false,
-    options.dev ?? (process.env.PRUNELLE_DEV === '1'),
+    options.dev ?? devFromEnv(),
     {
       navigation: options.navigation ?? config.navigation,
       plugins: options.plugins ?? config.plugins,

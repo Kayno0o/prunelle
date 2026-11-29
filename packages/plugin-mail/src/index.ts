@@ -5,6 +5,7 @@ import type { JobsQueueOptions, JobsService } from 'prunelle/config'
 import type { PrunelleChild } from 'prunelle/jsx-runtime'
 import type { MailBody, Mailer, MailerOptions, MailMessage, MailPreviewEntry, MailPreviewRegisterOptions, MailTransport, SentMail } from './types'
 import { definePlugin, JOBS_SERVICE } from 'prunelle/config'
+import { devFromEnv } from 'prunelle/internal/server'
 import { nodeEnv } from 'prunelle/server'
 import { renderOutboxHtml, renderPreviewEntries } from './preview'
 import { renderMail } from './render'
@@ -231,7 +232,7 @@ export function createMailer(options: MailerOptions = {}): Mailer {
         sentAt: new Date().toISOString(),
       }
 
-      const devOrTest = isDevOrTest(serverDev ?? (process.env.PRUNELLE_DEV === '1'))
+      const devOrTest = isDevOrTest(serverDev ?? devFromEnv())
       await deliverRecord({
         record,
         transport: getTransport(),

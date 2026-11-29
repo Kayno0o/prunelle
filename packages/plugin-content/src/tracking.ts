@@ -2,7 +2,7 @@
 
 import type { AccessedContentEntry } from 'prunelle/config'
 import type { RequestContext } from 'prunelle/server'
-import { currentRequest } from 'prunelle/internal/server'
+import { currentRequest, devFromEnv } from 'prunelle/internal/server'
 import { currentApp } from './app'
 
 const MAX_TRACKED_ENTRIES = 50
@@ -26,7 +26,7 @@ function encodeCmsAnchorPart(value: string): string {
 }
 
 function isDevActive(): boolean {
-  return currentApp.dev() ?? (process.env.PRUNELLE_DEV === '1')
+  return currentApp.dev() ?? devFromEnv()
 }
 
 /** Records a file-backed entry read during the active dev request (`primary: true` for `.get()`, `false` for `.all()`). */

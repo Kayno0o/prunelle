@@ -18,6 +18,7 @@ import { collectProjectComplianceWarnings, shouldEmitWarning } from '../compiler
 import { formatCodeFrame, formatDiagnostic, formatLoc } from '../compiler/shared'
 import { createAppContext, loadConfig, resolvePlugins, runWithAppContext } from '../plugins/index'
 import { actionHash } from '../server/action'
+import { devFromEnv } from '../server/env'
 import { buildClient, buildServer, linkOrCopyFile, pluginBunPlugins, setPrunedClientCss, standaloneCssFiles } from './bundle'
 import { compileExecutable } from './compile'
 import { assertSafeOutDir, fileSize, isInNodeModules, relPosix, walkAllFiles, walkRoutes } from './files'
@@ -151,7 +152,7 @@ export async function build(options: BuildOptions): Promise<BuildManifest> {
   }
 
   const root = resolve(options.root)
-  const isDev = options.dev ?? (process.env.PRUNELLE_DEV === '1')
+  const isDev = options.dev ?? devFromEnv()
   const effectiveNodeEnv = options.nodeEnv ?? (isDev ? undefined : (process.env.NODE_ENV ?? 'production'))
   const fileConfig = await loadConfig(root, { dev: isDev, nodeEnv: effectiveNodeEnv })
   const routesDir = resolve(root, options.routesDir ?? fileConfig.routesDir ?? 'src/routes')

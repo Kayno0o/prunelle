@@ -11,6 +11,20 @@ export function nodeEnv(): string | undefined {
   return getAppContext()?.nodeEnv ?? process.env[NODE_ENV_KEY]
 }
 
+const DEV_KEY = 'PRUNELLE_DEV'
+// A compiled binary runs its entry from Bun's embedded filesystem.
+const BINARY_MAIN_RE = /^\/\$bunfs\//
+
+/** Whether `PRUNELLE_DEV=1` asks for dev mode where the caller did not say; it throws under NODE_ENV=production and inside a compiled binary, where the dev-only routes would reach visitors. */
+export function devFromEnv(): boolean {
+  if (process.env[DEV_KEY] !== '1')
+    return false
+  const where = BINARY_MAIN_RE.test(Bun.main) ? 'inside a compiled binary' : nodeEnv() === 'production' ? 'with NODE_ENV=production' : undefined
+  if (where !== undefined)
+    throw new Error(`prunelle: PRUNELLE_DEV=1 is set ${where}, where dev mode would open the CMS write routes, the mail outbox and the other dev-only routes to visitors: unset PRUNELLE_DEV, or use prunelle dev.`)
+  return true
+}
+
 export function defineEnv<S extends StandardSchemaV1>(
   schema: S,
   source: Record<string, string | undefined> = process.env,

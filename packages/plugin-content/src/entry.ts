@@ -7,6 +7,7 @@ import type {
   RenderedMarkdown,
   RenderMarkdownOptions,
 } from './types'
+import { devFromEnv } from 'prunelle/internal/server'
 import { currentApp } from './app'
 import { renderMarkdown } from './markdown'
 import { shouldWrapCmsBody, wrapCmsBodyHtml } from './tracking'
@@ -139,7 +140,7 @@ export function buildContentEntry<TData>(params: BuildContentEntryParams<TData>)
 }
 
 export function isDevMode(): boolean {
-  return currentApp.dev() ?? (process.env.PRUNELLE_DEV === '1')
+  return currentApp.dev() ?? devFromEnv()
 }
 
 export function isDraft(data: unknown): boolean {

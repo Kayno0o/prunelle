@@ -121,6 +121,58 @@ export default {
     })
   })
 
+  test('a --compile binary reads neither .env nor bunfig.toml from its cwd, and refuses PRUNELLE_DEV', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'prunelle-binary-env-'))
+    const binPath = join(dir, 'server-bin')
+    const cwd = join(dir, 'run')
+    try {
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      mkdirSync(cwd)
+      writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <p>ok</p> }\n')
+      writeFileSync(join(dir, 'prunelle.config.ts'), `
+export default {
+  plugins: [{
+    name: 'inspect-env',
+    server(api) {
+      api.route('GET', '/__env', () => Response.json({ dotenv: process.env.FROM_DOTENV ?? null, preloaded: (globalThis as { __preloaded?: boolean }).__preloaded === true }))
+    },
+  }],
+}
+`)
+      writeFileSync(join(cwd, '.env'), 'FROM_DOTENV=yes\n')
+      writeFileSync(join(cwd, 'preload.ts'), '(globalThis as { __preloaded?: boolean }).__preloaded = true\n')
+      writeFileSync(join(cwd, 'bunfig.toml'), 'preload = ["./preload.ts"]\n')
+      await build({ root: dir, compile: binPath })
+
+      const { PRUNELLE_DEV: _dev, FROM_DOTENV: _dotenv, ...baseEnv } = process.env
+      const proc = Bun.spawn([binPath], { cwd, env: { ...baseEnv, PORT: '0', HOST: '127.0.0.1' }, stdout: 'pipe', stderr: 'pipe' })
+      try {
+        let out = ''
+        for await (const chunk of proc.stdout) {
+          out += new TextDecoder().decode(chunk)
+          if (/http:\/\/\S+/.test(out))
+            break
+        }
+        const url = /http:\/\/\S+/.exec(out)?.[0]
+        expect(await (await fetch(`${url}/__env`)).json()).toEqual({ dotenv: null, preloaded: false })
+      }
+      finally {
+        proc.kill()
+        await proc.exited
+      }
+
+      const refused = Bun.spawn([binPath], { cwd, env: { ...baseEnv, PORT: '0', HOST: '127.0.0.1', PRUNELLE_DEV: '1', NODE_ENV: 'development' }, stdout: 'pipe', stderr: 'pipe' })
+      const exit = await Promise.race([refused.exited, Bun.sleep(10_000).then(() => 'still running')])
+      refused.kill()
+      expect(exit).not.toBe(0)
+      expect(exit).not.toBe('still running')
+      expect(await new Response(refused.stderr).text()).toContain('prunelle: PRUNELLE_DEV=1 is set inside a compiled binary')
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   // A host with IPv6 turned off (disable_ipv6, as on the dev and CI host) cannot bind ::1 at all.
   test.skipIf(!canListenOn('::1'))('#3633: --compile brackets an IPv6 HOST in its address and its --health probe', async () => {
     await withCompiledServer('::1', async (url, health) => {
