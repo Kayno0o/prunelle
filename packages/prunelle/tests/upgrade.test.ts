@@ -543,4 +543,50 @@ describe('prunelle upgrade moves a kay v2 app onto prunelle (#27)', () => {
     const linesOut = new TextDecoder().decode(status.stdout).split('\n').filter(Boolean)
     expect(linesOut.filter(line => line.includes('.prunelle-cache'))).toEqual([])
   })
+
+  it('lists a syntax error as a manual step and completes the rest of the upgrade (#181)', async () => {
+    const broken = lines(
+      'import type { KayPlugin } from \'@kayjs/kay/config\'',
+      'export const broken: KayPlugin = (',
+    )
+    const dir = appWith({
+      'package.json': `${JSON.stringify({ name: 'app', dependencies: { '@kayjs/kay': '^2.1.0' } }, null, 2)}\n`,
+      '.kay-cache/stale.js': '',
+      'src/a-broken.ts': broken,
+      'src/b-wire-broken.ts': 'export const sel = "[data-kay-hydrate]" + (\n',
+      'src/z-ok.ts': 'import { signal } from \'@kayjs/kay\'\nexport const n = signal(1)\n',
+    })
+    const spawn = spyOn(Bun, 'spawnSync').mockImplementation(() => ({ exitCode: 0 }) as unknown as ReturnType<typeof Bun.spawnSync>)
+    const out: string[] = []
+    const errs: string[] = []
+    const log = spyOn(console, 'log').mockImplementation((line: string) => out.push(line))
+    const err = spyOn(console, 'error').mockImplementation((line: string) => errs.push(line))
+    try {
+      expect(await runCli(['upgrade', dir])).toBe(1)
+      expect(spawn.mock.calls.map(([cmd, opts]) => [cmd, (opts as { cwd: string }).cwd])).toEqual([[['bun', 'install'], dir]])
+    }
+    finally {
+      spawn.mockRestore()
+      log.mockRestore()
+      err.mockRestore()
+    }
+    expect(out.some(line => line.includes('pru_session and pru_consent'))).toBe(true)
+    expect(errs.some(line => line.startsWith('src/a-broken.ts:3:'))).toBe(true)
+    expect(errs.some(line => line.startsWith('src/b-wire-broken.ts:'))).toBe(true)
+    expect(read(dir, 'src/a-broken.ts')).toBe(broken)
+    expect(read(dir, 'src/z-ok.ts')).toBe('import { signal } from \'prunelle\'\nexport const n = signal(1)\n')
+    expect(existsSync(join(dir, '.kay-cache'))).toBe(false)
+
+    // Once the syntax errors are fixed, a second run upgrades src/a-broken.ts cleanly.
+    writeFileSync(join(dir, 'src/a-broken.ts'), lines(
+      'import type { KayPlugin } from \'@kayjs/kay/config\'',
+      'export const fixed: KayPlugin = { name: \'ok\' }',
+    ))
+    writeFileSync(join(dir, 'src/b-wire-broken.ts'), 'export const sel = "[data-pru-hydrate]"\n')
+    expect(upgradeProject(dir)).toEqual({ changed: ['src/a-broken.ts'], manual: [] })
+    expect(read(dir, 'src/a-broken.ts')).toBe(lines(
+      'import type { PrunellePlugin } from \'prunelle/config\'',
+      'export const fixed: PrunellePlugin = { name: \'ok\' }',
+    ))
+  })
 })

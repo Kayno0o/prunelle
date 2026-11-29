@@ -56,8 +56,17 @@ const PRUNELLE_SOURCE_RE = /^prunelle(\/.*)?$/
 const NPM_KAY_ALIAS_RE = /^npm:(@kayjs\/[\w-]+)(?:@.*)?$/
 const ESCAPE_RE = /[.*+?^${}()|[\]\\]/g
 const GITIGNORE_CACHE_RE = /(?:^|\/)\.prunelle-cache(?:\/|$|\s)/m
+const PARSE_LOC_RE = /:(\d+):\d+:\s*error:\s*(?:prunelle compiler:\s*)?([^\n]+)/
 
 const apply = (text: string, rules: readonly [RegExp, string][]): string => rules.reduce((out, [re, to]) => out.replace(re, to), text)
+
+function formatParseManual(file: string, err: unknown, action: string): string {
+  const msg = err instanceof Error ? err.message : String(err)
+  const match = PARSE_LOC_RE.exec(msg)
+  const line = match?.[1] ?? '1'
+  const reason = match?.[2]?.trim() ?? msg.split('\n', 1)[0]!.trim()
+  return `${file}:${line}: ${reason} — ${action}.`
+}
 
 /** Why `root` is no app to upgrade: neither on kay nor prunelle, nor a workspace holding one; undefined when it is one. */
 export function notAnApp(root: string): string | undefined {
@@ -112,7 +121,16 @@ function upgradeDir(root: string, inheritedAliases?: ReadonlyMap<string, string>
   const publicDir = configuredPublicDir(root)
   for (const file of sourceFiles(root, publicDir)) {
     const text = readFileSync(join(root, file), 'utf8')
-    const renamed = SOURCE_FILE_RE.test(file) ? renameKayNames(file, text, aliases) : text
+    let renamed = text
+    if (SOURCE_FILE_RE.test(file)) {
+      try {
+        renamed = renameKayNames(file, text, aliases)
+      }
+      catch (err) {
+        manual.push(formatParseManual(file, err, 'fix the syntax error and re-run prunelle upgrade'))
+        continue
+      }
+    }
     const next = apply(apply(renamed, PATH_RULES), WIRE_RULES)
     write(file, text, next)
     if (SOURCE_FILE_RE.test(file) && next !== text)
@@ -197,7 +215,14 @@ function configuredPublicDir(root: string): string {
     : existsSync(join(root, 'kay.config.ts')) ? 'kay.config.ts' : undefined
   if (file === undefined)
     return resolve(root, 'public')
-  const program = parseTsx(file, readFileSync(join(root, file), 'utf8'))
+  let program: ReturnType<typeof parseTsx>
+  try {
+    program = parseTsx(file, readFileSync(join(root, file), 'utf8'))
+  }
+  catch (err) {
+    void err
+    return resolve(root, 'public')
+  }
   let value: string | undefined
   walk(program.body, (node) => {
     if (value !== undefined)
@@ -349,7 +374,15 @@ function exportsOf(file: string): Set<string> {
 
 // A name kay exported that prunelle no longer does is reported on the line importing it.
 function checkImports(file: string, code: string, manual: string[]): void {
-  for (const stmt of parseTsx(file, code).body) {
+  let body: ReturnType<typeof parseTsx>['body']
+  try {
+    body = parseTsx(file, code).body
+  }
+  catch (err) {
+    manual.push(formatParseManual(file, err, 'fix the syntax error and check its prunelle imports'))
+    return
+  }
+  for (const stmt of body) {
     if (stmt.type !== 'ImportDeclaration' || !PRUNELLE_SOURCE_RE.test(stmt.source.value))
       continue
     const line = code.slice(0, stmt.start).split('\n').length

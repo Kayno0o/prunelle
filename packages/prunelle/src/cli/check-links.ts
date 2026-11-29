@@ -46,6 +46,12 @@ function normalizePathname(raw: string): string {
   return p.length > 1 && p.endsWith('/') ? (p.replace(/\/+$/, '') || '/') : p
 }
 
+function decodePathname(raw: string): string {
+  const norm = normalizePathname(raw)
+  const decoded = decodeRequestPath(norm)?.staticPath
+  return decoded !== undefined ? normalizePathname(decoded) : norm
+}
+
 const isInternalLink = (raw: string): boolean => raw.startsWith('/') && !raw.startsWith('//')
 const matchesLinkIgnore = (raw?: string): boolean => { const t = (raw ?? '').trim(); return t === '' || t.split(/[\s,]+/).some(tok => LINK_IGNORE_TOKENS.has(tok)) }
 const spaces = (n: number): string => ' '.repeat(Math.max(0, n))
@@ -343,16 +349,13 @@ function createLinkResolver(opts: {
   const { router, publicPaths, dynamicPatterns, staticPaths, suggestionPool, prefixSuggestionPool, locales } = opts
   const assetPrefix = opts.assetPrefix.replace(/\/+$/, '')
   const isAsset = (p: string): boolean => assetPrefix !== '' && (p === assetPrefix || p.startsWith(`${assetPrefix}/`))
-  const hasPublic = (p: string): boolean => {
-    if (publicPaths.has(p)) return true
-    const decoded = decodeRequestPath(p)?.staticPath
-    return decoded !== undefined && publicPaths.has(normalizePathname(decoded))
-  }
+  const hasPublic = (p: string): boolean => publicPaths.has(p) || publicPaths.has(decodePathname(p))
   const matchExact = (p: string): { ok: true } | { ok: false, miss?: RouteEntry } => {
     if (hasPublic(p)) return { ok: true }
     const hit = router.match(p)
     if (hit === undefined) return { ok: false }
-    return hit.data.knownPaths !== undefined && !hit.data.knownPaths.has(p) ? { ok: false, miss: hit.data } : { ok: true }
+    if (hit.data.knownPaths === undefined) return { ok: true }
+    return hit.data.knownPaths.has(p) || hit.data.knownPaths.has(decodePathname(p)) ? { ok: true } : { ok: false, miss: hit.data }
   }
   const checkExact = (raw: string): string | undefined => {
     const trimmed = raw.trim()
@@ -599,7 +602,7 @@ export async function checkAppLinks(input: LinkCheckInput): Promise<string[]> {
     const pattern = fileToRoutePath(routesDir, file)
     const isDynamic = pattern.includes(':') || pattern.includes('*')
     const knownPathList = isDynamic && analysis.hasPaths ? await evaluateRoutePaths(file, analysis, appCtx) : undefined
-    register(pattern, { pattern, fileRel: relPosix(root, file), isDynamic, knownPaths: knownPathList !== undefined ? new Set(knownPathList) : undefined, knownPathList })
+    register(pattern, { pattern, fileRel: relPosix(root, file), isDynamic, knownPaths: knownPathList !== undefined ? new Set(knownPathList.map(decodePathname)) : undefined, knownPathList })
   }
   probe.pluginRoutes.forEach(p => register(p, { pattern: p, isDynamic: p.includes(':') || p.includes('*') }))
   if (config.consent !== undefined) {

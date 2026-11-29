@@ -130,16 +130,16 @@ function upgradeCommand(cwd: string): Commands[string] {
       console.log(`prunelle upgrade rewrote ${res.changed.length} file${res.changed.length === 1 ? '' : 's'}`)
       // The dependencies moved: the first run for this app, which renames its cookies; a later run only fixes what an older prunelle left.
       const moved = res.changed.some(file => file === 'package.json' || file.endsWith('/package.json'))
+      let installFailed = false
       if (moved && values['no-install'] !== true) {
         const install = Bun.spawnSync(['bun', 'install'], { cwd: root, stdout: 'inherit', stderr: 'inherit' })
-        if (install.exitCode !== 0)
-          return 1
+        installFailed = install.exitCode !== 0
       }
       if (moved)
         console.log('Signed-in users sign in again and visitors answer the cookie banner again: prunelle names its cookies pru_session and pru_consent.')
       for (const line of res.manual)
         console.error(line)
-      if (res.manual.length > 0)
+      if (installFailed || res.manual.length > 0)
         return 1
       console.log('Next: prunelle check')
       return 0

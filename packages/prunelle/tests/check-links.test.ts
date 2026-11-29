@@ -552,4 +552,32 @@ export default function Home() {
     expect(warnings.some(w => w.includes('"/.env"'))).toBe(true)
     expect(warnings.some(w => w.includes('"/.hidden/secret.txt"'))).toBe(true)
   })
+
+  it('decodes both paths() entries and links before comparing (#181)', async () => {
+    const root = makeTempApp({
+      'src/routes/blog/[slug].tsx': `
+export const prerender = true
+export function paths() {
+  return ['/blog/café', '/blog/a b', '/blog/enc%20post', '/blog/r%C3%A9sum%C3%A9']
+}
+export default function Post() { return <p>Post</p> }
+`,
+      'src/routes/index.tsx': `
+export default function Home() {
+  return (
+    <div>
+      <a href="/blog/caf%C3%A9">Encoded accented</a>
+      <a href="/blog/a%20b">Encoded space</a>
+      <a href="/blog/enc post">Decoded space vs encoded paths()</a>
+      <a href="/blog/résumé">Decoded accented vs encoded paths()</a>
+      <a href="/blog/missing%20post">Still broken</a>
+    </div>
+  )
+}
+`,
+    })
+    const warnings = await runCheckLinksOn(root)
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('"/blog/missing%20post"')
+  })
 })
