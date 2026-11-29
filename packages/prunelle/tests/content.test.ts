@@ -1041,3 +1041,108 @@ describe('#167 leading UTF-8 BOM is stripped before frontmatter parsing', () => 
     expect(errors).toContain('content/posts/bad.md:2:1: error: @prunellejs/content: title: Expected a string')
   })
 })
+
+describe('#182 content: transitive sort, unique Unicode heading ids, raw image src & title, RSS encoding, exact frontmatter closer', () => {
+  it('sorts entries transitively with newest dated first and undated entries last regardless of input order', async () => {
+    const permutations = [
+      [
+        { slug: 'z', data: { date: '2026-05-01' } },
+        { slug: 'm', data: {} },
+        { slug: 'a', data: { date: '2026-01-01' } },
+      ],
+      [
+        { slug: 'a', data: { date: '2026-01-01' } },
+        { slug: 'm', data: {} },
+        { slug: 'z', data: { date: '2026-05-01' } },
+      ],
+      [
+        { slug: 'm', data: {} },
+        { slug: 'a', data: { date: '2026-01-01' } },
+        { slug: 'z', data: { date: '2026-05-01' } },
+        { slug: 'b', data: {} },
+      ],
+    ]
+    const first = await defineCollection({ name: 'p1', load: async () => permutations[0]! }).all()
+    const second = await defineCollection({ name: 'p2', load: async () => permutations[1]! }).all()
+    const third = await defineCollection({ name: 'p3', load: async () => permutations[2]! }).all()
+    expect(first.map(e => e.slug)).toEqual(['z', 'a', 'm'])
+    expect(second.map(e => e.slug)).toEqual(['z', 'a', 'm'])
+    expect(third.map(e => e.slug)).toEqual(['z', 'a', 'b', 'm'])
+  })
+
+  it('produces unique heading IDs without collisions, keeps non-Latin scripts, and shares IDs across component children', () => {
+    const colliding = renderMarkdown('## A\n\n## A\n\n## A 1\n\n## A 1\n')
+    const ids1 = colliding.headings.map(h => h.id)
+    expect(new Set(ids1).size).toBe(ids1.length)
+    expect(ids1).toEqual(['a', 'a-1', 'a-1-1', 'a-1-2'])
+
+    const reverseColliding = renderMarkdown('## A 1\n\n## A\n\n## A\n')
+    const ids2 = reverseColliding.headings.map(h => h.id)
+    expect(new Set(ids2).size).toBe(ids2.length)
+    expect(ids2).toEqual(['a-1', 'a', 'a-2'])
+
+    const unicode = renderMarkdown('## Привет\n\n## 日本語\n\n## 한글 제목\n\n## Café résumé\n\n## ???\n', { headingLinks: true })
+    expect(unicode.headings.map(h => h.id)).toEqual(['привет', '日本語', '한글-제목', 'cafe-resume', 'section'])
+    expect(unicode.html).toContain('<h2 id="привет"><a href="#привет">Привет</a></h2>')
+    expect(unicode.html).toContain('<h2 id="日本語"><a href="#日本語">日本語</a></h2>')
+
+    const Note = ({ children }: { children: { __html: string } }) => `<aside>${children.__html}</aside>`
+    const withComponents = renderMarkdown('## Intro\n\n<Note>\n## Intro\n</Note>\n\n## Intro\n', { components: { Note } })
+    expect(withComponents.headings.map(h => h.id)).toEqual(['intro', 'intro-1', 'intro-2'])
+    expect(withComponents.html).toContain('<h2 id="intro">Intro</h2>')
+    expect(withComponents.html).toContain('<aside><h2 id="intro-1">Intro</h2></aside>')
+    expect(withComponents.html).toContain('<h2 id="intro-2">Intro</h2>')
+  })
+
+  it('passes HTML-unescaped image src to resolveImage and preserves the title attribute', () => {
+    const seenSrcs: string[] = []
+    const rendered = renderMarkdown(
+      '![i](a.png?x=1&y=2 "T")\n\n![second](b.png?a=1&b=2 "Tom & Jerry")',
+      {
+        resolveImage: (src) => {
+          seenSrcs.push(src)
+          return src
+        },
+      },
+    )
+    expect(seenSrcs).toEqual(['a.png?x=1&y=2', 'b.png?a=1&b=2'])
+    expect(rendered.html).toContain('src="a.png?x=1&amp;y=2"')
+    expect(rendered.html).not.toContain('&amp;amp;')
+    expect(rendered.html).toContain('title="T"')
+    expect(rendered.html).toContain('title="Tom &amp; Jerry"')
+  })
+
+  it('percent-encodes RSS item links and guids for slugs with spaces and non-ASCII characters', () => {
+    const dir = makeTemp('prunelle-rss-encode-')
+    mkdirSync(join(dir, 'nested'), { recursive: true })
+    writeFileSync(join(dir, 'café au lait.md'), '---\ntitle: Café\ndate: 2026-05-01\n---\nBody\n')
+    writeFileSync(join(dir, 'nested/a & b.md'), '---\ntitle: Nested\ndate: 2026-04-01\n---\nBody\n')
+    const col = defineCollection({ dir })
+    const xml = renderRss({
+      title: 'Blog',
+      description: 'Posts',
+      site: 'https://x.com/base',
+      linkPrefix: '/blog',
+      collection: col,
+    })
+    expect(xml).toContain('<link>https://x.com/base/blog/caf%C3%A9%20au%20lait</link>')
+    expect(xml).toContain('<guid>https://x.com/base/blog/caf%C3%A9%20au%20lait</guid>')
+    expect(xml).toContain('<link>https://x.com/base/blog/nested/a%20%26%20b</link>')
+    expect(xml).toContain('<guid>https://x.com/base/blog/nested/a%20%26%20b</guid>')
+  })
+
+  it('only closes frontmatter on an exact --- line, never ---body or ----', () => {
+    expect(parseFrontmatter('---\ntitle: a\n---body\nmore')).toEqual({
+      data: {},
+      body: '---\ntitle: a\n---body\nmore',
+    })
+    expect(parseFrontmatter('---\ntitle: a\n----\nmore')).toEqual({
+      data: {},
+      body: '---\ntitle: a\n----\nmore',
+    })
+    expect(parseFrontmatter('---\ntitle: a\nnote: |\n  ---body\n  ----\n---\nactual body')).toEqual({
+      data: { title: 'a', note: '---body\n----\n' },
+      body: 'actual body',
+    })
+  })
+})

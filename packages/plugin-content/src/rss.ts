@@ -49,25 +49,30 @@ function formatPubDate(value: string | Date | undefined): string {
   return Number.isNaN(date.getTime()) ? '' : `<pubDate>${date.toUTCString()}</pubDate>`
 }
 
+function encodePathSegments(path: string): string {
+  return path.split('/').map(seg => encodeURIComponent(seg)).join('/')
+}
+
 function buildRssXml<TData>(
   feed: Pick<RssFeedConfig<TData, AnyCollection<TData>>, 'title' | 'description' | 'site' | 'linkPrefix' | 'mapItem'>,
   entries: readonly ContentEntry<TData>[],
 ): string {
   const site = (feed.site ?? currentApp.site() ?? '').replace(/\/$/, '')
-  const prefix = (feed.linkPrefix ?? '').replace(/\/$/, '')
+  const prefix = encodePathSegments((feed.linkPrefix ?? '').replace(/\/$/, ''))
   const items = entries
     .filter(entry => entry.data === null || typeof entry.data !== 'object' || (entry.data as Record<string, unknown>).draft !== true)
     .map((entry) => {
       const rawData = (entry.data !== null && typeof entry.data === 'object' ? entry.data : {}) as Record<string, unknown>
+      const defaultLink = `${site}${prefix}/${encodePathSegments(entry.slug)}`
       const mapped = feed.mapItem
         ? feed.mapItem(entry)
         : {
             title: String(rawData.title ?? entry.slug),
             description: typeof rawData.description === 'string' ? rawData.description : undefined,
             date: rawData.date as string | Date | undefined,
-            link: `${site}${prefix}/${entry.slug}`,
+            link: defaultLink,
           }
-      const link = mapped.link ?? `${site}${prefix}/${entry.slug}`
+      const link = mapped.link ?? defaultLink
       const pubDate = formatPubDate(mapped.date)
       const desc = mapped.description ? `<description>${escXml(mapped.description)}</description>` : ''
       return `<item><title>${escXml(mapped.title)}</title><link>${escXml(link)}</link><guid>${escXml(link)}</guid>${pubDate}${desc}</item>`

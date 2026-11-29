@@ -6,25 +6,111 @@ import { escAttr } from 'prunelle/server'
 import { currentApp } from './app'
 import { expandComponents } from './components'
 
+const HTML_ENTITY_RE = /&(?:#x([0-9a-f]+)|#(\d+)|(amp|lt|gt|quot|apos));/gi
+const NAMED_ENTITIES: Readonly<Record<string, string>> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: '\'',
+}
+
+function decodeHtmlEntities(text: string): string {
+  return text.replace(HTML_ENTITY_RE, (m, hex: string | undefined, dec: string | undefined, named: string | undefined) => {
+    if (named !== undefined)
+      return NAMED_ENTITIES[named.toLowerCase()] ?? m
+    const code = hex !== undefined ? Number.parseInt(hex, 16) : Number.parseInt(dec!, 10)
+    return Number.isFinite(code) && code >= 0 && code <= 0x10FFFF ? String.fromCodePoint(code) : m
+  })
+}
+
 function slugifyHeading(text: string): string {
   return text
-    .toLowerCase()
+    .replace(/<[^>]+>/g, '')
     .normalize('NFKD')
     .replace(/[\u0300-\u036F]/g, '')
-    .replace(/<[^>]+>/g, '')
-    .replace(/[^a-z0-9]+/g, '-')
+    .normalize('NFC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, '-')
     .replace(/^-+|-+$/g, '') || 'section'
 }
 
 function stripTags(html: string): string {
-  return html
-    .replace(/<[^>]+>/g, '')
-    .replaceAll('&lt;', '<')
-    .replaceAll('&gt;', '>')
-    .replaceAll('&quot;', '"')
-    .replaceAll('&#39;', '\'')
-    .replaceAll('&amp;', '&')
-    .trim()
+  return decodeHtmlEntities(html.replace(/<[^>]+>/g, '')).trim()
+}
+
+function allocateHeadingId(base: string, usedIds: Set<string>): string {
+  if (!usedIds.has(base)) {
+    usedIds.add(base)
+    return base
+  }
+  let n = 1
+  while (usedIds.has(`${base}-${n}`))
+    n++
+  const id = `${base}-${n}`
+  usedIds.add(id)
+  return id
+}
+
+function assignHeadingIds(
+  html: string,
+  headingLinks: boolean | undefined,
+): { html: string, headings: ContentHeading[] } {
+  const headings: ContentHeading[] = []
+  const usedIds = new Set<string>()
+  for (const m of html.matchAll(/<h[1-6]\b[^>]*\bid="([^"]+)"/gi))
+    usedIds.add(m[1]!)
+
+  const nextHtml = html.replace(/<h([1-6])>([\s\S]*?)<\/h\1>/g, (_match, levelStr: string, inner: string) => {
+    const level = Number(levelStr)
+    const text = stripTags(inner)
+    const id = allocateHeadingId(slugifyHeading(text), usedIds)
+    headings.push({ level, id, text })
+    if (headingLinks && level >= 2 && !/<a\b/i.test(inner))
+      return `<h${level} id="${id}"><a href="#${id}">${inner}</a></h${level}>`
+    return `<h${level} id="${id}">${inner}</h${level}>`
+  })
+  return { html: nextHtml, headings }
+}
+
+function rewriteMarkdownImages(
+  html: string,
+  resolveImageFn: MarkdownImageResolver,
+  file: string | undefined,
+): string {
+  // The first image is often the page's largest paint, which lazy loading would hold back.
+  let seen = 0
+  return html.replace(/<img\b([^>]*?)>/gi, (full, attrs: string) => {
+    const first = seen++ === 0
+    const srcMatch = /(?:^|\s)src="([^"]+)"/i.exec(attrs)
+    if (!srcMatch)
+      return full
+    const resolved = resolveImageFn(decodeHtmlEntities(srcMatch[1]!), file)
+    if (!resolved)
+      return full
+    const info: MarkdownImageResult = typeof resolved === 'string' ? { src: resolved } : resolved
+    const altMatch = /(?:^|\s)alt="([^"]*)"/i.exec(attrs)
+    const alt = altMatch ? altMatch[1]! : ''
+    const titleMatch = /(?:^|\s)title="([^"]*)"/i.exec(attrs)
+    const parts = [`src="${escAttr(info.src)}"`, `alt="${alt}"`]
+    if (titleMatch !== null && titleMatch[1] !== '')
+      parts.push(`title="${titleMatch[1]!}"`)
+    if (info.srcset)
+      parts.push(`srcset="${escAttr(info.srcset)}"`)
+    if (info.sizes)
+      parts.push(`sizes="${escAttr(info.sizes)}"`)
+    if (info.width !== undefined && info.width > 0)
+      parts.push(`width="${info.width}"`)
+    if (info.height !== undefined && info.height > 0)
+      parts.push(`height="${info.height}"`)
+    parts.push(`loading="${info.loading ?? (first ? 'eager' : 'lazy')}"`, 'decoding="async"')
+    const imgTag = `<img ${parts.join(' ')}>`
+    if (info.avifSrcset) {
+      const sizesAttr = info.sizes ? ` sizes="${escAttr(info.sizes)}"` : ''
+      return `<picture><source type="image/avif" srcset="${escAttr(info.avifSrcset)}"${sizesAttr}>${imgTag}</picture>`
+    }
+    return imgTag
+  })
 }
 
 function findDefaultImageResolver(file: string | undefined): MarkdownImageResolver | undefined {
@@ -99,59 +185,12 @@ function renderMarkdownInternal(
   if (options.trusted !== true)
     html = sanitizeMarkdownHtml(html, allowedSlotPrefixes)
 
-  // 4. Add unique heading IDs & collect TOC
-  const headings: ContentHeading[] = []
-  const usedIds = new Map<string, number>()
-
-  html = html.replace(/<h([1-6])>([\s\S]*?)<\/h\1>/g, (_match, levelStr: string, inner: string) => {
-    const level = Number(levelStr)
-    const text = stripTags(inner)
-    const base = slugifyHeading(text)
-    const count = usedIds.get(base) ?? 0
-    usedIds.set(base, count + 1)
-    const id = count === 0 ? base : `${base}-${count}`
-    headings.push({ level, id, text })
-    if (options.headingLinks && level >= 2 && !/<a\b/i.test(inner))
-      return `<h${level} id="${id}"><a href="#${id}">${inner}</a></h${level}>`
-    return `<h${level} id="${id}">${inner}</h${level}>`
-  })
-
-  // 4b. Image rewriting (explicit resolveImage or auto-wired @prunellejs/images; `false` disables)
+  // 4. Image rewriting (explicit resolveImage or auto-wired @prunellejs/images; `false` disables)
   const resolveImageFn = options.resolveImage === false
     ? undefined
     : (options.resolveImage ?? findDefaultImageResolver(options.file))
-  if (resolveImageFn !== undefined) {
-    // The first image is often the page's largest paint, which lazy loading would hold back.
-    let seen = 0
-    html = html.replace(/<img\b([^>]*?)>/gi, (full, attrs: string) => {
-      const first = seen++ === 0
-      const srcMatch = /\bsrc="([^"]+)"/i.exec(attrs)
-      if (!srcMatch)
-        return full
-      const resolved = resolveImageFn(srcMatch[1]!, options.file)
-      if (!resolved)
-        return full
-      const info: MarkdownImageResult = typeof resolved === 'string' ? { src: resolved } : resolved
-      const altMatch = /\balt="([^"]*)"/i.exec(attrs)
-      const alt = altMatch ? altMatch[1]! : ''
-      const parts = [`src="${escAttr(info.src)}"`, `alt="${alt}"`]
-      if (info.srcset)
-        parts.push(`srcset="${escAttr(info.srcset)}"`)
-      if (info.sizes)
-        parts.push(`sizes="${escAttr(info.sizes)}"`)
-      if (info.width !== undefined && info.width > 0)
-        parts.push(`width="${info.width}"`)
-      if (info.height !== undefined && info.height > 0)
-        parts.push(`height="${info.height}"`)
-      parts.push(`loading="${info.loading ?? (first ? 'eager' : 'lazy')}"`, 'decoding="async"')
-      const imgTag = `<img ${parts.join(' ')}>`
-      if (info.avifSrcset) {
-        const sizesAttr = info.sizes ? ` sizes="${escAttr(info.sizes)}"` : ''
-        return `<picture><source type="image/avif" srcset="${escAttr(info.avifSrcset)}"${sizesAttr}>${imgTag}</picture>`
-      }
-      return imgTag
-    })
-  }
+  if (resolveImageFn !== undefined)
+    html = rewriteMarkdownImages(html, resolveImageFn, options.file)
 
   // 5. Splice this batch's highlighted code blocks & embedded TSX components back in (loop handles components wrapping code fences)
   if (slots.length > 0) {
@@ -161,6 +200,14 @@ function renderMarkdownInternal(
       prev = html
       html = html.replace(slotRe, (_m, idxStr: string) => slots[Number(idxStr)] ?? '')
     }
+  }
+
+  // 6. Add unique heading IDs & collect TOC in document order on the top-level render (including headings inside component children)
+  let headings: ContentHeading[] = []
+  if (inheritedSlotPrefixes === undefined) {
+    const assigned = assignHeadingIds(html, options.headingLinks)
+    html = assigned.html
+    headings = assigned.headings
   }
 
   const words = body.trim().split(/\s+/).filter(Boolean).length

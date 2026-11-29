@@ -147,12 +147,23 @@ export function isDraft(data: unknown): boolean {
   return data !== null && typeof data === 'object' && (data as Record<string, unknown>).draft === true
 }
 
+function entryTimestamp(data: unknown): number {
+  const raw = data !== null && typeof data === 'object' ? (data as Record<string, unknown>).date : undefined
+  if (raw instanceof Date)
+    return raw.getTime()
+  if (typeof raw === 'string' || typeof raw === 'number')
+    return Date.parse(String(raw))
+  return Number.NaN
+}
+
 export function defaultSort<T>(a: ContentEntry<T>, b: ContentEntry<T>): number {
-  const ad = a.data !== null && typeof a.data === 'object' ? (a.data as Record<string, unknown>).date : undefined
-  const bd = b.data !== null && typeof b.data === 'object' ? (b.data as Record<string, unknown>).date : undefined
-  const at = ad instanceof Date ? ad.getTime() : (typeof ad === 'string' || typeof ad === 'number' ? Date.parse(String(ad)) : Number.NaN)
-  const bt = bd instanceof Date ? bd.getTime() : (typeof bd === 'string' || typeof bd === 'number' ? Date.parse(String(bd)) : Number.NaN)
-  if (!Number.isNaN(at) && !Number.isNaN(bt) && at !== bt)
+  const at = entryTimestamp(a.data)
+  const bt = entryTimestamp(b.data)
+  const aDated = !Number.isNaN(at)
+  const bDated = !Number.isNaN(bt)
+  if (aDated !== bDated)
+    return aDated ? -1 : 1
+  if (aDated && bDated && at !== bt)
     return bt - at
   return a.slug.localeCompare(b.slug)
 }
