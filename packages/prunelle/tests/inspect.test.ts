@@ -131,6 +131,14 @@ describe('#3610 prunelle inspect [dir] [--json]', () => {
           load: false,
           prerender: false,
         },
+        {
+          path: '/privacy',
+          file: 'src/routes/privacy.tsx',
+          layouts: ['src/routes/_layout.tsx'],
+          middlewares: [],
+          load: false,
+          prerender: false,
+        },
       ])
 
       const authRoutes = report.routes.filter(r => r.plugin === '@prunellejs/auth')
