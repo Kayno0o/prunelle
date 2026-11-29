@@ -8,7 +8,8 @@ import { join } from 'node:path'
 import { insert, show } from '../src/dom/extras'
 import { hydrate, template } from '../src/dom/index'
 import { defineIslandElement } from '../src/dom/island'
-import { root, signal } from '../src/reactivity/index'
+import { computed, root, signal } from '../src/reactivity/index'
+import { store } from '../src/reactivity/store'
 import { writeIslandChunk } from './built-island'
 
 describe('#153 nested arrays in DOM insert and show', () => {
@@ -354,5 +355,88 @@ describe('#154 island moved out and back in while chunk loads', () => {
     release()
     await flush()
     expect(hydrated()).toBe(1)
+  })
+})
+
+describe('#155 store array search methods find raw objects', () => {
+  it('finds raw and proxied objects via indexOf, lastIndexOf, and includes (with and without fromIndex)', () => {
+    const a = { id: 1 }
+    const b = { id: 2 }
+    const c = { id: 3 }
+    const missing = { id: 99 }
+    const s = store([a, b, c, b])
+
+    expect(s.indexOf(a)).toBe(0)
+    expect(s.indexOf(b)).toBe(1)
+    expect(s.indexOf(b, 2)).toBe(3)
+    expect(s.indexOf(missing)).toBe(-1)
+
+    expect(s.lastIndexOf(b)).toBe(3)
+    expect(s.lastIndexOf(b, 2)).toBe(1)
+    expect(s.lastIndexOf(a)).toBe(0)
+    expect(s.lastIndexOf(missing)).toBe(-1)
+
+    expect(s.includes(b)).toBe(true)
+    expect(s.includes(b, 2)).toBe(true)
+    expect(s.includes(c, 3)).toBe(false)
+    expect(s.includes(missing)).toBe(false)
+
+    // Proxied items still match directly.
+    expect(s.indexOf(s[1]!)).toBe(1)
+    expect(s.lastIndexOf(s[1]!)).toBe(3)
+    expect(s.includes(s[2]!)).toBe(true)
+
+    // Newly pushed raw objects are also found.
+    const d = { id: 4 }
+    s.push(d)
+    expect(s.indexOf(d)).toBe(4)
+    expect(s.lastIndexOf(d)).toBe(4)
+    expect(s.includes(d)).toBe(true)
+  })
+
+  it('removes the right item when splicing by raw object indexOf', () => {
+    const a = { id: 1 }
+    const b = { id: 2 }
+    const c = { id: 3 }
+    const s = store([a, b, c])
+
+    const idx = s.indexOf(b)
+    expect(idx).toBe(1)
+    s.splice(idx, 1)
+    expect(JSON.stringify(s)).toBe('[{"id":1},{"id":3}]')
+    expect(s.includes(b)).toBe(false)
+    expect(s.indexOf(c)).toBe(1)
+  })
+
+  it('tracks reactivity when indexOf/includes search for a raw object inside computed', () => {
+    const a = { id: 1 }
+    const b = { id: 2 }
+    const s = store([a, b])
+    const idx = computed(() => s.indexOf(b))
+    const has = computed(() => s.includes(b))
+
+    expect(idx.value).toBe(1)
+    expect(has.value).toBe(true)
+
+    s.splice(0, 1)
+    expect(idx.value).toBe(0)
+    expect(has.value).toBe(true)
+
+    s.splice(s.indexOf(b), 1)
+    expect(idx.value).toBe(-1)
+    expect(has.value).toBe(false)
+
+    s.push(b)
+    expect(idx.value).toBe(0)
+    expect(has.value).toBe(true)
+  })
+
+  it('preserves primitive and NaN search semantics on store arrays', () => {
+    const s = store<unknown[]>([1, Number.NaN, 'x', null, undefined])
+    expect(s.includes(Number.NaN)).toBe(true)
+    expect(s.indexOf(Number.NaN)).toBe(-1)
+    expect(s.indexOf('x')).toBe(2)
+    expect(s.lastIndexOf(undefined)).toBe(4)
+    expect(s.includes('missing')).toBe(false)
   })
 })

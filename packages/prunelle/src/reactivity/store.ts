@@ -7,14 +7,26 @@ const RAW = Symbol('prunelle.store.raw')
 const OWN_KEYS = Symbol('prunelle.store.keys')
 
 // An array method that moves several entries writes each one in turn; batched, its readers see only the finished array, and untracked, an effect calling it does not subscribe to what it writes.
-const batchedMutators = new Map<PropertyKey, (this: unknown[], ...args: unknown[]) => unknown>(
-  (['copyWithin', 'fill', 'pop', 'push', 'reverse', 'shift', 'sort', 'splice', 'unshift'] as const).map((name) => {
+// Search methods read proxied entries, so fall back to the raw array when given an unwrapped object.
+const arrayMethods = new Map<PropertyKey, (this: unknown[], ...args: unknown[]) => unknown>([
+  ...(['copyWithin', 'fill', 'pop', 'push', 'reverse', 'shift', 'sort', 'splice', 'unshift'] as const).map((name) => {
     const method = Array.prototype[name] as (...args: unknown[]) => unknown
     return [name, function (this: unknown[], ...args: unknown[]) {
       return batch(() => untrack(() => method.apply(this, args)))
-    }]
+    }] as const
   }),
-)
+  ...(['includes', 'indexOf', 'lastIndexOf'] as const).map((name) => {
+    const method = Array.prototype[name] as (...args: unknown[]) => unknown
+    return [name, function (this: unknown[], ...args: unknown[]) {
+      const res = method.apply(this, args)
+      if ((res === -1 || res === false) && typeof args[0] === 'object' && args[0] !== null) {
+        args[0] = unwrap(args[0])
+        return method.apply(unwrap(this), args)
+      }
+      return res
+    }] as const
+  }),
+])
 
 const proxyCache = new WeakMap<object, object>()
 const depsCache = new WeakMap<object, Map<PropertyKey, Signal<number>>>()
@@ -117,9 +129,9 @@ function wrap<T extends object>(target: T): T {
     get(obj, key, receiver) {
       if (key === RAW)
         return obj
-      const mutator = Array.isArray(obj) ? batchedMutators.get(key) : undefined
-      if (mutator !== undefined)
-        return mutator
+      const method = Array.isArray(obj) ? arrayMethods.get(key) : undefined
+      if (method !== undefined)
+        return method
       if (isTracking()) {
         getDep(obj, key).value
         // A reader of an array's length is walking it (a list loop reads entries untracked), so any entry write reaches it.
