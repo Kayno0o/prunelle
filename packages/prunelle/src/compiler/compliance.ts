@@ -11,6 +11,7 @@ import { relPosix, walkFiles } from '../build/files'
 import { fileToRoutePath } from '../build/routes'
 import {
   attrTargetKey,
+  checkRgaaComponent,
   checkRgaaElement,
   cloneRgaaScope,
   createRgaaScope,
@@ -344,8 +345,8 @@ export function checkCompliance(
     if (node.type === 'JSXElement') {
       const tag = jsxTagName(node.openingElement.name)
       const attrs = node.openingElement.attributes
-      if (tag !== '' && !isComponentTag(tag)) {
-        checkRgaaElement(node, tag, {
+      if (tag !== '') {
+        const ctx = {
           filename,
           inLabel: ancestors.labelDepth > 0,
           inLoop: ancestors.inLoop,
@@ -354,9 +355,15 @@ export function checkCompliance(
           scope,
           isIgnored,
           warnings,
-        })
-        if (ancestors.consentGateDepth === 0)
-          checkThirdPartyElement(node, tag, filename, ignores, warnings)
+        }
+        if (isComponentTag(tag)) {
+          checkRgaaComponent(node, tag, ctx)
+        }
+        else {
+          checkRgaaElement(node, tag, ctx)
+          if (ancestors.consentGateDepth === 0)
+            checkThirdPartyElement(node, tag, filename, ignores, warnings)
+        }
       }
       visit(attrs, ancestors, scope, labelTargets)
       const opensLabel = tag === 'label' || (isComponentTag(tag) && (LABEL_COMPONENT_RE.test(tag) || hasNonEmptyAttr(attrs, 'label')))

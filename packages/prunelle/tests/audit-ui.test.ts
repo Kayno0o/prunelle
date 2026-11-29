@@ -127,7 +127,7 @@ beforeAll(async () => {
   `)
 
   writeFileSync(join(builtDir, 'src/routes/index.tsx'), `
-    import { CommandPalette, DataTable, Dialog, Drawer, Field, Menu, Select, Toaster } from ${JSON.stringify(UI_ENTRY)}
+    import { Button, CommandPalette, DataTable, Dialog, Drawer, Field, Menu, Select, Tabs, Toaster } from ${JSON.stringify(UI_ENTRY)}
     import { SigHost } from '../components/SigHost'
 
     export default async function AuditPage() {
@@ -140,6 +140,12 @@ beforeAll(async () => {
           <Field id="username" label="Username" error="Already taken" required>
             <input name="username" type="text" aria-describedby="extra-note" />
           </Field>
+          <Field id="code" label="Code" hint="Six digits" error="Wrong code">
+            <input name="code" type="text" />
+          </Field>
+          <Tabs id="t116" items={[{ id: 'a', label: 'A', content: 'Only text' }, { id: 'b', label: 'B', content: 'More text' }]} />
+          <Button href="/off" disabled>Off</Button>
+          <Button href="/on">On</Button>
           <Dialog title="Delete item" description="This cannot be undone." triggerLabel="Open">
             <p>Body</p>
           </Dialog>
@@ -723,9 +729,7 @@ describe('Box 21 — Dialog, Drawer, Field, DataTable search & CommandPalette la
       expect(f.host.querySelector('input[name="email"]')).toBe(input)
       expect(input.value).toBe('not-an-email')
       expect(input.getAttribute('aria-invalid')).toBe('true')
-      expect(input.getAttribute('aria-describedby')).toContain('extra-island')
-      expect(input.getAttribute('aria-describedby')).toContain('isl-email-error')
-      expect(input.getAttribute('aria-describedby')).not.toContain('isl-email-hint')
+      expect(input.getAttribute('aria-describedby')).toBe('extra-island isl-email-error isl-email-hint')
 
       err.value = undefined
       expect(input.getAttribute('aria-invalid')).toBeNull()
@@ -747,7 +751,7 @@ describe('Box 21 — Dialog, Drawer, Field, DataTable search & CommandPalette la
       expect(label.getAttribute('for')).toBe('isl-plan')
       expect(trigger.id).toBe('isl-plan')
       expect(trigger.getAttribute('aria-invalid')).toBe('true')
-      expect(trigger.getAttribute('aria-describedby')).toBe('isl-plan-error')
+      expect(trigger.getAttribute('aria-describedby')).toBe('isl-plan-error isl-plan-hint')
 
       trigger.click()
       const listbox = fs.host.querySelector<HTMLElement>('[role="listbox"]')!
@@ -1030,6 +1034,49 @@ describe('#114 DataTable keeps focus, says what changed and names its rows', () 
     }
     finally {
       t.dispose()
+    }
+  })
+})
+
+describe('#116 tab panels, Field hints, Select and disabled link buttons', () => {
+  const page = () => new DOMParser().parseFromString(ssrHtml, 'text/html')
+
+  it('a tab panel can take focus and the tablist carries no made-up name', () => {
+    const doc = page()
+    const panel = doc.getElementById('t116-panel-a')!
+    expect(panel.getAttribute('tabindex')).toBe('0')
+    expect(doc.querySelector('#t116-tab-a')!.closest('[role="tablist"]')!.hasAttribute('aria-label')).toBe(false)
+  })
+
+  it('a Field with a hint and an error shows both and describes its control with both', () => {
+    const doc = page()
+    const input = doc.querySelector('input[name="code"]')!
+    expect(input.getAttribute('aria-describedby')).toBe('code-error code-hint')
+    expect(doc.getElementById('code-hint')!.textContent).toBe('Six digits')
+    expect(doc.getElementById('code-error')!.textContent).toBe('Wrong code')
+  })
+
+  it('a disabled link button has no href and says it is disabled', () => {
+    const doc = page()
+    const [off, on] = [...doc.querySelectorAll('a[data-ui="button"]')]
+    expect(off!.hasAttribute('href')).toBe(false)
+    expect(off!.getAttribute('aria-disabled')).toBe('true')
+    expect(on!.getAttribute('href')).toBe('/on')
+    expect(on!.hasAttribute('aria-disabled')).toBe(false)
+  })
+
+  it('a Select with no value shows its placeholder and submits nothing until the user picks', () => {
+    const s = mountInBody(() => uiMods.Select!({ ariaLabel: 'Region', name: 'region', options: [{ value: 'eu', label: 'Europe' }] }))
+    try {
+      const hidden = s.host.querySelector<HTMLInputElement>('input[name="region"]')!
+      expect(hidden.value).toBe('')
+      expect(s.host.querySelector('[data-part="value"]')!.textContent).toBe('Select…')
+      s.host.querySelector<HTMLButtonElement>('[data-part="trigger"]')!.click()
+      s.host.querySelector<HTMLButtonElement>('[role="option"]')!.click()
+      expect(hidden.value).toBe('eu')
+    }
+    finally {
+      s.dispose()
     }
   })
 })

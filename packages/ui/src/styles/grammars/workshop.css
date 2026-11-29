@@ -33,10 +33,10 @@
     letter-spacing: 0.04em;
     text-transform: uppercase;
     box-shadow: var(--ui-press-shadow);
-    &:hover:not(:disabled) { transform: translate(-1px, -1px); box-shadow: 4px 4px 0 var(--ui-line); }
-    &:active:not(:disabled) { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--ui-line); }
+    &:hover:not(:disabled, [aria-disabled="true"]) { transform: translate(-1px, -1px); box-shadow: 4px 4px 0 var(--ui-line); }
+    &:active:not(:disabled, [aria-disabled="true"]) { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--ui-line); }
     &[data-tone="accent"], &[data-tone="danger"], &[data-variant="outline"] { border-color: var(--ui-line); }
-    &[data-variant="ghost"]:hover:not(:disabled) { border-color: var(--ui-line); transform: none; box-shadow: none; }
+    &[data-variant="ghost"]:hover:not(:disabled, [aria-disabled="true"]) { border-color: var(--ui-line); transform: none; box-shadow: none; }
   }
 
   [data-ui="card"] {

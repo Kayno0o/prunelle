@@ -118,10 +118,10 @@
     --ui-btn-sm-pad: 0.36rem 0.65rem;
     --ui-btn-lg-fs: 0.92rem;
     --ui-btn-lg-pad: 0.68rem 1.2rem;
-    &:hover:not(:disabled) { background: var(--ui-surface-strong); border-color: color-mix(in srgb, var(--ui-accent) 55%, var(--ui-line-strong)); }
-    &[data-variant="ghost"] { color: var(--ui-subtext); &:hover:not(:disabled) { background: var(--ui-surface); color: var(--ui-ink); border-color: var(--ui-line); } }
-    &[data-tone="accent"] { font-weight: 600; &:hover:not(:disabled) { filter: brightness(1.06); } }
-    &[data-tone="danger"] { background: color-mix(in srgb, var(--ui-danger) 12%, var(--ui-surface)); border-color: color-mix(in srgb, var(--ui-danger) 55%, transparent); color: var(--ui-danger); &:hover:not(:disabled) { background: var(--ui-danger); border-color: var(--ui-danger); color: var(--ui-on-accent); } }
+    &:hover:not(:disabled, [aria-disabled="true"]) { background: var(--ui-surface-strong); border-color: color-mix(in srgb, var(--ui-accent) 55%, var(--ui-line-strong)); }
+    &[data-variant="ghost"] { color: var(--ui-subtext); &:hover:not(:disabled, [aria-disabled="true"]) { background: var(--ui-surface); color: var(--ui-ink); border-color: var(--ui-line); } }
+    &[data-tone="accent"] { font-weight: 600; &:hover:not(:disabled, [aria-disabled="true"]) { filter: brightness(1.06); } }
+    &[data-tone="danger"] { background: color-mix(in srgb, var(--ui-danger) 12%, var(--ui-surface)); border-color: color-mix(in srgb, var(--ui-danger) 55%, transparent); color: var(--ui-danger); &:hover:not(:disabled, [aria-disabled="true"]) { background: var(--ui-danger); border-color: var(--ui-danger); color: var(--ui-on-accent); } }
   }
 
   [data-ui="card"] {

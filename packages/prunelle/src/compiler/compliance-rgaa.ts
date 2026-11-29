@@ -567,6 +567,19 @@ function checkAutocomplete(element: JSXElement, tag: string, ctx: RgaaElementCon
     emitWarning(ctx, 'rgaa/autocomplete', element.start, `[rgaa/autocomplete] <${tag}${name !== undefined ? ` name="${name}"` : ''}> in ${ctx.filename} collects personal data without autocomplete: add autocomplete="${token}".`)
 }
 
+// The ui Select draws its own combobox, so it needs a name as a native <select> does.
+const SELECT_COMPONENT_RE = /(?:^|\.)Select$/
+
+/** Runs the RGAA checks that apply to a component: a `Select` with no label, id link or `ariaLabel`. */
+export function checkRgaaComponent(element: JSXElement, tag: string, ctx: RgaaElementContext): void {
+  const attrs = element.openingElement.attributes
+  if (!SELECT_COMPONENT_RE.test(tag) || hasSpread(attrs) || ctx.inLabel || hasLabelAttr(attrs) || hasNonEmptyAttr(attrs, 'ariaLabel'))
+    return
+  const idKey = attrTargetKey(findAttr(attrs, 'id'))
+  if (idKey === undefined || !ctx.labelTargets.has(idKey))
+    emitWarning(ctx, 'rgaa/form-label', element.start, `[rgaa/form-label] <${tag}> in ${ctx.filename} has no accessible name: put it in <Field label="...">, link <label for="id">, or pass ariaLabel="...".`)
+}
+
 /** Runs all static RGAA JSX compliance checks on an intrinsic HTML element. */
 export function checkRgaaElement(element: JSXElement, tag: string, ctx: RgaaElementContext): void {
   const attrs = element.openingElement.attributes

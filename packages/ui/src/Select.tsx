@@ -32,7 +32,7 @@ export function Select(props: SelectProps) {
   const placeholder = props.placeholder ?? 'Select…'
   const ariaLabel = props.ariaLabel
 
-  const selected = props.value ?? signal(props.defaultValue ?? props.options[0]?.value ?? '')
+  const selected = props.value ?? signal(props.defaultValue ?? '')
   const currentLabel = () => props.options.find(o => o.value === selected.value)?.label ?? placeholder
 
   const pick = (opt: SelectOption) => {

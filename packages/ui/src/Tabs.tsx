@@ -19,7 +19,7 @@ export interface TabsProps {
   class?: string | undefined
 }
 
-export function Tabs({ id, items, defaultValue, label = 'Tabs', class: cls }: TabsProps) {
+export function Tabs({ id, items, defaultValue, label, class: cls }: TabsProps) {
   const baseId = id ?? nextUiId('kui-tabs')
   const ids = items.map(i => i.id)
   const tabs = createTabs(defaultValue ?? items[0]?.id ?? '')
@@ -53,6 +53,7 @@ export function Tabs({ id, items, defaultValue, label = 'Tabs', class: cls }: Ta
           data-state={tabs.isActive(item.id) ? 'active' : 'inactive'}
           role="tabpanel"
           aria-labelledby={`${baseId}-tab-${item.id}`}
+          tabIndex={0}
           hidden={!tabs.isActive(item.id)}
         >
           {item.content}

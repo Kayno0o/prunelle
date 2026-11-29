@@ -6,6 +6,6 @@
     min-block-size: var(--ui-touch-min, auto);
     text-decoration: none;
     cursor: pointer;
-    &:disabled { cursor: not-allowed; }
+    &:disabled, &[aria-disabled="true"] { cursor: not-allowed; }
   }
 }

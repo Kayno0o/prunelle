@@ -14,7 +14,7 @@ Every rule reports the exact `file:line:col` and how to fix it:
 | Rule | What it checks |
 | :--- | :--- |
 | `rgaa/img-alt` | `<img>` missing an `alt` attribute, or passing `alt={undefined}` / `alt={false}` (`alt=""`, `role="presentation"` and `aria-hidden="true"` are accepted for decorative images). |
-| `rgaa/form-label` | `<input>` (except `hidden`, `submit`, `reset`, `button`, `image`), `<select>`, or `<textarea>` without an enclosing `<label>`, matching `<label for>`, `aria-label`, `aria-labelledby`, or `title`. A component named `Label` wraps its control like `<label>`, and `for={ids.name}` matches `id={ids.name}`. |
+| `rgaa/form-label` | `<input>` (except `hidden`, `submit`, `reset`, `button`, `image`), `<select>`, or `<textarea>` without an enclosing `<label>`, matching `<label for>`, `aria-label`, `aria-labelledby`, or `title`. A `<Select>` component is held to the same rule, `ariaLabel` included. A component named `Label` wraps its control like `<label>`, and `for={ids.name}` matches `id={ids.name}`. |
 | `rgaa/accessible-name` | Empty or icon-only `<button>` or `<a>` with no visible text, `aria-label`, `aria-labelledby`, `title`, or labelled child image/icon; an `<svg role="img">` without `aria-label`, `aria-labelledby` or a `<title>` child. |
 | `rgaa/duplicate-id` | Duplicate literal `id` attribute within the same component, or a static `id` inside `.map()` / `.flatMap()`. |
 | `rgaa/positive-tabindex` | Positive `tabindex` (`> 0`), which disrupts natural keyboard focus order (use `0` or `-1`). |

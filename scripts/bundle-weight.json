@@ -1,26 +1,27 @@
 {
   "bench-app": {
     "/": 4072,
-    "/regions": 3967,
+    "/regions": 3988,
     "/table": 8254
   },
   "bench-app (spa)": {
-    "/": 8068,
-    "/regions": 8186,
-    "/table": 12204
+    "/": 8096,
+    "/regions": 8215,
+    "/table": 12233
   },
   "examples/noticeboard": {
-    "/": 16998,
-    "/login": 10654,
-    "/notices/:id": 10654
+    "/": 17031,
+    "/login": 10664,
+    "/notices/:id": 10664
   },
   "examples/showcase": {
-    "/account": 10704,
-    "/": 20427
+    "/account": 10744,
+    "/": 20869
   },
   "docs": {
+    "/accessibilite": 1483,
     "/docs/*slug": 1483,
-    "/grammars": 14650,
+    "/grammars": 14647,
     "/": 1483
   }
 }

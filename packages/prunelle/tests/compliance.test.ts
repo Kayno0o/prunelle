@@ -1125,3 +1125,22 @@ describe('#115 RGAA checks: no warning on correct labels and decorative images, 
     expect(messagesOf('<label>Country <select name="country"><option>FR</option></select></label>')[0]).toContain('autocomplete="country-name"')
   })
 })
+
+describe('#116 an unnamed ui Select is flagged', () => {
+  const ui = `import { Field, Select } from '@prunellejs/ui'\nimport * as kit from '@prunellejs/ui'\nconst opts = [{ value: 'a', label: 'A' }]`
+  test('a Select with no label, Field, id link or ariaLabel warns rgaa/form-label', () => {
+    expect(rulesOf('<Select options={opts} />', ui)).toEqual(['rgaa/form-label'])
+    expect(rulesOf('<kit.Select options={opts} />', ui)).toEqual(['rgaa/form-label'])
+    expect(messagesOf('<Select options={opts} />', ui)[0]).toContain('pass ariaLabel="..."')
+  })
+
+  test('a Select named any of the usual ways passes', () => {
+    expect(rulesOf('<Select ariaLabel="Plan" options={opts} />', ui)).toEqual([])
+    expect(rulesOf('<Select aria-label="Plan" options={opts} />', ui)).toEqual([])
+    expect(rulesOf('<Field id="plan" label="Plan"><Select options={opts} /></Field>', ui)).toEqual([])
+    expect(rulesOf('<><label for="plan">Plan</label><Select id="plan" options={opts} /></>', ui)).toEqual([])
+    expect(rulesOf('<><label for="plan">Plan</label><Select id="other" options={opts} /></>', ui)).toEqual(['rgaa/form-label'])
+    expect(rulesOf('<Select {...props} options={opts} />', `${ui}\nconst props = { ariaLabel: 'Plan' }`)).toEqual([])
+    expect(rulesOf('<Picker options={opts} />', `const Picker = (p: any) => <div />\nconst opts = []`)).toEqual([])
+  })
+})

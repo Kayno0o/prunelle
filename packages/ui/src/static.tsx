@@ -59,8 +59,9 @@ function restProps(props: Record<string, unknown>, skip: readonly string[]): Rec
 export function Button(props: ButtonProps) {
   const rest = restProps(props as unknown as Record<string, unknown>, ['variant', 'tone', 'size', 'href', 'type', 'disabled', 'class'])
   if (props.href !== undefined) {
+    // A disabled link drops its href, so it neither follows nor takes focus, as a disabled <button> does.
     return (
-      <a data-ui="button" data-variant={props.variant ?? 'solid'} data-tone={props.tone} data-size={props.size ?? 'md'} href={props.href} class={props.class} {...rest}>
+      <a data-ui="button" data-variant={props.variant ?? 'solid'} data-tone={props.tone} data-size={props.size ?? 'md'} href={props.disabled ? undefined : props.href} aria-disabled={props.disabled ? 'true' : undefined} class={props.class} {...rest}>
         {props.children}
       </a>
     )
@@ -166,7 +167,7 @@ function syncFieldAria(el: Element, id: string, err: string | undefined, hint: s
   const tokens = (el.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(t => t && t !== errId && t !== hintId)
   if (err)
     tokens.push(errId)
-  else if (hint)
+  if (hint)
     tokens.push(hintId)
   if (tokens.length > 0)
     el.setAttribute('aria-describedby', tokens.join(' '))
@@ -261,7 +262,7 @@ export function Field(props: FieldProps) {
       {(() => {
         const wiring: FieldControlWiring = {
           id: props.id,
-          describedBy: lastError ? `${props.id}-error` : props.hint ? `${props.id}-hint` : undefined,
+          describedBy: [lastError && `${props.id}-error`, props.hint && `${props.id}-hint`].filter(Boolean).join(' ') || undefined,
           invalid: Boolean(lastError),
           required: Boolean(props.required),
         }
@@ -271,7 +272,7 @@ export function Field(props: FieldProps) {
             ownedInvalid = true
         }))
       })()}
-      {props.hint && !props.error && <p data-part="hint" id={`${props.id}-hint`}>{props.hint}</p>}
+      {props.hint && <p data-part="hint" id={`${props.id}-hint`}>{props.hint}</p>}
       {props.error && <p data-part="error" id={`${props.id}-error`} role="alert">{props.error}</p>}
     </div>
   )

@@ -64,6 +64,8 @@ export default function Settings() {
 }
 ```
 
+`Field` names its control and keeps the hint shown under an error, so a screen reader reads both. A `Select` gets its name the same way, or from `ariaLabel` when no `Field` wraps it (`prunelle check` warns when it has none), and it starts on its placeholder rather than on the first option. A `Button` with `href` and `disabled` renders a link that can neither be followed nor focused.
+
 `Progress` renders a native `<progress>` named by its `label`. Omit `value` for an indeterminate loader; pass `value` for a determinate bar (`max` defaults to `100`):
 
 ```tsx
