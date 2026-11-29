@@ -4,9 +4,10 @@ import type { Commands, ExitRow } from '@kaynooo/cli-kit'
 import type { ScaffoldTemplate } from './new'
 import { resolve } from 'node:path'
 import { badUsage, Exit, fail, parse } from '@kaynooo/cli-kit'
+import { parseByteSize } from '../build/byte-size'
 
 const TEMPLATES = ['minimal', 'fullstack', 'blog', 'app'] as const
-const SIZE_RE = /^(\d+(?:\.\d+)?)\s*(kb)?$/i
+
 
 const ROOT = { type: 'string', description: 'the app folder, when it is not the current one or the [dir] argument' } as const
 const PORT = { type: 'string', description: 'the port to listen on (PORT, then prunelle.config.ts port, then 3000; 0 picks a free one)' } as const
@@ -17,10 +18,7 @@ const USAGE_EXIT: ExitRow = [2, 'a usage error']
 
 // `--max-js 40kb`, `--max-js 40KB` or `--max-js 40960` (bytes).
 function parseSize(raw: string): number {
-  const match = SIZE_RE.exec(raw.trim())
-  if (match === null)
-    return badUsage(`invalid --max-js "${raw}": give the gzipped size of a route's eager JS in bytes or KB, e.g. --max-js 40kb`)
-  return Math.round(Number(match[1]) * (match[2] === undefined ? 1 : 1024))
+  return parseByteSize(raw) ?? badUsage(`invalid --max-js "${raw}": give the gzipped size of a route's eager JS in bytes or KB, e.g. --max-js 40kb`)
 }
 
 function parsePort(raw: string | number | undefined, fallback: number): number {

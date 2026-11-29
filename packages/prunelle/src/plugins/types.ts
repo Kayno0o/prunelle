@@ -264,4 +264,13 @@ export interface PrunelleConfig extends ServerRuntimeConfig {
   compliance?: ComplianceConfig | undefined
   /** Automatically prerender static pages that read nothing from the request or clock (and have no middleware or `cache` export). */
   autoPrerender?: boolean | undefined
+  /** Page weight caps `prunelle build` fails on: bytes, or a size like `'40kb'`. */
+  budget?: BudgetConfig | undefined
+}
+
+export interface BudgetConfig {
+  /** Eager JS per route, gzipped (`--max-js` overrides it for one run). */
+  js?: number | string | undefined
+  /** What a first visit downloads, brotli: the stylesheets, scripts and fonts, and on a prerendered page its HTML and every image. */
+  firstLoad?: number | string | undefined
 }

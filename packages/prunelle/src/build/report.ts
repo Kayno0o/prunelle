@@ -257,8 +257,10 @@ export function formatBundleReportJson(report: BundleReport): string {
   return JSON.stringify(report, null, 2)
 }
 
-/** Throws naming each route whose eager JS, gzipped, is over `maxBytes`, with the islands it loads with the page. */
-export function checkJsBudget(report: BundleReport, maxBytes: number): void {
+const routeCount = (n: number): string => (n === 1 ? 'one route' : `${n} routes`)
+
+/** Throws naming each route whose eager JS, gzipped, is over `maxBytes`, with the islands it loads with the page; `source` is the setting that set it. */
+export function checkJsBudget(report: BundleReport, maxBytes: number, source = '--max-js'): void {
   const over = report.routes.filter(r => r.jsGzip > maxBytes)
   if (over.length === 0)
     return
@@ -266,5 +268,17 @@ export function checkJsBudget(report: BundleReport, maxBytes: number): void {
     const eager = r.islands.filter(island => island.eager).map(islandLine)
     return `  ${r.path} ships ${kb(r.jsGzip)} of eager JS: ${eager.length > 0 ? eager.join('; ') : 'the prunelle runtime alone'}`
   })
-  throw new Error(`prunelle build: eager JS over --max-js ${kb(maxBytes)} (gzip) on ${over.length === 1 ? 'one route' : `${over.length} routes`}:\n${lines.join('\n')}\nDefer an island with export const hydrate = 'visible', move its state into fewer components, or raise --max-js.`)
+  throw new Error(`prunelle build: eager JS over ${source} ${kb(maxBytes)} (gzip) on ${routeCount(over.length)}:\n${lines.join('\n')}\nDefer an island with export const hydrate = 'visible', move its state into fewer components, or raise ${source}.`)
+}
+
+/** What a route's first visit downloads: its stylesheets, scripts and fonts, or, on a prerendered page, the heaviest page with its HTML and images. */
+export const routeFirstLoad = (r: RouteBundleMetrics): number => Math.max(r.firstLoad, r.ecoIndex?.weightBytes ?? 0)
+
+/** Throws naming each route whose first load, brotli, is over `budget.firstLoad`. */
+export function checkFirstLoadBudget(report: BundleReport, maxBytes: number): void {
+  const over = report.routes.filter(r => routeFirstLoad(r) > maxBytes)
+  if (over.length === 0)
+    return
+  const lines = over.map(r => `  ${r.ecoIndex?.url ?? r.path} downloads ${kb(routeFirstLoad(r))} on a first visit`)
+  throw new Error(`prunelle build: first load over budget.firstLoad ${kb(maxBytes)} (brotli) on ${routeCount(over.length)}:\n${lines.join('\n')}\nResize or compress the heaviest images with @prunellejs/images, subset the fonts, defer islands, or raise budget.firstLoad in prunelle.config.ts.`)
 }

@@ -23,9 +23,14 @@ afterAll(() => {
     rmSync(d, { recursive: true, force: true })
 })
 
-function rulesOf(jsx: string, setup = ''): string[] {
+function allRulesOf(jsx: string, setup = ''): string[] {
   const code = `${setup}\nexport default function Page() { return ${jsx} }\n`
   return analyzeModule('Page.tsx', code).warnings.map(w => w.rule).filter((r): r is NonNullable<typeof r> => r !== undefined)
+}
+
+// The eco-design rules (rgesn/) are asserted in their own describe, so the other cases list only the rules they are about.
+function rulesOf(jsx: string, setup = ''): string[] {
+  return allRulesOf(jsx, setup).filter(rule => !rule.startsWith('rgesn/'))
 }
 
 function messagesOf(jsx: string, setup = ''): string[] {
@@ -505,8 +510,8 @@ describe('Silencing comments and project-level checks (LCEN, RGAA publicBody, si
       'export default function Page() {',
       '  return <div>',
       '    {/* prunelle-ignore rgaa/img-alt */}',
-      '    <img src="/a.png" />',
-      '    <img src="/b.png" />',
+      '    <img src="/a.png" width="10" height="10" />',
+      '    <img src="/b.png" width="10" height="10" />',
       '  </div>',
       '}',
     ].join('\n')
@@ -516,7 +521,7 @@ describe('Silencing comments and project-level checks (LCEN, RGAA publicBody, si
 
     const sameLineIgnored = [
       'export default function Page() {',
-      '  return <img src="/a.png" /> // prunelle-ignore rgaa/img-alt',
+      '  return <img src="/a.png" width="10" height="10" /> // prunelle-ignore rgaa/img-alt',
       '}',
     ].join('\n')
     expect(analyzeModule('Page.tsx', sameLineIgnored).warnings).toEqual([])
@@ -524,7 +529,7 @@ describe('Silencing comments and project-level checks (LCEN, RGAA publicBody, si
     const fileIgnored = [
       '// prunelle-ignore-file rgaa/img-alt',
       'export default function Page() {',
-      '  return <><img src="/a.png" /><img src="/b.png" /></>',
+      '  return <><img src="/a.png" width="10" height="10" /><img src="/b.png" width="10" height="10" /></>',
       '}',
     ].join('\n')
     expect(analyzeModule('Page.tsx', fileIgnored).warnings).toEqual([])
@@ -532,13 +537,13 @@ describe('Silencing comments and project-level checks (LCEN, RGAA publicBody, si
     // Missing or wrong rule code does NOT silence
     const missingRule = [
       '// prunelle-ignore',
-      'export default function Page() { return <img src="/a.png" /> }',
+      'export default function Page() { return <img src="/a.png" width="10" height="10" /> }',
     ].join('\n')
     expect(analyzeModule('Page.tsx', missingRule).warnings).toHaveLength(1)
 
     const wrongRule = [
       '// prunelle-ignore rgaa/form-label',
-      'export default function Page() { return <img src="/a.png" /> }',
+      'export default function Page() { return <img src="/a.png" width="10" height="10" /> }',
     ].join('\n')
     expect(analyzeModule('Page.tsx', wrongRule).warnings).toHaveLength(1)
   })
@@ -610,7 +615,7 @@ describe('Silencing comments and project-level checks (LCEN, RGAA publicBody, si
     writeFileSync(join(cleanDir, 'src/routes/index.tsx'), `
       import '../styles/app.css'
       export default function Home() {
-        return <main><img src="/banner.jpg" /><h1>Accueil</h1></main>
+        return <main><img src="/banner.jpg" width="1200" height="400" /><h1>Accueil</h1></main>
       }
     `)
     writeFileSync(join(cleanDir, 'src/routes/mentions-legales.tsx'), 'export default function Mentions() { return <h1>Mentions</h1> }\n')
@@ -1144,6 +1149,55 @@ describe('#116 an unnamed ui Select is flagged', () => {
     expect(rulesOf('<><label for="plan">Plan</label><Select id="other" options={opts} /></>', ui)).toEqual(['rgaa/form-label'])
     expect(rulesOf('<Select {...props} options={opts} />', `${ui}\nconst props = { ariaLabel: 'Plan' }`)).toEqual([])
     expect(rulesOf('<Picker options={opts} />', `const Picker = (p: any) => <div />\nconst opts = []`)).toEqual([])
+  })
+})
+
+describe('#121 eco-design (RGESN) checks', () => {
+  const ecoRulesOf = (jsx: string, setup = ''): string[] => allRulesOf(jsx, setup).filter(rule => rule.startsWith('rgesn/'))
+
+  test('rgesn/autoplay flags media that plays on its own and leaves an off or dynamic autoplay alone', () => {
+    expect(ecoRulesOf('<video autoplay muted src="/a.mp4" />')).toEqual(['rgesn/autoplay'])
+    expect(ecoRulesOf('<video autoPlay={true} src="/a.mp4" />')).toEqual(['rgesn/autoplay'])
+    expect(ecoRulesOf('<audio autoplay src="/a.mp3" />')).toEqual(['rgesn/autoplay'])
+    expect(ecoRulesOf('<video autoplay="autoplay" src="/a.mp4" />')).toEqual(['rgesn/autoplay'])
+    expect(ecoRulesOf('<div>{/* prunelle-ignore rgesn/autoplay */}<video autoplay src="/a.mp4" /></div>')).toEqual([])
+    expect(messagesOf('<video autoplay src="/a.mp4" />')).toEqual(['[rgesn/autoplay] <video autoplay> in Page.tsx downloads and plays its media before anyone asks for it: drop autoplay, let the visitor press play, and set preload="none" (or "metadata").'])
+    expect(ecoRulesOf('<video autoplay={false} src="/a.mp4" />')).toEqual([])
+    expect(ecoRulesOf('<video controls src="/a.mp4" />')).toEqual([])
+  })
+
+  test('rgesn/img-size flags an <img> missing width or height, spread or not given', () => {
+    expect(ecoRulesOf('<img src="/a.png" alt="" width="10" height="10" />')).toEqual([])
+    expect(ecoRulesOf('<img src="/a.png" alt="" />')).toEqual(['rgesn/img-size'])
+    expect(ecoRulesOf('<img src="/a.png" alt="" width="10" />')).toEqual(['rgesn/img-size'])
+    expect(ecoRulesOf('<img src="/a.png" alt="" height="10" />')).toEqual(['rgesn/img-size'])
+    expect(ecoRulesOf('<img src="/a.png" aria-hidden="true" />')).toEqual(['rgesn/img-size'])
+    expect(ecoRulesOf('<img {...props} />', 'const props = {}')).toEqual([])
+  })
+
+  test('rgesn/img-sizes flags a width srcset without sizes, on <img> and <source>', () => {
+    expect(ecoRulesOf('<img src="/a.png" alt="" width="10" height="10" srcset="/a-480.png 480w, /a-960.png 960w" />')).toEqual(['rgesn/img-sizes'])
+    expect(ecoRulesOf('<picture><source srcset="/a.avif 480w" type="image/avif" /><img src="/a.png" alt="" width="10" height="10" /></picture>')).toEqual(['rgesn/img-sizes'])
+    expect(ecoRulesOf('<img src="/a.png" alt="" width="10" height="10" srcset="/a-480.png 480w" sizes="50vw" />')).toEqual([])
+    expect(ecoRulesOf('<img src="/a.png" alt="" width="10" height="10" srcset="/a.png 1x, /a@2x.png 2x" />')).toEqual([])
+  })
+
+  test('rgesn/large-public-file flags a file in public/ past 1 MB, and an ignore silences it', async () => {
+    const dir = makeTemp('prunelle-eco-public-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    mkdirSync(join(dir, 'public/media'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <p>home</p> }\n')
+    writeFileSync(join(dir, 'public/photo.jpg'), new Uint8Array(2_000_000))
+    writeFileSync(join(dir, 'public/media/clip.mp4'), new Uint8Array(10_000_000))
+    writeFileSync(join(dir, 'public/logo.png'), new Uint8Array(100_000))
+    writeFileSync(join(dir, 'public/edge.png'), new Uint8Array(1_000_000))
+    writeFileSync(join(dir, 'prunelle.config.ts'), `export default { lang: 'en', compliance: { legalNotice: false } }`)
+    expect((await checkProject(dir, { skipTypecheck: true })).warnings).toEqual([
+      'public/media/clip.mp4:1:1: warning: [rgesn/large-public-file] public/media/clip.mp4 weighs 10.0 MB and is served as is: compress it, resize an image with @prunellejs/images, or host a video on a streaming service behind <ConsentGate>.',
+      'public/photo.jpg:1:1: warning: [rgesn/large-public-file] public/photo.jpg weighs 2.0 MB and is served as is: compress it, resize an image with @prunellejs/images, or host a video on a streaming service behind <ConsentGate>.',
+    ])
+    writeFileSync(join(dir, 'prunelle.config.ts'), `export default { lang: 'en', compliance: { legalNotice: false, ignore: ['rgesn/large-public-file'] } }`)
+    expect((await checkProject(dir, { skipTypecheck: true })).warnings).toEqual([])
   })
 })
 

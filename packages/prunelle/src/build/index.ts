@@ -6,6 +6,7 @@
 import type { ComplianceConfig } from '../compiler/compliance'
 import type { AppRuntimeContext } from '../plugins/context'
 import type { PrunellePlugin } from '../plugins/index'
+import type { BudgetConfig } from '../plugins/types'
 import type { BuildCache } from './graph'
 import type { ActionsByFile } from './islands'
 import type { BuildManifest } from './manifest'
@@ -31,7 +32,8 @@ import { createPluginHost, createPublicFiles } from './plugin-host'
 import { carryPreviousAssets } from './carry'
 import { assertOwnOutDir, processSuffix, removeDeadProcessDirs, removeStaleStages, stageDirFor, swapStage } from './output'
 import { prerender } from './prerender'
-import { analyzeBundleWeights, checkJsBudget, formatBundleReport, formatBundleReportJson, islandOrigins } from './report'
+import { analyzeBundleWeights, checkFirstLoadBudget, checkJsBudget, formatBundleReport, formatBundleReportJson, islandOrigins } from './report'
+import { parseByteSize } from './byte-size'
 import { SERVER_ENTRY_FILE, serverEntrySource } from './server-entry'
 import { PRUNELLE_SRC_ROOT, resolvePrunelleSpecifier } from './resolve'
 import { ancestorFiles, assertNoRouteConflicts, discoverRouteMatchers, fileToRoutePath, hasRouteHandlerExport, missingPathsProblem, normalizeRoutePattern, routeExportProblem, routeFileProblem, SPECIAL_ROUTE_FILES } from './routes'
@@ -139,6 +141,8 @@ interface BuildRun {
   assetPrefix: string
   site: string | undefined
   lang: string | undefined
+  /** Byte caps from `budget` in `prunelle.config.ts`, `--max-js` taking over `js`. */
+  budget: { js: number | undefined, jsSource: string, firstLoad: number | undefined }
   defaultPort: number | undefined
   compliance: ComplianceConfig | undefined
   consentMaxAge: number | undefined
@@ -201,6 +205,7 @@ export async function build(options: BuildOptions): Promise<BuildManifest> {
       assetPrefix,
       site,
       lang: options.lang ?? fileConfig.lang,
+      budget: resolveBudget(options.maxJs, fileConfig.budget),
       defaultPort: fileConfig.port,
       compliance: fileConfig.compliance,
       consentMaxAge: fileConfig.consent?.maxAge,
@@ -428,7 +433,7 @@ async function runBuild(run: BuildRun): Promise<BuildManifest> {
     .flatMap(p => p.css ?? [])
     .map(c => resolve(root, c))
     .filter(c => existsSync(c))
-  const wantsAnalyze = wantsBundleAnalysis(options)
+  const wantsAnalyze = wantsBundleAnalysis(run)
   const env = { root, outDir, clientDir, serverDir, assetPrefix, lang: run.lang, minify: run.minify, isDev, nodeEnv: run.nodeEnv, analyze: wantsAnalyze, graph, cache: options.cache, plugins, actionsByFile, islands }
 
   const routeEntryFiles = new Set([...specialFiles, ...pageFiles])
@@ -537,13 +542,32 @@ interface BuiltOutput {
   outPublicDir: string
 }
 
-function wantsBundleAnalysis(options: BuildOptions): boolean {
-  return options.analyze === true || options.analyzeJson === true || options.maxJs !== undefined || options.onAnalyze !== undefined
+function budgetBytes(value: number | string | undefined, key: string): number | undefined {
+  if (value === undefined)
+    return undefined
+  const bytes = parseByteSize(value)
+  if (bytes === undefined)
+    throw new Error(`prunelle: ${key} in prunelle.config.ts is ${JSON.stringify(value)}, not a size: give bytes or KB, e.g. ${key.endsWith('js') ? '\'40kb\'' : '\'500kb\''}.`)
+  return bytes
+}
+
+function resolveBudget(maxJs: number | undefined, budget: BudgetConfig | undefined): BuildRun['budget'] {
+  const js = budgetBytes(budget?.js, 'budget.js')
+  return {
+    js: maxJs ?? js,
+    jsSource: maxJs !== undefined ? '--max-js' : 'budget.js',
+    firstLoad: budgetBytes(budget?.firstLoad, 'budget.firstLoad'),
+  }
+}
+
+function wantsBundleAnalysis(run: BuildRun): boolean {
+  const { options, budget } = run
+  return options.analyze === true || options.analyzeJson === true || budget.js !== undefined || budget.firstLoad !== undefined || options.onAnalyze !== undefined
 }
 
 function emitBundleAnalysis(run: BuildRun, built: BuiltOutput, clientDir: string, prerenderBaseDir: string | undefined): void {
-  const { options, assetPrefix } = run
-  if (!wantsBundleAnalysis(options))
+  const { options, assetPrefix, budget } = run
+  if (!wantsBundleAnalysis(run))
     return
   const report = analyzeBundleWeights(built.manifest, clientDir, assetPrefix, built.metafile, built.analyzeOrigins, [built.outPublicDir, run.publicDir], prerenderBaseDir)
   options.onAnalyze?.(report)
@@ -551,8 +575,10 @@ function emitBundleAnalysis(run: BuildRun, built: BuiltOutput, clientDir: string
     console.log(formatBundleReportJson(report))
   else if (options.analyze === true)
     console.log(formatBundleReport(report))
-  if (options.maxJs !== undefined)
-    checkJsBudget(report, options.maxJs)
+  if (budget.js !== undefined)
+    checkJsBudget(report, budget.js, budget.jsSource)
+  if (budget.firstLoad !== undefined)
+    checkFirstLoadBudget(report, budget.firstLoad)
 }
 
 /** Prerenders, runs the plugins' after-prerender hooks, exports or carries the previous build's dropped files, compiles, then swaps the stage in. */

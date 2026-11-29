@@ -2,6 +2,7 @@
 
 import type { JSXElement, Node, Program } from 'oxc-parser'
 import type { ModuleAnalysis } from './analyze'
+import type { EcoJsxRule } from './compliance-eco'
 import type { RgaaJsxRule, RgaaScope } from './compliance-rgaa'
 import type { CompilerWarning } from './mistakes'
 import { existsSync, readFileSync } from 'node:fs'
@@ -23,11 +24,14 @@ import {
   staticStringValueOf,
 } from './compliance-rgaa'
 import { STATEMENT_PLACEHOLDER } from '../a11y/declaration'
+import { checkEcoElement, ECO_JSX_RULES, largePublicFileWarnings } from './compliance-eco'
 import { CSS_IMPORT_RE, CSS_URL_RE, parseOrigin, thirdPartyLoads, thirdPartyOrigin } from './compliance-urls'
 import { formatDiagnostic, formatLoc, getLineStarts, isComponentTag, jsxTagName, lineIndexAtOffset, unwrapTsExpr } from './shared'
 
 export type ComplianceRule =
   | RgaaJsxRule
+  | EcoJsxRule
+  | 'rgesn/large-public-file'
   | 'rgpd/third-party-url'
   | 'rgpd/consent-retention'
   | 'rgpd/privacy-notice'
@@ -52,6 +56,8 @@ export interface ComplianceConfig {
 
 const COMPLIANCE_RULES = new Set<ComplianceRule>([
   ...RGAA_JSX_RULES,
+  ...ECO_JSX_RULES,
+  'rgesn/large-public-file',
   'rgpd/third-party-url',
   'rgpd/consent-retention',
   'rgpd/privacy-notice',
@@ -272,7 +278,7 @@ export function checkCompliance(
   resolveTag: (tag: string) => string | undefined,
 ): void {
   const ignores = parsePrunelleIgnores(code)
-  const isIgnored = (rule: RgaaJsxRule, elementStart: number, attrStart?: number): boolean =>
+  const isIgnored = (rule: RgaaJsxRule | EcoJsxRule, elementStart: number, attrStart?: number): boolean =>
     isIgnoredAt(ignores, rule, elementStart) || (attrStart !== undefined && isIgnoredAt(ignores, rule, attrStart))
 
   const visitChildren = (node: Node, ancestors: AncestorState, scope: RgaaScope, labelTargets: ReadonlySet<string>): void => {
@@ -363,6 +369,7 @@ export function checkCompliance(
         }
         else {
           checkRgaaElement(node, tag, ctx)
+          checkEcoElement(node, tag, ctx)
           if (ancestors.consentGateDepth === 0)
             checkThirdPartyElement(node, tag, filename, ignores, warnings)
         }
@@ -557,6 +564,7 @@ export function collectProjectComplianceWarnings(input: ProjectComplianceInput):
   warnings.push(...checkRouteCompliance(pagePaths, compliance))
   if (pagePaths.length > 0 && lang === undefined && langFromPlugin !== true && !isRuleIgnored('rgaa/document-lang', compliance))
     warnings.push(formatDiagnostic('prunelle.config.ts:1:1', '[rgaa/document-lang] No lang in prunelle.config.ts, so every page says <html lang="en"> and @prunellejs/ui speaks English: set lang: \'fr\' (or the language your pages are written in).', 'warning'))
+  warnings.push(...largePublicFileWarnings(root, isRuleIgnored('rgesn/large-public-file', compliance)))
   if (!isRuleIgnored('rgpd/privacy-notice', compliance) && !pagePaths.some(p => matchesNoticePath(p, compliance?.privacyNotice, DEFAULT_PRIVACY_PATHS)))
     warnings.push(...privacyNoticeWarnings(root, srcFiles.filter(file => file.endsWith('.tsx')), compliance?.privacyNotice))
   return warnings

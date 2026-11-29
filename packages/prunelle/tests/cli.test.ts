@@ -2,6 +2,7 @@
 
 import type { BundleReport } from '../src/build/report'
 import { describe, expect, spyOn, test } from 'bun:test'
+import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -309,6 +310,52 @@ describe('prunelle build names the islands behind each route\'s JS (#3585)', () 
     }
     finally {
       log.mockRestore()
+      err.mockRestore()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('#121 budget in prunelle.config.ts fails a route over budget.js or budget.firstLoad, and --max-js overrides budget.js', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'prunelle-121-budget-'))
+    const io = { cwd: dir }
+    const errs: string[] = []
+    const err = spyOn(process.stderr, 'write').mockImplementation((text: string | Uint8Array) => { errs.push(String(text)); return true })
+    const withBudget = (budget: string) => writeFileSync(join(dir, 'prunelle.config.ts'), `export default { lang: 'en', budget: ${budget} }\n`)
+    try {
+      for (const [file, text] of Object.entries(app)) {
+        mkdirSync(join(dir, file, '..'), { recursive: true })
+        writeFileSync(join(dir, file), text)
+      }
+      mkdirSync(join(dir, 'node_modules/@prunellejs'), { recursive: true })
+      symlinkSync(PRUNELLE_PKG_DIR, join(dir, 'node_modules/prunelle'), 'dir')
+
+      withBudget(`{ js: 1000 }`)
+      expect(await runCli(['build'], io)).toBe(1)
+      expect(errs.join('')).toMatch(/prunelle build: eager JS over budget\.js 0\.98 KB \(gzip\) on one route:\n {2}\/ ships \d+\.\d\d KB of eager JS: Clicker .*\nDefer an island .* or raise budget\.js\./)
+      errs.length = 0
+      expect(await runCli(['build', '--max-js', '100KB'], io)).toBe(0)
+
+      withBudget(`{ js: '100kb', firstLoad: 1000 }`)
+      expect(await runCli(['build'], io)).toBe(1)
+      expect(errs.join('')).toMatch(/prunelle build: first load over budget\.firstLoad 0\.98 KB \(brotli\) on one route:\n {2}\/ downloads \d+\.\d\d KB on a first visit\nResize/)
+      errs.length = 0
+      withBudget(`{ firstLoad: '500kb' }`)
+      expect(await runCli(['build'], io)).toBe(0)
+
+      writeFileSync(join(dir, 'src/routes/photo.tsx'), 'export const prerender = true\nexport default function Photo() { return <img src="/photo.jpg" alt="" width="10" height="10" /> }\n')
+      mkdirSync(join(dir, 'public'), { recursive: true })
+      writeFileSync(join(dir, 'public/photo.jpg'), randomBytes(300_000))
+      withBudget(`{ firstLoad: '100kb' }`)
+      expect(await runCli(['build'], io)).toBe(1)
+      expect(errs.join('')).toMatch(/on one route:\n {2}\/photo downloads 29\d\.\d\d KB on a first visit\n/)
+      errs.length = 0
+      rmSync(join(dir, 'src/routes/photo.tsx'))
+
+      withBudget(`{ firstLoad: 'lots' }`)
+      expect(await runCli(['build'], io)).toBe(1)
+      expect(errs.join('')).toContain('prunelle build: budget.firstLoad in prunelle.config.ts is "lots", not a size: give bytes or KB, e.g. \'500kb\'.')
+    }
+    finally {
       err.mockRestore()
       rmSync(dir, { recursive: true, force: true })
     }
