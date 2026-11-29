@@ -272,13 +272,19 @@ export function checkJsBudget(report: BundleReport, maxBytes: number, source = '
 }
 
 /** What a route's first visit downloads: its stylesheets, scripts and fonts, or, on a prerendered page, the heaviest page with its HTML and images. */
-export const routeFirstLoad = (r: RouteBundleMetrics): number => Math.max(r.firstLoad, r.ecoIndex?.weightBytes ?? 0)
+export const routeFirstLoad = (r: RouteBundleMetrics): number => Math.max(r.firstLoad, r.ecoIndex?.weightBytes ?? 0, r.ecoIndex?.heaviest?.bytes ?? 0)
 
 /** Throws naming each route whose first load, brotli, is over `budget.firstLoad`. */
 export function checkFirstLoadBudget(report: BundleReport, maxBytes: number): void {
   const over = report.routes.filter(r => routeFirstLoad(r) > maxBytes)
   if (over.length === 0)
     return
-  const lines = over.map(r => `  ${r.ecoIndex?.url ?? r.path} downloads ${kb(routeFirstLoad(r))} on a first visit`)
+  const lines = over.map((r) => {
+    const bytes = routeFirstLoad(r)
+    const target = r.ecoIndex?.heaviest !== undefined && r.ecoIndex.heaviest.bytes >= r.firstLoad
+      ? r.ecoIndex.heaviest.url
+      : r.ecoIndex?.url ?? r.path
+    return `  ${target} downloads ${kb(bytes)} on a first visit`
+  })
   throw new Error(`prunelle build: first load over budget.firstLoad ${kb(maxBytes)} (brotli) on ${routeCount(over.length)}:\n${lines.join('\n')}\nResize or compress the heaviest images with @prunellejs/images, subset the fonts, defer islands, or raise budget.firstLoad in prunelle.config.ts.`)
 }

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import type { BuildManifest } from '../src/build/manifest'
 import { computeEcoIndex, countDomElements } from '../src/build/ecoindex'
 import { build } from '../src/build/index'
-import { analyzeBundleWeights, formatBundleReport, formatBundleReportJson } from '../src/build/report'
+import { analyzeBundleWeights, checkFirstLoadBudget, formatBundleReport, formatBundleReportJson, routeFirstLoad } from '../src/build/report'
 
 const tempDirs: string[] = []
 function makeTemp(prefix: string): string {
@@ -275,5 +275,58 @@ describe('analyzeBundleWeights & bundle reports with EcoIndex (#17)', () => {
     expect(post.ecoIndex?.url).toBe('/posts/b')
     expect(post.ecoIndex!.dom).toBeGreaterThan(240)
     expect(post.ecoIndex!.score).toBeLessThan(home.ecoIndex!.score)
+  })
+
+  it('#207 enforces budget.firstLoad against the heaviest prerendered page even when another sibling has a worse EcoIndex', () => {
+    const dir = makeTemp('prunelle-207-firstload-')
+    const clientDir = join(dir, 'client')
+    const publicDir = join(dir, 'public')
+    const prerenderDir = join(dir, 'prerendered')
+    mkdirSync(clientDir, { recursive: true })
+    mkdirSync(publicDir, { recursive: true })
+    mkdirSync(join(prerenderDir, 'posts/text-heavy'), { recursive: true })
+    mkdirSync(join(prerenderDir, 'posts/photo'), { recursive: true })
+
+    writeFileSync(join(clientDir, 'app.css'), 'body{margin:0}')
+    writeFileSync(join(publicDir, 'hero.png'), new Uint8Array(600 * 1024).fill(7))
+
+    // Large DOM, tiny bytes -> worse EcoIndex score
+    const manyItems = Array.from({ length: 500 }, (_, i) => `<li><span>Row ${i}</span></li>`).join('')
+    const textHeavyHtml = `<!DOCTYPE html><html><head><link rel="stylesheet" href="/_pru/app.css"></head><body><ul>${manyItems}</ul></body></html>`
+    // Small DOM, 600 KB image -> better EcoIndex score, much heavier transfer
+    const photoHtml = '<!DOCTYPE html><html><head><link rel="stylesheet" href="/_pru/app.css"></head><body><main><img src="/hero.png" alt="Hero"></main></body></html>'
+
+    writeFileSync(join(prerenderDir, 'posts/text-heavy/index.html'), textHeavyHtml)
+    writeFileSync(join(prerenderDir, 'posts/photo/index.html'), photoHtml)
+
+    const manifest: BuildManifest = {
+      runtimeScript: undefined,
+      styles: ['/_pru/app.css'],
+      routes: [
+        {
+          path: '/posts/:slug',
+          file: 'server/posts/[slug].js',
+          layouts: [],
+          middlewares: [],
+          islandChunks: [],
+          styles: ['/_pru/app.css'],
+          prerender: true,
+          prerendered: {
+            '/posts/text-heavy': 'prerendered/posts/text-heavy/index.html',
+            '/posts/photo': 'prerendered/posts/photo/index.html',
+          },
+        },
+      ],
+      actions: [],
+      islands: {},
+      assets: ['app.css'],
+      publicFiles: ['hero.png'],
+    }
+
+    const report = analyzeBundleWeights(manifest, clientDir, '/_pru', undefined, undefined, [publicDir], dir)
+    const posts = report.routes[0]!
+    expect(posts.ecoIndex!.url).toBe('/posts/text-heavy')
+    expect(routeFirstLoad(posts)).toBeGreaterThan(600 * 1024)
+    expect(() => checkFirstLoadBudget(report, 100 * 1024)).toThrow(/\/posts\/photo downloads 600\.\d+ KB on a first visit/)
   })
 })

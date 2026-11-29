@@ -26,6 +26,8 @@ export interface RouteEcoIndex {
   /** Third-party requests, counted in `requests` but not in `weightBytes`. */
   external?: number | undefined
   url?: string | undefined
+  /** Heaviest prerendered URL when a sibling page weighs more than the lowest-EcoIndex page. */
+  heaviest?: { bytes: number, url: string } | undefined
 }
 
 // The EcoIndex as computed by its reference implementation, cnumr/ecoindex_python at 8833bb3 (components/ecoindex/compute/ecoindex.py, data/quantiles.py, data/grades.py): 20-quantile tables of DOM elements, HTTP requests and transfer size in KB of 1000.
@@ -200,8 +202,9 @@ export function measureRouteEcoIndex(route: RouteManifestEntry, options: { prere
   if (route.prerendered === undefined)
     return undefined
   const entries = Object.entries(route.prerendered).sort(([a], [b]) => a.localeCompare(b))
-  let worst: Omit<RouteEcoIndex, 'url'> | undefined
+  let worst: Omit<RouteEcoIndex, 'url' | 'heaviest'> | undefined
   let worstUrl: string | undefined
+  let heaviest: { bytes: number, url: string } | undefined
   let measured = 0
 
   for (const [url, relFile] of entries) {
@@ -222,9 +225,14 @@ export function measureRouteEcoIndex(route: RouteManifestEntry, options: { prere
       worst = eco
       worstUrl = url
     }
+    if (heaviest === undefined || load.total > heaviest.bytes)
+      heaviest = { bytes: load.total, url }
   }
 
   if (worst === undefined || worstUrl === undefined)
     return undefined
-  return measured > 1 || worstUrl !== route.path ? { ...worst, url: worstUrl } : worst
+  const result: RouteEcoIndex = measured > 1 || worstUrl !== route.path ? { ...worst, url: worstUrl } : { ...worst }
+  if (heaviest !== undefined && heaviest.bytes > worst.weightBytes)
+    result.heaviest = heaviest
+  return result
 }
