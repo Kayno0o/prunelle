@@ -14,7 +14,7 @@ prunelle build
 PORT=3000 prunelle start
 ```
 
-Serves dynamic SSR routes, streaming `<Suspense>`, server actions, API routes, prerendered pages, and immutable `/_pru/*` client assets directly from `Bun.serve()`.
+Serves dynamic SSR routes, streaming `<Suspense>`, server actions, API routes, prerendered pages, and immutable `/_pru/*` client assets directly from `Bun.serve()`. Prerendered pages go out with `Cache-Control: no-cache` and an ETag, so a browser or proxy keeps them and gets a `304` while they have not changed.
 
 `prunelle build` precompresses hashed assets, `public/` files, and prerendered pages (`>= 256` bytes) into `.br` (quality 11, content-cached in `.prunelle-cache/` for 7 days so repeat builds only compress changed files) and `.gz` sidecars, keeping each only when smaller. The server streams those sidecars directly and compresses dynamic or streamed `<Suspense>` responses on the fly (zstd or gzip). Pre-existing `.br`/`.gz` files in `public/` are preserved as-is.
 

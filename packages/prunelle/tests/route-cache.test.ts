@@ -12,7 +12,7 @@ import { formatInspectReport, inspectProject } from '../src/cli/inspect'
 import { ACTION_ERROR_COOKIE } from '../src/server/action'
 import { CompressionCache } from '../src/server/compress'
 import { createServer } from '../src/server/index'
-import { buildRouteCacheSpec, formatCacheSpec, parseCacheDuration, RouteCache } from '../src/server/route-cache'
+import { buildRouteCacheSpec, formatCacheSpec, parseCacheDuration, RouteCache, routeCacheKey } from '../src/server/route-cache'
 
 const REPO_ROOT = resolve(import.meta.dir, '../../..')
 const CLI = resolve(import.meta.dir, '../src/cli/index.ts')
@@ -552,5 +552,67 @@ describe('#6 static cacheability inspection and autoPrerender / --auto-prerender
     expect(mByPath.get('/cached')?.prerender).toBe(false)
     expect(mByPath.get('/cached')?.cache?.maxAgeMs).toBe(1_800_000)
     expect(mByPath.get('/no-pre')?.prerender).toBe(false)
+  })
+})
+
+describe('#124 a revisit revalidates instead of downloading the page again, and tracking parameters share the cache', () => {
+  it('serves a prerendered page with no-cache and an ETag, and answers 304 when it matches', async () => {
+    const dir = makeApp('prunelle-124-pre-', {
+      'src/routes/index.tsx': 'export const prerender = true\nexport default function Home() { return <main><h1>Home</h1></main> }\n',
+    })
+    await build({ root: dir, minify: false })
+    const app = await createServer({ root: dir })
+    try {
+      const first = await app.handle(new Request('http://localhost/'))
+      expect(first.headers.get('cache-control')).toBe('no-cache')
+      const etag = first.headers.get('etag')!
+      expect(etag).toMatch(/^(?:W\/)?".+"$/)
+      const again = await app.handle(new Request('http://localhost/', { headers: { 'if-none-match': etag } }))
+      expect(again.status).toBe(304)
+    }
+    finally {
+      await app.dispose?.()
+    }
+  })
+
+  it('gives a cached route an ETag on miss and hit, answers 304 on a match, and keys utm and click ids out', async () => {
+    const dir = makeApp('prunelle-124-cache-', {
+      'src/counter.ts': 'export let renders = 0\nexport function bump() { return ++renders }\n',
+      'src/routes/index.tsx': [
+        'import { bump } from \'../counter\'',
+        'export const cache = { maxAge: \'1h\' }',
+        'export default function Home() {',
+        '  return <main><h1>Render {bump()}</h1></main>',
+        '}',
+      ].join('\n'),
+    })
+    await build({ root: dir, minify: false })
+    const app = await createServer({ root: dir })
+    try {
+      const miss = await app.handle(new Request('http://localhost/'))
+      const etag = miss.headers.get('etag')!
+      expect(etag).toMatch(/^W\/".+"$/)
+      const hit = await app.handle(new Request('http://localhost/?utm_source=a'))
+      expect(hit.headers.get('age')).toBe('0')
+      expect(hit.headers.get('etag')).toBe(etag)
+      expect(await hit.text()).toContain('Render 1')
+      const matched = await app.handle(new Request('http://localhost/?utm_source=b&gclid=1', { headers: { 'if-none-match': etag } }))
+      expect(matched.status).toBe(304)
+      expect(await matched.text()).toBe('')
+      const other = await app.handle(new Request('http://localhost/', { headers: { 'if-none-match': 'W/"other"' } }))
+      expect(other.status).toBe(200)
+      expect(await (await app.handle(new Request('http://localhost/?page=2'))).text()).toContain('Render 2')
+    }
+    finally {
+      await app.dispose?.()
+    }
+  })
+
+  it('drops utm_* and click ids from the key and keeps every other parameter in order', () => {
+    expect(routeCacheKey(new URL('https://a.example/p?utm_source=x&utm_medium=y'))).toBe('a.example/p')
+    expect(routeCacheKey(new URL('https://a.example/p?page=2&utm_medium=x&gclid=1&fbclid=2&msclkid=3&q=b'))).toBe('a.example/p?page=2&q=b')
+    expect(routeCacheKey(new URL('https://a.example/p?utmost=1'))).toBe('a.example/p?utmost=1')
+    expect(routeCacheKey(new URL('https://a.example/p?utm_source=x&utmost=1'))).toBe('a.example/p?utmost=1')
+    expect(routeCacheKey(new URL('https://a.example/p'))).toBe('a.example/p')
   })
 })

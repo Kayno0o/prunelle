@@ -413,7 +413,8 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
     const collected = files.collectPrerendered(manifest.routes, {
       prerendered, prerenderedFiles, prerenderedEtags,
       // The route's region script is what sends `x-pru-region`, so a page without one never varies on it.
-      htmlHeaders: (route, urlPath) => withRegionVary(htmlHeaders(route.islandChunks.length > 0, false, false, route.prerenderedStyleHashes?.[urlPath]), route.usesRegion === true),
+      // no-cache, not public: an app middleware may gate the page, and its ETag still spares a revisit the download.
+      htmlHeaders: (route, urlPath) => ({ 'cache-control': 'no-cache', ...withRegionVary(htmlHeaders(route.islandChunks.length > 0, false, false, route.prerenderedStyleHashes?.[urlPath]), route.usesRegion === true) }),
       isFast: nativePrerenderedCheck({ site, rewrites: pluginHost.rewrites, pluginRouter, router, actions, middlewaresForPaths, trustProxy, consent }),
     })
     fastPrerenderedMap = collected.fast

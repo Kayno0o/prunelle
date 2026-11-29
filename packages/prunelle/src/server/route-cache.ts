@@ -3,6 +3,7 @@
 import type { CompressionCache, CompressionEncoding } from './compress'
 import { ACTION_ERROR_COOKIE } from './action'
 import { markCompressionHandled, mergeVaryValue, pickEncoding } from './compress'
+import { etagMatches } from './http'
 import { hasRegionHeader } from './region'
 
 export interface RouteCacheSpec {
@@ -37,6 +38,8 @@ export interface CachedRouteEntry {
   freshUntil: number
   staleUntil: number
   spec: RouteCacheSpec
+  /** Weak validator of `html`, so a revisit can get a 304. */
+  etag: string
   compressed: Partial<Record<CompressionEncoding, Uint8Array<ArrayBuffer> | null>>
 }
 
@@ -49,6 +52,9 @@ const DEFAULT_MAX_BYTES = 32 * 1024 * 1024
 const DEFAULT_FAILURE_COOLDOWN_MS = 5_000
 const MIN_COMPRESS_BYTES = 256
 const DURATION_RE = /^(\d+(?:\.\d+)?)\s*(ms|s|m|h|d)$/i
+// Campaign and click identifiers: they change who is counted, never what the page shows.
+const TRACKING_PARAM_RE = /^(?:utm_.+|gclid|gbraid|wbraid|dclid|fbclid|msclkid|mc_cid|mc_eid)$/
+const TRACKING_SEARCH_RE = /[?&](?:utm_|gclid=|gbraid=|wbraid=|dclid=|fbclid=|msclkid=|mc_cid=|mc_eid=)/
 
 const UNIT_MS: Record<string, number> = {
   ms: 1,
@@ -122,9 +128,16 @@ export function withCacheControl(headers: Record<string, string>, cacheControl: 
   return { ...headers, 'cache-control': cacheControl }
 }
 
-/** Builds a host-scoped cache key so multi-domain deployments never poison one host from another. */
+/** Builds a host-scoped cache key so multi-domain deployments never poison one host from another; tracking parameters are left out, so a campaign link reuses the page. */
 export function routeCacheKey(url: URL): string {
-  return `${url.host}${url.pathname}${url.search}`
+  if (!TRACKING_SEARCH_RE.test(url.search))
+    return `${url.host}${url.pathname}${url.search}`
+  const kept = [...url.searchParams].filter(([name]) => !TRACKING_PARAM_RE.test(name))
+  return `${url.host}${url.pathname}${kept.length === 0 ? '' : `?${new URLSearchParams(kept)}`}`
+}
+
+function weakEtagOf(html: string): string {
+  return `W/"${Bun.hash(html).toString(36)}"`
 }
 
 /** Whether a request is eligible to read from or populate the shared route cache. */
@@ -242,6 +255,7 @@ export class RouteCache {
       freshUntil: now + spec.maxAgeMs,
       staleUntil: now + spec.maxAgeMs + spec.swrMs,
       spec,
+      etag: weakEtagOf(html),
       compressed: {},
     }
     this.#map.set(key, entry)
@@ -325,11 +339,13 @@ export class RouteCache {
     age?: string,
     serverTiming?: string,
   ): Response {
-    const headers: Record<string, string> = { ...baseHeaders, 'x-request-id': requestId }
+    const headers: Record<string, string> = { ...baseHeaders, 'x-request-id': requestId, 'etag': entry?.etag ?? weakEtagOf(html) }
     if (age !== undefined)
       headers.age = age
     if (serverTiming !== undefined)
       headers['server-timing'] = serverTiming
+    if (etagMatches(request.headers.get('if-none-match'), headers.etag!))
+      return markCompressionHandled(new Response(null, { status: 304, headers }))
 
     if (compressCache !== undefined) {
       headers.vary = mergeVaryValue(headers.vary, 'Accept-Encoding')
