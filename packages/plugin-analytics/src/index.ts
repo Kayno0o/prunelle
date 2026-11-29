@@ -13,6 +13,13 @@ import { definePlugin } from 'prunelle/config'
 import { escAttr, safeRedirect } from 'prunelle/server'
 import { resolveConsentCategory } from './consent'
 import {
+  buildViewBeaconScript,
+  scriptCspHash,
+  withPrerenderBeacon,
+  withVaryPurpose,
+  withViewHeader,
+} from './prerender'
+import {
   etagMatches,
   parseEventPayload,
   parseSameOriginCandidate,
@@ -63,7 +70,6 @@ export const DEFAULT_VIEW_ENDPOINT = '/_pru/analytics/view'
 export const DEFAULT_MAX_PENDING = 64
 export const DEFAULT_RATE_LIMIT: RateLimit<RequestContext> = { max: 60, windowMs: 60_000 }
 
-const VIEW_HEADER = 'x-pru-view'
 export const DEFAULT_OPT_OUT_ENDPOINT = '/_pru/analytics/opt-out'
 /** The essential cookie that marks a visitor who opted out of being counted. */
 export const OPT_OUT_COOKIE = 'pru_no_count'
@@ -162,28 +168,21 @@ function createPageviewMiddleware(
   site: string | undefined,
   dispatch: DispatchFn,
 ): Middleware {
+  const beaconScript = cfg.viewEndpoint === false ? undefined : buildViewBeaconScript(cfg.viewEndpoint)
+  const beaconHash = beaconScript === undefined ? undefined : scriptCspHash(beaconScript)
   return async (ctx, next) => {
     const res = await next()
     if (ctx.request.method !== 'GET' || isInternalPath(ctx.url.pathname) || !isHtmlSuccessResponse(res) || !isCountable(cfg, ctx))
       return res
     if (!isPrefetchRequest(ctx.request)) {
       countPageview(cfg, site, dispatch, ctx, res.status)
-      return res
+      return cfg.viewEndpoint === false ? res : withVaryPurpose(res)
     }
-    return cfg.viewEndpoint === false ? res : withView(res, cfg.viewEndpoint)
-  }
-}
-
-// A page the visitor opens from the spa prefetch cache makes no request: the header tells spa where to post it.
-function withView(res: Response, endpoint: string): Response {
-  try {
-    res.headers.set(VIEW_HEADER, endpoint)
-    return res
-  }
-  catch {
-    const headers = new Headers(res.headers)
-    headers.set(VIEW_HEADER, endpoint)
-    return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
+    if (cfg.viewEndpoint === false)
+      return res
+    if (ctx.request.headers.has('x-pru-spa') || ctx.request.headers.has('x-pru-region'))
+      return withViewHeader(res, cfg.viewEndpoint)
+    return withPrerenderBeacon(res, cfg.viewEndpoint, beaconScript!, beaconHash!)
   }
 }
 

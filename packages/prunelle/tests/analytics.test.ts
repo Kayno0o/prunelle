@@ -1208,3 +1208,202 @@ describe('#277 consent by host, opt-out, coarse user agent and event props allow
     }
   })
 })
+
+describe('#256 browser prerender activation beacon and Vary: Purpose', () => {
+  const FIREFOX = 'Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/128.0'
+  const hash = (text: string): string => `'sha256-${new Bun.CryptoHasher('sha256').update(text).digest('base64')}'`
+
+  function varyTokens(res: Response): string[] {
+    return (res.headers.get('vary') ?? '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean)
+  }
+
+  function extractInlineBeaconScript(html: string): string | undefined {
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]!)
+    return scripts.find(s => s.includes('sendBeacon'))
+  }
+
+  test('counts a speculation-rules prerender once upon activation, with CSP hash and 0 B JS on plain visits', async () => {
+    const views: AnalyticsPageview[] = []
+    const app = await testApp({
+      root: makeBasicApp('prunelle-analytics-256-'),
+      site: 'https://example.com',
+      plugins: [
+        analytics({
+          provider: custom({ requiresConsent: false, sendPageview: (pv) => { views.push(pv) } }),
+          secret: 'prerender-secret',
+        }),
+      ],
+    })
+    try {
+      // Plain visit: counted immediately, 0 B JS from analytics, carries Vary: Purpose + Sec-Purpose.
+      const plain = await app.get('/about', { 'user-agent': FIREFOX })
+      const plainHtml = await plain.text()
+      expect(plain.status).toBe(200)
+      expect(views).toHaveLength(1)
+      expect(plain.headers.get('x-pru-view')).toBeNull()
+      expect(extractInlineBeaconScript(plainHtml)).toBeUndefined()
+      expect(varyTokens(plain)).toContain('purpose')
+      expect(varyTokens(plain)).toContain('sec-purpose')
+
+      // Speculation-rules prerender: NOT counted yet, injects tiny activation script allowed by CSP hash.
+      const pre = await app.get('/about', { 'user-agent': FIREFOX, 'sec-purpose': 'prefetch;prerender' })
+      const preHtml = await pre.text()
+      expect(pre.status).toBe(200)
+      expect(views).toHaveLength(1)
+      expect(pre.headers.get('x-pru-view')).toBe('/_pru/analytics/view')
+      expect(varyTokens(pre)).toContain('purpose')
+      expect(varyTokens(pre)).toContain('sec-purpose')
+
+      const script = extractInlineBeaconScript(preHtml)
+      expect(script).toBeDefined()
+      expect(pre.headers.get('content-security-policy')).toContain(hash(script!))
+
+      // Run script while document.prerendering === true -> no beacon yet; activate -> counted once!
+      const beacons: Array<{ url: string, body: string }> = []
+      const listeners: Array<() => void> = []
+      let prerendering = true
+      const fakeDoc = {
+        get prerendering() { return prerendering },
+        addEventListener(type: string, fn: () => void, opts?: { once?: boolean }) {
+          if (type === 'prerenderingchange') {
+            let called = false
+            listeners.push(() => {
+              if (opts?.once && called)
+                return
+              called = true
+              fn()
+            })
+          }
+        },
+      }
+      const fakeNav = {
+        sendBeacon(url: string, body: string) {
+          beacons.push({ url, body })
+          return true
+        },
+      }
+      const fakeLoc = { pathname: '/about', search: '?ref=home' }
+      // eslint-disable-next-line no-new-func
+      new Function('document', 'navigator', 'location', script!)(fakeDoc, fakeNav, fakeLoc)
+
+      expect(beacons).toHaveLength(0)
+      expect(views).toHaveLength(1)
+
+      // Activate prerender -> fires once, even if event dispatched twice.
+      prerendering = false
+      for (const fn of listeners)
+        fn()
+      for (const fn of listeners)
+        fn()
+      expect(beacons).toEqual([{ url: '/_pru/analytics/view', body: '/about?ref=home' }])
+
+      // Deliver beacon to server -> counted once!
+      const beaconRes = await app.fetch(new Request(`http://localhost${beacons[0]!.url}`, {
+        method: 'POST',
+        headers: { 'origin': 'http://localhost', 'user-agent': FIREFOX, 'referer': 'https://example.com/' },
+        body: beacons[0]!.body,
+      }))
+      expect(beaconRes.status).toBe(204)
+      expect(views).toHaveLength(2)
+      expect(views[1]!.path).toBe('/about')
+      expect(views[1]!.visitorId).toBe(views[0]!.visitorId)
+    }
+    finally {
+      await app.app.dispose?.()
+    }
+  })
+
+  test('counts a browser speculation-rules prefetch when opened, keeps spa prefetch script-free, and omits Vary: Purpose when viewEndpoint: false', async () => {
+    const views: AnalyticsPageview[] = []
+    const app = await testApp({
+      root: makeBasicApp('prunelle-analytics-256-prefetch-'),
+      site: 'https://example.com',
+      plugins: [
+        analytics({
+          provider: custom({ requiresConsent: false, sendPageview: (pv) => { views.push(pv) } }),
+        }),
+      ],
+    })
+    try {
+      // Browser Sec-Purpose: prefetch -> script sends immediately once the cached HTML opens (document.prerendering is false).
+      const prefetched = await app.get('/about', { 'user-agent': FIREFOX, 'sec-purpose': 'prefetch' })
+      expect(views).toHaveLength(0)
+      expect(varyTokens(prefetched)).toContain('purpose')
+      expect(varyTokens(prefetched)).toContain('sec-purpose')
+      const script = extractInlineBeaconScript(await prefetched.text())
+      expect(script).toBeDefined()
+
+      const beacons: Array<{ url: string, body: string }> = []
+      // eslint-disable-next-line no-new-func
+      new Function('document', 'navigator', 'location', script!)(
+        { prerendering: false, addEventListener() {} },
+        { sendBeacon(url: string, body: string) { beacons.push({ url, body }); return true } },
+        { pathname: '/about', search: '' },
+      )
+      expect(beacons).toEqual([{ url: '/_pru/analytics/view', body: '/about' }])
+
+      // @prunellejs/spa prefetch gets x-pru-view + Vary without injecting the inline script.
+      const spaPrefetch = await app.get('/about', { 'user-agent': FIREFOX, 'purpose': 'prefetch', 'x-pru-spa': '1' })
+      expect(spaPrefetch.headers.get('x-pru-view')).toBe('/_pru/analytics/view')
+      expect(varyTokens(spaPrefetch)).toContain('purpose')
+      expect(varyTokens(spaPrefetch)).toContain('sec-purpose')
+      expect(extractInlineBeaconScript(await spaPrefetch.text())).toBeUndefined()
+    }
+    finally {
+      await app.app.dispose?.()
+    }
+
+    // viewEndpoint: false -> no Vary: Purpose and no injected script.
+    const disabled = await testApp({
+      root: makeBasicApp('prunelle-analytics-256-off-'),
+      plugins: [
+        analytics({
+          provider: custom({ requiresConsent: false, sendPageview() {} }),
+          viewEndpoint: false,
+        }),
+      ],
+    })
+    try {
+      const plain = await disabled.get('/about', { 'user-agent': FIREFOX })
+      expect(varyTokens(plain)).not.toContain('purpose')
+      expect(varyTokens(plain)).not.toContain('sec-purpose')
+      const pre = await disabled.get('/about', { 'user-agent': FIREFOX, 'sec-purpose': 'prefetch;prerender' })
+      expect(extractInlineBeaconScript(await pre.text())).toBeUndefined()
+    }
+    finally {
+      await disabled.app.dispose?.()
+    }
+  })
+
+  test('injects the prerender beacon cleanly on a gzip-compressed prerendered HTML page', async () => {
+    const dir = makeBasicApp('prunelle-analytics-256-gzip-')
+    writeFileSync(join(dir, 'src/routes/long.tsx'), `
+      export const prerender = true
+      export default function LongPage() {
+        return <main><h1>Long</h1><p>${'Prerendered content for gzip compression. '.repeat(40)}</p></main>
+      }
+    `)
+    const views: AnalyticsPageview[] = []
+    const plugin = analytics({
+      provider: custom({ requiresConsent: false, sendPageview: (pv) => { views.push(pv) } }),
+    })
+    const app = await testApp({ root: dir, plugins: [plugin] })
+    try {
+      const pre = await app.get('/long', { 'user-agent': FIREFOX, 'sec-purpose': 'prefetch;prerender', 'accept-encoding': 'gzip' })
+      expect(pre.status).toBe(200)
+      expect(views).toHaveLength(0)
+      expect(varyTokens(pre)).toContain('purpose')
+      expect(varyTokens(pre)).toContain('sec-purpose')
+      const enc = pre.headers.get('content-encoding')
+      const html = enc === 'gzip'
+        ? new TextDecoder().decode(Bun.gunzipSync(new Uint8Array(await pre.arrayBuffer())))
+        : await pre.text()
+      const script = extractInlineBeaconScript(html)
+      expect(script).toBeDefined()
+      expect(pre.headers.get('content-security-policy')).toContain(hash(script!))
+    }
+    finally {
+      await app.app.dispose?.()
+    }
+  })
+})
