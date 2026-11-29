@@ -429,7 +429,7 @@ describe('#62.5 compliance updates (RGPD media/links, RGAA img-alt/map-id/scoped
   test('rgaa/form-label scopes labelTargets per component and rgaa/nested-control resets on callbacks', () => {
     expect(rulesOf(`
       export function A() { return <label for="email">Email</label> }
-      export function B() { return <input id="email" type="email" /> }
+      export function B() { return <input id="email" type="email" autocomplete="email" /> }
     `)).toEqual(['rgaa/form-label'])
 
     expect(rulesOf(`
