@@ -45,20 +45,7 @@ jobs:
       - name: Install project deps
         run: bun install --silent --frozen-lockfile
 
-      - name: Install Chromium & ImageMagick
-        run: |
-          apk add --no-cache chromium ttf-freefont imagemagick imagemagick-webp imagemagick-heic imagemagick-svg
-          echo "BUN_CHROME_PATH=$(command -v chromium || command -v chromium-browser)" >> "$GITHUB_ENV"
-
-      - name: Verify (typecheck, tests & bench-app)
-        run: bun run verify
-
-      - name: Build docs static site
-        run: |
-          cd docs
-          bun install --silent --prefer-offline
-          bun run build
-
+      # No test run here: `just release` waited for test.yml on the parent commit and ran `bun run verify` on this one before pushing the tag.
       - name: Publish to Forgejo npm registry
         run: |
           trap 'rm -f ~/.npmrc' EXIT

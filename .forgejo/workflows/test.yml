@@ -37,9 +37,23 @@ jobs:
       - name: Install jscpd for duplication check
         run: command -v jscpd >/dev/null || bun add -g jscpd || true
 
+      - name: Week of the apk cache
+        id: week
+        run: echo "week=$(date +%G-%V)" >> "$GITHUB_OUTPUT"
+
+      # Keyed by week so a newer Chromium is downloaded once a week, then reused by every run of that week.
+      - name: Cache apk packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: /tmp/apk-cache
+          key: apk-${{ runner.os }}-${{ steps.week.outputs.week }}
+          restore-keys: apk-${{ runner.os }}-
+
       - name: Install Chromium & ImageMagick
         run: |
-          apk add --no-cache chromium ttf-freefont imagemagick imagemagick-webp imagemagick-heic imagemagick-svg
+          mkdir -p /tmp/apk-cache
+          apk add --cache-dir /tmp/apk-cache chromium ttf-freefont imagemagick imagemagick-webp imagemagick-heic imagemagick-svg
+          apk cache --cache-dir /tmp/apk-cache clean
           echo "BUN_CHROME_PATH=$(command -v chromium || command -v chromium-browser)" >> "$GITHUB_ENV"
 
       - name: Verify (typecheck, tests & bench-app)
