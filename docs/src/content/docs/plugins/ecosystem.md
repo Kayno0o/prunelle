@@ -173,5 +173,5 @@ export default defineConfig({
 ```
 
 - **Persistent islands**: Add `data-persist="id"` to keep live DOM and state across navigations.
-- **Prefetch & opt-out**: Add `data-pru-prefetch` to prefetch on hover/focus (respects `Save-Data`), or `data-no-spa` for a full page load.
+- **Prefetch & opt-out**: Add `data-pru-prefetch` to prefetch on hover/focus (respects `Save-Data`), or `data-no-spa` for a full page load. A link to a file (a last path segment with an extension other than `.html`) always loads normally, and navigation and prefetch requests send `Accept: text/html`.
 - **Accessibility, styles & scroll**: Updates `<title>`, `<html lang>`, head stylesheets in cascade order, focus (on the `#hash` target, else `<main>`), a polite `aria-live` announcement of each new title, view transitions (respecting reduced motion), and `data-pru-keep-scroll` panels.

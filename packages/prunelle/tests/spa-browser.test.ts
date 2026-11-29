@@ -18,7 +18,16 @@ beforeAll(async () => {
     import { defineConfig } from 'prunelle/config'
     import { regions, spa } from ${JSON.stringify(SPA)}
     const extra = { name: 'extra-sheet', build(ctx) { ctx.addRouteHead('/c', '<link rel="stylesheet" href="' + ctx.emitAsset('extra.css', '.extra { color: red }') + '" media="all" data-extra="1">') } }
-    export default defineConfig({ plugins: [spa(), regions(), extra] })
+    // Endpoints that answer something else than a page, and a count of the requests each one got.
+    const files = { name: 'files', server(api) {
+      const hits = {}
+      const serve = (path, type) => api.route('GET', path, () => { hits[path] = (hits[path] ?? 0) + 1; return new Response('<x/>', { headers: { 'content-type': type, 'content-disposition': 'attachment' } }) })
+      for (const n of ['a', 'b']) serve('/files/' + n + '.pdf', 'application/pdf')
+      for (const n of ['a', 'b']) serve('/feed-' + n, 'application/xml')
+      api.route('GET', '/doc.html', () => new Response('<!doctype html><title>Doc</title><main><h1>Doc</h1></main>', { headers: { 'content-type': 'text/html' } }))
+      api.route('GET', '/_hits', ctx => ctx.json(hits))
+    } }
+    export default defineConfig({ plugins: [spa(), regions(), extra, files] })
   `)
   writeFileSync(join(dir, 'src/shared.css'), '.shared { margin: 1px; }\n')
   writeFileSync(join(dir, 'src/a.css'), '.a { margin: 2px; }\n')
@@ -32,7 +41,7 @@ beforeAll(async () => {
     import '../scroll.css'
     import { Head } from 'prunelle'
     ${lines}
-    export default function A() { return <main><Head><title>Page A</title></Head><h1>A</h1><a id="to-c" href="/c">C</a><div id="inner" data-pru-keep-scroll="inner">{lines(40)}</div>{lines(80)}</main> }
+    export default function A() { return <main><Head><title>Page A</title></Head><h1>A</h1><a id="to-c" href="/c">C</a><a id="to-bottom" href="#bottom">Bottom</a><div id="inner" data-pru-keep-scroll="inner">{lines(40)}</div>{lines(80)}<h2 id="bottom">Bottom</h2></main> }
   `)
   writeFileSync(join(dir, 'src/routes/c.tsx'), `
     import '../c.css'
@@ -185,5 +194,81 @@ describe('#113 every swap is announced, and a hash link keeps its focus target',
     await click(page, 'to-end')
     await page.waitFor(() => document.querySelector('h1')?.textContent === 'C')
     expect(await page.evaluate('document.activeElement?.id')).toBe('end')
+  }, 30_000)
+})
+
+// Appends a link to the open page, as the tests below click what a page's own markup would hold.
+const addLink = (page: BrowserPage, id: string, href: string, wrap = '') => page.evaluate(`(() => { const a = document.createElement("a"); a.id = ${JSON.stringify(id)}; a.href = ${JSON.stringify(href)}; const host = document.createElement("div"); ${wrap}; host.append(a); document.querySelector("main").append(host) })()`)
+type Spy = (url: RequestInfo | URL, init?: RequestInit) => Promise<Response>
+const hitsOf = async (path: string): Promise<number> => ((await (await fetch(`${browser.origin}/_hits`)).json()) as Record<string, number>)[path] ?? 0
+
+describe('#230 a link that is not a page is left to the browser, and a response that is not one is dropped', () => {
+  it('sends a link to a file with an extension to the browser alone: one request', async () => {
+    const page = await open('/a')
+    await addLink(page, 'pdf', '/files/a.pdf')
+    await click(page, 'pdf')
+    await Bun.sleep(700)
+    expect(await hitsOf('/files/a.pdf')).toBe(1)
+  }, 30_000)
+
+  it('still swaps a link to an .html path in place', async () => {
+    const page = await open('/a')
+    await addLink(page, 'dot-html', '/doc.html')
+    await click(page, 'dot-html')
+    await page.waitFor(() => document.querySelector('h1')?.textContent === 'Doc')
+    expect(await page.evaluate('window.__marker')).toBe(1)
+  }, 30_000)
+
+  it('cancels the body of a response that is not html before the full navigation', async () => {
+    const page = await open('/a')
+    await page.evaluate(() => {
+      const real = fetch
+      ;(window as unknown as { fetch: Spy }).fetch = async (url, init) => {
+        const res = await real(url, init)
+        const body = res.body!
+        const cancel = body.cancel.bind(body)
+        body.cancel = (...args) => { sessionStorage.setItem('cancelled', String(url)); return cancel(...args) }
+        return res
+      }
+    })
+    await addLink(page, 'feed', '/feed-a')
+    await click(page, 'feed')
+    await page.waitFor(() => sessionStorage.getItem('cancelled') !== null)
+    expect(await page.evaluate('sessionStorage.getItem("cancelled")')).toContain('/feed-a')
+  }, 30_000)
+
+  it('cancels the body of a prefetch that is not html', async () => {
+    const page = await open('/a')
+    await page.evaluate(() => {
+      const real = fetch
+      ;(window as unknown as { fetch: Spy }).fetch = async (url, init) => {
+        const res = await real(url, init)
+        const body = res.body!
+        const cancel = body.cancel.bind(body)
+        body.cancel = (...args) => { sessionStorage.setItem('cancelled', String(url)); return cancel(...args) }
+        return res
+      }
+    })
+    await addLink(page, 'warm-feed', '/feed-b', 'host.setAttribute("data-pru-prefetch", "")')
+    await page.evaluate('document.getElementById("warm-feed").dispatchEvent(new PointerEvent("pointerover", { bubbles: true }))')
+    await page.waitFor(() => sessionStorage.getItem('cancelled') !== null)
+    expect(await page.evaluate('sessionStorage.getItem("cancelled")')).toContain('/feed-b')
+  }, 30_000)
+
+  it('asks for html on a navigation and on a prefetch', async () => {
+    const page = await open('/a')
+    await page.evaluate(() => {
+      const w = window as unknown as { __accept: (string | null)[][] }
+      const real = fetch
+      w.__accept = []
+      ;(window as unknown as { fetch: Spy }).fetch = (url, init) => { w.__accept.push([String(url), new Headers(init?.headers).get('accept')]); return real(url, init) }
+    })
+    await addLink(page, 'warm', '/c?warm=1', 'host.setAttribute("data-pru-prefetch", "")')
+    await page.evaluate('document.getElementById("warm").dispatchEvent(new PointerEvent("pointerover", { bubbles: true }))')
+    await page.waitFor(() => (window as unknown as { __accept: string[][] }).__accept.length === 1)
+    await addLink(page, 'go', '/c?go=1')
+    await click(page, 'go')
+    await page.waitFor(() => (window as unknown as { __accept: string[][] }).__accept.length === 2)
+    expect(await page.evaluate('window.__accept.map(([, accept]) => accept)')).toEqual(['text/html', 'text/html'])
   }, 30_000)
 })

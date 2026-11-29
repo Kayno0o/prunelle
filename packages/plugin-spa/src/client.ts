@@ -7,7 +7,7 @@
 
 import type { EntryScroll } from './swap'
 import { ANNOUNCER_ID, announce } from './announcer'
-import { fetchKeyOf, getCachedHtml, inflightPrefetch, isSameDocRegionState, nextDocId, prefetch, prefetchCache, setDocId } from './prefetch'
+import { fetchKeyOf, getCachedHtml, HTML_ACCEPT, inflightPrefetch, isSameDocRegionState, nextDocId, prefetch, prefetchCache, setDocId } from './prefetch'
 import { entryScroll, readScrolls, restoreScroll, saveScroll, swapInTransition, trackScroll, writeScrolls } from './swap'
 
 export { prefetch }
@@ -24,8 +24,11 @@ const PRUNELLE_BUILTIN_STYLES = new Set([
 // One-time token and OAuth redirect endpoints must hit the server once via normal navigation, never via SPA fetch.
 const SKIP_SPA_PATH_RE = /(?:^|\/)(?:oauth(?:\/|$)|verify-email(?:\/|$)|magic-link\/verify(?:\/|$))/
 
+// A last path segment with an extension other than .html names a file the browser fetches itself: a second request through spa would run the endpoint twice.
+const FILE_PATH_RE = /\/[^/]*\.(?!html$)[^/.]+$/i
+
 function isSkippedPath(pathname: string): boolean {
-  if (SKIP_SPA_PATH_RE.test(pathname))
+  if (SKIP_SPA_PATH_RE.test(pathname) || FILE_PATH_RE.test(pathname))
     return true
   const raw = document.querySelector('meta[name="pru-spa-skip"]')?.getAttribute('content')
   if (!raw)
@@ -242,13 +245,15 @@ async function fetchPageHtml(fetchKey: string, signal: AbortSignal): Promise<{ h
     return { html: prefetched.html, url: prefetched.url, csp: prefetched.csp }
   }
   const res = await fetch(fetchKey, {
-    headers: { 'x-pru-spa': '1' },
+    headers: { 'x-pru-spa': '1', accept: HTML_ACCEPT },
     signal,
   })
   if (signal.aborted)
     return undefined
-  if (!res.ok || !(res.headers.get('content-type') ?? '').includes('text/html'))
+  if (!res.ok || !(res.headers.get('content-type') ?? '').includes('text/html')) {
+    void res.body?.cancel()
     return undefined
+  }
   return { html: await res.text(), url: res.url || fetchKey, csp: res.headers.get('content-security-policy') }
 }
 

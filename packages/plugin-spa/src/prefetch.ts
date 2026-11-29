@@ -12,6 +12,7 @@ export interface PrefetchEntry {
   csp?: string | null | undefined
 }
 
+export const HTML_ACCEPT = 'text/html'
 const PREFETCH_TTL = 15_000
 const PREFETCH_MAX = 8
 export const prefetchCache = new Map<string, PrefetchEntry>()
@@ -86,9 +87,11 @@ export async function prefetch(url: string, region?: string): Promise<void> {
 
   const task = (async (): Promise<PrefetchEntry | undefined> => {
     try {
-      const res = await fetch(clean.href, { headers: region === undefined ? { 'x-pru-spa': '1' } : { 'x-pru-region': region } })
-      if (!res.ok || !(res.headers.get('content-type') ?? '').includes('text/html'))
+      const res = await fetch(clean.href, { headers: region === undefined ? { 'x-pru-spa': '1', accept: HTML_ACCEPT } : { 'x-pru-region': region } })
+      if (!res.ok || !(res.headers.get('content-type') ?? '').includes('text/html')) {
+        void res.body?.cancel()
         return undefined
+      }
       const entry: PrefetchEntry = { html: await res.text(), url: res.url || clean.href, ts: Date.now(), region: res.headers.get('x-pru-region'), title: res.headers.get('x-pru-title'), csp: res.headers.get('content-security-policy') }
       putCachedHtml(key, entry)
       return entry
