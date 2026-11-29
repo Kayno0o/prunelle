@@ -25,6 +25,10 @@ beforeAll(async () => {
       for (const n of ['a', 'b']) serve('/files/' + n + '.pdf', 'application/pdf')
       for (const n of ['a', 'b']) serve('/feed-' + n, 'application/xml')
       api.route('GET', '/doc.html', () => new Response('<!doctype html><title>Doc</title><main><h1>Doc</h1></main>', { headers: { 'content-type': 'text/html' } }))
+      const slow = '<!doctype html><title>Slow</title><link rel="modulepreload" href="/probe.js"><link rel="stylesheet" href="/slow.css"><main><h1>Slow</h1></main>'
+      api.route('GET', '/slow', async () => { await new Promise(r => setTimeout(r, 400)); return new Response(slow, { headers: { 'content-type': 'text/html' } }) })
+      api.route('GET', '/probe.js', () => new Response('export {}', { headers: { 'content-type': 'text/javascript' } }))
+      api.route('GET', '/slow.css', () => new Response('.slow{margin:0}', { headers: { 'content-type': 'text/css' } }))
       api.route('GET', '/_hits', ctx => ctx.json(hits))
     } }
     export default defineConfig({ plugins: [spa(), regions(), extra, files] })
@@ -300,5 +304,85 @@ describe('#232 back between two hashes of one page restores the scroll saved for
     await page.waitFor(() => location.hash === '')
     await Bun.sleep(200)
     expect(page.errors).toEqual([])
+  }, 30_000)
+})
+
+describe('#234 a slow navigation is marked busy, and prefetch waits for intent and stays small', () => {
+  // Counts every fetch the page makes, by url.
+  const countFetches = () => {
+    const w = window as unknown as { __fetched: string[] }
+    const real = fetch
+    w.__fetched = []
+    ;(window as unknown as { fetch: Spy }).fetch = (url, init) => { w.__fetched.push(String(url)); return real(url, init) }
+  }
+  const fetched = (page: BrowserPage) => page.evaluate<string[]>('window.__fetched')
+  // The values <html data-pru-navigating> took, in order.
+  const watchBusy = `(() => { window.__busy = []; new MutationObserver(() => window.__busy.push(document.documentElement.hasAttribute('data-pru-navigating'))).observe(document.documentElement, { attributes: true, attributeFilter: ['data-pru-navigating'] }) })()`
+
+  it('marks <html> busy while a navigation takes over 150 ms, and clears it after the swap', async () => {
+    const page = await open('/a')
+    await page.evaluate(watchBusy)
+    await addLink(page, 'slow', '/slow')
+    await click(page, 'slow')
+    await page.waitFor(() => document.documentElement.hasAttribute('data-pru-navigating'))
+    await page.waitFor(() => document.querySelector('h1')?.textContent === 'Slow')
+    await page.waitFor(() => !document.documentElement.hasAttribute('data-pru-navigating'))
+    expect(await page.evaluate('window.__busy')).toEqual([true, false])
+  }, 30_000)
+
+  it('never marks a navigation that finishes under 150 ms', async () => {
+    const page = await open('/a')
+    await page.evaluate(watchBusy)
+    await click(page, 'to-c')
+    await page.waitFor(() => document.querySelector('h1')?.textContent === 'C')
+    await Bun.sleep(300)
+    expect(await page.evaluate('window.__busy')).toEqual([])
+  }, 30_000)
+
+  it('keeps the mark through a newer slow click that supersedes a slow navigation, and clears it at the end', async () => {
+    const page = await open('/a')
+    await page.evaluate(watchBusy)
+    await addLink(page, 'slow', '/slow')
+    await addLink(page, 'slow2', '/slow?n=2')
+    await click(page, 'slow')
+    await page.waitFor(() => document.documentElement.hasAttribute('data-pru-navigating'))
+    await click(page, 'slow2')
+    await page.waitFor(() => document.querySelector('h1')?.textContent === 'Slow')
+    await Bun.sleep(300)
+    const busy = await page.evaluate<boolean[]>('window.__busy')
+    expect(busy.slice(0, -1).every(Boolean)).toBe(true)
+    expect(busy.at(-1)).toBe(false)
+  }, 30_000)
+
+  it('fetches nothing for a pointer that leaves within 80 ms, and fetches for one that rests', async () => {
+    const page = await open('/a')
+    await page.evaluate(countFetches)
+    await addLink(page, 'warm', '/c?warm=1', 'host.setAttribute("data-pru-prefetch", "")')
+    const over = 'document.getElementById("warm").dispatchEvent(new PointerEvent("pointerover", { bubbles: true }))'
+    await page.evaluate(over)
+    await page.evaluate('document.getElementById("warm").dispatchEvent(new PointerEvent("pointerout", { bubbles: true }))')
+    await Bun.sleep(250)
+    expect(await fetched(page)).toEqual([])
+    await page.evaluate(over)
+    await page.waitFor(() => (window as unknown as { __fetched: string[] }).__fetched.length === 1)
+  }, 30_000)
+
+  it('runs at most 3 prefetches at once', async () => {
+    const page = await open('/a')
+    await page.evaluate(countFetches)
+    for (const n of [1, 2, 3, 4])
+      await addLink(page, `warm${n}`, `/slow?n=${n}`, 'host.setAttribute("data-pru-prefetch", "")')
+    await page.evaluate('for (const n of [1, 2, 3, 4]) document.getElementById("warm" + n).dispatchEvent(new FocusEvent("focusin", { bubbles: true }))')
+    await Bun.sleep(200)
+    expect((await fetched(page)).length).toBe(3)
+  }, 30_000)
+
+  it('starts the next page\'s modulepreload links before its stylesheets', async () => {
+    const page = await open('/a')
+    await page.evaluate(`(() => { window.__added = []; new MutationObserver(records => { for (const r of records) for (const n of r.addedNodes) if (n.tagName === 'LINK') window.__added.push(n.getAttribute('rel')) }).observe(document.head, { childList: true }) })()`)
+    await addLink(page, 'slow', '/slow')
+    await click(page, 'slow')
+    await page.waitFor(() => document.querySelector('h1')?.textContent === 'Slow')
+    expect((await page.evaluate<string[]>('window.__added')).filter(rel => rel !== 'modulepreload' ? rel === 'stylesheet' : true)).toEqual(['modulepreload', 'stylesheet'])
   }, 30_000)
 })

@@ -15,6 +15,9 @@ export interface PrefetchEntry {
 export const HTML_ACCEPT = 'text/html'
 const PREFETCH_TTL = 15_000
 const PREFETCH_MAX = 8
+// A prefetch past this many in flight is dropped: the click fetches the page as usual.
+const PREFETCH_PARALLEL = 3
+const HOVER_INTENT = 80
 export const prefetchCache = new Map<string, PrefetchEntry>()
 export const inflightPrefetch = new Map<string, Promise<PrefetchEntry | undefined>>()
 
@@ -79,7 +82,7 @@ export async function prefetch(url: string, region?: string): Promise<void> {
   const clean = new URL(url, location.href)
   clean.hash = ''
   const key = fetchKeyOf(clean, region)
-  if (getCachedHtml(key) !== undefined || inflightPrefetch.has(key))
+  if (getCachedHtml(key) !== undefined || inflightPrefetch.has(key) || inflightPrefetch.size >= PREFETCH_PARALLEL)
     return
   const conn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection
   if (conn?.saveData)
@@ -105,4 +108,15 @@ export async function prefetch(url: string, region?: string): Promise<void> {
   })()
   inflightPrefetch.set(key, task)
   await task
+}
+
+/** Runs `run` on keyboard focus at once, and on a pointer that rests 80 ms over a target, not on one sweeping across. */
+export function listenIntent(run: (event: Event) => void): void {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  document.addEventListener('pointerover', (event) => {
+    clearTimeout(timer)
+    timer = setTimeout(run, HOVER_INTENT, event)
+  }, { passive: true })
+  document.addEventListener('pointerout', () => clearTimeout(timer), { passive: true })
+  document.addEventListener('focusin', run, { passive: true })
 }

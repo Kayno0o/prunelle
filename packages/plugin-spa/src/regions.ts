@@ -11,7 +11,7 @@
 import type { PrefetchEntry } from './prefetch'
 import type { EntryScroll } from './swap'
 import { announce } from './announcer'
-import { fetchKeyOf, getCachedHtml, getDocId, inflightPrefetch, isSameDocRegionState, prefetch, prefetchCache } from './prefetch'
+import { fetchKeyOf, getCachedHtml, getDocId, inflightPrefetch, isSameDocRegionState, listenIntent, prefetch, prefetchCache } from './prefetch'
 import { entryScroll, readScrolls, restoreScroll, saveScroll, swapInTransition, trackScroll, writeScrolls } from './swap'
 
 const BUSY_DELAY = 150
@@ -389,8 +389,7 @@ if (typeof document !== 'undefined') {
         void prefetch(url.href, pathOf(region))
     }
   }
-  document.addEventListener('pointerover', onIntent, { passive: true })
-  document.addEventListener('focusin', onIntent, { passive: true })
+  listenIntent(onIntent)
 
   // Keep region state aligned when spa() swaps to another document (including popstate back to a document with prior region entries).
   window.addEventListener('pru:navigate', () => {

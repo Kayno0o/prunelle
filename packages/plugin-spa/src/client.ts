@@ -7,7 +7,7 @@
 
 import type { EntryScroll } from './swap'
 import { ANNOUNCER_ID, announce } from './announcer'
-import { fetchKeyOf, getCachedHtml, HTML_ACCEPT, inflightPrefetch, isSameDocRegionState, nextDocId, prefetch, prefetchCache, setDocId } from './prefetch'
+import { fetchKeyOf, getCachedHtml, HTML_ACCEPT, inflightPrefetch, isSameDocRegionState, listenIntent, nextDocId, prefetch, prefetchCache, setDocId } from './prefetch'
 import { entryScroll, readScrolls, restoreScroll, saveScroll, swapInTransition, trackScroll, writeScrolls } from './swap'
 
 export { prefetch }
@@ -262,6 +262,8 @@ export async function navigate(url: string, push = true, restore?: EntryScroll, 
   activeController?.abort()
   const controller = new AbortController()
   activeController = controller
+  const root = document.documentElement
+  const busy = setTimeout(() => root.setAttribute('data-pru-navigating', ''), 150)
 
   const targetUrl = new URL(url, location.href)
   const hash = targetUrl.hash
@@ -294,6 +296,13 @@ export async function navigate(url: string, push = true, restore?: EntryScroll, 
       else
         location.reload()
       return
+    }
+
+    // The next page's island chunks start loading now, alongside its stylesheets, not a round trip after the swap.
+    const preloaded = new Set([...document.head.querySelectorAll('link[rel=modulepreload]')].map(l => l.getAttribute('href')))
+    for (const link of nextDoc.head.querySelectorAll('link[rel=modulepreload]')) {
+      if (!preloaded.has(link.getAttribute('href')))
+        document.head.append(document.importNode(link, true))
     }
 
     const headPrep = await prepareHeadStyles(nextDoc)
@@ -387,8 +396,12 @@ export async function navigate(url: string, push = true, restore?: EntryScroll, 
     location.assign(url)
   }
   finally {
-    if (activeController === controller)
+    clearTimeout(busy)
+    // A newer navigation that superseded this one owns the marker.
+    if (activeController === controller) {
       activeController = undefined
+      root.removeAttribute('data-pru-navigating')
+    }
   }
 }
 
@@ -427,8 +440,7 @@ if (typeof document !== 'undefined') {
     void prefetch(url.href)
   }
 
-  document.addEventListener('pointerover', onIntent, { passive: true })
-  document.addEventListener('focusin', onIntent, { passive: true })
+  listenIntent(onIntent)
 
   // A region swap moves the address too, so a later #hash entry of that address is no new page.
   window.addEventListener('pru:region', () => { currentDocKey = `${location.pathname}${location.search}` })
