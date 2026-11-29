@@ -1,6 +1,7 @@
 // Bounded in-memory route response cache with stale-while-revalidate (SWR) and per-encoding compression reuse.
 
 import type { CompressionCache, CompressionEncoding } from './compress'
+import type { RequestContext } from './http'
 import { ACTION_ERROR_COOKIE } from './action'
 import { markCompressionHandled, mergeVaryValue, pickEncoding } from './compress'
 import { etagMatches } from './http'
@@ -450,4 +451,91 @@ export function createRouteCache(option: RouteCacheOptions | false | undefined, 
   if (disabled || option === false)
     return undefined
   return new RouteCache(option)
+}
+
+const PRIVATE_HEADER_NAMES = new Set(['cookie', 'authorization'])
+const BULK_HEADER_KEYS = new Set<PropertyKey>(['entries', 'values', 'keys', 'forEach', 'toJSON', 'getSetCookie', Symbol.iterator])
+
+export interface PrivateReadTracker {
+  readonly ctx: RequestContext
+  readonly locals: RequestContext['locals']
+  readonly consent: RequestContext['consent']
+  readonly didReadPrivate: () => boolean
+}
+
+function wrapTrackedHeaders(headers: Headers, mark: () => void): Headers {
+  return new Proxy(headers, {
+    get(target, prop) {
+      if (prop === 'get' || prop === 'has') {
+        const fn = target[prop].bind(target) as (name: string) => unknown
+        return (name: string) => {
+          if (PRIVATE_HEADER_NAMES.has(String(name).toLowerCase()))
+            mark()
+          return fn(name)
+        }
+      }
+      if (BULK_HEADER_KEYS.has(prop) || (typeof prop === 'string' && PRIVATE_HEADER_NAMES.has(prop.toLowerCase())))
+        mark()
+      const value = Reflect.get(target, prop, target)
+      return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value
+    },
+    ownKeys(target) {
+      mark()
+      return Reflect.ownKeys(target)
+    },
+  })
+}
+
+/** Tracks runtime reads of per-visitor request data on a cached route so private HTML is never stored or shared. */
+export function trackPrivateReads(ctx: RequestContext): PrivateReadTracker {
+  let readPrivate = false
+  const mark = (): void => { readPrivate = true }
+  const locals = new Proxy(ctx.locals, {
+    get(target, prop, receiver) {
+      mark()
+      return Reflect.get(target, prop, receiver)
+    },
+    has(target, prop) {
+      mark()
+      return Reflect.has(target, prop)
+    },
+    ownKeys(target) {
+      mark()
+      return Reflect.ownKeys(target)
+    },
+  })
+  const consent: RequestContext['consent'] = ctx.consent !== undefined
+    ? new Proxy(ctx.consent, {
+        get(target, prop) {
+          mark()
+          const value = Reflect.get(target, prop, target)
+          return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value
+        },
+      })
+    : ctx.consent
+  let headersProxy: Headers | undefined
+  const request = new Proxy(ctx.request, {
+    get(target, prop) {
+      if (prop === 'headers')
+        return headersProxy ??= wrapTrackedHeaders(target.headers, mark)
+      const value = Reflect.get(target, prop, target)
+      return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value
+    },
+  })
+  const trackedCtx: RequestContext = {
+    url: ctx.url,
+    params: ctx.params,
+    requestId: ctx.requestId,
+    region: ctx.region,
+    json: ctx.json,
+    text: ctx.text,
+    redirect: ctx.redirect,
+    deny: ctx.deny,
+    get request() { return request },
+    get cookies() { mark(); return ctx.cookies },
+    get locals() { return locals },
+    get consent() { mark(); return consent },
+    get ip() { mark(); return ctx.ip },
+  }
+  return { ctx: trackedCtx, locals, consent, didReadPrivate: () => readPrivate }
 }

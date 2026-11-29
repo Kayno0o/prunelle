@@ -11,8 +11,9 @@ import { checkProject } from '../src/cli/check'
 import { formatInspectReport, inspectProject } from '../src/cli/inspect'
 import { ACTION_ERROR_COOKIE } from '../src/server/action'
 import { CompressionCache } from '../src/server/compress'
-import { createServer } from '../src/server/index'
+import { createServer, createServerFromEmbedded } from '../src/server/index'
 import { buildRouteCacheSpec, formatCacheSpec, parseCacheDuration, RouteCache, routeCacheKey } from '../src/server/route-cache'
+import { raw } from '../src/ssr/index'
 
 const REPO_ROOT = resolve(import.meta.dir, '../../..')
 const CLI = resolve(import.meta.dir, '../src/cli/index.ts')
@@ -450,6 +451,205 @@ describe('#6 private-read validation on cached routes (check + build parity)', (
       await expect(build({ root: dir, minify: false })).rejects.toThrow(tc.expectedText)
     })
   }
+})
+
+describe('#158 cached route reading private data via helpers, aliases, or dynamic headers', () => {
+  const indirectCases: { name: string, files: Record<string, string>, expectedText: string }[] = [
+    {
+      name: 'same-file helper reading c.cookies',
+      files: {
+        'src/routes/index.tsx': [
+          'import type { RequestContext } from \'prunelle/server\'',
+          'export const cache = \'1h\'',
+          'function who(c: RequestContext) { return c.cookies.get(\'sid\') }',
+          'export async function load(ctx: RequestContext) { return { u: who(ctx) } }',
+          'export default function P({ data }: { data: { u?: string } }) { return <p>{data.u}</p> }',
+        ].join('\n'),
+      },
+      expectedText: 'cookies',
+    },
+    {
+      name: 'imported local helper reading c.cookies',
+      files: {
+        'src/lib/who.ts': 'import type { RequestContext } from \'prunelle/server\'\nexport function who(c: RequestContext) { return c.cookies.get(\'sid\') }\n',
+        'src/routes/index.tsx': [
+          'import type { RequestContext } from \'prunelle/server\'',
+          'import { who } from \'../lib/who\'',
+          'export const cache = \'1h\'',
+          'export async function load(ctx: RequestContext) { return { u: who(ctx) } }',
+          'export default function P({ data }: { data: { u?: string } }) { return <p>{data.u}</p> }',
+        ].join('\n'),
+      },
+      expectedText: 'cookies',
+    },
+    {
+      name: 'opaque helper call auth.getUser(ctx)',
+      files: {
+        'src/lib/auth.ts': 'export const auth = { getUser: (_ctx: unknown) => \'alice\' }\n',
+        'src/routes/index.tsx': [
+          'import type { RequestContext } from \'prunelle/server\'',
+          'import { auth } from \'../lib/auth\'',
+          'export const cache = \'1h\'',
+          'export async function load(ctx: RequestContext) { return { u: auth.getUser(ctx) } }',
+          'export default function P({ data }: { data: { u?: string } }) { return <p>{data.u}</p> }',
+        ].join('\n'),
+      },
+      expectedText: 'auth.getUser',
+    },
+    {
+      name: 'alias of ctx in load()',
+      files: {
+        'src/routes/index.tsx': [
+          'import type { RequestContext } from \'prunelle/server\'',
+          'export const cache = \'1h\'',
+          'export async function load(ctx: RequestContext) { const c = ctx; return { u: c.locals } }',
+          'export default function P() { return <p>hi</p> }',
+        ].join('\n'),
+      },
+      expectedText: 'locals',
+    },
+    {
+      name: 'alias of props in page component',
+      files: {
+        'src/routes/index.tsx': [
+          'import type { PageProps } from \'prunelle/server\'',
+          'export const cache = \'1h\'',
+          'export default function P(props: PageProps) { const p = props; return <p>{String(Boolean(p.locals))}</p> }',
+        ].join('\n'),
+      },
+      expectedText: 'locals',
+    },
+    {
+      name: 'non-literal header key in headers.get(k)',
+      files: {
+        'src/routes/index.tsx': [
+          'import type { RequestContext } from \'prunelle/server\'',
+          'export const cache = \'1h\'',
+          'export async function load(ctx: RequestContext) { const k = \'cookie\'; return { h: ctx.request.headers.get(k) } }',
+          'export default function P() { return <p>hi</p> }',
+        ].join('\n'),
+      },
+      expectedText: 'headers.get',
+    },
+    {
+      name: 'Object.fromEntries(request.headers)',
+      files: {
+        'src/routes/index.tsx': [
+          'import type { RequestContext } from \'prunelle/server\'',
+          'export const cache = \'1h\'',
+          'export async function load({ request }: RequestContext) { return { h: Object.fromEntries(request.headers) } }',
+          'export default function P() { return <p>hi</p> }',
+        ].join('\n'),
+      },
+      expectedText: 'headers',
+    },
+    {
+      name: 'bracket access request.headers[\'Cookie\']',
+      files: {
+        'src/routes/index.tsx': [
+          'import type { RequestContext } from \'prunelle/server\'',
+          'export const cache = \'1h\'',
+          'export async function load({ request }: RequestContext) { return { h: (request.headers as unknown as Record<string, string>)[\'Cookie\'] } }',
+          'export default function P() { return <p>hi</p> }',
+        ].join('\n'),
+      },
+      expectedText: 'headers',
+    },
+  ]
+
+  for (const tc of indirectCases) {
+    it(`rejects ${tc.name} in both prunelle check and prunelle build`, async () => {
+      const dir = makeApp('prunelle-158-', tc.files)
+      const checked = await checkProject(dir, { skipTypecheck: true })
+      expect(checked.ok).toBe(false)
+      expect(checked.errors.some(e => e.includes(tc.expectedText))).toBe(true)
+      await expect(build({ root: dir, minify: false })).rejects.toThrow(tc.expectedText)
+    })
+  }
+
+  it('allows safe local helpers that only read ctx.params or safe literal headers', async () => {
+    const dir = makeApp('prunelle-158-safe-', {
+      'src/lib/slug.ts': 'import type { RequestContext } from \'prunelle/server\'\nexport function readSlug(c: RequestContext) { return c.params.slug ?? \'home\' }\n',
+      'src/routes/index.tsx': [
+        'import type { RequestContext } from \'prunelle/server\'',
+        'import { readSlug } from \'../lib/slug\'',
+        'export const cache = \'1h\'',
+        'function readLang(c: RequestContext) { return c.request.headers.get(\'accept-language\') ?? \'en\' }',
+        'export async function load(ctx: RequestContext) { return { slug: readSlug(ctx), lang: readLang(ctx) } }',
+        'export default function P({ data }: { data: { slug: string, lang: string } }) { return <p>{data.slug}:{data.lang}</p> }',
+      ].join('\n'),
+    })
+    const checked = await checkProject(dir, { skipTypecheck: true })
+    expect(checked.errors).toEqual([])
+  })
+
+  it('guards the route cache at runtime so a route reading private request data never shares its HTML', async () => {
+    const app = await createServerFromEmbedded({
+      dev: false,
+      manifest: {
+        runtimeScript: undefined,
+        styles: [],
+        assets: [],
+        publicFiles: [],
+        actions: [],
+        islands: {},
+        routes: [
+          {
+            path: '/by-cookie',
+            file: 'server/by-cookie.js',
+            layouts: [],
+            middlewares: [],
+            isIsland: false,
+            hasLoad: true,
+            prerender: false,
+            islandChunks: [],
+            usesRenderContext: true,
+            cache: buildRouteCacheSpec(60_000),
+          },
+          {
+            path: '/by-header',
+            file: 'server/by-header.js',
+            layouts: [],
+            middlewares: [],
+            isIsland: false,
+            hasLoad: true,
+            prerender: false,
+            islandChunks: [],
+            usesRenderContext: true,
+            cache: buildRouteCacheSpec(60_000),
+          },
+        ],
+      },
+      modules: {
+        'server/by-cookie.js': {
+          load: (ctx: { cookies: { get: (k: string) => string | undefined } }) => ({ user: ctx.cookies.get('user') ?? 'anon' }),
+          default: ({ data }: { data: { user: string } }) => raw(`<main><p>Hello ${data.user}</p></main>`),
+        },
+        'server/by-header.js': {
+          load: (ctx: { request: Request }) => ({ auth: ctx.request.headers.get('authorization') ?? 'none' }),
+          default: ({ data }: { data: { auth: string } }) => raw(`<main><p>Auth ${data.auth}</p></main>`),
+        },
+      },
+      assets: {},
+    })
+    try {
+      const alice = await app.handle(new Request('http://localhost/by-cookie', { headers: { cookie: 'user=alice' } }))
+      expect(await alice.text()).toContain('Hello alice')
+      expect(alice.headers.get('cache-control')).toBe('private, no-store')
+      const bob = await app.handle(new Request('http://localhost/by-cookie', { headers: { cookie: 'user=bob' } }))
+      expect(await bob.text()).toContain('Hello bob')
+      expect(bob.headers.get('age')).toBeNull()
+
+      const a1 = await app.handle(new Request('http://localhost/by-header', { headers: { authorization: 'Bearer A' } }))
+      expect(await a1.text()).toContain('Auth Bearer A')
+      expect(a1.headers.get('cache-control')).toBe('private, no-store')
+      const b1 = await app.handle(new Request('http://localhost/by-header', { headers: { authorization: 'Bearer B' } }))
+      expect(await b1.text()).toContain('Auth Bearer B')
+    }
+    finally {
+      await app.dispose?.()
+    }
+  })
 })
 
 describe('#6 static cacheability inspection and autoPrerender / --auto-prerender', () => {

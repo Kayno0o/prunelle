@@ -16,7 +16,7 @@ import type { Middleware, RequestContext } from './http'
 import type { LoadedLayoutModule, LoadedMiddlewareModule, LoadedPageModule } from './page'
 import type { ParamMatcherMap } from './param-matchers'
 import type { RequestKind } from './plugin-host'
-import type { RouteCache, RouteCacheSingleflightResult, RouteCacheSpec } from './route-cache'
+import type { PrivateReadTracker, RouteCache, RouteCacheSingleflightResult, RouteCacheSpec } from './route-cache'
 import type { FastHandler, FastStaticPageOptions } from './routing'
 import type { TrustProxy } from './security'
 import type { StreamTracker } from './stream'
@@ -31,7 +31,7 @@ import { isNotFound, makeRequestContext, runChain } from './http'
 import { allowedMethodsHeader, hasPublicFavicon, mergedHeadTags, pickPageIslandProps, stripHeadBody } from './page'
 import { BUILTIN_PARAM_MATCHERS } from './param-matchers'
 import { hasRegionHeader, invalidRegionResponse, requestedRegion, respondRegion, withRegionVary } from './region'
-import { GATED_ROUTE_CACHE_CONTROL, isCacheableRequest, routeCacheKey, serveCachedHit, withCacheControl } from './route-cache'
+import { GATED_ROUTE_CACHE_CONTROL, isCacheableRequest, routeCacheKey, serveCachedHit, trackPrivateReads, withCacheControl } from './route-cache'
 import { Router } from './router'
 import { createFastStaticPageHandler, methodNotAllowed } from './routing'
 import { styleHashesOf } from './security'
@@ -184,11 +184,12 @@ async function renderPageDocument(
   hasFlash: boolean,
   disableTimeout?: () => void,
   timing?: DevTiming,
+  privateTracker?: PrivateReadTracker,
 ): Promise<RenderedPageOutput> {
   const { entry, doc } = route
   const renderStart = startTimer(timing)
-  const rctx = createRenderContext(undefined, undefined, ctx.consent, error => deps.notifyError(error, ctx.request, 'route', ctx.requestId))
-  const body = await runWithRenderContext(rctx, () => renderRouteBody(route, data, pageProps, ctx))
+  const rctx = createRenderContext(undefined, undefined, privateTracker !== undefined ? privateTracker.consent : ctx.consent, error => deps.notifyError(error, ctx.request, 'route', ctx.requestId))
+  const body = await runWithRenderContext(rctx, () => renderRouteBody(route, data, pageProps, privateTracker?.ctx ?? ctx))
   if (hasFlash)
     ctx.cookies.delete(ACTION_ERROR_COOKIE)
   const docHead = await deps.resolveDocumentHead(rctx, doc.headTags as readonly string[] | undefined, ctx.url, ctx.request, ctx)
@@ -247,10 +248,11 @@ async function revalidateCompiledRoute(
       let rendered: RenderedPageOutput | undefined
       let nonCacheable = false
       const res = await runChain(ctx, middlewares, async () => {
+        const tracker = trackPrivateReads(ctx)
         let data: unknown
         if (route.entry.hasLoad && typeof route.mod.load === 'function') {
           try {
-            data = await route.mod.load(ctx)
+            data = await route.mod.load(tracker.ctx)
           }
           catch (error) {
             if (isNotFound(error)) {
@@ -264,8 +266,10 @@ async function revalidateCompiledRoute(
             return data instanceof Response ? data : new Response(null, { status: 404 })
           }
         }
-        const pageProps: Record<string, unknown> = { params: ctx.params, locals: ctx.locals, url: ctx.url, ...(data !== undefined ? { data } : {}) }
-        rendered = await renderPageDocument(deps, route, data, pageProps, ctx, false)
+        const pageProps: Record<string, unknown> = { params: ctx.params, locals: tracker.locals, url: ctx.url, ...(data !== undefined ? { data } : {}) }
+        rendered = await renderPageDocument(deps, route, data, pageProps, ctx, false, undefined, undefined, tracker)
+        if (tracker.didReadPrivate())
+          nonCacheable = true
         return rendered.kind === 'html'
           ? new Response(null, { status: 200, headers: rendered.headers })
           : rendered.response
@@ -381,10 +385,11 @@ export function createCompiledRouteRenderer(deps: CompiledRouteRendererDeps) {
     }
 
     try {
-      const loaded = await runCompiledRouteLoad(deps, route, ctx, timing)
+      const privateTracker = cacheSpec !== undefined ? trackPrivateReads(ctx) : undefined
+      const loaded = await runCompiledRouteLoad(deps, route, privateTracker?.ctx ?? ctx, timing)
       if (loaded.kind === 'response')
         return loaded.response
-      const pageProps: Record<string, unknown> = { params: ctx.params, locals: ctx.locals, url: ctx.url, ...(loaded.data !== undefined ? { data: loaded.data } : {}) }
+      const pageProps: Record<string, unknown> = { params: ctx.params, locals: privateTracker?.locals ?? ctx.locals, url: ctx.url, ...(loaded.data !== undefined ? { data: loaded.data } : {}) }
 
       if (isRegion) {
         return respondRegion(
@@ -395,9 +400,11 @@ export function createCompiledRouteRenderer(deps: CompiledRouteRendererDeps) {
         )
       }
 
-      const rendered = await renderPageDocument(deps, route, loaded.data, pageProps, ctx, hasFlash, disableTimeout, timing)
+      const rendered = await renderPageDocument(deps, route, loaded.data, pageProps, ctx, hasFlash, disableTimeout, timing, privateTracker)
       if (rendered.kind === 'stream')
         return rendered.response
+      if (privateTracker?.didReadPrivate())
+        return compressedHtmlResponse(rendered.html, 200, withCacheControl(rendered.headers, 'private, no-store'), ctx.request, deps.compressCache)
       if (cacheSpec !== undefined && cacheKey !== undefined && deps.routeCache !== undefined && !cookieStore.hasChanges) {
         const cachedHeaders = withCacheControl(rendered.headers, cacheSpec.cacheControl)
         const stored = deps.routeCache.set(cacheKey, rendered.html, cachedHeaders, cacheSpec)
