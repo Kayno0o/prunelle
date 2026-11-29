@@ -44,7 +44,7 @@ const SEARCH_PAGE_CSS = [
   // `--field` is the search field's edge, kept at 3:1 against the page; `--border` only separates results.
   ':root{color-scheme:light dark;--bg:#fff;--fg:#111827;--muted:#4b5563;--border:#d1d5db;--field:#6b7280;--accent:#1d4ed8;--on-accent:#fff;--mark-bg:#fef08a;--mark-fg:#111827}',
   '@media (prefers-color-scheme:dark){:root{--bg:#0f172a;--fg:#f1f5f9;--muted:#94a3b8;--border:#334155;--field:#64748b;--accent:#60a5fa;--on-accent:#0f172a;--mark-bg:#854d0e;--mark-fg:#fef9c3}}',
-  '*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg);line-height:1.55}',
+  '*{box-sizing:border-box}body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Noto Sans","Helvetica Neue",Arial,sans-serif;background:var(--bg);color:var(--fg);line-height:1.55}',
   'main{max-width:46rem;margin:2.5rem auto;padding:0 1.25rem}h1{margin:0 0 1.25rem;font-size:1.75rem;line-height:1.2}',
   'form{display:flex;flex-wrap:wrap;gap:.5rem;margin-bottom:1.25rem}label{flex-basis:100%;font-weight:600}',
   'input[type=search]{flex:1 1 16rem;padding:.6rem .85rem;font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--field);border-radius:.45rem}',

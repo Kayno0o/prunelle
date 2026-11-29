@@ -1081,6 +1081,16 @@ describe('#116 tab panels, Field hints, Select and disabled link buttons', () =>
   })
 })
 
+describe('#122 font stacks name their fonts', () => {
+  it('no shipped stylesheet, page or card falls back on system-ui or ui-sans-serif, which Linux can resolve to a monospace face', () => {
+    const packagesDir = join(import.meta.dir, '../..')
+    const offenders = [...new Bun.Glob('*/{src,templates}/**/*.{css,ts,tsx}').scanSync({ cwd: packagesDir })]
+      .filter(file => !file.includes('node_modules') && /\b(?:system-ui|ui-sans-serif)\b/.test(readFileSync(join(packagesDir, file), 'utf8')))
+      .sort()
+    expect(offenders).toEqual([])
+  })
+})
+
 describe('Box 24 — WCAG Contrast >= 4.5:1 across all grammars, Orbit focus indicator, prefers-reduced-motion', () => {
   const grammars = ['editorial', 'workshop', 'soft', 'console', 'orbit', 'prunelle'] as const
 

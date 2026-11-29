@@ -17,8 +17,8 @@
     --ui-success: light-dark(#31692d, #7ac074);
     --ui-warning: light-dark(#855700, #eab354);
     --ui-danger: light-dark(#b0322a, #f0756b);
-    --ui-font-body: ui-sans-serif, system-ui, -apple-system, sans-serif;
-    --ui-font-display: ui-sans-serif, system-ui, -apple-system, sans-serif;
+    --ui-font-body: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans', 'Helvetica Neue', Arial, sans-serif;
+    --ui-font-display: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans', 'Helvetica Neue', Arial, sans-serif;
     --ui-radius: 2px;
     --ui-border-w: 2px;
     --ui-shadow: 5px 5px 0 var(--ui-shadow-color);

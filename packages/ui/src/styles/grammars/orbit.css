@@ -23,8 +23,8 @@
     --ui-success: light-dark(#1f6f4a, #7fd8a6);
     --ui-warning: light-dark(#8a4f06, #e6c07b);
     --ui-danger: light-dark(#a81f15, #ff6b6b);
-    --ui-font-display: 'Chakra Petch', 'Space Grotesk', system-ui, sans-serif;
-    --ui-font-body: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+    --ui-font-display: 'Chakra Petch', 'Space Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans', 'Helvetica Neue', Arial, sans-serif;
+    --ui-font-body: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans', 'Helvetica Neue', Arial, sans-serif;
     --ui-font-mono: 'JetBrains Mono', ui-monospace, 'Cascadia Code', Menlo, Consolas, monospace;
     --ui-radius: 4px;
     --ui-radius-inner: 3px;

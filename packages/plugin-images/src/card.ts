@@ -116,7 +116,7 @@ function buildCardSvg(input: ShareCardInput, cfg: ShareCardDefaults): string {
   const fg = input.color ?? cfg.color ?? '#dbe0ea'
   const accent = input.accent ?? cfg.accent ?? '#f5b83d'
   const muted = cfg.mutedColor ?? '#8b95aa'
-  const font = cfg.fontFamily ?? 'system-ui, -apple-system, sans-serif'
+  const font = cfg.fontFamily ?? '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans", "Helvetica Neue", Arial, sans-serif'
 
   const hasGraphic = Boolean(input.image)
   const titleLines = wrapLines(input.title, hasGraphic ? 20 : 26, 3)

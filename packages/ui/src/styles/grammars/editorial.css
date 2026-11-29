@@ -17,7 +17,7 @@
     --ui-success: light-dark(#2f6f44, #6ec488);
     --ui-warning: light-dark(#875900, #e3b341);
     --ui-danger: light-dark(#b42318, #f97066);
-    --ui-font-body: ui-sans-serif, system-ui, -apple-system, sans-serif;
+    --ui-font-body: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans', 'Helvetica Neue', Arial, sans-serif;
     --ui-font-display: Georgia, 'Iowan Old Style', 'Times New Roman', serif;
     --ui-radius: 0px;
     --ui-density: 1.1;
