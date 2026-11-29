@@ -184,6 +184,8 @@ class SmtpConnection {
       }
       else {
         this.unexpectedLines++
+        // Not part of a reply, so it counts only while it is on the wire, not against the replies after it.
+        this.replyBytes = Math.max(0, this.replyBytes - lineBytes)
       }
       return
     }

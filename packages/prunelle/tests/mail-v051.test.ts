@@ -48,6 +48,8 @@ interface MockServerOptions {
   silentQuit?: boolean
   /** Waits this long before the greeting. */
   greetingDelayMs?: number
+  /** Sends this many 1 KiB lines outside any reply, a few ms apart, before the greeting. */
+  strayLines?: number
 }
 
 function startSmtpServer(options: MockServerOptions = {}): {
@@ -76,7 +78,20 @@ function startSmtpServer(options: MockServerOptions = {}): {
       open(socket) {
         socket.data = { buf: '', inData: false }
         peak = Math.max(peak, ++live)
-        if (options.greetingDelayMs !== undefined)
+        if (options.strayLines !== undefined) {
+          let sent = 0
+          const tick = (): void => {
+            if (sent++ < options.strayLines!) {
+              socket.write(`${'x'.repeat(1000)}\r\n`)
+              setTimeout(tick, 3)
+            }
+            else {
+              socket.write('220 mock.local ESMTP ready\r\n')
+            }
+          }
+          tick()
+        }
+        else if (options.greetingDelayMs !== undefined)
           setTimeout(() => socket.write('220 mock.local ESMTP ready\r\n'), options.greetingDelayMs)
         else
           socket.write('220 mock.local ESMTP ready\r\n')
@@ -833,6 +848,17 @@ describe('smtp reply cap, connect deadline, and header folding (#292)', () => {
     }
     finally {
       server.stop(true)
+    }
+  })
+
+  it('keeps a server that sends 64 KiB of lines outside any reply, as long as each reply stays small', async () => {
+    const server = startSmtpServer({ strayLines: 80 })
+    try {
+      await smtp({ host: '127.0.0.1', port: server.port, timeoutMs: 2_000 }).send(sampleMail())
+      expect(server.messages.length).toBe(1)
+    }
+    finally {
+      server.stop()
     }
   })
 
