@@ -22,28 +22,60 @@ function cssName(key: string): string {
 
 const PROPERTY_NAME = /^-{0,2}[a-z][\w-]*$/i
 
-// Whether `value` stays one declaration value: a `;`, `{` or `}` outside quotes and parentheses, a comment, a raw newline, or a quote or parenthesis left open would end it and let the rest add declarations.
+const NL = /[\n\r\f]/
+const URL_FN = /(?:^|[^\w-])url$/i
+// After `url(`, either a quoted string opener (group 1) or a valid unquoted `<url-token>` through `)` (disjoint branches: linear time).
+const UNQUOTED_URL = /[ \t]*(?:(["'])|(?:\\[^\n\r\f]|[^"'(){}\u0000-\u0020\u007F\\])*[ \t]*\))/y
+
+// Whether `value` stays one declaration value: a `;`, `{` or `}` outside quotes and parentheses, a comment, a raw newline, a trailing/newline escape, an unquoted bad-url, or a quote or parenthesis left open would end it and let the rest add declarations.
 function isOneValue(value: string): boolean {
   let depth = 0
   let quote = ''
+  let esc = false
   for (let i = 0; i < value.length; i++) {
     const c = value[i]!
-    if (c === '\\')
-      i++
-    else if (c === '\n' || c === '\r' || c === '\f')
+    if (c === '\\') {
+      if (++i >= value.length || NL.test(value[i]!))
+        return false
+      esc = true
+    }
+    else if (NL.test(c)) {
       return false
-    else if (quote !== '')
+    }
+    else if (quote !== '') {
       quote = c === quote ? '' : quote
-    else if (c === '"' || c === '\'')
+    }
+    else if (c === '"' || c === '\'') {
       quote = c
-    else if (c === '/' && value[i + 1] === '*')
+      esc = false
+    }
+    else if (c === '/' && value[i + 1] === '*') {
       return false
-    else if (c === '(')
+    }
+    else if (c === '(') {
+      const checkUrl = esc || URL_FN.test(value.slice(0, i))
+      esc = false
+      if (checkUrl) {
+        UNQUOTED_URL.lastIndex = i + 1
+        const m = UNQUOTED_URL.exec(value)
+        if (m === null || (m[1] === undefined && m[0].includes('/*')))
+          return false
+        if (m[1] === undefined) {
+          i = UNQUOTED_URL.lastIndex - 1
+          continue
+        }
+      }
       depth++
-    else if (c === ')' && --depth < 0)
+    }
+    else if (c === ')' && --depth < 0) {
       return false
-    else if (depth === 0 && (c === ';' || c === '{' || c === '}'))
+    }
+    else if (depth === 0 && (c === ';' || c === '{' || c === '}')) {
       return false
+    }
+    else if (',);{}'.includes(c)) {
+      esc = false
+    }
   }
   return quote === '' && depth === 0
 }

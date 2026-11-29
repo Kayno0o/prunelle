@@ -296,6 +296,24 @@ describe('Audit #3526 Batch 2 — Compiler, SSR & DOM', () => {
     })).toBe('top:0px;')
   })
 
+  test('#197 rejects unquoted url() bad-url breakouts, trailing backslashes, and escaped newlines in styleText', () => {
+    expect(styleText({ color: 'url(();background:url(//evil.example);x:())' })).toBe('')
+    expect(styleText({ color: 'url(x");background:red;x:(")' })).toBe('')
+    expect(styleText({ color: 'URL(x\');background:red;x:(\')' })).toBe('')
+    expect(styleText({ color: '\\75rl(();background:red;x:())' })).toBe('')
+    expect(styleText({ color: 'u\\72 l(x");background:red;x:(")' })).toBe('')
+    expect(styleText({ color: 'url(a b);background:red' })).toBe('')
+    expect(styleText({ color: 'red\\', top: 0 })).toBe('top:0px;')
+    expect(styleText({ color: 'red\\\n' })).toBe('')
+    expect(styleText({ color: 'red\\\r' })).toBe('')
+    expect(styleText({ color: 'red\\\f' })).toBe('')
+    // Valid quoted and unquoted url() values still pass
+    expect(styleText({ backgroundImage: 'url(/img/a.png)' })).toBe('background-image:url(/img/a.png);')
+    expect(styleText({ backgroundImage: 'url( /img/a.png )' })).toBe('background-image:url( /img/a.png );')
+    expect(styleText({ backgroundImage: 'url("https://example.com/a)b.png")' })).toBe('background-image:url("https://example.com/a)b.png");')
+    expect(styleText({ backgroundImage: 'image-set(url(/a.png) 1x, url(/b.png) 2x)' })).toBe('background-image:image-set(url(/a.png) 1x, url(/b.png) 2x);')
+  })
+
   // ---- Audit line 21: Script/style raw text escaping ----
   test('Audit line 21: escapes </script, <script, and <!-- case-insensitively in <script> raw text', () => {
     const payload = 'const a = "<!--<script>alert(1)</SCRIPT><SCRIPT>x</script>";'
