@@ -4,7 +4,7 @@
 import type { Owner, Signal } from '../reactivity/index'
 import { createOwner, disposeOwner, effect, getOwner, onCleanup, runWithOwner, signal, untrack } from '../reactivity/index'
 import { claimLoop } from './claim'
-import { hydrateCursor, skipRange } from './index'
+import { hydrateCursor, isRangeEnd, setMismatchHook, skipRange } from './index'
 
 interface Row<T> {
   key: unknown
@@ -83,16 +83,28 @@ function keepEnds<T>(rows: Row<T>[], start: number, oldEnd: number, newEnd: numb
 type RenderRow<T> = (item: Signal<T>, index?: Signal<number>) => Node | DocumentFragment | null | undefined | boolean | string | number
 
 
+function pushRange(out: Node[], from: Node | null, stop: Node | null): void {
+  for (let n = from; n !== null && n !== stop && !isRangeEnd(n); n = n.nextSibling)
+    out.push(n)
+}
+
 // While hydrating, a row that rendered no node of its own takes the server nodes the cursor moved over since `before`.
-function adoptRowNodes<T>(parent: Node, marker: Node | null, row: Row<T>, before: Node | null, prevSib: Node | null): boolean {
+function adoptRowNodes<T>(
+  parent: Node,
+  marker: Node | null,
+  row: Row<T>,
+  before: Node | null,
+  prevSib: Node | null,
+  leftover: Node[],
+  fallbackEnd: Node | null,
+): boolean {
   const afterCursor = hydrateCursor()
   if (row.node === null && before !== null && before !== afterCursor) {
     const start = before.parentNode === parent ? before : prevSib !== null ? prevSib.nextSibling : parent.firstChild
     const claimed: Node[] = []
-    for (let n: Node | null = start; n !== null && n !== afterCursor && n !== marker; n = n.nextSibling) {
-      if (n.nodeType === 8 && (n as Comment).data === 'k]')
-        break
-      claimed.push(n)
+    for (let n: Node | null = start; n !== null && n !== afterCursor && n !== marker && n !== fallbackEnd && !isRangeEnd(n); n = n.nextSibling) {
+      if (!leftover.includes(n))
+        claimed.push(n)
     }
     if (claimed.length === 1) {
       row.node = claimed[0]!
@@ -111,8 +123,7 @@ function adoptRowNodes<T>(parent: Node, marker: Node | null, row: Row<T>, before
 
 // Server nodes no client row claimed (stepped over mid-list, or past the last row): the data changed between the render and hydration, so they would stay in the DOM outside `rows`. They are removed, and the island hears `pru:hydration-mismatch`.
 function dropServerRows(parent: Node, leftover: Node[], from: Node | null, marker: Node | null, added: number): void {
-  for (let n = from; n !== null && n !== marker; n = n.nextSibling)
-    leftover.push(n)
+  pushRange(leftover, from, marker)
   if (leftover.length === 0 && added === 0)
     return
   if (process.env.NODE_ENV !== 'production')
@@ -129,21 +140,34 @@ function createRows<T>(parent: Node, marker: Node | null, items: readonly T[], n
   let end: Node | null = null
   const leftover: Node[] = []
   let added = 0
+  let fallbackEnd: Node | null = null
   if (claimLoop(parent, () => {
-    for (let i = 0; i < items.length; i++) {
-      const before = hydrateCursor()
-      const prevSib = before?.previousSibling ?? null
-      const row = newRow(items[i]!, i)
-      // A row that claimed a node past the cursor stepped over the server nodes between.
-      if (before !== null && row.node !== null && row.node.parentNode === parent) {
-        for (let n: Node | null = before; n !== null && n !== row.node; n = n.nextSibling)
-          leftover.push(n)
-      }
-      if (adoptRowNodes(parent, marker, row, before, prevSib))
+    const prevHook = setMismatchHook((p, stale, target) => {
+      if (p !== parent)
+        return
+      if (stale.parentNode === null) {
+        leftover.push(stale)
         added++
-      created[i] = row
+        pushRange(leftover, fallbackEnd = target.nextSibling, marker)
+      }
+      else {
+        pushRange(leftover, stale, target)
+      }
+    })
+    try {
+      for (let i = 0; i < items.length; i++) {
+        const before = hydrateCursor()
+        const prevSib = before?.previousSibling ?? null
+        const row = newRow(items[i]!, i)
+        if (adoptRowNodes(parent, marker, row, before, prevSib, leftover, fallbackEnd))
+          added++
+        created[i] = row
+      }
+      end = hydrateCursor()
     }
-    end = hydrateCursor()
+    finally {
+      setMismatchHook(prevHook)
+    }
   }, skip, startMarker)) {
     dropServerRows(parent, leftover, end, marker, added)
     return created

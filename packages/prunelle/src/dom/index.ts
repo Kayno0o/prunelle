@@ -8,6 +8,13 @@ export { effect } from '../reactivity/index'
 let hydrating = false
 let hydrateNode: Node | null = null
 let hydrateRoot: Element | null = null
+let mismatchHook: ((parent: Node, stale: Node, node: Node) => void) | null = null
+
+export function setMismatchHook(fn: typeof mismatchHook): typeof mismatchHook {
+  const prev = mismatchHook
+  mismatchHook = fn
+  return prev
+}
 
 export function isRangeEnd(node: Node): boolean {
   return node.nodeType === 8 && (node as Comment).data === 'k]'
@@ -126,14 +133,18 @@ export function template(html: string, isSvg?: boolean): () => Node {
         node = null
       if (process.env.NODE_ENV !== 'production' && node !== stale)
         warnMismatch(stale, expectedTag!, node !== null)
+      const parent = stale.parentNode
       if (node === null) {
         hydrating = false
         hydrateNode = null
-        const fresh = clone()
-        stale.parentNode?.replaceChild(fresh, stale)
-        return fresh
+        node = clone()
+        parent?.replaceChild(node, stale)
       }
-      hydrateNode = node.nextSibling
+      else {
+        hydrateNode = node.nextSibling
+      }
+      if (node !== stale && parent !== null)
+        mismatchHook?.(parent, stale, node)
       return node
     }
 

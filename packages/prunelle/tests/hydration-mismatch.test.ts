@@ -350,3 +350,154 @@ describe('#228 a list hydration mismatch removes the leftover server rows and re
     })
   })
 })
+
+describe('#287 list hydration mismatch on clone fallback and fragment rows', () => {
+  async function runHydrate(serverHtml: string, run: (host: Element, events: { removed: number, added: number }[]) => () => void): Promise<void> {
+    const win = new Window()
+    const prev = { doc: globalThis.document, node: globalThis.Node, warn: console.warn }
+    try {
+      globalThis.document = win.document as unknown as Document
+      globalThis.Node = win.Node as unknown as typeof Node
+      console.warn = () => {}
+      const host = win.document.createElement('pru-island')
+      host.innerHTML = serverHtml
+      win.document.body.appendChild(host)
+      const events: { removed: number, added: number }[] = []
+      host.addEventListener('pru:hydration-mismatch', e => events.push((e as unknown as CustomEvent).detail))
+      const dispose = run(host as unknown as Element, events)
+      dispose()
+    }
+    finally {
+      console.warn = prev.warn
+      globalThis.document = prev.doc
+      globalThis.Node = prev.node
+      await win.happyDOM.close()
+    }
+  }
+
+  test('clone fallback at start of list sweeps all remaining mismatched server siblings', async () => {
+    await runHydrate('<ul><p>bad1</p><p>bad2</p></ul>', (host, events) => {
+      const tRow = template('<li> </li>')
+      const dispose = hydrate(host, () => {
+        const ul = host.firstChild as HTMLElement
+        loop(ul, null, () => ['a', 'b'], x => x, (item) => {
+          const li = tRow() as HTMLElement
+          effect(() => setText(li.firstChild as Text, item.value))
+          return li
+        })
+        return ul
+      })
+      expect(host.innerHTML).toBe('<ul><li>a</li><li>b</li></ul>')
+      expect(events).toEqual([{ removed: 2, added: 2 }])
+      return dispose
+    })
+  })
+
+  test('clone fallback mid-list sweeps remaining mismatched server siblings after matched rows', async () => {
+    await runHydrate('<ul><li>a</li><p>bad1</p><p>bad2</p></ul>', (host, events) => {
+      const tRow = template('<li> </li>')
+      const dispose = hydrate(host, () => {
+        const ul = host.firstChild as HTMLElement
+        loop(ul, null, () => ['a', 'b', 'c'], x => x, (item) => {
+          const li = tRow() as HTMLElement
+          effect(() => setText(li.firstChild as Text, item.value))
+          return li
+        })
+        return ul
+      })
+      expect(host.innerHTML).toBe('<ul><li>a</li><li>b</li><li>c</li></ul>')
+      expect(events).toEqual([{ removed: 2, added: 2 }])
+      return dispose
+    })
+  })
+
+  test('clone fallback inside a ranged loop stops at <!--k]--> and keeps outer siblings', async () => {
+    await runHydrate('<div><!--k[--><p>bad1</p><p>bad2</p><!--k]--><p>keep</p></div>', (host, events) => {
+      const tRoot = template('<div><!--k[--><!--k]--><p>keep</p></div>')
+      const tRow = template('<span> </span>')
+      const keep = [...host.querySelectorAll('p')].at(-1)!
+      const dispose = hydrate(host, () => {
+        const root = tRoot() as HTMLElement
+        loop(root, root.firstChild!, () => ['a', 'b'], x => x, (item) => {
+          const sp = tRow() as HTMLElement
+          effect(() => setText(sp.firstChild as Text, item.value))
+          return sp
+        })
+        return root
+      })
+      expect([...host.querySelectorAll('span')].map(el => el.textContent)).toEqual(['a', 'b'])
+      expect([...host.querySelectorAll('p')].map(el => el.textContent)).toEqual(['keep'])
+      expect(host.querySelector('p')).toBe(keep)
+      expect(events).toEqual([{ removed: 2, added: 2 }])
+      return dispose
+    })
+  })
+
+  test('fragment row stepping over a mismatched node drops it instead of adopting it', async () => {
+    await runHydrate('<div><p>bad</p><span>a</span><b>!</b></div>', (host, events) => {
+      const tSpan = template('<span> </span>')
+      const tB = template('<b>!</b>')
+      const items = signal(['a'])
+      const dispose = hydrate(host, () => {
+        const div = host.firstChild as HTMLElement
+        loop(div, null, () => items.value, x => x, (item) => {
+          const sp = tSpan() as HTMLElement
+          const b = tB() as HTMLElement
+          effect(() => setText(sp.firstChild as Text, item.value))
+          return frag(sp, b)
+        })
+        return div
+      })
+      expect(host.innerHTML).toBe('<div><span>a</span><b>!</b></div>')
+      expect(events).toEqual([{ removed: 1, added: 0 }])
+      items.value = []
+      expect(host.innerHTML).toBe('<div></div>')
+      return dispose
+    })
+  })
+
+  test('fragment row stepping over a mismatched node between elements drops it', async () => {
+    await runHydrate('<div><span>a</span><p>bad</p><b>!</b></div>', (host, events) => {
+      const tSpan = template('<span> </span>')
+      const tB = template('<b>!</b>')
+      const items = signal(['a'])
+      const dispose = hydrate(host, () => {
+        const div = host.firstChild as HTMLElement
+        loop(div, null, () => items.value, x => x, (item) => {
+          const sp = tSpan() as HTMLElement
+          const b = tB() as HTMLElement
+          effect(() => setText(sp.firstChild as Text, item.value))
+          return frag(sp, b)
+        })
+        return div
+      })
+      expect(host.innerHTML).toBe('<div><span>a</span><b>!</b></div>')
+      expect(events).toEqual([{ removed: 1, added: 0 }])
+      return dispose
+    })
+  })
+
+  test('fragment row clone fallback removes remaining mismatched server siblings and tracks row nodes cleanly', async () => {
+    await runHydrate('<dl><p>bad1</p><p>bad2</p></dl>', (host, events) => {
+      const tDt = template('<dt> </dt>')
+      const tDd = template('<dd> </dd>')
+      const items = signal([{ id: 1, k: 'A', v: '1' }, { id: 2, k: 'B', v: '2' }])
+      const dispose = hydrate(host, () => {
+        const dl = host.firstChild as HTMLElement
+        loop(dl, null, () => items.value, x => x.id, (item) => {
+          const dt = tDt() as HTMLElement
+          const dd = tDd() as HTMLElement
+          effect(() => setText(dt.firstChild as Text, item.value.k))
+          effect(() => setText(dd.firstChild as Text, item.value.v))
+          return frag(dt, dd)
+        })
+        return dl
+      })
+      expect(host.innerHTML).toBe('<dl><dt>A</dt><dd>1</dd><dt>B</dt><dd>2</dd></dl>')
+      expect(events).toEqual([{ removed: 2, added: 2 }])
+      items.value = [{ id: 2, k: 'B', v: '2' }]
+      expect(host.innerHTML).toBe('<dl><dt>B</dt><dd>2</dd></dl>')
+      return dispose
+    })
+  })
+})
