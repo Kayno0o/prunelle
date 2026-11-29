@@ -1,7 +1,7 @@
 // Standalone `--static` directory server (used when `outDir` holds exported HTML without `manifest.json`): every file is listed once at startup, so a request is a map lookup.
 
 import type { FSWatcher } from 'node:fs'
-import type { PrunellePlugin } from '../plugins/index'
+import type { PrunellePlugin, ServerErrorInfo } from '../plugins/index'
 import type { NavigationConfig } from '../ssr/navigation'
 import type { PrunelleApp, PrunelleServer } from './http'
 import type { SecurityHeadersOptions, TrustProxy } from './security'
@@ -12,6 +12,7 @@ import { isInside } from '../build/is-inside'
 import { resolvePlugins } from '../plugins/index'
 import { createNavigation, cspSha256 } from '../ssr/navigation'
 import { CompressionCache, isCompressibleType } from './compress'
+import { createErrorNotifier } from './errors'
 import { applyHstsHeader, MIME } from './http'
 import { decodeRequestPath } from './request-path'
 import { buildSecurityHeaderEntries, inlineStyleHashes, PRUNELLE_ISLAND_STYLE_HASH, resolveCspPolicy, resolveHstsValue, withCspHashes } from './security'
@@ -30,6 +31,9 @@ const EXTRA_STATIC_MIME: Record<string, string> = {
 export interface StaticDirExtraOptions {
   navigation?: NavigationConfig | undefined
   plugins?: readonly PrunellePlugin[] | undefined
+  /** The app's `onError` hook; plugin `onError` hooks run too. With no hook the error is logged. */
+  onError?: ((info: ServerErrorInfo) => void) | undefined
+  errorSink?: ((info: ServerErrorInfo) => void) | undefined
 }
 
 function findNotFound(rel: string | undefined, byDir: ReadonlyMap<string, ServedFile>): ServedFile | undefined {
@@ -117,7 +121,20 @@ export function createStaticDirServer(
   const withHsts = hstsValue === undefined || isDev
     ? (res: Response) => res
     : (res: Response, req: Request) => applyHstsHeader(res, req, hstsValue, trustProxy, isDev)
-  const serveFile = createFileServer({ compressEnabled, compressCache, withHsts })
+  const serveFileUnguarded = createFileServer({ compressEnabled, compressCache, withHsts })
+  const notifyError = createErrorNotifier(extra?.onError, plugins, { dev: isDev, sink: extra?.errorSink })
+  // A file that fails to open answers here, where the request is known: gone since the listing is a 404, anything else is reported.
+  const serveFile = async (req: Request, file: ServedFile, status?: number): Promise<Response> => {
+    try {
+      return await serveFileUnguarded(req, file, status)
+    }
+    catch (err) {
+      if (err instanceof Error && 'code' in err && err.code === 'ENOENT')
+        return withHsts(new Response('Not Found', { status: 404, headers: { 'cache-control': 'no-store', ...securityRecord } }), req)
+      notifyError(err, req, 'route')
+      return error()
+    }
+  }
 
   function entryFor(rel: string, path: string, all: ReadonlyMap<string, string>): ServedFile {
     const ext = extname(rel).toLowerCase()
@@ -203,14 +220,19 @@ export function createStaticDirServer(
     status: 500,
     headers: { 'content-type': 'text/plain; charset=utf-8', ...securityRecord },
   })
+  // What escapes `serveFile` (a body stream failing after its headers) reaches `Bun.serve` without a request: logged, never silent.
+  const lastResort = (err: Error): Response => {
+    console.error('prunelle start: unhandled error while serving a file', err)
+    return error()
+  }
 
   return {
     handle,
     serve(port = 3000, hostname = '127.0.0.1') {
-      return Bun.serve({ port, hostname, idleTimeout: 30, development: false, fetch: handle, error })
+      return Bun.serve({ port, hostname, idleTimeout: 30, development: false, fetch: handle, error: lastResort })
     },
     reloadInto(server: PrunelleServer) {
-      server.reload({ routes: {}, fetch: handle, error })
+      server.reload({ routes: {}, fetch: handle, error: lastResort })
     },
     async dispose() {
       clearTimeout(timer)

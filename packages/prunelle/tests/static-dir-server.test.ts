@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { brotliCompressSync, gzipSync } from 'node:zlib'
@@ -304,5 +304,65 @@ describe('createStaticDirServer boundary tests & ServerRuntimeConfig / rootLayou
       ctrl.close()
     }, 10)
     expect(await out.text()).toBe('part-1:part-2')
+  })
+})
+
+describe('#236 a file the static dir server cannot serve is reported with its request', () => {
+  const unreadable = (name: string, body: string): { app: ReturnType<typeof createStaticDirServer>, dir: string, errors: { url: string, error: unknown }[] } => {
+    const dir = makeTemp('prunelle-static-236-')
+    writeFileSync(join(dir, 'index.html'), '<h1>Home</h1>')
+    writeFileSync(join(dir, name), body)
+    const errors: { url: string, error: unknown }[] = []
+    const app = createStaticDirServer(dir, '/_pru', undefined, true, false, false, { onError: info => errors.push({ url: info.request.url, error: info.error }) })
+    return { app, dir, errors }
+  }
+
+  it('answers 500 and reports the error with the real request when the file cannot be read', async () => {
+    const { app, dir, errors } = unreadable('data.txt', 'hello')
+    chmodSync(join(dir, 'data.txt'), 0)
+    try {
+      const res = await app.handle(new Request('http://localhost/data.txt?x=1', { headers: { 'accept-encoding': 'gzip' } }))
+      expect(res.status).toBe(500)
+      expect(errors).toHaveLength(1)
+      expect(errors[0]!.url).toBe('http://localhost/data.txt?x=1')
+      expect((errors[0]!.error as { code?: string }).code).toBe('EACCES')
+    }
+    finally {
+      chmodSync(join(dir, 'data.txt'), 0o644)
+      await app.dispose?.()
+    }
+  })
+
+  it('logs a file that fails while its body streams, which only Bun.serve sees', async () => {
+    const { app, dir } = unreadable('late.txt', 'hello')
+    chmodSync(join(dir, 'late.txt'), 0)
+    const logged: unknown[][] = []
+    const original = console.error
+    console.error = (...args: unknown[]) => { logged.push(args) }
+    const server = app.serve(0)
+    try {
+      const res = await fetch(`http://127.0.0.1:${server.port}/late.txt`, { headers: { 'accept-encoding': 'identity' } })
+      expect(res.status).toBe(500)
+      expect(logged.some(args => String(args[0]).includes('prunelle start'))).toBe(true)
+    }
+    finally {
+      console.error = original
+      await server.stop(true)
+      chmodSync(join(dir, 'late.txt'), 0o644)
+      await app.dispose?.()
+    }
+  })
+
+  it('answers 404 without reporting when the file was removed after the listing', async () => {
+    const { app, dir, errors } = unreadable('gone.txt', 'bye')
+    rmSync(join(dir, 'gone.txt'))
+    try {
+      const res = await app.handle(new Request('http://localhost/gone.txt', { headers: { 'accept-encoding': 'gzip' } }))
+      expect(res.status).toBe(404)
+      expect(errors).toHaveLength(0)
+    }
+    finally {
+      await app.dispose?.()
+    }
   })
 })

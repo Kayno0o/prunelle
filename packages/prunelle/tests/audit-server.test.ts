@@ -22,6 +22,7 @@ import {
 import { maybeCompressResponse } from '../src/server/compress'
 import { CookieStore } from '../src/server/cookies'
 import { Router } from '../src/server/router'
+import { serveHandlers } from '../src/server/serve-handlers'
 
 const tempDirs: string[] = []
 function makeTemp(prefix: string): string {
@@ -1507,5 +1508,35 @@ describe('#3626 router catch-all precedence, percent-decoded paths, and 404 ance
     finally {
       await app.dispose?.()
     }
+  })
+})
+
+describe('#236 a file route that fails to open reports the request that asked for it', () => {
+  const sources = (serveFile: () => Promise<Response>, seen: string[]) => ({
+    files: { assetMap: new Map([['/a.txt', {} as never]]), publicMap: new Map(), serveFile } as never,
+    fastPrerenderedMap: new Map(),
+    fastStaticPages: new Map(),
+    pluginRouter: { match: () => undefined },
+    runRequest: async () => new Response('x'),
+    runFast: () => new Response('x'),
+    notifyError: (_error: unknown, request: Request) => { seen.push(`${request.method} ${new URL(request.url).pathname}`) },
+    serverError: () => new Response('boom', { status: 500 }),
+    fileGone: () => new Response('gone', { status: 404 }),
+  })
+
+  it('hands onError the real request, not GET /', async () => {
+    const seen: string[] = []
+    const handlers = serveHandlers(() => undefined, sources(() => Promise.reject(Object.assign(new Error('denied'), { code: 'EACCES' })), seen))
+    const res = await handlers.routes['/a.txt']!(new Request('http://localhost/a.txt?v=1'))
+    expect(res.status).toBe(500)
+    expect(seen).toEqual(['GET /a.txt'])
+  })
+
+  it('answers 404 without reporting when the file is gone', async () => {
+    const seen: string[] = []
+    const handlers = serveHandlers(() => undefined, sources(() => Promise.reject(Object.assign(new Error('gone'), { code: 'ENOENT' })), seen))
+    const res = await handlers.routes['/a.txt']!(new Request('http://localhost/a.txt'))
+    expect(res.status).toBe(404)
+    expect(seen).toEqual([])
   })
 })

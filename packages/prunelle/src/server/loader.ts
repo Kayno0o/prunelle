@@ -120,6 +120,8 @@ async function serveStaticDir(options: ServerOptions, root: string, outDir: stri
     {
       navigation: options.navigation ?? config.navigation,
       plugins: options.plugins ?? config.plugins,
+      onError: options.onError ?? config.onError,
+      errorSink: options.errorSink,
     },
   )
 }

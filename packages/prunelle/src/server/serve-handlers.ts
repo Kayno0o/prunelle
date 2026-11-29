@@ -39,10 +39,20 @@ export function serveHandlers(server: () => PrunelleServer | undefined, sources:
   const { files, fastPrerenderedMap, fastStaticPages, pluginRouter, healthPath, healthHandler, resolveRequestId, runRequest, runFast, notifyError, serverError, fileGone } = sources
   const ipOf = (req: Request) => server()?.requestIP(req)?.address
   const fetchReq = (req: Request) => runRequest(req, ipOf(req), () => server()?.timeout(req, 0))
-  const serveFile = (req: Request, file: ServedFile): Promise<Response> =>
-    resolveRequestId === undefined
-      ? files.serveFile(req, file)
-      : files.serveFile(req, file).then(res => withRequestId(res, resolveRequestId(req)))
+  // A file that fails to open answers here, where the request is known: gone since the build is a 404, anything else is reported with it.
+  const serveFile = async (req: Request, file: ServedFile): Promise<Response> => {
+    const reqId = resolveRequestId?.(req)
+    const tagged = (res: Response): Response => reqId === undefined ? res : withRequestId(res, reqId)
+    try {
+      return tagged(await files.serveFile(req, file))
+    }
+    catch (err) {
+      if (err instanceof Error && 'code' in err && err.code === 'ENOENT')
+        return tagged(fileGone())
+      notifyError(err, req, 'route', reqId)
+      return tagged(serverError())
+    }
+  }
 
   const routes: Record<string, (req: Request) => Response | Promise<Response>> = {}
   const registerServeRoute = (path: string, handler: (req: Request) => Response | Promise<Response>): void => {
