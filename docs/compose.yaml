@@ -3,12 +3,25 @@
 name: prunelle-docs
 services:
   docs:
+    container_name: prunelle-docs
     build:
       context: ..
       dockerfile: docs/Dockerfile
       args:
         SITE_URL: ${SITE_URL:-https://prunelle.kaynooo.fr}
     restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'
     # Loopback-only: reverse proxy (nginx/Caddy on host) terminates TLS and forwards here.
     ports:
       - 127.0.0.1:${DOCS_PORT:-3650}:8080
