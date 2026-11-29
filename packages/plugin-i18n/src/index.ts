@@ -25,7 +25,10 @@ export interface I18nOptions {
   site?: string | undefined
 }
 
-const HTML_TOKEN_RE = /<(\/?)(pre|code|textarea)(?=[\s>/])[^>]*>|<a\b([^>]*?)\bhref="(\/[^"]*)"([^>]*)>/gi
+const HTML_TOKEN_RE = /<(\/?)(pre|code|textarea)(?=[\s>/])[^>]*>|<a(?=[\s>/])((?:[^>"']|"[^"]*"|'[^']*')*)>/gi
+// One attribute of a start tag: its leading space, its name, and the value when it is quoted.
+const ATTR_RE = /(\s)([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'))?/g
+const NO_LOCALIZE_RE = /\sdata-no-localize(?=[\s=/]|$)/i
 const NON_HTML_EXT_RE = /\.(?:xml|json|txt|pdf|ico|png|jpe?g|gif|svg|webp|avif|webmanifest|zip|tar|gz|bz2|xz|7z|css|m?js|cjs|wasm|map|woff2?|ttf|otf|eot|mp3|mp4|webm|ogg|wav|csv|tsv|rss|atom|ics|vcf|epub|docx?|xlsx?|pptx?)$/i
 
 function isSkippedI18nPath(pathname: string, assetPrefix: string, assetPrefixSlash: string): boolean {
@@ -51,9 +54,22 @@ function localizeHtmlLinks(
   let inTextarea = false
   let codePreDepth = 0
   HTML_TOKEN_RE.lastIndex = 0
+  const localizeHref = (href: string): string | undefined => {
+    if (!href.startsWith('/') || href.startsWith('//'))
+      return undefined
+    const cut = href.search(/[?#]/)
+    const pathOnly = cut === -1 ? href : href.slice(0, cut)
+    if (isSkippedI18nPath(pathOnly, assetPrefix, assetPrefixSlash))
+      return undefined
+    const seg = pathOnly.slice(1).split('/', 1)[0]
+    if (seg !== undefined && localeSet.has(seg))
+      return undefined
+    // `href` is already extracted from a quoted HTML attribute; only escape the prepended locale segment to avoid double-escaping `&amp;`.
+    return href === '/' ? `/${escapedLocale}` : `/${escapedLocale}${href}`
+  }
   return html.replace(
     HTML_TOKEN_RE,
-    (match, slash: string | undefined, skipTag: string | undefined, before: string | undefined, href: string | undefined, after: string | undefined) => {
+    (match, slash: string | undefined, skipTag: string | undefined, attrs: string | undefined) => {
       if (skipTag !== undefined) {
         const tag = skipTag.toLowerCase()
         const isClosing = slash === '/'
@@ -75,22 +91,17 @@ function localizeHtmlLinks(
         }
         return match
       }
-      if (inTextarea || codePreDepth > 0 || href === undefined)
+      if (inTextarea || codePreDepth > 0 || attrs === undefined || NO_LOCALIZE_RE.test(attrs))
         return match
-      const pre = before ?? ''
-      const post = after ?? ''
-      if (pre.includes('data-no-localize') || post.includes('data-no-localize') || href.startsWith('//'))
-        return match
-      const cut = href.search(/[?#]/)
-      const pathOnly = cut === -1 ? href : href.slice(0, cut)
-      if (isSkippedI18nPath(pathOnly, assetPrefix, assetPrefixSlash))
-        return match
-      const seg = pathOnly.slice(1).split('/', 1)[0]
-      if (seg !== undefined && localeSet.has(seg))
-        return match
-      // `href` is already extracted from a double-quoted HTML attribute; only escape the prepended locale segment to avoid double-escaping `&amp;`.
-      const prefixed = href === '/' ? `/${escapedLocale}` : `/${escapedLocale}${href}`
-      return `<a${pre}href="${prefixed}"${post}>`
+      const rewritten = attrs.replace(ATTR_RE, (attr, space: string, name: string, double: string | undefined, single: string | undefined) => {
+        const value = double ?? single
+        const next = name.toLowerCase() === 'href' && value !== undefined ? localizeHref(value) : undefined
+        if (next === undefined)
+          return attr
+        const quote = double !== undefined ? '"' : "'"
+        return `${space}${name}=${quote}${next}${quote}`
+      })
+      return `<a${rewritten}>`
     },
   )
 }

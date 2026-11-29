@@ -612,3 +612,47 @@ describe('#243 @prunellejs/i18n default-locale duplicates, x-default, plugin rou
     expect(() => i18n({ locales: ['en', 'fr-CA', 'zh-Hant-TW'], defaultLocale: 'en' })).not.toThrow()
   })
 })
+
+describe('#248 @prunellejs/i18n link rewrite reads attributes, not substrings', () => {
+  const plugin = i18n({ locales: ['en', 'fr'], defaultLocale: 'en' })
+  const rewrite = async (html: string): Promise<string> => plugin.transformHtml!(html, { locals: { locale: 'fr' } } as never)
+
+  it('leaves attributes that merely end in href alone', async () => {
+    expect(await rewrite('<a data-href="/x" href="/y">z</a>')).toBe('<a data-href="/x" href="/fr/y">z</a>')
+    expect(await rewrite('<a data-href="/x">z</a>')).toBe('<a data-href="/x">z</a>')
+  })
+
+  it('localizes a single-quoted href and keeps its quotes', async () => {
+    expect(await rewrite(`<a href='/y'>z</a>`)).toBe(`<a href='/fr/y'>z</a>`)
+  })
+
+  it('finds the href after a quoted value holding a >', async () => {
+    expect(await rewrite('<a title="a>b" href="/z">z</a>')).toBe('<a title="a>b" href="/fr/z">z</a>')
+    expect(await rewrite(`<a title='a>b' href='/z'>z</a>`)).toBe(`<a title='a>b' href='/fr/z'>z</a>`)
+  })
+
+  it('finds the href after an unquoted attribute', async () => {
+    expect(await rewrite('<a class=nav href="/y">z</a>')).toBe('<a class=nav href="/fr/y">z</a>')
+  })
+
+  it('leaves an href named inside another attribute value alone', async () => {
+    expect(await rewrite(`<a title=" href='/x'" href="/y">z</a>`)).toBe(`<a title=" href='/x'" href="/fr/y">z</a>`)
+  })
+
+  it('leaves external, protocol-relative, hash-only, query-only, localized and opted-out links alone', async () => {
+    const untouched = [
+      '<a href="https://example.com/x">z</a>',
+      `<a href='//cdn.example.com/x'>z</a>`,
+      '<a href="#top">z</a>',
+      '<a href="?page=2">z</a>',
+      '<a href="/fr/x">z</a>',
+      `<a href='/fr'>z</a>`,
+      '<a href="/y" data-no-localize>z</a>',
+      '<a data-no-localize href="/y">z</a>',
+      `<a data-no-localize='' href='/y'>z</a>`,
+      '<pre><a href="/y">z</a></pre>',
+    ]
+    for (const html of untouched)
+      expect(await rewrite(html)).toBe(html)
+  })
+})

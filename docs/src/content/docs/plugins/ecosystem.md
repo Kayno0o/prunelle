@@ -54,7 +54,7 @@ i18n({
 ```
 
 - Every request receives `ctx.locals.locale`, `ctx.locals.t(key)`, `ctx.locals.localize(path, target?)`, and `ctx.locals.alternates()`.
-- Add `data-no-localize` to any `<a>` tag to skip automatic locale prefixing.
+- Add `data-no-localize` to any `<a>` tag to skip automatic locale prefixing. Only the `href` attribute is rewritten, with either quote style: `data-href` and external, `//cdn`, hash-only and already-prefixed links stay as written.
 - Each page has one URL. With the default `prefixDefault: false`, `/en/about` redirects (301) to `/about`; with `prefixDefault: true`, `/about` redirects (302) to `/en/about`. The query is kept, and plugin routes, API routes and missing pages answer where they are.
 - With a `site`, every page lists its `hreflang` alternates and an `x-default` one pointing at the default locale.
 - `i18n()` throws at startup for an empty `locales`, duplicate or malformed tags, or a `defaultLocale` that is not in `locales`.
