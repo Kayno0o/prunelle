@@ -11,6 +11,7 @@ import {
   maybeCompressResponse,
 } from '../src/server/compress'
 import { createHtmlHeaders } from '../src/server/document'
+import { createHealthHandler } from '../src/server/health'
 import * as envMod from '../src/server/env'
 import { applyHstsHeader, finalizeResponse, notFound } from '../src/server/http'
 import { currentRequest } from '../src/server/request-scope'
@@ -457,6 +458,52 @@ describe('per-response HTML compression (#3652)', () => {
     }
     finally {
       collide.mockRestore()
+    }
+  })
+})
+
+describe('/_pru/health answers', () => {
+  const handlerFor = (checks: Parameters<typeof createHealthHandler>[0]['checks'], extra: Partial<Parameters<typeof createHealthHandler>[0]> = {}) =>
+    createHealthHandler({ checks, securityRecord: {}, withHsts: res => res, resolveRequestId: () => 'req-1', ...extra })
+  const get = (method = 'GET'): Request => new Request('http://localhost/_pru/health', { method })
+
+  it('says only that a check failed unless errors are exposed, and logs what it threw', async () => {
+    const log = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const checks = [{ name: 'db', fn: () => { throw new Error('connect ECONNREFUSED 10.0.0.5:5432 as app_user') } }]
+      const hidden = await (await handlerFor(checks)(get())).json()
+      expect(hidden).toEqual({ ok: false, checks: { db: { ok: false, error: 'check failed' } } })
+      const shown = await (await handlerFor(checks, { exposeErrors: true })(get())).json()
+      expect(shown).toEqual({ ok: false, checks: { db: { ok: false, error: 'connect ECONNREFUSED 10.0.0.5:5432 as app_user' } } })
+      expect(String(log.mock.calls[0]![0])).toContain('10.0.0.5')
+    }
+    finally {
+      log.mockRestore()
+    }
+  })
+
+  it('runs the checks once per window, HEAD included, and again after it', async () => {
+    let calls = 0
+    const handler = handlerFor([{ name: 'db', fn: () => { calls++; return true } }], { cacheMs: 40 })
+    await Promise.all([handler(get()), handler(get('HEAD')), handler(get())])
+    expect(calls).toBe(1)
+    expect((await handler(get('HEAD'))).status).toBe(200)
+    expect(calls).toBe(1)
+    await Bun.sleep(60)
+    await handler(get())
+    expect(calls).toBe(2)
+  })
+
+  it('counts a check that never answers as failed after the timeout', async () => {
+    const log = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const handler = handlerFor([{ name: 'slow', fn: () => new Promise<boolean>(() => {}) }], { timeoutMs: 20 })
+      const res = await handler(get())
+      expect(res.status).toBe(503)
+      expect(await res.json()).toEqual({ ok: false, checks: { slow: { ok: false, error: 'check failed' } } })
+    }
+    finally {
+      log.mockRestore()
     }
   })
 })

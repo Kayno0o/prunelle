@@ -82,4 +82,11 @@ describe('#247 quoted page weights follow scripts/bundle-weight.json', () => {
     expect(formatKb(4199)).toBe('4.10 KB')
     expect(formatKb(8540)).toBe('8.34 KB')
   })
+
+  test('the configuration-and-security docs page quotes DEFAULT_CSP and DEFAULT_PERMISSIONS_POLICY as exported', async () => {
+    const { DEFAULT_CSP, DEFAULT_PERMISSIONS_POLICY } = await import('../src/server/security')
+    const page = readFileSync(join(REPO_ROOT, 'docs/src/content/docs/core/configuration-and-security.md'), 'utf8')
+    expect(page).toContain(`(\`${DEFAULT_CSP}\`)`)
+    expect(page).toContain(`(\`${DEFAULT_PERMISSIONS_POLICY}\`)`)
+  })
 })

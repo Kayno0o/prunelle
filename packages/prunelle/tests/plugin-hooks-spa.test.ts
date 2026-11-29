@@ -297,4 +297,21 @@ describe('build output confinement and dotfiles in public/', () => {
     const warnings = (await checkProject(dir, { skipTypecheck: true })).warnings.filter(w => w.includes('security/external-redirect'))
     expect(warnings.map(w => w.split(': ')[0])).toEqual(['src/routes/pay.ts:1:38', 'src/routes/pay.ts:2:39'])
   })
+
+  it('prunelle check warns on each security opt-out: security false, csp false, unsafe-inline and csrf = false', async () => {
+    const warningsFor = async (security: string | undefined, routes: Record<string, string> = {}): Promise<string[]> => {
+      const dir = appWith('prunelle-check-security-optout-', {
+        ...(security !== undefined ? { 'prunelle.config.ts': `export default { security: ${security} }` } : {}),
+        ...routes,
+      })
+      return (await checkProject(dir, { skipTypecheck: true })).warnings.filter(w => w.includes('[security/')).map(w => w.replace(/^[^[]*\[(security\/[a-z-]+)\].*$/, '$1'))
+    }
+    expect(await warningsFor(undefined)).toEqual([])
+    expect(await warningsFor('{ csp: { "img-src": ["https://cdn.example"] }, frameOptions: "DENY" }')).toEqual([])
+    expect(await warningsFor('false')).toEqual(['security/headers-off'])
+    expect(await warningsFor('{ csp: false }')).toEqual(['security/csp-off'])
+    expect(await warningsFor('{ csp: "default-src \'self\'; script-src \'self\' \'unsafe-inline\'; style-src-attr \'unsafe-inline\'" }')).toEqual(['security/unsafe-inline'])
+    expect(await warningsFor('{ csp: "default-src \'self\'; style-src-attr \'unsafe-inline\'" }')).toEqual([])
+    expect(await warningsFor(undefined, { 'src/routes/hook.ts': 'export const csrf = false\nexport function POST() { return new Response("ok") }\n' })).toEqual(['security/csrf-off'])
+  })
 })

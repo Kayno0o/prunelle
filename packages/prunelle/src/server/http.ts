@@ -175,6 +175,8 @@ export interface PrunelleApp {
   inject?: <T>(key: ServiceKey<T>) => T | undefined
   /** Closes active long-lived streams (such as SSE) before `server.stop()` drains normal in-flight HTTP requests. */
   closeStreams?: () => Promise<void>
+  /** @internal The security headers each response of this app carries, which the 503 of a build swap in `prunelle start` repeats. */
+  securityHeaders?: Readonly<Record<string, string>> | undefined
   /** Runs plugin shutdown hooks and releases timers/resources (safe to call multiple times). */
   dispose?: () => Promise<void>
 }

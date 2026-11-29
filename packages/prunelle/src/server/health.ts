@@ -177,9 +177,13 @@ export function collectHealthChecks(
   return entries
 }
 
-async function runSingleHealthCheck(entry: HealthCheckEntry): Promise<[string, HealthCheckOutcome]> {
+async function runSingleHealthCheck(entry: HealthCheckEntry, timeoutMs: number, exposeErrors: boolean): Promise<[string, HealthCheckOutcome]> {
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    const result = await entry.fn()
+    const result = await Promise.race([
+      entry.fn(),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`timed out after ${timeoutMs} ms`)), timeoutMs) }),
+    ])
     if (result === true || result === undefined)
       return [entry.name, { ok: true }]
     if (result === false)
@@ -189,8 +193,20 @@ async function runSingleHealthCheck(entry: HealthCheckEntry): Promise<[string, H
     return [entry.name, result.message !== undefined ? { ok: false, error: result.message } : { ok: false }]
   }
   catch (err) {
-    return [entry.name, { ok: false, error: err instanceof Error ? err.message : String(err) }]
+    // What a check threw can name a host, a table or a credential: the log keeps it, the answer says only that the check failed (outside dev).
+    console.error(`prunelle: health check "${entry.name}" failed: ${err instanceof Error ? err.message : String(err)}`)
+    return [entry.name, { ok: false, error: exposeErrors ? (err instanceof Error ? err.message : String(err)) : 'check failed' }]
   }
+  finally {
+    clearTimeout(timer)
+  }
+}
+
+interface HealthSnapshot {
+  at: number
+  status: number
+  payload: string
+  length: string
 }
 
 export interface HealthHandlerOptions {
@@ -198,11 +214,17 @@ export interface HealthHandlerOptions {
   securityRecord: Record<string, string>
   withHsts: (res: Response, request: Request) => Response
   resolveRequestId: RequestIdResolver
+  /** Send what a check threw back to the caller (`prunelle dev`); by default the answer only says `check failed`. */
+  exposeErrors?: boolean | undefined
+  /** How long one answer is reused (default 5000 ms), so a probe loop or a flood runs the checks once per window. */
+  cacheMs?: number | undefined
+  /** How long one check may take (default 5000 ms) before it counts as failed. */
+  timeoutMs?: number | undefined
 }
 
 /** Handles `GET`/`HEAD` requests to `${assetPrefix}/health`, returning 200 when healthy and 503 if any check fails. */
 export function createHealthHandler(options: HealthHandlerOptions): (request: Request, requestId?: string) => Response | Promise<Response> {
-  const { checks, securityRecord, withHsts, resolveRequestId } = options
+  const { checks, securityRecord, withHsts, resolveRequestId, exposeErrors = false, cacheMs = 5000, timeoutMs = 5000 } = options
   const baseHeaders: Record<string, string> = {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
@@ -217,6 +239,22 @@ export function createHealthHandler(options: HealthHandlerOptions): (request: Re
     return withHsts(res, request)
   }
 
+  let cached: HealthSnapshot | undefined
+  let inflight: Promise<HealthSnapshot> | undefined
+  const evaluate = async (): Promise<HealthSnapshot> => {
+    const results = await Promise.all(checks.map(entry => runSingleHealthCheck(entry, timeoutMs, exposeErrors)))
+    const checkMap: Record<string, HealthCheckOutcome> = {}
+    let allOk = true
+    for (const [name, outcome] of results) {
+      checkMap[name] = outcome
+      if (!outcome.ok)
+        allOk = false
+    }
+    const payload = JSON.stringify({ ok: allOk, checks: checkMap })
+    cached = { at: Date.now(), status: allOk ? 200 : 503, payload, length: String(Buffer.byteLength(payload, 'utf8')) }
+    return cached
+  }
+
   return (request: Request, requestId?: string): Response | Promise<Response> => {
     const reqId = requestId ?? resolveRequestId(request)
     if (request.method !== 'GET' && request.method !== 'HEAD') {
@@ -229,16 +267,9 @@ export function createHealthHandler(options: HealthHandlerOptions): (request: Re
     if (checks.length === 0)
       return jsonReply(request, 200, okPayload, okLength, reqId)
 
-    return Promise.all(checks.map(runSingleHealthCheck)).then((results) => {
-      const checkMap: Record<string, HealthCheckOutcome> = {}
-      let allOk = true
-      for (const [name, outcome] of results) {
-        checkMap[name] = outcome
-        if (!outcome.ok)
-          allOk = false
-      }
-      const payload = JSON.stringify({ ok: allOk, checks: checkMap })
-      return jsonReply(request, allOk ? 200 : 503, payload, String(Buffer.byteLength(payload, 'utf8')), reqId)
-    })
+    if (cached !== undefined && Date.now() - cached.at < cacheMs)
+      return jsonReply(request, cached.status, cached.payload, cached.length, reqId)
+    inflight ??= evaluate().finally(() => { inflight = undefined })
+    return inflight.then(snap => jsonReply(request, snap.status, snap.payload, snap.length, reqId))
   }
 }

@@ -70,7 +70,7 @@ export type { EmbeddedServerConfig, ExtractRouteParams, PrunelleApp, LayoutProps
 export { createServer } from './loader'
 export { buildRouteCacheSpec, createRouteCache, formatCacheSpec, parseCacheDuration, RouteCache } from './route-cache'
 export type { CachedRouteEntry, RouteCacheOptions, RouteCacheSpec } from './route-cache'
-export { DEFAULT_CSP, DEFAULT_HSTS, DEFAULT_PERMISSIONS_POLICY, getClientIp, isHttpsRequest, isLoopbackHost, isTrustedOrigin, PRUNELLE_ISLAND_STYLE_HASH, PRUNELLE_STREAM_SCRIPT_HASH, PRUNELLE_SUSPENSE_STYLE_HASH, verifyOrigin, withCspHashes } from './security'
+export { DEFAULT_COOP, DEFAULT_CORP, DEFAULT_CSP, DEFAULT_HSTS, DEFAULT_PERMISSIONS_POLICY, getClientIp, isHttpsRequest, isLoopbackHost, isTrustedOrigin, PRUNELLE_ISLAND_STYLE_HASH, PRUNELLE_STREAM_SCRIPT_HASH, PRUNELLE_SUSPENSE_STYLE_HASH, verifyOrigin, withCspHashes } from './security'
 export type { SecurityHeadersOptions, TrustProxy } from './security'
 export { formatIssuePath, formatSchemaIssues, validateSchema, validateSchemaSync } from './standard-schema'
 export type { InferInput, InferOutput, StandardSchemaIssue, StandardSchemaV1, ValidationFailure, ValidationResult, ValidationSuccess } from './standard-schema'
@@ -396,7 +396,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
   let renderCompiledRoute: ReturnType<typeof createCompiledRouteRenderer>
   let dispatchAction: ReturnType<typeof createActionDispatcher>
   try {
-    healthHandler = createHealthHandler({ checks: collectHealthChecks(config.healthCheck, pluginHost.healthChecks), securityRecord, withHsts, resolveRequestId })
+    healthHandler = createHealthHandler({ checks: collectHealthChecks(config.healthCheck, pluginHost.healthChecks), securityRecord, withHsts, resolveRequestId, exposeErrors: isDev })
     const routesPrefix = inferRoutesServerPrefix(manifest)
     const paramMatchers = resolveParamMatchers(manifest.paramMatchers, modules)
     const routePathByFile = new Map(manifest.routes.map(r => [r.file, r.path]))
@@ -604,5 +604,5 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
   const reloadInto = (server: PrunelleServer): void => {
     server.reload(handlers(() => server))
   }
-  return { handle, serve, reloadInto, inject: serverAppCtx.inject, closeStreams: streams.closeAll, dispose: async () => { await streams.closeAll(); await pluginHost.dispose() } }
+  return { handle, serve, reloadInto, inject: serverAppCtx.inject, closeStreams: streams.closeAll, securityHeaders: securityRecord, dispose: async () => { await streams.closeAll(); await pluginHost.dispose() } }
 }

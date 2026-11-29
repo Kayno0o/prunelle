@@ -22,7 +22,7 @@ Every file in `src/routes/` maps directly to a URL path on `Bun.serve()`.
 | `src/routes/_layout.tsx` | All sibling & nested routes | Nested layout (outer → inner) |
 | `src/routes/_middleware.ts` | All sibling & nested routes | Request middleware (outer → inner) |
 | `src/routes/_404.tsx` | Unmatched routes | 404 page (root or per-folder; emits `404.html` / `<folder>/404.html` in `--static`) |
-| `src/routes/_error.tsx` | Uncaught route errors | Error page (root or per-folder; receives `{ error }`) |
+| `src/routes/_error.tsx` | Uncaught route errors | Error page (root or per-folder; receives `{ error }`, whose message is `Internal Server Error` outside `prunelle dev`) |
 | `src/routes/_401.tsx`, `_403.tsx`, `_429.tsx`, `_503.tsx` | Denied HTML requests | Status page (root or per-folder; receives `{ status, message, url, params, locals }`) |
 
 Route precedence is `static > matched param > param > optional > catch-all`. Built-in matchers ship for `integer` (typed as `` `${number}` ``), `uuid` (typed as `` `${string}-${string}-${string}-${string}-${string}` ``), and `slug` (`string`). Add a custom matcher by creating `src/params/<name>.ts` exporting `match(value: string): boolean` (or a default function). When a matcher rejects a segment, matching falls through to the next route or 404. Unknown matchers, conflicting route patterns (including across `(group)/` folders), and unsupported status pages (such as `_418.tsx`) fail `prunelle check` and `prunelle build`.

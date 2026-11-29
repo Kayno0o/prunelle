@@ -171,7 +171,9 @@ export function withCspHashes(
 
 export const DEFAULT_CSP = "default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
 export const DEFAULT_HSTS = 'max-age=31536000; includeSubDomains'
-export const DEFAULT_PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=()'
+export const DEFAULT_PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), accelerometer=(), gyroscope=(), magnetometer=(), browsing-topics=()'
+export const DEFAULT_COOP = 'same-origin'
+export const DEFAULT_CORP = 'same-origin'
 
 export type CspDirectiveValue = string | readonly string[]
 
@@ -314,6 +316,10 @@ export interface SecurityHeadersOptions {
   permissionsPolicy?: string | false | undefined
   csp?: string | CspDirectives | false | undefined
   hsts?: string | boolean | undefined
+  /** `Cross-Origin-Opener-Policy` (default `same-origin`): another site's window cannot keep a handle on this one. `'same-origin-allow-popups'` keeps a payment or sign-in popup working. */
+  crossOriginOpenerPolicy?: string | false | undefined
+  /** `Cross-Origin-Resource-Policy` (default `same-origin`): another site cannot embed this one's images, scripts or fonts. Use `'cross-origin'` for assets meant to be hotlinked. */
+  crossOriginResourcePolicy?: string | false | undefined
 }
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
@@ -548,6 +554,10 @@ export function buildSecurityHeaderEntries(options: SecurityHeadersOptions | fal
     entries.push(['referrer-policy', opts.referrerPolicy ?? 'strict-origin-when-cross-origin'])
   if (opts.permissionsPolicy !== false)
     entries.push(['permissions-policy', opts.permissionsPolicy ?? DEFAULT_PERMISSIONS_POLICY])
+  if (opts.crossOriginOpenerPolicy !== false)
+    entries.push(['cross-origin-opener-policy', opts.crossOriginOpenerPolicy ?? DEFAULT_COOP])
+  if (opts.crossOriginResourcePolicy !== false)
+    entries.push(['cross-origin-resource-policy', opts.crossOriginResourcePolicy ?? DEFAULT_CORP])
   const csp = resolveCspPolicy(opts)
   if (csp !== undefined)
     entries.push(['content-security-policy', csp])

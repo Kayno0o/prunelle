@@ -614,6 +614,30 @@ describe('#66 & #64 — 4. Server swap, startup plugin failure cleanup, and --st
     expect(readFileSync(shutdownLog, 'utf8')).toBe('disposed\n')
   })
 
+  it('sends the security headers on the 503 a request gets when the server is disposed mid-swap', async () => {
+    const dir = makeApp('prunelle-start-503-headers-', {
+      'src/routes/index.tsx': 'export default function Home() { return <h1>v1</h1> }\n',
+    })
+    await build({ root: dir, minify: false })
+    const { app, server } = await startServer({ root: dir, port: 0, hostname: '127.0.0.1' })
+    try {
+      const normal = await fetch(`http://127.0.0.1:${server.port}/`)
+      rmSync(join(dir, 'dist'), { recursive: true, force: true })
+      await Bun.sleep(30)
+      const held = fetch(`http://127.0.0.1:${server.port}/`)
+      await Bun.sleep(30)
+      await app.dispose?.()
+      const res = await held
+      expect(res.status).toBe(503)
+      for (const name of ['x-content-type-options', 'x-frame-options', 'cross-origin-opener-policy', 'cross-origin-resource-policy', 'permissions-policy', 'referrer-policy'])
+        expect([name, res.headers.get(name)]).toEqual([name, normal.headers.get(name)])
+      expect(res.headers.get('cross-origin-opener-policy')).toBe('same-origin')
+    }
+    finally {
+      await server.stop(true)
+    }
+  })
+
   it('disposes v1 even when a second swap lands while v2 is still loading (again === true)', async () => {
     const dir = makeApp('prunelle-66-rapid-swap-', {
       'src/routes/index.tsx': 'export default function Home() { return <h1>v1</h1> }\n',

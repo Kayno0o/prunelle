@@ -357,7 +357,8 @@ describe('Prunelle Milestone 2 full-stack features', () => {
     expect(errRes.status).toBe(500)
     const errHtml = await errRes.text()
     expect(errHtml).toContain('Oops')
-    expect(errHtml).toContain('kaboom!')
+    expect(errHtml).toContain('Internal Server Error')
+    expect(errHtml).not.toContain('kaboom!')
 
     // 6. Streaming <Suspense> (inline-free strict-CSP swap via <pru-s> + <template data-ks>)
     const streamRes = await app.get('/stream')

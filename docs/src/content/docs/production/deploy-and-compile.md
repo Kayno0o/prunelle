@@ -31,7 +31,7 @@ prunelle build --compile ./server
 - **`NODE_ENV`** defaults to `production` inside compiled binaries
 - **Environment**: the binary reads no `.env` and no `bunfig.toml` from the folder it starts in, so a stray file there cannot change its settings or preload code. The host passes the environment: `Environment=`/`EnvironmentFile=` in a systemd unit, `environment:`/`env_file:` in Compose, or `ENV` in a Dockerfile. `PRUNELLE_DEV=1` is refused at start.
 - **SQLite (`bun:sqlite`)** works out of the box alongside the binary
-- **Built-in health check & container `HEALTHCHECK`**: The Bun server and compiled binaries expose `GET /_pru/health` (or `${assetPrefix}/health`), answering `200 { ok: true }` (`Cache-Control: no-store`) or `503 { ok: false, checks }` when an app `healthCheck` or plugin `api.healthCheck(name, fn)` fails. Compiled binaries accept `--health` so Dockerfiles need no `curl`:
+- **Built-in health check & container `HEALTHCHECK`**: The Bun server and compiled binaries expose `GET /_pru/health` (or `${assetPrefix}/health`), answering `200 { ok: true }` (`Cache-Control: no-store`) or `503 { ok: false, checks }` when an app `healthCheck` or plugin `api.healthCheck(name, fn)` fails. The answer is cached for 5 seconds and a check that takes over 5 seconds fails; the failure shows as `check failed` in the body and the error goes to stderr, so a probe never reads a database message. Compiled binaries accept `--health` so Dockerfiles need no `curl`:
 
 ```dockerfile
 HEALTHCHECK --interval=30s --timeout=3s CMD ["./server", "--health"]

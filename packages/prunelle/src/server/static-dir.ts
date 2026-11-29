@@ -228,6 +228,7 @@ export function createStaticDirServer(
 
   return {
     handle,
+    securityHeaders: securityRecord,
     serve(port = 3000, hostname = '127.0.0.1') {
       return Bun.serve({ port, hostname, idleTimeout: 30, development: false, fetch: handle, error: lastResort })
     },

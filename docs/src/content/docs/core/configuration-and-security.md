@@ -49,7 +49,7 @@ Any unknown key fails `prunelle check`, `prunelle dev`, and `prunelle build`, na
 | `compliance` | `undefined` | French web law check overrides (`{ ignore?, publicBody?, legalNotice?, privacyNotice? }`). See [Compliance & Consent](/docs/core/compliance-and-consent). |
 | `streamTimeout` | `30000` | Milliseconds a `<Suspense>` boundary may wait before failing. |
 | `compress` | `true` (prod) / `false` (dev) | Serves precompressed `.br`/`.gz` sidecars and compresses dynamic or streamed responses on the fly (zstd, gzip). |
-| `healthCheck` | `undefined` | Check function or named map evaluated on `GET /_pru/health` (`503` on failure). |
+| `healthCheck` | `undefined` | Check function or named map evaluated on `GET /_pru/health` (`503` on failure). The answer is cached for 5 s, each check times out after 5 s, and a failing check shows `check failed` (the error goes to stderr; `prunelle dev` shows the message). |
 | `onError` | `undefined` | Hook called on unhandled errors (`{ error, request, source, requestId }`). Without one, Prunelle logs unhandled errors with stack and request ID to stderr. |
 | `plugins` | `[]` | Array of `PrunellePlugin` instances. |
 
@@ -57,9 +57,11 @@ Any unknown key fails `prunelle check`, `prunelle dev`, and `prunelle build`, na
 
 Prunelle attaches hardened security headers to every response out of the box:
 
-- `Content-Security-Policy`: Defaults to `DEFAULT_CSP` (`default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'`).
+- `Content-Security-Policy`: Defaults to `DEFAULT_CSP` (`default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'`).
 - **Automatic SHA-256 hashes**: Each page's CSP receives exact SHA-256 hashes for its island/Suspense styles, inline `<style>` blocks, navigation rules, and registered plugin inline scripts — no `'unsafe-inline'` for scripts or stylesheets.
-- `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: strict-origin-when-cross-origin`, and `Permissions-Policy: camera=(), microphone=(), geolocation=()`.
+- `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: strict-origin-when-cross-origin`, and `Permissions-Policy` set to `DEFAULT_PERMISSIONS_POLICY` (`camera=(), microphone=(), geolocation=(), payment=(), usb=(), accelerometer=(), gyroscope=(), magnetometer=(), browsing-topics=()`).
+- `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Resource-Policy: same-origin`, so another site's popup or `<img>` cannot reach the app's window or files. Set `crossOriginOpenerPolicy` or `crossOriginResourcePolicy` to another value (or `false`) when a login popup or a public asset needs it.
+- The same headers go on the `503` a request gets while `prunelle start` swaps in a new build.
 - `Strict-Transport-Security`: Sent on HTTPS requests (`max-age=31536000; includeSubDomains` by default).
 
 Extend individual directives of `DEFAULT_CSP`, override headers, or disable one with `false`:
@@ -77,6 +79,8 @@ export default defineConfig({
   },
 })
 ```
+
+`prunelle check` warns when `security` turns a default off: `[security/headers-off]` for `security: false`, `[security/csp-off]` for `csp: false`, `[security/unsafe-inline]` for `'unsafe-inline'` in a script or style directive, and `[security/csrf-off]` for a route that exports `csrf = false`.
 
 Passing a directive object merges onto `DEFAULT_CSP` (new `*-src` directives inherit `'self'` from `default-src` automatically, while `"'none'"` tightens a directive). Pass a full string to replace `DEFAULT_CSP` completely, or use `DEFAULT_CSP` and `extendCsp` from `prunelle/server`.
 

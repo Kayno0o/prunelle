@@ -680,12 +680,19 @@ describe('Audit #3526 Batch 1 — Server, Security, Compression, CLI & Dev', () 
       }
 
       // 5. Default Permissions-Policy and disabling via security options
-      expect(homeRes.headers.get('permissions-policy')).toBe('camera=(), microphone=(), geolocation=()')
+      expect(homeRes.headers.get('permissions-policy')).toBe('camera=(), microphone=(), geolocation=(), payment=(), usb=(), accelerometer=(), gyroscope=(), magnetometer=(), browsing-topics=()')
+      expect(homeRes.headers.get('cross-origin-opener-policy')).toBe('same-origin')
+      expect(homeRes.headers.get('cross-origin-resource-policy')).toBe('same-origin')
 
       const noCspApp = await createServer({ root: dir, security: { csp: false, permissionsPolicy: false } })
       const noCspRes = await noCspApp.handle(new Request('http://localhost/'))
       expect(noCspRes.headers.get('content-security-policy')).toBeNull()
       expect(noCspRes.headers.get('permissions-policy')).toBeNull()
+
+      const relaxed = await createServer({ root: dir, security: { crossOriginOpenerPolicy: 'same-origin-allow-popups', crossOriginResourcePolicy: false } })
+      const relaxedRes = await relaxed.handle(new Request('http://localhost/'))
+      expect(relaxedRes.headers.get('cross-origin-opener-policy')).toBe('same-origin-allow-popups')
+      expect(relaxedRes.headers.get('cross-origin-resource-policy')).toBeNull()
     })
   })
 
@@ -1512,7 +1519,9 @@ describe('#3626 router catch-all precedence, percent-decoded paths, and 404 ance
       // Throwing middleware on 404 renders _error.tsx and reports via onError
       const boomRes = await app.handle(new Request('http://localhost/boom/missing'))
       expect(boomRes.status).toBe(500)
-      expect(await boomRes.text()).toContain('Custom Error: boom-on-404')
+      const boomHtml = await boomRes.text()
+      expect(boomHtml).toContain('Custom Error: Internal Server Error')
+      expect(boomHtml).not.toContain('boom-on-404')
 
       // JSON client gets JSON 500
       const boomJson = await app.handle(new Request('http://localhost/boom/missing', {

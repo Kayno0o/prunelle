@@ -71,7 +71,7 @@ function watchSwaps(outDir: string, isStatic: boolean, current: () => PrunelleAp
           target = await promise
         }
         catch {
-          return new Response('Service Unavailable', { status: 503, headers: { 'content-type': 'text/plain; charset=utf-8' } })
+          return new Response('Service Unavailable', { status: 503, headers: { ...current().securityHeaders, 'content-type': 'text/plain; charset=utf-8' } })
         }
         return target.handle(request, server.requestIP(request)?.address, () => server.timeout(request, 0))
       },

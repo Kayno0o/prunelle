@@ -321,10 +321,12 @@ export function createFallbackPages(options: FallbackPagesOptions) {
     const found = lookup.find('error', effUrl, routeFile)
     if (found !== undefined) {
       const params = ctx !== undefined && Object.keys(ctx.params).length > 0 ? ctx.params : (found.params ?? {})
+      // Outside dev the page gets a bare error: a thrown message can name a host, a table or a credential, and it lands in HTML anyone can load.
+      const shown = options.dev ? error : Object.assign(new Error('Internal Server Error'), { stack: 'Error: Internal Server Error' })
       const rendered = await renderCompiledStatusPage(
         found.page,
         500,
-        { error, status: 500, message: errorMessage(error), url: effUrl, params, locals: ctx?.locals ?? {} },
+        { error: shown, status: 500, message: errorMessage(shown), url: effUrl, params, locals: ctx?.locals ?? {} },
         effUrl,
         params,
         req,
