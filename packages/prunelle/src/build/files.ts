@@ -89,6 +89,12 @@ export function assertSafeOutDir(root: string, outDir: string, routesDir: string
       if (dirname(realOut) === realOut || isInside(realOut, realRoot, { orSame: true })) {
         throw new Error(`prunelle build: refusing unsafe outDir "${outDir}" — resolved target "${realOut}" is or contains project root "${realRoot}".`)
       }
+      if (existsSync(publicDir)) {
+        const realPublic = realpathSync(publicDir)
+        if (isInside(realPublic, realOut, { orSame: true })) {
+          throw new Error(`prunelle build: refusing unsafe outDir "${outDir}" — resolved target "${realOut}" is inside publicDir ("${realPublic}"), which would publish the server bundle: set outDir outside public/ (e.g. "dist").`)
+        }
+      }
     }
     catch (err) {
       if (err instanceof Error && err.message.startsWith('prunelle build: refusing unsafe outDir'))
@@ -106,6 +112,9 @@ export function assertSafeOutDir(root: string, outDir: string, routesDir: string
     if (isInside(outDir, target, { orSame: true })) {
       throw new Error(`prunelle build: refusing unsafe outDir "${outDir}" — it equals or contains protected path ${label} ("${target}").`)
     }
+  }
+  if (isInside(publicDir, outDir)) {
+    throw new Error(`prunelle build: refusing unsafe outDir "${outDir}" — it sits inside publicDir ("${publicDir}"), which would publish the server bundle as public files: set outDir outside public/ (e.g. "dist").`)
   }
   // If outDir is outside root (e.g. an external temp build dir), refuse it if it looks like another project directory.
   if (!isInside(root, outDir) && existsSync(outDir)) {

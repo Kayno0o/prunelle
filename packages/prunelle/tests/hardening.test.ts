@@ -551,3 +551,21 @@ describe('Milestone 4: prunelle new scaffolder & prunelle check validator', () =
     expect(existsSync(join(appDir, 'data/auth.sqlite'))).toBe(true)
   })
 })
+
+describe('#160 outDir inside publicDir is refused', () => {
+  it('refuses outDir inside public/ or custom publicDir so server bundles cannot be published', async () => {
+    const dir = makeTemp('prunelle-160-')
+    linkWorkspacePackages(dir)
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    mkdirSync(join(dir, 'public'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <p>ok</p> }\n')
+
+    await expect(build({ root: dir, outDir: 'public/out', prerender: false })).rejects.toThrow(/refusing unsafe outDir.*public/i)
+    await expect(build({ root: dir, publicDir: 'static', outDir: 'static/build', prerender: false })).rejects.toThrow(/refusing unsafe outDir.*public/i)
+    expect(existsSync(join(dir, 'public/out'))).toBe(false)
+
+    // Sibling folder starting with "public" is still allowed
+    await build({ root: dir, outDir: 'public-out', prerender: false })
+    expect(existsSync(join(dir, 'public-out/manifest.json'))).toBe(true)
+  })
+})
