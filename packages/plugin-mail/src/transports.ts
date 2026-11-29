@@ -181,6 +181,23 @@ function parseApiUrl(
   return { token, endpoint, timeoutMs, retries }
 }
 
+const TLS_PARAM_MODES: Readonly<Record<string, { requireTls: boolean | undefined, disableStartTls: boolean }>> = {
+  true: { requireTls: true, disableStartTls: false },
+  1: { requireTls: true, disableStartTls: false },
+  opportunistic: { requireTls: false, disableStartTls: false },
+  false: { requireTls: undefined, disableStartTls: true },
+  0: { requireTls: undefined, disableStartTls: true },
+}
+
+function parseTlsParam(value: string | null): { requireTls: boolean | undefined, disableStartTls: boolean } {
+  if (value === null)
+    return { requireTls: undefined, disableStartTls: false }
+  const mode = TLS_PARAM_MODES[value]
+  if (mode === undefined)
+    throw new RangeError(`@prunellejs/mail: invalid tls value "${value}" in MAIL_URL: use true, opportunistic or false`)
+  return mode
+}
+
 /** Builds a `MailTransport` from a `MAIL_URL` connection string (`smtp://`, `smtps://`, `resend://`, or `postmark://`). */
 export function transportFromUrl(url: string): MailTransport {
   const trimmed = url.trim()
@@ -203,8 +220,7 @@ export function transportFromUrl(url: string): MailTransport {
     if (!Number.isInteger(port) || port < 1 || port > 65535)
       throw new RangeError(`@prunellejs/mail: invalid SMTP port "${parsed.port}" in MAIL_URL`)
     const tlsParam = parsed.searchParams.get('tls') ?? parsed.searchParams.get('starttls')
-    const requireTls = tlsParam === 'true' || tlsParam === '1' ? true : undefined
-    const disableStartTls = tlsParam === 'false' || tlsParam === '0'
+    const { requireTls, disableStartTls } = parseTlsParam(tlsParam)
     const insecureAuthParam = parsed.searchParams.get('allowInsecureAuth')
     const allowInsecureAuth = insecureAuthParam === 'true' || insecureAuthParam === '1' ? true : undefined
     const rejectUnauthorized = parsed.searchParams.get('rejectUnauthorized') !== 'false'

@@ -11,7 +11,7 @@ export interface SmtpOptions {
   port?: number | undefined
   /** Implicit TLS (`smtps://`, typically port 465). Defaults to `true` when `port === 465`, else `false`. */
   secure?: boolean | undefined
-  /** Require STARTTLS upgrade on plaintext connections; fails if server does not advertise STARTTLS. */
+  /** Require the STARTTLS upgrade on a plaintext connection, failing when the server does not offer it. Defaults to `true`, except on a loopback host or with `allowInsecureAuth`; `false` sends in plaintext when STARTTLS is missing. */
   requireTls?: boolean | undefined
   /** Disable automatic STARTTLS even when the server advertises it. */
   disableStartTls?: boolean | undefined
@@ -456,6 +456,7 @@ export function smtp(options: SmtpOptions): MailTransport {
   const ehloHost = validateEhloHost(options.ehloHost ?? 'localhost')
   if (!secure && options.requireTls === true && options.disableStartTls === true)
     throw new RangeError('@prunellejs/mail (smtp): cannot set both `requireTls` and `disableStartTls`')
+  const requireTls = options.requireTls ?? !(options.allowInsecureAuth === true || isLoopbackHost(host))
   const timeoutMs = options.timeoutMs ?? DEFAULT_SMTP_TIMEOUT_MS
   const tlsConfig: TLSOptions = {
     serverName: host,
@@ -484,8 +485,8 @@ export function smtp(options: SmtpOptions): MailTransport {
             encrypted = true
             caps = await negotiateEhlo(conn, ehloHost)
           }
-          else if (options.requireTls) {
-            throw new Error('@prunellejs/mail (smtp): server does not advertise STARTTLS')
+          else if (requireTls) {
+            throw new Error('@prunellejs/mail (smtp): server does not advertise STARTTLS, so the mail would leave unencrypted: enable STARTTLS on the server, or set `requireTls: false` (MAIL_URL `?tls=opportunistic`) to send it in plaintext')
           }
         }
 

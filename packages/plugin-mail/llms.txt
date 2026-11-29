@@ -37,7 +37,7 @@
 ## Transports & `MAIL_URL`
 
 - `transportFromUrl(url)` supports:
-  - `smtp://[user:pass@]host[:port]` (default port 587; upgrades via `STARTTLS` when advertised, `?tls=true`/`?starttls=true` to require, `?tls=false` to disable, `?allowInsecureAuth=true` to allow plaintext `AUTH` on non-loopback hosts)
+  - `smtp://[user:pass@]host[:port]` (default port 587; `STARTTLS` is required on a non-loopback host, so a server that does not offer it fails the send instead of getting the mail in plaintext; `?tls=true`/`?starttls=true` requires it on a loopback host too, `?tls=opportunistic` sends in plaintext when it is missing, `?tls=false` disables it, `?allowInsecureAuth=true` allows a plaintext send and plaintext `AUTH` on non-loopback hosts; any other `tls` value throws)
   - `smtps://[user:pass@]host[:port]` (default port 465; implicit TLS)
   - `resend://<apiKey>` or `resend://:<apiKey>@api.resend.com`
   - `postmark://<serverToken>` or `postmark://:<serverToken>@api.postmarkapp.com`

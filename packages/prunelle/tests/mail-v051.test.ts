@@ -1,4 +1,4 @@
-import type { SentMail } from '../../plugin-mail/src/index'
+import type { SentMail, SmtpOptions } from '../../plugin-mail/src/index'
 import { afterAll, describe, expect, it } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -170,14 +170,15 @@ describe('@prunellejs/mail v0.5.1 (#60)', () => {
   })
 
   describe('plaintext credential downgrade protection', () => {
-    it('refuses to send AUTH over plaintext to a non-loopback host when STARTTLS is absent', async () => {
-      const server = startSmtpServer({ hostname: '0.0.0.0' })
+    it('refuses to send AUTH over plaintext to a non-loopback host when STARTTLS is disabled', async () => {
+      const server = startSmtpServer({ hostname: '127.0.0.2' })
       try {
         const transport = smtp({
-          host: '0.0.0.0',
+          host: '127.0.0.2',
           port: server.port,
           user: 'alice',
           pass: 'top-secret',
+          disableStartTls: true,
           timeoutMs: 2_000,
         })
         await expect(transport.send(sampleMail())).rejects.toThrow('refusing to send AUTH credentials over an unencrypted connection')
@@ -189,17 +190,13 @@ describe('@prunellejs/mail v0.5.1 (#60)', () => {
     })
 
     it('refuses plaintext AUTH via MAIL_URL on non-loopback host unless allowInsecureAuth=true', async () => {
-      const server = startSmtpServer({ hostname: '0.0.0.0' })
+      const server = startSmtpServer({ hostname: '127.0.0.2' })
       try {
-        const defaultUrl = transportFromUrl(`smtp://alice:top-secret@0.0.0.0:${server.port}`)
-        await expect(defaultUrl.send(sampleMail())).rejects.toThrow('refusing to send AUTH credentials')
-        expect(server.commands.some(c => c.startsWith('AUTH'))).toBe(false)
-
-        const tlsDisabledUrl = transportFromUrl(`smtp://alice:top-secret@0.0.0.0:${server.port}?tls=false`)
+        const tlsDisabledUrl = transportFromUrl(`smtp://alice:top-secret@127.0.0.2:${server.port}?tls=false`)
         await expect(tlsDisabledUrl.send(sampleMail())).rejects.toThrow('refusing to send AUTH credentials')
         expect(server.commands.some(c => c.startsWith('AUTH'))).toBe(false)
 
-        const explicitInsecureUrl = transportFromUrl(`smtp://alice:top-secret@0.0.0.0:${server.port}?tls=false&allowInsecureAuth=true`)
+        const explicitInsecureUrl = transportFromUrl(`smtp://alice:top-secret@127.0.0.2:${server.port}?tls=false&allowInsecureAuth=true`)
         await explicitInsecureUrl.send(sampleMail())
         expect(server.commands.some(c => c.startsWith('AUTH PLAIN '))).toBe(true)
       }
@@ -209,10 +206,10 @@ describe('@prunellejs/mail v0.5.1 (#60)', () => {
     })
 
     it('allows plaintext AUTH on non-loopback host when allowInsecureAuth: true or requireTls: false is explicitly set', async () => {
-      const server = startSmtpServer({ hostname: '0.0.0.0' })
+      const server = startSmtpServer({ hostname: '127.0.0.2' })
       try {
         const withAllow = smtp({
-          host: '0.0.0.0',
+          host: '127.0.0.2',
           port: server.port,
           user: 'alice',
           pass: 'secret',
@@ -221,7 +218,7 @@ describe('@prunellejs/mail v0.5.1 (#60)', () => {
         await withAllow.send(sampleMail('m1'))
 
         const withRequireFalse = smtp({
-          host: '0.0.0.0',
+          host: '127.0.0.2',
           port: server.port,
           user: 'bob',
           pass: 'secret',
@@ -242,6 +239,77 @@ describe('@prunellejs/mail v0.5.1 (#60)', () => {
         requireTls: true,
         disableStartTls: true,
       })).toThrow(RangeError)
+    })
+  })
+
+  // 127.0.0.2 is a remote host to isLoopbackHost while Linux still routes it to loopback.
+  describe('TLS required by default on a remote host', () => {
+    async function sendTo(host: string, options: Partial<SmtpOptions> = {}): Promise<string[]> {
+      const server = startSmtpServer({ hostname: host })
+      try {
+        await smtp({ host, port: server.port, timeoutMs: 2_000, ...options }).send(sampleMail())
+        return server.commands
+      }
+      finally {
+        server.stop()
+      }
+    }
+
+    async function sendToUrl(query: string, host = '127.0.0.2'): Promise<string[]> {
+      const server = startSmtpServer({ hostname: host })
+      try {
+        await transportFromUrl(`smtp://${host}:${server.port}${query}`).send(sampleMail())
+        return server.commands
+      }
+      finally {
+        server.stop()
+      }
+    }
+
+    it('refuses to send a mail in plaintext to a remote host that does not offer STARTTLS', async () => {
+      await expect(sendTo('127.0.0.2')).rejects.toThrow('server does not advertise STARTTLS')
+    })
+
+    it('stops before MAIL FROM when TLS is missing', async () => {
+      const server = startSmtpServer({ hostname: '127.0.0.2' })
+      try {
+        await expect(smtp({ host: '127.0.0.2', port: server.port, timeoutMs: 2_000 }).send(sampleMail())).rejects.toThrow()
+        expect(server.commands).toEqual(['EHLO localhost'])
+      }
+      finally {
+        server.stop()
+      }
+    })
+
+    it.each([
+      ['a loopback host', '127.0.0.1', {}],
+      ['requireTls: false', '127.0.0.2', { requireTls: false }],
+      ['disableStartTls: true', '127.0.0.2', { disableStartTls: true }],
+    ])('sends in plaintext with %s', async (_label, host, options) => {
+      expect(await sendTo(host, options)).toContain('DATA')
+    })
+
+    it.each([
+      ['?tls=opportunistic'],
+      ['?tls=false'],
+    ])('sends in plaintext with MAIL_URL %s', async (query) => {
+      expect(await sendToUrl(query)).toContain('DATA')
+    })
+
+    it('refuses a plaintext send through a MAIL_URL with no tls parameter', async () => {
+      await expect(sendToUrl('')).rejects.toThrow('server does not advertise STARTTLS')
+    })
+
+    it('requires TLS on a loopback host with MAIL_URL ?tls=true', async () => {
+      await expect(sendToUrl('?tls=true', '127.0.0.1')).rejects.toThrow('server does not advertise STARTTLS')
+    })
+
+    it('names the opt-out in the error', async () => {
+      await expect(sendTo('127.0.0.2')).rejects.toThrow('`requireTls: false` (MAIL_URL `?tls=opportunistic`)')
+    })
+
+    it('rejects an unknown MAIL_URL tls value', () => {
+      expect(() => transportFromUrl('smtp://smtp.example.test?tls=yes')).toThrow('invalid tls value "yes"')
     })
   })
 
