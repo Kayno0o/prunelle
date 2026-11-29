@@ -41,15 +41,16 @@ const FR_LABELS: ResolvedSearchLabels = {
 }
 
 const SEARCH_PAGE_CSS = [
-  ':root{color-scheme:light dark;--bg:#fff;--fg:#111827;--muted:#4b5563;--border:#d1d5db;--accent:#1d4ed8;--mark-bg:#fef08a;--mark-fg:#111827}',
-  '@media (prefers-color-scheme:dark){:root{--bg:#0f172a;--fg:#f1f5f9;--muted:#94a3b8;--border:#334155;--accent:#60a5fa;--mark-bg:#854d0e;--mark-fg:#fef9c3}}',
+  // `--field` is the search field's edge, kept at 3:1 against the page; `--border` only separates results.
+  ':root{color-scheme:light dark;--bg:#fff;--fg:#111827;--muted:#4b5563;--border:#d1d5db;--field:#6b7280;--accent:#1d4ed8;--on-accent:#fff;--mark-bg:#fef08a;--mark-fg:#111827}',
+  '@media (prefers-color-scheme:dark){:root{--bg:#0f172a;--fg:#f1f5f9;--muted:#94a3b8;--border:#334155;--field:#64748b;--accent:#60a5fa;--on-accent:#0f172a;--mark-bg:#854d0e;--mark-fg:#fef9c3}}',
   '*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg);line-height:1.55}',
   'main{max-width:46rem;margin:2.5rem auto;padding:0 1.25rem}h1{margin:0 0 1.25rem;font-size:1.75rem;line-height:1.2}',
-  'form{display:flex;flex-wrap:wrap;gap:.5rem;margin-bottom:1.25rem}label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}',
-  'input[type=search]{flex:1 1 16rem;padding:.6rem .85rem;font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--border);border-radius:.45rem}',
-  'button[type=submit]{padding:.6rem 1.1rem;font:inherit;font-weight:600;color:#fff;background:var(--accent);border:0;border-radius:.45rem;cursor:pointer}',
+  'form{display:flex;flex-wrap:wrap;gap:.5rem;margin-bottom:1.25rem}label{flex-basis:100%;font-weight:600}',
+  'input[type=search]{flex:1 1 16rem;padding:.6rem .85rem;font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--field);border-radius:.45rem}',
+  'button[type=submit]{padding:.6rem 1.1rem;font:inherit;font-weight:600;color:var(--on-accent);background:var(--accent);border:0;border-radius:.45rem;cursor:pointer}',
   '.status{margin:0 0 1.25rem;color:var(--muted);font-size:.95rem}ol{list-style:none;margin:0;padding:0;display:grid;gap:1.1rem}',
-  'li{padding-bottom:1.1rem;border-bottom:1px solid var(--border)}li h2{margin:0 0 .25rem;font-size:1.1rem}li h2 a{color:var(--accent);text-decoration:none}li h2 a:hover{text-decoration:underline}',
+  'li{padding-bottom:1.1rem;border-bottom:1px solid var(--border)}li h2{margin:0;font-size:1.1rem}li h2 a{display:inline-block;padding-block:.5rem;min-block-size:2.75rem;color:var(--accent);text-decoration:none}li h2 a:hover{text-decoration:underline}',
   '.url{margin:0 0 .35rem;font-size:.82rem;color:var(--muted);word-break:break-all}.excerpt{margin:0;font-size:.95rem}',
   'mark{background:var(--mark-bg);color:var(--mark-fg);padding:0 .15em;border-radius:.2em}',
 ].join('')
@@ -116,5 +117,5 @@ export function renderSearchPage(options: RenderSearchPageOptions): string {
     ? `<input type="hidden" name="locale" value="${escAttr(options.explicitLocale)}">`
     : ''
 
-  return `<!DOCTYPE html><html lang="${escAttr(options.locale)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(pageTitle)}</title><style>${SEARCH_PAGE_CSS}</style></head><body><main><h1>${esc(labels.heading)}</h1><form method="get" action="${escAttr(options.action)}" role="search"><label for="pru-search-q">${esc(labels.inputLabel)}</label><input id="pru-search-q" type="search" name="q" value="${escAttr(query)}" placeholder="${escAttr(labels.placeholder)}" autocomplete="off">${localeHidden}<button type="submit">${esc(labels.submit)}</button></form><p class="status" role="status" aria-live="polite">${esc(status)}</p>${itemsHtml.length > 0 ? `<ol>${itemsHtml}</ol>` : ''}</main></body></html>`
+  return `<!DOCTYPE html><html lang="${escAttr(options.locale)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(pageTitle)}</title><style>${SEARCH_PAGE_CSS}</style></head><body><main><h1>${esc(labels.heading)}</h1><form method="get" action="${escAttr(options.action)}" role="search"><label for="pru-search-q">${esc(labels.inputLabel)}</label><input id="pru-search-q" type="search" name="q" value="${escAttr(query)}" placeholder="${escAttr(labels.placeholder)}" autocomplete="off">${localeHidden}<button type="submit">${esc(labels.submit)}</button></form><p class="status" role="status" aria-live="polite">${esc(status)}</p>${itemsHtml.length > 0 ? `<ol role="list">${itemsHtml}</ol>` : ''}</main></body></html>`
 }
