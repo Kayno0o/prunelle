@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { build } from '../src/build/index'
 import { checkProject } from '../src/cli/check'
 import { analyzeModule, checkCssCompliance, compileDom, compileSsr } from '../src/compiler/index'
+import { shouldEmitWarning } from '../src/compiler/compliance'
 import { createAppContext, runWithAppContext } from '../src/plugins/context'
 import { createRequestConsent, normalizeConsentConfig, parseConsentCookie, serializeConsentCookie } from '../src/server/consent'
 import { CookieStore } from '../src/server/cookies'
@@ -452,7 +453,13 @@ describe('RGPD third-party URL warnings in TSX and CSS (#3573)', () => {
     expect(third('<img alt="" src={big ? \'/a.png\' : \'https://cdn.example.com/b.png\'} />', 'const big = true')).toEqual(['[rgpd/third-party-url] <img src="https://cdn.example.com/b.png">'])
     expect(third('<img alt="" src={url ?? \'https://cdn.example.com/b.png\'} />', 'const url = undefined')).toEqual(['[rgpd/third-party-url] <img src="https://cdn.example.com/b.png">'])
 
-    expect(third('<img alt="" srcset="https://a.example.com/1.png 1x, https://b.example.com/2.png 2x" />')).toEqual(['[rgpd/third-party-url] <img srcset="https://a.example.com/1.png">'])
+    expect(third('<img alt="" srcset="https://a.example.com/1.png 1x, https://b.example.com/2.png 2x" />')).toEqual([
+      '[rgpd/third-party-url] <img srcset="https://a.example.com/1.png">',
+      '[rgpd/third-party-url] <img srcset="https://b.example.com/2.png">',
+    ])
+    expect(third('<img alt="" srcset="https://a.example.com/1.png 1x, https://a.example.com/2.png 2x" />')).toEqual([
+      '[rgpd/third-party-url] <img srcset="https://a.example.com/1.png">',
+    ])
 
     expect(third('<svg><use href="#icon" /></svg>')).toEqual([])
     expect(third('<img alt="" src={`${base}/a.png`} />', 'const base = "/x"')).toEqual([])
@@ -1220,5 +1227,32 @@ describe('#118 prunelle check warns when nothing sets the document language', ()
     expect(await warningsFor(`{ lang: 'fr', compliance: { legalNotice: false } }`)).toEqual([])
     expect(await warningsFor(`{ plugins: [{ name: '@prunellejs/i18n' }], compliance: { legalNotice: false } }`)).toEqual([])
     expect(await warningsFor(`{ compliance: { legalNotice: false, ignore: ['rgaa/document-lang'] } }`)).toEqual([])
+  })
+})
+
+describe('#202 rgpd/third-party-url with same-origin site URL preceding a third-party URL', () => {
+  function emittedThirdParty(jsx: string, site: string, setup = ''): string[] {
+    const code = `${setup}\nexport default function Page() { return ${jsx} }\n`
+    return analyzeModule('Page.tsx', code).warnings
+      .filter(w => w.rule === 'rgpd/third-party-url' && shouldEmitWarning(w, undefined, site))
+      .map(w => w.message)
+  }
+
+  test('srcset, ternary src, and multi-url style still flag third-party URLs after a same-origin site URL', () => {
+    const site = 'https://mysite.com'
+    expect(emittedThirdParty('<img alt="" width="10" height="10" srcset="https://mysite.com/1x.png 1x, https://tracker.example/2x.png 2x" />', site))
+      .toEqual([expect.stringContaining('https://tracker.example/2x.png')])
+
+    expect(emittedThirdParty('<img alt="" width="10" height="10" src={cond ? "https://mysite.com/a.png" : "https://tracker.example/b.png"} />', site, 'const cond = true'))
+      .toEqual([expect.stringContaining('https://tracker.example/b.png')])
+
+    expect(emittedThirdParty('<div style="background-image: url(https://mysite.com/a.png), url(https://tracker.example/b.png)" />', site))
+      .toEqual([expect.stringContaining('https://tracker.example/b.png')])
+  })
+
+  test('repeated URLs from the same third-party origin in one attribute emit a single warning', () => {
+    const site = 'https://mysite.com'
+    expect(emittedThirdParty('<img alt="" width="10" height="10" srcset="https://tracker.example/1x.png 1x, https://tracker.example/2x.png 2x" />', site))
+      .toHaveLength(1)
   })
 })

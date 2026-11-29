@@ -127,17 +127,18 @@ function loadingAttrs(element: JSXElement, tag: string): Array<[string, JSXAttri
   return out
 }
 
-/** The first third-party URL each loading attribute of a plain element points at. */
+/** Distinct third-party origins each loading attribute of a plain element points at. */
 export function thirdPartyLoads(element: JSXElement, tag: string): ThirdPartyLoad[] {
   const out: ThirdPartyLoad[] = []
   for (const [name, attr, urlsOf] of loadingAttrs(element, tag)) {
     if (attr === undefined)
       continue
+    const seen = new Set<string>()
     for (const url of attrStrings(attr).flatMap(urlsOf)) {
       const origin = thirdPartyOrigin(url)
-      if (origin !== undefined) {
+      if (origin !== undefined && !seen.has(origin)) {
+        seen.add(origin)
         out.push({ attr: name, url, origin, start: attr.start })
-        break
       }
     }
   }
