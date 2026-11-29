@@ -10,7 +10,7 @@ import { extractFormSchema, lookupFieldConstraint } from '../server/form-schema'
 import { styleText } from '../style'
 import { assertRenderable } from '../unrenderable'
 import { currentFormFields, currentRenderContext, lookupFormAction, PRUNELLE_STREAM_SCRIPT, renderIsland, runWithFormFields } from './context'
-import { keepScrollTag } from './navigation'
+import { KEEP_SCROLL_TAG, keepScrollTag } from './navigation'
 export { ssrStyleBlock } from './context'
 
 export const PRUNELLE_ISLAND_STYLE = 'pru-island,pru-slot{display:contents}'
@@ -620,5 +620,6 @@ export function renderDocument(options: DocumentOptions): string {
     }
   }
 
-  return `<!DOCTYPE html><html${attrStr}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${headExtra}</head><body>${body}${keepScrollTag(body)}</body></html>`
+  const scrollTag = keepScrollTag(body) || (hasSuspense ? KEEP_SCROLL_TAG : '')
+  return `<!DOCTYPE html><html${attrStr}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${headExtra}</head><body>${body}${scrollTag}</body></html>`
 }

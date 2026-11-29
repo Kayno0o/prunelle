@@ -1,9 +1,10 @@
 // Regression tests for Milestone 4 server & SSR issues (#240, #176, #175, #174, #173).
 
-import { afterAll, describe, expect, it } from 'bun:test'
+import { afterAll, describe, expect, it, spyOn } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { KEEP_SCROLL_SCRIPT } from '../src/ssr/navigation'
 import { testApp } from '../src/test/index'
 
 const PRUNELLE_PKG_DIR = join(import.meta.dir, '..')
@@ -140,5 +141,62 @@ describe('#240 throwing error page fallback and duplicate head meta tags', () =>
     expect(html).not.toContain('content="summary"')
     expect(html).toContain('href="https://example.test/page"')
     expect(html).not.toContain('href="https://example.test/layout"')
+  })
+})
+
+describe('#176 streamed <Suspense> <Head> warning and data-pru-keep-scroll', () => {
+  it('warns naming the component when <Head> renders inside a streamed <Suspense> child', async () => {
+    const root = makeApp('prunelle-176-head-suspense-', {
+      'src/routes/_layout.tsx': `
+        import { Head } from 'prunelle'
+        export default function Layout({ children }: { children: unknown }) {
+          return <><Head><title>Layout Title</title></Head><main>{children}</main></>
+        }
+      `,
+      'src/routes/index.tsx': `
+        import { Head, Suspense } from 'prunelle'
+        async function LateSection() {
+          await Bun.sleep(10)
+          return <><Head><title>Late</title></Head><p>streamed</p></>
+        }
+        export default function Page() {
+          return <Suspense fallback={<p>loading</p>}><LateSection /></Suspense>
+        }
+      `,
+    })
+
+    const warn = spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const app = await testApp({ root })
+      const html = await (await app.get('/')).text()
+      expect(html).toContain('streamed')
+      const headWarns = warn.mock.calls.map(c => String(c[0])).filter(m => m.includes('<Head>') && m.includes('<Suspense>'))
+      expect(headWarns).toHaveLength(1)
+      expect(headWarns[0]).toContain('LateSection')
+    }
+    finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('emits the keep-scroll script on streamed <Suspense> pages when data-pru-keep-scroll is only inside a streamed chunk', async () => {
+    const root = makeApp('prunelle-176-keep-scroll-suspense-', {
+      'src/routes/index.tsx': `
+        import { Suspense } from 'prunelle'
+        async function ScrollPanel() {
+          await Bun.sleep(5)
+          return <div data-pru-keep-scroll="feed"><p>item</p></div>
+        }
+        export default function Page() {
+          return <main><Suspense fallback={<p>loading</p>}><ScrollPanel /></Suspense></main>
+        }
+      `,
+    })
+
+    const app = await testApp({ root })
+    const res = await app.get('/')
+    const html = await res.text()
+    expect(html).toContain('data-pru-keep-scroll="feed"')
+    expect(html).toContain(`<script>${KEEP_SCROLL_SCRIPT}</script></body>`)
   })
 })

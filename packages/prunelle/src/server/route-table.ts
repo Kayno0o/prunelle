@@ -193,6 +193,7 @@ async function renderPageDocument(
   if (hasFlash)
     ctx.cookies.delete(ACTION_ERROR_COOKIE)
   const docHead = await deps.resolveDocumentHead(rctx, doc.headTags as readonly string[] | undefined, ctx.url, ctx.request, ctx)
+  rctx.headFlushed = true
   const renderedIslands = resolveRenderedIslands(rctx, body)
   const isStreamed = rctx.pending.length > 0
   const hasIslands = renderedIslands.hasIslands || (isStreamed && entry.islandChunks.length > 0)

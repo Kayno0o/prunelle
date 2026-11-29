@@ -59,8 +59,12 @@ export interface RenderContext {
   inlineStyles: string[] | undefined
   /** True once HTTP headers (and CSP) have been flushed for a streamed response. */
   headersFlushed: boolean
+  /** True once `<head>` has been collected for the document shell (subsequent `<Head>` calls in `<Suspense>` are dropped). */
+  headFlushed: boolean
   /** True once the post-flush inline `<style>` warning has been emitted for this request. */
   warnedStreamStyle: boolean
+  /** True once the post-flush `<Head>` warning has been emitted for this request. */
+  warnedStreamHead: boolean
   /** True once the stream/region finished, timed out, was aborted, or was discarded (e.g. HEAD). */
   aborted: boolean
   /** Request consent state used by `<ConsentGate>`, `<ConsentBanner>` and `<ConsentPreferences>`. */
@@ -77,6 +81,7 @@ interface RenderScope {
   outerContexts: ReadonlyMap<symbol, unknown> | undefined
   island: string | undefined
   inTarget: boolean
+  inSuspense?: boolean
   formFields: ReadonlyMap<string, FieldConstraint> | undefined
 }
 
@@ -230,7 +235,9 @@ export function createRenderContext(
     inTarget: false,
     inlineStyles: undefined,
     headersFlushed: false,
+    headFlushed: false,
     warnedStreamStyle: false,
+    warnedStreamHead: false,
     aborted: false,
     consent,
     onCaught,
@@ -361,11 +368,36 @@ export function ConsentPreferences(props: ConsentTexts): Html {
   return raw(renderConsentPreferences(renderStorage.getStore()?.consent, props))
 }
 
+const STACK_FRAME_RE = /^\s*at\s+(?:async\s+)?([A-Za-z_$][\w$]*)\s+\(/
+const INTERNAL_HEAD_FRAME_RE = /^(?:callerComponentName|Head\d*|head|ssrChild|settle|runWithRenderContext|run)$/
+
+function callerComponentName(): string | undefined {
+  const stack = new Error().stack
+  if (stack === undefined)
+    return undefined
+  for (const line of stack.split('\n').slice(1)) {
+    const match = STACK_FRAME_RE.exec(line)
+    if (match !== null && !INTERNAL_HEAD_FRAME_RE.test(match[1]!))
+      return match[1]!
+  }
+  return undefined
+}
+
 /** Collects document <head> tags during SSR; innermost <title>, description, og:*, twitter:* and canonical win. */
 export function Head(props: { children?: PrunelleChild }): Html {
   const ctx = renderStorage.getStore()
   if (ctx === undefined)
     return raw('')
+
+  if (ctx.headersFlushed || ctx.headFlushed || activeScope(ctx).inSuspense === true) {
+    if (!ctx.warnedStreamHead) {
+      ctx.warnedStreamHead = true
+      const component = callerComponentName()
+      const where = component !== undefined ? ` in ${component}` : ''
+      console.warn(`prunelle: <Head>${where} was rendered inside a streamed <Suspense> boundary after <head> was already sent, so its tags were dropped; move <Head> outside <Suspense> (into the page or layout).`)
+    }
+    return raw('')
+  }
 
   let html = ssrChild(props.children)
   TITLE_RE.lastIndex = 0
@@ -399,7 +431,7 @@ export function Suspense(props: { fallback?: PrunelleChild, error?: PrunelleChil
     return raw(ssrChild(props.fallback))
 
   const id = ctx.nextId++
-  const scope = activeScope(ctx)
+  const scope: RenderScope = { ...activeScope(ctx), inSuspense: true }
   // Capture RenderContext and RenderScope so timeout / error fallback renders still see outer Context.Provider and <Region> state.
   const renderError = (error: unknown): string => {
     try {
