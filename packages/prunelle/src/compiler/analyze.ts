@@ -598,7 +598,7 @@ export function getExprContext(analysis: ModuleAnalysis): ExprContext {
 }
 
 // An island page whose reads of `data` the compiler cannot follow ships the whole `load()` result, personal data it never shows included.
-function wholeLoadShippedWarning(filename: string, start: number): CompilerWarning {
+export function wholeLoadShippedWarning(filename: string, start: number): CompilerWarning {
   return {
     start,
     message: `prunelle compiler: the island page in ${filename} uses \`data\` in a way the compiler cannot follow, so the whole load() result is sent to the browser: export \`clientData\` listing the keys the page reads (\`export const clientData = ['title']\`), or \`(data) => data\` to send all of it on purpose.`,
@@ -634,7 +634,7 @@ export function analyzeModule(filename: string, code: string, program: Program =
 
   const cacheExport = parseCacheExport(program)
   const hasLoadExport = decls.hasLoadExport || loadNodes.length > 0
-  const defaultDataKeys = page?.interactive === true ? analyzeDefaultDataKeys(program, decls.defaultLocal, decls.localInits) : undefined
+  const defaultDataKeys = page?.interactive === true || hasLoadExport ? analyzeDefaultDataKeys(program, decls.defaultLocal, decls.localInits) : undefined
   if (page?.interactive === true && hasLoadExport && defaultDataKeys === undefined && !decls.exportedNames.includes('clientData'))
     warnings.push(wholeLoadShippedWarning(filename, decls.localInits.get(decls.defaultLocal ?? '')?.start ?? page.offset ?? 0))
   return {

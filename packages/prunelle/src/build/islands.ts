@@ -3,7 +3,7 @@
 import type { ModuleAnalysis } from '../compiler/analyze'
 import type { ServerOnlyInIsland } from '../compiler/interactivity'
 import type { ModuleGraph } from './graph'
-import type { IslandValueUse, LoadModule } from './island-promote'
+import type { IslandValueUse, LoadModule, PromotedWarning } from './island-promote'
 import { basename, extname } from 'node:path'
 import { asyncInteractiveError } from '../compiler/analyze'
 import { findCrossFileServerOnly } from '../compiler/interactivity'
@@ -57,6 +57,8 @@ export interface IslandPlan {
   issues: IslandIssue[]
   /** Imported islands read as values, each making what holds it an island (`prunelle check` warns). */
   valueUses: IslandValueUse[]
+  /** Compiler warnings triggered once a route is promoted to an island across files. */
+  promotedWarnings: PromotedWarning[]
 }
 
 export interface AnalyzeIslandsOptions {
@@ -359,7 +361,8 @@ export function analyzeIslands(options: AnalyzeIslandsOptions): IslandPlan {
 
   // A component or hook reading reactive state or calling an interactive hook runs in the browser too. The promoted analysis lives in this run's map only, so the cached one still reflects the file alone.
   const valueUses: IslandValueUse[] = []
-  const { promoteAll, loadPromoted } = createPromoter(graph, load, issues, valueUses)
+  const promotedWarnings: PromotedWarning[] = []
+  const { promoteAll, loadPromoted } = createPromoter(graph, load, issues, valueUses, promotedWarnings)
   promoteAll()
   checkImportedBareSignals(graph, load, root, issues)
   checkCrossFileServerOnlyTags(graph, load, issues)
@@ -400,7 +403,7 @@ export function analyzeIslands(options: AnalyzeIslandsOptions): IslandPlan {
   }
 
   const { reach, clientFiles, cssFiles } = walkIslandReach(graph, load, [...rootFiles], clientKeep, options.checkLeaks === true, issues)
-  return { targets, pageBindings, staticTags, cssFiles, reach, clientFiles, clientKeep, issues, valueUses }
+  return { targets, pageBindings, staticTags, cssFiles, reach, clientFiles, clientKeep, issues, valueUses, promotedWarnings }
 }
 
 function clientKeepOf(targets: Iterable<IslandTarget>, load: LoadModule): Map<string, Set<string>> {

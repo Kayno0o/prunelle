@@ -1,8 +1,10 @@
 // Which modules run in the browser: following re-exports to the binding they name, and promoting what reads an interactive import.
 
 import type { ModuleAnalysis } from '../compiler/analyze'
+import type { CompilerWarning } from '../compiler/mistakes'
 import type { IslandIssue } from './islands'
 import type { ModuleGraph } from './graph'
+import { wholeLoadShippedWarning } from '../compiler/analyze'
 import { withStateReads } from '../compiler/interactivity'
 import { isInNodeModules, isTsFile } from './files'
 
@@ -120,16 +122,26 @@ function interactivityChanged(prev: ModuleAnalysis, next: { isInteractive: boole
 /** An imported island a module reads as a value (`const D = Counter`, `{ C: Counter }`, `c={Counter}`), which makes what holds it an island. */
 export interface IslandValueUse { file: string, offset: number, name: string }
 
+/** A compiler warning that only applies once a module is promoted to an island across files. */
+export interface PromotedWarning { file: string, warning: CompilerWarning }
+
 const COMPONENT_NAME_RE = /^[A-Z]/
 
 // The first place `analysis` reads `local` as a value, its bindings being in source order.
 const firstValueRead = (analysis: ModuleAnalysis, local: string): number | undefined => analysis.bindings.map(b => b.valueRefs.get(local)).find(offset => offset !== undefined)
 
-export function createPromoter(graph: ModuleGraph, load: LoadModule, issues: IslandIssue[], valueUses: IslandValueUse[] = []): { promoteAll: () => void, loadPromoted: LoadModule } {
+export function createPromoter(
+  graph: ModuleGraph,
+  load: LoadModule,
+  issues: IslandIssue[],
+  valueUses: IslandValueUse[] = [],
+  promotedWarnings: PromotedWarning[] = [],
+): { promoteAll: () => void, loadPromoted: LoadModule } {
   const initialAsyncInteractive = new Set<string>()
   const initialServerOnly = new Set<string>()
   const reportedAsync = new Set<string>()
   const reportedServerOnly = new Set<string>()
+  const reportedWholeLoad = new Set<string>()
 
   const recordInitial = (file: string, a: ModuleAnalysis): void => {
     if (a.hasAsyncDefault && a.exports.get('default')?.interactive === true)
@@ -197,7 +209,16 @@ export function createPromoter(graph: ModuleGraph, load: LoadModule, issues: Isl
     if (!interactivityChanged(analysis, promoted))
       return false
     recordValueUses(file, analysis)
-    graph.analyses.set(file, { ...analysis, ...promoted })
+    let nextWarnings = analysis.warnings
+    if (analysis.exports.get('default')?.interactive !== true && page?.interactive === true && analysis.hasLoadExport && analysis.defaultDataKeys === undefined && !analysis.exportedNames.includes('clientData') && !reportedWholeLoad.has(file)) {
+      reportedWholeLoad.add(file)
+      const defaultName = analysis.exportLocals.get('default')
+      const start = analysis.bindings.find(b => b.name === defaultName)?.start ?? page.offset ?? 0
+      const warning = wholeLoadShippedWarning(file, start)
+      promotedWarnings.push({ file, warning })
+      nextWarnings = [...analysis.warnings, warning]
+    }
+    graph.analyses.set(file, { ...analysis, ...promoted, warnings: nextWarnings })
     return true
   }
 

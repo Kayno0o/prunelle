@@ -259,6 +259,10 @@ function emitBuildWarnings(run: BuildRun, graph: ModuleGraph, routeFiles: readon
 /** Plans the islands, then runs the rules `prunelle check` also runs on the whole graph: what server code renders wrong, and dynamic prerendered routes with no `paths()`. Throws them all at once, each placed with a code frame. */
 function planCheckedIslands(root: string, routesDir: string, graph: ModuleGraph, pageFiles: string[], specialFiles: string[], isStatic: boolean): ReturnType<typeof planIslands> {
   const islands = planIslands(graph, root, pageFiles, specialFiles)
+  for (const { file, warning } of islands.promotedWarnings) {
+    const rel = relPosix(root, file)
+    console.warn(formatDiagnostic(formatLoc(rel, graph.source(file), warning.start), warning.message.replaceAll(file, rel), 'warning'))
+  }
   const placed: string[] = []
   const place = (file: string, offset: number, message: string): void => {
     const source = graph.source(file)

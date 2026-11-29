@@ -1,11 +1,12 @@
 // Regression & bundle-weight tests for #3560: page islands send only read/allowlisted data once in <script type="application/json">.
 
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Window } from 'happy-dom'
 import { analyzeBundleWeights, build } from '../src/build/index'
+import { checkProject } from '../src/cli/check'
 import { analyzeModule } from '../src/compiler/index'
 import { createServer } from '../src/server/index'
 import { ssrIsland } from '../src/ssr/index'
@@ -231,6 +232,74 @@ export default function ExplicitPage({ data }: { data: { count: number, note?: s
       expect(homeMetrics.jsGzip).toBeGreaterThan(0)
       expect(homeMetrics.jsGzip).toBeLessThan(5120)
       expect(Buffer.byteLength(homeHtml, 'utf8')).toBeLessThan(1500)
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('#201 promoted island pages populate defaultDataKeys and emit wholeLoadShippedWarning', () => {
+  test('route promoted via imported shared signal ships only read load() keys and warns when whole data escapes', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'prunelle-201-'))
+    try {
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      mkdirSync(join(dir, 'src/state'), { recursive: true })
+      writeFileSync(join(dir, 'prunelle.config.ts'), `export default { lang: 'en', compliance: { legalNotice: false } }\n`)
+      writeFileSync(join(dir, 'src/state/counter.ts'), `import { signal } from 'prunelle'\nexport const count = signal(0)\n`)
+
+      // Promoted route that only reads data.title: must strip secretField from the client payload
+      writeFileSync(join(dir, 'src/routes/index.tsx'), `
+import { count } from '../state/counter'
+export async function load() {
+  return { title: 'Hello', secretField: 'LEAKED_SERVER_SECRET' }
+}
+export default function Home({ data }: { data: { title: string } }) {
+  return <p>{data.title}: {count.value}</p>
+}
+`)
+      // Promoted route where data escapes: must emit wholeLoadShippedWarning in check and build
+      writeFileSync(join(dir, 'src/routes/escaped.tsx'), `
+import { count } from '../state/counter'
+function showAll(d: unknown) { return JSON.stringify(d) }
+export async function load() {
+  return { title: 'All', email: 'ada@example.com' }
+}
+export default function Escaped({ data }: { data: Record<string, unknown> }) {
+  return <p>{showAll(data)} ({count.value})</p>
+}
+`)
+
+      const checkRes = await checkProject(dir, { skipTypecheck: true })
+      expect(checkRes.warnings.filter(w => w.includes('load() result'))).toEqual([
+        expect.stringContaining('src/routes/escaped.tsx'),
+      ])
+
+      const buildWarnings: string[] = []
+      const warnSpy = spyOn(console, 'warn').mockImplementation((...args: unknown[]) => {
+        buildWarnings.push(args.map(String).join(' '))
+      })
+      let manifest: Awaited<ReturnType<typeof build>>
+      try {
+        manifest = await build({ root: dir, minify: true, prerender: false })
+      }
+      finally {
+        warnSpy.mockRestore()
+      }
+
+      expect(buildWarnings.filter(w => w.includes('load() result'))).toEqual([
+        expect.stringContaining('src/routes/escaped.tsx'),
+      ])
+
+      const homeRoute = manifest.routes.find(r => r.path === '/')!
+      expect(homeRoute.islandDataKeys).toEqual(['title'])
+
+      const app = await createServer({ root: dir })
+      const html = await (await app.handle(new Request('http://localhost/'))).text()
+      expect(html).toContain('Hello')
+      expect(html).toContain('<script type="application/json" data-pru-props>{"data":{"title":"Hello"}}</script>')
+      expect(html).not.toContain('LEAKED_SERVER_SECRET')
+      expect(html).not.toContain('secretField')
     }
     finally {
       rmSync(dir, { recursive: true, force: true })

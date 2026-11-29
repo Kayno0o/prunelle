@@ -326,6 +326,10 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
   for (const issue of islands.issues)
     errors.push(formatIslandIssue(issue, root, sources))
   warnings.push(...islandValueWarnings(islands.valueUses, root, sources, compliance))
+  for (const { file, warning } of islands.promotedWarnings) {
+    if (shouldEmitWarning(warning, compliance, site))
+      warnings.push(formatDiagnostic(locOf(root, file, sources, warning.start), warning.message.replaceAll(file, relPosix(root, file)), 'warning'))
+  }
 
   // 3b. Static guardrails: non-serializable island props, route exports, route conflicts, missing paths()
   const seenRoutes = new Map<string, string>()
