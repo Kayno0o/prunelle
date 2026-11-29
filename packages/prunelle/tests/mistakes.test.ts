@@ -427,3 +427,33 @@ describe('#255 prunelle names what an Astro, Vue or Svelte habit and an uncompil
     expect(jsx((p: { n: number }) => p.n, { n: 3 })).toBe(3)
   })
 })
+
+describe('#254 prunelle warns on props destructured in the body of a component that runs in the browser', () => {
+  const handler = '<button onClick={() => {}}>x</button>'
+  const component = (head: string, body: string): string => `export default function Counter(${head}) {\n  ${body}\n  return <button onClick={() => {}}>{a}</button>\n}`
+  const warned = (source: string): string[] => analyzeModule('Counter.tsx', source).warnings.map(w => w.message)
+
+  test('const { a } = props, which reads once and never updates', () => {
+    const fix = /`(?:const|let) \{ a \} = props` in Counter\.tsx reads the props once, so a change to them never reaches this component: destructure in the parameter list, \(\{ a \}\), which stays reactive/
+    expect(warned(component('props: { a: number }', 'const { a } = props'))).toEqual([expect.stringMatching(fix)])
+    expect(warned(`const Counter = (props: { a: number }) => {\n  let { a } = props\n  return <button onClick={() => {}}>{a}</button>\n}\nexport default Counter`)).toEqual([expect.stringMatching(fix)])
+    expect(warned(`export function Counter(props: { a: number }) {\n  const { a } = props\n  return <button onClick={() => {}}>{a}</button>\n}`)).toEqual([expect.stringMatching(fix)])
+  })
+
+  test('the parameter form, a nested read, an alias, another name and a server component raise nothing', () => {
+    expect(warned(component('{ a }: { a: number }', ''))).toEqual([])
+    expect(warned(component('props: { a: { n: number } }', 'const { a } = props.a'))).toEqual([])
+    expect(warned(component('props: { a: number }', 'const a = props.a'))).toEqual([])
+    expect(warned(`export default function Counter(props: { a: number }, other: { b: number }) {\n  const p = props\n  const { b } = other\n  return <button onClick={() => {}}>{b}{p.a}</button>\n}`)).toEqual([])
+    expect(warned('export default function Page(props: { a: number }) {\n  const { a } = props\n  return <p>{a}</p>\n}')).toEqual([])
+    expect(warned('function helper(opts: { a: number }) {\n  const { a } = opts\n  return a\n}\nexport default function Counter(props: { a: number }) {\n  return <button onClick={() => helper(props)}>x</button>\n}')).toEqual([])
+    expect(warned(`export function Counter() {\n  return ${handler}\n}\nexport default function Page(props: { a: number }) {\n  const { a } = props\n  return <p>{a}</p>\n}`)).toEqual([])
+  })
+
+  test('a top-level class or constant holding a handler is not a component to read', () => {
+    expect(warned(`export class K {}\nexport const k = 5\nexport default function Counter() { return ${handler} }`)).toEqual([])
+    expect(warned(`export default (props: { a: number }) => ${handler}`)).toEqual([])
+    expect(warned(`export const view = ${handler}`)).toEqual([])
+    expect(warned(`export class K {\n  render() { return ${handler} }\n}`)).toEqual([])
+  })
+})

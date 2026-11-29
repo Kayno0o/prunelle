@@ -89,8 +89,7 @@ function DialogPanel(props: { dialog: Shared, ids: DialogIds }) {
   )
 }
 
-function ControlledDialogPanel(props: { dialog: Shared, ids: DialogIds, onClose: () => void }) {
-  const { dialog, ids, onClose } = props
+function ControlledDialogPanel({ dialog, ids, onClose }: { dialog: Shared, ids: DialogIds, onClose: () => void }) {
   return (
     <div data-part="panel">
       <header data-part="header" data-layout="split">

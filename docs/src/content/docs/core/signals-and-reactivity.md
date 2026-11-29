@@ -56,6 +56,8 @@ export function Badge({ count = 0, label }: { count?: number, label: string }) {
 
 A default that is more than a literal or a name (`items = []`, `id = useId()`) runs once per component call, as in plain TypeScript, so `items` stays the same array on every read. If a passed prop later becomes `undefined`, the default is evaluated then, once.
 
+Only the parameter list is rewritten. `const { count } = props` in the body reads the props once, so a later change never reaches the component; `prunelle check` and the build warn about it in a component that runs in the browser, with the parameter form as the fix.
+
 To let a child mutate parent state, pass the signal itself as a prop (`<Modal open={isOpen} />`). No `bind:` syntax is needed.
 
 ## Context & hydration-safe IDs (`useId`)
