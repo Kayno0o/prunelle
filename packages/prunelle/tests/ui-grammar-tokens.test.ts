@@ -148,6 +148,24 @@ describe('#32 @prunellejs/ui tokenized grammars, single focus ring & per-compone
     expect(renderGrammarPartsCss('editorial', [])).toBe('')
   })
 
+  it('marks the active option, command item and tab with more than a faint background or a hue, and gives every soft control a boundary (#109)', () => {
+    const count = (css: string, needle: string) => css.split(needle).length - 1
+    for (const grammar of THEMED_GRAMMARS) {
+      const css = renderGrammarCss(grammar)
+      expect(count(css, '&:hover, &[data-highlighted="true"] { background: var(--ui-it-hbg, var(--ui-surface)); box-shadow: var(--ui-it-hind, inset 2px 0 0 var(--ui-accent)); }'), `${grammar}: Select and Menu`).toBe(2)
+      expect(count(css, '&[data-selected="true"] { color: var(--ui-accent); font-weight: 600; }'), `${grammar}: selected option`).toBe(2)
+      expect(css, `${grammar}: command item`).toContain('box-shadow: var(--ui-cmd-hind, inset 2px 0 0 var(--ui-accent));')
+      expect(css, `${grammar}: tab`).toContain('&[data-state="active"] { color: var(--ui-tab-afg, var(--ui-ink)); background: var(--ui-tab-abg, transparent); box-shadow: var(--ui-tab-aind, inset 0 -2px 0 var(--ui-accent)); }')
+    }
+    const grammarCss = (name: string) => readFileSync(join(STYLES_DIR, 'grammars', `${name}.css`), 'utf8')
+    expect(grammarCss('console')).toContain('--ui-tab-aind: inset 0 2px 0 var(--ui-accent);')
+    expect(grammarCss('orbit')).toContain('--ui-tab-aind: inset 0 2px 0 var(--ui-accent);')
+    const soft = grammarCss('soft')
+    expect(soft).toContain('--ui-tab-aind: inset 0 0 0 1.5px var(--ui-line-strong), 0 1px 4px rgb(0 0 0 / 0.08);')
+    for (const border of ['--ui-sel-bd', '--ui-srch-bd', '--ui-sw-bd', '--ui-cmd-ibb'])
+      expect(soft, border).toContain(`${border}: 1.5px solid var(--ui-line-strong);`)
+  })
+
   it('preserves cascade order: structural components before themed rules before grammar overrides', () => {
     const css = renderGrammarPartsCss('console', ['badge', 'accordion'])
     const structIdx = css.indexOf('[data-ui="badge"] {\n    display: inline-flex;')

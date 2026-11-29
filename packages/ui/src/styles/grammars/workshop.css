@@ -100,6 +100,7 @@
     --ui-tab-fg: var(--ui-ink);
     --ui-tab-abg: var(--ui-accent);
     --ui-tab-afg: var(--ui-on-accent);
+    --ui-tab-aind: none;
     & [data-part="list"] { border: var(--ui-border-w) solid var(--ui-line); background: var(--ui-paper); }
     & [data-part="trigger"] { border-right: var(--ui-border-w) solid var(--ui-line); text-transform: uppercase; &:last-child { border-right: 0; } }
   }

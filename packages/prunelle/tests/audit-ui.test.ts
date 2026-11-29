@@ -853,6 +853,9 @@ describe('Box 24 — WCAG Contrast >= 4.5:1 across all grammars, Orbit focus ind
         if (name === 'soft') {
           const surface2 = t['--ui-surface-2']!
           expect(contrastRatio(muted, surface2)).toBeGreaterThanOrEqual(4.5)
+          // #109: the ring of the active tab pill and the border of each control sit on surface-2; the active item's bar on its surface-2 highlight
+          expect(contrastRatio(borderToken, surface2)).toBeGreaterThanOrEqual(3.0)
+          expect(contrastRatio(accent, surface2)).toBeGreaterThanOrEqual(3.0)
           expect(contrastRatio(accent, mixSrgb(accent, 16, surface))).toBeGreaterThanOrEqual(4.5)
           expect(contrastRatio(success, mixSrgb(success, 16, surface))).toBeGreaterThanOrEqual(4.5)
           expect(contrastRatio(warning, mixSrgb(warning, 18, surface))).toBeGreaterThanOrEqual(4.5)
@@ -863,7 +866,10 @@ describe('Box 24 — WCAG Contrast >= 4.5:1 across all grammars, Orbit focus ind
           expect(contrastRatio(accent, surfaceStrong)).toBeGreaterThanOrEqual(4.5)
           expect(contrastRatio(danger, mixSrgb(danger, 12, surface))).toBeGreaterThanOrEqual(4.5)
         }
+        if (name === 'console')
+          expect(contrastRatio(accent, mixSrgb(accent, 18, surface))).toBeGreaterThanOrEqual(3.0)
         if (name === 'prunelle') {
+          expect(contrastRatio(accent, t['--ui-surface-strong']!)).toBeGreaterThanOrEqual(3.0)
           // The main button is ink with gold text in light, gold with ink in dark; the eye is read against the paper
           expect(contrastRatio(t['--ui-on-primary']!, accentFill)).toBeGreaterThanOrEqual(4.5)
           expect(contrastRatio(t['--ui-iris']!, paper)).toBeGreaterThanOrEqual(3.0)

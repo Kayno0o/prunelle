@@ -15,7 +15,7 @@
     padding: var(--ui-it-pad, 0.45rem 0.65rem);
     font: var(--ui-it-f, 500 0.88rem/1.3 var(--ui-font-body));
     color: var(--ui-ink);
-    &:hover, &[data-highlighted="true"] { background: var(--ui-it-hbg, var(--ui-surface)); }
-    &[data-selected="true"] { color: var(--ui-accent); }
+    &:hover, &[data-highlighted="true"] { background: var(--ui-it-hbg, var(--ui-surface)); box-shadow: var(--ui-it-hind, inset 2px 0 0 var(--ui-accent)); }
+    &[data-selected="true"] { color: var(--ui-accent); font-weight: 600; }
   }
 }

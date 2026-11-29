@@ -145,7 +145,7 @@
     --ui-tab-pad: 8px 0;
     --ui-tab-f: 400 0.8125rem/1.3 var(--ui-font-body);
     --ui-tab-ppad: 14px 0 0;
-    & [data-part="trigger"] { margin-block-end: -1px; &[data-state="active"] { box-shadow: inset 0 -2px 0 var(--ui-accent); } }
+    & [data-part="trigger"] { margin-block-end: -1px; }
   }
 
   dialog[data-ui="dialog"],

@@ -91,6 +91,7 @@
     --ui-tab-pad: 0.65rem 0;
     --ui-tab-f: 500 0.92rem/1 var(--ui-font-body);
     --ui-tab-ppad: 1.25rem 0 0;
+    --ui-tab-aind: none;
     & [data-part="trigger"] { border-bottom: 2px solid transparent; margin-bottom: -1px; &[data-state="active"] { border-bottom-color: var(--ui-ink); } }
   }
 

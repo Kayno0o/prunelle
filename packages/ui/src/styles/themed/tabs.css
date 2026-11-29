@@ -11,7 +11,7 @@
     color: var(--ui-tab-fg, var(--ui-muted));
     transition: color var(--ui-motion);
     &:hover { color: var(--ui-ink); }
-    &[data-state="active"] { color: var(--ui-tab-afg, var(--ui-ink)); background: var(--ui-tab-abg, transparent); }
+    &[data-state="active"] { color: var(--ui-tab-afg, var(--ui-ink)); background: var(--ui-tab-abg, transparent); box-shadow: var(--ui-tab-aind, inset 0 -2px 0 var(--ui-accent)); }
   }
   [data-ui="tabs"] [data-part="panel"] { padding: var(--ui-tab-ppad, 1rem 0 0); }
 }

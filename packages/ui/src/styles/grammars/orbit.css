@@ -186,6 +186,7 @@
     --ui-tab-pad: 0.42rem 0.85rem;
     --ui-tab-f: 500 0.78rem/1.2 var(--ui-font-mono);
     --ui-tab-abg: var(--ui-surface);
+    --ui-tab-aind: inset 0 2px 0 var(--ui-accent);
     --ui-tab-ppad: 0.95rem;
     & [data-part="trigger"] { border-bottom: 0; border-radius: var(--ui-radius) var(--ui-radius) 0 0; &[data-state="active"] { border-color: var(--ui-line); margin-bottom: -1px; } }
     & [data-part="panel"] { border: 1px solid var(--ui-line); border-top: 0; border-radius: 0 0 var(--ui-radius) var(--ui-radius); background: var(--ui-surface); }

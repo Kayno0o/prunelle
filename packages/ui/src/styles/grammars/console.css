@@ -98,6 +98,7 @@
     --ui-tab-f: 600 0.76rem/1 var(--ui-font-body);
     --ui-tab-afg: var(--ui-accent);
     --ui-tab-abg: var(--ui-surface);
+    --ui-tab-aind: inset 0 2px 0 var(--ui-accent);
     --ui-tab-ppad: 0.85rem 0 0;
     & [data-part="trigger"] { border-bottom: 0; &[data-state="active"] { border-color: var(--ui-line); margin-bottom: -1px; } }
   }
