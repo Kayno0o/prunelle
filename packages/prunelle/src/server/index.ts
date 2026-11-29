@@ -34,7 +34,7 @@ import { createDocumentHooks, createHtmlHeaders, withPluginHtmlCsp } from './doc
 import { createErrorNotifier, createFallbackPages, devErrorResponse } from './errors'
 import { collectHealthChecks, createHealthHandler, createRequestIdResolver, createTiming, formatServerTiming, runTimedChain, withRequestId } from './health'
 import { acceptsHtml, applyHstsHeader, DEFAULT_MAX_REQUEST_BODY_SIZE, enforceRequestBodyLimit, finalizeResponse, getDeniedInfo, makeRequestContext, runChain, wantsJson } from './http'
-import { stripHeadBody } from './page'
+import { hasPublicFavicon, stripHeadBody } from './page'
 import { resolveParamMatchers } from './param-matchers'
 import { allowedPluginMethodsHeader, createServerPluginHost, takesEncoded } from './plugin-host'
 
@@ -409,13 +409,13 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
     const routePathByFile = new Map(manifest.routes.map(r => [r.file, r.path]))
     const ancestorMiddlewaresFor = createAncestorMiddlewareLookup(manifest, modules, routesPrefix, paramMatchers)
     registerManifestActions({ manifest, modules, actions, routesPrefix, routePathByFile, middlewaresFor, middlewaresForPaths })
-    const fallbacks = createFallbackPages({ manifest, modules, routesPrefix, paramMatchers, lang, alwaysLoadRuntime, navigation: navigation.html, dev: isDev, document, htmlHeaders, notifyError, finish })
-    renderError = fallbacks.renderError
-    renderDenied = fallbacks.renderDenied
+    const hasFavicon = hasPublicFavicon(manifest, publicMap, serverPublicDir)
+    const fallbacks = createFallbackPages({ manifest, modules, routesPrefix, paramMatchers, lang, alwaysLoadRuntime, navigation: navigation.html, hasFavicon, dev: isDev, document, htmlHeaders, notifyError, finish })
+    ;({ renderError, renderDenied } = fallbacks)
     renderNotFound = createNotFoundRenderer({ actions, pluginMiddlewaresFor, ancestorMiddlewaresFor, buildNotFoundResponse: fallbacks.buildNotFoundResponse, renderDenied, renderError, notifyError, finish })
     ;({ refuseCrossSite, checkBodyLimit } = createRequestGuards(maxRequestBodySize, finish))
     ;({ router, fastStaticPages } = compileRouteTable({
-      manifest, modules, paramMatchers, lang, alwaysLoadRuntime, navigation: navigation.html, middlewaresFor,
+      manifest, modules, paramMatchers, lang, alwaysLoadRuntime, navigation: navigation.html, hasFavicon, middlewaresFor,
       pluginIntercepts: path => hasPluginRewrites || hasHeadHooks || hasHtmlTransformers || pluginRouter.match(literalPath(path)) !== undefined,
       fast: { trustProxy, httpsSite, consent, htmlHeaders, compressCache, actions, buildNotFoundResponse: fallbacks.buildNotFoundResponse, renderError, renderDenied, notifyError, finish, withHsts, dev: isDev, resolveRequestId },
     }))

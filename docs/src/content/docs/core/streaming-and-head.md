@@ -25,7 +25,7 @@ export default function AboutPage() {
 }
 ```
 
-A page with no `<link rel="icon">` of its own, from `<Head>`, `seo({ favicon })` or a plugin, gets `<link rel="icon" href="data:,">`: the browser then shows a blank tab icon instead of requesting `/favicon.ico`, which an app without one answers with a 404 on every visit. An app that sets its own CSP `img-src` without `data:` sets a favicon.
+A page with no `<link rel="icon">` of its own (from `<Head>`, `seo({ favicon })` or a plugin) and no `public/favicon.ico` gets `<link rel="icon" href="data:,">`: the browser then shows a blank tab icon instead of requesting `/favicon.ico`, which an app without one answers with a 404 on every visit. When `public/favicon.ico` exists, that fallback is omitted so the browser loads `/favicon.ico` normally. An app that sets its own CSP `img-src` without `data:` sets a favicon.
 
 ## Streaming `<Suspense>`
 

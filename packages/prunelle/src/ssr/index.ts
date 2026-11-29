@@ -553,6 +553,8 @@ export interface DocumentOptions {
   styles?: Iterable<string> | undefined
   hasIslands?: boolean | undefined
   hasSuspense?: boolean | undefined
+  /** True when the app ships `/favicon.ico` in `public/`, so no empty `data:,` fallback icon is injected. */
+  hasFavicon?: boolean | undefined
   // The head markup every page shares for the `navigation` settings: see `createNavigation`.
   navigation?: string | undefined
 }
@@ -563,7 +565,7 @@ const TAB_ICON_RE = /<link\b[^>]*\brel=["']?(?:[^"'>]*\s)?icon(?=[\s"'>])/i
 const EMPTY_ICON = '<link rel="icon" href="data:,">'
 
 export function renderDocument(options: DocumentOptions): string {
-  const { body, head = '', headTags, lang = 'en', htmlAttrs, runtimeScript, alwaysLoadRuntime, regionScript, preloadChunks, chunkImports, styles, hasIslands, hasSuspense, navigation } = options
+  const { body, head = '', headTags, lang = 'en', htmlAttrs, runtimeScript, alwaysLoadRuntime, regionScript, preloadChunks, chunkImports, styles, hasIslands, hasSuspense, hasFavicon, navigation } = options
   let headExtra = head
 
   if (headTags !== undefined) {
@@ -571,7 +573,7 @@ export function renderDocument(options: DocumentOptions): string {
       headExtra += tag
   }
 
-  if (!TAB_ICON_RE.test(headExtra))
+  if (!hasFavicon && !TAB_ICON_RE.test(headExtra))
     headExtra += EMPTY_ICON
 
   if (styles !== undefined) {

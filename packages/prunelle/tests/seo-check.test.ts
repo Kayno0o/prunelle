@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { seo } from '../../plugin-seo/src/index'
 import { build } from '../src/build/index'
 import { checkProject, diagnosticData } from '../src/cli/check'
+import { createServer } from '../src/server/index'
 
 const PRUNELLE_PKG_DIR = join(import.meta.dir, '..')
 const SEO_PKG_DIR = join(import.meta.dir, '../../plugin-seo')
@@ -511,6 +512,66 @@ describe('@prunellejs/seo prunelle check diagnostics (#15)', () => {
       expect(parsed.file).toBeDefined()
       expect(parsed.line).toBeGreaterThanOrEqual(1)
       expect(parsed.col).toBeGreaterThanOrEqual(1)
+    }
+  })
+})
+
+describe('ssr empty data:, icon fallback vs public/favicon.ico (#213)', () => {
+  it('skips injecting <link rel="icon" href="data:,"> when public/favicon.ico exists, and injects it otherwise', async () => {
+    const withIcon = makeTemp('prunelle-213-with-icon-')
+    mkdirSync(join(withIcon, 'src/routes'), { recursive: true })
+    mkdirSync(join(withIcon, 'public'), { recursive: true })
+    writeFileSync(join(withIcon, 'public/favicon.ico'), 'ico-bytes')
+    writeFileSync(join(withIcon, 'prunelle.config.ts'), `export default { lang: 'en', compliance: { legalNotice: false } }\n`)
+    writeFileSync(join(withIcon, 'src/routes/index.tsx'), `
+      export default function Home() {
+        return <main><h1>Home</h1></main>
+      }
+    `)
+    writeFileSync(join(withIcon, 'src/routes/pre.tsx'), `
+      export const prerender = true
+      export default function Pre() {
+        return <main><h1>Prerendered</h1></main>
+      }
+    `)
+    writeFileSync(join(withIcon, 'src/routes/with-head.tsx'), `
+      import { Head } from 'prunelle'
+      export default function WithHead() {
+        return <main><Head><title>Head Page</title></Head><h1>Head</h1></main>
+      }
+    `)
+    await build({ root: withIcon, minify: false })
+    const appWithIcon = await createServer({ root: withIcon })
+    try {
+      const homeHtml = await (await appWithIcon.handle(new Request('http://localhost/'))).text()
+      expect(homeHtml).not.toContain('href="data:,"')
+      const preHtml = await (await appWithIcon.handle(new Request('http://localhost/pre'))).text()
+      expect(preHtml).not.toContain('href="data:,"')
+      const headHtml = await (await appWithIcon.handle(new Request('http://localhost/with-head'))).text()
+      expect(headHtml).not.toContain('href="data:,"')
+      const icoRes = await appWithIcon.handle(new Request('http://localhost/favicon.ico'))
+      expect(icoRes.status).toBe(200)
+    }
+    finally {
+      await appWithIcon.dispose?.()
+    }
+
+    const withoutIcon = makeTemp('prunelle-213-without-icon-')
+    mkdirSync(join(withoutIcon, 'src/routes'), { recursive: true })
+    writeFileSync(join(withoutIcon, 'prunelle.config.ts'), `export default { lang: 'en', compliance: { legalNotice: false } }\n`)
+    writeFileSync(join(withoutIcon, 'src/routes/index.tsx'), `
+      export default function Home() {
+        return <main><h1>Home</h1></main>
+      }
+    `)
+    await build({ root: withoutIcon, minify: false })
+    const appWithoutIcon = await createServer({ root: withoutIcon })
+    try {
+      const homeHtml = await (await appWithoutIcon.handle(new Request('http://localhost/'))).text()
+      expect(homeHtml).toContain('<link rel="icon" href="data:,">')
+    }
+    finally {
+      await appWithoutIcon.dispose?.()
     }
   })
 })

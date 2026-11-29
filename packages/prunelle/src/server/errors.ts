@@ -12,6 +12,7 @@ import { createRenderContext, runWithRenderContext } from '../ssr/context'
 import { raw, renderDocument, ssrChild } from '../ssr/index'
 import { addedInlineStyleHashes, headTagStyleHashes, mergeStyleHashes, resolveRenderedIslands, revivePreload } from './document'
 import { wantsJson } from './http'
+import { hasPublicFavicon } from './page'
 import { BUILTIN_PARAM_MATCHERS } from './param-matchers'
 import { decodeRequestPath, pathPrefix } from './request-path'
 import { Router } from './router'
@@ -241,6 +242,7 @@ export interface FallbackPagesOptions {
   lang: string
   alwaysLoadRuntime: boolean
   navigation?: string | undefined
+  hasFavicon?: boolean | undefined
   dev: boolean
   document: DocumentHooks
   htmlHeaders: HtmlHeaders
@@ -263,6 +265,7 @@ export function createFallbackPages(options: FallbackPagesOptions) {
     chunkImports: manifest.chunkImports,
     alwaysLoadRuntime: options.alwaysLoadRuntime,
     navigation: options.navigation,
+    hasFavicon: options.hasFavicon ?? hasPublicFavicon(manifest),
     lang: options.lang,
   }
   const fallbackHeadStyleHashes = headTagStyleHashes(baseDoc.headTags)

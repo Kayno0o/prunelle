@@ -4,6 +4,8 @@ import type { BuildManifest, RouteManifestEntry } from '../build/index'
 import type { Html } from '../jsx-runtime'
 import type { Middleware, RequestContext } from './http'
 import type { PrunelleLocals } from './index'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 
 export interface LoadedPageModule {
   default?: (props: Record<string, unknown>) => Html | string | Promise<Html | string>
@@ -34,6 +36,19 @@ export function mergedHeadTags(manifest: BuildManifest, entry: RouteManifestEntr
   return entry.headTags !== undefined && entry.headTags.length > 0
     ? [...(manifest.headTags ?? []), ...entry.headTags]
     : manifest.headTags
+}
+
+/** Whether the app ships a `/favicon.ico` in `public/` (or via `emitPublic`), so SSR should not inject an empty `data:,` icon. */
+export function hasPublicFavicon(
+  manifest: BuildManifest,
+  publicMap?: ReadonlyMap<string, unknown>,
+  publicDir?: string,
+): boolean {
+  if (publicMap?.has('/favicon.ico'))
+    return true
+  if (manifest.publicFiles?.some(f => f === 'favicon.ico' || f === '/favicon.ico'))
+    return true
+  return publicDir !== undefined && existsSync(join(publicDir, 'favicon.ico'))
 }
 
 export function allowedMethodsHeader(mod: LoadedPageModule): string {

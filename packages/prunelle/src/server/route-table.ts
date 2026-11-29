@@ -28,7 +28,7 @@ import { compressedHtmlResponse, compressedHtmlStream, markCompressionHandled } 
 import { addedInlineStyleHashes, headTagStyleHashes, mergeStyleHashes, resolveRenderedIslands, revivePreload } from './document'
 import { endTimer, startTimer } from './health'
 import { isNotFound, makeRequestContext, runChain } from './http'
-import { allowedMethodsHeader, mergedHeadTags, pickPageIslandProps, stripHeadBody } from './page'
+import { allowedMethodsHeader, hasPublicFavicon, mergedHeadTags, pickPageIslandProps, stripHeadBody } from './page'
 import { BUILTIN_PARAM_MATCHERS } from './param-matchers'
 import { hasRegionHeader, invalidRegionResponse, requestedRegion, respondRegion, withRegionVary } from './region'
 import { GATED_ROUTE_CACHE_CONTROL, isCacheableRequest, routeCacheKey, serveCachedHit, withCacheControl } from './route-cache'
@@ -62,7 +62,7 @@ export interface CompiledRoute {
   headStyleHashes: string[]
 }
 
-function routeDocument(manifest: BuildManifest, entry: RouteManifestEntry, lang: string, alwaysLoadRuntime: boolean, navigation: DocumentOptions['navigation']): DocumentOptions {
+function routeDocument(manifest: BuildManifest, entry: RouteManifestEntry, lang: string, alwaysLoadRuntime: boolean, navigation: DocumentOptions['navigation'], hasFavicon: boolean): DocumentOptions {
   return {
     body: '',
     headTags: mergedHeadTags(manifest, entry),
@@ -71,6 +71,7 @@ function routeDocument(manifest: BuildManifest, entry: RouteManifestEntry, lang:
     chunkImports: manifest.chunkImports,
     alwaysLoadRuntime,
     navigation,
+    hasFavicon,
     regionScript: entry.usesRegion === true ? manifest.regionScript : undefined,
     styles: entry.styles ?? manifest.styles,
   }
@@ -85,6 +86,7 @@ export interface RouteTableOptions {
   lang: string
   alwaysLoadRuntime: boolean
   navigation: DocumentOptions['navigation']
+  hasFavicon?: boolean | undefined
   middlewaresFor: (path: string, kind?: RequestKind) => readonly Middleware[]
   /** Whether a plugin rewrite, head hook, HTML transform or route may change what `path` answers. */
   pluginIntercepts: (path: string) => boolean
@@ -93,6 +95,7 @@ export interface RouteTableOptions {
 
 export function compileRouteTable(options: RouteTableOptions): { router: Router<CompiledRoute>, fastStaticPages: Map<string, FastHandler> } {
   const { manifest, modules, paramMatchers, lang, alwaysLoadRuntime, navigation, middlewaresFor, pluginIntercepts, fast } = options
+  const hasFavicon = options.hasFavicon ?? hasPublicFavicon(manifest)
   const router = new Router<CompiledRoute>(paramMatchers ?? BUILTIN_PARAM_MATCHERS)
   const fastStaticPages = new Map<string, FastHandler>()
   for (const entry of manifest.routes) {
@@ -101,7 +104,7 @@ export function compileRouteTable(options: RouteTableOptions): { router: Router<
     const dirMiddlewares = entry.middlewares.map(m => (modules[m] as LoadedMiddlewareModule).default)
     const hasLoad = Boolean(entry.hasLoad && typeof mod.load === 'function')
     const dynamic = entry.path.includes(':') || entry.path.includes('*')
-    const doc = routeDocument(manifest, entry, lang, alwaysLoadRuntime, navigation)
+    const doc = routeDocument(manifest, entry, lang, alwaysLoadRuntime, navigation, hasFavicon)
 
     // Zero-overhead path for a static route with no middleware, no <Head>/<Suspense>, no route cache, and no intercepting plugin hook
     const canFastPath = middlewaresFor(entry.path, hasLoad ? 'dynamic' : 'static').length === 0
