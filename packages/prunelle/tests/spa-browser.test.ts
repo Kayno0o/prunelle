@@ -272,3 +272,33 @@ describe('#230 a link that is not a page is left to the browser, and a response 
     expect(await page.evaluate('window.__accept.map(([, accept]) => accept)')).toEqual(['text/html', 'text/html'])
   }, 30_000)
 })
+
+describe('#232 back between two hashes of one page restores the scroll saved for the entry', () => {
+  it('returns to the offset the page had before a hash link scrolled it, and forward to the hash', async () => {
+    const page = await open('/a')
+    await page.evaluate('window.scrollTo(0, 400)')
+    await Bun.sleep(300)
+    await click(page, 'to-bottom')
+    await page.waitFor(() => location.hash === '#bottom' && window.scrollY > 600)
+    await Bun.sleep(300)
+    const bottom = await page.evaluate<number>('Math.round(window.scrollY)')
+    await page.evaluate('history.back()')
+    await page.waitFor(() => location.hash === '')
+    await page.waitFor(() => Math.round(window.scrollY) === 400)
+    await page.evaluate('history.forward()')
+    await page.waitFor(() => location.hash === '#bottom')
+    await page.waitFor(() => Math.abs(window.scrollY - 400) > 100)
+    expect(await page.evaluate('Math.round(window.scrollY)')).toBe(bottom)
+    expect(await page.evaluate('window.__marker')).toBe(1)
+  }, 30_000)
+
+  it('leaves an entry that saved no scroll alone, without an error', async () => {
+    const page = await open('/a')
+    await click(page, 'to-bottom')
+    await page.waitFor(() => location.hash === '#bottom')
+    await page.evaluate('history.back()')
+    await page.waitFor(() => location.hash === '')
+    await Bun.sleep(200)
+    expect(page.errors).toEqual([])
+  }, 30_000)
+})

@@ -434,9 +434,14 @@ if (typeof document !== 'undefined') {
   window.addEventListener('pru:region', () => { currentDocKey = `${location.pathname}${location.search}` })
   window.addEventListener('popstate', (event) => {
     const nextDocKey = `${location.pathname}${location.search}`
-    if (nextDocKey === currentDocKey)
-      return
     const st = event.state as { __pruIdx?: number, __pruDoc?: number } | null
+    if (nextDocKey === currentDocKey) {
+      // Between two hashes of one page the browser's own restoring is off, so the entry's saved scroll goes back here.
+      const saved = entryScroll(st)
+      if (saved !== undefined)
+        restoreScroll(saved)
+      return
+    }
     // Only same-document region swaps belong to regions(); cross-document entries (even with __pruIdx) belong to spa().
     if (isSameDocRegionState(st))
       return
