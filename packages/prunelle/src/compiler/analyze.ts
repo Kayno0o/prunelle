@@ -11,6 +11,7 @@ import { checkBrowserGlobals } from './browser-globals'
 import { parseCacheExport } from './cacheability'
 import { analyzeDefaultDataKeys } from './data-keys'
 import { checkCompliance } from './compliance'
+import { assertNoForeignImport } from './foreign-imports'
 import { resolveInteractivity } from './interactivity'
 import { findNodeEnvReads } from './node-env'
 import { assertNoKayImport, checkExportHydrate, checkHabits, checkHydrateMode, checkMistakes, guarded, islandRemoved, PrunelleMistake, mistake, serverOnlyTagError, staticStringValue } from './mistakes'
@@ -250,6 +251,7 @@ function scanImports(program: Program, filename: string): ImportScan {
 }
 
 function scanPrunelleImport(scan: ImportScan, source: string, imported: string, local: string, filename: string, start: number): void {
+  guarded(start, () => assertNoForeignImport(source, imported, filename))
   if (PRUNELLE_SOURCES.has(source)) {
     if (REACTIVE_IMPORTS.has(imported))
       scan.reactiveLocals.set(local, `uses ${imported}`)

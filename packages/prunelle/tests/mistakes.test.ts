@@ -384,3 +384,23 @@ describe('data-pru-keep-scroll names a panel the page can be read for (#3639)', 
     accepts('<ul data-pru-keep-scroll="side"><li><div data-pru-keep-scroll="inner">x</div></li></ul>')
   })
 })
+
+describe('#253 prunelle refuses a primitive imported from another framework', () => {
+  test('a hook or signal from react, solid, vue or svelte, naming the prunelle form', () => {
+    refuses('<p />', /import \{ useState \} from 'react' in Page\.tsx: prunelle has no react; write signal\(\) from 'prunelle'/, 'import { useState } from \'react\'')
+    refuses('<p />', /import \{ useEffect \} from 'preact\/hooks' in Page\.tsx: .*effect\(\) or onMount\(\)/, 'import { useEffect } from \'preact/hooks\'')
+    refuses('<p />', /import \{ useMemo \} from 'react' in Page\.tsx: .*computed\(\)/, 'import { useMemo as memo } from \'react\'')
+    refuses('<p />', /import \{ createSignal \} from 'solid-js' in Page\.tsx: .*signal\(\)/, 'import { createSignal } from \'solid-js\'')
+    refuses('<p />', /import \{ ref \} from 'vue' in Page\.tsx: .*signal\(\)/, 'import { ref } from \'vue\'')
+    refuses('<p />', /import \{ onDestroy \} from 'svelte' in Page\.tsx: .*onCleanup/, 'import { onDestroy } from \'svelte\'')
+    refuses('<p />', /import \{ writable \} from 'svelte\/store' in Page\.tsx/, 'import { writable } from \'svelte/store\'')
+  })
+
+  test('a name outside the table, a type import and another package are left alone', () => {
+    accepts('<p />', 'import { somethingElse } from \'react\'')
+    accepts('<p />', 'import type { useState } from \'react\'')
+    accepts('<p />', 'import { type useState } from \'react\'')
+    accepts('<p />', 'import { useState } from \'my-hooks\'')
+    accepts('<p />', 'import { toString } from \'react\'')
+  })
+})

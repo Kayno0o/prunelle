@@ -22,6 +22,7 @@ import { createAppContext, loadConfig, resolvePlugins, runWithAppContext } from 
 import { collectRequirements } from '../plugins/requires'
 import { normalizeConsentConfig } from '../server/consent'
 import { checkAppForms } from './check-forms'
+import { unresolvedImport } from './check-imports'
 import { checkAppLinks } from './check-links'
 
 /** Whether `prunelle check` typechecked the app, with which tool, or why it did not. */
@@ -332,6 +333,9 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
       continue
     const rel = relPosix(root, file)
     for (const imp of analysis.imports) {
+      const unresolved = unresolvedImport(file, rel, imp.source)
+      if (unresolved !== undefined)
+        errors.push(formatDiagnostic(locOf(root, file, sources, imp.start), unresolved))
       if (imp.source === '@prunellejs/auth') {
         const removed = imp.specifiers.find(s => s.imported === 'createRateLimiter' || s.imported === 'RateLimiter')
         if (removed !== undefined)

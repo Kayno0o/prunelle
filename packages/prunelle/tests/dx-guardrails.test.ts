@@ -380,3 +380,29 @@ describe('an import of kay, the name prunelle had before (#27)', () => {
     expect(errors).toContain(`src/routes/index.tsx:2:30: error: prunelle compiler: import from '@kayjs/kay/server' in src/routes/index.tsx: write 'prunelle/server' (prunelle upgrade rewrites every import).`)
   })
 })
+
+describe('#253 prunelle check names an import that resolves to nothing', () => {
+  it('reports a missing package and a missing relative file, and leaves the resolvable ones alone', async () => {
+    const dir = makeTemp('prunelle-unresolved-import-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'src/helper.ts'), 'export const helper = 1\n')
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `
+      import { esc } from 'prunelle/internal/ssr'
+      import { readFileSync } from 'node:fs'
+      import { Database } from 'bun:sqlite'
+      import { helper } from '../helper'
+      import { nope } from './nope'
+      import left from 'left-pad-not-installed'
+      import type { Gone } from 'types-not-installed'
+      import 'virtual:thing'
+      import icon from '~icons/lucide/home'
+      import remote from 'https://example.test/x.js'
+      void [esc, readFileSync, Database, helper, nope, left, icon, remote]
+      export default function Home() { return <p>home</p> }
+    `)
+    const { errors } = await checkProject(dir, { skipTypecheck: true })
+    expect(errors).toContain(`src/routes/index.tsx:6:7: error: prunelle check: import './nope' in src/routes/index.tsx does not resolve to a file: create it, or fix the path.`)
+    expect(errors).toContain(`src/routes/index.tsx:7:7: error: prunelle check: import 'left-pad-not-installed' in src/routes/index.tsx does not resolve to a package: run bun add left-pad-not-installed, or fix the name.`)
+    expect(errors.filter(e => e.startsWith('src/routes/index.tsx'))).toHaveLength(2)
+  })
+})
