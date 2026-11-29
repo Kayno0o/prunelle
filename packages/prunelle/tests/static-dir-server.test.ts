@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from 'bun:test'
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { brotliCompressSync, gzipSync } from 'node:zlib'
@@ -316,26 +316,30 @@ describe('#236 a file the static dir server cannot serve is reported with its re
     const app = createStaticDirServer(dir, '/_pru', undefined, true, false, false, { onError: info => errors.push({ url: info.request.url, error: info.error }) })
     return { app, dir, errors }
   }
+  const replaceWithDir = (path: string): void => {
+    rmSync(path)
+    mkdirSync(path)
+  }
 
   it('answers 500 and reports the error with the real request when the file cannot be read', async () => {
     const { app, dir, errors } = unreadable('data.txt', 'hello')
-    chmodSync(join(dir, 'data.txt'), 0)
+    // A directory where the listed file was: unlike chmod 0, it fails to read for root too, as CI runs.
+    replaceWithDir(join(dir, 'data.txt'))
     try {
       const res = await app.handle(new Request('http://localhost/data.txt?x=1', { headers: { 'accept-encoding': 'gzip' } }))
       expect(res.status).toBe(500)
       expect(errors).toHaveLength(1)
       expect(errors[0]!.url).toBe('http://localhost/data.txt?x=1')
-      expect((errors[0]!.error as { code?: string }).code).toBe('EACCES')
+      expect((errors[0]!.error as { code?: string }).code).toBe('EISDIR')
     }
     finally {
-      chmodSync(join(dir, 'data.txt'), 0o644)
       await app.dispose?.()
     }
   })
 
   it('logs a file that fails while its body streams, which only Bun.serve sees', async () => {
     const { app, dir } = unreadable('late.txt', 'hello')
-    chmodSync(join(dir, 'late.txt'), 0)
+    replaceWithDir(join(dir, 'late.txt'))
     const logged: unknown[][] = []
     const original = console.error
     console.error = (...args: unknown[]) => { logged.push(args) }
@@ -348,7 +352,6 @@ describe('#236 a file the static dir server cannot serve is reported with its re
     finally {
       console.error = original
       await server.stop(true)
-      chmodSync(join(dir, 'late.txt'), 0o644)
       await app.dispose?.()
     }
   })
