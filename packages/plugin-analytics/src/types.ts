@@ -129,7 +129,9 @@ export interface CustomAnalyticsOptions {
 export interface WebVitalsOptions {
   /** First-party POST endpoint for Web Vitals beacons (default: `'/_pru/analytics/vitals'`). */
   endpoint?: string | undefined
-  /** Callback invoked on every validated Web Vital beacon. */
+  /** Share of page views measured, above 0 and at most 1 (default: `1`); `0.1` sends a beacon for one view in ten. */
+  sampleRate?: number | undefined
+  /** Callback invoked on every validated Web Vital of a beacon. */
   onVital?: ((vital: WebVitalMetric, ctx: RequestContext) => void | Promise<void>) | undefined
 }
 

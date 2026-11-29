@@ -25,7 +25,7 @@ import {
   resolveCanonicalLocation,
   sanitizeReferrer,
 } from './visitor'
-import { buildWebVitalsScript, DEFAULT_VITALS_ENDPOINT, parseWebVitalPayload } from './vitals'
+import { buildWebVitalsScript, DEFAULT_VITALS_ENDPOINT, parseWebVitalPayloads } from './vitals'
 
 export { custom, matomo, plausible, umami } from './providers'
 export { computeVisitorId, formatUtcDate, isBotUserAgent, isPrefetchRequest } from './visitor'
@@ -76,13 +76,23 @@ function resolveConsentCategory(options: AnalyticsOptions): string | undefined {
   return needsConsent ? 'analytics' : undefined
 }
 
-function normalizeWebVitals(webVitals: AnalyticsOptions['webVitals']): { endpoint: string, onVital?: WebVitalsOptions['onVital'] } | undefined {
+interface WebVitalsConfig {
+  endpoint: string
+  sampleRate: number
+  onVital?: WebVitalsOptions['onVital']
+}
+
+function normalizeWebVitals(webVitals: AnalyticsOptions['webVitals']): WebVitalsConfig | undefined {
   if (webVitals === undefined || webVitals === false)
     return undefined
   if (webVitals === true)
-    return { endpoint: DEFAULT_VITALS_ENDPOINT }
+    return { endpoint: DEFAULT_VITALS_ENDPOINT, sampleRate: 1 }
+  const sampleRate = webVitals.sampleRate ?? 1
+  if (!(sampleRate > 0 && sampleRate <= 1))
+    throw new Error(`prunelle: @prunellejs/analytics webVitals.sampleRate must be above 0 and at most 1, got ${String(sampleRate)}`)
   return {
     endpoint: normalizeEndpoint(webVitals.endpoint ?? DEFAULT_VITALS_ENDPOINT),
+    sampleRate,
     ...(webVitals.onVital !== undefined ? { onVital: webVitals.onVital } : {}),
   }
 }
@@ -241,7 +251,7 @@ interface RuntimeConfig {
   overrideHostname: string | undefined
   consentCategory: string | undefined
   eventEndpoint: string | false
-  webVitals: { endpoint: string, onVital?: WebVitalsOptions['onVital'] } | undefined
+  webVitals: WebVitalsConfig | undefined
   now: () => Date
   onError: AnalyticsOptions['onError']
   visitorIdFor: (ctx: RequestContext, hostname: string, timestamp: Date) => string
@@ -333,7 +343,7 @@ function createEventHandler(
 
 function createVitalsHandler(
   cfg: RuntimeConfig,
-  vitals: { endpoint: string, onVital?: WebVitalsOptions['onVital'] },
+  vitals: WebVitalsConfig,
   dev: boolean,
   dispatch: DispatchFn,
 ): (ctx: RequestContext) => Promise<Response> {
@@ -341,25 +351,27 @@ function createVitalsHandler(
     const parsedBody = await readJsonBody(ctx.request)
     if (!parsedBody.ok)
       return ctx.deny(400, 'Invalid JSON body')
-    const vital = parseWebVitalPayload(parsedBody.value, ctx.request)
-    if (vital === undefined)
+    const received = parseWebVitalPayloads(parsedBody.value, ctx.request)
+    if (received === undefined)
       return ctx.deny(400, 'Invalid Web Vital payload')
     if (cfg.consentCategory !== undefined && !ctx.consent.has(cfg.consentCategory))
       return new Response(null, { status: 204 })
 
-    if (vitals.onVital !== undefined) {
-      try {
-        await vitals.onVital(vital, ctx)
-      }
-      catch (err) {
-        reportError(cfg.onError, err, 'vital', dev)
-      }
-    }
     const sendVital = cfg.provider.sendVital
-    if (sendVital !== undefined) {
-      const pending = dispatch(() => sendVital(vital, ctx), 'vital')
-      if (pending !== undefined)
-        await pending
+    for (const vital of received) {
+      if (vitals.onVital !== undefined) {
+        try {
+          await vitals.onVital(vital, ctx)
+        }
+        catch (err) {
+          reportError(cfg.onError, err, 'vital', dev)
+        }
+      }
+      if (sendVital !== undefined) {
+        const pending = dispatch(() => sendVital(vital, ctx), 'vital')
+        if (pending !== undefined)
+          await pending
+      }
     }
     return new Response(null, { status: 202 })
   }
@@ -444,7 +456,7 @@ export function analytics(options: AnalyticsOptions): PrunellePlugin {
         ctx.addHead(`<script defer src="${escAttr(`${webVitals.endpoint}.js`)}"></script>`)
         return
       }
-      const script = buildWebVitalsScript(webVitals.endpoint)
+      const script = buildWebVitalsScript(webVitals.endpoint, webVitals.sampleRate)
       const assetUrl = ctx.emitAsset(`analytics-vitals-${hashScript(script)}.js`, script)
       ctx.addHead(`<script defer src="${escAttr(assetUrl)}"></script>`)
     },
@@ -487,7 +499,7 @@ export function analytics(options: AnalyticsOptions): PrunellePlugin {
       if (webVitals !== undefined)
         api.route('POST', webVitals.endpoint, createVitalsHandler(cfg, webVitals, api.dev, dispatch), routeOpts)
       if (webVitals !== undefined && cfg.consentCategory !== undefined)
-        api.route('GET', `${webVitals.endpoint}.js`, createVitalsScriptHandler(buildWebVitalsScript(webVitals.endpoint), cfg.consentCategory))
+        api.route('GET', `${webVitals.endpoint}.js`, createVitalsScriptHandler(buildWebVitalsScript(webVitals.endpoint, webVitals.sampleRate), cfg.consentCategory))
 
       api.onShutdown(async () => {
         if (pending.size > 0)

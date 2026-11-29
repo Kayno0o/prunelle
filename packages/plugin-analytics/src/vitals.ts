@@ -25,19 +25,20 @@ export function rateWebVital(name: WebVitalName, value: number): WebVitalRating 
   return 'poor'
 }
 
+/** At most one entry per metric in a beacon. */
+const MAX_VITALS_PER_BEACON = VALID_VITAL_NAMES.size
+
 /**
- * Generates a standalone, zero-dependency browser script (<1.5 KB) that observes
- * LCP, CLS, INP, FCP, and TTFB via `PerformanceObserver` and reports them to `endpoint`
- * using `navigator.sendBeacon` with a `fetch(..., { keepalive: true })` fallback.
+ * A standalone, zero-dependency browser script (<1.5 KB) that observes LCP, CLS, INP, FCP and TTFB via `PerformanceObserver`
+ * and sends them to `endpoint` in one beacon when the page hides, by `navigator.sendBeacon` or else `fetch(..., { keepalive: true })`.
+ * A `sampleRate` under 1 measures only that share of page views.
  */
-export function buildWebVitalsScript(endpoint: string = DEFAULT_VITALS_ENDPOINT): string {
+export function buildWebVitalsScript(endpoint: string = DEFAULT_VITALS_ENDPOINT, sampleRate = 1): string {
   const ep = JSON.stringify(endpoint)
-  return `(()=>{if(typeof PerformanceObserver>"t")return;`
-    + `let e=${ep},j="application/json",s={},t={LCP:[2500,4e3],CLS:[.1,.25],INP:[200,500],FCP:[1800,3e3],TTFB:[800,1800]},l=-1,c=0,w=0,a=0,b=0,m={},`
+  return `(()=>{if(typeof PerformanceObserver>"t"${sampleRate < 1 ? `||Math.random()>=${sampleRate}` : ''})return;`
+    + `let e=${ep},j="application/json",s={},q=[],t={LCP:[2500,4e3],CLS:[.1,.25],INP:[200,500],FCP:[1800,3e3],TTFB:[800,1800]},l=-1,c=0,w=0,a=0,b=0,m={},`
     + `p=(k,v)=>{if(s[k]||!(v>=0))return;s[k]=1;`
-    + `let r=t[k],d=JSON.stringify({name:k,value:+v.toFixed(3),rating:v<=r[0]?"good":v<=r[1]?"needs-improvement":"poor",path:location.pathname});`
-    + `try{if(navigator.sendBeacon?.(e,new Blob([d],{type:j})))return}catch(_){}`
-    + `fetch(e,{method:"POST",headers:{"content-type":j},body:d,keepalive:!0,credentials:"same-origin"}).catch(()=>{})},`
+    + `let r=t[k];q.push({name:k,value:+v.toFixed(3),rating:v<=r[0]?"good":v<=r[1]?"needs-improvement":"poor",path:location.pathname})},`
     + `o=(y,f,x)=>{try{new PerformanceObserver(g=>f(g.getEntries())).observe({type:y,buffered:!0,...x})}catch(_){}},`
     + `h=addEventListener;`
     + `try{let n=performance.getEntriesByType("navigation")[0]?.responseStart;n>=0&&p("TTFB",n)}catch(_){}`
@@ -45,7 +46,9 @@ export function buildWebVitalsScript(endpoint: string = DEFAULT_VITALS_ENDPOINT)
     + `o("largest-contentful-paint",g=>{let i=g.at(-1);i&&(l=i.startTime)});`
     + `o("layout-shift",g=>{for(let i of g){if(i.hadRecentInput)continue;let u=i.startTime;w=w&&u-b<1e3&&u-a<=5e3?w+i.value:(a=u,i.value);b=u;if(w>c)c=w}});`
     + `o("event",g=>{for(let i of g){let k=i.interactionId;if(k>0&&!(m[k]>=i.duration))m[k]=i.duration}},{durationThreshold:40});`
-    + `let f=()=>{p("LCP",l);p("CLS",c);let v=Object.values(m).sort((x,y)=>y-x);p("INP",v.length?v[v.length/50|0]:-1)};`
+    + `let f=()=>{p("LCP",l);p("CLS",c);let v=Object.values(m).sort((x,y)=>y-x);p("INP",v.length?v[v.length/50|0]:-1);if(!q.length)return;`
+    + `let d=JSON.stringify(q);q=[];try{if(navigator.sendBeacon?.(e,new Blob([d],{type:j})))return}catch(_){}`
+    + `fetch(e,{method:"POST",headers:{"content-type":j},body:d,keepalive:!0,credentials:"same-origin"}).catch(()=>{})};`
     + `h("visibilitychange",()=>document.visibilityState=="hidden"&&f());h("pagehide",f)})();\n`
 }
 
@@ -54,6 +57,18 @@ function fallbackPathFromReferer(request: Request): string {
   if (referer !== null && URL.canParse(referer))
     return new URL(referer).pathname
   return '/'
+}
+
+/** The valid metrics of a beacon: one metric object, or an array of at most one per metric; `undefined` when none is valid or the array is longer. */
+export function parseWebVitalPayloads(raw: unknown, request: Request): WebVitalMetric[] | undefined {
+  if (!Array.isArray(raw)) {
+    const one = parseWebVitalPayload(raw, request)
+    return one === undefined ? undefined : [one]
+  }
+  if (raw.length > MAX_VITALS_PER_BEACON)
+    return undefined
+  const vitals = raw.map(entry => parseWebVitalPayload(entry, request)).filter(v => v !== undefined)
+  return vitals.length === 0 ? undefined : vitals
 }
 
 /** Parses and validates a Web Vital JSON beacon payload. */

@@ -409,13 +409,16 @@ describe('@prunellejs/analytics Web Vitals CLS session windows & INP p98 (#58)',
     duration?: number
   }
 
-  async function runVitalsScript(entriesByType: Record<string, MockEntry[]>): Promise<Record<string, { value: number, rating: string }>> {
-    const script = buildWebVitalsScript('/_pru/analytics/vitals')
+  let beaconCount = 0
+
+  async function runVitalsScript(entriesByType: Record<string, MockEntry[]>, sample: { rate?: number, random?: number } = {}): Promise<Record<string, { value: number, rating: string }>> {
+    const script = buildWebVitalsScript('/_pru/analytics/vitals', sample.rate)
     expect(Buffer.byteLength(script, 'utf8')).toBeLessThan(1500)
 
     const observers = new Map<string, (entries: MockEntry[]) => void>()
     const listeners = new Map<string, () => void>()
     const beacons: { name: string, value: number, rating: string }[] = []
+    beaconCount = 0
 
     class FakePerformanceObserver {
       private cb: (list: { getEntries: () => MockEntry[] }) => void
@@ -437,8 +440,9 @@ describe('@prunellejs/analytics Web Vitals CLS session windows & INP p98 (#58)',
     }
     const fakeNavigator = {
       sendBeacon(_url: string, blob: Blob): boolean {
+        beaconCount++
         void blob.text().then((txt) => {
-          beacons.push(JSON.parse(txt) as { name: string, value: number, rating: string })
+          beacons.push(...[JSON.parse(txt) as { name: string, value: number, rating: string }].flat())
         })
         return true
       },
@@ -455,6 +459,7 @@ describe('@prunellejs/analytics Web Vitals CLS session windows & INP p98 (#58)',
       'document',
       'addEventListener',
       'fetch',
+      'Math',
       script,
     )
     runner(
@@ -465,6 +470,7 @@ describe('@prunellejs/analytics Web Vitals CLS session windows & INP p98 (#58)',
       fakeDocument,
       fakeAddEventListener,
       async () => new Response(null, { status: 202 }),
+      { random: () => sample.random ?? 0.5 },
     )
 
     for (const [type, entries] of Object.entries(entriesByType)) {
@@ -473,6 +479,7 @@ describe('@prunellejs/analytics Web Vitals CLS session windows & INP p98 (#58)',
 
     fakeDocument.visibilityState = 'hidden'
     listeners.get('visibilitychange')?.()
+    listeners.get('pagehide')?.()
     await new Promise(resolve => setTimeout(resolve, 10))
 
     const out: Record<string, { value: number, rating: string }> = {}
@@ -480,6 +487,24 @@ describe('@prunellejs/analytics Web Vitals CLS session windows & INP p98 (#58)',
       out[b.name] = { value: b.value, rating: b.rating }
     return out
   }
+
+  test('sends every metric in one beacon when the page hides (#129)', async () => {
+    const metrics = await runVitalsScript({
+      'paint': [{ name: 'first-contentful-paint', startTime: 900 }],
+      'largest-contentful-paint': [{ startTime: 1200 }],
+      'layout-shift': [{ startTime: 100, value: 0.02, hadRecentInput: false }],
+    })
+    expect(Object.keys(metrics)).toEqual(['FCP', 'LCP', 'CLS'])
+    expect(beaconCount).toBe(1)
+  })
+
+  test('a sample rate keeps a visit whose draw falls under it and drops the others (#129)', async () => {
+    const entries = { 'largest-contentful-paint': [{ startTime: 1200 }] }
+    expect(Object.keys(await runVitalsScript(entries, { rate: 0.25, random: 0.2 }))).toEqual(['LCP', 'CLS'])
+    expect(await runVitalsScript(entries, { rate: 0.25, random: 0.25 })).toEqual({})
+    expect(beaconCount).toBe(0)
+    expect(buildWebVitalsScript('/v', 1)).toBe(buildWebVitalsScript('/v'))
+  })
 
   test('computes CLS as max session window (<1s gap, <=5s duration) instead of lifetime sum', async () => {
     // Two separate windows split by >= 1s gap: window 1 = 0.08, window 2 = 0.06 (plus ignored recent input)

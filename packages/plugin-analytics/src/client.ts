@@ -31,13 +31,17 @@ export async function trackEvent(
   const url = options?.url ?? (typeof location !== 'undefined' ? location.href : '/')
   const body = JSON.stringify(props !== undefined ? { name: trimmed, url, props } : { name: trimmed, url })
 
+  // A beacon the browser refuses (its queue is full, or the body over its quota) goes by fetch keepalive below.
   if (options?.beacon === true && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+    let queued: boolean
     try {
-      return navigator.sendBeacon(endpoint, new Blob([body], { type: 'application/json' }))
+      queued = navigator.sendBeacon(endpoint, new Blob([body], { type: 'application/json' }))
     }
     catch {
-      return false
+      queued = false
     }
+    if (queued)
+      return true
   }
 
   if (typeof fetch !== 'function')

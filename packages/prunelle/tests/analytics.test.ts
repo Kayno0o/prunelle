@@ -522,6 +522,12 @@ describe('@prunellejs/analytics first-party events & consent (#11)', () => {
       const okBeacon = await trackEvent('outbound', undefined, { beacon: true, endpoint: '/_pru/custom-ev' })
       expect(okBeacon).toBe(true)
       expect(sentBeacons).toEqual([{ url: '/_pru/custom-ev', payload: 'blob' }])
+
+      // A beacon the browser refuses (over its queue quota) goes by fetch keepalive (#129)
+      Object.defineProperty(globalThis, 'navigator', { value: { sendBeacon: () => false }, writable: true, configurable: true })
+      sentFetch.length = 0
+      expect(await trackEvent('outbound', undefined, { beacon: true, endpoint: '/_pru/custom-ev' })).toBe(true)
+      expect(sentFetch.map(s => [s.url, s.init?.keepalive])).toEqual([['/_pru/custom-ev', true]])
     }
     finally {
       restoreProp('window', origWindow)
@@ -611,6 +617,20 @@ describe('@prunellejs/analytics optional Web Vitals (#11)', () => {
     expect(received).toEqual([
       { name: 'LCP', value: 1850, rating: 'good', path: '/about' },
     ])
+
+    // One beacon carries a page view's metrics; the entries that fail validation are dropped (#129)
+    received.length = 0
+    const batchRes = await app.post('/_pru/analytics/vitals', [{ name: 'CLS', value: 0.3, path: '/a' }, { name: 'UNKNOWN', value: 1 }, { name: 'FCP', value: 900, path: '/a' }])
+    expect(batchRes.status).toBe(202)
+    expect(received).toEqual([
+      { name: 'CLS', value: 0.3, rating: 'poor', path: '/a' },
+      { name: 'FCP', value: 900, rating: 'good', path: '/a' },
+    ])
+    expect((await app.post('/_pru/analytics/vitals', [{ name: 'UNKNOWN', value: 1 }])).status).toBe(400)
+    expect(() => analytics({ provider: custom({ sendPageview() {} }), webVitals: { sampleRate: 0 } })).toThrow('prunelle: @prunellejs/analytics webVitals.sampleRate must be above 0 and at most 1, got 0')
+    expect(() => analytics({ provider: custom({ sendPageview() {} }), webVitals: { sampleRate: 1.5 } })).toThrow('got 1.5')
+    expect(() => analytics({ provider: custom({ sendPageview() {} }), webVitals: { sampleRate: 1 } })).not.toThrow()
+    expect((await app.post('/_pru/analytics/vitals', Array.from({ length: 6 }, () => ({ name: 'LCP', value: 1, path: '/' })))).status).toBe(400)
 
     await app.app.dispose?.()
   })
