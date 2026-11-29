@@ -167,33 +167,60 @@ function referenceReach(graph: Pick<ModuleGraph, 'analyses' | 'localDeps' | 'res
     const analysis = analyses.get(file)
     if (analysis === undefined)
       return
+    const deps = graph.localDeps(file)
+    const depSet = new Set(deps)
+    const visitedDeps = new Set<string>()
+    for (const imp of analysis.imports) {
+      const resolved = graph.resolve(file, imp.source)
+      if (resolved === undefined)
+        continue
+      const url = srcCss.get(resolved)
+      if (url !== undefined) {
+        reach.styles.add(url)
+        continue
+      }
+      if (depSet.has(resolved)) {
+        visitedDeps.add(resolved)
+        styles(resolved, seen)
+      }
+    }
+    for (const dep of deps) {
+      if (!visitedDeps.has(dep))
+        styles(dep, seen)
+    }
+    for (const target of pageBindings.get(file)?.values() ?? []) {
+      styles(target.file, seen)
+      const css = islandCss.get(islandKey(target))
+      if (css !== undefined)
+        reach.styles.add(css)
+    }
     if (file === root && analysis.isInteractive) {
       const css = islandCss.get(`${file}#default`)
       if (css !== undefined)
         reach.styles.add(css)
     }
-    for (const target of pageBindings.get(file)?.values() ?? []) {
-      const css = islandCss.get(islandKey(target))
-      if (css !== undefined)
-        reach.styles.add(css)
-      styles(target.file, seen)
-    }
-    for (const imp of analysis.imports) {
-      const url = srcCss.get(graph.resolve(file, imp.source) ?? '')
-      if (url !== undefined)
-        reach.styles.add(url)
-    }
-    for (const dep of graph.localDeps(file))
-      styles(dep, seen)
   }
   const files = (file: string, seen: Set<string>): void => {
     if (seen.has(file))
       return
     seen.add(file)
+    const analysis = analyses.get(file)
+    const deps = graph.localDeps(file)
+    const depSet = new Set(deps)
+    const visitedDeps = new Set<string>()
+    for (const imp of analysis?.imports ?? []) {
+      const resolved = graph.resolve(file, imp.source)
+      if (resolved !== undefined && depSet.has(resolved)) {
+        visitedDeps.add(resolved)
+        files(resolved, seen)
+      }
+    }
+    for (const dep of deps) {
+      if (!visitedDeps.has(dep))
+        files(dep, seen)
+    }
     for (const target of pageBindings.get(file)?.values() ?? [])
       files(target.file, seen)
-    for (const dep of graph.localDeps(file))
-      files(dep, seen)
   }
   const flag = (file: string, seen: Set<string>, test: (a: NonNullable<ReturnType<typeof analyses.get>>) => boolean): boolean => {
     if (seen.has(file))

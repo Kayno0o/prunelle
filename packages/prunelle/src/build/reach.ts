@@ -2,10 +2,44 @@
 
 import type { ModuleAnalysis } from '../compiler/index'
 import type { ModuleGraph } from './graph'
-import type { IslandPlan } from './islands'
+import type { IslandPlan, IslandTarget } from './islands'
 import { islandKey } from './islands'
 
 const REGION_SOURCES = new Set(['prunelle', 'prunelle/internal/ssr'])
+
+interface ModuleEdge {
+  source: string
+  specifiers?: readonly { local: string, imported: string }[] | undefined
+  start: number
+}
+
+function orderedEdges(analysis: ModuleAnalysis): readonly ModuleEdge[] {
+  const reexports = analysis.reexports
+  if (reexports === undefined || reexports.length === 0)
+    return analysis.imports
+  return [...analysis.imports, ...reexports].sort((a, b) => a.start - b.start)
+}
+
+function edgeBindings(edge: ModuleEdge, bindings: ReadonlyMap<string, IslandTarget> | undefined): IslandTarget[] {
+  if (bindings === undefined || edge.specifiers === undefined)
+    return []
+  const matched: IslandTarget[] = []
+  for (const spec of edge.specifiers) {
+    if (spec.imported === '*') {
+      const prefix = `${spec.local}.`
+      for (const [tag, target] of bindings) {
+        if (tag.startsWith(prefix))
+          matched.push(target)
+      }
+    }
+    else {
+      const target = bindings.get(spec.local)
+      if (target !== undefined)
+        matched.push(target)
+    }
+  }
+  return matched
+}
 
 export interface FileReach {
   /** Island chunks reachable from the file, and the subset loaded eagerly. */
@@ -96,29 +130,57 @@ export function createReachWalker(graph: ModuleGraph, islands: IslandPlan, islan
       if (atImports && !reach.usesRegion && analysis.imports.some(imp => REGION_SOURCES.has(imp.source) && imp.specifiers.some(s => s.imported === 'Region' || s.imported === '*')))
         reach.usesRegion = true
 
-      if (atRendered) {
-        if (file === root && analysis.isInteractive) {
-          const islCss = islandCssUrl.get(`${file}#default`)
-          if (islCss !== undefined)
-            reach.styles.add(islCss)
-        }
-        for (const target of islands.pageBindings.get(file)?.values() ?? []) {
-          const islCss = islandCssUrl.get(islandKey(target))
-          if (islCss !== undefined)
-            reach.styles.add(islCss)
-          visit(target.file, RENDERED)
-        }
-        for (const imp of analysis.imports) {
-          const cssUrl = srcCssToUrl.get(graph.resolve(file, imp.source) ?? '')
-          if (cssUrl !== undefined)
-            reach.styles.add(cssUrl)
-        }
-      }
-
       // The imports follow at the lowest level this visit newly covers; a pruned island's imports are still walked for the levels after it.
       const next = atIslands ? (pruned ? IMPORTS : ISLANDS) : atImports ? IMPORTS : RENDERED
-      for (const dep of depsOf(file))
-        visit(dep, next)
+      const deps = depsOf(file)
+      if (!atRendered) {
+        for (const dep of deps)
+          visit(dep, next)
+        return
+      }
+
+      const depSet = new Set(deps)
+      const visitedDeps = new Set<string>()
+      const bindings = islands.pageBindings.get(file)
+      const visitedBindings = new Set<IslandTarget>()
+      const addTargetStyle = (target: IslandTarget): void => {
+        if (visitedBindings.has(target))
+          return
+        visitedBindings.add(target)
+        visit(target.file, RENDERED)
+        const islCss = islandCssUrl.get(islandKey(target))
+        if (islCss !== undefined)
+          reach.styles.add(islCss)
+      }
+
+      // Walk imports and re-exports in source order so dependency CSS lands before the importer's CSS (#159).
+      for (const edge of orderedEdges(analysis)) {
+        const resolved = graph.resolve(file, edge.source)
+        if (resolved === undefined)
+          continue
+        const cssUrl = srcCssToUrl.get(resolved)
+        if (cssUrl !== undefined) {
+          reach.styles.add(cssUrl)
+          continue
+        }
+        if (depSet.has(resolved)) {
+          visitedDeps.add(resolved)
+          visit(resolved, next)
+        }
+        for (const target of edgeBindings(edge, bindings))
+          addTargetStyle(target)
+      }
+      for (const dep of deps) {
+        if (!visitedDeps.has(dep))
+          visit(dep, next)
+      }
+      for (const target of bindings?.values() ?? [])
+        addTargetStyle(target)
+      if (file === root && analysis.isInteractive) {
+        const islCss = islandCssUrl.get(`${file}#default`)
+        if (islCss !== undefined)
+          reach.styles.add(islCss)
+      }
     }
 
     visit(root, ISLANDS)

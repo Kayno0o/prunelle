@@ -583,6 +583,47 @@ describe('#65 dev cache, CSS bundler/minifier, hot-swap stems, watchers & superv
     expect(routes[1]!.styles).toEqual(['/_pru/sub/one.css', 'https://cdn.example/vendor.css', '/_pru/three.css'])
   })
 
+  it('orders route CSS in module import order with dependency CSS before importer CSS (#159)', async () => {
+    const dir = makeTemp('prunelle-159-css-order-')
+    linkPrunelle(dir)
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    mkdirSync(join(dir, 'src/components'), { recursive: true })
+
+    writeFileSync(join(dir, 'src/components/box.css'), '.x{color:red}\n')
+    writeFileSync(join(dir, 'src/components/Box.tsx'), `import './box.css'\nexport function Box() { return <div class="x">box</div> }\n`)
+    writeFileSync(join(dir, 'src/routes/page.css'), '.x{color:#00f}\n')
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `import { Box } from '../components/Box'\nimport './page.css'\nexport default function Home() { return <Box /> }\n`)
+
+    writeFileSync(join(dir, 'src/routes/a.css'), '.mark-a{order:1}\n')
+    writeFileSync(join(dir, 'src/routes/b.css'), '.mark-b{order:3}\n')
+    writeFileSync(join(dir, 'src/components/x.css'), '.mark-x{order:2}\n')
+    writeFileSync(join(dir, 'src/components/X.tsx'), `import './x.css'\nexport function X() { return <div class="mark-x">x</div> }\n`)
+    writeFileSync(join(dir, 'src/routes/interleaved.tsx'), `import './a.css'\nimport { X } from '../components/X'\nimport './b.css'\nexport default function Interleaved() { return <X /> }\n`)
+
+    writeFileSync(join(dir, 'src/components/counter.css'), '.mark-counter{order:2}\n')
+    writeFileSync(join(dir, 'src/components/Counter.tsx'), `import { signal } from 'prunelle'\nimport './counter.css'\nexport default function Counter() { const n = signal(0); return <button onClick={() => n.value++}>{n.value}</button> }\n`)
+    writeFileSync(join(dir, 'src/routes/with-island.tsx'), `import './a.css'\nimport Counter from '../components/Counter'\nimport './b.css'\nexport default function WithIsland() { return <Counter /> }\n`)
+
+    const manifest = await build({ root: dir, minify: true, prerender: false })
+    const readRouteCss = (routePath: string): string => {
+      const urls = manifest.routes.find(r => r.path === routePath)!.styles ?? []
+      return urls.map(u => readFileSync(join(dir, 'dist/client', u.slice('/_pru/'.length)), 'utf8')).join('\n')
+    }
+
+    const homeCss = readRouteCss('/')
+    expect(homeCss.indexOf('.x{color:red}')).toBeGreaterThan(-1)
+    expect(homeCss.indexOf('.x{color:#00f}')).toBeGreaterThan(-1)
+    expect(homeCss.indexOf('.x{color:red}')).toBeLessThan(homeCss.indexOf('.x{color:#00f}'))
+
+    const interleavedCss = readRouteCss('/interleaved')
+    expect(interleavedCss.indexOf('.mark-a')).toBeLessThan(interleavedCss.indexOf('.mark-x'))
+    expect(interleavedCss.indexOf('.mark-x')).toBeLessThan(interleavedCss.indexOf('.mark-b'))
+
+    const islandCss = readRouteCss('/with-island')
+    expect(islandCss.indexOf('.mark-a')).toBeLessThan(islandCss.indexOf('.mark-counter'))
+    expect(islandCss.indexOf('.mark-counter')).toBeLessThan(islandCss.indexOf('.mark-b'))
+  })
+
   it('does not trigger rebuild loops on unrelated root files when a route imports a root file, and handles atomic saves on plugin watchPaths', async () => {
     const dir = makeTemp('prunelle-65-watchers-')
     linkPrunelle(dir)
