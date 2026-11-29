@@ -1,9 +1,9 @@
 {
   "bench-app": {
     "/about": 0,
-    "/": 4199,
+    "/": 4173,
     "/regions": 4102,
-    "/table": 8540
+    "/table": 8513
   },
   "bench-app (spa)": {
     "/about": 5470,
@@ -12,18 +12,19 @@
     "/table": 12813
   },
   "examples/noticeboard": {
-    "/": 16666,
-    "/login": 10954,
-    "/notices/:id": 10954
+    "/": 16718,
+    "/login": 10934,
+    "/notices/:id": 10934
   },
   "examples/showcase": {
-    "/account": 11031,
-    "/": 21784
+    "/account": 11001,
+    "/": 21787
   },
   "docs": {
     "/accessibilite": 1550,
     "/docs/*slug": 1550,
-    "/grammars": 14930,
-    "/": 1550
+    "/grammars": 14888,
+    "/": 1550,
+    "/legal": 1550
   }
 }
