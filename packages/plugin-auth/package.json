@@ -1,6 +1,6 @@
 {
   "name": "@prunellejs/auth",
-  "version": "0.5.3",
+  "version": "0.6.0",
   "description": "Zero-dependency Bun-native auth plugin for Prunelle (Argon2id, hashed sessions, SQLite, magic links, OAuth2 PKCE, TOTP 2FA, Passkeys, Organizations)",
   "license": "MIT",
   "type": "module",
@@ -24,6 +24,6 @@
     "directory": "packages/plugin-auth"
   },
   "peerDependencies": {
-    "prunelle": "^0.5.3"
+    "prunelle": "^0.6.0"
   }
 }
