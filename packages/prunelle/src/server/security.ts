@@ -366,11 +366,11 @@ function forwardedValue(request: Request, header: string, trustProxy: TrustProxy
   return undefined
 }
 
-function forwardedOrigin(request: Request, trustProxy: TrustProxy): string | undefined {
+function forwardedOrigin(request: Request, trustProxy: TrustProxy, requestUrl?: URL): string | undefined {
   const proto = forwardedValue(request, 'x-forwarded-proto', trustProxy)?.toLowerCase()
   if (proto !== 'http' && proto !== 'https')
     return undefined
-  const host = forwardedValue(request, 'x-forwarded-host', trustProxy) || request.headers.get('host')?.trim()
+  const host = forwardedValue(request, 'x-forwarded-host', trustProxy) || request.headers.get('host')?.trim() || (requestUrl ?? new URL(request.url)).host
   if (!host)
     return undefined
   try {
@@ -430,8 +430,8 @@ export function isTrustedOrigin(
 }
 
 /** The origin this server takes the request to be on: the trusted forwarded one, else the one it was reached at. */
-function expectedOrigin(request: Request, trustProxy: TrustProxy, requestUrl?: URL): string {
-  return forwardedOrigin(request, trustProxy) ?? requestUrl?.origin ?? new URL(request.url).origin
+export function expectedOrigin(request: Request, trustProxy: TrustProxy, requestUrl?: URL): string {
+  return forwardedOrigin(request, trustProxy, requestUrl) ?? requestUrl?.origin ?? new URL(request.url).origin
 }
 
 /** Whether `origin` is the https twin of the http `expected` origin: the same host, so only the scheme can differ. */

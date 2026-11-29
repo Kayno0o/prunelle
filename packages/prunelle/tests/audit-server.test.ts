@@ -21,6 +21,7 @@ import {
 } from '../src/server/index'
 import { maybeCompressResponse } from '../src/server/compress'
 import { CookieStore } from '../src/server/cookies'
+import { makeRequestContext } from '../src/server/http'
 import { Router } from '../src/server/router'
 import { loopbackBindNotice, resetOriginHint } from '../src/server/security'
 import { serveHandlers } from '../src/server/serve-handlers'
@@ -1628,5 +1629,41 @@ describe('#251 a refused cross-site POST logs the fix once', () => {
     expect(loopbackBindNotice('127.0.0.1', true)).toContain('(HOST or --host)')
     expect(loopbackBindNotice('127.0.0.1', true)).not.toContain('the default')
     expect(loopbackBindNotice('0.0.0.0', true)).toBeUndefined()
+  })
+})
+
+describe('#281 ctx.redirect origin and scheme hardening', () => {
+  it('rejects non-hierarchical schemes and ASCII control chars on both http and https requests', () => {
+    for (const reqUrl of ['http://example.com/login', 'https://example.com/login']) {
+      const { ctx } = makeRequestContext(new Request(reqUrl), {})
+      for (const bad of ['http:evil.com', 'HTTP:evil.com', 'http:/evil.com', ' https:evil.com', 'http:\\\\evil.com', '/ok\x00', '/ok\t/evil', '/ok\n', '/ok\x7f']) {
+        expect(() => ctx.redirect(bad)).toThrow('prunelle: ctx.redirect')
+      }
+      expect(ctx.redirect('/dashboard').headers.get('location')).toBe('/dashboard')
+      expect(ctx.redirect('/path:with:colon').headers.get('location')).toBe('/path:with:colon')
+    }
+  })
+
+  it('uses trusted forwarded origin behind a TLS proxy', () => {
+    const proxied = new Request('http://example.com/login', {
+      headers: { 'x-forwarded-proto': 'https' },
+    })
+    const { ctx } = makeRequestContext(proxied, {}, { trustProxy: true })
+    expect(ctx.redirect('https://example.com/dashboard').headers.get('location')).toBe('https://example.com/dashboard')
+    expect(() => ctx.redirect('http://example.com/dashboard')).toThrow('leaves https://example.com')
+
+    // With trustProxy off, forwarded headers are ignored
+    const { ctx: untrusted } = makeRequestContext(proxied, {}, { trustProxy: false })
+    expect(untrusted.redirect('http://example.com/dashboard').headers.get('location')).toBe('http://example.com/dashboard')
+    expect(() => untrusted.redirect('https://example.com/dashboard')).toThrow('leaves http://example.com')
+  })
+
+  it('uses X-Forwarded-Host when trustProxy is enabled', () => {
+    const proxied = new Request('http://internal:3000/login', {
+      headers: { 'x-forwarded-proto': 'https', 'x-forwarded-host': 'app.example.com' },
+    })
+    const { ctx } = makeRequestContext(proxied, {}, { trustProxy: true })
+    expect(ctx.redirect('https://app.example.com/home').headers.get('location')).toBe('https://app.example.com/home')
+    expect(() => ctx.redirect('http://internal:3000/home')).toThrow('leaves https://app.example.com')
   })
 })

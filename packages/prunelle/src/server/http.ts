@@ -13,7 +13,7 @@ import { nodeEnv } from './env'
 import { resolveFallbackRequestId } from './health'
 import { requestedRegion } from './region'
 import { GATED_ROUTE_CACHE_CONTROL } from './route-cache'
-import { getClientIp, isHttpsRequest } from './security'
+import { expectedOrigin, getClientIp, isHttpsRequest } from './security'
 
 export const DEFAULT_MAX_REQUEST_BODY_SIZE = 1024 * 1024
 
@@ -302,19 +302,27 @@ export function isExternalRedirect(res: Response): boolean {
   return EXTERNAL_REDIRECTS.has(res)
 }
 
-function sameOrigin(location: string, base: URL): boolean {
+const REDIRECT_CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/
+const NON_HIERARCHICAL_SCHEME_RE = /^[a-z][a-z0-9+.-]*:(?!\/\/)/i
+
+function sameOrigin(location: string, baseOrigin: string): boolean {
+  if (baseOrigin === 'null' || REDIRECT_CONTROL_CHAR_RE.test(location) || NON_HIERARCHICAL_SCHEME_RE.test(location.trimStart()))
+    return false
   try {
-    return new URL(location, base).origin === base.origin
+    return new URL(location, baseOrigin).origin === baseOrigin
   }
   catch {
     return false
   }
 }
 
-const makeRedirect = (base: URL): RequestContext['redirect'] => (location, status = 302, options) => {
+const makeRedirect = (request: Request, trustProxy: TrustProxy, url: URL): RequestContext['redirect'] => (location, status = 302, options) => {
   const external = options?.external === true
-  if (!external && !sameOrigin(location, base))
-    throw new Error(`prunelle: ctx.redirect("${location}") leaves ${base.origin}: redirect to a path of this site, or pass { external: true } as the third argument when the app chose that address itself (never one read from the request, which makes an open redirect).`)
+  if (!external) {
+    const baseOrigin = expectedOrigin(request, trustProxy, url)
+    if (!sameOrigin(location, baseOrigin))
+      throw new Error(`prunelle: ctx.redirect("${location}") leaves ${baseOrigin}: redirect to a path of this site, or pass { external: true } as the third argument when the app chose that address itself (never one read from the request, which makes an open redirect).`)
+  }
   const res = new Response(null, { status, headers: { location } })
   if (external)
     EXTERNAL_REDIRECTS.add(res)
@@ -395,7 +403,7 @@ export function makeRequestContext(
     },
     json,
     text,
-    redirect: makeRedirect(url),
+    redirect: makeRedirect(request, trustProxy, url),
     deny,
   }
   return { ctx, cookieStore }
