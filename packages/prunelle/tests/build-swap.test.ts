@@ -9,6 +9,7 @@ import { join, relative } from 'node:path'
 import { linkOrCopyFile } from '../src/build/bundle'
 import { ASSET_RECORD, carryPreviousAssets } from '../src/build/carry'
 import { build } from '../src/build/index'
+import { seo } from '../../plugin-seo/src/index'
 import { startBuiltApp } from '../src/server/loader'
 import { createStaticDirServer } from '../src/server/static-dir'
 import { testApp } from '../src/test/index'
@@ -162,7 +163,7 @@ describe('a successful build replaces dist/ only once every step has passed (#36
 
     await build({ root: dir, static: true, minify: false, plugins: [staticWatcher] })
 
-    expect(seen).toEqual(['_pru index.html index.html.br index.html.gz'])
+    expect(seen).toEqual(['_headers _pru index.html index.html.br index.html.gz prunelle.caddy prunelle.nginx.conf'])
     expect(existsSync(join(dir, 'dist/about/index.html'))).toBe(true)
   })
 })
@@ -652,5 +653,80 @@ describe('carryPreviousAssets reads only inside the previous output (#3663)', ()
 
     writeFileSync(join(base, 'prev', ASSET_RECORD), JSON.stringify({ dir: '..', assets: ['secret.txt'], carried: [] }))
     expect(carryPreviousAssets(join(base, 'prev'), join(base, 'stage2'), 'client', [])).toEqual([])
+  })
+})
+
+describe('a --static export tells its host the security headers and redirects', () => {
+  const read = (dir: string, file: string): string => readFileSync(join(dir, 'dist', file), 'utf8')
+
+  it('writes _headers, a Caddy snippet and an nginx snippet with the default headers', async () => {
+    const dir = appWith({})
+    await build({ root: dir, static: true, minify: false })
+
+    const headers = read(dir, '_headers')
+    expect(headers.startsWith('/*\n  X-Content-Type-Options: nosniff\n  X-Frame-Options: SAMEORIGIN\n')).toBe(true)
+    expect(headers).toContain('  Referrer-Policy: strict-origin-when-cross-origin\n')
+    expect(headers).toContain('  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()')
+    expect(headers).toContain('  Cross-Origin-Opener-Policy: same-origin\n  Cross-Origin-Resource-Policy: same-origin\n')
+    expect(headers).toContain('  Content-Security-Policy: object-src \'none\'; base-uri \'self\'; form-action \'self\'; frame-ancestors \'self\'\n')
+    expect(headers).toContain('  Strict-Transport-Security: max-age=31536000; includeSubDomains\n')
+    expect(headers).not.toContain('script-src')
+
+    const caddy = read(dir, 'prunelle.caddy')
+    expect(caddy).toContain('header {\n\tX-Content-Type-Options "nosniff"\n')
+    expect(caddy).toContain('\tCross-Origin-Opener-Policy "same-origin"\n')
+    expect(caddy).toContain('\tContent-Security-Policy "object-src \'none\'; base-uri \'self\'; form-action \'self\'; frame-ancestors \'self\'"\n\tStrict-Transport-Security "max-age=31536000; includeSubDomains"\n}\n')
+
+    const nginx = read(dir, 'prunelle.nginx.conf')
+    expect(nginx).toContain('add_header X-Content-Type-Options "nosniff" always;\n')
+    expect(nginx).toContain('add_header Cross-Origin-Resource-Policy "same-origin" always;\n')
+  })
+
+  it('follows the app\'s security options, and writes nothing for security: false', async () => {
+    const tuned = appWith({ 'prunelle.config.ts': `export default { security: { frameOptions: 'DENY', hsts: false, crossOriginOpenerPolicy: false, csp: "default-src 'self'; frame-ancestors 'none'" } }` })
+    await build({ root: tuned, static: true, minify: false })
+    const headers = read(tuned, '_headers')
+    expect(headers).toContain('  X-Frame-Options: DENY\n')
+    expect(headers).toContain('  Content-Security-Policy: frame-ancestors \'none\'\n')
+    expect(headers).not.toContain('Strict-Transport-Security')
+    expect(headers).not.toContain('Cross-Origin-Opener-Policy')
+    expect(read(tuned, 'prunelle.caddy')).not.toContain('Strict-Transport-Security')
+
+    const off = appWith({ 'prunelle.config.ts': 'export default { security: false }' })
+    await build({ root: off, static: true, minify: false })
+    expect(existsSync(join(off, 'dist/_headers'))).toBe(false)
+    expect(read(off, 'prunelle.caddy')).toBe('# Written by `prunelle build --static`. Inside a site block: `import /path/to/dist/prunelle.caddy`.\n')
+  })
+
+  it('states the rules of a _redirects the app ships, skips its comments, and sends no CSP header when the policy has no static directive', async () => {
+    const dir = appWith({ 'public/_redirects': '# moved 302\n/a /b\n/c /d 308!\n', 'prunelle.config.ts': "export default { security: { csp: \"default-src 'self'\" } }" })
+    await build({ root: dir, static: true, minify: false })
+    expect(read(dir, 'prunelle.caddy')).toContain('\nredir /a /b 301\nredir /c /d 308\n')
+    expect(read(dir, 'prunelle.caddy')).not.toContain('redir #')
+    expect(read(dir, 'prunelle.nginx.conf')).not.toContain('location = #')
+    expect(read(dir, '_headers')).not.toContain('Content-Security-Policy')
+  })
+
+  it('keeps a _headers file the app ships in public/', async () => {
+    const dir = appWith({ 'public/_headers': '/*\n  X-Mine: 1\n' })
+    await build({ root: dir, static: true, minify: false })
+    expect(read(dir, '_headers')).toBe('/*\n  X-Mine: 1\n')
+  })
+
+  it('writes the seo redirects to _redirects and both snippets, leaving patterns out, only in a static export', async () => {
+    const redirects = { '/old': '/new', '/promo': { to: 'https://example.com/promo', status: 302 as const }, '/blog/:slug': '/posts/:slug' }
+    const dir = appWith({})
+    await build({ root: dir, static: true, minify: false, plugins: [seo({ redirects })] })
+    expect(read(dir, '_redirects')).toBe('/old /new 301\n/promo https://example.com/promo 302\n/blog/:slug /posts/:slug 301\n')
+    const caddy = read(dir, 'prunelle.caddy')
+    expect(caddy).toContain('\nredir /old /new 301\nredir /promo https://example.com/promo 302\n')
+    expect(caddy).not.toContain(':slug')
+    const nginx = read(dir, 'prunelle.nginx.conf')
+    expect(nginx).toContain('location = /old { return 301 /new; }\nlocation = /promo { return 302 https://example.com/promo; }\n')
+    expect(nginx).not.toContain(':slug')
+
+    const server = appWith({})
+    await build({ root: server, minify: false, plugins: [seo({ redirects })] })
+    expect(existsSync(join(server, 'dist/public/_redirects'))).toBe(false)
   })
 })

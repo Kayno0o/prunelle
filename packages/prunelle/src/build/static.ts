@@ -19,6 +19,7 @@ import { walkAllFiles } from './files'
 import { swapStage } from './output'
 import { precompressFiles } from './precompress'
 import { pageFailure } from './prerender'
+import { writeStaticHostFiles } from './static-headers'
 
 const LEADING_SLASH_RE = /^\//
 
@@ -198,6 +199,7 @@ export async function exportStatic(options: StaticExportOptions): Promise<void> 
     publicFiles.register(relative(outPublicDir, abs))
   for (const rel of publicFiles.files)
     copyInto(stageDir, rel, join(outPublicDir, rel))
+  writeStaticHostFiles(stageDir, options.entry?.prunelleConfig.security)
   await precompressFiles(walkAllFiles(stageDir), 128, options.root)
   if (!options.isDev)
     carryPreviousAssets(finalOutDir, stageDir, relative(stageDir, assetDir), options.assets)

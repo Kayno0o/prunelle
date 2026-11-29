@@ -454,6 +454,17 @@ function registerRedirects(
   }
 }
 
+// A static export has no server to run the redirect routes, so `prunelle build --static` reads them from `_redirects` (Netlify and Cloudflare Pages read it too) and states them in its Caddy and nginx snippets. A source holding a pattern is left out, and one under i18n answers with the default locale.
+function emitRedirectsFile(ctx: FinalizeBuildContext, redirects: Record<string, RedirectTarget>, i18nCfg: ActiveI18nConfig | undefined): void {
+  const lines = Object.entries(redirects).map(([from, target]) => {
+    const to = typeof target === 'string' ? target : target.to
+    const status = typeof target === 'string' ? 301 : (target.status ?? 301)
+    return `${from} ${i18nCfg === undefined ? to : localizeRedirectTarget(to, i18nCfg.defaultLocale, i18nCfg)} ${status}`
+  })
+  if (lines.length > 0)
+    ctx.emitPublic('_redirects', `${lines.join('\n')}\n`)
+}
+
 function resolveFallbackDescription(
   description: SeoPluginOptions['description'],
   ctx: RequestContext,
@@ -595,6 +606,8 @@ export function seo(options: SeoPluginOptions = {}): PrunellePlugin {
       const i18nCfg = ctx.inject<ActiveI18nConfig>(I18N_CONFIG_SERVICE) ?? activeI18n
       if (site && options.sitemap !== false)
         emitSitemap(ctx, site, options, i18nCfg)
+      if (ctx.isStatic && options.redirects !== undefined)
+        emitRedirectsFile(ctx, options.redirects, i18nCfg)
     },
 
     head(head, ctx) {
