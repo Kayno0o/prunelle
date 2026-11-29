@@ -1,17 +1,22 @@
 #!/bin/sh
 # Publishes every non-private package under packages/* to the given registry:
-#   scripts/publish-packages.sh [--stage] <registry url>
+#   scripts/publish-packages.sh [--stage] [--tag vX.Y.Z] <registry url>
 # With --stage, tarballs are packed by bun and submitted via `npm stage publish`
 # for stage-only npm tokens (E_STAGE_REQUIRED).
+# With --tag, nothing is published unless every public package is at the tag's version.
 # Versions already present on the registry are skipped so reruns are idempotent.
 # Each tarball carries the root LICENSE, as MIT asks of every copy: it is copied into the package for the publish only.
 set -eu
 
 stage=false
-if [ "${1:-}" = "--stage" ]; then
-  stage=true
-  shift
-fi
+tag=""
+while [ $# -gt 1 ]; do
+  case "$1" in
+    --stage) stage=true; shift ;;
+    --tag) tag="$2"; shift 2 ;;
+    *) break ;;
+  esac
+done
 
 registry="$1"
 
@@ -35,6 +40,17 @@ for manifest in packages/*/package.json; do
   fi
 done
 
+if [ -n "$tag" ]; then
+  for manifest in packages/*/package.json; do
+    [ "$(jq -r '.private // false' "$manifest")" = true ] && continue
+    version=$(jq -r '.version' "$manifest")
+    if [ "$version" != "${tag#v}" ]; then
+      echo "$manifest is at $version, not ${tag#v} from the tag $tag: nothing is published"
+      exit 1
+    fi
+  done
+fi
+
 publish() {
   name="$(jq -r '.name' package.json)"
   version="$(jq -r '.version' package.json)"
@@ -43,21 +59,19 @@ publish() {
   if bun pm view "$package" version > /dev/null 2>&1; then
     echo "$package is already published"
   elif [ "$stage" = true ]; then
-    tarball="/tmp/prunelle-publish-$$.tgz"
-    trap 'rm -f "$tarball"' EXIT
-    if ! bun pm pack --quiet --filename "$tarball" > /dev/null; then
-      rm -f "$tarball"
-      trap - EXIT
-      return 1
+    workdir=$(mktemp -d)
+    trap 'rm -rf "$workdir"' EXIT
+    tarball="$workdir/package.tgz"
+    result=0
+    if bun pm pack --quiet --filename "$tarball" > /dev/null; then
+      echo "Staging $package..."
+      npm stage publish --access public "$tarball" || result=$?
+    else
+      result=1
     fi
-    echo "Staging $package..."
-    if ! npm stage publish --access public "$tarball"; then
-      rm -f "$tarball"
-      trap - EXIT
-      return 1
-    fi
-    rm -f "$tarball"
+    rm -rf "$workdir"
     trap - EXIT
+    return "$result"
   else
     echo "Publishing $package..."
     if ! bun publish --access public; then

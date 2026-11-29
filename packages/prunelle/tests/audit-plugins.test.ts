@@ -1,8 +1,8 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { afterAll, describe, expect, it } from 'bun:test'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { content, defineCollection, renderMarkdown } from '../../plugin-content/src/index'
 import { i18n, localizePath } from '../../plugin-i18n/src/index'
 import { createMarkdownImageResolver } from '../../plugin-images/src/plugin'
@@ -855,6 +855,74 @@ exit 0
       expect(existsSync(join(pkgDir, 'LICENSE'))).toBe(false)
       expect(run(['https://registry.example.test/'], { FAIL: '1' }).code).toBe(1)
       expect(existsSync(join(pkgDir, 'LICENSE'))).toBe(false)
+    })
+
+    // #260: a tag that does not match the package versions publishes nothing, and the staged tarball lives in its own mktemp folder.
+    describe('#260', () => {
+      function publishTree(): { workDir: string, run: (args: string[]) => { code: number, out: string, log: string } } {
+        const workDir = makeTemp('prunelle-publish-tag-')
+        const mockBin = join(workDir, 'bin')
+        mkdirSync(mockBin, { recursive: true })
+        mkdirSync(join(workDir, 'tmp'), { recursive: true })
+        writeFileSync(join(workDir, 'LICENSE'), 'MIT License\n')
+        for (const [name, version] of [['a', '0.6.1'], ['b', '0.6.1']] as const) {
+          mkdirSync(join(workDir, 'packages', name), { recursive: true })
+          writeFileSync(join(workDir, 'packages', name, 'package.json'), JSON.stringify({ name: `@prunellejs/${name}`, version }))
+        }
+        mkdirSync(join(workDir, 'packages/private'), { recursive: true })
+        writeFileSync(join(workDir, 'packages/private/package.json'), JSON.stringify({ name: 'bench', version: '0.0.0', private: true }))
+        // The mocks log each publish, and each staged tarball path.
+        writeFileSync(join(mockBin, 'bun'), `#!/bin/sh
+[ "$1 $2" = "pm view" ] && exit 1
+if [ "$1 $2" = "pm pack" ]; then
+  while [ $# -gt 0 ]; do [ "$1" = "--filename" ] && touch "$2"; shift; done
+  exit 0
+fi
+echo "publish $(basename "$PWD")" >> "${workDir}/log"
+`)
+        writeFileSync(join(mockBin, 'npm'), `#!/bin/sh\nfor last; do :; done\necho "stage $last" >> "${workDir}/log"\n`)
+        chmodSync(join(mockBin, 'bun'), 0o755)
+        chmodSync(join(mockBin, 'npm'), 0o755)
+        const run = (args: string[]): { code: number, out: string, log: string } => {
+          rmSync(join(workDir, 'log'), { force: true })
+          const proc = Bun.spawnSync(['sh', join(REPO_ROOT, 'scripts/publish-packages.sh'), ...args], {
+            cwd: workDir,
+            env: { ...process.env, TMPDIR: join(workDir, 'tmp'), PATH: `${mockBin}:${process.env.PATH ?? ''}` },
+            stdout: 'pipe',
+            stderr: 'pipe',
+          })
+          return { code: proc.exitCode, out: proc.stdout.toString() + proc.stderr.toString(), log: existsSync(join(workDir, 'log')) ? readFileSync(join(workDir, 'log'), 'utf8') : '' }
+        }
+        return { workDir, run }
+      }
+
+      it('publishes nothing when a public package version differs from the tag', () => {
+        const { workDir, run } = publishTree()
+        writeFileSync(join(workDir, 'packages/b/package.json'), JSON.stringify({ name: '@prunellejs/b', version: '0.6.0' }))
+        expect(run(['--tag', 'v0.6.1', 'https://registry.example.test/'])).toEqual({
+          code: 1,
+          out: 'packages/b/package.json is at 0.6.0, not 0.6.1 from the tag v0.6.1: nothing is published\n',
+          log: '',
+        })
+      })
+
+      it('publishes every public package when the tag matches their versions', () => {
+        const { run } = publishTree()
+        expect(run(['--tag', 'v0.6.1', 'https://registry.example.test/'])).toMatchObject({ code: 0, log: 'publish a\npublish b\n' })
+      })
+
+      it('stages each tarball inside its own mktemp folder and removes the folder', () => {
+        const { workDir, run } = publishTree()
+        const result = run(['--stage', '--tag', 'v0.6.1', 'https://registry.example.test/'])
+        expect(result.code).toBe(0)
+        const staged = result.log.trim().split('\n').map(line => line.replace(/^stage /, ''))
+        expect(staged).toHaveLength(2)
+        for (const tarball of staged) {
+          expect(tarball.startsWith(`${join(workDir, 'tmp')}/`)).toBe(true)
+          expect(existsSync(dirname(tarball))).toBe(false)
+        }
+        expect(readdirSync(join(workDir, 'tmp'))).toEqual([])
+      })
     })
   })
 })
