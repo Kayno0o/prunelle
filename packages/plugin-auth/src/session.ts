@@ -96,6 +96,7 @@ export function hasAsyncStoreMethods<TUser extends AuthUser>(store: AuthStore<TU
 export interface SessionManagerDeps<TUser extends AuthUser = AuthUser> {
   store: AuthStore<TUser>
   cookieName: string
+  acceptLegacyCookie?: boolean | undefined
   sessionTtlMs: number
   /** A session older than this is refused however recently it was used; `undefined` lets renewal go on forever. */
   absoluteTtlMs: number | undefined
@@ -121,7 +122,7 @@ export interface SessionManager<TUser extends AuthUser = AuthUser> {
 }
 
 export function createSessionManager<TUser extends AuthUser = AuthUser>(deps: SessionManagerDeps<TUser>): SessionManager<TUser> {
-  const { store, cookieName, sessionTtlMs, absoluteTtlMs, renewalIntervalMs, storeIp, storeUserAgent, getTrustProxy, isSecureCookie } = deps
+  const { store, cookieName, acceptLegacyCookie, sessionTtlMs, absoluteTtlMs, renewalIntervalMs, storeIp, storeUserAgent, getTrustProxy, isSecureCookie } = deps
 
   let storeMode: 'unknown' | 'sync' | 'async' = isKnownSyncStore(store)
     ? 'sync'
@@ -130,7 +131,7 @@ export function createSessionManager<TUser extends AuthUser = AuthUser>(deps: Se
   const resolvedUsers = new WeakMap<object, PublicUser<TUser>>()
   const pendingContexts = new WeakMap<object, Promise<{ user: PublicUser<TUser>, session: AuthSession } | undefined>>()
   const renewedAt = new Map<string, number>()
-  const sessionCookie = createSessionCookie(cookieName, isSecureCookie)
+  const sessionCookie = createSessionCookie(cookieName, isSecureCookie, acceptLegacyCookie === true)
   const { read: readToken, clear: clearCookies } = sessionCookie
 
   // This request has no session (any more): its locals stay empty, and the cookie goes when it was refused.

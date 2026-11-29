@@ -154,8 +154,10 @@ export interface AuthOptions<TUser extends AuthUser = AuthUser> {
   secret?: string | undefined
   /** Route prefix (default: '/auth'). */
   basePath?: string | undefined
-  /** Session cookie name (default: 'pru_session'). Over https the cookie is sent as `__Host-<name>`, and a session still under the plain name is moved on its next request. */
+  /** Session cookie name (default: 'pru_session'). Over https the cookie is sent as `__Host-<name>`. */
   cookieName?: string | undefined
+  /** Accept and migrate sessions still sent under the unprefixed `cookieName` over https (default: `false`). Enable temporarily when upgrading existing apps so sibling subdomains cannot fixate sessions. */
+  acceptLegacyCookie?: boolean | undefined
   /** Session lifetime in seconds (default: 30 days). */
   sessionTtlSeconds?: number | undefined
   /** Longest a session lives, counted from sign-in however often it is used (default: 90 days, never less than `sessionTtlSeconds`; `false` lets renewal go on forever). */
@@ -284,14 +286,17 @@ const NO_MAILER = '`requireEmailVerification` is on but no mailer is set, so no 
 const DEFAULT_UNVERIFIED_TTL_SECONDS = 7 * 24 * 60 * 60
 const DEFAULT_ABSOLUTE_TTL_SECONDS = 90 * 24 * 60 * 60
 
-/** The sliding lifetime, the absolute one and the renewal interval of a session, in ms. */
-function sessionTimings(options: Pick<AuthOptions, 'sessionTtlSeconds' | 'absoluteTtlSeconds' | 'renewalIntervalSeconds'>): { sessionTtlMs: number, absoluteTtlMs: number | undefined, renewalIntervalMs: number } {
+/** Session timings and cookie/privacy settings derived from `AuthOptions`. */
+function sessionConfig(options: Pick<AuthOptions, 'sessionTtlSeconds' | 'absoluteTtlSeconds' | 'renewalIntervalSeconds' | 'acceptLegacyCookie' | 'storeIp' | 'storeUserAgent'>) {
   const sessionTtlSeconds = options.sessionTtlSeconds ?? 60 * 60 * 24 * 30
   const sessionTtlMs = sessionTtlSeconds * 1000
   return {
     sessionTtlMs,
     absoluteTtlMs: options.absoluteTtlSeconds === false ? undefined : Math.max(sessionTtlMs, (options.absoluteTtlSeconds ?? DEFAULT_ABSOLUTE_TTL_SECONDS) * 1000),
     renewalIntervalMs: Math.max(0, (options.renewalIntervalSeconds ?? Math.min(60 * 60, Math.max(1, Math.floor(sessionTtlSeconds / 4)))) * 1000),
+    acceptLegacyCookie: options.acceptLegacyCookie === true,
+    storeIp: options.storeIp ?? 'truncate' as const,
+    storeUserAgent: options.storeUserAgent !== false,
   }
 }
 
@@ -372,9 +377,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
   const sessions = createSessionManager({
     store,
     cookieName,
-    ...sessionTimings(options),
-    storeIp: options.storeIp ?? 'truncate',
-    storeUserAgent: options.storeUserAgent !== false,
+    ...sessionConfig(options),
     getTrustProxy: () => trustProxy,
     isSecureCookie,
   })

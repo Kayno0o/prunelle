@@ -1452,9 +1452,25 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
       }
     })
 
-    test('a session under the old cookie name keeps working over https and moves to the new name', async () => {
+    test('a session under the old cookie name is ignored over https by default (#282)', async () => {
+      const appDir = makeMinimalApp('issue282-no-legacy-default')
+      const auth = createAuth({ secret: 'issue282-legacy-secret-32-bytes-min!!', requireEmailVerification: false, trustProxy: true })
+      try {
+        const app = await testApp({ root: appDir, trustProxy: true, plugins: [auth] })
+        await app.post('/auth/signup', { email: 'fixation@example.com', password: 'strong-password-123' })
+        expect(app.cookies.get('pru_session')).toBeDefined()
+        const overHttps = await app.get('/auth/session', https)
+        expect(((await overHttps.json()) as { user: unknown }).user).toBeNull()
+        expect(overHttps.headers.getSetCookie().some(c => c.startsWith('__Host-pru_session='))).toBe(false)
+      }
+      finally {
+        auth.dispose()
+      }
+    })
+
+    test('a session under the old cookie name keeps working over https and moves to the new name when acceptLegacyCookie is enabled (#267, #282)', async () => {
       const appDir = makeMinimalApp('issue267-legacy')
-      const auth = createAuth({ secret: 'issue267-legacy-secret-32-bytes-min!!', requireEmailVerification: false, trustProxy: true })
+      const auth = createAuth({ secret: 'issue267-legacy-secret-32-bytes-min!!', requireEmailVerification: false, trustProxy: true, acceptLegacyCookie: true })
       try {
         const app = await testApp({ root: appDir, trustProxy: true, plugins: [auth] })
         await app.post('/auth/signup', { email: 'legacy@example.com', password: 'strong-password-123' })
@@ -1467,6 +1483,29 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
       }
       finally {
         auth.dispose()
+      }
+    })
+
+    test('signing out with a custom __Host- or __Secure- cookieName emits Secure on the delete cookie (#282)', async () => {
+      for (const cookieName of ['__Host-custom', '__Secure-custom']) {
+        const appDir = makeMinimalApp(`issue282-clear-${cookieName}`)
+        const auth = createAuth({ secret: 'issue282-clear-secret-32-bytes-min!!!', requireEmailVerification: false, cookieName })
+        try {
+          const app = await testApp({ root: appDir, plugins: [auth] })
+          const signup = await app.post('/auth/signup', { email: `${cookieName}@example.com`, password: 'strong-password-123' })
+          expect(signup.status).toBe(201)
+          const setHeader = signup.headers.getSetCookie().find(c => c.startsWith(`${cookieName}=`))!
+          expect(setHeader).toContain('Secure')
+
+          const signout = await app.post('/auth/signout', {})
+          expect(signout.status).toBe(200)
+          const clearHeader = signout.headers.getSetCookie().find(c => c.startsWith(`${cookieName}=`))!
+          expect(clearHeader).toContain('Max-Age=0')
+          expect(clearHeader).toContain('Secure')
+        }
+        finally {
+          auth.dispose()
+        }
       }
     })
   })
