@@ -217,8 +217,8 @@ describe('Issue #55 — server, CSP, URL attribute, island & flash hardening', (
         win.document.body.appendChild(el)
       }
       await Bun.sleep(20)
-      // None of the disallowed URLs should reach dynamic import() (which would log a hydration error).
-      expect(errSpy).not.toHaveBeenCalled()
+      // Each disallowed URL is refused by name before dynamic import(), so none logs a hydration error.
+      expect(errSpy.mock.calls).toEqual(badUrls.map(bad => [`[pru-island] refused chunk URL ${bad}: it must be on this origin.`]))
     }
     finally {
       errSpy.mockRestore()
