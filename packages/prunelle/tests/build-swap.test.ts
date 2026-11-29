@@ -243,6 +243,26 @@ describe('prunelle only replaces a folder it marked as its own output (#3658)', 
     await expect(build({ root: dir, outDir: 'unrelated', static: true, minify: false })).rejects.toThrow('prunelle build: refusing to replace "unrelated"')
     expect(readFileSync(join(dir, 'unrelated/index.html'), 'utf8')).toBe('<!doctype html><p>mine</p>')
   })
+
+  it('refuses a hand-written outDir holding a subfolder matching a custom assetPrefix without .prunelle-output (#161)', async () => {
+    const dir = appWith({
+      'prunelle.config.ts': `export default { lang: 'en', assetPrefix: '/assets', outDir: 'docs' }`,
+      'docs/assets/mine.txt': 'precious',
+      'docs/README.md': '# Hand-written docs',
+    })
+
+    await expect(build({ root: dir, minify: false })).rejects.toThrow('prunelle build: refusing to replace "docs"')
+    expect(snapshot(join(dir, 'docs'))).toEqual({
+      'assets/mine.txt': 'precious',
+      'README.md': '# Hand-written docs',
+    })
+
+    await expect(build({ root: dir, static: true, minify: false })).rejects.toThrow('prunelle build: refusing to replace "docs"')
+    expect(snapshot(join(dir, 'docs'))).toEqual({
+      'assets/mine.txt': 'precious',
+      'README.md': '# Hand-written docs',
+    })
+  })
 })
 
 describe('prunelle start keeps answering while prunelle build writes the same dist/ (#3658)', () => {

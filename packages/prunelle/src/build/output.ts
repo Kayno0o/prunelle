@@ -7,18 +7,15 @@ import { relPosix } from './files'
 /** The file prunelle writes into each folder it builds, so a later build knows the folder is its own to replace. */
 export const OUTPUT_MARKER = '.prunelle-output'
 
-const LEADING_SLASH_RE = /^\/+/
-
 /** Throws unless `outDir` is missing, empty, or a folder prunelle built: replacing it must never delete someone's files. */
-export function assertOwnOutDir(root: string, outDir: string, assetPrefix: string): void {
+export function assertOwnOutDir(root: string, outDir: string, _assetPrefix?: string): void {
   if (!existsSync(outDir))
     return
   const names = new Set(readdirSync(outDir))
   if (names.size === 0 || names.has(OUTPUT_MARKER))
     return
-  // A build made before the marker existed: a server build's manifest beside its server/ folder, or a static export's asset folder (including a kay v2 export's `_kay/`).
-  const assetDir = assetPrefix.replace(LEADING_SLASH_RE, '').split('/')[0] ?? ''
-  if ((names.has('manifest.json') && names.has('server')) || (assetDir !== '' && names.has(assetDir)) || names.has('_kay'))
+  // A build made before the marker existed: a server build's manifest beside its server/ folder, or a static export's default `_pru/` (or kay v2's `_kay/`) folder.
+  if ((names.has('manifest.json') && names.has('server')) || names.has('_pru') || names.has('_kay'))
     return
   throw new Error(`prunelle build: refusing to replace "${relPosix(root, outDir)}": it holds files prunelle did not build. Delete it, or set \`outDir\` in prunelle.config.ts to a folder of its own.`)
 }
