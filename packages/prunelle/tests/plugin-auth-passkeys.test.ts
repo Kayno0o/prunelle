@@ -87,12 +87,12 @@ function rawEcdsaToDer(raw: Uint8Array): Uint8Array {
 
 interface VirtualAuthenticator {
   credentialId: string
-  createRegistration(challenge: string, origin: string, rpId: string, signCount?: number): Promise<{
+  createRegistration(challenge: string, origin: string, rpId: string, signCount?: number, uv?: boolean): Promise<{
     id: string
     rawId: string
     response: { clientDataJSON: string, attestationObject: string, transports: string[] }
   }>
-  createAssertion(challenge: string, origin: string, rpId: string, signCount: number): Promise<{
+  createAssertion(challenge: string, origin: string, rpId: string, signCount: number, uv?: boolean): Promise<{
     id: string
     rawId: string
     response: { clientDataJSON: string, authenticatorData: string, signature: string }
@@ -124,14 +124,14 @@ async function createVirtualP256Authenticator(): Promise<VirtualAuthenticator> {
 
   return {
     credentialId,
-    async createRegistration(challenge, origin, rpId, signCount = 1) {
+    async createRegistration(challenge, origin, rpId, signCount = 1, uv = true) {
       const clientDataBytes = new TextEncoder().encode(JSON.stringify({
         type: 'webauthn.create',
         challenge,
         origin,
       }))
       const rpIdHash = sha256(rpId)
-      const flags = new Uint8Array([0x45]) // UP (0x01) | UV (0x04) | AT (0x40)
+      const flags = new Uint8Array([uv ? 0x45 : 0x41]) // UP (0x01) | optional UV (0x04) | AT (0x40)
       const counter = new Uint8Array(4)
       new DataView(counter.buffer).setUint32(0, signCount, false)
       const aaguid = new Uint8Array(16)
@@ -154,14 +154,14 @@ async function createVirtualP256Authenticator(): Promise<VirtualAuthenticator> {
       }
     },
 
-    async createAssertion(challenge, origin, rpId, signCount) {
+    async createAssertion(challenge, origin, rpId, signCount, uv = true) {
       const clientDataBytes = new TextEncoder().encode(JSON.stringify({
         type: 'webauthn.get',
         challenge,
         origin,
       }))
       const rpIdHash = sha256(rpId)
-      const flags = new Uint8Array([0x05]) // UP | UV
+      const flags = new Uint8Array([uv ? 0x05 : 0x01]) // UP | optional UV
       const counter = new Uint8Array(4)
       new DataView(counter.buffer).setUint32(0, signCount, false)
       const authData = concatBytes(rpIdHash, flags, counter)
@@ -386,4 +386,110 @@ describe('@prunellejs/auth — Passkeys (WebAuthn L2) (#16)', () => {
       }
     })
   }
+
+  test('passwordless login requires user verification by default, keeps preferred for 2FA, and allows explicit opt-out (#238)', async () => {
+    const appDir = join(TMP, 'passkey-uv-238')
+    mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
+    writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+
+    const origin = 'http://localhost'
+    const rpId = new URL(origin).hostname
+    const jsonHeaders = (cookie?: string) => ({
+      ...(cookie ? { cookie } : {}),
+      'accept': 'application/json',
+      'content-type': 'application/json',
+      'origin': origin,
+    })
+
+    // 1. Default config: register & login require UV; 2FA keeps preferred
+    const authDefault = createAuth({
+      secret: 'passkey-uv-default-secret-32-bytes-ok!',
+      requireEmailVerification: false,
+      rateLimit: false,
+      passkeys: { rpName: 'UV Default' },
+    })
+    const appDefault = await testApp({ root: appDir, plugins: [authDefault] })
+    try {
+      const alice = await authDefault.createUser({ email: 'uv@example.com', password: 'strong-password-uv-123', emailVerified: true })
+      const authenticator = await createVirtualP256Authenticator()
+      const signin = await appDefault.post('/auth/signin', { email: 'uv@example.com', password: 'strong-password-uv-123' })
+      const sessionCookie = extractCookie(signin, 'pru_session')!
+      appDefault.clearCookies()
+
+      // Register options request UV=required; UV=0 registration is refused, UV=1 succeeds
+      const regOpts = await appDefault.fetch('/auth/passkeys/register/options', { method: 'POST', headers: jsonHeaders(sessionCookie), body: '{}' })
+      const regOptsJson = await regOpts.json() as { options: { challenge: string, authenticatorSelection: { userVerification: string } } }
+      expect(regOptsJson.options.authenticatorSelection.userVerification).toBe('required')
+      const regCh1 = extractCookie(regOpts, 'pru_session_webauthn')!
+      const noUvReg = await authenticator.createRegistration(regOptsJson.options.challenge, origin, rpId, 1, false)
+      expect((await appDefault.fetch('/auth/passkeys/register/verify', { method: 'POST', headers: jsonHeaders(`${sessionCookie}; ${regCh1}`), body: JSON.stringify(noUvReg) })).status).toBe(400)
+
+      const regOpts2 = await appDefault.fetch('/auth/passkeys/register/options', { method: 'POST', headers: jsonHeaders(sessionCookie), body: '{}' })
+      const regOpts2Json = await regOpts2.json() as { options: { challenge: string } }
+      const regCh2 = extractCookie(regOpts2, 'pru_session_webauthn')!
+      const uvReg = await authenticator.createRegistration(regOpts2Json.options.challenge, origin, rpId, 1, true)
+      expect((await appDefault.fetch('/auth/passkeys/register/verify', { method: 'POST', headers: jsonHeaders(`${sessionCookie}; ${regCh2}`), body: JSON.stringify(uvReg) })).status).toBe(201)
+
+      // Passwordless login options request UV=required, and UV=0 assertion is refused
+      const loginOpts = await appDefault.fetch('/auth/passkeys/login/options', { method: 'POST', headers: jsonHeaders(), body: '{}' })
+      const loginOptsJson = await loginOpts.json() as { options: { challenge: string, userVerification: string } }
+      expect(loginOptsJson.options.userVerification).toBe('required')
+      const loginCh = extractCookie(loginOpts, 'pru_session_webauthn')!
+      const noUvAssertion = await authenticator.createAssertion(loginOptsJson.options.challenge, origin, rpId, 2, false)
+      const noUvLogin = await appDefault.fetch('/auth/passkeys/login/verify', { method: 'POST', headers: jsonHeaders(loginCh), body: JSON.stringify(noUvAssertion) })
+      expect(noUvLogin.status).toBe(400)
+
+      // Second-factor (2FA) passkey still defaults to preferred and accepts UV=0 assertion
+      const totpSetup = await authDefault.setupTotp(alice.id)
+      await authDefault.confirmTotp(alice.id, generateTotpCode(totpSetup.secret))
+      const pwSignin = await appDefault.post('/auth/signin', { email: 'uv@example.com', password: 'strong-password-uv-123' })
+      const pending2fa = extractCookie(pwSignin, 'pru_session_2fa')!
+      const twoFaOpts = await appDefault.fetch('/auth/passkeys/2fa/options', { method: 'POST', headers: jsonHeaders(pending2fa), body: '{}' })
+      const twoFaOptsJson = await twoFaOpts.json() as { options: { challenge: string, userVerification: string } }
+      expect(twoFaOptsJson.options.userVerification).toBe('preferred')
+      const twoFaCh = extractCookie(twoFaOpts, 'pru_session_webauthn')!
+      const noUv2fa = await authenticator.createAssertion(twoFaOptsJson.options.challenge, origin, rpId, 3, false)
+      const twoFaRes = await appDefault.fetch('/auth/passkeys/2fa/verify', { method: 'POST', headers: jsonHeaders(`${pending2fa}; ${twoFaCh}`), body: JSON.stringify(noUv2fa) })
+      expect(twoFaRes.status).toBe(200)
+    }
+    finally {
+      await appDefault.dispose()
+      authDefault.dispose()
+    }
+
+    // 2. Explicit opt-out: userVerification: 'preferred' allows UV=0 passwordless login
+    const authOptOut = createAuth({
+      secret: 'passkey-uv-optout-secret-32-bytes-ok!!',
+      requireEmailVerification: false,
+      rateLimit: false,
+      passkeys: { rpName: 'UV OptOut', userVerification: 'preferred' },
+    })
+    const appOptOut = await testApp({ root: appDir, prebuilt: true, plugins: [authOptOut] })
+    try {
+      await authOptOut.createUser({ email: 'optout@example.com', password: 'strong-password-uv-123', emailVerified: true })
+      const authenticator = await createVirtualP256Authenticator()
+      const signin = await appOptOut.post('/auth/signin', { email: 'optout@example.com', password: 'strong-password-uv-123' })
+      const sessionCookie = extractCookie(signin, 'pru_session')!
+      appOptOut.clearCookies()
+
+      const regOpts = await appOptOut.fetch('/auth/passkeys/register/options', { method: 'POST', headers: jsonHeaders(sessionCookie), body: '{}' })
+      const regOptsJson = await regOpts.json() as { options: { challenge: string, authenticatorSelection: { userVerification: string } } }
+      expect(regOptsJson.options.authenticatorSelection.userVerification).toBe('preferred')
+      const regCh = extractCookie(regOpts, 'pru_session_webauthn')!
+      const noUvReg = await authenticator.createRegistration(regOptsJson.options.challenge, origin, rpId, 1, false)
+      expect((await appOptOut.fetch('/auth/passkeys/register/verify', { method: 'POST', headers: jsonHeaders(`${sessionCookie}; ${regCh}`), body: JSON.stringify(noUvReg) })).status).toBe(201)
+
+      const loginOpts = await appOptOut.fetch('/auth/passkeys/login/options', { method: 'POST', headers: jsonHeaders(), body: '{}' })
+      const loginOptsJson = await loginOpts.json() as { options: { challenge: string, userVerification: string } }
+      expect(loginOptsJson.options.userVerification).toBe('preferred')
+      const loginCh = extractCookie(loginOpts, 'pru_session_webauthn')!
+      const noUvAssertion = await authenticator.createAssertion(loginOptsJson.options.challenge, origin, rpId, 2, false)
+      const loginRes = await appOptOut.fetch('/auth/passkeys/login/verify', { method: 'POST', headers: jsonHeaders(loginCh), body: JSON.stringify(noUvAssertion) })
+      expect(loginRes.status).toBe(200)
+    }
+    finally {
+      await appOptOut.dispose()
+      authOptOut.dispose()
+    }
+  })
 })

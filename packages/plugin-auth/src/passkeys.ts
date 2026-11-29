@@ -21,7 +21,7 @@ export interface PasskeyOptions {
   rpName?: string | undefined
   /** Expected WebAuthn origin (defaults to `site` or request origin). */
   origin?: string | undefined
-  /** Authenticator user verification requirement (default: `'preferred'`). */
+  /** Authenticator user verification requirement (default: `'required'` for registration and passwordless login, `'preferred'` for 2FA). */
   userVerification?: PasskeyUserVerification | undefined
 }
 
@@ -262,7 +262,8 @@ async function performAssertionVerify<TUser extends AuthUser>(
 
 export function createPasskeyManager<TUser extends AuthUser = AuthUser>(deps: PasskeyManagerDeps<TUser>): PasskeyManager {
   const { store, sessions, secret, challengeCookieName, getSite, options, isSecureCookie } = deps
-  const userVerification: PasskeyUserVerification = options?.userVerification ?? 'preferred'
+  const userVerificationFor = (purpose: 'register' | 'login' | '2fa'): PasskeyUserVerification =>
+    options?.userVerification ?? (purpose === '2fa' ? 'preferred' : 'required')
   const activeChallenges = new Map<string, number>()
 
   function resolveExpectedOrigin(ctx: RequestContext): string {
@@ -320,7 +321,7 @@ export function createPasskeyManager<TUser extends AuthUser = AuthUser>(deps: Pa
       expectedChallenge: consumeChallenge(ctx, purpose, expectedUserId),
       expectedOrigin: resolveExpectedOrigin(ctx),
       expectedRpId: resolveRpId(ctx),
-      userVerification,
+      userVerification: userVerificationFor(purpose),
     }
   }
 
@@ -350,7 +351,7 @@ export function createPasskeyManager<TUser extends AuthUser = AuthUser>(deps: Pa
         attestation: 'none',
         authenticatorSelection: {
           residentKey: 'preferred',
-          userVerification,
+          userVerification: userVerificationFor('register'),
         },
         excludeCredentials: existing.map(p => ({
           type: 'public-key',
@@ -398,7 +399,7 @@ export function createPasskeyManager<TUser extends AuthUser = AuthUser>(deps: Pa
         challenge,
         timeout: CHALLENGE_TTL_MS,
         rpId,
-        userVerification,
+        userVerification: userVerificationFor(purpose),
         ...(allowCredentials !== undefined ? { allowCredentials } : {}),
       }
     },
