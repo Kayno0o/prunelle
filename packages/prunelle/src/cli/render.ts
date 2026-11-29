@@ -302,13 +302,23 @@ function extractResponseHeaders(res: Response): { headers: Record<string, string
   return { headers, setCookies }
 }
 
+/** The method `renderUrl` sends: `method` upper-cased, else POST with a body and GET without. */
+export function renderMethod(method: string | undefined, body: string | undefined): string {
+  if (method !== undefined && method.trim().length > 0)
+    return method.trim().toUpperCase()
+  return body !== undefined ? 'POST' : 'GET'
+}
+
+/** Whether a render with `method` only reads: GET, HEAD or OPTIONS. */
+export function isReadOnlyRenderMethod(method: string): boolean {
+  return SAFE_ORIGIN_METHODS.has(method)
+}
+
 /** Renders a URL against the Prunelle app under `options.root` in-process, reusing a cached build under `.prunelle-cache/render-build` when sources are unchanged. */
 export async function renderUrl(options: RenderUrlOptions): Promise<RenderUrlResult> {
   const root = resolve(options.root)
   const targetUrl = normalizeTargetUrl(options.url)
-  const method = options.method !== undefined && options.method.trim().length > 0
-    ? options.method.trim().toUpperCase()
-    : (options.body !== undefined ? 'POST' : 'GET')
+  const method = renderMethod(options.method, options.body)
   const headers = buildRequestHeaders(options.headers, options.cookies, method, targetUrl)
 
   const cacheRoot = join(root, '.prunelle-cache')

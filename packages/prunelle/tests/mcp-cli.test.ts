@@ -301,6 +301,19 @@ describe('prunelle mcp tools (#19)', () => {
     expect(missing.data?.ok).toBe(false)
   })
 
+  it('render runs a method that may write only with --allow-write', async () => {
+    const root = makeTempApp(BASE_APP_FILES)
+    const readOnly = createPrunelleMcpDispatcher({ root })
+    for (const args of [{ url: '/api/ping', method: 'post' }, { url: '/api/ping', body: '{}' }, { url: '/api/ping', method: 'DELETE' }]) {
+      const refused = await callTool(readOnly, 'render', args)
+      expect(refused.isError).toBe(true)
+      expect(refused.text).toContain('prunelle mcp --allow-write')
+    }
+    expect((await callTool(readOnly, 'render', { url: '/', method: 'head' })).isError).toBe(false)
+    const allowed = await callTool(createPrunelleMcpDispatcher({ root, allowWrite: true }), 'render', { url: '/api/ping', method: 'POST' })
+    expect(allowed.isError).toBe(false)
+  })
+
   it('docs searches sections across prunelle and installed plugins', async () => {
     const root = makeTempApp(BASE_APP_FILES, ['ui'])
     const dispatcher = createPrunelleMcpDispatcher({ root })

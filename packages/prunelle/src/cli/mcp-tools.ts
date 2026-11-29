@@ -12,7 +12,7 @@ import { loadConfig, runWithFreshConfig } from '../plugins/load'
 import { checkProject, diagnosticData } from './check'
 import { discoverLlmsDocs, searchLlmsDocs } from './docs'
 import { inspectProject } from './inspect'
-import { renderUrl } from './render'
+import { isReadOnlyRenderMethod, renderMethod, renderUrl } from './render'
 
 export interface McpToolAnnotations {
   title?: string | undefined
@@ -221,12 +221,12 @@ export function listPrunelleTools(): McpToolDefinition[] {
     },
     {
       name: 'render',
-      description: 'Render a route or API endpoint in-process without binding a port or touching `dist/`.',
+      description: 'Render a route or API endpoint in-process without binding a port or touching `dist/`. A method other than GET, HEAD or OPTIONS runs real actions and requires `--allow-write`.',
       inputSchema: {
         type: 'object',
         properties: {
           url: { type: 'string', description: 'URL path (e.g. "/" or "/api/items?page=2") or full URL to render.' },
-          method: { type: 'string', description: 'HTTP method (defaults to GET, or POST when body is set).' },
+          method: { type: 'string', description: 'HTTP method (defaults to GET, or POST when body is set; anything but GET, HEAD and OPTIONS requires `--allow-write`).' },
           body: { type: 'string', description: 'Request body string.' },
           headers: { description: 'Request headers as an object ({ name: value }) or array of "Name: Value" strings.' },
           cookies: { type: 'array', items: { type: 'string' }, description: 'Cookie entries ("name=value").' },
@@ -377,8 +377,10 @@ async function runRenderTool(ctx: PrunelleMcpContext, args: Record<string, unkno
   if (url === undefined || url.trim().length === 0)
     throw new Error('prunelle mcp: "url" is required and must be a non-empty string')
   const targetDir = resolveProjectPath(ctx.root, args.dir, 'dir')
-  const method = optionalString(args, 'method')
   const body = optionalString(args, 'body')
+  const method = renderMethod(optionalString(args, 'method'), body)
+  if (!ctx.allowWrite && !isReadOnlyRenderMethod(method))
+    return errorResult(`Rendering a ${method} runs the app's actions and handlers, which may write: start \`prunelle mcp --allow-write\`, or render with GET.`)
   const headers = normalizeRenderHeaders(args.headers)
   const cookies = normalizeStringArray(args.cookies, 'cookies')
   const fresh = optionalBoolean(args, 'fresh') === true

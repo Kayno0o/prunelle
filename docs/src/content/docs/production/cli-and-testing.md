@@ -64,7 +64,7 @@ prunelle docs auth guard --json --limit 5
 
 - **Tools**: `check`, `inspect`, `build_analyze`, `build` (gated behind `--allow-write`), `render`, `docs`, and `dev_errors`.
 - **Resources**: `prunelle://llms/prunelle` and `prunelle://llms/@prunellejs/<name>` for every installed first-party package.
-- **Read-only by default**: Every path is confined to the project root, and tools that write build output to disk require starting `prunelle mcp --allow-write`.
+- **Read-only by default**: Every path is confined to the project root, and tools that write build output to disk, or `render` with a method other than GET, HEAD or OPTIONS (it runs the real actions), require starting `prunelle mcp --allow-write`.
 - **Fresh config on every call**: `prunelle mcp` reloads `prunelle.config.ts` fresh on every tool call so configuration edits take effect immediately without restarting the server.
 
 For exposing your app's own production `action()` handlers over HTTP, see [`@prunellejs/mcp`](/docs/plugins/mcp).

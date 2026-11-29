@@ -47,7 +47,7 @@ const SERVER_INSTRUCTIONS = [
   'Prunelle development MCP server.',
   'Read `prunelle://llms/*` resources or call `docs` for framework and plugin APIs.',
   'Use `check`, `inspect`, `build_analyze`, `render`, and `dev_errors` to verify and debug the app.',
-  'Tools that write build output (`build`, or `build_analyze` with `write: true` / `outDir`) require `--allow-write`.',
+  'Tools that write build output (`build`, or `build_analyze` with `write: true` / `outDir`) and `render` with a method other than GET, HEAD or OPTIONS require `--allow-write`.',
 ].join(' ')
 
 function rpcError(id: string | number | null, code: number, message: string): JsonRpcResponse {
