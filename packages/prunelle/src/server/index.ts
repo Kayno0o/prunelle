@@ -291,21 +291,28 @@ function createNotFoundRenderer(deps: NotFoundRendererDeps) {
 }
 
 /** The security headers every response carries, and the helpers that put them on a response built without them. */
-function createSecurityResponders(security: EmbeddedServerConfig['security'], trustProxy: TrustProxy, isDev: boolean, site: string | undefined) {
+function createSecurityResponders(
+  security: EmbeddedServerConfig['security'],
+  trustProxy: TrustProxy,
+  isDev: boolean,
+  site: string | undefined,
+  explicitNodeEnv: string | undefined,
+) {
+  const resolvedNodeEnv = explicitNodeEnv ?? nodeEnv()
   // An https `site` says the app is served over https, whatever a proxy the server does not trust leaves in the request.
-  const httpsSite = site?.startsWith('https://') === true
+  const httpsSite = !isDev && resolvedNodeEnv !== 'development' && resolvedNodeEnv !== 'test' && site?.startsWith('https://') === true
   const securityEntries = buildSecurityHeaderEntries(security)
   const securityRecord: Record<string, string> = Object.fromEntries(securityEntries)
   const nosniffHeader: Record<string, string> = security !== false && (security?.contentTypeOptions ?? true) ? { 'x-content-type-options': 'nosniff' } : {}
   const hstsValue = resolveHstsValue(security)
   // Every response passes here, so it is where a production server first sees it runs behind a proxy it does not trust.
-  let proxyChecked = trustProxy !== false || isDev || nodeEnv() !== 'production'
+  let proxyChecked = trustProxy !== false || isDev || resolvedNodeEnv !== 'production'
   const withHsts = (res: Response, request: Request): Response => {
     if (!proxyChecked && request.headers.has('x-forwarded-proto')) {
       proxyChecked = true
       console.warn('prunelle: a request came through a proxy (it carries x-forwarded-proto) but trustProxy is off, so ctx.ip and rate limits see the proxy\'s address and https is known from site alone: set trustProxy in prunelle.config.ts to the proxy the server runs behind.')
     }
-    return applyHstsHeader(res, request, hstsValue, trustProxy, isDev, undefined, httpsSite)
+    return applyHstsHeader(res, request, hstsValue, trustProxy, isDev, explicitNodeEnv, httpsSite)
   }
   // The one way out of every response not built with the security headers already in place.
   const finish = (res: Response, request: Request, cookieStore?: CookieStore, requestId?: string, serverTiming?: string): Response =>
@@ -335,7 +342,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
   const document = createDocumentHooks({ plugins, lang, trustProxy, notifyError })
   const { hasHeadHooks, hasHtmlTransformers, resolveDocumentHead, applyHtmlTransforms } = document
 
-  const { httpsSite, securityRecord, nosniffHeader, withHsts, finish, serverError, fileGone } = createSecurityResponders(security, trustProxy, isDev, site)
+  const { httpsSite, securityRecord, nosniffHeader, withHsts, finish, serverError, fileGone } = createSecurityResponders(security, trustProxy, isDev, site, config.nodeEnv ?? parentAppCtx?.nodeEnv)
   const resolveRequestId = createRequestIdResolver(trustProxy)
   const navigation = createNavigation(config.navigation)
   const htmlHeaders = createHtmlHeaders(security, securityRecord, navigation, plugins)

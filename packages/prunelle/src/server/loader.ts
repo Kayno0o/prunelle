@@ -110,18 +110,22 @@ async function loadServerEntry(options: ServerOptions): Promise<BuiltOutput> {
 
 async function serveStaticDir(options: ServerOptions, root: string, outDir: string): Promise<PrunelleApp> {
   const config = await loadConfig(root, { dev: options.dev, nodeEnv: options.nodeEnv })
+  const site = (options.site ?? config.site)?.replace(/\/$/, '') || undefined
+  const isDev = options.dev ?? devFromEnv()
   return createStaticDirServer(
     outDir,
     options.assetPrefix ?? config.assetPrefix ?? '/_pru',
     options.security ?? config.security,
     (options.compress ?? config.compress) !== false,
     options.trustProxy ?? config.trustProxy ?? false,
-    options.dev ?? devFromEnv(),
+    isDev,
     {
       navigation: options.navigation ?? config.navigation,
       plugins: options.plugins ?? config.plugins,
       onError: options.onError ?? config.onError,
       errorSink: options.errorSink,
+      httpsSite: !isDev && site?.startsWith('https://') === true,
+      nodeEnv: options.nodeEnv,
     },
   )
 }

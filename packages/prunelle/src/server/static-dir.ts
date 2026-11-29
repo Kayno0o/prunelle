@@ -34,6 +34,8 @@ export interface StaticDirExtraOptions {
   /** The app's `onError` hook; plugin `onError` hooks run too. With no hook the error is logged. */
   onError?: ((info: ServerErrorInfo) => void) | undefined
   errorSink?: ((info: ServerErrorInfo) => void) | undefined
+  httpsSite?: boolean | undefined
+  nodeEnv?: string | undefined
 }
 
 function findNotFound(rel: string | undefined, byDir: ReadonlyMap<string, ServedFile>): ServedFile | undefined {
@@ -117,10 +119,11 @@ export function createStaticDirServer(
   const htmlCsp = baseCsp !== undefined
     ? withCspHashes(baseCsp, { styleHashes: extraStyleHashes, scriptHashes: extraScriptHashes })
     : undefined
+  const httpsSite = !isDev && extra?.httpsSite === true
   const hstsValue = resolveHstsValue(security)
   const withHsts = hstsValue === undefined || isDev
     ? (res: Response) => res
-    : (res: Response, req: Request) => applyHstsHeader(res, req, hstsValue, trustProxy, isDev)
+    : (res: Response, req: Request) => applyHstsHeader(res, req, hstsValue, trustProxy, isDev, extra?.nodeEnv, httpsSite)
   const serveFileUnguarded = createFileServer({ compressEnabled, compressCache, withHsts })
   const notifyError = createErrorNotifier(extra?.onError, plugins, { dev: isDev, sink: extra?.errorSink })
   // A file that fails to open answers here, where the request is known: gone since the listing is a 404, anything else is reported.

@@ -5,8 +5,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Window } from 'happy-dom'
 import { isUnsafeUrlAttr } from '../src/attrs'
+import { build } from '../src/build/index'
 import { defineIslandElement } from '../src/dom/island'
 import { definePlugin } from '../src/plugins/index'
+import { createServer, createServerFromEmbedded } from '../src/server/index'
 import { ACTION_ERROR_COOKIE, action, hydrateActionErrorFlash } from '../src/server/action'
 import { signPayload } from '../src/server/app-secret'
 import { signFormTimestamp, verifyActionProtection, verifyFormTimestamp } from '../src/server/action-protect'
@@ -569,6 +571,107 @@ describe('Issue #56 — action rate-limit ordering, URL-bound _pru_ts, header ca
     }
     finally {
       store.close()
+    }
+  })
+})
+
+describe('#199 httpsSite in dev, config.nodeEnv proxyChecked, and serveStaticDir HSTS', () => {
+  const emptyManifest = { runtimeScript: undefined, styles: [], routes: [], actions: [], islands: {}, assets: [], publicFiles: [] }
+
+  it('does not force Secure cookies from httpsSite in dev', async () => {
+    const plugin = definePlugin({
+      name: 'cookie-setter',
+      server(api) {
+        api.route('GET', '/set', (ctx) => {
+          ctx.cookies.set('session', 'abc')
+          return new Response('ok')
+        })
+      },
+    })
+    const devApp = await createServerFromEmbedded({
+      manifest: emptyManifest,
+      modules: {},
+      assets: {},
+      dev: true,
+      site: 'https://example.com',
+      plugins: [plugin],
+    })
+    const prodApp = await createServerFromEmbedded({
+      manifest: emptyManifest,
+      modules: {},
+      assets: {},
+      dev: false,
+      nodeEnv: 'production',
+      site: 'https://example.com',
+      plugins: [plugin],
+    })
+    try {
+      const devRes = await devApp.handle(new Request('http://192.168.1.10:3000/set'))
+      expect(devRes.headers.getSetCookie()[0]).not.toContain('Secure')
+
+      const prodRes = await prodApp.handle(new Request('http://example.com/set'))
+      expect(prodRes.headers.getSetCookie()[0]).toContain('; Secure')
+    }
+    finally {
+      await devApp.dispose?.()
+      await prodApp.dispose?.()
+    }
+  })
+
+  it('uses config.nodeEnv before computing proxyChecked even when process.env.NODE_ENV is not production', async () => {
+    const prevNodeEnv = process.env.NODE_ENV
+    const warnSpy = spyOn(console, 'warn').mockImplementation(() => {})
+    process.env.NODE_ENV = 'test'
+    const app = await createServerFromEmbedded({
+      manifest: emptyManifest,
+      modules: {},
+      assets: {},
+      dev: false,
+      nodeEnv: 'production',
+      site: 'https://example.com',
+      trustProxy: false,
+    })
+    try {
+      const res = await app.handle(new Request('http://example.com/', {
+        headers: { 'x-forwarded-proto': 'https' },
+      }))
+      await app.handle(new Request('http://example.com/', {
+        headers: { 'x-forwarded-proto': 'https' },
+      }))
+      const proxyWarnings = warnSpy.mock.calls.filter(c => String(c[0]).startsWith('prunelle: a request came through a proxy'))
+      expect(proxyWarnings).toHaveLength(1)
+      expect(res.headers.get('strict-transport-security')).toStartWith('max-age=')
+    }
+    finally {
+      warnSpy.mockRestore()
+      if (prevNodeEnv === undefined)
+        delete process.env.NODE_ENV
+      else
+        process.env.NODE_ENV = prevNodeEnv
+      await app.dispose?.()
+    }
+  })
+
+  it('sends HSTS in serveStaticDir when site is https even without trustProxy', async () => {
+    const dir = appWith({
+      'prunelle.config.ts': `export default { site: 'https://example.com' }\n`,
+      'src/routes/index.tsx': `export const prerender = true\nexport default function Home() { return <main>static</main> }\n`,
+    })
+    await build({ root: dir, static: true })
+    const app = await createServer({ root: dir, dev: false, nodeEnv: 'production' })
+    const devApp = await createServer({ root: dir, dev: true })
+    try {
+      const res = await app.handle(new Request('http://example.com/'))
+      expect(res.status).toBe(200)
+      expect(res.headers.get('strict-transport-security')).toStartWith('max-age=')
+
+      const devRes = await devApp.handle(new Request('http://localhost/'))
+      expect(devRes.status).toBe(200)
+      expect(devRes.headers.get('strict-transport-security')).toBeNull()
+    }
+    finally {
+      await app.dispose?.()
+      await devApp.dispose?.()
     }
   })
 })
