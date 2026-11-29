@@ -624,3 +624,175 @@ describe('StandardSchemaV1 jsonSchema extension (#73)', () => {
     expect(res.errors[0]).toContain('"typo"')
   })
 })
+
+describe('form array [] and dotted nested field parsing (#163)', () => {
+  it('maps tags[], multi-select x[], a.b, and a.b.c end-to-end while keeping a[b] rejected on both sides and blocking prototype pollution', async () => {
+    const dir = appWith({
+      'src/actions/order.ts': `
+        import type { StandardSchemaV1 } from 'prunelle/server'
+        import { action } from 'prunelle/server'
+
+        interface OrderInput {
+          tags: string[]
+          x?: string[]
+          address: { city: string, meta?: { code?: string } }
+        }
+
+        const orderSchema: StandardSchemaV1<OrderInput, OrderInput> = {
+          '~standard': {
+            version: 1,
+            vendor: 'test',
+            validate(raw: unknown) {
+              const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+              const issues: { message: string, path: string[] }[] = []
+              if (!Array.isArray(o.tags))
+                issues.push({ message: 'Expected array', path: ['tags'] })
+              const addr = o.address && typeof o.address === 'object' ? o.address as Record<string, unknown> : undefined
+              const city = typeof addr?.city === 'string' ? addr.city.trim() : ''
+              if (city.length < 2)
+                issues.push({ message: 'City too short', path: ['address', 'city'] })
+              if (issues.length > 0)
+                return { issues }
+              return { value: o as unknown as OrderInput }
+            },
+            jsonSchema: {
+              input: () => ({
+                type: 'object',
+                required: ['tags', 'address'],
+                properties: {
+                  tags: { type: 'array', items: { type: 'string' } },
+                  x: { type: 'array', items: { type: 'string' } },
+                  address: {
+                    type: 'object',
+                    required: ['city'],
+                    properties: {
+                      city: { type: 'string', minLength: 2 },
+                      meta: {
+                        type: 'object',
+                        properties: {
+                          code: { type: 'string' },
+                        },
+                      },
+                    },
+                  },
+                },
+              }),
+            },
+          },
+        }
+        export const placeOrder = action(orderSchema, async input => input, { protect: { honeypot: true } })
+      `,
+      'src/routes/index.tsx': `
+        import { getActionError } from 'prunelle/server'
+        import type { PageProps } from 'prunelle/server'
+        import { placeOrder } from '../actions/order'
+        export default function Page({ locals }: PageProps) {
+          const err = getActionError(locals)
+          return (
+            <main>
+              <form action={placeOrder} method="post">
+                <input type="checkbox" name="tags[]" value="a" />
+                <input type="checkbox" name="tags[]" value="b" />
+                <select name="x[]" multiple>
+                  <option value="one">One</option>
+                  <option value="two">Two</option>
+                </select>
+                <input name="address.city" value={err?.values?.['address.city'] ?? ''} />
+                <input name="address.meta.code" />
+                <button type="submit">Send</button>
+              </form>
+              {err && <p id="flash">{err.values?.['address.city'] ?? ''}</p>}
+            </main>
+          )
+        }
+      `,
+    })
+
+    const routesDir = join(dir, 'src/routes')
+    const routeFiles = walkRoutes(routesDir).sort()
+    const graph = new ModuleGraph(dir)
+    for (const f of routeFiles)
+      graph.load(f)
+    const checked = await checkAppForms({ root: dir, routesDir, routeFiles, graph })
+    expect(checked.errors).toEqual([])
+    expect(checked.warnings).toEqual([])
+
+    const app = await testApp({ root: dir })
+    try {
+      const html = await (await app.get('/')).text()
+      const actionUrl = /action="(\/_pru\/action\/placeorder-[^"]+)"/.exec(html)![1]!
+
+      const postForm = (body: URLSearchParams | FormData, headers: Record<string, string> = {}) =>
+        app.fetch(new Request(`http://localhost${actionUrl}`, {
+          method: 'POST',
+          headers: { origin: 'http://localhost', accept: 'application/json', ...headers },
+          body,
+        }))
+
+      // 1. tags[] with several values, multi-select x[] with one value, nested a.b and a.b.c
+      const fd = new FormData()
+      fd.append('tags[]', 'a')
+      fd.append('tags[]', 'b')
+      fd.append('x[]', 'one')
+      fd.append('address.city', 'Paris')
+      fd.append('address.meta.code', 'FR75')
+      fd.append('__proto__.polluted163', 'yes')
+      fd.append('constructor.prototype.polluted163', 'yes')
+      const res1 = await postForm(fd)
+      expect(res1.status).toBe(200)
+      expect(await res1.json()).toEqual({
+        ok: true,
+        data: {
+          tags: ['a', 'b'],
+          x: ['one'],
+          address: { city: 'Paris', meta: { code: 'FR75' } },
+        },
+      })
+      expect(({} as Record<string, unknown>).polluted163).toBeUndefined()
+
+      // 2. tags[] with a single value (must stay ['a'], not 'a' and not [])
+      const single = new URLSearchParams()
+      single.append('tags[]', 'a')
+      single.append('address.city', 'Lyon')
+      const res2 = await postForm(single)
+      expect(res2.status).toBe(200)
+      expect(await res2.json()).toEqual({
+        ok: true,
+        data: { tags: ['a'], address: { city: 'Lyon' } },
+      })
+
+      // 3. tags[] with zero values (unchecked checkboxes -> [])
+      const none = new URLSearchParams()
+      none.append('address.city', 'Nantes')
+      const res3 = await postForm(none)
+      expect(res3.status).toBe(200)
+      expect(await res3.json()).toEqual({
+        ok: true,
+        data: { tags: [], address: { city: 'Nantes' } },
+      })
+
+      // 4. bracket notation a[b] does NOT populate address.city (consistent with check-forms suggesting address.city)
+      const bracket = new URLSearchParams()
+      bracket.append('tags[]', 'a')
+      bracket.append('address[city]', 'Paris')
+      const res4 = await postForm(bracket)
+      expect(res4.status).toBe(400)
+
+      // 5. zero-JS validation failure flashes dotted address.city value back
+      const bad = new URLSearchParams()
+      bad.append('tags[]', 'a')
+      bad.append('address.city', 'P')
+      const noJsRes = await app.fetch(new Request(`http://localhost${actionUrl}`, {
+        method: 'POST',
+        headers: { origin: 'http://localhost', referer: 'http://localhost/', accept: 'text/html' },
+        body: bad,
+      }))
+      expect(noJsRes.status).toBe(303)
+      const afterHtml = await (await app.get('/')).text()
+      expect(afterHtml).toContain('<p id="flash">P</p>')
+    }
+    finally {
+      await app.dispose?.()
+    }
+  })
+})

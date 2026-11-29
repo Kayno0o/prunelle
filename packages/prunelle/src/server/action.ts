@@ -150,28 +150,72 @@ export function isServerAction(value: unknown): value is ServerAction<unknown, u
   return typeof value === 'function' && (value as { __pruAction?: boolean }).__pruAction === true
 }
 
+const UNSAFE_NESTED_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const MAX_NESTED_DEPTH = 10
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) && !(value instanceof Blob)
+}
+
+function appendFormValue(target: Record<string, unknown>, key: string, value: FormDataEntryValue, forceArray: boolean): void {
+  if (!Object.hasOwn(target, key)) {
+    setField(target, key, forceArray ? [value] : value)
+    return
+  }
+  const prev = target[key]
+  if (Array.isArray(prev))
+    prev.push(value)
+  else
+    setField(target, key, [prev, value])
+}
+
+/** Parses `FormData` into a plain record, mapping trailing `[]` names to arrays and dotted names (`a.b`, `a.b.c`) to nested objects safely. */
+export function parseFormData(formData: FormData): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [rawKey, val] of formData.entries()) {
+    const forceArray = rawKey.length > 2 && rawKey.endsWith('[]')
+    const key = forceArray ? rawKey.slice(0, -2) : rawKey
+    if (!key.includes('.')) {
+      appendFormValue(out, key, val, forceArray)
+      continue
+    }
+    const parts = key.split('.')
+    if (parts.some(p => UNSAFE_NESTED_KEYS.has(p)))
+      continue
+    if (parts.length > MAX_NESTED_DEPTH || parts.some(p => p.length === 0)) {
+      appendFormValue(out, key, val, forceArray)
+      continue
+    }
+    let cur = out
+    let blocked = false
+    for (let i = 0; i < parts.length - 1; i++) {
+      const seg = parts[i]!
+      if (!Object.hasOwn(cur, seg)) {
+        const next: Record<string, unknown> = {}
+        setField(cur, seg, next)
+        cur = next
+      }
+      else if (isPlainRecord(cur[seg])) {
+        cur = cur[seg]
+      }
+      else {
+        blocked = true
+        break
+      }
+    }
+    if (!blocked)
+      appendFormValue(cur, parts[parts.length - 1]!, val, forceArray)
+  }
+  return out
+}
+
 async function parseActionBody(boundedReq: Request): Promise<unknown> {
   const contentType = (boundedReq.headers.get('content-type') ?? '').toLowerCase()
   if (contentType.includes('application/json'))
     return boundedReq.json()
 
-  if (contentType.includes('multipart/form-data') || contentType.includes('application/x-www-form-urlencoded')) {
-    // A Map then fromEntries makes every name an own property, `constructor` and `__proto__` included.
-    const fields = new Map<string, FormDataEntryValue | FormDataEntryValue[]>()
-    for (const [key, val] of (await boundedReq.formData()).entries()) {
-      const prev = fields.get(key)
-      if (prev === undefined) {
-        fields.set(key, val)
-      }
-      else if (Array.isArray(prev)) {
-        prev.push(val)
-      }
-      else {
-        fields.set(key, [prev, val])
-      }
-    }
-    return Object.fromEntries(fields)
-  }
+  if (contentType.includes('multipart/form-data') || contentType.includes('application/x-www-form-urlencoded'))
+    return parseFormData(await boundedReq.formData())
 
   return undefined
 }
@@ -197,10 +241,48 @@ function trustedReferer(request: Request, trustedOrigins: ReadonlySet<string> | 
   return isTrustedOrigin(refUrl.origin, request, trustedOrigins, trustProxy, requestUrl) ? refUrl : undefined
 }
 
-function topLevelKey(issue: StandardSchemaIssue): string | undefined {
-  const seg = issue.path?.length === 1 ? issue.path[0] : undefined
-  const key = typeof seg === 'object' && seg !== null ? seg.key : seg
-  return typeof key === 'string' ? key : undefined
+function issuePathSegments(issue: StandardSchemaIssue): string[] | undefined {
+  if (!issue.path || issue.path.length === 0 || issue.path.length > MAX_NESTED_DEPTH)
+    return undefined
+  const out: string[] = []
+  for (const seg of issue.path) {
+    const key = typeof seg === 'object' && seg !== null ? seg.key : seg
+    if (typeof key !== 'string' || key.length === 0 || (issue.path.length > 1 && UNSAFE_NESTED_KEYS.has(key)))
+      return undefined
+    out.push(key)
+  }
+  return out
+}
+
+function getAtPath(obj: Record<string, unknown>, path: readonly string[]): { has: boolean, value: unknown } {
+  let cur: unknown = obj
+  for (let i = 0; i < path.length - 1; i++) {
+    if (!isPlainRecord(cur) || !Object.hasOwn(cur, path[i]!))
+      return { has: false, value: undefined }
+    cur = cur[path[i]!]
+  }
+  const leaf = path[path.length - 1]!
+  if (!isPlainRecord(cur) || !Object.hasOwn(cur, leaf))
+    return { has: false, value: undefined }
+  return { has: true, value: cur[leaf] }
+}
+
+function setAtPath(obj: Record<string, unknown>, path: readonly string[], value: unknown, remove = false): boolean {
+  let cur = obj
+  for (let i = 0; i < path.length - 1; i++) {
+    const seg = path[i]!
+    if (!Object.hasOwn(cur, seg) || !isPlainRecord(cur[seg]))
+      return false
+    const cloned = { ...cur[seg] }
+    setField(cur, seg, cloned)
+    cur = cloned
+  }
+  const leaf = path[path.length - 1]!
+  if (remove)
+    delete cur[leaf]
+  else
+    setField(cur, leaf, value)
+  return true
 }
 
 function setField(target: Record<string, unknown>, key: string, value: unknown): void {
@@ -211,7 +293,7 @@ const ARRAY_WORD_RE = /\barray\b/i
 const MISSING_WORD_RE = /\b(?:required|missing|undefined)\b/i
 const NON_ARRAY_TYPE_RE = /\b(?:string|number|boolean|object|file|date|bigint|symbol)\b/i
 
-function looksLikeFormArrayMismatch(issue: StandardSchemaIssue, body: Record<string, unknown>, key: string): boolean {
+function looksLikeFormArrayMismatch(issue: StandardSchemaIssue, hasValue: boolean): boolean {
   const meta = issue as { code?: unknown, expected?: unknown, type?: unknown }
   if (typeof meta.expected === 'string')
     return ARRAY_WORD_RE.test(meta.expected)
@@ -226,40 +308,55 @@ function looksLikeFormArrayMismatch(issue: StandardSchemaIssue, body: Record<str
   if (ARRAY_WORD_RE.test(issue.message))
     return true
   // An unchecked checkbox group is omitted from FormData; generic "Required"/"missing" messages without a non-array type may be expecting [].
-  return !Object.hasOwn(body, key) && MISSING_WORD_RE.test(issue.message) && !NON_ARRAY_TYPE_RE.test(issue.message)
+  return !hasValue && MISSING_WORD_RE.test(issue.message) && !NON_ARRAY_TYPE_RE.test(issue.message)
 }
 
-// A form sends one checked box as a single value and none as nothing, so a field the schema wants as an array fails. Each failing top-level field whose issue looks like a missing/non-array type mismatch is retried as an array, and the array is kept only where it clears that field's issue.
+// A form sends one checked box as a single value and none as nothing, so a field the schema wants as an array fails. Each failing field whose issue looks like a missing/non-array type mismatch is retried as an array, and the array is kept only where it clears that field's issue.
 async function retryWithFormArrays(schema: StandardSchemaV1, body: Record<string, unknown>, failed: ValidationFailure): Promise<ValidationResult<unknown>> {
-  const retried = { ...body }
-  const wrapped: string[] = []
+  const retried: Record<string, unknown> = { ...body }
+  const wrapped = new Map<string, string[]>()
   for (const issue of failed.issues) {
-    const key = topLevelKey(issue)
-    if (key === undefined || Array.isArray(retried[key]) || wrapped.includes(key))
+    const path = issuePathSegments(issue)
+    if (path === undefined)
       continue
-    if (!looksLikeFormArrayMismatch(issue, body, key))
+    const pathKey = path.join('.')
+    if (wrapped.has(pathKey))
       continue
-    setField(retried, key, Object.hasOwn(body, key) ? [body[key]] : [])
-    wrapped.push(key)
+    const current = getAtPath(retried, path)
+    if (Array.isArray(current.value) || !looksLikeFormArrayMismatch(issue, current.has))
+      continue
+    if (setAtPath(retried, path, current.has ? [current.value] : []))
+      wrapped.set(pathKey, path)
   }
-  if (wrapped.length === 0)
+  if (wrapped.size === 0)
     return failed
   const second = await validateSchema(schema, retried)
   if (second.ok)
     return second
-  const stillFailing = new Set(second.issues.map(topLevelKey))
-  const kept = wrapped.filter(key => !stillFailing.has(key))
+  const stillFailing = new Set(second.issues.map(i => issuePathSegments(i)?.join('.')))
+  const kept = [...wrapped.keys()].filter(k => !stillFailing.has(k))
   if (kept.length === 0)
     return failed
-  for (const key of wrapped) {
-    if (kept.includes(key))
+  for (const [pathKey, path] of wrapped) {
+    if (kept.includes(pathKey))
       continue
-    if (Object.hasOwn(body, key))
-      setField(retried, key, body[key])
-    else
-      delete retried[key]
+    const orig = getAtPath(body, path)
+    setAtPath(retried, path, orig.value, !orig.has)
   }
-  return kept.length === wrapped.length ? second : validateSchema(schema, retried)
+  return kept.length === wrapped.size ? second : validateSchema(schema, retried)
+}
+
+function flattenFlashBody(rawBody: unknown, prefix = '', out: Record<string, unknown> = Object.create(null), depth = 0): unknown {
+  if (!isPlainRecord(rawBody) || depth > MAX_NESTED_DEPTH)
+    return depth === 0 ? rawBody : out
+  for (const [k, v] of Object.entries(rawBody)) {
+    const full = prefix === '' ? k : `${prefix}.${k}`
+    if (typeof v === 'string')
+      setField(out, full, v)
+    else if (isPlainRecord(v))
+      flattenFlashBody(v, full, out, depth + 1)
+  }
+  return out
 }
 
 /** Programmatic action invocation with Standard Schema validation (used by `ServerPluginAPI.invokeAction` inside middleware chains). */
@@ -325,7 +422,7 @@ export async function executeAction(
     const back = json ? undefined : trustedReferer(request, trustedOrigins, trustProxy, ctx.url)
     if (back === undefined)
       return undefined
-    ctx.cookies.set(ACTION_ERROR_COOKIE, buildActionErrorFlash(act.url, error, fieldErrors, rawBody, flashAllowlist(act)), {
+    ctx.cookies.set(ACTION_ERROR_COOKIE, buildActionErrorFlash(act.url, error, fieldErrors, flattenFlashBody(rawBody), flashAllowlist(act)), {
       httpOnly: true,
       sameSite: 'lax',
       maxAge: 60,

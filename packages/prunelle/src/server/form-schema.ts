@@ -307,7 +307,7 @@ export function lookupFieldConstraint(
   const direct = fields.get(name)
   if (direct !== undefined)
     return direct
-  if (name.endsWith('[]'))
+  if (name.length > 2 && name.endsWith('[]'))
     return fields.get(name.slice(0, -2))
   return undefined
 }
