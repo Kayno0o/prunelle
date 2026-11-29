@@ -1,0 +1,67 @@
+# @prunellejs/pwa Reference
+
+> Zero-dependency offline Service Worker, RFC 8292 VAPID + RFC 8291 `aes128gcm` Web Push, and `prunelle check` manifest installability diagnostics. Ships **0 B of external JS** on first visit (registers the worker with a tiny constant inline `<script>` hashed into strict CSP).
+
+## Imports
+
+- `@prunellejs/pwa`: `pwa`, `generateVapidKeys`, `sendWebPush`, `encryptWebPushPayload`, `decryptWebPushPayload`, `createVapidAuthorizationHeader`, `validatePushEndpoint`, `generateServiceWorker`, `buildSwRegistrationScript`, `buildDefaultOfflineHtml`, `checkPwaManifest`, `DEFAULT_SW_PATH`, `DEFAULT_VAPID_PUBLIC_KEY_PATH`; types `Pwa`, `PwaOptions`, `PwaPushOptions`, `PwaSwStrategy`, `PushSubscriptionData`, `PushSubscriptionKeys`, `PushPayload`, `PushNotificationAction`, `PushSendOptions`, `PushSendResult`, `PushUrgency`, `VapidConfig`, `VapidKeyPair`, `FetchLike`.
+- `@prunellejs/pwa/client`: `isPushSupported`, `getPushSubscription`, `subscribePush`, `unsubscribePush`; types `SubscribePushOptions`, `PushSubscriptionData`, `PushSubscriptionKeys` (browser-safe, zero server imports).
+
+## Setup (`pwa(options?)`)
+
+Register in `prunelle.config.ts` `plugins` (runs after `@prunellejs/seo` automatically):
+
+- **Service Worker (`swPath`, default `'/sw.js'`)**: emitted in `afterPrerender` via `ctx.emitPublic` and served with `Cache-Control: no-cache`. Precaches hashed client assets (`/_pru/*`), listed `pages`, and `offlinePage` (defaults to an emitted `/offline.html`; pass an existing app route like `'/offline'`, custom `offlineHtml`, or `offlinePage: false`).
+- **Strategies (`strategy`)**: `'network-first'` (default) or `'stale-while-revalidate'` for document navigations; cache-first for immutable hashed `/_pru/*` assets. Deletes stale `pru-pwa-*` caches on `activate` and calls `clients.claim()`.
+- **Safety exclusions**: never caches non-GET requests, cross-origin requests, `swPath`, `/auth` & `/auth/*`, `/_pru/pwa/*`, extra `exclude` prefixes, or responses with `Cache-Control: no-store`.
+- **Zero-JS registration**: never sets `clientEntry`; injects a constant inline `<script>` declared in `inlineScripts` so strict CSP allows it by SHA-256 hash on server and `--static` builds.
+- **Web Push (`pwa.push(subscription, payload, opts?)`)**:
+  - Reads `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` from `options.push` or env.
+  - Generate keys with `prunelle pwa-vapid` (supports `--json` and `--subject mailto:...`).
+  - Validates `subscription.endpoint` (`https:` only, blocks loopback/private/link-local IPs unless `allowInsecureEndpoint: true` for tests), encrypts with RFC 8291 `aes128gcm`, signs RFC 8292 ES256 VAPID header, and returns `{ ok, status, gone }` (`gone: true` on `404`/`410`).
+  - Exposes `GET /_pru/pwa/vapid` (`push.publicKeyPath`, or `false` to disable) returning `{ publicKey }` when configured.
+  - Set `push: false` to omit SW `push`/`notificationclick` listeners and the VAPID endpoint.
+- **Manifest installability check (`prunelle check`)**: reads `WEB_MANIFEST_SERVICE` from `@prunellejs/seo` or `public/manifest.webmanifest` / `public/manifest.json` and emits `[pwa/manifest-missing]`, `[pwa/manifest-name]`, `[pwa/manifest-start-url]`, `[pwa/manifest-display]`, and `[pwa/manifest-icons]` warnings.
+
+## Snippet
+
+```ts
+// prunelle.config.ts
+import { pwa } from '@prunellejs/pwa'
+import { seo } from '@prunellejs/seo'
+import { defineConfig } from 'prunelle/config'
+
+export const appPwa = pwa({
+  pages: ['/', '/about'],
+  offlinePage: '/offline',
+})
+
+export default defineConfig({
+  site: 'https://example.com',
+  plugins: [
+    seo({
+      manifest: {
+        name: 'My App',
+        shortName: 'App',
+        display: 'standalone',
+        icons: [
+          { src: '/icon-192.png', sizes: '192x192', type: 'image/png' },
+          { src: '/icon-512.png', sizes: '512x512', type: 'image/png' },
+        ],
+      },
+    }),
+    appPwa,
+  ],
+})
+
+// Server action:
+const res = await appPwa.push(subscription, { title: 'Order shipped', body: '#42 is on its way', url: '/orders/42' })
+if (res.gone) await deleteSubscription(subscription.endpoint)
+
+// Island (browser):
+import { isPushSupported, subscribePush } from '@prunellejs/pwa/client'
+if (isPushSupported()) {
+  const sub = await subscribePush()
+  await saveSubscriptionAction(sub)
+}
+```

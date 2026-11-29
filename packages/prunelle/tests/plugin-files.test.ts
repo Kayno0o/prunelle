@@ -1,0 +1,660 @@
+import type { FileStore, S3ClientLike, S3FileLike, S3ListResultLike } from '../../plugin-files/src/index'
+import { afterAll, describe, expect, it } from 'bun:test'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  createFiles,
+  diskFiles,
+  FilesError,
+  memoryFiles,
+  mimeMatchesAllowlist,
+  normalizeFileKey,
+  normalizeFilePrefix,
+  parseTtlSeconds,
+  s3Files,
+  sniffMime,
+} from '../../plugin-files/src/index'
+import { build } from '../src/build/index'
+import { testApp } from '../src/test/index'
+
+const FILES_PKG = join(import.meta.dir, '../../plugin-files/src/index.ts')
+const TEST_SECRET = '0123456789abcdef0123456789abcdef-files-test'
+
+const tempDirs: string[] = []
+function makeTemp(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  tempDirs.push(dir)
+  return dir
+}
+
+afterAll(() => {
+  for (const d of tempDirs)
+    rmSync(d, { recursive: true, force: true })
+})
+
+// Minimal valid magic-byte payloads for each sniffed format.
+const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D])
+const JPEG_BYTES = new Uint8Array([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46])
+const GIF_BYTES = new TextEncoder().encode('GIF89a\x01\x00\x01\x00')
+const WEBP_BYTES = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x10, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20])
+const AVIF_BYTES = new Uint8Array([
+  0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, // size=24, 'ftyp'
+  0x61, 0x76, 0x69, 0x66, 0x00, 0x00, 0x00, 0x00, // 'avif', minor=0
+  0x6D, 0x69, 0x66, 0x31, 0x61, 0x76, 0x69, 0x66, // 'mif1', 'avif'
+])
+const MP4_BYTES = new Uint8Array([
+  0x00, 0x00, 0x00, 0x14, 0x66, 0x74, 0x79, 0x70, // size=20, 'ftyp'
+  0x69, 0x73, 0x6F, 0x6D, 0x00, 0x00, 0x02, 0x00, // 'isom'
+  0x6D, 0x70, 0x34, 0x31, // 'mp41'
+])
+const PDF_BYTES = new TextEncoder().encode('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n')
+const ZIP_BYTES = new Uint8Array([0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00])
+const GZIP_BYTES = new Uint8Array([0x1F, 0x8B, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00])
+const WEBM_BYTES = new Uint8Array([0x1A, 0x45, 0xDF, 0xA3, 0x42, 0x82, 0x84, 0x77, 0x65, 0x62, 0x6D])
+const MP3_ID3_BYTES = new Uint8Array([0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00])
+const MP3_SYNC_BYTES = new Uint8Array([0xFF, 0xFB, 0x90, 0x00])
+const OGG_BYTES = new TextEncoder().encode('OggS\x00\x02\x00\x00')
+const WAV_BYTES = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45])
+const ICO_BYTES = new Uint8Array([0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x10, 0x10])
+const SVG_BYTES = new TextEncoder().encode('<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"><circle r="5"/></svg>')
+const HTML_BYTES = new TextEncoder().encode('<!doctype html><html><body><script>alert(1)</script></body></html>')
+const TEXT_BYTES = new TextEncoder().encode('Hello Prunelle files\n')
+const UNKNOWN_BIN = new Uint8Array([0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0xFE, 0xED, 0xFA])
+
+/** In-memory structural mock of `Bun.S3Client` with pagination support (zero network). */
+function createMockS3Client(pageSize = 2): S3ClientLike & { objects: Map<string, Uint8Array> } {
+  const objects = new Map<string, Uint8Array>()
+
+  const makeFile = (path: string): S3FileLike => ({
+    async exists() {
+      return objects.has(path)
+    },
+    async arrayBuffer() {
+      const data = objects.get(path)
+      if (data === undefined) {
+        const err = new Error(`NoSuchKey: ${path}`) as Error & { code: string, status: number }
+        err.code = 'NoSuchKey'
+        err.status = 404
+        throw err
+      }
+      return data.slice().buffer
+    },
+    async text() {
+      const buf = await this.arrayBuffer()
+      return new TextDecoder().decode(buf)
+    },
+    async write(data: Uint8Array | string) {
+      const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : new Uint8Array(data)
+      objects.set(path, bytes)
+      return bytes.byteLength
+    },
+    async delete() {
+      objects.delete(path)
+    },
+  })
+
+  return {
+    objects,
+    file(path: string) {
+      return makeFile(path)
+    },
+    async list(input) {
+      const prefix = input?.prefix ?? ''
+      const matching = [...objects.keys()].filter(k => k.startsWith(prefix)).sort()
+      const startIndex = input?.continuationToken !== undefined ? Number(input.continuationToken) : 0
+      const limit = input?.maxKeys ?? pageSize
+      const slice = matching.slice(startIndex, startIndex + limit)
+      const nextIndex = startIndex + slice.length
+      const isTruncated = nextIndex < matching.length
+      const result: S3ListResultLike = {
+        contents: slice.map(key => ({ key, size: objects.get(key)?.byteLength ?? 0 })),
+        isTruncated,
+        ...(isTruncated ? { nextContinuationToken: String(nextIndex) } : {}),
+      }
+      return result
+    },
+    async delete(path: string) {
+      objects.delete(path)
+    },
+  }
+}
+
+const STORE_FACTORIES: Array<{ name: string, create: () => FileStore }> = [
+  { name: 'memoryFiles()', create: () => memoryFiles() },
+  { name: 'diskFiles(tmpDir)', create: () => diskFiles(makeTemp('prunelle-files-disk-')) },
+  { name: 's3Files({ client: mockS3 })', create: () => s3Files({ bucket: 'test-bucket', prefix: 'app-uploads', client: createMockS3Client(2) }) },
+]
+
+for (const { name, create } of STORE_FACTORIES) {
+  describe(`@prunellejs/files contract suite — ${name}`, () => {
+    it('supports put/get/stat/list/delete/deleteWhere across all input types and segment-safe prefixes', async () => {
+      const store = create()
+      const files = createFiles({ store, secret: TEST_SECRET, allow: ['image/*', 'application/pdf'] })
+
+      // 1. Put with File, Blob, Uint8Array, ArrayBuffer
+      const k1 = await files.put(new File([PNG_BYTES], 'My Avatar!.jpg', { type: 'application/octet-stream' }), {
+        prefix: 'users/4',
+        public: true,
+      })
+      expect(k1.startsWith('users/4/my-avatar-')).toBe(true)
+      expect(k1.endsWith('.png')).toBe(true)
+
+      const k2 = await files.put(new Blob([PDF_BYTES]), { key: 'users/4/invoices/2026.pdf', public: false })
+      expect(k2).toBe('users/4/invoices/2026.pdf')
+
+      const k3 = await files.put(JPEG_BYTES, { key: 'users/42/photo.jpg', public: true })
+      const k4 = await files.put(WEBP_BYTES.slice().buffer, { key: 'users/42/banner.webp', public: false })
+      expect(k3).toBe('users/42/photo.jpg')
+      expect(k4).toBe('users/42/banner.webp')
+
+      // 2. get() and stat()
+      const got1 = await files.get(k1)
+      expect(got1).toBeDefined()
+      expect(got1!.contentType).toBe('image/png')
+      expect(got1!.public).toBe(true)
+      expect(got1!.size).toBe(PNG_BYTES.byteLength)
+      expect(Array.from(got1!.bytes)).toEqual(Array.from(PNG_BYTES))
+
+      const stat2 = await files.stat(k2)
+      expect(stat2).toBeDefined()
+      expect(stat2!.contentType).toBe('application/pdf')
+      expect(stat2!.public).toBe(false)
+      expect(stat2!.size).toBe(PDF_BYTES.byteLength)
+
+      expect(await files.get('missing/file.png')).toBeUndefined()
+      expect(await files.stat('missing/file.png')).toBeUndefined()
+
+      // 3. list() with and without prefix — segment-boundary isolation (`users/4` != `users/42`)
+      const all = await files.list()
+      expect(all.map(m => m.key)).toEqual([k1, k2, k3, k4].sort())
+
+      const user4 = await files.list('users/4')
+      expect(user4.map(m => m.key)).toEqual([k1, k2].sort())
+
+      const user4TrailingSlash = await files.list('users/4/')
+      expect(user4TrailingSlash.map(m => m.key)).toEqual([k1, k2].sort())
+
+      // 4. Overwrite explicit key updates content and visibility
+      await files.put(GIF_BYTES, { key: 'users/42/photo.jpg', public: false })
+      const overwritten = await files.get('users/42/photo.jpg')
+      expect(overwritten!.contentType).toBe('image/gif')
+      expect(overwritten!.public).toBe(false)
+      expect(Array.from(overwritten!.bytes)).toEqual(Array.from(GIF_BYTES))
+
+      // 5. Idempotent delete(key)
+      expect(await files.delete(k1)).toBe(true)
+      expect(await files.delete(k1)).toBe(false)
+      expect(await files.get(k1)).toBeUndefined()
+
+      // 6. RGPD deleteWhere(prefix) removes only user 4's remaining files and never touches user 42
+      const deletedCount = await files.deleteWhere('users/4')
+      expect(deletedCount).toBe(1)
+      expect(await files.list('users/4')).toEqual([])
+      expect((await files.list('users/42')).map(m => m.key)).toEqual([k4, k3].sort())
+      expect(await files.deleteWhere('users/4')).toBe(0)
+    })
+
+    it('rejects traversal keys on every operation', async () => {
+      const files = createFiles({ store: create(), secret: TEST_SECRET })
+      const badTraversalInputs = [
+        '../secret.png',
+        'a/../../secret.png',
+        '..\\secret.png',
+        '/etc/passwd',
+        'foo/./bar.png',
+        'foo//bar.png',
+        'foo\0bar.png',
+        '%2e%2e/secret.png',
+        '%252e%252e/secret.png',
+        'a/%2e%2e/b.png',
+        'a%2fb.png',
+        'a%5cb.png',
+        'a%00b.png',
+        'a%252fb.png',
+      ]
+
+      for (const bad of badTraversalInputs) {
+        await expect(files.put(PNG_BYTES, { key: bad })).rejects.toThrow(FilesError)
+        await expect(files.get(bad)).rejects.toThrow(FilesError)
+        await expect(files.stat(bad)).rejects.toThrow(FilesError)
+        await expect(files.delete(bad)).rejects.toThrow(FilesError)
+        await expect(files.deleteWhere(bad)).rejects.toThrow(FilesError)
+        expect(() => files.url(bad)).toThrow(FilesError)
+        expect(() => files.signedUrl(bad, '5m')).toThrow(FilesError)
+      }
+
+      // Trailing slash is invalid for a file key (though allowed as a prefix separator)
+      await expect(files.put(PNG_BYTES, { key: 'foo/bar.png/' })).rejects.toThrow(FilesError)
+      await expect(files.get('foo/bar.png/')).rejects.toThrow(FilesError)
+      await expect(files.deleteWhere('')).rejects.toThrow(FilesError)
+    })
+  })
+}
+
+describe('@prunellejs/files MIME sniffing, validation & key normalization', () => {
+  it('sniffs all supported magic-byte and text formats accurately', () => {
+    expect(sniffMime(PNG_BYTES)).toBe('image/png')
+    expect(sniffMime(JPEG_BYTES)).toBe('image/jpeg')
+    expect(sniffMime(GIF_BYTES)).toBe('image/gif')
+    expect(sniffMime(WEBP_BYTES)).toBe('image/webp')
+    expect(sniffMime(AVIF_BYTES)).toBe('image/avif')
+    expect(sniffMime(MP4_BYTES)).toBe('video/mp4')
+    expect(sniffMime(PDF_BYTES)).toBe('application/pdf')
+    expect(sniffMime(ZIP_BYTES)).toBe('application/zip')
+    expect(sniffMime(GZIP_BYTES)).toBe('application/gzip')
+    expect(sniffMime(WEBM_BYTES)).toBe('video/webm')
+    expect(sniffMime(MP3_ID3_BYTES)).toBe('audio/mpeg')
+    expect(sniffMime(MP3_SYNC_BYTES)).toBe('audio/mpeg')
+    expect(sniffMime(OGG_BYTES)).toBe('audio/ogg')
+    expect(sniffMime(WAV_BYTES)).toBe('audio/wav')
+    expect(sniffMime(ICO_BYTES)).toBe('image/x-icon')
+    expect(sniffMime(SVG_BYTES)).toBe('image/svg+xml')
+    expect(sniffMime(HTML_BYTES)).toBe('text/html')
+    expect(sniffMime(TEXT_BYTES)).toBe('text/plain')
+    expect(sniffMime(UNKNOWN_BIN)).toBeUndefined()
+    expect(sniffMime(new Uint8Array(0))).toBeUndefined()
+  })
+
+  it('rejects spoofed extensions/MIME types, 0-byte files, and oversized uploads', async () => {
+    const files = createFiles({ store: memoryFiles(), maxSize: 100, secret: TEST_SECRET })
+
+    // Spoofed HTML claiming to be PNG
+    const spoofedHtml = new File([HTML_BYTES], 'avatar.png', { type: 'image/png' })
+    let caught: unknown
+    try {
+      await files.put(spoofedHtml)
+    }
+    catch (err) {
+      caught = err
+    }
+    expect(caught).toBeInstanceOf(FilesError)
+    expect((caught as FilesError).status).toBe(415)
+    expect((caught as FilesError).code).toBe('DISALLOWED_MIME')
+
+    // Spoofed unknown binary claiming to be JPEG
+    const spoofedBin = new File([UNKNOWN_BIN], 'photo.jpg', { type: 'image/jpeg' })
+    try {
+      await files.put(spoofedBin)
+      expect.unreachable('should have rejected unrecognized binary')
+    }
+    catch (err) {
+      expect(err).toBeInstanceOf(FilesError)
+      expect((err as FilesError).status).toBe(415)
+      expect((err as FilesError).code).toBe('UNKNOWN_MIME')
+    }
+
+    // 0-byte refusal (400) unless allowEmpty: true
+    try {
+      await files.put(new Uint8Array(0))
+      expect.unreachable('should have rejected 0-byte file')
+    }
+    catch (err) {
+      expect(err).toBeInstanceOf(FilesError)
+      expect((err as FilesError).status).toBe(400)
+      expect((err as FilesError).code).toBe('EMPTY_FILE')
+    }
+
+    const emptyKey = await files.put(new Uint8Array(0), { key: 'empty.bin', allowEmpty: true })
+    const emptyFile = await files.get(emptyKey)
+    expect(emptyFile?.size).toBe(0)
+    expect(emptyFile?.contentType).toBe('application/octet-stream')
+
+    // Oversized file refusal (413)
+    const bigPng = new Uint8Array(128)
+    bigPng.set(PNG_BYTES, 0)
+    try {
+      await files.put(bigPng)
+      expect.unreachable('should have rejected oversized file')
+    }
+    catch (err) {
+      expect(err).toBeInstanceOf(FilesError)
+      expect((err as FilesError).status).toBe(413)
+      expect((err as FilesError).code).toBe('FILE_TOO_LARGE')
+    }
+
+    // Wildcard allowlist helper
+    expect(mimeMatchesAllowlist('image/avif', ['image/*'])).toBe(true)
+    expect(mimeMatchesAllowlist('application/pdf', ['image/*'])).toBe(false)
+    expect(mimeMatchesAllowlist('application/pdf', ['image/*', 'application/pdf'])).toBe(true)
+  })
+
+  it('parses TTL formats and normalizes valid keys/prefixes', () => {
+    expect(parseTtlSeconds(45)).toBe(45)
+    expect(parseTtlSeconds('30s')).toBe(30)
+    expect(parseTtlSeconds('10m')).toBe(600)
+    expect(parseTtlSeconds('1h')).toBe(3600)
+    expect(parseTtlSeconds('7d')).toBe(604_800)
+    expect(() => parseTtlSeconds(0)).toThrow(FilesError)
+    expect(() => parseTtlSeconds(-10)).toThrow(FilesError)
+    expect(() => parseTtlSeconds('5w')).toThrow(FilesError)
+
+    expect(normalizeFileKey('users/42/avatar.png')).toBe('users/42/avatar.png')
+    expect(normalizeFilePrefix('users/42/')).toBe('users/42')
+    expect(normalizeFilePrefix('', { allowEmpty: true })).toBe('')
+  })
+})
+
+describe('@prunellejs/files diskFiles symlink defense & metadata isolation', () => {
+  it('blocks symlinks planted inside storage and isolates metadata from objects', async () => {
+    const storageDir = makeTemp('prunelle-files-symlink-')
+    const outsideDir = makeTemp('prunelle-files-outside-')
+    writeFileSync(join(outsideDir, 'secret.txt'), 'TOP SECRET')
+
+    const store = diskFiles(storageDir)
+    const files = createFiles({ store, secret: TEST_SECRET, allow: ['text/plain', 'image/png'] })
+
+    // Storing a .json-named key must not collide with metadata sidecar
+    const key = await files.put(TEXT_BYTES, { key: 'config.json', public: false })
+    expect(existsSync(join(storageDir, 'objects', 'config.json'))).toBe(true)
+    expect(existsSync(join(storageDir, 'meta', 'config.json.json'))).toBe(true)
+    const loaded = await files.get(key)
+    expect(new TextDecoder().decode(loaded!.bytes)).toBe('Hello Prunelle files\n')
+
+    // Plant a symlink inside objects/ pointing outside storageDir
+    symlinkSync(outsideDir, join(storageDir, 'objects', 'escape'))
+    symlinkSync(outsideDir, join(storageDir, 'meta', 'escape'))
+
+    await expect(files.get('escape/secret.txt')).rejects.toThrow(FilesError)
+    await expect(files.stat('escape/secret.txt')).rejects.toThrow(FilesError)
+    await expect(files.put(PNG_BYTES, { key: 'escape/pwned.png' })).rejects.toThrow(FilesError)
+    await expect(files.delete('escape/secret.txt')).rejects.toThrow(FilesError)
+    expect(existsSync(join(outsideDir, 'pwned.png'))).toBe(false)
+    expect(existsSync(join(outsideDir, 'secret.txt'))).toBe(true)
+  })
+})
+
+describe('@prunellejs/files production requirements & --static refusal', () => {
+  it('reports memoryFiles() and missing/short secret in requires()', async () => {
+    const prevFilesSecret = process.env.FILES_SECRET
+    const prevAuthSecret = process.env.AUTH_SECRET
+    delete process.env.FILES_SECRET
+    delete process.env.AUTH_SECRET
+
+    try {
+      const memDefault = createFiles()
+      const unmet = await memDefault.requires!({ root: '/tmp', site: undefined })
+      expect(unmet.length).toBe(2)
+      expect(unmet.some(m => m.includes('memoryFiles()'))).toBe(true)
+      expect(unmet.some(m => m.includes('FILES_SECRET'))).toBe(true)
+
+      const memOptIn = createFiles({ allowMemoryInProd: true, secret: TEST_SECRET })
+      expect(await memOptIn.requires!({ root: '/tmp', site: undefined })).toEqual([])
+
+      const diskReady = createFiles({ store: diskFiles(makeTemp('prunelle-files-req-')), secret: TEST_SECRET })
+      expect(await diskReady.requires!({ root: '/tmp', site: undefined })).toEqual([])
+
+      const shortSecret = createFiles({ store: diskFiles(makeTemp('prunelle-files-short-')), secret: 'too-short' })
+      const shortUnmet = await shortSecret.requires!({ root: '/tmp', site: undefined })
+      expect(shortUnmet.length).toBe(1)
+      expect(shortUnmet[0]).toContain('32 bytes')
+    }
+    finally {
+      if (prevFilesSecret !== undefined)
+        process.env.FILES_SECRET = prevFilesSecret
+      if (prevAuthSecret !== undefined)
+        process.env.AUTH_SECRET = prevAuthSecret
+    }
+  })
+
+  it('refuses `prunelle build --static` with a clear explanation naming @prunellejs/files', async () => {
+    const dir = makeTemp('prunelle-files-static-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    mkdirSync(join(dir, 'src/actions'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Hi</h1> }\n')
+
+    const files = createFiles({ store: diskFiles(makeTemp('prunelle-files-static-store-')), secret: TEST_SECRET })
+    let caught: unknown
+    try {
+      await build({ root: dir, static: true, plugins: [files] })
+    }
+    catch (err) {
+      caught = err
+    }
+    expect(caught).toBeInstanceOf(Error)
+    const msg = (caught as Error).message
+    expect(msg).toContain('@prunellejs/files')
+    expect(msg).toContain('--static')
+  })
+})
+
+describe('@prunellejs/files end-to-end testApp() upload action, signed URLs, caching & hardening', () => {
+  it('handles action uploads, maxRequestBodySize inheritance, public/private URLs, expiry, ETags, active-type attachments, traversal, and erasure', async () => {
+    const dir = makeTemp('prunelle-files-e2e-')
+    const storeDir = makeTemp('prunelle-files-e2e-store-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    mkdirSync(join(dir, 'src/actions'), { recursive: true })
+
+    // Shared controllable clock via globalThis so bundled config/routes and test assertions use the exact same clock.
+    const clockKey = `__pru_files_clock_${Date.now()}`
+    const g = globalThis as unknown as Record<string, number>
+    g[clockKey] = 1_750_000_000_000
+
+    writeFileSync(join(dir, 'src/files.ts'), `
+      import { createFiles, diskFiles } from ${JSON.stringify(FILES_PKG)}
+      export const files = createFiles({
+        store: diskFiles(${JSON.stringify(storeDir)}),
+        secret: ${JSON.stringify(TEST_SECRET)},
+        allow: ['image/*', 'application/pdf'],
+        now: () => (globalThis as unknown as Record<string, number>)[${JSON.stringify(clockKey)}]!,
+      })
+    `)
+
+    writeFileSync(join(dir, 'prunelle.config.ts'), `
+      import { files } from './src/files'
+      export default {
+        maxRequestBodySize: 1024,
+        compliance: { legalNotice: false },
+        plugins: [files],
+      }
+    `)
+
+    writeFileSync(join(dir, 'src/actions/upload.ts'), `
+      import { action } from 'prunelle/server'
+      import { FilesError } from ${JSON.stringify(FILES_PKG)}
+      import { files } from '../files'
+
+      export const uploadAvatar = action(async (ctx) => {
+        const form = await ctx.request.formData()
+        const uploaded = form.get('file')
+        if (!(uploaded instanceof File))
+          return { ok: false as const, status: 400, code: 'MISSING' }
+        try {
+          const key = await files.put(uploaded, { prefix: 'avatars', public: true })
+          return { ok: true as const, key, url: files.url(key) }
+        }
+        catch (err) {
+          if (err instanceof FilesError)
+            return { ok: false as const, status: err.status, code: err.code }
+          throw err
+        }
+      })
+    `)
+
+    writeFileSync(join(dir, 'src/routes/upload.ts'), `
+      import type { RequestContext } from 'prunelle/server'
+      import { FilesError } from ${JSON.stringify(FILES_PKG)}
+      import { files } from '../files'
+
+      export async function GET(ctx: RequestContext): Promise<Response> {
+        if (ctx.url.searchParams.get('checkMaxSize') === '1') {
+          const oversized = new Uint8Array(1200)
+          oversized.set([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A], 0)
+          try {
+            await files.put(oversized)
+            return ctx.json({ ok: true })
+          }
+          catch (err) {
+            if (err instanceof FilesError)
+              return ctx.json({ code: err.code, status: err.status }, { status: err.status })
+            throw err
+          }
+        }
+        return ctx.json({ ok: true })
+      }
+
+      export async function POST(ctx: RequestContext): Promise<Response> {
+        try {
+          const form = await ctx.request.formData()
+          const uploaded = form.get('file')
+          const prefix = String(form.get('prefix') ?? 'uploads')
+          const isPublic = form.get('public') === 'true'
+          if (!(uploaded instanceof File))
+            return ctx.json({ error: 'missing file' }, { status: 400 })
+          const key = await files.put(uploaded, { prefix, public: isPublic })
+          return ctx.json({
+            key,
+            url: files.url(key),
+            signedUrl: files.signedUrl(key, '10m'),
+          }, { status: 201 })
+        }
+        catch (err) {
+          if (err instanceof FilesError)
+            return ctx.json({ code: err.code, error: err.message }, { status: err.status })
+          throw err
+        }
+      }
+
+      export async function DELETE(ctx: RequestContext): Promise<Response> {
+        const prefix = ctx.url.searchParams.get('prefix')
+        const key = ctx.url.searchParams.get('key')
+        if (prefix !== null)
+          return ctx.json({ deleted: await files.deleteWhere(prefix) })
+        if (key !== null)
+          return ctx.json({ deleted: await files.delete(key) })
+        return ctx.json({ error: 'specify key or prefix' }, { status: 400 })
+      }
+    `)
+
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `
+      import { uploadAvatar } from '../actions/upload'
+      export default function Home() {
+        return <form method="post" action={uploadAvatar.url}><label>Avatar<input type="file" name="file" /></label></form>
+      }
+    `)
+
+    await using app = await testApp({ root: dir })
+
+    const uploadFile = async (bytes: Uint8Array, filename: string, mime: string, prefix: string, isPublic: boolean): Promise<Response> => {
+      const form = new FormData()
+      form.set('file', new File([new Uint8Array(bytes)], filename, { type: mime }))
+      form.set('prefix', prefix)
+      form.set('public', isPublic ? 'true' : 'false')
+      return await app.fetch('/upload', {
+        method: 'POST',
+        body: form,
+        headers: { origin: 'http://localhost' },
+      })
+    }
+
+    // 1. Public PNG upload + download + ETag 304 + HEAD
+    const pubRes = await uploadFile(PNG_BYTES, 'avatar.png', 'image/png', 'users/alice', true)
+    expect(pubRes.status).toBe(201)
+    const pubData = await pubRes.json() as { key: string, url: string, signedUrl: string }
+    expect(pubData.url.startsWith('/files/users/alice/')).toBe(true)
+
+    const getPub = await app.get(pubData.url)
+    expect(getPub.status).toBe(200)
+    expect(getPub.headers.get('content-type')).toBe('image/png')
+    expect(getPub.headers.get('x-content-type-options')).toBe('nosniff')
+    expect(getPub.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
+    expect(getPub.headers.get('content-disposition')).toBeNull()
+    const etag = getPub.headers.get('etag')
+    expect(etag).toBeTruthy()
+    expect(Array.from(new Uint8Array(await getPub.arrayBuffer()))).toEqual(Array.from(PNG_BYTES))
+
+    const notModified = await app.get(pubData.url, { 'if-none-match': etag! })
+    expect(notModified.status).toBe(304)
+
+    const headPub = await app.fetch(pubData.url, { method: 'HEAD' })
+    expect(headPub.status).toBe(200)
+    expect(headPub.headers.get('etag')).toBe(etag)
+    expect((await headPub.arrayBuffer()).byteLength).toBe(0)
+
+    // 2. Private PDF upload -> unsigned 403, valid signedUrl 200 (private, no-store), tampered 403, expired 403
+    const privRes = await uploadFile(PDF_BYTES, 'tax.pdf', 'application/pdf', 'users/alice', false)
+    expect(privRes.status).toBe(201)
+    const privData = await privRes.json() as { key: string, url: string, signedUrl: string }
+
+    const unsigned = await app.get(privData.url)
+    expect(unsigned.status).toBe(403)
+
+    const signedOk = await app.get(privData.signedUrl)
+    expect(signedOk.status).toBe(200)
+    expect(signedOk.headers.get('content-type')).toBe('application/pdf')
+    expect(signedOk.headers.get('cache-control')).toBe('private, no-store')
+    expect(signedOk.headers.get('x-content-type-options')).toBe('nosniff')
+    expect(Array.from(new Uint8Array(await signedOk.arrayBuffer()))).toEqual(Array.from(PDF_BYTES))
+
+    // Tampered signature -> 403
+    const tampered = `${privData.signedUrl}X`
+    expect((await app.get(tampered)).status).toBe(403)
+
+    // Tampered expiry -> 403
+    const tamperedExp = privData.signedUrl.replace(/exp=\d+/, 'exp=9999999999')
+    expect((await app.get(tamperedExp)).status).toBe(403)
+
+    // Advance clock past 10m TTL -> 403
+    g[clockKey] = 1_750_000_000_000 + 10 * 60 * 1000
+    expect((await app.get(privData.signedUrl)).status).toBe(403)
+
+    // Reset clock for subsequent checks
+    g[clockKey] = 1_750_000_000_000
+
+    // 3. Active content type (SVG) forced to Content-Disposition: attachment + sandbox CSP
+    const svgRes = await uploadFile(SVG_BYTES, 'logo.svg', 'image/svg+xml', 'users/bob', true)
+    expect(svgRes.status).toBe(201)
+    const svgData = await svgRes.json() as { key: string, url: string }
+    const getSvg = await app.get(svgData.url)
+    expect(getSvg.status).toBe(200)
+    expect(getSvg.headers.get('content-type')).toBe('image/svg+xml')
+    expect(getSvg.headers.get('content-disposition')).toContain('attachment;')
+    expect(getSvg.headers.get('content-security-policy')).toContain('sandbox')
+
+    // 4. Spoofed upload rejected through HTTP route
+    const spoofRes = await uploadFile(HTML_BYTES, 'innocent.png', 'image/png', 'users/bob', true)
+    expect(spoofRes.status).toBe(415)
+    expect((await spoofRes.json() as { code: string }).code).toBe('DISALLOWED_MIME')
+
+    // 5. Server `maxRequestBodySize` (1024) inherited directly by `files.put()` (413 FILE_TOO_LARGE)
+    const inheritedLimitRes = await app.get('/upload?checkMaxSize=1')
+    expect(inheritedLimitRes.status).toBe(413)
+    expect((await inheritedLimitRes.json() as { code: string }).code).toBe('FILE_TOO_LARGE')
+
+    // 5b. End-to-end Prunelle server action upload -> download flow
+    const uploadActionUrl = app.manifest!.actions.find(a => a.exportName === 'uploadAvatar')!.url
+    const actionForm = new FormData()
+    actionForm.set('file', new File([new Uint8Array(WEBP_BYTES)], 'profile.webp', { type: 'image/webp' }))
+    const actionRes = await app.fetch(uploadActionUrl, {
+      method: 'POST',
+      body: actionForm,
+      headers: { origin: 'http://localhost', accept: 'application/json' },
+    })
+    expect(actionRes.status).toBe(200)
+    const actionBody = await actionRes.json() as { ok: boolean, data: { ok: boolean, key: string, url: string } }
+    expect(actionBody.ok).toBe(true)
+    expect(actionBody.data.ok).toBe(true)
+    const downloadedAvatar = await app.get(actionBody.data.url)
+    expect(downloadedAvatar.status).toBe(200)
+    expect(downloadedAvatar.headers.get('content-type')).toBe('image/webp')
+    expect(Array.from(new Uint8Array(await downloadedAvatar.arrayBuffer()))).toEqual(Array.from(WEBP_BYTES))
+
+    // 6. HTTP traversal attempts rejected (double-encoded rejected with 400 by plugin; encoded slash refused by router with 404/400)
+    const trav1 = await app.get('/files/%252e%252e/secret.txt')
+    expect(trav1.status).toBe(400)
+    const trav2 = await app.get('/files/..%2fsecret.txt')
+    expect([400, 404]).toContain(trav2.status)
+
+    // 7. RGPD prefix erasure via deleteWhere removes Alice's files and preserves Bob's
+    const eraseAlice = await app.fetch('/upload?prefix=users/alice', {
+      method: 'DELETE',
+      headers: { origin: 'http://localhost' },
+    })
+    expect(eraseAlice.status).toBe(200)
+    expect((await eraseAlice.json() as { deleted: number }).deleted).toBe(2)
+
+    expect((await app.get(pubData.url)).status).toBe(404)
+    expect((await app.get(privData.signedUrl)).status).toBe(404)
+    expect((await app.get(svgData.url)).status).toBe(200)
+  })
+})

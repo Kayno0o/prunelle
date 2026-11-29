@@ -1,11 +1,10 @@
 {
   "files": {},
   "functionLines": {
-    "packages/plugin-auth/src/index.ts::createAuth": 290,
-    "packages/plugin-auth/src/routes.ts::registerAuthRoutes": 195,
+    "packages/plugin-auth/src/index.ts::createAuth": 271,
+    "packages/plugin-auth/src/routes.ts::registerAuthRoutes": 175,
     "packages/plugin-auth/src/session.ts::createSessionManager": 241,
-    "packages/plugin-auth/src/sqlite.ts::sqliteAuthStore": 186,
-    "packages/plugin-auth/src/store.ts::memoryAuthStore": 159,
+    "packages/plugin-auth/src/sqlite.ts::sqliteAuthStore": 164,
     "packages/plugin-content/src/components.ts::parseLiteralValue": 240,
     "packages/plugin-mcp/src/rpc.ts::createRpcDispatcher": 174,
     "packages/prunelle/src/compiler/expr-context.ts::createExprContext": 167,

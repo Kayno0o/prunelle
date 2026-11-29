@@ -1,0 +1,260 @@
+// Public types, error classes, duration parsing, and retry backoff helpers for @prunellejs/jobs.
+
+import type { Database } from 'bun:sqlite'
+import type { PrunellePlugin, ServiceKey } from 'prunelle/config'
+import type { InferOutput, StandardSchemaIssue, StandardSchemaV1 } from 'prunelle/server'
+
+export type DurationUnit = 'ms' | 's' | 'm' | 'h' | 'd'
+export type DurationString = `${number}${DurationUnit}`
+export type Duration = number | DurationString
+
+export type BackoffStrategy = 'exponential' | 'fixed' | number
+export type JobStatus = 'pending' | 'running' | 'completed' | 'failed'
+
+export interface QueueBaseOptions {
+  /** Max total execution attempts before marking the job as failed. Default: `3`. */
+  attempts?: number | undefined
+  /** Delay strategy between retries (`'exponential'`, `'fixed'`, or fixed ms number). Default: `'exponential'`. */
+  backoff?: BackoffStrategy | undefined
+}
+
+export interface QueueOptions<S extends StandardSchemaV1 | undefined = undefined> extends QueueBaseOptions {
+  /** Optional Standard Schema v1 validator for runtime-checked and statically-typed payloads. */
+  schema?: S | undefined
+}
+
+export interface EnqueueOptions {
+  /** Delay before first execution, in milliseconds or duration string (`'5s'`, `'10m'`, `'2h'`, `'1d'`). */
+  delay?: Duration | undefined
+  /** Optional deduplication key (scoped per queue); re-enqueuing the same key is a no-op across restarts. */
+  key?: string | undefined
+}
+
+export interface ScheduleOptions {
+  /** IANA timezone used to evaluate the cron expression (e.g. `'Europe/Paris'`, `'America/New_York'`). Default: `'UTC'`. */
+  timeZone?: string | undefined
+}
+
+export interface JobContext {
+  readonly id: string
+  readonly queue: string
+  readonly attempt: number
+  readonly maxAttempts: number
+  readonly key?: string | undefined
+  readonly signal: AbortSignal
+}
+
+export interface ScheduleContext {
+  readonly name: string
+  readonly scheduledAt: Date
+  readonly tickMs: number
+  readonly timeZone: string
+  readonly signal: AbortSignal
+}
+
+export type JobHandler<T = unknown> = (data: T, ctx: JobContext) => void | Promise<void>
+export type ScheduleHandler = (ctx: ScheduleContext) => void | Promise<void>
+
+export interface JobRecord<T = unknown> {
+  readonly id: string
+  readonly queue: string
+  readonly data: T
+  readonly status: JobStatus
+  readonly attempts: number
+  readonly maxAttempts: number
+  readonly runAt: number
+  readonly createdAt: number
+  readonly updatedAt: number
+  readonly completedAt?: number | undefined
+  readonly lastError?: string | undefined
+  readonly key?: string | undefined
+}
+
+export interface EnqueueResult {
+  readonly id: string
+  readonly queue: string
+  readonly runAt: number
+  readonly deduplicated: boolean
+}
+
+export interface JobStats {
+  readonly pending: number
+  readonly running: number
+  readonly completed: number
+  readonly failed: number
+}
+
+export interface JobListFilter {
+  queue?: string | undefined
+  status?: JobStatus | undefined
+  limit?: number | undefined
+}
+
+export interface DrainOptions {
+  /** Also execute jobs whose `runAt` is in the future (delayed or waiting for backoff). Default: `false`. */
+  includeDelayed?: boolean | undefined
+  /** Override the current epoch timestamp in ms for deterministic due-job selection. */
+  now?: number | undefined
+  /** Maximum number of job executions to run before returning. */
+  maxJobs?: number | undefined
+}
+
+export interface JobErrorInfo {
+  readonly kind: 'job' | 'schedule'
+  readonly name: string
+  readonly id?: string | undefined
+  readonly attempt?: number | undefined
+  readonly maxAttempts?: number | undefined
+  readonly error: unknown
+}
+
+export interface JobsOptions {
+  /** SQLite file path or existing `bun:sqlite` `Database` instance. Defaults to `':memory:'`. */
+  db?: string | Database | undefined
+  /** Allow an in-memory SQLite store in production without failing `requires()`. Default: `false`. */
+  allowMemoryInProd?: boolean | undefined
+  /** Background worker poll interval in ms. Default: `500`. */
+  pollIntervalMs?: number | undefined
+  /** Background cron schedule check interval in ms. Default: `1000`. */
+  scheduleIntervalMs?: number | undefined
+  /** Maximum concurrent jobs per worker instance. Default: `4`. */
+  concurrency?: number | undefined
+  /** Lease duration in ms before a running job from a crashed worker becomes reclaimable. Default: `60_000`. */
+  leaseMs?: number | undefined
+  /** Maximum ms `onShutdown()` waits for in-flight jobs before releasing remaining claims back to `pending`. Default: `5000`. */
+  shutdownTimeoutMs?: number | undefined
+  /** Default max attempts for queues that do not set `attempts`. Default: `3`. */
+  defaultAttempts?: number | undefined
+  /** Default backoff strategy for queues that do not set `backoff`. Default: `'exponential'`. */
+  defaultBackoff?: BackoffStrategy | undefined
+  /** Base delay in ms for `'fixed'` and `'exponential'` backoff. Default: `1000`. */
+  backoffBaseMs?: number | undefined
+  /** Maximum delay cap in ms for `'exponential'` backoff. Default: `3_600_000`. */
+  maxBackoffMs?: number | undefined
+  /** Automatically start background poll & schedule loops inside `server(api)`. Defaults to `true` outside `NODE_ENV=test`. */
+  autoStart?: boolean | undefined
+  /** Optional clock function returning epoch ms (defaults to `Date.now`). */
+  now?: (() => number) | undefined
+  /** Optional hook notified whenever a job or schedule handler fails. */
+  onError?: ((info: JobErrorInfo) => void) | undefined
+}
+
+export interface Jobs extends PrunellePlugin {
+  queue<S extends StandardSchemaV1>(
+    name: string,
+    schema: S,
+    handler: JobHandler<InferOutput<S>>,
+    options?: QueueBaseOptions,
+  ): Jobs
+  queue<S extends StandardSchemaV1>(
+    name: string,
+    handler: JobHandler<InferOutput<S>>,
+    options: QueueBaseOptions & { schema: S },
+  ): Jobs
+  queue<T = unknown>(
+    name: string,
+    handler: JobHandler<T>,
+    options?: QueueBaseOptions,
+  ): Jobs
+  enqueue<T = unknown>(name: string, data: T, options?: EnqueueOptions): Promise<EnqueueResult>
+  schedule(name: string, cronExpr: string, handler: ScheduleHandler, options?: ScheduleOptions): Jobs
+  drain(options?: DrainOptions): Promise<number>
+  runDueSchedules(now?: number): Promise<number>
+  start(): void
+  get<T = unknown>(id: string): JobRecord<T> | undefined
+  list<T = unknown>(filter?: JobListFilter): JobRecord<T>[]
+  stats(): JobStats
+  dispose(): Promise<void>
+  [Symbol.asyncDispose](): Promise<void>
+}
+
+export type DrainTarget =
+  | Pick<Jobs, 'drain'>
+  | { readonly app: { readonly inject?: (<T>(key: ServiceKey<T>) => T | undefined) | undefined } }
+  | { readonly inject?: (<T>(key: ServiceKey<T>) => T | undefined) | undefined }
+
+export class JobValidationError extends Error {
+  readonly queue: string
+  readonly issues: ReadonlyArray<StandardSchemaIssue>
+  readonly fieldErrors: Record<string, string>
+
+  constructor(queue: string, message: string, issues: ReadonlyArray<StandardSchemaIssue>, fieldErrors: Record<string, string>) {
+    super(`@prunellejs/jobs: invalid payload for queue "${queue}": ${message}`)
+    this.name = 'JobValidationError'
+    this.queue = queue
+    this.issues = issues
+    this.fieldErrors = fieldErrors
+  }
+}
+
+const DURATION_RE = /^\s*(\d+(?:\.\d+)?)\s*(ms|s|m|h|d)\s*$/i
+const UNIT_MS: Record<DurationUnit, number> = {
+  ms: 1,
+  s: 1000,
+  m: 60_000,
+  h: 3_600_000,
+  d: 86_400_000,
+}
+
+export function parseDuration(value: Duration | undefined): number {
+  if (value === undefined)
+    return 0
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value < 0)
+      throw new RangeError(`@prunellejs/jobs: invalid delay ${String(value)}: pass a non-negative finite number of milliseconds or a duration string like "5s", "10m", "2h", or "1d".`)
+    return Math.round(value)
+  }
+  const match = DURATION_RE.exec(value)
+  if (!match)
+    throw new RangeError(`@prunellejs/jobs: invalid delay "${value}": use milliseconds or a duration string like "500ms", "5s", "10m", "2h", or "1d".`)
+  const amount = Number(match[1])
+  const unit = match[2]!.toLowerCase() as DurationUnit
+  const ms = Math.round(amount * UNIT_MS[unit])
+  if (!Number.isFinite(ms) || ms < 0)
+    throw new RangeError(`@prunellejs/jobs: invalid delay "${value}": value overflows safe millisecond range.`)
+  return ms
+}
+
+export function normalizeAttempts(attempts: number | undefined, fallback: number): number {
+  const resolved = attempts ?? fallback
+  if (!Number.isInteger(resolved) || resolved < 1)
+    throw new RangeError(`@prunellejs/jobs: invalid attempts ${String(resolved)}: pass an integer >= 1.`)
+  return resolved
+}
+
+export function normalizeBackoff(backoff: BackoffStrategy | undefined, fallback: BackoffStrategy): BackoffStrategy {
+  const resolved = backoff ?? fallback
+  if (typeof resolved === 'number') {
+    if (!Number.isFinite(resolved) || resolved < 0)
+      throw new RangeError(`@prunellejs/jobs: invalid backoff ${String(resolved)}: pass 'exponential', 'fixed', or a non-negative number of milliseconds.`)
+    return resolved
+  }
+  if (resolved !== 'exponential' && resolved !== 'fixed')
+    throw new RangeError(`@prunellejs/jobs: invalid backoff "${String(resolved)}": pass 'exponential', 'fixed', or a non-negative number of milliseconds.`)
+  return resolved
+}
+
+export function computeBackoffDelay(
+  strategy: BackoffStrategy,
+  failedAttempt: number,
+  baseMs: number,
+  maxMs: number,
+): number {
+  if (typeof strategy === 'number')
+    return Math.round(strategy)
+  if (strategy === 'fixed')
+    return Math.max(0, Math.round(baseMs))
+  const exponent = Math.max(0, failedAttempt - 1)
+  const raw = baseMs * (2 ** exponent)
+  if (!Number.isFinite(raw))
+    return maxMs
+  return Math.min(maxMs, Math.max(0, Math.round(raw)))
+}
+
+export function isStandardSchema(value: unknown): value is StandardSchemaV1 {
+  if (typeof value !== 'object' || value === null || !('~standard' in value))
+    return false
+  const std = (value as { '~standard'?: unknown })['~standard']
+  return typeof std === 'object' && std !== null && (std as { version?: unknown }).version === 1
+    && typeof (std as { validate?: unknown }).validate === 'function'
+}

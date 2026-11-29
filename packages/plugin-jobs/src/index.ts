@@ -1,0 +1,291 @@
+// @prunellejs/jobs — Zero-dependency durable SQLite job queue and cron scheduler plugin for Prunelle.
+// Built strictly on the public PrunellePlugin API (`server(api).provide(JOBS_SERVICE)`, `api.healthCheck`, `api.onShutdown`).
+
+import type { Database } from 'bun:sqlite'
+import type { StandardSchemaV1 } from 'prunelle/server'
+import type { JobsRuntime, RegisteredQueue, RegisteredSchedule } from './runner'
+import type {
+  DrainOptions,
+  DrainTarget,
+  EnqueueOptions,
+  JobHandler,
+  JobListFilter,
+  JobRecord,
+  Jobs,
+  JobsOptions,
+  JobStats,
+  QueueBaseOptions,
+  QueueOptions,
+  ScheduleHandler,
+  ScheduleOptions,
+} from './types'
+import { isAbsolute, resolve } from 'node:path'
+import { definePlugin, JOBS_SERVICE } from 'prunelle/config'
+import { nodeEnv } from 'prunelle/server'
+import { assertValidTimeZone, parseCron } from './cron'
+import { createJobsRuntime } from './runner'
+import { createSqliteJobsStore, isInMemoryDb } from './store'
+import { isStandardSchema, normalizeAttempts, normalizeBackoff } from './types'
+
+export { assertValidTimeZone, floorToMinute, getZonedParts, matchesCron, nextCronTick, parseCron } from './cron'
+export type { ParsedCron, ZonedDateParts } from './cron'
+export { computeBackoffDelay, JobValidationError, parseDuration } from './types'
+export type {
+  BackoffStrategy,
+  DrainOptions,
+  DrainTarget,
+  Duration,
+  DurationString,
+  DurationUnit,
+  EnqueueOptions,
+  EnqueueResult,
+  JobContext,
+  JobErrorInfo,
+  JobHandler,
+  JobListFilter,
+  JobRecord,
+  Jobs,
+  JobsOptions,
+  JobStats,
+  JobStatus,
+  QueueBaseOptions,
+  QueueOptions,
+  ScheduleContext,
+  ScheduleHandler,
+  ScheduleOptions,
+} from './types'
+
+const DEFAULT_POLL_INTERVAL_MS = 500
+const DEFAULT_SCHEDULE_INTERVAL_MS = 1000
+const DEFAULT_CONCURRENCY = 4
+const DEFAULT_LEASE_MS = 60_000
+const DEFAULT_SHUTDOWN_TIMEOUT_MS = 5000
+const DEFAULT_ATTEMPTS = 3
+const DEFAULT_BACKOFF = 'exponential' as const
+const DEFAULT_BACKOFF_BASE_MS = 1000
+const DEFAULT_MAX_BACKOFF_MS = 3_600_000
+
+function validatePositiveNumber(value: number | undefined, fallback: number, name: string): number {
+  const resolved = value ?? fallback
+  if (!Number.isFinite(resolved) || resolved <= 0)
+    throw new RangeError(`@prunellejs/jobs: invalid ${name} ${String(resolved)}: pass a finite number > 0.`)
+  return resolved
+}
+
+function validateNonNegativeNumber(value: number | undefined, fallback: number, name: string): number {
+  const resolved = value ?? fallback
+  if (!Number.isFinite(resolved) || resolved < 0)
+    throw new RangeError(`@prunellejs/jobs: invalid ${name} ${String(resolved)}: pass a finite number >= 0.`)
+  return resolved
+}
+
+function resolveDbOption(db: string | Database | undefined, root: string | undefined): string | Database {
+  if (db === undefined)
+    return ':memory:'
+  if (typeof db !== 'string')
+    return db
+  if (isInMemoryDb(db) || db.startsWith('file:') || isAbsolute(db) || root === undefined)
+    return db
+  return resolve(root, db)
+}
+
+function parseQueueArgs(
+  name: string,
+  schemaOrHandler: StandardSchemaV1 | JobHandler<unknown>,
+  handlerOrOptions?: JobHandler<unknown> | QueueOptions<StandardSchemaV1 | undefined>,
+  maybeOptions?: QueueBaseOptions,
+): { schema: StandardSchemaV1 | undefined, handler: JobHandler<unknown>, options: QueueBaseOptions | undefined } {
+  if (name.trim() === '')
+    throw new RangeError('@prunellejs/jobs: queue() requires a non-empty queue name.')
+
+  if (isStandardSchema(schemaOrHandler)) {
+    if (typeof handlerOrOptions !== 'function')
+      throw new TypeError(`@prunellejs/jobs: queue("${name}", schema, handler) requires a handler function.`)
+    return { schema: schemaOrHandler, handler: handlerOrOptions, options: maybeOptions }
+  }
+
+  if (typeof schemaOrHandler !== 'function')
+    throw new TypeError(`@prunellejs/jobs: queue("${name}", handler) requires a handler function or Standard Schema.`)
+
+  const opts = handlerOrOptions as QueueOptions<StandardSchemaV1 | undefined> | undefined
+  return { schema: opts?.schema, handler: schemaOrHandler, options: opts }
+}
+
+/**
+ * Drains queued jobs deterministically in-process.
+ * Accepts a `Jobs` handle, a `TestApp` (`{ app }`), or a `PrunelleApp` (`{ inject }`).
+ */
+export async function drainJobs(target: DrainTarget, options?: DrainOptions): Promise<number> {
+  if ('drain' in target && typeof target.drain === 'function')
+    return target.drain(options)
+  const inject = 'app' in target
+    ? target.app.inject
+    : ('inject' in target ? target.inject : undefined)
+  const service = inject?.(JOBS_SERVICE)
+  if (service === undefined)
+    throw new Error('@prunellejs/jobs: drainJobs() found no @prunellejs/jobs service on the app: register `createJobs()` in `plugins`.')
+  if (typeof service.drain !== 'function')
+    throw new Error('@prunellejs/jobs: registered JOBS_SERVICE does not expose drain().')
+  return service.drain(options)
+}
+
+export function createJobs(options: JobsOptions = {}): Jobs {
+  const pollIntervalMs = validatePositiveNumber(options.pollIntervalMs, DEFAULT_POLL_INTERVAL_MS, 'pollIntervalMs')
+  const scheduleIntervalMs = validatePositiveNumber(options.scheduleIntervalMs, DEFAULT_SCHEDULE_INTERVAL_MS, 'scheduleIntervalMs')
+  const concurrency = Math.max(1, Math.floor(validatePositiveNumber(options.concurrency, DEFAULT_CONCURRENCY, 'concurrency')))
+  const leaseMs = validatePositiveNumber(options.leaseMs, DEFAULT_LEASE_MS, 'leaseMs')
+  const shutdownTimeoutMs = validateNonNegativeNumber(options.shutdownTimeoutMs, DEFAULT_SHUTDOWN_TIMEOUT_MS, 'shutdownTimeoutMs')
+  const defaultAttempts = normalizeAttempts(options.defaultAttempts, DEFAULT_ATTEMPTS)
+  const defaultBackoff = normalizeBackoff(options.defaultBackoff, DEFAULT_BACKOFF)
+  const backoffBaseMs = validateNonNegativeNumber(options.backoffBaseMs, DEFAULT_BACKOFF_BASE_MS, 'backoffBaseMs')
+  const maxBackoffMs = validateNonNegativeNumber(options.maxBackoffMs, DEFAULT_MAX_BACKOFF_MS, 'maxBackoffMs')
+  const clock = options.now ?? Date.now
+
+  const handleQueues = new Map<string, RegisteredQueue>()
+  const handleSchedules = new Map<string, RegisteredSchedule>()
+
+  let activeRuntime: JobsRuntime | undefined
+  let activeIsStandalone = false
+
+  function buildRuntime(root: string | undefined): JobsRuntime {
+    const store = createSqliteJobsStore(resolveDbOption(options.db, root))
+    return createJobsRuntime({
+      store,
+      handleQueues,
+      handleSchedules,
+      pollIntervalMs,
+      scheduleIntervalMs,
+      concurrency,
+      leaseMs,
+      shutdownTimeoutMs,
+      defaultAttempts,
+      defaultBackoff,
+      backoffBaseMs,
+      maxBackoffMs,
+      now: clock,
+      onError: options.onError,
+    })
+  }
+
+  function ensureRuntime(): JobsRuntime {
+    if (activeRuntime === undefined || activeRuntime.store.isClosed()) {
+      activeRuntime = buildRuntime(undefined)
+      activeIsStandalone = true
+    }
+    return activeRuntime
+  }
+
+  const plugin = definePlugin({
+    name: '@prunellejs/jobs',
+    enforce: 'pre',
+    requires() {
+      if (isInMemoryDb(options.db) && options.allowMemoryInProd !== true)
+        return ['in-memory SQLite store loses queued jobs and schedule locks on restart: pass a file path like `createJobs({ db: \'data/jobs.db\' })` (or set `allowMemoryInProd: true`).']
+      return []
+    },
+    async server(api) {
+      let runtime: JobsRuntime
+      if (activeIsStandalone && activeRuntime !== undefined && !activeRuntime.store.isClosed()) {
+        if (isInMemoryDb(options.db)) {
+          // Adopt jobs already enqueued into the in-memory store before server(api) ran.
+          runtime = activeRuntime
+          activeIsStandalone = false
+        }
+        else {
+          await activeRuntime.shutdown()
+          activeRuntime = undefined
+          activeIsStandalone = false
+          runtime = buildRuntime(api.root)
+        }
+      }
+      else {
+        runtime = buildRuntime(api.root)
+      }
+
+      activeRuntime = runtime
+      activeIsStandalone = false
+
+      api.provide(JOBS_SERVICE, runtime.service)
+      api.healthCheck('jobs', () => runtime.healthCheck())
+
+      const shouldAutoStart = options.autoStart ?? (nodeEnv() !== 'test')
+      if (shouldAutoStart)
+        runtime.start()
+
+      api.onShutdown(async () => {
+        await runtime.shutdown()
+        if (activeRuntime === runtime)
+          activeRuntime = undefined
+      })
+    },
+  })
+
+  async function dispose(): Promise<void> {
+    const runtime = activeRuntime
+    if (runtime === undefined)
+      return
+    activeRuntime = undefined
+    activeIsStandalone = false
+    await runtime.shutdown()
+  }
+
+  const instance: Jobs = {
+    ...plugin,
+    queue(
+      name: string,
+      schemaOrHandler: StandardSchemaV1 | JobHandler<unknown>,
+      handlerOrOptions?: JobHandler<unknown> | QueueOptions<StandardSchemaV1 | undefined>,
+      maybeOptions?: QueueBaseOptions,
+    ) {
+      const { schema, handler, options: qOpts } = parseQueueArgs(name, schemaOrHandler, handlerOrOptions, maybeOptions)
+      handleQueues.set(name, {
+        name,
+        handler,
+        attempts: normalizeAttempts(qOpts?.attempts, defaultAttempts),
+        backoff: normalizeBackoff(qOpts?.backoff, defaultBackoff),
+        ...(schema !== undefined ? { schema } : {}),
+      })
+      return instance
+    },
+    enqueue<T = unknown>(name: string, data: T, enqueueOptions?: EnqueueOptions) {
+      return ensureRuntime().enqueue(name, data, enqueueOptions)
+    },
+    schedule(name: string, cronExpr: string, handler: ScheduleHandler, scheduleOptions?: ScheduleOptions) {
+      if (name.trim() === '')
+        throw new RangeError('@prunellejs/jobs: schedule() requires a non-empty schedule name.')
+      const parsed = parseCron(cronExpr)
+      const timeZone = scheduleOptions?.timeZone ?? 'UTC'
+      assertValidTimeZone(timeZone)
+      handleSchedules.set(name, {
+        name,
+        cron: cronExpr,
+        parsed,
+        handler,
+        timeZone,
+      })
+      return instance
+    },
+    drain(drainOptions?: DrainOptions) {
+      return ensureRuntime().drain(drainOptions)
+    },
+    runDueSchedules(overrideNow?: number) {
+      return ensureRuntime().runDueSchedules(overrideNow)
+    },
+    start() {
+      ensureRuntime().start()
+    },
+    get<T = unknown>(id: string): JobRecord<T> | undefined {
+      return ensureRuntime().get<T>(id)
+    },
+    list<T = unknown>(filter?: JobListFilter): JobRecord<T>[] {
+      return ensureRuntime().list<T>(filter)
+    },
+    stats(): JobStats {
+      return ensureRuntime().stats()
+    },
+    dispose,
+    [Symbol.asyncDispose]: dispose,
+  }
+
+  return instance
+}

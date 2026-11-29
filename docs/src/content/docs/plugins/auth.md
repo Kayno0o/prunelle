@@ -1,11 +1,11 @@
 ---
 title: "@prunellejs/auth"
-description: Zero-dependency Bun-native auth — Argon2id passwords, hashed sessions, email verification, magic links, OAuth 2.0 + PKCE, guards, RGPD, and SQLite.
+description: Zero-dependency Bun-native auth — Argon2id passwords, hashed sessions, magic links, OAuth 2.0 + PKCE, TOTP 2FA, WebAuthn Passkeys, Organizations, and RGPD.
 section: plugins
 order: 2
 ---
 
-`@prunellejs/auth` ships a complete authentication layer with **zero external dependencies**, built natively on `Bun.password` (Argon2id), Web Crypto, and `bun:sqlite`.
+`@prunellejs/auth` ships a complete authentication and multi-tenant authorization layer with **zero external dependencies**, built natively on `Bun.password` (Argon2id), Web Crypto, and `bun:sqlite`.
 
 ## Setup
 
@@ -20,6 +20,8 @@ export const auth = createAuth({
   secret: process.env.AUTH_SECRET,
   defaultRedirect: '/dashboard',
   mailer: mail, // Pass a @prunellejs/mail Mailer directly, or a custom sendMail(m) function
+  totp: { issuer: 'Acme' },
+  passkeys: { rpName: 'Acme' },
   providers: [
     github({
       clientId: process.env.GITHUB_CLIENT_ID!,
@@ -29,11 +31,13 @@ export const auth = createAuth({
 })
 ```
 
-- **`secret`**: In `NODE_ENV=production`, `secret` (or `AUTH_SECRET`) is **required** and must be at least **32 UTF-8 bytes**. An empty string is rejected in every environment. In development, omitting `secret` generates an ephemeral key per process.
-- **`site`**: Inherited from top-level `site` in `prunelle.config.ts` (or passed directly). Mailed verification/magic links and OAuth callbacks are built from it — never from the client-controlled `Host` header. Without it, mailed links work only on loopback hosts (`localhost` / `127.0.0.1`), and other hosts receive `500`.
+- **`secret`**: In `NODE_ENV=production`, `secret` (or `AUTH_SECRET`) is **required** and must be at least **32 UTF-8 bytes**. An empty string is rejected in every environment. In development, omitting `secret` generates an ephemeral key per process. `secret` also derives the AES-256-GCM key (via HKDF-SHA256) used to encrypt TOTP seeds at rest.
+- **`site`**: Inherited from top-level `site` in `prunelle.config.ts` (or passed directly). Mailed verification/magic/invite links, OAuth callbacks, and WebAuthn `origin`/`rpId` defaults are built from it — never from the client-controlled `Host` header. Without it, mailed links work only on loopback hosts (`localhost` / `127.0.0.1`), and other hosts receive `500`.
+- **`cookieName`**: Session cookie name (default `'pru_session'`). Short-lived signed cookies use `${cookieName}_oauth`, `${cookieName}_2fa`, and `${cookieName}_webauthn`.
 - **`minPasswordLength` / `maxPasswordLength`**: `minPasswordLength` defaults to `12` (aligned with CNIL recommendations), and `maxPasswordLength` defaults to `1024` (characters / UTF-8 bytes), enforced before Argon2id hashing.
 - **`requireEmailVerification`**: Defaults to `true`. `POST /auth/signup` creates an unverified account, sends a one-time verification link (`kind: 'verify-email'`, bound against pre-hijacking), and returns `202 { ok: true, verificationRequired: true }` without opening a session. `POST /auth/signin` refuses unverified accounts with `403`, and unverified OAuth callbacks do not open a session (or persist an unverified provider link) until the email is verified. Set `requireEmailVerification: false` only when intentionally allowing unverified password sessions.
 - **`trustProxy`**: Inherited from `prunelle.config.ts` (`false` by default). Rate limiting keys on `ctx.ip` plus the normalized email address across sign-up, sign-in, magic-link, verification, and OAuth endpoints.
+- **SQLite tables**: `sqliteAuthStore()` runs in WAL mode and lazily migrates TOTP, recovery code, passkey, and organization tables on first use — existing databases upgrade cleanly without manual SQL migrations.
 
 The object `createAuth()` returns is both your handle and the plugin. Register it in `prunelle.config.ts`:
 
@@ -53,11 +57,72 @@ export default defineConfig({
 | :--- | :--- |
 | `POST /auth/signup` | Argon2id password hash; sends a verification email and returns `202` without opening a session (`201` + session only when `requireEmailVerification: false`). |
 | `GET` / `POST /auth/verify-email` | `GET` shows a one-button confirmation page and leaves the token unused so mail scanners cannot burn it; `POST` marks `emailVerified = true` and opens a session cookie. |
-| `POST /auth/signin` | Timing-safe Argon2id verify, refuses unverified accounts (`403`) when verification is required, IP + email rate limiting (`429`). |
+| `POST /auth/signin` | Timing-safe Argon2id verify, refuses unverified accounts (`403`) when verification is required, IP + email rate limiting (`429`). When 2FA is enabled, issues a 5-minute signed `${cookieName}_2fa` cookie instead of opening a session. |
 | `POST /auth/signout` | Revokes hashed session and clears cookie. |
 | `GET /auth/session` | Returns the current public user JSON. |
 | `POST /auth/magic-link` & `GET` / `POST /auth/magic-link/verify` | One-time email login via `@prunellejs/mail` using the same scanner-safe two-step `GET` → `POST` flow. The first link sign-in verifies the address and clears any prior unverified password, sessions, and provider links. |
 | `GET /auth/oauth/:provider` & callback | OAuth 2.0 + PKCE (`S256`) with HMAC-signed state (`github`, `discord`, `google`, or custom `oauthProvider`), rate limited. |
+| `POST /auth/totp/{setup,confirm,disable}` & `GET`/`POST /auth/totp/verify` | Zero-JS HTML form and JSON flows for TOTP 2FA enrollment, 10 single-use recovery codes, verification, and disablement. |
+| `POST /auth/passkeys/{register,login,2fa}/{options,verify}`, `GET /auth/passkeys`, `POST /auth/passkeys/delete` | WebAuthn L2 passkey registration, passwordless sign-in, 2FA verification, listing, and deletion. |
+| `POST /auth/orgs`, `/auth/orgs/invite`, `GET`/`POST /auth/orgs/invite/accept`, `/auth/orgs/member/{role,remove}` | Organization creation, email invitations, membership role management, and self-leave / removal. |
+
+## TOTP 2FA & recovery codes
+
+TOTP works end-to-end with plain HTML forms (**0 B of JavaScript**) or JSON API calls. Configure `totp: { issuer?, verifyPath? }` and optional `twoFactorRedirect` (defaults to `${basePath}/totp/verify`):
+
+- **Sign-in challenge**: When a user with TOTP enabled submits `POST /auth/signin`, no session is opened yet. Prunelle sets a 5-minute HttpOnly signed `${cookieName}_2fa` cookie; HTML form requests redirect to `/auth/totp/verify?next=...` and JSON requests receive `{ ok: true, twoFactorRequired: true, methods: ['totp', ...], userId }`.
+- **Enrollment & recovery codes**:
+  - `POST /auth/totp/setup` (authenticated) generates a pending enrollment `{ secret, otpauthUrl }` encrypted at rest with AES-256-GCM.
+  - `POST /auth/totp/confirm` (authenticated, `code`) verifies the first 6-digit code, activates TOTP, and returns 10 single-use recovery codes (`XXXX-XXXX`).
+  - `GET /auth/totp/verify` renders a zero-JS verification form; `POST /auth/totp/verify` accepts either a 6-digit TOTP code or a recovery code, clears the pending 2FA cookie, and opens the session.
+  - `POST /auth/totp/disable` (authenticated, `code`) requires a valid TOTP or recovery code, disables TOTP, and removes stored recovery codes.
+- **Programmatic API**: `auth.setupTotp(userId, opts?)`, `auth.confirmTotp(userId, code)`, `auth.verifyTotp(userId, code)`, `auth.disableTotp(userId, code)`, and `auth.regenerateRecoveryCodes(userId)` (plus pure helpers `generateTotpSecret`, `generateTotpCode`, and `buildOtpauthUrl`).
+
+## Passkeys / WebAuthn
+
+`@prunellejs/auth` implements WebAuthn Level 2 (`ES256`, `RS256`, and `EdDSA`) directly on Web Crypto with zero external dependencies, supporting both **passwordless sign-in** (discoverable credentials or optional `email` hint) and **passkey 2FA** (when a signed-in user with a pending 2FA cookie has registered passkeys).
+
+Configure `passkeys: { rpId?, rpName?, origin?, userVerification? }`. In browser islands, import from the dedicated browser-only subpath `@prunellejs/auth/passkey` — pages that do not import it ship **0 B** of passkey client code:
+
+```tsx
+// Browser island (ships passkey client code ONLY where imported)
+import { isPasskeySupported, registerPasskey, signInWithPasskey, verifyPasskey2FA } from '@prunellejs/auth/passkey'
+
+export function PasskeyLogin() {
+  async function login() {
+    if (!isPasskeySupported()) return
+    const res = await signInWithPasskey()
+    if (res.ok) window.location.assign('/dashboard')
+  }
+  return <button type="button" onClick={login}>Sign in with a passkey</button>
+}
+```
+
+Use `registerPasskey({ name })` for authenticated enrollment, `verifyPasskey2FA()` to satisfy a pending 2FA challenge with a passkey, and `auth.listPasskeys(userId)` / `auth.deletePasskey(userId, credentialId)` on the server.
+
+## Organizations & org-scoped guards
+
+Built-in multi-tenant organizations support roles (`'owner'`, `'admin'`, `'member'`, or custom strings), email invitations (`kind: 'org-invite'`, expiring after `orgInviteTtlSeconds`, default 7 days), and scanner-safe no-JS acceptance (`GET /auth/orgs/invite/accept?token=...` renders a confirmation page; `POST` checks that the signed-in user's email matches the invitation). Removing or demoting the last `'owner'` of an organization is always refused.
+
+Protect any organization route folder with `auth.guard({ org, role })`:
+
+```ts
+// src/routes/org/[org]/settings/_middleware.ts
+import { auth } from '../../../../auth'
+
+export default auth.guard({
+  redirectTo: '/login',
+  org: true,
+  role: ['owner', 'admin'],
+})
+```
+
+- **`org` option**:
+  - `org: true` resolves the organization from `ctx.params.org ?? ctx.params.orgId ?? ctx.params.slug`.
+  - `org: 'teamSlug'` (a string) reads `ctx.params['teamSlug']` or looks up that slug/id directly.
+  - `org: async (ctx) => ...` resolves the organization dynamically from the request context.
+- **Role checks & `ctx.locals`**: When `org` is set, `role` checks the user's membership role inside that organization (returning `403` on mismatch or non-membership) and populates `ctx.locals.org` (`Organization | undefined`) and `ctx.locals.orgMembership` (`OrgMembership | undefined`).
+- **Programmatic API**: `auth.createOrg(ownerUserId, { name, slug? })`, `auth.getOrg(idOrSlug)`, `auth.listUserOrgs(userId)`, `auth.listOrgMembers(orgId)`, `auth.addOrgMember(orgId, userId, role?)`, `auth.updateOrgMemberRole(orgId, userId, role)`, `auth.removeOrgMember(orgId, userId)`, `auth.inviteToOrg(orgId, { email, role?, invitedBy, origin?, redirectTo? })`, `auth.acceptOrgInvite(token, userId)`, `auth.revokeOrgInvite(orgId, inviteId)`, and `auth.deleteOrg(orgId)`.
 
 ## Protecting routes & actions
 
@@ -69,7 +134,7 @@ import { auth } from '../../auth'
 
 export default auth.guard({
   redirectTo: '/login',
-  // Optional role check or custom predicate (returns 403 on failure):
+  // Optional role check, org scope, or custom predicate (returns 403 on failure):
   // role: 'admin',
   // allow: (user, ctx) => user.emailVerified,
 })
@@ -90,17 +155,19 @@ The `Auth` instance exposes RGPD lifecycle methods delegating to your `AuthStore
 
 ```ts
 const sessions = await auth.listSessions(userId)   // Active non-expired sessions
-const dump = await auth.exportUser(userId)          // Public profile (no passwordHash), sessions, OAuth links
-await auth.deleteUser(userId)                       // Cascades user, sessions, OAuth accounts, and tokens
+const dump = await auth.exportUser(userId)          // Profile (no passwordHash), sessions, OAuth, TOTP status (no secret), passkey metadata, orgs & invites
+await auth.deleteUser(userId)                       // Cascades user, sessions, OAuth, tokens, TOTP, recovery codes, passkeys, org memberships & invites
 await auth.pruneExpired()                           // Manual purge of expired sessions, tokens, and rate-limit entries
 ```
 
+`exportUser(userId)` returns `user`, `sessions`, `oauthAccounts`, `totp` (enabled status and remaining recovery code count — never the TOTP secret or code hashes), `passkeys` (credential summaries without raw public-key material), `organizations`, and pending `invitations`. `deleteUser(userId)` cascades across every table cleanly; pair it with `files.deleteWhere(\`users/\${userId}\`)` from [`@prunellejs/files`](/docs/plugins/files) to erase uploaded user files too.
+
 ## Custom `AuthStore`
 
-If you implement a custom `AuthStore` instead of `sqliteAuthStore()` or `memoryAuthStore()`, methods may be synchronous or return a `Promise` (plain Promise-returning wrappers work without needing `async` keywords). Implement all lifecycle methods on the `AuthStore` interface:
+If you implement a custom `AuthStore` (or `AuthStoreExt` for TOTP, passkeys, and organizations) instead of `sqliteAuthStore()` or `memoryAuthStore()`, methods may be synchronous or return a `Promise` (plain Promise-returning wrappers work without needing `async` keywords). Implement all lifecycle methods on the `AuthStore` interface:
 
 - **`deleteUserOAuthAccounts(userId: string)`**: Deletes all OAuth provider links for `userId` (called when an unverified account is claimed via verified magic link or OAuth so a pre-account squatter cannot keep provider access).
-- **`deleteUser(userId: string)`**: Permanently deletes the user and cascades sessions, OAuth accounts, and verification tokens (matching both `userId` and email).
-- **`exportUser(userId: string)`**: Returns a `UserExport` (`{ user, sessions, oauthAccounts, exportedAt }`) with `passwordHash` stripped and only active non-expired sessions, or `null` if not found.
+- **`deleteUser(userId: string)`**: Permanently deletes the user and cascades sessions, OAuth accounts, verification tokens (matching both `userId` and email), TOTP, recovery codes, passkeys, org memberships, and pending invitations.
+- **`exportUser(userId: string)`**: Returns a `UserExport` / `UserExportExt` with `passwordHash` and TOTP secrets stripped and only active non-expired sessions, or `null` if not found.
 - **`listSessions(userId: string)`**: Returns active, non-expired `AuthSession` records for `userId`.
-- **`pruneExpired()`**: Deletes expired sessions and verification tokens. Invoked automatically on `pruneIntervalMs`.
+- **`pruneExpired()`**: Deletes expired sessions, verification tokens, and expired org invitations. Invoked automatically on `pruneIntervalMs`.

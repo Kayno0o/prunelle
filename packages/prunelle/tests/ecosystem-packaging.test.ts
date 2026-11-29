@@ -36,14 +36,14 @@ const asyncSchema: StandardSchemaV1<unknown, { name: string }> = {
 }
 
 describe('#3570 ecosystem packaging & shared helpers', () => {
-  test('all 15 ecosystem packages declare a peer dependency on prunelle', async () => {
+  test('all 18 ecosystem packages declare a peer dependency on prunelle', async () => {
     const pkgPaths: string[] = []
     for await (const p of new Glob('packages/*/package.json').scan(REPO_ROOT)) {
       if (p === 'packages/prunelle/package.json')
         continue
       pkgPaths.push(p)
     }
-    expect(pkgPaths.length).toBe(15)
+    expect(pkgPaths.length).toBe(18)
 
     for (const rel of pkgPaths) {
       const pkg = JSON.parse(readFileSync(join(REPO_ROOT, rel), 'utf8')) as {
@@ -72,6 +72,9 @@ describe('#3570 ecosystem packaging & shared helpers', () => {
       copyPkg('packages/plugin-mcp', 'mcp')
       copyPkg('packages/plugin-images', 'images')
       copyPkg('packages/plugin-seo', 'seo')
+      copyPkg('packages/plugin-jobs', 'jobs')
+      copyPkg('packages/plugin-files', 'files')
+      copyPkg('packages/plugin-pwa', 'pwa')
       copyPkg('packages/ui', 'ui')
       symlinkSync(join(REPO_ROOT, 'node_modules/oxc-parser'), join(dir, 'node_modules/oxc-parser'), 'dir')
 
@@ -87,12 +90,18 @@ import { defineCollection } from '@prunellejs/content'
 import { mcp } from '@prunellejs/mcp'
 import { images } from '@prunellejs/images'
 import { seo } from '@prunellejs/seo'
+import { createJobs } from '@prunellejs/jobs'
+import { createFiles, memoryFiles } from '@prunellejs/files'
+import { pwa } from '@prunellejs/pwa'
 import { ui } from '@prunellejs/ui/plugin'
 import { defineConfig } from 'prunelle/config'
 
 const cfg = defineConfig({
   plugins: [
     createAuth({ secret: '0123456789abcdef0123456789abcdef' }),
+    createJobs(),
+    createFiles({ store: memoryFiles(), secret: '0123456789abcdef0123456789abcdef' }),
+    pwa(),
     mcp({ token: 'tok', tools: {} }),
     images(),
     seo({ site: 'https://example.com' }),
@@ -100,7 +109,7 @@ const cfg = defineConfig({
   ],
 })
 const col = defineCollection({ dir: './content' })
-if (cfg.plugins?.length !== 5 || typeof col.all !== 'function')
+if (cfg.plugins?.length !== 8 || typeof col.all !== 'function')
   throw new Error('unexpected plugin resolution')
 console.log('EXT_OK')
 `)

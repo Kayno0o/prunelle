@@ -582,5 +582,5 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
   const reloadInto = (server: PrunelleServer): void => {
     server.reload(handlers(() => server))
   }
-  return { handle, serve, reloadInto, closeStreams: streams.closeAll, dispose: async () => { await streams.closeAll(); await pluginHost.dispose() } }
+  return { handle, serve, reloadInto, inject: serverAppCtx.inject, closeStreams: streams.closeAll, dispose: async () => { await streams.closeAll(); await pluginHost.dispose() } }
 }

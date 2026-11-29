@@ -92,6 +92,25 @@ export interface JobsEnqueueOptions {
 export interface JobsService {
   queue<T = unknown>(name: string, handler: (data: T) => void | Promise<void>, options?: JobsQueueOptions): void
   enqueue<T = unknown>(name: string, data: T, options?: JobsEnqueueOptions): Promise<void> | void
+  drain?(options?: { now?: number | undefined, includeDelayed?: boolean | undefined }): Promise<number>
 }
 
 export const JOBS_SERVICE = serviceKey<JobsService>('prunelle.jobs.service')
+
+export interface WebManifestIcon {
+  readonly src: string
+  readonly sizes?: string | undefined
+  readonly type?: string | undefined
+  readonly purpose?: string | undefined
+}
+
+export interface WebManifestInfo {
+  readonly name?: string | undefined
+  readonly shortName?: string | undefined
+  readonly startUrl?: string | undefined
+  readonly display?: string | undefined
+  readonly icons?: readonly WebManifestIcon[] | undefined
+  readonly source?: string | undefined
+}
+
+export const WEB_MANIFEST_SERVICE = serviceKey<WebManifestInfo>('prunelle.webManifest')

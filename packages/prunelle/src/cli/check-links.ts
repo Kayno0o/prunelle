@@ -187,7 +187,7 @@ async function probeSinglePlugin(
     provide: state.provide, inject: key => inject(key) as never, setData: () => {},
   }
   if (plugin.build !== undefined) await silently(() => plugin.build!(buildCtx))
-  if (plugin.afterPrerender !== undefined) await silently(() => plugin.afterPrerender!({ ...buildCtx, publicFiles: state.emitted }))
+  if (plugin.afterPrerender !== undefined) await silently(() => plugin.afterPrerender!({ ...buildCtx, publicFiles: state.emitted, assets: [] }))
 }
 
 async function probePlugins(

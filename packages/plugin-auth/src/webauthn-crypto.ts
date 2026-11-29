@@ -1,0 +1,284 @@
+// Pure TypeScript + Web Crypto WebAuthn L2 primitives: minimal CBOR decoder,
+// authenticatorData parser, COSE-to-JWK converter (ES256, RS256, EdDSA), and DER ECDSA verification.
+
+import { sha256Bytes, toBase64Url } from './crypto'
+
+const MAX_CBOR_DEPTH = 16
+
+export const COSE_ALG_ES256 = -7
+export const COSE_ALG_RS256 = -257
+export const COSE_ALG_EDDSA = -8
+
+interface CborDecodeResult {
+  value: unknown
+  nextOffset: number
+}
+
+function readCborUint(bytes: Uint8Array, offset: number, ai: number): { value: number, nextOffset: number } {
+  if (ai < 24)
+    return { value: ai, nextOffset: offset }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  if (ai === 24) {
+    if (offset + 1 > bytes.length)
+      throw new Error('prunelle: truncated CBOR uint8')
+    return { value: bytes[offset]!, nextOffset: offset + 1 }
+  }
+  if (ai === 25) {
+    if (offset + 2 > bytes.length)
+      throw new Error('prunelle: truncated CBOR uint16')
+    return { value: view.getUint16(offset, false), nextOffset: offset + 2 }
+  }
+  if (ai === 26) {
+    if (offset + 4 > bytes.length)
+      throw new Error('prunelle: truncated CBOR uint32')
+    return { value: view.getUint32(offset, false), nextOffset: offset + 4 }
+  }
+  if (ai === 27) {
+    if (offset + 8 > bytes.length)
+      throw new Error('prunelle: truncated CBOR uint64')
+    const big = view.getBigUint64(offset, false)
+    if (big > BigInt(Number.MAX_SAFE_INTEGER))
+      throw new Error('prunelle: CBOR integer exceeds safe range')
+    return { value: Number(big), nextOffset: offset + 8 }
+  }
+  throw new Error(`prunelle: unsupported CBOR additional info ${ai}`)
+}
+
+function decodeCborSimple(bytes: Uint8Array, offset: number, ai: number): CborDecodeResult {
+  if (ai === 20)
+    return { value: false, nextOffset: offset }
+  if (ai === 21)
+    return { value: true, nextOffset: offset }
+  if (ai === 22)
+    return { value: null, nextOffset: offset }
+  if (ai === 23)
+    return { value: undefined, nextOffset: offset }
+  if (ai === 25 && offset + 2 <= bytes.length)
+    return { value: 0, nextOffset: offset + 2 }
+  if (ai === 26 && offset + 4 <= bytes.length) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    return { value: view.getFloat32(offset, false), nextOffset: offset + 4 }
+  }
+  if (ai === 27 && offset + 8 <= bytes.length) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    return { value: view.getFloat64(offset, false), nextOffset: offset + 8 }
+  }
+  throw new Error(`prunelle: unsupported CBOR simple value ${ai}`)
+}
+
+export function decodeCbor(bytes: Uint8Array, offset = 0, depth = 0): CborDecodeResult {
+  if (depth > MAX_CBOR_DEPTH)
+    throw new Error('prunelle: CBOR nesting limit exceeded')
+  if (offset >= bytes.length)
+    throw new Error('prunelle: unexpected end of CBOR data')
+
+  const initial = bytes[offset]!
+  const major = initial >>> 5
+  const ai = initial & 0x1F
+  let pos = offset + 1
+
+  if (major === 7)
+    return decodeCborSimple(bytes, pos, ai)
+
+  const arg = readCborUint(bytes, pos, ai)
+  pos = arg.nextOffset
+
+  if (major === 0)
+    return { value: arg.value, nextOffset: pos }
+  if (major === 1)
+    return { value: -1 - arg.value, nextOffset: pos }
+  if (major === 2) {
+    if (pos + arg.value > bytes.length)
+      throw new Error('prunelle: truncated CBOR byte string')
+    return { value: bytes.slice(pos, pos + arg.value), nextOffset: pos + arg.value }
+  }
+  if (major === 3) {
+    if (pos + arg.value > bytes.length)
+      throw new Error('prunelle: truncated CBOR text string')
+    return { value: new TextDecoder().decode(bytes.subarray(pos, pos + arg.value)), nextOffset: pos + arg.value }
+  }
+  if (major === 4) {
+    const arr: unknown[] = []
+    for (let i = 0; i < arg.value; i++) {
+      const item = decodeCbor(bytes, pos, depth + 1)
+      arr.push(item.value)
+      pos = item.nextOffset
+    }
+    return { value: arr, nextOffset: pos }
+  }
+  if (major === 5) {
+    const map = new Map<unknown, unknown>()
+    for (let i = 0; i < arg.value; i++) {
+      const k = decodeCbor(bytes, pos, depth + 1)
+      const v = decodeCbor(bytes, k.nextOffset, depth + 1)
+      map.set(k.value, v.value)
+      pos = v.nextOffset
+    }
+    return { value: map, nextOffset: pos }
+  }
+  if (major === 6)
+    return decodeCbor(bytes, pos, depth + 1)
+  throw new Error(`prunelle: unsupported CBOR major type ${major}`)
+}
+
+export interface ParsedAuthData {
+  rpIdHash: Uint8Array
+  flags: number
+  up: boolean
+  uv: boolean
+  at: boolean
+  signCount: number
+  aaguid?: string | undefined
+  credentialId?: Uint8Array | undefined
+  cosePublicKey?: Map<unknown, unknown> | undefined
+}
+
+function formatAaguid(bytes: Uint8Array): string {
+  const hex = Buffer.from(bytes).toString('hex')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
+}
+
+export function parseAuthenticatorData(authData: Uint8Array): ParsedAuthData {
+  if (authData.length < 37)
+    throw new Error('prunelle: authenticatorData too short')
+  const view = new DataView(authData.buffer, authData.byteOffset, authData.byteLength)
+  const rpIdHash = authData.slice(0, 32)
+  const flags = authData[32]!
+  const up = (flags & 0x01) !== 0
+  const uv = (flags & 0x04) !== 0
+  const at = (flags & 0x40) !== 0
+  const signCount = view.getUint32(33, false)
+
+  if (!at)
+    return { rpIdHash, flags, up, uv, at, signCount }
+
+  if (authData.length < 55)
+    throw new Error('prunelle: attested credential data truncated')
+  const aaguid = formatAaguid(authData.subarray(37, 53))
+  const credIdLen = view.getUint16(53, false)
+  if (credIdLen === 0 || 55 + credIdLen >= authData.length)
+    throw new Error('prunelle: invalid credential ID length')
+  const credentialId = authData.slice(55, 55 + credIdLen)
+  const decoded = decodeCbor(authData, 55 + credIdLen)
+  if (!(decoded.value instanceof Map))
+    throw new Error('prunelle: COSE public key must be a CBOR map')
+
+  return { rpIdHash, flags, up, uv, at, signCount, aaguid, credentialId, cosePublicKey: decoded.value }
+}
+
+export function coseKeyToJwk(cose: Map<unknown, unknown>): { algorithm: number, jwk: JsonWebKey } {
+  const kty = cose.get(1)
+  const alg = cose.get(3)
+
+  if (kty === 2 && alg === COSE_ALG_ES256) {
+    const crv = cose.get(-1)
+    const x = cose.get(-2)
+    const y = cose.get(-3)
+    if (crv !== 1 || !(x instanceof Uint8Array) || !(y instanceof Uint8Array) || x.length !== 32 || y.length !== 32)
+      throw new Error('prunelle: invalid ES256 COSE public key')
+    return {
+      algorithm: COSE_ALG_ES256,
+      jwk: { kty: 'EC', crv: 'P-256', x: toBase64Url(x), y: toBase64Url(y), ext: true },
+    }
+  }
+
+  if (kty === 3 && alg === COSE_ALG_RS256) {
+    const n = cose.get(-1)
+    const e = cose.get(-2)
+    if (!(n instanceof Uint8Array) || !(e instanceof Uint8Array) || n.length === 0 || e.length === 0)
+      throw new Error('prunelle: invalid RS256 COSE public key')
+    return {
+      algorithm: COSE_ALG_RS256,
+      jwk: { kty: 'RSA', n: toBase64Url(n), e: toBase64Url(e), ext: true },
+    }
+  }
+
+  if (kty === 1 && alg === COSE_ALG_EDDSA) {
+    const crv = cose.get(-1)
+    const x = cose.get(-2)
+    if (crv !== 6 || !(x instanceof Uint8Array) || x.length !== 32)
+      throw new Error('prunelle: invalid EdDSA COSE public key')
+    return {
+      algorithm: COSE_ALG_EDDSA,
+      jwk: { kty: 'OKP', crv: 'Ed25519', x: toBase64Url(x), ext: true },
+    }
+  }
+
+  throw new Error(`prunelle: unsupported COSE key algorithm (${String(alg)})`)
+}
+
+function readDerLength(der: Uint8Array, offset: number): { length: number, nextOffset: number } {
+  if (offset >= der.length)
+    throw new Error('prunelle: truncated DER length')
+  const first = der[offset]!
+  if (first < 0x80)
+    return { length: first, nextOffset: offset + 1 }
+  const count = first & 0x7F
+  if (count === 0 || count > 2 || offset + 1 + count > der.length)
+    throw new Error('prunelle: unsupported DER length')
+  let length = 0
+  for (let i = 0; i < count; i++)
+    length = (length << 8) | der[offset + 1 + i]!
+  return { length, nextOffset: offset + 1 + count }
+}
+
+function readDerInteger(der: Uint8Array, offset: number, coordSize: number): { value: Uint8Array, nextOffset: number } {
+  if (offset >= der.length || der[offset] !== 0x02)
+    throw new Error('prunelle: expected DER integer tag')
+  const { length, nextOffset } = readDerLength(der, offset + 1)
+  if (length === 0 || nextOffset + length > der.length)
+    throw new Error('prunelle: truncated DER integer')
+  let slice = der.subarray(nextOffset, nextOffset + length)
+  if (slice[0] === 0x00 && slice.length > 1)
+    slice = slice.subarray(1)
+  if (slice.length > coordSize)
+    throw new Error('prunelle: DER integer exceeds coordinate size')
+  const out = new Uint8Array(coordSize)
+  out.set(slice, coordSize - slice.length)
+  return { value: out, nextOffset: nextOffset + length }
+}
+
+export function derToRawEcdsa(der: Uint8Array, coordSize = 32): Uint8Array {
+  if (der.length < 8 || der[0] !== 0x30)
+    throw new Error('prunelle: invalid DER ECDSA signature')
+  const seq = readDerLength(der, 1)
+  if (seq.nextOffset + seq.length !== der.length)
+    throw new Error('prunelle: DER ECDSA sequence length mismatch')
+  const r = readDerInteger(der, seq.nextOffset, coordSize)
+  const s = readDerInteger(der, r.nextOffset, coordSize)
+  if (s.nextOffset !== der.length)
+    throw new Error('prunelle: trailing bytes in DER ECDSA signature')
+  const raw = new Uint8Array(coordSize * 2)
+  raw.set(r.value, 0)
+  raw.set(s.value, coordSize)
+  return raw
+}
+
+export async function verifyWebAuthnSignature(
+  publicKeyJwkJson: string,
+  algorithm: number,
+  signature: Uint8Array,
+  authenticatorData: Uint8Array,
+  clientDataJsonBytes: Uint8Array,
+): Promise<boolean> {
+  const jwk = JSON.parse(publicKeyJwkJson) as JsonWebKey
+  const clientHash = sha256Bytes(clientDataJsonBytes)
+  const signedData = new Uint8Array(authenticatorData.length + clientHash.length)
+  signedData.set(authenticatorData, 0)
+  signedData.set(clientHash, authenticatorData.length)
+
+  if (algorithm === COSE_ALG_ES256) {
+    const key = await crypto.subtle.importKey('jwk', jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify'])
+    const rawSig = derToRawEcdsa(signature, 32)
+    return crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, new Uint8Array(rawSig), new Uint8Array(signedData))
+  }
+  if (algorithm === COSE_ALG_RS256) {
+    const key = await crypto.subtle.importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify'])
+    return crypto.subtle.verify({ name: 'RSASSA-PKCS1-v1_5' }, key, new Uint8Array(signature), new Uint8Array(signedData))
+  }
+  if (algorithm === COSE_ALG_EDDSA) {
+    const key = await crypto.subtle.importKey('jwk', jwk, { name: 'Ed25519' }, false, ['verify'])
+    return crypto.subtle.verify({ name: 'Ed25519' }, key, new Uint8Array(signature), new Uint8Array(signedData))
+  }
+  throw new Error(`prunelle: unsupported passkey algorithm ${algorithm}`)
+}

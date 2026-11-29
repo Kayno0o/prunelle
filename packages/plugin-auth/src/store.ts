@@ -1,5 +1,22 @@
 // Clean pluggable AuthStore contract + zero-setup in-memory store for dev & tests.
 
+import type { AuthStoreExt, UserExportExt } from './store-ext'
+import { createMemoryStoreExt } from './store-ext'
+
+export type {
+  AuthStoreExt,
+  Organization,
+  OrgInvitation,
+  OrgMembership,
+  PasskeyRecord,
+  PasskeySummary,
+  RecoveryCodeRecord,
+  TotpRecord,
+  UserExportExt,
+  UserOrgSummary,
+} from './store-ext'
+export { toPasskeySummary } from './store-ext'
+
 export interface AuthUser {
   id: string
   email: string
@@ -42,14 +59,14 @@ export interface VerificationToken {
   expiresAt: number
 }
 
-export interface UserExport<TUser extends AuthUser = AuthUser> {
+export interface UserExport<TUser extends AuthUser = AuthUser> extends UserExportExt {
   user: PublicUser<TUser>
   sessions: AuthSession[]
   oauthAccounts: Array<{ provider: string, providerAccountId: string, createdAt: number }>
   exportedAt: number
 }
 
-export interface AuthStore<TUser extends AuthUser = AuthUser> {
+export interface AuthStore<TUser extends AuthUser = AuthUser> extends AuthStoreExt {
   getUserById(id: string): TUser | undefined | Promise<TUser | undefined>
   getUserByEmail(email: string): TUser | undefined | Promise<TUser | undefined>
   createUser(user: TUser): TUser | Promise<TUser>
@@ -118,6 +135,40 @@ export function isKnownSyncStore(store: object): boolean {
   return syncStores.has(store)
 }
 
+function exportMemoryUser<TUser extends AuthUser>(
+  state: MemoryState<TUser>,
+  ext: ReturnType<typeof createMemoryStoreExt>,
+  userId: string,
+): UserExport<TUser> | null {
+  const cur = state.users.get(userId)
+  if (!cur)
+    return null
+  const now = Date.now()
+  const sessions: AuthSession[] = []
+  for (const [k, s] of state.sessions) {
+    if (s.expiresAt <= now) {
+      state.sessions.delete(k)
+      continue
+    }
+    if (s.userId === userId)
+      sessions.push({ ...s })
+  }
+  sessions.sort((a, b) => b.createdAt - a.createdAt)
+  const oauthAccounts: UserExport['oauthAccounts'] = []
+  for (const a of state.oauth.values()) {
+    if (a.userId === userId)
+      oauthAccounts.push({ provider: a.provider, providerAccountId: a.providerAccountId, createdAt: a.createdAt })
+  }
+  oauthAccounts.sort((a, b) => a.createdAt - b.createdAt)
+  return {
+    user: toPublicUser(cur),
+    sessions,
+    oauthAccounts,
+    ...ext.exportUserExt(userId, cur.email, now),
+    exportedAt: now,
+  }
+}
+
 export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<TUser> {
   const state: MemoryState<TUser> = {
     users: new Map(),
@@ -126,8 +177,10 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
     oauth: new Map(),
     tokens: new Map(),
   }
+  const ext = createMemoryStoreExt()
 
   return markSyncStore(keptInMemory(true, {
+    ...ext.methods,
     getUserById(userId) {
       return state.users.get(userId)
     },
@@ -171,34 +224,10 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
         if (t.userId === userId || (cur && t.email === cur.email))
           state.tokens.delete(k)
       }
+      ext.deleteUserExt(userId, cur?.email)
     },
     exportUser(userId) {
-      const cur = state.users.get(userId)
-      if (!cur)
-        return null
-      const now = Date.now()
-      const sessions: AuthSession[] = []
-      for (const [k, s] of state.sessions) {
-        if (s.expiresAt <= now) {
-          state.sessions.delete(k)
-          continue
-        }
-        if (s.userId === userId)
-          sessions.push({ ...s })
-      }
-      sessions.sort((a, b) => b.createdAt - a.createdAt)
-      const oauthAccounts: UserExport['oauthAccounts'] = []
-      for (const a of state.oauth.values()) {
-        if (a.userId === userId)
-          oauthAccounts.push({ provider: a.provider, providerAccountId: a.providerAccountId, createdAt: a.createdAt })
-      }
-      oauthAccounts.sort((a, b) => a.createdAt - b.createdAt)
-      return {
-        user: toPublicUser(cur),
-        sessions,
-        oauthAccounts,
-        exportedAt: now,
-      }
+      return exportMemoryUser(state, ext, userId)
     },
     getSession(tokenHash) {
       const s = state.sessions.get(tokenHash)
@@ -275,6 +304,7 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
         if (t.expiresAt <= now)
           state.tokens.delete(k)
       }
+      ext.pruneExpiredExt(now)
     },
   }))
 }

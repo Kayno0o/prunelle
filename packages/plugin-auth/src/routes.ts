@@ -1,15 +1,14 @@
 // Auth HTTP routes: /session, /signup, /verify-email, /signin, /signout, /magic-link, /magic-link/verify.
 
-import type { PluginRouteOptions, ServerPluginAPI } from 'prunelle/config'
 import type { RequestContext } from 'prunelle/server'
-import { safeRedirect, wantsJson } from 'prunelle/server'
+import type { AuthRouteRegistrar } from './http'
 import type { CreateUserInput } from './index'
-
-import type { AuthLimits } from './http'
 import type { SessionManager } from './session'
 import type { AuthStore, AuthUser, PublicUser } from './store'
+import type { TotpManager } from './totp'
+import { safeRedirect, wantsJson } from 'prunelle/server'
 import { hashPassword, verifyPassword } from './crypto'
-import { fail, isValidEmail, linkConfirmPage, parseBody, respondAuthError, withNoStore } from './http'
+import { fail, isValidEmail, linkConfirmPage, respondAuthError } from './http'
 import { normalizeEmail, toPublicUser } from './store'
 
 const LINK_PAGES = {
@@ -67,13 +66,11 @@ async function reRegisterUnverified<TUser extends AuthUser>(
 }
 
 export interface AuthRoutesDeps<TUser extends AuthUser = AuthUser> {
-  api: ServerPluginAPI
+  authRoute: AuthRouteRegistrar
   store: AuthStore<TUser>
   sessions: SessionManager<TUser>
-  limitIp: AuthLimits['limitIp']
-  limitEmail: AuthLimits['limitEmail']
-  basePath: string
-  authRouteOpts: PluginRouteOptions
+  totp: TotpManager
+  twoFactorRedirect: string
   minPasswordLength: number
   maxPasswordLength: number
   defaultRedirect: string
@@ -91,13 +88,11 @@ export interface AuthRoutesDeps<TUser extends AuthUser = AuthUser> {
 
 export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: AuthRoutesDeps<TUser>): void {
   const {
-    api,
+    authRoute,
     store,
     sessions,
-    limitEmail,
-    limitIp,
-    basePath,
-    authRouteOpts,
+    totp,
+    twoFactorRedirect,
     minPasswordLength,
     maxPasswordLength,
     defaultRedirect,
@@ -112,34 +107,6 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
     consumeLink,
     sendMagicLink,
   } = deps
-
-  function authRoute(
-    method: 'GET' | 'POST',
-    path: string,
-    routeCfg: { limit?: string, emailLimit?: string, readBody?: boolean },
-    handler: (ctx: RequestContext, body: Record<string, string>) => Response | Promise<Response>,
-  ): void {
-    api.route(method, `${basePath}${path}`, async (ctx) => {
-      if (routeCfg.limit !== undefined) {
-        const limited = limitIp(ctx, routeCfg.limit)
-        if (limited)
-          return withNoStore(limited)
-      }
-      let body: Record<string, string> = {}
-      if (routeCfg.readBody) {
-        const parsed = await parseBody(ctx)
-        if (parsed instanceof Response)
-          return withNoStore(parsed)
-        body = parsed
-      }
-      if (routeCfg.emailLimit !== undefined) {
-        const limited = limitEmail(ctx, routeCfg.emailLimit, body.email)
-        if (limited)
-          return withNoStore(limited)
-      }
-      return withNoStore(await handler(ctx, body))
-    }, method === 'POST' ? authRouteOpts : undefined)
-  }
 
   // GET on a mailed link: the token stays unused until the page's button posts it, and the POST checks the redirect.
   function confirmLinkRoute(kind: 'magic-link' | 'verify-email', path: string, limit: string): void {
@@ -279,6 +246,15 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
     if (requireEmailVerification && !userRecord.emailVerified)
       return respondAuthError(ctx, 403, 'Email not verified')
 
+    const twoFactorMethods = await totp.getTwoFactorMethods(userRecord.id)
+    if (twoFactorMethods.length > 0) {
+      totp.issuePendingCookie(ctx, userRecord.id, redirectTarget, twoFactorMethods)
+      if (wantsJson(ctx.request))
+        return ctx.json({ ok: true, twoFactorRequired: true, methods: twoFactorMethods, userId: userRecord.id }, { status: 200 })
+      const sep = twoFactorRedirect.includes('?') ? '&' : '?'
+      return ctx.redirect(`${twoFactorRedirect}${sep}next=${encodeURIComponent(redirectTarget)}`, 303)
+    }
+
     const pub = toPublicUser(userRecord)
     await sessions.createSessionForUser(userRecord.id, ctx, pub)
 
@@ -288,6 +264,7 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
   })
 
   authRoute('POST', '/signout', {}, async (ctx) => {
+    totp.clearPendingCookie(ctx)
     await sessions.signOut(ctx)
     if (wantsJson(ctx.request))
       return ctx.json({ ok: true })

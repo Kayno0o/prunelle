@@ -2,11 +2,11 @@
 // Built strictly on the public PrunellePlugin API (server, build, transformHtml).
 
 import type { Html } from 'prunelle'
-import type { ActiveI18nConfig, BuildPluginContext, DocumentHeadContext, FinalizeBuildContext, PrunellePlugin, ServerPluginAPI } from 'prunelle/config'
+import type { ActiveI18nConfig, BuildPluginContext, DocumentHeadContext, FinalizeBuildContext, PrunellePlugin, ServerPluginAPI, WebManifestIcon, WebManifestInfo } from 'prunelle/config'
 import type { RequestContext } from 'prunelle/server'
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, extname, join, resolve } from 'node:path'
-import { definePlugin, I18N_CONFIG_SERVICE } from 'prunelle/config'
+import { definePlugin, I18N_CONFIG_SERVICE, WEB_MANIFEST_SERVICE } from 'prunelle/config'
 import { escAttr, escJson, raw } from 'prunelle/server'
 import { checkSeo } from './check'
 
@@ -28,6 +28,7 @@ export interface ManifestOptions {
   backgroundColor?: string | undefined
   display?: 'standalone' | 'minimal-ui' | 'fullscreen' | 'browser' | undefined
   startUrl?: string | undefined
+  icons?: WebManifestIcon[] | undefined
 }
 
 export type RedirectTarget = string | { to: string, status?: 301 | 302 | 307 | 308 | undefined }
@@ -197,7 +198,7 @@ function readPngSize(bytes: Uint8Array): { width: number, height: number } | und
   return width > 0 && height > 0 ? { width, height } : undefined
 }
 
-function emitFavicons(ctx: BuildPluginContext, favicon: string | string[]): void {
+function emitFavicons(ctx: BuildPluginContext, favicon: string | string[]): WebManifestIcon[] {
   const favicons = Array.isArray(favicon) ? favicon : [favicon]
   const resolved: Array<{ abs: string, ext: string, bytes: Uint8Array }> = []
   const extCounts = new Map<string, number>()
@@ -212,6 +213,7 @@ function emitFavicons(ctx: BuildPluginContext, favicon: string | string[]): void
   }
 
   const usedNames = new Set<string>()
+  const manifestIcons: WebManifestIcon[] = []
   for (const item of resolved) {
     const size = item.ext === '.png' ? readPngSize(item.bytes) : undefined
     let outName: string
@@ -236,29 +238,74 @@ function emitFavicons(ctx: BuildPluginContext, favicon: string | string[]): void
     const type = item.ext === '.svg' ? 'image/svg+xml' : item.ext === '.png' ? 'image/png' : 'image/x-icon'
     const sizesAttr = size !== undefined ? ` sizes="${size.width}x${size.height}"` : ''
     ctx.addHead(`<link rel="icon" href="${escAttr(href)}" type="${type}"${sizesAttr}>`)
+    if (item.ext === '.svg')
+      manifestIcons.push({ src: href, sizes: 'any', type })
+    else if (size !== undefined)
+      manifestIcons.push({ src: href, sizes: `${size.width}x${size.height}`, type })
+  }
+  return manifestIcons
+}
+
+function deriveFaviconIconsForCheck(root: string, favicon: string | string[] | undefined): WebManifestIcon[] {
+  if (favicon === undefined)
+    return []
+  const favicons = Array.isArray(favicon) ? favicon : [favicon]
+  const icons: WebManifestIcon[] = []
+  for (const fav of favicons) {
+    const abs = resolveFileOrPkg(root, fav)
+    if (abs === undefined)
+      continue
+    const ext = extname(abs).toLowerCase()
+    if (ext === '.svg') {
+      icons.push({ src: `/${basename(abs)}`, sizes: 'any', type: 'image/svg+xml' })
+    }
+    else if (ext === '.png') {
+      const size = readPngSize(new Uint8Array(readFileSync(abs)))
+      if (size !== undefined)
+        icons.push({ src: `/${basename(abs)}`, sizes: `${size.width}x${size.height}`, type: 'image/png' })
+    }
+  }
+  return icons
+}
+
+function buildManifestInfo(options: SeoPluginOptions, derivedIcons: readonly WebManifestIcon[]): WebManifestInfo | undefined {
+  const m = options.manifest
+  if (m === undefined)
+    return undefined
+  const icons = m.icons ?? (derivedIcons.length > 0 ? derivedIcons : undefined)
+  return {
+    name: m.name ?? options.name ?? '',
+    shortName: m.shortName ?? m.name ?? options.name ?? '',
+    startUrl: m.startUrl ?? '/',
+    display: m.display ?? 'standalone',
+    ...(icons !== undefined ? { icons } : {}),
+    source: '@prunellejs/seo',
   }
 }
 
-function emitManifest(ctx: BuildPluginContext, options: SeoPluginOptions): void {
+function emitManifest(ctx: BuildPluginContext, options: SeoPluginOptions, faviconIcons: readonly WebManifestIcon[]): void {
   const m = options.manifest
   if (m === undefined)
     return
+  const info = buildManifestInfo(options, faviconIcons)!
   const defaultDesc = typeof options.description === 'string'
     ? options.description
     : (options.description ? Object.values(options.description)[0] : undefined)
   const body = JSON.stringify({
-    name: m.name ?? options.name ?? '',
-    short_name: m.shortName ?? m.name ?? options.name ?? '',
+    name: info.name,
+    short_name: info.shortName,
     description: m.description ?? defaultDesc,
-    start_url: m.startUrl ?? '/',
-    display: m.display ?? 'standalone',
+    start_url: info.startUrl,
+    display: info.display,
     theme_color: m.themeColor,
     background_color: m.backgroundColor,
+    ...(info.icons !== undefined && info.icons.length > 0 ? { icons: info.icons } : {}),
   }, null, 2)
   const href = ctx.emitPublic('manifest.webmanifest', body)
   ctx.addHead(`<link rel="manifest" href="${escAttr(href)}">`)
   if (m.themeColor)
     ctx.addHead(`<meta name="theme-color" content="${escAttr(m.themeColor)}">`)
+  ctx.provide(WEB_MANIFEST_SERVICE, info)
 }
 
 function emitFonts(ctx: BuildPluginContext, fonts: FontEntry[]): void {
@@ -473,6 +520,9 @@ export function seo(options: SeoPluginOptions = {}): PrunellePlugin {
 
     check(ctx) {
       checkSeo(ctx, options, activeSite)
+      const manifestInfo = buildManifestInfo(options, options.manifest?.icons ? [] : deriveFaviconIconsForCheck(ctx.root, options.favicon))
+      if (manifestInfo !== undefined)
+        ctx.provide?.(WEB_MANIFEST_SERVICE, manifestInfo)
     },
 
     onError({ request }) {
@@ -513,9 +563,8 @@ export function seo(options: SeoPluginOptions = {}): PrunellePlugin {
         for (const schema of options.jsonLd)
           ctx.addHead(serializeJsonLd(schema))
       }
-      if (options.favicon)
-        emitFavicons(ctx, options.favicon)
-      emitManifest(ctx, options)
+      const faviconIcons = options.favicon ? emitFavicons(ctx, options.favicon) : []
+      emitManifest(ctx, options, faviconIcons)
       if (options.fonts && options.fonts.length > 0)
         emitFonts(ctx, options.fonts)
     },

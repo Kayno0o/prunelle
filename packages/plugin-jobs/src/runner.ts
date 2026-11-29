@@ -1,0 +1,424 @@
+// Server-scoped job worker runner, cron tick executor, deterministic drain(), and graceful shutdown for @prunellejs/jobs.
+
+import type { JobsEnqueueOptions, JobsQueueOptions, JobsService } from 'prunelle/config'
+import type { StandardSchemaV1 } from 'prunelle/server'
+import type { ParsedCron } from './cron'
+import type { ClaimedJob, JobsStore } from './store'
+import type {
+  BackoffStrategy,
+  DrainOptions,
+  EnqueueOptions,
+  EnqueueResult,
+  JobContext,
+  JobErrorInfo,
+  JobHandler,
+  JobListFilter,
+  JobRecord,
+  JobStats,
+  ScheduleContext,
+  ScheduleHandler,
+} from './types'
+import { formatSchemaIssues, validateSchema } from 'prunelle/server'
+import { floorToMinute, matchesCron } from './cron'
+import { computeBackoffDelay, JobValidationError, normalizeAttempts, normalizeBackoff, parseDuration } from './types'
+
+export interface RegisteredQueue {
+  readonly name: string
+  readonly handler: JobHandler<unknown>
+  readonly attempts: number
+  readonly backoff: BackoffStrategy
+  readonly schema?: StandardSchemaV1 | undefined
+}
+
+export interface RegisteredSchedule {
+  readonly name: string
+  readonly cron: string
+  readonly parsed: ParsedCron
+  readonly handler: ScheduleHandler
+  readonly timeZone: string
+}
+
+export interface JobsRuntimeConfig {
+  readonly store: JobsStore
+  readonly handleQueues: ReadonlyMap<string, RegisteredQueue>
+  readonly handleSchedules: ReadonlyMap<string, RegisteredSchedule>
+  readonly pollIntervalMs: number
+  readonly scheduleIntervalMs: number
+  readonly concurrency: number
+  readonly leaseMs: number
+  readonly shutdownTimeoutMs: number
+  readonly defaultAttempts: number
+  readonly defaultBackoff: BackoffStrategy
+  readonly backoffBaseMs: number
+  readonly maxBackoffMs: number
+  readonly now: () => number
+  readonly onError?: ((info: JobErrorInfo) => void) | undefined
+}
+
+export interface JobsRuntime {
+  readonly workerId: string
+  readonly store: JobsStore
+  readonly service: JobsService
+  start(): void
+  enqueue<T = unknown>(name: string, data: T, options?: EnqueueOptions): Promise<EnqueueResult>
+  drain(options?: DrainOptions): Promise<number>
+  runDueSchedules(overrideNow?: number): Promise<number>
+  get<T = unknown>(id: string): JobRecord<T> | undefined
+  list<T = unknown>(filter?: JobListFilter): JobRecord<T>[]
+  stats(): JobStats
+  healthCheck(): { ok: boolean, message: string }
+  shutdown(): Promise<void>
+}
+
+interface RuntimeState {
+  readonly cfg: JobsRuntimeConfig
+  readonly workerId: string
+  readonly localQueues: Map<string, RegisteredQueue>
+  readonly inFlight: Set<Promise<void>>
+  readonly abortController: AbortController
+  activeJobs: number
+  started: boolean
+  stopping: boolean
+  releasedOnShutdown: boolean
+  shutdownPromise: Promise<void> | undefined
+  pollTimer: ReturnType<typeof setInterval> | undefined
+  scheduleTimer: ReturnType<typeof setInterval> | undefined
+}
+
+function errorToMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
+function unrefTimer(timer: ReturnType<typeof setInterval> | ReturnType<typeof setTimeout>): void {
+  if (typeof timer === 'object' && timer !== null && 'unref' in timer && typeof timer.unref === 'function')
+    timer.unref()
+}
+
+function getQueue(state: RuntimeState, name: string): RegisteredQueue | undefined {
+  return state.localQueues.get(name) ?? state.cfg.handleQueues.get(name)
+}
+
+function registeredQueueNames(state: RuntimeState): string[] {
+  if (state.localQueues.size === 0)
+    return [...state.cfg.handleQueues.keys()]
+  const names = new Set<string>(state.cfg.handleQueues.keys())
+  for (const name of state.localQueues.keys())
+    names.add(name)
+  return [...names]
+}
+
+function reportError(state: RuntimeState, info: JobErrorInfo): void {
+  try {
+    state.cfg.onError?.(info)
+  }
+  catch (hookErr) {
+    console.error('@prunellejs/jobs: onError hook threw:', hookErr)
+  }
+}
+
+async function validatePayload(queueName: string, schema: StandardSchemaV1, data: unknown): Promise<unknown> {
+  const result = await validateSchema(schema, data)
+  if (!result.ok)
+    throw new JobValidationError(queueName, formatSchemaIssues(result.issues), result.issues, result.fieldErrors)
+  return result.value
+}
+
+async function executeClaimedJob(state: RuntimeState, job: ClaimedJob, nowFn: () => number): Promise<void> {
+  const { cfg, workerId } = state
+  const def = getQueue(state, job.queue)
+  if (def === undefined) {
+    if (!state.releasedOnShutdown && !cfg.store.isClosed())
+      cfg.store.failJob(job.id, workerId, `No handler registered for queue "${job.queue}"`, nowFn())
+    return
+  }
+
+  let input: unknown
+  try {
+    const parsed: unknown = JSON.parse(job.payload)
+    input = def.schema !== undefined ? await validatePayload(job.queue, def.schema, parsed) : parsed
+  }
+  catch (err) {
+    reportError(state, { kind: 'job', name: job.queue, id: job.id, attempt: job.attempts, maxAttempts: job.maxAttempts, error: err })
+    if (!state.releasedOnShutdown && !cfg.store.isClosed())
+      cfg.store.failJob(job.id, workerId, errorToMessage(err), nowFn())
+    return
+  }
+
+  const ctx: JobContext = {
+    id: job.id,
+    queue: job.queue,
+    attempt: job.attempts,
+    maxAttempts: job.maxAttempts,
+    ...(job.key !== undefined ? { key: job.key } : {}),
+    signal: state.abortController.signal,
+  }
+
+  try {
+    await def.handler(input, ctx)
+    if (!state.releasedOnShutdown && !cfg.store.isClosed())
+      cfg.store.completeJob(job.id, workerId, nowFn())
+  }
+  catch (err) {
+    const msg = errorToMessage(err)
+    reportError(state, { kind: 'job', name: job.queue, id: job.id, attempt: job.attempts, maxAttempts: job.maxAttempts, error: err })
+    if (state.releasedOnShutdown || cfg.store.isClosed())
+      return
+    if (job.attempts < job.maxAttempts) {
+      const delayMs = computeBackoffDelay(def.backoff, job.attempts, cfg.backoffBaseMs, cfg.maxBackoffMs)
+      const now = nowFn()
+      cfg.store.rescheduleJob(job.id, workerId, now + delayMs, msg, now)
+    }
+    else {
+      cfg.store.failJob(job.id, workerId, msg, nowFn())
+    }
+  }
+}
+
+function pollAvailableJobs(state: RuntimeState): void {
+  const { cfg, workerId } = state
+  if (state.stopping || cfg.store.isClosed())
+    return
+  const queues = registeredQueueNames(state)
+  if (queues.length === 0)
+    return
+
+  while (!state.stopping && !cfg.store.isClosed() && state.activeJobs < cfg.concurrency) {
+    const claimed = cfg.store.claimNext({
+      queues,
+      workerId,
+      now: cfg.now(),
+      leaseMs: cfg.leaseMs,
+      includeDelayed: false,
+      resolveMaxAttempts: (queue, currentMax) => getQueue(state, queue)?.attempts ?? currentMax,
+    })
+    if (claimed === undefined)
+      break
+    state.activeJobs++
+    const task = executeClaimedJob(state, claimed, cfg.now).finally(() => {
+      state.activeJobs--
+      state.inFlight.delete(task)
+      if (state.started && !state.stopping && !cfg.store.isClosed())
+        queueMicrotask(() => pollAvailableJobs(state))
+    })
+    state.inFlight.add(task)
+  }
+}
+
+async function runSingleSchedule(state: RuntimeState, schedule: RegisteredSchedule, tickMs: number): Promise<void> {
+  const ctx: ScheduleContext = {
+    name: schedule.name,
+    scheduledAt: new Date(tickMs),
+    tickMs,
+    timeZone: schedule.timeZone,
+    signal: state.abortController.signal,
+  }
+  try {
+    await schedule.handler(ctx)
+    if (!state.releasedOnShutdown && !state.cfg.store.isClosed())
+      state.cfg.store.finishScheduleTick(schedule.name, tickMs, 'completed', undefined, state.cfg.now())
+  }
+  catch (err) {
+    reportError(state, { kind: 'schedule', name: schedule.name, error: err })
+    if (!state.releasedOnShutdown && !state.cfg.store.isClosed())
+      state.cfg.store.finishScheduleTick(schedule.name, tickMs, 'failed', errorToMessage(err), state.cfg.now())
+  }
+}
+
+async function executeDueSchedules(state: RuntimeState, overrideNow?: number): Promise<number> {
+  const { cfg, workerId } = state
+  if (state.stopping || cfg.store.isClosed() || cfg.handleSchedules.size === 0)
+    return 0
+  const now = overrideNow ?? cfg.now()
+  const tickMs = floorToMinute(now)
+  const triggered: Promise<void>[] = []
+
+  for (const schedule of cfg.handleSchedules.values()) {
+    if (state.stopping || cfg.store.isClosed())
+      break
+    if (!matchesCron(schedule.parsed, tickMs, schedule.timeZone))
+      continue
+    if (!cfg.store.claimScheduleTick(schedule.name, tickMs, workerId, now))
+      continue
+    const task = runSingleSchedule(state, schedule, tickMs).finally(() => {
+      state.inFlight.delete(task)
+    })
+    state.inFlight.add(task)
+    triggered.push(task)
+  }
+
+  if (triggered.length > 0)
+    await Promise.allSettled(triggered)
+  return triggered.length
+}
+
+async function waitForInFlight(state: RuntimeState): Promise<boolean> {
+  if (state.inFlight.size === 0)
+    return true
+  if (state.cfg.shutdownTimeoutMs <= 0)
+    return false
+  let timedOut = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeoutPromise = new Promise<void>((resolve) => {
+    timer = setTimeout(() => {
+      timedOut = true
+      resolve()
+    }, state.cfg.shutdownTimeoutMs)
+    unrefTimer(timer)
+  })
+  await Promise.race([Promise.allSettled([...state.inFlight]), timeoutPromise])
+  if (timer !== undefined)
+    clearTimeout(timer)
+  return !timedOut && state.inFlight.size === 0
+}
+
+export function createJobsRuntime(cfg: JobsRuntimeConfig): JobsRuntime {
+  const state: RuntimeState = {
+    cfg,
+    workerId: crypto.randomUUID(),
+    localQueues: new Map(),
+    inFlight: new Set(),
+    abortController: new AbortController(),
+    activeJobs: 0,
+    started: false,
+    stopping: false,
+    releasedOnShutdown: false,
+    shutdownPromise: undefined,
+    pollTimer: undefined,
+    scheduleTimer: undefined,
+  }
+
+  async function enqueue<T = unknown>(name: string, data: T, options?: EnqueueOptions): Promise<EnqueueResult> {
+    if (cfg.store.isClosed())
+      throw new Error(`@prunellejs/jobs: cannot enqueue("${name}") after the jobs store has been closed.`)
+    const delayMs = parseDuration(options?.delay)
+    const def = getQueue(state, name)
+    if (def?.schema !== undefined)
+      await validatePayload(name, def.schema, data)
+
+    const now = cfg.now()
+    const runAt = now + delayMs
+    const result = cfg.store.enqueue({
+      id: crypto.randomUUID(),
+      queue: name,
+      payload: JSON.stringify(data === undefined ? null : data),
+      key: options?.key,
+      maxAttempts: def?.attempts ?? cfg.defaultAttempts,
+      runAt,
+      now,
+    })
+
+    if (state.started && !state.stopping && !result.deduplicated && runAt <= now)
+      queueMicrotask(() => pollAvailableJobs(state))
+    return result
+  }
+
+  async function drain(options?: DrainOptions): Promise<number> {
+    if (cfg.store.isClosed())
+      return 0
+    const includeDelayed = options?.includeDelayed === true
+    const maxJobs = options?.maxJobs ?? Number.POSITIVE_INFINITY
+    const nowFn = options?.now !== undefined ? () => options.now! : cfg.now
+    let executed = 0
+
+    while (executed < maxJobs && !state.stopping && !cfg.store.isClosed()) {
+      const queues = registeredQueueNames(state)
+      if (queues.length === 0)
+        break
+      const claimed = cfg.store.claimNext({
+        queues,
+        workerId: state.workerId,
+        now: nowFn(),
+        leaseMs: cfg.leaseMs,
+        includeDelayed,
+        resolveMaxAttempts: (queue, currentMax) => getQueue(state, queue)?.attempts ?? currentMax,
+      })
+      if (claimed === undefined)
+        break
+      const task = executeClaimedJob(state, claimed, nowFn).finally(() => {
+        state.inFlight.delete(task)
+      })
+      state.inFlight.add(task)
+      await task
+      executed++
+    }
+    return executed
+  }
+
+  function start(): void {
+    if (state.started || state.stopping || cfg.store.isClosed())
+      return
+    state.started = true
+    state.pollTimer = setInterval(() => pollAvailableJobs(state), cfg.pollIntervalMs)
+    unrefTimer(state.pollTimer)
+    state.scheduleTimer = setInterval(() => {
+      void executeDueSchedules(state)
+    }, cfg.scheduleIntervalMs)
+    unrefTimer(state.scheduleTimer)
+    queueMicrotask(() => {
+      pollAvailableJobs(state)
+      void executeDueSchedules(state)
+    })
+  }
+
+  function shutdown(): Promise<void> {
+    if (state.shutdownPromise !== undefined)
+      return state.shutdownPromise
+    state.stopping = true
+    state.started = false
+    if (state.pollTimer !== undefined) {
+      clearInterval(state.pollTimer)
+      state.pollTimer = undefined
+    }
+    if (state.scheduleTimer !== undefined) {
+      clearInterval(state.scheduleTimer)
+      state.scheduleTimer = undefined
+    }
+
+    state.shutdownPromise = (async () => {
+      if (!(await waitForInFlight(state))) {
+        state.releasedOnShutdown = true
+        state.abortController.abort(new Error('@prunellejs/jobs: shutdown timeout exceeded'))
+      }
+      if (!cfg.store.isClosed()) {
+        cfg.store.releaseOwnerJobs(state.workerId, cfg.now())
+        cfg.store.close()
+      }
+    })()
+    return state.shutdownPromise
+  }
+
+  const service: JobsService = {
+    queue<T = unknown>(name: string, handler: (data: T) => void | Promise<void>, options?: JobsQueueOptions) {
+      state.localQueues.set(name, {
+        name,
+        handler: handler as JobHandler<unknown>,
+        attempts: normalizeAttempts(options?.attempts, cfg.defaultAttempts),
+        backoff: normalizeBackoff(options?.backoff, cfg.defaultBackoff),
+      })
+    },
+    async enqueue<T = unknown>(name: string, data: T, options?: JobsEnqueueOptions) {
+      await enqueue(name, data, options)
+    },
+    drain: options => drain(options),
+  }
+
+  return {
+    workerId: state.workerId,
+    store: cfg.store,
+    service,
+    start,
+    enqueue,
+    drain,
+    runDueSchedules: overrideNow => executeDueSchedules(state, overrideNow),
+    get: <T = unknown>(id: string) => cfg.store.getJob<T>(id),
+    list: <T = unknown>(filter?: JobListFilter) => cfg.store.listJobs<T>(filter),
+    stats: () => cfg.store.stats(),
+    healthCheck() {
+      if (!cfg.store.ping())
+        return { ok: false, message: 'jobs store is closed or unreachable' }
+      const s = cfg.store.stats()
+      return { ok: true, message: `pending=${s.pending} running=${s.running} failed=${s.failed}` }
+    },
+    shutdown,
+  }
+}

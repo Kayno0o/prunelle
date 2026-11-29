@@ -1,0 +1,210 @@
+// HTTP routes for WebAuthn passkeys: registration, passwordless login, 2FA verification, listing, and deletion.
+
+import type { RequestContext } from 'prunelle/server'
+import type { AuthRouteRegistrar } from './http'
+import type { AssertionVerifyInput, PasskeyError, PasskeyManager, RegisterVerifyInput } from './passkeys'
+import type { SessionManager } from './session'
+import type { AuthStore, AuthUser } from './store'
+import type { TotpManager } from './totp'
+import { safeRedirect, wantsJson } from 'prunelle/server'
+import { fail, parseJsonBody } from './http'
+import { toPublicUser } from './store'
+
+export interface PasskeyRoutesDeps<TUser extends AuthUser = AuthUser> {
+  authRoute: AuthRouteRegistrar
+  store: AuthStore<TUser>
+  sessions: SessionManager<TUser>
+  passkeys: PasskeyManager
+  totp: TotpManager
+  defaultRedirect: string
+  requireEmailVerification: boolean
+}
+
+function respondPasskeyErr(ctx: RequestContext, err: unknown): Response {
+  const pe = err as Partial<PasskeyError>
+  const status = typeof pe?.status === 'number' ? pe.status : 400
+  const message = err instanceof Error ? err.message : 'Passkey verification failed'
+  return fail(ctx, status, message)
+}
+
+function asRegisterInput(body: Record<string, unknown>): RegisterVerifyInput | undefined {
+  const resp = body.response
+  if (resp === null || typeof resp !== 'object' || Array.isArray(resp))
+    return undefined
+  const r = resp as Record<string, unknown>
+  if (typeof r.clientDataJSON !== 'string' || typeof r.attestationObject !== 'string')
+    return undefined
+  const transports = Array.isArray(r.transports) ? r.transports.filter((t): t is string => typeof t === 'string') : undefined
+  return {
+    ...(typeof body.id === 'string' ? { id: body.id } : {}),
+    ...(typeof body.rawId === 'string' ? { rawId: body.rawId } : {}),
+    ...(typeof body.name === 'string' ? { name: body.name } : {}),
+    response: {
+      clientDataJSON: r.clientDataJSON,
+      attestationObject: r.attestationObject,
+      ...(transports !== undefined ? { transports } : {}),
+    },
+  }
+}
+
+function asAssertionInput(body: Record<string, unknown>): AssertionVerifyInput | undefined {
+  const resp = body.response
+  if (resp === null || typeof resp !== 'object' || Array.isArray(resp))
+    return undefined
+  const r = resp as Record<string, unknown>
+  if (typeof r.clientDataJSON !== 'string' || typeof r.authenticatorData !== 'string' || typeof r.signature !== 'string')
+    return undefined
+  return {
+    ...(typeof body.id === 'string' ? { id: body.id } : {}),
+    ...(typeof body.rawId === 'string' ? { rawId: body.rawId } : {}),
+    response: {
+      clientDataJSON: r.clientDataJSON,
+      authenticatorData: r.authenticatorData,
+      signature: r.signature,
+      ...(typeof r.userHandle === 'string' ? { userHandle: r.userHandle } : {}),
+    },
+  }
+}
+
+export function registerPasskeyRoutes<TUser extends AuthUser = AuthUser>(deps: PasskeyRoutesDeps<TUser>): void {
+  const { authRoute, store, sessions, passkeys, totp, defaultRedirect, requireEmailVerification } = deps
+
+  authRoute('POST', '/passkeys/register/options', { limit: 'passkey-reg' }, async (ctx) => {
+    const resolved = await sessions.resolve(ctx)
+    if (!resolved)
+      return fail(ctx, 401, 'Authentication required')
+    try {
+      const options = await passkeys.createRegisterOptions(ctx, resolved.user)
+      return ctx.json({ ok: true, options }, { status: 200 })
+    }
+    catch (err) {
+      return respondPasskeyErr(ctx, err)
+    }
+  })
+
+  authRoute('POST', '/passkeys/register/verify', { limit: 'passkey-reg' }, async (ctx) => {
+    const resolved = await sessions.resolve(ctx)
+    if (!resolved)
+      return fail(ctx, 401, 'Authentication required')
+    const raw = await parseJsonBody(ctx)
+    if (raw instanceof Response)
+      return raw
+    const input = asRegisterInput(raw)
+    if (!input)
+      return fail(ctx, 400, 'Invalid passkey registration payload')
+    try {
+      const passkey = await passkeys.verifyRegistration(ctx, resolved.user.id, input)
+      return ctx.json({ ok: true, passkey }, { status: 201 })
+    }
+    catch (err) {
+      return respondPasskeyErr(ctx, err)
+    }
+  })
+
+  authRoute('POST', '/passkeys/login/options', { limit: 'passkey-login' }, async (ctx) => {
+    const raw = await parseJsonBody(ctx)
+    if (raw instanceof Response)
+      return raw
+    const email = typeof raw.email === 'string' && raw.email.trim() ? raw.email.trim() : undefined
+    try {
+      const options = await passkeys.createAssertionOptions(ctx, 'login', { email })
+      return ctx.json({ ok: true, options }, { status: 200 })
+    }
+    catch (err) {
+      return respondPasskeyErr(ctx, err)
+    }
+  })
+
+  authRoute('POST', '/passkeys/login/verify', { limit: 'passkey-login' }, async (ctx) => {
+    const raw = await parseJsonBody(ctx)
+    if (raw instanceof Response)
+      return raw
+    const input = asAssertionInput(raw)
+    if (!input)
+      return fail(ctx, 400, 'Invalid passkey assertion payload')
+    try {
+      const { userId } = await passkeys.verifyAssertion(ctx, 'login', input)
+      const userRecord = await sessions.observeAsync(store.getUserById(userId))
+      if (!userRecord)
+        return fail(ctx, 401, 'Unable to resolve user account')
+      if (requireEmailVerification && !userRecord.emailVerified)
+        return fail(ctx, 403, 'Email not verified')
+
+      const pub = toPublicUser(userRecord)
+      await sessions.createSessionForUser(userRecord.id, ctx, pub)
+      const redirect = safeRedirect(typeof raw.redirect === 'string' ? raw.redirect : (typeof raw.next === 'string' ? raw.next : undefined), defaultRedirect)
+      if (wantsJson(ctx.request))
+        return ctx.json({ ok: true, user: pub }, { status: 200 })
+      return ctx.redirect(redirect, 303)
+    }
+    catch (err) {
+      return respondPasskeyErr(ctx, err)
+    }
+  })
+
+  authRoute('POST', '/passkeys/2fa/options', { limit: 'passkey-2fa' }, async (ctx) => {
+    const pending = totp.readPendingCookie(ctx)
+    if (!pending)
+      return fail(ctx, 401, 'Two-factor session expired or invalid')
+    try {
+      const options = await passkeys.createAssertionOptions(ctx, '2fa', { userId: pending.userId })
+      return ctx.json({ ok: true, options }, { status: 200 })
+    }
+    catch (err) {
+      return respondPasskeyErr(ctx, err)
+    }
+  })
+
+  authRoute('POST', '/passkeys/2fa/verify', { limit: 'passkey-2fa' }, async (ctx) => {
+    const pending = totp.readPendingCookie(ctx)
+    if (!pending)
+      return fail(ctx, 401, 'Two-factor session expired or invalid')
+    const raw = await parseJsonBody(ctx)
+    if (raw instanceof Response)
+      return raw
+    const input = asAssertionInput(raw)
+    if (!input)
+      return fail(ctx, 400, 'Invalid passkey assertion payload')
+    try {
+      await passkeys.verifyAssertion(ctx, '2fa', input, pending.userId)
+      const userRecord = await sessions.observeAsync(store.getUserById(pending.userId))
+      if (!userRecord) {
+        totp.clearPendingCookie(ctx)
+        return fail(ctx, 401, 'Unable to resolve user account')
+      }
+      totp.clearPendingCookie(ctx)
+      const pub = toPublicUser(userRecord)
+      await sessions.createSessionForUser(userRecord.id, ctx, pub)
+      const redirect = safeRedirect(typeof raw.redirect === 'string' ? raw.redirect : (typeof raw.next === 'string' ? raw.next : pending.redirect), defaultRedirect)
+      if (wantsJson(ctx.request))
+        return ctx.json({ ok: true, user: pub }, { status: 200 })
+      return ctx.redirect(redirect, 303)
+    }
+    catch (err) {
+      return respondPasskeyErr(ctx, err)
+    }
+  })
+
+  authRoute('GET', '/passkeys', {}, async (ctx) => {
+    const resolved = await sessions.resolve(ctx)
+    if (!resolved)
+      return fail(ctx, 401, 'Authentication required')
+    const list = await passkeys.listPasskeys(resolved.user.id)
+    return ctx.json({ ok: true, passkeys: list }, { status: 200 })
+  })
+
+  authRoute('POST', '/passkeys/delete', { limit: 'passkey-del', readBody: true }, async (ctx, body) => {
+    const resolved = await sessions.resolve(ctx)
+    if (!resolved)
+      return fail(ctx, 401, 'Authentication required')
+    const credentialId = (body.id ?? body.credentialId ?? '').trim()
+    if (!credentialId)
+      return fail(ctx, 400, 'Passkey id is required')
+    const deleted = await passkeys.deletePasskey(resolved.user.id, credentialId)
+    if (!deleted)
+      return fail(ctx, 404, 'Passkey not found')
+    if (wantsJson(ctx.request))
+      return ctx.json({ ok: true }, { status: 200 })
+    return ctx.redirect(safeRedirect(body.redirect ?? body.next, defaultRedirect), 303)
+  })
+}

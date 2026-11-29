@@ -1,0 +1,127 @@
+---
+title: "@prunellejs/files"
+description: Zero-dependency file upload storage on local disk or Bun S3Client with magic-byte sniffing, HMAC signed URLs, traversal hardening, and RGPD erasure.
+section: plugins
+order: 12
+---
+
+`@prunellejs/files` handles file uploads, validated serving, time-limited private downloads, and RGPD prefix deletion with **zero external dependencies** — supporting local disk, Bun's native `Bun.S3Client`, and an in-memory store for tests.
+
+## Setup
+
+`createFiles()` returns a single object that is both the `PrunellePlugin` (registered in `prunelle.config.ts`) and the handle your routes and server actions import:
+
+```ts
+// src/files.ts
+import { createFiles, diskFiles } from '@prunellejs/files'
+
+export const files = createFiles({
+  store: diskFiles('./data/uploads'),
+  allow: ['image/*', 'application/pdf'],
+  maxSize: 5 * 1024 * 1024,
+})
+```
+
+Register `files` in `prunelle.config.ts`:
+
+```ts
+// prunelle.config.ts
+import { defineConfig } from 'prunelle/config'
+import { files } from './src/files'
+
+export default defineConfig({
+  plugins: [files],
+})
+```
+
+| Option | Default | Purpose |
+| :--- | :--- | :--- |
+| `store` | `memoryFiles()` | Storage backend: `diskFiles(dir)`, `s3Files(opts)`, or `memoryFiles()`. |
+| `allowMemoryInProd` | `false` | Opt-in escape hatch; otherwise `requires()` refuses `memoryFiles()` in `NODE_ENV=production`. |
+| `basePath` | `'/files'` | Serving route prefix (`GET /files/*key`). |
+| `secret` | `FILES_SECRET` → `AUTH_SECRET` | HMAC-SHA256 signing key for private `signedUrl()` links. Must be at least **32 UTF-8 bytes** in production (enforced by `requires()`); ephemeral outside production. |
+| `maxSize` | `maxRequestBodySize` or `10 MiB` | Default upload size cap in bytes; exceeded uploads throw `FilesError('FILE_TOO_LARGE', ..., 413)`. |
+| `allow` | `['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif', 'application/pdf']` | Allowed detected MIME types or wildcards (`'image/*'`, `'*/*'`). |
+| `defaultPublic` | `false` | Default visibility when `put()` omits `public` (**private by default**). |
+| `publicCacheControl` | `'public, max-age=31536000, immutable'` | `Cache-Control` header sent on public file responses. |
+| `privateCacheControl` | `'private, no-store'` | `Cache-Control` header sent on signed private file responses. |
+
+<Callout title="Server runtime required" tone="note">
+`prunelle build --static` refuses builds when `@prunellejs/files` is registered because uploads, time-limited signed private URLs, and deletions require a running server.
+</Callout>
+
+## Storage backends
+
+Three backends implement `FileStore`:
+
+- **`diskFiles(dir)`**: Stores object bytes under `<dir>/objects/<key>` and JSON metadata under `<dir>/meta/<key>.json` (metadata files are never served directly and cannot collide with object keys). Every operation enforces `isInside()` plus symlink-chain confinement so a crafted key or symlink can never escape `dir`.
+- **`s3Files(options)`**: Built directly on Bun's native `Bun.S3Client` — works with AWS S3, Cloudflare R2, MinIO, Scaleway, or an injected `client` (`S3ClientLike`) in tests:
+
+```ts
+import { createFiles, s3Files } from '@prunellejs/files'
+
+export const files = createFiles({
+  store: s3Files({
+    bucket: process.env.S3_BUCKET!,
+    region: process.env.S3_REGION ?? 'fr-par',
+    endpoint: process.env.S3_ENDPOINT,
+    accessKeyId: process.env.S3_ACCESS_KEY_ID,
+    secretAccessKey: process.env.S3_SECRET_ACCESS_KEY,
+    prefix: 'uploads',
+  }),
+})
+```
+
+- **`memoryFiles()`**: In-memory store suited for local development and `testApp()` suites. Refused automatically in production via `requires()` unless `allowMemoryInProd: true`.
+
+## Uploading with magic-byte sniffing (`put()`)
+
+`files.put()` accepts `File | Blob | Uint8Array | ArrayBuffer` and never trusts the client's `Content-Type` header or filename extension. It inspects magic bytes (`sniffMime`) to detect PNG, JPEG, GIF, WebP, AVIF, PDF, ZIP, GZIP, MP4, WebM, MP3, OGG, WAV, ICO, SVG, HTML/XML, and plain UTF-8 text:
+
+```ts
+// Inside a server action or API route
+const key = await files.put(uploadedFile, {
+  prefix: `users/${user.id}/avatars`,
+  public: false,
+  maxSize: 2 * 1024 * 1024,
+  allow: ['image/png', 'image/jpeg', 'image/webp', 'image/avif'],
+})
+```
+
+Every upload enforces:
+
+- **Empty-file check**: 0-byte inputs fail with `FilesError` (`400`) unless `allowEmpty: true`.
+- **Size limit**: Inputs larger than `maxSize` fail with `FilesError('FILE_TOO_LARGE', ..., 413)`.
+- **MIME allowlist**: Unrecognized or disallowed magic bytes fail with `FilesError` (`415`).
+- **Traversal defense**: `../`, `..\`, leading `/`, backslashes, NUL/control characters, `.` / `..` segments, and single- or multi-encoded `%2e%2e`, `%252e%252e`, `%2f`, `%5c`, `%00` are rejected everywhere across `put()`, `get()`, `stat()`, `list()`, `delete()`, `deleteWhere()`, and HTTP serving.
+
+Read and inspect stored objects programmatically with `await files.get(key)`, `await files.stat(key)`, and `await files.list(prefix?)`.
+
+## Public URLs, expiring HMAC signed URLs & hardened serving
+
+Files are private by default (`defaultPublic: false`):
+
+- **`files.url(key)`**: Returns `/files/<encodedKey>`. Public files serve directly; requesting a private file without a valid signature returns `403`.
+- **`files.signedUrl(key, ttl)`**: Returns `/files/<encodedKey>?exp=<unix>&sig=<hmac>`, accepting seconds or duration strings (`'30s'`, `'10m'`, `'1h'`, `'7d'`). Signatures are verified in constant time; missing, tampered, or expired links return `403`:
+
+```ts
+const downloadUrl = files.signedUrl(key, '15m')
+```
+
+The mounted `GET ${basePath}/*key` handler automatically sets:
+
+- `Content-Type` from the sniffed MIME type and `X-Content-Type-Options: nosniff`
+- `ETag` and conditional `If-None-Match` (`304 Not Modified`)
+- `Cache-Control` (`private, no-store` for private/signed responses; immutable public cache for public files)
+- **Active-content hardening**: `Content-Disposition: attachment` and `Content-Security-Policy: default-src 'none'; sandbox` whenever serving active formats (`image/svg+xml`, `text/html`, `application/xhtml+xml`, `text/xml`, `application/xml`) so uploaded SVGs or HTML files can never execute scripts on your origin.
+
+## RGPD erasure (`delete()` & `deleteWhere()`)
+
+Store user files under a `users/<userId>` prefix so account deletion wipes every uploaded file cleanly alongside [`@prunellejs/auth`](/docs/plugins/auth):
+
+```ts
+await files.delete(singleKey)                  // Idempotent single-file delete
+await files.deleteWhere(`users/${user.id}`)    // Segment-boundary prefix erasure
+```
+
+`deleteWhere(prefix)` matches on path-segment boundaries only, so deleting `'users/42'` never touches `'users/420'`.

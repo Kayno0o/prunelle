@@ -5,6 +5,7 @@ import type { AuthSession, AuthStore, AuthUser, OAuthAccount, TokenKind, UserExp
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { Database } from 'bun:sqlite'
+import { createSqliteStoreExt } from './sqlite-ext'
 import { keptInMemory, markSyncStore, normalizeEmail, toPublicUser } from './store'
 
 interface UserRow {
@@ -141,6 +142,44 @@ function createSchema(db: Database): void {
   `)
 }
 
+function prepareCoreQueries(db: Database) {
+  return {
+    qUserById: db.query<UserRow, [string]>('SELECT * FROM prunelle_auth_users WHERE id = ?'),
+    qUserByEmail: db.query<UserRow, [string]>('SELECT * FROM prunelle_auth_users WHERE email = ?'),
+    qInsertUser: db.query<null, [string, string, string | null, string | null, string, number, string | null, number, number]>(
+      'INSERT INTO prunelle_auth_users (id, email, name, avatar_url, role, email_verified, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    ),
+    qUpdateUser: db.query<null, [string, string | null, string | null, string, number, string | null, number, string]>(
+      'UPDATE prunelle_auth_users SET email = ?, name = ?, avatar_url = ?, role = ?, email_verified = ?, password_hash = ?, updated_at = ? WHERE id = ?',
+    ),
+    qDelUser: db.query<null, [string]>('DELETE FROM prunelle_auth_users WHERE id = ?'),
+    qGetSession: db.query<SessionRow, [string]>('SELECT * FROM prunelle_auth_sessions WHERE id = ?'),
+    qListUserSessions: db.query<SessionRow, [string, number]>(
+      'SELECT * FROM prunelle_auth_sessions WHERE user_id = ? AND expires_at > ? ORDER BY created_at DESC',
+    ),
+    qInsertSession: db.query<null, [string, string, number, number, string | null, string | null]>(
+      'INSERT INTO prunelle_auth_sessions (id, user_id, expires_at, created_at, user_agent, ip) VALUES (?, ?, ?, ?, ?, ?)',
+    ),
+    qTouchSession: db.query<null, [number, string]>('UPDATE prunelle_auth_sessions SET expires_at = ? WHERE id = ?'),
+    qDelSession: db.query<null, [string]>('DELETE FROM prunelle_auth_sessions WHERE id = ?'),
+    qDelUserSessions: db.query<null, [string]>('DELETE FROM prunelle_auth_sessions WHERE user_id = ?'),
+    qGetOAuth: db.query<OAuthRow, [string, string]>('SELECT * FROM prunelle_auth_oauth WHERE provider = ? AND provider_account_id = ?'),
+    qListUserOAuth: db.query<OAuthRow, [string]>('SELECT * FROM prunelle_auth_oauth WHERE user_id = ? ORDER BY created_at ASC'),
+    qLinkOAuth: db.query<null, [string, string, string, number]>(
+      'INSERT OR REPLACE INTO prunelle_auth_oauth (provider, provider_account_id, user_id, created_at) VALUES (?, ?, ?, ?)',
+    ),
+    qDelUserOAuth: db.query<null, [string]>('DELETE FROM prunelle_auth_oauth WHERE user_id = ?'),
+    qInsertToken: db.query<null, [string, string | null, string, TokenKind, number]>(
+      'INSERT INTO prunelle_auth_tokens (token_hash, user_id, email, kind, expires_at) VALUES (?, ?, ?, ?, ?)',
+    ),
+    qConsumeToken: db.query<TokenRow, [string, TokenKind]>(
+      'DELETE FROM prunelle_auth_tokens WHERE token_hash = ? AND kind = ? RETURNING *',
+    ),
+    qDelUserTokens: db.query<null, [string]>('DELETE FROM prunelle_auth_tokens WHERE user_id = ?'),
+    qDelEmailTokens: db.query<null, [string]>('DELETE FROM prunelle_auth_tokens WHERE email = ?'),
+  }
+}
+
 export function sqliteAuthStore(dbOrPath: string | Database = ':memory:'): AuthStore & { readonly db: Database } {
   const ownsDb = typeof dbOrPath === 'string'
   if (ownsDb && dbOrPath !== ':memory:' && !dbOrPath.startsWith('file:'))
@@ -149,43 +188,14 @@ export function sqliteAuthStore(dbOrPath: string | Database = ':memory:'): AuthS
   let closed = false
 
   createSchema(db)
+  const {
+    qUserById, qUserByEmail, qInsertUser, qUpdateUser, qDelUser,
+    qGetSession, qListUserSessions, qInsertSession, qTouchSession, qDelSession, qDelUserSessions,
+    qGetOAuth, qListUserOAuth, qLinkOAuth, qDelUserOAuth,
+    qInsertToken, qConsumeToken, qDelUserTokens, qDelEmailTokens,
+  } = prepareCoreQueries(db)
 
-  const qUserById = db.query<UserRow, [string]>('SELECT * FROM prunelle_auth_users WHERE id = ?')
-  const qUserByEmail = db.query<UserRow, [string]>('SELECT * FROM prunelle_auth_users WHERE email = ?')
-  const qInsertUser = db.query<null, [string, string, string | null, string | null, string, number, string | null, number, number]>(
-    'INSERT INTO prunelle_auth_users (id, email, name, avatar_url, role, email_verified, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-  )
-  const qUpdateUser = db.query<null, [string, string | null, string | null, string, number, string | null, number, string]>(
-    'UPDATE prunelle_auth_users SET email = ?, name = ?, avatar_url = ?, role = ?, email_verified = ?, password_hash = ?, updated_at = ? WHERE id = ?',
-  )
-  const qDelUser = db.query<null, [string]>('DELETE FROM prunelle_auth_users WHERE id = ?')
-
-  const qGetSession = db.query<SessionRow, [string]>('SELECT * FROM prunelle_auth_sessions WHERE id = ?')
-  const qListUserSessions = db.query<SessionRow, [string, number]>(
-    'SELECT * FROM prunelle_auth_sessions WHERE user_id = ? AND expires_at > ? ORDER BY created_at DESC',
-  )
-  const qInsertSession = db.query<null, [string, string, number, number, string | null, string | null]>(
-    'INSERT INTO prunelle_auth_sessions (id, user_id, expires_at, created_at, user_agent, ip) VALUES (?, ?, ?, ?, ?, ?)',
-  )
-  const qTouchSession = db.query<null, [number, string]>('UPDATE prunelle_auth_sessions SET expires_at = ? WHERE id = ?')
-  const qDelSession = db.query<null, [string]>('DELETE FROM prunelle_auth_sessions WHERE id = ?')
-  const qDelUserSessions = db.query<null, [string]>('DELETE FROM prunelle_auth_sessions WHERE user_id = ?')
-
-  const qGetOAuth = db.query<OAuthRow, [string, string]>('SELECT * FROM prunelle_auth_oauth WHERE provider = ? AND provider_account_id = ?')
-  const qListUserOAuth = db.query<OAuthRow, [string]>('SELECT * FROM prunelle_auth_oauth WHERE user_id = ? ORDER BY created_at ASC')
-  const qLinkOAuth = db.query<null, [string, string, string, number]>(
-    'INSERT OR REPLACE INTO prunelle_auth_oauth (provider, provider_account_id, user_id, created_at) VALUES (?, ?, ?, ?)',
-  )
-  const qDelUserOAuth = db.query<null, [string]>('DELETE FROM prunelle_auth_oauth WHERE user_id = ?')
-
-  const qInsertToken = db.query<null, [string, string | null, string, TokenKind, number]>(
-    'INSERT INTO prunelle_auth_tokens (token_hash, user_id, email, kind, expires_at) VALUES (?, ?, ?, ?, ?)',
-  )
-  const qConsumeToken = db.query<TokenRow, [string, TokenKind]>(
-    'DELETE FROM prunelle_auth_tokens WHERE token_hash = ? AND kind = ? RETURNING *',
-  )
-  const qDelUserTokens = db.query<null, [string]>('DELETE FROM prunelle_auth_tokens WHERE user_id = ?')
-  const qDelEmailTokens = db.query<null, [string]>('DELETE FROM prunelle_auth_tokens WHERE email = ?')
+  const ext = createSqliteStoreExt(db)
 
   const delUserTx = db.transaction((userId: string) => {
     const user = qUserById.get(userId)
@@ -194,6 +204,7 @@ export function sqliteAuthStore(dbOrPath: string | Database = ':memory:'): AuthS
     qDelUserTokens.run(userId)
     if (user)
       qDelEmailTokens.run(user.email)
+    ext.deleteUserExt(userId, user?.email)
     qDelUser.run(userId)
   })
 
@@ -202,6 +213,7 @@ export function sqliteAuthStore(dbOrPath: string | Database = ':memory:'): AuthS
   }
 
   return markSyncStore(keptInMemory(db.filename === ':memory:', {
+    ...ext.methods,
     db,
     close() {
       if (closed)
@@ -214,6 +226,7 @@ export function sqliteAuthStore(dbOrPath: string | Database = ':memory:'): AuthS
       const now = Date.now()
       db.run('DELETE FROM prunelle_auth_sessions WHERE expires_at <= ?', [now])
       db.run('DELETE FROM prunelle_auth_tokens WHERE expires_at <= ?', [now])
+      ext.pruneExpiredExt(now)
     },
     getUserById(id) {
       return rowToUser(qUserById.get(id))
@@ -276,6 +289,7 @@ export function sqliteAuthStore(dbOrPath: string | Database = ':memory:'): AuthS
         user: toPublicUser(user),
         sessions,
         oauthAccounts,
+        ...ext.exportUserExt(userId, user.email, now),
         exportedAt: now,
       }
     },

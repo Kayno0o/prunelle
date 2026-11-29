@@ -1,5 +1,6 @@
 // Request parsing and client-address helpers shared by the auth routes.
 
+import type { PluginRouteOptions, ServerPluginAPI } from 'prunelle/config'
 import type { RateLimiter, RequestContext, TrustProxy } from 'prunelle/server'
 import { getClientIp, readStringFields, wantsJson } from 'prunelle/server'
 import { normalizeEmail } from './store'
@@ -18,11 +19,15 @@ export function respondAuthError(ctx: RequestContext, status: number, error: str
 const ATTR_SPECIALS_RE = /[&"<>]/g
 const ATTR_ENTITIES: Record<string, string> = { '&': '&amp;', '"': '&quot;', '<': '&lt;', '>': '&gt;' }
 
+export function escapeHtml(value: string): string {
+  return value.replace(ATTR_SPECIALS_RE, c => ATTR_ENTITIES[c]!)
+}
+
 /** The page a mailed link opens: one button posting the token back, so a mail scanner's GET leaves the link unused. No script or style, so any CSP lets it through. */
 export function linkConfirmPage(copy: { title: string, button: string }, fields: Record<string, string>): Response {
   let inputs = ''
   for (const [name, value] of Object.entries(fields))
-    inputs += `<input type="hidden" name="${name}" value="${value.replace(ATTR_SPECIALS_RE, c => ATTR_ENTITIES[c]!)}">`
+    inputs += `<input type="hidden" name="${name}" value="${escapeHtml(value)}">`
   const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><meta name="referrer" content="no-referrer"><title>${copy.title}</title></head><body><main><h1>${copy.title}</h1><form method="post">${inputs}<button type="submit">${copy.button}</button></form></main></body></html>`
   return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } })
 }
@@ -47,6 +52,58 @@ export async function parseBody(ctx: RequestContext): Promise<Record<string, str
   }
   catch {
     return fail(ctx, 400, 'Invalid request body')
+  }
+}
+
+export async function parseJsonBody(ctx: RequestContext): Promise<Record<string, unknown> | Response> {
+  try {
+    const raw = await ctx.request.text()
+    if (!raw.trim())
+      return {}
+    const parsed: unknown = JSON.parse(raw)
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed))
+      return fail(ctx, 400, 'Invalid JSON body')
+    return parsed as Record<string, unknown>
+  }
+  catch {
+    return fail(ctx, 400, 'Invalid JSON body')
+  }
+}
+
+export type AuthRouteRegistrar = (
+  method: 'GET' | 'POST',
+  path: string,
+  routeCfg: { limit?: string, emailLimit?: string, readBody?: boolean },
+  handler: (ctx: RequestContext, body: Record<string, string>) => Response | Promise<Response>,
+) => void
+
+export function createAuthRouteRegistrar(
+  api: ServerPluginAPI,
+  basePath: string,
+  authRouteOpts: PluginRouteOptions,
+  limits: AuthLimits,
+): AuthRouteRegistrar {
+  return (method, path, routeCfg, handler) => {
+    api.route(method, `${basePath}${path}`, async (ctx) => {
+      if (routeCfg.limit !== undefined) {
+        const limited = limits.limitIp(ctx, routeCfg.limit)
+        if (limited)
+          return withNoStore(limited)
+      }
+      let body: Record<string, string> = {}
+      if (routeCfg.readBody) {
+        const parsed = await parseBody(ctx)
+        if (parsed instanceof Response)
+          return withNoStore(parsed)
+        body = parsed
+      }
+      if (routeCfg.emailLimit !== undefined) {
+        const limited = limits.limitEmail(ctx, routeCfg.emailLimit, body.email)
+        if (limited)
+          return withNoStore(limited)
+      }
+      return withNoStore(await handler(ctx, body))
+    }, method === 'POST' ? authRouteOpts : undefined)
   }
 }
 

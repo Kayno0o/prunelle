@@ -154,7 +154,7 @@ describe('#3610 prunelle inspect [dir] [--json]', () => {
         {
           name: '@prunellejs/auth',
           enforce: 'pre',
-          providesLocals: ['user', 'session'],
+          providesLocals: ['user', 'session', 'org', 'orgMembership'],
           readsLocals: [],
           commands: [],
         },

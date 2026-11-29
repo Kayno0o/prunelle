@@ -1,0 +1,742 @@
+// Tests for @prunellejs/jobs (#9): durable SQLite queue, dedup keys, retries/backoff,
+// Standard Schema validation, cron + IANA timeZone + multi-process lock, graceful shutdown,
+// @prunellejs/mail integration via JOBS_SERVICE, and drainJobs() in testApp().
+
+import type { SentMail } from '../../plugin-mail/src/index'
+import type { StandardSchemaV1 } from '../src/server/index'
+import { afterAll, describe, expect, it } from 'bun:test'
+import { Database } from 'bun:sqlite'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import {
+  assertValidTimeZone,
+  createJobs,
+  drainJobs,
+  JobValidationError,
+  matchesCron,
+  nextCronTick,
+  parseCron,
+  parseDuration,
+} from '../../plugin-jobs/src/index'
+import { createMailer } from '../../plugin-mail/src/index'
+import { testApp } from '../src/test/index'
+
+const REPO_ROOT = resolve(import.meta.dir, '../../..')
+const tempDirs: string[] = []
+
+function makeTemp(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  tempDirs.push(dir)
+  return dir
+}
+
+function linkWorkspace(dir: string): void {
+  const nm = join(dir, 'node_modules')
+  const scope = join(nm, '@prunellejs')
+  mkdirSync(scope, { recursive: true })
+  symlinkSync(join(REPO_ROOT, 'packages/prunelle'), join(nm, 'prunelle'), 'dir')
+  symlinkSync(join(REPO_ROOT, 'packages/plugin-jobs'), join(scope, 'jobs'), 'dir')
+  symlinkSync(join(REPO_ROOT, 'packages/plugin-mail'), join(scope, 'mail'), 'dir')
+}
+
+afterAll(() => {
+  for (const dir of tempDirs)
+    rmSync(dir, { recursive: true, force: true })
+})
+
+const emailPayloadSchema: StandardSchemaV1<{ email: string, count: number | string }, { email: string, count: number }> = {
+  '~standard': {
+    version: 1,
+    vendor: 'test',
+    validate(value) {
+      if (typeof value !== 'object' || value === null)
+        return { issues: [{ message: 'expected object' }] }
+      const rec = value as Record<string, unknown>
+      if (typeof rec.email !== 'string' || !rec.email.includes('@'))
+        return { issues: [{ message: 'valid email required', path: [{ key: 'email' }] }] }
+      const count = typeof rec.count === 'number' ? rec.count : Number(rec.count)
+      if (!Number.isInteger(count) || count < 1)
+        return { issues: [{ message: 'positive integer count required', path: [{ key: 'count' }] }] }
+      return { value: { email: rec.email.trim().toLowerCase(), count } }
+    },
+  },
+}
+
+describe('@prunellejs/jobs (#9)', () => {
+  describe('duration parsing & delays', () => {
+    it('parses ms and duration strings and rejects invalid delays', () => {
+      expect(parseDuration(undefined)).toBe(0)
+      expect(parseDuration(250)).toBe(250)
+      expect(parseDuration('500ms')).toBe(500)
+      expect(parseDuration('5s')).toBe(5_000)
+      expect(parseDuration('10m')).toBe(600_000)
+      expect(parseDuration('2h')).toBe(7_200_000)
+      expect(parseDuration('1d')).toBe(86_400_000)
+
+      expect(() => parseDuration(-1)).toThrow(RangeError)
+      expect(() => parseDuration(Number.NaN)).toThrow(RangeError)
+      expect(() => parseDuration('5w' as unknown as '5s')).toThrow(RangeError)
+    })
+
+    it('respects delay until due unless includeDelayed: true or now advances', async () => {
+      let clock = 1_700_000_000_000
+      const ran: string[] = []
+      const jobs = createJobs({ now: () => clock })
+      jobs.queue<{ label: string }>('delayed', (data) => {
+        ran.push(data.label)
+      })
+
+      try {
+        await jobs.enqueue('delayed', { label: 'now' })
+        await jobs.enqueue('delayed', { label: 'later-5s' }, { delay: '5s' })
+        await jobs.enqueue('delayed', { label: 'later-10m' }, { delay: '10m' })
+
+        expect(await jobs.drain()).toBe(1)
+        expect(ran).toEqual(['now'])
+
+        clock += 5_000
+        expect(await jobs.drain()).toBe(1)
+        expect(ran).toEqual(['now', 'later-5s'])
+
+        expect(await jobs.drain({ includeDelayed: true })).toBe(1)
+        expect(ran).toEqual(['now', 'later-5s', 'later-10m'])
+      }
+      finally {
+        await jobs.dispose()
+      }
+    })
+  })
+
+  describe('durable SQLite persistence, restarts & stale leases', () => {
+    it('persists queued jobs across restarts on a file SQLite database', async () => {
+      const dir = makeTemp('prunelle-jobs-persist-')
+      const dbPath = join(dir, 'nested/jobs.db')
+
+      const first = createJobs({ db: dbPath })
+      const enqueued = await first.enqueue('emails', { to: 'ada@example.test' })
+      expect(enqueued.deduplicated).toBe(false)
+      expect(first.stats().pending).toBe(1)
+      await first.dispose()
+
+      const processed: Array<{ to: string }> = []
+      const second = createJobs({ db: dbPath })
+      second.queue<{ to: string }>('emails', (data) => {
+        processed.push(data)
+      })
+      try {
+        expect(await second.drain()).toBe(1)
+        expect(processed).toEqual([{ to: 'ada@example.test' }])
+        const rec = second.get<{ to: string }>(enqueued.id)
+        expect(rec?.status).toBe('completed')
+        expect(rec?.attempts).toBe(1)
+        expect(rec?.completedAt).toBeDefined()
+      }
+      finally {
+        await second.dispose()
+      }
+    })
+
+    it('reclaims stale-leased running jobs after a simulated worker crash and dead-letters exhausted leases', async () => {
+      const dir = makeTemp('prunelle-jobs-lease-')
+      const dbPath = join(dir, 'jobs.db')
+      const baseTime = 1_700_000_000_000
+
+      const writer = createJobs({ db: dbPath, now: () => baseTime })
+      const job1 = await writer.enqueue('work', { n: 1 })
+      const job2 = await writer.enqueue('work', { n: 2 })
+      await writer.dispose()
+
+      // Simulate crashed worker leaving job1 with attempts=1/3 (reclaimable) and job2 with attempts=3/3 (exhausted)
+      const rawDb = new Database(dbPath)
+      rawDb.run(
+        `UPDATE prunelle_jobs SET status = 'running', attempts = 1, max_attempts = 3, lease_owner = 'dead-worker', lease_expires_at = ? WHERE id = ?`,
+        [baseTime + 1000, job1.id],
+      )
+      rawDb.run(
+        `UPDATE prunelle_jobs SET status = 'running', attempts = 3, max_attempts = 3, lease_owner = 'dead-worker', lease_expires_at = ? WHERE id = ?`,
+        [baseTime + 1000, job2.id],
+      )
+      rawDb.close()
+
+      const handled: number[] = []
+      const recovered = createJobs({ db: dbPath, now: () => baseTime + 5000 })
+      recovered.queue<{ n: number }>('work', (data) => {
+        handled.push(data.n)
+      })
+      try {
+        expect(await recovered.drain()).toBe(1)
+        expect(handled).toEqual([1])
+        expect(recovered.get(job1.id)?.status).toBe('completed')
+        expect(recovered.get(job1.id)?.attempts).toBe(2)
+        expect(recovered.get(job2.id)?.status).toBe('failed')
+        expect(recovered.get(job2.id)?.lastError).toContain('lease expired')
+      }
+      finally {
+        await recovered.dispose()
+      }
+    })
+  })
+
+  describe('deduplication by key', () => {
+    it('deduplicates across pending, completed, and server restarts without colliding across queues', async () => {
+      const dir = makeTemp('prunelle-jobs-dedup-')
+      const dbPath = join(dir, 'jobs.db')
+
+      const calls: string[] = []
+      const first = createJobs({ db: dbPath })
+      first.queue<{ id: string }>('receipt', (d) => {
+        calls.push(`receipt:${d.id}`)
+      })
+      first.queue<{ id: string }>('invoice', (d) => {
+        calls.push(`invoice:${d.id}`)
+      })
+
+      const a = await first.enqueue('receipt', { id: 'ord-1' }, { key: 'ord-1' })
+      const dupPending = await first.enqueue('receipt', { id: 'ord-1' }, { key: 'ord-1' })
+      const otherQueue = await first.enqueue('invoice', { id: 'ord-1' }, { key: 'ord-1' })
+
+      expect(a.deduplicated).toBe(false)
+      expect(dupPending.deduplicated).toBe(true)
+      expect(dupPending.id).toBe(a.id)
+      expect(otherQueue.deduplicated).toBe(false)
+
+      expect(await first.drain()).toBe(2)
+      expect(calls).toEqual(['receipt:ord-1', 'invoice:ord-1'])
+
+      // Re-enqueuing after completion is still deduplicated
+      const dupCompleted = await first.enqueue('receipt', { id: 'ord-1' }, { key: 'ord-1' })
+      expect(dupCompleted.deduplicated).toBe(true)
+      expect(await first.drain()).toBe(0)
+      await first.dispose()
+
+      // Re-opening after restart still preserves the dedup key
+      const restartedCalls: string[] = []
+      const second = createJobs({ db: dbPath })
+      second.queue<{ id: string }>('receipt', (d) => {
+        restartedCalls.push(d.id)
+      })
+      try {
+        const dupAfterRestart = await second.enqueue('receipt', { id: 'ord-1' }, { key: 'ord-1' })
+        expect(dupAfterRestart.deduplicated).toBe(true)
+        expect(dupAfterRestart.id).toBe(a.id)
+        expect(await second.drain()).toBe(0)
+        expect(restartedCalls).toEqual([])
+      }
+      finally {
+        await second.dispose()
+      }
+    })
+  })
+
+  describe('retries, backoff strategies & dead-lettering', () => {
+    it('retries with exponential backoff and succeeds before max attempts', async () => {
+      let clock = 1_700_000_000_000
+      let seenAttempts = 0
+      const jobs = createJobs({ now: () => clock, backoffBaseMs: 1000 })
+      jobs.queue<{ id: string }>('flaky', (_data, ctx) => {
+        seenAttempts = ctx.attempt
+        if (ctx.attempt < 3)
+          throw new Error(`boom-${ctx.attempt}`)
+      }, { attempts: 4, backoff: 'exponential' })
+
+      try {
+        const enq = await jobs.enqueue('flaky', { id: '1' })
+
+        // Attempt 1 fails -> scheduled at +1000ms
+        expect(await jobs.drain()).toBe(1)
+        const after1 = jobs.get(enq.id)!
+        expect(after1.status).toBe('pending')
+        expect(after1.attempts).toBe(1)
+        expect(after1.runAt).toBe(clock + 1000)
+        expect(after1.lastError).toBe('boom-1')
+
+        // Not due yet at +500ms
+        clock += 500
+        expect(await jobs.drain()).toBe(0)
+
+        // Attempt 2 fails at +1000ms -> scheduled at +2000ms
+        clock += 500
+        expect(await jobs.drain()).toBe(1)
+        const after2 = jobs.get(enq.id)!
+        expect(after2.status).toBe('pending')
+        expect(after2.attempts).toBe(2)
+        expect(after2.runAt).toBe(clock + 2000)
+        expect(after2.lastError).toBe('boom-2')
+
+        // Attempt 3 succeeds at +2000ms
+        clock += 2000
+        expect(await jobs.drain()).toBe(1)
+        expect(seenAttempts).toBe(3)
+        expect(jobs.get(enq.id)?.status).toBe('completed')
+      }
+      finally {
+        await jobs.dispose()
+      }
+    })
+
+    it('supports fixed and numeric backoff and marks permanently failed jobs with lastError', async () => {
+      let clock = 1_700_000_000_000
+      const errors: string[] = []
+      const jobs = createJobs({
+        now: () => clock,
+        backoffBaseMs: 500,
+        onError: info => errors.push(`${info.name}#${info.attempt}:${info.error instanceof Error ? info.error.message : String(info.error)}`),
+      })
+
+      jobs.queue('fixed-fail', () => {
+        throw new Error('always broken')
+      }, { attempts: 2, backoff: 'fixed' })
+
+      jobs.queue('numeric-fail', () => {
+        throw new Error('numeric boom')
+      }, { attempts: 3, backoff: 250 })
+
+      try {
+        const jFixed = await jobs.enqueue('fixed-fail', {})
+        const jNum = await jobs.enqueue('numeric-fail', {})
+
+        expect(await jobs.drain()).toBe(2)
+        expect(jobs.get(jFixed.id)?.runAt).toBe(clock + 500)
+        expect(jobs.get(jNum.id)?.runAt).toBe(clock + 250)
+
+        // Drain all remaining retries including delayed
+        expect(await jobs.drain({ includeDelayed: true })).toBe(3)
+        expect(jobs.get(jFixed.id)?.status).toBe('failed')
+        expect(jobs.get(jFixed.id)?.attempts).toBe(2)
+        expect(jobs.get(jFixed.id)?.lastError).toBe('always broken')
+
+        expect(jobs.get(jNum.id)?.status).toBe('failed')
+        expect(jobs.get(jNum.id)?.attempts).toBe(3)
+        expect(jobs.get(jNum.id)?.lastError).toBe('numeric boom')
+
+        expect(jobs.stats()).toEqual({ pending: 0, running: 0, completed: 0, failed: 2 })
+        expect(errors).toHaveLength(5)
+      }
+      finally {
+        await jobs.dispose()
+      }
+    })
+  })
+
+  describe('Standard Schema validation & static typing', () => {
+    it('supports both queue(name, schema, handler, opts) and queue(name, handler, { schema, ... })', async () => {
+      const jobs = createJobs()
+      const receivedA: Array<{ email: string, count: number }> = []
+      const receivedB: Array<{ email: string, count: number }> = []
+
+      // Form 1: queue(name, schema, handler, options)
+      jobs.queue('form-a', emailPayloadSchema, (data) => {
+        const email: string = data.email
+        const count: number = data.count
+        receivedA.push({ email, count })
+      }, { attempts: 2, backoff: 'fixed' })
+
+      // Form 2: queue(name, handler, { schema, attempts, backoff })
+      jobs.queue('form-b', (data) => {
+        const email: string = data.email
+        const count: number = data.count
+        receivedB.push({ email, count })
+      }, { schema: emailPayloadSchema, attempts: 2, backoff: 0 })
+
+      try {
+        await jobs.enqueue('form-a', { email: '  ADA@Example.Test ', count: '3' })
+        await jobs.enqueue('form-b', { email: 'GRACE@Example.Test', count: 5 })
+
+        expect(await jobs.drain()).toBe(2)
+        expect(receivedA).toEqual([{ email: 'ada@example.test', count: 3 }])
+        expect(receivedB).toEqual([{ email: 'grace@example.test', count: 5 }])
+
+        // Invalid payload fails fast on enqueue with JobValidationError
+        let caught: unknown
+        try {
+          await jobs.enqueue('form-a', { email: 'not-an-email', count: 0 })
+        }
+        catch (err) {
+          caught = err
+        }
+        expect(caught).toBeInstanceOf(JobValidationError)
+        const valErr = caught as JobValidationError
+        expect(valErr.queue).toBe('form-a')
+        expect(valErr.fieldErrors.email).toBe('valid email required')
+      }
+      finally {
+        await jobs.dispose()
+      }
+    })
+
+    it('permanently fails invalid payloads already persisted before schema registration', async () => {
+      const jobs = createJobs()
+      try {
+        // Enqueued before queue schema is registered
+        const enq = await jobs.enqueue('late-schema', { email: 'bad', count: -1 })
+        let ran = false
+        jobs.queue('late-schema', emailPayloadSchema, () => {
+          ran = true
+        }, { attempts: 5, backoff: 0 })
+
+        expect(await jobs.drain({ includeDelayed: true })).toBe(1)
+        expect(ran).toBe(false)
+        const rec = jobs.get(enq.id)!
+        expect(rec.status).toBe('failed')
+        expect(rec.attempts).toBe(1)
+        expect(rec.lastError).toContain('valid email required')
+      }
+      finally {
+        await jobs.dispose()
+      }
+    })
+  })
+
+  describe('cron parser, IANA timezones & multi-process single-execution lock', () => {
+    it('parses 5-field expressions, ranges, steps, lists, names, macros, and rejects invalid inputs eagerly', () => {
+      const every15 = parseCron('*/15 9-17 * * MON-FRI')
+      expect([...every15.minutes]).toEqual([0, 15, 30, 45])
+      expect([...every15.hours]).toEqual([9, 10, 11, 12, 13, 14, 15, 16, 17])
+      expect([...every15.dow]).toEqual([1, 2, 3, 4, 5])
+
+      const named = parseCron('0,30 1-5/2 15 JAN,DEC 7')
+      expect([...named.minutes]).toEqual([0, 30])
+      expect([...named.hours]).toEqual([1, 3, 5])
+      expect([...named.months]).toEqual([1, 12])
+      expect([...named.dow]).toEqual([0])
+
+      const daily = parseCron('@daily')
+      expect([...daily.minutes]).toEqual([0])
+      expect([...daily.hours]).toEqual([0])
+
+      expect(() => parseCron('')).toThrow(RangeError)
+      expect(() => parseCron('* * *')).toThrow(RangeError)
+      expect(() => parseCron('60 * * * *')).toThrow(RangeError)
+      expect(() => parseCron('10-5 * * * *')).toThrow(RangeError)
+      expect(() => parseCron('*/0 * * * *')).toThrow(RangeError)
+      expect(() => parseCron('0 0 31 2 *')).toThrow(RangeError)
+      expect(() => assertValidTimeZone('Mars/Olympus_Mons')).toThrow(RangeError)
+
+      const jobs = createJobs()
+      expect(() => jobs.schedule('bad-cron', 'not a cron', () => {})).toThrow('@prunellejs/jobs:')
+      expect(() => jobs.schedule('bad-tz', '0 9 * * *', () => {}, { timeZone: 'Invalid/Zone' })).toThrow('@prunellejs/jobs:')
+    })
+
+    it('evaluates cron schedules accurately across IANA timezones and DST shifts', () => {
+      const paris9am = parseCron('0 9 * * *')
+      // Summer in Europe/Paris (CEST = UTC+2): 09:00 Paris == 07:00 UTC
+      const summerMatch = Date.UTC(2026, 6, 15, 7, 0)
+      const summerMiss = Date.UTC(2026, 6, 15, 8, 0)
+      expect(matchesCron(paris9am, summerMatch, 'Europe/Paris')).toBe(true)
+      expect(matchesCron(paris9am, summerMiss, 'Europe/Paris')).toBe(false)
+
+      // Winter in Europe/Paris (CET = UTC+1): 09:00 Paris == 08:00 UTC
+      const winterMatch = Date.UTC(2026, 0, 15, 8, 0)
+      const winterMiss = Date.UTC(2026, 0, 15, 7, 0)
+      expect(matchesCron(paris9am, winterMatch, 'Europe/Paris')).toBe(true)
+      expect(matchesCron(paris9am, winterMiss, 'Europe/Paris')).toBe(false)
+
+      // nextCronTick across summer -> next day 07:00 UTC
+      expect(nextCronTick(paris9am, Date.UTC(2026, 6, 15, 7, 0), 'Europe/Paris')).toBe(Date.UTC(2026, 6, 16, 7, 0))
+      // nextCronTick across winter -> next day 08:00 UTC
+      expect(nextCronTick(paris9am, Date.UTC(2026, 0, 15, 8, 0), 'Europe/Paris')).toBe(Date.UTC(2026, 0, 16, 8, 0))
+    })
+
+    it('guarantees a scheduled tick executes at most once across two concurrent workers and two OS processes', async () => {
+      const dir = makeTemp('prunelle-jobs-sched-lock-')
+      const dbPath = join(dir, 'sched.db')
+      const tickTime = Date.UTC(2026, 6, 15, 7, 0, 12) // 09:00 Europe/Paris
+
+      // Part 1: two separate Jobs handles in the same process sharing one SQLite file
+      let inProcRuns = 0
+      const workerA = createJobs({ db: dbPath })
+      const workerB = createJobs({ db: dbPath })
+      workerA.schedule('paris-report', '0 9 * * *', () => {
+        inProcRuns++
+      }, { timeZone: 'Europe/Paris' })
+      workerB.schedule('paris-report', '0 9 * * *', () => {
+        inProcRuns++
+      }, { timeZone: 'Europe/Paris' })
+
+      try {
+        const [aCount, bCount] = await Promise.all([
+          workerA.runDueSchedules(tickTime),
+          workerB.runDueSchedules(tickTime),
+        ])
+        expect(aCount + bCount).toBe(1)
+        expect(inProcRuns).toBe(1)
+      }
+      finally {
+        await workerA.dispose()
+        await workerB.dispose()
+      }
+
+      // Part 2: two real OS processes racing on the same SQLite file for the next day's tick
+      const nextDayTick = Date.UTC(2026, 6, 16, 7, 0, 5)
+      const logFile = join(dir, 'runs.log')
+      const scriptFile = join(dir, 'worker.ts')
+      const jobsEntry = join(REPO_ROOT, 'packages/plugin-jobs/src/index.ts')
+
+      writeFileSync(scriptFile, `
+        import { appendFileSync } from 'node:fs'
+        import { createJobs } from ${JSON.stringify(jobsEntry)}
+        const jobs = createJobs({ db: ${JSON.stringify(dbPath)} })
+        jobs.schedule('paris-report', '0 9 * * *', () => {
+          appendFileSync(${JSON.stringify(logFile)}, process.pid + '\\n')
+        }, { timeZone: 'Europe/Paris' })
+        const ran = await jobs.runDueSchedules(${nextDayTick})
+        await jobs.dispose()
+        console.log(String(ran))
+      `)
+
+      const proc1 = Bun.spawn(['bun', 'run', scriptFile], { stdout: 'pipe', stderr: 'pipe' })
+      const proc2 = Bun.spawn(['bun', 'run', scriptFile], { stdout: 'pipe', stderr: 'pipe' })
+      const [code1, code2, out1, out2] = await Promise.all([
+        proc1.exited,
+        proc2.exited,
+        new Response(proc1.stdout).text(),
+        new Response(proc2.stdout).text(),
+      ])
+      expect(code1).toBe(0)
+      expect(code2).toBe(0)
+      expect(Number(out1.trim()) + Number(out2.trim())).toBe(1)
+      const lines = readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean)
+      expect(lines).toHaveLength(1)
+    })
+  })
+
+  describe('requires(), healthCheck(), and graceful onShutdown()', () => {
+    it('refuses in-memory DB in production unless allowMemoryInProd: true or file path is given', async () => {
+      const memJobs = createJobs()
+      const unmet = await memJobs.requires!({ root: '/tmp', site: undefined })
+      expect(unmet).toHaveLength(1)
+      expect(unmet[0]).toContain("createJobs({ db: 'data/jobs.db' })")
+
+      const allowedMem = createJobs({ allowMemoryInProd: true })
+      expect(await allowedMem.requires!({ root: '/tmp', site: undefined })).toEqual([])
+
+      const fileJobs = createJobs({ db: 'data/jobs.db' })
+      expect(await fileJobs.requires!({ root: '/tmp', site: undefined })).toEqual([])
+
+      const dir = makeTemp('prunelle-jobs-prod-req-')
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Hi</h1> }\n')
+
+      let prodError: unknown
+      try {
+        await testApp({ root: dir, nodeEnv: 'production', plugins: [createJobs()] })
+      }
+      catch (err) {
+        prodError = err
+      }
+      expect(prodError).toBeInstanceOf(Error)
+      expect((prodError as Error).message).toContain("createJobs({ db: 'data/jobs.db' })")
+    })
+
+    it('registers /_pru/health check and waits for in-flight job on graceful shutdown', async () => {
+      const dir = makeTemp('prunelle-jobs-shutdown-ok-')
+      const dbPath = join(dir, 'jobs.db')
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Jobs</h1> }\n')
+
+      let startedJob!: () => void
+      const jobStarted = new Promise<void>((r) => {
+        startedJob = r
+      })
+      let finished = false
+
+      const jobs = createJobs({ db: dbPath, autoStart: true, pollIntervalMs: 10, shutdownTimeoutMs: 2000 })
+      jobs.queue('slow-ok', async () => {
+        startedJob()
+        await Bun.sleep(60)
+        finished = true
+      })
+
+      const app = await testApp({ root: dir, plugins: [jobs] })
+      const healthRes = await app.get('/_pru/health')
+      expect(healthRes.status).toBe(200)
+      const healthJson = await healthRes.json() as { ok: boolean, checks: { jobs: { ok: boolean, message: string } } }
+      expect(healthJson.ok).toBe(true)
+      expect(healthJson.checks.jobs.ok).toBe(true)
+      expect(healthJson.checks.jobs.message).toContain('pending=0')
+
+      const enq = await jobs.enqueue('slow-ok', {})
+      await jobStarted
+
+      // Dispose triggers onShutdown() which waits for the 60ms job to finish cleanly
+      await app.dispose()
+      expect(finished).toBe(true)
+
+      // Verify persisted completed state after DB was closed & reopened
+      const verify = createJobs({ db: dbPath })
+      try {
+        expect(verify.get(enq.id)?.status).toBe('completed')
+      }
+      finally {
+        await verify.dispose()
+      }
+    })
+
+    it('releases uncompleted in-flight jobs back to pending when shutdownTimeoutMs expires and does not close external Database', async () => {
+      const dir = makeTemp('prunelle-jobs-shutdown-timeout-')
+      const dbPath = join(dir, 'jobs.db')
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Jobs</h1> }\n')
+
+      let startedJob!: () => void
+      const jobStarted = new Promise<void>((r) => {
+        startedJob = r
+      })
+      let signalAborted = false
+      let releaseBlocker!: () => void
+      const blocker = new Promise<void>((r) => {
+        releaseBlocker = r
+      })
+
+      const jobs = createJobs({ db: dbPath, autoStart: true, pollIntervalMs: 10, shutdownTimeoutMs: 40 })
+      jobs.queue('hung', async (_data, ctx) => {
+        ctx.signal.addEventListener('abort', () => {
+          signalAborted = true
+        })
+        startedJob()
+        await blocker
+      })
+
+      const app = await testApp({ root: dir, plugins: [jobs] })
+      const enq = await jobs.enqueue('hung', { task: 'recover-me' })
+      await jobStarted
+
+      // Shutdown times out after 40ms, aborts signal, releases job back to pending (attempts restored to 0), and closes DB
+      await app.dispose()
+      expect(signalAborted).toBe(true)
+
+      // Unblock the old hung promise to ensure it does not throw on the closed DB
+      releaseBlocker()
+      await Bun.sleep(10)
+
+      // New worker reopening the same SQLite file picks up and completes the released job
+      const recovered: string[] = []
+      const externalDb = new Database(dbPath)
+      const second = createJobs({ db: externalDb })
+      second.queue<{ task: string }>('hung', (data) => {
+        recovered.push(data.task)
+      })
+      try {
+        const before = second.get(enq.id)!
+        expect(before.status).toBe('pending')
+        expect(before.attempts).toBe(0)
+
+        expect(await second.drain()).toBe(1)
+        expect(recovered).toEqual(['recover-me'])
+        expect(second.get(enq.id)?.status).toBe('completed')
+      }
+      finally {
+        await second.dispose()
+      }
+
+      // External Database instance must remain open for the caller to close
+      const row = externalDb.query<{ count: number }, []>('SELECT COUNT(*) AS count FROM prunelle_jobs').get()
+      expect(row?.count).toBe(1)
+      externalDb.close()
+    })
+  })
+
+  describe('@prunellejs/mail integration & drainJobs(app) in testApp()', () => {
+    it('automatically retries failed @prunellejs/mail deliveries via JOBS_SERVICE and drainJobs(app)', async () => {
+      const dir = makeTemp('prunelle-jobs-mail-')
+      const dbPath = join(dir, 'jobs.db')
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Mail+Jobs</h1> }\n')
+
+      let attempts = 0
+      const delivered: SentMail[] = []
+      const mail = createMailer({
+        from: 'App <noreply@example.test>',
+        retries: { attempts: 3, backoff: 'exponential' },
+        transport: {
+          async send(record) {
+            attempts++
+            if (attempts === 1)
+              throw new Error('temporary SMTP failure')
+            delivered.push(record)
+          },
+        },
+      })
+      const jobs = createJobs({ db: dbPath })
+
+      // Register mail BEFORE jobs to verify enforce: 'pre' + after: ['@prunellejs/jobs'] ordering
+      const app = await testApp({ root: dir, plugins: [mail, jobs] })
+      try {
+        const sent = await mail.send({
+          to: 'ada@example.test',
+          subject: 'Welcome',
+          text: 'Hello Ada',
+        })
+        expect(attempts).toBe(1)
+        expect(delivered).toHaveLength(0)
+        expect(jobs.stats().pending).toBe(1)
+
+        // Drain via TestApp helper
+        expect(await drainJobs(app, { includeDelayed: true })).toBe(1)
+        expect(attempts).toBe(2)
+        expect(delivered).toHaveLength(1)
+        expect(delivered[0]!.id).toBe(sent.id)
+        expect(jobs.stats().completed).toBe(1)
+      }
+      finally {
+        await app.dispose()
+      }
+    })
+
+    it('drains jobs inside a bundled prunelle.config.ts app via drainJobs(testApp), drainJobs(app.app), and drainJobs(jobs)', async () => {
+      const dir = makeTemp('prunelle-jobs-bundled-')
+      linkWorkspace(dir)
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      const outputLog = join(dir, 'executed.log')
+
+      writeFileSync(join(dir, 'src/jobs.ts'), `
+        import { appendFileSync } from 'node:fs'
+        import { createJobs } from '@prunellejs/jobs'
+
+        export const jobs = createJobs({ db: 'data/jobs.db' })
+        jobs.queue<{ msg: string }>('audit', (data) => {
+          appendFileSync(${JSON.stringify(outputLog)}, data.msg + '\\n')
+        })
+      `)
+
+      writeFileSync(join(dir, 'prunelle.config.ts'), `
+        import { defineConfig } from 'prunelle/config'
+        import { jobs } from './src/jobs'
+        export default defineConfig({ plugins: [jobs] })
+      `)
+
+      writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Home</h1> }\n')
+      writeFileSync(join(dir, 'src/routes/enqueue.ts'), `
+        import type { RequestContext } from 'prunelle/server'
+        import { jobs } from '../jobs'
+
+        export async function POST(ctx: RequestContext) {
+          const body = await ctx.request.json() as { msg: string, delay?: '5s' }
+          const res = await jobs.enqueue('audit', { msg: body.msg }, body.delay ? { delay: body.delay } : undefined)
+          return ctx.json(res)
+        }
+      `)
+
+      const app = await testApp({ root: dir })
+      try {
+        expect((await app.post('/enqueue', { msg: 'first' })).status).toBe(200)
+        expect((await app.post('/enqueue', { msg: 'second' })).status).toBe(200)
+        expect((await app.post('/enqueue', { msg: 'delayed', delay: '5s' })).status).toBe(200)
+
+        // Drain 1 job via drainJobs(app, { maxJobs: 1 }) across bundled module boundary
+        expect(await drainJobs(app, { maxJobs: 1 })).toBe(1)
+        // Drain remaining due job via drainJobs(app.app)
+        expect(await drainJobs(app.app)).toBe(1)
+        // Drain delayed job via drainJobs(app, { includeDelayed: true })
+        expect(await drainJobs(app, { includeDelayed: true })).toBe(1)
+
+        const lines = readFileSync(outputLog, 'utf8').trim().split('\n')
+        expect(lines).toEqual(['first', 'second', 'delayed'])
+      }
+      finally {
+        await app.dispose()
+      }
+    })
+  })
+})

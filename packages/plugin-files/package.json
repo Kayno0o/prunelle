@@ -1,0 +1,26 @@
+{
+  "name": "@prunellejs/files",
+  "version": "0.5.3",
+  "description": "Zero-dependency file upload storage (disk, Bun S3, memory), magic-byte MIME sniffing, signed private URLs, and RGPD erasure plugin for Prunelle",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "src",
+    "llms.txt"
+  ],
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "engines": {
+    "bun": ">=1.4.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Kayno0o/prunelle",
+    "directory": "packages/plugin-files"
+  },
+  "peerDependencies": {
+    "prunelle": "^0.5.3"
+  }
+}

@@ -1,0 +1,389 @@
+import { afterAll, describe, expect, test } from 'bun:test'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createAuth, generateTotpCode, memoryAuthStore } from '../../plugin-auth/src/index'
+import { isPasskeySupported } from '../../plugin-auth/src/passkey-client'
+import { sqliteAuthStore } from '../../plugin-auth/src/sqlite'
+import { testApp } from '../src/test/index'
+
+const TMP = join(tmpdir(), `prunelle-auth-passkeys-${Date.now()}`)
+
+afterAll(() => {
+  rmSync(TMP, { recursive: true, force: true })
+})
+
+function extractCookie(res: Response, name: string): string | undefined {
+  for (const h of res.headers.getSetCookie()) {
+    const pair = h.split(';')[0] ?? ''
+    if (pair.startsWith(`${name}=`))
+      return pair
+  }
+  return undefined
+}
+
+function toB64Url(bytes: Uint8Array): string {
+  return Buffer.from(bytes).toString('base64url')
+}
+
+function fromB64Url(str: string): Uint8Array {
+  return new Uint8Array(Buffer.from(str, 'base64url'))
+}
+
+function concatBytes(...chunks: Uint8Array[]): Uint8Array {
+  const total = chunks.reduce((sum, c) => sum + c.length, 0)
+  const out = new Uint8Array(total)
+  let offset = 0
+  for (const c of chunks) {
+    out.set(c, offset)
+    offset += c.length
+  }
+  return out
+}
+
+// Minimal CBOR encoder for building genuine WebAuthn attestationObject & COSE keys in tests.
+function cborHead(major: number, len: number): Uint8Array {
+  if (len < 24)
+    return new Uint8Array([(major << 5) | len])
+  if (len < 256)
+    return new Uint8Array([(major << 5) | 24, len])
+  if (len < 65536)
+    return new Uint8Array([(major << 5) | 25, len >>> 8, len & 0xFF])
+  throw new Error('length too large for test CBOR helper')
+}
+
+function cborInt(n: number): Uint8Array {
+  return n >= 0 ? cborHead(0, n) : cborHead(1, -1 - n)
+}
+
+function cborBytes(b: Uint8Array): Uint8Array {
+  return concatBytes(cborHead(2, b.length), b)
+}
+
+function cborText(s: string): Uint8Array {
+  const encoded = new TextEncoder().encode(s)
+  return concatBytes(cborHead(3, encoded.length), encoded)
+}
+
+function cborMap(entries: Array<[Uint8Array, Uint8Array]>): Uint8Array {
+  return concatBytes(cborHead(5, entries.length), ...entries.flat())
+}
+
+// Convert IEEE P1363 raw (r || s) ECDSA signature from Web Crypto into ASN.1 DER as authenticators emit.
+function rawEcdsaToDer(raw: Uint8Array): Uint8Array {
+  const encodeInt = (part: Uint8Array): Uint8Array => {
+    let i = 0
+    while (i < part.length - 1 && part[i] === 0)
+      i++
+    let slice = part.subarray(i)
+    if (slice[0]! & 0x80)
+      slice = concatBytes(new Uint8Array([0]), slice)
+    return concatBytes(new Uint8Array([0x02, slice.length]), slice)
+  }
+  const r = encodeInt(raw.subarray(0, 32))
+  const s = encodeInt(raw.subarray(32, 64))
+  return concatBytes(new Uint8Array([0x30, r.length + s.length]), r, s)
+}
+
+interface VirtualAuthenticator {
+  credentialId: string
+  createRegistration(challenge: string, origin: string, rpId: string, signCount?: number): Promise<{
+    id: string
+    rawId: string
+    response: { clientDataJSON: string, attestationObject: string, transports: string[] }
+  }>
+  createAssertion(challenge: string, origin: string, rpId: string, signCount: number): Promise<{
+    id: string
+    rawId: string
+    response: { clientDataJSON: string, authenticatorData: string, signature: string }
+  }>
+}
+
+async function createVirtualP256Authenticator(): Promise<VirtualAuthenticator> {
+  const keyPair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])
+  const pubJwk = await crypto.subtle.exportKey('jwk', keyPair.publicKey)
+  const x = fromB64Url(pubJwk.x!)
+  const y = fromB64Url(pubJwk.y!)
+  const credIdBytes = new Uint8Array(24)
+  crypto.getRandomValues(credIdBytes)
+  const credentialId = toB64Url(credIdBytes)
+
+  const cosePublicKey = cborMap([
+    [cborInt(1), cborInt(2)], // kty: EC2
+    [cborInt(3), cborInt(-7)], // alg: ES256
+    [cborInt(-1), cborInt(1)], // crv: P-256
+    [cborInt(-2), cborBytes(x)],
+    [cborInt(-3), cborBytes(y)],
+  ])
+
+  const sha256 = (data: string | Uint8Array): Uint8Array => {
+    const h = new Bun.CryptoHasher('sha256')
+    h.update(data)
+    return new Uint8Array(h.digest())
+  }
+
+  return {
+    credentialId,
+    async createRegistration(challenge, origin, rpId, signCount = 1) {
+      const clientDataBytes = new TextEncoder().encode(JSON.stringify({
+        type: 'webauthn.create',
+        challenge,
+        origin,
+      }))
+      const rpIdHash = sha256(rpId)
+      const flags = new Uint8Array([0x45]) // UP (0x01) | UV (0x04) | AT (0x40)
+      const counter = new Uint8Array(4)
+      new DataView(counter.buffer).setUint32(0, signCount, false)
+      const aaguid = new Uint8Array(16)
+      const credLen = new Uint8Array(2)
+      new DataView(credLen.buffer).setUint16(0, credIdBytes.length, false)
+      const authData = concatBytes(rpIdHash, flags, counter, aaguid, credLen, credIdBytes, cosePublicKey)
+      const attestationObject = cborMap([
+        [cborText('fmt'), cborText('none')],
+        [cborText('attStmt'), cborMap([])],
+        [cborText('authData'), cborBytes(authData)],
+      ])
+      return {
+        id: credentialId,
+        rawId: credentialId,
+        response: {
+          clientDataJSON: toB64Url(clientDataBytes),
+          attestationObject: toB64Url(attestationObject),
+          transports: ['internal', 'hybrid'],
+        },
+      }
+    },
+
+    async createAssertion(challenge, origin, rpId, signCount) {
+      const clientDataBytes = new TextEncoder().encode(JSON.stringify({
+        type: 'webauthn.get',
+        challenge,
+        origin,
+      }))
+      const rpIdHash = sha256(rpId)
+      const flags = new Uint8Array([0x05]) // UP | UV
+      const counter = new Uint8Array(4)
+      new DataView(counter.buffer).setUint32(0, signCount, false)
+      const authData = concatBytes(rpIdHash, flags, counter)
+      const signedData = concatBytes(authData, sha256(clientDataBytes))
+      const rawSig = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, keyPair.privateKey, new Uint8Array(signedData)))
+      const derSig = rawEcdsaToDer(rawSig)
+      return {
+        id: credentialId,
+        rawId: credentialId,
+        response: {
+          clientDataJSON: toB64Url(clientDataBytes),
+          authenticatorData: toB64Url(authData),
+          signature: toB64Url(derSig),
+        },
+      }
+    },
+  }
+}
+
+describe('@prunellejs/auth — Passkeys (WebAuthn L2) (#16)', () => {
+  test('passkey client module is strictly browser-pure and isolated from server index.ts', () => {
+    const clientSrc = readFileSync(join(import.meta.dir, '../../plugin-auth/src/passkey-client.ts'), 'utf8')
+    const indexSrc = readFileSync(join(import.meta.dir, '../../plugin-auth/src/index.ts'), 'utf8')
+    expect(clientSrc).not.toMatch(/from ['"](?:node:|bun:|prunelle\/server|prunelle\/config)/)
+    expect(indexSrc).not.toContain('passkey-client')
+    expect(isPasskeySupported()).toBe(false)
+  })
+
+  for (const [label, makeStore] of [
+    ['memoryAuthStore', () => memoryAuthStore()],
+    ['sqliteAuthStore', () => sqliteAuthStore(':memory:')],
+  ] as const) {
+    test(`${label}: register P-256 passkey, passwordless sign-in, 2FA passkey verify, signCount clone detection, origin/challenge checks, delete & RGPD`, async () => {
+      const appDir = join(TMP, `passkey-${label}`)
+      const routesDir = join(appDir, 'src', 'routes')
+      mkdirSync(routesDir, { recursive: true })
+      writeFileSync(join(routesDir, 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+
+      const store = makeStore()
+      const auth = createAuth({
+        store,
+        secret: 'passkey-test-secret-must-be-at-least-32-bytes!',
+        requireEmailVerification: false,
+        rateLimit: { max: 100, windowMs: 60_000 },
+        passkeys: { rpName: 'Prunelle Passkey Test' },
+      })
+
+      const origin = 'http://localhost'
+      const app = await testApp({ root: appDir, plugins: [auth] })
+      try {
+        const alice = await auth.createUser({ email: 'alice@example.com', password: 'strong-password-alice-123', emailVerified: true })
+        await auth.createUser({ email: 'bob@example.com', password: 'strong-password-bob-123', emailVerified: true })
+        const rpId = new URL(origin).hostname
+        const authenticator = await createVirtualP256Authenticator()
+
+        app.clearCookies()
+        const signInRes = await app.post('/auth/signin', { email: 'alice@example.com', password: 'strong-password-alice-123' })
+        const aliceSession = extractCookie(signInRes, 'pru_session')!
+        app.clearCookies()
+        const bobSignIn = await app.post('/auth/signin', { email: 'bob@example.com', password: 'strong-password-bob-123' })
+        const bobSession = extractCookie(bobSignIn, 'pru_session')!
+        app.clearCookies()
+
+        const jsonHeaders = (cookie?: string) => ({
+          ...(cookie ? { cookie } : {}),
+          'accept': 'application/json',
+          'content-type': 'application/json',
+          'origin': origin,
+        })
+
+        // 1. Register options & reject wrong origin
+        const regOpts1 = await app.fetch('/auth/passkeys/register/options', {
+          method: 'POST',
+          headers: jsonHeaders(aliceSession),
+          body: '{}',
+        })
+        expect(regOpts1.status).toBe(200)
+        const regData1 = await regOpts1.json() as { options: { challenge: string, rp: { id: string } } }
+        expect(regData1.options.rp.id).toBe(rpId)
+        const chCookie1 = extractCookie(regOpts1, 'pru_session_webauthn')!
+
+        const wrongOriginPayload = await authenticator.createRegistration(regData1.options.challenge, 'https://evil.example', rpId, 1)
+        const badOriginRes = await app.fetch('/auth/passkeys/register/verify', {
+          method: 'POST',
+          headers: jsonHeaders(`${aliceSession}; ${chCookie1}`),
+          body: JSON.stringify(wrongOriginPayload),
+        })
+        expect(badOriginRes.status).toBe(400)
+
+        // Single-use challenge replay MUST be rejected even with valid origin
+        const replayPayload = await authenticator.createRegistration(regData1.options.challenge, origin, rpId, 1)
+        const replayRes = await app.fetch('/auth/passkeys/register/verify', {
+          method: 'POST',
+          headers: jsonHeaders(`${aliceSession}; ${chCookie1}`),
+          body: JSON.stringify(replayPayload),
+        })
+        expect(replayRes.status).toBe(400)
+
+        // 2. Genuine registration succeeds
+        const regOpts2 = await app.fetch('/auth/passkeys/register/options', {
+          method: 'POST',
+          headers: jsonHeaders(aliceSession),
+          body: '{}',
+        })
+        const regData2 = await regOpts2.json() as { options: { challenge: string } }
+        const chCookie2 = extractCookie(regOpts2, 'pru_session_webauthn')!
+        const validReg = await authenticator.createRegistration(regData2.options.challenge, origin, rpId, 1)
+        const regVerifyRes = await app.fetch('/auth/passkeys/register/verify', {
+          method: 'POST',
+          headers: jsonHeaders(`${aliceSession}; ${chCookie2}`),
+          body: JSON.stringify({ ...validReg, name: 'Test Touch ID' }),
+        })
+        expect(regVerifyRes.status).toBe(201)
+        const regVerifyJson = await regVerifyRes.json() as { ok: boolean, passkey: { id: string, name: string } }
+        expect(regVerifyJson.passkey.id).toBe(authenticator.credentialId)
+        expect(regVerifyJson.passkey.name).toBe('Test Touch ID')
+
+        // GET /auth/passkeys lists registered passkeys without exposing publicKeyJwk
+        const listRes = await app.fetch('/auth/passkeys', { headers: { cookie: aliceSession } })
+        expect(listRes.status).toBe(200)
+        const listJson = await listRes.json() as { passkeys: Array<Record<string, unknown>> }
+        expect(listJson.passkeys).toHaveLength(1)
+        expect(listJson.passkeys[0]!.id).toBe(authenticator.credentialId)
+        expect(listJson.passkeys[0]!.publicKeyJwk).toBeUndefined()
+
+        // 3. Passwordless login with genuine P-256 DER ECDSA signature (signCount advances 1 -> 5)
+        const loginOptsRes = await app.fetch('/auth/passkeys/login/options', {
+          method: 'POST',
+          headers: jsonHeaders(),
+          body: JSON.stringify({ email: 'alice@example.com' }),
+        })
+        expect(loginOptsRes.status).toBe(200)
+        const loginOpts = await loginOptsRes.json() as { options: { challenge: string, allowCredentials: Array<{ id: string }> } }
+        expect(loginOpts.options.allowCredentials.map(c => c.id)).toEqual([authenticator.credentialId])
+        const loginChCookie = extractCookie(loginOptsRes, 'pru_session_webauthn')!
+
+        const assertion = await authenticator.createAssertion(loginOpts.options.challenge, origin, rpId, 5)
+        const loginVerifyRes = await app.fetch('/auth/passkeys/login/verify', {
+          method: 'POST',
+          headers: jsonHeaders(loginChCookie),
+          body: JSON.stringify(assertion),
+        })
+        expect(loginVerifyRes.status).toBe(200)
+        const loginVerifyJson = await loginVerifyRes.json() as { ok: boolean, user: { email: string } }
+        expect(loginVerifyJson.user.email).toBe('alice@example.com')
+        const passkeySession = extractCookie(loginVerifyRes, 'pru_session')
+        expect(passkeySession).toBeDefined()
+
+        // Verify challenge mismatch fails
+        const badChOpts = await app.fetch('/auth/passkeys/login/options', { method: 'POST', headers: jsonHeaders(), body: '{}' })
+        const badChCookie = extractCookie(badChOpts, 'pru_session_webauthn')!
+        const wrongChAssertion = await authenticator.createAssertion('wrong-challenge-value', origin, rpId, 6)
+        const badChVerify = await app.fetch('/auth/passkeys/login/verify', {
+          method: 'POST',
+          headers: jsonHeaders(badChCookie),
+          body: JSON.stringify(wrongChAssertion),
+        })
+        expect(badChVerify.status).toBe(400)
+
+        // 4. Cloned authenticator rejection: signCount <= previous (5 <= 5 and 3 <= 5) MUST be rejected with 401
+        const cloneOpts = await app.fetch('/auth/passkeys/login/options', { method: 'POST', headers: jsonHeaders(), body: '{}' })
+        const cloneData = await cloneOpts.json() as { options: { challenge: string } }
+        const cloneCookie = extractCookie(cloneOpts, 'pru_session_webauthn')!
+        const cloneAssertion = await authenticator.createAssertion(cloneData.options.challenge, origin, rpId, 5)
+        const cloneRes = await app.fetch('/auth/passkeys/login/verify', {
+          method: 'POST',
+          headers: jsonHeaders(cloneCookie),
+          body: JSON.stringify(cloneAssertion),
+        })
+        expect(cloneRes.status).toBe(401)
+
+        // 5. Passkey as second factor (2FA): enable TOTP, sign in with password -> methods lists ['totp', 'passkey'], complete via /auth/passkeys/2fa/verify
+        const totpSetup = await auth.setupTotp(alice.id)
+        await auth.confirmTotp(alice.id, generateTotpCode(totpSetup.secret))
+
+        const pwSignin = await app.post('/auth/signin', { email: 'alice@example.com', password: 'strong-password-alice-123' })
+        expect(pwSignin.status).toBe(200)
+        const pwBody = await pwSignin.json() as { twoFactorRequired: boolean, methods: string[], userId: string }
+        expect(pwBody.twoFactorRequired).toBe(true)
+        expect(pwBody.methods).toEqual(['totp', 'passkey'])
+        const pending2faCookie = extractCookie(pwSignin, 'pru_session_2fa')!
+
+        const twoFaOptsRes = await app.fetch('/auth/passkeys/2fa/options', {
+          method: 'POST',
+          headers: jsonHeaders(pending2faCookie),
+          body: '{}',
+        })
+        expect(twoFaOptsRes.status).toBe(200)
+        const twoFaOpts = await twoFaOptsRes.json() as { options: { challenge: string } }
+        const twoFaChCookie = extractCookie(twoFaOptsRes, 'pru_session_webauthn')!
+        const twoFaAssertion = await authenticator.createAssertion(twoFaOpts.options.challenge, origin, rpId, 6)
+        const twoFaVerifyRes = await app.fetch('/auth/passkeys/2fa/verify', {
+          method: 'POST',
+          headers: jsonHeaders(`${pending2faCookie}; ${twoFaChCookie}`),
+          body: JSON.stringify(twoFaAssertion),
+        })
+        expect(twoFaVerifyRes.status).toBe(200)
+        expect((await twoFaVerifyRes.json() as { user: { email: string } }).user.email).toBe('alice@example.com')
+        expect(extractCookie(twoFaVerifyRes, 'pru_session')).toBeDefined()
+
+        // 6. Bob cannot delete Alice's passkey (404), RGPD exportUser includes passkey metadata, deleteUser cascades passkeys
+        const bobDelRes = await app.fetch('/auth/passkeys/delete', {
+          method: 'POST',
+          headers: jsonHeaders(bobSession),
+          body: JSON.stringify({ id: authenticator.credentialId }),
+        })
+        expect(bobDelRes.status).toBe(404)
+
+        const exported = await auth.exportUser(alice.id)
+        expect(exported?.passkeys).toHaveLength(1)
+        expect(exported!.passkeys![0]!.id).toBe(authenticator.credentialId)
+        expect(exported!.passkeys![0]!.name).toBe('Test Touch ID')
+        expect(exported!.passkeys![0]!.lastUsedAt).toBeGreaterThan(0)
+        expect(JSON.stringify(exported)).not.toContain('publicKeyJwk')
+
+        await auth.deleteUser(alice.id)
+        expect(await auth.listPasskeys(alice.id)).toEqual([])
+      }
+      finally {
+        await app.dispose()
+        auth.dispose()
+      }
+    })
+  }
+})

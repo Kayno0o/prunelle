@@ -7,6 +7,10 @@ export function toBase64Url(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString('base64url')
 }
 
+export function fromBase64Url(value: string): Uint8Array {
+  return new Uint8Array(Buffer.from(value, 'base64url'))
+}
+
 export function randomToken(byteLength = 32): string {
   const bytes = new Uint8Array(byteLength)
   crypto.getRandomValues(bytes)
@@ -17,6 +21,59 @@ export function sha256Hex(value: string): string {
   const hasher = new Bun.CryptoHasher('sha256')
   hasher.update(value)
   return hasher.digest('hex')
+}
+
+export function sha256Bytes(value: string | Uint8Array): Uint8Array {
+  const hasher = new Bun.CryptoHasher('sha256')
+  hasher.update(value)
+  return new Uint8Array(hasher.digest())
+}
+
+const HKDF_SALT = new TextEncoder().encode('prunelle-auth-v1')
+const TOTP_KEY_INFO = new TextEncoder().encode('totp-secret-aes-256-gcm')
+
+async function deriveAesKey(masterSecret: string): Promise<CryptoKey> {
+  const baseKey = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(masterSecret),
+    'HKDF',
+    false,
+    ['deriveKey'],
+  )
+  return crypto.subtle.deriveKey(
+    { name: 'HKDF', hash: 'SHA-256', salt: HKDF_SALT, info: TOTP_KEY_INFO },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt'],
+  )
+}
+
+export async function encryptSecret(masterSecret: string, plaintext: string): Promise<string> {
+  const key = await deriveAesKey(masterSecret)
+  const iv = new Uint8Array(12)
+  crypto.getRandomValues(iv)
+  const ct = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv },
+    key,
+    new TextEncoder().encode(plaintext),
+  )
+  return `v1.${toBase64Url(iv)}.${toBase64Url(new Uint8Array(ct))}`
+}
+
+export async function decryptSecret(masterSecret: string, encoded: string): Promise<string> {
+  const parts = encoded.split('.')
+  if (parts.length !== 3 || parts[0] !== 'v1' || !parts[1] || !parts[2])
+    throw new Error('prunelle: invalid encrypted secret format')
+  const key = await deriveAesKey(masterSecret)
+  const iv = fromBase64Url(parts[1])
+  const ct = fromBase64Url(parts[2])
+  const plain = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: new Uint8Array(iv) },
+    key,
+    new Uint8Array(ct),
+  )
+  return new TextDecoder().decode(plain)
 }
 
 export function pkceChallenge(verifier: string): string {

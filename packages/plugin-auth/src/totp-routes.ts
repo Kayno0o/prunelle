@@ -1,0 +1,138 @@
+// HTTP routes for TOTP second factor setup, confirmation, verification (2FA), and disabling.
+// Works both with JSON clients and with zero-JS HTML forms.
+
+import type { RequestContext } from 'prunelle/server'
+import type { AuthRouteRegistrar } from './http'
+import type { SessionManager } from './session'
+import type { AuthStore, AuthUser } from './store'
+import type { TotpManager } from './totp'
+import { safeRedirect, wantsJson } from 'prunelle/server'
+import { escapeHtml, fail, respondAuthError } from './http'
+import { toPublicUser } from './store'
+
+export interface TotpRoutesDeps<TUser extends AuthUser = AuthUser> {
+  authRoute: AuthRouteRegistrar
+  store: AuthStore<TUser>
+  sessions: SessionManager<TUser>
+  totp: TotpManager
+  basePath: string
+  defaultRedirect: string
+}
+
+function renderHtmlPage(title: string, bodyHtml: string): Response {
+  const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><meta name="referrer" content="no-referrer"><title>${escapeHtml(title)}</title></head><body><main>${bodyHtml}</main></body></html>`
+  return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } })
+}
+
+export function registerTotpRoutes<TUser extends AuthUser = AuthUser>(deps: TotpRoutesDeps<TUser>): void {
+  const { authRoute, store, sessions, totp, basePath, defaultRedirect } = deps
+
+  authRoute('POST', '/totp/setup', { limit: 'totp-setup', readBody: true }, async (ctx, body) => {
+    const resolved = await sessions.resolve(ctx)
+    if (!resolved)
+      return fail(ctx, 401, 'Authentication required')
+
+    try {
+      const setup = await totp.setupTotp(resolved.user.id, body.issuer ? { issuer: body.issuer } : undefined)
+      if (wantsJson(ctx.request))
+        return ctx.json({ ok: true, secret: setup.secret, otpauthUrl: setup.otpauthUrl }, { status: 200 })
+      const redirect = safeRedirect(body.redirect ?? body.next, '')
+      const redirectInput = redirect ? `<input type="hidden" name="redirect" value="${escapeHtml(redirect)}">` : ''
+      return renderHtmlPage(
+        'Set up two-factor authentication',
+        `<h1>Set up two-factor authentication</h1><p>Secret: <code>${escapeHtml(setup.secret)}</code></p><p>URI: <code>${escapeHtml(setup.otpauthUrl)}</code></p><form method="post" action="${escapeHtml(`${basePath}/totp/confirm`)}">${redirectInput}<label>Verification code <input type="text" name="code" inputmode="numeric" autocomplete="one-time-code" required></label><button type="submit">Enable 2FA</button></form>`,
+      )
+    }
+    catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to start TOTP setup'
+      const status = msg.includes('already enabled') ? 409 : 400
+      return fail(ctx, status, msg)
+    }
+  })
+
+  authRoute('POST', '/totp/confirm', { limit: 'totp-confirm', readBody: true }, async (ctx, body) => {
+    const resolved = await sessions.resolve(ctx)
+    if (!resolved)
+      return fail(ctx, 401, 'Authentication required')
+
+    const code = (body.code ?? '').trim()
+    if (!code)
+      return fail(ctx, 400, 'Verification code is required')
+
+    try {
+      const result = await totp.confirmTotp(resolved.user.id, code)
+      if (wantsJson(ctx.request))
+        return ctx.json({ ok: true, enabled: true, recoveryCodes: result.recoveryCodes }, { status: 200 })
+      if (body.redirect || body.next)
+        return ctx.redirect(safeRedirect(body.redirect ?? body.next, defaultRedirect), 303)
+      const list = result.recoveryCodes.map(c => `<li><code>${escapeHtml(c)}</code></li>`).join('')
+      return renderHtmlPage(
+        'Two-factor authentication enabled',
+        `<h1>Two-factor authentication enabled</h1><p>Save these single-use recovery codes in a safe place:</p><ul>${list}</ul>`,
+      )
+    }
+    catch (err) {
+      const msg = err instanceof Error ? err.message : 'Invalid verification code'
+      const status = msg.includes('already enabled') ? 409 : 400
+      return fail(ctx, status, msg)
+    }
+  })
+
+  authRoute('GET', '/totp/verify', { limit: 'totp-verify' }, (ctx: RequestContext) => {
+    const pending = totp.readPendingCookie(ctx)
+    if (!pending)
+      return fail(ctx, 401, 'Two-factor session expired or invalid')
+    const redirect = safeRedirect(ctx.url.searchParams.get('next') ?? ctx.url.searchParams.get('redirect') ?? pending.redirect, defaultRedirect)
+    return renderHtmlPage(
+      'Two-factor verification',
+      `<h1>Two-factor verification</h1><form method="post" action="${escapeHtml(`${basePath}/totp/verify`)}"><input type="hidden" name="redirect" value="${escapeHtml(redirect)}"><label>Authentication or recovery code <input type="text" name="code" autocomplete="one-time-code" required></label><button type="submit">Verify</button></form>`,
+    )
+  })
+
+  authRoute('POST', '/totp/verify', { limit: 'totp-verify', readBody: true }, async (ctx, body) => {
+    const pending = totp.readPendingCookie(ctx)
+    if (!pending)
+      return fail(ctx, 401, 'Two-factor session expired or invalid')
+
+    const code = (body.code ?? '').trim()
+    if (!code)
+      return respondAuthError(ctx, 400, 'Verification code is required')
+
+    const check = await totp.verifyTotp(pending.userId, code)
+    if (!check.valid)
+      return respondAuthError(ctx, 401, 'Invalid verification code')
+
+    const userRecord = await sessions.observeAsync(store.getUserById(pending.userId))
+    if (!userRecord) {
+      totp.clearPendingCookie(ctx)
+      return fail(ctx, 401, 'Unable to resolve user account')
+    }
+
+    totp.clearPendingCookie(ctx)
+    const pub = toPublicUser(userRecord)
+    await sessions.createSessionForUser(userRecord.id, ctx, pub)
+    const redirectTarget = safeRedirect(body.redirect ?? body.next ?? pending.redirect, defaultRedirect)
+
+    if (wantsJson(ctx.request))
+      return ctx.json({ ok: true, user: pub, usedRecoveryCode: check.method === 'recovery' }, { status: 200 })
+    return ctx.redirect(redirectTarget, 303)
+  })
+
+  authRoute('POST', '/totp/disable', { limit: 'totp-disable', readBody: true }, async (ctx, body) => {
+    const resolved = await sessions.resolve(ctx)
+    if (!resolved)
+      return fail(ctx, 401, 'Authentication required')
+
+    const code = (body.code ?? '').trim()
+    if (!code)
+      return fail(ctx, 400, 'Verification code is required')
+
+    const disabled = await totp.disableTotp(resolved.user.id, code)
+    if (!disabled)
+      return fail(ctx, 401, 'Invalid verification code')
+
+    if (wantsJson(ctx.request))
+      return ctx.json({ ok: true, enabled: false }, { status: 200 })
+    return ctx.redirect(safeRedirect(body.redirect ?? body.next, defaultRedirect), 303)
+  })
+}

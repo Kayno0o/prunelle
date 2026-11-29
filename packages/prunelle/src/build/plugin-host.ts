@@ -238,6 +238,7 @@ export function createPluginHost(options: PluginHostOptions) {
             ...shared,
             ...(prerenderDir !== undefined ? { prerenderDir } : {}),
             publicFiles: options.publicFiles.files,
+            assets,
             setData: setDataFor(plugin),
           }
           await runPluginHook(plugin, 'afterPrerender', () => plugin.afterPrerender!(ctx))

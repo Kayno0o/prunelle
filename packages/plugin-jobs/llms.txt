@@ -1,0 +1,76 @@
+# @prunellejs/jobs Reference
+
+> Zero-dependency durable SQLite job queue and cron scheduler for Prunelle (`bun:sqlite`, retries with exponential/fixed backoff, deduplication keys, Standard Schema validation, IANA timezone cron with multi-process single-execution lock, graceful shutdown, `@prunellejs/mail` integration, and deterministic `drainJobs()` test helper).
+
+## Imports
+
+- `@prunellejs/jobs`:
+  - Core: `createJobs`, `drainJobs`, `JobValidationError`
+  - Cron & Duration helpers: `parseCron`, `matchesCron`, `nextCronTick`, `assertValidTimeZone`, `getZonedParts`, `floorToMinute`, `parseDuration`, `computeBackoffDelay`
+  - Types: `Jobs`, `JobsOptions`, `QueueBaseOptions`, `QueueOptions`, `EnqueueOptions`, `EnqueueResult`, `ScheduleOptions`, `JobContext`, `ScheduleContext`, `JobHandler`, `ScheduleHandler`, `JobRecord`, `JobStatus`, `JobStats`, `JobListFilter`, `DrainOptions`, `DrainTarget`, `JobErrorInfo`, `BackoffStrategy`, `Duration`, `DurationString`, `DurationUnit`, `ParsedCron`, `ZonedDateParts`.
+
+## Setup (`createJobs(options?)`)
+
+`createJobs()` returns a single object that is both the `PrunellePlugin` (`enforce: 'pre'`, register in `prunelle.config.ts`) and the handle routes/actions call `jobs.enqueue()` on:
+
+- `db`: SQLite file path or existing `bun:sqlite` `Database` instance (default `':memory:'`). Relative paths resolve against the app root inside `server(api)`. A production start refuses an in-memory store with an actionable fix naming `createJobs({ db: 'data/jobs.db' })` unless `allowMemoryInProd: true`.
+- `pollIntervalMs`: background worker poll interval in ms (default `500`).
+- `scheduleIntervalMs`: background cron check interval in ms (default `1000`).
+- `concurrency`: max concurrent jobs per worker (default `4`).
+- `leaseMs`: running-job lease duration in ms before a crashed worker's job is reclaimed (default `60_000`).
+- `shutdownTimeoutMs`: max ms `onShutdown()` waits for in-flight jobs before releasing remaining claims back to `pending` (default `5000`).
+- `defaultAttempts`: default max attempts per job (default `3`).
+- `defaultBackoff`: `'exponential' | 'fixed' | number` (default `'exponential'`, base `backoffBaseMs` `1000` ms, capped at `maxBackoffMs` `3_600_000` ms).
+- `autoStart`: starts background poll/schedule loops inside `server(api)` (defaults to `true` outside `NODE_ENV=test`; disabled in tests so `drainJobs(app)` is deterministic).
+- `now`: optional clock function (`() => number`) for deterministic time control.
+- `onError`: optional callback notified whenever a job or schedule handler throws.
+
+## Queues & Standard Schema Validation
+
+- Untyped/explicitly typed: `jobs.queue<Payload>('emails', handler, { attempts, backoff })`
+- Standard Schema (Zod, Valibot, ArkType, etc.), both forms supported with full static input inference and runtime validation on `enqueue()` and execution:
+  - `jobs.queue('emails', emailSchema, (data, ctx) => { ... }, { attempts: 5, backoff: 'exponential' })`
+  - `jobs.queue('emails', (data, ctx) => { ... }, { schema: emailSchema, attempts: 5, backoff: 'fixed' })`
+- Invalid payloads throw `JobValidationError` (with `.issues` and `.fieldErrors`).
+- `await jobs.enqueue(name, data, { delay, key })`:
+  - `delay`: milliseconds or duration string (`'500ms'`, `'5s'`, `'10m'`, `'2h'`, `'1d'`).
+  - `key`: per-queue deduplication key enforced by a SQLite unique index across `pending`/`running`/`completed`/`failed` rows (survives restarts; re-enqueuing returns `{ id, queue, runAt, deduplicated: true }`).
+
+## Cron Schedules & Multi-Process Lock
+
+- `jobs.schedule(name, cronExpr, handler, { timeZone })`:
+  - Standard 5-field cron (`minute hour dom month dow`: `*`, `*/n`, `a-b`, `a-b/n`, lists `a,b,c`, month/weekday names `JAN-DEC`/`SUN-SAT`, macros `@hourly`/`@daily`/`@weekly`/`@monthly`/`@yearly`).
+  - Evaluated in `timeZone` (default `'UTC'`) via `Intl.DateTimeFormat`; both `cronExpr` and `timeZone` are validated eagerly.
+  - Each `(schedule_name, tick_ms)` is claimed atomically in SQLite (`WAL` + `BEGIN IMMEDIATE` + primary key), guaranteeing two processes sharing the same SQLite file never run the same tick twice.
+
+## Server Lifecycle, Health & Mail Integration
+
+- Inside `server(api)`: opens the SQLite store, provides `JOBS_SERVICE` (so `@prunellejs/mail` automatically registers `mail.deliver` and retries failed deliveries durably), registers `api.healthCheck('jobs', ...)`, and registers `api.onShutdown()` to stop new claims, drain in-flight work up to `shutdownTimeoutMs`, release uncompleted claims back to `pending`, and close the DB it opened.
+- Standalone usage outside a server opens the store lazily on first call; call `await jobs.dispose()` when done.
+
+## Testing (`drainJobs`)
+
+- `await drainJobs(app, { includeDelayed?, now?, maxJobs? })` accepts a `Jobs` handle, a `TestApp` (`testApp()`), or a `PrunelleApp` (`createServer()`), resolving `JOBS_SERVICE` automatically across bundled server modules and returning the number of executed jobs.
+
+## Snippet
+
+```ts
+// src/jobs.ts (and register `plugins: [jobs]` in prunelle.config.ts)
+import { createJobs } from '@prunellejs/jobs'
+
+export const jobs = createJobs({ db: 'data/jobs.db' })
+
+jobs.queue<{ userId: string }>('welcome', async (data) => {
+  await sendWelcome(data.userId)
+}, { attempts: 5, backoff: 'exponential' })
+
+jobs.schedule('nightly-cleanup', '0 3 * * *', async () => {
+  await pruneExpiredTokens()
+}, { timeZone: 'Europe/Paris' })
+
+// In an action or route:
+await jobs.enqueue('welcome', { userId: 'u_1' }, { delay: '5s', key: 'welcome:u_1' })
+
+// In a test with testApp():
+// await drainJobs(app, { includeDelayed: true })
+```

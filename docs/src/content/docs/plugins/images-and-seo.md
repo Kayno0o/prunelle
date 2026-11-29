@@ -63,7 +63,13 @@ seo({
   titleTemplate: '%s | My Site',
   description: { en: 'English summary', fr: 'Résumé français' },
   favicon: ['src/favicon.svg', 'src/favicon.png'],
-  manifest: { shortName: 'Site', themeColor: '#130e16' },
+  manifest: {
+    shortName: 'Site',
+    themeColor: '#130e16',
+    display: 'standalone',
+    // Omit `icons` to auto-derive from PNG/SVG favicons above, or declare explicit entries:
+    // icons: [{ src: '/icon-192.png', sizes: '192x192', type: 'image/png' }],
+  },
   redirects: { '/old-url': '/new-url' },
   sitemapExclude: ['/admin'],
   extraUrls: () => ['/docs/getting-started/introduction'],
@@ -72,6 +78,13 @@ seo({
   ],
 })
 ```
+
+### Web manifest icons & `@prunellejs/pwa` integration
+
+When `manifest` is configured, `@prunellejs/seo` emits `/manifest.webmanifest` and publishes its resolved metadata through `WEB_MANIFEST_SERVICE` (`prunelle/config`):
+
+- **Automatic `manifest.icons` derivation**: If `manifest.icons` is omitted, `@prunellejs/seo` derives icon entries automatically from any PNG (reading exact `width×height` dimensions from the PNG header) and SVG (`sizes: 'any'`) files passed in `favicon`. Pass `manifest.icons` explicitly whenever you ship dedicated PWA icons (for example 192×192 and 512×512 PNGs or maskable icons).
+- **Installability checks with `@prunellejs/pwa`**: When [`@prunellejs/pwa`](/docs/plugins/pwa) is registered, `prunelle check` reads `WEB_MANIFEST_SERVICE` directly from `@prunellejs/seo` and validates `name`, `start_url`, `display`, and `icons` without requiring you to duplicate manifest fields.
 
 For per-page structured data, pass `jsonLd()` inside `<Head>` (`@context: 'https://schema.org'` is added automatically):
 

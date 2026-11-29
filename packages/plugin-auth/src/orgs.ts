@@ -1,0 +1,386 @@
+// Organization management (orgs, members, roles, mail invitations) and organization-aware route guards.
+
+import type { Middleware, RequestContext } from 'prunelle/server'
+import type { AuthMailPayload, GuardOptions } from './index'
+import type { SessionManager } from './session'
+import type { AuthSession, AuthStore, AuthUser, Organization, OrgInvitation, OrgMembership, PublicUser, UserOrgSummary } from './store'
+import { safeRedirect, wantsJson } from 'prunelle/server'
+import { randomToken, sha256Hex } from './crypto'
+import { escapeHtml, fail, isValidEmail } from './http'
+import { normalizeEmail } from './store'
+
+const ORG_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+const DEFAULT_ORG_INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000
+
+export interface OrgError extends Error {
+  status: number
+}
+
+function orgError(status: number, message: string): OrgError {
+  const err = new Error(message) as OrgError
+  err.status = status
+  return err
+}
+
+export function slugifyOrgName(name: string): string {
+  return name
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+}
+
+export interface CreateOrgInput {
+  name: string
+  slug?: string | undefined
+}
+
+export interface InviteToOrgInput {
+  email: string
+  role?: string | undefined
+  invitedBy: string
+  origin?: string | undefined
+  redirectTo?: string | undefined
+}
+
+export interface OrgManagerDeps<TUser extends AuthUser = AuthUser> {
+  store: AuthStore<TUser>
+  sessions: SessionManager<TUser>
+  basePath: string
+  defaultRedirect: string
+  orgInviteTtlMs?: number | undefined
+  deliverMail?: ((mail: AuthMailPayload) => void | Promise<void>) | undefined
+}
+
+export interface OrgManager {
+  createOrg(ownerUserId: string, input: CreateOrgInput): Promise<Organization>
+  getOrg(idOrSlug: string): Promise<Organization | undefined>
+  listUserOrgs(userId: string): Promise<UserOrgSummary[]>
+  listOrgMembers(orgId: string): Promise<OrgMembership[]>
+  getOrgMember(orgId: string, userId: string): Promise<OrgMembership | undefined>
+  addOrgMember(orgId: string, userId: string, role?: string): Promise<OrgMembership>
+  updateOrgMemberRole(orgId: string, userId: string, role: string): Promise<OrgMembership | undefined>
+  removeOrgMember(orgId: string, userId: string): Promise<boolean>
+  inviteToOrg(orgId: string, input: InviteToOrgInput): Promise<{ invitation: OrgInvitation, url: string }>
+  acceptOrgInvite(token: string, userId: string): Promise<{ org: Organization, membership: OrgMembership }>
+  revokeOrgInvite(orgId: string, inviteId: string): Promise<boolean>
+  deleteOrg(orgId: string): Promise<void>
+}
+
+function requireOrgStore<TUser extends AuthUser>(store: AuthStore<TUser>) {
+  if (
+    !store.createOrg || !store.getOrgById || !store.getOrgBySlug || !store.deleteOrg
+    || !store.getOrgMember || !store.listOrgMembers || !store.listUserOrgMemberships
+    || !store.addOrgMember || !store.updateOrgMemberRole || !store.removeOrgMember
+    || !store.createOrgInvite || !store.getOrgInviteByTokenHash || !store.deleteOrgInvite || !store.consumeOrgInvite
+  ) {
+    throw orgError(500, 'prunelle: configured AuthStore does not support organizations')
+  }
+  return {
+    createOrg: store.createOrg.bind(store),
+    getOrgById: store.getOrgById.bind(store),
+    getOrgBySlug: store.getOrgBySlug.bind(store),
+    deleteOrg: store.deleteOrg.bind(store),
+    getOrgMember: store.getOrgMember.bind(store),
+    listOrgMembers: store.listOrgMembers.bind(store),
+    listUserOrgMemberships: store.listUserOrgMemberships.bind(store),
+    addOrgMember: store.addOrgMember.bind(store),
+    updateOrgMemberRole: store.updateOrgMemberRole.bind(store),
+    removeOrgMember: store.removeOrgMember.bind(store),
+    createOrgInvite: store.createOrgInvite.bind(store),
+    getOrgInviteByTokenHash: store.getOrgInviteByTokenHash.bind(store),
+    deleteOrgInvite: store.deleteOrgInvite.bind(store),
+    consumeOrgInvite: store.consumeOrgInvite.bind(store),
+  }
+}
+
+function createInviteMethods<TUser extends AuthUser>(
+  deps: OrgManagerDeps<TUser>,
+  inviteTtlMs: number,
+): Pick<OrgManager, 'inviteToOrg' | 'acceptOrgInvite' | 'revokeOrgInvite'> {
+  const { store, sessions, basePath, defaultRedirect, deliverMail } = deps
+  return {
+    async inviteToOrg(orgId, input) {
+      const os = requireOrgStore(store)
+      const org = await sessions.observeAsync(os.getOrgById(orgId))
+      if (!org)
+        throw orgError(404, 'prunelle: organization not found')
+      const email = normalizeEmail(input.email)
+      if (!isValidEmail(email))
+        throw orgError(400, 'prunelle: please enter a valid email address')
+      const role = (input.role?.trim()) || 'member'
+
+      const rawToken = randomToken(32)
+      const tokenHash = sha256Hex(rawToken)
+      const now = Date.now()
+      const invitation = await sessions.observeAsync(os.createOrgInvite({
+        id: crypto.randomUUID(),
+        orgId: org.id,
+        email,
+        role,
+        invitedBy: input.invitedBy,
+        tokenHash,
+        expiresAt: now + inviteTtlMs,
+        createdAt: now,
+      }))
+
+      const next = safeRedirect(input.redirectTo, defaultRedirect)
+      const path = `${basePath}/orgs/invite/accept?token=${encodeURIComponent(rawToken)}&redirect=${encodeURIComponent(next)}`
+      const url = input.origin !== undefined ? `${input.origin.replace(/\/$/, '')}${path}` : path
+
+      if (deliverMail && input.origin !== undefined) {
+        try {
+          await deliverMail({
+            to: email,
+            subject: `You're invited to join ${org.name}`,
+            text: `You have been invited to join ${org.name} as ${role}. Accept your invitation: ${url}`,
+            html: `<p>You have been invited to join <strong>${escapeHtml(org.name)}</strong> as ${escapeHtml(role)}: <a href="${escapeHtml(url)}">Accept invitation</a></p>`,
+            url,
+            kind: 'org-invite',
+          })
+        }
+        catch (err) {
+          try {
+            await sessions.observeAsync(os.deleteOrgInvite(org.id, invitation.id))
+          }
+          catch (rollbackErr) {
+            console.error('[prunelle/auth] failed to roll back org invite after mail error:', rollbackErr)
+          }
+          throw err
+        }
+      }
+
+      return { invitation, url }
+    },
+
+    async acceptOrgInvite(token, userId) {
+      const os = requireOrgStore(store)
+      const trimmed = token.trim()
+      if (!trimmed)
+        throw orgError(400, 'prunelle: invitation token is required')
+      const tokenHash = sha256Hex(trimmed)
+      const invite = await sessions.observeAsync(os.getOrgInviteByTokenHash(tokenHash))
+      if (!invite || invite.expiresAt <= Date.now())
+        throw orgError(400, 'prunelle: invalid or expired organization invitation')
+
+      const user = await sessions.observeAsync(store.getUserById(userId))
+      if (!user)
+        throw orgError(404, 'prunelle: user not found')
+      if (normalizeEmail(user.email) !== normalizeEmail(invite.email))
+        throw orgError(403, 'prunelle: invitation email does not match your account')
+
+      const org = await sessions.observeAsync(os.getOrgById(invite.orgId))
+      if (!org)
+        throw orgError(404, 'prunelle: organization no longer exists')
+
+      const consumed = await sessions.observeAsync(os.consumeOrgInvite(tokenHash))
+      if (!consumed)
+        throw orgError(400, 'prunelle: invitation has already been used')
+
+      const existing = await sessions.observeAsync(os.getOrgMember(org.id, user.id))
+      const membership = existing ?? await sessions.observeAsync(os.addOrgMember({
+        orgId: org.id,
+        userId: user.id,
+        role: consumed.role,
+        createdAt: Date.now(),
+      }))
+      return { org, membership }
+    },
+
+    async revokeOrgInvite(orgId, inviteId) {
+      const os = requireOrgStore(store)
+      return await sessions.observeAsync(os.deleteOrgInvite(orgId, inviteId))
+    },
+  }
+}
+
+export function createOrgManager<TUser extends AuthUser = AuthUser>(deps: OrgManagerDeps<TUser>): OrgManager {
+  const { store, sessions } = deps
+  const inviteTtlMs = deps.orgInviteTtlMs ?? DEFAULT_ORG_INVITE_TTL_MS
+  const invites = createInviteMethods(deps, inviteTtlMs)
+
+  async function getOrg(idOrSlug: string): Promise<Organization | undefined> {
+    const os = requireOrgStore(store)
+    const trimmed = idOrSlug.trim()
+    if (!trimmed)
+      return undefined
+    const byId = await sessions.observeAsync(os.getOrgById(trimmed))
+    if (byId)
+      return byId
+    return await sessions.observeAsync(os.getOrgBySlug(trimmed.toLowerCase()))
+  }
+
+  async function assertNotLastOwner(orgId: string, userId: string, action: 'remove' | 'demote'): Promise<OrgMembership | undefined> {
+    const os = requireOrgStore(store)
+    const current = await sessions.observeAsync(os.getOrgMember(orgId, userId))
+    if (!current)
+      return undefined
+    if (current.role === 'owner') {
+      const members = await sessions.observeAsync(os.listOrgMembers(orgId))
+      const ownerCount = members.filter(m => m.role === 'owner').length
+      if (ownerCount <= 1)
+        throw orgError(400, `prunelle: cannot ${action} the last owner of an organization`)
+    }
+    return current
+  }
+
+  return {
+    async createOrg(ownerUserId, input) {
+      const os = requireOrgStore(store)
+      const name = input.name.trim()
+      if (!name)
+        throw orgError(400, 'prunelle: organization name is required')
+      const slug = (input.slug?.trim().toLowerCase()) || slugifyOrgName(name)
+      if (!ORG_SLUG_RE.test(slug))
+        throw orgError(400, 'prunelle: organization slug must contain only lowercase letters, numbers, and hyphens')
+      const owner = await sessions.observeAsync(store.getUserById(ownerUserId))
+      if (!owner)
+        throw orgError(404, 'prunelle: owner user not found')
+      const existing = await sessions.observeAsync(os.getOrgBySlug(slug))
+      if (existing)
+        throw orgError(409, `prunelle: organization slug "${slug}" already exists`)
+
+      const now = Date.now()
+      const org = await sessions.observeAsync(os.createOrg({
+        id: crypto.randomUUID(),
+        slug,
+        name,
+        createdAt: now,
+        updatedAt: now,
+      }))
+      await sessions.observeAsync(os.addOrgMember({
+        orgId: org.id,
+        userId: ownerUserId,
+        role: 'owner',
+        createdAt: now,
+      }))
+      return org
+    },
+
+    getOrg,
+
+    async listUserOrgs(userId) {
+      const os = requireOrgStore(store)
+      return await sessions.observeAsync(os.listUserOrgMemberships(userId))
+    },
+
+    async listOrgMembers(orgId) {
+      const os = requireOrgStore(store)
+      return await sessions.observeAsync(os.listOrgMembers(orgId))
+    },
+
+    async getOrgMember(orgId, userId) {
+      const os = requireOrgStore(store)
+      return await sessions.observeAsync(os.getOrgMember(orgId, userId))
+    },
+
+    async addOrgMember(orgId, userId, role = 'member') {
+      const os = requireOrgStore(store)
+      const cleanRole = role.trim()
+      if (!cleanRole)
+        throw orgError(400, 'prunelle: organization role is required')
+      const org = await sessions.observeAsync(os.getOrgById(orgId))
+      if (!org)
+        throw orgError(404, 'prunelle: organization not found')
+      const user = await sessions.observeAsync(store.getUserById(userId))
+      if (!user)
+        throw orgError(404, 'prunelle: user not found')
+      const existing = await sessions.observeAsync(os.getOrgMember(orgId, userId))
+      if (existing)
+        throw orgError(409, 'prunelle: user is already a member of this organization')
+      return await sessions.observeAsync(os.addOrgMember({
+        orgId,
+        userId,
+        role: cleanRole,
+        createdAt: Date.now(),
+      }))
+    },
+
+    async updateOrgMemberRole(orgId, userId, role) {
+      const os = requireOrgStore(store)
+      const cleanRole = role.trim()
+      if (!cleanRole)
+        throw orgError(400, 'prunelle: organization role is required')
+      const current = await sessions.observeAsync(os.getOrgMember(orgId, userId))
+      if (!current)
+        return undefined
+      if (current.role === 'owner' && cleanRole !== 'owner')
+        await assertNotLastOwner(orgId, userId, 'demote')
+      return await sessions.observeAsync(os.updateOrgMemberRole(orgId, userId, cleanRole))
+    },
+
+    async removeOrgMember(orgId, userId) {
+      const os = requireOrgStore(store)
+      const existing = await assertNotLastOwner(orgId, userId, 'remove')
+      if (!existing)
+        return false
+      return await sessions.observeAsync(os.removeOrgMember(orgId, userId))
+    },
+
+    ...invites,
+
+    async deleteOrg(orgId) {
+      const os = requireOrgStore(store)
+      await sessions.observeAsync(os.deleteOrg(orgId))
+    },
+  }
+}
+
+async function resolveGuardOrgRef(
+  orgOpt: NonNullable<GuardOptions['org']>,
+  ctx: RequestContext,
+): Promise<string | undefined> {
+  if (orgOpt === true)
+    return ctx.params.org ?? ctx.params.orgId ?? ctx.params.slug
+  if (typeof orgOpt === 'string') {
+    if (Object.prototype.hasOwnProperty.call(ctx.params, orgOpt))
+      return ctx.params[orgOpt]
+    return orgOpt
+  }
+  if (typeof orgOpt === 'function')
+    return await orgOpt(ctx)
+  return undefined
+}
+
+export function createAuthGuard<TUser extends AuthUser>(
+  resolve: (ctx: RequestContext) => Promise<{ user: PublicUser<TUser>, session: AuthSession } | undefined>,
+  orgs: OrgManager,
+  guardOpts: GuardOptions<TUser> = {},
+): Middleware {
+  const roles = guardOpts.role === undefined ? undefined : (Array.isArray(guardOpts.role) ? guardOpts.role : [guardOpts.role])
+  return async (ctx, next) => {
+    const resolved = await resolve(ctx)
+    if (!resolved) {
+      if (!wantsJson(ctx.request) && guardOpts.redirectTo) {
+        const nextParam = encodeURIComponent(ctx.url.pathname + ctx.url.search)
+        const sep = guardOpts.redirectTo.includes('?') ? '&' : '?'
+        return ctx.redirect(`${guardOpts.redirectTo}${sep}next=${nextParam}`, 302)
+      }
+      return fail(ctx, 401, 'Authentication required')
+    }
+
+    if (guardOpts.org) {
+      const ref = await resolveGuardOrgRef(guardOpts.org, ctx)
+      if (!ref)
+        return fail(ctx, 403, 'Forbidden')
+      const org = await orgs.getOrg(ref)
+      if (!org)
+        return fail(ctx, 403, 'Forbidden')
+      const membership = await orgs.getOrgMember(org.id, resolved.user.id)
+      if (!membership)
+        return fail(ctx, 403, 'Forbidden')
+      if (roles && !roles.includes(membership.role))
+        return fail(ctx, 403, 'Forbidden')
+      ctx.locals.org = org
+      ctx.locals.orgMembership = membership
+    }
+    else if (roles && !roles.includes(resolved.user.role)) {
+      return fail(ctx, 403, 'Forbidden')
+    }
+
+    if (guardOpts.allow && !(await guardOpts.allow(resolved.user, ctx)))
+      return fail(ctx, 403, 'Forbidden')
+    return next()
+  }
+}

@@ -38,9 +38,9 @@ export function myPlugin() {
       ctx.setData({ builtAt: Date.now() })
     },
 
-    // Run after prerendering (route.prerendered & publicFiles are populated)
+    // Run after prerendering (route.prerendered, publicFiles & assets are populated)
     afterPrerender(ctx) {
-      // Ideal for sitemaps, feeds, or inspecting generated static files
+      // Ideal for sitemaps, feeds, service workers (ctx.assets), or inspecting generated static files
     },
 
     // Expand prerendered URLs (used by @prunellejs/i18n)
@@ -90,13 +90,14 @@ export function myPlugin() {
 ## Lifecycle, state & production checks
 
 - **Runtime state**: Create timers, connections, and caches inside `server(api)` and release them in `api.onShutdown()` — never in the plugin factory. `prunelle dev` may start a new server on the same instance before shutting the previous one down, and `prunelle start` / `--compile` run `onShutdown()` on `SIGTERM`. A throwing `onShutdown` or `onError` hook is logged with its plugin name while remaining hooks still run.
-- **Production requirements (`requires`)**: Return one message per missing production setting (naming it and its fix). Production starts (`NODE_ENV=production`) refuse to boot while any requirement is unmet; `prunelle dev`, tests, and `prunelle check` warn once instead. First-party plugins use this for `@prunellejs/auth` (in-memory store), `@prunellejs/mail` (missing transport or `from`), `@prunellejs/mcp` (missing token), and `@prunellejs/seo` / `@prunellejs/content` feeds (missing `site`).
+- **Production requirements (`requires`)**: Return one message per missing production setting (naming it and its fix). Production starts (`NODE_ENV=production`) refuse to boot while any requirement is unmet; `prunelle dev`, tests, and `prunelle check` warn once instead. First-party plugins use this for `@prunellejs/auth` (in-memory store), `@prunellejs/jobs` (in-memory database), `@prunellejs/files` (`memoryFiles()` or missing signing secret), `@prunellejs/mail` (missing transport or `from`), `@prunellejs/mcp` (missing token), and `@prunellejs/seo` / `@prunellejs/content` feeds (missing `site`).
 - **Build vs. runtime instances**: `build`, `afterPrerender`, `prerenderPaths`, `check`, `commands`, `css`, and `bunPlugins` run on the config `prunelle build` loads. `server`, `head`, and `transformHtml` run on the app's bundled config (the same copy routes import).
 
 ## Build handoff, assets & services
 
 - **`ctx.setData(data)` / `api.getBuildData()`**: Persists JSON-serializable build data into `manifest.pluginData[plugin.name]`, surviving cold starts and `--compile`.
-- **`provide(key, value)` / `inject(key)`**: Available on both `BuildPluginContext` and `ServerPluginAPI` (typed with `serviceKey<T>(name)` from `prunelle/config`) to share services between plugins without module singletons. Core exports built-in cross-plugin keys (`I18N_CONFIG_SERVICE`, `CONTENT_IMAGE_RESOLVER_SERVICE`, `CONTENT_COLLECTIONS_SERVICE`) so plugins interoperate without depending on each other.
+- **`FinalizeBuildContext.assets`**: In `afterPrerender(ctx)`, `ctx.assets` lists the relative paths of every emitted client build asset under `dist/client/` (served at `${assetPrefix}/<rel>`), used by `@prunellejs/pwa` to precache hashed bundles.
+- **`provide(key, value)` / `inject(key)`**: Available on `BuildPluginContext`, `FinalizeBuildContext`, `ServerPluginAPI`, and `PrunelleApp.inject(key)` (typed with `serviceKey<T>(name)` from `prunelle/config`) to share services between plugins and test hosts without module singletons. Core exports built-in cross-plugin keys (`I18N_CONFIG_SERVICE`, `CONTENT_IMAGE_RESOLVER_SERVICE`, `CONTENT_COLLECTIONS_SERVICE`, `JOBS_SERVICE`, `WEB_MANIFEST_SERVICE`) so plugins interoperate without depending on each other.
 - **Per-route assets & page weight**: Use `ctx.addRouteStyle(routePath, href)` and `ctx.addRouteHead(routePath, html)` when an asset belongs on specific routes rather than every page. Local stylesheets emitted via `addStyle` / `addRouteStyle` are automatically consolidated into site-wide and per-route bundles at build time. `prunelle/config` also exports `firstLoadUrls`, `distLocator`, `measureFirstLoad`, `brotliSize`, and `minifyCss` for plugins that inspect or emit optimized assets.
 
 ## Routes, middleware scope & rate limiting

@@ -1,0 +1,143 @@
+---
+title: "@prunellejs/jobs"
+description: Durable bun:sqlite job queues and single-process cron schedules with Standard Schema validation, dedup keys, retries, backoff, and drainJobs() testing.
+section: plugins
+order: 11
+---
+
+`@prunellejs/jobs` adds durable background job queues and timezone-aware cron schedules backed directly by `bun:sqlite` — **zero external dependencies**, no Redis or broker sidecar, and deterministic in-process execution inside `testApp()`.
+
+## Setup
+
+`createJobs()` returns a single object that is both the `PrunellePlugin` (`enforce: 'pre'`, registered in `prunelle.config.ts`) and the handle your routes and server actions import:
+
+```ts
+// src/jobs.ts
+import { createJobs } from '@prunellejs/jobs'
+import { z } from 'zod'
+
+export const jobs = createJobs({
+  db: 'data/jobs.db',
+  concurrency: 4,
+  defaultAttempts: 3,
+  defaultBackoff: 'exponential',
+})
+
+const welcomeSchema = z.object({ userId: z.string(), email: z.string().email() })
+
+jobs.queue('welcome', welcomeSchema, async (data, ctx) => {
+  await sendWelcomeEmail(data.email, ctx.attempt)
+}, { attempts: 5, backoff: 'exponential' })
+
+jobs.schedule('nightly-cleanup', '0 3 * * *', async () => {
+  await pruneExpiredTokens()
+}, { timeZone: 'Europe/Paris' })
+```
+
+Register `jobs` in `prunelle.config.ts`:
+
+```ts
+// prunelle.config.ts
+import { defineConfig } from 'prunelle/config'
+import { jobs } from './src/jobs'
+
+export default defineConfig({
+  plugins: [jobs],
+})
+```
+
+| Option | Default | Purpose |
+| :--- | :--- | :--- |
+| `db` | `':memory:'` | SQLite file path (resolved relative to the app root inside `server(api)`) or an existing `bun:sqlite` `Database` instance. |
+| `allowMemoryInProd` | `false` | Opt-in escape hatch; otherwise `requires()` refuses an in-memory database in `NODE_ENV=production` with a fix naming `createJobs({ db: 'data/jobs.db' })`. |
+| `pollIntervalMs` | `500` | Worker queue polling interval in milliseconds. |
+| `scheduleIntervalMs` | `1000` | Background cron check interval in milliseconds. |
+| `concurrency` | `4` | Maximum concurrent jobs running in a single worker process. |
+| `leaseMs` | `60_000` | Running-job lease duration before a crashed worker's claim is automatically reclaimed. |
+| `shutdownTimeoutMs` | `5000` | Maximum wait during `onShutdown()` for in-flight jobs to finish before releasing remaining claims back to `pending`. |
+| `defaultAttempts` | `3` | Default maximum attempts per job before marking it `failed`. |
+| `defaultBackoff` | `'exponential'` | `'exponential'`, `'fixed'`, or a fixed delay in ms (`backoffBaseMs`: `1000`, capped at `maxBackoffMs`: `3_600_000`). |
+| `autoStart` | `true` (off in `NODE_ENV=test`) | Starts poll and cron loops in `server(api)`. Disabled in tests so `drainJobs(app)` stays deterministic. |
+| `now` | `Date.now` | Optional clock function for deterministic time control. |
+| `onError` | `undefined` | Callback notified whenever a job or schedule handler throws. |
+
+## Queues, Standard Schema validation & deduplication
+
+Define queues with either an explicit TypeScript type or any Standard Schema validator (Zod, Valibot, ArkType, TypeBox). Standard Schema queues infer `data` statically and validate payloads both at `enqueue()` time and before execution, throwing `JobValidationError` (with `.issues` and `.fieldErrors`) on invalid input:
+
+```ts
+// Positional schema form
+jobs.queue('emails', emailSchema, async (data, ctx) => {
+  // `data` is inferred from emailSchema
+}, { attempts: 5, backoff: 'exponential' })
+
+// Options schema form
+jobs.queue('emails', async (data, ctx) => {
+  // ...
+}, { schema: emailSchema, attempts: 5, backoff: 'fixed' })
+
+// Explicit type without runtime schema
+jobs.queue<{ orderId: string }>('invoice', async (data) => {
+  await generateInvoice(data.orderId)
+})
+```
+
+Enqueue work from any route, action, or middleware with optional delays and per-queue deduplication keys:
+
+```ts
+const result = await jobs.enqueue(
+  'welcome',
+  { userId: user.id, email: user.email },
+  { delay: '5s', key: `welcome:${user.id}` },
+)
+// result: { id, queue, runAt, deduplicated }
+```
+
+- **`delay`**: Accepts milliseconds or a duration string (`'500ms'`, `'5s'`, `'10m'`, `'2h'`, `'1d'`).
+- **`key`**: Enforced by a SQLite unique index per queue across `pending`, `running`, `completed`, and `failed` rows, so deduplication survives process restarts. Re-enqueuing the same key returns `{ id, queue, runAt, deduplicated: true }` without creating a duplicate job.
+- **Retries & backoff**: Failed handlers are rescheduled up to `attempts` using `'exponential'` (starting at `backoffBaseMs`, capped at `maxBackoffMs`), `'fixed'`, or a literal millisecond number.
+
+## Single-process cron schedules (`schedule()`)
+
+Register recurring schedules with standard 5-field cron expressions (`minute hour dom month dow`) or macros (`@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`):
+
+```ts
+jobs.schedule('weekly-digest', '0 9 * * MON', async (ctx) => {
+  await sendWeeklyDigest(ctx.scheduledAt)
+}, { timeZone: 'Europe/Paris' })
+```
+
+- **IANA timezones**: Expressions are evaluated in `timeZone` (default `'UTC'`) via `Intl.DateTimeFormat`, handling daylight saving transitions cleanly. Both `cronExpr` and `timeZone` are validated eagerly on registration.
+- **Multi-process single-execution lock**: Each `(schedule_name, tick_ms)` tick is claimed atomically in SQLite (`WAL` + `BEGIN IMMEDIATE` + primary key), ensuring two worker processes sharing the same SQLite file never execute the same tick twice.
+
+## Lifecycle, health check & `@prunellejs/mail` integration
+
+Inside `server(api)`, `@prunellejs/jobs`:
+
+1. Opens the SQLite store (and provides `JOBS_SERVICE` from `prunelle/config`).
+2. Registers `api.healthCheck('jobs', ...)` so `/_pru/health` reports `503` if the store becomes unhealthy.
+3. Registers `api.onShutdown()` to stop claiming new work, wait up to `shutdownTimeoutMs` for in-flight jobs to finish, release any unfinished claims back to `pending`, and close the database it opened.
+
+When [`@prunellejs/mail`](/docs/plugins/ecosystem#prunellejs-mail) is also registered in `prunelle.config.ts`, it automatically injects `JOBS_SERVICE`, registers a `mail.deliver` queue, and enqueues failed email deliveries for durable background retries keyed by `mail.id` — no extra wiring required.
+
+Outside a Prunelle server (for example in a one-off script), the store opens lazily on the first call; call `await jobs.dispose()` when finished.
+
+## Deterministic testing (`drainJobs()`)
+
+Because `autoStart` defaults to `false` under `NODE_ENV=test`, background timers never race your assertions. Call `drainJobs()` with a `TestApp` (`testApp()`), a `PrunelleApp` (`createServer()`), or a `Jobs` handle — it resolves `JOBS_SERVICE` automatically across bundled server modules and returns the number of executed jobs:
+
+```ts
+import { drainJobs } from '@prunellejs/jobs'
+import { expect, test } from 'bun:test'
+import { testApp } from 'prunelle/test'
+
+test('enqueues and sends welcome job on signup', async () => {
+  await using app = await testApp({ root: process.cwd() })
+  await app.post('/signup', { email: 'ada@example.com' })
+
+  const ran = await drainJobs(app, { includeDelayed: true })
+  expect(ran).toBe(1)
+})
+```
+
+Pass `now` to test delayed jobs or cron ticks at a specific timestamp, and `maxJobs` to bound draining when a handler enqueues follow-up jobs.

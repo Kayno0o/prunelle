@@ -24,6 +24,7 @@ order: 3
 | `prunelle mcp-footprint` | Inspect `@prunellejs/mcp` tool sizes in bytes and estimated tokens. |
 | `prunelle i18n-check` | List missing translation keys across `@prunellejs/i18n` locales. |
 | `prunelle icons-find <words> [--set <prefix>] [--limit <n>]` | Search installed `@iconify-json/*` packs and local `.svg` folders by word, synonym, or typo. |
+| `prunelle pwa-vapid [--json] [--subject mailto:...]` | Generate an RFC 8292 ES256 VAPID key pair for `@prunellejs/pwa` Web Push notifications. |
 
 `prunelle check` reports every finding in one pass at `file:line:col` (`--json` outputs structured data; `--strict` exits `1` on warnings; the summary names which typechecker ran or why it was skipped). `prunelle build` enforces the same compile and form-schema errors without running the typechecker.
 

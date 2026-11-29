@@ -1,0 +1,27 @@
+{
+  "name": "@prunellejs/pwa",
+  "version": "0.5.3",
+  "description": "Zero-dependency offline Service Worker, Web Push (VAPID + aes128gcm), and manifest installability check plugin for Prunelle",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "src",
+    "llms.txt"
+  ],
+  "exports": {
+    ".": "./src/index.ts",
+    "./client": "./src/client.ts"
+  },
+  "engines": {
+    "bun": ">=1.4.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Kayno0o/prunelle",
+    "directory": "packages/plugin-pwa"
+  },
+  "peerDependencies": {
+    "prunelle": "^0.5.3"
+  }
+}

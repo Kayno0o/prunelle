@@ -67,6 +67,8 @@ export interface FinalizeBuildContext {
   readonly routes: readonly RouteManifestEntry[]
   /** Relative paths of all public files known so far (including files registered during prerender). */
   readonly publicFiles: readonly string[]
+  /** Relative paths of all client build assets under `dist/client/` (served at `${assetPrefix}/<rel>`). */
+  readonly assets?: readonly string[] | undefined
   /** Emit an immutable build asset into dist/client/<relPath>; returns its public URL (`/_pru/<relPath>`). */
   emitAsset(relPath: string, content: string | Uint8Array): string
   /** Emit a static file into dist/public/<relPath> served at `/<relPath>` (included in `--static` and `--compile`). */

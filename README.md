@@ -94,7 +94,10 @@ Core holds the compiler, runtime, router, SSR and build. Every optional capabili
 | :--- | :--- | :--- |
 | **`prunelle`** | Compiler, linked-list signals, DOM runtime, router, SSR/Suspense, actions, build/compile, `prunelle/test` | 2 runtime deps (`oxc-parser`, `@kaynooo/cli-kit` for the CLI) |
 | **`@prunellejs/ui`** | Platform-first headless primitives + 6 tokenized pure CSS `@layer kui` Grammars (`prunelle`, `editorial`, `workshop`, `console`, `soft`, `orbit`) with per-component route CSS & `prunelle ui-eject` | Zero JS recipe engine, zero Tailwind lock-in |
-| **`@prunellejs/auth`** | Argon2id passwords, hashed DB sessions, email verification, magic links, OAuth 2.0 + PKCE (GitHub/Discord/Google), `auth.guard()`, RGPD helpers, `bun:sqlite` store | Zero external deps |
+| **`@prunellejs/auth`** | Argon2id passwords, hashed DB sessions, email verification, magic links, OAuth 2.0 + PKCE (GitHub/Discord/Google), TOTP 2FA + recovery codes, passkeys (WebAuthn), organizations & `auth.guard({ org, role })`, RGPD helpers, `bun:sqlite` store | Zero external deps |
+| **`@prunellejs/jobs`** | Durable `bun:sqlite` job queues (`createJobs()`), Standard Schema typed handlers, dedup keys, retries/backoff, single-process cron `schedule()`, graceful `onShutdown()` drain, `drainJobs()` test helper | Zero external deps |
+| **`@prunellejs/files`** | File upload storage (`diskFiles`, `s3Files` on Bun's built-in S3 client, `memoryFiles`), magic-byte MIME sniffing, public & expiring signed URLs, RGPD `deleteWhere(prefix)`, path-traversal defense | Zero external deps |
+| **`@prunellejs/pwa`** | Offline service worker caching hashed `/_pru/` assets & pages (0 B JS bundle on first visit), RFC 8291/8292 Web Push (`pwa.push()`, `@prunellejs/pwa/client`), `prunelle pwa-vapid`, manifest installability checks | Zero external deps |
 | **`@prunellejs/live`** | Typed real-time SSE rooms, microtask-coalesced presence, `useLive()` browser signal hook | Zero external deps |
 | **`@prunellejs/content`** | `Bun.markdown` GFM file (`dir`) & headless CMS (`load`) collections, YAML frontmatter + Standard Schema, lazy `render()`, heading TOC, `paths()` prerender, RSS XML | Zero external deps |
 | **`@prunellejs/cms`** | Schema-driven dev-only CMS at `/_pru/cms` plus automatic Shadow DOM in-page editing (click-to-edit frontmatter + live Markdown drawer) | Zero external deps, 0 B in prod/`--static` |
@@ -139,6 +142,7 @@ prunelle upgrade [--no-install]             # Move an app written for kay v2 ont
 prunelle a11y [--draft [dest]]              # Run axe-core RGAA 4.1 audit in Chromium and draft /accessibilite (via a11y() plugin)
 prunelle ui-eject <grammar> [dest]          # Eject a standalone @prunellejs/ui CSS Grammar
 prunelle mcp-footprint                      # Inspect @prunellejs/mcp tool byte & token budgets
+prunelle pwa-vapid [--json]                 # Generate a VAPID P-256 key pair for @prunellejs/pwa Web Push
 prunelle --completions fish                 # Shell completion script (also bash, zsh)
 ```
 

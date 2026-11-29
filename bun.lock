@@ -44,6 +44,13 @@
         "prunelle": "^0.5.3",
       },
     },
+    "packages/plugin-files": {
+      "name": "@prunellejs/files",
+      "version": "0.5.3",
+      "peerDependencies": {
+        "prunelle": "^0.5.3",
+      },
+    },
     "packages/plugin-i18n": {
       "name": "@prunellejs/i18n",
       "version": "0.5.3",
@@ -65,6 +72,13 @@
         "prunelle": "^0.5.3",
       },
     },
+    "packages/plugin-jobs": {
+      "name": "@prunellejs/jobs",
+      "version": "0.5.3",
+      "peerDependencies": {
+        "prunelle": "^0.5.3",
+      },
+    },
     "packages/plugin-live": {
       "name": "@prunellejs/live",
       "version": "0.5.3",
@@ -81,6 +95,13 @@
     },
     "packages/plugin-mcp": {
       "name": "@prunellejs/mcp",
+      "version": "0.5.3",
+      "peerDependencies": {
+        "prunelle": "^0.5.3",
+      },
+    },
+    "packages/plugin-pwa": {
+      "name": "@prunellejs/pwa",
       "version": "0.5.3",
       "peerDependencies": {
         "prunelle": "^0.5.3",
@@ -200,17 +221,23 @@
 
     "@prunellejs/content": ["@prunellejs/content@workspace:packages/plugin-content"],
 
+    "@prunellejs/files": ["@prunellejs/files@workspace:packages/plugin-files"],
+
     "@prunellejs/i18n": ["@prunellejs/i18n@workspace:packages/plugin-i18n"],
 
     "@prunellejs/icons": ["@prunellejs/icons@workspace:packages/plugin-icons"],
 
     "@prunellejs/images": ["@prunellejs/images@workspace:packages/plugin-images"],
 
+    "@prunellejs/jobs": ["@prunellejs/jobs@workspace:packages/plugin-jobs"],
+
     "@prunellejs/live": ["@prunellejs/live@workspace:packages/plugin-live"],
 
     "@prunellejs/mail": ["@prunellejs/mail@workspace:packages/plugin-mail"],
 
     "@prunellejs/mcp": ["@prunellejs/mcp@workspace:packages/plugin-mcp"],
+
+    "@prunellejs/pwa": ["@prunellejs/pwa@workspace:packages/plugin-pwa"],
 
     "@prunellejs/search": ["@prunellejs/search@workspace:packages/plugin-search"],
 

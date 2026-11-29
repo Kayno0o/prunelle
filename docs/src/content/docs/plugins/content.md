@@ -1,6 +1,6 @@
 ---
 title: "@prunellejs/content"
-description: Zero-dependency Markdown collections with Bun.markdown and Bun.YAML, headless CMS loaders, Standard Schema validation, Shiki highlighting, MDX-lite TSX, and RSS.
+description: Zero-dependency Markdown collections with Bun.markdown & Bun.YAML, headless CMS loaders, Standard Schema validation, Shiki highlighting, MDX-lite TSX, and RSS.
 section: plugins
 order: 3
 ---

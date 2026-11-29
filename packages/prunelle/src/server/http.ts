@@ -2,7 +2,7 @@
 
 import type { BuildManifest } from '../build/index'
 import type { PrunelleChild } from '../jsx-runtime'
-import type { ServerErrorInfo, ServerRuntimeConfig } from '../plugins/index'
+import type { ServerErrorInfo, ServerRuntimeConfig, ServiceKey } from '../plugins/index'
 import type { NormalizedConsentConfig, RequestConsent } from './consent'
 import type { Cookies } from './cookies'
 import type { PrunelleLocals } from './index'
@@ -167,6 +167,8 @@ export interface PrunelleApp {
   serve: (port?: number, hostname?: string) => PrunelleServer
   /** @internal Swaps this app's handlers into a server another app started, with no dropped connection: `prunelle start` reloads a new build with it. */
   reloadInto?: (server: PrunelleServer) => void
+  /** Looks up a server-scoped plugin service registered during `server(api)` (e.g. `JOBS_SERVICE`). */
+  inject?: <T>(key: ServiceKey<T>) => T | undefined
   /** Closes active long-lived streams (such as SSE) before `server.stop()` drains normal in-flight HTTP requests. */
   closeStreams?: () => Promise<void>
   /** Runs plugin shutdown hooks and releases timers/resources (safe to call multiple times). */
