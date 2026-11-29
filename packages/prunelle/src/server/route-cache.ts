@@ -56,7 +56,7 @@ const MIN_COMPRESS_BYTES = 256
 const DURATION_RE = /^(\d+(?:\.\d+)?)\s*(ms|s|m|h|d)$/i
 // Campaign and click identifiers: they change who is counted, never what the page shows.
 const TRACKING_PARAM_RE = /^(?:utm_.+|gclid|gbraid|wbraid|dclid|fbclid|msclkid|mc_cid|mc_eid)$/
-const TRACKING_SEARCH_RE = /[?&](?:utm_|gclid=|gbraid=|wbraid=|dclid=|fbclid=|msclkid=|mc_cid=|mc_eid=)/
+const TRACKING_SEARCH_RE = /[?&](?:utm_|(?:gclid|gbraid|wbraid|dclid|fbclid|msclkid|mc_cid|mc_eid)(?:[=&]|$))/
 
 const UNIT_MS: Record<string, number> = {
   ms: 1,
@@ -134,8 +134,16 @@ export function withCacheControl(headers: Record<string, string>, cacheControl: 
 export function routeCacheKey(url: URL): string {
   if (!TRACKING_SEARCH_RE.test(url.search))
     return `${url.host}${url.pathname}${url.search}`
-  const kept = [...url.searchParams].filter(([name]) => !TRACKING_PARAM_RE.test(name))
-  return `${url.host}${url.pathname}${kept.length === 0 ? '' : `?${new URLSearchParams(kept)}`}`
+  const kept: string[] = []
+  for (const part of url.search.slice(1).split('&')) {
+    if (part.length === 0)
+      continue
+    const eq = part.indexOf('=')
+    const name = eq === -1 ? part : part.slice(0, eq)
+    if (!TRACKING_PARAM_RE.test(name))
+      kept.push(part)
+  }
+  return `${url.host}${url.pathname}${kept.length === 0 ? '' : `?${kept.join('&')}`}`
 }
 
 function weakEtagOf(html: string): string {

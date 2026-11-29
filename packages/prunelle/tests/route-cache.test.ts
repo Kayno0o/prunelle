@@ -615,6 +615,20 @@ describe('#124 a revisit revalidates instead of downloading the page again, and 
     expect(routeCacheKey(new URL('https://a.example/p?utm_source=x&utmost=1'))).toBe('a.example/p?utmost=1')
     expect(routeCacheKey(new URL('https://a.example/p'))).toBe('a.example/p')
   })
+
+  it('#216 strips bare tracking params without = and preserves percent-encoding consistently', () => {
+    expect(routeCacheKey(new URL('https://a.example/p?gclid'))).toBe(routeCacheKey(new URL('https://a.example/p')))
+    expect(routeCacheKey(new URL('https://a.example/p?fbclid&page=2'))).toBe(routeCacheKey(new URL('https://a.example/p?page=2')))
+    expect(routeCacheKey(new URL('https://a.example/p?page=2&mc_cid'))).toBe(routeCacheKey(new URL('https://a.example/p?page=2')))
+    expect(routeCacheKey(new URL('https://a.example/p?utm_source'))).toBe(routeCacheKey(new URL('https://a.example/p')))
+    expect(routeCacheKey(new URL('https://a.example/p?gclidfoo=1'))).toBe('a.example/p?gclidfoo=1')
+    expect(routeCacheKey(new URL('https://a.example/p?q=hello%20world&utm_source=x'))).toBe(
+      routeCacheKey(new URL('https://a.example/p?q=hello%20world')),
+    )
+    expect(routeCacheKey(new URL('https://a.example/p?flag&utm_medium=email'))).toBe(
+      routeCacheKey(new URL('https://a.example/p?flag')),
+    )
+  })
 })
 
 describe('#229 route cache byte count after an entry is replaced or removed', () => {
