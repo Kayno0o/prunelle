@@ -90,7 +90,8 @@ function replayEvent(root: Element, ev: Event, target: EventTarget | null): void
   target.dispatchEvent(clone)
 }
 
-function watchInteraction(root: Element, onTrigger: (after: () => void) => void): () => void {
+// A failed load keeps the listeners and drops the queued events: the next interaction loads the chunk again and is replayed once it is in.
+function watchInteraction(root: Element, onTrigger: (after: () => void) => Promise<boolean>): () => void {
   const evs = ['pointerdown', 'click', 'focusin', 'keydown']
   const queued: { ev: Event, target: EventTarget | null }[] = []
   let loading = false
@@ -101,9 +102,14 @@ function watchInteraction(root: Element, onTrigger: (after: () => void) => void)
     queued.push({ ev, target: ev.target })
     if (!loading) {
       loading = true
-      onTrigger(() => {
+      void onTrigger(() => {
         for (let i = 0; i < queued.length; i++)
           replayEvent(root, queued[i]!.ev, queued[i]!.target)
+      }).then((ok) => {
+        if (!ok) {
+          loading = false
+          queued.length = 0
+        }
       })
     }
   }
@@ -186,10 +192,10 @@ export function defineIslandElement(): void {
         return
       }
       if ((typeof PRUNELLE_IDLE === 'undefined' || PRUNELLE_IDLE) && h === 'idle') {
-        const g = globalThis as { requestIdleCallback?: (cb: () => void) => number, cancelIdleCallback?: (id: number) => void }
+        const g = globalThis as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number, cancelIdleCallback?: (id: number) => void }
         const run = () => void this._l(false, token)
         if (g.requestIdleCallback) {
-          const id = g.requestIdleCallback(run)
+          const id = g.requestIdleCallback(run, { timeout: 2000 })
           this._c = () => g.cancelIdleCallback?.(id)
         }
         else {
@@ -199,7 +205,7 @@ export function defineIslandElement(): void {
         return
       }
       if ((typeof PRUNELLE_INTERACTION === 'undefined' || PRUNELLE_INTERACTION) && h === 'interaction') {
-        this._c = watchInteraction(this, after => void this._l(false, token, true, after))
+        this._c = watchInteraction(this, after => this._l(false, token, true, after))
         return
       }
       if ((typeof PRUNELLE_MEDIA === 'undefined' || PRUNELLE_MEDIA) && h !== null && h.startsWith('media(')) {
@@ -234,13 +240,16 @@ export function defineIslandElement(): void {
       })
     }
 
-    async _l(clientOnly: boolean, token: number, keepStrategy = false, after?: () => void): Promise<void> {
+    // Resolves false when the chunk failed to load or hydrate.
+    async _l(clientOnly: boolean, token: number, keepStrategy = false, after?: () => void): Promise<boolean> {
       if (!keepStrategy)
         this._clearStrategy()
       const chunk = this.getAttribute('c')
       if (!chunk || !isAllowedChunkUrl(chunk) || token !== this._t || !this.isConnected || this._d !== undefined) {
+        if (chunk && !isAllowedChunkUrl(chunk))
+          console.error(`[pru-island] refused chunk URL ${chunk}: it must be on this origin.`)
         this._clearStrategy()
-        return
+        return true
       }
 
       let dispose: (() => void) | undefined
@@ -256,7 +265,7 @@ export function defineIslandElement(): void {
         mod = loaded
         if (!this.isConnected || token !== this._t || this._d !== undefined) {
           this._clearStrategy()
-          return
+          return true
         }
         this._clearStrategy()
 
@@ -273,16 +282,19 @@ export function defineIslandElement(): void {
           : loaded.hydrate(this, render, idPrefix)
         if (!this.isConnected || token !== this._t) {
           dispose()
-          return
+          return true
         }
         this._d = dispose
         after?.()
+        return true
       }
       catch (err) {
-        this._clearStrategy()
+        if (!keepStrategy)
+          this._clearStrategy()
         dispose?.()
         // The chunk URL is a hash; in dev the component's own name says which island failed.
         console.error(`[pru-island] failed to hydrate ${process.env.NODE_ENV !== 'production' && mod?.default?.name ? `<${mod.default.name}> (${chunk})` : chunk}:`, err)
+        return false
       }
     }
   }

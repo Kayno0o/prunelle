@@ -253,6 +253,7 @@ function dispatchEvent(event: Event): void {
   let current: EventTarget | null = null
   const prevDesc = Object.getOwnPropertyDescriptor(event, 'currentTarget')
   Object.defineProperty(event, 'currentTarget', { configurable: true, get: () => current })
+  const errors: unknown[] = []
 
   try {
     const path = event.composedPath?.()
@@ -263,9 +264,14 @@ function dispatchEvent(event: Event): void {
       const handler = node[key]
       if (typeof handler === 'function') {
         current = node
-        batch(() => handler(event))
+        try {
+          batch(() => handler(event))
+        }
+        catch (err) {
+          errors.push(err)
+        }
         if (event.cancelBubble)
-          return
+          break
       }
       node = (usePath ? path[++i] : (node as unknown as Node).parentNode) as (EventTarget & Record<string, ((e: Event) => void) | undefined>) | null | undefined
     }
@@ -276,6 +282,11 @@ function dispatchEvent(event: Event): void {
     else
       delete (event as unknown as Record<string, unknown>).currentTarget
   }
+  // Every handler ran: the first error is thrown as before, the others are reported.
+  for (let i = 1; i < errors.length; i++)
+    reportError(errors[i])
+  if (errors.length > 0)
+    throw errors[0]
 }
 
 export function delegate(events: string[]): void {
@@ -290,7 +301,8 @@ export function delegate(events: string[]): void {
     const type = events[i]!
     if (!set.has(type)) {
       set.add(type)
-      document.addEventListener(type, dispatchEvent)
+      // Browsers register a document-level touchstart passive, which would ignore a handler's preventDefault.
+      document.addEventListener(type, dispatchEvent, type === 'touchstart' ? { passive: false } : undefined)
     }
   }
 }

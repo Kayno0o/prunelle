@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { compileDom, compileSsr } from '../src/compiler/index'
 import * as domExtras from '../src/dom/extras'
 import * as domCore from '../src/dom/index'
+import { actionStub } from '../src/dom/action'
 import { defineIslandElement } from '../src/dom/island'
 import { parseIslandProps } from '../src/dom/revive'
 import { signal } from '../src/reactivity/index'
@@ -342,11 +343,179 @@ describe('island chunk URLs (#3654)', () => {
         return log.mock.calls.length > 0
       }
       expect(await triesToLoad('/_pru/missing-chunk.js')).toBe(true)
-      expect(await triesToLoad('//evil.example/x.js')).toBe(false)
-      expect(await triesToLoad('/\\evil.example/x.js')).toBe(false)
+      expect(await triesToLoad('//evil.example/x.js')).toBe(true)
+      expect(String(log.mock.calls[0]?.[0])).toContain('refused chunk URL')
+      expect(await triesToLoad('/\\evil.example/x.js')).toBe(true)
+      expect(String(log.mock.calls[0]?.[0])).toContain('refused chunk URL')
     }
     finally {
       log.mockRestore()
+      await GlobalRegistrator.unregister()
+    }
+  })
+})
+
+describe('#235 island and event runtime failures', () => {
+  const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+
+  it('replays the click that retries a chunk which failed to load, once', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'prunelle-235-retry-'))
+    const chunk = join(dir, 'late.mjs')
+    ;(globalThis as Record<string, unknown>).__pru235 = { template: domCore.template, delegate: domCore.delegate }
+    GlobalRegistrator.register()
+    const log = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      defineIslandElement()
+      const island = document.createElement('pru-island')
+      island.setAttribute('c', chunk)
+      island.setAttribute('h', 'interaction')
+      island.innerHTML = '<button type="button">0</button>'
+      document.body.appendChild(island)
+      const btn = island.querySelector('button')!
+      btn.click()
+      await wait(30)
+      expect(log.mock.calls.length).toBe(1)
+      expect(btn.textContent).toBe('0')
+
+      writeIslandChunk(chunk, `
+        export default function Counter() {
+          const { template, delegate } = globalThis.__pru235
+          delegate(['click'])
+          let n = 0
+          const btn = template('<button type="button">0</button>')()
+          btn.$$click = () => { btn.textContent = String(++n) }
+          return btn
+        }
+      `)
+      btn.click()
+      await wait(40)
+      expect(island.querySelector('button')!.textContent).toBe('1')
+    }
+    finally {
+      delete (globalThis as Record<string, unknown>).__pru235
+      log.mockRestore()
+      await GlobalRegistrator.unregister()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('logs a refused chunk URL', async () => {
+    GlobalRegistrator.register()
+    const log = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      defineIslandElement()
+      const island = document.createElement('pru-island')
+      island.setAttribute('c', '//evil.example/x.js')
+      island.setAttribute('h', 'client')
+      document.body.appendChild(island)
+      await wait(30)
+      expect(log.mock.calls.map(c => String(c[0]))).toEqual(['[pru-island] refused chunk URL //evil.example/x.js: it must be on this origin.'])
+    }
+    finally {
+      log.mockRestore()
+      await GlobalRegistrator.unregister()
+    }
+  })
+
+  it('asks the idle callback to run within 2 seconds', async () => {
+    GlobalRegistrator.register()
+    const calls: unknown[] = []
+    const g = globalThis as { requestIdleCallback?: unknown }
+    const prev = g.requestIdleCallback
+    g.requestIdleCallback = (_cb: () => void, opts?: unknown) => { calls.push(opts); return 1 }
+    try {
+      defineIslandElement()
+      const island = document.createElement('pru-island')
+      island.setAttribute('c', '/_pru/idle.js')
+      island.setAttribute('h', 'idle')
+      document.body.appendChild(island)
+      expect(calls).toEqual([{ timeout: 2000 }])
+    }
+    finally {
+      g.requestIdleCallback = prev
+      await GlobalRegistrator.unregister()
+    }
+  })
+
+  it('delegates touchstart non-passive and click as before', async () => {
+    GlobalRegistrator.register()
+    const add = spyOn(document, 'addEventListener')
+    try {
+      domCore.delegate(['touchstart', 'click'])
+      expect(add.mock.calls.map(c => [c[0], c[2]])).toEqual([['touchstart', { passive: false }], ['click', undefined]])
+    }
+    finally {
+      add.mockRestore()
+      await GlobalRegistrator.unregister()
+    }
+  })
+
+  it('runs every delegated handler when some throw: the first error is thrown, the others reported', async () => {
+    GlobalRegistrator.register()
+    const g = globalThis as { reportError?: unknown }
+    const prev = g.reportError
+    const reported: unknown[] = []
+    g.reportError = (err: unknown) => { reported.push(err) }
+    try {
+      domCore.delegate(['click'])
+      document.body.innerHTML = '<div id="outer"><button id="inner">x</button></div>'
+      const ran: string[] = []
+      const first = new Error('inner boom')
+      const second = new Error('outer boom')
+      const thrown: unknown[] = []
+      const inner = document.getElementById('inner')!
+      const outer = document.getElementById('outer')!
+      ;(inner as unknown as Record<string, unknown>).$$click = () => { ran.push('inner'); throw first }
+      ;(outer as unknown as Record<string, unknown>).$$click = () => { ran.push('outer'); throw second }
+      // The DOM reports an error thrown by a listener to the window.
+      window.addEventListener('error', (e) => { e.preventDefault(); thrown.push(e.error) })
+      inner.click()
+      expect(ran).toEqual(['inner', 'outer'])
+      expect(thrown).toEqual([first])
+      expect(reported).toEqual([second])
+    }
+    finally {
+      g.reportError = prev
+      await GlobalRegistrator.unregister()
+    }
+  })
+
+  it('throws the error of a handler that stopped propagation', async () => {
+    GlobalRegistrator.register()
+    try {
+      domCore.delegate(['click'])
+      document.body.innerHTML = '<button id="inner">x</button>'
+      const boom = new Error('stopped boom')
+      const thrown: unknown[] = []
+      const inner = document.getElementById('inner')!
+      ;(inner as unknown as Record<string, unknown>).$$click = (e: Event) => { e.stopPropagation(); throw boom }
+      window.addEventListener('error', (e) => { e.preventDefault(); thrown.push(e.error) })
+      inner.click()
+      expect(thrown).toEqual([boom])
+    }
+    finally {
+      await GlobalRegistrator.unregister()
+    }
+  })
+
+  it('settles an action whose redirect never navigates', async () => {
+    GlobalRegistrator.register()
+    const prevFetch = globalThis.fetch
+    const prevTimeout = globalThis.setTimeout
+    const delays: unknown[] = []
+    const assigned: string[] = []
+    Object.defineProperty(window.location, 'assign', { configurable: true, value: (u: string) => { assigned.push(u) } })
+    globalThis.fetch = (async () => new Response('', { status: 200, headers: { 'x-pru-redirect': '/next' } })) as unknown as typeof fetch
+    globalThis.setTimeout = ((cb: () => void, ms?: number) => { delays.push(ms); cb(); return 0 }) as unknown as typeof setTimeout
+    try {
+      const result = await actionStub('/_pru/a')({})
+      expect(assigned).toEqual(['/next'])
+      expect(delays).toEqual([10000])
+      expect(result).toMatchObject({ ok: false, status: 0, error: 'Navigation did not complete' })
+    }
+    finally {
+      globalThis.fetch = prevFetch
+      globalThis.setTimeout = prevTimeout
       await GlobalRegistrator.unregister()
     }
   })

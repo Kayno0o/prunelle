@@ -155,7 +155,8 @@ export function actionStub<Input = unknown, Output = unknown>(url: string): Clie
         }
         if (isSameDocHash(to))
           return { ok: true, data: undefined as Output }
-        return new Promise<never>(() => {})
+        // A navigation unloads the page first; when none happens (a refused prompt, a download) the caller gets an error instead of waiting forever.
+        return new Promise<ActionResult<Output>>(resolve => setTimeout(() => resolve(fail(0, 'Navigation did not complete')), 10000))
       }
       return fail(res.status || 302, to)
     }
