@@ -117,7 +117,10 @@ function upgradeCommand(cwd: string): Commands[string] {
         'root': ROOT,
       }, { positionals: ['[dir]'], exits: [[0, 'every file was rewritten and nothing is left to do by hand'], [1, 'bun install failed, or steps are left to do by hand (printed)'], USAGE_EXIT] })
       const root = rootOf(cwd, values.root, dir)
-      const { upgradeProject } = await import('./upgrade')
+      const { notAnApp, upgradeProject } = await import('./upgrade')
+      const refused = notAnApp(root)
+      if (refused !== undefined)
+        return fail(refused, 1, 'run prunelle upgrade in the app\'s folder, or pass that folder as [dir]')
       const res = upgradeProject(root)
       for (const file of res.changed)
         console.log(`  ${file}`)

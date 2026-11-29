@@ -36,8 +36,14 @@ const WIRE_RULES: [RegExp, string][] = [
   [/\bkay:(consent|navigate|region)\b/g, 'pru:$1'],
   [/\bkay_(session|consent)\b/g, 'pru_$1'],
 ]
-// The kay CLI run as a command; the PATH_RULES run first, so `kay.config` and `.kay-cache` are gone by then.
+// The kay CLI in a script or the agent instructions, which name nothing else kay; the PATH_RULES run first, so `kay.config` and `.kay-cache` are gone by then.
 const CLI_RULE: [RegExp, string] = [/(?<![\w.@/-])kay(?![\w.:/-])/g, 'prunelle']
+// The kay CLI where a build or CI file runs it, after a runner or before one of its commands, so a user or a runner label named kay stays (#142).
+const KAY_COMMAND = String.raw`(?:new|check|inspect|docs|render|mcp|dev|build|eco|start|upgrade|test|[a-z]+-[a-z-]+)(?![\w:-])`
+const RUN_CLI_RULES: [RegExp, string][] = [
+  [/(?<=\b(?:bunx|npx|bun(?:\s+(?:x|run))?)\s+|"bunx",\s*")kay(?![\w.:/-])/g, 'prunelle'],
+  [new RegExp(String.raw`(?<![\w.@/-])kay(?=(?:\s+|",\s*")${KAY_COMMAND})`, 'g'), 'prunelle'],
+]
 
 const SOURCE_FILE_RE = /\.(?:tsx?|mts)$/
 const STYLE_OR_SCRIPT_RE = /\.(?:css|js|mjs)$/
@@ -54,6 +60,14 @@ const ESCAPE_RE = /[.*+?^${}()|[\]\\]/g
 const GITIGNORE_CACHE_RE = /(?:^|\/)\.prunelle-cache(?:\/|$|\s)/m
 
 const apply = (text: string, rules: readonly [RegExp, string][]): string => rules.reduce((out, [re, to]) => out.replace(re, to), text)
+
+/** Why `root` is no app to upgrade: neither on kay nor prunelle, nor a workspace holding one; undefined when it is one. */
+export function notAnApp(root: string): string | undefined {
+  if (hasKayOrPrunelle(root) || existsSync(join(root, 'kay.config.ts')) || existsSync(join(root, 'prunelle.config.ts')) || workspaceMembers(root).some(m => hasKayOrPrunelle(join(root, m))))
+    return undefined
+  const manifest = existsSync(join(root, 'package.json')) ? 'its package.json names neither @kayjs/kay nor prunelle' : 'it has no package.json'
+  return `${root} is not a kay v2 app: ${manifest}, and it has no kay.config.ts`
+}
 
 /** Rewrites the app at `root` in place, and each package its bun workspace lists; installing the renamed dependencies is the caller's job. */
 export function upgradeProject(root: string): UpgradeResult {
@@ -85,16 +99,18 @@ function upgradeDir(root: string, inheritedAliases?: ReadonlyMap<string, string>
       write(file, text, upgradeGitignore(text, isApp))
     else if (CONFIG_FILE_RE.test(file))
       write(file, text, apply(text, PATH_RULES))
-    else if (BUILD_FILE_RE.test(file) || AGENT_FILE_RE.test(file))
+    else if (BUILD_FILE_RE.test(file))
+      write(file, text, apply(apply(text, PATH_RULES), RUN_CLI_RULES))
+    else if (AGENT_FILE_RE.test(file))
       write(file, text, apply(apply(text, PATH_RULES), [CLI_RULE]))
   }
   for (const dir of CI_DIRS) {
     if (!existsSync(join(root, dir)))
       continue
-    for (const name of readdirSync(join(root, dir)).sort()) {
+    for (const name of readdirSync(join(root, dir), { withFileTypes: true }).filter(e => e.isFile()).map(e => e.name).sort()) {
       const file = `${dir}/${name}`
       const text = readFileSync(join(root, file), 'utf8')
-      write(file, text, apply(apply(text, PATH_RULES), [CLI_RULE]))
+      write(file, text, apply(apply(text, PATH_RULES), RUN_CLI_RULES))
     }
   }
   const publicDir = configuredPublicDir(root)
@@ -272,7 +288,8 @@ function sourceFiles(root: string, publicDir: string, dir = root, out: string[] 
       if (resolve(path) !== publicDir)
         sourceFiles(root, publicDir, path, out)
     }
-    else if (SOURCE_FILE_RE.test(entry.name) || STYLE_OR_SCRIPT_RE.test(entry.name)) {
+    // A link is skipped: its target may lie outside the app, or be a file the app reaches twice.
+    else if (entry.isFile() && (SOURCE_FILE_RE.test(entry.name) || STYLE_OR_SCRIPT_RE.test(entry.name))) {
       out.push(relPosix(root, path))
     }
   }

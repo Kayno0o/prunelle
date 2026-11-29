@@ -13,7 +13,7 @@ bunx prunelle upgrade
 
 It rewrites the app in place, then runs `bun install` (pass `--no-install` to install later). Commit your app first so the migration reads as one clean diff.
 
-Run from the root of a Bun workspace, it rewrites every workspace package that depends on kay v2 and installs once at the root. Packages already on Prunelle are re-checked so a second run catches anything an earlier version missed. Packages on kay v1 (`@kayjs/kay` 1.x) are left untouched with a note: `prunelle upgrade` migrates kay v2 apps only.
+Run from the root of a Bun workspace, it rewrites every workspace package that depends on kay v2 and installs once at the root. Packages already on Prunelle are re-checked so a second run catches anything an earlier version missed. Packages on kay v1 (`@kayjs/kay` 1.x) are left untouched with a note: `prunelle upgrade` migrates kay v2 apps only. A folder that is neither on kay nor on Prunelle, has no `kay.config.ts` and holds no such workspace package is refused before anything is written.
 
 ## What it rewrites
 
@@ -21,10 +21,10 @@ Run from the root of a Bun workspace, it rewrites every workspace package that d
 - **Config file**: `kay.config.ts` moves to `prunelle.config.ts`.
 - **Imports & symbols**: `@kayjs/kay/server` (and kay v2 aliases like `kay/server`) become `prunelle/server`, and kay-prefixed types and bindings rename in place (`KayPlugin` → `PrunellePlugin`, `KayLocals` → `PrunelleLocals`, including `declare module` blocks). Exported or colliding names keep their old spelling as an alias. Files under `public/` (or `publicDir`) stay untouched.
 - **Browser wire names**: `data-kay-*` attributes, `<kay-island>` / `<kay-s>` tags, `/_kay/` paths, `x-kay-*` headers, `kay:navigate` / `kay:region` / `kay:consent` events, and `kay_session` / `kay_consent` cookies take the `pru` prefix (`data-pru-*`, `pru-island`, `/_pru/`).
-- **Build & CI files**: `tsconfig.json`, `bunfig.toml`, `.gitignore` (ensuring `.prunelle-cache/` is ignored), `Dockerfile`, `Justfile`, `Makefile`, compose files, and Forgejo/Gitea/GitHub workflows update to Prunelle's package, CLI, config, and cache names.
+- **Build & CI files**: `tsconfig.json`, `bunfig.toml`, `.gitignore` (ensuring `.prunelle-cache/` is ignored), `Dockerfile`, `Justfile`, `Makefile`, compose files, and Forgejo/Gitea/GitHub workflows update to Prunelle's package, CLI, config, and cache names. In these files `kay` becomes `prunelle` only where it runs the CLI (after `bunx`, `bun` or `npx`, or before one of its commands), so a user or a runner label named `kay` stays.
 - **Agent instructions**: `AGENTS.md` and `CLAUDE.md` update to point coding agents at `node_modules/prunelle/llms.txt`.
 
-It also removes stale `.kay-cache` and `.kay-dev` build folders.
+It also removes stale `.kay-cache` and `.kay-dev` build folders. A symbolic link is never followed, so a file outside the app is never rewritten.
 
 ## What changes for users
 

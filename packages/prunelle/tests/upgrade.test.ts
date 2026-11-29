@@ -142,6 +142,51 @@ describe('prunelle upgrade moves a kay v2 app onto prunelle (#27)', () => {
     expect(existsSync(join(dir, '.kay-cache'))).toBe(false)
   })
 
+  it('renames the kay CLI where a build or CI file runs it, and leaves a user or a word named kay alone (#142)', () => {
+    const dir = appWith({
+      'Dockerfile': lines('RUN adduser -D kay && chown kay:kay /app', 'USER kay', 'RUN bunx kay --version', 'CMD ["kay", "start"]'),
+      'Justfile': lines('icons:', '  kay icons-find arrow', 'who:', '  echo kay'),
+      '.forgejo/workflows/ci.yml': lines('jobs:', '  test:', '    runs-on: kay', '    steps:', '      - run: kay check'),
+    })
+    upgradeProject(dir)
+    expect(read(dir, 'Dockerfile')).toBe(lines('RUN adduser -D kay && chown kay:kay /app', 'USER kay', 'RUN bunx prunelle --version', 'CMD ["prunelle", "start"]'))
+    expect(read(dir, 'Justfile')).toBe(lines('icons:', '  prunelle icons-find arrow', 'who:', '  echo kay'))
+    expect(read(dir, '.forgejo/workflows/ci.yml')).toBe(lines('jobs:', '  test:', '    runs-on: kay', '    steps:', '      - run: prunelle check'))
+  })
+
+  it('leaves a file reached through a symbolic link alone, the app\'s own or outside it (#142)', () => {
+    const outside = appWith({ 'shared.ts': 'import { signal } from \'@kayjs/kay\'\n', 'ci.yml': '- run: bunx kay check\n' })
+    const dir = appWith({ 'src/own.ts': 'import { signal } from \'@kayjs/kay\'\n' })
+    symlinkSync(join(outside, 'shared.ts'), join(dir, 'src/shared.ts'))
+    mkdirSync(join(dir, '.forgejo/workflows'), { recursive: true })
+    symlinkSync(join(outside, 'ci.yml'), join(dir, '.forgejo/workflows/ci.yml'))
+    expect(upgradeProject(dir).changed).toEqual(['src/own.ts'])
+    expect(read(outside, 'shared.ts')).toBe('import { signal } from \'@kayjs/kay\'\n')
+    expect(read(outside, 'ci.yml')).toBe('- run: bunx kay check\n')
+  })
+
+  it('refuses a folder that is neither a kay nor a prunelle app, nor a workspace holding one (#142)', async () => {
+    const plain = appWith({ 'package.json': `${JSON.stringify({ name: 'tool', dependencies: { hono: '^4.0.0' } })}\n`, 'Dockerfile': 'RUN bunx kay build\n' })
+    const errs: string[] = []
+    const err = spyOn(process.stderr, 'write').mockImplementation((text: string | Uint8Array) => { errs.push(String(text)); return true })
+    try {
+      expect(await runCli(['upgrade', plain, '--no-install'])).toBe(1)
+    }
+    finally {
+      err.mockRestore()
+    }
+    expect(errs.join('')).toContain(`${plain} is not a kay v2 app: its package.json names neither @kayjs/kay nor prunelle, and it has no kay.config.ts`)
+    const log = spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      expect(await runCli(['upgrade', appWith({ 'kay.config.ts': 'export default {}\n' }), '--no-install'])).toBe(0)
+      expect(await runCli(['upgrade', appWith({ 'prunelle.config.ts': 'export default {}\n' }), '--no-install'])).toBe(0)
+    }
+    finally {
+      log.mockRestore()
+    }
+    expect(read(plain, 'Dockerfile')).toBe('RUN bunx kay build\n')
+  })
+
   it('points the agent instructions at prunelle\'s llms.txt, plugins and CLI, leaving other notes alone (#42)', () => {
     const dir = appWith({
       'AGENTS.md': lines(
