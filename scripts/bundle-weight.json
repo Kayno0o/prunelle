@@ -6,10 +6,10 @@
     "/table": 8641
   },
   "bench-app (spa)": {
-    "/about": 5488,
-    "/": 8575,
-    "/regions": 8591,
-    "/table": 12937
+    "/about": 5508,
+    "/": 8596,
+    "/regions": 8610,
+    "/table": 12955
   },
   "examples/noticeboard": {
     "/": 17055,
@@ -18,7 +18,7 @@
   },
   "examples/showcase": {
     "/account": 11115,
-    "/": 21914
+    "/": 21924
   },
   "docs": {
     "/accessibilite": 1573,
