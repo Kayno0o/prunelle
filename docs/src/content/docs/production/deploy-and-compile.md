@@ -31,13 +31,41 @@ prunelle build --compile ./server
 - **`NODE_ENV`** defaults to `production` inside compiled binaries
 - **Environment**: the binary reads no `.env` and no `bunfig.toml` from the folder it starts in, so a stray file there cannot change its settings or preload code. The host passes the environment: `Environment=`/`EnvironmentFile=` in a systemd unit, `environment:`/`env_file:` in Compose, or `ENV` in a Dockerfile. `PRUNELLE_DEV=1` is refused at start.
 - **SQLite (`bun:sqlite`)** works out of the box alongside the binary
-- **Built-in health check & container `HEALTHCHECK`**: Every server exposes `GET /_pru/health` (or `${assetPrefix}/health`), answering `200 { ok: true }` (`Cache-Control: no-store`) or `503 { ok: false, checks }` when an app `healthCheck` or plugin `api.healthCheck(name, fn)` fails. Compiled binaries accept `--health` so Dockerfiles need no `curl`:
+- **Built-in health check & container `HEALTHCHECK`**: The Bun server and compiled binaries expose `GET /_pru/health` (or `${assetPrefix}/health`), answering `200 { ok: true }` (`Cache-Control: no-store`) or `503 { ok: false, checks }` when an app `healthCheck` or plugin `api.healthCheck(name, fn)` fails. Compiled binaries accept `--health` so Dockerfiles need no `curl`:
 
 ```dockerfile
 HEALTHCHECK --interval=30s --timeout=3s CMD ["./server", "--health"]
 ```
 
+A `--static` export served by `prunelle start` has no health route: probe a page such as `/` instead.
+
 Every response also carries an `x-request-id` header (reusing a safe incoming `x-request-id` only when `trustProxy` is truthy), exposed as `ctx.requestId` and passed to `onError`. Under `prunelle dev`, responses include a `Server-Timing` header breaking down `middleware`, `load`, `render`, and `stream` phases (zero overhead in production).
+
+## Behind a proxy, in a container
+
+Two defaults assume the app is reached directly, and both fail quietly once a TLS proxy or a container sits in front.
+
+**The bind address.** `prunelle start` listens on `127.0.0.1` unless `--host` or the `HOST` environment variable says otherwise, and a container's published port cannot reach a loopback address. Set `HOST=0.0.0.0` (or pass `--host`) in the image. A production start on a loopback address prints `prunelle: the server listens on 127.0.0.1 ...` as a reminder. A compiled binary binds every interface unless `HOST` is set.
+
+```dockerfile
+ENV HOST=0.0.0.0 PORT=3000
+CMD ["prunelle", "start"]
+```
+
+**The origin.** The CSRF check compares the `Origin` header of each POST with the origin the server computes. Behind a proxy that ends TLS the server sees `http://`, the browser sends `https://`, and every POST answers `403` with `Cross-site request blocked: untrusted origin`. Two keys in `prunelle.config.ts` settle it:
+
+```ts
+export default defineConfig({
+  site: 'https://example.com',
+  trustProxy: true,
+  trustedOrigins: ['https://admin.example.com'],
+})
+```
+
+- `trustProxy`: `true` for one proxy in front, or the number of proxies. The server then reads `x-forwarded-proto` and `x-forwarded-host`, so the proxy has to send them. `ctx.ip`, rate limits and secure cookies read the same hops.
+- `trustedOrigins`: other origins allowed to POST, for a site served from a second domain.
+
+The first refused POST is logged once with both origins and these key names, so the log says which one to set.
 
 ## Graceful shutdown
 

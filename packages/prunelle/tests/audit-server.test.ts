@@ -22,6 +22,7 @@ import {
 import { maybeCompressResponse } from '../src/server/compress'
 import { CookieStore } from '../src/server/cookies'
 import { Router } from '../src/server/router'
+import { loopbackBindNotice, resetOriginHint } from '../src/server/security'
 import { serveHandlers } from '../src/server/serve-handlers'
 
 const tempDirs: string[] = []
@@ -1538,5 +1539,69 @@ describe('#236 a file route that fails to open reports the request that asked fo
     const res = await handlers.routes['/a.txt']!(new Request('http://localhost/a.txt'))
     expect(res.status).toBe(404)
     expect(seen).toEqual([])
+  })
+})
+
+describe('#251 a refused cross-site POST logs the fix once', () => {
+  const post = (origin: string, extra: Record<string, string> = {}) => new Request('http://app.test/api/items', { method: 'POST', headers: { origin, ...extra } })
+  const hintOf = (origin: string, trustProxy: boolean | number, extra: Record<string, string> = {}) => {
+    const check = verifyOrigin(post(origin, extra), undefined, trustProxy, new URL('http://app.test/api/items'))
+    return check.ok ? undefined : check.hint
+  }
+
+  it('names the origins and the https vs http mismatch behind a TLS proxy', () => {
+    const hint = hintOf('https://app.test', false)!
+    expect(hint).toStartWith('prunelle: ')
+    expect(hint).toContain('https://app.test')
+    expect(hint).toContain('http://app.test')
+    expect(hint).toContain('TLS proxy')
+    expect(hint).toContain('trustProxy')
+    expect(hint).toContain('trustedOrigins')
+  })
+
+  it('points at trustedOrigins for another site, and at the forwarded headers when trustProxy is on', () => {
+    const other = hintOf('https://other.test', false)!
+    expect(other).not.toContain('TLS proxy')
+    expect(other).toContain('trustedOrigins')
+    const trusted = hintOf('https://other.test', true)!
+    expect(trusted).toContain('trustProxy is on')
+    expect(trusted).toContain('x-forwarded-proto')
+    expect(trusted).toContain('trustedOrigins')
+  })
+
+  it('logs once per process, from a real refused request', async () => {
+    const dir = makeTemp('prunelle-251-')
+    mkdirSync(join(dir, 'src/routes/api'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/api/items.ts'), `import type { RequestContext } from 'prunelle/server'\nexport function POST(ctx: RequestContext) { return ctx.json({ ok: true }) }\n`)
+    await build({ root: dir })
+    const app = await createServer({ root: dir })
+    const warn = console.warn
+    const warnings: string[] = []
+    console.warn = (...args: unknown[]) => warnings.push(args.join(' '))
+    resetOriginHint()
+    try {
+      for (let i = 0; i < 3; i++)
+        expect((await app.handle(post('https://app.test'))).status).toBe(403)
+      expect(warnings.filter(w => w.includes('refused as cross-site'))).toHaveLength(1)
+      expect(warnings[0]).toContain('trustProxy')
+    }
+    finally {
+      console.warn = warn
+      await app.dispose?.()
+    }
+  })
+
+  it('prints a boot notice for a loopback bind and none for 0.0.0.0', () => {
+    for (const host of ['127.0.0.1', '::1', 'localhost']) {
+      const notice = loopbackBindNotice(host, false)!
+      expect(notice).toStartWith('prunelle: ')
+      expect(notice).toContain('HOST')
+      expect(notice).toContain('--host')
+    }
+    expect(loopbackBindNotice('127.0.0.1', false)).toContain('the default')
+    expect(loopbackBindNotice('127.0.0.1', false)).toContain('HOST=0.0.0.0')
+    expect(loopbackBindNotice('127.0.0.1', true)).toContain('(HOST or --host)')
+    expect(loopbackBindNotice('127.0.0.1', true)).not.toContain('the default')
+    expect(loopbackBindNotice('0.0.0.0', true)).toBeUndefined()
   })
 })

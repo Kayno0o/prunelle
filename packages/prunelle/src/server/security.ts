@@ -435,23 +435,65 @@ export function isTrustedOrigin(
 ): boolean {
   if (!origin || origin === 'null')
     return false
-  const expectedOrigin = forwardedOrigin(request, trustProxy) ?? requestUrl?.origin ?? new URL(request.url).origin
-  return origin === expectedOrigin || trustedOrigins?.has(origin) === true
+  return origin === expectedOrigin(request, trustProxy, requestUrl) || trustedOrigins?.has(origin) === true
 }
 
-/** Rejects cross-site state-changing requests based on Origin / Sec-Fetch-Site headers. */
+/** The origin this server takes the request to be on: the trusted forwarded one, else the one it was reached at. */
+function expectedOrigin(request: Request, trustProxy: TrustProxy, requestUrl?: URL): string {
+  return forwardedOrigin(request, trustProxy) ?? requestUrl?.origin ?? new URL(request.url).origin
+}
+
+/** Whether `origin` is the https twin of the http `expected` origin: the same host, so only the scheme can differ. */
+function isSchemeMismatch(origin: string, expected: string): boolean {
+  const seen = URL.parse(origin)
+  const computed = URL.parse(expected)
+  return seen !== null && computed !== null && computed.protocol === 'http:' && seen.host === computed.host
+}
+
+/** What to log when a POST is refused: the two origins compared, and the config keys that settle it. */
+function untrustedOriginHint(origin: string, expected: string, trustProxy: TrustProxy): string {
+  const head = `prunelle: a POST was refused as cross-site: its Origin is ${origin} but the origin this server computes is ${expected}.`
+  if (isSchemeMismatch(origin, expected))
+    return `${head} The page is served over https and the server sees http, as behind a TLS proxy: set trustProxy in prunelle.config.ts (true for one proxy, or the number of proxies) and have the proxy send x-forwarded-proto. To accept another site, add its origin to trustedOrigins.`
+  if (proxyHops(trustProxy) > 0)
+    return `${head} trustProxy is on: check the proxy sends x-forwarded-proto and x-forwarded-host, or list the origin in trustedOrigins in prunelle.config.ts.`
+  return `${head} Behind a proxy, set trustProxy in prunelle.config.ts; to accept another site, add its origin to trustedOrigins.`
+}
+
+let hintLogged = false
+
+/** Logs a refused origin's fix, the first time only: later refusals of a misconfigured proxy would repeat it on every POST. */
+export function logOriginHint(hint: string | undefined): void {
+  if (hint === undefined || hintLogged)
+    return
+  hintLogged = true
+  console.warn(hint)
+}
+
+/** Lets the next `logOriginHint` log again; for tests. */
+export function resetOriginHint(): void {
+  hintLogged = false
+}
+
+/** Why a request was refused as cross-site, and the fix to log for it when the cause is a wrong origin. */
+export interface OriginRefusal {
+  reason: string
+  hint?: string | undefined
+}
+
 /** Whether `host` (a hostname or a bind address, IPv6 with or without brackets) names this machine alone. */
 export function isLoopbackHost(host: string): boolean {
   const bare = host.toLowerCase().replace(/^\[|\]$/g, '')
   return bare === 'localhost' || bare === '127.0.0.1' || bare === '::1'
 }
 
+/** Rejects cross-site state-changing requests based on Origin / Sec-Fetch-Site headers. */
 export function verifyOrigin(
   request: Request,
   trustedOrigins?: ReadonlySet<string>,
   trustProxy: TrustProxy = false,
   requestUrl?: URL,
-): { ok: true } | { ok: false, reason: string } {
+): { ok: true } | ({ ok: false } & OriginRefusal) {
   if (SAFE_METHODS.has(request.method.toUpperCase()))
     return { ok: true }
 
@@ -459,7 +501,7 @@ export function verifyOrigin(
   if (origin !== null) {
     if (isTrustedOrigin(origin, request, trustedOrigins, trustProxy, requestUrl))
       return { ok: true }
-    return { ok: false, reason: `Cross-site request blocked: untrusted origin ${origin}` }
+    return { ok: false, reason: `Cross-site request blocked: untrusted origin ${origin}`, hint: untrustedOriginHint(origin, expectedOrigin(request, trustProxy, requestUrl), trustProxy) }
   }
 
   const fetchSite = request.headers.get('sec-fetch-site')
@@ -467,6 +509,14 @@ export function verifyOrigin(
     return { ok: false, reason: `Cross-site request blocked: sec-fetch-site=${fetchSite}` }
 
   return { ok: true }
+}
+
+/** The notice a production server prints when it listens on loopback only, which a container's published port or another machine cannot reach; undefined otherwise. */
+export function loopbackBindNotice(hostname: string, fromHost: boolean): string | undefined {
+  if (!isLoopbackHost(hostname))
+    return undefined
+  const source = fromHost ? 'HOST or --host' : 'the default, as neither HOST nor --host is set'
+  return `prunelle: the server listens on ${hostname} (${source}), which only this machine reaches: in a container or behind another host, set HOST=0.0.0.0 or pass --host so the published port answers.`
 }
 
 export function resolveCspPolicy(options: SecurityHeadersOptions | false | undefined): string | undefined {

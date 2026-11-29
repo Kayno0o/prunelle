@@ -62,6 +62,7 @@ function newCommand(cwd: string): Commands[string] {
       const { scaffoldProject } = await import('./new')
       const template = (values.template ?? 'minimal') as ScaffoldTemplate
       const res = await failing('new', async () => scaffoldProject(rootOf(cwd, values.root, dir), { template, force: values.force === true }))
+
       console.log(`Created Prunelle (${template}) project in ${res.root} (${res.files.length} files)`)
       console.log(`\nNext steps:\n  cd ${dir}\n  bun install\n  bun run dev`)
       return 0
@@ -227,6 +228,10 @@ function startCommand(cwd: string): Commands[string] {
       const { app, server } = await failing('start', async () => startServer({ root, port, hostname }))
       handleSignals(app, server)
       console.log(`prunelle server listening on http://${hostname}:${server.port}`)
+      const { loopbackBindNotice } = await import('../server/security')
+      const notice = process.env.NODE_ENV === 'production' ? loopbackBindNotice(hostname, values.host !== undefined || Boolean(process.env.HOST)) : undefined
+      if (notice !== undefined)
+        console.warn(notice)
       return 0
     },
   }

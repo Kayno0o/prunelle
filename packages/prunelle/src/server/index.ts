@@ -20,7 +20,7 @@ import type { ServerPluginHost } from './plugin-host'
 import type { RequestPath } from './request-path'
 import type { CompiledRoute } from './route-table'
 import type { FastHandler } from './routing'
-import type { TrustProxy } from './security'
+import type { OriginRefusal, TrustProxy } from './security'
 import { join } from 'node:path'
 import { createAppContext, getAppContext, resolvePlugins, runWithAppContext } from '../plugins/index'
 import { createNavigation } from '../ssr/navigation'
@@ -45,7 +45,7 @@ import { createRouteCache } from './route-cache'
 import { compileRouteTable, createCompiledRouteRenderer, routeMethodHandler } from './route-table'
 import { actionRoutePrefix, createAncestorMiddlewareLookup, inferRoutesServerPrefix, methodNotAllowed } from './routing'
 import { isPlainRead, isRead, serveHandlers } from './serve-handlers'
-import { buildSecurityHeaderEntries, isLoopbackHost, resolveHstsValue, verifyOrigin } from './security'
+import { buildSecurityHeaderEntries, isLoopbackHost, logOriginHint, resolveHstsValue, verifyOrigin } from './security'
 import { createStreamTracker } from './stream'
 
 /**
@@ -136,8 +136,10 @@ function createRequestGuards(
   maxRequestBodySize: number,
   finish: (res: Response, request: Request, cookieStore?: CookieStore, requestId?: string, serverTiming?: string) => Response,
 ) {
-  const refuseCrossSite = (request: Request, reason: string, cookieStore?: CookieStore, requestId?: string): Response =>
-    finish(Response.json({ ok: false, status: 403, error: reason }, { status: 403 }), request, cookieStore, requestId)
+  const refuseCrossSite = (request: Request, check: OriginRefusal, cookieStore?: CookieStore, requestId?: string): Response => {
+    logOriginHint(check.hint)
+    return finish(Response.json({ ok: false, status: 403, error: check.reason }, { status: 403 }), request, cookieStore, requestId)
+  }
 
   const checkBodyLimit = async (request: Request, bodyLimited: boolean, cookieStore?: CookieStore, requestId?: string): Promise<Request | Response> => {
     if (bodyLimited)
@@ -163,7 +165,7 @@ interface ActionDispatcherDeps {
   consent: NormalizedConsentConfig | undefined
   rateLimits: RateLimitStore
   isDev: boolean
-  refuseCrossSite: (request: Request, reason: string, cookieStore?: CookieStore, requestId?: string) => Response
+  refuseCrossSite: (request: Request, check: OriginRefusal, cookieStore?: CookieStore, requestId?: string) => Response
   checkBodyLimit: (request: Request, bodyLimited: boolean, cookieStore?: CookieStore, requestId?: string) => Promise<Request | Response>
   finish: (res: Response, request: Request, cookieStore?: CookieStore, requestId?: string, serverTiming?: string) => Response
   notifyError: NotifyError
@@ -198,7 +200,7 @@ function createActionDispatcher(deps: ActionDispatcherDeps) {
     if (actionHandler !== undefined) {
       const originCheck = verifyOrigin(request, trustedOrigins, trustProxy, url)
       if (!originCheck.ok)
-        return refuseCrossSite(request, originCheck.reason, existing?.cookieStore, requestId)
+        return refuseCrossSite(request, originCheck, existing?.cookieStore, requestId)
       const checked = await checkBodyLimit(request, bodyLimited, existing?.cookieStore, requestId)
       if (checked instanceof Response)
         return checked
@@ -500,7 +502,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
         if (routeDef.csrf) {
           const originCheck = verifyOrigin(request, routeDef.trustedOrigins, routeDef.trustProxy, url)
           if (!originCheck.ok)
-            return refuseCrossSite(request, originCheck.reason, cookieStore, requestId)
+            return refuseCrossSite(request, originCheck, cookieStore, requestId)
         }
         const checked = await checkBodyLimit(request, bodyLimited, cookieStore, requestId)
         if (checked instanceof Response)
@@ -555,7 +557,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
         if (route.mod.csrf !== false) {
           const originCheck = verifyOrigin(request, trustedOrigins, trustProxy, url)
           if (!originCheck.ok)
-            return refuseCrossSite(request, originCheck.reason, cookieStore, requestId)
+            return refuseCrossSite(request, originCheck, cookieStore, requestId)
         }
         const checked = await checkBodyLimit(request, bodyLimited, cookieStore, requestId)
         if (checked instanceof Response)
