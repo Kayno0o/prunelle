@@ -59,7 +59,7 @@ export default function GrammarsPage() {
 
           <Grid min="20rem" gap="1.25rem">
             <Card>
-              <CardHeader>Zero-JS Form Controls</CardHeader>
+              <CardHeader><h2 class="card-title">Zero-JS Form Controls</h2></CardHeader>
               <CardBody>
                 <Stack gap="0.9rem">
                   <Field id="project-slug" label="Project slug" hint="Lowercase URL-safe identifier">
@@ -76,7 +76,7 @@ export default function GrammarsPage() {
                       { value: 'static', label: 'Static HTML export', hint: 'CDN-ready' },
                     ]}
                   />
-                  <Progress label="Building 48 pages" />
+                  <Progress label="Building 48 pages, 30%" value={30} />
                   <Progress label="Deploying, 62%" value={62} />
                 </Stack>
               </CardBody>
@@ -89,7 +89,7 @@ export default function GrammarsPage() {
             </Card>
 
             <Card>
-              <CardHeader>States &amp; Interactive Islands</CardHeader>
+              <CardHeader><h2 class="card-title">States &amp; Interactive Islands</h2></CardHeader>
               <CardBody>
                 <Stack gap="1rem">
                   <Cluster>

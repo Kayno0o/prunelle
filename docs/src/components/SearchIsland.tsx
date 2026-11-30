@@ -12,11 +12,12 @@ export function SearchIsland({ items }: { items: SearchDocItem[] }) {
     <CommandPalette
       $hydrate="interaction"
       triggerLabel="Search"
+      inputLabel="Search chapters"
       placeholder="Jump to a chapter…"
       items={items.map(item => ({
         id: item.id,
         label: item.label,
-        shortcut: item.section,
+        description: item.section,
         href: item.href,
       }))}
     />

@@ -73,7 +73,7 @@ export default function HomePage() {
         <div>
           <p class="kicker">
             {`prunelle ${pkg.version} · `}
-            <b>la prunelle</b>
+            <b lang="fr">la prunelle</b>
             , the pupil of the eye
           </p>
           <h1 class="hero">
@@ -148,7 +148,7 @@ export default function HomePage() {
         </dl>
 
         <div class="table-scroll" tabIndex={0} role="region" aria-label="Benchmark figures">
-          <table>
+          <table aria-labelledby="bench-caption">
             <thead>
               <tr>
                 <th scope="col">Framework</th>
@@ -173,7 +173,7 @@ export default function HomePage() {
             </tbody>
           </table>
         </div>
-        <p class="table-caption">Table 1 · Linux x64, Bun 1.4.5, headless Chromium. Uncached SSR of 500 products (with export const cache = '1h', Prunelle reaches 329,749 req/s gzip). Lower JS, row creation, and build times are better.</p>
+        <p class="table-caption" id="bench-caption">Table 1 · Linux x64, Bun 1.4.5, headless Chromium. Uncached SSR of 500 products (with export const cache = '1h', Prunelle reaches 329,749 req/s gzip). Lower JS, row creation, and build times are better.</p>
       </section>
       <script>{COPY_CODE_SCRIPT}</script>
     </>

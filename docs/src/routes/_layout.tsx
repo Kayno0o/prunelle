@@ -29,6 +29,7 @@ export default function Layout({ children, url }: { children: PrunelleChild, url
         </nav>
       </header>
       <main id="main">{children}</main>
+      <p class="visually-hidden" role="status" data-copy-status=""></p>
       <footer class="colophon">
         <a class="brand" href="/">
           <Mark />
@@ -43,6 +44,13 @@ export default function Layout({ children, url }: { children: PrunelleChild, url
           {' '}
           <a href="https://github.com/Kayno0o/prunelle">source on GitHub</a>
           .
+          {' '}
+          <a href="/docs/production/benchmarks">Benchmarks</a>
+          , and
+          {' '}
+          <a href="/llms.txt">llms.txt</a>
+          {' '}
+          for agents.
           {' '}
           <a href="/legal">Legal notice</a>
           .

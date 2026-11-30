@@ -9,6 +9,21 @@ import { COPY_CODE_SCRIPT } from '../../copy-code'
 
 export const prerender = true
 
+const TABLE_OR_HEADING_RE = /<h[2-4] id="([^"]+)"|<table>/g
+
+// A wide table scrolls in its own box, which takes focus so keyboard users can scroll it, and is named after the heading above it.
+function wrapTables(html: string): string {
+  let heading: string | undefined
+  return html.replace(TABLE_OR_HEADING_RE, (match, id: string | undefined) => {
+    if (id !== undefined) {
+      heading = id
+      return match
+    }
+    const name = heading === undefined ? 'aria-label="Table"' : `aria-labelledby="${heading}"`
+    return `<div class="table-scroll" role="region" tabindex="0" ${name}><table>`
+  }).replaceAll('</table>', '</table></div>')
+}
+
 export function paths(): string[] {
   return docs.paths('/docs')
 }
@@ -44,8 +59,7 @@ export async function load(ctx: RequestContext): Promise<DocPageData | Response>
     entry,
     chapter,
     totalChapters: flat.length,
-    // A wide table scrolls inside its own box, so it takes focus for keyboard users to scroll it.
-    html: numberChapter(entry.html, chapter.chapter).replaceAll('<table>', '<table tabindex="0">'),
+    html: wrapTables(numberChapter(entry.html, chapter.chapter)),
     groups: getNavGroups(),
     prev: idx > 0 ? flat[idx - 1] : undefined,
     next: idx < flat.length - 1 ? flat[idx + 1] : undefined,
@@ -67,7 +81,7 @@ export default function DocPage({ data }: { data: DocPageData }) {
       <RunningHead left={chapter.partLabel} right={entry.data.title} />
 
       <div class="book">
-        <input type="checkbox" id="toc-open" class="toc-check" aria-label="Toggle chapter contents" />
+        <input type="checkbox" id="toc-open" class="toc-check" />
         <label for="toc-open" class="toc-toggle">
           <span>Contents</span>
           <small>{`Ch. ${chapter.chapter} / ${totalChapters}`}</small>

@@ -74,6 +74,7 @@ export function GrammarDemo() {
             data-size="sm"
             data-tone={active.value === id ? 'accent' : undefined}
             data-variant={active.value === id ? 'solid' : 'outline'}
+            aria-pressed={active.value === id ? 'true' : 'false'}
             title={note}
             onClick={() => pick(id)}
           >
@@ -81,7 +82,7 @@ export function GrammarDemo() {
           </button>
         ))}
       </div>
-      <p style="margin:0;font-family:var(--ui-font-mono);font-size:0.78rem;color:var(--ui-muted)">
+      <p role="status" style="margin:0;font-family:var(--ui-font-mono);font-size:0.78rem;color:var(--ui-muted)">
         Active grammar: <strong style="color:var(--ui-accent)">{active.value}</strong> — eject with{' '}
         <code>prunelle ui-eject {active.value}</code>
       </p>
