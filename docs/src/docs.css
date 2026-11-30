@@ -387,20 +387,18 @@ a.ch:hover { color: var(--ui-ink); }
 .note[data-tone="warning"] b { color: var(--ui-warning); }
 .note p { display: inline; margin: 0; }
 
-/* The chapter's sections stay in the margin while the chapter scrolls; a note passing them covers them until it has gone by. */
+/* The chapter's sections stay in the margin while the chapter scrolls; the notes below slide under them, the shadow hiding them in the gap above too. */
 .in-chapter {
   position: sticky;
   top: 16px;
+  z-index: 1;
   max-height: calc(100vh - 32px);
   overflow-y: auto;
-  /* A margin's percentage reads the article's width, so the list lines up with the notes hanging off the text. */
-  margin: 0 calc(100% - var(--text) - var(--gap) - var(--notes)) 12px 0;
-}
-.prose .note {
-  position: relative;
-  z-index: 1;
+  padding-bottom: 12px;
   background: var(--ui-paper);
-  outline: 12px solid var(--ui-paper);
+  box-shadow: 0 -16px var(--ui-paper);
+  /* A margin's percentage reads the article's width, so the list lines up with the notes hanging off the text. */
+  margin: 0 calc(100% - var(--text) - var(--gap) - var(--notes)) 0 0;
 }
 .in-chapter b { display: block; margin-bottom: 4px; }
 .in-chapter ol { list-style: none; margin: 0; padding: 0; }
@@ -769,7 +767,6 @@ a.ch:hover { color: var(--ui-ink); }
   .chapter-num { font-size: 32px; margin-bottom: 6px; }
   .sec-num { font-size: 18px; margin-bottom: 4px; }
   .in-chapter { display: none; }
-  .prose .note { outline: 0; }
   .note {
     float: none;
     width: auto;

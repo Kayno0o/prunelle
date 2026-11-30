@@ -12,26 +12,33 @@ const GRAMMARS = [
   ['bare', 'Bare', 'Behavior & layout floor only'],
 ] as const
 
-let saved: [CSSStyleSheet, string][] = []
+const stripped: HTMLLinkElement[] = []
 
-function setSiteKui(on: boolean): void {
-  if (!on && !saved.length) {
-    for (const s of document.styleSheets) {
-      if (!s.href?.includes('/site-'))
-        continue
-      for (let i = s.cssRules.length; i--;) {
-        const r = s.cssRules[i] as CSSLayerBlockRule
-        if (r.name === 'kui') {
-          saved.push([s, r.cssText])
-          s.deleteRule(i)
-        }
+// The page's sheets bundle the base grammar with the site's own styles, so only their `@layer kui` rules are taken out.
+function stripPageKui(): void {
+  if (stripped.length)
+    return
+  for (const s of document.styleSheets) {
+    const link = s.ownerNode
+    if (!(link instanceof HTMLLinkElement) || !link.href.startsWith(location.origin))
+      continue
+    for (let i = s.cssRules.length; i--;) {
+      const r = s.cssRules[i]
+      if (r instanceof CSSLayerBlockRule && r.name === 'kui') {
+        s.deleteRule(i)
+        if (!stripped.includes(link))
+          stripped.push(link)
       }
     }
   }
-  else if (on && saved.length) {
-    for (const [s, css] of saved.reverse())
-      s.insertRule(css, 0)
-    saved = []
+}
+
+// Re-inserting the removed rules' text loses some of them (the checkbox tick, the input font), so each sheet is parsed again from its cached file.
+function restorePageKui(): void {
+  for (const old of stripped.splice(0)) {
+    const fresh = old.cloneNode() as HTMLLinkElement
+    fresh.onload = () => old.remove()
+    old.after(fresh)
   }
 }
 
@@ -40,16 +47,13 @@ export function GrammarDemo() {
 
   const pick = (id: string) => {
     active.value = id
-    const isBase = id === BASE
-    for (const el of document.querySelectorAll<HTMLLinkElement>(`link[href*="/${BASE}-"]`))
-      el.disabled = !isBase
-    setSiteKui(isBase)
-
     let live = document.getElementById('kui-live-grammar') as HTMLLinkElement | null
-    if (isBase) {
+    if (id === BASE) {
+      restorePageKui()
       live?.remove()
       return
     }
+    stripPageKui()
     if (!live) {
       live = document.createElement('link')
       live.id = 'kui-live-grammar'
