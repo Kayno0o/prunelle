@@ -394,7 +394,7 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
 
   warnings.push(...publicDotfileWarnings(publicDir, root))
   warnings.push(...securityConfigWarnings(loadedConfig.security))
-  warnings.push(...csrfOffWarnings(routeFiles, file => sourceOf(file, sources), (file, offset) => locOf(root, file, sources, offset)))
+  warnings.push(...csrfOffWarnings(routeFiles, file => sourceOf(file, sources), (file, offset) => locOf(root, file, sources, offset), compliance))
   warnings.push(...externalRedirectWarnings(files, file => sourceOf(file, sources), (file, offset) => locOf(root, file, sources, offset)))
 
   // 3e. Broken internal link checks (#3)

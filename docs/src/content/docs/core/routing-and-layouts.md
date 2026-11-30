@@ -85,7 +85,7 @@ export async function POST(ctx: RequestContext) {
 
 Every `RequestContext` provides: `request`, `url`, `params`, `cookies`, `locals`, `ip`, `requestId`, `region`, `consent`, `json(data, init?)`, `text(body, init?)`, `redirect(location, status?)`, and `deny(status, message, fieldErrors?)`.
 
-Any HTTP method outside the safe allowlist (`GET`, `HEAD`, `OPTIONS`) verifies `Origin` / `Sec-Fetch-Site` by default, and API routes only dispatch standard `HTTP_METHOD_EXPORTS` (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`). Export `export const csrf = false` in an API route to opt out of origin checks for external webhooks or bearer-token endpoints.
+Any HTTP method outside the safe allowlist (`GET`, `HEAD`, `OPTIONS`) verifies `Origin` / `Sec-Fetch-Site` by default, and API routes only dispatch standard `HTTP_METHOD_EXPORTS` (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`). Export `export const csrf = false` in an API route to opt out of origin checks for external webhooks or bearer-token endpoints. `prunelle check` warns on each one (`[security/csrf-off]`); once the route verifies its signature or token itself, write `// prunelle-ignore security/csrf-off` on the line above the export to silence it for that route.
 
 ## Layouts & Middleware
 

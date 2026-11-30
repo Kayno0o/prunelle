@@ -1,11 +1,13 @@
 // `prunelle check` warnings about what weakens an app's defences: dotfiles under public/, and the security opt-outs in its config.
 
 import type { Node } from 'oxc-parser'
+import type { ComplianceConfig } from '../compiler/compliance'
 import type { SecurityHeadersOptions } from '../server/security'
 import { relative } from 'node:path'
 import { parseSync } from 'oxc-parser'
 import { isHiddenPublicPath, walkAllFiles } from '../build/files'
 import { walk } from '../compiler/ast'
+import { isIgnoredAt, isRuleIgnored, parsePrunelleIgnores } from '../compiler/compliance'
 import { formatDiagnostic, unwrapTsExpr } from '../compiler/shared'
 import { resolveCspPolicy } from '../server/security'
 
@@ -120,12 +122,18 @@ export function securityConfigWarnings(security: SecurityHeadersOptions | false 
 
 const CSRF_OFF_RE = /export\s+const\s+csrf\s*=\s*false\b/g
 
-/** One warning per route file that exports `csrf = false`: it accepts a cross-site POST, so it must check a signature or a token itself. */
-export function csrfOffWarnings(files: readonly string[], read: (file: string) => string, locate: (file: string, offset: number) => string): string[] {
+/** One warning per route file that exports `csrf = false`: it accepts a cross-site POST, so it must check a signature or a token itself. A route that does says so with `// prunelle-ignore security/csrf-off` above the export. */
+export function csrfOffWarnings(files: readonly string[], read: (file: string) => string, locate: (file: string, offset: number) => string, compliance?: ComplianceConfig | undefined): string[] {
+  if (isRuleIgnored('security/csrf-off', compliance))
+    return []
   const warnings: string[] = []
   for (const file of files) {
-    for (const match of read(file).matchAll(CSRF_OFF_RE))
-      warnings.push(formatDiagnostic(locate(file, match.index), '[security/csrf-off] this route skips the cross-site request check, so any site can post to it: keep it only for a webhook or bearer-token API that verifies a signature or token itself, and drop `export const csrf = false` for anything a browser form posts to.', 'warning'))
+    const code = read(file)
+    const ignores = parsePrunelleIgnores(code)
+    for (const match of code.matchAll(CSRF_OFF_RE)) {
+      if (!isIgnoredAt(ignores, 'security/csrf-off', match.index))
+        warnings.push(formatDiagnostic(locate(file, match.index), '[security/csrf-off] this route skips the cross-site request check, so any site can post to it: keep it only for a webhook or bearer-token API that verifies a signature or token itself, and say so with `// prunelle-ignore security/csrf-off` above the export; drop `export const csrf = false` for anything a browser form posts to.', 'warning'))
+    }
   }
   return warnings
 }

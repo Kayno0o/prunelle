@@ -80,7 +80,7 @@ export default defineConfig({
 })
 ```
 
-`prunelle check` warns when `security` turns a default off: `[security/headers-off]` for `security: false`, `[security/csp-off]` for `csp: false`, `[security/unsafe-inline]` for `'unsafe-inline'` in a script or style directive, and `[security/csrf-off]` for a route that exports `csrf = false`.
+`prunelle check` warns when `security` turns a default off: `[security/headers-off]` for `security: false`, `[security/csp-off]` for `csp: false`, `[security/unsafe-inline]` for `'unsafe-inline'` in a script or style directive, and `[security/csrf-off]` for a route that exports `csrf = false`, which `// prunelle-ignore security/csrf-off` above the export silences for a route that checks its own token.
 
 Passing a directive object merges onto `DEFAULT_CSP` (new `*-src` directives inherit `'self'` from `default-src` automatically, while `"'none'"` tightens a directive). Pass a full string to replace `DEFAULT_CSP` completely, or use `DEFAULT_CSP` and `extendCsp` from `prunelle/server`.
 

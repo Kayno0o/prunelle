@@ -338,4 +338,13 @@ describe('build output confinement and dotfiles in public/', () => {
     expect(await warningsFor('{ csp: "default-src \'self\'; style-src-attr \'unsafe-inline\'" }')).toEqual([])
     expect(await warningsFor(undefined, { 'src/routes/hook.ts': 'export const csrf = false\nexport function POST() { return new Response("ok") }\n' })).toEqual(['security/csrf-off'])
   })
+
+  it('a prunelle-ignore comment above export const csrf = false silences that route\'s csrf-off warning only', async () => {
+    const dir = appWith('prunelle-check-csrf-off-ignore-', {
+      'src/routes/api/pages.ts': '// prunelle-ignore security/csrf-off the bearer token is checked first\nexport const csrf = false\nexport function POST() { return new Response("ok") }\n',
+      'src/routes/hook.ts': 'export const csrf = false\nexport function POST() { return new Response("ok") }\n',
+    })
+    const warnings = (await checkProject(dir, { skipTypecheck: true })).warnings.filter(w => w.includes('[security/csrf-off]'))
+    expect(warnings.map(w => w.split(':')[0])).toEqual(['src/routes/hook.ts'])
+  })
 })

@@ -41,6 +41,7 @@ export type ComplianceRule =
   | 'lcen/legal-notice'
   | 'rgaa/document-lang'
   | 'rgaa/accessibility-statement'
+  | 'security/csrf-off'
   | FormWarningRule
 
 /** The warnings of the form-vs-action check (`cli/check-forms.ts`), silenced like the compliance rules. */
@@ -69,6 +70,7 @@ const COMPLIANCE_RULES = new Set<ComplianceRule>([
   'lcen/legal-notice',
   'rgaa/document-lang',
   'rgaa/accessibility-statement',
+  'security/csrf-off',
   'action/unguarded-public-form',
   'form/invalid-option',
   'form/schema-unsupported',
