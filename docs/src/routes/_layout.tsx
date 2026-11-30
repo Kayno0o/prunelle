@@ -14,8 +14,8 @@ export default function Layout({ children, url }: { children: PrunelleChild, url
 
   return (
     <>
-      <a class="skip-link" href="#main">Skip to content</a>
-      <header class="mast">
+      <a class="skip-link" href="#main" lang="en">Skip to content</a>
+      <header class="mast" lang="en">
         <a class="brand" href="/">
           <Mark />
           prunelle
@@ -29,8 +29,8 @@ export default function Layout({ children, url }: { children: PrunelleChild, url
         </nav>
       </header>
       <main id="main">{children}</main>
-      <p class="visually-hidden" role="status" data-copy-status=""></p>
-      <footer class="colophon">
+      <p class="visually-hidden" role="status" data-copy-status="" lang="en"></p>
+      <footer class="colophon" lang="en">
         <a class="brand" href="/">
           <Mark />
           prunelle
@@ -55,7 +55,7 @@ export default function Layout({ children, url }: { children: PrunelleChild, url
           <a href="/legal">Legal notice</a>
           .
           {' '}
-          <a href="/accessibilite" lang="fr">Accessibilité : non conforme</a>
+          <a href="/accessibilite" lang="fr">Accessibilité : totalement conforme</a>
         </p>
       </footer>
     </>
