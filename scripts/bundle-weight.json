@@ -2,13 +2,13 @@
   "bench-app": {
     "/about": 0,
     "/": 4259,
-    "/regions": 4753,
+    "/regions": 4820,
     "/table": 8668
   },
   "bench-app (spa)": {
     "/about": 5777,
     "/": 8889,
-    "/regions": 9322,
+    "/regions": 9395,
     "/table": 13249
   },
   "examples/noticeboard": {

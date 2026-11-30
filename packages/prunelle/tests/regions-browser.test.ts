@@ -191,9 +191,10 @@ beforeAll(async () => {
           <Region name="view" id="view">
             <form id="pform" method="get" action="/persist" data-pru-target="view" data-pru-live>
               <input type="hidden" name="slow" value="1" />
-              <input type="hidden" name="doc" value={data.doc} />
               <input id="pq" type="search" name="q" value={data.q} data-persist="q" />
+              <select id="psort" name="sort"><option value="">-</option><option value="new">New</option></select>
             </form>
+            <input type="hidden" form="pform" name="doc" value={data.doc} />
             <p id="pstate">q={data.q} doc={data.doc}</p>
             <Region name="frame"><iframe id="pframe" title="Page" src={'/plain?doc=' + data.doc} data-persist={'frame-' + data.doc} /></Region>
             {!data.gone && <span id="pgone" data-persist="gone">kept</span>}
@@ -469,8 +470,8 @@ describe('regions() swaps one region of a page (#3597)', () => {
 
 describe('a region swap keeps the [data-persist] elements the user is in (#327)', () => {
   const pstate = (page: BrowserPage, text: string) => page.waitFor(`#pstate[data-t="${text}"]`)
-  async function persistPage(): Promise<BrowserPage> {
-    const page = await open('/persist')
+  async function persistPage(path = '/persist'): Promise<BrowserPage> {
+    const page = await open(path)
     await page.waitFor(() => (document.getElementById('pframe') as HTMLIFrameElement | null)?.contentDocument?.readyState === 'complete')
     await page.evaluate(`(() => {
       new MutationObserver(() => { const s = document.getElementById('pstate'); if (s) s.dataset.t = s.textContent }).observe(document.body, { childList: true, subtree: true })
@@ -519,6 +520,49 @@ describe('a region swap keeps the [data-persist] elements the user is in (#327)'
     })()`)
     await pstate(page, 'q=banana doc=a')
     expect(await page.evaluate(`(() => { const q = document.getElementById('pq'); return [q.__live, document.activeElement === q, q.value, q.selectionStart, q.selectionEnd] })()`)).toEqual([1, true, 'banana', 1, 4])
+  }, 30_000)
+
+  it('sends the live form on the page when a swap replaced it between a key and its timer, form="<id>" fields included (#328)', async () => {
+    const page = await persistPage('/persist?doc=b')
+    await page.evaluate(`(async () => {
+      document.querySelector('#pform [name=slow]').remove()
+      window.__hold = true
+      window.fetch = (f => (u, o) => { const p = f(u, o); if (!window.__hold) return p; window.__hold = false; return new Promise(r => { window.__release = () => r(p) }) })(window.fetch)
+      const q = document.getElementById('pq')
+      q.focus(); q.value = 'a'
+      q.dispatchEvent(new Event('input', { bubbles: true }))
+      while (window.__release === undefined)
+        await new Promise(r => setTimeout(r, 5))
+      q.value = 'ap'
+      q.dispatchEvent(new Event('input', { bubbles: true }))
+      window.__release()
+    })()`)
+    await pstate(page, 'q=a doc=b')
+    await pstate(page, 'q=ap doc=b')
+    expect(await page.evaluate('location.search')).toBe('?slow=1&q=ap&doc=b')
+    expect(await page.evaluate('document.getElementById("pq").value')).toBe('ap')
+  }, 30_000)
+
+  it('reads the fields of the new form when the swap replaced the one typed in (#328)', async () => {
+    const page = await persistPage()
+    await page.evaluate(`(async () => {
+      document.querySelector('#pform [name=slow]').remove()
+      window.__hold = true
+      window.fetch = (f => (u, o) => { const p = f(u, o); if (!window.__hold) return p; window.__hold = false; return new Promise(r => { window.__release = () => r(p) }) })(window.fetch)
+      const old = document.getElementById('psort')
+      old.value = 'new'
+      old.dispatchEvent(new Event('input', { bubbles: true }))
+      while (window.__release === undefined)
+        await new Promise(r => setTimeout(r, 5))
+      old.value = ''
+      old.dispatchEvent(new Event('input', { bubbles: true }))
+      window.__release()
+      while (old.isConnected)
+        await new Promise(r => setTimeout(r, 5))
+      document.getElementById('psort').value = 'new'
+    })()`)
+    await page.waitFor(() => location.search === '?slow=1&sort=new&doc=a')
+    expect(page.errors).toEqual([])
   }, 30_000)
 
   it('loads the whole page, naming the key, when the answer has one key on two elements', async () => {

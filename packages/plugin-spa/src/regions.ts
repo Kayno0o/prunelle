@@ -365,6 +365,12 @@ function formAction(form: HTMLFormElement, submitter?: HTMLElement | null): URL 
   return new URL(rawAction, location.href)
 }
 
+/** The live form on the page that an element is, or belongs to by `form="<id>"` or as a descendant. */
+function liveForm(el: Element | null): HTMLFormElement | null {
+  const form = el?.isConnected ? (el as HTMLInputElement).form ?? el.closest?.('form') : null
+  return form?.matches('[data-pru-live][data-pru-target]') ? form : null
+}
+
 function formUrl(form: HTMLFormElement, submitter?: HTMLElement | null): URL {
   const url = formAction(form, submitter)
   // A field left empty stays out of the address, so it names only the filters in use.
@@ -428,14 +434,17 @@ if (typeof document !== 'undefined') {
   }, true)
 
   document.addEventListener('input', (event) => {
-    const form = (event.target as Element | null)?.closest?.<HTMLFormElement>('form[data-pru-live][data-pru-target]')
-    if (form === null || form === undefined || formMethod(form) !== 'get')
+    const field = event.target as Element | null
+    const typed = liveForm(field)
+    if (typed === null || formMethod(typed) !== 'get')
       return
     clearTimeout(liveTimer)
     liveTimer = setTimeout(() => {
-      const name = safeGetAttribute(form, 'data-pru-target')!
-      if (!missingRegion(name, '<form>'))
-        void navigate({ url: formUrl(form), region: name, history: 'burst' })
+      // A swap that landed since the key may have replaced the form: send the one on the page now, or nothing.
+      const form = liveForm(typed) ?? liveForm(field) ?? liveForm(typed.id === '' ? null : document.getElementById(typed.id))
+      const name = form && safeGetAttribute(form, 'data-pru-target')!
+      if (name && !missingRegion(name, '<form>'))
+        void navigate({ url: formUrl(form!), region: name, history: 'burst' })
     }, LIVE_DEBOUNCE)
   })
 
