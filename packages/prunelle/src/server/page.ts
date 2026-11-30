@@ -12,6 +12,8 @@ export interface LoadedPageModule {
   load?: (ctx: RequestContext) => unknown | Promise<unknown>
   clientData?: readonly string[] | ((data: unknown) => unknown) | undefined
   csrf?: boolean | undefined
+  /** The language the page is written in, for its `<html lang>`, when it differs from `lang` in prunelle.config.ts. */
+  lang?: string | undefined
   GET?: (ctx: RequestContext) => Response | Promise<Response>
   POST?: (ctx: RequestContext) => Response | Promise<Response>
   PUT?: (ctx: RequestContext) => Response | Promise<Response>

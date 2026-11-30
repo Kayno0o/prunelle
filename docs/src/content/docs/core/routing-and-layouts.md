@@ -181,6 +181,21 @@ export function paths() {
 
 Dynamic routes with `prerender = true` must export `paths()` — without it, `prunelle check` and `prunelle build` fail at the `prerender` export. Requests for unlisted params return `404` instead of falling back to SSR, and so does a listed URL that answered other than `200` at build, which `prunelle build` warns about with its URL and status (a static page that does is served by the server instead). A `paths()` that throws fails the build, naming its route. Prerendering is skipped in `prunelle dev` so routes render on demand, and runs concurrently in `prunelle build` and `prunelle build --static`.
 
+## Page language (`export const lang`)
+
+`lang` in `prunelle.config.ts` sets `<html lang>` for every page. A page written in another language says so itself:
+
+```tsx
+// src/routes/accessibilite.tsx, on a site whose config says lang: 'en'
+export const lang = 'fr'
+
+export default function Accessibilite() {
+  return <main><h1>Déclaration d'accessibilité</h1></main>
+}
+```
+
+The page is served with `<html lang="fr">`, so screen readers read it with a French voice (RGAA criterion 8.4). The route's `lang` wins over plugin head hooks, `@prunellejs/i18n`'s included. The labels of `@prunellejs/ui` stay in the config's language. `prunelle check` and `prunelle build` refuse a `lang` that is not a language tag written in the file, such as `'french'`, `''` or a variable.
+
 ## Route caching (`export const cache`) & auto-prerendering
 
 Pages whose HTML can be shared across visitors can export `cache` — a duration string (`'30s'`, `'5m'`, `'1h'`, `'1d'`), a positive number of seconds, or `{ maxAge, staleWhileRevalidate? }`:

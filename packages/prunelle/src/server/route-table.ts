@@ -62,11 +62,11 @@ export interface CompiledRoute {
   headStyleHashes: string[]
 }
 
-function routeDocument(manifest: BuildManifest, entry: RouteManifestEntry, lang: string, alwaysLoadRuntime: boolean, navigation: DocumentOptions['navigation'], hasFavicon: boolean): DocumentOptions {
+function routeDocument(manifest: BuildManifest, entry: RouteManifestEntry, mod: LoadedPageModule, lang: string, alwaysLoadRuntime: boolean, navigation: DocumentOptions['navigation'], hasFavicon: boolean): DocumentOptions {
   return {
     body: '',
     headTags: mergedHeadTags(manifest, entry),
-    lang,
+    lang: typeof mod.lang === 'string' ? mod.lang : lang,
     runtimeScript: manifest.runtimeScript,
     chunkImports: manifest.chunkImports,
     alwaysLoadRuntime,
@@ -104,7 +104,7 @@ export function compileRouteTable(options: RouteTableOptions): { router: Router<
     const dirMiddlewares = entry.middlewares.map(m => (modules[m] as LoadedMiddlewareModule).default)
     const hasLoad = Boolean(entry.hasLoad && typeof mod.load === 'function')
     const dynamic = entry.path.includes(':') || entry.path.includes('*')
-    const doc = routeDocument(manifest, entry, lang, alwaysLoadRuntime, navigation, hasFavicon)
+    const doc = routeDocument(manifest, entry, mod, lang, alwaysLoadRuntime, navigation, hasFavicon)
 
     // Zero-overhead path for a static route with no middleware, no <Head>/<Suspense>, no route cache, and no intercepting plugin hook
     const canFastPath = middlewaresFor(entry.path, hasLoad ? 'dynamic' : 'static').length === 0
@@ -192,7 +192,10 @@ async function renderPageDocument(
   const body = await runWithRenderContext(rctx, () => renderRouteBody(route, data, pageProps, privateTracker?.ctx ?? ctx))
   if (hasFlash)
     ctx.cookies.delete(ACTION_ERROR_COOKIE)
-  const docHead = await deps.resolveDocumentHead(rctx, doc.headTags as readonly string[] | undefined, ctx.url, ctx.request, ctx)
+  // A route's `export const lang` names the language it is written in, so a plugin head hook such as i18n's cannot replace it.
+  const pageLang = typeof route.mod.lang === 'string' ? route.mod.lang : undefined
+  const resolvedHead = await deps.resolveDocumentHead(rctx, doc.headTags as readonly string[] | undefined, ctx.url, ctx.request, ctx)
+  const docHead = pageLang === undefined ? resolvedHead : { ...resolvedHead, lang: pageLang, htmlAttrs: { ...resolvedHead.htmlAttrs, lang: pageLang } }
   rctx.headFlushed = true
   const renderedIslands = resolveRenderedIslands(rctx, body)
   const isStreamed = rctx.pending.length > 0

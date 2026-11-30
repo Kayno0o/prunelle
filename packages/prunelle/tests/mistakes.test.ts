@@ -362,6 +362,14 @@ describe('prunelle refuses route exports it never reads', () => {
     expect(() => check('export const prerender = true\nexport function paths() { return [\'/a\'] }\nexport default function P() { return <p>x</p> }')).not.toThrow()
   })
 
+  test('lang that is not a language tag written in the file (#325)', () => {
+    expect(() => check('export const lang = \'\'\nexport default function P() { return <p>x</p> }')).toThrow(/lang = '' in routes\/page\.tsx: write the language the page is written in, such as lang = 'fr'/)
+    expect(() => check('export const lang = \'french\'\nexport default function P() { return <p>x</p> }')).toThrow(/lang = 'french' in routes\/page\.tsx: write the language/)
+    expect(() => check('export const lang = 1\nexport default function P() { return <p>x</p> }')).toThrow(/lang = 1 in routes\/page\.tsx: write the language/)
+    expect(() => check('const l = \'fr\'\nexport const lang = l\nexport default function P() { return <p>x</p> }')).toThrow(/lang set at runtime in routes\/page\.tsx: write the language/)
+    expect(() => check('export const lang = \'fr-CA\'\nexport default function P() { return <p>x</p> }')).not.toThrow()
+  })
+
   test('paths() returning something other than URL paths, which prerenders http://localhost[object Object]', () => {
     expect(() => assertPathUrls([{ params: { slug: 'a' } }], 'routes/[slug].tsx')).toThrow(/prunelle build: paths\(\) in routes\/\[slug\]\.tsx returned \{"params":\{"slug":"a"\}\}: return URL paths such as "\/posts\/a"/)
     expect(() => assertPathUrls(['posts/a'], 'routes/[slug].tsx')).toThrow(/returned "posts\/a"/)

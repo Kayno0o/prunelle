@@ -144,6 +144,9 @@ function findExportOffset(analysis: ModuleAnalysis, exportName: string): number 
   return 0
 }
 
+/** A BCP 47 language tag as `<html lang>` takes it: `fr`, `en-GB`, `zh-Hant-TW`. */
+const LANG_TAG_RE = /^[a-z]{2,3}(?:-[a-z\d]{2,8})*$/i
+
 /** Returns the first route export problem together with its byte offset in the module source. */
 export function routeExportProblemLocation(analysis: ModuleAnalysis, file: string): { message: string, offset: number } | undefined {
   for (const name of analysis.exportedNames) {
@@ -159,6 +162,8 @@ export function routeExportProblemLocation(analysis: ModuleAnalysis, file: strin
       const init = d.init
       if (name === 'paths' && init !== null && init.type !== 'ArrowFunctionExpression' && init.type !== 'FunctionExpression')
         return { message: `export const paths in ${file}: export function paths() returning the URLs, such as () => ['/posts/a'].`, offset: d.start }
+      if (name === 'lang' && !(init?.type === 'Literal' && typeof init.value === 'string' && LANG_TAG_RE.test(init.value)))
+        return { message: `${init?.type === 'Literal' ? `lang = ${init.raw ?? String(init.value)}` : 'lang set at runtime'} in ${file}: write the language the page is written in, such as lang = 'fr' or lang = 'en-GB'.`, offset: d.start }
       if (name === 'prerender' && !(init?.type === 'Literal' && typeof init.value === 'boolean'))
         return { message: `${init?.type === 'Literal' ? `prerender = ${init.raw ?? String(init.value)}` : 'prerender set at runtime'} in ${file}: write prerender = true or prerender = false.`, offset: d.start }
     }
@@ -169,7 +174,7 @@ export function routeExportProblemLocation(analysis: ModuleAnalysis, file: strin
   return undefined
 }
 
-/** The first route export prunelle never reads (Next, Remix and Astro names), `paths` that is not a function, or `prerender` that is not literally `true` or `false`, worded for `prunelle build` and `prunelle check` to prefix. */
+/** The first route export prunelle never reads (Next, Remix and Astro names), `paths` that is not a function, `prerender` that is not literally `true` or `false`, or `lang` that is not a language tag literal, worded for `prunelle build` and `prunelle check` to prefix. */
 export function routeExportProblem(analysis: ModuleAnalysis, file: string): string | undefined {
   return routeExportProblemLocation(analysis, file)?.message
 }

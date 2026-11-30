@@ -959,3 +959,26 @@ describe('zero-JS action deny flash, RGPD filtering, and cookie lifecycle (#3627
     }
   })
 })
+
+describe('a route sets its own <html lang> with export const lang (#325, RGAA 8.4)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'prunelle-route-lang-'))
+  afterAll(() => rmSync(dir, { recursive: true, force: true }))
+  mkdirSync(join(dir, 'src/routes'), { recursive: true })
+  writeFileSync(join(dir, 'src/routes/plain.tsx'), 'export const lang = \'fr\'\nexport default function Plain() { return <main><h1>Accessibilité</h1></main> }\n')
+  writeFileSync(join(dir, 'src/routes/headed.tsx'), 'import { Head } from \'prunelle\'\nexport const lang = \'fr\'\nexport default function Headed() { return <main><Head><title>Mentions</title></Head><h1>Mentions</h1></main> }\n')
+  writeFileSync(join(dir, 'src/routes/english.tsx'), 'export default function English() { return <main><h1>Docs</h1></main> }\n')
+
+  test('the route lang replaces the config lang on a static page and on a page with <Head>', async () => {
+    const app = await testApp({ root: dir, outDir: 'dist-plain', lang: 'en' })
+    expect(await (await app.get('/plain')).text()).toContain('<html lang="fr"')
+    expect(await (await app.get('/headed')).text()).toContain('<html lang="fr"')
+    expect(await (await app.get('/english')).text()).toContain('<html lang="en"')
+  })
+
+  test('the route lang wins over a plugin head hook, which still sets the other routes', async () => {
+    const app = await testApp({ root: dir, outDir: 'dist-hook', lang: 'en', plugins: [{ name: 'locale', head(head) { head.lang = 'de' } }] })
+    expect(await (await app.get('/plain')).text()).toContain('<html lang="fr"')
+    expect(await (await app.get('/headed')).text()).toContain('<html lang="fr"')
+    expect(await (await app.get('/english')).text()).toContain('<html lang="de"')
+  })
+})
