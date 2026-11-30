@@ -833,3 +833,64 @@ describe('form array [] and dotted nested field parsing (#163)', () => {
     }
   })
 })
+
+describe('a dotted form field colliding with another field (#308)', () => {
+  it('answers 400 naming the colliding field instead of handing the action a partial body', async () => {
+    const dir = appWith({
+      'src/actions/echo.ts': `
+        import { action } from 'prunelle/server'
+
+        const passThrough = { '~standard': { version: 1, vendor: 'test', validate: (value: unknown) => ({ value }) } }
+
+        export const withSchema = action(passThrough, async (input: unknown) => input)
+        export const withHoneypot = action(async (_input: unknown, ctx) => ctx.json({ ok: true }), { protect: { honeypot: true } })
+      `,
+      'src/routes/index.tsx': `
+        import { withHoneypot, withSchema } from '../actions/echo'
+
+        export default function Page() {
+          return (
+            <main>
+              <form action={withSchema}><button>Send</button></form>
+              <form action={withHoneypot}><button>Send</button></form>
+            </main>
+          )
+        }
+      `,
+    })
+
+    const app = await testApp({ root: dir })
+    try {
+      const html = await (await app.get('/')).text()
+      const [schemaUrl, honeypotUrl] = [...html.matchAll(/action="(\/_pru\/action\/[^"]+)"/g)].map(m => m[1]!)
+      const post = async (url: string, fields: [string, string][]) => {
+        const res = await app.fetch(new Request(`http://localhost${url}`, {
+          method: 'POST',
+          headers: { origin: 'http://localhost', accept: 'application/json' },
+          body: new URLSearchParams(fields),
+        }))
+        return { status: res.status, body: await res.json() as { fieldErrors?: Record<string, string> } }
+      }
+
+      const cases: [fields: [string, string][], field: string][] = [
+        [[['a', '1'], ['a.b', '2']], 'a.b'],
+        [[['a.b', '2'], ['a', '1']], 'a'],
+        [[['a.b', '1'], ['a.b.c', '2']], 'a.b.c'],
+        [[['x[]', '1'], ['x.y', '2']], 'x.y'],
+      ]
+      for (const [fields, field] of cases) {
+        const res = await post(schemaUrl!, fields)
+        expect({ fields, status: res.status, named: Object.keys(res.body.fieldErrors ?? {}) }).toEqual({ fields, status: 400, named: [field] })
+      }
+
+      const viaProtect = await post(honeypotUrl!, [['a', '1'], ['a.b', '2']])
+      expect({ status: viaProtect.status, named: Object.keys(viaProtect.body.fieldErrors ?? {}) }).toEqual({ status: 400, named: ['a.b'] })
+
+      const fine = await post(schemaUrl!, [['a.b', '1'], ['a.b', '2'], ['a.c', '3']])
+      expect(fine).toEqual({ status: 200, body: { ok: true, data: { a: { b: ['1', '2'], c: '3' } } } } as never)
+    }
+    finally {
+      await app.dispose()
+    }
+  })
+})

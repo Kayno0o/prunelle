@@ -157,54 +157,58 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value) && !(value instanceof Blob)
 }
 
-function appendFormValue(target: Record<string, unknown>, key: string, value: FormDataEntryValue, forceArray: boolean): void {
+/** A form field whose name both holds a value and nests dotted fields (`a` and `a.b`): the body has no shape that keeps both. */
+class FormFieldConflict extends Error {
+  constructor(readonly field: string) {
+    super(`form field "${field}" conflicts with another field`)
+  }
+}
+
+function appendFormValue(target: Record<string, unknown>, key: string, value: FormDataEntryValue, forceArray: boolean, rawKey: string): void {
   if (!Object.hasOwn(target, key)) {
     setField(target, key, forceArray ? [value] : value)
     return
   }
   const prev = target[key]
+  if (isPlainRecord(prev))
+    throw new FormFieldConflict(rawKey)
   if (Array.isArray(prev))
     prev.push(value)
   else
     setField(target, key, [prev, value])
 }
 
-/** Parses `FormData` into a plain record, mapping trailing `[]` names to arrays and dotted names (`a.b`, `a.b.c`) to nested objects safely. */
+/** Parses `FormData` into a plain record, mapping trailing `[]` names to arrays and dotted names (`a.b`, `a.b.c`) to nested objects safely; throws `FormFieldConflict` when a name both holds a value and nests others. */
 export function parseFormData(formData: FormData): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   for (const [rawKey, val] of formData.entries()) {
     const forceArray = rawKey.length > 2 && rawKey.endsWith('[]')
     const key = forceArray ? rawKey.slice(0, -2) : rawKey
     if (!key.includes('.')) {
-      appendFormValue(out, key, val, forceArray)
+      appendFormValue(out, key, val, forceArray, rawKey)
       continue
     }
     const parts = key.split('.')
     if (parts.some(p => UNSAFE_NESTED_KEYS.has(p)))
       continue
     if (parts.length > MAX_NESTED_DEPTH || parts.some(p => p.length === 0)) {
-      appendFormValue(out, key, val, forceArray)
+      appendFormValue(out, key, val, forceArray, rawKey)
       continue
     }
     let cur = out
-    let blocked = false
-    for (let i = 0; i < parts.length - 1; i++) {
-      const seg = parts[i]!
+    for (const seg of parts.slice(0, -1)) {
       if (!Object.hasOwn(cur, seg)) {
         const next: Record<string, unknown> = {}
         setField(cur, seg, next)
         cur = next
+        continue
       }
-      else if (isPlainRecord(cur[seg])) {
-        cur = cur[seg]
-      }
-      else {
-        blocked = true
-        break
-      }
+      const held = cur[seg]
+      if (!isPlainRecord(held))
+        throw new FormFieldConflict(rawKey)
+      cur = held
     }
-    if (!blocked)
-      appendFormValue(cur, parts[parts.length - 1]!, val, forceArray)
+    appendFormValue(cur, parts[parts.length - 1]!, val, forceArray, rawKey)
   }
   return out
 }
@@ -448,8 +452,12 @@ export async function executeAction(
     try {
       rawBody = await parseActionBody(request)
     }
-    catch {
-      return Response.json({ ok: false, status: 400, error: 'Invalid request body' }, { status: 400 })
+    catch (error) {
+      if (!(error instanceof FormFieldConflict))
+        return Response.json({ ok: false, status: 400, error: 'Invalid request body' }, { status: 400 })
+      const fieldErrors = { [error.field]: 'This field conflicts with another field of the form' }
+      return flashAndRedirect('Invalid request body', fieldErrors, undefined)
+        ?? Response.json({ ok: false, status: 400, error: 'Invalid request body', fieldErrors }, { status: 400 })
     }
   }
 
