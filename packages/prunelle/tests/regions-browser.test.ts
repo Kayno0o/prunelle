@@ -172,6 +172,37 @@ beforeAll(async () => {
     import { Panel } from '../components/Panel'
     export default function Composed() { return <main><Panel /></main> }
   `)
+  // A filter view swapped whole: a live search field and an iframe kept by key, one element only some answers carry, and an answer with a key twice (#327).
+  writeFileSync(join(dir, 'src/routes/persist.tsx'), `
+    import { Region } from 'prunelle'
+    import type { RequestContext } from 'prunelle/server'
+    export async function load(ctx: RequestContext) {
+      const p = ctx.url.searchParams
+      if (p.has('slow'))
+        await Bun.sleep(400)
+      return { q: p.get('q') ?? '', doc: p.get('doc') ?? 'a', gone: p.has('gone'), dup: p.has('dup') }
+    }
+    export default function Persist({ data }: { data: { q: string, doc: string, gone: boolean, dup: boolean } }) {
+      return (
+        <main>
+          <a id="same" href={'/persist?doc=' + data.doc + '&q=same'} data-pru-target="view">Same</a>
+          <a id="other" href="/persist?doc=b&gone=1" data-pru-target="view">Other</a>
+          <a id="dup" href="/persist?dup=1" data-pru-target="view">Dup</a>
+          <Region name="view" id="view">
+            <form id="pform" method="get" action="/persist" data-pru-target="view" data-pru-live>
+              <input type="hidden" name="slow" value="1" />
+              <input type="hidden" name="doc" value={data.doc} />
+              <input id="pq" type="search" name="q" value={data.q} data-persist="q" />
+            </form>
+            <p id="pstate">q={data.q} doc={data.doc}</p>
+            <Region name="frame"><iframe id="pframe" title="Page" src={'/plain?doc=' + data.doc} data-persist={'frame-' + data.doc} /></Region>
+            {!data.gone && <span id="pgone" data-persist="gone">kept</span>}
+            {data.dup && <><i data-persist="d" /><i data-persist="d" /></>}
+          </Region>
+        </main>
+      )
+    }
+  `)
   browser = await testBrowser({ root: dir })
 }, 90_000)
 
@@ -436,6 +467,68 @@ describe('regions() swaps one region of a page (#3597)', () => {
   })
 })
 
+describe('a region swap keeps the [data-persist] elements the user is in (#327)', () => {
+  const pstate = (page: BrowserPage, text: string) => page.waitFor(`#pstate[data-t="${text}"]`)
+  async function persistPage(): Promise<BrowserPage> {
+    const page = await open('/persist')
+    await page.waitFor(() => (document.getElementById('pframe') as HTMLIFrameElement | null)?.contentDocument?.readyState === 'complete')
+    await page.evaluate(`(() => {
+      new MutationObserver(() => { const s = document.getElementById('pstate'); if (s) s.dataset.t = s.textContent }).observe(document.body, { childList: true, subtree: true })
+      document.getElementById('pq').__live = 1
+      document.getElementById('pframe').contentWindow.__live = 1
+    })()`)
+    return page
+  }
+  const frameKept = (page: BrowserPage) => page.evaluate('document.getElementById("pframe").contentWindow.__live === 1')
+  const click = (page: BrowserPage, id: string) => page.evaluate(`document.getElementById(${JSON.stringify(id)}).click()`)
+
+  it('keeps a live search field\'s focus, caret and what was typed during the fetch, and an iframe of the same key', async () => {
+    const page = await persistPage()
+    await page.evaluate(`(async () => {
+      const q = document.getElementById('pq')
+      q.focus(); q.value = 'ap'; q.setSelectionRange(1, 1)
+      q.dispatchEvent(new Event('input', { bubbles: true }))
+      await new Promise(r => setTimeout(r, 300))
+      q.value = 'apr'; q.setSelectionRange(3, 3)
+    })()`)
+    await pstate(page, 'q=ap doc=a')
+    expect(await marker(page)).toBe(true)
+    expect(await page.evaluate(`(() => { const q = document.getElementById('pq'); return [q.__live, document.activeElement === q, q.value, q.selectionStart] })()`)).toEqual([1, true, 'apr', 3])
+    expect(await page.evaluate('"moveBefore" in Element.prototype')).toBe(true)
+    expect(await frameKept(page)).toBe(true)
+    expect(await page.evaluate('document.querySelectorAll("[data-persist=q]").length')).toBe(1)
+  }, 30_000)
+
+  it('replaces an element whose key the answer no longer has, and drops one the answer lacks', async () => {
+    const page = await persistPage()
+    await click(page, 'other')
+    await pstate(page, 'q= doc=b')
+    expect(await frameKept(page)).toBe(false)
+    expect(await page.evaluate('document.getElementById("pframe").getAttribute("src")')).toBe('/plain?doc=b')
+    expect(await page.evaluate('document.getElementById("pgone")')).toBe(null)
+    expect(await page.evaluate('document.getElementById("pq").__live')).toBe(1)
+  }, 30_000)
+
+  it('keeps a focused field\'s focus and selection where the browser has no moveBefore', async () => {
+    const page = await persistPage()
+    await page.evaluate(`(() => {
+      delete Element.prototype.moveBefore
+      const q = document.getElementById('pq')
+      q.focus(); q.value = 'banana'; q.setSelectionRange(1, 4)
+      q.dispatchEvent(new Event('input', { bubbles: true }))
+    })()`)
+    await pstate(page, 'q=banana doc=a')
+    expect(await page.evaluate(`(() => { const q = document.getElementById('pq'); return [q.__live, document.activeElement === q, q.value, q.selectionStart, q.selectionEnd] })()`)).toEqual([1, true, 'banana', 1, 4])
+  }, 30_000)
+
+  it('loads the whole page, naming the key, when the answer has one key on two elements', async () => {
+    const page = await persistPage()
+    await click(page, 'dup')
+    await page.waitFor(() => location.search === '?dup=1' && (window as { __marker?: number }).__marker === undefined)
+    expect(page.errors.some(e => e.includes('data-persist="d"'))).toBe(true)
+  }, 30_000)
+})
+
 describe('a region swap keeps the page in place (#3640)', () => {
   const scripts = (page: BrowserPage) => page.evaluate<string[]>(`performance.getEntriesByType('resource').filter(e => e.name.endsWith('.js')).map(e => new URL(e.name).pathname)`)
   const state = (page: BrowserPage, text: string) => page.waitFor(`#state[data-t="${text}"]`)
@@ -477,6 +570,29 @@ describe('a region swap keeps the page in place (#3640)', () => {
     await click(page, 'push')
     await state(page, 'n=2 saved=')
     expect(await page.evaluate('window.__vt')).toBe(2)
+  }, 30_000)
+
+  it('swaps without a view transition when navigation.viewTransitions is false, as the page then carries no @view-transition rule (#326)', async () => {
+    const page = await swapPage()
+    await page.evaluate('for (const s of document.querySelectorAll("style")) if (s.textContent.includes("@view-transition")) s.remove()')
+    await click(page, 'push')
+    await state(page, 'n=2 saved=')
+    expect(await page.evaluate('window.__vt')).toBe(0)
+  }, 30_000)
+
+  it('sends a click the browser gives to <html> during a swap\'s view transition to the link under the pointer (#326)', async () => {
+    const page = await swapPage()
+    await page.evaluate(`(async () => {
+      document.getElementById('push').click()
+      while (window.__vt === 0)
+        await new Promise(r => setTimeout(r, 5))
+      const r = document.getElementById('pushs').getBoundingClientRect()
+      document.documentElement.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2 }))
+    })()`)
+    await page.waitFor('#sstate')
+    await page.waitFor(() => document.getElementById('sstate')?.textContent === 'n=2')
+    expect(await page.evaluate('location.search')).toBe('?n=2')
+    expect(page.errors).toEqual([])
   }, 30_000)
 
   it('keeps the scroll of a data-pru-keep-scroll element and of the window, and resets the region\'s own', async () => {

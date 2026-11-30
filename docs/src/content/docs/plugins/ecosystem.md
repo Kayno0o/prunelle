@@ -126,7 +126,7 @@ Without `bun-plugin-tailwind`, the build warns and `prunelle check` fails. An in
 
 ## `@prunellejs/spa` (`regions()` & `spa()`)
 
-Plain multi-page navigation (`0 KB` JS, with view transitions and Speculation Rules) is the default. When part of a page needs to swap in place — such as a detail pane, filterable results, or "Load more" — add `regions()` (4.0 KB gzip, on the pages rendering a `<Region>`). Reach for full-page `spa()` (3.8 KB gzip on every page) only when a `[data-persist]` island must stay mounted across routes.
+Plain multi-page navigation (`0 KB` JS, with view transitions and Speculation Rules) is the default. When part of a page needs to swap in place — such as a detail pane, filterable results, or "Load more" — add `regions()` (4.6 KB gzip, on the pages rendering a `<Region>`). Reach for full-page `spa()` (4.1 KB gzip on every page) only when a `[data-persist]` island must stay mounted across routes.
 
 ### Partial swaps with `regions()`
 
@@ -158,10 +158,12 @@ export default function Icons({ data }) {
 }
 ```
 
-- **How it works**: Links with `data-pru-target="pane"` send `x-pru-region: pane`. The server skips layouts and other regions (`ctx.region` lets `load()` skip unneeded work), updates `document.title` via `x-pru-title`, pushes history, restores scroll per entry, runs in a view transition (off under reduced motion), updates `aria-current="page"`, moves focus, sets `aria-busy="true"` after 150 ms, and hydrates any islands in the new HTML. Without JS — or on fetch error — the link falls back to a full page load.
+- **How it works**: Links with `data-pru-target="pane"` send `x-pru-region: pane`. The server skips layouts and other regions (`ctx.region` lets `load()` skip unneeded work), updates `document.title` via `x-pru-title`, pushes history, restores scroll per entry, runs in a view transition (off under reduced motion and with `navigation: { viewTransitions: false }`), updates `aria-current="page"`, moves focus, sets `aria-busy="true"` after 150 ms, and hydrates any islands in the new HTML. Without JS — or on fetch error — the link falls back to a full page load.
 - **Append ("Load more")**: Add `data-pru-append` to append new HTML, remove the clicked link, and replace the history entry.
 - **GET & POST forms**: `<form method="get" data-pru-target="results">` swaps on submit (dropping empty fields); add `data-pru-live` for debounced live filtering (200 ms, one history entry per typing burst). `<form method="post" data-pru-target="x">` posts in the background, follows redirects, and swaps region `x`.
 - **Sync, prefetch & nesting**: `data-pru-sync="q icon"` keeps external links/inputs synced with current query params; links inside `[data-pru-prefetch]` prefetch on hover/focus; regions can nest (each with its own name) so an inner list appends while an outer search swaps cleanly.
+- **Keep what the user is in**: An element with `data-persist="<key>"` inside a swapped region survives the swap, taking the place of the new element of the same key. A search field keeps its focus, caret and whatever was typed while the request ran, so one region can hold a whole filtered view, its search field included. An `<iframe>` keeps its document where the browser has `Element.moveBefore`; key it by the page it shows (`data-persist={'frame-' + id}`) and it reloads only when that page changes. An element whose key the new HTML lacks goes, and a key on two elements of one answer loads the whole page with an error naming it.
+- **Clicks during a transition**: While a view transition runs, Chrome sends every click to `<html>`. A click that lands there during a swap skips the rest of the transition and goes to the element under the pointer, so a link clicked right after a swap still works.
 - **Refresh from script**: Call `await refreshRegion('side')` from `@prunellejs/spa/regions` after a background mutation to redraw a region at the current URL without touching history or focus.
 - **Compile & check safety**: `prunelle check` catches `data-pru-target` pointing to a missing `<Region>`; nested same-name regions and invalid attributes fail compile.
 

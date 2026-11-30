@@ -63,13 +63,57 @@ export function trackScroll(): void {
   }, { capture: true, passive: true })
 }
 
-type Transitions = Document & { startViewTransition?: (update: () => void) => { updateCallbackDone: Promise<void> } }
+interface Transition { updateCallbackDone: Promise<void>, ready: Promise<void>, finished: Promise<void>, skipTransition: () => void }
+type Transitions = Document & { startViewTransition?: (update: () => void) => Transition }
 
-/** Runs the DOM `update` inside a view transition where the browser has them and the user allows motion; resolves once it ran. */
+let running: Transition | undefined
+let listening = false
+
+// While a view transition runs, Chrome hit-tests every click to <html>: the click skips the transition and goes to what is under the pointer once it ends.
+function retargetClick(event: MouseEvent): void {
+  const transition = running
+  if (transition === undefined || event.target !== document.documentElement || event.detail === 0 || event.button !== 0)
+    return
+  event.preventDefault()
+  event.stopImmediatePropagation()
+  const { clientX, clientY } = event
+  // A skipped transition rejects `ready`, which nothing else waits on.
+  transition.ready.catch(() => undefined)
+  transition.skipTransition()
+  const resend = (): void => {
+    const under = document.elementFromPoint(clientX, clientY)
+    if (under instanceof HTMLElement && under !== document.documentElement)
+      under.click()
+  }
+  void transition.finished.then(resend, resend)
+}
+
+// `navigation: { viewTransitions: false }` leaves the `@view-transition` rule out of every page: swaps follow what the page says.
+function pageAnimates(): boolean {
+  for (const style of document.head.querySelectorAll('style')) {
+    if (style.textContent?.includes('@view-transition'))
+      return true
+  }
+  return false
+}
+
+/** Runs the DOM `update` inside a view transition where the browser has them, the app keeps them and the user allows motion; resolves once it ran. */
 export async function swapInTransition(update: () => void, animate = true): Promise<void> {
   const doc = document as Transitions
-  if (animate && typeof doc.startViewTransition === 'function' && !matchMedia('(prefers-reduced-motion: reduce)').matches)
-    await doc.startViewTransition(update).updateCallbackDone
-  else
+  if (!animate || typeof doc.startViewTransition !== 'function' || matchMedia('(prefers-reduced-motion: reduce)').matches || !pageAnimates()) {
     update()
+    return
+  }
+  if (!listening) {
+    listening = true
+    document.addEventListener('click', retargetClick, true)
+  }
+  const transition = doc.startViewTransition(update)
+  running = transition
+  const done = (): void => {
+    if (running === transition)
+      running = undefined
+  }
+  void transition.finished.then(done, done)
+  await transition.updateCallbackDone
 }

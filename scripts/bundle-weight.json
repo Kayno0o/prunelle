@@ -2,14 +2,14 @@
   "bench-app": {
     "/about": 0,
     "/": 4259,
-    "/regions": 4118,
-    "/table": 8669
+    "/regions": 4753,
+    "/table": 8668
   },
   "bench-app (spa)": {
-    "/about": 5513,
-    "/": 8624,
-    "/regions": 8634,
-    "/table": 12985
+    "/about": 5777,
+    "/": 8889,
+    "/regions": 9322,
+    "/table": 13249
   },
   "examples/noticeboard": {
     "/": 17162,
@@ -18,12 +18,12 @@
   },
   "examples/showcase": {
     "/account": 11148,
-    "/": 22096
+    "/": 22120
   },
   "docs": {
     "/accessibilite": 1782,
     "/docs/*slug": 1782,
-    "/grammars": 15234,
+    "/grammars": 15258,
     "/": 1782,
     "/legal": 1782
   }

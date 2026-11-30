@@ -1,6 +1,6 @@
 # @prunellejs/spa Reference
 
-> Opt-in in-place navigation: `regions()` swaps individual `<Region>` fragments from the server, and `spa()` swaps whole pages with `[data-persist]` islands (`0 B` when uninstalled; `spa()` adds 3.8 KB gzip to every page, `regions()` 4.0 KB gzip to the pages rendering a `<Region>`).
+> Opt-in in-place navigation: `regions()` swaps individual `<Region>` fragments from the server, and `spa()` swaps whole pages with `[data-persist]` islands (`0 B` when uninstalled; `spa()` adds 4.1 KB gzip to every page, `regions()` 4.6 KB gzip to the pages rendering a `<Region>`).
 
 ## Imports
 
@@ -21,7 +21,8 @@ Pair `regions()` in `prunelle.config.ts` with `<Region name="pane" as="section" 
 - `[data-pru-prefetch]` ancestor: prefetches targeted links on hover/focus (`data-no-prefetch` opts a link out).
 - `<form method="post" data-pru-target="results">`: posts through `fetch`, follows the redirect and swaps the region from the final page; without JS it posts normally. `data-pru-live` is refused on it.
 - Empty fields are dropped from the URL of a GET form.
-- Swaps run in `document.startViewTransition` where supported, and not under `prefers-reduced-motion: reduce`. `append`, `refreshRegion()` and live typing swap without one.
+- Swaps run in `document.startViewTransition` where supported, and not under `prefers-reduced-motion: reduce` nor with `navigation: { viewTransitions: false }` in `prunelle.config.ts` (it turns off `spa()`'s too). `append`, `refreshRegion()` and live typing swap without one. While a transition runs, Chrome sends every click to `<html>`: a click landing there during a swap skips the rest of the transition and is sent to the element under the pointer, so a link clicked right after a swap is not lost. Turn transitions off when a list is clicked through page after page and the fade only gets in the way.
+- `data-persist="<key>"` inside a swapped region, as with `spa()`: the live element takes the place of the new HTML's element of that key, so a search field keeps focus, caret, selection and what was typed during the fetch, and one region can cover a whole filtered view, field included. An `<iframe>` keeps its document where `Element.moveBefore` exists (elsewhere it reloads, and a focused field gets its focus and selection back); key it by what it shows (`data-persist={'frame-' + page}`) so it reloads only when that changes. A live element whose key the answer lacks goes; a key on two elements of one answer logs `prunelle: data-persist="<key>" is on two elements ...` and loads the whole page. Append swaps keep nothing.
 - Each history entry remembers the window's scroll and the scrolled regions' scroll, and back/forward restores both. A pushed swap leaves the window's scroll alone and resets the region's own scroll, unless the region carries `data-pru-keep-scroll`.
 - After a swap, links whose `href` matches the new URL get `aria-current="page"`, others lose it.
 - A `#hash` link to an element already on the page scrolls to it with no fetch when its page and query are the ones the page shows, or one Load more appended; another query fetches; after a swap the page scrolls to the URL's hash.

@@ -4,6 +4,7 @@
 // - [data-pru-sync="a b"] copies those query params of the current URL into links and fields outside the region
 // - form[method=post][data-pru-target] posts through fetch, follows the redirect and swaps the region with the page it lands on
 // - history push and back/forward re-fetch the region the entry changed; aria-busy while a fetch is slow
+// - [data-persist="<key>"] inside the region survives the swap in the place of the new element of that key: a field keeps focus, caret and value, an iframe its document
 // - a swap runs in a view transition (not under reduced motion), keeps the scroll of [data-pru-keep-scroll] elements, resets the region's own, and moves aria-current to the links that match the new URL
 // - a link to a #hash already on the page scrolls to it without a fetch; after a swap the page scrolls to the URL's hash
 // - prefetch on hover and focus inside [data-pru-prefetch], through the cache spa() shares
@@ -176,6 +177,59 @@ function syncCurrent(): void {
   }
 }
 
+const PERSIST = '[data-persist]'
+
+// The outermost [data-persist] elements under `root` by key (a nested one moves with its own), and a key found on two of them.
+function persistedIn(root: ParentNode & Node): { byKey: Map<string, Element>, twice: string | undefined } {
+  const byKey = new Map<string, Element>()
+  let twice: string | undefined
+  for (const el of root.querySelectorAll(PERSIST)) {
+    const outer = el.parentElement?.closest(PERSIST)
+    const key = el.getAttribute('data-persist')
+    if (key === null || key === '' || (outer !== null && outer !== undefined && root.contains(outer)))
+      continue
+    if (byKey.has(key))
+      twice ??= key
+    byKey.set(key, el)
+  }
+  return { byKey, twice }
+}
+
+type Movable = ParentNode & { moveBefore?: (node: Node, child: Node | null) => void }
+
+// Swaps `content` in, each live [data-persist] element taking the place of the new one of its key. moveBefore keeps a field's focus and an iframe's document; where it is missing, a re-inserted field gets its focus and selection back.
+function replaceKeeping(region: HTMLElement, content: DocumentFragment): void {
+  const incoming = persistedIn(content).byKey
+  const live = persistedIn(region).byKey
+  const old = [...region.childNodes]
+  region.append(content)
+  const focused = document.activeElement
+  const field = focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement ? focused : undefined
+  const selection = field?.selectionStart == null ? undefined : [field.selectionStart, field.selectionEnd ?? field.selectionStart, field.selectionDirection ?? 'none'] as const
+  let refocus = false
+  for (const [key, el] of live) {
+    const slot = incoming.get(key)
+    const parent = slot?.parentNode as Movable | null | undefined
+    if (slot === undefined || parent === null || parent === undefined)
+      continue
+    if (typeof parent.moveBefore === 'function') {
+      parent.moveBefore(el, slot)
+    }
+    else {
+      refocus ||= focused !== null && el.contains(focused)
+      parent.insertBefore(el, slot)
+    }
+    slot.remove()
+  }
+  for (const node of old)
+    node.remove()
+  if (refocus && focused instanceof HTMLElement && document.activeElement !== focused) {
+    focused.focus({ preventScroll: true })
+    if (field !== undefined && selection !== undefined)
+      field.setSelectionRange(...selection)
+  }
+}
+
 function elementOfHash(hash: string): HTMLElement | null {
   const raw = hash.slice(1)
   let id: string
@@ -212,7 +266,7 @@ async function apply(region: HTMLElement, found: { content: DocumentFragment, ti
       // A fetch for a region about to be replaced must not land in the new one.
       for (const inner of region.querySelectorAll('[data-pru-region]'))
         controllers.get(inner.getAttribute('data-pru-region')!)?.abort()
-      region.replaceChildren(content)
+      replaceKeeping(region, content)
       writeScrolls(kept)
       if (swap.history !== 'none' && !region.hasAttribute('data-pru-keep-scroll'))
         region.scrollTop = 0
@@ -257,6 +311,11 @@ async function swapRegion(swap: Swap): Promise<boolean> {
       return false
     if (swap.url.hash && !finalUrl.hash)
       finalUrl.hash = swap.url.hash
+    const twice = swap.append === true ? undefined : persistedIn(content.content).twice
+    if (twice !== undefined) {
+      console.error(`prunelle: data-persist="${twice}" is on two elements of the region "${name}" that ${finalUrl.pathname}${finalUrl.search} answers: give each its own key. The page loads whole instead.`)
+      return false
+    }
     countView(entry.view, finalUrl)
     await apply(region, content, swap, finalUrl)
     return true
