@@ -8,6 +8,7 @@ import type {
   PushSubscriptionData,
   PwaPushOptions,
 } from './types'
+import { lookup as dnsLookup } from 'node:dns/promises'
 import {
   base64UrlDecode,
   createVapidAuthorizationHeader,
@@ -17,6 +18,7 @@ import {
 
 const DEFAULT_RECORD_SIZE = 4096
 const DEFAULT_TTL_SECONDS = 86_400
+const DEFAULT_TIMEOUT_MS = 10_000
 const HEADER_SIZE = 86
 const AES_GCM_TAG_BYTES = 16
 // RFC 8030 §7.2 / RFC 8291 §4 cap the encrypted HTTP body at 4096 bytes (3993 bytes of single-record plaintext).
@@ -395,6 +397,22 @@ export function validatePushEndpoint(endpoint: string, allowInsecureEndpoint = f
   return url
 }
 
+type HostLookup = (host: string) => Promise<readonly { address: string }[]>
+
+const lookupAll: HostLookup = host => dnsLookup(host, { all: true })
+
+/** Refuses a push host whose name resolves to a loopback or private address, which the URL check alone cannot see. */
+export async function assertPublicPushHost(host: string, lookup: HostLookup = lookupAll): Promise<void> {
+  for (const { address } of await lookup(host)) {
+    const ipv4 = parseIpv4Octets(address)
+    const blocked = ipv4 !== undefined
+      ? isPrivateOrBlockedIpv4(ipv4[0], ipv4[1], ipv4[2])
+      : address.includes(':') && isBlockedIpv6(address)
+    if (blocked)
+      throw new Error(`prunelle: @prunellejs/pwa refused push endpoint "${host}": it resolves to the private or loopback address ${address}`)
+  }
+}
+
 /** Sends an encrypted RFC 8291 Web Push notification signed with RFC 8292 VAPID. */
 export async function sendWebPush(
   subscription: PushSubscriptionData,
@@ -438,11 +456,23 @@ export async function sendWebPush(
   if (topic !== undefined)
     headers.Topic = topic
 
-  const fetchImpl: FetchLike = callOptions?.fetch ?? pluginPushOptions?.fetch ?? fetch
+  const injectedFetch = callOptions?.fetch ?? pluginPushOptions?.fetch
+  if (injectedFetch === undefined && !allowInsecure)
+    await assertPublicPushHost(endpointUrl.hostname.replace(/^\[|\]$/g, ''))
+  const timeoutMs = callOptions?.timeoutMs ?? pluginPushOptions?.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  const signal = AbortSignal.timeout(timeoutMs)
+  const fetchImpl: FetchLike = injectedFetch ?? fetch
+  // A redirect is answered as is: following it would send the signed request to a host the endpoint check never saw.
   const response = await fetchImpl(endpointUrl.href, {
     method: 'POST',
     headers,
     body: encryptedBody,
+    redirect: 'manual',
+    signal,
+  }).catch((error: unknown) => {
+    if (signal.aborted)
+      throw new Error(`prunelle: @prunellejs/pwa push to ${endpointUrl.origin} timed out after ${timeoutMs} ms`, { cause: error })
+    throw error
   })
 
   return {

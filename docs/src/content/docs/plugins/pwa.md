@@ -5,7 +5,7 @@ section: plugins
 order: 13
 ---
 
-`@prunellejs/pwa` adds an offline-capable Service Worker, RFC 8291/8292 Web Push notifications, and `prunelle check` manifest installability checks — while shipping **0 B of external JavaScript** on first visit.
+`@prunellejs/pwa` adds an offline-capable Service Worker, RFC 8291/8292 Web Push notifications, and `prunelle check` manifest installability checks. A page gains no JS bundle: only a 104-byte inline script that registers the worker.
 
 ## Setup
 
@@ -48,17 +48,19 @@ export default defineConfig({
 })
 ```
 
-## Offline Service Worker & zero first-visit JS overhead
+## Offline Service Worker
 
 During `afterPrerender`, `@prunellejs/pwa` reads `ctx.assets` (hashed client bundles under `/_pru/*`), your `pages` list, and your offline fallback, then emits the Service Worker (`swPath`, default `'/sw.js'`) via `ctx.emitPublic()` served with `Cache-Control: no-cache`:
 
-- **0 B external JS on first visit**: `@prunellejs/pwa` never sets `clientEntry`. Instead, it registers the worker with a tiny constant inline `<script>` declared in `inlineScripts`, which Prunelle automatically hashes into every page's strict CSP on both server builds and `--static` exports.
+- **No JS bundle**: `@prunellejs/pwa` never sets `clientEntry`. It registers the worker with a 104-byte constant inline `<script>` declared in `inlineScripts`, which Prunelle hashes into every page's strict CSP on both server builds and `--static` exports.
 - **Caching strategies (`strategy`)**:
-  - Hashed `/_pru/*` assets use **cache-first** (immutable content hashes).
+  - The client assets of the build use **cache-first** (their names carry a content hash). Any other `/_pru/*` URL goes to the network.
   - Document navigations default to `'network-first'` (falling back to cached pages, then `offlinePage`), or opt into `'stale-while-revalidate'`.
+- **Private pages stay off the device**: a response marked `Cache-Control: private` or `no-store` is never stored. Prunelle marks every page that reads the session, a cookie or a header `private`, so a signed-in page is not served from the cache to the next person on a shared device. `pages` therefore only precaches pages that are the same for everyone.
+- **`pages` is checked at build**: an entry that no route, prerendered page or public file serves fails the build. Each URL is precached on its own, so one that fails at install time leaves the rest of the cache in place.
   - On `activate`, the worker deletes stale `pru-pwa-*` caches and calls `clients.claim()`.
 - **Offline fallback (`offlinePage`)**: Defaults to an emitted `/offline.html` page (customize HTML with `offlineHtml`). Pass an existing prerendered route like `'/offline'` to use your own page, or `offlinePage: false` to disable it.
-- **Safety exclusions**: The generated worker never caches non-`GET` requests, cross-origin requests, `swPath`, `/auth` and `/auth/*`, `/_pru/pwa/*`, any custom `exclude` prefixes, or responses carrying `Cache-Control: no-store`.
+- **Safety exclusions**: The generated worker never caches non-`GET` requests, cross-origin requests, `swPath`, `/auth` and `/auth/*`, `/_pru/pwa/*`, any custom `exclude` prefixes, or responses carrying `Cache-Control: private` or `no-store`. A notification click opens its `url` only when it is on the site's own origin, and the home page otherwise.
 
 ## Web Push (RFC 8291 & RFC 8292)
 
@@ -114,7 +116,7 @@ if (result.gone) {
 }
 ```
 
-`pwa.push()` validates `subscription.endpoint` before sending (`https:` only, blocking loopback, private, link-local, and non-public special-purpose IPv4/IPv6 ranges against SSRF; pass `allowInsecureEndpoint: true` only in tests), refuses payloads over 3,993 plaintext UTF-8 bytes (the RFC 8030/8291 4,096-byte encrypted body limit) before making a request, encrypts the payload with RFC 8291 `aes128gcm`, signs the RFC 8292 VAPID `Authorization` header, and returns `{ ok, status, gone }`.
+`pwa.push()` validates `subscription.endpoint` before sending (`https:` only, blocking loopback, private, link-local, and non-public special-purpose IPv4/IPv6 ranges against SSRF; pass `allowInsecureEndpoint: true` only in tests), refuses an endpoint whose host name resolves to such an address, refuses payloads over 3,993 plaintext UTF-8 bytes (the RFC 8030/8291 4,096-byte encrypted body limit) before making a request, never follows a redirect (a `3xx` comes back as `{ ok: false, status }`), gives up after `timeoutMs` (default 10 000 ms), encrypts the payload with RFC 8291 `aes128gcm`, signs the RFC 8292 VAPID `Authorization` header, and returns `{ ok, status, gone }`.
 
 ## `prunelle check` manifest installability checks
 
@@ -122,6 +124,6 @@ When `@prunellejs/pwa` is registered, `prunelle check` inspects the app's Web Ap
 
 - **`[pwa/manifest-missing]`**: No web manifest emitted by `@prunellejs/seo` or present under `public/`.
 - **`[pwa/manifest-name]`**: Missing `name` or `short_name`.
-- **`[pwa/manifest-start-url]`**: Missing or invalid `start_url`.
+- **`[pwa/manifest-start-url]`**: Missing `start_url`, or one that is not a path of the site (`//host`, `https://other.example`, `javascript:`).
 - **`[pwa/manifest-display]`**: Missing or non-installable `display` mode (expects `'standalone'`, `'fullscreen'`, or `'minimal-ui'`).
 - **`[pwa/manifest-icons]`**: Missing installable icons (192×192 and 512×512 PNG or scalable SVG).

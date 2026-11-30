@@ -59,6 +59,17 @@ function readPublicManifest(root: string): { file: string, info?: WebManifestInf
   return undefined
 }
 
+// A relative path resolves on the site; an absolute URL (`//host`, `https:`, `javascript:`) may point anywhere, and a path is always right.
+function isSameSiteStartUrl(startUrl: string): boolean {
+  const base = 'https://site.invalid/'
+  try {
+    return new URL(startUrl, base).origin === new URL(base).origin
+  }
+  catch {
+    return false
+  }
+}
+
 function hasInstallableIcons(icons: readonly WebManifestIcon[] | undefined): boolean {
   if (icons === undefined || icons.length === 0)
     return false
@@ -142,13 +153,24 @@ export function checkPwaManifest(ctx: CheckPluginContext): void {
     )
   }
 
-  if (!info.startUrl?.trim()) {
+  const startUrl = info.startUrl?.trim()
+  if (!startUrl) {
     ctx.warn(
       formatPwaWarn(
         file,
         'manifest-start-url',
         'Web App Manifest is missing `start_url`',
         `set \`start_url: "/"\` in ${file}`,
+      ),
+    )
+  }
+  else if (!isSameSiteStartUrl(startUrl)) {
+    ctx.warn(
+      formatPwaWarn(
+        file,
+        'manifest-start-url',
+        `Web App Manifest \`start_url\` "${startUrl}" is not a path of the site`,
+        `set \`start_url\` to a path of the site such as "/" in ${file}`,
       ),
     )
   }

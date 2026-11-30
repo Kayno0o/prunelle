@@ -17,6 +17,7 @@ import {
   validatePushEndpoint,
 } from '@prunellejs/pwa'
 import { getPushSubscription, isPushSupported, subscribePush, unsubscribePush } from '@prunellejs/pwa/client'
+import { assertPublicPushHost } from '../../plugin-pwa/src/push'
 import { build } from '../src/build/index'
 import { checkProject } from '../src/cli/check'
 import { runCli } from '../src/cli/index'
@@ -173,7 +174,8 @@ function runServiceWorkerInMockEnv(
     },
   }
 
-  const fetchImpl = options.fetchMock ?? (async (req: Request) => new Response(`net:${req.url}`, { status: 200, headers: { 'content-type': 'text/html' } }))
+  const fetchMock = options.fetchMock ?? (async (req: Request) => new Response(`net:${req.url}`, { status: 200, headers: { 'content-type': 'text/html' } }))
+  const fetchImpl = (input: string | Request, init?: RequestInit) => fetchMock(typeof input === 'string' ? new Request(new URL(input, origin), init) : input)
   // Evaluate generated SW module in an isolated function scope with mock Service Worker globals.
   const runner = new Function('self', 'caches', 'fetch', swCode) as (s: unknown, c: unknown, f: unknown) => void
   runner(selfObj, cachesApi, fetchImpl)
@@ -195,9 +197,11 @@ function runServiceWorkerInMockEnv(
       }
       for (const fn of listeners.get(type) ?? [])
         fn(fullEvent)
-      if (waited.length > 0)
-        await Promise.all(waited)
-      return responded !== undefined ? await responded : undefined
+      const response = responded !== undefined ? await responded : undefined
+      // A handler may extend the event while its response is pending, as a real service worker can.
+      for (let settled = 0; settled < waited.length; settled = waited.length)
+        await Promise.all(waited.slice(settled))
+      return response
     },
   }
 }
@@ -356,6 +360,23 @@ export default defineConfig({
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  test('fails the build on a pages entry no route serves, and accepts one a dynamic route serves (#311)', async () => {
+    const dir = makeTempDir('prunelle-pwa-pages-')
+    try {
+      mkdirSync(join(dir, 'src/routes/posts'), { recursive: true })
+      writeFileSync(join(dir, 'src/routes/index.tsx'), `export default function Home() { return <p>Hi</p> }`)
+      writeFileSync(join(dir, 'src/routes/posts/[slug].tsx'), `export default function Post() { return <p>Post</p> }`)
+
+      await build({ root: dir, plugins: [pwa({ pages: ['/', '/posts/hello'], push: false })] })
+      expect(readFileSync(join(dir, 'dist/public/sw.js'), 'utf8')).toContain('"/posts/hello"')
+
+      await expect(build({ root: dir, plugins: [pwa({ pages: ['/abuot'], push: false })] })).rejects.toThrow('pages entry "/abuot" matches no route')
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('@prunellejs/pwa — generated Service Worker runtime behavior', () => {
@@ -364,6 +385,7 @@ describe('@prunellejs/pwa — generated Service Worker runtime behavior', () => 
       swPath: '/sw.js',
       assetPrefix: '/_pru',
       precacheUrls: ['/', '/_pru/app-abc123.js', '/offline.html'],
+      assetUrls: ['/_pru/app-abc123.js'],
       offlinePage: '/offline.html',
       strategy: 'network-first',
       excludePrefixes: ['/auth', '/_pru/pwa'],
@@ -480,6 +502,7 @@ describe('@prunellejs/pwa — generated Service Worker runtime behavior', () => 
       swPath: '/sw.js',
       assetPrefix: '/_pru',
       precacheUrls: ['/'],
+      assetUrls: [],
       offlinePage: null,
       strategy: 'stale-while-revalidate',
       excludePrefixes: ['/auth'],
@@ -506,6 +529,95 @@ describe('@prunellejs/pwa — generated Service Worker runtime behavior', () => 
     await Promise.resolve()
     const second = await env.dispatch('fetch', { request: req }) as Response
     expect(await second.text()).toBe('<h1>Updated</h1>')
+  })
+
+  const navigate = (url: string): Request => {
+    const req = new Request(url)
+    Object.defineProperty(req, 'mode', { value: 'navigate', configurable: true })
+    return req
+  }
+
+  test('never stores a private page, at install or on navigation, so a signed-in page is not served to the next visitor offline (#311)', async () => {
+    const swCode = generateServiceWorker({
+      swPath: '/sw.js',
+      assetPrefix: '/_pru',
+      precacheUrls: ['/', '/account', '/flaky', '/missing', '/offline.html'],
+      assetUrls: [],
+      offlinePage: '/offline.html',
+      strategy: 'network-first',
+      excludePrefixes: ['/auth'],
+      skipWaiting: true,
+      pushEnabled: false,
+      buildHash: 'privhash0001',
+    })
+    let offline = false
+    const env = runServiceWorkerInMockEnv(swCode, {
+      fetchMock: async (req) => {
+        if (offline)
+          throw new Error('Network offline')
+        const { pathname } = new URL(req.url)
+        if (pathname === '/flaky')
+          throw new Error('connection reset')
+        if (pathname === '/account' || pathname === '/orders/42')
+          return new Response(`<h1>Signed in:${pathname}</h1>`, { headers: { 'content-type': 'text/html', 'cache-control': 'private' } })
+        if (pathname === '/missing')
+          return new Response('Not Found', { status: 404, headers: { 'content-type': 'text/html' } })
+        return new Response(`<h1>${pathname}</h1>`, { headers: { 'content-type': 'text/html', 'cache-control': 'no-cache' } })
+      },
+    })
+
+    await env.dispatch('install', {})
+    expect([...env.cachesStore.get('pru-pwa-privhash0001')!.keys()].sort()).toEqual(['https://app.example.com/', 'https://app.example.com/offline.html'])
+
+    const online = await env.dispatch('fetch', { request: navigate('https://app.example.com/orders/42') }) as Response
+    expect(await online.text()).toBe('<h1>Signed in:/orders/42</h1>')
+    offline = true
+    const later = await env.dispatch('fetch', { request: navigate('https://app.example.com/orders/42') }) as Response
+    expect(await later.text()).toBe('<h1>/offline.html</h1>')
+  })
+
+  test('keeps a stale-while-revalidate refresh alive until the cache holds the new page (#311)', async () => {
+    const swCode = generateServiceWorker({
+      swPath: '/sw.js',
+      assetPrefix: '/_pru',
+      precacheUrls: [],
+      assetUrls: [],
+      offlinePage: null,
+      strategy: 'stale-while-revalidate',
+      excludePrefixes: [],
+      skipWaiting: true,
+      pushEnabled: false,
+      buildHash: 'swrhash00002',
+    })
+    const env = runServiceWorkerInMockEnv(swCode, {
+      initialCaches: { 'pru-pwa-swrhash00002': { 'https://app.example.com/': new Response('<h1>Stale</h1>', { headers: { 'content-type': 'text/html' } }) } },
+      fetchMock: () => new Promise(resolve => setTimeout(() => resolve(new Response('<h1>Updated</h1>', { headers: { 'content-type': 'text/html' } })), 5)),
+    })
+    const first = await env.dispatch('fetch', { request: navigate('https://app.example.com/') }) as Response
+    expect(await first.text()).toBe('<h1>Stale</h1>')
+    expect(await env.cachesStore.get('pru-pwa-swrhash00002')!.get('https://app.example.com/')!.clone().text()).toBe('<h1>Updated</h1>')
+  })
+
+  test('serves only built assets cache-first and opens notification links on the site only (#311)', async () => {
+    const swCode = generateServiceWorker({
+      swPath: '/sw.js',
+      assetPrefix: '/_pru',
+      precacheUrls: [],
+      assetUrls: ['/_pru/app-abc123.js'],
+      offlinePage: null,
+      strategy: 'network-first',
+      excludePrefixes: [],
+      skipWaiting: true,
+      pushEnabled: true,
+      buildHash: 'assethash001',
+    })
+    const env = runServiceWorkerInMockEnv(swCode)
+    const asset = await env.dispatch('fetch', { request: new Request('https://app.example.com/_pru/app-abc123.js') }) as Response
+    expect(asset.status).toBe(200)
+    expect(await env.dispatch('fetch', { request: new Request('https://app.example.com/_pru/mail.json') })).toBeUndefined()
+
+    await env.dispatch('notificationclick', { notification: { close: () => {}, data: { url: 'https://evil.example/phish' } } })
+    expect(env.openedUrls).toEqual(['https://app.example.com/'])
   })
 })
 
@@ -562,6 +674,59 @@ describe('@prunellejs/pwa — VAPID (RFC 8292) & aes128gcm (RFC 8291)', () => {
     const multiEncrypted = await encryptWebPushPayload(subscription.keys, longMessage, { recordSize: 40 })
     const multiDecrypted = await decryptWebPushPayload(multiEncrypted, keyPair, subscription.keys.auth)
     expect(new TextDecoder().decode(multiDecrypted)).toBe(longMessage)
+  })
+
+  test('encrypts the RFC 8291 section 5 example to the exact body the RFC gives (#311)', async () => {
+    const asPublic = base64UrlDecode('BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8')
+    const jwk = {
+      kty: 'EC',
+      crv: 'P-256',
+      x: base64UrlEncode(asPublic.subarray(1, 33)),
+      y: base64UrlEncode(asPublic.subarray(33, 65)),
+      d: 'yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw',
+    }
+    const asKeyPair = {
+      privateKey: await crypto.subtle.importKey('jwk', jwk, { name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']),
+      publicKey: await crypto.subtle.importKey('raw', asPublic, { name: 'ECDH', namedCurve: 'P-256' }, true, []),
+    }
+    const body = await encryptWebPushPayload(
+      { p256dh: 'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4', auth: 'BTBZMqHH6r4Tts7J_aSIgg' },
+      'When I grow up, I want to be a watermelon',
+      { salt: base64UrlDecode('DGv6ra1nlYgDCS1FRnbzlw'), asKeyPair },
+    )
+    expect(base64UrlEncode(body)).toBe('DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN')
+  })
+
+  test('sends a push without following redirects and gives up on an endpoint that never answers (#311)', async () => {
+    const vapid = await generateVapidKeys()
+    const { subscription } = await makeSubscriber()
+    const plugin = pwa({ push: { ...vapid, subject: 'mailto:ops@example.com' } })
+
+    let seen: RequestInit | undefined
+    const redirected = await plugin.push(subscription, 'hi', {
+      fetch: async (_url, init) => {
+        seen = init
+        return new Response(null, { status: 307, headers: { location: 'http://10.0.0.5/admin' } })
+      },
+    })
+    expect(seen?.redirect).toBe('manual')
+    expect(redirected).toEqual({ ok: false, status: 307, gone: false })
+
+    const hanging = plugin.push(subscription, 'hi', {
+      timeoutMs: 20,
+      fetch: (_url, init) => new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason))
+      }),
+    })
+    await expect(hanging).rejects.toThrow('timed out')
+  })
+
+  test('refuses a push endpoint whose name resolves to a private address (#311)', async () => {
+    const lookup = async (host: string) => host === 'rebind.example.com' ? [{ address: '10.0.0.5' }] : [{ address: '142.250.1.1' }]
+    await expect(assertPublicPushHost('rebind.example.com', lookup)).rejects.toThrow('private or loopback')
+    await expect(assertPublicPushHost('fcm.googleapis.com', lookup)).resolves.toBeUndefined()
+    const mapped = async () => [{ address: '::ffff:127.0.0.1' }]
+    await expect(assertPublicPushHost('mapped.example.com', mapped)).rejects.toThrow('private or loopback')
   })
 
   test('pwa.push() delivers encrypted payload, returns ok/status/gone, and enforces SSRF endpoint checks', async () => {
@@ -952,6 +1117,18 @@ export default defineConfig({ plugins: [pwa()] })
       const warns = incomplete.warnings.filter(w => w.includes('[pwa/'))
       expect(warns.some(w => w.includes('public/manifest.webmanifest') && w.includes('[pwa/manifest-start-url]'))).toBe(true)
       expect(warns.some(w => w.includes('public/manifest.webmanifest') && w.includes('[pwa/manifest-icons]'))).toBe(true)
+
+      // A start_url off the site opens another origin when the app is launched (#311)
+      for (const startUrl of ['//evil.example/', 'javascript:alert(1)']) {
+        writeFileSync(join(dir, 'public/manifest.webmanifest'), JSON.stringify({
+          name: 'Public App',
+          start_url: startUrl,
+          display: 'fullscreen',
+          icons: [{ src: '/icon.svg', sizes: 'any', type: 'image/svg+xml' }],
+        }))
+        const offSite = await checkProject(dir, { skipTypecheck: true })
+        expect(offSite.warnings.filter(w => w.includes('[pwa/manifest-start-url]'))).toHaveLength(1)
+      }
 
       // Complete public/manifest.webmanifest
       writeFileSync(join(dir, 'public/manifest.webmanifest'), JSON.stringify({

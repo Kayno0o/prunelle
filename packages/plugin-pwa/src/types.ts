@@ -31,6 +31,8 @@ export interface PwaPushOptions extends VapidConfig {
   urgency?: PushUrgency | undefined
   /** Injectable `fetch` implementation (useful in tests). */
   fetch?: FetchLike | undefined
+  /** Milliseconds a push service gets to answer before the send fails (default: `10000`). */
+  timeoutMs?: number | undefined
   /** Allow `http://` or loopback/private push endpoints (for local testing only; default `false`). */
   allowInsecureEndpoint?: boolean | undefined
 }
@@ -98,6 +100,8 @@ export interface PushSendOptions {
   topic?: string | undefined
   /** Injectable `fetch` implementation (overrides plugin default). */
   fetch?: FetchLike | undefined
+  /** Milliseconds the push service gets to answer (overrides plugin default). */
+  timeoutMs?: number | undefined
   /** Allow `http://` or loopback/private endpoints (for tests only; default `false`). */
   allowInsecureEndpoint?: boolean | undefined
   /** Per-call VAPID credential overrides. */

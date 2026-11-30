@@ -1,6 +1,6 @@
 # @prunellejs/pwa Reference
 
-> Zero-dependency offline Service Worker, RFC 8292 VAPID + RFC 8291 `aes128gcm` Web Push, and `prunelle check` manifest installability diagnostics. Ships **0 B of external JS** on first visit (registers the worker with a tiny constant inline `<script>` hashed into strict CSP).
+> Zero-dependency offline Service Worker, RFC 8292 VAPID + RFC 8291 `aes128gcm` Web Push, and `prunelle check` manifest installability diagnostics. Adds no JS bundle: a 104-byte constant inline `<script>`, hashed into strict CSP, registers the worker.
 
 ## Imports
 
@@ -11,14 +11,14 @@
 
 Register in `prunelle.config.ts` `plugins` (runs after `@prunellejs/seo` automatically):
 
-- **Service Worker (`swPath`, default `'/sw.js'`)**: emitted in `afterPrerender` via `ctx.emitPublic` and served with `Cache-Control: no-cache`. Precaches hashed client assets (`/_pru/*`), listed `pages`, and `offlinePage` (defaults to an emitted `/offline.html`; pass an existing app route like `'/offline'`, custom `offlineHtml`, or `offlinePage: false`).
-- **Strategies (`strategy`)**: `'network-first'` (default) or `'stale-while-revalidate'` for document navigations; cache-first for immutable hashed `/_pru/*` assets. Deletes stale `pru-pwa-*` caches on `activate` and calls `clients.claim()`.
+- **Service Worker (`swPath`, default `'/sw.js'`)**: emitted in `afterPrerender` via `ctx.emitPublic` and served with `Cache-Control: no-cache`. Precaches the build's client assets, listed `pages` (each must match a route, prerendered page or public file, else the build fails), and `offlinePage` (defaults to an emitted `/offline.html`; pass an existing app route like `'/offline'`, custom `offlineHtml`, or `offlinePage: false`).
+- **Strategies (`strategy`)**: `'network-first'` (default) or `'stale-while-revalidate'` for document navigations; cache-first for the build's client assets only. Never stores a `Cache-Control: private` or `no-store` response, so a page that read the session or a cookie stays off the device. Notification clicks open same-origin URLs only. Deletes stale `pru-pwa-*` caches on `activate` and calls `clients.claim()`.
 - **Safety exclusions**: never caches non-GET requests, cross-origin requests, `swPath`, `/auth` & `/auth/*`, `/_pru/pwa/*`, extra `exclude` prefixes, or responses with `Cache-Control: no-store`.
 - **Zero-JS registration**: never sets `clientEntry`; injects a constant inline `<script>` declared in `inlineScripts` so strict CSP allows it by SHA-256 hash on server and `--static` builds.
 - **Web Push (`pwa.push(subscription, payload, opts?)`)**:
   - Reads `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` from `options.push` or env.
   - Generate keys with `prunelle pwa-vapid` (supports `--json` and `--subject mailto:...`).
-  - Validates `subscription.endpoint` (`https:` only, blocks loopback/private/link-local/special-purpose IPv4 & IPv6 ranges unless `allowInsecureEndpoint: true` for tests), refuses payloads over 3,993 UTF-8 plaintext bytes (4,096-byte RFC 8030/8291 body limit) before sending, encrypts with RFC 8291 `aes128gcm`, signs RFC 8292 ES256 VAPID header, and returns `{ ok, status, gone }` (`gone: true` on `404`/`410`).
+  - Validates `subscription.endpoint` (`https:` only, blocks loopback/private/link-local/special-purpose IPv4 & IPv6 ranges, literal or resolved by DNS, unless `allowInsecureEndpoint: true` for tests), never follows redirects, times out after `timeoutMs` (default 10 000), refuses payloads over 3,993 UTF-8 plaintext bytes (4,096-byte RFC 8030/8291 body limit) before sending, encrypts with RFC 8291 `aes128gcm`, signs RFC 8292 ES256 VAPID header, and returns `{ ok, status, gone }` (`gone: true` on `404`/`410`).
   - Exposes `GET /_pru/pwa/vapid` (`push.publicKeyPath`, or `false` to disable) returning `{ publicKey }` when configured.
   - Set `push: false` to omit SW `push`/`notificationclick` listeners and the VAPID endpoint.
 - **Manifest installability check (`prunelle check`)**: reads `WEB_MANIFEST_SERVICE` from `@prunellejs/seo` or `public/manifest.webmanifest` / `public/manifest.json` and emits `[pwa/manifest-missing]`, `[pwa/manifest-name]`, `[pwa/manifest-start-url]`, `[pwa/manifest-display]`, and `[pwa/manifest-icons]` warnings.

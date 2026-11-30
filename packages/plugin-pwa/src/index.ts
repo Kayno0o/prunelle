@@ -1,5 +1,5 @@
 // @prunellejs/pwa — Zero-dependency offline Service Worker, Web Push (VAPID + aes128gcm), and manifest installability check plugin for Prunelle.
-// Built strictly on the public PrunellePlugin API. NEVER sets `clientEntry` (0 B of external JS on first visit).
+// Built strictly on the public PrunellePlugin API. NEVER sets `clientEntry`: a page gains no JS bundle.
 
 import type { FinalizeBuildContext } from 'prunelle/config'
 import type {
@@ -121,7 +121,7 @@ function emitServiceWorker(
   },
 ): string {
   const offline = resolveOfflinePageForBuild(ctx, cfg.offlinePageOption, cfg.offlineHtml)
-  const { precacheUrls, buildHash } = collectPrecacheAndHash({
+  const { precacheUrls, assetUrls, buildHash } = collectPrecacheAndHash({
     ctx,
     pages: cfg.pages,
     offlinePage: offline.url,
@@ -135,6 +135,7 @@ function emitServiceWorker(
     swPath: cfg.swPath,
     assetPrefix: ctx.assetPrefix,
     precacheUrls,
+    assetUrls,
     offlinePage: offline.url,
     strategy: cfg.strategy,
     excludePrefixes: cfg.excludePrefixes,
@@ -151,7 +152,7 @@ function emitServiceWorker(
  * Progressive Web App plugin for Prunelle:
  *
  * - Generates a versioned offline Service Worker in `afterPrerender` precaching hashed assets, listed pages, and an offline fallback.
- * - Registers the worker via a tiny constant inline `<script>` hashed into strict CSP (0 B external JS on first visit).
+ * - Registers the worker via a 104-byte constant inline `<script>` hashed into strict CSP, with no JS bundle.
  * - Implements zero-dependency RFC 8292 VAPID + RFC 8291 `aes128gcm` Web Push delivery via `pwa.push()`.
  * - Audits Web App Manifest installability during `prunelle check`.
  * - Provides `prunelle pwa-vapid` CLI command to generate VAPID keys.
