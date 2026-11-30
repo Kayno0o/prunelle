@@ -9,7 +9,7 @@ import * as domCore from '../src/dom/index'
 import { actionStub } from '../src/dom/action'
 import { defineIslandElement } from '../src/dom/island'
 import { parseIslandProps } from '../src/dom/revive'
-import { signal } from '../src/reactivity/index'
+import { onMount, signal } from '../src/reactivity/index'
 import * as ssrRt from '../src/ssr/index'
 import { writeIslandChunk } from './built-island'
 
@@ -320,6 +320,52 @@ describe('#3631 island props script, serialization, <pru-slot>, and $hydrate edg
     }
     finally {
       delete (globalThis as Record<string, unknown>).__pruInter3631
+      await GlobalRegistrator.unregister()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('$hydrate="interaction" hydrates on a key its aria-keyshortcuts names, pressed outside it, and replays it once (#324)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'prunelle-324-'))
+    const chunk = join(dir, 'palette.mjs')
+    writeIslandChunk(chunk, `
+      export default function Palette() {
+        const { template, onMount } = globalThis.__pru324
+        const btn = template('<button type="button" aria-keyshortcuts="Control+K Meta+K">0</button>')()
+        let n = 0
+        onMount(() => addEventListener('keydown', (e) => {
+          if ((e.ctrlKey || e.metaKey) && e.key === 'k')
+            btn.textContent = String(++n)
+        }))
+        return btn
+      }
+    `)
+    ;(globalThis as Record<string, unknown>).__pru324 = { template: domCore.template, onMount }
+    GlobalRegistrator.register()
+    try {
+      defineIslandElement()
+      const island = document.createElement('pru-island')
+      island.setAttribute('c', chunk)
+      island.setAttribute('h', 'interaction')
+      island.innerHTML = '<button type="button" aria-keyshortcuts="Control+K Meta+K">0</button>'
+      document.body.appendChild(island)
+      const press = (init: KeyboardEventInit) => {
+        const ev = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
+        document.body.dispatchEvent(ev)
+        return ev
+      }
+
+      expect(press({ key: 'k' }).defaultPrevented).toBe(false)
+      expect(press({ key: 'j', ctrlKey: true }).defaultPrevented).toBe(false)
+      await new Promise(r => setTimeout(r, 30))
+      expect(island.querySelector('button')!.textContent).toBe('0')
+
+      expect(press({ key: 'k', metaKey: true }).defaultPrevented).toBe(true)
+      await new Promise(r => setTimeout(r, 30))
+      expect(island.querySelector('button')!.textContent).toBe('1')
+    }
+    finally {
+      delete (globalThis as Record<string, unknown>).__pru324
       await GlobalRegistrator.unregister()
       rmSync(dir, { recursive: true, force: true })
     }

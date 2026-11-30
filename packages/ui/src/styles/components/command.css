@@ -1,13 +1,25 @@
 @layer kui {
   html:has(dialog[data-ui]:modal) { overflow: hidden; }
+  /* The palette ends 1rem above the viewport's bottom; the input stays put and only the results scroll. */
   dialog[data-ui="command"] {
     padding: 0;
     margin: auto;
     max-inline-size: min(32rem, calc(100vw - 2rem));
-    max-block-size: calc(100dvh - 2rem);
-    overflow: auto;
+    max-block-size: calc(100dvh - min(14vh, 6rem) - 1rem);
+    overflow: hidden;
     inline-size: min(34rem, calc(100vw - 2rem));
     margin-block-start: min(14vh, 6rem);
+  }
+  dialog[data-ui="command"][open],
+  dialog[data-ui="command"] [data-part="panel"] {
+    display: flex;
+    flex-direction: column;
+    min-block-size: 0;
+  }
+  dialog[data-ui="command"] [data-part="list"] {
+    min-block-size: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
   dialog[data-ui="command"]::backdrop { background: rgb(0 0 0 / 0.45); }
   dialog[data-ui="command"] [data-part="input"] {

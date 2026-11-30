@@ -71,7 +71,7 @@ function collectVisibleTargets(root: Element, out: Element[]): void {
 function replayEvent(root: Element, ev: Event, target: EventTarget | null): void {
   if (target === null || typeof target.dispatchEvent !== 'function')
     return
-  if (typeof (target as Node).nodeType === 'number' && !root.contains(target as Node))
+  if (typeof (target as Node).nodeType === 'number' && target !== document && !root.contains(target as Node))
     return
   const init: EventInit = { bubbles: ev.bubbles, cancelable: ev.cancelable, composed: ev.composed }
   let clone: Event
@@ -90,16 +90,31 @@ function replayEvent(root: Element, ev: Event, target: EventTarget | null): void
   target.dispatchEvent(clone)
 }
 
+const MODIFIERS = ['Alt', 'Control', 'Meta', 'Shift']
+
+// True when the key is one an element inside names with `aria-keyshortcuts="Control+K Meta+K"`, with exactly its modifiers held.
+function isKeyShortcut(root: Element, e: KeyboardEvent): boolean {
+  for (const el of root.querySelectorAll('[aria-keyshortcuts]')) {
+    for (const combo of el.getAttribute('aria-keyshortcuts')!.split(' ')) {
+      const parts = combo.split('+')
+      if (parts.pop()!.toLowerCase() === e.key?.toLowerCase() && MODIFIERS.every(m => e.getModifierState(m) === parts.includes(m)))
+        return true
+    }
+  }
+  return false
+}
+
 // A failed load keeps the listeners and drops the queued events: the next interaction loads the chunk again and is replayed once it is in.
+// A shortcut the island declares is heard on the whole page, kept from the browser, and replayed on the document, where the component listens for it.
 function watchInteraction(root: Element, onTrigger: (after: () => void) => Promise<boolean>): () => void {
   const evs = ['pointerdown', 'click', 'focusin', 'keydown']
   const queued: { ev: Event, target: EventTarget | null }[] = []
   let loading = false
-  const go = (ev: Event) => {
+  const go = (ev: Event, target = ev.target) => {
     // Prevent native toggle/submit/navigation before hydration so replaying the click triggers it once with handlers attached.
     if (ev.type === 'click')
       ev.preventDefault()
-    queued.push({ ev, target: ev.target })
+    queued.push({ ev, target })
     if (!loading) {
       loading = true
       void onTrigger(() => {
@@ -113,9 +128,18 @@ function watchInteraction(root: Element, onTrigger: (after: () => void) => Promi
       })
     }
   }
+  const onShortcut = (ev: Event) => {
+    if (!isKeyShortcut(root, ev as KeyboardEvent))
+      return
+    ev.preventDefault()
+    if (!root.contains(ev.target as Node))
+      go(ev, document)
+  }
   for (const e of evs) root.addEventListener(e, go, true)
+  addEventListener('keydown', onShortcut, true)
   return () => {
     for (const e of evs) root.removeEventListener(e, go, true)
+    removeEventListener('keydown', onShortcut, true)
   }
 }
 
@@ -300,7 +324,9 @@ export function defineIslandElement(): void {
           return true
         }
         this._d = dispose
-        after?.()
+        // Queued behind the component's `onMount` callbacks, so a listener it binds there hears the replayed event.
+        if (after)
+          queueMicrotask(after)
         return true
       }
       catch (err) {

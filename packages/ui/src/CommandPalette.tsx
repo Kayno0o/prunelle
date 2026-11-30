@@ -79,7 +79,8 @@ function createSourceLoader(
   }
 }
 
-function bindPaletteShortcut(shortcutKey: string, isOpen: Signal<boolean>): void {
+// Returns the shortcut as `aria-keyshortcuts` names it: on the trigger (the dialog without one) for screen readers, and so an `interaction` island hydrates on the shortcut itself.
+function bindPaletteShortcut(shortcutKey: string, isOpen: Signal<boolean>): string {
   onMount(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === shortcutKey) {
@@ -90,6 +91,20 @@ function bindPaletteShortcut(shortcutKey: string, isOpen: Signal<boolean>): void
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   })
+  const key = shortcutKey.toUpperCase()
+  return `Control+${key} Meta+${key}`
+}
+
+function keepActiveInView(isOpen: Signal<boolean>, activeIdx: Signal<number>, option: (idx: number) => Element | null | undefined): void {
+  effect(() => {
+    const idx = activeIdx.value
+    if (isOpen.value && idx >= 0)
+      option(idx)?.scrollIntoView({ block: 'nearest' })
+  })
+}
+
+function countLabel(n: number, none: string, one: string, many: string): string {
+  return n === 0 ? none : n === 1 ? `1 ${one}` : `${n} ${many}`
 }
 
 function selectCommandItem(item: CommandItem, isOpen: Signal<boolean>, onSelect?: (id: string) => void): void {
@@ -139,12 +154,7 @@ export function CommandPalette(props: CommandPaletteProps) {
     return !isOpen.value || idx < 0 || idx >= list.length || list[idx]?.disabled ? undefined : optionId(idx)
   }
 
-  const statusText = () => {
-    if (!isOpen.value)
-      return ''
-    const n = filtered.value.length
-    return n === 0 ? noResultsLabel : n === 1 ? `1 ${resultLabel}` : `${n} ${resultsLabel}`
-  }
+  const statusText = () => isOpen.value ? countLabel(filtered.value.length, noResultsLabel, resultLabel, resultsLabel) : ''
 
   const onOpened = () => {
     query.value = ''
@@ -153,8 +163,9 @@ export function CommandPalette(props: CommandPaletteProps) {
     queueMicrotask(() => inputEl?.focus())
   }
 
-  bindPaletteShortcut((props.shortcutKey ?? 'k').toLowerCase(), isOpen)
+  const keyShortcuts = bindPaletteShortcut((props.shortcutKey ?? 'k').toLowerCase(), isOpen)
   effect(() => { syncDialogOpen(dialogEl, isOpen, isOpen.value, onOpened) })
+  keepActiveInView(isOpen, activeIdx, idx => dialogEl?.ownerDocument.getElementById(optionId(idx)))
 
   const runItem = (item: CommandItem) => selectCommandItem(item, isOpen, props.onSelect)
 
@@ -167,6 +178,7 @@ export function CommandPalette(props: CommandPaletteProps) {
           data-part="trigger"
           type="button"
           aria-haspopup="dialog"
+          aria-keyshortcuts={keyShortcuts}
           aria-expanded={isOpen.value ? 'true' : 'false'}
           onClick={() => { isOpen.value = true }}
         >
@@ -177,6 +189,7 @@ export function CommandPalette(props: CommandPaletteProps) {
         data-ui="command"
         data-part="content"
         aria-label={ariaLabel}
+        aria-keyshortcuts={triggerLabel ? undefined : keyShortcuts}
         ref={(el) => {
           dialogEl = el
           syncDialogOpen(dialogEl, isOpen, isOpen.peek(), onOpened)

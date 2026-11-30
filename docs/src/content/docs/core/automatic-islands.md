@@ -65,7 +65,7 @@ Control when an island downloads and hydrates with `$hydrate` at the call site, 
 | :--- | :--- | :--- |
 | `$hydrate="load"` | Immediately on page load (default) | Critical above-the-fold controls |
 | `$hydrate="visible"` | When scrolled into the viewport (`IntersectionObserver`) | Charts, tables, below-the-fold widgets |
-| `$hydrate="interaction"` | On first pointer or keyboard interaction (replayed once the chunk loads; if it fails to load, the next interaction retries) | Menus, dialogs, dropdowns, search palettes |
+| `$hydrate="interaction"` | On first pointer or keyboard interaction, or a shortcut an element inside names with `aria-keyshortcuts` pressed anywhere on the page (replayed once the chunk loads; if it fails to load, the next interaction retries) | Menus, dialogs, dropdowns, search palettes |
 | `$hydrate="idle"` | Via `requestIdleCallback`, at most 2 seconds after load | Non-blocking background enhancements |
 | `$hydrate="media(max-width: 768px)"` | When the CSS media query matches | Mobile-only drawers or nav toggles |
 | `$hydrate="client"` | Skips SSR and mounts client-side only | Browser-only canvas or WebGL widgets |
