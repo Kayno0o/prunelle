@@ -16,6 +16,8 @@ export interface QueueBaseOptions {
   attempts?: number | undefined
   /** Delay strategy between retries (`'exponential'`, `'fixed'`, or fixed ms number). Default: `'exponential'`. */
   backoff?: BackoffStrategy | undefined
+  /** Time limit for one run, in milliseconds or a duration string (`'30s'`, `'5m'`): past it `ctx.signal` aborts and the run counts as a failed attempt. Default: none. */
+  timeout?: Duration | undefined
 }
 
 export interface QueueOptions<S extends StandardSchemaV1 | undefined = undefined> extends QueueBaseOptions {
@@ -196,22 +198,34 @@ const UNIT_MS: Record<DurationUnit, number> = {
   d: 86_400_000,
 }
 
-export function parseDuration(value: Duration | undefined): number {
+export function parseDuration(value: Duration | undefined, label = 'delay'): number {
   if (value === undefined)
     return 0
   if (typeof value === 'number') {
     if (!Number.isFinite(value) || value < 0)
-      throw new RangeError(`@prunellejs/jobs: invalid delay ${String(value)}: pass a non-negative finite number of milliseconds or a duration string like "5s", "10m", "2h", or "1d".`)
+      throw new RangeError(`@prunellejs/jobs: invalid ${label} ${String(value)}: pass a non-negative finite number of milliseconds or a duration string like "5s", "10m", "2h", or "1d".`)
     return Math.round(value)
   }
   const match = DURATION_RE.exec(value)
   if (!match)
-    throw new RangeError(`@prunellejs/jobs: invalid delay "${value}": use milliseconds or a duration string like "500ms", "5s", "10m", "2h", or "1d".`)
+    throw new RangeError(`@prunellejs/jobs: invalid ${label} "${value}": use milliseconds or a duration string like "500ms", "5s", "10m", "2h", or "1d".`)
   const amount = Number(match[1])
   const unit = match[2]!.toLowerCase() as DurationUnit
   const ms = Math.round(amount * UNIT_MS[unit])
   if (!Number.isFinite(ms) || ms < 0)
-    throw new RangeError(`@prunellejs/jobs: invalid delay "${value}": value overflows safe millisecond range.`)
+    throw new RangeError(`@prunellejs/jobs: invalid ${label} "${value}": value overflows safe millisecond range.`)
+  return ms
+}
+
+const MAX_TIMEOUT_MS = 2_147_483_647
+
+/** A queue's `timeout` in milliseconds, or `undefined` when it sets none. */
+export function normalizeTimeout(timeout: Duration | undefined): number | undefined {
+  if (timeout === undefined)
+    return undefined
+  const ms = parseDuration(timeout, 'timeout')
+  if (ms < 1 || ms > MAX_TIMEOUT_MS)
+    throw new RangeError(`@prunellejs/jobs: invalid timeout ${JSON.stringify(timeout)}: pass a duration from 1 ms to 24 days, or leave timeout out for no limit.`)
   return ms
 }
 

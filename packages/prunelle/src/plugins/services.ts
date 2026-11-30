@@ -85,6 +85,7 @@ export const CMS_INLINE_ENABLED_SERVICE = serviceKey<boolean>('prunelle.cms.inli
 export interface JobsQueueOptions {
   attempts?: number | undefined
   backoff?: 'exponential' | 'fixed' | number | undefined
+  timeout?: number | undefined
 }
 
 export interface JobsEnqueueOptions {

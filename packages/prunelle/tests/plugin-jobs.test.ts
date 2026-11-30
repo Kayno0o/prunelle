@@ -214,6 +214,27 @@ describe('@prunellejs/jobs (#9)', () => {
       }
     })
 
+    it('aborts a run past the queue timeout and counts it as a failed attempt, so a handler that never settles cannot hold its job (#309)', async () => {
+      const jobs = createJobs({ leaseMs: 60, shutdownTimeoutMs: 200 })
+      const aborted: number[] = []
+      jobs.queue('stuck', (_d, ctx) => new Promise<void>(() => {
+        ctx.signal.addEventListener('abort', () => aborted.push(ctx.attempt))
+      }), { attempts: 2, backoff: 0, timeout: '40ms' })
+
+      try {
+        const job = await jobs.enqueue('stuck', {})
+        await jobs.drain()
+        expect(aborted).toEqual([1, 2])
+        expect(jobs.get(job.id)?.status).toBe('failed')
+        expect(jobs.get(job.id)?.attempts).toBe(2)
+        expect(jobs.get(job.id)?.lastError).toContain('40ms')
+        expect(() => jobs.queue('bad', () => {}, { timeout: 0 })).toThrow(/timeout/)
+      }
+      finally {
+        await jobs.dispose()
+      }
+    })
+
     it('keeps a live slow job from being stolen by a second worker sharing the same SQLite DB (#148)', async () => {
       const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
       const dir = makeTemp('prunelle-jobs-multi-worker-lease-')

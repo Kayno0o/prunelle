@@ -31,6 +31,7 @@
 - Standard Schema (Zod, Valibot, ArkType, etc.), both forms supported with full static input inference and runtime validation on `enqueue()` and execution:
   - `jobs.queue('emails', emailSchema, (data, ctx) => { ... }, { attempts: 5, backoff: 'exponential' })`
   - `jobs.queue('emails', (data, ctx) => { ... }, { schema: emailSchema, attempts: 5, backoff: 'fixed' })`
+- `timeout`: a time limit per run, in milliseconds or a duration string (`'30s'`, `'5m'`); past it `ctx.signal` aborts and the run counts as a failed attempt, retried with the queue's backoff. No limit by default: a live worker renews a running job's lease, so a handler that never settles holds its job until the process stops.
 - Invalid payloads throw `JobValidationError` (with `.issues` and `.fieldErrors`).
 - `await jobs.enqueue(name, data, { delay, key })`:
   - `delay`: milliseconds or duration string (`'500ms'`, `'5s'`, `'10m'`, `'2h'`, `'1d'`).

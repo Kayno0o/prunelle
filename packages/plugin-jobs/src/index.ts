@@ -25,7 +25,7 @@ import { nodeEnv } from 'prunelle/server'
 import { assertValidTimeZone, parseCron } from './cron'
 import { createJobsRuntime } from './runner'
 import { createSqliteJobsStore, isInMemoryDb } from './store'
-import { isStandardSchema, normalizeAttempts, normalizeBackoff } from './types'
+import { isStandardSchema, normalizeAttempts, normalizeBackoff, normalizeTimeout } from './types'
 
 export { assertValidTimeZone, floorToMinute, getZonedParts, matchesCron, nextCronTick, parseCron } from './cron'
 export type { ParsedCron, ZonedDateParts } from './cron'
@@ -243,6 +243,7 @@ export function createJobs(options: JobsOptions = {}): Jobs {
         handler,
         attempts: normalizeAttempts(qOpts?.attempts, defaultAttempts),
         backoff: normalizeBackoff(qOpts?.backoff, defaultBackoff),
+        timeoutMs: normalizeTimeout(qOpts?.timeout),
         ...(schema !== undefined ? { schema } : {}),
       })
       return instance

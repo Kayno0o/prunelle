@@ -20,13 +20,14 @@ import type {
 } from './types'
 import { formatSchemaIssues, validateSchema } from 'prunelle/server'
 import { floorToMinute, matchesCron } from './cron'
-import { computeBackoffDelay, JobValidationError, normalizeAttempts, normalizeBackoff, parseDuration } from './types'
+import { computeBackoffDelay, JobValidationError, normalizeAttempts, normalizeBackoff, normalizeTimeout, parseDuration } from './types'
 
 export interface RegisteredQueue {
   readonly name: string
   readonly handler: JobHandler<unknown>
   readonly attempts: number
   readonly backoff: BackoffStrategy
+  readonly timeoutMs?: number | undefined
   readonly schema?: StandardSchemaV1 | undefined
 }
 
@@ -159,6 +160,30 @@ async function validatePayload(queueName: string, schema: StandardSchemaV1, data
   return result.value
 }
 
+// Runs the handler; past the queue's timeout it aborts ctx.signal and rejects, though a handler that ignores the signal keeps running unwatched.
+async function runHandler(def: RegisteredQueue, input: unknown, ctx: Omit<JobContext, 'signal'>, shutdown: AbortSignal): Promise<void> {
+  const timeoutMs = def.timeoutMs
+  if (timeoutMs === undefined) {
+    await def.handler(input, { ...ctx, signal: shutdown })
+    return
+  }
+  const limit = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timedOut = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error(`@prunellejs/jobs: the run of queue "${def.name}" passed its timeout of ${timeoutMs}ms.`)
+      limit.abort(err)
+      reject(err)
+    }, timeoutMs)
+  })
+  try {
+    await Promise.race([(async () => def.handler(input, { ...ctx, signal: AbortSignal.any([shutdown, limit.signal]) }))(), timedOut])
+  }
+  finally {
+    clearTimeout(timer)
+  }
+}
+
 async function executeClaimedJob(state: RuntimeState, job: ClaimedJob, nowFn: () => number): Promise<void> {
   const { cfg, workerId } = state
   const def = getQueue(state, job.queue)
@@ -180,17 +205,16 @@ async function executeClaimedJob(state: RuntimeState, job: ClaimedJob, nowFn: ()
     return
   }
 
-  const ctx: JobContext = {
+  const ctx: Omit<JobContext, 'signal'> = {
     id: job.id,
     queue: job.queue,
     attempt: job.attempts,
     maxAttempts: job.maxAttempts,
     ...(job.key !== undefined ? { key: job.key } : {}),
-    signal: state.abortController.signal,
   }
 
   try {
-    await def.handler(input, ctx)
+    await runHandler(def, input, ctx, state.abortController.signal)
     if (!state.releasedOnShutdown && !cfg.store.isClosed())
       cfg.store.completeJob(job.id, workerId, nowFn())
   }
@@ -443,6 +467,7 @@ export function createJobsRuntime(cfg: JobsRuntimeConfig): JobsRuntime {
         handler: handler as JobHandler<unknown>,
         attempts: normalizeAttempts(options?.attempts, cfg.defaultAttempts),
         backoff: normalizeBackoff(options?.backoff, cfg.defaultBackoff),
+        timeoutMs: normalizeTimeout(options?.timeout),
       })
     },
     async enqueue<T = unknown>(name: string, data: T, options?: JobsEnqueueOptions) {
