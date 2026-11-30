@@ -90,7 +90,7 @@ release level:
 	  git reset --keep HEAD~1
 	  exit 1
 	fi
-	if ! git push --atomic origin "$branch" "$tag"; then
+	if ! git push --atomic origin "refs/heads/$branch" "refs/tags/$tag"; then
 	  if [ -z "$(git ls-remote --tags origin "refs/tags/$tag")" ]; then
 	    git tag -d "$tag"
 	    git reset --keep HEAD~1
