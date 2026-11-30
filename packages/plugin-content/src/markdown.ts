@@ -24,6 +24,21 @@ function decodeHtmlEntities(text: string): string {
   })
 }
 
+const MD_TABLE_RE = /<table>[\s\S]*?<\/table>/g
+const HEADER_CELL_RE = /<th( align="\w+")?>/g
+const FIRST_BODY_CELL_RE = /<tr><td( align="\w+")?>([\s\S]*?)<\/td>/g
+const ALIGN_ATTR_RE = / align="(left|center|right)"/g
+
+// Bun's GFM tables give bare `<th>` and an `align` attribute: RGAA 5.7 wants headers scoped, 5.6 the first column of a wider table as row headers, and 10.1 no presentation attribute.
+function scopeTableHeaders(html: string): string {
+  return html.replace(MD_TABLE_RE, (table) => {
+    let out = table.replace(HEADER_CELL_RE, '<th scope="col"$1>')
+    if (out.indexOf('<th scope="col"') !== out.lastIndexOf('<th scope="col"'))
+      out = out.replace(FIRST_BODY_CELL_RE, '<tr><th scope="row"$1>$2</th>')
+    return out.replace(ALIGN_ATTR_RE, ' style="text-align:$1"')
+  })
+}
+
 function slugifyHeading(text: string): string {
   return text
     .replace(/<[^>]+>/g, '')
@@ -184,6 +199,7 @@ function renderMarkdownInternal(
   // Runs before splicing developer-supplied highlight/component slots so custom components remain intact.
   if (options.trusted !== true)
     html = sanitizeMarkdownHtml(html, allowedSlotPrefixes)
+  html = scopeTableHeaders(html)
 
   // 4. Image rewriting (explicit resolveImage or auto-wired @prunellejs/images; `false` disables)
   const resolveImageFn = options.resolveImage === false

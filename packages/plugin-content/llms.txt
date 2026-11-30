@@ -35,6 +35,7 @@ Shared options:
 - `col.paths(prefix?, locale?)`: URL list for `export const prerender = true; export const paths = () => col.paths('/blog')`.
 - `col.clearCache()`: drops cached entries.
 - `ContentEntry<TData>`: `slug`, `locale`, `file`, `data`, `body`, `html`, `headings` (`{ level, id, text }[]`), `wordCount`, `readingMinutes`, and `await entry.render()` (memoized).
+- Markdown tables render with `scope="col"` header cells, the first cell of each body row as `<th scope="row">` when the table has two columns or more, and `style="text-align:…"` in place of `align` (RGAA 5.6, 5.7, 10.1).
 
 ## Plugin Setup (`content({ feeds?, collections? })`)
 

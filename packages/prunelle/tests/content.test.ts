@@ -65,6 +65,30 @@ Duplicate headings get disambiguated IDs.
     expect(rendered.readingMinutes).toBe(1)
   })
 
+  it('gives Markdown tables scoped column and row headers and CSS alignment instead of align (#325, RGAA 5.6, 5.7, 10.1)', () => {
+    const { html } = renderMarkdown('| Framework | JS |\n| :--- | ---: |\n| **Prunelle** | 4 KB |\n| Astro | 9 KB |\n\n| Only |\n| --- |\n| one |\n')
+    expect(html).toBe([
+      '<table>',
+      '<thead>',
+      '<tr><th scope="col" style="text-align:left">Framework</th><th scope="col" style="text-align:right">JS</th></tr>',
+      '</thead>',
+      '<tbody>',
+      '<tr><th scope="row" style="text-align:left"><strong>Prunelle</strong></th><td style="text-align:right">4 KB</td></tr>',
+      '<tr><th scope="row" style="text-align:left">Astro</th><td style="text-align:right">9 KB</td></tr>',
+      '</tbody>',
+      '</table>',
+      '<table>',
+      '<thead>',
+      '<tr><th scope="col">Only</th></tr>',
+      '</thead>',
+      '<tbody>',
+      '<tr><td>one</td></tr>',
+      '</tbody>',
+      '</table>',
+      '',
+    ].join('\n'))
+  })
+
   it('validates frontmatter with Standard Schema, filters drafts, prerenders 0 KB JS blog pages, and emits /rss.xml', async () => {
     const dir = makeTemp('prunelle-content-')
     const contentDir = join(dir, 'content/posts')

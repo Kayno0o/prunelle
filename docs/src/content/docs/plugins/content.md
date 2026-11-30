@@ -108,6 +108,10 @@ export async function load({ params }: { params: { slug: string } }) {
 
 When `@prunellejs/images` is enabled in `prunelle.config.ts`, relative Markdown images (`![Diagram](./img/arch.png)`) are automatically optimized using your `images()` widths, formats, quality, and disk cache — no manual `resolveImage` wiring needed. The first image of an entry loads eagerly, since it is often the page's largest paint, and the others lazily, unless `resolveImage` returns a `loading`. Pass `resolveImage: false` to opt out, or pass a custom `resolveImage` function to override.
 
+## Accessible tables
+
+Markdown tables come out ready for the RGAA: every header cell gets `scope="col"`, the first cell of each body row in a table of two columns or more becomes `<th scope="row">`, and a column's alignment is written as `style="text-align:…"` instead of the obsolete `align` attribute. Browsers bold a `th`, so a stylesheet that wants the first column plain sets `tbody th { font-weight: inherit }`.
+
 ## Fast lazy rendering & O(1) lookup
 
 - `posts.all(locale)` and `posts.paths('/posts', locale)` parse frontmatter only. Entries with `draft: true` appear in `prunelle dev` and `testApp({ dev: true })`, and are omitted from `prunelle build` and RSS feeds (pass `includeDrafts: false` to hide drafts in dev too).
