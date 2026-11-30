@@ -357,6 +357,25 @@ describe('Audit #3526 Batch 1 — Server, Security, Compression, CLI & Dev', () 
       }
     })
 
+    it('lets a route set its own request\'s idle timeout with export const idleTimeout, the others keeping the server\'s (#322)', async () => {
+      const dir = makeTemp('prunelle-route-idle-timeout-')
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      writeFileSync(join(dir, 'src/routes/export.ts'), 'export const idleTimeout = \'2m\'\nexport function GET() { return new Response(\'pdf\') }\n')
+      writeFileSync(join(dir, 'src/routes/forever.tsx'), 'export const idleTimeout = 0\nexport default function Page() { return <p>slow</p> }\n')
+      writeFileSync(join(dir, 'src/routes/quick.ts'), 'export function GET() { return new Response(\'ok\') }\n')
+      await build({ root: dir })
+      const app = await createServer({ root: dir })
+      const timeoutsFor = async (path: string): Promise<number[]> => {
+        const seen: number[] = []
+        const res = await app.handle(new Request(`http://localhost${path}`), '127.0.0.1', seconds => seen.push(seconds))
+        expect(res.status).toBe(200)
+        return seen
+      }
+      expect(await timeoutsFor('/export')).toEqual([120])
+      expect(await timeoutsFor('/forever')).toEqual([0])
+      expect(await timeoutsFor('/quick')).toEqual([])
+    })
+
     it('uses finite idleTimeout (no idleTimeout: 0) on Bun.serve while allowing streaming Suspense/SSE', async () => {
       const serverSrc = await Bun.file(join(import.meta.dir, '../src/server/index.ts')).text()
       const devSrc = await Bun.file(join(import.meta.dir, '../src/dev/index.ts')).text()

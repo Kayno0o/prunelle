@@ -14,6 +14,8 @@ export interface LoadedPageModule {
   csrf?: boolean | undefined
   /** The language the page is written in, for its `<html lang>`, when it differs from `lang` in prunelle.config.ts. */
   lang?: string | undefined
+  /** How long this route's request may stay silent before the connection closes, in seconds or a duration string (`'5m'`), `0` for no limit; the server's is 30 s. */
+  idleTimeout?: number | string | undefined
   GET?: (ctx: RequestContext) => Response | Promise<Response>
   POST?: (ctx: RequestContext) => Response | Promise<Response>
   PUT?: (ctx: RequestContext) => Response | Promise<Response>

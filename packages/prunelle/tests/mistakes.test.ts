@@ -370,6 +370,14 @@ describe('prunelle refuses route exports it never reads', () => {
     expect(() => check('export const lang = \'fr-CA\'\nexport default function P() { return <p>x</p> }')).not.toThrow()
   })
 
+  test('idleTimeout that is not a duration written in the file (#322)', () => {
+    expect(() => check('export const idleTimeout = -1\nexport function GET() { return new Response("") }')).toThrow(/idleTimeout = -1 in routes\/page\.tsx: write the seconds a request may stay silent/)
+    expect(() => check('export const idleTimeout = \'soon\'\nexport function GET() { return new Response("") }')).toThrow(/idleTimeout = 'soon' in routes\/page\.tsx: write/)
+    expect(() => check('const s = 90\nexport const idleTimeout = s\nexport function GET() { return new Response("") }')).toThrow(/idleTimeout set at runtime in routes\/page\.tsx: write/)
+    for (const ok of ['120', '\'2m\'', '0'])
+      expect(() => check(`export const idleTimeout = ${ok}\nexport function GET() { return new Response("") }`)).not.toThrow()
+  })
+
   test('paths() returning something other than URL paths, which prerenders http://localhost[object Object]', () => {
     expect(() => assertPathUrls([{ params: { slug: 'a' } }], 'routes/[slug].tsx')).toThrow(/prunelle build: paths\(\) in routes\/\[slug\]\.tsx returned \{"params":\{"slug":"a"\}\}: return URL paths such as "\/posts\/a"/)
     expect(() => assertPathUrls(['posts/a'], 'routes/[slug].tsx')).toThrow(/returned "posts\/a"/)

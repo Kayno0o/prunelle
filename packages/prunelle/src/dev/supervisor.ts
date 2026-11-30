@@ -162,6 +162,8 @@ export async function devSupervisor(options: DevSupervisorOptions): Promise<{ ur
       const child = await ready
       if (child === undefined)
         return buildErrorResponse(request, crashed ?? 'prunelle dev: the app process is not running.', reloadAssets.script)
+      // The app process keeps its own idle timeout, which a stream or a route's `export const idleTimeout` sets, so this hop waits on it alone.
+      srv.timeout(request, 0)
       const headers = new Headers(request.headers)
       headers.set(DEV_CLIENT_IP_HEADER, srv.requestIP(request)?.address ?? '')
       try {
@@ -173,8 +175,6 @@ export async function devSupervisor(options: DevSupervisorOptions): Promise<{ ur
           redirect: 'manual',
           signal: request.signal,
         })
-        if (!res.headers.has('content-length'))
-          srv.timeout(request, 0)
         return res
       }
       catch (err) {

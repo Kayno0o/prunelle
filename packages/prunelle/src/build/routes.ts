@@ -1,9 +1,11 @@
 // Route files: their URL patterns, groups, param matchers, conflicts, and the `_layout`/`_middleware` chain that wraps them.
 
+import type { Expression } from 'oxc-parser'
 import type { ModuleAnalysis } from '../compiler/index'
 import { existsSync } from 'node:fs'
 import { basename, dirname, join, relative } from 'node:path'
 import { parseCacheExport } from '../compiler/cacheability'
+import { parseCacheDuration } from '../server/route-cache'
 import { BUILTIN_PARAM_MATCHER_NAMES, extractPatternMatchers, isBuiltinMatcher, parsePatternSegment } from '../server/param-matchers'
 import { relPosix } from './files'
 
@@ -144,6 +146,15 @@ function findExportOffset(analysis: ModuleAnalysis, exportName: string): number 
   return 0
 }
 
+// `idleTimeout = -1` as written: a negative number is a unary minus on a literal.
+function idleTimeoutText(init: Expression | null | undefined): string | undefined {
+  if (init?.type === 'Literal')
+    return `idleTimeout = ${init.raw ?? String(init.value)}`
+  if (init?.type === 'UnaryExpression' && init.operator === '-' && init.argument.type === 'Literal')
+    return `idleTimeout = -${init.argument.raw ?? String(init.argument.value)}`
+  return undefined
+}
+
 /** A BCP 47 language tag as `<html lang>` takes it: `fr`, `en-GB`, `zh-Hant-TW`. */
 const LANG_TAG_RE = /^[a-z]{2,3}(?:-[a-z\d]{2,8})*$/i
 
@@ -164,6 +175,8 @@ export function routeExportProblemLocation(analysis: ModuleAnalysis, file: strin
         return { message: `export const paths in ${file}: export function paths() returning the URLs, such as () => ['/posts/a'].`, offset: d.start }
       if (name === 'lang' && !(init?.type === 'Literal' && typeof init.value === 'string' && LANG_TAG_RE.test(init.value)))
         return { message: `${init?.type === 'Literal' ? `lang = ${init.raw ?? String(init.value)}` : 'lang set at runtime'} in ${file}: write the language the page is written in, such as lang = 'fr' or lang = 'en-GB'.`, offset: d.start }
+      if (name === 'idleTimeout' && !(init?.type === 'Literal' && parseCacheDuration(init.value, true) !== undefined))
+        return { message: `${idleTimeoutText(init) ?? 'idleTimeout set at runtime'} in ${file}: write the seconds a request may stay silent, such as idleTimeout = 120 or idleTimeout = '5m', or 0 for no limit.`, offset: d.start }
       if (name === 'prerender' && !(init?.type === 'Literal' && typeof init.value === 'boolean'))
         return { message: `${init?.type === 'Literal' ? `prerender = ${init.raw ?? String(init.value)}` : 'prerender set at runtime'} in ${file}: write prerender = true or prerender = false.`, offset: d.start }
     }

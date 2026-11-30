@@ -196,6 +196,21 @@ export default function Accessibilite() {
 
 The page is served with `<html lang="fr">`, so screen readers read it with a French voice (RGAA criterion 8.4). The route's `lang` wins over plugin head hooks, `@prunellejs/i18n`'s included. The labels of `@prunellejs/ui` stay in the config's language. `prunelle check` and `prunelle build` refuse a `lang` that is not a language tag written in the file, such as `'french'`, `''` or a variable.
 
+## Slow responses (`export const idleTimeout`)
+
+The server closes a connection that stays silent for 30 seconds. A streamed page or an event stream lifts that limit by itself, but a route that works a long time before its first byte, such as one printing a PDF, says how long it may take:
+
+```ts
+// src/routes/export.ts
+export const idleTimeout = '5m'
+
+export async function GET() {
+  return new Response(await printPdf(), { headers: { 'content-type': 'application/pdf' } })
+}
+```
+
+The value is a number of seconds or a duration string (`'90s'`, `'5m'`), and `0` removes the limit. It applies to that route's requests alone, from the moment its handler or page starts, under `prunelle start`, `prunelle dev` and the compiled binary; every other route keeps 30 seconds. `prunelle check` and `prunelle build` refuse a value that is not one of these written in the file, such as `-1`, `'soon'` or a variable.
+
 ## Route caching (`export const cache`) & auto-prerendering
 
 Pages whose HTML can be shared across visitors can export `cache` — a duration string (`'30s'`, `'5m'`, `'1h'`, `'1d'`), a positive number of seconds, or `{ maxAge, staleWhileRevalidate? }`:

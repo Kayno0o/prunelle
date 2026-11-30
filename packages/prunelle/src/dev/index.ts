@@ -98,7 +98,7 @@ async function handleAppFetch(
   if (state.lastError !== undefined)
     return buildErrorResponse(request, state.lastError, state.reloadAssets.script)
 
-  const res = await state.app!.handle(request, remoteIp)
+  const res = await state.app!.handle(request, remoteIp, seconds => srv.timeout(request, seconds))
   const ct = res.headers.get('content-type') ?? ''
   const isStreamedHtml = ct.includes('text/html') && request.method !== 'HEAD' && res.body !== null && !res.headers.has('content-length')
   if (ct.includes('text/event-stream') || isStreamedHtml)

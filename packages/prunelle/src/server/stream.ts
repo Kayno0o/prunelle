@@ -150,8 +150,8 @@ function safeClose(controller: ReadableStreamDefaultController<Uint8Array>): boo
   }
 }
 
-function trackEventStream(res: Response, active: Set<() => void>, disableTimeout?: () => void): Response {
-  disableTimeout?.()
+function trackEventStream(res: Response, active: Set<() => void>, setIdleTimeout?: (seconds: number) => void): Response {
+  setIdleTimeout?.(0)
   if (res.body === null)
     return res
   const reader = res.body.getReader()
@@ -206,7 +206,7 @@ function trackEventStream(res: Response, active: Set<() => void>, disableTimeout
 }
 
 export interface StreamTracker {
-  track: (res: Response, disableTimeout?: () => void) => Response
+  track: (res: Response, setIdleTimeout?: (seconds: number) => void) => Response
   /** Registers a streamed page's way to end early; the returned function drops it once the page is done. */
   trackPage: (end: () => void) => () => void
   closeAll: () => Promise<void>
@@ -217,7 +217,7 @@ export function createStreamTracker(): StreamTracker {
   const active = new Set<() => void>()
   const pages = new Set<() => void>()
   return {
-    track: (res, disableTimeout) => trackEventStream(res, active, disableTimeout),
+    track: (res, setIdleTimeout) => trackEventStream(res, active, setIdleTimeout),
     trackPage: (end) => {
       pages.add(end)
       return () => { pages.delete(end) }

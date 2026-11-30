@@ -440,7 +440,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
   }
 
   // `bodyLimited` is set under `serve()`, where Bun.serve already enforces maxRequestBodySize on every body, chunked ones included.
-  async function handleInternal(request: Request, remoteIp?: string, disableTimeout?: () => void, bodyLimited = false): Promise<Response> {
+  async function handleInternal(request: Request, remoteIp?: string, setIdleTimeout?: (seconds: number) => void, bodyLimited = false): Promise<Response> {
     const requestId = resolveRequestId(request)
     try {
       const url = new URL(request.url)
@@ -522,7 +522,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
           if (headFallbackPluginDef !== undefined)
             res = stripHeadBody(res)
           else if (isEventStream(res))
-            res = streams.track(res, disableTimeout)
+            res = streams.track(res, setIdleTimeout)
           return finish(await maybeCompressResponse(await withPluginHtmlCsp(res, htmlHeaders), ctx.request, compressCache), ctx.request, cookieStore, requestId, formatServerTiming(timing))
         }
         catch (error) {
@@ -577,9 +577,9 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
         : route.middlewares
 
       try {
-        const rawRes = await actions.run(ctx, () => runTimedChain(ctx, routeMiddlewares, () => renderCompiledRoute(route, ctx, cookieStore, disableTimeout, staticPath, timing, routeMiddlewares), timing, runChain))
+        const rawRes = await actions.run(ctx, () => runTimedChain(ctx, routeMiddlewares, () => renderCompiledRoute(route, ctx, cookieStore, setIdleTimeout, staticPath, timing, routeMiddlewares), timing, runChain))
         const handledRes = await maybeRenderDenied(rawRes, ctx.request, ctx.url, ctx, renderDenied, route.entry.file, isApiHandler(route.mod, method))
-        const res = isEventStream(handledRes) ? streams.track(handledRes, disableTimeout) : handledRes
+        const res = isEventStream(handledRes) ? streams.track(handledRes, setIdleTimeout) : handledRes
         // Compress uncompressed API/middleware responses after the middleware chain unwinds.
         const finalRes = res.headers.has('content-encoding') ? res : await maybeCompressResponse(res, ctx.request, compressCache)
         return finish(finalRes, ctx.request, cookieStore, requestId, formatServerTiming(timing))
@@ -595,11 +595,11 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
     }
   }
 
-  function handle(request: Request, remoteIp?: string, disableTimeout?: () => void): Promise<Response> {
-    return runWithAppContext(serverAppCtx, () => handleInternal(request, remoteIp, disableTimeout))
+  function handle(request: Request, remoteIp?: string, setIdleTimeout?: (seconds: number) => void): Promise<Response> {
+    return runWithAppContext(serverAppCtx, () => handleInternal(request, remoteIp, setIdleTimeout))
   }
 
-  const runRequest = (req: Request, remoteIp: string | undefined, disableTimeout: () => void): Promise<Response> => runWithAppContext(serverAppCtx, () => handleInternal(req, remoteIp, disableTimeout, true))
+  const runRequest = (req: Request, remoteIp: string | undefined, setIdleTimeout: (seconds: number) => void): Promise<Response> => runWithAppContext(serverAppCtx, () => handleInternal(req, remoteIp, setIdleTimeout, true))
   const runFast = (handler: FastHandler, req: Request, remoteIp: string | undefined): Response | Promise<Response> => runWithAppContext(serverAppCtx, () => handler(req, remoteIp))
   const handlers = (server: () => PrunelleServer | undefined) => serveHandlers(server, { files, fastPrerenderedMap, fastStaticPages, pluginRouter, healthPath, healthHandler, resolveRequestId, runRequest, runFast, notifyError, serverError, fileGone })
 

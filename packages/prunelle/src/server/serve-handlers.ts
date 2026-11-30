@@ -20,8 +20,8 @@ export interface ServeHandlerSources {
   healthPath?: string | undefined
   healthHandler?: ((request: Request, requestId?: string) => Response | Promise<Response>) | undefined
   resolveRequestId?: RequestIdResolver | undefined
-  /** Answers through the app's whole pipeline, with the request's timeout turned off by `disableTimeout` for a long-lived stream. */
-  runRequest: (req: Request, remoteIp: string | undefined, disableTimeout: () => void) => Promise<Response>
+  /** Answers through the app's whole pipeline, `setIdleTimeout` setting the request's idle timeout in seconds: 0 for a long-lived stream, or a route's `export const idleTimeout`. */
+  runRequest: (req: Request, remoteIp: string | undefined, setIdleTimeout: (seconds: number) => void) => Promise<Response>
   runFast: (handler: FastHandler, req: Request, remoteIp: string | undefined) => Response | Promise<Response>
   notifyError: NotifyError
   serverError: () => Response
@@ -38,7 +38,7 @@ export const isPlainRead = (request: Request): boolean => isRead(request) && !ha
 export function serveHandlers(server: () => PrunelleServer | undefined, sources: ServeHandlerSources) {
   const { files, fastPrerenderedMap, fastStaticPages, pluginRouter, healthPath, healthHandler, resolveRequestId, runRequest, runFast, notifyError, serverError, fileGone } = sources
   const ipOf = (req: Request) => server()?.requestIP(req)?.address
-  const fetchReq = (req: Request) => runRequest(req, ipOf(req), () => server()?.timeout(req, 0))
+  const fetchReq = (req: Request) => runRequest(req, ipOf(req), seconds => server()?.timeout(req, seconds))
   // A file that fails to open answers here, where the request is known: gone since the build is a 404, anything else is reported with it.
   const serveFile = async (req: Request, file: ServedFile): Promise<Response> => {
     const reqId = resolveRequestId?.(req)

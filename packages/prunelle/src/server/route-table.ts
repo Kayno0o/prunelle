@@ -31,7 +31,7 @@ import { isNotFound, makeRequestContext, runChain } from './http'
 import { allowedMethodsHeader, hasPublicFavicon, mergedHeadTags, pickPageIslandProps, stripHeadBody } from './page'
 import { BUILTIN_PARAM_MATCHERS } from './param-matchers'
 import { hasRegionHeader, invalidRegionResponse, requestedRegion, respondRegion, withRegionVary } from './region'
-import { GATED_ROUTE_CACHE_CONTROL, isCacheableRequest, routeCacheKey, serveCachedHit, trackPrivateReads, withCacheControl } from './route-cache'
+import { GATED_ROUTE_CACHE_CONTROL, isCacheableRequest, parseCacheDuration, routeCacheKey, serveCachedHit, trackPrivateReads, withCacheControl } from './route-cache'
 import { Router } from './router'
 import { createFastStaticPageHandler, methodNotAllowed } from './routing'
 import { styleHashesOf } from './security'
@@ -60,6 +60,13 @@ export interface CompiledRoute {
   /** Options every document of this route shares; a request adds its body, head and islands. */
   doc: DocumentOptions
   headStyleHashes: string[]
+  /** The route's `export const idleTimeout` in whole seconds, as `server.timeout()` takes it. */
+  idleTimeout: number | undefined
+}
+
+function routeIdleTimeout(value: unknown): number | undefined {
+  const ms = value === undefined ? undefined : parseCacheDuration(value, true)
+  return ms === undefined ? undefined : Math.ceil(ms / 1000)
 }
 
 function routeDocument(manifest: BuildManifest, entry: RouteManifestEntry, mod: LoadedPageModule, lang: string, alwaysLoadRuntime: boolean, navigation: DocumentOptions['navigation'], hasFavicon: boolean): DocumentOptions {
@@ -105,17 +112,18 @@ export function compileRouteTable(options: RouteTableOptions): { router: Router<
     const hasLoad = Boolean(entry.hasLoad && typeof mod.load === 'function')
     const dynamic = entry.path.includes(':') || entry.path.includes('*')
     const doc = routeDocument(manifest, entry, mod, lang, alwaysLoadRuntime, navigation, hasFavicon)
+    const idleTimeout = routeIdleTimeout(mod.idleTimeout)
 
     // Zero-overhead path for a static route with no middleware, no <Head>/<Suspense>, no route cache, and no intercepting plugin hook
     const canFastPath = middlewaresFor(entry.path, hasLoad ? 'dynamic' : 'static').length === 0
       && !pluginIntercepts(entry.path) && !dynamic
       && dirMiddlewares.length === 0 && !entry.usesRenderContext && entry.cache === undefined
-      && typeof mod.default === 'function' && mod.GET === undefined
+      && typeof mod.default === 'function' && mod.GET === undefined && idleTimeout === undefined
     if (canFastPath)
       fastStaticPages.set(entry.path, createFastStaticPageHandler({ ...fast, entry, mod, layouts, doc, reviveScript: manifest.reviveScript, hasIslands: entry.islandChunks.length > 0, hasLoad }))
 
     const routeEntry = entry.cache !== undefined && dirMiddlewares.length > 0 ? { ...entry, cache: { ...entry.cache, cacheControl: GATED_ROUTE_CACHE_CONTROL } } : entry
-    router.add(entry.path, { entry: routeEntry, mod, layouts, dirMiddlewares, middlewares: [...middlewaresFor(entry.path), ...dirMiddlewares], dynamic, doc, headStyleHashes: headTagStyleHashes(doc.headTags) })
+    router.add(entry.path, { entry: routeEntry, mod, layouts, dirMiddlewares, middlewares: [...middlewaresFor(entry.path), ...dirMiddlewares], dynamic, doc, headStyleHashes: headTagStyleHashes(doc.headTags), idleTimeout })
   }
   return { router, fastStaticPages }
 }
@@ -182,7 +190,7 @@ async function renderPageDocument(
   pageProps: Record<string, unknown>,
   ctx: RequestContext,
   hasFlash: boolean,
-  disableTimeout?: () => void,
+  setIdleTimeout?: (seconds: number) => void,
   timing?: DevTiming,
   privateTracker?: PrivateReadTracker,
 ): Promise<RenderedPageOutput> {
@@ -215,7 +223,7 @@ async function renderPageDocument(
         headers.vary = mergeVaryValue(headers.vary, 'Accept-Encoding')
       return { kind: 'stream', response: markCompressionHandled(new Response(null, { status: 200, headers })) }
     }
-    disableTimeout?.()
+    setIdleTimeout?.(0)
     const docShell = renderDocument({ ...doc, body: body + STREAM_TAIL_MARK, head: docHead.head, lang: docHead.lang, htmlAttrs: docHead.htmlAttrs, preloadChunks, hasIslands, hasSuspense: true })
     const shell = deps.hasHtmlTransformers ? await deps.applyHtmlTransforms(docShell, ctx.url, ctx.request, ctx) : docShell
     const streamStyleHashes = mergeStyleHashes(trustedStyleHashes, addedInlineStyleHashes(docShell, shell))
@@ -353,12 +361,14 @@ export function createCompiledRouteRenderer(deps: CompiledRouteRendererDeps) {
     route: CompiledRoute,
     ctx: RequestContext,
     cookieStore: CookieStore,
-    disableTimeout?: () => void,
+    setIdleTimeout?: (seconds: number) => void,
     staticPath?: string,
     timing?: DevTiming,
     middlewares: readonly Middleware[] = route.middlewares,
   ): Promise<Response> {
     const { entry, mod, doc } = route
+    if (route.idleTimeout !== undefined)
+      setIdleTimeout?.(route.idleTimeout)
     const isRegion = hasRegionHeader(ctx.request)
 
     const early = await resolvePrerenderedOrApi(deps, route, ctx, isRegion, staticPath)
@@ -415,7 +425,7 @@ export function createCompiledRouteRenderer(deps: CompiledRouteRendererDeps) {
         )
       }
 
-      const rendered = await renderPageDocument(deps, route, loaded.data, pageProps, ctx, hasFlash, disableTimeout, timing, privateTracker)
+      const rendered = await renderPageDocument(deps, route, loaded.data, pageProps, ctx, hasFlash, setIdleTimeout, timing, privateTracker)
       if (rendered.kind === 'stream')
         return rendered.response
       if (privateTracker?.didReadPrivate())

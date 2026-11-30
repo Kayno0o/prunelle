@@ -167,7 +167,7 @@ export type Middleware = (ctx: RequestContext, next: () => Promise<Response>) =>
 export type PrunelleServer = ReturnType<typeof Bun.serve>
 
 export interface PrunelleApp {
-  handle: (request: Request, remoteIp?: string, disableTimeout?: () => void) => Promise<Response>
+  handle: (request: Request, remoteIp?: string, setIdleTimeout?: (seconds: number) => void) => Promise<Response>
   serve: (port?: number, hostname?: string) => PrunelleServer
   /** @internal Swaps this app's handlers into a server another app started, with no dropped connection: `prunelle start` reloads a new build with it. */
   reloadInto?: (server: PrunelleServer) => void

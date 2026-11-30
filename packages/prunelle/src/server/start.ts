@@ -30,7 +30,7 @@ export async function startServer(options: StartOptions): Promise<{ app: Prunell
   let current = first.app
   const server = current.serve(options.port, options.hostname)
   const app: PrunelleApp = {
-    handle: async (request, remoteIp, disableTimeout) => current.handle(request, remoteIp, disableTimeout),
+    handle: async (request, remoteIp, setIdleTimeout) => current.handle(request, remoteIp, setIdleTimeout),
     serve: () => server,
     closeStreams: async () => current.closeStreams?.(),
     dispose: async () => {
@@ -73,7 +73,7 @@ function watchSwaps(outDir: string, isStatic: boolean, current: () => PrunelleAp
         catch {
           return new Response('Service Unavailable', { status: 503, headers: { ...current().securityHeaders, 'content-type': 'text/plain; charset=utf-8' } })
         }
-        return target.handle(request, server.requestIP(request)?.address, () => server.timeout(request, 0))
+        return target.handle(request, server.requestIP(request)?.address, seconds => server.timeout(request, seconds))
       },
     })
   }
