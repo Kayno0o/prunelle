@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import type { Page } from 'playwright-core'
 import { chromium } from 'playwright-core'
 import { createDataTable } from '../../ui/src/behaviors'
-import { ejectGrammar, grammarCssPath, ui } from '../../ui/src/plugin'
+import { ejectGrammar, GRAMMAR_NAMES, grammarCssPath, ui } from '../../ui/src/plugin'
 import { build } from '../src/build/index'
 import { testApp } from '../src/test/index'
 
@@ -681,6 +681,57 @@ describe('@prunellejs/ui v2 — Platform-first primitives & Pure CSS Style Gramm
       },
     } as never)
     expect([...custom.keys()].sort()).toEqual(['themes/bare.css', 'themes/orbit.css'])
+  })
+})
+
+describe('filled buttons stay readable while hovered (#325, RGAA 3.2)', () => {
+  const chromePath = findChrome() ?? ''
+  it.skipIf(chromePath === '')('keeps 4.5:1 between the text and the fill of a hovered accent or danger button, in every grammar, light and dark', async () => {
+    const dir = makeTemp('prunelle-325-')
+    const browser = await chromium.launch({ headless: true, executablePath: chromePath })
+    const failures: string[] = []
+    try {
+      for (const scheme of ['light', 'dark'] as const) {
+        const page = await browser.newPage({ colorScheme: scheme, reducedMotion: 'reduce' })
+        for (const grammar of GRAMMAR_NAMES) {
+          const css = readFileSync(ejectGrammar(dir, grammar, `${grammar}.css`), 'utf8')
+          await page.setContent(`<style>${css}</style><main style="padding:2rem;background:var(--ui-paper)">
+            <button data-ui="button" data-tone="accent">Accent</button>
+            <button data-ui="button" data-tone="accent" data-variant="solid">Solid accent</button>
+            <button data-ui="button" data-tone="danger" data-variant="solid">Solid danger</button>
+          </main>`)
+          for (const button of await page.locator('button').all()) {
+            await button.hover()
+            // Colours are painted on a canvas over the page background, so any CSS colour syntax and a translucent fill both come back as the sRGB the eye gets.
+            const ratio = await button.evaluate(async (el) => {
+              await Promise.all(el.getAnimations().map(a => a.finished))
+              const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!
+              const page = getComputedStyle(el.closest('main')!).backgroundColor
+              const lum = (...layers: string[]) => {
+                ctx.fillStyle = '#fff'
+                for (const layer of layers) {
+                  ctx.fillStyle = layer
+                  ctx.fillRect(0, 0, 1, 1)
+                }
+                const [r, g, b] = [...ctx.getImageData(0, 0, 1, 1).data].map(v => v / 255).map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
+                return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!
+              }
+              const cs = getComputedStyle(el)
+              const fill = ['#fff', page, cs.backgroundColor]
+              const [hi, lo] = [lum(...fill, cs.color), lum(...fill)].sort((a, b) => b - a)
+              return (hi! + 0.05) / (lo! + 0.05)
+            })
+            if (ratio < 4.5)
+              failures.push(`${grammar} ${scheme} "${await button.textContent()}": ${ratio.toFixed(2)}:1`)
+          }
+        }
+        await page.close()
+      }
+    }
+    finally {
+      await browser.close()
+    }
+    expect(failures).toEqual([])
   })
 })
 

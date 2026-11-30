@@ -205,7 +205,7 @@ export function CommandPalette(props: CommandPaletteProps) {
             <input
               ref={(el) => { inputEl = el }}
               data-part="input"
-              type="search"
+              type="text"
               role="combobox"
               aria-label={inputLabel}
               aria-expanded={isOpen.value ? 'true' : 'false'}

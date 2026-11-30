@@ -622,6 +622,8 @@ describe('Box 21 — Dialog, Drawer, Field, DataTable search & CommandPalette la
 
     const cmdInput = doc.querySelector('dialog[data-ui="command"] [data-part="input"]')!
     expect(cmdInput.getAttribute('aria-label')?.trim().length).toBeGreaterThan(0)
+    // The W3C validator refuses role="combobox" on type="search" (RGAA 8.2, #325).
+    expect(cmdInput.getAttribute('type')).toBe('text')
 
     const cmdDialog = doc.querySelector('dialog[data-ui="command"]')!
     expect(Boolean(cmdDialog.getAttribute('aria-label') || cmdDialog.getAttribute('aria-labelledby'))).toBe(true)
