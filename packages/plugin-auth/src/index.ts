@@ -449,7 +449,6 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
       try {
         void Promise.resolve(store.pruneExpired?.(pruneOptions())).catch(() => {})
         sessions.sweepRenewedAt()
-        passkeys.pruneChallenges()
       }
       catch {
         // Ignore prune errors if the underlying store has been closed
@@ -639,7 +638,6 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
     async pruneExpired() {
       await store.pruneExpired?.(pruneOptions())
       sessions.sweepRenewedAt()
-      passkeys.pruneChallenges()
     },
     dispose,
   }

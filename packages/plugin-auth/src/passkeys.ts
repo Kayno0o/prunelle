@@ -5,13 +5,12 @@ import type { SessionManager } from './session'
 import type { AuthStore, AuthUser, PasskeyRecord, PasskeySummary } from './store'
 import { createHmac } from 'node:crypto'
 import { safeEqual } from 'prunelle/server'
-import { fromBase64Url, randomToken, sha256Bytes, signPayload, toBase64Url, verifyPayload } from './crypto'
+import { fromBase64Url, randomToken, sha256Bytes, sha256Hex, signPayload, toBase64Url, verifyPayload } from './crypto'
 import { authCookie, linkOrigin } from './http'
 import { normalizeEmail, toPasskeySummary } from './store'
 import { COSE_ALG_EDDSA, COSE_ALG_ES256, COSE_ALG_RS256, coseKeyToJwk, decodeCbor, parseAuthenticatorData, verifyWebAuthnSignature } from './webauthn-crypto'
 
 const CHALLENGE_TTL_MS = 5 * 60 * 1000
-const MAX_ACTIVE_CHALLENGES = 10_000
 
 export type PasskeyUserVerification = 'required' | 'preferred' | 'discouraged'
 
@@ -89,7 +88,6 @@ export interface PasskeyManager {
   verifyAssertion(ctx: RequestContext, purpose: 'login' | '2fa', input: AssertionVerifyInput, expectedUserId?: string): Promise<{ passkey: PasskeyRecord, userId: string }>
   listPasskeys(userId: string): Promise<PasskeySummary[]>
   deletePasskey(userId: string, credentialId: string): Promise<boolean>
-  pruneChallenges(): void
 }
 
 function requirePasskeyStore<TUser extends AuthUser>(store: AuthStore<TUser>) {
@@ -270,7 +268,6 @@ export function createPasskeyManager<TUser extends AuthUser = AuthUser>(deps: Pa
   const { store, sessions, secret, challengeCookieName, getSite, options, isSecureCookie } = deps
   const userVerificationFor = (purpose: 'register' | 'login' | '2fa'): PasskeyUserVerification =>
     options?.userVerification ?? (purpose === '2fa' ? 'preferred' : 'required')
-  const activeChallenges = new Map<string, number>()
 
   function resolveExpectedOrigin(ctx: RequestContext): string {
     const origin = options?.origin ?? linkOrigin(getSite(), ctx.url)
@@ -283,20 +280,11 @@ export function createPasskeyManager<TUser extends AuthUser = AuthUser>(deps: Pa
     return options?.rpId ?? new URL(resolveExpectedOrigin(ctx)).hostname
   }
 
-  function pruneChallenges(): void {
-    const now = Date.now()
-    for (const [ch, exp] of activeChallenges) {
-      if (exp <= now)
-        activeChallenges.delete(ch)
-    }
-  }
-
-  function issueChallenge(ctx: RequestContext, purpose: 'register' | 'login' | '2fa', userId?: string): string {
-    if (activeChallenges.size >= MAX_ACTIVE_CHALLENGES)
-      pruneChallenges()
+  // The challenge is a single-use token of the store, so another instance or a restart sees it, and pruneExpired drops the unused ones.
+  async function issueChallenge(ctx: RequestContext, purpose: 'register' | 'login' | '2fa', userId?: string): Promise<string> {
     const challenge = randomToken(32)
     const exp = Date.now() + CHALLENGE_TTL_MS
-    activeChallenges.set(challenge, exp)
+    await sessions.observeAsync(store.createToken({ tokenHash: sha256Hex(challenge), email: '', kind: 'passkey-challenge', expiresAt: exp }))
     const payload: ChallengeCookiePayload = {
       challenge,
       purpose,
@@ -307,7 +295,7 @@ export function createPasskeyManager<TUser extends AuthUser = AuthUser>(deps: Pa
     return challenge
   }
 
-  function consumeChallenge(ctx: RequestContext, purpose: 'register' | 'login' | '2fa', expectedUserId?: string): string {
+  async function consumeChallenge(ctx: RequestContext, purpose: 'register' | 'login' | '2fa', expectedUserId?: string): Promise<string> {
     const raw = ctx.cookies.get(challengeCookieName)
     ctx.cookies.delete(challengeCookieName, { path: '/' })
     if (!raw)
@@ -318,16 +306,15 @@ export function createPasskeyManager<TUser extends AuthUser = AuthUser>(deps: Pa
       throw passkeyError(400, 'Invalid or expired passkey challenge')
     if (expectedUserId !== undefined && payload.userId !== expectedUserId)
       throw passkeyError(400, 'Passkey challenge does not match user')
-    const storedExp = activeChallenges.get(payload.challenge)
-    activeChallenges.delete(payload.challenge)
-    if (storedExp === undefined || storedExp <= now)
+    const stored = await sessions.observeAsync(store.consumeToken(sha256Hex(payload.challenge), 'passkey-challenge'))
+    if (stored === undefined || stored.expiresAt <= now)
       throw passkeyError(400, 'Passkey challenge expired or already used')
     return payload.challenge
   }
 
-  function ceremonyFor(ctx: RequestContext, purpose: 'register' | 'login' | '2fa', expectedUserId?: string): CeremonyContext {
+  async function ceremonyFor(ctx: RequestContext, purpose: 'register' | 'login' | '2fa', expectedUserId?: string): Promise<CeremonyContext> {
     return {
-      expectedChallenge: consumeChallenge(ctx, purpose, expectedUserId),
+      expectedChallenge: await consumeChallenge(ctx, purpose, expectedUserId),
       expectedOrigin: resolveExpectedOrigin(ctx),
       expectedRpId: resolveRpId(ctx),
       userVerification: userVerificationFor(purpose),
@@ -335,14 +322,12 @@ export function createPasskeyManager<TUser extends AuthUser = AuthUser>(deps: Pa
   }
 
   return {
-    pruneChallenges,
-
     async createRegisterOptions(ctx, user) {
       const ps = requirePasskeyStore(store)
       const existing = await sessions.observeAsync(ps.listPasskeys(user.id))
       const rpId = resolveRpId(ctx)
       const rpName = options?.rpName ?? rpId
-      const challenge = issueChallenge(ctx, 'register', user.id)
+      const challenge = await issueChallenge(ctx, 'register', user.id)
       return {
         challenge,
         rp: { name: rpName, id: rpId },
@@ -370,8 +355,8 @@ export function createPasskeyManager<TUser extends AuthUser = AuthUser>(deps: Pa
       }
     },
 
-    verifyRegistration(ctx, userId, input) {
-      return performRegistrationVerify(store, sessions, userId, input, ceremonyFor(ctx, 'register', userId))
+    async verifyRegistration(ctx, userId, input) {
+      return performRegistrationVerify(store, sessions, userId, input, await ceremonyFor(ctx, 'register', userId))
     },
 
     async createAssertionOptions(ctx, purpose, opts) {
@@ -397,7 +382,7 @@ export function createPasskeyManager<TUser extends AuthUser = AuthUser>(deps: Pa
         allowCredentials = ids.map(id => ({ type: 'public-key', id }))
       }
 
-      const challenge = issueChallenge(ctx, purpose, opts?.userId)
+      const challenge = await issueChallenge(ctx, purpose, opts?.userId)
       return {
         challenge,
         timeout: CHALLENGE_TTL_MS,
@@ -407,8 +392,8 @@ export function createPasskeyManager<TUser extends AuthUser = AuthUser>(deps: Pa
       }
     },
 
-    verifyAssertion(ctx, purpose, input, expectedUserId) {
-      return performAssertionVerify(store, sessions, input, ceremonyFor(ctx, purpose, expectedUserId), expectedUserId)
+    async verifyAssertion(ctx, purpose, input, expectedUserId) {
+      return performAssertionVerify(store, sessions, input, await ceremonyFor(ctx, purpose, expectedUserId), expectedUserId)
     },
 
     async listPasskeys(userId) {

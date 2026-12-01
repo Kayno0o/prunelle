@@ -646,3 +646,53 @@ describe('@prunellejs/auth — Passkeys (WebAuthn L2) (#16)', () => {
     await expect(verifyWebAuthnSignature(pubJwk, COSE_ALG_ES256, mutatedDer, authData, clientData)).rejects.toThrow(/prunelle:/)
   })
 })
+
+test('#313 a passkey challenge lives in the auth store: it survives a restart and is used once across instances', async () => {
+  const appDir = join(TMP, 'challenge-store-313')
+  mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
+  writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+  const dbPath = join(appDir, 'auth.db')
+  const instance = async () => {
+    const auth = createAuth({ store: sqliteAuthStore(dbPath), secret: 'challenge-store-313-secret-at-least-32-bytes!', requireEmailVerification: false, rateLimit: false })
+    return { auth, app: await testApp({ root: appDir, plugins: [auth] }) }
+  }
+  const origin = 'http://localhost'
+  const post = (app: Awaited<ReturnType<typeof testApp>>, path: string, body: unknown, cookie?: string) => app.fetch(path, { method: 'POST', headers: { ...(cookie ? { cookie } : {}), 'accept': 'application/json', 'content-type': 'application/json', origin }, body: JSON.stringify(body) })
+  const authenticator = await createVirtualP256Authenticator()
+
+  const first = await instance()
+  let loginOpts: { options: { challenge: string } }
+  let challengeCookie: string
+  try {
+    await first.auth.createUser({ email: 'alice@example.com', password: 'strong-password-alice-123', emailVerified: true })
+    const session = extractCookie(await first.app.post('/auth/signin', { email: 'alice@example.com', password: 'strong-password-alice-123' }), 'pru_session')!
+    first.app.clearCookies()
+    const regOpts = await post(first.app, '/auth/passkeys/register/options', {}, session)
+    const { options } = await regOpts.json() as { options: { challenge: string } }
+    const registered = await post(first.app, '/auth/passkeys/register/verify', await authenticator.createRegistration(options.challenge, origin, 'localhost', 1), `${session}; ${extractCookie(regOpts, 'pru_session_webauthn')!}`)
+    expect(registered.status).toBe(201)
+    const loginRes = await post(first.app, '/auth/passkeys/login/options', {})
+    loginOpts = await loginRes.json() as { options: { challenge: string } }
+    challengeCookie = extractCookie(loginRes, 'pru_session_webauthn')!
+  }
+  finally {
+    await first.app.dispose()
+    first.auth.dispose()
+  }
+
+  const second = await instance()
+  const third = await instance()
+  try {
+    const assertion = await authenticator.createAssertion(loginOpts.options.challenge, origin, 'localhost', 2)
+    expect((await post(second.app, '/auth/passkeys/login/verify', assertion, challengeCookie)).status).toBe(200)
+    const replay = await authenticator.createAssertion(loginOpts.options.challenge, origin, 'localhost', 3)
+    const refused = await post(third.app, '/auth/passkeys/login/verify', replay, challengeCookie)
+    expect([refused.status, (await refused.json() as { error: string }).error]).toEqual([400, 'Passkey challenge expired or already used'])
+  }
+  finally {
+    await second.app.dispose()
+    second.auth.dispose()
+    await third.app.dispose()
+    third.auth.dispose()
+  }
+})

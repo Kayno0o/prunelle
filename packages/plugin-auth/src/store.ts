@@ -48,8 +48,8 @@ export interface OAuthAccount {
   createdAt: number
 }
 
-/** Verification token purposes. `'reset-password'` is reserved for app-defined password-reset flows via `store.createToken`/`store.consumeToken`. */
-export type TokenKind = 'magic-link' | 'verify-email' | 'reset-password'
+/** Verification token purposes. `'reset-password'` is reserved for app-defined password-reset flows via `store.createToken`/`store.consumeToken`; `'passkey-challenge'` holds a WebAuthn challenge, with no user and an empty email, for 5 minutes. */
+export type TokenKind = 'magic-link' | 'verify-email' | 'reset-password' | 'passkey-challenge'
 
 export interface VerificationToken {
   tokenHash: string
