@@ -151,7 +151,7 @@ export function createMailer(options: MailerOptions = {}): Mailer {
         }
         catch (error) {
           if (error instanceof MailDeliveryUnknownError)
-            console.error(`@prunellejs/mail: mail ${record.id} ${JSON.stringify(record.subject)} to ${record.to.join(', ')} is marked failed and will not be retried, as it may already have been sent: ${error.message}`)
+            console.error(`@prunellejs/mail: mail ${record.id} is marked failed and will not be retried, as it may already have been sent: ${error.message}`)
           throw error
         }
       }, queueOpts)

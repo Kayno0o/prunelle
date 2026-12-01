@@ -45,7 +45,7 @@ describe('a mail that may have been sent is not retried (#321)', () => {
     }
   })
 
-  it('the queue fails the job after one attempt and logs the mail, instead of retrying it', async () => {
+  it('the queue fails the job after one attempt and logs the mail id alone, instead of retrying it', async () => {
     let sends = 0
     const mail = createMailer({
       from: 'App <noreply@example.test>',
@@ -70,7 +70,8 @@ describe('a mail that may have been sent is not retried (#321)', () => {
       expect(job?.attempts).toBe(1)
       expect(job?.lastError).toContain('may have been sent')
       const lines = log.mock.calls.map(call => String(call[0]))
-      expect(lines.some(line => line.includes(record.id) && line.includes('Reset your password') && line.includes('not be retried'))).toBe(true)
+      expect(lines.some(line => line.includes(record.id) && line.includes('not be retried'))).toBe(true)
+      expect(lines.some(line => line.includes('Reset your password') || line.includes('@example.test'))).toBe(false)
     }
     finally {
       log.mockRestore()
