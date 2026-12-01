@@ -4,7 +4,6 @@ import { existsSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { analyzeBundleWeights, build } from 'prunelle/build'
 import { fail, parse, runMain } from '@kaynooo/cli-kit'
-import { writeFigures } from './weight-figures'
 import type { Weights } from './weight-compare'
 import { compare, TOLERANCE, tagReference } from './weight-compare'
 import { APPS } from './weight-apps'
@@ -12,7 +11,7 @@ import { APPS } from './weight-apps'
 const ROOT = resolve(import.meta.dir, '..')
 const BASELINE = join(import.meta.dir, 'bundle-weight.json')
 
-const USAGE = 'bun run bench:weight [options]: builds the bench and example apps and compares each page\'s gzipped eager JS with scripts/bundle-weight.json'
+const USAGE = 'bun run bench:weight [options]: builds the bench and example apps and compares each page\'s eager JS, gzip level 9 as a budget unit rather than what a server sends, with scripts/bundle-weight.json'
 
 // Each app's routes and their gzipped eager JS in bytes, inline scripts of the plugins an app adds included; `report` also prints prunelle's --analyze report per app.
 async function measure(report: boolean): Promise<Weights> {
@@ -66,13 +65,13 @@ process.exitCode = await runMain({
   run: async (args) => {
     const { values } = parse(args, USAGE, {
       check: { type: 'boolean', description: `fail when a page's eager JS grows more than ${TOLERANCE} B past the baseline, or at all past 0 B (CI runs it)` },
-      update: { type: 'boolean', description: 'record the current weights as the baseline, and the bench-app figures the README and docs quote, to commit with the change that moved them' },
+      update: { type: 'boolean', description: 'record the current weights as the baseline, to commit with the change that moved them' },
     }, { exits: [[0, 'no page grew past the baseline'], [1, 'a page grew past it'], [2, 'a usage error']] })
 
     const current = await measure(values.check !== true && values.update !== true)
     if (values.update === true) {
       await Bun.write(BASELINE, `${JSON.stringify(current, null, 2)}\n`)
-      console.log(`wrote ${[BASELINE.slice(ROOT.length + 1), ...await writeFigures(current)].join(', ')}`)
+      console.log(`wrote ${BASELINE.slice(ROOT.length + 1)}`)
       return 0
     }
 

@@ -43,17 +43,17 @@ const HIGHLIGHTS = [
   { value: '−45% CSS', label: 'Per-route UI styles', detail: 'Consolidated into 1 sheet, v0.3.0' },
 ]
 
-const KAY_HARNESS = 'kay v1 harness, 2026-10-28'
-
+// bench:start
 const BENCH = [
-  { name: 'prunelle', products: '4.16 KB', table: '8.46 KB', ssr: '5,592', rows: '234.6 ms', build: '24.2 ms', source: 'this repo, 2026-12-01' },
-  { name: 'kay v1', products: '9.90 KB', table: '12.50 KB', ssr: '3,983', rows: '262.0 ms', build: '460 ms', source: KAY_HARNESS },
-  { name: 'SolidStart', products: '8.20 KB', table: '8.20 KB', ssr: '1,712', rows: '226.0 ms', build: '140 ms', source: KAY_HARNESS },
-  { name: 'SvelteKit', products: '22.50 KB', table: '22.50 KB', ssr: '3,861', rows: '232.0 ms', build: '90 ms', source: KAY_HARNESS },
-  { name: 'Astro', products: '8.60 KB', table: '9.60 KB', ssr: '1,898', rows: '234.0 ms', build: '1,190 ms', source: KAY_HARNESS },
-  { name: 'Next.js', products: '133.4 KB', table: '134.3 KB', ssr: 'not measured', rows: '360.0 ms', build: '2,180 ms', source: KAY_HARNESS },
-  { name: 'Nuxt', products: '76.4 KB', table: '72.3 KB', ssr: '583', rows: '266.0 ms', build: '2,580 ms', source: KAY_HARNESS },
+  { name: 'prunelle', products: '3.7 KB', table: '7.6 KB', ssr: '4,937', rows: '247.5 ms', build: '101 ms' },
+  { name: 'kay v1', products: '10.0 KB', table: '12.1 KB', ssr: '30,090', rows: '254.2 ms', build: '469 ms' },
+  { name: 'Solid', products: '7.4 KB', table: '7.4 KB', ssr: '1,533', rows: '237.9 ms', build: '155 ms' },
+  { name: 'Svelte', products: '20.0 KB', table: '20.0 KB', ssr: '3,516', rows: '241.2 ms', build: '99.8 ms' },
+  { name: 'Astro', products: '7.8 KB', table: '8.7 KB', ssr: '1,759', rows: '221.4 ms', build: '742 ms' },
+  { name: 'Next.js', products: '112.5 KB', table: '113.4 KB', ssr: 'not measured', rows: '347.9 ms', build: '2,688 ms' },
+  { name: 'Nuxt', products: '68.7 KB', table: '64.9 KB', ssr: '482', rows: '246.3 ms', build: '2,476 ms' },
 ]
+// bench:end
 
 export default function HomePage() {
   const groups = getNavGroups()
@@ -154,7 +154,6 @@ export default function HomePage() {
             <thead>
               <tr>
                 <th scope="col">Framework</th>
-                <th scope="col">Measured by</th>
                 <th scope="col">Products JS (gz)</th>
                 <th scope="col">Table JS (gz)</th>
                 <th scope="col">Renders/s</th>
@@ -166,7 +165,6 @@ export default function HomePage() {
               {BENCH.map(row => (
                 <tr key={row.name} data-self={row.name === 'prunelle' ? '' : undefined}>
                   <th scope="row">{row.name}</th>
-                  <td>{row.source}</td>
                   <td>{row.products}</td>
                   <td>{row.table}</td>
                   <td>{row.ssr}</td>
@@ -177,7 +175,7 @@ export default function HomePage() {
             </tbody>
           </table>
         </div>
-        <p class="table-caption" id="bench-caption">Table 1 · Two harnesses, so not one ranking. prunelle: this repository, Linux x64, Bun 1.4.5, headless Chromium, one run of bun run bench. The others: the kay v1 harness, Bun 1.4.4, median of 3, kay v1 build time without its typecheck. Renders/s are in-process calls of the request handler on a 500-product page. Lower JS, row creation, and build times are better.</p>
+        <p class="table-caption" id="bench-caption">Table 1 · One harness, bun run bench:compare, builds and measures every framework on the same app and machine; the method, versions and date are on the benchmarks page. JS is what crossed the network, build files in brotli. Renders/s are in-process calls of the request handler, each rendering the 500-product page. Lower JS, row creation, and build times are better.</p>
       </section>
       <script>{COPY_CODE_SCRIPT}</script>
     </>

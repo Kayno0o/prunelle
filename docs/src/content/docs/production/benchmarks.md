@@ -1,52 +1,40 @@
 ---
 title: Benchmarks
-description: Prunelle's own figures with source, method and date, the other frameworks' figures from the kay v1 harness, route caching, compiled cold boot, real-app migrations, and EcoIndex figures.
+description: Prunelle and six other frameworks built and measured by one harness, with method, versions and date, route caching, compiled cold boot, real-app migrations, and EcoIndex figures.
 section: production
 order: 2
 ---
 
-Each table below says where its figures come from and when they were measured. Two harnesses are involved, and the other frameworks are not run from this repository yet ([#317](https://git.kaynooo.fr/kaynooo/prunelle/issues/317)), so the framework comparison is split in two and is not a single ranking.
+The framework comparison below comes from one harness, `bun run bench:compare`, so every cell has a source in this repository. The other tables say where their figures come from and when they were measured.
 
 ## Framework comparison
 
-### Prunelle, measured in this repository
+<!-- bench:start -->
+Measured on 2026-12-01 (AMD Ryzen 5 7600 6-Core Processor, Bun 1.4.5, headless Chromium 156.0.8078.4, median of 1) by `bun run bench:compare`: every app renders the same markup from the same data, built and measured by one harness on one machine. prunelle 0.8.0, kay 1.112.2, solid-js 1.9.17, svelte 5.57.1, astro 7.3.8, next 16.4.6, nuxt 4.6.2.
 
-Measured on 2026-12-01 at commit `eb0b248` on Linux x64 (AMD Ryzen 5 7600, **Bun 1.4.5**, headless Chromium), one run of `bun run bench` (the build time is the median of 3) and `bun run bench:weight`. The app is `bench-app`: a 500-product SSR page with an interactive counter island, and a 10,000-row reactive table.
+| Metric | prunelle | kay v1 | Solid | Svelte | Astro | Next.js | Nuxt |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Clean build | 101 ms | 469 ms (540 ms with `kay check`) | 155 ms | **99.8 ms** | 742 ms | 2,688 ms | 2,476 ms |
+| Build output (raw) | 340.5 KB | 289.0 KB | **20.8 KB** | 59.4 KB | 480.0 KB | 1044.3 KB | 2294.5 KB |
+| Products page JS sent | **3.7 KB** | 10.0 KB | 7.4 KB | 20.0 KB | 7.8 KB | 112.5 KB | 68.7 KB |
+| Table page JS sent | 7.6 KB | 12.1 KB | **7.4 KB** | 20.0 KB | 8.7 KB | 113.4 KB | 64.9 KB |
+| Products page renders/s | 4,937 | **30,090** | 1,533 | 3,516 | 1,759 | not measured | 482 |
+| Table: create 10,000 rows | 247.5 ms | 254.2 ms | 237.9 ms | 241.2 ms | **221.4 ms** | 347.9 ms | 246.3 ms |
+| Table: replace 1,000 rows | 25.1 ms | 24.7 ms | **24.3 ms** | 25.1 ms | 25.3 ms | 28.3 ms | 26.3 ms |
+| Table: select row | **0.15 ms** | 0.30 ms | 0.30 ms | 0.95 ms | 0.35 ms | 1.2 ms | 0.70 ms |
+<!-- bench:end -->
 
-| Metric | Prunelle |
-| :--- | :---: |
-| Clean build through the `build()` API, no typecheck (`prunelle check` does that) | 24.2 ms |
-| Client JS the build writes, 4 routes, 6 files (gzip) | 13.92 KB |
-| Products page eager JS (gzip), `bench:weight` | 4.16 KB |
-| Table page eager JS (gzip), `bench:weight` | 8.46 KB |
-| Products page JS shipped, loaded in Chromium (gzip, 3 files) | 4.21 KB |
-| Table page JS shipped, loaded in Chromium (gzip, 3 files) | 8.59 KB |
-| Products page renders/s, in-process through the request handler (mitata) | 5,592 |
-| Products page: script / style / layout / JS heap | 0.94 ms / 6.43 ms / 26.25 ms / 882.1 KB |
-| Table: create 10,000 rows | 234.6 ms |
-| Table: replace 1,000 rows | 24.1 ms |
-| Table: select row | 0.20 ms |
+JS sent is the page's script responses as they crossed the network, the encoding the server chose included. The full output of the run, with the Chromium timings of both pages, is `bench-compare/results.md`, and the raw figures `bench-compare/results.json`.
 
-`bun run bench:weight` reports each route's eager JS as the build emits it, and 0 B for the static page; CI gates those figures. The Chromium rows come from `bun run bench`, which loads each page and counts every JS response.
+### Method
 
-### The other frameworks, from the kay v1 harness
+- **One app, one machine.** Every framework renders the same layout, 500 products and one counter on `/`, and the same keyed table on `/table`, from the seeded data in `bench-compare/shared/data.ts`. prunelle is `bench-app`; the others are `bench-compare/apps/*`, each with its own `package.json` and `bun.lock`, outside the workspaces. Before any figure is taken, the harness checks that every app renders the same markup on the server and the same rows in the browser, and that the counter answers a click.
+- **Build.** A clean production build of each app run through its framework's own command, each tool's caches removed first, the wall time the median of the runs. Output is everything the build deploys, server and client, without dependencies, source maps and precompressed copies. `kay build` runs `kay check` and is timed with and without it; `prunelle build` runs no check, `prunelle check` being a command of its own; Next's build type-checks as it goes. prunelle's output includes the `@prunellejs/spa` chunk that `bench-app` loads on a route of its own.
+- **Compression.** Sizes are the bytes of each response as Chromium received them, not a recompression afterwards. prunelle's own server sends build files as brotli 11 and a page rendered per request as zstd 3, and the harness puts the other apps behind the same encodings, so no framework is judged on a level only another was tuned for. A `bench:weight` figure is gzip level 9, a stable budget for CI and not what a browser downloads.
+- **Server rendering.** The products page rendered in-process through each app's request handler, measured by mitata. The request has no `Accept-Encoding` and no cache header, so every sample renders the page and no compressed or cached response is reused. Next is left out: it serves only through its own HTTP server, and a socket round trip would count against it alone.
+- **Table operations.** The js-framework-benchmark keyed operations on fresh pages, from the click until the DOM holds the result and is laid out, paint excluded, the median of 10 samples after 2 warm-ups. Each table is written the way its framework's js-framework-benchmark entry is.
+- **What differs by design.** Solid and Svelte hydrate the whole page, so their HTML carries the page data as JSON. Nuxt hydrates the whole page too. Astro hydrates its counter and table as Solid islands. Next renders server components and hydrates its client ones. kay v1 and prunelle hydrate only their islands.
 
-Source: `bench/results.md` of `kaynooo/kayjs`, run on 2026-10-28 on the same CPU with Bun 1.4.4, kay 1.82.0, solid-js 1.9.17, svelte 5.57.1, astro 7.3.8, next 16.4.3 and nuxt 4.6.2, each value the median of 3. Every app there renders the same markup from the same data, checked before measuring.
-
-| Framework | Products JS (gz) | Table JS (gz) | Renders/s (in-process) | 10k rows | Clean build | Deploy output (gz) |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| kay v1 | 9.90 KB | 12.50 KB | 3,983 | 262.0 ms | 460 ms (580 ms with `kay check`) | 65.9 KB |
-| SolidStart | 8.20 KB | 8.20 KB | 1,712 | 226.0 ms | 140 ms | 8.2 KB |
-| SvelteKit | 22.50 KB | 22.50 KB | 3,861 | 232.0 ms | 90 ms | 22.5 KB |
-| Astro | 8.60 KB | 9.60 KB | 1,898 | 234.0 ms | 1,190 ms | 137.8 KB |
-| Next.js | 133.4 KB | 134.3 KB | not measured | 360.0 ms | 2,180 ms | 328.6 KB |
-| Nuxt | 76.4 KB | 72.3 KB | 583 | 266.0 ms | 2,580 ms | 614.7 KB |
-
-What the two harnesses count differently:
-
-- The build time and the deploy output of the kay v1 harness cover each framework's own build and everything it deploys, server and client. The Prunelle rows count the `build()` call and the client JS only.
-- Its renders/s are in-process calls of each app's request handler, as the Prunelle row is, but on its own markup and with a Bun patch version older than the one above. Next is left out because it serves only through its own HTTP server.
-- A gap between the two tables is therefore not a measured speed-up. #317 replaces them with one run.
 
 Static pages without interactive components ship **0 B** of JavaScript. Their head still holds one `<script type="speculationrules">` JSON block for link prefetching (`navigation: { prefetch: false }` removes it), and a page that marks a panel with `data-pru-keep-scroll` or that a browser prefetches under `@prunellejs/analytics` carries one small inline script.
 
@@ -146,6 +134,7 @@ Run the benchmark scripts from the repository root, or inspect any Prunelle app'
 ```bash
 bun run bench          # Build, SSR throughput, and Chromium table ops
 bun run bench:server   # Compiled binary cold boot, RSS, and cached/uncached SSR
+bun run bench:compare  # Builds and measures prunelle, kay v1, Solid, Svelte, Astro, Next.js and Nuxt, then rewrites the comparison tables (about 30 minutes, 3 runs by default)
 bun run bench:weight   # Eager JS budget check across bench-app (alone and with each plugin), examples, and docs
 prunelle build --analyze
 ```

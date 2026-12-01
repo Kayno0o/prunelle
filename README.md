@@ -1,7 +1,7 @@
 # Prunelle
 
 **Write standard TypeScript & JSX. Zero `'use client'`, zero `client:load`.**
-Static UI compiles to `0 KB` HTML strings; interactive components automatically become signal islands, and a page with one counter ships 4.16 KB of gzip JS, runtime included (`bench-app`). Built natively on Bun with single-binary production deploys and a strict `PrunellePlugin` boundary.
+Static UI compiles to `0 KB` HTML strings; interactive components automatically become signal islands, and a page with one counter ships 3.7 KB of JS over the network (`bench-app`). Built natively on Bun with single-binary production deploys and a strict `PrunellePlugin` boundary.
 
 ---
 
@@ -9,37 +9,22 @@ prunelle began as kay v2: an app on kay v2 moves with `bunx prunelle upgrade`.
 
 ## Performance
 
-Two tables from two harnesses, because the other frameworks are not run from this repository yet ([#317](https://git.kaynooo.fr/kaynooo/prunelle/issues/317)). They are not one ranking.
+<!-- bench:start -->
+Measured on 2026-12-01 (AMD Ryzen 5 7600 6-Core Processor, Bun 1.4.5, headless Chromium 156.0.8078.4, median of 1) by `bun run bench:compare`: every app renders the same markup from the same data, built and measured by one harness on one machine. prunelle 0.8.0, kay 1.112.2, solid-js 1.9.17, svelte 5.57.1, astro 7.3.8, next 16.4.6, nuxt 4.6.2.
 
-**Prunelle, measured in this repository** on 2026-12-01 at `eb0b248` (AMD Ryzen 5 7600, Bun 1.4.5, headless Chromium). The app is `bench-app`: a 500-product page with one counter island and a 10,000-row table. Source: `bun run bench` (one run, the build time the median of 3) and `bun run bench:weight`.
+| Metric | prunelle | kay v1 | Solid | Svelte | Astro | Next.js | Nuxt |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Clean build | 101 ms | 469 ms (540 ms with `kay check`) | 155 ms | **99.8 ms** | 742 ms | 2,688 ms | 2,476 ms |
+| Build output (raw) | 340.5 KB | 289.0 KB | **20.8 KB** | 59.4 KB | 480.0 KB | 1044.3 KB | 2294.5 KB |
+| Products page JS sent | **3.7 KB** | 10.0 KB | 7.4 KB | 20.0 KB | 7.8 KB | 112.5 KB | 68.7 KB |
+| Table page JS sent | 7.6 KB | 12.1 KB | **7.4 KB** | 20.0 KB | 8.7 KB | 113.4 KB | 64.9 KB |
+| Products page renders/s | 4,937 | **30,090** | 1,533 | 3,516 | 1,759 | not measured | 482 |
+| Table: create 10,000 rows | 247.5 ms | 254.2 ms | 237.9 ms | 241.2 ms | **221.4 ms** | 347.9 ms | 246.3 ms |
+| Table: replace 1,000 rows | 25.1 ms | 24.7 ms | **24.3 ms** | 25.1 ms | 25.3 ms | 28.3 ms | 26.3 ms |
+| Table: select row | **0.15 ms** | 0.30 ms | 0.30 ms | 0.95 ms | 0.35 ms | 1.2 ms | 0.70 ms |
+<!-- bench:end -->
 
-| Metric | Prunelle |
-| :--- | :---: |
-| Clean build, `build()` without a typecheck (`prunelle check` does that) | 24.2 ms |
-| Client JS the build writes, 4 routes, 6 files (gzip) | 13.92 KB |
-| Products page eager JS (gzip, `bench:weight`) | 4.16 KB |
-| Table page eager JS (gzip, `bench:weight`) | 8.46 KB |
-| Products page renders/s (in-process, through the request handler) | 5,592 |
-| Table: create 10,000 rows | 234.6 ms |
-| Table: replace 1,000 rows | 24.1 ms |
-| Table: select row | 0.20 ms |
-
-`bun run bench:weight` counts each route's eager JS as the build emits it, 0 B for the static page; CI gates those figures. Loaded in Chromium, the same pages transfer 4.21 KB and 8.59 KB of JS (gzip, three files each).
-
-**The other frameworks, from the kay v1 harness** (`bench/results.md` in `kaynooo/kayjs`, run on 2026-10-28 on the same CPU with Bun 1.4.4, kay 1.82.0, solid-js 1.9.17, svelte 5.57.1, astro 7.3.8, next 16.4.3 and nuxt 4.6.2, median of 3). The Prunelle cells that sat in this table before came from other runs and are replaced by the table above.
-
-| Metric | kay v1 | Solid | Svelte | Astro | Next.js | Nuxt |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| Clean build | 460 ms (580 ms with `kay check`) | 140 ms | 90 ms | 1,190 ms | 2,180 ms | 2,580 ms |
-| Deploy output, server and client (gzip) | 65.9 KB | 8.2 KB | 22.5 KB | 137.8 KB | 328.6 KB | 614.7 KB |
-| Products page renders/s (in-process) | 3,983 | 1,712 | 3,861 | 1,898 | not measured | 583 |
-| Products page JS shipped (gzip) | 9.9 KB | 8.2 KB | 22.5 KB | 8.6 KB | 133.4 KB | 76.4 KB |
-| Table page JS shipped (gzip) | 12.5 KB | 8.2 KB | 22.5 KB | 9.6 KB | 134.3 KB | 72.3 KB |
-| Table: create 10,000 rows | 262.0 ms | 226.0 ms | 232.0 ms | 234.0 ms | 360.0 ms | 266.0 ms |
-| Table: replace 1,000 rows | 25.5 ms | 24.3 ms | 25.9 ms | 24.5 ms | 29.9 ms | 27.4 ms |
-| Table: select row | 0.20 ms | 0.30 ms | 1.00 ms | 0.30 ms | 1.20 ms | 0.70 ms |
-
-The two harnesses count different things. The kay v1 build rows time each framework's own build and measure its whole deploy, server included, where the Prunelle table counts client JS only. Its renders/s call each app's request handler in-process, as the Prunelle row does, but its markup was not checked against `bench-app`. A gap between the tables is not a measured speed-up. The [Benchmarks](docs/src/content/docs/production/benchmarks.md) page has the method and the real-app migrations.
+Every framework builds and renders the same 500-product page and 10,000-row table (`bench-app` for prunelle, one app per competitor under `bench-compare/apps`), and one harness measures them all: `bun run bench:compare`, about 30 minutes with its default 3 runs (the table above is from `--runs 1`). JS sent is what crossed the network, in the encoding the server sent it. The method, the per-page figures and the real-app migrations are on the [Benchmarks](docs/src/content/docs/production/benchmarks.md) page.
 
 ---
 

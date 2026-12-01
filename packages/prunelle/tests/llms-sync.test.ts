@@ -69,18 +69,19 @@ describe('#3609 llms.txt export sync & first-party package coverage', () => {
   })
 })
 
-describe('#247 quoted page weights follow scripts/bundle-weight.json', () => {
-  test('the README and docs figures equal the recorded bench-app weights', async () => {
-    const { figureEdits } = await import('../../../scripts/weight-figures')
-    const weights = await Bun.file(join(REPO_ROOT, 'scripts/bundle-weight.json')).json()
-    const stale = (await figureEdits(weights)).map(edit => edit.file)
-    expect(stale, 'run `bun run bench:weight --update` to rewrite them').toEqual([])
+describe('#317 quoted benchmark figures follow bench-compare/results.json', () => {
+  test('the README, the benchmarks page and the landing hold the tables the last run wrote', async () => {
+    const { publishEdits } = await import('../../../bench-compare/publish')
+    const { readResults } = await import('../../../bench-compare/results')
+    const stale = (await publishEdits(await readResults())).map(edit => edit.file)
+    expect(stale, 'run `bun bench-compare/publish.ts` to rewrite them, or `bun run bench:compare` to measure again').toEqual([])
   })
 
-  test('formats a weight in KB of 1,024 B', async () => {
-    const { formatKb } = await import('../../../scripts/weight-figures')
-    expect(formatKb(4199)).toBe('4.10 KB')
-    expect(formatKb(8540)).toBe('8.34 KB')
+  test('the README opening line quotes the products page JS the last run sent', async () => {
+    const { readResults } = await import('../../../bench-compare/results')
+    const { kilobytes } = await import('../../../bench-compare/format')
+    const prunelle = (await readResults()).apps.find(app => app.app === 'prunelle')!
+    expect(readFileSync(join(REPO_ROOT, 'README.md'), 'utf8').split('\n')[3]).toContain(`ships ${kilobytes(prunelle.products.js.sent)} of JS over the network`)
   })
 
   test('the configuration-and-security docs page quotes DEFAULT_CSP and DEFAULT_PERMISSIONS_POLICY as exported', async () => {
