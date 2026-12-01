@@ -126,6 +126,11 @@ function errorToMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
+// A handler that throws an error with `retryable: false` fails the job at once, as a send that may already have gone out must not run twice.
+function isNotRetryable(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && 'retryable' in err && err.retryable === false
+}
+
 function unrefTimer(timer: ReturnType<typeof setInterval> | ReturnType<typeof setTimeout>): void {
   if (typeof timer === 'object' && timer !== null && 'unref' in timer && typeof timer.unref === 'function')
     timer.unref()
@@ -223,7 +228,7 @@ async function executeClaimedJob(state: RuntimeState, job: ClaimedJob, nowFn: ()
     reportError(state, { kind: 'job', name: job.queue, id: job.id, attempt: job.attempts, maxAttempts: job.maxAttempts, error: err })
     if (state.releasedOnShutdown || cfg.store.isClosed())
       return
-    if (job.attempts < job.maxAttempts) {
+    if (job.attempts < job.maxAttempts && !isNotRetryable(err)) {
       const delayMs = computeBackoffDelay(def.backoff, job.attempts, cfg.backoffBaseMs, cfg.maxBackoffMs)
       const now = nowFn()
       cfg.store.rescheduleJob(job.id, workerId, now + delayMs, msg, now)

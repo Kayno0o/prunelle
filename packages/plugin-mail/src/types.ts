@@ -111,6 +111,18 @@ export class MailNotConfiguredError extends Error {
   }
 }
 
+/** A transport throws this when the provider may have sent the mail (a timeout, or a 5xx after the request went out): `retryable: false` makes the queue fail the job at once instead of sending the mail twice. */
+export class MailDeliveryUnknownError extends Error {
+  readonly retryable = false
+  readonly mailId: string
+
+  constructor(provider: string, mailId: string, reason: string) {
+    super(`@prunellejs/mail (${provider}): mail ${mailId} may have been sent (${reason}), so it is not retried: check the provider's dashboard before sending it again`)
+    this.name = 'MailDeliveryUnknownError'
+    this.mailId = mailId
+  }
+}
+
 const CR_LF_OR_NUL_RE = /[\r\n\0]/
 const ANGLE_BRACKET_RE = /[<>]/
 const NEEDS_DISPLAY_NAME_QUOTES_RE = /[^A-Za-z0-9 !#$%&'*+\-/=?^_`{|}~]/

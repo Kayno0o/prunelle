@@ -95,7 +95,7 @@ const result = await jobs.enqueue(
 
 - **`delay`**: Accepts milliseconds or a duration string (`'500ms'`, `'5s'`, `'10m'`, `'2h'`, `'1d'`).
 - **`key`**: Enforced by a SQLite unique index per queue across `pending`, `running`, `completed`, and `failed` rows, so deduplication survives process restarts. Re-enqueuing the same key returns `{ id, queue, runAt, deduplicated: true }` without creating a duplicate job.
-- **Retries & backoff**: Failed handlers are rescheduled up to `attempts` using `'exponential'` (starting at `backoffBaseMs`, capped at `maxBackoffMs`), `'fixed'`, or a literal millisecond number.
+- **Retries & backoff**: Failed handlers are rescheduled up to `attempts` using `'exponential'` (starting at `backoffBaseMs`, capped at `maxBackoffMs`), `'fixed'`, or a literal millisecond number. A handler that throws an error with `retryable: false` is not rescheduled: the job is marked `failed` at once, for a step that may already have taken effect.
 - **`timeout`**: Sets a time limit per run on a queue, in milliseconds or a duration string (`{ timeout: '5m' }`). A run past it sees `ctx.signal` abort and counts as a failed attempt, retried with the queue's backoff. There is no limit by default, and a live worker keeps renewing a running job's lease, so a handler that never settles holds its job until the process stops: set one on any queue whose handler waits on the network. A handler that ignores `ctx.signal` keeps running after the limit, so pass the signal on to `fetch()` and the like.
 
 ## Single-process cron schedules (`schedule()`)

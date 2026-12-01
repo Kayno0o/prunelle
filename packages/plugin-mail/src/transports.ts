@@ -2,7 +2,7 @@
 
 import type { MailTransport, SentMail } from './types'
 import { smtp } from './smtp'
-import { MailNotConfiguredError } from './types'
+import { MailDeliveryUnknownError, MailNotConfiguredError } from './types'
 
 const DEFAULT_HTTP_TIMEOUT_MS = 10_000
 // A provider's error body lands in the thrown message and so in logs: enough to name the cause, not to copy a mail or a token back.
@@ -37,6 +37,7 @@ function isRetryableFetchError(error: unknown): boolean {
 
 async function sendJsonWithRetry(params: {
   provider: string
+  mailId: string
   endpoint: string
   headers: Record<string, string>
   body: string
@@ -45,7 +46,7 @@ async function sendJsonWithRetry(params: {
   /** Whether the provider drops a repeated send (an idempotency key); without it only a 429, which sent nothing, is retried. */
   idempotent: boolean
 }): Promise<void> {
-  const { provider, endpoint, headers, body, timeoutMs, retries, idempotent } = params
+  const { provider, mailId, endpoint, headers, body, timeoutMs, retries, idempotent } = params
   for (let attempt = 0; ; attempt++) {
     let res: Response
     try {
@@ -57,6 +58,8 @@ async function sendJsonWithRetry(params: {
       })
     }
     catch (error) {
+      if (!idempotent && isRetryableFetchError(error))
+        throw new MailDeliveryUnknownError(provider, mailId, error instanceof Error ? error.message : String(error))
       if (!idempotent || !isRetryableFetchError(error) || attempt >= retries)
         throw error
       await Bun.sleep(retryDelayMs(undefined, attempt))
@@ -65,6 +68,8 @@ async function sendJsonWithRetry(params: {
     if (res.ok)
       return
     const text = (await res.text()).slice(0, ERROR_BODY_MAX_CHARS)
+    if (!idempotent && res.status >= 500)
+      throw new MailDeliveryUnknownError(provider, mailId, `HTTP ${res.status}: ${text}`)
     const retryable = res.status === 429 || (idempotent && res.status >= 500)
     if (!retryable || attempt >= retries)
       throw new Error(`@prunellejs/mail (${provider}): HTTP ${res.status}: ${text}`)
@@ -92,6 +97,7 @@ export function resend(options: ResendOptions = {}): MailTransport {
       })
       await sendJsonWithRetry({
         provider: 'resend',
+        mailId: mail.id,
         endpoint,
         headers: {
           'authorization': `Bearer ${apiKey}`,
@@ -128,6 +134,7 @@ export function postmark(options: PostmarkOptions = {}): MailTransport {
       })
       await sendJsonWithRetry({
         provider: 'postmark',
+        mailId: mail.id,
         endpoint,
         headers: {
           'accept': 'application/json',

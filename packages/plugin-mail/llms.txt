@@ -5,7 +5,7 @@
 ## Imports
 
 - `@prunellejs/mail`:
-  - Core: `createMailer`, `renderMail`, `htmlToText`, `MailNotConfiguredError`
+  - Core: `createMailer`, `renderMail`, `htmlToText`, `MailNotConfiguredError`, `MailDeliveryUnknownError`
   - Transports: `smtp`, `resend`, `postmark`, `transportFromUrl`, `buildMimeMessage`, `dotStuffSmtpData`
   - Components: `Email`, `Section`, `Heading`, `Text`, `Button`, `Divider`, `Footer`, `Link`
   - Types: `Mailer`, `MailerOptions`, `MailPreviewOptions`, `MailPreviewEntry`, `MailPreviewRegisterOptions`, `MailRetryOptions`, `MailMessage`, `MailBody`, `RenderedMail`, `RenderedMailPreview`, `SentMail`, `MailAddress`, `MailTransport`, `SmtpOptions`, `ResendOptions`, `PostmarkOptions`, `EmailProps`, `SectionProps`, `HeadingProps`, `TextProps`, `ButtonProps`, `DividerProps`, `FooterProps`, `LinkProps`, `TextAlign`.
@@ -42,7 +42,7 @@
   - `resend://<apiKey>` or `resend://:<apiKey>@api.resend.com`
   - `postmark://<serverToken>` or `postmark://:<serverToken>@api.postmarkapp.com`
 - `smtp(options)` uses `Bun.connect` TCP/TLS sockets directly (zero npm dependencies): RFC 5321 multi-line parsing, `EHLO`, `STARTTLS` (with RFC 3207 response-injection protection and plaintext credential downgrade refusal on non-loopback hosts unless `allowInsecureAuth: true`, which `requireTls: false` does not imply), `AUTH PLAIN` / `AUTH LOGIN`, `MAIL FROM`, `RCPT TO`, `DATA` with CRLF normalization + dot-stuffing, MIME `multipart/alternative`, and `QUIT`. Bodies go out as quoted-printable (7-bit, lines of at most 76 characters), headers are folded at 78, a non-ASCII display name or subject becomes RFC 2047 encoded words of at most 75 characters, and once the server accepts the data a failing `QUIT` does not fail the send.
-- `resend({ apiKey?, endpoint?, timeoutMs?, retries? })` and `postmark({ serverToken?, endpoint?, timeoutMs?, retries?, messageStream? })` use native `fetch()` with a timeout. `resend()` retries `429`/`5xx` and transient network/timeout errors under an idempotency key; `postmark()` has none, so it retries only `429`. Provider error bodies are cut to 200 characters, a malformed `MAIL_URL` is not echoed, and Resend and Postmark are US processors (DPA with SCCs and DPF, see the docs: a transfer outside the EU).
+- `resend({ apiKey?, endpoint?, timeoutMs?, retries? })` and `postmark({ serverToken?, endpoint?, timeoutMs?, retries?, messageStream? })` use native `fetch()` with a timeout. `resend()` retries `429`/`5xx` and transient network/timeout errors under an idempotency key; `postmark()` has none, so it retries only `429`, and a `5xx` or timeout throws `MailDeliveryUnknownError` (`retryable: false`): the queue marks the job `failed` after one attempt and logs the mail, `send()` does not enqueue a retry. Provider error bodies are cut to 200 characters, a malformed `MAIL_URL` is not echoed, and Resend and Postmark are US processors (DPA with SCCs and DPF, see the docs: a transfer outside the EU).
 - `smtp({ maxConnections? (4), deadlineMs? (60_000) })`: connections open at once and the longest a send may take; a reply past 64 KiB drops the connection. `buildMimeMessage` throws on a line break in an address, subject or id, and `<Link>`/`<Button>` refuse `//host`, control characters and backslashes in `href`.
 
 ## Mounted Routes (`prunelle dev` or `NODE_ENV=test` only — never in production or built servers outside test)

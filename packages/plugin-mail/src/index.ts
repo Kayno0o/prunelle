@@ -11,7 +11,7 @@ import { setAppLang } from './components'
 import { renderOutboxHtml, renderPreviewEntries } from './preview'
 import { renderMail } from './render'
 import { resend, transportFromUrl } from './transports'
-import { assertNoHeaderInjection, formatAddress, MailNotConfiguredError, normalizeList } from './types'
+import { assertNoHeaderInjection, formatAddress, MailDeliveryUnknownError, MailNotConfiguredError, normalizeList } from './types'
 
 export { Button, Divider, Email, Footer, Heading, Link, Section, Text } from './components'
 export type { ButtonProps, DividerProps, EmailProps, FooterProps, HeadingProps, LinkProps, SectionProps, TextAlign, TextProps } from './components'
@@ -20,7 +20,7 @@ export { buildMimeMessage, dotStuffSmtpData, smtp } from './smtp'
 export type { SmtpOptions } from './smtp'
 export { postmark, resend, transportFromUrl } from './transports'
 export type { PostmarkOptions, ResendOptions } from './transports'
-export { MailNotConfiguredError } from './types'
+export { MailDeliveryUnknownError, MailNotConfiguredError } from './types'
 export type { MailAddress, MailBody, Mailer, MailerOptions, MailMessage, MailPreviewEntry, MailPreviewOptions, MailPreviewRegisterOptions, MailRetryOptions, MailTransport, RenderedMail, RenderedMailPreview, SentMail } from './types'
 
 const DEFAULT_QUEUE_NAME = 'mail.deliver'
@@ -108,7 +108,7 @@ async function deliverRecord(params: {
     await transport.send(record)
   }
   catch (error) {
-    if (jobs !== undefined) {
+    if (jobs !== undefined && !(error instanceof MailDeliveryUnknownError)) {
       await jobs.enqueue(queueName, record, { key: record.id })
       return
     }
@@ -141,7 +141,14 @@ export function createMailer(options: MailerOptions = {}): Mailer {
         const transport = getTransport()
         if (transport === undefined)
           throw new MailNotConfiguredError()
-        await transport.send(record)
+        try {
+          await transport.send(record)
+        }
+        catch (error) {
+          if (error instanceof MailDeliveryUnknownError)
+            console.error(`@prunellejs/mail: mail ${record.id} ${JSON.stringify(record.subject)} to ${record.to.join(', ')} is marked failed and will not be retried, as it may already have been sent: ${error.message}`)
+          throw error
+        }
       }, queueOpts)
     }
     return svc
