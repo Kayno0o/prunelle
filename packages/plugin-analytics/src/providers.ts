@@ -105,9 +105,11 @@ export function plausible(options: PlausibleOptions): AnalyticsProvider {
     item: AnalyticsPageview | AnalyticsEvent,
     props?: AnalyticsEvent['props'],
   ): Promise<void> => {
+    const userAgent = item.userAgent ?? DEFAULT_USER_AGENT
     const headers: Record<string, string> = {
       'content-type': 'application/json',
-      'user-agent': item.userAgent ?? DEFAULT_USER_AGENT,
+      // Plausible hashes IP + user agent + domain, and without an IP every visitor reaches it from this server. The daily-rotating visitor id, already no more than a hash, keeps them apart.
+      'user-agent': item.ip === undefined ? `${userAgent} pru-visitor/${item.visitorId.slice(0, 16)}` : userAgent,
       'x-visitor-id': item.visitorId,
     }
     if (item.ip !== undefined)

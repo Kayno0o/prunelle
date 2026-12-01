@@ -177,6 +177,24 @@ describe('@prunellejs/analytics server-side page views & providers (#11)', () =>
     await app.app.dispose?.()
   })
 
+  test('#321 Plausible without an IP tells two visitors with the same coarse user agent apart', async () => {
+    const transport = mockFetchTransport()
+    const provider = plausible({ domain: 'example.com', host: 'https://stats.example.com', fetch: transport.fetch })
+    const base = { url: 'https://example.com/', hostname: 'example.com', path: '/', status: 200, timestamp: new Date(), userAgent: 'Mozilla/5.0 Firefox/128.0' }
+    await provider.sendPageview({ ...base, visitorId: 'a'.repeat(64) })
+    await provider.sendPageview({ ...base, visitorId: 'b'.repeat(64) })
+    await provider.sendPageview({ ...base, visitorId: 'a'.repeat(64) })
+    await provider.sendPageview({ ...base, visitorId: 'c'.repeat(64), ip: '203.0.113.9' })
+    const agents = transport.calls.map(c => c.headers['user-agent'])
+    expect(agents[0]).not.toBe(agents[1])
+    expect(agents[0]).toBe(agents[2])
+    expect(agents[0]).toStartWith('Mozilla/5.0 Firefox/128.0')
+    expect(agents[0]).not.toContain('a'.repeat(64))
+    expect(transport.calls[0]!.headers['x-forwarded-for']).toBeUndefined()
+    // With the IP sent, Plausible already tells visitors apart: the user agent stays as it was.
+    expect(agents[3]).toBe('Mozilla/5.0 Firefox/128.0')
+  })
+
   test('Umami forwards page views and custom events without raw IP by default', async () => {
     const dir = makeBasicApp('prunelle-analytics-umami-')
     const transport = mockFetchTransport()
