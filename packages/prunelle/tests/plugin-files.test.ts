@@ -664,7 +664,8 @@ describe('@prunellejs/files end-to-end testApp() upload action, signed URLs, cac
     expect(eraseAlice.status).toBe(200)
     expect((await eraseAlice.json() as { deleted: number }).deleted).toBe(2)
 
-    expect((await app.get(pubData.url)).status).toBe(404)
+    // Unsigned, an erased key answers like a private one (#314); a valid signature still gets the 404.
+    expect((await app.get(pubData.url)).status).toBe(403)
     expect((await app.get(privData.signedUrl)).status).toBe(404)
     expect((await app.get(svgData.url)).status).toBe(200)
   })

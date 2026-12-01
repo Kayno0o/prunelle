@@ -1,10 +1,10 @@
 // Path traversal defense, key/prefix normalization, URL encoding, TTL parsing, and HMAC URL signing.
 
 import type { TtlInput } from './types'
-import { createHmac } from 'node:crypto'
-import { safeEqual } from 'prunelle/server'
+import { deriveKey, safeEqual } from 'prunelle/server'
 import { FilesError } from './types'
 
+const SIGNING_PURPOSE = 'files-url'
 const MAX_KEY_LENGTH = 1024
 // POSIX NAME_MAX is 255 UTF-8 bytes and disk metadata appends `.json` (5 bytes); capping each segment at 240 UTF-8 bytes keeps memory and disk aligned.
 const MAX_SEGMENT_BYTES = 240
@@ -174,9 +174,9 @@ export function parseTtlSeconds(ttl: TtlInput): number {
   throw new FilesError('INVALID_TTL', '@prunellejs/files: TTL must be a number of seconds or a duration string.', 400)
 }
 
-/** Computes a URL-safe base64 HMAC-SHA256 signature binding `key` and expiry timestamp `expUnixSec`. */
+/** Computes a URL-safe base64 HMAC-SHA256 signature binding `key` and expiry timestamp `expUnixSec`, under a key derived from `secret` for file URLs alone. */
 export function signFileUrl(key: string, expUnixSec: number, secret: string): string {
-  return createHmac('sha256', secret)
+  return new Bun.CryptoHasher('sha256', deriveKey(SIGNING_PURPOSE, secret))
     .update(`${expUnixSec}\n${key}`)
     .digest('base64url')
 }

@@ -2,7 +2,7 @@
 // signed private URLs, active-type hardening, and RGPD prefix erasure for Prunelle.
 
 import type { RequestContext } from 'prunelle/server'
-import type { FileInput, FileMetadata, Files, FilesOptions, FileStore, PutFileOptions, StoredFile, TtlInput } from './types'
+import type { FileInput, FileMetadata, Files, FilesOptions, FileStore, OpenedFile, PutFileOptions, StoredFile, TtlInput } from './types'
 import { createHash, randomBytes } from 'node:crypto'
 import { definePlugin } from 'prunelle/config'
 import { nodeEnv } from 'prunelle/server'
@@ -23,6 +23,7 @@ export type {
   FilesErrorCode,
   FilesOptions,
   FileStore,
+  OpenedFile,
   PutFileOptions,
   S3ClientLike,
   S3FileLike,
@@ -35,6 +36,8 @@ export type {
 const DEFAULT_MAX_SIZE = 10 * 1024 * 1024 // 10 MiB
 const MIN_PROD_SECRET_BYTES = 32
 const DEFAULT_PUBLIC_CACHE_CONTROL = 'public, max-age=31536000, immutable'
+// A public file under a key the app chose can be overwritten, so it is revalidated by ETag instead of held for a year.
+const REVALIDATE_PUBLIC_CACHE_CONTROL = 'public, no-cache'
 const DEFAULT_PRIVATE_CACHE_CONTROL = 'private, no-store'
 
 // Types a browser would run script from if it rendered them inline, PDF included through its viewer's JavaScript.
@@ -150,25 +153,31 @@ function readServerMaxBodySize(config: Readonly<Record<string, unknown>> | undef
   return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : undefined
 }
 
-function buildServeResponse(
+/** The store's one lookup for serving: `open()` when it has one, else `get()` whose bytes are already in hand. */
+async function lookup(store: FileStore, key: string): Promise<OpenedFile | undefined> {
+  if (store.open !== undefined)
+    return await store.open(key)
+  const file = await store.get(key)
+  return file === undefined ? undefined : { meta: file, body: () => file.bytes }
+}
+
+async function buildServeResponse(
   ctx: RequestContext,
   key: string,
-  file: StoredFile,
-  isSignedRequest: boolean,
-  publicCacheControl: string,
-  privateCacheControl: string,
-): Response {
-  const quotedEtag = formatEtag(file.etag)
-  const cacheControl = isSignedRequest || !file.public ? privateCacheControl : publicCacheControl
+  opened: OpenedFile,
+  cacheControl: string,
+): Promise<Response> {
+  const { meta } = opened
+  const quotedEtag = formatEtag(meta.etag)
   const headers = new Headers({
-    'content-type': file.contentType,
-    'content-length': String(file.size),
+    'content-type': meta.contentType,
+    'content-length': String(meta.size),
     'etag': quotedEtag,
     'cache-control': cacheControl,
     'x-content-type-options': 'nosniff',
   })
 
-  if (ACTIVE_CONTENT_TYPES.has(file.contentType.toLowerCase())) {
+  if (ACTIVE_CONTENT_TYPES.has(meta.contentType.toLowerCase())) {
     headers.set('content-disposition', formatAttachmentDisposition(key))
     headers.set('content-security-policy', "default-src 'none'; sandbox")
   }
@@ -176,7 +185,8 @@ function buildServeResponse(
   if (etagMatches(ctx.request.headers.get('if-none-match'), quotedEtag))
     return new Response(null, { status: 304, headers })
 
-  return new Response(new Uint8Array(file.bytes), { status: 200, headers })
+  const body = await opened.body()
+  return new Response(body instanceof Uint8Array ? new Uint8Array(body) : body, { status: 200, headers })
 }
 
 function createSecretResolver(explicitSecret: string | undefined): {
@@ -215,7 +225,8 @@ function createSecretResolver(explicitSecret: string | undefined): {
 
 interface ServeRouteDeps {
   store: FileStore
-  publicCacheControl: string
+  /** Set when the app chose one `Cache-Control` for every public file. */
+  publicCacheControl: string | undefined
   privateCacheControl: string
   verifySignedUrl: (key: string, exp: string | number | null | undefined, sig: string | null | undefined) => boolean
 }
@@ -234,33 +245,25 @@ function createServeHandler(deps: ServeRouteDeps): (ctx: RequestContext) => Prom
       return new Response('Invalid file key', { status: 400, headers: { 'cache-control': 'no-store' } })
     }
 
-    const meta = await deps.store.stat(key)
-    if (meta === undefined)
-      return new Response('Not Found', { status: 404, headers: { 'cache-control': 'no-store' } })
-
     const expParam = ctx.url.searchParams.get('exp')
     const sigParam = ctx.url.searchParams.get('sig')
     const isSignedRequest = expParam !== null || sigParam !== null
+    const signatureValid = isSignedRequest && deps.verifySignedUrl(key, expParam, sigParam)
 
-    if (!meta.public && !deps.verifySignedUrl(key, expParam, sigParam))
-      return new Response('Forbidden', { status: 403, headers: { 'cache-control': deps.privateCacheControl } })
+    const opened = await lookup(deps.store, key)
+    // Without a valid signature a missing key and a private one answer alike, so a probe learns nothing about which keys exist.
+    if (opened === undefined)
+      return signatureValid ? new Response('Not Found', { status: 404, headers: { 'cache-control': 'no-store' } }) : forbidden(deps)
+    if (!opened.meta.public && !signatureValid)
+      return forbidden(deps)
 
-    const quotedEtag = formatEtag(meta.etag)
-    if (etagMatches(ctx.request.headers.get('if-none-match'), quotedEtag)) {
-      const headers = new Headers({
-        'etag': quotedEtag,
-        'cache-control': isSignedRequest || !meta.public ? deps.privateCacheControl : deps.publicCacheControl,
-        'x-content-type-options': 'nosniff',
-      })
-      return new Response(null, { status: 304, headers })
-    }
-
-    const file = await deps.store.get(key)
-    if (file === undefined)
-      return new Response('Not Found', { status: 404, headers: { 'cache-control': 'no-store' } })
-
-    return buildServeResponse(ctx, key, file, isSignedRequest, deps.publicCacheControl, deps.privateCacheControl)
+    const publicCache = deps.publicCacheControl ?? (opened.meta.immutable === true ? DEFAULT_PUBLIC_CACHE_CONTROL : REVALIDATE_PUBLIC_CACHE_CONTROL)
+    return await buildServeResponse(ctx, key, opened, isSignedRequest || !opened.meta.public ? deps.privateCacheControl : publicCache)
   }
+}
+
+function forbidden(deps: ServeRouteDeps): Response {
+  return new Response('Forbidden', { status: 403, headers: { 'cache-control': deps.privateCacheControl } })
 }
 
 /**
@@ -273,7 +276,7 @@ export function createFiles(options: FilesOptions = {}): Files {
   const basePath = normalizeBasePath(options.basePath)
   const defaultAllow = options.allow ?? DEFAULT_ALLOWED_MIMES
   const defaultPublic = options.defaultPublic ?? false
-  const publicCacheControl = options.publicCacheControl ?? DEFAULT_PUBLIC_CACHE_CONTROL
+  const publicCacheControl = options.publicCacheControl
   const privateCacheControl = options.privateCacheControl ?? DEFAULT_PRIVATE_CACHE_CONTROL
   const allowMemoryInProd = options.allowMemoryInProd === true
   const now = options.now ?? (() => Date.now())
@@ -367,6 +370,7 @@ export function createFiles(options: FilesOptions = {}): Files {
         etag,
         public: isPublic,
         updatedAt: now(),
+        immutable: putOpts.key === undefined,
       })
 
       return key

@@ -43,7 +43,7 @@ export default defineConfig({
 | `maxSize` | `maxRequestBodySize` or `10 MiB` | Default upload size cap in bytes; exceeded uploads throw `FilesError('FILE_TOO_LARGE', ..., 413)`. |
 | `allow` | `['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif', 'application/pdf']` | Allowed detected MIME types or wildcards (`'image/*'`, `'*/*'`). |
 | `defaultPublic` | `false` | Default visibility when `put()` omits `public` (**private by default**). |
-| `publicCacheControl` | `'public, max-age=31536000, immutable'` | `Cache-Control` header sent on public file responses. |
+| `publicCacheControl` | `'public, max-age=31536000, immutable'` for a generated key, `'public, no-cache'` for a key you chose | `Cache-Control` header sent on public file responses. Set it and it applies to every public file. |
 | `privateCacheControl` | `'private, no-store'` | `Cache-Control` header sent on signed private file responses. |
 
 <Callout title="Server runtime required" tone="note">
@@ -101,8 +101,8 @@ Read and inspect stored objects programmatically with `await files.get(key)`, `a
 
 Files are private by default (`defaultPublic: false`):
 
-- **`files.url(key)`**: Returns `/files/<encodedKey>`. Public files serve directly; requesting a private file without a valid signature returns `403`.
-- **`files.signedUrl(key, ttl)`**: Returns `/files/<encodedKey>?exp=<unix>&sig=<hmac>`, accepting seconds or duration strings (`'30s'`, `'10m'`, `'1h'`, `'7d'`). Signatures are verified in constant time; missing, tampered, or expired links return `403`:
+- **`files.url(key)`**: Returns `/files/<encodedKey>`. Public files serve directly; requesting a private file without a valid signature returns `403`, and so does a key that does not exist, so an anonymous visitor cannot tell the two apart. A valid signature on a missing key gets the `404`.
+- **`files.signedUrl(key, ttl)`**: Returns `/files/<encodedKey>?exp=<unix>&sig=<hmac>`, accepting seconds or duration strings (`'30s'`, `'10m'`, `'1h'`, `'7d'`). The signature is an HMAC-SHA256 under a key derived from your secret for file URLs alone (`deriveKey('files-url')`), so the same secret signing something else can never forge one. Signatures are verified in constant time; missing, tampered, or expired links return `403`. A link minted by an earlier version stops working after the upgrade: mint it again, they are short-lived:
 
 ```ts
 const downloadUrl = files.signedUrl(key, '15m')
@@ -112,7 +112,8 @@ The mounted `GET ${basePath}/*key` handler automatically sets:
 
 - `Content-Type` from the sniffed MIME type and `X-Content-Type-Options: nosniff`
 - `ETag` and conditional `If-None-Match` (`304 Not Modified`)
-- `Cache-Control` (`private, no-store` for private/signed responses; immutable public cache for public files)
+- `Cache-Control` (`private, no-store` for private/signed responses; for public files, immutable for a year under a key `put()` generated, and `public, no-cache` (revalidated by ETag) under a key you passed, since you may overwrite it)
+- One store lookup per request, with the body streamed from `diskFiles()` and `s3Files()` rather than read into memory. A custom `FileStore` may add `open(key)` for the same; without it the server calls `get()` once.
 - **Active-content hardening**: `Content-Disposition: attachment` and `Content-Security-Policy: default-src 'none'; sandbox` whenever serving active formats (`application/pdf`, `image/svg+xml`, `text/html`, `application/xhtml+xml`, `text/xml`, `application/xml`) so uploaded PDFs, SVGs or HTML files can never execute scripts on your origin. `diskFiles()` writes each object and its metadata with mode `0600`, so other users of the machine cannot read them.
 
 ## RGPD erasure (`delete()` & `deleteWhere()`)
@@ -124,4 +125,4 @@ await files.delete(singleKey)                  // Idempotent single-file delete
 await files.deleteWhere(`users/${user.id}`)    // Segment-boundary prefix erasure
 ```
 
-`deleteWhere(prefix)` matches on path-segment boundaries only, so deleting `'users/42'` never touches `'users/420'`.
+`deleteWhere(prefix)` matches on path-segment boundaries only, so deleting `'users/42'` never touches `'users/420'`. It also removes an object whose metadata never got written (a crash between the two writes), which `list()` cannot show. A `put()` whose metadata write fails removes the object it just stored.

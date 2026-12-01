@@ -20,7 +20,7 @@
 - `maxSize`: default upload size limit in bytes (falls back to `PrunelleConfig.maxRequestBodySize`, then 10 MiB). Throws `FilesError('FILE_TOO_LARGE', ..., 413)` when exceeded.
 - `allow`: allowed detected MIME types or wildcards (`'image/*'`, `'*/*'`). Default: `['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif', 'application/pdf']`.
 - `defaultPublic`: default visibility when `put()` omits `public` (default `false` — private by default).
-- `publicCacheControl` (default `'public, max-age=31536000, immutable'`) and `privateCacheControl` (default `'private, no-store'`).
+- `publicCacheControl` (default `'public, max-age=31536000, immutable'` for a key `put()` generated, `'public, no-cache'` for a key you passed; setting it applies to every public file) and `privateCacheControl` (default `'private, no-store'`).
 - Refuses `prunelle build --static` with a clear error because uploads, signed private URLs, and deletions require a running server.
 
 ## Stores
@@ -33,14 +33,15 @@
 
 - `await files.put(input, { prefix?, key?, filename?, public?, maxSize?, allow?, allowEmpty? })`: accepts `File | Blob | Uint8Array | ArrayBuffer`, sniffs real MIME from magic bytes (PNG, JPEG, GIF, WebP, AVIF, PDF, ZIP, GZIP, MP4, WebM, MP3, OGG, WAV, ICO, SVG, HTML/XML, plain UTF-8 text), refuses 0-byte files (`400`) unless `allowEmpty: true`, refuses oversized (`413`) and disallowed/unrecognized MIME (`415`), and returns the normalized `key`.
 - `await files.get(key)` / `await files.stat(key)` / `await files.list(prefix?)`.
-- `files.url(key)` -> `/files/<encodedKey>` (serves public files directly; private files return `403`).
-- `files.signedUrl(key, ttl)` -> `/files/<encodedKey>?exp=<unix>&sig=<hmac>` (`ttl`: seconds or `'30s'` / `'10m'` / `'1h'` / `'7d'`). Verified in constant time; missing, tampered, or expired signatures return `403`.
-- `await files.delete(key)` (idempotent) and `await files.deleteWhere(prefix)` (RGPD erasure on segment boundaries, e.g. `'users/42'` never touches `'users/420'`).
+- `files.url(key)` -> `/files/<encodedKey>` (serves public files directly; private files and missing keys both return `403` unsigned, so a probe cannot tell them apart; a valid signature on a missing key returns `404`).
+- `files.signedUrl(key, ttl)` -> `/files/<encodedKey>?exp=<unix>&sig=<hmac>` (`ttl`: seconds or `'30s'` / `'10m'` / `'1h'` / `'7d'`). HMAC-SHA256 under `deriveKey('files-url', secret)` (from `prunelle/server`), verified in constant time; missing, tampered, or expired signatures return `403`. Links minted before this change no longer verify: mint them again.
+- `await files.delete(key)` (idempotent) and `await files.deleteWhere(prefix)` (RGPD erasure on segment boundaries, e.g. `'users/42'` never touches `'users/420'`; also removes an object whose metadata is missing, and a failed `put()` removes its own object).
 - Path traversal & key limits: `../`, `..\`, leading `/`, NUL/control chars, backslashes, `.` / `..`, segments over 240 UTF-8 bytes, and single- or multi-encoded `%2e%2e`, `%252e%252e`, `%2f`, `%5c`, `%00` are rejected everywhere; conflicting file/prefix keys (e.g. `col` and `col/b`, or `m` and `m.json/x`) fail with `FilesError('INVALID_KEY', ..., 409)` on both `memoryFiles` and `diskFiles`.
 
 ## HTTP Serving (`GET ${basePath}/*key`)
 
-- Sets `Content-Type` (from sniffed MIME), `X-Content-Type-Options: nosniff`, `ETag` + `If-None-Match` (`304`), and `Cache-Control` (`private, no-store` for signed/private responses; immutable public cache for public files).
+- Sets `Content-Type` (from sniffed MIME), `X-Content-Type-Options: nosniff`, `ETag` + `If-None-Match` (`304`), and `Cache-Control` (`private, no-store` for signed/private responses; public files: immutable for a generated key, `public, no-cache` for an explicit one).
+- One store lookup per request, body streamed. `FileStore.open?(key)` returns `{ meta, body() }` (`body()` a stream or bytes, called only on a 200); a store without it is read once through `get()`. `FileMetadata.immutable` marks generated keys.
 - Forces `Content-Disposition: attachment` and `Content-Security-Policy: default-src 'none'; sandbox` for active types (`application/pdf`, `image/svg+xml`, `text/html`, `application/xhtml+xml`, `text/xml`, `application/xml`).
 
 ## Snippet

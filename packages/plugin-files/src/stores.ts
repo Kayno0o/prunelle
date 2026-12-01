@@ -1,7 +1,7 @@
 // Storage backends for `@prunellejs/files`: `memoryFiles`, `diskFiles`, and `s3Files` (built on Bun's native S3Client).
 
 import type { S3Options } from 'bun'
-import type { FileMetadata, FilePutRecord, FileStore, S3ClientLike, S3FilesOptions, StoredFile } from './types'
+import type { FileMetadata, FilePutRecord, FileStore, OpenedFile, S3ClientLike, S3FilesOptions, StoredFile } from './types'
 import { randomBytes } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -9,15 +9,6 @@ import { S3Client } from 'bun'
 import { isInside } from 'prunelle/config'
 import { keyMatchesPrefix, keysConflict, normalizeFileKey, normalizeFilePrefix } from './keys'
 import { FilesError } from './types'
-
-interface SerializedMeta {
-  key: string
-  contentType: string
-  size: number
-  etag: string
-  public: boolean
-  updatedAt: number
-}
 
 function toMeta(record: FileMetadata): FileMetadata {
   return {
@@ -27,7 +18,12 @@ function toMeta(record: FileMetadata): FileMetadata {
     etag: record.etag,
     public: record.public,
     updatedAt: record.updatedAt,
+    ...(record.immutable === true ? { immutable: true } : {}),
   }
+}
+
+function serializeMeta(record: FilePutRecord): string {
+  return JSON.stringify(toMeta({ ...record, size: record.bytes.byteLength }))
 }
 
 function parseMetaJson(raw: string): FileMetadata | undefined {
@@ -51,14 +47,15 @@ function parseMetaJson(raw: string): FileMetadata | undefined {
   ) {
     return undefined
   }
-  return {
+  return toMeta({
     key: obj.key,
     contentType: obj.contentType,
     size: obj.size,
     etag: obj.etag,
     public: obj.public,
     updatedAt: obj.updatedAt,
-  }
+    immutable: obj.immutable === true,
+  })
 }
 
 function isEnoent(error: unknown): boolean {
@@ -111,15 +108,7 @@ export function memoryFiles(): FileStore {
           throw new FilesError('INVALID_KEY', `@prunellejs/files: key "${key}" conflicts with existing key "${existing}".`, 409)
       }
       const bytes = new Uint8Array(record.bytes)
-      entries.set(key, {
-        key,
-        bytes,
-        contentType: record.contentType,
-        size: bytes.byteLength,
-        etag: record.etag,
-        public: record.public,
-        updatedAt: record.updatedAt,
-      })
+      entries.set(key, { ...toMeta({ ...record, key, size: bytes.byteLength }), bytes })
     },
     get(key: string): StoredFile | undefined {
       const norm = normalizeFileKey(key)
@@ -127,6 +116,10 @@ export function memoryFiles(): FileStore {
       if (found === undefined)
         return undefined
       return { ...found, bytes: new Uint8Array(found.bytes) }
+    },
+    open(key: string): OpenedFile | undefined {
+      const found = entries.get(normalizeFileKey(key))
+      return found === undefined ? undefined : { meta: toMeta(found), body: () => found.bytes }
     },
     stat(key: string): FileMetadata | undefined {
       const norm = normalizeFileKey(key)
@@ -301,6 +294,21 @@ function collectDiskMeta(dir: string, realMetaRoot: string, normalizedPrefix: st
   }
 }
 
+function collectDiskObjectKeys(root: string, dir: string, normalizedPrefix: string, out: Set<string>): void {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isSymbolicLink())
+      continue
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      collectDiskObjectKeys(root, full, normalizedPrefix, out)
+      continue
+    }
+    const key = full.slice(root.length + 1).split(/[/\\]/).join('/')
+    if (entry.isFile() && keyMatchesPrefix(key, normalizedPrefix))
+      out.add(key)
+  }
+}
+
 /**
  * Local disk storage under `dir`.
  * Stores objects under `<dir>/objects/<key>` and metadata under `<dir>/meta/<key>.json` so metadata
@@ -354,16 +362,8 @@ export function diskFiles(dir: string): FileStore {
 
       const existedBefore = isRegularFile(objectPath)
       writeFileAtomic(tmpDir, objectPath, record.bytes)
-      const serialized: SerializedMeta = {
-        key,
-        contentType: record.contentType,
-        size: record.bytes.byteLength,
-        etag: record.etag,
-        public: record.public,
-        updatedAt: record.updatedAt,
-      }
       try {
-        writeFileAtomic(tmpDir, metaPath, JSON.stringify(serialized))
+        writeFileAtomic(tmpDir, metaPath, serializeMeta({ ...record, key }))
       }
       catch (error) {
         if (!existedBefore) {
@@ -389,6 +389,25 @@ export function diskFiles(dir: string): FileStore {
         throw error
       }
     },
+    open(key: string): OpenedFile | undefined {
+      const norm = normalizeFileKey(key)
+      const meta = readDiskMeta(norm)
+      if (meta === undefined)
+        return undefined
+      const objectPath = resolveDiskPath(objectsDir, norm)
+      let info
+      try {
+        info = lstatSync(objectPath)
+      }
+      catch (error) {
+        if (isMissingOrDir(error))
+          return undefined
+        throw error
+      }
+      if (!info.isFile())
+        return undefined
+      return { meta: { ...meta, size: info.size }, body: () => Bun.file(objectPath).stream() }
+    },
     stat(key: string): FileMetadata | undefined {
       const norm = normalizeFileKey(key)
       const meta = readDiskMeta(norm)
@@ -412,14 +431,19 @@ export function diskFiles(dir: string): FileStore {
     },
     deleteWhere(prefix: string): number {
       const norm = normalizeFilePrefix(prefix, { allowEmpty: false })
-      if (!existsSync(metaDir))
-        return 0
-      const realMetaRoot = realpathSync(metaDir)
-      const matching: FileMetadata[] = []
-      collectDiskMeta(metaDir, realMetaRoot, norm, matching)
+      // An object whose metadata never landed (a crash between the two writes) has no meta file to find it by, so the objects are walked too.
+      const keys = new Set<string>()
+      if (existsSync(metaDir)) {
+        const matching: FileMetadata[] = []
+        collectDiskMeta(metaDir, realpathSync(metaDir), norm, matching)
+        for (const meta of matching)
+          keys.add(meta.key)
+      }
+      if (existsSync(objectsDir))
+        collectDiskObjectKeys(objectsDir, objectsDir, norm, keys)
       let removed = 0
-      for (let i = 0; i < matching.length; i++) {
-        if (removeOne(matching[i]!.key))
+      for (const key of keys) {
+        if (removeOne(key))
           removed++
       }
       return removed
@@ -458,11 +482,8 @@ export function s3Files(options: S3FilesOptions = {}): FileStore {
   const metaKey = (normKey: string): string => `${basePrefix}meta/${normKey}.json`
 
   const readS3Meta = async (normKey: string): Promise<FileMetadata | undefined> => {
-    const file = client.file(metaKey(normKey))
-    if (!(await file.exists()))
-      return undefined
     try {
-      return parseMetaJson(await file.text())
+      return parseMetaJson(await client.file(metaKey(normKey)).text())
     }
     catch (error) {
       if (isS3NotFound(error))
@@ -471,25 +492,32 @@ export function s3Files(options: S3FilesOptions = {}): FileStore {
     }
   }
 
-  const listS3Meta = async (normPrefix: string): Promise<FileMetadata[]> => {
-    const metaBase = `${basePrefix}meta/`
-    const searchPrefix = normPrefix.length > 0 ? `${metaBase}${normPrefix}` : metaBase
-    const metaPaths: string[] = []
+  const listS3Paths = async (searchPrefix: string): Promise<string[]> => {
+    const paths: string[] = []
     let continuationToken: string | undefined
-
     for (;;) {
       const input: { prefix?: string, continuationToken?: string } = { prefix: searchPrefix }
       if (continuationToken !== undefined)
         input.continuationToken = continuationToken
       const page = await client.list(input)
-      for (const item of page.contents ?? []) {
-        if (item.key.endsWith('.json'))
-          metaPaths.push(item.key)
-      }
+      for (const item of page.contents ?? [])
+        paths.push(item.key)
       if (page.isTruncated !== true || page.nextContinuationToken === undefined)
-        break
+        return paths
       continuationToken = page.nextContinuationToken
     }
+  }
+
+  // An object whose metadata never landed has no meta file to be found by, so deleteWhere lists the objects as well.
+  const listS3ObjectKeys = async (normPrefix: string): Promise<string[]> => {
+    const objectBase = `${basePrefix}objects/`
+    const paths = await listS3Paths(normPrefix.length > 0 ? `${objectBase}${normPrefix}` : objectBase)
+    return paths.map(path => path.slice(objectBase.length)).filter(key => keyMatchesPrefix(key, normPrefix))
+  }
+
+  const listS3Meta = async (normPrefix: string): Promise<FileMetadata[]> => {
+    const metaBase = `${basePrefix}meta/`
+    const metaPaths = (await listS3Paths(normPrefix.length > 0 ? `${metaBase}${normPrefix}` : metaBase)).filter(path => path.endsWith('.json'))
 
     const out: FileMetadata[] = []
     for (let i = 0; i < metaPaths.length; i++) {
@@ -527,16 +555,29 @@ export function s3Files(options: S3FilesOptions = {}): FileStore {
     kind: 's3',
     async put(record: FilePutRecord): Promise<void> {
       const key = normalizeFileKey(record.key)
+      const existedBefore = await client.file(objectKey(key)).exists()
       await client.file(objectKey(key), { type: record.contentType }).write(record.bytes, { type: record.contentType })
-      const serialized: SerializedMeta = {
-        key,
-        contentType: record.contentType,
-        size: record.bytes.byteLength,
-        etag: record.etag,
-        public: record.public,
-        updatedAt: record.updatedAt,
+      try {
+        await client.file(metaKey(key), { type: 'application/json' }).write(serializeMeta({ ...record, key }), { type: 'application/json' })
       }
-      await client.file(metaKey(key), { type: 'application/json' }).write(JSON.stringify(serialized), { type: 'application/json' })
+      catch (error) {
+        if (!existedBefore)
+          await client.delete(objectKey(key)).catch((cleanupError: unknown) => {
+            throw new AggregateError([error, cleanupError], `@prunellejs/files: the metadata of "${key}" was not written and its object could not be removed, so it stays until deleteWhere erases it`)
+          })
+        throw error
+      }
+    },
+    async open(key: string): Promise<OpenedFile | undefined> {
+      const norm = normalizeFileKey(key)
+      const meta = await readS3Meta(norm)
+      if (meta === undefined)
+        return undefined
+      const file = client.file(objectKey(norm))
+      return {
+        meta,
+        body: () => file.stream !== undefined ? file.stream() : file.arrayBuffer().then(buffer => new Uint8Array(buffer)),
+      }
     },
     async get(key: string): Promise<StoredFile | undefined> {
       const norm = normalizeFileKey(key)
@@ -570,10 +611,13 @@ export function s3Files(options: S3FilesOptions = {}): FileStore {
       return await listS3Meta(normalizeFilePrefix(prefix, { allowEmpty: true }))
     },
     async deleteWhere(prefix: string): Promise<number> {
-      const items = await listS3Meta(normalizeFilePrefix(prefix, { allowEmpty: false }))
+      const norm = normalizeFilePrefix(prefix, { allowEmpty: false })
+      const keys = new Set((await listS3Meta(norm)).map(meta => meta.key))
+      for (const key of await listS3ObjectKeys(norm))
+        keys.add(key)
       let removed = 0
-      for (let i = 0; i < items.length; i++) {
-        if (await deleteS3Pair(items[i]!.key))
+      for (const key of keys) {
+        if (await deleteS3Pair(key))
           removed++
       }
       return removed

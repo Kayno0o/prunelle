@@ -20,9 +20,8 @@ export function appSecret(): { secret: string, ephemeral: boolean } {
   return { secret, ephemeral: true }
 }
 
-/** A 32-byte key for `purpose` (`"form-timestamp"`, `"action-flash"`), HKDF-SHA256 (RFC 5869) of the app secret with `"prunelle"` as salt and the purpose as `info`. */
-export function deriveKey(purpose: string): Buffer {
-  const { secret } = appSecret()
+/** A 32-byte key for `purpose` (`"form-timestamp"`, `"action-flash"`), HKDF-SHA256 (RFC 5869) of the app secret (or of `secret`, for a plugin with a secret of its own) with `"prunelle"` as salt and the purpose as `info`. */
+export function deriveKey(purpose: string, secret: string = appSecret().secret): Buffer {
   const id = `${purpose}\0${secret}`
   let key = keyCache.get(id)
   if (key === undefined) {
