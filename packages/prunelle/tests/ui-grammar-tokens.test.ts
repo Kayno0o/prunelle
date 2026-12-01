@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium } from 'playwright-core'
@@ -15,6 +15,7 @@ import {
 } from '../../ui/src/plugin'
 import { createUiPartScanner } from '../../ui/src/styles/scan'
 import { build } from '../src/build/index'
+import { findChrome } from './helpers/chrome'
 
 const STYLES_DIR = join(import.meta.dir, '../../ui/src/styles')
 const THEMED_GRAMMARS = GRAMMAR_NAMES.filter(g => g !== 'bare')
@@ -240,8 +241,7 @@ describe('#32 @prunellejs/ui tokenized grammars, single focus ring & per-compone
 })
 
 describe('#125 a browser without light-dark() paints the grammar\'s palette', () => {
-  const chromePath = [process.env.BUN_CHROME_PATH, chromium.executablePath(), '/usr/bin/chromium', '/usr/bin/google-chrome']
-    .find((p): p is string => typeof p === 'string' && p.length > 0 && existsSync(p)) ?? ''
+  const chromePath = findChrome() ?? ''
   const markup = '<button id="btn" data-ui="button" data-variant="solid" data-tone="accent">Save</button><p id="muted" style="color: var(--ui-muted); border: 1px solid var(--ui-line)">Note</p>'
   const paint = `(() => { const s = (id, p) => getComputedStyle(document.getElementById(id) ?? document.body)[p]; return [s('body', 'backgroundColor'), s('body', 'color'), s('btn', 'backgroundColor'), s('btn', 'color'), s('muted', 'color'), s('muted', 'borderTopColor')] })()`
 
@@ -334,8 +334,7 @@ describe('#125 a browser without light-dark() paints the grammar\'s palette', ()
 })
 
 describe('#110 Windows high contrast keeps every state @prunellejs/ui draws', () => {
-  const chromePath = [process.env.BUN_CHROME_PATH, chromium.executablePath(), '/usr/bin/chromium', '/usr/bin/google-chrome']
-    .find((p): p is string => typeof p === 'string' && p.length > 0 && existsSync(p)) ?? ''
+  const chromePath = findChrome() ?? ''
   const markup = `
     <div data-ui="tabs"><div data-part="list" role="tablist"><button id="tab-on" data-part="trigger" role="tab" data-state="active">On</button><button id="tab-off" data-part="trigger" role="tab" data-state="inactive">Off</button></div></div>
     <div data-ui="select"><div data-part="listbox" role="listbox" style="position:static;display:grid"><div id="opt-on" data-part="option" role="option" data-highlighted="true">On</div><div id="opt-off" data-part="option" role="option">Off</div></div></div>

@@ -8,6 +8,7 @@ import { createDataTable } from '../../ui/src/behaviors'
 import { ejectGrammar, GRAMMAR_NAMES, grammarCssPath, ui } from '../../ui/src/plugin'
 import { build } from '../src/build/index'
 import { testApp } from '../src/test/index'
+import { findChrome } from './helpers/chrome'
 
 const UI_ENTRY = join(import.meta.dir, '../../ui/src/index.ts')
 const tempDirs: string[] = []
@@ -21,11 +22,6 @@ afterAll(() => {
   for (const d of tempDirs)
     rmSync(d, { recursive: true, force: true })
 })
-
-function findChrome(): string | undefined {
-  return [process.env.BUN_CHROME_PATH, chromium.executablePath(), '/usr/bin/chromium', '/usr/bin/google-chrome']
-    .find((p): p is string => typeof p === 'string' && p.length > 0 && existsSync(p))
-}
 
 const isOpen = (page: Page, selector: string): Promise<boolean> => page.locator(selector).evaluate(el => (el as HTMLDialogElement).open)
 

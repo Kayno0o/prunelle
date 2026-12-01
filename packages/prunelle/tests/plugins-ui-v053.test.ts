@@ -1,6 +1,6 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { afterAll, describe, expect, it } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium } from 'playwright-core'
@@ -14,6 +14,7 @@ import { build } from '../src/build/index'
 import { root as createRoot, signal } from '../src/reactivity/index'
 import { action } from '../src/server/action'
 import { testApp } from '../src/test/index'
+import { findChrome } from './helpers/chrome'
 
 const UI_ENTRY = join(import.meta.dir, '../../ui/src/index.ts')
 const tempDirs: string[] = []
@@ -172,8 +173,7 @@ describe('Issue #70 — @prunellejs/spa navigation safety, fallback loading & sk
     expect(allJs).toContain('kuiFallback')
 
     // End-to-end Chromium verification: navigate from / (no Dialog) -> /modal (Dialog) with simulated missing command/closedBy under strict CSP
-    const chromePath = [process.env.BUN_CHROME_PATH, chromium.executablePath(), '/usr/bin/chromium', '/usr/bin/google-chrome']
-      .find((p): p is string => typeof p === 'string' && p.length > 0 && existsSync(p))
+    const chromePath = findChrome()
     if (chromePath === undefined)
       return
     const server = app.app.serve(0)

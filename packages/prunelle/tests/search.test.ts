@@ -33,6 +33,7 @@ import { matchesRoute } from '../../plugin-search/src/routes'
 import { build } from '../src/build/index'
 import { createServer } from '../src/server/index'
 import { testApp } from '../src/test/index'
+import { findChrome } from './helpers/chrome'
 
 const UI_ENTRY = join(import.meta.dir, '../../ui/src/index.ts')
 const SEARCH_CLIENT_ENTRY = join(import.meta.dir, '../../plugin-search/src/client.ts')
@@ -650,8 +651,7 @@ describe('#12 @prunellejs/search/client — lazy fetch, CommandPalette integrati
 })
 
 describe('#112 the standalone /search page is readable and labelled', () => {
-  const chromePath = [process.env.BUN_CHROME_PATH, chromium.executablePath(), '/usr/bin/chromium', '/usr/bin/google-chrome']
-    .find((p): p is string => typeof p === 'string' && p.length > 0 && existsSync(p)) ?? ''
+  const chromePath = findChrome() ?? ''
   const html = renderSearchPage({
     action: '/search',
     query: 'bun',

@@ -8,6 +8,7 @@ import { createRooms } from '../../plugin-live/src/index'
 import { build } from '../src/build/index'
 import { createServer } from '../src/server/index'
 import { testApp } from '../src/test/index'
+import { findChrome } from './helpers/chrome'
 
 const NOTICEBOARD_ROOT = join(import.meta.dir, '../../../examples/noticeboard')
 
@@ -109,12 +110,7 @@ describe('@prunellejs/live + full-stack examples/noticeboard (auth + mail + live
     const server = app.serve(0)
     const origin = `http://127.0.0.1:${server.port}`
 
-    const chromePath = [
-      process.env.BUN_CHROME_PATH,
-      chromium.executablePath(),
-      '/usr/bin/chromium',
-      '/usr/bin/google-chrome',
-    ].find((p): p is string => typeof p === 'string' && p.length > 0 && existsSync(p))
+    const chromePath = findChrome()
 
     if (chromePath === undefined) {
       server.stop(true)
