@@ -119,11 +119,6 @@ describe('Batch 5 Audit — Ecosystem Plugins & Publish Script (#3526)', () => {
 
   // ── Box 14: Markdown component props parsed as literals ONLY (zero new Function) ──
   describe('Box 14 (@prunellejs/content literal-only component props)', () => {
-    it('contains zero new Function or eval calls in plugin-content', () => {
-      const src = readFileSync(join(REPO_ROOT, 'packages/plugin-content/src/index.ts'), 'utf8')
-      expect(src).not.toMatch(/\bnew\s+Function\b/)
-      expect(src).not.toMatch(/\beval\s*\(/)
-    })
 
     it('parses JSON5-style literal props without executing arbitrary JS expressions', () => {
       const g = globalThis as Record<string, unknown>

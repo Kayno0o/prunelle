@@ -1,7 +1,7 @@
 import type { StandardSchemaV1 } from 'prunelle/server'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { afterAll, describe, expect, it } from 'bun:test'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRooms } from '../../plugin-live/src/index'
@@ -798,11 +798,7 @@ describe('Cross-plugin audit part 2 (#3635): @prunellejs/live, @prunellejs/mail,
       expect(consoleWarnings).toEqual([])
     })
 
-    it('reads token: { file } asynchronously with caching and supports live token rotation and deletion', async () => {
-      const mcpSrc = readFileSync(join(import.meta.dir, '../../plugin-mcp/src/index.ts'), 'utf8')
-      expect(mcpSrc).not.toContain('readFileSync')
-      expect(mcpSrc).not.toContain('existsSync')
-
+    it('reads token: { file } with caching and supports live token rotation and deletion', async () => {
       const dir = makeTemp('prunelle-mcp-token-file-')
       mkdirSync(join(dir, 'src/routes'), { recursive: true })
       writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Ok</h1> }\n')

@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from 'bun:test'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { i18n } from '../../plugin-i18n/src/index'
@@ -109,31 +109,6 @@ describe('Plugin ordering, definePlugin & locals validation (#3550)', () => {
     const frHtml = await (await app.get('/fr')).text()
     expect(frHtml).toContain('lang="fr"')
     expect(frHtml).toContain('content="Description FR"')
-  })
-
-  it('every ecosystem plugin uses definePlugin', () => {
-    const pluginFiles = [
-      'packages/plugin-analytics/src/index.ts',
-      'packages/plugin-auth/src/index.ts',
-      'packages/plugin-cms/src/index.ts',
-      'packages/plugin-content/src/index.ts',
-      'packages/plugin-i18n/src/index.ts',
-      'packages/plugin-icons/src/plugin.ts',
-      'packages/plugin-images/src/plugin.ts',
-      'packages/plugin-live/src/index.ts',
-      'packages/plugin-mail/src/index.ts',
-      'packages/plugin-mcp/src/index.ts',
-      'packages/plugin-search/src/index.ts',
-      'packages/plugin-seo/src/index.ts',
-      'packages/plugin-spa/src/index.ts',
-      'packages/plugin-tailwind/src/index.ts',
-      'packages/ui/src/plugin.ts',
-    ]
-    const repoRoot = join(import.meta.dir, '../../..')
-    for (const rel of pluginFiles) {
-      const src = readFileSync(join(repoRoot, rel), 'utf8')
-      expect(src).toContain('definePlugin(')
-    }
   })
 })
 

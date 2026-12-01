@@ -43,8 +43,10 @@ describe('PRUNELLE_DEV', () => {
   it('is not read when the caller says whether it runs in dev', async () => {
     process.env.NODE_ENV = 'production'
     process.env.PRUNELLE_DEV = '1'
-    const app = await createServerFromEmbedded({ ...emptyApp, dev: false })
-    await app.dispose?.()
+    // The same env that makes the previous test refuse to start is ignored once the caller passes dev: false.
+    const started = createServerFromEmbedded({ ...emptyApp, dev: false })
+    await expect(started).resolves.toHaveProperty('handle')
+    await (await started).dispose?.()
   })
 })
 

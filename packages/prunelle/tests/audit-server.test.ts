@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from 'bun:test'
+import { afterAll, describe, expect, it, spyOn } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -376,11 +376,29 @@ describe('Audit #3526 Batch 1 — Server, Security, Compression, CLI & Dev', () 
       expect(await timeoutsFor('/quick')).toEqual([])
     })
 
-    it('uses finite idleTimeout (no idleTimeout: 0) on Bun.serve while allowing streaming Suspense/SSE', async () => {
-      const serverSrc = await Bun.file(join(import.meta.dir, '../src/server/index.ts')).text()
-      const devSrc = await Bun.file(join(import.meta.dir, '../src/dev/index.ts')).text()
-      expect(serverSrc).not.toContain('idleTimeout: 0')
-      expect(devSrc).not.toContain('idleTimeout: 0')
+    it('starts the production and dev servers with a finite idleTimeout, so an idle socket is closed (#318)', async () => {
+      const dir = makeTemp('prunelle-idle-timeout-serve-')
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <p>home</p> }\n')
+      await build({ root: dir })
+      const timeouts: Array<number | undefined> = []
+      const realServe = Bun.serve.bind(Bun)
+      const serve = spyOn(Bun, 'serve').mockImplementation(((options: Parameters<typeof Bun.serve>[0] & { idleTimeout?: number }) => {
+        timeouts.push(options.idleTimeout)
+        return realServe(options)
+      }) as typeof Bun.serve)
+      try {
+        const app = await createServer({ root: dir })
+        app.serve(0).stop(true)
+        const dev = await devServer({ root: dir, port: 0 })
+        dev.stop()
+      }
+      finally {
+        serve.mockRestore()
+      }
+      expect(timeouts.length).toBeGreaterThanOrEqual(2)
+      for (const seconds of timeouts)
+        expect(seconds).toBeGreaterThan(0)
     })
   })
 
