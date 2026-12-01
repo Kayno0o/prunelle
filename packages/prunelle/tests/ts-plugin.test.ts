@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeAll, describe, expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import ts from 'typescript'
+import { buildTsPlugin, TS_PLUGIN_FILE } from '../../../scripts/build-ts-plugin'
 import { checkProject, diagnosticData } from '../src/cli/check'
 import init, { PRUNELLE_CODE, PRUNELLE_DIAG_SOURCE } from '../src/ts-plugin/index'
 
@@ -436,23 +437,29 @@ describe('ts-plugin quick fixes', () => {
 })
 
 describe('ts-plugin Node.js tsserver compatibility', () => {
+  // Rebuilt from the sources, as `scripts/publish-packages.sh` does before a publish; in place, so Node resolves its externals.
+  beforeAll(() => buildTsPlugin())
+
   test('loads packages/prunelle/ts-plugin.cjs in real Node.js and serves diagnostics + quick fixes', () => {
-    const pluginPath = resolve(import.meta.dir, '../ts-plugin.cjs')
+    const pluginPath = TS_PLUGIN_FILE
     const script = `
       const ts = require('typescript');
       const init = require(${JSON.stringify(pluginPath)});
       if (typeof init !== 'function') throw new Error('expected callable CJS factory, got ' + typeof init);
       const file = '/app/src/Counter.tsx';
       const code = "import { signal } from 'prunelle'\\nexport default function Counter() {\\n  const n = signal(0)\\n  return <button onclick={() => n.value++}>{n}</button>\\n}\\n";
+      const slotFile = '/app/src/Card.tsx';
+      const slotCode = "export default function Card() {\\n  return <div><slot /></div>\\n}\\n";
+      const sources = { [file]: code, [slotFile]: slotCode };
       const host = {
-        getScriptFileNames: () => [file],
+        getScriptFileNames: () => Object.keys(sources),
         getScriptVersion: () => '1',
-        getScriptSnapshot: f => f === file ? ts.ScriptSnapshot.fromString(code) : undefined,
+        getScriptSnapshot: f => f in sources ? ts.ScriptSnapshot.fromString(sources[f]) : undefined,
         getCurrentDirectory: () => '/app',
         getCompilationSettings: () => ({ target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.Preserve }),
         getDefaultLibFileName: opts => ts.getDefaultLibFilePath(opts),
-        fileExists: f => f === file,
-        readFile: f => f === file ? code : undefined,
+        fileExists: f => f in sources,
+        readFile: f => sources[f],
       };
       const base = ts.createLanguageService(host, ts.createDocumentRegistry());
       const ls = init({ typescript: ts }).create({
@@ -467,8 +474,10 @@ describe('ts-plugin Node.js tsserver compatibility', () => {
       if (!bare || !lower) throw new Error('missing diagnostics: ' + JSON.stringify(diags.map(d => d.messageText)));
       const bareFixes = ls.getCodeFixesAtPosition(file, bare.start, bare.start + bare.length, [bare.code], {}, {});
       const lowerFixes = ls.getCodeFixesAtPosition(file, lower.start, lower.start + lower.length, [lower.code], {}, {});
+      const slotDiags = ls.getSemanticDiagnostics(slotFile).filter(d => d.source === 'prunelle');
       console.log(JSON.stringify({
         diagCount: diags.length,
+        slot: slotDiags.map(d => String(d.messageText)),
         bareFix: bareFixes[0]?.changes[0]?.textChanges[0],
         lowerFix: lowerFixes[0]?.changes[0]?.textChanges[0],
       }));
@@ -478,11 +487,14 @@ describe('ts-plugin Node.js tsserver compatibility', () => {
       throw new Error(`node exited with ${proc.exitCode}:\n${proc.stderr.toString()}`)
     const out = JSON.parse(proc.stdout.toString().trim()) as {
       diagCount: number
+      slot: string[]
       bareFix?: { newText: string }
       lowerFix?: { newText: string }
     }
     expect(out.diagCount).toBe(2)
     expect(out.bareFix?.newText).toBe('n.value')
     expect(out.lowerFix?.newText).toBe('onClick')
+    // A mistake added after the bundle was last committed by hand, which the editor missed (#312).
+    expect(out.slot).toEqual([expect.stringContaining('prunelle has no slots')])
   })
 })
