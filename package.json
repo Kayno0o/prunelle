@@ -6,10 +6,11 @@
   ],
   "scripts": {
     "prepare": "git config core.hooksPath .githooks 2>/dev/null || true",
-    "check": "bun check && bun run check:size && bun run check:guardrails && bun run check:dup",
+    "check": "bun check && bun run check:size && bun run check:guardrails && bun run check:ratchets && bun run check:dup",
     "check:size": "bun scripts/size-check.ts",
     "check:guardrails": "bun scripts/guardrails-check.ts",
     "check:dup": "bun scripts/dup-check.ts",
+    "check:ratchets": "bun scripts/ratchet-check.ts",
     "build:ts-plugin": "bun scripts/build-ts-plugin.ts",
     "test": "bun test packages/prunelle/tests",
     "bench": "bun bench-app/bench.ts",

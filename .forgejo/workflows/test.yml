@@ -58,6 +58,16 @@ jobs:
       - name: Verify (typecheck, tests & bench-app)
         run: bun run verify
 
+      # The checkout holds one commit, so the ratchets are compared with the commit before the push, or the pull request's base.
+      - name: Ratchets no higher than before
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if echo "$BASE_SHA" | grep -qv "^0*$"; then
+            git fetch --depth=1 origin "$BASE_SHA"
+            bun scripts/ratchet-check.ts --base "$BASE_SHA"
+          fi
+
       - name: Build docs static site
         run: |
           cd docs
