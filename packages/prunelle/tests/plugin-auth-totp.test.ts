@@ -524,3 +524,24 @@ test('a signed auth cookie of another kind is refused as the pending 2FA cookie,
     auth.dispose()
   }
 })
+
+test('a recovery code cannot be checked against a leaked record without the app secret, and codes stored before still work (#313)', async () => {
+  const store = memoryAuthStore()
+  const auth = createAuth({ secret: 'recovery-313-secret-at-least-32-bytes-long!', store, requireEmailVerification: false, rateLimit: false })
+  try {
+    const user = await auth.createUser({ email: 'alice@example.com', password: 'strong-password-alice-123', emailVerified: true })
+    const { secret } = await auth.setupTotp(user.id)
+    const { recoveryCodes } = await auth.confirmTotp(user.id, generateTotpCode(secret))
+    const records = await store.listRecoveryCodes!(user.id)
+    const leakedCheck = (code: string) => records.some(r => r.codeHash === new Bun.CryptoHasher('sha256').update(`${r.salt}:${code.replace('-', '')}`).digest('hex'))
+    expect(recoveryCodes.some(leakedCheck)).toBe(false)
+    expect(await auth.verifyTotp(user.id, recoveryCodes[0]!)).toEqual({ valid: true, method: 'recovery' })
+
+    const legacySalt = 'legacysalt'
+    await store.setRecoveryCodes!(user.id, [{ id: 'legacy', userId: user.id, salt: legacySalt, codeHash: new Bun.CryptoHasher('sha256').update(`${legacySalt}:ABCD2345`).digest('hex'), createdAt: Date.now() }])
+    expect(await auth.verifyTotp(user.id, 'abcd-2345')).toEqual({ valid: true, method: 'recovery' })
+  }
+  finally {
+    auth.dispose()
+  }
+})

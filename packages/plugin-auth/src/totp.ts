@@ -117,7 +117,16 @@ function normalizeRecoveryCode(code: string): string {
   return code.replace(/[\s-]+/g, '').toUpperCase()
 }
 
-function generateRecoveryCodeBatch(userId: string): { plain: string[], records: RecoveryCodeRecord[] } {
+// A code has 40 bits, which a leaked salted SHA-256 gives up in hours: the hash is keyed with the app secret, so the database alone checks nothing. A salt without the prefix is a code stored before, hashed unkeyed.
+const KEYED_SALT_PREFIX = 'k1.'
+
+function recoveryCodeHash(secret: string, salt: string, normalized: string): string {
+  if (!salt.startsWith(KEYED_SALT_PREFIX))
+    return sha256Hex(`${salt}:${normalized}`)
+  return new Bun.CryptoHasher('sha256', `prunelle-auth-recovery:${secret}`).update(`${salt}:${normalized}`).digest('hex')
+}
+
+function generateRecoveryCodeBatch(userId: string, secret: string): { plain: string[], records: RecoveryCodeRecord[] } {
   const now = Date.now()
   const plain: string[] = []
   const records: RecoveryCodeRecord[] = []
@@ -128,12 +137,12 @@ function generateRecoveryCodeBatch(userId: string): { plain: string[], records: 
     for (let j = 0; j < 8; j++)
       raw += RECOVERY_ALPHABET[bytes[j]! & 31]!
     const formatted = `${raw.slice(0, 4)}-${raw.slice(4)}`
-    const salt = randomToken(16)
+    const salt = `${KEYED_SALT_PREFIX}${randomToken(16)}`
     plain.push(formatted)
     records.push({
       id: crypto.randomUUID(),
       userId,
-      codeHash: sha256Hex(`${salt}:${raw}`),
+      codeHash: recoveryCodeHash(secret, salt, raw),
       salt,
       createdAt: now,
     })
@@ -236,7 +245,7 @@ export function createTotpManager<TUser extends AuthUser = AuthUser>(deps: TotpM
       return false
     const records = await sessions.observeAsync(ts.listRecoveryCodes(userId))
     for (const rec of records) {
-      const candidate = sha256Hex(`${rec.salt}:${normalized}`)
+      const candidate = recoveryCodeHash(secret(), rec.salt, normalized)
       if (safeEqual(candidate, rec.codeHash)) {
         const consumed = await sessions.observeAsync(ts.consumeRecoveryCode(rec.id))
         if (consumed)
@@ -321,7 +330,7 @@ export function createTotpManager<TUser extends AuthUser = AuthUser>(deps: TotpM
       if (matchedStep === undefined)
         throw new Error('prunelle: invalid TOTP verification code')
 
-      const { plain, records } = generateRecoveryCodeBatch(userId)
+      const { plain, records } = generateRecoveryCodeBatch(userId, secret())
       await sessions.observeAsync(ts.setTotp({
         ...record,
         enabled: true,
@@ -351,7 +360,7 @@ export function createTotpManager<TUser extends AuthUser = AuthUser>(deps: TotpM
       const record = await sessions.observeAsync(ts.getTotp(userId))
       if (!record || !record.enabled)
         throw new Error('prunelle: TOTP is not enabled for this account')
-      const { plain, records } = generateRecoveryCodeBatch(userId)
+      const { plain, records } = generateRecoveryCodeBatch(userId, secret())
       await sessions.observeAsync(ts.setRecoveryCodes(userId, records))
       return plain
     },
