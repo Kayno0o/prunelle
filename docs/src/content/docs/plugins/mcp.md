@@ -1,11 +1,11 @@
 ---
 title: "@prunellejs/mcp"
-description: Zero-dependency MCP Streamable HTTP (2025-03-26) plugin exposing typed Prunelle server actions as bearer-authenticated AI agent tools.
+description: Zero-dependency MCP plugin (JSON-only subset of Streamable HTTP, 2025-03-26) exposing typed Prunelle server actions as bearer-authenticated AI agent tools.
 section: plugins
 order: 6
 ---
 
-`@prunellejs/mcp` exposes your existing Prunelle server `action()` handlers as **Model Context Protocol (MCP)** tools over Streamable HTTP (`2025-03-26`). Core stays free of MCP code — `@prunellejs/mcp` mounts strictly as an opt-in `PrunellePlugin` at `/mcp/tools` (configurable).
+`@prunellejs/mcp` exposes your existing Prunelle server `action()` handlers as **Model Context Protocol (MCP)** tools over the JSON-only subset of Streamable HTTP (`2025-03-26`): every `POST` answers `application/json`, `GET` answers `405`, and there is no SSE stream, so a client that needs server-initiated messages cannot use it. Core stays free of MCP code — `@prunellejs/mcp` mounts strictly as an opt-in `PrunellePlugin` at `/mcp/tools` (configurable).
 
 <Callout title="App MCP vs. dev MCP" tone="info">
 `@prunellejs/mcp` exposes your **app's own actions** over HTTP in production. For coding agents developing your app locally (`check`, `inspect`, `render`, `docs`, `dev_errors`), use the built-in [`prunelle mcp`](/docs/production/cli-and-testing#dev-mcp-server-prunelle-mcp) stdio CLI command instead.

@@ -22,7 +22,7 @@ Every capability outside the small `prunelle` core is an opt-in package built st
 | `@prunellejs/search` | Build-time per-locale site search, zero-JS `GET /search`, lazy `CommandPalette` source | [Search](/docs/plugins/search) |
 | `@prunellejs/analytics` | CNIL-compliant cookie-free server-side analytics, custom events, optional Web Vitals | [Analytics](/docs/plugins/analytics) |
 | `@prunellejs/live` | Typed SSE rooms (`createRooms()`) and reactive `useLive()` browser hooks | [Live](/docs/plugins/live) |
-| `@prunellejs/mcp` | Streamable HTTP MCP server exposing actions and handlers as AI agent tools | [MCP](/docs/plugins/mcp) |
+| `@prunellejs/mcp` | MCP server over the JSON-only subset of Streamable HTTP, exposing actions and handlers as AI agent tools | [MCP](/docs/plugins/mcp) |
 | `@prunellejs/images` | Build-time AVIF/WebP pipeline, `<Picture>`, and `shareCard()` OpenGraph PNGs | [Images & SEO](/docs/plugins/images-and-seo) |
 | `@prunellejs/seo` | Title templates, canonicals, JSON-LD, sitemaps, favicons, self-hosted fonts, web manifest | [Images & SEO](/docs/plugins/images-and-seo) |
 | `@prunellejs/i18n` | Prefix-free default locale, `hreflang`, `Intl` helpers, missing-key checks | Below |

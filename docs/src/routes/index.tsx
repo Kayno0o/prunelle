@@ -26,31 +26,33 @@ const PILLARS = [
   },
   {
     num: '03',
-    title: 'Secure & compliant by default',
-    body: 'Strict hashed CSP, CSRF verification, RGAA accessibility checks, EcoIndex budgets, and zero-JS CNIL consent gating out of the box.',
+    title: 'Secure by default, French law checked',
+    body: 'Strict hashed CSP and CSRF verification out of the box, plus RGAA, RGPD, RGESN and LCEN checks that name the fix, EcoIndex budgets, and zero-JS consent gating. Checks and scaffolding, not a certification.',
   },
   {
     num: '04',
     title: 'One binary or static HTML',
-    body: 'Deploy a Bun server, a CDN-ready static export with brotli-11 sidecars, or a standalone --compile executable that boots in ~15 ms.',
+    body: 'Deploy a Bun server, a CDN-ready static export with brotli-11 sidecars, or a standalone --compile executable that boots in ~14 ms.',
   },
 ]
 
 const HIGHLIGHTS = [
-  { value: '15.1 ms', label: 'Compiled cold boot', detail: '9.3 MiB anonymous RSS' },
-  { value: '329k/s', label: 'Cached SSR (gzip)', detail: 'export const cache = \'1h\'' },
-  { value: '26.4 ms', label: 'Clean build', detail: 'Single Bun.build() pass' },
-  { value: '−45% CSS', label: 'Per-route UI styles', detail: 'Consolidated into 1 sheet' },
+  { value: '14.1 ms', label: 'Compiled cold boot', detail: '9.7 MiB anonymous RSS, 2026-12-01' },
+  { value: '234k/s', label: 'Cached renders (gzip)', detail: 'in-process, export const cache = \'1h\'' },
+  { value: '24.2 ms', label: 'Clean build', detail: 'Single Bun.build() pass, no typecheck' },
+  { value: '−45% CSS', label: 'Per-route UI styles', detail: 'Consolidated into 1 sheet, v0.3.0' },
 ]
 
+const KAY_HARNESS = 'kay v1 harness, 2026-10-28'
+
 const BENCH = [
-  { name: 'prunelle', products: '4.16 KB', table: '8.46 KB', ssr: '5,484/s', rows: '219.1 ms', build: '26.4 ms' },
-  { name: 'kay v1', products: '9.90 KB', table: '12.50 KB', ssr: '3,983/s', rows: '262.0 ms', build: '460 ms' },
-  { name: 'SolidStart', products: '8.20 KB', table: '8.20 KB', ssr: '1,712/s', rows: '226.0 ms', build: '140 ms' },
-  { name: 'SvelteKit', products: '22.50 KB', table: '22.50 KB', ssr: '3,861/s', rows: '232.0 ms', build: '90 ms' },
-  { name: 'Astro', products: '8.60 KB', table: '9.60 KB', ssr: '1,898/s', rows: '234.0 ms', build: '1,190 ms' },
-  { name: 'Next.js', products: '133.4 KB', table: '134.3 KB', ssr: '—', rows: '360.0 ms', build: '2,180 ms' },
-  { name: 'Nuxt', products: '76.4 KB', table: '72.3 KB', ssr: '583/s', rows: '266.0 ms', build: '2,580 ms' },
+  { name: 'prunelle', products: '4.16 KB', table: '8.46 KB', ssr: '5,592', rows: '234.6 ms', build: '24.2 ms', source: 'this repo, 2026-12-01' },
+  { name: 'kay v1', products: '9.90 KB', table: '12.50 KB', ssr: '3,983', rows: '262.0 ms', build: '460 ms', source: KAY_HARNESS },
+  { name: 'SolidStart', products: '8.20 KB', table: '8.20 KB', ssr: '1,712', rows: '226.0 ms', build: '140 ms', source: KAY_HARNESS },
+  { name: 'SvelteKit', products: '22.50 KB', table: '22.50 KB', ssr: '3,861', rows: '232.0 ms', build: '90 ms', source: KAY_HARNESS },
+  { name: 'Astro', products: '8.60 KB', table: '9.60 KB', ssr: '1,898', rows: '234.0 ms', build: '1,190 ms', source: KAY_HARNESS },
+  { name: 'Next.js', products: '133.4 KB', table: '134.3 KB', ssr: 'not measured', rows: '360.0 ms', build: '2,180 ms', source: KAY_HARNESS },
+  { name: 'Nuxt', products: '76.4 KB', table: '72.3 KB', ssr: '583', rows: '266.0 ms', build: '2,580 ms', source: KAY_HARNESS },
 ]
 
 export default function HomePage() {
@@ -134,7 +136,7 @@ export default function HomePage() {
       <section class="measured" id="benchmarks" aria-labelledby="measured-title">
         <div class="measured-head">
           <h2 id="measured-title">Measured</h2>
-          <a class="text-link" href="/docs/production/benchmarks">Full v0.3.0 &amp; real-app benchmarks</a>
+          <a class="text-link" href="/docs/production/benchmarks">Method, dates &amp; real-app benchmarks</a>
         </div>
 
         <dl class="figures">
@@ -152,9 +154,10 @@ export default function HomePage() {
             <thead>
               <tr>
                 <th scope="col">Framework</th>
+                <th scope="col">Measured by</th>
                 <th scope="col">Products JS (gz)</th>
                 <th scope="col">Table JS (gz)</th>
-                <th scope="col">Uncached SSR</th>
+                <th scope="col">Renders/s</th>
                 <th scope="col">Create 10k rows</th>
                 <th scope="col">Clean build</th>
               </tr>
@@ -163,6 +166,7 @@ export default function HomePage() {
               {BENCH.map(row => (
                 <tr key={row.name} data-self={row.name === 'prunelle' ? '' : undefined}>
                   <th scope="row">{row.name}</th>
+                  <td>{row.source}</td>
                   <td>{row.products}</td>
                   <td>{row.table}</td>
                   <td>{row.ssr}</td>
@@ -173,7 +177,7 @@ export default function HomePage() {
             </tbody>
           </table>
         </div>
-        <p class="table-caption" id="bench-caption">Table 1 · Linux x64, Bun 1.4.5, headless Chromium. Uncached SSR of 500 products (with export const cache = '1h', Prunelle reaches 329,749 req/s gzip). Lower JS, row creation, and build times are better.</p>
+        <p class="table-caption" id="bench-caption">Table 1 · Two harnesses, so not one ranking. prunelle: this repository, Linux x64, Bun 1.4.5, headless Chromium, one run of bun run bench. The others: the kay v1 harness, Bun 1.4.4, median of 3, kay v1 build time without its typecheck. Renders/s are in-process calls of the request handler on a 500-product page. Lower JS, row creation, and build times are better.</p>
       </section>
       <script>{COPY_CODE_SCRIPT}</script>
     </>

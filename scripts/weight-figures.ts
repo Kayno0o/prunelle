@@ -12,8 +12,8 @@ export function formatKb(bytes: number): string {
 
 // Each file, and the pattern whose two groups end right before the products and the table figures.
 const SPOTS: { file: string, products: RegExp, table: RegExp }[] = [
-  { file: 'README.md', products: /(\| \*\*Products JS shipped \(gzip\)\*\* \| \*\*)[\d.]+ KB/, table: /(\| \*\*Table JS shipped \(gzip\)\*\* \| \*\*)[\d.]+ KB/ },
-  { file: 'docs/src/content/docs/production/benchmarks.md', products: /(\| \*\*Prunelle\*\* \| \*\*)[\d.]+ KB/, table: /(\| \*\*Prunelle\*\* \| \*\*[\d.]+ KB\*\* \| \*\*)[\d.]+ KB/ },
+  { file: 'README.md', products: /(\| Products page eager JS \(gzip, `bench:weight`\) \| )[\d.]+ KB/, table: /(\| Table page eager JS \(gzip, `bench:weight`\) \| )[\d.]+ KB/ },
+  { file: 'docs/src/content/docs/production/benchmarks.md', products: /(\| Products page eager JS \(gzip\), `bench:weight` \| )[\d.]+ KB/, table: /(\| Table page eager JS \(gzip\), `bench:weight` \| )[\d.]+ KB/ },
   { file: 'docs/src/routes/index.tsx', products: /(name: 'prunelle', products: ')[\d.]+ KB/, table: /(name: 'prunelle', products: '[\d.]+ KB', table: ')[\d.]+ KB/ },
 ]
 

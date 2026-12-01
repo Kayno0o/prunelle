@@ -1,6 +1,6 @@
 ---
 title: Introduction
-description: Why Prunelle exists — standard TypeScript and TSX, zero-directive islands, .value signals, French web law defaults, and single-binary deploys.
+description: Why Prunelle exists — standard TypeScript and TSX, zero-directive islands, .value signals, French web law checks, and single-binary deploys.
 section: getting-started
 order: 1
 ---
@@ -11,10 +11,10 @@ Prunelle is a Bun-native full-stack web framework. You write standard TypeScript
 
 - **Zero directives**: No `'use client'`, no `'use server'`, no `client:load`. `oxc-parser` analyzes every `.tsx` file at build time and splits static SSR trees from interactive `<pru-island>` roots per component.
 - **Plain `.value` signals**: A push-pull doubly-linked-list reactivity kernel (`signal`, `computed`, `effect`, `batch`, `selector`, `store`) with standard TypeScript and zero compiler assignment magic.
-- **Fast SSR & route caching**: Static JSX compiles to flat string concatenation (`5,484 req/s` uncached gzip on 500 products, and `329,749 req/s` gzip with `export const cache = '1h'`).
+- **Fast SSR & route caching**: Static JSX compiles to flat string concatenation (in-process, gzip responses of a 500-product page: `4,789` renders/s uncached and `233,899` with `export const cache = '1h'`; measured 2026-12-01 on `bench-app`, see [Benchmarks](/docs/production/benchmarks)).
 - **Unified server actions**: Write one `action(schema, handler)` with any Standard Schema validator (Zod, Valibot, ArkType, TypeBox). It works as a zero-JS progressive `<form action={fn} method="post">` with automatic HTML5 constraints and bot protection, and as a typed island RPC via `useAction()`.
-- **Secure & compliant by default**: Strict SHA-256 hashed CSP, CSRF verification before middleware, 19 built-in RGAA/RGPD/LCEN static checks, GreenIT EcoIndex scoring in `--analyze`, and zero-JS CNIL consent gating via `<ConsentGate>`.
-- **Single-pass build & `--compile`**: One `Bun.build()` pass builds in `26.4 ms` clean, consolidates stylesheets into a single site-wide cached sheet, and `prunelle build --compile` packs everything into a standalone executable with a `15.1 ms` cold boot and `9.3 MiB` anonymous RSS. See [Benchmarks](/docs/production/benchmarks).
+- **Secure by default, French law checked**: Strict SHA-256 hashed CSP and CSRF verification before middleware. `prunelle check` and `prunelle build` run 33 RGAA, RGESN, RGPD and LCEN rules and warn with the fix, `--analyze` scores pages with the GreenIT EcoIndex, and `<ConsentGate>` gates third-party markup on consent with zero client JS. These are checks and scaffolding, not a certification of your app: see [Compliance & Consent](/docs/core/compliance-and-consent).
+- **Single-pass build & `--compile`**: One `Bun.build()` pass builds `bench-app` in `24.2 ms` clean (no typecheck), consolidates stylesheets into a single site-wide cached sheet, and `prunelle build --compile` packs everything into a standalone executable with a `14.1 ms` cold boot and `9.7 MiB` anonymous RSS (2026-12-01). See [Benchmarks](/docs/production/benchmarks).
 - **Small core, modular plugins**: Eighteen first-party plugins (19 packages total with `prunelle`: `@prunellejs/ui`, `@prunellejs/auth`, `@prunellejs/jobs`, `@prunellejs/files`, `@prunellejs/pwa`, `@prunellejs/content`, `@prunellejs/cms`, `@prunellejs/search`, `@prunellejs/analytics`, `@prunellejs/live`, `@prunellejs/mcp`, `@prunellejs/images`, `@prunellejs/seo`, `@prunellejs/i18n`, `@prunellejs/mail`, `@prunellejs/icons`, `@prunellejs/tailwind`, `@prunellejs/spa`) all plug in through the public `PrunellePlugin` contract.
 
 ## A quick taste
@@ -61,5 +61,5 @@ export default async function Home() {
 ```
 
 <Callout title="Built for coding agents" tone="tip">
-The entire Prunelle API fits on one page at [`/llms.txt`](/llms.txt) (shipped at `node_modules/prunelle/llms.txt`). Every scaffolded app includes `AGENTS.md`, `.mcp.json` for the built-in `prunelle mcp` dev server, `prunelle docs <words>` to search installed `llms.txt` files, and `prunelle render <url>` for zero-port response checks.
+The entire Prunelle API is one file, [`/llms.txt`](/llms.txt) (247 lines, 58 KB, shipped at `node_modules/prunelle/llms.txt`). Every scaffolded app includes `AGENTS.md`, `.mcp.json` for the built-in `prunelle mcp` dev server, `prunelle docs <words>` to search installed `llms.txt` files, and `prunelle render <url>` for zero-port response checks.
 </Callout>

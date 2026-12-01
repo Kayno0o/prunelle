@@ -1,24 +1,45 @@
 # Prunelle
 
 **Write standard TypeScript & JSX. Zero `'use client'`, zero `client:load`.**
-Static UI compiles to `0 KB` HTML strings; interactive components automatically become `~3.9 KB` fine-grained signal islands. Built natively on Bun with single-binary production deploys and a strict `PrunellePlugin` boundary.
+Static UI compiles to `0 KB` HTML strings; interactive components automatically become signal islands, and a page with one counter ships 4.16 KB of gzip JS, runtime included (`bench-app`). Built natively on Bun with single-binary production deploys and a strict `PrunellePlugin` boundary.
 
 ---
 
 prunelle began as kay v2: an app on kay v2 moves with `bunx prunelle upgrade`.
 
-## Performance (vs kay v1, Solid, Svelte, Astro, Next.js & Nuxt)
+## Performance
 
-| Metric | **Prunelle** | kay v1 | Solid | Svelte | Astro | Next.js | Nuxt |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Clean build** | **18.8 ms** | 460 ms | 140 ms | 90 ms | 1,190 ms | 2,180 ms | 2,580 ms |
-| **Build output (gzip)** | **5.18 KB** | 65.9 KB | 8.2 KB | 22.5 KB | 137.8 KB | 328.6 KB | 614.7 KB |
-| **SSR throughput (500 products)** | **7,017 req/s** | 3,983 req/s | 1,712 req/s | 3,861 req/s | 1,898 req/s | — | 583 req/s |
-| **Products JS shipped (gzip)** | **4.16 KB** | 9.9 KB | 8.2 KB | 22.5 KB | 8.6 KB | 133.4 KB | 76.4 KB |
-| **Table JS shipped (gzip)** | **8.46 KB** | 12.5 KB | 8.2 KB | 22.5 KB | 9.6 KB | 134.3 KB | 72.3 KB |
-| **Table: create 10,000 rows** | **219.1 ms** | 262.0 ms | 226.0 ms | 232.0 ms | 234.0 ms | 360.0 ms | 266.0 ms |
-| **Table: replace 1,000 rows** | **23.9 ms** | 25.5 ms | 24.3 ms | 25.9 ms | 24.5 ms | 29.9 ms | 27.4 ms |
-| **Table: select row** | **0.20 ms** | **0.20 ms** | 0.30 ms | 1.00 ms | 0.30 ms | 1.20 ms | 0.70 ms |
+Two tables from two harnesses, because the other frameworks are not run from this repository yet ([#317](https://git.kaynooo.fr/kaynooo/prunelle/issues/317)). They are not one ranking.
+
+**Prunelle, measured in this repository** on 2026-12-01 at `eb0b248` (AMD Ryzen 5 7600, Bun 1.4.5, headless Chromium). The app is `bench-app`: a 500-product page with one counter island and a 10,000-row table. Source: `bun run bench` (one run, the build time the median of 3) and `bun run bench:weight`.
+
+| Metric | Prunelle |
+| :--- | :---: |
+| Clean build, `build()` without a typecheck (`prunelle check` does that) | 24.2 ms |
+| Client JS the build writes, 4 routes, 6 files (gzip) | 13.92 KB |
+| Products page eager JS (gzip, `bench:weight`) | 4.16 KB |
+| Table page eager JS (gzip, `bench:weight`) | 8.46 KB |
+| Products page renders/s (in-process, through the request handler) | 5,592 |
+| Table: create 10,000 rows | 234.6 ms |
+| Table: replace 1,000 rows | 24.1 ms |
+| Table: select row | 0.20 ms |
+
+`bun run bench:weight` counts each route's eager JS as the build emits it, 0 B for the static page; CI gates those figures. Loaded in Chromium, the same pages transfer 4.21 KB and 8.59 KB of JS (gzip, three files each).
+
+**The other frameworks, from the kay v1 harness** (`bench/results.md` in `kaynooo/kayjs`, run on 2026-10-28 on the same CPU with Bun 1.4.4, kay 1.82.0, solid-js 1.9.17, svelte 5.57.1, astro 7.3.8, next 16.4.3 and nuxt 4.6.2, median of 3). The Prunelle cells that sat in this table before came from other runs and are replaced by the table above.
+
+| Metric | kay v1 | Solid | Svelte | Astro | Next.js | Nuxt |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Clean build | 460 ms (580 ms with `kay check`) | 140 ms | 90 ms | 1,190 ms | 2,180 ms | 2,580 ms |
+| Deploy output, server and client (gzip) | 65.9 KB | 8.2 KB | 22.5 KB | 137.8 KB | 328.6 KB | 614.7 KB |
+| Products page renders/s (in-process) | 3,983 | 1,712 | 3,861 | 1,898 | not measured | 583 |
+| Products page JS shipped (gzip) | 9.9 KB | 8.2 KB | 22.5 KB | 8.6 KB | 133.4 KB | 76.4 KB |
+| Table page JS shipped (gzip) | 12.5 KB | 8.2 KB | 22.5 KB | 9.6 KB | 134.3 KB | 72.3 KB |
+| Table: create 10,000 rows | 262.0 ms | 226.0 ms | 232.0 ms | 234.0 ms | 360.0 ms | 266.0 ms |
+| Table: replace 1,000 rows | 25.5 ms | 24.3 ms | 25.9 ms | 24.5 ms | 29.9 ms | 27.4 ms |
+| Table: select row | 0.20 ms | 0.30 ms | 1.00 ms | 0.30 ms | 1.20 ms | 0.70 ms |
+
+The two harnesses count different things. The kay v1 build rows time each framework's own build and measure its whole deploy, server included, where the Prunelle table counts client JS only. Its renders/s call each app's request handler in-process, as the Prunelle row does, but its markup was not checked against `bench-app`. A gap between the tables is not a measured speed-up. The [Benchmarks](docs/src/content/docs/production/benchmarks.md) page has the method and the real-app migrations.
 
 ---
 
@@ -82,7 +103,7 @@ export const createPost = action(
 ```
 
 ### Smooth page changes, `0 KB` JS
-Every page fades into the next with a cross-document view transition (off under reduced motion), and same-origin links are prefetched on press through Speculation Rules (`navigation: { prerender: true }` opts into prerender; `data-pru-no-prefetch` opts a link out). Both are inline, hashed in the CSP and turned off in `prunelle.config.ts` with `navigation: { viewTransitions: false, prefetch: false }`. `data-pru-keep-scroll="side"` on a scrolling panel keeps its offset across plain page loads and on back/forward, with one small inline script only on pages that use it.
+Every page fades into the next with a cross-document view transition (off under reduced motion), and same-origin links are prefetched on press through Speculation Rules (`navigation: { prerender: true }` opts into prerender; `data-pru-no-prefetch` opts a link out). Both are inline, hashed in the CSP (prefetch is one `<script type="speculationrules">` JSON block, which runs no code but is a `<script>` tag in the page) and turned off in `prunelle.config.ts` with `navigation: { viewTransitions: false, prefetch: false }`. `data-pru-keep-scroll="side"` on a scrolling panel keeps its offset across plain page loads and on back/forward, with one small inline script only on pages that use it.
 
 ---
 
@@ -99,16 +120,16 @@ Core holds the compiler, runtime, router, SSR and build. Every optional capabili
 | **`@prunellejs/files`** | File upload storage (`diskFiles`, `s3Files` on Bun's built-in S3 client, `memoryFiles`), magic-byte MIME sniffing, public & expiring signed URLs, RGPD `deleteWhere(prefix)`, path-traversal defense | Zero external deps |
 | **`@prunellejs/pwa`** | Offline service worker caching the build's assets and public pages, never a private one (no JS bundle, a 104 B inline registration), RFC 8291/8292 Web Push (`pwa.push()`, `@prunellejs/pwa/client`), `prunelle pwa-vapid`, manifest installability checks | Zero external deps |
 | **`@prunellejs/live`** | Typed real-time SSE rooms, microtask-coalesced presence, `useLive()` browser signal hook | Zero external deps |
-| **`@prunellejs/content`** | `Bun.markdown` GFM file (`dir`) & headless CMS (`load`) collections, YAML frontmatter + Standard Schema, lazy `render()`, heading TOC, `paths()` prerender, RSS XML | Zero external deps |
+| **`@prunellejs/content`** | `Bun.markdown` GFM file (`dir`) & headless CMS (`load`) collections, YAML frontmatter + Standard Schema, lazy `render()`, heading TOC, `paths()` prerender, RSS XML | Zero external deps; code highlighting is a hook you wire to your own Shiki |
 | **`@prunellejs/cms`** | Schema-driven dev-only CMS at `/_pru/cms` plus automatic Shadow DOM in-page editing (click-to-edit frontmatter + live Markdown drawer) | Zero external deps, 0 B in prod/`--static` |
 | **`@prunellejs/search`** | First-party per-locale build-time site search, zero-JS `GET /search` page, lazy `CommandPalette` source & `searchSite()` | Zero external deps, 0 B on non-search pages |
-| **`@prunellejs/analytics`** | CNIL-compliant server-side audience measurement (Plausible/Umami/Matomo/custom), cookie-free daily hash, consent-aware events & optional Web Vitals | Zero external deps, 0 B JS for page views |
-| **`@prunellejs/mcp`** | Streamable HTTP (`2025-03-26`) MCP server exposing typed `action()` tools with schema compaction, shared schemas, `resources`, output shaping, and `prunelle mcp-footprint` | Zero external deps |
+| **`@prunellejs/analytics`** | Server-side audience measurement designed for the CNIL exemption (Plausible/Umami/Matomo/custom), tracking-cookie-free daily hash, consent-aware events & optional Web Vitals; `prunelle check` warns when a no-consent collector is not on the site's own host | Zero external deps, 0 B JS for page views (a prefetched or prerendered page carries one inline beacon) |
+| **`@prunellejs/mcp`** | MCP server over the JSON-only subset of Streamable HTTP (`2025-03-26`: every `POST` answers `application/json`, `GET` answers `405`, no SSE stream) exposing typed `action()` tools with schema compaction, shared schemas, `resources`, output shaping, and `prunelle mcp-footprint` | Zero external deps |
 | **`@prunellejs/mail`** | TSX email components (Outlook & dark mode), `MAIL_URL` (`smtp://`, `smtps://`, `resend://`, `postmark://`) on Bun sockets, `@prunellejs/jobs` retries, dev `/_pru/mail` outbox + template previews | Zero external deps |
-| **`@prunellejs/images`** | Build-time responsive AVIF/WebP pipeline + content-hash cache + `<Picture>` + OG `shareCard()` | ImageMagick / librsvg-backed (zero npm deps) |
-| **`@prunellejs/icons`** | Virtual `~icons/<set>/<name>` imports + browser-pure `<Icon>`, your `.svg` folders as sets, `prunelle icons-find` search by related word or typo | Iconify JSON sets |
+| **`@prunellejs/images`** | Build-time responsive AVIF/WebP pipeline + content-hash cache + `<Picture>` + OG `shareCard()` | Zero npm deps; needs `magick` (ImageMagick) on `PATH`, and `rsvg-convert` or `magick` for `shareCard()` PNGs (SVG without) |
+| **`@prunellejs/icons`** | Virtual `~icons/<set>/<name>` imports + browser-pure `<Icon>`, your `.svg` folders as sets, `prunelle icons-find` search by related word or typo | Bring your Iconify sets (`@iconify-json/<set>` or `@iconify/json`, optional peer) or your own `.svg` folders |
 | **`@prunellejs/seo`** | `titleTemplate`, OpenGraph/Twitter meta, JSON-LD, sitemap, redirects, self-hosted fonts | Zero external deps |
-| **`@prunellejs/tailwind`** | Tailwind v4 CSS integration (auto-loads `bun-plugin-tailwind`) | Opt-in |
+| **`@prunellejs/tailwind`** | Tailwind v4 CSS integration (auto-loads `bun-plugin-tailwind`) | Opt-in; you install `bun-plugin-tailwind` (optional peer) |
 | **`@prunellejs/spa`** | `regions()` swaps one `<Region>` of a page in a view transition and keeps its scroll per history entry, shipping its client only on pages that render one (the default beside plain page loads); opt-in `spa()` navigation for apps that need `[data-persist]` islands kept alive | Opt-in |
 | **`@prunellejs/i18n`** | Locale URL rewriting, dictionary lookup, localized HTML & `prunelle i18n-check` | Zero external deps |
 
@@ -140,7 +161,7 @@ prunelle eco --declaration                  # RGESN criteria prunelle can judge,
 prunelle build --compile [out]              # Single standalone executable
 prunelle start [--port 3000] [--host [addr]] # Serve the built app or static export, reloading each new build
 prunelle upgrade [--no-install]             # Move an app written for kay v2 onto prunelle
-prunelle a11y [--draft [dest]]              # Run axe-core RGAA 4.1 audit in Chromium and draft /accessibilite (via a11y() plugin)
+prunelle a11y [--draft [dest]]              # Scan with axe-core in Chromium, map findings to RGAA criteria, draft /accessibilite (not an audit)
 prunelle ui-eject <grammar> [dest]          # Eject a standalone @prunellejs/ui CSS Grammar
 prunelle mcp-footprint                      # Inspect @prunellejs/mcp tool byte & token budgets
 prunelle pwa-vapid [--json]                 # Generate a VAPID P-256 key pair for @prunellejs/pwa Web Push

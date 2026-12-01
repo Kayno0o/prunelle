@@ -1,49 +1,78 @@
 ---
 title: Benchmarks
-description: Measured v0.3.0 server throughput, route caching, stylesheet consolidation, compiled cold boot, real-app migrations, and EcoIndex figures.
+description: Prunelle's own figures with source, method and date, the other frameworks' figures from the kay v1 harness, route caching, compiled cold boot, real-app migrations, and EcoIndex figures.
 section: production
 order: 2
 ---
 
-Every figure below was measured on the same Linux x64 host running **Bun 1.4.5** and headless Chromium, comparing Prunelle releases and real production applications under identical workloads.
+Each table below says where its figures come from and when they were measured. Two harnesses are involved, and the other frameworks are not run from this repository yet ([#317](https://git.kaynooo.fr/kaynooo/prunelle/issues/317)), so the framework comparison is split in two and is not a single ranking.
 
 ## Framework comparison
 
-Measured on the shared benchmark suite (`bench-app`: 500-product SSR page with an interactive counter island, and a 10,000-row reactive table).
+### Prunelle, measured in this repository
 
-| Framework | Products JS (gz) | Table JS (gz) | Uncached SSR | 10k rows | Clean build |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| **Prunelle** | **4.16 KB** | **8.46 KB** | **5,484/s** | **219.1 ms** | **26.4 ms** |
-| kay v1 | 9.90 KB | 12.50 KB | 3,983/s | 262.0 ms | 460 ms |
-| SolidStart | 8.20 KB | 8.20 KB | 1,712/s | 226.0 ms | 140 ms |
-| SvelteKit | 22.50 KB | 22.50 KB | 3,861/s | 232.0 ms | 90 ms |
-| Astro | 8.60 KB | 9.60 KB | 1,898/s | 234.0 ms | 1,190 ms |
-| Next.js | 133.4 KB | 134.3 KB | — | 360.0 ms | 2,180 ms |
-| Nuxt | 76.4 KB | 72.3 KB | 583/s | 266.0 ms | 2,580 ms |
+Measured on 2026-12-01 at commit `eb0b248` on Linux x64 (AMD Ryzen 5 7600, **Bun 1.4.5**, headless Chromium), one run of `bun run bench` (the build time is the median of 3) and `bun run bench:weight`. The app is `bench-app`: a 500-product SSR page with an interactive counter island, and a 10,000-row reactive table.
 
-Static pages without interactive components ship **0 B** of JavaScript and emit zero `<script>` tags.
+| Metric | Prunelle |
+| :--- | :---: |
+| Clean build through the `build()` API, no typecheck (`prunelle check` does that) | 24.2 ms |
+| Client JS the build writes, 4 routes, 6 files (gzip) | 13.92 KB |
+| Products page eager JS (gzip), `bench:weight` | 4.16 KB |
+| Table page eager JS (gzip), `bench:weight` | 8.46 KB |
+| Products page JS shipped, loaded in Chromium (gzip, 3 files) | 4.21 KB |
+| Table page JS shipped, loaded in Chromium (gzip, 3 files) | 8.59 KB |
+| Products page renders/s, in-process through the request handler (mitata) | 5,592 |
+| Products page: script / style / layout / JS heap | 0.94 ms / 6.43 ms / 26.25 ms / 882.1 KB |
+| Table: create 10,000 rows | 234.6 ms |
+| Table: replace 1,000 rows | 24.1 ms |
+| Table: select row | 0.20 ms |
+
+`bun run bench:weight` reports each route's eager JS as the build emits it, and 0 B for the static page; CI gates those figures. The Chromium rows come from `bun run bench`, which loads each page and counts every JS response.
+
+### The other frameworks, from the kay v1 harness
+
+Source: `bench/results.md` of `kaynooo/kayjs`, run on 2026-10-28 on the same CPU with Bun 1.4.4, kay 1.82.0, solid-js 1.9.17, svelte 5.57.1, astro 7.3.8, next 16.4.3 and nuxt 4.6.2, each value the median of 3. Every app there renders the same markup from the same data, checked before measuring.
+
+| Framework | Products JS (gz) | Table JS (gz) | Renders/s (in-process) | 10k rows | Clean build | Deploy output (gz) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| kay v1 | 9.90 KB | 12.50 KB | 3,983 | 262.0 ms | 460 ms (580 ms with `kay check`) | 65.9 KB |
+| SolidStart | 8.20 KB | 8.20 KB | 1,712 | 226.0 ms | 140 ms | 8.2 KB |
+| SvelteKit | 22.50 KB | 22.50 KB | 3,861 | 232.0 ms | 90 ms | 22.5 KB |
+| Astro | 8.60 KB | 9.60 KB | 1,898 | 234.0 ms | 1,190 ms | 137.8 KB |
+| Next.js | 133.4 KB | 134.3 KB | not measured | 360.0 ms | 2,180 ms | 328.6 KB |
+| Nuxt | 76.4 KB | 72.3 KB | 583 | 266.0 ms | 2,580 ms | 614.7 KB |
+
+What the two harnesses count differently:
+
+- The build time and the deploy output of the kay v1 harness cover each framework's own build and everything it deploys, server and client. The Prunelle rows count the `build()` call and the client JS only.
+- Its renders/s are in-process calls of each app's request handler, as the Prunelle row is, but on its own markup and with a Bun patch version older than the one above. Next is left out because it serves only through its own HTTP server.
+- A gap between the two tables is therefore not a measured speed-up. #317 replaces them with one run.
+
+Static pages without interactive components ship **0 B** of JavaScript. Their head still holds one `<script type="speculationrules">` JSON block for link prefetching (`navigation: { prefetch: false }` removes it), and a page that marks a panel with `data-pru-keep-scroll` or that a browser prefetches under `@prunellejs/analytics` carries one small inline script.
 
 ## Server throughput & route caching
 
-In v0.3.0, exporting `export const cache = '1h'` caches 200 HTML responses and their compressed variants in a bounded in-memory LRU store (`500` entries / `32 MiB`) with stale-while-revalidate refresh, lifting gzip throughput by **58.3×** while keeping uncached SSR and memory footprint flat (`bench:server`, 500 products):
+Since v0.3.0, exporting `export const cache = '1h'` caches 200 HTML responses and their compressed variants in a bounded in-memory LRU store (`500` entries / `32 MiB`) with stale-while-revalidate refresh. The figures are renders per second, calling the app's request handler in-process with `bun run bench:server` (mitata, 500 products). The v0.2.0 and v0.3.0 columns were recorded at those releases; the v0.8.0 column was measured on 2026-12-01 at `eb0b248`, Bun 1.4.5, one run:
 
-| Workload | v0.2.0 uncached | v0.3.0 uncached | v0.3.0 (`cache = '1h'`) |
-| :--- | :---: | :---: | :---: |
-| Raw HTML throughput | 5,272 req/s | 5,416 req/s | **140,120 req/s** |
-| Gzip throughput (LRU) | 5,576 req/s | 5,484 req/s | **329,749 req/s** |
-| Zstd throughput (LRU) | 5,660 req/s | 5,573 req/s | **318,676 req/s** |
+| Workload | v0.2.0 uncached | v0.3.0 uncached | v0.3.0 (`cache = '1h'`) | v0.8.0 uncached | v0.8.0 (`cache = '1h'`) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| Raw HTML | 5,272/s | 5,416/s | **140,120/s** | 5,552/s | 111,015/s |
+| Gzip (LRU) | 5,576/s | 5,484/s | **329,749/s** | 4,789/s | 233,899/s |
+| Zstd (LRU) | 5,660/s | 5,573/s | **318,676/s** | 4,919/s | 237,342/s |
+
+The v0.8.0 cached figures and its uncached gzip and zstd are lower than the v0.3.0 ones. The Bun version and host load of the earlier runs were not recorded, so this page does not attribute the difference.
 
 ### Compiled binary footprint (`--compile`)
 
-| Metric (median of 3) | v0.2.0 | v0.3.0 |
-| :--- | :---: | :---: |
-| Cold boot + first page | 16.3 ms | **15.1 ms** |
-| Anonymous RSS (`RssAnon`) after 1st page | 9.4 MiB | **9.3 MiB** |
-| Total `VmRSS` after 1st page | 49.2 MiB | **49.2 MiB** |
+| Metric (median of 3) | v0.2.0 | v0.3.0 | v0.8.0 (2026-12-01) |
+| :--- | :---: | :---: | :---: |
+| Cold boot + first page | 16.3 ms | **15.1 ms** | 14.1 ms |
+| Anonymous RSS (`RssAnon`) after 1st page | 9.4 MiB | **9.3 MiB** | 9.7 MiB |
+| Total `VmRSS` after 1st page | 49.2 MiB | **49.2 MiB** | 49.6 MiB |
 
 ### Static export serving
 
-`createStaticDirServer()` indexes a `--static` export once at startup (`200` pages, median per request):
+`createStaticDirServer()` indexes a `--static` export once at startup (`200` pages, median per request; recorded at v0.3.0, not re-measured since):
 
 | Request type | Latency |
 | :--- | :---: |
@@ -63,7 +92,7 @@ In v0.3.0, `@prunellejs/ui` splits each grammar into `base.css` + per-component 
 | Noticeboard `/login` | 22.01 KB / 3.83 KB | **9.99 KB / 2.84 KB** | **−25.8%** |
 | Noticeboard `/notices/:id` | 22.01 KB / 3.83 KB | **8.28 KB / 2.24 KB** | **−41.5%** |
 
-Measured in headless Chromium (median of 5 fresh browser contexts navigating `/` cold then `/docs/plugins/ui` warm):
+Recorded at v0.3.0 and not re-measured since. Measured in headless Chromium (median of 5 fresh browser contexts navigating `/` cold then `/docs/plugins/ui` warm):
 
 - Linked stylesheets on `/` and `/docs/*` dropped from **3 → 1** (and **3 → 2** on `/grammars`).
 - First-visit CSS transfer on `/` dropped from **8.88 KB → 4.76 KB** (`−46.4%`).
@@ -76,11 +105,11 @@ v0.3.0 added **0 bytes** of eager client JS across `bench-app`, `examples/notice
 
 ## Real-world apps
 
-Interleaved benchmarks against production applications migrated from kay v1 onto Prunelle on identical databases and content.
+Interleaved benchmarks against two applications migrated from kay v1 onto what became Prunelle, run on one host (Linux x64, Bun 1.4.5) against identical databases and content. The full tables, with the host load of each run, are in [`BENCHMARKS.md`](https://git.kaynooo.fr/kaynooo/prunelle/src/branch/main/BENCHMARKS.md). They were measured on 2026-11-24, before kay v2 became Prunelle, so the right-hand figures are Prunelle's under its old names, and they predate every release since.
 
 ### Full-stack app (`polaris`: SQLite, `@prunellejs/ui`, `@prunellejs/mcp`, `--compile`)
 
-100 seeded bookmarks across 8 folders in SQLite, compiled as a standalone executable:
+Base `orbit@ad21c7f` (kay 1.112.2 on Elysia 1.4.31), after `orbit-v2@5b67ddf` on `kayjs@56e0c2c` (`v2.0.0-alpha.7`, native `Bun.serve`). 100 seeded bookmarks across 8 folders in SQLite, compiled as a standalone executable:
 
 | Metric | Before (kay v1) | Prunelle | Delta |
 | :--- | :---: | :---: | :---: |
@@ -91,10 +120,13 @@ Interleaved benchmarks against production applications migrated from kay v1 onto
 | Cold boot to first `200 OK` | 98.9 ms | **72.5 ms** | **−26.7%** |
 | Idle `RssAnon` / `PSS` | 39.4 / 93.5 MiB | **25.6 / 64.7 MiB** | **−35.0% / −30.8%** |
 | SSR `GET /` (gzip, c=4) | 406.1 req/s | **773.6 req/s** | **+90.5%** |
+| Home `/` HTML (raw / gz) | 67.29 KB / 8.33 KB | 80.39 KB / **6.93 KB** | **+19.5% raw** / −16.9% gz |
 | Home `/` eager JS (gz) | 90.31 KB (62 files) | **17.92 KB (17 files)** | **−80.2%** |
 | Home `/` CSS (gz) | 20.53 KB | **9.29 KB** | **−54.8%** |
 
 ### Static content site (`devlog`: Markdown, Shiki, AVIF/WebP images, `--static`)
+
+Base `devlog@bbe5842` (kay 1.104), after `devlog@21b7dc3` (kay `2.0.0-alpha.6`).
 
 | Metric | Before (kay v1) | Prunelle | Delta |
 | :--- | :---: | :---: | :---: |
@@ -102,8 +134,10 @@ Interleaved benchmarks against production applications migrated from kay v1 onto
 | Cold build Peak RSS | 824 MiB | **336 MiB** | **−59.2%** |
 | `dist/` raw size | 7.29 MiB (166 files) | **1.93 MiB (95 files)** | **−73.5%** |
 | Home `/` HTML (br) | 8.62 KB | **2.85 KB** | **−66.9%** |
+| Home `/` CSS (br, cached files) | 0 KB (inlined in the HTML) | 7.26 KB (2 files) | split into cacheable files |
 | Home `/` JS (br) | 147 B | **0 B** | **−100%** |
 | `bun.lock` dependency graph | 407 packages | **101 packages** | **−75.2%** |
+| `node_modules` on disk | 324.3 MiB | 355.2 MiB | **+9.5%** (native prebuilts: `oxc-parser`, `sharp`, `lucide`) |
 
 ## Reproducing locally
 

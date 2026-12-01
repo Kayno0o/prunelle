@@ -5,7 +5,7 @@ section: plugins
 order: 4
 ---
 
-`@prunellejs/live` adds real-time push updates and online presence over standard HTTP Server-Sent Events (`text/event-stream`) in ~280 lines of code with **zero external dependencies** and no WebSocket proxy configuration.
+`@prunellejs/live` adds real-time push updates and online presence over standard HTTP Server-Sent Events (`text/event-stream`) in about 550 lines of code (server and browser hook, comments and blank lines left out) with **zero external dependencies** and no WebSocket proxy configuration.
 
 ## Create typed rooms on the server
 
