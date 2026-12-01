@@ -1,0 +1,23 @@
+--- server
+import { PRODUCTS } from '../../../shared/data'
+
+// kay prerenders a page that reads nothing from its request and then serves the copy; the bench renders the page on every request, as the other apps do.
+export const page = { prerender: false }
+
+const products = PRODUCTS
+--- script
+import { formatPrice } from '../../../shared/data'
+import Counter from '../components/counter.kay'
+---
+h1 Products
+p.summary {products.length} products
+Counter(start={0})
+ul.products
+  for product of products key={product.id}
+    li.product
+      h2 {product.name}
+      p.price {formatPrice(product.price)}
+      p.stock(class={product.stock === 0 ? 'out' : 'in'}) {product.stock} in stock
+      ul.tags
+        for tag of product.tags key={tag}
+          li {tag}

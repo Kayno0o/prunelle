@@ -61,6 +61,8 @@
     "packages/*/src",
     "packages/*/tests",
     "bench-app",
+    "bench-compare/*.ts",
+    "bench-compare/shared/*.ts",
     "scripts",
     "examples/*/src",
     "examples/*/prunelle.config.ts",

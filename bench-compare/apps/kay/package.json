@@ -1,0 +1,12 @@
+{
+  "name": "bench-kay",
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "kay": "npm:@kayjs/kay@1.112.2"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.4",
+    "typescript7": "npm:typescript@7.0.2"
+  }
+}

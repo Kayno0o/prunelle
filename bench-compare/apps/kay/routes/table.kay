@@ -1,0 +1,7 @@
+--- server
+export const page = { prerender: false }
+--- script
+import Table from '../components/table.kay'
+---
+h1 Table
+Table

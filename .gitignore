@@ -4,6 +4,14 @@ dist/
 .prunelle-cache/
 .prunelle-dev/
 bench-sites/
+# The competitor apps of bench-compare: their builds, framework caches and generated typings
+bench-compare/apps/*/.astro/
+bench-compare/apps/*/.kay/
+bench-compare/apps/kay/data/
+bench-compare/apps/*/.next/
+bench-compare/apps/*/.nuxt/
+bench-compare/apps/*/.output/
+bench-compare/apps/*/next-env.d.ts
 *.tsbuildinfo
 .DS_Store
 # Built from packages/prunelle/src/ts-plugin by bun install and before a publish (scripts/build-ts-plugin.ts)
