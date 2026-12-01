@@ -24,6 +24,12 @@
     "directory": "packages/plugin-icons"
   },
   "peerDependencies": {
+    "@iconify/json": "*",
     "prunelle": "^0.8.0"
+  },
+  "peerDependenciesMeta": {
+    "@iconify/json": {
+      "optional": true
+    }
   }
 }

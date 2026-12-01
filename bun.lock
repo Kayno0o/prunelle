@@ -63,8 +63,12 @@
       "name": "@prunellejs/icons",
       "version": "0.8.0",
       "peerDependencies": {
+        "@iconify/json": "*",
         "prunelle": "^0.8.0",
       },
+      "optionalPeers": [
+        "@iconify/json",
+      ],
     },
     "packages/plugin-images": {
       "name": "@prunellejs/images",
@@ -133,8 +137,12 @@
       "name": "@prunellejs/tailwind",
       "version": "0.8.0",
       "peerDependencies": {
+        "bun-plugin-tailwind": "*",
         "prunelle": "^0.8.0",
       },
+      "optionalPeers": [
+        "bun-plugin-tailwind",
+      ],
     },
     "packages/prunelle": {
       "name": "prunelle",

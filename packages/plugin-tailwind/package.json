@@ -21,6 +21,12 @@
     "directory": "packages/plugin-tailwind"
   },
   "peerDependencies": {
+    "bun-plugin-tailwind": "*",
     "prunelle": "^0.8.0"
+  },
+  "peerDependenciesMeta": {
+    "bun-plugin-tailwind": {
+      "optional": true
+    }
   }
 }
