@@ -508,8 +508,15 @@ export function verifyOrigin(
   const fetchSite = request.headers.get('sec-fetch-site')
   if (fetchSite !== null && fetchSite !== 'same-origin' && fetchSite !== 'none')
     return { ok: false, reason: `Cross-site request blocked: sec-fetch-site=${fetchSite}` }
+  if (fetchSite !== null || !request.headers.has('cookie'))
+    return { ok: true }
 
-  return { ok: true }
+  // A browser too old to send Origin or Sec-Fetch-Site still sends the session cookie: only a same-site Referer vouches for it.
+  const referer = request.headers.get('referer')
+  const refererOrigin = referer === null ? undefined : URL.parse(referer)?.origin
+  if (refererOrigin !== undefined && isTrustedOrigin(refererOrigin, request, trustedOrigins, trustProxy, requestUrl))
+    return { ok: true }
+  return { ok: false, reason: referer === null ? 'Cross-site request blocked: a cookie came with no Origin, Sec-Fetch-Site or Referer' : `Cross-site request blocked: untrusted referer ${refererOrigin ?? referer}` }
 }
 
 /** The notice a production server prints when it listens on loopback only, which a container's published port or another machine cannot reach; undefined otherwise. */

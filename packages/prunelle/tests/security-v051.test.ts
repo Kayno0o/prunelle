@@ -706,4 +706,19 @@ describe('a cross-site unsafe request is refused before any middleware (#319)', 
       await app.app.dispose?.()
     }
   })
+
+  it('checks a cookie-bearing request with neither Origin nor Sec-Fetch-Site against its Referer, and refuses it with none', async () => {
+    const app = await testApp({ root: appWith(files) })
+    try {
+      const status = async (headers: Record<string, string>) => (await app.fetch('/', { method: 'POST', headers })).status
+      const cookie = 'sid=abc'
+      expect(await status({ cookie })).toBe(403)
+      expect(await status({ cookie, referer: 'https://evil.example/form' })).toBe(403)
+      expect(await status({ cookie, referer: 'http://localhost/form' })).toBe(200)
+      expect(await status({})).toBe(200)
+    }
+    finally {
+      await app.app.dispose?.()
+    }
+  })
 })
