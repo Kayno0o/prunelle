@@ -505,3 +505,22 @@ describe('@prunellejs/auth — TOTP Second Factor & Recovery Codes (#16)', () =>
     }
   })
 })
+
+test('a signed auth cookie of another kind is refused as the pending 2FA cookie, with a 401 (#313)', async () => {
+  const appDir = join(TMP, 'cookie-purpose-313')
+  mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
+  writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+  const secret = 'cookie-purpose-313-secret-at-least-32-bytes!'
+  const auth = createAuth({ secret, requireEmailVerification: false, rateLimit: false })
+  const app = await testApp({ root: appDir, plugins: [auth] })
+  try {
+    // A passkey 2FA challenge cookie as signed before the purpose binding: it carries a userId and an exp, as the pending 2FA cookie does.
+    const encoded = Buffer.from(JSON.stringify({ challenge: 'c', purpose: '2fa', userId: 'u1', exp: Date.now() + 60_000 })).toString('base64url')
+    const forged = `${encoded}.${new Bun.CryptoHasher('sha256', secret).update(encoded).digest().toString('base64url')}`
+    expect((await app.fetch('/auth/totp/verify', { headers: { cookie: `pru_session_2fa=${forged}`, accept: 'application/json' } })).status).toBe(401)
+  }
+  finally {
+    await app.dispose()
+    auth.dispose()
+  }
+})

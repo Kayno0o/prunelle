@@ -157,7 +157,7 @@ export function registerOAuthRoutes<TUser extends AuthUser = AuthUser>(deps: OAu
     const verifier = provider.pkce !== false ? randomToken(32) : undefined
     const redirectTarget = safeRedirect(ctx.url.searchParams.get('redirect') ?? ctx.url.searchParams.get('next'), defaultRedirect)
 
-    const cookieVal = signPayload(secret(), {
+    const cookieVal = signPayload(secret(), 'oauth', {
       provider: provider.id,
       state,
       verifier,
@@ -198,7 +198,7 @@ export function registerOAuthRoutes<TUser extends AuthUser = AuthUser>(deps: OAu
     if (!code || !returnedState || !rawCookie)
       return fail(ctx, 400, 'Invalid OAuth callback parameters')
 
-    const saved = verifyPayload<OAuthStateCookie>(secret(), rawCookie)
+    const saved = verifyPayload<OAuthStateCookie>(secret(), 'oauth', rawCookie)
     if (!saved || saved.exp <= Date.now() || saved.provider !== provider.id || !safeEqual(saved.state, returnedState))
       return fail(ctx, 400, 'Invalid or expired OAuth state')
 

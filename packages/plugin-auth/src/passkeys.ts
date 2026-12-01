@@ -303,7 +303,7 @@ export function createPasskeyManager<TUser extends AuthUser = AuthUser>(deps: Pa
       ...(userId !== undefined ? { userId } : {}),
       exp,
     }
-    ctx.cookies.set(challengeCookieName, signPayload(secret(), payload), authCookie(isSecureCookie(ctx), Math.floor(CHALLENGE_TTL_MS / 1000)))
+    ctx.cookies.set(challengeCookieName, signPayload(secret(), 'webauthn', payload), authCookie(isSecureCookie(ctx), Math.floor(CHALLENGE_TTL_MS / 1000)))
     return challenge
   }
 
@@ -312,7 +312,7 @@ export function createPasskeyManager<TUser extends AuthUser = AuthUser>(deps: Pa
     ctx.cookies.delete(challengeCookieName, { path: '/' })
     if (!raw)
       throw passkeyError(400, 'Missing passkey challenge')
-    const payload = verifyPayload<ChallengeCookiePayload>(secret(), raw)
+    const payload = verifyPayload<ChallengeCookiePayload>(secret(), 'webauthn', raw)
     const now = Date.now()
     if (!payload || payload.exp <= now || payload.purpose !== purpose)
       throw passkeyError(400, 'Invalid or expired passkey challenge')

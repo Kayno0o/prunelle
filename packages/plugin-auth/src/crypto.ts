@@ -83,19 +83,25 @@ export function pkceChallenge(verifier: string): string {
 }
 
 
-export function signPayload(secret: string, payload: unknown): string {
-  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')
-  const mac = new Bun.CryptoHasher('sha256', secret).update(encoded).digest().toString('base64url')
-  return `${encoded}.${mac}`
+/** What a signed auth cookie is for: its MAC covers it, so a cookie of one kind never verifies as another. */
+export type SignedPurpose = 'oauth' | '2fa' | 'webauthn'
+
+function payloadMac(secret: string, purpose: SignedPurpose, encoded: string): string {
+  return new Bun.CryptoHasher('sha256', secret).update(`${purpose}.${encoded}`).digest().toString('base64url')
 }
 
-export function verifyPayload<T>(secret: string, token: string): T | undefined {
+export function signPayload(secret: string, purpose: SignedPurpose, payload: unknown): string {
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')
+  return `${encoded}.${payloadMac(secret, purpose, encoded)}`
+}
+
+export function verifyPayload<T>(secret: string, purpose: SignedPurpose, token: string): T | undefined {
   const dot = token.indexOf('.')
   if (dot <= 0)
     return undefined
   const encoded = token.slice(0, dot)
   const providedMac = token.slice(dot + 1)
-  const expectedMac = new Bun.CryptoHasher('sha256', secret).update(encoded).digest().toString('base64url')
+  const expectedMac = payloadMac(secret, purpose, encoded)
   if (!safeEqual(providedMac, expectedMac))
     return undefined
   try {

@@ -206,14 +206,14 @@ function createPendingCookieHelpers(
         methods,
         exp: Date.now() + PENDING_2FA_TTL_MS,
       }
-      ctx.cookies.set(twoFactorCookieName, signPayload(secret(), payload), authCookie(isSecureCookie(ctx), Math.floor(PENDING_2FA_TTL_MS / 1000)))
+      ctx.cookies.set(twoFactorCookieName, signPayload(secret(), '2fa', payload), authCookie(isSecureCookie(ctx), Math.floor(PENDING_2FA_TTL_MS / 1000)))
     },
 
     readPendingCookie(ctx) {
       const raw = ctx.cookies.get(twoFactorCookieName)
       if (!raw)
         return undefined
-      const parsed = verifyPayload<PendingTwoFactor>(secret(), raw)
+      const parsed = verifyPayload<PendingTwoFactor>(secret(), '2fa', raw)
       if (!parsed || parsed.exp <= Date.now() || !parsed.userId)
         return undefined
       return parsed
