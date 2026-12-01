@@ -64,9 +64,36 @@ describe('testsReached', () => {
     ])
   })
 
-  test('finds no test for a source only a helper imports, a deleted file or a doc', async () => {
+  test('finds no test for a source only a helper imports, a deleted file, or a doc whose guarding tests are absent', async () => {
     const root = project(files)
     expect(await testsReached(root, ['packages/prunelle/src/unused.ts', 'packages/prunelle/src/gone.ts', 'packages/prunelle/tests/gone.test.ts', 'README.md'])).toEqual([])
+  })
+})
+
+// #318
+describe('testsReached for files the tests read rather than import', () => {
+  const guards = {
+    'packages/prunelle/tests/llms-sync.test.ts': '',
+    'packages/prunelle/tests/docs-cli.test.ts': '',
+    'packages/prunelle/tests/hardening.test.ts': '',
+    'packages/prunelle/tests/compiler-entities-svg.test.ts': '',
+    'packages/prunelle/tests/ecosystem-packaging.test.ts': '',
+    'packages/prunelle/tests/signals.test.ts': '',
+  }
+
+  test('an llms.txt, a docs page or a README runs the tests that hold them to the code', async () => {
+    const root = project(guards)
+    expect(await testsReached(root, ['packages/plugin-auth/llms.txt'])).toEqual(['packages/prunelle/tests/docs-cli.test.ts', 'packages/prunelle/tests/llms-sync.test.ts'])
+    expect(await testsReached(root, ['docs/src/content/docs/plugins/auth.md', 'README.md'])).toEqual(['packages/prunelle/tests/llms-sync.test.ts'])
+  })
+
+  test('a template file runs the tests that scaffold and check the templates', async () => {
+    const root = project(guards)
+    expect(await testsReached(root, ['packages/prunelle/templates/app/src/routes/index.tsx'])).toEqual([
+      'packages/prunelle/tests/compiler-entities-svg.test.ts',
+      'packages/prunelle/tests/ecosystem-packaging.test.ts',
+      'packages/prunelle/tests/hardening.test.ts',
+    ])
   })
 })
 

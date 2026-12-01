@@ -12,6 +12,13 @@ const SOURCE_FILES = ['packages/*/{src,tests}/**/*.{ts,tsx}', 'scripts/*.ts']
 const TEST_FILE = /^packages\/[^/]+\/tests\/.*\.test\.tsx?$/
 const EXTENSIONS = ['', '.ts', '.tsx', '/index.ts', '/index.tsx']
 
+// Files the tests read rather than import, and the tests that hold them to the code.
+const READ_BY_TESTS: readonly [RegExp, readonly string[]][] = [
+  [/(?:^|\/)llms\.txt$/, ['llms-sync.test.ts', 'docs-cli.test.ts']],
+  [/^docs\/src\/content\/|(?:^|\/)README\.md$/, ['llms-sync.test.ts']],
+  [/^packages\/prunelle\/templates\//, ['hardening.test.ts', 'compiler-entities-svg.test.ts', 'ecosystem-packaging.test.ts']],
+]
+
 /** The commit ranges of git's pre-push lines; `base` is undefined for a new branch. */
 export function pushRanges(lines: string): { base: string | undefined, head: string }[] {
   const ranges: { base: string | undefined, head: string }[] = []
@@ -60,7 +67,7 @@ export async function testsReached(root: string, changed: readonly string[]): Pr
     }
   }
   const reached = new Set<string>()
-  const queue = [...changed]
+  const queue = [...changed, ...changed.flatMap(file => READ_BY_TESTS.filter(([pattern]) => pattern.test(file)).flatMap(([, tests]) => tests.map(test => `packages/prunelle/tests/${test}`)))]
   for (let file = queue.pop(); file !== undefined; file = queue.pop()) {
     if (reached.has(file))
       continue
