@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AuthMailPayload, AuthStore } from '../../plugin-auth/src/index'
 import { createAuth, memoryAuthStore } from '../../plugin-auth/src/index'
+import { createAuthGuard } from '../../plugin-auth/src/orgs'
 import { sqliteAuthStore } from '../../plugin-auth/src/sqlite'
+import { makeRequestContext } from '../src/server/http'
 import { testApp } from '../src/test/index'
 
 const TMP = join(tmpdir(), `prunelle-auth-orgs-${Date.now()}`)
@@ -218,8 +220,8 @@ describe('@prunellejs/auth — Organizations, Invitations & Org-Scoped Guards (#
         const bobCustom = await app.fetch('/custom-org', { headers: { cookie: bobCookie, accept: 'application/json', 'x-org': org.id } })
         expect(bobCustom.status).toBe(200)
         expect(await bobCustom.json()).toEqual({ orgId: org.id, role: 'member' })
-        // Alice is 'owner', not 'member' -> 403 on role: 'member'
-        expect((await app.fetch('/custom-org', { headers: { cookie: aliceCookie, accept: 'application/json', 'x-org': org.id } })).status).toBe(403)
+        // Alice is 'owner', which outranks 'member' (#313)
+        expect((await app.fetch('/custom-org', { headers: { cookie: aliceCookie, accept: 'application/json', 'x-org': org.id } })).status).toBe(200)
 
         // Non-org guard({ role: 'admin' }) still checks user.role!
         expect((await app.fetch('/global-admin', { headers: { cookie: carolCookie, accept: 'application/json' } })).status).toBe(200)
@@ -462,4 +464,33 @@ describe('@prunellejs/auth — Organizations, Invitations & Org-Scoped Guards (#
       }
     })
   }
+})
+
+describe('auth.guard roles rank owner over admin over member, and org names a route param (#313)', () => {
+  const org = { id: 'o1', slug: 'acme', name: 'Acme', createdAt: 0 }
+  async function guardStatus(options: Parameters<typeof createAuthGuard>[2], role: string, params: Record<string, string> = { org: 'o1' }): Promise<number> {
+    const orgs = {
+      getOrg: async (ref: string) => (['o1', 'acme', 'orgId'].includes(ref) ? org : undefined),
+      getOrgMember: async (orgId: string, userId: string) => ({ orgId, userId, role, createdAt: 0 }),
+    }
+    const guard = createAuthGuard(async () => ({ user: { id: 'u1', email: 'u1@example.test', role: 'user' }, session: { id: 's1' } }) as never, orgs as never, options)
+    const request = new Request('http://localhost/org/o1', { headers: { accept: 'application/json' } })
+    const { ctx } = makeRequestContext(request, params, { url: new URL(request.url) })
+    return (await guard(ctx, async () => new Response('ok'))).status
+  }
+
+  test('role: \'admin\' lets an owner and an admin through, not a member; a custom role matches only itself', async () => {
+    expect(await guardStatus({ org: true, role: 'admin' }, 'owner')).toBe(200)
+    expect(await guardStatus({ org: true, role: 'admin' }, 'admin')).toBe(200)
+    expect(await guardStatus({ org: true, role: 'admin' }, 'member')).toBe(403)
+    expect(await guardStatus({ org: true, role: ['member'] }, 'owner')).toBe(200)
+    expect(await guardStatus({ org: true, role: ['member'] }, 'billing')).toBe(403)
+    expect(await guardStatus({ org: true, role: 'billing' }, 'owner')).toBe(403)
+    expect(await guardStatus({ org: true, role: 'billing' }, 'billing')).toBe(200)
+  })
+
+  test('org: \'orgId\' on a route without that param answers 403, never looking up the literal', async () => {
+    expect(await guardStatus({ org: 'orgId' }, 'owner', { org: 'o1' })).toBe(403)
+    expect(await guardStatus({ org: 'orgId' }, 'owner', { orgId: 'acme' })).toBe(200)
+  })
 })

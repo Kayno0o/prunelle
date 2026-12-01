@@ -368,14 +368,19 @@ async function resolveGuardOrgRef(
 ): Promise<string | undefined> {
   if (orgOpt === true)
     return ctx.params.org ?? ctx.params.orgId ?? ctx.params.slug
-  if (typeof orgOpt === 'string') {
-    if (Object.prototype.hasOwnProperty.call(ctx.params, orgOpt))
-      return ctx.params[orgOpt]
-    return orgOpt
-  }
+  if (typeof orgOpt === 'string')
+    return Object.hasOwn(ctx.params, orgOpt) ? ctx.params[orgOpt] : undefined
   if (typeof orgOpt === 'function')
     return await orgOpt(ctx)
   return undefined
+}
+
+// Built-in org roles by rank: a guard for one lets the higher ones through. A custom role matches only itself.
+const ORG_ROLE_RANK: Readonly<Record<string, number>> = { member: 1, admin: 2, owner: 3 }
+
+function hasOrgRole(held: string, wanted: readonly string[]): boolean {
+  const rank = ORG_ROLE_RANK[held]
+  return wanted.some(role => role === held || (rank !== undefined && rank > (ORG_ROLE_RANK[role] ?? Infinity)))
 }
 
 export function createAuthGuard<TUser extends AuthUser>(
@@ -405,7 +410,7 @@ export function createAuthGuard<TUser extends AuthUser>(
       const membership = await orgs.getOrgMember(org.id, resolved.user.id)
       if (!membership)
         return fail(ctx, 403, 'Forbidden')
-      if (roles && !roles.includes(membership.role))
+      if (roles && !hasOrgRole(membership.role, roles))
         return fail(ctx, 403, 'Forbidden')
       ctx.locals.org = org
       ctx.locals.orgMembership = membership

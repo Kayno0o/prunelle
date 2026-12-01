@@ -228,12 +228,12 @@ export interface AuthOptions<TUser extends AuthUser = AuthUser> {
 export interface GuardOptions<TUser extends AuthUser = AuthUser> {
   /** Redirect unauthenticated HTML requests here (JSON/API requests always receive 401). */
   redirectTo?: string | undefined
-  /** Required role(s): checks `orgMembership.role` when `org` is set, otherwise `user.role`. */
+  /** Required role(s): checks `orgMembership.role` when `org` is set, where `owner` outranks `admin`, which outranks `member`, and a custom role matches only itself; otherwise `user.role`, matched exactly. */
   role?: string | string[] | undefined
   /**
    * Require organization membership and populate `ctx.locals.org` & `ctx.locals.orgMembership`:
    * - `true`: reads `ctx.params.org ?? ctx.params.orgId ?? ctx.params.slug`
-   * - `string`: reads `ctx.params[org]` (or falls back to looking up `org` as a slug/id)
+   * - `string`: reads `ctx.params[org]`, answering `403` on a route without that param
    * - function: calls `await org(ctx)` to resolve the org id or slug
    */
   org?: boolean | string | ((ctx: RequestContext) => string | undefined | Promise<string | undefined>) | undefined

@@ -147,9 +147,9 @@ export default auth.guard({
 
 - **`org` option**:
   - `org: true` resolves the organization from `ctx.params.org ?? ctx.params.orgId ?? ctx.params.slug`.
-  - `org: 'teamSlug'` (a string) reads `ctx.params['teamSlug']` or looks up that slug/id directly.
+  - `org: 'teamSlug'` (a string) reads `ctx.params['teamSlug']`; a route without that param answers `403`. A fixed organization goes through a function: `org: () => 'acme'`.
   - `org: async (ctx) => ...` resolves the organization dynamically from the request context.
-- **Role checks & `ctx.locals`**: When `org` is set, `role` checks the user's membership role inside that organization (returning `403` on mismatch or non-membership) and populates `ctx.locals.org` (`Organization | undefined`) and `ctx.locals.orgMembership` (`OrgMembership | undefined`).
+- **Role checks & `ctx.locals`**: When `org` is set, `role` checks the user's membership role inside that organization (returning `403` on mismatch or non-membership). The built-in roles rank `owner` over `admin` over `member`, so `role: 'admin'` lets an owner through and `role: 'member'` any member; a custom role matches only itself. Without `org`, `role` compares `user.role` exactly. and populates `ctx.locals.org` (`Organization | undefined`) and `ctx.locals.orgMembership` (`OrgMembership | undefined`).
 - **Programmatic API**: `auth.createOrg(ownerUserId, { name, slug? })`, `auth.getOrg(idOrSlug)`, `auth.listUserOrgs(userId)`, `auth.listOrgMembers(orgId)`, `auth.addOrgMember(orgId, userId, role?)`, `auth.updateOrgMemberRole(orgId, userId, role)`, `auth.removeOrgMember(orgId, userId)`, `auth.inviteToOrg(orgId, { email, role?, invitedBy, origin?, redirectTo? })`, `auth.acceptOrgInvite(token, userId)`, `auth.revokeOrgInvite(orgId, inviteId)`, and `auth.deleteOrg(orgId)`.
 
 ## Protecting routes & actions
