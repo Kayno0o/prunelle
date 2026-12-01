@@ -304,6 +304,19 @@ function unverifiedPruneOptions(ttlSeconds: number | false | undefined, requireE
 
 const STORE_IN_MEMORY = '`store` keeps accounts and sessions in memory, so a restart signs everyone out and loses every account: pass `store: sqliteAuthStore(\'data/auth.db\')` from `@prunellejs/auth/sqlite`, or your own `AuthStore`.'
 
+// The store methods that make a check and its write one step; without one, prunelle reads then writes under an in-process lock.
+function warnIfStoreNotAtomic(store: AuthStore<AuthUser>, warn: (message: string) => void): void {
+  const methods = [
+    'updateUserIfUnverified',
+    'deleteUserIfUnverified',
+    ...(store.setTotp ? ['advanceTotpStep'] as const : []),
+    ...(store.createOrg ? ['updateOrgMemberRoleIfNotLastOwner', 'removeOrgMemberIfNotLastOwner'] as const : []),
+  ] as const
+  const missing = methods.filter(name => typeof store[name] !== 'function')
+  if (missing.length > 0)
+    warn(`[auth/store-not-atomic] the AuthStore has no ${missing.join(', ')}, so prunelle checks then writes under a lock that only holds within one process: a second instance or a write from outside the app can slip between (a verification overwritten by the sign-up rollback, a TOTP code accepted twice, an org left with no owner). Implement them in the store, each as one transaction, as memoryAuthStore and sqliteAuthStore do.`)
+}
+
 function routeOriginOptions(options: Pick<AuthOptions, 'trustedOrigins' | 'trustProxy'>) {
   return {
     ...(options.trustedOrigins !== undefined ? { trustedOrigins: options.trustedOrigins } : {}),
@@ -564,6 +577,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
     enforce: 'pre',
     providesLocals: ['user', 'session', 'org', 'orgMembership'],
     requires: () => [isKeptInMemory(store) ? STORE_IN_MEMORY : undefined, requireEmailVerification && deliverMail === undefined ? NO_MAILER : undefined, secretProblem(configuredSecret(options.secret))].filter(line => line !== undefined),
+    check: ctx => warnIfStoreNotAtomic(store, ctx.warn),
     server(api) {
       if (options.trustProxy === undefined)
         trustProxy = api.trustProxy

@@ -201,3 +201,9 @@ If you implement a custom `AuthStore` (or `AuthStoreExt` for TOTP, passkeys, and
 - **`exportUser(userId: string)`**: Returns a `UserExport` / `UserExportExt` with `passwordHash` and TOTP secrets stripped and only active non-expired sessions, or `null` if not found.
 - **`listSessions(userId: string)`**: Returns active, non-expired `AuthSession` records for `userId`.
 - **`pruneExpired(options?)`**: Deletes expired sessions, verification tokens, and expired org invitations, and, when `options.unverifiedCreatedBefore` is set, every unverified user created before that timestamp, cascading as `deleteUser` does. Invoked automatically on `pruneIntervalMs`.
+
+Five optional methods make a check and its write one step, so two server instances, or a write from outside the app, cannot slip between them. Without them, prunelle reads then writes under a lock that only holds within one process, and `prunelle check` warns `[auth/store-not-atomic]` naming the ones the store lacks. `memoryAuthStore()` and `sqliteAuthStore()` implement all five; implement each as one transaction:
+
+- **`updateUserIfUnverified(id, updatedAt, patch)`** and **`deleteUserIfUnverified(id, updatedAt)`**: write or delete the user only while it is unverified and its `updatedAt` still matches, returning `true` when they did. The sign-up rollback uses them, so it never undoes a verification that landed meanwhile.
+- **`advanceTotpStep(userId, step, updatedAt)`** (with TOTP): records `step` as the last code used only when it is newer than the stored one, returning `true` when it did, so a code is never accepted twice.
+- **`updateOrgMemberRoleIfNotLastOwner(orgId, userId, role)`** and **`removeOrgMemberIfNotLastOwner(orgId, userId)`** (with organizations): change or remove a membership unless it leaves the org with no owner.
