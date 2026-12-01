@@ -13,8 +13,8 @@ const LINK_MAILS = {
   'verify-email': { subject: 'Verify your email address', text: 'Confirm your email address using this one-time link', html: 'Click to verify your email address', label: 'Verify email' },
 } as const
 
-// Binds a verify-email token to the user's current passwordHash so any password update invalidates prior verification links.
-function verifyBinding(user: { id: string, passwordHash?: string | undefined }): string {
+// A tag of the user's current password, carried by a verify-email link so a password change invalidates the links sent before it.
+function passwordTag(user: { id: string, passwordHash?: string | undefined }): string {
   return sha256Hex(`verify:${user.id}:${user.passwordHash ?? ''}`).slice(0, 32)
 }
 
@@ -61,7 +61,7 @@ export function createLinkService<TUser extends AuthUser = AuthUser>(deps: LinkS
   ): Promise<string> {
     const normalized = normalizeEmail(email)
     const boundUser = kind === 'verify-email' && userId !== undefined ? await sessions.observeAsync(store.getUserById(userId)) : undefined
-    const rawToken = boundUser ? `${randomToken(32)}.${verifyBinding(boundUser)}` : randomToken(32)
+    const rawToken = boundUser ? `${randomToken(32)}.${passwordTag(boundUser)}` : randomToken(32)
     const tokenHash = sha256Hex(rawToken)
     await sessions.observeAsync(store.createToken({
       tokenHash,
@@ -143,7 +143,7 @@ export function createLinkService<TUser extends AuthUser = AuthUser>(deps: LinkS
       : await sessions.observeAsync(store.getUserByEmail(consumed.email))
     if (kind === 'verify-email') {
       const dot = rawToken.lastIndexOf('.')
-      if (!user || dot <= 0 || !safeEqual(rawToken.slice(dot + 1), verifyBinding(user)))
+      if (!user || dot <= 0 || !safeEqual(rawToken.slice(dot + 1), passwordTag(user)))
         return undefined
     }
     return { email: consumed.email, user }

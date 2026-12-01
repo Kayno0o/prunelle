@@ -2,7 +2,7 @@
 
 export { action, getActionError } from './action'
 export type { ActionContext, ActionErrorFlash, ActionOptions, ActionProtectOptions, ActionResult, ServerAction } from './action'
-export { deriveKey, safeEqual } from './app-secret'
+export { deriveKey, safeEqual, signPayload, verifyPayload } from './app-secret'
 export type { ConsentConfig, RequestConsent } from './consent'
 export type { CookieOptions, Cookies } from './cookies'
 export { defineEnv, nodeEnv } from './env'

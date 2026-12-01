@@ -5,7 +5,7 @@ import type { RequestContext } from 'prunelle/server'
 import type { SessionManager } from './session'
 import type { AuthStore, AuthUser, RecoveryCodeRecord } from './store'
 import { safeEqual, wantsJson } from 'prunelle/server'
-import { decryptSecret, encryptSecret, randomToken, sha256Hex, signPayload, verifyPayload } from './crypto'
+import { decryptSecret, encryptSecret, randomToken, sha256Hex, signJson, verifyJson } from './crypto'
 import { authCookie } from './http'
 import { createKeyedLock } from './store-ext'
 
@@ -215,14 +215,14 @@ function createPendingCookieHelpers(
         methods,
         exp: Date.now() + PENDING_2FA_TTL_MS,
       }
-      ctx.cookies.set(twoFactorCookieName, signPayload(secret(), '2fa', payload), authCookie(isSecureCookie(ctx), Math.floor(PENDING_2FA_TTL_MS / 1000)))
+      ctx.cookies.set(twoFactorCookieName, signJson(secret(), '2fa', payload), authCookie(isSecureCookie(ctx), Math.floor(PENDING_2FA_TTL_MS / 1000)))
     },
 
     readPendingCookie(ctx) {
       const raw = ctx.cookies.get(twoFactorCookieName)
       if (!raw)
         return undefined
-      const parsed = verifyPayload<PendingTwoFactor>(secret(), '2fa', raw)
+      const parsed = verifyJson<PendingTwoFactor>(secret(), '2fa', raw)
       if (!parsed || parsed.exp <= Date.now() || !parsed.userId)
         return undefined
       return parsed

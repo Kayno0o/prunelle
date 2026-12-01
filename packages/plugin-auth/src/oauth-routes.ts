@@ -5,7 +5,7 @@ import { safeEqual, safeRedirect } from 'prunelle/server'
 import type { OAuthProfile, OAuthProvider } from './oauth'
 import type { AuthStore, AuthUser, PublicUser } from './store'
 import type { TotpManager } from './totp'
-import { pkceChallenge, randomToken, signPayload, verifyPayload } from './crypto'
+import { pkceChallenge, randomToken, signJson, verifyJson } from './crypto'
 import { authCookie, fail, withNoStore } from './http'
 import { OAUTH_FETCH_TIMEOUT_MS } from './oauth'
 import { normalizeEmail, toPublicUser } from './store'
@@ -157,7 +157,7 @@ export function registerOAuthRoutes<TUser extends AuthUser = AuthUser>(deps: OAu
     const verifier = provider.pkce !== false ? randomToken(32) : undefined
     const redirectTarget = safeRedirect(ctx.url.searchParams.get('redirect') ?? ctx.url.searchParams.get('next'), defaultRedirect)
 
-    const cookieVal = signPayload(secret(), 'oauth', {
+    const cookieVal = signJson(secret(), 'oauth', {
       provider: provider.id,
       state,
       verifier,
@@ -198,7 +198,7 @@ export function registerOAuthRoutes<TUser extends AuthUser = AuthUser>(deps: OAu
     if (!code || !returnedState || !rawCookie)
       return fail(ctx, 400, 'Invalid OAuth callback parameters')
 
-    const saved = verifyPayload<OAuthStateCookie>(secret(), 'oauth', rawCookie)
+    const saved = verifyJson<OAuthStateCookie>(secret(), 'oauth', rawCookie)
     if (!saved || saved.exp <= Date.now() || saved.provider !== provider.id || !safeEqual(saved.state, returnedState))
       return fail(ctx, 400, 'Invalid or expired OAuth state')
 

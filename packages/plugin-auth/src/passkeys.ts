@@ -5,7 +5,7 @@ import type { SessionManager } from './session'
 import type { AuthStore, AuthUser, PasskeyRecord, PasskeySummary } from './store'
 import { createHmac } from 'node:crypto'
 import { safeEqual } from 'prunelle/server'
-import { fromBase64Url, randomToken, sha256Bytes, sha256Hex, signPayload, toBase64Url, verifyPayload } from './crypto'
+import { fromBase64Url, randomToken, sha256Bytes, sha256Hex, signJson, toBase64Url, verifyJson } from './crypto'
 import { authCookie, linkOrigin } from './http'
 import { normalizeEmail, toPasskeySummary } from './store'
 import { COSE_ALG_EDDSA, COSE_ALG_ES256, COSE_ALG_RS256, coseKeyToJwk, decodeCborExact, importPasskeyKey, parseAuthenticatorData, verifyWebAuthnSignature } from './webauthn-crypto'
@@ -297,7 +297,7 @@ export function createPasskeyManager<TUser extends AuthUser = AuthUser>(deps: Pa
       ...(userId !== undefined ? { userId } : {}),
       exp,
     }
-    ctx.cookies.set(challengeCookieName, signPayload(secret(), 'webauthn', payload), authCookie(isSecureCookie(ctx), Math.floor(CHALLENGE_TTL_MS / 1000)))
+    ctx.cookies.set(challengeCookieName, signJson(secret(), 'webauthn', payload), authCookie(isSecureCookie(ctx), Math.floor(CHALLENGE_TTL_MS / 1000)))
     return challenge
   }
 
@@ -306,7 +306,7 @@ export function createPasskeyManager<TUser extends AuthUser = AuthUser>(deps: Pa
     ctx.cookies.delete(challengeCookieName, { path: '/' })
     if (!raw)
       throw passkeyError(400, 'Missing passkey challenge')
-    const payload = verifyPayload<ChallengeCookiePayload>(secret(), 'webauthn', raw)
+    const payload = verifyJson<ChallengeCookiePayload>(secret(), 'webauthn', raw)
     const now = Date.now()
     if (!payload || payload.exp <= now || payload.purpose !== purpose)
       throw passkeyError(400, 'Invalid or expired passkey challenge')

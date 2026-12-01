@@ -1,7 +1,7 @@
 // Zero-dependency Bun-native crypto helpers for @prunellejs/auth.
 // Uses crypto.getRandomValues, Bun.CryptoHasher (SHA-256 / HMAC-SHA256), and Bun.password (Argon2id).
 
-import { safeEqual } from 'prunelle/server'
+import { signPayload, verifyPayload } from 'prunelle/server'
 
 export function toBase64Url(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString('base64url')
@@ -86,23 +86,15 @@ export function pkceChallenge(verifier: string): string {
 /** What a signed auth cookie is for: its MAC covers it, so a cookie of one kind never verifies as another. */
 export type SignedPurpose = 'oauth' | '2fa' | 'webauthn'
 
-function payloadMac(secret: string, purpose: SignedPurpose, encoded: string): string {
-  return new Bun.CryptoHasher('sha256', secret).update(`${purpose}.${encoded}`).digest().toString('base64url')
+/** `payload` as base64url JSON, signed by prunelle's `signPayload` under the auth secret for `purpose`, so it fits a cookie. */
+export function signJson(secret: string, purpose: SignedPurpose, payload: unknown): string {
+  return signPayload(`auth-${purpose}`, Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url'), secret)
 }
 
-export function signPayload(secret: string, purpose: SignedPurpose, payload: unknown): string {
-  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')
-  return `${encoded}.${payloadMac(secret, purpose, encoded)}`
-}
-
-export function verifyPayload<T>(secret: string, purpose: SignedPurpose, token: string): T | undefined {
-  const dot = token.indexOf('.')
-  if (dot <= 0)
-    return undefined
-  const encoded = token.slice(0, dot)
-  const providedMac = token.slice(dot + 1)
-  const expectedMac = payloadMac(secret, purpose, encoded)
-  if (!safeEqual(providedMac, expectedMac))
+/** The value a `signJson` token for `purpose` carries, or undefined when its signature does not match. */
+export function verifyJson<T>(secret: string, purpose: SignedPurpose, token: string): T | undefined {
+  const encoded = verifyPayload(`auth-${purpose}`, token, secret)
+  if (encoded === undefined)
     return undefined
   try {
     return JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as T

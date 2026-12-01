@@ -47,16 +47,16 @@ export function safeEqual(a: string, b: string): boolean {
   return diff === 0
 }
 
-/** `<signature>.<payload>`: the payload as is, behind the HMAC-SHA256 (base64url) of it under the key for `purpose`. */
-export function signPayload(purpose: string, payload: string): string {
-  return `${hmac(deriveKey(purpose), payload).toString('base64url')}.${payload}`
+/** `<signature>.<payload>`: the payload as is, behind the HMAC-SHA256 (base64url) of it under the key for `purpose`, derived from the app secret or from `secret`. */
+export function signPayload(purpose: string, payload: string, secret?: string): string {
+  return `${hmac(deriveKey(purpose, secret), payload).toString('base64url')}.${payload}`
 }
 
-/** The payload of a `signPayload` value, or undefined when it is not one or its signature does not match. */
-export function verifyPayload(purpose: string, signed: string): string | undefined {
+/** The payload of a `signPayload` value made for `purpose` (and `secret`), or undefined when it is not one or its signature does not match. */
+export function verifyPayload(purpose: string, signed: string, secret?: string): string | undefined {
   const dot = signed.indexOf('.')
   if (dot <= 0)
     return undefined
   const payload = signed.slice(dot + 1)
-  return safeEqual(signed.slice(0, dot), hmac(deriveKey(purpose), payload).toString('base64url')) ? payload : undefined
+  return safeEqual(signed.slice(0, dot), hmac(deriveKey(purpose, secret), payload).toString('base64url')) ? payload : undefined
 }
