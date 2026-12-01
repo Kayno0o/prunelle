@@ -247,7 +247,7 @@ describe('@prunellejs/mail v0.5.1 (#60)', () => {
       }
     })
 
-    it('allows plaintext AUTH on non-loopback host when allowInsecureAuth: true or requireTls: false is explicitly set', async () => {
+    it('allows plaintext AUTH on a non-loopback host with allowInsecureAuth: true, but not with requireTls: false or ?tls=opportunistic (#319)', async () => {
       const server = startSmtpServer({ hostname: '127.0.0.2' })
       try {
         const withAllow = smtp({
@@ -266,9 +266,11 @@ describe('@prunellejs/mail v0.5.1 (#60)', () => {
           pass: 'secret',
           requireTls: false,
         })
-        await withRequireFalse.send(sampleMail('m2'))
+        await expect(withRequireFalse.send(sampleMail('m2'))).rejects.toThrow('refusing to send AUTH credentials')
+        const opportunistic = transportFromUrl(`smtp://carol:secret@127.0.0.2:${server.port}?tls=opportunistic`)
+        await expect(opportunistic.send(sampleMail('m3'))).rejects.toThrow('refusing to send AUTH credentials')
 
-        expect(server.commands.filter(c => c.startsWith('AUTH PLAIN '))).toHaveLength(2)
+        expect(server.commands.filter(c => c.startsWith('AUTH PLAIN '))).toHaveLength(1)
       }
       finally {
         server.stop()

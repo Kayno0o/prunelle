@@ -18,7 +18,7 @@ export interface SmtpOptions {
   requireTls?: boolean | undefined
   /** Disable automatic STARTTLS even when the server advertises it. */
   disableStartTls?: boolean | undefined
-  /** Allow sending SMTP AUTH credentials over an unencrypted non-loopback connection (default `false`). */
+  /** Allow sending SMTP AUTH credentials over an unencrypted non-loopback connection (default `false`); `requireTls: false` alone does not. */
   allowInsecureAuth?: boolean | undefined
   /** Verify the server TLS certificate (default `true`). */
   rejectUnauthorized?: boolean | undefined
@@ -507,9 +507,8 @@ export function smtp(options: SmtpOptions): MailTransport {
         }
 
         if (options.user !== undefined || options.pass !== undefined) {
-          const allowPlaintextAuth = isLoopbackHost(host) || options.allowInsecureAuth === true || options.requireTls === false
-          if (!encrypted && !allowPlaintextAuth)
-            throw new Error('@prunellejs/mail (smtp): refusing to send AUTH credentials over an unencrypted connection; server did not upgrade via STARTTLS (set `allowInsecureAuth: true` or `requireTls: false` to override)')
+          if (!encrypted && !isLoopbackHost(host) && options.allowInsecureAuth !== true)
+            throw new Error('@prunellejs/mail (smtp): refusing to send AUTH credentials over an unencrypted connection, as the server did not upgrade via STARTTLS: enable STARTTLS on the server, or set `allowInsecureAuth: true` (MAIL_URL `?allowInsecureAuth=true`) to send the password in clear')
           await authenticateSmtp(conn, caps.authMethods, options.user ?? '', options.pass ?? '')
         }
 
