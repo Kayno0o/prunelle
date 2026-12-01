@@ -26,7 +26,7 @@ import type { TotpOptions } from './totp'
 import { definePlugin } from 'prunelle/config'
 import { isHttpsRequest, nodeEnv } from 'prunelle/server'
 import { hashPassword, randomToken } from './crypto'
-import { authLimits, createAuthLimiters, createAuthRouteRegistrar, isValidEmail } from './http'
+import { authLimits, createAuthLimiters, createAuthRouteRegistrar, isValidEmail, linkOrigin } from './http'
 import { buildMailDeliverer, createLinkService } from './links'
 import { registerOAuthRoutes } from './oauth-routes'
 import { registerOrgRoutes } from './org-routes'
@@ -93,17 +93,10 @@ export type {
 export { buildOtpauthUrl, generateTotpCode, generateTotpSecret } from './totp'
 export type { TotpOptions, TwoFactorMethod } from './totp'
 
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
 const DEFAULT_PRUNE_INTERVAL_MS = 15 * 60 * 1000
 const MIN_PROD_SECRET_BYTES = 32
 const DEFAULT_MAX_PASSWORD_LENGTH = 1024
 
-// The request URL comes from the Host header, which the client controls: a link mailed to a victim must not point at it.
-function linkOrigin(site: string | undefined, url: URL): string | undefined {
-  if (site !== undefined)
-    return site
-  return LOOPBACK_HOSTS.has(url.hostname) ? url.origin : undefined
-}
 
 // Mailed links and OAuth callbacks start with `site`, so anything but an http(s) origin is a config mistake.
 function siteOrigin(value: string): string {

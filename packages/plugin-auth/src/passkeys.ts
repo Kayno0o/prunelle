@@ -6,7 +6,7 @@ import type { AuthStore, AuthUser, PasskeyRecord, PasskeySummary } from './store
 import { createHmac } from 'node:crypto'
 import { safeEqual } from 'prunelle/server'
 import { fromBase64Url, randomToken, sha256Bytes, signPayload, toBase64Url, verifyPayload } from './crypto'
-import { authCookie } from './http'
+import { authCookie, linkOrigin } from './http'
 import { normalizeEmail, toPasskeySummary } from './store'
 import { COSE_ALG_EDDSA, COSE_ALG_ES256, COSE_ALG_RS256, coseKeyToJwk, decodeCbor, parseAuthenticatorData, verifyWebAuthnSignature } from './webauthn-crypto'
 
@@ -273,7 +273,10 @@ export function createPasskeyManager<TUser extends AuthUser = AuthUser>(deps: Pa
   const activeChallenges = new Map<string, number>()
 
   function resolveExpectedOrigin(ctx: RequestContext): string {
-    return options?.origin ?? getSite() ?? ctx.url.origin
+    const origin = options?.origin ?? linkOrigin(getSite(), ctx.url)
+    if (origin === undefined)
+      throw passkeyError(500, 'prunelle: passkeys need the app\'s origin, which the Host header cannot be trusted for: set site in prunelle.config.ts (or passkeys.origin in createAuth())')
+    return origin
   }
 
   function resolveRpId(ctx: RequestContext): string {

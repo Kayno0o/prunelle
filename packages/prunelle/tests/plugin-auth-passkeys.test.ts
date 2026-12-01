@@ -398,6 +398,25 @@ describe('@prunellejs/auth — Passkeys (WebAuthn L2) (#16)', () => {
     })
   }
 
+  test('passkeys refuse a non-loopback host when neither site nor passkeys.origin is set, as its Host is the client\'s (#313)', async () => {
+    const appDir = join(TMP, 'passkey-site-313')
+    mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
+    writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+    const auth = createAuth({ secret: 'passkey-site-313-secret-32-bytes-ok!', requireEmailVerification: false, rateLimit: false })
+    const app = await testApp({ root: appDir, plugins: [auth] })
+    try {
+      const options = (origin: string) => app.fetch(`${origin}/auth/passkeys/login/options`, { method: 'POST', headers: { 'accept': 'application/json', 'content-type': 'application/json', origin }, body: '{}' })
+      const remote = await options('http://evil.example')
+      expect(remote.status).toBe(500)
+      expect(await remote.text()).toContain('site')
+      expect((await options('http://localhost')).status).toBe(200)
+    }
+    finally {
+      await app.dispose()
+      auth.dispose()
+    }
+  })
+
   test('passwordless login requires user verification by default, keeps preferred for 2FA, and allows explicit opt-out (#238)', async () => {
     const appDir = join(TMP, 'passkey-uv-238')
     mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })

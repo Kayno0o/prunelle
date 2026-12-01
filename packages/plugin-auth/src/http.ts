@@ -212,3 +212,12 @@ export function formatSessionIp(ip: string, mode: boolean | 'truncate'): string 
   }
   return undefined
 }
+
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
+
+/** The origin a mailed link or a WebAuthn ceremony is bound to: `site`, else the request's own on a loopback host only, as elsewhere its Host header is the client's to choose. */
+export function linkOrigin(site: string | undefined, url: URL): string | undefined {
+  if (site !== undefined)
+    return site
+  return LOOPBACK_HOSTS.has(url.hostname) ? url.origin : undefined
+}
