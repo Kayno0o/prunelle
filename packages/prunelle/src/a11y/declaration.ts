@@ -161,8 +161,8 @@ function automatedResultParagraph(report: A11yAuditReport | undefined, axeLabel:
   const violationCount = report.totalViolations
   return [
     '          <p>',
-    `            L'audit automatisé réalisé via <code>prunelle a11y</code> (${escapeJsxText(axeLabel)}, règles RGAA 4 d'axe-core et WCAG 2.1`,
-    `            niveaux A et AA) a porté sur <strong>${routeCount}</strong> page${routeCount === 1 ? '' : 's'} et a relevé{' '}`,
+    `            L'audit automatisé réalisé via <code>prunelle a11y</code> (${escapeJsxText(axeLabel)}, règles de balises ${escapeJsxText(report.tags.join(', '))})`,
+    `            a porté sur <strong>${routeCount}</strong> page${routeCount === 1 ? '' : 's'} et a relevé{' '}`,
     `            <strong>${violationCount}</strong> violation${violationCount === 1 ? '' : 's'} automatisée${violationCount === 1 ? '' : 's'}.`,
     '          </p>',
   ].join('\n')
@@ -227,6 +227,8 @@ export function draftAccessibilityStatement(options: AccessibilityDeclarationOpt
   const dest = resolve(root, options.outPath ?? DEFAULT_DECLARATION_PATH)
   const relativePath = relPosix(root, dest)
   const status = inferComplianceStatus(options.audit)
+  if (status === 'full' && options.report !== undefined && options.report.totalViolations > 0)
+    throw new Error(`prunelle: the manual audit says "totalement conforme" (rate 100) but the axe-core run in this same command found ${options.report.totalViolations} violation${options.report.totalViolations === 1 ? '' : 's'}: fix them, or lower --rate to the share of criteria the manual audit really found met.`)
   const org = options.organization?.trim() || `${STATEMENT_PLACEHOLDER} : nom de l'organisme]`
   const siteUrl = options.siteUrl?.trim() || `${STATEMENT_PLACEHOLDER} : adresse du site]`
   const { iso, human } = formatFrenchDate(options.date ?? new Date())
@@ -276,16 +278,10 @@ ${manualAuditParagraph(options.audit, options.report !== undefined)}
 ${renderNonConformities(options.report)}
 
           <h3>Dérogations pour charge disproportionnée</h3>
-          <p>
-            {/* TODO: lister ici les éventuelles dérogations justifiées */}
-            Aucune.
-          </p>
+          <p>${STATEMENT_PLACEHOLDER} : dérogations justifiées pour charge disproportionnée, ou « Aucune » si le site n'en invoque pas]</p>
 
           <h3>Contenus non soumis à l'obligation d'accessibilité</h3>
-          <p>
-            {/* TODO: lister ici les contenus tiers ou archives hors périmètre */}
-            Aucun.
-          </p>
+          <p>${STATEMENT_PLACEHOLDER} : contenus tiers ou archives hors périmètre, ou « Aucun » s'il n'y en a pas]</p>
         </section>
 
         <section>

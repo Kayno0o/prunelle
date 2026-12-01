@@ -119,6 +119,20 @@ export default function Broken() {
     rmSync(appDir, { recursive: true, force: true })
   })
 
+  it('#315 names the routes it did not open', async () => {
+    mkdirSync(join(appDir, 'src/routes/posts'), { recursive: true })
+    writeFileSync(join(appDir, 'src/routes/posts/[slug].tsx'), `export default function Post() {\n  return <main><h1>Article</h1></main>\n}\n`)
+    try {
+      const report = await auditAccessibility({ root: appDir })
+      expect(report.routes.map(r => r.route)).toEqual(['/', '/broken'])
+      expect(report.skipped).toEqual(['/posts/:slug'])
+      expect((await auditAccessibility({ root: appDir, routes: ['/'] })).skipped).toEqual([])
+    }
+    finally {
+      rmSync(join(appDir, 'src/routes/posts'), { recursive: true, force: true })
+    }
+  }, 60_000)
+
   it('maps common axe-core rules and prefix families to French RGAA 4.1 criteria', () => {
     expect(rgaaCriteriaForAxeRule('image-alt').map(c => c.id)).toEqual(['1.1'])
     expect(rgaaCriteriaForAxeRule('color-contrast').map(c => c.id)).toEqual(['3.2'])
@@ -268,10 +282,12 @@ export default function Home() {
       expect(drafted.content).toContain('Défenseur des droits')
       expect(drafted.content).toContain('Mairie Exemple')
 
-      // After drafting, prunelle check reports 0 errors and 0 RGAA warnings!
+      // After drafting, prunelle check reports 0 errors and only the derogations a person still has to write (#315).
       const after = await checkProject(draftDir, { skipTypecheck: true })
       expect(after.errors).toEqual([])
-      expect(after.warnings).toEqual([])
+      expect(after.warnings).toEqual([expect.stringContaining('[rgaa/accessibility-statement] The accessibility statement still holds')])
+      writeFileSync(drafted.path, readFileSync(drafted.path, 'utf8').replaceAll('[à compléter', '[rempli'))
+      expect((await checkProject(draftDir, { skipTypecheck: true })).warnings).toEqual([])
 
       // Auditing the app again now includes the generated /accessibilite page and it passes axe-core cleanly!
       const postAudit = await auditAccessibility({ root: draftDir })
@@ -302,12 +318,15 @@ export default function Home() {
 
     // Auditing with --draft writes the declaration and exits 0 even when violations exist
     const draftRel = 'src/routes/declaration-cli.tsx'
-    const draftCode = await runCli(['a11y', '--routes', '/broken', '--draft', draftRel, '--audit-date', '2026-03-31', '--rate', '100'], { cwd: appDir })
+    // A rate of 100 contradicts the violations found in the same run (#315): nothing is written.
+    expect(await runCli(['a11y', '--routes', '/broken', '--draft', draftRel, '--audit-date', '2026-03-31', '--rate', '100'], { cwd: appDir })).toBe(1)
+    expect(existsSync(join(appDir, draftRel))).toBe(false)
+    const draftCode = await runCli(['a11y', '--routes', '/broken', '--draft', draftRel, '--audit-date', '2026-03-31', '--rate', '90'], { cwd: appDir })
     expect(draftCode).toBe(0)
     const draftFile = join(appDir, draftRel)
     expect(existsSync(draftFile)).toBe(true)
     const draftSource = readFileSync(draftFile, 'utf8')
-    expect(draftSource).toContain('<strong>https://exemple.fr</strong> est <strong>totalement conforme</strong>')
+    expect(draftSource).toContain('<strong>https://exemple.fr</strong> est <strong>partiellement conforme</strong>')
     expect(draftSource).toContain('achevé le <time dateTime="2026-03-31">31 mars 2026</time>')
     expect(draftSource).toContain('RGAA 1.1')
     expect(draftSource).toContain('/broken')
@@ -318,7 +337,7 @@ export default function Home() {
     expect(refusedCode).toBe(1)
     expect(readFileSync(draftFile, 'utf8')).toContain('HAND-WRITTEN')
 
-    const forcedCode = await runCli(['a11y', '--routes', '/broken', '--draft', draftRel, '--force', '--audit-date', '2026-03-31', '--rate', '100'], { cwd: appDir })
+    const forcedCode = await runCli(['a11y', '--routes', '/broken', '--draft', draftRel, '--force', '--audit-date', '2026-03-31', '--rate', '90'], { cwd: appDir })
     expect(forcedCode).toBe(0)
     expect(readFileSync(draftFile, 'utf8')).not.toContain('HAND-WRITTEN')
     rmSync(draftFile, { force: true })
@@ -369,6 +388,7 @@ describe('accessibility statement from a recorded manual audit (#106)', () => {
     auditedAt: '2026-03-31T00:00:00.000Z',
     tags: ['wcag2a'],
     routes: routes.map(route => ({ route, url: `http://127.0.0.1${route}`, violations: [], passes: 12, incomplete: 0, toCheck: [], pageErrors: [] })),
+    skipped: [],
     totalViolations: 0,
     totalNodes: 0,
     ok: true,
@@ -445,13 +465,53 @@ describe('accessibility statement from a recorded manual audit (#106)', () => {
     rmSync(withoutMain, { recursive: true, force: true })
   })
 
+  const violation = { id: 'image-alt', impact: 'critical' as const, description: 'd', help: 'Images must have alternative text', helpUrl: 'https://example.test', tags: [], rgaa: [], nodes: [{ target: ['img'], html: '<img>' }] }
+  const brokenAudit = (): A11yAuditReport => {
+    const base = auditOf(['/'])
+    return { ...base, routes: [{ ...base.routes[0]!, violations: [violation] }], totalViolations: 1, totalNodes: 1, ok: false }
+  }
+
+  it('#315 refuses "totalement conforme" when the same run found axe violations', () => {
+    expect(() => draftAccessibilityStatement({ root: '/app', write: false, report: brokenAudit(), audit: { date: day, rate: 100 } }))
+      .toThrow('prunelle: the manual audit says "totalement conforme" (rate 100) but the axe-core run in this same command found 1 violation')
+    expect(draftAccessibilityStatement({ root: '/app', write: false, report: brokenAudit(), audit: { date: day, rate: 90 } }).status).toBe('partial')
+    expect(draftAccessibilityStatement({ root: '/app', write: false, report: auditOf(['/']), audit: { date: day, rate: 100 } }).status).toBe('full')
+  })
+
+  it('#315 leaves the derogations and the out-of-scope contents to fill, and names the axe tags that ran', () => {
+    const { content } = draftAccessibilityStatement({ root: '/app', write: false, report: { ...auditOf(['/']), tags: ['wcag2a', 'RGAAv4'] } })
+    expect(content).toContain('<p>[à compléter : dérogations justifiées pour charge disproportionnée')
+    expect(content).toContain('<p>[à compléter : contenus tiers ou archives hors périmètre')
+    expect(content).not.toContain('Aucune.')
+    expect(content).not.toContain('Aucun.')
+    expect(content).toContain('règles de balises wcag2a, RGAAv4')
+    expect(content).not.toContain('WCAG 2.1')
+  })
+
+  it('#315 shows what axe could not decide, the page errors and the skipped routes beside the result', () => {
+    const base = auditOf(['/', '/contact'])
+    const report: A11yAuditReport = {
+      ...base,
+      routes: [{ ...base.routes[0]!, incomplete: 2 }, { ...base.routes[1]!, incomplete: 1, pageErrors: ['TypeError: x is undefined'] }],
+      skipped: ['/posts/:slug'],
+    }
+    const text = formatA11yReport(report)
+    expect(text).toContain('3 checks axe could not decide: to check by hand.')
+    expect(text).toContain('    page error: TypeError: x is undefined')
+    expect(text).toContain('1 JavaScript error on the audited pages')
+    expect(text).toContain('not audited: /posts/:slug (pass them with --routes to audit them)')
+    expect(formatA11yReport(auditOf(['/']))).not.toContain('not audited')
+  })
+
   it('prunelle check warns about a published statement still holding placeholders, on any site', async () => {
     const dir = statementApp()
     draftAccessibilityStatement({ root: dir })
     expect(await statementWarnings(dir)).toEqual([
       'src/routes/accessibilite.tsx:18:19: warning: [rgaa/accessibility-statement] The accessibility statement still holds "[à compléter ...]" placeholders: the RGAA requires it to name the publisher, the site it covers and the pages audited, and to give a contact for accessibility feedback; replace every placeholder in src/routes/accessibilite.tsx.',
     ])
-    draftAccessibilityStatement({ root: dir, force: true, organization: 'Mairie', siteUrl: 'https://mairie.fr', contactEmail: 'a11y@mairie.fr', report: auditOf(['/']) })
+    const filled = draftAccessibilityStatement({ root: dir, force: true, organization: 'Mairie', siteUrl: 'https://mairie.fr', contactEmail: 'a11y@mairie.fr', report: auditOf(['/']) })
+    expect(await statementWarnings(dir)).toHaveLength(1)
+    writeFileSync(filled.path, filled.content.replaceAll('[à compléter', '[rempli'))
     expect(await statementWarnings(dir)).toEqual([])
     draftAccessibilityStatement({ root: dir, force: true })
     writeFileSync(join(dir, 'prunelle.config.ts'), `export default { compliance: { legalNotice: false, ignore: ['rgaa/accessibility-statement'] } }\n`)

@@ -53,6 +53,8 @@ export interface A11yAuditReport {
   axeVersion?: string | undefined
   tags: string[]
   routes: A11yRouteReport[]
+  /** Routes of the build the audit did not open (dynamic routes with no prerendered URL, pages left out for want of `--all-static`, non-HTML responses): pass them with `--routes` to cover them. */
+  skipped: string[]
   totalViolations: number
   totalNodes: number
   ok: boolean
@@ -192,19 +194,25 @@ async function discoverRoutesToAudit(
   browser: BrowserTest,
   explicitRoutes: readonly string[] | undefined,
   includeAllStatic: boolean,
-): Promise<string[]> {
+): Promise<{ routes: string[], skipped: string[] }> {
   if (explicitRoutes !== undefined && explicitRoutes.length > 0)
-    return sortRoutes(explicitRoutes)
+    return { routes: sortRoutes(explicitRoutes), skipped: [] }
 
   const manifestRoutes = browser.app.manifest?.routes ?? []
   const prerendered = collectPrerenderedHtmlRoutes(manifestRoutes)
+  const covered = new Set(manifestRoutes.filter(r => collectPrerenderedHtmlRoutes([r]).length > 0).map(r => r.path))
   if (prerendered.length > 0 && !includeAllStatic)
-    return prerendered
+    return { routes: prerendered, skipped: sortRoutes(manifestRoutes.map(r => r.path).filter(path => !covered.has(path))) }
 
   const discovered = new Set<string>(prerendered)
+  const skipped: string[] = []
   for (const route of manifestRoutes) {
-    if (route.path.includes(':') || route.path.includes('*'))
+    if (covered.has(route.path))
       continue
+    if (route.path.includes(':') || route.path.includes('*')) {
+      skipped.push(route.path)
+      continue
+    }
     const normalized = normalizeRoutePath(route.path)
     if (discovered.has(normalized))
       continue
@@ -212,8 +220,10 @@ async function discoverRoutesToAudit(
     const contentType = (probe.headers.get('content-type') ?? '').toLowerCase()
     if (probe.status < 400 && contentType.includes('text/html'))
       discovered.add(normalized)
+    else
+      skipped.push(route.path)
   }
-  return sortRoutes(discovered)
+  return { routes: sortRoutes(discovered), skipped: sortRoutes(skipped) }
 }
 
 function normalizeImpact(raw: string | null | undefined): A11yImpact {
@@ -298,7 +308,7 @@ export async function auditAccessibility(options: A11yAuditOptions): Promise<A11
   })
 
   try {
-    const routes = await discoverRoutesToAudit(browser, options.routes, options.includeAllStatic === true)
+    const { routes, skipped } = await discoverRoutesToAudit(browser, options.routes, options.includeAllStatic === true)
     const results: A11yRouteReport[] = []
     for (const route of routes)
       results.push(await auditRoute(browser, route, axe.source, tags))
@@ -317,6 +327,7 @@ export async function auditAccessibility(options: A11yAuditOptions): Promise<A11
       axeVersion: axe.version,
       tags,
       routes: results,
+      skipped,
       totalViolations,
       totalNodes,
       ok: totalViolations === 0,
@@ -333,8 +344,11 @@ export function formatA11yReport(report: A11yAuditReport): string {
   const routeWord = report.routes.length === 1 ? 'route' : 'routes'
   lines.push(`prunelle a11y: audited ${report.routes.length} ${routeWord} (${report.tags.join(', ')})`)
 
+  const skippedLine = (): string => `  not audited: ${report.skipped.join(', ')} (pass them with --routes to audit them)`
   if (report.routes.length === 0) {
     lines.push('  No prerendered or static HTML routes were found to audit. Pass --routes /path to target specific routes.')
+    if (report.skipped.length > 0)
+      lines.push(skippedLine())
     return lines.join('\n')
   }
 
@@ -364,7 +378,18 @@ export function formatA11yReport(report: A11yAuditReport): string {
       lines.push(`    to check by hand: ${v.id}${rgaaOf(v)}, ${elements(v.nodes.length)}`)
       details(v)
     }
+    for (const error of r.pageErrors)
+      lines.push(`    page error: ${error}`)
   }
+
+  const toCheck = report.routes.reduce((sum, r) => sum + r.incomplete, 0)
+  if (toCheck > 0)
+    lines.push(`  ${toCheck} ${toCheck === 1 ? 'check' : 'checks'} axe could not decide: to check by hand.`)
+  const pageErrors = report.routes.reduce((sum, r) => sum + r.pageErrors.length, 0)
+  if (pageErrors > 0)
+    lines.push(`  ${pageErrors} JavaScript ${pageErrors === 1 ? 'error' : 'errors'} on the audited pages: a broken page may hide what axe would flag.`)
+  if (report.skipped.length > 0)
+    lines.push(skippedLine())
 
   if (report.ok) {
     lines.push(`✓ 0 accessibility violations across ${report.routes.length} ${routeWord}.`)
