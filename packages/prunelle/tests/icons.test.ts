@@ -289,12 +289,22 @@ describe('svgIcon', () => {
     expect(icon).toEqual({ body: '<g fill="x&quot; onload=&quot;alert(1)"><path d="M0 0h8"/></g>', left: 0, top: 0, width: 8, height: 8 })
   })
 
-  it('does not split <svg> on > inside a quoted attribute and reports its hazard (#285)', () => {
+  it('does not split <svg> on > inside a quoted attribute, nor take the text inside it for an attribute (#285, #307)', () => {
     const raw = '<svg viewBox="0 0 8 8" fill="x><img/onerror=alert(1)>"><path d="M0 0h8"/></svg>'
     const icon = svgIcon(raw)
 
     expect(icon).toEqual({ body: '<g fill="x&gt;&lt;img/onerror=alert(1)&gt;"><path d="M0 0h8"/></g>', left: 0, top: 0, width: 8, height: 8 })
-    expect(svgHazard(raw)).toBe('an on* event attribute')
+    expect(svgHazard(raw)).toBeUndefined()
+  })
+
+  it('flags an <iframe srcdoc> that holds script once its entities are decoded, and no on…= text inside a quoted value (#307)', () => {
+    const svg = (inner: string): string => `<svg viewBox="0 0 8 8">${inner}</svg>`
+
+    expect(svgHazard(svg('<foreignObject><iframe srcdoc="&lt;script&gt;alert(1)&lt;/script&gt;"></iframe></foreignObject>'))).toBe('a <script> element')
+    expect(svgHazard(svg('<foreignObject><iframe srcdoc="&#60;img src=x onerror=alert(1)&#62;"></iframe></foreignObject>'))).toBe('an on* event attribute')
+    expect(svgHazard(svg('<foreignObject><iframe srcdoc="&lt;b&gt;hi&lt;/b&gt;"></iframe></foreignObject>'))).toBeUndefined()
+    expect(svgHazard(svg('<path aria-label="hover onmouseover= to see" d="M0 0h8"/>'))).toBeUndefined()
+    expect(svgHazard(svg('<path data-x=\'a onclick="b"\' d="M0 0h8"/>'))).toBeUndefined()
   })
 
   it('catches HTML5 delimiter, quoted >, entity, control-char, vbscript and data:text/html bypasses in svgHazard (#285)', () => {

@@ -23,7 +23,7 @@ export interface SvgDirSet {
 }
 
 const SCRIPT_TAG_RE = /<script\b/i
-const EVENT_ATTR_RE = /(?:[\s/"'])on[a-z]+\s*=/i
+const EVENT_ATTR_RE = /^on[a-z]+$/i
 const HTML_ENTITY_RE = /&(?:#x([0-9a-f]+);?|#(\d+);?|([a-z]+);)/gi
 const JAVASCRIPT_URL_RE = /(?:^|;)javascript:/i
 const VBSCRIPT_URL_RE = /(?:^|;)vbscript:/i
@@ -87,11 +87,13 @@ export function svgHazard(source: string): string | undefined {
   if (SCRIPT_TAG_RE.test(text))
     return 'a <script> element'
   for (const [tag] of text.matchAll(TAG_RE)) {
-    const inner = tag.slice(1, -1)
-    if (EVENT_ATTR_RE.test(inner))
-      return 'an on* event attribute'
-    for (const [, , double, single, unquoted] of inner.matchAll(TAG_ATTR_RE)) {
-      const hazard = urlHazard(double ?? single ?? unquoted ?? '')
+    // Attributes are read whole, so `on…=` text inside a quoted value is not taken for a handler.
+    for (const [, name, double, single, unquoted] of tag.slice(1, -1).matchAll(TAG_ATTR_RE)) {
+      if (EVENT_ATTR_RE.test(name!))
+        return 'an on* event attribute'
+      const value = double ?? single ?? unquoted ?? ''
+      // An iframe's srcdoc is a whole HTML page once its entities are decoded.
+      const hazard = name!.toLowerCase() === 'srcdoc' ? svgHazard(decodeHtmlEntities(value)) : urlHazard(value)
       if (hazard !== undefined)
         return hazard
     }
