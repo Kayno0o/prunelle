@@ -128,6 +128,30 @@ describe('#120 computeEcoIndex matches cnumr/ecoindex_python', () => {
     const result = computeEcoIndex({ dom, requests, weightBytes: kb * 1000 })
     expect({ score: result.score, grade: result.grade }).toEqual({ score, grade })
   })
+
+  // #315: a raw score of 80.2 shows as 80, but the reference grades the raw one, so it is an A (above 80).
+  it('grades the unrounded score, not the rounded one', () => {
+    const result = computeEcoIndex({ dom: 75, requests: 15, weightBytes: 2_387_800 })
+    expect({ score: result.score, grade: result.grade }).toEqual({ score: 80, grade: 'A' })
+  })
+
+  it('labels the EcoIndex a static estimate in the build report', () => {
+    const dir = makeTemp('prunelle-ecoindex-label-')
+    mkdirSync(join(dir, 'client'), { recursive: true })
+    mkdirSync(join(dir, 'prerendered'), { recursive: true })
+    writeFileSync(join(dir, 'prerendered/index.html'), '<!DOCTYPE html><html><head></head><body><main>Home</main></body></html>')
+    const manifest: BuildManifest = {
+      runtimeScript: undefined,
+      styles: [],
+      routes: [{ path: '/', file: 'server/index.js', layouts: [], middlewares: [], islandChunks: [], styles: [], prerender: true, prerendered: { '/': 'prerendered/index.html' } }],
+      actions: [],
+      islands: {},
+      assets: [],
+      publicFiles: [],
+    }
+    const text = formatBundleReport(analyzeBundleWeights(manifest, join(dir, 'client'), '/_pru', undefined, undefined, [], dir))
+    expect(text).toContain('EcoIndex is a static estimate')
+  })
 })
 
 describe('analyzeBundleWeights & bundle reports with EcoIndex (#17)', () => {

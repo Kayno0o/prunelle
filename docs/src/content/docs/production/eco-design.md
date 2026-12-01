@@ -15,7 +15,9 @@ When you run `prunelle build --analyze` (including `--static`), Prunelle compute
 - **HTTP requests**: `1` for the HTML document plus every file a visit scrolled to the bottom fetches, as the EcoIndex measures: stylesheets, eager scripts and static chunk imports, preloaded and `@font-face` fonts, every image (lazy ones included; a `<picture>`'s first `<source>` and a `srcset`'s widest candidate, as at 1920x1080), `<iframe>` pages, video posters, media that autoplays or preloads, the favicon, and each third-party URL.
 - **Transfer weight**: brotli-compressed bytes of the HTML document and those files, in KB of 1000. A third-party file counts as a request, but its weight is unknown, so the report says how many were not weighed.
 
-The score, the grades (A above 80, B above 70, C above 55, D above 40, E above 25, F above 10) and the estimates follow the reference implementation, [cnumr/ecoindex_python](https://github.com/cnumr/ecoindex_python).
+The score, the grades (A above 80, B above 70, C above 55, D above 40, E above 25, F above 10) and the estimates follow the reference implementation, [cnumr/ecoindex_python](https://github.com/cnumr/ecoindex_python). The grade is read from the unrounded score, so a page shown as `A (80)` scored 80.2.
+
+This is a **static estimate**: Prunelle reads the HTML and files the build emitted, it does not load the page in a browser. Requests a script makes after load, and the weight of third-party files, are not seen. Treat the grade as a regression signal for your own pages, not as a measure to publish as is.
 
 From the score, Prunelle derives per-view estimates for greenhouse gas emissions (**gCO2e**) and water consumption (**cl**). For dynamic routes with `paths()`, Prunelle scores every prerendered URL and reports the **worst (lowest) score** with its URL so a heavy page cannot hide behind lighter siblings.
 
@@ -87,7 +89,7 @@ The French **RGESN** (*Référentiel Général d'Écoconception de Services Num�
 
 ## The eco-design declaration
 
-The RGESN asks a service to publish an eco-design declaration: who evaluated it, a contact, the minimum hardware it runs on, its objectives and the verdict on each criterion. `prunelle eco` builds the app and judges the criteria prunelle can measure:
+The RGESN asks a service to publish an eco-design declaration: who evaluated it, a contact, the minimum hardware it runs on, its objectives and the verdict on each criterion. `prunelle eco` builds the app and reports what it saw of the criteria it can read. It never writes a verdict: a lint that reads part of the JSX cannot back "Validé", so every verdict is yours to write.
 
 | Criterion | What prunelle reads |
 | :--- | :--- |
@@ -102,7 +104,7 @@ The RGESN asks a service to publish an eco-design declaration: who evaluated it,
 prunelle eco --declaration --service "Mon service" --org "Mon organisme" --contact eco@example.fr
 ```
 
-`--declaration` writes `src/routes/ecoconception.tsx`: a French page laid out like the State's declaration tool, with each prerendered page's EcoIndex, those verdicts, and an `[à compléter ...]` placeholder for every fact prunelle cannot know. `prunelle check` warns `rgesn/declaration` until none is left.
+`--declaration` writes `src/routes/ecoconception.tsx`: a French page laid out like the State's declaration tool, with each prerendered page's EcoIndex (labelled a static estimate), what prunelle saw for each criterion, and an `[à compléter ...]` placeholder for every verdict and every fact prunelle cannot know. Where a check reads the JSX (4.1 and 4.4), the evidence says it does not see dynamic values, the content of components or lines under `prunelle-ignore`. With no prerendered page, the declaration claims nothing about JavaScript or requests. `prunelle check` warns `rgesn/declaration` until no placeholder is left.
 
 ## Keeping pages at grade A
 

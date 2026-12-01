@@ -7,7 +7,7 @@ import { loadConfig } from '../plugins/load'
 import { draftEcoDeclaration, evaluateEcoCriteria } from './declaration'
 
 export { DEFAULT_ECO_DECLARATION_PATH, draftEcoDeclaration, evaluateEcoCriteria } from './declaration'
-export type { EcoCriterion, EcoDeclarationOptions, EcoDeclarationResult, EcoFacts, EcoVerdict } from './declaration'
+export type { EcoCriterion, EcoDeclarationOptions, EcoDeclarationResult, EcoFacts } from './declaration'
 
 export interface EcoRunOptions {
   root: string
@@ -59,11 +59,11 @@ export async function runEco(options: EcoRunOptions): Promise<EcoRunResult> {
 }
 
 export function formatEcoResult(result: EcoRunResult): string {
-  const lines = ['prunelle eco: the RGESN 2024 criteria prunelle can judge from the build, prunelle check and the config']
+  const lines = ['prunelle eco: what prunelle saw of the RGESN 2024 criteria it can read from the build, prunelle check and the config']
   for (const c of result.criteria)
-    lines.push(`  ${c.id.padEnd(4)} ${(c.verdict ?? 'to judge').padEnd(10)} ${c.evidence}`)
+    lines.push(`  ${c.id.padEnd(4)} ${c.evidence}`)
   lines.push(result.declaration === undefined
-    ? 'The other criteria are for a person to judge: prunelle eco --declaration drafts the page that holds them all.'
-    : `prunelle eco: drafted the RGESN 2024 eco-design declaration at ${result.declaration.relativePath}: fill in each [à compléter ...] before publishing it.`)
+    ? 'The verdicts are for a person to write: prunelle eco --declaration drafts the page that holds them all.'
+    : `prunelle eco: drafted the RGESN 2024 eco-design declaration at ${result.declaration.relativePath}: write each verdict and fill in each [à compléter ...] before publishing it.`)
   return lines.join('\n')
 }

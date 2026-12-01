@@ -175,10 +175,12 @@ export function computeEcoIndex(inputs: EcoIndexInputs): Omit<RouteEcoIndex, 'ur
   const qReq = computeQuantile(QUANTILES_REQ, requests)
   const qSize = computeQuantile(QUANTILES_SIZE, weightBytes / 1000)
   const raw = 100 - (5 * (3 * qDom + 2 * qReq + qSize)) / 6
-  const score = Math.round(Math.min(100, Math.max(0, raw)))
+  const exact = Math.min(100, Math.max(0, raw))
+  const score = Math.round(exact)
   const ghgGrams = Math.round((2 + (2 * (50 - score)) / 100) * 100) / 100
   const waterCl = Math.round((3 + (3 * (50 - score)) / 100) * 100) / 100
-  return { grade: gradeForScore(score), score, dom, requests, weightBytes, ghgGrams, waterCl }
+  // The reference grades the unrounded score: 80.2 shows as 80 and is still an A.
+  return { grade: gradeForScore(exact), score, dom, requests, weightBytes, ghgGrams, waterCl }
 }
 
 function htmlServedSize(abs: string, raw: Uint8Array): number {

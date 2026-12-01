@@ -244,7 +244,7 @@ export function formatBundleReport(report: BundleReport): string {
   }
   lines.push('', 'First load is what a first visit downloads besides the page\'s HTML: CSS, eager JS and its imports, fonts, images and icons, brotli.')
   if (hasEco)
-    lines.push('EcoIndex (A–G, 0–100) scores prerendered pages from DOM elements, first-visit requests and brotli transfer weight, with estimated gCO2e and water per view.')
+    lines.push('EcoIndex is a static estimate (A–G, 0–100): it scores prerendered pages from the build\'s HTML and files (DOM elements, first-visit requests, brotli transfer weight), not from a browser visit, with estimated gCO2e and water per view.')
   if (report.topModules.length > 0) {
     lines.push('', 'Top modules (minified output bytes):')
     for (const m of report.topModules.slice(0, 8))

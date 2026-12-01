@@ -29,15 +29,12 @@ export interface EcoFacts {
   routesDir?: string | undefined
 }
 
-export type EcoVerdict = 'Validé' | 'Non validé'
-
 export interface EcoCriterion {
   id: string
   /** The criterion's wording in the RGESN 2024. */
   label: string
   priority: 'Prioritaire' | 'Recommandé' | 'Modéré'
-  /** Absent when prunelle measures part of the criterion and a person has to judge the rest. */
-  verdict?: EcoVerdict | undefined
+  /** What prunelle saw: the verdict is a person's to write, a lint with partial coverage cannot back one. */
   evidence: string
 }
 
@@ -97,44 +94,48 @@ function foreignAssetPrefix(assetPrefix: string, site: string | undefined): stri
   return assetPrefix
 }
 
-function checkRuleVerdict(
+// What `prunelle check` reads is the JSX of the source files: the rest of an app escapes it.
+const LINT_LIMITS = 'Cette vérification lit le JSX : elle ne voit ni les valeurs dynamiques, ni le contenu des composants, ni les lignes ignorées (prunelle-ignore).'
+
+function lintEvidence(
   files: readonly string[],
   ignored: boolean,
   rule: string,
-  validText: string,
-  invalidPrefix: string,
+  cleanText: string,
+  foundPrefix: string,
   manualPrompt: string,
-): Pick<EcoCriterion, 'verdict' | 'evidence'> {
+): string {
   if (files.length > 0)
-    return { verdict: 'Non validé', evidence: `${invalidPrefix}${files.join(', ')}.` }
+    return `${foundPrefix}${files.join(', ')}. ${LINT_LIMITS}`
   if (ignored)
-    return { verdict: undefined, evidence: `La règle ${rule} est ignorée dans prunelle.config.ts (compliance.ignore) ; ${fill(manualPrompt)}.` }
-  return { verdict: 'Validé', evidence: validText }
+    return `La règle ${rule} est ignorée dans prunelle.config.ts (compliance.ignore) ; ${fill(manualPrompt)}.`
+  return `${cleanText} ${LINT_LIMITS}`
 }
 
-function sameDomainVerdict(assetOrigin: string | undefined, externalPages: readonly string[]): Pick<EcoCriterion, 'verdict' | 'evidence'> {
+function sameDomainEvidence(assetOrigin: string | undefined, externalPages: readonly string[], measured: number): string {
+  const notMeasured = measured === 0 ? 'Aucune page n\'est prérendue : prunelle n\'a mesuré aucune requête des pages. ' : ''
   if (assetOrigin === undefined && externalPages.length === 0) {
-    return {
-      verdict: 'Validé',
-      evidence: 'Les scripts, feuilles de style, polices et images sont servis par le domaine des pages.',
-    }
+    return measured === 0
+      ? `${notMeasured}Les scripts et feuilles de style du build ne viennent pas d'un domaine distinct (assetPrefix).`
+      : 'Les scripts et feuilles de style du build ne viennent pas d\'un domaine distinct (assetPrefix), et les pages prérendues ne chargent aucune ressource tierce que prunelle ait vue.'
   }
-  if (assetOrigin !== undefined && externalPages.length === 0) {
-    return {
-      verdict: 'Non validé',
-      evidence: `Les scripts et feuilles de style sont servis depuis ${assetOrigin}, un autre domaine que celui des pages.`,
-    }
-  }
+  if (assetOrigin !== undefined && externalPages.length === 0)
+    return `${notMeasured}Les scripts et feuilles de style sont servis depuis ${assetOrigin}, un autre domaine que celui des pages.`
   const externalNote = `des ressources statiques sont chargées depuis un autre domaine sur : ${externalPages.join(', ')}`
-  return {
-    verdict: 'Non validé',
-    evidence: assetOrigin === undefined
-      ? `${externalNote[0]!.toUpperCase()}${externalNote.slice(1)}.`
-      : `Les scripts et feuilles de style sont servis depuis ${assetOrigin}, un autre domaine que celui des pages ; ${externalNote}.`,
-  }
+  return assetOrigin === undefined
+    ? `${externalNote[0]!.toUpperCase()}${externalNote.slice(1)}.`
+    : `Les scripts et feuilles de style sont servis depuis ${assetOrigin}, un autre domaine que celui des pages ; ${externalNote}.`
 }
 
-/** The RGESN 2024 criteria prunelle can judge, or measure in part, from the build, `prunelle check` and the config. */
+function noJsEvidence(total: number, noJs: number): string {
+  if (total === 0)
+    return 'Aucune page n\'est prérendue : prunelle n\'a rien mesuré du JavaScript envoyé.'
+  if (noJs === total)
+    return 'Aucune page n\'envoie de JavaScript.'
+  return `${noJs} page${noJs <= 1 ? '' : 's'} sur ${total} n'${noJs <= 1 ? 'envoie' : 'envoient'} aucun JavaScript ; les autres ne chargent que le code de leurs composants interactifs.`
+}
+
+/** What prunelle saw of the RGESN 2024 criteria it can read from the build, `prunelle check` and the config: a person writes each verdict. */
 export function evaluateEcoCriteria(facts: EcoFacts): EcoCriterion[] {
   const autoplay = filesWarnedFor(facts.warnings, 'rgesn/autoplay')
   const thirdParty = filesWarnedFor(facts.warnings, 'rgpd/third-party-url')
@@ -155,11 +156,11 @@ export function evaluateEcoCriteria(facts: EcoFacts): EcoCriterion[] {
       id: '4.1',
       label: 'Le service numérique comporte-t-il uniquement des animations, vidéos et sons dont la lecture automatique est désactivée ?',
       priority: 'Prioritaire',
-      ...checkRuleVerdict(
+      evidence: lintEvidence(
         autoplay,
         ignored.has('rgesn/autoplay'),
         'rgesn/autoplay',
-        'Aucune vidéo ni aucun son du code source ne se lance seul (prunelle check, règle rgesn/autoplay).',
+        'prunelle check ne signale aucune lecture automatique de vidéo ni de son (règle rgesn/autoplay).',
         'Une lecture automatique reste dans : ',
         'vérification manuelle de la lecture automatique',
       ),
@@ -168,11 +169,11 @@ export function evaluateEcoCriteria(facts: EcoFacts): EcoCriterion[] {
       id: '4.4',
       label: 'Le service numérique permet-il à l\'utilisateur de décider de l\'activation d\'un service tiers ?',
       priority: 'Recommandé',
-      ...checkRuleVerdict(
+      evidence: lintEvidence(
         thirdParty,
         ignored.has('rgpd/third-party-url'),
         'rgpd/third-party-url',
-        'Aucune ressource tierce n\'est chargée avant le consentement du visiteur : chacune attend son accord (prunelle check, règle rgpd/third-party-url).',
+        'prunelle check ne signale aucune ressource tierce chargée sans le consentement du visiteur (règle rgpd/third-party-url).',
         'Des ressources tierces se chargent sans consentement dans : ',
         'vérification manuelle des services tiers',
       ),
@@ -181,7 +182,6 @@ export function evaluateEcoCriteria(facts: EcoFacts): EcoCriterion[] {
       id: '6.1',
       label: 'Le service numérique s\'astreint-il à un poids maximum et une limite de requête par écran ?',
       priority: 'Recommandé',
-      verdict: facts.firstLoadBudget === undefined ? 'Non validé' : undefined,
       evidence: facts.firstLoadBudget === undefined
         ? 'Aucun poids maximum par écran n\'est fixé.'
         : `Le premier chargement de chaque page est plafonné à ${frNumber.format(facts.firstLoadBudget / 1024)} Kio, vérifié à chaque build.${mostRequests} ${fill('limite de requêtes par écran')}.`,
@@ -190,7 +190,6 @@ export function evaluateEcoCriteria(facts: EcoFacts): EcoCriterion[] {
       id: '6.3',
       label: 'Le service numérique a-t-il mis en place des techniques de compression pour les ressources transférées dont il a le contrôle ?',
       priority: 'Modéré',
-      verdict: facts.compress ? 'Validé' : 'Non validé',
       evidence: facts.compress
         ? 'Le JavaScript et les feuilles de style sont minifiés ; les fichiers sont précompressés en brotli et gzip au build, et les réponses dynamiques compressées à l\'envoi.'
         : `La compression du serveur est désactivée (compress: false) ; ${fill('compression assurée en amont, le cas échéant')}.`,
@@ -199,13 +198,13 @@ export function evaluateEcoCriteria(facts: EcoFacts): EcoCriterion[] {
       id: '6.5',
       label: 'Le service numérique évite-t-il de déclencher le chargement de ressources et de contenus inutilisés pour chaque fonctionnalité ?',
       priority: 'Recommandé',
-      evidence: `${noJs === total ? 'Aucune page n\'envoie de JavaScript.' : `${noJs} page${noJs <= 1 ? '' : 's'} sur ${total} n'${noJs <= 1 ? 'envoie' : 'envoient'} aucun JavaScript ; les autres ne chargent que le code de leurs composants interactifs.`} ${fill('images, polices et données chargées sans être affichées')}.`,
+      evidence: `${noJsEvidence(total, noJs)} ${fill('images, polices et données chargées sans être affichées')}.`,
     },
     {
       id: '6.7',
       label: 'Le service numérique héberge-t-il toutes les ressources statiques transférées dont il est l\'émetteur sur un même domaine ?',
       priority: 'Modéré',
-      ...sameDomainVerdict(assetOrigin, externalPages),
+      evidence: sameDomainEvidence(assetOrigin, externalPages, measured.length),
     },
   ]
 }
@@ -222,7 +221,7 @@ function measuresSection(report: BundleReport): string {
     return `          <p>${fill('mesures des pages représentatives : aucune page n\'est prérendue, prunelle n\'a rien mesuré')}</p>`
   return [
     '          <table>',
-    '            <caption>EcoIndex de chaque page prérendue, mesuré par prunelle build, avec les gaz à effet de serre (gCO2e) et l\'eau (cl) d\'une visite</caption>',
+    '            <caption>Estimation statique de l\'EcoIndex de chaque page prérendue, calculée par prunelle build sur le HTML et les fichiers du build (et non sur une visite dans un navigateur), avec les gaz à effet de serre (gCO2e) et l\'eau (cl) d\'une visite</caption>',
     '            <thead>',
     '              <tr><th scope="col">Page</th><th scope="col">EcoIndex</th><th scope="col">Poids</th><th scope="col">Requêtes</th><th scope="col">GES</th><th scope="col">Eau</th></tr>',
     '            </thead>',
@@ -238,7 +237,7 @@ function criteriaSections(criteria: readonly EcoCriterion[]): string {
     `          <h3>${c.id}. ${escapeJsxText(c.label)}</h3>`,
     '          <dl>',
     `            <dt>Priorité</dt><dd>${c.priority}</dd>`,
-    `            <dt>Évaluation</dt><dd>${escapeJsxText(c.verdict ?? fill('Validé, Non validé ou Non applicable'))}</dd>`,
+    `            <dt>Évaluation</dt><dd>${escapeJsxText(fill('Validé, Non validé ou Non applicable'))}</dd>`,
     `            <dt>Justification</dt><dd>${escapeJsxText(c.evidence)}</dd>`,
     '          </dl>',
   ].join('\n')).join('\n')
@@ -262,7 +261,7 @@ export function draftEcoDeclaration(options: EcoDeclarationOptions): EcoDeclarat
   const wrapper = layoutRendersMain(root, dest) ? 'article' : 'main'
 
   const content = `// Brouillon de déclaration d'écoconception RGESN 2024 généré par \`prunelle eco --declaration\`.
-// prunelle évalue les critères qu'il mesure ; les autres, et chaque mention entre crochets, sont à compléter avant publication : \`prunelle check\` signale celles qui restent.
+// prunelle indique ce qu'il a constaté pour chaque critère ; l'évaluation de chacun, et chaque mention entre crochets, sont à compléter avant publication : \`prunelle check\` signale celles qui restent.
 
 import { Head } from 'prunelle'
 

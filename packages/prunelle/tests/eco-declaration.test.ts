@@ -32,32 +32,66 @@ const route = (path: string, jsGzip: number, requests?: number, external?: numbe
 })
 const report: BundleReport = { routes: [route('/', 0, 12), route('/app', 4_000, 30)], totalJsGzip: 4_000, totalCssGzip: 0, topModules: [] }
 const base: EcoFacts = { report, warnings: [], assetPrefix: '/_pru', compress: true, firstLoadBudget: undefined }
-const verdicts = (facts: EcoFacts): Record<string, string | undefined> => Object.fromEntries(evaluateEcoCriteria(facts).map(c => [c.id, c.verdict]))
 const evidence = (facts: EcoFacts, id: string): string => evaluateEcoCriteria(facts).find(c => c.id === id)!.evidence
 
-describe('#123 prunelle eco judges the RGESN 2024 criteria it can measure', () => {
-  test('an app with no finding meets 4.1, 4.4, 6.3 and 6.7, fails 6.1 without a weight cap, and leaves 6.5 to a person', () => {
-    expect(verdicts(base)).toEqual({ '4.1': 'Validé', '4.4': 'Validé', '6.1': 'Non validé', '6.3': 'Validé', '6.5': undefined, '6.7': 'Validé' })
+describe('#315 prunelle eco prefills what it saw and leaves every verdict to a person', () => {
+  test('no criterion carries a verdict, whatever the app', () => {
+    const warned = { ...base, warnings: ['src/routes/index.tsx:3:10: warning: [rgesn/autoplay] <video autoplay> in index.tsx downloads ...'] }
+    for (const facts of [base, warned, { ...base, compress: false }, { ...base, firstLoadBudget: 1 }])
+      expect(evaluateEcoCriteria(facts).filter(c => 'verdict' in c)).toEqual([])
+  })
+
+  test('the drafted page leaves each evaluation blank and never writes Validé', () => {
+    const { content } = draftEcoDeclaration({ root: tmpdir(), facts: base, write: false })
+    expect(content).not.toContain('<dd>Validé')
+    expect(content).not.toContain('<dd>Non validé')
+    expect(content.match(/<dt>Évaluation<\/dt><dd>\[à compléter : Validé, Non validé ou Non applicable\]<\/dd>/g)).toHaveLength(6)
+  })
+
+  test('a clean lint says what it cannot see', () => {
+    for (const id of ['4.1', '4.4']) {
+      expect(evidence(base, id)).toContain('valeurs dynamiques')
+      expect(evidence(base, id)).toContain('composants')
+      expect(evidence(base, id)).toContain('prunelle-ignore')
+    }
+  })
+
+  test('with no prerendered page it claims nothing about JavaScript, requests or domains', () => {
+    const empty: EcoFacts = { ...base, report: { ...report, routes: [] } }
+    expect(evidence(empty, '6.5')).toStartWith('Aucune page n\'est prérendue')
+    expect(evidence(empty, '6.5')).not.toContain('JavaScript ;')
+    expect(evidence(empty, '6.7')).toContain('Aucune page n\'est prérendue')
+    expect(evidence(empty, '6.7')).not.toContain('servis par le domaine des pages')
+  })
+
+  test('the measures table says the EcoIndex is a static estimate', () => {
+    const { content } = draftEcoDeclaration({ root: tmpdir(), facts: base, write: false })
+    expect(content).toContain('Estimation statique de l\'EcoIndex')
+  })
+})
+
+describe('#123 prunelle eco reports what it measured of the RGESN 2024 criteria', () => {
+  test('without a weight cap 6.1 says none is set, and 6.5 counts the pages with no JavaScript', () => {
+    expect(evidence(base, '6.1')).toBe('Aucun poids maximum par écran n\'est fixé.')
     expect(evidence(base, '6.5')).toStartWith('1 page sur 2 n\'envoie aucun JavaScript ;')
     expect(evidence({ ...base, report: { ...report, routes: [route('/', 0, 1), route('/a', 0)] } }, '6.5')).toStartWith('Aucune page n\'envoie de JavaScript. [à compléter')
   })
 
-  test('an autoplaying video fails 4.1 and a third-party URL fails 4.4, each naming its files once', () => {
+  test('an autoplaying video and a third-party URL are named in 4.1 and 4.4, each file once', () => {
     const warnings = [
       'src/routes/index.tsx:3:10: warning: [rgesn/autoplay] <video autoplay> in index.tsx downloads ...',
       'src/routes/index.tsx:9:10: warning: [rgesn/autoplay] <video autoplay> in index.tsx downloads ...',
       'src/components/Map.tsx:2:5: warning: [rgpd/third-party-url] https://maps.example.com ...',
       'src/routes/about.tsx:1:1: warning: [rgesn/img-size] <img> in about.tsx ...',
     ]
-    expect(verdicts({ ...base, warnings })).toMatchObject({ '4.1': 'Non validé', '4.4': 'Non validé' })
-    expect(evidence({ ...base, warnings }, '4.1')).toBe('Une lecture automatique reste dans : src/routes/index.tsx.')
-    expect(evidence({ ...base, warnings }, '4.4')).toBe('Des ressources tierces se chargent sans consentement dans : src/components/Map.tsx.')
-    expect(verdicts({ ...base, warnings: warnings.slice(3) })).toMatchObject({ '4.1': 'Validé', '4.4': 'Validé' })
+    expect(evidence({ ...base, warnings }, '4.1')).toStartWith('Une lecture automatique reste dans : src/routes/index.tsx.')
+    expect(evidence({ ...base, warnings }, '4.4')).toStartWith('Des ressources tierces se chargent sans consentement dans : src/components/Map.tsx.')
+    expect(evidence({ ...base, warnings: warnings.slice(3) }, '4.1')).toStartWith('prunelle check ne signale aucune lecture automatique')
+    expect(evidence({ ...base, warnings: warnings.slice(3) }, '4.4')).toStartWith('prunelle check ne signale aucune ressource tierce')
   })
 
   test('a weight cap writes its size and the busiest page\'s requests, leaving the request limit to fill', () => {
     const capped = { ...base, firstLoadBudget: 512_000 }
-    expect(verdicts(capped)['6.1']).toBeUndefined()
     expect(evidence(capped, '6.1')).toBe('Le premier chargement de chaque page est plafonné à 500 Kio, vérifié à chaque build. La page la plus sollicitée fait 30 requêtes ; [à compléter : limite de requêtes par écran].')
     expect(evidence({ ...capped, report: { ...report, routes: [route('/', 0, 1)] } }, '6.1')).toContain('fait 1 requête ;')
   })
@@ -70,35 +104,36 @@ describe('#123 prunelle eco judges the RGESN 2024 criteria it can measure', () =
     expect(criteria.find(c => c.id === '6.1')!.evidence).toContain('fait 12 requêtes')
   })
 
-  test('compress: false fails 6.3, and assets on another origin fail 6.7', () => {
-    expect(verdicts({ ...base, compress: false })['6.3']).toBe('Non validé')
-    expect(verdicts({ ...base, assetPrefix: 'https://cdn.example.com/_pru' })['6.7']).toBe('Non validé')
-    expect(verdicts({ ...base, assetPrefix: '//cdn.example.com/_pru' })['6.7']).toBe('Non validé')
+  test('compress: false is reported in 6.3, and assets on another origin in 6.7', () => {
+    expect(evidence({ ...base, compress: false }, '6.3')).toContain('compress: false')
+    expect(evidence(base, '6.3')).toContain('minifiés')
+    expect(evidence({ ...base, assetPrefix: 'https://cdn.example.com/_pru' }, '6.7')).toContain('un autre domaine')
+    expect(evidence(base, '6.7')).not.toContain('un autre domaine')
     expect(evidence({ ...base, assetPrefix: '//cdn.example.com/_pru' }, '6.7')).toBe('Les scripts et feuilles de style sont servis depuis //cdn.example.com/_pru, un autre domaine que celui des pages.')
   })
 
-  test('#217 leaves 4.1 and 4.4 unjudged when their check rule is in compliance.ignore', () => {
+  test('#217 says 4.1 and 4.4 were not checked when their check rule is in compliance.ignore', () => {
     const ignoredBoth: EcoFacts = { ...base, ignoredRules: ['rgesn/autoplay', 'rgpd/third-party-url'] }
-    expect(verdicts(ignoredBoth)).toMatchObject({ '4.1': undefined, '4.4': undefined })
     expect(evidence(ignoredBoth, '4.1')).toContain('rgesn/autoplay')
     expect(evidence(ignoredBoth, '4.1')).toContain('[à compléter')
     expect(evidence(ignoredBoth, '4.4')).toContain('rgpd/third-party-url')
     expect(evidence(ignoredBoth, '4.4')).toContain('[à compléter')
-    expect(verdicts({ ...base, ignoredRules: ['rgesn/autoplay'] })).toMatchObject({ '4.1': undefined, '4.4': 'Validé' })
+    expect(evidence({ ...base, ignoredRules: ['rgesn/autoplay'] }, '4.4')).toStartWith('prunelle check ne signale aucune ressource tierce')
   })
 
-  test('#217 judges 6.7 against site origin and ecoIndex.external', () => {
+  test('#217 reads 6.7 against site origin and ecoIndex.external', () => {
     const sameOrigin: EcoFacts = { ...base, site: 'https://exemple.fr', assetPrefix: 'https://exemple.fr/_pru' }
-    expect(verdicts(sameOrigin)['6.7']).toBe('Validé')
-    expect(verdicts({ ...base, site: 'https://exemple.fr', assetPrefix: '//exemple.fr/_pru' })['6.7']).toBe('Validé')
-    expect(verdicts({ ...base, site: 'https://exemple.fr', assetPrefix: 'https://cdn.exemple.fr/_pru' })['6.7']).toBe('Non validé')
-    expect(verdicts({ ...base, site: 'https://exemple.fr', assetPrefix: 'http://exemple.fr/_pru' })['6.7']).toBe('Non validé')
+    const other = (facts: EcoFacts): boolean => evidence(facts, '6.7').includes('un autre domaine')
+    expect(other(sameOrigin)).toBe(false)
+    expect(other({ ...base, site: 'https://exemple.fr', assetPrefix: '//exemple.fr/_pru' })).toBe(false)
+    expect(other({ ...base, site: 'https://exemple.fr', assetPrefix: 'https://cdn.exemple.fr/_pru' })).toBe(true)
+    expect(other({ ...base, site: 'https://exemple.fr', assetPrefix: 'http://exemple.fr/_pru' })).toBe(true)
 
     const withExternal: EcoFacts = {
       ...sameOrigin,
       report: { ...report, routes: [route('/', 0, 12, 0), route('/app', 0, 15, 2)] },
     }
-    expect(verdicts(withExternal)['6.7']).toBe('Non validé')
+    expect(other(withExternal)).toBe(true)
     expect(evidence(withExternal, '6.7')).toContain('/app')
   })
 
@@ -130,9 +165,9 @@ describe('#217 runEco threads compliance.ignore, site and routesDir from prunell
 
     const first = await runEco({ root: dir, declaration: '' })
     expect(first.declaration?.relativePath).toBe('src/pages/ecoconception.tsx')
-    expect(first.criteria.find(c => c.id === '4.1')?.verdict).toBeUndefined()
-    expect(first.criteria.find(c => c.id === '4.4')?.verdict).toBe('Validé')
-    expect(first.criteria.find(c => c.id === '6.7')?.verdict).toBe('Validé')
+    expect(first.criteria.find(c => c.id === '4.1')?.evidence).toContain('rgesn/autoplay')
+    expect(first.criteria.find(c => c.id === '4.4')?.evidence).toStartWith('prunelle check ne signale aucune ressource tierce')
+    expect(first.criteria.find(c => c.id === '6.7')?.evidence).not.toContain('un autre domaine')
 
     const second = await runEco({ root: dir, declaration: '' })
     expect(second.declaration?.content).toContain('<dt>Échantillon de pages</dt>\n          <dd>/</dd>')
