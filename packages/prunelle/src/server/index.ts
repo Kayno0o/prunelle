@@ -329,7 +329,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
   const trustedOriginsList = config.trustedOrigins ?? []
   const trustedOrigins = trustedOriginsList.length > 0 ? new Set(trustedOriginsList) : undefined
   const trustProxy = resolveTrustProxy(config.trustProxy ?? false, site, trustedOriginsList)
-  const consent = normalizeConsentConfig(config.consent)
+  const consent = normalizeConsentConfig(config.consent, lang)
   const maxRequestBodySize = config.maxRequestBodySize ?? DEFAULT_MAX_REQUEST_BODY_SIZE
   const streamTimeout = config.streamTimeout ?? DEFAULT_STREAM_TIMEOUT
   const isDev = config.dev ?? devFromEnv()

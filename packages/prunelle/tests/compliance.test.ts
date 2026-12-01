@@ -462,7 +462,7 @@ describe('RGPD third-party URL warnings in TSX and CSS (#3573)', () => {
     ])
 
     expect(third('<svg><use href="#icon" /></svg>')).toEqual([])
-    expect(third('<img alt="" src={`${base}/a.png`} />', 'const base = "/x"')).toEqual([])
+    expect(third('<img alt="" src={`${base}/a.png`} />', 'const base = "/x"')).toEqual(['[rgpd/third-party-url] <img src={...}>'])
     expect(third('<div style={{ width: 10 }} />')).toEqual([])
   })
 
@@ -481,8 +481,39 @@ describe('RGPD third-party URL warnings in TSX and CSS (#3573)', () => {
     expect(third('<img alt="" srcset={`${a} 1x, https://cdn.example.com/${b}.png 2x`} />', setup)).toEqual([
       '[rgpd/third-party-url] <img srcset="https://cdn.example.com/">',
     ])
-    // Dynamic host stays silent (no bogus placeholder origin)
-    expect(third('<img alt="" src={`https://${host}/a.png`} />', setup)).toEqual([])
+    // A dynamic host has no origin to name, so it is reported as a URL prunelle cannot read
+    expect(third('<img alt="" src={`https://${host}/a.png`} />', setup)).toEqual(['[rgpd/third-party-url] <img src={...}>'])
+  })
+
+  test('#315 a URL the source does not show on a loading element, and a literal URL given to a component, are reported', () => {
+    const third = (jsx: string, setup = '') => messagesOf(jsx, setup).filter(m => m.startsWith('[rgpd/third-party-url]')).map(m => m.slice(0, m.indexOf('> in ') + 1))
+    const post = 'const post = { cover: "/a.png" }, id = 1, cond = true'
+    expect(third('<img alt="" src={post.cover} />', post)).toEqual(['[rgpd/third-party-url] <img src={...}>'])
+    expect(third('<script src={getUrl()} />', 'const getUrl = () => "/a.js"')).toEqual(['[rgpd/third-party-url] <script src={...}>'])
+    expect(third('<link rel="stylesheet" href={css} />', 'const css = "/a.css"')).toEqual(['[rgpd/third-party-url] <link href={...}>'])
+    expect(third('<img alt="" src={cond ? post.cover : "/b.png"} />', post)).toEqual(['[rgpd/third-party-url] <img src={...}>'])
+    expect(messagesOf('<img alt="" width="1" height="1" src={post.cover} />', post)[0]).toBe('[rgpd/third-party-url] <img src={...}> in Page.tsx loads a URL prunelle cannot read, which may be another site\'s: self-host it (e.g. @prunellejs/seo fonts or public/) or wrap it in <ConsentGate category="...">, or add // prunelle-ignore rgpd/third-party-url when it always stays on this site.')
+
+    // A path on this site, a literal, a gate, an ignore, and an element that loads nothing stay silent
+    expect(third('<img alt="" src={`/img/${id}.png`} />', post)).toEqual([])
+    expect(third('<img alt="" src={`img/${id}.png`} />', post)).toEqual([])
+    expect(third('<img alt="" src={cond ? "/a.png" : "/b.png"} />', post)).toEqual([])
+    expect(third('<a href={post.cover}>Open</a>', post)).toEqual([])
+    expect(third('<link rel="canonical" href={post.cover} />', post)).toEqual([])
+    expect(third('<ConsentGate category="media"><img alt="" src={post.cover} /></ConsentGate>', `${post}\nimport { ConsentGate } from "prunelle"`)).toEqual([])
+    expect(third('<div>{/* prunelle-ignore rgpd/third-party-url */}<img alt="" src={post.cover} /></div>', post)).toEqual([])
+
+    // A literal URL in a component's src, href or url prop; a link component only takes the visitor away
+    const comps = 'import { Video, Embed, Link } from "./ui"'
+    expect(third('<Video src="https://cdn.example.com/a.mp4" />', comps)).toEqual(['[rgpd/third-party-url] <Video src="https://cdn.example.com/a.mp4">'])
+    expect(third('<Embed url="https://www.youtube.com/embed/abc" />', comps)).toEqual(['[rgpd/third-party-url] <Embed url="https://www.youtube.com/embed/abc">'])
+    expect(third('<Embed href="//cdn.example.com/x" />', comps)).toEqual(['[rgpd/third-party-url] <Embed href="//cdn.example.com/x">'])
+    expect(third('<Link href="https://github.com/kaynooo">Code</Link>', comps)).toEqual([])
+    expect(third('<Video src="/a.mp4" />', comps)).toEqual([])
+    expect(third('<Video src={post.cover} />', `${comps}\n${post}`)).toEqual([])
+    expect(third('<Video src="http://localhost:3000/a.mp4" />', comps)).toEqual([])
+    expect(third('<ConsentGate category="media"><Video src="https://cdn.example.com/a.mp4" /></ConsentGate>', `${comps}\nimport { ConsentGate } from "prunelle"`)).toEqual([])
+    expect(messagesOf('<Video src="https://cdn.example.com/a.mp4" />', comps)[0]).toBe('[rgpd/third-party-url] <Video src="https://cdn.example.com/a.mp4"> in Page.tsx gives a third-party URL to a component that may load it without consent: self-host it (e.g. @prunellejs/seo fonts or public/) or wrap it in <ConsentGate category="...">.')
   })
 
   test('a <ConsentGate category="essential"> does not count as a gate, since it always renders', () => {
@@ -829,7 +860,7 @@ describe('One-declaration CNIL/RGPD consent gating (#3573)', () => {
       import { ConsentGate } from 'prunelle'
 
       export function load(ctx: RouteContext) {
-        ctx.cookies.set('session_id', 'essential-ok')
+        ctx.cookies.set('session_id', 'essential-ok', { category: 'essential' })
         ctx.cookies.set('ga_id', 'GA-123', { category: 'analytics' })
         ctx.cookies.set('yt_pref', 'hd', { category: 'media' })
         return {

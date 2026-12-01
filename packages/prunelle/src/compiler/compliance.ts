@@ -26,7 +26,9 @@ import {
 } from './compliance-rgaa'
 import { STATEMENT_PLACEHOLDER } from '../a11y/declaration'
 import { checkEcoElement, ECO_JSX_RULES, largePublicFileWarnings } from './compliance-eco'
-import { CSS_IMPORT_RE, CSS_URL_RE, parseOrigin, thirdPartyLoads, thirdPartyOrigin } from './compliance-urls'
+import { rendersNoText } from './compliance-empty'
+import { checkThirdPartyComponent, checkThirdPartyElement } from './compliance-third-party'
+import { CSS_IMPORT_RE, CSS_URL_RE, parseOrigin, thirdPartyOrigin } from './compliance-urls'
 import { formatDiagnostic, formatLoc, getLineStarts, isComponentTag, jsxTagName, lineIndexAtOffset, unwrapTsExpr } from './shared'
 
 export type ComplianceRule =
@@ -37,6 +39,8 @@ export type ComplianceRule =
   | 'rgesn/island-by-value'
   | 'rgpd/third-party-url'
   | 'rgpd/consent-retention'
+  | 'rgpd/consent-preferences'
+  | 'rgpd/cookie-category'
   | 'rgpd/privacy-notice'
   | 'lcen/legal-notice'
   | 'rgaa/document-lang'
@@ -67,6 +71,8 @@ const COMPLIANCE_RULES = new Set<ComplianceRule>([
   'rgesn/island-by-value',
   'rgpd/third-party-url',
   'rgpd/consent-retention',
+  'rgpd/consent-preferences',
+  'rgpd/cookie-category',
   'rgpd/privacy-notice',
   'lcen/legal-notice',
   'rgaa/document-lang',
@@ -248,25 +254,6 @@ function collectDirectLabelTargets(root: Node | null | undefined): Set<string> {
   return targets
 }
 
-function checkThirdPartyElement(
-  element: JSXElement,
-  tag: string,
-  filename: string,
-  ignores: IgnoreMap,
-  warnings: CompilerWarning[],
-): void {
-  for (const load of thirdPartyLoads(element, tag)) {
-    if (isIgnoredAt(ignores, 'rgpd/third-party-url', load.start))
-      continue
-    warnings.push({
-      rule: 'rgpd/third-party-url',
-      urlOrigin: load.origin,
-      start: load.start,
-      message: `[rgpd/third-party-url] <${tag} ${load.attr}="${load.url}"> in ${filename} loads a third-party resource without consent: self-host it (e.g. @prunellejs/seo fonts or public/) or wrap it in <ConsentGate category="...">.`,
-    })
-  }
-}
-
 // A gate on the essential category always renders its children, so it holds nothing back until consent.
 function opensConsentGate(element: JSXElement, resolvedTag: string | undefined): boolean {
   return resolvedTag === 'ConsentGate' && staticStringValueOf(findAttr(element.openingElement.attributes, 'category')?.value ?? null) !== 'essential'
@@ -377,14 +364,17 @@ export function checkCompliance(
           isIgnored,
           warnings,
         }
+        const thirdPartyIgnored = (offset: number): boolean => isIgnoredAt(ignores, 'rgpd/third-party-url', offset)
         if (isComponentTag(tag)) {
           checkRgaaComponent(node, tag, ctx)
+          if (ancestors.consentGateDepth === 0)
+            checkThirdPartyComponent(node, tag, filename, thirdPartyIgnored, warnings)
         }
         else {
           checkRgaaElement(node, tag, ctx)
           checkEcoElement(node, tag, ctx)
           if (ancestors.consentGateDepth === 0)
-            checkThirdPartyElement(node, tag, filename, ignores, warnings)
+            checkThirdPartyElement(node, tag, filename, thirdPartyIgnored, warnings)
         }
       }
       visit(attrs, ancestors, scope, labelTargets)
@@ -569,7 +559,7 @@ export function collectProjectComplianceWarnings(input: ProjectComplianceInput):
     const routePath = fileToRoutePath(routesDir, file)
     pagePaths.push(routePath)
     if (isLegalNoticePath(routePath, compliance) && !isRuleIgnored('lcen/legal-notice', compliance))
-      warnings.push(...placeholderWarnings(relPosix(root, file), readFileSync(file, 'utf8'), LEGAL_NOTICE_DETAILS))
+      warnings.push(...legalNoticeWarnings(relPosix(root, file), readFileSync(file, 'utf8'), analysis))
     if (matchesNoticePath(routePath, compliance?.privacyNotice, DEFAULT_PRIVACY_PATHS) && !isRuleIgnored('rgpd/privacy-notice', compliance))
       warnings.push(...placeholderWarnings(relPosix(root, file), readFileSync(file, 'utf8'), PRIVACY_NOTICE_DETAILS))
     // Any site that publishes a statement, public body or not, publishes what it says.
@@ -635,6 +625,14 @@ function privacyNoticeWarnings(root: string, tsxFiles: readonly string[], analys
     return [formatDiagnostic(formatLoc(relFile, code, offset), `[rgpd/privacy-notice] ${relFile} collects an email or a phone number but the app has no privacy notice route: RGPD art. 13 requires telling people, as their data is collected, who processes it, why, for how long and what their rights are; add ${expected} and link it beside the form, set compliance.privacyNotice, or silence with compliance: { privacyNotice: false }.`, 'warning')]
   }
   return []
+}
+
+// A legal notice route that renders no text is a page, not a notice; one with text still has its placeholders checked.
+function legalNoticeWarnings(relFile: string, code: string, analysis: ModuleAnalysis): string[] {
+  const { rule, page, law } = LEGAL_NOTICE_DETAILS
+  if (parsePrunelleIgnores(code).fileRules.has(rule) || !rendersNoText(analysis.program))
+    return placeholderWarnings(relFile, code, LEGAL_NOTICE_DETAILS)
+  return [formatDiagnostic(`${relFile}:1:1`, `[${rule}] The ${page} page ${relFile} renders no text: ${law}; write it in the page.`, 'warning')]
 }
 
 // One warning for the first unfilled detail outside comments and ignores: the publisher fills them all in one pass.

@@ -128,6 +128,58 @@ function loadingAttrs(element: JSXElement, tag: string): Array<[string, JSXAttri
   return out
 }
 
+// What a template literal's static head says about where its URL points: a path on this site, a complete host, or a scheme with no URL to read.
+const DECIDED_HEAD_RES = [/^\/(?!\/)./s, /^(?:https?:)?\/\/[^/?#]+[/?#]/i, /^(?:data|blob|mailto|tel):/i, /^[^:/?#]+\//, /^[#?]/]
+
+// Whether an expression gives a URL the source does not show: a name, a call, a member, or a template whose start does not tell where it points.
+function isUnreadableUrl(expr: Expression): boolean {
+  const node = unwrapTsExpr(expr)
+  switch (node.type) {
+    case 'Literal':
+    case 'ObjectExpression':
+      return false
+    case 'TemplateLiteral':
+      return node.expressions.length > 0 && !DECIDED_HEAD_RES.some(re => re.test(node.quasis[0]?.value.cooked ?? ''))
+    case 'ConditionalExpression':
+      return isUnreadableUrl(node.consequent) || isUnreadableUrl(node.alternate)
+    case 'LogicalExpression':
+      return isUnreadableUrl(node.left) || isUnreadableUrl(node.right)
+    default:
+      return true
+  }
+}
+
+/** The loading attributes of a plain element whose URL the source does not show, so prunelle cannot tell if it leaves the site. */
+export function unreadableLoads(element: JSXElement, tag: string): Array<{ attr: string, start: number }> {
+  const out: Array<{ attr: string, start: number }> = []
+  for (const [name, attr] of loadingAttrs(element, tag)) {
+    const value = attr?.value
+    if (name !== 'style' && attr !== undefined && value?.type === 'JSXExpressionContainer' && value.expression.type !== 'JSXEmptyExpression' && isUnreadableUrl(value.expression))
+      out.push({ attr: name, start: attr.start })
+  }
+  return out
+}
+
+// A link component takes the visitor somewhere else, it does not load anything.
+const LINK_COMPONENT_RE = /(?:^|\.)(?:\w*Link|A|Anchor)$/
+
+/** Third-party origins a component receives as a literal `src`, `href` or `url` prop, which it may well load. */
+export function thirdPartyComponentLoads(element: JSXElement, tag: string): ThirdPartyLoad[] {
+  const out: ThirdPartyLoad[] = []
+  const attrs = element.openingElement.attributes
+  for (const name of ['src', 'href', 'url']) {
+    const attr = findAttr(attrs, name)
+    if (attr === undefined || (name === 'href' && LINK_COMPONENT_RE.test(tag)))
+      continue
+    for (const url of attrStrings(attr)) {
+      const origin = thirdPartyOrigin(url.split(EXPR_PLACEHOLDER, 1)[0]!)
+      if (origin !== undefined)
+        out.push({ attr: name, url, origin, start: attr.start })
+    }
+  }
+  return out
+}
+
 /** Distinct third-party origins each loading attribute of a plain element points at. */
 export function thirdPartyLoads(element: JSXElement, tag: string): ThirdPartyLoad[] {
   const out: ThirdPartyLoad[] = []

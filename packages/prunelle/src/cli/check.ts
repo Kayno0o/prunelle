@@ -21,6 +21,7 @@ import { DIAGNOSTIC_PREFIX_RE, formatDiagnostic, formatLoc } from '../compiler/s
 import { createAppContext, loadConfig, resolvePlugins, runWithAppContext } from '../plugins/index'
 import { collectRequirements } from '../plugins/requires'
 import { normalizeConsentConfig } from '../server/consent'
+import { consentUseWarnings } from './check-consent'
 import { checkAppForms } from './check-forms'
 import { unresolvedImport } from './check-imports'
 import { checkAppLinks } from './check-links'
@@ -398,6 +399,7 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
   warnings.push(...proxyWithoutSiteWarnings(loadedConfig.trustProxy, site, compliance))
   warnings.push(...csrfOffWarnings(routeFiles, file => sourceOf(file, sources), (file, offset) => locOf(root, file, sources, offset), compliance))
   warnings.push(...externalRedirectWarnings(files, file => sourceOf(file, sources), (file, offset) => locOf(root, file, sources, offset)))
+  warnings.push(...consentUseWarnings(loadedConfig.consent !== undefined, files, file => sourceOf(file, sources), (file, offset) => locOf(root, file, sources, offset), compliance))
 
   // 3e. Broken internal link checks (#3)
   warnings.push(...await checkAppLinks({ root, routesDir, publicDir, assetPrefix, site, config: loadedConfig, plugins, routeFiles, analyses, sources }))

@@ -24,6 +24,30 @@ function warnUncategorized(name: string): void {
   console.warn(`prunelle: cookie "${name}" was set without a category, so it counts as essential and is set without consent: pass { category: 'essential' } when the site cannot work without it, or its consent category (such as 'analytics') so it waits for the visitor's consent.`)
 }
 
+// The cookies this process set under each consent category, so withdrawing a category can expire them: a cookie set before a restart is not known.
+const MAX_REMEMBERED_PER_CATEGORY = 200
+const setUnderCategory = new Map<string, Map<string, Pick<CookieOptions, 'path' | 'domain'>>>()
+
+function rememberUnderCategory(category: string, name: string, options: CookieOptions): void {
+  let names = setUnderCategory.get(category)
+  if (names === undefined) {
+    names = new Map()
+    setUnderCategory.set(category, names)
+  }
+  if (names.size < MAX_REMEMBERED_PER_CATEGORY || names.has(name))
+    names.set(name, { path: options.path, domain: options.domain })
+}
+
+/** Expires, on the visitor's browser, each cookie of these refused categories that the request still carries. */
+export function expireCookiesOf(jar: Cookies, categories: Iterable<string>): void {
+  for (const category of categories) {
+    for (const [name, scope] of setUnderCategory.get(category) ?? []) {
+      if (jar.get(name) !== undefined)
+        jar.delete(name, scope)
+    }
+  }
+}
+
 export interface Cookies {
   get(name: string): string | undefined
   set(name: string, value: string, options?: CookieOptions): void
@@ -134,6 +158,7 @@ export class CookieStore implements Cookies {
     else if (options.category !== 'essential') {
       if (this.#isConsentGranted === undefined || !this.#isConsentGranted(options.category))
         return
+      rememberUnderCategory(options.category, name, options)
     }
     const serialized = serializeCookie(name, value, options, this.#isHttps)
     this.#ensureValues().set(name, value)

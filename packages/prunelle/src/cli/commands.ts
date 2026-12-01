@@ -97,6 +97,8 @@ function checkCommand(cwd: string): Commands[string] {
         console.warn(warning)
       for (const e of res.errors)
         console.error(e)
+      const { rgaaCriteriaCovered, RGAA_CRITERIA_TOTAL } = await import('../compiler/compliance-rgaa-criteria')
+      console.log(`prunelle check: its RGAA rules partly cover ${rgaaCriteriaCovered()} of the ${RGAA_CRITERIA_TOTAL} RGAA 4.1 criteria, so a clean run does not make the site accessible: \`prunelle a11y\` audits the rendered pages, and a manual audit covers the rest.`)
       const typecheck = res.typecheck.ran ? `typechecked with ${res.typecheck.tool}` : `no typecheck: ${res.typecheck.reason}`
       if (failed) {
         if (res.ok)
@@ -195,9 +197,9 @@ function buildCommand(cwd: string): Commands[string] {
 
 function ecoCommand(cwd: string): Commands[string] {
   return {
-    summary: 'judge the RGESN eco-design criteria prunelle can measure, and draft the declaration',
+    summary: 'report what prunelle saw of the RGESN eco-design criteria, and draft the declaration',
     run: async (args) => {
-      const { values, positionals: [dir] } = parse(args, 'prunelle eco [options] [dir]: builds the app and judges the RGESN 2024 criteria prunelle can measure', {
+      const { values, positionals: [dir] } = parse(args, 'prunelle eco [options] [dir]: builds the app and reports what it saw of the RGESN 2024 criteria, leaving every verdict to a person', {
         declaration: { type: 'string', optional: { bare: '' }, description: 'write an editable RGESN 2024 eco-design declaration page (default: src/routes/ecoconception.tsx)' },
         service: { type: 'string', description: 'the service\'s name, written into --declaration' },
         org: { type: 'string', description: 'the entity running the evaluation, written into --declaration' },

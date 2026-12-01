@@ -21,7 +21,7 @@ export interface ConsentGateProps {
   children?: PrunelleChild
 }
 
-/** The button and legend texts of `<ConsentBanner>` and `<ConsentPreferences>`, English by default. */
+/** The button and legend texts of `<ConsentBanner>` and `<ConsentPreferences>`, French when `lang` is `fr` and English otherwise. */
 export interface ConsentTexts {
   accept?: string | undefined
   refuse?: string | undefined

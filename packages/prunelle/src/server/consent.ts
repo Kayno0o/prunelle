@@ -3,6 +3,7 @@
 import type { PluginRouteOptions } from '../plugins/types'
 import type { RequestContext } from './http'
 import type { TrustProxy } from './security'
+import { expireCookiesOf } from './cookies'
 import { wantsJson } from './http'
 import { isTrustedOrigin, safeRedirect } from './security'
 
@@ -37,6 +38,8 @@ export interface RequestConsent {
   readonly labels: Readonly<Record<string, string>>
   /** Path the consent form posts to. */
   readonly endpoint: string
+  /** The app's `lang`, which picks the language of the default texts of `<ConsentBanner>` and `<ConsentPreferences>`. */
+  readonly lang: string
   has(category: string): boolean
   all(): Record<string, boolean>
 }
@@ -49,6 +52,7 @@ export interface NormalizedConsentConfig {
   readonly maxAge: number
   readonly endpoint: string
   readonly version: string
+  readonly lang: string
 }
 
 const EMPTY_CONSENT: RequestConsent = {
@@ -57,11 +61,12 @@ const EMPTY_CONSENT: RequestConsent = {
   categories: [],
   labels: {},
   endpoint: DEFAULT_CONSENT_ENDPOINT,
+  lang: 'en',
   has: category => category === 'essential',
   all: () => ({}),
 }
 
-export function normalizeConsentConfig(config: ConsentConfig | undefined): NormalizedConsentConfig | undefined {
+export function normalizeConsentConfig(config: ConsentConfig | undefined, lang = 'en'): NormalizedConsentConfig | undefined {
   if (config === undefined)
     return undefined
   const rawList = Array.isArray(config.categories) ? config.categories : Object.keys(config.categories)
@@ -94,6 +99,7 @@ export function normalizeConsentConfig(config: ConsentConfig | undefined): Norma
     maxAge: config.maxAge ?? DEFAULT_CONSENT_MAX_AGE,
     endpoint,
     version,
+    lang,
   }
 }
 
@@ -143,6 +149,7 @@ export function createRequestConsent(rawCookie: string | undefined, config: Norm
     categories: config.categories,
     labels: config.labels,
     endpoint: config.endpoint,
+    lang: config.lang,
     has(category: string): boolean {
       return category === 'essential' || granted.has(category)
     },
@@ -281,6 +288,7 @@ export function registerConsentRoute(
       maxAge: config.maxAge,
       category: 'essential',
     })
+    expireCookiesOf(ctx.cookies, config.categories.filter(category => !parsed.granted.has(category)))
 
     if (wantsJson(ctx.request)) {
       const consent: Record<string, boolean> = {}
