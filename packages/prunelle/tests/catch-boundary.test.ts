@@ -23,11 +23,14 @@ function load(code: string): (props: object) => unknown {
   return new Function(...names.map(n => `__${n}`), 'Catch', 'signal', 'effect', body)(...names.map(n => runtime[n]), Catch, signal, effect)
 }
 
+// The snippets below use <Catch> as an app does, imported from prunelle.
+const withCatch = (src: string): string => `import { Catch } from 'prunelle'\n${src}`
+
 // Renders `src`'s default export on the server, the errors its boundaries caught collected.
 async function serverRender(src: string, isIsland: boolean, props: object = {}): Promise<{ html: string, caught: unknown[] }> {
   const caught: unknown[] = []
   const rctx = createRenderContext(undefined, undefined, undefined, error => caught.push(error))
-  const out = await runWithRenderContext(rctx, async () => await load(compileSsr('X.tsx', src, { isIsland }).code)(props) as { __html: string })
+  const out = await runWithRenderContext(rctx, async () => await load(compileSsr('X.tsx', withCatch(src), { isIsland }).code)(props) as { __html: string })
   return { html: out.__html, caught }
 }
 
@@ -169,7 +172,7 @@ describe('#3664 <Catch> in an island', () => {
     host.innerHTML = (await serverRender(src, true, props)).html
     document.body.appendChild(host)
     const before = [...host.querySelectorAll('*')]
-    domCore.hydrate(host, () => load(compileDom('X.tsx', src).code)(props) as Node)
+    domCore.hydrate(host, () => load(compileDom('X.tsx', withCatch(src)).code)(props) as Node)
     expect(host.querySelectorAll('*').length).toBe(before.length)
     expect(before.every(el => host.contains(el))).toBe(true)
     return host
@@ -233,4 +236,16 @@ describe('#3664 <Catch> in an island', () => {
     expect(host.querySelector('i')).toBeNull()
     expect(host.querySelector('b')?.textContent).toBe('too many')
   })
+})
+
+test('#320 a component the file declares itself is never compiled as a prunelle built-in, in SSR or DOM', async () => {
+  const src = `
+    function Catch(props) { return <i>{props.children}</i> }
+    function Region(props) { return <b>{props.children}</b> }
+    export default function Page() { return <main><Catch><Region>x</Region></Catch></main> }
+  `
+  expect(compileDom('X.tsx', src).code).not.toContain('catchBoundary')
+  const rctx = createRenderContext(undefined, undefined, undefined, () => {})
+  const out = await runWithRenderContext(rctx, async () => await load(compileSsr('X.tsx', src, { isIsland: false }).code)({}) as { __html: string })
+  expect(out.__html).toBe('<main><i><b>x</b></i></main>')
 })

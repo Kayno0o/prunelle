@@ -367,28 +367,21 @@ type PrunelleTag = 'Head' | 'Region' | 'Suspense' | 'ConsentGate' | 'ConsentBann
 
 const PRUNELLE_TAGS = new Set<string>(['Head', 'Region', 'Suspense', 'ConsentGate', 'ConsentBanner', 'ConsentPreferences', 'Catch'])
 
-/** Resolves a JSX tag (direct, aliased, or namespaced via `prunelle`) to its canonical Prunelle tag. */
+/** Resolves a JSX tag (direct, aliased, or namespaced via `prunelle`) to its canonical Prunelle tag; a tag not imported from `prunelle`, such as a component the file declares, is never one. */
 export function resolvePrunelleTag(tag: string, imports: readonly PrunelleTagBinding[]): PrunelleTag | undefined {
-  let boundElsewhere = false
   for (const imp of imports) {
-    const isPrunelle = imp.source === 'prunelle'
+    if (imp.source !== 'prunelle')
+      continue
     for (const spec of imp.specifiers) {
-      if (isPrunelle) {
-        if (spec.local === tag && PRUNELLE_TAGS.has(spec.imported))
-          return spec.imported as PrunelleTag
-        if (spec.imported === '*' && tag.startsWith(`${spec.local}.`)) {
-          const member = tag.slice(spec.local.length + 1)
-          if (PRUNELLE_TAGS.has(member))
-            return member as PrunelleTag
-        }
-      }
-      else if (spec.local === tag) {
-        boundElsewhere = true
+      if (spec.local === tag && PRUNELLE_TAGS.has(spec.imported))
+        return spec.imported as PrunelleTag
+      if (spec.imported === '*' && tag.startsWith(`${spec.local}.`)) {
+        const member = tag.slice(spec.local.length + 1)
+        if (PRUNELLE_TAGS.has(member))
+          return member as PrunelleTag
       }
     }
   }
-  if (!boundElsewhere && PRUNELLE_TAGS.has(tag))
-    return tag as PrunelleTag
   return undefined
 }
 
