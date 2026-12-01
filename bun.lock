@@ -6,7 +6,7 @@
       "name": "prunelle-monorepo",
       "devDependencies": {
         "@happy-dom/global-registrator": "^21.0.4",
-        "@kaynooo/cli-kit": "^0.52.0",
+        "@kaynooo/cli-kit": "^0.52.1",
         "@types/bun": "^1.4.4",
         "axe-core": "^4.14.1",
         "happy-dom": "^21.0.4",
@@ -151,7 +151,7 @@
         "prunelle": "./src/cli/index.ts",
       },
       "dependencies": {
-        "@kaynooo/cli-kit": "^0.52.0",
+        "@kaynooo/cli-kit": "^0.52.1",
         "oxc-parser": "^0.155.0",
       },
       "peerDependencies": {
@@ -176,7 +176,7 @@
 
     "@joplin/turndown-plugin-gfm": ["@joplin/turndown-plugin-gfm@1.0.71", "", {}, "sha512-lzquxBhjG9ad6ykVsUYjs+lQc4Xmh3ob0n+oOUL5cvdQ2xUO0tsAAvIJ8Wm/+Pf59/4NNpmRa/zlbKeYP4XBrw=="],
 
-    "@kaynooo/cli-kit": ["@kaynooo/cli-kit@0.52.0", "https://git.kaynooo.fr/api/packages/kaynooo/npm/%40kaynooo%2Fcli-kit/-/0.52.0/cli-kit-0.52.0.tgz", { "dependencies": { "@kaynooo/utils": "3.1.0" }, "peerDependencies": { "@xterm/headless": ">=6.0.0" } }, "sha512-4/Uhsw6syMpjxNXSVI9hDlnRxrmdUcH+G8JqZqz+7IParJlDwI199Vujyzu+bW/ZjcjKRvRQ1KBCVmNFd8jiwg=="],
+    "@kaynooo/cli-kit": ["@kaynooo/cli-kit@0.52.1", "https://git.kaynooo.fr/api/packages/kaynooo/npm/%40kaynooo%2Fcli-kit/-/0.52.1/cli-kit-0.52.1.tgz", { "dependencies": { "@kaynooo/utils": "3.1.0" }, "peerDependencies": { "@xterm/headless": ">=6.0.0" } }, "sha512-XRAiLd++1cSVDhrPh+WLNWeQuYdGfCnD1xw1bJ1MhjDE/CbKRHjICKFjKuhnVJBExiOMpJPp0Uq4SzIMcASnqg=="],
 
     "@kaynooo/utils": ["@kaynooo/utils@3.1.0", "https://git.kaynooo.fr/api/packages/kaynooo/npm/%40kaynooo%2Futils/-/3.1.0/utils-3.1.0.tgz", { "dependencies": { "uqr": "^0.1.3" }, "peerDependencies": { "@joplin/turndown-plugin-gfm": "^1.0.68", "turndown": "^7.2.5", "typescript": "^6.0.3" } }, "sha512-5Q9T4pmYx57wzBWpsUtfOnJVgoXH+2AMUmq8u3wOxp4Y2l6Uyn5iySN469TewyB5j9AR82k82R/tW1Zp8I8K0A=="],
 
