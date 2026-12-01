@@ -107,7 +107,7 @@ TOTP works end-to-end with plain HTML forms (**0 B of JavaScript**) or JSON API 
 
 ## Passkeys / WebAuthn
 
-`@prunellejs/auth` implements WebAuthn Level 2 (`ES256`, `RS256`, and `EdDSA`) directly on Web Crypto with zero external dependencies, supporting both **passwordless sign-in** (discoverable credentials or optional `email` hint) and **passkey 2FA** (when a signed-in user with a pending 2FA cookie has registered passkeys).
+`@prunellejs/auth` implements WebAuthn Level 2 (`ES256`, `RS256`, and `EdDSA`) directly on Web Crypto with zero external dependencies, supporting both **passwordless sign-in** (discoverable credentials or optional `email` hint, answered the same way for an unknown email, with a decoy credential id) and **passkey 2FA** (when a signed-in user with a pending 2FA cookie has registered passkeys).
 
 Configure `passkeys: { rpId?, rpName?, origin?, userVerification? }`. By default, `userVerification` is `'required'` for registration and passwordless login (so a stolen security key tapped without a PIN or biometric cannot sign in alone) and `'preferred'` when the passkey is used as a second factor; pass `userVerification: 'preferred'` or `'discouraged'` to opt out explicitly. In browser islands, import from the dedicated browser-only subpath `@prunellejs/auth/passkey` — pages that do not import it ship **0 B** of passkey client code:
 

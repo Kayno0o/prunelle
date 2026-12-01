@@ -46,7 +46,7 @@
   - `POST /auth/totp/disable` (authenticated, `code` = TOTP or recovery code) → disables TOTP and deletes recovery codes.
 - Passkeys (WebAuthn L2, passwordless sign-in & 2FA):
   - `POST /auth/passkeys/register/options` & `POST /auth/passkeys/register/verify` (authenticated).
-  - `POST /auth/passkeys/login/options` & `POST /auth/passkeys/login/verify` (public, discoverable or with optional `email` hint).
+  - `POST /auth/passkeys/login/options` & `POST /auth/passkeys/login/verify` (public, discoverable or with optional `email` hint; an email with no passkey, or unknown, gets a decoy credential id stable per email, so the answer never tells whether the account exists or has passkeys).
   - `POST /auth/passkeys/2fa/options` & `POST /auth/passkeys/2fa/verify` (pending 2FA cookie; completes 2FA when user has registered passkeys).
   - `GET /auth/passkeys` & `POST /auth/passkeys/delete` (authenticated, own passkeys only).
 - Organizations (HTML form POST or JSON):

@@ -3,10 +3,11 @@
 import type { RequestContext } from 'prunelle/server'
 import type { SessionManager } from './session'
 import type { AuthStore, AuthUser, PasskeyRecord, PasskeySummary } from './store'
+import { createHmac } from 'node:crypto'
 import { safeEqual } from 'prunelle/server'
 import { fromBase64Url, randomToken, sha256Bytes, signPayload, toBase64Url, verifyPayload } from './crypto'
 import { authCookie } from './http'
-import { toPasskeySummary } from './store'
+import { normalizeEmail, toPasskeySummary } from './store'
 import { COSE_ALG_EDDSA, COSE_ALG_ES256, COSE_ALG_RS256, coseKeyToJwk, decodeCbor, parseAuthenticatorData, verifyWebAuthnSignature } from './webauthn-crypto'
 
 const CHALLENGE_TTL_MS = 5 * 60 * 1000
@@ -260,6 +261,11 @@ async function performAssertionVerify<TUser extends AuthUser>(
   return { passkey: { ...passkey, signCount: parsed.signCount, lastUsedAt: now }, userId: passkey.userId }
 }
 
+// A credential id no authenticator holds, the same on every call for one email.
+function decoyCredentialId(secret: string, email: string): string {
+  return toBase64Url(new Uint8Array(createHmac('sha256', secret).update(`passkey-decoy:${normalizeEmail(email)}`).digest().subarray(0, 16)))
+}
+
 export function createPasskeyManager<TUser extends AuthUser = AuthUser>(deps: PasskeyManagerDeps<TUser>): PasskeyManager {
   const { store, sessions, secret, challengeCookieName, getSite, options, isSecureCookie } = deps
   const userVerificationFor = (purpose: 'register' | 'login' | '2fa'): PasskeyUserVerification =>
@@ -381,17 +387,11 @@ export function createPasskeyManager<TUser extends AuthUser = AuthUser>(deps: Pa
         }))
       }
       else if (opts?.email) {
+        // The same shape whether the email has passkeys, has none or is unknown, so the answer never tells which: no transports, and a decoy id in place of none.
         const user = await sessions.observeAsync(store.getUserByEmail(opts.email))
-        if (user) {
-          const list = await sessions.observeAsync(ps.listPasskeys(user.id))
-          if (list.length > 0) {
-            allowCredentials = list.map(p => ({
-              type: 'public-key',
-              id: p.id,
-              ...(p.transports ? { transports: p.transports } : {}),
-            }))
-          }
-        }
+        const list = user ? await sessions.observeAsync(ps.listPasskeys(user.id)) : []
+        const ids = list.length > 0 ? list.map(p => p.id) : [decoyCredentialId(secret(), opts.email)]
+        allowCredentials = ids.map(id => ({ type: 'public-key', id }))
       }
 
       const challenge = issueChallenge(ctx, purpose, opts?.userId)

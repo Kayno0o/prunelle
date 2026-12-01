@@ -299,6 +299,16 @@ describe('@prunellejs/auth — Passkeys (WebAuthn L2) (#16)', () => {
         expect(loginOpts.options.allowCredentials.map(c => c.id)).toEqual([authenticator.credentialId])
         const loginChCookie = extractCookie(loginOptsRes, 'pru_session_webauthn')!
 
+        // An unknown email and one without passkeys get an answer shaped like alice's, stable per email (#313)
+        const credentialsFor = async (email: string) => (await (await app.fetch('/auth/passkeys/login/options', { method: 'POST', headers: jsonHeaders(), body: JSON.stringify({ email }) })).json() as { options: { allowCredentials?: Array<Record<string, unknown>> } }).options.allowCredentials
+        for (const email of ['nobody@example.com', 'bob@example.com']) {
+          const decoy = await credentialsFor(email)
+          expect(decoy?.map(c => Object.keys(c).sort())).toEqual(loginOpts.options.allowCredentials.map(c => Object.keys(c).sort()))
+          expect(await credentialsFor(email)).toEqual(decoy)
+        }
+        expect(await credentialsFor('nobody@example.com')).not.toEqual(await credentialsFor('bob@example.com'))
+        app.clearCookies()
+
         const assertion = await authenticator.createAssertion(loginOpts.options.challenge, origin, rpId, 5)
         const loginVerifyRes = await app.fetch('/auth/passkeys/login/verify', {
           method: 'POST',
