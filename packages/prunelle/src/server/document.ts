@@ -126,7 +126,9 @@ function withBaseCsp(res: Response, htmlHeaders: HtmlHeaders): Response {
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
 }
 
-/** A plugin's HTML page without a CSP of its own gets the app's, its `<style>` blocks hashed like a rendered page's. */
+const HEAD_END_RE = /<\/head\s*>|<body[\s>]/i
+
+/** A plugin's HTML page without a CSP of its own gets the app's, with the `<style>` blocks of its `<head>` hashed: one in the body may be content the page echoes, so it stays blocked. */
 export async function withPluginHtmlCsp(res: Response, htmlHeaders: HtmlHeaders): Promise<Response> {
   if (res.body === null || res.headers.has('content-security-policy') || !(res.headers.get('content-type') ?? '').trim().toLowerCase().startsWith('text/html'))
     return res
@@ -138,7 +140,8 @@ export async function withPluginHtmlCsp(res: Response, htmlHeaders: HtmlHeaders)
     return withBaseCsp(probed.passthrough, htmlHeaders)
   const html = new TextDecoder().decode(probed.buffered)
   const headers = new Headers(res.headers)
-  const csp = htmlHeaders(false, false, true, inlineStyleHashes(html))['content-security-policy']
+  const headEnd = HEAD_END_RE.exec(html)?.index ?? 0
+  const csp = htmlHeaders(false, false, true, inlineStyleHashes(html.slice(0, headEnd)))['content-security-policy']
   if (csp !== undefined)
     headers.set('content-security-policy', csp)
   return new Response(html, { status: res.status, statusText: res.statusText, headers })

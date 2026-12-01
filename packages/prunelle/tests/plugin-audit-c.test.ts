@@ -850,3 +850,16 @@ describe('#183 @prunellejs/i18n formatDate west of UTC and localizePath with que
     expect(out).toBe('<a href="/fr?a=1">Q</a><a href="/fr#top">H</a>')
   })
 })
+
+describe('a plugin HTML page\'s CSP hashes its own styles, not one in its body (#319)', () => {
+  it('hashes the <style> in <head> and leaves a <style> echoed into <body> unhashed', async () => {
+    const htmlHeaders = createHtmlHeaders(undefined, Object.fromEntries(buildSecurityHeaderEntries(undefined)))
+    const hash = (css: string) => `'sha256-${new Bun.CryptoHasher('sha256').update(css).digest('base64')}'`
+    const page = '<!DOCTYPE html><html><head><style>main{color:green}</style></head><body><p>q: <style>body{background:url(https://evil.example/x)}</style></p></body></html>'
+    const res = await withPluginHtmlCsp(new Response(page, { headers: { 'content-type': 'text/html; charset=utf-8' } }), htmlHeaders)
+    const csp = res.headers.get('content-security-policy')!
+    expect(csp).toContain(hash('main{color:green}'))
+    expect(csp).not.toContain(hash('body{background:url(https://evil.example/x)}'))
+    expect(await res.text()).toBe(page)
+  })
+})
