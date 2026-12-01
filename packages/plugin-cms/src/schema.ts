@@ -87,32 +87,31 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
+// A schema library whose JSON Schema export throws is treated as having none.
+function exportedOrUndefined(exportSchema: () => unknown): unknown {
+  try {
+    return exportSchema()
+  }
+  catch {
+    return undefined
+  }
+}
+
 /** Extracts a raw JSON Schema object from a Standard Schema, returning `undefined` when unavailable. */
 export function extractJsonSchema(schema: StandardSchemaV1): Record<string, unknown> | undefined {
   const candidate = schema as unknown as SchemaCandidate
   const stdInput = candidate['~standard']?.jsonSchema?.input
   if (typeof stdInput === 'function') {
     for (const target of ['draft-2020-12', 'draft-07']) {
-      let result: unknown
-      try {
-        result = stdInput({ target })
-      }
-      catch (err) {
-        result = err instanceof Error ? undefined : undefined
-      }
+      const result = exportedOrUndefined(() => stdInput({ target }))
       if (isPlainRecord(result))
         return result
     }
   }
 
   if (typeof candidate.toJSONSchema === 'function') {
-    let result: unknown
-    try {
-      result = candidate.toJSONSchema()
-    }
-    catch (err) {
-      result = err instanceof Error ? undefined : undefined
-    }
+    const toJSONSchema = candidate.toJSONSchema
+    const result = exportedOrUndefined(() => toJSONSchema.call(candidate))
     if (isPlainRecord(result))
       return result
   }

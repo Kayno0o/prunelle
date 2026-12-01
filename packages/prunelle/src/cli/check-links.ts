@@ -494,7 +494,7 @@ function discoverCollectionDirs(root: string, plugins: readonly PrunellePlugin[]
   for (const plugin of plugins) {
     if (plugin.name !== '@prunellejs/content' || plugin.watchPaths === undefined) continue
     try { (typeof plugin.watchPaths === 'function' ? plugin.watchPaths(root) : plugin.watchPaths).forEach(addDir) }
-    catch (err) { void err }
+    catch {}
   }
   for (const [file, analysis] of analyses) {
     if (isInNodeModules(file) || !isInside(root, file)) continue

@@ -6,6 +6,7 @@ import { createRequire } from 'node:module'
 import { join, posix, resolve } from 'node:path'
 import { fail, parse, runMain } from '@kaynooo/cli-kit'
 import { Glob } from 'bun'
+import { isEmptyErrorHandler } from './guardrails-empty-handlers'
 
 export type ViolationKind =
   | 'browser-pure-import'
@@ -402,15 +403,8 @@ export function analyzeFile(
         fix: 'replace with `unknown` and narrow, or use a concrete type',
       })
     }
-    else if (
-      value.type === 'CatchClause'
-      && isAstNode(value.body)
-      && value.body.type === 'BlockStatement'
-      && Array.isArray(value.body.body)
-      && value.body.body.length === 0
-    ) {
+    if (isEmptyErrorHandler(value))
       emptyCatchLines.push(offsetToLine(lineStarts, value.start))
-    }
 
     const children = childEntries(value)
     for (let i = 0; i < children.length; i++)

@@ -213,6 +213,32 @@ describe('guardrails-check: empty catch ratchet and CLI', () => {
     })
   })
 
+  test('#318 counts a catch whose body does nothing, and a promise .catch with an empty handler, as empty', () => {
+    const analysis = analyzeFile('packages/prunelle/src/server/noops.ts', `
+      export async function swallowed(p: Promise<void>) {
+        let result: unknown
+        try { result = JSON.parse('{') } catch (err) { result = err instanceof Error ? undefined : undefined }
+        try { JSON.parse('{') } catch (err) { void err }
+        try { JSON.parse('{') } catch (err) { err; ; }
+        p.catch(() => {})
+        p.catch(() => undefined)
+        p.catch(function () {})
+        await p.then(() => 1).catch(_err => void 0)
+        return result
+      }
+      export async function handled(p: Promise<void>) {
+        let ok = true
+        try { JSON.parse('{') } catch { ok = false }
+        try { JSON.parse('{') } catch (err) { console.error(err) }
+        p.catch(err => console.error(err))
+        const fallback = await p.then(() => 1).catch(() => 0)
+        const svg = await p.then(() => 'svg').catch(() => undefined)
+        return [ok, fallback, svg]
+      }
+    `)
+    expect(analysis.emptyCatchLines).toEqual([4, 5, 6, 7, 8, 9, 10])
+  })
+
   test('ratcheted empty catches pass at/below cap, report shrinks, and fail on growth', async () => {
     const dir = makeTempProject()
     const filePath = join(dir, 'packages/prunelle/src/server/sample.ts')
