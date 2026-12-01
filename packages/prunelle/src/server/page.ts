@@ -87,18 +87,14 @@ export function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
-function pickObjectKeys(obj: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> | undefined {
-  if (keys.length === 0)
-    return undefined
+// The keys of `obj` the island reads, as an object even when it holds none of them: the island reads `data.x` as the server did, on an object.
+function pickObjectKeys(obj: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> {
   const picked: Record<string, unknown> = {}
-  let count = 0
   for (const k of keys) {
-    if (Object.hasOwn(obj, k)) {
+    if (Object.hasOwn(obj, k))
       Object.defineProperty(picked, k, { value: obj[k], enumerable: true, writable: true, configurable: true })
-      count++
-    }
   }
-  return count > 0 ? picked : undefined
+  return picked
 }
 
 export function pickPageIslandProps(data: unknown, entry: RouteManifestEntry, mod: LoadedPageModule): Record<string, unknown> {
@@ -109,18 +105,15 @@ export function pickPageIslandProps(data: unknown, entry: RouteManifestEntry, mo
     return subset === undefined ? {} : { data: subset }
   }
   if (Array.isArray(mod.clientData)) {
-    if (!isPlainObject(data))
+    if (!isPlainObject(data) || mod.clientData.length === 0)
       return {}
-    const subset = pickObjectKeys(data, mod.clientData)
-    return subset === undefined ? {} : { data: subset }
+    return { data: pickObjectKeys(data, mod.clientData) }
   }
   if (entry.islandDataKeys !== undefined) {
     if (entry.islandDataKeys.length === 0)
       return {}
-    if (isPlainObject(data)) {
-      const subset = pickObjectKeys(data, entry.islandDataKeys)
-      return subset === undefined ? {} : { data: subset }
-    }
+    if (isPlainObject(data))
+      return { data: pickObjectKeys(data, entry.islandDataKeys) }
   }
   return { data }
 }

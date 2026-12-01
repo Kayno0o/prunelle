@@ -71,6 +71,14 @@ export function setProp(el: Element, name: string, value: unknown): void {
     rec[name] = next
 }
 
+/** The `value` of a `<select multiple>`: an array selects the options it lists, as SSR renders them; anything else is a plain value. */
+export function setSelectValues(el: HTMLSelectElement, value: unknown): void {
+  if (!Array.isArray(value) || !el.multiple)
+    return setProp(el, 'value', value)
+  for (const option of el.options)
+    option.selected = value.some(v => String(v) === option.value)
+}
+
 export function setStyle(el: HTMLElement, value: unknown): void {
   if (value == null || value === false) {
     el.removeAttribute('style')

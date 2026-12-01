@@ -1441,6 +1441,32 @@ describe('destructured loop rows and component props in an island', () => {
     })
   })
 
+  test('#320 <select multiple> with an array value selects those options on the client, as SSR does', async () => {
+    const src = `
+      export function Tags({ tags }) {
+        return (
+          <select multiple name="tags" value={tags.value}>
+            <option value="x">X</option>
+            <option value="y">Y</option>
+            <option value="z">Z</option>
+          </select>
+        )
+      }
+    `
+    await withDom(() => {
+      const tags = signal(['x', 'z'])
+      const { host, dispose } = mountIsland(src, 'Tags', { tags })
+      const select = host.querySelector('select') as HTMLSelectElement
+      const selected = () => [...select.options].filter(o => o.selected).map(o => o.value)
+      expect(selected()).toEqual(['x', 'z'])
+      tags.value = ['y']
+      expect(selected()).toEqual(['y'])
+      tags.value = []
+      expect(selected()).toEqual([])
+      dispose()
+    })
+  })
+
   test('#3629 item 5: dynamic <style> and <script> interpolation updates textContent without comments on mount and hydration', async () => {
     const src = `
       export function Theme({ color, num }) {

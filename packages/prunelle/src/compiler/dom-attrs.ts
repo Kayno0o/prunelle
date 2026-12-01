@@ -156,7 +156,10 @@ function emitDomExprAttr(
   }
   else if (DOM_PROPS.has(name)) {
     const targetOps = isSelect && name === 'value' ? postChildOps : ops
-    targetOps.push(wrapDomOp(`${use('setProp')}(${elVar}, ${JSON.stringify(name)}, ${exprCode})`, isStatic, use))
+    // Only a <select multiple> pulls in setSelectValues, so other pages ship none of it.
+    const multiple = isSelect && name === 'value' && ctx.el.openingElement.attributes.some(a => a.type === 'JSXAttribute' && jsxTagName(a.name) === 'multiple')
+    const call = multiple ? `${use('setSelectValues')}(${elVar}, ${exprCode})` : `${use('setProp')}(${elVar}, ${JSON.stringify(name)}, ${exprCode})`
+    targetOps.push(wrapDomOp(call, isStatic, use))
   }
   else {
     ops.push(wrapDomOp(`${use('setAttr')}(${elVar}, ${JSON.stringify(name)}, ${exprCode})`, isStatic, use))

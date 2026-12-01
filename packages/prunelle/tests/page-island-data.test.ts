@@ -306,3 +306,26 @@ export default function Escaped({ data }: { data: Record<string, unknown> }) {
     }
   })
 })
+
+test('#320 an island page gets an empty data object when load() returns none of the keys it reads', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'prunelle-320-data-'))
+  try {
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'prunelle.config.ts'), `export default { lang: 'en', compliance: { legalNotice: false } }\n`)
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `
+import { signal } from 'prunelle'
+export async function load() { return { title: 'Hello' } }
+export default function Home({ data }: { data: { title: string, user?: { name: string } } }) {
+  const open = signal(false)
+  return <button type="button" onClick={() => open.value = !open.value}>{data.user?.name ?? 'guest'}</button>
+}
+`)
+    const manifest = await build({ root: dir, minify: true, prerender: false })
+    expect(manifest.routes.find(r => r.path === '/')!.islandDataKeys).toEqual(['user'])
+    const html = await (await (await createServer({ root: dir })).handle(new Request('http://localhost/'))).text()
+    expect(html).toContain('<script type="application/json" data-pru-props>{"data":{}}</script>')
+  }
+  finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
