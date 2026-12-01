@@ -2,28 +2,19 @@
 
 import { existsSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import type { PrunellePlugin } from 'prunelle/config'
 import { analyzeBundleWeights, build } from 'prunelle/build'
 import { fail, parse, runMain } from '@kaynooo/cli-kit'
-import { regions, spa } from '../packages/plugin-spa/src/index'
 import { writeFigures } from './weight-figures'
 import type { Weights } from './weight-compare'
 import { compare, TOLERANCE, tagReference } from './weight-compare'
+import { APPS } from './weight-apps'
 
 const ROOT = resolve(import.meta.dir, '..')
 const BASELINE = join(import.meta.dir, 'bundle-weight.json')
-// Each app under its own name; `bench-app (spa)` adds spa(), whose client entry every page loads, islands or not.
-const APPS: { name: string, dir: string, plugins?: () => PrunellePlugin[] }[] = [
-  { name: 'bench-app', dir: 'bench-app' },
-  { name: 'bench-app (spa)', dir: 'bench-app', plugins: () => [regions(), spa()] },
-  { name: 'examples/noticeboard', dir: 'examples/noticeboard' },
-  { name: 'examples/showcase', dir: 'examples/showcase' },
-  { name: 'docs', dir: 'docs' },
-]
 
 const USAGE = 'bun run bench:weight [options]: builds the bench and example apps and compares each page\'s gzipped eager JS with scripts/bundle-weight.json'
 
-// Each app's routes and their gzipped eager JS in bytes; `report` also prints prunelle's --analyze report per app.
+// Each app's routes and their gzipped eager JS in bytes, inline scripts of the plugins an app adds included; `report` also prints prunelle's --analyze report per app.
 async function measure(report: boolean): Promise<Weights> {
   const weights: Weights = {}
   for (const app of APPS) {
@@ -34,9 +25,12 @@ async function measure(report: boolean): Promise<Weights> {
     if (report)
       console.log(`\n>>> ${app.name}`)
     try {
-      const manifest = await build({ root: dir, outDir, minify: true, prerender: false, copyPublic: false, analyze: report, plugins: app.plugins?.() })
+      const plugins = app.plugins?.()
+      const manifest = await build({ root: dir, outDir, minify: true, prerender: false, copyPublic: false, analyze: report, plugins })
       const routes = analyzeBundleWeights(manifest, join(dir, outDir, 'client')).routes
-      weights[app.name] = Object.fromEntries(routes.map(r => [r.path, r.jsGzip]))
+      // A plugin's inline scripts sit in every page's HTML, outside the client chunks the analysis sums.
+      const inline = (plugins ?? []).flatMap(plugin => plugin.inlineScripts ?? []).reduce((sum, script) => sum + Bun.gzipSync(script, { level: 9 }).byteLength, 0)
+      weights[app.name] = Object.fromEntries(routes.map(r => [r.path, r.jsGzip + inline]))
     }
     finally {
       rmSync(join(dir, outDir), { recursive: true, force: true })

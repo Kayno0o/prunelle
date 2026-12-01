@@ -112,7 +112,7 @@ Run the benchmark scripts from the repository root, or inspect any Prunelle app'
 ```bash
 bun run bench          # Build, SSR throughput, and Chromium table ops
 bun run bench:server   # Compiled binary cold boot, RSS, and cached/uncached SSR
-bun run bench:weight   # Eager JS budget check across bench-app, examples, and docs
+bun run bench:weight   # Eager JS budget check across bench-app (alone and with each plugin), examples, and docs
 prunelle build --analyze
 ```
 

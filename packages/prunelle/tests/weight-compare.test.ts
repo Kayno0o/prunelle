@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { compare, tagReference } from '../../../scripts/weight-compare'
@@ -15,6 +15,19 @@ describe('bench:weight compare (#318)', () => {
   it('flags growth past 100 B, and any growth from 0 B', () => {
     expect(compare(base, { app: { '/': 1100, '/about': 0, '/old': 500 } }).grown).toEqual([])
     expect(compare(base, { app: { '/': 1101, '/about': 1, '/old': 500 } }).grown).toHaveLength(2)
+  })
+})
+
+describe('bench:weight builds every plugin (#318)', () => {
+  const root = join(import.meta.dir, '../../..')
+  const builders = ['scripts/weight-apps.ts', 'bench-app/prunelle.config.ts', 'docs/prunelle.config.ts', 'examples/noticeboard/prunelle.config.ts', 'examples/noticeboard/src/services.ts', 'examples/showcase/prunelle.config.ts']
+
+  it('has an app or a weight line registering each packages/plugin-*', () => {
+    const sources = builders.map(file => readFileSync(join(root, file), 'utf8')).join('\n')
+    const plugins = readdirSync(join(root, 'packages')).filter(dir => dir.startsWith('plugin-'))
+    expect(plugins.length).toBeGreaterThan(10)
+    const missing = plugins.filter(dir => !sources.includes(`packages/${dir}/`) && !sources.includes(`@prunellejs/${dir.slice('plugin-'.length)}`))
+    expect(missing).toEqual([])
   })
 })
 

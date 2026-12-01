@@ -11,8 +11,62 @@
     "/regions": 9416,
     "/table": 13249
   },
+  "bench-app (+analytics)": {
+    "/about": 0,
+    "/": 4259,
+    "/regions": 4843,
+    "/table": 8668
+  },
+  "bench-app (+cms)": {
+    "/about": 0,
+    "/": 4259,
+    "/regions": 4843,
+    "/table": 8668
+  },
+  "bench-app (+files)": {
+    "/about": 0,
+    "/": 4259,
+    "/regions": 4843,
+    "/table": 8668
+  },
+  "bench-app (+i18n)": {
+    "/about": 0,
+    "/": 4259,
+    "/regions": 4843,
+    "/table": 8668
+  },
+  "bench-app (+jobs)": {
+    "/about": 0,
+    "/": 4259,
+    "/regions": 4843,
+    "/table": 8668
+  },
+  "bench-app (+mcp)": {
+    "/about": 0,
+    "/": 4259,
+    "/regions": 4843,
+    "/table": 8668
+  },
+  "bench-app (+pwa)": {
+    "/about": 104,
+    "/": 4363,
+    "/regions": 4947,
+    "/table": 8772
+  },
+  "bench-app (+search)": {
+    "/about": 0,
+    "/": 4259,
+    "/regions": 4843,
+    "/table": 8668
+  },
+  "bench-app (+tailwind)": {
+    "/about": 0,
+    "/": 4259,
+    "/regions": 4843,
+    "/table": 8668
+  },
   "examples/noticeboard": {
-    "/": 17158,
+    "/": 17231,
     "/login": 11340,
     "/notices/:id": 11340
   },
