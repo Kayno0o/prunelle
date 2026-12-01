@@ -11,7 +11,7 @@ import type {
 } from './types'
 import { definePlugin } from 'prunelle/config'
 import { escAttr, safeRedirect } from 'prunelle/server'
-import { resolveConsentCategory } from './consent'
+import { isOwnHost, resolveConsentCategory } from './consent'
 import {
   buildViewBeaconScript,
   scriptCspHash,
@@ -432,6 +432,9 @@ export function analytics(options: AnalyticsOptions): PrunellePlugin {
     check(ctx) {
       if (cfg.sendIp && cfg.consentCategory === undefined)
         ctx.warn("@prunellejs/analytics: sendIp: true forwards each visitor's IP address to the provider without their consent: drop sendIp, or remove requiresConsent: false and consentCategory: false so counting waits for consent.")
+      const host = options.provider.host
+      if (cfg.consentCategory === undefined && host !== undefined && !isOwnHost(host, ctx.site))
+        ctx.warn(`@prunellejs/analytics: views are counted without consent and sent to ${host}, which is not provably the site's own host (site: ${ctx.site ?? 'not set'}): the CNIL audience-measurement exemption covers a tool the publisher runs alone, so serve the collector from the site's host or a subdomain of it, set site in prunelle.config.ts, or drop requiresConsent: false so counting waits for consent.`)
     },
 
     build(ctx) {

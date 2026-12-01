@@ -1,13 +1,13 @@
 ---
 title: "@prunellejs/analytics"
-description: CNIL-compliant server-side audience measurement with 0 B client JS, daily-rotating hashes, first-party custom events, and optional Web Vitals.
+description: Server-side audience measurement designed for the CNIL exemption, with 0 B client JS for page views, daily-rotating hashes, first-party custom events, and optional Web Vitals.
 section: plugins
 order: 8
 ---
 
 `@prunellejs/analytics` provides first-party audience measurement built for French privacy law (RGPD and CNIL audience-measurement guidelines) and Prunelle's zero-JS budget:
 
-- **0 B of client JS** for page views — counting happens server-side on both dynamic and prerendered HTML responses.
+- **0 B of client JS** for page views, as long as nothing is prefetched or prerendered: counting happens server-side on both dynamic and prerendered HTML responses. A page the browser prefetches or prerenders through speculation rules carries a tiny inline beacon (hashed in the CSP) that counts the view once the visitor opens it, and Web Vitals, off by default, add a script under 1.5 KB.
 - **No cookies, no persistent storage** — visitor uniqueness uses a daily-rotating SHA-256 hash (`UTC date + ephemeral secret + client IP + User-Agent + hostname`).
 - **Raw IP never forwarded by default** — opting in (`sendIp: true`) automatically turns on `ctx.consent` gating.
 - **Zero third-party browser requests** — `rgpd/third-party-url` in `prunelle check` stays completely silent because no external script is ever injected into your pages.
@@ -107,7 +107,7 @@ export function DownloadButton() {
 
 When consent is required (automatically enabled when `sendIp: true`, or when the provider requires it: `umami()` and `matomo()` do unless their host is the app's own, the `site` host, a subdomain of it or loopback, and `custom()` always does; or explicitly enabled via `consentCategory: 'analytics'` / `requiresConsent: true`), page views, `POST /_pru/analytics/event`, and Web Vitals (`webVitals.onVital` and `provider.sendVital`) all check `ctx.consent.has(category)`. If the visitor has not granted consent, the event is silently dropped with HTTP `204` and never forwarded to the provider or callback.
 
-The category must be one `consent.categories` declares in `prunelle.config.ts`, or no visitor could grant it and nothing would be counted: a production start refuses such a setup, and `prunelle dev` and `prunelle check` warn about it. `prunelle check` also warns when `sendIp: true` forwards IP addresses with consent turned off (`requiresConsent: false` or `consentCategory: false`).
+The category must be one `consent.categories` declares in `prunelle.config.ts`, or no visitor could grant it and nothing would be counted: a production start refuses such a setup, and `prunelle dev` and `prunelle check` warn about it. `prunelle check` also warns when `sendIp: true` forwards IP addresses with consent turned off (`requiresConsent: false` or `consentCategory: false`), and when counting without consent sends views to a host that is not provably the site's own (not the `site` host, a subdomain of it or loopback, or no `site` set): the CNIL exemption covers a tool the publisher runs alone, so that warning asks you to serve the collector from your own domain or let counting wait for consent.
 
 ## Optional Web Vitals (`<1.5 KB`)
 

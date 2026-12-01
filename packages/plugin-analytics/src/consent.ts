@@ -5,7 +5,7 @@ import type { AnalyticsOptions } from './types'
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
 
 // A collector the publisher runs for itself: loopback, the site's own host, or a subdomain of it (`www.` ignored).
-function isOwnHost(host: string | undefined, site: string | undefined): boolean {
+export function isOwnHost(host: string | undefined, site: string | undefined): boolean {
   if (host === undefined)
     return false
   if (LOOPBACK_HOSTS.has(host))

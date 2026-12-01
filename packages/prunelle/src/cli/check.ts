@@ -194,6 +194,7 @@ async function runPluginChecks(plugins: readonly PrunellePlugin[], paths: { root
     root,
     routesDir,
     publicDir,
+    site,
     error: message => errors.push(placed(message, 'error')),
     warn: message => warnings.push(placed(message, 'warning')),
     provide: appCtx.provide,

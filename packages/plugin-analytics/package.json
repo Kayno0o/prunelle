@@ -1,7 +1,7 @@
 {
   "name": "@prunellejs/analytics",
   "version": "0.8.0",
-  "description": "CNIL-compliant server-side first-party audience measurement, custom events, and optional Web Vitals plugin for Prunelle",
+  "description": "Server-side first-party audience measurement designed for the CNIL exemption, custom events, and optional Web Vitals plugin for Prunelle",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,

@@ -127,6 +127,7 @@ export function plausible(options: PlausibleOptions): AnalyticsProvider {
 
   return {
     name: 'plausible',
+    host: hostnameOf(host),
     requiresConsent: options.requiresConsent ?? defaultRequiresConsent,
     sendPageview: pv => send('pageview', pv),
     sendEvent: ev => send(ev.name, ev, ev.props),

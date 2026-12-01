@@ -733,6 +733,23 @@ describe('@prunellejs/analytics consent it waits on (#105)', () => {
     expect(await checkWarnings(analytics({ provider: noop, requiresConsent: false }))).toEqual([])
   })
 
+  test('check() warns when counting without consent goes to a host that is not provably the site\'s own', async () => {
+    const warningFor = (host: string, site: string | undefined) => `@prunellejs/analytics: views are counted without consent and sent to ${host}, which is not provably the site's own host (site: ${site ?? 'not set'}): the CNIL audience-measurement exemption covers a tool the publisher runs alone, so serve the collector from the site's host or a subdomain of it, set site in prunelle.config.ts, or drop requiresConsent: false so counting waits for consent.`
+    const warningsAt = async (plugin: ReturnType<typeof analytics>, site: string | undefined): Promise<string[]> => {
+      const warnings: string[] = []
+      await plugin.check!({ root: '/app', routesDir: '/app/src/routes', site, error() {}, warn: message => warnings.push(message) })
+      return warnings
+    }
+    const vendor = umami({ websiteId: 'w', host: 'https://stats.vendor.example', requiresConsent: false })
+    expect(await warningsAt(analytics({ provider: vendor }), 'https://example.com')).toEqual([warningFor('stats.vendor.example', 'https://example.com')])
+    expect(await warningsAt(analytics({ provider: plausible({ domain: 'example.com', host: 'https://stats.vendor.example' }) }), 'https://example.com')).toEqual([warningFor('stats.vendor.example', 'https://example.com')])
+    expect(await warningsAt(analytics({ provider: plausible({ domain: 'example.com', host: 'https://stats.example.com' }) }), undefined)).toEqual([warningFor('stats.example.com', undefined)])
+    expect(await warningsAt(analytics({ provider: plausible({ domain: 'example.com', host: 'https://stats.example.com' }) }), 'https://example.com')).toEqual([])
+    expect(await warningsAt(analytics({ provider: umami({ websiteId: 'w', host: 'http://localhost:3000', requiresConsent: false }) }), undefined)).toEqual([])
+    expect(await warningsAt(analytics({ provider: umami({ websiteId: 'w', host: 'https://stats.vendor.example' }) }), 'https://example.com')).toEqual([])
+    expect(await warningsAt(analytics({ provider: noop }), 'https://example.com')).toEqual([])
+  })
+
   test('prunelle check reads the declared categories and warns about the IP', async () => {
     const dir = makeTemp('prunelle-analytics-check-consent-')
     linkAnalyticsPackages(dir)

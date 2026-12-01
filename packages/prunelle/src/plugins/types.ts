@@ -86,6 +86,8 @@ export interface CheckPluginContext {
   readonly routesDir: string
   /** The app's own static folder (`publicDir`, `public/` by default), as `prunelle check` resolved it. */
   readonly publicDir?: string | undefined
+  /** The app's `site` from `prunelle.config.ts`, left out when it sets none. */
+  readonly site?: string | undefined
   /** Report a validation error from `prunelle check`. */
   error(message: string): void
   /** Report what may be intended but usually is not; `prunelle check --strict` fails on it. */
