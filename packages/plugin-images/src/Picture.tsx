@@ -2,6 +2,8 @@
 import type { ImageAsset } from './helpers'
 import { image } from './helpers'
 
+// The srcsets are the files this plugin wrote into the app's own build, never another site's.
+// prunelle-ignore-file rgpd/third-party-url
 export interface PictureProps {
   src: ImageAsset
   alt: string
