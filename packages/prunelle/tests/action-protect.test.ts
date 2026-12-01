@@ -480,6 +480,7 @@ describe('public form action protection end-to-end (#5)', () => {
     expect(result.errors).toHaveLength(2)
     expect(result.errors[0]).toStartWith('src/routes/news/_layout.tsx:')
     expect(result.errors[0]).toContain('[action/min-time-frozen] Form bound to action "timed" uses protect.minTime on src/routes/news/index.tsx, which exports cache')
+    expect(result.errors[0]).toContain(`every submit is refused ${MAX_FORM_AGE_MS / 3_600_000} h after the render`)
     expect(result.errors[1]).toStartWith('src/routes/static.tsx:')
     expect(result.errors[1]).toContain('[action/min-time-frozen] Form bound to action "timed" uses protect.minTime on src/routes/static.tsx, which exports prerender = true')
   })

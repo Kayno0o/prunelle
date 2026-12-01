@@ -4,7 +4,7 @@ import type { PrunellePlugin } from '../plugins/index'
 import type { RouteManifestEntry } from './manifest'
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, extname, join, resolve } from 'node:path'
-import { FORM_TIMESTAMP_FIELD } from '../server/action-protect'
+import { FORM_TIMESTAMP_FIELD, MAX_FORM_AGE_MS } from '../server/action-protect'
 import { prerenderOrigin } from '../server/prerendered'
 import { decodeRequestPath } from '../server/request-path'
 import { inlineStyleHashes, injectMetaCsp } from '../server/security'
@@ -256,7 +256,7 @@ export async function prerender(options: PrerenderOptions) {
               continue
             }
             failed = true
-            throw new Error(`prunelle build${isStatic ? ' --static' : ''}: "${u}" renders a form whose action uses protect.minTime, so its signed timestamp would be fixed at build time: every submit is refused 24 h later and bots pass minTime at once. Serve the page from the server${isStatic ? ' instead of a static export' : ' (drop prerender = true)'}, or drop minTime and keep honeypot and rateLimit.`)
+            throw new Error(`prunelle build${isStatic ? ' --static' : ''}: "${u}" renders a form whose action uses protect.minTime, so its signed timestamp would be fixed at build time: every submit is refused ${MAX_FORM_AGE_MS / 3_600_000} h later and bots pass minTime at once. Serve the page from the server${isStatic ? ' instead of a static export' : ' (drop prerender = true)'}, or drop minTime and keep honeypot and rateLimit.`)
           }
           writeFileSync(absOut, isStatic ? injectMetaCsp(html, res.headers.get('content-security-policy')) : html)
           const hashes = inlineStyleHashes(html)

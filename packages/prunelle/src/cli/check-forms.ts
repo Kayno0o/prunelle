@@ -20,7 +20,7 @@ import { calleeName, formatDiagnostic, formatLoc, isComponentTag, jsxTagName, re
 import { staticLiteralOrTemplate, staticOptionText } from '../compiler/ssr-helpers'
 import { closestName } from '../plugins/config'
 import { isServerAction } from '../server/action'
-import { FORM_TIMESTAMP_FIELD, honeypotFieldName } from '../server/action-protect'
+import { FORM_TIMESTAMP_FIELD, honeypotFieldName, MAX_FORM_AGE_MS } from '../server/action-protect'
 import { extractFormSchema, isRecord, lookupFieldConstraint } from '../server/form-schema'
 
 export interface FormCheckInput {
@@ -589,7 +589,7 @@ function frozenTimestampErrors(form: CollectedForm, pages: readonly string[], gr
     const analysis = graph.analyses.get(page)
     const frozenBy = analysis?.hasPrerender === true ? 'prerender = true' : analysis?.cache !== undefined ? 'cache' : undefined
     if (frozenBy === undefined) continue
-    errors.push(formatDiagnostic(loc, `[action/min-time-frozen] Form bound to action "${form.action.exportName}" uses protect.minTime on ${relOf(page)}, which exports ${frozenBy}: its signed timestamp is rendered once for every visitor, so bots pass minTime at once and every submit is refused 24 h after the render. Remove ${frozenBy === 'cache' ? 'the cache export' : 'prerender = true'} from ${relOf(page)}, or drop minTime and keep honeypot and rateLimit.`, 'error'))
+    errors.push(formatDiagnostic(loc, `[action/min-time-frozen] Form bound to action "${form.action.exportName}" uses protect.minTime on ${relOf(page)}, which exports ${frozenBy}: its signed timestamp is rendered once for every visitor, so bots pass minTime at once and every submit is refused ${MAX_FORM_AGE_MS / 3_600_000} h after the render. Remove ${frozenBy === 'cache' ? 'the cache export' : 'prerender = true'} from ${relOf(page)}, or drop minTime and keep honeypot and rateLimit.`, 'error'))
   }
   return errors
 }

@@ -29,9 +29,9 @@ export interface RateLimitStore {
 }
 
 export interface RateLimitStoreOptions {
-  /** Keys kept before the least recently used go (default: 10 000). */
+  /** Keys each limiter keeps before its least recently used go (default: 10 000). */
   maxKeys?: number | undefined
-  /** Hits kept across all keys before the least recently used keys go (default: 1 000 000, about 8 MB). */
+  /** Hits each limiter keeps across its keys before its least recently used keys go (default: 1 000 000, about 8 MB per limiter). */
   maxHits?: number | undefined
 }
 
