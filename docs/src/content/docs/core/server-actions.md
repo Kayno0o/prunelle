@@ -70,7 +70,7 @@ No client JavaScript is shipped. Form fields are parsed, validated, and executed
 
 When SSR renders `<form action={fn}>` (or an island `<form action={form.action}>` via `useAction(fn)`), Prunelle inspects `fn`'s Standard JSON Schema and automatically adds `required`, `minlength`/`maxlength`, `min`/`max`/`step`, `pattern`, and `type="email"|"url"|"number"` to matching `<input>`, `<select>`, and `<textarea>` controls whenever you did not already set that attribute.
 
-`prunelle check` and `prunelle build` also catch unknown field names (suggesting the closest schema key; a schema that takes extra keys, such as `z.looseObject`, `.catchall()` or `patternProperties`, accepts the names it lets through), missing required schema fields, and `<select>` options outside a schema enum. Schema libraries without JSON Schema output emit one warning naming the library.
+`prunelle check` and `prunelle build` also catch unknown field names (suggesting the closest schema key; a schema that takes extra keys, such as `z.looseObject`, `.catchall()` or `patternProperties`, accepts the names it lets through), missing required schema fields, and `<select>` options outside a schema enum. A control belongs to the form named by its `form="id"` attribute, as in the browser: `<input name="email" form="f1" />` outside `<form id="f1">` counts as a field of that form, and a control inside a form that points at another form's id does not. Schema libraries without JSON Schema output emit one warning naming the library.
 
 ### Public form protection (`protect`)
 

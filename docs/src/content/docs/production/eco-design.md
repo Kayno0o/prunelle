@@ -48,8 +48,8 @@ export default defineConfig({
 | :--- | :--- |
 | `rgesn/autoplay` | `<video>` or `<audio>` with `autoplay`, which downloads and plays its media before anyone asks. |
 | `rgesn/img-size` | `<img>` without both `width` and `height`, so the page shifts as it loads. `<Img>` and `<Picture>` from `@prunellejs/images` set them. |
-| `rgesn/img-sizes` | A `srcset` of width descriptors (`480w`) without `sizes`: the browser assumes `100vw` and fetches the widest file. |
-| `rgesn/large-public-file` | A file in `public/` over 1 MB, served as is. |
+| `rgesn/img-sizes` | A `srcset` of width descriptors (`480w`) without `sizes`: the browser assumes `100vw` and fetches the widest file. Skipped on an element with a spread. |
+| `rgesn/large-public-file` | A file in `public/` (or your `publicDir`) over 1 MB, served as is. |
 
 They are warnings, silenced like the other rules in [Compliance & Consent](/docs/core/compliance-and-consent).
 

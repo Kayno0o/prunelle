@@ -33,7 +33,7 @@ Variants are encoded with ImageMagick (`magick` on `PATH`). At most half your CP
 
 EXIF orientation is respected automatically: a sideways phone photo reports its displayed width and height, matching its generated variants.
 
-Every image the build ships loses its EXIF, XMP, IPTC and text metadata, so a phone photo does not publish where it was taken or the serial of the camera. This holds for the original file too, when ImageMagick is missing or fails; JPEG, PNG and WebP keep only their orientation. Files under `public/` are copied as they are, so `prunelle check` warns about each JPEG, PNG or WebP there that still carries EXIF, XMP or IPTC: import it from `src/` instead, or strip it with `magick <file> +profile "!icc,*" <file>`.
+Every image the build ships loses its EXIF, XMP, IPTC and text metadata, so a phone photo does not publish where it was taken or the serial of the camera. This holds for the original file too, when ImageMagick is missing or fails; JPEG, PNG and WebP keep only their orientation. Files under `public/` (or your `publicDir`) are copied as they are, so `prunelle check` warns, in path order, about each JPEG, PNG or WebP there that still carries EXIF, XMP or IPTC: import it from `src/` instead, or strip it with `magick <file> +profile "!icc,*" <file>`.
 
 The ICC colour profile is the one thing kept: a wide-gamut photo (Display P3) stays in its colours in the AVIF and WebP variants. `-strip` would drop it too.
 
