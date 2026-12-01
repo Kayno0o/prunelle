@@ -463,6 +463,29 @@ describe('@prunellejs/auth — Organizations, Invitations & Org-Scoped Guards (#
         auth.dispose()
       }
     })
+
+    test(`${label}: two owners deleting their accounts at once leave the org one owner (#305)`, async () => {
+      const store = makeStore()
+      const auth = createAuth({ store, secret: 'concurrent-delete-secret-at-least-32-bytes!', requireEmailVerification: false })
+      try {
+        const a = await auth.createUser({ email: 'a@b.co', password: 'longpassword123', emailVerified: true })
+        const b = await auth.createUser({ email: 'b@b.co', password: 'longpassword123', emailVerified: true })
+        const c = await auth.createUser({ email: 'c@b.co', password: 'longpassword123', emailVerified: true })
+        const org = await auth.createOrg(a.id, { name: 'Acme' })
+        await auth.addOrgMember(org.id, b.id, 'owner')
+        await auth.addOrgMember(org.id, c.id, 'member')
+
+        const results = await Promise.allSettled([auth.deleteUser(a.id), auth.deleteUser(b.id)])
+        expect(results.map(r => r.status).sort()).toEqual(['fulfilled', 'rejected'])
+        expect((results.find(r => r.status === 'rejected') as PromiseRejectedResult).reason.status).toBe(409)
+        const members = await auth.listOrgMembers(org.id)
+        expect(members.filter(m => m.role === 'owner')).toHaveLength(1)
+        expect(members).toHaveLength(2)
+      }
+      finally {
+        auth.dispose()
+      }
+    })
   }
 })
 
