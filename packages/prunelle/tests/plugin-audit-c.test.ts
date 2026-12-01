@@ -655,9 +655,24 @@ describe('#248 @prunellejs/i18n link rewrite reads attributes, not substrings', 
     for (const html of untouched)
       expect(await rewrite(html)).toBe(html)
   })
+
+  it('#321 leaves script, style and comment text alone and localizes form actions', async () => {
+    const untouched = [
+      '<script>el.innerHTML = \'<a href="/y">z</a>\'</script>',
+      '<script type="module">const s = "<a href=\\"/y\\">"</script>',
+      '<style>/* <a href="/y"> */ a { color: red }</style>',
+      '<!-- <a href="/y">z</a> -->',
+    ]
+    for (const html of untouched)
+      expect(await rewrite(html)).toBe(html)
+    expect(await rewrite('<script>x="<a href=\'/y\'>"</script><a href="/y">z</a>')).toBe('<script>x="<a href=\'/y\'>"</script><a href="/fr/y">z</a>')
+    expect(await rewrite('<form method="post" action="/contact"><input name="a"></form>')).toBe('<form method="post" action="/fr/contact"><input name="a"></form>')
+    expect(await rewrite('<form action="/_pru/action/x"></form>')).toBe('<form action="/_pru/action/x"></form>')
+    expect(await rewrite('<form data-no-localize action="/contact"></form>')).toBe('<form data-no-localize action="/contact"></form>')
+  })
 })
 
-describe('#288 @prunellejs/i18n canonical redirect on dynamic prerendered and SSR routes', () => {
+describe('#288@prunellejs/i18n canonical redirect on dynamic prerendered and SSR routes', () => {
   const prerenderedBlog = {
     'src/routes/index.tsx': `export default function Home() { return <p>Home</p> }`,
     'src/routes/blog/[slug].tsx': `

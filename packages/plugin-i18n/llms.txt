@@ -27,7 +27,7 @@
 - HTML & build integration:
   - The link rewrite reads attributes: only `href` (single or double quotes) on an `<a>` is changed, never `data-href`, and a `>` inside another attribute value does not hide it.
   - Sets `<html lang={locale}>` and `hreflang` links in `head()`.
-  - Prefixes internal `<a href="/...">` for non-default locales (`data-no-localize` opts a link out, e.g. language switchers; skips `/_pru/`, `/_i18n/`, already-prefixed paths).
+  - Prefixes internal `<a href="/...">` and `<form action="/...">` for non-default locales, never inside `<script>`, `<style>`, comments, `<pre>`, `<code>` or `<textarea>` (`data-no-localize` opts a link out, e.g. language switchers; skips `/_pru/`, `/_i18n/`, already-prefixed paths).
   - Expands `prerenderPaths` across all configured locales and shares `I18N_CONFIG_SERVICE` with `@prunellejs/seo` for multilingual `sitemap.xml`.
 - Checks & CLI: `prunelle check` fails on translation keys missing vs `defaultLocale`; `prunelle i18n-check` prints missing keys.
 

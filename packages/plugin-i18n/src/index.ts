@@ -28,12 +28,13 @@ export interface I18nOptions {
   site?: string | undefined
 }
 
-const HTML_TOKEN_RE = /<(\/?)(pre|code|textarea)(?=[\s>/])[^<>]*>|<a(?=[\s>/])((?:[^<>"']|"[^"]*"|'[^']*')*)>/gi
+// One pass over the page: comments and whole <script>/<style> elements are matched to be skipped, <pre>/<code>/<textarea> tags track depth, <a> and <form> start tags are rewritten.
+const HTML_TOKEN_RE = /<!--[\s\S]*?-->|<(script|style)(?=[\s>/])[^<>]*>[\s\S]*?<\/\1\s*>|<(\/?)(pre|code|textarea)(?=[\s>/])[^<>]*>|<(a|form)(?=[\s>/])((?:[^<>"']|"[^"]*"|'[^']*')*)>/gi
 // One attribute of a start tag: optional leading separator, name, and optional `= value` (quoted or unquoted).
 const ATTR_RE = /([\s/]*)([^\s"'<>/=]+)(?:(\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s<>]+)))?/g
 const NON_HTML_EXT_RE = /\.(?:xml|json|txt|pdf|ico|png|jpe?g|gif|svg|webp|avif|webmanifest|zip|tar|gz|bz2|xz|7z|css|m?js|cjs|wasm|map|woff2?|ttf|otf|eot|mp3|mp4|webm|ogg|wav|csv|tsv|rss|atom|ics|vcf|epub|docx?|xlsx?|pptx?)$/i
 
-function rewriteAnchorAttrs(attrs: string, localizeHref: (href: string) => string | undefined): string {
+function rewriteLinkAttrs(attrs: string, linkAttr: string, localizeHref: (href: string) => string | undefined): string {
   ATTR_RE.lastIndex = 0
   let seenHref = false
   let hrefReplacement: { start: number, end: number, text: string } | undefined
@@ -42,7 +43,7 @@ function rewriteAnchorAttrs(attrs: string, localizeHref: (href: string) => strin
     const name = match[2]!.toLowerCase()
     if (name === 'data-no-localize')
       return attrs
-    if (name === 'href' && !seenHref) {
+    if (name === linkAttr && !seenHref) {
       seenHref = true
       const double = match[4]
       const single = match[5]
@@ -102,7 +103,9 @@ function localizeHtmlLinks(
   }
   return html.replace(
     HTML_TOKEN_RE,
-    (match, slash: string | undefined, skipTag: string | undefined, attrs: string | undefined) => {
+    (match, rawTag: string | undefined, slash: string | undefined, skipTag: string | undefined, linkTag: string | undefined, attrs: string | undefined) => {
+      if (rawTag !== undefined || match.startsWith('<!--'))
+        return match
       if (skipTag !== undefined) {
         const tag = skipTag.toLowerCase()
         const isClosing = slash === '/'
@@ -124,10 +127,10 @@ function localizeHtmlLinks(
         }
         return match
       }
-      if (inTextarea || codePreDepth > 0 || attrs === undefined)
+      if (inTextarea || codePreDepth > 0 || attrs === undefined || linkTag === undefined)
         return match
-      const rewritten = rewriteAnchorAttrs(attrs, localizeHref)
-      return rewritten === attrs ? match : `<a${rewritten}>`
+      const rewritten = rewriteLinkAttrs(attrs, linkTag.toLowerCase() === 'form' ? 'action' : 'href', localizeHref)
+      return rewritten === attrs ? match : `<${linkTag}${rewritten}>`
     },
   )
 }
