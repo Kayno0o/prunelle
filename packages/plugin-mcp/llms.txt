@@ -1,6 +1,6 @@
 # @prunellejs/mcp Reference
 
-> Zero-dependency MCP Streamable HTTP (`2025-03-26`) plugin exposing typed Prunelle `action()` handlers and standalone handlers as bearer-authenticated AI agent tools and resources.
+> Zero-dependency MCP plugin over the JSON-only subset of Streamable HTTP (`2025-03-26`: `POST` answers `application/json`, `GET` answers `405`, no SSE stream) exposing typed Prunelle `action()` handlers and standalone handlers as bearer-authenticated AI agent tools and resources.
 
 ## Imports
 

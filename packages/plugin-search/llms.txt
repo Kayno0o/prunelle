@@ -13,7 +13,7 @@ Register `search()` in `prunelle.config.ts` (runs `after: ['@prunellejs/i18n', '
 
 - `indexPath`: public folder under which per-locale JSON indexes are emitted (`<indexPath>/<locale>.json`, default `'search-index'`, served at `/search-index/<locale>.json` in both server and `--static` builds). The same pages give the same file: `generatedAt` is written only when `buildSearchIndex` or `buildLocaleIndexes` is given one.
 - `route`: zero-JS HTML search page path (default `'/search'`, set `false` to disable and render your own route with `queryIndex()`).
-- `defaultLocale`: fallback locale when `@prunellejs/i18n` and `<html lang>` are absent (default `'en'`).
+- `defaultLocale`: fallback locale when `@prunellejs/i18n` and `<html lang>` are absent (default `'en'`). With `@prunellejs/i18n`, a page's locale is its URL prefix, else the i18n default locale, and the page's `<html lang>` is not read. `extractHtmlDocument(html, url, { fallbackLocale })` works the same way: a `fallbackLocale` overrides `<html lang>`, which is read only when the option is left out.
 - `exclude`: path prefixes or exact paths to omit from indexing (`/404`, `/500`, `/api`, and the search route itself are always excluded). A content entry is indexed only when a route serves its URL; `draft`, `search: false`, `noindex: true` and a `noindex` page leave it out, and a `url` starting with `//` or `/\` is refused with a warning. The `/search` page is `noindex`.
 - `documents`: extra static or async documents (`SearchDocument[] | (() => SearchDocument[] | Promise<SearchDocument[]>)`) merged into the index.
 - `transformDocument`: optional hook to enrich or drop (`undefined`) any indexed document.

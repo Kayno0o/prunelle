@@ -1,7 +1,7 @@
 {
   "name": "@prunellejs/mcp",
   "version": "0.8.0",
-  "description": "Zero-dependency MCP Streamable HTTP (2025-03-26) plugin exposing Prunelle server actions as AI agent tools",
+  "description": "Zero-dependency MCP plugin (JSON-only subset of Streamable HTTP, 2025-03-26) exposing Prunelle server actions as AI agent tools",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,

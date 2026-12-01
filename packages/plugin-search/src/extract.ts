@@ -278,6 +278,7 @@ export function normalizeUrlPath(url: string): string {
 }
 
 export interface ExtractHtmlOptions {
+  /** The document's locale when set, taking precedence over the page's `<html lang>`; `<html lang>` (then `en`) is used only when it is left out. */
   fallbackLocale?: string | undefined
   includeNoindex?: boolean | undefined
   maxBodyLength?: number | undefined
