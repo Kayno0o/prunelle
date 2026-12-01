@@ -80,7 +80,19 @@ export interface UserExportExt {
   totp?: { enabled: boolean, createdAt: number, recoveryCodesRemaining: number } | undefined
   passkeys?: PasskeySummary[] | undefined
   organizations?: Array<{ orgId: string, slug: string, name: string, role: string, joinedAt: number }> | undefined
+  /** Pending invitations to the user's own email. */
   invitations?: Array<{ id: string, orgId: string, email: string, role: string, expiresAt: number, createdAt: number }> | undefined
+  /** Pending invitations the user sent, without the invitee's email: that address is the invitee's data, not the sender's. */
+  sentInvitations?: Array<{ id: string, orgId: string, role: string, expiresAt: number, createdAt: number }> | undefined
+}
+
+/** Splits the unexpired invitations naming a user into the ones they received and the ones they sent, oldest first. */
+export function userInvitationsExport(invites: readonly OrgInvitation[], email: string, userId: string): Required<Pick<UserExportExt, 'invitations' | 'sentInvitations'>> {
+  const sorted = [...invites].sort((a, b) => a.createdAt - b.createdAt)
+  return {
+    invitations: sorted.filter(inv => inv.email === email).map(({ id, orgId, email, role, expiresAt, createdAt }) => ({ id, orgId, email, role, expiresAt, createdAt })),
+    sentInvitations: sorted.filter(inv => inv.invitedBy === userId).map(({ id, orgId, role, expiresAt, createdAt }) => ({ id, orgId, role, expiresAt, createdAt })),
+  }
 }
 
 export type UpdateOrgMemberRoleResult
@@ -445,30 +457,18 @@ export function createMemoryStoreExt(): MemoryStoreExtHooks {
         role: item.role,
         joinedAt: item.joinedAt,
       }))
-      const invitations: NonNullable<UserExportExt['invitations']> = []
-      const normEmail = email.trim().toLowerCase()
+      const live: OrgInvitation[] = []
       for (const [k, inv] of state.orgInvites) {
-        if (inv.expiresAt <= now) {
+        if (inv.expiresAt <= now)
           state.orgInvites.delete(k)
-          continue
-        }
-        if (inv.email === normEmail || inv.invitedBy === userId) {
-          invitations.push({
-            id: inv.id,
-            orgId: inv.orgId,
-            email: inv.email,
-            role: inv.role,
-            expiresAt: inv.expiresAt,
-            createdAt: inv.createdAt,
-          })
-        }
+        else
+          live.push(inv)
       }
-      invitations.sort((a, b) => a.createdAt - b.createdAt)
       return {
         ...(totpRec ? { totp: { enabled: totpRec.enabled, createdAt: totpRec.createdAt, recoveryCodesRemaining: rcCount } } : {}),
         passkeys: userPasskeys,
         organizations,
-        invitations,
+        ...userInvitationsExport(live, email.trim().toLowerCase(), userId),
       }
     },
     deleteUserExt(userId, email) {

@@ -270,13 +270,16 @@ describe('@prunellejs/auth — Organizations, Invitations & Org-Scoped Guards (#
         expect(aliceExport?.organizations).toHaveLength(1)
         expect(aliceExport!.organizations![0]!.slug).toBe('acme-studio')
         expect(aliceExport!.organizations![0]!.role).toBe('owner')
-        expect(aliceExport?.invitations).toHaveLength(1)
-        expect(aliceExport!.invitations![0]!.email).toBe('carol@example.com')
+        // #314: an invitation Alice sent is hers to see, but Carol's address is Carol's data
+        expect(aliceExport?.invitations).toEqual([])
+        expect(aliceExport?.sentInvitations).toEqual([{ id: pendingInvite.invitation.id, orgId: org.id, role: 'member', expiresAt: pendingInvite.invitation.expiresAt, createdAt: pendingInvite.invitation.createdAt }])
+        expect(JSON.stringify(aliceExport)).not.toContain('carol@example.com')
         expect(JSON.stringify(aliceExport)).not.toContain(pendingInvite.invitation.tokenHash)
 
         const carolExport = await auth.exportUser(carol.id)
         expect(carolExport?.invitations).toHaveLength(1)
         expect(carolExport!.invitations![0]!.id).toBe(pendingInvite.invitation.id)
+        expect(carolExport?.sentInvitations).toEqual([])
 
         // Bob self-leaves org
         const bobLeave = await app.fetch('/auth/orgs/member/remove', {

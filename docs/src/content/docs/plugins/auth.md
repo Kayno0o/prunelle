@@ -190,7 +190,7 @@ await auth.deleteUser(userId)                       // Cascades user, sessions, 
 await auth.pruneExpired()                           // Manual purge of expired sessions and tokens, and of accounts left unverified past unverifiedTtlSeconds
 ```
 
-`exportUser(userId)` returns `user`, `sessions`, `oauthAccounts`, `totp` (enabled status and remaining recovery code count — never the TOTP secret or code hashes), `passkeys` (credential summaries without raw public-key material), `organizations`, pending `invitations`, `pendingTokens` (the kind and expiry of each unexpired mailed link, never the token) and `app`, whatever `onExportUser(user)` returns. `deleteUser(userId)` cascades across every table; `onDeleteUser(user)` runs first to erase the app's own data, such as `files.deleteWhere(\`users/\${user.id}\`)` from [`@prunellejs/files`](/docs/plugins/files), and a throw from it keeps the account.
+`exportUser(userId)` returns `user`, `sessions`, `oauthAccounts`, `totp` (enabled status and remaining recovery code count — never the TOTP secret or code hashes), `passkeys` (credential summaries without raw public-key material), `organizations`, pending `invitations` to the user's own email, `sentInvitations` (the ones they sent, without the invitee's email, which is the invitee's data), `pendingTokens` (the kind and expiry of each unexpired mailed link, never the token) and `app`, whatever `onExportUser(user)` returns. `deleteUser(userId)` cascades across every table; `onDeleteUser(user)` runs first to erase the app's own data, such as `files.deleteWhere(\`users/\${user.id}\`)` from [`@prunellejs/files`](/docs/plugins/files), and a throw from it keeps the account.
 
 ## Custom `AuthStore`
 

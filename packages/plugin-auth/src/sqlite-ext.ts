@@ -14,7 +14,7 @@ import type {
   UserExportExt,
   UserOrgSummary,
 } from './store-ext'
-import { toPasskeySummary } from './store-ext'
+import { toPasskeySummary, userInvitationsExport } from './store-ext'
 
 interface TotpRow {
   user_id: string
@@ -504,7 +504,7 @@ export function createSqliteStoreExt(db: Database): SqliteStoreExtHooks {
     exportUserExt(userId, email, now) {
       const q = ensureIfPresent()
       if (!q)
-        return { passkeys: [], organizations: [], invitations: [] }
+        return { passkeys: [], organizations: [], invitations: [], sentInvitations: [] }
       const totpRec = rowToTotp(q.getTotp.get(userId))
       const rcCount = q.listRecovery.all(userId).length
       const passkeys = q.listPasskeys.all(userId).map(r => toPasskeySummary(rowToPasskey(r)!))
@@ -515,19 +515,13 @@ export function createSqliteStoreExt(db: Database): SqliteStoreExtHooks {
         role: r.role,
         joinedAt: r.joined_at,
       }))
-      const invitations = q.listUserInvites.all(email.trim().toLowerCase(), userId, now).map(r => ({
-        id: r.id,
-        orgId: r.org_id,
-        email: r.email,
-        role: r.role,
-        expiresAt: r.expires_at,
-        createdAt: r.created_at,
-      }))
+      const normEmail = email.trim().toLowerCase()
+      const invites = q.listUserInvites.all(normEmail, userId, now).map(r => rowToInvite(r)!)
       return {
         ...(totpRec ? { totp: { enabled: totpRec.enabled, createdAt: totpRec.createdAt, recoveryCodesRemaining: rcCount } } : {}),
         passkeys,
         organizations,
-        invitations,
+        ...userInvitationsExport(invites, normEmail, userId),
       }
     },
     deleteUserExt(userId, email) {
