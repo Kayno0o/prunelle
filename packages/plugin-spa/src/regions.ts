@@ -373,10 +373,11 @@ function liveForm(el: Element | null): HTMLFormElement | null {
 
 function formUrl(form: HTMLFormElement, submitter?: HTMLElement | null): URL {
   const url = formAction(form, submitter)
-  // A field left empty stays out of the address, so it names only the filters in use.
+  // A field left empty stays out of the address, so it names only the filters in use; a button with an empty value clears its name, as a server reading the last value sees natively.
+  const cleared = (submitter as HTMLButtonElement | null | undefined)?.value === '' ? submitter!.getAttribute('name') : null
   const params = new URLSearchParams()
   for (const [key, value] of new FormData(form, submitter ?? undefined)) {
-    if (typeof value === 'string' && value !== '')
+    if (typeof value === 'string' && value !== '' && key !== cleared)
       params.append(key, value)
   }
   url.search = params.toString()

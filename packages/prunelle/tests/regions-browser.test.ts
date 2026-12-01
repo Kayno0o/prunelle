@@ -133,6 +133,16 @@ beforeAll(async () => {
             <input name="a" value="" />
             <input name="b" value="x" />
           </form>
+          <form id="toggle" method="get" action="/swap" data-pru-target="body">
+            <input type="hidden" name="f" value="1" />
+            <button id="foff" name="f" value="">F off</button>
+            <button id="fon" name="f" value="2">F two</button>
+            <button id="goff" name="g" value="">G off</button>
+            <input type="hidden" name="g" value="1" />
+            <input name="e" value="" aria-label="E" />
+          </form>
+          <input type="hidden" form="toggle" name="h" value="1" />
+          <button id="hoff" form="toggle" name="h" value="">H off</button>
           <form id="post" method="post" action="/swap-save" data-pru-target="body">
             <input name="v" value="42" />
             <button type="submit">Save</button>
@@ -713,6 +723,20 @@ describe('a region swap keeps the page in place (#3640)', () => {
     await page.waitFor(() => location.search === '?b=x')
     expect(await marker(page)).toBe(true)
   }, 30_000)
+
+  it('lets a submit button with an empty value clear its name, wherever the same-named fields sit (#329)', async () => {
+    for (const [button, search] of [['foff', '?g=1&h=1'], ['fon', '?f=1&f=2&g=1&h=1'], ['goff', '?f=1&h=1'], ['hoff', '?f=1&g=1']]) {
+      const page = await swapPage()
+      const shown = await page.evaluate<string>(`new Promise(r => {
+        const start = location.search
+        const end = Date.now() + 5000
+        document.getElementById("toggle").requestSubmit(document.getElementById("${button}"))
+        const t = setInterval(() => { if (location.search !== start || Date.now() > end) { clearInterval(t); r(location.search) } }, 10)
+      })`)
+      expect([button, shown]).toEqual([button, search])
+      expect(await marker(page)).toBe(true)
+    }
+  }, 60_000)
 
   it('posts a form with a target through fetch, follows the redirect and swaps the region', async () => {
     const page = await swapPage()
