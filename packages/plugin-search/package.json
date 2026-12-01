@@ -1,6 +1,6 @@
 {
   "name": "@prunellejs/search",
-  "version": "0.7.6",
+  "version": "0.7.7",
   "description": "Zero-dependency build-time per-locale site search, lazy CommandPalette source, and zero-JS /search route for Prunelle",
   "license": "MIT",
   "type": "module",
@@ -22,6 +22,6 @@
     "directory": "packages/plugin-search"
   },
   "peerDependencies": {
-    "prunelle": "^0.7.6"
+    "prunelle": "^0.7.7"
   }
 }
