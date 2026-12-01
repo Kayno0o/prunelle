@@ -22,6 +22,9 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The weight check reads the figures at the last tag, and the commits since.
+          fetch-depth: 0
 
       - name: Install GNU tar
         run: apk info -e tar >/dev/null || apk add --no-cache tar

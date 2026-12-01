@@ -71,7 +71,7 @@ Measured in headless Chromium (median of 5 fresh browser contexts navigating `/`
 - Second-visit `DOMContentLoaded` on `/docs/plugins/ui` (100% cached CSS): **5.10 ms**.
 
 <Callout title="Zero client JS regressions" tone="tip">
-v0.3.0 added **0 bytes** of eager client JS across `bench-app`, `examples/noticeboard`, `examples/showcase`, and this docs site. CI fails any commit that grows a tracked route's eager JS by more than 100 B, and a route recorded at 0 B, such as `bench-app`'s `/about`, that ships any JS at all.
+v0.3.0 added **0 bytes** of eager client JS across `bench-app`, `examples/noticeboard`, `examples/showcase`, and this docs site. CI fails any commit that grows a tracked route's eager JS by more than 100 B, against the committed figures and against those recorded at the last release, and a route recorded at 0 B, such as `bench-app`'s `/about`, that ships any JS at all. A removed or renamed route, or a missing app, fails too.
 </Callout>
 
 ## Real-world apps
@@ -115,3 +115,5 @@ bun run bench:server   # Compiled binary cold boot, RSS, and cached/uncached SSR
 bun run bench:weight   # Eager JS budget check across bench-app, examples, and docs
 prunelle build --analyze
 ```
+
+CI gates page weight only. Speed and memory figures are measured by hand with the scripts above, because timings on a shared CI runner vary more than a regression worth catching.

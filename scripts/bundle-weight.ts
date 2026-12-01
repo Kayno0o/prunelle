@@ -1,4 +1,4 @@
-// Eager JS of the bench and example pages, held against the committed baseline in scripts/bundle-weight.json.
+// Eager JS of the bench and example pages, held against the committed baseline in scripts/bundle-weight.json and, under --check, the figures at the last tag.
 
 import { existsSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -7,10 +7,11 @@ import { analyzeBundleWeights, build } from 'prunelle/build'
 import { fail, parse, runMain } from '@kaynooo/cli-kit'
 import { regions, spa } from '../packages/plugin-spa/src/index'
 import { writeFigures } from './weight-figures'
+import type { Weights } from './weight-compare'
+import { compare, TOLERANCE, tagReference } from './weight-compare'
 
 const ROOT = resolve(import.meta.dir, '..')
 const BASELINE = join(import.meta.dir, 'bundle-weight.json')
-const TOLERANCE = 100
 // Each app under its own name; `bench-app (spa)` adds spa(), whose client entry every page loads, islands or not.
 const APPS: { name: string, dir: string, plugins?: () => PrunellePlugin[] }[] = [
   { name: 'bench-app', dir: 'bench-app' },
@@ -20,8 +21,6 @@ const APPS: { name: string, dir: string, plugins?: () => PrunellePlugin[] }[] = 
   { name: 'docs', dir: 'docs' },
 ]
 
-type Weights = Record<string, Record<string, number>>
-
 const USAGE = 'bun run bench:weight [options]: builds the bench and example apps and compares each page\'s gzipped eager JS with scripts/bundle-weight.json'
 
 // Each app's routes and their gzipped eager JS in bytes; `report` also prints prunelle's --analyze report per app.
@@ -30,7 +29,7 @@ async function measure(report: boolean): Promise<Weights> {
   for (const app of APPS) {
     const dir = join(ROOT, app.dir)
     if (!existsSync(dir))
-      continue
+      throw new Error(`${app.name} is missing at ${app.dir}: restore it, or drop it from APPS in scripts/bundle-weight.ts and record the baseline`)
     const outDir = '.prunelle-weight-tmp'
     if (report)
       console.log(`\n>>> ${app.name}`)
@@ -46,31 +45,25 @@ async function measure(report: boolean): Promise<Weights> {
   return weights
 }
 
-// One line per page whose weight moved, was added or went away, then the pages grown past the tolerance.
-function compare(baseline: Weights, current: Weights): { lines: string[], grown: string[] } {
-  const lines: string[] = []
-  const grown: string[] = []
-  for (const app of new Set([...Object.keys(baseline), ...Object.keys(current)])) {
-    const was = baseline[app] ?? {}
-    const now = current[app] ?? {}
-    for (const page of new Set([...Object.keys(was), ...Object.keys(now)])) {
-      const before = was[page]
-      const after = now[page]
-      if (before === after)
-        continue
-      const name = `${app} ${page}`
-      if (before === undefined)
-        lines.push(`${name}: new, ${after} B`)
-      else if (after === undefined)
-        lines.push(`${name}: gone, was ${before} B`)
-      else
-        lines.push(`${name}: ${before} B -> ${after} B (${after > before ? '+' : ''}${after - before} B)`)
-      // A page at 0 B has no tolerance: a static page that ships any JS is a regression whatever its size.
-      if (before !== undefined && after !== undefined && after - before > (before === 0 ? 0 : TOLERANCE))
-        grown.push(`${name} grew ${after - before} B${before === 0 ? ' from 0 B' : ''}`)
+// The figures recorded at the last tag hold the baseline to its release: raising it in the commit that grows a page is not enough.
+async function checkAgainstTag(current: Weights): Promise<string | undefined> {
+  const reference = await tagReference(ROOT, 'scripts/bundle-weight.json')
+  if (reference === undefined) {
+    if (process.env.CI === undefined || process.env.CI === '' || process.env.CI === 'false') {
+      console.log('no tag with recorded figures here, so the release is not compared')
+      return undefined
     }
+    return 'CI found no tag carrying scripts/bundle-weight.json to compare with: fetch the tags (actions/checkout fetch-depth: 0)'
   }
-  return { lines, grown }
+  const { grown, gone } = compare(reference.weights, current)
+  const failures = [...grown, ...gone]
+  if (failures.length === 0)
+    return undefined
+  if (reference.escaped) {
+    console.log(`against ${reference.tag}: ${failures.join(', ')}, accepted by a Weight-change line in a commit since the tag`)
+    return undefined
+  }
+  return `against ${reference.tag}: ${failures.join(', ')}`
 }
 
 process.exitCode = await runMain({
@@ -90,10 +83,15 @@ process.exitCode = await runMain({
     }
 
     const baseline = (await Bun.file(BASELINE).json()) as Weights
-    const { lines, grown } = compare(baseline, current)
+    const { lines, grown, gone } = compare(baseline, current)
     console.log(lines.length === 0 ? 'every page weighs what the baseline says' : lines.join('\n'))
-    if (values.check === true && grown.length > 0)
-      return fail(`${grown.join(', ')}, past the ${TOLERANCE} B tolerance (0 B for a page at 0 B)`, 1, 'make the page lighter, or record the growth with `bun run bench:weight --update` and commit scripts/bundle-weight.json with the change')
+    if (values.check !== true)
+      return 0
+    if (grown.length > 0 || gone.length > 0)
+      return fail(`${[...grown, ...gone].join(', ')}, against scripts/bundle-weight.json (a ${TOLERANCE} B tolerance, 0 B for a page at 0 B)`, 1, 'restore the page or make it lighter, or record the change with `bun run bench:weight --update` and commit scripts/bundle-weight.json with it')
+    const sinceTag = await checkAgainstTag(current)
+    if (sinceTag !== undefined)
+      return fail(sinceTag, 1, 'make the page lighter, or add a `Weight-change: <why>` line to a commit message since the tag when the growth or the removal is intended')
     return 0
   },
 })
