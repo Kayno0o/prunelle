@@ -3,7 +3,7 @@
 
 import type { RequestContext } from 'prunelle/server'
 import type { AuthFormMessages } from './form-messages'
-import type { AuthRouteRegistrar } from './http'
+import type { AuthLimits, AuthRouteRegistrar } from './http'
 import type { SessionManager } from './session'
 import type { AuthStore, AuthUser } from './store'
 import type { TotpManager } from './totp'
@@ -15,6 +15,7 @@ import { toPublicUser } from './store'
 
 export interface TotpRoutesDeps<TUser extends AuthUser = AuthUser> {
   authRoute: AuthRouteRegistrar
+  limits: AuthLimits
   store: AuthStore<TUser>
   sessions: SessionManager<TUser>
   totp: TotpManager
@@ -29,7 +30,7 @@ function renderHtmlPage(title: string, bodyHtml: string): Response {
 }
 
 export function registerTotpRoutes<TUser extends AuthUser = AuthUser>(deps: TotpRoutesDeps<TUser>): void {
-  const { authRoute, store, sessions, totp, basePath, defaultRedirect, messages } = deps
+  const { authRoute, limits, store, sessions, totp, basePath, defaultRedirect, messages } = deps
 
   authRoute('POST', '/totp/setup', { limit: 'totp-setup', readBody: true }, async (ctx, body) => {
     const resolved = await freshSignin(ctx, sessions)
@@ -101,14 +102,23 @@ export function registerTotpRoutes<TUser extends AuthUser = AuthUser>(deps: Totp
     const pending = totp.readPendingCookie(ctx)
     if (!pending)
       return fail(ctx, 401, 'Two-factor session expired or invalid')
+    const locked = limits.refuseLockedSecondFactor(ctx, pending.userId)
+    if (locked) {
+      totp.clearPendingCookie(ctx)
+      return locked
+    }
 
     const code = (body.code ?? '').trim()
     if (!code)
       return respondAuthError(ctx, 400, messages['totp.code-required'])
 
     const check = await totp.verifyTotp(pending.userId, code)
-    if (!check.valid)
-      return respondAuthError(ctx, 401, messages['totp.invalid-code'])
+    if (!check.valid) {
+      const refused = limits.countFailedSecondFactor(ctx, pending.userId)
+      if (refused)
+        totp.clearPendingCookie(ctx)
+      return refused ?? respondAuthError(ctx, 401, messages['totp.invalid-code'])
+    }
 
     const userRecord = await sessions.observeAsync(store.getUserById(pending.userId))
     if (!userRecord) {

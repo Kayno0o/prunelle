@@ -1,7 +1,7 @@
 // HTTP routes for WebAuthn passkeys: registration, passwordless login, 2FA verification, listing, and deletion.
 
 import type { RequestContext } from 'prunelle/server'
-import type { AuthRouteRegistrar } from './http'
+import type { AuthLimits, AuthRouteRegistrar } from './http'
 import type { AssertionVerifyInput, PasskeyError, PasskeyManager, RegisterVerifyInput } from './passkeys'
 import type { SessionManager } from './session'
 import type { AuthStore, AuthUser } from './store'
@@ -14,6 +14,7 @@ import { respondTwoFactorChallenge } from './totp'
 
 export interface PasskeyRoutesDeps<TUser extends AuthUser = AuthUser> {
   authRoute: AuthRouteRegistrar
+  limits: AuthLimits
   store: AuthStore<TUser>
   sessions: SessionManager<TUser>
   passkeys: PasskeyManager
@@ -70,7 +71,7 @@ function asAssertionInput(body: Record<string, unknown>): AssertionVerifyInput |
 }
 
 export function registerPasskeyRoutes<TUser extends AuthUser = AuthUser>(deps: PasskeyRoutesDeps<TUser>): void {
-  const { authRoute, store, sessions, passkeys, totp, twoFactorRedirect, defaultRedirect, requireEmailVerification } = deps
+  const { authRoute, limits, store, sessions, passkeys, totp, twoFactorRedirect, defaultRedirect, requireEmailVerification } = deps
 
   authRoute('POST', '/passkeys/register/options', { limit: 'passkey-reg' }, async (ctx) => {
     const resolved = await freshSignin(ctx, sessions)
@@ -169,6 +170,11 @@ export function registerPasskeyRoutes<TUser extends AuthUser = AuthUser>(deps: P
     const pending = totp.readPendingCookie(ctx)
     if (!pending)
       return fail(ctx, 401, 'Two-factor session expired or invalid')
+    const locked = limits.refuseLockedSecondFactor(ctx, pending.userId)
+    if (locked) {
+      totp.clearPendingCookie(ctx)
+      return locked
+    }
     if (!pending.methods.includes('passkey'))
       return fail(ctx, 403, 'Passkey cannot be used as second factor for this sign-in')
     const raw = await parseJsonBody(ctx)
@@ -179,22 +185,23 @@ export function registerPasskeyRoutes<TUser extends AuthUser = AuthUser>(deps: P
       return fail(ctx, 400, 'Invalid passkey assertion payload')
     try {
       await passkeys.verifyAssertion(ctx, '2fa', input, pending.userId)
-      const userRecord = await sessions.observeAsync(store.getUserById(pending.userId))
-      if (!userRecord) {
-        totp.clearPendingCookie(ctx)
-        return fail(ctx, 401, 'Unable to resolve user account')
-      }
-      totp.clearPendingCookie(ctx)
-      const pub = toPublicUser(userRecord)
-      await sessions.createSessionForUser(userRecord.id, ctx, pub)
-      const redirect = safeRedirect(typeof raw.redirect === 'string' ? raw.redirect : (typeof raw.next === 'string' ? raw.next : pending.redirect), defaultRedirect)
-      if (wantsJson(ctx.request))
-        return ctx.json({ ok: true, user: pub }, { status: 200 })
-      return ctx.redirect(redirect, 303)
     }
     catch (err) {
-      return respondPasskeyErr(ctx, err)
+      const refused = limits.countFailedSecondFactor(ctx, pending.userId)
+      if (refused)
+        totp.clearPendingCookie(ctx)
+      return refused ?? respondPasskeyErr(ctx, err)
     }
+    const userRecord = await sessions.observeAsync(store.getUserById(pending.userId))
+    totp.clearPendingCookie(ctx)
+    if (!userRecord)
+      return fail(ctx, 401, 'Unable to resolve user account')
+    const pub = toPublicUser(userRecord)
+    await sessions.createSessionForUser(userRecord.id, ctx, pub)
+    const redirect = safeRedirect(typeof raw.redirect === 'string' ? raw.redirect : (typeof raw.next === 'string' ? raw.next : pending.redirect), defaultRedirect)
+    if (wantsJson(ctx.request))
+      return ctx.json({ ok: true, user: pub }, { status: 200 })
+    return ctx.redirect(redirect, 303)
   })
 
   authRoute('GET', '/passkeys', {}, async (ctx) => {

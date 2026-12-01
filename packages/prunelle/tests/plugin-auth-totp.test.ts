@@ -594,3 +594,44 @@ test('adding or removing a factor needs a fresh sign-in and signs out the other 
     auth.dispose()
   }
 })
+
+test('#313 wrong second-factor codes are limited per account across addresses, and the pending cookie dies past the limit', async () => {
+  const appDir = join(TMP, 'code-limit-313')
+  mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
+  writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+  const auth = createAuth({ secret: 'code-limit-313-secret-at-least-32-bytes!!', requireEmailVerification: false, trustProxy: true, rateLimit: { max: 100, windowMs: 60_000, twoFactorFailuresPerAccount: 3 } })
+  const app = await testApp({ root: appDir, trustProxy: true, plugins: [auth] })
+  try {
+    await auth.createUser({ email: 'alice@example.com', password: 'strong-password-alice-123', emailVerified: true })
+    const post = (path: string, cookie: string, body: Record<string, unknown>, ip: string) => app.fetch(path, { method: 'POST', headers: { cookie, 'accept': 'application/json', 'content-type': 'application/json', 'origin': 'http://localhost', 'x-forwarded-for': ip }, body: JSON.stringify(body) })
+    const session = extractCookie(await app.post('/auth/signin', { email: 'alice@example.com', password: 'strong-password-alice-123' }), 'pru_session')!
+    app.clearCookies()
+    const { secret } = await (await post('/auth/totp/setup', session, {}, '10.0.0.1')).json() as { secret: string }
+    expect((await post('/auth/totp/confirm', session, { code: generateTotpCode(secret) }, '10.0.0.1')).status).toBe(200)
+
+    const reachTwoFactor = async (ip: string) => {
+      const res = await app.fetch('/auth/signin', { method: 'POST', headers: { 'accept': 'application/json', 'content-type': 'application/json', 'origin': 'http://localhost', 'x-forwarded-for': ip }, body: JSON.stringify({ email: 'alice@example.com', password: 'strong-password-alice-123' }) })
+      app.clearCookies()
+      return extractCookie(res, 'pru_session_2fa')!
+    }
+    const pending = await reachTwoFactor('10.1.0.1')
+    expect(pending).toBeDefined()
+    expect((await post('/auth/totp/verify', pending, { code: '000000' }, '10.2.0.1')).status).toBe(401)
+    expect((await post('/auth/totp/verify', pending, { code: 'aaaa-bbbb' }, '10.2.0.2')).status).toBe(401)
+    const last = await post('/auth/totp/verify', pending, { code: '000001' }, '10.2.0.3')
+    expect(last.status).toBe(429)
+    expect(last.headers.get('retry-after')).not.toBeNull()
+    expect(extractCookie(last, 'pru_session_2fa')).toBe('pru_session_2fa=')
+
+    // A fresh sign-in from yet another address reaches 2FA, but even the right code is refused while the account is locked.
+    const again = await reachTwoFactor('10.3.0.1')
+    const right = await post('/auth/totp/verify', again, { code: generateTotpCode(secret) }, '10.3.0.2')
+    expect(right.status).toBe(429)
+    expect(extractCookie(right, 'pru_session')).toBeUndefined()
+    expect((await post('/auth/passkeys/2fa/verify', again, {}, '10.3.0.3')).status).toBe(429)
+  }
+  finally {
+    await app.dispose()
+    auth.dispose()
+  }
+})

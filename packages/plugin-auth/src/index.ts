@@ -59,6 +59,8 @@ export interface RateLimitOptions {
   mailsPerAddress?: number | undefined
   /** Wrong passwords one account takes across all addresses per hour before sign-in refuses it (default: 100). */
   failuresPerAccount?: number | undefined
+  /** Wrong TOTP codes, recovery codes and passkey assertions one account takes across all addresses per hour before its second-factor step refuses it (default: 10). */
+  twoFactorFailuresPerAccount?: number | undefined
 }
 
 export { FRESH_SIGNIN_MS } from './account'
@@ -529,8 +531,8 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
       consumeLink,
       sendMagicLink,
     })
-    registerTotpRoutes({ authRoute, store, sessions, totp, basePath, defaultRedirect, messages })
-    registerPasskeyRoutes({ authRoute, store, sessions, passkeys, totp, twoFactorRedirect, defaultRedirect, requireEmailVerification })
+    registerTotpRoutes({ authRoute, limits: authLimitsObj, store, sessions, totp, basePath, defaultRedirect, messages })
+    registerPasskeyRoutes({ authRoute, limits: authLimitsObj, store, sessions, passkeys, totp, twoFactorRedirect, defaultRedirect, requireEmailVerification })
     registerOrgRoutes({ authRoute, limits: authLimitsObj, sessions, orgs, defaultRedirect, hasMailTransport, mailedLinkOrigin })
     registerAccountRoutes({ authRoute, sessions, account, clearPendingCookie: ctx => totp.clearPendingCookie(ctx) })
     registerOAuthRoutes({

@@ -147,12 +147,17 @@ export interface AuthLimits {
   refuseLockedAccount: (ctx: RequestContext, email: string) => Response | undefined
   /** Counts a wrong password against the account. */
   countFailedSignin: (email: string) => void
+  /** The 429 to answer, before a second factor is checked, when this account is past its wrong second-factor attempts across addresses. */
+  refuseLockedSecondFactor: (ctx: RequestContext, userId: string) => Response | undefined
+  /** Counts a wrong TOTP, recovery code or passkey assertion against the account, answering the 429 once it reaches the limit. */
+  countFailedSecondFactor: (ctx: RequestContext, userId: string) => Response | undefined
 }
 
 export interface AuthLimiters {
   attempts: RateLimiter
   mails: RateLimiter
   failures: RateLimiter
+  secondFactors: RateLimiter
 }
 
 export function createAuthLimiters(api: ServerPluginAPI, rateLimit: RateLimitOptions | false | undefined): AuthLimiters | undefined {
@@ -162,6 +167,7 @@ export function createAuthLimiters(api: ServerPluginAPI, rateLimit: RateLimitOpt
     attempts: api.rateLimiter({ max: rateLimit?.max ?? 15, windowMs: rateLimit?.windowMs ?? 60_000 }),
     mails: api.rateLimiter({ max: rateLimit?.mailsPerAddress ?? 3, windowMs: 600_000 }),
     failures: api.rateLimiter({ max: rateLimit?.failuresPerAccount ?? 100, windowMs: 3_600_000 }),
+    secondFactors: api.rateLimiter({ max: rateLimit?.twoFactorFailuresPerAccount ?? 10, windowMs: 3_600_000 }),
   }
 }
 
@@ -184,6 +190,11 @@ export function authLimits(limiters: AuthLimiters | undefined, getTrustProxy: ()
     countFailedSignin(email) {
       if (email)
         limiters?.failures.hit(`signin:${email}`)
+    },
+    refuseLockedSecondFactor: (ctx, userId) => tooMany(ctx, limiters?.secondFactors.peek(userId) ?? 0),
+    countFailedSecondFactor(ctx, userId) {
+      limiters?.secondFactors.hit(userId)
+      return tooMany(ctx, limiters?.secondFactors.peek(userId) ?? 0)
     },
   }
 }
