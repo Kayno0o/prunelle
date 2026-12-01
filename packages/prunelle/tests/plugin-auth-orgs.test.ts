@@ -494,3 +494,32 @@ describe('auth.guard roles rank owner over admin over member, and org names a ro
     expect(await guardStatus({ org: 'orgId' }, 'owner', { orgId: 'acme' })).toBe(200)
   })
 })
+
+test('an invite whose acceptance fails stays usable (#313)', async () => {
+  const store = memoryAuthStore()
+  const addOrgMember = store.addOrgMember!.bind(store)
+  let failNext = true
+  store.addOrgMember = (member) => {
+    if (failNext) {
+      failNext = false
+      throw new Error('database is locked')
+    }
+    return addOrgMember(member)
+  }
+  const auth = createAuth({ secret: 'orgs-invite-retry-secret-at-least-32-bytes!', store, requireEmailVerification: false, sendMail() {} })
+  try {
+    const alice = await auth.createUser({ email: 'alice@example.com', password: 'strong-password-alice-123', emailVerified: true })
+    const bob = await auth.createUser({ email: 'bob@example.com', password: 'strong-password-bob-123', emailVerified: true })
+    failNext = false
+    const org = await auth.createOrg(alice.id, { name: 'Acme' })
+    const { url } = await auth.inviteToOrg(org.id, { email: 'bob@example.com', role: 'member', invitedBy: alice.id, origin: 'http://localhost' })
+    const token = new URL(url).searchParams.get('token')!
+    failNext = true
+    await expect(auth.acceptOrgInvite(token, bob.id)).rejects.toThrow('database is locked')
+    const { membership } = await auth.acceptOrgInvite(token, bob.id)
+    expect(membership.role).toBe('member')
+  }
+  finally {
+    auth.dispose()
+  }
+})

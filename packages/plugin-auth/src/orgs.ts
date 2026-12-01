@@ -196,14 +196,26 @@ function createInviteMethods<TUser extends AuthUser>(
       if (!consumed)
         throw orgError(400, 'prunelle: invitation has already been used')
 
-      const existing = await sessions.observeAsync(os.getOrgMember(org.id, user.id))
-      const membership = existing ?? await sessions.observeAsync(os.addOrgMember({
-        orgId: org.id,
-        userId: user.id,
-        role: consumed.role,
-        createdAt: Date.now(),
-      }))
-      return { org, membership }
+      try {
+        const existing = await sessions.observeAsync(os.getOrgMember(org.id, user.id))
+        const membership = existing ?? await sessions.observeAsync(os.addOrgMember({
+          orgId: org.id,
+          userId: user.id,
+          role: consumed.role,
+          createdAt: Date.now(),
+        }))
+        return { org, membership }
+      }
+      catch (err) {
+        // The invitee did nothing wrong: put the invitation back so the same link works once the store recovers.
+        try {
+          await sessions.observeAsync(os.createOrgInvite(consumed))
+        }
+        catch (restoreErr) {
+          console.error('[prunelle/auth] failed to restore an org invite after a failed acceptance:', restoreErr)
+        }
+        throw err
+      }
     },
 
     async revokeOrgInvite(orgId, inviteId) {
