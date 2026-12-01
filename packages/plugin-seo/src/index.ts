@@ -586,11 +586,11 @@ export function seo(options: SeoPluginOptions = {}): PrunellePlugin {
         if (res.status >= 400 && seoCanonicalRequests.has(ctx.request) && !res.headers.has('content-encoding') && (res.headers.get('content-type') ?? '').includes('text/html')) {
           const html = await res.text()
           const cleaned = html.replace(CANONICAL_LINK_RE, '')
-          if (cleaned !== html) {
-            const headers = new Headers(res.headers)
+          const headers = new Headers(res.headers)
+          // The body is read, so the original Response is spent: hand back a fresh one even when nothing was stripped.
+          if (cleaned !== html)
             headers.delete('content-length')
-            return new Response(cleaned, { status: res.status, statusText: res.statusText, headers })
-          }
+          return new Response(cleaned, { status: res.status, statusText: res.statusText, headers })
         }
         return res
       }, { scope: 'dynamic' })
