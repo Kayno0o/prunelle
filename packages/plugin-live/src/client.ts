@@ -37,6 +37,7 @@ export function useLive<TMessage>(
   const last = signal<TMessage | undefined>(undefined)
   let source: EventSource | undefined
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined
+  let lastEventId: string | undefined
   let attempt = 0
   let hasOpened = false
   let manuallyClosed = false
@@ -88,9 +89,11 @@ export function useLive<TMessage>(
   const connect = () => {
     clearReconnectTimer()
     status.value = 'connecting'
+    // A new EventSource cannot send Last-Event-ID, so the last id seen goes in the query for the server's replay.
+    const target = lastEventId === undefined ? url : `${url}${url.includes('?') ? '&' : '?'}lastEventId=${encodeURIComponent(lastEventId)}`
     const es = options?.withCredentials !== undefined
-      ? new EventSource(url, { withCredentials: options.withCredentials })
-      : new EventSource(url)
+      ? new EventSource(target, { withCredentials: options.withCredentials })
+      : new EventSource(target)
     source = es
 
     es.onopen = () => {
@@ -120,6 +123,9 @@ export function useLive<TMessage>(
       const data = (ev as MessageEvent<unknown>).data
       if (typeof data !== 'string')
         return
+      const id = (ev as MessageEvent<unknown>).lastEventId
+      if (id)
+        lastEventId = id
       let parsed: TMessage
       try {
         parsed = JSON.parse(data) as TMessage

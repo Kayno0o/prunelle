@@ -2,6 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { RequestContext } from 'prunelle/server'
 import { chromium } from 'playwright-core'
 import { createRooms } from '../../plugin-live/src/index'
 import { build } from '../src/build/index'
@@ -53,6 +54,42 @@ describe('@prunellejs/live + full-stack examples/noticeboard (auth + mail + live
     expect(logged.length).toBe(1)
     expect(String(logged[0]![0])).toContain('@prunellejs/live')
     expect(received).toEqual(['data: {"n":2}\n\n'])
+  })
+
+  it('replays the events a client missed when it reconnects with Last-Event-ID, from a bounded per-room buffer (#321)', async () => {
+    const rooms = createRooms<{ n: number }>({ replay: 3 })
+    for (let n = 1; n <= 5; n++)
+      rooms.publish('r', { n }, 'tick', String(n))
+    rooms.publish('r', { n: 6 }, 'tick')
+
+    async function open(lastEventId: string | undefined, viaQuery = false): Promise<string> {
+      const headers = lastEventId === undefined || viaQuery ? {} : { 'last-event-id': lastEventId }
+      const url = new URL(viaQuery && lastEventId !== undefined ? `http://localhost/live?lastEventId=${lastEventId}` : 'http://localhost/live')
+      const ctx = { request: new Request(url, { headers }), url, ip: '10.0.0.1' } as RequestContext
+      const res = rooms.stream(ctx, { room: 'r', member: undefined, pingMs: 0 })
+      const reader = res.body!.getReader()
+      const decoder = new TextDecoder()
+      let text = ''
+      // The retry hint, then one chunk per replayed event; the stream stays open, so read a fixed count.
+      for (let i = 0; i < 3; i++) {
+        const next = await Promise.race([reader.read(), Bun.sleep(50).then(() => ({ done: true, value: undefined }))])
+        if (next.done)
+          break
+        text += decoder.decode(next.value)
+      }
+      await reader.cancel()
+      return text
+    }
+
+    const replayed = await open('3')
+    expect(replayed).toContain('id: 4\n')
+    expect(replayed).toContain('id: 5\n')
+    expect(replayed).not.toContain('id: 3\n')
+    // A client that opens a new EventSource sends its last id in the query instead.
+    expect(await open('4', true)).toContain('id: 5\n')
+    // The buffer holds 3 events, so id 1 is gone: nothing can be replayed from it.
+    expect(await open('1')).not.toContain('id: ')
+    expect(await open(undefined)).not.toContain('id: ')
   })
 
   it('builds and runs examples/noticeboard end-to-end across two live Chromium tabs (presence, dialog action, live toast, mail outbox, detail route & 404)', async () => {

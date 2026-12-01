@@ -61,6 +61,12 @@ export function LiveBoard() {
 
 `onMessage` receives the event type as its second argument, `'message'` or one of the names passed in `events: ['update']`. When the stream drops, `useLive` reconnects after a random delay up to a backoff that doubles from `baseDelayMs` (1 s) to `maxDelayMs` (30 s). Once the stream has opened it keeps trying until the app calls `close()` or sets `maxRetries`, so a deploy or a laptop sleep does not leave the page dead; a stream that never opened stops after 2 retries. It makes no attempt while the tab is hidden, and reconnects at once when the tab is shown again or the browser comes back online.
 
+## What a reconnecting client receives
+
+Rooms live in the memory of one process: a restart, or another replica, starts with empty rooms, and a message published on one process never reaches clients connected to another. By default a client that was away misses what was published meanwhile.
+
+Pass `replay: 50` to `createRooms()` and each room keeps its last 50 events published with an `id` (`rooms.publish(room, message, 'update', String(id))`). A client that reconnects with `Last-Event-ID` (a native `EventSource` reconnect sends it) or with a `?lastEventId=` query parameter (what `useLive` adds when it opens a new connection) first gets every kept event published after that id, in order, then the live stream. If that id is no longer kept, because more than `replay` events came since or the process restarted, nothing is replayed and the client carries on from now. Events published without an `id` are never kept, and the buffers hold at most 1000 rooms, the least recently published going first.
+
 An endpoint with no `authorize` is public, so `prunelle check` warns about it, naming the path: pass `authorize(ctx, room)` to decide who joins, or `authorize: () => true` to say the channel is public on purpose. The connection caps (per client, per room, total) run before `authorize`, so a flood a full cap would refuse never reaches it. One timer per ping interval serves every subscriber of a `createRooms()`; a throwing `onJoin` cleans up, frees its slot and rethrows, and a throwing `onLeave` is caught and logged without keeping a stream open or its slot taken.
 
 <Callout title="HTTP/2 & reverse-proxy safe" tone="info">

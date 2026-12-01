@@ -31,6 +31,12 @@ export interface ConnectionLimits {
 }
 
 interface RoomsBaseOptions extends ConnectionLimits {
+  /**
+   * How many recent events with an `id` each room keeps for a client that reconnects with `Last-Event-ID` (default: 0, none kept).
+   * A reconnecting client gets the kept events published after its id, and nothing when its id is no longer kept.
+   * The buffer lives in this process: another process or a restart starts empty.
+   */
+  replay?: number | undefined
   /** Optional authorization hook checked before opening an SSE stream. */
   authorize?: LiveAuthorizeHook | undefined
 }
@@ -73,6 +79,7 @@ const DEFAULT_MAX_PER_ROOM = 1_000
 const DEFAULT_MAX_PER_CLIENT = 10
 const DEFAULT_MAX_TOTAL = 10_000
 const DEFAULT_HIGH_WATER_MARK = 64 * 1024
+const MAX_REPLAY_ROOMS = 1_000
 
 const encoder = new TextEncoder()
 const CR_LF_RE = /[\r\n]/
@@ -113,6 +120,8 @@ interface RoomState<TMember> {
   leave(room: string, sub: Subscriber<TMember>): void
   size(room: string): number
   getActiveConnections(): number
+  /** The kept events of `room` published after the one with `lastEventId`, none when that id is not kept. */
+  missedSince(room: string, lastEventId: string): Uint8Array[]
 }
 
 function clientIdOf<TMember>(state: RoomState<TMember>, ctx: RequestContext, opts: ConnectionLimits): string | undefined {
@@ -236,6 +245,11 @@ function openRoomStream<TMember>(
 
       try {
         controller.enqueue(RETRY_CHUNK)
+        // Replayed before joining, so a live event cannot land between the replay and the first live chunk.
+        const lastEventId = ctx.request.headers.get('last-event-id') ?? ctx.url.searchParams.get('lastEventId')
+        if (lastEventId)
+          for (const chunk of state.missedSince(room, lastEventId))
+            controller.enqueue(chunk)
         state.join(room, sub)
         joined = true
         onJoin?.(room, member)
@@ -273,6 +287,58 @@ function openRoomStream<TMember>(
       'x-accel-buffering': 'no',
     },
   })
+}
+
+// One timer per ping interval, however many subscribers share it; it stops with the last of them.
+function createPingScheduler<TMember>(): (ms: number, sub: Subscriber<TMember>) => () => void {
+  const pingers = new Map<number, { subs: Set<Subscriber<TMember>>, timer: ReturnType<typeof setInterval> }>()
+  return (ms, sub) => {
+    let pinger = pingers.get(ms)
+    if (pinger === undefined) {
+      const subs = new Set<Subscriber<TMember>>()
+      const timer = setInterval(() => {
+        for (const each of [...subs])
+          each.send(PING_CHUNK)
+      }, ms)
+      ;(timer as unknown as { unref?: () => void }).unref?.()
+      pinger = { subs, timer }
+      pingers.set(ms, pinger)
+    }
+    const held = pinger
+    held.subs.add(sub)
+    return () => {
+      held.subs.delete(sub)
+      if (held.subs.size === 0 && pingers.get(ms) === held) {
+        clearInterval(held.timer)
+        pingers.delete(ms)
+      }
+    }
+  }
+}
+
+// Recent events with an id, per room, for `Last-Event-ID`. Bounded twice: `limit` events a room, and MAX_REPLAY_ROOMS rooms (the least recently published goes first).
+function createReplayBuffer(limit: number): {
+  remember: (room: string, id: string, chunk: Uint8Array) => void
+  missedSince: (room: string, lastEventId: string) => Uint8Array[]
+} {
+  const buffers = new Map<string, { id: string, chunk: Uint8Array }[]>()
+  return {
+    remember(room, id, chunk) {
+      const buffer = buffers.get(room) ?? []
+      buffers.delete(room)
+      buffers.set(room, buffer)
+      buffer.push({ id, chunk })
+      if (buffer.length > limit)
+        buffer.shift()
+      if (buffers.size > MAX_REPLAY_ROOMS)
+        buffers.delete(buffers.keys().next().value!)
+    },
+    missedSince(room, lastEventId) {
+      const buffer = buffers.get(room)
+      const at = buffer?.findLastIndex(entry => entry.id === lastEventId) ?? -1
+      return at < 0 ? [] : buffer!.slice(at + 1).map(entry => entry.chunk)
+    },
+  }
 }
 
 export function createRooms<TMessage, TMember = undefined>(
@@ -320,14 +386,22 @@ export function createRooms<TMessage, TMember = undefined>(
     return map.get(room)?.size ?? 0
   }
 
+  const replayLimit = Math.max(0, Math.floor(options.replay ?? 0))
+  const { remember, missedSince } = createReplayBuffer(replayLimit)
+
   function publish(room: string, message: TMessage, event?: string, eventId?: string): void {
     // Validate event & id eagerly even if room is empty so injection attempts always fail fast
     assertSafeSseField(event, 'event name')
     assertSafeSseField(eventId, 'event id')
     const set = map.get(room)
-    if (set === undefined || set.size === 0)
+    const keep = eventId !== undefined && eventId !== '' && replayLimit > 0
+    if (!keep && (set === undefined || set.size === 0))
       return
     const chunk = encodeEvent(message, event, eventId)
+    if (keep)
+      remember(room, eventId, chunk)
+    if (set === undefined)
+      return
     for (const sub of [...set]) {
       try {
         sub.send(chunk)
@@ -360,30 +434,7 @@ export function createRooms<TMessage, TMember = undefined>(
     }
   }
 
-  // One timer per ping interval, however many subscribers share it; it stops with the last of them.
-  const pingers = new Map<number, { subs: Set<Subscriber<TMember>>, timer: ReturnType<typeof setInterval> }>()
-  function schedulePing(ms: number, sub: Subscriber<TMember>): () => void {
-    let pinger = pingers.get(ms)
-    if (pinger === undefined) {
-      const subs = new Set<Subscriber<TMember>>()
-      const timer = setInterval(() => {
-        for (const each of [...subs])
-          each.send(PING_CHUNK)
-      }, ms)
-      ;(timer as unknown as { unref?: () => void }).unref?.()
-      pinger = { subs, timer }
-      pingers.set(ms, pinger)
-    }
-    const held = pinger
-    held.subs.add(sub)
-    return () => {
-      held.subs.delete(sub)
-      if (held.subs.size === 0 && pingers.get(ms) === held) {
-        clearInterval(held.timer)
-        pingers.delete(ms)
-      }
-    }
-  }
+  const schedulePing = createPingScheduler<TMember>()
 
   const roomState: RoomState<TMember> = {
     defaultOpts,
@@ -393,6 +444,7 @@ export function createRooms<TMessage, TMember = undefined>(
     leave,
     size,
     getActiveConnections: () => activeConnections,
+    missedSince,
   }
 
   function stream(ctx: RequestContext, opts: StreamOptions<TMember>): Response {

@@ -21,6 +21,8 @@
 - Manual route mode (omit `path`): no route mounted; return `rooms.stream(ctx, { room, member, pingMs?, onJoin?, onLeave?, ...limits })` from a `GET` route handler.
 - `ConnectionLimits`: `maxConnectionsPerRoom` (`1000`), `maxConnectionsPerClient` (`10`, returns `429`), `maxTotalConnections` (`10000`, returns `503`), `clientKey(ctx)` (defaults to `ctx.ip`), `highWaterMark` (`64`).
 
+- `replay` (default `0`, none): events with an `id` each room keeps (at most 1000 rooms). A client reconnecting with `Last-Event-ID` or `?lastEventId=` (what `useLive` sends on a new connection) first gets the kept events published after that id; an id no longer kept replays nothing. Rooms and buffers are per process: a restart or another replica starts empty, and a message published on one process never reaches another.
+
 ## Handle Methods & Client Hook
 
 - `rooms.publish(room, message, event?, id?)`: broadcasts JSON-serialized SSE frames to all room subscribers.
