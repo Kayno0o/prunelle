@@ -308,6 +308,16 @@ function scanDeclarations(program: Program, filename: string, imports: ImportSca
         scan.localInits.set(d.id.name, d.init)
     }
   }
+  // `import X from './x'; export default X` (or `export { X }`) re-exports './x', so islands and state behind it are followed like `export { default } from './x'`.
+  const reexportImported = (exported: string, local: string, start: number): void => {
+    for (const imp of imports.imports) {
+      const spec = imp.specifiers.find(s => s.local === local && s.imported !== '*')
+      if (spec !== undefined) {
+        scan.reexports.push({ exported, local: spec.imported, source: imp.source, start })
+        return
+      }
+    }
+  }
   const addExport = (exported: string, local: string | undefined): void => {
     scan.exportedNames.push(exported)
     if (local !== undefined)
@@ -335,8 +345,10 @@ function scanDeclarations(program: Program, filename: string, imports: ImportSca
       addExport('default', decl.type === 'Identifier' ? decl.name : named ?? 'default')
       if (isAsyncFunction(decl))
         scan.hasAsyncDefault = true
-      else if (decl.type === 'Identifier')
+      else if (decl.type === 'Identifier') {
         scan.defaultLocal = decl.name
+        reexportImported('default', decl.name, stmt.start)
+      }
       else
         scan.localInits.set('default', decl)
     }
@@ -349,7 +361,9 @@ function scanDeclarations(program: Program, filename: string, imports: ImportSca
         addExport(exported, stmt.source === null ? local : undefined)
         if (stmt.source !== null)
           scan.reexports.push({ exported, local, source: stmt.source.value, start: stmt.start })
-        else if (exported === 'default')
+        else
+          reexportImported(exported, local, stmt.start)
+        if (stmt.source === null && exported === 'default')
           scan.defaultLocal = local
       }
       if (stmt.declaration !== null)

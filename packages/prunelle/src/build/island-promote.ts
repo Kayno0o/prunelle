@@ -26,7 +26,7 @@ export function resolveExportTarget(
   seen = new Set<string>(),
 ): { file: string, exportName: string } | undefined {
   if (depth > MAX_REEXPORT_DEPTH)
-    return { file, exportName }
+    throw new Error(`prunelle compiler: "${exportName}" is re-exported through more than ${MAX_REEXPORT_DEPTH} files in ${relPosix(graph.root, file)}: import it from a file fewer re-exports away from where it is declared.`)
   const key = `${file}\0${exportName}`
   if (seen.has(key))
     return { file, exportName }

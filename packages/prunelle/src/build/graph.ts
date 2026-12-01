@@ -133,7 +133,7 @@ export class ModuleGraph {
   private readonly deps = new Map<string, string[]>()
 
   /** `root` is the app's folder, for the root-relative paths in errors. */
-  constructor(private readonly root: string, private readonly cache?: BuildCache) {}
+  constructor(readonly root: string, private readonly cache?: BuildCache) {}
 
   /** The file's mtime and size; only tracked when a cache is in use. */
   stamp(file: string): FileStamp | undefined {

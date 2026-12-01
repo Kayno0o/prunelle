@@ -1073,3 +1073,55 @@ describe('#3633 bundler, prerender, and --static regressions', () => {
     expect(readFileSync(join(dir, 'dist/hello/index.html'), 'utf8')).toContain('CatchAll:hello')
   })
 })
+
+describe('islands behind a wrapper (#320)', () => {
+  test('an island a wrapper imports and then exports, by default or by name, still hydrates', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'prunelle-320-wrapper-'))
+    try {
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      mkdirSync(join(dir, 'src/components'), { recursive: true })
+      writeFileSync(join(dir, 'src/components/Counter.tsx'), `
+        import { signal } from 'prunelle'
+        export default function Counter() { const n = signal(0); return <button type="button" onClick={() => n.value++}>{n.value}</button> }
+      `)
+      writeFileSync(join(dir, 'src/components/Toggle.tsx'), `
+        import { signal } from 'prunelle'
+        export function Toggle() { const on = signal(false); return <button type="button" onClick={() => on.value = !on.value}>{on.value ? 'on' : 'off'}</button> }
+      `)
+      writeFileSync(join(dir, 'src/components/counter-default.ts'), `import Counter from './Counter'\nexport default Counter\n`)
+      writeFileSync(join(dir, 'src/components/toggle-named.tsx'), `import { Toggle } from './Toggle'\nexport { Toggle }\n`)
+      writeFileSync(join(dir, 'src/components/toggle-renamed.ts'), `import { Toggle as T } from './Toggle'\nexport { T as Switch }\n`)
+      writeFileSync(join(dir, 'src/routes/index.tsx'), `
+        import Counter from '../components/counter-default'
+        import { Toggle } from '../components/toggle-named'
+        import { Switch } from '../components/toggle-renamed'
+        export default function Page() { return <main><Counter /><Toggle /><Switch /></main> }
+      `)
+
+      const manifest = await build({ root: dir, minify: false })
+      const route = manifest.routes.find(r => r.path === '/')!
+      const islands = [join(dir, 'src/components/Counter.tsx#default'), join(dir, 'src/components/Toggle.tsx#Toggle')]
+      expect(Object.keys(manifest.islands).sort()).toEqual(islands)
+      expect([...(route.islandChunks ?? [])].sort()).toEqual(islands.map(key => manifest.islands[key]!).sort())
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+test('a re-export chain past the limit fails the build naming the file, instead of shipping a dead island (#320)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'prunelle-320-chain-'))
+  try {
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    mkdirSync(join(dir, 'src/c'), { recursive: true })
+    writeFileSync(join(dir, 'src/c/Counter.tsx'), `import { signal } from 'prunelle'\nexport default function Counter() { const n = signal(0); return <button type="button" onClick={() => n.value++}>{n.value}</button> }\n`)
+    for (let i = 0; i < 12; i++)
+      writeFileSync(join(dir, `src/c/w${i}.ts`), `export { default } from './${i === 11 ? 'Counter' : `w${i + 1}`}'\n`)
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `import W from '../c/w0'\nexport default function Page() { return <main><W /></main> }\n`)
+    expect(build({ root: dir, minify: false })).rejects.toThrow(/^prunelle compiler: "default" is re-exported through more than 8 files in src\/c\/w\d+\.ts: /)
+  }
+  finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
