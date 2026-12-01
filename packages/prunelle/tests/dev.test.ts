@@ -375,7 +375,7 @@ describe('prunelle dev with a broken prunelle.config.ts (#3584)', () => {
     finally {
       err.mockRestore()
     }
-    expect(lines.join('')).toContain('prunelle dev: prunelle.config.ts:3:3: Expected "}" but found "lang"')
+    expect(Bun.stripANSI(lines.join(''))).toContain('prunelle dev: prunelle.config.ts:3:3: Expected "}" but found "lang"')
   })
 })
 

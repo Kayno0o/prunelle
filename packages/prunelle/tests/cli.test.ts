@@ -295,7 +295,7 @@ describe('prunelle build names the islands behind each route\'s JS (#3585)', () 
       symlinkSync(PRUNELLE_PKG_DIR, join(dir, 'node_modules/prunelle'), 'dir')
 
       expect(await runCli(['build', '--analyze', '--max-js', '1000'], io)).toBe(1)
-      expect(errs.join('')).toMatch(/prunelle build: eager JS over --max-js 0\.98 KB \(gzip\) on one route:\n {2}\/ ships \d+\.\d\d KB of eager JS: Clicker \(src\/components\/Count\.tsx\) uses onClick; Total \(src\/components\/Count\.tsx\) reads count from '\.\.\/stores\/count'\nDefer an island/)
+      expect(Bun.stripANSI(errs.join(''))).toMatch(/prunelle build: eager JS over --max-js 0\.98 KB \(gzip\) on one route:\n {2}\/ ships \d+\.\d\d KB of eager JS: Clicker \(src\/components\/Count\.tsx\) uses onClick; Total \(src\/components\/Count\.tsx\) reads count from '\.\.\/stores\/count'\nDefer an island/)
       const report = logs.join('\n').split('\n')
       expect(report.filter(line => line.startsWith('  island'))).toEqual([
         '  island: Clicker (src/components/Count.tsx) uses onClick',
@@ -306,7 +306,7 @@ describe('prunelle build names the islands behind each route\'s JS (#3585)', () 
       expect(await runCli(['build', '--max-js', '100KB'], io)).toBe(0)
       errs.length = 0
       expect(await runCli(['build', '--max-js', 'lots'], io)).toBe(2)
-      expect(errs.join('')).toContain('invalid --max-js "lots"')
+      expect(Bun.stripANSI(errs.join(''))).toContain('invalid --max-js "lots"')
     }
     finally {
       log.mockRestore()
@@ -331,13 +331,13 @@ describe('prunelle build names the islands behind each route\'s JS (#3585)', () 
 
       withBudget(`{ js: 1000 }`)
       expect(await runCli(['build'], io)).toBe(1)
-      expect(errs.join('')).toMatch(/prunelle build: eager JS over budget\.js 0\.98 KB \(gzip\) on one route:\n {2}\/ ships \d+\.\d\d KB of eager JS: Clicker .*\nDefer an island .* or raise budget\.js\./)
+      expect(Bun.stripANSI(errs.join(''))).toMatch(/prunelle build: eager JS over budget\.js 0\.98 KB \(gzip\) on one route:\n {2}\/ ships \d+\.\d\d KB of eager JS: Clicker .*\nDefer an island .* or raise budget\.js\./)
       errs.length = 0
       expect(await runCli(['build', '--max-js', '100KB'], io)).toBe(0)
 
       withBudget(`{ js: '100kb', firstLoad: 1000 }`)
       expect(await runCli(['build'], io)).toBe(1)
-      expect(errs.join('')).toMatch(/prunelle build: first load over budget\.firstLoad 0\.98 KB \(brotli\) on one route:\n {2}\/ downloads \d+\.\d\d KB on a first visit\nResize/)
+      expect(Bun.stripANSI(errs.join(''))).toMatch(/prunelle build: first load over budget\.firstLoad 0\.98 KB \(brotli\) on one route:\n {2}\/ downloads \d+\.\d\d KB on a first visit\nResize/)
       errs.length = 0
       withBudget(`{ firstLoad: '500kb' }`)
       expect(await runCli(['build'], io)).toBe(0)
@@ -347,13 +347,13 @@ describe('prunelle build names the islands behind each route\'s JS (#3585)', () 
       writeFileSync(join(dir, 'public/photo.jpg'), randomBytes(300_000))
       withBudget(`{ firstLoad: '100kb' }`)
       expect(await runCli(['build'], io)).toBe(1)
-      expect(errs.join('')).toMatch(/on one route:\n {2}\/photo downloads 29\d\.\d\d KB on a first visit\n/)
+      expect(Bun.stripANSI(errs.join(''))).toMatch(/on one route:\n {2}\/photo downloads 29\d\.\d\d KB on a first visit\n/)
       errs.length = 0
       rmSync(join(dir, 'src/routes/photo.tsx'))
 
       withBudget(`{ firstLoad: 'lots' }`)
       expect(await runCli(['build'], io)).toBe(1)
-      expect(errs.join('')).toContain('prunelle build: budget.firstLoad in prunelle.config.ts is "lots", not a size: give bytes or KB, e.g. \'500kb\'.')
+      expect(Bun.stripANSI(errs.join(''))).toContain('prunelle build: budget.firstLoad in prunelle.config.ts is "lots", not a size: give bytes or KB, e.g. \'500kb\'.')
     }
     finally {
       err.mockRestore()
