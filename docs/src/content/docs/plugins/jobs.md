@@ -56,7 +56,8 @@ export default defineConfig({
 | `leaseMs` | `60_000` | Running-job lease duration (renewed automatically while the worker is alive) before a crashed worker's claim is automatically reclaimed. |
 | `shutdownTimeoutMs` | `5000` | Maximum wait during `onShutdown()` for in-flight jobs to finish before releasing remaining claims back to `pending`. |
 | `defaultAttempts` | `3` | Default maximum attempts per job before marking it `failed`. |
-| `defaultBackoff` | `'exponential'` | `'exponential'`, `'fixed'`, or a fixed delay in ms (`backoffBaseMs`: `1000`, capped at `maxBackoffMs`: `3_600_000`). |
+| `defaultBackoff` | `'exponential'` | `'exponential'`, `'fixed'`, or a fixed delay in ms (`backoffBaseMs`: `1000`). Every strategy is capped at `maxBackoffMs` (`3_600_000`) and then jittered, see Retries & backoff below. |
+| `retention` | `{ completed: '1d', failed: '7d', scheduleRuns: '7d' }` | How long finished jobs and cron tick records are kept before the worker deletes them. A duration, or `false` to keep that kind forever. See Retention & personal data below. |
 | `autoStart` | `true` (off in `NODE_ENV=test`) | Starts poll and cron loops in `server(api)`. Disabled in tests so `drainJobs(app)` stays deterministic. |
 | `now` | `Date.now` | Optional clock function for deterministic time control. |
 | `onError` | `undefined` | Callback notified whenever a job or schedule handler throws, and (`kind: 'store'`, `name` of `poll`, `lease`, `schedule` or `job`) when the jobs store fails inside a background loop. The loops keep their interval and retry on the next tick. |
@@ -94,9 +95,29 @@ const result = await jobs.enqueue(
 ```
 
 - **`delay`**: Accepts milliseconds or a duration string (`'500ms'`, `'5s'`, `'10m'`, `'2h'`, `'1d'`).
-- **`key`**: Enforced by a SQLite unique index per queue across `pending`, `running`, `completed`, and `failed` rows, so deduplication survives process restarts. Re-enqueuing the same key returns `{ id, queue, runAt, deduplicated: true }` without creating a duplicate job.
-- **Retries & backoff**: Failed handlers are rescheduled up to `attempts` using `'exponential'` (starting at `backoffBaseMs`, capped at `maxBackoffMs`), `'fixed'`, or a literal millisecond number. A handler that throws an error with `retryable: false` is not rescheduled: the job is marked `failed` at once, for a step that may already have taken effect.
+- **`key`**: Enforced by a SQLite unique index per queue while the job is `pending` or `running`, so deduplication survives process restarts. Re-enqueuing the same key returns `{ id, queue, runAt, deduplicated: true }` without creating a duplicate job. The key is free again as soon as the job completes or fails, so `welcome:${id}` or `daily-report` can be enqueued again the next time. Keep personal data out of keys (use an id, not an email): the key stays on the finished row until it is purged.
+- **`dedupWindow`**: Pass a duration (`{ key, dedupWindow: '1h' }`) to keep the key taken for that long after its job finished, so a repeat inside the window is still a no-op. A window longer than the `retention` of the finished job is cut short when that row is purged.
+- **Retries & backoff**: Failed handlers are rescheduled up to `attempts` using `'exponential'` (starting at `backoffBaseMs`), `'fixed'`, or a literal millisecond number. Each delay is capped at `maxBackoffMs`, whatever the strategy, then jittered to between half of it and all of it, so the retries of one outage do not land at the same instant. A handler that throws an error with `retryable: false` is not rescheduled: the job is marked `failed` at once, for a step that may already have taken effect.
 - **`timeout`**: Sets a time limit per run on a queue, in milliseconds or a duration string (`{ timeout: '5m' }`). A run past it sees `ctx.signal` abort and counts as a failed attempt, retried with the queue's backoff. There is no limit by default, and a live worker keeps renewing a running job's lease, so a handler that never settles holds its job until the process stops: set one on any queue whose handler waits on the network. A handler that ignores `ctx.signal` keeps running after the limit, so pass the signal on to `fetch()` and the like.
+
+## Delivery guarantees
+
+Jobs run **at least once**. A worker that crashes or loses its lease after a handler's side effect but before the job is marked completed gives the job to another run, so a handler must be safe to run twice: make the step idempotent, or fail it for good with `retryable: false` when it must never repeat (a mail the provider may have sent). A `key` stops two jobs being queued, not one job running twice.
+
+## Retention & personal data
+
+A payload often holds personal data, so the store does not keep it longer than it must:
+
+- A **completed** job's payload is cleared the moment it completes (`jobs.get(id).data` is then `null`), and its row is deleted after `retention.completed` (default `'1d'`).
+- A **failed** job keeps its payload so it can be inspected and replayed, and is deleted after `retention.failed` (default `'7d'`).
+- Cron tick records (`prunelle_job_schedule_runs`) are deleted after `retention.scheduleRuns` (default `'7d'`).
+- The worker purges every minute. `jobs.purge()` does it at once and returns the number of jobs deleted, for an erasure request or a test.
+
+```ts
+createJobs({ db: 'data/jobs.db', retention: { completed: '1h', failed: '30d' } })
+```
+
+Pass `false` for a kind to keep it forever. Retention only reaches finished jobs: a pending or running job is never deleted.
 
 ## Single-process cron schedules (`schedule()`)
 
@@ -110,6 +131,7 @@ jobs.schedule('weekly-digest', '0 9 * * MON', async (ctx) => {
 
 - **IANA timezones**: Expressions are evaluated in `timeZone` (default `'UTC'`) via `Intl.DateTimeFormat`, handling daylight saving transitions cleanly — fixed-hour schedules skipped by a spring-forward gap run at the next valid instant and repeated autumn hours run once, while wildcard-hour schedules (`0 * * * *`) keep running once per real hour. Both `cronExpr` and `timeZone` are validated eagerly on registration.
 - **Multi-process single-execution lock**: Each `(schedule_name, tick_ms)` tick is claimed atomically in SQLite (`WAL` + `BEGIN IMMEDIATE` + primary key), ensuring two worker processes sharing the same SQLite file never execute the same tick twice.
+- **Missed ticks are not caught up**: a tick is only run by a worker that is alive during that minute. If every process is down at 03:00, the `0 3 * * *` run of that day is skipped, not replayed at the next start. A schedule that must not be missed should enqueue a job the next run can find work for (for example "everything not yet reported"), rather than rely on one tick.
 
 ## Lifecycle, health check & `@prunellejs/mail` integration
 

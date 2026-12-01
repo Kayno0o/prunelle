@@ -52,6 +52,8 @@ export interface JobsRuntimeConfig {
   readonly defaultBackoff: BackoffStrategy
   readonly backoffBaseMs: number
   readonly maxBackoffMs: number
+  /** Retention per kind of finished row in ms, `Infinity` to keep it. */
+  readonly retention: { readonly completed: number, readonly failed: number, readonly scheduleRuns: number }
   readonly now: () => number
   readonly onError?: ((info: JobErrorInfo) => void) | undefined
 }
@@ -67,6 +69,7 @@ export interface JobsRuntime {
   get<T = unknown>(id: string): JobRecord<T> | undefined
   list<T = unknown>(filter?: JobListFilter): JobRecord<T>[]
   stats(): JobStats
+  purge(): number
   healthCheck(): { ok: boolean, message: string }
   shutdown(): Promise<void>
 }
@@ -79,6 +82,7 @@ interface RuntimeState {
   readonly abortController: AbortController
   activeJobs: number
   activeLeaseCount: number
+  lastPurgeAt: number
   started: boolean
   stopping: boolean
   releasedOnShutdown: boolean
@@ -262,10 +266,21 @@ function pollAvailableJobs(state: RuntimeState): void {
   }
 }
 
+const PURGE_INTERVAL_MS = 60_000
+
+function purgeFinished(state: RuntimeState): number {
+  const { cfg } = state
+  const now = cfg.now()
+  state.lastPurgeAt = now
+  return cfg.store.purge({ now, completedMs: cfg.retention.completed, failedMs: cfg.retention.failed, scheduleRunsMs: cfg.retention.scheduleRuns })
+}
+
 function pollStore(state: RuntimeState): void {
   const { cfg, workerId } = state
   if (state.stopping || cfg.store.isClosed())
     return
+  if (cfg.now() - state.lastPurgeAt >= PURGE_INTERVAL_MS)
+    purgeFinished(state)
   const queues = registeredQueueNames(state)
   if (queues.length === 0)
     return
@@ -368,8 +383,8 @@ async function waitForInFlight(state: RuntimeState): Promise<boolean> {
   return !timedOut && state.inFlight.size === 0
 }
 
-export function createJobsRuntime(cfg: JobsRuntimeConfig): JobsRuntime {
-  const state: RuntimeState = {
+function newRuntimeState(cfg: JobsRuntimeConfig): RuntimeState {
+  return {
     cfg,
     workerId: crypto.randomUUID(),
     localQueues: new Map(),
@@ -377,6 +392,7 @@ export function createJobsRuntime(cfg: JobsRuntimeConfig): JobsRuntime {
     abortController: new AbortController(),
     activeJobs: 0,
     activeLeaseCount: 0,
+    lastPurgeAt: Number.NEGATIVE_INFINITY,
     started: false,
     stopping: false,
     releasedOnShutdown: false,
@@ -385,6 +401,10 @@ export function createJobsRuntime(cfg: JobsRuntimeConfig): JobsRuntime {
     scheduleTimer: undefined,
     leaseTimer: undefined,
   }
+}
+
+export function createJobsRuntime(cfg: JobsRuntimeConfig): JobsRuntime {
+  const state = newRuntimeState(cfg)
 
   async function enqueue<T = unknown>(name: string, data: T, options?: EnqueueOptions): Promise<EnqueueResult> {
     if (cfg.store.isClosed())
@@ -401,6 +421,7 @@ export function createJobsRuntime(cfg: JobsRuntimeConfig): JobsRuntime {
       queue: name,
       payload: JSON.stringify(data === undefined ? null : data),
       key: options?.key,
+      dedupWindowMs: parseDuration(options?.dedupWindow, 'dedupWindow'),
       maxAttempts: def?.attempts ?? cfg.defaultAttempts,
       runAt,
       now,
@@ -517,6 +538,7 @@ export function createJobsRuntime(cfg: JobsRuntimeConfig): JobsRuntime {
     get: <T = unknown>(id: string) => cfg.store.getJob<T>(id),
     list: <T = unknown>(filter?: JobListFilter) => cfg.store.listJobs<T>(filter),
     stats: () => cfg.store.stats(),
+    purge: () => purgeFinished(state),
     healthCheck() {
       if (!cfg.store.ping())
         return { ok: false, message: 'jobs store is closed or unreachable' }

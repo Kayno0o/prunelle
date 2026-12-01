@@ -20,7 +20,9 @@
 - `leaseMs`: running-job lease duration in ms (renewed automatically while the worker is alive) before a crashed worker's job is reclaimed (default `60_000`).
 - `shutdownTimeoutMs`: max ms `onShutdown()` waits for in-flight jobs before releasing remaining claims back to `pending` (default `5000`).
 - `defaultAttempts`: default max attempts per job (default `3`).
-- `defaultBackoff`: `'exponential' | 'fixed' | number` (default `'exponential'`, base `backoffBaseMs` `1000` ms, capped at `maxBackoffMs` `3_600_000` ms).
+- `defaultBackoff`: `'exponential' | 'fixed' | number` (default `'exponential'`, base `backoffBaseMs` `1000` ms). Every strategy is capped at `maxBackoffMs` (`3_600_000` ms), then jittered to 50-100% of the capped delay.
+- `retention`: `{ completed?, failed?, scheduleRuns? }`, each a duration or `false` (keep forever); defaults `'1d'`, `'7d'`, `'7d'`. A completed job's payload is cleared at once (`get(id).data` is `null`); finished rows and cron tick records past their retention are deleted by the worker every minute. `jobs.purge()` does it now and returns the number of jobs deleted.
+- Delivery is at least once: a handler must be safe to run twice. A cron tick missed because no process was alive is not caught up.
 - `autoStart`: starts background poll/schedule loops inside `server(api)` (defaults to `true` outside `NODE_ENV=test`; disabled in tests so `drainJobs(app)` is deterministic).
 - `now`: optional clock function (`() => number`) for deterministic time control.
 - `onError`: optional callback notified whenever a job or schedule handler throws, and with `kind: 'store'` when the store fails in the poll, lease or schedule loop (the loop keeps running).
@@ -34,9 +36,10 @@
 - `timeout`: a time limit per run, in milliseconds or a duration string (`'30s'`, `'5m'`); past it `ctx.signal` aborts and the run counts as a failed attempt, retried with the queue's backoff. No limit by default: a live worker renews a running job's lease, so a handler that never settles holds its job until the process stops.
 - A handler that throws an error with `retryable: false` is not retried: the job is marked `failed` at once (for a step that may already have taken effect, such as a mail the provider may have sent).
 - Invalid payloads throw `JobValidationError` (with `.issues` and `.fieldErrors`).
-- `await jobs.enqueue(name, data, { delay, key })`:
+- `await jobs.enqueue(name, data, { delay, key, dedupWindow })`:
   - `delay`: milliseconds or duration string (`'500ms'`, `'5s'`, `'10m'`, `'2h'`, `'1d'`).
-  - `key`: per-queue deduplication key enforced by a SQLite unique index across `pending`/`running`/`completed`/`failed` rows (survives restarts; re-enqueuing returns `{ id, queue, runAt, deduplicated: true }`).
+  - `key`: per-queue deduplication key enforced by a SQLite unique index while the job is `pending`/`running` (survives restarts; re-enqueuing returns `{ id, queue, runAt, deduplicated: true }`). Free again once the job completes or fails. No personal data in a key: it stays on the finished row until purged.
+  - `dedupWindow`: duration; keeps `key` taken that long after the job finished (cut short when the finished row is purged).
 
 ## Cron Schedules & Multi-Process Lock
 

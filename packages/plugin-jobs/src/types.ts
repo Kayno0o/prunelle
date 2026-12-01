@@ -28,8 +28,10 @@ export interface QueueOptions<S extends StandardSchemaV1 | undefined = undefined
 export interface EnqueueOptions {
   /** Delay before first execution, in milliseconds or duration string (`'5s'`, `'10m'`, `'2h'`, `'1d'`). */
   delay?: Duration | undefined
-  /** Optional deduplication key (scoped per queue); re-enqueuing the same key is a no-op across restarts. */
+  /** Optional deduplication key (scoped per queue); re-enqueuing the same key while its job is pending or running is a no-op across restarts. Keep personal data out of it: it stays on the row until the finished job is purged. */
   key?: string | undefined
+  /** Keep `key` taken for this long after its job completed or failed, so a repeat inside the window is a no-op. Default: none, the key is free once the job finishes. The key is also freed when the finished job is purged (see `retention`). */
+  dedupWindow?: Duration | undefined
 }
 
 export interface ScheduleOptions {
@@ -111,6 +113,15 @@ export interface JobErrorInfo {
   readonly error: unknown
 }
 
+export interface RetentionOptions {
+  /** How long a completed job's row (its payload is cleared at once) is kept. `false` keeps it forever. Default: `'1d'`. */
+  completed?: Duration | false | undefined
+  /** How long a failed job's row, payload included, is kept for inspection. `false` keeps it forever. Default: `'7d'`. */
+  failed?: Duration | false | undefined
+  /** How long a cron tick's record is kept. `false` keeps it forever. Default: `'7d'`. */
+  scheduleRuns?: Duration | false | undefined
+}
+
 export interface JobsOptions {
   /** SQLite file path or existing `bun:sqlite` `Database` instance. Defaults to `':memory:'`. */
   db?: string | Database | undefined
@@ -132,8 +143,10 @@ export interface JobsOptions {
   defaultBackoff?: BackoffStrategy | undefined
   /** Base delay in ms for `'fixed'` and `'exponential'` backoff. Default: `1000`. */
   backoffBaseMs?: number | undefined
-  /** Maximum delay cap in ms for `'exponential'` backoff. Default: `3_600_000`. */
+  /** Maximum delay in ms for any backoff strategy, before jitter. Default: `3_600_000`. */
   maxBackoffMs?: number | undefined
+  /** How long finished jobs and cron tick records are kept before they are deleted. */
+  retention?: RetentionOptions | undefined
   /** Automatically start background poll & schedule loops inside `server(api)`. Defaults to `true` outside `NODE_ENV=test`. */
   autoStart?: boolean | undefined
   /** Optional clock function returning epoch ms (defaults to `Date.now`). */
@@ -167,6 +180,8 @@ export interface Jobs extends PrunellePlugin {
   get<T = unknown>(id: string): JobRecord<T> | undefined
   list<T = unknown>(filter?: JobListFilter): JobRecord<T>[]
   stats(): JobStats
+  /** Deletes finished jobs and cron tick records past their `retention` now, and returns how many jobs went. The worker does it by itself every minute. */
+  purge(): number
   dispose(): Promise<void>
   [Symbol.asyncDispose](): Promise<void>
 }
@@ -249,21 +264,34 @@ export function normalizeBackoff(backoff: BackoffStrategy | undefined, fallback:
   return resolved
 }
 
+const DEFAULT_RETENTION: Required<RetentionOptions> = { completed: '1d', failed: '7d', scheduleRuns: '7d' }
+
+/** The retention of each kind of finished row in milliseconds, `Infinity` for one kept forever. */
+export function normalizeRetention(retention: RetentionOptions | undefined): { completed: number, failed: number, scheduleRuns: number } {
+  const resolve = (key: keyof RetentionOptions): number => {
+    const value = retention?.[key] ?? DEFAULT_RETENTION[key]
+    return value === false ? Number.POSITIVE_INFINITY : parseDuration(value, `retention.${key}`)
+  }
+  return { completed: resolve('completed'), failed: resolve('failed'), scheduleRuns: resolve('scheduleRuns') }
+}
+
+// Every strategy is capped at maxMs, then spread over its upper half so retries of one outage do not land together.
 export function computeBackoffDelay(
   strategy: BackoffStrategy,
   failedAttempt: number,
   baseMs: number,
   maxMs: number,
+  random: () => number = Math.random,
 ): number {
+  let raw: number
   if (typeof strategy === 'number')
-    return Math.round(strategy)
-  if (strategy === 'fixed')
-    return Math.max(0, Math.round(baseMs))
-  const exponent = Math.max(0, failedAttempt - 1)
-  const raw = baseMs * (2 ** exponent)
-  if (!Number.isFinite(raw))
-    return maxMs
-  return Math.min(maxMs, Math.max(0, Math.round(raw)))
+    raw = strategy
+  else if (strategy === 'fixed')
+    raw = baseMs
+  else
+    raw = baseMs * (2 ** Math.max(0, failedAttempt - 1))
+  const capped = Number.isFinite(raw) ? Math.min(maxMs, Math.max(0, raw)) : maxMs
+  return Math.round(capped * (0.5 + random() * 0.5))
 }
 
 export function isStandardSchema(value: unknown): value is StandardSchemaV1 {

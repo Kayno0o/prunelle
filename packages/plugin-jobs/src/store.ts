@@ -59,6 +59,15 @@ export interface EnqueueParams {
   readonly maxAttempts: number
   readonly runAt: number
   readonly now: number
+  /** How long after finishing a job still holds `key`, in ms. */
+  readonly dedupWindowMs: number
+}
+
+export interface PurgeParams {
+  readonly now: number
+  readonly completedMs: number
+  readonly failedMs: number
+  readonly scheduleRunsMs: number
 }
 
 export interface JobsStore {
@@ -77,6 +86,7 @@ export interface JobsStore {
   getJob<T = unknown>(id: string): JobRecord<T> | undefined
   listJobs<T = unknown>(filter?: JobListFilter): JobRecord<T>[]
   stats(): JobStats
+  purge(params: PurgeParams): number
   close(): void
 }
 
@@ -186,9 +196,25 @@ function prepareQueries(db: Database) {
            updated_at = ?
        WHERE id = ?`,
     ),
+    releaseDedup: db.query<null, [string, string, number]>(
+      `UPDATE prunelle_jobs SET dedup_key = NULL
+       WHERE queue = ? AND dedup_key = ?
+         AND status IN ('completed', 'failed')
+         AND COALESCE(completed_at, updated_at) <= ?`,
+    ),
+    purgeCompleted: db.query<null, [number]>(
+      "DELETE FROM prunelle_jobs WHERE status = 'completed' AND completed_at <= ?",
+    ),
+    purgeFailed: db.query<null, [number]>(
+      "DELETE FROM prunelle_jobs WHERE status = 'failed' AND updated_at <= ?",
+    ),
+    purgeScheduleRuns: db.query<null, [number]>(
+      'DELETE FROM prunelle_job_schedule_runs WHERE started_at <= ?',
+    ),
     complete: db.query<null, [number, number, string, string]>(
       `UPDATE prunelle_jobs
        SET status = 'completed',
+           payload = 'null',
            lease_owner = NULL,
            lease_expires_at = NULL,
            completed_at = ?,
@@ -273,6 +299,18 @@ function buildClaimQuery(queues: readonly string[], now: number, includeDelayed:
   }
 }
 
+// A plain read, so an idle worker polling every few hundred ms never queues for SQLite's write lock.
+function hasClaimable(db: Database, params: ClaimNextParams): boolean {
+  const placeholders = params.queues.map(() => '?').join(', ')
+  const pending = params.includeDelayed ? "status = 'pending'" : "(status = 'pending' AND run_at <= ?)"
+  const sql = `SELECT 1 AS ok FROM prunelle_jobs
+               WHERE queue IN (${placeholders})
+                 AND (${pending} OR (status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?))
+               LIMIT 1`
+  const values = params.includeDelayed ? [...params.queues, params.now] : [...params.queues, params.now, params.now]
+  return db.query<{ ok: number }, Array<string | number>>(sql).get(...values) !== null
+}
+
 function listJobsFromDb<T>(db: Database, filter?: JobListFilter): JobRecord<T>[] {
   const clauses: string[] = []
   const values: Array<string | number> = []
@@ -303,6 +341,8 @@ export function createSqliteJobsStore(dbOrPath: string | Database = ':memory:'):
   const q = prepareQueries(db)
 
   const enqueueTx = db.transaction((params: EnqueueParams): EnqueueResult => {
+    if (params.key !== undefined)
+      q.releaseDedup.run(params.queue, params.key, params.now - params.dedupWindowMs)
     const res = q.insert.run(
       params.id,
       params.queue,
@@ -347,6 +387,17 @@ export function createSqliteJobsStore(dbOrPath: string | Database = ':memory:'):
     return q.claimSchedule.run(name, tickMs, workerId, now).changes === 1
   })
 
+  const purgeTx = db.transaction((params: PurgeParams): number => {
+    let removed = 0
+    if (Number.isFinite(params.completedMs))
+      removed += q.purgeCompleted.run(params.now - params.completedMs).changes
+    if (Number.isFinite(params.failedMs))
+      removed += q.purgeFailed.run(params.now - params.failedMs).changes
+    if (Number.isFinite(params.scheduleRunsMs))
+      q.purgeScheduleRuns.run(params.now - params.scheduleRunsMs)
+    return removed
+  })
+
   return {
     db,
     isClosed: () => closed,
@@ -361,7 +412,7 @@ export function createSqliteJobsStore(dbOrPath: string | Database = ':memory:'):
       }
     },
     enqueue: params => enqueueTx.immediate(params),
-    claimNext: params => (params.queues.length === 0 ? undefined : claimNextTx.immediate(params)),
+    claimNext: params => (params.queues.length === 0 || !hasClaimable(db, params) ? undefined : claimNextTx.immediate(params)),
     completeJob: (id, workerId, now) => {
       q.complete.run(now, now, id, workerId)
     },
@@ -387,6 +438,9 @@ export function createSqliteJobsStore(dbOrPath: string | Database = ':memory:'):
       for (const row of q.stats.all())
         counts[row.status] = row.count
       return counts
+    },
+    purge(params) {
+      return purgeTx.immediate(params)
     },
     close() {
       if (closed)

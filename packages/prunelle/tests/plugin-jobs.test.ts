@@ -4,7 +4,7 @@
 
 import type { SentMail } from '../../plugin-mail/src/index'
 import type { StandardSchemaV1 } from '../src/server/index'
-import { afterAll, describe, expect, it } from 'bun:test'
+import { afterAll, describe, expect, it, spyOn } from 'bun:test'
 import { Database } from 'bun:sqlite'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -305,24 +305,22 @@ describe('@prunellejs/jobs (#9)', () => {
       expect(await first.drain()).toBe(2)
       expect(calls).toEqual(['receipt:ord-1', 'invoice:ord-1'])
 
-      // Re-enqueuing after completion is still deduplicated
-      const dupCompleted = await first.enqueue('receipt', { id: 'ord-1' }, { key: 'ord-1' })
-      expect(dupCompleted.deduplicated).toBe(true)
-      expect(await first.drain()).toBe(0)
+      // A pending key held across a restart still deduplicates; the key is free once the job completes (#314)
+      const pendingAcrossRestart = await first.enqueue('receipt', { id: 'ord-2' }, { key: 'ord-2' })
       await first.dispose()
 
-      // Re-opening after restart still preserves the dedup key
       const restartedCalls: string[] = []
       const second = createJobs({ db: dbPath })
       second.queue<{ id: string }>('receipt', (d) => {
         restartedCalls.push(d.id)
       })
       try {
-        const dupAfterRestart = await second.enqueue('receipt', { id: 'ord-1' }, { key: 'ord-1' })
+        const dupAfterRestart = await second.enqueue('receipt', { id: 'ord-2' }, { key: 'ord-2' })
         expect(dupAfterRestart.deduplicated).toBe(true)
-        expect(dupAfterRestart.id).toBe(a.id)
-        expect(await second.drain()).toBe(0)
-        expect(restartedCalls).toEqual([])
+        expect(dupAfterRestart.id).toBe(pendingAcrossRestart.id)
+        expect(await second.drain()).toBe(1)
+        expect(restartedCalls).toEqual(['ord-2'])
+        expect((await second.enqueue('receipt', { id: 'ord-2' }, { key: 'ord-2' })).deduplicated).toBe(false)
       }
       finally {
         await second.dispose()
@@ -332,6 +330,7 @@ describe('@prunellejs/jobs (#9)', () => {
 
   describe('retries, backoff strategies & dead-lettering', () => {
     it('retries with exponential backoff and succeeds before max attempts', async () => {
+      using _noJitter = spyOn(Math, 'random').mockReturnValue(1)
       let clock = 1_700_000_000_000
       let seenAttempts = 0
       const jobs = createJobs({ now: () => clock, backoffBaseMs: 1000 })
@@ -377,6 +376,7 @@ describe('@prunellejs/jobs (#9)', () => {
     })
 
     it('supports fixed and numeric backoff and marks permanently failed jobs with lastError', async () => {
+      using _noJitter = spyOn(Math, 'random').mockReturnValue(1)
       let clock = 1_700_000_000_000
       const errors: string[] = []
       const jobs = createJobs({
@@ -995,6 +995,7 @@ describe('@prunellejs/jobs (#9)', () => {
         defaultBackoff: 'fixed',
         backoffBaseMs: 1,
         maxBackoffMs: 1,
+        retention: { completed: 1, failed: 1, scheduleRuns: 1 },
         now: Date.now,
         onError: info => errors.push({ kind: info.kind, name: info.name }),
       })

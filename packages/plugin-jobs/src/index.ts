@@ -3,7 +3,7 @@
 
 import type { Database } from 'bun:sqlite'
 import type { StandardSchemaV1 } from 'prunelle/server'
-import type { JobsRuntime, RegisteredQueue, RegisteredSchedule } from './runner'
+import type { JobsRuntime, JobsRuntimeConfig, RegisteredQueue, RegisteredSchedule } from './runner'
 import type {
   DrainOptions,
   DrainTarget,
@@ -25,7 +25,7 @@ import { nodeEnv } from 'prunelle/server'
 import { assertValidTimeZone, parseCron } from './cron'
 import { createJobsRuntime } from './runner'
 import { createSqliteJobsStore, isInMemoryDb } from './store'
-import { isStandardSchema, normalizeAttempts, normalizeBackoff, normalizeTimeout } from './types'
+import { isStandardSchema, normalizeAttempts, normalizeBackoff, normalizeRetention, normalizeTimeout } from './types'
 
 export { assertValidTimeZone, floorToMinute, getZonedParts, matchesCron, nextCronTick, parseCron } from './cron'
 export type { ParsedCron, ZonedDateParts } from './cron'
@@ -50,6 +50,7 @@ export type {
   JobStatus,
   QueueBaseOptions,
   QueueOptions,
+  RetentionOptions,
   ScheduleContext,
   ScheduleHandler,
   ScheduleOptions,
@@ -129,16 +130,26 @@ export async function drainJobs(target: DrainTarget, options?: DrainOptions): Pr
   return service.drain(options)
 }
 
+type RuntimeTuning = Omit<JobsRuntimeConfig, 'store' | 'handleQueues' | 'handleSchedules' | 'now' | 'onError'>
+
+function resolveTuning(options: JobsOptions): RuntimeTuning {
+  return {
+    pollIntervalMs: validatePositiveNumber(options.pollIntervalMs, DEFAULT_POLL_INTERVAL_MS, 'pollIntervalMs'),
+    scheduleIntervalMs: validatePositiveNumber(options.scheduleIntervalMs, DEFAULT_SCHEDULE_INTERVAL_MS, 'scheduleIntervalMs'),
+    concurrency: Math.max(1, Math.floor(validatePositiveNumber(options.concurrency, DEFAULT_CONCURRENCY, 'concurrency'))),
+    leaseMs: validatePositiveNumber(options.leaseMs, DEFAULT_LEASE_MS, 'leaseMs'),
+    shutdownTimeoutMs: validateNonNegativeNumber(options.shutdownTimeoutMs, DEFAULT_SHUTDOWN_TIMEOUT_MS, 'shutdownTimeoutMs'),
+    defaultAttempts: normalizeAttempts(options.defaultAttempts, DEFAULT_ATTEMPTS),
+    defaultBackoff: normalizeBackoff(options.defaultBackoff, DEFAULT_BACKOFF),
+    backoffBaseMs: validateNonNegativeNumber(options.backoffBaseMs, DEFAULT_BACKOFF_BASE_MS, 'backoffBaseMs'),
+    maxBackoffMs: validateNonNegativeNumber(options.maxBackoffMs, DEFAULT_MAX_BACKOFF_MS, 'maxBackoffMs'),
+    retention: normalizeRetention(options.retention),
+  }
+}
+
 export function createJobs(options: JobsOptions = {}): Jobs {
-  const pollIntervalMs = validatePositiveNumber(options.pollIntervalMs, DEFAULT_POLL_INTERVAL_MS, 'pollIntervalMs')
-  const scheduleIntervalMs = validatePositiveNumber(options.scheduleIntervalMs, DEFAULT_SCHEDULE_INTERVAL_MS, 'scheduleIntervalMs')
-  const concurrency = Math.max(1, Math.floor(validatePositiveNumber(options.concurrency, DEFAULT_CONCURRENCY, 'concurrency')))
-  const leaseMs = validatePositiveNumber(options.leaseMs, DEFAULT_LEASE_MS, 'leaseMs')
-  const shutdownTimeoutMs = validateNonNegativeNumber(options.shutdownTimeoutMs, DEFAULT_SHUTDOWN_TIMEOUT_MS, 'shutdownTimeoutMs')
-  const defaultAttempts = normalizeAttempts(options.defaultAttempts, DEFAULT_ATTEMPTS)
-  const defaultBackoff = normalizeBackoff(options.defaultBackoff, DEFAULT_BACKOFF)
-  const backoffBaseMs = validateNonNegativeNumber(options.backoffBaseMs, DEFAULT_BACKOFF_BASE_MS, 'backoffBaseMs')
-  const maxBackoffMs = validateNonNegativeNumber(options.maxBackoffMs, DEFAULT_MAX_BACKOFF_MS, 'maxBackoffMs')
+  const tuning = resolveTuning(options)
+  const { defaultAttempts, defaultBackoff } = tuning
   const clock = options.now ?? Date.now
 
   const handleQueues = new Map<string, RegisteredQueue>()
@@ -153,15 +164,7 @@ export function createJobs(options: JobsOptions = {}): Jobs {
       store,
       handleQueues,
       handleSchedules,
-      pollIntervalMs,
-      scheduleIntervalMs,
-      concurrency,
-      leaseMs,
-      shutdownTimeoutMs,
-      defaultAttempts,
-      defaultBackoff,
-      backoffBaseMs,
-      maxBackoffMs,
+      ...tuning,
       now: clock,
       onError: options.onError,
     })
@@ -283,6 +286,9 @@ export function createJobs(options: JobsOptions = {}): Jobs {
     },
     stats(): JobStats {
       return ensureRuntime().stats()
+    },
+    purge(): number {
+      return ensureRuntime().purge()
     },
     dispose,
     [Symbol.asyncDispose]: dispose,
