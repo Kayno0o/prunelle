@@ -37,7 +37,9 @@ const MIN_PROD_SECRET_BYTES = 32
 const DEFAULT_PUBLIC_CACHE_CONTROL = 'public, max-age=31536000, immutable'
 const DEFAULT_PRIVATE_CACHE_CONTROL = 'private, no-store'
 
+// Types a browser would run script from if it rendered them inline, PDF included through its viewer's JavaScript.
 const ACTIVE_CONTENT_TYPES = new Set([
+  'application/pdf',
   'image/svg+xml',
   'text/html',
   'application/xhtml+xml',

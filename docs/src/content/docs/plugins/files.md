@@ -113,7 +113,7 @@ The mounted `GET ${basePath}/*key` handler automatically sets:
 - `Content-Type` from the sniffed MIME type and `X-Content-Type-Options: nosniff`
 - `ETag` and conditional `If-None-Match` (`304 Not Modified`)
 - `Cache-Control` (`private, no-store` for private/signed responses; immutable public cache for public files)
-- **Active-content hardening**: `Content-Disposition: attachment` and `Content-Security-Policy: default-src 'none'; sandbox` whenever serving active formats (`image/svg+xml`, `text/html`, `application/xhtml+xml`, `text/xml`, `application/xml`) so uploaded SVGs or HTML files can never execute scripts on your origin.
+- **Active-content hardening**: `Content-Disposition: attachment` and `Content-Security-Policy: default-src 'none'; sandbox` whenever serving active formats (`application/pdf`, `image/svg+xml`, `text/html`, `application/xhtml+xml`, `text/xml`, `application/xml`) so uploaded PDFs, SVGs or HTML files can never execute scripts on your origin. `diskFiles()` writes each object and its metadata with mode `0600`, so other users of the machine cannot read them.
 
 ## RGPD erasure (`delete()` & `deleteWhere()`)
 

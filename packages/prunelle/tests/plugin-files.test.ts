@@ -1,6 +1,6 @@
 import type { FileStore, S3ClientLike, S3FileLike, S3ListResultLike } from '../../plugin-files/src/index'
 import { afterAll, describe, expect, it } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -363,6 +363,14 @@ describe('@prunellejs/files diskFiles symlink defense & metadata isolation', () 
     expect(existsSync(join(outsideDir, 'pwned.png'))).toBe(false)
     expect(existsSync(join(outsideDir, 'secret.txt'))).toBe(true)
   })
+
+  it('writes each stored object and its metadata readable by the owner alone (#319)', async () => {
+    const storageDir = makeTemp('prunelle-files-mode-')
+    const files = createFiles({ store: diskFiles(storageDir), secret: TEST_SECRET, allow: ['text/plain'] })
+    await files.put(TEXT_BYTES, { key: 'users/alice/notes.txt', public: false })
+    expect(statSync(join(storageDir, 'objects', 'users/alice/notes.txt')).mode & 0o777).toBe(0o600)
+    expect(statSync(join(storageDir, 'meta', 'users/alice/notes.txt.json')).mode & 0o777).toBe(0o600)
+  })
 })
 
 describe('@prunellejs/files production requirements & --static refusal', () => {
@@ -585,6 +593,8 @@ describe('@prunellejs/files end-to-end testApp() upload action, signed URLs, cac
     expect(signedOk.headers.get('content-type')).toBe('application/pdf')
     expect(signedOk.headers.get('cache-control')).toBe('private, no-store')
     expect(signedOk.headers.get('x-content-type-options')).toBe('nosniff')
+    expect(signedOk.headers.get('content-disposition')).toContain('attachment;')
+    expect(signedOk.headers.get('content-security-policy')).toBe('default-src \'none\'; sandbox')
     expect(Array.from(new Uint8Array(await signedOk.arrayBuffer()))).toEqual(Array.from(PDF_BYTES))
 
     // Tampered signature -> 403

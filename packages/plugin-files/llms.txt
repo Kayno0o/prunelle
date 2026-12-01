@@ -25,7 +25,7 @@
 
 ## Stores
 
-- `diskFiles(dir)`: stores objects under `<dir>/objects/<key>` and metadata under `<dir>/meta/<key>.json` (never directly served, zero sidecar key collisions), with `isInside` + symlink-chain confinement on every call.
+- `diskFiles(dir)`: stores objects under `<dir>/objects/<key>` and metadata under `<dir>/meta/<key>.json` (never directly served, zero sidecar key collisions), each written `0600`, with `isInside` + symlink-chain confinement on every call.
 - `s3Files({ bucket?, region?, endpoint?, accessKeyId?, secretAccessKey?, sessionToken?, prefix?, client? })`: built directly on `Bun.S3Client` (works with AWS S3, Cloudflare R2, MinIO, Scaleway, or an injected `S3ClientLike` mock in tests).
 - `memoryFiles()`: in-memory store for dev and tests.
 
@@ -41,7 +41,7 @@
 ## HTTP Serving (`GET ${basePath}/*key`)
 
 - Sets `Content-Type` (from sniffed MIME), `X-Content-Type-Options: nosniff`, `ETag` + `If-None-Match` (`304`), and `Cache-Control` (`private, no-store` for signed/private responses; immutable public cache for public files).
-- Forces `Content-Disposition: attachment` and `Content-Security-Policy: default-src 'none'; sandbox` for active types (`image/svg+xml`, `text/html`, `application/xhtml+xml`, `text/xml`, `application/xml`).
+- Forces `Content-Disposition: attachment` and `Content-Security-Policy: default-src 'none'; sandbox` for active types (`application/pdf`, `image/svg+xml`, `text/html`, `application/xhtml+xml`, `text/xml`, `application/xml`).
 
 ## Snippet
 

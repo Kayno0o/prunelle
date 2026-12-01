@@ -222,7 +222,7 @@ function writeFileAtomic(tmpDir: string, targetPath: string, data: Uint8Array | 
   mkdirSync(parent, { recursive: true })
   mkdirSync(tmpDir, { recursive: true })
   const tmpPath = join(tmpDir, `${randomBytes(12).toString('hex')}.tmp`)
-  writeFileSync(tmpPath, data)
+  writeFileSync(tmpPath, data, { mode: 0o600 })
   try {
     renameSync(tmpPath, targetPath)
   }
