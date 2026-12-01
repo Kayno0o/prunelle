@@ -435,7 +435,7 @@ describe('@prunellejs/mail v0.5 (#14)', () => {
         const tr = mock.transcripts[0]!
         const expectedAuth = Buffer.from('\0alice\0s@cret', 'utf8').toString('base64')
         expect(tr.commands).toEqual([
-          'EHLO localhost',
+          'EHLO example.test',
           `AUTH PLAIN ${expectedAuth}`,
           'MAIL FROM:<sender@example.test>',
           'RCPT TO:<bob@example.test>',
@@ -482,7 +482,7 @@ describe('@prunellejs/mail v0.5 (#14)', () => {
         })
         const tr = mock.transcripts[0]!
         expect(tr.commands).toEqual([
-          'EHLO localhost',
+          'EHLO example.test',
           'AUTH LOGIN',
           Buffer.from('bob', 'utf8').toString('base64'),
           Buffer.from('pw123', 'utf8').toString('base64'),

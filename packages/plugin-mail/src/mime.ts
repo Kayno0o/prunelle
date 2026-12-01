@@ -13,12 +13,20 @@ const QP_LINE_MAX = 76
 const HEADER_TOKEN_RE = /([ \t]*)([^ \t]+)/g
 const ANGLE_ADDRESS_RE = /^\s*(.*?)\s*(<[^<>]+>)\s*$/
 const QUOTED_NAME_RE = /^"(.*)"$/
+const DOMAIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$/
 
 export function validateEhloHost(value: string): string {
   assertNoHeaderInjection(value, 'ehloHost')
   if (value.length === 0 || WHITESPACE_OR_ANGLE_RE.test(value))
     throw new RangeError('@prunellejs/mail (smtp): `ehloHost` must be a non-empty hostname without whitespace or angle brackets')
   return value
+}
+
+/** The ASCII domain of a `From` value (`Name <a@b.test>` or `a@b.test`), or `undefined` when it has none. */
+export function mailDomain(from: string): string | undefined {
+  const bare = ANGLE_ADDRESS_RE.exec(from)?.[2]?.slice(1, -1) ?? from
+  const domain = bare.slice(bare.lastIndexOf('@') + 1).trim()
+  return bare.includes('@') && DOMAIN_RE.test(domain) ? domain : undefined
 }
 
 /** Splits non-ASCII text into space-separated RFC 2047 encoded words, never cutting a UTF-8 sequence. */
@@ -115,8 +123,8 @@ export function dotStuffSmtpData(rawMessage: string): string {
 }
 
 /** Builds an RFC 5322 + MIME message (using `multipart/alternative` when both `text` and `html` are present). */
-export function buildMimeMessage(mail: SentMail, domain = 'localhost'): string {
-  const safeDomain = validateEhloHost(domain)
+export function buildMimeMessage(mail: SentMail, domain?: string): string {
+  const safeDomain = validateEhloHost(domain ?? mailDomain(mail.from) ?? 'localhost')
   for (const [label, value] of [['from', mail.from], ['replyTo', mail.replyTo ?? ''], ['subject', mail.subject], ['id', mail.id], ...mail.to.map(to => ['to', to] as const)] as const)
     assertNoHeaderInjection(value, label)
   const headers = [

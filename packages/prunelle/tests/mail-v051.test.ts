@@ -173,7 +173,7 @@ describe('@prunellejs/mail v0.5.1 (#60)', () => {
       try {
         const transport = smtp({ host: '127.0.0.1', port: server.port, user: 'alice', pass: 'secret', timeoutMs: 2_000 })
         await expect(transport.send(sampleMail())).rejects.toThrow('RFC 3207')
-        expect(server.commands).toEqual(['EHLO localhost', 'STARTTLS'])
+        expect(server.commands).toEqual(['EHLO example.test', 'STARTTLS'])
       }
       finally {
         server.stop()
@@ -188,7 +188,7 @@ describe('@prunellejs/mail v0.5.1 (#60)', () => {
       try {
         const transport = smtp({ host: '127.0.0.1', port: server.port, timeoutMs: 2_000 })
         await expect(transport.send(sampleMail())).rejects.toThrow('RFC 3207')
-        expect(server.commands).toEqual(['EHLO localhost', 'STARTTLS'])
+        expect(server.commands).toEqual(['EHLO example.test', 'STARTTLS'])
       }
       finally {
         server.stop()
@@ -203,7 +203,7 @@ describe('@prunellejs/mail v0.5.1 (#60)', () => {
       try {
         const transport = smtp({ host: '127.0.0.1', port: server.port, timeoutMs: 2_000 })
         await expect(transport.send(sampleMail())).rejects.toThrow('RFC 3207')
-        expect(server.commands).toEqual(['EHLO localhost', 'STARTTLS'])
+        expect(server.commands).toEqual(['EHLO example.test', 'STARTTLS'])
       }
       finally {
         server.stop()
@@ -224,7 +224,7 @@ describe('@prunellejs/mail v0.5.1 (#60)', () => {
           timeoutMs: 2_000,
         })
         await expect(transport.send(sampleMail())).rejects.toThrow('refusing to send AUTH credentials over an unencrypted connection')
-        expect(server.commands).toEqual(['EHLO localhost'])
+        expect(server.commands).toEqual(['EHLO example.test'])
       }
       finally {
         server.stop()
@@ -318,7 +318,7 @@ describe('@prunellejs/mail v0.5.1 (#60)', () => {
       const server = startSmtpServer({ hostname: '127.0.0.2' })
       try {
         await expect(smtp({ host: '127.0.0.2', port: server.port, timeoutMs: 2_000 }).send(sampleMail())).rejects.toThrow()
-        expect(server.commands).toEqual(['EHLO localhost'])
+        expect(server.commands).toEqual(['EHLO example.test'])
       }
       finally {
         server.stop()

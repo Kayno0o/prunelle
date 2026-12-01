@@ -26,6 +26,10 @@ export type { MailAddress, MailBody, Mailer, MailerOptions, MailMessage, MailPre
 const DEFAULT_QUEUE_NAME = 'mail.deliver'
 const DEFAULT_RETRY_OPTIONS: JobsQueueOptions = { attempts: 3, backoff: 'exponential' }
 
+function hostOf(site: string | undefined): string | undefined {
+  return site !== undefined && URL.canParse(site) ? new URL(site).hostname : undefined
+}
+
 function isDevOrTest(devFlag: boolean): boolean {
   const env = nodeEnv()
   if (env === 'production')
@@ -127,6 +131,7 @@ export function createMailer(options: MailerOptions = {}): Mailer {
   }
 
   let serverDev: boolean | undefined
+  let siteHost: string | undefined
   let injectJobs: (() => JobsService | undefined) | undefined
   const registeredJobs = new WeakSet<JobsService>()
   const getTransport = createTransportResolver(options.transport)
@@ -159,6 +164,7 @@ export function createMailer(options: MailerOptions = {}): Mailer {
     after: ['@prunellejs/jobs'],
     server(api) {
       serverDev = api.dev
+      siteHost = hostOf(api.site)
       setAppLang(typeof api.config?.lang === 'string' ? api.config.lang : undefined)
       injectJobs = () => api.inject(JOBS_SERVICE)
       ensureJobsQueue()
@@ -197,7 +203,7 @@ export function createMailer(options: MailerOptions = {}): Mailer {
       if (getTransport() === undefined && !options.optional)
         unmet.push('no transport, so every send() throws: set `MAIL_URL` or `RESEND_API_KEY`, or pass `transport` to `createMailer()` (`optional: true` drops mail instead).')
       if ((options.from ?? process.env.MAIL_FROM) === undefined)
-        unmet.push('no sender, so mail goes out from noreply@localhost: set `MAIL_FROM`, or pass `from` to `createMailer()`.')
+        unmet.push('no sender, so mail goes out from noreply@<your site host> (noreply@localhost with no `site`): set `MAIL_FROM`, or pass `from` to `createMailer()`.')
       return unmet
     },
     clearOutbox() {
@@ -218,7 +224,7 @@ export function createMailer(options: MailerOptions = {}): Mailer {
     },
     async send(message: MailMessage) {
       assertNoHeaderInjection(message.subject, 'subject')
-      const from = message.from ?? options.from ?? process.env.MAIL_FROM ?? 'noreply@localhost'
+      const from = message.from ?? options.from ?? process.env.MAIL_FROM ?? `noreply@${siteHost ?? 'localhost'}`
       const toList = normalizeList(message.to ?? options.to ?? process.env.MAIL_TO, 'to')
       if (toList.length === 0)
         throw new Error(`@prunellejs/mail: send({ subject: ${JSON.stringify(message.subject)} }) has no recipient: give it \`to\`, pass \`to\` to \`createMailer()\`, or set \`MAIL_TO\`.`)

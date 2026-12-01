@@ -4,7 +4,7 @@
 import type { Socket, SocketHandler, TLSOptions } from 'bun'
 import type { MailTransport, SentMail } from './types'
 import { isLoopbackHost } from 'prunelle/internal/server'
-import { buildMimeMessage, dotStuffSmtpData, validateEhloHost } from './mime'
+import { buildMimeMessage, dotStuffSmtpData, mailDomain, validateEhloHost } from './mime'
 import { extractEmailAddress } from './types'
 
 export { buildMimeMessage, dotStuffSmtpData } from './mime'
@@ -24,7 +24,7 @@ export interface SmtpOptions {
   rejectUnauthorized?: boolean | undefined
   user?: string | undefined
   pass?: string | undefined
-  /** Hostname announced in `EHLO` (default `'localhost'`). */
+  /** Hostname announced in `EHLO` and used in `Message-ID` (default: the domain of the mail's From address, else `'localhost'`). */
   ehloHost?: string | undefined
   /** Socket read/connect timeout in milliseconds (default `15_000`). */
   timeoutMs?: number | undefined
@@ -464,7 +464,7 @@ export function smtp(options: SmtpOptions): MailTransport {
     throw new RangeError('@prunellejs/mail (smtp): `host` must be a non-empty hostname')
   const secure = options.secure ?? options.port === 465
   const port = options.port ?? (secure ? 465 : 587)
-  const ehloHost = validateEhloHost(options.ehloHost ?? 'localhost')
+  const configuredEhloHost = options.ehloHost === undefined ? undefined : validateEhloHost(options.ehloHost)
   if (!secure && options.requireTls === true && options.disableStartTls === true)
     throw new RangeError('@prunellejs/mail (smtp): cannot set both `requireTls` and `disableStartTls`')
   const requireTls = options.requireTls ?? !(options.allowInsecureAuth === true || isLoopbackHost(host))
@@ -480,6 +480,7 @@ export function smtp(options: SmtpOptions): MailTransport {
     async send(mail: SentMail): Promise<void> {
       const envelopeFrom = extractEmailAddress(mail.from)
       const envelopeTo = mail.to.map(extractEmailAddress)
+      const ehloHost = configuredEhloHost ?? mailDomain(mail.from) ?? 'localhost'
       const message = buildMimeMessage(mail, ehloHost)
       await connections.acquire()
       const conn = new SmtpConnection(timeoutMs)
