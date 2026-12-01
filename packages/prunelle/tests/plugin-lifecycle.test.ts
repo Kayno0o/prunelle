@@ -583,7 +583,7 @@ describe('PrunellePlugin.requires: what a plugin needs to run in production (#36
     const transport = { async send() {} }
     expect(await createMailer().requires!(ctx)).toEqual([
       'no transport, so every send() throws: set `MAIL_URL` or `RESEND_API_KEY`, or pass `transport` to `createMailer()` (`optional: true` drops mail instead).',
-      'no sender, so mail goes out from noreply@localhost: set `MAIL_FROM`, or pass `from` to `createMailer()`.',
+      'no sender, so mail goes out from noreply@<your site host> (noreply@localhost with no `site`): set `MAIL_FROM`, or pass `from` to `createMailer()`.',
     ])
     expect(await createMailer({ optional: true, from: 'a@b.test' }).requires!(ctx)).toEqual([])
     expect(await createMailer({ transport, from: 'a@b.test' }).requires!(ctx)).toEqual([])
