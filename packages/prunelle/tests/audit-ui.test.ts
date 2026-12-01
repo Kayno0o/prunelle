@@ -1178,7 +1178,7 @@ describe('#116 tab panels, Field hints, Select and disabled link buttons', () =>
   it('a Select with no value shows its placeholder and submits nothing until the user picks', () => {
     const s = mountInBody(() => uiMods.Select!({ ariaLabel: 'Region', name: 'region', options: [{ value: 'eu', label: 'Europe' }] }))
     try {
-      const hidden = s.host.querySelector<HTMLInputElement>('input[name="region"]')!
+      const hidden = s.host.querySelector<HTMLSelectElement>('select[name="region"]')!
       expect(hidden.value).toBe('')
       expect(s.host.querySelector('[data-part="value"]')!.textContent).toBe('Select…')
       s.host.querySelector<HTMLButtonElement>('[data-part="trigger"]')!.click()

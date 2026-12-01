@@ -179,7 +179,12 @@ export default function Page() {
       const html = await (await app.handle(new Request('http://localhost/'))).text()
 
       expect(html).toContain('for="plan"')
-      expect(html).toMatch(/<button\b[^>]*id="plan"[^>]*role="combobox"/)
+      // With JS off the native <select> is the labelled control; the combobox takes the id once the island mounts.
+      expect(html).toMatch(/<select\b[^>]*id="plan"/)
+      expect(html).toMatch(/<select\b[^>]*name="plan"/)
+      expect(html).toMatch(/<select\b[^>]*required/)
+      expect(html).toMatch(/<button\b(?![^>]*\bid=)[^>]*hidden[^>]*role="combobox"|<button\b(?![^>]*\bid=)[^>]*role="combobox"[^>]*hidden/)
+      expect(html).toMatch(/<option value="" selected[^>]*>Select…<\/option>/)
       expect(html).toContain('aria-invalid="true"')
       expect(html).toContain('aria-describedby="plan-error"')
       expect(html).not.toMatch(/id="kui-select-[^"]*-trigger"/)

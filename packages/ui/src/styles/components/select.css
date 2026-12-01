@@ -7,6 +7,7 @@
     min-block-size: var(--ui-touch-min, auto);
     cursor: pointer;
   }
+  [data-ui="select"] [hidden] { display: none; }
   [data-ui="select"] [data-part="listbox"] {
     inset: auto;
     margin: 4px 0;

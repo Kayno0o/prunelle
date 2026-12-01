@@ -1,5 +1,5 @@
 /** @jsxImportSource prunelle */
-// Accessible custom Select (listbox) primitive with aria-activedescendant navigation + hidden input for native <form> submission.
+// Accessible custom Select (listbox) primitive with aria-activedescendant navigation. It renders a native <select> first, so a form posts the choice without JS, and keeps it as the hidden field once mounted.
 
 import type { Signal } from 'prunelle'
 import { onMount, signal } from 'prunelle'
@@ -60,7 +60,18 @@ export function Select(props: SelectProps) {
     if (labelFor)
       triggerId.value = labelFor
   }
-  onMount(() => { syncFieldLabel(rootEl) })
+  // Until the island mounts, the native <select> is the control, so a page with JS off or still loading posts the user's choice.
+  const enhanced = signal(false)
+  let nativeEl: HTMLSelectElement | undefined
+  onMount(() => {
+    syncFieldLabel(rootEl)
+    if (nativeEl && nativeEl.value !== selected.value)
+      selected.value = nativeEl.value // a choice made before the island mounted
+    // The select turns into a hidden form field: a hidden `required` control would block the submit without a message.
+    nativeEl?.removeAttribute('required')
+    enhanced.value = true
+  })
+  const hasEmptyOption = props.options.some(o => o.value === '')
 
   return (
     <div
@@ -72,9 +83,9 @@ export function Select(props: SelectProps) {
         syncFieldLabel(el)
       }}
     >
-      {name && <input type="hidden" name={name} value={selected.value} />}
       <button
-        id={triggerId.value}
+        id={enhanced.value ? triggerId.value : undefined}
+        hidden={!enhanced.value}
         data-part="trigger"
         type="button"
         role="combobox"
@@ -120,6 +131,18 @@ export function Select(props: SelectProps) {
           ))}
         </div>
       )}
+      <select
+        id={enhanced.value ? undefined : triggerId.value}
+        hidden={enhanced.value}
+        name={name}
+        aria-label={ariaLabel}
+        ref={(el) => { nativeEl = el }}
+      >
+        {!hasEmptyOption && <option value="" selected={selected.value === ''}>{placeholder}</option>}
+        {props.options.map(opt => (
+          <option key={opt.value} value={opt.value} disabled={opt.disabled} selected={selected.value === opt.value}>{opt.label}</option>
+        ))}
+      </select>
     </div>
   )
 }

@@ -12,18 +12,18 @@
     "/table": 13249
   },
   "examples/noticeboard": {
-    "/": 17162,
-    "/login": 11343,
-    "/notices/:id": 11343
+    "/": 17158,
+    "/login": 11340,
+    "/notices/:id": 11340
   },
   "examples/showcase": {
-    "/account": 11148,
-    "/": 22120
+    "/account": 11152,
+    "/": 22313
   },
   "docs": {
     "/accessibilite": 1782,
     "/docs/*slug": 1782,
-    "/grammars": 15258,
+    "/grammars": 15451,
     "/": 1782,
     "/legal": 1782
   }

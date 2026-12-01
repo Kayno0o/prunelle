@@ -70,7 +70,7 @@ export default function Settings() {
 }
 ```
 
-`Field` names its control and keeps the hint shown under an error, so a screen reader reads both. A `Select` gets its name the same way, or from `ariaLabel` when no `Field` wraps it (`prunelle check` warns when it has none), and it starts on its placeholder rather than on the first option. A `Button` with `href` and `disabled` renders a link that can neither be followed nor focused.
+`Field` names its control and keeps the hint shown under an error, so a screen reader reads both. A `Select` gets its name the same way, or from `ariaLabel` when no `Field` wraps it (`prunelle check` warns when it has none), and it starts on its placeholder rather than on the first option. Before the island mounts, or with JS off, a `Select` is a native `<select>` with the same `name`, so a form still posts the choice; once hydrated the custom combobox replaces it and the native control stays as the hidden field. A `Button` with `href` and `disabled` renders a link that can neither be followed nor focused.
 
 The `label` of a `Checkbox`, `Switch`, `RadioGroup` option and `Field` is text or markup, and it stays inside the `<label>` that names the control. A consent checkbox links to the privacy policy with `<Checkbox name="consent" label={<>I accept the <a href="/privacy">privacy policy</a></>} />`.
 

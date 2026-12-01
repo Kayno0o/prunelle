@@ -560,7 +560,7 @@ describe('@prunellejs/ui v2 — Platform-first primitives & Pure CSS Style Gramm
       expect(await page.locator('[data-ui="select"] [role="listbox"]').evaluate(el => el.matches(':popover-open'))).toBe(true)
       await page.click('[data-ui="select"] [role="option"]:nth-child(2)')
       expect(await page.locator('[data-ui="select"] [data-part="value"]').textContent()).toBe('Pro')
-      expect(await page.locator('input[name="plan"]').inputValue()).toBe('pro')
+      expect(await page.locator('select[name="plan"]').inputValue()).toBe('pro')
 
       // 4a. Switch displays visible keyboard focus indicator on [data-part="track"] (RGAA 10.7)
       await page.locator('[data-ui="select"] [data-part="trigger"]').focus()
