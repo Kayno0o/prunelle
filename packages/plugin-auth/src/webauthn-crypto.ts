@@ -4,6 +4,9 @@
 import { sha256Bytes, toBase64Url } from './crypto'
 
 const MAX_CBOR_DEPTH = 16
+// WebAuthn L2 caps a credential ID at 1023 bytes; a 2048-bit RSA modulus is 256.
+const MAX_CREDENTIAL_ID_BYTES = 1023
+const MIN_RSA_MODULUS_BYTES = 256
 
 export const COSE_ALG_ES256 = -7
 export const COSE_ALG_RS256 = -257
@@ -110,6 +113,8 @@ export function decodeCbor(bytes: Uint8Array, offset = 0, depth = 0): CborDecode
     const map = new Map<unknown, unknown>()
     for (let i = 0; i < arg.value; i++) {
       const k = decodeCbor(bytes, pos, depth + 1)
+      if (map.has(k.value))
+        throw new Error('prunelle: duplicate CBOR map key')
       const v = decodeCbor(bytes, k.nextOffset, depth + 1)
       map.set(k.value, v.value)
       pos = v.nextOffset
@@ -119,6 +124,14 @@ export function decodeCbor(bytes: Uint8Array, offset = 0, depth = 0): CborDecode
   if (major === 6)
     return decodeCbor(bytes, pos, depth + 1)
   throw new Error(`prunelle: unsupported CBOR major type ${major}`)
+}
+
+/** Decodes one CBOR item that must span all of `bytes`, so nothing can ride after it unsigned or unparsed. */
+export function decodeCborExact(bytes: Uint8Array): unknown {
+  const decoded = decodeCbor(bytes)
+  if (decoded.nextOffset !== bytes.length)
+    throw new Error('prunelle: trailing bytes after CBOR data')
+  return decoded.value
 }
 
 export interface ParsedAuthData {
@@ -149,21 +162,37 @@ export function parseAuthenticatorData(authData: Uint8Array): ParsedAuthData {
   const at = (flags & 0x40) !== 0
   const signCount = view.getUint32(33, false)
 
-  if (!at)
+  if (!at) {
+    expectAuthDataEnd(authData, flags, 37)
     return { rpIdHash, flags, up, uv, at, signCount }
+  }
 
   if (authData.length < 55)
     throw new Error('prunelle: attested credential data truncated')
   const aaguid = formatAaguid(authData.subarray(37, 53))
   const credIdLen = view.getUint16(53, false)
-  if (credIdLen === 0 || 55 + credIdLen >= authData.length)
+  if (credIdLen === 0 || credIdLen > MAX_CREDENTIAL_ID_BYTES || 55 + credIdLen >= authData.length)
     throw new Error('prunelle: invalid credential ID length')
   const credentialId = authData.slice(55, 55 + credIdLen)
   const decoded = decodeCbor(authData, 55 + credIdLen)
   if (!(decoded.value instanceof Map))
     throw new Error('prunelle: COSE public key must be a CBOR map')
+  expectAuthDataEnd(authData, flags, decoded.nextOffset)
 
   return { rpIdHash, flags, up, uv, at, signCount, aaguid, credentialId, cosePublicKey: decoded.value }
+}
+
+// Only an extensions map, announced by the ED flag, may follow the fixed part and the credential.
+function expectAuthDataEnd(authData: Uint8Array, flags: number, offset: number): void {
+  let end = offset
+  if ((flags & 0x80) !== 0) {
+    const extensions = decodeCbor(authData, offset)
+    if (!(extensions.value instanceof Map))
+      throw new Error('prunelle: authenticatorData extensions must be a CBOR map')
+    end = extensions.nextOffset
+  }
+  if (end !== authData.length)
+    throw new Error('prunelle: trailing bytes after authenticatorData')
 }
 
 export function coseKeyToJwk(cose: Map<unknown, unknown>): { algorithm: number, jwk: JsonWebKey } {
@@ -187,6 +216,9 @@ export function coseKeyToJwk(cose: Map<unknown, unknown>): { algorithm: number, 
     const e = cose.get(-2)
     if (!(n instanceof Uint8Array) || !(e instanceof Uint8Array) || n.length === 0 || e.length === 0)
       throw new Error('prunelle: invalid RS256 COSE public key')
+    const firstSignificant = n.findIndex(byte => byte !== 0)
+    if (firstSignificant === -1 || n.length - firstSignificant < MIN_RSA_MODULUS_BYTES)
+      throw new Error('prunelle: RS256 passkey key is shorter than 2048 bits')
     return {
       algorithm: COSE_ALG_RS256,
       jwk: { kty: 'RSA', n: toBase64Url(n), e: toBase64Url(e), ext: true },
@@ -272,24 +304,26 @@ export async function verifyWebAuthnSignature(
   authenticatorData: Uint8Array,
   clientDataJsonBytes: Uint8Array,
 ): Promise<boolean> {
-  const jwk = JSON.parse(publicKeyJwkJson) as JsonWebKey
+  const key = await importPasskeyKey(JSON.parse(publicKeyJwkJson) as JsonWebKey, algorithm)
   const clientHash = sha256Bytes(clientDataJsonBytes)
   const signedData = new Uint8Array(authenticatorData.length + clientHash.length)
   signedData.set(authenticatorData, 0)
   signedData.set(clientHash, authenticatorData.length)
 
-  if (algorithm === COSE_ALG_ES256) {
-    const key = await crypto.subtle.importKey('jwk', jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify'])
-    const rawSig = derToRawEcdsa(signature, 32)
-    return crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, new Uint8Array(rawSig), new Uint8Array(signedData))
-  }
-  if (algorithm === COSE_ALG_RS256) {
-    const key = await crypto.subtle.importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify'])
+  if (algorithm === COSE_ALG_ES256)
+    return crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, new Uint8Array(derToRawEcdsa(signature, 32)), new Uint8Array(signedData))
+  if (algorithm === COSE_ALG_RS256)
     return crypto.subtle.verify({ name: 'RSASSA-PKCS1-v1_5' }, key, new Uint8Array(signature), new Uint8Array(signedData))
-  }
-  if (algorithm === COSE_ALG_EDDSA) {
-    const key = await crypto.subtle.importKey('jwk', jwk, { name: 'Ed25519' }, false, ['verify'])
-    return crypto.subtle.verify({ name: 'Ed25519' }, key, new Uint8Array(signature), new Uint8Array(signedData))
-  }
+  return crypto.subtle.verify({ name: 'Ed25519' }, key, new Uint8Array(signature), new Uint8Array(signedData))
+}
+
+/** Imports a passkey's public key for verifying, which throws on an EC point off the curve, so registration can refuse it up front. */
+export function importPasskeyKey(jwk: JsonWebKey, algorithm: number): Promise<CryptoKey> {
+  if (algorithm === COSE_ALG_ES256)
+    return crypto.subtle.importKey('jwk', jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify'])
+  if (algorithm === COSE_ALG_RS256)
+    return crypto.subtle.importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify'])
+  if (algorithm === COSE_ALG_EDDSA)
+    return crypto.subtle.importKey('jwk', jwk, { name: 'Ed25519' }, false, ['verify'])
   throw new Error(`prunelle: unsupported passkey algorithm ${algorithm}`)
 }

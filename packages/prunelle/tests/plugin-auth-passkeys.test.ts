@@ -653,7 +653,7 @@ test('#313 a passkey challenge lives in the auth store: it survives a restart an
   writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
   const dbPath = join(appDir, 'auth.db')
   const instance = async () => {
-    const auth = createAuth({ store: sqliteAuthStore(dbPath), secret: 'challenge-store-313-secret-at-least-32-bytes!', requireEmailVerification: false, rateLimit: false })
+    const auth = createAuth({ store: sqliteAuthStore(dbPath), secret: 'challenge-store-313-secret-at-least-32-bytes!', requireEmailVerification: false, rateLimit: false, passkeys: {} })
     return { auth, app: await testApp({ root: appDir, plugins: [auth] }) }
   }
   const origin = 'http://localhost'
@@ -694,5 +694,57 @@ test('#313 a passkey challenge lives in the auth store: it survives a restart an
     second.auth.dispose()
     await third.app.dispose()
     third.auth.dispose()
+  }
+})
+
+test('#313 registration refuses a malformed passkey: off-curve EC point, small RSA key, duplicate CBOR keys, trailing bytes', async () => {
+  const appDir = join(TMP, 'malformed-313')
+  mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
+  writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+  const auth = createAuth({ secret: 'malformed-313-secret-at-least-32-bytes-long!', requireEmailVerification: false, rateLimit: false, passkeys: {} })
+  const app = await testApp({ root: appDir, plugins: [auth] })
+  const origin = 'http://localhost'
+  const sha256 = (data: string | Uint8Array) => new Uint8Array(new Bun.CryptoHasher('sha256').update(data).digest())
+  const post = (path: string, body: unknown, cookie: string) => app.fetch(path, { method: 'POST', headers: { cookie, 'accept': 'application/json', 'content-type': 'application/json', origin }, body: JSON.stringify(body) })
+  try {
+    const alice = await auth.createUser({ email: 'alice@example.com', password: 'strong-password-alice-123', emailVerified: true })
+    let session = extractCookie(await app.post('/auth/signin', { email: 'alice@example.com', password: 'strong-password-alice-123' }), 'pru_session')!
+    app.clearCookies()
+    const register = async (coseKey: Uint8Array, tamper: { authData?: Uint8Array, attestation?: Uint8Array } = {}) => {
+      const opts = await post('/auth/passkeys/register/options', {}, session)
+      const { options } = await opts.json() as { options: { challenge: string } }
+      const credId = crypto.getRandomValues(new Uint8Array(16))
+      const credLen = new Uint8Array([0, credId.length])
+      const authData = concatBytes(sha256('localhost'), new Uint8Array([0x45]), new Uint8Array(4), new Uint8Array(16), credLen, credId, coseKey, tamper.authData ?? new Uint8Array())
+      const attestation = concatBytes(cborMap([[cborText('fmt'), cborText('none')], [cborText('attStmt'), cborMap([])], [cborText('authData'), cborBytes(authData)]]), tamper.attestation ?? new Uint8Array())
+      const clientData = new TextEncoder().encode(JSON.stringify({ type: 'webauthn.create', challenge: options.challenge, origin }))
+      const res = await post('/auth/passkeys/register/verify', { id: toB64Url(credId), rawId: toB64Url(credId), response: { clientDataJSON: toB64Url(clientData), attestationObject: toB64Url(attestation) } }, `${session}; ${extractCookie(opts, 'pru_session_webauthn')!}`)
+      session = extractCookie(res, 'pru_session') ?? session
+      return res.status
+    }
+    const ecKey = async () => {
+      const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])
+      const jwk = await crypto.subtle.exportKey('jwk', pair.publicKey)
+      return [fromB64Url(jwk.x!), fromB64Url(jwk.y!)] as const
+    }
+    const ec2 = (x: Uint8Array, y: Uint8Array, extra: Array<[Uint8Array, Uint8Array]> = []) => cborMap([[cborInt(1), cborInt(2)], [cborInt(3), cborInt(-7)], [cborInt(-1), cborInt(1)], [cborInt(-2), cborBytes(x)], [cborInt(-3), cborBytes(y)], ...extra])
+    const [x, y] = await ecKey()
+    const [x2] = await ecKey()
+
+    const smallModulus = crypto.getRandomValues(new Uint8Array(128))
+    smallModulus[0] = 0xC1
+    expect({
+      offCurve: await register(ec2(new Uint8Array(32).fill(1), new Uint8Array(32).fill(1))),
+      rsa1024: await register(cborMap([[cborInt(1), cborInt(3)], [cborInt(3), cborInt(-257)], [cborInt(-1), cborBytes(smallModulus)], [cborInt(-2), cborBytes(new Uint8Array([1, 0, 1]))]])),
+      duplicateKey: await register(ec2(x, y, [[cborInt(-2), cborBytes(x2)]])),
+      trailingAuthData: await register(ec2(x, y), { authData: new Uint8Array([0]) }),
+      trailingAttestation: await register(ec2(x, y), { attestation: new Uint8Array([0]) }),
+    }).toEqual({ offCurve: 400, rsa1024: 400, duplicateKey: 400, trailingAuthData: 400, trailingAttestation: 400 })
+    expect(await auth.listPasskeys(alice.id)).toEqual([])
+    expect(await register(ec2(x, y))).toBe(201)
+  }
+  finally {
+    await app.dispose()
+    auth.dispose()
   }
 })

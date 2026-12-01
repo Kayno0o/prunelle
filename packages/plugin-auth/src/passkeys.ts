@@ -8,7 +8,7 @@ import { safeEqual } from 'prunelle/server'
 import { fromBase64Url, randomToken, sha256Bytes, sha256Hex, signPayload, toBase64Url, verifyPayload } from './crypto'
 import { authCookie, linkOrigin } from './http'
 import { normalizeEmail, toPasskeySummary } from './store'
-import { COSE_ALG_EDDSA, COSE_ALG_ES256, COSE_ALG_RS256, coseKeyToJwk, decodeCbor, parseAuthenticatorData, verifyWebAuthnSignature } from './webauthn-crypto'
+import { COSE_ALG_EDDSA, COSE_ALG_ES256, COSE_ALG_RS256, coseKeyToJwk, decodeCborExact, importPasskeyKey, parseAuthenticatorData, verifyWebAuthnSignature } from './webauthn-crypto'
 
 const CHALLENGE_TTL_MS = 5 * 60 * 1000
 
@@ -150,10 +150,10 @@ async function performRegistrationVerify<TUser extends AuthUser>(
 
   let authDataBytes: Uint8Array
   try {
-    const decoded = decodeCbor(fromBase64Url(input.response.attestationObject))
-    if (!(decoded.value instanceof Map))
+    const decoded = decodeCborExact(fromBase64Url(input.response.attestationObject))
+    if (!(decoded instanceof Map))
       throw new Error('attestationObject must be a CBOR map')
-    const rawAuthData = decoded.value.get('authData')
+    const rawAuthData = decoded.get('authData')
     if (!(rawAuthData instanceof Uint8Array))
       throw new Error('attestationObject missing authData')
     authDataBytes = rawAuthData
@@ -180,6 +180,12 @@ async function performRegistrationVerify<TUser extends AuthUser>(
   }
   catch (err) {
     throw passkeyError(400, err instanceof Error ? err.message : 'Unsupported COSE public key')
+  }
+  try {
+    await importPasskeyKey(keyInfo.jwk, keyInfo.algorithm)
+  }
+  catch {
+    throw passkeyError(400, 'Passkey public key is not a valid key for its algorithm, such as an EC point off the curve')
   }
 
   const credentialId = toBase64Url(parsed.credentialId)
