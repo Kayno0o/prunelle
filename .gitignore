@@ -12,6 +12,8 @@ bench-compare/apps/*/.next/
 bench-compare/apps/*/.nuxt/
 bench-compare/apps/*/.output/
 bench-compare/apps/*/next-env.d.ts
+# Next writes an npm lockfile beside the bun.lock each app keeps
+bench-compare/apps/*/package-lock.json
 *.tsbuildinfo
 .DS_Store
 # Built from packages/prunelle/src/ts-plugin by bun install and before a publish (scripts/build-ts-plugin.ts)
