@@ -1,6 +1,6 @@
 {
   "name": "@prunellejs/jobs",
-  "version": "0.7.5",
+  "version": "0.7.6",
   "description": "Zero-dependency durable SQLite job queue and cron scheduler plugin for Prunelle",
   "license": "MIT",
   "type": "module",
@@ -21,6 +21,6 @@
     "directory": "packages/plugin-jobs"
   },
   "peerDependencies": {
-    "prunelle": "^0.7.5"
+    "prunelle": "^0.7.6"
   }
 }

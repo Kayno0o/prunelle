@@ -19,126 +19,126 @@
     },
     "packages/plugin-analytics": {
       "name": "@prunellejs/analytics",
-      "version": "0.7.5",
+      "version": "0.7.6",
       "peerDependencies": {
-        "prunelle": "^0.7.5",
+        "prunelle": "^0.7.6",
       },
     },
     "packages/plugin-auth": {
       "name": "@prunellejs/auth",
-      "version": "0.7.5",
+      "version": "0.7.6",
       "peerDependencies": {
-        "prunelle": "^0.7.5",
+        "prunelle": "^0.7.6",
       },
     },
     "packages/plugin-cms": {
       "name": "@prunellejs/cms",
-      "version": "0.7.5",
+      "version": "0.7.6",
       "peerDependencies": {
-        "prunelle": "^0.7.5",
+        "prunelle": "^0.7.6",
       },
     },
     "packages/plugin-content": {
       "name": "@prunellejs/content",
-      "version": "0.7.5",
+      "version": "0.7.6",
       "peerDependencies": {
-        "prunelle": "^0.7.5",
+        "prunelle": "^0.7.6",
       },
     },
     "packages/plugin-files": {
       "name": "@prunellejs/files",
-      "version": "0.7.5",
+      "version": "0.7.6",
       "peerDependencies": {
-        "prunelle": "^0.7.5",
+        "prunelle": "^0.7.6",
       },
     },
     "packages/plugin-i18n": {
       "name": "@prunellejs/i18n",
-      "version": "0.7.5",
+      "version": "0.7.6",
       "peerDependencies": {
-        "prunelle": "^0.7.5",
+        "prunelle": "^0.7.6",
       },
     },
     "packages/plugin-icons": {
       "name": "@prunellejs/icons",
-      "version": "0.7.5",
+      "version": "0.7.6",
       "peerDependencies": {
-        "prunelle": "^0.7.5",
+        "prunelle": "^0.7.6",
       },
     },
     "packages/plugin-images": {
       "name": "@prunellejs/images",
-      "version": "0.7.5",
+      "version": "0.7.6",
       "peerDependencies": {
-        "prunelle": "^0.7.5",
+        "prunelle": "^0.7.6",
       },
     },
     "packages/plugin-jobs": {
       "name": "@prunellejs/jobs",
-      "version": "0.7.5",
+      "version": "0.7.6",
       "peerDependencies": {
-        "prunelle": "^0.7.5",
+        "prunelle": "^0.7.6",
       },
     },
     "packages/plugin-live": {
       "name": "@prunellejs/live",
-      "version": "0.7.5",
+      "version": "0.7.6",
       "peerDependencies": {
-        "prunelle": "^0.7.5",
+        "prunelle": "^0.7.6",
       },
     },
     "packages/plugin-mail": {
       "name": "@prunellejs/mail",
-      "version": "0.7.5",
+      "version": "0.7.6",
       "peerDependencies": {
-        "prunelle": "^0.7.5",
+        "prunelle": "^0.7.6",
       },
     },
     "packages/plugin-mcp": {
       "name": "@prunellejs/mcp",
-      "version": "0.7.5",
+      "version": "0.7.6",
       "peerDependencies": {
-        "prunelle": "^0.7.5",
+        "prunelle": "^0.7.6",
       },
     },
     "packages/plugin-pwa": {
       "name": "@prunellejs/pwa",
-      "version": "0.7.5",
+      "version": "0.7.6",
       "peerDependencies": {
-        "prunelle": "^0.7.5",
+        "prunelle": "^0.7.6",
       },
     },
     "packages/plugin-search": {
       "name": "@prunellejs/search",
-      "version": "0.7.5",
+      "version": "0.7.6",
       "peerDependencies": {
-        "prunelle": "^0.7.5",
+        "prunelle": "^0.7.6",
       },
     },
     "packages/plugin-seo": {
       "name": "@prunellejs/seo",
-      "version": "0.7.5",
+      "version": "0.7.6",
       "peerDependencies": {
-        "prunelle": "^0.7.5",
+        "prunelle": "^0.7.6",
       },
     },
     "packages/plugin-spa": {
       "name": "@prunellejs/spa",
-      "version": "0.7.5",
+      "version": "0.7.6",
       "peerDependencies": {
-        "prunelle": "^0.7.5",
+        "prunelle": "^0.7.6",
       },
     },
     "packages/plugin-tailwind": {
       "name": "@prunellejs/tailwind",
-      "version": "0.7.5",
+      "version": "0.7.6",
       "peerDependencies": {
-        "prunelle": "^0.7.5",
+        "prunelle": "^0.7.6",
       },
     },
     "packages/prunelle": {
       "name": "prunelle",
-      "version": "0.7.5",
+      "version": "0.7.6",
       "bin": {
         "prunelle": "./src/cli/index.ts",
       },
@@ -157,9 +157,9 @@
     },
     "packages/ui": {
       "name": "@prunellejs/ui",
-      "version": "0.7.5",
+      "version": "0.7.6",
       "peerDependencies": {
-        "prunelle": "^0.7.5",
+        "prunelle": "^0.7.6",
       },
     },
   },
