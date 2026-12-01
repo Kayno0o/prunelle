@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import type { SearchDocument, SearchIndex } from '@prunellejs/search'
 import { buildSearchIndex, normalizeText, queryIndex, renderSearchPage, search } from '@prunellejs/search'
 import { renderMarkdown } from '../../plugin-content/src/markdown'
-import { shareCard } from '../../plugin-images/src/card'
+import { persistedCardResolver, SHARE_CARD_CONFIG_SERVICE, shareCard } from '../../plugin-images/src/card'
 import { runtimeStoreLimits } from '../../plugin-images/src/cache'
 import { readImageDimensions } from '../../plugin-images/src/dimensions'
 import { stripImageMetadata } from '../../plugin-images/src/metadata'
@@ -364,6 +364,39 @@ cat "${pngFile}"
       const i2 = await store.serve(imgUrl, new Request(`http://localhost${imgUrl}`))
       expect(i2!.headers.get('content-type')).toBe('image/webp')
       expect(i2!.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
+    }
+    finally {
+      process.env.PATH = prevPath
+    }
+  })
+
+  it('answers a share card URL in a fresh store (restart or another replica) from the SVG a page persisted (#321)', async () => {
+    const dir = makeTemp('prunelle-og-restart-')
+    const bin = join(dir, 'bin')
+    const pngFile = join(dir, 'fixture.png')
+    const cacheDir = join(dir, 'cache')
+    mkdirSync(bin)
+    writeFileSync(pngFile, VALID_1X1_PNG)
+    const fakeRsvg = join(bin, 'rsvg-convert')
+    writeFileSync(fakeRsvg, `#!/bin/sh\ncat "${pngFile}"\n`)
+    chmodSync(fakeRsvg, 0o755)
+
+    const prevPath = process.env.PATH
+    process.env.PATH = `${bin}:/usr/bin:/bin`
+    try {
+      const appCtx = createAppContext({ root: dir, outDir: join(dir, 'dist'), publicDir: join(dir, 'dist/public'), assetPrefix: '/_pru', dev: false })
+      appCtx.provide(RUNTIME_IMAGE_STORE_SERVICE, createRuntimeImageStore(16))
+      appCtx.provide(SHARE_CARD_CONFIG_SERVICE, { cacheDir })
+      const url = runWithAppContext(appCtx, () => shareCard({ title: 'Survives Restart' }))
+
+      const restarted = createRuntimeImageStore(16, 16, persistedCardResolver(cacheDir))
+      const res = await restarted.serve(url, new Request(`http://localhost${url}`))
+      expect(res!.status).toBe(200)
+      expect(res!.headers.get('content-type')).toBe('image/png')
+      expect(res!.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
+
+      expect(await restarted.serve('/og/never-rendered-abc.png', new Request('http://localhost/og/never-rendered-abc.png'))).toBeUndefined()
+      expect(await restarted.serve('/og/..%2Fsecret.png', new Request('http://localhost/og/..%2Fsecret.png'))).toBeUndefined()
     }
     finally {
       process.env.PATH = prevPath

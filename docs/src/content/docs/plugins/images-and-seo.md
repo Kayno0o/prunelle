@@ -57,6 +57,8 @@ import { shareCard } from '@prunellejs/images'
 const og = shareCard({ title: post.title, badge: 'Release' })
 ```
 
+A card on a prerendered page is a file in `og/`. A card on a page rendered per request is served from memory, and its SVG source is saved in the image cache folder (`ogsrc-<slug>-<hash>.svg`), so the URL still answers after a restart without the page being rendered first. Replicas that do not share that folder answer a card only once one of their own requests has rendered its page.
+
 ## Metadata, self-hosted fonts & sitemap (`@prunellejs/seo`)
 
 `@prunellejs/seo` inherits top-level `site` from `prunelle.config.ts` and emits immutable hashed `.woff2` files, `<link rel="preload" as="font">` + `@font-face` CSS, `titleTemplate`, canonical URLs, OpenGraph/Twitter tags, `jsonLd()`, redirects, and `/sitemap.xml`:

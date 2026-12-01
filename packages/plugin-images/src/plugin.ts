@@ -13,7 +13,7 @@ import { CONTENT_IMAGE_RESOLVER_SERVICE, definePlugin, isInside } from 'prunelle
 import { getAppContext } from 'prunelle/internal/server'
 import type { KnownImages } from './cache'
 import { knownImages, removeUnusedOgAndMd, runtimeStoreLimits } from './cache'
-import { SHARE_CARD_CONFIG_SERVICE } from './card'
+import { persistedCardResolver, SHARE_CARD_CONFIG_SERVICE } from './card'
 import { readImageDimensions } from './dimensions'
 import { stripImageMetadata } from './metadata'
 import {
@@ -251,7 +251,7 @@ export function images(options: ImagesPluginOptions = {}): PrunellePlugin {
       const persisted = api.getBuildData<PersistedImagesConfig>()
       const publicDir = join(api.outDir, 'public')
       const cacheDir = resolve(api.root, persisted?.cacheDirRel ?? cacheDirRel)
-      const runtimeStore = createRuntimeImageStore(...runtimeStoreLimits(persisted))
+      const runtimeStore = createRuntimeImageStore(...runtimeStoreLimits(persisted), persistedCardResolver(cacheDir))
       api.provide(RUNTIME_IMAGE_STORE_SERVICE, runtimeStore)
       registerRuntimeImageMiddleware(api, runtimeStore)
       api.onShutdown(() => {

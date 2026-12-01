@@ -20,7 +20,7 @@
 
 - `<Picture src={hero} alt="..." sizes? priority? class? pictureClass? ...imgAttrs />`: renders `<picture>` with `<source type="image/avif">`, `<source type="image/webp">`, and `<img>`.
 - `image(asset, { sizes?, priority? })`: returns `ImgSpreadProps` (`src`, `srcset`, `sizes`, `width`, `height`, `loading`, `decoding`, `fetchpriority`) for `<img {...image(hero)} alt="..." />`.
-- `shareCard({ title, subtitle?, badge?, image?, background?, color?, accent? })`: renders and caches a PNG card under `public/og/*.png` (via `rsvg-convert` or `magick`) and returns its URL (prefixed with `site` when configured).
+- `shareCard({ title, subtitle?, badge?, image?, background?, color?, accent? })`: renders and caches a PNG card under `public/og/*.png` (via `rsvg-convert` or `magick`) and returns its URL (prefixed with `site` when configured). On a page rendered per request the card is served from memory and its SVG source is kept in the cache folder (`ogsrc-*.svg`), so the URL answers after a restart; replicas not sharing that folder answer it only after rendering the page.
 - `optimizeImageFile(absPath, options?)`: synchronously optimizes a local file into `dist/public/img/`.
 - `readImageDimensions(bytes)`: `{ width, height }` from a PNG, GIF, WebP, JPEG, AVIF, BMP, ICO, TIFF or SVG header, with no process, as the image is displayed: rotated JPEG/PNG/WebP/TIFF (EXIF Orientation 5–8) and AVIF (`irot` 90°/270°) swap width and height to match their displayed orientation and encoded variants.
 

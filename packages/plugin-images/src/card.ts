@@ -7,6 +7,7 @@ import { extname, join, resolve } from 'node:path'
 import { isInside, serviceKey } from 'prunelle/config'
 import { getAppContext } from 'prunelle/internal/server'
 import { escAttr } from 'prunelle/server'
+import type { RuntimeImagePayload, RuntimeImageResolver } from './runtime'
 import {
   computeEtag,
   hasMagick,
@@ -216,6 +217,56 @@ function writePngAtomic(dstPath: string, bytes: Uint8Array): void {
   }
 }
 
+async function renderCardPayload(svg: string, cachedPng: string | undefined): Promise<RuntimeImagePayload> {
+  if (cachedPng !== undefined && existsSync(cachedPng)) {
+    const cached = await Bun.file(cachedPng).arrayBuffer().then(buf => new Uint8Array(buf), () => undefined)
+    if (cached !== undefined)
+      return { body: cached, contentType: 'image/png', etag: computeEtag(cached) }
+  }
+  const png = await rasterizeSvgToPngBytesAsync(svg)
+  if (png !== undefined)
+    return { body: png, contentType: 'image/png', etag: computeEtag(png) }
+  return { body: svg, contentType: 'image/svg+xml', etag: computeEtag(svg), fallback: true }
+}
+
+// The card's SVG is kept next to the PNG cache so `/og/<slug>-<hash>.png` still answers after a restart, when no page has rendered the card yet.
+function persistCardSource(cacheDir: string, stem: string, svg: string): void {
+  const file = join(cacheDir, `ogsrc-${stem}.svg`)
+  try {
+    if (existsSync(file))
+      return
+    mkdirSync(cacheDir, { recursive: true })
+    writePngAtomic(file, new TextEncoder().encode(svg))
+  }
+  catch {
+    // A read-only cache folder only costs the restart survival of this card.
+    return
+  }
+}
+
+const CARD_PATH = /^\/og\/([a-z0-9-]+)\.(png|svg)$/
+
+/** Resolver for `createRuntimeImageStore`: rebuilds a `/og/` card from the SVG a page persisted in `cacheDir`, so a restarted or fresh process answers it without rendering the page first. */
+export function persistedCardResolver(cacheDir: string): RuntimeImageResolver {
+  return (pathname) => {
+    const match = CARD_PATH.exec(pathname)
+    if (match === null)
+      return undefined
+    const [, stem, ext] = match
+    const source = join(cacheDir, `ogsrc-${stem}.svg`)
+    if (!existsSync(source))
+      return undefined
+    return async () => {
+      const svg = await Bun.file(source).text().catch(() => undefined)
+      if (svg === undefined)
+        return undefined
+      if (ext === 'svg')
+        return { body: svg, contentType: 'image/svg+xml', etag: computeEtag(svg) }
+      return renderCardPayload(svg, join(cacheDir, `og-${stem}.png`))
+    }
+  }
+}
+
 /** Generate an OG social share card (async PNG via rsvg-convert/magick when available, SVG fallback) and return its public URL. */
 export function shareCard(input: ShareCardInput, overrides?: ShareCardDefaults): string {
   const cfg = { ...getCardConfig(), ...overrides }
@@ -236,21 +287,15 @@ export function shareCard(input: ShareCardInput, overrides?: ShareCardDefaults):
       const urlPath = `/og/${fileName}`
       const cacheDir = cfg.cacheDir !== undefined ? resolve(cfg.cacheDir) : undefined
       const cachedPng = cacheDir !== undefined ? join(cacheDir, `og-${fileName}`) : undefined
-      runtimeStore.setLazy(urlPath, async () => {
-        if (cachedPng !== undefined && existsSync(cachedPng)) {
-          const cached = await Bun.file(cachedPng).arrayBuffer().then(buf => new Uint8Array(buf), () => undefined)
-          if (cached !== undefined)
-            return { body: cached, contentType: 'image/png', etag: computeEtag(cached) }
-        }
-        const png = await rasterizeSvgToPngBytesAsync(svg)
-        if (png !== undefined)
-          return { body: png, contentType: 'image/png', etag: computeEtag(png) }
-        return { body: svg, contentType: 'image/svg+xml', etag: computeEtag(svg), fallback: true }
-      })
+      if (cacheDir !== undefined)
+        persistCardSource(cacheDir, `${slug}-${hash}`, svg)
+      runtimeStore.setLazy(urlPath, () => renderCardPayload(svg, cachedPng))
       return `${site}${urlPath}`
     }
     const svgFile = `${slug}-${hash}.svg`
     const urlPath = `/og/${svgFile}`
+    if (cfg.cacheDir !== undefined)
+      persistCardSource(resolve(cfg.cacheDir), `${slug}-${hash}`, svg)
     runtimeStore.setStatic(urlPath, svg, 'image/svg+xml')
     return `${site}${urlPath}`
   }

@@ -61,7 +61,10 @@ function etagMatchesHeader(ifNoneMatch: string | null, etag: string): boolean {
   return trimmed.split(',').some(part => strip(part.trim()) === target)
 }
 
-export function createRuntimeImageStore(maxOgEntries = MIN_OG_ENTRIES, maxImgEntries = MIN_IMG_ENTRIES): RuntimeImageStore {
+/** Rebuilds the loader of a path no page registered in this process (after a restart, or on another replica), or returns undefined for a path it does not know. */
+export type RuntimeImageResolver = (pathname: string) => (() => Promise<RuntimeImagePayload | undefined>) | undefined
+
+export function createRuntimeImageStore(maxOgEntries = MIN_OG_ENTRIES, maxImgEntries = MIN_IMG_ENTRIES, resolveMissing?: RuntimeImageResolver): RuntimeImageStore {
   // `/og/` share cards and `/img/` variants each sit in their own LRU, so flooding unique `/og/` URLs can never evict live `/img/` entries to 404.
   const ogEntries = new Map<string, LazyEntry>()
   const imgEntries = new Map<string, LazyEntry>()
@@ -98,9 +101,14 @@ export function createRuntimeImageStore(maxOgEntries = MIN_OG_ENTRIES, maxImgEnt
     },
     async serve(pathname, request) {
       const { map } = bucketFor(pathname)
-      const entry = map.get(pathname)
-      if (entry === undefined)
-        return undefined
+      let entry = map.get(pathname)
+      if (entry === undefined) {
+        const load = resolveMissing?.(pathname)
+        if (load === undefined)
+          return undefined
+        entry = { load }
+        put(pathname, entry)
+      }
       // Refresh LRU position
       map.delete(pathname)
       map.set(pathname, entry)
