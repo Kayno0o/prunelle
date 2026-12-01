@@ -430,7 +430,7 @@ describe('Milestone 4: prunelle new scaffolder & prunelle check validator', () =
         expect(checked.warnings.slice(3)).toEqual([
           'prunelle.config.ts:1:1: warning: @prunellejs/auth: no `secret`, so TOTP seeds are encrypted, and the two-factor, passkey and OAuth cookies signed, with a key made at each start, and after a restart no one with two-factor sign-in can sign in: set `AUTH_SECRET` to 32 random bytes or more (`openssl rand -base64 32`), or pass `secret` to `createAuth()`. (a production start refuses until it is set)',
           'prunelle.config.ts:1:1: warning: @prunellejs/mail: no transport, so every send() throws: set `MAIL_URL` or `RESEND_API_KEY`, or pass `transport` to `createMailer()` (`optional: true` drops mail instead). (a production start refuses until it is set)',
-          'prunelle.config.ts:1:1: warning: @prunellejs/mail: no sender, so mail goes out from noreply@localhost: set `MAIL_FROM`, or pass `from` to `createMailer()`. (a production start refuses until it is set)',
+          'prunelle.config.ts:1:1: warning: @prunellejs/mail: no sender, so mail goes out from noreply@<your site host> (noreply@localhost with no `site`): set `MAIL_FROM`, or pass `from` to `createMailer()`. (a production start refuses until it is set)',
         ])
       }
       if (template === 'blog')
