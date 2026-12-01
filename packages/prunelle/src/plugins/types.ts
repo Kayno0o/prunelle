@@ -240,7 +240,7 @@ export interface ServerRuntimeConfig {
   assetPrefix?: string | undefined
   security?: SecurityHeadersOptions | false | undefined
   trustedOrigins?: string[] | undefined
-  trustProxy?: TrustProxy | undefined
+  trustProxy?: boolean | number | undefined
   maxRequestBodySize?: number | undefined
   /** How plain page changes feel without client JS: view transitions between pages, Speculation Rules prefetch on hover, opt-in prerender. */
   navigation?: NavigationConfig | undefined

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { externalRedirectWarnings, securityConfigWarnings } from '../src/cli/check-security'
+import { externalRedirectWarnings, proxyWithoutSiteWarnings, securityConfigWarnings } from '../src/cli/check-security'
 import { createRequestConsent, normalizeConsentConfig, parseConsentCookie } from '../src/server/consent'
 import { verifyOrigin } from '../src/server/security'
 import { renderConsentBanner } from '../src/ssr/consent-banner'
@@ -39,6 +39,16 @@ describe('#303 check-security', () => {
     expect(warnings).toHaveLength(1)
     expect(warnings[0]).toContain('[security/unsafe-inline]')
     expect(warnings[0]).toContain('script-src')
+  })
+
+  test('warns when trustProxy is on without site, which leaves X-Forwarded-Host unchecked (#319)', () => {
+    const [warning, ...rest] = proxyWithoutSiteWarnings(true, undefined)
+    expect(rest).toEqual([])
+    expect(warning).toContain('[security/proxy-no-site]')
+    expect(warning).toContain('site: \'https://')
+    expect(proxyWithoutSiteWarnings(2, 'https://app.example')).toEqual([])
+    expect(proxyWithoutSiteWarnings(false, undefined)).toEqual([])
+    expect(proxyWithoutSiteWarnings(true, undefined, { ignore: ['security/proxy-no-site'] })).toEqual([])
   })
 })
 

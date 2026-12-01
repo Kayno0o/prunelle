@@ -45,7 +45,7 @@ import { createRouteCache } from './route-cache'
 import { compileRouteTable, createCompiledRouteRenderer, routeMethodHandler } from './route-table'
 import { actionRoutePrefix, createAncestorMiddlewareLookup, inferRoutesServerPrefix, methodNotAllowed } from './routing'
 import { isPlainRead, isRead, serveHandlers } from './serve-handlers'
-import { buildSecurityHeaderEntries, isLoopbackHost, logOriginHint, resolveHstsValue, verifyOrigin } from './security'
+import { buildSecurityHeaderEntries, isLoopbackHost, logOriginHint, resolveHstsValue, resolveTrustProxy, verifyOrigin } from './security'
 import { createStreamTracker } from './stream'
 
 /**
@@ -328,7 +328,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
   const site = config.site?.replace(/\/$/, '') || undefined
   const trustedOriginsList = config.trustedOrigins ?? []
   const trustedOrigins = trustedOriginsList.length > 0 ? new Set(trustedOriginsList) : undefined
-  const trustProxy = config.trustProxy ?? false
+  const trustProxy = resolveTrustProxy(config.trustProxy ?? false, site, trustedOriginsList)
   const consent = normalizeConsentConfig(config.consent)
   const maxRequestBodySize = config.maxRequestBodySize ?? DEFAULT_MAX_REQUEST_BODY_SIZE
   const streamTimeout = config.streamTimeout ?? DEFAULT_STREAM_TIMEOUT

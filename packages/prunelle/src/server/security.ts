@@ -324,10 +324,33 @@ export interface SecurityHeadersOptions {
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 
-/** How many reverse proxies sit in front of the app: `true` is one, a number is that many, `false` trusts no forwarded header. */
-export type TrustProxy = boolean | number
+/** How many reverse proxies sit in front of the app: `true` is one, a number is that many, `false` trusts no forwarded header. The server hands plugins a `ProxyTrust` once `site` is known. */
+export type TrustProxy = boolean | number | ProxyTrust
 
-function proxyHops(trustProxy: TrustProxy): number {
+/** `trustProxy` as the server resolves it with `site`: the trusted hops, and the only hosts an `X-Forwarded-Host` may name, since a proxy that sets `Host` alone passes the client's one through. */
+export interface ProxyTrust {
+  readonly hops: number
+  readonly hosts: ReadonlySet<string>
+}
+
+/** `trustProxy` bound to the hosts of `site` and `trustedOrigins`; unchanged with no proxy or no `site`, as then any forwarded host is the proxy's word. */
+export function resolveTrustProxy(trustProxy: TrustProxy, site: string | undefined, trustedOrigins: Iterable<string> = []): TrustProxy {
+  const hops = proxyHops(trustProxy)
+  const siteHost = site === undefined ? undefined : URL.parse(site)?.host
+  if (hops === 0 || !siteHost)
+    return trustProxy
+  const hosts = new Set([siteHost])
+  for (const origin of trustedOrigins) {
+    const host = URL.parse(origin)?.host
+    if (host)
+      hosts.add(host)
+  }
+  return { hops, hosts }
+}
+
+export function proxyHops(trustProxy: TrustProxy): number {
+  if (typeof trustProxy === 'object')
+    return trustProxy.hops
   if (trustProxy === true)
     return 1
   if (trustProxy === false || !Number.isFinite(trustProxy))
@@ -370,16 +393,17 @@ function forwardedOrigin(request: Request, trustProxy: TrustProxy, requestUrl?: 
   const proto = forwardedValue(request, 'x-forwarded-proto', trustProxy)?.toLowerCase()
   if (proto !== 'http' && proto !== 'https')
     return undefined
-  const host = forwardedValue(request, 'x-forwarded-host', trustProxy) || request.headers.get('host')?.trim() || (requestUrl ?? new URL(request.url)).host
+  const forwarded = originOf(proto, forwardedValue(request, 'x-forwarded-host', trustProxy))
+  if (forwarded !== undefined && (typeof trustProxy !== 'object' || trustProxy.hosts.has(new URL(forwarded).host)))
+    return forwarded
+  return originOf(proto, request.headers.get('host')?.trim() || (requestUrl ?? new URL(request.url)).host)
+}
+
+function originOf(proto: string, host: string | undefined): string | undefined {
   if (!host)
     return undefined
-  try {
-    const origin = new URL(`${proto}://${host}`).origin
-    return origin === 'null' ? undefined : origin
-  }
-  catch {
-    return undefined
-  }
+  const origin = URL.parse(`${proto}://${host}`)?.origin
+  return origin === undefined || origin === 'null' ? undefined : origin
 }
 
 /** Returns true when the request arrived over HTTPS (directly, or via X-Forwarded-Proto when `trustProxy` is true). */

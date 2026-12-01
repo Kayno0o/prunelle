@@ -24,7 +24,7 @@ import { normalizeConsentConfig } from '../server/consent'
 import { checkAppForms } from './check-forms'
 import { unresolvedImport } from './check-imports'
 import { checkAppLinks } from './check-links'
-import { csrfOffWarnings, externalRedirectWarnings, publicDotfileWarnings, securityConfigWarnings } from './check-security'
+import { csrfOffWarnings, externalRedirectWarnings, proxyWithoutSiteWarnings, publicDotfileWarnings, securityConfigWarnings } from './check-security'
 
 /** Whether `prunelle check` typechecked the app, with which tool, or why it did not. */
 export type TypecheckRun = { ran: true, tool: string } | { ran: false, reason: string }
@@ -394,6 +394,7 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
 
   warnings.push(...publicDotfileWarnings(publicDir, root))
   warnings.push(...securityConfigWarnings(loadedConfig.security))
+  warnings.push(...proxyWithoutSiteWarnings(loadedConfig.trustProxy, site, compliance))
   warnings.push(...csrfOffWarnings(routeFiles, file => sourceOf(file, sources), (file, offset) => locOf(root, file, sources, offset), compliance))
   warnings.push(...externalRedirectWarnings(files, file => sourceOf(file, sources), (file, offset) => locOf(root, file, sources, offset)))
 

@@ -42,6 +42,7 @@ export type ComplianceRule =
   | 'rgaa/document-lang'
   | 'rgaa/accessibility-statement'
   | 'security/csrf-off'
+  | 'security/proxy-no-site'
   | FormWarningRule
 
 /** The warnings of the form-vs-action check (`cli/check-forms.ts`), silenced like the compliance rules. */
@@ -71,6 +72,7 @@ const COMPLIANCE_RULES = new Set<ComplianceRule>([
   'rgaa/document-lang',
   'rgaa/accessibility-statement',
   'security/csrf-off',
+  'security/proxy-no-site',
   'action/unguarded-public-form',
   'form/invalid-option',
   'form/schema-unsupported',

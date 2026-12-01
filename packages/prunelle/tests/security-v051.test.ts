@@ -707,6 +707,31 @@ describe('a cross-site unsafe request is refused before any middleware (#319)', 
     }
   })
 
+  it('behind a proxy, trusts an X-Forwarded-Host only when it names the site or a trusted origin', async () => {
+    const app = await testApp({
+      root: appWith({ ...files, 'src/routes/go.ts': 'import type { RequestContext } from \'prunelle\'\nexport function GET(ctx: RequestContext) { return ctx.redirect(ctx.url.searchParams.get(\'to\') ?? \'/\') }\n' }),
+      trustProxy: true,
+      site: 'https://app.example',
+      trustedOrigins: ['https://admin.example'],
+    })
+    try {
+      const fromProxy = (host: string, forwardedHost?: string) => ({ 'host': host, 'x-forwarded-proto': 'https', ...(forwardedHost === undefined ? {} : { 'x-forwarded-host': forwardedHost }) })
+      const post = async (origin: string, headers: Record<string, string>) => (await app.fetch('/', { method: 'POST', headers: { ...headers, origin } })).status
+      expect(await post('https://evil.example', fromProxy('app.example', 'evil.example'))).toBe(403)
+      expect(await post('https://app.example', fromProxy('app.example', 'evil.example'))).toBe(200)
+      expect(await post('https://app.example', fromProxy('internal:3000', 'app.example'))).toBe(200)
+      expect(await post('https://admin.example', fromProxy('internal:3000', 'admin.example'))).toBe(200)
+      expect(await post('https://app.example', fromProxy('app.example'))).toBe(200)
+
+      const redirect = await app.fetch('/go?to=https://evil.example/x', { headers: fromProxy('app.example', 'evil.example') })
+      expect(redirect.status).toBe(500)
+      expect((await app.fetch('/go?to=https://app.example/x', { headers: fromProxy('app.example', 'evil.example') })).status).toBe(302)
+    }
+    finally {
+      await app.app.dispose?.()
+    }
+  })
+
   it('checks a cookie-bearing request with neither Origin nor Sec-Fetch-Site against its Referer, and refuses it with none', async () => {
     const app = await testApp({ root: appWith(files) })
     try {

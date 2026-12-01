@@ -2,6 +2,7 @@
 
 import type { Middleware, RequestContext } from './http'
 import type { TrustProxy } from './security'
+import { proxyHops } from './security'
 
 export type HealthCheckResult = boolean | void | { ok: boolean, message?: string | undefined }
 export type HealthCheckFn = () => HealthCheckResult | Promise<HealthCheckResult>
@@ -55,8 +56,7 @@ export function isSafeRequestId(id: string): boolean {
   return true
 }
 
-const trustsProxyHeader = (trustProxy: TrustProxy): boolean =>
-  trustProxy === true || (typeof trustProxy === 'number' && trustProxy > 0)
+const trustsProxyHeader = (trustProxy: TrustProxy): boolean => proxyHops(trustProxy) > 0
 
 /** Fast per-server request ID resolver: 8-char random boot prefix + base36 counter (zero `randomUUID` / regex per request). */
 export function createRequestIdResolver(trustProxy: TrustProxy): RequestIdResolver {
