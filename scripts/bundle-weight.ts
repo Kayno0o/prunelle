@@ -2,7 +2,7 @@
 
 import { existsSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import type { PrunellePlugin } from 'prunelle'
+import type { PrunellePlugin } from 'prunelle/config'
 import { analyzeBundleWeights, build } from 'prunelle/build'
 import { fail, parse, runMain } from '@kaynooo/cli-kit'
 import { regions, spa } from '../packages/plugin-spa/src/index'

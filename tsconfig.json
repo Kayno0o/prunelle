@@ -61,6 +61,7 @@
     "packages/*/src",
     "packages/*/tests",
     "bench-app",
+    "scripts",
     "examples/*/src",
     "examples/*/prunelle.config.ts",
     "packages/prunelle/templates/*/src",
