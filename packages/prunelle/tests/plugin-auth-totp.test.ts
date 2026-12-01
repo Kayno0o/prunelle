@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from 'bun:test'
+import { afterAll, describe, expect, spyOn, test } from 'bun:test'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -542,6 +542,55 @@ test('a recovery code cannot be checked against a leaked record without the app 
     expect(await auth.verifyTotp(user.id, 'abcd-2345')).toEqual({ valid: true, method: 'recovery' })
   }
   finally {
+    auth.dispose()
+  }
+})
+
+test('adding or removing a factor needs a fresh sign-in and signs out the other sessions; recovery codes regenerate over HTTP (#313)', async () => {
+  const appDir = join(TMP, 'fresh-factor-313')
+  mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
+  writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+  const auth = createAuth({ secret: 'fresh-factor-313-secret-at-least-32-bytes!', requireEmailVerification: false, rateLimit: false })
+  const app = await testApp({ root: appDir, plugins: [auth] })
+  const realNow = Date.now()
+  try {
+    const alice = await auth.createUser({ email: 'alice@example.com', password: 'strong-password-alice-123', emailVerified: true })
+    const signIn = async () => {
+      const cookie = extractCookie(await app.post('/auth/signin', { email: 'alice@example.com', password: 'strong-password-alice-123' }), 'pru_session')!
+      app.clearCookies()
+      return cookie
+    }
+    const here = await signIn()
+    const elsewhere = await signIn()
+    const post = (path: string, cookie: string, body: Record<string, unknown> = {}) => app.fetch(path, { method: 'POST', headers: { cookie, 'accept': 'application/json', 'content-type': 'application/json', 'origin': 'http://localhost' }, body: JSON.stringify(body) })
+
+    const { secret } = await (await post('/auth/totp/setup', here)).json() as { secret: string }
+    const confirmed = await post('/auth/totp/confirm', here, { code: generateTotpCode(secret) })
+    expect(confirmed.status).toBe(200)
+    const { recoveryCodes } = await confirmed.json() as { recoveryCodes: string[] }
+    const current = extractCookie(confirmed, 'pru_session')!
+    expect((await post('/auth/totp/setup', elsewhere)).status).toBe(401)
+
+    const stale = spyOn(Date, 'now').mockReturnValue(realNow + 11 * 60_000)
+    try {
+      for (const path of ['/auth/totp/disable', '/auth/totp/recovery-codes', '/auth/passkeys/register/options', '/auth/passkeys/delete']) {
+        const res = await post(path, current, { code: recoveryCodes[0], credentialId: 'x' })
+        expect([path, res.status, (await res.json() as { code?: string }).code]).toEqual([path, 403, 'reauth-required'])
+      }
+    }
+    finally {
+      stale.mockRestore()
+    }
+
+    const regenerated = await post('/auth/totp/recovery-codes', current)
+    expect(regenerated.status).toBe(200)
+    const fresh = (await regenerated.json() as { recoveryCodes: string[] }).recoveryCodes
+    expect(fresh).toHaveLength(recoveryCodes.length)
+    expect(fresh).not.toContain(recoveryCodes[0])
+    expect((await auth.verifyTotp(alice.id, recoveryCodes[0]!)).valid).toBe(false)
+  }
+  finally {
+    await app.dispose()
     auth.dispose()
   }
 })

@@ -67,7 +67,7 @@ export default defineConfig({
 | `POST /auth/me/delete` | Deletes the signed-in account through `auth.deleteUser()` and signs out, with the same 10-minute rule. Refuses `409` while the user is the last owner of an organization with other members; organizations they alone belong to go with the account. |
 | `POST /auth/magic-link` & `GET` / `POST /auth/magic-link/verify` | One-time email login via `@prunellejs/mail` using the same scanner-safe two-step `GET` → `POST` flow. The first link sign-in verifies the address and clears any prior unverified password, sessions, and provider links. |
 | `GET /auth/oauth/:provider` & callback | OAuth 2.0 + PKCE (`S256`) with HMAC-signed state (`github`, `discord`, `google`, or custom `oauthProvider`), rate limited. |
-| `POST /auth/totp/{setup,confirm,disable}` & `GET`/`POST /auth/totp/verify` | Zero-JS HTML form and JSON flows for TOTP 2FA enrollment, 10 single-use recovery codes, verification, and disablement. |
+| `POST /auth/totp/{setup,confirm,disable,recovery-codes}` & `GET`/`POST /auth/totp/verify` | Zero-JS HTML form and JSON flows for TOTP 2FA enrollment, 10 single-use recovery codes, verification, and disablement. |
 | `POST /auth/passkeys/{register,login,2fa}/{options,verify}`, `GET /auth/passkeys`, `POST /auth/passkeys/delete` | WebAuthn L2 passkey registration, passwordless sign-in, 2FA verification, listing, and deletion. |
 | `POST /auth/orgs`, `/auth/orgs/invite`, `GET`/`POST /auth/orgs/invite/accept`, `/auth/orgs/member/{role,remove}` | Organization creation, email invitations, membership role management, and self-leave / removal. |
 
@@ -103,6 +103,8 @@ TOTP works end-to-end with plain HTML forms (**0 B of JavaScript**) or JSON API 
   - `POST /auth/totp/confirm` (authenticated, `code`) verifies the first 6-digit code, activates TOTP, and returns 10 single-use recovery codes (`XXXX-XXXX`).
   - `GET /auth/totp/verify` renders a zero-JS verification form; `POST /auth/totp/verify` accepts either a 6-digit TOTP code or a recovery code, clears the pending 2FA cookie, and opens the session.
   - `POST /auth/totp/disable` (authenticated, `code`) requires a valid TOTP or recovery code, disables TOTP, and removes stored recovery codes.
+  - `POST /auth/totp/recovery-codes` (authenticated, TOTP enabled) returns 10 new recovery codes; the earlier ones stop working.
+  - These routes, and passkey registration and deletion, need a sign-in from the last 10 minutes (`FRESH_SIGNIN_MS`), as exporting or deleting the account does: a stale session gets `403` `{ code: 'reauth-required' }`, or a form goes back to its page with `?error=account.reauth-required`. Adding or removing a TOTP or a passkey signs out every other session of the user, in case one is an attacker's, and the current one carries on under a new cookie.
 - **Programmatic API**: `auth.setupTotp(userId, opts?)`, `auth.confirmTotp(userId, code)`, `auth.verifyTotp(userId, code)`, `auth.disableTotp(userId, code)`, and `auth.regenerateRecoveryCodes(userId)` (plus pure helpers `generateTotpSecret`, `generateTotpCode`, and `buildOtpauthUrl`).
 
 ## Passkeys / WebAuthn

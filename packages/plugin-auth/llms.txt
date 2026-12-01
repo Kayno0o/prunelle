@@ -44,6 +44,8 @@
   - `POST /auth/totp/confirm` (authenticated, `code`) → enables TOTP and returns 10 single-use recovery codes (`XXXX-XXXX`).
   - `GET /auth/totp/verify` & `POST /auth/totp/verify` (pending 2FA cookie, `code` = 6-digit TOTP or recovery code) → clears pending cookie and opens session.
   - `POST /auth/totp/disable` (authenticated, `code` = TOTP or recovery code) → disables TOTP and deletes recovery codes.
+  - `POST /auth/totp/recovery-codes` (authenticated, TOTP enabled) → 10 new recovery codes, the earlier ones no longer working.
+  - Setup, confirm, disable and recovery codes, like passkey registration and deletion, need a sign-in from the last 10 minutes (`FRESH_SIGNIN_MS`), else `403` `{ code: 'reauth-required' }`; adding or removing a factor signs out the user's other sessions and renews this one's cookie.
 - Passkeys (WebAuthn L2, passwordless sign-in & 2FA):
   - `POST /auth/passkeys/register/options` & `POST /auth/passkeys/register/verify` (authenticated).
   - `POST /auth/passkeys/login/options` & `POST /auth/passkeys/login/verify` (public, discoverable or with optional `email` hint; an email with no passkey, or unknown, gets a decoy credential id stable per email, so the answer never tells whether the account exists or has passkeys).

@@ -8,6 +8,7 @@ import type { SessionManager } from './session'
 import type { AuthStore, AuthUser } from './store'
 import type { TotpManager } from './totp'
 import { safeRedirect, wantsJson } from 'prunelle/server'
+import { freshSignin, keepOnlyThisSession } from './account'
 import { readFormMessage } from './form-messages'
 import { escapeHtml, fail, respondAuthError } from './http'
 import { toPublicUser } from './store'
@@ -31,9 +32,9 @@ export function registerTotpRoutes<TUser extends AuthUser = AuthUser>(deps: Totp
   const { authRoute, store, sessions, totp, basePath, defaultRedirect, messages } = deps
 
   authRoute('POST', '/totp/setup', { limit: 'totp-setup', readBody: true }, async (ctx, body) => {
-    const resolved = await sessions.resolve(ctx)
-    if (!resolved)
-      return fail(ctx, 401, 'Authentication required')
+    const resolved = await freshSignin(ctx, sessions)
+    if (resolved instanceof Response)
+      return resolved
 
     try {
       const setup = await totp.setupTotp(resolved.user.id, body.issuer ? { issuer: body.issuer } : undefined)
@@ -54,9 +55,9 @@ export function registerTotpRoutes<TUser extends AuthUser = AuthUser>(deps: Totp
   })
 
   authRoute('POST', '/totp/confirm', { limit: 'totp-confirm', readBody: true }, async (ctx, body) => {
-    const resolved = await sessions.resolve(ctx)
-    if (!resolved)
-      return fail(ctx, 401, 'Authentication required')
+    const resolved = await freshSignin(ctx, sessions)
+    if (resolved instanceof Response)
+      return resolved
 
     const code = (body.code ?? '').trim()
     if (!code)
@@ -64,6 +65,7 @@ export function registerTotpRoutes<TUser extends AuthUser = AuthUser>(deps: Totp
 
     try {
       const result = await totp.confirmTotp(resolved.user.id, code)
+      await keepOnlyThisSession(ctx, sessions, store, resolved.user.id)
       if (wantsJson(ctx.request))
         return ctx.json({ ok: true, enabled: true, recoveryCodes: result.recoveryCodes }, { status: 200 })
       if (body.redirect || body.next)
@@ -125,9 +127,9 @@ export function registerTotpRoutes<TUser extends AuthUser = AuthUser>(deps: Totp
   })
 
   authRoute('POST', '/totp/disable', { limit: 'totp-disable', readBody: true }, async (ctx, body) => {
-    const resolved = await sessions.resolve(ctx)
-    if (!resolved)
-      return fail(ctx, 401, 'Authentication required')
+    const resolved = await freshSignin(ctx, sessions)
+    if (resolved instanceof Response)
+      return resolved
 
     const code = (body.code ?? '').trim()
     if (!code)
@@ -136,9 +138,27 @@ export function registerTotpRoutes<TUser extends AuthUser = AuthUser>(deps: Totp
     const disabled = await totp.disableTotp(resolved.user.id, code)
     if (!disabled)
       return fail(ctx, 401, 'Invalid verification code')
+    await keepOnlyThisSession(ctx, sessions, store, resolved.user.id)
 
     if (wantsJson(ctx.request))
       return ctx.json({ ok: true, enabled: false }, { status: 200 })
     return ctx.redirect(safeRedirect(body.redirect ?? body.next, defaultRedirect), 303)
+  })
+
+  authRoute('POST', '/totp/recovery-codes', { limit: 'totp-recovery-codes', readBody: true }, async (ctx) => {
+    const resolved = await freshSignin(ctx, sessions)
+    if (resolved instanceof Response)
+      return resolved
+    if (!(await totp.getTwoFactorMethods(resolved.user.id)).includes('totp'))
+      return fail(ctx, 400, 'Two-factor authentication is not enabled')
+
+    const recoveryCodes = await totp.regenerateRecoveryCodes(resolved.user.id)
+    if (wantsJson(ctx.request))
+      return ctx.json({ ok: true, recoveryCodes }, { status: 200 })
+    const list = recoveryCodes.map(c => `<li><code>${escapeHtml(c)}</code></li>`).join('')
+    return renderHtmlPage(
+      'New recovery codes',
+      `<h1>New recovery codes</h1><p>Your earlier recovery codes no longer work. Save these single-use codes in a safe place:</p><ul>${list}</ul>`,
+    )
   })
 }

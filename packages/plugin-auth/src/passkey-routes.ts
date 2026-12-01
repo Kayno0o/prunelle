@@ -7,6 +7,7 @@ import type { SessionManager } from './session'
 import type { AuthStore, AuthUser } from './store'
 import type { TotpManager } from './totp'
 import { safeRedirect, wantsJson } from 'prunelle/server'
+import { freshSignin, keepOnlyThisSession } from './account'
 import { fail, parseJsonBody } from './http'
 import { toPublicUser } from './store'
 import { respondTwoFactorChallenge } from './totp'
@@ -72,9 +73,9 @@ export function registerPasskeyRoutes<TUser extends AuthUser = AuthUser>(deps: P
   const { authRoute, store, sessions, passkeys, totp, twoFactorRedirect, defaultRedirect, requireEmailVerification } = deps
 
   authRoute('POST', '/passkeys/register/options', { limit: 'passkey-reg' }, async (ctx) => {
-    const resolved = await sessions.resolve(ctx)
-    if (!resolved)
-      return fail(ctx, 401, 'Authentication required')
+    const resolved = await freshSignin(ctx, sessions)
+    if (resolved instanceof Response)
+      return resolved
     try {
       const options = await passkeys.createRegisterOptions(ctx, resolved.user)
       return ctx.json({ ok: true, options }, { status: 200 })
@@ -85,9 +86,9 @@ export function registerPasskeyRoutes<TUser extends AuthUser = AuthUser>(deps: P
   })
 
   authRoute('POST', '/passkeys/register/verify', { limit: 'passkey-reg' }, async (ctx) => {
-    const resolved = await sessions.resolve(ctx)
-    if (!resolved)
-      return fail(ctx, 401, 'Authentication required')
+    const resolved = await freshSignin(ctx, sessions)
+    if (resolved instanceof Response)
+      return resolved
     const raw = await parseJsonBody(ctx)
     if (raw instanceof Response)
       return raw
@@ -96,6 +97,7 @@ export function registerPasskeyRoutes<TUser extends AuthUser = AuthUser>(deps: P
       return fail(ctx, 400, 'Invalid passkey registration payload')
     try {
       const passkey = await passkeys.verifyRegistration(ctx, resolved.user.id, input)
+      await keepOnlyThisSession(ctx, sessions, store, resolved.user.id)
       return ctx.json({ ok: true, passkey }, { status: 201 })
     }
     catch (err) {
@@ -204,15 +206,16 @@ export function registerPasskeyRoutes<TUser extends AuthUser = AuthUser>(deps: P
   })
 
   authRoute('POST', '/passkeys/delete', { limit: 'passkey-del', readBody: true }, async (ctx, body) => {
-    const resolved = await sessions.resolve(ctx)
-    if (!resolved)
-      return fail(ctx, 401, 'Authentication required')
+    const resolved = await freshSignin(ctx, sessions)
+    if (resolved instanceof Response)
+      return resolved
     const credentialId = (body.id ?? body.credentialId ?? '').trim()
     if (!credentialId)
       return fail(ctx, 400, 'Passkey id is required')
     const deleted = await passkeys.deletePasskey(resolved.user.id, credentialId)
     if (!deleted)
       return fail(ctx, 404, 'Passkey not found')
+    await keepOnlyThisSession(ctx, sessions, store, resolved.user.id)
     if (wantsJson(ctx.request))
       return ctx.json({ ok: true }, { status: 200 })
     return ctx.redirect(safeRedirect(body.redirect ?? body.next, defaultRedirect), 303)

@@ -888,7 +888,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
         const staleExport = await app.get('/auth/me/export', fromDashboard)
         expect(staleExport.status).toBe(303)
         expect(staleExport.headers.get('location')).toBe('/dashboard?error=account.reauth-required')
-        expect(messageAt(staleExport)?.text).toBe('Sign in again to confirm it is you: exporting or deleting an account needs a sign-in from the last 10 minutes')
+        expect(messageAt(staleExport)?.text).toBe('Sign in again to confirm it is you: exporting or deleting an account, or changing how you sign in, needs a sign-in from the last 10 minutes')
         const staleDelete = await app.submit('/auth/me/delete', { confirm: 'on' }, fromDashboard)
         expect(staleDelete.headers.get('location')).toBe('/dashboard?error=account.reauth-required')
         expect((await auth.listOrgMembers(shared.id)).map(m => m.userId).sort()).toEqual([bob.id, user.id].sort())

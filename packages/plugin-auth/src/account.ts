@@ -53,7 +53,7 @@ interface AccountRoutesDeps<TUser extends AuthUser> {
   clearPendingCookie: (ctx: RequestContext) => void
 }
 
-export const REAUTH_REQUIRED = 'Sign in again to confirm it is you: exporting or deleting an account needs a sign-in from the last 10 minutes'
+export const REAUTH_REQUIRED = 'Sign in again to confirm it is you: exporting or deleting an account, or changing how you sign in, needs a sign-in from the last 10 minutes'
 
 // A form or a link from a page goes back to it with the refusal's code, which `auth.formMessage(url)` reads; a JSON caller gets `json`.
 function refuse(ctx: RequestContext, code: 'account.reauth-required' | 'account.last-owner', json: () => Response): Response {
@@ -61,13 +61,20 @@ function refuse(ctx: RequestContext, code: 'account.reauth-required' | 'account.
   return back === undefined ? json() : ctx.redirect(back, 303)
 }
 
-async function freshSignin<TUser extends AuthUser>(ctx: RequestContext, sessions: SessionManager<TUser>): Promise<{ user: PublicUser<TUser>, session: AuthSession } | Response> {
+/** The signed-in user when the session opened in the last `FRESH_SIGNIN_MS`; else the refusal, `401` signed out and `403` `reauth-required` on a stale session. */
+export async function freshSignin<TUser extends AuthUser>(ctx: RequestContext, sessions: SessionManager<TUser>): Promise<{ user: PublicUser<TUser>, session: AuthSession } | Response> {
   const resolved = await sessions.resolve(ctx)
   if (!resolved)
     return fail(ctx, 401, 'Authentication required')
   if (Date.now() - resolved.session.createdAt > FRESH_SIGNIN_MS)
     return refuse(ctx, 'account.reauth-required', () => ctx.json({ ok: false, error: REAUTH_REQUIRED, code: 'reauth-required' }, { status: 403 }))
   return resolved
+}
+
+/** After a sign-in factor is added or removed: every other session of the user ends, as one may be the attacker's, and this one carries on under a new cookie. */
+export async function keepOnlyThisSession<TUser extends AuthUser>(ctx: RequestContext, sessions: SessionManager<TUser>, store: AuthStore<TUser>, userId: string): Promise<void> {
+  await sessions.observeAsync(store.deleteUserSessions(userId))
+  await sessions.createSessionForUser(userId, ctx)
 }
 
 export function registerAccountRoutes<TUser extends AuthUser>({ authRoute, sessions, account, clearPendingCookie }: AccountRoutesDeps<TUser>): void {

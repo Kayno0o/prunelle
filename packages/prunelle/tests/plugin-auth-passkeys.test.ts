@@ -220,7 +220,7 @@ describe('@prunellejs/auth — Passkeys (WebAuthn L2) (#16)', () => {
 
         app.clearCookies()
         const signInRes = await app.post('/auth/signin', { email: 'alice@example.com', password: 'strong-password-alice-123' })
-        const aliceSession = extractCookie(signInRes, 'pru_session')!
+        let aliceSession = extractCookie(signInRes, 'pru_session')!
         app.clearCookies()
         const bobSignIn = await app.post('/auth/signin', { email: 'bob@example.com', password: 'strong-password-bob-123' })
         const bobSession = extractCookie(bobSignIn, 'pru_session')!
@@ -276,6 +276,10 @@ describe('@prunellejs/auth — Passkeys (WebAuthn L2) (#16)', () => {
           body: JSON.stringify({ ...validReg, name: 'Test Touch ID' }),
         })
         expect(regVerifyRes.status).toBe(201)
+        // A new passkey ends every other session, the one it was added from carrying on under a new cookie (#313)
+        const preRegistrationSession = aliceSession
+        aliceSession = extractCookie(regVerifyRes, 'pru_session')!
+        expect((await app.fetch('/auth/passkeys', { headers: { cookie: preRegistrationSession } })).status).toBe(401)
         const regVerifyJson = await regVerifyRes.json() as { ok: boolean, passkey: { id: string, name: string } }
         expect(regVerifyJson.passkey.id).toBe(authenticator.credentialId)
         expect(regVerifyJson.passkey.name).toBe('Test Touch ID')
