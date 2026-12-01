@@ -163,6 +163,11 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
       { total: 10 },
     )).toBe('id\ttitle\tbody\n1\talpha row\t\n2\tbeta line\thi\n--- 2/10')
 
+    // Rows typed by an interface, which has no index signature, are accepted (#318).
+    interface Item { id: number, title: string }
+    const items: Item[] = [{ id: 3, title: 'gamma' }]
+    expect(formatTable(items, ['title'])).toBe('title\ngamma')
+
     const longText = 'x'.repeat(300)
     const truncated = truncateOutput(longText, 120)
     expect(truncated.length).toBeLessThanOrEqual(120)

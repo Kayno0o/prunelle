@@ -119,7 +119,7 @@ function escapeTsvCell(value: unknown): string {
 }
 
 /** Renders tabular records as compact TSV (typically 50–65% fewer tokens than JSON object arrays). */
-export function formatTable<T extends Record<string, unknown>>(
+export function formatTable<T extends object>(
   rows: readonly T[],
   columns?: readonly (keyof T & string)[],
   options?: CompactListOptions,
@@ -134,7 +134,7 @@ export function formatTable<T extends Record<string, unknown>>(
 
   const lines: string[] = [cols.join('\t')]
   for (const row of rows)
-    lines.push(cols.map(col => escapeTsvCell(row[col])).join('\t'))
+    lines.push(cols.map(col => escapeTsvCell((row as Record<string, unknown>)[col])).join('\t'))
   return lines.join('\n') + formatListFooter(rows.length, options)
 }
 
