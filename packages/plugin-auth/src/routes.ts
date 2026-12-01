@@ -30,6 +30,29 @@ function respondVerificationAccepted(ctx: RequestContext, redirectTarget: string
   return ctx.redirect(formPagePath(ctx, 'notice', sent.code) ?? redirectTarget, 303)
 }
 
+type UnverifiedPatch<TUser extends AuthUser> = Partial<Omit<TUser, 'id' | 'createdAt' | 'email'>>
+
+// The sign-up rollback's writes, which must lose to a verification: atomic through the store's own methods, else a read then a write.
+async function updateIfUnverified<TUser extends AuthUser>({ store, sessions }: AuthRoutesDeps<TUser>, id: string, updatedAt: number, patch: UnverifiedPatch<TUser>): Promise<void> {
+  if (store.updateUserIfUnverified) {
+    await sessions.observeAsync(store.updateUserIfUnverified(id, updatedAt, patch))
+    return
+  }
+  const cur = await sessions.observeAsync(store.getUserById(id))
+  if (cur && !cur.emailVerified && cur.updatedAt === updatedAt)
+    await sessions.observeAsync(store.updateUser(id, patch as Partial<Omit<TUser, 'id' | 'createdAt'>>))
+}
+
+async function deleteIfUnverified<TUser extends AuthUser>({ store, sessions }: AuthRoutesDeps<TUser>, id: string, updatedAt: number): Promise<void> {
+  if (store.deleteUserIfUnverified) {
+    await sessions.observeAsync(store.deleteUserIfUnverified(id, updatedAt))
+    return
+  }
+  const cur = await sessions.observeAsync(store.getUserById(id))
+  if (cur && !cur.emailVerified && cur.updatedAt === updatedAt)
+    await sessions.observeAsync(store.deleteUser(id))
+}
+
 // A second sign-up on an unverified address contests it: the mailbox owner cannot tell whose mailed link they click, so neither party's password or name is kept, and the link alone signs the owner in (#75).
 async function reRegisterUnverified<TUser extends AuthUser>(
   deps: AuthRoutesDeps<TUser>,
@@ -49,12 +72,11 @@ async function reRegisterUnverified<TUser extends AuthUser>(
   await sessions.observeAsync(store.deleteUserSessions(existing.id))
   await sessions.observeAsync(store.deleteUserOAuthAccounts(existing.id))
   const patch = { passwordHash: undefined, name: undefined } as Partial<Omit<TUser, 'id' | 'createdAt'>>
-  const cleared = await sessions.observeAsync(store.updateUser(existing.id, patch))
+  // A store's updateUser may return nothing, so the cleared state is read back for the rollback to compare against.
+  const cleared = await sessions.observeAsync(store.updateUser(existing.id, patch)) ?? await sessions.observeAsync(store.getUserById(existing.id))
   const restore = async (): Promise<void> => {
-    const cur = await sessions.observeAsync(store.getUserById(existing.id))
-    if (!cur || cur.emailVerified || cur.updatedAt !== cleared?.updatedAt)
-      return
-    await sessions.observeAsync(store.updateUser(existing.id, { passwordHash: prevHash, name: prevName } as Partial<Omit<TUser, 'id' | 'createdAt'>>))
+    if (cleared)
+      await updateIfUnverified(deps, existing.id, cleared.updatedAt, { passwordHash: prevHash, name: prevName } as UnverifiedPatch<TUser>)
   }
   try {
     await issueLink('verify-email', existing.id, existing.email, linkOrigin, redirectTarget, { onFailure: restore })
@@ -134,12 +156,7 @@ async function signUpPendingVerification<TUser extends AuthUser>(
     throw err
   }
 
-  const deleteIfUnchanged = async (): Promise<void> => {
-    const cur = await sessions.observeAsync(store.getUserById(user.id))
-    if (!cur || cur.emailVerified || cur.updatedAt !== user.updatedAt)
-      return
-    await sessions.observeAsync(store.deleteUser(user.id))
-  }
+  const deleteIfUnchanged = (): Promise<void> => deleteIfUnverified(deps, user.id, user.updatedAt)
   try {
     // A mail outage deletes the account once the send fails, so it does not lock the address out.
     await issueLink('verify-email', user.id, user.email, linkOrigin, redirectTarget, { onFailure: deleteIfUnchanged })

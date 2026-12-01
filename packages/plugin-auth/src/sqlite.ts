@@ -205,6 +205,42 @@ function userDeletion(
   })
 }
 
+/** A user's updates: a plain patch, and the sign-up rollback's conditional ones, whose compare and write run in one immediate transaction so a verification from another connection lands before or after, never between. */
+function userWrites(
+  db: Database,
+  q: ReturnType<typeof prepareCoreQueries>,
+  delUserTx: (userId: string) => void,
+) {
+  function writeUserPatch(id: string, patch: Partial<AuthUser>): AuthUser | undefined {
+    const cur = rowToUser(q.qUserById.get(id))
+    if (!cur)
+      return undefined
+    const next: AuthUser = {
+      ...cur,
+      ...patch,
+      email: patch.email !== undefined ? normalizeEmail(patch.email) : cur.email,
+      updatedAt: patch.updatedAt ?? Date.now(),
+    }
+    q.qUpdateUser.run(next.email, next.name ?? null, next.avatarUrl ?? null, next.role, next.emailVerified ? 1 : 0, next.passwordHash ?? null, next.updatedAt, id)
+    return next
+  }
+  const isUnchangedUnverified = (id: string, updatedAt: number): boolean => {
+    const cur = rowToUser(q.qUserById.get(id))
+    return cur !== undefined && !cur.emailVerified && cur.updatedAt === updatedAt
+  }
+  return {
+    writeUserPatch,
+    updateIfUnverifiedTx: db.transaction((id: string, updatedAt: number, patch: Partial<Omit<AuthUser, 'id' | 'createdAt' | 'email'>>) =>
+      isUnchangedUnverified(id, updatedAt) && writeUserPatch(id, patch) !== undefined),
+    deleteIfUnverifiedTx: db.transaction((id: string, updatedAt: number) => {
+      if (!isUnchangedUnverified(id, updatedAt))
+        return false
+      delUserTx(id)
+      return true
+    }),
+  }
+}
+
 function exportSqliteUser(
   q: ReturnType<typeof prepareCoreQueries>,
   ext: ReturnType<typeof createSqliteStoreExt>,
@@ -296,7 +332,7 @@ function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
   createSchema(db)
   const queries = prepareCoreQueries(db)
   const {
-    qUserById, qUnverifiedUserIds, qUserByEmail, qInsertUser, qUpdateUser,
+    qUserById, qUnverifiedUserIds, qUserByEmail, qInsertUser,
     qGetSession, qListUserSessions, qInsertSession, qTouchSession, qDelSession, qDelUserSessions,
     qGetOAuth, qLinkOAuth, qDelUserOAuth,
     qInsertToken, qConsumeToken,
@@ -305,6 +341,7 @@ function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
   const ext = createSqliteStoreExt(db)
 
   const delUserTx = userDeletion(db, queries, ext)
+  const { writeUserPatch, updateIfUnverifiedTx, deleteIfUnverifiedTx } = userWrites(db, queries, delUserTx)
 
   function listActiveSessions(userId: string): AuthSession[] {
     return qListUserSessions.all(userId, Date.now()).map(row => rowToSession(row)!)
@@ -353,29 +390,16 @@ function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
       return norm
     },
     updateUser(id, patch) {
-      const cur = rowToUser(qUserById.get(id))
-      if (!cur)
-        return undefined
-      const next: AuthUser = {
-        ...cur,
-        ...patch,
-        email: patch.email !== undefined ? normalizeEmail(patch.email) : cur.email,
-        updatedAt: patch.updatedAt ?? Date.now(),
-      }
-      qUpdateUser.run(
-        next.email,
-        next.name ?? null,
-        next.avatarUrl ?? null,
-        next.role,
-        next.emailVerified ? 1 : 0,
-        next.passwordHash ?? null,
-        next.updatedAt,
-        id,
-      )
-      return next
+      return writeUserPatch(id, patch)
     },
     deleteUser(userId) {
       delUserTx(userId)
+    },
+    updateUserIfUnverified(id, updatedAt, patch) {
+      return updateIfUnverifiedTx.immediate(id, updatedAt, patch)
+    },
+    deleteUserIfUnverified(id, updatedAt) {
+      return deleteIfUnverifiedTx.immediate(id, updatedAt)
     },
     exportUser(userId): UserExport | null {
       return exportSqliteUser(queries, ext, userId)

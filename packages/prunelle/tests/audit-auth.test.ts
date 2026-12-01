@@ -1749,6 +1749,10 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
           events.push(closed ? 'delete-after-close' : 'delete-before-close')
           return base.deleteUser(id)
         },
+        deleteUserIfUnverified(id, updatedAt) {
+          events.push(closed ? 'delete-after-close' : 'delete-before-close')
+          return base.deleteUserIfUnverified!(id, updatedAt)
+        },
         close() {
           closed = true
           events.push('close')
@@ -1811,5 +1815,125 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
         }
       }
     })
+  })
+})
+
+describe('signup rollback is atomic with a verification (#305)', () => {
+  // A store where a verification lands in the middle of the rollback: right after its first read, or right before its first write (the failed link's token is revoked first, outside the race).
+  function racingStore(base: AuthStore, email: string) {
+    let armed = false
+    const verify = async () => {
+      armed = false
+      const user = await base.getUserByEmail(email)
+      if (user)
+        await base.updateUser(user.id, { emailVerified: true })
+    }
+    const store = new Proxy(base, {
+      get(target, prop, receiver) {
+        const value = Reflect.get(target, prop, receiver)
+        if (typeof value !== 'function' || prop === 'getUserByEmail')
+          return value
+        return async (...args: unknown[]) => {
+          if (!armed || prop === 'consumeToken')
+            return await value.apply(target, args)
+          if (prop === 'getUserById') {
+            const read = await value.apply(target, args)
+            await verify()
+            return read
+          }
+          await verify()
+          return await value.apply(target, args)
+        }
+      },
+    })
+    return { store, arm: () => { armed = true } }
+  }
+
+  for (const [label, makeStore] of [['memoryAuthStore', () => memoryAuthStore()], ['sqliteAuthStore', () => sqliteAuthStore(':memory:')]] as const) {
+    test(`${label}: a verification landing during the rollback of a failed first sign-up keeps the verified account`, async () => {
+      const { store, arm } = racingStore(makeStore(), 'bob@example.com')
+      const auth = createAuth({
+        secret: 'issue305-delete-secret-32-bytes-ok!!!',
+        store,
+        rateLimit: false,
+        async sendMail() {
+          await Bun.sleep(5)
+          arm()
+          throw new Error('SMTP down')
+        },
+      })
+      try {
+        const app = await testApp({ root: makeMinimalApp(`issue305-delete-${label}`), plugins: [auth] })
+        expect((await app.post('/auth/signup', { email: 'bob@example.com', password: 'bob-password-123' })).status).toBe(202)
+        await Bun.sleep(50)
+        expect((await auth.store.getUserByEmail('bob@example.com'))?.emailVerified).toBe(true)
+      }
+      finally {
+        auth.dispose()
+      }
+    })
+
+    test(`${label}: a verification landing during the rollback of a contested sign-up keeps the account as verified, without the old password`, async () => {
+      const base = makeStore()
+      const { store, arm } = racingStore(base, 'victim@example.com')
+      let mails = 0
+      const auth = createAuth({
+        secret: 'issue305-restore-secret-32-bytes-ok!!',
+        store,
+        rateLimit: false,
+        async sendMail() {
+          if (++mails === 1)
+            return
+          await Bun.sleep(5)
+          arm()
+          throw new Error('SMTP down')
+        },
+      })
+      try {
+        const app = await testApp({ root: makeMinimalApp(`issue305-restore-${label}`), plugins: [auth] })
+        expect((await app.post('/auth/signup', { email: 'victim@example.com', password: 'attacker-password-123', name: 'Mallory' })).status).toBe(202)
+        await Bun.sleep(10)
+        expect((await app.post('/auth/signup', { email: 'victim@example.com', password: 'other-password-123' })).status).toBe(202)
+        await Bun.sleep(50)
+        const after = (await base.getUserByEmail('victim@example.com'))!
+        expect([after.emailVerified, after.passwordHash, after.name]).toEqual([true, undefined, undefined])
+      }
+      finally {
+        auth.dispose()
+      }
+    })
+  }
+
+  test('the rollback restores the first password when a custom store\'s updateUser returns nothing', async () => {
+    const base = memoryAuthStore()
+    const store: AuthStore = { ...base, async updateUser(id, patch) {
+      await base.updateUser(id, patch)
+      return undefined
+    } }
+    let mails = 0
+    const auth = createAuth({
+      secret: 'issue305-noreturn-secret-32-bytes-ok!',
+      store,
+      rateLimit: false,
+      async sendMail() {
+        if (++mails === 1)
+          return
+        await Bun.sleep(5)
+        throw new Error('SMTP down')
+      },
+    })
+    try {
+      const app = await testApp({ root: makeMinimalApp('issue305-noreturn'), plugins: [auth] })
+      expect((await app.post('/auth/signup', { email: 'ann@example.com', password: 'first-password-123', name: 'Ann' })).status).toBe(202)
+      await Bun.sleep(10)
+      const first = (await base.getUserByEmail('ann@example.com'))!.passwordHash
+      expect((await app.post('/auth/signup', { email: 'ann@example.com', password: 'other-password-123' })).status).toBe(202)
+      await Bun.sleep(50)
+      const after = (await base.getUserByEmail('ann@example.com'))!
+      expect([after.passwordHash, after.name]).toEqual([first, 'Ann'])
+    }
+    finally {
+      auth.dispose()
+    }
   })
 })

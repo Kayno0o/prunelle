@@ -76,6 +76,10 @@ export interface AuthStore<TUser extends AuthUser = AuthUser> extends AuthStoreE
   createUser(user: TUser): TUser | Promise<TUser>
   updateUser(id: string, patch: Partial<Omit<TUser, 'id' | 'createdAt'>>): TUser | undefined | Promise<TUser | undefined>
   deleteUser(userId: string): void | Promise<void>
+  /** Applies `patch` only while the user is unverified and was last updated at `updatedAt`, in one step, so a verification landing first wins; `true` when it wrote. Optional: without it the sign-up rollback reads then writes, and can overwrite a verification landing in between. */
+  updateUserIfUnverified?(id: string, updatedAt: number, patch: Partial<Omit<TUser, 'id' | 'createdAt' | 'email'>>): boolean | Promise<boolean>
+  /** Deletes the user only while unverified and last updated at `updatedAt`, in one step; `true` when it deleted. Optional, like `updateUserIfUnverified`. */
+  deleteUserIfUnverified?(id: string, updatedAt: number): boolean | Promise<boolean>
   exportUser(userId: string): UserExport<TUser> | null | Promise<UserExport<TUser> | null>
 
   getSession(tokenHash: string): AuthSession | undefined | Promise<AuthSession | undefined>
@@ -254,6 +258,20 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
     },
     deleteUser(userId) {
       deleteMemoryUser(state, ext, userId)
+    },
+    updateUserIfUnverified(userId, updatedAt, patch) {
+      const cur = state.users.get(userId)
+      if (!cur || cur.emailVerified || cur.updatedAt !== updatedAt)
+        return false
+      state.users.set(userId, { ...cur, ...patch, email: cur.email, updatedAt: Date.now() })
+      return true
+    },
+    deleteUserIfUnverified(userId, updatedAt) {
+      const cur = state.users.get(userId)
+      if (!cur || cur.emailVerified || cur.updatedAt !== updatedAt)
+        return false
+      deleteMemoryUser(state, ext, userId)
+      return true
     },
     exportUser(userId) {
       return exportMemoryUser(state, ext, userId)
