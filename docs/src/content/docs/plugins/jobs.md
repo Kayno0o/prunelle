@@ -59,7 +59,7 @@ export default defineConfig({
 | `defaultBackoff` | `'exponential'` | `'exponential'`, `'fixed'`, or a fixed delay in ms (`backoffBaseMs`: `1000`, capped at `maxBackoffMs`: `3_600_000`). |
 | `autoStart` | `true` (off in `NODE_ENV=test`) | Starts poll and cron loops in `server(api)`. Disabled in tests so `drainJobs(app)` stays deterministic. |
 | `now` | `Date.now` | Optional clock function for deterministic time control. |
-| `onError` | `undefined` | Callback notified whenever a job or schedule handler throws. |
+| `onError` | `undefined` | Callback notified whenever a job or schedule handler throws, and (`kind: 'store'`, `name` of `poll`, `lease`, `schedule` or `job`) when the jobs store fails inside a background loop. The loops keep their interval and retry on the next tick. |
 
 ## Queues, Standard Schema validation & deduplication
 

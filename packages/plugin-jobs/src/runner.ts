@@ -94,6 +94,20 @@ function leaseRenewIntervalMs(leaseMs: number): number {
   return Math.max(1, Math.min(Math.floor(leaseMs / 3), MAX_TIMER_MS))
 }
 
+// A store failure (disk full, database locked) in a background loop is reported and the next tick retries.
+function reportStoreError(state: RuntimeState, name: string, err: unknown): void {
+  reportError(state, { kind: 'store', name, error: err })
+}
+
+function renewActiveLeasesSafely(state: RuntimeState): void {
+  try {
+    renewActiveLeases(state)
+  }
+  catch (err) {
+    reportStoreError(state, 'lease', err)
+  }
+}
+
 function renewActiveLeases(state: RuntimeState, now = state.cfg.now()): void {
   if (state.activeLeaseCount === 0 || state.releasedOnShutdown || state.cfg.store.isClosed())
     return
@@ -110,7 +124,7 @@ function stopLeaseHeartbeat(state: RuntimeState): void {
 function acquireLeaseHeartbeat(state: RuntimeState): void {
   state.activeLeaseCount++
   if (state.leaseTimer === undefined && !state.releasedOnShutdown && !state.cfg.store.isClosed()) {
-    state.leaseTimer = setInterval(() => renewActiveLeases(state), leaseRenewIntervalMs(state.cfg.leaseMs))
+    state.leaseTimer = setInterval(() => renewActiveLeasesSafely(state), leaseRenewIntervalMs(state.cfg.leaseMs))
     unrefTimer(state.leaseTimer)
   }
 }
@@ -240,6 +254,15 @@ async function executeClaimedJob(state: RuntimeState, job: ClaimedJob, nowFn: ()
 }
 
 function pollAvailableJobs(state: RuntimeState): void {
+  try {
+    pollStore(state)
+  }
+  catch (err) {
+    reportStoreError(state, 'poll', err)
+  }
+}
+
+function pollStore(state: RuntimeState): void {
   const { cfg, workerId } = state
   if (state.stopping || cfg.store.isClosed())
     return
@@ -263,7 +286,7 @@ function pollAvailableJobs(state: RuntimeState): void {
       break
     state.activeJobs++
     acquireLeaseHeartbeat(state)
-    const task = executeClaimedJob(state, claimed, cfg.now).finally(() => {
+    const task = executeClaimedJob(state, claimed, cfg.now).catch(err => reportStoreError(state, 'job', err)).finally(() => {
       state.activeJobs--
       releaseLeaseHeartbeat(state)
       state.inFlight.delete(task)
@@ -319,6 +342,10 @@ async function executeDueSchedules(state: RuntimeState, overrideNow?: number): P
   if (triggered.length > 0)
     await Promise.allSettled(triggered)
   return triggered.length
+}
+
+function runDueSchedulesSafely(state: RuntimeState): void {
+  executeDueSchedules(state).catch(err => reportStoreError(state, 'schedule', err))
 }
 
 async function waitForInFlight(state: RuntimeState): Promise<boolean> {
@@ -427,13 +454,11 @@ export function createJobsRuntime(cfg: JobsRuntimeConfig): JobsRuntime {
     state.started = true
     state.pollTimer = setInterval(() => pollAvailableJobs(state), cfg.pollIntervalMs)
     unrefTimer(state.pollTimer)
-    state.scheduleTimer = setInterval(() => {
-      void executeDueSchedules(state)
-    }, cfg.scheduleIntervalMs)
+    state.scheduleTimer = setInterval(() => runDueSchedulesSafely(state), cfg.scheduleIntervalMs)
     unrefTimer(state.scheduleTimer)
     queueMicrotask(() => {
       pollAvailableJobs(state)
-      void executeDueSchedules(state)
+      runDueSchedulesSafely(state)
     })
   }
 

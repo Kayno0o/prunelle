@@ -19,6 +19,7 @@ import {
   parseCron,
   parseDuration,
 } from '../../plugin-jobs/src/index'
+import { createJobsRuntime } from '../../plugin-jobs/src/runner'
 import { createMailer } from '../../plugin-mail/src/index'
 import { testApp } from '../src/test/index'
 
@@ -962,6 +963,46 @@ describe('@prunellejs/jobs (#9)', () => {
       finally {
         await app.dispose()
       }
+    })
+  })
+
+  describe('store failures in the background loops (#321)', () => {
+    it('reports a throwing store through onError and keeps polling', async () => {
+      const store = new Proxy({}, {
+        get(_target, prop) {
+          if (prop === 'isClosed')
+            return () => false
+          if (prop === 'releaseOwnerJobs' || prop === 'close')
+            return () => {}
+          return () => {
+            throw new Error('database is locked')
+          }
+        },
+      }) as never
+      const errors: { kind: string, name: string }[] = []
+      const queues = new Map([['q', { name: 'q', handler: () => {}, attempts: 1, backoff: 'fixed' as const }]])
+      const schedules = new Map([['s', { name: 's', cron: '* * * * *', parsed: parseCron('* * * * *'), handler: () => {}, timeZone: 'UTC' }]])
+      const runtime = createJobsRuntime({
+        store,
+        handleQueues: queues,
+        handleSchedules: schedules,
+        pollIntervalMs: 5,
+        scheduleIntervalMs: 5,
+        concurrency: 1,
+        leaseMs: 1000,
+        shutdownTimeoutMs: 50,
+        defaultAttempts: 1,
+        defaultBackoff: 'fixed',
+        backoffBaseMs: 1,
+        maxBackoffMs: 1,
+        now: Date.now,
+        onError: info => errors.push({ kind: info.kind, name: info.name }),
+      })
+      runtime.start()
+      await Bun.sleep(60)
+      await runtime.shutdown()
+      expect(errors.filter(e => e.kind === 'store' && e.name === 'poll').length).toBeGreaterThan(1)
+      expect(errors.some(e => e.kind === 'store' && e.name === 'schedule')).toBe(true)
     })
   })
 })

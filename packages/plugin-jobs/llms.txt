@@ -23,7 +23,7 @@
 - `defaultBackoff`: `'exponential' | 'fixed' | number` (default `'exponential'`, base `backoffBaseMs` `1000` ms, capped at `maxBackoffMs` `3_600_000` ms).
 - `autoStart`: starts background poll/schedule loops inside `server(api)` (defaults to `true` outside `NODE_ENV=test`; disabled in tests so `drainJobs(app)` is deterministic).
 - `now`: optional clock function (`() => number`) for deterministic time control.
-- `onError`: optional callback notified whenever a job or schedule handler throws.
+- `onError`: optional callback notified whenever a job or schedule handler throws, and with `kind: 'store'` when the store fails in the poll, lease or schedule loop (the loop keeps running).
 
 ## Queues & Standard Schema Validation
 

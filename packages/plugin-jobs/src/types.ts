@@ -102,7 +102,8 @@ export interface DrainOptions {
 }
 
 export interface JobErrorInfo {
-  readonly kind: 'job' | 'schedule'
+  /** `store` is a failure of the jobs store in a background loop (`name` is `poll`, `lease`, `schedule` or `job`), not of a handler. */
+  readonly kind: 'job' | 'schedule' | 'store'
   readonly name: string
   readonly id?: string | undefined
   readonly attempt?: number | undefined
