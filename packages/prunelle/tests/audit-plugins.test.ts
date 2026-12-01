@@ -2,7 +2,7 @@ import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { afterAll, describe, expect, it } from 'bun:test'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { content, defineCollection, renderMarkdown } from '../../plugin-content/src/index'
 import { i18n, localizePath } from '../../plugin-i18n/src/index'
 import { createMarkdownImageResolver } from '../../plugin-images/src/plugin'
@@ -947,6 +947,10 @@ exit 0
         // The mocks log each publish, and each staged tarball path.
         writeFileSync(join(mockBin, 'bun'), `#!/bin/sh
 [ "$1 $2" = "pm view" ] && exit 1
+if [ "$1" = "scripts/build-ts-plugin.ts" ]; then
+  echo "build ts-plugin in $(basename "$PWD")" >> "${workDir}/log"
+  exit 0
+fi
 if [ "$1 $2" = "pm pack" ]; then
   while [ $# -gt 0 ]; do [ "$1" = "--filename" ] && touch "$2"; shift; done
   exit 0
@@ -982,6 +986,13 @@ echo "publish $(basename "$PWD")" >> "${workDir}/log"
       it('publishes every public package when the tag matches their versions', () => {
         const { run } = publishTree()
         expect(run(['--tag', 'v0.6.1', 'https://registry.example.test/'])).toMatchObject({ code: 0, log: 'publish a\npublish b\n' })
+      })
+
+      it('builds the uncommitted ts-plugin bundle from the repo root before publishing (#312)', () => {
+        const { workDir, run } = publishTree()
+        mkdirSync(join(workDir, 'scripts'))
+        writeFileSync(join(workDir, 'scripts/build-ts-plugin.ts'), '')
+        expect(run(['--tag', 'v0.6.1', 'https://registry.example.test/'])).toMatchObject({ code: 0, log: `build ts-plugin in ${basename(workDir)}\npublish a\npublish b\n` })
       })
 
       it('stages each tarball inside its own mktemp folder and removes the folder', () => {

@@ -52,7 +52,9 @@ if [ -n "$tag" ]; then
 fi
 
 # prunelle ships `ts-plugin.cjs`, a bundle that is not committed: build it from the sources being published.
-bun scripts/build-ts-plugin.ts
+if [ -f scripts/build-ts-plugin.ts ]; then
+  bun scripts/build-ts-plugin.ts
+fi
 
 publish() {
   name="$(jq -r '.name' package.json)"
