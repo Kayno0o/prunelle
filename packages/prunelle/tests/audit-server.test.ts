@@ -1730,6 +1730,23 @@ describe('#200 importWithAppContext concurrency and nesting', () => {
     expect(getAppContext()).toBeUndefined()
   })
 
+  it('runs a call made from an imported module\'s top-level code at once, inside the import, instead of waiting behind it (#307)', async () => {
+    const dir = makeTemp('pru-ctx-nested-')
+    const context = join(import.meta.dir, '../src/plugins/context.ts')
+    writeFileSync(join(dir, 'leaf.ts'), `import { getAppContext } from ${JSON.stringify(context)}\nexport const root = getAppContext()?.root\n`)
+    writeFileSync(join(dir, 'config.ts'), [
+      `import { createAppContext, getAppContext, importWithAppContext } from ${JSON.stringify(context)}`,
+      `const inner = createAppContext({ root: '/inner', outDir: '/inner/dist', publicDir: '/inner/public', assetPrefix: '/_pru', dev: false })`,
+      `const before = getAppContext()?.root`,
+      `const leaf = await importWithAppContext(inner, () => import('./leaf.ts'))`,
+      `export const roots = [before, leaf.root, getAppContext()?.root]`,
+    ].join('\n'))
+    const load = importWithAppContext(mkCtx('/outer', 'production'), () => import(join(dir, 'config.ts')) as Promise<{ roots: string[] }>)
+    const mod = await Promise.race([load, Bun.sleep(2000).then(() => 'deadlocked' as const)])
+    expect(mod === 'deadlocked' ? mod : mod.roots).toEqual(['/outer', '/inner', '/outer'])
+    expect(getAppContext()).toBeUndefined()
+  })
+
   it('recovers when a queued import throws and isolates concurrent calls inside runWithAppContext', async () => {
     const ctxA = mkCtx('/fail-a', 'production')
     const ctxB = mkCtx('/ok-b', 'development')

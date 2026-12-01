@@ -86,9 +86,26 @@ async function runImporting<T>(ctx: AppRuntimeContext, load: () => Promise<T>): 
   }
 }
 
+// A frame of module top-level code prints with no function name and no parentheses: `at /app/prunelle.config.ts:3:1`.
+const MODULE_FRAME_RE = /^\s*at [^\s(]+:\d+:\d+$/m
+
+// Bun drops `inImport` too in a module's top-level code, so a call made there, while an import is running, is told apart by the module frame on its stack; queuing it would wait on the import that awaits it.
+function calledFromImportedModule(): boolean {
+  if (importState.current === undefined)
+    return false
+  const limit = Error.stackTraceLimit
+  Error.stackTraceLimit = 50
+  try {
+    return MODULE_FRAME_RE.test(new Error('stack').stack ?? '')
+  }
+  finally {
+    Error.stackTraceLimit = limit
+  }
+}
+
 /** Imports with `ctx` as the app context, the imported modules' top-level code included. */
 export async function importWithAppContext<T>(ctx: AppRuntimeContext, load: () => Promise<T>): Promise<T> {
-  if (importState.inImport.getStore() === true)
+  if (importState.inImport.getStore() === true || calledFromImportedModule())
     return runImporting(ctx, load)
   const prev = importState.tail
   let release!: () => void
