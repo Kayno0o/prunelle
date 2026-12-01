@@ -110,10 +110,17 @@ export const ping = action(async () => ({ pong: true }))
       const app = await createServer({ root: dir, plugins: [plugin] })
       const actionUrl = manifest.actions[0]!.url
 
-      // Cross-site POST to page without POST -> middleware runs, then 405 + Allow (and body is not buffered)
+      // Cross-site POST to a page without POST -> 403 before any middleware (#319)
+      const crossReq = new Request('http://localhost/', { method: 'POST', headers: { origin: 'https://evil.example' }, body: 'ignored-payload' })
+      expect((await app.handle(crossReq)).status).toBe(403)
+      expect(crossReq.bodyUsed).toBe(false)
+      expect(pluginMwCalls).toBe(0)
+      expect(g.__pru3541DirMw).toBe(0)
+
+      // Same-origin POST to a page without POST -> middleware runs, then 405 + Allow (and body is not buffered)
       const pagePostReq = new Request('http://localhost/', {
         method: 'POST',
-        headers: { origin: 'https://evil.example' },
+        headers: { origin: 'http://localhost' },
         body: 'ignored-payload',
       })
       const pagePost = await app.handle(pagePostReq)

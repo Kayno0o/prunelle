@@ -675,3 +675,35 @@ describe('#199 httpsSite in dev, config.nodeEnv proxyChecked, and serveStaticDir
     }
   })
 })
+
+describe('a cross-site unsafe request is refused before any middleware (#319)', () => {
+  const cross = { origin: 'https://evil.example', 'sec-fetch-site': 'cross-site' }
+  const files = {
+    'src/routes/_middleware.ts': `export default async function mw(ctx: { request: Request }, next: () => Promise<Response>) {
+  if (ctx.request.method !== 'GET')
+    return new Response('middleware wrote', { status: 200 })
+  return next()
+}
+`,
+    'src/routes/index.tsx': 'export default function Home() { return <main>ok</main> }',
+    'src/routes/hook.ts': 'export const csrf = false\nexport function GET() { return new Response(\'hook\') }\n',
+  }
+
+  it('on a page route, an unmatched path and a plugin path with no handler for the method, but not on a route with csrf = false', async () => {
+    const plugin = definePlugin({ name: 'p319', server(api) { api.route('GET', '/plug', ctx => ctx.text('plug')) } })
+    const app = await testApp({ root: appWith(files), plugins: [plugin] })
+    try {
+      const status = async (path: string, method: string, headers: Record<string, string>) => (await app.fetch(path, { method, headers })).status
+      expect(await status('/', 'POST', cross)).toBe(403)
+      expect(await status('/nope', 'POST', cross)).toBe(403)
+      expect(await status('/plug', 'POST', cross)).toBe(403)
+      expect(await status('/', 'DELETE', { origin: 'https://evil.example' })).toBe(403)
+      expect(await status('/hook', 'POST', cross)).toBe(200)
+      expect(await status('/', 'POST', { origin: 'http://localhost' })).toBe(200)
+      expect(await status('/nope', 'POST', { 'sec-fetch-site': 'same-origin' })).toBe(200)
+    }
+    finally {
+      await app.app.dispose?.()
+    }
+  })
+})

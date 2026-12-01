@@ -197,10 +197,11 @@ function createActionDispatcher(deps: ActionDispatcherDeps) {
   ): Promise<Response> => {
     const actionHandler = request.method === 'POST' ? registeredAction : undefined
     let req = request
+    // Any unsafe method, so a cross-site PUT reaches no middleware either.
+    const originCheck = verifyOrigin(request, trustedOrigins, trustProxy, url)
+    if (!originCheck.ok)
+      return refuseCrossSite(request, originCheck, existing?.cookieStore, requestId)
     if (actionHandler !== undefined) {
-      const originCheck = verifyOrigin(request, trustedOrigins, trustProxy, url)
-      if (!originCheck.ok)
-        return refuseCrossSite(request, originCheck, existing?.cookieStore, requestId)
       const checked = await checkBodyLimit(request, bodyLimited, existing?.cookieStore, requestId)
       if (checked instanceof Response)
         return checked
@@ -539,6 +540,12 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
       }
 
       const matched = router.match(effective)
+      // Before any middleware: an unmatched path, a 405 and a route without a handler for the method are checked too, unless the route opts out.
+      if (matched?.data.mod.csrf !== false) {
+        const originCheck = verifyOrigin(request, trustedOrigins, trustProxy, url)
+        if (!originCheck.ok)
+          return refuseCrossSite(request, originCheck, cookieStore, requestId)
+      }
       if (matched === undefined) {
         if (pluginMatch !== undefined) {
           ctx.params = pluginMatch.params
@@ -559,13 +566,8 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
       ctx.params = matched.params
       const route = matched.data
 
-      // CSRF verification & body limit for file-based API routes (opt out of CSRF via `export const csrf = false`)
+      // Body limit for file-based API routes; the origin was checked above.
       if (routeMethodHandler(route.mod, method) !== undefined) {
-        if (route.mod.csrf !== false) {
-          const originCheck = verifyOrigin(request, trustedOrigins, trustProxy, url)
-          if (!originCheck.ok)
-            return refuseCrossSite(request, originCheck, cookieStore, requestId)
-        }
         const checked = await checkBodyLimit(request, bodyLimited, cookieStore, requestId)
         if (checked instanceof Response)
           return checked
