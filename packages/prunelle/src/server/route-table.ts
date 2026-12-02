@@ -80,6 +80,7 @@ function routeDocument(manifest: BuildManifest, entry: RouteManifestEntry, mod: 
     navigation,
     hasFavicon,
     regionScript: entry.usesRegion === true ? manifest.regionScript : undefined,
+    buildId: manifest.buildId,
     styles: entry.styles ?? manifest.styles,
   }
 }
@@ -422,6 +423,7 @@ export function createCompiledRouteRenderer(deps: CompiledRouteRendererDeps) {
           rctx => deps.resolveDocumentHead(rctx, doc.headTags as readonly string[] | undefined, ctx.url, ctx.request, ctx),
           deps.streamTimeout, error => deps.notifyError(error, ctx.request, 'route', ctx.requestId),
           deps.hasHtmlTransformers ? html => deps.applyHtmlTransforms(html, ctx.url, ctx.request, ctx) : undefined,
+          doc.buildId,
         )
       }
 

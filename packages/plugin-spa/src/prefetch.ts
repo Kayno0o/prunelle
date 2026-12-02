@@ -8,6 +8,8 @@ export interface PrefetchEntry {
   region: string | null
   /** The percent-encoded `x-pru-title` of a region answer: the title the page has at this URL. */
   title: string | null
+  /** The `x-pru-build` of a region answer: the build whose scripts and stylesheets its markup expects. */
+  build?: string | null | undefined
   /** Response Content-Security-Policy header, used by spa() to detect blocked destination <style> tags. */
   csp?: string | null | undefined
   /** The `x-pru-view` the server answered a prefetch with: where to post the page when the visitor opens it, since a cache hit makes no request for the server to count. */
@@ -103,7 +105,7 @@ export async function prefetch(url: string, region?: string): Promise<void> {
         void res.body?.cancel()
         return undefined
       }
-      const entry: PrefetchEntry = { html: await res.text(), url: res.url || clean.href, ts: Date.now(), region: res.headers.get('x-pru-region'), title: res.headers.get('x-pru-title'), csp: res.headers.get('content-security-policy'), view: res.headers.get('x-pru-view') }
+      const entry: PrefetchEntry = { html: await res.text(), url: res.url || clean.href, ts: Date.now(), region: res.headers.get('x-pru-region'), title: res.headers.get('x-pru-title'), build: res.headers.get('x-pru-build'), csp: res.headers.get('content-security-policy'), view: res.headers.get('x-pru-view') }
       putCachedHtml(key, entry)
       return entry
     }

@@ -3,6 +3,7 @@ import { Window } from 'happy-dom'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { regions } from '../../plugin-spa/src/index'
 import { checkProject } from '../src/cli/check'
 import { PRUNELLE_STREAM_SCRIPT } from '../src/ssr/context'
 import { testApp } from '../src/test/index'
@@ -335,5 +336,33 @@ describe('nested Suspense inside an async child in regions and full-page streami
     finally {
       await win2.happyDOM.close()
     }
+  })
+})
+
+describe('a region answer names the build that made it (#331)', () => {
+  const files = (css: string) => ({
+    'src/page.css': css,
+    'src/routes/index.tsx': `
+      import '../page.css'
+      import { Region } from 'prunelle'
+      export default function Home() { return <main><Region name="pane"><p class="x">pane</p></Region></main> }
+    `,
+  })
+  const buildOf = (html: string) => /<script type="module" src="[^"]+" data-pru-build="([^"]+)"><\/script>/.exec(html)?.[1]
+
+  it('stamps the page with the build its region answers carry', async () => {
+    const app = await testApp({ root: appWith(files('.x { color: red }')), plugins: [regions()] })
+    const build = buildOf(await (await app.get('/')).text())
+    expect(build).toMatch(/^[\w-]{8,}$/)
+    expect((await app.get('/', REGION)).headers.get('x-pru-build')).toBe(build!)
+  })
+
+  it('keeps the build of the same sources, and changes it when a stylesheet does', async () => {
+    const dir = appWith(files('.x { color: red }'))
+    const page = async () => buildOf(await (await (await testApp({ root: dir, plugins: [regions()] })).get('/')).text())
+    const red = await page()
+    expect(await page()).toBe(red!)
+    writeFileSync(join(dir, 'src/page.css'), '.x { color: blue }')
+    expect(await page()).not.toBe(red!)
   })
 })

@@ -42,6 +42,8 @@ interface Swap {
   landed?: string
   /** The scroll a back or forward entry had, put back after the swap. */
   restore?: EntryScroll
+  /** Set when the answer came from another build than the page's: its markup expects stylesheets and scripts the tab does not have. */
+  stale?: boolean
 }
 
 function stateOf(state: unknown): RegionState | undefined {
@@ -86,25 +88,33 @@ async function load(swap: Swap, region: string, signal: AbortSignal): Promise<Pr
     void res.body?.cancel()
     return undefined
   }
-  return { html: await res.text(), url: res.url || fetchKeyOf(url), ts: Date.now(), region: res.headers.get('x-pru-region'), title: res.headers.get('x-pru-title') }
+  return { html: await res.text(), url: res.url || fetchKeyOf(url), ts: Date.now(), region: res.headers.get('x-pru-region'), title: res.headers.get('x-pru-title'), build: res.headers.get('x-pru-build') }
+}
+
+const BUILD = 'script[data-pru-build]'
+
+// A page and an answer that both name their build and name different ones: the tab was opened before a deploy.
+function fromOtherBuild(answer: string | null | undefined): boolean {
+  const page = document.querySelector(BUILD)?.getAttribute('data-pru-build')
+  return typeof answer === 'string' && typeof page === 'string' && answer !== page
 }
 
 // The region's inner HTML and the page title: the answer itself when the server sent the region alone, else the region cut out of a full page (a prerendered page, a proxy that dropped the header).
-function contentOf(entry: PrefetchEntry, path: string): { content: DocumentFragment, title: string | undefined } | undefined {
+function contentOf(entry: PrefetchEntry, path: string): { content: DocumentFragment, title: string | undefined, build: string | null | undefined } | undefined {
   const template = document.createElement('template')
   if (entry.region === path) {
     template.innerHTML = entry.html
     // The title is HTML text, percent-encoded in the header: a textarea unescapes it.
     const unescape = document.createElement('textarea')
     unescape.innerHTML = entry.title === null ? '' : decodeURIComponent(entry.title)
-    return { content: template.content, title: entry.title === null ? undefined : unescape.value }
+    return { content: template.content, title: entry.title === null ? undefined : unescape.value, build: entry.build }
   }
   const page = new DOMParser().parseFromString(entry.html, 'text/html')
   const found = page.querySelector(`[data-pru-region="${path.split('/').at(-1)!.replace(/["\\]/g, '\\$&')}"]`)
   if (found === null)
     return undefined
   template.innerHTML = found.innerHTML
-  return { content: template.content, title: page.title === '' ? undefined : page.title }
+  return { content: template.content, title: page.title === '' ? undefined : page.title, build: page.querySelector(BUILD)?.getAttribute('data-pru-build') }
 }
 
 function record(url: URL, name: string, mode: 'push' | 'replace' | 'burst'): void {
@@ -306,6 +316,10 @@ async function swapRegion(swap: Swap): Promise<boolean> {
     const region = findRegion(name)
     if (entry === undefined || content === undefined || region === null)
       return false
+    if (fromOtherBuild(content.build)) {
+      swap.stale = true
+      return false
+    }
     const finalUrl = entry.url ? new URL(entry.url, location.href) : swap.url
     if (finalUrl.origin !== location.origin)
       return false
@@ -344,9 +358,14 @@ async function navigate(swap: Swap): Promise<void> {
     swap.post.form.submit()
 }
 
-/** Redraws region `name` from the server at the current address, with no history entry and focus left where it is; rejects when the page has no such region, the fetch fails or the answer lacks it. */
+/** Redraws region `name` from the server at the current address, with no history entry and focus left where it is; reloads the page when the server runs another build; rejects when the page has no such region, the fetch fails or the answer lacks it. */
 export async function refreshRegion(name: string): Promise<void> {
-  if (!await swapRegion({ url: new URL(location.href), region: name, history: 'none', fresh: true }))
+  const swap: Swap = { url: new URL(location.href), region: name, history: 'none', fresh: true }
+  if (await swapRegion(swap))
+    return
+  if (swap.stale === true)
+    location.reload()
+  else
     throw new Error(`prunelle: region "${name}" could not be redrawn from ${location.href}: render a <Region name="${name}"> on this page, and check the server answers it.`)
 }
 

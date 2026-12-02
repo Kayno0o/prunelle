@@ -55,6 +55,8 @@ export interface RouteManifestEntry {
 }
 
 export interface BuildManifest {
+  /** Names what the browser of this build loads, its hashed scripts and stylesheets: a page from another build cannot take this one's region markup. */
+  buildId?: string | undefined
   runtimeScript: string | undefined
   /** The plugins' `regionClientEntry`, loaded by the routes with `usesRegion`. */
   regionScript?: string | undefined
@@ -201,4 +203,9 @@ export function buildActionEntries(actionsByFile: Map<string, { exportName: stri
       entries.push({ url: a.url, file: toOutRel(srcFile), exportName: a.exportName, middlewares })
   }
   return entries
+}
+
+/** The same for two builds whose pages load the same client files and head tags, each client file being named by its content hash. */
+export function clientBuildId(manifest: BuildManifest): string {
+  return Bun.hash(JSON.stringify([manifest.assets.toSorted(), manifest.headTags])).toString(36)
 }

@@ -558,6 +558,8 @@ export interface DocumentOptions {
   alwaysLoadRuntime?: boolean | undefined
   /** Set on a route that renders a `<Region>`: the plugins' `regionClientEntry` bundle. */
   regionScript?: string | undefined
+  /** The manifest's `buildId`, stamped on the region script so a swap can tell an answer from another build. */
+  buildId?: string | undefined
   preloadChunks?: Iterable<string> | undefined
   /** Script URL to the chunks it imports statically, preloaded with it: the browser then fetches them all at once. */
   chunkImports?: Readonly<Record<string, readonly string[]>> | undefined
@@ -576,7 +578,7 @@ const TAB_ICON_RE = /<link\b[^>]*\brel=["']?(?:[^"'>]*\s)?icon(?=[\s"'>])/i
 const EMPTY_ICON = '<link rel="icon" href="data:,">'
 
 export function renderDocument(options: DocumentOptions): string {
-  const { body, head = '', headTags, lang = 'en', htmlAttrs, runtimeScript, alwaysLoadRuntime, regionScript, preloadChunks, chunkImports, styles, hasIslands, hasSuspense, hasFavicon, navigation } = options
+  const { body, head = '', headTags, lang = 'en', htmlAttrs, runtimeScript, alwaysLoadRuntime, regionScript, buildId, preloadChunks, chunkImports, styles, hasIslands, hasSuspense, hasFavicon, navigation } = options
   let headExtra = head
 
   if (headTags !== undefined) {
@@ -619,7 +621,7 @@ export function renderDocument(options: DocumentOptions): string {
   if (loadsRuntime)
     headExtra += `<script type="module" src="${escAttr(runtimeScript)}"></script>`
   if (regionScript !== undefined)
-    headExtra += `<script type="module" src="${escAttr(regionScript)}"></script>`
+    headExtra += `<script type="module" src="${escAttr(regionScript)}"${buildId === undefined ? '' : ` data-pru-build="${escAttr(buildId)}"`}></script>`
 
   let attrStr = ''
   const effectiveLang = htmlAttrs?.lang ?? lang

@@ -170,7 +170,9 @@ beforeAll(async () => {
   `)
   writeFileSync(join(dir, 'src/routes/swap-save.ts'), `
     import type { RequestContext } from 'prunelle/server'
-    export function POST(ctx: RequestContext) { return ctx.redirect('/swap?saved=1', 303) }
+    let posts = 0
+    export function GET() { return new Response(String(posts)) }
+    export function POST(ctx: RequestContext) { posts++; return ctx.redirect('/swap?saved=1', 303) }
   `)
   // Pages with no region, and one whose region sits in a component: only the second kind loads the regions client (#3640).
   writeFileSync(join(dir, 'src/routes/plain.tsx'), `export default function Plain() { return <main><h1>Plain</h1><a href="/swap">Swap</a></main> }`)
@@ -747,5 +749,57 @@ describe('a region swap keeps the page in place (#3640)', () => {
     expect(await page.evaluate('history.length')).toBe(before + 1)
     expect(await marker(page)).toBe(true)
     expect(page.errors).toEqual([])
+  }, 30_000)
+})
+
+describe('a region answered by another build loads the page whole (#331)', () => {
+  // The page claims an older build than the server's, as a tab left open across a deploy does.
+  const stale = (page: BrowserPage) => page.evaluate('document.querySelector("script[data-pru-build]").setAttribute("data-pru-build", "older")')
+  const reloaded = () => (window as unknown as Record<string, unknown>).__marker === undefined && document.readyState === 'complete'
+
+  it('loads the page a link names instead of swapping its region', async () => {
+    const page = await open('/?q=a')
+    await stale(page)
+    await page.click('a.item')
+    await page.waitFor(reloaded)
+    expect(await page.evaluate('location.search')).toBe('?q=a&icon=apple')
+    expect(await page.evaluate('document.getElementById("icon").textContent')).toBe('apple')
+  }, 30_000)
+
+  it('loads the page a live search asks for', async () => {
+    const page = await open('/sets')
+    await stale(page)
+    await page.evaluate(`(() => { const q = document.getElementById('q'); q.value = 'b'; q.dispatchEvent(new Event('input', { bubbles: true })) })()`)
+    await page.waitFor(reloaded)
+    expect(await page.evaluate('location.search')).toBe('?q=b')
+  }, 30_000)
+
+  it('reloads the same entry for refreshRegion and for back and forward', async () => {
+    const page = await open('/sets?q=a')
+    await page.waitFor(() => typeof (window as unknown as Record<string, unknown>).__refresh === 'function')
+    await stale(page)
+    await page.evaluate('sessionStorage.setItem("length", String(history.length)); void window.__refresh("count")')
+    await page.waitFor(reloaded)
+    expect(await page.evaluate('location.search + " " + (String(history.length) === sessionStorage.getItem("length"))')).toBe('?q=a true')
+
+    await page.evaluate('window.__marker = 1')
+    await page.evaluate(`(() => { const q = document.getElementById('q'); q.value = 'b'; q.dispatchEvent(new Event('input', { bubbles: true })) })()`)
+    await page.waitFor(() => document.getElementById('side')?.textContent === 'side b')
+    await stale(page)
+    await page.evaluate('sessionStorage.setItem("length", String(history.length)); history.back()')
+    await page.waitFor(reloaded)
+    expect(await page.evaluate('location.search + " " + (String(history.length) === sessionStorage.getItem("length"))')).toBe('?q=a true')
+    expect(await page.evaluate('document.getElementById("side").textContent')).toBe('side a')
+  }, 30_000)
+
+  it('loads the page a posted form landed on, posting it once', async () => {
+    const posts = (page: BrowserPage) => page.evaluate<number>('fetch("/swap-save").then(r => r.text()).then(Number)')
+    const page = await open('/swap?n=1')
+    const before = await posts(page)
+    await stale(page)
+    await page.evaluate('document.getElementById("post").requestSubmit()')
+    await page.waitFor(reloaded)
+    expect(await page.evaluate('location.pathname + location.search')).toBe('/swap?saved=1')
+    expect(await posts(page)).toBe(before + 1)
   }, 30_000)
 })

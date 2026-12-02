@@ -28,7 +28,7 @@ import { ModuleGraph } from './graph'
 import { nodeEnvWarning, renderProblems, serverNodeEnvReads } from './render-rules'
 import { formatIslandValueWarnings } from './island-promote'
 import { planIslands } from './islands'
-import { buildActionEntries, buildRouteEntries } from './manifest'
+import { buildActionEntries, buildRouteEntries, clientBuildId } from './manifest'
 import { createPluginHost, createPublicFiles } from './plugin-host'
 import { carryPreviousAssets } from './carry'
 import { assertOwnOutDir, processSuffix, removeDeadProcessDirs, removeStaleStages, stageDirFor, swapStage } from './output'
@@ -518,6 +518,7 @@ async function runBuild(run: BuildRun): Promise<BuildManifest> {
     publicFiles: publicFiles.files,
     ...(Object.keys(host.pluginData).length > 0 ? { pluginData: host.pluginData } : {}),
   }
+  manifest.buildId = clientBuildId(manifest)
   const writeManifest = (): void => writeFileSync(join(outDir, 'manifest.json'), JSON.stringify(manifest, null, 2))
   writeManifest()
   const analyzeOrigins = wantsAnalyze

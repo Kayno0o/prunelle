@@ -64,6 +64,7 @@ export async function respondRegion(
   streamTimeout?: number,
   onError?: (error: unknown) => void,
   transformHtml?: (html: string) => Promise<string>,
+  buildId?: string,
 ): Promise<Response> {
   const path = parseRegionPath(request.headers.get(REGION_HEADER))
   if (path === undefined || path.length === 0)
@@ -92,5 +93,7 @@ export async function respondRegion(
   const headers: Record<string, string> = { ...htmlHeaders(rctx.hasIslands, false, true), 'vary': REGION_HEADER, [REGION_HEADER]: path.join('/') }
   if (title !== undefined)
     headers['x-pru-title'] = encodeURIComponent(title)
+  if (buildId !== undefined)
+    headers['x-pru-build'] = buildId
   return new Response(outHtml, { status: 200, headers })
 }
