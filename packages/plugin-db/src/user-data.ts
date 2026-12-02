@@ -31,14 +31,29 @@ export function userDataService({ sql }: Connection, schema: Schema): UserDataSe
   }
 }
 
+// Epoch milliseconds stay above this until 1973, so a smaller number in a retention column is seconds: compared with milliseconds, every such row would count as expired.
+const MIN_EPOCH_MS = 1e11
+
+function refuseSeconds(table: string, column: string, seconds: number | string | null | undefined): void {
+  if (seconds !== null && seconds !== undefined)
+    throw new Error(`prunelle: the db schema keeps the rows of ${table} by ${table}.${column}, which holds ${seconds}, a number of seconds: store milliseconds or a date text, or fix the column in a migration.`)
+}
+
 // Postgres compares a time column with a timestamp and a number column with milliseconds; SQLite holds either in any column, so it asks each row.
 async function olderThan(sql: SQL, kind: Connection['kind'], table: string, column: string, cutoff: number): Promise<number> {
   if (kind === 'sqlite') {
+    const [found] = await sql`select min(${sql(column)}) as seconds from ${sql(table)} where typeof(${sql(column)}) in ('integer', 'real') and ${sql(column)} > 0 and ${sql(column)} < ${MIN_EPOCH_MS}` as { seconds: number | null }[]
+    refuseSeconds(table, column, found?.seconds)
     const result = await sql`delete from ${sql(table)} where case typeof(${sql(column)}) when 'text' then julianday(${sql(column)}) < julianday(${new Date(cutoff).toISOString()}) else ${sql(column)} < ${cutoff} end`
     return result.count
   }
   const [type] = await sql`select data_type from information_schema.columns where table_schema = current_schema() and table_name = ${table} and column_name = ${column}` as { data_type: string }[]
-  const bound = NUMERIC_TYPES.has(type?.data_type ?? '') ? cutoff : new Date(cutoff)
+  const numeric = NUMERIC_TYPES.has(type?.data_type ?? '')
+  if (numeric) {
+    const [found] = await sql`select min(${sql(column)}) as seconds from ${sql(table)} where ${sql(column)} > 0 and ${sql(column)} < ${MIN_EPOCH_MS}` as { seconds: number | string | null }[]
+    refuseSeconds(table, column, found?.seconds)
+  }
+  const bound = numeric ? cutoff : new Date(cutoff)
   const result = await sql`delete from ${sql(table)} where ${sql(column)} < ${bound}`
   return result.count
 }

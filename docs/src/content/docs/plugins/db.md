@@ -98,6 +98,6 @@ export default defineSchema({
 | `personal` | The personal columns, each with what it holds, in French as the record of processing is. Requires `purpose`. |
 | `purpose` | What the data is for (la finalité), in French. |
 | `name`, `people`, `legalBasis` | The processing's name in the record (default: the table's), whose data it is (default with `owner`: the people who have an account), and its RGPD art. 6 basis. Left out, the draft marks them `[à compléter]`. |
-| `retention` | Rows whose `column` is older than `days` are deleted every day: by a `@prunellejs/jobs` schedule at 03:00 UTC when jobs is registered, else by each process a minute after it starts and every 24 hours. The column holds milliseconds or a date text on SQLite, a timestamp or milliseconds on Postgres. |
+| `retention` | Rows whose `column` is older than `days` are deleted every day: by a `@prunellejs/jobs` schedule at 03:00 UTC when jobs is registered, else by each process a minute after it starts and every 24 hours. The column holds milliseconds or a date text on SQLite, a timestamp or milliseconds on Postgres; a number below 1e11 is epoch seconds, and the purge throws and deletes nothing until it is fixed. |
 
 The start fails on a column the schema names that the migrations did not create, naming it. `prunelle check` warns about a table with personal columns but no `owner` and no `retention`, since nothing would ever export, erase or purge its rows. `prunelle rgpd --draft` writes one processing per table with `personal` columns into the privacy notice and the record of processing.

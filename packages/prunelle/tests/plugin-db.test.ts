@@ -136,6 +136,16 @@ for (const [name, database] of backends) {
       expect([...await db.sql`select body from notes`]).toEqual([{ body: 'kept' }])
       expect([...await db.sql`select body from drafts`]).toEqual([{ body: 'kept' }])
     })
+
+    it('refuses to purge a retention column that holds epoch seconds, deleting nothing', async () => {
+      const root = appWith(NOTES)
+      const db = connectionTo(await database(root))
+      await migrate(db, join(root, 'db/migrations'), root)
+      const now = Date.UTC(2026, 11, 2, 12)
+      await db.sql`insert into notes (id, user_id, body, created_at) values (1, 'u1', 'seconds', ${Math.floor(now / 1000)}), (2, 'u1', 'old', ${now - 31 * DAY})`
+      await expect(purgeExpired(db, schema, now)).rejects.toThrow('prunelle: the db schema keeps the rows of notes by notes.created_at, which holds 1796212800, a number of seconds: store milliseconds or a date text, or fix the column in a migration.')
+      expect([...await db.sql`select body from notes order by id`]).toEqual([{ body: 'seconds' }, { body: 'old' }])
+    })
   })
 }
 
