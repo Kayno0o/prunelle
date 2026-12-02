@@ -91,6 +91,26 @@ prunelle creates its two tables, `prunelle_rate_hits` and `prunelle_messages`, o
 
 Without `store`, nothing changes: each process keeps its own counts and rooms, and opens no database.
 
+### What each process keeps
+
+`store` covers the kernel's share. The rest of an app's state is shared by a secret in the environment, a plugin's own store, or not at all. This is what two instances do to each piece when nothing is set:
+
+| State | Two instances, nothing set | Shared by |
+| :--- | :--- | :--- |
+| Rate limits, auth lockouts included | Each counts alone: a client gets twice its limit. | `store` |
+| Cached pages (`export const cache`) | Each keeps its own copy, within its own `routeCache` caps, and `invalidateCache()` drops only the copy of the instance that ran it. | `store` carries the drop to every instance; the copies stay per process. |
+| `@prunellejs/live` rooms | `publish()` reaches the streams of its own instance only. | `store`. `members()`, `size()`, coalesced presence and the `replay` buffer stay per process, so a client reconnecting to the other instance misses what that one never saw. |
+| The app's signing secret: a form's `protect` timestamp, and the errors a failed zero-JS form carries to the page that shows them | Each makes a random one at start: a form rendered by one instance is refused by the other, and the field errors are lost. | `PRUNELLE_FORM_SECRET`, else `AUTH_SECRET`. A production start warns while neither is set and a form uses `protect.minTime`. |
+| `@prunellejs/auth` accounts and sessions | In memory, refused at a production start. | A SQLite `store`, or `createAuth({ store: sqliteAuthStore('data/auth.db') })`: one machine. Across machines, an `AuthStore` of your own. |
+| `@prunellejs/auth` secret (two-factor seeds, passkey and OAuth cookies) | Refused at a production start. | `AUTH_SECRET`, the same on every instance. |
+| `@prunellejs/jobs` queue and schedules | In memory, refused at a production start unless `allowMemoryInProd`, where each instance runs every schedule. | A SQLite `store`, or `createJobs({ db: 'data/jobs.db' })`: leases run each job once. |
+| `@prunellejs/db` tables | In memory, refused at a production start. | A SQLite `store` or `createDb({ url })` file for one machine, a `postgres://` URL for several. |
+| `@prunellejs/files` uploads | `memoryFiles()`, refused at a production start. | `diskFiles(dir)` on a volume every instance mounts, `s3Files()` across machines. |
+| Signed file URLs | Refused at a production start. | `FILES_SECRET`, else `AUTH_SECRET`. |
+| `@prunellejs/analytics` visitors | Each salts the visitor hash its own way, so a visitor counts once per instance. | `ANALYTICS_SECRET` |
+
+Per process by design: the `/_pru/health` answer (cached 5 seconds), the request id prefix, and the memos of compiled templates and keys. Every instance runs the same build: routes, actions and prerendered pages come from its `dist/`.
+
 ## Graceful shutdown
 
 `prunelle start` and compiled binaries shut down gracefully on `SIGTERM`, `SIGINT`, or `SIGHUP`, so rolling deploys drop no requests. The server stops accepting new connections, `@prunellejs/live` closes open streams, a page still streaming `<Suspense>` boundaries ends with its document tail (its unresolved fallbacks stay), and each plugin's `api.onShutdown()` hook runs. The process exits `0` once in-flight requests finish, or cuts stragglers and exits `1` after 10 seconds.
