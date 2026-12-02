@@ -393,17 +393,19 @@ export async function invokeActionCore<I, O>(
     if (ct.includes('application/json')) {
       // A body that is not JSON after all falls through to the status-only result below.
       const body = await result.clone().json().catch(() => undefined) as Record<string, unknown> | null | undefined
-      if (body !== undefined && (ok || body !== null)) {
+      if (body !== undefined) {
         if (typeof body === 'object' && body !== null && 'ok' in body)
           return body as unknown as ActionResult<O>
-        return ok
-          ? { ok: true, data: body as O }
-          : {
-              ok: false,
-              status: result.status,
-              error: typeof body?.error === 'string' ? body.error : result.statusText,
-              ...(body?.fieldErrors !== undefined ? { fieldErrors: body.fieldErrors as Record<string, string> } : {}),
-            }
+        if (ok)
+          return { ok: true, data: body as O }
+        if (body !== null) {
+          return {
+            ok: false,
+            status: result.status,
+            error: typeof body.error === 'string' ? body.error : result.statusText,
+            ...(body.fieldErrors !== undefined ? { fieldErrors: body.fieldErrors as Record<string, string> } : {}),
+          }
+        }
       }
     }
     return ok

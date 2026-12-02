@@ -204,6 +204,8 @@ If you implement a custom `AuthStore` (or `AuthStoreExt` for TOTP, passkeys, and
 - **`listSessions(userId: string)`**: Returns active, non-expired `AuthSession` records for `userId`.
 - **`pruneExpired(options?)`**: Deletes expired sessions, verification tokens, and expired org invitations, and, when `options.unverifiedCreatedBefore` is set, every unverified user created before that timestamp, cascading as `deleteUser` does. Invoked automatically on `pruneIntervalMs`.
 
+A store method that throws while prunelle reads, extends or drops a session, prunes, or closes the store is logged with `console.error` as `[prunelle/auth] could not <what>:` and the error, never with the token: a session that cannot be extended stays signed in until it expires. A store that is down logs on each request.
+
 Five optional methods make a check and its write one step, so two server instances, or a write from outside the app, cannot slip between them. Without them, prunelle reads then writes under a lock that only holds within one process, and `prunelle check` warns `[auth/store-not-atomic]` naming the ones the store lacks. `memoryAuthStore()` and `sqliteAuthStore()` implement all five; implement each as one transaction:
 
 - **`updateUserIfUnverified(id, updatedAt, patch)`** and **`deleteUserIfUnverified(id, updatedAt)`**: write or delete the user only while it is unverified and its `updatedAt` still matches, returning `true` when they did. The sign-up rollback uses them, so it never undoes a verification that landed meanwhile.

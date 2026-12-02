@@ -277,14 +277,7 @@ function refreshCacheWatches(cache: BuildCache, graph: ModuleGraph, extraFiles: 
   const recordWatched = (file: string) => {
     if (!existsSync(file))
       return
-    let real = file
-    try {
-      real = realpathSync(file)
-    }
-    catch {
-      real = file
-    }
-    watched.add(real)
+    watched.add(realOrSelf(file))
   }
   for (const f of graph.analyses.keys())
     recordWatched(f)
@@ -681,4 +674,14 @@ function relocateCache(cache: BuildCache | undefined, from: string, to: string):
   const assets = cachedPluginAssets.get(cache)
   if (assets !== undefined)
     assets.clientDir = moved(assets.clientDir)
+}
+
+// A file removed between the existence check and this call keeps the path it was found at.
+function realOrSelf(file: string): string {
+  try {
+    return realpathSync(file)
+  }
+  catch {
+    return file
+  }
 }

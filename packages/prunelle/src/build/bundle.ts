@@ -388,8 +388,6 @@ function rememberClientBuild(
   }
 }
 
-// Where the server build takes each import from: `prunelle` from its source, packages that render components bundled for the SSR compiler, the rest external.
-// In dev prunelle's own source stays external too: Bun never unloads a module, so a bundled copy of prunelle's runtime was evaluated again and kept on every save.
 // A path under node_modules that a link leads to app sources, such as a workspace package.
 function isLinkedSource(resolved: string): boolean {
   try {
@@ -400,6 +398,8 @@ function isLinkedSource(resolved: string): boolean {
   }
 }
 
+// Where the server build takes each import from: `prunelle` from its source, packages that render components bundled for the SSR compiler, the rest external.
+// In dev prunelle's own source stays external too: Bun never unloads a module, so a bundled copy of prunelle's runtime was evaluated again and kept on every save.
 function resolveServerImports(b: PluginBuilder, isDev: boolean, root: string, reachesTsx: (file: string) => boolean, externalOutDir: boolean): void {
   b.onResolve({ filter: PRUNELLE_SPECIFIER_FILTER }, (args) => {
     const resolved = resolvePrunelleSpecifier(args.path)

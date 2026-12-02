@@ -319,6 +319,33 @@ describe('request ID (x-request-id) (#8)', () => {
     }
   })
 
+  it('answers the framework 500 and calls onError when a plugin route or a route fails before its handler runs (#363)', async () => {
+    const dir = appWith({ 'src/routes/index.tsx': `export default function Home() { return <p>ok</p> }\n` })
+    await build({ root: dir })
+    const seen: string[] = []
+    const app = await createServer({
+      root: dir,
+      plugins: [definePlugin({ name: 'hook', server(api) { api.route('POST', '/hook', () => new Response('ok')) } })],
+      onError: ({ source, error }) => { seen.push(`${source}: ${error instanceof Error ? error.message : String(error)}`) },
+    })
+    // A request whose origin cannot be read makes the cross-site check throw, as a broken check would.
+    class BrokenOrigin extends Request {
+      override get headers(): Headers {
+        const headers = super.headers
+        return new Proxy(headers, { get: (target, key) => key === 'get' ? (name: string) => { if (name === 'origin') throw new Error('origin unreadable'); return target.get(name) } : Reflect.get(target, key, target) })
+      }
+    }
+    try {
+      const res = await app.handle(new BrokenOrigin('http://localhost/hook', { method: 'POST' }))
+      expect(res.status).toBe(500)
+      expect(res.headers.get('x-request-id')).toBeTruthy()
+      expect(seen).toEqual(['route: origin unreadable'])
+    }
+    finally {
+      await app.dispose?.()
+    }
+  })
+
   it('honors safe incoming x-request-id only when trustProxy is truthy, and logs requestId to stderr by default', async () => {
     const dir = appWith({
       'src/routes/api/id.ts': `export function GET(ctx: { requestId: string, json: (d: unknown) => Response }) { return ctx.json({ id: ctx.requestId }) }\n`,

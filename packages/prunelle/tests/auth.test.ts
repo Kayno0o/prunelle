@@ -701,7 +701,10 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
     }
     const auth = createAuth({ store, secret: 'renew-failure-test-secret-32-bytes!', requireEmailVerification: false, sessionTtlSeconds: 120, renewalIntervalSeconds: 60 })
     const app = await testApp({ root: appDir, plugins: [auth] })
-    expect((await app.post('/auth/signup', { email: 'renew@example.com', password: 'password123456' })).status).toBe(201)
+    const signup = await app.post('/auth/signup', { email: 'renew@example.com', password: 'password123456' })
+    expect(signup.status).toBe(201)
+    const token = /pru_session=([^;]+)/.exec(signup.headers.get('set-cookie') ?? '')?.[1]
+    expect(token).toBeTruthy()
 
     const logged: unknown[][] = []
     const spy = jest.spyOn(console, 'error').mockImplementation((...args: unknown[]) => { logged.push(args) })
@@ -712,7 +715,8 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
 
     expect(await res.text()).toContain('renew@example.com')
     expect(logged.some(args => String(args[0]).includes('could not extend a session') && args[1] instanceof Error)).toBe(true)
-    expect(JSON.stringify(logged)).not.toContain('pru_session')
+    const text = logged.flat().map(arg => arg instanceof Error ? `${arg.message} ${arg.stack}` : String(arg)).join('\n')
+    expect(text).not.toContain(decodeURIComponent(token!))
     auth.dispose()
   })
 

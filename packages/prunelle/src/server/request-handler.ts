@@ -328,7 +328,7 @@ export function createRequestHandler(deps: RequestHandlerDeps) {
       const headFallbackPluginDef = directPluginDef === undefined && method === 'HEAD' ? pluginMatch?.data.get('GET') : undefined
       const routeDef = directPluginDef ?? headFallbackPluginDef
       if (pluginMatch !== undefined && routeDef !== undefined)
-        return servePluginRoute(request, url, ctx, cookieStore, pluginMatch, routeDef, headFallbackPluginDef !== undefined, effectiveScopedPath, scopedPath, bodyLimited, setIdleTimeout, requestId, timing)
+        return await servePluginRoute(request, url, ctx, cookieStore, pluginMatch, routeDef, headFallbackPluginDef !== undefined, effectiveScopedPath, scopedPath, bodyLimited, setIdleTimeout, requestId, timing)
 
       // Localized/rewritten public/ links (e.g. /fr/logo.png -> /logo.png)
       if (read && effectivePath !== rawPathname && effectiveStaticPath !== undefined) {
@@ -346,7 +346,7 @@ export function createRequestHandler(deps: RequestHandlerDeps) {
       }
       if (matched === undefined) {
         if (pluginMatch !== undefined)
-          return pluginMethodNotAllowed(request, ctx, cookieStore, pluginMatch, effectiveScopedPath, scopedPath, requestId, timing)
+          return await pluginMethodNotAllowed(request, ctx, cookieStore, pluginMatch, effectiveScopedPath, scopedPath, requestId, timing)
         return renderNotFound(cookieStore, ctx.url, request, ctx, effective, scopedPath, timing)
       }
 
@@ -360,7 +360,7 @@ export function createRequestHandler(deps: RequestHandlerDeps) {
           return checked
         ctx.request = checked
       }
-      return serveCompiledRoute(ctx, cookieStore, route, method, effectiveScopedPath, scopedPath, staticPath, setIdleTimeout, requestId, timing)
+      return await serveCompiledRoute(ctx, cookieStore, route, method, effectiveScopedPath, scopedPath, staticPath, setIdleTimeout, requestId, timing)
     }
     catch (error) {
       notifyError(error, request, 'route', requestId)
