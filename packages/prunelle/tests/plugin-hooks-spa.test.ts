@@ -338,6 +338,8 @@ describe('build output confinement and dotfiles in public/', () => {
     expect(await warningsFor('{ csp: "default-src \'self\'; script-src \'self\' \'unsafe-inline\'; style-src-attr \'unsafe-inline\'" }')).toEqual(['security/unsafe-inline'])
     expect(await warningsFor('{ csp: "default-src \'self\'; style-src-attr \'unsafe-inline\'" }')).toEqual([])
     expect(await warningsFor(undefined, { 'src/routes/hook.ts': 'export const csrf = false\nexport function POST() { return new Response("ok") }\n' })).toEqual(['security/csrf-off'])
+    // #354: a route that checks the sender's signature with verifyWebhook() is the case the rule allows.
+    expect(await warningsFor(undefined, { 'src/routes/hook.ts': 'import { verifyWebhook } from "prunelle/server"\nexport const csrf = false\nexport async function POST({ request }) {\n  const body = await verifyWebhook(request, "github", process.env.GITHUB_WEBHOOK_SECRET)\n  return new Response(body === undefined ? "bad signature" : "ok", { status: body === undefined ? 400 : 200 })\n}\n' })).toEqual([])
   })
 
   it('prunelle check warns at each line of app code writing an HTML string, which the default CSP\'s Trusted Types refuse (#352)', async () => {

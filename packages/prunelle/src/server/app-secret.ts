@@ -4,7 +4,7 @@
 const EPHEMERAL_SECRET_KEY = Symbol.for('pru.form.secret')
 const keyCache = new Map<string, Buffer>()
 
-const hmac = (key: string | Buffer, data: string | Buffer): Buffer => new Bun.CryptoHasher('sha256', key).update(data).digest()
+export const hmac = (key: string | Buffer, data: string | Buffer): Buffer => new Bun.CryptoHasher('sha256', key).update(data).digest()
 
 /** A random secret that dies with this start: the process's, or the one a `prunelle start --workers` gives all its workers. A plugin derives its own ephemeral keys from it with `deriveKey`, so the workers agree on them. */
 export function startSecret(): string {

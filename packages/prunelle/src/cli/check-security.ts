@@ -162,18 +162,21 @@ export function htmlSinkWarnings(files: readonly string[], read: (file: string) 
 }
 
 const CSRF_OFF_RE = /export\s+const\s+csrf\s*=\s*false\b/g
+const VERIFY_WEBHOOK_RE = /\bverifyWebhook\s*\(/
 
-/** One warning per route file that exports `csrf = false`: it accepts a cross-site POST, so it must check a signature or a token itself. A route that does says so with `// prunelle-ignore security/csrf-off` above the export. */
+/** One warning per route file that exports `csrf = false`: it accepts a cross-site POST, so it must check a signature or a token itself. A route calling `verifyWebhook()` does; another says so with `// prunelle-ignore security/csrf-off` above the export. */
 export function csrfOffWarnings(files: readonly string[], read: (file: string) => string, locate: (file: string, offset: number) => string, compliance?: ComplianceConfig | undefined): string[] {
   if (isRuleIgnored('security/csrf-off', compliance))
     return []
   const warnings: string[] = []
   for (const file of files) {
     const code = read(file)
+    if (VERIFY_WEBHOOK_RE.test(code))
+      continue
     const ignores = parsePrunelleIgnores(code)
     for (const match of code.matchAll(CSRF_OFF_RE)) {
       if (!isIgnoredAt(ignores, 'security/csrf-off', match.index))
-        warnings.push(formatDiagnostic(locate(file, match.index), '[security/csrf-off] this route skips the cross-site request check, so any site can post to it: keep it only for a webhook or bearer-token API that verifies a signature or token itself, and say so with `// prunelle-ignore security/csrf-off` above the export; drop `export const csrf = false` for anything a browser form posts to.', 'warning'))
+        warnings.push(formatDiagnostic(locate(file, match.index), '[security/csrf-off] this route skips the cross-site request check, so any site can post to it: keep it only for a webhook, checked with `verifyWebhook()` from `prunelle/server`, or a bearer-token API that verifies its token itself, and say so with `// prunelle-ignore security/csrf-off` above the export; drop `export const csrf = false` for anything a browser form posts to.', 'warning'))
     }
   }
   return warnings

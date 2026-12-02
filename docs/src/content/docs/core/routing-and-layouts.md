@@ -99,7 +99,38 @@ export async function POST(ctx: RequestContext) {
 
 Every `RequestContext` provides: `request`, `url`, `params`, `cookies`, `locals`, `ip`, `requestId`, `region`, `consent`, `json(data, init?)`, `text(body, init?)`, `redirect(location, status?)`, and `deny(status, message, fieldErrors?)`.
 
-Any HTTP method outside the safe allowlist (`GET`, `HEAD`, `OPTIONS`) verifies `Origin` / `Sec-Fetch-Site` by default, and API routes only dispatch standard `HTTP_METHOD_EXPORTS` (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`). Export `export const csrf = false` in an API route to opt out of origin checks for external webhooks or bearer-token endpoints. `prunelle check` warns on each one (`[security/csrf-off]`); once the route verifies its signature or token itself, write `// prunelle-ignore security/csrf-off` on the line above the export to silence it for that route.
+Any HTTP method outside the safe allowlist (`GET`, `HEAD`, `OPTIONS`) verifies `Origin` / `Sec-Fetch-Site` by default, and API routes only dispatch standard `HTTP_METHOD_EXPORTS` (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`). Export `export const csrf = false` in an API route to opt out of origin checks for external webhooks or bearer-token endpoints. `prunelle check` warns on each one (`[security/csrf-off]`), unless the route checks the sender's signature with `verifyWebhook()`. A bearer-token endpoint that verifies its token itself says so with `// prunelle-ignore security/csrf-off` on the line above the export.
+
+### Webhooks
+
+`verifyWebhook(request, scheme, secret)` from `prunelle/server` returns the request's body when its signature is valid, and `undefined` otherwise:
+
+```ts
+import type { RequestContext } from 'prunelle/server'
+import { verifyWebhook } from 'prunelle/server'
+
+export const csrf = false
+
+export async function POST({ request }: RequestContext) {
+  const body = await verifyWebhook(request, 'stripe', process.env.STRIPE_WEBHOOK_SECRET)
+  if (body === undefined)
+    return new Response('bad signature', { status: 400 })
+  const event = JSON.parse(body)
+  // …
+  return new Response(null, { status: 204 })
+}
+```
+
+| `scheme` | Sender | Signed time |
+| --- | --- | --- |
+| `'standard'` | [Standard Webhooks](https://www.standardwebhooks.com/) (`webhook-id`, `webhook-timestamp`, `webhook-signature`): Svix, Resend, Clerk and others | `webhook-timestamp` |
+| `'stripe'` | Stripe (`Stripe-Signature`) | `t=` |
+| `'github'` | GitHub (`X-Hub-Signature-256`) | none |
+
+- A signature is compared in constant time.
+- A signed time more than 5 minutes from now is refused; `{ toleranceSeconds }` changes that.
+- A missing secret throws, so an unset environment variable fails the first delivery instead of accepting every one.
+- The body is read once, so parse the text it returns. A sender may deliver the same event twice: keep the event id (`webhook-id`, Stripe's `id`, GitHub's `X-GitHub-Delivery`) if handling it twice would do harm.
 
 ## Layouts & Middleware
 
