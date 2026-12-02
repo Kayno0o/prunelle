@@ -1,89 +1,95 @@
 {
   "bench-app": {
     "/about": 0,
-    "/": 4351,
+    "/": 4349,
     "/regions": 5015,
-    "/table": 8761
+    "/table": 8759
   },
   "bench-app (spa)": {
-    "/about": 5879,
-    "/": 9079,
-    "/regions": 9598,
-    "/table": 13437
+    "/about": 5878,
+    "/": 9084,
+    "/regions": 9601,
+    "/table": 13443
   },
   "bench-app (+analytics)": {
     "/about": 0,
-    "/": 4351,
+    "/": 4349,
     "/regions": 5015,
-    "/table": 8761
+    "/table": 8759
   },
   "bench-app (+cms)": {
     "/about": 0,
-    "/": 4351,
+    "/": 4349,
     "/regions": 5015,
-    "/table": 8761
+    "/table": 8759
   },
   "bench-app (+db)": {
     "/about": 0,
-    "/": 4351,
+    "/": 4349,
     "/regions": 5015,
-    "/table": 8761
+    "/table": 8759
   },
   "bench-app (+files)": {
     "/about": 0,
-    "/": 4351,
+    "/": 4349,
     "/regions": 5015,
-    "/table": 8761
+    "/table": 8759
   },
   "bench-app (+i18n)": {
     "/about": 0,
-    "/": 4351,
+    "/": 4349,
     "/regions": 5015,
-    "/table": 8761
+    "/table": 8759
   },
   "bench-app (+jobs)": {
     "/about": 0,
-    "/": 4351,
+    "/": 4349,
     "/regions": 5015,
-    "/table": 8761
+    "/table": 8759
   },
   "bench-app (+mcp)": {
     "/about": 0,
-    "/": 4351,
+    "/": 4349,
     "/regions": 5015,
-    "/table": 8761
+    "/table": 8759
+  },
+  "bench-app (+otel)": {
+    "/about": 0,
+    "/": 4349,
+    "/regions": 5015,
+    "/table": 8759
   },
   "bench-app (+pwa)": {
     "/about": 169,
-    "/": 4520,
+    "/": 4518,
     "/regions": 5184,
-    "/table": 8930
+    "/table": 8928
   },
   "bench-app (+search)": {
     "/about": 0,
-    "/": 4351,
+    "/": 4349,
     "/regions": 5015,
-    "/table": 8761
+    "/table": 8759
   },
   "bench-app (+tailwind)": {
     "/about": 0,
-    "/": 4351,
+    "/": 4349,
     "/regions": 5015,
-    "/table": 8761
+    "/table": 8759
   },
   "examples/noticeboard": {
-    "/": 17684,
-    "/login": 11479,
-    "/notices/:id": 11479
+    "/": 17683,
+    "/login": 11481,
+    "/notices/:id": 11481
   },
   "examples/showcase": {
-    "/account": 11237,
-    "/": 22385
+    "/account": 11241,
+    "/": 22388
   },
   "docs": {
     "/accessibilite": 1782,
     "/docs/*slug": 1782,
-    "/grammars": 15547,
+    "/grammars": 15538,
     "/": 1782,
     "/legal": 1782
   }

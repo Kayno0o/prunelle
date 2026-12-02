@@ -31,12 +31,12 @@ describe('#3609 llms.txt export sync & first-party package coverage', () => {
     expect(missingServer).toEqual([])
   })
 
-  test('all 20 workspace packages declare llms.txt in files, ship a non-empty llms.txt, and pack it', async () => {
+  test('all 21 workspace packages declare llms.txt in files, ship a non-empty llms.txt, and pack it', async () => {
     const pkgPaths: string[] = []
     for await (const p of new Glob('packages/*/package.json').scan(REPO_ROOT))
       pkgPaths.push(p)
     pkgPaths.sort()
-    expect(pkgPaths.length).toBe(20)
+    expect(pkgPaths.length).toBe(21)
 
     const coreLlms = readFileSync(CORE_LLMS_PATH, 'utf8')
 
