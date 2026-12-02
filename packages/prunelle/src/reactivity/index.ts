@@ -513,7 +513,7 @@ export function shareOutsideRender(node: object, parent?: object): void {
 /** Internal, server only: an island rendering on the server may not write what every request shares, as the next visitor would see the value. */
 export function refuseSharedWrite(node: object): void {
   if (serverRenders > 0 && shared.has(node))
-    throw new Error('prunelle: an island wrote a signal or store made at a module\'s top level while it rendered on the server, where every request of the process shares it and the next visitor would see the value. Write it in onMount() or an event handler, or make the signal inside the component.')
+    throw new Error('prunelle: an island wrote a signal or store made outside its own render (at a module\'s top level, or in load() or another function that runs per request) while it rendered on the server, where the next visitor could see the value. Write it in onMount() or an event handler, or make the signal inside the component.')
 }
 
 function noop(): void {}

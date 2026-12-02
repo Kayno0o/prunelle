@@ -84,7 +84,7 @@ describe('islands importing the same module signal share it (#349)', () => {
   it('refuses an island that writes the module signal while it renders on the server, which every request shares', async () => {
     await using app = await testApp({ root: dir, prebuilt: true })
     expect((await app.get('/seeded')).status).toBe(500)
-    expect(app.errors).toEqual([expect.stringContaining('/seeded: prunelle: an island wrote a signal or store made at a module\'s top level')])
+    expect(app.errors).toEqual([expect.stringContaining('/seeded: prunelle: an island wrote a signal or store made outside its own render (at a module\'s top level, or in load() or another function that runs per request)')])
     expect(await (await app.get('/')).text()).toContain('<output id="badge-load">0</output>')
   })
 })

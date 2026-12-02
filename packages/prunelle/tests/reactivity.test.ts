@@ -1250,7 +1250,7 @@ describe('resource (#345)', () => {
 })
 
 describe('module state written while an island renders on the server (#349)', () => {
-  const refused = /^prunelle: an island wrote a signal or store made at a module's top level while it rendered on the server/
+  const refused = /^prunelle: an island wrote a signal or store made outside its own render \(at a module's top level, or in load\(\) or another function that runs per request\) while it rendered on the server/
 
   test('refuses a write to a signal or a store made outside the render, and to an object inside that store', () => {
     const count = signal(0)
