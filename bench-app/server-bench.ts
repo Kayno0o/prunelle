@@ -61,7 +61,7 @@ for (let i = 0; i < 3; i++) {
     while (!out.includes('listening on')) {
       const { done, value } = await reader.read()
       if (done)
-        throw new Error(`server binary exited early: ${out}`)
+        throw new Error(`server binary exited early (${await proc.exited}): ${out}${await new Response(proc.stderr).text()}`)
       out += dec.decode(value)
     }
     reader.releaseLock()
