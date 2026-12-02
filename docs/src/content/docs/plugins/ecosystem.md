@@ -5,9 +5,9 @@ section: plugins
 order: 7
 ---
 
-Every capability outside the small `prunelle` core is an opt-in package built strictly on `PrunellePlugin` via `definePlugin(...)` — **19 first-party packages** in total (`prunelle` plus 18 `@prunellejs/*` plugins).
+Every capability outside the small `prunelle` core is an opt-in package built strictly on `PrunellePlugin` via `definePlugin(...)` — **21 first-party packages** in total (`prunelle` plus 20 `@prunellejs/*` plugins).
 
-## First-party ecosystem (20 packages)
+## First-party ecosystem (21 packages)
 
 | Package | Role | Guide |
 | :--- | :--- | :--- |
@@ -21,6 +21,7 @@ Every capability outside the small `prunelle` core is an opt-in package built st
 | `@prunellejs/content` | Markdown/YAML file & headless CMS collections, Standard Schema validation, TOC, RSS | [Content](/docs/plugins/content) |
 | `@prunellejs/cms` | Dev-only schema-driven CMS at `/_pru/cms` with 0 B production footprint | [CMS](/docs/plugins/cms) |
 | `@prunellejs/search` | Build-time per-locale site search, zero-JS `GET /search`, lazy `CommandPalette` source | [Search](/docs/plugins/search) |
+| `@prunellejs/otel` | OpenTelemetry traces over OTLP/HTTP: each request and its middleware, load, render and stream phases | [Traces](/docs/production/deploy-and-compile#traces) |
 | `@prunellejs/analytics` | CNIL-compliant cookie-free server-side analytics, custom events, optional Web Vitals | [Analytics](/docs/plugins/analytics) |
 | `@prunellejs/live` | Typed SSE rooms (`createRooms()`) and reactive `useLive()` browser hooks | [Live](/docs/plugins/live) |
 | `@prunellejs/mcp` | MCP server over the JSON-only subset of Streamable HTTP, exposing actions and handlers as AI agent tools | [MCP](/docs/plugins/mcp) |

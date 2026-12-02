@@ -1,0 +1,217 @@
+import { afterAll, describe, expect, it, spyOn } from 'bun:test'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { otel, parseTraceparent } from '@prunellejs/otel'
+import { build } from '../src/build/index'
+import { createServer } from '../src/server/index'
+
+interface Span { traceId: string, spanId: string, parentSpanId?: string, name: string, kind: number, startTimeUnixNano: string, endTimeUnixNano: string, attributes: { key: string, value: Record<string, string> }[], status?: { code: number } }
+interface Export { resourceSpans: { resource: { attributes: { key: string, value: { stringValue: string } }[] }, scopeSpans: { spans: Span[] }[] }[] }
+
+const tempDirs: string[] = []
+afterAll(() => {
+  for (const d of tempDirs)
+    rmSync(d, { recursive: true, force: true })
+})
+
+let appDir: string | undefined
+async function builtApp(): Promise<string> {
+  if (appDir !== undefined)
+    return appDir
+  const dir = mkdtempSync(join(tmpdir(), 'prunelle-otel-'))
+  tempDirs.push(dir)
+  mkdirSync(join(dir, 'node_modules'))
+  symlinkSync(join(import.meta.dir, '..'), join(dir, 'node_modules/prunelle'), 'dir')
+  const files: Record<string, string> = {
+    'src/routes/admin/_middleware.ts': `export default async function mw(_ctx: unknown, next: () => Promise<Response>) { return next() }\n`,
+    'src/routes/admin/index.tsx': `export async function load() { await Bun.sleep(1); return { ok: true } }\nexport default function Admin({ data }: { data: { ok: boolean } }) { return <p>{String(data.ok)}</p> }\n`,
+    'src/routes/boom.tsx': `export default function Boom() { throw new Error('otel boom') }\n`,
+    'src/routes/plain.tsx': `export default function Plain({ url }: { url: URL }) { return <p>{url.pathname}</p> }\n`,
+  }
+  for (const [file, body] of Object.entries(files)) {
+    mkdirSync(join(dir, file, '..'), { recursive: true })
+    writeFileSync(join(dir, file), body)
+  }
+  await build({ root: dir })
+  appDir = dir
+  return dir
+}
+
+/** A collector on a free port that keeps what it receives, answering `status`, or never with `hang`. */
+function collector(status = 200, hang = false) {
+  const received: { body: Export, headers: Headers }[] = []
+  const server = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    async fetch(req) {
+      received.push({ body: await req.json() as Export, headers: req.headers })
+      return hang ? new Promise<Response>(() => {}) : new Response(null, { status })
+    },
+  })
+  return { received, endpoint: `http://127.0.0.1:${server.port}`, stop: () => server.stop(true) }
+}
+
+const spansIn = (exports: { body: Export }[]): Span[] => exports.flatMap(e => e.body.resourceSpans.flatMap(r => r.scopeSpans.flatMap(s => s.spans)))
+const attr = (span: Span, key: string): string | undefined => {
+  const value = span.attributes.find(a => a.key === key)?.value
+  return value?.stringValue ?? value?.intValue
+}
+
+describe('@prunellejs/otel sends each request as a trace whose spans are its phases (#341)', () => {
+  it('exports a server span and one child per phase, continuing the trace a traceparent names, on shutdown', async () => {
+    const sink = collector()
+    const app = await createServer({ root: await builtApp(), plugins: [otel({ endpoint: `${sink.endpoint}/`, serviceName: 'shop', headers: { authorization: 'Bearer k' } })] })
+    const sent = spyOn(globalThis, 'fetch')
+    try {
+      const res = await app.handle(new Request('http://localhost/admin?q=secret', { headers: { traceparent: '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01' } }))
+      await res.text()
+      expect(sink.received).toHaveLength(0)
+      await app.dispose?.()
+      expect(sink.received).toHaveLength(1)
+      expect(sent.mock.calls.map(call => String(call[0]))).toEqual([`${sink.endpoint}/v1/traces`])
+      const [received] = sink.received
+      expect(received!.headers.get('authorization')).toBe('Bearer k')
+      expect(received!.body.resourceSpans[0]!.resource.attributes).toEqual([{ key: 'service.name', value: { stringValue: 'shop' } }])
+      const [server, ...phases] = spansIn(sink.received)
+      expect(server!.traceId).toBe('0af7651916cd43dd8448eb211c80319c')
+      expect(server!.parentSpanId).toBe('b7ad6b7169203331')
+      expect(server!.kind).toBe(2)
+      expect(server!.name).toBe('GET')
+      expect(server!.status).toBeUndefined()
+      expect(attr(server!, 'url.path')).toBe('/admin')
+      expect(attr(server!, 'http.response.status_code')).toBe('200')
+      expect(attr(server!, 'prunelle.request_id')).toBe(res.headers.get('x-request-id')!)
+      expect(phases.map(p => p.name)).toEqual(['middleware', 'load', 'render'])
+      for (const phase of phases) {
+        expect(phase.traceId).toBe(server!.traceId)
+        expect(phase.parentSpanId).toBe(server!.spanId)
+        expect(phase.kind).toBe(1)
+        expect(BigInt(phase.startTimeUnixNano)).toBeGreaterThanOrEqual(BigInt(server!.startTimeUnixNano))
+      }
+      expect(BigInt(phases[1]!.endTimeUnixNano) - BigInt(phases[1]!.startTimeUnixNano)).toBeGreaterThan(500_000n)
+    }
+    finally {
+      sent.mockRestore()
+      sink.stop()
+    }
+  })
+
+  it('marks a 5xx as an error, starts a new trace without traceparent, and sends nothing for an unsampled one', async () => {
+    const sink = collector()
+    const app = await createServer({ root: await builtApp(), plugins: [otel({ endpoint: sink.endpoint })] })
+    const error = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      await (await app.handle(new Request('http://localhost/boom'))).text()
+      await (await app.handle(new Request('http://localhost/admin', { headers: { traceparent: '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-00' } }))).text()
+      await app.dispose?.()
+      const spans = spansIn(sink.received)
+      expect(spans).toHaveLength(1)
+      expect(spans[0]!.status).toEqual({ code: 2 })
+      expect(attr(spans[0]!, 'http.response.status_code')).toBe('500')
+      expect(spans[0]!.parentSpanId).toBeUndefined()
+      expect(spans[0]!.traceId).toMatch(/^[\da-f]{32}$/)
+    }
+    finally {
+      error.mockRestore()
+      sink.stop()
+    }
+  })
+
+  it('sends a full batch without waiting for the interval, and says when the collector refuses it', async () => {
+    const sink = collector(503)
+    const app = await createServer({ root: await builtApp(), plugins: [otel({ endpoint: sink.endpoint, interval: 60_000 })] })
+    const error = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      for (let i = 0; i < 128; i++)
+        await (await app.handle(new Request('http://localhost/admin'))).text()
+      for (let i = 0; i < 50 && sink.received.length === 0; i++)
+        await Bun.sleep(10)
+      expect(spansIn(sink.received)).toHaveLength(512)
+      expect(String(error.mock.calls[0]?.[0])).toContain('answered 503 to 512 spans')
+    }
+    finally {
+      await app.dispose?.()
+      error.mockRestore()
+      sink.stop()
+    }
+  })
+
+  it('keeps at most 8192 spans waiting for a collector that does not answer, and says how many it dropped', async () => {
+    const sink = collector(200, true)
+    const app = await createServer({ root: await builtApp(), plugins: [otel({ endpoint: sink.endpoint, interval: 60_000 })] })
+    const error = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      for (let i = 0; i < 4400; i++)
+        await (await app.handle(new Request('http://localhost/plain'))).text()
+      sink.stop()
+      await app.dispose?.()
+      const messages = error.mock.calls.map(call => String(call[0]))
+      expect(messages).toContain('@prunellejs/otel: 96 spans were dropped while 8192 waited for the collector.')
+    }
+    finally {
+      error.mockRestore()
+      sink.stop()
+    }
+  })
+
+  it('takes its collector, headers and service name from the OTEL_ variables', async () => {
+    const sink = collector()
+    const keys = ['OTEL_EXPORTER_OTLP_ENDPOINT', 'OTEL_EXPORTER_OTLP_TRACES_ENDPOINT', 'OTEL_EXPORTER_OTLP_HEADERS', 'OTEL_SERVICE_NAME'] as const
+    const before = keys.map(key => process.env[key])
+    const sent = spyOn(globalThis, 'fetch')
+    const exportOnce = async (): Promise<void> => {
+      const app = await createServer({ root: await builtApp(), plugins: [otel()] })
+      await (await app.handle(new Request('http://localhost/plain'))).text()
+      await app.dispose?.()
+    }
+    try {
+      process.env.OTEL_EXPORTER_OTLP_ENDPOINT = `${sink.endpoint}/`
+      process.env.OTEL_EXPORTER_OTLP_HEADERS = 'x-api-key=a%20b, x-team = web'
+      process.env.OTEL_SERVICE_NAME = 'shop'
+      await exportOnce()
+      process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = `${sink.endpoint}/custom`
+      await exportOnce()
+      expect(sent.mock.calls.map(call => String(call[0]))).toEqual([`${sink.endpoint}/v1/traces`, `${sink.endpoint}/custom`])
+      expect(sink.received[0]!.headers.get('x-api-key')).toBe('a b')
+      expect(sink.received[0]!.headers.get('x-team')).toBe('web')
+      expect(sink.received[0]!.body.resourceSpans[0]!.resource.attributes[0]!.value.stringValue).toBe('shop')
+    }
+    finally {
+      sent.mockRestore()
+      sink.stop()
+      keys.forEach((key, i) => {
+        if (before[i] === undefined)
+          delete process.env[key]
+        else
+          process.env[key] = before[i]
+      })
+    }
+  })
+
+  it('reads a W3C traceparent and refuses a malformed or all-zero one', () => {
+    expect(parseTraceparent('00-0AF7651916CD43DD8448EB211C80319C-B7AD6B7169203331-03')).toEqual({ traceId: '0af7651916cd43dd8448eb211c80319c', parentSpanId: 'b7ad6b7169203331', sampled: true })
+    expect(parseTraceparent('00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-02')?.sampled).toBe(false)
+    expect(parseTraceparent('00-00000000000000000000000000000000-b7ad6b7169203331-01')).toBeUndefined()
+    expect(parseTraceparent('00-0af7651916cd43dd8448eb211c80319c-0000000000000000-01')).toBeUndefined()
+    expect(parseTraceparent('01-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01')).toBeUndefined()
+    expect(parseTraceparent(null)).toBeUndefined()
+  })
+
+  it('reports a missing collector in prunelle check and production, naming the variable to set', async () => {
+    const before = process.env.OTEL_EXPORTER_OTLP_ENDPOINT
+    delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT
+    try {
+      const unmet = await otel().requires!({} as never)
+      expect(unmet).toEqual([expect.stringContaining('set `OTEL_EXPORTER_OTLP_ENDPOINT`')])
+      process.env.OTEL_EXPORTER_OTLP_ENDPOINT = 'http://collector:4318'
+      expect(await otel().requires!({} as never)).toEqual([])
+    }
+    finally {
+      if (before === undefined)
+        delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT
+      else
+        process.env.OTEL_EXPORTER_OTLP_ENDPOINT = before
+    }
+  })
+})

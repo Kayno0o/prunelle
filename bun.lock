@@ -112,6 +112,13 @@
         "prunelle": "^0.8.0",
       },
     },
+    "packages/plugin-otel": {
+      "name": "@prunellejs/otel",
+      "version": "0.8.0",
+      "peerDependencies": {
+        "prunelle": "^0.8.0",
+      },
+    },
     "packages/plugin-pwa": {
       "name": "@prunellejs/pwa",
       "version": "0.8.0",
@@ -254,6 +261,8 @@
     "@prunellejs/mail": ["@prunellejs/mail@workspace:packages/plugin-mail"],
 
     "@prunellejs/mcp": ["@prunellejs/mcp@workspace:packages/plugin-mcp"],
+
+    "@prunellejs/otel": ["@prunellejs/otel@workspace:packages/plugin-otel"],
 
     "@prunellejs/pwa": ["@prunellejs/pwa@workspace:packages/plugin-pwa"],
 
