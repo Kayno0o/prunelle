@@ -342,7 +342,7 @@ test('a signed-up user creates a note, sees it listed and signs out', async () =
   expect((await app.get('/notes')).status).toBe(302)
 })
 `,
-    }, ['tests/app.test.ts'])
+    }, ['tests/app.test.ts', 'src/actions', 'src/routes/dashboard', 'db'])
     expect(grade.check.errors).toEqual([])
     expect(grade.build.error).toBeUndefined()
     expect(grade.build.maxEagerJsBytes).toBeLessThanOrEqual(20 * 1024)

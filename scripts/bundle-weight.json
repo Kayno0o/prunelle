@@ -23,6 +23,12 @@
     "/regions": 4930,
     "/table": 8679
   },
+  "bench-app (+db)": {
+    "/about": 0,
+    "/": 4271,
+    "/regions": 4930,
+    "/table": 8679
+  },
   "bench-app (+files)": {
     "/about": 0,
     "/": 4271,

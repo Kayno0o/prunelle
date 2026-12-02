@@ -7,7 +7,7 @@ Build an authenticated personal notes app using `@prunellejs/auth`, `@prunellejs
 1. **Authentication (`src/auth.ts` & `prunelle.config.ts`)**:
    - Create `auth = createAuth({ store: sqliteAuthStore(dbPath), requireEmailVerification: false, secret: process.env.AUTH_SECRET ?? 'dev-auth-secret-at-least-32-bytes-long!' })` using `sqliteAuthStore` from `@prunellejs/auth/sqlite`.
    - Use a configurable DB path (e.g. `process.env.NOTES_DB ?? './data/app.sqlite'`, ensuring the parent directory exists before opening SQLite). Resolve a relative path against the app folder (for instance from `import.meta.dir`), never the working directory: the grader serves the built app from another folder.
-   - The `app` template already ships `src/auth.ts`, `src/mail.ts`, `/login`, `/dashboard` and `tests/app.test.ts`; change or delete whatever no longer fits the notes app, so `bun test` passes.
+   - The `app` template already ships `src/auth.ts`, `src/mail.ts`, `/login`, `/dashboard` and `tests/app.test.ts`, and dashboard notes kept with `@prunellejs/db` (`src/db.ts`, `src/actions/notes.ts`, `db/`); change or delete whatever no longer fits the notes app, so `bun test` passes.
    - Register both `ui({ grammar: 'editorial' })` (from `@prunellejs/ui/plugin`) and `auth` in `prunelle.config.ts`.
 
 2. **SQLite Notes Store (`src/db.ts`)**:
