@@ -18,6 +18,8 @@ export type BuildPluginTarget = 'client' | 'server' | 'compile'
 
 export interface BuildPluginContext {
   readonly root: string
+  /** The app's routes folder, absolute (`src/routes` unless the config moves it). */
+  readonly routesDir?: string | undefined
   readonly outDir: string
   readonly assetPrefix: string
   readonly site?: string | undefined

@@ -68,6 +68,7 @@ export interface PluginHostOptions {
   plugins: PrunellePlugin[]
   appCtx: AppRuntimeContext
   root: string
+  routesDir: string
   outDir: string
   clientDir: string
   outPublicDir: string
@@ -197,6 +198,7 @@ export function createPluginHost(options: PluginHostOptions) {
 
   const shared = {
     root: options.root,
+    routesDir: options.routesDir,
     outDir,
     assetPrefix,
     ...(options.site !== undefined ? { site: options.site } : {}),

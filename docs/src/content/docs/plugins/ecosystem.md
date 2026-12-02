@@ -55,12 +55,16 @@ i18n({
 })
 ```
 
-- Every request receives `ctx.locals.locale`, `ctx.locals.t(key)`, `ctx.locals.localize(path, target?)`, and `ctx.locals.alternates()`.
+- Every request receives `ctx.locals.locale`, `ctx.locals.t(key, vars?)`, `ctx.locals.localize(path, target?)`, `ctx.locals.switchLocale(locale)` and `ctx.locals.alternates()`.
+- A message varies by count when it gives one text per plural form, which `Intl.PluralRules` picks for the locale: `{ one: '{count} note', other: '{count} notes' }` with `t('notes', { count })`. A `zero` form, when given, wins for 0 in any language. `{name}` placeholders take the matching variable, numbers in the locale's format.
+- `t()` only accepts a key of the default locale's messages: `prunelle dev`, `build` and `check` write them to `src/prunelle-i18n.d.ts`, which the templates gitignore.
+- A visitor landing on `/` is sent (302) to the locale their browser asks for in `Accept-Language`, or to the one they picked on the site, which wins. A language menu links to `ctx.locals.switchLocale('fr')`: it keeps the choice in the essential `pru-locale` cookie, listed by `<CookieTable>`, and shows the same page in that locale. Only `/` is redirected, so a shared link to another page opens as written. `detectLocale: false` turns this off, and a static export (`--static`) has no server to do it.
+- Arabic, Hebrew, Persian, Urdu and the other right-to-left locales get `<html dir="rtl">`.
 - Add `data-no-localize` to any `<a>` or `<form>` tag to skip automatic locale prefixing. Only the `href` of an `<a>` and the `action` of a `<form>` are rewritten, with either quote style: `data-href` and external, `//cdn`, hash-only and already-prefixed links stay as written. Text inside `<script>`, `<style>`, comments, `<pre>`, `<code>` and `<textarea>` is never touched.
 - Each page has one URL. With the default `prefixDefault: false`, `/en/about` redirects (301) to `/about`; with `prefixDefault: true`, `/about` redirects (302) to `/en/about`. The query is kept, and plugin routes, API routes and missing pages answer where they are.
 - With a `site`, every page lists its `hreflang` alternates and an `x-default` one pointing at the default locale.
 - `i18n()` throws at startup for an empty `locales`, duplicate or malformed tags, or a `defaultLocale` that is not in `locales`.
-- Missing translation keys are reported by both `prunelle check` and `prunelle i18n-check`.
+- Missing translation keys are reported by both `prunelle check` and `prunelle i18n-check`, and so are plural forms: a form the locale uses but a message lacks (French has `one`, `many` and `other`), a form no language has (an error), and a plain text where the default locale varies by count.
 
 ## `@prunellejs/mail`
 

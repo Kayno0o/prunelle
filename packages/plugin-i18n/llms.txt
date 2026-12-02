@@ -1,17 +1,18 @@
 # @prunellejs/i18n Reference
 
-> Locale URL rewriting, dictionary translation, `<html lang>`, automatic internal link prefixing, `hreflang` alternates, localized prerendering, `Intl` formatters, and missing-key checks.
+> Locale URL rewriting, dictionary translation with plurals and typed keys, `Accept-Language` detection, `<html lang>` and `dir="rtl"`, automatic internal link prefixing, `hreflang` alternates, localized prerendering, `Intl` formatters, and missing-key and plural checks.
 
 ## Imports
 
-- `@prunellejs/i18n`: `i18n`, `stripLocalePrefix`, `localizePath`, `alternateLinks`, `formatDate`, `formatNumber`; type `I18nOptions`.
+- `@prunellejs/i18n`: `i18n`, `translate`, `stripLocalePrefix`, `localizePath`, `alternateLinks`, `bestLocale`, `acceptedLanguages`, `isRtl`, `formatDate`, `formatNumber`; types `I18nOptions`, `Messages`, `Message`, `PluralMessage`, `I18nKey`, `I18nKeys`, `I18nVars`.
 
 ## Plugin Setup (`i18n(options)`)
 
 - `locales`: `string[]` (e.g. `['en', 'fr']`).
 - `defaultLocale`: `string` (e.g. `'en'`).
-- `messages`: `Record<locale, Record<key, string>>` (optional; falls back to `defaultLocale`, then returns `key`).
+- `messages`: `Record<locale, Record<key, string | PluralMessage>>` (optional; falls back to `defaultLocale`, then returns `key`). A `PluralMessage` is `{ zero?, one?, two?, few?, many?, other }`: `t(key, { count })` picks the form `Intl.PluralRules` gives for the locale, `zero` first for 0 when given.
 - `prefixDefault`: `boolean` (default `false`; when `true`, default locale is also prefixed as `/en/...`).
+- `detectLocale`: `boolean` (default `true`): `/` answers 302 to the home of the locale the visitor picked (`pru-locale` cookie), else of the best `Accept-Language` match (by `q`, an exact tag before the same language), when it is not the default locale; both answers carry `Vary: Accept-Language, Cookie`. Only `/`, GET and HEAD; never in a `--static` export.
 - Options are checked when `i18n()` runs: an empty `locales`, a duplicate, a malformed tag (`en US`, `fr/ca`) or a `defaultLocale` outside `locales` throws `@prunellejs/i18n: ...` with the fix.
 - `site`: optional public origin (inherits `PrunelleConfig.site`); when set, injects `<link rel="alternate" hreflang="...">` tags into `<head>`, plus `hreflang="x-default"` pointing at the default locale URL.
 
@@ -19,17 +20,18 @@
 
 - Request rewrite: strips `/<locale>` prefix (e.g. `/fr/about` → `/about`) before routing and populates `ctx.locals`:
   - `ctx.locals.locale`: active locale string
-  - `ctx.locals.t(key)`: translate string for active locale
+  - `ctx.locals.t(key, vars?)`: translate for the active locale; `{name}` placeholders take `vars.name` (numbers in the locale's format), `vars.count` picks a plural form. `key` is typed from the default locale's messages once `prunelle dev`, `build` or `check` has written `src/prunelle-i18n.d.ts` (gitignored by the templates).
   - `ctx.locals.localize(path, targetLocale?)`: build localized path
+  - `ctx.locals.switchLocale(locale)`: `/_i18n/switch?locale=..&to=<this page>`, for a language menu: keeps the choice in the essential `pru-locale` cookie (1 year, declared for `<CookieTable>`), then 303 to the same page in that locale; a `to` that is not a path of the site goes to the locale's home, an unknown locale answers 400.
   - `ctx.locals.alternates()`: `Array<{ locale, href }>` for the current page
 - One URL per page: with `prefixDefault: false`, `/en/about` (the default locale prefixed) answers 301 to `/about`; with `true`, an unprefixed page answers 302 to `/en/about`. Both keep the query, apply to GET and HEAD, and only to pages: plugin and API routes and 404s answer as they are.
 - Mounted route: `GET /_i18n/locales` → `{ locales, defaultLocale, current }`.
 - HTML & build integration:
   - The link rewrite reads attributes: only `href` (single or double quotes) on an `<a>` is changed, never `data-href`, and a `>` inside another attribute value does not hide it.
-  - Sets `<html lang={locale}>` and `hreflang` links in `head()`.
+  - Sets `<html lang={locale}>`, `dir="rtl"` for a right-to-left locale (ar, he, fa, ur, ps, yi, ckb, dv, sd, ug and others, or an `-Arab`/`-Hebr` script) and `hreflang` links in `head()`.
   - Prefixes internal `<a href="/...">` and `<form action="/...">` for non-default locales, never inside `<script>`, `<style>`, comments, `<pre>`, `<code>` or `<textarea>` (`data-no-localize` opts a link out, e.g. language switchers; skips `/_pru/`, `/_i18n/`, already-prefixed paths).
   - Expands `prerenderPaths` across all configured locales and shares `I18N_CONFIG_SERVICE` with `@prunellejs/seo` for multilingual `sitemap.xml`.
-- Checks & CLI: `prunelle check` fails on translation keys missing vs `defaultLocale`; `prunelle i18n-check` prints missing keys.
+- Checks & CLI: `prunelle check` fails on translation keys missing vs `defaultLocale` and on a plural form no language has (`plural:`), and warns on a form the locale uses that a message lacks (French has `one`, `many`, `other`) and on plain text where the default locale varies by count; `prunelle i18n-check` prints them all.
 
 ## Helpers
 
@@ -47,7 +49,14 @@ import { defineConfig } from 'prunelle/config'
 
 export default defineConfig({
   site: 'https://example.com',
-  plugins: [i18n({ locales: ['en', 'fr'], defaultLocale: 'en', messages: { en: { hello: 'Hello' }, fr: { hello: 'Bonjour' } } })],
+  plugins: [i18n({
+    locales: ['en', 'fr'],
+    defaultLocale: 'en',
+    messages: {
+      en: { hello: 'Hello', notes: { one: '{count} note', other: '{count} notes' } },
+      fr: { hello: 'Bonjour', notes: { one: '{count} note', many: '{count} de notes', other: '{count} notes' } },
+    },
+  })],
 })
 ```
 
@@ -59,7 +68,8 @@ export default function Home({ locals }: PageProps) {
   return (
     <main>
       <h1>{locals.t?.('hello')}</h1>
-      <a href={locals.localize?.('/', 'fr')} data-no-localize>Français</a>
+      <p>{locals.t?.('notes', { count: 3 })}</p>
+      <a href={locals.switchLocale?.('fr')}>Français</a>
     </main>
   )
 }

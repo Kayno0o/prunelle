@@ -492,7 +492,7 @@ async function runBuild(run: BuildRun): Promise<BuildManifest> {
   copyPublicFiles(run.publicDir, outPublicDir, publicFiles, options.copyPublic !== false)
 
   const host = createPluginHost({
-    plugins, appCtx: run.appCtx, root, outDir, clientDir, outPublicDir, assetPrefix, site: run.site, minify: run.minify,
+    plugins, appCtx: run.appCtx, root, routesDir, outDir, clientDir, outPublicDir, assetPrefix, site: run.site, minify: run.minify,
     isStatic, isDev, routes, statusPages, routeSourceFiles, globalSourceFiles, publicFiles, assets, styleUrls: client.styleUrls, globalStyles,
   })
   await host.runBuild()

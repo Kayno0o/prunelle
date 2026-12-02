@@ -1,8 +1,10 @@
 import { afterAll, describe, expect, it } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { formatDate, i18n, localizePath, stripLocalePrefix } from '../../plugin-i18n/src/index'
+import { bestLocale, formatDate, i18n, isRtl, localizePath, stripLocalePrefix, translate } from '../../plugin-i18n/src/index'
+import type { Messages } from '../../plugin-i18n/src/index'
+import { pluralProblems } from '../../plugin-i18n/src/messages'
 import { build } from '../src/build/index'
 import { definePlugin } from '../src/plugins/index'
 import { createHtmlHeaders, withPluginHtmlCsp } from '../src/server/document'
@@ -876,5 +878,148 @@ describe('a plugin HTML page\'s CSP hashes its own styles, not one in its body (
     expect(csp).toContain(hash('main{color:green}'))
     expect(csp).not.toContain(hash('body{background:url(https://evil.example/x)}'))
     expect(await res.text()).toBe(page)
+  })
+})
+
+describe('#356 @prunellejs/i18n plurals, typed keys, Accept-Language and right-to-left', () => {
+  const messages = {
+    en: { notes: { zero: 'No notes', one: '{count} note', other: '{count} notes' }, files: { one: '{count} file', other: '{count} files' }, hi: 'Hi {name}, {total} items' },
+    fr: { notes: { one: '{count} note', other: '{count} notes' }, hi: 'Salut {name}' },
+    pl: { files: { one: '{count} plik', few: '{count} pliki', many: '{count} plików', other: '{count} pliku' } },
+    de: { hi: 'Hallo {name}, {total} Dinge' },
+  }
+
+  it('picks a plural form by the locale\'s rules, the zero form first for 0', () => {
+    expect(translate(messages, 'en', 'en', 'files', { count: 1 })).toBe('1 file')
+    expect(translate(messages, 'en', 'en', 'files', { count: 0 })).toBe('0 files')
+    expect(translate(messages, 'en', 'en', 'notes', { count: 0 })).toBe('No notes')
+    // French counts 0 as singular, where English does not.
+    expect(translate(messages, 'fr', 'en', 'notes', { count: 0 })).toBe('0 note')
+    expect(translate(messages, 'pl', 'en', 'files', { count: 3 })).toBe('3 pliki')
+    expect(translate(messages, 'pl', 'en', 'files', { count: 5 })).toBe('5 plików')
+    expect(translate(messages, 'en', 'en', 'files')).toBe('{count} files')
+  })
+
+  it('reads a key the locale lacks in the default locale, by the default locale\'s rules', () => {
+    expect(translate(messages, 'fr', 'en', 'files', { count: 0 })).toBe('0 files')
+    expect(translate(messages, 'fr', 'en', 'nope')).toBe('nope')
+  })
+
+  it('fills placeholders, numbers in the locale\'s format, and leaves an unknown one as written', () => {
+    expect(translate(messages, 'de', 'en', 'hi', { name: 'Ada', total: 1234 })).toBe('Hallo Ada, 1.234 Dinge')
+    expect(translate(messages, 'en', 'en', 'hi', { name: 'Ada' })).toBe('Hi Ada, {total} items')
+  })
+
+  it('reports plural forms a locale uses but a message lacks, unknown forms, and a plain text where the default varies', () => {
+    // Parsed, as messages read from a JSON file are: a literal with an unknown form fails to typecheck.
+    const parsed: Messages = JSON.parse(`{
+      "en": { "a": { "other": "x" }, "b": { "one": "x", "other": "y" }, "c": { "one": "x", "other": "y" } },
+      "fr": { "b": "plain", "c": { "one": "x", "many": "x", "other": "y", "plural": "z" } },
+      "pl": { "b": { "one": "x", "few": "y", "other": "z" } }
+    }`)
+    const problems = [...pluralProblems(parsed, ['en', 'fr', 'pl'], 'en')]
+    expect(problems).toEqual([
+      { level: 'warn', text: 'en: "a" lacks the plural forms one that en uses: add them, or every count falling there reads the "other" form' },
+      { level: 'warn', text: 'fr: "b" is plain text where en varies it by count: give it the forms one, many, other' },
+      { level: 'error', text: 'fr: "c" has "plural", which no language uses: name each form zero, one, two, few, many or other' },
+      { level: 'warn', text: 'pl: "b" lacks the plural forms many that pl uses: add them, or every count falling there reads the "other" form' },
+    ])
+  })
+
+  it('matches Accept-Language by weight, an exact tag before the same language', () => {
+    expect(bestLocale('fr;q=0.5, de', ['fr', 'de'])).toBe('de')
+    expect(bestLocale('de;q=0.5, fr;q=0.5', ['fr', 'de'])).toBe('de')
+    expect(bestLocale('fr-CA', ['fr', 'fr-CA'])).toBe('fr-CA')
+    expect(bestLocale('fr-CA', ['en', 'fr'])).toBe('fr')
+    expect(bestLocale('fr', ['en', 'fr-CA'])).toBe('fr-CA')
+    expect(bestLocale('fr;q=0, *', ['en', 'fr'])).toBeUndefined()
+    expect(bestLocale(null, ['en'])).toBeUndefined()
+  })
+
+  it('knows a right-to-left locale by its language or its script', () => {
+    expect(isRtl('ar')).toBe(true)
+    expect(isRtl('he-IL')).toBe(true)
+    expect(isRtl('pa-Arab')).toBe(true)
+    expect(isRtl('ar-Latn')).toBe(false)
+    expect(isRtl('fr')).toBe(false)
+  })
+
+  const pages = {
+    'src/routes/index.tsx': `export default function Home() { return <p>Home</p> }`,
+    'src/routes/about.tsx': `import type { PageProps } from 'prunelle'\nexport default function About({ locals }: PageProps) { return <a href={locals.switchLocale?.('fr')}>Français</a> }`,
+  }
+  const visit = (app: Awaited<ReturnType<typeof testApp>>, path: string, headers: Record<string, string>) => app.fetch(path, { headers, redirect: 'manual' })
+
+  it('sends / to the visitor\'s language, their own choice winning, and varies the answer by both', async () => {
+    const app = await testApp({ root: appWith('prunelle-i18n-detect-', pages), plugins: [i18n({ locales: ['en', 'fr'], defaultLocale: 'en' })] })
+    const french = await visit(app, '/?x=1', { 'accept-language': 'fr-FR,fr;q=0.9,en;q=0.5' })
+    expect(french.status).toBe(302)
+    expect(french.headers.get('location')).toBe('/fr?x=1')
+    expect(french.headers.get('vary')).toContain('Accept-Language, Cookie')
+    const english = await visit(app, '/', { 'accept-language': 'en' })
+    expect(english.status).toBe(200)
+    expect(english.headers.get('vary')).toContain('Accept-Language, Cookie')
+    expect((await visit(app, '/', { 'accept-language': 'fr', 'cookie': 'pru-locale=en' })).status).toBe(200)
+    expect((await visit(app, '/', { 'accept-language': 'en', 'cookie': 'pru-locale=fr' })).headers.get('location')).toBe('/fr')
+    expect((await visit(app, '/', { 'accept-language': 'fr', 'cookie': 'pru-locale=xx' })).headers.get('location')).toBe('/fr')
+    expect((await visit(app, '/about', { 'accept-language': 'fr' })).status).toBe(200)
+    expect((await visit(app, '/fr', { 'accept-language': 'en' })).status).toBe(200)
+  })
+
+  it('sends / to the visitor\'s language with prefixDefault, and to the default without one', async () => {
+    const app = await testApp({ root: appWith('prunelle-i18n-detect-p-', pages), plugins: [i18n({ locales: ['en', 'fr'], defaultLocale: 'en', prefixDefault: true })] })
+    expect((await visit(app, '/', { 'accept-language': 'fr' })).headers.get('location')).toBe('/fr')
+    expect((await visit(app, '/', {})).headers.get('location')).toBe('/en')
+  })
+
+  it('leaves / alone with detectLocale: false, and declares no cookie', async () => {
+    const plugin = i18n({ locales: ['en', 'fr'], defaultLocale: 'en', detectLocale: false })
+    const app = await testApp({ root: appWith('prunelle-i18n-nodetect-', pages), plugins: [plugin] })
+    expect((await visit(app, '/', { 'accept-language': 'fr' })).status).toBe(200)
+    expect(plugin.cookies).toEqual([])
+    expect(i18n({ locales: ['en'], defaultLocale: 'en' }).cookies).toEqual([expect.objectContaining({ name: 'pru-locale', category: 'essential' })])
+  })
+
+  it('switches locale on the same page through a link that keeps the choice, refusing another site as the return', async () => {
+    const app = await testApp({ root: appWith('prunelle-i18n-switch-', pages), plugins: [i18n({ locales: ['en', 'fr'], defaultLocale: 'en' })] })
+    const html = await (await app.get('/about?tab=2')).text()
+    expect(html).toContain('href="/_i18n/switch?locale=fr&amp;to=%2Fabout%3Ftab%3D2"')
+    const switched = await visit(app, '/_i18n/switch?locale=fr&to=%2Fabout%3Ftab%3D2', {})
+    expect(switched.status).toBe(303)
+    expect(switched.headers.get('location')).toBe('/fr/about?tab=2')
+    expect(switched.headers.get('set-cookie')).toContain('pru-locale=fr')
+    expect((await visit(app, '/_i18n/switch?locale=en&to=/fr/about', {})).headers.get('location')).toBe('/about')
+    expect((await visit(app, '/_i18n/switch?locale=fr&to=//evil.example', {})).headers.get('location')).toBe('/fr')
+    expect((await visit(app, '/_i18n/switch?locale=fr&to=/%5Cevil.example', {})).headers.get('location')).toBe('/fr')
+    expect((await visit(app, '/_i18n/switch?locale=xx&to=/', {})).status).toBe(400)
+  })
+
+  it('writes dir="rtl" on a right-to-left locale\'s pages only', async () => {
+    const app = await testApp({ root: appWith('prunelle-i18n-rtl-', pages), plugins: [i18n({ locales: ['en', 'ar'], defaultLocale: 'en' })] })
+    expect(await (await app.get('/ar/about')).text()).toContain('<html lang="ar" dir="rtl"')
+    expect(await (await app.get('/about')).text()).not.toContain('dir="rtl"')
+  })
+
+  it('writes the default locale\'s keys as types beside the routes folder, and reports plural problems in check', async () => {
+    const dir = appWith('prunelle-i18n-keys-', { 'tsconfig.json': '{}', 'src/routes/index.tsx': '' })
+    const parsed: Messages = JSON.parse('{ "en": { "b.title": "B", "a": { "one": "x", "other": "y" } }, "fr": { "b.title": "B", "a": { "one": "x", "other": "y", "plural": "z" } } }')
+    const plugin = i18n({ locales: ['en', 'fr'], defaultLocale: 'en', messages: parsed })
+    const errors: string[] = []
+    const warnings: string[] = []
+    await plugin.check!({ root: dir, routesDir: join(dir, 'src/routes'), publicDir: join(dir, 'public'), site: undefined, error: m => errors.push(m), warn: m => warnings.push(m) })
+    expect(readFileSync(join(dir, 'src/prunelle-i18n.d.ts'), 'utf8')).toBe([
+      '// Written by @prunellejs/i18n from the default locale\'s messages: the keys t() accepts. Edits are overwritten.',
+      'export {}',
+      '',
+      'declare module \'@prunellejs/i18n\' {',
+      '  interface I18nKeys {',
+      '    "a": true',
+      '    "b.title": true',
+      '  }',
+      '}',
+      '',
+    ].join('\n'))
+    expect(errors).toEqual(['[i18n] fr: "a" has "plural", which no language uses: name each form zero, one, two, few, many or other'])
+    expect(warnings).toEqual(['[i18n] fr: "a" lacks the plural forms many that fr uses: add them, or every count falling there reads the "other" form'])
   })
 })

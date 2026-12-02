@@ -4,16 +4,25 @@
 
 import type { ActiveI18nConfig, PrunellePlugin } from 'prunelle/config'
 import type { Middleware } from 'prunelle/server'
+import type { I18nKey, I18nVars, Messages } from './messages'
 import type { CanonicalRouteIndex, I18nBuildData } from './routes'
 import { definePlugin, I18N_CONFIG_SERVICE } from 'prunelle/config'
 import { escAttr, isTrustedOrigin } from 'prunelle/server'
+import { createDetectMiddleware, isRtl, LOCALE_COOKIE, LOCALE_COOKIE_DECLARATION, LOCALE_COOKIE_MAX_AGE, safeReturnPath, SWITCH_PATH } from './detect'
+import { pluralProblems, translate, writeMessageKeyTypes } from './messages'
 import { buildCanonicalRouteIndex, collectI18nBuildData, isCanonicalHtmlTarget, normalizePathname } from './routes'
+
+export { acceptedLanguages, bestLocale, isRtl } from './detect'
+export { translate } from './messages'
+export type { I18nKey, I18nKeys, I18nVars, Message, Messages, PluralMessage } from './messages'
 
 declare module 'prunelle/server' {
   interface PrunelleLocals {
     locale?: string | undefined
-    t?: ((key: string) => string) | undefined
+    t?: ((key: I18nKey, vars?: I18nVars) => string) | undefined
     localize?: ((path: string, targetLocale?: string) => string) | undefined
+    /** A link that switches to `locale` on the page being shown and keeps the choice, for a language menu. */
+    switchLocale?: ((locale: string) => string) | undefined
     alternates?: (() => Array<{ locale: string, href: string }>) | undefined
   }
 }
@@ -21,9 +30,12 @@ declare module 'prunelle/server' {
 export interface I18nOptions {
   locales: string[]
   defaultLocale: string
-  messages?: Record<string, Record<string, string>> | undefined
+  /** Per locale, per key: a text, or one per plural form (`{ one: '{count} note', other: '{count} notes' }`) that `t(key, { count })` picks. */
+  messages?: Messages | undefined
   /** Prefix URLs for default locale too (default: false). */
   prefixDefault?: boolean | undefined
+  /** Send `/` to the locale the visitor picked, else to the best match of their browser's languages (default: true). */
+  detectLocale?: boolean | undefined
   /** Optional site origin (e.g. 'https://example.com') to auto-inject <link rel="alternate" hreflang="..."> tags. */
   site?: string | undefined
 }
@@ -282,15 +294,12 @@ function createCanonicalRedirectMiddleware(opts: CanonicalRedirectOptions): Midd
 
 export function i18n(options: I18nOptions): PrunellePlugin {
   validateOptions(options)
-  const { locales, defaultLocale, messages = {}, prefixDefault = false } = options
+  const { locales, defaultLocale, messages = {}, prefixDefault = false, detectLocale = true } = options
   let activeSite = options.site?.replace(/\/$/, '')
   let activeAssetPrefix = '/_pru'
   const localeSet = new Set(locales)
   const sharedConfig: ActiveI18nConfig = { locales, defaultLocale, prefixDefault }
 
-  function translate(locale: string, key: string): string {
-    return messages[locale]?.[key] ?? messages[defaultLocale]?.[key] ?? key
-  }
 
   function* missingKeys(): Generator<{ locale: string, key: string }> {
     const baseKeys = Object.keys(messages[defaultLocale] ?? {})
@@ -308,9 +317,12 @@ export function i18n(options: I18nOptions): PrunellePlugin {
   return definePlugin({
     name: '@prunellejs/i18n',
     enforce: 'pre',
-    providesLocals: ['locale', 't', 'localize', 'alternates'],
+    providesLocals: ['locale', 't', 'localize', 'switchLocale', 'alternates'],
+    cookies: detectLocale ? [LOCALE_COOKIE_DECLARATION] : [],
 
     build(ctx) {
+      if (ctx.routesDir !== undefined)
+        writeMessageKeyTypes(ctx.root, ctx.routesDir, Object.keys(messages[defaultLocale] ?? {}))
       if (options.site === undefined && ctx.site !== undefined)
         activeSite = ctx.site.replace(/\/$/, '')
       if (ctx.assetPrefix)
@@ -352,11 +364,16 @@ export function i18n(options: I18nOptions): PrunellePlugin {
         }
         const active = matched ?? defaultLocale
         ctx.locals.locale = active
-        ctx.locals.t = (key: string) => translate(active, key)
+        ctx.locals.t = (key, vars) => translate(messages, active, defaultLocale, key, vars)
         ctx.locals.localize = (p: string, target = active) => localizePath(p, target, defaultLocale, locales, prefixDefault)
+        ctx.locals.switchLocale = target => `${SWITCH_PATH}?${new URLSearchParams({ locale: target, to: `${path}${ctx.url.search}` })}`
         ctx.locals.alternates = () => alternateLinks(path, { site: activeSite, locales, defaultLocale, prefixDefault })
         return stripped.locale !== undefined ? stripped.path : undefined
       })
+
+      const home = (locale: string): string => normalizePathname(localizePath('/', locale, defaultLocale, locales, prefixDefault))
+      if (detectLocale)
+        api.use(createDetectMiddleware({ locales, defaultLocale, home }), { scope: 'rendered' })
 
       api.use(createCanonicalRedirectMiddleware({
         locales,
@@ -369,6 +386,17 @@ export function i18n(options: I18nOptions): PrunellePlugin {
 
       api.route('GET', '/_i18n/locales', ctx =>
         ctx.json({ locales, defaultLocale, current: ctx.locals.locale ?? defaultLocale }))
+
+      // A language menu's link: keeps the choice so `/` sends the visitor there next time, then shows the same page in that locale.
+      api.route('GET', SWITCH_PATH, (ctx) => {
+        const locale = ctx.url.searchParams.get('locale')
+        if (locale === null || !localeSet.has(locale))
+          return ctx.deny(400, `locale must be one of ${locales.join(', ')}`)
+        if (detectLocale)
+          ctx.cookies.set(LOCALE_COOKIE, locale, { httpOnly: true, sameSite: 'lax', path: '/', maxAge: LOCALE_COOKIE_MAX_AGE, category: 'essential' })
+        const to = safeReturnPath(ctx.url.searchParams.get('to'))
+        return ctx.redirect(localizePath(to, locale, defaultLocale, locales, prefixDefault), 303)
+      })
     },
 
     prerenderPaths(paths) {
@@ -389,6 +417,8 @@ export function i18n(options: I18nOptions): PrunellePlugin {
     head(head, ctx) {
       const locale = ctx.locals.locale ?? defaultLocale
       head.lang = locale
+      if (isRtl(locale))
+        head.htmlAttrs.dir = 'rtl'
 
       if (activeSite) {
         const { path } = stripLocalePrefix(ctx.url.pathname, locales)
@@ -410,18 +440,25 @@ export function i18n(options: I18nOptions): PrunellePlugin {
     },
 
     check(ctx) {
+      writeMessageKeyTypes(ctx.root, ctx.routesDir, Object.keys(messages[defaultLocale] ?? {}))
       for (const { locale, key } of missingKeys())
         ctx.error(`[i18n] ${locale}: missing translation key "${key}"`)
+      for (const problem of pluralProblems(messages, locales, defaultLocale))
+        ctx[problem.level](`[i18n] ${problem.text}`)
     },
 
     commands: {
       'i18n-check': () => {
-        let missing = 0
+        let problems = 0
         for (const { locale, key } of missingKeys()) {
           console.log(`[i18n] ${locale}: missing "${key}"`)
-          missing++
+          problems++
         }
-        if (missing === 0)
+        for (const problem of pluralProblems(messages, locales, defaultLocale)) {
+          console.log(`[i18n] ${problem.text}`)
+          problems++
+        }
+        if (problems === 0)
           console.log('[i18n] all locales complete')
       },
     },
