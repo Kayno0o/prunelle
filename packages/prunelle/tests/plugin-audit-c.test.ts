@@ -991,6 +991,8 @@ describe('#356 @prunellejs/i18n plurals, typed keys, Accept-Language and right-t
     expect((await visit(app, '/_i18n/switch?locale=en&to=/fr/about', {})).headers.get('location')).toBe('/about')
     expect((await visit(app, '/_i18n/switch?locale=fr&to=//evil.example', {})).headers.get('location')).toBe('/fr')
     expect((await visit(app, '/_i18n/switch?locale=fr&to=/%5Cevil.example', {})).headers.get('location')).toBe('/fr')
+    expect((await visit(app, '/_i18n/switch?locale=fr&to=/%09/evil.example', {})).headers.get('location')).toBe('/fr')
+    expect((await visit(app, '/_i18n/switch?locale=fr&to=/en/%5Cevil.example', {})).headers.get('location')).toBe('/fr')
     expect((await visit(app, '/_i18n/switch?locale=xx&to=/', {})).status).toBe(400)
   })
 

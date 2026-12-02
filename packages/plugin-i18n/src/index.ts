@@ -7,8 +7,8 @@ import type { Middleware } from 'prunelle/server'
 import type { I18nKey, I18nVars, Messages } from './messages'
 import type { CanonicalRouteIndex, I18nBuildData } from './routes'
 import { definePlugin, I18N_CONFIG_SERVICE } from 'prunelle/config'
-import { escAttr, isTrustedOrigin } from 'prunelle/server'
-import { createDetectMiddleware, isRtl, LOCALE_COOKIE, LOCALE_COOKIE_DECLARATION, LOCALE_COOKIE_MAX_AGE, safeReturnPath, SWITCH_PATH } from './detect'
+import { escAttr, isTrustedOrigin, safeRedirect } from 'prunelle/server'
+import { createDetectMiddleware, isRtl, LOCALE_COOKIE, LOCALE_COOKIE_DECLARATION, LOCALE_COOKIE_MAX_AGE, SWITCH_PATH } from './detect'
 import { pluralProblems, translate, writeMessageKeyTypes } from './messages'
 import { buildCanonicalRouteIndex, collectI18nBuildData, isCanonicalHtmlTarget, normalizePathname } from './routes'
 
@@ -300,7 +300,6 @@ export function i18n(options: I18nOptions): PrunellePlugin {
   const localeSet = new Set(locales)
   const sharedConfig: ActiveI18nConfig = { locales, defaultLocale, prefixDefault }
 
-
   function* missingKeys(): Generator<{ locale: string, key: string }> {
     const baseKeys = Object.keys(messages[defaultLocale] ?? {})
     for (const locale of locales) {
@@ -394,7 +393,7 @@ export function i18n(options: I18nOptions): PrunellePlugin {
           return ctx.deny(400, `locale must be one of ${locales.join(', ')}`)
         if (detectLocale)
           ctx.cookies.set(LOCALE_COOKIE, locale, { httpOnly: true, sameSite: 'lax', path: '/', maxAge: LOCALE_COOKIE_MAX_AGE, category: 'essential' })
-        const to = safeReturnPath(ctx.url.searchParams.get('to'))
+        const to = safeRedirect(ctx.url.searchParams.get('to'))
         return ctx.redirect(localizePath(to, locale, defaultLocale, locales, prefixDefault), 303)
       })
     },

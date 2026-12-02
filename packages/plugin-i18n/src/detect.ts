@@ -64,13 +64,6 @@ export function preferredLocale(ctx: RequestContext, locales: readonly string[])
   return bestLocale(ctx.request.headers.get('accept-language'), locales)
 }
 
-/** A path of this site to go back to after switching locale: relative, never `//host` or `/\host`, which a browser reads as another site. */
-export function safeReturnPath(raw: string | null): string {
-  if (raw === null || !raw.startsWith('/') || raw.startsWith('//') || raw.startsWith('/\\'))
-    return '/'
-  return raw
-}
-
 const VARY = 'Accept-Language, Cookie'
 
 /** Sends `/` to the home of the visitor's preferred locale when it is not the default one, which the canonical redirect handles; the answer varies by language and cookie, so a cache keeps one per visitor kind. */
