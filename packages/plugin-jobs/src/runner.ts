@@ -236,22 +236,29 @@ async function executeClaimedJob(state: RuntimeState, job: ClaimedJob, nowFn: ()
 
   try {
     await runHandler(def, input, ctx, state.abortController.signal)
-    if (!state.releasedOnShutdown && !cfg.store.isClosed())
-      await cfg.store.completeJob(job.id, workerId, nowFn())
   }
   catch (err) {
-    const msg = errorToMessage(err)
-    reportError(state, { kind: 'job', name: job.queue, id: job.id, attempt: job.attempts, maxAttempts: job.maxAttempts, error: err })
-    if (state.releasedOnShutdown || cfg.store.isClosed())
-      return
-    if (job.attempts < job.maxAttempts && !isNotRetryable(err)) {
-      const delayMs = computeBackoffDelay(def.backoff, job.attempts, cfg.backoffBaseMs, cfg.maxBackoffMs)
-      const now = nowFn()
-      await cfg.store.rescheduleJob(job.id, workerId, now + delayMs, msg, now)
-    }
-    else {
-      await cfg.store.failJob(job.id, workerId, msg, nowFn())
-    }
+    await recordHandlerFailure(state, def, job, err, nowFn)
+    return
+  }
+  // Outside the try above: a store that fails here must not make a finished job count as a failed attempt; its lease runs out and it is claimed again.
+  if (!state.releasedOnShutdown && !cfg.store.isClosed())
+    await cfg.store.completeJob(job.id, workerId, nowFn())
+}
+
+async function recordHandlerFailure(state: RuntimeState, def: RegisteredQueue, job: ClaimedJob, err: unknown, nowFn: () => number): Promise<void> {
+  const { cfg, workerId } = state
+  const msg = errorToMessage(err)
+  reportError(state, { kind: 'job', name: job.queue, id: job.id, attempt: job.attempts, maxAttempts: job.maxAttempts, error: err })
+  if (state.releasedOnShutdown || cfg.store.isClosed())
+    return
+  if (job.attempts < job.maxAttempts && !isNotRetryable(err)) {
+    const delayMs = computeBackoffDelay(def.backoff, job.attempts, cfg.backoffBaseMs, cfg.maxBackoffMs)
+    const now = nowFn()
+    await cfg.store.rescheduleJob(job.id, workerId, now + delayMs, msg, now)
+  }
+  else {
+    await cfg.store.failJob(job.id, workerId, msg, nowFn())
   }
 }
 

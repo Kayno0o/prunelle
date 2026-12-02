@@ -3,7 +3,14 @@
 import type { AuthStore } from '../../../plugin-auth/src/index'
 import { postgresAuthStore } from '../../../plugin-auth/src/postgres'
 
-export const postgresUrl = process.env.PRUNELLE_TEST_POSTGRES_URL ?? ''
+/** The tests drop the production table names of auth and jobs, so a database whose name lacks "test" is refused. */
+export function disposableDatabaseUrl(url: string): string {
+  if (url !== '' && !new URL(url).pathname.slice(1).includes('test'))
+    throw new Error(`PRUNELLE_TEST_POSTGRES_URL names a database without "test" in its name: the tests drop prunelle_auth_* and prunelle_jobs tables there, so point it at a disposable database (postgres://.../prunelle_test).`)
+  return url
+}
+
+export const postgresUrl = disposableDatabaseUrl(process.env.PRUNELLE_TEST_POSTGRES_URL ?? '')
 
 export const AUTH_TABLES = ['org_invites', 'org_members', 'orgs', 'passkeys', 'recovery_codes', 'totp', 'activity', 'tokens', 'oauth', 'sessions', 'users'].map(name => `prunelle_auth_${name}`)
 

@@ -104,7 +104,11 @@ export function postgresAuthStore(source: string | SQL): PostgresAuthStore {
           await tx.unsafe(statement)
       })
       return sql
-    })()
+    })().catch((err: unknown) => {
+      // A failed creation (Postgres not up yet at boot) is forgotten, so the next call tries again.
+      ready = undefined
+      throw err
+    })
   }
 
   // Runs `work` on the client once the tables exist.

@@ -7,8 +7,10 @@ import { join } from 'node:path'
 import { createAuth } from '../../plugin-auth/src/index'
 import { postgresAuthStore } from '../../plugin-auth/src/postgres'
 import { createJobs } from '../../plugin-jobs/src/index'
+import { createPostgresJobsStore } from '../../plugin-jobs/src/store-postgres'
+import { openSharedStore } from '../src/server/shared-store'
 import { testApp } from '../src/test/index'
-import { AUTH_TABLES, postgresUrl } from './helpers/postgres-auth'
+import { AUTH_TABLES, disposableDatabaseUrl, postgresUrl } from './helpers/postgres-auth'
 import { linkWorkspacePackages } from './link-workspace'
 
 const dirs: string[] = []
@@ -142,6 +144,62 @@ describe.skipIf(postgresUrl === '')('auth and jobs on a Postgres store (#366)', 
     expect(await jobs.purge()).toBe(1)
     expect(await jobs.get(first.id)).toBeUndefined()
     await app.dispose()
+  })
+})
+
+describe.skipIf(postgresUrl === '')('a store whose database is not up at first use (#366)', () => {
+  // A database the first call cannot reach, created after it has failed: a boot race with Postgres.
+  async function lateDatabase(): Promise<{ url: string, create: () => Promise<void>, drop: () => Promise<void> }> {
+    const name = `prunelle_test_late_${crypto.randomUUID().replaceAll('-', '')}`
+    const url = new URL(postgresUrl)
+    url.pathname = `/${name}`
+    const admin = new Bun.SQL(postgresUrl)
+    return {
+      url: url.toString(),
+      create: async () => {
+        await admin.unsafe(`create database ${name}`)
+      },
+      drop: async () => {
+        await admin.unsafe(`drop database if exists ${name} with (force)`)
+        await admin.close()
+      },
+    }
+  }
+
+  it('the auth store, the jobs store and the shared store create their tables on the call after the failed first one', async () => {
+    const late = await lateDatabase()
+    const auth = postgresAuthStore(late.url)
+    const jobsSql = new Bun.SQL(late.url)
+    const jobsStore = createPostgresJobsStore(jobsSql)
+    const shared = openSharedStore(late.url, '/app')
+    const now = Date.now()
+    const user = { id: 'u1', email: 'ada@example.com', role: 'user', emailVerified: true, createdAt: now, updatedAt: now } as const
+    const job = { id: 'j1', queue: 'q', payload: '{}', key: undefined, dedupWindowMs: 0, maxAttempts: 1, runAt: now, now }
+    try {
+      await expect(auth.createUser(user)).rejects.toThrow()
+      await expect(jobsStore.enqueue(job)).rejects.toThrow()
+      await expect(shared.hit('s', 'k', 1, 1000)).rejects.toThrow()
+      await late.create()
+      await auth.createUser(user)
+      expect((await auth.getUserById('u1'))?.email).toBe('ada@example.com')
+      expect((await jobsStore.enqueue(job)).deduplicated).toBe(false)
+      expect(await shared.hit('s', 'k', 1, 1000)).toBe(0)
+    }
+    finally {
+      await auth.close!()
+      await jobsStore.close()
+      await jobsSql.close()
+      await shared.close()
+      await late.drop()
+    }
+  })
+})
+
+describe('the database the Postgres store tests drop tables in', () => {
+  it('has "test" in its name, or the tests refuse it', () => {
+    expect(disposableDatabaseUrl('postgres://postgres@127.0.0.1:55432/prunelle_test')).toBe('postgres://postgres@127.0.0.1:55432/prunelle_test')
+    expect(disposableDatabaseUrl('')).toBe('')
+    expect(() => disposableDatabaseUrl('postgres://postgres@127.0.0.1:5432/app')).toThrow('without "test" in its name')
   })
 })
 

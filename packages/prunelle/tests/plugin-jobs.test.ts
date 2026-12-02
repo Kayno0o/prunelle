@@ -20,6 +20,7 @@ import {
   parseDuration,
 } from '../../plugin-jobs/src/index'
 import { createJobsRuntime } from '../../plugin-jobs/src/runner'
+import { createSqliteJobsStore } from '../../plugin-jobs/src/store'
 import { createMailer } from '../../plugin-mail/src/index'
 import { testApp } from '../src/test/index'
 
@@ -1023,5 +1024,54 @@ describe('@prunellejs/jobs (#9)', () => {
       expect(errors.filter(e => e.kind === 'store' && e.name === 'poll').length).toBeGreaterThan(1)
       expect(errors.some(e => e.kind === 'store' && e.name === 'schedule')).toBe(true)
     })
+
+    it('a store failing to complete a job the handler finished is not a handler failure: no retry, no attempt spent', async () => {
+      const real = createSqliteJobsStore(':memory:')
+      const rescheduled: string[] = []
+      const store = new Proxy(real, {
+        get(target, prop) {
+          if (prop === 'completeJob')
+            return () => {
+              throw new Error('connection lost')
+            }
+          if (prop === 'rescheduleJob' || prop === 'failJob')
+            return () => {
+              rescheduled.push(String(prop))
+            }
+          return Reflect.get(target, prop).bind(target)
+        },
+      })
+      let ran = 0
+      const queues = new Map([['q', { name: 'q', handler: () => {
+        ran++
+      }, attempts: 3, backoff: 'fixed' as const }]])
+      const runtime = createJobsRuntime({
+        store,
+        handleQueues: queues,
+        handleSchedules: new Map(),
+        pollIntervalMs: 5,
+        scheduleIntervalMs: 5,
+        concurrency: 1,
+        leaseMs: 1000,
+        shutdownTimeoutMs: 50,
+        defaultAttempts: 3,
+        defaultBackoff: 'fixed',
+        backoffBaseMs: 1,
+        maxBackoffMs: 1,
+        retention: { completed: 1, failed: 1, scheduleRuns: 1 },
+        now: Date.now,
+      })
+      await runtime.enqueue('q', {})
+      await expect(runtime.drain()).rejects.toThrow('connection lost')
+      expect(ran).toBe(1)
+      expect(rescheduled).toEqual([])
+      await runtime.shutdown()
+    })
+  })
+
+  it('refuses a Postgres URL as the db option, naming the store setting', async () => {
+    const jobs = createJobs({ db: 'postgres://user@localhost/app' })
+    expect(() => jobs.enqueue('q', {})).toThrow('set `store: \'postgres://...\'` in prunelle.config.ts')
+    await jobs.dispose()
   })
 })

@@ -264,7 +264,11 @@ export function openSharedStore(spec: string, root: string): SharedStore {
     sweeper.unref()
   }
 
-  const prepare = (): Promise<void> => ready ??= createSchema()
+  // A failed creation (Postgres not up yet at boot) is forgotten, so the next call tries again.
+  const prepare = (): Promise<void> => ready ??= createSchema().catch((err: unknown) => {
+    ready = undefined
+    throw err
+  })
   const messages = messageChannel(sql, parsed.kind, prepare)
   return {
     kind: parsed.kind,

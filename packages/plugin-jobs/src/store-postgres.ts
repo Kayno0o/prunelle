@@ -118,11 +118,15 @@ export function createPostgresJobsStore(sql: SQL): JobsStore {
   let ready: Promise<void> | undefined
   let closed = false
 
+  // A failed creation (Postgres not up yet at boot) is forgotten, so the next call tries again.
   const prepared = (): Promise<void> => ready ??= sql.begin(async (tx) => {
     await tx`select pg_advisory_xact_lock(hashtext(${SCHEMA_LOCK}))`
     for (const statement of SCHEMA)
       await tx.unsafe(statement)
-  }).then(() => undefined)
+  }).then(() => undefined, (err: unknown) => {
+    ready = undefined
+    throw err
+  })
 
   async function using<T>(work: () => Promise<T>): Promise<T> {
     await prepared()

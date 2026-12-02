@@ -85,6 +85,8 @@ function resolveDbOption(db: string | Database | undefined, root: string | undef
     return ':memory:'
   if (typeof db !== 'string')
     return db
+  if (/^postgres(?:ql)?:\/\//.test(db))
+    throw new Error('prunelle: createJobs({ db }) takes a SQLite file, not a Postgres URL: set `store: \'postgres://...\'` in prunelle.config.ts and jobs keep their queue there.')
   if (isInMemoryDb(db) || db.startsWith('file:') || isAbsolute(db) || root === undefined)
     return db
   return resolve(root, db)
