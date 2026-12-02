@@ -8,6 +8,7 @@ import { trustedHtml } from './trusted'
 export { effect } from '../reactivity/index'
 
 let hydrating = false
+let mounting = false
 let hydrateNode: Node | null = null
 let hydrateRoot: Element | null = null
 let mismatchHook: ((parent: Node, stale: Node, node: Node) => void) | null = null
@@ -28,6 +29,11 @@ export function hydrateCursor(): Node | null {
 
 export function isHydrating(): boolean {
   return hydrating
+}
+
+/** True while a client-only island renders for the first time. */
+export function isMounting(): boolean {
+  return mounting
 }
 
 /** Points the hydration cursor at `node` (claiming SSR nodes when `on`) and returns the cursor it replaced, for the caller to restore. */
@@ -75,7 +81,9 @@ export function mount(container: Element, render: () => Node | DocumentFragment 
   if (idPrefix !== undefined)
     owner.id = { p: idPrefix, n: 0 }
   const prevHydrating = hydrating
+  const prevMounting = mounting
   hydrating = false
+  mounting = true
   try {
     const node = runWithOwner(owner, process.env.NODE_ENV !== 'production' ? (globalThis as HmrHost).__pruHmr?.wrap(render) ?? render : render)
     container.textContent = ''
@@ -88,6 +96,7 @@ export function mount(container: Element, render: () => Node | DocumentFragment 
   }
   finally {
     hydrating = prevHydrating
+    mounting = prevMounting
   }
   const dispose = () => disposeOwner(owner)
   return process.env.NODE_ENV !== 'production' ? (globalThis as HmrHost).__pruHmr?.keep(dispose) ?? dispose : dispose

@@ -1,6 +1,6 @@
 // `ref={animate()}`: an element fades (or slides, scales, collapses) in when an island adds it and out before the DOM drops it. The code stays in this module, so a page that never imports it pays 0 B; the first call patches `removeChild` once to hold a leaving element until its animation ends.
 
-import { isHydrating } from './dom/index'
+import { isHydrating, isMounting } from './dom/index'
 
 export type AnimateEffect = 'fade' | 'slide' | 'scale' | 'collapse' | Keyframe[] | ((el: Element) => Keyframe[])
 export interface AnimateOptions {
@@ -20,10 +20,11 @@ const PRESETS: Record<string, (el: Element) => Keyframe[]> = {
   ],
 }
 
-interface Config { frames: (el: Element) => Keyframe[], timing: KeyframeAnimationOptions }
+interface Config { frames: (el: Element) => Keyframe[], timing: { duration: number, easing: string } }
 
 const configs = new WeakMap<Node, Config>()
-const leaving = new WeakSet<Node>()
+// The elements held by a leave animation, each with the call that lets it go now.
+const leaving = new Map<Node, () => void>()
 let patched = false
 
 const reduced = (): boolean => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -31,22 +32,39 @@ const reduced = (): boolean => typeof matchMedia === 'function' && matchMedia('(
 // Starts the leave animation of `child` and drops it from `parent` when it ends. False when it must go at once.
 function leave(parent: Node, child: Node, drop: (child: Node) => void): boolean {
   const config = configs.get(child)
-  if (config === undefined || child.nodeType !== 1 || typeof (child as Element).animate !== 'function' || reduced())
+  // A hidden tab pauses its animations, so a row removed there would be held for good.
+  if (config === undefined || child.parentNode !== parent || child.nodeType !== 1 || typeof (child as Element).animate !== 'function' || reduced() || document.hidden)
     return false
   if (leaving.has(child))
     return true
   const el = child as Element
-  leaving.add(child)
   el.setAttribute('inert', '')
   const done = () => {
-    leaving.delete(child)
+    if (!leaving.delete(child))
+      return
+    clearTimeout(timer)
     if (child.parentNode === parent)
       drop(child)
+    else
+      el.removeAttribute('inert')
+    run.cancel()
   }
   const run = el.animate(config.frames(el), { ...config.timing, direction: 'reverse', fill: 'forwards' })
+  // Throttled timers still fire when the animation clock does not.
+  const timer = setTimeout(done, config.timing.duration + 100)
+  leaving.set(child, done)
   run.onfinish = done
   run.oncancel = done
   return true
+}
+
+// A row or a panel that comes back while its previous element still leaves: the old one goes at once, so no id appears twice.
+function dismissLeaving(el: Element): void {
+  for (const [old, done] of leaving) {
+    const same = el.id === '' ? (old as Element).id === '' && (old === el.previousSibling || old === el.nextSibling) : (old as Element).id === el.id
+    if (old.parentNode === el.parentNode && (old as Element).localName === el.localName && same)
+      done()
+  }
 }
 
 function patch(): void {
@@ -67,10 +85,16 @@ function patch(): void {
   Object.defineProperty(Node.prototype, 'textContent', {
     ...text,
     set(this: Node, value: string | null) {
-      if ((value === '' || value === null) && this.nodeType === 1 && Array.from(this.childNodes).some(n => configs.has(n))) {
-        for (const child of Array.from(this.childNodes))
-          this.removeChild(child)
-        return
+      if ((value === '' || value === null) && this.nodeType === 1) {
+        for (let n = this.firstChild; n !== null; n = n.nextSibling) {
+          if (!configs.has(n))
+            continue
+          for (let child = this.firstChild, next: ChildNode | null; child !== null; child = next) {
+            next = child.nextSibling
+            this.removeChild(child)
+          }
+          return
+        }
       }
       set.call(this, value)
     },
@@ -88,11 +112,15 @@ export function animate(effect: AnimateEffect = 'fade', options: AnimateOptions 
   return (el) => {
     patch()
     configs.set(el, { frames, timing })
-    if (isHydrating() || typeof el.animate !== 'function')
+    // What the page rendered, or an island's first mount, does not animate in.
+    if (isHydrating() || isMounting() || typeof el.animate !== 'function')
       return
     // The reconciler attaches the element right after its ref ran.
     queueMicrotask(() => {
-      if (el.isConnected && !reduced())
+      if (!el.isConnected)
+        return
+      dismissLeaving(el)
+      if (!reduced())
         el.animate(frames(el), timing)
     })
   }

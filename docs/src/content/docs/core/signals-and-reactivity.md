@@ -133,9 +133,9 @@ export function Todos() {
 ```
 
 - The effects are `'fade'` (the default), `'slide'`, `'scale'` and `'collapse'` (the row's height closes), keyframes, or a function of the element returning keyframes. They describe the enter; the leave plays them backwards. `animate('slide', { duration: 300, easing: 'ease-out' })` sets the duration (200 ms by default) and the timing.
-- Elements already on the page when the island hydrates do not animate in. A leaving element is `inert`, so a click or a tab stop cannot reach it, and it stays in the DOM until the animation ends.
+- Elements already on the page when the island hydrates, or that a client-only island renders first, do not animate in. A leaving element is `inert`, so a click or a tab stop cannot reach it, and it stays in the DOM until the animation ends (at most the duration plus 100 ms; at once in a hidden tab, or when the same element comes back).
 - With `prefers-reduced-motion: reduce` the element appears and goes at once.
-- It costs 0 B on pages that do not use it: the code lives in `animate` and is bundled only where imported.
+- It costs 0 B on pages that do not use it: the code lives in `animate` and is bundled only where imported. On a page with a keyed list, the `ref` adds about 1.06 KB gzip (`bun run bench:weight`, bench-app `/animate`: 8730 B against 7669 B without it).
 
 ## JSX rules
 

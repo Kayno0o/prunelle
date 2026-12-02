@@ -29,9 +29,16 @@ beforeAll(async () => {
       )
     }
   `)
+  writeFileSync(join(dir, 'src/components/Fresh.tsx'), `
+    import { animate } from 'prunelle'
+    export function Fresh() {
+      return <p id="fresh" ref={animate('fade', { duration: 600 })}>fresh</p>
+    }
+  `)
   writeFileSync(join(dir, 'src/routes/index.tsx'), `
     import { Animated } from '../components/Animated'
-    export default function Home() { return <main><Animated /></main> }
+    import { Fresh } from '../components/Fresh'
+    export default function Home() { return <main><Animated /><Fresh $hydrate="client" /></main> }
   `)
   browser = await testBrowser({ root: dir })
 }, 60_000)
@@ -76,5 +83,55 @@ describe('animate() lets an element animate in and out (#351)', () => {
     expect(await page.evaluate(`${count('#list li')}`)).toBe(0)
     await page.click('#toggle')
     expect(await page.evaluate(`${count('#panel')}`)).toBe(0)
+  })
+})
+
+describe('animate() never holds an element for good (#351)', () => {
+  it('lets a row go when its animation never ends', async () => {
+    const page = await browser.open('/')
+    await page.click('#drop')
+    await page.evaluate(() => { for (const a of document.querySelector('#list li')!.getAnimations()) a.pause() })
+    await page.waitFor(() => document.querySelectorAll('#list li').length === 1)
+  })
+
+  it('frees a leaving row that something else moved away', async () => {
+    const page = await browser.open('/')
+    await page.click('#drop')
+    const state = await page.evaluate(async () => {
+      const li = document.querySelector('#list li')!
+      const lane = document.body.appendChild(document.createElement('div'))
+      lane.appendChild(li)
+      await new Promise(r => setTimeout(r, 900))
+      return { inert: li.hasAttribute('inert'), animations: li.getAnimations().length }
+    })
+    expect(state).toEqual({ inert: false, animations: 0 })
+  })
+
+  it('removes at once in a hidden tab', async () => {
+    const page = await browser.open('/')
+    await page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }) })
+    await page.click('#drop')
+    expect(await page.evaluate(`${count('#list li')}`)).toBe(1)
+  })
+
+  it('still throws NotFoundError for a child of another parent', async () => {
+    const page = await browser.open('/')
+    expect(await page.evaluate(() => {
+      try { document.body.removeChild(document.querySelector('#list li')!) } catch (e) { return (e as Error).name }
+      return 'no throw'
+    })).toBe('NotFoundError')
+  })
+
+  it('ends the previous panel at once when it comes back while it leaves', async () => {
+    const page = await browser.open('/')
+    await page.click('#toggle')
+    await page.click('#toggle')
+    await page.evaluate(() => new Promise(r => queueMicrotask(() => r(0))))
+    expect(await page.evaluate(`${count('#panel')}`)).toBe(1)
+  })
+
+  it('does not animate the first render of a client-only island, only later ones', async () => {
+    const page = await browser.open('/')
+    expect(await page.evaluate(() => document.getElementById('fresh')!.getAnimations().length)).toBe(0)
   })
 })
