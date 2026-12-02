@@ -254,85 +254,95 @@ function pruneUnusedDefs(root: JsonSchemaObject): void {
   }
 }
 
+// A key a compacted schema drops: boilerplate, vendor extensions, empty values and no-op bounds.
+function isNoOpBound(key: string, value: unknown, cfg: ResolvedCompactConfig): boolean {
+  if (key === 'minLength' || key === 'minItems' || key === 'minProperties')
+    return value === 0
+  if (key === 'minimum')
+    return value === SAFE_INT_MIN
+  if (key === 'maximum')
+    return value === SAFE_INT_MAX
+  if (key === 'maxLength')
+    return cfg.defaultMaxLength !== undefined && value === cfg.defaultMaxLength
+  if (key === 'maxItems')
+    return cfg.defaultMaxItems !== undefined && value === cfg.defaultMaxItems
+  return false
+}
+
+function isRedundantTitle(value: string, propName: string | undefined): boolean {
+  const trimmed = value.trim()
+  return trimmed.length === 0 || (propName !== undefined && trimmed.toLowerCase() === propName.toLowerCase())
+}
+
+function isDroppedKey(key: string, value: unknown, cfg: ResolvedCompactConfig, propName: string | undefined): boolean {
+  if (value === undefined || STRIPPED_SCHEMA_KEYS.has(key))
+    return true
+  if (cfg.stripExtensions && key.startsWith('x-'))
+    return true
+  if (key === 'additionalProperties')
+    return value === true
+  if (key === 'required')
+    return Array.isArray(value) && value.length === 0
+  if (key === 'description')
+    return typeof value === 'string' && value.trim().length === 0
+  if (key === 'title' && typeof value === 'string')
+    return isRedundantTitle(value, propName)
+  return cfg.stripDefaultBounds && isNoOpBound(key, value, cfg)
+}
+
+function compactProperties(props: Record<string, unknown>, cfg: ResolvedCompactConfig): Record<string, unknown> {
+  const propsOut: Record<string, unknown> = {}
+  for (const [pKey, pVal] of Object.entries(props))
+    propsOut[pKey] = compactSchemaNode(pVal, cfg, pKey, false)
+  return propsOut
+}
+
+// `anyOf` / `oneOf` lose their form-coercion string branches; a lone survivor is merged into the node, and what the dropped branches carried (default, description) is lifted onto it.
+function collapseUnion(out: Record<string, unknown>, unionKey: 'anyOf' | 'oneOf'): void {
+  const rawVariants = out[unionKey]
+  if (!Array.isArray(rawVariants) || rawVariants.length < 2)
+    return
+  const { variants, liftedDefault, liftedDescription } = collapseCoercionVariants(rawVariants)
+  if (variants.length === rawVariants.length)
+    return
+  const single = variants.length === 1 && isPlainRecord(variants[0]) ? variants[0] : undefined
+  if (single === undefined && variants.length === 0)
+    return
+  if (single !== undefined) {
+    delete out[unionKey]
+    for (const [k, v] of Object.entries(single)) {
+      if (out[k] === undefined)
+        out[k] = v
+    }
+  }
+  else {
+    out[unionKey] = variants
+  }
+  if (liftedDefault !== undefined && out.default === undefined)
+    out.default = liftedDefault
+  if (liftedDescription !== undefined && out.description === undefined)
+    out.description = liftedDescription
+}
+
 function compactSchemaNode(node: unknown, cfg: ResolvedCompactConfig, propName?: string, isRoot = false): unknown {
   if (Array.isArray(node))
     return node.map(item => compactSchemaNode(item, cfg))
   if (node === null || typeof node !== 'object')
     return node
 
-  const src = node as Record<string, unknown>
   const out: Record<string, unknown> = {}
-
-  for (const [key, value] of Object.entries(src)) {
-    if (value === undefined || STRIPPED_SCHEMA_KEYS.has(key))
+  for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+    if (isDroppedKey(key, value, cfg, propName))
       continue
-    if (cfg.stripExtensions && key.startsWith('x-'))
-      continue
-    if (key === 'additionalProperties' && value === true)
-      continue
-    if (key === 'required' && Array.isArray(value) && value.length === 0)
-      continue
-    if (key === 'description' && typeof value === 'string' && value.trim().length === 0)
-      continue
-    if (key === 'title' && typeof value === 'string') {
-      const trimmed = value.trim()
-      if (trimmed.length === 0 || (propName !== undefined && trimmed.toLowerCase() === propName.toLowerCase()))
-        continue
-    }
-    if (cfg.stripDefaultBounds) {
-      if ((key === 'minLength' || key === 'minItems' || key === 'minProperties') && value === 0)
-        continue
-      if (key === 'minimum' && value === SAFE_INT_MIN)
-        continue
-      if (key === 'maximum' && value === SAFE_INT_MAX)
-        continue
-      if (key === 'maxLength' && cfg.defaultMaxLength !== undefined && value === cfg.defaultMaxLength)
-        continue
-      if (key === 'maxItems' && cfg.defaultMaxItems !== undefined && value === cfg.defaultMaxItems)
-        continue
-    }
-
-    if (key === 'properties' && value !== null && typeof value === 'object' && !Array.isArray(value)) {
-      const propsOut: Record<string, unknown> = {}
-      for (const [pKey, pVal] of Object.entries(value as Record<string, unknown>))
-        propsOut[pKey] = compactSchemaNode(pVal, cfg, pKey, false)
-      out[key] = propsOut
-      continue
-    }
-
-    out[key] = compactSchemaNode(value, cfg)
+    out[key] = key === 'properties' && value !== null && typeof value === 'object' && !Array.isArray(value)
+      ? compactProperties(value as Record<string, unknown>, cfg)
+      : compactSchemaNode(value, cfg)
   }
 
   if (cfg.stripFormCoercion) {
-    for (const unionKey of ['anyOf', 'oneOf'] as const) {
-      const rawVariants = out[unionKey]
-      if (!Array.isArray(rawVariants) || rawVariants.length < 2)
-        continue
-      const { variants, liftedDefault, liftedDescription } = collapseCoercionVariants(rawVariants)
-      if (variants.length === rawVariants.length)
-        continue
-      if (variants.length === 1 && isPlainRecord(variants[0])) {
-        delete out[unionKey]
-        const single = variants[0]
-        for (const [k, v] of Object.entries(single)) {
-          if (out[k] === undefined)
-            out[k] = v
-        }
-        if (liftedDefault !== undefined && out.default === undefined)
-          out.default = liftedDefault
-        if (liftedDescription !== undefined && out.description === undefined)
-          out.description = liftedDescription
-      }
-      else if (variants.length > 0) {
-        out[unionKey] = variants
-        if (liftedDefault !== undefined && out.default === undefined)
-          out.default = liftedDefault
-        if (liftedDescription !== undefined && out.description === undefined)
-          out.description = liftedDescription
-      }
-    }
+    collapseUnion(out, 'anyOf')
+    collapseUnion(out, 'oneOf')
   }
-
   if (!isRoot && cfg.foldHomogeneousMin !== false && cfg.foldHomogeneousMin > 0)
     tryFoldHomogeneousObject(out, cfg.foldHomogeneousMin)
 
@@ -364,6 +374,17 @@ export function normalizeObjectSchema(raw: Record<string, unknown> | undefined, 
   return copy
 }
 
+// A library that cannot emit the schema (an unsupported draft target, a type with no JSON form) throws; the caller tries the next source.
+function extractJsonSchema(produce: () => Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+  try {
+    const out = produce()
+    return out && typeof out === 'object' ? out : undefined
+  }
+  catch {
+    return undefined
+  }
+}
+
 /** Extracts an MCP-compatible JSON Schema object from a Standard Schema (Zod 4, Valibot, ArkType, etc.). */
 export function schemaToJsonSchema(
   schema: StandardSchemaV1 | undefined,
@@ -377,26 +398,16 @@ export function schemaToJsonSchema(
   const stdJson = candidate['~standard']?.jsonSchema
   if (stdJson && typeof stdJson.input === 'function') {
     for (const target of ['draft-2020-12', 'draft-07']) {
-      try {
-        const out = stdJson.input({ target })
-        if (out && typeof out === 'object')
-          return normalizeObjectSchema(out, compact)
-      }
-      catch {
-        // Try next JSON Schema draft target
-      }
+      const out = extractJsonSchema(() => stdJson.input?.({ target }))
+      if (out !== undefined)
+        return normalizeObjectSchema(out, compact)
     }
   }
 
   if (typeof candidate.toJSONSchema === 'function') {
-    try {
-      const out = candidate.toJSONSchema()
-      if (out && typeof out === 'object')
-        return normalizeObjectSchema(out, compact)
-    }
-    catch {
-      // Fall through to default object schema
-    }
+    const out = extractJsonSchema(() => candidate.toJSONSchema?.())
+    if (out !== undefined)
+      return normalizeObjectSchema(out, compact)
   }
 
   if (candidate.jsonSchema && typeof candidate.jsonSchema === 'object')

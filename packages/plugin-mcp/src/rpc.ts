@@ -179,6 +179,94 @@ async function shapeResult(cfg: RpcDispatcherConfig, tool: ResolvedToolEntry, na
   return finalizeToolValue(formatted, tool.pruneEmpty)
 }
 
+type ActionRetryAfter = ReturnType<typeof createActionGuard>
+
+// Runs one tool, through its action (rate limit, validation, `ok: false` as a tool error) or its handler; a throw becomes an `isError` result, and `mapError` or the dev flag decide how much of it shows.
+async function runTool(cfg: RpcDispatcherConfig, actionRetryAfter: ActionRetryAfter, tool: ResolvedToolEntry, name: string, input: unknown, ctx: RequestContext, dev: boolean): Promise<McpToolResult> {
+  try {
+    let rawResult: unknown
+    if (tool.action !== undefined) {
+      const retryAfter = await actionRetryAfter(tool.action, ctx)
+      if (retryAfter > 0) {
+        return {
+          content: [{ type: 'text', text: `Too many requests to ${name}: retry after ${retryAfter} s` }],
+          isError: true,
+        }
+      }
+      const invoked = await tool.action(input)
+      if (!invoked.ok) {
+        return applyOutputBudget({
+          content: [{ type: 'text', text: formatActionFailure(invoked) }],
+          isError: true,
+        }, tool.maxOutputChars)
+      }
+      rawResult = invoked.data
+    }
+    else {
+      rawResult = await tool.handler(input, ctx)
+    }
+    return applyOutputBudget(await shapeResult(cfg, tool, name, rawResult, input), tool.maxOutputChars)
+  }
+  catch (err) {
+    const message = formatCaughtError(err, cfg.mapError, shouldExposeErrors(dev))
+    return applyOutputBudget({
+      content: [{ type: 'text', text: message }],
+      isError: true,
+    }, tool.maxOutputChars)
+  }
+}
+
+function initializeResult(cfg: RpcDispatcherConfig): Record<string, unknown> {
+  return {
+    protocolVersion: MCP_PROTOCOL_VERSION,
+    capabilities: {
+      tools: { listChanged: false },
+      ...(cfg.resourceMap.size > 0 ? { resources: { subscribe: false, listChanged: false } } : {}),
+    },
+    serverInfo: { name: cfg.serverName, version: cfg.serverVersion },
+    ...(cfg.instructions !== undefined ? { instructions: cfg.instructions } : {}),
+  }
+}
+
+async function handleToolsCall(
+  callTool: (name: string, args: unknown, ctx: RequestContext, dev: boolean) => Promise<McpToolResult>,
+  id: string | number | null,
+  params: Record<string, unknown> | undefined,
+  ctx: RequestContext,
+  dev: boolean,
+): Promise<JsonRpcResponse> {
+  const toolName = typeof params?.name === 'string' ? params.name : undefined
+  if (toolName === undefined)
+    return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Missing tool name' } }
+  try {
+    const toolResult = await callTool(toolName, params?.arguments, ctx, dev)
+    return { jsonrpc: '2.0', id, result: toolResult }
+  }
+  catch (err) {
+    const rpcCode = (err as { rpcCode?: number }).rpcCode ?? -32603
+    const expose = rpcCode !== -32603 || shouldExposeErrors(dev)
+    const message = expose ? (err instanceof Error ? err.message : String(err)) : 'Internal error'
+    return { jsonrpc: '2.0', id, error: { code: rpcCode, message } }
+  }
+}
+
+// The 400 answer for an empty batch or one past `MAX_BATCH_SIZE`, `undefined` for a batch that may run.
+function refuseBatch(payload: readonly unknown[]): Response | undefined {
+  if (payload.length > 0 && payload.length <= MAX_BATCH_SIZE)
+    return undefined
+  return Response.json(
+    {
+      jsonrpc: '2.0',
+      id: null,
+      error: {
+        code: -32600,
+        message: payload.length === 0 ? 'Invalid Request' : `Batch size exceeds limit (${MAX_BATCH_SIZE})`,
+      },
+    },
+    { status: 400 },
+  )
+}
+
 export function createRpcDispatcher(cfg: RpcDispatcherConfig) {
   const hasResources = cfg.resourceMap.size > 0
   const availableNamesHint = cfg.toolMap.size > 0 && cfg.toolMap.size <= 12
@@ -207,37 +295,7 @@ export function createRpcDispatcher(cfg: RpcDispatcherConfig) {
       input = checked.value
     }
 
-    try {
-      let rawResult: unknown
-      if (tool.action !== undefined) {
-        const retryAfter = await actionRetryAfter(tool.action, ctx)
-        if (retryAfter > 0) {
-          return {
-            content: [{ type: 'text', text: `Too many requests to ${name}: retry after ${retryAfter} s` }],
-            isError: true,
-          }
-        }
-        const invoked = await tool.action(input)
-        if (!invoked.ok) {
-          return applyOutputBudget({
-            content: [{ type: 'text', text: formatActionFailure(invoked) }],
-            isError: true,
-          }, tool.maxOutputChars)
-        }
-        rawResult = invoked.data
-      }
-      else {
-        rawResult = await tool.handler(input, ctx)
-      }
-      return applyOutputBudget(await shapeResult(cfg, tool, name, rawResult, input), tool.maxOutputChars)
-    }
-    catch (err) {
-      const message = formatCaughtError(err, cfg.mapError, shouldExposeErrors(dev))
-      return applyOutputBudget({
-        content: [{ type: 'text', text: message }],
-        isError: true,
-      }, tool.maxOutputChars)
-    }
+    return runTool(cfg, actionRetryAfter, tool, name, input, ctx, dev)
   }
 
   async function handleMessage(msg: unknown, ctx: RequestContext, dev = false): Promise<JsonRpcResponse | null> {
@@ -257,19 +315,7 @@ export function createRpcDispatcher(cfg: RpcDispatcherConfig) {
 
     switch (req.method) {
       case 'initialize':
-        return {
-          jsonrpc: '2.0',
-          id,
-          result: {
-            protocolVersion: MCP_PROTOCOL_VERSION,
-            capabilities: {
-              tools: { listChanged: false },
-              ...(hasResources ? { resources: { subscribe: false, listChanged: false } } : {}),
-            },
-            serverInfo: { name: cfg.serverName, version: cfg.serverVersion },
-            ...(cfg.instructions !== undefined ? { instructions: cfg.instructions } : {}),
-          },
-        }
+        return { jsonrpc: '2.0', id, result: initializeResult(cfg) }
 
       case 'ping':
         return { jsonrpc: '2.0', id, result: {} }
@@ -283,22 +329,8 @@ export function createRpcDispatcher(cfg: RpcDispatcherConfig) {
           },
         }
 
-      case 'tools/call': {
-        const params = req.params
-        const toolName = typeof params?.name === 'string' ? params.name : undefined
-        if (toolName === undefined)
-          return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Missing tool name' } }
-        try {
-          const toolResult = await callTool(toolName, params?.arguments, ctx, dev)
-          return { jsonrpc: '2.0', id, result: toolResult }
-        }
-        catch (err) {
-          const rpcCode = (err as { rpcCode?: number }).rpcCode ?? -32603
-          const expose = rpcCode !== -32603 || shouldExposeErrors(dev)
-          const message = expose ? (err instanceof Error ? err.message : String(err)) : 'Internal error'
-          return { jsonrpc: '2.0', id, error: { code: rpcCode, message } }
-        }
-      }
+      case 'tools/call':
+        return handleToolsCall(callTool, id, req.params, ctx, dev)
 
       case 'resources/list': {
         if (!hasResources)
@@ -335,19 +367,9 @@ export function createRpcDispatcher(cfg: RpcDispatcherConfig) {
     }
 
     if (Array.isArray(payload)) {
-      if (payload.length === 0 || payload.length > MAX_BATCH_SIZE) {
-        return Response.json(
-          {
-            jsonrpc: '2.0',
-            id: null,
-            error: {
-              code: -32600,
-              message: payload.length === 0 ? 'Invalid Request' : `Batch size exceeds limit (${MAX_BATCH_SIZE})`,
-            },
-          },
-          { status: 400 },
-        )
-      }
+      const refused = refuseBatch(payload)
+      if (refused !== undefined)
+        return refused
       if (checkBatchRateLimit !== undefined && payload.length > 1) {
         const limited = await checkBatchRateLimit(ctx, payload.length - 1)
         if (limited !== undefined)

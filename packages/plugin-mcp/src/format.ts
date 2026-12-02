@@ -182,6 +182,16 @@ export function formatFieldErrors(fieldErrors: unknown): string {
     .join('; ')
 }
 
+// A body that is not valid JSON is passed on as the text it is; JSON has no `undefined`, so that value can only mean the parse failed.
+function parseJsonOrUndefined(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown
+  }
+  catch {
+    return undefined
+  }
+}
+
 export async function formatResponseResult(res: Response, pruneMode: McpPruneMode): Promise<McpToolResult> {
   // 3xx redirects from reused Prunelle form actions indicate a completed mutation, not a failure.
   if (res.status >= 300 && res.status < 400) {
@@ -192,23 +202,18 @@ export async function formatResponseResult(res: Response, pruneMode: McpPruneMod
   const rawText = await res.text()
   if (!res.ok) {
     let errorMsg = rawText || `${res.status} ${res.statusText}`.trim()
-    if (rawText.trimStart().startsWith('{')) {
-      try {
-        const parsed = JSON.parse(rawText) as { error?: unknown, message?: unknown, fieldErrors?: unknown }
-        const base = typeof parsed.error === 'string' && parsed.error.length > 0
-          ? parsed.error
-          : (typeof parsed.message === 'string' && parsed.message.length > 0 ? parsed.message : '')
-        const fields = formatFieldErrors(parsed.fieldErrors)
-        if (base && fields)
-          errorMsg = `${base} (${fields})`
-        else if (base)
-          errorMsg = base
-        else if (fields)
-          errorMsg = fields
-      }
-      catch {
-        // Keep rawText
-      }
+    const parsed = rawText.trimStart().startsWith('{') ? parseJsonOrUndefined(rawText) as { error?: unknown, message?: unknown, fieldErrors?: unknown } | undefined : undefined
+    if (parsed !== undefined) {
+      const base = typeof parsed.error === 'string' && parsed.error.length > 0
+        ? parsed.error
+        : (typeof parsed.message === 'string' && parsed.message.length > 0 ? parsed.message : '')
+      const fields = formatFieldErrors(parsed.fieldErrors)
+      if (base && fields)
+        errorMsg = `${base} (${fields})`
+      else if (base)
+        errorMsg = base
+      else if (fields)
+        errorMsg = fields
     }
     return { content: [{ type: 'text', text: errorMsg }], isError: true }
   }
@@ -218,13 +223,9 @@ export async function formatResponseResult(res: Response, pruneMode: McpPruneMod
 
   const contentType = res.headers.get('content-type') ?? ''
   if (contentType.includes('json')) {
-    try {
-      const parsed = JSON.parse(rawText) as unknown
+    const parsed = parseJsonOrUndefined(rawText)
+    if (parsed !== undefined)
       return { content: [{ type: 'text', text: JSON.stringify(applyPrune(parsed, pruneMode)) }] }
-    }
-    catch {
-      // Keep rawText when body is not valid JSON
-    }
   }
   return { content: [{ type: 'text', text: rawText }] }
 }
