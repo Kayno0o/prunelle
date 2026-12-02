@@ -168,8 +168,14 @@ function messageChannel(sql: SQL, kind: Kind, prepare: () => Promise<void>): Pic
     await prepare()
     // Read before the newest message, so a commit landing in between still changes the version the poll compares.
     let version = kind === 'sqlite' ? await dataVersion() : 0
-    const [{ newest }] = await sql`select coalesce(max(at), 0) as newest from prunelle_messages` as [{ newest: number | string }]
-    since = Number(newest)
+    // The messages of the lookback window were published before this subscriber, so they count as read.
+    const recent: Pick<MessageRow, 'id' | 'at'>[] = await sql`select id, at from prunelle_messages where at >= (select coalesce(max(at), 0) from prunelle_messages) - ${LOOKBACK_MS}`
+    seen.clear()
+    since = 0
+    for (const row of recent) {
+      seen.set(Number(row.id), Number(row.at))
+      since = Math.max(since, Number(row.at))
+    }
     if (kind === 'postgres') {
       const registration = await sql.listen(NOTIFY_CHANNEL, () => inBackground(drain))
       return { stop: () => inBackground(async () => registration.unlisten()) }

@@ -117,6 +117,18 @@ for (const [name, spec] of backends) {
       expect(otherChannel).toEqual([])
     })
 
+    it('hands a new subscriber only the messages published after it subscribed', async () => {
+      const [a, b] = await twoProcesses(spec())
+      await b.publish('live', 'before')
+      const received: string[] = []
+      a.subscribe('live', payload => received.push(payload))
+      await Bun.sleep(50)
+      await b.publish('live', 'after')
+      await until(() => received.length >= 1)
+      await Bun.sleep(450)
+      expect(received).toEqual(['after'])
+    })
+
     it('stops handing messages to a subscriber once it unsubscribes', async () => {
       const [a, b] = await twoProcesses(spec())
       const kept: string[] = []

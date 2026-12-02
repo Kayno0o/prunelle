@@ -134,6 +134,14 @@ prunelle creates its two tables, `prunelle_rate_hits` and `prunelle_messages`, o
 
 Without `store`, nothing changes: each process keeps its own counts and rooms, and opens no database.
 
+Give each app its own database or SQLite file. The channels, the `prunelle_messages` table and the rate-limit scopes carry no app name, so a staging and a production app pointed at one Postgres database would see each other's live messages, cache invalidations and rate-limit rows.
+
+`--workers` still warns about rate limits that count in memory when a `store` is set: limiters made with `createRateLimitStore()` and the ones a plugin leaves unnamed keep their counts per process, `store` or not.
+
+### Personal data in the store
+
+`prunelle_rate_hits` keeps, for each rate-limited request, the client key it counts by: by default the client's IP address (an IPv6 address as its /64 network) with the limiter's name and a timestamp. A row is kept for the length of its limiter's window and deleted by the next sweep, within a minute of expiring. An IP address is personal data under the RGPD. The basis is the publisher's legitimate interest in protecting the service against abuse (art. 6.1.f), and the data is used for nothing else. List it in your processing register with that purpose and the window as its retention, and mention it in your privacy notice. A `rateLimit.key` of your own, such as an account id, is kept the same way.
+
 ### What each process keeps
 
 `store` covers the kernel's share. The rest of an app's state is shared by a secret in the environment, a plugin's own store, or not at all. This is what two instances do to each piece when nothing is set:
