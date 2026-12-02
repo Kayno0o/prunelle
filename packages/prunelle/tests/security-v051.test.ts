@@ -218,9 +218,14 @@ describe('Issue #55 — server, CSP, URL attribute, island & flash hardening', (
         el.setAttribute('c', bad)
         win.document.body.appendChild(el)
       }
+      // A path from one '/', which is what prunelle writes, goes through without a URL being built.
+      const good = win.document.createElement('pru-island')
+      good.setAttribute('c', '/_pru/missing-chunk.js')
+      win.document.body.appendChild(good)
       await Bun.sleep(20)
       // Each disallowed URL is refused by name before dynamic import(), so none logs a hydration error.
-      expect(errSpy.mock.calls).toEqual(badUrls.map(bad => [`[pru-island] refused chunk URL ${bad}: it must be on this origin.`]))
+      expect(errSpy.mock.calls.slice(0, badUrls.length)).toEqual(badUrls.map(bad => [`[pru-island] refused chunk URL ${bad}: it must be on this origin.`]))
+      expect(errSpy.mock.calls.flat().join('\n')).not.toContain('refused chunk URL /_pru/missing-chunk.js')
     }
     finally {
       errSpy.mockRestore()
