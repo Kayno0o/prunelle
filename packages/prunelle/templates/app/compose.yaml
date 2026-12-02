@@ -1,7 +1,7 @@
-# docker compose up -d --build, after `mkdir data-prod && sudo chown 1000:1000 data-prod` and the three secrets in .env.
+# docker compose up -d --build, after `mkdir data-prod && sudo chown 1000:1000 data-prod` and the four settings in .env.
 # Expected server layout:
 #   compose.yaml
-#   .env            AUTH_SECRET, MAIL_URL, MAIL_FROM
+#   .env            AUTH_SECRET, MAIL_URL, MAIL_FROM, SITE
 #   data-prod/      the SQLite database, owned by uid 1000
 
 services:
@@ -13,6 +13,7 @@ services:
       AUTH_SECRET: ${AUTH_SECRET:?set AUTH_SECRET in .env (openssl rand -base64 32)}
       MAIL_URL: ${MAIL_URL:?set MAIL_URL in .env}
       MAIL_FROM: ${MAIL_FROM:?set MAIL_FROM in .env}
+      SITE: ${SITE:?set SITE in .env to the address the app is served at, e.g. https://example.com}
       DATABASE: data/app.db
     ports:
       # Loopback only: the proxy in front ends TLS and is the one thing on a public interface.

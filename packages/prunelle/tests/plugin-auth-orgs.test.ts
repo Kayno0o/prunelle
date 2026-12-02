@@ -555,12 +555,12 @@ test('#305 prunelle check names the atomic methods a custom store lacks, and is 
   const ctx = { root: '/app', routesDir: '/app/src/routes', error: () => {}, warn: (message: string) => { warnings.push(message) } }
   const { advanceTotpStep: _t, updateOrgMemberRoleIfNotLastOwner: _u, removeOrgMemberIfNotLastOwner: _r, updateUserIfUnverified: _v, deleteUserIfUnverified: _d, ...custom } = memoryAuthStore()
   for (const store of [memoryAuthStore(), sqliteAuthStore(':memory:')]) {
-    const auth = createAuth({ store, secret: 'atomic-check-secret-at-least-32-bytes-long!' })
+    const auth = createAuth({ store, secret: 'atomic-check-secret-at-least-32-bytes-long!', inactivity: false })
     auth.check!(ctx)
     auth.dispose()
   }
   expect(warnings).toEqual([])
-  const auth = createAuth({ store: custom, secret: 'atomic-check-secret-at-least-32-bytes-long!' })
+  const auth = createAuth({ store: custom, secret: 'atomic-check-secret-at-least-32-bytes-long!', inactivity: false })
   auth.check!(ctx)
   auth.dispose()
   expect(warnings).toHaveLength(1)

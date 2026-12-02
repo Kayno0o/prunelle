@@ -6,6 +6,8 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, resolve } from 'node:path'
 import { Database } from 'bun:sqlite'
 import { getAppContext } from 'prunelle/internal/server'
+import type { SqliteActivity } from './sqlite-activity'
+import { sqliteActivity } from './sqlite-activity'
 import { createSqliteStoreExt } from './sqlite-ext'
 import { keptInMemory, markSyncStore, normalizeEmail, toPublicUser } from './store'
 
@@ -192,6 +194,7 @@ function userDeletion(
   db: Database,
   q: ReturnType<typeof prepareCoreQueries>,
   ext: ReturnType<typeof createSqliteStoreExt>,
+  activity: SqliteActivity,
 ): (userId: string) => void {
   return db.transaction((userId: string) => {
     const user = q.qUserById.get(userId)
@@ -201,6 +204,7 @@ function userDeletion(
     if (user)
       q.qDelEmailTokens.run(user.email)
     ext.deleteUserExt(userId, user?.email)
+    activity.deleteUser(userId)
     q.qDelUser.run(userId)
   })
 }
@@ -339,8 +343,9 @@ function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
   } = queries
 
   const ext = createSqliteStoreExt(db)
+  const activity = sqliteActivity(db)
 
-  const delUserTx = userDeletion(db, queries, ext)
+  const delUserTx = userDeletion(db, queries, ext, activity)
   const { writeUserPatch, updateIfUnverifiedTx, deleteIfUnverifiedTx } = userWrites(db, queries, delUserTx)
 
   function listActiveSessions(userId: string): AuthSession[] {
@@ -419,10 +424,14 @@ function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
     },
     createSession(session) {
       qInsertSession.run(session.id, session.userId, session.expiresAt, session.createdAt, session.userAgent ?? null, session.ip ?? null)
+      activity.signedIn(session.userId, session.createdAt)
     },
     updateSessionExpiry(tokenHash, expiresAt) {
       qTouchSession.run(expiresAt, tokenHash)
+      activity.renewed(tokenHash, Date.now())
     },
+    listInactiveUsers: activity.listInactiveUsers,
+    markInactivityWarned: activity.markInactivityWarned,
     deleteSession(tokenHash) {
       qDelSession.run(tokenHash)
     },

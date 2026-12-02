@@ -1,11 +1,12 @@
 import type { AuthStore } from '../../plugin-auth/src/store'
-import { afterAll, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, describe, expect, setSystemTime, test } from 'bun:test'
 import { Database } from 'bun:sqlite'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createAuth, github, memoryAuthStore, oauthProvider, safeRedirect } from '../../plugin-auth/src/index'
 import { createAppContext, runWithAppContext } from '../src/plugins/context'
+import { definePlugin, JOBS_SERVICE } from '../src/plugins/index'
 import { sqliteAuthStore } from '../../plugin-auth/src/sqlite'
 import { createMailer } from '../../plugin-mail/src/index'
 import { testApp } from '../src/test/index'
@@ -417,7 +418,7 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
     expect(await store.getOAuthAccount('github', '42')).toEqual({ provider: 'github', providerAccountId: '42', userId: 'u1', createdAt: 1 })
     expect(objects(db)).toEqual([
       'idx_prunelle_auth_oauth_user', 'idx_prunelle_auth_sessions_exp', 'idx_prunelle_auth_sessions_user', 'idx_prunelle_auth_tokens_exp', 'idx_prunelle_auth_users_unverified',
-      'prunelle_auth_oauth', 'prunelle_auth_sessions', 'prunelle_auth_tokens', 'prunelle_auth_users',
+      'prunelle_auth_activity', 'prunelle_auth_oauth', 'prunelle_auth_sessions', 'prunelle_auth_tokens', 'prunelle_auth_users',
     ])
     await store.deleteUser('u1')
     expect(await store.getOAuthAccount('github', '42')).toBeUndefined()
@@ -886,4 +887,253 @@ test('auth declares what it stores for prunelle rgpd --draft, following its opti
   expect(declared({ absoluteTtlSeconds: false, sessionTtlSeconds: 3600, sendMail: () => {} }).retention).toBe('Une session prend fin 1 heure après votre dernière visite, ou quand vous vous déconnectez. Un compte dont l\'adresse n\'est pas confirmée sous 7 jours est supprimé. Le compte est gardé jusqu\'à ce que vous le supprimiez.')
   expect(declared({ requireEmailVerification: false }).retention).not.toContain('confirmée')
   expect(declared({ unverifiedTtlSeconds: false, sendMail: () => {} }).retention).not.toContain('confirmée')
+})
+
+describe('accounts nobody signs in to are deleted after a warning mail (#334)', () => {
+  const DAY = 86_400_000
+  const START = Date.UTC(2024, 0, 1)
+  const secret = 'inactivity-test-secret-32-bytes!!'
+  afterEach(() => setSystemTime())
+
+  function idleAuth(store: AuthStore, extra: Partial<Parameters<typeof createAuth>[0]> = {}) {
+    const mailed: Array<{ to: string, kind: string, url: string, subject: string }> = []
+    const deleted: string[] = []
+    const auth = createAuth({
+      store,
+      secret,
+      site: 'https://example.com',
+      defaultRedirect: '/dashboard',
+      requireEmailVerification: false,
+      pruneIntervalMs: false,
+      sendMail: (m) => { mailed.push({ to: m.to, kind: m.kind, url: m.url, subject: m.subject }) },
+      onDeleteUser: (user) => { deleted.push(user.email) },
+      inactivity: { days: 730, warnDays: 30 },
+      ...extra,
+    })
+    return { auth, mailed, deleted }
+  }
+  const at = (days: number): void => {
+    setSystemTime(new Date(START + days * DAY))
+  }
+  // The first argument of each console.error the run makes, kept off the test output.
+  async function quietly(run: () => Promise<void>): Promise<unknown[]> {
+    const errors: unknown[] = []
+    const original = console.error
+    console.error = (first: unknown) => { errors.push(first) }
+    try {
+      await run()
+    }
+    finally {
+      console.error = original
+    }
+    return errors
+  }
+  const stores: Record<string, () => AuthStore> = { memory: () => memoryAuthStore(), sqlite: () => sqliteAuthStore(':memory:') }
+
+  for (const [kind, makeStore] of Object.entries(stores)) {
+    test(`${kind}: warns once at days - warnDays, deletes warnDays later through the account deletion, and a sign-in in between keeps the account`, async () => {
+      const { auth, mailed, deleted } = idleAuth(makeStore())
+      at(0)
+      const idle = await auth.createUser({ email: 'idle@example.com' })
+      const back = await auth.createUser({ email: 'back@example.com' })
+
+      at(699)
+      expect(await auth.purgeInactive()).toEqual({ warned: 0, deleted: 0 })
+      at(700)
+      expect(await auth.purgeInactive()).toEqual({ warned: 2, deleted: 0 })
+      expect(mailed).toEqual([
+        { to: 'idle@example.com', kind: 'inactive-account', url: 'https://example.com/dashboard', subject: 'Your account will be deleted in 30 days' },
+        { to: 'back@example.com', kind: 'inactive-account', url: 'https://example.com/dashboard', subject: 'Your account will be deleted in 30 days' },
+      ])
+      expect(await auth.purgeInactive()).toEqual({ warned: 0, deleted: 0 })
+
+      at(710)
+      await auth.store.createSession({ id: 'back-session', userId: back.id, createdAt: Date.now(), expiresAt: Date.now() + DAY })
+      at(729)
+      expect(await auth.purgeInactive()).toEqual({ warned: 0, deleted: 0 })
+      at(730)
+      expect(await auth.purgeInactive()).toEqual({ warned: 0, deleted: 1 })
+      expect(deleted).toEqual(['idle@example.com'])
+      expect(await auth.store.getUserById(idle.id)).toBeUndefined()
+      expect((await auth.store.getUserById(back.id))?.email).toBe('back@example.com')
+
+      // The sign-in cleared the warning: the next one comes 700 days after it.
+      at(1409)
+      expect(await auth.purgeInactive()).toEqual({ warned: 0, deleted: 0 })
+      at(1410)
+      expect(await auth.purgeInactive()).toEqual({ warned: 1, deleted: 0 })
+      auth.dispose()
+    })
+
+    test(`${kind}: a session renewal counts as activity`, async () => {
+      const { auth } = idleAuth(makeStore())
+      at(0)
+      const user = await auth.createUser({ email: 'renews@example.com' })
+      await auth.store.createSession({ id: 'long', userId: user.id, createdAt: Date.now(), expiresAt: Date.now() + 2000 * DAY })
+      at(400)
+      await auth.store.updateSessionExpiry('long', Date.now() + 2000 * DAY)
+      at(1099)
+      expect(await auth.purgeInactive()).toEqual({ warned: 0, deleted: 0 })
+      at(1100)
+      expect(await auth.purgeInactive()).toEqual({ warned: 1, deleted: 0 })
+      auth.dispose()
+    })
+  }
+
+  test('a warning that cannot be sent is tried again the next run, and no account is deleted unwarned', async () => {
+    let down = true
+    const sent: string[] = []
+    const { auth } = idleAuth(memoryAuthStore(), { sendMail: (m) => {
+      if (down)
+        throw new Error('SMTP down')
+      sent.push(m.to)
+    } })
+    at(0)
+    await auth.createUser({ email: 'unreached@example.com' })
+    at(800)
+    const errors = await quietly(async () => {
+      expect(await auth.purgeInactive()).toEqual({ warned: 0, deleted: 0 })
+    })
+    expect(errors).toEqual([expect.stringContaining('could not warn the inactive account')])
+    at(801)
+    down = false
+    expect(await auth.purgeInactive()).toEqual({ warned: 1, deleted: 0 })
+    expect(sent).toEqual(['unreached@example.com'])
+    at(830)
+    expect(await auth.purgeInactive()).toEqual({ warned: 0, deleted: 0 })
+    at(831)
+    expect(await auth.purgeInactive()).toEqual({ warned: 0, deleted: 1 })
+    auth.dispose()
+  })
+
+  test('an account whose deletion fails is kept and the others are still deleted', async () => {
+    const { auth } = idleAuth(memoryAuthStore(), { onDeleteUser: (user) => {
+      if (user.email === 'kept@example.com')
+        throw new Error('the app refuses')
+    } })
+    at(0)
+    const kept = await auth.createUser({ email: 'kept@example.com' })
+    const gone = await auth.createUser({ email: 'gone@example.com' })
+    at(700)
+    await auth.purgeInactive()
+    at(730)
+    const errors = await quietly(async () => {
+      expect(await auth.purgeInactive()).toEqual({ warned: 0, deleted: 1 })
+    })
+    expect(errors).toEqual([expect.stringContaining(`could not delete the inactive account ${kept.id}`)])
+    expect((await auth.store.getUserById(kept.id))?.email).toBe('kept@example.com')
+    expect(await auth.store.getUserById(gone.id)).toBeUndefined()
+    auth.dispose()
+  })
+
+  test('a warning older than the last sign-in never deletes before `days` without one, whatever the store kept', async () => {
+    const { auth } = idleAuth(memoryAuthStore())
+    at(0)
+    const user = await auth.createUser({ email: 'stale-warning@example.com' })
+    at(710)
+    await auth.store.createSession({ id: 'late', userId: user.id, createdAt: Date.now(), expiresAt: Date.now() + DAY })
+    // A store that failed to clear the warning at that sign-in.
+    await auth.store.markInactivityWarned!(user.id, START + 700 * DAY)
+    at(1439)
+    expect(await auth.purgeInactive()).toEqual({ warned: 0, deleted: 0 })
+    at(1440)
+    expect(await auth.purgeInactive()).toEqual({ warned: 0, deleted: 1 })
+    auth.dispose()
+  })
+
+  test('sqlite: an account signed in before the activity was recorded counts its last session', async () => {
+    const db = new Database(':memory:')
+    const { auth } = idleAuth(sqliteAuthStore(db))
+    at(0)
+    const user = await auth.createUser({ email: 'upgraded@example.com' })
+    db.run('INSERT INTO prunelle_auth_sessions (id, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)', ['old', user.id, START + 1000 * DAY, START + 600 * DAY])
+    at(1299)
+    expect(await auth.purgeInactive()).toEqual({ warned: 0, deleted: 0 })
+    at(1300)
+    expect(await auth.purgeInactive()).toEqual({ warned: 1, deleted: 0 })
+    auth.dispose()
+  })
+
+  test('createAuth refuses a warning that would not come before the deletion', () => {
+    expect(() => createAuth({ secret, inactivity: { days: 30, warnDays: 30 } })).toThrow('prunelle: createAuth({ inactivity }) needs `days` above `warnDays`, and `warnDays` above 0: got days 30, warnDays 30.')
+    expect(() => createAuth({ secret, inactivity: { warnDays: 0 } })).toThrow('got days 730, warnDays 0')
+  })
+
+  test('requires names what the purge cannot run without, and check warns when accounts are kept forever', async () => {
+    const ctx = { root: TMP, site: undefined, consentCategories: [], store: 'data/app.db' }
+    const problems = async (options: Partial<Parameters<typeof createAuth>[0]>, site?: string): Promise<string[]> => {
+      const auth = createAuth({ secret, requireEmailVerification: false, ...options })
+      auth.dispose()
+      return (await auth.requires!({ ...ctx, site })).filter(line => line.includes('inactivity'))
+    }
+    expect(await problems({ inactivity: true, sendMail: () => {} }, 'https://example.com')).toEqual([])
+    expect(await problems({ inactivity: true, sendMail: () => {}, site: 'https://example.com' })).toEqual([])
+    expect(await problems({ inactivity: true }, 'https://example.com')).toEqual(['`inactivity` deletes an account only after mailing its owner, and no mailer is set, so none is ever deleted: pass `mailer` (`createMailer()` from `@prunellejs/mail`) or `sendMail`.'])
+    expect(await problems({ inactivity: true, sendMail: () => {} })).toEqual(['`inactivity` mails each owner a link to sign in, which needs the site\'s address: set `site` in prunelle.config.ts.'])
+    const { listInactiveUsers: _, ...withoutListing } = memoryAuthStore()
+    expect(await problems({ inactivity: true, sendMail: () => {}, store: withoutListing as AuthStore }, 'https://example.com')).toEqual(['`inactivity` needs the store to list idle accounts, and this AuthStore has no `listInactiveUsers` and `markInactivityWarned`: implement them as memoryAuthStore and sqliteAuthStore do.'])
+
+    const warnings = async (options: Partial<Parameters<typeof createAuth>[0]>): Promise<string[]> => {
+      const found: string[] = []
+      const auth = createAuth({ secret, store: memoryAuthStore(), ...options })
+      auth.dispose()
+      await auth.check!({ root: TMP, routesDir: join(TMP, 'src/routes'), error() {}, warn: message => found.push(message) })
+      return found.filter(line => line.includes('inactivity'))
+    }
+    expect(await warnings({})).toEqual(['[auth/no-inactivity] accounts are kept until their owner deletes them, even when nobody signs in for years, which the CNIL does not deem proportionate: pass `inactivity: true` to `createAuth()` to delete an account after 2 years without a sign-in, its owner warned by mail 30 days before, or `inactivity: false` to keep accounts on purpose.'])
+    expect(await warnings({ inactivity: false })).toEqual([])
+    expect(await warnings({ inactivity: true })).toEqual([])
+  })
+
+  test('the record of processing gives the inactivity period', () => {
+    const auth = createAuth({ secret, sendMail: () => {}, inactivity: { days: 365, warnDays: 15 } })
+    auth.dispose()
+    const processing = typeof auth.processing === 'function' ? auth.processing({ site: undefined }) : auth.processing
+    expect(processing![0]!.retention).toEndWith('Le compte est gardé jusqu\'à ce que vous le supprimiez, ou jusqu\'à 365 jours sans connexion : un e-mail vous prévient 15 jours avant sa suppression.')
+  })
+
+  test('the purge runs daily on @prunellejs/jobs when the app has it', async () => {
+    const dir = join(TMP, 'inactivity-jobs')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Jobs</h1> }\n')
+    const scheduled: Array<{ name: string, cron: string, handler: () => void | Promise<void> }> = []
+    const jobs = definePlugin({
+      name: '@prunellejs/jobs',
+      enforce: 'pre',
+      server(api) {
+        api.provide(JOBS_SERVICE, { queue() {}, enqueue() {}, schedule: (name, cron, handler) => { scheduled.push({ name, cron, handler }) } })
+      },
+    })
+    const { auth, mailed } = idleAuth(memoryAuthStore())
+    at(0)
+    await auth.createUser({ email: 'scheduled@example.com' })
+    setSystemTime()
+    const app = await testApp({ root: dir, plugins: [auth, jobs] })
+    try {
+      expect(scheduled.map(s => [s.name, s.cron])).toEqual([['prunelle-auth-inactivity', '0 4 * * *']])
+      await scheduled[0]!.handler()
+      expect(mailed.map(m => m.to)).toEqual(['scheduled@example.com'])
+    }
+    finally {
+      await app.app.dispose?.()
+    }
+  })
+
+  test('without @prunellejs/jobs, each process runs the purge as it starts', async () => {
+    const dir = join(TMP, 'inactivity-timer')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Timer</h1> }\n')
+    const { auth, mailed } = idleAuth(memoryAuthStore())
+    at(0)
+    await auth.createUser({ email: 'at-start@example.com' })
+    setSystemTime()
+    const app = await testApp({ root: dir, plugins: [auth] })
+    try {
+      await Bun.sleep(0)
+      expect(mailed.map(m => m.to)).toEqual(['at-start@example.com'])
+    }
+    finally {
+      await app.app.dispose?.()
+    }
+  })
 })

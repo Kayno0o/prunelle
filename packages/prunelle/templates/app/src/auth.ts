@@ -9,4 +9,6 @@ export const auth = createAuth({
   secret: process.env.AUTH_SECRET || undefined,
   defaultRedirect: '/dashboard',
   mailer: mail,
+  // An account nobody signs in to for 2 years is deleted, its owner mailed 30 days before.
+  inactivity: true,
 })

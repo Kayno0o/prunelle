@@ -1,6 +1,7 @@
 // The personal data auth processes, as `prunelle rgpd --draft` writes it into the privacy notice and the record of processing.
 
 import type { ProcessingDeclaration } from 'prunelle/config'
+import type { InactivityPeriod } from './inactivity'
 
 export interface AuthProcessingOptions {
   basePath: string
@@ -15,6 +16,8 @@ export interface AuthProcessingOptions {
   /** The ids of the OAuth providers, such as `github`. */
   providers: readonly string[]
   sendsMail: boolean
+  /** Left out when accounts are kept until their owner deletes them. */
+  inactivity: InactivityPeriod | undefined
 }
 
 const PROVIDER_NAMES: Readonly<Record<string, string>> = { github: 'GitHub', google: 'Google', discord: 'Discord' }
@@ -39,6 +42,7 @@ export function authProcessingList(options: AuthProcessingOptions): ProcessingDe
   const oauth = providers.length === 0 ? [] : [`l'identifiant de votre compte ${providers.join(', ')}`, ...options.storeOAuthProfile ? [`le nom et la photo de profil de ce compte`] : []]
   const absolute = options.absoluteTtlSeconds === undefined ? '' : `, et au plus tard ${duration(options.absoluteTtlSeconds)} après la connexion`
   const unverified = options.unverifiedTtlSeconds === undefined ? '' : ` Un compte dont l'adresse n'est pas confirmée sous ${duration(options.unverifiedTtlSeconds)} est supprimé.`
+  const idle = options.inactivity === undefined ? '.' : `, ou jusqu'à ${duration(options.inactivity.days * 86_400)} sans connexion : un e-mail vous prévient ${duration(options.inactivity.warnDays * 86_400)} avant sa suppression.`
   return [{
     name: 'Comptes et connexion',
     purpose: 'Créer votre compte, vous connecter et protéger votre compte.',
@@ -51,7 +55,7 @@ export function authProcessingList(options: AuthProcessingOptions): ProcessingDe
       'si vous les activez, le secret de la double authentification et les clés publiques de vos clés d\'accès',
     ],
     legalBasis: 'Exécution du contrat (RGPD art. 6.1.b) : le compte est le service que vous demandez.',
-    retention: `Une session prend fin ${duration(options.sessionTtlSeconds)} après votre dernière visite${absolute}, ou quand vous vous déconnectez.${unverified} Le compte est gardé jusqu'à ce que vous le supprimiez.`,
+    retention: `Une session prend fin ${duration(options.sessionTtlSeconds)} après votre dernière visite${absolute}, ou quand vous vous déconnectez.${unverified} Le compte est gardé jusqu'à ce que vous le supprimiez${idle}`,
     recipients: [
       ...providers.length === 0 ? [] : [`${providers.join(', ')}, si vous vous connectez par ce service`],
       ...options.sendsMail ? ['le service d\'envoi d\'e-mails, pour les liens de confirmation et de connexion'] : [],

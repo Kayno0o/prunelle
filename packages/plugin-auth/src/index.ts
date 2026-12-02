@@ -6,6 +6,7 @@
 import type { PrunellePlugin, RequiresPluginContext, ServerPluginAPI } from 'prunelle/config'
 import type { Middleware, PrunelleLocals, RequestContext, TrustProxy } from 'prunelle/server'
 import type { AuthFormMessage } from './form-messages'
+import type { InactivityOptions, InactivityPeriod } from './inactivity'
 import type { OAuthProvider } from './oauth'
 import type { CreateOrgInput, InviteToOrgInput } from './orgs'
 import type { PasskeyOptions } from './passkeys'
@@ -36,9 +37,11 @@ import { registerOrgRoutes } from './org-routes'
 import { createAuthGuard, createOrgManager } from './orgs'
 import { registerPasskeyRoutes } from './passkey-routes'
 import { createAccountService, registerAccountRoutes } from './account'
+import { createInactivityPurge, inactivityPeriod, inactivityProblems, warnIfAccountsKeptForever } from './inactivity'
 import { createPasskeyManager } from './passkeys'
 import { registerAuthRoutes } from './routes'
 import { authFormMessages, readFormMessage } from './form-messages'
+import type { SessionManager } from './session'
 import { createSessionManager } from './session'
 import { deferredAuthStore, isKeptInMemory, normalizeEmail, toPublicUser } from './store'
 import { createTotpManager } from './totp'
@@ -71,6 +74,7 @@ export { safeRedirect } from 'prunelle/server'
 export type { AuthFormCode, AuthFormMessage } from './form-messages'
 export { discord, github, google, oauthProvider } from './oauth'
 export type { OAuthPresetConfig, OAuthProfile, OAuthProvider } from './oauth'
+export type { InactivityOptions } from './inactivity'
 export type { CreateOrgInput, InviteToOrgInput } from './orgs'
 export type { PasskeyOptions, PasskeyUserVerification } from './passkeys'
 export { memoryAuthStore, normalizeEmail, toPasskeySummary, toPublicUser } from './store'
@@ -79,6 +83,7 @@ export type {
   AuthStore,
   AuthStoreExt,
   AuthUser,
+  InactiveUser,
   OAuthAccount,
   Organization,
   OrgInvitation,
@@ -117,7 +122,8 @@ export interface AuthMailPayload {
   text: string
   html?: string | undefined
   url: string
-  kind: 'magic-link' | 'verify-email' | 'reset-password' | 'org-invite'
+  /** `inactive-account` warns that the account will be deleted, its `url` the page to sign in from. */
+  kind: 'magic-link' | 'verify-email' | 'reset-password' | 'org-invite' | 'inactive-account'
 }
 
 /** Structural interface matching `@prunellejs/mail`'s `Mailer` so `createAuth({ mailer })` needs no glue callback. */
@@ -188,6 +194,8 @@ export interface AuthOptions<TUser extends AuthUser = AuthUser> {
   onExportUser?: ((user: PublicUser<TUser>) => unknown) | undefined
   /** Erases the app's own data about a user before `POST /auth/me/delete` or `auth.deleteUser()` deletes the account; a throw keeps the account. */
   onDeleteUser?: ((user: PublicUser<TUser>) => void | Promise<void>) | undefined
+  /** Deletes an account nobody signed in to for `days` (default: 730), through the same path as `auth.deleteUser()`, after mailing its owner `warnDays` before (default: 30). A sign-in in between keeps it. `true` takes the defaults; `false` keeps accounts until their owner deletes them, silencing the `prunelle check` warning. Needs a mailer and the site's address. */
+  inactivity?: boolean | InactivityOptions | undefined
   /**
    * Require email verification before opening a session on password sign-up / sign-in (default: `true`).
    * Set explicitly to `false` only when you intentionally allow unverified password sessions (e.g. local dev without mail).
@@ -277,6 +285,8 @@ export interface Auth<TUser extends AuthUser = AuthUser> extends PrunellePlugin 
   exportUser(userId: string): Promise<UserExport<TUser> | null>
   deleteUser(userId: string): Promise<void>
   pruneExpired(): Promise<void>
+  /** Warns and deletes the accounts `inactivity` covers now, as its daily run does. */
+  purgeInactive(): Promise<{ warned: number, deleted: number }>
   dispose(): void
 }
 
@@ -306,7 +316,7 @@ function unverifiedPruneOptions(ttlSeconds: number | false | undefined, requireE
 }
 
 // What `<CookieTable>` and `prunelle rgpd --draft` say auth sets and stores.
-function authDeclarations(options: Parameters<typeof sessionConfig>[0] & Pick<AuthOptions, 'site' | 'unverifiedTtlSeconds' | 'storeOAuthProfile'>, scope: { cookieName: string, basePath: string, providers: string[], sendsMail: boolean, requireEmailVerification: boolean }): Pick<PrunellePlugin, 'cookies' | 'processing'> {
+function authDeclarations(options: Parameters<typeof sessionConfig>[0] & Pick<AuthOptions, 'site' | 'unverifiedTtlSeconds' | 'storeOAuthProfile'>, scope: { cookieName: string, basePath: string, providers: string[], sendsMail: boolean, requireEmailVerification: boolean, inactivity: InactivityPeriod | undefined }): Pick<PrunellePlugin, 'cookies' | 'processing'> {
   const session = sessionConfig(options)
   const sessionTtlSeconds = session.sessionTtlMs / 1000
   const unverifiedTtlSeconds = scope.requireEmailVerification && options.unverifiedTtlSeconds !== false ? options.unverifiedTtlSeconds ?? DEFAULT_UNVERIFIED_TTL_SECONDS : undefined
@@ -329,6 +339,13 @@ function storeProblem(own: AuthStore<AuthUser> | undefined, ctx: RequiresPluginC
 }
 
 // The store methods that make a check and its write one step; without one, prunelle reads then writes under an in-process lock.
+function authChecks(store: AuthStore<AuthUser>, inactivity: AuthOptions['inactivity']): NonNullable<PrunellePlugin['check']> {
+  return (ctx) => {
+    warnIfStoreNotAtomic(store, ctx.warn)
+    warnIfAccountsKeptForever(inactivity, ctx.warn)
+  }
+}
+
 function warnIfStoreNotAtomic(store: AuthStore<AuthUser>, warn: (message: string) => void): void {
   const methods = [
     'updateUserIfUnverified',
@@ -438,6 +455,27 @@ function userInserter<TUser extends AuthUser>(
   }
 }
 
+function pruneStore<TUser extends AuthUser>(store: AuthStore<TUser>, options: PruneOptions | undefined, sessions: SessionManager<TUser>): void {
+  try {
+    void Promise.resolve(store.pruneExpired?.(options)).catch(() => {})
+    sessions.sweepRenewedAt()
+  }
+  catch {
+    // Ignore prune errors if the underlying store has been closed
+  }
+}
+
+// Whoever signed up with an address before it was proven may hold its password, sessions and provider links; proving it hands the account to the owner alone.
+// The password goes first, so a squatter cannot sign in again between the purge and the update.
+function unverifiedClaimer<TUser extends AuthUser>(store: AuthStore<TUser>, sessions: SessionManager<TUser>): (user: TUser) => Promise<TUser> {
+  return async (user) => {
+    const claimed = (await sessions.observeAsync(store.updateUser(user.id, { emailVerified: true, passwordHash: undefined } as Partial<Omit<TUser, 'id' | 'createdAt'>>))) ?? user
+    await sessions.observeAsync(store.deleteUserSessions(user.id))
+    await sessions.observeAsync(store.deleteUserOAuthAccounts(user.id))
+    return claimed
+  }
+}
+
 // Without a store of its own, auth keeps its tables in the app's SQLite `store`, or in memory.
 async function sharedSqliteStore<TUser extends AuthUser>(api: ServerPluginAPI): Promise<AuthStore<TUser> | undefined> {
   const file = api.inject(SHARED_STORE)?.file
@@ -460,6 +498,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
   let site = options.site !== undefined ? siteOrigin(options.site) : undefined
   const deliverMail = buildMailDeliverer(options.sendMail, options.mailer)
   const requireEmailVerification = options.requireEmailVerification !== false
+  const period = inactivityPeriod(options.inactivity)
   let trustProxy = options.trustProxy ?? false
 
   const pruneIntervalMs = options.pruneIntervalMs === false ? undefined : (options.pruneIntervalMs ?? DEFAULT_PRUNE_INTERVAL_MS)
@@ -487,6 +526,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
     isSecureCookie,
   })
   const account = createAccountService(store, sessions, options)
+  const inactivity = createInactivityPurge({ store, account, period, deliverMail, signInUrl: () => site === undefined ? undefined : new URL(defaultRedirect, site).href })
   const passkeys = createPasskeyManager({
     store,
     sessions,
@@ -505,15 +545,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
     deliverMail,
   })
 
-  const pruneTimers = createPruneTimers(pruneIntervalMs, () => {
-    try {
-      void Promise.resolve(store.pruneExpired?.(pruneOptions())).catch(() => {})
-      sessions.sweepRenewedAt()
-    }
-    catch {
-      // Ignore prune errors if the underlying store has been closed
-    }
-  })
+  const pruneTimers = createPruneTimers(pruneIntervalMs, () => pruneStore(store, pruneOptions(), sessions))
   let activeServers = 0
 
   const insertUser = userInserter(store, sessions.observeAsync, defaultRole, options.defaultUserFields)
@@ -523,14 +555,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
 
   const mailedLinkOrigin = (url: URL): string | undefined => linkOrigin(site, url)
 
-  // Whoever signed up with an address before it was proven may hold its password, sessions and provider links; proving it hands the account to the owner alone.
-  // The password goes first, so a squatter cannot sign in again between the purge and the update.
-  async function claimUnverified(user: TUser): Promise<TUser> {
-    const claimed = (await sessions.observeAsync(store.updateUser(user.id, { emailVerified: true, passwordHash: undefined } as Partial<Omit<TUser, 'id' | 'createdAt'>>))) ?? user
-    await sessions.observeAsync(store.deleteUserSessions(user.id))
-    await sessions.observeAsync(store.deleteUserOAuthAccounts(user.id))
-    return claimed
-  }
+  const claimUnverified = unverifiedClaimer(store, sessions)
 
   const links = createLinkService({ store, sessions, basePath, defaultRedirect, tokenTtlMs, deliverMail })
   const { issueLink, sendVerificationEmail, sendMagicLink, consumeLink } = links
@@ -601,10 +626,12 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
   const plugin: PrunellePlugin = definePlugin({
     name: '@prunellejs/auth',
     enforce: 'pre',
+    // Its daily purge of inactive accounts runs on the scheduler `@prunellejs/jobs` provides.
+    after: ['@prunellejs/jobs'],
     providesLocals: ['user', 'session', 'org', 'orgMembership'],
-    requires: ctx => [storeProblem(options.store, ctx), requireEmailVerification && deliverMail === undefined ? NO_MAILER : undefined, secretProblem(configuredSecret(options.secret))].filter(line => line !== undefined),
-    check: ctx => warnIfStoreNotAtomic(store, ctx.warn),
-    ...authDeclarations(options, { cookieName, basePath, providers: [...providers.keys()], sendsMail: deliverMail !== undefined, requireEmailVerification }),
+    requires: ctx => [storeProblem(options.store, ctx), requireEmailVerification && deliverMail === undefined ? NO_MAILER : undefined, secretProblem(configuredSecret(options.secret)), ...inactivityProblems(period, options.store, deliverMail !== undefined, site ?? ctx.site)].filter(line => line !== undefined),
+    check: authChecks(store, options.inactivity),
+    ...authDeclarations(options, { cookieName, basePath, providers: [...providers.keys()], sendsMail: deliverMail !== undefined, requireEmailVerification, inactivity: period }),
     async server(api) {
       deferred?.use(await sharedSqliteStore<TUser>(api))
       account.readUserDataFrom(() => api.inject(USER_DATA_SERVICE))
@@ -614,12 +641,14 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
         site = siteOrigin(api.site)
       activeServers++
       const stopPruneTimer = pruneTimers.start()
+      const stopInactivity = inactivity.start(api)
       let stopped = false
       api.onShutdown(async () => {
         if (stopped)
           return
         stopped = true
         stopPruneTimer?.()
+        stopInactivity?.()
         activeServers = Math.max(0, activeServers - 1)
         if (activeServers === 0)
           await links.drain().then(() => store.close?.())
@@ -682,6 +711,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
       await store.pruneExpired?.(pruneOptions())
       sessions.sweepRenewedAt()
     },
+    purgeInactive: inactivity.run,
     dispose,
   }
 }

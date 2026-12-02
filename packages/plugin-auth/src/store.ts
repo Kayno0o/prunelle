@@ -41,6 +41,15 @@ export interface AuthSession {
   ip?: string | undefined
 }
 
+/** An account no session was opened or renewed for since `activeAt` (else since it was created), as `listInactiveUsers` gives it. */
+export interface InactiveUser {
+  id: string
+  email: string
+  activeAt: number
+  /** When its owner was mailed that the account will be deleted; cleared by the next sign-in. */
+  warnedAt?: number | undefined
+}
+
 export interface OAuthAccount {
   provider: string
   providerAccountId: string
@@ -100,6 +109,11 @@ export interface AuthStore<TUser extends AuthUser = AuthUser> extends AuthStoreE
 
   pruneExpired(options?: PruneOptions): void | Promise<void>
   close?(): void | Promise<void>
+
+  /** The accounts last active (a session opened or renewed, else created) at or before `before`, oldest first. `createSession` and `updateSessionExpiry` record the activity and clear the warning. Optional: `inactivity` needs it. */
+  listInactiveUsers?(before: number): InactiveUser[] | Promise<InactiveUser[]>
+  /** Records that the owner was mailed the deletion warning at `at`. */
+  markInactivityWarned?(userId: string, at: number): void | Promise<void>
 }
 
 export interface PruneOptions {
@@ -122,6 +136,7 @@ interface MemoryState<TUser extends AuthUser = AuthUser> {
   sessions: Map<string, AuthSession>
   oauth: Map<string, OAuthAccount>
   tokens: Map<string, VerificationToken>
+  activity: Map<string, { activeAt: number, warnedAt?: number | undefined }>
 }
 
 const inMemoryStores = new WeakSet<object>()
@@ -171,7 +186,40 @@ function deleteMemoryUser<TUser extends AuthUser>(
     if (t.userId === userId || (cur && t.email === cur.email))
       state.tokens.delete(k)
   }
+  state.activity.delete(userId)
   ext.deleteUserExt(userId, cur?.email)
+}
+
+// A session opened or renewed records its user's activity, which clears the deletion warning.
+function memoryActivity<TUser extends AuthUser>(state: MemoryState<TUser>): Required<Pick<AuthStore<TUser>, 'createSession' | 'updateSessionExpiry' | 'listInactiveUsers' | 'markInactivityWarned'>> {
+  return {
+    createSession(session) {
+      state.sessions.set(session.id, session)
+      state.activity.set(session.userId, { activeAt: session.createdAt })
+    },
+    updateSessionExpiry(tokenHash, expiresAt) {
+      const s = state.sessions.get(tokenHash)
+      if (s) {
+        s.expiresAt = expiresAt
+        state.activity.set(s.userId, { activeAt: Date.now() })
+      }
+    },
+    listInactiveUsers(before) {
+      const idle: InactiveUser[] = []
+      for (const user of state.users.values()) {
+        const seen = state.activity.get(user.id)
+        const activeAt = Math.max(seen?.activeAt ?? 0, user.createdAt)
+        if (activeAt <= before)
+          idle.push({ id: user.id, email: user.email, activeAt, ...seen?.warnedAt !== undefined ? { warnedAt: seen.warnedAt } : {} })
+      }
+      return idle.sort((a, b) => a.activeAt - b.activeAt)
+    },
+    markInactivityWarned(userId, at) {
+      const user = state.users.get(userId)
+      if (user)
+        state.activity.set(userId, { activeAt: state.activity.get(userId)?.activeAt ?? user.createdAt, warnedAt: at })
+    },
+  }
 }
 
 function exportMemoryUser<TUser extends AuthUser>(
@@ -220,11 +268,13 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
     sessions: new Map(),
     oauth: new Map(),
     tokens: new Map(),
+    activity: new Map(),
   }
   const ext = createMemoryStoreExt()
 
   return markSyncStore(keptInMemory(true, {
     ...ext.methods,
+    ...memoryActivity(state),
     getUserById(userId) {
       return state.users.get(userId)
     },
@@ -301,14 +351,6 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
       }
       sessions.sort((a, b) => b.createdAt - a.createdAt)
       return sessions
-    },
-    createSession(session) {
-      state.sessions.set(session.id, session)
-    },
-    updateSessionExpiry(tokenHash, expiresAt) {
-      const s = state.sessions.get(tokenHash)
-      if (s)
-        s.expiresAt = expiresAt
     },
     deleteSession(tokenHash) {
       state.sessions.delete(tokenHash)
