@@ -283,7 +283,7 @@ function docsCommand(cwd: string): Commands[string] {
   return {
     summary: 'search llms.txt across prunelle and installed plugins',
     run: async (args) => {
-      const { values, positionals } = parse(args, 'prunelle docs [options] <words...>: searches llms.txt of prunelle and every installed @prunellejs/* package', {
+      const { values, positionals } = parse(args, 'prunelle docs [options] <words...>: searches llms.txt of prunelle, every installed @prunellejs/* package and every dependency of the app that ships one', {
         json: { type: 'boolean', description: 'print { query, words, packages, matches } as JSON' },
         limit: { type: 'string', description: 'maximum matching sections to print (default: 20)' },
         root: ROOT,

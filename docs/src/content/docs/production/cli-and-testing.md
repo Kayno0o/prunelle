@@ -12,7 +12,7 @@ order: 3
 | `prunelle new <dir> [--template minimal\|fullstack\|blog\|app] [--force]` | Scaffold a new project with `AGENTS.md`, `.mcp.json`, `prunelle/ts-plugin`, `.gitignore`, and a `Dockerfile` (plus `compose.yaml` in the `app` template). A folder holding only `.git` counts as empty; `--force` lists each file it overwrites. |
 | `prunelle check [dir] [--no-typecheck] [--json] [--strict]` | Validate compiler rules, routes, links, forms vs. schemas, RGAA/RGPD/LCEN compliance, plugin checks, and TypeScript (`bun check` / `tsgo` / `tsc`). |
 | `prunelle inspect [dir] [--json]` | Statically list routes (groups, matchers, `cache`, accurate `autoPrerender`/`cacheable`), `statusPages`, `paramMatchers`, islands (trigger reason & `$hydrate`), actions, and plugin order without bundling. |
-| `prunelle docs <words...> [--json] [--limit <n>]` | Search `llms.txt` across `prunelle` and every installed `@prunellejs/*` package at their installed versions. |
+| `prunelle docs <words...> [--json] [--limit <n>]` | Search `llms.txt` across `prunelle`, every installed `@prunellejs/*` package, and every dependency in the app's `package.json` that ships one, at their installed versions. |
 | `prunelle render <url> [-X method] [-d body] [-H header] [-b cookie] [-i] [--fresh]` | Render a route or API endpoint in-process via `testApp()` without binding a port or touching `dist/`. |
 | `prunelle mcp [dir] [--allow-write]` | Run the built-in stdio MCP server for coding agents (`check`, `inspect`, `build_analyze`, `build`, `render`, `docs`, `dev_errors`, and `prunelle://llms/*`). |
 | `prunelle dev [dir] [--port 3000] [--host [addr]]` | Fast incremental dev server with live reload and Alt-click jump-to-source (`127.0.0.1` default; pass `--host` for `0.0.0.0`). |
@@ -53,7 +53,7 @@ prunelle render /dashboard -b "pru_session=..." --fresh   # Pass cookies and for
 
 `prunelle render` exits `0` for `2xx`/`3xx` responses and `1` for `4xx`/`5xx` or errors, reusing the cached render build whenever sources are unchanged.
 
-Search the exact `llms.txt` documentation of `prunelle` and every installed `@prunellejs/*` package in your project:
+Search the exact `llms.txt` documentation of `prunelle`, every installed `@prunellejs/*` package, and every third-party plugin your `package.json` lists that ships one:
 
 ```bash
 prunelle docs consent gate

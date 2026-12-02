@@ -1,4 +1,4 @@
-// `prunelle docs <words>`: discover and search installed `llms.txt` files for `prunelle` and `@prunellejs/*` packages.
+// `prunelle docs <words>`: discover and search installed `llms.txt` files for `prunelle`, `@prunellejs/*` packages and the app's other dependencies.
 
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -119,11 +119,26 @@ function scanScopedPackages(
   }
 }
 
-/** Discovers `llms.txt` files for `prunelle` and installed `@prunellejs/*` (and `@prunelle/*`) packages from `rootDir` up through ancestor `node_modules`. */
+// A third-party plugin has no scope of its own, so it is found as a dependency the app declares; one it does not declare is a dependency's, whose docs it never asked for.
+function declaredDependencies(root: string): string[] {
+  const pkgJsonPath = join(root, 'package.json')
+  if (!isFile(pkgJsonPath))
+    return []
+  try {
+    const parsed = JSON.parse(readFileSync(pkgJsonPath, 'utf8')) as { dependencies?: Record<string, string>, devDependencies?: Record<string, string> }
+    return [...Object.keys(parsed.dependencies ?? {}), ...Object.keys(parsed.devDependencies ?? {})]
+  }
+  catch {
+    return []
+  }
+}
+
+/** Discovers `llms.txt` files for `prunelle`, installed `@prunellejs/*` (and `@prunelle/*`) packages, and every dependency `rootDir`'s `package.json` declares, from `rootDir` up through ancestor `node_modules`. */
 export function discoverLlmsDocs(rootDir: string): LlmsPackageDoc[] {
   const root = resolve(rootDir)
   const docs: LlmsPackageDoc[] = []
   const seen = new Set<string>()
+  const dependencies = declaredDependencies(root)
 
   let dir = root
   while (true) {
@@ -132,6 +147,10 @@ export function discoverLlmsDocs(rootDir: string): LlmsPackageDoc[] {
       if (!seen.has('prunelle'))
         addPackageDoc(docs, seen, root, join(nodeModulesDir, 'prunelle'), 'prunelle')
       scanScopedPackages(docs, seen, root, nodeModulesDir)
+      for (const name of dependencies) {
+        if (!seen.has(name))
+          addPackageDoc(docs, seen, root, join(nodeModulesDir, name), name)
+      }
     }
     const parent = dirname(dir)
     if (parent === dir)

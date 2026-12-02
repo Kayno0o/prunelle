@@ -60,6 +60,38 @@ describe('prunelle docs (#21)', () => {
     }
   })
 
+  test('discovers each dependency the app declares that ships an llms.txt, a third-party plugin among them (#365)', () => {
+    const root = makeTempProject()
+    try {
+      const appDir = join(root, 'apps/web')
+      const pkgWithDocs = (dir: string, name: string, llms?: string) => {
+        mkdirSync(dir, { recursive: true })
+        writeFileSync(join(dir, 'package.json'), JSON.stringify({ name, version: '2.0.0' }))
+        if (llms !== undefined)
+          writeFileSync(join(dir, 'llms.txt'), llms)
+      }
+      mkdirSync(appDir, { recursive: true })
+      writeFileSync(join(appDir, 'package.json'), JSON.stringify({
+        name: 'web',
+        dependencies: { 'prunelle-security-txt': '^2.0.0', 'zod': '^4.0.0', 'not-installed': '^1.0.0' },
+        devDependencies: { '@acme/prunelle-stripe': '^2.0.0' },
+      }))
+      pkgWithDocs(join(appDir, 'node_modules/prunelle-security-txt'), 'prunelle-security-txt', '# prunelle-security-txt\n\n## Options\n\nThe `contact` address for vulnerability reports.\n')
+      // Hoisted to the workspace root, as a monorepo installs it.
+      pkgWithDocs(join(root, 'node_modules/@acme/prunelle-stripe'), '@acme/prunelle-stripe', '# @acme/prunelle-stripe\n\n## Webhook\n\nVerify the signature.\n')
+      pkgWithDocs(join(appDir, 'node_modules/zod'), 'zod')
+      // Installed but not declared by the app: a dependency of a dependency, whose docs the app never asked for.
+      pkgWithDocs(join(root, 'node_modules/transitive'), 'transitive', '# transitive\n\n## Contact\n\nNot this one.\n')
+
+      expect(discoverLlmsDocs(appDir).map(d => d.packageName)).toEqual(['prunelle', '@acme/prunelle-stripe', 'prunelle-security-txt'])
+      const result = searchLlmsDocs(appDir, 'vulnerability')
+      expect(result.matches.map(m => [m.packageName, m.heading])).toEqual([['prunelle-security-txt', 'Options']])
+    }
+    finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   test('falls back to running prunelle package llms.txt when node_modules/prunelle is absent', () => {
     const dir = makeTempProject()
     try {

@@ -240,7 +240,7 @@ export function listPrunelleTools(): McpToolDefinition[] {
     },
     {
       name: 'docs',
-      description: 'Search `llms.txt` documentation across `prunelle` and every installed `@prunellejs/*` package.',
+      description: 'Search `llms.txt` documentation across `prunelle`, every installed `@prunellejs/*` package, and every dependency of the app that ships one.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -466,7 +466,7 @@ export async function callPrunelleTool(ctx: PrunelleMcpContext, name: string, ra
   }
 }
 
-/** Lists every discovered `llms.txt` (`prunelle` and installed `@prunellejs/*` packages) as an MCP resource. */
+/** Lists every discovered `llms.txt` (`prunelle`, installed `@prunellejs/*` packages and the app's dependencies) as an MCP resource. */
 export function listPrunelleResources(root: string): McpResource[] {
   return discoverLlmsDocs(root).map(doc => ({
     uri: `${LLMS_URI_PREFIX}${doc.packageName}`,
