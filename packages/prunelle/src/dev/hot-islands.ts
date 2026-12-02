@@ -31,14 +31,21 @@ function hotIslandSwaps(prev: BuildManifest, next: BuildManifest, before: Readon
   }
   if (Object.keys(swaps).length === 0)
     return undefined
-  const islandFiles = new Set(keys.map(key => key.slice(0, key.lastIndexOf('#'))))
+  const islandExports = new Map<string, Set<string>>()
+  for (const key of keys) {
+    const cut = key.lastIndexOf('#')
+    const file = key.slice(0, cut)
+    islandExports.set(file, (islandExports.get(file) ?? new Set()).add(key.slice(cut + 1)))
+  }
   const files = new Set([...before.keys(), ...cache.analyses.keys()])
   let changed = 0
   for (const file of files) {
     if (before.get(file) === cache.analyses.get(file)?.code)
       continue
-    // A file that is no island, or whose server side (`load()`) shows in the open page, cannot be told apart from a change to the static page.
-    if (!islandFiles.has(file) || cache.analyses.get(file)?.analysis.hasLoadExport !== false)
+    // A file that is no island, one that exports more than its islands (static markup of the page), or whose server side (`load()`) shows in the open page, cannot be told apart from a change to the static page.
+    const exported = islandExports.get(file)
+    const analysis = cache.analyses.get(file)?.analysis
+    if (exported === undefined || analysis?.hasLoadExport !== false || analysis.exportedNames.some(name => !exported.has(name)))
       return undefined
     changed++
   }
