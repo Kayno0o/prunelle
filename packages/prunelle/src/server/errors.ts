@@ -10,6 +10,7 @@ import type { DeniedInfo, RequestContext } from './http'
 import type { ParamMatcherMap } from './param-matchers'
 import { createRenderContext, runWithRenderContext } from '../ssr/context'
 import { raw, renderDocument, ssrChild } from '../ssr/index'
+import { cancelQuietly } from './discard'
 import { addedInlineStyleHashes, headTagStyleHashes, mergeStyleHashes, resolveRenderedIslands, revivePreload } from './document'
 import { wantsJson } from './http'
 import { errorJsonLine } from './request-log'
@@ -65,7 +66,7 @@ export function createErrorNotifier(onError: ((info: ServerErrorInfo) => void) |
   }
   return (error, request, source, requestId) => {
     const normalized = error instanceof Response
-      ? (void error.body?.cancel().catch(() => undefined), new Error(describeNonError(error)))
+      ? (void cancelQuietly(error.body), new Error(describeNonError(error)))
       : error
     const info: ServerErrorInfo = requestId !== undefined ? { error: normalized, request, source, requestId } : { error: normalized, request, source }
     options.sink?.(info)

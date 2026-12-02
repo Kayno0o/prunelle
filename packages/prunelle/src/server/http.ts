@@ -9,6 +9,7 @@ import type { PrunelleLocals, PrunelleRoutes } from './public'
 import type { TrustProxy } from './security'
 import { createRequestConsent } from './consent'
 import { CookieStore } from './cookies'
+import { cancelQuietly } from './discard'
 import { nodeEnv } from './env'
 import { resolveFallbackRequestId } from './health'
 import { requestedRegion } from './region'
@@ -474,10 +475,7 @@ export async function enforceRequestBodyLimit(
       const { value } = read
       total += value.byteLength
       if (total > maxBytes) {
-        try {
-          await reader.cancel()
-        }
-        catch {}
+        await cancelQuietly(reader)
         return { ok: false }
       }
       chunks.push(value)

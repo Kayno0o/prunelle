@@ -3,6 +3,7 @@
 import type { PendingChunk, RenderContext, SettledChunk } from '../ssr/context'
 import { getAppContext, runWithAppContext } from '../plugins/index'
 import { streamChunkScript } from '../ssr/context'
+import { cancelQuietly } from './discard'
 import { currentRequest, runInRequest } from './request-scope'
 
 const textEncoder = new TextEncoder()
@@ -165,7 +166,7 @@ function trackEventStream(res: Response, active: Set<() => void>, setIdleTimeout
         closed = true
         active.delete(closeStream!)
         safeClose(controller)
-        void reader.cancel().catch(() => undefined)
+        void cancelQuietly(reader)
       }
       active.add(closeStream)
     },

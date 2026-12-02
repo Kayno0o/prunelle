@@ -26,6 +26,7 @@ import { raw, renderDocument, ssrChild, ssrIsland } from '../ssr/index'
 import { ACTION_ERROR_COOKIE, getActionError, hydrateActionErrorFlash } from './action'
 import { markFlashedFields } from './field-errors'
 import { compressedHtmlResponse, compressedHtmlStream, markCompressionHandled, mergeVaryValue } from './compress'
+import { cancelQuietly, markHandled } from './discard'
 import { addedInlineStyleHashes, headTagStyleHashes, mergeStyleHashes, resolveRenderedIslands, revivePreload } from './document'
 import { endTimer, startTimer } from './health'
 import { isNotFound, makeRequestContext, runChain } from './http'
@@ -281,7 +282,7 @@ async function revalidateCompiledRoute(
               return new Response(null, { status: 404 })
             }
             if (error instanceof Response) {
-              void error.body?.cancel().catch(() => undefined)
+              void cancelQuietly(error.body)
               throw new Error(`prunelle: load() threw a Response (HTTP ${error.status}) instead of returning it; return the Response from load() instead.`)
             }
             throw error
@@ -326,7 +327,7 @@ async function runCompiledRouteLoad(
       if (isNotFound(error))
         return { kind: 'response', response: await deps.buildNotFoundResponse(ctx.url, ctx.request, ctx, entry.file) }
       if (error instanceof Response) {
-        void error.body?.cancel().catch(() => undefined)
+        void cancelQuietly(error.body)
         throw new Error(`prunelle: load() threw a Response (HTTP ${error.status}) instead of returning it; return the Response from load() instead.`)
       }
       throw error
@@ -413,7 +414,7 @@ export function createCompiledRouteRenderer(deps: CompiledRouteRendererDeps) {
       }
       else {
         inflight = Promise.withResolvers<RouteCacheSingleflightResult | undefined>()
-        void inflight.promise.catch(() => undefined)
+        markHandled(inflight.promise)
         deps.routeCache.trackInflight(cacheKey, inflight.promise)
       }
     }

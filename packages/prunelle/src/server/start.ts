@@ -3,6 +3,7 @@
 import type { PrunelleApp, PrunelleServer } from './http'
 import { existsSync, readdirSync, watch } from 'node:fs'
 import { basename, dirname, join, relative } from 'node:path'
+import { markHandled } from './discard'
 import { startBuiltApp } from './loader'
 
 /** How long a swap may leave the outDir missing before the server goes back to the build it had. */
@@ -66,7 +67,7 @@ function watchSwaps(outDir: string, isStatic: boolean, current: () => PrunelleAp
     if (held !== undefined || disposed)
       return
     const { promise, resolve, reject } = Promise.withResolvers<PrunelleApp>()
-    void promise.catch(() => undefined)
+    markHandled(promise)
     held = { promise, resolve, reject }
     server.reload({
       routes: {},

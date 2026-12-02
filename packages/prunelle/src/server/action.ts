@@ -391,8 +391,9 @@ export async function invokeActionCore<I, O>(
     const ok = result.status >= 200 && result.status < 300
     const ct = (result.headers.get('content-type') ?? '').toLowerCase()
     if (ct.includes('application/json')) {
-      try {
-        const body = await result.clone().json() as Record<string, unknown>
+      // A body that is not JSON after all falls through to the status-only result below.
+      const body = await result.clone().json().catch(() => undefined) as Record<string, unknown> | null | undefined
+      if (body !== undefined && (ok || body !== null)) {
         if (typeof body === 'object' && body !== null && 'ok' in body)
           return body as unknown as ActionResult<O>
         return ok
@@ -404,7 +405,6 @@ export async function invokeActionCore<I, O>(
               ...(body.fieldErrors !== undefined ? { fieldErrors: body.fieldErrors as Record<string, string> } : {}),
             }
       }
-      catch {}
     }
     return ok
       ? { ok: true, data: undefined as O }

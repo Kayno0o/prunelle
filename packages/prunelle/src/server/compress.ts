@@ -1,6 +1,8 @@
 // Zero-dependency native HTTP compression (Bun.zstdCompressSync / Bun.gzipSync) with bounded byte-budget LRU.
 // `node:zlib` (3 MB of RSS) loads only with the first page streamed to a client taking gzip and not zstd, as Bun has no streaming gzip of its own that flushes.
 
+import { markHandled } from './discard'
+
 export type CompressionEncoding = 'zstd' | 'gzip'
 export type PrecompressedEncoding = 'br' | 'gzip'
 
@@ -134,7 +136,7 @@ export async function readBufferedOrPassThrough(
 
   while (true) {
     const readPromise = reader.read()
-    void readPromise.catch(() => undefined)
+    markHandled(readPromise)
     const tick = Promise.resolve().then(() => Promise.resolve()).then((): typeof PENDING => PENDING)
     const outcome = await Promise.race([readPromise, tick])
     if (outcome === PENDING) {

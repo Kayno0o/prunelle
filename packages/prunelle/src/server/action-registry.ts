@@ -43,21 +43,16 @@ export function createActionRegistry(): ActionRegistry {
     // A directory `_middleware.ts` short-circuited the request (e.g. 401/403 auth guard).
     const ct = (res.headers.get('content-type') ?? '').toLowerCase()
     if (ct.includes('application/json')) {
-      try {
-        const body = await res.clone().json() as Record<string, unknown>
+      const body = await res.clone().json().catch(() => null) as Record<string, unknown> | null
+      if (body !== null) {
         return {
           ok: false,
           status: res.status,
           error: typeof body.error === 'string' ? body.error : res.statusText || 'Forbidden',
         }
       }
-      catch {}
     }
-    let text = ''
-    try {
-      text = await res.clone().text()
-    }
-    catch {}
+    const text = await res.clone().text().catch(() => '')
     return {
       ok: false,
       status: res.status,

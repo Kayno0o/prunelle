@@ -6,6 +6,7 @@ import type { Middleware, RequestContext } from './http'
 import type { PrunelleLocals } from './public'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
+import { cancelQuietly } from './discard'
 
 export interface LoadedPageModule {
   default?: (props: Record<string, unknown>) => Html | string | Promise<Html | string>
@@ -70,16 +71,9 @@ export function allowedMethodsHeader(mod: LoadedPageModule): string {
   return [...allowed].join(', ')
 }
 
-async function cancelBodyQuietly(body: ReadableStream<Uint8Array>): Promise<void> {
-  try {
-    await body.cancel()
-  }
-  catch {}
-}
-
 export function stripHeadBody(res: Response): Response {
   if (res.body !== null)
-    void cancelBodyQuietly(res.body)
+    void cancelQuietly(res.body)
   return new Response(null, { status: res.status, statusText: res.statusText, headers: res.headers })
 }
 
