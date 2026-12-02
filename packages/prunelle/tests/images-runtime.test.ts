@@ -1,0 +1,183 @@
+// #357: uploaded and remote images resized at runtime, at the declared widths and formats only, through a bounded disk cache.
+
+import { afterAll, describe, expect, it } from 'bun:test'
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createFiles } from '../../plugin-files/src/index'
+import { images } from '../../plugin-images/src/index'
+import { createVariantCache, isAllowedRemote } from '../../plugin-images/src/remote'
+import { testApp } from '../src/test/index'
+
+const IMAGES_PKG = join(import.meta.dir, '../../plugin-images/src/index.ts')
+const tempDirs: string[] = []
+afterAll(() => {
+  for (const dir of tempDirs)
+    rmSync(dir, { recursive: true, force: true })
+})
+
+function tempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'prunelle-images-runtime-'))
+  tempDirs.push(dir)
+  return dir
+}
+
+function png(width: number, height: number): Uint8Array<ArrayBuffer> {
+  return new Uint8Array(Bun.spawnSync(['magick', '-size', `${width}x${height}`, 'xc:#c33', 'png:-']).stdout)
+}
+
+function widthOf(bytes: Uint8Array): number {
+  const out = Bun.spawnSync(['magick', 'identify', '-format', '%w', '-'], { stdin: bytes }).stdout.toString()
+  return Number(out)
+}
+
+describe('#357 runtime images: allow list', () => {
+  const allow = ['https://cms.test/uploads/']
+
+  it('accepts a URL under an allowed prefix only, on the same scheme, host and port', () => {
+    expect(isAllowedRemote('https://cms.test/uploads/a.png', allow)).toBe(true)
+    expect(isAllowedRemote('https://cms.test/other/a.png', allow)).toBe(false)
+    expect(isAllowedRemote('https://evil.test/uploads/a.png', allow)).toBe(false)
+    expect(isAllowedRemote('http://cms.test/uploads/a.png', allow)).toBe(false)
+    expect(isAllowedRemote('https://cms.test:8443/uploads/a.png', allow)).toBe(false)
+  })
+
+  it('refuses a URL that climbs out of the prefix, carries credentials or is not http', () => {
+    expect(isAllowedRemote('https://cms.test/uploads/../secret.png', allow)).toBe(false)
+    expect(isAllowedRemote('https://user:pw@cms.test/uploads/a.png', allow)).toBe(false)
+    expect(isAllowedRemote('ftp://cms.test/uploads/a.png', ['ftp://cms.test/uploads/'])).toBe(false)
+  })
+})
+
+describe('#357 runtime images: the variant cache', () => {
+  it('removes the least recently served variants once past its bound', async () => {
+    const dir = tempDir()
+    const cache = createVariantCache(dir, 10)
+    await cache.put('a', new Uint8Array(4))
+    await cache.put('b', new Uint8Array(4))
+    expect(await cache.get('a')).toEqual(new Uint8Array(4))
+    await cache.put('c', new Uint8Array(4))
+    expect(readdirSync(dir).sort()).toEqual(['a', 'c'])
+    expect(await cache.get('b')).toBeUndefined()
+  })
+
+  it('keeps a variant larger than its bound until the next one, and counts what an earlier process wrote', async () => {
+    const dir = tempDir()
+    writeFileSync(join(dir, 'old'), new Uint8Array(8))
+    const cache = createVariantCache(dir, 10)
+    await cache.put('big', new Uint8Array(12))
+    expect(readdirSync(dir)).toEqual(['big'])
+    await cache.put('next', new Uint8Array(2))
+    expect(readdirSync(dir)).toEqual(['next'])
+  })
+
+  it('removes the oldest of the files an earlier process wrote first', async () => {
+    const dir = tempDir()
+    writeFileSync(join(dir, 'newer'), new Uint8Array(4))
+    writeFileSync(join(dir, 'older'), new Uint8Array(4))
+    utimesSync(join(dir, 'newer'), 2000, 2000)
+    utimesSync(join(dir, 'older'), 1000, 1000)
+    await createVariantCache(dir, 10).put('fresh', new Uint8Array(4))
+    expect(readdirSync(dir).sort()).toEqual(['fresh', 'newer'])
+  })
+})
+
+describe('#357 runtime images: <Picture> and /_img', () => {
+  const widths = [320, 640]
+
+  async function appWith(options: { remote?: string[] } = {}, page = `import { Picture } from '${IMAGES_PKG}'\nexport default function Home() { return <Picture src="/files/hero.png" alt="Hero" sizes="50vw" /> }`) {
+    const root = tempDir()
+    mkdirSync(join(root, 'src/routes'), { recursive: true })
+    writeFileSync(join(root, 'src/routes/index.tsx'), page)
+    const files = createFiles()
+    const app = await testApp({ root, plugins: [files, images({ widths, formats: ['avif', 'webp'], ...options })] })
+    return { app, files, root }
+  }
+
+  it('writes a srcset per format at the declared widths, and an image served from this site as the fallback', async () => {
+    const { app } = await appWith()
+    const html = await (await app.get('/')).text()
+    expect(html).toContain('<source type="image/avif" srcset="/_img?src=%2Ffiles%2Fhero.png&amp;w=320&amp;f=avif 320w, /_img?src=%2Ffiles%2Fhero.png&amp;w=640&amp;f=avif 640w" sizes="50vw">')
+    expect(html).toContain('<source type="image/webp" srcset="/_img?src=%2Ffiles%2Fhero.png&amp;w=320&amp;f=webp 320w, /_img?src=%2Ffiles%2Fhero.png&amp;w=640&amp;f=webp 640w" sizes="50vw">')
+    expect(html).toContain('src="/_img?src=%2Ffiles%2Fhero.png&amp;w=640&amp;f=webp"')
+  })
+
+  it('refuses to render a remote image that is not on the allow list', async () => {
+    const { app } = await appWith({ remote: ['https://cms.test/uploads/'] }, `import { Picture } from '${IMAGES_PKG}'\nexport default function Home() { return <Picture src="https://evil.test/a.png" alt="A" /> }`)
+    expect((await app.get('/')).status).toBe(500)
+  })
+
+  it('refuses a width or a format the app did not declare, and a missing source', async () => {
+    const { app } = await appWith()
+    expect((await app.get('/_img?src=%2Ffiles%2Fhero.png&w=321&f=webp')).status).toBe(400)
+    expect((await app.get('/_img?src=%2Ffiles%2Fhero.png&w=320&f=png')).status).toBe(400)
+    expect((await app.get('/_img?w=320&f=webp')).status).toBe(400)
+  })
+
+  it('resizes a public upload once, answers 304 to its etag, and makes new variants when the upload is replaced', async () => {
+    const { app, files, root } = await appWith()
+    await files.put(png(1000, 500), { key: 'hero.png', public: true })
+    const first = await app.get('/_img?src=%2Ffiles%2Fhero.png&w=320&f=webp')
+    expect(first.status).toBe(200)
+    expect(first.headers.get('content-type')).toBe('image/webp')
+    expect(widthOf(new Uint8Array(await first.arrayBuffer()))).toBe(320)
+    expect(readdirSync(join(root, '.prunelle-cache/images/runtime'))).toHaveLength(1)
+    const etag = first.headers.get('etag')!
+    expect((await app.fetch('/_img?src=%2Ffiles%2Fhero.png&w=320&f=webp', { headers: { 'if-none-match': etag } })).status).toBe(304)
+
+    await files.put(png(200, 100), { key: 'hero.png', public: true })
+    const replaced = await app.get('/_img?src=%2Ffiles%2Fhero.png&w=320&f=webp')
+    expect(replaced.headers.get('etag')).not.toBe(etag)
+    expect(widthOf(new Uint8Array(await replaced.arrayBuffer()))).toBe(200)
+  })
+
+  it('answers 404 for a private upload, a path no plugin serves and an upload that is not an image', async () => {
+    const { app, files } = await appWith()
+    await files.put(png(100, 100), { key: 'hero.png', public: true })
+    await files.put(png(100, 100), { key: 'secret.png', public: false })
+    await files.put(new TextEncoder().encode('%PDF-1.4\n'), { key: 'doc.pdf', public: true, allow: ['application/pdf'] })
+    expect((await app.get('/_img?src=%2Ffiles%2Fsecret.png&w=320&f=webp')).status).toBe(404)
+    // As long as "/files/", so a key read past the wrong prefix would find hero.png.
+    expect((await app.get('/_img?src=%2Fother%2Fhero.png&w=320&f=webp')).status).toBe(404)
+    expect((await app.get('/_img?src=%2Ffiles%2Fdoc.pdf&w=320&f=webp')).status).toBe(404)
+  })
+
+  it('fetches an allowed remote image once, and never one off the list, redirected or not an image', async () => {
+    const hits: string[] = []
+    const image = png(800, 400)
+    using cms = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch(req): Response {
+        const url = new URL(req.url)
+        const path = url.pathname
+        hits.push(path)
+        if (path === '/ok/a.png' || path === '/private/a.png')
+          return new Response(image, { headers: { 'content-type': 'image/png' } })
+        if (path === '/ok/gone.png')
+          return new Response(image, { status: 404, headers: { 'content-type': 'image/png' } })
+        if (path === '/ok/moved.png')
+          return Response.redirect(`${url.origin}/private/a.png`, 302)
+        return new Response('<html>', { headers: { 'content-type': 'text/html' } })
+      },
+    })
+    const base = `http://127.0.0.1:${cms.port}`
+    const { app } = await appWith({ remote: [`${base}/ok/`] })
+    const url = (path: string) => `/_img?src=${encodeURIComponent(`${base}${path}`)}&w=320&f=webp`
+
+    const first = await app.get(url('/ok/a.png'))
+    expect(first.status).toBe(200)
+    expect(widthOf(new Uint8Array(await first.arrayBuffer()))).toBe(320)
+    expect((await app.get(url('/ok/a.png'))).status).toBe(200)
+    expect(hits).toEqual(['/ok/a.png'])
+    const wider = await app.get(url('/ok/a.png').replace('w=320', 'w=640'))
+    expect(widthOf(new Uint8Array(await wider.arrayBuffer()))).toBe(640)
+    hits.length = 0
+
+    expect((await app.get(url('/private/a.png'))).status).toBe(404)
+    expect(hits).toEqual([])
+    expect((await app.get(url('/ok/gone.png'))).status).toBe(502)
+    expect((await app.get(url('/ok/moved.png'))).status).toBe(502)
+    expect((await app.get(url('/ok/page.html'))).status).toBe(502)
+  })
+})

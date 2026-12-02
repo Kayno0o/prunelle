@@ -131,3 +131,19 @@ export interface WebManifestInfo {
 }
 
 export const WEB_MANIFEST_SERVICE = serviceKey<WebManifestInfo>('prunelle.webManifest')
+
+/** A public uploaded file, found by the path it is served at. */
+export interface PublicFile {
+  readonly contentType: string
+  /** Changes whenever the bytes do. */
+  readonly etag: string
+  bytes(): Promise<Uint8Array<ArrayBuffer>>
+}
+
+export interface PublicFilesService {
+  /** The public file served at `path` (`/files/avatars/a.jpg`); undefined for a path it does not serve, a missing file and a private one. */
+  find(path: string): Promise<PublicFile | undefined>
+}
+
+/** Provided by `@prunellejs/files`, read by `@prunellejs/images` to resize an upload. */
+export const PUBLIC_FILES_SERVICE = serviceKey<PublicFilesService>('prunelle.files.public')

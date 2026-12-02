@@ -1,0 +1,214 @@
+// Images known only once the app runs, an upload or a CMS's: resized and re-encoded on first request, at the widths and in the formats the app declared, each variant kept once in a bounded disk cache.
+
+import type { PublicFilesService, ServerPluginAPI } from 'prunelle/config'
+import { createHash } from 'node:crypto'
+import { mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { rename } from 'node:fs/promises'
+import { join } from 'node:path'
+import { PUBLIC_FILES_SERVICE, serviceKey } from 'prunelle/config'
+import { DROP_METADATA_KEEP_ICC, runMagick } from './pipeline'
+import { etagMatchesHeader, hasMagick } from './runtime'
+
+export const RUNTIME_IMAGE_PATH = '/_img'
+export const DEFAULT_RUNTIME_CACHE_BYTES = 256 * 1024 * 1024
+
+export type ImageFormat = 'avif' | 'webp'
+
+export interface RuntimeImageConfig {
+  readonly widths: readonly number[]
+  readonly formats: readonly ImageFormat[]
+  readonly remote: readonly string[]
+}
+
+/** What `<Picture>` needs to write the srcsets of an image given by URL. */
+export const RUNTIME_IMAGE_CONFIG_SERVICE = serviceKey<RuntimeImageConfig>('prunelle.images.runtimeConfig')
+
+const FETCH_TIMEOUT_MS = 10_000
+const MAX_SOURCE_BYTES = 25 * 1024 * 1024
+// Raster formats only: ImageMagick reading an SVG or a PDF from someone else can be made to read local files.
+const SOURCE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/avif', 'image/gif'])
+
+/** Whether `src` lies under one of the allowed prefixes: same scheme, host and port, and a path starting with the prefix's, read after `..` is resolved. */
+export function isAllowedRemote(src: string, allow: readonly string[]): boolean {
+  const url = URL.parse(src)
+  if (url === null || (url.protocol !== 'https:' && url.protocol !== 'http:') || url.username !== '' || url.password !== '')
+    return false
+  return allow.some((prefix) => {
+    const allowed = URL.parse(prefix)
+    return allowed !== null && allowed.origin === url.origin && url.pathname.startsWith(allowed.pathname)
+  })
+}
+
+export function runtimeImageUrl(src: string, width: number, format: ImageFormat): string {
+  return `${RUNTIME_IMAGE_PATH}?${new URLSearchParams({ src, w: String(width), f: format })}`
+}
+
+export function runtimeSrcset(src: string, widths: readonly number[], format: ImageFormat): string {
+  return widths.map(width => `${runtimeImageUrl(src, width, format)} ${width}w`).join(', ')
+}
+
+interface VariantCache {
+  get: (name: string) => Promise<Uint8Array<ArrayBuffer> | undefined>
+  put: (name: string, bytes: Uint8Array<ArrayBuffer>) => Promise<void>
+}
+
+/** Variants on disk, the least recently served removed once they pass `maxBytes`. The order is this process's; one restarted starts from the files' ages. */
+export function createVariantCache(dir: string, maxBytes: number): VariantCache {
+  let entries: Map<string, number> | undefined
+  let total = 0
+  const load = (): Map<string, number> => {
+    if (entries !== undefined)
+      return entries
+    mkdirSync(dir, { recursive: true })
+    const found = readdirSync(dir).filter(name => !name.endsWith('.tmp')).map(name => ({ name, stat: statSync(join(dir, name)) }))
+    entries = new Map(found.sort((a, b) => a.stat.mtimeMs - b.stat.mtimeMs).map(({ name, stat }) => [name, stat.size]))
+    for (const size of entries.values())
+      total += size
+    return entries
+  }
+  const forget = (map: Map<string, number>, name: string): void => {
+    total -= map.get(name) ?? 0
+    map.delete(name)
+  }
+  return {
+    async get(name) {
+      const map = load()
+      const size = map.get(name)
+      if (size === undefined)
+        return undefined
+      const file = Bun.file(join(dir, name))
+      if (!(await file.exists())) {
+        forget(map, name)
+        return undefined
+      }
+      map.delete(name)
+      map.set(name, size)
+      return await file.bytes()
+    },
+    async put(name, bytes) {
+      const map = load()
+      const tmp = join(dir, `${name}.${process.pid}.tmp`)
+      await Bun.write(tmp, bytes)
+      await rename(tmp, join(dir, name))
+      forget(map, name)
+      map.set(name, bytes.byteLength)
+      total += bytes.byteLength
+      for (const oldest of map.keys()) {
+        if (total <= maxBytes || oldest === name)
+          break
+        forget(map, oldest)
+        rmSync(join(dir, oldest), { force: true })
+      }
+    },
+  }
+}
+
+async function readCapped(res: Response): Promise<Uint8Array<ArrayBuffer> | undefined> {
+  if (Number(res.headers.get('content-length') ?? 0) > MAX_SOURCE_BYTES || res.body === null) {
+    await res.body?.cancel()
+    return undefined
+  }
+  const chunks: Uint8Array<ArrayBuffer>[] = []
+  let size = 0
+  for await (const chunk of res.body) {
+    size += chunk.byteLength
+    if (size > MAX_SOURCE_BYTES) {
+      await res.body.cancel()
+      return undefined
+    }
+    chunks.push(chunk)
+  }
+  return new Uint8Array(await new Blob(chunks).arrayBuffer())
+}
+
+async function fetchRemote(src: string): Promise<Uint8Array<ArrayBuffer> | undefined> {
+  try {
+    // A redirect could leave the allow list, so none is followed.
+    const res = await fetch(src, { redirect: 'error', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) })
+    if (!res.ok || !SOURCE_TYPES.has((res.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase())) {
+      await res.body?.cancel()
+      return undefined
+    }
+    return await readCapped(res)
+  }
+  catch (error) {
+    console.error(`@prunellejs/images: ${src} could not be fetched:`, error)
+    return undefined
+  }
+}
+
+interface Source {
+  /** Part of the cache key: an upload replaced at the same path gets new variants. */
+  version: string
+  cacheControl: string
+  bytes: () => Promise<Uint8Array<ArrayBuffer> | undefined>
+}
+
+async function findSource(src: string, remote: readonly string[], files: PublicFilesService | undefined): Promise<Source | undefined> {
+  if (src.startsWith('/') && !src.startsWith('//') && !src.startsWith('/\\')) {
+    const file = await files?.find(src)
+    if (file === undefined || !SOURCE_TYPES.has(file.contentType.toLowerCase()))
+      return undefined
+    return { version: file.etag, cacheControl: 'public, no-cache', bytes: file.bytes }
+  }
+  if (!isAllowedRemote(src, remote))
+    return undefined
+  return { version: '', cacheControl: 'public, max-age=86400', bytes: () => fetchRemote(src) }
+}
+
+export interface RuntimeImageRouteOptions extends RuntimeImageConfig {
+  cacheDir: string
+  maxBytes: number
+  quality: number
+  avifQuality: number
+}
+
+/** `GET /_img?src=&w=&f=`: a declared width and format of a public upload or an allowed remote image; anything else is refused before any work. */
+export function registerRuntimeImages(api: ServerPluginAPI, options: RuntimeImageRouteOptions): void {
+  api.provide(RUNTIME_IMAGE_CONFIG_SERVICE, { widths: options.widths, formats: options.formats, remote: options.remote })
+  const cache = createVariantCache(join(options.cacheDir, 'runtime'), options.maxBytes)
+  const pending = new Map<string, Promise<Uint8Array<ArrayBuffer> | undefined>>()
+
+  const encode = async (name: string, source: Source, width: number, format: ImageFormat): Promise<Uint8Array<ArrayBuffer> | undefined> => {
+    const bytes = await source.bytes()
+    if (bytes === undefined)
+      return undefined
+    const quality = format === 'avif' ? options.avifQuality : options.quality
+    const result = await runMagick(['-[0]', '-auto-orient', ...DROP_METADATA_KEEP_ICC, '-resize', `${width}x>`, '-quality', String(quality), `${format}:-`], new Response(bytes))
+    if (!result.ok || result.stdout.byteLength === 0)
+      return undefined
+    await cache.put(name, result.stdout)
+    return result.stdout
+  }
+
+  api.route('GET', RUNTIME_IMAGE_PATH, async (ctx) => {
+    const params = ctx.url.searchParams
+    const width = Number(params.get('w'))
+    const format = options.formats.find(f => f === params.get('f'))
+    const src = params.get('src')
+    if (!options.widths.includes(width) || format === undefined || src === null)
+      return new Response(`w must be one of ${options.widths.join(', ')} and f one of ${options.formats.join(', ')}, with a src`, { status: 400, headers: { 'cache-control': 'no-store' } })
+    const source = await findSource(src, options.remote, api.inject(PUBLIC_FILES_SERVICE))
+    if (source === undefined)
+      return new Response('Not Found', { status: 404, headers: { 'cache-control': 'no-store' } })
+    if (!hasMagick())
+      return ctx.redirect(src, 302, { external: true })
+
+    const name = `${createHash('sha256').update(`${src}\n${source.version}`).digest('hex').slice(0, 32)}-${width}.${format}`
+    const headers = { 'content-type': `image/${format}`, 'cache-control': source.cacheControl, 'etag': `"${name}"`, 'x-content-type-options': 'nosniff' }
+    if (etagMatchesHeader(ctx.request.headers.get('if-none-match'), headers.etag))
+      return new Response(null, { status: 304, headers })
+    let body = await cache.get(name)
+    if (body === undefined) {
+      let job = pending.get(name)
+      if (job === undefined) {
+        job = encode(name, source, width, format).finally(() => pending.delete(name))
+        pending.set(name, job)
+      }
+      body = await job
+    }
+    if (body === undefined)
+      return new Response('The source could not be read as an image', { status: 502, headers: { 'cache-control': 'no-store' } })
+    return new Response(body, { status: 200, headers })
+  })
+}

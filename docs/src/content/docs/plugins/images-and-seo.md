@@ -45,9 +45,25 @@ Render responsive images with `<Picture>` or `image()`:
 import { image, Picture } from '@prunellejs/images'
 import hero from '../assets/hero.jpg'
 
-<Picture asset={hero} sizes="(min-width: 48rem) 50vw, 100vw" alt="Hero" priority />
+<Picture src={hero} sizes="(min-width: 48rem) 50vw, 100vw" alt="Hero" priority />
 <img {...image(hero, { sizes: '100vw' })} alt="Hero" />
 ```
+
+An image the build never sees, such as an upload or a headless CMS's, takes its URL. `<Picture>` lists it at the same `widths` and `formats`, served from `/_img` on this site, and each variant is made the first time a browser asks for it:
+
+```tsx
+<Picture src={files.url(user.avatarKey)} alt={user.name} sizes="4rem" />
+<Picture src={post.coverUrl} alt={post.coverAlt} sizes="100vw" />
+```
+
+```ts
+images({ remote: ['https://cms.example.com/uploads/'] })
+```
+
+- An upload must be public and a JPEG, PNG, WebP, AVIF or GIF. `@prunellejs/files` hands it over, and replacing it at the same key makes new variants.
+- A remote image must sit under a prefix of `remote`. `<Picture>` throws while rendering one that does not, and `/_img` answers 404 to it. The server fetches it without following redirects, gives up after 10 seconds or 25 MB, and keeps the variants without fetching it again, so a changed image needs a new URL.
+- `/_img` refuses a width or format the app did not declare, so a visitor cannot make the server encode sizes no page uses.
+- Variants are written to `.prunelle-cache/images/runtime/`. Once they pass `runtimeCacheBytes` (256 MiB by default), the least recently served are deleted first.
 
 Generate 1200×630 OpenGraph PNG cards at build time:
 

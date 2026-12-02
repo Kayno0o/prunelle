@@ -1,10 +1,11 @@
 // @prunellejs/files — Zero-dependency file upload storage (disk, Bun S3, memory), magic-byte MIME sniffing,
 // signed private URLs, active-type hardening, and RGPD prefix erasure for Prunelle.
 
+import type { PublicFilesService } from 'prunelle/config'
 import type { RequestContext } from 'prunelle/server'
 import type { FileInput, FileMetadata, Files, FilesOptions, FileStore, OpenedFile, PutFileOptions, StoredFile, TtlInput } from './types'
 import { createHash, randomBytes } from 'node:crypto'
-import { definePlugin } from 'prunelle/config'
+import { definePlugin, PUBLIC_FILES_SERVICE } from 'prunelle/config'
 import { nodeEnv } from 'prunelle/server'
 import { encodeKeySegments, formatAttachmentDisposition, normalizeBasePath, normalizeFileKey, normalizeFilePrefix, parseTtlSeconds, sanitizeFilenameStem, signFileUrl, verifyFileSignature } from './keys'
 import { DEFAULT_ALLOWED_MIMES, extensionForMime, mimeMatchesAllowlist, sniffMime } from './sniff'
@@ -160,6 +161,35 @@ async function lookup(store: FileStore, key: string): Promise<OpenedFile | undef
     return await store.open(key)
   const file = await store.get(key)
   return file === undefined ? undefined : { meta: file, body: () => file.bytes }
+}
+
+/** The public files this plugin serves, by path, for a plugin that transforms them (`@prunellejs/images` resizing an upload). */
+function publicFilesService(store: FileStore, basePath: string): PublicFilesService {
+  const prefix = `${basePath}/`
+  return {
+    async find(path) {
+      if (!path.startsWith(prefix))
+        return undefined
+      let key: string
+      try {
+        key = normalizeFileKey(path.slice(prefix.length).split('/').map(decodeURIComponent).join('/'))
+      }
+      catch {
+        return undefined
+      }
+      const opened = await lookup(store, key)
+      if (opened === undefined || !opened.meta.public)
+        return undefined
+      return {
+        contentType: opened.meta.contentType,
+        etag: opened.meta.etag,
+        bytes: async () => {
+          const body = await opened.body()
+          return body instanceof Uint8Array ? new Uint8Array(body) : new Uint8Array(await new Response(body).arrayBuffer())
+        },
+      }
+    },
+  }
 }
 
 async function buildServeResponse(
@@ -340,6 +370,7 @@ export function createFiles(options: FilesOptions = {}): Files {
     server(api) {
       serverMaxBodySize = readServerMaxBodySize(api.config)
       api.route('GET', `${basePath}/*key`, serveFileRoute)
+      api.provide(PUBLIC_FILES_SERVICE, publicFilesService(store, basePath))
       api.onShutdown(() => {
         serverMaxBodySize = undefined
       })

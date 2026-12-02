@@ -50,7 +50,7 @@ export function computeEtag(body: Uint8Array | string): string {
   return `W/"${Bun.hash(body).toString(36)}"`
 }
 
-function etagMatchesHeader(ifNoneMatch: string | null, etag: string): boolean {
+export function etagMatchesHeader(ifNoneMatch: string | null, etag: string): boolean {
   if (!ifNoneMatch)
     return false
   const trimmed = ifNoneMatch.trim()

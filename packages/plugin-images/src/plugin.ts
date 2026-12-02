@@ -14,6 +14,7 @@ import { getAppContext } from 'prunelle/internal/server'
 import type { KnownImages } from './cache'
 import { knownImages, removeUnusedOgAndMd, runtimeStoreLimits } from './cache'
 import { persistedCardResolver, SHARE_CARD_CONFIG_SERVICE } from './card'
+import { DEFAULT_RUNTIME_CACHE_BYTES, registerRuntimeImages } from './remote'
 import { readImageDimensions } from './dimensions'
 import { stripImageMetadata } from './metadata'
 import {
@@ -57,6 +58,10 @@ export interface ImagesPluginOptions {
   card?: ShareCardDefaults | undefined
   /** Default `sizes` attribute for relative images auto-optimized inside `@prunellejs/content` Markdown. */
   markdownSizes?: string | undefined
+  /** URL prefixes `<Picture src="https://...">` may resize from, such as `'https://cms.example.com/uploads/'`; any other remote image is refused. */
+  remote?: string[] | undefined
+  /** Bytes the variants of uploaded and remote images may take on disk, the least recently served removed past it (default 256 MiB). */
+  runtimeCacheBytes?: number | undefined
 }
 
 const DEFAULT_WIDTHS = [320, 640, 960, 1280, 1920]
@@ -254,6 +259,8 @@ export function images(options: ImagesPluginOptions = {}): PrunellePlugin {
       const runtimeStore = createRuntimeImageStore(...runtimeStoreLimits(persisted), persistedCardResolver(cacheDir))
       api.provide(RUNTIME_IMAGE_STORE_SERVICE, runtimeStore)
       registerRuntimeImageMiddleware(api, runtimeStore)
+      const variants = { cacheDir, widths: persisted?.widths ?? widths, formats: persisted?.formats ?? formats, quality: persisted?.quality ?? quality, avifQuality: persisted?.avifQuality ?? avifQuality }
+      registerRuntimeImages(api, { ...variants, remote: options.remote ?? [], maxBytes: options.runtimeCacheBytes ?? DEFAULT_RUNTIME_CACHE_BYTES })
       api.onShutdown(() => {
         if (isBuildPhase(api.outDir))
           leaveBuildPhase(api.outDir)
@@ -264,15 +271,7 @@ export function images(options: ImagesPluginOptions = {}): PrunellePlugin {
         publicDir,
         cacheDir,
       } satisfies ShareCardDefaults)
-      api.provide(CONTENT_IMAGE_RESOLVER_SERVICE, createMarkdownImageResolver({
-        root: resolve(api.root),
-        cacheDir,
-        widths: persisted?.widths ?? widths,
-        formats: persisted?.formats ?? formats,
-        quality: persisted?.quality ?? quality,
-        avifQuality: persisted?.avifQuality ?? avifQuality,
-        sizes: persisted?.markdownSizes ?? options.markdownSizes,
-      }))
+      api.provide(CONTENT_IMAGE_RESOLVER_SERVICE, createMarkdownImageResolver({ ...variants, root: resolve(api.root), sizes: persisted?.markdownSizes ?? options.markdownSizes }))
     },
   })
 }
