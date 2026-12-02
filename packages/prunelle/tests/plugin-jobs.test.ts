@@ -755,6 +755,24 @@ describe('@prunellejs/jobs (#9)', () => {
       expect((prodError as Error).message).toContain("createJobs({ db: 'data/jobs.db' })")
     })
 
+    it('with no db of its own, queues jobs in the app\'s SQLite store (#338)', async () => {
+      const dir = makeTemp('prunelle-jobs-shared-store-')
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Jobs</h1> }\n')
+      const jobs = createJobs({ autoStart: false })
+      jobs.queue('later', async () => {})
+      const app = await testApp({ root: dir, plugins: [jobs], store: 'data.db' })
+      const queued = await jobs.enqueue('later', {})
+      await app.dispose()
+      const verify = createJobs({ db: join(dir, 'data.db') })
+      try {
+        expect(verify.get(queued.id)?.status).toBe('pending')
+      }
+      finally {
+        await verify.dispose()
+      }
+    })
+
     it('registers /_pru/health check and waits for in-flight job on graceful shutdown', async () => {
       const dir = makeTemp('prunelle-jobs-shutdown-ok-')
       const dbPath = join(dir, 'jobs.db')

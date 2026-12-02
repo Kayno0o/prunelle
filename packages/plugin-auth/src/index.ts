@@ -3,7 +3,7 @@
 // Supports Argon2id passwords, hashed DB sessions with sliding renewal, email verification,
 // magic links, OAuth 2.0 + PKCE (S256), role/route guards, RGPD helpers, and memory or `bun:sqlite` stores.
 
-import type { PrunellePlugin, ServerPluginAPI } from 'prunelle/config'
+import type { PrunellePlugin, RequiresPluginContext, ServerPluginAPI } from 'prunelle/config'
 import type { Middleware, PrunelleLocals, RequestContext, TrustProxy } from 'prunelle/server'
 import type { AuthFormMessage } from './form-messages'
 import type { OAuthProvider } from './oauth'
@@ -24,7 +24,7 @@ import type {
 } from './store'
 import type { TotpOptions } from './totp'
 import { definePlugin } from 'prunelle/config'
-import { isHttpsRequest, nodeEnv } from 'prunelle/server'
+import { isHttpsRequest, nodeEnv, parseStoreSpec, SHARED_STORE } from 'prunelle/server'
 import { authCookieList } from './cookie-list'
 import { authProcessingList } from './processing-list'
 import { hashPassword, randomToken } from './crypto'
@@ -40,7 +40,7 @@ import { createPasskeyManager } from './passkeys'
 import { registerAuthRoutes } from './routes'
 import { authFormMessages, readFormMessage } from './form-messages'
 import { createSessionManager } from './session'
-import { isKeptInMemory, memoryAuthStore, normalizeEmail, toPublicUser } from './store'
+import { deferredAuthStore, isKeptInMemory, normalizeEmail, toPublicUser } from './store'
 import { createTotpManager } from './totp'
 import { registerTotpRoutes } from './totp-routes'
 
@@ -316,7 +316,17 @@ function authDeclarations(options: Parameters<typeof sessionConfig>[0] & Pick<Au
   }
 }
 
-const STORE_IN_MEMORY = '`store` keeps accounts and sessions in memory, so a restart signs everyone out and loses every account: pass `store: sqliteAuthStore(\'data/auth.db\')` from `@prunellejs/auth/sqlite`, or your own `AuthStore`.'
+const STORE_IN_MEMORY = '`store` keeps accounts and sessions in memory, so a restart signs everyone out and loses every account: set `store: \'data/app.db\'` in prunelle.config.ts, or pass `store: sqliteAuthStore(\'data/auth.db\')` from `@prunellejs/auth/sqlite`, or your own `AuthStore`.'
+// Postgres versions of the auth and jobs stores are kaynooo/prunelle#366.
+const STORE_ON_POSTGRES = '`store` in prunelle.config.ts is a Postgres URL, where accounts and sessions cannot be kept yet, so they stay in memory and a restart signs everyone out: pass `store: sqliteAuthStore(\'data/auth.db\')` from `@prunellejs/auth/sqlite`, or your own `AuthStore`.'
+
+function storeProblem(own: AuthStore<AuthUser> | undefined, ctx: RequiresPluginContext): string | undefined {
+  if (own !== undefined)
+    return isKeptInMemory(own) ? STORE_IN_MEMORY : undefined
+  if (ctx.store === undefined)
+    return STORE_IN_MEMORY
+  return parseStoreSpec(ctx.store, ctx.root).kind === 'postgres' ? STORE_ON_POSTGRES : undefined
+}
 
 // The store methods that make a check and its write one step; without one, prunelle reads then writes under an in-process lock.
 function warnIfStoreNotAtomic(store: AuthStore<AuthUser>, warn: (message: string) => void): void {
@@ -406,9 +416,32 @@ async function registerUser<TUser extends AuthUser>(
   return toPublicUser(created)
 }
 
+function userInserter<TUser extends AuthUser>(
+  store: AuthStore<TUser>,
+  observeAsync: <T>(value: T | Promise<T>) => T | Promise<T>,
+  defaultRole: string,
+  defaultUserFields: AuthOptions<TUser>['defaultUserFields'],
+): (fields: Pick<AuthUser, 'email' | 'emailVerified'> & Partial<TUser>) => Promise<TUser> {
+  return async (fields) => {
+    const now = Date.now()
+    const defaults = typeof defaultUserFields === 'function'
+      ? (defaultUserFields as () => Partial<TUser>)()
+      : (defaultUserFields as Partial<TUser> | undefined)
+    return observeAsync(store.createUser({
+      id: crypto.randomUUID(),
+      role: defaultRole,
+      createdAt: now,
+      updatedAt: now,
+      ...defaults,
+      ...fields,
+    } as TUser))
+  }
+}
+
 export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptions<TUser> = {}): Auth<TUser> {
   const secret = lazySecret(options.secret)
-  const store = options.store ?? memoryAuthStore<TUser>()
+  const deferred = options.store === undefined ? deferredAuthStore<TUser>() : undefined
+  const store = options.store ?? deferred!.store
   const basePath = (options.basePath ?? '/auth').replace(/\/$/, '')
   const cookieName = options.cookieName ?? 'pru_session'
   const oauthCookieName = `${cookieName}_oauth`
@@ -477,20 +510,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
   })
   let activeServers = 0
 
-  async function insertUser(fields: Pick<AuthUser, 'email' | 'emailVerified'> & Partial<TUser>): Promise<TUser> {
-    const now = Date.now()
-    const defaults = typeof options.defaultUserFields === 'function'
-      ? (options.defaultUserFields as () => Partial<TUser>)()
-      : (options.defaultUserFields as Partial<TUser> | undefined)
-    return sessions.observeAsync(store.createUser({
-      id: crypto.randomUUID(),
-      role: defaultRole,
-      createdAt: now,
-      updatedAt: now,
-      ...defaults,
-      ...fields,
-    } as TUser))
-  }
+  const insertUser = userInserter(store, sessions.observeAsync, defaultRole, options.defaultUserFields)
 
   const createUser = (input: CreateUserInput<TUser>): Promise<PublicUser<TUser>> =>
     registerUser(store, sessions.observeAsync, insertUser, input)
@@ -576,10 +596,14 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
     name: '@prunellejs/auth',
     enforce: 'pre',
     providesLocals: ['user', 'session', 'org', 'orgMembership'],
-    requires: () => [isKeptInMemory(store) ? STORE_IN_MEMORY : undefined, requireEmailVerification && deliverMail === undefined ? NO_MAILER : undefined, secretProblem(configuredSecret(options.secret))].filter(line => line !== undefined),
+    requires: ctx => [storeProblem(options.store, ctx), requireEmailVerification && deliverMail === undefined ? NO_MAILER : undefined, secretProblem(configuredSecret(options.secret))].filter(line => line !== undefined),
     check: ctx => warnIfStoreNotAtomic(store, ctx.warn),
     ...authDeclarations(options, { cookieName, basePath, providers: [...providers.keys()], sendsMail: deliverMail !== undefined, requireEmailVerification }),
-    server(api) {
+    async server(api) {
+      if (deferred !== undefined) {
+        const shared = api.inject(SHARED_STORE)
+        deferred.use(shared?.file === undefined ? undefined : (await import('./sqlite')).sqliteAuthStore(shared.file) as unknown as AuthStore<TUser>)
+      }
       if (options.trustProxy === undefined)
         trustProxy = api.trustProxy
       if (options.site === undefined && api.site !== undefined)

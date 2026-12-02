@@ -186,8 +186,8 @@ function formatIslandIssue(issue: IslandIssue, root: string, sources: Map<string
 }
 
 // Each plugin's check(ctx) runs inside a real AppRuntimeContext; what it reports without a place lands on prunelle.config.ts.
-async function runPluginChecks(plugins: readonly PrunellePlugin[], paths: { root: string, routesDir: string, publicDir: string, outDir: string, assetPrefix: string, site: string | undefined, consentCategories: readonly string[] }, errors: string[], warnings: string[]): Promise<void> {
-  const { root, routesDir, publicDir, outDir, assetPrefix, site, consentCategories } = paths
+async function runPluginChecks(plugins: readonly PrunellePlugin[], paths: { root: string, routesDir: string, publicDir: string, outDir: string, assetPrefix: string, site: string | undefined, consentCategories: readonly string[], store: string | undefined }, errors: string[], warnings: string[]): Promise<void> {
+  const { root, routesDir, publicDir, outDir, assetPrefix, site, consentCategories, store } = paths
   const appCtx = createAppContext({ root, outDir, publicDir: join(outDir, 'public'), assetPrefix, site, dev: false })
   const placed = (message: string, severity: 'error' | 'warning'): string =>
     DIAGNOSTIC_PREFIX_RE.test(message) ? message : formatDiagnostic('prunelle.config.ts:1:1', message, severity)
@@ -211,7 +211,7 @@ async function runPluginChecks(plugins: readonly PrunellePlugin[], paths: { root
       errors.push(placed(`${plugin.name}: ${err instanceof Error ? err.message : String(err)}`, 'error'))
     }
   }
-  const { unmet, failed } = await runWithAppContext(appCtx, () => collectRequirements(plugins, { root, site, consentCategories }))
+  const { unmet, failed } = await runWithAppContext(appCtx, () => collectRequirements(plugins, { root, site, consentCategories, store }))
   for (const line of unmet)
     warnings.push(placed(`${line} (a production start refuses until it is set)`, 'warning'))
   for (const line of failed)
@@ -405,7 +405,7 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
   warnings.push(...await checkAppLinks({ root, routesDir, publicDir, assetPrefix, site, config: loadedConfig, plugins, routeFiles, analyses, sources }))
 
   // 3f. Plugin check(ctx) hooks
-  await runPluginChecks(plugins, { root, routesDir, publicDir, outDir, assetPrefix, site, consentCategories }, errors, warnings)
+  await runPluginChecks(plugins, { root, routesDir, publicDir, outDir, assetPrefix, site, consentCategories, store: loadedConfig.store }, errors, warnings)
 
   const typecheck = options.skipTypecheck === true ? { ran: false as const, reason: "skipped by --no-typecheck" } : runTypecheck(root, errors)
 

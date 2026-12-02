@@ -1,7 +1,7 @@
 {
   "files": {},
   "functionLines": {
-    "packages/plugin-auth/src/index.ts::createAuth": 229,
+    "packages/plugin-auth/src/index.ts::createAuth": 221,
     "packages/plugin-auth/src/session.ts::createSessionManager": 235,
     "packages/plugin-content/src/components.ts::parseLiteralValue": 240,
     "packages/plugin-mcp/src/rpc.ts::createRpcDispatcher": 167,

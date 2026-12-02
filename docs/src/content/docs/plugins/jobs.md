@@ -48,7 +48,7 @@ export default defineConfig({
 
 | Option | Default | Purpose |
 | :--- | :--- | :--- |
-| `db` | `':memory:'` | SQLite file path (resolved relative to the app root inside `server(api)`) or an existing `bun:sqlite` `Database` instance. |
+| `db` | the app's `store`, else `':memory:'` | SQLite file path (resolved relative to the app root inside `server(api)`) or an existing `bun:sqlite` `Database` instance. Left out, jobs use the SQLite file `store` names in `prunelle.config.ts`. |
 | `allowMemoryInProd` | `false` | Opt-in escape hatch; otherwise `requires()` refuses an in-memory database in `NODE_ENV=production` with a fix naming `createJobs({ db: 'data/jobs.db' })`. |
 | `pollIntervalMs` | `500` | Worker queue polling interval in milliseconds. |
 | `scheduleIntervalMs` | `1000` | Background cron check interval in milliseconds. |

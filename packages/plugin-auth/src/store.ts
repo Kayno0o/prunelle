@@ -362,3 +362,18 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
     },
   }))
 }
+
+/** The store `createAuth` uses when given none: memory, until `use` hands it the store the app's `store` setting opens, which every service already holding this one then reaches. */
+export function deferredAuthStore<TUser extends AuthUser>(): { store: AuthStore<TUser>, use: (target: AuthStore<TUser> | undefined) => void } {
+  const memory = memoryAuthStore<TUser>()
+  let current = memory
+  // Both stores answer synchronously, so the proxy keeps the lazy session reads a sync store allows.
+  const store = markSyncStore(new Proxy(memory, {
+    get(_, key) {
+      const value: unknown = Reflect.get(current, key)
+      return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(current) : value
+    },
+    has: (_, key) => Reflect.has(current, key),
+  }))
+  return { store, use: target => current = target ?? memory }
+}

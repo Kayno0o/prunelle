@@ -21,7 +21,7 @@ import type {
 } from './types'
 import { isAbsolute, resolve } from 'node:path'
 import { definePlugin, JOBS_SERVICE } from 'prunelle/config'
-import { nodeEnv } from 'prunelle/server'
+import { nodeEnv, parseStoreSpec, SHARED_STORE } from 'prunelle/server'
 import { assertValidTimeZone, parseCron } from './cron'
 import { createJobsRuntime } from './runner'
 import { createSqliteJobsStore, isInMemoryDb } from './store'
@@ -158,8 +158,8 @@ export function createJobs(options: JobsOptions = {}): Jobs {
   let activeRuntime: JobsRuntime | undefined
   let activeIsStandalone = false
 
-  function buildRuntime(root: string | undefined): JobsRuntime {
-    const store = createSqliteJobsStore(resolveDbOption(options.db, root))
+  function buildRuntime(root: string | undefined, db = options.db): JobsRuntime {
+    const store = createSqliteJobsStore(resolveDbOption(db, root))
     return createJobsRuntime({
       store,
       handleQueues,
@@ -181,15 +181,22 @@ export function createJobs(options: JobsOptions = {}): Jobs {
   const plugin = definePlugin({
     name: '@prunellejs/jobs',
     enforce: 'pre',
-    requires() {
-      if (isInMemoryDb(options.db) && options.allowMemoryInProd !== true)
-        return ['in-memory SQLite store loses queued jobs and schedule locks on restart: pass a file path like `createJobs({ db: \'data/jobs.db\' })` (or set `allowMemoryInProd: true`).']
-      return []
+    requires(ctx) {
+      if (!isInMemoryDb(options.db) || options.allowMemoryInProd === true)
+        return []
+      const shared = ctx.store === undefined ? undefined : parseStoreSpec(ctx.store, ctx.root).kind
+      if (shared === 'sqlite')
+        return []
+      // Postgres versions of the auth and jobs stores are kaynooo/prunelle#366.
+      if (shared === 'postgres')
+        return ['`store` in prunelle.config.ts is a Postgres URL, where jobs cannot be queued yet, so they stay in memory and are lost on restart: pass a file path like `createJobs({ db: \'data/jobs.db\' })` (or set `allowMemoryInProd: true`).']
+      return ['in-memory SQLite store loses queued jobs and schedule locks on restart: set `store: \'data/app.db\'` in prunelle.config.ts, or pass a file path like `createJobs({ db: \'data/jobs.db\' })` (or set `allowMemoryInProd: true`).']
     },
     async server(api) {
+      const db = options.db ?? api.inject(SHARED_STORE)?.file
       let runtime: JobsRuntime
       if (activeIsStandalone && activeRuntime !== undefined && !activeRuntime.store.isClosed()) {
-        if (isInMemoryDb(options.db)) {
+        if (isInMemoryDb(db)) {
           // Adopt jobs already enqueued into the in-memory store before server(api) ran.
           runtime = activeRuntime
           activeIsStandalone = false
@@ -198,11 +205,11 @@ export function createJobs(options: JobsOptions = {}): Jobs {
           await activeRuntime.shutdown()
           activeRuntime = undefined
           activeIsStandalone = false
-          runtime = buildRuntime(api.root)
+          runtime = buildRuntime(api.root, db)
         }
       }
       else {
-        runtime = buildRuntime(api.root)
+        runtime = buildRuntime(api.root, db)
       }
 
       activeRuntime = runtime

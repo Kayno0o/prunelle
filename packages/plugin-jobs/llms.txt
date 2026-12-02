@@ -13,7 +13,7 @@
 
 `createJobs()` returns a single object that is both the `PrunellePlugin` (`enforce: 'pre'`, register in `prunelle.config.ts`) and the handle routes/actions call `jobs.enqueue()` on:
 
-- `db`: SQLite file path or existing `bun:sqlite` `Database` instance (default `':memory:'`). Relative paths resolve against the app root inside `server(api)`. A production start refuses an in-memory store with an actionable fix naming `createJobs({ db: 'data/jobs.db' })` unless `allowMemoryInProd: true`.
+- `db`: SQLite file path or existing `bun:sqlite` `Database` instance (default: the SQLite file `store` names in `prunelle.config.ts`, else `':memory:'`). Relative paths resolve against the app root inside `server(api)`. A production start refuses an in-memory store with an actionable fix naming `createJobs({ db: 'data/jobs.db' })` unless `allowMemoryInProd: true`.
 - `pollIntervalMs`: background worker poll interval in ms (default `500`).
 - `scheduleIntervalMs`: background cron check interval in ms (default `1000`).
 - `concurrency`: max concurrent jobs per worker (default `4`).

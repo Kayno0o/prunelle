@@ -16,7 +16,7 @@ import { sqliteAuthStore } from '@prunellejs/auth/sqlite'
 import { mail } from './mail'
 
 export const auth = createAuth({
-  store: sqliteAuthStore('./data/app.sqlite'),
+  store: sqliteAuthStore('./data/app.sqlite'), // or leave it out to use a SQLite `store` from prunelle.config.ts
   secret: process.env.AUTH_SECRET,
   defaultRedirect: '/dashboard',
   mailer: mail, // Pass a @prunellejs/mail Mailer directly, or a custom sendMail(m) function
@@ -174,7 +174,7 @@ Inside any route, layout, or server `action()`, `ctx.locals.user` (`PublicUser |
 
 ## Data retention & RGPD helpers
 
-`createAuth()` starts an unref'd background timer (`pruneIntervalMs`, default 15 minutes; set `false` to disable) that calls `store.pruneExpired()` (expired sessions, tokens, passkey challenges and invitations, and unverified accounts past `unverifiedTtlSeconds`) and clears the in-memory renewal cache. A passkey challenge is a single-use token of the store, so with a shared store such as SQLite it is accepted by any instance and survives a restart, and only once. Rate-limit counters live in memory and are swept by the server's own rate-limit store, not by this timer. Call `auth.dispose()` in tests or shutdown hooks to stop it.
+`createAuth()` starts an unref'd background timer (`pruneIntervalMs`, default 15 minutes; set `false` to disable) that calls `store.pruneExpired()` (expired sessions, tokens, passkey challenges and invitations, and unverified accounts past `unverifiedTtlSeconds`) and clears the in-memory renewal cache. A passkey challenge is a single-use token of the store, so with a shared store such as SQLite it is accepted by any instance and survives a restart, and only once. Rate-limit counters live in the server's rate-limit store (memory, or the app's [`store`](/docs/production/deploy-and-compile#several-processes-one-store)) and are swept by it, not by this timer. Call `auth.dispose()` in tests or shutdown hooks to stop it.
 
 For session data minimization, configure:
 

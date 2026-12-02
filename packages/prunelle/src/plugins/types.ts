@@ -104,6 +104,8 @@ export interface RequiresPluginContext {
   readonly site: string | undefined
   /** The categories `consent.categories` declares, `essential` left out; empty when the app declares none. */
   readonly consentCategories: readonly string[]
+  /** `PrunelleConfig.store`, when the app sets it: a plugin that keeps data can use the same database. */
+  readonly store?: string | undefined
 }
 
 export interface PluginRouteOptions {

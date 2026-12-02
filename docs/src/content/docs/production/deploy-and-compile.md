@@ -83,6 +83,7 @@ export default defineConfig({
 prunelle creates its two tables, `prunelle_rate_hits` and `prunelle_messages`, on first use, and deletes expired rows every minute.
 
 - **Rate limits** count in the store, so the limit holds across every process. An action, a plugin route and each `api.rateLimiter()` count under one name every process gives it.
+- **`@prunellejs/auth` and `@prunellejs/jobs`** keep their accounts and queues in a SQLite store when given no store of their own. On Postgres they cannot yet, so a production start refuses until each gets its own SQLite file.
 - **`@prunellejs/live`**: `rooms.publish()` reaches the streams of every process. On Postgres a message arrives at once, through `LISTEN`/`NOTIFY`; on SQLite each process checks for new messages every 200 ms while it has a stream open. `members()`, `size()` and coalesced presence still count the streams of their own process.
 
 Without `store`, nothing changes: each process keeps its own counts and rooms, and opens no database.

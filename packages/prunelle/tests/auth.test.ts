@@ -481,6 +481,27 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
     expect(tokenRedirectUri).toBe('https://app.example/auth/oauth/mock/callback')
   })
 
+  test('with no store of its own, keeps accounts in the app\'s SQLite store, where every process finds them (#338)', async () => {
+    const appDir = join(TMP, 'shared-store-app')
+    mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
+    writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+    const options = { secret: 'shared-store-test-secret-32-bytes!', site: 'http://localhost', sendMail: () => {} }
+    const authOne = createAuth(options)
+    const authTwo = createAuth(options)
+    const store = join(appDir, 'app.db')
+    const one = await testApp({ root: appDir, plugins: [authOne], store })
+    const two = await testApp({ root: appDir, prebuilt: true, plugins: [authTwo], store })
+    try {
+      await authOne.createUser({ email: 'ann@example.com', password: 'a-long-enough-password' })
+      expect((await authTwo.store.getUserByEmail('ann@example.com'))?.email).toBe('ann@example.com')
+    }
+    finally {
+      await one.dispose()
+      await two.dispose()
+    }
+    expect(new Database(store).query('select email from prunelle_auth_users').all()).toEqual([{ email: 'ann@example.com' }])
+  })
+
   test('refuses a `site` that is not an http or https origin', () => {
     expect(() => createAuth({ secret: 's', site: 'javascript:alert(1)' })).toThrow('site')
     expect(() => createAuth({ secret: 's', site: 'ftp://app.example' })).toThrow('site')

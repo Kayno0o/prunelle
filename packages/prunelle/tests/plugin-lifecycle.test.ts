@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createAuth, memoryAuthStore } from '../../plugin-auth/src/index'
+import { createJobs } from '../../plugin-jobs/src/index'
 import { content, defineCollection } from '../../plugin-content/src/index'
 import { i18n } from '../../plugin-i18n/src/index'
 import { images } from '../../plugin-images/src/plugin'
@@ -559,11 +560,29 @@ describe('PrunellePlugin.requires: what a plugin needs to run in production (#36
     const { sqliteAuthStore } = await import('../../plugin-auth/src/sqlite')
     const secret = 'test-secret-012345678901234567890123'
     const sendMail = async () => {}
-    const message = '`store` keeps accounts and sessions in memory, so a restart signs everyone out and loses every account: pass `store: sqliteAuthStore(\'data/auth.db\')` from `@prunellejs/auth/sqlite`, or your own `AuthStore`.'
+    const message = '`store` keeps accounts and sessions in memory, so a restart signs everyone out and loses every account: set `store: \'data/app.db\'` in prunelle.config.ts, or pass `store: sqliteAuthStore(\'data/auth.db\')` from `@prunellejs/auth/sqlite`, or your own `AuthStore`.'
     expect(await createAuth({ secret, sendMail }).requires!(ctx)).toEqual([message])
     expect(await createAuth({ secret, sendMail, store: memoryAuthStore() }).requires!(ctx)).toEqual([message])
     expect(await createAuth({ secret, sendMail, store: sqliteAuthStore() }).requires!(ctx)).toEqual([message])
     expect(await createAuth({ secret, sendMail, store: sqliteAuthStore(join(makeTemp('prunelle-auth-db-'), 'auth.db')) }).requires!(ctx)).toEqual([])
+    // With no store of its own, auth keeps its data in the app's store when that is a SQLite file (#338).
+    expect(await createAuth({ secret, sendMail }).requires!({ ...ctx, store: 'data/app.db' })).toEqual([])
+    expect(await createAuth({ secret, sendMail, store: memoryAuthStore() }).requires!({ ...ctx, store: 'data/app.db' })).toEqual([message])
+    expect(await createAuth({ secret, sendMail }).requires!({ ...ctx, store: 'postgres://db/app' })).toEqual([
+      '`store` in prunelle.config.ts is a Postgres URL, where accounts and sessions cannot be kept yet, so they stay in memory and a restart signs everyone out: pass `store: sqliteAuthStore(\'data/auth.db\')` from `@prunellejs/auth/sqlite`, or your own `AuthStore`.',
+    ])
+  })
+
+  it('@prunellejs/jobs requires a queue that outlives the process, which the app\'s SQLite store gives it (#338)', async () => {
+    expect(await createJobs().requires!(ctx)).toEqual([
+      'in-memory SQLite store loses queued jobs and schedule locks on restart: set `store: \'data/app.db\'` in prunelle.config.ts, or pass a file path like `createJobs({ db: \'data/jobs.db\' })` (or set `allowMemoryInProd: true`).',
+    ])
+    expect(await createJobs().requires!({ ...ctx, store: 'sqlite:data/app.db' })).toEqual([])
+    expect(await createJobs({ db: 'data/jobs.db' }).requires!(ctx)).toEqual([])
+    expect(await createJobs({ allowMemoryInProd: true }).requires!({ ...ctx, store: 'postgres://db/app' })).toEqual([])
+    expect(await createJobs().requires!({ ...ctx, store: 'postgres://db/app' })).toEqual([
+      '`store` in prunelle.config.ts is a Postgres URL, where jobs cannot be queued yet, so they stay in memory and are lost on restart: pass a file path like `createJobs({ db: \'data/jobs.db\' })` (or set `allowMemoryInProd: true`).',
+    ])
   })
 
   it('@prunellejs/auth requires a mailer while sign-ups must verify their address', async () => {
