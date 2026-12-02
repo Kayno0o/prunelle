@@ -22,7 +22,6 @@ export function formatUtcDate(date: Date = new Date()): string {
   return date.toISOString().slice(0, 10)
 }
 
-
 /**
  * Computes a daily-rotating SHA-256 visitor hash keyed by UTC date, secret, client IP,
  * User-Agent, and hostname. Uses no cookies and no persistent browser storage.

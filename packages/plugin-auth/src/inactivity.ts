@@ -46,8 +46,6 @@ export function warnIfAccountsKeptForever(option: boolean | InactivityOptions | 
     warn('[auth/no-inactivity] accounts are kept until their owner deletes them, even when nobody signs in for years, which the CNIL does not deem proportionate: pass `inactivity: true` to `createAuth()` to delete an account after 2 years without a sign-in, its owner warned by mail 30 days before, or `inactivity: false` to keep accounts on purpose.')
 }
 
-
-
 interface PurgeDeps<TUser extends AuthUser> {
   store: AuthStore<TUser>
   account: AccountService<TUser>
