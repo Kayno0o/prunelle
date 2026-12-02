@@ -1,7 +1,11 @@
 // Deep reactive proxy store (tree-shakable: 0 B if unused).
 
 import type { Signal } from './index'
-import { batch, isObserving, isTracking, signal, untrack, watchedSignal, writeRecorder } from './index'
+import { batch, isObserving, isTracking, refuseSharedWrite, shareOutsideRender, signal, untrack, watchedSignal, writeRecorder } from './index'
+
+declare const PRUNELLE_BROWSER: boolean | undefined
+// The client build defines PRUNELLE_BROWSER, which drops what only the server checks.
+const onServer = (): boolean => typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER
 
 const RAW = Symbol('prunelle.store.raw')
 const OWN_KEYS = Symbol('prunelle.store.keys')
@@ -144,9 +148,13 @@ function wrap<T extends object>(target: T): T {
       const desc = Object.getOwnPropertyDescriptor(obj, key)
       if (desc !== undefined && !desc.configurable && !desc.writable && !desc.get)
         return value
+      if (onServer())
+        shareOutsideRender(value, obj)
       return wrap(value)
     },
     set(obj, key, value, receiver) {
+      if (onServer())
+        refuseSharedWrite(obj)
       const rawValue = unwrap(value)
       const had = Object.prototype.hasOwnProperty.call(obj, key)
       const prev = Reflect.get(obj, key, obj)
@@ -188,6 +196,8 @@ function wrap<T extends object>(target: T): T {
       return true
     },
     deleteProperty(obj, key) {
+      if (onServer())
+        refuseSharedWrite(obj)
       const had = Object.prototype.hasOwnProperty.call(obj, key)
       const prev = Reflect.get(obj, key, obj)
       const ok = Reflect.deleteProperty(obj, key)
@@ -221,6 +231,8 @@ function wrap<T extends object>(target: T): T {
 export function store<T extends object>(initial: T): T {
   if (!isPlain(initial))
     return initial
+  if (onServer())
+    shareOutsideRender(initial)
   return wrap(initial)
 }
 

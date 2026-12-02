@@ -1248,3 +1248,34 @@ describe('resource (#345)', () => {
     expect(abort?.aborted).toBe(true)
   })
 })
+
+describe('module state written while an island renders on the server (#349)', () => {
+  const refused = /^prunelle: an island wrote a signal or store made at a module's top level while it rendered on the server/
+
+  test('refuses a write to a signal or a store made outside the render, and to an object inside that store', () => {
+    const count = signal(0)
+    const cart = store({ items: [{ qty: 1 }], open: false })
+    expect(() => renderOnServer(() => { count.value = 1 })).toThrow(refused)
+    expect(() => renderOnServer(() => { cart.open = true })).toThrow(refused)
+    expect(() => renderOnServer(() => { cart.items[0]!.qty = 2 })).toThrow(refused)
+    expect(() => renderOnServer(() => { delete (cart as Partial<typeof cart>).open })).toThrow(refused)
+    expect(count.value).toBe(0)
+    expect(snapshot(cart)).toEqual({ items: [{ qty: 1 }], open: false })
+  })
+
+  test('lets a render write what it makes, write a module signal its own value, and code outside a render write module state', () => {
+    const count = signal(0)
+    const cart = store({ open: false })
+    renderOnServer(() => {
+      const local = signal(0)
+      const form = store({ items: [{ qty: 1 }] })
+      local.value = 1
+      form.items[0]!.qty = 2
+      count.value = 0
+      expect([local.value, form.items[0]!.qty]).toEqual([1, 2])
+    })
+    count.value = 2
+    cart.open = true
+    expect([count.value, cart.open]).toEqual([2, true])
+  })
+})

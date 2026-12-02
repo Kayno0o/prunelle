@@ -80,6 +80,37 @@ Props passed from server code into an island are serialized into HTML and restor
 - **Refused**: Functions, signals, and arbitrary class instances fail `prunelle check` and SSR. Define callbacks inside the island, or pass serializable IDs and data instead.
 - **JSX goes in `children`**: Passing JSX in any other prop (`<Modal header={<h2>Hi</h2>} />`) fails `prunelle check` and SSR. Pass server markup as `children`, or render it inside the island.
 
+## State shared between islands
+
+Islands importing the same module share its signals and stores, whatever their `$hydrate` modes: the build puts the module in one chunk, which the browser runs once per page, and an island hydrating late renders the value the others have set by then.
+
+```tsx
+// src/cart.ts
+import { signal } from 'prunelle'
+export const items = signal(0)
+
+// src/components/AddToCart.tsx
+import { items } from '../cart'
+export function AddToCart() {
+  return <button type="button" onClick={() => items.value++}>Add to cart</button>
+}
+
+// src/components/CartBadge.tsx
+import { items } from '../cart'
+export function CartBadge() {
+  return <output>{items.value}</output>
+}
+```
+
+The value the module gives is the first one, on the server and in the browser. On the server one copy serves every request of the process, so an island writing it while it renders there throws: the next visitor would see the value. To start it from the request's data, such as a cart count from `load()`, pass that as a prop and write it once the island has hydrated, the server rendering the module's value until then:
+
+```tsx
+export function CartBadge({ count }: { count: number }) {
+  onMount(() => { items.value = count })
+  return <output>{items.value}</output>
+}
+```
+
 ## Static children inside islands (`<pru-slot>`)
 
 When you pass server-rendered JSX children into an island (`<Modal><ServerMarkdown /></Modal>`), Prunelle renders them on the server inside `<pru-slot>`. Hydration leaves the slot untouched and ships **0 bytes** of client JS for its content. Children render before the island in the page's scope, so they can read the page's server contexts and contain nested islands of their own.

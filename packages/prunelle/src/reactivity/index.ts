@@ -177,6 +177,8 @@ class SignalNode<T> implements DepNode, Signal<T> {
   set value(next: T) {
     if (Object.is(this._v, next))
       return
+    if ((typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && serverRenders > 0)
+      refuseSharedWrite(this)
     rec?.(this, this._v)
     this._v = next
     this.v++
@@ -474,7 +476,10 @@ export function root<T>(fn: (dispose: () => void) => T): T {
 }
 
 export function signal<T>(initial: T): Signal<T> {
-  return new SignalNode(initial)
+  const s = new SignalNode(initial)
+  if (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER)
+    shareOutsideRender(s)
+  return s
 }
 
 export function computed<T>(fn: () => T): ReadonlySignal<T> {
@@ -494,6 +499,21 @@ export function renderOnServer<T>(fn: () => T): T {
   finally {
     serverRenders--
   }
+}
+
+// On the server, the signals and store objects made outside an island's render: at a module's top level, where every request of the process reads the same one.
+const shared = new WeakSet<object>()
+
+/** Internal, server only: marks `node` as shared by every request when it is made outside an island's render, or sits in a store object that is. */
+export function shareOutsideRender(node: object, parent?: object): void {
+  if (serverRenders === 0 || (parent !== undefined && shared.has(parent)))
+    shared.add(node)
+}
+
+/** Internal, server only: an island rendering on the server may not write what every request shares, as the next visitor would see the value. */
+export function refuseSharedWrite(node: object): void {
+  if (serverRenders > 0 && shared.has(node))
+    throw new Error('prunelle: an island wrote a signal or store made at a module\'s top level while it rendered on the server, where every request of the process shares it and the next visitor would see the value. Write it in onMount() or an event handler, or make the signal inside the component.')
 }
 
 function noop(): void {}
