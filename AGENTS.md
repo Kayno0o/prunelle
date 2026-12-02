@@ -17,7 +17,7 @@ When two principles conflict, the higher one wins.
 5. **Secure by default.** Strict CSP with hashes, CSRF checks before middleware, a request body limit, loopback binds. Weakening any of them is an explicit opt-out in the app's config.
 6. **Standard TS, nothing new to learn.** No directives, no auto-imports, no implicit globals: every name a file uses is imported. The platform comes first: forms work without JS, and handlers take a `Request` and return a `Response`.
 7. **A kernel that holds only what every app uses, plugins for the rest.** `packages/prunelle` holds the compiler, signals, DOM runtime, router, SSR, actions, build and `prunelle/test`: 181 files and about 44,000 lines of TypeScript in `src/`, blank and comment lines included, so the kernel is not small and its size is capped file by file (see Changing prunelle). Anything optional is a `PrunellePlugin` package under `packages/`, with no npm dependency where one can be avoided. `prunelle` has two: `oxc-parser`, and `@kaynooo/cli-kit` (itself on `@kaynooo/utils`), which gives the `prunelle` CLI the same help, typo hints, completions and exit codes as the author's other CLIs.
-8. **Agents are first-class users.** `llms.txt` is one file an agent reads whole (253 lines, 62 KB), errors carry their fix, and `@prunellejs/mcp` exposes actions as tools.
+8. **Agents are first-class users.** `llms.txt` is one file an agent reads whole (254 lines, 63 KB), errors carry their fix, and `@prunellejs/mcp` exposes actions as tools.
 
 Non-goals: React compatibility, Node or Deno as runtimes, a virtual DOM, SPA navigation by default (`@prunellejs/spa` opts in), auto-imports, configuration spread over several files.
 

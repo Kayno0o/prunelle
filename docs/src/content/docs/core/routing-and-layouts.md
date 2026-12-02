@@ -213,7 +213,7 @@ The value is a number of seconds or a duration string (`'90s'`, `'5m'`), and `0`
 
 ## Route caching (`export const cache`) & auto-prerendering
 
-Pages whose HTML can be shared across visitors can export `cache` — a duration string (`'30s'`, `'5m'`, `'1h'`, `'1d'`), a positive number of seconds, or `{ maxAge, staleWhileRevalidate? }`:
+Pages whose HTML can be shared across visitors can export `cache` — a duration string (`'30s'`, `'5m'`, `'1h'`, `'1d'`), a positive number of seconds, or `{ maxAge, staleWhileRevalidate?, tags? }`:
 
 ```tsx
 export const cache = '1h'
@@ -233,3 +233,30 @@ The walk also follows `ctx`, `props` and `request` through an alias (`const c = 
 Analysis cannot see every read, so the server also checks at runtime. A cached route whose render touches `ctx.cookies`, `ctx.locals`, `ctx.consent`, `ctx.ip`, or the `Cookie` or `Authorization` header is not stored: the response goes out with `Cache-Control: private, no-store`, and the next visitor gets a fresh render.
 
 Static pages that export no `load()`, are not `async`, sit outside `_middleware.ts`, and read nothing from the request or clock are reported as `cacheable` by `prunelle inspect`. Enable `autoPrerender: true` in `prunelle.config.ts` (or pass `prunelle build --auto-prerender`) to prerender them automatically at build time.
+
+### Dropping cached pages
+
+A cached page shows what it rendered until it goes stale. When an action changes what a page shows, `invalidateCache()` from `prunelle/server` drops the render, and the next request renders the page fresh. A route can also declare tags, to drop every page it renders at once:
+
+```tsx
+// src/routes/index.tsx, which lists the latest posts
+export const cache = { maxAge: '1h', tags: ['post-lists'] }
+```
+
+```ts
+// src/routes/posts/actions.ts
+import { action, invalidateCache } from 'prunelle/server'
+import { z } from 'zod'
+
+export const publish = action(z.object({ slug: z.string() }), async ({ slug }) => {
+  await savePost(slug)
+  await invalidateCache(`/posts/${slug}`, '/archive/*', { tag: 'post-lists' })
+})
+```
+
+- A path drops that page for every host and query string, with or without its trailing slash. `'/archive/*'` drops `/archive` and every page under it, and `'/*'` drops the whole cache.
+- `{ tag: 'post-lists' }` drops every page of the routes whose `cache.tags` lists `post-lists`. `prunelle check` warns `cache/unknown-tag` when no route lists it.
+- It runs from server code: an action, a route, a `load()`, a job or a plugin's server hook. Called anywhere else, it throws.
+- A render already running when its page is dropped still answers its own request, but it is not stored, since it may have read the data before the change.
+- With [`store`](/docs/production/deploy-and-compile#several-processes-one-store) set, every other process drops the same pages: within 200 ms on SQLite, on the next notification on Postgres. The promise settles once the store holds the message, and never rejects: a store it cannot reach is logged.
+- It empties the server's cache, not a CDN's. A CDN keeps the page until the `s-maxage` it was sent with runs out.

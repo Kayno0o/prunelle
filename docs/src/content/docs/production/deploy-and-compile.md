@@ -69,7 +69,7 @@ The first refused POST is logged once with both origins and these key names, so 
 
 ## Several processes, one store
 
-Each process keeps its rate limits and its `@prunellejs/live` rooms in its own memory. With two processes behind a load balancer, a client gets twice its limit, and a message published on one process never reaches the streams of the other. `store` in `prunelle.config.ts` names a database every process opens:
+Each process keeps its rate limits, its cached pages and its `@prunellejs/live` rooms in its own memory. With two processes behind a load balancer, a client gets twice its limit, a page dropped from the cache on one process stays cached on the other, and a message published on one process never reaches the streams of the other. `store` in `prunelle.config.ts` names a database every process opens:
 
 ```ts
 export default defineConfig({
@@ -83,6 +83,7 @@ export default defineConfig({
 prunelle creates its two tables, `prunelle_rate_hits` and `prunelle_messages`, on first use, and deletes expired rows every minute.
 
 - **Rate limits** count in the store, so the limit holds across every process. An action, a plugin route and each `api.rateLimiter()` count under one name every process gives it.
+- **[`invalidateCache()`](/docs/core/routing-and-layouts#dropping-cached-pages)** drops the page in every process, not only the one that ran the action.
 - **`@prunellejs/auth` and `@prunellejs/jobs`** keep their accounts and queues in a SQLite store when given no store of their own. On Postgres they cannot yet, so a production start refuses until each gets its own SQLite file.
 - **`@prunellejs/live`**: `rooms.publish()` reaches the streams of every process. On Postgres a message arrives at once, through `LISTEN`/`NOTIFY`; on SQLite each process checks for new messages every 200 ms while it has a stream open. `members()`, `size()` and coalesced presence still count the streams of their own process.
 

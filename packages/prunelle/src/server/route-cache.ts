@@ -14,6 +14,8 @@ export interface RouteCacheSpec {
   swrMs: number
   /** Normalized `Cache-Control` header value (`public, s-maxage=..., stale-while-revalidate=...`). */
   cacheControl: string
+  /** Names `invalidateCache({ tag })` drops the route's renders by. */
+  tags?: readonly string[] | undefined
 }
 
 export interface RouteCacheOptions {
@@ -108,22 +110,24 @@ export function formatCacheDuration(ms: number): string {
 export const GATED_ROUTE_CACHE_CONTROL = 'private, no-cache'
 
 /** Builds a normalized `RouteCacheSpec` with its `Cache-Control` header value. */
-export function buildRouteCacheSpec(maxAgeMs: number, swrMs: number = maxAgeMs): RouteCacheSpec {
+export function buildRouteCacheSpec(maxAgeMs: number, swrMs: number = maxAgeMs, tags: readonly string[] = []): RouteCacheSpec {
   const maxAgeSec = Math.max(1, Math.round(maxAgeMs / 1000))
   const swrSec = swrMs === 0 ? 0 : Math.max(1, Math.round(swrMs / 1000))
   return {
     maxAgeMs,
     swrMs,
     cacheControl: `public, s-maxage=${maxAgeSec}, stale-while-revalidate=${swrSec}`,
+    ...(tags.length > 0 ? { tags } : {}),
   }
 }
 
 /** Formats a `RouteCacheSpec` concisely for `prunelle inspect`. */
 export function formatCacheSpec(spec: RouteCacheSpec): string {
+  const tags = spec.tags === undefined ? '' : `,tags=${spec.tags.join('+')}`
   const maxAge = formatCacheDuration(spec.maxAgeMs)
   if (spec.swrMs === spec.maxAgeMs)
-    return maxAge
-  return `${maxAge},swr=${formatCacheDuration(spec.swrMs)}`
+    return `${maxAge}${tags}`
+  return `${maxAge},swr=${formatCacheDuration(spec.swrMs)}${tags}`
 }
 
 /** Returns a copy of `headers` with `cache-control` set to `cacheControl`. */
@@ -145,6 +149,13 @@ export function routeCacheKey(url: URL): string {
       kept.push(part)
   }
   return `${url.host}${url.pathname}${kept.length === 0 ? '' : `?${kept.join('&')}`}`
+}
+
+// A key is the host, then the path from its first "/", then the query.
+function pathnameOfKey(key: string): string {
+  const slash = key.indexOf('/')
+  const query = key.indexOf('?', slash)
+  return key.slice(slash, query === -1 ? undefined : query)
 }
 
 function weakEtagOf(html: string): string {
@@ -181,6 +192,7 @@ export class RouteCache {
   readonly #maxBytes: number
   readonly #failureCooldownMs: number
   #totalBytes = 0
+  #generation = 0
 
   constructor(options?: RouteCacheOptions) {
     const entries = options?.maxEntries ?? DEFAULT_MAX_ENTRIES
@@ -197,6 +209,25 @@ export class RouteCache {
 
   get bytes(): number {
     return this.#totalBytes
+  }
+
+  /** Moves on each `invalidate`: a render begun under an older generation may have read what it dropped, so it is not stored. */
+  get generation(): number {
+    return this.#generation
+  }
+
+  /** Drops the entries whose path and route tags `matches`, and lets no request wait on a render begun before; returns how many entries it dropped. */
+  invalidate(matches: (pathname: string, tags: readonly string[]) => boolean): number {
+    this.#generation++
+    let dropped = 0
+    for (const [key, entry] of this.#map) {
+      if (matches(pathnameOfKey(key), entry.spec.tags ?? [])) {
+        this.delete(key)
+        dropped++
+      }
+    }
+    this.#inflight.clear()
+    return dropped
   }
 
   hasInflight(key: string): boolean {

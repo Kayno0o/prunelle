@@ -18,7 +18,7 @@ import {
 } from './cacheability-private'
 import { EVENT_ATTR, jsxTagName, resolvePrunelleTag, unwrapTsExpr } from './shared'
 
-const CACHE_HELP = 'write a duration such as \'30s\', \'5m\', \'1h\', \'1d\', a positive number of seconds, or { maxAge: \'1h\', staleWhileRevalidate?: \'1d\' }'
+const CACHE_HELP = 'write a duration such as \'30s\', \'5m\', \'1h\', \'1d\', a positive number of seconds, or { maxAge: \'1h\', staleWhileRevalidate?: \'1d\', tags?: [\'posts\'] }'
 const DYNAMIC_PROPS = new Set(['params', 'url', 'locals', 'cookies', 'headers', 'request', 'consent', 'ip'])
 const DYNAMIC_IMPORTS = new Set(['bun:sqlite', 'node:sqlite', 'sqlite', 'bun:sql'])
 const SYNC_IO_CALLEES = new Set(['readFileSync', 'readdirSync', 'statSync', 'lstatSync', 'existsSync', 'accessSync'])
@@ -46,12 +46,20 @@ function parseCacheObjectNode(node: Extract<Node, { type: 'ObjectExpression' }>)
   let maxAgeMs: number | undefined
   let swrMs: number | undefined
   let swrKeyCount = 0
+  let tags: string[] = []
   for (const prop of node.properties) {
     if (prop.type !== 'Property' || prop.kind !== 'init')
       return { problem: `cache object must use static properties: ${CACHE_HELP}` }
     const key = propKeyName(prop)
     if (key === undefined)
       return { problem: `cache object has a dynamic key: ${CACHE_HELP}` }
+    if (key === 'tags') {
+      const names = staticTagNames(prop.value)
+      if (names === undefined)
+        return { problem: 'cache.tags must be a list of tag names written in the route, such as tags: [\'posts\']: invalidateCache({ tag }) and prunelle check read them from the source' }
+      tags = names
+      continue
+    }
     if (key !== 'maxAge' && key !== 'staleWhileRevalidate' && key !== 'swr')
       return { problem: `unknown cache option "${key}": ${CACHE_HELP}` }
     const parsed = staticStringOrNumber(prop.value)
@@ -72,7 +80,21 @@ function parseCacheObjectNode(node: Extract<Node, { type: 'ObjectExpression' }>)
     return { problem: `cache object is missing "maxAge": ${CACHE_HELP}` }
   if (swrKeyCount > 1)
     return { problem: `specify either "staleWhileRevalidate" or "swr", not both: ${CACHE_HELP}` }
-  return { spec: buildRouteCacheSpec(maxAgeMs, swrMs ?? maxAgeMs) }
+  return { spec: buildRouteCacheSpec(maxAgeMs, swrMs ?? maxAgeMs, tags) }
+}
+
+function staticTagNames(node: Node): string[] | undefined {
+  const list = unwrapTsExpr(node)
+  if (list.type !== 'ArrayExpression')
+    return undefined
+  const names: string[] = []
+  for (const item of list.elements) {
+    const name = item === null || item.type === 'SpreadElement' ? undefined : staticStringOrNumber(item)
+    if (name?.ok !== true || typeof name.value !== 'string' || name.value === '')
+      return undefined
+    names.push(name.value)
+  }
+  return names
 }
 
 /** Parses and validates `export const cache = ...` (or `const cache = ...; export { cache }`) from a module AST. */

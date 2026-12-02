@@ -1,6 +1,8 @@
 // `prunelle/server`: what an app's routes, actions and middleware use, and `createServer` to run a built app inside another program. Anything not listed here stays internal.
 
 export { action, getActionError } from './action'
+export { invalidateCache } from './cache-invalidation'
+export type { CacheTarget } from './cache-invalidation'
 export type { ActionContext, ActionErrorFlash, ActionOptions, ActionProtectOptions, ActionResult, ServerAction } from './action'
 export { deriveKey, safeEqual, signPayload, verifyPayload } from './app-secret'
 export type { ConsentConfig, RequestConsent } from './consent'

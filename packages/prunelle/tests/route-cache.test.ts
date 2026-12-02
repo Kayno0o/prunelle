@@ -12,8 +12,10 @@ import { formatInspectReport, inspectProject } from '../src/cli/inspect'
 import { ACTION_ERROR_COOKIE } from '../src/server/action'
 import { CompressionCache } from '../src/server/compress'
 import { createServer, createServerFromEmbedded } from '../src/server/index'
+import { cacheTargetMatcher } from '../src/server/cache-invalidation'
 import { buildRouteCacheSpec, formatCacheSpec, parseCacheDuration, RouteCache, routeCacheKey } from '../src/server/route-cache'
 import { raw } from '../src/ssr/index'
+import { testApp } from '../src/test/index'
 
 const REPO_ROOT = resolve(import.meta.dir, '../../..')
 const CLI = resolve(import.meta.dir, '../src/cli/index.ts')
@@ -867,5 +869,226 @@ describe('#229 route cache byte count after an entry is replaced or removed', ()
     cache.respondHit(entry, zstd('/a'), 'r1', new CompressionCache(), 1000)
     expect(cache.bytes).toBeGreaterThan(raw)
     expect(cache.bytes).toBe(entry.bytes)
+  })
+})
+
+describe('#340 server code drops cached renders by path, subtree or tag', () => {
+  const spec = buildRouteCacheSpec(60_000)
+  const tagged = buildRouteCacheSpec(60_000, 60_000, ['posts'])
+
+  it('matches a path, its trailing-slash twin, a subtree and a tag, and nothing else', () => {
+    const exact = cacheTargetMatcher(['/posts/a'])
+    expect(exact('/posts/a', [])).toBe(true)
+    expect(exact('/posts/a/', [])).toBe(true)
+    expect(exact('/posts/ab', [])).toBe(false)
+    expect(exact('/posts', [])).toBe(false)
+    const subtree = cacheTargetMatcher(['/posts/*'])
+    expect(subtree('/posts', [])).toBe(true)
+    expect(subtree('/posts/a/b', [])).toBe(true)
+    expect(subtree('/postscript', [])).toBe(false)
+    expect(cacheTargetMatcher(['/*'])('/anything', [])).toBe(true)
+    expect(cacheTargetMatcher(['/*'])('/', [])).toBe(true)
+    expect(cacheTargetMatcher(['/'])('/', [])).toBe(true)
+    expect(cacheTargetMatcher(['/'])('/a', [])).toBe(false)
+    expect(cacheTargetMatcher(['/café'])('/caf%C3%A9', [])).toBe(true)
+    const tag = cacheTargetMatcher([{ tag: 'posts' }])
+    expect(tag('/x', ['news', 'posts'])).toBe(true)
+    expect(tag('/posts', ['news'])).toBe(false)
+  })
+
+  it('refuses a target that would match nothing it names', () => {
+    expect(() => cacheTargetMatcher(['posts'])).toThrow('prunelle: invalidateCache() takes a path starting with "/", not "posts": write \'/posts\', \'/posts/*\' for the pages under it, or { tag: \'...\' }.')
+    expect(() => cacheTargetMatcher(['/posts?page=2'])).toThrow('without its query or hash')
+    expect(() => cacheTargetMatcher(['/posts/*/edit'])).toThrow('a "*" only at the end')
+    expect(() => cacheTargetMatcher([{ tag: '' }])).toThrow('an empty tag')
+  })
+
+  it('drops the matching entries of every host and query, keeps the others, and counts their bytes out', () => {
+    const cache = new RouteCache()
+    cache.set('a.test/posts/one', 'one', {}, spec, 1000)
+    cache.set('b.test/posts/one?page=2', 'one, page 2', {}, spec, 1000)
+    cache.set('a.test/about', 'about', {}, tagged, 1000)
+    cache.set('a.test/contact', 'contact', {}, spec, 1000)
+    const before = cache.generation
+    expect(cache.invalidate(cacheTargetMatcher(['/posts/one', { tag: 'posts' }]))).toBe(3)
+    expect(cache.lookup('a.test/posts/one', 1000)).toBeUndefined()
+    expect(cache.lookup('b.test/posts/one?page=2', 1000)).toBeUndefined()
+    expect(cache.lookup('a.test/about', 1000)).toBeUndefined()
+    expect(cache.lookup('a.test/contact', 1000)?.entry.html).toBe('contact')
+    expect(cache.bytes).toBe(7)
+    expect(cache.generation).toBe(before + 1)
+  })
+
+  function invalidationApp(extra: Record<string, string> = {}): string {
+    return makeApp('prunelle-cache-drop-', {
+      'src/state.ts': 'export const counts = new Map<string, number>()\nexport function nextCount(k: string) { const n = (counts.get(k) ?? 0) + 1; counts.set(k, n); return n }\n',
+      'src/routes/posts/[slug].tsx': [
+        'import type { RouteContext } from \'prunelle/server\'',
+        'import { nextCount } from \'../../state\'',
+        'export const cache = { maxAge: \'1h\', tags: [\'posts\'] }',
+        'export async function load(ctx: RouteContext<\'/posts/[slug]\'>) {',
+        '  await (globalThis as { cacheGate?: Promise<void> }).cacheGate',
+        '  return { slug: ctx.params.slug, n: nextCount(ctx.params.slug) }',
+        '}',
+        'export default function Post({ data }: { data: { slug: string, n: number } }) {',
+        '  return <h1>{data.slug} #{data.n}</h1>',
+        '}',
+      ].join('\n'),
+      'src/routes/about.tsx': [
+        'import { nextCount } from \'../state\'',
+        'export const cache = \'1h\'',
+        'export async function load() { return { n: nextCount(\'about\') } }',
+        'export default function About({ data }: { data: { n: number } }) { return <h1>about #{data.n}</h1> }',
+      ].join('\n'),
+      'src/routes/drop.ts': [
+        'import type { RouteContext } from \'prunelle/server\'',
+        'import { invalidateCache } from \'prunelle/server\'',
+        'export async function GET(ctx: RouteContext<\'/drop\'>) {',
+        '  const path = ctx.url.searchParams.get(\'path\')',
+        '  await invalidateCache(path === null ? { tag: ctx.url.searchParams.get(\'tag\') ?? \'\' } : path)',
+        '  return new Response(\'dropped\')',
+        '}',
+      ].join('\n'),
+      ...extra,
+    })
+  }
+
+  const read = async (app: { get: (path: string) => Promise<Response> }, path: string): Promise<string> => (await (await app.get(path)).text()).match(/<h1>(.*?)<\/h1>/)?.[1] ?? ''
+
+  it('renders a dropped page fresh on its next request and keeps the other pages cached', async () => {
+    const dir = invalidationApp()
+    expect((await checkProject(dir, { skipTypecheck: true })).errors).toEqual([])
+    const app = await testApp({ root: dir })
+    try {
+      expect(await read(app, '/posts/a')).toBe('a #1')
+      expect(await read(app, '/posts/b')).toBe('b #1')
+      expect(await read(app, '/about')).toBe('about #1')
+      await app.get('/drop?path=/posts/a')
+      expect(await read(app, '/posts/a')).toBe('a #2')
+      expect(await read(app, '/posts/b')).toBe('b #1')
+      await app.get('/drop?tag=posts')
+      expect(await read(app, '/posts/a')).toBe('a #3')
+      expect(await read(app, '/posts/b')).toBe('b #2')
+      expect(await read(app, '/about')).toBe('about #1')
+      await app.get('/drop?path=/*')
+      expect(await read(app, '/about')).toBe('about #2')
+    }
+    finally {
+      await app.dispose()
+    }
+  })
+
+  it('does not keep a render that started before the drop', async () => {
+    const dir = invalidationApp()
+    const app = await testApp({ root: dir })
+    try {
+      const opened = Promise.withResolvers<void>()
+      Object.assign(globalThis, { cacheGate: opened.promise })
+      const before = app.get('/posts/a')
+      await Bun.sleep(20)
+      await app.get('/drop?path=/posts/a')
+      opened.resolve()
+      expect(await (await before).text()).toContain('a #1')
+      expect(await read(app, '/posts/a')).toBe('a #2')
+    }
+    finally {
+      Object.assign(globalThis, { cacheGate: undefined })
+      await app.dispose()
+    }
+  })
+
+  it('does not hand a request made after the drop the render begun before it', async () => {
+    const app = await testApp({ root: invalidationApp() })
+    try {
+      const opened = Promise.withResolvers<void>()
+      Object.assign(globalThis, { cacheGate: opened.promise })
+      const before = app.get('/posts/a')
+      await Bun.sleep(20)
+      await app.get('/drop?path=/posts/a')
+      const after = app.get('/posts/a')
+      await Bun.sleep(20)
+      opened.resolve()
+      expect(await (await before).text()).toContain('a #1')
+      expect(await (await after).text()).toContain('a #2')
+    }
+    finally {
+      Object.assign(globalThis, { cacheGate: undefined })
+      await app.dispose()
+    }
+  })
+
+  it('does not keep a background revalidation that started before the drop', async () => {
+    const dir = invalidationApp({ 'src/routes/news.tsx': [
+      'import { nextCount } from \'../state\'',
+      'export const cache = { maxAge: \'200ms\', staleWhileRevalidate: \'1h\' }',
+      'export async function load() { await (globalThis as { cacheGate?: Promise<void> }).cacheGate; return { n: nextCount(\'news\') } }',
+      'export default function News({ data }: { data: { n: number } }) { return <h1>news #{data.n}</h1> }',
+    ].join('\n') })
+    const app = await testApp({ root: dir })
+    try {
+      expect(await read(app, '/news')).toBe('news #1')
+      await Bun.sleep(250)
+      const opened = Promise.withResolvers<void>()
+      Object.assign(globalThis, { cacheGate: opened.promise })
+      expect(await read(app, '/news')).toBe('news #1')
+      await app.get('/drop?path=/news')
+      opened.resolve()
+      await Bun.sleep(50)
+      Object.assign(globalThis, { cacheGate: undefined })
+      expect(await read(app, '/news')).toBe('news #3')
+    }
+    finally {
+      Object.assign(globalThis, { cacheGate: undefined })
+      await app.dispose()
+    }
+  })
+
+  it('drops the page in every process sharing the store', async () => {
+    const dir = invalidationApp()
+    const store = join(dir, 'shared.db')
+    const one = await testApp({ root: dir, store })
+    const two = await testApp({ root: dir, prebuilt: true, store })
+    try {
+      expect(await read(two, '/posts/a')).toBe('a #1')
+      await one.get('/drop?tag=posts')
+      const deadline = Date.now() + 2000
+      let seen = await read(two, '/posts/a')
+      while (seen === 'a #1' && Date.now() < deadline) {
+        await Bun.sleep(20)
+        seen = await read(two, '/posts/a')
+      }
+      expect(seen).toBe('a #2')
+    }
+    finally {
+      await one.dispose()
+      await two.dispose()
+    }
+  })
+
+  it('reports a tag no route declares in prunelle check', async () => {
+    const dir = invalidationApp({
+      'src/routes/edit.ts': [
+        'import { invalidateCache as drop } from \'prunelle/server\'',
+        'export async function GET() { await drop({ tag: \'post\' }, { tag: \'posts\' }); return new Response(keep({ tag: \'other\' }).tag) }',
+        'function keep(target: { tag: string }) { return target }',
+      ].join('\n'),
+    })
+    const checked = await checkProject(dir, { skipTypecheck: true })
+    expect(checked.warnings.filter(w => w.includes('cache/unknown-tag'))).toEqual([
+      'src/routes/edit.ts:2:42: warning: [cache/unknown-tag] invalidateCache() drops the tag "post", which no route declares, so it drops nothing: add it to the `tags` of a route\'s `export const cache`, or fix its name.',
+    ])
+  })
+
+  it('rejects tags that are not a list of names written in the route', async () => {
+    for (const [decl, expected] of [
+      ['export const cache = { maxAge: \'1h\', tags: \'posts\' }', 'cache.tags must be a list of tag names'],
+      ['const t = \'posts\'; export const cache = { maxAge: \'1h\', tags: [t] }', 'cache.tags must be a list of tag names'],
+      ['export const cache = { maxAge: \'1h\', tags: [\'\'] }', 'cache.tags must be a list of tag names'],
+    ]) {
+      const dir = makeApp('prunelle-cache-tags-', { 'src/routes/index.tsx': `${decl!}\nexport default function Home() { return <main>ok</main> }\n` })
+      const checked = await checkProject(dir, { skipTypecheck: true })
+      expect(checked.errors.some(e => e.includes(expected!))).toBe(true)
+    }
+    expect(formatCacheSpec(buildRouteCacheSpec(3_600_000, 3_600_000, ['posts', 'news']))).toBe('1h,tags=posts+news')
   })
 })

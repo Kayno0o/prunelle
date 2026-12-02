@@ -17,6 +17,7 @@ export { rateLimitKey } from './rate-limit'
 export { sanitizeMarkdownHtml } from './sanitize-html'
 import type { LoadedMiddlewareModule } from './page'
 import type { ServerPluginHost } from './plugin-host'
+import type { RouteCache } from './route-cache'
 import type { RequestPath } from './request-path'
 import type { CompiledRoute } from './route-table'
 import type { FastHandler } from './routing'
@@ -42,7 +43,9 @@ import { allowedPluginMethodsHeader, createServerPluginHost, takesEncoded } from
 import { withRegionVary } from './region'
 import { decodeRequestPath, literalPath } from './request-path'
 import { nativePrerenderedCheck } from './prerendered'
+import { receiveCacheInvalidation, serveCacheInvalidation } from './cache-invalidation'
 import { createRouteCache } from './route-cache'
+import { SHARED_STORE } from './shared-store'
 import { compileRouteTable, createCompiledRouteRenderer, routeMethodHandler } from './route-table'
 import { actionRoutePrefix, createAncestorMiddlewareLookup, inferRoutesServerPrefix, methodNotAllowed } from './routing'
 import { isPlainRead, isRead, serveHandlers } from './serve-handlers'
@@ -322,6 +325,14 @@ function createSecurityResponders(
   return { httpsSite, securityRecord, nosniffHeader, withHsts, finish, serverError: makeServerError(securityRecord), fileGone: makeFileGone(securityRecord) }
 }
 
+// `invalidateCache()` works from the plugins' own server hooks on, and hears the other processes once a plugin host opened the shared store.
+async function startPlugins(options: Parameters<typeof createServerPluginHost>[0], routeCache: RouteCache | undefined): Promise<ServerPluginHost> {
+  serveCacheInvalidation(options.appCtx, routeCache)
+  const host = await createServerPluginHost(options)
+  receiveCacheInvalidation(options.appCtx.inject(SHARED_STORE), routeCache)
+  return host
+}
+
 export async function createServerFromEmbedded(config: EmbeddedServerConfig): Promise<PrunelleApp> {
   const { manifest, modules, assets, publicAssets = {}, publicEtags = {}, prerendered = {}, prerenderedFiles = {}, prerenderedEtags = {}, lang = 'en', security } = config
   const plugins = resolvePlugins(config.plugins)
@@ -364,21 +375,10 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
   })
 
   const actions = createActionRegistry()
-  const pluginHost = await createServerPluginHost({
-    plugins,
-    config,
-    manifest,
-    appCtx: serverAppCtx,
-    root: serverRoot,
-    outDir: serverOutDir,
-    assetPrefix,
-    site,
-    dev: isDev,
-    devExposed: config.devHost !== undefined && !isLoopbackHost(config.devHost),
-    trustProxy,
-    trustedOriginsList,
-    trustedOrigins,
-  })
+  const pluginHost = await startPlugins({
+    plugins, config, manifest, appCtx: serverAppCtx, root: serverRoot, outDir: serverOutDir, assetPrefix, site, dev: isDev,
+    devExposed: config.devHost !== undefined && !isLoopbackHost(config.devHost), trustProxy, trustedOriginsList, trustedOrigins,
+  }, routeCache)
   const { router: pluginRouter, middlewaresFor, middlewaresForPaths } = pluginHost
   const healthPath = `${assetPrefix}/health`
   const hasPluginRewrites = pluginHost.rewrites.length > 0

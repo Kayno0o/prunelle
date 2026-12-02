@@ -25,6 +25,7 @@ import { cookieWarnings } from './check-consent'
 import { checkAppForms } from './check-forms'
 import { unresolvedImport } from './check-imports'
 import { checkAppLinks } from './check-links'
+import { unknownCacheTagWarnings } from './check-cache'
 import { csrfOffWarnings, externalRedirectWarnings, proxyWithoutSiteWarnings, publicDotfileWarnings, securityConfigWarnings } from './check-security'
 
 /** Whether `prunelle check` typechecked the app, with which tool, or why it did not. */
@@ -394,11 +395,10 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
   errors.push(...formCheck.errors)
   warnings.push(...formCheck.warnings)
 
-  warnings.push(...publicDotfileWarnings(publicDir, root))
-  warnings.push(...securityConfigWarnings(loadedConfig.security))
-  warnings.push(...proxyWithoutSiteWarnings(loadedConfig.trustProxy, site, compliance))
+  warnings.push(...publicDotfileWarnings(publicDir, root), ...securityConfigWarnings(loadedConfig.security), ...proxyWithoutSiteWarnings(loadedConfig.trustProxy, site, compliance))
   warnings.push(...csrfOffWarnings(routeFiles, file => sourceOf(file, sources), (file, offset) => locOf(root, file, sources, offset), compliance))
   warnings.push(...externalRedirectWarnings(files, file => sourceOf(file, sources), (file, offset) => locOf(root, file, sources, offset)))
+  warnings.push(...unknownCacheTagWarnings(files, file => sourceOf(file, sources), (file, offset) => locOf(root, file, sources, offset), new Set(routeFiles.flatMap(file => analyses.get(file)?.cache?.tags ?? []))))
   warnings.push(...cookieWarnings(loadedConfig.consent !== undefined, files, file => sourceOf(file, sources), (file, offset) => locOf(root, file, sources, offset), compliance))
 
   // 3e. Broken internal link checks (#3)

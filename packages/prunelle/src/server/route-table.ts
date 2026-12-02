@@ -254,6 +254,7 @@ async function revalidateCompiledRoute(
   const routeCache = deps.routeCache
   if (routeCache === undefined)
     return
+  const generation = routeCache.generation
   await runWithAppContext(deps.serverAppCtx, async () => {
     const bgReq = new Request(url.href, { method: 'GET' })
     const bgReqId = deps.resolveRequestId(bgReq)
@@ -294,6 +295,8 @@ async function revalidateCompiledRoute(
           ? new Response(null, { status: 200, headers: rendered.headers })
           : rendered.response
       })
+      if (routeCache.generation !== generation)
+        return
       if (!nonCacheable && rendered?.kind === 'html' && res.status === 200 && !cookieStore.hasChanges)
         routeCache.set(cacheKey, rendered.html, withCacheControl(rendered.headers, cacheSpec.cacheControl), cacheSpec)
       else
@@ -385,6 +388,7 @@ export function createCompiledRouteRenderer(deps: CompiledRouteRendererDeps) {
     const cacheSpec = deps.routeCache !== undefined && !isRegion && !hasFlash && isCacheableRequest(ctx.request) ? entry.cache : undefined
     const cacheKey = cacheSpec !== undefined ? routeCacheKey(ctx.url) : undefined
     let inflight: PromiseWithResolvers<RouteCacheSingleflightResult | undefined> | undefined
+    const generation = deps.routeCache?.generation
     if (cacheSpec !== undefined && cacheKey !== undefined && deps.routeCache !== undefined) {
       const cached = serveCachedHit(
         deps.routeCache,
@@ -434,7 +438,8 @@ export function createCompiledRouteRenderer(deps: CompiledRouteRendererDeps) {
         return compressedHtmlResponse(rendered.html, 200, withCacheControl(rendered.headers, 'private, no-store'), ctx.request, deps.compressCache)
       if (cacheSpec !== undefined && cacheKey !== undefined && deps.routeCache !== undefined && !cookieStore.hasChanges) {
         const cachedHeaders = withCacheControl(rendered.headers, cacheSpec.cacheControl)
-        const stored = deps.routeCache.set(cacheKey, rendered.html, cachedHeaders, cacheSpec)
+        // A drop while this rendered may have changed what it read: answer with it, but keep it out of the cache.
+        const stored = deps.routeCache.generation === generation ? deps.routeCache.set(cacheKey, rendered.html, cachedHeaders, cacheSpec) : undefined
         inflight?.resolve({ entry: stored, html: rendered.html, headers: cachedHeaders })
         return deps.routeCache.respondMiss(stored, rendered.html, cachedHeaders, ctx.request, ctx.requestId, deps.compressCache)
       }
