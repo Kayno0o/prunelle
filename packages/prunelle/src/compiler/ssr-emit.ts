@@ -1,0 +1,510 @@
+// SSR emitters: each turns one kind of JSX node into string parts or buffer statements, sharing the state of one `compileSsr` call through `SsrEnv`.
+
+import type {
+  JSXChild,
+  JSXElement,
+  JSXFragment,
+  Node,
+} from 'oxc-parser'
+import type { ModuleAnalysis } from './analyze'
+import type { createDevSourceAttr } from './dev-source'
+import type { ChildSlotKind, ExprContext } from './shared'
+import type { IslandBinding } from './ssr'
+import type { SelectValueBinding } from './ssr-helpers'
+import type { PrunelleTagEmitter } from './ssr-prunelle-tags'
+import { hydrateMistake } from './mistakes'
+import {
+  decodeHtmlEntities,
+  escapeRawText,
+  escapeStaticText,
+  filterMeaningfulChildren,
+  isComponentTag,
+  isJsxNode,
+  jsxTagName,
+  matchJsxMapCall,
+  planChildSlots,
+  RAW_TEXT_ELEMENTS,
+  resolvePrunelleTag,
+  unwrapParens,
+  VOID_ELEMENTS,
+} from './shared'
+import {
+  emitSsrElementAttrs,
+  serializeComponentProps,
+  staticLiteralOrTemplate,
+  StringParts,
+} from './ssr-helpers'
+import { emitIsland } from './ssr-island'
+import { emitCatch, emitSuspense } from './ssr-prunelle-tags'
+
+/** The state one `compileSsr` call shares across its emitters. */
+export interface SsrEnv {
+  filename: string
+  analysis: ModuleAnalysis
+  islands: ReadonlyMap<string, IslandBinding> | undefined
+  devSrc: ReturnType<typeof createDevSourceAttr>
+  markersAt: (offset: number) => boolean
+  jsxNodes: WeakSet<Node>
+  exprContext: ExprContext
+  directAwaitNodes: WeakSet<Node>
+  dynamicChildNodes: WeakSet<Node>
+  use: (name: string) => string
+  nextId: () => number
+  mark: (offset: number) => string
+  compileSubExpression: (node: Node) => string
+  activeSelectValue: SelectValueBinding | undefined
+}
+
+type Sink = [bufVar: string, parts: StringParts, flush: () => void, pushStmt: (stmt: string) => void]
+type ActionOverride = { node: Node, ident: string }
+type LoopSlot = Extract<ChildSlotKind, { kind: 'loop' }>
+
+const FORM_CONTROL_TAGS = new Set(['input', 'select', 'textarea'])
+const FORM_ATTR_BITS: Record<string, number> = {
+  type: 1,
+  required: 2,
+  minlength: 4,
+  maxlength: 8,
+  min: 16,
+  max: 32,
+  step: 64,
+  pattern: 128,
+}
+
+function findDynamicFormAction(node: JSXElement): Node | undefined {
+  for (const attr of node.openingElement.attributes) {
+    if (attr.type !== 'JSXAttribute' || jsxTagName(attr.name) !== 'action')
+      continue
+    if (attr.value?.type !== 'JSXExpressionContainer' || attr.value.expression.type === 'JSXEmptyExpression')
+      return undefined
+    const expr = attr.value.expression
+    if (staticLiteralOrTemplate(expr).ok)
+      return undefined
+    if (expr.type === 'ConditionalExpression' && staticLiteralOrTemplate(expr.consequent).ok && staticLiteralOrTemplate(expr.alternate).ok)
+      return undefined
+    return expr
+  }
+  return undefined
+}
+
+function emitFormControlAttrs(
+  node: JSXElement,
+  tag: 'input' | 'select' | 'textarea',
+  parts: StringParts,
+  use: (name: string) => string,
+  compileSubExpression: (node: Node) => string,
+): void {
+  const attrs = node.openingElement.attributes
+  if (attrs.some(a => a.type === 'JSXSpreadAttribute'))
+    return
+  let nameExpr: string | undefined
+  let typeExpr: string | undefined
+  let present = 0
+  for (const attr of attrs) {
+    if (attr.type !== 'JSXAttribute')
+      continue
+    const attrName = jsxTagName(attr.name).toLowerCase()
+    const bit = FORM_ATTR_BITS[attrName]
+    if (bit !== undefined)
+      present |= bit
+    if (attrName === 'name') {
+      if (attr.value?.type === 'Literal' && typeof attr.value.value === 'string') {
+        nameExpr = JSON.stringify(attr.value.value)
+      }
+      else if (attr.value?.type === 'JSXExpressionContainer' && attr.value.expression.type !== 'JSXEmptyExpression') {
+        const lit = staticLiteralOrTemplate(attr.value.expression)
+        nameExpr = lit.ok && typeof lit.value === 'string' ? JSON.stringify(lit.value) : compileSubExpression(attr.value.expression)
+      }
+    }
+    else if (tag === 'input' && attrName === 'type') {
+      if (attr.value?.type === 'Literal' && typeof attr.value.value === 'string') {
+        typeExpr = JSON.stringify(attr.value.value.toLowerCase())
+      }
+      else if (attr.value?.type === 'JSXExpressionContainer' && attr.value.expression.type !== 'JSXEmptyExpression') {
+        const lit = staticLiteralOrTemplate(attr.value.expression)
+        if (lit.ok && typeof lit.value === 'string')
+          typeExpr = JSON.stringify(lit.value.toLowerCase())
+      }
+    }
+  }
+  if (nameExpr === undefined)
+    return
+  const typeArg = typeExpr !== undefined ? `, ${typeExpr}` : ''
+  parts.pushExpr(`${use('ssrFormAttrs')}(${JSON.stringify(tag)}, ${nameExpr}, ${present}${typeArg})`)
+}
+
+function emitActionFormExpr(
+  formAction: Node,
+  isAsyncForm: boolean,
+  nextId: () => number,
+  use: (name: string) => string,
+  compileSubExpression: (node: Node) => string,
+  emitBody: (bufVar: string, parts: StringParts, flush: () => void, pushStmt: (stmt: string) => void, override: ActionOverride) => void,
+): string {
+  const faVar = `_fa${nextId()}`
+  const innerBuf = `_o${nextId()}`
+  const innerStmts: string[] = []
+  const innerParts = new StringParts()
+  const flushInner = () => flushStringParts(innerBuf, innerParts, innerStmts)
+  emitBody(innerBuf, innerParts, flushInner, s => innerStmts.push(s), { node: formAction, ident: faVar })
+  if (innerStmts.length > 0)
+    flushInner()
+  const body = innerStmts.length === 0 ? innerParts.toExpr() : `{ ${bufferBody(innerBuf, innerStmts)} }`
+  return isAsyncForm
+    ? `await ${use('ssrFormAsync')}(${compileSubExpression(formAction)}, async (${faVar}) => ${body})`
+    : `${use('ssrForm')}(${compileSubExpression(formAction)}, (${faVar}) => ${body})`
+}
+
+// A buffer is an array joined once: `+=` in a loop allocates a rope node for every two parts, about half again as many bytes for a page of 500 rows, and the garbage collector runs that much more often.
+function flushStringParts(bufVar: string, parts: StringParts, stmts: string[]): void {
+  if (!parts.isEmpty()) {
+    stmts.push(`${bufVar}.push(${parts.toArgs()});`)
+    parts.clear()
+  }
+}
+
+function bufferBody(bufVar: string, stmts: readonly string[]): string {
+  return `const ${bufVar} = []; ${stmts.join(' ')} return ${bufVar}.join("");`
+}
+
+function isSingleLoopChild(meaningful: readonly JSXChild[], jsxNodes: WeakSet<Node>): boolean {
+  return meaningful.length === 1
+    && meaningful[0]!.type === 'JSXExpressionContainer'
+    && meaningful[0]!.expression.type !== 'JSXEmptyExpression'
+    && matchJsxMapCall(meaningful[0]!.expression, jsxNodes) !== undefined
+}
+
+function compileSsrExprAsString(
+  expr: Node,
+  use: (name: string) => string,
+  compileSubExpression: (node: Node) => string,
+  compileJsxToStringExpr: (node: JSXElement | JSXFragment) => string,
+): string {
+  if (isJsxNode(expr))
+    return compileJsxToStringExpr(expr)
+  if (expr.type === 'LogicalExpression' && expr.operator === '&&') {
+    const right = unwrapParens(expr.right)
+    if (isJsxNode(right))
+      return `((${compileSubExpression(expr.left)}) ? (${compileJsxToStringExpr(right)}) : "")`
+  }
+  if (expr.type === 'ConditionalExpression') {
+    const consNode = unwrapParens(expr.consequent)
+    const altNode = unwrapParens(expr.alternate)
+    if (isJsxNode(consNode) || isJsxNode(altNode))
+      return `((${compileSubExpression(expr.test)}) ? (${compileSsrExprAsString(consNode, use, compileSubExpression, compileJsxToStringExpr)}) : (${compileSsrExprAsString(altNode, use, compileSubExpression, compileJsxToStringExpr)}))`
+  }
+  return `${use('esc')}(${compileSubExpression(expr)})`
+}
+
+function pushLeadNlStatic(parts: StringParts, text: string): void {
+  parts.pushStatic(text.startsWith('\n') || text.startsWith('\r') ? `\n${text}` : text)
+}
+
+// The statements of a buffer wrapped as one expression, awaiting when the subtree has a direct `await`.
+function bufferExpr(bufVar: string, stmts: readonly string[], hasAwait: boolean): string {
+  return hasAwait
+    ? `(await (async () => { ${bufferBody(bufVar, stmts)} })())`
+    : `(() => { ${bufferBody(bufVar, stmts)} })()`
+}
+
+export function compileChildrenListToStringExpr(
+  env: SsrEnv,
+  children: readonly JSXChild[],
+  slotMarkers = env.markersAt(children[0]?.start ?? 0),
+  inFragment = false,
+  rawTextTag?: 'style' | 'script',
+): string {
+  const bufVar = `_o${env.nextId()}`
+  const stmts: string[] = []
+  const parts = new StringParts()
+  const flush = () => flushStringParts(bufVar, parts, stmts)
+  emitChildrenIntoBuffer(env, children, bufVar, parts, flush, s => stmts.push(s), rawTextTag, slotMarkers, inFragment)
+  if (stmts.length === 0)
+    return parts.toExpr()
+  flush()
+  return bufferExpr(bufVar, stmts, children.some(c => env.directAwaitNodes.has(c)))
+}
+
+export function compileJsxToStringExpr(env: SsrEnv, node: JSXElement | JSXFragment): string {
+  const bufVar = `_o${env.nextId()}`
+  const stmts: string[] = []
+  const parts = new StringParts()
+
+  const flush = () => flushStringParts(bufVar, parts, stmts)
+
+  emitIntoBuffer(env, node, bufVar, parts, flush, s => stmts.push(s))
+
+  // If no inline `for` statements were emitted, stay a pure flat concatenation expression!
+  if (stmts.length === 0)
+    return parts.toExpr()
+
+  flush()
+  return bufferExpr(bufVar, stmts, env.directAwaitNodes.has(node))
+}
+
+export function compileRootJsx(env: SsrEnv, node: JSXElement | JSXFragment): string {
+  return `${env.use('raw')}(${compileJsxToStringExpr(env, node)})`
+}
+
+function compileExpressionAsString(env: SsrEnv, expr: Node): string {
+  return compileSsrExprAsString(expr, env.use, env.compileSubExpression, n => compileJsxToStringExpr(env, n))
+}
+
+function compileComponentRaw(env: SsrEnv, node: JSXElement, tag: string): string {
+  let out = ''
+  emitComponent(env, node, tag, new StringParts(), (e) => { out = e })
+  return out
+}
+
+// The body of an open element: raw inner HTML, a `<textarea>` value, a `<style>`/`<pre>` block, or its children.
+function emitElementBody(
+  env: SsrEnv,
+  node: JSXElement,
+  tag: string,
+  attrs: ReturnType<typeof emitSsrElementAttrs>,
+  emit: Sink,
+): void {
+  const { use } = env
+  const [bufVar, parts, flushParts, pushStmt] = emit
+  const { innerHtmlExpr, textareaValue } = attrs
+  const isTextarea = tag === 'textarea'
+  const needsLeadNl = isTextarea || tag === 'pre'
+  if (innerHtmlExpr !== undefined)
+    parts.pushExpr(needsLeadNl ? `${use('ssrLeadNl')}(${innerHtmlExpr})` : innerHtmlExpr)
+  else if (isTextarea && textareaValue !== undefined && filterMeaningfulChildren(node.children).length === 0)
+    textareaValue.staticText !== undefined ? pushLeadNlStatic(parts, escapeStaticText(textareaValue.staticText)) : textareaValue.expr !== undefined && parts.pushExpr(`${use('ssrLeadNl')}(${use('esc')}(${textareaValue.expr}))`)
+  else if (tag === 'style' || needsLeadNl) {
+    const bodyExpr = tag === 'style' ? compileChildrenListToStringExpr(env, node.children, false, false, 'style') : compileChildrenListToStringExpr(env, node.children)
+    if (bodyExpr !== '""')
+      parts.pushExpr(`${use(tag === 'style' ? 'ssrStyleBlock' : 'ssrLeadNl')}(${bodyExpr})`)
+  }
+  else
+    emitChildrenIntoBuffer(env, node.children, bufVar, parts, flushParts, pushStmt, RAW_TEXT_ELEMENTS.has(tag) ? tag as 'style' | 'script' : undefined)
+}
+
+// Emits JSX directly into a string accumulator variable `_out` (zero closures on nested `.map()` loops!)
+export function emitIntoBuffer(env: SsrEnv, node: JSXElement | JSXFragment, bufVar: string, parts: StringParts, flushParts: () => void, pushStmt: (stmt: string) => void, actionOverride?: ActionOverride): void {
+  const { use, nextId, markersAt, compileSubExpression } = env
+  if (node.type === 'JSXFragment') {
+    emitChildrenIntoBuffer(env, node.children, bufVar, parts, flushParts, pushStmt, undefined, markersAt(node.start), true)
+    return
+  }
+
+  const tag = jsxTagName(node.openingElement.name)
+  if (isComponentTag(tag)) {
+    emitComponent(env, node, tag, parts)
+    return
+  }
+
+  if (tag === 'form' && actionOverride === undefined) {
+    const formAction = findDynamicFormAction(node)
+    if (formAction !== undefined) {
+      parts.pushExpr(emitActionFormExpr(formAction, env.directAwaitNodes.has(node), nextId, use, compileSubExpression, (b, p, f, ps, ov) => emitIntoBuffer(env, node, b, p, f, ps, ov)))
+      return
+    }
+  }
+
+  parts.pushStatic(`<${tag}${env.devSrc(node, tag)}`)
+  const compileAttrExpr = actionOverride !== undefined ? (n: Node) => (n === actionOverride.node ? actionOverride.ident : compileSubExpression(n)) : compileSubExpression
+  const attrs = emitSsrElementAttrs({ node, tag, parts, activeSelectValue: env.activeSelectValue, flushParts, pushStmt, nextId, use, compileSubExpression: compileAttrExpr })
+  if (FORM_CONTROL_TAGS.has(tag))
+    emitFormControlAttrs(node, tag as 'input' | 'select' | 'textarea', parts, use, compileSubExpression)
+  parts.pushStatic('>')
+  if (VOID_ELEMENTS.has(tag))
+    return
+
+  const prevSelectValue = env.activeSelectValue
+  if (tag === 'select')
+    env.activeSelectValue = attrs.nextSelectValue
+
+  try {
+    emitElementBody(env, node, tag, attrs, [bufVar, parts, flushParts, pushStmt])
+  }
+  finally {
+    env.activeSelectValue = prevSelectValue
+  }
+  if (actionOverride === undefined)
+    parts.pushStatic(`</${tag}>`)
+}
+
+// A `.map()` with a JSX body: an inline `for` over the array when its params are plain, else a `ssrLoop` call.
+function emitLoopSlot(env: SsrEnv, slot: LoopSlot, emit: Sink): void {
+  const { use, nextId, compileSubExpression } = env
+  const [bufVar, parts, flushParts, pushStmt] = emit
+  const { match } = slot
+  const itemParam = match.params[0]?.type === 'Identifier' ? match.params[0].name : undefined
+  const idxParam = match.params[1]?.type === 'Identifier' ? match.params[1].name : undefined
+
+  if (match.isJsxBody && itemParam !== undefined && match.params.length <= 2 && (match.params.length < 2 || idxParam !== undefined)) {
+    flushParts()
+    const n = nextId()
+    const arrVar = `_a${n}`
+    const idxVar = idxParam ?? `_i${n}`
+    const innerStmts: string[] = []
+    const innerParts = new StringParts()
+    const flushInner = () => flushStringParts(bufVar, innerParts, innerStmts)
+    emitIntoBuffer(env, match.body as JSXElement | JSXFragment, bufVar, innerParts, flushInner, s => innerStmts.push(s))
+    flushInner()
+
+    const target = compileSubExpression(match.target)
+    pushStmt(
+      `const ${arrVar} = ${target}; if (${arrVar}) for (let ${idxVar} = 0; ${idxVar} < ${arrVar}.length; ${idxVar}++) { const ${itemParam} = ${arrVar}[${idxVar}]; ${innerStmts.join(' ')} }`,
+    )
+  }
+  else if (match.isJsxBody) {
+    const target = compileSubExpression(match.target)
+    const params = match.params.map(p => compileSubExpression(p)).join(', ')
+    parts.pushExpr(`${use('ssrLoop')}(${target}, (${params}) => ${compileJsxToStringExpr(env, match.body as JSXElement | JSXFragment)})`)
+  }
+  else {
+    parts.pushExpr(`${use('esc')}(${compileSubExpression(match.call)})`)
+  }
+}
+
+// A child of a `<style>`/`<script>` element: a plain template literal stays static, any other expression goes through `ssrRawText`. False when the child is no expression.
+function emitRawTextChild(env: SsrEnv, child: JSXChild, rawTextTag: 'style' | 'script', parts: StringParts): boolean {
+  if (child.type !== 'JSXExpressionContainer' || child.expression.type === 'JSXEmptyExpression')
+    return false
+  const expr = child.expression
+  if (expr.type === 'TemplateLiteral' && expr.expressions.length === 0 && expr.quasis.length === 1) {
+    const cooked = expr.quasis[0]?.value.cooked
+    if (typeof cooked === 'string') {
+      parts.pushStatic(escapeRawText(cooked, rawTextTag))
+      return true
+    }
+  }
+  parts.pushExpr(`${env.use('ssrRawText')}(${JSON.stringify(rawTextTag)}, ${env.compileSubExpression(expr)})`)
+  return true
+}
+
+// A dynamic slot that is neither an element nor a static text: components, fragments, loops, `&&` and ternary shows, plain expressions.
+function emitDynamicSlot(env: SsrEnv, slot: Exclude<ChildSlotKind, { kind: 'static-text' | 'element' }>, emit: Sink): void {
+  const { use, compileSubExpression } = env
+  const [bufVar, parts, flushParts, pushStmt] = emit
+  if (slot.kind === 'component' || slot.kind === 'fragment') {
+    emitIntoBuffer(env, slot.node, bufVar, parts, flushParts, pushStmt)
+  }
+  else if (slot.kind === 'loop') {
+    emitLoopSlot(env, slot, emit)
+  }
+  else if (slot.kind === 'and-show') {
+    const left = compileSubExpression(slot.expr.left)
+    const right = compileJsxToStringExpr(env, slot.right)
+    parts.pushExpr(`((${left}) ? (${right}) : "")`)
+  }
+  else if (slot.kind === 'ternary-show') {
+    const test = compileSubExpression(slot.expr.test)
+    const cons = compileExpressionAsString(env, slot.cons)
+    const alt = compileExpressionAsString(env, slot.alt)
+    parts.pushExpr(`((${test}) ? (${cons}) : (${alt}))`)
+  }
+  else {
+    parts.pushExpr(`${use('esc')}(${compileSubExpression(slot.expr)})`)
+  }
+}
+
+function emitChildrenIntoBuffer(
+  env: SsrEnv,
+  children: readonly JSXChild[],
+  bufVar: string,
+  parts: StringParts,
+  flushParts: () => void,
+  pushStmt: (stmt: string) => void,
+  rawTextTag?: 'style' | 'script',
+  slotMarkers = env.markersAt(children[0]?.start ?? 0),
+  inFragment = false,
+): void {
+  const planned = planChildSlots(children, { jsxNodes: env.jsxNodes, exprContext: env.exprContext, emitMarkers: slotMarkers, inFragment })
+
+  for (const { child, slot, open, close } of planned) {
+    if (slot.kind === 'static-text') {
+      if (rawTextTag !== undefined)
+        parts.pushStatic(escapeRawText(slot.text, rawTextTag))
+      else
+        parts.pushStatic(escapeStaticText(slot.fromLiteral ? slot.text : decodeHtmlEntities(slot.text)))
+      continue
+    }
+
+    if (rawTextTag !== undefined && emitRawTextChild(env, child, rawTextTag, parts))
+      continue
+
+    if (slot.kind === 'element') {
+      emitIntoBuffer(env, slot.node, bufVar, parts, flushParts, pushStmt)
+      continue
+    }
+
+    if (open !== '')
+      parts.pushStatic(open)
+    emitDynamicSlot(env, slot, [bufVar, parts, flushParts, pushStmt])
+    if (close !== '')
+      parts.pushStatic(close)
+  }
+}
+
+export function emitComponent(env: SsrEnv, node: JSXElement, tag: string, parts: StringParts, onRaw?: (expr: string) => void): void {
+  const { use, nextId, markersAt, jsxNodes, directAwaitNodes, islands } = env
+  const { propEntries, allStaticProps, staticPropsObj, hydrateExpr, staticHydrate } = serializeComponentProps(node.openingElement.attributes, env.compileSubExpression)
+  const childNodes = node.children
+  const meaningfulChildren = filterMeaningfulChildren(childNodes)
+  const hasChildren = meaningfulChildren.length > 0
+  // The call sits on the line of its tag, so a component that throws names that line in the caller's frame.
+  const call = `${env.mark(node.start)}${tag}`
+
+  const prunelleTag = resolvePrunelleTag(tag, env.analysis.imports)
+  if (prunelleTag === 'Suspense' || prunelleTag === 'Catch') {
+    const prunelleTags: PrunelleTagEmitter = {
+      use,
+      compileSubExpression: env.compileSubExpression,
+      compileChildren: (children, slotMarkers, inFragment) => compileChildrenListToStringExpr(env, children, slotMarkers, inFragment),
+      compileJsx: n => compileJsxToStringExpr(env, n),
+      compileComponentRaw: (n, t) => compileComponentRaw(env, n, t),
+      markersAt,
+      directAwaitNodes,
+      jsxNodes,
+    }
+    ;(prunelleTag === 'Suspense' ? emitSuspense : emitCatch)(prunelleTags, node, tag, propEntries, parts, onRaw)
+    return
+  }
+
+  const islandInfo = islands?.get(tag)
+  if (islandInfo === undefined && islands !== undefined && hydrateExpr !== undefined)
+    throw hydrateMistake(tag, env.filename, true)
+
+  const childrenHaveAwait = hasChildren && childNodes.some(c => directAwaitNodes.has(c))
+  const childMarkers = islandInfo === undefined && markersAt(node.start)
+  const onlyComp = onRaw !== undefined && islandInfo === undefined && meaningfulChildren.length === 1 && meaningfulChildren[0]!.type === 'JSXElement' && isComponentTag(jsxTagName(meaningfulChildren[0]!.openingElement.name)) ? meaningfulChildren[0]! : undefined
+  const childExpr = onlyComp !== undefined
+    ? compileComponentRaw(env, onlyComp, jsxTagName(onlyComp.openingElement.name))
+    : hasChildren ? compileChildrenListToStringExpr(env, childNodes, childMarkers, childMarkers && (meaningfulChildren.length > 1 || isSingleLoopChild(meaningfulChildren, jsxNodes))) : '""'
+
+  if (islandInfo !== undefined) {
+    const target = onRaw !== undefined ? new StringParts() : parts
+    emitIsland({ use, nextId, markersAt }, { island: islandInfo, tag, call, start: node.start, propEntries, allStaticProps, staticPropsObj, hydrateExpr, staticHydrate, hasChildren, childExpr, childrenHaveAwait }, target)
+    if (onRaw !== undefined)
+      onRaw(`${use('raw')}(${target.toExpr()})`)
+    return
+  }
+
+  const emitOut = (expr: string): void => {
+    if (onRaw !== undefined)
+      onRaw(expr)
+    else
+      parts.pushExpr(`${use('ssrChild')}(${expr})`)
+  }
+  const wrappedChild = onlyComp !== undefined ? childExpr : `${use('raw')}(${childExpr})`
+  const childrenHaveDynamic = hasChildren && childNodes.some(c => env.dynamicChildNodes.has(c))
+
+  // Lazy memoized getter for non-async dynamic/component children so Providers & context components run before their children!
+  if (childrenHaveDynamic && !childrenHaveAwait) {
+    const cVar = `_c${nextId()}`
+    const propsWithGetter = [...propEntries, `get children() { return ${cVar} === undefined ? (${cVar} = ${wrappedChild}) : ${cVar} }`].join(', ')
+    emitOut(`${call}((() => { let ${cVar}; return { ${propsWithGetter} }; })())`)
+    return
+  }
+
+  if (hasChildren)
+    propEntries.push(`children: ${wrappedChild}`)
+
+  const propsObj = propEntries.length > 0 ? `{ ${propEntries.join(', ')} }` : '{}'
+  emitOut(`${call}(${propsObj})`)
+}

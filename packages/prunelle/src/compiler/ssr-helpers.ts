@@ -426,41 +426,172 @@ function emitSsrSpreadAttrs(
   return { textareaValue: undefined, nextSelectValue: undefined }
 }
 
+type OptionValue = { staticValue?: string | undefined, expr?: string | undefined }
+type ElementAttr = Extract<JSXAttributeItem, { type: 'JSXAttribute' }>
+
+// What one pass over an element's attributes collects besides the static markup it pushes.
+interface ElementAttrState {
+  innerHtmlExpr: string | undefined
+  textareaValue: SsrElementAttrsResult['textareaValue']
+  nextSelectValue: SelectValueBinding | undefined
+  optionValue: OptionValue | undefined
+  optionHasExplicitSelected: boolean
+  spreadEntries: string[]
+}
+
+function readInnerHtml(ctx: SsrElementAttrsContext, attr: ElementAttr, state: ElementAttrState): void {
+  if (attr.value?.type === 'Literal') {
+    state.innerHtmlExpr = JSON.stringify(String(attr.value.value))
+  }
+  else if (attr.value?.type === 'JSXExpressionContainer' && attr.value.expression.type !== 'JSXEmptyExpression') {
+    const lit = staticLiteralOrTemplate(attr.value.expression)
+    if (lit.ok)
+      state.innerHtmlExpr = lit.value === null || lit.value === false ? '""' : JSON.stringify(String(lit.value))
+    else
+      state.innerHtmlExpr = `${ctx.use('ssrRaw')}(${ctx.compileSubExpression(attr.value.expression)})`
+  }
+}
+
+function readTextareaValue(ctx: SsrElementAttrsContext, attr: ElementAttr, state: ElementAttrState): void {
+  if (attr.value?.type === 'Literal') {
+    state.textareaValue = { staticText: String(attr.value.value) }
+  }
+  else if (attr.value?.type === 'JSXExpressionContainer' && attr.value.expression.type !== 'JSXEmptyExpression') {
+    const lit = staticLiteralOrTemplate(attr.value.expression)
+    if (lit.ok)
+      state.textareaValue = { staticText: lit.value === null || typeof lit.value === 'boolean' ? '' : String(lit.value) }
+    else
+      state.textareaValue = { expr: ctx.compileSubExpression(attr.value.expression) }
+  }
+}
+
+function readSelectValue(ctx: SsrElementAttrsContext, attr: ElementAttr, selectIsMultiple: boolean, state: ElementAttrState): void {
+  if (attr.value?.type === 'Literal') {
+    state.nextSelectValue = { staticValue: String(attr.value.value), multiple: selectIsMultiple }
+  }
+  else if (attr.value?.type === 'JSXExpressionContainer' && attr.value.expression.type !== 'JSXEmptyExpression') {
+    const lit = staticLiteralOrTemplate(attr.value.expression)
+    if (lit.ok) {
+      if (lit.value !== null && typeof lit.value !== 'boolean')
+        state.nextSelectValue = { staticValue: String(lit.value), multiple: selectIsMultiple }
+    }
+    else {
+      const svVar = `_sv${ctx.nextId()}`
+      ctx.flushParts()
+      ctx.pushStmt(`const ${svVar} = ${ctx.compileSubExpression(attr.value.expression)};`)
+      state.nextSelectValue = { expr: svVar, multiple: selectIsMultiple }
+    }
+  }
+}
+
+// An attribute of an element with a spread: it becomes an entry of the props object the spread helper renders.
+function collectSpreadEntry(ctx: SsrElementAttrsContext, attr: ElementAttr, name: string, isOption: boolean, state: ElementAttrState): void {
+  const { activeSelectValue, flushParts, pushStmt, nextId, compileSubExpression } = ctx
+  const propKey = /^[A-Za-z_$][\w$]*$/.test(name) ? name : JSON.stringify(name)
+  if (attr.value === null) {
+    state.spreadEntries.push(`${propKey}: true`)
+  }
+  else if (attr.value.type === 'Literal') {
+    if (isOption && name === 'value')
+      state.optionValue = { staticValue: String(attr.value.value) }
+    state.spreadEntries.push(`${propKey}: ${JSON.stringify(attr.value.value)}`)
+  }
+  else if (attr.value.type === 'JSXExpressionContainer' && attr.value.expression.type !== 'JSXEmptyExpression') {
+    const exprCode = compileSubExpression(attr.value.expression)
+    if (isOption && name === 'value' && activeSelectValue !== undefined) {
+      if (isSimpleValueExpr(attr.value.expression)) {
+        state.optionValue = { expr: exprCode }
+        state.spreadEntries.push(`${propKey}: ${exprCode}`)
+      }
+      else {
+        const ovVar = `_ov${nextId()}`
+        flushParts()
+        pushStmt(`const ${ovVar} = ${exprCode};`)
+        state.optionValue = { expr: ovVar }
+        state.spreadEntries.push(`${propKey}: ${ovVar}`)
+      }
+    }
+    else {
+      state.spreadEntries.push(`${propKey}: ${exprCode}`)
+    }
+  }
+}
+
+function emitPlainAttr(ctx: SsrElementAttrsContext, attr: ElementAttr, name: string, isOption: boolean, state: ElementAttrState): void {
+  const { tag, parts } = ctx
+  if (attr.value === null) {
+    parts.pushStatic(isStringBoolAttr(name) ? ` ${name}="true"` : ` ${name}`)
+  }
+  else if (attr.value.type === 'Literal') {
+    if (isOption && name === 'value')
+      state.optionValue = { staticValue: String(attr.value.value) }
+    parts.pushStatic(formatStaticAttrValue(name, String(attr.value.value), tag))
+  }
+  else if (attr.value.type === 'JSXExpressionContainer' && attr.value.expression.type !== 'JSXEmptyExpression') {
+    const opt = emitSsrExprAttr(ctx, name, attr.value.expression, isOption)
+    if (opt !== undefined)
+      state.optionValue = opt
+  }
+}
+
+// An `<option>` inside a `<select value>` is marked selected from its value, or from its text when it has none.
+function emitOptionSelected(ctx: SsrElementAttrsContext, selectValue: SelectValueBinding, optionValue: OptionValue | undefined): void {
+  const { node, parts, compileSubExpression } = ctx
+  let value = optionValue
+  if (value === undefined) {
+    const textVal = staticOptionText(node.children)
+    if (textVal !== undefined) {
+      value = { staticValue: textVal }
+    }
+    else {
+      const meaningful = filterMeaningfulChildren(node.children)
+      if (
+        meaningful.length === 1
+        && meaningful[0]!.type === 'JSXExpressionContainer'
+        && meaningful[0]!.expression.type !== 'JSXEmptyExpression'
+        && isSimpleValueExpr(meaningful[0]!.expression)
+      ) {
+        value = { expr: compileSubExpression(meaningful[0]!.expression) }
+      }
+    }
+  }
+  if (value !== undefined) {
+    const sel = formatOptionSelectedExpr(selectValue, value)
+    if (sel.staticSelected === true)
+      parts.pushStatic(' selected')
+    else if (sel.expr !== undefined)
+      parts.pushExpr(sel.expr)
+  }
+}
+
 /** Emits an HTML/SVG element's SSR opening attributes, handling spreads, `<textarea value>`, and `<select value>`/`<option>`. */
 export function emitSsrElementAttrs(ctx: SsrElementAttrsContext): SsrElementAttrsResult {
-  const { node, tag, parts, activeSelectValue, flushParts, pushStmt, nextId, use, compileSubExpression } = ctx
+  const { node, tag, activeSelectValue, compileSubExpression } = ctx
   const attrs = node.openingElement.attributes
   const hasSpread = attrs.some(a => a.type === 'JSXSpreadAttribute')
   const isTextarea = tag === 'textarea'
   const isSelect = tag === 'select'
   const isOption = tag === 'option'
-  let innerHtmlExpr: string | undefined
-  let textareaValue: { staticText?: string | undefined, expr?: string | undefined } | undefined
-  let nextSelectValue: SelectValueBinding | undefined
-  let optionValue: { staticValue?: string | undefined, expr?: string | undefined } | undefined
-  let optionHasExplicitSelected = false
   const selectIsMultiple = isSelect && attrs.some(a => a.type === 'JSXAttribute' && jsxTagName(a.name) === 'multiple')
-  const spreadEntries: string[] = []
+  const state: ElementAttrState = {
+    innerHtmlExpr: undefined,
+    textareaValue: undefined,
+    nextSelectValue: undefined,
+    optionValue: undefined,
+    optionHasExplicitSelected: false,
+    spreadEntries: [],
+  }
 
   for (const attr of attrs) {
     if (attr.type === 'JSXSpreadAttribute') {
-      spreadEntries.push(`...(${compileSubExpression(attr.argument)})`)
+      state.spreadEntries.push(`...(${compileSubExpression(attr.argument)})`)
       continue
     }
     const rawName = jsxTagName(attr.name)
     if (rawName === 'key' || rawName === 'ref' || rawName === '$hydrate' || EVENT_ATTR.test(rawName))
       continue
     if (rawName === 'innerHTML') {
-      if (attr.value?.type === 'Literal') {
-        innerHtmlExpr = JSON.stringify(String(attr.value.value))
-      }
-      else if (attr.value?.type === 'JSXExpressionContainer' && attr.value.expression.type !== 'JSXEmptyExpression') {
-        const lit = staticLiteralOrTemplate(attr.value.expression)
-        if (lit.ok)
-          innerHtmlExpr = lit.value === null || lit.value === false ? '""' : JSON.stringify(String(lit.value))
-        else
-          innerHtmlExpr = `${use('ssrRaw')}(${compileSubExpression(attr.value.expression)})`
-      }
+      readInnerHtml(ctx, attr, state)
       continue
     }
 
@@ -469,118 +600,29 @@ export function emitSsrElementAttrs(ctx: SsrElementAttrsContext): SsrElementAttr
       continue
 
     if (!hasSpread && isTextarea && name === 'value') {
-      if (attr.value?.type === 'Literal') {
-        textareaValue = { staticText: String(attr.value.value) }
-      }
-      else if (attr.value?.type === 'JSXExpressionContainer' && attr.value.expression.type !== 'JSXEmptyExpression') {
-        const lit = staticLiteralOrTemplate(attr.value.expression)
-        if (lit.ok)
-          textareaValue = { staticText: lit.value === null || typeof lit.value === 'boolean' ? '' : String(lit.value) }
-        else
-          textareaValue = { expr: compileSubExpression(attr.value.expression) }
-      }
+      readTextareaValue(ctx, attr, state)
       continue
     }
 
     if (!hasSpread && isSelect && name === 'value') {
-      if (attr.value?.type === 'Literal') {
-        nextSelectValue = { staticValue: String(attr.value.value), multiple: selectIsMultiple }
-      }
-      else if (attr.value?.type === 'JSXExpressionContainer' && attr.value.expression.type !== 'JSXEmptyExpression') {
-        const lit = staticLiteralOrTemplate(attr.value.expression)
-        if (lit.ok) {
-          if (lit.value !== null && typeof lit.value !== 'boolean')
-            nextSelectValue = { staticValue: String(lit.value), multiple: selectIsMultiple }
-        }
-        else {
-          const svVar = `_sv${nextId()}`
-          flushParts()
-          pushStmt(`const ${svVar} = ${compileSubExpression(attr.value.expression)};`)
-          nextSelectValue = { expr: svVar, multiple: selectIsMultiple }
-        }
-      }
+      readSelectValue(ctx, attr, selectIsMultiple, state)
       continue
     }
 
     if (isOption && name === 'selected')
-      optionHasExplicitSelected = true
+      state.optionHasExplicitSelected = true
 
-    if (hasSpread) {
-      const propKey = /^[A-Za-z_$][\w$]*$/.test(name) ? name : JSON.stringify(name)
-      if (attr.value === null) {
-        spreadEntries.push(`${propKey}: true`)
-      }
-      else if (attr.value.type === 'Literal') {
-        if (isOption && name === 'value')
-          optionValue = { staticValue: String(attr.value.value) }
-        spreadEntries.push(`${propKey}: ${JSON.stringify(attr.value.value)}`)
-      }
-      else if (attr.value.type === 'JSXExpressionContainer' && attr.value.expression.type !== 'JSXEmptyExpression') {
-        const exprCode = compileSubExpression(attr.value.expression)
-        if (isOption && name === 'value' && activeSelectValue !== undefined) {
-          if (isSimpleValueExpr(attr.value.expression)) {
-            optionValue = { expr: exprCode }
-            spreadEntries.push(`${propKey}: ${exprCode}`)
-          }
-          else {
-            const ovVar = `_ov${nextId()}`
-            flushParts()
-            pushStmt(`const ${ovVar} = ${exprCode};`)
-            optionValue = { expr: ovVar }
-            spreadEntries.push(`${propKey}: ${ovVar}`)
-          }
-        }
-        else {
-          spreadEntries.push(`${propKey}: ${exprCode}`)
-        }
-      }
-      continue
-    }
-
-    if (attr.value === null) {
-      parts.pushStatic(isStringBoolAttr(name) ? ` ${name}="true"` : ` ${name}`)
-    }
-    else if (attr.value.type === 'Literal') {
-      if (isOption && name === 'value')
-        optionValue = { staticValue: String(attr.value.value) }
-      parts.pushStatic(formatStaticAttrValue(name, String(attr.value.value), tag))
-    }
-    else if (attr.value.type === 'JSXExpressionContainer' && attr.value.expression.type !== 'JSXEmptyExpression') {
-      const opt = emitSsrExprAttr(ctx, name, attr.value.expression, isOption)
-      if (opt !== undefined)
-        optionValue = opt
-    }
+    if (hasSpread)
+      collectSpreadEntry(ctx, attr, name, isOption, state)
+    else
+      emitPlainAttr(ctx, attr, name, isOption, state)
   }
 
   if (hasSpread)
-    ({ textareaValue, nextSelectValue } = emitSsrSpreadAttrs(ctx, attrs, spreadEntries, selectIsMultiple))
+    ({ textareaValue: state.textareaValue, nextSelectValue: state.nextSelectValue } = emitSsrSpreadAttrs(ctx, attrs, state.spreadEntries, selectIsMultiple))
 
-  if (isOption && activeSelectValue !== undefined && !optionHasExplicitSelected) {
-    if (optionValue === undefined) {
-      const textVal = staticOptionText(node.children)
-      if (textVal !== undefined) {
-        optionValue = { staticValue: textVal }
-      }
-      else {
-        const meaningful = filterMeaningfulChildren(node.children)
-        if (
-          meaningful.length === 1
-          && meaningful[0]!.type === 'JSXExpressionContainer'
-          && meaningful[0]!.expression.type !== 'JSXEmptyExpression'
-          && isSimpleValueExpr(meaningful[0]!.expression)
-        ) {
-          optionValue = { expr: compileSubExpression(meaningful[0]!.expression) }
-        }
-      }
-    }
-    if (optionValue !== undefined) {
-      const sel = formatOptionSelectedExpr(activeSelectValue, optionValue)
-      if (sel.staticSelected === true)
-        parts.pushStatic(' selected')
-      else if (sel.expr !== undefined)
-        parts.pushExpr(sel.expr)
-    }
-  }
+  if (isOption && activeSelectValue !== undefined && !state.optionHasExplicitSelected)
+    emitOptionSelected(ctx, activeSelectValue, state.optionValue)
 
-  return { innerHtmlExpr, textareaValue, nextSelectValue }
+  return { innerHtmlExpr: state.innerHtmlExpr, textareaValue: state.textareaValue, nextSelectValue: state.nextSelectValue }
 }
