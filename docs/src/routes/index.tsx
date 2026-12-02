@@ -45,13 +45,13 @@ const HIGHLIGHTS = [
 
 // bench:start
 const BENCH = [
-  { name: 'prunelle', products: '3.7 KB', table: '7.6 KB', ssr: '5,615', rows: '229.9 ms', build: '133 ms' },
-  { name: 'kay v1', products: '10.0 KB', table: '12.1 KB', ssr: '3,696', rows: '231.5 ms', build: '523 ms' },
-  { name: 'Solid', products: '7.4 KB', table: '7.4 KB', ssr: '1,695', rows: '225.6 ms', build: '195 ms' },
-  { name: 'Svelte', products: '20.0 KB', table: '20.0 KB', ssr: '3,830', rows: '231.6 ms', build: '117 ms' },
-  { name: 'Astro', products: '7.8 KB', table: '8.7 KB', ssr: '1,799', rows: '217.1 ms', build: '745 ms' },
-  { name: 'Next.js', products: '112.5 KB', table: '113.4 KB', ssr: 'not measured', rows: '347.0 ms', build: '2,659 ms' },
-  { name: 'Nuxt', products: '68.7 KB', table: '64.9 KB', ssr: '543', rows: '243.7 ms', build: '1,953 ms' },
+  { name: 'prunelle', products: '3.8 KB', table: '7.7 KB', ssr: '6,586', rows: '231.9 ms', build: '105 ms' },
+  { name: 'kay v1', products: '10.0 KB', table: '12.1 KB', ssr: '3,773', rows: '234.8 ms', build: '442 ms' },
+  { name: 'Solid', products: '7.4 KB', table: '7.4 KB', ssr: '1,697', rows: '228.3 ms', build: '142 ms' },
+  { name: 'Svelte', products: '20.0 KB', table: '20.0 KB', ssr: '3,827', rows: '233.4 ms', build: '90.4 ms' },
+  { name: 'Astro', products: '7.8 KB', table: '8.7 KB', ssr: '1,896', rows: '219.8 ms', build: '655 ms' },
+  { name: 'Next.js', products: '112.5 KB', table: '113.4 KB', ssr: 'not measured', rows: '350.2 ms', build: '2,145 ms' },
+  { name: 'Nuxt', products: '68.7 KB', table: '64.9 KB', ssr: '578', rows: '246.5 ms', build: '1,956 ms' },
 ]
 // bench:end
 

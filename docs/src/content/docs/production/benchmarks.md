@@ -10,18 +10,18 @@ The framework comparison below comes from one harness, `bun run bench:compare`, 
 ## Framework comparison
 
 <!-- bench:start -->
-Measured on 2026-12-01 (AMD Ryzen 5 7600 6-Core Processor, Bun 1.4.5, headless Chromium 156.0.8078.4, median of 3) by `bun run bench:compare`: every app renders the same markup from the same data, built and measured by one harness on one machine. prunelle 0.8.0, kay 1.112.2, solid-js 1.9.17, svelte 5.57.1, astro 7.3.8, next 16.4.6, nuxt 4.6.2.
+Measured on 2026-12-02 (AMD Ryzen 5 7600 6-Core Processor, Bun 1.4.5, headless Chromium 156.0.8078.4, median of 3) by `bun run bench:compare`: every app renders the same markup from the same data, built and measured by one harness on one machine. prunelle 0.8.0, kay 1.112.2, solid-js 1.9.17, svelte 5.57.1, astro 7.3.8, next 16.4.6, nuxt 4.6.2.
 
 | Metric | prunelle | kay v1 | Solid | Svelte | Astro | Next.js | Nuxt |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Clean build | 133 ms | 523 ms (593 ms with `kay check`) | 195 ms | **117 ms** | 745 ms | 2,659 ms | 1,953 ms |
-| Build output (raw) | 342.3 KB | 201.1 KB | **20.8 KB** | 59.4 KB | 480.0 KB | 1044.3 KB | 2295.6 KB |
-| Products page JS sent | **3.7 KB** | 10.0 KB | 7.4 KB | 20.0 KB | 7.8 KB | 112.5 KB | 68.7 KB |
-| Table page JS sent | 7.6 KB | 12.1 KB | **7.4 KB** | 20.0 KB | 8.7 KB | 113.4 KB | 64.9 KB |
-| Products page renders/s | **5,615** | 3,696 | 1,695 | 3,830 | 1,799 | not measured | 543 |
-| Table: create 10,000 rows | 229.9 ms | 231.5 ms | 225.6 ms | 231.6 ms | **217.1 ms** | 347.0 ms | 243.7 ms |
-| Table: replace 1,000 rows | **23.7 ms** | 24.2 ms | 23.9 ms | 24.6 ms | 24.6 ms | 28.2 ms | 25.7 ms |
-| Table: select row | **0.10 ms** | 0.30 ms | 0.30 ms | 1.0 ms | 0.30 ms | 1.2 ms | 0.70 ms |
+| Clean build | 105 ms | 442 ms (485 ms with `kay check`) | 142 ms | **90.4 ms** | 655 ms | 2,145 ms | 1,956 ms |
+| Build output (raw) | 373.0 KB | 201.1 KB | **20.8 KB** | 59.4 KB | 479.1 KB | 1044.0 KB | 2295.6 KB |
+| Products page JS sent | **3.8 KB** | 10.0 KB | 7.4 KB | 20.0 KB | 7.8 KB | 112.5 KB | 68.7 KB |
+| Table page JS sent | 7.7 KB | 12.1 KB | **7.4 KB** | 20.0 KB | 8.7 KB | 113.4 KB | 64.9 KB |
+| Products page renders/s | **6,586** | 3,773 | 1,697 | 3,827 | 1,896 | not measured | 578 |
+| Table: create 10,000 rows | 231.9 ms | 234.8 ms | 228.3 ms | 233.4 ms | **219.8 ms** | 350.2 ms | 246.5 ms |
+| Table: replace 1,000 rows | **23.9 ms** | 24.5 ms | **23.9 ms** | 24.7 ms | 24.9 ms | 28.6 ms | 26.1 ms |
+| Table: select row | **0.10 ms** | 0.20 ms | 0.30 ms | 0.85 ms | 0.30 ms | 1.2 ms | 0.70 ms |
 <!-- bench:end -->
 
 JS sent is the page's script responses as they crossed the network, the encoding the server chose included. The full output of the run, with the Chromium timings of both pages, is `bench-compare/results.md`, and the raw figures `bench-compare/results.json`.
