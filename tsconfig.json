@@ -65,6 +65,7 @@
     "packages/*/src",
     "packages/*/tests",
     "bench-app",
+    "bench-probes",
     "bench-compare/*.ts",
     "bench-compare/shared/*.ts",
     "scripts",

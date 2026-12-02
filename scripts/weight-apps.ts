@@ -49,6 +49,7 @@ export const APPS: WeightApp[] = [
   withPlugin('pwa', () => pwa()),
   withPlugin('search',() => search()),
   withPlugin('tailwind', () => tailwind({ css: 'src/app.css', bunPlugin: noTailwind })),
+  { name: 'bench-probes', dir: 'bench-probes' },
   { name: 'examples/noticeboard', dir: 'examples/noticeboard' },
   { name: 'examples/showcase', dir: 'examples/showcase' },
   { name: 'docs', dir: 'docs' },
