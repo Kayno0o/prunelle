@@ -1,8 +1,10 @@
 // prunelle/test browser tests: the built app served on a loopback port of its own, its pages opened in Chromium with islands hydrated.
 
 import type { TestApp, TestAppOptions } from './index'
+import type { MountedApp } from './mount'
 import { existsSync } from 'node:fs'
 import { testApp } from './index'
+import { serveMount } from './mount'
 
 export interface BrowserTestOptions extends TestAppOptions {
   /** Chrome or Chromium executable; defaults to `BUN_CHROME_PATH`, Playwright's own, then the system's. */
@@ -36,10 +38,14 @@ export interface BrowserTest {
   /** `http://127.0.0.1:<port>`, a port the test owns. */
   readonly origin: string
   /** Opens `path` and resolves once the page has loaded and the islands that hydrate on load have hydrated; `reducedMotion` opens it for a visitor asking for less motion. */
-  open(path: string, options?: { reducedMotion?: boolean | undefined }): Promise<BrowserPage>
+  open(path: string, options?: OpenOptions): Promise<BrowserPage>
+  /** Opens the component `file` exports (its default export, or `export`) alone on an empty page with `props` (JSON values), built and hydrated as the app's pages are; the app is built once per component. */
+  mount(file: string, props?: Record<string, unknown>, options?: OpenOptions & { export?: string | undefined }): Promise<BrowserPage>
   /** Closes the browser and the server. */
   close(): Promise<void>
 }
+
+interface OpenOptions { reducedMotion?: boolean | undefined }
 
 const DEFAULT_TIMEOUT_MS = 10_000
 
@@ -164,36 +170,52 @@ export async function testBrowser(options: BrowserTestOptions): Promise<BrowserT
     await stop()
     throw error
   }
+  const mounts = new Map<string, Promise<MountedApp>>()
+  const openAt = async (at: string, path: string, openOptions: OpenOptions | undefined): Promise<BrowserPage> => {
+    const context = await browser.newContext(openOptions?.reducedMotion === true ? { reducedMotion: 'reduce' } : undefined)
+    try {
+      const page = await context.newPage()
+      const url = new URL(path, at).href
+      const wrapped = wrapPage(page, context, timeout)
+      // Not `networkidle`: a page that polls or streams never goes idle.
+      await page.goto(url, { waitUntil: 'load', timeout })
+      try {
+        await page.waitForFunction(ISLANDS_HYDRATED, undefined, { timeout })
+      }
+      catch (error) {
+        const seen = wrapped.errors.length > 0 ? `; the page reported: ${wrapped.errors.join('; ')}` : ''
+        throw new Error(`prunelle: the islands of ${url} did not hydrate within ${timeout} ms${seen}.`, { cause: error })
+      }
+      return wrapped
+    }
+    catch (error) {
+      await context.close().catch(() => undefined)
+      throw error
+    }
+  }
   return {
     app,
     origin,
-    async open(path, openOptions) {
-      const context = await browser.newContext(openOptions?.reducedMotion === true ? { reducedMotion: 'reduce' } : undefined)
-      try {
-        const page = await context.newPage()
-        const url = new URL(path, origin).href
-        const wrapped = wrapPage(page, context, timeout)
-        // Not `networkidle`: a page that polls or streams never goes idle.
-        await page.goto(url, { waitUntil: 'load', timeout })
-        try {
-          await page.waitForFunction(ISLANDS_HYDRATED, undefined, { timeout })
-        }
-        catch (error) {
-          const seen = wrapped.errors.length > 0 ? `; the page reported: ${wrapped.errors.join('; ')}` : ''
-          throw new Error(`prunelle: the islands of ${url} did not hydrate within ${timeout} ms${seen}.`, { cause: error })
-        }
-        return wrapped
+    open: async (path, openOptions) => openAt(origin, path, openOptions),
+    async mount(file, props = {}, mountOptions) {
+      const exportName = mountOptions?.export ?? 'default'
+      const key = `${file}#${exportName}`
+      let mounted = mounts.get(key)
+      if (mounted === undefined) {
+        mounted = serveMount(options, file, exportName)
+        mounts.set(key, mounted)
+        // A mount that failed to build is tried again by the next call rather than failing it too.
+        mounted.catch(() => mounts.delete(key))
       }
-      catch (error) {
-        await context.close().catch(() => undefined)
-        throw error
-      }
+      return openAt((await mounted).origin, `/?props=${encodeURIComponent(JSON.stringify(props))}`, mountOptions)
     },
     async close() {
       try {
         await browser.close()
       }
       finally {
+        const built = await Promise.allSettled(mounts.values())
+        await Promise.all(built.map(async result => result.status === 'fulfilled' ? result.value.close() : undefined))
         await stop()
       }
     },

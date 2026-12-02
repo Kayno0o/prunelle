@@ -66,6 +66,16 @@ beforeAll(async () => {
       )
     }
   `)
+  writeFileSync(join(dir, 'src/components/Stepper.tsx'), `
+    import { signal } from 'prunelle'
+    export function Stepper({ label, start }: { label: string, start: number }) {
+      const count = signal(start)
+      return <button id="stepper" type="button" onClick={() => count.value++}>{label} {count.value}</button>
+    }
+  `)
+  writeFileSync(join(dir, 'src/components/Badge.tsx'), `
+    export default function Badge({ text }: { text: string }) { return <strong id="badge">{text}</strong> }
+  `)
   writeFileSync(join(dir, 'src/routes/gallery.tsx'), `
     import { Gallery } from '../components/Gallery'
     export default function GalleryPage() { return <main><Gallery /></main> }
@@ -87,6 +97,24 @@ beforeAll(async () => {
 afterAll(async () => {
   await browser?.close()
   rmSync(dir, { recursive: true, force: true })
+})
+
+describe('browser.mount() puts one component on an empty page, hydrated as in production (#358)', () => {
+  it('mounts a named export with its props, and drives the island through the page API', async () => {
+    const page = await browser.mount('src/components/Stepper.tsx', { label: 'Apples', start: 5 }, { export: 'Stepper' })
+    expect(await page.text('#stepper')).toBe('Apples 5')
+    await page.click('#stepper')
+    await page.waitFor(() => document.getElementById('stepper')?.textContent === 'Apples 6')
+    expect(await page.evaluate(() => document.body.querySelectorAll('main, h1, #counter').length)).toBe(0)
+    expect(page.errors).toEqual([])
+  })
+
+  it('mounts a default export, and names a file or an export that does not exist', async () => {
+    const page = await browser.mount('src/components/Badge.tsx', { text: 'New' })
+    expect(await page.text('#badge')).toBe('New')
+    await expect(browser.mount('src/components/Missing.tsx')).rejects.toThrow('prunelle: browser.mount("src/components/Missing.tsx"): no such file: give the component\'s path from the app\'s root.')
+    await expect(browser.mount('src/components/Badge.tsx', {}, { export: 'not a name' })).rejects.toThrow('prunelle: browser.mount("src/components/Badge.tsx"): `export` must be the name of an export, got "not a name".')
+  })
 })
 
 describe('testBrowser (#3595)', () => {
