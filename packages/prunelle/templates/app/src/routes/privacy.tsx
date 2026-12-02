@@ -13,9 +13,10 @@ export default function Privacy() {
       <p>__APP_NAME__ is run by [to fill in: your name or your company's, as on the legal notice]. For any question about your data, write to [to fill in: a contact email].</p>
       <h2>What we collect and why</h2>
       <p>To create your account and sign you in: your email address and a hash of your password, never the password itself. This is needed to provide the service you sign up for (RGPD art. 6.1.b).</p>
+      <p>To keep the notes you write: their text, for the same reason.</p>
       <p>To keep you signed in and protect your account: a session cookie, which the site cannot work without and which therefore needs no consent, and for each session the name of your browser and a shortened IP address with its last part removed.</p>
       <h2>How long we keep it</h2>
-      <p>A session ends 30 days after your last visit, or when you sign out, and is then deleted. An account whose email address is not confirmed within 7 days is deleted. Your account is kept until you delete it from your dashboard.</p>
+      <p>A session ends 30 days after your last visit, or when you sign out, and is then deleted. An account whose email address is not confirmed within 7 days is deleted. Your account and your notes are kept until you delete the account from your dashboard.</p>
       <h2>Cookies</h2>
       <p>Every cookie this site sets is essential to it, so none waits for your consent:</p>
       <CookieTable />

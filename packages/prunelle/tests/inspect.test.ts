@@ -92,7 +92,7 @@ describe('#3610 prunelle inspect [dir] [--json]', () => {
       cpSync(join(TEMPLATES_DIR, 'app'), dir, { recursive: true })
       linkWorkspacePackages(dir)
 
-      const res = await prunelle(['inspect', dir, '--json'], process.cwd(), { AUTH_DB: ':memory:' })
+      const res = await prunelle(['inspect', dir, '--json'], process.cwd(), { DATABASE: ':memory:' })
       expect(res.code).toBe(0)
       expect(existsSync(join(dir, 'dist'))).toBe(false)
 
@@ -148,9 +148,16 @@ describe('#3610 prunelle inspect [dir] [--json]', () => {
           hydrate: 'load',
         },
       ])
-      expect(report.actions).toEqual([])
+      expect(report.actions).toEqual([
+        {
+          exportName: 'addNote',
+          file: 'src/actions/notes.ts',
+          middlewares: [],
+          url: expect.stringMatching(/^\/_pru\/action\/addnote-\w+$/),
+        },
+      ])
 
-      // Resolved order places `@prunellejs/auth` (`enforce: 'pre'`) before `@prunellejs/ui` even though `prunelle.config.ts` lists `ui` first.
+      // Resolved order places `@prunellejs/auth` and `@prunellejs/db` (`enforce: 'pre'`) before `@prunellejs/ui` even though `prunelle.config.ts` lists `ui` first.
       expect(report.plugins).toEqual([
         {
           name: '@prunellejs/auth',
@@ -158,6 +165,13 @@ describe('#3610 prunelle inspect [dir] [--json]', () => {
           providesLocals: ['user', 'session', 'org', 'orgMembership'],
           readsLocals: [],
           commands: [],
+        },
+        {
+          name: '@prunellejs/db',
+          enforce: 'pre',
+          providesLocals: [],
+          readsLocals: [],
+          commands: ['db'],
         },
         {
           name: '@prunellejs/ui',

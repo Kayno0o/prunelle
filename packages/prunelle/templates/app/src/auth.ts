@@ -4,8 +4,8 @@ import { mail } from './mail'
 
 // Set AUTH_SECRET (at least 32 bytes) in production — see .env.example.
 export const auth = createAuth({
-  // A relative path lands under the app's folder, out of dist/.
-  store: sqliteAuthStore(process.env.AUTH_DB || 'data/auth.sqlite'),
+  // The `store` of prunelle.config.ts, opened here too so a test or a script reaches the accounts.
+  store: sqliteAuthStore(process.env.DATABASE || 'data/app.db'),
   secret: process.env.AUTH_SECRET || undefined,
   defaultRedirect: '/dashboard',
   mailer: mail,

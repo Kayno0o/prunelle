@@ -353,7 +353,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
       expect(authTs).not.toContain('dev-secret-change-in-production')
       expect(authTs).not.toContain(':memory:')
       expect(authTs).toContain('AUTH_SECRET')
-      expect(authTs).toContain('auth.sqlite')
+      expect(authTs).toContain('app.db')
       expect(result.files).toContain('.env.example')
       const envExample = readFileSync(join(dir, '.env.example'), 'utf8')
       expect(envExample).toContain('AUTH_SECRET=')

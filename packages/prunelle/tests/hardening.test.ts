@@ -524,7 +524,7 @@ describe('Milestone 4: prunelle new scaffolder & prunelle check validator', () =
     expect(rss.status).toBe(200)
     expect(await rss.text()).toContain('<title>Welcome to my-blog</title>')
 
-    // 2. App template (@prunellejs/auth + @prunellejs/ui + guarded /dashboard)
+    // 2. App template (@prunellejs/auth + @prunellejs/db + @prunellejs/ui + guarded /dashboard)
     const appDir = join(dir, 'my-saas')
     scaffoldProject(appDir, { template: 'app' })
     linkWorkspacePackages(appDir)
@@ -548,7 +548,7 @@ describe('Milestone 4: prunelle new scaffolder & prunelle check validator', () =
     const dash = await saasApp.get('/dashboard')
     expect(dash.status).toBe(302)
     expect(dash.headers.get('location')).toBe('/login?next=%2Fdashboard')
-    expect(existsSync(join(appDir, 'data/auth.sqlite'))).toBe(true)
+    expect(existsSync(join(appDir, 'data/app.db'))).toBe(true)
   })
 })
 
