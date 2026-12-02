@@ -57,6 +57,14 @@ describe('parseStoreSpec', () => {
   })
 })
 
+it('creates the folder of a SQLite store that does not exist yet', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'prunelle-store-'))
+  dirs.push(dir)
+  const store = openSharedStore('data/app.db', dir)
+  opened.push(store)
+  expect(await store.hit('signin', 'ip:1', 1, 60_000)).toBe(0)
+})
+
 const backends: [string, () => string][] = [['SQLite', sqliteSpec]]
 if (postgresUrl !== '')
   backends.push(['Postgres', () => postgresUrl])

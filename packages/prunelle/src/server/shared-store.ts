@@ -1,7 +1,8 @@
 // The store every process of one app shares, named once by `store` in prunelle.config.ts: rate limits, and messages from one process to the others.
 
 import type { SQL } from 'bun'
-import { resolve } from 'node:path'
+import { mkdirSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
 import { serviceKey } from '../plugins/services'
 
 export interface SharedStore {
@@ -237,6 +238,8 @@ function messageChannel(sql: SQL, kind: Kind, prepare: () => Promise<void>): Pic
 
 export function openSharedStore(spec: string, root: string): SharedStore {
   const parsed = parseStoreSpec(spec, root)
+  if (parsed.kind === 'sqlite')
+    mkdirSync(dirname(parsed.file), { recursive: true })
   // Through `Bun.SQL`, not an import of it: an import loads Bun's SQL client in every server, a store or not (0.8 MiB).
   const sql = parsed.kind === 'sqlite' ? new Bun.SQL({ adapter: 'sqlite', filename: parsed.file }) : new Bun.SQL(parsed.url)
   let ready: Promise<void> | undefined
