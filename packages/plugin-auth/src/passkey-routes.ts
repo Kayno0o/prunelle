@@ -170,7 +170,7 @@ export function registerPasskeyRoutes<TUser extends AuthUser = AuthUser>(deps: P
     const pending = totp.readPendingCookie(ctx)
     if (!pending)
       return fail(ctx, 401, 'Two-factor session expired or invalid')
-    const locked = limits.refuseLockedSecondFactor(ctx, pending.userId)
+    const locked = await limits.refuseLockedSecondFactor(ctx, pending.userId)
     if (locked) {
       totp.clearPendingCookie(ctx)
       return locked
@@ -187,7 +187,7 @@ export function registerPasskeyRoutes<TUser extends AuthUser = AuthUser>(deps: P
       await passkeys.verifyAssertion(ctx, '2fa', input, pending.userId)
     }
     catch (err) {
-      const refused = limits.countFailedSecondFactor(ctx, pending.userId)
+      const refused = await limits.countFailedSecondFactor(ctx, pending.userId)
       if (refused)
         totp.clearPendingCookie(ctx)
       return refused ?? respondPasskeyErr(ctx, err)

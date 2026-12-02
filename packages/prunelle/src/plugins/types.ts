@@ -149,8 +149,8 @@ export interface ServerPluginAPI {
   use(middleware: Middleware, options?: MiddlewareOptions): void
   /** Register a custom HTTP route (e.g. GET /sitemap.xml, POST /auth/callback). */
   route(method: string, path: string, handler: (ctx: RequestContext) => Response | Promise<Response>, options?: PluginRouteOptions): void
-  /** A limiter counting in this server's store, for limits a route option cannot express (per account, per email): `hit(key)` returns 0, or the seconds to wait, and `peek(key)` answers the same without counting. */
-  rateLimiter(limit: Pick<RateLimit, 'max' | 'windowMs'>): RateLimiter
+  /** A limiter counting in this server's store, for limits a route option cannot express (per account, per email): `await hit(key)` returns 0, or the seconds to wait, and `peek(key)` answers the same without counting. With a shared `store`, every process counts one window per `name` (default: the plugin's name and the call's order). */
+  rateLimiter(limit: Pick<RateLimit, 'max' | 'windowMs'>, name?: string): RateLimiter
   /** Rewrite an incoming pathname before route matching (e.g. strip /fr locale prefix). */
   rewrite(fn: (pathname: string, ctx: RequestContext) => string | undefined): void
   /** Register a server-scoped service for other plugins or render-time helpers (isolated per server instance). */
@@ -290,6 +290,8 @@ export interface ServerRuntimeConfig {
   compress?: boolean | undefined
   /** Bounded in-memory cache for routes exporting `export const cache = ...` (default: 500 entries / 32 MiB; set `false` to disable). */
   routeCache?: RouteCacheOptions | false | undefined
+  /** The store every process of the app shares, for rate limits, live messages and cache invalidation: a SQLite file (`'data/app.db'`, resolved against the app root) or a `postgres://` URL. Unset, each process keeps them in its own memory. */
+  store?: string | undefined
   /** Health check function or named check map evaluated on `GET ${assetPrefix}/health`. */
   healthCheck?: HealthCheckConfig | undefined
   onError?: ((info: ServerErrorInfo) => void) | undefined

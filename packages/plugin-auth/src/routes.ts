@@ -128,7 +128,7 @@ async function signUpPendingVerification<TUser extends AuthUser>(
     console.error(`[prunelle/auth] refusing to mail a verification link for host ${ctx.url.host}: set the auth \`site\` option to the public origin`)
     return fail(ctx, 500, 'Verification links are not configured')
   }
-  const limited = limits.limitMail(ctx, email)
+  const limited = await limits.limitMail(ctx, email)
   if (limited)
     return limited
 
@@ -292,14 +292,14 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
     if (isPasswordTooLong(password, maxPasswordLength))
       return respondAuthError(ctx, 400, messages['signin.password-too-long'])
 
-    const locked = limits.refuseLockedAccount(ctx, email)
+    const locked = await limits.refuseLockedAccount(ctx, email)
     if (locked)
       return locked
 
     const userRecord = email ? await sessions.observeAsync(store.getUserByEmail(email)) : undefined
     const valid = await verifyPassword(password, userRecord?.passwordHash)
     if (!userRecord || !valid) {
-      limits.countFailedSignin(email)
+      await limits.countFailedSignin(email)
       return respondAuthError(ctx, 401, messages['signin.invalid-credentials'])
     }
 
@@ -336,7 +336,7 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
       console.error(`[prunelle/auth] refusing to mail a sign-in link for host ${ctx.url.host}: set the auth \`site\` option to the public origin`)
       return fail(ctx, 500, 'Sign-in links are not configured')
     }
-    const limited = limits.limitMail(ctx, email)
+    const limited = await limits.limitMail(ctx, email)
     if (limited)
       return limited
     await sendMagicLink(email, linkOrigin, body.redirect ?? body.next)

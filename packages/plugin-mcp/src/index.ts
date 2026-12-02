@@ -455,12 +455,12 @@ function createAuthorizer(
       return new Response('Not Found', { status: 404 })
 
     const key = rateLimitKey(failedAuthLimit, ctx)
-    const retryAfter = failures.peek(key)
+    const retryAfter = await failures.peek(key)
     if (retryAfter > 0)
       return mcpTooManyRequests(retryAfter)
     const provided = extractBearerToken(ctx.request)
     if (provided === undefined || !safeEqual(provided, configured)) {
-      failures.hit(key)
+      await failures.hit(key)
       return Response.json(
         { error: 'Unauthorized' },
         { status: 401, headers: { 'www-authenticate': 'Bearer' } },
@@ -523,7 +523,7 @@ export function mcp(options: McpOptions): PrunellePlugin {
       }
 
       const failedAuthLimit: RateLimit<RequestContext> = { max: FAILED_AUTH_MAX, windowMs: FAILED_AUTH_WINDOW_MS }
-      const failures = api.rateLimiter(failedAuthLimit)
+      const failures = api.rateLimiter(failedAuthLimit, 'failed-auth')
       const authorize = createAuthorizer(options.token, readTokenFile, failedAuthLimit, failures)
       const rpc = createRpcDispatcher({
         serverName,
@@ -535,16 +535,16 @@ export function mcp(options: McpOptions): PrunellePlugin {
         listedResources,
         formatResult: options.formatResult,
         mapError: options.mapError,
-        limiterFor: limit => api.rateLimiter(limit),
+        limiterFor: (limit, name) => api.rateLimiter(limit, name),
       })
 
       const serverRateLimit = rateLimit !== undefined ? { ...rateLimit } : undefined
-      const postLimiter = serverRateLimit !== undefined ? api.rateLimiter(serverRateLimit) : undefined
+      const postLimiter = serverRateLimit !== undefined ? api.rateLimiter(serverRateLimit, 'post') : undefined
       const consumePostTokens = postLimiter !== undefined && serverRateLimit !== undefined
-        ? (ctx: RequestContext, count: number): Response | undefined => {
+        ? async (ctx: RequestContext, count: number): Promise<Response | undefined> => {
             const key = rateLimitKey(serverRateLimit, ctx)
             for (let i = 0; i < count; i++) {
-              const retryAfter = postLimiter.hit(key)
+              const retryAfter = await postLimiter.hit(key)
               if (retryAfter > 0)
                 return mcpTooManyRequests(retryAfter)
             }
@@ -553,7 +553,7 @@ export function mcp(options: McpOptions): PrunellePlugin {
         : undefined
 
       api.route('POST', endpoint, async (ctx) => {
-        const limited = consumePostTokens?.(ctx, 1)
+        const limited = await consumePostTokens?.(ctx, 1)
         if (limited !== undefined)
           return limited
         const originDenied = checkOrigin(ctx)

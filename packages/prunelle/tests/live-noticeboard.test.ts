@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { RequestContext } from 'prunelle/server'
@@ -91,6 +91,53 @@ describe('@prunellejs/live + full-stack examples/noticeboard (auth + mail + live
     // The buffer holds 3 events, so id 1 is gone: nothing can be replayed from it.
     expect(await open('1')).not.toContain('id: ')
     expect(await open(undefined)).not.toContain('id: ')
+  })
+
+  it('hands a message published on one process to the streams of every other sharing its store, and keeps coalesced presence to each process (#338)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'prunelle-live-store-'))
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <main>home</main> }\n')
+    const options = { path: '/live', authorize: () => true, member: () => 'someone', replay: 5 }
+    const roomsOne = createRooms<{ n: number }, string>(options)
+    const roomsTwo = createRooms<{ n: number }, string>(options)
+    const store = join(dir, 'shared.db')
+    const one = await testApp({ root: dir, plugins: [roomsOne], store })
+    const two = await testApp({ root: dir, prebuilt: true, plugins: [roomsTwo], store })
+    const decoder = new TextDecoder()
+    const onOne: string[] = []
+    const onTwo: string[] = []
+    const elsewhere: string[] = []
+    try {
+      roomsOne.join('r', { id: '1', member: 'ann', send: c => onOne.push(decoder.decode(c)), close: () => {} })
+      roomsTwo.join('r', { id: '2', member: 'bob', send: c => onTwo.push(decoder.decode(c)), close: () => {} })
+      roomsTwo.join('only-on-two', { id: '3', member: 'eve', send: c => elsewhere.push(decoder.decode(c)), close: () => {} })
+      // Each process starts reading the store a tick after its server starts.
+      await Bun.sleep(50)
+      roomsOne.publish('r', { n: 1 }, 'tick', '1')
+      roomsOne.publish('r', { n: 2 }, 'tick', '2')
+      roomsOne.publish('only-on-two', { n: 3 })
+      expect(onOne).toEqual(['id: 1\nevent: tick\ndata: {"n":1}\n\n', 'id: 2\nevent: tick\ndata: {"n":2}\n\n'])
+      while (elsewhere.length === 0)
+        await Bun.sleep(10)
+      expect(onTwo).toEqual(['id: 1\nevent: tick\ndata: {"n":1}\n\n', 'id: 2\nevent: tick\ndata: {"n":2}\n\n'])
+      expect(elsewhere).toEqual(['data: {"n":3}\n\n'])
+      // The other process keeps what crossed for a client that reconnects to it.
+      const url = new URL('http://localhost/live')
+      const resumed = roomsTwo.stream({ request: new Request(url, { headers: { 'last-event-id': '1' } }), url, ip: '10.0.0.1' } as RequestContext, { room: 'r', member: 'bob', pingMs: 0 })
+      const reader = resumed.body!.getReader()
+      await reader.read()
+      expect(decoder.decode((await reader.read()).value)).toBe('id: 2\nevent: tick\ndata: {"n":2}\n\n')
+      await reader.cancel()
+      roomsOne.coalesce(room => ({ n: roomsOne.size(room) }))('r')
+      await Bun.sleep(450)
+      expect(onOne.at(-1)).toBe('data: {"n":1}\n\n')
+      expect(onTwo).toHaveLength(2)
+    }
+    finally {
+      await one.app.dispose?.()
+      await two.app.dispose?.()
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('builds and runs examples/noticeboard end-to-end across two live Chromium tabs (presence, dialog action, live toast, mail outbox, detail route & 404)', async () => {

@@ -63,7 +63,7 @@ export function LiveBoard() {
 
 ## What a reconnecting client receives
 
-Rooms live in the memory of one process: a restart, or another replica, starts with empty rooms, and a message published on one process never reaches clients connected to another. By default a client that was away misses what was published meanwhile.
+Rooms live in the memory of one process: a restart starts with empty rooms. With several processes, set [`store`](/docs/production/deploy-and-compile#several-processes-one-store) in `prunelle.config.ts` and `rooms.publish()` reaches the clients of every process; `members()`, `size()` and `coalesce()` still count the streams of their own process. By default a client that was away misses what was published meanwhile.
 
 Pass `replay: 50` to `createRooms()` and each room keeps its last 50 events published with an `id` (`rooms.publish(room, message, 'update', String(id))`). A client that reconnects with `Last-Event-ID` (a native `EventSource` reconnect sends it) or with a `?lastEventId=` query parameter (what `useLive` adds when it opens a new connection) first gets every kept event published after that id, in order, then the live stream. If that id is no longer kept, because more than `replay` events came since or the process restarted, nothing is replayed and the client carries on from now. Events published without an `id` are never kept, and the buffers hold at most 1000 rooms, the least recently published going first.
 

@@ -11,6 +11,7 @@ import { runWithAppContext } from '../plugins/context'
 import { enforceRequirements } from '../plugins/requires'
 import { normalizeConsentConfig, registerConsentRoute } from './consent'
 import { assertRateLimit, createRateLimitStore, hitFor, tooManyRequests } from './rate-limit'
+import { openSharedStore, SHARED_STORE } from './shared-store'
 import type { RequestPath } from './request-path'
 import type { RouteMatch } from './router'
 import { Router } from './router'
@@ -124,8 +125,11 @@ function createMiddlewareLookup(scopedMiddlewares: readonly ScopedMiddleware[]) 
 
 export async function createServerPluginHost(options: ServerPluginHostOptions) {
   const { plugins, config, manifest, appCtx, trustedOrigins, trustProxy } = options
+  const shared = config.store === undefined ? undefined : openSharedStore(config.store, options.root)
+  if (shared !== undefined)
+    appCtx.provide(SHARED_STORE, shared)
   // The counters of every limited route and action of this server, dropped with it.
-  const rateLimits = createRateLimitStore()
+  const rateLimits = createRateLimitStore({ shared })
   const scopedMiddlewares: ScopedMiddleware[] = []
   const healthChecks: HealthCheckEntry[] = []
   const shutdownHooks: { plugin: string, hook: () => void | Promise<void> }[] = []
@@ -164,9 +168,9 @@ export async function createServerPluginHost(options: ServerPluginHostOptions) {
     let limited = handler
     if (limit !== undefined) {
       assertRateLimit(limit, `${upperMethod} ${normPath} from "${pluginName}"`)
-      const limiter = rateLimits.limiter(limit)
-      limited = (ctx) => {
-        const retryAfter = hitFor(limiter, limit, ctx)
+      const limiter = rateLimits.limiter(limit, `route:${upperMethod} ${normPath}`)
+      limited = async (ctx) => {
+        const retryAfter = await hitFor(limiter, limit, ctx)
         return retryAfter > 0 ? tooManyRequests(retryAfter) : handler(ctx)
       }
     }
@@ -194,6 +198,7 @@ export async function createServerPluginHost(options: ServerPluginHostOptions) {
         console.error(`prunelle: the onShutdown hook of ${plugin} threw; the other hooks still run.`, error)
       }
     }
+    await shared?.close()
   }
 
   const {
@@ -218,6 +223,7 @@ export async function createServerPluginHost(options: ServerPluginHostOptions) {
       await runWithAppContext(appCtx, () => enforceRequirements(plugins, { root: options.root, site: options.site, consentCategories: consentConfig?.categories ?? [] }, production))
     }
     for (const plugin of plugins) {
+      let limiters = 0
       if (plugin.server !== undefined) {
         const pluginApi: ServerPluginAPI = {
           root: options.root,
@@ -233,9 +239,9 @@ export async function createServerPluginHost(options: ServerPluginHostOptions) {
             scopedMiddlewares.push({ mw, scope: middlewareOptions?.scope ?? 'all' })
           },
           route: registerRouteFor(plugin.name),
-          rateLimiter(limit) {
+          rateLimiter(limit, name) {
             assertRateLimit(limit, `the rateLimiter of "${plugin.name}"`)
-            return rateLimits.limiter(limit)
+            return rateLimits.limiter(limit, `${plugin.name}:${name ?? `#${++limiters}`}`)
           },
           rewrite(fn) {
             rewrites.push(fn)

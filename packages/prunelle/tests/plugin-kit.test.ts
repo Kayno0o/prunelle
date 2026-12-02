@@ -314,6 +314,34 @@ describe('rateLimit on plugin routes and actions (#3673)', () => {
     }
   })
 
+  test('two servers sharing a store count one window for a route, an action and a plugin\'s own limiter (#338)', async () => {
+    const accounts = definePlugin({
+      name: 'accounts',
+      server(api) {
+        const perAccount = api.rateLimiter({ max: 1, windowMs: 60_000 })
+        api.route('GET', '/account', async () => await perAccount.hit('ann') > 0 ? new Response('locked', { status: 423 }) : new Response('ok'))
+      },
+    })
+    const store = join(dir, 'shared.db')
+    const one = await testApp({ root: dir, plugins: [limited, accounts], trustProxy: true, store })
+    const two = await testApp({ root: dir, prebuilt: true, plugins: [limited, accounts], trustProxy: true, store })
+    try {
+      expect((await one.get('/limited', from('1.1.1.1'))).status).toBe(200)
+      expect((await two.get('/limited', from('1.1.1.1'))).status).toBe(200)
+      expect((await one.get('/limited', from('1.1.1.1'))).status).toBe(429)
+      expect((await one.get('/account')).status).toBe(200)
+      expect((await two.get('/account')).status).toBe(423)
+      const url = one.manifest!.actions.find(a => a.exportName === 'contact')!.url
+      const submit = (app: typeof one) => app.fetch(new Request(`http://localhost${url}`, { method: 'POST', body: new URLSearchParams({ message: 'hello' }), headers: { origin: 'http://localhost', accept: 'application/json', ...from('1.1.1.1') } }))
+      expect((await submit(one)).status).toBe(200)
+      expect((await submit(two)).status).toBe(429)
+    }
+    finally {
+      await one.app.dispose?.()
+      await two.app.dispose?.()
+    }
+  })
+
   test('disposing the server stops its sweep timer', async () => {
     const intervals = spyOn(globalThis, 'setInterval')
     const cleared = spyOn(globalThis, 'clearInterval')

@@ -161,7 +161,7 @@ export function registerOrgRoutes<TUser extends AuthUser = AuthUser>(deps: OrgRo
       return fail(ctx, 500, 'Invitation links are not configured')
     }
 
-    const limited = limits.limitMail(ctx, email)
+    const limited = await limits.limitMail(ctx, email)
     if (limited)
       return limited
 

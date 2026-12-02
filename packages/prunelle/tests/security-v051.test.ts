@@ -509,14 +509,14 @@ describe('Issue #56 — action rate-limit ordering, URL-bound _pru_ts, header ca
     expect(rateLimitAddress(ip)).toBe(expected)
   })
 
-  it('counts every address of one IPv6 /64 against the same limit', () => {
+  it('counts every address of one IPv6 /64 against the same limit', async () => {
     const store = createRateLimitStore()
     try {
       const limiter = store.limiter({ max: 1, windowMs: 60_000 })
       const limit = { max: 1, windowMs: 60_000 }
-      expect(hitFor(limiter, limit, { ip: '2001:db8:1:2::a' })).toBe(0)
-      expect(hitFor(limiter, limit, { ip: '2001:db8:1:2:ffff::b' })).toBeGreaterThan(0)
-      expect(hitFor(limiter, limit, { ip: '2001:db8:1:3::a' })).toBe(0)
+      expect(await hitFor(limiter, limit, { ip: '2001:db8:1:2::a' })).toBe(0)
+      expect(await hitFor(limiter, limit, { ip: '2001:db8:1:2:ffff::b' })).toBeGreaterThan(0)
+      expect(await hitFor(limiter, limit, { ip: '2001:db8:1:3::a' })).toBe(0)
       expect(rateLimitKey(limit, { ip: '203.0.113.9:443' })).toBe('ip:203.0.113.9')
     }
     finally {
@@ -524,7 +524,7 @@ describe('Issue #56 — action rate-limit ordering, URL-bound _pru_ts, header ca
     }
   })
 
-  it('56.4: isolates RateLimitStore eviction per limiter, namespaces hitFor keys, and warns once in prod without IP', () => {
+  it('56.4: isolates RateLimitStore eviction per limiter, namespaces hitFor keys, and warns once in prod without IP', async () => {
     const T0 = Date.UTC(2026, 10, 28, 12)
     setSystemTime(T0)
     const store = createRateLimitStore({ maxKeys: 3 })
@@ -545,10 +545,10 @@ describe('Issue #56 — action rate-limit ordering, URL-bound _pru_ts, header ca
       // hitFor namespaces custom keys separately from IP and missing-IP fallback.
       const nsLimiter = store.limiter({ max: 1, windowMs: 60_000 })
       const customLimit = { max: 1, windowMs: 60_000, key: (ctx: { ip?: string, acct?: string }) => ctx.acct }
-      expect(hitFor(nsLimiter, customLimit, { acct: 'unknown' })).toBe(0)
-      expect(hitFor(nsLimiter, customLimit, { acct: '' })).toBe(0)
-      expect(hitFor(nsLimiter, customLimit, {})).toBe(0) // ip:unknown does not collide with k:unknown or k:
-      expect(hitFor(nsLimiter, customLimit, {})).toBe(60)
+      expect(await hitFor(nsLimiter, customLimit, { acct: 'unknown' })).toBe(0)
+      expect(await hitFor(nsLimiter, customLimit, { acct: '' })).toBe(0)
+      expect(await hitFor(nsLimiter, customLimit, {})).toBe(0) // ip:unknown does not collide with k:unknown or k:
+      expect(await hitFor(nsLimiter, customLimit, {})).toBe(60)
 
       // One-time production warning when ctx.ip is undefined and no custom key is provided.
       const prevNodeEnv = process.env.NODE_ENV

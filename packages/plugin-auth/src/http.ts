@@ -109,7 +109,7 @@ export function createAuthRouteRegistrar(
   return (method, path, routeCfg, handler) => {
     api.route(method, `${basePath}${path}`, async (ctx) => {
       if (routeCfg.limit !== undefined) {
-        const limited = limits.limitIp(ctx, routeCfg.limit)
+        const limited = await limits.limitIp(ctx, routeCfg.limit)
         if (limited)
           return withNoStore(limited)
       }
@@ -140,17 +140,17 @@ export function resolveClientIp(ctx: RequestContext, trustProxy: TrustProxy): st
 
 export interface AuthLimits {
   /** The 429 to answer when this address is past the limit of `scope`, else `undefined`. */
-  limitIp: (ctx: RequestContext, scope: string) => Response | undefined
+  limitIp: (ctx: RequestContext, scope: string) => Promise<Response | undefined>
   /** The same per normalized email across addresses and mail routes, at the mail limit; nothing is counted without an email. */
-  limitMail: (ctx: RequestContext, email: string | undefined) => Response | undefined
+  limitMail: (ctx: RequestContext, email: string | undefined) => Promise<Response | undefined>
   /** The 429 to answer, before the password is checked, when this account is past its wrong passwords across addresses. */
-  refuseLockedAccount: (ctx: RequestContext, email: string) => Response | undefined
+  refuseLockedAccount: (ctx: RequestContext, email: string) => Promise<Response | undefined>
   /** Counts a wrong password against the account. */
-  countFailedSignin: (email: string) => void
+  countFailedSignin: (email: string) => Promise<void>
   /** The 429 to answer, before a second factor is checked, when this account is past its wrong second-factor attempts across addresses. */
-  refuseLockedSecondFactor: (ctx: RequestContext, userId: string) => Response | undefined
+  refuseLockedSecondFactor: (ctx: RequestContext, userId: string) => Promise<Response | undefined>
   /** Counts a wrong TOTP, recovery code or passkey assertion against the account, answering the 429 once it reaches the limit. */
-  countFailedSecondFactor: (ctx: RequestContext, userId: string) => Response | undefined
+  countFailedSecondFactor: (ctx: RequestContext, userId: string) => Promise<Response | undefined>
 }
 
 export interface AuthLimiters {
@@ -164,10 +164,10 @@ export function createAuthLimiters(api: ServerPluginAPI, rateLimit: RateLimitOpt
   if (rateLimit === false)
     return undefined
   return {
-    attempts: api.rateLimiter({ max: rateLimit?.max ?? 15, windowMs: rateLimit?.windowMs ?? 60_000 }),
-    mails: api.rateLimiter({ max: rateLimit?.mailsPerAddress ?? 3, windowMs: 600_000 }),
-    failures: api.rateLimiter({ max: rateLimit?.failuresPerAccount ?? 100, windowMs: 3_600_000 }),
-    secondFactors: api.rateLimiter({ max: rateLimit?.twoFactorFailuresPerAccount ?? 10, windowMs: 3_600_000 }),
+    attempts: api.rateLimiter({ max: rateLimit?.max ?? 15, windowMs: rateLimit?.windowMs ?? 60_000 }, 'attempts'),
+    mails: api.rateLimiter({ max: rateLimit?.mailsPerAddress ?? 3, windowMs: 600_000 }, 'mails'),
+    failures: api.rateLimiter({ max: rateLimit?.failuresPerAccount ?? 100, windowMs: 3_600_000 }, 'failures'),
+    secondFactors: api.rateLimiter({ max: rateLimit?.twoFactorFailuresPerAccount ?? 10, windowMs: 3_600_000 }, 'second-factors'),
   }
 }
 
@@ -181,20 +181,20 @@ function tooMany(ctx: RequestContext, retryAfter: number): Response | undefined 
 
 export function authLimits(limiters: AuthLimiters | undefined, getTrustProxy: () => TrustProxy): AuthLimits {
   return {
-    limitIp: (ctx, scope) => tooMany(ctx, limiters?.attempts.hit(`${scope}:ip:${rateLimitAddress(resolveClientIp(ctx, getTrustProxy()))}`) ?? 0),
-    limitMail(ctx, email) {
+    limitIp: async (ctx, scope) => tooMany(ctx, await limiters?.attempts.hit(`${scope}:ip:${rateLimitAddress(resolveClientIp(ctx, getTrustProxy()))}`) ?? 0),
+    async limitMail(ctx, email) {
       const normalized = normalizeEmail(email ?? '')
-      return normalized ? tooMany(ctx, limiters?.mails.hit(normalized) ?? 0) : undefined
+      return normalized ? tooMany(ctx, await limiters?.mails.hit(normalized) ?? 0) : undefined
     },
-    refuseLockedAccount: (ctx, email) => tooMany(ctx, email ? limiters?.failures.peek(`signin:${email}`) ?? 0 : 0),
-    countFailedSignin(email) {
+    refuseLockedAccount: async (ctx, email) => tooMany(ctx, email ? await limiters?.failures.peek(`signin:${email}`) ?? 0 : 0),
+    async countFailedSignin(email) {
       if (email)
-        limiters?.failures.hit(`signin:${email}`)
+        await limiters?.failures.hit(`signin:${email}`)
     },
-    refuseLockedSecondFactor: (ctx, userId) => tooMany(ctx, limiters?.secondFactors.peek(userId) ?? 0),
-    countFailedSecondFactor(ctx, userId) {
-      limiters?.secondFactors.hit(userId)
-      return tooMany(ctx, limiters?.secondFactors.peek(userId) ?? 0)
+    refuseLockedSecondFactor: async (ctx, userId) => tooMany(ctx, await limiters?.secondFactors.peek(userId) ?? 0),
+    async countFailedSecondFactor(ctx, userId) {
+      await limiters?.secondFactors.hit(userId)
+      return tooMany(ctx, await limiters?.secondFactors.peek(userId) ?? 0)
     },
   }
 }

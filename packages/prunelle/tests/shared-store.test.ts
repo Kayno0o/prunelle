@@ -1,0 +1,142 @@
+import type { SharedStore } from '../src/server/shared-store'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, spyOn } from 'bun:test'
+import { openSharedStore, parseStoreSpec, SQLITE_POLL_MS } from '../src/server/shared-store'
+
+// Set to a disposable Postgres (`postgres://postgres:test@localhost:55439/postgres`) to run the same cases on it.
+const postgresUrl = process.env.PRUNELLE_TEST_POSTGRES_URL ?? ''
+
+const opened: SharedStore[] = []
+const dirs: string[] = []
+
+afterEach(async () => {
+  await Promise.all(opened.splice(0).map(async store => store.close()))
+  for (const dir of dirs.splice(0))
+    rmSync(dir, { recursive: true, force: true })
+})
+
+async function until(check: () => boolean): Promise<void> {
+  while (!check())
+    await Bun.sleep(10)
+}
+
+function sqliteSpec(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'prunelle-store-'))
+  dirs.push(dir)
+  return join(dir, 'app.db')
+}
+
+/** Two stores on the same database, as two processes of one app would open it. */
+async function twoProcesses(spec: string): Promise<[SharedStore, SharedStore]> {
+  const a = openSharedStore(spec, '/app')
+  const b = openSharedStore(spec, '/app')
+  opened.push(a, b)
+  if (spec.startsWith('postgres'))
+    await a.sql`drop table if exists prunelle_rate_hits, prunelle_messages`
+  return [a, b]
+}
+
+describe('parseStoreSpec', () => {
+  it('resolves a SQLite path, with or without its sqlite: prefix, against the app root', () => {
+    expect(parseStoreSpec('data/app.db', '/srv/app')).toEqual({ kind: 'sqlite', file: '/srv/app/data/app.db' })
+    expect(parseStoreSpec('sqlite:data/app.db', '/srv/app')).toEqual({ kind: 'sqlite', file: '/srv/app/data/app.db' })
+    expect(parseStoreSpec('sqlite://data/app.db', '/srv/app')).toEqual({ kind: 'sqlite', file: '/srv/app/data/app.db' })
+    expect(parseStoreSpec('sqlite:///var/app.db', '/srv/app')).toEqual({ kind: 'sqlite', file: '/var/app.db' })
+  })
+
+  it('keeps a postgres:// or postgresql:// URL as it is', () => {
+    expect(parseStoreSpec('postgres://u:p@db/app', '/srv/app')).toEqual({ kind: 'postgres', url: 'postgres://u:p@db/app' })
+    expect(parseStoreSpec('postgresql://db/app', '/srv/app')).toEqual({ kind: 'postgres', url: 'postgresql://db/app' })
+  })
+
+  it('refuses a database no other process can open', () => {
+    expect(() => parseStoreSpec(':memory:', '/srv/app')).toThrow('prunelle: store is ":memory:", which no other process can open: name a SQLite file such as \'data/app.db\', or a postgres:// URL.')
+    expect(() => parseStoreSpec('sqlite:', '/srv/app')).toThrow('which no other process can open')
+  })
+})
+
+const backends: [string, () => string][] = [['SQLite', sqliteSpec]]
+if (postgresUrl !== '')
+  backends.push(['Postgres', () => postgresUrl])
+
+for (const [name, spec] of backends) {
+  describe(`a shared store on ${name}`, () => {
+    it('counts the hits of every process against one limit, apart for each scope and key', async () => {
+      const [a, b] = await twoProcesses(spec())
+      expect(await a.hit('signin', 'ip:1', 2, 60_000)).toBe(0)
+      expect(await b.hit('signin', 'ip:1', 2, 60_000)).toBe(0)
+      expect(await a.peek('signin', 'ip:1', 2, 60_000)).toBe(60)
+      expect(await b.hit('signin', 'ip:1', 2, 60_000)).toBe(60)
+      expect(await a.hit('signin', 'ip:2', 2, 60_000)).toBe(0)
+      expect(await a.hit('signup', 'ip:1', 2, 60_000)).toBe(0)
+    })
+
+    it('lets exactly max hits through when every process hits the same key at once', async () => {
+      const [a, b] = await twoProcesses(spec())
+      await a.hit('warm', 'up', 1, 1000)
+      await b.hit('warm', 'up', 1, 1000)
+      const answers = await Promise.all(Array.from({ length: 20 }, async (_, i) => (i % 2 === 0 ? a : b).hit('signin', 'ip:1', 5, 60_000)))
+      expect(answers.filter(seconds => seconds === 0)).toHaveLength(5)
+    })
+
+    it('lets a key through again once its oldest hit leaves the window', async () => {
+      const [a, b] = await twoProcesses(spec())
+      expect(await a.hit('signin', 'ip:1', 1, 50)).toBe(0)
+      expect(await b.hit('signin', 'ip:1', 1, 50)).toBe(1)
+      await Bun.sleep(60)
+      expect(await b.peek('signin', 'ip:1', 1, 50)).toBe(0)
+      expect(await b.hit('signin', 'ip:1', 1, 50)).toBe(0)
+    })
+
+    it('hands a message to the subscribers of its channel in every other process, once each', async () => {
+      const [a, b] = await twoProcesses(spec())
+      const inA: string[] = []
+      const inB: string[] = []
+      const otherChannel: string[] = []
+      a.subscribe('live', payload => inA.push(payload))
+      b.subscribe('live', payload => inB.push(payload))
+      a.subscribe('cache', payload => otherChannel.push(payload))
+      // A subscriber starts reading on its next tick: wait for both readers to be in place.
+      await Bun.sleep(50)
+      await b.publish('live', 'one')
+      await b.publish('live', 'two')
+      await until(() => inA.length === 2)
+      await Bun.sleep(450)
+      expect(inA).toEqual(['one', 'two'])
+      expect(inB).toEqual([])
+      expect(otherChannel).toEqual([])
+    })
+
+    it('stops handing messages to a subscriber once it unsubscribes', async () => {
+      const [a, b] = await twoProcesses(spec())
+      const kept: string[] = []
+      const dropped: string[] = []
+      a.subscribe('live', payload => kept.push(payload))
+      const unsubscribe = a.subscribe('live', payload => dropped.push(payload))
+      await Bun.sleep(50)
+      unsubscribe()
+      await b.publish('live', 'after')
+      await until(() => kept.length === 1)
+      expect(dropped).toEqual([])
+    })
+  })
+}
+
+it('stops looking for messages on SQLite once its last subscriber leaves', async () => {
+  const intervals = spyOn(globalThis, 'setInterval')
+  const cleared = spyOn(globalThis, 'clearInterval')
+  try {
+    const [a] = await twoProcesses(sqliteSpec())
+    const unsubscribe = a.subscribe('live', () => undefined)
+    await until(() => intervals.mock.calls.some(call => call[1] === SQLITE_POLL_MS))
+    const poll = intervals.mock.results[intervals.mock.calls.findIndex(call => call[1] === SQLITE_POLL_MS)]!.value as unknown
+    unsubscribe()
+    expect(cleared.mock.calls.map(call => call[0] as unknown)).toContain(poll)
+  }
+  finally {
+    intervals.mockRestore()
+    cleared.mockRestore()
+  }
+})

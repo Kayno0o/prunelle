@@ -35,7 +35,7 @@ export interface OAuthRouteDeps<TUser extends AuthUser = AuthUser> {
   hasMailTransport: boolean
   mailedLinkOrigin: (url: URL) => string | undefined
   issueLink: (kind: 'magic-link' | 'verify-email', userId: string | undefined, email: string, origin: string | undefined, redirectTo: string | undefined) => Promise<string>
-  limitIp: (ctx: RequestContext, scope: string) => Response | undefined
+  limitIp: (ctx: RequestContext, scope: string) => Promise<Response | undefined>
   isSecureCookie: (ctx: RequestContext) => boolean
   claimUnverified: (user: TUser) => Promise<TUser>
   insertUser: (fields: Pick<AuthUser, 'email' | 'emailVerified'> & Partial<TUser>) => Promise<TUser>
@@ -146,8 +146,8 @@ export function registerOAuthRoutes<TUser extends AuthUser = AuthUser>(deps: OAu
     route(method, path, async ctx => withNoStore(await handler(ctx)))
   }
 
-  noStoreRoute('GET', `${basePath}/oauth/:provider`, (ctx) => {
-    const limited = limitIp(ctx, 'oauth-start')
+  noStoreRoute('GET', `${basePath}/oauth/:provider`, async (ctx) => {
+    const limited = await limitIp(ctx, 'oauth-start')
     if (limited)
       return limited
 
@@ -184,7 +184,7 @@ export function registerOAuthRoutes<TUser extends AuthUser = AuthUser>(deps: OAu
   })
 
   noStoreRoute('GET', `${basePath}/oauth/:provider/callback`, async (ctx) => {
-    const limited = limitIp(ctx, 'oauth-cb')
+    const limited = await limitIp(ctx, 'oauth-cb')
     if (limited)
       return limited
 

@@ -43,6 +43,7 @@ Any unknown key fails `prunelle check`, `prunelle dev`, and `prunelle build`, na
 | `maxRequestBodySize` | `1048576` (1 MiB) | Maximum request body size before returning `413 Payload Too Large`. |
 | `navigation` | `{ viewTransitions: true, prefetch: 'conservative', prerender: false }` | Zero-JS cross-document view transitions and Speculation Rules: see [Page changes](/docs/core/routing-and-layouts#page-changes). |
 | `routeCache` | `{ maxEntries: 500, maxBytes: 33554432 }` | Bounded in-memory LRU cache for routes exporting `cache` (`false` to disable). |
+| `store` | `undefined` | The store every process of the app shares: a SQLite file (`'data/app.db'`, relative to the app root) or a `postgres://` URL. Rate limits then count across processes and `@prunellejs/live` messages reach every one. See [Several processes, one store](/docs/production/deploy-and-compile#several-processes-one-store). |
 | `autoPrerender` | `false` | Automatically prerender static pages that read nothing from the request or clock. |
 | `budget` | `undefined` | Page weight caps that fail `prunelle build` on a route over them: `{ js?: '40kb', firstLoad?: '500kb' }`, in bytes or KB. `js` caps gzipped eager JS (`--max-js` overrides it for one run), `firstLoad` the brotli bytes of a first visit. See [Eco-design & RGESN](/docs/production/eco-design). |
 | `consent` | `undefined` | CNIL/RGPD consent categories, cookie name (`'pru_consent'`), retention (`180` days), `POST` endpoint (`'/_pru/consent'`), and policy `version` (changing it asks every visitor again). |

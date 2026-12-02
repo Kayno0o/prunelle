@@ -436,7 +436,7 @@ export async function executeAction(
   }
 
   // Enforce rate limit before parsing bodies or running schema/protection checks so invalid floods cannot bypass throttling.
-  const retryAfter = limiter !== undefined && act.rateLimit !== undefined ? hitFor(limiter, act.rateLimit, ctx) : 0
+  const retryAfter = limiter !== undefined && act.rateLimit !== undefined ? await hitFor(limiter, act.rateLimit, ctx) : 0
   if (retryAfter > 0) {
     const redirected = flashAndRedirect('Too many requests', undefined, undefined)
     if (redirected === undefined)

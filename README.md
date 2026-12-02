@@ -96,6 +96,9 @@ Every page fades into the next with a cross-document view transition (off under 
 ### Privacy notice and record of processing
 `prunelle rgpd --draft` writes the French privacy notice and the RGPD art. 30 record from what each plugin declares it processes and from the app's forms that collect an email or a phone number. Every detail nobody declared is left as `[à compléter : ...]`, and `prunelle check` reports the notice until none is left.
 
+### Several processes, one store
+`store: 'data/app.db'` (or a `postgres://` URL) in `prunelle.config.ts` gives every process of the app one database for its rate limits and its `@prunellejs/live` messages: a client gets the same limit whichever process answers, and a message published on one process reaches the streams of all of them. Without it, each process keeps them in memory, as before.
+
 ---
 
 ## Modular Ecosystem (`PrunellePlugin`)
@@ -110,7 +113,7 @@ Core holds the compiler, runtime, router, SSR and build. Every optional capabili
 | **`@prunellejs/jobs`** | Durable `bun:sqlite` job queues (`createJobs()`), Standard Schema typed handlers, dedup keys, retries/backoff, single-process cron `schedule()`, graceful `onShutdown()` drain, `drainJobs()` test helper | Zero external deps |
 | **`@prunellejs/files`** | File upload storage (`diskFiles`, `s3Files` on Bun's built-in S3 client, `memoryFiles`), magic-byte MIME sniffing, public & expiring signed URLs, RGPD `deleteWhere(prefix)`, path-traversal defense | Zero external deps |
 | **`@prunellejs/pwa`** | Offline service worker caching the build's assets and public pages, never a private one (no JS bundle, a 104 B inline registration), RFC 8291/8292 Web Push (`pwa.push()`, `@prunellejs/pwa/client`), `prunelle pwa-vapid`, manifest installability checks | Zero external deps |
-| **`@prunellejs/live`** | Typed real-time SSE rooms, microtask-coalesced presence, `useLive()` browser signal hook | Zero external deps |
+| **`@prunellejs/live`** | Typed real-time SSE rooms reaching every process through the app's `store`, microtask-coalesced presence, `useLive()` browser signal hook | Zero external deps |
 | **`@prunellejs/content`** | `Bun.markdown` GFM file (`dir`) & headless CMS (`load`) collections, YAML frontmatter + Standard Schema, lazy `render()`, heading TOC, `paths()` prerender, RSS XML | Zero external deps; code highlighting is a hook you wire to your own Shiki |
 | **`@prunellejs/cms`** | Schema-driven dev-only CMS at `/_pru/cms` plus automatic Shadow DOM in-page editing (click-to-edit frontmatter + live Markdown drawer) | Zero external deps, 0 B in prod/`--static` |
 | **`@prunellejs/search`** | First-party per-locale build-time site search, zero-JS `GET /search` page, lazy `CommandPalette` source & `searchSite()` | Zero external deps, 0 B on non-search pages |

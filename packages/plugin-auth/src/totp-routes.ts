@@ -102,7 +102,7 @@ export function registerTotpRoutes<TUser extends AuthUser = AuthUser>(deps: Totp
     const pending = totp.readPendingCookie(ctx)
     if (!pending)
       return fail(ctx, 401, 'Two-factor session expired or invalid')
-    const locked = limits.refuseLockedSecondFactor(ctx, pending.userId)
+    const locked = await limits.refuseLockedSecondFactor(ctx, pending.userId)
     if (locked) {
       totp.clearPendingCookie(ctx)
       return locked
@@ -114,7 +114,7 @@ export function registerTotpRoutes<TUser extends AuthUser = AuthUser>(deps: Totp
 
     const check = await totp.verifyTotp(pending.userId, code)
     if (!check.valid) {
-      const refused = limits.countFailedSecondFactor(ctx, pending.userId)
+      const refused = await limits.countFailedSecondFactor(ctx, pending.userId)
       if (refused)
         totp.clearPendingCookie(ctx)
       return refused ?? respondAuthError(ctx, 401, messages['totp.invalid-code'])

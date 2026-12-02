@@ -1,5 +1,6 @@
-// How often a client may call a plugin route or an action: a sliding window per key, in one store per server bounded in keys and hits.
+// How often a client may call a plugin route or an action: a sliding window per key, in one store per server bounded in keys and hits, or in the app's shared store.
 
+import type { SharedStore } from './shared-store'
 import { nodeEnv } from './env'
 
 export interface RateLimit<Ctx extends { ip?: string | undefined } = { ip?: string | undefined }> {
@@ -12,15 +13,15 @@ export interface RateLimit<Ctx extends { ip?: string | undefined } = { ip?: stri
 }
 
 export interface RateLimiter {
-  /** Counts a request from `key` and returns 0; past the limit, counts nothing and returns the whole seconds until the next request would pass. */
-  hit(key: string): number
+  /** Counts a request from `key` and returns 0; past the limit, counts nothing and returns the whole seconds until the next request would pass. A promise when the app shares a `store`. */
+  hit(key: string): number | Promise<number>
   /** The seconds `hit(key)` would answer, counting nothing: 0 while `key` is under the limit. */
-  peek(key: string): number
+  peek(key: string): number | Promise<number>
 }
 
 export interface RateLimitStore {
-  /** A limiter counting in this store, apart from every other limiter's keys. */
-  limiter(limit: Pick<RateLimit, 'max' | 'windowMs'>): RateLimiter
+  /** A limiter counting in this store, apart from every other limiter's keys; a `name` counts in the shared store, when there is one, with every process giving that name. */
+  limiter(limit: Pick<RateLimit, 'max' | 'windowMs'>, name?: string): RateLimiter
   /** Drops the hits older than their window, and the keys left with none; returns how many keys went. */
   sweep(now?: number): number
   readonly size: number
@@ -33,6 +34,8 @@ export interface RateLimitStoreOptions {
   maxKeys?: number | undefined
   /** Hits each limiter keeps across its keys before its least recently used keys go (default: 1 000 000, about 8 MB per limiter). */
   maxHits?: number | undefined
+  /** Where named limiters count, so every process of the app shares their windows. */
+  shared?: SharedStore | undefined
 }
 
 interface Bucket {
@@ -99,8 +102,11 @@ export function createRateLimitStore(options: RateLimitStoreOptions = {}): RateL
   }
 
   return {
-    limiter(limit) {
+    limiter(limit, name) {
       const { max, windowMs } = limit
+      const shared = options.shared
+      if (shared !== undefined && name !== undefined)
+        return { hit: async key => shared.hit(name, key, max, windowMs), peek: async key => shared.peek(name, key, max, windowMs) }
       const bucket: Bucket = { entries: new Map(), windowMs, hitCount: 0 }
       buckets.push(bucket)
       if (timer === undefined) {
@@ -218,6 +224,6 @@ export function rateLimitKey<Ctx extends { ip?: string | undefined }>(limit: Rat
 }
 
 /** Counts `ctx` against `limiter` under `rateLimitKey`; returns 0 or the seconds to wait. */
-export function hitFor<Ctx extends { ip?: string | undefined }>(limiter: RateLimiter, limit: RateLimit<Ctx>, ctx: Ctx): number {
+export async function hitFor<Ctx extends { ip?: string | undefined }>(limiter: RateLimiter, limit: RateLimit<Ctx>, ctx: Ctx): Promise<number> {
   return limiter.hit(rateLimitKey(limit, ctx))
 }

@@ -70,7 +70,7 @@ export interface RpcDispatcherConfig {
   formatResult?: ((output: unknown, toolName: string, input: unknown) => unknown) | undefined
   mapError?: ((error: unknown) => string | { message: string } | undefined) | undefined
   /** A limiter counting under `limit`, or undefined before the server runs; one per action is kept. */
-  limiterFor?: ((limit: RateLimit<ActionContext>) => RateLimiter | undefined) | undefined
+  limiterFor?: ((limit: RateLimit<ActionContext>, name: string) => RateLimiter | undefined) | undefined
 }
 
 function shouldExposeErrors(dev: boolean): boolean {
@@ -133,7 +133,7 @@ async function handleResourceRead(
   }
 }
 
-export type BatchRateLimitCheck = (ctx: RequestContext, extraCalls: number) => Response | undefined
+export type BatchRateLimitCheck = (ctx: RequestContext, extraCalls: number) => Promise<Response | undefined>
 
 function budgetSpent(item: unknown): JsonRpcResponse | null {
   const id = typeof item === 'object' && item !== null ? (item as Partial<JsonRpcRequest>).id : undefined
@@ -154,14 +154,14 @@ async function runBatch(payload: readonly unknown[], handle: (item: unknown) => 
 }
 
 // The action's own `rateLimit`, which `executeAction` applies to a web submit and a tool call would skip. `protect.honeypot` and `protect.minTime` guard a rendered form, which an authenticated machine client never has.
-function createActionGuard(limiterFor: RpcDispatcherConfig['limiterFor']): (act: ServerAction<unknown, unknown>, ctx: RequestContext) => number {
+function createActionGuard(limiterFor: RpcDispatcherConfig['limiterFor']): (act: ServerAction<unknown, unknown>, ctx: RequestContext) => Promise<number> {
   const limiters = new WeakMap<object, RateLimiter>()
-  return (act, ctx) => {
+  return async (act, ctx) => {
     if (act.rateLimit === undefined)
       return 0
     let limiter = limiters.get(act)
     if (limiter === undefined) {
-      limiter = limiterFor?.(act.rateLimit)
+      limiter = limiterFor?.(act.rateLimit, `action:${act.url}`)
       if (limiter === undefined)
         return 0
       limiters.set(act, limiter)
@@ -210,7 +210,7 @@ export function createRpcDispatcher(cfg: RpcDispatcherConfig) {
     try {
       let rawResult: unknown
       if (tool.action !== undefined) {
-        const retryAfter = actionRetryAfter(tool.action, ctx)
+        const retryAfter = await actionRetryAfter(tool.action, ctx)
         if (retryAfter > 0) {
           return {
             content: [{ type: 'text', text: `Too many requests to ${name}: retry after ${retryAfter} s` }],
@@ -349,7 +349,7 @@ export function createRpcDispatcher(cfg: RpcDispatcherConfig) {
         )
       }
       if (checkBatchRateLimit !== undefined && payload.length > 1) {
-        const limited = checkBatchRateLimit(ctx, payload.length - 1)
+        const limited = await checkBatchRateLimit(ctx, payload.length - 1)
         if (limited !== undefined)
           return limited
       }

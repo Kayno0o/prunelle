@@ -181,7 +181,7 @@ function createActionDispatcher(deps: ActionDispatcherDeps) {
       return undefined
     let limiter = limiters.get(act)
     if (limiter === undefined) {
-      limiter = rateLimits.limiter(act.rateLimit)
+      limiter = rateLimits.limiter(act.rateLimit, `action:${act.url}`)
       limiters.set(act, limiter)
     }
     return limiter

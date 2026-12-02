@@ -67,6 +67,26 @@ export default defineConfig({
 
 The first refused POST is logged once with both origins and these key names, so the log says which one to set.
 
+## Several processes, one store
+
+Each process keeps its rate limits and its `@prunellejs/live` rooms in its own memory. With two processes behind a load balancer, a client gets twice its limit, and a message published on one process never reaches the streams of the other. `store` in `prunelle.config.ts` names a database every process opens:
+
+```ts
+export default defineConfig({
+  store: 'data/app.db',
+})
+```
+
+- A SQLite file serves several processes on one machine. Its path is relative to the app root, and its folder must exist.
+- A `postgres://` URL serves several machines: `store: process.env.DATABASE_URL`, read when the server starts, so the password stays out of the build.
+
+prunelle creates its two tables, `prunelle_rate_hits` and `prunelle_messages`, on first use, and deletes expired rows every minute.
+
+- **Rate limits** count in the store, so the limit holds across every process. An action, a plugin route and each `api.rateLimiter()` count under one name every process gives it.
+- **`@prunellejs/live`**: `rooms.publish()` reaches the streams of every process. On Postgres a message arrives at once, through `LISTEN`/`NOTIFY`; on SQLite each process checks for new messages every 200 ms while it has a stream open. `members()`, `size()` and coalesced presence still count the streams of their own process.
+
+Without `store`, nothing changes: each process keeps its own counts and rooms, and opens no database.
+
 ## Graceful shutdown
 
 `prunelle start` and compiled binaries shut down gracefully on `SIGTERM`, `SIGINT`, or `SIGHUP`, so rolling deploys drop no requests. The server stops accepting new connections, `@prunellejs/live` closes open streams, a page still streaming `<Suspense>` boundaries ends with its document tail (its unresolved fallbacks stay), and each plugin's `api.onShutdown()` hook runs. The process exits `0` once in-flight requests finish, or cuts stragglers and exits `1` after 10 seconds.
