@@ -93,7 +93,10 @@ describe('spa() swaps whole pages without losing scroll or style order (#3642)',
     const page = await open('/a')
     await click(page, 'to-c')
     await page.waitFor(() => document.querySelector('h1')?.textContent === 'C')
-    const fresh = await page.evaluate<string[]>(`fetch('/c').then(r => r.text()).then(t => [...new DOMParser().parseFromString(t, 'text/html').head.querySelectorAll('link[rel=stylesheet]')].map(l => l.getAttribute('href')).filter(h => !h.endsWith('pru-island.css')))`)
+    // Read outside the page: its CSP requires Trusted Types, so DOMParser refuses a plain string there.
+    const served: string[] = []
+    await new HTMLRewriter().on('head link[rel=stylesheet]', { element: link => void served.push(link.getAttribute('href') ?? '') }).transform(await fetch(`${browser.origin}/c`)).text()
+    const fresh = served.filter(h => !h.endsWith('pru-island.css'))
     // The old links go once the copies loaded, so poll until the head settles.
     for (let tries = 0; tries < 50 && JSON.stringify(await page.evaluate(sheets)) !== JSON.stringify(fresh); tries++)
       await Bun.sleep(100)
