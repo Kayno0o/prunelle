@@ -650,6 +650,53 @@ describe('a field error is tied to its field (#337)', () => {
     }
   }, 60_000)
 
+  it('reports the upload progress of a submit holding a File, through a module fetched only then, in Chromium', async () => {
+    const dir = makeTemp('prunelle-upload-progress-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    mkdirSync(join(dir, 'src/components'), { recursive: true })
+    writeFileSync(join(dir, 'src/actions.ts'), `
+      import { action } from 'prunelle/server'
+      const any = { '~standard': { version: 1 as const, vendor: 'test', validate: (raw: unknown) => ({ value: raw as Record<string, unknown> }) } }
+      export const send = action(any, async (input) => (input.file instanceof File ? \`file \${input.file.size}\` : \`text \${input.note}\`))
+    `)
+    writeFileSync(join(dir, 'src/components/Up.tsx'), `
+      import { effect, signal, useAction } from 'prunelle'
+      import { send } from '../actions'
+      export function Up() {
+        const form = useAction(send)
+        const seen = signal('')
+        effect(() => { seen.value = \`\${seen.peek()}\${form.progress.value},\` })
+        const go = (body: FormData) => form.submit(body)
+        return <div>
+          <button id="text" onClick={() => { const f = new FormData(); f.set('note', 'hi'); go(f) }}>t</button>
+          <button id="file" onClick={() => { const f = new FormData(); f.set('file', new Blob([new Uint8Array(900_000)]), 'a.bin'); go(f) }}>f</button>
+          <output id="data">{form.data.value ?? ''}</output><output id="seen">{seen.value}</output>
+        </div>
+      }
+    `)
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `import { Up } from '../components/Up'\nexport default function Page() { return <main><Up /></main> }`)
+    const browser = await testBrowser({ root: dir })
+    try {
+      const page = await browser.open('/')
+      const uploads = () => page.evaluate(() => performance.getEntriesByType('resource').filter(r => r.name.includes('upload')).length)
+      await page.click('#text')
+      await page.waitFor(() => document.getElementById('data')?.textContent === 'text hi')
+      expect(await uploads()).toBe(0)
+      await page.click('#file')
+      await page.waitFor(() => document.getElementById('data')?.textContent === 'file 900000')
+      expect(await uploads()).toBe(1)
+      const seen = (await page.evaluate(() => document.getElementById('seen')!.textContent!)).split(',').slice(0, -1).map(Number)
+      expect(seen.some(p => p > 0 && p <= 1)).toBe(true)
+      expect(seen.at(-2)).toBe(1)
+      expect(seen.at(-1)).toBe(0)
+      expect(seen[0]).toBe(0)
+      expect(page.errors).toEqual([])
+    }
+    finally {
+      await browser.close()
+    }
+  }, 60_000)
+
   it('marks the fields of an island form after a failed submit and clears them at the next', async () => {
     GlobalRegistrator.register()
     try {

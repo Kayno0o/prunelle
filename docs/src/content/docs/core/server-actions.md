@@ -121,7 +121,9 @@ export function PreferencesForm() {
 }
 ```
 
-`useAction()` returns `{ pending, error, fieldErrors, data, action, onSubmit, submit, reset }`, where `pending`, `error`, `fieldErrors`, and `data` are `ReadonlySignal`s. You can also pass `onSuccess` and `onError` callbacks.
+`useAction()` returns `{ pending, error, fieldErrors, data, progress, action, onSubmit, submit, reset }`, where `pending`, `error`, `fieldErrors`, `data`, and `progress` are `ReadonlySignal`s. You can also pass `onSuccess` and `onError` callbacks.
+
+`progress` is the fraction uploaded, from 0 to 1, of a submit whose `FormData` holds a `File`, so `<progress value={form.progress.value} />` shows an upload. It is 0 otherwise and again once the submit ends. Such a submit is sent by a small module the browser fetches only then, because `fetch` reports no upload progress; every other submit still goes through `fetch`, and a page that uploads nothing downloads nothing more.
 
 ### Showing the change before the server answers
 

@@ -10,6 +10,8 @@ const ASIDE_MODULES = {
   PRUNELLE_REVIVE: 'dom/revive.ts',
   /** `useAction`'s field error marks, for a submit that failed with field errors. */
   PRUNELLE_FIELD_MARKS: 'dom/field-marks.ts',
+  /** `useAction`'s XHR sender, for a submit holding a `File`, which reports upload progress. */
+  PRUNELLE_UPLOAD: 'dom/upload.ts',
 }
 
 export interface Asides {
