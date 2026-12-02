@@ -281,7 +281,9 @@ function refreshCacheWatches(cache: BuildCache, graph: ModuleGraph, extraFiles: 
     try {
       real = realpathSync(file)
     }
-    catch {}
+    catch {
+      real = file
+    }
     watched.add(real)
   }
   for (const f of graph.analyses.keys())

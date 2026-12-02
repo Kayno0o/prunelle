@@ -1,6 +1,7 @@
 // The module graph of one build: every .ts/.tsx file reachable from the routes, analyzed once (and reused across `prunelle dev` rebuilds while mtime and size match).
 
 import type { ModuleAnalysis } from '../compiler/index'
+import type { Stats } from 'node:fs'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { parseTsx } from '../compiler/analyze'
 import { computeJsxNodes } from '../compiler/ast'
@@ -98,14 +99,21 @@ export function stampFiles(files: Iterable<string>): Map<string, FileStamp> {
   for (const file of files) {
     if (out.has(file))
       continue
-    try {
-      const st = statSync(file)
-      if (st.isFile())
-        out.set(file, { mtimeMs: st.mtimeMs, size: st.size })
-    }
-    catch {}
+    const st = statOrUndefined(file)
+    if (st?.isFile())
+      out.set(file, { mtimeMs: st.mtimeMs, size: st.size })
   }
   return out
+}
+
+/** A file that vanished or cannot be read has no stamp: the caller treats it as missing. */
+function statOrUndefined(file: string): Stats | undefined {
+  try {
+    return statSync(file)
+  }
+  catch {
+    return undefined
+  }
 }
 
 export function stampsMatch(inputStamps: ReadonlyMap<string, FileStamp>): boolean {

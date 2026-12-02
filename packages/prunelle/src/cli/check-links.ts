@@ -487,6 +487,16 @@ function scanModuleLinks(relFile: string, analysis: ModuleAnalysis, code: string
   }
 }
 
+/** A plugin whose `watchPaths` throws has none to offer: the content check goes on without it. */
+function pluginWatchPaths(plugin: PrunellePlugin, root: string): readonly string[] {
+  try {
+    return (typeof plugin.watchPaths === 'function' ? plugin.watchPaths(root) : plugin.watchPaths) ?? []
+  }
+  catch {
+    return []
+  }
+}
+
 function discoverCollectionDirs(root: string, plugins: readonly PrunellePlugin[], analyses: ReadonlyMap<string, ModuleAnalysis>): string[] {
   const dirs = new Set<string>()
   const addDir = (raw: string): void => {
@@ -495,8 +505,7 @@ function discoverCollectionDirs(root: string, plugins: readonly PrunellePlugin[]
   }
   for (const plugin of plugins) {
     if (plugin.name !== '@prunellejs/content' || plugin.watchPaths === undefined) continue
-    try { (typeof plugin.watchPaths === 'function' ? plugin.watchPaths(root) : plugin.watchPaths).forEach(addDir) }
-    catch {}
+    pluginWatchPaths(plugin, root).forEach(addDir)
   }
   for (const [file, analysis] of analyses) {
     if (isInNodeModules(file) || !isInside(root, file)) continue
