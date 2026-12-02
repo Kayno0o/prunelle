@@ -13,6 +13,7 @@ import { checkBareSignals } from '../compiler/signal-reads'
 import { clientNeeds, clientView } from './client-prune'
 import { isInNodeModules, isTsFile, relPosix } from './files'
 import { collectExportedSignals, createPromoter, resolveExportTarget } from './island-promote'
+import { writesModuleState } from './seed-writes'
 
 /** A component that is not an island, as a module renders it. */
 export interface StaticTag { async: boolean }
@@ -59,6 +60,8 @@ export interface IslandPlan {
   valueUses: IslandValueUse[]
   /** Compiler warnings triggered once a route is promoted to an island across files. */
   promotedWarnings: PromotedWarning[]
+  /** Some module could write a module-level signal or store while an island renders on the server, so the page carries what it wrote. */
+  seedsModuleState: boolean
 }
 
 export interface AnalyzeIslandsOptions {
@@ -403,7 +406,7 @@ export function analyzeIslands(options: AnalyzeIslandsOptions): IslandPlan {
   }
 
   const { reach, clientFiles, cssFiles } = walkIslandReach(graph, load, [...rootFiles], clientKeep, options.checkLeaks === true, issues)
-  return { targets, pageBindings, staticTags, cssFiles, reach, clientFiles, clientKeep, issues, valueUses, promotedWarnings }
+  return { targets, pageBindings, staticTags, cssFiles, reach, clientFiles, clientKeep, issues, valueUses, promotedWarnings, seedsModuleState: writesModuleState(graph) }
 }
 
 function clientKeepOf(targets: Iterable<IslandTarget>, load: LoadModule): Map<string, Set<string>> {

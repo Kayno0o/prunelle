@@ -1,36 +1,39 @@
-// What the compiler wraps a module's `signal()` and `store()` in: the server gives it the id the page hands the browser, and the browser starts from the value the server rendered.
+// What the compiler wraps a module's `signal()` and `store()` in: the server gives it the id the page hands the browser, and the browser starts from what the server rendered.
 
 import type { Signal } from './index'
 import { nameSeed } from './index'
 
 declare const PRUNELLE_BROWSER: boolean | undefined
 
-let seeds: Record<string, unknown> | undefined
+type Entry = [id: string, path: string[], value?: unknown, deleted?: 1]
 
-// The browser's copy: what the islands of the page say the server's request wrote, the last island of the page winning.
-function seedOf(id: string): unknown {
-  seeds ??= Object.assign({}, ...Array.from(document.querySelectorAll('pru-island[s]'), el => JSON.parse(el.getAttribute('s')!)))
-  return seeds![id]
+// What the islands of the page say the server wrote to `id`, in page order: read when the module first runs, so a page a navigation brought in has its own.
+function entriesOf(id: string): Entry[] {
+  return Array.from(document.querySelectorAll('pru-island[s]')).flatMap(el => (JSON.parse(el.getAttribute('s')!) as Entry[]).filter(e => e[0] === id))
 }
 
-export function seedSignal<T>(node: Signal<T>, id: string): Signal<T> {
+export function seedSignal<T>(node: Signal<T>, id: string, label?: string): Signal<T> {
   if (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER)
-    nameSeed(node, id)
-  else if (seedOf(id) !== undefined)
-    node.value = seedOf(id) as T
+    nameSeed(node, id, label)
+  else
+    entriesOf(id).forEach(e => node.value = e[2] as T)
   return node
 }
 
-export function seedStore<T extends object>(node: T, id: string): T {
+// Each written key is set where it was, so what the browser's store holds that the server's copy had changed since (state `load()` made) stays.
+export function seedStore<T extends object>(node: T, id: string, label?: string): T {
   if (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER)
-    nameSeed(node, id)
-  else if (seedOf(id) !== undefined) {
-    const value = seedOf(id) as Record<string, unknown>
-    for (const key in node)
-      delete node[key]
-    Object.assign(node, value)
-    if (Array.isArray(node))
-      node.length = (value as unknown as unknown[]).length
+    nameSeed(node, id, label)
+  else {
+    for (const [, path, value, deleted] of entriesOf(id)) {
+      const at = path.slice(0, -1).reduce<unknown>((o, k) => (o as Record<string, unknown> | undefined)?.[k], node)
+      if (typeof at === 'object' && at !== null) {
+        if (deleted)
+          delete (at as Record<string, unknown>)[path.at(-1)!]
+        else
+          (at as Record<string, unknown>)[path.at(-1)!] = value
+      }
+    }
   }
   return node
 }

@@ -4,8 +4,13 @@
 import type { DepNode, Link, Owned, Owner, ReadonlySignal, Signal, SubNode } from './graph'
 import { adopt, linkSub, throwErrors, unadopt, unlinkAll, unlinkRemaining, unlinkSubs, unobserve } from './graph'
 import type { HmrHost } from './hmr'
+import { inServerRender, isSharedWrite, recordSharedWrite, shareOutsideRender } from './server-seed'
 
 export type { IdScope, Owner, ReadonlySignal, Signal } from './graph'
+export type { RequestSeeds } from './server-seed'
+export { isSharedWrite, nameSeed, recordSharedWrite, renderOnServer, shareOutsideRender, sharedPath } from './server-seed'
+
+declare const PRUNELLE_BROWSER: boolean | undefined
 
 const enum F {
   CLEAN = 0,
@@ -178,9 +183,10 @@ class SignalNode<T> implements DepNode, Signal<T> {
   set value(next: T) {
     if (Object.is(this._v, next))
       return
-    const prev = this._v
-    if ((typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && isSharedWrite(this))
-      recordSharedWrite(this, () => this.value = next, () => this.value = prev, () => next)
+    if ((typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && isSharedWrite(this)) {
+      const prev = this._v
+      recordSharedWrite(this, [], () => this.value = next, () => this.value = prev, next)
+    }
     rec?.(this, this._v)
     this._v = next
     this.v++
@@ -490,132 +496,11 @@ export function computed<T>(fn: () => T): ReadonlySignal<T> {
   return new ComputedNode(fn, currentOwner)
 }
 
-declare const PRUNELLE_BROWSER: boolean | undefined
-
-let serverRenders = 0
-let replaying = false
-
-/** Internal, server only: what the islands of one request wrote to state every request shares, in order, so each island renders with its predecessors' writes. */
-export interface RequestSeeds {
-  ops: SharedWrite[]
-  /** What the island that rendered last wrote, by id, for the browser. */
-  out: Record<string, unknown> | undefined
-}
-
-interface SharedWrite {
-  id: string
-  redo: () => void
-  undo: () => void
-  read: () => unknown
-}
-
-function replay(ops: readonly SharedWrite[], from: number, to: number, step: 'redo' | 'undo'): void {
-  replaying = true
-  try {
-    if (step === 'redo') {
-      for (let i = from; i < to; i++)
-        ops[i]![step]()
-    }
-    else {
-      for (let i = to - 1; i >= from; i--)
-        ops[i]![step]()
-    }
-  }
-  finally {
-    replaying = false
-  }
-}
-
-/**
- * Internal: runs an island's server render, during which `effect` and `onMount` do nothing.
- * The writes the request's earlier islands made to module state are applied first and the ones this render makes are undone after it, so the next request sees the module's own value.
- */
-export function renderOnServer<T>(fn: () => T, seeds?: RequestSeeds): T {
-  if (serverRenders++ > 0) {
-    try {
-      return fn()
-    }
-    finally {
-      serverRenders--
-    }
-  }
-  const mine = seeds ?? { ops: [], out: undefined }
-  const start = mine.ops.length
-  mine.out = undefined
-  replay(mine.ops, 0, start, 'redo')
-  seedsInUse = mine
-  let ok = false
-  try {
-    const result = fn()
-    ok = true
-    return result
-  }
-  finally {
-    serverRenders--
-    seedsInUse = undefined
-    const end = mine.ops.length
-    if (ok && end > start) {
-      const out: Record<string, unknown> = {}
-      for (let i = start; i < end; i++)
-        out[mine.ops[i]!.id] = mine.ops[i]!.read()
-      mine.out = out
-    }
-    replay(mine.ops, 0, end, 'undo')
-    if (!ok)
-      mine.ops.length = start
-  }
-}
-
-let seedsInUse: RequestSeeds | undefined
-// The ids of the module signals and store roots the compiler named, which the browser seeds by.
-const seedIds = new WeakMap<object, string>()
-
-/** Internal, server only: gives a module-level signal or store the id the browser seeds it by. */
-export function nameSeed(node: object, id: string): void {
-  seedIds.set(node, id)
-}
-
-// On the server, the signals and store objects made outside an island's render: at a module's top level, where every request of the process reads the same one.
-const shared = new WeakSet<object>()
-// A store object inside a shared store, to the root it hangs from.
-const roots = new WeakMap<object, object>()
-
-/** Internal, server only: marks `node` as shared by every request when it is made outside an island's render, or sits in a store object that is. */
-export function shareOutsideRender(node: object, parent?: object): void {
-  if (serverRenders === 0)
-    shared.add(node)
-  else if (parent !== undefined && shared.has(parent)) {
-    shared.add(node)
-    roots.set(node, roots.get(parent) ?? parent)
-  }
-}
-
-/** Internal, server only: the root store object `node` hangs from. */
-export function sharedRoot(node: object): object {
-  return roots.get(node) ?? node
-}
-
-/** Internal, server only: true when an island renders on the server and `node` is state every request shares. */
-export function isSharedWrite(node: object): boolean {
-  return serverRenders > 0 && !replaying && shared.has(node)
-}
-
-/**
- * Internal, server only: an island's write to state every request shares stays in this request, as the writes undone after the render, and reaches the browser by the id of `owner`.
- * `owner` is the signal or the store's root proxy.
- */
-export function recordSharedWrite(owner: object, redo: () => void, undo: () => void, read: () => unknown): void {
-  const id = seedIds.get(owner)
-  if (id === undefined || seedsInUse === undefined)
-    throw new Error('prunelle: an island wrote a signal or store made outside its own render, and prunelle cannot hand its value to the browser, while it rendered on the server, where the next visitor could see the value. Make it with `const cart = signal(0)` or `store({ … })` at a module\'s top level (not in load() or another function that runs per request), write it in onMount() or an event handler, or make the signal inside the component.')
-  seedsInUse.ops.push({ id, redo, undo, read })
-}
-
 function noop(): void {}
 
 // An effect skips the server render, as onMount does: a timer or request it starts would outlive the response. The client build defines PRUNELLE_BROWSER, which drops the check.
 export function effect(fn: () => void | (() => void)): () => void {
-  if ((typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && serverRenders > 0)
+  if ((typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && inServerRender())
     return noop
   if (process.env.NODE_ENV !== 'production' && !currentOwner && currentSub && (currentSub.f & F.COMPUTED))
     console.warn('prunelle: effect() created while a computed runs has no owner and is never disposed. Create it in a component or an effect.')
@@ -673,7 +558,7 @@ export function onCleanup(fn: () => void): void {
 
 // A render creates its nodes and inserts them in the same task, so a microtask later they are in the document.
 export function onMount(fn: () => void | (() => void)): void {
-  if (((typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && serverRenders > 0) || typeof document === 'undefined')
+  if (((typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && inServerRender()) || typeof document === 'undefined')
     return
   const owner = currentOwner
   queueMicrotask(() => {

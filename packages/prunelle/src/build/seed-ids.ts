@@ -14,7 +14,7 @@ export function seedId(file: string, name: string): string {
 }
 
 /** Wraps each top-level `const x = signal(…)` or `store(…)` (the two imported from `prunelle`) in the seed call carrying its id. `file` is the project-relative path. */
-export function nameModuleState(code: string, filename: string, file: string): string {
+export function nameModuleState(code: string, filename: string, file: string, target: 'server' | 'client'): string {
   if (!CALL_RE.test(code))
     return code
   const parsed = parseSync(filename, code, { lang: TS_LANG_RE.test(filename) ? 'ts' : 'tsx', sourceType: 'module' })
@@ -47,7 +47,9 @@ export function nameModuleState(code: string, filename: string, file: string): s
       if (kind === undefined)
         continue
       const fn = kind === 'signal' ? '__pruSeedSignal' : '__pruSeedStore'
-      edits.push({ at: init.start, text: `${fn}(` }, { at: init.end, text: `, ${JSON.stringify(seedId(file, d.id.name!))})` })
+      // The server names the signal in the errors a write it cannot carry throws; the browser has no use for the name.
+      const label = target === 'server' ? `, ${JSON.stringify(`${file}#${d.id.name}`)}` : ''
+      edits.push({ at: init.start, text: `${fn}(` }, { at: init.end, text: `, ${JSON.stringify(seedId(file, d.id.name!))}${label})` })
     }
   }
   if (edits.length === 0)

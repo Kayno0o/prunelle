@@ -193,6 +193,7 @@ function buildClientSignature(
     minify: env.minify,
     assetPrefix: env.assetPrefix, lang: env.lang,
     isDev: env.isDev,
+    seeds: env.islands.seedsModuleState,
     nodeEnv: env.nodeEnv ?? (env.isDev ? 'development' : 'production'),
     transforms: transformsKey,
     strategies,
@@ -273,7 +274,7 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[]): Prom
 
   const clientLeaks = new Set<string>()
   const inlinedEnvKey = (key: string): boolean => key === 'NODE_ENV' || `process.env.${key}` in envDefines
-  const plugin = clientPlugin({ root, isDev: env.isDev, graph, cache, actionsByFile, transforms, leaks: clientLeaks, localExports: localIslandExports(islands.targets.values()), clientKeep: islands.clientKeep })
+  const plugin = clientPlugin({ root, isDev: env.isDev, graph, cache, actionsByFile, transforms, leaks: clientLeaks, localExports: localIslandExports(islands.targets.values()), clientKeep: islands.clientKeep, seedsModuleState: islands.seedsModuleState })
   const asides = await buildAsides(env, islands.targets.size > 0)
 
   const clientResult = await runBunBuild('client', env.root, () => {
@@ -488,6 +489,7 @@ export async function buildServer(env: BundleEnv, entries: string[], serverRoot:
         serverRoot,
         assetPrefix: env.assetPrefix, lang: env.lang,
         isDev: env.isDev,
+        seeds: islands.seedsModuleState,
         transforms: transforms.key,
         entries: [...entries].sort(),
         islandChunks: [...islandChunks.entries()].sort(([a], [b]) => a.localeCompare(b)),
@@ -549,7 +551,7 @@ export async function buildServer(env: BundleEnv, entries: string[], serverRoot:
           if (isInNodeModules(args.path))
             return undefined
           const raw = graph.source(args.path)
-          const named = nameModuleState(raw, args.path, relPosix(root, args.path))
+          const named = islands.seedsModuleState ? nameModuleState(raw, args.path, relPosix(root, args.path), 'server') : raw
           const transformed = transforms.active ? transforms.apply(named, args.path, 'server') : named
           return transformed !== raw ? { contents: transformed, loader: 'ts' } : undefined
         }
@@ -559,7 +561,7 @@ export async function buildServer(env: BundleEnv, entries: string[], serverRoot:
         // Island code of another module may render any component of a module it imports; in its own module, only the code an island reaches.
         const emitMarkers = islands.reach.has(args.path) || (isInteractive && analysis.browserSpans)
         let islandMap: Map<string, IslandBinding> | undefined
-        let key = `${env.isDev ? 'd:' : ''}${isInteractive ? '1' : '0'}:${emitMarkers === true ? '1' : emitMarkers === false ? '0' : 's'}|t=${transforms.key}`
+        let key = `${env.isDev ? 'd:' : ''}${islands.seedsModuleState ? 'n' : ''}${isInteractive ? '1' : '0'}:${emitMarkers === true ? '1' : emitMarkers === false ? '0' : 's'}|t=${transforms.key}`
         if (rawBindings !== undefined) {
           islandMap = new Map()
           for (const [localName, target] of rawBindings) {
@@ -581,7 +583,7 @@ export async function buildServer(env: BundleEnv, entries: string[], serverRoot:
           emitMarkers,
           devSourceRoot: env.isDev ? root : undefined,
         } as Parameters<typeof compileSsr>[2])
-        const code = transforms.apply(nameModuleState(compiled.code, args.path, relPosix(root, args.path)), args.path, 'server')
+        const code = transforms.apply(islands.seedsModuleState ? nameModuleState(compiled.code, args.path, relPosix(root, args.path), 'server') : compiled.code, args.path, 'server')
         if (cache !== undefined && stamp !== undefined)
           cache.ssrCompiled.set(args.path, { mtimeMs: stamp.mtimeMs, size: stamp.size, key, code })
         return { contents: code, loader: 'tsx' }

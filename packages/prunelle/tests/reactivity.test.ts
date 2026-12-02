@@ -1274,13 +1274,89 @@ describe('module state written while an island renders on the server (#349)', ()
       cart.lines.push(2)
       expect([count.value, cart.lines.length]).toEqual([3, 2])
     }, seeds)
-    expect(seeds.out).toEqual({ c: 3, k: { lines: [1, 2] } })
+    expect(seeds.out).toEqual([['c', [], 3], ['k', ['lines', '1'], 2]])
     expect([count.value, snapshot(cart)]).toEqual([0, { lines: [1] }])
     renderOnServer(() => {
       expect([count.value, snapshot(cart)]).toEqual([3, { lines: [1, 2] }])
     }, seeds)
     expect(seeds.out).toBeUndefined()
     renderOnServer(() => expect(count.value).toBe(0), { ops: [], out: undefined })
+  })
+
+  test('hands the browser only the paths the island wrote, not what the store holds besides', () => {
+    const cart = seedStore(store({ lines: [1], big: { a: 1, b: [1, 2, 3] }, open: false }), 'k')
+    const seeds: RequestSeeds = { ops: [], out: undefined }
+    renderOnServer(() => {
+      cart.lines.push(2)
+      cart.open = true
+      cart.open = false
+      delete (cart as Partial<typeof cart>).open
+      cart.lines[1] = 3
+    }, seeds)
+    expect(seeds.out).toEqual([['k', ['open'], 0, 1], ['k', ['lines', '1'], 3]])
+    expect(snapshot(cart)).toEqual({ lines: [1], big: { a: 1, b: [1, 2, 3] }, open: false })
+  })
+
+  test('carries an undefined write, and refuses a value JSON would change, naming the signal and where in it', () => {
+    const none = seedSignal(signal<number | undefined>(1), 'n', 'src/cart.ts#none')
+    const big = seedSignal(signal<unknown>(0), 'b', 'src/cart.ts#big')
+    const cycle: Record<string, unknown> = {}
+    cycle.self = cycle
+    const seeds: RequestSeeds = { ops: [], out: undefined }
+    renderOnServer(() => { none.value = undefined }, seeds)
+    expect(seeds.out).toEqual([['n', []]])
+    expect(none.value).toBe(1)
+    const refuse = (value: unknown) => expect(() => renderOnServer(() => { big.value = value }, { ops: [], out: undefined }))
+    refuse(10n).toThrow('prunelle: an island wrote a BigInt to big in src/cart.ts while it rendered on the server')
+    refuse({ a: [1, undefined] }).toThrow('wrote undefined to big in src/cart.ts (at a.1)')
+    refuse(cycle).toThrow('wrote a cycle to big in src/cart.ts (at self)')
+    refuse(new Date(0)).toThrow('wrote a Date to big')
+    refuse(Number.NaN).toThrow('wrote NaN to big')
+    expect(big.value).toBe(0)
+  })
+
+  test('leaves the module value in place after a throwing redo, and the next render starts clean', () => {
+    const count = seedSignal(signal(0), 'c')
+    const seeds: RequestSeeds = { ops: [], out: undefined }
+    seeds.ops.push({ key: 'x', entry: [], redo: () => { count.value = 7 }, undo: () => { count.value = 0 } }, { key: 'y', entry: [], redo: () => { throw new Error('redo') }, undo: () => {} })
+    expect(() => renderOnServer(() => {}, seeds)).toThrow('redo')
+    expect(count.value).toBe(0)
+    let ran = false
+    const off = effect(() => { ran = true })
+    off()
+    expect(ran).toBe(true)
+  })
+
+  test('undoes a render\'s writes when carrying one throws, so the next request sees the module value', () => {
+    const count = seedSignal(signal(0), 'c', 'src/cart.ts#count')
+    const cart = seedStore(store({ lines: [1] }), 'k')
+    expect(() => renderOnServer(() => {
+      count.value = 3
+      cart.lines.push(2)
+      count.value = 10n as unknown as number
+    }, { ops: [], out: undefined })).toThrow('BigInt')
+    expect([count.value, snapshot(cart)]).toEqual([0, { lines: [1] }])
+    renderOnServer(() => expect([count.value, cart.lines.length]).toEqual([0, 1]), { ops: [], out: undefined })
+  })
+
+  test('starts a module in the browser from the islands the page has when it first runs, writing the paths and leaving the rest of the store', () => {
+    const page = (...attrs: string[]) => ({ querySelectorAll: () => attrs.map(a => ({ getAttribute: () => a })) })
+    const g = globalThis as Record<string, unknown>
+    g.PRUNELLE_BROWSER = true
+    try {
+      g.document = page('[["c",[],4],["k",["lines","1"],9]]', '[["c",[],5],["k",["open"],0,1],["n",[]]]')
+      const count = seedSignal(signal(0), 'c')
+      const none = seedSignal(signal<number | undefined>(1), 'n')
+      const cart = seedStore(store({ lines: [1, 2], other: 'kept', open: true }), 'k')
+      expect([count.value, none.value, snapshot(cart)]).toEqual([5, undefined, { lines: [1, 9], other: 'kept' } as typeof cart])
+      g.document = page('[["d",[],8]]')
+      expect(seedSignal(signal(0), 'd').value).toBe(8)
+      expect(seedSignal(signal(0), 'c').value).toBe(0)
+    }
+    finally {
+      delete g.PRUNELLE_BROWSER
+      delete g.document
+    }
   })
 
   test('drops what a render wrote when it throws', () => {

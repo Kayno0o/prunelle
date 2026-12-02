@@ -37,6 +37,8 @@ export interface ClientPluginEnv {
   localExports: ReadonlyMap<string, string>
   /** Per file the browser loads only for its own islands, the top-level names its client copy keeps. */
   clientKeep: ReadonlyMap<string, ReadonlySet<string>>
+  /** Some module could write module state while an island renders, so the module's signals and stores are named for the page to seed. */
+  seedsModuleState: boolean
 }
 
 /** The `export { … }` statement each file needs so the client entry can import the islands the file does not export. */
@@ -118,7 +120,7 @@ export function directPrunelleImports(code: string, graph: ModuleGraph, filename
 }
 
 export function clientPlugin(env: ClientPluginEnv): BunPlugin {
-  const { root, isDev, graph, cache, actionsByFile, transforms, leaks, localExports, clientKeep } = env
+  const { root, isDev, graph, cache, actionsByFile, transforms, leaks, localExports, clientKeep, seedsModuleState } = env
   return {
     name: 'prunelle-client',
     setup(b) {
@@ -147,7 +149,7 @@ export function clientPlugin(env: ClientPluginEnv): BunPlugin {
 
         if (!args.path.endsWith('.tsx')) {
           const raw = graph.source(args.path)
-          const named = isInNodeModules(args.path) ? raw : nameModuleState(raw, args.path, relPosix(root, args.path))
+          const named = isInNodeModules(args.path) || !seedsModuleState ? raw : nameModuleState(raw, args.path, relPosix(root, args.path), 'client')
           const own = transforms.active && !isInNodeModules(args.path) ? transforms.apply(named, args.path, 'client') : named
           const direct = directPrunelleImports(own, graph, args.path)
           return direct !== raw ? { contents: direct, loader: 'ts' } : undefined
@@ -156,7 +158,7 @@ export function clientPlugin(env: ClientPluginEnv): BunPlugin {
         const stamp = graph.stamp(args.path)
         const extraExports = localExports.get(args.path) ?? ''
         const keep = clientKeep.get(args.path)
-        const key = `${isDev ? 'd:' : ''}${transforms.key}${extraExports}${keep === undefined ? '' : `|keep=${[...keep].sort().join(',')}`}`
+        const key = `${isDev ? 'd:' : ''}${seedsModuleState ? 'n:' : ''}${transforms.key}${extraExports}${keep === undefined ? '' : `|keep=${[...keep].sort().join(',')}`}`
         const cachedDom = stamp !== undefined ? cache?.domCompiled.get(args.path) : undefined
         if (cachedDom !== undefined && cachedDom.mtimeMs === stamp!.mtimeMs && cachedDom.size === stamp!.size && (cachedDom.key ?? '') === key)
           return { contents: cachedDom.code, loader: 'tsx' }
@@ -167,7 +169,7 @@ export function clientPlugin(env: ClientPluginEnv): BunPlugin {
           ...(clientSource === source ? { analysis } : {}),
           devSourceRoot: isDev ? root : undefined,
         })
-        const named = isInNodeModules(args.path) ? dom.code : nameModuleState(dom.code, args.path, relPosix(root, args.path))
+        const named = isInNodeModules(args.path) || !seedsModuleState ? dom.code : nameModuleState(dom.code, args.path, relPosix(root, args.path), 'client')
         const compiled = directPrunelleImports(transforms.apply(named, args.path, 'client'), graph, args.path) + extraExports
         if (cache !== undefined && stamp !== undefined)
           cache.domCompiled.set(args.path, { mtimeMs: stamp.mtimeMs, size: stamp.size, key, code: compiled })
