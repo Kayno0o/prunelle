@@ -9,9 +9,12 @@ A typical Prunelle project stays flat and predictable:
 
 ```text
 my-app/
-├── .gitignore                 # dependencies, the build, caches, .env files and data/
+├── .dockerignore              # what the Dockerfile never copies: dependencies, the build, .env files and data
+├── .gitignore                 # dependencies, the build, caches, .env files, data/ and data-prod/
 ├── .mcp.json                  # Registers `prunelle mcp` stdio dev server for coding agents
 ├── AGENTS.md                  # Points coding agents at node_modules/prunelle/llms.txt
+├── Dockerfile                 # Builds the app into one binary, run without root
+├── compose.yaml               # app template: the image on 127.0.0.1, its SQLite data in data-prod/
 ├── prunelle.config.ts         # Shared site, lang, security, consent, and plugins
 ├── public/                    # Served at / (ETag/304 in prod, precompressed .br/.gz; dotfiles stay out except .well-known/)
 ├── src/

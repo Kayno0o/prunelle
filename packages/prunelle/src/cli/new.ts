@@ -17,7 +17,7 @@ export interface ScaffoldOptions {
 const TEMPLATES_DIR = join(import.meta.dir, '../../templates')
 
 // npm leaves dotfiles like `.gitignore` out of a package, so the template stores them without the leading dot.
-const RENAMED: Record<string, string> = { 'gitignore': '.gitignore', 'mcp.json': '.mcp.json' }
+const RENAMED: Record<string, string> = { 'gitignore': '.gitignore', 'dockerignore': '.dockerignore', 'mcp.json': '.mcp.json' }
 
 // What a fresh `git init` leaves in a folder: it does not make the folder one with work in it.
 const FRESH_REPO_ENTRIES = new Set(['.git'])
@@ -36,7 +36,7 @@ export function scaffoldProject(targetDir: string, options: ScaffoldOptions = {}
   for (const dir of [join(TEMPLATES_DIR, '_shared'), join(TEMPLATES_DIR, template)]) {
     for (const abs of walkFiles(dir, { skipDir: isNotSourceDir, keep: entry => entry.isFile() })) {
       const rel = RENAMED[relPosix(dir, abs)] ?? relPosix(dir, abs)
-      const text = readFileSync(abs, 'utf8').replaceAll('__APP_NAME__', name).replaceAll('__PRUNELLE_VERSION__', prunelleVersion)
+      const text = readFileSync(abs, 'utf8').replaceAll('__APP_NAME__', name).replaceAll('__PRUNELLE_VERSION__', prunelleVersion).replaceAll('__BUN_VERSION__', Bun.version)
       if (existsSync(join(root, rel)))
         overwritten.push(rel)
       mkdirSync(dirname(join(root, rel)), { recursive: true })

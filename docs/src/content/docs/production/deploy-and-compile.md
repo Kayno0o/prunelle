@@ -39,6 +39,8 @@ HEALTHCHECK --interval=30s --timeout=3s CMD ["./server", "--health"]
 
 A `--static` export served by `prunelle start` has no health route: probe a page such as `/` instead.
 
+Every `prunelle new` template ships a `Dockerfile` doing all of this. It builds the binary on `oven/bun` at the Bun version that scaffolded the app, then copies the binary alone onto `gcr.io/distroless/base-debian12` (about 130 MB with the app template). It runs as uid 1000 with `HOST=0.0.0.0` and `HEALTHCHECK ./server --health`. The `app` template adds a `compose.yaml` that publishes the port on `127.0.0.1` for the proxy in front, keeps the SQLite store in `data-prod/` (a folder uid 1000 can write, created before the first start), and runs the container read-only without capabilities. It reads `AUTH_SECRET`, `MAIL_URL` and `MAIL_FROM` from `.env` and refuses to start without them.
+
 Every response also carries an `x-request-id` header (reusing a safe incoming `x-request-id` only when `trustProxy` is truthy), exposed as `ctx.requestId` and passed to `onError`. Under `prunelle dev`, responses include a `Server-Timing` header breaking down `middleware`, `load`, `render`, and `stream` phases (zero overhead in production).
 
 ## Behind a proxy, in a container

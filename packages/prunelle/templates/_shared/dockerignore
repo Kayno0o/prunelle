@@ -1,0 +1,9 @@
+.git
+node_modules
+dist
+.prunelle-cache
+.prunelle-dev
+.env
+.env.*
+data
+data-prod

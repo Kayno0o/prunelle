@@ -1,0 +1,31 @@
+# docker compose up -d --build, after `mkdir data-prod && sudo chown 1000:1000 data-prod` and the three secrets in .env.
+# Expected server layout:
+#   compose.yaml
+#   .env            AUTH_SECRET, MAIL_URL, MAIL_FROM
+#   data-prod/      the SQLite database, owned by uid 1000
+
+services:
+  app:
+    build: .
+    image: __APP_NAME__
+    restart: unless-stopped
+    environment:
+      AUTH_SECRET: ${AUTH_SECRET:?set AUTH_SECRET in .env (openssl rand -base64 32)}
+      MAIL_URL: ${MAIL_URL:?set MAIL_URL in .env}
+      MAIL_FROM: ${MAIL_FROM:?set MAIL_FROM in .env}
+      DATABASE: data/app.db
+    ports:
+      # Loopback only: the proxy in front ends TLS and is the one thing on a public interface.
+      - '127.0.0.1:${PORT:-3000}:3000'
+    volumes:
+      - type: bind
+        source: ./data-prod
+        target: /app/data
+        bind: { create_host_path: false }
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: '3' }

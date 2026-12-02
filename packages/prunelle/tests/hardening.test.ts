@@ -393,8 +393,8 @@ describe('Milestone 4: prunelle new scaffolder & prunelle check validator', () =
 
     expect(files).toContain('.gitignore')
     expect(files).not.toContain('gitignore')
-    // Secrets, the SQLite data folder and the dev error log hold personal data or credentials, so a first `git add .` must skip them.
-    expect(readFileSync(join(dir, '.gitignore'), 'utf8')).toBe('node_modules/\ndist/\n.prunelle-cache/\n.prunelle-dev/\n.env\n.env.*\n!.env.example\ndata/\n')
+    // Secrets, the SQLite data folders (dev, and the container's) and the dev error log hold personal data or credentials, so a first `git add .` must skip them.
+    expect(readFileSync(join(dir, '.gitignore'), 'utf8')).toBe('node_modules/\ndist/\n.prunelle-cache/\n.prunelle-dev/\n.env\n.env.*\n!.env.example\ndata/\ndata-prod/\n')
     expect(files).toContain('.mcp.json')
     expect(files).not.toContain('mcp.json')
     expect(JSON.parse(readFileSync(join(dir, '.mcp.json'), 'utf8'))).toEqual({
@@ -443,6 +443,10 @@ describe('Milestone 4: prunelle new scaffolder & prunelle check validator', () =
       expect(json.devDependencies.typescript).toBe(rootPkg.devDependencies.typescript)
       expect(files).toContain('tsconfig.json')
       expect(files.filter(file => readFileSync(join(dir, file), 'utf8').includes('__'))).toEqual([])
+      // #342: an image of the app on the Bun that scaffolded it, and the app template's compose file.
+      expect(files).toEqual(expect.arrayContaining(['Dockerfile', '.dockerignore']))
+      expect(readFileSync(join(dir, 'Dockerfile'), 'utf8')).toContain(`FROM oven/bun:${Bun.version} AS build`)
+      expect(files.includes('compose.yaml')).toBe(template === 'app')
 
       if (template === 'fullstack' || template === 'app') {
         expect(files).toContain('tests/app.test.ts')
