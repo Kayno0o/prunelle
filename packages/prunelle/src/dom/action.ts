@@ -2,7 +2,7 @@
 
 import type { ReadonlySignal } from '../reactivity/index'
 import type { ActionResult, ServerAction } from '../server/action'
-import { batch, signal } from '../reactivity/index'
+import { batch, recordWrites, signal } from '../reactivity/index'
 
 export interface ClientAction<Input, Output> {
   /** A FormData input is sent as multipart, so it can carry files. */
@@ -11,7 +11,9 @@ export interface ClientAction<Input, Output> {
   toString(): string
 }
 
-export interface UseActionOptions<Output> {
+export interface UseActionOptions<Output, Input = unknown> {
+  /** Changes the page as the request leaves, by writing signals or stores: the writes are undone if the action fails. */
+  optimistic?: ((input: Input | FormData) => void) | undefined
   /** Reset the submitted `<form>` element after a successful submission (default: false). */
   reset?: boolean | undefined
   /** Called with the typed action `data` when the action succeeds (`res.ok === true`). */
@@ -38,10 +40,46 @@ export interface ActionForm<Input, Output> {
 const errMsg = (e: unknown): string => e instanceof Error ? e.message : String(e)
 const fail = (status: number, error: string) => ({ ok: false as const, status, error })
 
+// An optimistic change: `r` makes it, `u` holds the undos of its last run, `d` is set once its action succeeded. The names are short because they ship to the browser.
+interface Change { readonly r: () => void, u: (() => void)[], d?: boolean }
+
+// The optimistic changes of the page still in flight, oldest first. One that fails is undone with every change made after it, which are then made again over what is left, so each keeps only its own effect.
+const changes: Change[] = []
+
+function undo(change: Change): void {
+  for (const restore of change.u.reverse())
+    restore()
+}
+
+function apply(change: Change): void {
+  // Writes after an await would land outside the recording and never be undone.
+  if (recordWrites(change.r, change.u = []) as unknown instanceof Promise) {
+    undo(change)
+    throw new Error('prunelle: useAction\'s `optimistic` returned a promise: change the page synchronously, and await in `onSuccess`.')
+  }
+}
+
+function settle(change: Change, ok: boolean): void {
+  if (!(change.d = ok)) {
+    batch(() => {
+      const later = changes.splice(changes.indexOf(change)).reverse()
+      later.forEach(undo)
+      later.pop()
+      for (const again of later.reverse()) {
+        apply(again)
+        changes.push(again)
+      }
+    })
+  }
+  // A change that succeeded is kept for replay until no earlier one can fail.
+  while (changes[0]?.d)
+    changes.shift()
+}
+
 /** Reactive progressive-enhancement form controller for a Prunelle server `action()`. */
 export function useAction<Input, Output>(
   action: ClientAction<Input, Output> | ServerAction<Input, Output>,
-  options: UseActionOptions<Output> = {},
+  options: UseActionOptions<Output, Input> = {},
 ): ActionForm<Input, Output> {
   const pending = signal(false)
   const error = signal('')
@@ -57,6 +95,12 @@ export function useAction<Input, Output>(
   const submit = async (input: Input | FormData, formEl?: HTMLFormElement): Promise<ActionResult<Output> | undefined> => {
     if (pending.peek())
       return undefined
+    const optimistic = options.optimistic
+    const change: Change | undefined = optimistic && { r: () => optimistic(input), u: [] }
+    if (change) {
+      apply(change)
+      changes.push(change)
+    }
     set(true)
     let res: ActionResult<Output>
     try {
@@ -65,6 +109,8 @@ export function useAction<Input, Output>(
     catch (err) {
       res = fail(0, errMsg(err))
     }
+    if (change)
+      settle(change, res.ok)
     if (!res.ok) {
       set(false, res.error, res.fieldErrors)
       options.onError?.(res)

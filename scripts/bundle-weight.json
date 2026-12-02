@@ -1,83 +1,83 @@
 {
   "bench-app": {
     "/about": 0,
-    "/": 4259,
+    "/": 4271,
     "/regions": 4930,
-    "/table": 8668
+    "/table": 8679
   },
   "bench-app (spa)": {
     "/about": 5789,
-    "/": 8901,
+    "/": 8908,
     "/regions": 9500,
-    "/table": 13261
+    "/table": 13271
   },
   "bench-app (+analytics)": {
     "/about": 0,
-    "/": 4259,
+    "/": 4271,
     "/regions": 4930,
-    "/table": 8668
+    "/table": 8679
   },
   "bench-app (+cms)": {
     "/about": 0,
-    "/": 4259,
+    "/": 4271,
     "/regions": 4930,
-    "/table": 8668
+    "/table": 8679
   },
   "bench-app (+files)": {
     "/about": 0,
-    "/": 4259,
+    "/": 4271,
     "/regions": 4930,
-    "/table": 8668
+    "/table": 8679
   },
   "bench-app (+i18n)": {
     "/about": 0,
-    "/": 4259,
+    "/": 4271,
     "/regions": 4930,
-    "/table": 8668
+    "/table": 8679
   },
   "bench-app (+jobs)": {
     "/about": 0,
-    "/": 4259,
+    "/": 4271,
     "/regions": 4930,
-    "/table": 8668
+    "/table": 8679
   },
   "bench-app (+mcp)": {
     "/about": 0,
-    "/": 4259,
+    "/": 4271,
     "/regions": 4930,
-    "/table": 8668
+    "/table": 8679
   },
   "bench-app (+pwa)": {
     "/about": 104,
-    "/": 4363,
+    "/": 4375,
     "/regions": 5034,
-    "/table": 8772
+    "/table": 8783
   },
   "bench-app (+search)": {
     "/about": 0,
-    "/": 4259,
+    "/": 4271,
     "/regions": 4930,
-    "/table": 8668
+    "/table": 8679
   },
   "bench-app (+tailwind)": {
     "/about": 0,
-    "/": 4259,
+    "/": 4271,
     "/regions": 4930,
-    "/table": 8668
+    "/table": 8679
   },
   "examples/noticeboard": {
-    "/": 17231,
-    "/login": 11340,
-    "/notices/:id": 11340
+    "/": 17517,
+    "/login": 11391,
+    "/notices/:id": 11391
   },
   "examples/showcase": {
-    "/account": 11152,
-    "/": 22313
+    "/account": 11157,
+    "/": 22308
   },
   "docs": {
     "/accessibilite": 1782,
     "/docs/*slug": 1782,
-    "/grammars": 15451,
+    "/grammars": 15472,
     "/": 1782,
     "/legal": 1782
   }

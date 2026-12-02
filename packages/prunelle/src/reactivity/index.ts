@@ -30,6 +30,8 @@ let qNext: SubNode[] = []
 let flushing = false
 // Signal writes so far: an unobserved computed that checked at the same count can skip its version walk.
 let writes = 0
+// Set while recordWrites() runs: each signal write hands it the signal and the value it replaced, a store write the undo itself.
+let rec: ((target: Signal<unknown> | (() => void), prev?: unknown) => void) | undefined
 // Bumped after a flush that threw so observed computeds still left DIRTY/CHECK re-propagate downstream on recovery.
 let propWave = 0
 
@@ -175,6 +177,7 @@ class SignalNode<T> implements DepNode, Signal<T> {
   set value(next: T) {
     if (Object.is(this._v, next))
       return
+    rec?.(this, this._v)
     this._v = next
     this.v++
     writes++
@@ -435,6 +438,23 @@ export function isObserving(): boolean {
 /** Internal: total signal writes so far, used by selector() to detect un-flushed changes without importing computed. */
 export function writeCount(): number {
   return writes
+}
+
+/** Internal: the undo sink of the running recordWrites(), for the store's own writes. */
+export function writeRecorder(): ((undo: () => void) => void) | undefined {
+  return rec
+}
+
+/** Internal: runs `fn` in a batch and pushes onto `undos` what restores each signal and store write it made, in order. */
+export function recordWrites<T>(fn: () => T, undos: (() => void)[]): T {
+  const outer = rec
+  rec = (target, prev) => undos.push(typeof target === 'function' ? target : () => target.value = prev)
+  try {
+    return batch(fn)
+  }
+  finally {
+    rec = outer
+  }
 }
 
 /** Internal: signal that runs `onUnsub` and bumps its version when its last subscriber detaches. */

@@ -122,6 +122,29 @@ export function PreferencesForm() {
 
 `useAction()` returns `{ pending, error, fieldErrors, data, action, onSubmit, submit, reset }`, where `pending`, `error`, `fieldErrors`, and `data` are `ReadonlySignal`s. You can also pass `onSuccess` and `onError` callbacks.
 
+### Showing the change before the server answers
+
+`optimistic` changes the page as the request leaves. It receives the input (the form's `FormData` when submitted through `onSubmit`) and writes signals or stores as usual:
+
+```tsx
+import { signal, useAction } from 'prunelle'
+import { addNote } from '../actions/notes'
+
+export function Notes(props: { notes: string[] }) {
+  const notes = signal(props.notes)
+  const form = useAction(addNote, {
+    reset: true,
+    optimistic: (input) => {
+      const body = input instanceof FormData ? String(input.get('body')) : input.body
+      notes.value = [...notes.value, body]
+    },
+  })
+  // ...
+}
+```
+
+Every signal and store write it makes is recorded. If the action answers `{ ok: false }` or the request fails, those writes are undone before `onError` runs, and `error` and `fieldErrors` say why. A form ignores a second submit while its first is pending, but several forms can each have a change in flight: a failed one is undone alone: the changes made after it are made again over what is left, so a note added later stays. `optimistic` must be synchronous: one returning a promise throws, since writes after its `await` could not be undone.
+
 ## Typed RPC from islands
 
 You can also call any exported action directly as an async function from an island. Prunelle strips all server code and ships a tiny RPC stub:

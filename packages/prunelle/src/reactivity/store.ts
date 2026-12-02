@@ -1,7 +1,7 @@
 // Deep reactive proxy store (tree-shakable: 0 B if unused).
 
 import type { Signal } from './index'
-import { batch, isObserving, isTracking, signal, untrack, watchedSignal } from './index'
+import { batch, isObserving, isTracking, signal, untrack, watchedSignal, writeRecorder } from './index'
 
 const RAW = Symbol('prunelle.store.raw')
 const OWN_KEYS = Symbol('prunelle.store.keys')
@@ -157,6 +157,18 @@ function wrap<T extends object>(target: T): T {
         return false
       const changed = !had || !Object.is(prev, rawValue)
       const lenChanged = isArr && obj.length !== prevLength
+      // Undone through the proxy so readers hear it; an index written past the end also grew `length`, which is put back.
+      if (changed) {
+        writeRecorder()?.(() => {
+          const self = proxy as Record<PropertyKey, unknown>
+          if (had)
+            self[key] = prev
+          else
+            delete self[key]
+          if (lenChanged)
+            self.length = prevLength
+        })
+      }
       if (changed || lenChanged) {
         batch(() => {
           if (changed) {
@@ -177,8 +189,10 @@ function wrap<T extends object>(target: T): T {
     },
     deleteProperty(obj, key) {
       const had = Object.prototype.hasOwnProperty.call(obj, key)
+      const prev = Reflect.get(obj, key, obj)
       const ok = Reflect.deleteProperty(obj, key)
       if (had && ok) {
+        writeRecorder()?.(() => (proxy as Record<PropertyKey, unknown>)[key] = prev)
         batch(() => {
           deleteDep(obj, key)
           notifyKey(obj, OWN_KEYS)

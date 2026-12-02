@@ -4,7 +4,7 @@ import { afterAll, describe, expect, it } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { effect, root, useAction } from 'prunelle'
+import { effect, root, signal, store, useAction } from 'prunelle'
 import { actionStub } from '../src/dom/action'
 import { testApp } from '../src/test/index'
 
@@ -395,5 +395,154 @@ describe('useAction progressive form controller (#3555)', () => {
     }
     const out = await via('out', 'https://pay.example/c/1')
     expect([out.status, out.headers.get('location')]).toEqual([302, 'https://pay.example/c/1'])
+  })
+})
+
+describe('useAction optimistic changes (#346)', () => {
+  // An action whose answer the test gives, one call at a time.
+  function controlled<Output = undefined>() {
+    const answers: Array<(res: ActionResult<Output>) => void> = []
+    const fails: Array<(err: Error) => void> = []
+    const action = Object.assign(
+      (_input: string | FormData) => new Promise<ActionResult<Output>>((resolve, reject) => {
+        answers.push(resolve)
+        fails.push(reject)
+      }),
+      { url: '/_pru/action/note-1', toString: () => '/_pru/action/note-1' },
+    )
+    return {
+      action,
+      answer: (res: ActionResult<Output>) => answers.shift()!(res),
+      fail: (message: string) => fails.shift()!(new Error(message)),
+    }
+  }
+  const ok = { ok: true as const, data: undefined }
+  const refused = { ok: false as const, status: 400, error: 'Refused' }
+
+  it('shows the change as the request leaves and keeps it when the action succeeds', async () => {
+    const notes = signal<string[]>([])
+    const server = controlled()
+    const form = useAction(server.action, { optimistic: (body) => { notes.value = [...notes.value, String(body)] } })
+
+    const sent = form.submit('milk')
+    expect(notes.value).toEqual(['milk'])
+    server.answer(ok)
+    await sent
+    expect(notes.value).toEqual(['milk'])
+  })
+
+  it('undoes the change when the action answers ok: false, before onError runs', async () => {
+    const notes = signal<string[]>(['bread'])
+    const server = controlled()
+    const seen: string[][] = []
+    const form = useAction(server.action, {
+      optimistic: (body) => { notes.value = [...notes.value, String(body)] },
+      onError: () => seen.push(notes.value),
+    })
+
+    const sent = form.submit('milk')
+    server.answer(refused)
+    await sent
+    expect(notes.value).toEqual(['bread'])
+    expect(seen).toEqual([['bread']])
+  })
+
+  it('undoes the change when the request fails', async () => {
+    const notes = signal<string[]>([])
+    const server = controlled()
+    const form = useAction(server.action, { optimistic: (body) => { notes.value = [...notes.value, String(body)] } })
+
+    const sent = form.submit('milk')
+    server.fail('offline')
+    expect(await sent).toEqual({ ok: false, status: 0, error: 'offline' })
+    expect(notes.value).toEqual([])
+  })
+
+  it('undoes writes to a store and to several signals', async () => {
+    const list = store<{ items: string[], draft?: string, last?: string }>({ items: ['bread'], draft: 'mi' })
+    const count = signal(1)
+    const server = controlled()
+    const form = useAction(server.action, {
+      optimistic: (body) => {
+        list.items.push(String(body))
+        list.last = String(body)
+        delete list.draft
+        count.value++
+        count.value++
+      },
+    })
+
+    const sent = form.submit('milk')
+    expect([[...list.items], list.draft, count.value]).toEqual([['bread', 'milk'], undefined, 3])
+    server.answer(refused)
+    await sent
+    expect([JSON.stringify(list.items), Object.keys(list), list.draft, count.value]).toEqual(['["bread"]', ['items', 'draft'], 'mi', 1])
+  })
+
+  it('keeps a later change in flight when an earlier one fails, and undoes it when it fails in turn', async () => {
+    const notes = signal<string[]>([])
+    const add = (body: string | FormData) => { notes.value = [...notes.value, String(body)] }
+    const first = controlled()
+    const second = controlled()
+    const formA = useAction(first.action, { optimistic: add })
+    const formB = useAction(second.action, { optimistic: add })
+
+    const a = formA.submit('a')
+    const b = formB.submit('b')
+    expect(notes.value).toEqual(['a', 'b'])
+    first.answer(refused)
+    await a
+    expect(notes.value).toEqual(['b'])
+    second.answer(refused)
+    await b
+    expect(notes.value).toEqual([])
+  })
+
+  it('keeps an earlier change in flight when a later one fails', async () => {
+    const notes = signal<string[]>([])
+    const add = (body: string | FormData) => { notes.value = [...notes.value, String(body)] }
+    const first = controlled()
+    const second = controlled()
+    const formA = useAction(first.action, { optimistic: add })
+    const formB = useAction(second.action, { optimistic: add })
+
+    const a = formA.submit('a')
+    const b = formB.submit('b')
+    second.answer(refused)
+    await b
+    expect(notes.value).toEqual(['a'])
+    first.answer(ok)
+    await a
+    expect(notes.value).toEqual(['a'])
+  })
+
+  it('keeps a later change that succeeded when an earlier one fails after it', async () => {
+    const notes = signal<string[]>([])
+    const add = (body: string | FormData) => { notes.value = [...notes.value, String(body)] }
+    const first = controlled()
+    const second = controlled()
+    const formA = useAction(first.action, { optimistic: add })
+    const formB = useAction(second.action, { optimistic: add })
+
+    const a = formA.submit('a')
+    const b = formB.submit('b')
+    second.answer(ok)
+    await b
+    first.answer(refused)
+    await a
+    expect(notes.value).toEqual(['b'])
+  })
+
+  it('refuses an optimistic change that waits for a promise, since writes after it could not be undone', async () => {
+    const notes = signal<string[]>([])
+    const server = controlled()
+    const form = useAction(server.action, {
+      optimistic: async (body) => {
+        notes.value = [String(body)]
+        await Promise.resolve()
+      },
+    })
+    await expect(form.submit('milk')).rejects.toThrow('prunelle: useAction\'s `optimistic` returned a promise')
+    expect([notes.value, form.pending.value]).toEqual([[], false])
   })
 })
