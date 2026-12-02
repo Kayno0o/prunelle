@@ -982,3 +982,128 @@ describe('a route sets its own <html lang> with export const lang (#325, RGAA 8.
     expect(await (await app.get('/english')).text()).toContain('<html lang="de"')
   })
 })
+
+describe('testApp sets the clock and answers the requests the app sends out (#359)', () => {
+  const appDir = mkdtempSync(join(tmpdir(), 'prunelle-clock-fetch-'))
+  const write = (rel: string, content: string): void => {
+    mkdirSync(join(appDir, rel, '..'), { recursive: true })
+    writeFileSync(join(appDir, rel), content)
+  }
+  write('src/actions/contact.ts', `import { action } from 'prunelle/server'
+export const contact = action(async () => ({ sent: true }), { protect: { minTime: 2000 } })
+`)
+  write('src/routes/index.tsx', `import { contact } from '../actions/contact'
+export default function Home() {
+  return <form action={contact} method="post"><button type="submit">Send</button></form>
+}
+`)
+  write('src/routes/now.ts', `export function GET() { return new Response(String(Date.now())) }
+`)
+  write('src/routes/out.ts', `export async function GET({ url }: { url: URL }) {
+  try {
+    const res = await fetch(url.searchParams.get('to')!, { method: 'POST', body: 'ping' })
+    return new Response(\`\${res.status} \${await res.text()}\`)
+  }
+  catch (error) {
+    return new Response(\`refused: \${(error as Error).message}\`)
+  }
+}
+`)
+  afterAll(() => rmSync(appDir, { recursive: true, force: true }))
+
+  test('the clock the app reads is set and advanced by the test, and restored at dispose', async () => {
+    const app = await testApp({ root: appDir })
+    try {
+      app.clock.set(new Date('2030-01-01T00:00:00Z'))
+      expect(await (await app.get('/now')).text()).toBe('1893456000000')
+      app.clock.advance(90_000)
+      expect(await (await app.get('/now')).text()).toBe('1893456090000')
+    }
+    finally {
+      await app.dispose()
+    }
+    expect(Date.now()).toBeGreaterThan(1_893_456_090_000 - 5 * 365 * 86_400_000)
+    expect(Date.now()).toBeLessThan(1_893_456_000_000)
+  })
+
+  test('a protect.minTime form is refused until the test advances the clock past it', async () => {
+    const app = await testApp({ root: appDir })
+    try {
+      app.clock.set(new Date('2030-01-01T00:00:00Z'))
+      const ts = /name="_pru_ts" value="([^"]+)"/.exec(await (await app.get('/')).text())![1]!
+      const { contact } = await app.import('src/actions/contact.ts') as { contact: { url: string } }
+      const submit = () => app.submit(contact.url, { _pru_ts: ts }, { accept: 'application/json' })
+      expect((await submit()).status).toBe(400)
+      app.clock.advance(2001)
+      expect((await submit()).status).toBe(200)
+    }
+    finally {
+      await app.dispose()
+    }
+  })
+
+  test('an outgoing request is answered by the stub matching its URL, which sees the request', async () => {
+    const app = await testApp({ root: appDir })
+    const bodies: string[] = []
+    try {
+      app.stub('https://plausible.io/api/event', async (request) => {
+        bodies.push(`${request.method} ${await request.text()}`)
+        return new Response('counted', { status: 202 })
+      })
+      app.stub(/^https:\/\/api\.example\.com\//, new Response('{"ok":true}'))
+      expect(await (await app.get('/out?to=https://plausible.io/api/event')).text()).toBe('202 counted')
+      expect(await (await app.get('/out?to=https://plausible.io/api/event?site=x')).text()).toBe('202 counted')
+      expect(bodies).toEqual(['POST ping', 'POST ping'])
+      // A Response given once answers every match.
+      expect(await (await app.get('/out?to=https://api.example.com/a')).text()).toBe('200 {"ok":true}')
+      expect(await (await app.get('/out?to=https://api.example.com/b')).text()).toBe('200 {"ok":true}')
+    }
+    finally {
+      await app.dispose()
+    }
+  })
+
+  test('an unanswered outgoing request is refused with its URL, and dispose fails the test naming it', async () => {
+    const app = await testApp({ root: appDir })
+    expect(await (await app.get('/out?to=https://tracker.example/collect')).text()).toBe('refused: prunelle: testApp: the app sent POST https://tracker.example/collect, which no app.stub() answers: stub it, or send it to a loopback server of the test.')
+    expect(app.errors).toContain('fetch POST https://tracker.example/collect: no app.stub() answers it')
+    await expect(app.dispose()).rejects.toThrow('prunelle: testApp: the app sent requests no app.stub() answered: POST https://tracker.example/collect.')
+  })
+
+  test('a request to a loopback server of the test goes through', async () => {
+    const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response('local') })
+    const app = await testApp({ root: appDir })
+    try {
+      expect(await (await app.get(`/out?to=http://127.0.0.1:${server.port}/hit`)).text()).toBe('200 local')
+      expect(await (await app.get(`/out?to=http://localhost:${server.port}/hit`)).text()).toBe('200 local')
+    }
+    finally {
+      await app.dispose()
+      server.stop(true)
+    }
+  })
+
+  test('a fetch mock the test put in place answers every request, and app.stub() refuses while it does', async () => {
+    const original = globalThis.fetch
+    const mock = Object.assign(async (input: string | URL | Request, init?: RequestInit) => String(input).startsWith('https://') ? new Response('mocked') : original(input, init), { preconnect: original.preconnect }) as typeof fetch
+    globalThis.fetch = mock
+    try {
+      const app = await testApp({ root: appDir })
+      expect(await (await app.get('/out?to=https://tracker.example/collect')).text()).toBe('200 mocked')
+      expect(() => app.stub('https://tracker.example/collect', new Response('stub'))).toThrow('prunelle: testApp: app.stub() cannot answer while the test has replaced globalThis.fetch with its own mock, which receives every request: answer from that mock, or drop it and stub here.')
+      await app.dispose()
+      expect(globalThis.fetch).toBe(mock)
+    }
+    finally {
+      globalThis.fetch = original
+    }
+  })
+
+  test('a testApp still alive keeps refusing once another one is disposed', async () => {
+    const first = await testApp({ root: appDir })
+    const second = await testApp({ root: appDir })
+    await first.dispose()
+    expect(await (await second.get('/out?to=https://tracker.example/collect')).text()).toStartWith('refused: prunelle: testApp: the app sent POST https://tracker.example/collect')
+    await expect(second.dispose()).rejects.toThrow('POST https://tracker.example/collect')
+  })
+})

@@ -11,6 +11,8 @@ import { ensureCacheGitignore } from '../build/precompress'
 import { resolveServerConfig } from '../server/index'
 import { FORM_TIMESTAMP_FIELD, honeypotFieldName, signFormTimestamp } from '../server/action-protect'
 import { startBuiltApp } from '../server/loader'
+import type { StubAnswer, TestClock } from './outside'
+import { guardOutgoing, testClock } from './outside'
 
 const TEST_DIR_PREFIX = 'test-'
 const ABSOLUTE_URL_RE = /^https?:\/\//i
@@ -80,7 +82,11 @@ export interface TestApp {
   /** Posts `fields` as a form to an action, given as one from `import()` or as its URL. */
   submit(action: ServerAction<never, unknown> | string, fields: Record<string, string>, headers?: HeadersInit): Promise<Response>
   clearCookies(): void
-  /** Runs plugin shutdown hooks and cleans up app resources (idempotent). */
+  /** The time the app reads, set and advanced by the test. */
+  readonly clock: TestClock
+  /** Answers the app's requests to `url` (its origin and path, any query) or to the URLs a RegExp matches. A request leaving the machine that no stub answers is refused, and fails `dispose()`; one to a loopback server of the test goes through. */
+  stub(url: string | RegExp, answer: StubAnswer): void
+  /** Runs plugin shutdown hooks and cleans up app resources (idempotent), restores the clock and `fetch`, and throws if the app sent a request no stub answered. */
   dispose(): Promise<void>
   [Symbol.asyncDispose](): Promise<void>
 }
@@ -138,6 +144,8 @@ export async function testApp(options: TestAppOptions): Promise<TestApp> {
   })
 
   const errors: string[] = []
+  const outside = guardOutgoing(errors)
+  const time = testClock()
   const { app, entry } = await startBuiltApp({
     root: options.root,
     outDir,
@@ -147,6 +155,9 @@ export async function testApp(options: TestAppOptions): Promise<TestApp> {
     errorSink: ({ error, request, source }) => {
       errors.push(`${source} ${request.method} ${new URL(request.url).pathname}: ${error instanceof Error ? error.message : String(error)}`)
     },
+  }).catch((error: unknown) => {
+    outside.release()
+    throw error
   })
 
   const cookies = new Map<string, string>()
@@ -192,12 +203,21 @@ export async function testApp(options: TestAppOptions): Promise<TestApp> {
   }
 
   let disposed = false
+  const disposeApp = app.dispose
   async function dispose(): Promise<void> {
     if (disposed)
       return
     disposed = true
-    await app.dispose?.()
+    try {
+      await disposeApp?.()
+    }
+    finally {
+      time.restore()
+      outside.release()
+    }
   }
+  // A test that disposes `testApp().app` itself restores the clock and fetch too.
+  app.dispose = dispose
 
   return {
     app,
@@ -253,6 +273,8 @@ export async function testApp(options: TestAppOptions): Promise<TestApp> {
     clearCookies() {
       cookies.clear()
     },
+    clock: time.clock,
+    stub: outside.stub,
     dispose,
     [Symbol.asyncDispose]: dispose,
   }
@@ -260,3 +282,4 @@ export async function testApp(options: TestAppOptions): Promise<TestApp> {
 
 export { testBrowser } from './browser'
 export type { BrowserPage, BrowserTest, BrowserTestOptions } from './browser'
+export type { StubAnswer, TestClock } from './outside'

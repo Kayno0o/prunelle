@@ -118,6 +118,8 @@ describe('app routes', () => {
 - `app.fetch(pathOrRequest, init?)`: Low-level request helper with cookie jar persistence.
 - `app.cookies` / `app.clearCookies()`: Inspect or reset cookies between test cases.
 - `app.errors`: Captures unhandled route, action, and plugin errors (`route GET /boom: message`).
+- `app.clock.set(time)` / `app.clock.advance(ms)`: Sets the time `Date.now()` and `new Date()` give the app, its plugins and the test, so a session expiry, a retention purge or a `protect.minTime` form is tested without waiting. `dispose()` puts the real clock back.
+- `app.stub(url, answer)`: Answers the requests the app sends out, by origin and path (any query) or by a `RegExp` on the whole URL, with a `Response` or a function given the `Request`. While a `testApp` lives, a request leaving the machine that no stub answers is refused with its URL, logged in `app.errors`, and makes `dispose()` throw, so a test never reaches Plausible, a mail API or an OAuth provider by mistake. A request to a loopback server the test runs goes through, and a test that replaced `fetch` with its own mock first keeps it answering every request, `app.stub()` then refusing to add a stub.
 - `app.dispose()` / `await using app = await testApp(...)`: Runs plugin `onShutdown()` hooks and releases resources cleanly (supports explicit `await app.dispose()` or `Symbol.asyncDispose`).
 - **Isolated builds**: `testApp()` builds into `.prunelle-cache/test-*` (removed on exit) so tests never touch `dist/`. Pass `prebuilt: true` to reuse the latest build, `outDir` to build to a custom folder, or `dev: true` to return full dev error stacks in `500` responses.
 
