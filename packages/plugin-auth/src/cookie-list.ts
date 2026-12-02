@@ -1,0 +1,26 @@
+// The cookies auth sets, as `<CookieTable>` lists them: all essential, since no one can sign in without them.
+
+import type { CookieDeclaration } from 'prunelle/config'
+import { OAUTH_STATE_TTL_S } from './oauth-routes'
+import { CHALLENGE_TTL_MS } from './passkeys'
+import { hostCookieName } from './session-cookie'
+import { PENDING_2FA_TTL_MS } from './totp'
+
+export interface AuthCookieListOptions {
+  cookieName: string
+  sessionTtlSeconds: number
+  hasOAuth: boolean
+  /** The site is served over https, so the session cookie takes its `__Host-` name. */
+  https: boolean
+}
+
+export function authCookieList({ cookieName, sessionTtlSeconds, hasOAuth, https }: AuthCookieListOptions): CookieDeclaration[] {
+  const cookies: CookieDeclaration[] = [
+    { name: https ? hostCookieName(cookieName) : cookieName, purpose: { en: 'Keeps you signed in.', fr: 'Vous garde connecté.' }, category: 'essential', maxAge: sessionTtlSeconds },
+    { name: `${cookieName}_2fa`, purpose: { en: 'Remembers the first step of a two-step sign-in.', fr: 'Retient la première étape d\'une connexion en deux étapes.' }, category: 'essential', maxAge: PENDING_2FA_TTL_MS / 1000 },
+    { name: `${cookieName}_webauthn`, purpose: { en: 'Checks a sign-in with a passkey.', fr: 'Vérifie une connexion par clé d\'accès.' }, category: 'essential', maxAge: CHALLENGE_TTL_MS / 1000 },
+  ]
+  if (hasOAuth)
+    cookies.push({ name: `${cookieName}_oauth`, purpose: { en: 'Ties a sign-in through another service back to this visit.', fr: 'Relie une connexion par un autre service à cette visite.' }, category: 'essential', maxAge: OAUTH_STATE_TTL_S })
+  return cookies
+}

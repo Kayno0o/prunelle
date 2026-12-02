@@ -1,11 +1,13 @@
 // The build manifest: its shape, and the per-route entries (islands, styles, layouts, middlewares) computed from the module graph.
 
+import type { AppCookie } from '../compiler/cookie-inventory'
 import type { RouteCacheSpec } from '../server/route-cache'
 import type { ModuleGraph } from './graph'
 import type { IslandPlan } from './islands'
 import type { StatusPageManifestEntry } from './status-pages'
 import { join } from 'node:path'
 import { isRouteCacheable } from '../compiler/cacheability'
+import { mergeCookies, scanCookieSets } from '../compiler/cookie-inventory'
 import { isInside } from './is-inside'
 import { createReachWalker } from './reach'
 import { ancestorFiles, fileToRoutePath, MIDDLEWARE_NAMES } from './routes'
@@ -83,6 +85,8 @@ export interface BuildManifest {
   actions: ActionManifestEntry[]
   islands: Record<string, string>
   assets: string[]
+  /** The app's cookies read from its `cookies.set` calls, for `<CookieTable>`. */
+  cookies?: AppCookie[] | undefined
   /** The previous build's client files this one dropped, kept one more deploy for pages loaded before it (#3663); never linked from a page. */
   carriedAssets?: string[] | undefined
   publicFiles: string[]
@@ -208,4 +212,11 @@ export function buildActionEntries(actionsByFile: Map<string, { exportName: stri
 /** The same for two builds whose pages load the same client files and head tags, each client file being named by its content hash. */
 export function clientBuildId(manifest: BuildManifest): string {
   return Bun.hash(JSON.stringify([manifest.assets.toSorted(), manifest.headTags])).toString(36)
+}
+
+/** What `<CookieTable>` lists of the app's own cookies, from each module's `cookies.set` calls. */
+export function appCookiesOf(graph: ModuleGraph): Pick<BuildManifest, 'cookies'> {
+  const files = [...graph.analyses.keys()].sort()
+  const cookies = mergeCookies(files.flatMap(file => scanCookieSets(file, graph.source(file), graph.analyses.get(file)!.program)))
+  return cookies.length > 0 ? { cookies: cookies.map(({ file: _file, start: _start, ...cookie }) => cookie) } : {}
 }

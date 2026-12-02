@@ -1,5 +1,5 @@
-export { Catch, ConsentBanner, ConsentGate, ConsentPreferences, createContext, Head, provideContext, Region, Suspense, useContext, useId } from './context'
-export type { CatchProps, ConsentBannerProps, ConsentGateProps, ConsentTexts, Context, RegionProps } from './context'
+export { Catch, ConsentBanner, ConsentGate, ConsentPreferences, CookieTable, createContext, Head, provideContext, Region, Suspense, useContext, useId } from './context'
+export type { CatchProps, ConsentBannerProps, ConsentGateProps, ConsentTexts, Context, CookieTableProps, RegionProps } from './context'
 export {
   batch,
   computed,

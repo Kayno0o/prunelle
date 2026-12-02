@@ -41,6 +41,7 @@ export type ComplianceRule =
   | 'rgpd/consent-retention'
   | 'rgpd/consent-preferences'
   | 'rgpd/cookie-category'
+  | 'rgpd/cookie-purpose'
   | 'rgpd/privacy-notice'
   | 'lcen/legal-notice'
   | 'rgaa/document-lang'
@@ -73,6 +74,7 @@ const COMPLIANCE_RULES = new Set<ComplianceRule>([
   'rgpd/consent-retention',
   'rgpd/consent-preferences',
   'rgpd/cookie-category',
+  'rgpd/cookie-purpose',
   'rgpd/privacy-notice',
   'lcen/legal-notice',
   'rgaa/document-lang',

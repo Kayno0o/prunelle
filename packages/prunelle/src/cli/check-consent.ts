@@ -1,11 +1,12 @@
-// `prunelle check` warnings about how an app with `consent` configured uses it: a banner nobody can reopen, and a cookie set before the visitor chose.
+// `prunelle check` warnings about the cookies an app sets: a banner nobody can reopen, a cookie set before the visitor chose, and one `<CookieTable>` cannot describe.
 
-import type { Argument, Expression, ObjectExpression } from 'oxc-parser'
+import type { Argument, ObjectExpression } from 'oxc-parser'
 import type { ComplianceConfig } from '../compiler/compliance'
 import { parseSync } from 'oxc-parser'
 import { walk } from '../compiler/ast'
 import { isIgnoredAt, isRuleIgnored, parsePrunelleIgnores } from '../compiler/compliance'
-import { formatDiagnostic, unwrapTsExpr } from '../compiler/shared'
+import { isCookieSet, mergeCookies, scanCookieSets, unreadableFields } from '../compiler/cookie-inventory'
+import { formatDiagnostic } from '../compiler/shared'
 
 type Read = (file: string) => string
 type Locate = (file: string, offset: number) => string
@@ -13,9 +14,11 @@ type Locate = (file: string, offset: number) => string
 const BANNER_RE = /<ConsentBanner\b/g
 const PREFERENCES_RE = /<ConsentPreferences\b/
 
-/** The warnings about how the app uses its `consent` config: none when it has no `consent`. */
-export function consentUseWarnings(consentConfigured: boolean, files: readonly string[], read: Read, locate: Locate, compliance?: ComplianceConfig | undefined): string[] {
-  return consentConfigured ? [...consentPreferencesWarnings(files, read, locate, compliance), ...cookieCategoryWarnings(files, read, locate, compliance)] : []
+
+/** The warnings about the app's cookies: those about its `consent` config only when it has one. */
+export function cookieWarnings(consentConfigured: boolean, files: readonly string[], read: Read, locate: Locate, compliance?: ComplianceConfig | undefined): string[] {
+  const consent = consentConfigured ? [...consentPreferencesWarnings(files, read, locate, compliance), ...cookieCategoryWarnings(files, read, locate, compliance)] : []
+  return [...consent, ...cookiePurposeWarnings(files, read, locate, compliance)]
 }
 
 /** One warning at the first `<ConsentBanner>` when no file renders `<ConsentPreferences>`: the banner is gone once the visitor chose, so nothing lets them change it. */
@@ -35,16 +38,6 @@ export function consentPreferencesWarnings(files: readonly string[], read: Read,
   return []
 }
 
-// `ctx.cookies.set(...)` and `cookies.set(...)`, but not `map.set(...)`.
-function isCookieSet(callee: Expression): boolean {
-  const member = unwrapTsExpr(callee)
-  if (member.type !== 'MemberExpression' || member.computed || member.property.type !== 'Identifier' || member.property.name !== 'set')
-    return false
-  const owner = unwrapTsExpr(member.object)
-  if (owner.type === 'Identifier')
-    return owner.name === 'cookies'
-  return owner.type === 'MemberExpression' && !owner.computed && owner.property.type === 'Identifier' && owner.property.name === 'cookies'
-}
 
 function hasCategory(options: ObjectExpression): boolean {
   return options.properties.some((prop) => {
@@ -81,6 +74,22 @@ export function cookieCategoryWarnings(files: readonly string[], read: Read, loc
       warnings.push(formatDiagnostic(locate(file, node.start), `[rgpd/cookie-category] ${literal === undefined ? 'a cookie' : `cookie "${literal}"`} is set without a category while consent is configured, so it is set before the visitor chose anything: pass { category: 'essential' } when the site cannot work without it, or its consent category (such as 'analytics') so it waits for the visitor's consent.`, 'warning'))
       return undefined
     })
+  }
+  return warnings
+}
+
+/** A warning at each cookie whose name, purpose, category or lifetime cannot be read from the source, so `<CookieTable>` cannot list it whole. */
+export function cookiePurposeWarnings(files: readonly string[], read: Read, locate: Locate, compliance?: ComplianceConfig | undefined): string[] {
+  if (isRuleIgnored('rgpd/cookie-purpose', compliance))
+    return []
+  const sources = files.map(file => ({ file, code: read(file) }))
+  const ignoresOf = new Map(sources.map(({ file, code }) => [file, parsePrunelleIgnores(code)]))
+  const warnings: string[] = []
+  for (const cookie of mergeCookies(sources.flatMap(({ file, code }) => scanCookieSets(file, code)))) {
+    const missing = unreadableFields(cookie)
+    if (missing.length === 0 || isIgnoredAt(ignoresOf.get(cookie.file)!, 'rgpd/cookie-purpose', cookie.start))
+      continue
+    warnings.push(formatDiagnostic(locate(cookie.file, cookie.start), `[rgpd/cookie-purpose] prunelle cannot read the ${missing.join(' and ')} of ${cookie.name === undefined ? 'a cookie' : `cookie "${cookie.name}"`}, which a cookie policy must give, so <CookieTable> shows [to fill in] in its place: write it as a literal in the options of cookies.set, such as { purpose: 'Keeps the chosen theme.', maxAge: 31536000 }.`, 'warning'))
   }
   return warnings
 }

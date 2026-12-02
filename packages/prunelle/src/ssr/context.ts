@@ -1,13 +1,16 @@
 // Per-request SSR context for <Head> metadata, streaming <Suspense>, rendered island tracking,
 // universal createContext/useContext, and deterministic hydration-safe useId().
 
-import type { CatchProps, ConsentBannerProps, ConsentGateProps, ConsentTexts } from '../context'
+import type { CatchProps, ConsentBannerProps, ConsentGateProps, ConsentTexts, CookieTableProps } from '../context'
 import type { Html, PrunelleChild } from '../jsx-runtime'
 import type { RequestConsent } from '../server/consent'
 import type { FieldConstraint } from '../server/form-schema'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { registerServerContextBridge } from '../context'
+import { getAppContext } from '../plugins/context'
+import { COOKIE_INVENTORY } from '../server/cookie-inventory'
 import { renderConsentBanner, renderConsentPreferences } from './consent-banner'
+import { renderCookieTable } from './cookie-table'
 import { raw, ssrChild } from './index'
 import { Region } from './region'
 
@@ -194,6 +197,9 @@ registerServerContextBridge({
   consentPreferences(props) {
     return ConsentPreferences(props)
   },
+  cookieTable(props) {
+    return CookieTable(props)
+  },
   head(props) {
     return Head(props)
   },
@@ -366,6 +372,10 @@ export function ConsentBanner(props: ConsentBannerProps): Html {
 
 export function ConsentPreferences(props: ConsentTexts): Html {
   return raw(renderConsentPreferences(renderStorage.getStore()?.consent, props))
+}
+
+export function CookieTable(props: CookieTableProps): Html {
+  return raw(renderCookieTable(getAppContext()?.inject(COOKIE_INVENTORY), props))
 }
 
 const STACK_FRAME_RE = /^\s*at\s+(?:async\s+)?([A-Za-z_$][\w$]*)\s+\(/

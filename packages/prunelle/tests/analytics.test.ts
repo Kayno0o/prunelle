@@ -1442,3 +1442,9 @@ describe('#256 browser prerender activation beacon and Vary: Purpose', () => {
     }
   })
 })
+
+test('analytics declares its opt-out cookie for <CookieTable>, and none when the opt-out endpoint is off (#333)', () => {
+  const provider = custom({ sendPageview: async () => {} })
+  expect(analytics({ provider, secret: 'test-secret-cookies' }).cookies).toEqual([{ name: 'pru_no_count', purpose: { en: 'Remembers that you asked not to be counted in the audience measurement.', fr: 'Retient que vous avez demandé à ne pas être compté dans la mesure d\'audience.' }, category: 'essential', maxAge: 31536000 }])
+  expect(analytics({ provider, secret: 'test-secret-cookies', optOutEndpoint: false }).cookies).toEqual([])
+})

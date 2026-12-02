@@ -43,6 +43,11 @@ export interface ConsentBannerProps extends ConsentTexts {
   choose?: string | undefined
 }
 
+export interface CookieTableProps {
+  /** Caption of the table (default: `'Cookies this site sets'`, or its French when `lang` is `fr`). */
+  caption?: string | undefined
+}
+
 export interface CatchProps {
   /** Rendered in place of `children` when they throw; a function gets the error and a `retry` that renders the children again (a no-op on the server). */
   fallback?: PrunelleChild | ((error: unknown, retry: () => void) => PrunelleChild)
@@ -54,6 +59,7 @@ export interface ServerContextBridge {
   consentGate(props: ConsentGateProps): PrunelleChild
   consentBanner(props: ConsentBannerProps): PrunelleChild
   consentPreferences(props: ConsentTexts): PrunelleChild
+  cookieTable(props: CookieTableProps): PrunelleChild
   getContext(key: symbol): { found: true, value: unknown } | undefined
   runWithContext<T>(key: symbol, value: unknown, fn: () => T): T
   nextId(): string | undefined
@@ -117,6 +123,12 @@ export function ConsentBanner(props: ConsentBannerProps): PrunelleChild {
 export function ConsentPreferences(props: ConsentTexts): PrunelleChild {
   const bridge = getServerBridge()
   return bridge !== undefined ? bridge.consentPreferences(props) : null
+}
+
+/** Every cookie the site sets, with its purpose, its consent category and how long it lives: prunelle's, each plugin's, and the app's, read from its `cookies.set` calls at build time. Server-only, 0 KB browser JS. */
+export function CookieTable(props: CookieTableProps): PrunelleChild {
+  const bridge = getServerBridge()
+  return bridge !== undefined ? bridge.cookieTable(props) : null
 }
 
 export interface Context<T> {

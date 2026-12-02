@@ -25,7 +25,9 @@ import type {
 import type { TotpOptions } from './totp'
 import { definePlugin } from 'prunelle/config'
 import { isHttpsRequest, nodeEnv } from 'prunelle/server'
+import { authCookieList } from './cookie-list'
 import { hashPassword, randomToken } from './crypto'
+import { createPruneTimers } from './prune-timer'
 import { authLimits, createAuthLimiters, createAuthRouteRegistrar, isValidEmail, linkOrigin } from './http'
 import { buildMailDeliverer, createLinkService } from './links'
 import { registerOAuthRoutes } from './oauth-routes'
@@ -452,28 +454,16 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
     deliverMail,
   })
 
-  // One timer per server the plugin runs on: `prunelle dev` starts the next server before it shuts the previous one down.
-  const pruneTimers = new Set<ReturnType<typeof setInterval>>()
-  let activeServers = 0
-  const startPruneTimer = (): (() => void) | undefined => {
-    if (pruneIntervalMs === undefined || pruneIntervalMs <= 0)
-      return undefined
-    const timer = setInterval(() => {
-      try {
-        void Promise.resolve(store.pruneExpired?.(pruneOptions())).catch(() => {})
-        sessions.sweepRenewedAt()
-      }
-      catch {
-        // Ignore prune errors if the underlying store has been closed
-      }
-    }, pruneIntervalMs)
-    timer.unref?.()
-    pruneTimers.add(timer)
-    return () => {
-      clearInterval(timer)
-      pruneTimers.delete(timer)
+  const pruneTimers = createPruneTimers(pruneIntervalMs, () => {
+    try {
+      void Promise.resolve(store.pruneExpired?.(pruneOptions())).catch(() => {})
+      sessions.sweepRenewedAt()
     }
-  }
+    catch {
+      // Ignore prune errors if the underlying store has been closed
+    }
+  })
+  let activeServers = 0
 
   async function insertUser(fields: Pick<AuthUser, 'email' | 'emailVerified'> & Partial<TUser>): Promise<TUser> {
     const now = Date.now()
@@ -510,9 +500,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
   const guard = (guardOpts?: GuardOptions<TUser>): Middleware => createAuthGuard(sessions.resolve, orgs, guardOpts)
 
   const dispose = (): void => {
-    for (const timer of pruneTimers)
-      clearInterval(timer)
-    pruneTimers.clear()
+    pruneTimers.stopAll()
     activeServers = 0
     void Promise.resolve(store.close?.()).catch(() => {})
   }
@@ -578,13 +566,14 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
     providesLocals: ['user', 'session', 'org', 'orgMembership'],
     requires: () => [isKeptInMemory(store) ? STORE_IN_MEMORY : undefined, requireEmailVerification && deliverMail === undefined ? NO_MAILER : undefined, secretProblem(configuredSecret(options.secret))].filter(line => line !== undefined),
     check: ctx => warnIfStoreNotAtomic(store, ctx.warn),
+    cookies: app => authCookieList({ cookieName, sessionTtlSeconds: sessionConfig(options).sessionTtlMs / 1000, hasOAuth: providers.size > 0, https: (options.site ?? app.site)?.startsWith('https:') === true }),
     server(api) {
       if (options.trustProxy === undefined)
         trustProxy = api.trustProxy
       if (options.site === undefined && api.site !== undefined)
         site = siteOrigin(api.site)
       activeServers++
-      const stopPruneTimer = startPruneTimer()
+      const stopPruneTimer = pruneTimers.start()
       let stopped = false
       api.onShutdown(async () => {
         if (stopped)

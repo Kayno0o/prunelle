@@ -16,6 +16,11 @@ export interface SessionCookie {
   clear: (ctx: RequestContext) => void
 }
 
+/** The name the session cookie takes over https; a name that starts with `__` carries its own prefix rules and is used as given. */
+export function hostCookieName(cookieName: string): string {
+  return cookieName.startsWith('__') ? cookieName : `${HOST_PREFIX}${cookieName}`
+}
+
 export function createSessionCookie(
   cookieName: string,
   isSecureCookie: (ctx: RequestContext) => boolean,
@@ -23,8 +28,7 @@ export function createSessionCookie(
 ): SessionCookie {
   // Contexts whose session came in under the plain name over https.
   const legacy = new WeakSet<object>()
-  // A name that starts with `__` carries its own prefix rules and is used as given.
-  const hostName = cookieName.startsWith('__') ? undefined : `${HOST_PREFIX}${cookieName}`
+  const hostName = cookieName.startsWith('__') ? undefined : hostCookieName(cookieName)
   const requiresSecure = cookieName.startsWith(HOST_PREFIX) || cookieName.startsWith(SECURE_PREFIX)
   const currentName = (ctx: RequestContext): string => hostName !== undefined && isSecureCookie(ctx) ? hostName : cookieName
 

@@ -14,7 +14,7 @@ const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 const TOTP_PERIOD_SECONDS = 30
 const TOTP_DIGITS = 6
 const RECOVERY_CODE_COUNT = 10
-const PENDING_2FA_TTL_MS = 5 * 60 * 1000
+export const PENDING_2FA_TTL_MS = 5 * 60 * 1000
 
 export type TwoFactorMethod = 'totp' | 'passkey'
 

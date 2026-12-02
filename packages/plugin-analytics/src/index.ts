@@ -420,6 +420,7 @@ export function analytics(options: AnalyticsOptions): PrunellePlugin {
 
   return definePlugin({
     name: '@prunellejs/analytics',
+    cookies: cfg.optOutEndpoint === false ? [] : [{ name: OPT_OUT_COOKIE, purpose: { en: 'Remembers that you asked not to be counted in the audience measurement.', fr: 'Retient que vous avez demandé à ne pas être compté dans la mesure d\'audience.' }, category: 'essential', maxAge: OPT_OUT_MAX_AGE_S }],
 
     requires(ctx) {
       cfg.consentCategory = resolveConsentCategory(options, ctx.site)

@@ -28,7 +28,7 @@ import { ModuleGraph } from './graph'
 import { nodeEnvWarning, renderProblems, serverNodeEnvReads } from './render-rules'
 import { formatIslandValueWarnings } from './island-promote'
 import { planIslands } from './islands'
-import { buildActionEntries, buildRouteEntries, clientBuildId } from './manifest'
+import { appCookiesOf, buildActionEntries, buildRouteEntries, clientBuildId } from './manifest'
 import { createPluginHost, createPublicFiles } from './plugin-host'
 import { carryPreviousAssets } from './carry'
 import { assertOwnOutDir, processSuffix, removeDeadProcessDirs, removeStaleStages, stageDirFor, swapStage } from './output'
@@ -208,6 +208,7 @@ export async function build(options: BuildOptions): Promise<BuildManifest> {
     }
   }
 }
+
 
 function emitBuildWarnings(run: BuildRun, graph: ModuleGraph, routeFiles: readonly string[]): void {
   for (const [file, analysis] of graph.analyses) {
@@ -517,6 +518,7 @@ async function runBuild(run: BuildRun): Promise<BuildManifest> {
     assets,
     publicFiles: publicFiles.files,
     ...(Object.keys(host.pluginData).length > 0 ? { pluginData: host.pluginData } : {}),
+    ...appCookiesOf(graph),
   }
   manifest.buildId = clientBuildId(manifest)
   const writeManifest = (): void => writeFileSync(join(outDir, 'manifest.json'), JSON.stringify(manifest, null, 2))

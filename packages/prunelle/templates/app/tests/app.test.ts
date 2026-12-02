@@ -30,6 +30,7 @@ describe('__APP_NAME__', () => {
 
     const privacy = await app.get('/privacy')
     expect(privacy.status).toBe(200)
+    expect(await privacy.text()).toContain('<td><code>pru_session</code></td><td>Keeps you signed in.</td><td>Essential</td><td>30 days</td>')
     expect(app.errors).toEqual([])
   })
 

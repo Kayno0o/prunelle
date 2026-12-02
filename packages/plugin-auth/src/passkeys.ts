@@ -10,7 +10,7 @@ import { authCookie, linkOrigin } from './http'
 import { normalizeEmail, toPasskeySummary } from './store'
 import { COSE_ALG_EDDSA, COSE_ALG_ES256, COSE_ALG_RS256, coseKeyToJwk, decodeCborExact, importPasskeyKey, parseAuthenticatorData, verifyWebAuthnSignature } from './webauthn-crypto'
 
-const CHALLENGE_TTL_MS = 5 * 60 * 1000
+export const CHALLENGE_TTL_MS = 5 * 60 * 1000
 
 export type PasskeyUserVerification = 'required' | 'preferred' | 'discouraged'
 

@@ -22,13 +22,14 @@ import type { CompiledRoute } from './route-table'
 import type { FastHandler } from './routing'
 import type { OriginRefusal, TrustProxy } from './security'
 import { join } from 'node:path'
-import { createAppContext, getAppContext, resolvePlugins, runWithAppContext } from '../plugins/index'
+import { getAppContext, resolvePlugins, runWithAppContext } from '../plugins/index'
 import { createNavigation } from '../ssr/navigation'
 import { executeAction, finishActionRedirect, isServerAction } from './action'
 import { createActionRegistry } from './action-registry'
 import { createAssets } from './assets'
 import { CompressionCache, maybeCompressResponse } from './compress'
 import { normalizeConsentConfig } from './consent'
+import { createServerAppContext } from './cookie-inventory'
 import { devFromEnv, nodeEnv } from './env'
 import { createDocumentHooks, createHtmlHeaders, withPluginHtmlCsp } from './document'
 import { createErrorNotifier, createFallbackPages, devErrorResponse } from './errors'
@@ -357,17 +358,9 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
   const { assetMap, publicMap, serveFile } = files
   files.registerPublicFiles(publicAssets, publicEtags)
 
-  const serverAppCtx = createAppContext({
-    root: serverRoot,
-    outDir: serverOutDir,
-    publicDir: serverPublicDir,
-    assetPrefix,
-    site,
-    dev: isDev, nodeEnv: config.nodeEnv ?? parentAppCtx?.nodeEnv,
-    onRegisterPublicFile: (rel) => {
-      parentAppCtx?.registerPublicFile(rel)
-      files.registerPublicFromDisk(serverPublicDir, rel)
-    },
+  const serverAppCtx = createServerAppContext({
+    root: serverRoot, outDir: serverOutDir, publicDir: serverPublicDir, assetPrefix, site, dev: isDev, nodeEnv: config.nodeEnv ?? parentAppCtx?.nodeEnv,
+    parent: parentAppCtx, registerPublicFromDisk: files.registerPublicFromDisk, consent, manifest, plugins, lang,
   })
 
   const actions = createActionRegistry()

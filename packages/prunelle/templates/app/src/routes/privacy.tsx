@@ -1,4 +1,4 @@
-import { Head } from 'prunelle'
+import { CookieTable, Head } from 'prunelle'
 
 // What the RGPD (art. 13) asks to tell people when their data is collected, written for what @prunellejs/auth stores by default; `prunelle check` warns until every placeholder below is replaced.
 // Change it when the app collects more, or when you change the auth plugin's storeIp, storeUserAgent or sessionTtlSeconds.
@@ -16,6 +16,9 @@ export default function Privacy() {
       <p>To keep you signed in and protect your account: a session cookie, which the site cannot work without and which therefore needs no consent, and for each session the name of your browser and a shortened IP address with its last part removed.</p>
       <h2>How long we keep it</h2>
       <p>A session ends 30 days after your last visit, or when you sign out, and is then deleted. An account whose email address is not confirmed within 7 days is deleted. Your account is kept until you delete it from your dashboard.</p>
+      <h2>Cookies</h2>
+      <p>Every cookie this site sets is essential to it, so none waits for your consent:</p>
+      <CookieTable />
       <h2>Who receives it</h2>
       <p>Nobody else: the data stays with our host, [to fill in: the host's name], and is not shared or sold.</p>
       <h2>Your rights</h2>

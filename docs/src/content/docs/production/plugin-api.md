@@ -57,6 +57,9 @@ export function myPlugin() {
     // Inline scripts the plugin writes into pages: every page's CSP allows them by hash
     inlineScripts: [],
 
+    // The cookies the plugin sets, listed by <CookieTable> (no maxAge: a session cookie); a function gets the app's `site`
+    cookies: [{ name: 'my_pref', purpose: { en: 'Keeps the chosen layout.', fr: 'Garde la mise en page choisie.' }, category: 'essential', maxAge: 31536000 }],
+
     // Native Bun.build plugins per target ('client' | 'server' | 'compile')
     bunPlugins: ({ root, assetPrefix, minify, target, lang }) => [],
 

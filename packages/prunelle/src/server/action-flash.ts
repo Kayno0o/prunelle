@@ -5,6 +5,7 @@ import { signPayload, verifyPayload } from './app-secret'
 import { extractFormSchema, isRecord } from './form-schema'
 
 export const ACTION_ERROR_COOKIE = '__pru_action_err'
+export const ACTION_ERROR_MAX_AGE = 60
 
 const FLASH_PURPOSE = 'action-flash'
 const MAX_FLASH_COOKIE_BYTES = 3500

@@ -67,19 +67,21 @@ describe('#315 <ConsentBanner> without <ConsentPreferences>', () => {
 
 describe('#315 a cookie set without a category while consent is configured', () => {
   const route = (call: string, setup = '') => `import type { RouteContext } from 'prunelle'\n${setup}\nexport function load(ctx: RouteContext) {\n  ${call}\n  return {}\n}\nexport default function Home() { return <p>home</p> }\n`
+  // These cookies have no purpose either, which rgpd/cookie-purpose reports on its own.
+  const categoryWarningsOf = async (routes: Record<string, string>, options: AppOptions = {}) => (await warningsOf(routes, options)).filter(w => w.includes('[rgpd/cookie-category]'))
   const missing = (name: string) => `[rgpd/cookie-category] cookie "${name}" is set without a category while consent is configured, so it is set before the visitor chose anything: pass { category: 'essential' } when the site cannot work without it, or its consent category (such as 'analytics') so it waits for the visitor's consent.`
 
   test('warns at the call, with or without options', async () => {
-    const bare = await warningsOf({ 'index.tsx': route(`ctx.cookies.set('theme', 'dark')`) })
+    const bare = await categoryWarningsOf({ 'index.tsx': route(`ctx.cookies.set('theme', 'dark')`) })
     expect(bare).toHaveLength(1)
     expect(bare[0]).toStartWith('src/routes/index.tsx:4:3: warning: ')
     expect(messageOf(bare[0]!)).toBe(missing('theme'))
-    expect((await warningsOf({ 'index.tsx': route(`ctx.cookies.set('theme', 'dark', { httpOnly: true })`) })).map(messageOf)).toEqual([missing('theme')])
-    expect((await warningsOf({ 'index.tsx': route(`ctx.cookies.set(name, 'dark')`, `const name = 'theme'`) })).map(messageOf)).toEqual([missing('theme').replace('cookie "theme"', 'a cookie')])
+    expect((await categoryWarningsOf({ 'index.tsx': route(`ctx.cookies.set('theme', 'dark', { httpOnly: true })`) })).map(messageOf)).toEqual([missing('theme')])
+    expect((await categoryWarningsOf({ 'index.tsx': route(`ctx.cookies.set(name, 'dark')`, `const name = 'theme'`) })).map(messageOf)).toEqual([missing('theme').replace('cookie "theme"', 'a cookie')])
   })
 
   test('accepts a category, options it cannot read, another object\'s set, no consent config, and an ignore', async () => {
-    const ok = async (call: string, setup = '', options: AppOptions = {}) => expect(await warningsOf({ 'index.tsx': route(call, setup) }, options)).toEqual([])
+    const ok = async (call: string, setup = '', options: AppOptions = {}) => expect(await categoryWarningsOf({ 'index.tsx': route(call, setup) }, options)).toEqual([])
     await ok(`ctx.cookies.set('theme', 'dark', { category: 'essential' })`)
     await ok(`ctx.cookies.set('ga', '1', { category: 'analytics', maxAge: 60 })`)
     await ok(`ctx.cookies.set('theme', 'dark', opts)`, 'const opts = { category: \'essential\' as const }')

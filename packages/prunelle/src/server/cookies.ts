@@ -12,6 +12,8 @@ export interface CookieOptions {
   sameSite?: 'strict' | 'lax' | 'none' | undefined
   /** Consent category required before setting this cookie, or `'essential'` for a cookie the site cannot work without; omitted, it counts as essential and `prunelle dev` warns. */
   category?: string | undefined
+  /** What the cookie is for, as `<CookieTable>` lists it: read from the source by `prunelle build`, so write it as a literal; ignored when setting the cookie. */
+  purpose?: string | undefined
 }
 
 const warnedUncategorized = new Set<string>()

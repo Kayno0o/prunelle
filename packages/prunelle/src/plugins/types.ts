@@ -185,6 +185,17 @@ export interface DocumentHeadContext {
   add(html: string): void
 }
 
+/** A cookie a plugin sets, listed by `<CookieTable>`. */
+export interface CookieDeclaration {
+  name: string
+  /** What the cookie is for: one text, or one per language such as `{ en: 'Keeps you signed in.', fr: 'Vous garde connecté.' }`. */
+  purpose: string | Readonly<Record<string, string>>
+  /** `'essential'`, or the consent category the cookie waits for. */
+  category: string
+  /** Lifetime in seconds; left out for a cookie that ends with the browser session. */
+  maxAge?: number | undefined
+}
+
 export interface PrunellePlugin {
   name: string
   /** Execution phase: `'pre'` runs before normal plugins, `'post'` runs after them. */
@@ -219,6 +230,8 @@ export interface PrunellePlugin {
   clientEntry?: string | undefined
   /** Inline scripts the plugin writes into pages (from `head`, `transformHtml` or `addHead`), each as it stands between its tags: the CSP of every page allows them by hash. */
   inlineScripts?: readonly string[] | undefined
+  /** The cookies the plugin sets, for `<CookieTable>`; a function gets the app's `site`, for a name that depends on https. */
+  cookies?: readonly CookieDeclaration[] | ((app: { site: string | undefined }) => readonly CookieDeclaration[]) | undefined
   /** Client module bundled on its own and loaded only on routes whose tree renders a `<Region>`; every other page stays free of it. */
   regionClientEntry?: string | undefined
   /**

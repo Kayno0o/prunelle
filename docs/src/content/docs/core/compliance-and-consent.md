@@ -45,6 +45,7 @@ Every rule reports the exact `file:line:col` and how to fix it:
 | `rgpd/consent-retention` | `consent.maxAge` keeps the visitor's choice longer than the 6 months (`15552000` seconds) the CNIL recommends before asking again. |
 | `rgpd/consent-preferences` | `consent` is configured and `<ConsentBanner>` is used, but no file renders `<ConsentPreferences>`: the banner disappears once the visitor chose, so nothing lets them change or withdraw it. Reported once, at the first banner. |
 | `rgpd/cookie-category` | `consent` is configured and `ctx.cookies.set(name, value)` or `cookies.set(name, value, { ... })` has no `category`, so the cookie counts as essential and is set before the visitor chose. Options held in a variable or spread are not read, so they are not reported. |
+| `rgpd/cookie-purpose` | `cookies.set(name, value, { ... })` whose name, `purpose`, `category` or lifetime prunelle cannot read from the source (a variable, a call, a spread), so `<CookieTable>` shows `[to fill in: ...]` in its place. Two calls for the same name count as one, each filling what the other leaves out. |
 | `lcen/legal-notice` | Page app missing a legal notice route (`/mentions-legales`, `/legal`, `/legal-notice`, `/imprint`, `/impressum`, localized variants like `/fr/mentions-legales` or `/[lang]/mentions-legales`, or custom `compliance.legalNotice`), a legal notice route that renders no text (JSX with no text, no `{...}` expression and no component), or one that still holds a `[to fill in` placeholder from the `prunelle new` template. Skipped for API-only apps. |
 | `rgpd/privacy-notice` | A `.tsx` file in `src/` has an `<input>` collecting an email or a phone number (`type="email"`, `type="tel"`, or `name="email"`, `"phone"` or `"tel"`, read from the parsed JSX, so a commented-out input does not count) and the app has no privacy notice route (`/privacy`, `/privacy-policy`, `/confidentialite`, `/politique-de-confidentialite`, `/donnees-personnelles`, `/datenschutz`, their localized variants, or custom `compliance.privacyNotice`), or a privacy notice route still holds a `[to fill in` placeholder outside a comment. `prunelle-ignore` works on both, and on the notice placeholders of the other `lcen`, `rgaa` and `rgesn` pages. The `app` template ships `/privacy`, written for what `@prunellejs/auth` stores, and links it under its sign-up form. |
 | `rgaa/accessibility-statement` | When `compliance: { publicBody: true }` is set, missing an accessibility statement route (`/accessibilite`, `/accessibility`, `/declaration-accessibilite`, or `/accessibility-statement`). On any site, a statement route still holding `[à compléter : ...]` from `prunelle a11y --draft`. |
@@ -99,6 +100,7 @@ Declare your non-essential cookie and embed categories once in `prunelle.config.
 - When the visitor withdraws a category, the endpoint expires the cookies of that category the request still carries. It knows the cookies this server process set under each category, so one set before a restart is left to expire on its own.
 - Server-only `<ConsentGate category="..." fallback={...}>` (refused inside islands so third-party markup never leaks to the browser before consent).
 - Server-only `<ConsentBanner>`, shown until the visitor decides, and `<ConsentPreferences>`, which shows the choice in force so it can be withdrawn as easily as it was given.
+- Server-only `<CookieTable>`, the list of every cookie the site sets that the CNIL asks a cookie policy to give.
 
 ```ts
 // prunelle.config.ts
@@ -139,5 +141,34 @@ export default function Home() {
 `<ConsentBanner>` renders nothing once the visitor has decided. Until then it shows a zero-JS form with Refuse all and Accept all side by side, and the categories, by their labels, behind a "Choose" disclosure. Its texts follow `lang` in `prunelle.config.ts`: French (`Tout refuser`, `Tout accepter`, `Choisir`, ...) when it is `fr` or `fr-CA`, English otherwise. Pass `title`, `accept`, `refuse`, `choose`, `save`, `legend`, `policyLabel` and the body as children to change any of them. Put `<ConsentPreferences />` on the cookie policy page, so a visitor can change their choice there (`prunelle check` warns, as `rgpd/consent-preferences`, when a banner has no such page). It renders the same form with each category's current state ticked, with the same default texts.
 
 The cookie keeps the time of the choice (`ctx.consent.decidedAt`) and the policy `version` from the config. Set `consent.version` and change it when the cookie policy changes: every visitor is then asked again. A custom form works the same way: category checkboxes (`<input type="checkbox" name="categories" value="analytics" />`) post to `/_pru/consent`, or send JSON with `{ categories: { analytics: true, media: false } }`, `{ acceptAll: true }`, or `{ rejectAll: true }`.
+
+## Listing the cookies
+
+The CNIL asks the cookie policy to give each cookie with its purpose, its category and how long it lives. `<CookieTable />` renders that list as a table, with no JavaScript, in French when `lang` is `fr`:
+
+```tsx
+// src/routes/cookies.tsx
+import { ConsentPreferences, CookieTable } from 'prunelle'
+
+export default function Cookies() {
+  return (
+    <main>
+      <h1>Cookies</h1>
+      <CookieTable />
+      <ConsentPreferences />
+    </main>
+  )
+}
+```
+
+It lists prunelle's own cookies (`pru_consent` when `consent` is configured, and the 60-second `__pru_action_err` that carries a form error back to its page once the app has an action), those of each plugin, and the app's. `@prunellejs/auth` lists its session cookie, under its `__Host-` name when `site` is https, and its two-step, passkey and, with an OAuth provider, OAuth cookies; `@prunellejs/analytics` lists its `pru_no_count` opt-out cookie.
+
+`prunelle build` reads the app's cookies from its `cookies.set` calls. Give each one a `purpose`, which is only read for the table and never sent to the browser:
+
+```ts
+ctx.cookies.set('theme', 'dark', { category: 'essential', purpose: 'Keeps the chosen theme.', maxAge: 60 * 60 * 24 * 365 })
+```
+
+A cookie with no `maxAge` and no `expires` is listed as lasting the browser session. A name, purpose, category or `maxAge` held in a variable cannot be read, so its cell shows `[to fill in: purpose]` (`[à compléter : finalité]` in French) and `prunelle check` reports the call as `rgpd/cookie-purpose`. A plugin lists its own cookies in its `cookies` field ([plugin API](/docs/production/plugin-api)). Pass `caption` to change the table's caption.
 
 For eco-design budgets and GreenIT EcoIndex scoring, see [Eco-design & RGESN](/docs/production/eco-design).

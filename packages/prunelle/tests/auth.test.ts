@@ -830,3 +830,14 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
     })
   }
 })
+
+test('auth declares its cookies for <CookieTable>: the __Host- session name over https, the OAuth one only with a provider (#333)', () => {
+  const declared = (site: string | undefined, withProvider: boolean) => {
+    const auth = createAuth({ secret: 'test-auth-secret-32-chars-minimum', sessionTtlSeconds: 3600, providers: withProvider ? [oauthProvider({ id: 'mock', clientId: 'c', clientSecret: 's', authorizeUrl: 'https://id.example/a', tokenUrl: 'https://id.example/t', scopes: ['email'], fetchProfile: async () => ({ id: '1', email: 'a@b.c', emailVerified: true }) })] : [] })
+    const cookies = typeof auth.cookies === 'function' ? auth.cookies({ site }) : auth.cookies
+    auth.dispose()
+    return cookies?.map(c => `${c.name} ${c.category} ${c.maxAge}`)
+  }
+  expect(declared('https://example.com', true)).toEqual(['__Host-pru_session essential 3600', 'pru_session_2fa essential 300', 'pru_session_webauthn essential 300', 'pru_session_oauth essential 600'])
+  expect(declared(undefined, false)).toEqual(['pru_session essential 3600', 'pru_session_2fa essential 300', 'pru_session_webauthn essential 300'])
+})

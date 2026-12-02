@@ -7,7 +7,7 @@ import type { PrunelleLocals } from './index'
 import type { RateLimit, RateLimiter } from './rate-limit'
 import type { TrustProxy } from './security'
 import type { InferInput, InferOutput, StandardSchemaIssue, StandardSchemaV1, ValidationFailure, ValidationResult } from './standard-schema'
-import { ACTION_ERROR_COOKIE, buildActionErrorFlash, flashAllowlist } from './action-flash'
+import { ACTION_ERROR_COOKIE, ACTION_ERROR_MAX_AGE, buildActionErrorFlash, flashAllowlist } from './action-flash'
 import { assertActionProtect, needsProtectBody, verifyActionProtection } from './action-protect'
 import { isExternalRedirect, wantsJson } from './http'
 import { assertRateLimit, hitFor, tooManyRequests } from './rate-limit'
@@ -429,7 +429,7 @@ export async function executeAction(
     ctx.cookies.set(ACTION_ERROR_COOKIE, buildActionErrorFlash(act.url, error, fieldErrors, flattenFlashBody(rawBody), flashAllowlist(act)), {
       httpOnly: true,
       sameSite: 'lax',
-      maxAge: 60,
+      maxAge: ACTION_ERROR_MAX_AGE,
       category: 'essential',
     })
     return new Response(null, { status: 303, headers: { location: back.href } })

@@ -860,9 +860,9 @@ describe('One-declaration CNIL/RGPD consent gating (#3573)', () => {
       import { ConsentGate } from 'prunelle'
 
       export function load(ctx: RouteContext) {
-        ctx.cookies.set('session_id', 'essential-ok', { category: 'essential' })
-        ctx.cookies.set('ga_id', 'GA-123', { category: 'analytics' })
-        ctx.cookies.set('yt_pref', 'hd', { category: 'media' })
+        ctx.cookies.set('session_id', 'essential-ok', { category: 'essential', purpose: 'Keeps you signed in.' })
+        ctx.cookies.set('ga_id', 'GA-123', { category: 'analytics', purpose: 'Counts visits.' })
+        ctx.cookies.set('yt_pref', 'hd', { category: 'media', purpose: 'Keeps the video quality.' })
         return {
           decided: ctx.consent.decided,
           categories: [...ctx.consent.categories],
@@ -1080,8 +1080,8 @@ describe('#104 consent banner, stamped and versioned choice, retention and uncat
     expect(await stale.text()).toContain(banner)
   })
 
-  test('<ConsentBanner> and <ConsentPreferences> are refused in an island and on a cached route', async () => {
-    for (const tag of ['ConsentBanner', 'ConsentPreferences']) {
+  test('<ConsentBanner>, <ConsentPreferences> and <CookieTable> are refused in an island and on a cached route', async () => {
+    for (const tag of ['ConsentBanner', 'ConsentPreferences', 'CookieTable']) {
       const code = `
         import { ${tag}, signal } from 'prunelle'
         export default function Island() {
@@ -1376,5 +1376,117 @@ describe('#202 rgpd/third-party-url with same-origin site URL preceding a third-
     const site = 'https://mysite.com'
     expect(emittedThirdParty('<img alt="" width="10" height="10" srcset="https://tracker.example/1x.png 1x, https://tracker.example/2x.png 2x" />', site))
       .toHaveLength(1)
+  })
+})
+
+describe('#333 <CookieTable> lists every cookie the site sets, and prunelle check reports what it cannot read', () => {
+  const head = (lang: 'fr' | 'en', caption = 'Cookies déposés par ce site') => lang === 'fr'
+    ? `<table data-ui="table"><caption>${caption}</caption><thead><tr><th scope="col">Nom</th><th scope="col">Finalité</th><th scope="col">Catégorie</th><th scope="col">Durée de conservation</th></tr></thead><tbody>`
+    : '<table data-ui="table"><caption>Cookies this site sets</caption><thead><tr><th scope="col">Name</th><th scope="col">Purpose</th><th scope="col">Category</th><th scope="col">Lifetime</th></tr></thead><tbody>'
+  const row = (name: string, purpose: string, category: string, lifetime: string) => `<tr><td>${name}</td><td>${purpose}</td><td>${category}</td><td>${lifetime}</td></tr>`
+
+  test('the kernel\'s, the plugins\' and the app\'s cookies, in the app\'s language, on a page that ships no script', async () => {
+    const dir = makeTemp('prunelle-cookie-table-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'prunelle.config.ts'), `export default { lang: 'fr', consent: { categories: { analytics: 'Mesure d’audience' } }, compliance: { legalNotice: false } }`)
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `
+      import type { RouteContext } from 'prunelle'
+      export function load(ctx: RouteContext) {
+        ctx.cookies.set('theme', 'dark', { category: 'essential', purpose: 'Garde le thème choisi.', maxAge: 60 * 60 * 24 * 365 })
+        ctx.cookies.set('ab_test', 'b', { category: 'analytics' })
+        return {}
+      }
+      export default function Home() { return <p>accueil</p> }
+    `)
+    writeFileSync(join(dir, 'src/routes/cookies.tsx'), `
+      import { CookieTable } from 'prunelle'
+      export default function Cookies() { return <main><CookieTable caption="Nos cookies" /></main> }
+    `)
+    const demo = { name: 'demo', cookies: [
+      { name: 'demo_sid', purpose: { en: 'Keeps the demo open.', fr: 'Garde la démo ouverte.' }, category: 'essential', maxAge: 600 },
+      { name: 'demo_pref', purpose: 'Garde la préférence.', category: 'essential', maxAge: 30 * 86400 },
+      { name: 'demo_tab', purpose: 'Garde l’onglet ouvert.', category: 'essential' },
+    ] }
+    const sited = { name: 'sited', cookies: (app: { site: string | undefined }) => [{ name: `sited_${app.site === undefined ? 'local' : 'remote'}`, purpose: 'Compte.', category: 'essential', maxAge: 90 }] }
+    const app = await testApp({ root: dir, plugins: [demo, sited] })
+    const html = await (await app.get('/cookies')).text()
+    // In French a number and its unit are joined by a no-break space (U+00A0): "6 mois", "30 jours", "1 an".
+    expect(html).toContain(`<main>${head('fr', 'Nos cookies')}${[
+      row('<code>pru_consent</code>', 'Garde vos choix de cookies, pour ne pas vous les redemander à chaque page.', 'Nécessaire', '6 mois'),
+      row('<code>demo_sid</code>', 'Garde la démo ouverte.', 'Nécessaire', '10 minutes'),
+      row('<code>demo_pref</code>', 'Garde la préférence.', 'Nécessaire', '30 jours'),
+      row('<code>demo_tab</code>', 'Garde l’onglet ouvert.', 'Nécessaire', 'Session du navigateur'),
+      row('<code>sited_local</code>', 'Compte.', 'Nécessaire', '90 secondes'),
+      row('<code>theme</code>', 'Garde le thème choisi.', 'Nécessaire', '1 an'),
+      row('<code>ab_test</code>', '[à compléter : finalité]', 'Mesure d’audience', 'Session du navigateur'),
+    ].join('')}</tbody></table></main>`)
+    expect(app.manifest!.runtimeScript).toBeUndefined()
+  })
+
+  test('the action error cookie is listed once the app has an action, and what cannot be read shows a placeholder', async () => {
+    const dir = makeTemp('prunelle-cookie-table-en-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'prunelle.config.ts'), `export default { lang: 'en', compliance: { legalNotice: false } }`)
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `
+      import type { RouteContext } from 'prunelle'
+      import { CookieTable } from 'prunelle'
+      export function load(ctx: RouteContext) {
+        const name = ctx.url.searchParams.get('n') ?? 'x'
+        const ttl = Number(ctx.url.searchParams.get('ttl'))
+        ctx.cookies.set(name, '1', { category: 'essential', purpose: 'Picked by the visitor.' })
+        ctx.cookies.set('pref', '1', { category: ctx.url.pathname, purpose: \`Keeps a preference.\`, maxAge: ttl })
+        return {}
+      }
+      export default function Home() { return <main><CookieTable /></main> }
+    `)
+    const app = await testApp({ root: dir })
+    expect(await (await app.get('/')).text()).toContain(`<main>${head('en')}${[
+      row('[to fill in: name]', 'Picked by the visitor.', 'Essential', 'Browser session'),
+      row('<code>pref</code>', 'Keeps a preference.', '[to fill in: category]', '[to fill in: lifetime]'),
+    ].join('')}</tbody></table></main>`)
+
+    writeFileSync(join(dir, 'src/routes/note.ts'), `import { action } from 'prunelle/server'\nexport const save = action(async () => ({ ok: true }))\n`)
+    const withAction = await testApp({ root: dir })
+    expect(await (await withAction.get('/')).text()).toContain(`${head('en')}${row('<code>__pru_action_err</code>', 'Shows the error of a form sent without JavaScript on the page it returns to.', 'Essential', '1 minute')}${row('[to fill in: name]', 'Picked by the visitor.', 'Essential', 'Browser session')}`)
+  })
+
+  test('prunelle check reports each cookie whose purpose, category or lifetime it cannot read', async () => {
+    const theme = `  ctx.cookies.set('theme', 'dark', { category: 'essential', purpose: 'Keeps the chosen theme.', maxAge: 31536000 })`
+    const warningsFor = async (cookies: readonly string[]) => {
+      const dir = makeTemp('prunelle-cookie-purpose-')
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      writeFileSync(join(dir, 'prunelle.config.ts'), `export default { lang: 'en', compliance: { legalNotice: false } }`)
+      writeFileSync(join(dir, 'src/routes/index.tsx'), [
+        `import type { RouteContext } from 'prunelle'`,
+        `export function load(ctx: RouteContext) {`,
+        ...cookies,
+        `  return {}`,
+        `}`,
+        `export default function Home() { return <main>home</main> }`,
+        ``,
+      ].join('\n'))
+      return (await checkProject(dir, { skipTypecheck: true })).warnings.filter(w => w.includes('[rgpd/cookie-purpose]'))
+    }
+    const warning = (line: number, what: string) => `src/routes/index.tsx:${line}:3: warning: [rgpd/cookie-purpose] prunelle cannot read the ${what}, which a cookie policy must give, so <CookieTable> shows [to fill in] in its place: write it as a literal in the options of cookies.set, such as { purpose: 'Keeps the chosen theme.', maxAge: 31536000 }.`
+    // A second call for the same cookie gives what the first one left out.
+    const lang = [`  ctx.cookies.set('lang', 'fr', { category: 'essential', maxAge: Number(ctx.url.hash) })`, `  ctx.cookies.set('lang', 'en', { category: 'essential', purpose: 'Keeps the language.', maxAge: 31536000 })`]
+    const seen = `  ctx.cookies.set('seen', '1', { category: 'essential', purpose: 'Hides the welcome note.', maxAge: Number(ctx.url.hash) })`
+    const others = [
+      `  ctx.cookies.set('bare', '1')`,
+      `  ctx.cookies.set('spread', '1', { ...ctx.locals.cookieDefaults, purpose: 'Shared defaults.' })`,
+      `  ctx.cookies.set('computed', '1', { [ctx.url.hash]: 1, purpose: 'Computed option.' })`,
+      `  ctx.cookies.set('dated', '1', { category: 'essential', purpose: 'Ends on a date.', expires: new Date(2030, 0, 1) })`,
+      `  const ids = new Map<string, string>()`,
+      `  ids.set('k', 'v')`,
+    ]
+    expect(await warningsFor([theme, ...lang, seen, ...others])).toEqual([
+      warning(6, 'lifetime of cookie "seen"'),
+      warning(7, 'purpose of cookie "bare"'),
+      warning(8, 'category and lifetime of cookie "spread"'),
+      warning(9, 'category and lifetime of cookie "computed"'),
+      warning(10, 'lifetime of cookie "dated"'),
+    ])
+    expect(await warningsFor([theme, `${seen} // prunelle-ignore rgpd/cookie-purpose`])).toEqual([])
+    expect(await warningsFor([theme, `  ctx.cookies.set(ctx.url.hash, '1', { category: 'essential', purpose: 'Named at runtime.' })`])).toEqual([warning(4, 'name of a cookie')])
   })
 })

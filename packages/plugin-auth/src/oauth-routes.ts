@@ -11,6 +11,8 @@ import { OAUTH_FETCH_TIMEOUT_MS } from './oauth'
 import { normalizeEmail, toPublicUser } from './store'
 import { respondTwoFactorChallenge } from './totp'
 
+export const OAUTH_STATE_TTL_S = 600
+
 interface OAuthStateCookie {
   provider: string
   state: string
@@ -162,10 +164,10 @@ export function registerOAuthRoutes<TUser extends AuthUser = AuthUser>(deps: OAu
       state,
       verifier,
       redirect: redirectTarget,
-      exp: Date.now() + 10 * 60 * 1000,
+      exp: Date.now() + OAUTH_STATE_TTL_S * 1000,
     } satisfies OAuthStateCookie)
 
-    ctx.cookies.set(stateCookieName, cookieVal, authCookie(deps.isSecureCookie(ctx), 600))
+    ctx.cookies.set(stateCookieName, cookieVal, authCookie(deps.isSecureCookie(ctx), OAUTH_STATE_TTL_S))
 
     const callbackUrl = callbackUrlFor(ctx, provider)
     const authUrl = new URL(provider.authorizeUrl)
