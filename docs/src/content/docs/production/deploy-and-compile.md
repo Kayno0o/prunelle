@@ -120,7 +120,7 @@ Outputs a ready-to-host directory in `dist/` containing:
 
 Unless `security: false` or `security: { csp: false }` is set, every exported HTML page (including `404.html`) embeds a `<meta http-equiv="Content-Security-Policy">` tag with exact SHA-256 hashes for that page's inline styles and scripts and no `'unsafe-inline'`.
 
-Browsers ignore `frame-ancestors`, `report-uri`, and `sandbox` inside `<meta>` tags, so Prunelle strips them from the meta policy. The export writes the response headers that cannot live in HTML, from the app's `security` options (`security: false` writes none), in three files at the root of `dist/`:
+Browsers ignore `frame-ancestors`, `report-uri`, `report-to`, and `sandbox` inside `<meta>` tags, so Prunelle strips them from the meta policy. The export writes the response headers that cannot live in HTML, from the app's `security` options (`security: false` writes none), in three files at the root of `dist/`:
 
 - `_headers`: read by Netlify and Cloudflare Pages as it is.
 - `prunelle.caddy`: directives for a Caddy site block, `import /path/to/dist/prunelle.caddy`.

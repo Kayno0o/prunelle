@@ -51,7 +51,7 @@ Any unknown key fails `prunelle check`, `prunelle dev`, and `prunelle build`, na
 | `streamTimeout` | `30000` | Milliseconds a `<Suspense>` boundary may wait before failing. |
 | `compress` | `true` (prod) / `false` (dev) | Serves precompressed `.br`/`.gz` sidecars and compresses dynamic or streamed responses on the fly (zstd, gzip). |
 | `healthCheck` | `undefined` | Check function or named map evaluated on `GET /_pru/health` (`503` on failure). The answer is cached for 5 s, each check times out after 5 s, and a failing check shows `check failed` (the error goes to stderr; `prunelle dev` shows the message). |
-| `onError` | `undefined` | Hook called on unhandled errors (`{ error, request, source, requestId }`). Without one, Prunelle logs unhandled errors with stack and request ID to stderr. |
+| `onError` | `undefined` | Hook called on unhandled errors (`{ error, request, source, requestId }`, `source` being `route`, `action`, `plugin`, or `csp` for a [violation report](#security-headers--strict-csp)). Without one, Prunelle logs unhandled errors with stack and request ID to stderr. |
 | `plugins` | `[]` | Array of `PrunellePlugin` instances. |
 
 ## Security headers & strict CSP
@@ -63,6 +63,7 @@ Prunelle attaches hardened security headers to every response out of the box:
 - **Automatic SHA-256 hashes**: Each page's CSP receives exact SHA-256 hashes for its island/Suspense styles, inline `<style>` blocks, navigation rules, and registered plugin inline scripts — no `'unsafe-inline'` for scripts or stylesheets. A plugin's own HTML page gets the app's CSP with the `<style>` blocks of its `<head>` hashed; a `<style>` in its body, which may be content the page echoes, stays blocked.
 - `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: strict-origin-when-cross-origin`, and `Permissions-Policy` set to `DEFAULT_PERMISSIONS_POLICY` (`camera=(), microphone=(), geolocation=(), payment=(), usb=(), accelerometer=(), gyroscope=(), magnetometer=(), browsing-topics=()`).
 - `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Resource-Policy: same-origin`, so another site's popup or `<img>` cannot reach the app's window or files. Set `crossOriginOpenerPolicy` or `crossOriginResourcePolicy` to another value (or `false`) when a login popup or a public asset needs it.
+- **Violation reports**, off by default: `security: { cspReports: true }` adds `report-uri /_pru/csp-report` to the CSP, plus `report-to` and a `Reporting-Endpoints` header under `prunelle start` when `site` is https (over plain http, Chromium drops every report once `report-to` is set). Each violation the browser reports reaches `onError` with `source: 'csp'`, an `error.message` such as `CSP violation: img-src blocked https://cdn.example.com/a.png on https://example.com/notes`, and `error.cause` holding `{ directive, blockedUrl, page, sourceFile?, line? }`; without an `onError` hook it goes to stderr. The endpoint takes 30 reports a minute from one client, 16 KB each, and drops what a browser extension trips. A `--static` export has no server to receive them, so it leaves them out.
 - The same headers go on the `503` a request gets while `prunelle start` swaps in a new build.
 - `Strict-Transport-Security`: Sent on HTTPS requests (`max-age=31536000; includeSubDomains` by default).
 

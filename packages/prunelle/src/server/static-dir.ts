@@ -16,7 +16,7 @@ import { CompressionCache, isCompressibleType } from './compress'
 import { createErrorNotifier } from './errors'
 import { applyHstsHeader } from './http'
 import { decodeRequestPath } from './request-path'
-import { buildSecurityHeaderEntries, inlineStyleHashes, PRUNELLE_ISLAND_STYLE_HASH, resolveCspPolicy, resolveHstsValue, withCspHashes } from './security'
+import { buildSecurityHeaderEntries, inlineStyleHashes, PRUNELLE_ISLAND_STYLE_HASH, resolveCspPolicy, resolveHstsValue, withCspHashes, withoutCspReports } from './security'
 import { createFileServer, servedFile } from './served-file'
 
 const isRead = (request: Request): boolean => request.method === 'GET' || request.method === 'HEAD'
@@ -99,9 +99,9 @@ export function createStaticDirServer(
     realRoot = absRoot // listed as empty below, which answers 404s
   }
   const compressCache = compressEnabled ? new CompressionCache() : undefined
-  const securityEntries = buildSecurityHeaderEntries(security)
+  const securityEntries = buildSecurityHeaderEntries(withoutCspReports(security))
   const securityRecord = Object.fromEntries(securityEntries)
-  const baseCsp = resolveCspPolicy(security)
+  const baseCsp = resolveCspPolicy(withoutCspReports(security))
   const nav = extra !== undefined ? createNavigation(extra.navigation) : undefined
   const plugins = extra?.plugins !== undefined ? resolvePlugins(extra.plugins) : []
   const extraStyleHashes = [PRUNELLE_ISLAND_STYLE_HASH, ...(nav?.styleHashes ?? [])]

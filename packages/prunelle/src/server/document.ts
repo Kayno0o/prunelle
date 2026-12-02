@@ -30,8 +30,8 @@ export type HtmlHeaders = (hasIslands: boolean, hasSuspense: boolean, isDynamic:
 const STYLED_HEADER_CACHE_SIZE = 256
 
 // HTML headers, one set per (dynamic, islands, suspense) combination: the CSP only gains the hashes a page needs.
-export function createHtmlHeaders(security: SecurityHeadersOptions | false | undefined, securityRecord: Record<string, string>, navigation?: Navigation, plugins: readonly PrunellePlugin[] = []): HtmlHeaders {
-  const baseCsp = resolveCspPolicy(security)
+export function createHtmlHeaders(security: SecurityHeadersOptions | false | undefined, securityRecord: Record<string, string>, navigation?: Navigation, plugins: readonly PrunellePlugin[] = [], overHttps = false): HtmlHeaders {
+  const baseCsp = resolveCspPolicy(security, overHttps)
   const navStyles = navigation?.styleHashes ?? []
   const navScripts = [...navigation?.scriptHashes ?? [], ...plugins.flatMap(plugin => plugin.inlineScripts ?? []).map(cspSha256)]
   const htmlHeaderSets: Record<string, string>[] = []

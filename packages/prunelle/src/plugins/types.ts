@@ -170,7 +170,8 @@ export interface ServerPluginAPI {
 export interface ServerErrorInfo {
   error: unknown
   request: Request
-  source: 'route' | 'action' | 'plugin'
+  /** `'csp'` is a violation report the browser sent under `security.cspReports`: `error.cause` holds its `directive`, `blockedUrl`, `page`, and `sourceFile` and `line` when the browser gave them. */
+  source: 'route' | 'action' | 'plugin' | 'csp'
   requestId?: string | undefined
 }
 

@@ -276,7 +276,7 @@ export function extendCsp(extra: CspDirectives, base = DEFAULT_CSP): string {
 }
 
 // Directives browsers ignore (and log an error for) when delivered via <meta http-equiv="Content-Security-Policy"> (W3C CSP3 §4.2.1).
-const META_CSP_IGNORED = new Set(['frame-ancestors', 'report-uri', 'sandbox'])
+const META_CSP_IGNORED = new Set(['frame-ancestors', 'report-uri', 'report-to', 'sandbox'])
 const EXISTING_META_CSP_RE = /<meta\b[^>]*\bhttp-equiv\s*=\s*(?:"content-security-policy"|'content-security-policy'|content-security-policy\b)/i
 const META_CHARSET_RE = /<meta\b[^>]*\bcharset\s*=\s*[^>]*>/i
 const HEAD_OPEN_RE = /<head\b[^>]*>/i
@@ -319,6 +319,8 @@ export interface SecurityHeadersOptions {
   csp?: string | CspDirectives | false | undefined
   /** `false` drops Trusted Types from the default CSP, so the browser lets any script write an HTML string into the page (`el.innerHTML = html`), an injected one included. Prunelle's own writes go through its `prunelle` policy either way; add an app's policy with `csp: { 'trusted-types': ['my-policy'] }`. */
   trustedTypes?: boolean | undefined
+  /** `true` adds `report-uri` and `report-to` to the CSP and answers the browser's reports at `/_pru/csp-report`, handing each to `onError` with `source: 'csp'` (the error log without one). A static export has no endpoint, so it leaves them out. */
+  cspReports?: boolean | undefined
   hsts?: string | boolean | undefined
   /** `Cross-Origin-Opener-Policy` (default `same-origin`): another site's window cannot keep a handle on this one. `'same-origin-allow-popups'` keeps a payment or sign-in popup working. */
   crossOriginOpenerPolicy?: string | false | undefined
@@ -555,12 +557,20 @@ export function loopbackBindNotice(hostname: string, fromHost: boolean): string 
   return `prunelle: the server listens on ${hostname} (${source}), which only this machine reaches: in a container or behind another host, set HOST=0.0.0.0 or pass --host so the published port answers.`
 }
 
-export function resolveCspPolicy(options: SecurityHeadersOptions | false | undefined): string | undefined {
+/** `overHttps`: the app is known to be served over https, where `security.cspReports` can add `report-to`. */
+export function resolveCspPolicy(options: SecurityHeadersOptions | false | undefined, overHttps = false): string | undefined {
   if (options === false || options?.csp === false)
     return undefined
-  if (typeof options?.csp === 'string')
-    return options.csp
-  const csp = typeof options?.csp === 'object' ? extendCsp(options.csp) : DEFAULT_CSP
+  const csp = typeof options?.csp === 'string' ? options.csp : withoutTrustedTypes(typeof options?.csp === 'object' ? extendCsp(options.csp) : DEFAULT_CSP, options)
+  if (options?.cspReports !== true)
+    return csp
+  // Over plain http Chromium sends nothing to a `report-to` endpoint and then ignores `report-uri` as well.
+  return `${csp}; report-uri ${CSP_REPORT_PATH}${overHttps ? `; report-to ${CSP_REPORT_GROUP}` : ''}`
+}
+
+const TRUSTED_TYPES_DIRECTIVES = new Set(['require-trusted-types-for', 'trusted-types'])
+
+function withoutTrustedTypes(csp: string, options: SecurityHeadersOptions | undefined): string {
   if (options?.trustedTypes !== false)
     return csp
   const parsed = parseCsp(csp)
@@ -568,7 +578,14 @@ export function resolveCspPolicy(options: SecurityHeadersOptions | false | undef
   return serializeCsp(parsed)
 }
 
-const TRUSTED_TYPES_DIRECTIVES = new Set(['require-trusted-types-for', 'trusted-types'])
+/** Where `security.cspReports` has the browser send its CSP violation reports. */
+export const CSP_REPORT_PATH = '/_pru/csp-report'
+const CSP_REPORT_GROUP = 'prunelle-csp'
+
+/** The options a static export serves under: no server answers `/_pru/csp-report` there. */
+export function withoutCspReports(options: SecurityHeadersOptions | false | undefined): SecurityHeadersOptions | false | undefined {
+  return options === false || options?.cspReports !== true ? options : { ...options, cspReports: false }
+}
 
 export function resolveHstsValue(options: SecurityHeadersOptions | false | undefined): string | undefined {
   if (options === false)
@@ -578,7 +595,7 @@ export function resolveHstsValue(options: SecurityHeadersOptions | false | undef
   return typeof options?.hsts === 'string' ? options.hsts : DEFAULT_HSTS
 }
 
-export function buildSecurityHeaderEntries(options: SecurityHeadersOptions | false | undefined): readonly [string, string][] {
+export function buildSecurityHeaderEntries(options: SecurityHeadersOptions | false | undefined, overHttps = false): readonly [string, string][] {
   if (options === false)
     return []
   const opts = options ?? {}
@@ -595,8 +612,10 @@ export function buildSecurityHeaderEntries(options: SecurityHeadersOptions | fal
     entries.push(['cross-origin-opener-policy', opts.crossOriginOpenerPolicy ?? DEFAULT_COOP])
   if (opts.crossOriginResourcePolicy !== false)
     entries.push(['cross-origin-resource-policy', opts.crossOriginResourcePolicy ?? DEFAULT_CORP])
-  const csp = resolveCspPolicy(opts)
+  const csp = resolveCspPolicy(opts, overHttps)
   if (csp !== undefined)
     entries.push(['content-security-policy', csp])
+  if (csp !== undefined && opts.cspReports === true && overHttps)
+    entries.push(['reporting-endpoints', `${CSP_REPORT_GROUP}="${CSP_REPORT_PATH}"`])
   return entries
 }

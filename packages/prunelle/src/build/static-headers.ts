@@ -3,7 +3,7 @@
 import type { SecurityHeadersOptions } from '../server/security'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { buildSecurityHeaderEntries, resolveHstsValue } from '../server/security'
+import { buildSecurityHeaderEntries, resolveHstsValue, withoutCspReports } from '../server/security'
 
 export const CADDY_SNIPPET = 'prunelle.caddy'
 export const NGINX_SNIPPET = 'prunelle.nginx.conf'
@@ -51,7 +51,7 @@ export function parseRedirects(text: string): StaticRedirect[] {
 
 function headerEntries(security: SecurityHeadersOptions | false | undefined): [string, string][] {
   const entries: [string, string][] = []
-  for (const [name, value] of buildSecurityHeaderEntries(security)) {
+  for (const [name, value] of buildSecurityHeaderEntries(withoutCspReports(security))) {
     if (name !== 'content-security-policy') {
       entries.push([name, value])
       continue

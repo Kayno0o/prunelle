@@ -9,7 +9,9 @@ import type { EmbeddedServerConfig, Middleware, RequestContext } from './http'
 import type { TrustProxy } from './security'
 import { runWithAppContext } from '../plugins/context'
 import { enforceRequirements } from '../plugins/requires'
+import type { NotifyError } from './errors'
 import { normalizeConsentConfig, registerConsentRoute } from './consent'
+import { registerCspReportRoute } from './csp-report'
 import { assertRateLimit, createRateLimitStore, hitFor, tooManyRequests } from './rate-limit'
 import { openSharedStore, SHARED_STORE } from './shared-store'
 import type { RequestPath } from './request-path'
@@ -50,6 +52,7 @@ export interface ServerPluginHostOptions {
   trustProxy: TrustProxy
   trustedOriginsList: readonly string[]
   trustedOrigins: Set<string> | undefined
+  notifyError: NotifyError
 }
 
 function middlewareAppliesToPath(scope: ScopedMiddleware['scope'], path: string, kind: RequestKind): boolean {
@@ -217,6 +220,8 @@ export async function createServerPluginHost(options: ServerPluginHostOptions) {
     const consentConfig = normalizeConsentConfig(config.consent)
     if (consentConfig !== undefined)
       registerConsentRoute(registerRouteFor('pru:consent'), consentConfig, trustedOrigins, trustProxy)
+    if (config.security !== false && config.security?.cspReports === true)
+      registerCspReportRoute(registerRouteFor('pru:csp-report'), options.notifyError)
 
     if (config.prerender !== true || config.static === true) {
       const production = !options.dev && (appCtx.nodeEnv ?? process.env.NODE_ENV) === 'production'

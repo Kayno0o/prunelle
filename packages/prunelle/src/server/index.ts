@@ -306,7 +306,7 @@ function createSecurityResponders(
   const resolvedNodeEnv = explicitNodeEnv ?? nodeEnv()
   // An https `site` says the app is served over https, whatever a proxy the server does not trust leaves in the request.
   const httpsSite = !isDev && resolvedNodeEnv !== 'development' && resolvedNodeEnv !== 'test' && site?.startsWith('https://') === true
-  const securityEntries = buildSecurityHeaderEntries(security)
+  const securityEntries = buildSecurityHeaderEntries(security, httpsSite)
   const securityRecord: Record<string, string> = Object.fromEntries(securityEntries)
   const nosniffHeader: Record<string, string> = security !== false && (security?.contentTypeOptions ?? true) ? { 'x-content-type-options': 'nosniff' } : {}
   const hstsValue = resolveHstsValue(security)
@@ -358,7 +358,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
   const { httpsSite, securityRecord, nosniffHeader, withHsts, finish, serverError, fileGone } = createSecurityResponders(security, trustProxy, isDev, site, config.nodeEnv ?? parentAppCtx?.nodeEnv)
   const resolveRequestId = createRequestIdResolver(trustProxy)
   const navigation = createNavigation(config.navigation)
-  const htmlHeaders = createHtmlHeaders(security, securityRecord, navigation, plugins)
+  const htmlHeaders = createHtmlHeaders(security, securityRecord, navigation, plugins, httpsSite)
   const streams = createStreamTracker()
 
   const compressEnabled = config.compress ?? !isDev
@@ -377,7 +377,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
   const actions = createActionRegistry()
   const pluginHost = await startPlugins({
     plugins, config, manifest, appCtx: serverAppCtx, root: serverRoot, outDir: serverOutDir, assetPrefix, site, dev: isDev,
-    devExposed: config.devHost !== undefined && !isLoopbackHost(config.devHost), trustProxy, trustedOriginsList, trustedOrigins,
+    devExposed: config.devHost !== undefined && !isLoopbackHost(config.devHost), trustProxy, trustedOriginsList, trustedOrigins, notifyError,
   }, routeCache)
   const { router: pluginRouter, middlewaresFor, middlewaresForPaths } = pluginHost
   const healthPath = `${assetPrefix}/health`
