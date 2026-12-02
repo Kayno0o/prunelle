@@ -52,6 +52,7 @@ Any unknown key fails `prunelle check`, `prunelle dev`, and `prunelle build`, na
 | `compress` | `true` (prod) / `false` (dev) | Serves precompressed `.br`/`.gz` sidecars and compresses dynamic or streamed responses on the fly (zstd, gzip). |
 | `healthCheck` | `undefined` | Check function or named map evaluated on `GET /_pru/health` (`503` on failure). The answer is cached for 5 s, each check times out after 5 s, and a failing check shows `check failed` (the error goes to stderr; `prunelle dev` shows the message). |
 | `onError` | `undefined` | Hook called on unhandled errors (`{ error, request, source, requestId }`, `source` being `route`, `action`, `plugin`, or `csp` for a [violation report](#security-headers--strict-csp)). Without one, Prunelle logs unhandled errors with stack and request ID to stderr. |
+| `log` | `undefined` | `{ format?: 'text' \| 'json', access?: boolean }`: `'json'` prints each unhandled error as one JSON line, `access` adds one line per request. See [Logs](/docs/production/deploy-and-compile#logs). |
 | `plugins` | `[]` | Array of `PrunellePlugin` instances. |
 
 ## Security headers & strict CSP

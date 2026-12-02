@@ -10,7 +10,7 @@ import type { NormalizedConsentConfig } from './consent'
 import type { CookieStore } from './cookies'
 import type { HtmlHeaders } from './document'
 import type { NotifyError } from './errors'
-import type { DevTiming, RequestIdResolver } from './health'
+import type { PhaseTiming, RequestIdResolver } from './health'
 import type { DeniedInfo, Middleware, RequestContext } from './http'
 import type { PrunelleLocals } from './public'
 import type { LoadedLayoutModule, LoadedMiddlewareModule, LoadedPageModule } from './page'
@@ -260,7 +260,7 @@ export function createFastStaticPageHandler(options: FastStaticPageOptions): Fas
     notifyError(error, request, 'route', ctx?.requestId)
     return renderError(error, cookieStore, url, request, ctx, entry.file)
   }
-  const respondHtml = (body: string, request: Request, rctx: RenderContext, cookieStore: CookieStore, ctx: RequestContext, timing?: DevTiming): Response => {
+  const respondHtml = (body: string, request: Request, rctx: RenderContext, cookieStore: CookieStore, ctx: RequestContext, timing?: PhaseTiming): Response => {
     const html = (rctx.revives ? revivingPrefix : docPrefix) + body + keepScrollTag(body) + docSuffix
     const styleHashes = mergeStyleHashes(headStyleHashes, styleHashesOf(rctx.inlineStyles))
     const headers = withRegionVary(htmlHeaders(hasIslands, false, true, styleHashes), rctx.regionNames.size > 0)
@@ -273,7 +273,7 @@ export function createFastStaticPageHandler(options: FastStaticPageOptions): Fas
   }
   const layoutProps = (inner: string, url: URL, locals: PrunelleLocals) => ({ children: raw(inner), url, params: {}, locals })
 
-  const finishSingleLayout = async (wrapped: Promise<Html | string>, request: Request, url: URL, rctx: RenderContext, cookieStore: CookieStore, ctx: RequestContext, timing?: DevTiming): Promise<Response> => {
+  const finishSingleLayout = async (wrapped: Promise<Html | string>, request: Request, url: URL, rctx: RenderContext, cookieStore: CookieStore, ctx: RequestContext, timing?: PhaseTiming): Promise<Response> => {
     try {
       return respondHtml(ssrChild(await wrapped as Html), request, rctx, cookieStore, ctx, timing)
     }
@@ -282,7 +282,7 @@ export function createFastStaticPageHandler(options: FastStaticPageOptions): Fas
     }
   }
 
-  const wrapLayouts = (inner: string, request: Request, url: URL, locals: PrunelleLocals, rctx: RenderContext, cookieStore: CookieStore, ctx: RequestContext, timing?: DevTiming): Response | Promise<Response> => {
+  const wrapLayouts = (inner: string, request: Request, url: URL, locals: PrunelleLocals, rctx: RenderContext, cookieStore: CookieStore, ctx: RequestContext, timing?: PhaseTiming): Response | Promise<Response> => {
     if (layouts.length === 0)
       return respondHtml(inner, request, rctx, cookieStore, ctx, timing)
     if (singleLayout !== undefined) {
@@ -304,7 +304,7 @@ export function createFastStaticPageHandler(options: FastStaticPageOptions): Fas
     })()
   }
 
-  const finishAsyncPage = async (rendered: Promise<Html | string>, request: Request, url: URL, locals: PrunelleLocals, rctx: RenderContext, cookieStore: CookieStore, ctx: RequestContext, timing?: DevTiming): Promise<Response> => {
+  const finishAsyncPage = async (rendered: Promise<Html | string>, request: Request, url: URL, locals: PrunelleLocals, rctx: RenderContext, cookieStore: CookieStore, ctx: RequestContext, timing?: PhaseTiming): Promise<Response> => {
     try {
       return await wrapLayouts(ssrChild(await rendered as Html), request, url, locals, rctx, cookieStore, ctx, timing)
     }
@@ -313,7 +313,7 @@ export function createFastStaticPageHandler(options: FastStaticPageOptions): Fas
     }
   }
 
-  const renderPage = (data: unknown, request: Request, url: URL, locals: PrunelleLocals, rctx: RenderContext, cookieStore: CookieStore, ctx: RequestContext, timing?: DevTiming): Response | Promise<Response> => {
+  const renderPage = (data: unknown, request: Request, url: URL, locals: PrunelleLocals, rctx: RenderContext, cookieStore: CookieStore, ctx: RequestContext, timing?: PhaseTiming): Response | Promise<Response> => {
     if (timing !== undefined)
       timing.render = performance.now()
     const pageProps: Record<string, unknown> = { params: {}, locals, url, ...(data !== undefined ? { data } : {}) }
@@ -335,7 +335,7 @@ export function createFastStaticPageHandler(options: FastStaticPageOptions): Fas
 
   return (request, remoteIp, url = new URL(request.url), requestId?: string) => {
     const reqId = requestId ?? getRequestId(request)
-    const timing = createTiming(isDev)
+    const timing = createTiming(isDev, request)
     const { ctx, cookieStore } = makeRequestContext(request, {}, { trustProxy, httpsSite: options.httpsSite, remoteIp, url, consent, requestId: reqId })
     if (request.method === 'HEAD' && typeof mod.HEAD === 'function') {
       return actions.run(ctx, async () => {

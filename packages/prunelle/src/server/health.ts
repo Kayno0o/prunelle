@@ -1,4 +1,4 @@
-// Server observability helpers: `/_pru/health` probes, fast request IDs (`x-request-id`), and dev-only `Server-Timing`.
+// Server observability helpers: `/_pru/health` probes, fast request IDs (`x-request-id`), and the phases a request goes through (dev `Server-Timing`, the access log and `onRequestEnd` hooks).
 
 import type { Middleware, RequestContext } from './http'
 import type { TrustProxy } from './security'
@@ -19,11 +19,17 @@ export interface HealthCheckOutcome {
   error?: string | undefined
 }
 
-export interface DevTiming {
+export type RequestPhaseName = 'middleware' | 'load' | 'render' | 'stream'
+
+export interface PhaseTiming {
   middleware?: number | undefined
   load?: number | undefined
   render?: number | undefined
   stream?: number | undefined
+  /** When each phase began (`performance.now()`), kept for a request the access log or an `onRequestEnd` hook hears. */
+  starts?: Partial<Record<RequestPhaseName, number>> | undefined
+  /** Measured for those hooks in production, never sent as `Server-Timing`. */
+  headerless?: true | undefined
 }
 
 export type RequestIdResolver = (request: Request) => string
@@ -100,25 +106,38 @@ export function withRequestId(res: Response, requestId: string): Response {
   }
 }
 
-export const createTiming = (isDev: boolean): DevTiming | undefined => (isDev ? {} : undefined)
+// The timings of the requests something listens to, set where the request enters the server and read wherever a phase runs.
+const observedTimings = new WeakMap<Request, PhaseTiming>()
 
-export const startTimer = (timing: DevTiming | undefined): number => (timing !== undefined ? performance.now() : 0)
+/** Starts measuring the phases of `request`, for the access log or an `onRequestEnd` hook. */
+export function observeTiming(request: Request, isDev: boolean): PhaseTiming {
+  const timing: PhaseTiming = isDev ? { starts: {} } : { starts: {}, headerless: true }
+  observedTimings.set(request, timing)
+  return timing
+}
 
-export function endTimer(timing: DevTiming | undefined, phase: keyof DevTiming, start: number): void {
-  if (timing !== undefined)
-    timing[phase] = performance.now() - start
+export const createTiming = (isDev: boolean, request: Request): PhaseTiming | undefined => observedTimings.get(request) ?? (isDev ? {} : undefined)
+
+export const startTimer = (timing: PhaseTiming | undefined): number => (timing !== undefined ? performance.now() : 0)
+
+export function endTimer(timing: PhaseTiming | undefined, phase: RequestPhaseName, start: number): void {
+  if (timing === undefined)
+    return
+  timing[phase] = performance.now() - start
+  if (timing.starts !== undefined)
+    timing.starts[phase] = start
 }
 
 /** Completes an in-progress `timing.render` start timestamp and formats the `Server-Timing` header value. */
-export function finishRenderTiming(timing: DevTiming): string | undefined {
+export function finishRenderTiming(timing: PhaseTiming): string | undefined {
   if (timing.render !== undefined)
-    timing.render = performance.now() - timing.render
+    endTimer(timing, 'render', timing.render)
   return formatServerTiming(timing)
 }
 
 /** Formats dev-only `Server-Timing` phases (returns `undefined` in production or when no phases ran). */
-export function formatServerTiming(timing: DevTiming | undefined): string | undefined {
-  if (timing === undefined)
+export function formatServerTiming(timing: PhaseTiming | undefined): string | undefined {
+  if (timing === undefined || timing.headerless === true)
     return undefined
   const parts: string[] = []
   if (timing.middleware !== undefined)
@@ -137,7 +156,7 @@ export async function runTimedChain(
   ctx: RequestContext,
   middlewares: readonly Middleware[],
   last: () => Response | Promise<Response>,
-  timing: DevTiming | undefined,
+  timing: PhaseTiming | undefined,
   runChain: (ctx: RequestContext, middlewares: readonly Middleware[], last: () => Response | Promise<Response>) => Promise<Response>,
 ): Promise<Response> {
   if (timing === undefined || middlewares.length === 0)
@@ -154,6 +173,8 @@ export async function runTimedChain(
     }
   })
   timing.middleware = Math.max(0, performance.now() - chainStart - innerMs)
+  if (timing.starts !== undefined)
+    timing.starts.middleware = chainStart
   return res
 }
 

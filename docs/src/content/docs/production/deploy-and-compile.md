@@ -43,6 +43,21 @@ Every `prunelle new` template ships a `Dockerfile` doing all of this. It builds 
 
 Every response also carries an `x-request-id` header (reusing a safe incoming `x-request-id` only when `trustProxy` is truthy), exposed as `ctx.requestId` and passed to `onError`. Under `prunelle dev`, responses include a `Server-Timing` header breaking down `middleware`, `load`, `render`, and `stream` phases (zero overhead in production).
 
+## Logs
+
+An unhandled error with no `onError` hook to hear it goes to stderr as one line naming its source, method, path and request id, followed by its stack. `log` in `prunelle.config.ts` makes that line JSON for a log collector, and turns on an access log:
+
+```ts
+export default defineConfig({
+  log: { format: 'json', access: true },
+})
+```
+
+- `format: 'json'` prints each unhandled error as one JSON object with `time`, `level`, `msg`, `source`, `method`, `path`, `requestId`, `error` and `stack`.
+- `access: true` prints one line per request to stdout, files and prerendered pages included: `GET /posts 200 3.4ms [a1b2c3d4-5]`, or a JSON object with `method`, `path`, `status`, `duration` and `requestId` under `format: 'json'`. The query string and the client's address stay out of it, as either can identify a person. The health probe is not logged, and the duration ends when the response is ready to send, before a streamed body.
+
+With neither the access log nor a plugin listening through `api.onRequestEnd()`, the server measures nothing per request.
+
 ## Behind a proxy, in a container
 
 Two defaults assume the app is reached directly, and both fail quietly once a TLS proxy or a container sits in front.

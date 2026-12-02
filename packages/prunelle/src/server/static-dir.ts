@@ -1,7 +1,7 @@
 // Standalone `--static` directory server (used when `outDir` holds exported HTML without `manifest.json`): every file is listed once at startup, so a request is a map lookup.
 
 import type { FSWatcher } from 'node:fs'
-import type { PrunellePlugin, ServerErrorInfo } from '../plugins/index'
+import type { LogConfig, PrunellePlugin, ServerErrorInfo } from '../plugins/index'
 import type { NavigationConfig } from '../ssr/navigation'
 import type { PrunelleApp, PrunelleServer } from './http'
 import type { SecurityHeadersOptions, TrustProxy } from './security'
@@ -15,6 +15,7 @@ import { staticMime } from './assets'
 import { CompressionCache, isCompressibleType } from './compress'
 import { createErrorNotifier } from './errors'
 import { applyHstsHeader } from './http'
+import { createRequestObserver } from './request-log'
 import { decodeRequestPath } from './request-path'
 import { buildSecurityHeaderEntries, inlineStyleHashes, PRUNELLE_ISLAND_STYLE_HASH, resolveCspPolicy, resolveHstsValue, withCspHashes, withoutCspReports } from './security'
 import { createFileServer, servedFile } from './served-file'
@@ -29,6 +30,7 @@ export interface StaticDirExtraOptions {
   errorSink?: ((info: ServerErrorInfo) => void) | undefined
   httpsSite?: boolean | undefined
   nodeEnv?: string | undefined
+  log?: LogConfig | undefined
 }
 
 function findNotFound(rel: string | undefined, byDir: ReadonlyMap<string, ServedFile>): ServedFile | undefined {
@@ -118,7 +120,7 @@ export function createStaticDirServer(
     ? (res: Response) => res
     : (res: Response, req: Request) => applyHstsHeader(res, req, hstsValue, trustProxy, isDev, extra?.nodeEnv, httpsSite)
   const serveFileUnguarded = createFileServer({ compressEnabled, compressCache, withHsts })
-  const notifyError = createErrorNotifier(extra?.onError, plugins, { dev: isDev, sink: extra?.errorSink })
+  const notifyError = createErrorNotifier(extra?.onError, plugins, { dev: isDev, sink: extra?.errorSink, format: extra?.log?.format })
   // A file that fails to open answers here, where the request is known: gone since the listing is a 404, anything else is reported.
   const serveFile = async (req: Request, file: ServedFile, status?: number): Promise<Response> => {
     try {
@@ -199,7 +201,7 @@ export function createStaticDirServer(
     console.warn(`prunelle start: files changed in ${absRoot} will be served only after a restart: ${err instanceof Error ? err.message : String(err)}`)
   }
 
-  const handle = async (req: Request): Promise<Response> => {
+  const answer = async (req: Request): Promise<Response> => {
     if (!isRead(req))
       return withHsts(new Response('Method Not Allowed', { status: 405, headers: { ...securityRecord, allow: 'GET, HEAD' } }), req)
     const rel = requestedRel(new URL(req.url).pathname)
@@ -211,6 +213,8 @@ export function createStaticDirServer(
       return serveFile(req, notFound, 404)
     return withHsts(new Response('Not Found', { status: 404, headers: securityRecord }), req)
   }
+  const observe = createRequestObserver(extra?.log, [], isDev)
+  const handle = observe?.(answer) ?? answer
 
   const error = (): Response => new Response('Internal Server Error', {
     status: 500,

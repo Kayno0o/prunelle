@@ -4,7 +4,7 @@ import type { BunPlugin } from 'bun'
 import type { RouteManifestEntry } from '../build/index'
 import type { ComplianceConfig } from '../compiler/compliance'
 import type { ConsentConfig } from '../server/consent'
-import type { HealthCheckConfig, HealthCheckFn, HealthCheckResult } from '../server/health'
+import type { HealthCheckConfig, HealthCheckFn, HealthCheckResult, RequestPhaseName } from '../server/health'
 import type { Middleware, RequestContext } from '../server/index'
 import type { RateLimit, RateLimiter } from '../server/rate-limit'
 import type { RouteCacheOptions } from '../server/route-cache'
@@ -165,6 +165,36 @@ export interface ServerPluginAPI {
   healthCheck(name: string, fn: HealthCheckFn): void
   /** Register a shutdown cleanup callback run when `app.dispose()` is called (dev reloads, tests, graceful exit). */
   onShutdown(fn: () => void | Promise<void>): void
+  /** Hear each request once its response is ready, with its status, duration and phases (traces, metrics). A server with no such hook and no access log measures nothing. */
+  onRequestEnd(fn: (record: RequestRecord) => void): void
+}
+
+/** One phase of a request: `middleware` is the time spent in middlewares before and after the page, drawn from where the chain began. */
+export interface RequestPhase {
+  name: RequestPhaseName
+  /** Milliseconds since the epoch. */
+  start: number
+  duration: number
+}
+
+/** A request the server answered, as the access log and `onRequestEnd` hooks hear it. */
+export interface RequestRecord {
+  request: Request
+  requestId: string | undefined
+  status: number
+  /** When the request arrived, in milliseconds since the epoch. */
+  start: number
+  /** Milliseconds until the response was ready to send; a streamed body goes on after. */
+  duration: number
+  /** The phases the request went through, in the order they began: none for a file or a prerendered page. */
+  phases: readonly RequestPhase[]
+}
+
+export interface LogConfig {
+  /** `'json'` prints each unhandled error as one JSON line with its request id, source, method and path (default `'text'`). */
+  format?: 'text' | 'json' | undefined
+  /** Prints one line per request to stdout: method, path (never the query), status, duration and request id. */
+  access?: boolean | undefined
 }
 
 export interface ServerErrorInfo {
@@ -298,6 +328,8 @@ export interface ServerRuntimeConfig {
   /** Health check function or named check map evaluated on `GET ${assetPrefix}/health`. */
   healthCheck?: HealthCheckConfig | undefined
   onError?: ((info: ServerErrorInfo) => void) | undefined
+  /** How the server logs: unhandled errors as JSON lines, and an access log. */
+  log?: LogConfig | undefined
   plugins?: PrunellePlugin[] | undefined
 }
 

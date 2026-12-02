@@ -132,6 +132,7 @@ async function discoverPluginRoutes(
           onShutdown: (fn) => {
             shutdowns.push(fn)
           },
+          onRequestEnd: () => {},
         }
         try {
           await plugin.server(api)

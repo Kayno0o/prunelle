@@ -12,6 +12,7 @@ import { createRenderContext, runWithRenderContext } from '../ssr/context'
 import { raw, renderDocument, ssrChild } from '../ssr/index'
 import { addedInlineStyleHashes, headTagStyleHashes, mergeStyleHashes, resolveRenderedIslands, revivePreload } from './document'
 import { wantsJson } from './http'
+import { errorJsonLine } from './request-log'
 import { hasPublicFavicon } from './page'
 import { BUILTIN_PARAM_MATCHERS } from './param-matchers'
 import { decodeRequestPath, pathPrefix } from './request-path'
@@ -50,6 +51,8 @@ export interface ErrorNotifierOptions {
   dev?: boolean | undefined
   /** Hears every unhandled error, hooks or not: how `testApp().errors` fills. */
   sink?: ((info: ServerErrorInfo) => void) | undefined
+  /** `log.format`: `'json'` prints that error as one JSON line. */
+  format?: 'text' | 'json' | undefined
 }
 
 export function createErrorNotifier(onError: ((info: ServerErrorInfo) => void) | undefined, plugins: readonly PrunellePlugin[], options: ErrorNotifierOptions = {}): NotifyError {
@@ -68,7 +71,10 @@ export function createErrorNotifier(onError: ((info: ServerErrorInfo) => void) |
     options.sink?.(info)
     if (errorHooks.length === 0 && (options.dev === true || options.sink === undefined)) {
       const idSuffix = requestId !== undefined ? ` [${requestId}]` : ''
-      console.error(`prunelle: unhandled error in ${source} ${request.method} ${new URL(request.url).pathname}${idSuffix}`, normalized)
+      if (options.format === 'json')
+        console.error(errorJsonLine(normalized, request, source, requestId))
+      else
+        console.error(`prunelle: unhandled error in ${source} ${request.method} ${new URL(request.url).pathname}${idSuffix}`, normalized)
     }
     for (const { owner, hook } of errorHooks) {
       try {

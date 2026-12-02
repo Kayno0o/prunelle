@@ -180,6 +180,7 @@ async function probeSinglePlugin(
       rateLimiter: () => ({ hit: () => 0, peek: () => 0 }), rewrite: () => {}, provide: state.provide,
       inject: key => inject(key) as never, getBuildData: () => undefined, healthCheck: () => {},
       onShutdown: fn => { state.shutdowns.push(fn) },
+      onRequestEnd: () => {},
     }
     await silently(() => plugin.server!(api))
   }

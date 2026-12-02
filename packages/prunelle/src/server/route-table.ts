@@ -11,7 +11,7 @@ import type { NormalizedConsentConfig } from './consent'
 import type { CookieStore } from './cookies'
 import type { DocumentHooks, HtmlHeaders } from './document'
 import type { NotifyError } from './errors'
-import type { DevTiming, RequestIdResolver } from './health'
+import type { PhaseTiming, RequestIdResolver } from './health'
 import type { Middleware, RequestContext } from './http'
 import type { LoadedLayoutModule, LoadedMiddlewareModule, LoadedPageModule } from './page'
 import type { ParamMatcherMap } from './param-matchers'
@@ -193,7 +193,7 @@ async function renderPageDocument(
   ctx: RequestContext,
   hasFlash: boolean,
   setIdleTimeout?: (seconds: number) => void,
-  timing?: DevTiming,
+  timing?: PhaseTiming,
   privateTracker?: PrivateReadTracker,
 ): Promise<RenderedPageOutput> {
   const { entry, doc } = route
@@ -312,7 +312,7 @@ async function runCompiledRouteLoad(
   deps: CompiledRouteRendererDeps,
   route: CompiledRoute,
   ctx: RequestContext,
-  timing?: DevTiming,
+  timing?: PhaseTiming,
 ): Promise<{ kind: 'response', response: Response } | { kind: 'data', data: unknown }> {
   const { entry, mod } = route
   let data: unknown
@@ -370,7 +370,7 @@ export function createCompiledRouteRenderer(deps: CompiledRouteRendererDeps) {
     cookieStore: CookieStore,
     setIdleTimeout?: (seconds: number) => void,
     staticPath?: string,
-    timing?: DevTiming,
+    timing?: PhaseTiming,
     middlewares: readonly Middleware[] = route.middlewares,
   ): Promise<Response> {
     const { entry, mod, doc } = route

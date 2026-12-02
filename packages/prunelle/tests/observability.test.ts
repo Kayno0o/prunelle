@@ -5,7 +5,9 @@ import { join } from 'node:path'
 import { build } from '../src/build/index'
 import { devServer } from '../src/dev/index'
 import { assertKnownConfigKeys } from '../src/plugins/config'
+import type { RequestRecord } from '../src/server/index'
 import { createServer, definePlugin } from '../src/server/index'
+
 import { testApp } from '../src/test/index'
 
 const PRUNELLE_PKG_DIR = join(import.meta.dir, '..')
@@ -442,6 +444,140 @@ describe('dev-only Server-Timing header (#8)', () => {
     }
     finally {
       nowSpy.mockRestore()
+      await app.dispose?.()
+    }
+  })
+})
+
+describe('logs a production server prints, and the requests plugins hear (#341)', () => {
+  const appFiles = {
+    'src/routes/index.tsx': `export default function Home() { return <main>home</main> }\n`,
+    'src/routes/api/id.ts': `export function GET(ctx: { requestId: string, json: (d: unknown) => Response }) { return ctx.json({ id: ctx.requestId }) }\n`,
+    'src/routes/boom.tsx': `export default function Boom() { throw new Error('json line test') }\n`,
+    'src/routes/admin/_middleware.ts': `export default async function mw(_ctx: unknown, next: () => Promise<Response>) { await Bun.sleep(1); return next() }\n`,
+    'src/routes/admin/index.tsx': `export async function load() { await Bun.sleep(1); return { ok: true } }\nexport default function Admin({ data }: { data: { ok: boolean } }) { return <p>{String(data.ok)}</p> }\n`,
+  }
+  let dir: string
+  const built = async (): Promise<string> => {
+    if (dir === undefined) {
+      dir = appWith(appFiles)
+      await build({ root: dir })
+    }
+    return dir
+  }
+
+  it('log.format json prints an unhandled error as one JSON line with its request id, source, method and path', async () => {
+    const app = await createServer({ root: await built(), trustProxy: true, log: { format: 'json' } })
+    const log = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const res = await app.handle(new Request('http://localhost/boom?token=secret', { headers: { 'x-request-id': 'trace-json-1' } }))
+      expect(res.status).toBe(500)
+      expect(log).toHaveBeenCalledTimes(1)
+      expect(log.mock.calls[0]!.length).toBe(1)
+      const line = JSON.parse(String(log.mock.calls[0]![0])) as Record<string, unknown>
+      expect(line).toMatchObject({ level: 'error', msg: 'unhandled error in route', source: 'route', method: 'GET', path: '/boom', requestId: 'trace-json-1', error: 'json line test' })
+      expect(String(line.stack)).toContain('json line test')
+      expect(Number.isNaN(Date.parse(String(line.time)))).toBe(false)
+    }
+    finally {
+      log.mockRestore()
+      await app.dispose?.()
+    }
+  })
+
+  it('log.access prints one line per request, files and fast pages included, but not the query or the health probe', async () => {
+    const app = await createServer({ root: await built(), log: { access: true } })
+    const server = app.serve(0, '127.0.0.1')
+    const log = spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      const origin = `http://127.0.0.1:${server.port}`
+      const home = await fetch(`${origin}/?token=secret`)
+      await home.text()
+      await (await fetch(`${origin}/_pru/health`)).text()
+      const missing = await fetch(`${origin}/missing`, { method: 'POST' })
+      await missing.text()
+      const lines = log.mock.calls.map(call => String(call[0]))
+      expect(lines).toHaveLength(2)
+      expect(lines[0]).toMatch(/^GET \/ 200 \d+\.\dms \[[\w-]+\]$/)
+      expect(lines[0]).toContain(`[${home.headers.get('x-request-id')}]`)
+      expect(lines[1]).toMatch(new RegExp(`^POST /missing ${missing.status} \\d+\\.\\dms \\[${missing.headers.get('x-request-id')}\\]$`))
+    }
+    finally {
+      log.mockRestore()
+      server.stop(true)
+      await app.dispose?.()
+    }
+  })
+
+  it('log.access with format json prints each request as a JSON line', async () => {
+    const app = await createServer({ root: await built(), log: { access: true, format: 'json' } })
+    const log = spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      const res = await app.handle(new Request('http://localhost/api/id'))
+      const { id } = await res.json() as { id: string }
+      expect(log).toHaveBeenCalledTimes(1)
+      const line = JSON.parse(String(log.mock.calls[0]![0])) as Record<string, unknown>
+      expect(line).toMatchObject({ level: 'info', msg: 'request', method: 'GET', path: '/api/id', status: 200, requestId: id })
+      expect(typeof line.duration).toBe('number')
+    }
+    finally {
+      log.mockRestore()
+      await app.dispose?.()
+    }
+  })
+
+  it('a static export served by prunelle start logs its requests too', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'prunelle-obs-static-'))
+    tempDirs.push(root)
+    mkdirSync(join(root, 'dist'))
+    writeFileSync(join(root, 'dist/index.html'), '<p>static</p>')
+    const app = await createServer({ root, log: { access: true } })
+    const log = spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      await (await app.handle(new Request('http://localhost/'))).text()
+      expect(log.mock.calls.map(call => String(call[0]))).toEqual([expect.stringMatching(/^GET \/ 200 \d+\.\dms$/)])
+    }
+    finally {
+      log.mockRestore()
+      await app.dispose?.()
+    }
+  })
+
+  it('an onRequestEnd hook hears the status, request id and phases in order, and production still sends no Server-Timing', async () => {
+    const records: RequestRecord[] = []
+    const plugin = definePlugin({
+      name: 'listener',
+      server(api) {
+        api.onRequestEnd(() => {
+          throw new Error('listener broke')
+        })
+        api.onRequestEnd(record => records.push(record))
+      },
+    })
+    const app = await createServer({ root: await built(), plugins: [plugin] })
+    const error = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const before = Date.now()
+      const res = await app.handle(new Request('http://localhost/admin'))
+      await res.text()
+      expect(res.headers.get('server-timing')).toBeNull()
+      expect(records).toHaveLength(1)
+      const [record] = records
+      expect(record!.status).toBe(200)
+      expect(record!.requestId).toBe(res.headers.get('x-request-id')!)
+      expect(record!.start).toBeGreaterThanOrEqual(before - 1)
+      expect(record!.phases.map(p => p.name)).toEqual(['middleware', 'load', 'render'])
+      for (const phase of record!.phases) {
+        expect(phase.start).toBeGreaterThanOrEqual(record!.start)
+        expect(phase.start + phase.duration).toBeLessThanOrEqual(record!.start + record!.duration + 1)
+      }
+      expect(record!.phases[1]!.duration).toBeGreaterThan(0.5)
+      expect(String(error.mock.calls[0]![0])).toContain('the onRequestEnd hook of listener threw')
+      await (await app.handle(new Request('http://localhost/'))).text()
+      expect(records[1]!.phases.map(p => p.name)).toEqual(['render'])
+    }
+    finally {
+      error.mockRestore()
       await app.dispose?.()
     }
   })

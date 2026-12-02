@@ -10,7 +10,8 @@ import type { ServedFile } from './assets'
 import type { NormalizedConsentConfig } from './consent'
 import type { CookieStore } from './cookies'
 import type { NotifyError } from './errors'
-import type { DevTiming } from './health'
+import type { PhaseTiming } from './health'
+
 import type { DeniedInfo, EmbeddedServerConfig, PrunelleApp, PrunelleServer, Middleware, RequestContext } from './http'
 import type { RateLimiter, RateLimitStore } from './rate-limit'
 export { rateLimitKey } from './rate-limit'
@@ -35,6 +36,7 @@ import { devFromEnv, nodeEnv } from './env'
 import { createDocumentHooks, createHtmlHeaders, withPluginHtmlCsp } from './document'
 import { createErrorNotifier, createFallbackPages, devErrorResponse } from './errors'
 import { collectHealthChecks, createHealthHandler, createRequestIdResolver, createTiming, formatServerTiming, runTimedChain, withRequestId } from './health'
+import { createRequestObserver } from './request-log'
 import { acceptsHtml, applyHstsHeader, DEFAULT_MAX_REQUEST_BODY_SIZE, enforceRequestBodyLimit, finalizeResponse, getDeniedInfo, makeRequestContext, runChain, wantsJson } from './http'
 import { hasPublicFavicon, stripHeadBody } from './page'
 import { resolveParamMatchers } from './param-matchers'
@@ -55,7 +57,7 @@ import { createStreamTracker } from './stream'
 export type { PrunelleLocals } from './public'
 
 export { CONTENT_COLLECTIONS_SERVICE, CONTENT_IMAGE_RESOLVER_SERVICE, createAppContext, defineConfig, definePlugin, getAppContext, I18N_CONFIG_SERVICE, JOBS_SERVICE, loadConfig, USER_DATA_SERVICE, pickRuntimeConfig, resolvePlugins, resolveServerConfig, runWithAppContext } from '../plugins/index'
-export type { ActiveI18nConfig, AppRuntimeContext, BuildPluginContext, BuildPluginTarget, CheckPluginContext, ComplianceConfig, ComplianceRule, ConsentConfig, ContentCollectionDescriptor, ContentCollectionEntrySummary, ContentCollectionsService, ContentImageResolver, ContentImageResult, CreateAppContextOptions, DocumentHeadContext, FinalizeBuildContext, JobsEnqueueOptions, JobsQueueOptions, JobsService, PrunelleConfig, PrunellePlugin, MiddlewareOptions, PluginRouteOptions, ServerErrorInfo, ServerPluginAPI, ServerRuntimeConfig, UserDataService } from '../plugins/index'
+export type { ActiveI18nConfig, AppRuntimeContext, BuildPluginContext, BuildPluginTarget, CheckPluginContext, ComplianceConfig, ComplianceRule, ConsentConfig, ContentCollectionDescriptor, ContentCollectionEntrySummary, ContentCollectionsService, ContentImageResolver, ContentImageResult, CreateAppContextOptions, DocumentHeadContext, FinalizeBuildContext, JobsEnqueueOptions, JobsQueueOptions, JobsService, PrunelleConfig, PrunellePlugin, MiddlewareOptions, PluginRouteOptions, LogConfig, RequestPhase, RequestRecord, ServerErrorInfo, ServerPluginAPI, ServerRuntimeConfig, UserDataService } from '../plugins/index'
 export { currentRequest } from './request-scope'
 export { action, getActionError } from './action'
 export type { ActionContext, ActionErrorFlash, ActionOptions, ActionResult, ServerAction } from './action'
@@ -214,7 +216,7 @@ function createActionDispatcher(deps: ActionDispatcherDeps) {
       for (const rewrite of rewrites)
         rewrite(rawPathname, ctx)
     }
-    const timing = createTiming(isDev)
+    const timing = createTiming(isDev, request)
     try {
       const res = await actions.run(ctx, () => runTimedChain(ctx, middlewares, () =>
         actionHandler !== undefined
@@ -273,7 +275,7 @@ function createNotFoundRenderer(deps: NotFoundRendererDeps) {
     ctx: RequestContext,
     effective: RequestPath,
     rawScopedPath: string,
-    timing?: DevTiming,
+    timing?: PhaseTiming,
   ): Promise<Response> => {
     const pluginMws = pluginMiddlewaresFor(effective.scopedPath, rawScopedPath)
     const ancestor = ancestorMiddlewaresFor(effective)
@@ -347,7 +349,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
   const parentAppCtx = getAppContext()
 
   const alwaysLoadRuntime = plugins.some(p => Boolean(p.clientEntry))
-  const notifyError = createErrorNotifier(config.onError, plugins, { dev: isDev, sink: config.errorSink })
+  const notifyError = createErrorNotifier(config.onError, plugins, { dev: isDev, sink: config.errorSink, format: config.log?.format })
   const document = createDocumentHooks({ plugins, lang, trustProxy, notifyError })
   const { hasHeadHooks, hasHtmlTransformers, resolveDocumentHead, applyHtmlTransforms } = document
 
@@ -468,7 +470,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
 
       // 5. Full Router + Plugin Rewrites + Plugin Routes + Middleware + Streaming/Head/Error pipeline
       const { ctx, cookieStore } = makeRequestContext(request, {}, { trustProxy, httpsSite, remoteIp, url, consent, requestId })
-      const timing = createTiming(isDev)
+      const timing = createTiming(isDev, request)
 
       // Apply plugin URL rewrites (e.g. @prunellejs/i18n stripping /fr prefix and setting ctx.locals.locale)
       let effectivePath = rawPathname
@@ -586,13 +588,13 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
     }
   }
 
-  function handle(request: Request, remoteIp?: string, setIdleTimeout?: (seconds: number) => void): Promise<Response> {
-    return runWithAppContext(serverAppCtx, () => handleInternal(request, remoteIp, setIdleTimeout))
-  }
+  const observe = createRequestObserver(config.log, pluginHost.requestHooks, isDev)
+  const handleRequest = (request: Request, remoteIp?: string, setIdleTimeout?: (seconds: number) => void): Promise<Response> => runWithAppContext(serverAppCtx, () => handleInternal(request, remoteIp, setIdleTimeout))
+  const handle = observe?.(handleRequest) ?? handleRequest
 
   const runRequest = (req: Request, remoteIp: string | undefined, setIdleTimeout: (seconds: number) => void): Promise<Response> => runWithAppContext(serverAppCtx, () => handleInternal(req, remoteIp, setIdleTimeout, true))
   const runFast = (handler: FastHandler, req: Request, remoteIp: string | undefined): Response | Promise<Response> => runWithAppContext(serverAppCtx, () => handler(req, remoteIp))
-  const handlers = (server: () => PrunelleServer | undefined) => serveHandlers(server, { files, fastPrerenderedMap, fastStaticPages, pluginRouter, healthPath, healthHandler, resolveRequestId, runRequest, runFast, notifyError, serverError, fileGone })
+  const handlers = (server: () => PrunelleServer | undefined) => serveHandlers(server, { files, fastPrerenderedMap, fastStaticPages, pluginRouter, healthPath, healthHandler, resolveRequestId, runRequest, runFast, notifyError, serverError, fileGone, observe })
 
   function serve(port = 3000, hostname = '127.0.0.1') {
     const server: PrunelleServer = Bun.serve({ port, hostname, idleTimeout: 30, maxRequestBodySize, development: false, ...handlers(() => server) })

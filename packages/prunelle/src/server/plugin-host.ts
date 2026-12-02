@@ -4,6 +4,7 @@ import type { BuildManifest } from '../build/index'
 import type { AppRuntimeContext } from '../plugins/context'
 import type { PrunellePlugin, MiddlewareOptions, PluginRouteOptions, ServerPluginAPI } from '../plugins/index'
 import type { HealthCheckEntry } from './health'
+import type { RequestHook } from './request-log'
 import type { EmbeddedServerConfig, Middleware, RequestContext } from './http'
 
 import type { TrustProxy } from './security'
@@ -136,6 +137,7 @@ export async function createServerPluginHost(options: ServerPluginHostOptions) {
   const scopedMiddlewares: ScopedMiddleware[] = []
   const healthChecks: HealthCheckEntry[] = []
   const shutdownHooks: { plugin: string, hook: () => void | Promise<void> }[] = []
+  const requestHooks: RequestHook[] = []
   const rewrites: ((pathname: string, ctx: RequestContext) => string | undefined)[] = []
   const router = new Router<Map<string, PluginRouteDef>>()
   const routeEntries = new Map<string, Map<string, PluginRouteDef>>()
@@ -262,6 +264,9 @@ export async function createServerPluginHost(options: ServerPluginHostOptions) {
           onShutdown(fn) {
             shutdownHooks.push({ plugin: plugin.name, hook: fn })
           },
+          onRequestEnd(fn) {
+            requestHooks.push({ owner: plugin.name, hook: fn })
+          },
         }
         await runWithAppContext(appCtx, () => plugin.server!(pluginApi))
       }
@@ -272,7 +277,7 @@ export async function createServerPluginHost(options: ServerPluginHostOptions) {
     throw error
   }
 
-  return { router, rewrites, healthChecks, ...createMiddlewareLookup(scopedMiddlewares), rateLimits, dispose }
+  return { router, rewrites, healthChecks, requestHooks, ...createMiddlewareLookup(scopedMiddlewares), rateLimits, dispose }
 }
 
 export type ServerPluginHost = Awaited<ReturnType<typeof createServerPluginHost>>
