@@ -81,6 +81,18 @@ describe('security.cspReports sends CSP violations to onError (#353)', () => {
     ]])
   })
 
+  it('keeps a forged line break and a very long URL out of the error message, leaving the cause whole', async () => {
+    const { errors, post } = await app()
+    const blocked = `https://a.example/\n[forged] line${'x'.repeat(5000)}`
+    const body = JSON.stringify({ 'csp-report': { 'document-uri': 'http://localhost/\r\nfake', 'effective-directive': 'img-src', 'blocked-uri': blocked } })
+    expect((await post(body)).status).toBe(204)
+    const error = errors[0]!.error as Error
+    expect(error.message).not.toMatch(/[\r\n]/)
+    expect(error.message.length).toBeLessThan(400)
+    expect(error.message).toStartWith('CSP violation: img-src blocked https://a.example/ [forged] line')
+    expect((error.cause as { blockedUrl: string }).blockedUrl).toBe(blocked)
+  })
+
   it('hands each report-to report on, skipping other report types and what browser extensions trip', async () => {
     const { errors, post } = await app()
     const reports = [

@@ -23,6 +23,14 @@ const REPORT_RATE_LIMIT = { max: 30, windowMs: 60_000 }
 // An extension's own scripts and images trip the page's CSP on every visit, and nothing the app changes stops them.
 const EXTENSION_URL_RE = /^(?:chrome|moz|safari(?:-web)?|ms-browser)-extension:/
 
+const MAX_LOGGED_CHARS = 200
+
+/** A report field fit for a log line: control characters become spaces, so a newline cannot forge a line, and a long value is cut. */
+const loggable = (value: string): string => {
+  const flat = value.replace(/[\x00-\x1F\x7F]/g, ' ')
+  return flat.length > MAX_LOGGED_CHARS ? `${flat.slice(0, MAX_LOGGED_CHARS)}...` : flat
+}
+
 const text = (value: unknown): string | undefined => typeof value === 'string' && value !== '' ? value : undefined
 
 function violation(directive: unknown, blockedUrl: unknown, page: unknown, sourceFile: unknown, line: unknown): CspViolation | undefined {
@@ -71,7 +79,7 @@ export function registerCspReportRoute(register: Register, notifyError: NotifyEr
       return new Response(null, { status: 400 })
     for (const v of violations) {
       if (!fromExtension(v))
-        notifyError(new Error(`CSP violation: ${v.directive} blocked ${v.blockedUrl} on ${v.page}`, { cause: v }), ctx.request, 'csp', ctx.requestId)
+        notifyError(new Error(`CSP violation: ${v.directive} blocked ${loggable(v.blockedUrl)} on ${loggable(v.page)}`, { cause: v }), ctx.request, 'csp', ctx.requestId)
     }
     return new Response(null, { status: 204 })
   }, { csrf: false, rateLimit: REPORT_RATE_LIMIT })
