@@ -48,6 +48,17 @@ interface Bucket {
 
 const SWEEP_MS = 60_000
 
+// Every store not closed yet, so `--workers` can tell whether a limiter counts in this process's memory wherever the app made it.
+const openStores = new Set<{ readonly limiters: number }>()
+
+/** How many limiters of every open store count in this process's memory. */
+export function memoryLimiters(): number {
+  let total = 0
+  for (const store of openStores)
+    total += store.limiters
+  return total
+}
+
 /** Throws when a `rateLimit` option cannot count anything, naming where it was set. */
 export function assertRateLimit(limit: Pick<RateLimit, 'max' | 'windowMs'>, where: string): void {
   if (!Number.isInteger(limit.max) || limit.max < 1)
@@ -63,6 +74,11 @@ export function createRateLimitStore(options: RateLimitStoreOptions = {}): RateL
   const buckets: Bucket[] = []
   let totalKeys = 0
   let timer: ReturnType<typeof setInterval> | undefined
+  const self = {
+    get limiters() {
+      return buckets.length
+    },
+  }
 
   function secondsUntilFree(hits: readonly number[], max: number, windowMs: number, now: number): number {
     return Math.max(1, Math.ceil((hits[hits.length - max]! + windowMs - now) / 1000))
@@ -111,6 +127,7 @@ export function createRateLimitStore(options: RateLimitStoreOptions = {}): RateL
         return { hit: async key => shared.hit(name, key, max, windowMs), peek: async key => shared.peek(name, key, max, windowMs) }
       const bucket: Bucket = { entries: new Map(), windowMs, hitCount: 0 }
       buckets.push(bucket)
+      openStores.add(self)
       if (timer === undefined) {
         timer = setInterval(sweep, SWEEP_MS)
         timer.unref()
@@ -154,6 +171,7 @@ export function createRateLimitStore(options: RateLimitStoreOptions = {}): RateL
     },
     close() {
       clearInterval(timer)
+      openStores.delete(self)
       timer = undefined
     },
   }

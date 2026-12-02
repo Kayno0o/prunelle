@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { definePlugin } from '../src/plugins/index'
 import { isInside } from '../src/plugins/public'
+import { memoryLimiters } from '../src/server/rate-limit'
 import { action, createRateLimitStore, escJson, readStringFields, safeEqual } from '../src/server/public'
 import { testApp } from '../src/test/index'
 
@@ -114,6 +115,16 @@ const T0 = Date.UTC(2026, 10, 27, 12)
 
 describe('createRateLimitStore: a sliding window per key, bounded (#3673)', () => {
   afterEach(() => setSystemTime())
+
+  test('memoryLimiters counts the limiters of an app-made store until it closes', () => {
+    const before = memoryLimiters()
+    const store = createRateLimitStore()
+    store.limiter({ max: 1, windowMs: 1000 })
+    store.limiter({ max: 1, windowMs: 1000 })
+    expect(memoryLimiters()).toBe(before + 2)
+    store.close()
+    expect(memoryLimiters()).toBe(before)
+  })
 
   test('the request at the limit passes, the next waits for the oldest hit to leave the window, then passes', () => {
     const store = createRateLimitStore()

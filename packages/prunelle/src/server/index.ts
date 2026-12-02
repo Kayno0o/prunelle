@@ -14,6 +14,7 @@ import type { PhaseTiming } from './health'
 
 import type { DeniedInfo, EmbeddedServerConfig, PrunelleApp, PrunelleServer, Middleware, RequestContext, ServeOptions } from './http'
 import type { RateLimiter, RateLimitStore } from './rate-limit'
+import { memoryLimiters } from './rate-limit'
 export { rateLimitKey } from './rate-limit'
 export { sanitizeMarkdownHtml } from './sanitize-html'
 import type { LoadedMiddlewareModule } from './page'
@@ -627,7 +628,7 @@ function appFacade(deps: AppFacadeDeps): PrunelleApp {
     reloadInto: server => server.reload(handlers(() => server)),
     perProcessState: () => perProcessState({
       store: config.store,
-      limiters: pluginHost.rateLimits.limiters,
+      limiters: memoryLimiters(),
       actionsRateLimited: deps.actions.rateLimited(),
       cachedRoutes: config.manifest.routes.some(route => route.cache !== undefined),
       plugins,
