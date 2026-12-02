@@ -47,6 +47,11 @@ describe('#357 runtime images: allow list', () => {
     expect(isAllowedRemote('https://user:pw@cms.test/uploads/a.png', allow)).toBe(false)
     expect(isAllowedRemote('ftp://cms.test/uploads/a.png', ['ftp://cms.test/uploads/'])).toBe(false)
   })
+
+  it('refuses a URL with a query or a fragment, which would make one cached image of every variant of the URL', () => {
+    expect(isAllowedRemote('https://cms.test/uploads/a.png?1', allow)).toBe(false)
+    expect(isAllowedRemote('https://cms.test/uploads/a.png#1', allow)).toBe(false)
+  })
 })
 
 describe('#357 runtime images: the variant cache', () => {
@@ -179,5 +184,50 @@ describe('#357 runtime images: <Picture> and /_img', () => {
     expect((await app.get(url('/ok/gone.png'))).status).toBe(502)
     expect((await app.get(url('/ok/moved.png'))).status).toBe(502)
     expect((await app.get(url('/ok/page.html'))).status).toBe(502)
+  })
+
+  it('refuses bytes that are not the raster format they are labelled with, whatever the Content-Type says', async () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="900" height="900"><rect width="900" height="900" fill="red"/></svg>'
+    using cms = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch: (): Response => new Response(svg, { headers: { 'content-type': 'image/png' } }),
+    })
+    const base = `http://127.0.0.1:${cms.port}`
+    const { app } = await appWith({ remote: [`${base}/`] })
+    expect((await app.get(`/_img?src=${encodeURIComponent(`${base}/a.png`)}&w=320&f=webp`)).status).toBe(502)
+  })
+
+  it('serves at most 8 remote encodes at a time and answers 503 to the rest', async () => {
+    const image = png(100, 100)
+    const hits: string[] = []
+    let release = (): void => {}
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    using cms = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      async fetch(req): Promise<Response> {
+        hits.push(new URL(req.url).pathname)
+        await gate
+        return new Response(image, { headers: { 'content-type': 'image/png' } })
+      },
+    })
+    const base = `http://127.0.0.1:${cms.port}`
+    const { app } = await appWith({ remote: [`${base}/`] })
+    const requests = Array.from({ length: 12 }, (_, i) => app.get(`/_img?src=${encodeURIComponent(`${base}/${i}.png`)}&w=320&f=webp`))
+    while (hits.length < 8)
+      await Bun.sleep(5)
+    release()
+    const statuses = (await Promise.all(requests)).map(res => res.status)
+    expect(statuses.filter(status => status === 200)).toHaveLength(8)
+    expect(statuses.filter(status => status === 503)).toHaveLength(4)
+  })
+
+  it('answers 429 to a client that asks for more than 600 images in a minute', async () => {
+    const { app } = await appWith()
+    let last = 0
+    for (let i = 0; i < 601; i++)
+      last = (await app.get('/_img?w=1&f=webp')).status
+    expect(last).toBe(429)
   })
 })

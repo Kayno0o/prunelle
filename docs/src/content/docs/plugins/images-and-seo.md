@@ -61,7 +61,7 @@ images({ remote: ['https://cms.example.com/uploads/'] })
 ```
 
 - An upload must be public and a JPEG, PNG, WebP, AVIF or GIF. `@prunellejs/files` hands it over, and replacing it at the same key makes new variants.
-- A remote image must sit under a prefix of `remote`. `<Picture>` throws while rendering one that does not, and `/_img` answers 404 to it. The server fetches it without following redirects, gives up after 10 seconds or 25 MB, and keeps the variants without fetching it again, so a changed image needs a new URL.
+- A remote image must sit under a prefix of `remote`. `<Picture>` throws while rendering one that does not, and `/_img` answers 404 to it. The server fetches it without following redirects, gives up after 10 seconds or 25 MB, and keeps the variants without fetching it again, so a changed image needs a new URL. A URL with a query or a fragment is refused (each would be a new image to fetch and keep), so cache-busting goes in the path. The bytes must be a JPEG, PNG, GIF, WebP or AVIF whatever the `Content-Type` says (else 502), and are decoded under limits of 128 megapixels and 16,000 px a side. `/_img` runs 8 resizes at a time and answers 503 with `Retry-After` beyond that, and 429 past 600 requests a minute from one client.
 - `/_img` refuses a width or format the app did not declare, so a visitor cannot make the server encode sizes no page uses.
 - Variants are written to `.prunelle-cache/images/runtime/`. Once they pass `runtimeCacheBytes` (256 MiB by default), the least recently served are deleted first.
 

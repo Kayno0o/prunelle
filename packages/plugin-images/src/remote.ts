@@ -28,10 +28,32 @@ const MAX_SOURCE_BYTES = 25 * 1024 * 1024
 // Raster formats only: ImageMagick reading an SVG or a PDF from someone else can be made to read local files.
 const SOURCE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/avif', 'image/gif'])
 
-/** Whether `src` lies under one of the allowed prefixes: same scheme, host and port, and a path starting with the prefix's, read after `..` is resolved. */
+const MAX_IN_FLIGHT = 8
+// Decoded size, not file size: a 25 MB file can hold gigapixels.
+const DECODE_LIMITS = ['-limit', 'area', '128MP', '-limit', 'width', '16KP', '-limit', 'height', '16KP', '-limit', 'disk', '1GiB']
+const REQUESTS_PER_MINUTE = 600
+
+const SIGNATURES: readonly { coder: string, matches: (b: Uint8Array) => boolean }[] = [
+  { coder: 'jpeg', matches: b => b[0] === 0xFF && b[1] === 0xD8 && b[2] === 0xFF },
+  { coder: 'png', matches: b => b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4E && b[3] === 0x47 },
+  { coder: 'gif', matches: b => b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x38 },
+  { coder: 'webp', matches: b => ascii(b, 0, 4) === 'RIFF' && ascii(b, 8, 12) === 'WEBP' },
+  { coder: 'avif', matches: b => ascii(b, 4, 8) === 'ftyp' && (ascii(b, 8, 12) === 'avif' || ascii(b, 8, 12) === 'avis') },
+]
+
+function ascii(bytes: Uint8Array, from: number, to: number): string {
+  return String.fromCharCode(...bytes.subarray(from, to))
+}
+
+/** The coder magick must read `bytes` with, from their first bytes, or `undefined` when they are not a raster format prunelle resizes (an SVG or MVG magick would sniff and follow to local files). */
+export function sniffCoder(bytes: Uint8Array): string | undefined {
+  return SIGNATURES.find(signature => signature.matches(bytes))?.coder
+}
+
+/** Whether `src` lies under one of the allowed prefixes: same scheme, host and port, and a path starting with the prefix's, read after `..` is resolved. A query or a fragment is refused: each would be one more image to fetch and cache. */
 export function isAllowedRemote(src: string, allow: readonly string[]): boolean {
   const url = URL.parse(src)
-  if (url === null || (url.protocol !== 'https:' && url.protocol !== 'http:') || url.username !== '' || url.password !== '')
+  if (url === null || (url.protocol !== 'https:' && url.protocol !== 'http:') || url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '')
     return false
   return allow.some((prefix) => {
     const allowed = URL.parse(prefix)
@@ -171,10 +193,11 @@ export function registerRuntimeImages(api: ServerPluginAPI, options: RuntimeImag
 
   const encode = async (name: string, source: Source, width: number, format: ImageFormat): Promise<Uint8Array<ArrayBuffer> | undefined> => {
     const bytes = await source.bytes()
-    if (bytes === undefined)
+    const coder = bytes === undefined ? undefined : sniffCoder(bytes)
+    if (bytes === undefined || coder === undefined)
       return undefined
     const quality = format === 'avif' ? options.avifQuality : options.quality
-    const result = await runMagick(['-[0]', '-auto-orient', ...DROP_METADATA_KEEP_ICC, '-resize', `${width}x>`, '-quality', String(quality), `${format}:-`], new Response(bytes))
+    const result = await runMagick([...DECODE_LIMITS, `${coder}:-[0]`, '-auto-orient', ...DROP_METADATA_KEEP_ICC, '-resize', `${width}x>`, '-quality', String(quality), `${format}:-`], new Response(bytes))
     if (!result.ok || result.stdout.byteLength === 0)
       return undefined
     await cache.put(name, result.stdout)
@@ -202,6 +225,8 @@ export function registerRuntimeImages(api: ServerPluginAPI, options: RuntimeImag
     if (body === undefined) {
       let job = pending.get(name)
       if (job === undefined) {
+        if (pending.size >= MAX_IN_FLIGHT)
+          return new Response('Too many images are being resized, retry shortly', { status: 503, headers: { 'cache-control': 'no-store', 'retry-after': '2' } })
         job = encode(name, source, width, format).finally(() => pending.delete(name))
         pending.set(name, job)
       }
@@ -210,5 +235,5 @@ export function registerRuntimeImages(api: ServerPluginAPI, options: RuntimeImag
     if (body === undefined)
       return new Response('The source could not be read as an image', { status: 502, headers: { 'cache-control': 'no-store' } })
     return new Response(body, { status: 200, headers })
-  })
+  }, { rateLimit: { max: REQUESTS_PER_MINUTE, windowMs: 60_000 } })
 }
