@@ -7,7 +7,7 @@ order: 7
 
 Every capability outside the small `prunelle` core is an opt-in package built strictly on `PrunellePlugin` via `definePlugin(...)` — **21 first-party packages** in total (`prunelle` plus 20 `@prunellejs/*` plugins).
 
-## First-party ecosystem (21 packages)
+## First-party ecosystem (22 packages)
 
 | Package | Role | Guide |
 | :--- | :--- | :--- |
