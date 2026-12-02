@@ -510,11 +510,14 @@ export function createRooms<TMessage, TMember = undefined>(
     }
   }
 
+  const perProcess = 'publish() reaches the streams of its own process only'
+
   function endpoint(opts: RoomsEndpointOptions<TMember>): PrunellePlugin {
     if (typeof opts.member !== 'function')
       throw new TypeError(`@prunellejs/live: createRooms({ path: '${opts.path}' }) needs member(ctx), the member each stream joins as`)
     return definePlugin({
       name: `@prunellejs/live(${opts.path})`,
+      perProcess,
       check(ctx) {
         if (opts.authorize === undefined)
           ctx.warn(`prunelle.config.ts:1:1: warning: [live/authorize] the channel at ${opts.path} has no authorize, so anyone who can reach it joins the room and reads what it publishes: pass authorize(ctx, room) to say who may join, or authorize: () => true to say the channel is public.`)
@@ -545,6 +548,7 @@ export function createRooms<TMessage, TMember = undefined>(
   const plugin = options.path === undefined
     ? definePlugin({
         name: '@prunellejs/live',
+        perProcess,
         server(api) {
           api.onShutdown(closeAll)
           relay.link(api, '')

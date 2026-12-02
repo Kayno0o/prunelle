@@ -239,20 +239,45 @@ function startCommand(cwd: string): Commands[string] {
   return {
     summary: 'serve the built app',
     run: async (args) => {
-      const { values, positionals: [dir] } = parse(args, 'prunelle start [options] [dir]: serves the built app', { port: PORT, host: HOST, root: ROOT }, { positionals: ['[dir]'], exits: SERVE_EXITS })
+      const { values, positionals: [dir] } = parse(args, 'prunelle start [options] [dir]: serves the built app', {
+        port: PORT,
+        host: HOST,
+        workers: { type: 'string', description: 'how many processes serve the app on its port, a whole number or auto for one per CPU core (1, Linux only)' },
+        root: ROOT,
+      }, { positionals: ['[dir]'], exits: SERVE_EXITS })
       const root = rootOf(cwd, values.root, dir)
       process.env.NODE_ENV ??= 'production'
       const { loadConfig } = await import('../plugins/index')
       const config = await failing('start', async () => loadConfig(root))
       const port = parsePort(values.port ?? (process.env.PORT || config.port), 3000)
       const hostname = values.host ?? (process.env.HOST || '127.0.0.1')
-      const { startServer } = await import('../server/start')
-      const { handleSignals } = await import('../server/lifecycle')
-      const { app, server } = await failing('start', async () => startServer({ root, port, hostname }))
-      handleSignals(app, server)
-      console.log(`prunelle server listening on http://${hostname}:${server.port}`)
+      const { parseWorkers, superviseWorkers, workerOf } = await import('../server/workers')
+      const worker = workerOf()
+      const count = worker === undefined && values.workers !== undefined ? parseWorkers(values.workers) ?? badUsage(`invalid --workers "${values.workers}": give how many processes serve the app, a whole number from 1 or auto`) : 1
+      if (count > 1 && process.platform !== 'linux')
+        return fail(`--workers shares one port between processes, and only Linux spreads connections across them`, 1, `on ${process.platform}, run one process per port behind a proxy`)
+      if (count > 1 && port === 0)
+        return fail('--workers needs a fixed port, and port 0 gives each process its own', 1, 'set --port or PORT')
       const { loopbackBindNotice } = await import('../server/security')
       const notice = process.env.NODE_ENV === 'production' ? loopbackBindNotice(hostname, values.host !== undefined || Boolean(process.env.HOST)) : undefined
+      if (count > 1) {
+        console.log(`prunelle server listening on http://${hostname}:${port} with ${count} workers`)
+        if (notice !== undefined)
+          console.warn(notice)
+        return await superviseWorkers({ count, command: [process.execPath, ...process.argv.slice(1)] }).exited
+      }
+      const { startServer } = await import('../server/start')
+      const { handleSignals } = await import('../server/lifecycle')
+      const { app, server } = await failing('start', async () => startServer({ root, port, hostname, reusePort: worker !== undefined, quietReload: worker !== undefined && worker.index > 1 }))
+      handleSignals(app, server)
+      // The primary said where the app listens: the first worker speaks for the others, about what they cannot share.
+      if (worker !== undefined) {
+        const perProcess = worker.index === 1 ? app.perProcessState?.() ?? [] : []
+        if (perProcess.length > 0)
+          console.warn(`prunelle start: ${worker.count} processes serve this app with no \`store\`, so ${perProcess.join('; ')}: set \`store: 'data/app.db'\` in prunelle.config.ts to share them.`)
+        return 0
+      }
+      console.log(`prunelle server listening on http://${hostname}:${server.port}`)
       if (notice !== undefined)
         console.warn(notice)
       return 0

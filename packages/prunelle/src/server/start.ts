@@ -12,6 +12,10 @@ export interface StartOptions {
   root: string
   port: number
   hostname: string
+  /** Shares the port with the other workers of a `prunelle start --workers`. */
+  reusePort?: boolean | undefined
+  /** Says nothing when a new build loads, the first worker saying it for the others; a build that fails to load is still logged. */
+  quietReload?: boolean | undefined
 }
 
 async function disposeApp(app: PrunelleApp): Promise<void> {
@@ -28,10 +32,11 @@ async function disposeApp(app: PrunelleApp): Promise<void> {
 export async function startServer(options: StartOptions): Promise<{ app: PrunelleApp, server: PrunelleServer }> {
   const first = await startBuiltApp({ root: options.root })
   let current = first.app
-  const server = current.serve(options.port, options.hostname)
+  const server = current.serve(options.port, options.hostname, { reusePort: options.reusePort })
   const app: PrunelleApp = {
     handle: async (request, remoteIp, setIdleTimeout) => current.handle(request, remoteIp, setIdleTimeout),
     serve: () => server,
+    perProcessState: () => current.perProcessState?.() ?? [],
     closeStreams: async () => current.closeStreams?.(),
     dispose: async () => {
       watcher?.stop()
@@ -39,13 +44,13 @@ export async function startServer(options: StartOptions): Promise<{ app: Prunell
     },
   }
   const watcher = current.reloadInto !== undefined
-    ? watchSwaps(first.outDir, first.entry === undefined, () => current, next => current = next, options.root, server)
+    ? watchSwaps(first.outDir, first.entry === undefined, () => current, next => current = next, options.root, server, options.quietReload !== true)
     : undefined
   return { app, server }
 }
 
 /** Watches the folder holding `outDir` for the rename a build's swap makes, then loads the new build and swaps its handlers in. */
-function watchSwaps(outDir: string, isStatic: boolean, current: () => PrunelleApp, setCurrent: (app: PrunelleApp) => void, root: string, server: PrunelleServer): { stop: () => void } {
+function watchSwaps(outDir: string, isStatic: boolean, current: () => PrunelleApp, setCurrent: (app: PrunelleApp) => void, root: string, server: PrunelleServer, announce: boolean): { stop: () => void } {
   const name = basename(outDir)
   const shown = relative(root, outDir) || '.'
   // A `--static` export has no manifest: the folder being back with files in it is the sign.
@@ -98,7 +103,8 @@ function watchSwaps(outDir: string, isStatic: boolean, current: () => PrunelleAp
         return
       }
       setCurrent(loaded)
-      console.log(`prunelle start: serving the new build in ${shown}/`)
+      if (announce)
+        console.log(`prunelle start: serving the new build in ${shown}/`)
     }
     catch (err) {
       console.error(`prunelle start: the build in ${shown}/ failed to load, so the previous one keeps answering: ${err instanceof Error ? err.message : String(err)}`)

@@ -25,6 +25,8 @@ export interface RateLimitStore {
   /** Drops the hits older than their window, and the keys left with none; returns how many keys went. */
   sweep(now?: number): number
   readonly size: number
+  /** How many limiters count in this process's memory rather than in the shared store. */
+  readonly limiters: number
   /** Stops the sweep timer. */
   close(): void
 }
@@ -146,6 +148,9 @@ export function createRateLimitStore(options: RateLimitStoreOptions = {}): RateL
     sweep,
     get size() {
       return totalKeys
+    },
+    get limiters() {
+      return buckets.length
     },
     close() {
       clearInterval(timer)

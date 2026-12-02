@@ -291,6 +291,8 @@ export interface PrunellePlugin {
   cookies?: readonly CookieDeclaration[] | ((app: { site: string | undefined }) => readonly CookieDeclaration[]) | undefined
   /** The personal data the plugin processes, for the privacy notice and the record of processing `prunelle rgpd --draft` writes. */
   processing?: readonly ProcessingDeclaration[] | ((app: { site: string | undefined }) => readonly ProcessingDeclaration[]) | undefined
+  /** What goes wrong when several processes serve the app with no `store`, as a clause (`"publish() reaches the streams of its own process only"`): `prunelle start --workers` warns with it. */
+  perProcess?: string | undefined
   /** Client module bundled on its own and loaded only on routes whose tree renders a `<Region>`; every other page stays free of it. */
   regionClientEntry?: string | undefined
   /**

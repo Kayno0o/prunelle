@@ -158,7 +158,7 @@ prunelle build --static                     # Pure static HTML export (or --auto
 prunelle eco --declaration                  # RGESN criteria prunelle can judge, and a draft eco-design declaration page
 prunelle rgpd --draft                       # Personal data the app processes, and a draft privacy notice and record of processing
 prunelle build --compile [out]              # Single standalone executable
-prunelle start [--port 3000] [--host [addr]] # Serve the built app or static export, reloading each new build
+prunelle start [--port 3000] [--host [addr]] [--workers n] # Serve the built app or static export, reloading each new build
 prunelle upgrade [--no-install]             # Move an app written for kay v2 onto prunelle
 prunelle a11y [--draft [dest]]              # Scan with axe-core in Chromium, map findings to RGAA criteria, draft /accessibilite (not an audit)
 prunelle ui-eject <grammar> [dest]          # Eject a standalone @prunellejs/ui CSS Grammar

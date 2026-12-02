@@ -10,7 +10,7 @@ import type {
   WebVitalsOptions,
 } from './types'
 import { definePlugin } from 'prunelle/config'
-import { escAttr, safeRedirect } from 'prunelle/server'
+import { deriveKey, escAttr, safeRedirect, startSecret } from 'prunelle/server'
 import { isOwnHost, resolveConsentCategory } from './consent'
 import { analyticsProcessingList } from './processing-list'
 import {
@@ -34,7 +34,6 @@ import {
   computeVisitorId,
   extractPrimaryLanguage,
   formatUtcDate,
-  generateProcessSecret,
   isBotUserAgent,
   isDefaultSensitivePath,
   isHtmlSuccessResponse,
@@ -383,7 +382,8 @@ export function analytics(options: AnalyticsOptions): PrunellePlugin {
   if (!Number.isInteger(maxPending) || maxPending < 1)
     throw new Error(`prunelle: @prunellejs/analytics maxPending must be an integer >= 1, got ${String(maxPending)}`)
 
-  const fallbackSecret = generateProcessSecret()
+  // Random per start like the process's own, but the same in every worker of a `prunelle start --workers`, so a visitor counts once.
+  const fallbackSecret = deriveKey('analytics-visitor', startSecret()).toString('hex')
   const getSecret = (): string => options.secret ?? process.env.ANALYTICS_SECRET ?? fallbackSecret
   const webVitals = normalizeWebVitals(options.webVitals)
   const eventEndpoint = options.eventEndpoint === false

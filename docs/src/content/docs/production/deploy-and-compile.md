@@ -98,6 +98,20 @@ export default defineConfig({
 
 The first refused POST is logged once with both origins and these key names, so the log says which one to set.
 
+## Several processes on one machine
+
+One Bun process serves requests on one core. `--workers` starts several on the same port, and the kernel spreads connections across them:
+
+```sh
+prunelle start --workers 4      # or --workers auto, one per core
+```
+
+- It runs on Linux, where `SO_REUSEPORT` balances connections, and needs a fixed port.
+- The first process serves nothing: it starts the workers, starts again one that dies after it served, and passes `SIGTERM`, `SIGINT` and `SIGHUP` on to them. A worker that exits within 5 seconds of its start stops them all, since its error would only repeat.
+- Each worker loads a new build when it lands, as a single process does.
+- With neither `PRUNELLE_FORM_SECRET` nor `AUTH_SECRET` set, the workers share one random secret made at start, so a form one rendered is accepted by the others. `@prunellejs/analytics` salts visitors with it too.
+- Without `store`, the first worker warns what each process still keeps alone, from the list below.
+
 ## Several processes, one store
 
 Each process keeps its rate limits, its cached pages and its `@prunellejs/live` rooms in its own memory. With two processes behind a load balancer, a client gets twice its limit, a page dropped from the cache on one process stays cached on the other, and a message published on one process never reaches the streams of the other. `store` in `prunelle.config.ts` names a database every process opens:
@@ -129,20 +143,20 @@ Without `store`, nothing changes: each process keeps its own counts and rooms, a
 | Rate limits, auth lockouts included | Each counts alone: a client gets twice its limit. | `store` |
 | Cached pages (`export const cache`) | Each keeps its own copy, within its own `routeCache` caps, and `invalidateCache()` drops only the copy of the instance that ran it. | `store` carries the drop to every instance; the copies stay per process. |
 | `@prunellejs/live` rooms | `publish()` reaches the streams of its own instance only. | `store`. `members()`, `size()`, coalesced presence and the `replay` buffer stay per process, so a client reconnecting to the other instance misses what that one never saw. |
-| The app's signing secret: a form's `protect` timestamp, and the errors a failed zero-JS form carries to the page that shows them | Each makes a random one at start: a form rendered by one instance is refused by the other, and the field errors are lost. | `PRUNELLE_FORM_SECRET`, else `AUTH_SECRET`. A production start warns while neither is set and a form uses `protect.minTime`. |
+| The app's signing secret: a form's `protect` timestamp, and the errors a failed zero-JS form carries to the page that shows them | Each makes a random one at start: a form rendered by one instance is refused by the other, and the field errors are lost. The workers of one `--workers` start share theirs. | `PRUNELLE_FORM_SECRET`, else `AUTH_SECRET`. A production start warns while neither is set and a form uses `protect.minTime`. |
 | `@prunellejs/auth` accounts and sessions | In memory, refused at a production start. | A SQLite `store`, or `createAuth({ store: sqliteAuthStore('data/auth.db') })`: one machine. Across machines, an `AuthStore` of your own. |
 | `@prunellejs/auth` secret (two-factor seeds, passkey and OAuth cookies) | Refused at a production start. | `AUTH_SECRET`, the same on every instance. |
 | `@prunellejs/jobs` queue and schedules | In memory, refused at a production start unless `allowMemoryInProd`, where each instance runs every schedule. | A SQLite `store`, or `createJobs({ db: 'data/jobs.db' })`: leases run each job once. |
 | `@prunellejs/db` tables | In memory, refused at a production start. | A SQLite `store` or `createDb({ url })` file for one machine, a `postgres://` URL for several. |
 | `@prunellejs/files` uploads | `memoryFiles()`, refused at a production start. | `diskFiles(dir)` on a volume every instance mounts, `s3Files()` across machines. |
 | Signed file URLs | Refused at a production start. | `FILES_SECRET`, else `AUTH_SECRET`. |
-| `@prunellejs/analytics` visitors | Each salts the visitor hash its own way, so a visitor counts once per instance. | `ANALYTICS_SECRET` |
+| `@prunellejs/analytics` visitors | Each salts the visitor hash its own way, so a visitor counts once per instance. The workers of one `--workers` start share their salt. | `ANALYTICS_SECRET` |
 
 Per process by design: the `/_pru/health` answer (cached 5 seconds), the request id prefix, and the memos of compiled templates and keys. Every instance runs the same build: routes, actions and prerendered pages come from its `dist/`.
 
 ## Graceful shutdown
 
-`prunelle start` and compiled binaries shut down gracefully on `SIGTERM`, `SIGINT`, or `SIGHUP`, so rolling deploys drop no requests. The server stops accepting new connections, `@prunellejs/live` closes open streams, a page still streaming `<Suspense>` boundaries ends with its document tail (its unresolved fallbacks stay), and each plugin's `api.onShutdown()` hook runs. The process exits `0` once in-flight requests finish, or cuts stragglers and exits `1` after 10 seconds.
+`prunelle start` and compiled binaries shut down gracefully on `SIGTERM`, `SIGINT`, or `SIGHUP`, so rolling deploys drop no requests. The server stops accepting new connections, `@prunellejs/live` closes open streams, a page still streaming `<Suspense>` boundaries ends with its document tail (its unresolved fallbacks stay), and each plugin's `api.onShutdown()` hook runs. The process exits `0` once in-flight requests finish, or cuts stragglers and exits `1` after 10 seconds. Under `--workers`, each worker does this and the first process exits with the highest code among them.
 
 ## Atomic `dist/` replacement & zero-downtime reload
 

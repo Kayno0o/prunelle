@@ -16,6 +16,8 @@ export interface ActionRegistry {
   /** Gives `act` its name and live URL and records the middlewares a request to it runs behind. */
   register: (act: ServerAction<unknown, unknown>, name: string, url: string, dirMiddlewares: Middleware[], pluginMiddlewares: readonly Middleware[]) => void
   byUrl: (url: string) => RegisteredAction | undefined
+  /** Whether a registered action counts its calls with `rateLimit`. */
+  rateLimited: () => boolean
   /** Runs an action with schema validation behind its folder's `_middleware.ts` chain, as an island call would. */
   invoke: <I, O>(act: ServerAction<I, O>, input: I, ctx: RequestContext) => Promise<ActionResult<O>>
   /** Runs `fn` as part of the request `ctx`, so the actions it calls run in that request. */
@@ -71,6 +73,7 @@ export function createActionRegistry(): ActionRegistry {
       handlers.set(url, { act, middlewares: [...pluginMiddlewares, ...dirMiddlewares] })
     },
     byUrl: url => handlers.get(url),
+    rateLimited: () => [...handlers.values()].some(({ act }) => act.rateLimit !== undefined),
     invoke,
     run: (ctx, fn) => runInRequest({ ctx, actions: registry }, fn),
   }

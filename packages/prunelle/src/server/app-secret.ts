@@ -6,18 +6,21 @@ const keyCache = new Map<string, Buffer>()
 
 const hmac = (key: string | Buffer, data: string | Buffer): Buffer => new Bun.CryptoHasher('sha256', key).update(data).digest()
 
-/** The configured secret (`PRUNELLE_FORM_SECRET`, then `AUTH_SECRET`), or one random per process that dies with it. */
-export function appSecret(): { secret: string, ephemeral: boolean } {
-  const configured = process.env.PRUNELLE_FORM_SECRET || process.env.AUTH_SECRET
-  if (configured)
-    return { secret: configured, ephemeral: false }
+/** A random secret that dies with this start: the process's, or the one a `prunelle start --workers` gives all its workers. A plugin derives its own ephemeral keys from it with `deriveKey`, so the workers agree on them. */
+export function startSecret(): string {
   const g = globalThis as Record<symbol, string | undefined>
-  let secret = g[EPHEMERAL_SECRET_KEY]
+  let secret = g[EPHEMERAL_SECRET_KEY] ?? process.env.PRUNELLE_WORKERS_SECRET
   if (secret === undefined) {
     secret = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex')
     g[EPHEMERAL_SECRET_KEY] = secret
   }
-  return { secret, ephemeral: true }
+  return secret
+}
+
+/** The configured secret (`PRUNELLE_FORM_SECRET`, then `AUTH_SECRET`), or `startSecret()`. */
+export function appSecret(): { secret: string, ephemeral: boolean } {
+  const configured = process.env.PRUNELLE_FORM_SECRET || process.env.AUTH_SECRET
+  return configured ? { secret: configured, ephemeral: false } : { secret: startSecret(), ephemeral: true }
 }
 
 /** A 32-byte key for `purpose` (`"form-timestamp"`, `"action-flash"`), HKDF-SHA256 (RFC 5869) of the app secret (or of `secret`, for a plugin with a secret of its own) with `"prunelle"` as salt and the purpose as `info`. */

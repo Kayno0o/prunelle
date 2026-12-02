@@ -169,9 +169,16 @@ export type Middleware = (ctx: RequestContext, next: () => Promise<Response>) =>
 
 export type PrunelleServer = ReturnType<typeof Bun.serve>
 
+export interface ServeOptions {
+  /** Lets other processes listen on the same port (`SO_REUSEPORT`, Linux), the kernel spreading connections across them: `prunelle start --workers` sets it. */
+  reusePort?: boolean | undefined
+}
+
 export interface PrunelleApp {
   handle: (request: Request, remoteIp?: string, setIdleTimeout?: (seconds: number) => void) => Promise<Response>
-  serve: (port?: number, hostname?: string) => PrunelleServer
+  serve: (port?: number, hostname?: string, options?: ServeOptions) => PrunelleServer
+  /** @internal What each process of this app keeps alone, one clause each, when several serve it with no `store`: `prunelle start --workers` warns with them. */
+  perProcessState?: () => string[]
   /** @internal Swaps this app's handlers into a server another app started, with no dropped connection: `prunelle start` reloads a new build with it. */
   reloadInto?: (server: PrunelleServer) => void
   /** Looks up a server-scoped plugin service registered during `server(api)` (e.g. `JOBS_SERVICE`). */

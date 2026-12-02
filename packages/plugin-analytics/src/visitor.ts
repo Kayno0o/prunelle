@@ -22,12 +22,6 @@ export function formatUtcDate(date: Date = new Date()): string {
   return date.toISOString().slice(0, 10)
 }
 
-/** Generates a random 32-byte hex secret scoped to the current process. */
-export function generateProcessSecret(): string {
-  const bytes = new Uint8Array(32)
-  crypto.getRandomValues(bytes)
-  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
-}
 
 /**
  * Computes a daily-rotating SHA-256 visitor hash keyed by UTC date, secret, client IP,

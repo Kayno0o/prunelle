@@ -3,7 +3,7 @@
 import type { FSWatcher } from 'node:fs'
 import type { LogConfig, PrunellePlugin, ServerErrorInfo } from '../plugins/index'
 import type { NavigationConfig } from '../ssr/navigation'
-import type { PrunelleApp, PrunelleServer } from './http'
+import type { PrunelleApp, PrunelleServer, ServeOptions } from './http'
 import type { SecurityHeadersOptions, TrustProxy } from './security'
 import type { FileSource, ServedFile } from './served-file'
 import { readdirSync, readFileSync, realpathSync, statSync, watch } from 'node:fs'
@@ -229,8 +229,8 @@ export function createStaticDirServer(
   return {
     handle,
     securityHeaders: securityRecord,
-    serve(port = 3000, hostname = '127.0.0.1') {
-      return Bun.serve({ port, hostname, idleTimeout: 30, development: false, fetch: handle, error: lastResort })
+    serve(port = 3000, hostname = '127.0.0.1', options: ServeOptions = {}) {
+      return Bun.serve({ port, hostname, reusePort: options.reusePort === true, idleTimeout: 30, development: false, fetch: handle, error: lastResort })
     },
     reloadInto(server: PrunelleServer) {
       server.reload({ routes: {}, fetch: handle, error: lastResort })

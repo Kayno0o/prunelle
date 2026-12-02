@@ -12,7 +12,7 @@ import type { CookieStore } from './cookies'
 import type { NotifyError } from './errors'
 import type { PhaseTiming } from './health'
 
-import type { DeniedInfo, EmbeddedServerConfig, PrunelleApp, PrunelleServer, Middleware, RequestContext } from './http'
+import type { DeniedInfo, EmbeddedServerConfig, PrunelleApp, PrunelleServer, Middleware, RequestContext, ServeOptions } from './http'
 import type { RateLimiter, RateLimitStore } from './rate-limit'
 export { rateLimitKey } from './rate-limit'
 export { sanitizeMarkdownHtml } from './sanitize-html'
@@ -23,6 +23,7 @@ import type { RequestPath } from './request-path'
 import type { CompiledRoute } from './route-table'
 import type { FastHandler } from './routing'
 import type { OriginRefusal, TrustProxy } from './security'
+import type { PerProcessInput } from './workers'
 import { join } from 'node:path'
 import { getAppContext, resolvePlugins, runWithAppContext } from '../plugins/index'
 import { createNavigation } from '../ssr/navigation'
@@ -48,6 +49,7 @@ import { nativePrerenderedCheck } from './prerendered'
 import { receiveCacheInvalidation, serveCacheInvalidation } from './cache-invalidation'
 import { createRouteCache } from './route-cache'
 import { SHARED_STORE } from './shared-store'
+import { perProcessState } from './workers'
 import { compileRouteTable, createCompiledRouteRenderer, routeMethodHandler } from './route-table'
 import { actionRoutePrefix, createAncestorMiddlewareLookup, inferRoutesServerPrefix, methodNotAllowed } from './routing'
 import { isPlainRead, isRead, serveHandlers } from './serve-handlers'
@@ -596,13 +598,46 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
   const runFast = (handler: FastHandler, req: Request, remoteIp: string | undefined): Response | Promise<Response> => runWithAppContext(serverAppCtx, () => handler(req, remoteIp))
   const handlers = (server: () => PrunelleServer | undefined) => serveHandlers(server, { files, fastPrerenderedMap, fastStaticPages, pluginRouter, healthPath, healthHandler, resolveRequestId, runRequest, runFast, notifyError, serverError, fileGone, observe })
 
-  function serve(port = 3000, hostname = '127.0.0.1') {
-    const server: PrunelleServer = Bun.serve({ port, hostname, idleTimeout: 30, maxRequestBodySize, development: false, ...handlers(() => server) })
+  return appFacade({ config, plugins, handle, handlers, maxRequestBodySize, pluginHost, actions, inject: serverAppCtx.inject, streams, securityRecord })
+}
+
+interface AppFacadeDeps {
+  config: EmbeddedServerConfig
+  plugins: PerProcessInput['plugins']
+  handle: PrunelleApp['handle']
+  inject: NonNullable<PrunelleApp['inject']>
+  handlers: (server: () => PrunelleServer | undefined) => ReturnType<typeof serveHandlers>
+  maxRequestBodySize: number
+  pluginHost: ServerPluginHost
+  actions: ActionRegistry
+  streams: ReturnType<typeof createStreamTracker>
+  securityRecord: Readonly<Record<string, string>>
+}
+
+// What `createServerFromEmbedded` hands its caller: the request handler, and the ways to listen, reload, shut down and report.
+function appFacade(deps: AppFacadeDeps): PrunelleApp {
+  const { config, plugins, handlers, pluginHost, streams } = deps
+  function serve(port = 3000, hostname = '127.0.0.1', serveOptions: ServeOptions = {}): PrunelleServer {
+    const server: PrunelleServer = Bun.serve({ port, hostname, reusePort: serveOptions.reusePort === true, idleTimeout: 30, maxRequestBodySize: deps.maxRequestBodySize, development: false, ...handlers(() => server) })
     return server
   }
-
-  const reloadInto = (server: PrunelleServer): void => {
-    server.reload(handlers(() => server))
+  return {
+    handle: deps.handle,
+    serve,
+    reloadInto: server => server.reload(handlers(() => server)),
+    perProcessState: () => perProcessState({
+      store: config.store,
+      limiters: pluginHost.rateLimits.limiters,
+      actionsRateLimited: deps.actions.rateLimited(),
+      cachedRoutes: config.manifest.routes.some(route => route.cache !== undefined),
+      plugins,
+    }),
+    inject: deps.inject,
+    closeStreams: streams.closeAll,
+    securityHeaders: deps.securityRecord,
+    dispose: async () => {
+      await streams.closeAll()
+      await pluginHost.dispose()
+    },
   }
-  return { handle, serve, reloadInto, inject: serverAppCtx.inject, closeStreams: streams.closeAll, securityHeaders: securityRecord, dispose: async () => { await streams.closeAll(); await pluginHost.dispose() } }
 }
