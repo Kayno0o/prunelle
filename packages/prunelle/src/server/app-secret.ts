@@ -1,6 +1,8 @@
 // The app's signing secret, and one key per purpose derived from it with HKDF so a token made for one use never verifies for another.
 // HMAC goes through Bun.CryptoHasher, never `node:crypto`, which would add 2 MB to the server's RSS.
 
+import { workerOf, WORKERS_SECRET_ENV } from './workers'
+
 const EPHEMERAL_SECRET_KEY = Symbol.for('pru.form.secret')
 const keyCache = new Map<string, Buffer>()
 
@@ -9,7 +11,8 @@ export const hmac = (key: string | Buffer, data: string | Buffer): Buffer => new
 /** A random secret that dies with this start: the process's, or the one a `prunelle start --workers` gives all its workers. A plugin derives its own ephemeral keys from it with `deriveKey`, so the workers agree on them. */
 export function startSecret(): string {
   const g = globalThis as Record<symbol, string | undefined>
-  let secret = g[EPHEMERAL_SECRET_KEY] ?? process.env.PRUNELLE_WORKERS_SECRET
+  // Read in a worker only: a value left in the shell of a lone process would make its secret fixed and known.
+  let secret = g[EPHEMERAL_SECRET_KEY] ?? (workerOf() === undefined ? undefined : process.env[WORKERS_SECRET_ENV])
   if (secret === undefined) {
     secret = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex')
     g[EPHEMERAL_SECRET_KEY] = secret

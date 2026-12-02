@@ -247,14 +247,16 @@ function startCommand(cwd: string): Commands[string] {
       }, { positionals: ['[dir]'], exits: SERVE_EXITS })
       const root = rootOf(cwd, values.root, dir)
       process.env.NODE_ENV ??= 'production'
-      const { parseWorkers, superviseWorkers, workerOf } = await import('../server/workers')
+      const { followPrimary, parseWorkers, reportListening, superviseWorkers, workerOf } = await import('../server/workers')
       const worker = workerOf()
+      if (worker !== undefined)
+        followPrimary()
       const count = worker === undefined && values.workers !== undefined ? parseWorkers(values.workers) ?? badUsage(`invalid --workers "${values.workers}": give how many processes serve the app, a whole number from 1 or auto`) : 1
       if (count > 1 && process.platform !== 'linux')
         return fail(`--workers shares one port between processes, and only Linux spreads connections across them`, 1, `on ${process.platform}, run one process per port behind a proxy`)
       // The primary serves nothing, so it loads neither the config nor the app: each worker does.
       if (count > 1)
-        return await superviseWorkers({ count, command: [process.execPath, ...process.argv.slice(1)] }).exited
+        return await superviseWorkers({ count, command: [process.execPath, ...process.execArgv, ...process.argv.slice(1)] }).exited
       const { loadConfig } = await import('../plugins/index')
       const config = await failing('start', async () => loadConfig(root))
       const port = parsePort(values.port ?? (process.env.PORT || config.port), 3000)
@@ -267,7 +269,9 @@ function startCommand(cwd: string): Commands[string] {
       const { handleSignals } = await import('../server/lifecycle')
       const { app, server } = await failing('start', async () => startServer({ root, port, hostname, reusePort: worker !== undefined, quietReload: worker !== undefined && worker.index > 1 }))
       handleSignals(app, server)
-      // The first worker speaks for the others: its first line also tells the primary to start them.
+      if (worker !== undefined)
+        reportListening()
+      // The first worker speaks for the others.
       if (worker !== undefined && worker.index > 1)
         return 0
       console.log(`prunelle server listening on http://${hostname}:${server.port}${worker === undefined ? '' : ` with ${worker.count} workers`}`)

@@ -61,7 +61,11 @@ describe('#339 --workers: its value and the state each process keeps', () => {
     expect(perProcessState({ ...none, actionsRateLimited: true })).toEqual(['each counts rate limits alone, so a client gets its limit once per process'])
     expect(perProcessState({ ...none, cachedRoutes: true })).toEqual(['invalidateCache() drops a cached page in the process that ran it only'])
     expect(perProcessState({ ...none, plugins: [{}, { perProcess: 'publish() reaches the streams of its own process only' }] })).toEqual(['publish() reaches the streams of its own process only'])
-    expect(perProcessState({ store: 'data/app.db', limiters: 1, actionsRateLimited: true, cachedRoutes: true, plugins: [{ perProcess: 'x' }] })).toEqual([])
+    expect(perProcessState({ store: 'data/app.db', limiters: 0, actionsRateLimited: true, cachedRoutes: true, plugins: [{ perProcess: 'x' }] })).toEqual([])
+  })
+
+  it('still lists the rate limits that count in memory when a store shares the rest', () => {
+    expect(perProcessState({ store: 'data/app.db', limiters: 1, actionsRateLimited: true, cachedRoutes: true, plugins: [{ perProcess: 'x' }] })).toEqual(['each counts rate limits alone, so a client gets its limit once per process'])
   })
 })
 
@@ -78,7 +82,7 @@ describe('#339 the supervisor', () => {
     const command = script(dir, `import { appendFileSync } from 'node:fs'
 appendFileSync(${JSON.stringify(join(dir, 'log'))}, \`\${process.env.PRUNELLE_WORKER} \${process.env.PRUNELLE_WORKERS_SECRET ?? 'none'}\\n\`)
 process.on('SIGTERM', () => process.exit(Number(process.env.STOP_CODE ?? 0)))
-console.log('listening')
+process.send!('prunelle:ready')
 setInterval(() => {}, 1000)`)
     const log = () => readFileSync(join(dir, 'log'), 'utf8').trim().split('\n').sort()
 
@@ -99,15 +103,17 @@ setInterval(() => {}, 1000)`)
     expect(log()).toEqual(['1/1 none'])
   })
 
-  it('starts again a worker that dies after it served, and starts no other when the first dies as it starts', async () => {
+  it('starts again a worker that dies after it listened, and stops every worker when one dies before it listens, however late', async () => {
     const dir = tempDir()
     const command = script(dir, `import { appendFileSync } from 'node:fs'
 appendFileSync(${JSON.stringify(join(dir, 'log'))}, 'start\\n')
 process.on('SIGTERM', () => process.exit(0))
-setTimeout(() => process.exit(3), 60)`)
+if (process.env.READY === '1')
+  process.send!('prunelle:ready')
+setTimeout(() => process.exit(3), Number(process.env.DIE_MS))`)
     const messages: string[] = []
 
-    const served = superviseWorkers({ count: 1, command, env, startupMs: 20, restartDelayMs: 10, log: message => messages.push(message) })
+    const served = superviseWorkers({ count: 1, command, env: { ...env, READY: '1', DIE_MS: '60' }, restartDelayMs: 10, log: message => messages.push(message) })
     await until('a restart', async () => existsLines(join(dir, 'log'), 2) ? true : undefined)
     served.stop()
     expect(await served.exited).toBe(0)
@@ -115,20 +121,55 @@ setTimeout(() => process.exit(3), 60)`)
 
     messages.length = 0
     writeFileSync(join(dir, 'log'), '')
-    const failing = superviseWorkers({ count: 2, command, env, startupMs: 5000, log: message => messages.push(message) })
+    // A slow migration or store connection can fail long after the start: the worker never listened, so it is not started again.
+    const failing = superviseWorkers({ count: 2, command, env: { ...env, DIE_MS: '1500' }, restartDelayMs: 10, log: message => messages.push(message) })
     expect(await failing.exited).toBe(3)
-    expect(messages).toEqual(['prunelle start: worker 1 exited with code 3 as it started, so every worker is stopped: its error is above'])
+    expect(messages).toEqual(['prunelle start: worker 1 exited with code 3 before it listened, so every worker is stopped: its error is above'])
     expect(readFileSync(join(dir, 'log'), 'utf8')).toBe('start\n')
+  })
+
+  it('stops every worker once the primary is killed, so none keeps the port', async () => {
+    const dir = tempDir()
+    const worker = script(dir, `import { appendFileSync } from 'node:fs'
+import { followPrimary } from ${JSON.stringify(join(import.meta.dir, '../src/server/workers.ts'))}
+const log = (line: string) => appendFileSync(${JSON.stringify(join(dir, 'log'))}, line + '\\n')
+process.on('SIGTERM', () => { log('stopped ' + process.pid); process.exit(0) })
+followPrimary()
+log('pid ' + process.pid)
+process.send!('prunelle:ready')
+setInterval(() => {}, 1000)`)
+    const primaryFile = join(dir, 'primary.ts')
+    writeFileSync(primaryFile, `import { superviseWorkers } from ${JSON.stringify(join(import.meta.dir, '../src/server/workers.ts'))}
+superviseWorkers({ count: 2, command: ${JSON.stringify(worker)}, env: { PATH: process.env.PATH } })`)
+    const primary = Bun.spawn([process.execPath, primaryFile], { env, stdio: ['ignore', 'inherit', 'inherit'] })
+    const lines = () => readFileSync(join(dir, 'log'), 'utf8').trim().split('\n')
+    try {
+      const pids = await until('both workers', async () => existsLines(join(dir, 'log'), 2) ? lines().map(line => line.split(' ')[1]) : undefined)
+      primary.kill('SIGKILL')
+      const stopped = await until('both workers stopped', async () => existsLines(join(dir, 'log'), 4) ? lines().slice(2) : undefined)
+      expect(stopped.sort()).toEqual(pids.map(pid => `stopped ${pid}`).sort())
+    }
+    finally {
+      primary.kill('SIGKILL')
+    }
+  })
+
+  it('signs with the secret the primary gives only inside a worker, never with one left in a lone process\'s shell', () => {
+    const secretOf = (extra: Record<string, string>): string => Bun.spawnSync([process.execPath, '-e', `import { startSecret } from ${JSON.stringify(join(import.meta.dir, '../src/server/app-secret.ts'))}; process.stdout.write(startSecret())`], { env: { ...env, PRUNELLE_WORKERS_SECRET: 'shared', ...extra } }).stdout.toString()
+    expect(secretOf({ PRUNELLE_WORKER: '2/4' })).toBe('shared')
+    expect(secretOf({})).toMatch(/^[0-9a-f]{64}$/)
   })
 
   it('refuses to start workers from inside a worker', () => {
     expect(() => superviseWorkers({ count: 2, command: ['false'], env: { ...env, PRUNELLE_WORKER: '1/2' } })).toThrow('prunelle: a worker of prunelle start --workers cannot start workers of its own: unset PRUNELLE_WORKER in the environment that runs prunelle start')
   })
 
-  it('exits with the code of a worker that failed to start, 1 when that code was 0', async () => {
+  it('exits with the code of a worker that failed to start, and 0 for one a stop signal reached first, as Ctrl-C does', async () => {
     const command = script(tempDir(), 'process.exit(Number(process.env.EXIT_CODE))')
     expect(await superviseWorkers({ count: 1, command, env: { ...env, EXIT_CODE: '4' }, log: () => {} }).exited).toBe(4)
-    expect(await superviseWorkers({ count: 1, command, env: { ...env, EXIT_CODE: '0' }, log: () => {} }).exited).toBe(1)
+    const messages: string[] = []
+    expect(await superviseWorkers({ count: 1, command, env: { ...env, EXIT_CODE: '0' }, log: message => messages.push(message) }).exited).toBe(0)
+    expect(messages).toEqual(['prunelle start: worker 1 stopped before it listened, so every worker is stopped'])
   })
 })
 
@@ -144,7 +185,7 @@ function existsLines(file: string, count: number): boolean {
 describe('#339 prunelle start --workers', () => {
   const WHO = (version: string) => `import { deriveKey, signPayload, startSecret } from 'prunelle/server'
 export function GET() {
-  return new Response([process.pid, '${version}', signPayload('test', 'x'), deriveKey('test', startSecret()).toString('hex')].join(' '))
+  return new Response([process.pid, '${version}', signPayload('test', 'x'), deriveKey('test', startSecret()).toString('hex'), (globalThis as { preloaded?: string }).preloaded ?? 'none'].join(' '))
 }`
 
   function app(): string {
@@ -162,11 +203,11 @@ export function GET() {
     return probe.port!
   }
 
-  function start(dir: string, args: string[]) {
+  function start(dir: string, args: string[], bunFlags: string[] = []) {
     const env: Record<string, string | undefined> = { ...process.env, NODE_ENV: 'production' }
     delete env.PRUNELLE_FORM_SECRET
     delete env.AUTH_SECRET
-    return Bun.spawn([process.execPath, prunelleCli, 'start', dir, ...args], { env, stdout: 'pipe', stderr: 'pipe' })
+    return Bun.spawn([process.execPath, ...bunFlags, prunelleCli, 'start', dir, ...args], { env, stdout: 'pipe', stderr: 'pipe' })
   }
 
   // A new connection each time, so the kernel picks a process for each.
@@ -180,7 +221,8 @@ export function GET() {
     await build({ root: dir })
     const port = freePort()
     const url = `http://127.0.0.1:${port}`
-    const proc = start(dir, ['--port', String(port), '--workers', '2'])
+    write(dir, 'preload.ts', `Object.assign(globalThis, { preloaded: 'yes' })\n`)
+    const proc = start(dir, ['--port', String(port), '--workers', '2'], ['--preload', join(dir, 'preload.ts')])
     try {
       const answers = await until('both workers', async () => {
         const seen = await Promise.all(Array.from({ length: 40 }, () => who(url)))
@@ -188,6 +230,8 @@ export function GET() {
       })
       expect(new Set(answers.map(answer => answer[2])).size).toBe(1)
       expect(new Set(answers.map(answer => answer[3])).size).toBe(1)
+      // Bun's own flags reach every worker.
+      expect(new Set(answers.map(answer => answer[4]))).toEqual(new Set(['yes']))
       const health = await Promise.all(Array.from({ length: 8 }, () => fetch(`${url}/_pru/health`, { headers: { connection: 'close' } })))
       expect(health.map(res => res.status)).toEqual([200, 200, 200, 200, 200, 200, 200, 200])
 
