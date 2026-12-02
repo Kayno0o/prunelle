@@ -10,13 +10,13 @@ import type { ActionsByFile, IslandPlan } from './islands'
 import { copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { compileSsr } from '../compiler/index'
-import { readsPrivateEnv } from '../compiler/server-only'
 import { clientPlugin, PRUNELLE_SPECIFIER_FILTER, localIslandExports, TS_FILTER } from './client-plugin'
 import { buildAsides } from './asides'
 import { isInNodeModules, isTsFile, relPosix, runBunBuild } from './files'
 import { isInside } from './is-inside'
 import { stampFiles, stampsMatch } from './graph'
 import { entryStaticImports, hydrateStrategies, writeClientEntries } from './client-entries'
+import { recordMetafileOutputs, scanEnvLeaks } from './client-outputs'
 import { clientLeakError, islandKey } from './islands'
 import { pluginHookError } from './plugin-host'
 import { ensureCacheGitignore } from './precompress'
@@ -96,7 +96,6 @@ function reuseDirFiles(srcDir: string, dstDir: string, relFiles?: readonly strin
 }
 
 const PRUNELLE_SCOPE_RE = /^@prunellejs\//
-const LEADING_DOT_SLASH_RE = /^\.\//
 const EXTERNAL_PRUNELLE_SPECIFIERS = new Set(['prunelle/build', 'prunelle/test'])
 
 export function pluginBunPlugins(env: Pick<BundleEnv, 'plugins' | 'root' | 'assetPrefix' | 'minify' | 'lang'>, target: BuildPluginTarget): BunPlugin[] {
@@ -213,7 +212,7 @@ function buildClientSignature(
 }
 
 export async function buildClient(env: BundleEnv, standaloneCss: string[]): Promise<ClientBuild> {
-  const { root, clientDir, assetPrefix, graph, cache, actionsByFile, islands } = env
+  const { root, clientDir, graph, cache, actionsByFile, islands } = env
   const result: ClientBuild = {
     islandChunks: new Map(),
     srcCssToUrl: new Map(),
@@ -242,29 +241,9 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[]): Prom
   const envDefines = publicEnvDefines()
   const clientSignature = buildClientSignature(env, standaloneCss, pluginClientEntries, regionClientEntries, transforms.key, strategies, hasClientOnlyHydrate, envDefines)
 
-  if (
-    cache !== undefined
-    && !env.analyze
-    && cache.lastClient !== undefined
-    && cache.lastClient.signature === clientSignature
-    && stampsMatch(cache.lastClient.inputStamps)
-    && reuseDirFiles(cache.lastClient.clientDir, clientDir, cache.lastClient.assetFiles, prunedClientCss.get(cache))
-  ) {
-    cache.stats.clientSkips++
-    cache.lastClient.clientDir = clientDir
-    return {
-      islandChunks: new Map(cache.lastClient.islandChunks),
-      srcCssToUrl: new Map(cache.lastClient.srcCssToUrl),
-      islandCssUrl: new Map(cache.lastClient.islandCssUrl),
-      assetFiles: [...cache.lastClient.assetFiles],
-      styleUrls: [...cache.lastClient.styleUrls],
-      runtimeScript: cache.lastClient.runtimeScript,
-      regionScript: cache.lastClient.regionScript,
-      reviveScript: cache.lastClient.reviveScript,
-      chunkImports: cache.lastClient.chunkImports,
-      metafile: undefined,
-    }
-  }
+  const reused = reuseClientBuild(env, clientSignature)
+  if (reused !== undefined)
+    return reused
 
   // Bun hashes an entry's path into its chunk name, so the entries sit at one path per app: a dev rebuild or a static stage then keeps every unchanged chunk name.
   const entriesDir = join(root, '.prunelle-cache/entries')
@@ -319,58 +298,46 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[]): Prom
     return abs
   }
 
-  // A process.env or Bun.env left in a chunk is a key the build did not inline: name the app module that put it there.
-  for (const output of clientResult.outputs) {
-    if (!output.path.endsWith('.js'))
-      continue
-    const js = await output.text()
-    if (!js.includes('process.env') && !js.includes('Bun.env'))
-      continue
-    const relFile = relPosix(clientDir, output.path)
-    const info = metafile?.outputs[relFile] ?? metafile?.outputs[`./${relFile}`]
-    for (const [inKey, input] of Object.entries(info?.inputs ?? {})) {
-      if (input.bytesInOutput <= 0)
-        continue
-      const abs = resolveMetaPath(inKey)
-      let program = graph.analyses.get(abs)?.program
-      if (program === undefined && existsSync(abs) && isTsFile(abs) && !isInNodeModules(abs))
-        program = graph.load(abs).program
-      if (program !== undefined && readsPrivateEnv(program, inlinedEnvKey))
-        clientLeaks.add(`${relPosix(root, abs)} reads process.env or Bun.env (only a process.env.PUBLIC_* set at build time is inlined)`)
-    }
-  }
+  await scanEnvLeaks(clientResult.outputs, metafile, env, resolveMetaPath, inlinedEnvKey, clientLeaks)
   if (clientLeaks.size > 0)
     throw clientLeakError(clientLeaks)
 
-  for (const [outKey, info] of Object.entries(metafile?.outputs ?? {})) {
-    const relOut = outKey.replace(LEADING_DOT_SLASH_RE, '')
-    const url = `${assetPrefix}/${relOut}`
-    const entry = info.entryPoint === undefined ? undefined : resolveMetaPath(info.entryPoint)
-    if (entry !== undefined && entry === runtimeEntryPath && relOut.endsWith('.js'))
-      result.runtimeScript = url
-    if (entry !== undefined && entry === regionEntryPath && relOut.endsWith('.js'))
-      result.regionScript = url
-    const entryKey = entry === undefined ? undefined : islandEntryToKey.get(entry)
-    if (entryKey !== undefined && relOut.endsWith('.js'))
-      result.islandChunks.set(entryKey, url)
-    if (relOut.endsWith('.css')) {
-      if (entry?.endsWith('.css'))
-        result.srcCssToUrl.set(entry, url)
-      for (const inKey of Object.keys(info.inputs ?? {})) {
-        if (inKey.endsWith('.css'))
-          result.srcCssToUrl.set(resolveMetaPath(inKey), url)
-      }
-    }
-    const cssBundle = (info as { cssBundle?: string }).cssBundle
-    if (cssBundle !== undefined && entryKey !== undefined)
-      result.islandCssUrl.set(entryKey, `${assetPrefix}/${cssBundle.replace(LEADING_DOT_SLASH_RE, '')}`)
-  }
+  recordMetafileOutputs(result, metafile, env, islandEntryToKey, runtimeEntryPath, regionEntryPath, resolveMetaPath)
 
   recordClientFiles(result, clientResult.outputs, env, asides)
 
   if (cache !== undefined)
     rememberClientBuild(cache, result, { signature: clientSignature, clientDir, inputFiles: [...standaloneCss, ...pluginClientEntries, ...regionClientEntries], entriesDir, actionsByFile, graph, resolveMetaPath })
   return result
+}
+
+// The last client build, when nothing it read changed: its files are linked into the new dir and its result handed back.
+function reuseClientBuild(env: BundleEnv, clientSignature: string): ClientBuild | undefined {
+  const { clientDir, cache } = env
+  if (
+    cache === undefined
+    || env.analyze
+    || cache.lastClient === undefined
+    || cache.lastClient.signature !== clientSignature
+    || !stampsMatch(cache.lastClient.inputStamps)
+    || !reuseDirFiles(cache.lastClient.clientDir, clientDir, cache.lastClient.assetFiles, prunedClientCss.get(cache))
+  ) {
+    return undefined
+  }
+  cache.stats.clientSkips++
+  cache.lastClient.clientDir = clientDir
+  return {
+    islandChunks: new Map(cache.lastClient.islandChunks),
+    srcCssToUrl: new Map(cache.lastClient.srcCssToUrl),
+    islandCssUrl: new Map(cache.lastClient.islandCssUrl),
+    assetFiles: [...cache.lastClient.assetFiles],
+    styleUrls: [...cache.lastClient.styleUrls],
+    runtimeScript: cache.lastClient.runtimeScript,
+    regionScript: cache.lastClient.regionScript,
+    reviveScript: cache.lastClient.reviveScript,
+    chunkImports: cache.lastClient.chunkImports,
+    metafile: undefined,
+  }
 }
 
 /** The emitted files, the stylesheets, each entry's static imports and the modules built aside, into the client build's result. */
@@ -423,6 +390,16 @@ function rememberClientBuild(
 
 // Where the server build takes each import from: `prunelle` from its source, packages that render components bundled for the SSR compiler, the rest external.
 // In dev prunelle's own source stays external too: Bun never unloads a module, so a bundled copy of prunelle's runtime was evaluated again and kept on every save.
+// A path under node_modules that a link leads to app sources, such as a workspace package.
+function isLinkedSource(resolved: string): boolean {
+  try {
+    return !isInNodeModules(realpathSync(resolved))
+  }
+  catch {
+    return false
+  }
+}
+
 function resolveServerImports(b: PluginBuilder, isDev: boolean, root: string, reachesTsx: (file: string) => boolean, externalOutDir: boolean): void {
   b.onResolve({ filter: PRUNELLE_SPECIFIER_FILTER }, (args) => {
     const resolved = resolvePrunelleSpecifier(args.path)
@@ -463,14 +440,8 @@ function resolveServerImports(b: PluginBuilder, isDev: boolean, root: string, re
     if (isTsFile(resolved)) {
       if (!isInNodeModules(resolved))
         return { path: resolved }
-      if (isDev) {
-        try {
-          const real = realpathSync(resolved)
-          if (!isInNodeModules(real))
-            return { path: resolved }
-        }
-        catch {}
-      }
+      if (isDev && isLinkedSource(resolved))
+        return { path: resolved }
     }
     if (externalOutDir)
       return { path: resolved, external: true }
