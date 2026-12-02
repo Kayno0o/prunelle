@@ -19,7 +19,7 @@ import type { RequestPath } from './request-path'
 import type { TrustProxy } from './security'
 import { createRenderContext, runWithRenderContext } from '../ssr/context'
 import { raw, renderDocument, ssrChild, ssrIsland } from '../ssr/index'
-import { keepScrollTag } from '../ssr/navigation'
+import { withKeepScroll } from '../ssr/navigation'
 import { compressedHtmlResponse, maybeCompressResponse } from './compress'
 import { headTagStyleHashes, mergeStyleHashes } from './document'
 import { createTiming, endTimer, finishRenderTiming, formatServerTiming, resolveFallbackRequestId, startTimer } from './health'
@@ -261,7 +261,7 @@ export function createFastStaticPageHandler(options: FastStaticPageOptions): Fas
     return renderError(error, cookieStore, url, request, ctx, entry.file)
   }
   const respondHtml = (body: string, request: Request, rctx: RenderContext, cookieStore: CookieStore, ctx: RequestContext, timing?: PhaseTiming): Response => {
-    const html = (rctx.revives ? revivingPrefix : docPrefix) + body + keepScrollTag(body) + docSuffix
+    const html = withKeepScroll(rctx.revives ? revivingPrefix : docPrefix, body, docSuffix)
     const styleHashes = mergeStyleHashes(headStyleHashes, styleHashesOf(rctx.inlineStyles))
     const headers = withRegionVary(htmlHeaders(hasIslands, false, true, styleHashes), rctx.regionNames.size > 0)
     const st = timing !== undefined ? finishRenderTiming(timing) : undefined

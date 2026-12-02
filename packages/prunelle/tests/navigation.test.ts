@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { testApp } from '../src/test/index'
-import { createNavigation, KEEP_SCROLL_SCRIPT, keepScrollTag } from '../src/ssr/navigation'
+import { createNavigation, KEEP_SCROLL_SCRIPT, KEEP_SCROLL_TAG, withKeepScroll } from '../src/ssr/navigation'
 
 const tempDirs: string[] = []
 function appWith(files: Record<string, string>, navigation = ''): string {
@@ -127,9 +127,21 @@ describe('a marked panel keeps its scroll across page loads: the script, its CSP
   })
 
   it('throws when two elements of a page share a key, as a layout and a page may', () => {
-    expect(() => keepScrollTag('<ul data-pru-keep-scroll="side"></ul><div data-pru-keep-scroll="side"></div>')).toThrow(/^prunelle: data-pru-keep-scroll="side" is on two elements of one page: give each panel its own key\.$/)
-    expect(keepScrollTag('<ul data-pru-keep-scroll="side"></ul><div data-pru-keep-scroll="main"></div>')).toContain('<script>')
-    expect(keepScrollTag('<p>none</p>')).toBe('')
+    expect(() => withKeepScroll('<body>', '<ul data-pru-keep-scroll="side"></ul><div data-pru-keep-scroll="side"></div>', '</body>')).toThrow(/^prunelle: data-pru-keep-scroll="side" is on two elements of one page: give each panel its own key\.$/)
+  })
+
+  it('adds the script before the end of the body only for panels the body marks, or when asked to', () => {
+    const marked = '<ul data-pru-keep-scroll="side"></ul><div data-pru-keep-scroll="main"></div>'
+    expect(withKeepScroll('<body>', marked, '</body>')).toBe(`<body>${marked}${KEEP_SCROLL_TAG}</body>`)
+    expect(withKeepScroll('<body>', '<p>none</p>', '</body>')).toBe('<body><p>none</p></body>')
+    expect(withKeepScroll('<body>', '<p>none</p>', '</body>', true)).toBe(`<body><p>none</p>${KEEP_SCROLL_TAG}</body>`)
+    expect(withKeepScroll('<body>', marked, '</body>', true)).toBe(`<body>${marked}${KEEP_SCROLL_TAG}</body>`)
+  })
+
+  it('reads the marks of the body only, not those of the markup around it', () => {
+    const head = '<head><template data-pru-keep-scroll="side"></template></head><body>'
+    expect(withKeepScroll(head, '<p>none</p>', '<i data-pru-keep-scroll="x"></i></body>')).toBe(`${head}<p>none</p><i data-pru-keep-scroll="x"></i></body>`)
+    expect(withKeepScroll(head, '<ul data-pru-keep-scroll="side"></ul>', '<i data-pru-keep-scroll="side"></i></body>')).toBe(`${head}<ul data-pru-keep-scroll="side"></ul>${KEEP_SCROLL_TAG}<i data-pru-keep-scroll="side"></i></body>`)
   })
 })
 

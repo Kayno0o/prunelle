@@ -148,16 +148,11 @@ function emitActionFormExpr(
   const innerBuf = `_o${nextId()}`
   const innerStmts: string[] = []
   const innerParts = new StringParts()
-  const flushInner = () => {
-    if (!innerParts.isEmpty()) {
-      innerStmts.push(`${innerBuf} += ${innerParts.toExpr()};`)
-      innerParts.clear()
-    }
-  }
+  const flushInner = () => flushStringParts(innerBuf, innerParts, innerStmts)
   emitBody(innerBuf, innerParts, flushInner, s => innerStmts.push(s), { node: formAction, ident: faVar })
   if (innerStmts.length > 0)
     flushInner()
-  const body = innerStmts.length === 0 ? innerParts.toExpr() : `{ let ${innerBuf} = ""; ${innerStmts.join(' ')} return ${innerBuf}; }`
+  const body = innerStmts.length === 0 ? innerParts.toExpr() : `{ ${bufferBody(innerBuf, innerStmts)} }`
   return isAsyncForm
     ? `await ${use('ssrFormAsync')}(${compileSubExpression(formAction)}, async (${faVar}) => ${body})`
     : `${use('ssrForm')}(${compileSubExpression(formAction)}, (${faVar}) => ${body})`
@@ -167,11 +162,16 @@ function markerTest(markers: NonNullable<CompileSsrOptions['emitMarkers']>): (of
   return typeof markers === 'boolean' ? () => markers : offset => markers.some(([start, end]) => offset >= start && offset < end)
 }
 
+// A buffer is an array joined once: `+=` in a loop allocates a rope node for every two parts, about half again as many bytes for a page of 500 rows, and the garbage collector runs that much more often.
 function flushStringParts(bufVar: string, parts: StringParts, stmts: string[]): void {
   if (!parts.isEmpty()) {
-    stmts.push(`${bufVar} += ${parts.toExpr()};`)
+    stmts.push(`${bufVar}.push(${parts.toArgs()});`)
     parts.clear()
   }
+}
+
+function bufferBody(bufVar: string, stmts: readonly string[]): string {
+  return `const ${bufVar} = []; ${stmts.join(' ')} return ${bufVar}.join("");`
 }
 
 function isSingleLoopChild(meaningful: readonly JSXChild[], jsxNodes: WeakSet<Node>): boolean {
@@ -284,8 +284,8 @@ export function compileSsr(filename: string, code: string, options: CompileSsrOp
     flush()
     const hasAwait = children.some(c => directAwaitNodes.has(c))
     if (hasAwait)
-      return `(await (async () => { let ${bufVar} = ""; ${stmts.join(' ')} return ${bufVar}; })())`
-    return `(() => { let ${bufVar} = ""; ${stmts.join(' ')} return ${bufVar}; })()`
+      return `(await (async () => { ${bufferBody(bufVar, stmts)} })())`
+    return `(() => { ${bufferBody(bufVar, stmts)} })()`
   }
 
   // Emits JSX directly into a string accumulator variable `_out` (zero closures on nested `.map()` loops!)
@@ -515,8 +515,8 @@ export function compileSsr(filename: string, code: string, options: CompileSsrOp
 
     flush()
     if (directAwaitNodes.has(node))
-      return `(await (async () => { let ${bufVar} = ""; ${stmts.join(' ')} return ${bufVar}; })())`
-    return `(() => { let ${bufVar} = ""; ${stmts.join(' ')} return ${bufVar}; })()`
+      return `(await (async () => { ${bufferBody(bufVar, stmts)} })())`
+    return `(() => { ${bufferBody(bufVar, stmts)} })()`
   }
 
   function compileRootJsx(node: JSXElement | JSXFragment): string {

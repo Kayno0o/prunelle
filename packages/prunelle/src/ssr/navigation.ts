@@ -80,17 +80,24 @@ export function createNavigation(config: NavigationConfig | undefined): Navigati
   return { html, styleHashes, scriptHashes }
 }
 
+const KEEP_SCROLL_MARK = ` ${KEEP_SCROLL_ATTR}`
 const DUPLICATE_RE = new RegExp(` ${KEEP_SCROLL_ATTR}="([^"]*)"`, 'g')
 
-/** The script a document needs for the panels it marks, or nothing: a page leaving `data-pru-keep-scroll` out costs one `includes`. Two panels of one key throw, as the browser could keep only one offset for them. */
-export function keepScrollTag(body: string): string {
-  if (!body.includes(` ${KEEP_SCROLL_ATTR}`))
-    return ''
+/** `before + body + after`, with the script keeping the scroll offset of the panels `body` marks ahead of `after`, or always when `always`: a page marking none costs one `indexOf`. Two panels of one key throw, as the browser could keep only one offset for them. */
+export function withKeepScroll(before: string, body: string, after: string, always = false): string {
+  // The joined page is searched, not `body`: searching a string built with `+` copies it into one buffer, the joined page would then be copied again, and the Response needs it in one buffer anyway.
+  const html = before + body + (always ? KEEP_SCROLL_TAG : '') + after
+  const end = before.length + body.length
+  const first = html.indexOf(KEEP_SCROLL_MARK, before.length)
+  if (first === -1 || first >= end)
+    return html
   const seen = new Set<string>()
-  for (const [, key] of body.matchAll(DUPLICATE_RE)) {
-    if (seen.has(key!))
+  DUPLICATE_RE.lastIndex = first
+  for (let match = DUPLICATE_RE.exec(html); match !== null && match.index < end; match = DUPLICATE_RE.exec(html)) {
+    const key = match[1]!
+    if (seen.has(key))
       throw new Error(`prunelle: ${KEEP_SCROLL_ATTR}="${key}" is on two elements of one page: give each panel its own key.`)
-    seen.add(key!)
+    seen.add(key)
   }
-  return KEEP_SCROLL_TAG
+  return always ? html : before + body + KEEP_SCROLL_TAG + after
 }

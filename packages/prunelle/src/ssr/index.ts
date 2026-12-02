@@ -10,7 +10,7 @@ import { extractFormSchema, lookupFieldConstraint } from '../server/form-schema'
 import { styleText } from '../style'
 import { assertRenderable } from '../unrenderable'
 import { currentFormFields, currentRenderContext, lookupFormAction, PRUNELLE_STREAM_SCRIPT, renderIsland, runWithFormFields } from './context'
-import { KEEP_SCROLL_TAG, keepScrollTag } from './navigation'
+import { withKeepScroll } from './navigation'
 export { ssrStyleBlock } from './context'
 
 export const PRUNELLE_ISLAND_STYLE = 'pru-island,pru-slot{display:contents}'
@@ -300,10 +300,11 @@ export function ssrLoop<T>(items: Iterable<T> | null | undefined | false, render
   if (!items)
     return ''
   const list: readonly T[] = Array.isArray(items) ? items : [...items]
-  let out = ''
+  // Joined once, like the loops the compiler writes inline: `+=` would leave a rope node per row for the garbage collector.
+  const out: string[] = []
   for (let i = 0; i < list.length; i++)
-    out += render(list[i] as T, i, list)
-  return out
+    out.push(render(list[i] as T, i, list))
+  return out.join('')
 }
 
 export function ssrChild(value: PrunelleChild): string {
@@ -633,6 +634,5 @@ export function renderDocument(options: DocumentOptions): string {
     }
   }
 
-  const scrollTag = keepScrollTag(body) || (hasSuspense ? KEEP_SCROLL_TAG : '')
-  return `<!DOCTYPE html><html${attrStr}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${headExtra}</head><body>${body}${scrollTag}</body></html>`
+  return withKeepScroll(`<!DOCTYPE html><html${attrStr}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${headExtra}</head><body>`, body, '</body></html>', hasSuspense)
 }
