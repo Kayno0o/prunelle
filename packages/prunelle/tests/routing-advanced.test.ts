@@ -1,11 +1,13 @@
 // Tests for issue #1: route groups `(name)/`, optional segments `[[param]]`, and param matchers `[id=integer]`.
 
 import { afterAll, describe, expect, it } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { build } from '../src/build/index'
 import { checkProject } from '../src/cli/check'
+import { srcChangeKind } from '../src/dev/watchers'
+import { href } from '../src/href'
 import { formatInspectReport, inspectProject } from '../src/cli/inspect'
 import { Router } from '../src/server/router'
 import { testApp } from '../src/test/index'
@@ -324,5 +326,70 @@ describe('Route groups (name)/, optional segments [[param]], and param matchers 
     expect(existsSync(join(root, 'dist/posts/1/index.html'))).toBe(true)
     expect(readFileSync(join(root, 'dist/about/index.html'), 'utf8')).toContain('About en')
     expect(readFileSync(join(root, 'dist/fr/about/index.html'), 'utf8')).toContain('About fr')
+  })
+})
+
+describe('route patterns are types: href(), RouteContext and PageProps refuse one no route file serves (#348)', () => {
+  it('builds the path of a route from its pattern and params', () => {
+    expect(href('/')).toBe('/')
+    expect(href('/about')).toBe('/about')
+    expect(href('/posts/[slug]', { slug: 'été à Paris' })).toBe('/posts/%C3%A9t%C3%A9%20%C3%A0%20Paris')
+    expect(href('/notices/[id=integer]', { id: 42 })).toBe('/notices/42')
+    expect(href('/[[lang]]/about', { lang: 'fr' })).toBe('/fr/about')
+    expect(href('/[[lang]]/about')).toBe('/about')
+    expect(href('/[[lang]]/about', { lang: 'a b' })).toBe('/a%20b/about')
+    expect(href('/docs/[...rest]', { rest: 'guide/a b' })).toBe('/docs/guide/a%20b')
+    expect(href('/feeds/[name].xml', { name: 'news' })).toBe('/feeds/news.xml')
+    expect(() => href('/posts/[slug]', {} as { slug: string })).toThrow('prunelle: href("/posts/[slug]") needs `slug` in its params: pass it, or link to a route without it.')
+  })
+
+  it('prunelle check writes the patterns beside the routes, and fails the typecheck of one no route serves', async () => {
+    const dir = makeApp('prunelle-typed-routes-', {
+      'tsconfig.json': JSON.stringify({ compilerOptions: { target: 'ESNext', module: 'ESNext', moduleResolution: 'bundler', jsx: 'react-jsx', jsxImportSource: 'prunelle', strict: true, noEmit: true, skipLibCheck: true, types: ['bun'] }, include: ['src'] }),
+      'src/routes/index.tsx': 'export default function Home() { return <main>home</main> }\n',
+      'src/routes/posts/[slug].tsx': 'import type { PageProps, RouteContext } from \'prunelle\'\nexport function load(ctx: RouteContext<\'/posts/[slug]\'>) { return { slug: ctx.params.slug } }\nexport default function Post({ data }: PageProps<typeof load>) { return <main>{data.slug}</main> }\n',
+      'src/routes/(admin)/settings.ts': 'export function GET() { return new Response(\'ok\') }\n',
+      'src/routes/[[lang]]/about.tsx': 'import type { PageProps } from \'prunelle\'\nexport default function About({ params }: PageProps<\'/[[lang]]/about\'>) { return <main>{params.lang}</main> }\n',
+      'src/routes/_components/card.tsx': 'export function Card() { return <p>card</p> }\n',
+      'src/links.ts': 'import type { RouteContext } from \'prunelle\'\nimport { href } from \'prunelle\'\nexport const post = href(\'/posts/[slug]\', { slug: \'a\' })\nexport const settings = href(\'/settings\')\nexport const anyParam = (ctx: RouteContext): string | undefined => ctx.params.whatever\n',
+    })
+    mkdirSync(join(dir, 'node_modules/@types'), { recursive: true })
+    symlinkSync(join(PRUNELLE_PKG_DIR, '../../node_modules/@types/bun'), join(dir, 'node_modules/@types/bun'), 'dir')
+    const passed = await checkProject(dir)
+    expect(passed.errors).toEqual([])
+    const written = join(dir, 'src/prunelle-routes.d.ts')
+    utimesSync(written, new Date(0), new Date(0))
+    await checkProject(dir, { skipTypecheck: true })
+    expect(statSync(written).mtimeMs).toBe(0)
+    expect(readFileSync(join(dir, 'src/prunelle-routes.d.ts'), 'utf8')).toBe([
+      '// Written by prunelle dev, build and check from the route files: the patterns href(), RouteContext and PageProps accept. Edits are overwritten.',
+      'export {}',
+      '',
+      'declare module \'prunelle/server\' {',
+      '  interface PrunelleRoutes {',
+      '    "/": true',
+      '    "/[[lang]]/about": true',
+      '    "/posts/[slug]": true',
+      '    "/settings": true',
+      '  }',
+      '}',
+      '',
+    ].join('\n'))
+
+    writeFileSync(join(dir, 'src/broken.ts'), 'import type { RouteContext } from \'prunelle\'\nimport { href } from \'prunelle\'\nexport const typo = href(\'/post/[slug]\', { slug: \'a\' })\nexport const missing = href(\'/posts/[slug]\')\nexport function load(ctx: RouteContext<\'/postz/[slug]\'>) { return ctx.params }\nexport type Props = import(\'prunelle\').PageProps<\'/abot\'>\n')
+    const failed = (await checkProject(dir)).errors.join('\n')
+    expect(failed).toContain('<error file="src/broken.ts" line="3" column="26" code="TS2345">\nArgument of type \'"/post/[slug]"\' is not assignable to parameter of type \'keyof PrunelleRoutes\'.')
+    expect(failed).toContain('<error file="src/broken.ts" line="4" column="24" code="TS2554">\nExpected 2 arguments, but got 1.')
+    expect(failed).toContain('<error file="src/broken.ts" line="5" column="40" code="TS2344">\nType \'"/postz/[slug]"\' does not satisfy the constraint \'keyof PrunelleRoutes\'.')
+    expect(failed).toContain('<error file="src/broken.ts" line="6" ')
+    expect(failed).toContain('\'"/abot"\'')
+  })
+
+  it('writes no route types for an app without a tsconfig.json, and a dev rebuild ignores a .d.ts', async () => {
+    const dir = makeApp('prunelle-untyped-routes-', { 'src/routes/index.tsx': 'export default function Home() { return <main>home</main> }\n' })
+    await checkProject(dir, { skipTypecheck: true })
+    expect(existsSync(join(dir, 'src/prunelle-routes.d.ts'))).toBe(false)
+    expect(srcChangeKind('src/prunelle-routes.d.ts')).toBeUndefined()
+    expect(srcChangeKind('src/routes/index.tsx')).toBe('code')
   })
 })

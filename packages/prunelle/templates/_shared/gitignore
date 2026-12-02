@@ -7,3 +7,4 @@ dist/
 !.env.example
 data/
 data-prod/
+src/prunelle-routes.d.ts

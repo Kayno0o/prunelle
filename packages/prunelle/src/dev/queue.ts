@@ -49,8 +49,9 @@ export function createRebuildQueue(run: (build: PendingBuild) => Promise<void>) 
   }
 
   return {
-    schedule(kind: ChangeKind): void {
-      if (stopped)
+    /** Takes no kind for a change no build reads (a `.d.ts`). */
+    schedule(kind: ChangeKind | undefined): void {
+      if (stopped || kind === undefined)
         return
       if (kind === 'config')
         next.resetCache = true

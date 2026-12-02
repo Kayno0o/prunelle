@@ -20,5 +20,6 @@ export { snapshot, store } from './reactivity/store'
 export { useAction } from './dom/action'
 export type { ActionForm, ClientAction, UseActionOptions } from './dom/action'
 export type { Component, Html, HydrateStrategy, PrunelleChild } from './jsx-runtime'
-export type { ExtractRouteParams, PrunelleLocals, LayoutProps, LoaderData, LoaderFn, NotFoundResult, PageProps, RequestConsent, RouteContext } from './server/index'
+export { href } from './href'
+export type { ExtractRouteParams, PrunelleLocals, LayoutProps, LoaderData, LoaderFn, NotFoundResult, PageProps, RequestConsent, RouteContext, RoutePattern } from './server/index'
 

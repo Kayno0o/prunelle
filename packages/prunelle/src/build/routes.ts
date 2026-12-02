@@ -225,16 +225,23 @@ export function assertPathUrls(urls: unknown, file: string): asserts urls is str
   }
 }
 
-export function fileToRoutePath(routesDir: string, file: string): string {
-  const rel = relPosix(routesDir, file).replace(TS_EXT_RE, '')
-  const rawParts = rel.split('/')
+// The URL segments of a route file, in its folder names' bracket form: `(group)` folders and a final `index` dropped.
+function routeSegments(routesDir: string, file: string): string[] {
+  const rawParts = relPosix(routesDir, file).replace(TS_EXT_RE, '').split('/')
   const filePart = rawParts.pop()!
   const urlParts = rawParts.filter(part => !isRouteGroupSegment(part))
   if (filePart !== 'index')
     urlParts.push(filePart)
-  if (urlParts.length === 0)
-    return '/'
-  return `/${urlParts.map(convertRouteSegment).join('/')}`
+  return urlParts
+}
+
+export function fileToRoutePath(routesDir: string, file: string): string {
+  return `/${routeSegments(routesDir, file).map(convertRouteSegment).join('/')}`
+}
+
+/** The pattern of a route file as `RouteContext`, `PageProps` and `href()` take it: `/posts/[slug]`. */
+export function fileToRoutePattern(routesDir: string, file: string): string {
+  return `/${routeSegments(routesDir, file).join('/')}`
 }
 
 /** The shape two route paths conflict on: parameter names do not matter, but optionality and matcher names do. */

@@ -63,6 +63,20 @@ export default function PostPage({ data }: PageProps<typeof load>) {
 
 When the page is an island, its `data` reaches the browser. The compiler sends only the top-level keys the page reads. When it cannot tell which keys those are, because `data` goes whole to a helper or a child component, it sends the whole `load()` result, and `prunelle build` and `prunelle check` warn. Export `clientData` to choose what is sent: a list of keys (`export const clientData = ['post']`) or a function returning it (`export const clientData = (data) => ({ title: data.post.title })`).
 
+### Route patterns are types
+
+When the app has a `tsconfig.json`, `prunelle dev`, `prunelle build` and `prunelle check` write `src/prunelle-routes.d.ts` with the pattern of every route file. From then on `RouteContext<'/posts/[slug]'>`, `PageProps<'/posts/[slug]'>` and `href()` refuse a pattern that no route file serves, in the editor and in the typecheck of `prunelle check`, which writes the file before it typechecks. The templates keep the file out of git.
+
+`href()`, from `prunelle`, builds the path of a route from its pattern and params, so a link follows the route when its folder is renamed:
+
+```tsx
+import { href } from 'prunelle'
+
+<a href={href('/posts/[slug]', { slug: post.slug })}>{post.title}</a>
+```
+
+Each param is encoded, an absent `[[lang]]` segment is left out, and a missing required param fails the typecheck. `ctx.redirect()` and an `href` attribute still take any string, since a plugin, a rewrite or `public/` serves paths that have no route file: `prunelle check` reports a literal path nothing serves as `[link/broken]`.
+
 ## API routes & `RequestContext`
 
 Export HTTP verb handlers from any `.ts` file under `src/routes/`:

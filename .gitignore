@@ -15,6 +15,8 @@ bench-compare/apps/*/next-env.d.ts
 # Next writes an npm lockfile beside the bun.lock each app keeps
 bench-compare/apps/*/package-lock.json
 *.tsbuildinfo
+# The route types prunelle dev, build and check write beside an app's routes
+prunelle-routes.d.ts
 .DS_Store
 # Built from packages/prunelle/src/ts-plugin by bun install and before a publish (scripts/build-ts-plugin.ts)
 packages/prunelle/ts-plugin.cjs

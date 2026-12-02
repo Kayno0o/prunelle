@@ -15,7 +15,10 @@ type PrunelleConfig = Awaited<ReturnType<typeof loadConfig>>
 // A source edit changes the bundled bytes; any other file (content, data, public/) may be read when a module loads.
 const CODE_FILE_RE = /\.(?:[cm]?[jt]sx?|css)$/
 
-export function srcChangeKind(name: string): ChangeKind {
+export function srcChangeKind(name: string): ChangeKind | undefined {
+  // A declaration file changes no bundled byte: prunelle-routes.d.ts, which a build writes, must not set off the next one.
+  if (name.endsWith('.d.ts'))
+    return undefined
   if (name.endsWith('.css') && !name.endsWith('.module.css'))
     return 'css'
   return CODE_FILE_RE.test(name) ? 'code' : 'full'
@@ -111,10 +114,11 @@ export interface DevWatcherOptions {
   devRoot: string
   srcDir: string
   routesDir: string | undefined
-  schedule: (kind: ChangeKind) => void
+  schedule: (kind: ChangeKind | undefined) => void
 }
 
 export function createDevWatchers({ root, devRoot, srcDir, routesDir, schedule }: DevWatcherOptions) {
+
   const rootWatchers: FSWatcher[] = []
   const dirWatchers = new Map<string, FSWatcher>()
   const pluginWatchers: FSWatcher[] = []

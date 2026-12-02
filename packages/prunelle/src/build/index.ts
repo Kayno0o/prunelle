@@ -38,6 +38,7 @@ import { parseByteSize } from './byte-size'
 import { SERVER_ENTRY_FILE, serverEntrySource } from './server-entry'
 import { PRUNELLE_SRC_ROOT, resolvePrunelleSpecifier } from './resolve'
 import { ancestorFiles, assertNoRouteConflicts, discoverRouteMatchers, fileToRoutePath, hasRouteHandlerExport, missingPathsProblem, normalizeRoutePattern, routeExportProblem, routeFileProblem, SPECIAL_ROUTE_FILES } from './routes'
+import { writeRouteTypes } from './route-types'
 import { emitStaticNotFoundPages, exportStatic, normalizeAssetPrefix } from './static'
 import { findUnknownStatusPages } from './status-pages'
 import { consolidateStylesheets } from './style-bundles'
@@ -418,6 +419,7 @@ async function runBuild(run: BuildRun): Promise<BuildManifest> {
   emitBuildWarnings(run, graph, allRouteFiles)
 
   const { pageFiles, customMatchers } = validateRoutesAndMatchers(root, routesDir, allRouteFiles, specialFiles, candidateFiles, graph)
+  writeRouteTypes(root, routesDir, pageFiles)
   const customMatcherFiles = [...new Set(customMatchers.values())]
 
   const actionsByFile = collectActionsByFile(graph, root, assetPrefix)

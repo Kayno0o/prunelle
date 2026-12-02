@@ -12,6 +12,7 @@ import { formatIslandValueWarnings } from '../build/island-promote'
 import { nodeEnvWarning, renderProblems, serverNodeEnvReads } from '../build/render-rules'
 import { analyzeIslands } from '../build/islands'
 import { ancestorFiles, discoverRouteMatchers, fileToRoutePath, hasRouteHandlerExport, missingPathsProblem, normalizeRoutePattern, routeExportProblemLocation, routeFileProblem, SPECIAL_ROUTE_FILES } from '../build/routes'
+import { writeRouteTypes } from '../build/route-types'
 import { findUnknownStatusPages } from '../build/status-pages'
 import { analyzeModule } from '../compiler/analyze'
 import { findCachedRoutePrivateReads } from '../compiler/cacheability'
@@ -292,11 +293,11 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
 
   // Exact route discovery matching `prunelle build` (`walkRoutes` skips `_components/` dirs, `.d.ts`, `.test.ts`)
   const routeFiles = existsSync(routesDir) ? walkRoutes(routesDir).sort() : []
-  for (const unknown of findUnknownStatusPages(root, routeFiles))
-    errors.push(formatDiagnostic(`${relPosix(root, unknown.file)}:1:1`, `prunelle check: ${unknown.message}`))
+  errors.push(...findUnknownStatusPages(root, routeFiles).map(unknown => formatDiagnostic(`${relPosix(root, unknown.file)}:1:1`, `prunelle check: ${unknown.message}`)))
   const routeFileSet = new Set(routeFiles)
   const specialFiles = routeFiles.filter(f => SPECIAL_ROUTE_FILES.has(basename(f)))
   const pageFiles = routeFiles.filter(f => !basename(f).startsWith('_') && analyses.has(f) && hasRouteHandlerExport(analyses.get(f)!))
+  writeRouteTypes(root, routesDir, pageFiles)
   const matcherDiscovery = discoverRouteMatchers({
     root,
     routesDir,

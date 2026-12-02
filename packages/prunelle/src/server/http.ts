@@ -6,6 +6,7 @@ import type { ServerErrorInfo, ServerRuntimeConfig, ServiceKey } from '../plugin
 import type { NormalizedConsentConfig, RequestConsent } from './consent'
 import type { Cookies } from './cookies'
 import type { PrunelleLocals } from './index'
+import type { PrunelleRoutes } from './public'
 import type { TrustProxy } from './security'
 import { createRequestConsent } from './consent'
 import { CookieStore } from './cookies'
@@ -81,6 +82,9 @@ export type ExtractRouteParams<Path extends string> =
     ? Record<string, string>
     : ExtractRouteParamsRec<Path>
 
+/** A route pattern of the app (`'/posts/[slug]'`), or any string until prunelle has written the app's `prunelle-routes.d.ts`. */
+export type RoutePattern = [keyof PrunelleRoutes] extends [never] ? string : Extract<keyof PrunelleRoutes, string>
+
 export type LoaderFn = (...args: never[]) => unknown
 
 /** Infers the resolved page `data` type returned by a route's `load()` function, excluding `Response` and `notFound()`. */
@@ -93,7 +97,7 @@ type InferLoaderParams<T extends LoaderFn> =
 
 /** Props passed to a Prunelle route page component. Pass `typeof load` to infer `data` (and `params` when `load` uses `RouteContext<Path>`), or a route path string when there is no `load`. */
 export type PageProps<
-  TLoadOrPath extends LoaderFn | string | undefined = undefined,
+  TLoadOrPath extends LoaderFn | RoutePattern | undefined = undefined,
   TPath extends string = string,
 > = {
   params: TLoadOrPath extends string
@@ -160,7 +164,7 @@ export interface RequestContext<Params = Record<string, string>> {
 }
 
 /** `RequestContext` with `params` inferred from a Prunelle route pattern (e.g. `RouteContext<'/notices/[id]'>`). */
-export type RouteContext<Path extends string = string> = RequestContext<ExtractRouteParams<Path>>
+export type RouteContext<Path extends RoutePattern = RoutePattern> = RequestContext<RoutePattern extends Path ? Record<string, string> : ExtractRouteParams<Path>>
 
 export type Middleware = (ctx: RequestContext, next: () => Promise<Response>) => Response | Promise<Response>
 

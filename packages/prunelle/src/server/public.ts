@@ -9,8 +9,12 @@ export type { ConsentConfig, RequestConsent } from './consent'
 export type { CookieOptions, Cookies } from './cookies'
 export { defineEnv, nodeEnv } from './env'
 export { notFound, wantsJson } from './http'
-export type { ExtractRouteParams, PrunelleApp, LayoutProps, LoaderData, LoaderFn, Middleware, NotFoundResult, PageProps, RequestContext, RouteContext, ServerOptions } from './http'
+export type { ExtractRouteParams, PrunelleApp, LayoutProps, LoaderData, LoaderFn, Middleware, NotFoundResult, PageProps, RequestContext, RouteContext, RoutePattern, ServerOptions } from './http'
 export type { PrunelleLocals } from './index'
+
+// Declared here, the file `prunelle/server` resolves to: an augmentation reaches the interface only where it is declared, not through a re-export.
+/** The app's route patterns, filled in by the `prunelle-routes.d.ts` that `prunelle dev`, `build` and `check` write beside the routes folder. */
+export interface PrunelleRoutes {}
 export { createServer } from './loader'
 export { createRateLimitStore, rateLimitAddress } from './rate-limit'
 export type { RateLimit, RateLimiter, RateLimitStore, RateLimitStoreOptions } from './rate-limit'
