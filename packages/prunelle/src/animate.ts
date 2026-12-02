@@ -1,0 +1,99 @@
+// `ref={animate()}`: an element fades (or slides, scales, collapses) in when an island adds it and out before the DOM drops it. The code stays in this module, so a page that never imports it pays 0 B; the first call patches `removeChild` once to hold a leaving element until its animation ends.
+
+import { isHydrating } from './dom/index'
+
+export type AnimateEffect = 'fade' | 'slide' | 'scale' | 'collapse' | Keyframe[] | ((el: Element) => Keyframe[])
+export interface AnimateOptions {
+  /** Milliseconds, 200 by default. */
+  duration?: number
+  /** A CSS timing function, `ease` by default. */
+  easing?: string
+}
+
+const PRESETS: Record<string, (el: Element) => Keyframe[]> = {
+  fade: () => [{ opacity: 0 }, { opacity: 1 }],
+  slide: () => [{ opacity: 0, transform: 'translateY(0.5rem)' }, { opacity: 1, transform: 'none' }],
+  scale: () => [{ opacity: 0, transform: 'scale(0.95)' }, { opacity: 1, transform: 'none' }],
+  collapse: el => [
+    { opacity: 0, height: '0px', marginBlock: '0px', paddingBlock: '0px', overflow: 'hidden' },
+    { opacity: 1, height: `${(el as HTMLElement).offsetHeight}px`, overflow: 'hidden' },
+  ],
+}
+
+interface Config { frames: (el: Element) => Keyframe[], timing: KeyframeAnimationOptions }
+
+const configs = new WeakMap<Node, Config>()
+const leaving = new WeakSet<Node>()
+let patched = false
+
+const reduced = (): boolean => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+
+// Starts the leave animation of `child` and drops it from `parent` when it ends. False when it must go at once.
+function leave(parent: Node, child: Node, drop: (child: Node) => void): boolean {
+  const config = configs.get(child)
+  if (config === undefined || child.nodeType !== 1 || typeof (child as Element).animate !== 'function' || reduced())
+    return false
+  if (leaving.has(child))
+    return true
+  const el = child as Element
+  leaving.add(child)
+  el.setAttribute('inert', '')
+  const done = () => {
+    leaving.delete(child)
+    if (child.parentNode === parent)
+      drop(child)
+  }
+  const run = el.animate(config.frames(el), { ...config.timing, direction: 'reverse', fill: 'forwards' })
+  run.onfinish = done
+  run.oncancel = done
+  return true
+}
+
+function patch(): void {
+  if (patched)
+    return
+  patched = true
+  const { removeChild } = Node.prototype
+  Node.prototype.removeChild = function <T extends Node>(this: Node, child: T): T {
+    if (!leave(this, child, c => removeChild.call(this, c)))
+      removeChild.call(this, child)
+    return child
+  }
+  // `parent.textContent = ''` is how a list clears itself, which would skip the animations of its rows.
+  const text = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent')
+  if (text?.set === undefined)
+    return
+  const { set } = text
+  Object.defineProperty(Node.prototype, 'textContent', {
+    ...text,
+    set(this: Node, value: string | null) {
+      if ((value === '' || value === null) && this.nodeType === 1 && Array.from(this.childNodes).some(n => configs.has(n))) {
+        for (const child of Array.from(this.childNodes))
+          this.removeChild(child)
+        return
+      }
+      set.call(this, value)
+    },
+  })
+}
+
+/**
+ * A ref callback: `<li key={t.id} ref={animate('slide')}>`. The element animates in when an island adds it after hydration and out when a conditional or a list row removes it; with `prefers-reduced-motion: reduce` it appears and goes at once. `effect` is a preset, the keyframes of the enter (the leave plays them backwards), or a function of the element returning them.
+ */
+export function animate(effect: AnimateEffect = 'fade', options: AnimateOptions = {}): (el: Element) => void {
+  const frames = typeof effect === 'string' ? PRESETS[effect] : typeof effect === 'function' ? effect : () => effect
+  if (frames === undefined)
+    throw new TypeError(`prunelle: animate() got the unknown effect ${JSON.stringify(effect)}: use 'fade', 'slide', 'scale', 'collapse', keyframes or a function returning them.`)
+  const timing = { duration: options.duration ?? 200, easing: options.easing ?? 'ease' }
+  return (el) => {
+    patch()
+    configs.set(el, { frames, timing })
+    if (isHydrating() || typeof el.animate !== 'function')
+      return
+    // The reconciler attaches the element right after its ref ran.
+    queueMicrotask(() => {
+      if (el.isConnected && !reduced())
+        el.animate(frames(el), timing)
+    })
+  }
+}

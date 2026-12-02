@@ -119,6 +119,24 @@ export function Posts() {
 - It never runs on the server. The island renders its loading state, or `initial` when given one, such as data from the page's `load()`. The browser then keeps `initial` until the source changes, instead of fetching it a second time.
 - It costs 0 B on pages that do not use it. The island in the example above ships 318 B more gzip than the same fetch written by hand in `onMount`, which has no error state and keeps late answers.
 
+## Animating an element in and out (`animate`)
+
+A conditional or a list row leaves the DOM the moment its signal changes, so nothing could animate it out. `ref={animate()}` on the element that comes and goes holds it until its animation ends:
+
+```tsx
+import { animate, signal } from 'prunelle'
+
+export function Todos() {
+  const todos = signal(['milk', 'bread'])
+  return <ul>{todos.value.map(t => <li key={t} ref={animate('collapse')}>{t}</li>)}</ul>
+}
+```
+
+- The effects are `'fade'` (the default), `'slide'`, `'scale'` and `'collapse'` (the row's height closes), keyframes, or a function of the element returning keyframes. They describe the enter; the leave plays them backwards. `animate('slide', { duration: 300, easing: 'ease-out' })` sets the duration (200 ms by default) and the timing.
+- Elements already on the page when the island hydrates do not animate in. A leaving element is `inert`, so a click or a tab stop cannot reach it, and it stays in the DOM until the animation ends.
+- With `prefers-reduced-motion: reduce` the element appears and goes at once.
+- It costs 0 B on pages that do not use it: the code lives in `animate` and is bundled only where imported.
+
 ## JSX rules
 
 Prunelle's compiler and runtime reject common React, Solid, and Astro habits that would otherwise fail silently:

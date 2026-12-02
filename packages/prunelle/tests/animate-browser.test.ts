@@ -1,0 +1,80 @@
+import type { BrowserTest } from '../src/test/index'
+import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { testBrowser } from '../src/test/index'
+
+const dir = mkdtempSync(join(tmpdir(), 'prunelle-animate-'))
+let browser: BrowserTest
+
+beforeAll(async () => {
+  mkdirSync(join(dir, 'src/routes'), { recursive: true })
+  mkdirSync(join(dir, 'src/components'), { recursive: true })
+  writeFileSync(join(dir, 'src/components/Animated.tsx'), `
+    import { animate, signal } from 'prunelle'
+    export function Animated() {
+      const items = signal(['a', 'b'])
+      const open = signal(true)
+      let next = 0
+      return (
+        <div>
+          <button id="add" type="button" onClick={() => { items.value = [...items.value, 'n' + next++] }}>add</button>
+          <button id="drop" type="button" onClick={() => { items.value = items.value.slice(1) }}>drop</button>
+          <button id="clear" type="button" onClick={() => { items.value = [] }}>clear</button>
+          <button id="toggle" type="button" onClick={() => { open.value = !open.value }}>toggle</button>
+          <ul id="list">{items.value.map(i => <li key={i} ref={animate('slide', { duration: 600 })}>{i}</li>)}</ul>
+          {open.value && <p id="panel" ref={animate('fade', { duration: 600 })}>panel</p>}
+        </div>
+      )
+    }
+  `)
+  writeFileSync(join(dir, 'src/routes/index.tsx'), `
+    import { Animated } from '../components/Animated'
+    export default function Home() { return <main><Animated /></main> }
+  `)
+  browser = await testBrowser({ root: dir })
+}, 60_000)
+
+afterAll(async () => {
+  await browser?.close()
+  rmSync(dir, { recursive: true, force: true })
+})
+
+const count = (sel: string) => `document.querySelectorAll(${JSON.stringify(sel)}).length`
+
+describe('animate() lets an element animate in and out (#351)', () => {
+  it('holds a removed list row and a hidden conditional until their animation ends, and animates new rows in only after hydration', async () => {
+    const page = await browser.open('/')
+    expect(await page.evaluate(() => document.getAnimations().length)).toBe(0)
+    await page.click('#add')
+    expect(await page.evaluate(() => document.querySelector('#list li:last-child')!.getAnimations().length)).toBe(1)
+    await page.click('#drop')
+    expect(await page.evaluate(`${count('#list li')}`)).toBe(3)
+    expect(await page.evaluate(() => document.querySelector('#list li')!.hasAttribute('inert'))).toBe(true)
+    await page.click('#toggle')
+    expect(await page.evaluate(`${count('#panel')}`)).toBe(1)
+    await page.waitFor(() => document.querySelectorAll('#list li').length === 2 && document.querySelectorAll('#panel').length === 0)
+    expect(await page.evaluate(() => document.getAnimations().length)).toBe(0)
+    expect(page.errors).toEqual([])
+  })
+
+  it('animates every row out when the list empties', async () => {
+    const page = await browser.open('/')
+    await page.click('#clear')
+    expect(await page.evaluate(`${count('#list li')}`)).toBe(2)
+    await page.waitFor(() => document.querySelectorAll('#list li').length === 0)
+  })
+
+  it('changes at once with prefers-reduced-motion: reduce', async () => {
+    const page = await browser.open('/', { reducedMotion: true })
+    await page.click('#add')
+    expect(await page.evaluate(() => document.getAnimations().length)).toBe(0)
+    await page.click('#drop')
+    expect(await page.evaluate(`${count('#list li')}`)).toBe(2)
+    await page.click('#clear')
+    expect(await page.evaluate(`${count('#list li')}`)).toBe(0)
+    await page.click('#toggle')
+    expect(await page.evaluate(`${count('#panel')}`)).toBe(0)
+  })
+})

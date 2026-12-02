@@ -17,6 +17,8 @@ export type { Resource, ResourceOptions, ResourceRun } from './reactivity/resour
 export { selector } from './reactivity/selector'
 export type { Selector } from './reactivity/selector'
 export { snapshot, store } from './reactivity/store'
+export { animate } from './animate'
+export type { AnimateEffect, AnimateOptions } from './animate'
 export { useAction } from './dom/action'
 export type { ActionForm, ClientAction, UseActionOptions } from './dom/action'
 export type { Component, Html, HydrateStrategy, PrunelleChild } from './jsx-runtime'

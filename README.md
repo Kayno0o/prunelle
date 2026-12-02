@@ -87,6 +87,8 @@ export const createPost = action(
 )
 ```
 
+`ref={animate('slide')}` animates a conditional or a keyed list row in and out (0 B on pages that do not use it, nothing under `prefers-reduced-motion: reduce`).
+
 An island that loads its own data uses `resource(() => page.value, (page, { signal }) => fetch(..., { signal }))`, or passes an action as the fetcher: it re-runs when `page` changes, aborts the run it replaces, and gives `value`, `loading` and `error` as signals.
 
 ### Smooth page changes, `0 KB` JS
