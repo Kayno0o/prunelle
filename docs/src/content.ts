@@ -16,7 +16,7 @@ export interface DocFrontmatter {
 export const SECTIONS: ReadonlyArray<{ id: DocSectionId, label: string, part: string, blurb: string }> = [
   { id: 'getting-started', label: 'Getting Started', part: 'I', blurb: 'Install, scaffold, and find your way around a project.' },
   { id: 'core', label: 'Core Concepts', part: 'II', blurb: 'Islands, signals, routes, actions, security, and consent.' },
-  { id: 'plugins', label: 'Ecosystem Plugins', part: 'III', blurb: 'UI, auth, jobs, files, PWA, content, live, images, SEO, and MCP.' },
+  { id: 'plugins', label: 'Ecosystem Plugins', part: 'III', blurb: 'UI, auth, db, jobs, files, PWA, content, live, images, SEO, and MCP.' },
   { id: 'production', label: 'Production', part: 'IV', blurb: 'Deploy, benchmarks, eco-design, testing, and the plugin API.' },
 ]
 

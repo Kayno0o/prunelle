@@ -215,7 +215,8 @@ export function createJobs(options: JobsOptions = {}): Jobs {
       activeRuntime = runtime
       activeIsStandalone = false
 
-      api.provide(JOBS_SERVICE, runtime.service)
+      // A schedule another plugin adds runs with the app's own, from the same map the runtime reads each tick.
+      api.provide(JOBS_SERVICE, { ...runtime.service, schedule: (name, cron, handler, scheduleOptions) => void instance.schedule(name, cron, handler, scheduleOptions) })
       api.healthCheck('jobs', () => runtime.healthCheck())
 
       const shouldAutoStart = options.autoStart ?? (nodeEnv() !== 'test')

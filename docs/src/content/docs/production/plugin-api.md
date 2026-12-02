@@ -85,10 +85,10 @@ export function myPlugin() {
     // Extra paths for `prunelle dev` to watch
     watchPaths: ['src/content'],
 
-    // Custom CLI subcommands (`prunelle my-cmd`)
+    // Custom CLI subcommands (`prunelle my-cmd`); `app.store` is the app's `store`, for a command that opens its database
     commands: {
-      'my-cmd': async (args, root) => {
-        console.log('Running in', root, args)
+      'my-cmd': async (args, root, app) => {
+        console.log('Running in', root, args, app.store)
       },
     },
   })
@@ -99,14 +99,14 @@ export function myPlugin() {
 
 - **Dev-only routes**: Register them only when `api.dev` is true. `api.devExposed` is true when `prunelle dev --host` binds an address other machines reach (`0.0.0.0`, a LAN address): a route that writes files or shows unpublished data should then throw from `server(api)` unless the app gave it a guard, as `@prunellejs/cms` does.
 - **Runtime state**: Create timers, connections, and caches inside `server(api)` and release them in `api.onShutdown()` — never in the plugin factory. `prunelle dev` may start a new server on the same instance before shutting the previous one down, and `prunelle start` / `--compile` run `onShutdown()` on `SIGTERM`. A throwing `onShutdown` or `onError` hook is logged with its plugin name while remaining hooks still run.
-- **Production requirements (`requires`)**: Return one message per missing production setting (naming it and its fix). Production starts (`NODE_ENV=production`) refuse to boot while any requirement is unmet; `prunelle dev`, tests, and `prunelle check` warn once instead. First-party plugins use this for `@prunellejs/auth` (in-memory store, missing or short secret, or missing `mailer` when `requireEmailVerification` is on), `@prunellejs/jobs` (in-memory database), `@prunellejs/files` (`memoryFiles()` or missing signing secret), `@prunellejs/mail` (missing transport or `from`), `@prunellejs/mcp` (missing token), `@prunellejs/seo` / `@prunellejs/content` feeds (missing `site`), and `@prunellejs/analytics` (a consent category `consent.categories` does not declare). The context holds `root`, `site` and `consentCategories`, the categories the app declares.
+- **Production requirements (`requires`)**: Return one message per missing production setting (naming it and its fix). Production starts (`NODE_ENV=production`) refuse to boot while any requirement is unmet; `prunelle dev`, tests, and `prunelle check` warn once instead. First-party plugins use this for `@prunellejs/auth` (in-memory store, missing or short secret, or missing `mailer` when `requireEmailVerification` is on), `@prunellejs/jobs` and `@prunellejs/db` (in-memory database), `@prunellejs/files` (`memoryFiles()` or missing signing secret), `@prunellejs/mail` (missing transport or `from`), `@prunellejs/mcp` (missing token), `@prunellejs/seo` / `@prunellejs/content` feeds (missing `site`), and `@prunellejs/analytics` (a consent category `consent.categories` does not declare). The context holds `root`, `site` and `consentCategories`, the categories the app declares.
 - **Build vs. runtime instances**: `build`, `afterPrerender`, `prerenderPaths`, `check`, `commands`, `css`, and `bunPlugins` run on the config `prunelle build` loads. `server`, `head`, and `transformHtml` run on the app's bundled config (the same copy routes import).
 
 ## Build handoff, assets & services
 
 - **`ctx.setData(data)` / `api.getBuildData()`**: Persists JSON-serializable build data into `manifest.pluginData[plugin.name]`, surviving cold starts and `--compile`.
 - **`FinalizeBuildContext.assets`**: In `afterPrerender(ctx)`, `ctx.assets` lists the relative paths of every emitted client build asset under `dist/client/` (served at `${assetPrefix}/<rel>`), used by `@prunellejs/pwa` to precache hashed bundles.
-- **`provide(key, value)` / `inject(key)`**: Available on `BuildPluginContext`, `FinalizeBuildContext`, `ServerPluginAPI`, and `PrunelleApp.inject(key)` (typed with `serviceKey<T>(name)` from `prunelle/config`) to share services between plugins and test hosts without module singletons. Core exports built-in cross-plugin keys (`I18N_CONFIG_SERVICE`, `CONTENT_IMAGE_RESOLVER_SERVICE`, `CONTENT_COLLECTIONS_SERVICE`, `JOBS_SERVICE`, `WEB_MANIFEST_SERVICE`) so plugins interoperate without depending on each other.
+- **`provide(key, value)` / `inject(key)`**: Available on `BuildPluginContext`, `FinalizeBuildContext`, `ServerPluginAPI`, and `PrunelleApp.inject(key)` (typed with `serviceKey<T>(name)` from `prunelle/config`) to share services between plugins and test hosts without module singletons. Core exports built-in cross-plugin keys (`I18N_CONFIG_SERVICE`, `CONTENT_IMAGE_RESOLVER_SERVICE`, `CONTENT_COLLECTIONS_SERVICE`, `JOBS_SERVICE`, `USER_DATA_SERVICE`, `WEB_MANIFEST_SERVICE`) so plugins interoperate without depending on each other. A plugin keeping rows about users provides `USER_DATA_SERVICE` (`{ exportUser(userId), deleteUser(userId) }`, as `@prunellejs/db` does): `@prunellejs/auth` adds what it exports to an account's export under `data`, and calls its deletion before deleting the account. `JOBS_SERVICE.schedule?(name, cron, handler)` lets a plugin run a task on the app's jobs schedule, in one process per tick.
 - **Per-route assets & page weight**: Use `ctx.addRouteStyle(routePath, href)` and `ctx.addRouteHead(routePath, html)` when an asset belongs on specific routes rather than every page. Local stylesheets emitted via `addStyle` / `addRouteStyle` are automatically consolidated into site-wide and per-route bundles at build time. `prunelle/config` also exports `firstLoadUrls`, `distLocator`, `measureFirstLoad`, `brotliSize`, and `minifyCss` for plugins that inspect or emit optimized assets.
 
 ## Routes, middleware scope & rate limiting

@@ -47,7 +47,7 @@ function detailsOf(p: ProcessingDeclaration): Details {
   return {
     purpose: p.purpose,
     data: p.data.join(' ; '),
-    people: p.people,
+    people: p.people ?? todo('personnes concernées'),
     legalBasis: p.legalBasis ?? todo('base légale (RGPD art. 6)'),
     retention: p.retention ?? todo('durée de conservation'),
     recipients: p.recipients === undefined || p.recipients.length === 0 ? todo('destinataires, ou aucun') : p.recipients.join(' ; '),

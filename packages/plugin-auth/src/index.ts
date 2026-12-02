@@ -23,7 +23,7 @@ import type {
   UserOrgSummary,
 } from './store'
 import type { TotpOptions } from './totp'
-import { definePlugin } from 'prunelle/config'
+import { definePlugin, USER_DATA_SERVICE } from 'prunelle/config'
 import { isHttpsRequest, nodeEnv, parseStoreSpec, SHARED_STORE } from 'prunelle/server'
 import { authCookieList } from './cookie-list'
 import { authProcessingList } from './processing-list'
@@ -438,6 +438,12 @@ function userInserter<TUser extends AuthUser>(
   }
 }
 
+// Without a store of its own, auth keeps its tables in the app's SQLite `store`, or in memory.
+async function sharedSqliteStore<TUser extends AuthUser>(api: ServerPluginAPI): Promise<AuthStore<TUser> | undefined> {
+  const file = api.inject(SHARED_STORE)?.file
+  return file === undefined ? undefined : (await import('./sqlite')).sqliteAuthStore(file) as unknown as AuthStore<TUser>
+}
+
 export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptions<TUser> = {}): Auth<TUser> {
   const secret = lazySecret(options.secret)
   const deferred = options.store === undefined ? deferredAuthStore<TUser>() : undefined
@@ -600,10 +606,8 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
     check: ctx => warnIfStoreNotAtomic(store, ctx.warn),
     ...authDeclarations(options, { cookieName, basePath, providers: [...providers.keys()], sendsMail: deliverMail !== undefined, requireEmailVerification }),
     async server(api) {
-      if (deferred !== undefined) {
-        const shared = api.inject(SHARED_STORE)
-        deferred.use(shared?.file === undefined ? undefined : (await import('./sqlite')).sqliteAuthStore(shared.file) as unknown as AuthStore<TUser>)
-      }
+      deferred?.use(await sharedSqliteStore<TUser>(api))
+      account.readUserDataFrom(() => api.inject(USER_DATA_SERVICE))
       if (options.trustProxy === undefined)
         trustProxy = api.trustProxy
       if (options.site === undefined && api.site !== undefined)

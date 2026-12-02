@@ -7,13 +7,14 @@ order: 7
 
 Every capability outside the small `prunelle` core is an opt-in package built strictly on `PrunellePlugin` via `definePlugin(...)` — **19 first-party packages** in total (`prunelle` plus 18 `@prunellejs/*` plugins).
 
-## First-party ecosystem (19 packages)
+## First-party ecosystem (20 packages)
 
 | Package | Role | Guide |
 | :--- | :--- | :--- |
 | `prunelle` | Core compiler, `.value` signals, DOM runtime, router, SSR, actions, CLI, and `prunelle/test` | [Introduction](/docs/getting-started/introduction) |
 | `@prunellejs/ui` | Zero-JS headless primitives, island widgets, and 6 pure CSS `@layer kui` Style Grammars | [UI](/docs/plugins/ui) |
 | `@prunellejs/auth` | Argon2id passwords, sessions, OAuth 2.0 + PKCE, TOTP 2FA, passkeys, organizations, RGPD | [Auth](/docs/plugins/auth) |
+| `@prunellejs/db` | `db.sql` on Bun.SQL (SQLite or Postgres), `.sql` migrations, personal columns exported, erased and purged | [Database](/docs/plugins/db) |
 | `@prunellejs/jobs` | Durable `bun:sqlite` job queues, Standard Schema validation, dedup keys, cron, `drainJobs()` | [Jobs](/docs/plugins/jobs) |
 | `@prunellejs/files` | Disk / Bun `S3Client` / memory uploads, magic-byte sniffing, HMAC signed URLs, RGPD erasure | [Files](/docs/plugins/files) |
 | `@prunellejs/pwa` | Zero-overhead offline Service Worker, RFC 8291/8292 Web Push, manifest installability checks | [PWA](/docs/plugins/pwa) |

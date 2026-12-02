@@ -272,7 +272,7 @@ describe('prunelle icons-find', () => {
     const log = spyOn(console, 'log').mockImplementation(() => {})
 
     try {
-      await icons(options).commands!['icons-find']!(args, root)
+      await icons(options).commands!['icons-find']!(args, root, { store: undefined })
 
       return log.mock.calls.map(call => String(call[0]))
     }

@@ -38,7 +38,7 @@ function pluginCommands(cwd: string): (words: string[]) => Promise<Commands> {
               root: { type: 'string', description: 'the app directory (default: the current one)' },
             })
             const taken = takeRoot(args, cwd)
-            await run(taken.rest, taken.root)
+            await run(taken.rest, taken.root, { store: config.store })
             return 0
           },
         }

@@ -97,9 +97,22 @@ export interface JobsService {
   queue<T = unknown>(name: string, handler: (data: T) => void | Promise<void>, options?: JobsQueueOptions): void
   enqueue<T = unknown>(name: string, data: T, options?: JobsEnqueueOptions): Promise<void> | void
   drain?(options?: { now?: number | undefined, includeDelayed?: boolean | undefined }): Promise<number>
+  /** Runs `handler` on a 5-field cron, in one process of the app per tick. */
+  schedule?(name: string, cron: string, handler: () => void | Promise<void>, options?: { timeZone?: string | undefined }): void
 }
 
 export const JOBS_SERVICE = serviceKey<JobsService>('prunelle.jobs.service')
+
+/** The rows a plugin keeps about one user, which `@prunellejs/auth` adds to an account's export and erases with it. */
+export interface UserDataService {
+  /** Keyed by where the rows come from, such as a table name. */
+  exportUser(userId: string): Promise<Record<string, unknown>>
+  /** A throw keeps the account. */
+  deleteUser(userId: string): Promise<void>
+}
+
+/** Provided by `@prunellejs/db`, read by `@prunellejs/auth` when it exports or deletes an account. */
+export const USER_DATA_SERVICE = serviceKey<UserDataService>('prunelle.userData')
 
 export interface WebManifestIcon {
   readonly src: string

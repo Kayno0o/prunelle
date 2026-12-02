@@ -45,6 +45,13 @@
         "prunelle": "^0.8.0",
       },
     },
+    "packages/plugin-db": {
+      "name": "@prunellejs/db",
+      "version": "0.8.0",
+      "peerDependencies": {
+        "prunelle": "^0.8.0",
+      },
+    },
     "packages/plugin-files": {
       "name": "@prunellejs/files",
       "version": "0.8.0",
@@ -229,6 +236,8 @@
     "@prunellejs/cms": ["@prunellejs/cms@workspace:packages/plugin-cms"],
 
     "@prunellejs/content": ["@prunellejs/content@workspace:packages/plugin-content"],
+
+    "@prunellejs/db": ["@prunellejs/db@workspace:packages/plugin-db"],
 
     "@prunellejs/files": ["@prunellejs/files@workspace:packages/plugin-files"],
 

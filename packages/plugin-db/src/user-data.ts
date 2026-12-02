@@ -1,0 +1,71 @@
+// A user's rows exported and erased by the schema's `owner` columns, and rows past their `retention` deleted.
+
+import type { SQL } from 'bun'
+import type { UserDataService } from 'prunelle/config'
+import type { Connection } from './migrations'
+import type { Schema } from './schema'
+import { declaredColumns } from './schema'
+
+const DAY_MS = 86_400_000
+const NUMERIC_TYPES = new Set(['bigint', 'integer', 'smallint', 'numeric', 'double precision', 'real'])
+
+function owned(schema: Schema): [table: string, owner: string][] {
+  return Object.entries(schema).flatMap(([table, d]) => d.owner === undefined ? [] : [[table, d.owner] as [string, string]])
+}
+
+export function userDataService({ sql }: Connection, schema: Schema): UserDataService {
+  return {
+    async exportUser(userId) {
+      const data: Record<string, unknown> = {}
+      for (const [table, owner] of owned(schema))
+        data[table] = [...await sql`select * from ${sql(table)} where ${sql(owner)} = ${userId}`]
+      return data
+    },
+    async deleteUser(userId) {
+      // The tables are erased in the reverse of the schema's order, so a table pointing at an earlier one goes first.
+      await sql.begin(async (tx) => {
+        for (const [table, owner] of owned(schema).reverse())
+          await tx`delete from ${tx(table)} where ${tx(owner)} = ${userId}`
+      })
+    },
+  }
+}
+
+// Postgres compares a time column with a timestamp and a number column with milliseconds; SQLite holds either in any column, so it asks each row.
+async function olderThan(sql: SQL, kind: Connection['kind'], table: string, column: string, cutoff: number): Promise<number> {
+  if (kind === 'sqlite') {
+    const result = await sql`delete from ${sql(table)} where case typeof(${sql(column)}) when 'text' then julianday(${sql(column)}) < julianday(${new Date(cutoff).toISOString()}) else ${sql(column)} < ${cutoff} end`
+    return result.count
+  }
+  const [type] = await sql`select data_type from information_schema.columns where table_schema = current_schema() and table_name = ${table} and column_name = ${column}` as { data_type: string }[]
+  const bound = NUMERIC_TYPES.has(type?.data_type ?? '') ? cutoff : new Date(cutoff)
+  const result = await sql`delete from ${sql(table)} where ${sql(column)} < ${bound}`
+  return result.count
+}
+
+/** Deletes the rows past their table's retention and returns how many. */
+export async function purgeExpired({ sql, kind }: Connection, schema: Schema, now = Date.now()): Promise<number> {
+  let deleted = 0
+  for (const [table, d] of Object.entries(schema)) {
+    if (d.retention !== undefined)
+      deleted += await olderThan(sql, kind, table, d.retention.column, now - d.retention.days * DAY_MS)
+  }
+  return deleted
+}
+
+/** Throws on a column the schema names that the migrations did not create, naming it. */
+export async function assertDeclaredColumns({ sql, kind }: Connection, schema: Schema): Promise<void> {
+  const columns = new Map<string, Set<string>>()
+  for (const [table, column] of declaredColumns(schema)) {
+    let known = columns.get(table)
+    if (known === undefined) {
+      // Asked of the catalog: SQLite reads a double-quoted name that matches no column as a string, so a query would not fail.
+      const rows: { name: string }[] = kind === 'sqlite'
+        ? await sql`select name from pragma_table_info(${table})`
+        : await sql`select column_name as name from information_schema.columns where table_schema = current_schema() and table_name = ${table}`
+      columns.set(table, known = new Set(rows.map(row => row.name)))
+    }
+    if (!known.has(column))
+      throw new Error(`prunelle: the db schema names ${table}.${column}, which the migrations do not create: add it in a migration, or fix its name in the schema.`)
+  }
+}

@@ -67,6 +67,8 @@ export interface UserExport<TUser extends AuthUser = AuthUser> extends UserExpor
   pendingTokens?: Array<{ kind: TokenKind, expiresAt: number }> | undefined
   /** What `onExportUser` returned for this user. */
   app?: unknown
+  /** The rows other plugins keep about the user, such as the tables `@prunellejs/db` ties to them, keyed by table. */
+  data?: Record<string, unknown> | undefined
   exportedAt: number
 }
 

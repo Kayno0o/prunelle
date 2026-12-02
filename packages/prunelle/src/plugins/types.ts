@@ -204,8 +204,8 @@ export interface ProcessingDeclaration {
   name: string
   /** What the data is used for (finalité). */
   purpose: string
-  /** Whose data it is, such as `'les personnes inscrites'`. */
-  people: string
+  /** Whose data it is, such as `'les personnes inscrites'`; left out, the publisher writes it. */
+  people?: string | undefined
   /** One item per kind of data, such as `['adresse e-mail', 'empreinte du mot de passe']`. */
   data: readonly string[]
   /** The RGPD art. 6 basis, when the plugin can tell; left out, the publisher writes it. */
@@ -269,8 +269,8 @@ export interface PrunellePlugin {
   check?: (ctx: CheckPluginContext) => void | Promise<void>
   /** Extra directories or files (relative to app root or absolute) for `prunelle dev` to watch. */
   watchPaths?: string[] | ((root: string) => string[]) | undefined
-  /** Register custom CLI subcommands (e.g. `prunelle i18n check`). */
-  commands?: Record<string, (args: string[], root: string) => void | Promise<void>> | undefined
+  /** Register custom CLI subcommands (e.g. `prunelle i18n check`); `app.store` is `PrunelleConfig.store`, for a command that opens the app's database. */
+  commands?: Record<string, (args: string[], root: string, app: { store: string | undefined }) => void | Promise<void>> | undefined
 }
 
 /** Shared runtime server options inherited from `prunelle.config.ts` and overridable by `createServer`, `testApp`, `devServer`, and `--compile`. */

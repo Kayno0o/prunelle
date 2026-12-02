@@ -1,0 +1,311 @@
+// @prunellejs/db: queries through Bun.SQL, migrations applied once each, and the personal rows the schema marks exported, erased and purged (#344).
+
+import type { SQL } from 'bun'
+import type { Connection } from '../../plugin-db/src/migrations'
+import { afterAll, afterEach, describe, expect, it, spyOn } from 'bun:test'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createAuth, memoryAuthStore } from '../../plugin-auth/src/index'
+import { createDb, defineSchema } from '../../plugin-db/src/index'
+import { migrate, migrationStatus } from '../../plugin-db/src/migrations'
+import { schemaProcessing, schemaWarnings } from '../../plugin-db/src/schema'
+import { purgeExpired } from '../../plugin-db/src/user-data'
+import { createJobs } from '../../plugin-jobs/src/index'
+import { draftPrivacyNotice } from '../src/rgpd/draft'
+import { testApp } from '../src/test/index'
+
+// Set to a disposable Postgres (`postgres://postgres:test@localhost:55439/postgres`) to run the same cases on it.
+const postgresUrl = process.env.PRUNELLE_TEST_POSTGRES_URL ?? ''
+
+const DAY = 86_400_000
+const dirs: string[] = []
+const opened: SQL[] = []
+
+afterEach(async () => {
+  await Promise.all(opened.splice(0).map(async sql => sql.close()))
+})
+
+afterAll(() => {
+  for (const dir of dirs)
+    rmSync(dir, { recursive: true, force: true })
+})
+
+/** An app folder with one page and these migrations in db/migrations. */
+function appWith(migrations: Record<string, string> = {}): string {
+  const dir = mkdtempSync(join(tmpdir(), 'prunelle-db-'))
+  dirs.push(dir)
+  mkdirSync(join(dir, 'src/routes'), { recursive: true })
+  mkdirSync(join(dir, 'db/migrations'), { recursive: true })
+  writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <main>ok</main> }\n')
+  for (const [name, text] of Object.entries(migrations))
+    writeFileSync(join(dir, 'db/migrations', name), text)
+  return dir
+}
+
+const NOTES = {
+  '001_notes.sql': 'create table notes (id integer primary key, user_id text not null, body text not null, created_at bigint not null);\ncreate index notes_user on notes (user_id);',
+  '002_drafts.sql': 'create table drafts (note_id integer references notes (id), user_id text not null, body text not null, saved_at text not null);',
+}
+
+async function until(check: () => Promise<boolean>): Promise<void> {
+  while (!await check())
+    await Bun.sleep(5)
+}
+
+const schema = defineSchema({
+  notes: { owner: 'user_id', personal: { body: 'le texte des notes' }, purpose: 'Garder les notes que vous écrivez.', retention: { column: 'created_at', days: 30 } },
+  drafts: { owner: 'user_id', personal: { body: 'le brouillon en cours' }, purpose: 'Garder un brouillon.', retention: { column: 'saved_at', days: 1 } },
+})
+
+function connectionTo(spec: string): Connection {
+  const sql = spec.startsWith('postgres') ? new Bun.SQL(spec) : new Bun.SQL({ adapter: 'sqlite', filename: spec })
+  opened.push(sql)
+  return { sql, kind: spec.startsWith('postgres') ? 'postgres' : 'sqlite' }
+}
+
+const backends: [string, (root: string) => Promise<string>][] = [['SQLite', async root => join(root, 'app.db')]]
+if (postgresUrl !== '') {
+  backends.push(['Postgres', async () => {
+    const sql = new Bun.SQL(postgresUrl)
+    await sql`drop table if exists prunelle_migrations, notes, drafts, half, after`
+    await sql.close()
+    return postgresUrl
+  }])
+}
+
+for (const [name, database] of backends) {
+  describe(`migrations on ${name}`, () => {
+    it('applies the files in name order, each once, and records them', async () => {
+      const root = appWith({ '002_seed.sql': 'insert into notes (id, user_id, body, created_at) values (1, \'u1\', \'first\', 0);', ...NOTES })
+      const spec = await database(root)
+      const db = connectionTo(spec)
+      expect(await migrate(db, join(root, 'db/migrations'), root)).toEqual(['001_notes.sql', '002_drafts.sql', '002_seed.sql'])
+      expect(await migrate(db, join(root, 'db/migrations'), root)).toEqual([])
+      expect([...await db.sql`select body from notes`]).toEqual([{ body: 'first' }])
+    })
+
+    it('keeps nothing of a migration that fails, and stops before the next one', async () => {
+      const root = appWith({ '001_notes.sql': NOTES['001_notes.sql'], '002_broken.sql': 'create table half (x text);\ninsert into nowhere values (1);', '003_after.sql': 'create table after (x text);' })
+      const db = connectionTo(await database(root))
+      await expect(migrate(db, join(root, 'db/migrations'), root)).rejects.toThrow('prunelle: db/migrations/002_broken.sql failed, so nothing of it was applied: ')
+      const tables = await db.sql`select name from prunelle_migrations order by name`
+      expect([...tables]).toEqual([{ name: '001_notes.sql' }])
+      await expect(db.sql`select x from half`).rejects.toThrow()
+      await expect(db.sql`select x from after`).rejects.toThrow()
+    })
+
+    it('refuses a migration edited after it was applied', async () => {
+      const root = appWith(NOTES)
+      const db = connectionTo(await database(root))
+      await migrate(db, join(root, 'db/migrations'), root)
+      writeFileSync(join(root, 'db/migrations/001_notes.sql'), NOTES['001_notes.sql'].replaceAll('\n', '\r\n'))
+      expect(await migrate(db, join(root, 'db/migrations'), root)).toEqual([])
+      writeFileSync(join(root, 'db/migrations/001_notes.sql'), 'create table notes (id integer primary key);')
+      await expect(migrate(db, join(root, 'db/migrations'), root)).rejects.toThrow('prunelle: db/migrations/001_notes.sql changed after it was applied to this database: undo the edit, and write the change as a new migration.')
+    })
+
+    it('applies each migration once when two processes start at once', async () => {
+      const root = appWith(NOTES)
+      const spec = await database(root)
+      // Two real processes: Bun's SQLite client waits for a lock on the thread, so two connections in one process would wait on each other.
+      writeFileSync(join(root, 'migrate.ts'), [
+        `import { migrate } from ${JSON.stringify(join(import.meta.dir, '../../plugin-db/src/migrations'))}`,
+        'const spec = process.argv[2]!',
+        'const postgres = spec.startsWith(\'postgres\')',
+        'const sql = postgres ? new Bun.SQL(spec) : new Bun.SQL({ adapter: \'sqlite\', filename: spec })',
+        'if (!postgres) await sql`pragma busy_timeout = 5000`',
+        `console.log(JSON.stringify(await migrate({ sql, kind: postgres ? 'postgres' : 'sqlite' }, ${JSON.stringify(join(root, 'db/migrations'))}, ${JSON.stringify(root)})))`,
+        'await sql.close()',
+      ].join('\n'))
+      const run = async (): Promise<string[]> => JSON.parse(await new Response(Bun.spawn(['bun', join(root, 'migrate.ts'), spec], { stdout: 'pipe', stderr: 'inherit' }).stdout).text()) as string[]
+      const applied = await Promise.all([run(), run()])
+      expect(applied.flat().sort()).toEqual(['001_notes.sql', '002_drafts.sql'])
+    })
+
+    it('deletes the rows past their retention, a time kept as milliseconds or as text', async () => {
+      const root = appWith(NOTES)
+      const db = connectionTo(await database(root))
+      await migrate(db, join(root, 'db/migrations'), root)
+      const now = Date.UTC(2026, 11, 2, 12)
+      await db.sql`insert into notes (id, user_id, body, created_at) values (1, 'u1', 'old', ${now - 30 * DAY - 1}), (2, 'u1', 'kept', ${now - 30 * DAY})`
+      await db.sql`insert into drafts (user_id, body, saved_at) values ('u1', 'old', '2026-12-01 11:59:59'), ('u1', 'kept', '2026-12-01T12:00:00.000Z')`
+      expect(await purgeExpired(db, schema, now)).toBe(2)
+      expect([...await db.sql`select body from notes`]).toEqual([{ body: 'kept' }])
+      expect([...await db.sql`select body from drafts`]).toEqual([{ body: 'kept' }])
+    })
+  })
+}
+
+it('waits on SQLite for a process applying a migration, then finds it applied', async () => {
+  const root = appWith(NOTES)
+  const file = join(root, 'app.db')
+  const db = connectionTo(file)
+  await db.sql`pragma journal_mode = wal`
+  await db.sql`pragma busy_timeout = 5000`
+  await migrationStatus(db, join(root, 'db/migrations'), root)
+  // The other process applies 001 and holds its transaction open a while; it has to be a process, as Bun's SQLite client waits for a lock on the thread.
+  writeFileSync(join(root, 'hold.ts'), [
+    `import { readMigrations } from ${JSON.stringify(join(import.meta.dir, '../../plugin-db/src/migrations'))}`,
+    `const sql = new Bun.SQL({ adapter: 'sqlite', filename: ${JSON.stringify(file)} })`,
+    `const [first] = readMigrations(${JSON.stringify(join(root, 'db/migrations'))})`,
+    'await sql.begin(\'immediate\', async (tx) => {',
+    '  await tx.unsafe(first!.text)',
+    '  await tx`insert into prunelle_migrations (name, checksum, applied_at) values (${first!.name}, ${first!.checksum}, 0)`',
+    '  console.log(\'holding\')',
+    '  await Bun.sleep(300)',
+    '})',
+  ].join('\n'))
+  const holder = Bun.spawn(['bun', join(root, 'hold.ts')], { stdout: 'pipe', stderr: 'inherit' })
+  const reader = holder.stdout.getReader()
+  expect(new TextDecoder().decode((await reader.read()).value)).toBe('holding\n')
+  expect(await migrate(db, join(root, 'db/migrations'), root)).toEqual(['002_drafts.sql'])
+  expect(await holder.exited).toBe(0)
+})
+
+describe('createDb in the app', () => {
+  it('queries the store prunelle.config.ts names, migrated at start, through db.sql in a route', async () => {
+    const root = appWith(NOTES)
+    writeFileSync(join(root, 'src/routes/count.ts'), 'import { db } from \'../db\'\nexport async function GET() { const [row] = await db.sql`select count(*) as n from notes`; return Response.json(row) }\n')
+    const db = createDb({ schema })
+    writeFileSync(join(root, 'src/db.ts'), 'export const db = globalThis.testDb\n')
+    ;(globalThis as { testDb?: unknown }).testDb = db
+    const closed = 'prunelle: db.sql ran while the app\'s server was not running, so no database is open: query it from an action, a route, load() or a job.'
+    expect(() => db.sql`select 1`).toThrow(closed)
+    // Inspecting it (console.log, a test's equality) reads symbols, and gets an answer rather than that throw.
+    expect(Object.prototype.toString.call(db.sql)).toBe('[object Function]')
+    const app = await testApp({ root, plugins: [db], store: 'data/app.db' })
+    await db.sql`insert into notes (user_id, body, created_at) values ('u1', 'one', 0)`
+    expect(await (await app.get('/count')).json()).toEqual({ n: 1 })
+    const store = new Bun.SQL({ adapter: 'sqlite', filename: join(root, 'data/app.db') })
+    opened.push(store)
+    expect([...await store`select name from prunelle_migrations order by name`]).toEqual([{ name: '001_notes.sql' }, { name: '002_drafts.sql' }])
+    await app[Symbol.asyncDispose]()
+    expect(() => db.sql`select 1`).toThrow(closed)
+  })
+
+  it('refuses to start when the schema names a column the migrations do not create', async () => {
+    const root = appWith(NOTES)
+    const typo = createDb({ schema: defineSchema({ notes: { owner: 'userid' } }) })
+    await expect(testApp({ root, plugins: [typo] })).rejects.toThrow('prunelle: the db schema names notes.userid, which the migrations do not create: add it in a migration, or fix its name in the schema.')
+    const kept = createDb({ schema: defineSchema({ notes: { retention: { column: 'createdat', days: 1 } } }) })
+    await expect(testApp({ root, plugins: [kept] })).rejects.toThrow('prunelle: the db schema names notes.createdat, which the migrations do not create')
+  })
+
+  it('adds a user\'s rows to auth\'s export, and erases them with the account, leaving other users\' rows', async () => {
+    const root = appWith({ ...NOTES, '003_visits.sql': 'create table visits (at bigint not null);' })
+    const db = createDb({ schema: defineSchema({ ...schema, visits: { retention: { column: 'at', days: 1 } } }) })
+    const auth = createAuth({ store: memoryAuthStore(), secret: 'plugin-db-account-secret-32-bytes!!', requireEmailVerification: false, pruneIntervalMs: false })
+    await using _app = await testApp({ root, plugins: [auth, db] })
+    try {
+      const ada = await auth.createUser({ email: 'ada@example.com', password: 'correct horse battery', emailVerified: true })
+      await db.sql`insert into notes (id, user_id, body, created_at) values (1, ${ada.id}, 'mine', 5), (2, 'other', 'theirs', 6)`
+      await db.sql`insert into drafts (note_id, user_id, body, saved_at) values (1, ${ada.id}, 'draft', 'x')`
+      await expect(db.sql`insert into drafts (note_id, user_id, body, saved_at) values (99, ${ada.id}, 'draft', 'x')`).rejects.toThrow('FOREIGN KEY constraint failed')
+      const dump = await auth.exportUser(ada.id)
+      expect(dump?.data).toEqual({
+        notes: [{ id: 1, user_id: ada.id, body: 'mine', created_at: 5 }],
+        drafts: [{ note_id: 1, user_id: ada.id, body: 'draft', saved_at: 'x' }],
+      })
+      await auth.deleteUser(ada.id)
+      expect([...await db.sql`select body from notes`]).toEqual([{ body: 'theirs' }])
+      expect([...await db.sql`select body from drafts`]).toEqual([])
+    }
+    finally {
+      auth.dispose()
+    }
+  })
+
+  it('purges past retention on the jobs schedule at 03:00, in one process', async () => {
+    const root = appWith(NOTES)
+    const db = createDb({ schema })
+    const jobs = createJobs()
+    await using _app = await testApp({ root, plugins: [jobs, db] })
+    await db.sql`insert into notes (user_id, body, created_at) values ('u1', 'old', 0)`
+    expect(await jobs.runDueSchedules(Date.UTC(2026, 11, 2, 2, 59))).toBe(0)
+    expect(await jobs.runDueSchedules(Date.UTC(2026, 11, 2, 3))).toBe(1)
+    expect([...await db.sql`select body from notes`]).toEqual([])
+  })
+
+  it('purges at start without @prunellejs/jobs', async () => {
+    const root = appWith(NOTES)
+    const file = join(root, 'app.db')
+    const seed = connectionTo(file)
+    await migrate(seed, join(root, 'db/migrations'), root)
+    await seed.sql`insert into notes (user_id, body, created_at) values ('u1', 'old', 0), ('u1', 'new', ${Date.now()})`
+    const db = createDb({ url: file, schema })
+    await using _app = await testApp({ root, plugins: [db] })
+    await until(async () => (await db.sql`select count(*) as n from notes`)[0].n === 1)
+    expect([...await db.sql`select body from notes`]).toEqual([{ body: 'new' }])
+  })
+
+  it('migrates and lists through `prunelle db`, on the store or the url', async () => {
+    const root = appWith(NOTES)
+    const log = spyOn(console, 'log').mockImplementation(() => undefined)
+    try {
+      const run = createDb().commands!.db!
+      await run(['status'], root, { store: 'data/app.db' })
+      await run(['migrate'], root, { store: 'data/app.db' })
+      await run(['migrate'], root, { store: 'data/app.db' })
+      await run(['status'], root, { store: 'data/app.db' })
+      expect(log.mock.calls.map(call => call[0] as string)).toEqual([
+        'pending  001_notes.sql\npending  002_drafts.sql',
+        'applied  001_notes.sql\napplied  002_drafts.sql',
+        'Nothing to apply.',
+        'applied  001_notes.sql\napplied  002_drafts.sql',
+      ])
+      await expect(run(['migrate'], root, { store: undefined })).rejects.toThrow('prunelle: the database is in memory, so each start migrates its own')
+      await expect(createDb({ url: ':memory:' }).commands!.db!(['migrate'], root, { store: 'data/app.db' })).rejects.toThrow('prunelle: the database is in memory')
+      await expect(run(['up'], root, { store: 'data/app.db' })).rejects.toThrow('prunelle: usage: prunelle db migrate')
+      await expect(run(['migrate', 'now'], root, { store: 'data/app.db' })).rejects.toThrow('prunelle: usage: prunelle db migrate')
+    }
+    finally {
+      log.mockRestore()
+    }
+  })
+
+  it('refuses a production start on an in-memory database', async () => {
+    expect(await createDb().requires!({ root: '/app', site: undefined, consentCategories: [] })).toEqual(['the database is in memory and lost on restart: set `store: \'data/app.db\'` in prunelle.config.ts, or `createDb({ url: \'data/app.db\' })`.'])
+    expect(await createDb().requires!({ root: '/app', site: undefined, consentCategories: [], store: 'data/app.db' })).toEqual([])
+    expect(await createDb({ url: 'data/app.db' }).requires!({ root: '/app', site: undefined, consentCategories: [] })).toEqual([])
+    expect(await createDb({ url: ':memory:' }).requires!({ root: '/app', site: undefined, consentCategories: [], store: 'data/app.db' })).toHaveLength(1)
+  })
+})
+
+describe('the db schema', () => {
+  it('refuses personal columns without a purpose, a name SQL cannot hold, and a retention of no days', () => {
+    expect(() => defineSchema({ notes: { personal: { body: 'le texte' } } })).toThrow('prunelle: the db schema marks personal columns of notes without their `purpose`')
+    expect(() => defineSchema({ notes: { personal: { body: 'le texte' }, purpose: ' ' } })).toThrow('without their `purpose`')
+    expect(() => defineSchema({ 'notes; drop': {} })).toThrow('prunelle: the db schema names the table "notes; drop", which is not a plain SQL name')
+    expect(() => defineSchema({ notes: { owner: 'user id' } })).toThrow('the owner column of notes "user id"')
+    expect(() => defineSchema({ notes: { personal: { '1body': 'x' }, purpose: 'p' } })).toThrow('a personal column of notes "1body"')
+    expect(() => defineSchema({ notes: { retention: { column: 'at', days: 0 } } })).toThrow('prunelle: the db schema keeps the rows of notes for 0 days: give `retention.days` a number above 0.')
+    expect(() => defineSchema({ notes: { retention: { column: 'at-x', days: 1 } } })).toThrow('the retention column of notes "at-x"')
+  })
+
+  it('declares one processing per table holding personal columns, for the record', () => {
+    expect(schemaProcessing(defineSchema({
+      ...schema,
+      contacts: { personal: { email: 'adresse e-mail', message: 'le message' }, purpose: 'Répondre aux messages.', name: 'Contact', people: 'les personnes qui écrivent', legalBasis: 'Intérêt légitime (RGPD art. 6.1.f).' },
+      settings: { owner: 'user_id' },
+    }))).toEqual([
+      { name: 'notes', purpose: 'Garder les notes que vous écrivez.', people: 'les personnes qui ont un compte', data: ['le texte des notes'], legalBasis: undefined, retention: '30\u00A0jours, puis effacées automatiquement, ou avec le compte s\'il est supprimé avant.' },
+      { name: 'drafts', purpose: 'Garder un brouillon.', people: 'les personnes qui ont un compte', data: ['le brouillon en cours'], legalBasis: undefined, retention: '1\u00A0jour, puis effacées automatiquement, ou avec le compte s\'il est supprimé avant.' },
+      { name: 'Contact', purpose: 'Répondre aux messages.', people: 'les personnes qui écrivent', data: ['adresse e-mail', 'le message'], legalBasis: 'Intérêt légitime (RGPD art. 6.1.f).', retention: undefined },
+    ])
+    expect(schemaProcessing(defineSchema({ notes: { owner: 'user_id', personal: { body: 'le texte' }, purpose: 'p' } }))[0]!.retention).toBe('Jusqu\'à la suppression du compte.')
+  })
+
+  it('leaves whose data it is to the publisher when no owner tells', () => {
+    const { register } = draftPrivacyNotice({ root: appWith(), write: false, processing: schemaProcessing(defineSchema({ contacts: { personal: { email: 'adresse e-mail' }, purpose: 'Répondre.' } })) })
+    expect(register.content).toContain('Personnes concernées : [à compléter : personnes concernées]')
+  })
+
+  it('warns in prunelle check about personal rows nothing exports, erases or purges', () => {
+    expect(schemaWarnings(defineSchema({
+      contacts: { personal: { email: 'adresse e-mail', message: 'le message' }, purpose: 'Répondre.' },
+      notes: { personal: { body: 'x' }, purpose: 'p', owner: 'user_id' },
+      logs: { personal: { ip: 'adresse IP' }, purpose: 'p', retention: { column: 'at', days: 7 } },
+    }))).toEqual(['[db/unowned-personal] contacts holds personal data (email, message) but names no `owner` and no `retention`, so its rows are never exported, erased or purged: give it the column tying a row to its user, or how many days to keep it.'])
+  })
+})

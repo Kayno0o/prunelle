@@ -1,3 +1,4 @@
+import type { UserDataService } from 'prunelle/config'
 import type { RequestContext } from 'prunelle/server'
 import type { AuthRouteRegistrar } from './http'
 import type { OrgError } from './orgs'
@@ -19,6 +20,8 @@ export interface AccountHooks<TUser extends AuthUser> {
 export interface AccountService<TUser extends AuthUser> {
   exportUser(userId: string): Promise<UserExport<TUser> | null>
   deleteUser(userId: string): Promise<void>
+  /** The plugin keeping the app's own rows about a user, once the server runs: it may register after auth. */
+  readUserDataFrom(source: () => UserDataService | undefined): void
 }
 
 export function createAccountService<TUser extends AuthUser>(
@@ -26,12 +29,21 @@ export function createAccountService<TUser extends AuthUser>(
   sessions: SessionManager<TUser>,
   hooks: AccountHooks<TUser>,
 ): AccountService<TUser> {
+  let userData: () => UserDataService | undefined = () => undefined
   return {
+    readUserDataFrom(source) {
+      userData = source
+    },
     async exportUser(userId) {
       const dump = await sessions.observeAsync(store.exportUser(userId))
-      if (!dump || !hooks.onExportUser)
+      if (!dump)
         return dump
-      return { ...dump, app: await hooks.onExportUser(dump.user) }
+      const data = await userData()?.exportUser(userId)
+      return {
+        ...dump,
+        ...hooks.onExportUser ? { app: await hooks.onExportUser(dump.user) } : {},
+        ...data ? { data } : {},
+      }
     },
     async deleteUser(userId) {
       const user = await sessions.observeAsync(store.getUserById(userId))
@@ -40,6 +52,7 @@ export function createAccountService<TUser extends AuthUser>(
       const { deleted: orgIds, undo } = await leaveOrgsForDeletion(store, sessions, userId)
       try {
         await hooks.onDeleteUser?.(toPublicUser(user))
+        await userData()?.deleteUser(userId)
       }
       catch (err) {
         await undo()
