@@ -1,0 +1,109 @@
+// Registers every auth route (sign-in, TOTP, passkeys, organizations, account, OAuth) from the pieces `createAuth` has built.
+
+import type { ServerPluginAPI } from 'prunelle/config'
+import type { TrustProxy } from 'prunelle/server'
+import type { AccountService } from './account'
+import type { AuthOptions } from './index'
+import type { OAuthRouteDeps } from './oauth-routes'
+import type { OrgManager } from './orgs'
+import type { PasskeyManager } from './passkeys'
+import type { AuthRoutesDeps } from './routes'
+import type { SessionManager } from './session'
+import type { AuthUser } from './store'
+import type { TotpManager } from './totp'
+import { registerAccountRoutes } from './account'
+import { authLimits, createAuthLimiters, createAuthRouteRegistrar } from './http'
+import { registerOAuthRoutes } from './oauth-routes'
+import { registerOrgRoutes } from './org-routes'
+import { registerPasskeyRoutes } from './passkey-routes'
+import { registerAuthRoutes } from './routes'
+import { registerTotpRoutes } from './totp-routes'
+
+/** What `createAuth` has settled by the time the server starts; `site` and `trustProxy` may still change before it does, so they are read here, not copied. */
+export interface AuthWiring<TUser extends AuthUser> {
+  options: AuthOptions<TUser>
+  basePath: string
+  authRouteOpts: Parameters<typeof createAuthRouteRegistrar>[2]
+  getTrustProxy: () => TrustProxy
+  hasMailTransport: boolean
+  store: AuthRoutesDeps<TUser>['store']
+  sessions: SessionManager<TUser>
+  totp: TotpManager
+  passkeys: PasskeyManager
+  orgs: OrgManager
+  account: AccountService<TUser>
+  providers: OAuthRouteDeps<TUser>['providers']
+  secret: OAuthRouteDeps<TUser>['secret']
+  site: string | undefined
+  oauthCookieName: string
+  twoFactorRedirect: string
+  defaultRedirect: string
+  minPasswordLength: number
+  maxPasswordLength: number
+  messages: AuthRoutesDeps<TUser>['messages']
+  requireEmailVerification: boolean
+  isSecureCookie: OAuthRouteDeps<TUser>['isSecureCookie']
+  mailedLinkOrigin: (url: URL) => string | undefined
+  createUser: AuthRoutesDeps<TUser>['createUser']
+  insertUser: AuthRoutesDeps<TUser>['insertUser']
+  claimUnverified: AuthRoutesDeps<TUser>['claimUnverified']
+  issueLink: AuthRoutesDeps<TUser>['issueLink']
+  consumeLink: AuthRoutesDeps<TUser>['consumeLink']
+  sendMagicLink: AuthRoutesDeps<TUser>['sendMagicLink']
+}
+
+export function registerServerRoutes<TUser extends AuthUser>(api: ServerPluginAPI, w: AuthWiring<TUser>): void {
+  const { options, basePath, store, sessions, totp, passkeys, orgs, account, twoFactorRedirect, defaultRedirect, messages, hasMailTransport, mailedLinkOrigin, requireEmailVerification, issueLink, insertUser, claimUnverified, isSecureCookie } = w
+  const authLimitsObj = authLimits(createAuthLimiters(api, options.rateLimit), w.getTrustProxy)
+  const authRoute = createAuthRouteRegistrar(api, basePath, w.authRouteOpts, authLimitsObj)
+  const limits = authLimitsObj
+
+  registerAuthRoutes({
+    authRoute,
+    limits,
+    store,
+    sessions,
+    totp,
+    twoFactorRedirect,
+    minPasswordLength: w.minPasswordLength,
+    maxPasswordLength: w.maxPasswordLength,
+    messages,
+    defaultRedirect,
+    requireEmailVerification,
+    hasMailTransport,
+    mailedLinkOrigin,
+    createUser: w.createUser,
+    insertUser,
+    claimUnverified,
+    issueLink,
+    consumeLink: w.consumeLink,
+    sendMagicLink: w.sendMagicLink,
+  })
+  registerTotpRoutes({ authRoute, limits, store, sessions, totp, basePath, defaultRedirect, messages })
+  registerPasskeyRoutes({ authRoute, limits, store, sessions, passkeys, totp, twoFactorRedirect, defaultRedirect, requireEmailVerification })
+  registerOrgRoutes({ authRoute, limits, sessions, orgs, defaultRedirect, hasMailTransport, mailedLinkOrigin })
+  registerAccountRoutes({ authRoute, sessions, account, clearPendingCookie: ctx => totp.clearPendingCookie(ctx) })
+  registerOAuthRoutes({
+    route: (method, path, handler) => api.route(method, path, handler),
+    store,
+    providers: w.providers,
+    secret: w.secret,
+    site: w.site,
+    basePath,
+    stateCookieName: w.oauthCookieName,
+    defaultRedirect,
+    requireEmailVerification,
+    hasMailTransport,
+    mailedLinkOrigin,
+    issueLink,
+    limitIp: limits.limitIp,
+    isSecureCookie,
+    claimUnverified,
+    insertUser,
+    storeProfile: options.storeOAuthProfile === true,
+    totp,
+    twoFactorRedirect,
+    createSessionForUser: sessions.createSessionForUser,
+    observeAsync: sessions.observeAsync,
+  })
+}

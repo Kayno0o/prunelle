@@ -2,39 +2,16 @@
 
 import type { PrunelleLocals, RequestContext, TrustProxy } from 'prunelle/server'
 import type { AuthSession, AuthStore, AuthUser, PublicUser } from './store'
-import { randomToken, sha256Hex } from './crypto'
-import { formatSessionIp, resolveClientIp } from './http'
-import { createSessionCookie } from './session-cookie'
-import { isKnownSyncStore, toPublicUser } from './store'
+import { sha256Hex } from './crypto'
+import { createSessionCore, defineLocal, hasAsyncStoreMethods, isPromiseLike, reportSessionFailure } from './session-core'
+import { createSessionLifecycle } from './session-lifecycle'
+import { toPublicUser } from './store'
 
-const AsyncFunctionCtor = Object.getPrototypeOf(async () => {}).constructor
-
-function defineLocal(locals: PrunelleLocals, key: 'user' | 'session', value: unknown): void {
-  if (value === undefined) {
-    delete locals[key]
-    return
-  }
-  Object.defineProperty(locals, key, {
-    value,
-    writable: true,
-    enumerable: true,
-    configurable: true,
-  })
-}
+export { hasAsyncStoreMethods, isPromiseLike }
 
 function isLiveSession(session: AuthSession, absoluteTtlMs: number | undefined): boolean {
   const now = Date.now()
   return session.expiresAt > now && (absoluteTtlMs === undefined || session.createdAt + absoluteTtlMs > now)
-}
-
-function sweepRenewedMap(renewedAt: Map<string, number>, renewalIntervalMs: number): void {
-  if (renewedAt.size === 0)
-    return
-  const cutoff = Date.now() - Math.max(renewalIntervalMs, 1000)
-  for (const [k, ts] of renewedAt) {
-    if (ts <= cutoff)
-      renewedAt.delete(k)
-  }
 }
 
 function defineLazyLocals<TUser extends AuthUser>(
@@ -63,34 +40,6 @@ function defineLazyLocals<TUser extends AuthUser>(
       },
     },
   })
-}
-
-export function isPromiseLike<T>(value: T | Promise<T>): value is Promise<T> {
-  return typeof value === 'object' && value !== null && typeof (value as PromiseLike<T>).then === 'function'
-}
-
-export function hasAsyncStoreMethods<TUser extends AuthUser>(store: AuthStore<TUser>): boolean {
-  const methods = [
-    store.getSession,
-    store.listSessions,
-    store.getUserById,
-    store.getUserByEmail,
-    store.createUser,
-    store.createSession,
-    store.updateUser,
-    store.updateSessionExpiry,
-    store.deleteSession,
-    store.deleteUser,
-    store.exportUser,
-    store.deleteUserSessions,
-    store.getOAuthAccount,
-    store.linkOAuthAccount,
-    store.deleteUserOAuthAccounts,
-    store.createToken,
-    store.consumeToken,
-    store.pruneExpired,
-  ]
-  return methods.some(fn => typeof fn === 'function' && fn instanceof AsyncFunctionCtor)
 }
 
 export interface SessionManagerDeps<TUser extends AuthUser = AuthUser> {
@@ -122,68 +71,16 @@ export interface SessionManager<TUser extends AuthUser = AuthUser> {
 }
 
 export function createSessionManager<TUser extends AuthUser = AuthUser>(deps: SessionManagerDeps<TUser>): SessionManager<TUser> {
-  const { store, cookieName, acceptLegacyCookie, sessionTtlMs, absoluteTtlMs, renewalIntervalMs, storeIp, storeUserAgent, getTrustProxy, isSecureCookie } = deps
-
-  let storeMode: 'unknown' | 'sync' | 'async' = isKnownSyncStore(store)
-    ? 'sync'
-    : (hasAsyncStoreMethods(store) ? 'async' : 'unknown')
-  const resolvedContexts = new WeakSet<object>()
-  const resolvedUsers = new WeakMap<object, PublicUser<TUser>>()
+  const { store, absoluteTtlMs } = deps
+  const core = createSessionCore(deps)
+  const { observeAsync, resolvedContexts, resolvedUsers, sessionCookie, endResolution, setResolvedUser, setResolvedSession, maybeRenewSession } = core
+  const { createSessionForUser, signOut } = createSessionLifecycle(core)
+  const readToken = sessionCookie.read
   const pendingContexts = new WeakMap<object, Promise<{ user: PublicUser<TUser>, session: AuthSession } | undefined>>()
-  const renewedAt = new Map<string, number>()
-  const sessionCookie = createSessionCookie(cookieName, isSecureCookie, acceptLegacyCookie === true)
-  const { read: readToken, clear: clearCookies } = sessionCookie
 
-  // This request has no session (any more): its locals stay empty, and the cookie goes when it was refused.
-  function endResolution(ctx: RequestContext, clearCookie = false): void {
-    resolvedContexts.add(ctx.locals)
-    clearLazyLocals(ctx.locals)
-    if (clearCookie)
-      clearCookies(ctx)
-  }
-
-  function observeAsync<T>(value: T | Promise<T>): T | Promise<T> {
-    if (isPromiseLike(value))
-      storeMode = 'async'
-    else if (storeMode === 'unknown')
-      storeMode = 'sync'
-    return value
-  }
-
-  function setResolvedUser(ctx: RequestContext, pub: PublicUser<TUser>): void {
-    resolvedUsers.set(ctx.locals, pub)
-    defineLocal(ctx.locals, 'user', pub)
-  }
-
-  function setResolvedSession(ctx: RequestContext, session: AuthSession): void {
-    defineLocal(ctx.locals, 'session', session)
-  }
-
-  function clearLazyLocals(locals: PrunelleLocals): void {
-    resolvedUsers.delete(locals)
-    delete locals.user
-    delete locals.session
-  }
-
-  const sweepRenewedAt = (): void => sweepRenewedMap(renewedAt, renewalIntervalMs)
-
-  function maybeRenewSession(ctx: RequestContext, rawToken: string, tokenHash: string, session: AuthSession): void | Promise<void> {
-    const now = Date.now()
-    sessionCookie.moveLegacy(ctx, rawToken, session.expiresAt)
-    if (session.expiresAt - now >= sessionTtlMs / 2)
-      return
-    const nextExpiry = Math.min(now + sessionTtlMs, absoluteTtlMs === undefined ? Infinity : session.createdAt + absoluteTtlMs)
-    if (nextExpiry <= session.expiresAt)
-      return
-    const prev = renewedAt.get(tokenHash)
-    if (prev !== undefined && now - prev < renewalIntervalMs)
-      return
-    if (renewedAt.size >= 10_000)
-      sweepRenewedAt()
-    renewedAt.set(tokenHash, now)
-    session.expiresAt = nextExpiry
-    sessionCookie.set(ctx, rawToken, nextExpiry)
-    return observeAsync(store.updateSessionExpiry(tokenHash, nextExpiry))
+  // A store that fails to drop a dead session or extend a live one leaves the request's answer as it was; the failure is for the developer.
+  const dropSession = (tokenHash: string): void => {
+    void Promise.resolve(observeAsync(store.deleteSession(tokenHash))).catch(reportSessionFailure('could not delete a refused session'))
   }
 
   function finalizeResolved(ctx: RequestContext, rawToken: string, tokenHash: string, session: AuthSession, userRecord: TUser): { user: PublicUser<TUser>, session: AuthSession } {
@@ -193,7 +90,7 @@ export function createSessionManager<TUser extends AuthUser = AuthUser>(deps: Se
     setResolvedSession(ctx, session)
     const renew = maybeRenewSession(ctx, rawToken, tokenHash, session)
     if (isPromiseLike(renew))
-      void renew.catch(() => {})
+      void renew.catch(reportSessionFailure('could not extend a session'))
     return { user: pub, session }
   }
 
@@ -273,7 +170,7 @@ export function createSessionManager<TUser extends AuthUser = AuthUser>(deps: Se
     if (!maybeSession || !isLiveSession(maybeSession, absoluteTtlMs)) {
       endResolution(ctx, true)
       if (maybeSession)
-        void Promise.resolve(observeAsync(store.deleteSession(tokenHash))).catch(() => {})
+        dropSession(tokenHash)
       return { resolved: undefined }
     }
     const maybeUser = observeAsync(store.getUserById(maybeSession.userId))
@@ -281,7 +178,7 @@ export function createSessionManager<TUser extends AuthUser = AuthUser>(deps: Se
       return { pending: resolveRequestSession(ctx, Promise.resolve(maybeSession), maybeUser) }
     if (!maybeUser) {
       endResolution(ctx, true)
-      void Promise.resolve(observeAsync(store.deleteSession(tokenHash))).catch(() => {})
+      dropSession(tokenHash)
       return { resolved: undefined }
     }
     return { resolved: finalizeResolved(ctx, rawToken, tokenHash, maybeSession, maybeUser) }
@@ -290,7 +187,7 @@ export function createSessionManager<TUser extends AuthUser = AuthUser>(deps: Se
   function readSyncLazy(ctx: RequestContext): { user: PublicUser<TUser>, session: AuthSession } | undefined {
     const out = tryResolveSync(ctx)
     if (out.pending !== undefined) {
-      void out.pending.catch(() => {})
+      void out.pending.catch(reportSessionFailure('could not read a session'))
       return undefined
     }
     return out.resolved
@@ -305,64 +202,16 @@ export function createSessionManager<TUser extends AuthUser = AuthUser>(deps: Se
   function prepareRequest(ctx: RequestContext): Promise<unknown> | undefined {
     if (!readToken(ctx))
       return undefined
-    if (storeMode === 'async')
+    if (core.storeMode() === 'async')
       return resolveRequestSession(ctx)
-    if (storeMode === 'unknown')
+    if (core.storeMode() === 'unknown')
       return tryResolveSync(ctx).pending
     attachLazy(ctx)
     return undefined
   }
 
-  async function createSessionForUser(userId: string, ctx: RequestContext, knownUser?: PublicUser<TUser>): Promise<AuthSession> {
-    // Revoke any prior session cookie in the store when opening a new session on the same browser.
-    const prevToken = readToken(ctx)
-    if (prevToken) {
-      const prevHash = sha256Hex(prevToken)
-      renewedAt.delete(prevHash)
-      await observeAsync(store.deleteSession(prevHash))
-    }
-
-    const rawToken = randomToken(32)
-    const now = Date.now()
-    const recordedIp = formatSessionIp(resolveClientIp(ctx, getTrustProxy()), storeIp)
-    const recordedUa = storeUserAgent ? (ctx.request.headers.get('user-agent') ?? undefined) : undefined
-    const session: AuthSession = {
-      id: sha256Hex(rawToken),
-      userId,
-      createdAt: now,
-      expiresAt: absoluteTtlMs === undefined ? now + sessionTtlMs : now + Math.min(sessionTtlMs, absoluteTtlMs),
-      ...(recordedUa !== undefined ? { userAgent: recordedUa } : {}),
-      ...(recordedIp !== undefined ? { ip: recordedIp } : {}),
-    }
-    await observeAsync(store.createSession(session))
-    sessionCookie.set(ctx, rawToken, session.expiresAt)
-    resolvedContexts.delete(ctx.locals)
-    resolvedUsers.delete(ctx.locals)
-    delete ctx.locals.user
-    setResolvedSession(ctx, session)
-    const pub = knownUser ?? await (async () => {
-      const rec = await observeAsync(store.getUserById(userId))
-      return rec ? toPublicUser(rec) : undefined
-    })()
-    if (pub !== undefined) {
-      resolvedContexts.add(ctx.locals)
-      setResolvedUser(ctx, pub)
-    }
-    return session
-  }
-
-  async function signOut(ctx: RequestContext): Promise<void> {
-    const rawToken = readToken(ctx)
-    if (rawToken) {
-      const tokenHash = sha256Hex(rawToken)
-      renewedAt.delete(tokenHash)
-      await observeAsync(store.deleteSession(tokenHash))
-    }
-    endResolution(ctx, true)
-  }
-
   return {
-    isAsyncStore: () => storeMode === 'async',
+    isAsyncStore: () => core.storeMode() === 'async',
     observeAsync,
     prepareRequest,
     attachLazy,
@@ -379,6 +228,6 @@ export function createSessionManager<TUser extends AuthUser = AuthUser>(deps: Se
     getSession(ctx) {
       return ctx.locals.session
     },
-    sweepRenewedAt,
+    sweepRenewedAt: core.sweepRenewedAt,
   }
 }

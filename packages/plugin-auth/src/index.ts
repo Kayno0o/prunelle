@@ -8,7 +8,7 @@ import type { Middleware, PrunelleLocals, RequestContext, TrustProxy } from 'pru
 import type { AuthFormMessage } from './form-messages'
 import type { InactivityOptions, InactivityPeriod } from './inactivity'
 import type { OAuthProvider } from './oauth'
-import type { CreateOrgInput, InviteToOrgInput } from './orgs'
+import type { CreateOrgInput, InviteToOrgInput, OrgManager } from './orgs'
 import type { PasskeyOptions } from './passkeys'
 import type {
   AuthSession,
@@ -30,22 +30,19 @@ import { authCookieList } from './cookie-list'
 import { authProcessingList } from './processing-list'
 import { hashPassword, randomToken } from './crypto'
 import { createPruneTimers } from './prune-timer'
-import { authLimits, createAuthLimiters, createAuthRouteRegistrar, isValidEmail, linkOrigin } from './http'
+import { isValidEmail, linkOrigin } from './http'
 import { buildMailDeliverer, createLinkService } from './links'
-import { registerOAuthRoutes } from './oauth-routes'
-import { registerOrgRoutes } from './org-routes'
 import { createAuthGuard, createOrgManager } from './orgs'
-import { registerPasskeyRoutes } from './passkey-routes'
-import { createAccountService, registerAccountRoutes } from './account'
+import { createAccountService } from './account'
 import { createInactivityPurge, inactivityPeriod, inactivityProblems, warnIfAccountsKeptForever } from './inactivity'
 import { createPasskeyManager } from './passkeys'
-import { registerAuthRoutes } from './routes'
 import { authFormMessages, readFormMessage } from './form-messages'
+import { registerServerRoutes } from './register'
 import type { SessionManager } from './session'
+import { reportSessionFailure } from './session-core'
 import { createSessionManager } from './session'
 import { deferredAuthStore, isKeptInMemory, normalizeEmail, toPublicUser } from './store'
 import { createTotpManager } from './totp'
-import { registerTotpRoutes } from './totp-routes'
 
 declare module 'prunelle/server' {
   interface PrunelleLocals {
@@ -453,11 +450,11 @@ function userInserter<TUser extends AuthUser>(
 
 function pruneStore<TUser extends AuthUser>(store: AuthStore<TUser>, options: PruneOptions | undefined, sessions: SessionManager<TUser>): void {
   try {
-    void Promise.resolve(store.pruneExpired?.(options)).catch(() => {})
+    void Promise.resolve(store.pruneExpired?.(options)).catch(reportSessionFailure('could not prune expired sessions and tokens'))
     sessions.sweepRenewedAt()
   }
-  catch {
-    // Ignore prune errors if the underlying store has been closed
+  catch (err) {
+    reportSessionFailure('could not prune expired sessions and tokens')(err)
   }
 }
 
@@ -480,6 +477,38 @@ async function sharedStore<TUser extends AuthUser>(api: ServerPluginAPI): Promis
   if (shared.file === undefined)
     return (await import('./postgres')).postgresAuthStore(shared.sql) as unknown as AuthStore<TUser>
   return (await import('./sqlite')).sqliteAuthStore(shared.file) as unknown as AuthStore<TUser>
+}
+
+// The organization methods `Auth` exposes; `getOrgMember` stays inside the guard.
+function orgApi(orgs: OrgManager): Pick<Auth, 'createOrg' | 'getOrg' | 'listUserOrgs' | 'listOrgMembers' | 'addOrgMember' | 'updateOrgMemberRole' | 'removeOrgMember' | 'inviteToOrg' | 'acceptOrgInvite' | 'revokeOrgInvite' | 'deleteOrg'> {
+  return {
+    createOrg: orgs.createOrg,
+    getOrg: orgs.getOrg,
+    listUserOrgs: orgs.listUserOrgs,
+    listOrgMembers: orgs.listOrgMembers,
+    addOrgMember: orgs.addOrgMember,
+    updateOrgMemberRole: orgs.updateOrgMemberRole,
+    removeOrgMember: orgs.removeOrgMember,
+    inviteToOrg: orgs.inviteToOrg,
+    acceptOrgInvite: orgs.acceptOrgInvite,
+    revokeOrgInvite: orgs.revokeOrgInvite,
+    deleteOrg: orgs.deleteOrg,
+  }
+}
+
+// Sync stores resolve lazily on first read of ctx.locals.user/session; async or unknown Promise-returning stores await before next().
+function useSessionLocals<TUser extends AuthUser>(api: ServerPluginAPI, sessions: SessionManager<TUser>): void {
+  const internalPrefix = `${api.assetPrefix.replace(/\/$/, '')}/`
+  const actionPrefix = `${internalPrefix}action/`
+  api.use((ctx, next) => {
+    const p = ctx.url.pathname
+    if (!p.startsWith(internalPrefix) || p.startsWith(actionPrefix)) {
+      const pending = sessions.prepareRequest(ctx)
+      if (pending !== undefined)
+        return pending.then(() => next())
+    }
+    return next()
+  }, { scope: 'rendered' })
 }
 
 export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptions<TUser> = {}): Auth<TUser> {
@@ -565,62 +594,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
   const dispose = (): void => {
     pruneTimers.stopAll()
     activeServers = 0
-    void Promise.resolve(store.close?.()).catch(() => {})
-  }
-
-  function registerServerRoutes(api: ServerPluginAPI): void {
-    const authLimitsObj = authLimits(createAuthLimiters(api, options.rateLimit), () => trustProxy)
-    const authRoute = createAuthRouteRegistrar(api, basePath, authRouteOpts, authLimitsObj)
-    const hasMailTransport = deliverMail !== undefined
-
-    registerAuthRoutes({
-      authRoute,
-      limits: authLimitsObj,
-      store,
-      sessions,
-      totp,
-      twoFactorRedirect,
-      minPasswordLength,
-      maxPasswordLength,
-      messages,
-      defaultRedirect,
-      requireEmailVerification,
-      hasMailTransport,
-      mailedLinkOrigin,
-      createUser,
-      insertUser,
-      claimUnverified,
-      issueLink,
-      consumeLink,
-      sendMagicLink,
-    })
-    registerTotpRoutes({ authRoute, limits: authLimitsObj, store, sessions, totp, basePath, defaultRedirect, messages })
-    registerPasskeyRoutes({ authRoute, limits: authLimitsObj, store, sessions, passkeys, totp, twoFactorRedirect, defaultRedirect, requireEmailVerification })
-    registerOrgRoutes({ authRoute, limits: authLimitsObj, sessions, orgs, defaultRedirect, hasMailTransport, mailedLinkOrigin })
-    registerAccountRoutes({ authRoute, sessions, account, clearPendingCookie: ctx => totp.clearPendingCookie(ctx) })
-    registerOAuthRoutes({
-      route: (method, path, handler) => api.route(method, path, handler),
-      store,
-      providers,
-      secret,
-      site,
-      basePath,
-      stateCookieName: oauthCookieName,
-      defaultRedirect,
-      requireEmailVerification,
-      hasMailTransport,
-      mailedLinkOrigin,
-      issueLink,
-      limitIp: authLimitsObj.limitIp,
-      isSecureCookie,
-      claimUnverified,
-      insertUser,
-      storeProfile: options.storeOAuthProfile === true,
-      totp,
-      twoFactorRedirect,
-      createSessionForUser: sessions.createSessionForUser,
-      observeAsync: sessions.observeAsync,
-    })
+    void Promise.resolve(store.close?.()).catch(reportSessionFailure('could not close the store'))
   }
 
   const plugin: PrunellePlugin = definePlugin({
@@ -653,20 +627,14 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
           await links.drain().then(() => store.close?.())
       })
 
-      // Sync stores resolve lazily on first read of ctx.locals.user/session; async or unknown Promise-returning stores await before next().
-      const internalPrefix = `${api.assetPrefix.replace(/\/$/, '')}/`
-      const actionPrefix = `${internalPrefix}action/`
-      api.use((ctx, next) => {
-        const p = ctx.url.pathname
-        if (!p.startsWith(internalPrefix) || p.startsWith(actionPrefix)) {
-          const pending = sessions.prepareRequest(ctx)
-          if (pending !== undefined)
-            return pending.then(() => next())
-        }
-        return next()
-      }, { scope: 'rendered' })
+      useSessionLocals(api, sessions)
 
-      registerServerRoutes(api)
+      registerServerRoutes(api, {
+        options, basePath, authRouteOpts, getTrustProxy: () => trustProxy, hasMailTransport: deliverMail !== undefined,
+        store, sessions, totp, passkeys, orgs, account, providers, secret, site, oauthCookieName,
+        twoFactorRedirect, defaultRedirect, minPasswordLength, maxPasswordLength, messages, requireEmailVerification, isSecureCookie,
+        mailedLinkOrigin, createUser, insertUser, claimUnverified, issueLink, consumeLink, sendMagicLink,
+      })
     },
   })
 
@@ -692,17 +660,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
     regenerateRecoveryCodes: totp.regenerateRecoveryCodes,
     listPasskeys: passkeys.listPasskeys,
     deletePasskey: passkeys.deletePasskey,
-    createOrg: orgs.createOrg,
-    getOrg: orgs.getOrg,
-    listUserOrgs: orgs.listUserOrgs,
-    listOrgMembers: orgs.listOrgMembers,
-    addOrgMember: orgs.addOrgMember,
-    updateOrgMemberRole: orgs.updateOrgMemberRole,
-    removeOrgMember: orgs.removeOrgMember,
-    inviteToOrg: orgs.inviteToOrg,
-    acceptOrgInvite: orgs.acceptOrgInvite,
-    revokeOrgInvite: orgs.revokeOrgInvite,
-    deleteOrg: orgs.deleteOrg,
+    ...orgApi(orgs),
     listSessions: async userId => await sessions.observeAsync(store.listSessions(userId)),
     exportUser: account.exportUser,
     deleteUser: account.deleteUser,

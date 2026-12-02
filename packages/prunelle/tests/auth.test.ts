@@ -680,6 +680,42 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
     auth.dispose()
   })
 
+  test('#363: a store that cannot extend a session leaves the request signed in and logs the failure without the token', async () => {
+    const appDir = join(TMP, 'renew-failure-app')
+    mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
+    writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), `
+      import type { PageProps } from 'prunelle'
+      export default function Home({ locals }: PageProps) { return <p>{locals.user?.email ?? 'anon'}</p> }
+    `)
+    const baseStore = memoryAuthStore()
+    let failRenewals = false
+    const store: typeof baseStore = {
+      ...baseStore,
+      getSession(tokenHash) {
+        const s = baseStore.getSession(tokenHash)
+        if (failRenewals && s && !(s instanceof Promise))
+          s.expiresAt = Date.now() + 10_000
+        return s
+      },
+      updateSessionExpiry: () => Promise.reject(new Error('store is down')),
+    }
+    const auth = createAuth({ store, secret: 'renew-failure-test-secret-32-bytes!', requireEmailVerification: false, sessionTtlSeconds: 120, renewalIntervalSeconds: 60 })
+    const app = await testApp({ root: appDir, plugins: [auth] })
+    expect((await app.post('/auth/signup', { email: 'renew@example.com', password: 'password123456' })).status).toBe(201)
+
+    const logged: unknown[][] = []
+    const spy = jest.spyOn(console, 'error').mockImplementation((...args: unknown[]) => { logged.push(args) })
+    failRenewals = true
+    const res = await app.get('/')
+    await Bun.sleep(5)
+    spy.mockRestore()
+
+    expect(await res.text()).toContain('renew@example.com')
+    expect(logged.some(args => String(args[0]).includes('could not extend a session') && args[1] instanceof Error)).toBe(true)
+    expect(JSON.stringify(logged)).not.toContain('pru_session')
+    auth.dispose()
+  })
+
   test('reRegisterUnverified re-checks emailVerified after hashPassword (#209)', async () => {
     const appDir = join(TMP, 'issue209-reregister-race')
     mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })

@@ -165,8 +165,8 @@ async function signUpPendingVerification<TUser extends AuthUser>(
     try {
       await deleteIfUnchanged()
     }
-    catch {
-      // Best-effort rollback so a store outage does not permanently lock out the email address.
+    catch (rollbackErr) {
+      console.error('[prunelle/auth] failed to roll back unverified signup after a mail error:', rollbackErr)
     }
     return fail(ctx, 500, 'Unable to send verification email')
   }
