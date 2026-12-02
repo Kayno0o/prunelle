@@ -9,6 +9,7 @@ import { SERVER_ONLY_FILTER } from '../compiler/server-only'
 import { pruneForClient } from './client-prune'
 import { isInNodeModules, relPosix } from './files'
 import { resolvePrunelleSpecifier } from './resolve'
+import { nameModuleState } from './seed-ids'
 
 export const PRUNELLE_SPECIFIER_FILTER = /^prunelle(?:\/.*)?$/
 export const TS_FILTER = /\.(?:ts|tsx)$/
@@ -146,7 +147,8 @@ export function clientPlugin(env: ClientPluginEnv): BunPlugin {
 
         if (!args.path.endsWith('.tsx')) {
           const raw = graph.source(args.path)
-          const own = transforms.active && !isInNodeModules(args.path) ? transforms.apply(raw, args.path, 'client') : raw
+          const named = isInNodeModules(args.path) ? raw : nameModuleState(raw, args.path, relPosix(root, args.path))
+          const own = transforms.active && !isInNodeModules(args.path) ? transforms.apply(named, args.path, 'client') : named
           const direct = directPrunelleImports(own, graph, args.path)
           return direct !== raw ? { contents: direct, loader: 'ts' } : undefined
         }
@@ -165,7 +167,8 @@ export function clientPlugin(env: ClientPluginEnv): BunPlugin {
           ...(clientSource === source ? { analysis } : {}),
           devSourceRoot: isDev ? root : undefined,
         })
-        const compiled = directPrunelleImports(transforms.apply(dom.code, args.path, 'client'), graph, args.path) + extraExports
+        const named = isInNodeModules(args.path) ? dom.code : nameModuleState(dom.code, args.path, relPosix(root, args.path))
+        const compiled = directPrunelleImports(transforms.apply(named, args.path, 'client'), graph, args.path) + extraExports
         if (cache !== undefined && stamp !== undefined)
           cache.domCompiled.set(args.path, { mtimeMs: stamp.mtimeMs, size: stamp.size, key, code: compiled })
         return { contents: compiled, loader: 'tsx' }

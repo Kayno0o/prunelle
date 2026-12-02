@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ActionResult } from '../src/server/action'
 import { batch, computed, effect, onCleanup, onMount, resource, root, selector, signal, snapshot, store } from '../src/index'
+import type { RequestSeeds } from '../src/reactivity/index'
 import { createOwner, disposeOwner, renderOnServer, runWithOwner } from '../src/reactivity/index'
+import { seedSignal, seedStore } from '../src/reactivity/seed'
 import { _storeDepsSize } from '../src/reactivity/store'
 import { testApp } from '../src/test/index'
 
@@ -1250,7 +1252,7 @@ describe('resource (#345)', () => {
 })
 
 describe('module state written while an island renders on the server (#349)', () => {
-  const refused = /^prunelle: an island wrote a signal or store made outside its own render \(at a module's top level, or in load\(\) or another function that runs per request\) while it rendered on the server/
+  const refused = /^prunelle: an island wrote a signal or store made outside its own render, and prunelle cannot hand its value to the browser, while it rendered on the server/
 
   test('refuses a write to a signal or a store made outside the render, and to an object inside that store', () => {
     const count = signal(0)
@@ -1261,6 +1263,34 @@ describe('module state written while an island renders on the server (#349)', ()
     expect(() => renderOnServer(() => { delete (cart as Partial<typeof cart>).open })).toThrow(refused)
     expect(count.value).toBe(0)
     expect(snapshot(cart)).toEqual({ items: [{ qty: 1 }], open: false })
+  })
+
+  test('keeps a write to a named module signal or store in the request: later renders of it see it, the module value comes back', () => {
+    const count = seedSignal(signal(0), 'c')
+    const cart = seedStore(store({ lines: [1] }), 'k')
+    const seeds: RequestSeeds = { ops: [], out: undefined }
+    renderOnServer(() => {
+      count.value = 3
+      cart.lines.push(2)
+      expect([count.value, cart.lines.length]).toEqual([3, 2])
+    }, seeds)
+    expect(seeds.out).toEqual({ c: 3, k: { lines: [1, 2] } })
+    expect([count.value, snapshot(cart)]).toEqual([0, { lines: [1] }])
+    renderOnServer(() => {
+      expect([count.value, snapshot(cart)]).toEqual([3, { lines: [1, 2] }])
+    }, seeds)
+    expect(seeds.out).toBeUndefined()
+    renderOnServer(() => expect(count.value).toBe(0), { ops: [], out: undefined })
+  })
+
+  test('drops what a render wrote when it throws', () => {
+    const count = seedSignal(signal(0), 'c')
+    const seeds: RequestSeeds = { ops: [], out: undefined }
+    expect(() => renderOnServer(() => {
+      count.value = 3
+      throw new Error('boom')
+    }, seeds)).toThrow('boom')
+    expect([count.value, seeds.ops.length]).toEqual([0, 0])
   })
 
   test('lets a render write what it makes, write a module signal its own value, and code outside a render write module state', () => {

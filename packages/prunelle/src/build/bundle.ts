@@ -21,6 +21,7 @@ import { clientLeakError, islandKey } from './islands'
 import { pluginHookError } from './plugin-host'
 import { ensureCacheGitignore } from './precompress'
 import { PRUNELLE_SRC_ROOT, resolvePrunelleSpecifier } from './resolve'
+import { nameModuleState } from './seed-ids'
 
 export interface BundleEnv {
   root: string
@@ -545,10 +546,11 @@ export async function buildServer(env: BundleEnv, entries: string[], serverRoot:
       resolveServerImports(b, env.isDev, root, reachesTsx, externalOutDir)
       b.onLoad({ filter: TS_FILTER }, (args) => {
         if (!args.path.endsWith('.tsx')) {
-          if (!transforms.active || isInNodeModules(args.path))
+          if (isInNodeModules(args.path))
             return undefined
           const raw = graph.source(args.path)
-          const transformed = transforms.apply(raw, args.path, 'server')
+          const named = nameModuleState(raw, args.path, relPosix(root, args.path))
+          const transformed = transforms.active ? transforms.apply(named, args.path, 'server') : named
           return transformed !== raw ? { contents: transformed, loader: 'ts' } : undefined
         }
         const analysis = graph.analyses.get(args.path)
@@ -579,7 +581,7 @@ export async function buildServer(env: BundleEnv, entries: string[], serverRoot:
           emitMarkers,
           devSourceRoot: env.isDev ? root : undefined,
         } as Parameters<typeof compileSsr>[2])
-        const code = transforms.apply(compiled.code, args.path, 'server')
+        const code = transforms.apply(nameModuleState(compiled.code, args.path, relPosix(root, args.path)), args.path, 'server')
         if (cache !== undefined && stamp !== undefined)
           cache.ssrCompiled.set(args.path, { mtimeMs: stamp.mtimeMs, size: stamp.size, key, code })
         return { contents: code, loader: 'tsx' }

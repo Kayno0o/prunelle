@@ -12,8 +12,9 @@ beforeAll(async () => {
   mkdirSync(join(dir, 'src/routes'), { recursive: true })
   mkdirSync(join(dir, 'src/components'), { recursive: true })
   writeFileSync(join(dir, 'src/cart.ts'), `
-    import { signal } from 'prunelle'
+    import { signal, store } from 'prunelle'
     export const items = signal(0)
+    export const cart = store({ lines: [] as number[] })
   `)
   writeFileSync(join(dir, 'src/components/AddToCart.tsx'), `
     import { items } from '../cart'
@@ -43,15 +44,43 @@ beforeAll(async () => {
     }
   `)
   writeFileSync(join(dir, 'src/components/CartSeed.tsx'), `
-    import { items } from '../cart'
+    import { cart, items } from '../cart'
     export function CartSeed({ count }: { count: number }) {
       items.value = count
-      return <output>{items.value}</output>
+      cart.lines = [count]
+      return <output id="seed-out">{items.value}</output>
+    }
+  `)
+  writeFileSync(join(dir, 'src/components/CartLines.tsx'), `
+    import { cart } from '../cart'
+    export function CartLines({ id }: { id: string }) {
+      return <output id={id}>{cart.lines.join(',')}</output>
     }
   `)
   writeFileSync(join(dir, 'src/routes/seeded.tsx'), `
     import { CartSeed } from '../components/CartSeed'
-    export default function Seeded() { return <main><CartSeed count={4} /></main> }
+    import { CartBadge } from '../components/CartBadge'
+    import { CartLines } from '../components/CartLines'
+    export default function Seeded({ url }: { url: URL }) {
+      return (
+        <main>
+          <CartSeed count={Number(url.searchParams.get('n') ?? 4)} />
+          <CartBadge id="s-load" />
+          <CartLines id="l-load" />
+          <div style="height: 3000px"></div>
+          <CartBadge id="s-visible" $hydrate="visible" />
+          <CartBadge id="s-client" $hydrate="client" />
+        </main>
+      )
+    }
+  `)
+  writeFileSync(join(dir, 'src/routes/seeded-lazy.tsx'), `
+    import { CartSeed } from '../components/CartSeed'
+    import { CartBadge } from '../components/CartBadge'
+    import { CartLines } from '../components/CartLines'
+    export default function SeededLazy() {
+      return <main><CartSeed count={6} $hydrate="interaction" /><CartBadge id="z-load" /><CartLines id="zl-load" /></main>
+    }
   `)
   browser = await testBrowser({ root: dir })
 }, 60_000)
@@ -81,10 +110,50 @@ describe('islands importing the same module signal share it (#349)', () => {
     expect(page.errors).toEqual([])
   }, 30_000)
 
-  it('refuses an island that writes the module signal while it renders on the server, which every request shares', async () => {
+  it('renders the value an island seeds on the server and keeps it on hydration, per request', async () => {
     await using app = await testApp({ root: dir, prebuilt: true })
-    expect((await app.get('/seeded')).status).toBe(500)
-    expect(app.errors).toEqual([expect.stringContaining('/seeded: prunelle: an island wrote a signal or store made outside its own render (at a module\'s top level, or in load() or another function that runs per request)')])
+    const [a, b] = await Promise.all([app.get('/seeded?n=3'), app.get('/seeded?n=5')])
+    const [htmlA, htmlB] = [await a.text(), await b.text()]
+    expect(htmlA).toContain('<output id="s-load">3</output>')
+    expect(htmlA).toContain('<output id="l-load">3</output>')
+    expect(htmlB).toContain('<output id="s-load">5</output>')
+    expect(htmlB).toContain('<output id="l-load">5</output>')
     expect(await (await app.get('/')).text()).toContain('<output id="badge-load">0</output>')
-  })
+    expect(app.errors).toEqual([])
+
+    const page = await browser.open('/seeded?n=4')
+    expect(await page.text('#s-load')).toBe('4')
+    expect(await page.text('#l-load')).toBe('4')
+    await page.evaluate(() => document.getElementById('s-visible')!.scrollIntoView())
+    await page.waitFor(() => document.getElementById('s-visible')?.textContent === '4')
+    expect(await page.text('#s-load')).toBe('4')
+    expect(page.errors).toEqual([])
+  }, 30_000)
+
+  it('hands the browser the seeded value when the island that wrote it never hydrates', async () => {
+    const page = await browser.open('/seeded-lazy')
+    await page.waitFor(() => document.querySelector('pru-island[c]') !== null)
+    expect(await page.text('#z-load')).toBe('6')
+    expect(await page.text('#zl-load')).toBe('6')
+    expect(page.errors).toEqual([])
+  }, 30_000)
+
+  it('refuses an island that writes a signal made outside a module top level, which the browser cannot be told of', async () => {
+    writeFileSync(join(dir, 'src/components/Loose.tsx'), `
+      import { signal } from 'prunelle'
+      const make = () => signal(0)
+      const loose = make()
+      export function Loose() {
+        loose.value = 1
+        return <button type="button" onClick={() => loose.value++}>{loose.value}</button>
+      }
+    `)
+    writeFileSync(join(dir, 'src/routes/loose.tsx'), `
+      import { Loose } from '../components/Loose'
+      export default function Page() { return <main><Loose /></main> }
+    `)
+    await using app = await testApp({ root: dir, prebuilt: false })
+    expect((await app.get('/loose')).status).toBe(500)
+    expect(app.errors).toEqual([expect.stringContaining('prunelle: an island wrote a signal or store made outside its own render')])
+  }, 30_000)
 })

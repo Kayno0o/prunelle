@@ -396,7 +396,7 @@ export function ssrInIsland(render: () => string, chunk?: string, hydrate?: Hydr
       recordRenderedIsland(chunk, hydrate)
     ctx.islandDepth++
     try {
-      return renderOnServer(ctx.islandDepth === 1 ? () => renderIsland(ctx, name, render) : render)
+      return renderOnServer(ctx.islandDepth === 1 ? () => renderIsland(ctx, name, render) : render, ctx.seeds ??= { ops: [], out: undefined })
     }
     finally {
       ctx.islandDepth--
@@ -476,6 +476,9 @@ function renderIslandBody(
         inner = ssrInIsland(render, undefined, undefined, name)
         if (ctx.idSeq > 0)
           idAttr = ` i="${islandPrefix}"`
+        // The module state this island wrote, for the browser to start from as the server rendered it.
+        if (ctx.seeds?.out !== undefined)
+          idAttr += ` s="${escAttr(JSON.stringify(ctx.seeds.out))}"`
       }
       finally {
         ctx.idPrefix = prevPrefix

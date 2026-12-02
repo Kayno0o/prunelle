@@ -33,6 +33,7 @@
     "./internal/dom-extras": "./src/dom/extras.ts",
     "./internal/dom-loop": "./src/dom/loop.ts",
     "./internal/action": "./src/dom/action.ts",
+    "./internal/seed": "./src/reactivity/seed.ts",
     "./internal/island": "./src/dom/island.ts",
     "./internal/ssr": "./src/ssr/index.ts",
     "./internal/server": "./src/server/index.ts"

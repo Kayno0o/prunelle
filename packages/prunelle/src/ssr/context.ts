@@ -3,6 +3,7 @@
 
 import type { CatchProps, ConsentBannerProps, ConsentGateProps, ConsentTexts, CookieTableProps } from '../context'
 import type { Html, PrunelleChild } from '../jsx-runtime'
+import type { RequestSeeds } from '../reactivity/index'
 import type { RequestConsent } from '../server/consent'
 import type { FieldConstraint } from '../server/form-schema'
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -43,6 +44,8 @@ export interface RenderContext {
   outerContexts: Map<symbol, unknown> | undefined
   /** The island rendering, as its tag. */
   island: string | undefined
+  /** What the request's islands wrote to module state, which each island's server render starts from. */
+  seeds: RequestSeeds | undefined
   /** Maps island chunk URL -> eager (true if hydrate is undefined/'load'). */
   renderedIslands: Map<string, boolean>
   hasIslands: boolean
@@ -230,6 +233,7 @@ export function createRenderContext(
     contexts: new Map(),
     outerContexts: undefined,
     island: undefined,
+    seeds: undefined,
     renderedIslands: new Map(),
     hasIslands: false,
     revives: false,

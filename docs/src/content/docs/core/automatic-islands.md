@@ -102,14 +102,16 @@ export function CartBadge() {
 }
 ```
 
-The value the module gives is the first one, on the server and in the browser. On the server one copy serves every request of the process, so an island writing it while it renders there throws: the next visitor would see the value. To start it from the request's data, such as a cart count from `load()`, pass that as a prop and write it once the island has hydrated, the server rendering the module's value until then:
+The module gives the first value. To start it from the request's data, such as a cart count from `load()`, pass that as a prop and write it while the island renders:
 
 ```tsx
 export function CartBadge({ count }: { count: number }) {
-  onMount(() => { items.value = count })
+  items.value = count
   return <output>{items.value}</output>
 }
 ```
+
+On the server that write lands in a copy that belongs to the request, so two visitors never see each other's value, and the islands rendered after this one (in the page's order) read it. The page carries the written value in an `s` attribute on the island, and the browser starts the module's signal or store from it before any island hydrates, whatever their `$hydrate` modes. A page whose islands write no module state carries no attribute, and a page importing no module signal or store ships none of this; one that does ships about 130 B gzip more. The compiler names each `const x = signal(…)` or `store(…)` at a module's top level for this; an island writing a signal made elsewhere (in `load()` or another function) while it renders on the server throws, as prunelle cannot hand its value to the browser. The value must be JSON (a number, string, plain object or array), the seeding island comes before the ones that read it, and an island inside `<Suspense>` that writes it seeds nothing for the page already sent.
 
 ## Static children inside islands (`<pru-slot>`)
 
