@@ -650,7 +650,7 @@ describe('a field error is tied to its field (#337)', () => {
     }
   }, 60_000)
 
-  it('reports the upload progress of a submit holding a File, through a module fetched only then, in Chromium', async () => {
+  it('reports the upload progress of a submit holding a File, through a module fetched at the first submit of a page that reads it, in Chromium', async () => {
     const dir = makeTemp('prunelle-upload-progress-')
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     mkdirSync(join(dir, 'src/components'), { recursive: true })
@@ -679,9 +679,9 @@ describe('a field error is tied to its field (#337)', () => {
     try {
       const page = await browser.open('/')
       const uploads = () => page.evaluate(() => performance.getEntriesByType('resource').filter(r => r.name.includes('upload')).length)
+      expect(await uploads()).toBe(0)
       await page.click('#text')
       await page.waitFor(() => document.getElementById('data')?.textContent === 'text hi')
-      expect(await uploads()).toBe(0)
       await page.click('#file')
       await page.waitFor(() => document.getElementById('data')?.textContent === 'file 900000')
       expect(await uploads()).toBe(1)
@@ -718,5 +718,107 @@ describe('a field error is tied to its field (#337)', () => {
     finally {
       await GlobalRegistrator.unregister()
     }
+  })
+})
+
+describe('an upload answers as fetch would (#347)', () => {
+  class FakeXhr {
+    static last: FakeXhr
+    status = 200
+    statusText = ''
+    responseURL = ''
+    response: ArrayBuffer | null = new TextEncoder().encode('{"ok":true,"data":1}').buffer as ArrayBuffer
+    responseType = ''
+    upload: { onprogress?: (e: { lengthComputable: boolean, loaded: number, total: number }) => void } = {}
+    onload?: () => void
+    onerror?: () => void
+    ontimeout?: () => void
+    onabort?: () => void
+    constructor() {
+      FakeXhr.last = this
+    }
+
+    open() {}
+    setRequestHeader() {}
+    getAllResponseHeaders() { return 'content-type: application/json\r\n' }
+    send() {}
+  }
+  const real = { xhr: globalThis.XMLHttpRequest, location: (globalThis as { location?: unknown }).location, fetch: globalThis.fetch }
+  const withFile = () => {
+    const fd = new FormData()
+    fd.set('file', new Blob(['x']), 'a.txt')
+    return fd
+  }
+  const setup = () => {
+    Object.assign(globalThis, { XMLHttpRequest: FakeXhr, location: { href: 'http://app.test/page' } })
+  }
+  afterAll(() => {
+    Object.assign(globalThis, { XMLHttpRequest: real.xhr, location: real.location, fetch: real.fetch })
+  })
+
+  it('builds a Response for a 304 answer, which has no body', async () => {
+    setup()
+    const calls: number[] = []
+    const sent = actionStub('/a')(withFile(), f => calls.push(f))
+    await new Promise(r => setTimeout(r, 20))
+    FakeXhr.last.status = 304
+    FakeXhr.last.onload!()
+    expect(await sent).toEqual({ ok: false, status: 304, error: 'HTTP 304' })
+    expect(calls).toEqual([0])
+  })
+
+  it('refuses an answer from another URL as the fetch path refuses a redirect', async () => {
+    setup()
+    const sent = actionStub('/a')(withFile(), () => {})
+    await new Promise(r => setTimeout(r, 20))
+    FakeXhr.last.responseURL = 'http://app.test/login'
+    FakeXhr.last.onload!()
+    expect(await sent).toEqual({ ok: false, status: 0, error: 'Unexpected redirect' })
+  })
+
+  it('reads an answer from its own URL', async () => {
+    setup()
+    const sent = actionStub('/a')(withFile(), () => {})
+    await new Promise(r => setTimeout(r, 20))
+    FakeXhr.last.responseURL = 'http://app.test/a'
+    FakeXhr.last.onload!()
+    expect(await sent).toEqual({ ok: true, data: 1 })
+  })
+
+  it('ignores a second argument that is not a function, as inputs.map(send) passes an index', async () => {
+    const urls: string[] = []
+    globalThis.fetch = (async (url: string) => {
+      urls.push(url)
+      return Response.json({ ok: true, data: 2 })
+    }) as unknown as typeof fetch
+    const send = actionStub<unknown, number>('/b') as (input: FormData, index: unknown) => Promise<unknown>
+    expect(await send(withFile(), 0)).toEqual({ ok: true, data: 2 })
+    expect(urls).toEqual(['/b'])
+  })
+
+  it('sends a FormData without a File through fetch even with a progress callback', async () => {
+    setup()
+    const urls: string[] = []
+    globalThis.fetch = (async (url: string) => {
+      urls.push(url)
+      return Response.json({ ok: true, data: 3 })
+    }) as unknown as typeof fetch
+    const fd = new FormData()
+    fd.set('note', 'hi')
+    expect(await actionStub('/c')(fd, () => {})).toEqual({ ok: true, data: 3 })
+    expect(urls).toEqual(['/c'])
+  })
+
+  it('passes no progress callback to the action until progress is read', async () => {
+    const seen: unknown[] = []
+    const act = Object.assign((_input: unknown, onProgress?: unknown) => {
+      seen.push(typeof onProgress)
+      return Promise.resolve({ ok: true as const, data: 1 })
+    }, { url: '/d', toString: () => '/d' })
+    const form = useAction(act)
+    await form.submit({})
+    expect(form.progress.value).toBe(0)
+    await form.submit({})
+    expect(seen).toEqual(['undefined', 'function'])
   })
 })

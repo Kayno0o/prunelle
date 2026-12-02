@@ -1,12 +1,11 @@
 // Tiny client-side action stub (~300 B gzip, 0 B when no island imports an action).
 
-import type { ReadonlySignal } from '../reactivity/index'
+import type { ReadonlySignal, Signal } from '../reactivity/index'
 import type { ActionResult, ServerAction } from '../server/action'
 import { batch, recordWrites, signal } from '../reactivity/index'
 
 export interface ClientAction<Input, Output> {
-  /** A FormData input is sent as multipart, so it can carry files. */
-  /** `onProgress` is called with the fraction uploaded (0 to 1) when the FormData holds a `File`. */
+  /** A FormData input is sent as multipart, so it can carry files; `onProgress` is called with the fraction uploaded (0 to 1) when it holds a `File`. */
   (input: Input | FormData, onProgress?: (fraction: number) => void): Promise<ActionResult<Output>>
   readonly url: string
   toString(): string
@@ -80,13 +79,12 @@ function settle(change: Change, ok: boolean): void {
 }
 
 declare const PRUNELLE_FIELD_MARKS: string | undefined
-// The XHR sender of a submit holding a `File` is fetched only then: the client build names its file through `PRUNELLE_UPLOAD`.
+// The XHR sender of an upload is fetched only when the app reads `progress`: the client build names its file through `PRUNELLE_UPLOAD`.
 declare const PRUNELLE_UPLOAD: string | undefined
 
 // The fields of a failed submit tied to their messages, and undone at the next submit, by a module fetched only then: the client build names its file through `PRUNELLE_FIELD_MARKS`.
 const markFields = (form: HTMLFormElement, errors?: Record<string, string>): Promise<void> =>
   (typeof PRUNELLE_FIELD_MARKS === 'undefined' ? import('./field-marks') : import(PRUNELLE_FIELD_MARKS) as Promise<typeof import('./field-marks')>).then(m => m.markFields(form, errors))
-
 
 /** Reactive progressive-enhancement form controller for a Prunelle server `action()`. */
 export function useAction<Input, Output>(
@@ -97,7 +95,8 @@ export function useAction<Input, Output>(
   const error = signal('')
   const fieldErrors = signal<Record<string, string>>({})
   const data = signal<Output | undefined>(undefined)
-  const progress = signal(0)
+  // Made at the first read, so a page that never shows the progress carries no signal for it.
+  let progress: Signal<number> | undefined
 
   const set = (p: boolean, e = '', f: Record<string, string> = {}) => batch(() => {
     pending.value = p
@@ -119,12 +118,11 @@ export function useAction<Input, Output>(
       await markFields(formEl)
     let res: ActionResult<Output>
     try {
-      res = await (action as ClientAction<Input, Output>)(input, f => progress.value = f)
+      res = await (action as ClientAction<Input, Output>)(input, progress && (f => progress!.value = f))
     }
     catch (err) {
       res = fail(0, errMsg(err))
     }
-    progress.value = 0
     if (change)
       settle(change, res.ok)
     if (!res.ok) {
@@ -149,7 +147,9 @@ export function useAction<Input, Output>(
     error,
     fieldErrors,
     data,
-    progress,
+    get progress() {
+      return progress ??= signal(0)
+    },
     get action() {
       const u = action.url || String(action)
       if ('__pruAction' in action)
@@ -194,14 +194,8 @@ export function actionStub<Input = unknown, Output = unknown>(url: string): Clie
       headers['content-type'] = 'application/json'
     let res: Response
     try {
-      res = await (onProgress && isForm && [...input.values()].some(v => typeof v !== 'string')
-        ? (typeof PRUNELLE_UPLOAD === 'undefined' ? import('./upload') : import(PRUNELLE_UPLOAD) as Promise<typeof import('./upload')>).then(m => m.upload(url, headers, input, onProgress))
-        : fetch(url, {
-            method: 'POST',
-            headers,
-            body: isForm ? input : input === undefined ? '{}' : JSON.stringify(input),
-            redirect: 'manual',
-          }))
+      const init: RequestInit = { method: 'POST', headers, body: isForm ? input : input === undefined ? '{}' : JSON.stringify(input), redirect: 'manual' }
+      res = await (typeof onProgress == 'function' ? (typeof PRUNELLE_UPLOAD === 'undefined' ? import('./upload') : import(PRUNELLE_UPLOAD) as Promise<typeof import('./upload')>).then(m => m.upload(url, init, onProgress)) : fetch(url, init))
     }
     catch (err) {
       return fail(0, errMsg(err))
