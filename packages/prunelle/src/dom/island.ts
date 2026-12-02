@@ -146,6 +146,9 @@ function watchInteraction(root: Element, onTrigger: (after: () => void) => Promi
 function isAllowedChunkUrl(chunk: string): boolean {
   if (/[\u0000-\u0020\u007F]/.test(chunk))
     return false
+  // A browser reads `//host` and `/\host` as another site; any other path from `/` is this one, and the chunks prunelle writes are such paths.
+  if (chunk[0] === '/' && chunk[1] !== '/' && chunk[1] !== '\\')
+    return true
   if (typeof location !== 'undefined' && location.origin && location.origin !== 'null') {
     try {
       return new URL(chunk, location.href).origin === location.origin
@@ -154,9 +157,8 @@ function isAllowedChunkUrl(chunk: string): boolean {
       return false
     }
   }
-  // A browser reads `//host` and `/\host` as another site.
   if (chunk[0] === '/')
-    return chunk[1] !== '/' && chunk[1] !== '\\'
+    return false
   return !/^(?:javascript|data|vbscript):/i.test(chunk)
 }
 
