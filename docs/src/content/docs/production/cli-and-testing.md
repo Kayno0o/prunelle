@@ -28,7 +28,7 @@ order: 3
 | `prunelle icons-find <words> [--set <prefix>] [--limit <n>]` | Search installed `@iconify-json/*` packs and local `.svg` folders by word, synonym, or typo. |
 | `prunelle pwa-vapid [--json] [--subject mailto:...]` | Generate an RFC 8292 ES256 VAPID key pair for `@prunellejs/pwa` Web Push notifications. |
 
-`prunelle check` reports every finding in one pass at `file:line:col` (`--json` outputs structured data; `--strict` exits `1` on warnings; the summary names which typechecker ran or why it was skipped). It also says how many of the 106 RGAA 4.1 criteria its rules partly cover (22), so a clean run is not read as an accessible site: `prunelle a11y` audits the rendered pages and a manual audit covers the rest. `prunelle build` enforces the same compile and form-schema errors without running the typechecker.
+`prunelle check` reports every finding in one pass at `file:line:col` (`--json` outputs structured data; `--strict` exits `1` on warnings; the summary names which typechecker ran or why it was skipped). It also says how many of the 106 RGAA 4.1 criteria its rules partly cover (23), so a clean run is not read as an accessible site: `prunelle a11y` audits the rendered pages and a manual audit covers the rest. `prunelle build` enforces the same compile and form-schema errors without running the typechecker.
 
 ### How `prunelle dev` reloads & jumps to source
 

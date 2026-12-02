@@ -117,7 +117,7 @@ describe('#315 prunelle check says how many RGAA criteria its rules partly cover
   test('counts each criterion once across the rules', async () => {
     const { rgaaCriteriaCovered, RGAA_CRITERIA_TOTAL } = await import('../src/compiler/compliance-rgaa-criteria')
     expect(RGAA_CRITERIA_TOTAL).toBe(106)
-    expect(rgaaCriteriaCovered()).toBe(22)
+    expect(rgaaCriteriaCovered()).toBe(23)
   })
 })
 

@@ -1,5 +1,6 @@
 // The RGAA 4.1 criteria each static rule partly covers, so `prunelle check` can say how little a clean run proves.
 
+import type { ContrastRule } from './compliance-contrast'
 import type { RgaaJsxRule } from './compliance-rgaa'
 import type { RgaaPageRule } from './compliance-rgaa-pages'
 
@@ -7,7 +8,7 @@ import type { RgaaPageRule } from './compliance-rgaa-pages'
 export const RGAA_CRITERIA_TOTAL = 106
 
 // Every rule has an entry, so a new rule cannot ship without saying which criteria it touches. `rgaa/autofocus` maps to none: no criterion names it.
-const CRITERIA_BY_RULE: Record<RgaaJsxRule | RgaaPageRule | 'rgaa/document-lang', readonly string[]> = {
+const CRITERIA_BY_RULE: Record<RgaaJsxRule | RgaaPageRule | ContrastRule | 'rgaa/document-lang', readonly string[]> = {
   'rgaa/img-alt': ['1.1', '1.2'],
   'rgaa/form-label': ['11.1'],
   'rgaa/accessible-name': ['1.1', '6.2', '11.9'],
@@ -35,6 +36,7 @@ const CRITERIA_BY_RULE: Record<RgaaJsxRule | RgaaPageRule | 'rgaa/document-lang'
   'rgaa/document-lang': ['8.3'],
   'rgaa/skip-link': ['12.7'],
   'rgaa/page-title': ['8.5'],
+  'rgaa/contrast': ['3.2'],
 }
 
 /** How many distinct RGAA criteria at least one rule of `prunelle check` partly covers. */

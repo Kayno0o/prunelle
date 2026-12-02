@@ -92,7 +92,7 @@ describe('#3568 CLI argument parsing, plugin commands & dev config fidelity', ()
       mkdirSync(join(dir, 'src/routes'), { recursive: true })
       writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <p>Home</p> }\n')
       writeFileSync(join(dir, 'src/routes/legal.tsx'), 'export default function Legal() { return <p>Legal</p> }\n')
-      const note = 'prunelle check: its RGAA rules partly cover 22 of the 106 RGAA 4.1 criteria, so a clean run does not make the site accessible: `prunelle a11y` audits the rendered pages, and a manual audit covers the rest.'
+      const note = 'prunelle check: its RGAA rules partly cover 23 of the 106 RGAA 4.1 criteria, so a clean run does not make the site accessible: `prunelle a11y` audits the rendered pages, and a manual audit covers the rest.'
       expect((await prunelle(['check', '--no-typecheck'], dir)).out).toContain(note)
       writeFileSync(join(dir, 'src/routes/broken.ts'), 'export const n = 1 +\n')
       expect((await prunelle(['check', '--no-typecheck'], dir)).out).toContain(note)

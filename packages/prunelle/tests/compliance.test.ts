@@ -6,6 +6,7 @@ import { build } from '../src/build/index'
 import { checkProject } from '../src/cli/check'
 import { analyzeModule, checkCssCompliance, compileDom, compileSsr } from '../src/compiler/index'
 import { shouldEmitWarning } from '../src/compiler/compliance'
+import { contrastFindings, parseColor } from '../src/compiler/compliance-contrast'
 import { createAppContext, runWithAppContext } from '../src/plugins/context'
 import { createRequestConsent, normalizeConsentConfig, parseConsentCookie, serializeConsentCookie } from '../src/server/consent'
 import { CookieStore } from '../src/server/cookies'
@@ -1581,5 +1582,81 @@ describe('#335 RGAA checks on link text, captions, table titles, skip links and 
     expect(await project({ 'src/routes/about.tsx': bare }, `{ lang: 'fr', plugins: [{ name: '@prunellejs/seo' }], compliance: { legalNotice: false, privacyNotice: false } }`)).toEqual([])
     expect(await project({ 'src/routes/about.tsx': bare }, `{ lang: 'fr', compliance: { legalNotice: false, privacyNotice: false, ignore: ['rgaa/page-title'] } }`)).toEqual([])
     expect(await project({ 'src/routes/about.tsx': `// prunelle-ignore-file rgaa/page-title\n${bare}` })).toEqual([])
+  })
+})
+
+describe('#336 rgaa/contrast reads the colours of the app\'s own stylesheets', () => {
+  const failing = (css: string): string[] => contrastFindings(css).map(f => f.message.slice(0, f.message.indexOf(', under')))
+
+  test('a rule setting both colours under 4.5:1 warns with its ratio, floored', () => {
+    expect(contrastFindings('.muted { color: #777; background: #fff; }')).toEqual([{
+      offset: 0,
+      message: '[rgaa/contrast] ".muted" sets #777777 on #ffffff, 4.47:1, under the 4.5:1 RGAA 3.2 asks of text: darken one or lighten the other until they reach 4.5:1.',
+    }])
+    expect(failing('.ok { color: #767676; background-color: #fff; }')).toEqual([])
+    expect(failing('.a { color: #777; background-color: #fff; }')).toHaveLength(1)
+    expect(failing('.a { &:hover { color: #000; } color: #777; background: #fff; }')).toEqual(['[rgaa/contrast] ".a" sets #777777 on #ffffff, 4.47:1'])
+    expect(failing('.only-color { color: #777; }\n.only-bg { background: #fff; }')).toEqual([])
+    expect(failing('p { color: #777 !important; background: white; }')).toEqual(['[rgaa/contrast] "p" sets #777777 on #ffffff, 4.47:1'])
+  })
+
+  test('large text needs 3:1: from 24px, or from 18.66px when bold', () => {
+    expect(failing('h1 { color: #777; background: #fff; font-size: 1.5rem; }')).toEqual([])
+    expect(failing('h1 { color: #777; background: #fff; font-size: 23px; }')).toHaveLength(1)
+    expect(failing('h2 { color: #777; background: #fff; font-size: 14pt; font-weight: 700; }')).toEqual([])
+    expect(failing('h2 { color: #777; background: #fff; font-size: 14pt; }')).toHaveLength(1)
+    expect(contrastFindings('h1 { color: #999; background: #fff; font-size: 2rem; }')[0]!.message).toContain('under the 3:1 RGAA 3.2 asks of large text')
+  })
+
+  test(':root tokens resolve, a fallback stands in for a missing one, and what cannot be read is skipped', () => {
+    expect(failing(':root { --ink: #777; --paper: #fff; }\n.a { color: var(--ink); background: var(--paper); }')).toEqual(['[rgaa/contrast] ".a" sets #777777 on #ffffff, 4.47:1'])
+    expect(failing(':root { --base: #777; --ink: var(--base); }\n.a { color: var(--ink); background: #fff; }')).toHaveLength(1)
+    expect(failing('.a { color: var(--missing, #777); background: #fff; }')).toHaveLength(1)
+    expect(failing('.a { color: var(--ui-ink); background: #fff; }')).toEqual([])
+    expect(failing('.card { --ink: #777; }\n.a { color: var(--ink); background: #fff; }')).toEqual([])
+    expect(failing('.a { color: #777; background: url(/bg.png) #fff; }')).toEqual([])
+    expect(failing('.a { color: #777; background: linear-gradient(#fff, #eee); }')).toEqual([])
+    expect(failing('.a { color: #777; background: rgb(255 255 255 / 0.5); }')).toEqual([])
+    expect(failing('.a { color: #7778; background: #fff; }')).toEqual([])
+    expect(failing('.a { color: oklch(0.5 0 0); background: #fff; }')).toEqual([])
+    expect(failing('@keyframes pulse { from { color: #777; background: #fff; } }')).toEqual([])
+  })
+
+  test('the light and the dark scheme are each checked, by media query, data-theme or light-dark()', () => {
+    const tokens = ':root { --ink: #111; --paper: #fff; }\n'
+    expect(failing(`${tokens}@media (prefers-color-scheme: dark) { :root { --ink: #444; --paper: #000; } }\n.a { color: var(--ink); background: var(--paper); }`)).toEqual(['[rgaa/contrast] ".a" sets #444444 on #000000, 2.15:1 in the dark scheme'])
+    expect(failing(`${tokens}[data-theme="dark"] { --ink: #444; --paper: #000; }\n.a { color: var(--ink); background: var(--paper); }`)).toEqual(['[rgaa/contrast] ".a" sets #444444 on #000000, 2.15:1 in the dark scheme'])
+    expect(failing(`:root { --ink: light-dark(#777, #eee); }\n.a { color: var(--ink); background: light-dark(#fff, #000); }`)).toEqual(['[rgaa/contrast] ".a" sets #777777 on #ffffff, 4.47:1 in the light scheme'])
+    expect(failing('.dark .a { color: #444; background: #000; }')).toEqual(['[rgaa/contrast] ".dark .a" sets #444444 on #000000, 2.15:1'])
+    expect(failing(`${tokens}.dark { --ink: #444; --paper: #000; }\n.a { color: var(--ink); background: var(--paper); }`)).toEqual(['[rgaa/contrast] ".a" sets #444444 on #000000, 2.15:1 in the dark scheme'])
+    expect(failing('@media (prefers-color-scheme: dark) { .a { color: #eee; background: #000; } }\n@media (min-width: 40rem) { @layer app { .b { color: #777; background: #fff; } } }')).toEqual(['[rgaa/contrast] ".b" sets #777777 on #ffffff, 4.47:1'])
+  })
+
+  test('colours are read as hex, rgb(), hsl() and the basic names', () => {
+    expect(parseColor('#7a3667')).toEqual([122, 54, 103])
+    expect(parseColor('#abcf')).toEqual([170, 187, 204])
+    expect(parseColor('rgb(10, 20, 30)')).toEqual([10, 20, 30])
+    expect(parseColor('rgba(10, 20, 30, 1)')).toEqual([10, 20, 30])
+    expect(parseColor('rgb(100% 0% 50%)')).toEqual([255, 0, 128])
+    expect(parseColor('hsl(120 100% 25%)')).toEqual([0, 128, 0])
+    expect(parseColor('hsl(-120, 100%, 50%)')).toEqual([0, 0, 255])
+    expect(parseColor('Navy')).toEqual([0, 0, 128])
+    expect(parseColor('currentColor')).toBeUndefined()
+  })
+
+  test('prunelle check reports it at the rule\'s line, and an ignore silences it', async () => {
+    const dir = makeTemp('prunelle-contrast-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'prunelle.config.ts'), `export default { lang: 'fr', compliance: { legalNotice: false } }`)
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `import '../app.css'\nimport { Head } from 'prunelle'\nexport default function Home() { return <main><Head><title>Accueil</title></Head><p>home</p></main> }\n`)
+    writeFileSync(join(dir, 'src/app.css'), 'body { margin: 0; }\n\n  .muted { color: #777; background: #fff; }\n')
+    expect(await warningsBesidesTitle(dir)).toEqual([
+      'src/app.css:3:3: warning: [rgaa/contrast] ".muted" sets #777777 on #ffffff, 4.47:1, under the 4.5:1 RGAA 3.2 asks of text: darken one or lighten the other until they reach 4.5:1.',
+    ])
+    writeFileSync(join(dir, 'src/app.css'), 'body { margin: 0; }\n/* prunelle-ignore rgaa/contrast */\n.muted { color: #777; background: #fff; }\n')
+    expect(await warningsBesidesTitle(dir)).toEqual([])
+    writeFileSync(join(dir, 'src/app.css'), '.muted { color: #777; background: #fff; }\n')
+    writeFileSync(join(dir, 'prunelle.config.ts'), `export default { lang: 'fr', compliance: { legalNotice: false, ignore: ['rgaa/contrast'] } }`)
+    expect(await warningsBesidesTitle(dir)).toEqual([])
   })
 })

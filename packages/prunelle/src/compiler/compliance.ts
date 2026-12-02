@@ -4,6 +4,7 @@ import type { JSXElement, Node, Program } from 'oxc-parser'
 import type { ModuleAnalysis } from './analyze'
 import type { EcoJsxRule } from './compliance-eco'
 import type { RgaaJsxRule, RgaaScope } from './compliance-rgaa'
+import type { ContrastRule } from './compliance-contrast'
 import type { RgaaPageRule } from './compliance-rgaa-pages'
 import type { CompilerWarning } from './mistakes'
 import { existsSync, readFileSync } from 'node:fs'
@@ -27,6 +28,7 @@ import {
 } from './compliance-rgaa'
 import { STATEMENT_PLACEHOLDER } from '../a11y/declaration'
 import { checkEcoElement, ECO_JSX_RULES, largePublicFileWarnings } from './compliance-eco'
+import { contrastFindings } from './compliance-contrast'
 import { rendersNoText } from './compliance-empty'
 import { rgaaPageFindings } from './compliance-rgaa-pages'
 import { checkThirdPartyComponent, checkThirdPartyElement } from './compliance-third-party'
@@ -36,6 +38,7 @@ import { formatDiagnostic, formatLoc, getLineStarts, isComponentTag, jsxTagName,
 export type ComplianceRule =
   | RgaaJsxRule
   | RgaaPageRule
+  | ContrastRule
   | EcoJsxRule
   | 'rgesn/large-public-file'
   | 'rgesn/declaration'
@@ -85,6 +88,7 @@ const COMPLIANCE_RULES = new Set<ComplianceRule>([
   'rgaa/accessibility-statement',
   'rgaa/skip-link',
   'rgaa/page-title',
+  'rgaa/contrast',
   'security/csrf-off',
   'security/proxy-no-site',
   'security/html-sink',
@@ -540,6 +544,13 @@ export function pluginSetsLang(plugins: readonly { name: string }[]): boolean {
   return plugins.some(p => p.name === '@prunellejs/i18n')
 }
 
+function contrastWarnings(relFile: string, code: string): string[] {
+  const ignores = parsePrunelleIgnores(code)
+  return contrastFindings(code)
+    .filter(finding => !isIgnoredAt(ignores, 'rgaa/contrast', finding.offset))
+    .map(finding => formatDiagnostic(formatLoc(relFile, code, finding.offset), finding.message, 'warning'))
+}
+
 /** True when a plugin warns about a page with no title (`@prunellejs/seo`). */
 export function pluginChecksTitle(plugins: readonly { name: string }[]): boolean {
   return plugins.some(p => p.name === '@prunellejs/seo')
@@ -564,6 +575,8 @@ export function collectProjectComplianceWarnings(input: ProjectComplianceInput):
   for (const cssFile of [...srcFiles.filter(file => file.endsWith('.css')), ...publicCss]) {
     const code = readFileSync(cssFile, 'utf8')
     warnings.push(...checkCssCompliance(relPosix(root, cssFile), code, compliance, site))
+    if (!isRuleIgnored('rgaa/contrast', compliance))
+      warnings.push(...contrastWarnings(relPosix(root, cssFile), code))
   }
 
   const pagePaths: string[] = []
