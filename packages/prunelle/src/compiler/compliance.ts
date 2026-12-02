@@ -99,14 +99,15 @@ const PERSONAL_DATA_TYPES = new Set(['email', 'tel'])
 const PERSONAL_DATA_NAMES = new Set(['email', 'phone', 'tel'])
 const ACCESSIBILITY_PATHS = new Set(['/accessibilite', '/accessibility', '/declaration-accessibilite', '/accessibility-statement'])
 const ECO_DECLARATION_PATHS = new Set(['/ecoconception', '/declaration-ecoconception', '/eco-design'])
-// The marker the `prunelle new` legal and privacy notices put in front of every detail the publisher must supply.
-const TEMPLATE_PLACEHOLDER = '[to fill in'
+// The markers in front of every detail the publisher must supply: `[to fill in` in the `prunelle new` notices, `[à compléter` in the pages `prunelle a11y`, `prunelle eco` and `prunelle rgpd` draft.
+const TEMPLATE_PLACEHOLDER = /\[to fill in/g
+const DRAFT_PLACEHOLDER = new RegExp(STATEMENT_PLACEHOLDER.replace('[', '\\['), 'g')
 
-interface NoticeDetails { rule: ComplianceRule, page: string, law: string, marker: string }
+interface NoticeDetails { rule: ComplianceRule, page: string, law: string, marker: RegExp }
 const LEGAL_NOTICE_DETAILS: NoticeDetails = { rule: 'lcen/legal-notice', page: 'legal notice', law: 'French law (LCEN art. 1-1) requires the publisher\'s identity, address and phone, the publication director and the host\'s name, address and phone', marker: TEMPLATE_PLACEHOLDER }
-const PRIVACY_NOTICE_DETAILS: NoticeDetails = { rule: 'rgpd/privacy-notice', page: 'privacy notice', law: 'the RGPD (art. 13) requires the controller\'s identity and contact, the purposes and legal basis, the retention periods, the recipients and the rights of the people concerned', marker: TEMPLATE_PLACEHOLDER }
-const ECO_DECLARATION_DETAILS: NoticeDetails = { rule: 'rgesn/declaration', page: 'eco-design declaration', law: 'the RGESN 2024 asks it to name the service, the evaluating entity and a contact, the minimum hardware profile and the planned actions, and to justify each criterion', marker: STATEMENT_PLACEHOLDER }
-const STATEMENT_DETAILS: NoticeDetails = { rule: 'rgaa/accessibility-statement', page: 'accessibility statement', law: 'the RGAA requires it to name the publisher, the site it covers and the pages audited, and to give a contact for accessibility feedback', marker: STATEMENT_PLACEHOLDER }
+const PRIVACY_NOTICE_DETAILS: NoticeDetails = { rule: 'rgpd/privacy-notice', page: 'privacy notice', law: 'the RGPD (art. 13) requires the controller\'s identity and contact, the purposes and legal basis, the retention periods, the recipients and the rights of the people concerned', marker: new RegExp(`${TEMPLATE_PLACEHOLDER.source}|${DRAFT_PLACEHOLDER.source}`, 'g') }
+const ECO_DECLARATION_DETAILS: NoticeDetails = { rule: 'rgesn/declaration', page: 'eco-design declaration', law: 'the RGESN 2024 asks it to name the service, the evaluating entity and a contact, the minimum hardware profile and the planned actions, and to justify each criterion', marker: DRAFT_PLACEHOLDER }
+const STATEMENT_DETAILS: NoticeDetails = { rule: 'rgaa/accessibility-statement', page: 'accessibility statement', law: 'the RGAA requires it to name the publisher, the site it covers and the pages audited, and to give a contact for accessibility feedback', marker: DRAFT_PLACEHOLDER }
 const LOCALE_PREFIX_RE = /^\/(?:[a-z]{2}(?:-[a-z]{2})?|:[a-z_]\w*(?:=[^/]+)?\??|\[\[?[^\]]+\]\]?)(\/.+)$/i
 
 const LINE_IGNORE_RE = /(?:^|[\s{;(,])\/\/\s*prunelle-ignore(-file)?[ \t]+([^\r\n]+)/g
@@ -581,7 +582,7 @@ export function collectProjectComplianceWarnings(input: ProjectComplianceInput):
   return warnings
 }
 
-function isPersonalDataInput(el: JSXElement): boolean {
+export function isPersonalDataInput(el: JSXElement): boolean {
   if (jsxTagName(el.openingElement.name) !== 'input')
     return false
   const attrs = el.openingElement.attributes
@@ -639,19 +640,15 @@ function legalNoticeWarnings(relFile: string, code: string, analysis: ModuleAnal
 
 // One warning for the first unfilled detail outside comments and ignores: the publisher fills them all in one pass.
 function placeholderWarnings(relFile: string, code: string, notice: NoticeDetails): string[] {
-  if (!code.includes(notice.marker))
-    return []
-  const ignores = parsePrunelleIgnores(code)
-  if (ignores.fileRules.has(notice.rule))
-    return []
-  const comments = parseSync(relFile, code, { lang: relFile.endsWith('.tsx') ? 'tsx' : 'ts' }).comments
-  const inComment = (offset: number): boolean => comments.some(c => offset >= c.start && offset < c.end)
-  for (let from = 0; ;) {
-    const offset = code.indexOf(notice.marker, from)
-    if (offset === -1)
+  let ignores: ReturnType<typeof parsePrunelleIgnores> | undefined
+  let comments: { start: number, end: number }[] | undefined
+  for (const { index: offset, 0: marker } of code.matchAll(notice.marker)) {
+    ignores ??= parsePrunelleIgnores(code)
+    if (ignores.fileRules.has(notice.rule))
       return []
-    if (!inComment(offset) && !isIgnoredAt(ignores, notice.rule, offset))
-      return [formatDiagnostic(formatLoc(relFile, code, offset), `[${notice.rule}] The ${notice.page} still holds "${notice.marker} ...]" placeholders: ${notice.law}; replace every placeholder in ${relFile}.`, 'warning')]
-    from = offset + notice.marker.length
+    comments ??= parseSync(relFile, code, { lang: relFile.endsWith('.tsx') ? 'tsx' : 'ts' }).comments
+    if (!comments.some(c => offset >= c.start && offset < c.end) && !isIgnoredAt(ignores, notice.rule, offset))
+      return [formatDiagnostic(formatLoc(relFile, code, offset), `[${notice.rule}] The ${notice.page} still holds "${marker} ...]" placeholders: ${notice.law}; replace every placeholder in ${relFile}.`, 'warning')]
   }
+  return []
 }

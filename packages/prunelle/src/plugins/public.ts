@@ -12,4 +12,4 @@ export { CMS_INLINE_ENABLED_SERVICE, CONTENT_COLLECTIONS_SERVICE, CONTENT_IMAGE_
 export type { AccessedContentEntry, ActiveI18nConfig, ContentCollectionDescriptor, ContentCollectionEntrySummary, ContentCollectionsService, ContentImageResolver, ContentImageResult, JobsEnqueueOptions, JobsQueueOptions, JobsService, ServiceKey, WebManifestIcon, WebManifestInfo } from './services'
 export type { ComplianceConfig, ComplianceRule } from '../compiler/compliance'
 export type { ConsentConfig } from '../server/consent'
-export type { BudgetConfig, BuildPluginContext, BuildPluginTarget, CheckPluginContext, CookieDeclaration, DocumentHeadContext, FinalizeBuildContext, PrunelleConfig, PrunellePlugin, MiddlewareOptions, PluginRouteOptions, RequiresPluginContext, ServerErrorInfo, ServerPluginAPI, ServerRuntimeConfig } from './types'
+export type { BudgetConfig, BuildPluginContext, BuildPluginTarget, CheckPluginContext, CookieDeclaration, DocumentHeadContext, FinalizeBuildContext, ProcessingDeclaration, PrunelleConfig, PrunellePlugin, MiddlewareOptions, PluginRouteOptions, RequiresPluginContext, ServerErrorInfo, ServerPluginAPI, ServerRuntimeConfig } from './types'

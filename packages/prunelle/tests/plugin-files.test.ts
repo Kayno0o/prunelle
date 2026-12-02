@@ -1,4 +1,5 @@
 import type { FileStore, S3ClientLike, S3FileLike, S3ListResultLike } from '../../plugin-files/src/index'
+import type { ProcessingDeclaration } from '../src/plugins/types'
 import { afterAll, describe, expect, it } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -782,4 +783,15 @@ describe('@prunellejs/files key limits, collision parity & .tmp- keys (#185)', (
       expect(await files.get('users/42/.tmp-x')).toBeUndefined()
     })
   }
+})
+
+describe('#332 files declares what it keeps for prunelle rgpd --draft', () => {
+  it('names an S3 store among the recipients, and says which files are private by default', () => {
+    const local = createFiles({}).processing as ProcessingDeclaration[]
+    expect(local[0]!.recipients).toEqual([])
+    expect(local[0]!.security![0]).toBe('fichiers privés par défaut, servis par des liens signés (HMAC-SHA256) qui expirent')
+    const s3 = createFiles({ store: { ...memoryFiles(), kind: 's3' }, defaultPublic: true }).processing as ProcessingDeclaration[]
+    expect(s3[0]!.recipients).toEqual(['le service de stockage compatible S3 qui garde les fichiers'])
+    expect(s3[0]!.security![0]).toBe('fichiers publics par défaut, les fichiers privés servis par des liens signés (HMAC-SHA256) qui expirent')
+  })
 })

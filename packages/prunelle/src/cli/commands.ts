@@ -214,6 +214,25 @@ function ecoCommand(cwd: string): Commands[string] {
   }
 }
 
+function rgpdCommand(cwd: string): Commands[string] {
+  return {
+    summary: 'list the personal data the app processes, and draft the privacy notice and the record of processing',
+    run: async (args) => {
+      const { values, positionals: [dir] } = parse(args, 'prunelle rgpd [options] [dir]: lists the personal data the plugins declare and the app\'s forms collect, and drafts the RGPD privacy notice and record of processing from it', {
+        draft: { type: 'string', optional: { bare: '' }, description: 'write the privacy notice page (default: src/routes/confidentialite.tsx) and registre-des-traitements.md' },
+        force: { type: 'boolean', description: 'overwrite files --draft finds already there' },
+        org: { type: 'string', description: 'the controller\'s name, written into --draft' },
+        contact: { type: 'string', description: 'the contact email for personal data, written into --draft' },
+        root: ROOT,
+      }, { positionals: ['[dir]'], exits: [OK, [1, 'the config failed to load, or a file --draft would write exists without --force'], USAGE_EXIT] })
+      const { formatRgpdResult, runRgpd } = await import('../rgpd/index')
+      const result = await failing('rgpd', () => runRgpd({ root: rootOf(cwd, values.root, dir), draft: values.draft, force: values.force === true, organization: values.org, contactEmail: values.contact }))
+      console.log(formatRgpdResult(result))
+      return 0
+    },
+  }
+}
+
 const SERVE_EXITS: ExitRow[] = [[0, 'the server started'], [1, 'the config or the server failed to load'], USAGE_EXIT]
 
 function startCommand(cwd: string): Commands[string] {
@@ -345,6 +364,7 @@ export function builtinCommands(cwd: string): Commands {
     dev: devCommand(cwd),
     build: buildCommand(cwd),
     eco: ecoCommand(cwd),
+    rgpd: rgpdCommand(cwd),
     start: startCommand(cwd),
     upgrade: upgradeCommand(cwd),
   }

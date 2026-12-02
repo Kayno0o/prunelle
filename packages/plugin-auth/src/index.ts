@@ -26,6 +26,7 @@ import type { TotpOptions } from './totp'
 import { definePlugin } from 'prunelle/config'
 import { isHttpsRequest, nodeEnv } from 'prunelle/server'
 import { authCookieList } from './cookie-list'
+import { authProcessingList } from './processing-list'
 import { hashPassword, randomToken } from './crypto'
 import { createPruneTimers } from './prune-timer'
 import { authLimits, createAuthLimiters, createAuthRouteRegistrar, isValidEmail, linkOrigin } from './http'
@@ -304,6 +305,17 @@ function unverifiedPruneOptions(ttlSeconds: number | false | undefined, requireE
   return () => ({ unverifiedCreatedBefore: Date.now() - ttlMs })
 }
 
+// What `<CookieTable>` and `prunelle rgpd --draft` say auth sets and stores.
+function authDeclarations(options: Parameters<typeof sessionConfig>[0] & Pick<AuthOptions, 'site' | 'unverifiedTtlSeconds' | 'storeOAuthProfile'>, scope: { cookieName: string, basePath: string, providers: string[], sendsMail: boolean, requireEmailVerification: boolean }): Pick<PrunellePlugin, 'cookies' | 'processing'> {
+  const session = sessionConfig(options)
+  const sessionTtlSeconds = session.sessionTtlMs / 1000
+  const unverifiedTtlSeconds = scope.requireEmailVerification && options.unverifiedTtlSeconds !== false ? options.unverifiedTtlSeconds ?? DEFAULT_UNVERIFIED_TTL_SECONDS : undefined
+  return {
+    cookies: app => authCookieList({ cookieName: scope.cookieName, sessionTtlSeconds, hasOAuth: scope.providers.length > 0, https: (options.site ?? app.site)?.startsWith('https:') === true }),
+    processing: authProcessingList({ ...scope, sessionTtlSeconds, absoluteTtlSeconds: session.absoluteTtlMs === undefined ? undefined : session.absoluteTtlMs / 1000, unverifiedTtlSeconds, storeIp: session.storeIp, storeUserAgent: session.storeUserAgent, storeOAuthProfile: options.storeOAuthProfile === true }),
+  }
+}
+
 const STORE_IN_MEMORY = '`store` keeps accounts and sessions in memory, so a restart signs everyone out and loses every account: pass `store: sqliteAuthStore(\'data/auth.db\')` from `@prunellejs/auth/sqlite`, or your own `AuthStore`.'
 
 // The store methods that make a check and its write one step; without one, prunelle reads then writes under an in-process lock.
@@ -566,7 +578,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
     providesLocals: ['user', 'session', 'org', 'orgMembership'],
     requires: () => [isKeptInMemory(store) ? STORE_IN_MEMORY : undefined, requireEmailVerification && deliverMail === undefined ? NO_MAILER : undefined, secretProblem(configuredSecret(options.secret))].filter(line => line !== undefined),
     check: ctx => warnIfStoreNotAtomic(store, ctx.warn),
-    cookies: app => authCookieList({ cookieName, sessionTtlSeconds: sessionConfig(options).sessionTtlMs / 1000, hasOAuth: providers.size > 0, https: (options.site ?? app.site)?.startsWith('https:') === true }),
+    ...authDeclarations(options, { cookieName, basePath, providers: [...providers.keys()], sendsMail: deliverMail !== undefined, requireEmailVerification }),
     server(api) {
       if (options.trustProxy === undefined)
         trustProxy = api.trustProxy

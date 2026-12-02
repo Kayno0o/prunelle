@@ -61,5 +61,5 @@ export default async function Home() {
 ```
 
 <Callout title="Built for coding agents" tone="tip">
-The entire Prunelle API is one file, [`/llms.txt`](/llms.txt) (250 lines, 60 KB, shipped at `node_modules/prunelle/llms.txt`). Every scaffolded app includes `AGENTS.md`, `.mcp.json` for the built-in `prunelle mcp` dev server, `prunelle docs <words>` to search installed `llms.txt` files, and `prunelle render <url>` for zero-port response checks.
+The entire Prunelle API is one file, [`/llms.txt`](/llms.txt) (252 lines, 61 KB, shipped at `node_modules/prunelle/llms.txt`). Every scaffolded app includes `AGENTS.md`, `.mcp.json` for the built-in `prunelle mcp` dev server, `prunelle docs <words>` to search installed `llms.txt` files, and `prunelle render <url>` for zero-port response checks.
 </Callout>

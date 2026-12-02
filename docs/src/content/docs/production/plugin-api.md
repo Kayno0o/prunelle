@@ -60,6 +60,10 @@ export function myPlugin() {
     // The cookies the plugin sets, listed by <CookieTable> (no maxAge: a session cookie); a function gets the app's `site`
     cookies: [{ name: 'my_pref', purpose: { en: 'Keeps the chosen layout.', fr: 'Garde la mise en page choisie.' }, category: 'essential', maxAge: 31536000 }],
 
+    // The personal data the plugin processes, in French, written by `prunelle rgpd --draft` into the privacy notice and the record of processing;
+    // a field left out becomes [à compléter : ...], and a form posting under a `formActions` path is not listed again as the app's own
+    processing: [{ name: 'Lettre d\'information', purpose: 'Envoyer la lettre aux abonnés.', people: 'les abonnés', data: ['adresse e-mail'], legalBasis: 'Consentement (RGPD art. 6.1.a).', retention: 'Jusqu\'au désabonnement.', formActions: ['/newsletter/'] }],
+
     // Native Bun.build plugins per target ('client' | 'server' | 'compile')
     bunPlugins: ({ root, assetPrefix, minify, target, lang }) => [],
 

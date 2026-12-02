@@ -196,6 +196,28 @@ export interface CookieDeclaration {
   maxAge?: number | undefined
 }
 
+/** Personal data a plugin processes, which `prunelle rgpd --draft` writes into the privacy notice and the record of processing; in French, as both are. */
+export interface ProcessingDeclaration {
+  /** Such as `'Comptes et connexion'`. */
+  name: string
+  /** What the data is used for (finalité). */
+  purpose: string
+  /** Whose data it is, such as `'les personnes inscrites'`. */
+  people: string
+  /** One item per kind of data, such as `['adresse e-mail', 'empreinte du mot de passe']`. */
+  data: readonly string[]
+  /** The RGPD art. 6 basis, when the plugin can tell; left out, the publisher writes it. */
+  legalBasis?: string | undefined
+  /** How long the data is kept. */
+  retention?: string | undefined
+  /** Who else receives it, such as the mail provider. */
+  recipients?: readonly string[] | undefined
+  /** What protects it, for the record of processing. */
+  security?: readonly string[] | undefined
+  /** Paths whose forms feed this processing, such as `'/auth/'`: a form posting under one is not listed again as the app's own. */
+  formActions?: readonly string[] | undefined
+}
+
 export interface PrunellePlugin {
   name: string
   /** Execution phase: `'pre'` runs before normal plugins, `'post'` runs after them. */
@@ -232,6 +254,8 @@ export interface PrunellePlugin {
   inlineScripts?: readonly string[] | undefined
   /** The cookies the plugin sets, for `<CookieTable>`; a function gets the app's `site`, for a name that depends on https. */
   cookies?: readonly CookieDeclaration[] | ((app: { site: string | undefined }) => readonly CookieDeclaration[]) | undefined
+  /** The personal data the plugin processes, for the privacy notice and the record of processing `prunelle rgpd --draft` writes. */
+  processing?: readonly ProcessingDeclaration[] | ((app: { site: string | undefined }) => readonly ProcessingDeclaration[]) | undefined
   /** Client module bundled on its own and loaded only on routes whose tree renders a `<Region>`; every other page stays free of it. */
   regionClientEntry?: string | undefined
   /**

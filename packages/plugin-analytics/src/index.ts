@@ -12,6 +12,7 @@ import type {
 import { definePlugin } from 'prunelle/config'
 import { escAttr, safeRedirect } from 'prunelle/server'
 import { isOwnHost, resolveConsentCategory } from './consent'
+import { analyticsProcessingList } from './processing-list'
 import {
   buildViewBeaconScript,
   scriptCspHash,
@@ -420,6 +421,7 @@ export function analytics(options: AnalyticsOptions): PrunellePlugin {
 
   return definePlugin({
     name: '@prunellejs/analytics',
+    processing: app => analyticsProcessingList({ host: options.provider.host, consentCategory: resolveConsentCategory(options, app.site), sendIp: cfg.sendIp, webVitals: webVitals !== undefined, includeQueryParams: options.includeQueryParams ?? [] }),
     cookies: cfg.optOutEndpoint === false ? [] : [{ name: OPT_OUT_COOKIE, purpose: { en: 'Remembers that you asked not to be counted in the audience measurement.', fr: 'Retient que vous avez demandé à ne pas être compté dans la mesure d\'audience.' }, category: 'essential', maxAge: OPT_OUT_MAX_AGE_S }],
 
     requires(ctx) {

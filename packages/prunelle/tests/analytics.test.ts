@@ -1448,3 +1448,21 @@ test('analytics declares its opt-out cookie for <CookieTable>, and none when the
   expect(analytics({ provider, secret: 'test-secret-cookies' }).cookies).toEqual([{ name: 'pru_no_count', purpose: { en: 'Remembers that you asked not to be counted in the audience measurement.', fr: 'Retient que vous avez demandé à ne pas être compté dans la mesure d\'audience.' }, category: 'essential', maxAge: 31536000 }])
   expect(analytics({ provider, secret: 'test-secret-cookies', optOutEndpoint: false }).cookies).toEqual([])
 })
+
+test('analytics declares what it sends for prunelle rgpd --draft, with consent as the basis when counting waits for it (#332)', () => {
+  const declared = (options: Parameters<typeof analytics>[0], site?: string) => {
+    const processing = analytics(options).processing
+    return (typeof processing === 'function' ? processing({ site }) : processing)![0]!
+  }
+  const hosted = declared({ provider: plausible({ domain: 'exemple.fr' }), secret: 'test-secret-rgpd', sendIp: true, webVitals: true, includeQueryParams: ['ref', 'q'] })
+  expect(hosted.data).toEqual(['adresse de la page vue, avec ses seuls paramètres ref, q, et de la page de provenance', 'navigateur, réduit à sa version principale, et langue', 'identifiant de visite calculé sans cookie à partir de l\'adresse IP et du navigateur, renouvelé chaque jour', 'adresse IP', 'mesures de la vitesse d\'affichage des pages'])
+  expect(hosted.legalBasis).toBe('Consentement (RGPD art. 6.1.a), demandé dans la catégorie « analytics » du bandeau cookies.')
+  expect(hosted.recipients).toEqual(['le service de mesure d\'audience, plausible.io'])
+
+  // umami asks for consent unless its host is the site's own, which only the site tells.
+  const own = { provider: umami({ websiteId: 'w', host: 'https://stats.exemple.fr' }), secret: 'test-secret-rgpd' }
+  expect(declared(own, 'https://exemple.fr').data).toEqual(['adresse de la page vue, sans ses paramètres, et de la page de provenance', 'navigateur, réduit à sa version principale, et langue', 'identifiant de visite calculé sans cookie à partir de l\'adresse IP et du navigateur, renouvelé chaque jour'])
+  expect(declared(own, 'https://exemple.fr').legalBasis).toBeUndefined()
+  expect(declared(own, 'https://autre.fr').legalBasis).toStartWith('Consentement')
+  expect(declared({ provider: custom({ sendPageview: async () => {} }), secret: 'test-secret-rgpd' }).recipients).toEqual([])
+})

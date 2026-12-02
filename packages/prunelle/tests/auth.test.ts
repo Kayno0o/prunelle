@@ -4,7 +4,7 @@ import { Database } from 'bun:sqlite'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createAuth, memoryAuthStore, oauthProvider, safeRedirect } from '../../plugin-auth/src/index'
+import { createAuth, github, memoryAuthStore, oauthProvider, safeRedirect } from '../../plugin-auth/src/index'
 import { createAppContext, runWithAppContext } from '../src/plugins/context'
 import { sqliteAuthStore } from '../../plugin-auth/src/sqlite'
 import { createMailer } from '../../plugin-mail/src/index'
@@ -840,4 +840,29 @@ test('auth declares its cookies for <CookieTable>: the __Host- session name over
   }
   expect(declared('https://example.com', true)).toEqual(['__Host-pru_session essential 3600', 'pru_session_2fa essential 300', 'pru_session_webauthn essential 300', 'pru_session_oauth essential 600'])
   expect(declared(undefined, false)).toEqual(['pru_session essential 3600', 'pru_session_2fa essential 300', 'pru_session_webauthn essential 300'])
+})
+
+test('auth declares what it stores for prunelle rgpd --draft, following its options (#332)', () => {
+  const declared = (options: Omit<Parameters<typeof createAuth>[0], 'secret'>) => {
+    const auth = createAuth({ secret: 'test-auth-secret-32-chars-minimum', ...options })
+    auth.dispose()
+    const processing = typeof auth.processing === 'function' ? auth.processing({ site: undefined }) : auth.processing
+    return processing![0]!
+  }
+  const defaults = declared({})
+  expect(defaults.data).toEqual(['adresse e-mail', 'empreinte du mot de passe, jamais le mot de passe lui-même', 'pour chaque session, le nom du navigateur', 'pour chaque session, l\'adresse IP sans sa dernière partie', 'si vous les activez, le secret de la double authentification et les clés publiques de vos clés d\'accès'])
+  // Intl writes "30 jours" with a no-break space, as French typography asks.
+  expect(defaults.retention).toBe('Une session prend fin 30 jours après votre dernière visite, et au plus tard 90 jours après la connexion, ou quand vous vous déconnectez. Un compte dont l\'adresse n\'est pas confirmée sous 7 jours est supprimé. Le compte est gardé jusqu\'à ce que vous le supprimiez.')
+  expect(defaults.recipients).toEqual([])
+  expect(defaults.formActions).toEqual(['/auth/'])
+
+  const chosen = declared({ storeIp: true, storeUserAgent: false, storeOAuthProfile: true, absoluteTtlSeconds: false, sessionTtlSeconds: 3600, basePath: '/compte', providers: [github({ clientId: 'c', clientSecret: 's' })], sendMail: () => {} })
+  expect(chosen.data).toEqual(['adresse e-mail', 'empreinte du mot de passe, jamais le mot de passe lui-même', 'l\'identifiant de votre compte GitHub', 'le nom et la photo de profil de ce compte', 'pour chaque session, l\'adresse IP', 'si vous les activez, le secret de la double authentification et les clés publiques de vos clés d\'accès'])
+  expect(chosen.recipients).toEqual(['GitHub, si vous vous connectez par ce service', 'le service d\'envoi d\'e-mails, pour les liens de confirmation et de connexion'])
+  expect(chosen.formActions).toEqual(['/compte/'])
+  expect(declared({ storeIp: false, providers: [github({ clientId: 'c', clientSecret: 's' })] }).data).toEqual(['adresse e-mail', 'empreinte du mot de passe, jamais le mot de passe lui-même', 'l\'identifiant de votre compte GitHub', 'pour chaque session, le nom du navigateur', 'si vous les activez, le secret de la double authentification et les clés publiques de vos clés d\'accès'])
+
+  expect(declared({ absoluteTtlSeconds: false, sessionTtlSeconds: 3600, sendMail: () => {} }).retention).toBe('Une session prend fin 1 heure après votre dernière visite, ou quand vous vous déconnectez. Un compte dont l\'adresse n\'est pas confirmée sous 7 jours est supprimé. Le compte est gardé jusqu\'à ce que vous le supprimiez.')
+  expect(declared({ requireEmailVerification: false }).retention).not.toContain('confirmée')
+  expect(declared({ unverifiedTtlSeconds: false, sendMail: () => {} }).retention).not.toContain('confirmée')
 })

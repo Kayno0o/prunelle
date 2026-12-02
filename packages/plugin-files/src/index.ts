@@ -8,6 +8,7 @@ import { definePlugin } from 'prunelle/config'
 import { nodeEnv } from 'prunelle/server'
 import { encodeKeySegments, formatAttachmentDisposition, normalizeBasePath, normalizeFileKey, normalizeFilePrefix, parseTtlSeconds, sanitizeFilenameStem, signFileUrl, verifyFileSignature } from './keys'
 import { DEFAULT_ALLOWED_MIMES, extensionForMime, mimeMatchesAllowlist, sniffMime } from './sniff'
+import { filesProcessingList } from './processing-list'
 import { memoryFiles } from './stores'
 import { FilesError } from './types'
 
@@ -313,6 +314,7 @@ export function createFiles(options: FilesOptions = {}): Files {
 
   const plugin = definePlugin({
     name: '@prunellejs/files',
+    processing: filesProcessingList({ storeKind: store.kind, defaultPublic }),
     requires() {
       const unmet: string[] = []
       if (store.kind === 'memory' && !allowMemoryInProd) {

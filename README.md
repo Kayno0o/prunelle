@@ -93,6 +93,9 @@ Every page fades into the next with a cross-document view transition (off under 
 ### Cookie policy, `0 KB` JS
 `<CookieTable />` lists every cookie the site sets, with its purpose, consent category and lifetime, as the CNIL asks a cookie policy to: prunelle's own, each plugin's, and the app's, read at build time from `ctx.cookies.set(name, value, { category, purpose, maxAge })`. `prunelle check` reports a call whose purpose or lifetime it cannot read.
 
+### Privacy notice and record of processing
+`prunelle rgpd --draft` writes the French privacy notice and the RGPD art. 30 record from what each plugin declares it processes and from the app's forms that collect an email or a phone number. Every detail nobody declared is left as `[à compléter : ...]`, and `prunelle check` reports the notice until none is left.
+
 ---
 
 ## Modular Ecosystem (`PrunellePlugin`)
@@ -146,6 +149,7 @@ prunelle dev [--port 3000] [--host [addr]]  # Fast rebuild + live reload + Alt-c
 prunelle build [--analyze] [--max-js 40kb]  # Production build; per-route islands, EcoIndex (a static estimate), fonts & first-load report; fails past --max-js or budget in prunelle.config.ts
 prunelle build --static                     # Pure static HTML export (or --auto-prerender for cacheable pages)
 prunelle eco --declaration                  # RGESN criteria prunelle can judge, and a draft eco-design declaration page
+prunelle rgpd --draft                       # Personal data the app processes, and a draft privacy notice and record of processing
 prunelle build --compile [out]              # Single standalone executable
 prunelle start [--port 3000] [--host [addr]] # Serve the built app or static export, reloading each new build
 prunelle upgrade [--no-install]             # Move an app written for kay v2 onto prunelle

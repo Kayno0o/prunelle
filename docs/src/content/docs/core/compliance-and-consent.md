@@ -47,7 +47,7 @@ Every rule reports the exact `file:line:col` and how to fix it:
 | `rgpd/cookie-category` | `consent` is configured and `ctx.cookies.set(name, value)` or `cookies.set(name, value, { ... })` has no `category`, so the cookie counts as essential and is set before the visitor chose. Options held in a variable or spread are not read, so they are not reported. |
 | `rgpd/cookie-purpose` | `cookies.set(name, value, { ... })` whose name, `purpose`, `category` or lifetime prunelle cannot read from the source (a variable, a call, a spread), so `<CookieTable>` shows `[to fill in: ...]` in its place. Two calls for the same name count as one, each filling what the other leaves out. |
 | `lcen/legal-notice` | Page app missing a legal notice route (`/mentions-legales`, `/legal`, `/legal-notice`, `/imprint`, `/impressum`, localized variants like `/fr/mentions-legales` or `/[lang]/mentions-legales`, or custom `compliance.legalNotice`), a legal notice route that renders no text (JSX with no text, no `{...}` expression and no component), or one that still holds a `[to fill in` placeholder from the `prunelle new` template. Skipped for API-only apps. |
-| `rgpd/privacy-notice` | A `.tsx` file in `src/` has an `<input>` collecting an email or a phone number (`type="email"`, `type="tel"`, or `name="email"`, `"phone"` or `"tel"`, read from the parsed JSX, so a commented-out input does not count) and the app has no privacy notice route (`/privacy`, `/privacy-policy`, `/confidentialite`, `/politique-de-confidentialite`, `/donnees-personnelles`, `/datenschutz`, their localized variants, or custom `compliance.privacyNotice`), or a privacy notice route still holds a `[to fill in` placeholder outside a comment. `prunelle-ignore` works on both, and on the notice placeholders of the other `lcen`, `rgaa` and `rgesn` pages. The `app` template ships `/privacy`, written for what `@prunellejs/auth` stores, and links it under its sign-up form. |
+| `rgpd/privacy-notice` | A `.tsx` file in `src/` has an `<input>` collecting an email or a phone number (`type="email"`, `type="tel"`, or `name="email"`, `"phone"` or `"tel"`, read from the parsed JSX, so a commented-out input does not count) and the app has no privacy notice route (`/privacy`, `/privacy-policy`, `/confidentialite`, `/politique-de-confidentialite`, `/donnees-personnelles`, `/datenschutz`, their localized variants, or custom `compliance.privacyNotice`), or a privacy notice route still holds a `[to fill in` placeholder, or a `[à compléter` one from `prunelle rgpd --draft`, outside a comment. `prunelle-ignore` works on both, and on the notice placeholders of the other `lcen`, `rgaa` and `rgesn` pages. The `app` template ships `/privacy`, written for what `@prunellejs/auth` stores, and links it under its sign-up form. |
 | `rgaa/accessibility-statement` | When `compliance: { publicBody: true }` is set, missing an accessibility statement route (`/accessibilite`, `/accessibility`, `/declaration-accessibilite`, or `/accessibility-statement`). On any site, a statement route still holding `[à compléter : ...]` from `prunelle a11y --draft`. |
 
 <Callout title="Runtime RGAA audit" tone="tip">
@@ -170,5 +170,26 @@ ctx.cookies.set('theme', 'dark', { category: 'essential', purpose: 'Keeps the ch
 ```
 
 A cookie with no `maxAge` and no `expires` is listed as lasting the browser session. A name, purpose, category or `maxAge` held in a variable cannot be read, so its cell shows `[to fill in: purpose]` (`[à compléter : finalité]` in French) and `prunelle check` reports the call as `rgpd/cookie-purpose`. A plugin lists its own cookies in its `cookies` field ([plugin API](/docs/production/plugin-api)). Pass `caption` to change the table's caption.
+
+## Drafting the privacy notice
+
+The RGPD asks a site to tell people, when it collects their data, what it does with it (art. 13), and asks the controller to keep a record of each processing (art. 30). `prunelle rgpd` lists what prunelle can see of both:
+
+```sh
+prunelle rgpd                                          # List the processing found
+prunelle rgpd --draft --org "Acme" --contact dpo@acme.fr  # Write the notice and the record
+```
+
+The list comes from two places:
+
+- Each plugin's `processing`. `@prunellejs/auth` declares accounts and sessions, following `storeIp`, `storeUserAgent` and its lifetimes. `@prunellejs/analytics` declares what it sends the provider, with consent as the legal basis when counting waits for it. `@prunellejs/files` declares the files it keeps.
+- Each `.tsx` file with a form holding an email or phone `<input>`, listed with every named field of the form. A form posting under a plugin's path, such as the sign-in form posting to `/auth/signin`, belongs to that plugin and is not listed twice.
+
+`--draft` writes two files, both in French:
+
+- `src/routes/confidentialite.tsx`, the privacy notice. It is prerendered and holds each processing with its purpose, data, people, legal basis, retention and recipients, then `<CookieTable />`, the rights and the CNIL complaint.
+- `registre-des-traitements.md`, the record of processing, at the app root. It is for the controller and the CNIL, so it stays out of the site and is versioned beside the code.
+
+Whatever nobody declared, such as the legal basis of a contact form or the host's name, is left as `[à compléter : ...]`. `prunelle check` reports the notice until none is left (`rgpd/privacy-notice`). `--draft` writes neither file when one already exists, unless you pass `--force`.
 
 For eco-design budgets and GreenIT EcoIndex scoring, see [Eco-design & RGESN](/docs/production/eco-design).
