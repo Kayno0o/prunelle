@@ -136,6 +136,35 @@ export interface MiddlewareOptions {
   scope?: 'all' | 'rendered' | 'dynamic' | string | undefined
 }
 
+/** What an action or an API route takes: no schema, a schema with its JSON Schema, or a schema whose library gives none (`vendor` names it). */
+export type SurfaceInput =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'json', readonly schema: Readonly<Record<string, unknown>> }
+  | { readonly kind: 'unsupported', readonly vendor: string }
+
+/** A server action as an outside client calls it: `POST url`. */
+export interface SurfaceAction {
+  /** The export's name. */
+  readonly name: string
+  readonly url: string
+  readonly input: SurfaceInput
+  /** The calls one client may make, when the action limits them. */
+  readonly rateLimited: boolean
+}
+
+/** An API route (a route with method exports and no page): `input` is its `export const schema`, the body of a method that takes one and the query of `GET`. */
+export interface SurfaceRoute {
+  /** Such as `/api/users/:id`. */
+  readonly path: string
+  readonly methods: readonly string[]
+  readonly input: SurfaceInput
+}
+
+export interface AppSurface {
+  readonly actions: readonly SurfaceAction[]
+  readonly routes: readonly SurfaceRoute[]
+}
+
 export interface ServerPluginAPI {
   readonly root: string
   readonly outDir: string
@@ -167,6 +196,8 @@ export interface ServerPluginAPI {
   healthCheck(name: string, fn: HealthCheckFn): void
   /** Register a shutdown cleanup callback run when `app.dispose()` is called (dev reloads, tests, graceful exit). */
   onShutdown(fn: () => void | Promise<void>): void
+  /** The app's server actions and API routes with the JSON Schema of their input, for a plugin that describes them to outside clients. Read it when a request needs it: a dev server reloads the modules. */
+  surface(): AppSurface
   /** Hear each request once its response is ready, with its status, duration and phases (traces, metrics). A server with no such hook and no access log measures nothing. */
   onRequestEnd(fn: (record: RequestRecord) => void): void
 }

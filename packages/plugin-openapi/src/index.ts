@@ -1,0 +1,170 @@
+// @prunellejs/openapi: an OpenAPI 3.1 document of the app's server actions and API routes, built from the schemas they already declare.
+
+import type { AppSurface, PrunellePlugin, SurfaceInput } from 'prunelle/config'
+import { definePlugin } from 'prunelle/config'
+
+export interface OpenApiOptions {
+  /** Where the document is served (default `'/openapi.json'`). */
+  path?: string | undefined
+  /** `info.title` (default `'API'`). */
+  title?: string | undefined
+  /** `info.version` (default `'1.0.0'`). */
+  version?: string | undefined
+  /** `info.description`. */
+  description?: string | undefined
+  /** Lists only the actions and routes whose URL is this path or under it, such as `'/api'`. */
+  prefix?: string | undefined
+  /** Serves the document under `prunelle dev` only: a production start has no such route. */
+  devOnly?: boolean | undefined
+}
+
+type Json = Record<string, unknown>
+
+const NAME = '@prunellejs/openapi'
+const DEFS_REF_RE = /^#\/(?:\$defs|definitions)\//
+const PARAM_SEGMENT_RE = /^[:*](\w+)/
+const BODY_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
+const NO_INPUT_NOTE = 'Its schema has no JSON Schema output, so the input is not described.'
+
+const ERROR_SCHEMA: Json = {
+  type: 'object',
+  required: ['ok', 'status', 'error'],
+  properties: {
+    ok: { const: false },
+    status: { type: 'integer' },
+    error: { type: 'string' },
+    fieldErrors: { type: 'object', additionalProperties: { type: 'string' } },
+  },
+}
+
+const underPrefix = (path: string, prefix: string | undefined): boolean =>
+  prefix === undefined || prefix === '/' || path === prefix || path.startsWith(`${prefix.replace(/\/$/, '')}/`)
+
+/** Moves the `$defs` of one input schema into `components.schemas` under `<name>.<def>` and points its `$ref`s there, since `#/$defs/x` means nothing inside the whole document. */
+function hoist(name: string, schema: Json, components: Json): Json {
+  const ref = (target: string): string => target === '#' ? `#/components/schemas/${name}` : `#/components/schemas/${name}.${target.replace(DEFS_REF_RE, '')}`
+  const rewrite = (node: unknown): unknown => {
+    if (Array.isArray(node))
+      return node.map(rewrite)
+    if (node === null || typeof node !== 'object')
+      return node
+    const out: Json = {}
+    for (const [key, value] of Object.entries(node)) {
+      if (key === '$schema' || key === '$defs' || key === 'definitions')
+        continue
+      out[key] = key === '$ref' && typeof value === 'string' && (value === '#' || DEFS_REF_RE.test(value)) ? ref(value) : rewrite(value)
+    }
+    return out
+  }
+  for (const key of ['$defs', 'definitions']) {
+    const defs = schema[key]
+    if (defs !== null && typeof defs === 'object') {
+      for (const [def, value] of Object.entries(defs))
+        components[`${name}.${def}`] = rewrite(value)
+    }
+  }
+  return rewrite(schema) as Json
+}
+
+function queryParameters(schema: Json): Json[] {
+  const properties = (schema.properties ?? {}) as Record<string, unknown>
+  const required = new Set(Array.isArray(schema.required) ? schema.required : [])
+  return Object.entries(properties).map(([name, value]) => ({ name, in: 'query', required: required.has(name), schema: value }))
+}
+
+function pathOf(path: string): { template: string, parameters: Json[] } {
+  const parameters: Json[] = []
+  const template = path.split('/').map((segment) => {
+    const name = PARAM_SEGMENT_RE.exec(segment)?.[1]
+    if (name === undefined)
+      return segment
+    parameters.push({ name, in: 'path', required: true, schema: { type: 'string' } })
+    return `{${name}}`
+  }).join('/')
+  return { template, parameters }
+}
+
+const hasUnsupported = (input: SurfaceInput): boolean => input.kind === 'unsupported'
+
+/** The OpenAPI document of `surface`: one `POST` per action with its input and the `{ ok, data }` / `{ ok: false, error }` envelope, one operation per method of each API route. */
+export function openApiDocument(surface: AppSurface, options: OpenApiOptions = {}, server?: string): Json {
+  const paths: Record<string, Json> = {}
+  const components: Json = { ActionError: ERROR_SCHEMA }
+  for (const act of surface.actions.filter(a => underPrefix(a.url, options.prefix))) {
+    const operation: Json = {
+      operationId: act.name,
+      summary: `Server action ${act.name}`,
+      responses: {
+        200: { description: 'The action ran: `{ ok: true, data }`, `data` being what it returned.', content: { 'application/json': { schema: { type: 'object', required: ['ok', 'data'], properties: { ok: { const: true }, data: {} } } } } },
+        400: { description: 'The input failed validation.', content: { 'application/json': { schema: { $ref: '#/components/schemas/ActionError' } } } },
+        ...(act.rateLimited ? { 429: { description: 'Too many requests: retry after the `Retry-After` seconds.' } } : {}),
+      },
+    }
+    if (act.input.kind === 'json') {
+      components[`${act.name}Input`] = hoist(`${act.name}Input`, act.input.schema as Json, components)
+      operation.requestBody = { required: true, content: { 'application/json': { schema: { $ref: `#/components/schemas/${act.name}Input` } } } }
+    }
+    else if (hasUnsupported(act.input)) {
+      operation.description = NO_INPUT_NOTE
+    }
+    paths[act.url] = { post: operation }
+  }
+  for (const route of surface.routes.filter(r => underPrefix(r.path, options.prefix))) {
+    const { template, parameters } = pathOf(route.path)
+    const item: Json = paths[template] ?? {}
+    for (const method of route.methods) {
+      const lower = method.toLowerCase()
+      const operation: Json = { operationId: `${lower}${route.path.replace(/\W+/g, '_')}`, parameters: [...parameters], responses: { default: { description: 'The route answers with a `Response` whose shape the app does not declare.' } } }
+      if (route.input.kind === 'json' && BODY_METHODS.has(method)) {
+        const name = `${lower}${route.path.replace(/\W+/g, '_')}Input`
+        components[name] = hoist(name, route.input.schema as Json, components)
+        operation.requestBody = { required: true, content: { 'application/json': { schema: { $ref: `#/components/schemas/${name}` } } } }
+      }
+      else if (route.input.kind === 'json' && (method === 'GET' || method === 'HEAD')) {
+        ;(operation.parameters as Json[]).push(...queryParameters(route.input.schema as Json))
+      }
+      else if (hasUnsupported(route.input)) {
+        operation.description = NO_INPUT_NOTE
+      }
+      item[lower] = operation
+    }
+    paths[template] = item
+  }
+  return {
+    openapi: '3.1.0',
+    info: { title: options.title ?? 'API', version: options.version ?? '1.0.0', ...(options.description === undefined ? {} : { description: options.description }) },
+    ...(server === undefined ? {} : { servers: [{ url: server }] }),
+    paths,
+    components: { schemas: components },
+  }
+}
+
+/** What the document leaves out because the schema's library gives no JSON Schema, one line each with its fix. */
+export function undescribed(surface: AppSurface, prefix?: string): string[] {
+  const lines: string[] = []
+  for (const act of surface.actions) {
+    if (act.input.kind === 'unsupported' && underPrefix(act.url, prefix))
+      lines.push(`${NAME} lists action "${act.name}" without its input: its "${act.input.vendor}" schema has no JSON Schema output. Use a schema library that has one (Zod 4, Valibot with its JSON Schema package, ArkType).`)
+  }
+  for (const route of surface.routes) {
+    if (route.input.kind === 'unsupported' && underPrefix(route.path, prefix))
+      lines.push(`${NAME} lists route ${route.path} without its input: its "${route.input.vendor}" schema has no JSON Schema output. Use a schema library that has one (Zod 4, Valibot with its JSON Schema package, ArkType).`)
+  }
+  return lines
+}
+
+export function openapi(options: OpenApiOptions = {}): PrunellePlugin {
+  const path = options.path ?? '/openapi.json'
+  if (!path.startsWith('/'))
+    throw new Error(`prunelle: ${NAME} path "${path}" must start with "/", such as "/openapi.json".`)
+  return definePlugin({
+    name: NAME,
+    server(api) {
+      if (options.devOnly === true && !api.dev)
+        return
+      for (const line of undescribed(api.surface(), options.prefix))
+        console.warn(`prunelle: ${line}`)
+      api.route('GET', path, () => Response.json(openApiDocument(api.surface(), options, api.site)))
+    },
+  })
+}

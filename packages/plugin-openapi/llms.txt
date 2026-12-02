@@ -1,0 +1,28 @@
+# @prunellejs/openapi Reference
+
+> Zero-dependency OpenAPI 3.1 document of the app's server actions and API routes, built from the schemas they already declare, for clients that are not the app's own pages (a mobile app, a script, a code generator).
+
+## Imports
+
+- `@prunellejs/openapi`: `openapi`, `openApiDocument`, `undescribed`; type `OpenApiOptions`.
+
+## Setup (`openapi(options?)`)
+
+```ts
+import { openapi } from '@prunellejs/openapi'
+import { defineConfig } from 'prunelle/config'
+
+export default defineConfig({ plugins: [openapi({ title: 'Shop API', version: '1.0.0', prefix: '/api' })] })
+```
+
+- It is off until installed. `GET /openapi.json` (`path`) then answers the document, public like any route: put it behind a middleware, or use `devOnly`, when the API is not public.
+- `title` (default `'API'`), `version` (default `'1.0.0'`), `description`: the `info` block. `servers` is the app's `site`.
+- `prefix`: lists only the actions and routes whose URL is that path or under it, such as `'/api'`.
+- `devOnly: true`: registers the route under `prunelle dev` only; a production start has no `/openapi.json`.
+
+## What it lists
+
+- Each server action that a page, island or form references (an action nothing references has no URL): `POST <url>` with `operationId` the export's name, a JSON body described by the action's schema, a `200` `{ ok: true, data }` envelope (`data` is whatever the handler returns: actions declare no result type), a `400` `ActionError` (`{ ok: false, status, error, fieldErrors? }`) and a `429` when the action has a `rateLimit`. An action with no schema takes no body.
+- Each API route (a route with method exports and no page) as one operation per method, `:id` / `*rest` segments as `{id}` / `{rest}` path parameters. A route that `export const schema = <Standard Schema>` has it as the JSON body of `POST`, `PUT`, `PATCH` and `DELETE`, and as the query parameters of `GET` and `HEAD`. A route with no `schema` is listed without input. Its response is `default`: routes return a `Response` the app does not describe.
+- The JSON Schema comes from the Standard JSON Schema output of the schema library (Zod 4, Valibot with its JSON Schema package, ArkType), the same one form constraints use; `$defs` move to `components.schemas`.
+- A schema whose library gives no JSON Schema is listed without its input, noted in the operation's `description`, and the server start warns `prunelle: @prunellejs/openapi lists action "x" without its input: ...` naming the fix.

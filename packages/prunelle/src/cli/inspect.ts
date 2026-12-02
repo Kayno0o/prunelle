@@ -133,6 +133,7 @@ async function discoverPluginRoutes(
             shutdowns.push(fn)
           },
           onRequestEnd: () => {},
+          surface: () => ({ actions: [], routes: [] }),
         }
         try {
           await plugin.server(api)

@@ -13,6 +13,7 @@ import { runWithAppContext } from '../plugins/context'
 import { enforceRequirements } from '../plugins/requires'
 import { normalizeConsentConfig, registerConsentRoute } from './consent'
 import { registerCspReportRoute } from './csp-report'
+import { appSurface } from './surface'
 import { assertRateLimit, createRateLimitStore, hitFor, tooManyRequests } from './rate-limit'
 import { openSharedStore, SHARED_STORE } from './shared-store'
 import type { RequestPath } from './request-path'
@@ -267,6 +268,7 @@ export async function createServerPluginHost(options: ServerPluginHostOptions) {
           onRequestEnd(fn) {
             requestHooks.push({ owner: plugin.name, hook: fn })
           },
+          surface: () => appSurface(manifest, config.modules),
         }
         await runWithAppContext(appCtx, () => plugin.server!(pluginApi))
       }

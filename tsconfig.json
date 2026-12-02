@@ -40,6 +40,7 @@
       "@prunellejs/auth/oauth": ["./packages/plugin-auth/src/oauth.ts"],
       "@prunellejs/auth/passkey": ["./packages/plugin-auth/src/passkey-client.ts"],
       "@prunellejs/jobs": ["./packages/plugin-jobs/src/index.ts"],
+      "@prunellejs/openapi": ["./packages/plugin-openapi/src/index.ts"],
       "@prunellejs/otel": ["./packages/plugin-otel/src/index.ts"],
       "@prunellejs/db": ["./packages/plugin-db/src/index.ts"],
       "@prunellejs/files": ["./packages/plugin-files/src/index.ts"],

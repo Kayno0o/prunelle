@@ -1,0 +1,26 @@
+{
+  "name": "@prunellejs/openapi",
+  "version": "0.8.0",
+  "description": "Zero-dependency OpenAPI 3.1 document for Prunelle: each server action and each API route that declares a schema, described for outside clients",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "src",
+    "llms.txt"
+  ],
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "engines": {
+    "bun": ">=1.4.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Kayno0o/prunelle",
+    "directory": "packages/plugin-openapi"
+  },
+  "peerDependencies": {
+    "prunelle": "^0.8.0"
+  }
+}

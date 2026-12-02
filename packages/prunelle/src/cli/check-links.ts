@@ -181,6 +181,7 @@ async function probeSinglePlugin(
       inject: key => inject(key) as never, getBuildData: () => undefined, healthCheck: () => {},
       onShutdown: fn => { state.shutdowns.push(fn) },
       onRequestEnd: () => {},
+      surface: () => ({ actions: [], routes: [] }),
     }
     await silently(() => plugin.server!(api))
   }

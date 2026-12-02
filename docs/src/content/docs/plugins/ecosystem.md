@@ -21,6 +21,7 @@ Every capability outside the small `prunelle` core is an opt-in package built st
 | `@prunellejs/content` | Markdown/YAML file & headless CMS collections, Standard Schema validation, TOC, RSS | [Content](/docs/plugins/content) |
 | `@prunellejs/cms` | Dev-only schema-driven CMS at `/_pru/cms` with 0 B production footprint | [CMS](/docs/plugins/cms) |
 | `@prunellejs/search` | Build-time per-locale site search, zero-JS `GET /search`, lazy `CommandPalette` source | [Search](/docs/plugins/search) |
+| `@prunellejs/openapi` | OpenAPI 3.1 document of the server actions and API routes from the schemas they declare | [OpenAPI](/docs/plugins/openapi) |
 | `@prunellejs/otel` | OpenTelemetry traces over OTLP/HTTP: each request and its middleware, load, render and stream phases | [Traces](/docs/production/deploy-and-compile#traces) |
 | `@prunellejs/analytics` | CNIL-compliant cookie-free server-side analytics, custom events, optional Web Vitals | [Analytics](/docs/plugins/analytics) |
 | `@prunellejs/live` | Typed SSE rooms (`createRooms()`) and reactive `useLive()` browser hooks | [Live](/docs/plugins/live) |
