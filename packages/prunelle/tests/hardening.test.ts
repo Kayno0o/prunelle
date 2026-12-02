@@ -339,7 +339,7 @@ describe('#252 prunelle new on a fresh repo, --force, pinned types and the packe
   })
 
   it('pins @types/bun in every template to the version the repo root uses', () => {
-    for (const template of ['minimal', 'fullstack', 'blog', 'app']) {
+    for (const template of ['minimal', 'fullstack', 'blog', 'app', 'plugin']) {
       const templatePkg = JSON.parse(readFileSync(join(PRUNELLE_PKG_DIR, 'templates', template, 'package.json'), 'utf8')) as { devDependencies: Record<string, string> }
       expect(templatePkg.devDependencies['@types/bun']).toBe(rootPkg.devDependencies['@types/bun'])
     }
@@ -458,6 +458,26 @@ describe('Milestone 4: prunelle new scaffolder & prunelle check validator', () =
       }
     })
   }
+
+  it('scaffolds a plugin package, none of an app\'s files, whose own tests pass on prunelle\'s version (#365)', () => {
+    const dir = join(makeTemp('prunelle-365-'), 'prunelle-security-txt')
+    const { files } = scaffoldProject(dir, { template: 'plugin' })
+    linkWorkspacePackages(dir)
+
+    expect(files.sort()).toEqual(['.gitignore', 'AGENTS.md', 'CLAUDE.md', 'README.md', 'llms.txt', 'package.json', 'src/index.ts', 'tests/fixture/prunelle.config.ts', 'tests/fixture/src/routes/index.tsx', 'tests/plugin.test.ts', 'tsconfig.json'])
+    expect(files.filter(file => readFileSync(join(dir, file), 'utf8').includes('__'))).toEqual([])
+    const json = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { name: string, files: string[], peerDependencies: Record<string, string>, devDependencies: Record<string, string> }
+    expect(json.name).toBe('prunelle-security-txt')
+    expect(json.files).toEqual(['src', 'llms.txt'])
+    expect(json.peerDependencies.prunelle).toBe(`^${pkg.version}`)
+    expect(json.devDependencies.prunelle).toBe(`^${pkg.version}`)
+    expect(json.devDependencies.typescript).toBe(rootPkg.devDependencies.typescript)
+
+    const testRun = Bun.spawnSync([process.execPath, 'test'], { cwd: dir, stdout: 'pipe', stderr: 'pipe' })
+    if (testRun.exitCode !== 0)
+      throw new Error(`plugin starter tests failed:\n${testRun.stdout.toString()}\n${testRun.stderr.toString()}`)
+    expect(testRun.stderr.toString()).toContain('4 pass')
+  })
 
   it('scaffolds minimal & fullstack templates that build, pass check, and serve correctly', async () => {
     const dir = makeTemp('prunelle-m4-new-')

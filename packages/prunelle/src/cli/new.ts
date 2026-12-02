@@ -1,4 +1,4 @@
-// `prunelle new <name> [--template minimal|fullstack|blog|app] [--force]` project scaffolder: copies `templates/_shared` and `templates/<template>`.
+// `prunelle new <name> [--template minimal|fullstack|blog|app|plugin] [--force]` project scaffolder: copies `templates/_shared` and `templates/<template>`, or `templates/plugin` alone.
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -6,7 +6,7 @@ import pkg from '../../package.json' with { type: 'json' }
 import { DEFAULT_DECLARATION_PATH, draftAccessibilityStatement } from '../a11y/declaration'
 import { isNotSourceDir, relPosix, walkFiles } from '../build/files'
 
-export type ScaffoldTemplate = 'minimal' | 'fullstack' | 'blog' | 'app'
+export type ScaffoldTemplate = 'minimal' | 'fullstack' | 'blog' | 'app' | 'plugin'
 
 export interface ScaffoldOptions {
   template?: ScaffoldTemplate | undefined
@@ -33,7 +33,9 @@ export function scaffoldProject(targetDir: string, options: ScaffoldOptions = {}
 
   const written: string[] = []
   const overwritten: string[] = []
-  for (const dir of [join(TEMPLATES_DIR, '_shared'), join(TEMPLATES_DIR, template)]) {
+  // A plugin is a package, not an app: it gets none of an app's pages, Docker files or accessibility statement.
+  const isPlugin = template === 'plugin'
+  for (const dir of isPlugin ? [join(TEMPLATES_DIR, template)] : [join(TEMPLATES_DIR, '_shared'), join(TEMPLATES_DIR, template)]) {
     for (const abs of walkFiles(dir, { skipDir: isNotSourceDir, keep: entry => entry.isFile() })) {
       const rel = RENAMED[relPosix(dir, abs)] ?? relPosix(dir, abs)
       const text = readFileSync(abs, 'utf8').replaceAll('__APP_NAME__', name).replaceAll('__PRUNELLE_VERSION__', prunelleVersion).replaceAll('__BUN_VERSION__', Bun.version)
@@ -44,6 +46,8 @@ export function scaffoldProject(targetDir: string, options: ScaffoldOptions = {}
       written.push(rel)
     }
   }
+  if (isPlugin)
+    return { root, files: written, overwritten }
   // Drafted rather than copied, so it is dated on the day the app is made and never drifts from what `prunelle a11y --draft` writes.
   if (existsSync(join(root, DEFAULT_DECLARATION_PATH)))
     overwritten.push(DEFAULT_DECLARATION_PATH)

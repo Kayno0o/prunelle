@@ -1,0 +1,33 @@
+{
+  "name": "__APP_NAME__",
+  "version": "0.1.0",
+  "description": "A prunelle plugin serving /.well-known/security.txt",
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "src",
+    "llms.txt"
+  ],
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "keywords": [
+    "prunelle",
+    "prunelle-plugin"
+  ],
+  "engines": {
+    "bun": ">=1.4.0"
+  },
+  "scripts": {
+    "check": "tsc",
+    "test": "bun test"
+  },
+  "peerDependencies": {
+    "prunelle": "__PRUNELLE_VERSION__"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.4",
+    "prunelle": "__PRUNELLE_VERSION__",
+    "typescript": "^6.0.3"
+  }
+}

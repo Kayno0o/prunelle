@@ -1,0 +1,19 @@
+# __APP_NAME__ Reference
+
+> A prunelle plugin serving `/.well-known/security.txt` (RFC 9116): where to report a vulnerability, and until when that address holds.
+
+## Imports
+
+- `__APP_NAME__`: `securityTxt`; type `SecurityTxtOptions`.
+
+## Setup (`securityTxt(options)`)
+
+```ts
+import { defineConfig } from 'prunelle/config'
+import { securityTxt } from '__APP_NAME__'
+
+export default defineConfig({ plugins: [securityTxt({ contact: 'mailto:security@example.com', expires: '2027-06-30' })] })
+```
+
+- `contact`: a `mailto:` or `https://` URL; anything else throws as the config loads.
+- `expires`: an ISO 8601 date, served in full (`2027-06-30T00:00:00.000Z`). One that is not a date throws; one more than a year ahead is a `prunelle check` warning; once it has passed, a production start refuses through `requires()`.

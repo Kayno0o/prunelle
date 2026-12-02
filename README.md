@@ -146,7 +146,7 @@ cd examples/noticeboard && bun run dev
 ## CLI Commands
 
 ```sh
-bunx prunelle new my-app [--template minimal|fullstack|blog|app]  # Scaffold a new project (with .mcp.json & prunelle/ts-plugin)
+bunx prunelle new my-app [--template minimal|fullstack|blog|app|plugin]  # Scaffold an app (with .mcp.json & prunelle/ts-plugin) or a plugin package
 prunelle check [--no-typecheck]             # Validate routes, compiler rules, RGAA/RGPD/RGESN/LCEN compliance, plugin checks & types
 prunelle inspect [--json]                   # Inspect routes (cacheable/cache), islands, actions & plugins without bundling
 prunelle docs <words...> [--json]           # Search llms.txt across prunelle and installed plugins

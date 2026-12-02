@@ -2,7 +2,7 @@
 title: Upgrading from kay
 description: Move an app written for kay v2 (@kayjs/kay) onto Prunelle with one command, and what changes for its users.
 section: production
-order: 6
+order: 7
 ---
 
 Prunelle is kay v2 under a new name. The API is identical, so an app written for kay v2 moves over with one command run in its folder:

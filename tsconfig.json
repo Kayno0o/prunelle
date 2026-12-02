@@ -69,6 +69,7 @@
     "examples/*/src",
     "examples/*/prunelle.config.ts",
     "packages/prunelle/templates/*/src",
-    "packages/prunelle/templates/*/prunelle.config.ts"
+    "packages/prunelle/templates/*/prunelle.config.ts",
+    "packages/prunelle/templates/plugin/tests"
   ]
 }

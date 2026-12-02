@@ -33,6 +33,8 @@ Every capability outside the small `prunelle` core is an opt-in package built st
 | `@prunellejs/tailwind` | Tailwind CSS v4 integration via `bun-plugin-tailwind` | Below |
 | `@prunellejs/spa` | Partial `<Region>` swaps (`regions()`) and opt-in full-page `spa()` with `[data-persist]` | Below |
 
+A plugin of your own is written on the same interface: [Writing a plugin](/docs/production/writing-a-plugin) scaffolds one with `prunelle new --template plugin`, and `prunelle docs` searches its `llms.txt` in any app that installs it.
+
 ## Conventions, ordering & shared services
 
 - **Stateless plugins** export a camelCase factory matching the package name: `tailwind()`, `images()`, `i18n()`, `content()`, `cms()`, `search()`, `analytics()`, `seo()`, `pwa()`, `spa()`, `regions()`, `mcp()`.

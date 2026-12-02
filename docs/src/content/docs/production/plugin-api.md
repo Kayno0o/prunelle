@@ -5,7 +5,7 @@ section: production
 order: 5
 ---
 
-Every first-party package in Prunelle is built exclusively on the public `PrunellePlugin` interface, with zero special cases in core.
+Every first-party package in Prunelle is built exclusively on the public `PrunellePlugin` interface, with zero special cases in core. To start a package of your own, see [Writing a plugin](/docs/production/writing-a-plugin).
 
 ## `PrunellePlugin` contract
 

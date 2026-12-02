@@ -6,7 +6,7 @@ import { resolve } from 'node:path'
 import { badUsage, Exit, fail, parse } from '@kaynooo/cli-kit'
 import { parseByteSize } from '../build/byte-size'
 
-const TEMPLATES = ['minimal', 'fullstack', 'blog', 'app'] as const
+const TEMPLATES = ['minimal', 'fullstack', 'blog', 'app', 'plugin'] as const
 
 
 const ROOT = { type: 'string', description: 'the app folder, when it is not the current one or the [dir] argument' } as const
@@ -52,9 +52,9 @@ function rootOf(cwd: string, root: string | undefined, dir: string | undefined):
 
 function newCommand(cwd: string): Commands[string] {
   return {
-    summary: 'create an app from a template',
+    summary: 'create an app or a plugin from a template',
     run: async (args) => {
-      const { values, positionals: [dir] } = parse(args, 'prunelle new [options] <dir>: creates an app from a template', {
+      const { values, positionals: [dir] } = parse(args, 'prunelle new [options] <dir>: creates an app from a template, or a plugin package with --template plugin', {
         template: { type: 'string', choices: TEMPLATES, description: 'the template (minimal)' },
         force: { type: 'boolean', description: 'write into a folder that is not empty' },
         root: ROOT,
@@ -66,7 +66,7 @@ function newCommand(cwd: string): Commands[string] {
       for (const file of res.overwritten)
         console.log(`prunelle new: overwrote ${file}`)
       console.log(`Created Prunelle (${template}) project in ${res.root} (${res.files.length} files)`)
-      console.log(`\nNext steps:\n  cd ${dir}\n  bun install\n  bun run dev`)
+      console.log(`\nNext steps:\n  cd ${dir}\n  bun install\n  ${template === 'plugin' ? 'bun test' : 'bun run dev'}`)
       return 0
     },
   }
