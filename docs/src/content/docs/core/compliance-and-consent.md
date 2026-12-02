@@ -32,6 +32,11 @@ Every rule reports the exact `file:line:col` and how to fix it:
 | `rgaa/frame-title` | `<iframe>` without a `title`, `aria-label` or `aria-labelledby`, unless `aria-hidden="true"`. |
 | `rgaa/empty-heading` | `<h1>` to `<h6>` with no text, expression child or `aria-label`. |
 | `rgaa/autocomplete` | An `<input type="email">`, `<input type="tel">`, or a text `<input>` or `<select>` named for personal data (`email`, `phone`, `name`, `given-name`, `family-name`, `address`, `postal-code`, `city`, `country`, `username`, `organization`) without `autocomplete`; the warning names the token to add. |
+| `rgaa/generic-link-text` | A link whose whole text says nothing of its target once read alone, as a screen reader lists links: `ici`, `cliquez ici`, `en savoir plus`, `lire la suite`, `voir plus`, `click here`, `read more`, `learn more` and the like, punctuation and arrows aside. A link with an `aria-label`, or whose text holds a component or an expression, is left alone. |
+| `rgaa/video-captions` | `<video>` with no `<track kind="captions">` or `kind="subtitles"` child. A muted video with no `controls` (a background loop) and an `aria-hidden` one are left alone, and so is one whose tracks come from a component or an expression. |
+| `rgaa/table-caption` | Data `<table>` with no `<caption>`, `aria-label` or `aria-labelledby` (unless `role="presentation"` or `role="none"`). |
+| `rgaa/skip-link` | A `_layout.tsx` that renders a `<header>` or a `<nav>` with no link to an anchor of the page (`<a href="#main">`) in it or in a layout above it, so a keyboard user tabs through them on every page. Reported by `prunelle check` and `prunelle build`. |
+| `rgaa/page-title` | A page that neither it nor its layouts give a `<Head><title>`; a component or an expression inside `<Head>` counts as one. Reported by `prunelle check` and `prunelle build`, and left to `@prunellejs/seo`'s `missing-title` when that plugin is there. |
 | `rgaa/document-lang` | No `lang` in `prunelle.config.ts` and no `@prunellejs/i18n` to set it per request, so every page says `<html lang="en">` and `@prunellejs/ui` labels stay English. Set `lang` to the language the pages are written in. |
 | `rgaa/autofocus` | `autofocus` / `autoFocus` attribute that moves keyboard focus unexpectedly on page load. |
 | `rgaa/meta-refresh` | `<meta http-equiv="refresh">` automatic redirect or reload. |

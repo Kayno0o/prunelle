@@ -39,6 +39,11 @@ function messagesOf(jsx: string, setup = ''): string[] {
   return analyzeModule('Page.tsx', code).warnings.map(w => w.message)
 }
 
+// The fixtures below are pages with no <title>, which rgaa/page-title reports on its own (#335).
+async function warningsBesidesTitle(dir: string): Promise<string[]> {
+  return (await checkProject(dir, { skipTypecheck: true })).warnings.filter(w => !w.includes('[rgaa/page-title]'))
+}
+
 describe('RGAA static JSX compliance warnings (#3573)', () => {
   test('rgaa/img-alt flags <img> without alt and accepts alt="", dynamic alt, and spread', () => {
     expect(rulesOf('<img src="/hero.jpg" />')).toEqual(['rgaa/img-alt'])
@@ -287,13 +292,13 @@ describe('RGAA extended static JSX compliance warnings (#7)', () => {
   })
 
   test('rgaa/table-without-header flags data <table> without <th> unless presentational or dynamically supplied', () => {
-    expect(rulesOf('<table><tbody><tr><td>A</td><td>B</td></tr></tbody></table>')).toEqual(['rgaa/table-without-header'])
-    expect(rulesOf('<table><tbody><tr><td>{name}</td></tr></tbody></table>', 'const name = "Alice"')).toEqual(['rgaa/table-without-header'])
+    expect(rulesOf('<table><tbody><tr><td>A</td><td>B</td></tr></tbody></table>')).toEqual(['rgaa/table-without-header', 'rgaa/table-caption'])
+    expect(rulesOf('<table><tbody><tr><td>{name}</td></tr></tbody></table>', 'const name = "Alice"')).toEqual(['rgaa/table-without-header', 'rgaa/table-caption'])
     expect(messagesOf('<table><tr><td>A</td></tr></table>')[0]).toContain('[rgaa/table-without-header]')
 
     // Valid headers, presentation/none roles, dynamic rows/children, and header components
-    expect(rulesOf('<table><thead><tr><th>Name</th></tr></thead><tbody><tr><td>Alice</td></tr></tbody></table>')).toEqual([])
-    expect(rulesOf('<table><tr><th scope="row">Name</th><td>Alice</td></tr></table>')).toEqual([])
+    expect(rulesOf('<table><caption>People</caption><thead><tr><th>Name</th></tr></thead><tbody><tr><td>Alice</td></tr></tbody></table>')).toEqual([])
+    expect(rulesOf('<table><caption>People</caption><tr><th scope="row">Name</th><td>Alice</td></tr></table>')).toEqual([])
     expect(rulesOf('<table role="presentation"><tr><td>A</td></tr></table>')).toEqual([])
     expect(rulesOf('<table role="none"><tr><td>A</td></tr></table>')).toEqual([])
     expect(rulesOf('<table>{children}</table>', 'const children = null')).toEqual([])
@@ -301,7 +306,7 @@ describe('RGAA extended static JSX compliance warnings (#7)', () => {
 
     expect(rawRules(`
       export default function Page() {
-        return <div>{/* prunelle-ignore rgaa/table-without-header */}<table><tr><td>A</td></tr></table></div>
+        return <div>{/* prunelle-ignore rgaa/table-without-header */}<table><caption>A</caption><tr><td>A</td></tr></table></div>
       }
     `)).toEqual([])
   })
@@ -388,7 +393,7 @@ describe('RGAA extended static JSX compliance warnings (#7)', () => {
         lang: 'en',
         compliance: {
           legalNotice: false,
-          ignore: ['rgaa/autofocus', 'rgaa/positive-tabindex', 'rgaa/click-without-key'],
+          ignore: ['rgaa/autofocus', 'rgaa/positive-tabindex', 'rgaa/click-without-key', 'rgaa/page-title'],
         },
       }
     `)
@@ -681,7 +686,7 @@ describe('Silencing comments and project-level checks (LCEN, RGAA publicBody, si
       export default {
         lang: 'en',
         site: 'https://acme.fr',
-        compliance: { publicBody: true, ignore: ['rgaa/img-alt', 'rgpd/third-party-url'] },
+        compliance: { publicBody: true, ignore: ['rgaa/img-alt', 'rgpd/third-party-url', 'rgaa/page-title'] },
       }
     `)
     const clean = await checkProject(cleanDir, { skipTypecheck: true })
@@ -701,13 +706,13 @@ describe('Silencing comments and project-level checks (LCEN, RGAA publicBody, si
     writeFileSync(join(customDir, 'prunelle.config.ts'), `export default { lang: 'en', compliance: { legalNotice: '/info/legal-notice' } }\n`)
     writeFileSync(join(customDir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Hi</h1> }\n')
     writeFileSync(join(customDir, 'src/routes/info/legal-notice.tsx'), 'export default function Legal() { return <h1>Legal</h1> }\n')
-    expect((await checkProject(customDir, { skipTypecheck: true })).warnings).toEqual([])
+    expect(await warningsBesidesTitle(customDir)).toEqual([])
 
     const disabledDir = makeTemp('prunelle-compliance-no-legal-')
     mkdirSync(join(disabledDir, 'src/routes'), { recursive: true })
     writeFileSync(join(disabledDir, 'prunelle.config.ts'), `export default { lang: 'en', compliance: { legalNotice: false } }\n`)
     writeFileSync(join(disabledDir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Hi</h1> }\n')
-    expect((await checkProject(disabledDir, { skipTypecheck: true })).warnings).toEqual([])
+    expect(await warningsBesidesTitle(disabledDir)).toEqual([])
   })
 
   test('warns on a legal notice route that still holds a "[to fill in" placeholder, naming its line', async () => {
@@ -718,7 +723,7 @@ describe('Silencing comments and project-level checks (LCEN, RGAA publicBody, si
       writeFileSync(join(dir, 'prunelle.config.ts'), config || `export default { lang: 'en' }\n`)
       writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Hi</h1> }\n')
       writeFileSync(join(dir, 'src/routes', file), legal(body))
-      return (await checkProject(dir, { skipTypecheck: true })).warnings
+      return warningsBesidesTitle(dir)
     }
 
     const unfilled = await project('', 'legal.tsx', '<p>Host: [to fill in: the host\'s name, address and phone number]</p>')
@@ -743,7 +748,7 @@ describe('Silencing comments and project-level checks (LCEN, RGAA publicBody, si
         mkdirSync(join(dir, file, '..'), { recursive: true })
         writeFileSync(join(dir, file), code)
       }
-      return (await checkProject(dir, { skipTypecheck: true })).warnings
+      return warningsBesidesTitle(dir)
     }
     const form = (input: string) => `export default function Page() {\n  return (\n    <form method="post">\n      <label>Field ${input}</label>\n    </form>\n  )\n}\n`
     const privacy = 'export default function Privacy() { return <h1>Privacy</h1> }\n'
@@ -886,7 +891,7 @@ describe('One-declaration CNIL/RGPD consent gating (#3573)', () => {
     `)
 
     // Verify zero compliance warnings (third-party tags are inside <ConsentGate>)
-    expect((await checkProject(dir, { skipTypecheck: true })).warnings).toEqual([])
+    expect(await warningsBesidesTitle(dir)).toEqual([])
 
     const app = await testApp({ root: dir })
     // 0 KB browser JS shipped for <ConsentGate>!
@@ -1105,7 +1110,7 @@ describe('#104 consent banner, stamped and versioned choice, retention and uncat
       mkdirSync(join(dir, 'src/routes'), { recursive: true })
       writeFileSync(join(dir, 'prunelle.config.ts'), `export default { lang: 'en', consent: ${consent}, compliance: ${compliance} }`)
       writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <p>home</p> }\n')
-      return (await checkProject(dir, { skipTypecheck: true })).warnings
+      return warningsBesidesTitle(dir)
     }
     expect(await warningsFor(`{ categories: ['analytics'], maxAge: 15552001 }`)).toEqual([
       'prunelle.config.ts:1:1: warning: [rgpd/consent-retention] consent.maxAge keeps the visitor\'s choice 180 days, past the 6 months the CNIL recommends before asking again: lower it to 15552000 (180 days) or remove it.',
@@ -1276,7 +1281,7 @@ describe('#121 eco-design (RGESN) checks', () => {
     expect(ecoRulesOf('<audio autoplay src="/a.mp3" />')).toEqual(['rgesn/autoplay'])
     expect(ecoRulesOf('<video autoplay="autoplay" src="/a.mp4" />')).toEqual(['rgesn/autoplay'])
     expect(ecoRulesOf('<div>{/* prunelle-ignore rgesn/autoplay */}<video autoplay src="/a.mp4" /></div>')).toEqual([])
-    expect(messagesOf('<video autoplay src="/a.mp4" />')).toEqual(['[rgesn/autoplay] <video autoplay> in Page.tsx downloads and plays its media before anyone asks for it: drop autoplay, let the visitor press play, and set preload="none" (or "metadata").'])
+    expect(messagesOf('<video autoplay muted src="/a.mp4" />')).toEqual(['[rgesn/autoplay] <video autoplay> in Page.tsx downloads and plays its media before anyone asks for it: drop autoplay, let the visitor press play, and set preload="none" (or "metadata").'])
     expect(ecoRulesOf('<video autoplay={false} src="/a.mp4" />')).toEqual([])
     expect(ecoRulesOf('<video controls src="/a.mp4" />')).toEqual([])
   })
@@ -1321,12 +1326,12 @@ describe('#121 eco-design (RGESN) checks', () => {
     writeFileSync(join(dir, 'public/logo.png'), new Uint8Array(100_000))
     writeFileSync(join(dir, 'public/edge.png'), new Uint8Array(1_000_000))
     writeFileSync(join(dir, 'prunelle.config.ts'), `export default { lang: 'en', compliance: { legalNotice: false } }`)
-    expect((await checkProject(dir, { skipTypecheck: true })).warnings).toEqual([
+    expect(await warningsBesidesTitle(dir)).toEqual([
       'public/media/clip.mp4:1:1: warning: [rgesn/large-public-file] public/media/clip.mp4 weighs 10.0 MB and is served as is: compress it, resize an image with @prunellejs/images, or host a video on a streaming service behind <ConsentGate>.',
       'public/photo.jpg:1:1: warning: [rgesn/large-public-file] public/photo.jpg weighs 2.0 MB and is served as is: compress it, resize an image with @prunellejs/images, or host a video on a streaming service behind <ConsentGate>.',
     ])
     writeFileSync(join(dir, 'prunelle.config.ts'), `export default { lang: 'en', compliance: { legalNotice: false, ignore: ['rgesn/large-public-file'] } }`)
-    expect((await checkProject(dir, { skipTypecheck: true })).warnings).toEqual([])
+    expect(await warningsBesidesTitle(dir)).toEqual([])
   })
 })
 
@@ -1336,7 +1341,7 @@ describe('#118 prunelle check warns when nothing sets the document language', ()
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     writeFileSync(join(dir, 'prunelle.config.ts'), `export default ${config}`)
     writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <p>home</p> }\n')
-    return (await checkProject(dir, { skipTypecheck: true })).warnings
+    return warningsBesidesTitle(dir)
   }
 
   test('no lang and no i18n plugin warns rgaa/document-lang, naming the fix', async () => {
@@ -1488,5 +1493,93 @@ describe('#333 <CookieTable> lists every cookie the site sets, and prunelle chec
     ])
     expect(await warningsFor([theme, `${seen} // prunelle-ignore rgpd/cookie-purpose`])).toEqual([])
     expect(await warningsFor([theme, `  ctx.cookies.set(ctx.url.hash, '1', { category: 'essential', purpose: 'Named at runtime.' })`])).toEqual([warning(4, 'name of a cookie')])
+  })
+})
+
+describe('#335 RGAA checks on link text, captions, table titles, skip links and page titles', () => {
+  test('rgaa/generic-link-text flags a link whose whole text says nothing of its target', () => {
+    expect(rulesOf('<a href="/post/1">Lire la suite…</a>')).toEqual(['rgaa/generic-link-text'])
+    expect(rulesOf('<a href="/post/1"><span>Click</span> here</a>')).toEqual(['rgaa/generic-link-text'])
+    expect(rulesOf('<a href="/post/1">{"En savoir plus"} →</a>')).toEqual(['rgaa/generic-link-text'])
+    expect(messagesOf('<a href="/post/1">ici</a>')[0]).toContain('aria-label that starts with "ici"')
+    expect(rulesOf('<a href="/post/1">Lire la suite de « Bun 2 »</a>')).toEqual([])
+    expect(rulesOf('<a href="/post/1" aria-label="Lire la suite de « Bun 2 »">Lire la suite</a>')).toEqual([])
+    expect(rulesOf('<a href="/post/1">Lire la suite <Title /></a>', 'const Title = () => <span />')).toEqual([])
+    expect(rulesOf('<a href="/post/1">{label}</a>', 'const label = String(Math.random())')).toEqual([])
+    expect(rulesOf('<a href="/post/1">Lire la suite {label}</a>', 'const label = String(Math.random())')).toEqual([])
+    expect(rulesOf('<a href="/post/1"><span>Lire</span>la suite</a>')).toEqual([])
+    expect(rulesOf('<button type="button">ici</button>')).toEqual([])
+  })
+
+  test('rgaa/video-captions flags a video with sound and no caption track', () => {
+    expect(rulesOf('<video src="/a.mp4" controls />')).toEqual(['rgaa/video-captions'])
+    expect(rulesOf('<video src="/a.mp4" controls><track kind="descriptions" src="/a.vtt" /></video>')).toEqual(['rgaa/video-captions'])
+    expect(rulesOf('<video src="/a.mp4" muted />')).toEqual([])
+    expect(rulesOf('<video src="/a.mp4" muted controls />')).toEqual(['rgaa/video-captions'])
+    expect(rulesOf('<video src="/a.mp4" controls><track kind="captions" src="/a.vtt" srclang="fr" /></video>')).toEqual([])
+    expect(rulesOf('<video src="/a.mp4" controls><track kind="subtitles" src="/a.vtt" srclang="fr" /></video>')).toEqual([])
+    expect(rulesOf('<video src="/a.mp4" controls><track kind={kind} src="/a.vtt" /></video>', 'const kind = String(Math.random())')).toEqual([])
+    expect(rulesOf('<video src="/a.mp4" controls>{tracks}</video>', 'const tracks = null')).toEqual([])
+    expect(rulesOf('<video src="/a.mp4" controls><track {...track} /></video>', 'const track = { kind: \'captions\' }')).toEqual([])
+    expect(rulesOf('<video src="/a.mp4" controls aria-hidden="true" />')).toEqual([])
+  })
+
+  test('rgaa/table-caption flags a data table with no caption or label', () => {
+    expect(rulesOf('<table><tr><th>Plan</th></tr></table>')).toEqual(['rgaa/table-caption'])
+    expect(messagesOf('<table><tr><th>Plan</th></tr></table>')[0]).toContain('add a <caption>')
+    expect(rulesOf('<table><caption>Plans</caption><tr><th>Plan</th></tr></table>')).toEqual([])
+    expect(rulesOf('<table aria-labelledby="plans"><tr><th>Plan</th></tr></table>')).toEqual([])
+    expect(rulesOf('<table role="presentation"><tr><td>a</td></tr></table>')).toEqual([])
+    expect(rulesOf('<table><Caption /><tr><th>Plan</th></tr></table>', 'const Caption = () => <caption>Plans</caption>')).toEqual([])
+  })
+
+  const project = async (files: Record<string, string>, config = `{ lang: 'fr', compliance: { legalNotice: false, privacyNotice: false } }`): Promise<string[]> => {
+    const dir = makeTemp('prunelle-rgaa-pages-')
+    writeFileSync(join(dir, 'prunelle.config.ts'), `export default ${config}`)
+    for (const [path, code] of Object.entries(files)) {
+      mkdirSync(join(dir, path, '..'), { recursive: true })
+      writeFileSync(join(dir, path), code)
+    }
+    return (await checkProject(dir, { skipTypecheck: true })).warnings.filter(w => w.includes('[rgaa/skip-link]') || w.includes('[rgaa/page-title]'))
+  }
+  const titled = `import { Head } from 'prunelle'\nexport default function Home() { return <><Head><title>Accueil</title></Head><p>home</p></> }\n`
+  const layout = (body: string): string => `import { Head } from 'prunelle'\nexport default function Layout({ children }: { children: any }) {\n  return <>\n    <Head><title>Site</title></Head>\n    ${body}\n  </>\n}\n`
+
+  test('rgaa/skip-link flags a layout repeating a header or a nav with no in-page link', async () => {
+    expect(await project({ 'src/routes/_layout.tsx': layout('<header><a href="/">Site</a></header><main>{children}</main>'), 'src/routes/index.tsx': titled })).toEqual([
+      'src/routes/_layout.tsx:5:1: warning: [rgaa/skip-link] src/routes/_layout.tsx repeats a header or a navigation on every page with no link to jump past it, which a keyboard user tabs through on each page: add <a href="#main" class="skip-link">Aller au contenu</a> as its first element and id="main" on <main>.',
+    ])
+    expect(await project({ 'src/routes/_layout.tsx': layout('<nav><a href="/">Site</a></nav><main>{children}</main>'), 'src/routes/index.tsx': titled })).toHaveLength(1)
+    expect(await project({ 'src/routes/_layout.tsx': layout('<a href="#main">Aller au contenu</a><header><a href="/">Site</a></header><main id="main">{children}</main>'), 'src/routes/index.tsx': titled })).toEqual([])
+    expect(await project({ 'src/routes/_layout.tsx': layout('<main>{children}</main><footer><a href="/legal">Mentions</a></footer>'), 'src/routes/index.tsx': titled })).toEqual([])
+    expect(await project({ 'src/routes/_layout.tsx': layout('<a href="#">Top</a><header>Site</header><main>{children}</main>'), 'src/routes/index.tsx': titled })).toHaveLength(1)
+  })
+
+  test('a nested layout with a nav is covered by the skip link of a layout above it', async () => {
+    const root = layout('<a href="#main">Aller au contenu</a><header>Site</header><main id="main">{children}</main>')
+    const nested = `export default function Admin({ children }: { children: any }) { return <><nav><a href="/admin">Admin</a></nav>{children}</> }\n`
+    expect(await project({ 'src/routes/_layout.tsx': root, 'src/routes/admin/_layout.tsx': nested, 'src/routes/admin/index.tsx': titled })).toEqual([])
+    expect(await project({ 'src/routes/admin/_layout.tsx': nested, 'src/routes/admin/index.tsx': titled })).toHaveLength(1)
+  })
+
+  test('rgaa/page-title flags a page that neither it nor a layout gives a title', async () => {
+    const bare = 'export default function About() { return <p>about</p> }\n'
+    expect(await project({ 'src/routes/about.tsx': bare })).toEqual([
+      'src/routes/about.tsx:1:1: warning: [rgaa/page-title] Route "/about" has no <title>, so a tab, a bookmark and a screen reader all name it by its URL: add <Head><title>...</title></Head> to src/routes/about.tsx, or a default one to its _layout.tsx.',
+    ])
+    expect(await project({ 'src/routes/about.tsx': `import { Head } from 'prunelle'\nexport default function About() { return <><Head><title></title></Head><p>about</p></> }\n` })).toHaveLength(1)
+    expect(await project({ 'src/routes/about.tsx': `import { Head } from 'prunelle'\nexport default function About() { return <><Head><meta name="robots" content="noindex" /></Head><p>about</p></> }\n` })).toHaveLength(1)
+    expect(await project({ 'src/routes/about.tsx': titled })).toEqual([])
+    expect(await project({ 'src/routes/_layout.tsx': layout('<main>{children}</main>'), 'src/routes/about.tsx': bare })).toEqual([])
+    expect(await project({ 'src/routes/about.tsx': `import { Head } from 'prunelle'\nconst t = 'About'\nexport default function About() { return <><Head><title>{t}</title></Head><p>about</p></> }\n` })).toEqual([])
+    expect(await project({ 'src/routes/about.tsx': `import { Head } from 'prunelle'\nconst Meta = () => <title>About</title>\nexport default function About() { return <><Head><Meta /></Head><p>about</p></> }\n` })).toEqual([])
+    expect(await project({ 'src/routes/about.tsx': `import { Head } from 'prunelle'\nconst meta = <title>About</title>\nexport default function About() { return <><Head>{meta}</Head><p>about</p></> }\n` })).toEqual([])
+  })
+
+  test('rgaa/page-title is left to @prunellejs/seo when it is there, and silenced like the other rules', async () => {
+    const bare = 'export default function About() { return <p>about</p> }\n'
+    expect(await project({ 'src/routes/about.tsx': bare }, `{ lang: 'fr', plugins: [{ name: '@prunellejs/seo' }], compliance: { legalNotice: false, privacyNotice: false } }`)).toEqual([])
+    expect(await project({ 'src/routes/about.tsx': bare }, `{ lang: 'fr', compliance: { legalNotice: false, privacyNotice: false, ignore: ['rgaa/page-title'] } }`)).toEqual([])
+    expect(await project({ 'src/routes/about.tsx': `// prunelle-ignore-file rgaa/page-title\n${bare}` })).toEqual([])
   })
 })

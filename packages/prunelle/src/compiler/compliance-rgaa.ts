@@ -2,6 +2,7 @@
 
 import type { JSXAttribute, JSXAttributeItem, JSXChild, JSXElement, Node } from 'oxc-parser'
 import type { CompilerWarning } from './mistakes'
+import { genericLinkText, tableWithoutCaption, videoWithoutCaptions } from './compliance-rgaa-content'
 import { cleanJsxText, isComponentTag, jsxTagName, staticLiteral, unwrapParens, unwrapTsExpr } from './shared'
 
 export const RGAA_JSX_RULES = [
@@ -26,6 +27,9 @@ export const RGAA_JSX_RULES = [
   'rgaa/frame-title',
   'rgaa/empty-heading',
   'rgaa/autocomplete',
+  'rgaa/generic-link-text',
+  'rgaa/video-captions',
+  'rgaa/table-caption',
 ] as const
 
 export type RgaaJsxRule = (typeof RGAA_JSX_RULES)[number]
@@ -567,6 +571,20 @@ function checkAutocomplete(element: JSXElement, tag: string, ctx: RgaaElementCon
     emitWarning(ctx, 'rgaa/autocomplete', element.start, `[rgaa/autocomplete] <${tag}${name !== undefined ? ` name="${name}"` : ''}> in ${ctx.filename} collects personal data without autocomplete: add autocomplete="${token}".`)
 }
 
+// What a link says read alone, a video's captions and a table's title.
+function checkContent(element: JSXElement, tag: string, ctx: RgaaElementContext): void {
+  const attrs = element.openingElement.attributes
+  const text = tag === 'a' && !hasLabelAttr(attrs) ? genericLinkText(element) : undefined
+  if (text !== undefined)
+    emitWarning(ctx, 'rgaa/generic-link-text', element.start, `[rgaa/generic-link-text] <a>${text}</a> in ${ctx.filename} does not say where it goes when read alone, as a screen reader lists links: name the target in its text, or add an aria-label that starts with "${text}" and names it.`)
+  // A muted video with no controls has no sound to caption: a background loop.
+  const silent = hasHandler(attrs, ['muted']) && !hasHandler(attrs, ['controls'])
+  if (tag === 'video' && !silent && !isAriaHidden(attrs) && videoWithoutCaptions(element))
+    emitWarning(ctx, 'rgaa/video-captions', element.start, `[rgaa/video-captions] <video> in ${ctx.filename} has no captions: add <track kind="captions" src="....vtt" srclang="fr">, or mute it and drop its controls when it has no sound to follow.`)
+  if (tag === 'table' && !isPresentational(attrs) && !hasLabelAttr(attrs) && tableWithoutCaption(element))
+    emitWarning(ctx, 'rgaa/table-caption', element.start, `[rgaa/table-caption] <table> in ${ctx.filename} has no title: add a <caption> as its first child, or aria-labelledby naming the heading above it; a layout table takes role="presentation".`)
+}
+
 // The ui Select draws its own combobox, so it needs a name as a native <select> does.
 const SELECT_COMPONENT_RE = /(?:^|\.)Select$/
 
@@ -610,5 +628,6 @@ export function checkRgaaElement(element: JSXElement, tag: string, ctx: RgaaElem
     checkKeyboardReach(element, tag, ctx)
     checkMissingNames(element, tag, ctx)
     checkAutocomplete(element, tag, ctx)
+    checkContent(element, tag, ctx)
   }
 }

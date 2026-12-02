@@ -206,7 +206,7 @@ describe('prunelle check and prunelle build decide islands per component (#3587)
         'export function Live() { return <div><button type="button" onClick={() => 1}>Ping</button><Clicker /></div> }',
         'export function Shell() { return <section><Frame /></section> }',
       ].join('\n'),
-      'prunelle.config.ts': 'export default { lang: \'en\', compliance: { legalNotice: false } }\n',
+      'prunelle.config.ts': 'export default { lang: \'en\', compliance: { legalNotice: false, ignore: [\'rgaa/page-title\'] } }\n',
       'src/routes/index.tsx': 'import { Label } from \'../ui/Count\'\nexport default function Home() { return <main><Label /></main> }\n',
       'src/routes/counter.tsx': 'import { Label, Total } from \'../ui/Count\'\nexport default function Counter() { return <main><Label /><Total /></main> }\n',
       'src/routes/panel.tsx': 'import { Live, Shell } from \'../ui/Panel\'\nexport default function Panel() { return <main><Live /><Shell /></main> }\n',
@@ -240,7 +240,7 @@ describe('prunelle check and prunelle build decide islands per component (#3587)
       'shell/src/Layout.tsx': 'import { TopBar } from \'./TopBar\'\nexport function Layout() { return <div><TopBar /></div> }\n',
       'shell/src/TopBar.tsx': 'import { Switch } from \'./Switch\'\nexport function TopBar() { return <header><Switch $hydrate="idle" /></header> }\n',
       'shell/src/Switch.tsx': 'import { signal } from \'prunelle\'\nexport function Switch() { const on = signal(false); return <button type="button" onClick={() => on.value = !on.value}>{on.value ? \'on\' : \'off\'}</button> }\n',
-      'prunelle.config.ts': 'export default { lang: \'en\', compliance: { legalNotice: false } }\n',
+      'prunelle.config.ts': 'export default { lang: \'en\', compliance: { legalNotice: false, ignore: [\'rgaa/page-title\'] } }\n',
       'src/routes/index.tsx': 'import { Layout } from \'@x/shell/layout\'\nexport default function Home() { return <main><Layout /></main> }\n',
     })
     mkdirSync(join(dir, 'node_modules/@x'))
@@ -600,7 +600,7 @@ describe('the form check in prunelle check and prunelle build (#74, #83)', () =>
 
   it('silences action/unguarded-public-form listed in compliance.ignore', async () => {
     const dir = appWith('prunelle-74-ignore-', {
-      'prunelle.config.ts': 'export default { lang: \'en\', compliance: { legalNotice: false, ignore: [\'action/unguarded-public-form\'] } }\n',
+      'prunelle.config.ts': 'export default { lang: \'en\', compliance: { legalNotice: false, ignore: [\'action/unguarded-public-form\', \'rgaa/page-title\'] } }\n',
       'src/actions.ts': actions,
       'src/routes/index.tsx': 'import { open } from \'../actions\'\nexport default function Home() { return <main><form action={open} method="post"><button>Go</button></form></main> }\n',
     })

@@ -39,8 +39,9 @@ function writeApp(routes: Record<string, string>, options: AppOptions = {}): str
   return dir
 }
 
+// The pages here have no <title>, which rgaa/page-title reports on its own (#335).
 async function warningsOf(routes: Record<string, string>, options: AppOptions = {}): Promise<string[]> {
-  return (await checkProject(writeApp(routes, options), { skipTypecheck: true })).warnings
+  return (await checkProject(writeApp(routes, options), { skipTypecheck: true })).warnings.filter(w => !w.includes('[rgaa/page-title]'))
 }
 
 // `file:line:col: warning: message` as the message alone.
@@ -116,7 +117,7 @@ describe('#315 prunelle check says how many RGAA criteria its rules partly cover
   test('counts each criterion once across the rules', async () => {
     const { rgaaCriteriaCovered, RGAA_CRITERIA_TOTAL } = await import('../src/compiler/compliance-rgaa-criteria')
     expect(RGAA_CRITERIA_TOTAL).toBe(106)
-    expect(rgaaCriteriaCovered()).toBe(17)
+    expect(rgaaCriteriaCovered()).toBe(22)
   })
 })
 

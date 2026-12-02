@@ -575,7 +575,7 @@ describe('the licence of an installed set (#138)', () => {
     expect(licenceWarnings).toHaveLength(1)
     expect(licenceWarnings[0]).toContain('"customset"')
 
-    writeFileSync(join(root, 'prunelle.config.ts'), `import { icons } from '@prunellejs/icons/plugin'\nexport default { lang: 'en', compliance: { legalNotice: false }, plugins: [icons({ credited: ['byset', 'customset'] })] }\n`)
+    writeFileSync(join(root, 'prunelle.config.ts'), `import { icons } from '@prunellejs/icons/plugin'\nexport default { lang: 'en', compliance: { legalNotice: false, ignore: ['rgaa/page-title'] }, plugins: [icons({ credited: ['byset', 'customset'] })] }\n`)
     const strictRes = await checkProject(root, { skipTypecheck: true })
     expect(strictRes.ok).toBe(true)
     expect(strictRes.warnings).toEqual([])

@@ -283,7 +283,8 @@ describe('ts-plugin diagnostics', () => {
 
     const check = await checkProject(dir, { skipTypecheck: true })
     const checkErrs = check.errors.map(e => diagnosticData(e, 'error')).filter(d => d.file === 'src/routes/index.tsx').map(d => d.message).sort()
-    const checkWarns = check.warnings.map(w => diagnosticData(w, 'warning')).filter(d => d.file === 'src/routes/index.tsx').map(d => d.message).sort()
+    // rgaa/page-title reads the page's layouts, so only prunelle check reports it.
+    const checkWarns = check.warnings.map(w => diagnosticData(w, 'warning')).filter(d => d.file === 'src/routes/index.tsx' && !d.message.includes('[rgaa/page-title]')).map(d => d.message).sort()
 
     const h = createHarness({ 'src/routes/index.tsx': routeCode }, { projectRoot: dir })
     const pluginDiags = h.prunelleDiags('src/routes/index.tsx')

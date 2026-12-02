@@ -182,7 +182,7 @@ describe('#123 prunelle eco --declaration drafts the page and prunelle check hol
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     mkdirSync(join(dir, 'node_modules'), { recursive: true })
     symlinkSync(PRUNELLE_PKG_DIR, join(dir, 'node_modules/prunelle'), 'dir')
-    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export const prerender = true\nexport default function Home() { return <main><h1>Accueil</h1></main> }\n')
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'import { Head } from \'prunelle\'\nexport const prerender = true\nexport default function Home() { return <main><Head><title>Accueil</title></Head><h1>Accueil</h1></main> }\n')
     writeFileSync(join(dir, 'prunelle.config.ts'), `export default { lang: 'fr', budget: { firstLoad: '200kb' }, compliance: { legalNotice: false } }\n`)
     const log = spyOn(console, 'log').mockImplementation(() => {})
     try {

@@ -406,7 +406,7 @@ describe('#62.5 compliance updates (RGPD media/links, RGAA img-alt/map-id/scoped
   test('rgpd/third-party-url covers img src/srcset, video, audio, source, object, embed, modulepreload, and icon', () => {
     expect(rulesOf(`export default function P() { return <img width="1" height="1" src="https://cdn.example.com/a.jpg" alt="a" /> }`)).toEqual(['rgpd/third-party-url'])
     expect(rulesOf(`export default function P() { return <img width="1" height="1" src="/a.jpg" srcset="/a.jpg 1x, https://cdn.example.com/a@2x.jpg 2x" alt="a" /> }`)).toEqual(['rgpd/third-party-url'])
-    expect(rulesOf(`export default function P() { return <video src="https://cdn.example.com/v.mp4" /> }`)).toEqual(['rgpd/third-party-url'])
+    expect(rulesOf(`export default function P() { return <video muted src="https://cdn.example.com/v.mp4" /> }`)).toEqual(['rgpd/third-party-url'])
     expect(rulesOf(`export default function P() { return <audio src="https://cdn.example.com/a.mp3" /> }`)).toEqual(['rgpd/third-party-url'])
     expect(rulesOf(`export default function P() { return <picture><source src="https://cdn.example.com/a.webp" /></picture> }`)).toEqual(['rgpd/third-party-url'])
     expect(rulesOf(`export default function P() { return <object data="https://cdn.example.com/doc.pdf" /> }`)).toEqual(['rgpd/third-party-url'])

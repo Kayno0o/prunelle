@@ -4,6 +4,7 @@ import type { JSXElement, Node, Program } from 'oxc-parser'
 import type { ModuleAnalysis } from './analyze'
 import type { EcoJsxRule } from './compliance-eco'
 import type { RgaaJsxRule, RgaaScope } from './compliance-rgaa'
+import type { RgaaPageRule } from './compliance-rgaa-pages'
 import type { CompilerWarning } from './mistakes'
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
@@ -27,12 +28,14 @@ import {
 import { STATEMENT_PLACEHOLDER } from '../a11y/declaration'
 import { checkEcoElement, ECO_JSX_RULES, largePublicFileWarnings } from './compliance-eco'
 import { rendersNoText } from './compliance-empty'
+import { rgaaPageFindings } from './compliance-rgaa-pages'
 import { checkThirdPartyComponent, checkThirdPartyElement } from './compliance-third-party'
 import { CSS_IMPORT_RE, CSS_URL_RE, parseOrigin, thirdPartyOrigin } from './compliance-urls'
 import { formatDiagnostic, formatLoc, getLineStarts, isComponentTag, jsxTagName, lineIndexAtOffset, unwrapTsExpr } from './shared'
 
 export type ComplianceRule =
   | RgaaJsxRule
+  | RgaaPageRule
   | EcoJsxRule
   | 'rgesn/large-public-file'
   | 'rgesn/declaration'
@@ -80,6 +83,8 @@ const COMPLIANCE_RULES = new Set<ComplianceRule>([
   'lcen/legal-notice',
   'rgaa/document-lang',
   'rgaa/accessibility-statement',
+  'rgaa/skip-link',
+  'rgaa/page-title',
   'security/csrf-off',
   'security/proxy-no-site',
   'security/html-sink',
@@ -526,11 +531,18 @@ export interface ProjectComplianceInput {
   lang?: string | undefined
   /** A plugin sets `<html lang>` per request, so a missing `lang` is not a mistake. */
   langFromPlugin?: boolean | undefined
+  /** A plugin reports a page with no title itself, so `rgaa/page-title` would say it twice. */
+  titleChecked?: boolean | undefined
 }
 
 /** True when a plugin sets `<html lang>` from the request's locale (`@prunellejs/i18n`). */
 export function pluginSetsLang(plugins: readonly { name: string }[]): boolean {
   return plugins.some(p => p.name === '@prunellejs/i18n')
+}
+
+/** True when a plugin warns about a page with no title (`@prunellejs/seo`). */
+export function pluginChecksTitle(plugins: readonly { name: string }[]): boolean {
+  return plugins.some(p => p.name === '@prunellejs/seo')
 }
 
 /** Collects project-level CSS third-party URL warnings and the LCEN, RGPD and RGAA notice warnings for `prunelle check` and production `prunelle build`. */
@@ -576,6 +588,10 @@ export function collectProjectComplianceWarnings(input: ProjectComplianceInput):
   warnings.push(...checkRouteCompliance(pagePaths, compliance))
   if (pagePaths.length > 0 && lang === undefined && langFromPlugin !== true && !isRuleIgnored('rgaa/document-lang', compliance))
     warnings.push(formatDiagnostic('prunelle.config.ts:1:1', '[rgaa/document-lang] No lang in prunelle.config.ts, so every page says <html lang="en"> and @prunellejs/ui speaks English: set lang: \'fr\' (or the language your pages are written in).', 'warning'))
+  for (const finding of rgaaPageFindings({ root, routesDir, routeFiles, analyses, titleChecked: input.titleChecked === true, source: file => readFileSync(file, 'utf8') })) {
+    if (!isRuleIgnored(finding.rule, compliance) && !parsePrunelleIgnores(readFileSync(join(root, finding.file), 'utf8')).fileRules.has(finding.rule))
+      warnings.push(formatDiagnostic(`${finding.file}:${finding.line}:1`, `[${finding.rule}] ${finding.message}`, 'warning'))
+  }
   warnings.push(...largePublicFileWarnings(root, isRuleIgnored('rgesn/large-public-file', compliance), publicDir))
   if (!isRuleIgnored('rgpd/privacy-notice', compliance) && !pagePaths.some(p => matchesNoticePath(p, compliance?.privacyNotice, DEFAULT_PRIVACY_PATHS))) {
     const tsxFiles = [...new Set([...srcFiles.filter(file => file.endsWith('.tsx')), ...routeFiles.filter(file => file.endsWith('.tsx'))])].sort()

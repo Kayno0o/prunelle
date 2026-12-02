@@ -14,8 +14,11 @@ export default function Layout({ children, locals }: LayoutProps) {
           body { margin: 0; background: transparent; color: var(--ui-ink, #111); font-family: var(--ui-font-body, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans', 'Helvetica Neue', Arial, sans-serif); transition: color 180ms ease; }
           .shell { max-width: 68rem; margin: 0 auto; padding: 1.5rem 1.25rem 4rem; }
           .topbar { padding-bottom: 1.25rem; margin-bottom: 2rem; border-bottom: 1px solid var(--ui-line, #ddd); }
+          .skip-link { position: absolute; inset-inline-start: 1rem; top: -6rem; z-index: 100; padding: 0.6rem 1rem; background: var(--ui-paper, #fff); color: var(--ui-ink, #111); border: 1px solid var(--ui-line, #ddd); }
+          .skip-link:focus { top: 1rem; }
         `}</style>
       </Head>
+      <a href="#main" class="skip-link">Skip to content</a>
       <div class="shell">
         <header class="topbar" data-layout="split">
           <div data-layout="cluster">
@@ -29,7 +32,7 @@ export default function Layout({ children, locals }: LayoutProps) {
             </a>
           </nav>
         </header>
-        {children}
+        <main id="main">{children}</main>
       </div>
       <Toaster />
     </>

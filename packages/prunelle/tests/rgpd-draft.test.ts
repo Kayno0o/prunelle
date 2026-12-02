@@ -114,6 +114,7 @@ describe('#332 prunelle rgpd --draft writes the privacy notice and the record of
     mkdirSync(join(dir, 'src/components'), { recursive: true })
     mkdirSync(join(dir, 'src/routes/demo'), { recursive: true })
     writeFileSync(join(dir, 'src/routes/demo/signin.ts'), 'export function POST() { return new Response(null, { status: 303 }) }\n')
+    writeFileSync(join(dir, 'src/routes/_layout.tsx'), 'import { Head } from \'prunelle\'\nexport default function Layout(props: { children: unknown }) { return <><Head><title>Acme</title></Head>{props.children}</> }\n')
     writeFileSync(join(dir, 'prunelle.config.ts'), `export default { lang: 'fr', compliance: { legalNotice: false }, plugins: [{ name: 'demo', processing: () => [{ name: 'Comptes', purpose: 'Vous connecter.', people: 'les personnes inscrites', data: ['adresse e-mail'], formActions: ['/demo/'] }] }] }\n`)
     writeFileSync(join(dir, 'src/routes/contact.tsx'), 'export default function Contact() { return <main><h1>Contact</h1><form method="post"><label>E-mail <input type="email" name="email" autocomplete="email" /></label><label>Message <textarea name="message" /></label><button>Envoyer</button></form></main> }\n')
     writeFileSync(join(dir, 'src/routes/login.tsx'), 'export default function Login() { return <main><h1>Connexion</h1><form method="post" action="/demo/signin"><label>E-mail <input type="email" name="email" autocomplete="email" /></label><button>Entrer</button></form></main> }\n')
