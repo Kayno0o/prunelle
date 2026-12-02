@@ -22,7 +22,7 @@ import { checkBareSignals } from './signal-reads'
 import type { BindingUnit } from './spread-handlers'
 import { bindingUnits, checkStaticSpreadHandlers, collectUnitInits, findSpreadInteractiveAttr } from './spread-handlers'
 
-const REACTIVE_IMPORTS = new Set(['signal', 'computed', 'effect', 'onMount', 'onCleanup', 'selector', 'store', 'useAction'])
+const REACTIVE_IMPORTS = new Set(['signal', 'computed', 'effect', 'onMount', 'onCleanup', 'selector', 'store', 'useAction', 'resource'])
 // Primitives whose result is reactive state another module can import and read.
 const STATE_PRIMITIVES = new Set(['signal', 'computed', 'selector', 'store'])
 const PRUNELLE_SOURCES = new Set(['prunelle'])

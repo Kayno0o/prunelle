@@ -87,6 +87,8 @@ export const createPost = action(
 )
 ```
 
+An island that loads its own data uses `resource(() => page.value, (page, { signal }) => fetch(..., { signal }))`, or passes an action as the fetcher: it re-runs when `page` changes, aborts the run it replaces, and gives `value`, `loading` and `error` as signals.
+
 ### Smooth page changes, `0 KB` JS
 Every page fades into the next with a cross-document view transition (off under reduced motion), and same-origin links are prefetched on press through Speculation Rules (`navigation: { prerender: true }` opts into prerender; `data-pru-no-prefetch` opts a link out). Both are inline, hashed in the CSP (prefetch is one `<script type="speculationrules">` JSON block, which runs no code but is a `<script>` tag in the page) and turned off in `prunelle.config.ts` with `navigation: { viewTransitions: false, prefetch: false }`. `data-pru-keep-scroll="side"` on a scrolling panel keeps its offset across plain page loads and on back/forward, with one small inline script only on pages that use it.
 

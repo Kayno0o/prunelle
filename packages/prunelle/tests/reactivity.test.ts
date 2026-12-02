@@ -2,7 +2,8 @@ import { afterAll, describe, expect, spyOn, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { batch, computed, effect, onCleanup, onMount, root, selector, signal, snapshot, store } from '../src/index'
+import type { ActionResult } from '../src/server/action'
+import { batch, computed, effect, onCleanup, onMount, resource, root, selector, signal, snapshot, store } from '../src/index'
 import { createOwner, disposeOwner, renderOnServer, runWithOwner } from '../src/reactivity/index'
 import { _storeDepsSize } from '../src/reactivity/store'
 import { testApp } from '../src/test/index'
@@ -1044,5 +1045,206 @@ describe('reactivity regressions (#3628)', () => {
     expect(snapArr[0]).toBe(1)
     expect(snapArr[1]).toBe(snapArr)
     expect(snapArr).not.toBe(cycArr)
+  })
+})
+
+describe('resource (#345)', () => {
+  const dirs: string[] = []
+  afterAll(() => {
+    for (const dir of dirs)
+      rmSync(dir, { recursive: true, force: true })
+  })
+
+  const settle = async (): Promise<void> => {
+    for (let i = 0; i < 5; i++)
+      await Promise.resolve()
+  }
+
+  test('runs the fetcher with the source, re-runs it when the source changes, and aborts the run it replaces', async () => {
+    const id = signal(1)
+    const runs: { id: number, signal: AbortSignal, done: PromiseWithResolvers<string> }[] = []
+    const user = root(() => resource(() => id.value, (value, { signal: abort }) => {
+      const done = Promise.withResolvers<string>()
+      runs.push({ id: value, signal: abort, done })
+      return done.promise
+    }))
+    expect(runs.map(run => run.id)).toEqual([1])
+    expect(user.loading.value).toBe(true)
+    expect(user.value).toBeUndefined()
+    id.value = 2
+    expect(runs.map(run => run.id)).toEqual([1, 2])
+    expect(runs[0]!.signal.aborted).toBe(true)
+    expect(runs[1]!.signal.aborted).toBe(false)
+    runs[1]!.done.resolve('two')
+    await settle()
+    runs[0]!.done.resolve('one, too late')
+    await settle()
+    expect(user.value).toBe('two')
+    expect(user.peek()).toBe('two')
+    expect(user.loading.value).toBe(false)
+    user.refetch()
+    user.refetch()
+    expect(runs.map(run => run.id)).toEqual([1, 2, 2, 2])
+    expect(runs[2]!.signal.aborted).toBe(true)
+  })
+
+  test('keeps the last value while the next run loads, and while a run fails', async () => {
+    const id = signal(1)
+    let fail = false
+    const user = root(() => resource(() => id.value, async (value) => {
+      if (fail)
+        throw new Error('down')
+      return `user ${value}`
+    }))
+    await settle()
+    expect(user.value).toBe('user 1')
+    fail = true
+    id.value = 2
+    expect(user.loading.value).toBe(true)
+    expect(user.value).toBe('user 1')
+    await settle()
+    expect(user.loading.value).toBe(false)
+    expect(user.error.value?.message).toBe('down')
+    expect(user.value).toBe('user 1')
+    fail = false
+    user.refetch()
+    await settle()
+    expect(user.error.value).toBeUndefined()
+    expect(user.value).toBe('user 2')
+  })
+
+  test('waits while the source is undefined, aborting the run in progress', async () => {
+    const query = signal<string | undefined>('a')
+    const seen: string[] = []
+    let last: AbortSignal | undefined
+    const results = root(() => resource(() => query.value, (value, { signal: abort }) => {
+      seen.push(value)
+      last = abort
+      return new Promise<string>(() => undefined)
+    }))
+    query.value = undefined
+    expect(last?.aborted).toBe(true)
+    expect(results.loading.value).toBe(false)
+    query.value = 'b'
+    expect(seen).toEqual(['a', 'b'])
+  })
+
+  test('does not tie the effect calling refetch to what the fetcher reads', () => {
+    const other = signal(1)
+    let effectRuns = 0
+    root(() => {
+      const data = resource(() => 1, async () => other.value)
+      effect(() => {
+        effectRuns++
+        data.refetch()
+      })
+    })
+    other.value = 2
+    expect(effectRuns).toBe(1)
+  })
+
+  test('runs a fetcher given alone once, without tracking what it reads', async () => {
+    const other = signal(1)
+    let calls = 0
+    const once = root(() => resource(async () => {
+      calls++
+      return other.value
+    }))
+    await settle()
+    other.value = 2
+    await settle()
+    expect(calls).toBe(1)
+    expect(once.value).toBe(1)
+  })
+
+  test('hands an action\'s data to value and its failure to error', async () => {
+    const page = signal(1)
+    const listPosts = Object.assign(async ({ page: n }: { page: number }): Promise<ActionResult<string[]>> => n === 1 ? { ok: true, data: ['first'] } : { ok: false, status: 403, error: 'Members only' }, { url: '/_pru/action/list', __pruAction: true as const })
+    const posts = root(() => resource(() => ({ page: page.value }), listPosts))
+    await settle()
+    const titles: string[] | undefined = posts.value
+    expect(titles).toEqual(['first'])
+    page.value = 2
+    await settle()
+    expect(posts.error.value?.message).toBe('Members only')
+    expect(posts.value).toEqual(['first'])
+  })
+
+  test('renders its loading state on the server, or the value it is given, without fetching', () => {
+    let calls = 0
+    const fetcher = async (): Promise<string> => {
+      calls++
+      return 'fetched'
+    }
+    const loading = renderOnServer(() => root(() => resource(() => 1, fetcher)))
+    const given = renderOnServer(() => root(() => resource(() => 1, fetcher, { initial: 'from load' })))
+    expect(calls).toBe(0)
+    expect([loading.loading.value, loading.value]).toEqual([true, undefined])
+    expect([given.loading.value, given.value]).toEqual([false, 'from load'])
+  })
+
+  test('skips the first fetch in the browser when given a value, and fetches once the source changes', async () => {
+    const id = signal(1)
+    const seen: number[] = []
+    const user = root(() => resource(() => id.value, async (value) => {
+      seen.push(value)
+      return `user ${value}`
+    }, { initial: 'user 1, from load' }))
+    expect(seen).toEqual([])
+    expect(user.loading.value).toBe(false)
+    id.value = 2
+    await settle()
+    expect(seen).toEqual([2])
+    expect(user.value).toBe('user 2')
+  })
+
+  test('makes its component an island whose server render shows the loading state, or the value load() gave it', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'prunelle-resource-'))
+    dirs.push(dir)
+    const files: Record<string, string> = {
+      'src/components/Weather.tsx': `
+        import { resource } from 'prunelle'
+        export function Weather({ city, initial }: { city: string, initial?: string }) {
+          const report = resource(() => city, async (name, { signal }) => {
+            (globalThis as { prunelleResourceRuns?: number }).prunelleResourceRuns = 1
+            return (await fetch('/weather/' + name, { signal })).text()
+          }, { initial })
+          return <p>{report.loading.value ? 'Loading' : report.value}</p>
+        }
+      `,
+      'src/routes/index.tsx': 'import { Weather } from \'../components/Weather\'\nexport default function Home() { return <main><Weather city="Lyon" /></main> }\n',
+      'src/routes/given.tsx': 'import { Weather } from \'../components/Weather\'\nexport function load() { return { report: \'Sunny\' } }\nexport default function Given({ data }: { data: { report: string } }) { return <main><Weather city="Lyon" initial={data.report} /></main> }\n',
+      'src/feed.ts': 'import { resource } from \'prunelle\'\nexport const feed = resource(async () => \'news\', { initial: \'cached news\' })\n',
+      'src/components/Feed.tsx': 'import { feed } from \'../feed\'\nexport function Feed() { return <p>{feed.value}</p> }\n',
+      'src/routes/feed.tsx': 'import { Feed } from \'../components/Feed\'\nexport default function FeedPage() { return <main><Feed /></main> }\n',
+    }
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(join(dir, file, '..'), { recursive: true })
+      writeFileSync(join(dir, file), text)
+    }
+    const app = await testApp({ root: dir })
+    try {
+      const loading = await (await app.get('/')).text()
+      expect(loading).toContain('<pru-island')
+      expect(loading).toContain('<p>Loading</p>')
+      expect(await (await app.get('/given')).text()).toContain('<p>Sunny</p>')
+      expect(await (await app.get('/feed')).text()).toContain('<pru-island')
+      expect((globalThis as { prunelleResourceRuns?: number }).prunelleResourceRuns).toBeUndefined()
+    }
+    finally {
+      await app.app.dispose?.()
+    }
+  })
+
+  test('aborts its run when its owner is disposed', () => {
+    let abort: AbortSignal | undefined
+    root((dispose) => {
+      resource(() => 1, (_, { signal: s }) => {
+        abort = s
+        return new Promise<number>(() => undefined)
+      })
+      dispose()
+    })
+    expect(abort?.aborted).toBe(true)
   })
 })

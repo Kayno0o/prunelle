@@ -1,6 +1,6 @@
 ---
 title: Signals & Reactivity
-description: Fine-grained push-pull signals with .value, glitch-free computed values, effects, context, hydration-safe IDs, O(1) selector, deep stores, and JSX rules.
+description: Fine-grained push-pull signals with .value, glitch-free computed values, effects, context, hydration-safe IDs, O(1) selector, deep stores, async data with resource, and JSX rules.
 section: core
 order: 1
 ---
@@ -82,10 +82,42 @@ export function FieldHint({ text }: { text: string }) {
 A context provided on the server does not cross into an island — reading it inside an island throws during SSR. Pass server values into islands as props instead; contexts provided *inside* an island work on both sides.
 </Callout>
 
-## Tree-shakable helpers (`selector` & `store`)
+## Tree-shakable helpers (`selector`, `store` & `resource`)
 
 - **`selector(() => selectedId.value)`**: Turns O(N) row-highlight checks in large tables into **O(1)** updates. Only the previously selected and newly selected rows re-run.
 - **`store(initial)` + `snapshot(s)`**: Deep proxy store for nested objects and arrays. Costs 0 bytes if unimported.
+- **`resource(source, fetcher, { initial? })`**: Async data in an island. See below.
+
+## Loading data in an island (`resource`)
+
+`resource` runs an async function in the browser and gives its result, its loading state and its error as signals. The source says what to load; each time it changes, the fetcher runs again and the run it replaces is aborted:
+
+```tsx
+import { resource, signal } from 'prunelle'
+
+export function Posts() {
+  const page = signal(1)
+  const posts = resource(() => page.value, async (n, { signal }) => {
+    const res = await fetch(`/api/posts?page=${n}`, { signal })
+    return res.json() as Promise<{ title: string }[]>
+  })
+  return (
+    <section>
+      {posts.loading.value && <p>Loading</p>}
+      {posts.error.value && <p role="alert">{posts.error.value.message}</p>}
+      <ul>{(posts.value ?? []).map(post => <li key={post.title}>{post.title}</li>)}</ul>
+      <button type="button" onClick={() => page.value++}>Next page</button>
+    </section>
+  )
+}
+```
+
+- `posts.value` keeps the last result while the next run loads or fails, so the list does not flash empty. `posts.refetch()` runs it again.
+- A late answer from a replaced run is dropped, even when the fetcher ignores `signal`. A source returning `undefined` waits: the run in progress is aborted and nothing starts.
+- An action as the fetcher is called with the source as its input. `value` gets the action's typed `data`, and `error` its failure: `resource(() => ({ page: page.value }), listPosts)`.
+- A fetcher given alone, `resource(async ({ signal }) => ...)`, runs once. It tracks nothing it reads, so put what it depends on in a source.
+- It never runs on the server. The island renders its loading state, or `initial` when given one, such as data from the page's `load()`. The browser then keeps `initial` until the source changes, instead of fetching it a second time.
+- It costs 0 B on pages that do not use it. The island in the example above ships 318 B more gzip than the same fetch written by hand in `onMount`, which has no error state and keeps late answers.
 
 ## JSX rules
 
