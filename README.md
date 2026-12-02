@@ -158,7 +158,7 @@ prunelle inspect [--json]                   # Inspect routes (cacheable/cache), 
 prunelle docs <words...> [--json]           # Search llms.txt across prunelle and installed plugins
 prunelle render <url> [-X method] [-i]      # Render a URL in-process via testApp() with no port bound
 prunelle mcp [--allow-write]                # Stdio MCP server for coding agents (check, inspect, build_analyze, render, docs, dev_errors)
-prunelle dev [--port 3000] [--host [addr]]  # Fast rebuild + live reload + Alt-click jump to TSX in $PRUNELLE_EDITOR/$VISUAL
+prunelle dev [--port 3000] [--host [addr]]  # Fast rebuild + island hot swap that keeps signals + live reload + Alt-click jump to TSX in $PRUNELLE_EDITOR/$VISUAL
 prunelle build [--analyze] [--max-js 40kb]  # Production build; per-route islands, EcoIndex (a static estimate), fonts & first-load report; fails past --max-js or budget in prunelle.config.ts
 prunelle build --static                     # Pure static HTML export (or --auto-prerender for cacheable pages)
 prunelle eco --declaration                  # RGESN criteria prunelle can judge, and a draft eco-design declaration page

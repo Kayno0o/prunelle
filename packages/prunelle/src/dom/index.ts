@@ -1,5 +1,6 @@
 // Prunelle minimal DOM & hydration core. Every island imports it, so what only some islands need lives apart: attribute bindings in prunelle/internal/dom-attrs, claiming SSR lists and inserts in dom-claim, lists in dom-loop, inserts and spreads in dom-extras.
 
+import type { HmrHost } from '../reactivity/hmr'
 import { batch, createOwner, disposeOwner, getOwner, onCleanup, runWithOwner } from '../reactivity/index'
 import { assertRenderable } from '../unrenderable'
 import { trustedHtml } from './trusted'
@@ -50,7 +51,7 @@ export function hydrate(container: Element, render: () => Node | DocumentFragmen
     hydrateRoot = container
 
   try {
-    const node = runWithOwner(owner, render)
+    const node = runWithOwner(owner, process.env.NODE_ENV !== 'production' ? (globalThis as HmrHost).__pruHmr?.wrap(render) ?? render : render)
     if (node !== null && node.parentNode === null)
       container.appendChild(node)
   }
@@ -65,7 +66,8 @@ export function hydrate(container: Element, render: () => Node | DocumentFragmen
       hydrateRoot = prevRoot
   }
 
-  return () => disposeOwner(owner)
+  const dispose = () => disposeOwner(owner)
+  return process.env.NODE_ENV !== 'production' ? (globalThis as HmrHost).__pruHmr?.keep(dispose) ?? dispose : dispose
 }
 
 export function mount(container: Element, render: () => Node | DocumentFragment | null, idPrefix?: string): () => void {
@@ -75,7 +77,7 @@ export function mount(container: Element, render: () => Node | DocumentFragment 
   const prevHydrating = hydrating
   hydrating = false
   try {
-    const node = runWithOwner(owner, render)
+    const node = runWithOwner(owner, process.env.NODE_ENV !== 'production' ? (globalThis as HmrHost).__pruHmr?.wrap(render) ?? render : render)
     container.textContent = ''
     if (node !== null)
       container.appendChild(node)
@@ -87,7 +89,8 @@ export function mount(container: Element, render: () => Node | DocumentFragment 
   finally {
     hydrating = prevHydrating
   }
-  return () => disposeOwner(owner)
+  const dispose = () => disposeOwner(owner)
+  return process.env.NODE_ENV !== 'production' ? (globalThis as HmrHost).__pruHmr?.keep(dispose) ?? dispose : dispose
 }
 
 function warnMismatch(node: Node, expectedTag: string, steppedOver: boolean): void {
@@ -261,6 +264,13 @@ export function setText(node: Text, value: unknown): void {
 const delegated = new WeakMap<Document, Set<string>>()
 
 function dispatchEvent(event: Event): void {
+  // A swapped island's chunk carries its own copy of this runtime, and with it another listener on the document.
+  if (process.env.NODE_ENV !== 'production') {
+    const seen = event as Event & Record<symbol, boolean>
+    if (seen[Symbol.for('prunelle.dispatched')])
+      return
+    seen[Symbol.for('prunelle.dispatched')] = true
+  }
   const key = `$$${event.type}`
   let current: EventTarget | null = null
   const prevDesc = Object.getOwnPropertyDescriptor(event, 'currentTarget')

@@ -3,6 +3,7 @@
 
 import type { Server } from 'bun'
 import type { BuildCacheStats } from '../build/graph'
+
 import type { PrunelleApp } from '../server/index'
 import type { TrustProxy } from '../server/security'
 import type { RecycleReason } from './protocol'
@@ -17,6 +18,7 @@ import { createServer } from '../server/index'
 import { createDevRuntimeErrorSink, recordDevBuildError } from './error-log'
 import { createModuleStore } from './modules'
 import { createDevHostCheck } from './host-check'
+import { createHotSwaps } from './hot-islands'
 import { handleOpenEditorRequest } from './open-editor'
 import { DEV_CLIENT_IP_HEADER } from './protocol'
 import { createRebuildQueue } from './queue'
@@ -144,6 +146,7 @@ export async function devServer(options: DevServerOptions): Promise<{
 
   let buildNum = 0
   let current: { app: PrunelleApp, outDir: string } | undefined
+  const hotSwaps = createHotSwaps(buildCache)
   let lastError: string | undefined
   let stopped = false
 
@@ -161,14 +164,14 @@ export async function devServer(options: DevServerOptions): Promise<{
   async function runSingleBuild({ cssOnly, publicOnly, resetCache, reloadAll }: PendingBuild): Promise<void> {
     if (stopped)
       return
-    const hadError = lastError !== undefined
-    const hadApp = current !== undefined
+    const hadApp = current !== undefined && lastError === undefined
     const n = buildNum + 1
     const outDir = `.prunelle-dev/b${n}`
     const t0 = performance.now()
+    hotSwaps.start()
     try {
       // An edited `public/` file only needs the app's file table, and its ETag, built again.
-      if (publicOnly && current !== undefined && !hadError) {
+      if (publicOnly && current !== undefined && hadApp) {
         await swapApp(current.outDir)
         broadcast('reload')
         return
@@ -199,7 +202,8 @@ export async function devServer(options: DevServerOptions): Promise<{
       if (n > 2)
         rmSync(join(devRoot, `b${n - 2}`), { recursive: true, force: true })
       console.log(`[prunelle dev] rebuilt in ${(performance.now() - t0).toFixed(1)} ms`)
-      broadcast(cssOnly && hadApp && !hadError && manifest.styles.length > 0 ? `css:${JSON.stringify(manifest.styles)}` : 'reload')
+      const swaps = hotSwaps.land(manifest, hadApp && !resetCache && !reloadAll)
+      broadcast(cssOnly && hadApp && manifest.styles.length > 0 ? `css:${JSON.stringify(manifest.styles)}` : swaps !== undefined ? `island:${JSON.stringify(swaps)}` : 'reload')
       if (n > 1 && recycle !== undefined && options.maxRssMb !== undefined && process.memoryUsage().rss > options.maxRssMb * 1024 * 1024)
         recycle('memory')
     }

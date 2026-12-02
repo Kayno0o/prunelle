@@ -1,6 +1,8 @@
 // Native <pru-island> Custom Element: the build defines which strategies an app uses, so the loader drops the code of the others.
 
 import type { hydrate, mount } from './index'
+import type { HotIsland, HotRender } from './island-hot'
+import { hotSwapIsland } from './island-hot'
 
 declare const PRUNELLE_VISIBLE: boolean | undefined
 declare const PRUNELLE_IDLE: boolean | undefined
@@ -204,6 +206,8 @@ export function defineIslandElement(): void {
     _slot: Element | undefined
     _s = false
     _t = 0
+    declare _hr?: HotRender
+    declare _h?: (chunk: string) => Promise<void>
 
     _clearStrategy(token?: number): void {
       if (token !== undefined && token !== this._t)
@@ -326,6 +330,8 @@ export function defineIslandElement(): void {
           return true
         }
         this._d = dispose
+        if (process.env.NODE_ENV !== 'production')
+          this._hr = { props, idPrefix }
         // Queued behind the component's `onMount` callbacks, so a listener it binds there hears the replayed event.
         if (after)
           queueMicrotask(after)
@@ -341,6 +347,9 @@ export function defineIslandElement(): void {
       }
     }
   }
+
+  if (process.env.NODE_ENV !== 'production')
+    PrunelleIsland.prototype._h = function (this: PrunelleIsland, chunk) { return hotSwapIsland(this as unknown as HotIsland, chunk) }
 
   customElements.define('pru-island', PrunelleIsland)
 }

@@ -35,6 +35,7 @@
     "./internal/action": "./src/dom/action.ts",
     "./internal/seed": "./src/reactivity/seed.ts",
     "./internal/island": "./src/dom/island.ts",
+    "./internal/hot": "./src/dom/hot.ts",
     "./internal/ssr": "./src/ssr/index.ts",
     "./internal/server": "./src/server/index.ts"
   },

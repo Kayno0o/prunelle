@@ -64,7 +64,7 @@ export function writeClientEntries(env: BundleEnv, entriesDir: string, options: 
   out.entryPoints.push(...options.standaloneCss)
 
   // Each island hands the loader the DOM runtime its chunk imports anyway, so a page whose islands all wait downloads the loader alone.
-  const domExports = `export { hydrate${hasClientOnlyHydrate ? ', mount' : ''} } from 'prunelle/internal/dom';\n`
+  const domExports = `export { hydrate${hasClientOnlyHydrate ? ', mount' : ''} } from 'prunelle/internal/dom';\n${env.isDev ? `export { hotMount } from 'prunelle/internal/hot';\n` : ''}`
   for (const [key, target] of env.islands.targets) {
     const entryPath = join(entriesDir, `${target.id}.ts`)
     const exportStmt = target.exportName === 'default'

@@ -3,7 +3,7 @@
 
 import type { DepNode, Link, Owned, Owner, ReadonlySignal, Signal, SubNode } from './graph'
 import { adopt, linkSub, throwErrors, unadopt, unlinkAll, unlinkRemaining, unlinkSubs, unobserve } from './graph'
-import { hmrInitial, hmrNote } from './hmr'
+import type { HmrHost } from './hmr'
 
 export type { IdScope, Owner, ReadonlySignal, Signal } from './graph'
 
@@ -478,9 +478,9 @@ export function root<T>(fn: (dispose: () => void) => T): T {
 }
 
 export function signal<T>(initial: T): Signal<T> {
-  const s = new SignalNode(process.env.NODE_ENV !== 'production' ? hmrInitial(initial) : initial)
+  const s = new SignalNode(initial)
   if (process.env.NODE_ENV !== 'production')
-    hmrNote(s as Signal<unknown>)
+    (globalThis as HmrHost).__pruHmr?.note(s as Signal<unknown>)
   if (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER)
     shareOutsideRender(s)
   return s
