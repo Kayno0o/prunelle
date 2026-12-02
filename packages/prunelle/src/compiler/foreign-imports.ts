@@ -1,6 +1,6 @@
 // Refuses a reactive primitive imported from another framework, with the prunelle name to write instead.
 
-import { mistake } from './mistakes'
+import { mistake, NEXT_GUIDE, withGuide } from './mistakes'
 
 const REACT: Record<string, string> = {
   useState: 'signal() from \'prunelle\' (count.value reads and writes it)',
@@ -83,6 +83,8 @@ const FOREIGN = new Map<string, Record<string, string>>([
 /** Throws on a name a React, Solid, Vue or Svelte app imports for what prunelle spells differently, naming the prunelle form. */
 export function assertNoForeignImport(source: string, imported: string, filename: string): void {
   const table = FOREIGN.get(source)
-  if (table !== undefined && Object.hasOwn(table, imported))
-    throw mistake(`import { ${imported} } from '${source}'`, filename, `prunelle has no ${source}; write ${table[imported]}`)
+  if (table !== undefined && Object.hasOwn(table, imported)) {
+    const fix = `prunelle has no ${source}; write ${table[imported]}`
+    throw mistake(`import { ${imported} } from '${source}'`, filename, source.startsWith('react') ? withGuide(fix, NEXT_GUIDE) : fix)
+  }
 }

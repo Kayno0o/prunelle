@@ -540,3 +540,46 @@ describe('#254 prunelle warns on props destructured in the body of a component t
     expect(warned(composable)).toEqual([])
   })
 })
+
+describe('#364 each refusal of an Astro or Next habit links the guide for that framework', () => {
+  const astro = '; see https://prunelle.kaynooo.fr/docs/getting-started/coming-from-astro.'
+  const next = '; see https://prunelle.kaynooo.fr/docs/getting-started/coming-from-next.'
+  const message = (fn: () => unknown): string => {
+    try {
+      fn()
+    }
+    catch (error) {
+      return (error as Error).message
+    }
+    throw new Error('expected a throw')
+  }
+  const page = (jsx: string, head = ''): string => `${head}export default function Page() { return ${jsx} }`
+  const routeProblem = (code: string): string | undefined => routeExportProblem(analyzeModule('page.tsx', code), 'routes/page.tsx')
+
+  test('Astro habits in a component', () => {
+    expect(message(() => compileSsr('Page.tsx', `---\nconst a = 1\n---\n${page('<p />')}`))).toEndWith(astro)
+    expect(message(() => compileSsr('Page.tsx', page('<Counter client:visible />', 'const Counter = () => <p />\n')))).toEndWith(`write $hydrate="visible"${astro}`)
+    expect(message(() => compileSsr('Page.tsx', page('<p class:list={["a"]} />')))).toEndWith(astro)
+    expect(message(() => compileSsr('Page.tsx', page('<p set:html={"x"} />')))).toEndWith(`write innerHTML={...}${astro}`)
+    expect(message(() => compileSsr('Page.tsx', page('<p set:text={"x"} />')))).toEndWith(astro)
+    expect(message(() => compileSsr('Page.tsx', page('<div><slot /></div>')))).toEndWith(astro)
+  })
+
+  test('Next and React habits in a component, and none for Solid', () => {
+    expect(message(() => compileSsr('Page.tsx', `'use client'\n${page('<p />')}`))).toEndWith(next)
+    expect(message(() => compileSsr('Page.tsx', `export async function save() { 'use server'; return 1 }\n${page('<p />')}`))).toEndWith(next)
+    expect(message(() => compileSsr('Page.tsx', page('<p />', 'import { useState } from \'react\'\n')))).toEndWith(`write signal() from 'prunelle' (count.value reads and writes it)${next}`)
+    expect(message(() => compileSsr('Page.tsx', page('<p />', 'import { createSignal } from \'solid-js\'\n')))).not.toContain('see https://')
+  })
+
+  test('route exports, Next revalidate included', () => {
+    const body = '\nexport default function P() { return <p>x</p> }'
+    expect(routeProblem(`export async function getStaticProps() { return {} }${body}`)).toEndWith(next)
+    expect(routeProblem(`export function generateStaticParams() { return [] }${body}`)).toEndWith(next)
+    expect(routeProblem(`export const metadata = {}${body}`)).toEndWith(next)
+    expect(routeProblem(`export const revalidate = 60${body}`)).toBe(`export revalidate in routes/page.tsx: prunelle never reads it; export const cache = '60s' (any duration), and call invalidateCache() where the data changes${next}`)
+    expect(routeProblem(`export function getStaticPaths() { return [] }${body}`)).toEndWith(astro)
+    expect(routeProblem('export function get() { return new Response(\'x\') }')).toEndWith(astro)
+    expect(routeProblem('export async function loader() { return {} }')).not.toContain('see https://')
+  })
+})

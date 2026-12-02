@@ -66,6 +66,15 @@ export function mistake(what: string, filename: string, fix: string): PrunelleMi
   return new PrunelleMistake(`prunelle compiler: ${what} in ${filename}: ${fix}.`)
 }
 
+const GUIDES = 'https://prunelle.kaynooo.fr/docs/getting-started'
+// The pages mapping another framework's concepts to prunelle's, linked from each error refusing a habit that framework taught.
+export const ASTRO_GUIDE = `${GUIDES}/coming-from-astro`
+export const NEXT_GUIDE = `${GUIDES}/coming-from-next`
+
+export function withGuide(fix: string, guide: string): string {
+  return `${fix}; see ${guide}`
+}
+
 /** `$hydrate` where nothing can hydrate: on an element (`component` false) or on a component that is not an island. The one wording the compiler, the build and `prunelle check` share. */
 export function hydrateMistake(tag: string, filename: string, component: boolean): PrunelleMistake {
   return mistake(`$hydrate on <${tag}>`, filename, component
@@ -121,7 +130,7 @@ export function serverOnlyTagError(filename: string, { tag, island, reason, offs
 
 /** The error for an Astro `---` block opening a file, at the first dash. */
 export function frontmatterMistake(filename: string, start: number): PrunelleMistake {
-  const err = mistake('a --- frontmatter block', filename, 'prunelle files are plain TypeScript with no --- fence; write that code above the component, or inside it, and delete both --- lines')
+  const err = mistake('a --- frontmatter block', filename, withGuide('prunelle files are plain TypeScript with no --- fence; write that code above the component, or inside it, and delete both --- lines', ASTRO_GUIDE))
   err.start = start
   return err
 }
@@ -242,13 +251,13 @@ function checkNamespacedAttribute(namespace: string, name: string, filename: str
   if (namespace === 'on')
     throw mistake(what, filename, `write ${eventProp(name.toLowerCase())}={...}`)
   if (namespace === 'client')
-    throw mistake(what, filename, `write $hydrate="${CLIENT_DIRECTIVES.get(name) ?? 'load'}"`)
+    throw mistake(what, filename, withGuide(`write $hydrate="${CLIENT_DIRECTIVES.get(name) ?? 'load'}"`, ASTRO_GUIDE))
   if (what === 'class:list')
-    throw mistake(what, filename, 'pass one string to class, joining the names yourself')
+    throw mistake(what, filename, withGuide('pass one string to class, joining the names yourself', ASTRO_GUIDE))
   if (what === 'set:html')
-    throw mistake(what, filename, 'write innerHTML={...}')
+    throw mistake(what, filename, withGuide('write innerHTML={...}', ASTRO_GUIDE))
   if (what === 'set:text')
-    throw mistake(what, filename, 'write the text as children')
+    throw mistake(what, filename, withGuide('write the text as children', ASTRO_GUIDE))
   if (namespace === 'use')
     throw mistake(what, filename, `call ${name} in a ref`)
   if (namespace === 'prop' || namespace === 'attr' || namespace === 'bool')
@@ -389,7 +398,7 @@ export function checkMistakes(
   const isCustomElement = tag.includes('-')
   if (tag === 'slot') {
     const named = staticAttr(element.openingElement.attributes, 'name') !== undefined
-    guarded(element.start, () => { throw mistake('<slot>', filename, named ? 'prunelle has no slots, pass the named part as its own prop, <Card footer={<p />} />, and write {footer} where it goes' : 'prunelle has no slots, take children as a prop, function Card({ children }) { return <div>{children}</div> }, and write {children} where the content goes') })
+    guarded(element.start, () => { throw mistake('<slot>', filename, withGuide(named ? 'prunelle has no slots, pass the named part as its own prop, <Card footer={<p />} />, and write {footer} where it goes' : 'prunelle has no slots, take children as a prop, function Card({ children }) { return <div>{children}</div> }, and write {children} where the content goes', ASTRO_GUIDE)) })
   }
   if (canonical === 'Suspense') {
     const children = filterMeaningfulChildren(element.children).length
@@ -500,8 +509,8 @@ function checkKeepScroll(element: JSXElement, attributes: readonly JSXAttributeI
 }
 
 const DIRECTIVE_FIXES: Record<string, string> = {
-  'use client': 'delete it, prunelle makes a component an island by itself when it uses state or handlers',
-  'use server': 'delete it, a server function is an action() exported from its own file',
+  'use client': withGuide('delete it, prunelle makes a component an island by itself when it uses state or handlers', NEXT_GUIDE),
+  'use server': withGuide('delete it, a server function is an action() exported from its own file', NEXT_GUIDE),
 }
 
 /** Throws on a React or Next habit plain code carries: a 'use client' or 'use server' directive, or an effect(async ...). */

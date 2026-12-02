@@ -5,6 +5,7 @@ import type { ModuleAnalysis } from '../compiler/index'
 import { existsSync } from 'node:fs'
 import { basename, dirname, join, relative } from 'node:path'
 import { parseCacheExport } from '../compiler/cacheability'
+import { ASTRO_GUIDE, NEXT_GUIDE, withGuide } from '../compiler/mistakes'
 import { parseCacheDuration } from '../server/route-cache'
 import { BUILTIN_PARAM_MATCHER_NAMES, extractPatternMatchers, isBuiltinMatcher, parsePatternSegment } from '../server/param-matchers'
 import { relPosix } from './files'
@@ -108,19 +109,20 @@ export function routeFileProblem(analysis: ModuleAnalysis, file: string, routesR
 const LOAD_FIX = 'prunelle never calls it; export async function load() and read its data with the page\'s load prop'
 const PATHS_FIX = 'prunelle never calls it; export function paths() returning URL strings such as "/posts/a"'
 const HEAD_FIX = 'prunelle never reads it; render <Head> in the page'
-// Exports other frameworks read from a route file, and what prunelle wants instead.
+// Exports other frameworks read from a route file, and what prunelle wants instead, with the guide for the framework that taught it.
 const FOREIGN_ROUTE_EXPORTS = new Map([
-  ['getStaticProps', LOAD_FIX],
-  ['getServerSideProps', LOAD_FIX],
-  ['getInitialProps', LOAD_FIX],
+  ['getStaticProps', withGuide(LOAD_FIX, NEXT_GUIDE)],
+  ['getServerSideProps', withGuide(LOAD_FIX, NEXT_GUIDE)],
+  ['getInitialProps', withGuide(LOAD_FIX, NEXT_GUIDE)],
   ['loader', LOAD_FIX],
   ['clientLoader', LOAD_FIX],
-  ['getStaticPaths', PATHS_FIX],
-  ['generateStaticParams', PATHS_FIX],
-  ['metadata', HEAD_FIX],
-  ['generateMetadata', HEAD_FIX],
+  ['getStaticPaths', withGuide(PATHS_FIX, ASTRO_GUIDE)],
+  ['generateStaticParams', withGuide(PATHS_FIX, NEXT_GUIDE)],
+  ['metadata', withGuide(HEAD_FIX, NEXT_GUIDE)],
+  ['generateMetadata', withGuide(HEAD_FIX, NEXT_GUIDE)],
   ['meta', HEAD_FIX],
-  ...['get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'all'].map(m => [m, `prunelle never calls it; export function ${m === 'all' ? 'GET(), POST() or another method' : `${m.toUpperCase()}()`}`] as const),
+  ['revalidate', withGuide('prunelle never reads it; export const cache = \'60s\' (any duration), and call invalidateCache() where the data changes', NEXT_GUIDE)],
+  ...['get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'all'].map(m => [m, withGuide(`prunelle never calls it; export function ${m === 'all' ? 'GET(), POST() or another method' : `${m.toUpperCase()}()`}`, ASTRO_GUIDE)] as const),
 ])
 
 function findExportOffset(analysis: ModuleAnalysis, exportName: string): number {
