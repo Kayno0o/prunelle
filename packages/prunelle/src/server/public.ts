@@ -10,9 +10,10 @@ export type { CookieOptions, Cookies } from './cookies'
 export { defineEnv, nodeEnv } from './env'
 export { notFound, wantsJson } from './http'
 export type { ExtractRouteParams, PrunelleApp, LayoutProps, LoaderData, LoaderFn, Middleware, NotFoundResult, PageProps, RequestContext, RouteContext, RoutePattern, ServerOptions } from './http'
-export type { PrunelleLocals } from './index'
 
-// Declared here, the file `prunelle/server` resolves to: an augmentation reaches the interface only where it is declared, not through a re-export.
+// Both declared here, the file `prunelle/server` resolves to: an augmentation reaches an interface only where it is declared, not through a re-export.
+/** Request-scoped locals shared across middlewares, plugins, actions, layouts and pages; augment it with `declare module 'prunelle/server' { interface PrunelleLocals { ... } }`. */
+export interface PrunelleLocals {}
 /** The app's route patterns, filled in by the `prunelle-routes.d.ts` that `prunelle dev`, `build` and `check` write beside the routes folder. */
 export interface PrunelleRoutes {}
 export { createServer } from './loader'

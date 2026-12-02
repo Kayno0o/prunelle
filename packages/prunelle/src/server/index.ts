@@ -52,11 +52,7 @@ import { isPlainRead, isRead, serveHandlers } from './serve-handlers'
 import { buildSecurityHeaderEntries, isLoopbackHost, logOriginHint, resolveHstsValue, resolveTrustProxy, verifyOrigin } from './security'
 import { createStreamTracker } from './stream'
 
-/**
- * Request-scoped locals bag shared across middlewares, plugins, actions, layouts, and pages.
- * Augment via `declare module 'prunelle/server' { interface PrunelleLocals { ... } }`.
- */
-export interface PrunelleLocals {}
+export type { PrunelleLocals } from './public'
 
 export { CONTENT_COLLECTIONS_SERVICE, CONTENT_IMAGE_RESOLVER_SERVICE, createAppContext, defineConfig, definePlugin, getAppContext, I18N_CONFIG_SERVICE, JOBS_SERVICE, loadConfig, USER_DATA_SERVICE, pickRuntimeConfig, resolvePlugins, resolveServerConfig, runWithAppContext } from '../plugins/index'
 export type { ActiveI18nConfig, AppRuntimeContext, BuildPluginContext, BuildPluginTarget, CheckPluginContext, ComplianceConfig, ComplianceRule, ConsentConfig, ContentCollectionDescriptor, ContentCollectionEntrySummary, ContentCollectionsService, ContentImageResolver, ContentImageResult, CreateAppContextOptions, DocumentHeadContext, FinalizeBuildContext, JobsEnqueueOptions, JobsQueueOptions, JobsService, PrunelleConfig, PrunellePlugin, MiddlewareOptions, PluginRouteOptions, ServerErrorInfo, ServerPluginAPI, ServerRuntimeConfig, UserDataService } from '../plugins/index'

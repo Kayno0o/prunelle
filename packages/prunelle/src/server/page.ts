@@ -3,7 +3,7 @@
 import type { BuildManifest, RouteManifestEntry } from '../build/index'
 import type { Html } from '../jsx-runtime'
 import type { Middleware, RequestContext } from './http'
-import type { PrunelleLocals } from './index'
+import type { PrunelleLocals } from './public'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 

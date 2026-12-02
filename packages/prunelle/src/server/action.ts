@@ -3,7 +3,7 @@
 import type { ActionProtectOptions } from './action-protect'
 import type { Cookies } from './cookies'
 import type { RequestContext } from './http'
-import type { PrunelleLocals } from './index'
+import type { PrunelleLocals } from './public'
 import type { RateLimit, RateLimiter } from './rate-limit'
 import type { TrustProxy } from './security'
 import type { InferInput, InferOutput, StandardSchemaIssue, StandardSchemaV1, ValidationFailure, ValidationResult } from './standard-schema'
@@ -18,7 +18,7 @@ import { validateSchema } from './standard-schema'
 export { ACTION_ERROR_COOKIE, hydrateActionErrorFlash } from './action-flash'
 export type { ActionProtectOptions } from './action-protect'
 
-declare module './index' {
+declare module './public' {
   interface PrunelleLocals {
     actionError?: ActionErrorFlash | undefined
   }

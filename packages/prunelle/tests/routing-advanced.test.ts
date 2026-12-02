@@ -329,6 +329,28 @@ describe('Route groups (name)/, optional segments [[param]], and param matchers 
   })
 })
 
+/** An app `prunelle check` typechecks: a tsconfig.json and bun's types beside the files. */
+function typedApp(prefix: string, files: Record<string, string>): string {
+  const dir = makeApp(prefix, {
+    'tsconfig.json': JSON.stringify({ compilerOptions: { target: 'ESNext', module: 'ESNext', moduleResolution: 'bundler', jsx: 'react-jsx', jsxImportSource: 'prunelle', strict: true, noEmit: true, skipLibCheck: true, types: ['bun'] }, include: ['src'] }),
+    ...files,
+  })
+  mkdirSync(join(dir, 'node_modules/@types'), { recursive: true })
+  symlinkSync(join(PRUNELLE_PKG_DIR, '../../node_modules/@types/bun'), join(dir, 'node_modules/@types/bun'), 'dir')
+  return dir
+}
+
+describe('an app augmenting prunelle/server types what it reaches', () => {
+  it('types ctx.locals, PageProps locals and LayoutProps locals with the PrunelleLocals an app declares', async () => {
+    const dir = typedApp('prunelle-typed-locals-', {
+      'src/locals.d.ts': 'export {}\ndeclare module \'prunelle/server\' {\n  interface PrunelleLocals { user?: { name: string } }\n}\n',
+      'src/routes/_layout.tsx': 'import type { LayoutProps } from \'prunelle\'\nexport default function Layout({ children, locals }: LayoutProps) { const name: string | undefined = locals.user?.name; return <main title={name}>{children}</main> }\n',
+      'src/routes/index.tsx': 'import type { PageProps, RouteContext } from \'prunelle\'\nexport function load(ctx: RouteContext) { const name: string | undefined = ctx.locals.user?.name; return { name } }\nexport default function Home({ data, locals }: PageProps<typeof load>) { const name: string | undefined = locals.user?.name; return <p>{data.name} {name}</p> }\n',
+    })
+    expect((await checkProject(dir)).errors).toEqual([])
+  })
+})
+
 describe('route patterns are types: href(), RouteContext and PageProps refuse one no route file serves (#348)', () => {
   it('builds the path of a route from its pattern and params', () => {
     expect(href('/')).toBe('/')
@@ -344,8 +366,7 @@ describe('route patterns are types: href(), RouteContext and PageProps refuse on
   })
 
   it('prunelle check writes the patterns beside the routes, and fails the typecheck of one no route serves', async () => {
-    const dir = makeApp('prunelle-typed-routes-', {
-      'tsconfig.json': JSON.stringify({ compilerOptions: { target: 'ESNext', module: 'ESNext', moduleResolution: 'bundler', jsx: 'react-jsx', jsxImportSource: 'prunelle', strict: true, noEmit: true, skipLibCheck: true, types: ['bun'] }, include: ['src'] }),
+    const dir = typedApp('prunelle-typed-routes-', {
       'src/routes/index.tsx': 'export default function Home() { return <main>home</main> }\n',
       'src/routes/posts/[slug].tsx': 'import type { PageProps, RouteContext } from \'prunelle\'\nexport function load(ctx: RouteContext<\'/posts/[slug]\'>) { return { slug: ctx.params.slug } }\nexport default function Post({ data }: PageProps<typeof load>) { return <main>{data.slug}</main> }\n',
       'src/routes/(admin)/settings.ts': 'export function GET() { return new Response(\'ok\') }\n',
@@ -353,8 +374,6 @@ describe('route patterns are types: href(), RouteContext and PageProps refuse on
       'src/routes/_components/card.tsx': 'export function Card() { return <p>card</p> }\n',
       'src/links.ts': 'import type { RouteContext } from \'prunelle\'\nimport { href } from \'prunelle\'\nexport const post = href(\'/posts/[slug]\', { slug: \'a\' })\nexport const settings = href(\'/settings\')\nexport const anyParam = (ctx: RouteContext): string | undefined => ctx.params.whatever\n',
     })
-    mkdirSync(join(dir, 'node_modules/@types'), { recursive: true })
-    symlinkSync(join(PRUNELLE_PKG_DIR, '../../node_modules/@types/bun'), join(dir, 'node_modules/@types/bun'), 'dir')
     const passed = await checkProject(dir)
     expect(passed.errors).toEqual([])
     const written = join(dir, 'src/prunelle-routes.d.ts')
