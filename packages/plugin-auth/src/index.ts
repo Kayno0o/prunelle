@@ -641,14 +641,13 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
         site = siteOrigin(api.site)
       activeServers++
       const stopPruneTimer = pruneTimers.start()
-      const stopInactivity = inactivity.start(api)
+      inactivity.start(api)
       let stopped = false
       api.onShutdown(async () => {
         if (stopped)
           return
         stopped = true
         stopPruneTimer?.()
-        stopInactivity?.()
         activeServers = Math.max(0, activeServers - 1)
         if (activeServers === 0)
           await links.drain().then(() => store.close?.())

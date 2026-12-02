@@ -7,7 +7,7 @@ import type { Connection } from './migrations'
 import type { Schema } from './schema'
 import { mkdirSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
-import { definePlugin, JOBS_SERVICE, USER_DATA_SERVICE } from 'prunelle/config'
+import { definePlugin, scheduleDaily, USER_DATA_SERVICE } from 'prunelle/config'
 import { parseStoreSpec, SHARED_STORE } from 'prunelle/server'
 import { migrate, migrationStatus, readMigrations } from './migrations'
 import { schemaProcessing, schemaWarnings } from './schema'
@@ -30,7 +30,6 @@ export interface Db extends PrunellePlugin {
   readonly sql: SQL
 }
 
-const DAY_MS = 86_400_000
 const EMBEDDED_FILE = join(import.meta.dir, 'embedded.ts')
 
 // A `--compile` binary runs away from the app's folder, so the server build writes the migrations into the module it reads them from: the binary bundles that build, or this module itself when it stayed external.
@@ -150,26 +149,10 @@ export function createDb(options: DbOptions = {}): Db {
       current = connection
       api.provide(USER_DATA_SERVICE, userDataService(connection, schema))
 
-      let timer: ReturnType<typeof setInterval> | undefined
-      if (Object.values(schema).some(d => d.retention !== undefined)) {
-        const purge = (): Promise<number> => purgeExpired(connection, schema)
-        const jobs = api.inject(JOBS_SERVICE)
-        if (jobs?.schedule !== undefined) {
-          jobs.schedule('prunelle-db-retention', '0 3 * * *', async () => {
-            await purge()
-          })
-        }
-        else {
-          // Without @prunellejs/jobs each process purges on its own: at start, then every day.
-          const purgeLogged = (): void => void purge().catch((error: unknown) => console.error('prunelle: @prunellejs/db could not delete the rows past their retention; it tries again tomorrow.', error))
-          purgeLogged()
-          timer = setInterval(purgeLogged, DAY_MS)
-          timer.unref()
-        }
-      }
+      if (Object.values(schema).some(d => d.retention !== undefined))
+        scheduleDaily(api, 'prunelle-db-retention', '0 3 * * *', async () => purgeExpired(connection, schema), 'prunelle: @prunellejs/db could not delete the rows past their retention; it tries again tomorrow.')
 
       api.onShutdown(async () => {
-        clearInterval(timer)
         if (current === connection)
           current = undefined
         await connection.close()

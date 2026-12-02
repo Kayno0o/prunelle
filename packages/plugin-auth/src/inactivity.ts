@@ -4,7 +4,7 @@ import type { ServerPluginAPI } from 'prunelle/config'
 import type { AccountService } from './account'
 import type { AuthMailPayload } from './index'
 import type { AuthStore, AuthUser } from './store'
-import { JOBS_SERVICE } from 'prunelle/config'
+import { scheduleDaily } from 'prunelle/config'
 import { escapeHtml } from './http'
 
 export interface InactivityOptions {
@@ -59,8 +59,8 @@ interface PurgeDeps<TUser extends AuthUser> {
 
 export interface InactivityPurge {
   run: () => Promise<{ warned: number, deleted: number }>
-  /** Runs the purge daily, on `@prunellejs/jobs` when the app has it, else in this process; returns its stop. */
-  start: (api: ServerPluginAPI) => (() => void) | undefined
+  /** Runs the purge daily, on `@prunellejs/jobs` when the app has it, else in this process. */
+  start: (api: ServerPluginAPI) => void
 }
 
 function warningMail(to: string, url: string, { days, warnDays }: InactivityPeriod): AuthMailPayload {
@@ -107,21 +107,8 @@ export function createInactivityPurge<TUser extends AuthUser>(deps: PurgeDeps<TU
   return {
     run,
     start(api) {
-      if (period === undefined)
-        return undefined
-      const jobs = api.inject(JOBS_SERVICE)
-      if (jobs?.schedule !== undefined) {
-        jobs.schedule('prunelle-auth-inactivity', '0 4 * * *', async () => {
-          await run()
-        })
-        return undefined
-      }
-      // Without @prunellejs/jobs each process purges on its own: at start, then every day.
-      const runLogged = (): void => void run().catch((error: unknown) => console.error('prunelle: @prunellejs/auth could not list the inactive accounts; it tries again tomorrow.', error))
-      runLogged()
-      const timer = setInterval(runLogged, DAY_MS)
-      timer.unref()
-      return () => clearInterval(timer)
+      if (period !== undefined)
+        scheduleDaily(api, 'prunelle-auth-inactivity', '0 4 * * *', run, 'prunelle: @prunellejs/auth could not list the inactive accounts; it tries again tomorrow.')
     },
   }
 }

@@ -2,7 +2,8 @@
 
 import type { SQL } from 'bun'
 import type { Connection } from '../../plugin-db/src/migrations'
-import { afterAll, afterEach, describe, expect, it, spyOn } from 'bun:test'
+import type { ServerPluginAPI } from '../src/plugins/types'
+import { afterAll, afterEach, describe, expect, it, jest, spyOn } from 'bun:test'
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,6 +14,8 @@ import { schemaProcessing, schemaWarnings } from '../../plugin-db/src/schema'
 import { purgeExpired } from '../../plugin-db/src/user-data'
 import { createJobs } from '../../plugin-jobs/src/index'
 import { build } from '../src/build/index'
+import { checkProject } from '../src/cli/check'
+import { scheduleDaily } from '../src/plugins/daily'
 import { draftPrivacyNotice } from '../src/rgpd/draft'
 import { testApp } from '../src/test/index'
 import { createServer } from '../src/server/index'
@@ -51,10 +54,6 @@ const NOTES = {
   '002_drafts.sql': 'create table drafts (note_id integer references notes (id), user_id text not null, body text not null, saved_at text not null);',
 }
 
-async function until(check: () => Promise<boolean>): Promise<void> {
-  while (!await check())
-    await Bun.sleep(5)
-}
 
 const schema = defineSchema({
   notes: { owner: 'user_id', personal: { body: 'le texte des notes' }, purpose: 'Garder les notes que vous écrivez.', retention: { column: 'created_at', days: 30 } },
@@ -230,16 +229,41 @@ describe('createDb in the app', () => {
     expect([...await db.sql`select body from notes`]).toEqual([])
   })
 
-  it('purges at start without @prunellejs/jobs', async () => {
+  it('without @prunellejs/jobs, runs a daily chore a minute after start, then every day, until shutdown', () => {
+    const shutdowns: Array<() => void> = []
+    const api = { inject: () => undefined, onShutdown: (fn: () => void) => shutdowns.push(fn) } as unknown as ServerPluginAPI
+    let runs = 0
+    jest.useFakeTimers()
+    try {
+      scheduleDaily(api, 'chore', '0 3 * * *', async () => runs++, 'failed')
+      jest.advanceTimersByTime(59_999)
+      expect(runs).toBe(0)
+      jest.advanceTimersByTime(1)
+      expect(runs).toBe(1)
+      jest.advanceTimersByTime(DAY - 1)
+      expect(runs).toBe(1)
+      jest.advanceTimersByTime(1)
+      expect(runs).toBe(2)
+      shutdowns.forEach(fn => fn())
+      jest.advanceTimersByTime(DAY)
+      expect(runs).toBe(2)
+    }
+    finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it('leaves the rows past their retention alone when prunelle check loads the plugin', async () => {
     const root = appWith(NOTES)
     const file = join(root, 'app.db')
     const seed = connectionTo(file)
     await migrate(seed, join(root, 'db/migrations'), root)
-    await seed.sql`insert into notes (user_id, body, created_at) values ('u1', 'old', 0), ('u1', 'new', ${Date.now()})`
-    const db = createDb({ url: file, schema })
-    await using _app = await testApp({ root, plugins: [db] })
-    await until(async () => (await db.sql`select count(*) as n from notes`)[0].n === 1)
-    expect([...await db.sql`select body from notes`]).toEqual([{ body: 'new' }])
+    await seed.sql`insert into notes (user_id, body, created_at) values ('u1', 'old', 0)`
+    ;(globalThis as { checkedDb?: unknown }).checkedDb = createDb({ url: file, schema })
+    writeFileSync(join(root, 'prunelle.config.ts'), 'export default { plugins: [(globalThis as any).checkedDb] }\n')
+    await checkProject(root, { skipTypecheck: true })
+    await Bun.sleep(50)
+    expect([...await seed.sql`select body from notes`]).toEqual([{ body: 'old' }])
   })
 
   it('migrates and lists through `prunelle db`, on the store or the url', async () => {

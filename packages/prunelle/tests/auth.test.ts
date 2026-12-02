@@ -1,10 +1,11 @@
 import type { AuthStore } from '../../plugin-auth/src/store'
-import { afterAll, afterEach, describe, expect, setSystemTime, test } from 'bun:test'
+import { afterAll, afterEach, describe, expect, jest, setSystemTime, test } from 'bun:test'
 import { Database } from 'bun:sqlite'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createAuth, github, memoryAuthStore, oauthProvider, safeRedirect } from '../../plugin-auth/src/index'
+import { checkProject } from '../src/cli/check'
 import { createAppContext, runWithAppContext } from '../src/plugins/context'
 import { definePlugin, JOBS_SERVICE } from '../src/plugins/index'
 import { sqliteAuthStore } from '../../plugin-auth/src/sqlite'
@@ -1119,21 +1120,41 @@ describe('accounts nobody signs in to are deleted after a warning mail (#334)', 
     }
   })
 
-  test('without @prunellejs/jobs, each process runs the purge as it starts', async () => {
+  test('without @prunellejs/jobs, each process runs the purge a minute after it starts, and prunelle check never does', async () => {
     const dir = join(TMP, 'inactivity-timer')
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Timer</h1> }\n')
+    writeFileSync(join(dir, 'prunelle.config.ts'), 'export default { plugins: [(globalThis as any).checkedAuth] }\n')
     const { auth, mailed } = idleAuth(memoryAuthStore())
+    ;(globalThis as { checkedAuth?: unknown }).checkedAuth = auth
     at(0)
     await auth.createUser({ email: 'at-start@example.com' })
     setSystemTime()
-    const app = await testApp({ root: dir, plugins: [auth] })
+    await checkProject(dir, { skipTypecheck: true })
+    await Bun.sleep(20)
+    expect(mailed).toEqual([])
+    jest.useFakeTimers()
     try {
-      await Bun.sleep(0)
-      expect(mailed.map(m => m.to)).toEqual(['at-start@example.com'])
+      const app = await testApp({ root: dir, plugins: [auth] })
+      try {
+        // The purge awaits only the memory store and the mail callback, so draining microtasks lets it finish.
+        const settle = async (): Promise<void> => {
+          for (let i = 0; i < 100; i++)
+            await Promise.resolve()
+        }
+        jest.advanceTimersByTime(59_999)
+        await settle()
+        expect(mailed).toEqual([])
+        jest.advanceTimersByTime(1)
+        await settle()
+        expect(mailed.map(m => m.to)).toEqual(['at-start@example.com'])
+      }
+      finally {
+        await app.app.dispose?.()
+      }
     }
     finally {
-      await app.app.dispose?.()
+      jest.useRealTimers()
     }
   })
 })
