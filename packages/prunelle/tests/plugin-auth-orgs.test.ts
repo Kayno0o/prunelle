@@ -6,6 +6,7 @@ import type { AuthMailPayload, AuthStore } from '../../plugin-auth/src/index'
 import { createAuth, memoryAuthStore } from '../../plugin-auth/src/index'
 import { createAuthGuard } from '../../plugin-auth/src/orgs'
 import { sqliteAuthStore } from '../../plugin-auth/src/sqlite'
+import { postgresAuthStores } from './helpers/postgres-auth'
 import { makeRequestContext } from '../src/server/http'
 import { testApp } from '../src/test/index'
 
@@ -28,6 +29,7 @@ describe('@prunellejs/auth — Organizations, Invitations & Org-Scoped Guards (#
   for (const [label, makeStore] of [
     ['memoryAuthStore', () => memoryAuthStore()],
     ['sqliteAuthStore', () => sqliteAuthStore(':memory:')],
+    ...postgresAuthStores(),
   ] as const) {
     test(`${label}: create org, mail invites, wrong-email rejection, role updates, last-owner protection, auth.guard({ org, role }), and RGPD export/delete`, async () => {
       const appDir = join(TMP, `orgs-${label}`)
@@ -396,6 +398,7 @@ describe('@prunellejs/auth — Organizations, Invitations & Org-Scoped Guards (#
   for (const [label, makeStore] of [
     ['memoryAuthStore', () => memoryAuthStore()],
     ['sqliteAuthStore', () => sqliteAuthStore(':memory:')],
+    ...postgresAuthStores(),
     ['asyncCustomStore', (): AuthStore => {
       const inner = memoryAuthStore()
       const delay = async <T>(v: T | Promise<T>): Promise<T> => {

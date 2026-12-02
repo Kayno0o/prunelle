@@ -177,11 +177,12 @@ export interface Jobs extends PrunellePlugin {
   drain(options?: DrainOptions): Promise<number>
   runDueSchedules(now?: number): Promise<number>
   start(): void
-  get<T = unknown>(id: string): JobRecord<T> | undefined
-  list<T = unknown>(filter?: JobListFilter): JobRecord<T>[]
-  stats(): JobStats
+  /** What `get`, `list`, `stats` and `purge` return is there at once on a SQLite queue and comes from the database on a Postgres one: `await` it. */
+  get<T = unknown>(id: string): JobRecord<T> | undefined | Promise<JobRecord<T> | undefined>
+  list<T = unknown>(filter?: JobListFilter): JobRecord<T>[] | Promise<JobRecord<T>[]>
+  stats(): JobStats | Promise<JobStats>
   /** Deletes finished jobs and cron tick records past their `retention` now, and returns how many jobs went. The worker does it by itself every minute. */
-  purge(): number
+  purge(): number | Promise<number>
   dispose(): Promise<void>
   [Symbol.asyncDispose](): Promise<void>
 }

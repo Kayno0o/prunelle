@@ -66,11 +66,11 @@ export interface JobsRuntime {
   enqueue<T = unknown>(name: string, data: T, options?: EnqueueOptions): Promise<EnqueueResult>
   drain(options?: DrainOptions): Promise<number>
   runDueSchedules(overrideNow?: number): Promise<number>
-  get<T = unknown>(id: string): JobRecord<T> | undefined
-  list<T = unknown>(filter?: JobListFilter): JobRecord<T>[]
-  stats(): JobStats
-  purge(): number
-  healthCheck(): { ok: boolean, message: string }
+  get<T = unknown>(id: string): JobRecord<T> | undefined | Promise<JobRecord<T> | undefined>
+  list<T = unknown>(filter?: JobListFilter): JobRecord<T>[] | Promise<JobRecord<T>[]>
+  stats(): JobStats | Promise<JobStats>
+  purge(): number | Promise<number>
+  healthCheck(): Promise<{ ok: boolean, message: string }>
   shutdown(): Promise<void>
 }
 
@@ -83,6 +83,9 @@ interface RuntimeState {
   activeJobs: number
   activeLeaseCount: number
   lastPurgeAt: number
+  /** The poll in progress: a poll asked for meanwhile runs once more after it, so two never claim at once. */
+  polling: Promise<void> | undefined
+  pollAgain: boolean
   started: boolean
   stopping: boolean
   releasedOnShutdown: boolean
@@ -104,18 +107,13 @@ function reportStoreError(state: RuntimeState, name: string, err: unknown): void
 }
 
 function renewActiveLeasesSafely(state: RuntimeState): void {
-  try {
-    renewActiveLeases(state)
-  }
-  catch (err) {
-    reportStoreError(state, 'lease', err)
-  }
+  renewActiveLeases(state).catch(err => reportStoreError(state, 'lease', err))
 }
 
-function renewActiveLeases(state: RuntimeState, now = state.cfg.now()): void {
+async function renewActiveLeases(state: RuntimeState, now = state.cfg.now()): Promise<void> {
   if (state.activeLeaseCount === 0 || state.releasedOnShutdown || state.cfg.store.isClosed())
     return
-  state.cfg.store.renewOwnerLeases(state.workerId, now + state.cfg.leaseMs, now)
+  await state.cfg.store.renewOwnerLeases(state.workerId, now + state.cfg.leaseMs, now)
 }
 
 function stopLeaseHeartbeat(state: RuntimeState): void {
@@ -212,7 +210,7 @@ async function executeClaimedJob(state: RuntimeState, job: ClaimedJob, nowFn: ()
   const def = getQueue(state, job.queue)
   if (def === undefined) {
     if (!state.releasedOnShutdown && !cfg.store.isClosed())
-      cfg.store.failJob(job.id, workerId, `No handler registered for queue "${job.queue}"`, nowFn())
+      await cfg.store.failJob(job.id, workerId, `No handler registered for queue "${job.queue}"`, nowFn())
     return
   }
 
@@ -224,7 +222,7 @@ async function executeClaimedJob(state: RuntimeState, job: ClaimedJob, nowFn: ()
   catch (err) {
     reportError(state, { kind: 'job', name: job.queue, id: job.id, attempt: job.attempts, maxAttempts: job.maxAttempts, error: err })
     if (!state.releasedOnShutdown && !cfg.store.isClosed())
-      cfg.store.failJob(job.id, workerId, errorToMessage(err), nowFn())
+      await cfg.store.failJob(job.id, workerId, errorToMessage(err), nowFn())
     return
   }
 
@@ -239,7 +237,7 @@ async function executeClaimedJob(state: RuntimeState, job: ClaimedJob, nowFn: ()
   try {
     await runHandler(def, input, ctx, state.abortController.signal)
     if (!state.releasedOnShutdown && !cfg.store.isClosed())
-      cfg.store.completeJob(job.id, workerId, nowFn())
+      await cfg.store.completeJob(job.id, workerId, nowFn())
   }
   catch (err) {
     const msg = errorToMessage(err)
@@ -249,38 +247,50 @@ async function executeClaimedJob(state: RuntimeState, job: ClaimedJob, nowFn: ()
     if (job.attempts < job.maxAttempts && !isNotRetryable(err)) {
       const delayMs = computeBackoffDelay(def.backoff, job.attempts, cfg.backoffBaseMs, cfg.maxBackoffMs)
       const now = nowFn()
-      cfg.store.rescheduleJob(job.id, workerId, now + delayMs, msg, now)
+      await cfg.store.rescheduleJob(job.id, workerId, now + delayMs, msg, now)
     }
     else {
-      cfg.store.failJob(job.id, workerId, msg, nowFn())
+      await cfg.store.failJob(job.id, workerId, msg, nowFn())
     }
   }
 }
 
+// One poll at a time: with a store that answers later, two polls at once would both see a free slot and run past `concurrency`.
 function pollAvailableJobs(state: RuntimeState): void {
-  try {
-    pollStore(state)
+  if (state.polling !== undefined) {
+    state.pollAgain = true
+    return
   }
-  catch (err) {
-    reportStoreError(state, 'poll', err)
-  }
+  state.polling = (async () => {
+    do {
+      state.pollAgain = false
+      try {
+        await pollStore(state)
+      }
+      catch (err) {
+        reportStoreError(state, 'poll', err)
+      }
+    } while (state.pollAgain && !state.stopping)
+  })().finally(() => {
+    state.polling = undefined
+  })
 }
 
 const PURGE_INTERVAL_MS = 60_000
 
-function purgeFinished(state: RuntimeState): number {
+function purgeFinished(state: RuntimeState): number | Promise<number> {
   const { cfg } = state
   const now = cfg.now()
   state.lastPurgeAt = now
   return cfg.store.purge({ now, completedMs: cfg.retention.completed, failedMs: cfg.retention.failed, scheduleRunsMs: cfg.retention.scheduleRuns })
 }
 
-function pollStore(state: RuntimeState): void {
+async function pollStore(state: RuntimeState): Promise<void> {
   const { cfg, workerId } = state
   if (state.stopping || cfg.store.isClosed())
     return
   if (cfg.now() - state.lastPurgeAt >= PURGE_INTERVAL_MS)
-    purgeFinished(state)
+    await purgeFinished(state)
   const queues = registeredQueueNames(state)
   if (queues.length === 0)
     return
@@ -288,8 +298,8 @@ function pollStore(state: RuntimeState): void {
   while (!state.stopping && !cfg.store.isClosed() && state.activeJobs < cfg.concurrency) {
     const now = cfg.now()
     if (state.activeLeaseCount > 0)
-      renewActiveLeases(state, now)
-    const claimed = cfg.store.claimNext({
+      await renewActiveLeases(state, now)
+    const claimed = await cfg.store.claimNext({
       queues,
       workerId,
       now,
@@ -323,12 +333,12 @@ async function runSingleSchedule(state: RuntimeState, schedule: RegisteredSchedu
   try {
     await schedule.handler(ctx)
     if (!state.releasedOnShutdown && !state.cfg.store.isClosed())
-      state.cfg.store.finishScheduleTick(schedule.name, tickMs, 'completed', undefined, state.cfg.now())
+      await state.cfg.store.finishScheduleTick(schedule.name, tickMs, 'completed', undefined, state.cfg.now())
   }
   catch (err) {
     reportError(state, { kind: 'schedule', name: schedule.name, error: err })
     if (!state.releasedOnShutdown && !state.cfg.store.isClosed())
-      state.cfg.store.finishScheduleTick(schedule.name, tickMs, 'failed', errorToMessage(err), state.cfg.now())
+      await state.cfg.store.finishScheduleTick(schedule.name, tickMs, 'failed', errorToMessage(err), state.cfg.now())
   }
 }
 
@@ -345,7 +355,7 @@ async function executeDueSchedules(state: RuntimeState, overrideNow?: number): P
       break
     if (!matchesCron(schedule.parsed, tickMs, schedule.timeZone))
       continue
-    if (!cfg.store.claimScheduleTick(schedule.name, tickMs, workerId, now))
+    if (!await cfg.store.claimScheduleTick(schedule.name, tickMs, workerId, now))
       continue
     const task = runSingleSchedule(state, schedule, tickMs).finally(() => {
       state.inFlight.delete(task)
@@ -393,6 +403,8 @@ function newRuntimeState(cfg: JobsRuntimeConfig): RuntimeState {
     activeJobs: 0,
     activeLeaseCount: 0,
     lastPurgeAt: Number.NEGATIVE_INFINITY,
+    polling: undefined,
+    pollAgain: false,
     started: false,
     stopping: false,
     releasedOnShutdown: false,
@@ -416,7 +428,7 @@ export function createJobsRuntime(cfg: JobsRuntimeConfig): JobsRuntime {
 
     const now = cfg.now()
     const runAt = now + delayMs
-    const result = cfg.store.enqueue({
+    const result = await cfg.store.enqueue({
       id: crypto.randomUUID(),
       queue: name,
       payload: JSON.stringify(data === undefined ? null : data),
@@ -444,7 +456,7 @@ export function createJobsRuntime(cfg: JobsRuntimeConfig): JobsRuntime {
       const queues = registeredQueueNames(state)
       if (queues.length === 0)
         break
-      const claimed = cfg.store.claimNext({
+      const claimed = await cfg.store.claimNext({
         queues,
         workerId: state.workerId,
         now: nowFn(),
@@ -498,14 +510,16 @@ export function createJobsRuntime(cfg: JobsRuntimeConfig): JobsRuntime {
     }
 
     state.shutdownPromise = (async () => {
+      // A poll in the middle of a claim finishes first, so the job it takes is in flight and waited for.
+      await state.polling
       if (!(await waitForInFlight(state))) {
         state.releasedOnShutdown = true
         state.abortController.abort(new Error('@prunellejs/jobs: shutdown timeout exceeded'))
       }
       stopLeaseHeartbeat(state)
       if (!cfg.store.isClosed()) {
-        cfg.store.releaseOwnerJobs(state.workerId, cfg.now())
-        cfg.store.close()
+        await cfg.store.releaseOwnerJobs(state.workerId, cfg.now())
+        await cfg.store.close()
       }
     })()
     return state.shutdownPromise
@@ -539,10 +553,10 @@ export function createJobsRuntime(cfg: JobsRuntimeConfig): JobsRuntime {
     list: <T = unknown>(filter?: JobListFilter) => cfg.store.listJobs<T>(filter),
     stats: () => cfg.store.stats(),
     purge: () => purgeFinished(state),
-    healthCheck() {
-      if (!cfg.store.ping())
+    async healthCheck() {
+      if (!await cfg.store.ping())
         return { ok: false, message: 'jobs store is closed or unreachable' }
-      const s = cfg.store.stats()
+      const s = await cfg.store.stats()
       return { ok: true, message: `pending=${s.pending} running=${s.running} failed=${s.failed}` }
     },
     shutdown,

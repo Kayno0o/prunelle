@@ -1,6 +1,7 @@
 // @prunellejs/jobs — Zero-dependency durable SQLite job queue and cron scheduler plugin for Prunelle.
 // Built strictly on the public PrunellePlugin API (`server(api).provide(JOBS_SERVICE)`, `api.healthCheck`, `api.onShutdown`).
 
+import type { SQL } from 'bun'
 import type { Database } from 'bun:sqlite'
 import type { StandardSchemaV1 } from 'prunelle/server'
 import type { JobsRuntime, JobsRuntimeConfig, RegisteredQueue, RegisteredSchedule } from './runner'
@@ -10,10 +11,8 @@ import type {
   EnqueueOptions,
   JobHandler,
   JobListFilter,
-  JobRecord,
   Jobs,
   JobsOptions,
-  JobStats,
   QueueBaseOptions,
   QueueOptions,
   ScheduleHandler,
@@ -25,6 +24,7 @@ import { nodeEnv, parseStoreSpec, SHARED_STORE } from 'prunelle/server'
 import { assertValidTimeZone, parseCron } from './cron'
 import { createJobsRuntime } from './runner'
 import { createSqliteJobsStore, isInMemoryDb } from './store'
+import { createPostgresJobsStore } from './store-postgres'
 import { isStandardSchema, normalizeAttempts, normalizeBackoff, normalizeRetention, normalizeTimeout } from './types'
 
 export { assertValidTimeZone, floorToMinute, getZonedParts, matchesCron, nextCronTick, parseCron } from './cron'
@@ -158,8 +158,8 @@ export function createJobs(options: JobsOptions = {}): Jobs {
   let activeRuntime: JobsRuntime | undefined
   let activeIsStandalone = false
 
-  function buildRuntime(root: string | undefined, db = options.db): JobsRuntime {
-    const store = createSqliteJobsStore(resolveDbOption(db, root))
+  function buildRuntime(root: string | undefined, db = options.db, postgres?: SQL): JobsRuntime {
+    const store = postgres === undefined ? createSqliteJobsStore(resolveDbOption(db, root)) : createPostgresJobsStore(postgres)
     return createJobsRuntime({
       store,
       handleQueues,
@@ -185,18 +185,18 @@ export function createJobs(options: JobsOptions = {}): Jobs {
       if (!isInMemoryDb(options.db) || options.allowMemoryInProd === true)
         return []
       const shared = ctx.store === undefined ? undefined : parseStoreSpec(ctx.store, ctx.root).kind
-      if (shared === 'sqlite')
+      if (shared !== undefined)
         return []
-      // Postgres versions of the auth and jobs stores are kaynooo/prunelle#366.
-      if (shared === 'postgres')
-        return ['`store` in prunelle.config.ts is a Postgres URL, where jobs cannot be queued yet, so they stay in memory and are lost on restart: pass a file path like `createJobs({ db: \'data/jobs.db\' })` (or set `allowMemoryInProd: true`).']
       return ['in-memory SQLite store loses queued jobs and schedule locks on restart: set `store: \'data/app.db\'` in prunelle.config.ts, or pass a file path like `createJobs({ db: \'data/jobs.db\' })` (or set `allowMemoryInProd: true`).']
     },
     async server(api) {
-      const db = options.db ?? api.inject(SHARED_STORE)?.file
+      const shared = api.inject(SHARED_STORE)
+      // Without a `db` of its own, the queue lives in the app's `store`: its SQLite file, or its Postgres database.
+      const postgres = options.db === undefined && shared?.kind === 'postgres' ? shared.sql : undefined
+      const db = options.db ?? shared?.file
       let runtime: JobsRuntime
       if (activeIsStandalone && activeRuntime !== undefined && !activeRuntime.store.isClosed()) {
-        if (isInMemoryDb(db)) {
+        if (postgres === undefined && isInMemoryDb(db)) {
           // Adopt jobs already enqueued into the in-memory store before server(api) ran.
           runtime = activeRuntime
           activeIsStandalone = false
@@ -205,11 +205,11 @@ export function createJobs(options: JobsOptions = {}): Jobs {
           await activeRuntime.shutdown()
           activeRuntime = undefined
           activeIsStandalone = false
-          runtime = buildRuntime(api.root, db)
+          runtime = buildRuntime(api.root, db, postgres)
         }
       }
       else {
-        runtime = buildRuntime(api.root, db)
+        runtime = buildRuntime(api.root, db, postgres)
       }
 
       activeRuntime = runtime
@@ -286,16 +286,16 @@ export function createJobs(options: JobsOptions = {}): Jobs {
     start() {
       ensureRuntime().start()
     },
-    get<T = unknown>(id: string): JobRecord<T> | undefined {
+    get<T = unknown>(id: string) {
       return ensureRuntime().get<T>(id)
     },
-    list<T = unknown>(filter?: JobListFilter): JobRecord<T>[] {
+    list<T = unknown>(filter?: JobListFilter) {
       return ensureRuntime().list<T>(filter)
     },
-    stats(): JobStats {
+    stats() {
       return ensureRuntime().stats()
     },
-    purge(): number {
+    purge() {
       return ensureRuntime().purge()
     },
     dispose,

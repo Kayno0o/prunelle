@@ -43,15 +43,15 @@ describe('@prunellejs/jobs retention (#314)', () => {
       raw.close()
 
       clock = T0 + DAY - 1
-      expect(jobs.purge()).toBe(0)
+      expect(await jobs.purge()).toBe(0)
       clock = T0 + DAY + 1
-      expect(jobs.purge()).toBe(1)
-      expect(jobs.get(ok.id)).toBeUndefined()
-      expect(jobs.get(bad.id)?.status).toBe('failed')
+      expect(await jobs.purge()).toBe(1)
+      expect(await jobs.get(ok.id)).toBeUndefined()
+      expect((await jobs.get(bad.id))?.status).toBe('failed')
 
       clock = T0 + 7 * DAY + 1
-      expect(jobs.purge()).toBe(1)
-      expect(jobs.get(bad.id)).toBeUndefined()
+      expect(await jobs.purge()).toBe(1)
+      expect(await jobs.get(bad.id)).toBeUndefined()
     }
     finally {
       await jobs.dispose()
@@ -70,11 +70,11 @@ describe('@prunellejs/jobs retention (#314)', () => {
       const bad = await jobs.enqueue('broken', {})
       await jobs.drain()
       clock = T0 + 3_600_001
-      jobs.purge()
-      expect(jobs.get(ok.id)).toBeUndefined()
+      await jobs.purge()
+      expect(await jobs.get(ok.id)).toBeUndefined()
       clock = T0 + 365 * DAY
-      jobs.purge()
-      expect(jobs.get(bad.id)?.status).toBe('failed')
+      await jobs.purge()
+      expect((await jobs.get(bad.id))?.status).toBe('failed')
     }
     finally {
       await jobs.dispose()
@@ -97,7 +97,7 @@ describe('@prunellejs/jobs retention (#314)', () => {
       }
       expect(count()).toBe(5)
       clock = T0 + 8 * DAY
-      jobs.purge()
+      await jobs.purge()
       expect(count()).toBe(0)
     }
     finally {

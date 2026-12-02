@@ -1,0 +1,127 @@
+// Sessions, OAuth links, sign-in tokens and the activity `inactivity` reads, for `postgresAuthStore`.
+
+import type { SQL } from 'bun'
+import type { AuthSession, AuthStore, InactiveUser, OAuthAccount, TokenKind, VerificationToken } from './store'
+import { normalizeEmail } from './store'
+
+export interface SessionRow {
+  id: string
+  user_id: string
+  expires_at: number | string
+  created_at: number | string
+  user_agent: string | null
+  ip: string | null
+}
+
+export interface OAuthRow {
+  provider: string
+  provider_account_id: string
+  user_id: string
+  created_at: number | string
+}
+
+export interface TokenRow {
+  token_hash: string
+  user_id: string | null
+  email: string
+  kind: TokenKind
+  expires_at: number | string
+}
+
+export function toSession(row: SessionRow): AuthSession {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    expiresAt: Number(row.expires_at),
+    createdAt: Number(row.created_at),
+    ...(row.user_agent !== null ? { userAgent: row.user_agent } : {}),
+    ...(row.ip !== null ? { ip: row.ip } : {}),
+  }
+}
+
+export type Using = <T>(work: (sql: SQL) => Promise<T>) => Promise<T>
+
+async function listInactiveUsers(sql: SQL, before: number): Promise<InactiveUser[]> {
+  // An account signed in to before the activity table existed has no row, and counts its latest session.
+  const rows: Array<{ id: string, email: string, warned_at: number | string | null, last_active: number | string }> = await sql`
+    select id, email, warned_at, last_active from (
+      select u.id, u.email, a.warned_at,
+        greatest(u.created_at, coalesce(a.active_at, 0), coalesce((select max(s.created_at) from prunelle_auth_sessions s where s.user_id = u.id), 0)) as last_active
+      from prunelle_auth_users u left join prunelle_auth_activity a on a.user_id = u.id
+    ) idle where last_active <= ${before} order by last_active`
+  return rows.map(row => ({
+    id: row.id,
+    email: row.email,
+    activeAt: Number(row.last_active),
+    ...row.warned_at !== null ? { warnedAt: Number(row.warned_at) } : {},
+  }))
+}
+
+type SessionMethods = Pick<AuthStore, 'getSession' | 'listSessions' | 'createSession' | 'updateSessionExpiry' | 'listInactiveUsers' | 'markInactivityWarned' | 'deleteSession' | 'deleteUserSessions' | 'getOAuthAccount' | 'linkOAuthAccount' | 'deleteUserOAuthAccounts' | 'createToken' | 'consumeToken'>
+
+export function postgresSessionMethods(using: Using): Required<SessionMethods> {
+  return {
+    getSession: async tokenHash => using(async (sql) => {
+      const [row]: SessionRow[] = await sql`select * from prunelle_auth_sessions where id = ${tokenHash}`
+      if (!row)
+        return undefined
+      const session = toSession(row)
+      if (session.expiresAt <= Date.now()) {
+        await sql`delete from prunelle_auth_sessions where id = ${tokenHash}`
+        return undefined
+      }
+      return session
+    }),
+    listSessions: async userId => using(async (sql) => {
+      const rows: SessionRow[] = await sql`select * from prunelle_auth_sessions where user_id = ${userId} and expires_at > ${Date.now()} order by created_at desc`
+      return rows.map(toSession)
+    }),
+    createSession: async session => using(async (sql) => {
+      await sql.begin(async (tx) => {
+        await tx`insert into prunelle_auth_sessions (id, user_id, expires_at, created_at, user_agent, ip) values (${session.id}, ${session.userId}, ${session.expiresAt}, ${session.createdAt}, ${session.userAgent ?? null}, ${session.ip ?? null})`
+        await tx`insert into prunelle_auth_activity (user_id, active_at) values (${session.userId}, ${session.createdAt}) on conflict (user_id) do update set active_at = excluded.active_at, warned_at = null`
+      })
+    }),
+    updateSessionExpiry: async (tokenHash, expiresAt) => using(async (sql) => {
+      await sql.begin(async (tx) => {
+        await tx`update prunelle_auth_sessions set expires_at = ${expiresAt} where id = ${tokenHash}`
+        await tx`insert into prunelle_auth_activity (user_id, active_at) select user_id, ${Date.now()} from prunelle_auth_sessions where id = ${tokenHash} on conflict (user_id) do update set active_at = excluded.active_at, warned_at = null`
+      })
+    }),
+    listInactiveUsers: async before => using(async sql => listInactiveUsers(sql, before)),
+    markInactivityWarned: async (userId, at) => using(async (sql) => {
+      await sql`insert into prunelle_auth_activity (user_id, active_at, warned_at) select id, created_at, ${at} from prunelle_auth_users where id = ${userId} on conflict (user_id) do update set warned_at = ${at}`
+    }),
+    deleteSession: async tokenHash => using(async (sql) => {
+      await sql`delete from prunelle_auth_sessions where id = ${tokenHash}`
+    }),
+    deleteUserSessions: async userId => using(async (sql) => {
+      await sql`delete from prunelle_auth_sessions where user_id = ${userId}`
+    }),
+    getOAuthAccount: async (provider, providerAccountId) => using(async (sql) => {
+      const [row]: OAuthRow[] = await sql`select * from prunelle_auth_oauth where provider = ${provider} and provider_account_id = ${providerAccountId}`
+      return row && { provider: row.provider, providerAccountId: row.provider_account_id, userId: row.user_id, createdAt: Number(row.created_at) }
+    }),
+    linkOAuthAccount: async (account: OAuthAccount) => using(async (sql) => {
+      await sql`insert into prunelle_auth_oauth (provider, provider_account_id, user_id, created_at) values (${account.provider}, ${account.providerAccountId}, ${account.userId}, ${account.createdAt}) on conflict (provider, provider_account_id) do update set user_id = excluded.user_id, created_at = excluded.created_at`
+    }),
+    deleteUserOAuthAccounts: async userId => using(async (sql) => {
+      await sql`delete from prunelle_auth_oauth where user_id = ${userId}`
+    }),
+    createToken: async (token: VerificationToken) => using(async (sql) => {
+      await sql`insert into prunelle_auth_tokens (token_hash, user_id, email, kind, expires_at) values (${token.tokenHash}, ${token.userId ?? null}, ${normalizeEmail(token.email)}, ${token.kind}, ${token.expiresAt})`
+    }),
+    consumeToken: async (tokenHash, kind) => using(async (sql) => {
+      const [row]: TokenRow[] = await sql`delete from prunelle_auth_tokens where token_hash = ${tokenHash} and kind = ${kind} returning *`
+      if (!row || Number(row.expires_at) <= Date.now())
+        return undefined
+      return {
+        tokenHash: row.token_hash,
+        ...(row.user_id !== null ? { userId: row.user_id } : {}),
+        email: row.email,
+        kind: row.kind,
+        expiresAt: Number(row.expires_at),
+      }
+    }),
+  }
+}

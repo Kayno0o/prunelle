@@ -65,7 +65,7 @@ describe('a mail that may have been sent is not retried (#321)', () => {
       await jobs.drain({ includeDelayed: true })
       await jobs.drain({ includeDelayed: true })
       expect(sends).toBe(1)
-      const [job] = jobs.list({ queue: 'mail.deliver' })
+      const [job] = await jobs.list({ queue: 'mail.deliver' })
       expect(job?.status).toBe('failed')
       expect(job?.attempts).toBe(1)
       expect(job?.lastError).toContain('may have been sent')
@@ -95,10 +95,10 @@ describe('a mail that may have been sent is not retried (#321)', () => {
     const app = await appWith([jobs, mail])
     try {
       await expect(mail.send({ to: 'ada@example.test', subject: 'S', text: 'x' })).rejects.toBeInstanceOf(MailDeliveryUnknownError)
-      expect(jobs.list({ queue: 'mail.deliver' })).toHaveLength(0)
+      expect(await jobs.list({ queue: 'mail.deliver' })).toHaveLength(0)
       unknown = false
       await mail.send({ to: 'ada@example.test', subject: 'S', text: 'x' })
-      expect(jobs.list({ queue: 'mail.deliver' })).toHaveLength(1)
+      expect(await jobs.list({ queue: 'mail.deliver' })).toHaveLength(1)
     }
     finally {
       await app.app.dispose?.()

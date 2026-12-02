@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createAuth, generateTotpCode, memoryAuthStore, oauthProvider } from '../../plugin-auth/src/index'
 import { sqliteAuthStore } from '../../plugin-auth/src/sqlite'
+import { postgresAuthStores } from './helpers/postgres-auth'
 import { testApp } from '../src/test/index'
 
 const TMP = join(tmpdir(), `prunelle-auth-totp-${Date.now()}`)
@@ -36,6 +37,7 @@ describe('@prunellejs/auth — TOTP Second Factor & Recovery Codes (#16)', () =>
       const s = sqliteAuthStore(':memory:')
       return { store: s, db: s.db }
     }],
+    ...postgresAuthStores().map(([name, make]) => [name, () => ({ store: make(), db: undefined })] as const),
   ] as const) {
     test(`${label}: setup, encrypted storage, confirm, JSON & zero-JS form 2FA sign-in, replay protection, recovery codes, disable, and RGPD export/delete`, async () => {
       const appDir = join(TMP, `totp-${label}`)

@@ -12,6 +12,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./sqlite": "./src/sqlite.ts",
+    "./postgres": "./src/postgres.ts",
     "./oauth": "./src/oauth.ts",
     "./passkey": "./src/passkey-client.ts"
   },

@@ -9,10 +9,22 @@ import { checkProject } from '../src/cli/check'
 import { createAppContext, runWithAppContext } from '../src/plugins/context'
 import { definePlugin, JOBS_SERVICE } from '../src/plugins/index'
 import { sqliteAuthStore } from '../../plugin-auth/src/sqlite'
+import { postgresAuthStores } from './helpers/postgres-auth'
 import { createMailer } from '../../plugin-mail/src/index'
 import { testApp } from '../src/test/index'
 
 const TMP = join(tmpdir(), `prunelle-auth-${Date.now()}`)
+
+// Whether `run` fails, as a store that answers synchronously throws and one that answers asynchronously rejects.
+async function throws(run: () => unknown): Promise<boolean> {
+  try {
+    await run()
+  }
+  catch {
+    return true
+  }
+  return false
+}
 
 afterAll(() => {
   rmSync(TMP, { recursive: true, force: true })
@@ -777,6 +789,7 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
   for (const [label, makeStore] of [
     ['memoryAuthStore', () => memoryAuthStore()],
     ['sqliteAuthStore', () => sqliteAuthStore(':memory:')],
+    ...postgresAuthStores(),
   ] as const) {
     test(`${label}: enforces email & passkey uniqueness and handles concurrent signup without 500 (#188)`, async () => {
       const appDir = join(TMP, `issue188-${label}`)
@@ -805,7 +818,7 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
 
         // 2. updateUser to a taken email throws and preserves both accounts
         const bob = await auth.createUser({ email: 'bob@example.com', password: 'strong-password-bob' })
-        expect(() => store.updateUser(bob.id, { email: 'race@example.com' })).toThrow()
+        expect(await throws(async () => store.updateUser(bob.id, { email: 'race@example.com' }))).toBe(true)
         expect((await store.getUserByEmail('race@example.com'))?.id).not.toBe(bob.id)
         expect((await store.getUserByEmail('bob@example.com'))?.id).toBe(bob.id)
 
@@ -819,14 +832,14 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
           signCount: 0,
           createdAt: Date.now(),
         })
-        expect(() => store.createPasskey!({
+        expect(await throws(async () => store.createPasskey!({
           id: 'cred-unique-1',
           userId: bob.id,
           publicKeyJwk: '{"kty":"EC"}',
           algorithm: -7,
           signCount: 0,
           createdAt: Date.now(),
-        })).toThrow()
+        }))).toBe(true)
         expect((await store.getPasskey!('cred-unique-1'))?.userId).toBe(alice.id)
 
         // 4. Concurrent POST /auth/signup with requireEmailVerification: false -> one 201 and one 409 (never 500)
@@ -929,7 +942,7 @@ describe('accounts nobody signs in to are deleted after a warning mail (#334)', 
     }
     return errors
   }
-  const stores: Record<string, () => AuthStore> = { memory: () => memoryAuthStore(), sqlite: () => sqliteAuthStore(':memory:') }
+  const stores: Record<string, () => AuthStore> = { memory: () => memoryAuthStore(), sqlite: () => sqliteAuthStore(':memory:'), ...Object.fromEntries(postgresAuthStores()) }
 
   for (const [kind, makeStore] of Object.entries(stores)) {
     test(`${kind}: warns once at days - warnDays, deletes warnDays later through the account deletion, and a sign-in in between keeps the account`, async () => {

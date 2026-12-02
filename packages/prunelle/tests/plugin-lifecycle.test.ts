@@ -568,9 +568,8 @@ describe('PrunellePlugin.requires: what a plugin needs to run in production (#36
     // With no store of its own, auth keeps its data in the app's store when that is a SQLite file (#338).
     expect(await createAuth({ secret, sendMail }).requires!({ ...ctx, store: 'data/app.db' })).toEqual([])
     expect(await createAuth({ secret, sendMail, store: memoryAuthStore() }).requires!({ ...ctx, store: 'data/app.db' })).toEqual([message])
-    expect(await createAuth({ secret, sendMail }).requires!({ ...ctx, store: 'postgres://db/app' })).toEqual([
-      '`store` in prunelle.config.ts is a Postgres URL, where accounts and sessions cannot be kept yet, so they stay in memory and a restart signs everyone out: pass `store: sqliteAuthStore(\'data/auth.db\')` from `@prunellejs/auth/sqlite`, or your own `AuthStore`.',
-    ])
+    // A Postgres `store` holds them too (#366).
+    expect(await createAuth({ secret, sendMail }).requires!({ ...ctx, store: 'postgres://db/app' })).toEqual([])
   })
 
   it('@prunellejs/jobs requires a queue that outlives the process, which the app\'s SQLite store gives it (#338)', async () => {
@@ -580,9 +579,7 @@ describe('PrunellePlugin.requires: what a plugin needs to run in production (#36
     expect(await createJobs().requires!({ ...ctx, store: 'sqlite:data/app.db' })).toEqual([])
     expect(await createJobs({ db: 'data/jobs.db' }).requires!(ctx)).toEqual([])
     expect(await createJobs({ allowMemoryInProd: true }).requires!({ ...ctx, store: 'postgres://db/app' })).toEqual([])
-    expect(await createJobs().requires!({ ...ctx, store: 'postgres://db/app' })).toEqual([
-      '`store` in prunelle.config.ts is a Postgres URL, where jobs cannot be queued yet, so they stay in memory and are lost on restart: pass a file path like `createJobs({ db: \'data/jobs.db\' })` (or set `allowMemoryInProd: true`).',
-    ])
+    expect(await createJobs().requires!({ ...ctx, store: 'postgres://db/app' })).toEqual([])
   })
 
   it('@prunellejs/auth requires a mailer while sign-ups must verify their address', async () => {

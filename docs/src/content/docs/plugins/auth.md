@@ -16,7 +16,7 @@ import { sqliteAuthStore } from '@prunellejs/auth/sqlite'
 import { mail } from './mail'
 
 export const auth = createAuth({
-  store: sqliteAuthStore('./data/app.sqlite'), // or leave it out to use a SQLite `store` from prunelle.config.ts
+  store: sqliteAuthStore('./data/app.sqlite'), // or leave it out to use the SQLite or Postgres `store` from prunelle.config.ts (`postgresAuthStore()` is in `@prunellejs/auth/postgres`)
   secret: process.env.AUTH_SECRET,
   defaultRedirect: '/dashboard',
   mailer: mail, // Pass a @prunellejs/mail Mailer directly, or a custom sendMail(m) function

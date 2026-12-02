@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { sha256Hex } from '../../plugin-auth/src/crypto'
 import { createAuth, memoryAuthStore, oauthProvider } from '../../plugin-auth/src/index'
 import { sqliteAuthStore } from '../../plugin-auth/src/sqlite'
+import { postgresAuthStores } from './helpers/postgres-auth'
 import { testApp } from '../src/test/index'
 
 const TMP = join(tmpdir(), `prunelle-auth-v051-${Date.now()}`)
@@ -29,6 +30,7 @@ describe('@prunellejs/auth v0.5.1 security & session fixes (#57)', () => {
     for (const [label, makeStore] of [
       ['memoryAuthStore', () => memoryAuthStore()] as const,
       ['sqliteAuthStore', () => sqliteAuthStore(':memory:')] as const,
+      ...postgresAuthStores(),
     ]) {
       test(`${label}: victim re-signing up after squatter clears the contested password and name, invalidates old verify link, and revokes prior sessions/OAuth`, async () => {
         const appDir = makeMinimalApp(`squat-${label}`)

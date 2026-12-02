@@ -25,7 +25,7 @@ import type {
 } from './store'
 import type { TotpOptions } from './totp'
 import { definePlugin, USER_DATA_SERVICE } from 'prunelle/config'
-import { isHttpsRequest, nodeEnv, parseStoreSpec, SHARED_STORE } from 'prunelle/server'
+import { isHttpsRequest, nodeEnv, SHARED_STORE } from 'prunelle/server'
 import { authCookieList } from './cookie-list'
 import { authProcessingList } from './processing-list'
 import { hashPassword, randomToken } from './crypto'
@@ -327,15 +327,11 @@ function authDeclarations(options: Parameters<typeof sessionConfig>[0] & Pick<Au
 }
 
 const STORE_IN_MEMORY = '`store` keeps accounts and sessions in memory, so a restart signs everyone out and loses every account: set `store: \'data/app.db\'` in prunelle.config.ts, or pass `store: sqliteAuthStore(\'data/auth.db\')` from `@prunellejs/auth/sqlite`, or your own `AuthStore`.'
-// Postgres versions of the auth and jobs stores are kaynooo/prunelle#366.
-const STORE_ON_POSTGRES = '`store` in prunelle.config.ts is a Postgres URL, where accounts and sessions cannot be kept yet, so they stay in memory and a restart signs everyone out: pass `store: sqliteAuthStore(\'data/auth.db\')` from `@prunellejs/auth/sqlite`, or your own `AuthStore`.'
 
 function storeProblem(own: AuthStore<AuthUser> | undefined, ctx: RequiresPluginContext): string | undefined {
   if (own !== undefined)
     return isKeptInMemory(own) ? STORE_IN_MEMORY : undefined
-  if (ctx.store === undefined)
-    return STORE_IN_MEMORY
-  return parseStoreSpec(ctx.store, ctx.root).kind === 'postgres' ? STORE_ON_POSTGRES : undefined
+  return ctx.store === undefined ? STORE_IN_MEMORY : undefined
 }
 
 // The store methods that make a check and its write one step; without one, prunelle reads then writes under an in-process lock.
@@ -476,10 +472,14 @@ function unverifiedClaimer<TUser extends AuthUser>(store: AuthStore<TUser>, sess
   }
 }
 
-// Without a store of its own, auth keeps its tables in the app's SQLite `store`, or in memory.
-async function sharedSqliteStore<TUser extends AuthUser>(api: ServerPluginAPI): Promise<AuthStore<TUser> | undefined> {
-  const file = api.inject(SHARED_STORE)?.file
-  return file === undefined ? undefined : (await import('./sqlite')).sqliteAuthStore(file) as unknown as AuthStore<TUser>
+// Without a store of its own, auth keeps its tables in the app's `store`, a SQLite file or a Postgres database, or in memory.
+async function sharedStore<TUser extends AuthUser>(api: ServerPluginAPI): Promise<AuthStore<TUser> | undefined> {
+  const shared = api.inject(SHARED_STORE)
+  if (shared === undefined)
+    return undefined
+  if (shared.file === undefined)
+    return (await import('./postgres')).postgresAuthStore(shared.sql) as unknown as AuthStore<TUser>
+  return (await import('./sqlite')).sqliteAuthStore(shared.file) as unknown as AuthStore<TUser>
 }
 
 export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptions<TUser> = {}): Auth<TUser> {
@@ -633,7 +633,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
     check: authChecks(store, options.inactivity),
     ...authDeclarations(options, { cookieName, basePath, providers: [...providers.keys()], sendsMail: deliverMail !== undefined, requireEmailVerification, inactivity: period }),
     async server(api) {
-      deferred?.use(await sharedSqliteStore<TUser>(api))
+      deferred?.use(await sharedStore<TUser>(api))
       account.readUserDataFrom(() => api.inject(USER_DATA_SERVICE))
       if (options.trustProxy === undefined)
         trustProxy = api.trustProxy

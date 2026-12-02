@@ -58,8 +58,21 @@ jobs:
           apk cache --cache-dir /tmp/apk-cache clean
           echo "BUN_CHROME_PATH=$(command -v chromium || command -v chromium-browser)" >> "$GITHUB_ENV"
 
+      # A throwaway Postgres on a loopback port, so the auth and jobs stores run against a real server (the tests skip without the URL).
+      - name: Start Postgres
+        run: |
+          apk add --cache-dir /tmp/apk-cache postgresql
+          install -d -o postgres -g postgres /tmp/pg-data /run/postgresql
+          su postgres -c "initdb -D /tmp/pg-data -A trust -U postgres" >/dev/null
+          su postgres -c "pg_ctl -D /tmp/pg-data -o '-c listen_addresses=127.0.0.1 -p 55432' -w start" >/dev/null
+          echo "PRUNELLE_TEST_POSTGRES_URL=postgres://postgres@127.0.0.1:55432/postgres" >> "$GITHUB_ENV"
+
       - name: Verify (typecheck, tests & bench-app)
         run: bun run verify
+
+      - name: Stop Postgres
+        if: always()
+        run: su postgres -c "pg_ctl -D /tmp/pg-data -m immediate stop" || true
 
       # Compared with the commit before the push, or the pull request's base; the checkout holds the whole history, so no fetch, as a --depth fetch would make the clone shallow and hide the last tag from the weight check.
       - name: Ratchets no higher than before

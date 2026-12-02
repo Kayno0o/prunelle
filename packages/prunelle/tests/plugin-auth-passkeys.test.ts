@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { createAuth, generateTotpCode, memoryAuthStore } from '../../plugin-auth/src/index'
 import { isPasskeySupported } from '../../plugin-auth/src/passkey-client'
 import { sqliteAuthStore } from '../../plugin-auth/src/sqlite'
+import { postgresAuthStores } from './helpers/postgres-auth'
 import { COSE_ALG_ES256, derToRawEcdsa, verifyWebAuthnSignature } from '../../plugin-auth/src/webauthn-crypto'
 import { testApp } from '../src/test/index'
 
@@ -194,6 +195,7 @@ describe('@prunellejs/auth — Passkeys (WebAuthn L2) (#16)', () => {
   for (const [label, makeStore] of [
     ['memoryAuthStore', () => memoryAuthStore()],
     ['sqliteAuthStore', () => sqliteAuthStore(':memory:')],
+    ...postgresAuthStores(),
   ] as const) {
     test(`${label}: register P-256 passkey, passwordless sign-in, 2FA passkey verify, signCount clone detection, origin/challenge checks, delete & RGPD`, async () => {
       const appDir = join(TMP, `passkey-${label}`)

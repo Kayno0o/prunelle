@@ -117,7 +117,7 @@ describe('@prunellejs/jobs (#9)', () => {
       const first = createJobs({ db: dbPath })
       const enqueued = await first.enqueue('emails', { to: 'ada@example.test' })
       expect(enqueued.deduplicated).toBe(false)
-      expect(first.stats().pending).toBe(1)
+      expect((await first.stats()).pending).toBe(1)
       await first.dispose()
 
       const processed: Array<{ to: string }> = []
@@ -128,7 +128,7 @@ describe('@prunellejs/jobs (#9)', () => {
       try {
         expect(await second.drain()).toBe(1)
         expect(processed).toEqual([{ to: 'ada@example.test' }])
-        const rec = second.get<{ to: string }>(enqueued.id)
+        const rec = (await second.get<{ to: string }>(enqueued.id))
         expect(rec?.status).toBe('completed')
         expect(rec?.attempts).toBe(1)
         expect(rec?.completedAt).toBeDefined()
@@ -168,10 +168,10 @@ describe('@prunellejs/jobs (#9)', () => {
       try {
         expect(await recovered.drain()).toBe(1)
         expect(handled).toEqual([1])
-        expect(recovered.get(job1.id)?.status).toBe('completed')
-        expect(recovered.get(job1.id)?.attempts).toBe(2)
-        expect(recovered.get(job2.id)?.status).toBe('failed')
-        expect(recovered.get(job2.id)?.lastError).toContain('lease expired')
+        expect((await recovered.get(job1.id))?.status).toBe('completed')
+        expect((await recovered.get(job1.id))?.attempts).toBe(2)
+        expect((await recovered.get(job2.id))?.status).toBe('failed')
+        expect((await recovered.get(job2.id))?.lastError).toContain('lease expired')
       }
       finally {
         await recovered.dispose()
@@ -198,15 +198,15 @@ describe('@prunellejs/jobs (#9)', () => {
         const single = await jobs.enqueue('slow-single', {})
         jobs.start()
         const deadline = Date.now() + 2000
-        while (Date.now() < deadline && (jobs.get(multi.id)?.status === 'pending' || jobs.get(multi.id)?.status === 'running' || jobs.get(single.id)?.status === 'pending' || jobs.get(single.id)?.status === 'running'))
+        while (Date.now() < deadline && ((await jobs.get(multi.id))?.status === 'pending' || (await jobs.get(multi.id))?.status === 'running' || (await jobs.get(single.id))?.status === 'pending' || (await jobs.get(single.id))?.status === 'running'))
           await sleep(20)
 
-        expect(jobs.get(multi.id)?.status).toBe('completed')
-        expect(jobs.get(multi.id)?.attempts).toBe(1)
-        expect(jobs.get(multi.id)?.lastError).toBeUndefined()
-        expect(jobs.get(single.id)?.status).toBe('completed')
-        expect(jobs.get(single.id)?.attempts).toBe(1)
-        expect(jobs.get(single.id)?.lastError).toBeUndefined()
+        expect((await jobs.get(multi.id))?.status).toBe('completed')
+        expect((await jobs.get(multi.id))?.attempts).toBe(1)
+        expect((await jobs.get(multi.id))?.lastError).toBeUndefined()
+        expect((await jobs.get(single.id))?.status).toBe('completed')
+        expect((await jobs.get(single.id))?.attempts).toBe(1)
+        expect((await jobs.get(single.id))?.lastError).toBeUndefined()
         expect(log.filter(e => e.startsWith('multi:'))).toEqual(['multi:start:1', 'multi:end:1'])
         expect(log.filter(e => e.startsWith('single:'))).toEqual(['single:start:1', 'single:end:1'])
       }
@@ -226,9 +226,9 @@ describe('@prunellejs/jobs (#9)', () => {
         const job = await jobs.enqueue('stuck', {})
         await jobs.drain()
         expect(aborted).toEqual([1, 2])
-        expect(jobs.get(job.id)?.status).toBe('failed')
-        expect(jobs.get(job.id)?.attempts).toBe(2)
-        expect(jobs.get(job.id)?.lastError).toContain('40ms')
+        expect((await jobs.get(job.id))?.status).toBe('failed')
+        expect((await jobs.get(job.id))?.attempts).toBe(2)
+        expect((await jobs.get(job.id))?.lastError).toContain('40ms')
         expect(() => jobs.queue('bad', () => {}, { timeout: 0 })).toThrow(/timeout/)
       }
       finally {
@@ -259,17 +259,17 @@ describe('@prunellejs/jobs (#9)', () => {
         workerA.start()
         // Wait until workerA has claimed the job before starting workerB.
         const claimDeadline = Date.now() + 1000
-        while (Date.now() < claimDeadline && workerA.get(job.id)?.status !== 'running')
+        while (Date.now() < claimDeadline && (await workerA.get(job.id))?.status !== 'running')
           await sleep(5)
-        expect(workerA.get(job.id)?.status).toBe('running')
+        expect((await workerA.get(job.id))?.status).toBe('running')
 
         workerB.start()
         const doneDeadline = Date.now() + 2000
-        while (Date.now() < doneDeadline && workerA.get(job.id)?.status !== 'completed')
+        while (Date.now() < doneDeadline && (await workerA.get(job.id))?.status !== 'completed')
           await sleep(20)
 
-        expect(workerA.get(job.id)?.status).toBe('completed')
-        expect(workerA.get(job.id)?.attempts).toBe(1)
+        expect((await workerA.get(job.id))?.status).toBe('completed')
+        expect((await workerA.get(job.id))?.attempts).toBe(1)
         expect(runs).toEqual(['A:1'])
       }
       finally {
@@ -345,7 +345,7 @@ describe('@prunellejs/jobs (#9)', () => {
 
         // Attempt 1 fails -> scheduled at +1000ms
         expect(await jobs.drain()).toBe(1)
-        const after1 = jobs.get(enq.id)!
+        const after1 = (await jobs.get(enq.id))!
         expect(after1.status).toBe('pending')
         expect(after1.attempts).toBe(1)
         expect(after1.runAt).toBe(clock + 1000)
@@ -358,7 +358,7 @@ describe('@prunellejs/jobs (#9)', () => {
         // Attempt 2 fails at +1000ms -> scheduled at +2000ms
         clock += 500
         expect(await jobs.drain()).toBe(1)
-        const after2 = jobs.get(enq.id)!
+        const after2 = (await jobs.get(enq.id))!
         expect(after2.status).toBe('pending')
         expect(after2.attempts).toBe(2)
         expect(after2.runAt).toBe(clock + 2000)
@@ -368,7 +368,7 @@ describe('@prunellejs/jobs (#9)', () => {
         clock += 2000
         expect(await jobs.drain()).toBe(1)
         expect(seenAttempts).toBe(3)
-        expect(jobs.get(enq.id)?.status).toBe('completed')
+        expect((await jobs.get(enq.id))?.status).toBe('completed')
       }
       finally {
         await jobs.dispose()
@@ -398,20 +398,20 @@ describe('@prunellejs/jobs (#9)', () => {
         const jNum = await jobs.enqueue('numeric-fail', {})
 
         expect(await jobs.drain()).toBe(2)
-        expect(jobs.get(jFixed.id)?.runAt).toBe(clock + 500)
-        expect(jobs.get(jNum.id)?.runAt).toBe(clock + 250)
+        expect((await jobs.get(jFixed.id))?.runAt).toBe(clock + 500)
+        expect((await jobs.get(jNum.id))?.runAt).toBe(clock + 250)
 
         // Drain all remaining retries including delayed
         expect(await jobs.drain({ includeDelayed: true })).toBe(3)
-        expect(jobs.get(jFixed.id)?.status).toBe('failed')
-        expect(jobs.get(jFixed.id)?.attempts).toBe(2)
-        expect(jobs.get(jFixed.id)?.lastError).toBe('always broken')
+        expect((await jobs.get(jFixed.id))?.status).toBe('failed')
+        expect((await jobs.get(jFixed.id))?.attempts).toBe(2)
+        expect((await jobs.get(jFixed.id))?.lastError).toBe('always broken')
 
-        expect(jobs.get(jNum.id)?.status).toBe('failed')
-        expect(jobs.get(jNum.id)?.attempts).toBe(3)
-        expect(jobs.get(jNum.id)?.lastError).toBe('numeric boom')
+        expect((await jobs.get(jNum.id))?.status).toBe('failed')
+        expect((await jobs.get(jNum.id))?.attempts).toBe(3)
+        expect((await jobs.get(jNum.id))?.lastError).toBe('numeric boom')
 
-        expect(jobs.stats()).toEqual({ pending: 0, running: 0, completed: 0, failed: 2 })
+        expect(await jobs.stats()).toEqual({ pending: 0, running: 0, completed: 0, failed: 2 })
         expect(errors).toHaveLength(5)
       }
       finally {
@@ -478,7 +478,7 @@ describe('@prunellejs/jobs (#9)', () => {
 
         expect(await jobs.drain({ includeDelayed: true })).toBe(1)
         expect(ran).toBe(false)
-        const rec = jobs.get(enq.id)!
+        const rec = (await jobs.get(enq.id))!
         expect(rec.status).toBe('failed')
         expect(rec.attempts).toBe(1)
         expect(rec.lastError).toContain('valid email required')
@@ -766,7 +766,7 @@ describe('@prunellejs/jobs (#9)', () => {
       await app.dispose()
       const verify = createJobs({ db: join(dir, 'data.db') })
       try {
-        expect(verify.get(queued.id)?.status).toBe('pending')
+        expect((await verify.get(queued.id))?.status).toBe('pending')
       }
       finally {
         await verify.dispose()
@@ -810,7 +810,7 @@ describe('@prunellejs/jobs (#9)', () => {
       // Verify persisted completed state after DB was closed & reopened
       const verify = createJobs({ db: dbPath })
       try {
-        expect(verify.get(enq.id)?.status).toBe('completed')
+        expect((await verify.get(enq.id))?.status).toBe('completed')
       }
       finally {
         await verify.dispose()
@@ -862,13 +862,13 @@ describe('@prunellejs/jobs (#9)', () => {
         recovered.push(data.task)
       })
       try {
-        const before = second.get(enq.id)!
+        const before = (await second.get(enq.id))!
         expect(before.status).toBe('pending')
         expect(before.attempts).toBe(0)
 
         expect(await second.drain()).toBe(1)
         expect(recovered).toEqual(['recover-me'])
-        expect(second.get(enq.id)?.status).toBe('completed')
+        expect((await second.get(enq.id))?.status).toBe('completed')
       }
       finally {
         await second.dispose()
@@ -914,14 +914,14 @@ describe('@prunellejs/jobs (#9)', () => {
         })
         expect(attempts).toBe(1)
         expect(delivered).toHaveLength(0)
-        expect(jobs.stats().pending).toBe(1)
+        expect((await jobs.stats()).pending).toBe(1)
 
         // Drain via TestApp helper
         expect(await drainJobs(app, { includeDelayed: true })).toBe(1)
         expect(attempts).toBe(2)
         expect(delivered).toHaveLength(1)
         expect(delivered[0]!.id).toBe(sent.id)
-        expect(jobs.stats().completed).toBe(1)
+        expect((await jobs.stats()).completed).toBe(1)
       }
       finally {
         await app.dispose()

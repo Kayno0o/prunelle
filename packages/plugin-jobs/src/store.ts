@@ -70,9 +70,30 @@ export interface PurgeParams {
   readonly scheduleRunsMs: number
 }
 
+/** What the job runner asks of a store; the SQLite one answers at once, the Postgres one with promises. */
 export interface JobsStore {
-  readonly db: Database
   isClosed(): boolean
+  ping(): boolean | Promise<boolean>
+  enqueue(params: EnqueueParams): EnqueueResult | Promise<EnqueueResult>
+  /** Takes the next due job for `workerId`, so that of all the processes sharing the store only one runs it. */
+  claimNext(params: ClaimNextParams): ClaimedJob | undefined | Promise<ClaimedJob | undefined>
+  completeJob(id: string, workerId: string, now: number): void | Promise<void>
+  rescheduleJob(id: string, workerId: string, nextRunAt: number, errorMessage: string, now: number): void | Promise<void>
+  failJob(id: string, workerId: string, errorMessage: string, now: number): void | Promise<void>
+  renewOwnerLeases(workerId: string, leaseExpiresAt: number, now: number): number | Promise<number>
+  releaseOwnerJobs(workerId: string, now: number): number | Promise<number>
+  claimScheduleTick(scheduleName: string, tickMs: number, workerId: string, now: number): boolean | Promise<boolean>
+  finishScheduleTick(scheduleName: string, tickMs: number, status: 'completed' | 'failed', errorMessage: string | undefined, now: number): void | Promise<void>
+  getJob<T = unknown>(id: string): JobRecord<T> | undefined | Promise<JobRecord<T> | undefined>
+  listJobs<T = unknown>(filter?: JobListFilter): JobRecord<T>[] | Promise<JobRecord<T>[]>
+  stats(): JobStats | Promise<JobStats>
+  purge(params: PurgeParams): number | Promise<number>
+  close(): void | Promise<void>
+}
+
+/** `createSqliteJobsStore`'s store: every method answers at once. */
+export interface SqliteJobsStore extends JobsStore {
+  readonly db: Database
   ping(): boolean
   enqueue(params: EnqueueParams): EnqueueResult
   claimNext(params: ClaimNextParams): ClaimedJob | undefined
@@ -330,7 +351,7 @@ function listJobsFromDb<T>(db: Database, filter?: JobListFilter): JobRecord<T>[]
   return rows.map(row => rowToRecord<T>(row))
 }
 
-export function createSqliteJobsStore(dbOrPath: string | Database = ':memory:'): JobsStore {
+export function createSqliteJobsStore(dbOrPath: string | Database = ':memory:'): SqliteJobsStore {
   const ownsDb = typeof dbOrPath === 'string'
   if (ownsDb && !isInMemoryDb(dbOrPath) && !dbOrPath.startsWith('file:'))
     mkdirSync(dirname(dbOrPath), { recursive: true })

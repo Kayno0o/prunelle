@@ -37,6 +37,7 @@
       "@prunellejs/mail": ["./packages/plugin-mail/src/index.ts"],
       "@prunellejs/auth": ["./packages/plugin-auth/src/index.ts"],
       "@prunellejs/auth/sqlite": ["./packages/plugin-auth/src/sqlite.ts"],
+      "@prunellejs/auth/postgres": ["./packages/plugin-auth/src/postgres.ts"],
       "@prunellejs/auth/oauth": ["./packages/plugin-auth/src/oauth.ts"],
       "@prunellejs/auth/passkey": ["./packages/plugin-auth/src/passkey-client.ts"],
       "@prunellejs/jobs": ["./packages/plugin-jobs/src/index.ts"],
