@@ -10,6 +10,7 @@ import { createFiles } from '../packages/plugin-files/src/index'
 import { i18n } from '../packages/plugin-i18n/src/index'
 import { createJobs } from '../packages/plugin-jobs/src/index'
 import { mcp } from '../packages/plugin-mcp/src/index'
+import { openapi } from '../packages/plugin-openapi/src/index'
 import { otel } from '../packages/plugin-otel/src/index'
 import { pwa } from '../packages/plugin-pwa/src/index'
 import { search } from '../packages/plugin-search/src/index'
@@ -43,6 +44,7 @@ export const APPS: WeightApp[] = [
   withPlugin('i18n', () => i18n({ locales: ['en', 'fr'], defaultLocale: 'en' })),
   withPlugin('jobs', () => createJobs()),
   withPlugin('mcp', () => mcp({ tools: {} })),
+  withPlugin('openapi', () => openapi()),
   withPlugin('otel', () => otel({ endpoint: 'http://127.0.0.1:4318' })),
   withPlugin('pwa', () => pwa()),
   withPlugin('search',() => search()),
