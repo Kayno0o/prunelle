@@ -184,6 +184,8 @@ export function recordSharedWrite(owner: object, path: readonly PropertyKey[], r
   const keys = path.map((k) => {
     if (typeof k === 'symbol')
       throw new Error(`prunelle: an island wrote a symbol key of ${owned} while it rendered on the server, and a symbol key cannot reach the browser as JSON. Use string keys, or write it in onMount() or an event handler.`)
+    if (k === '__proto__')
+      throw new Error(`prunelle: an island wrote the key __proto__ of ${owned} while it rendered on the server, which would change a prototype in the browser. Prefix keys that come from the request (\`user:\${name}\`), keep them in a Map, or write it in onMount() or an event handler.`)
     return k
   })
   const entry = deleted ? [named.id, keys, 0, 1] : value === undefined ? [named.id, keys] : [named.id, keys, carry(value, '', owned)]

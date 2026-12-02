@@ -1359,6 +1359,38 @@ describe('module state written while an island renders on the server (#349)', ()
     }
   })
 
+  test('refuses a __proto__ key written during a render, and leaves Object.prototype alone (#375)', () => {
+    const cart = seedStore(store({ byUser: {} as Record<string, unknown> }), 'k', 'src/cart.ts#cart')
+    try {
+      expect(() => renderOnServer(() => { cart.byUser['__proto__'] = { admin: true } }, { ops: [], out: undefined })).toThrow('prunelle: an island wrote the key __proto__ of cart in src/cart.ts while it rendered on the server')
+      expect(() => renderOnServer(() => { (cart.byUser['__proto__'] as Record<string, unknown>).admin = true }, { ops: [], out: undefined })).toThrow('the key __proto__ of cart')
+      expect(({} as Record<string, unknown>).admin).toBeUndefined()
+      const seeds: RequestSeeds = { ops: [], out: undefined }
+      renderOnServer(() => { Reflect.set(cart.byUser, 'constructor', 1) }, seeds)
+      expect(seeds.out).toEqual([['k', ['byUser', 'constructor'], 1]])
+    }
+    finally {
+      Reflect.deleteProperty(Object.prototype, 'admin')
+    }
+  })
+
+  test('never sets a prototype in the browser, whatever path the page carries (#375)', () => {
+    const g = globalThis as Record<string, unknown>
+    g.PRUNELLE_BROWSER = true
+    try {
+      g.document = { querySelectorAll: () => [{ getAttribute: () => '[["k",["byUser","__proto__","admin"],true],["k",["byUser","constructor","prototype","admin"],true],["k",["__proto__"],{"admin":true}],["k",["byUser","constructor"],1]]' }] }
+      const cart = seedStore(store({ byUser: {} as Record<string, unknown> }), 'k')
+      expect(({} as Record<string, unknown>).admin).toBeUndefined()
+      expect((cart as Record<string, unknown>).admin).toBeUndefined()
+      expect(snapshot(cart)).toEqual({ byUser: { constructor: 1 } })
+    }
+    finally {
+      Reflect.deleteProperty(Object.prototype, 'admin')
+      delete g.PRUNELLE_BROWSER
+      delete g.document
+    }
+  })
+
   test('drops what a render wrote when it throws', () => {
     const count = seedSignal(signal(0), 'c')
     const seeds: RequestSeeds = { ops: [], out: undefined }
