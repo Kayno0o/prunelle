@@ -1,0 +1,370 @@
+// The request path of the native server: static files, actions, prerendered pages, then plugin routes and compiled routes behind their middleware chains.
+
+import type { ActionRegistry, RegisteredAction } from './action-registry'
+import type { createAssets, ServedFile } from './assets'
+import type { CompressionCache } from './compress'
+import type { NormalizedConsentConfig } from './consent'
+import type { CookieStore } from './cookies'
+import type { createHtmlHeaders } from './document'
+import type { createFallbackPages, NotifyError } from './errors'
+import type { createHealthHandler, createRequestIdResolver, PhaseTiming } from './health'
+import type { DeniedInfo, Middleware, RequestContext } from './http'
+import type { ServerPluginHost } from './plugin-host'
+import type { RequestPath } from './request-path'
+import type { CompiledRoute, compileRouteTable, createCompiledRouteRenderer } from './route-table'
+import type { OriginRefusal, TrustProxy } from './security'
+import type { createStreamTracker } from './stream'
+import { maybeCompressResponse } from './compress'
+import { withPluginHtmlCsp } from './document'
+import { devErrorResponse } from './errors'
+import { acceptsHtml, enforceRequestBodyLimit, getDeniedInfo, makeRequestContext, runChain, wantsJson } from './http'
+import { createTiming, formatServerTiming, runTimedChain, withRequestId } from './health'
+import { stripHeadBody } from './page'
+import { allowedPluginMethodsHeader, takesEncoded } from './plugin-host'
+import { decodeRequestPath } from './request-path'
+import { routeMethodHandler } from './route-table'
+import { methodNotAllowed } from './routing'
+import { isPlainRead, isRead } from './serve-handlers'
+import { logOriginHint, verifyOrigin } from './security'
+
+type Finish = (res: Response, request: Request, cookieStore?: CookieStore, requestId?: string, serverTiming?: string) => Response
+type SetIdleTimeout = ((seconds: number) => void) | undefined
+type RenderDenied = ReturnType<typeof createFallbackPages>['renderDenied']
+type RenderError = ReturnType<typeof createFallbackPages>['renderError']
+type PluginMatch = NonNullable<ReturnType<typeof matchPluginRoute>>
+type PluginRouteDef = NonNullable<ReturnType<PluginMatch['data']['get']>>
+type Timing = ReturnType<typeof createTiming>
+
+const isEventStream = (res: Response): boolean => (res.headers.get('content-type') ?? '').toLowerCase().includes('text/event-stream')
+const isApiHandler = (mod: CompiledRoute['mod'], method: string): boolean => routeMethodHandler(mod, method) !== undefined || (method === 'HEAD' && typeof mod.GET === 'function')
+const badRequest = (): Response => new Response('Bad Request', { status: 400, headers: { 'content-type': 'text/plain; charset=utf-8' } })
+
+export function maybeRenderDenied(
+  res: Response,
+  request: Request,
+  url: URL,
+  ctx: RequestContext,
+  renderDenied: (denied: DeniedInfo, url: URL, req: Request, ctx?: RequestContext, routeFile?: string) => Promise<Response>,
+  routeFile?: string,
+  isApi = false,
+): Response | Promise<Response> {
+  if (isApi)
+    return res
+  const denied = getDeniedInfo(res)
+  if (denied === undefined || !acceptsHtml(request))
+    return res
+  return renderDenied(denied, url, request, ctx, routeFile)
+}
+
+function matchPluginRoute(pluginRouter: ServerPluginHost['router'], requestPath: RequestPath, effective: RequestPath) {
+  const rawMatch = effective !== requestPath ? takesEncoded(pluginRouter.match(requestPath), requestPath) : undefined
+  return rawMatch ?? takesEncoded(pluginRouter.match(effective), effective)
+}
+
+function matchStaticOrPublic(
+  request: Request,
+  requestPath: RequestPath,
+  assetMap: ReadonlyMap<string, ServedFile>,
+  publicMap: ReadonlyMap<string, ServedFile>,
+  pluginRouter: ServerPluginHost['router'],
+): ServedFile | undefined {
+  const { staticPath } = requestPath
+  if (staticPath === undefined)
+    return undefined
+  const asset = assetMap.get(staticPath)
+  if (asset !== undefined)
+    return asset
+  const pub = publicMap.get(staticPath)
+  if (pub === undefined)
+    return undefined
+  const matchedPlugin = pluginRouter.match(requestPath)
+  const reqMethod = request.method.toUpperCase()
+  const shadowedByPlugin = matchedPlugin !== undefined
+    && (matchedPlugin.data.has(reqMethod) || (reqMethod === 'HEAD' && matchedPlugin.data.has('GET')) || matchedPlugin.data.has('ALL'))
+  return shadowedByPlugin ? undefined : pub
+}
+
+export function createRequestGuards(maxRequestBodySize: number, finish: Finish) {
+  const refuseCrossSite = (request: Request, check: OriginRefusal, cookieStore?: CookieStore, requestId?: string): Response => {
+    logOriginHint(check.hint)
+    return finish(Response.json({ ok: false, status: 403, error: check.reason }, { status: 403 }), request, cookieStore, requestId)
+  }
+
+  const checkBodyLimit = async (request: Request, bodyLimited: boolean, cookieStore?: CookieStore, requestId?: string): Promise<Request | Response> => {
+    if (bodyLimited)
+      return request
+    const bounded = await enforceRequestBodyLimit(request, maxRequestBodySize)
+    if (bounded.ok)
+      return bounded.request
+    const status = bounded.aborted ? 400 : 413
+    const message = bounded.aborted ? 'Bad Request' : 'Payload Too Large'
+    return finish(wantsJson(request)
+      ? Response.json({ ok: false, status, error: message }, { status })
+      : new Response(message, { status, headers: { 'content-type': 'text/plain; charset=utf-8' } }), request, cookieStore, requestId)
+  }
+  return { refuseCrossSite, checkBodyLimit }
+}
+
+export interface RequestHandlerDeps {
+  isDev: boolean
+  healthPath: string
+  healthHandler: ReturnType<typeof createHealthHandler>
+  resolveRequestId: ReturnType<typeof createRequestIdResolver>
+  finish: Finish
+  withHsts: (res: Response, request: Request) => Response
+  serverError: () => Response
+  assetMap: ReadonlyMap<string, ServedFile>
+  publicMap: ReadonlyMap<string, ServedFile>
+  serveFile: ReturnType<typeof createAssets>['serveFile']
+  pluginHost: ServerPluginHost
+  pluginMiddlewaresFor: (effectiveScopedPath: string, rawScopedPath: string) => readonly Middleware[]
+  actions: ActionRegistry
+  dispatchAction: (
+    registeredAction: RegisteredAction,
+    request: Request,
+    url: URL,
+    rawPathname: string,
+    remoteIp: string | undefined,
+    bodyLimited: boolean,
+    requestId: string,
+    existing?: { ctx: RequestContext, cookieStore: CookieStore },
+  ) => Promise<Response>
+  fastPrerenderedMap: ReadonlyMap<string, ServedFile>
+  fastStaticPages: ReturnType<typeof compileRouteTable>['fastStaticPages']
+  router: ReturnType<typeof compileRouteTable>['router']
+  trustProxy: TrustProxy
+  httpsSite: boolean
+  consent: NormalizedConsentConfig | undefined
+  trustedOrigins: Set<string> | undefined
+  refuseCrossSite: ReturnType<typeof createRequestGuards>['refuseCrossSite']
+  checkBodyLimit: ReturnType<typeof createRequestGuards>['checkBodyLimit']
+  streams: ReturnType<typeof createStreamTracker>
+  htmlHeaders: ReturnType<typeof createHtmlHeaders>
+  compressCache: CompressionCache | undefined
+  notifyError: NotifyError
+  renderError: RenderError
+  renderDenied: RenderDenied
+  renderNotFound: (cookieStore: CookieStore, url: URL, request: Request, ctx: RequestContext, effective: RequestPath, rawScopedPath: string, timing?: PhaseTiming) => Promise<Response>
+  renderCompiledRoute: ReturnType<typeof createCompiledRouteRenderer>
+}
+
+// The three ways a request that is neither a file nor an action ends: a plugin route, a plugin route's 405, and a compiled route.
+function createRouteServers(deps: RequestHandlerDeps) {
+  const {
+    finish, pluginHost, pluginMiddlewaresFor, actions, refuseCrossSite, checkBodyLimit, streams, htmlHeaders, compressCache, notifyError, renderError,
+    renderDenied, renderCompiledRoute,
+  } = deps
+
+  // Custom plugin routes run behind path-matched plugin middlewares so ctx.locals is available without cross-scope leaks.
+  async function servePluginRoute(
+    request: Request,
+    url: URL,
+    ctx: RequestContext,
+    cookieStore: CookieStore,
+    pluginMatch: PluginMatch,
+    routeDef: PluginRouteDef,
+    isHeadFallback: boolean,
+    effectiveScopedPath: string,
+    scopedPath: string,
+    bodyLimited: boolean,
+    setIdleTimeout: SetIdleTimeout,
+    requestId: string,
+    timing: Timing,
+  ): Promise<Response> {
+    if (routeDef.csrf) {
+      const originCheck = verifyOrigin(request, routeDef.trustedOrigins, routeDef.trustProxy, url)
+      if (!originCheck.ok)
+        return refuseCrossSite(request, originCheck, cookieStore, requestId)
+    }
+    const checked = await checkBodyLimit(request, bodyLimited, cookieStore, requestId)
+    if (checked instanceof Response)
+      return checked
+    ctx.request = checked
+    ctx.params = pluginMatch.params
+    const pluginMws = pluginMiddlewaresFor(effectiveScopedPath, scopedPath)
+    try {
+      let res = await actions.run(ctx, () => runTimedChain(ctx, pluginMws, () => routeDef.handler(ctx), timing, runChain))
+      if (isHeadFallback)
+        res = stripHeadBody(res)
+      else if (isEventStream(res))
+        res = streams.track(res, setIdleTimeout)
+      return finish(await maybeCompressResponse(await withPluginHtmlCsp(res, htmlHeaders), ctx.request, compressCache), ctx.request, cookieStore, requestId, formatServerTiming(timing))
+    }
+    catch (error) {
+      notifyError(error, ctx.request, 'plugin', requestId)
+      return renderError(error, cookieStore, ctx.url, ctx.request, ctx)
+    }
+  }
+
+  // A plugin route matched the path but none of its methods the request's: the 405 still runs the plugin middlewares.
+  async function pluginMethodNotAllowed(
+    request: Request,
+    ctx: RequestContext,
+    cookieStore: CookieStore,
+    pluginMatch: PluginMatch,
+    effectiveScopedPath: string,
+    scopedPath: string,
+    requestId: string,
+    timing: Timing,
+  ): Promise<Response> {
+    ctx.params = pluginMatch.params
+    const allow = allowedPluginMethodsHeader(pluginMatch.data)
+    const pluginMws = pluginMiddlewaresFor(effectiveScopedPath, scopedPath)
+    try {
+      const res = await actions.run(ctx, () => runTimedChain(ctx, pluginMws, () => methodNotAllowed(allow), timing, runChain))
+      return finish(res, request, cookieStore, requestId, formatServerTiming(timing))
+    }
+    catch (error) {
+      notifyError(error, request, 'plugin', requestId)
+      return renderError(error, cookieStore, ctx.url, request, ctx)
+    }
+  }
+
+  async function serveCompiledRoute(
+    ctx: RequestContext,
+    cookieStore: CookieStore,
+    route: CompiledRoute,
+    method: string,
+    effectiveScopedPath: string,
+    scopedPath: string,
+    staticPath: string | undefined,
+    setIdleTimeout: SetIdleTimeout,
+    requestId: string,
+    timing: Timing,
+  ): Promise<Response> {
+    const routeMiddlewares = pluginHost.hasPathScopedMiddlewares && (route.dynamic || effectiveScopedPath !== scopedPath)
+      ? [...pluginMiddlewaresFor(effectiveScopedPath, scopedPath), ...route.dirMiddlewares]
+      : route.middlewares
+
+    try {
+      const rawRes = await actions.run(ctx, () => runTimedChain(ctx, routeMiddlewares, () => renderCompiledRoute(route, ctx, cookieStore, setIdleTimeout, staticPath, timing, routeMiddlewares), timing, runChain))
+      const handledRes = await maybeRenderDenied(rawRes, ctx.request, ctx.url, ctx, renderDenied, route.entry.file, isApiHandler(route.mod, method))
+      const res = isEventStream(handledRes) ? streams.track(handledRes, setIdleTimeout) : handledRes
+      // Compress uncompressed API/middleware responses after the middleware chain unwinds.
+      const finalRes = res.headers.has('content-encoding') ? res : await maybeCompressResponse(res, ctx.request, compressCache)
+      return finish(finalRes, ctx.request, cookieStore, requestId, formatServerTiming(timing))
+    }
+    catch (error) {
+      notifyError(error, ctx.request, 'route', requestId)
+      return renderError(error, cookieStore, ctx.url, ctx.request, ctx, route.entry.file)
+    }
+  }
+
+  return { servePluginRoute, pluginMethodNotAllowed, serveCompiledRoute }
+}
+
+/** The function every request goes through. Everything it needs is read once from `deps`: a request allocates only what its own work needs. */
+export function createRequestHandler(deps: RequestHandlerDeps) {
+  const {
+    isDev, healthPath, healthHandler, resolveRequestId, finish, withHsts, serverError, assetMap, publicMap, serveFile, pluginHost, actions, dispatchAction,
+    fastPrerenderedMap, fastStaticPages, router, trustProxy, httpsSite, consent, trustedOrigins, refuseCrossSite, checkBodyLimit, notifyError, renderNotFound,
+  } = deps
+  const pluginRouter = pluginHost.router
+  const { servePluginRoute, pluginMethodNotAllowed, serveCompiledRoute } = createRouteServers(deps)
+
+  // `bodyLimited` is set under `serve()`, where Bun.serve already enforces maxRequestBodySize on every body, chunked ones included.
+  return async function handleInternal(request: Request, remoteIp?: string, setIdleTimeout?: (seconds: number) => void, bodyLimited = false): Promise<Response> {
+    const requestId = resolveRequestId(request)
+    try {
+      const url = new URL(request.url)
+      const rawPathname = url.pathname
+      const requestPath = decodeRequestPath(rawPathname)
+      if (requestPath === undefined)
+        return finish(badRequest(), request, undefined, requestId)
+      const { staticPath, scopedPath } = requestPath
+      if (staticPath === healthPath)
+        return healthHandler(request, requestId)
+      const read = isRead(request)
+
+      // 1. Static client assets, then public/ files (explicit plugin routes take precedence over public/ files)
+      if (read) {
+        const staticFile = matchStaticOrPublic(request, requestPath, assetMap, publicMap, pluginRouter)
+        if (staticFile !== undefined)
+          return withRequestId(await serveFile(request, staticFile), requestId)
+      }
+
+      // 2. Server actions (POST /_pru/action/<id>; non-POST runs applicable middlewares before 405)
+      const registeredAction = staticPath !== undefined ? actions.byUrl(staticPath) : undefined
+      if (registeredAction !== undefined)
+        return dispatchAction(registeredAction, request, url, rawPathname, remoteIp, bodyLimited, requestId)
+
+      // 3. Prerendered static HTML, then 4. the zero-overhead static route path
+      const plainRead = isPlainRead(request)
+      if (plainRead && staticPath !== undefined) {
+        const pre = fastPrerenderedMap.get(staticPath)
+        if (pre !== undefined)
+          return withRequestId(await serveFile(request, pre), requestId)
+        const fast = fastStaticPages.get(staticPath)
+        if (fast !== undefined)
+          return fast(request, remoteIp, url, requestId)
+      }
+
+      // 5. Full Router + Plugin Rewrites + Plugin Routes + Middleware + Streaming/Head/Error pipeline
+      const { ctx, cookieStore } = makeRequestContext(request, {}, { trustProxy, httpsSite, remoteIp, url, consent, requestId })
+      const timing = createTiming(isDev, request)
+
+      // Apply plugin URL rewrites (e.g. @prunellejs/i18n stripping /fr prefix and setting ctx.locals.locale)
+      let effectivePath = rawPathname
+      for (const rewrite of pluginHost.rewrites) {
+        const nextPath = rewrite(effectivePath, ctx)
+        if (nextPath !== undefined)
+          effectivePath = nextPath
+      }
+      let effective = requestPath
+      if (effectivePath !== rawPathname) {
+        const rewritten = decodeRequestPath(effectivePath)
+        if (rewritten === undefined)
+          return finish(badRequest(), request, cookieStore, requestId)
+        effective = rewritten
+        const rewrittenAction = rewritten.staticPath !== undefined ? actions.byUrl(rewritten.staticPath) : undefined
+        if (rewrittenAction !== undefined)
+          return dispatchAction(rewrittenAction, request, url, effectivePath, remoteIp, bodyLimited, requestId, { ctx, cookieStore })
+      }
+      const { scopedPath: effectiveScopedPath, staticPath: effectiveStaticPath } = effective
+
+      const method = request.method.toUpperCase()
+      const pluginMatch = matchPluginRoute(pluginRouter, requestPath, effective)
+      const directPluginDef = pluginMatch?.data.get(method) ?? pluginMatch?.data.get('ALL')
+      const headFallbackPluginDef = directPluginDef === undefined && method === 'HEAD' ? pluginMatch?.data.get('GET') : undefined
+      const routeDef = directPluginDef ?? headFallbackPluginDef
+      if (pluginMatch !== undefined && routeDef !== undefined)
+        return servePluginRoute(request, url, ctx, cookieStore, pluginMatch, routeDef, headFallbackPluginDef !== undefined, effectiveScopedPath, scopedPath, bodyLimited, setIdleTimeout, requestId, timing)
+
+      // Localized/rewritten public/ links (e.g. /fr/logo.png -> /logo.png)
+      if (read && effectivePath !== rawPathname && effectiveStaticPath !== undefined) {
+        const pub = publicMap.get(effectiveStaticPath)
+        if (pub !== undefined)
+          return withRequestId(await serveFile(request, pub), requestId)
+      }
+
+      const matched = router.match(effective)
+      // Before any middleware: an unmatched path, a 405 and a route without a handler for the method are checked too, unless the route opts out.
+      if (matched?.data.mod.csrf !== false) {
+        const originCheck = verifyOrigin(request, trustedOrigins, trustProxy, url)
+        if (!originCheck.ok)
+          return refuseCrossSite(request, originCheck, cookieStore, requestId)
+      }
+      if (matched === undefined) {
+        if (pluginMatch !== undefined)
+          return pluginMethodNotAllowed(request, ctx, cookieStore, pluginMatch, effectiveScopedPath, scopedPath, requestId, timing)
+        return renderNotFound(cookieStore, ctx.url, request, ctx, effective, scopedPath, timing)
+      }
+
+      ctx.params = matched.params
+      const route = matched.data
+
+      // Body limit for file-based API routes; the origin was checked above.
+      if (routeMethodHandler(route.mod, method) !== undefined) {
+        const checked = await checkBodyLimit(request, bodyLimited, cookieStore, requestId)
+        if (checked instanceof Response)
+          return checked
+        ctx.request = checked
+      }
+      return serveCompiledRoute(ctx, cookieStore, route, method, effectiveScopedPath, scopedPath, staticPath, setIdleTimeout, requestId, timing)
+    }
+    catch (error) {
+      notifyError(error, request, 'route', requestId)
+      return withHsts(withRequestId(isDev ? devErrorResponse(error, request) : serverError(), requestId), request)
+    }
+  }
+}

@@ -401,8 +401,8 @@ export async function invokeActionCore<I, O>(
           : {
               ok: false,
               status: result.status,
-              error: typeof body.error === 'string' ? body.error : result.statusText,
-              ...(body.fieldErrors !== undefined ? { fieldErrors: body.fieldErrors as Record<string, string> } : {}),
+              error: typeof body?.error === 'string' ? body.error : result.statusText,
+              ...(body?.fieldErrors !== undefined ? { fieldErrors: body.fieldErrors as Record<string, string> } : {}),
             }
       }
     }
