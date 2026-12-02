@@ -55,7 +55,7 @@ export function perProcessState(input: PerProcessInput): string[] {
 
 export interface SuperviseOptions {
   count: number
-  /** What each worker runs: this `prunelle start` again, which reads its place from `PRUNELLE_WORKER`. */
+  /** What each worker runs: this `prunelle start` again, which reads its place from `PRUNELLE_WORKER`. The others start once the first has written to stdout, which it does once it listens. */
   command: string[]
   env?: Record<string, string | undefined> | undefined
   log?: ((message: string) => void) | undefined
@@ -72,7 +72,7 @@ export interface Supervisor {
   exited: Promise<number>
 }
 
-/** Starts `count` workers, starts again one that dies after it served, and stops them all on SIGTERM, SIGINT or SIGHUP, or when one fails to start. */
+/** Starts the first worker, the others once it listens, starts again one that dies after it served, and stops them all on SIGTERM, SIGINT or SIGHUP, or when one fails to start. */
 export function superviseWorkers(options: SuperviseOptions): Supervisor {
   const env = options.env ?? process.env
   // A worker starting workers would start more on each restart, until the machine runs out of memory.
@@ -105,13 +105,16 @@ export function superviseWorkers(options: SuperviseOptions): Supervisor {
     settle()
   }
 
-  const start = (index: number): void => {
+  // `onReady` runs on the worker's first output: a config that fails to load is then reported by one worker, not by each.
+  const start = (index: number, onReady?: () => void): void => {
     const startedAt = Date.now()
     const worker = Bun.spawn(options.command, {
       env: { ...env, [WORKER_ENV]: `${index}/${options.count}`, ...(secret === undefined ? {} : { [WORKERS_SECRET_ENV]: secret }) },
-      stdio: ['ignore', 'inherit', 'inherit'],
+      stdio: ['ignore', onReady === undefined ? 'inherit' : 'pipe', 'inherit'],
     })
     workers.set(index, worker)
+    if (onReady !== undefined && worker.stdout instanceof ReadableStream)
+      void forward(worker.stdout, onReady)
     void worker.exited.then((code) => {
       workers.delete(index)
       if (stopping) {
@@ -119,7 +122,7 @@ export function superviseWorkers(options: SuperviseOptions): Supervisor {
         return settle()
       }
       if (Date.now() - startedAt < (options.startupMs ?? STARTUP_MS)) {
-        log(`prunelle start: worker ${index} exited with code ${code} as it started, so the others are stopped: its error is above`)
+        log(`prunelle start: worker ${index} exited with code ${code} as it started, so every worker is stopped: its error is above`)
         exitCode = Math.max(code, 1)
         return stop()
       }
@@ -135,7 +138,20 @@ export function superviseWorkers(options: SuperviseOptions): Supervisor {
   const listeners = SIGNALS.map(signal => [signal, () => stop(signal)] as const)
   for (const [signal, listener] of listeners)
     process.on(signal, listener)
-  for (let index = 1; index <= options.count; index++)
-    start(index)
+  start(1, () => {
+    for (let index = 2; index <= options.count && !stopping; index++)
+      start(index)
+  })
   return { stop, exited }
+}
+
+async function forward(stream: ReadableStream<Uint8Array>, onReady: () => void): Promise<void> {
+  let ready = false
+  for await (const chunk of stream) {
+    process.stdout.write(chunk)
+    if (!ready) {
+      ready = true
+      onReady()
+    }
+  }
 }

@@ -78,6 +78,7 @@ describe('#339 the supervisor', () => {
     const command = script(dir, `import { appendFileSync } from 'node:fs'
 appendFileSync(${JSON.stringify(join(dir, 'log'))}, \`\${process.env.PRUNELLE_WORKER} \${process.env.PRUNELLE_WORKERS_SECRET ?? 'none'}\\n\`)
 process.on('SIGTERM', () => process.exit(Number(process.env.STOP_CODE ?? 0)))
+console.log('listening')
 setInterval(() => {}, 1000)`)
     const log = () => readFileSync(join(dir, 'log'), 'utf8').trim().split('\n').sort()
 
@@ -98,7 +99,7 @@ setInterval(() => {}, 1000)`)
     expect(log()).toEqual(['1/1 none'])
   })
 
-  it('starts again a worker that dies after it served, and stops them all when one dies as it starts', async () => {
+  it('starts again a worker that dies after it served, and starts no other when the first dies as it starts', async () => {
     const dir = tempDir()
     const command = script(dir, `import { appendFileSync } from 'node:fs'
 appendFileSync(${JSON.stringify(join(dir, 'log'))}, 'start\\n')
@@ -113,10 +114,11 @@ setTimeout(() => process.exit(3), 60)`)
     expect(messages[0]).toBe('prunelle start: worker 1 exited with code 3; starting it again')
 
     messages.length = 0
+    writeFileSync(join(dir, 'log'), '')
     const failing = superviseWorkers({ count: 2, command, env, startupMs: 5000, log: message => messages.push(message) })
     expect(await failing.exited).toBe(3)
-    expect(messages[0]).toStartWith('prunelle start: worker ')
-    expect(messages[0]).toContain('exited with code 3 as it started, so the others are stopped')
+    expect(messages).toEqual(['prunelle start: worker 1 exited with code 3 as it started, so every worker is stopped: its error is above'])
+    expect(readFileSync(join(dir, 'log'), 'utf8')).toBe('start\n')
   })
 
   it('refuses to start workers from inside a worker', () => {

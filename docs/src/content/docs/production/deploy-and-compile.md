@@ -107,7 +107,7 @@ prunelle start --workers 4      # or --workers auto, one per core
 ```
 
 - It runs on Linux, where `SO_REUSEPORT` balances connections, and needs a fixed port.
-- The first process serves nothing: it starts the workers, starts again one that dies after it served, and passes `SIGTERM`, `SIGINT` and `SIGHUP` on to them. A worker that exits within 5 seconds of its start stops them all, since its error would only repeat.
+- The first process serves nothing and loads neither the config nor the app. It starts one worker, the others once that one listens, starts again one that dies after it served, and passes `SIGTERM`, `SIGINT` and `SIGHUP` on to them. A worker that exits within 5 seconds of its start stops them all, since its error would only repeat, so a broken config is reported once.
 - Each worker loads a new build when it lands, as a single process does.
 - With neither `PRUNELLE_FORM_SECRET` nor `AUTH_SECRET` set, the workers share one random secret made at start, so a form one rendered is accepted by the others. `@prunellejs/analytics` salts visitors with it too.
 - Without `store`, the first worker warns what each process still keeps alone, from the list below.
