@@ -2,8 +2,9 @@ import { afterAll, describe, expect, it, spyOn } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { openapi, openApiDocument } from '@prunellejs/openapi'
+import { openapi, openApiDocument, undescribed } from '@prunellejs/openapi'
 import { build } from '../src/build/index'
+import { extractFormSchema } from '../src/server/form-schema'
 import { createServer } from '../src/server/index'
 
 const tempDirs: string[] = []
@@ -69,22 +70,23 @@ describe('@prunellejs/openapi describes the actions and API routes of an app (#3
   it('lists each action as a POST with its input schema, the result envelope and its 429 when it limits calls', async () => {
     const warn = spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      const doc = await documentOf(openapi({ title: 'Notes', version: '2.0.0' }))
+      const doc = await documentOf(openapi({ title: 'Notes', version: '2.0.0', production: true }))
       expect(doc.openapi).toBe('3.1.0')
       expect(doc.info).toEqual({ title: 'Notes', version: '2.0.0' })
-      const url = Object.keys(doc.paths).find(p => doc.paths[p]!.post?.operationId === 'addNote')!
+      const url = Object.keys(doc.paths).find(p => String(doc.paths[p]!.post?.operationId).startsWith('addNote_'))!
       const op = doc.paths[url]!.post!
-      expect(op.requestBody).toEqual({ required: true, content: { 'application/json': { schema: { $ref: '#/components/schemas/addNoteInput' } } } })
-      expect(Object.keys(op.responses as object).sort()).toEqual(['200', '400', '429'])
-      expect(doc.components.schemas.addNoteInput).toEqual({
+      expect(op.requestBody).toEqual({ required: true, content: { 'application/json': { schema: { $ref: `#/components/schemas/${op.operationId}Input` } } } })
+      expect(Object.keys(op.responses as object).sort()).toEqual(['200', '204', '400', '403', '413', '429'])
+      const input = `${op.operationId}Input`
+      expect(doc.components.schemas[input]).toEqual({
         type: 'object',
-        properties: { title: { type: 'string', minLength: 1 }, tag: { $ref: '#/components/schemas/addNoteInput.tag' } },
+        properties: { title: { type: 'string', minLength: 1 }, tag: { $ref: `#/components/schemas/${input}.tag` } },
         required: ['title'],
       })
-      expect(doc.components.schemas['addNoteInput.tag']).toEqual({ type: 'string', enum: ['a', 'b'] })
-      const ping = Object.values(doc.paths).find(p => p.post?.operationId === 'pingAction')!.post!
+      expect(doc.components.schemas[`${input}.tag`]).toEqual({ type: 'string', enum: ['a', 'b'] })
+      const ping = Object.values(doc.paths).find(p => String(p.post?.operationId).startsWith('pingAction_'))!.post!
       expect(ping.requestBody).toBeUndefined()
-      expect(Object.keys(ping.responses as object).sort()).toEqual(['200', '400'])
+      expect(Object.keys(ping.responses as object).sort()).toEqual(['200', '204', '400', '403', '413'])
     }
     finally {
       warn.mockRestore()
@@ -94,7 +96,7 @@ describe('@prunellejs/openapi describes the actions and API routes of an app (#3
   it('lists an API route with a schema: its path parameters, its body for PUT and its query for GET', async () => {
     const warn = spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      const doc = await documentOf(openapi())
+      const doc = await documentOf(openapi({ production: true }))
       const item = doc.paths['/api/items/{id}']!
       expect(item.put!.parameters).toEqual([{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }])
       expect(item.put!.requestBody).toBeDefined()
@@ -114,8 +116,8 @@ describe('@prunellejs/openapi describes the actions and API routes of an app (#3
   it('lists an action whose schema has no JSON Schema without its input and says so at start', async () => {
     const warn = spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      const doc = await documentOf(openapi())
-      const op = Object.values(doc.paths).find(p => p.post?.operationId === 'hiddenInput')!.post!
+      const doc = await documentOf(openapi({ production: true }))
+      const op = Object.values(doc.paths).find(p => String(p.post?.operationId).startsWith('hiddenInput_'))!.post!
       expect(op.requestBody).toBeUndefined()
       expect(String(op.description)).toContain('no JSON Schema output')
       const messages = warn.mock.calls.map(c => String(c[0]))
@@ -127,24 +129,36 @@ describe('@prunellejs/openapi describes the actions and API routes of an app (#3
     }
   })
 
-  it('keeps to a path prefix', async () => {
+  it('lists a validating route with its 400', async () => {
     const warn = spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      const doc = await documentOf(openapi({ prefix: '/api' }))
-      expect(Object.keys(doc.paths).sort()).toEqual(['/api/items/{id}', '/api/search'])
-      expect(warn).not.toHaveBeenCalled()
+      const doc = await documentOf(openapi({ production: true }))
+      expect(Object.keys(doc.paths['/api/search']!.get!.responses as object).sort()).toEqual(['400', 'default'])
     }
     finally {
       warn.mockRestore()
     }
   })
 
-  it('serves nothing in production with devOnly, and at a custom path otherwise', async () => {
+  it('keeps to a path prefix for routes and leaves the actions listed', async () => {
     const warn = spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      const gone = await createServer({ root: await builtApp(), plugins: [openapi({ devOnly: true })] })
+      const doc = await documentOf(openapi({ prefix: '/api', production: true }))
+      const paths = Object.keys(doc.paths)
+      expect(paths.filter(p => !p.startsWith('/_pru/')).sort()).toEqual(['/api/items/{id}', '/api/search'])
+      expect(paths.filter(p => p.startsWith('/_pru/'))).toHaveLength(3)
+    }
+    finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('serves nothing in production unless production is set, and at a custom path then', async () => {
+    const warn = spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const gone = await createServer({ root: await builtApp(), plugins: [openapi()] })
       expect((await gone.handle(new Request('http://localhost/openapi.json'))).status).toBe(404)
-      const doc = await documentOf(openapi({ path: '/docs/api.json' }), '/docs/api.json')
+      const doc = await documentOf(openapi({ path: '/docs/api.json', production: true }), '/docs/api.json')
       expect(doc.openapi).toBe('3.1.0')
     }
     finally {
@@ -152,11 +166,65 @@ describe('@prunellejs/openapi describes the actions and API routes of an app (#3
     }
   })
 
-  it('treats the prefix / as the whole app and points a recursive schema at its own component', () => {
+  it('points a recursive schema at its own component', () => {
     const tree = { type: 'object', properties: { child: { $ref: '#' } } }
-    const doc = openApiDocument({ actions: [{ name: 'tree', url: '/_pru/tree', input: { kind: 'json', schema: tree }, rateLimited: false }], routes: [] }, { prefix: '/' }) as unknown as Doc
-    expect(Object.keys(doc.paths)).toEqual(['/_pru/tree'])
-    expect(doc.components.schemas.treeInput).toEqual({ type: 'object', properties: { child: { $ref: '#/components/schemas/treeInput' } } })
+    const doc = openApiDocument({ actions: [{ name: 'tree', url: '/_pru/action/tree-abcd1234', input: { kind: 'json', schema: tree }, rateLimited: false }], routes: [] }, ) as unknown as Doc
+    expect(Object.keys(doc.paths)).toEqual(['/_pru/action/tree-abcd1234'])
+    expect(doc.components.schemas.tree_abcd1234Input).toEqual({ type: 'object', properties: { child: { $ref: '#/components/schemas/tree_abcd1234Input' } } })
+  })
+
+  it('leaves out the actions and routes named in exclude', async () => {
+    const warn = spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const doc = await documentOf(openapi({ production: true, exclude: ['addNote', '/api/search'] }))
+      expect(Object.values(doc.paths).some(p => String(p.post?.operationId).startsWith('addNote_'))).toBe(false)
+      expect(doc.paths['/api/search']).toBeUndefined()
+      expect(doc.paths['/api/items/{id}']).toBeDefined()
+    }
+    finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('keeps two actions that share an export name apart', () => {
+    const one = { type: 'object', properties: { a: { type: 'string' } } }
+    const two = { type: 'object', properties: { b: { type: 'string' } } }
+    const doc = openApiDocument({
+      actions: [
+        { name: 'save', url: '/_pru/action/save-aaaaaaaa', input: { kind: 'json', schema: one }, rateLimited: false },
+        { name: 'save', url: '/_pru/action/save-bbbbbbbb', input: { kind: 'json', schema: two }, rateLimited: false },
+      ],
+      routes: [],
+    }) as unknown as Doc
+    expect(doc.paths['/_pru/action/save-aaaaaaaa']!.post!.operationId).toBe('save_aaaaaaaa')
+    expect(doc.paths['/_pru/action/save-bbbbbbbb']!.post!.operationId).toBe('save_bbbbbbbb')
+    expect(doc.components.schemas['save_aaaaaaaaInput']).toEqual(one)
+    expect(doc.components.schemas['save_bbbbbbbbInput']).toEqual(two)
+  })
+
+  it('names the error a schema library threw converting to JSON Schema', () => {
+    const dates = { '~standard': { version: 1, vendor: 'zod', validate: (value: unknown) => ({ value }) }, toJSONSchema: () => { throw new Error('Date cannot be represented in JSON Schema') } }
+    const extracted = extractFormSchema(dates as never)
+    expect(extracted).toEqual({ ok: false, vendor: 'zod', reason: 'Date cannot be represented in JSON Schema' })
+    const surface = { actions: [{ name: 'when', url: '/_pru/action/when-x', input: { kind: 'unsupported' as const, vendor: 'zod', reason: 'Date cannot be represented in JSON Schema' }, rateLimited: false }], routes: [] }
+    expect(undescribed(surface)[0]).toContain('failed converting to JSON Schema (Date cannot be represented in JSON Schema)')
+    expect(undescribed(surface)[0]).not.toContain('Use a schema library')
+  })
+
+  it('builds the document once in production and again on each request under dev', async () => {
+    const surface = { actions: [], routes: [] }
+    const run = async (dev: boolean): Promise<number> => {
+      let calls = 0
+      let handler: (() => Response) | undefined
+      const api = { dev, site: undefined, surface: () => { calls++; return surface }, route: (_m: string, _p: string, h: () => Response) => { handler = h } }
+      openapi({ production: true }).server!(api as never)
+      const before = calls
+      handler!()
+      handler!()
+      return calls - before
+    }
+    expect(await run(false)).toBe(1)
+    expect(await run(true)).toBe(2)
   })
 
   it('refuses a path that does not start with a slash', () => {

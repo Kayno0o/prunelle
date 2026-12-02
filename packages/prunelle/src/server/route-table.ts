@@ -33,6 +33,7 @@ import { allowedMethodsHeader, hasPublicFavicon, mergedHeadTags, pickPageIslandP
 import { BUILTIN_PARAM_MATCHERS } from './param-matchers'
 import { hasRegionHeader, invalidRegionResponse, requestedRegion, respondRegion, withRegionVary } from './region'
 import { GATED_ROUTE_CACHE_CONTROL, isCacheableRequest, parseCacheDuration, routeCacheKey, serveCachedHit, trackPrivateReads, withCacheControl } from './route-cache'
+import { validateRouteInput } from './route-input'
 import { Router } from './router'
 import { createFastStaticPageHandler, methodNotAllowed } from './routing'
 import { styleHashesOf } from './security'
@@ -357,9 +358,9 @@ async function resolvePrerenderedOrApi(
   const method = ctx.request.method.toUpperCase()
   const methodHandler = routeMethodHandler(mod, method)
   if (methodHandler !== undefined)
-    return await methodHandler(ctx)
+    return await validateRouteInput(mod.schema, ctx) ?? await methodHandler(ctx)
   if (method === 'HEAD' && typeof mod.GET === 'function')
-    return stripHeadBody(await mod.GET(ctx))
+    return await validateRouteInput(mod.schema, ctx) ?? stripHeadBody(await mod.GET(ctx))
   return undefined
 }
 

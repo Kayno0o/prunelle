@@ -15,14 +15,15 @@ import { defineConfig } from 'prunelle/config'
 export default defineConfig({ plugins: [openapi({ title: 'Shop API', version: '1.0.0', prefix: '/api' })] })
 ```
 
-- It is off until installed. `GET /openapi.json` (`path`) then answers the document, public like any route: put it behind a middleware, or use `devOnly`, when the API is not public.
+- It is off until installed, and serves only under `prunelle dev`: the document lists every action with its schema, admin ones included. `production: true` serves `GET /openapi.json` (`path`) in a production start too, as public as any route: put it behind a middleware when the API is not public. It is built once per start (per request under dev).
 - `title` (default `'API'`), `version` (default `'1.0.0'`), `description`: the `info` block. `servers` is the app's `site`.
-- `prefix`: lists only the actions and routes whose URL is that path or under it, such as `'/api'`.
-- `devOnly: true`: registers the route under `prunelle dev` only; a production start has no `/openapi.json`.
+- `prefix`: lists only the API routes whose path is that path or under it, such as `'/api'`. Actions live under `/_pru/action/`, so a prefix never filters them.
+- `exclude`: names of actions (the export's name or its URL) and route paths to leave out, such as an admin action.
+- `production: true`: serves the document in a production start too.
 
 ## What it lists
 
-- Each server action that a page, island or form references (an action nothing references has no URL): `POST <url>` with `operationId` the export's name, a JSON body described by the action's schema, a `200` `{ ok: true, data }` envelope (`data` is whatever the handler returns: actions declare no result type), a `400` `ActionError` (`{ ok: false, status, error, fieldErrors? }`) and a `429` when the action has a `rateLimit`. An action with no schema takes no body.
-- Each API route (a route with method exports and no page) as one operation per method, `:id` / `*rest` segments as `{id}` / `{rest}` path parameters. A route that `export const schema = <Standard Schema>` has it as the JSON body of `POST`, `PUT`, `PATCH` and `DELETE`, and as the query parameters of `GET` and `HEAD`. A route with no `schema` is listed without input. Its response is `default`: routes return a `Response` the app does not describe.
+- Each server action that a page, island or form references (an action nothing references has no URL): `POST <url>` with `operationId` `<export name>_<hash>` (unique across files), and `<operationId>Input` as its component name, a JSON body described by the action's schema, a `200` `{ ok: true, data }` envelope (`data` is whatever the handler returns: actions declare no result type), a `400` `ActionError` (`{ ok: false, status, error, fieldErrors? }`), a `403` (cross-origin) and `413` (body over the limit) with the same envelope, a `204` (the redirect convention: the target is in `x-pru-redirect` when the call sends `x-pru-action: 1`) and a `429` when the action has a `rateLimit`. An action with no schema takes no body.
+- Each API route (a route with method exports and no page) as one operation per method, `:id` / `*rest` segments as `{id}` / `{rest}` path parameters. A route that `export const schema = <Standard Schema>` (core validates the input with it too) has it, with a `400`, as the JSON body of `POST`, `PUT`, `PATCH` and `DELETE`, and as the query parameters of `GET` and `HEAD`. A route with no `schema` is listed without input. Its response is `default`: routes return a `Response` the app does not describe.
 - The JSON Schema comes from the Standard JSON Schema output of the schema library (Zod 4, Valibot with its JSON Schema package, ArkType), the same one form constraints use; `$defs` move to `components.schemas`.
-- A schema whose library gives no JSON Schema is listed without its input, noted in the operation's `description`, and the server start warns `prunelle: @prunellejs/openapi lists action "x" without its input: ...` naming the fix.
+- A schema whose library gives no JSON Schema is listed without its input, noted in the operation's `description`, and the server start warns `prunelle: @prunellejs/openapi lists action "x" without its input: ...` naming the fix, or the error the library threw (Zod 4 on `z.date()`).

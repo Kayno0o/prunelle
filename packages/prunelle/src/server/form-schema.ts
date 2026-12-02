@@ -25,6 +25,8 @@ export type ExtractedFormSchema =
   | {
       ok: false
       vendor: string
+      /** The message of the error the library threw converting the schema, when its converter failed (such as Zod 4 on `z.date()`). */
+      reason?: string | undefined
     }
 
 interface LegacyJsonSchemaCapable {
@@ -40,17 +42,20 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-function readRawJsonSchema(schema: StandardSchemaV1): Record<string, unknown> | undefined {
+const messageOf = (error: unknown): string => error instanceof Error ? error.message : String(error)
+
+function readRawJsonSchema(schema: StandardSchemaV1): { json?: Record<string, unknown>, reason?: string } {
+  let reason: string | undefined
   const stdJson = schema['~standard']?.jsonSchema
   if (stdJson !== undefined && typeof stdJson.input === 'function') {
     for (const target of ['draft-2020-12', 'draft-07'] as const) {
       try {
         const out = stdJson.input({ target })
         if (isRecord(out))
-          return out
+          return { json: out }
       }
-      catch {
-        continue
+      catch (error) {
+        reason ??= messageOf(error)
       }
     }
   }
@@ -59,15 +64,15 @@ function readRawJsonSchema(schema: StandardSchemaV1): Record<string, unknown> | 
     try {
       const out = candidate.toJSONSchema()
       if (isRecord(out))
-        return out
+        return { json: out }
     }
-    catch {
-      return undefined
+    catch (error) {
+      return { reason: reason ?? messageOf(error) }
     }
   }
   if (isRecord(candidate.jsonSchema))
-    return candidate.jsonSchema
-  return undefined
+    return { json: candidate.jsonSchema }
+  return reason === undefined ? {} : { reason }
 }
 
 function resolveRef(node: Record<string, unknown>, root: Record<string, unknown>, seen: Set<string>): Record<string, unknown> {
@@ -318,11 +323,11 @@ export function extractFormSchema(schema: StandardSchemaV1): ExtractedFormSchema
   if (cached !== undefined)
     return cached
 
-  const raw = readRawJsonSchema(schema)
+  const { json: raw, reason } = readRawJsonSchema(schema)
   if (raw === undefined) {
     const rawVendor: unknown = schema['~standard']?.vendor
     const vendor = typeof rawVendor === 'string' && rawVendor.trim() !== '' ? rawVendor : 'unknown'
-    const result: ExtractedFormSchema = { ok: false, vendor }
+    const result: ExtractedFormSchema = { ok: false, vendor, ...(reason === undefined ? {} : { reason }) }
     schemaCache.set(schema, result)
     return result
   }

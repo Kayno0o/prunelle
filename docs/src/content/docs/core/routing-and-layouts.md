@@ -97,7 +97,18 @@ export async function POST(ctx: RequestContext) {
 }
 ```
 
-Every `RequestContext` provides: `request`, `url`, `params`, `cookies`, `locals`, `ip`, `requestId`, `region`, `consent`, `json(data, init?)`, `text(body, init?)`, `redirect(location, status?)`, and `deny(status, message, fieldErrors?)`.
+Export `schema` (any Standard Schema, as for an action) and the route validates its JSON body (`POST`, `PUT`, `PATCH`, `DELETE`) or its query (`GET`, `HEAD`) before the handler runs. A failure answers `400` with the `{ ok: false, status, error, fieldErrors, issues }` envelope actions use, and the handler reads the parsed value as `ctx.input`, typed `unknown`, so cast it: `const { name } = ctx.input as z.output<typeof schema>`. A body that is not JSON answers `400`, and a route with no `schema` is left alone.
+
+```ts
+export const schema = z.object({ name: z.string().min(1) })
+
+export function POST(ctx: RequestContext) {
+  const { name } = ctx.input as z.output<typeof schema>
+  return ctx.json({ name })
+}
+```
+
+Every `RequestContext` provides: `request`, `url`, `params`, `cookies`, `locals`, `ip`, `requestId`, `region`, `consent`, `input`, `json(data, init?)`, `text(body, init?)`, `redirect(location, status?)`, and `deny(status, message, fieldErrors?)`.
 
 Any HTTP method outside the safe allowlist (`GET`, `HEAD`, `OPTIONS`) verifies `Origin` / `Sec-Fetch-Site` by default, and API routes only dispatch standard `HTTP_METHOD_EXPORTS` (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`). Export `export const csrf = false` in an API route to opt out of origin checks for external webhooks or bearer-token endpoints. `prunelle check` warns on each one (`[security/csrf-off]`), unless the route checks the sender's signature with `verifyWebhook()`. A bearer-token endpoint that verifies its token itself says so with `// prunelle-ignore security/csrf-off` on the line above the export.
 

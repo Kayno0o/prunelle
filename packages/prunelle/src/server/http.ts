@@ -150,6 +150,8 @@ export interface RequestContext<Params = Record<string, string>> {
   cookies: Cookies
   consent: RequestConsent
   locals: PrunelleLocals
+  /** The parsed value of the route's `export const schema` (its JSON body, or its query for `GET` and `HEAD`): set before the handler runs, `undefined` when the route exports none. */
+  input?: unknown
   ip?: string | undefined
   /** Unique identifier for this request, echoed in the `x-request-id` response header and passed to `onError`. */
   readonly requestId: string

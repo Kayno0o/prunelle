@@ -140,7 +140,7 @@ export interface MiddlewareOptions {
 export type SurfaceInput =
   | { readonly kind: 'none' }
   | { readonly kind: 'json', readonly schema: Readonly<Record<string, unknown>> }
-  | { readonly kind: 'unsupported', readonly vendor: string }
+  | { readonly kind: 'unsupported', readonly vendor: string, /** What the library threw converting the schema, when it has a converter that failed. */ readonly reason?: string | undefined }
 
 /** A server action as an outside client calls it: `POST url`. */
 export interface SurfaceAction {

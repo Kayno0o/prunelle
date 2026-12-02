@@ -2,20 +2,16 @@
 
 import type { BuildManifest } from '../build/index'
 import type { AppSurface, SurfaceInput } from '../plugins/types'
-import type { StandardSchemaV1 } from './standard-schema'
 import { isServerAction } from './action'
 import { extractFormSchema } from './form-schema'
+import { isStandardSchema } from './route-input'
 import { HTTP_METHOD_EXPORTS } from './route-table'
-
-function isStandardSchema(value: unknown): value is StandardSchemaV1 {
-  return typeof value === 'object' && value !== null && typeof (value as { '~standard'?: { validate?: unknown } })['~standard']?.validate === 'function'
-}
 
 function inputOf(schema: unknown): SurfaceInput {
   if (!isStandardSchema(schema))
     return { kind: 'none' }
   const extracted = extractFormSchema(schema)
-  return extracted.ok ? { kind: 'json', schema: extracted.jsonSchema } : { kind: 'unsupported', vendor: extracted.vendor }
+  return extracted.ok ? { kind: 'json', schema: extracted.jsonSchema } : { kind: 'unsupported', vendor: extracted.vendor, reason: extracted.reason }
 }
 
 /** A route is an API route when it answers methods and renders no page. */

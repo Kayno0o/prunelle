@@ -1,6 +1,6 @@
 // @prunellejs/openapi: an OpenAPI 3.1 document of the app's server actions and API routes, built from the schemas they already declare.
 
-import type { AppSurface, PrunellePlugin, SurfaceInput } from 'prunelle/config'
+import type { AppSurface, PrunellePlugin, SurfaceAction, SurfaceInput, SurfaceRoute } from 'prunelle/config'
 import { definePlugin } from 'prunelle/config'
 
 export interface OpenApiOptions {
@@ -12,10 +12,12 @@ export interface OpenApiOptions {
   version?: string | undefined
   /** `info.description`. */
   description?: string | undefined
-  /** Lists only the actions and routes whose URL is this path or under it, such as `'/api'`. */
+  /** Lists only the API routes whose path is this path or under it, such as `'/api'`. Actions live under `/_pru/action/`, so a prefix never lists them: leave it off for the whole app, or list the ones to hide in `exclude`. */
   prefix?: string | undefined
-  /** Serves the document under `prunelle dev` only: a production start has no such route. */
-  devOnly?: boolean | undefined
+  /** Leaves out the actions named here (an export's name or its URL) and the routes at these paths, such as an admin action. */
+  exclude?: readonly string[] | undefined
+  /** Serves the document in a production start too. Without it the route exists under `prunelle dev` only, since the document lists every action with its schema. */
+  production?: boolean | undefined
 }
 
 type Json = Record<string, unknown>
@@ -24,7 +26,8 @@ const NAME = '@prunellejs/openapi'
 const DEFS_REF_RE = /^#\/(?:\$defs|definitions)\//
 const PARAM_SEGMENT_RE = /^[:*](\w+)/
 const BODY_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
-const NO_INPUT_NOTE = 'Its schema has no JSON Schema output, so the input is not described.'
+
+const ERROR_REF = { content: { 'application/json': { schema: { $ref: '#/components/schemas/ActionError' } } } }
 
 const ERROR_SCHEMA: Json = {
   type: 'object',
@@ -39,6 +42,12 @@ const ERROR_SCHEMA: Json = {
 
 const underPrefix = (path: string, prefix: string | undefined): boolean =>
   prefix === undefined || prefix === '/' || path === prefix || path.startsWith(`${prefix.replace(/\/$/, '')}/`)
+
+const listedAction = (act: SurfaceAction, options: OpenApiOptions): boolean => !(options.exclude ?? []).some(e => e === act.name || e === act.url)
+const listedRoute = (route: SurfaceRoute, options: OpenApiOptions): boolean => underPrefix(route.path, options.prefix) && !(options.exclude ?? []).includes(route.path)
+
+/** An action's URL ends with a hash of its file and export, so the export's name plus that hash names it across files where the name alone would not. */
+const actionId = (act: SurfaceAction): string => `${act.name}_${act.url.slice(act.url.lastIndexOf('-') + 1)}`
 
 /** Moves the `$defs` of one input schema into `components.schemas` under `<name>.<def>` and points its `$ref`s there, since `#/$defs/x` means nothing inside the whole document. */
 function hoist(name: string, schema: Json, components: Json): Json {
@@ -84,37 +93,41 @@ function pathOf(path: string): { template: string, parameters: Json[] } {
   return { template, parameters }
 }
 
-const hasUnsupported = (input: SurfaceInput): boolean => input.kind === 'unsupported'
+const noInputNote = (input: SurfaceInput & { kind: 'unsupported' }): string => `The input is not described: ${whyUndescribed(input)}`
 
 /** The OpenAPI document of `surface`: one `POST` per action with its input and the `{ ok, data }` / `{ ok: false, error }` envelope, one operation per method of each API route. */
 export function openApiDocument(surface: AppSurface, options: OpenApiOptions = {}, server?: string): Json {
   const paths: Record<string, Json> = {}
   const components: Json = { ActionError: ERROR_SCHEMA }
-  for (const act of surface.actions.filter(a => underPrefix(a.url, options.prefix))) {
+  for (const act of surface.actions.filter(a => listedAction(a, options))) {
+    const id = actionId(act)
     const operation: Json = {
-      operationId: act.name,
+      operationId: id,
       summary: `Server action ${act.name}`,
       responses: {
         200: { description: 'The action ran: `{ ok: true, data }`, `data` being what it returned.', content: { 'application/json': { schema: { type: 'object', required: ['ok', 'data'], properties: { ok: { const: true }, data: {} } } } } },
-        400: { description: 'The input failed validation.', content: { 'application/json': { schema: { $ref: '#/components/schemas/ActionError' } } } },
+        204: { description: 'The action redirected and the call sent `x-pru-action: 1`: the target is in the `x-pru-redirect` header.' },
+        400: { description: 'The input failed validation, or the body is too malformed to read.', ...ERROR_REF },
+        403: { description: 'The request came from another origin: `{ ok: false, status: 403, error }`.', ...ERROR_REF },
+        413: { description: 'The body is over the server\'s request body limit.', ...ERROR_REF },
         ...(act.rateLimited ? { 429: { description: 'Too many requests: retry after the `Retry-After` seconds.' } } : {}),
       },
     }
     if (act.input.kind === 'json') {
-      components[`${act.name}Input`] = hoist(`${act.name}Input`, act.input.schema as Json, components)
-      operation.requestBody = { required: true, content: { 'application/json': { schema: { $ref: `#/components/schemas/${act.name}Input` } } } }
+      components[`${id}Input`] = hoist(`${id}Input`, act.input.schema as Json, components)
+      operation.requestBody = { required: true, content: { 'application/json': { schema: { $ref: `#/components/schemas/${id}Input` } } } }
     }
-    else if (hasUnsupported(act.input)) {
-      operation.description = NO_INPUT_NOTE
+    else if (act.input.kind === 'unsupported') {
+      operation.description = noInputNote(act.input)
     }
     paths[act.url] = { post: operation }
   }
-  for (const route of surface.routes.filter(r => underPrefix(r.path, options.prefix))) {
+  for (const route of surface.routes.filter(r => listedRoute(r, options))) {
     const { template, parameters } = pathOf(route.path)
     const item: Json = paths[template] ?? {}
     for (const method of route.methods) {
       const lower = method.toLowerCase()
-      const operation: Json = { operationId: `${lower}${route.path.replace(/\W+/g, '_')}`, parameters: [...parameters], responses: { default: { description: 'The route answers with a `Response` whose shape the app does not declare.' } } }
+      const operation: Json = { operationId: `${lower}${route.path.replace(/\W+/g, '_')}`, parameters: [...parameters], responses: { ...(route.input.kind === 'json' ? { 400: { description: 'The input failed validation: `{ ok: false, status: 400, error, fieldErrors? }`.', ...ERROR_REF } } : {}), default: { description: 'The route answers with a `Response` whose shape the app does not declare.' } } }
       if (route.input.kind === 'json' && BODY_METHODS.has(method)) {
         const name = `${lower}${route.path.replace(/\W+/g, '_')}Input`
         components[name] = hoist(name, route.input.schema as Json, components)
@@ -123,8 +136,8 @@ export function openApiDocument(surface: AppSurface, options: OpenApiOptions = {
       else if (route.input.kind === 'json' && (method === 'GET' || method === 'HEAD')) {
         ;(operation.parameters as Json[]).push(...queryParameters(route.input.schema as Json))
       }
-      else if (hasUnsupported(route.input)) {
-        operation.description = NO_INPUT_NOTE
+      else if (route.input.kind === 'unsupported') {
+        operation.description = noInputNote(route.input)
       }
       item[lower] = operation
     }
@@ -139,16 +152,24 @@ export function openApiDocument(surface: AppSurface, options: OpenApiOptions = {
   }
 }
 
+const FIX = 'Use a schema library that has one (Zod 4, Valibot with its JSON Schema package, ArkType).'
+
+function whyUndescribed(input: SurfaceInput & { kind: 'unsupported' }): string {
+  return input.reason === undefined
+    ? `its "${input.vendor}" schema has no JSON Schema output. ${FIX}`
+    : `its "${input.vendor}" schema failed converting to JSON Schema (${input.reason}). Change what the message names, such as a type JSON has no form for.`
+}
+
 /** What the document leaves out because the schema's library gives no JSON Schema, one line each with its fix. */
-export function undescribed(surface: AppSurface, prefix?: string): string[] {
+export function undescribed(surface: AppSurface, options: OpenApiOptions = {}): string[] {
   const lines: string[] = []
   for (const act of surface.actions) {
-    if (act.input.kind === 'unsupported' && underPrefix(act.url, prefix))
-      lines.push(`${NAME} lists action "${act.name}" without its input: its "${act.input.vendor}" schema has no JSON Schema output. Use a schema library that has one (Zod 4, Valibot with its JSON Schema package, ArkType).`)
+    if (act.input.kind === 'unsupported' && listedAction(act, options))
+      lines.push(`${NAME} lists action "${act.name}" without its input: ${whyUndescribed(act.input)}`)
   }
   for (const route of surface.routes) {
-    if (route.input.kind === 'unsupported' && underPrefix(route.path, prefix))
-      lines.push(`${NAME} lists route ${route.path} without its input: its "${route.input.vendor}" schema has no JSON Schema output. Use a schema library that has one (Zod 4, Valibot with its JSON Schema package, ArkType).`)
+    if (route.input.kind === 'unsupported' && listedRoute(route, options))
+      lines.push(`${NAME} lists route ${route.path} without its input: ${whyUndescribed(route.input)}`)
   }
   return lines
 }
@@ -160,11 +181,18 @@ export function openapi(options: OpenApiOptions = {}): PrunellePlugin {
   return definePlugin({
     name: NAME,
     server(api) {
-      if (options.devOnly === true && !api.dev)
+      if (!api.dev && options.production !== true)
         return
-      for (const line of undescribed(api.surface(), options.prefix))
+      for (const line of undescribed(api.surface(), options))
         console.warn(`prunelle: ${line}`)
-      api.route('GET', path, () => Response.json(openApiDocument(api.surface(), options, api.site)))
+      // A production server's actions and routes never change, so the document is built once; `prunelle dev` rebuilds it as modules change.
+      let built: Response | undefined
+      api.route('GET', path, () => {
+        if (api.dev)
+          return Response.json(openApiDocument(api.surface(), options, api.site))
+        built ??= Response.json(openApiDocument(api.surface(), options, api.site))
+        return built.clone()
+      })
     },
   })
 }
