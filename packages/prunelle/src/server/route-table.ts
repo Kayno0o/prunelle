@@ -23,7 +23,8 @@ import type { StreamTracker } from './stream'
 import { runWithAppContext } from '../plugins/index'
 import { createRenderContext, runWithRenderContext } from '../ssr/context'
 import { raw, renderDocument, ssrChild, ssrIsland } from '../ssr/index'
-import { ACTION_ERROR_COOKIE, hydrateActionErrorFlash } from './action'
+import { ACTION_ERROR_COOKIE, getActionError, hydrateActionErrorFlash } from './action'
+import { markFlashedFields } from './field-errors'
 import { compressedHtmlResponse, compressedHtmlStream, markCompressionHandled, mergeVaryValue } from './compress'
 import { addedInlineStyleHashes, headTagStyleHashes, mergeStyleHashes, resolveRenderedIslands, revivePreload } from './document'
 import { endTimer, startTimer } from './health'
@@ -198,9 +199,11 @@ async function renderPageDocument(
   const { entry, doc } = route
   const renderStart = startTimer(timing)
   const rctx = createRenderContext(undefined, undefined, privateTracker !== undefined ? privateTracker.consent : ctx.consent, error => deps.notifyError(error, ctx.request, 'route', ctx.requestId))
-  const body = await runWithRenderContext(rctx, () => renderRouteBody(route, data, pageProps, privateTracker?.ctx ?? ctx))
-  if (hasFlash)
+  let body = await runWithRenderContext(rctx, () => renderRouteBody(route, data, pageProps, privateTracker?.ctx ?? ctx))
+  if (hasFlash) {
     ctx.cookies.delete(ACTION_ERROR_COOKIE)
+    body = await markFlashedFields(body, getActionError(ctx.locals))
+  }
   // A route's `export const lang` names the language it is written in, so a plugin head hook such as i18n's cannot replace it.
   const pageLang = typeof route.mod.lang === 'string' ? route.mod.lang : undefined
   const resolvedHead = await deps.resolveDocumentHead(rctx, doc.headTags as readonly string[] | undefined, ctx.url, ctx.request, ctx)

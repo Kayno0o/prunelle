@@ -13,7 +13,7 @@
   },
   "functionComplexity": {
     "packages/plugin-mcp/src/schema.ts::compactSchemaNode": 63,
-    "packages/prunelle/src/build/bundle.ts::buildClient": 53,
+    "packages/prunelle/src/build/bundle.ts::buildClient": 50,
     "packages/prunelle/src/compiler/ssr-helpers.ts::emitSsrElementAttrs": 71,
     "packages/prunelle/src/dom/loop.ts::loop.effect().untrack()": 42,
     "packages/prunelle/src/server/index.ts::createServerFromEmbedded.handleInternal": 48

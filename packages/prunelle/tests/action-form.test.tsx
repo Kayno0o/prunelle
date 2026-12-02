@@ -1,4 +1,4 @@
-import type { ActionResult } from 'prunelle/server'
+import type { ActionResult, ServerAction } from 'prunelle/server'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { afterAll, describe, expect, it } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { effect, root, signal, store, useAction } from 'prunelle'
 import { actionStub } from '../src/dom/action'
+import { markFlashedFields } from '../src/server/field-errors'
+import { testBrowser } from '../src/test/browser'
 import { testApp } from '../src/test/index'
 
 const tempDirs: string[] = []
@@ -63,7 +65,7 @@ describe('useAction progressive form controller (#3555)', () => {
 
     // 2. Success clears errors, resets HTMLFormElement, and calls typed onSuccess
     let formResetCalls = 0
-    const fakeForm = { reset() { formResetCalls++ } } as unknown as HTMLFormElement
+    const fakeForm = { reset() { formResetCalls++ }, querySelector: () => null } as unknown as HTMLFormElement
     const p2 = form.submit({ title: 'Hello' }, fakeForm)
     expect(form.pending.value).toBe(true)
     expect(form.error.value).toBe('')
@@ -544,5 +546,130 @@ describe('useAction optimistic changes (#346)', () => {
     })
     await expect(form.submit('milk')).rejects.toThrow('prunelle: useAction\'s `optimistic` returned a promise')
     expect([notes.value, form.pending.value]).toEqual([[], false])
+  })
+})
+
+describe('a field error is tied to its field (#337)', () => {
+  const flash = (fieldErrors: Record<string, string>) => ({ action: '/_pru/action/save-1', error: 'Validation failed', fieldErrors })
+  const mark = (html: string, fieldErrors: Record<string, string>) => markFlashedFields(html, flash(fieldErrors))
+
+  it('marks the field and points it at the element showing its message, after a zero-JS submit', async () => {
+    expect(await mark('<form action="/_pru/action/save-1" method="post"><input name="title"><p role="alert">Title is required</p></form>', { title: 'Title is required' }))
+      .toBe('<form action="/_pru/action/save-1" method="post"><input name="title" data-pru-err="" aria-invalid="true" aria-describedby="pru-err-title"><p role="alert" id="pru-err-title">Title is required</p></form>')
+  })
+
+  it('keeps the message\'s id and the field\'s own aria-describedby, and leaves a field the app marked alone', async () => {
+    const html = '<form action="/_pru/action/save-1"><input name="title" aria-describedby="title-hint"><small id="title-hint">Short</small><span id="title-msg">Too long</span><select name="tag" aria-invalid="false"></select><p>Pick a tag</p></form>'
+    expect(await mark(html, { title: 'Too long', tag: 'Pick a tag' }))
+      .toBe('<form action="/_pru/action/save-1"><input name="title" aria-describedby="title-hint title-msg" data-pru-err="title-hint" aria-invalid="true"><small id="title-hint">Short</small><span id="title-msg">Too long</span><select name="tag" aria-invalid="false"></select><p>Pick a tag</p></form>')
+  })
+
+  it('gives fields sharing a message the one after each, else the one before', async () => {
+    const html = '<form action="/_pru/action/save-1"><p>Too long</p><input name="a"><em>Required</em><input name="b"><em>Required</em><textarea name="c"></textarea></form>'
+    expect(await mark(html, { a: 'Required', b: 'Required', c: 'Too long' }))
+      .toBe('<form action="/_pru/action/save-1"><p id="pru-err-c">Too long</p><input name="a" data-pru-err="" aria-invalid="true" aria-describedby="pru-err-a"><em id="pru-err-a">Required</em><input name="b" data-pru-err="" aria-invalid="true" aria-describedby="pru-err-b"><em id="pru-err-b">Required</em><textarea name="c" data-pru-err="" aria-invalid="true" aria-describedby="pru-err-c"></textarea></form>')
+  })
+
+  it('matches a message the page escaped, and marks a field whose message it does not show', async () => {
+    expect(await mark('<form action="/_pru/action/save-1"><input name="q"><b>\n  Can&#x27;t be &lt;empty&gt; </b><input name="r"></form>', { q: 'Can\'t be <empty>', r: 'Too short' }))
+      .toBe('<form action="/_pru/action/save-1"><input name="q" data-pru-err="" aria-invalid="true" aria-describedby="pru-err-q"><b id="pru-err-q">\n  Can&#x27;t be &lt;empty&gt; </b><input name="r" data-pru-err="" aria-invalid="true"></form>')
+  })
+
+  it('leaves the forms of other actions and the rest of the page alone', async () => {
+    const html = '<p>Required</p><input name="a"><form action="/_pru/action/other-2"><input name="a"><p>Required</p></form><form action="/_pru/action/save-1"><fieldset name="a"></fieldset><p>Required</p></form><input name="a"><p>Required</p>'
+    expect(await mark(html, { a: 'Required' })).toBe(html)
+  })
+
+  it('marks the re-rendered page of a failed zero-JS submit, once', async () => {
+    const dir = makeTemp('prunelle-field-aria-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'src/actions.ts'), `
+      import { action } from 'prunelle/server'
+      const schema = { '~standard': { version: 1 as const, vendor: 'test', validate(raw: unknown) {
+        const title = String((raw as Record<string, unknown>).title ?? '')
+        return title ? { value: { title } } : { issues: [{ message: 'Title is required', path: ['title'] }] }
+      } } }
+      export const save = action(schema, async () => 'saved')
+    `)
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `
+      import { getActionError } from 'prunelle/server'
+      import { save } from '../actions'
+      export default function Page({ locals }: { locals: App.Locals }) {
+        const err = getActionError(locals)
+        return <form action={save} method="post"><label>Title <input name="title" /></label>{err?.fieldErrors?.title && <p role="alert">{err.fieldErrors.title}</p>}<button>Save</button></form>
+      }
+    `)
+    const app = await testApp({ root: dir })
+    const { save } = await app.import('src/actions.ts') as { save: ServerAction<never, unknown> }
+    expect((await app.submit(save, { title: '' }, { accept: 'text/html', referer: 'http://localhost/' })).status).toBe(303)
+    const page = await (await app.get('/')).text()
+    expect(page).toContain('<input name="title" data-pru-err="" aria-invalid="true" aria-describedby="pru-err-title"')
+    expect(page).toContain('<p role="alert" id="pru-err-title">Title is required</p>')
+    expect(await (await app.get('/')).text()).not.toContain('aria-invalid')
+  })
+
+  it('marks an island form\'s fields in Chromium, under the default CSP, with the marks fetched only on failure', async () => {
+    const dir = makeTemp('prunelle-field-aria-browser-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    mkdirSync(join(dir, 'src/components'), { recursive: true })
+    writeFileSync(join(dir, 'src/actions.ts'), `
+      import { action } from 'prunelle/server'
+      const schema = { '~standard': { version: 1 as const, vendor: 'test', validate(raw: unknown) {
+        const title = String((raw as Record<string, unknown>).title ?? '')
+        return title ? { value: { title } } : { issues: [{ message: 'Title is required', path: ['title'] }] }
+      } } }
+      export const save = action(schema, async () => 'saved')
+    `)
+    writeFileSync(join(dir, 'src/components/NoteForm.tsx'), `
+      import { useAction } from 'prunelle'
+      import { save } from '../actions'
+      export function NoteForm() {
+        const form = useAction(save)
+        return <form action={save} method="post" onSubmit={form.onSubmit}><input id="title" name="title" />{form.fieldErrors.value.title && <p id="msg">{form.fieldErrors.value.title}</p>}<button id="send">Save</button><output id="done">{form.data.value ?? ''}</output></form>
+      }
+    `)
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `import { NoteForm } from '../components/NoteForm'\nexport default function Page() { return <main><NoteForm /></main> }`)
+    const browser = await testBrowser({ root: dir })
+    try {
+      const page = await browser.open('/')
+      const scripts = () => page.evaluate(() => performance.getEntriesByType('resource').filter(r => r.name.includes('field-marks')).length)
+      expect(await scripts()).toBe(0)
+      await page.click('#send')
+      await page.waitFor('#title[aria-invalid="true"]')
+      expect(await page.evaluate(() => document.getElementById('title')!.getAttribute('aria-describedby'))).toBe('msg')
+      expect(await scripts()).toBe(1)
+      await page.fill('#title', 'Milk')
+      await page.click('#send')
+      await page.waitFor(() => document.getElementById('done')?.textContent === 'saved')
+      expect(await page.evaluate(() => ['aria-invalid', 'aria-describedby', 'data-pru-err'].map(a => document.getElementById('title')!.getAttribute(a)))).toEqual([null, null, null])
+      // The failed submit's answer is the only request that failed, and nothing was refused by the CSP.
+      expect(page.errors).toEqual([expect.stringMatching(/^400 .*\/_pru\/action\/save-/)])
+    }
+    finally {
+      await browser.close()
+    }
+  }, 60_000)
+
+  it('marks the fields of an island form after a failed submit and clears them at the next', async () => {
+    GlobalRegistrator.register()
+    try {
+      const results: ActionResult<string>[] = [
+        { ok: false, status: 422, error: 'Validation failed', fieldErrors: { title: 'Required', body: 'Required', tag: 'Pick one', code: 'Too short' } },
+        { ok: true, data: 'saved' },
+      ]
+      const save = Object.assign(async () => results.shift()!, { url: '/_pru/action/save-1', toString: () => '/_pru/action/save-1' })
+      const formEl = document.createElement('form')
+      formEl.innerHTML = '<input name="title" aria-describedby="hint"><small id="hint">Short</small><span>Required</span><textarea name="body"></textarea><p id="body-msg">Required</p><select name="tag" aria-invalid="false"></select><b>Pick one</b><i>Too short</i><input name="code">'
+      document.body.appendChild(formEl)
+      const form = useAction(save)
+      const submit = () => form.onSubmit({ preventDefault() {}, currentTarget: formEl, submitter: null } as unknown as SubmitEvent & { currentTarget: HTMLFormElement })
+      await submit()
+      expect(formEl.innerHTML).toBe('<input name="title" aria-describedby="hint pru-err-title" data-pru-err="hint" aria-invalid="true"><small id="hint">Short</small><span id="pru-err-title">Required</span><textarea name="body" data-pru-err="" aria-invalid="true" aria-describedby="body-msg"></textarea><p id="body-msg">Required</p><select name="tag" aria-invalid="false"></select><b>Pick one</b><i id="pru-err-code">Too short</i><input name="code" data-pru-err="" aria-invalid="true" aria-describedby="pru-err-code">')
+      await submit()
+      expect(formEl.innerHTML).toBe('<input name="title" aria-describedby="hint"><small id="hint">Short</small><span id="pru-err-title">Required</span><textarea name="body"></textarea><p id="body-msg">Required</p><select name="tag" aria-invalid="false"></select><b>Pick one</b><i id="pru-err-code">Too short</i><input name="code">')
+    }
+    finally {
+      await GlobalRegistrator.unregister()
+    }
   })
 })

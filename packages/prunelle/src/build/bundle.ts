@@ -3,6 +3,7 @@
 import type { BunPlugin, PluginBuilder } from 'bun'
 import type { IslandBinding } from '../compiler/index'
 import type { BuildPluginTarget, PrunellePlugin } from '../plugins/index'
+import type { Asides } from './asides'
 import type { ClientTransforms } from './client-plugin'
 import type { BuildCache, ModuleGraph } from './graph'
 import type { ActionsByFile, IslandPlan } from './islands'
@@ -11,7 +12,8 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { compileSsr } from '../compiler/index'
 import { readsPrivateEnv } from '../compiler/server-only'
 import { clientPlugin, PRUNELLE_SPECIFIER_FILTER, localIslandExports, TS_FILTER } from './client-plugin'
-import { formatBunBuildLogs, isInNodeModules, isTsFile, relPosix } from './files'
+import { buildAsides } from './asides'
+import { isInNodeModules, isTsFile, relPosix, runBunBuild } from './files'
 import { isInside } from './is-inside'
 import { stampFiles, stampsMatch } from './graph'
 import { entryStaticImports, hydrateStrategies, writeClientEntries } from './client-entries'
@@ -131,23 +133,6 @@ function pluginTransforms(plugins: PrunellePlugin[]): ClientTransforms {
   return transforms
 }
 
-/** Runs Bun.build, failing first with what `ownFailure` throws (a leak, a plugin hook), then with Bun's own logs. */
-async function runBunBuild(side: 'client' | 'server', root: string, ownFailure: () => void, config: Parameters<typeof Bun.build>[0]): Promise<Awaited<ReturnType<typeof Bun.build>>> {
-  let result: Awaited<ReturnType<typeof Bun.build>>
-  try {
-    result = await Bun.build(config)
-  }
-  catch (err) {
-    ownFailure()
-    if (err instanceof AggregateError && err.errors.length > 0)
-      throw new Error(`prunelle build (${side}) failed:\n${formatBunBuildLogs(err.errors, root)}`)
-    throw err
-  }
-  ownFailure()
-  if (!result.success)
-    throw new Error(`prunelle build (${side}) failed:\n${formatBunBuildLogs(result.logs, root)}`)
-  return result
-}
 
 /** CSS files imported outside islands (plus the plugins' own), built as standalone stylesheets. */
 export function standaloneCssFiles(graph: ModuleGraph, pluginCss: string[], islandCss: Set<string>): string[] {
@@ -180,19 +165,6 @@ export interface ClientBuild {
   metafile: Bun.BuildOutput['metafile']
 }
 
-/** Builds the prop revivers on their own, so the loader names the file through `PRUNELLE_REVIVE` and imports it only for the props that need it. */
-async function buildReviver(env: BundleEnv): Promise<{ url: string, file: string }> {
-  const built = await runBunBuild('client', env.root, () => {}, {
-    entrypoints: [join(PRUNELLE_SRC_ROOT, 'dom/revive.ts')],
-    outdir: env.clientDir,
-    target: 'browser',
-    format: 'esm',
-    minify: env.minify,
-    naming: '[name]-[hash].[ext]',
-  })
-  const file = relPosix(env.clientDir, built.outputs[0]!.path)
-  return { url: `${env.assetPrefix}/${file}`, file }
-}
 
 function publicEnvDefines(): Record<string, string> {
   const defines: Record<string, string> = {}
@@ -301,7 +273,7 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[]): Prom
   const clientLeaks = new Set<string>()
   const inlinedEnvKey = (key: string): boolean => key === 'NODE_ENV' || `process.env.${key}` in envDefines
   const plugin = clientPlugin({ root, isDev: env.isDev, graph, cache, actionsByFile, transforms, leaks: clientLeaks, localExports: localIslandExports(islands.targets.values()), clientKeep: islands.clientKeep })
-  const reviver = islands.targets.size > 0 ? await buildReviver(env) : undefined
+  const asides = await buildAsides(env, islands.targets.size > 0)
 
   const clientResult = await runBunBuild('client', env.root, () => {
     if (clientLeaks.size > 0)
@@ -317,9 +289,9 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[]): Prom
     minify: env.minify,
     metafile: true,
     naming: '[name]-[hash].[ext]',
-    external: reviver === undefined ? [] : [reviver.url],
+    external: asides.external,
     define: {
-      ...(reviver === undefined ? {} : { PRUNELLE_REVIVE: JSON.stringify(reviver.url) }),
+      ...asides.define,
       PRUNELLE_VISIBLE: String(strategies.visible),
       PRUNELLE_IDLE: String(strategies.idle),
       PRUNELLE_INTERACTION: String(strategies.interaction),
@@ -392,15 +364,15 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[]): Prom
       result.islandCssUrl.set(entryKey, `${assetPrefix}/${cssBundle.replace(LEADING_DOT_SLASH_RE, '')}`)
   }
 
-  recordClientFiles(result, clientResult.outputs, env, reviver)
+  recordClientFiles(result, clientResult.outputs, env, asides)
 
   if (cache !== undefined)
     rememberClientBuild(cache, result, { signature: clientSignature, clientDir, inputFiles: [...standaloneCss, ...pluginClientEntries, ...regionClientEntries], entriesDir, actionsByFile, graph, resolveMetaPath })
   return result
 }
 
-/** The emitted files, the stylesheets, each entry's static imports and the revivers, into the client build's result. */
-function recordClientFiles(result: ClientBuild, outputs: readonly Bun.BuildArtifact[], env: BundleEnv, reviver: { url: string, file: string } | undefined): void {
+/** The emitted files, the stylesheets, each entry's static imports and the modules built aside, into the client build's result. */
+function recordClientFiles(result: ClientBuild, outputs: readonly Bun.BuildArtifact[], env: BundleEnv, asides: Asides): void {
   for (const output of outputs) {
     const relFile = relPosix(env.clientDir, output.path)
     result.assetFiles.push(relFile)
@@ -408,10 +380,8 @@ function recordClientFiles(result: ClientBuild, outputs: readonly Bun.BuildArtif
       result.styleUrls.push(`${env.assetPrefix}/${relFile}`)
   }
   result.chunkImports = entryStaticImports(result.metafile, env.assetPrefix)
-  if (reviver !== undefined) {
-    result.reviveScript = reviver.url
-    result.assetFiles.push(reviver.file)
-  }
+  result.reviveScript = asides.reviveScript
+  result.assetFiles.push(...asides.files)
 }
 
 /** Keeps what a client build produced, so the next build with the same signature and unchanged inputs reuses its files. */

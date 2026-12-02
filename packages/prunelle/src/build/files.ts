@@ -169,3 +169,21 @@ export function isHiddenPublicPath(rel: string): boolean {
   const segments = rel.split(/[\\/]/).filter(s => s !== '')
   return segments.some((s, i) => s.startsWith('.') && !(i === 0 && s === '.well-known'))
 }
+
+/** Runs Bun.build, failing first with what `ownFailure` throws (a leak, a plugin hook), then with Bun's own logs. */
+export async function runBunBuild(side: 'client' | 'server', root: string, ownFailure: () => void, config: Parameters<typeof Bun.build>[0]): Promise<Awaited<ReturnType<typeof Bun.build>>> {
+  let result: Awaited<ReturnType<typeof Bun.build>>
+  try {
+    result = await Bun.build(config)
+  }
+  catch (err) {
+    ownFailure()
+    if (err instanceof AggregateError && err.errors.length > 0)
+      throw new Error(`prunelle build (${side}) failed:\n${formatBunBuildLogs(err.errors, root)}`)
+    throw err
+  }
+  ownFailure()
+  if (!result.success)
+    throw new Error(`prunelle build (${side}) failed:\n${formatBunBuildLogs(result.logs, root)}`)
+  return result
+}

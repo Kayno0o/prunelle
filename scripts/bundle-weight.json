@@ -72,9 +72,9 @@
     "/table": 8761
   },
   "examples/noticeboard": {
-    "/": 17606,
-    "/login": 11480,
-    "/notices/:id": 11480
+    "/": 17684,
+    "/login": 11479,
+    "/notices/:id": 11479
   },
   "examples/showcase": {
     "/account": 11237,

@@ -76,6 +76,12 @@ function settle(change: Change, ok: boolean): void {
     changes.shift()
 }
 
+declare const PRUNELLE_FIELD_MARKS: string | undefined
+
+// The fields of a failed submit tied to their messages, and undone at the next submit, by a module fetched only then: the client build names its file through `PRUNELLE_FIELD_MARKS`.
+const markFields = (form: HTMLFormElement, errors?: Record<string, string>): Promise<void> =>
+  (typeof PRUNELLE_FIELD_MARKS === 'undefined' ? import('./field-marks') : import(PRUNELLE_FIELD_MARKS) as Promise<typeof import('./field-marks')>).then(m => m.markFields(form, errors))
+
 /** Reactive progressive-enhancement form controller for a Prunelle server `action()`. */
 export function useAction<Input, Output>(
   action: ClientAction<Input, Output> | ServerAction<Input, Output>,
@@ -102,6 +108,8 @@ export function useAction<Input, Output>(
       changes.push(change)
     }
     set(true)
+    if (formEl?.querySelector('[data-pru-err]'))
+      await markFields(formEl)
     let res: ActionResult<Output>
     try {
       res = await (action as ClientAction<Input, Output>)(input)
@@ -113,6 +121,8 @@ export function useAction<Input, Output>(
       settle(change, res.ok)
     if (!res.ok) {
       set(false, res.error, res.fieldErrors)
+      if (formEl && res.fieldErrors)
+        await markFields(formEl, res.fieldErrors)
       options.onError?.(res)
       return res
     }
