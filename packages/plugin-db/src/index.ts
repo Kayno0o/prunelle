@@ -1,15 +1,15 @@
 // @prunellejs/db: SQL through Bun.SQL on SQLite or Postgres, plain `.sql` migrations, and the personal columns `db/schema.ts` marks exported, erased and purged.
 
-import type { SQL } from 'bun'
+import type { BunPlugin, SQL } from 'bun'
 import type { PrunellePlugin } from 'prunelle/config'
 import type { SharedStore } from 'prunelle/server'
 import type { Connection } from './migrations'
 import type { Schema } from './schema'
 import { mkdirSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { definePlugin, JOBS_SERVICE, USER_DATA_SERVICE } from 'prunelle/config'
 import { parseStoreSpec, SHARED_STORE } from 'prunelle/server'
-import { migrate, migrationStatus } from './migrations'
+import { migrate, migrationStatus, readMigrations } from './migrations'
 import { schemaProcessing, schemaWarnings } from './schema'
 import { assertDeclaredColumns, purgeExpired, userDataService } from './user-data'
 
@@ -31,6 +31,20 @@ export interface Db extends PrunellePlugin {
 }
 
 const DAY_MS = 86_400_000
+const EMBEDDED_FILE = join(import.meta.dir, 'embedded.ts')
+
+// A `--compile` binary runs away from the app's folder, so the server build writes the migrations into the module it reads them from: the binary bundles that build, or this module itself when it stayed external.
+function embedMigrations(root: string, migrations: string): BunPlugin {
+  return {
+    name: '@prunellejs/db:migrations',
+    setup(b) {
+      b.onLoad({ filter: new RegExp(`^${RegExp.escape(EMBEDDED_FILE)}$`) }, () => {
+        const dir = resolve(root, migrations)
+        return { loader: 'ts', contents: `export const embeddedMigrations = ${JSON.stringify({ [relative(root, dir)]: readMigrations(dir, root) })}` }
+      })
+    },
+  }
+}
 const MEMORY = ':memory:'
 
 interface Opened extends Connection {
@@ -119,6 +133,7 @@ export function createDb(options: DbOptions = {}): Db {
     after: ['@prunellejs/jobs'],
     processing: schemaProcessing(schema),
     watchPaths: [migrations],
+    bunPlugins: ({ root, target }) => target === 'client' ? [] : [embedMigrations(root, migrations)],
     commands: { db: runCommand(options, migrations) },
     requires: ctx => (options.url ?? ctx.store) === undefined || options.url === MEMORY
       ? ['the database is in memory and lost on restart: set `store: \'data/app.db\'` in prunelle.config.ts, or `createDb({ url: \'data/app.db\' })`.']

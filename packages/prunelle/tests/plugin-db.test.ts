@@ -3,7 +3,7 @@
 import type { SQL } from 'bun'
 import type { Connection } from '../../plugin-db/src/migrations'
 import { afterAll, afterEach, describe, expect, it, spyOn } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createAuth, memoryAuthStore } from '../../plugin-auth/src/index'
@@ -12,8 +12,11 @@ import { migrate, migrationStatus } from '../../plugin-db/src/migrations'
 import { schemaProcessing, schemaWarnings } from '../../plugin-db/src/schema'
 import { purgeExpired } from '../../plugin-db/src/user-data'
 import { createJobs } from '../../plugin-jobs/src/index'
+import { build } from '../src/build/index'
 import { draftPrivacyNotice } from '../src/rgpd/draft'
 import { testApp } from '../src/test/index'
+import { createServer } from '../src/server/index'
+import { linkWorkspacePackages } from './link-workspace'
 
 // Set to a disposable Postgres (`postgres://postgres:test@localhost:55439/postgres`) to run the same cases on it.
 const postgresUrl = process.env.PRUNELLE_TEST_POSTGRES_URL ?? ''
@@ -148,7 +151,7 @@ it('waits on SQLite for a process applying a migration, then finds it applied', 
   writeFileSync(join(root, 'hold.ts'), [
     `import { readMigrations } from ${JSON.stringify(join(import.meta.dir, '../../plugin-db/src/migrations'))}`,
     `const sql = new Bun.SQL({ adapter: 'sqlite', filename: ${JSON.stringify(file)} })`,
-    `const [first] = readMigrations(${JSON.stringify(join(root, 'db/migrations'))})`,
+    `const [first] = readMigrations(${JSON.stringify(join(root, 'db/migrations'))}, ${JSON.stringify(root)})`,
     'await sql.begin(\'immediate\', async (tx) => {',
     '  await tx.unsafe(first!.text)',
     '  await tx`insert into prunelle_migrations (name, checksum, applied_at) values (${first!.name}, ${first!.checksum}, 0)`',
@@ -270,6 +273,59 @@ describe('createDb in the app', () => {
     expect(await createDb({ url: 'data/app.db' }).requires!({ root: '/app', site: undefined, consentCategories: [] })).toEqual([])
     expect(await createDb({ url: ':memory:' }).requires!({ root: '/app', site: undefined, consentCategories: [], store: 'data/app.db' })).toHaveLength(1)
   })
+})
+
+describe('a compiled binary (#370)', () => {
+  /** An app on NOTES whose prunelle.config.ts registers the db plugin on `sql/migrations`. */
+  function configuredApp(): string {
+    const root = appWith(NOTES)
+    linkWorkspacePackages(root)
+    renameSync(join(root, 'db'), join(root, 'sql'))
+    writeFileSync(join(root, 'prunelle.config.ts'), `import { createDb } from '@prunellejs/db'\nimport { defineConfig } from 'prunelle/config'\nexport default defineConfig({ lang: 'en', compliance: { legalNotice: false }, store: 'data/app.db', plugins: [createDb({ migrations: 'sql/migrations' })] })\n`)
+    return root
+  }
+
+  it('reads the folder on disk when it is there, so a migration added after the build applies at the next start', async () => {
+    const root = configuredApp()
+    await build({ root })
+    writeFileSync(join(root, 'sql/migrations/003_tags.sql'), 'create table tags (name text primary key);')
+    const server = await createServer({ root })
+    try {
+      const store = new Bun.SQL({ adapter: 'sqlite', filename: join(root, 'data/app.db') })
+      opened.push(store)
+      expect([...await store`select name from prunelle_migrations order by name`]).toEqual([{ name: '001_notes.sql' }, { name: '002_drafts.sql' }, { name: '003_tags.sql' }])
+    }
+    finally {
+      await server.dispose?.()
+    }
+  })
+
+  it('applies the migrations it carries, started from a folder holding none', async () => {
+    const root = configuredApp()
+    const elsewhere = mkdtempSync(join(tmpdir(), 'prunelle-db-bin-'))
+    dirs.push(elsewhere)
+    await build({ root, compile: join(elsewhere, 'server') })
+    rmSync(join(root, 'sql'), { recursive: true })
+
+    const proc = Bun.spawn([join(elsewhere, 'server')], { cwd: elsewhere, env: { ...process.env, PORT: '0' }, stdout: 'pipe', stderr: 'pipe' })
+    try {
+      let out = ''
+      for await (const chunk of proc.stdout.pipeThrough(new TextDecoderStream())) {
+        out += chunk
+        if (out.includes('listening on'))
+          break
+      }
+      if (!out.includes('listening on'))
+        throw new Error(`the binary exited: ${await new Response(proc.stderr).text()}`)
+      const store = new Bun.SQL({ adapter: 'sqlite', filename: join(elsewhere, 'data/app.db') })
+      opened.push(store)
+      expect([...await store`select name from prunelle_migrations order by name`]).toEqual([{ name: '001_notes.sql' }, { name: '002_drafts.sql' }])
+    }
+    finally {
+      proc.kill()
+      await proc.exited
+    }
+  }, 60_000)
 })
 
 describe('the db schema', () => {

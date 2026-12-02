@@ -11,7 +11,7 @@
 `createDb()` returns one object that is both the `PrunellePlugin` (register it in `prunelle.config.ts`) and the handle routes, actions and `load()` query through `db.sql`:
 
 - `url`: a SQLite file (`'data/app.db'`, resolved against the app root, its folder created), a `postgres://` URL, or `':memory:'`. Default: the `store` of `prunelle.config.ts` (the same connection), else an in-memory SQLite database. A production start refuses an in-memory database.
-- `migrations`: the folder of `.sql` files, resolved against the app root (default `'db/migrations'`); `prunelle dev` reloads the app when one is added or edited.
+- `migrations`: the folder of `.sql` files, resolved against the app root (default `'db/migrations'`); `prunelle dev` reloads the app when one is added or edited, and a `--compile` binary carries them, so it migrates without the folder.
 - `schema`: what `defineSchema()` returns (below).
 - On SQLite the connection sets `busy_timeout = 5000`, `foreign_keys = on`, and WAL on a file of its own.
 

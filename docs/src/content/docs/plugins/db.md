@@ -65,7 +65,7 @@ create table notes (
 create index notes_user on notes (user_id);
 ```
 
-The server applies the pending files at start, in name order, each in a transaction of its own, and records them in `prunelle_migrations`. A file that fails leaves nothing of it applied and stops the ones after it. Two processes starting at once apply each file once. A file edited after it was applied stops the start, naming it: write the change as a new file instead.
+The server applies the pending files at start, in name order, each in a transaction of its own, and records them in `prunelle_migrations`. A file that fails leaves nothing of it applied and stops the ones after it. Two processes starting at once apply each file once. A file edited after it was applied stops the start, naming it: write the change as a new file instead. A `--compile` binary carries the migrations the build saw and applies them wherever it starts; any other start reads the folder.
 
 To apply them ahead of a deploy, or to see where a database stands:
 

@@ -3,6 +3,7 @@
 import type { SQL } from 'bun'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
+import { embeddedMigrations } from './embedded'
 
 export interface Connection {
   readonly sql: SQL
@@ -22,9 +23,10 @@ export interface MigrationStatus {
 
 const TABLE = 'create table if not exists prunelle_migrations (name text primary key, checksum text not null, applied_at bigint not null)'
 
-export function readMigrations(dir: string): Migration[] {
+/** The folder's migrations, or the ones a `--compile` binary carries for it when the folder is not beside the binary. */
+export function readMigrations(dir: string, root: string): readonly Migration[] {
   if (!existsSync(dir))
-    return []
+    return embeddedMigrations[relative(root, dir)] ?? []
   return readdirSync(dir).filter(name => name.endsWith('.sql')).sort().map((name) => {
     // A checkout that turns line endings into CRLF does not count as an edit.
     const text = readFileSync(join(dir, name), 'utf8').replaceAll('\r\n', '\n')
@@ -59,7 +61,7 @@ export async function migrationStatus({ sql, kind }: Connection, dir: string, ro
   else {
     await sql.unsafe(TABLE)
   }
-  const migrations = readMigrations(dir)
+  const migrations = readMigrations(dir, root)
   const applied = await appliedChecksums(sql)
   return { applied: migrations.filter(m => applied.has(m.name)).map(m => m.name), pending: pendingOf(migrations, applied, dir, root) }
 }
