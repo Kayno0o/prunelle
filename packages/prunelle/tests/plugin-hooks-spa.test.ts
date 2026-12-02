@@ -333,10 +333,49 @@ describe('build output confinement and dotfiles in public/', () => {
     expect(await warningsFor(undefined)).toEqual([])
     expect(await warningsFor('{ csp: { "img-src": ["https://cdn.example"] }, frameOptions: "DENY" }')).toEqual([])
     expect(await warningsFor('false')).toEqual(['security/headers-off'])
+    expect(await warningsFor('{ trustedTypes: false }')).toEqual(['security/trusted-types-off'])
     expect(await warningsFor('{ csp: false }')).toEqual(['security/csp-off'])
     expect(await warningsFor('{ csp: "default-src \'self\'; script-src \'self\' \'unsafe-inline\'; style-src-attr \'unsafe-inline\'" }')).toEqual(['security/unsafe-inline'])
     expect(await warningsFor('{ csp: "default-src \'self\'; style-src-attr \'unsafe-inline\'" }')).toEqual([])
     expect(await warningsFor(undefined, { 'src/routes/hook.ts': 'export const csrf = false\nexport function POST() { return new Response("ok") }\n' })).toEqual(['security/csrf-off'])
+  })
+
+  it('prunelle check warns at each line of app code writing an HTML string, which the default CSP\'s Trusted Types refuse (#352)', async () => {
+    const files = {
+      'src/components/Board.tsx': [
+        'export function Board(props: { html: string }) {',
+        '  const el = document.createElement(\'div\')',
+        '  el.innerHTML = props.html',
+        '  el.outerHTML = props.html',
+        '  el.insertAdjacentHTML(\'beforeend\', props.html)',
+        '  new DOMParser().parseFromString(props.html, \'text/html\')',
+        '  document.write(props.html)',
+        '  document.createElement(\'iframe\').srcdoc = props.html',
+        '  el.textContent = el.innerHTML',
+        '  new WritableStream().getWriter().write(props.html)',
+        '  const log = { write: (s: string) => s }',
+        '  log.write(props.html)',
+        '  // prunelle-ignore security/html-sink the string comes from our own sanitizer',
+        '  el.innerHTML = props.html',
+        '  return <div innerHTML={props.html} />',
+        '}',
+        '',
+      ].join('\n'),
+    }
+    const lines = async (config?: string) => {
+      const dir = appWith('prunelle-check-html-sink-', { ...files, ...config === undefined ? {} : { 'prunelle.config.ts': config } })
+      return (await checkProject(dir, { skipTypecheck: true })).warnings.filter(w => w.includes('[security/html-sink]')).map(w => w.split(': ')[0])
+    }
+    expect(await lines()).toEqual([
+      'src/components/Board.tsx:3:3',
+      'src/components/Board.tsx:4:3',
+      'src/components/Board.tsx:5:3',
+      'src/components/Board.tsx:6:3',
+      'src/components/Board.tsx:7:3',
+      'src/components/Board.tsx:8:3',
+    ])
+    expect(await lines('export default { security: { trustedTypes: false } }')).toEqual([])
+    expect(await lines('export default { security: { csp: "default-src \'self\'" } }')).toEqual([])
   })
 
   it('a prunelle-ignore comment above export const csrf = false silences that route\'s csrf-off warning only', async () => {

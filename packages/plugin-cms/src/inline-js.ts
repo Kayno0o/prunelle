@@ -4,6 +4,7 @@
 
 import { INLINE_DOM_JS } from './inline-dom-js'
 import { INLINE_FORM_JS } from './inline-form-js'
+import { TRUSTED_HTML_JS } from './trusted-js'
 
 export const INLINE_CMS_JS = `(() => {
   const meta = document.querySelector('meta[name="pru-cms-config"]');
@@ -21,6 +22,7 @@ export const INLINE_CMS_JS = `(() => {
   const STORAGE_KEY = 'pru-cms-inline-state';
   const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'TEXTAREA', 'INPUT', 'SELECT', 'OPTION', 'PRU-CMS-OVERLAY']);
 
+${TRUSTED_HTML_JS}
 ${INLINE_FORM_JS}
 ${INLINE_DOM_JS}
 

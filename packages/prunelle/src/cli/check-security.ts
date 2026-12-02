@@ -103,7 +103,7 @@ export function externalRedirectWarnings(files: readonly string[], read: (file: 
 // Fetch directives whose `'unsafe-inline'` lets an injected script or stylesheet run; `style-src-attr` is left out, as the default policy allows `style=""` attributes.
 const INLINE_CODE_DIRECTIVES = new Set(['default-src', 'script-src', 'script-src-elem', 'style-src', 'style-src-elem'])
 
-/** One warning for each way `security` in `prunelle.config.ts` turns a default defence off: all headers, the CSP, or `'unsafe-inline'` in it. */
+/** One warning for each way `security` in `prunelle.config.ts` turns a default defence off: all headers, the CSP, `'unsafe-inline'` in it, or its Trusted Types. */
 export function securityConfigWarnings(security: SecurityHeadersOptions | false | undefined): string[] {
   const at = 'prunelle.config.ts:1:1'
   if (security === false)
@@ -115,9 +115,50 @@ export function securityConfigWarnings(security: SecurityHeadersOptions | false 
     .map(part => part.trim().split(/\s+/))
     .filter(([name, ...tokens]) => INLINE_CODE_DIRECTIVES.has(name!.toLowerCase()) && tokens.some(token => token.toLowerCase() === '\'unsafe-inline\''))
     .map(([name]) => name!.toLowerCase())
-  return loose.length === 0
-    ? []
-    : [formatDiagnostic(at, `[security/unsafe-inline] the CSP allows 'unsafe-inline' in ${loose.join(', ')}, which lets an injected script or style run: remove it, since prunelle hashes its own inline scripts and styles, or add a hash of the inline one you need.`, 'warning')]
+  return [
+    ...loose.length === 0 ? [] : [formatDiagnostic(at, `[security/unsafe-inline] the CSP allows 'unsafe-inline' in ${loose.join(', ')}, which lets an injected script or style run: remove it, since prunelle hashes its own inline scripts and styles, or add a hash of the inline one you need.`, 'warning')],
+    ...security?.trustedTypes === false ? [formatDiagnostic(at, '[security/trusted-types-off] security.trustedTypes is false, so the browser lets any script write an HTML string into the page, an injected one included: drop it, and write HTML with innerHTML={html} on an element, or through a Trusted Types policy of the app listed with `csp: { \'trusted-types\': [\'my-policy\'] }`.', 'warning')] : [],
+  ]
+}
+
+// Members that write an HTML string into the page: the browser refuses each one a plain string under `require-trusted-types-for 'script'`.
+const HTML_SINK_PROPERTIES = new Set(['innerHTML', 'outerHTML', 'srcdoc'])
+const HTML_SINK_METHODS = new Set(['insertAdjacentHTML', 'parseFromString', 'createContextualFragment', 'setHTMLUnsafe'])
+const HTML_SINK_HINT = /HTML|srcdoc|parseFromString|createContextualFragment|document\.write/
+
+function htmlSinkAt(node: Node): number | undefined {
+  if (node.type === 'AssignmentExpression') {
+    const target = unwrapTsExpr(node.left as Node)
+    return target.type === 'MemberExpression' && !target.computed && target.property.type === 'Identifier' && HTML_SINK_PROPERTIES.has(target.property.name) ? target.start : undefined
+  }
+  if (node.type !== 'CallExpression')
+    return undefined
+  const callee = unwrapTsExpr(node.callee)
+  if (callee.type !== 'MemberExpression' || callee.computed || callee.property.type !== 'Identifier')
+    return undefined
+  const name = callee.property.name
+  const onDocument = callee.object.type === 'Identifier' && callee.object.name === 'document' && (name === 'write' || name === 'writeln')
+  return HTML_SINK_METHODS.has(name) || onDocument ? callee.start : undefined
+}
+
+/** One warning per line of app code writing an HTML string into the page while the CSP requires Trusted Types, which make the browser refuse it. */
+export function htmlSinkWarnings(files: readonly string[], read: (file: string) => string, locate: (file: string, offset: number) => string, security: SecurityHeadersOptions | false | undefined, compliance?: ComplianceConfig | undefined): string[] {
+  if (isRuleIgnored('security/html-sink', compliance) || !/require-trusted-types-for/i.test(resolveCspPolicy(security) ?? ''))
+    return []
+  const warnings: string[] = []
+  for (const file of files) {
+    const code = read(file)
+    if (!HTML_SINK_HINT.test(code))
+      continue
+    const ignores = parsePrunelleIgnores(code)
+    const parsed = parseSync(file, code, { lang: file.endsWith('.tsx') || file.endsWith('.jsx') ? 'tsx' : 'ts', sourceType: 'module' })
+    walk(parsed.program, (node) => {
+      const at = htmlSinkAt(node)
+      if (at !== undefined && !isIgnoredAt(ignores, 'security/html-sink', at))
+        warnings.push(formatDiagnostic(locate(file, at), '[security/html-sink] this writes an HTML string into the page, which the browser refuses under the CSP\'s Trusted Types (`require-trusted-types-for \'script\'`): render it with innerHTML={html} on an element, set plain text with textContent, or pass it through a Trusted Types policy of the app listed with `security: { csp: { \'trusted-types\': [\'my-policy\'] } }`.', 'warning'))
+    })
+  }
+  return warnings
 }
 
 const CSRF_OFF_RE = /export\s+const\s+csrf\s*=\s*false\b/g

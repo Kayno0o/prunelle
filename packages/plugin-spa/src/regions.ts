@@ -14,6 +14,7 @@ import type { EntryScroll } from './swap'
 import { announce } from './announcer'
 import { countView, fetchKeyOf, getCachedHtml, getDocId, HTML_ACCEPT, inflightPrefetch, isSameDocRegionState, listenIntent, prefetch, prefetchCache } from './prefetch'
 import { entryScroll, readScrolls, restoreScroll, saveScroll, swapInTransition, trackScroll, writeScrolls } from './swap'
+import { trustedHtml } from './trusted'
 
 const BUSY_DELAY = 150
 const LIVE_DEBOUNCE = 200
@@ -103,17 +104,17 @@ function fromOtherBuild(answer: string | null | undefined): boolean {
 function contentOf(entry: PrefetchEntry, path: string): { content: DocumentFragment, title: string | undefined, build: string | null | undefined } | undefined {
   const template = document.createElement('template')
   if (entry.region === path) {
-    template.innerHTML = entry.html
+    template.innerHTML = trustedHtml(entry.html)
     // The title is HTML text, percent-encoded in the header: a textarea unescapes it.
     const unescape = document.createElement('textarea')
-    unescape.innerHTML = entry.title === null ? '' : decodeURIComponent(entry.title)
+    unescape.innerHTML = trustedHtml(entry.title === null ? '' : decodeURIComponent(entry.title))
     return { content: template.content, title: entry.title === null ? undefined : unescape.value, build: entry.build }
   }
-  const page = new DOMParser().parseFromString(entry.html, 'text/html')
+  const page = new DOMParser().parseFromString(trustedHtml(entry.html), 'text/html')
   const found = page.querySelector(`[data-pru-region="${path.split('/').at(-1)!.replace(/["\\]/g, '\\$&')}"]`)
   if (found === null)
     return undefined
-  template.innerHTML = found.innerHTML
+  template.innerHTML = trustedHtml(found.innerHTML)
   return { content: template.content, title: page.title === '' ? undefined : page.title, build: page.querySelector(BUILD)?.getAttribute('data-pru-build') }
 }
 

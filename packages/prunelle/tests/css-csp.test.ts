@@ -724,3 +724,123 @@ describe('static export carries per-page CSP meta tags (#37)', () => {
     expect(extractMetaCsp(preHtml)).toBeUndefined()
   }, 30_000)
 })
+
+describe('the default CSP turns on Trusted Types (#352)', () => {
+  async function trustedTypesApp(): Promise<string> {
+    const dir = makeTemp('prunelle-trusted-types-')
+    mkdirSync(join(dir, 'node_modules'), { recursive: true })
+    symlinkSync(join(import.meta.dir, '..'), join(dir, 'node_modules/prunelle'))
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    mkdirSync(join(dir, 'src/components'), { recursive: true })
+    writeFileSync(join(dir, 'src/components/Writer.tsx'), `
+      import { signal } from 'prunelle'
+      export function Writer() {
+        const html = signal('<i>server</i>')
+        const shown = signal(false)
+        const direct = signal('')
+        const write = () => {
+          try {
+            document.getElementById('sink')!.innerHTML = '<b>direct</b>'
+            direct.value = 'written'
+          }
+          catch {
+            direct.value = 'refused'
+          }
+        }
+        return (
+          <div>
+            <button id="set" type="button" onClick={() => { html.value = '<b id="bold">bold</b>'; shown.value = true }}>set</button>
+            <div id="target" innerHTML={html.value} />
+            {shown.value && <ul id="list"><li>made in the browser</li></ul>}
+            {shown.value && <svg id="svg" viewBox="0 0 4 4"><circle r="2" /></svg>}
+            <button id="direct" type="button" onClick={write}>direct</button>
+            <p id="sink" />
+            <p id="result">{direct.value}</p>
+          </div>
+        )
+      }
+    `)
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `
+      import { Writer } from '../components/Writer'
+      export default function Home() { return <main><Writer /></main> }
+    `)
+    await build({ root: dir, minify: true, prerender: false })
+    return dir
+  }
+
+  async function visit(dir: string, security?: { trustedTypes: false }) {
+    const app = await createServer({ root: dir, ...security === undefined ? {} : { security } })
+    const server = app.serve(0)
+    const browser = await chromium.launch({ headless: true, executablePath: process.env.BUN_CHROME_PATH || chromium.executablePath() })
+    try {
+      const page = await browser.newPage()
+      const errors: string[] = []
+      page.on('pageerror', err => errors.push(err.message))
+      const res = await page.goto(`http://localhost:${server.port}/`)
+      await page.click('#set')
+      await page.waitForSelector('#svg circle', { state: 'attached' })
+      await page.click('#direct')
+      await page.waitForFunction(() => document.getElementById('result')?.textContent !== '')
+      return {
+        csp: res!.headers()['content-security-policy'] ?? '',
+        page: await page.evaluate(() => ({
+          bold: document.getElementById('bold')?.textContent,
+          list: document.querySelector('#list li')?.textContent,
+          svg: document.querySelector('#svg circle')?.namespaceURI,
+          direct: document.getElementById('result')?.textContent,
+        })),
+        errors,
+      }
+    }
+    finally {
+      await browser.close()
+      server.stop(true)
+      await app.dispose?.()
+    }
+  }
+
+  it('lets prunelle write the HTML an island renders and refuses a string the app writes itself', async () => {
+    const seen = await visit(await trustedTypesApp())
+    expect(seen.csp).toContain('require-trusted-types-for \'script\'')
+    expect(seen.csp).toContain('trusted-types prunelle \'allow-duplicates\'')
+    expect(seen.page).toEqual({ bold: 'bold', list: 'made in the browser', svg: 'http://www.w3.org/2000/svg', direct: 'refused' })
+    expect(seen.errors).toEqual([])
+  }, 60000)
+
+  it('swaps a region of @prunellejs/spa under it', async () => {
+    const root = join(import.meta.dir, '../../../bench-app')
+    await build({ root, minify: true })
+    const app = await createServer({ root })
+    const server = app.serve(0)
+    const browser = await chromium.launch({ headless: true, executablePath: process.env.BUN_CHROME_PATH || chromium.executablePath() })
+    try {
+      const page = await browser.newPage()
+      const errors: string[] = []
+      page.on('pageerror', err => errors.push(err.message))
+      page.on('console', msg => msg.type() === 'error' && errors.push(msg.text()))
+      const res = await page.goto(`http://localhost:${server.port}/regions`)
+      expect(res!.headers()['content-security-policy']).toContain('require-trusted-types-for')
+      expect(await page.locator('.product').count()).toBeGreaterThan(0)
+      await page.fill('input[name="tag"]', 'no-such-tag')
+      await page.waitForFunction(() => document.querySelectorAll('.product').length === 0)
+      expect({ url: new URL(page.url()).search, errors }).toEqual({ url: '?tag=no-such-tag', errors: [] })
+
+      // A proxy that drops the region header gets the whole page, which the client parses to cut the region out.
+      await page.route(url => url.pathname === '/regions', route => route.continue({ headers: Object.fromEntries(Object.entries(route.request().headers()).filter(([name]) => name !== 'x-pru-region')) }))
+      await page.fill('input[name="tag"]', '')
+      await page.waitForFunction(() => document.querySelectorAll('.product').length > 0)
+      expect(errors).toEqual([])
+    }
+    finally {
+      await browser.close()
+      server.stop(true)
+      await app.dispose?.()
+    }
+  }, 60000)
+
+  it('lets the app write strings itself with security.trustedTypes: false', async () => {
+    const seen = await visit(await trustedTypesApp(), { trustedTypes: false })
+    expect(seen.csp).not.toContain('trusted-types')
+    expect(seen.page.direct).toBe('written')
+  }, 60000)
+})

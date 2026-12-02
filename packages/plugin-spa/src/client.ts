@@ -9,6 +9,7 @@ import type { EntryScroll } from './swap'
 import { ANNOUNCER_ID, announce } from './announcer'
 import { countView, fetchKeyOf, getCachedHtml, HTML_ACCEPT, inflightPrefetch, isSameDocRegionState, listenIntent, nextDocId, prefetch, prefetchCache, setDocId } from './prefetch'
 import { entryScroll, readScrolls, restoreScroll, saveScroll, swapInTransition, trackScroll, writeScrolls } from './swap'
+import { trustedHtml } from './trusted'
 
 export { prefetch }
 
@@ -306,7 +307,7 @@ export async function navigate(url: string, push = true, restore?: EntryScroll, 
       return
     }
 
-    const nextDoc = new DOMParser().parseFromString(html, 'text/html')
+    const nextDoc = new DOMParser().parseFromString(trustedHtml(html), 'text/html')
     resolveSuspenseTemplates(nextDoc)
 
     if (hasBlockedInlineStyle(nextDoc, csp)) {

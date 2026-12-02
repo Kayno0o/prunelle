@@ -39,14 +39,11 @@ function safeJsonLiteral(value: unknown): string {
   return JSON.stringify(value).replace(/</g, '\\u003c')
 }
 
-/** Builds the tiny constant inline script injected into `<head>` and hashed into strict CSP `script-src`. */
+/** Builds the tiny constant inline script injected into `<head>` and hashed into strict CSP `script-src`. Under the default CSP's Trusted Types the worker's URL goes through the `prunelle` policy, which returns that one path whatever it is given; a browser without them, or a CSP leaving the policy out, gets the plain string. */
 export function buildSwRegistrationScript(swPath: string, scope?: string): string {
   const pathLit = safeJsonLiteral(swPath)
-  if (scope !== undefined) {
-    const scopeLit = safeJsonLiteral(scope)
-    return `if('serviceWorker'in navigator)addEventListener('load',()=>{navigator.serviceWorker.register(${pathLit},{scope:${scopeLit}})})`
-  }
-  return `if('serviceWorker'in navigator)addEventListener('load',()=>{navigator.serviceWorker.register(${pathLit})})`
+  const options = scope === undefined ? '' : `,{scope:${safeJsonLiteral(scope)}}`
+  return `if('serviceWorker'in navigator)addEventListener('load',()=>{let u=${pathLit};try{u=trustedTypes.createPolicy('prunelle',{createScriptURL:()=>${pathLit}}).createScriptURL(u)}catch{}navigator.serviceWorker.register(u${options})})`
 }
 
 /** Returns the built-in accessible, zero-JS offline fallback HTML document. */

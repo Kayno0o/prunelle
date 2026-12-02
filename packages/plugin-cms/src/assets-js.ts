@@ -1,6 +1,9 @@
 // Progressive enhancement script for full-page @prunellejs/cms admin routes (live Markdown preview + row reordering).
 
+import { TRUSTED_HTML_JS } from './trusted-js'
+
 export const CMS_JS = `(() => {
+${TRUSTED_HTML_JS}
   const editors = document.querySelectorAll('[data-cms-md-editor]');
   for (const editor of editors) {
     const previewUrl = editor.getAttribute('data-preview-url');
@@ -25,7 +28,7 @@ export const CMS_JS = `(() => {
         });
         if (!res.ok || ticket !== seq) return;
         const html = await res.text();
-        pane.innerHTML = html || '<p class="cms-muted">Nothing to preview yet.</p>';
+        pane.innerHTML = trustedHtml.createHTML(html || '<p class="cms-muted">Nothing to preview yet.</p>');
       } catch (_err) {
         if (ticket === seq) pane.textContent = 'Preview unavailable.';
       }

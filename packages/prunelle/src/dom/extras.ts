@@ -10,6 +10,7 @@ import { assertRenderable } from '../unrenderable'
 import { setAttr, setClass, setProp, setStyle } from './attrs'
 import { claimInsert } from './claim'
 import { claimRange, delegate, hydrateCursor, isHydrating, moveCursor, skipRange } from './index'
+import { trustedHtml } from './trusted'
 
 // A literal rather than a split string, so the bundler drops it from an island that imports this module for its chunk alone (#3683).
 const DELEGATED_EVENTS = new Set(['beforeinput', 'click', 'dblclick', 'focusin', 'focusout', 'input', 'keydown', 'keyup', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'touchstart', 'touchend'])
@@ -31,7 +32,7 @@ export function setInnerHtml(el: Element, value: unknown): void {
   else
     html = String(value)
   if (el.innerHTML !== html)
-    el.innerHTML = html
+    el.innerHTML = trustedHtml(html)
 }
 
 const EVENT_PROP = /^on([A-Z]\w*)$/

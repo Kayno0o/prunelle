@@ -1,6 +1,7 @@
 import type { BuildManifest } from '../src/build/index'
 import type { PushSubscriptionData } from '@prunellejs/pwa'
 import { describe, expect, test } from 'bun:test'
+import { chromium } from 'playwright-core'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -299,6 +300,33 @@ export default defineConfig({
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  test('registers the service worker in Chromium under the default CSP\'s Trusted Types (#352)', async () => {
+    const dir = makeTempDir('prunelle-pwa-tt-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <main><h1>Home</h1></main> }\n')
+    const plugin = pwa({ pages: ['/'] })
+    await build({ root: dir, plugins: [plugin] })
+    const app = await createServer({ root: dir, plugins: [plugin] })
+    const server = app.serve(0)
+    const browser = await chromium.launch({ headless: true, executablePath: process.env.BUN_CHROME_PATH || chromium.executablePath() })
+    try {
+      const page = await browser.newPage()
+      const errors: string[] = []
+      page.on('pageerror', err => errors.push(err.message))
+      page.on('console', msg => msg.type() === 'error' && errors.push(msg.text()))
+      const res = await page.goto(`http://localhost:${server.port}/`)
+      expect(res!.headers()['content-security-policy']).toContain('require-trusted-types-for')
+      expect(await page.evaluate(async () => new URL((await navigator.serviceWorker.ready).active!.scriptURL).pathname)).toBe('/sw.js')
+      expect(errors).toEqual([])
+    }
+    finally {
+      await browser.close()
+      server.stop(true)
+      await app.dispose?.()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }, 60000)
 
   test('supports build({ static: true }) with sw.js, offline.html, and meta CSP inline hash', async () => {
     const dir = makeTempDir('prunelle-pwa-static-')

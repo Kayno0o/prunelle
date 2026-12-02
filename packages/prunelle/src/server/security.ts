@@ -169,7 +169,7 @@ export function withCspHashes(
   return serializeCsp(parsed)
 }
 
-export const DEFAULT_CSP = "default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
+export const DEFAULT_CSP = "default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'; require-trusted-types-for 'script'; trusted-types prunelle 'allow-duplicates'"
 export const DEFAULT_HSTS = 'max-age=31536000; includeSubDomains'
 export const DEFAULT_PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), accelerometer=(), gyroscope=(), magnetometer=(), browsing-topics=()'
 export const DEFAULT_COOP = 'same-origin'
@@ -201,6 +201,8 @@ export interface KnownCspDirectives {
   'report-to'?: CspDirectiveValue | undefined
   'report-uri'?: CspDirectiveValue | undefined
   'upgrade-insecure-requests'?: CspDirectiveValue | undefined
+  'require-trusted-types-for'?: CspDirectiveValue | undefined
+  'trusted-types'?: CspDirectiveValue | undefined
 }
 
 export type CspDirectives = Readonly<KnownCspDirectives & Record<string, CspDirectiveValue | undefined>>
@@ -315,6 +317,8 @@ export interface SecurityHeadersOptions {
   contentTypeOptions?: boolean | undefined
   permissionsPolicy?: string | false | undefined
   csp?: string | CspDirectives | false | undefined
+  /** `false` drops Trusted Types from the default CSP, so the browser lets any script write an HTML string into the page (`el.innerHTML = html`), an injected one included. Prunelle's own writes go through its `prunelle` policy either way; add an app's policy with `csp: { 'trusted-types': ['my-policy'] }`. */
+  trustedTypes?: boolean | undefined
   hsts?: string | boolean | undefined
   /** `Cross-Origin-Opener-Policy` (default `same-origin`): another site's window cannot keep a handle on this one. `'same-origin-allow-popups'` keeps a payment or sign-in popup working. */
   crossOriginOpenerPolicy?: string | false | undefined
@@ -554,10 +558,17 @@ export function loopbackBindNotice(hostname: string, fromHost: boolean): string 
 export function resolveCspPolicy(options: SecurityHeadersOptions | false | undefined): string | undefined {
   if (options === false || options?.csp === false)
     return undefined
-  if (typeof options?.csp === 'object')
-    return extendCsp(options.csp)
-  return options?.csp ?? DEFAULT_CSP
+  if (typeof options?.csp === 'string')
+    return options.csp
+  const csp = typeof options?.csp === 'object' ? extendCsp(options.csp) : DEFAULT_CSP
+  if (options?.trustedTypes !== false)
+    return csp
+  const parsed = parseCsp(csp)
+  parsed.order = parsed.order.filter(name => !TRUSTED_TYPES_DIRECTIVES.has(name))
+  return serializeCsp(parsed)
 }
+
+const TRUSTED_TYPES_DIRECTIVES = new Set(['require-trusted-types-for', 'trusted-types'])
 
 export function resolveHstsValue(options: SecurityHeadersOptions | false | undefined): string | undefined {
   if (options === false)

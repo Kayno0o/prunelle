@@ -2,6 +2,7 @@
 
 import { batch, createOwner, disposeOwner, getOwner, onCleanup, runWithOwner } from '../reactivity/index'
 import { assertRenderable } from '../unrenderable'
+import { trustedHtml } from './trusted'
 
 export { effect } from '../reactivity/index'
 
@@ -108,7 +109,7 @@ export function template(html: string, isSvg?: boolean): () => Node {
   const clone = (): Node => {
     if (cached === undefined) {
       const t = document.createElement('template')
-      t.innerHTML = isSvg ? `<svg>${html}</svg>` : html
+      t.innerHTML = trustedHtml(isSvg ? `<svg>${html}</svg>` : html)
       cached = isSvg ? t.content.firstChild!.firstChild! : t.content.firstChild!
     }
     return cached.cloneNode(true)

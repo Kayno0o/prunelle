@@ -96,7 +96,7 @@ export const INLINE_DOM_JS = `
       cur = next;
     }
     const tpl = document.createElement('template');
-    tpl.innerHTML = html;
+    tpl.innerHTML = trustedHtml.createHTML(html);
     parent.insertBefore(tpl.content, anchor.end);
   }
 
