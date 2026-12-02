@@ -39,6 +39,8 @@ const BATCH = 512
 // Past this many spans waiting, a collector that is down costs no more memory: newer spans are dropped and counted.
 const MAX_QUEUED = 8192
 const EXPORT_TIMEOUT_MS = 10_000
+// A worker has 10 s after a signal before it is forced out, and a collector that is down would hold each batch for EXPORT_TIMEOUT_MS.
+const SHUTDOWN_FLUSH_MS = 2000
 const TRACEPARENT_RE = /^00-([\da-f]{32})-([\da-f]{16})-([\da-f]{2})$/
 const ZERO_TRACE = '0'.repeat(32)
 const ZERO_SPAN = '0'.repeat(16)
@@ -106,8 +108,14 @@ function envHeaders(raw: string | undefined): Record<string, string> {
   const headers: Record<string, string> = {}
   for (const pair of (raw ?? '').split(',')) {
     const eq = pair.indexOf('=')
-    if (eq > 0)
+    if (eq <= 0)
+      continue
+    try {
       headers[decodeURIComponent(pair.slice(0, eq).trim())] = decodeURIComponent(pair.slice(eq + 1).trim())
+    }
+    catch {
+      throw new Error(`${NAME}: OTEL_EXPORTER_OTLP_HEADERS holds a bad percent escape in "${pair.trim()}": write a literal \`%\` as \`%25\`, or pass \`headers\` to \`otel()\`.`)
+    }
   }
   return headers
 }
@@ -182,8 +190,20 @@ export function otel(options: OtelOptions = {}): PrunellePlugin {
       })
       api.onShutdown(async () => {
         clearInterval(timer)
-        while (queue.length > 0 || inFlight !== undefined)
-          await flush()
+        const drain = async (): Promise<void> => {
+          while (queue.length > 0 || inFlight !== undefined)
+            await flush()
+        }
+        let giveUp: ReturnType<typeof setTimeout> | undefined
+        const gaveUp = new Promise<boolean>((resolve) => {
+          giveUp = setTimeout(resolve, SHUTDOWN_FLUSH_MS, true)
+        })
+        const timedOut = await Promise.race([drain().then(() => false), gaveUp])
+        clearTimeout(giveUp)
+        if (timedOut) {
+          console.error(`${NAME}: the collector at ${url} did not take the last spans within ${SHUTDOWN_FLUSH_MS / 1000} s of shutdown, so ${queue.length} queued spans are dropped.`)
+          queue.length = 0
+        }
       })
     },
   })

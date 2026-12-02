@@ -155,6 +155,38 @@ describe('@prunellejs/otel sends each request as a trace whose spans are its pha
     }
   })
 
+  it('gives up on a collector that does not answer within about 2 s of shutdown, so a signal handler is not outlasted', async () => {
+    const sink = collector(200, true)
+    const app = await createServer({ root: await builtApp(), plugins: [otel({ endpoint: sink.endpoint, interval: 60_000 })] })
+    const error = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      for (let i = 0; i < 400; i++)
+        await (await app.handle(new Request('http://localhost/admin'))).text()
+      const started = performance.now()
+      await app.dispose?.()
+      expect(performance.now() - started).toBeLessThan(4000)
+      expect(error.mock.calls.map(call => String(call[0])).some(message => message.includes('did not take'))).toBe(true)
+    }
+    finally {
+      error.mockRestore()
+      sink.stop()
+    }
+  }, 20_000)
+
+  it('names OTEL_EXPORTER_OTLP_HEADERS when it holds a bad percent escape', async () => {
+    const before = process.env.OTEL_EXPORTER_OTLP_HEADERS
+    process.env.OTEL_EXPORTER_OTLP_HEADERS = 'x-key=%E0%A4%A'
+    try {
+      await expect(createServer({ root: await builtApp(), plugins: [otel({ endpoint: 'http://127.0.0.1:1' })] })).rejects.toThrow(/^@prunellejs\/otel: OTEL_EXPORTER_OTLP_HEADERS .*percent/)
+    }
+    finally {
+      if (before === undefined)
+        delete process.env.OTEL_EXPORTER_OTLP_HEADERS
+      else
+        process.env.OTEL_EXPORTER_OTLP_HEADERS = before
+    }
+  })
+
   it('takes its collector, headers and service name from the OTEL_ variables', async () => {
     const sink = collector()
     const keys = ['OTEL_EXPORTER_OTLP_ENDPOINT', 'OTEL_EXPORTER_OTLP_TRACES_ENDPOINT', 'OTEL_EXPORTER_OTLP_HEADERS', 'OTEL_SERVICE_NAME'] as const
