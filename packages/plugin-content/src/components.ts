@@ -254,14 +254,22 @@ function isStandaloneComponent(md: string, start: number, end: number): boolean 
   return /^[ \t]*\r?$/.test(md.slice(end, lineEnd))
 }
 
+// Sticky: tested at the start of the line after a newline, it matches when that line holds nothing.
+const BLANK_LINE_RE = /[ \t\r]*\n/y
+
 // Advances past a CommonMark inline code span starting at backtick offset `start`.
-// Returns the offset right after the matching closing backtick run, or -1 if unclosed.
+// Returns the offset right after the matching closing backtick run, or -1 if unclosed: a code span ends with its paragraph, at a blank line.
 function matchInlineCodeSpan(src: string, start: number): number {
   let ticks = 0
   while (start + ticks < src.length && src[start + ticks] === '`')
     ticks++
   let pos = start + ticks
   while (pos < src.length) {
+    if (src[pos] === '\n') {
+      BLANK_LINE_RE.lastIndex = pos + 1
+      if (BLANK_LINE_RE.test(src))
+        return -1
+    }
     if (src[pos] === '`') {
       let run = 0
       while (pos + run < src.length && src[pos + run] === '`')

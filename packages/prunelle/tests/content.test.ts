@@ -1002,6 +1002,20 @@ describe('#223 content reads what it can trust, and says what it drops', () => {
   })
 })
 
+describe('#410 a code span ends with its paragraph', () => {
+  const Note = () => '<aside data-keys="">NOTE</aside>'
+
+  it('expands a component between two stray backticks in different paragraphs', () => {
+    const html = renderMarkdown('Use the ` key here.\n\n<Note />\n\nAnd the ` key there.\n', { components: { Note } }).html
+    expect(html).toContain('data-keys=')
+    expect(html).toContain('And the ` key there.')
+  })
+
+  it('still skips a component inside a code span, one line break included', () => {
+    expect(renderMarkdown('Write `<Note />` here\nand `a <Note\n/>` there', { components: { Note } }).html).not.toContain('data-keys=')
+  })
+})
+
 describe('#300 findTagEnd stays linear on repeated unclosed tags with escaped quotes', () => {
   const Card = ({ label, children }: { label?: string, children?: { __html: string } }) =>
     `<section data-label="${label ?? ''}">${children?.__html ?? ''}</section>`
