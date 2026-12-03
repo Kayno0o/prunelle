@@ -24,7 +24,10 @@ type Json = Record<string, unknown>
 
 const NAME = '@prunellejs/openapi'
 const DEFS_REF_RE = /^#\/(?:\$defs|definitions)\//
-const PARAM_SEGMENT_RE = /^[:*](\w+)/
+const PARAM_SEGMENT_RE = /^[:*](\w+)(\?)?/
+const COMPONENT_REF = '#/components/schemas/'
+/** A component key is limited to these characters. */
+const KEY_UNSAFE_RE = /[^\w.-]/g
 const BODY_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
 const ERROR_REF = { content: { 'application/json': { schema: { $ref: '#/components/schemas/ActionError' } } } }
@@ -47,11 +50,12 @@ const listedAction = (act: SurfaceAction, options: OpenApiOptions): boolean => !
 const listedRoute = (route: SurfaceRoute, options: OpenApiOptions): boolean => underPrefix(route.path, options.prefix) && !(options.exclude ?? []).includes(route.path)
 
 /** An action's URL ends with a hash of its file and export, so the export's name plus that hash names it across files where the name alone would not. */
-const actionId = (act: SurfaceAction): string => `${act.name}_${act.url.slice(act.url.lastIndexOf('-') + 1)}`
+const actionId = (act: SurfaceAction): string => `${act.name.replace(KEY_UNSAFE_RE, '_')}_${act.url.slice(act.url.lastIndexOf('-') + 1)}`
 
 /** Moves the `$defs` of one input schema into `components.schemas` under `<name>.<def>` and points its `$ref`s there, since `#/$defs/x` means nothing inside the whole document. */
 function hoist(name: string, schema: Json, components: Json): Json {
-  const ref = (target: string): string => target === '#' ? `#/components/schemas/${name}` : `#/components/schemas/${name}.${target.replace(DEFS_REF_RE, '')}`
+  const defKey = (def: string): string => `${name}.${def.replace(KEY_UNSAFE_RE, '_')}`
+  const ref = (target: string): string => `${COMPONENT_REF}${target === '#' ? name : defKey(target.replace(DEFS_REF_RE, ''))}`
   const rewrite = (node: unknown): unknown => {
     if (Array.isArray(node))
       return node.map(rewrite)
@@ -69,28 +73,76 @@ function hoist(name: string, schema: Json, components: Json): Json {
     const defs = schema[key]
     if (defs !== null && typeof defs === 'object') {
       for (const [def, value] of Object.entries(defs))
-        components[`${name}.${def}`] = rewrite(value)
+        components[defKey(def)] = rewrite(value)
     }
   }
   return rewrite(schema) as Json
 }
 
-function queryParameters(schema: Json): Json[] {
-  const properties = (schema.properties ?? {}) as Record<string, unknown>
-  const required = new Set(Array.isArray(schema.required) ? schema.required : [])
-  return Object.entries(properties).map(([name, value]) => ({ name, in: 'query', required: required.has(name), schema: value }))
+/** The properties and required names of an object schema, following `allOf` members and the `$ref`s that `hoist` pointed at `components`. */
+function objectShape(schema: Json, components: Json, seen = new Set<unknown>()): { properties: Record<string, unknown>, required: Set<unknown> } {
+  const shape = { properties: { ...(schema.properties as Record<string, unknown> | undefined) }, required: new Set<unknown>(Array.isArray(schema.required) ? schema.required : []) }
+  if (seen.has(schema))
+    return shape
+  seen.add(schema)
+  for (const member of Array.isArray(schema.allOf) ? schema.allOf as Json[] : []) {
+    const target = typeof member.$ref === 'string' && member.$ref.startsWith(COMPONENT_REF) ? components[member.$ref.slice(COMPONENT_REF.length)] as Json | undefined : member
+    if (target === undefined)
+      continue
+    const inner = objectShape(target, components, seen)
+    Object.assign(shape.properties, inner.properties)
+    for (const name of inner.required)
+      shape.required.add(name)
+  }
+  return shape
 }
 
-function pathOf(path: string): { template: string, parameters: Json[] } {
-  const parameters: Json[] = []
-  const template = path.split('/').map((segment) => {
-    const name = PARAM_SEGMENT_RE.exec(segment)?.[1]
-    if (name === undefined)
-      return segment
-    parameters.push({ name, in: 'path', required: true, schema: { type: 'string' } })
-    return `{${name}}`
-  }).join('/')
-  return { template, parameters }
+function queryParameters(name: string, schema: Json, components: Json): Json[] {
+  const hoisted = hoist(name, schema, components)
+  if (JSON.stringify(hoisted).includes(`"${COMPONENT_REF}${name}"`))
+    components[name] = hoisted
+  const { properties, required } = objectShape(hoisted, components)
+  return Object.entries(properties).map(([key, value]) => ({ name: key, in: 'query', required: required.has(key), schema: value }))
+}
+
+interface PathVariant {
+  /** The route path with the optional segments this variant keeps. */
+  raw: string
+  template: string
+  parameters: Json[]
+}
+
+/** OpenAPI cannot mark a path parameter optional, so a route with `:lang?` segments gives one path per way of writing it, the longest first. */
+function pathVariants(path: string): PathVariant[] {
+  let variants: { raw: string[], template: string[], parameters: Json[] }[] = [{ raw: [], template: [], parameters: [] }]
+  for (const segment of path.split('/')) {
+    const m = PARAM_SEGMENT_RE.exec(segment)
+    if (m === null) {
+      variants = variants.map(v => ({ ...v, raw: [...v.raw, segment], template: [...v.template, segment] }))
+      continue
+    }
+    const name = m[1]!
+    variants = variants.flatMap(v => [
+      { raw: [...v.raw, `${segment[0]}${name}`], template: [...v.template, `{${name}}`], parameters: [...v.parameters, { name, in: 'path', required: true, schema: { type: 'string' } }] },
+      ...(m[2] === '?' ? [v] : []),
+    ])
+  }
+  return variants.map(v => ({ raw: v.raw.join('/') || '/', template: v.template.join('/') || '/', parameters: v.parameters }))
+}
+
+interface RouteOperation extends PathVariant {
+  route: SurfaceRoute
+  method: string
+  base: string
+}
+
+/** One operation per method of each variant of each route, with an `operationId` that is unique: two paths that differ in punctuation only (`/foo-bar`, `/foo/bar`) share their readable form and take a hash of the path as well. */
+function routeOperations(routes: readonly SurfaceRoute[]): (RouteOperation & { id: string })[] {
+  const operations: RouteOperation[] = routes.flatMap(route => pathVariants(route.path).flatMap(variant => route.methods.map(method => ({ ...variant, route, method, base: `${method.toLowerCase()}${variant.raw.replace(/\W+/g, '_')}` }))))
+  const uses = new Map<string, number>()
+  for (const op of operations)
+    uses.set(op.base, (uses.get(op.base) ?? 0) + 1)
+  return operations.map(op => ({ ...op, id: uses.get(op.base)! > 1 ? `${op.base}_${Bun.hash(`${op.method} ${op.raw}`).toString(36)}` : op.base }))
 }
 
 const noInputNote = (input: SurfaceInput & { kind: 'unsupported' }): string => `The input is not described: ${whyUndescribed(input)}`
@@ -115,32 +167,35 @@ export function openApiDocument(surface: AppSurface, options: OpenApiOptions = {
     }
     if (act.input.kind === 'json') {
       components[`${id}Input`] = hoist(`${id}Input`, act.input.schema as Json, components)
-      operation.requestBody = { required: true, content: { 'application/json': { schema: { $ref: `#/components/schemas/${id}Input` } } } }
+      operation.requestBody = { required: true, content: { 'application/json': { schema: { $ref: `${COMPONENT_REF}${id}Input` } } } }
     }
     else if (act.input.kind === 'unsupported') {
       operation.description = noInputNote(act.input)
     }
     paths[act.url] = { post: operation }
   }
-  for (const route of surface.routes.filter(r => listedRoute(r, options))) {
-    const { template, parameters } = pathOf(route.path)
+  // A route with optional segments is several paths sharing one input component per method.
+  const inputNames = new Map<string, string>()
+  for (const { id, template, parameters, route, method } of routeOperations(surface.routes.filter(r => listedRoute(r, options)))) {
+    const lower = method.toLowerCase()
     const item: Json = paths[template] ?? {}
-    for (const method of route.methods) {
-      const lower = method.toLowerCase()
-      const operation: Json = { operationId: `${lower}${route.path.replace(/\W+/g, '_')}`, parameters: [...parameters], responses: { ...(route.input.kind === 'json' ? { 400: { description: 'The input failed validation: `{ ok: false, status: 400, error, fieldErrors? }`.', ...ERROR_REF } } : {}), default: { description: 'The route answers with a `Response` whose shape the app does not declare.' } } }
-      if (route.input.kind === 'json' && BODY_METHODS.has(method)) {
-        const name = `${lower}${route.path.replace(/\W+/g, '_')}Input`
+    const operation: Json = { operationId: id, parameters: [...parameters], responses: { ...(route.input.kind === 'json' ? { 400: { description: 'The input failed validation: `{ ok: false, status: 400, error, fieldErrors? }`.', ...ERROR_REF } } : {}), default: { description: 'The route answers with a `Response` whose shape the app does not declare.' } } }
+    if (route.input.kind === 'json' && BODY_METHODS.has(method)) {
+      const key = `${method} ${route.path}`
+      const name = inputNames.get(key) ?? `${id}Input`
+      if (!inputNames.has(key)) {
+        inputNames.set(key, name)
         components[name] = hoist(name, route.input.schema as Json, components)
-        operation.requestBody = { required: true, content: { 'application/json': { schema: { $ref: `#/components/schemas/${name}` } } } }
       }
-      else if (route.input.kind === 'json' && (method === 'GET' || method === 'HEAD')) {
-        ;(operation.parameters as Json[]).push(...queryParameters(route.input.schema as Json))
-      }
-      else if (route.input.kind === 'unsupported') {
-        operation.description = noInputNote(route.input)
-      }
-      item[lower] = operation
+      operation.requestBody = { required: true, content: { 'application/json': { schema: { $ref: `${COMPONENT_REF}${name}` } } } }
     }
+    else if (route.input.kind === 'json' && (method === 'GET' || method === 'HEAD')) {
+      ;(operation.parameters as Json[]).push(...queryParameters(`${id}Query`, route.input.schema as Json, components))
+    }
+    else if (route.input.kind === 'unsupported') {
+      operation.description = noInputNote(route.input)
+    }
+    item[lower] = operation
     paths[template] = item
   }
   return {

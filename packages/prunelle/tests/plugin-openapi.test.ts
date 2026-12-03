@@ -231,3 +231,57 @@ describe('@prunellejs/openapi describes the actions and API routes of an app (#3
     expect(() => openapi({ path: 'openapi.json' })).toThrow('prunelle: @prunellejs/openapi path "openapi.json" must start with "/"')
   })
 })
+
+describe('@prunellejs/openapi document slips (#399, #400, #420)', () => {
+  const none = { kind: 'none' as const }
+  const json = (schema: Record<string, unknown>) => ({ kind: 'json' as const, schema })
+  const docOf = (routes: { path: string, methods: string[], input: unknown }[], actions: unknown[] = []) =>
+    openApiDocument({ actions, routes } as never) as { paths: Record<string, Record<string, { operationId: string, parameters: { name: string, in: string, required: boolean, schema: unknown }[], requestBody?: unknown }>>, components: { schemas: Record<string, unknown> } }
+
+  it('documents an optional segment as two paths, not a required path parameter (#399)', () => {
+    const doc = docOf([{ path: '/api/:lang?/posts', methods: ['GET'], input: none }])
+    expect(Object.keys(doc.paths).sort()).toEqual(['/api/posts', '/api/{lang}/posts'])
+    expect(doc.paths['/api/posts']!.get!.parameters).toEqual([])
+    expect(doc.paths['/api/{lang}/posts']!.get!.parameters).toEqual([{ name: 'lang', in: 'path', required: true, schema: { type: 'string' } }])
+    expect(docOf([{ path: '/:lang?', methods: ['GET'], input: none }]).paths).toHaveProperty(['/'])
+    const ids = Object.values(doc.paths).map(p => p.get!.operationId)
+    expect(new Set(ids).size).toBe(2)
+  })
+
+  it('gives routes that differ in punctuation alone their own operationId and input component (#400)', () => {
+    const input = json({ type: 'object', properties: { a: { type: 'string' } } })
+    const doc = docOf([
+      { path: '/api/foo-bar', methods: ['POST'], input },
+      { path: '/api/foo/bar', methods: ['POST'], input },
+      { path: '/u/:id', methods: ['GET'], input: none },
+      { path: '/u/id', methods: ['GET'], input: none },
+      { path: '/api/solo', methods: ['GET'], input: none },
+    ])
+    const ids = Object.values(doc.paths).map(p => (p.post ?? p.get)!.operationId)
+    expect(new Set(ids).size).toBe(5)
+    expect(doc.paths['/api/solo']!.get!.operationId).toBe('get_api_solo')
+    expect(Object.keys(doc.components.schemas).filter(k => k.endsWith('Input'))).toHaveLength(2)
+  })
+
+  it('keeps component keys to the characters OpenAPI allows (#420)', () => {
+    const action = { name: '$save', url: '/_pru/action/save-abc', input: json({ type: 'object', $defs: { 'My Type': { type: 'string' } }, properties: { t: { $ref: '#/$defs/My Type' } } }), rateLimited: false }
+    const doc = docOf([], [action])
+    for (const key of Object.keys(doc.components.schemas))
+      expect(key).toMatch(/^[\w.-]+$/)
+    expect(JSON.stringify(doc)).not.toContain('#/$defs')
+  })
+
+  it('hoists the $defs of a GET query and reads the properties of allOf (#420)', () => {
+    const doc = docOf([
+      { path: '/b', methods: ['GET'], input: json({ type: 'object', properties: { filter: { $ref: '#/$defs/Node' } }, $defs: { Node: { type: 'object', properties: { next: { $ref: '#/$defs/Node' } } } } }) },
+      { path: '/c', methods: ['GET'], input: json({ allOf: [{ type: 'object', properties: { q: { type: 'string' } }, required: ['q'] }, { type: 'object', properties: { page: { type: 'integer' } } }] }) },
+    ])
+    const filter = doc.paths['/b']!.get!.parameters[0]!
+    expect(filter.schema).toEqual({ $ref: '#/components/schemas/get_bQuery.Node' })
+    expect(doc.components.schemas['get_bQuery.Node']).toEqual({ type: 'object', properties: { next: { $ref: '#/components/schemas/get_bQuery.Node' } } })
+    expect(doc.paths['/c']!.get!.parameters).toEqual([
+      { name: 'q', in: 'query', required: true, schema: { type: 'string' } },
+      { name: 'page', in: 'query', required: false, schema: { type: 'integer' } },
+    ])
+  })
+})
