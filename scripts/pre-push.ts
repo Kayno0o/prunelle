@@ -1,7 +1,8 @@
 // The git pre-push hook: runs `bun run check`, then the test files that import a source the pushed commits change.
 //   bun scripts/pre-push.ts < <git's pre-push lines>
 
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, rmSync, symlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { Glob } from 'bun'
 
@@ -110,12 +111,52 @@ async function run(command: string[], cwd = ROOT): Promise<boolean> {
   return await Bun.spawn(command, { cwd, stdio: ['ignore', 'inherit', 'inherit'] }).exited === 0
 }
 
+/** A tree of the repo at a pushed head, plus the cleanup that removes it. */
+export interface Checkout {
+  dir: string
+  cleanup: () => Promise<void>
+}
+
+/** Mirrors every `node_modules` entry of `source` into `target`: a link is copied as it is, so a workspace link such as `prunelle -> ../packages/prunelle` points inside `target`, and a folder is linked to the checkout's own. */
+function linkModules(source: string, target: string): void {
+  mkdirSync(target, { recursive: true })
+  for (const entry of readdirSync(source, { withFileTypes: true })) {
+    const from = join(source, entry.name)
+    symlinkSync(entry.isSymbolicLink() ? readlinkSync(from) : from, join(target, entry.name))
+  }
+}
+
+/** A temporary worktree at `head` that reuses the checkout's installed `node_modules`, so no install runs per push. */
+async function checkoutHead(root: string, head: string): Promise<Checkout> {
+  const dir = mkdtempSync(join(tmpdir(), 'prunelle-pre-push-head-'))
+  const cleanup = async (): Promise<void> => {
+    await tryGit(['worktree', 'remove', '--force', dir], root)
+    rmSync(dir, { recursive: true, force: true })
+    await tryGit(['worktree', 'prune'], root)
+  }
+  try {
+    await git(['worktree', 'add', '--detach', '--force', dir, head], root)
+    const parents = ['packages', 'docs'].filter(parent => existsSync(join(root, parent)))
+    const homes = ['', ...parents.flatMap(parent => readdirSync(join(root, parent)).map(name => join(parent, name)))]
+    for (const home of homes) {
+      if (existsSync(join(root, home, 'node_modules')) && existsSync(join(dir, home)))
+        linkModules(join(root, home, 'node_modules'), join(dir, home, 'node_modules'))
+    }
+  }
+  catch (err) {
+    await cleanup()
+    throw err
+  }
+  return { dir, cleanup }
+}
+
 export interface RunPrePushOptions {
   root?: string | undefined
   remote?: string | undefined
   git?: ((args: string[]) => Promise<string>) | undefined
   tryGit?: ((args: string[]) => Promise<string | undefined>) | undefined
-  run?: ((command: string[]) => Promise<boolean>) | undefined
+  run?: ((command: string[], cwd: string) => Promise<boolean>) | undefined
+  checkout?: ((head: string) => Promise<Checkout>) | undefined
   logError?: ((message: string) => void) | undefined
 }
 
@@ -127,12 +168,16 @@ export async function runPrePush(stdin: string, options: RunPrePushOptions = {})
   const root = options.root ?? ROOT
   const gitFn = options.git ?? (args => git(args, root))
   const tryGitFn = options.tryGit ?? (args => tryGit(args, root))
-  const runFn = options.run ?? (command => run(command, root))
+  const runFn = options.run ?? run
+  const checkoutFn = options.checkout ?? (head => checkoutHead(root, head))
   const logError = options.logError ?? (message => console.error(message))
-  const changed = new Set<string>()
+  // Each pushed head is checked in a tree of its own commit, so the working tree (another session's edits included) neither fails nor rescues the push.
+  const changedByHead = new Map<string, Set<string>>()
   try {
     for (const { base, head } of ranges) {
       const from = base ?? await resolveMergeBase(head, tryGitFn, options.remote)
+      const changed = changedByHead.get(head) ?? new Set<string>()
+      changedByHead.set(head, changed)
       for (const file of (await gitFn(['diff', '--name-only', from, head])).split('\n')) {
         if (file !== '')
           changed.add(file)
@@ -144,11 +189,29 @@ export async function runPrePush(stdin: string, options: RunPrePushOptions = {})
     logError(REFUSED_HINT)
     return false
   }
-  const tests = await testsReached(root, [...changed])
-  const ok = await runFn(['bun', 'run', 'check']) && (tests.length === 0 || await runFn(['bun', 'test', ...tests]))
-  if (!ok)
-    logError(REFUSED_HINT)
-  return ok
+  for (const [head, changed] of changedByHead) {
+    let tree: Checkout
+    try {
+      tree = await checkoutFn(head)
+    }
+    catch (err) {
+      logError(err instanceof Error ? err.message : String(err))
+      logError(REFUSED_HINT)
+      return false
+    }
+    try {
+      const tests = await testsReached(tree.dir, [...changed])
+      const ok = await runFn(['bun', 'run', 'check'], tree.dir) && (tests.length === 0 || await runFn(['bun', 'test', ...tests], tree.dir))
+      if (!ok) {
+        logError(REFUSED_HINT)
+        return false
+      }
+    }
+    finally {
+      await tree.cleanup()
+    }
+  }
+  return true
 }
 
 if (import.meta.main) {

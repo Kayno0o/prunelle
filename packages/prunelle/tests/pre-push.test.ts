@@ -154,6 +154,7 @@ describe('runPrePush', () => {
     const ran: string[][] = []
     const ok = await runPrePush(`refs/heads/feat ${a} refs/heads/feat ${zero}\n`, {
       root,
+      checkout: async () => ({ dir: root, cleanup: async () => {} }),
       remote: 'upstream',
       tryGit: async (args) => {
         triedRefs.push(args[2]!)
@@ -171,5 +172,63 @@ describe('runPrePush', () => {
       ['bun', 'run', 'check'],
       ['bun', 'test', 'packages/prunelle/tests/a.test.ts'],
     ])
+  })
+})
+
+// #389
+describe('runPrePush checks the pushed head, not the working tree', () => {
+  function sh(cwd: string, ...args: string[]): string {
+    const proc = Bun.spawnSync(args, { cwd, stdout: 'pipe', stderr: 'pipe' })
+    if (proc.exitCode !== 0)
+      throw new Error(`${args.join(' ')}: ${proc.stderr.toString()}`)
+    return proc.stdout.toString().trim()
+  }
+
+  // A repo whose `check` fails when state.txt says bad, or when the untracked node_modules of a package is not linked into the checked tree.
+  function repo(committed: string): { dir: string, base: string, head: string } {
+    const dir = project({
+      'package.json': '{"name":"r","scripts":{"check":"bun check.ts"}}\n',
+      'check.ts': 'import { existsSync, readFileSync } from \'node:fs\'\nif (!existsSync(\'packages/p/node_modules/dep/index.js\')) { console.error(\'missing dep\'); process.exit(1) }\nif (readFileSync(\'state.txt\', \'utf8\').trim() === \'bad\') { console.error(\'check: state is bad\'); process.exit(1) }\n',
+      'state.txt': 'start\n',
+      'packages/p/index.ts': '',
+      'packages/p/node_modules/dep/index.js': '',
+      '.gitignore': 'node_modules\n',
+    })
+    sh(dir, 'git', 'init', '-q', '-b', 'main')
+    sh(dir, 'git', 'add', '-A')
+    sh(dir, 'git', '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'base')
+    const base = sh(dir, 'git', 'rev-parse', 'HEAD')
+    writeFileSync(join(dir, 'state.txt'), `${committed}\n`)
+    sh(dir, 'git', '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qam', 'change')
+    return { dir, base, head: sh(dir, 'git', 'rev-parse', 'HEAD') }
+  }
+
+  async function push(dir: string, base: string, head: string): Promise<{ ok: boolean, errors: string[] }> {
+    const errors: string[] = []
+    const ok = await runPrePush(`refs/heads/main ${head} refs/heads/main ${base}\n`, { root: dir, logError: msg => errors.push(msg) })
+    return { ok, errors }
+  }
+
+  test('clean pushed commits go through despite broken uncommitted edits', async () => {
+    const { dir, base, head } = repo('good')
+    writeFileSync(join(dir, 'state.txt'), 'bad\n')
+    expect((await push(dir, base, head)).ok).toBe(true)
+  })
+
+  test('a broken pushed commit is refused despite an uncommitted fix, with the --no-verify hint', async () => {
+    const { dir, base, head } = repo('bad')
+    writeFileSync(join(dir, 'state.txt'), 'good\n')
+    const { ok, errors } = await push(dir, base, head)
+    expect(ok).toBe(false)
+    expect(errors.some(line => line.includes('git push --no-verify'))).toBe(true)
+  })
+
+  test('a clean working tree gives the same result, and the temporary tree is removed', async () => {
+    const good = repo('good')
+    expect((await push(good.dir, good.base, good.head)).ok).toBe(true)
+    const bad = repo('bad')
+    expect((await push(bad.dir, bad.base, bad.head)).ok).toBe(false)
+    for (const { dir } of [good, bad])
+      expect(sh(dir, 'git', 'worktree', 'list').split('\n')).toHaveLength(1)
   })
 })
