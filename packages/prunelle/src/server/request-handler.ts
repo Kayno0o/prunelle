@@ -18,7 +18,7 @@ import { maybeCompressResponse } from './compress'
 import { withPluginHtmlCsp } from './document'
 import { devErrorResponse } from './errors'
 import { acceptsHtml, enforceRequestBodyLimit, getDeniedInfo, makeRequestContext, runChain, wantsJson } from './http'
-import { createTiming, formatServerTiming, runTimedChain, withRequestId } from './health'
+import { createTiming, formatServerTiming, noteRoute, runTimedChain, withRequestId } from './health'
 import { stripHeadBody } from './page'
 import { allowedPluginMethodsHeader, takesEncoded } from './plugin-host'
 import { decodeRequestPath } from './request-path'
@@ -295,8 +295,10 @@ export function createRequestHandler(deps: RequestHandlerDeps) {
         if (pre !== undefined)
           return withRequestId(await serveFile(request, pre), requestId)
         const fast = fastStaticPages.get(staticPath)
-        if (fast !== undefined)
+        if (fast !== undefined) {
+          noteRoute(request, staticPath)
           return fast(request, remoteIp, url, requestId)
+        }
       }
 
       // 5. Full Router + Plugin Rewrites + Plugin Routes + Middleware + Streaming/Head/Error pipeline
@@ -327,8 +329,10 @@ export function createRequestHandler(deps: RequestHandlerDeps) {
       const directPluginDef = pluginMatch?.data.get(method) ?? pluginMatch?.data.get('ALL')
       const headFallbackPluginDef = directPluginDef === undefined && method === 'HEAD' ? pluginMatch?.data.get('GET') : undefined
       const routeDef = directPluginDef ?? headFallbackPluginDef
-      if (pluginMatch !== undefined && routeDef !== undefined)
+      if (pluginMatch !== undefined && routeDef !== undefined) {
+        noteRoute(request, routeDef.path)
         return await servePluginRoute(request, url, ctx, cookieStore, pluginMatch, routeDef, headFallbackPluginDef !== undefined, effectiveScopedPath, scopedPath, bodyLimited, setIdleTimeout, requestId, timing)
+      }
 
       // Localized/rewritten public/ links (e.g. /fr/logo.png -> /logo.png)
       if (read && effectivePath !== rawPathname && effectiveStaticPath !== undefined) {
@@ -360,6 +364,7 @@ export function createRequestHandler(deps: RequestHandlerDeps) {
           return checked
         ctx.request = checked
       }
+      noteRoute(request, route.entry.path)
       return await serveCompiledRoute(ctx, cookieStore, route, method, effectiveScopedPath, scopedPath, staticPath, setIdleTimeout, requestId, timing)
     }
     catch (error) {

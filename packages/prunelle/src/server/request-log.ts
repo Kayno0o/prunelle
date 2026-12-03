@@ -88,7 +88,7 @@ export function createRequestObserver(log: LogConfig | undefined, pluginHooks: r
       return res
     }
     finally {
-      tell({ request, requestId: requestId ?? undefined, status, start: performance.timeOrigin + start, duration: performance.now() - start, phases: phasesOf(timing) })
+      tell({ request, requestId: requestId ?? undefined, status, start: performance.timeOrigin + start, duration: performance.now() - start, phases: phasesOf(timing), route: timing.route })
     }
   }
 }

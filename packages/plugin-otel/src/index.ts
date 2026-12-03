@@ -16,9 +16,6 @@ export interface OtelOptions {
   rawPath?: boolean | undefined
 }
 
-/** What the server tells of a request, plus the route template it matched (`/reset/:token`); none for a request that matched no route. */
-type RoutedRecord = RequestRecord & { route?: string | undefined }
-
 interface OtlpAttribute {
   key: string
   value: { stringValue: string } | { intValue: string }
@@ -70,7 +67,7 @@ export function parseTraceparent(header: string | null): { traceId: string, pare
 }
 
 /** A request's spans: the server span, then one child per phase. Empty when an upstream service chose not to sample the trace. */
-export function spansOf(record: RoutedRecord, options: Pick<OtelOptions, 'rawPath'> = {}): OtlpSpan[] {
+export function spansOf(record: RequestRecord, options: Pick<OtelOptions, 'rawPath'> = {}): OtlpSpan[] {
   const parent = parseTraceparent(record.request.headers.get('traceparent'))
   if (parent?.sampled === false)
     return []

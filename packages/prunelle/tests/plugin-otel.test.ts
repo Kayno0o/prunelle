@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { otel, parseTraceparent, spansOf } from '@prunellejs/otel'
 import { build } from '../src/build/index'
-import { createServer } from '../src/server/index'
+import { createServer, definePlugin } from '../src/server/index'
 
 interface Span { traceId: string, spanId: string, parentSpanId?: string, name: string, kind: number, startTimeUnixNano: string, endTimeUnixNano: string, attributes: { key: string, value: Record<string, string> }[], status?: { code: number } }
 interface Export { resourceSpans: { resource: { attributes: { key: string, value: { stringValue: string } }[] }, scopeSpans: { spans: Span[] }[] }[] }
@@ -28,6 +28,7 @@ async function builtApp(): Promise<string> {
     'src/routes/admin/index.tsx': `export async function load() { await Bun.sleep(1); return { ok: true } }\nexport default function Admin({ data }: { data: { ok: boolean } }) { return <p>{String(data.ok)}</p> }\n`,
     'src/routes/boom.tsx': `export default function Boom() { throw new Error('otel boom') }\n`,
     'src/routes/plain.tsx': `export default function Plain({ url }: { url: URL }) { return <p>{url.pathname}</p> }\n`,
+    'src/routes/reset/[token].tsx': `export default function Reset() { return <p>reset</p> }\n`,
   }
   for (const [file, body] of Object.entries(files)) {
     mkdirSync(join(dir, file, '..'), { recursive: true })
@@ -93,6 +94,23 @@ describe('@prunellejs/otel sends each request as a trace whose spans are its pha
     }
     finally {
       sent.mockRestore()
+      sink.stop()
+    }
+  })
+
+  it('names the route template a page or a plugin route answered, never the token in the path (#428)', async () => {
+    const sink = collector()
+    const hook = definePlugin({ name: 'hook', server(api) { api.route('GET', '/hook/:id', () => new Response('ok')) } })
+    const app = await createServer({ root: await builtApp(), plugins: [otel({ endpoint: sink.endpoint }), hook] })
+    try {
+      for (const path of ['/reset/SECRET1', '/hook/SECRET2', '/nowhere/SECRET3'])
+        await (await app.handle(new Request(`http://localhost${path}`))).text()
+      await app.dispose?.()
+      const servers = spansIn(sink.received).filter(span => span.kind === 2)
+      expect(servers.map(span => attr(span, 'http.route'))).toEqual(['/reset/:token', '/hook/:id', undefined])
+      expect(JSON.stringify(sink.received.map(r => r.body))).not.toContain('SECRET')
+    }
+    finally {
       sink.stop()
     }
   })

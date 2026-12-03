@@ -221,6 +221,8 @@ export interface RequestRecord {
   duration: number
   /** The phases the request went through, in the order they began: none for a file or a prerendered page. */
   phases: readonly RequestPhase[]
+  /** The route template that answered (`/reset/:token`), a page's or a plugin's: none for a file, a prerendered page or no match. */
+  route?: string | undefined
 }
 
 export interface LogConfig {

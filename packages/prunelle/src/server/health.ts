@@ -30,6 +30,8 @@ export interface PhaseTiming {
   starts?: Partial<Record<RequestPhaseName, number>> | undefined
   /** Measured for those hooks in production, never sent as `Server-Timing`. */
   headerless?: true | undefined
+  /** The route template that answered (`/blog/:slug`), told to those hooks. */
+  route?: string | undefined
 }
 
 export type RequestIdResolver = (request: Request) => string
@@ -114,6 +116,13 @@ export function observeTiming(request: Request, isDev: boolean): PhaseTiming {
   const timing: PhaseTiming = isDev ? { starts: {} } : { starts: {}, headerless: true }
   observedTimings.set(request, timing)
   return timing
+}
+
+/** Tells the access log and `onRequestEnd` hooks which route template answered `request`, when one listens. */
+export function noteRoute(request: Request, route: string): void {
+  const timing = observedTimings.get(request)
+  if (timing !== undefined)
+    timing.route = route
 }
 
 export const createTiming = (isDev: boolean, request: Request): PhaseTiming | undefined => observedTimings.get(request) ?? (isDev ? {} : undefined)

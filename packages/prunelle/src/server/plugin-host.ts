@@ -29,6 +29,8 @@ export interface PluginRouteDef {
   trustProxy: TrustProxy
   /** The catch-all takes an encoded separator for this method (`PluginRouteOptions.encodedSlashes`). */
   encodedSlashes: boolean
+  /** The path as the plugin registered it (`/reset/:token`), told to `onRequestEnd` hooks as the route. */
+  path: string
 }
 
 interface ScopedMiddleware {
@@ -191,6 +193,7 @@ export async function createServerPluginHost(options: ServerPluginHostOptions) {
       trustedOrigins: routeTrustedOrigins,
       trustProxy: routeOptions?.trustProxy ?? trustProxy,
       encodedSlashes,
+      path: normPath,
     })
   }
 
