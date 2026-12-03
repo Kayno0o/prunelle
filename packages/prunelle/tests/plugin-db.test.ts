@@ -147,8 +147,43 @@ for (const [name, database] of backends) {
       await expect(purgeExpired(db, schema, now)).rejects.toThrow('prunelle: the db schema keeps the rows of notes by notes.created_at, which holds 1796212800, a number of seconds: store milliseconds or a date text, or fix the column in a migration.')
       expect([...await db.sql`select body from notes order by id`]).toEqual([{ body: 'seconds' }, { body: 'old' }])
     })
+
+    it('still purges the other tables when one refuses, then reports it (#374)', async () => {
+      const root = appWith(NOTES)
+      const db = connectionTo(await database(root))
+      await migrate(db, join(root, 'db/migrations'), root)
+      const now = Date.UTC(2026, 11, 2, 12)
+      await db.sql`insert into notes (id, user_id, body, created_at) values (1, 'u1', 'seconds', ${Math.floor(now / 1000)})`
+      await db.sql`insert into drafts (user_id, body, saved_at) values ('u1', 'old', '2026-12-01 11:59:59'), ('u1', 'kept', '2026-12-01T12:00:00.000Z')`
+      await expect(purgeExpired(db, schema, now)).rejects.toThrow('notes.created_at, which holds 1796212800')
+      expect([...await db.sql`select body from notes`]).toEqual([{ body: 'seconds' }])
+      expect([...await db.sql`select body from drafts`]).toEqual([{ body: 'kept' }])
+    })
   })
 }
+
+describe('retention delete cannot take a row written after the seconds check (#374)', () => {
+  it('keeps an epoch-seconds row that lands right before the delete', async () => {
+    const root = appWith(NOTES)
+    const db = connectionTo(join(root, 'app.db'))
+    await migrate(db, join(root, 'db/migrations'), root)
+    const now = Date.UTC(2026, 11, 2, 12)
+    await db.sql`insert into notes (id, user_id, body, created_at) values (1, 'u1', 'old', ${now - 31 * DAY})`
+    let injected = false
+    const racing = new Proxy(db.sql, {
+      apply(target, thisArg, args: unknown[]) {
+        const first = args[0] as readonly string[]
+        if (injected || !Array.isArray(first) || !first.join('').includes('delete from'))
+          return Reflect.apply(target, thisArg, args)
+        injected = true
+        // Whatever the code checked before its delete, a row lands right ahead of it.
+        return db.sql`insert into notes (id, user_id, body, created_at) values (2, 'u1', 'seconds', ${Math.floor(now / 1000)})`.then(() => Reflect.apply(target, thisArg, args) as unknown)
+      },
+    })
+    await expect(purgeExpired({ sql: racing, kind: 'sqlite' }, schema, now)).rejects.toThrow('holds 1796212800')
+    expect([...await db.sql`select body from notes order by id`]).toEqual([{ body: 'old' }, { body: 'seconds' }])
+  })
+})
 
 describe('retention on a SQLite text column (#419)', () => {
   const now = Date.UTC(2026, 11, 2, 12)

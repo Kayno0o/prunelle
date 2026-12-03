@@ -40,32 +40,47 @@ function refuseSeconds(table: string, column: string, seconds: number | string |
 }
 
 // Postgres compares a time column with a timestamp and a number column with milliseconds; SQLite holds either in any column, so it asks each row.
+// The delete itself skips a table that holds seconds, so a row written after a separate check cannot be deleted as expired; the check after it only names the row.
 async function olderThan(sql: SQL, kind: Connection['kind'], table: string, column: string, cutoff: number): Promise<number> {
   if (kind === 'sqlite') {
     // A text of digits only is a number kept as text: julianday() would read it as a Julian day.
-    const [found] = await sql`select min(cast(${sql(column)} as real)) as seconds from ${sql(table)} where (typeof(${sql(column)}) in ('integer', 'real') or (typeof(${sql(column)}) = 'text' and ${sql(column)} <> '' and ${sql(column)} not glob '*[^0-9]*')) and cast(${sql(column)} as real) > 0 and cast(${sql(column)} as real) < ${MIN_EPOCH_MS}` as { seconds: number | null }[]
+    const numeric = sql`(typeof(${sql(column)}) in ('integer', 'real') or (typeof(${sql(column)}) = 'text' and ${sql(column)} <> '' and ${sql(column)} not glob '*[^0-9]*'))`
+    const seconds = sql`${numeric} and cast(${sql(column)} as real) > 0 and cast(${sql(column)} as real) < ${MIN_EPOCH_MS}`
+    const result = await sql`delete from ${sql(table)} where not exists (select 1 from ${sql(table)} where ${seconds}) and case when ${numeric} then cast(${sql(column)} as real) < ${cutoff} when typeof(${sql(column)}) = 'text' then julianday(${sql(column)}) < julianday(${new Date(cutoff).toISOString()}) else ${sql(column)} < ${cutoff} end`
+    const [found] = await sql`select min(cast(${sql(column)} as real)) as seconds from ${sql(table)} where ${seconds}` as { seconds: number | null }[]
     refuseSeconds(table, column, found?.seconds)
-    const result = await sql`delete from ${sql(table)} where case when typeof(${sql(column)}) in ('integer', 'real') or (typeof(${sql(column)}) = 'text' and ${sql(column)} <> '' and ${sql(column)} not glob '*[^0-9]*') then cast(${sql(column)} as real) < ${cutoff} when typeof(${sql(column)}) = 'text' then julianday(${sql(column)}) < julianday(${new Date(cutoff).toISOString()}) else ${sql(column)} < ${cutoff} end`
     return result.count
   }
   const [type] = await sql`select data_type from information_schema.columns where table_schema = current_schema() and table_name = ${table} and column_name = ${column}` as { data_type: string }[]
-  const numeric = NUMERIC_TYPES.has(type?.data_type ?? '')
-  if (numeric) {
-    const [found] = await sql`select min(${sql(column)}) as seconds from ${sql(table)} where ${sql(column)} > 0 and ${sql(column)} < ${MIN_EPOCH_MS}` as { seconds: number | string | null }[]
+  if (NUMERIC_TYPES.has(type?.data_type ?? '')) {
+    const seconds = sql`${sql(column)} > 0 and ${sql(column)} < ${MIN_EPOCH_MS}`
+    const result = await sql`delete from ${sql(table)} where not exists (select 1 from ${sql(table)} where ${seconds}) and ${sql(column)} < ${cutoff}`
+    const [found] = await sql`select min(${sql(column)}) as seconds from ${sql(table)} where ${seconds}` as { seconds: number | string | null }[]
     refuseSeconds(table, column, found?.seconds)
+    return result.count
   }
-  const bound = numeric ? cutoff : new Date(cutoff)
-  const result = await sql`delete from ${sql(table)} where ${sql(column)} < ${bound}`
+  const result = await sql`delete from ${sql(table)} where ${sql(column)} < ${new Date(cutoff)}`
   return result.count
 }
 
-/** Deletes the rows past their table's retention and returns how many. */
+/** Deletes the rows past their table's retention and returns how many. A table that fails does not stop the others: its error is thrown once every table has run. */
 export async function purgeExpired({ sql, kind }: Connection, schema: Schema, now = Date.now()): Promise<number> {
   let deleted = 0
+  const failures: Error[] = []
   for (const [table, d] of Object.entries(schema)) {
-    if (d.retention !== undefined)
+    if (d.retention === undefined)
+      continue
+    try {
       deleted += await olderThan(sql, kind, table, d.retention.column, now - d.retention.days * DAY_MS)
+    }
+    catch (error) {
+      failures.push(error instanceof Error ? error : new Error(String(error)))
+    }
   }
+  if (failures.length === 1)
+    throw failures[0]
+  if (failures.length > 1)
+    throw new AggregateError(failures, failures.map(failure => failure.message).join('\n'))
   return deleted
 }
 
