@@ -273,13 +273,14 @@ function ecoCommand(cwd: string): Commands[string] {
     run: async (args) => {
       const { values, positionals: [dir] } = parse(args, 'prunelle eco [options] [dir]: builds the app and reports what it saw of the RGESN 2024 criteria, leaving every verdict to a person', {
         declaration: { type: 'string', optional: { bare: '' }, description: 'write an editable RGESN 2024 eco-design declaration page (default: src/routes/ecoconception.tsx)' },
+        force: { type: 'boolean', description: 'overwrite an existing declaration file when used with --declaration' },
         service: { type: 'string', description: 'the service\'s name, written into --declaration' },
         org: { type: 'string', description: 'the entity running the evaluation, written into --declaration' },
         contact: { type: 'string', description: 'the contact email, written into --declaration' },
         root: ROOT,
-      }, { positionals: ['[dir]'], exits: [OK, [1, 'the build failed'], USAGE_EXIT] })
+      }, { positionals: ['[dir]'], exits: [OK, [1, 'the build failed, or the file --declaration would write exists without --force'], USAGE_EXIT] })
       const { formatEcoResult, runEco } = await import('../eco/index')
-      const result = await failing('eco', () => runEco({ root: rootOf(cwd, values.root, dir), declaration: values.declaration, service: values.service, organization: values.org, contactEmail: values.contact }))
+      const result = await failing('eco', () => runEco({ root: rootOf(cwd, values.root, dir), declaration: values.declaration, force: values.force === true, service: values.service, organization: values.org, contactEmail: values.contact }))
       console.log(formatEcoResult(result))
       return 0
     },

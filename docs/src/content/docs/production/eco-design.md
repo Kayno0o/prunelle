@@ -104,7 +104,7 @@ The RGESN asks a service to publish an eco-design declaration: who evaluated it,
 prunelle eco --declaration --service "Mon service" --org "Mon organisme" --contact eco@example.fr
 ```
 
-`--declaration` writes `src/routes/ecoconception.tsx`: a French page laid out like the State's declaration tool, with each prerendered page's EcoIndex (labelled a static estimate), what prunelle saw for each criterion, and an `[à compléter ...]` placeholder for every verdict and every fact prunelle cannot know. Where a check reads the JSX (4.1 and 4.4), the evidence says it does not see dynamic values, the content of components or lines under `prunelle-ignore`. With no prerendered page, the declaration claims nothing about JavaScript or requests. `prunelle check` warns `rgesn/declaration` until no placeholder is left.
+`--declaration` writes `src/routes/ecoconception.tsx`: a French page laid out like the State's declaration tool, with each prerendered page's EcoIndex (labelled a static estimate), what prunelle saw for each criterion, and an `[à compléter ...]` placeholder for every verdict and every fact prunelle cannot know. Where a check reads the JSX (4.1 and 4.4), the evidence says it does not see dynamic values, the content of components or lines under `prunelle-ignore`. With no prerendered page, the declaration claims nothing about JavaScript or requests. `prunelle check` warns `rgesn/declaration` until no placeholder is left. Once you have completed the page, a second run refuses to overwrite it and exits 1: pass `--force` to draft it again.
 
 ## Keeping pages at grade A
 

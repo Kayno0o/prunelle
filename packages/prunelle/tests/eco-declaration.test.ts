@@ -68,6 +68,17 @@ describe('#315 prunelle eco prefills what it saw and leaves every verdict to a p
     const { content } = draftEcoDeclaration({ root: tmpdir(), facts: base, write: false })
     expect(content).toContain('Estimation statique de l\'EcoIndex')
   })
+
+  test('#412 a second draft refuses to overwrite a completed declaration unless forced', () => {
+    const root = mkdtempSync(join(tmpdir(), 'prunelle-412-'))
+    tempDirs.push(root)
+    const { path } = draftEcoDeclaration({ root, facts: base })
+    writeFileSync(path, 'hand-completed')
+    expect(() => draftEcoDeclaration({ root, facts: base })).toThrow('already exists: pass --force')
+    expect(readFileSync(path, 'utf8')).toBe('hand-completed')
+    draftEcoDeclaration({ root, facts: base, force: true })
+    expect(readFileSync(path, 'utf8')).not.toBe('hand-completed')
+  })
 })
 
 describe('#123 prunelle eco reports what it measured of the RGESN 2024 criteria', () => {
@@ -169,7 +180,7 @@ describe('#217 runEco threads compliance.ignore, site and routesDir from prunell
     expect(first.criteria.find(c => c.id === '4.4')?.evidence).toStartWith('prunelle check ne signale aucune ressource tierce')
     expect(first.criteria.find(c => c.id === '6.7')?.evidence).not.toContain('un autre domaine')
 
-    const second = await runEco({ root: dir, declaration: '' })
+    const second = await runEco({ root: dir, declaration: '', force: true })
     expect(second.declaration?.content).toContain('<dt>Échantillon de pages</dt>\n          <dd>/</dd>')
     expect(second.declaration?.content).not.toContain('<code>/ecoconception</code>')
   })

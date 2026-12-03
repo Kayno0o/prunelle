@@ -1,7 +1,7 @@
 // Drafts an editable French RGESN 2024 eco-design declaration page, shaped like the State's declaration tool, from what a build and `prunelle check` measure.
 
 import type { BundleReport } from '../build/report'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { escapeAttr, escapeJsxText, formatFrenchDate, layoutRendersMain, STATEMENT_PLACEHOLDER } from '../a11y/declaration'
 import { relPosix } from '../build/files'
@@ -51,6 +51,8 @@ export interface EcoDeclarationOptions {
   date?: Date | undefined
   /** Write the page to disk (default: `true`). */
   write?: boolean | undefined
+  /** Overwrite a declaration already at the destination (default: refuse). */
+  force?: boolean | undefined
 }
 
 export interface EcoDeclarationResult {
@@ -320,6 +322,8 @@ ${criteriaSections(criteria)}
 `
 
   if (options.write !== false) {
+    if (existsSync(dest) && options.force !== true)
+      throw new Error(`prunelle: ${relativePath} already exists: pass --force to overwrite it.`)
     mkdirSync(dirname(dest), { recursive: true })
     writeFileSync(dest, content)
   }

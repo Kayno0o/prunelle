@@ -13,6 +13,8 @@ export interface EcoRunOptions {
   root: string
   /** Write the declaration page, at this path (`''` for `<routesDir>/ecoconception.tsx`). */
   declaration?: string | undefined
+  /** Overwrite a declaration already there. */
+  force?: boolean | undefined
   service?: string | undefined
   organization?: string | undefined
   contactEmail?: string | undefined
@@ -51,6 +53,7 @@ export async function runEco(options: EcoRunOptions): Promise<EcoRunResult> {
     outPath: options.declaration === '' ? undefined : options.declaration,
     routesDir: facts.routesDir,
     facts,
+    force: options.force,
     service: options.service,
     organization: options.organization,
     contactEmail: options.contactEmail,
