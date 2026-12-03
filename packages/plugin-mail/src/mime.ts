@@ -1,7 +1,7 @@
 // RFC 5322 / RFC 2047 / RFC 2045 MIME message formatting and RFC 5321 DATA dot-stuffing.
 
-import type { SentMail } from './types'
-import { assertNoHeaderInjection } from './types'
+import type { MailAttachment, SentMail } from './types'
+import { assertNoHeaderInjection, attachmentToBase64, validateAttachments, validateHeaders } from './types'
 
 const NON_ASCII_RE = /[^\x20-\x7E]/
 const WHITESPACE_OR_ANGLE_RE = /[\s<>]/
@@ -122,50 +122,129 @@ export function dotStuffSmtpData(rawMessage: string): string {
   return stuffed.endsWith('\r\n') ? `${stuffed}.\r\n` : `${stuffed}\r\n.\r\n`
 }
 
-/** Builds an RFC 5322 + MIME message (using `multipart/alternative` when both `text` and `html` are present). */
+const ATTR_CHAR_RE = /^[A-Za-z0-9!#$&+\-.^_`|~]$/
+
+function formatRfc5322Date(sentAt: string): string {
+  return new Date(sentAt).toUTCString().replace(/GMT$/, '+0000')
+}
+
+function encodeRfc2231(value: string): string {
+  const bytes = Buffer.from(value, 'utf8')
+  let out = ''
+  for (const byte of bytes) {
+    const ch = String.fromCharCode(byte)
+    out += ATTR_CHAR_RE.test(ch) ? ch : `%${byte.toString(16).toUpperCase().padStart(2, '0')}`
+  }
+  return out
+}
+
+function formatFilenameParams(paramName: 'name' | 'filename', filename: string): string {
+  if (!NON_ASCII_RE.test(filename)) {
+    const escaped = filename.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+    return `${paramName}="${escaped}"`
+  }
+  const asciiFallback = filename.replace(/[^\x20-\x7E]/g, '_').replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+  return `${paramName}="${asciiFallback}"; ${paramName}*=UTF-8''${encodeRfc2231(filename)}`
+}
+
+function wrapBase64(base64: string): string {
+  if (base64.length <= QP_LINE_MAX)
+    return base64
+  const lines: string[] = []
+  for (let i = 0; i < base64.length; i += QP_LINE_MAX)
+    lines.push(base64.slice(i, i + QP_LINE_MAX))
+  return lines.join('\r\n')
+}
+
+function buildBodyEntity(mail: SentMail, altBoundary: string): { headers: string[], body: string } {
+  const hasText = mail.text !== undefined
+  const hasHtml = mail.html !== undefined
+  if (hasText && hasHtml) {
+    return {
+      headers: [`Content-Type: multipart/alternative; boundary="${altBoundary}"`],
+      body: [
+        `--${altBoundary}`,
+        'Content-Type: text/plain; charset=utf-8',
+        'Content-Transfer-Encoding: quoted-printable',
+        '',
+        encodeQuotedPrintable(mail.text!),
+        `--${altBoundary}`,
+        'Content-Type: text/html; charset=utf-8',
+        'Content-Transfer-Encoding: quoted-printable',
+        '',
+        encodeQuotedPrintable(mail.html!),
+        `--${altBoundary}--`,
+      ].join('\r\n'),
+    }
+  }
+  if (hasHtml) {
+    return {
+      headers: ['Content-Type: text/html; charset=utf-8', 'Content-Transfer-Encoding: quoted-printable'],
+      body: encodeQuotedPrintable(mail.html!),
+    }
+  }
+  return {
+    headers: ['Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: quoted-printable'],
+    body: encodeQuotedPrintable(mail.text ?? ''),
+  }
+}
+
+function buildAttachmentPart(attachment: MailAttachment): string {
+  return [
+    foldHeader('Content-Type', `${attachment.contentType}; ${formatFilenameParams('name', attachment.filename)}`),
+    foldHeader('Content-Disposition', `attachment; ${formatFilenameParams('filename', attachment.filename)}`),
+    'Content-Transfer-Encoding: base64',
+    '',
+    wrapBase64(attachmentToBase64(attachment.content)),
+  ].join('\r\n')
+}
+
+/** Builds an RFC 5322 + MIME message (using `multipart/alternative` for text+HTML and `multipart/mixed` when attachments are present; `bcc` is never emitted in MIME headers). */
 export function buildMimeMessage(mail: SentMail, domain?: string): string {
   const safeDomain = validateEhloHost(domain ?? mailDomain(mail.from) ?? 'localhost')
-  for (const [label, value] of [['from', mail.from], ['replyTo', mail.replyTo ?? ''], ['subject', mail.subject], ['id', mail.id], ...mail.to.map(to => ['to', to] as const)] as const)
+  for (const [label, value] of [
+    ['from', mail.from],
+    ['replyTo', mail.replyTo ?? ''],
+    ['subject', mail.subject],
+    ['id', mail.id],
+    ...mail.to.map(to => ['to', to] as const),
+    ...(mail.cc ?? []).map(cc => ['cc', cc] as const),
+  ] as const)
     assertNoHeaderInjection(value, label)
+
+  const customHeaders = validateHeaders(mail.headers)
+  const attachments = validateAttachments(mail.attachments)
   const headers = [
     foldHeader('From', encodeAddressHeader(mail.from)),
     foldHeader('To', mail.to.map(encodeAddressHeader).join(', ')),
+    ...(mail.cc !== undefined && mail.cc.length > 0 ? [foldHeader('Cc', mail.cc.map(encodeAddressHeader).join(', '))] : []),
     ...(mail.replyTo !== undefined ? [foldHeader('Reply-To', encodeAddressHeader(mail.replyTo))] : []),
     foldHeader('Subject', encodeRfc2047(mail.subject)),
-    `Date: ${new Date(mail.sentAt).toUTCString()}`,
+    `Date: ${formatRfc5322Date(mail.sentAt)}`,
     `Message-ID: <${mail.id}@${safeDomain}>`,
     'MIME-Version: 1.0',
+    ...(customHeaders !== undefined ? Object.entries(customHeaders).map(([name, value]) => foldHeader(name, encodeRfc2047(value))) : []),
   ]
 
-  const hasText = mail.text !== undefined
-  const hasHtml = mail.html !== undefined
-
-  if (hasText && hasHtml) {
-    const boundary = `----=_PruMail_${mail.id.replace(/[^A-Za-z0-9]/g, '')}`
-    headers.push(`Content-Type: multipart/alternative; boundary="${boundary}"`)
+  const safeId = mail.id.replace(/[^A-Za-z0-9]/g, '') || '0'
+  if (attachments !== undefined && attachments.length > 0) {
+    const mixedBoundary = `----=_PruMixed_${safeId}`
+    const bodyEntity = buildBodyEntity(mail, `----=_PruAlt_${safeId}`)
+    headers.push(`Content-Type: multipart/mixed; boundary="${mixedBoundary}"`)
     return [
       headers.join('\r\n'),
       '',
-      `--${boundary}`,
-      'Content-Type: text/plain; charset=utf-8',
-      'Content-Transfer-Encoding: quoted-printable',
+      `--${mixedBoundary}`,
+      bodyEntity.headers.join('\r\n'),
       '',
-      encodeQuotedPrintable(mail.text!),
-      `--${boundary}`,
-      'Content-Type: text/html; charset=utf-8',
-      'Content-Transfer-Encoding: quoted-printable',
-      '',
-      encodeQuotedPrintable(mail.html!),
-      `--${boundary}--`,
+      bodyEntity.body,
+      ...attachments.flatMap(attachment => [`--${mixedBoundary}`, buildAttachmentPart(attachment)]),
+      `--${mixedBoundary}--`,
       '',
     ].join('\r\n')
   }
 
-  if (hasHtml) {
-    headers.push('Content-Type: text/html; charset=utf-8', 'Content-Transfer-Encoding: quoted-printable')
-    return `${headers.join('\r\n')}\r\n\r\n${encodeQuotedPrintable(mail.html!)}\r\n`
-  }
-
-  headers.push('Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: quoted-printable')
-  return `${headers.join('\r\n')}\r\n\r\n${encodeQuotedPrintable(mail.text ?? '')}\r\n`
+  const bodyEntity = buildBodyEntity(mail, `----=_PruMail_${safeId}`)
+  headers.push(...bodyEntity.headers)
+  return `${headers.join('\r\n')}\r\n\r\n${bodyEntity.body}\r\n`
 }

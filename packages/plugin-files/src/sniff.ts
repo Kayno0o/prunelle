@@ -65,6 +65,8 @@ const MIME_EXTENSIONS: Record<string, string> = {
 }
 
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true })
+const MAX_TEXT_SNIFF_BYTES = 4096
+const HTML_START_RE = /^<!doctype\s+html\b|^<(?:html|head|body|script|iframe|style|title|link|meta|base|object|embed|form|input|button|select|textarea|img|a|div|span|p|br|table|font|b|h[1-6]|pre|details|dialog|audio|video|source|template|math|frameset|applet|marquee|noscript)(?:\s|>|\/)/i
 
 function hasBytesAt(bytes: Uint8Array, offset: number, expected: readonly number[]): boolean {
   if (bytes.byteLength < offset + expected.length)
@@ -139,12 +141,21 @@ function sniffWebm(bytes: Uint8Array): boolean {
 }
 
 function sniffMp3Frame(bytes: Uint8Array): boolean {
-  if (bytes.byteLength < 2)
+  if (bytes.byteLength < 4)
     return false
   const b0 = bytes[0]!
   const b1 = bytes[1]!
-  // MPEG frame sync: 11 leading 1-bits (`0xFF`, top 3 bits of b1 set), valid version (!= 01), valid layer (!= 00).
-  return b0 === 0xFF && (b1 & 0xE0) === 0xE0 && (b1 & 0x18) !== 0x08 && (b1 & 0x06) !== 0x00
+  const b2 = bytes[2]!
+  // Reject UTF-16LE BOM (`0xFF 0xFE`) and all-ones padding (`0xFF 0xFF`), and require a valid 4-byte MPEG Layer II/III header.
+  if (b0 !== 0xFF || b1 === 0xFE || b1 === 0xFF)
+    return false
+  const syncOk = (b1 & 0xE0) === 0xE0
+  const versionOk = (b1 & 0x18) !== 0x08
+  const layer = b1 & 0x06
+  const layerOk = layer === 0x02 || layer === 0x04
+  const bitrateOk = (b2 & 0xF0) !== 0xF0
+  const sampleRateOk = (b2 & 0x0C) !== 0x0C
+  return syncOk && versionOk && layerOk && bitrateOk && sampleRateOk
 }
 
 function sniffBinaryMime(bytes: Uint8Array): string | undefined {
@@ -192,9 +203,31 @@ function hasDisallowedBinaryControls(bytes: Uint8Array): boolean {
   return false
 }
 
+function utf8SequenceLength(leadByte: number): number {
+  if ((leadByte & 0xE0) === 0xC0)
+    return 2
+  if ((leadByte & 0xF0) === 0xE0)
+    return 3
+  if ((leadByte & 0xF8) === 0xF0)
+    return 4
+  return 0
+}
+
+function utf8HeadEnd(bytes: Uint8Array, limit: number): number {
+  if (bytes.byteLength <= limit)
+    return bytes.byteLength
+  // When truncating at `limit`, drop an incomplete trailing multi-byte codepoint straddling the cut.
+  let idx = limit - 1
+  const minIdx = Math.max(0, limit - 4)
+  while (idx > minIdx && (bytes[idx]! & 0xC0) === 0x80)
+    idx--
+  const seqLen = utf8SequenceLength(bytes[idx]!)
+  return seqLen > 0 && idx + seqLen > limit ? idx : limit
+}
+
 function stripLeadingMarkupPrologue(text: string): string {
   let rest = text.replace(/^\uFEFF/, '').trimStart()
-  for (let i = 0; i < 8; i++) {
+  for (;;) {
     if (rest.startsWith('<?xml')) {
       const end = rest.indexOf('?>')
       if (end < 0)
@@ -225,23 +258,22 @@ function sniffTextMime(bytes: Uint8Array): string | undefined {
   if (bytes.byteLength === 0 || hasDisallowedBinaryControls(bytes))
     return undefined
 
-  // Decode a bounded prefix for markup detection, and validate UTF-8 across the full buffer.
-  let fullText: string
+  // Decode only a bounded UTF-8 prefix so large uploads do not decode megabytes on the hot path.
+  const end = utf8HeadEnd(bytes, MAX_TEXT_SNIFF_BYTES)
+  let head: string
   try {
-    fullText = UTF8_DECODER.decode(bytes)
+    head = UTF8_DECODER.decode(bytes.subarray(0, end))
   }
   catch {
     return undefined
   }
 
-  const head = fullText.slice(0, 4096)
   const trimmed = head.replace(/^\uFEFF/, '').trimStart()
-  if (/^<!doctype\s+html\b/i.test(trimmed) || /^<(?:html|head|body|script)\b/i.test(trimmed))
-    return 'text/html'
-
   const afterPrologue = stripLeadingMarkupPrologue(head)
   if (/^<svg(?:\s|>|\/)/i.test(afterPrologue))
     return 'image/svg+xml'
+  if (HTML_START_RE.test(afterPrologue) || afterPrologue.startsWith('<!--'))
+    return 'text/html'
   if (trimmed.startsWith('<?xml'))
     return 'application/xml'
 

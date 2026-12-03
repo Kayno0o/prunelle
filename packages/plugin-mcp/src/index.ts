@@ -3,19 +3,21 @@
 // over a bearer-authenticated endpoint via `PrunellePlugin.server`, keeping core free of MCP code.
 
 import type { PrunellePlugin } from 'prunelle/config'
-import type { ActionContext, InferOutput, RateLimit, RateLimiter, RequestContext, ServerAction, StandardSchemaV1 } from 'prunelle/server'
+import type { ActionContext, InferOutput, RateLimit, RequestContext, ServerAction, StandardSchemaV1 } from 'prunelle/server'
+import type { McpAuthenticator, McpTokenSource } from './auth'
 import type { McpBudgetOptions, McpFootprint } from './footprint'
 import type { McpPruneMode, McpToolResult } from './format'
 import type { ListedTool, McpToolAnnotations, ResolvedResource, ResolvedToolEntry } from './rpc'
 import type { CompactSchemaOptions, JsonSchemaObject } from './schema'
 
-import { readFile, stat } from 'node:fs/promises'
 import { definePlugin } from 'prunelle/config'
-import { rateLimitKey } from 'prunelle/internal/server'
-import { isTrustedOrigin, nodeEnv, safeEqual } from 'prunelle/server'
+import { isTrustedOrigin, nodeEnv, SHARED_STORE } from 'prunelle/server'
+import { createAuthorizer, createPostTokenConsumer, createTokenFileReader, FAILED_AUTH_MAX, FAILED_AUTH_WINDOW_MS, MIN_TOKEN_BYTES, resolveToken } from './auth'
 import { collectBudgetViolations, computeFootprint, formatMcpFootprint } from './footprint'
 import { createRpcDispatcher } from './rpc'
 import { isPlainRecord, isStandardSchema, normalizeObjectSchema, schemaToJsonSchema } from './schema'
+
+export type { McpAuthenticator, McpTokenSource } from './auth'
 
 export { formatMcpFootprint } from './footprint'
 export type { McpBudgetOptions, McpFootprint, McpToolFootprint } from './footprint'
@@ -144,12 +146,6 @@ export function mcpTool(tool: McpTool): McpTool {
   return tool
 }
 
-export type McpTokenSource =
-  | string
-  | { env: string }
-  | { file: string }
-  | (() => string | undefined | Promise<string | undefined>)
-
 export interface McpOptions {
   /** Server name reported in `initialize` `serverInfo.name` (default: 'prunelle-mcp'). */
   name?: string | undefined
@@ -159,8 +155,10 @@ export interface McpOptions {
   instructions?: string | undefined
   /** HTTP endpoint path (default: '/mcp/tools'). */
   path?: string | undefined
-  /** Bearer token source: inline string, `{ env }`, `{ file }`, or resolver function. */
+  /** Bearer token source: inline string, `{ env }`, `{ file }` (relative paths resolve against the app root), or resolver function. */
   token?: McpTokenSource | undefined
+  /** Custom bearer-token authenticator: validates the bearer token, populates `ctx.locals` (e.g. `ctx.locals.user`), and returns a truthy value to allow or falsy (`false`/`null`/`undefined`) to reject with `401`. When set alongside `token`, both must pass. */
+  authenticate?: McpAuthenticator | undefined
   /** Map of MCP tool names to Prunelle `action()` or handler definitions. */
   tools: Record<string, McpTool>
   /** Optional on-demand MCP resources exposed via `resources/list` and `resources/read`. */
@@ -169,7 +167,7 @@ export interface McpOptions {
   schemas?: Record<string, StandardSchemaV1 | JsonSchemaObject> | undefined
   /** Optional domain-error formatter for thrown errors (defaults to `err.message`). */
   mapError?: ((error: unknown) => string | { message: string } | undefined) | undefined
-  /** Strip JSON Schema boilerplate, form-coercion unions, `x-*` keys, and homogeneous records in `tools/list` (default: true). */
+  /** Strip JSON Schema boilerplate, form-coercion unions, and `x-*` keys in `tools/list` (default: true; pass `{ foldHomogeneousObjects: true }` to also fold homogeneous records). */
   compactSchemas?: boolean | CompactSchemaOptions | undefined
   /** Strip `null`/`undefined` (`'nullish'`) or also empty `[]`/`{}` (`true`) from JSON tool outputs (default: false). */
   pruneEmpty?: McpPruneMode | undefined
@@ -353,123 +351,6 @@ export function inspectMcpFootprint(
   return computeFootprint(options.instructions, listedTools)
 }
 
-interface CachedTokenFile {
-  mtimeNs: bigint
-  ctimeNs: bigint
-  size: bigint
-  ino: bigint
-  token: string | undefined
-}
-
-function createTokenFileReader(): (filePath: string) => Promise<string | undefined> {
-  const cache = new Map<string, CachedTokenFile>()
-
-  return async (filePath: string): Promise<string | undefined> => {
-    try {
-      const info = await stat(filePath, { bigint: true })
-      const prev = cache.get(filePath)
-      if (
-        prev !== undefined
-        && prev.mtimeNs === info.mtimeNs
-        && prev.ctimeNs === info.ctimeNs
-        && prev.size === info.size
-        && prev.ino === info.ino
-      ) {
-        return prev.token
-      }
-      const raw = (await readFile(filePath, 'utf8')).trim()
-      const token = raw.length > 0 ? raw : undefined
-      cache.set(filePath, {
-        mtimeNs: info.mtimeNs,
-        ctimeNs: info.ctimeNs,
-        size: info.size,
-        ino: info.ino,
-        token,
-      })
-      return token
-    }
-    catch {
-      cache.delete(filePath)
-      return undefined
-    }
-  }
-}
-
-async function resolveToken(
-  src: McpTokenSource | undefined,
-  readTokenFile: (filePath: string) => Promise<string | undefined>,
-): Promise<string | undefined> {
-  if (src === undefined)
-    return undefined
-  if (typeof src === 'function') {
-    const val = (await src())?.trim()
-    return val && val.length > 0 ? val : undefined
-  }
-  if (typeof src === 'string') {
-    const val = src.trim()
-    return val.length > 0 ? val : undefined
-  }
-  if ('env' in src) {
-    const val = process.env[src.env]?.trim()
-    return val && val.length > 0 ? val : undefined
-  }
-  if ('file' in src)
-    return readTokenFile(src.file)
-  return undefined
-}
-
-
-function extractBearerToken(request: Request): string | undefined {
-  const header = request.headers.get('authorization')
-  if (header === null)
-    return undefined
-  const match = /^Bearer\s+(.+)$/i.exec(header.trim())
-  if (!match)
-    return undefined
-  const token = match[1]?.trim()
-  return token && token.length > 0 ? token : undefined
-}
-
-/** The shortest bearer token the endpoint accepts: 32 bytes, the size of a random key. */
-const MIN_TOKEN_BYTES = 32
-/** Wrong or missing bearer tokens one client may send per window before the endpoint answers 429. */
-const FAILED_AUTH_MAX = 10
-const FAILED_AUTH_WINDOW_MS = 60_000
-
-function mcpTooManyRequests(retryAfter: number): Response {
-  return Response.json(
-    { ok: false, status: 429, error: 'Too many requests' },
-    { status: 429, headers: { 'retry-after': String(retryAfter) } },
-  )
-}
-
-function createAuthorizer(
-  tokenSource: McpTokenSource | undefined,
-  readTokenFile: (filePath: string) => Promise<string | undefined>,
-  failedAuthLimit: RateLimit<RequestContext>,
-  failures: RateLimiter,
-): (ctx: RequestContext) => Promise<Response | undefined> {
-  return async (ctx) => {
-    const configured = await resolveToken(tokenSource, readTokenFile)
-    if (configured === undefined || Buffer.byteLength(configured) < MIN_TOKEN_BYTES)
-      return new Response('Not Found', { status: 404 })
-
-    const key = rateLimitKey(failedAuthLimit, ctx)
-    const retryAfter = await failures.peek(key)
-    if (retryAfter > 0)
-      return mcpTooManyRequests(retryAfter)
-    const provided = extractBearerToken(ctx.request)
-    if (provided === undefined || !safeEqual(provided, configured)) {
-      await failures.hit(key)
-      return Response.json(
-        { error: 'Unauthorized' },
-        { status: 401, headers: { 'www-authenticate': 'Bearer' } },
-      )
-    }
-    return undefined
-  }
-}
-
 export function mcp<T extends Record<string, unknown>>(
   options: Omit<McpOptions, 'tools'> & { tools: McpToolsRecord<T> },
 ): PrunellePlugin
@@ -497,8 +378,13 @@ export function mcp(options: McpOptions): PrunellePlugin {
   return definePlugin({
     name: '@prunellejs/mcp',
 
-    async requires() {
-      const configured = await resolveToken(options.token, readTokenFile)
+    async requires(ctx) {
+      if (options.token === undefined) {
+        return options.authenticate !== undefined
+          ? []
+          : ['no `token`, so the endpoint answers 404 to every call: pass `token: { env: \'MCP_TOKEN\' }` and set `MCP_TOKEN`, or `token: { file }`.']
+      }
+      const configured = await resolveToken(options.token, readTokenFile, ctx.root)
       if (configured === undefined)
         return ['no `token`, so the endpoint answers 404 to every call: pass `token: { env: \'MCP_TOKEN\' }` and set `MCP_TOKEN`, or `token: { file }`.']
       return Buffer.byteLength(configured) < MIN_TOKEN_BYTES
@@ -524,7 +410,7 @@ export function mcp(options: McpOptions): PrunellePlugin {
 
       const failedAuthLimit: RateLimit<RequestContext> = { max: FAILED_AUTH_MAX, windowMs: FAILED_AUTH_WINDOW_MS }
       const failures = api.rateLimiter(failedAuthLimit, 'failed-auth')
-      const authorize = createAuthorizer(options.token, readTokenFile, failedAuthLimit, failures)
+      const authorize = createAuthorizer(options.token, options.authenticate, readTokenFile, api.root, failedAuthLimit, failures)
       const rpc = createRpcDispatcher({
         serverName,
         serverVersion,
@@ -540,17 +426,7 @@ export function mcp(options: McpOptions): PrunellePlugin {
 
       const serverRateLimit = rateLimit !== undefined ? { ...rateLimit } : undefined
       const postLimiter = serverRateLimit !== undefined ? api.rateLimiter(serverRateLimit, 'post') : undefined
-      const consumePostTokens = postLimiter !== undefined && serverRateLimit !== undefined
-        ? async (ctx: RequestContext, count: number): Promise<Response | undefined> => {
-            const key = rateLimitKey(serverRateLimit, ctx)
-            for (let i = 0; i < count; i++) {
-              const retryAfter = await postLimiter.hit(key)
-              if (retryAfter > 0)
-                return mcpTooManyRequests(retryAfter)
-            }
-            return undefined
-          }
-        : undefined
+      const consumePostTokens = createPostTokenConsumer(serverRateLimit, postLimiter, api.inject(SHARED_STORE))
 
       api.route('POST', endpoint, async (ctx) => {
         const limited = await consumePostTokens?.(ctx, 1)

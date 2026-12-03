@@ -13,7 +13,7 @@
 
 `createJobs()` returns a single object that is both the `PrunellePlugin` (`enforce: 'pre'`, register in `prunelle.config.ts`) and the handle routes/actions call `jobs.enqueue()` on:
 
-- `db`: SQLite file path or existing `bun:sqlite` `Database` instance (default: the SQLite file or Postgres database `store` names in `prunelle.config.ts`, whose queue every machine shares, else `':memory:'`). Relative paths resolve against the app root inside `server(api)`. A production start refuses an in-memory store with an actionable fix naming `createJobs({ db: 'data/jobs.db' })` unless `allowMemoryInProd: true`.
+- `db`: SQLite file path (created with `0600` permissions) or existing `bun:sqlite` `Database` instance (default: the SQLite file or Postgres database `store` names in `prunelle.config.ts`, whose queue every machine shares, else `':memory:'`). Relative paths resolve against the app root inside `server(api)`. A production start refuses an in-memory store with an actionable fix naming `createJobs({ db: 'data/jobs.db' })` unless `allowMemoryInProd: true`.
 - `pollIntervalMs`: background worker poll interval in ms (default `500`).
 - `scheduleIntervalMs`: background cron check interval in ms (default `1000`).
 - `concurrency`: max concurrent jobs per worker (default `4`).
@@ -30,7 +30,7 @@
 ## Queues & Standard Schema Validation
 
 - Untyped/explicitly typed: `jobs.queue<Payload>('emails', handler, { attempts, backoff })`
-- Standard Schema (Zod, Valibot, ArkType, etc.), both forms supported with full static input inference and runtime validation on `enqueue()` and execution:
+- Standard Schema (Zod, Valibot, ArkType, etc.), both forms supported with full static input inference and runtime validation on `enqueue()` and execution (raw payloads are JSON-serialized first so transforming schemas such as ISO string to `Date` and top-level `undefined` work cleanly, while non-JSON values fail fast at `enqueue()`):
   - `jobs.queue('emails', emailSchema, (data, ctx) => { ... }, { attempts: 5, backoff: 'exponential' })`
   - `jobs.queue('emails', (data, ctx) => { ... }, { schema: emailSchema, attempts: 5, backoff: 'fixed' })`
 - `timeout`: a time limit per run, in milliseconds or a duration string (`'30s'`, `'5m'`); past it `ctx.signal` aborts and the run counts as a failed attempt, retried with the queue's backoff. No limit by default: a live worker renews a running job's lease, so a handler that never settles holds its job until the process stops.
@@ -39,7 +39,7 @@
 - `await jobs.enqueue(name, data, { delay, key, dedupWindow })`:
   - `delay`: milliseconds or duration string (`'500ms'`, `'5s'`, `'10m'`, `'2h'`, `'1d'`).
   - `key`: per-queue deduplication key enforced by a SQLite unique index while the job is `pending`/`running` (survives restarts; re-enqueuing returns `{ id, queue, runAt, deduplicated: true }`). Free again once the job completes or fails. No personal data in a key: it stays on the finished row until purged.
-  - `dedupWindow`: duration; keeps `key` taken that long after the job finished (cut short when the finished row is purged).
+  - `dedupWindow`: duration; persisted on the job row so `key` stays taken that long after the job finished even when a later `enqueue()` omits `dedupWindow` (cut short when the finished row is purged).
 
 ## Cron Schedules & Multi-Process Lock
 

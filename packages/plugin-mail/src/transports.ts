@@ -2,7 +2,7 @@
 
 import type { MailTransport, SentMail } from './types'
 import { smtp } from './smtp'
-import { MailDeliveryUnknownError, MailNotConfiguredError } from './types'
+import { attachmentToBase64, MailDeliveryError, MailDeliveryUnknownError, MailNotConfiguredError, validateAttachments, validateHeaders } from './types'
 
 const DEFAULT_HTTP_TIMEOUT_MS = 10_000
 // A provider's error body lands in the thrown message and so in logs: enough to name the cause, not to copy a mail or a token back.
@@ -70,9 +70,14 @@ async function sendJsonWithRetry(params: {
     const text = (await res.text()).slice(0, ERROR_BODY_MAX_CHARS)
     if (!idempotent && res.status >= 500)
       throw new MailDeliveryUnknownError(provider, mailId, `HTTP ${res.status}: ${text}`)
+    const isPermanentClientError = res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429
     const retryable = res.status === 429 || (idempotent && res.status >= 500)
-    if (!retryable || attempt >= retries)
-      throw new Error(`@prunellejs/mail (${provider}): HTTP ${res.status}: ${text}`)
+    if (!retryable || attempt >= retries) {
+      const message = `@prunellejs/mail (${provider}): HTTP ${res.status}: ${text}`
+      throw isPermanentClientError
+        ? new MailDeliveryError(message, { retryable: false, statusCode: res.status })
+        : new Error(message)
+    }
     await Bun.sleep(retryDelayMs(res, attempt))
   }
 }
@@ -87,13 +92,27 @@ export function resend(options: ResendOptions = {}): MailTransport {
       const apiKey = options.apiKey ?? process.env.RESEND_API_KEY
       if (!apiKey)
         throw new MailNotConfiguredError('RESEND_API_KEY is not set')
+      const customHeaders = validateHeaders(mail.headers)
+      const attachments = validateAttachments(mail.attachments)
       const body = JSON.stringify({
         from: mail.from,
         to: mail.to,
+        ...(mail.cc !== undefined && mail.cc.length > 0 ? { cc: mail.cc } : {}),
+        ...(mail.bcc !== undefined && mail.bcc.length > 0 ? { bcc: mail.bcc } : {}),
         reply_to: mail.replyTo,
         subject: mail.subject,
         text: mail.text,
         html: mail.html,
+        ...(customHeaders !== undefined ? { headers: customHeaders } : {}),
+        ...(attachments !== undefined && attachments.length > 0
+          ? {
+              attachments: attachments.map(a => ({
+                filename: a.filename,
+                content: attachmentToBase64(a.content),
+                content_type: a.contentType,
+              })),
+            }
+          : {}),
       })
       await sendJsonWithRetry({
         provider: 'resend',
@@ -123,13 +142,27 @@ export function postmark(options: PostmarkOptions = {}): MailTransport {
       const serverToken = options.serverToken ?? process.env.POSTMARK_SERVER_TOKEN
       if (!serverToken)
         throw new MailNotConfiguredError('POSTMARK_SERVER_TOKEN is not set')
+      const customHeaders = validateHeaders(mail.headers)
+      const attachments = validateAttachments(mail.attachments)
       const body = JSON.stringify({
         From: mail.from,
         To: mail.to.join(', '),
+        ...(mail.cc !== undefined && mail.cc.length > 0 ? { Cc: mail.cc.join(', ') } : {}),
+        ...(mail.bcc !== undefined && mail.bcc.length > 0 ? { Bcc: mail.bcc.join(', ') } : {}),
         ...(mail.replyTo !== undefined ? { ReplyTo: mail.replyTo } : {}),
         Subject: mail.subject,
         ...(mail.text !== undefined ? { TextBody: mail.text } : {}),
         ...(mail.html !== undefined ? { HtmlBody: mail.html } : {}),
+        ...(customHeaders !== undefined ? { Headers: Object.entries(customHeaders).map(([Name, Value]) => ({ Name, Value })) } : {}),
+        ...(attachments !== undefined && attachments.length > 0
+          ? {
+              Attachments: attachments.map(a => ({
+                Name: a.filename,
+                Content: attachmentToBase64(a.content),
+                ContentType: a.contentType,
+              })),
+            }
+          : {}),
         ...(options.messageStream !== undefined ? { MessageStream: options.messageStream } : {}),
       })
       await sendJsonWithRetry({

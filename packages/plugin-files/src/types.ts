@@ -161,6 +161,11 @@ export interface FilesOptions {
   privateCacheControl?: string | undefined
   /** Allow `memoryFiles()` in `NODE_ENV=production` without failing `requires()` (default: `false`). */
   allowMemoryInProd?: boolean | undefined
+  /**
+   * Key prefix for per-user files, wired into `USER_DATA_SERVICE` so `@prunellejs/auth` includes a user's files in account export and erases them on account deletion.
+   * Pass a base prefix string (e.g. `'users'`, resolving to `'users/<userId>'`) or a function `(userId) => string`.
+   */
+  userPrefix?: string | ((userId: string) => string) | undefined
   /** Clock function returning milliseconds since epoch (primarily for deterministic tests). */
   now?: (() => number) | undefined
 }

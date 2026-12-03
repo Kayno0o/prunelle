@@ -5,12 +5,12 @@ import type { PublicFilesService } from 'prunelle/config'
 import type { RequestContext } from 'prunelle/server'
 import type { FileInput, FileMetadata, Files, FilesOptions, FileStore, OpenedFile, PutFileOptions, StoredFile, TtlInput } from './types'
 import { createHash, randomBytes } from 'node:crypto'
-import { definePlugin, PUBLIC_FILES_SERVICE } from 'prunelle/config'
+import { definePlugin, PUBLIC_FILES_SERVICE, registerUserDataService } from 'prunelle/config'
 import { nodeEnv } from 'prunelle/server'
 import { encodeKeySegments, formatAttachmentDisposition, normalizeBasePath, normalizeFileKey, normalizeFilePrefix, parseTtlSeconds, sanitizeFilenameStem, signFileUrl, verifyFileSignature } from './keys'
 import { DEFAULT_ALLOWED_MIMES, extensionForMime, mimeMatchesAllowlist, sniffMime } from './sniff'
 import { filesProcessingList } from './processing-list'
-import { memoryFiles } from './stores'
+import { bindDiskStoreRoot, memoryFiles } from './stores'
 import { FilesError } from './types'
 
 export { encodeKeySegments, normalizeFileKey, normalizeFilePrefix, parseTtlSeconds } from './keys'
@@ -192,13 +192,7 @@ function publicFilesService(store: FileStore, basePath: string): PublicFilesServ
   }
 }
 
-async function buildServeResponse(
-  ctx: RequestContext,
-  key: string,
-  opened: OpenedFile,
-  cacheControl: string,
-): Promise<Response> {
-  const { meta } = opened
+function buildFileHeaders(key: string, meta: FileMetadata, cacheControl: string): { headers: Headers, quotedEtag: string } {
   const quotedEtag = formatEtag(meta.etag)
   const headers = new Headers({
     'content-type': meta.contentType,
@@ -213,11 +207,33 @@ async function buildServeResponse(
     headers.set('content-security-policy', "default-src 'none'; sandbox")
   }
 
+  return { headers, quotedEtag }
+}
+
+async function buildServeResponse(
+  ctx: RequestContext,
+  key: string,
+  opened: OpenedFile,
+  cacheControl: string,
+): Promise<Response> {
+  const { headers, quotedEtag } = buildFileHeaders(key, opened.meta, cacheControl)
   if (etagMatches(ctx.request.headers.get('if-none-match'), quotedEtag))
     return new Response(null, { status: 304, headers })
 
   const body = await opened.body()
   return new Response(body instanceof Uint8Array ? new Uint8Array(body) : body, { status: 200, headers })
+}
+
+function buildHeadResponse(
+  ctx: RequestContext,
+  key: string,
+  meta: FileMetadata,
+  cacheControl: string,
+): Response {
+  const { headers, quotedEtag } = buildFileHeaders(key, meta, cacheControl)
+  if (etagMatches(ctx.request.headers.get('if-none-match'), quotedEtag))
+    return new Response(null, { status: 304, headers })
+  return new Response(null, { status: 200, headers })
 }
 
 function createSecretResolver(explicitSecret: string | undefined): {
@@ -264,16 +280,17 @@ interface ServeRouteDeps {
 
 function createServeHandler(deps: ServeRouteDeps): (ctx: RequestContext) => Promise<Response> {
   return async (ctx: RequestContext): Promise<Response> => {
+    const isHead = ctx.request.method === 'HEAD'
     const rawKey = ctx.params.key
     if (rawKey === undefined || rawKey.length === 0)
-      return new Response('Invalid file key', { status: 400, headers: { 'cache-control': 'no-store' } })
+      return new Response(isHead ? null : 'Invalid file key', { status: 400, headers: { 'cache-control': 'no-store' } })
 
     let key: string
     try {
       key = normalizeFileKey(rawKey)
     }
     catch {
-      return new Response('Invalid file key', { status: 400, headers: { 'cache-control': 'no-store' } })
+      return new Response(isHead ? null : 'Invalid file key', { status: 400, headers: { 'cache-control': 'no-store' } })
     }
 
     const expParam = ctx.url.searchParams.get('exp')
@@ -281,20 +298,58 @@ function createServeHandler(deps: ServeRouteDeps): (ctx: RequestContext) => Prom
     const isSignedRequest = expParam !== null || sigParam !== null
     const signatureValid = isSignedRequest && deps.verifySignedUrl(key, expParam, sigParam)
 
+    if (isHead) {
+      const meta = await deps.store.stat(key)
+      if (meta === undefined)
+        return signatureValid ? new Response(null, { status: 404, headers: { 'cache-control': 'no-store' } }) : forbidden(deps, true)
+      if (!meta.public && !signatureValid)
+        return forbidden(deps, true)
+
+      const publicCache = deps.publicCacheControl ?? (meta.immutable === true ? DEFAULT_PUBLIC_CACHE_CONTROL : REVALIDATE_PUBLIC_CACHE_CONTROL)
+      return buildHeadResponse(ctx, key, meta, isSignedRequest || !meta.public ? deps.privateCacheControl : publicCache)
+    }
+
     const opened = await lookup(deps.store, key)
     // Without a valid signature a missing key and a private one answer alike, so a probe learns nothing about which keys exist.
     if (opened === undefined)
-      return signatureValid ? new Response('Not Found', { status: 404, headers: { 'cache-control': 'no-store' } }) : forbidden(deps)
+      return signatureValid ? new Response('Not Found', { status: 404, headers: { 'cache-control': 'no-store' } }) : forbidden(deps, false)
     if (!opened.meta.public && !signatureValid)
-      return forbidden(deps)
+      return forbidden(deps, false)
 
     const publicCache = deps.publicCacheControl ?? (opened.meta.immutable === true ? DEFAULT_PUBLIC_CACHE_CONTROL : REVALIDATE_PUBLIC_CACHE_CONTROL)
     return await buildServeResponse(ctx, key, opened, isSignedRequest || !opened.meta.public ? deps.privateCacheControl : publicCache)
   }
 }
 
-function forbidden(deps: ServeRouteDeps): Response {
-  return new Response('Forbidden', { status: 403, headers: { 'cache-control': deps.privateCacheControl } })
+function forbidden(deps: ServeRouteDeps, isHead: boolean): Response {
+  return new Response(isHead ? null : 'Forbidden', { status: 403, headers: { 'cache-control': deps.privateCacheControl } })
+}
+
+function assertSafeUserId(userId: string): string {
+  if (typeof userId !== 'string' || userId.length === 0 || userId.includes('/'))
+    throw new FilesError('INVALID_KEY', '@prunellejs/files: userId must be a non-empty single path segment.', 400)
+  return normalizeFileKey(userId)
+}
+
+function createUserPrefixResolver(
+  userPrefix: string | ((userId: string) => string) | undefined,
+): ((userId: string) => string) | undefined {
+  if (userPrefix === undefined)
+    return undefined
+  if (typeof userPrefix === 'string') {
+    const base = normalizeFilePrefix(userPrefix, { allowEmpty: false })
+    return (userId: string): string => {
+      const safeId = assertSafeUserId(userId)
+      const resolved = normalizeFilePrefix(`${base}/${safeId}`, { allowEmpty: false })
+      if (!resolved.startsWith(`${base}/`) || resolved.length <= base.length + 1)
+        throw new FilesError('INVALID_KEY', '@prunellejs/files: resolved user prefix escapes configured userPrefix.', 400)
+      return resolved
+    }
+  }
+  return (userId: string): string => {
+    const safeId = assertSafeUserId(userId)
+    return normalizeFilePrefix(userPrefix(safeId), { allowEmpty: false })
+  }
 }
 
 /**
@@ -311,6 +366,7 @@ export function createFiles(options: FilesOptions = {}): Files {
   const privateCacheControl = options.privateCacheControl ?? DEFAULT_PRIVATE_CACHE_CONTROL
   const allowMemoryInProd = options.allowMemoryInProd === true
   const now = options.now ?? (() => Date.now())
+  const resolveUserPrefix = createUserPrefixResolver(options.userPrefix)
 
   if (options.maxSize !== undefined && (!Number.isFinite(options.maxSize) || options.maxSize <= 0))
     throw new FilesError('INVALID_CONFIG', '@prunellejs/files: maxSize must be a positive finite number of bytes.', 500)
@@ -338,6 +394,19 @@ export function createFiles(options: FilesOptions = {}): Files {
       return false
     }
     return verifyFileSignature(normalized, exp, sig, secret.resolve(), now())
+  }
+
+  const deleteWherePrefix = async (prefix: string): Promise<number> => {
+    const norm = normalizeFilePrefix(prefix, { allowEmpty: false })
+    if (store.deleteWhere !== undefined)
+      return await store.deleteWhere(norm)
+    const matching = await store.list(norm)
+    let removed = 0
+    for (let i = 0; i < matching.length; i++) {
+      if (await store.delete(matching[i]!.key))
+        removed++
+    }
+    return removed
   }
 
   const serveFileRoute = createServeHandler({ store, publicCacheControl, privateCacheControl, verifySignedUrl })
@@ -368,9 +437,22 @@ export function createFiles(options: FilesOptions = {}): Files {
       }
     },
     server(api) {
+      bindDiskStoreRoot(store, api.root)
       serverMaxBodySize = readServerMaxBodySize(api.config)
       api.route('GET', `${basePath}/*key`, serveFileRoute)
       api.provide(PUBLIC_FILES_SERVICE, publicFilesService(store, basePath))
+      if (resolveUserPrefix !== undefined) {
+        registerUserDataService(api, {
+          async exportUser(userId) {
+            const prefix = resolveUserPrefix(userId)
+            return { files: await store.list(prefix) }
+          },
+          async deleteUser(userId) {
+            const prefix = resolveUserPrefix(userId)
+            await deleteWherePrefix(prefix)
+          },
+        })
+      }
       api.onShutdown(() => {
         serverMaxBodySize = undefined
       })
@@ -421,16 +503,7 @@ export function createFiles(options: FilesOptions = {}): Files {
       return await store.delete(normalizeFileKey(key))
     },
     async deleteWhere(prefix: string): Promise<number> {
-      const norm = normalizeFilePrefix(prefix, { allowEmpty: false })
-      if (store.deleteWhere !== undefined)
-        return await store.deleteWhere(norm)
-      const matching = await store.list(norm)
-      let removed = 0
-      for (let i = 0; i < matching.length; i++) {
-        if (await store.delete(matching[i]!.key))
-          removed++
-      }
-      return removed
+      return await deleteWherePrefix(prefix)
     },
     url(key: string): string {
       return `${basePath}/${encodeKeySegments(key)}`

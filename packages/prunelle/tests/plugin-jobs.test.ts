@@ -6,7 +6,7 @@ import type { SentMail } from '../../plugin-mail/src/index'
 import type { StandardSchemaV1 } from '../src/server/index'
 import { afterAll, describe, expect, it, spyOn } from 'bun:test'
 import { Database } from 'bun:sqlite'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import {
@@ -1073,5 +1073,378 @@ describe('@prunellejs/jobs (#9)', () => {
     const jobs = createJobs({ db: 'postgres://user@localhost/app' })
     expect(() => jobs.enqueue('q', {})).toThrow('set `store: \'postgres://...\'` in prunelle.config.ts')
     await jobs.dispose()
+  })
+
+  describe('cron write-storm, lease renew, dedupWindow persistence, schema round-trip & SQLite permissions (#387)', () => {
+    it('claims each cron tick at most once per minute in memory and retries after a transient store error', async () => {
+      const real = createSqliteJobsStore(':memory:')
+      let claimCalls = 0
+      let failNextClaim = false
+      const store = new Proxy(real, {
+        get(target, prop) {
+          if (prop === 'claimScheduleTick') {
+            return (name: string, tickMs: number, workerId: string, now: number) => {
+              claimCalls++
+              if (failNextClaim) {
+                failNextClaim = false
+                throw new Error('transient db busy')
+              }
+              return target.claimScheduleTick(name, tickMs, workerId, now)
+            }
+          }
+          return Reflect.get(target, prop).bind(target)
+        },
+      })
+
+      let runs = 0
+      const schedules = new Map([['every-min', {
+        name: 'every-min',
+        cron: '* * * * *',
+        parsed: parseCron('* * * * *'),
+        handler: () => {
+          runs++
+        },
+        timeZone: 'UTC',
+      }]])
+      const runtime = createJobsRuntime({
+        store,
+        handleQueues: new Map(),
+        handleSchedules: schedules,
+        pollIntervalMs: 500,
+        scheduleIntervalMs: 1000,
+        concurrency: 1,
+        leaseMs: 60_000,
+        shutdownTimeoutMs: 50,
+        defaultAttempts: 1,
+        defaultBackoff: 'fixed',
+        backoffBaseMs: 1,
+        maxBackoffMs: 1,
+        retention: { completed: 86_400_000, failed: 86_400_000, scheduleRuns: 86_400_000 },
+        now: Date.now,
+      })
+
+      try {
+        const min1 = Date.UTC(2026, 6, 15, 10, 0, 0)
+        // Multiple polls inside the same minute only hit claimScheduleTick once
+        expect(await runtime.runDueSchedules(min1 + 1000)).toBe(1)
+        expect(await runtime.runDueSchedules(min1 + 2000)).toBe(0)
+        expect(await runtime.runDueSchedules(min1 + 30_000)).toBe(0)
+        expect(await runtime.runDueSchedules(min1 + 59_000)).toBe(0)
+        expect(claimCalls).toBe(1)
+        expect(runs).toBe(1)
+
+        // Next minute: transient error must NOT permanently suppress claiming that tick
+        const min2 = min1 + 60_000
+        failNextClaim = true
+        await expect(runtime.runDueSchedules(min2 + 1000)).rejects.toThrow('transient db busy')
+        expect(claimCalls).toBe(2)
+        expect(runs).toBe(1)
+
+        expect(await runtime.runDueSchedules(min2 + 2000)).toBe(1)
+        expect(await runtime.runDueSchedules(min2 + 3000)).toBe(0)
+        expect(claimCalls).toBe(3)
+        expect(runs).toBe(2)
+
+        // A second worker that loses a tick (claimScheduleTick returns false) also stops polling the store for that minute
+        let loserClaims = 0
+        const loserStore = new Proxy(real, {
+          get(target, prop) {
+            if (prop === 'claimScheduleTick') {
+              return (name: string, tickMs: number, workerId: string, now: number) => {
+                loserClaims++
+                return target.claimScheduleTick(name, tickMs, workerId, now)
+              }
+            }
+            if (prop === 'close')
+              return () => {}
+            return Reflect.get(target, prop).bind(target)
+          },
+        })
+        const loserRuntime = createJobsRuntime({
+          store: loserStore,
+          handleQueues: new Map(),
+          handleSchedules: schedules,
+          pollIntervalMs: 500,
+          scheduleIntervalMs: 1000,
+          concurrency: 1,
+          leaseMs: 60_000,
+          shutdownTimeoutMs: 50,
+          defaultAttempts: 1,
+          defaultBackoff: 'fixed',
+          backoffBaseMs: 1,
+          maxBackoffMs: 1,
+          retention: { completed: 86_400_000, failed: 86_400_000, scheduleRuns: 86_400_000 },
+          now: Date.now,
+        })
+        try {
+          expect(await loserRuntime.runDueSchedules(min2 + 4000)).toBe(0)
+          expect(await loserRuntime.runDueSchedules(min2 + 5000)).toBe(0)
+          expect(loserClaims).toBe(1)
+        }
+        finally {
+          await loserRuntime.shutdown()
+        }
+      }
+      finally {
+        await runtime.shutdown()
+      }
+    })
+
+    it('does not renew active leases on every poll tick when the lease heartbeat interval has not elapsed', async () => {
+      const real = createSqliteJobsStore(':memory:')
+      let renewCalls = 0
+      const store = new Proxy(real, {
+        get(target, prop) {
+          if (prop === 'renewOwnerLeases') {
+            return (workerId: string, leaseExpiresAt: number, now: number) => {
+              renewCalls++
+              return target.renewOwnerLeases(workerId, leaseExpiresAt, now)
+            }
+          }
+          return Reflect.get(target, prop).bind(target)
+        },
+      })
+
+      let releaseJob!: () => void
+      const jobGate = new Promise<void>((resolve) => {
+        releaseJob = resolve
+      })
+      let started!: () => void
+      const jobStarted = new Promise<void>((resolve) => {
+        started = resolve
+      })
+
+      const queues = new Map([['slow', {
+        name: 'slow',
+        handler: async () => {
+          started()
+          await jobGate
+        },
+        attempts: 1,
+        backoff: 'fixed' as const,
+      }]])
+      const runtime = createJobsRuntime({
+        store,
+        handleQueues: queues,
+        handleSchedules: new Map(),
+        pollIntervalMs: 10,
+        scheduleIntervalMs: 60_000,
+        concurrency: 2,
+        leaseMs: 30_000,
+        shutdownTimeoutMs: 500,
+        defaultAttempts: 1,
+        defaultBackoff: 'fixed',
+        backoffBaseMs: 1,
+        maxBackoffMs: 1,
+        retention: { completed: 86_400_000, failed: 86_400_000, scheduleRuns: 86_400_000 },
+        now: Date.now,
+      })
+
+      try {
+        await runtime.enqueue('slow', {})
+        runtime.start()
+        await jobStarted
+        // Let pollIntervalMs (10ms) fire several times while the job is active and a concurrency slot is still free
+        await Bun.sleep(70)
+        expect(renewCalls).toBe(0)
+        releaseJob()
+      }
+      finally {
+        await runtime.shutdown()
+      }
+    })
+
+    it('persists dedupWindow on the job row so a later enqueue without dedupWindow still deduplicates across restarts and migrations', async () => {
+      const dir = makeTemp('prunelle-jobs-dedup-persist-')
+      const dbPath = join(dir, 'jobs.db')
+      let clock = 1_700_000_000_000
+
+      // 1. Existing database created before dedup_window_ms column existed migrates cleanly
+      const legacyDb = new Database(dbPath)
+      legacyDb.exec(`
+        CREATE TABLE prunelle_jobs (
+          id TEXT PRIMARY KEY,
+          queue TEXT NOT NULL,
+          payload TEXT NOT NULL,
+          dedup_key TEXT,
+          status TEXT NOT NULL DEFAULT 'pending',
+          attempts INTEGER NOT NULL DEFAULT 0,
+          max_attempts INTEGER NOT NULL DEFAULT 3,
+          run_at INTEGER NOT NULL,
+          lease_owner TEXT,
+          lease_expires_at INTEGER,
+          last_error TEXT,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          completed_at INTEGER
+        );
+        CREATE UNIQUE INDEX idx_prunelle_jobs_dedup ON prunelle_jobs(queue, dedup_key) WHERE dedup_key IS NOT NULL;
+      `)
+      legacyDb.close()
+
+      const first = createJobs({ db: dbPath, now: () => clock })
+      first.queue('welcome', () => {})
+      first.queue('broken', () => {
+        throw new Error('fail')
+      }, { attempts: 1 })
+      const ok = await first.enqueue('welcome', {}, { key: 'welcome:1', dedupWindow: '1h' })
+      const fail = await first.enqueue('broken', {}, { key: 'broken:1', dedupWindow: '30m' })
+      await first.drain()
+      await first.dispose()
+
+      // 2. Reopen after restart and re-enqueue WITHOUT passing dedupWindow
+      const second = createJobs({ db: dbPath, now: () => clock })
+      second.queue('welcome', () => {})
+      second.queue('broken', () => {}, { attempts: 1 })
+      try {
+        clock += 20 * 60_000
+        const dupOk = await second.enqueue('welcome', {}, { key: 'welcome:1' })
+        expect(dupOk.deduplicated).toBe(true)
+        expect(dupOk.id).toBe(ok.id)
+
+        const dupFail = await second.enqueue('broken', {}, { key: 'broken:1' })
+        expect(dupFail.deduplicated).toBe(true)
+        expect(dupFail.id).toBe(fail.id)
+
+        // Past broken's 30m window, still inside welcome's 1h window
+        clock += 15 * 60_000
+        expect((await second.enqueue('broken', {}, { key: 'broken:1' })).deduplicated).toBe(false)
+        expect((await second.enqueue('welcome', {}, { key: 'welcome:1' })).deduplicated).toBe(true)
+
+        // Past welcome's 1h window
+        clock += 30 * 60_000
+        expect((await second.enqueue('welcome', {}, { key: 'welcome:1' })).deduplicated).toBe(false)
+      }
+      finally {
+        await second.dispose()
+      }
+    })
+
+    it('handles transforming, mutating, and optional-undefined Standard Schemas cleanly across JSON round-trip', async () => {
+      const jobs = createJobs()
+
+      // 1. Strict string -> Date transform (rejects Date / non-string)
+      const isoToDateSchema: StandardSchemaV1<{ at: string }, { at: Date }> = {
+        '~standard': {
+          version: 1,
+          vendor: 'test',
+          validate(value) {
+            if (typeof value !== 'object' || value === null)
+              return { issues: [{ message: 'expected object' }] }
+            const rec = value as Record<string, unknown>
+            if (typeof rec.at !== 'string' || Number.isNaN(Date.parse(rec.at)))
+              return { issues: [{ message: 'expected ISO date string', path: [{ key: 'at' }] }] }
+            return { value: { at: new Date(rec.at) } }
+          },
+        },
+      }
+
+      // 2. Schema that mutates its input object in-place during validation
+      const mutatingSchema: StandardSchemaV1<{ count: string }, { count: number }> = {
+        '~standard': {
+          version: 1,
+          vendor: 'test',
+          validate(value) {
+            if (typeof value !== 'object' || value === null)
+              return { issues: [{ message: 'expected object' }] }
+            const rec = value as Record<string, unknown>
+            if (typeof rec.count !== 'string')
+              return { issues: [{ message: 'expected string count', path: [{ key: 'count' }] }] }
+            rec.count = Number(rec.count)
+            return { value: rec as { count: number } }
+          },
+        },
+      }
+
+      // 3. Schema accepting top-level undefined (optional payload with default)
+      const optionalPayloadSchema: StandardSchemaV1<{ tag?: string } | undefined, { tag: string }> = {
+        '~standard': {
+          version: 1,
+          vendor: 'test',
+          validate(value) {
+            if (value === undefined)
+              return { value: { tag: 'default' } }
+            if (typeof value !== 'object' || value === null)
+              return { issues: [{ message: 'expected object or undefined' }] }
+            const rec = value as Record<string, unknown>
+            if (rec.tag !== undefined && typeof rec.tag !== 'string')
+              return { issues: [{ message: 'expected string tag', path: [{ key: 'tag' }] }] }
+            return { value: { tag: (rec.tag as string | undefined) ?? 'default' } }
+          },
+        },
+      }
+
+      // 4. Non-JSON-roundtrippable Date-instance schema should fail fast at enqueue()
+      const rawDateSchema: StandardSchemaV1<{ at: Date }, { at: Date }> = {
+        '~standard': {
+          version: 1,
+          vendor: 'test',
+          validate(value) {
+            if (typeof value !== 'object' || value === null || !((value as Record<string, unknown>).at instanceof Date))
+              return { issues: [{ message: 'expected Date instance', path: [{ key: 'at' }] }] }
+            return { value: value as { at: Date } }
+          },
+        },
+      }
+
+      const dates: Date[] = []
+      const counts: number[] = []
+      const tags: string[] = []
+      jobs.queue('iso-date', isoToDateSchema, (d) => {
+        dates.push(d.at)
+      })
+      jobs.queue('mutate', mutatingSchema, (d) => {
+        counts.push(d.count)
+      })
+      jobs.queue('optional', optionalPayloadSchema, (d) => {
+        tags.push(d.tag)
+      })
+      jobs.queue('raw-date', rawDateSchema, () => {})
+
+      try {
+        await jobs.enqueue('iso-date', { at: '2026-06-15T12:00:00.000Z' })
+        const callerInput = { count: '42' }
+        await jobs.enqueue('mutate', callerInput)
+        expect(callerInput.count).toBe('42')
+
+        await jobs.enqueue('optional', undefined)
+        await jobs.enqueue('optional', { tag: undefined })
+        await jobs.enqueue('optional', { tag: 'custom' })
+
+        // Non-JSON-roundtrippable Date instance fails fast at enqueue rather than silently failing in background
+        await expect(jobs.enqueue('raw-date', { at: new Date('2026-06-15T12:00:00.000Z') })).rejects.toThrow(JobValidationError)
+
+        expect(await jobs.drain()).toBe(5)
+        expect(dates).toHaveLength(1)
+        expect(dates[0]).toBeInstanceOf(Date)
+        expect(dates[0]!.toISOString()).toBe('2026-06-15T12:00:00.000Z')
+        expect(counts).toEqual([42])
+        expect(tags).toEqual(['default', 'default', 'custom'])
+      }
+      finally {
+        await jobs.dispose()
+      }
+    })
+
+    it('creates SQLite DB and WAL files with 0600 permissions without truncating existing databases', async () => {
+      const dir = makeTemp('prunelle-jobs-perms-')
+      const dbPath = join(dir, 'nested/jobs.db')
+
+      const first = createJobs({ db: dbPath })
+      const enq = await first.enqueue('q', { secret: 'token' })
+      expect(statSync(dbPath).mode & 0o777).toBe(0o600)
+      expect(statSync(`${dbPath}-wal`).mode & 0o777).toBe(0o600)
+
+      // Opening a second store on the same path must not truncate existing rows
+      const second = createJobs({ db: dbPath })
+      try {
+        expect((await second.get<{ secret: string }>(enq.id))?.data).toEqual({ secret: 'token' })
+        expect(statSync(dbPath).mode & 0o777).toBe(0o600)
+      }
+      finally {
+        await second.dispose()
+        await first.dispose()
+      }
+    })
   })
 })

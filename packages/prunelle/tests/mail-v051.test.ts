@@ -1,8 +1,10 @@
 import type { SentMail, SmtpOptions } from '../../plugin-mail/src/index'
 import { afterAll, describe, expect, it } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createJobs } from '../../plugin-jobs/src/index'
 import {
   buildMimeMessage,
   createMailer,
@@ -957,5 +959,343 @@ describe('smtp reply cap, connect deadline, and header folding (#292)', () => {
     const rawLong = buildMimeMessage({ ...base, subject: longToken })
     expect(rawLong).not.toContain('Subject:\r\n')
     expect(headerBlock(rawLong)).toContain(`Subject: ${longToken}`)
+  })
+})
+
+describe('SMTP protocol, MIME extensions, and env auto-detection (#387)', () => {
+  it('rejects untrusted TLS certs on implicit TLS (smtps:// / secure: true) and delivers when trusted/opted-out', async () => {
+    const dir = makeTemp('prunelle-mail-smtps-')
+    execFileSync('openssl', [
+      'req',
+      '-x509',
+      '-newkey',
+      'rsa:2048',
+      '-keyout',
+      join(dir, 'key.pem'),
+      '-out',
+      join(dir, 'cert.pem'),
+      '-days',
+      '1',
+      '-nodes',
+      '-subj',
+      '/CN=localhost',
+    ], { stdio: 'ignore' })
+    const key = readFileSync(join(dir, 'key.pem'), 'utf8')
+    const cert = readFileSync(join(dir, 'cert.pem'), 'utf8')
+    const received: string[] = []
+
+    const server = Bun.listen<{ buf: string, inData: boolean }>({
+      hostname: '127.0.0.1',
+      port: 0,
+      tls: { key, cert },
+      socket: {
+        open(socket) {
+          socket.data = { buf: '', inData: false }
+          socket.write('220 smtps.local ready\r\n')
+        },
+        data(socket, chunk) {
+          const state = socket.data
+          state.buf += new TextDecoder().decode(chunk)
+          for (;;) {
+            if (state.inData) {
+              const end = state.buf.indexOf('\r\n.\r\n')
+              if (end === -1)
+                return
+              received.push(state.buf.slice(0, end + 2))
+              state.buf = state.buf.slice(end + 5)
+              state.inData = false
+              socket.write('250 OK\r\n')
+              continue
+            }
+            const nl = state.buf.indexOf('\r\n')
+            if (nl === -1)
+              return
+            const line = state.buf.slice(0, nl)
+            state.buf = state.buf.slice(nl + 2)
+            if (line === 'DATA') {
+              state.inData = true
+              socket.write('354 go\r\n')
+            }
+            else if (line === 'QUIT') {
+              socket.write('221 bye\r\n')
+              socket.end()
+            }
+            else {
+              socket.write('250 OK\r\n')
+            }
+          }
+        },
+        error() {},
+      },
+    })
+
+    try {
+      const strict = smtp({ host: '127.0.0.1', port: server.port, secure: true, timeoutMs: 2_000 })
+      const err = await strict.send(sampleMail('smtps-reject')).catch((e: unknown) => e)
+      expect(err).toBeInstanceOf(Error)
+      expect((err as Error).message).not.toContain('connection closed unexpectedly')
+      expect((err as Error).message.toLowerCase()).toMatch(/cert|tls|self signed/)
+      expect(received).toHaveLength(0)
+
+      const allowed = smtp({ host: '127.0.0.1', port: server.port, secure: true, rejectUnauthorized: false, timeoutMs: 2_000 })
+      await allowed.send(sampleMail('smtps-ok'))
+      expect(received).toHaveLength(1)
+    }
+    finally {
+      server.stop(true)
+    }
+  })
+
+  it('accepts RFC 5321 bare 3-digit SMTP replies without trailing space or text', async () => {
+    const received: string[] = []
+    const server = Bun.listen<{ buf: string, inData: boolean }>({
+      hostname: '127.0.0.1',
+      port: 0,
+      socket: {
+        open(socket) {
+          socket.data = { buf: '', inData: false }
+          socket.write('220\r\n')
+        },
+        data(socket, chunk) {
+          const state = socket.data
+          state.buf += new TextDecoder().decode(chunk)
+          for (;;) {
+            if (state.inData) {
+              const end = state.buf.indexOf('\r\n.\r\n')
+              if (end === -1)
+                return
+              received.push(state.buf.slice(0, end + 2))
+              state.buf = state.buf.slice(end + 5)
+              state.inData = false
+              socket.write('250\r\n')
+              continue
+            }
+            const nl = state.buf.indexOf('\r\n')
+            if (nl === -1)
+              return
+            const line = state.buf.slice(0, nl)
+            state.buf = state.buf.slice(nl + 2)
+            if (line.startsWith('EHLO '))
+              socket.write('250-bare.local\r\n250\r\n')
+            else if (line === 'DATA') {
+              state.inData = true
+              socket.write('354\r\n')
+            }
+            else if (line === 'QUIT') {
+              socket.write('221\r\n')
+              socket.end()
+            }
+            else {
+              socket.write('250\r\n')
+            }
+          }
+        },
+        error() {},
+      },
+    })
+    try {
+      await smtp({ host: '127.0.0.1', port: server.port, timeoutMs: 2_000 }).send(sampleMail('bare-reply'))
+      expect(received).toHaveLength(1)
+    }
+    finally {
+      server.stop(true)
+    }
+  })
+
+  it('emits +0000 instead of obsolete GMT in the RFC 5322 Date header', () => {
+    const raw = buildMimeMessage({ ...sampleMail('date-387'), sentAt: '2026-01-01T00:00:00.000Z' })
+    expect(raw).toContain('Date: Thu, 01 Jan 2026 00:00:00 +0000\r\n')
+    expect(raw).not.toContain('Date: Thu, 01 Jan 2026 00:00:00 GMT')
+  })
+
+  it('supports cc, bcc, custom headers, and attachments across MIME, SMTP, Resend, and Postmark', async () => {
+    const pdfBytes = new Uint8Array(120).map((_, i) => i % 256)
+    const expectedPdfB64 = Buffer.from(pdfBytes).toString('base64')
+    const csvText = 'name,total\nada,42\n'
+    const expectedCsvB64 = Buffer.from(csvText, 'utf8').toString('base64')
+
+    const richMail: SentMail = {
+      id: 'rich-387',
+      from: 'App <sender@example.test>',
+      to: ['Alice <alice@example.test>'],
+      cc: ['Bob <bob@example.test>'],
+      bcc: ['Secret <secret@example.test>', 'alice@example.test'],
+      subject: 'Invoice',
+      text: 'See attached.',
+      html: '<p>See attached.</p>',
+      headers: {
+        'List-Unsubscribe': '<https://example.test/unsub>',
+        'X-Campaign': 'Été 2026',
+      },
+      attachments: [
+        { filename: 'Facture été.pdf', contentType: 'application/pdf', content: pdfBytes },
+        { filename: 'report.csv', contentType: 'text/csv', content: csvText },
+      ],
+      sentAt: '2026-01-01T00:00:00.000Z',
+    }
+
+    // 1. MIME structure: Cc present, Bcc NEVER present, custom headers present, multipart/mixed + base64 wrapped <= 76
+    const mime = buildMimeMessage(richMail)
+    const headers = headerBlock(mime)
+    expect(headers).toContain('Cc: Bob <bob@example.test>')
+    expect(mime).not.toContain('Bcc:')
+    expect(mime).not.toContain('secret@example.test')
+    expect(headers).toContain('List-Unsubscribe: <https://example.test/unsub>')
+    expect(headers).toContain('X-Campaign: =?UTF-8?B?w4l0w6kgMjAyNg==?=')
+    expect(mime).toContain('Content-Type: multipart/mixed; boundary="----=_PruMixed_rich387"')
+    expect(mime).toContain('Content-Type: multipart/alternative; boundary="----=_PruAlt_rich387"')
+    expect(mime).toContain('filename*=UTF-8\'\'Facture%20%C3%A9t%C3%A9.pdf')
+    expect(mime).toContain('Content-Disposition: attachment; filename="report.csv"')
+    expect(mime).toContain('Content-Transfer-Encoding: base64')
+    expect(mime.replace(/\r\n/g, '')).toContain(expectedPdfB64)
+    expect(mime.replace(/\r\n/g, '')).toContain(expectedCsvB64)
+    expect(longestLine(mime)).toBeLessThanOrEqual(78)
+
+    // Header & attachment injection/validation rejections
+    expect(() => buildMimeMessage({ ...richMail, headers: { 'X-Bad\r\nBcc': 'a@b.test' } })).toThrow('must not contain')
+    expect(() => buildMimeMessage({ ...richMail, headers: { 'X-Ok': 'val\r\nInject: 1' } })).toThrow('must not contain')
+    expect(() => buildMimeMessage({ ...richMail, headers: { 'Bad Name': '1' } })).toThrow(RangeError)
+    expect(() => buildMimeMessage({ ...richMail, headers: { Bcc: 'leak@example.test' } })).toThrow(RangeError)
+    expect(() => buildMimeMessage({ ...richMail, attachments: [{ filename: '../evil.txt', contentType: 'text/plain', content: 'x' }] })).toThrow(RangeError)
+    expect(() => buildMimeMessage({ ...richMail, attachments: [{ filename: 'a.txt\r\nX: 1', contentType: 'text/plain', content: 'x' }] })).toThrow('must not contain')
+    expect(() => buildMimeMessage({ ...richMail, attachments: [{ filename: 'a.txt', contentType: 'bad-type', content: 'x' }] })).toThrow(RangeError)
+
+    // 2. SMTP sends RCPT TO for to + cc + bcc (deduped) without leaking Bcc into DATA
+    const smtpServer = startSmtpServer()
+    try {
+      await smtp({ host: '127.0.0.1', port: smtpServer.port, timeoutMs: 2_000 }).send(richMail)
+      expect(smtpServer.commands.filter(c => c.startsWith('RCPT TO:'))).toEqual([
+        'RCPT TO:<alice@example.test>',
+        'RCPT TO:<bob@example.test>',
+        'RCPT TO:<secret@example.test>',
+      ])
+      expect(smtpServer.messages[0]).toContain('Cc: Bob <bob@example.test>')
+      expect(smtpServer.messages[0]).not.toContain('secret@example.test')
+    }
+    finally {
+      smtpServer.stop()
+    }
+
+    // 3. Resend and Postmark JSON payloads
+    const payloads: Array<{ path: string, body: Record<string, unknown> }> = []
+    const httpServer = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        payloads.push({ path: new URL(req.url).pathname, body: await req.json() as Record<string, unknown> })
+        return new Response('{}', { status: 200 })
+      },
+    })
+    try {
+      await resend({ apiKey: 're_k', endpoint: `http://127.0.0.1:${httpServer.port}/resend` }).send(richMail)
+      await postmark({ serverToken: 'pm_k', endpoint: `http://127.0.0.1:${httpServer.port}/postmark` }).send(richMail)
+
+      expect(payloads[0]!.body).toMatchObject({
+        from: 'App <sender@example.test>',
+        to: ['Alice <alice@example.test>'],
+        cc: ['Bob <bob@example.test>'],
+        bcc: ['Secret <secret@example.test>', 'alice@example.test'],
+        headers: {
+          'List-Unsubscribe': '<https://example.test/unsub>',
+          'X-Campaign': 'Été 2026',
+        },
+        attachments: [
+          { filename: 'Facture été.pdf', content: expectedPdfB64, content_type: 'application/pdf' },
+          { filename: 'report.csv', content: expectedCsvB64, content_type: 'text/csv' },
+        ],
+      })
+      expect(payloads[1]!.body).toMatchObject({
+        From: 'App <sender@example.test>',
+        To: 'Alice <alice@example.test>',
+        Cc: 'Bob <bob@example.test>',
+        Bcc: 'Secret <secret@example.test>, alice@example.test',
+        Headers: [
+          { Name: 'List-Unsubscribe', Value: '<https://example.test/unsub>' },
+          { Name: 'X-Campaign', Value: 'Été 2026' },
+        ],
+        Attachments: [
+          { Name: 'Facture été.pdf', Content: expectedPdfB64, ContentType: 'application/pdf' },
+          { Name: 'report.csv', Content: expectedCsvB64, ContentType: 'text/csv' },
+        ],
+      })
+    }
+    finally {
+      httpServer.stop(true)
+    }
+
+    // 4. Dev outbox preview + @prunellejs/jobs binary attachment JSON round-trip
+    const dir = makeTemp('prunelle-mail-rich-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Hi</h1> }\n')
+    const delivered: SentMail[] = []
+    const mailer = createMailer({
+      from: 'App <sender@example.test>',
+      asyncQueue: true,
+      transport: {
+        async send(m) {
+          delivered.push(m)
+        },
+      },
+    })
+    const jobs = createJobs({ autoStart: false })
+    const app = await testApp({ root: dir, plugins: [jobs, mailer] })
+    try {
+      await mailer.send({
+        to: 'alice@example.test',
+        cc: { name: 'Bob', address: 'bob@example.test' },
+        bcc: 'secret@example.test',
+        subject: 'With attachment',
+        text: 'Hi',
+        headers: { 'X-Trace': '42' },
+        attachments: [{ filename: 'bin.dat', contentType: 'application/octet-stream', content: pdfBytes }],
+      })
+      await jobs.drain({ includeDelayed: true })
+      expect(delivered).toHaveLength(1)
+      expect(delivered[0]!.cc).toEqual(['Bob <bob@example.test>'])
+      expect(delivered[0]!.bcc).toEqual(['secret@example.test'])
+      expect(delivered[0]!.attachments![0]!.content).toBeInstanceOf(Uint8Array)
+      expect(Array.from(delivered[0]!.attachments![0]!.content as Uint8Array)).toEqual(Array.from(pdfBytes))
+
+      const outboxHtml = await (await app.get('/_pru/mail')).text()
+      expect(outboxHtml).toContain('Cc: Bob &lt;bob@example.test&gt;')
+      expect(outboxHtml).toContain('Bcc: secret@example.test')
+      expect(outboxHtml).toContain('Attachments: bin.dat')
+      expect(outboxHtml).not.toContain(' style="')
+
+      const outboxJson = await (await app.get('/_pru/mail.json')).json() as {
+        messages: Array<{ attachments: Array<{ filename: string, content: string }> }>
+      }
+      expect(outboxJson.messages[0]!.attachments[0]!.content).toBe(expectedPdfB64)
+    }
+    finally {
+      await app.app.dispose?.()
+    }
+  })
+
+  it('auto-detects POSTMARK_SERVER_TOKEN in createTransportResolver', async () => {
+    const prevMailUrl = process.env.MAIL_URL
+    const prevResend = process.env.RESEND_API_KEY
+    const prevPostmark = process.env.POSTMARK_SERVER_TOKEN
+    delete process.env.MAIL_URL
+    delete process.env.RESEND_API_KEY
+    process.env.POSTMARK_SERVER_TOKEN = 'pm_env_token_123'
+    try {
+      const mailer = createMailer({ from: 'App <noreply@example.test>' })
+      expect(mailer.isConfigured()).toBe(true)
+      expect(await mailer.requires!({ root: '/app', site: undefined, consentCategories: [] })).toEqual([])
+    }
+    finally {
+      if (prevMailUrl === undefined)
+        delete process.env.MAIL_URL
+      else
+        process.env.MAIL_URL = prevMailUrl
+      if (prevResend === undefined)
+        delete process.env.RESEND_API_KEY
+      else
+        process.env.RESEND_API_KEY = prevResend
+      if (prevPostmark === undefined)
+        delete process.env.POSTMARK_SERVER_TOKEN
+      else
+        process.env.POSTMARK_SERVER_TOKEN = prevPostmark
+    }
   })
 })

@@ -20,6 +20,7 @@ import type {
 } from './types'
 import { formatSchemaIssues, validateSchema } from 'prunelle/server'
 import { floorToMinute, matchesCron } from './cron'
+import { parsePayload, serializePayload } from './store'
 import { computeBackoffDelay, JobValidationError, normalizeAttempts, normalizeBackoff, normalizeTimeout, parseDuration } from './types'
 
 export interface RegisteredQueue {
@@ -79,6 +80,7 @@ interface RuntimeState {
   readonly workerId: string
   readonly localQueues: Map<string, RegisteredQueue>
   readonly inFlight: Set<Promise<void>>
+  readonly lastClaimedTickMs: Map<string, number>
   readonly abortController: AbortController
   activeJobs: number
   activeLeaseCount: number
@@ -110,9 +112,10 @@ function renewActiveLeasesSafely(state: RuntimeState): void {
   renewActiveLeases(state).catch(err => reportStoreError(state, 'lease', err))
 }
 
-async function renewActiveLeases(state: RuntimeState, now = state.cfg.now()): Promise<void> {
+async function renewActiveLeases(state: RuntimeState): Promise<void> {
   if (state.activeLeaseCount === 0 || state.releasedOnShutdown || state.cfg.store.isClosed())
     return
+  const now = state.cfg.now()
   await state.cfg.store.renewOwnerLeases(state.workerId, now + state.cfg.leaseMs, now)
 }
 
@@ -216,7 +219,7 @@ async function executeClaimedJob(state: RuntimeState, job: ClaimedJob, nowFn: ()
 
   let input: unknown
   try {
-    const parsed: unknown = JSON.parse(job.payload)
+    const parsed: unknown = parsePayload(job.payload)
     input = def.schema !== undefined ? await validatePayload(job.queue, def.schema, parsed) : parsed
   }
   catch (err) {
@@ -304,8 +307,6 @@ async function pollStore(state: RuntimeState): Promise<void> {
 
   while (!state.stopping && !cfg.store.isClosed() && state.activeJobs < cfg.concurrency) {
     const now = cfg.now()
-    if (state.activeLeaseCount > 0)
-      await renewActiveLeases(state, now)
     const claimed = await cfg.store.claimNext({
       queues,
       workerId,
@@ -360,9 +361,13 @@ async function executeDueSchedules(state: RuntimeState, overrideNow?: number): P
   for (const schedule of cfg.handleSchedules.values()) {
     if (state.stopping || cfg.store.isClosed())
       break
+    if (state.lastClaimedTickMs.get(schedule.name) === tickMs)
+      continue
     if (!matchesCron(schedule.parsed, tickMs, schedule.timeZone))
       continue
-    if (!await cfg.store.claimScheduleTick(schedule.name, tickMs, workerId, now))
+    const claimed = await cfg.store.claimScheduleTick(schedule.name, tickMs, workerId, now)
+    state.lastClaimedTickMs.set(schedule.name, tickMs)
+    if (!claimed)
       continue
     const task = runSingleSchedule(state, schedule, tickMs).finally(() => {
       state.inFlight.delete(task)
@@ -406,6 +411,7 @@ function newRuntimeState(cfg: JobsRuntimeConfig): RuntimeState {
     workerId: crypto.randomUUID(),
     localQueues: new Map(),
     inFlight: new Set(),
+    lastClaimedTickMs: new Map(),
     abortController: new AbortController(),
     activeJobs: 0,
     activeLeaseCount: 0,
@@ -429,16 +435,18 @@ export function createJobsRuntime(cfg: JobsRuntimeConfig): JobsRuntime {
     if (cfg.store.isClosed())
       throw new Error(`@prunellejs/jobs: cannot enqueue("${name}") after the jobs store has been closed.`)
     const delayMs = parseDuration(options?.delay)
+    const payload = serializePayload(data)
     const def = getQueue(state, name)
+    // Validate the JSON-roundtripped copy so raw input stays unmutated for execution and non-JSON values fail fast here.
     if (def?.schema !== undefined)
-      await validatePayload(name, def.schema, data)
+      await validatePayload(name, def.schema, parsePayload(payload))
 
     const now = cfg.now()
     const runAt = now + delayMs
     const result = await cfg.store.enqueue({
       id: crypto.randomUUID(),
       queue: name,
-      payload: JSON.stringify(data === undefined ? null : data),
+      payload,
       key: options?.key,
       dedupWindowMs: parseDuration(options?.dedupWindow, 'dedupWindow'),
       maxAttempts: def?.attempts ?? cfg.defaultAttempts,

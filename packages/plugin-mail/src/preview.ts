@@ -19,12 +19,13 @@ const MAIL_OUTBOX_CSS = [
   'pre{margin:.4rem 0 0;white-space:pre-wrap;font-size:.85rem;background:#f9fafb;padding:.65rem;border-radius:4px;border:1px solid #f3f4f6}',
 ].join('')
 
-export async function renderPreviewEntries(entries: readonly MailPreviewEntry[]): Promise<RenderedMailPreview[]> {
+export async function renderPreviewEntries(entries: readonly MailPreviewEntry[], lang?: string): Promise<RenderedMailPreview[]> {
   const results: RenderedMailPreview[] = []
+  const renderOpts = lang !== undefined ? { lang } : undefined
   for (const entry of entries) {
     const subject = entry.subject ?? entry.name
     try {
-      const rendered = await renderMail(entry.render())
+      const rendered = await renderMail(entry.render(), renderOpts)
       results.push({
         name: entry.name,
         subject,
@@ -46,7 +47,14 @@ export async function renderPreviewEntries(entries: readonly MailPreviewEntry[])
 }
 
 function renderSentArticle(m: SentMail): string {
-  const meta = `From: ${esc(m.from)} → To: ${esc(m.to.join(', '))}${m.replyTo ? ` (Reply-To: ${esc(m.replyTo)})` : ''} · ${esc(m.sentAt)}`
+  const metaParts = [
+    `From: ${esc(m.from)} → To: ${esc(m.to.join(', '))}`,
+    ...(m.cc !== undefined && m.cc.length > 0 ? [`Cc: ${esc(m.cc.join(', '))}`] : []),
+    ...(m.bcc !== undefined && m.bcc.length > 0 ? [`Bcc: ${esc(m.bcc.join(', '))}`] : []),
+    ...(m.replyTo ? [`Reply-To: ${esc(m.replyTo)}`] : []),
+    ...(m.attachments !== undefined && m.attachments.length > 0 ? [`Attachments: ${esc(m.attachments.map(a => a.filename).join(', '))}`] : []),
+  ]
+  const meta = `${metaParts.join(' · ')} · ${esc(m.sentAt)}`
   let body: string
   if (m.html) {
     body = `<iframe sandbox="" srcdoc="${escAttr(m.html)}" title="${escAttr(m.subject)}"></iframe>`

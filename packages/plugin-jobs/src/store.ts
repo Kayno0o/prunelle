@@ -1,7 +1,7 @@
 // Durable bun:sqlite store for @prunellejs/jobs (WAL, busy_timeout, BEGIN IMMEDIATE leases, dedup keys, schedule ticks).
 
 import type { EnqueueResult, JobListFilter, JobRecord, JobStats, JobStatus } from './types'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { Database } from 'bun:sqlite'
 
@@ -10,6 +10,7 @@ interface JobRow {
   queue: string
   payload: string
   dedup_key: string | null
+  dedup_window_ms: number
   status: JobStatus
   attempts: number
   max_attempts: number
@@ -111,6 +112,20 @@ export interface SqliteJobsStore extends JobsStore {
   close(): void
 }
 
+// An empty string encodes a top-level `undefined` payload; valid JSON is always non-empty, so `undefined` round-trips cleanly without colliding with `null`.
+export function serializePayload(data: unknown): string {
+  if (data === undefined)
+    return ''
+  const serialized = JSON.stringify(data)
+  if (serialized === undefined)
+    throw new TypeError('@prunellejs/jobs: job payload must be JSON-serializable.')
+  return serialized
+}
+
+export function parsePayload<T = unknown>(payload: string): T {
+  return (payload === '' ? undefined : JSON.parse(payload)) as T
+}
+
 export function isInMemoryDb(dbOrPath: string | Database | undefined): boolean {
   if (dbOrPath === undefined)
     return true
@@ -133,6 +148,7 @@ function createSchema(db: Database): void {
       queue TEXT NOT NULL,
       payload TEXT NOT NULL,
       dedup_key TEXT,
+      dedup_window_ms INTEGER NOT NULL DEFAULT 0,
       status TEXT NOT NULL DEFAULT 'pending',
       attempts INTEGER NOT NULL DEFAULT 0,
       max_attempts INTEGER NOT NULL DEFAULT 3,
@@ -166,13 +182,21 @@ function createSchema(db: Database): void {
       PRIMARY KEY (schedule_name, tick_ms)
     );
   `)
+  // Upgrade tables created before `dedup_window_ms` existed without taking a write lock on already-migrated databases.
+  const hasDedupWindow = db.query<{ name: string }, []>('PRAGMA table_info(prunelle_jobs)').all().some(col => col.name === 'dedup_window_ms')
+  if (!hasDedupWindow) {
+    db.transaction(() => {
+      if (!db.query<{ name: string }, []>('PRAGMA table_info(prunelle_jobs)').all().some(col => col.name === 'dedup_window_ms'))
+        db.exec('ALTER TABLE prunelle_jobs ADD COLUMN dedup_window_ms INTEGER NOT NULL DEFAULT 0')
+    }).immediate()
+  }
 }
 
 function rowToRecord<T>(row: JobRow): JobRecord<T> {
   return {
     id: row.id,
     queue: row.queue,
-    data: JSON.parse(row.payload) as T,
+    data: parsePayload<T>(row.payload),
     status: row.status,
     attempts: row.attempts,
     maxAttempts: row.max_attempts,
@@ -187,10 +211,10 @@ function rowToRecord<T>(row: JobRow): JobRecord<T> {
 
 function prepareQueries(db: Database) {
   return {
-    insert: db.query<null, [string, string, string, string | null, number, number, number, number]>(
+    insert: db.query<null, [string, string, string, string | null, number, number, number, number, number]>(
       `INSERT OR IGNORE INTO prunelle_jobs
-        (id, queue, payload, dedup_key, status, attempts, max_attempts, run_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?)`,
+        (id, queue, payload, dedup_key, dedup_window_ms, status, attempts, max_attempts, run_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?)`,
     ),
     findDedup: db.query<ExistingDedupRow, [string, string]>(
       'SELECT id, run_at FROM prunelle_jobs WHERE queue = ? AND dedup_key = ?',
@@ -217,11 +241,11 @@ function prepareQueries(db: Database) {
            updated_at = ?
        WHERE id = ?`,
     ),
-    releaseDedup: db.query<null, [string, string, number]>(
+    releaseDedup: db.query<null, [string, string, number, number]>(
       `UPDATE prunelle_jobs SET dedup_key = NULL
        WHERE queue = ? AND dedup_key = ?
          AND status IN ('completed', 'failed')
-         AND COALESCE(completed_at, updated_at) <= ?`,
+         AND COALESCE(completed_at, updated_at) <= ? - MAX(dedup_window_ms, ?)`,
     ),
     purgeCompleted: db.query<null, [number]>(
       "DELETE FROM prunelle_jobs WHERE status = 'completed' AND completed_at <= ?",
@@ -351,10 +375,22 @@ function listJobsFromDb<T>(db: Database, filter?: JobListFilter): JobRecord<T>[]
   return rows.map(row => rowToRecord<T>(row))
 }
 
+// SQLite gives the -wal and -shm files the mode of the main file: job payloads and keys stay readable by the server's user alone.
+function ensurePrivateDbFile(dbPath: string): void {
+  mkdirSync(dirname(dbPath), { recursive: true })
+  try {
+    writeFileSync(dbPath, '', { mode: 0o600, flag: 'wx' })
+  }
+  catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST')
+      throw err
+  }
+}
+
 export function createSqliteJobsStore(dbOrPath: string | Database = ':memory:'): SqliteJobsStore {
   const ownsDb = typeof dbOrPath === 'string'
   if (ownsDb && !isInMemoryDb(dbOrPath) && !dbOrPath.startsWith('file:'))
-    mkdirSync(dirname(dbOrPath), { recursive: true })
+    ensurePrivateDbFile(dbOrPath)
   const db = ownsDb ? new Database(dbOrPath, { create: true }) : dbOrPath
   let closed = false
 
@@ -363,12 +399,13 @@ export function createSqliteJobsStore(dbOrPath: string | Database = ':memory:'):
 
   const enqueueTx = db.transaction((params: EnqueueParams): EnqueueResult => {
     if (params.key !== undefined)
-      q.releaseDedup.run(params.queue, params.key, params.now - params.dedupWindowMs)
+      q.releaseDedup.run(params.queue, params.key, params.now, params.dedupWindowMs)
     const res = q.insert.run(
       params.id,
       params.queue,
       params.payload,
       params.key ?? null,
+      params.dedupWindowMs,
       params.maxAttempts,
       params.runAt,
       params.now,

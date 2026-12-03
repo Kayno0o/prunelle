@@ -22,8 +22,8 @@ export interface CompactSchemaOptions {
   stripExtensions?: boolean | undefined
   /** Strip no-op bounds (`minLength: 0`, `minItems: 0`, `minProperties: 0`, `±MAX_SAFE_INTEGER`) and optional app-wide default caps (default: true). */
   stripDefaultBounds?: boolean | { maxLength?: number | undefined, maxItems?: number | undefined } | undefined
-  /** Fold optional-only objects with >= N identical-schema properties into `additionalProperties` + a compact `Keys: ...` description (default: 4; `false` disables). */
-  foldHomogeneousObjects?: number | false | undefined
+  /** Opt-in: fold optional-only objects with >= N identical-schema properties into `additionalProperties` + a compact `Keys: ...` description (default: false; `true` uses 4). */
+  foldHomogeneousObjects?: boolean | number | undefined
 }
 
 interface StandardJsonSchemaCapable {
@@ -67,6 +67,10 @@ function resolveCompactConfig(opt: boolean | CompactSchemaOptions | undefined): 
   }
   const cfg = opt === true || opt === undefined ? {} : opt
   const bounds = cfg.stripDefaultBounds
+  const foldOpt = cfg.foldHomogeneousObjects
+  const foldHomogeneousMin: number | false = foldOpt === true
+    ? DEFAULT_FOLD_HOMOGENEOUS_MIN
+    : (typeof foldOpt === 'number' ? foldOpt : false)
   return {
     enabled: true,
     stripFormCoercion: cfg.stripFormCoercion ?? true,
@@ -74,7 +78,7 @@ function resolveCompactConfig(opt: boolean | CompactSchemaOptions | undefined): 
     stripDefaultBounds: bounds !== false,
     defaultMaxLength: typeof bounds === 'object' ? bounds.maxLength : undefined,
     defaultMaxItems: typeof bounds === 'object' ? bounds.maxItems : undefined,
-    foldHomogeneousMin: cfg.foldHomogeneousObjects !== undefined ? cfg.foldHomogeneousObjects : DEFAULT_FOLD_HOMOGENEOUS_MIN,
+    foldHomogeneousMin,
   }
 }
 
@@ -349,7 +353,7 @@ function compactSchemaNode(node: unknown, cfg: ResolvedCompactConfig, propName?:
   return out
 }
 
-/** Strips JSON Schema boilerplate, form-coercion unions, `x-*` extensions, no-op bounds, and homogeneous records. */
+/** Strips JSON Schema boilerplate, form-coercion unions, `x-*` extensions, and no-op bounds (plus opt-in folding of homogeneous records). */
 export function compactSchema(raw: Record<string, unknown>, options?: CompactSchemaOptions): JsonSchemaObject {
   const cfg = resolveCompactConfig(options ?? true)
   const compacted = compactSchemaNode(raw, cfg, undefined, true) as JsonSchemaObject

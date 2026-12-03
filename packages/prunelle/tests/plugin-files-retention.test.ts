@@ -246,4 +246,58 @@ describe('files: serving costs one store lookup and streams the body (#314)', ()
     expect(Array.from(new Uint8Array(await res.arrayBuffer()))).toEqual(Array.from(PNG_BYTES))
     expect((await app.get(files.signedUrl('a/none.png', '5m'))).status).toBe(404)
   })
+
+  it('serves HEAD via stat() alone without opening a stream or reading bytes (#387)', async () => {
+    const inner = memoryFiles()
+    const calls: string[] = []
+    const store: FileStore = {
+      kind: 'memory',
+      put: r => inner.put(r),
+      get: (k) => { calls.push('get'); return inner.get(k) },
+      stat: (k) => { calls.push('stat'); return inner.stat(k) },
+      delete: k => inner.delete(k),
+      list: p => inner.list(p),
+      open: async (k) => {
+        calls.push('open')
+        const meta = await inner.stat(k) as FileMetadata | undefined
+        return meta === undefined ? undefined : { meta, body: () => { calls.push('body'); return PNG_BYTES } }
+      },
+    }
+    const files = createFiles({ store, secret: TEST_SECRET, allow: ['image/png', 'application/pdf'] })
+    await files.put(PNG_BYTES, { key: 'a/pic.png', public: true })
+    await files.put(new TextEncoder().encode('%PDF-1.7\n'), { key: 'a/doc.pdf', public: false })
+    await using app = await testApp({ root: makeRoot(), plugins: [files] })
+
+    calls.length = 0
+    const headPub = await app.fetch(files.url('a/pic.png'), { method: 'HEAD' })
+    expect(headPub.status).toBe(200)
+    expect(headPub.headers.get('content-type')).toBe('image/png')
+    expect(headPub.headers.get('content-length')).toBe(String(PNG_BYTES.byteLength))
+    expect(headPub.headers.get('x-content-type-options')).toBe('nosniff')
+    expect(headPub.headers.get('cache-control')).toBe('public, no-cache')
+    expect((await headPub.arrayBuffer()).byteLength).toBe(0)
+    expect(calls).toEqual(['stat'])
+
+    // Conditional HEAD 304
+    calls.length = 0
+    const etag = headPub.headers.get('etag')!
+    const head304 = await app.fetch(files.url('a/pic.png'), { method: 'HEAD', headers: { 'if-none-match': etag } })
+    expect(head304.status).toBe(304)
+    expect(calls).toEqual(['stat'])
+
+    // Private active-type HEAD with signed URL keeps attachment & sandbox CSP, still uses stat() only
+    calls.length = 0
+    const headPriv = await app.fetch(files.signedUrl('a/doc.pdf', '5m'), { method: 'HEAD' })
+    expect(headPriv.status).toBe(200)
+    expect(headPriv.headers.get('content-type')).toBe('application/pdf')
+    expect(headPriv.headers.get('content-disposition')).toContain('attachment;')
+    expect(headPriv.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox")
+    expect(headPriv.headers.get('cache-control')).toBe('private, no-store')
+    expect(calls).toEqual(['stat'])
+
+    // Unsigned private or missing HEAD -> 403, signed missing HEAD -> 404
+    expect((await app.fetch(files.url('a/doc.pdf'), { method: 'HEAD' })).status).toBe(403)
+    expect((await app.fetch(files.url('a/missing.png'), { method: 'HEAD' })).status).toBe(403)
+    expect((await app.fetch(files.signedUrl('a/missing.png', '5m'), { method: 'HEAD' })).status).toBe(404)
+  })
 })

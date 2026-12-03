@@ -1,7 +1,13 @@
 // Renders JSX/TSX email bodies (compiled Prunelle Html or direct runtime components) to HTML + clean plain text.
 
 import type { MailBody, RenderedMail } from './types'
-import { esc } from 'prunelle/server'
+import { esc, escAttr } from 'prunelle/server'
+import { hasImplicitDefaultLang, withMailLang } from './components'
+
+export interface RenderMailOptions {
+  /** Default `<html lang>` applied to `<Email>` components that do not set `lang` explicitly. */
+  lang?: string | undefined
+}
 
 const NAMED_ENTITIES: Readonly<Record<string, string>> = {
   amp: '&',
@@ -50,20 +56,25 @@ function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
   return typeof value === 'object' && value !== null && 'then' in value && typeof (value as { then?: unknown }).then === 'function'
 }
 
-async function resolveBodyToHtml(node: unknown): Promise<string> {
+const DEFAULT_HTML_LANG_PREFIX = '<!DOCTYPE html><html lang="en" '
+
+async function resolveBodyToHtml(node: unknown, defaultLang?: string): Promise<string> {
   if (typeof node === 'function')
-    return resolveBodyToHtml((node as () => unknown)())
+    return resolveBodyToHtml((node as () => unknown)(), defaultLang)
   if (isPromiseLike(node))
-    return resolveBodyToHtml(await node)
+    return resolveBodyToHtml(await node, defaultLang)
   if (node == null || typeof node === 'boolean')
     return ''
   if (Array.isArray(node)) {
     let out = ''
     for (let i = 0; i < node.length; i++)
-      out += await resolveBodyToHtml(node[i])
+      out += await resolveBodyToHtml(node[i], defaultLang)
     return out
   }
-  return esc(node)
+  const html = esc(node)
+  if (defaultLang !== undefined && hasImplicitDefaultLang(node) && html.startsWith(DEFAULT_HTML_LANG_PREFIX))
+    return `<!DOCTYPE html><html lang="${escAttr(defaultLang)}" ${html.slice(DEFAULT_HTML_LANG_PREFIX.length)}`
+  return html
 }
 
 export function decodeHtmlEntities(text: string): string {
@@ -185,7 +196,10 @@ export function htmlToText(html: string): string {
 }
 
 /** Renders a JSX/TSX email component, compiled Html, or lazy factory to both `html` and `text`. */
-export async function renderMail(body: MailBody): Promise<RenderedMail> {
-  const html = await resolveBodyToHtml(body)
+export async function renderMail(body: MailBody, options?: RenderMailOptions): Promise<RenderedMail> {
+  const lang = options?.lang
+  const html = lang !== undefined
+    ? await withMailLang(lang, () => resolveBodyToHtml(body, lang))
+    : await resolveBodyToHtml(body)
   return { html, text: htmlToText(html) }
 }

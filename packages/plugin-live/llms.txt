@@ -4,7 +4,7 @@
 
 ## Imports
 
-- `@prunellejs/live`: `createRooms`; types `Rooms`, `RoomsOptions`, `RoomsEndpointOptions`, `StreamOptions`, `Subscriber`, `ConnectionLimits`, `LiveAuthorizeHook`.
+- `@prunellejs/live`: `createRooms`; types `Rooms`, `RoomsOptions`, `RoomsEndpointOptions`, `StreamOptions`, `Subscriber`, `ConnectionLimits`, `LiveAuthorizeHook`, `SyncLiveAuthorizeHook`.
 - `@prunellejs/live/client`: `useLive`; types `LiveConnection`, `LiveStatus`, `UseLiveOptions`.
 
 ## Server Setup (`createRooms<TMessage, TMember>(options?)`)
@@ -15,20 +15,21 @@
   - `path`: route path (e.g. `'/api/events'`).
   - `room`: room name or `(ctx: RequestContext) => string` (default `'default'`).
   - `member`: `(ctx: RequestContext) => TMember | Promise<TMember>` (required when `path` is set).
-  - `authorize`: `(ctx, room) => boolean | Response | Promise<boolean | Response>` (`false` → `403`); runs after the connection caps (`429` per client, `503` per room or total). Without it the channel is public and `prunelle check` warns `[live/authorize]`: pass `authorize: () => true` to say so.
+  - `authorize`: `(ctx, room) => boolean | Response | Promise<boolean | Response>` (`false` → `403`); runs after the connection caps (`429` per client, `503` per room or total) on both mounted endpoints and manual `rooms.stream()` calls. Without it on a mounted endpoint the channel is public and `prunelle check` warns `[live/authorize]`: pass `authorize: () => true` to say so.
+  - `name`: optional shared-store channel name across processes (defaults to `path` when mounted; set on manual `createRooms()` instances that share a `store` across processes, otherwise each anonymous instance gets a unique channel so unrelated rooms never collide).
   - `pingMs`: keepalive interval in ms (default `20000`, `0` disables); one timer per interval serves every subscriber. A throwing `onJoin` cleans up, frees its slot and rethrows; a throwing `onLeave` is caught and logged, and the stream still closes and frees its slot.
   - `onJoin(room, member)`, `onLeave(room, member)`.
-- Manual route mode (omit `path`): no route mounted; return `rooms.stream(ctx, { room, member, pingMs?, onJoin?, onLeave?, ...limits })` from a `GET` route handler.
-- `ConnectionLimits`: `maxConnectionsPerRoom` (`1000`), `maxConnectionsPerClient` (`10`, returns `429`), `maxTotalConnections` (`10000`, returns `503`), `clientKey(ctx)` (defaults to `ctx.ip`), `highWaterMark` (`64`).
+- Manual route mode (omit `path`): no route mounted; return `rooms.stream(ctx, { room, member, pingMs?, onJoin?, onLeave?, ...limits })` from a `GET` route handler (`authorize` is enforced there too; `stream()` returns `Promise<Response>` when `authorize` is async, and `Response` otherwise). `HEAD` requests run caps and `authorize` and answer `200` with no body without joining the room.
+- `ConnectionLimits`: `maxConnectionsPerRoom` (`1000`), `maxConnectionsPerClient` (`10`, returns `429`), `maxTotalConnections` (`10000`, returns `503`), `clientKey(ctx)` (defaults to `ctx.ip`), `highWaterMark` (`65536` bytes).
 
-- `replay` (default `0`, none): events with an `id` each room keeps (at most 1000 rooms). A client reconnecting with `Last-Event-ID` or `?lastEventId=` (what `useLive` sends on a new connection) first gets the kept events published after that id; an id no longer kept replays nothing. Rooms and buffers are per process and a restart starts them empty; with `store` set in `prunelle.config.ts`, `publish()` reaches the streams of every process (instantly on Postgres, within 200 ms on SQLite), while `members()`, `size()` and `coalesce()` stay per process.
+- `replay` (default `0`, none): events with an `id` each room keeps (at most 1000 rooms). A client reconnecting with `Last-Event-ID` or `?lastEventId=` (what `useLive` sends on a new connection) first gets the kept events published after that id; an id no longer kept replays nothing. Rooms and buffers are per process and a restart starts them empty; with `store` set in `prunelle.config.ts`, `publish()` reaches the streams of every process (instantly on Postgres, within 200 ms on SQLite) while `members()`, `size()` and `coalesce()` stay per process. Each process subscribes to the store lazily only while at least one local stream is open and unsubscribes when the last stream closes.
 
 ## Handle Methods & Client Hook
 
 - `rooms.publish(room, message, event?, id?)`: broadcasts JSON-serialized SSE frames to all room subscribers.
 - `rooms.coalesce(build, event?)`: returns `(room) => void` that batches burst updates into one microtask broadcast per room; a `build` that throws, or a message JSON cannot encode (a BigInt), is logged and dropped.
 - `rooms.members(room)`, `rooms.size(room)`, `rooms.stream(ctx, opts)`, `rooms.join(room, sub)`, `rooms.leave(room, sub)`.
-- `useLive<TMessage>(url, onMessage?, options?)` (`@prunellejs/live/client`): returns `{ status: Signal<'connecting' | 'open' | 'closed'>, last: Signal<TMessage | undefined>, close() }` and closes on unmount. `onMessage(message, type)` gets the SSE event type (`'message'` or a name from `events`) and its errors are not caught; a frame that is not JSON is skipped. Options: `baseDelayMs` (1000), `maxDelayMs` (30000), `maxRetries`, `events`, `withCredentials`. Reconnect waits a random delay up to the doubling backoff capped at `maxDelayMs`, without end once the stream has opened (2 retries if it never did, which stops a wrong URL), none while the page is hidden, and at once when the page is shown again or back `online`.
+- `useLive<TMessage>(url, onMessage?, options?)` (`@prunellejs/live/client`): returns `{ status: Signal<'connecting' | 'open' | 'closed'>, last: Signal<TMessage | undefined>, error: Signal<Error | undefined>, close() }` and closes on unmount. `onMessage(message, type)` gets the SSE event type (`'message'` or a name from `events`) and its errors are not caught; a frame that is not JSON is skipped. Options: `baseDelayMs` (1000), `maxDelayMs` (30000), `maxRetries`, `events`, `withCredentials`. Appends `lastEventId` via `URL` (preserving existing query params and `#hash`). Reconnect waits a random delay up to the doubling backoff capped at `maxDelayMs`, without end once the stream has opened (2 retries if it never did, which stops a wrong URL), none while the page is hidden, and at once when the page is shown again or back `online`. On a closed stream error, probes with `HEAD` and stops reconnecting permanently (setting `error`) if the server answers `401` or `403`.
 
 ## Snippets
 

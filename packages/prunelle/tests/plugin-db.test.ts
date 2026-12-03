@@ -16,6 +16,7 @@ import { createJobs } from '../../plugin-jobs/src/index'
 import { build } from '../src/build/index'
 import { checkProject } from '../src/cli/check'
 import { scheduleDaily } from '../src/plugins/daily'
+import { definePlugin, registerUserDataService, USER_DATA_SERVICE } from '../src/plugins/index'
 import { draftPrivacyNotice } from '../src/rgpd/draft'
 import { testApp } from '../src/test/index'
 import { createServer } from '../src/server/index'
@@ -306,6 +307,152 @@ describe('createDb in the app', () => {
     expect(await createDb().requires!({ root: '/app', site: undefined, consentCategories: [], store: 'data/app.db' })).toEqual([])
     expect(await createDb({ url: 'data/app.db' }).requires!({ root: '/app', site: undefined, consentCategories: [] })).toEqual([])
     expect(await createDb({ url: ':memory:' }).requires!({ root: '/app', site: undefined, consentCategories: [], store: 'data/app.db' })).toHaveLength(1)
+  })
+
+  it('enables WAL on SQLite when sharing prunelle.config.ts store (#387)', async () => {
+    const root = appWith(NOTES)
+    const sharedDb = createDb({ schema })
+    // With routeCache disabled, nothing else touches SHARED_STORE before @prunellejs/db queries it.
+    await using _sharedApp = await testApp({ root, plugins: [sharedDb], store: 'data/app.db', routeCache: false })
+    expect([...await sharedDb.sql`pragma journal_mode`]).toEqual([{ journal_mode: 'wal' }])
+
+    const memDb = createDb({ schema })
+    await using _memApp = await testApp({ root: appWith(NOTES), plugins: [memDb] })
+    expect([...await memDb.sql`pragma journal_mode`]).toEqual([{ journal_mode: 'memory' }])
+  })
+
+  it('applies SQLite pragmas (WAL, foreign_keys, busy_timeout) in prunelle db migrate (#387)', async () => {
+    const log = spyOn(console, 'log').mockImplementation(() => undefined)
+    try {
+      // foreign_keys + WAL
+      const rootFk = appWith({
+        ...NOTES,
+        '003_orphan.sql': 'insert into drafts (note_id, user_id, body, saved_at) values (99, \'u1\', \'orphan\', \'x\');',
+      })
+      const runFk = createDb().commands!.db!
+      await expect(runFk(['migrate'], rootFk, { store: 'data/app.db' })).rejects.toThrow('FOREIGN KEY constraint failed')
+      const fkConn = connectionTo(join(rootFk, 'data/app.db'))
+      expect([...await fkConn.sql`pragma journal_mode`]).toEqual([{ journal_mode: 'wal' }])
+
+      // busy_timeout against a live writer holding a transaction
+      const rootBusy = appWith(NOTES)
+      const busyFile = join(rootBusy, 'data/app.db')
+      mkdirSync(join(rootBusy, 'data'), { recursive: true })
+      const seed = connectionTo(busyFile)
+      await seed.sql`pragma journal_mode = wal`
+      writeFileSync(join(rootBusy, 'hold-cli.ts'), [
+        `const sql = new Bun.SQL({ adapter: 'sqlite', filename: ${JSON.stringify(busyFile)} })`,
+        'await sql.begin(\'immediate\', async (tx) => {',
+        '  await tx`create table if not exists lock_probe (id integer)`',
+        '  console.log(\'holding\')',
+        '  await Bun.sleep(250)',
+        '})',
+        'await sql.close()',
+      ].join('\n'))
+      const holder = Bun.spawn(['bun', join(rootBusy, 'hold-cli.ts')], { stdout: 'pipe', stderr: 'inherit' })
+      const reader = holder.stdout.getReader()
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe('holding\n')
+      await createDb().commands!.db!(['migrate'], rootBusy, { store: 'data/app.db' })
+      expect(await holder.exited).toBe(0)
+      expect([...await seed.sql`select name from prunelle_migrations order by name`]).toEqual([
+        { name: '001_notes.sql' },
+        { name: '002_drafts.sql' },
+      ])
+    }
+    finally {
+      log.mockRestore()
+    }
+  })
+
+  it('registers a /_pru/health check that reports healthy and detects a dead database (#387)', async () => {
+    const root = appWith(NOTES)
+    const db = createDb({ schema })
+    await using app = await testApp({ root, plugins: [db], store: 'data/app.db' })
+    const okRes = await app.get('/_pru/health')
+    expect(okRes.status).toBe(200)
+    expect(await okRes.json()).toEqual({ ok: true, checks: { '@prunellejs/db': { ok: true } } })
+
+    const errSpy = spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      const deadRoot = appWith(NOTES)
+      const deadDb = createDb({ url: join(deadRoot, 'dead.db'), schema })
+      await using deadApp = await testApp({ root: deadRoot, plugins: [deadDb] })
+      await deadDb.sql.close()
+      const badRes = await deadApp.get('/_pru/health')
+      expect(badRes.status).toBe(503)
+      const body = await badRes.json() as { ok: boolean, checks: Record<string, { ok: boolean, error?: string }> }
+      expect(body.ok).toBe(false)
+      expect(body.checks['@prunellejs/db']?.ok).toBe(false)
+    }
+    finally {
+      errSpy.mockRestore()
+    }
+  })
+
+  it('composes USER_DATA_SERVICE with peer plugins via registerUserDataService (#387)', async () => {
+    const root = appWith(NOTES)
+    const erased: string[] = []
+    const peer = definePlugin({
+      name: 'peer-files',
+      enforce: 'pre',
+      server(api) {
+        registerUserDataService(api, {
+          async exportUser(userId) {
+            return { uploads: [`${userId}/avatar.png`] }
+          },
+          async deleteUser(userId) {
+            erased.push(userId)
+          },
+        })
+      },
+    })
+    const db = createDb({ schema })
+    const auth = createAuth({ store: memoryAuthStore(), secret: 'plugin-db-compose-secret-32-bytes!!', requireEmailVerification: false, pruneIntervalMs: false })
+    await using _app = await testApp({ root, plugins: [auth, peer, db] })
+    try {
+      const ada = await auth.createUser({ email: 'ada@example.com', password: 'correct horse battery', emailVerified: true })
+      await db.sql`insert into notes (id, user_id, body, created_at) values (1, ${ada.id}, 'mine', 5)`
+      const dump = await auth.exportUser(ada.id)
+      expect(dump?.data).toEqual({
+        uploads: [`${ada.id}/avatar.png`],
+        notes: [{ id: 1, user_id: ada.id, body: 'mine', created_at: 5 }],
+        drafts: [],
+      })
+      await auth.deleteUser(ada.id)
+      expect(erased).toEqual([ada.id])
+      expect([...await db.sql`select body from notes`]).toEqual([])
+    }
+    finally {
+      auth.dispose()
+    }
+
+    // Verify db.server uses registerUserDataService (not raw api.provide) even against a plain single-slot service map.
+    const services = new Map<string, unknown>()
+    const shutdowns: Array<() => void | Promise<void>> = []
+    const plainApi = {
+      root: appWith(NOTES),
+      provide(key: { name: string }, value: unknown) { services.set(key.name, value) },
+      inject(key: { name: string }) { return services.get(key.name) },
+      healthCheck() {},
+      onShutdown(fn: () => void | Promise<void>) { shutdowns.push(fn) },
+    } as unknown as ServerPluginAPI
+    const plainDeleted: string[] = []
+    plainApi.provide(USER_DATA_SERVICE, {
+      async exportUser(userId) { return { peer: [userId] } },
+      async deleteUser(userId) { plainDeleted.push(userId) },
+    })
+    const standalone = createDb({ schema })
+    await standalone.server!(plainApi)
+    try {
+      const merged = plainApi.inject(USER_DATA_SERVICE)!
+      expect(await merged.exportUser('u1')).toEqual({ peer: ['u1'], notes: [], drafts: [] })
+      await merged.deleteUser('u1')
+      expect(plainDeleted).toEqual(['u1'])
+    }
+    finally {
+      for (const fn of shutdowns)
+        await fn()
+    }
   })
 })
 

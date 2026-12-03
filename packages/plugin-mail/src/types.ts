@@ -16,25 +16,40 @@ export interface RenderedMail {
   text: string
 }
 
+export interface MailAttachment {
+  filename: string
+  contentType: string
+  content: Uint8Array | string
+}
+
 export interface MailMessage {
   from?: MailAddress | undefined
   to?: MailAddress | MailAddress[] | undefined
+  cc?: MailAddress | MailAddress[] | undefined
+  bcc?: MailAddress | MailAddress[] | undefined
   replyTo?: MailAddress | undefined
   subject: string
   /** Rendered into both `html` and a clean plain-text `text` fallback unless overridden by explicit `html`/`text`. */
   body?: MailBody | undefined
   text?: string | undefined
   html?: string | undefined
+  /** Additional custom headers (e.g. `List-Unsubscribe`, `X-Entity-Ref-ID`). */
+  headers?: Record<string, string> | undefined
+  attachments?: readonly MailAttachment[] | undefined
 }
 
 export interface SentMail {
   id: string
   from: string
   to: string[]
+  cc?: string[] | undefined
+  bcc?: string[] | undefined
   replyTo?: string | undefined
   subject: string
   text?: string | undefined
   html?: string | undefined
+  headers?: Record<string, string> | undefined
+  attachments?: MailAttachment[] | undefined
   sentAt: string
 }
 
@@ -123,10 +138,32 @@ export class MailDeliveryUnknownError extends Error {
   }
 }
 
+/** Delivery error carrying an explicit `retryable` flag so `@prunellejs/jobs` and `mail.send()` do not retry permanent rejections (HTTP 4xx other than 408/429, SMTP 5xx). */
+export class MailDeliveryError extends Error {
+  readonly retryable: boolean
+  readonly statusCode?: number | undefined
+
+  constructor(message: string, options: { retryable: boolean, statusCode?: number | undefined }) {
+    super(message)
+    this.name = 'MailDeliveryError'
+    this.retryable = options.retryable
+    if (options.statusCode !== undefined)
+      this.statusCode = options.statusCode
+  }
+}
+
+export function isNonRetryableMailError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'retryable' in error && (error as { retryable?: unknown }).retryable === false
+}
+
 const CR_LF_OR_NUL_RE = /[\r\n\0]/
+const CONTROL_CHAR_RE = /[\x00-\x1F\x7F]/
 const ANGLE_BRACKET_RE = /[<>]/
 const NEEDS_DISPLAY_NAME_QUOTES_RE = /[^A-Za-z0-9 !#$%&'*+\-/=?^_`{|}~]/
 const ANGLE_ADDR_RE = /<([^<>]+)>/
+const HEADER_NAME_RE = /^[\x21-\x39\x3B-\x7E]+$/
+const MIME_TYPE_RE = /^[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+(?:\s*;\s*[^\r\n\0]+)?$/
+const RESERVED_HEADER_NAMES = new Set(['bcc', 'content-type', 'content-transfer-encoding', 'mime-version'])
 
 export function assertNoHeaderInjection(value: string, label: string): void {
   if (CR_LF_OR_NUL_RE.test(value))
@@ -170,4 +207,45 @@ export function extractEmailAddress(formatted: string): string {
   if (bare.length === 0 || ANGLE_BRACKET_RE.test(bare))
     throw new RangeError(`@prunellejs/mail: invalid email address "${formatted}"`)
   return bare
+}
+
+export function validateHeaders(headers: Readonly<Record<string, string>> | undefined): Record<string, string> | undefined {
+  if (headers === undefined)
+    return undefined
+  const entries = Object.entries(headers)
+  if (entries.length === 0)
+    return undefined
+  const out: Record<string, string> = {}
+  for (const [name, value] of entries) {
+    assertNoHeaderInjection(name, 'header name')
+    if (!HEADER_NAME_RE.test(name))
+      throw new RangeError(`@prunellejs/mail: invalid header name "${name}"`)
+    if (RESERVED_HEADER_NAMES.has(name.toLowerCase()))
+      throw new RangeError(`@prunellejs/mail: header "${name}" is managed by @prunellejs/mail and cannot be set in headers`)
+    assertNoHeaderInjection(value, `header "${name}"`)
+    out[name] = value
+  }
+  return out
+}
+
+export function validateAttachments(attachments: readonly MailAttachment[] | undefined): MailAttachment[] | undefined {
+  if (attachments === undefined || attachments.length === 0)
+    return undefined
+  return attachments.map((attachment) => {
+    assertNoHeaderInjection(attachment.filename, 'attachment filename')
+    const filename = attachment.filename.trim()
+    if (filename.length === 0 || CONTROL_CHAR_RE.test(filename) || filename.includes('/') || filename.includes('\\'))
+      throw new RangeError(`@prunellejs/mail: invalid attachment filename "${attachment.filename}"`)
+    assertNoHeaderInjection(attachment.contentType, 'attachment contentType')
+    const contentType = attachment.contentType.trim()
+    if (!MIME_TYPE_RE.test(contentType))
+      throw new RangeError(`@prunellejs/mail: invalid attachment contentType "${attachment.contentType}"`)
+    if (typeof attachment.content !== 'string' && !(attachment.content instanceof Uint8Array))
+      throw new TypeError(`@prunellejs/mail: attachment "${filename}" content must be a Uint8Array or string`)
+    return { filename, contentType, content: attachment.content }
+  })
+}
+
+export function attachmentToBase64(content: Uint8Array | string): string {
+  return (typeof content === 'string' ? Buffer.from(content, 'utf8') : Buffer.from(content)).toString('base64')
 }

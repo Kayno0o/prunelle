@@ -34,7 +34,7 @@ export default defineConfig({
 | `migrations` | `'db/migrations'` | The folder of `.sql` migrations, resolved against the app root. |
 | `schema` | none | What `defineSchema()` returns. |
 
-Left without `url`, the plugin shares the connection of the app's [`store`](/docs/production/deploy-and-compile#several-processes-one-store), so a SQLite file or a Postgres URL set once serves rate limits, auth, jobs and the app's own tables. On SQLite it sets `foreign_keys = on`, which SQLite leaves off, so a `references` holds as it does on Postgres.
+Left without `url`, the plugin shares the connection of the app's [`store`](/docs/production/deploy-and-compile#several-processes-one-store), so a SQLite file or a Postgres URL set once serves rate limits, auth, jobs and the app's own tables. On SQLite it sets `busy_timeout = 5000`, `foreign_keys = on` (which SQLite leaves off, so a `references` holds as it does on Postgres), and WAL mode on any file-backed database (`url` or shared `store`). The server also registers a `@prunellejs/db` check on `/_pru/health` (`select 1`) so an unreachable database turns the probe `503`.
 
 ## Queries
 
@@ -74,7 +74,7 @@ prunelle db migrate
 prunelle db status
 ```
 
-Both use `url`, or the `store` of `prunelle.config.ts`.
+Both use `url`, or the `store` of `prunelle.config.ts`, and apply the same SQLite pragmas (`busy_timeout`, `foreign_keys`, and WAL) before running so migrating against a live database waits for locks and enforces foreign keys.
 
 ## Personal data
 
@@ -94,7 +94,7 @@ export default defineSchema({
 
 | Key | Effect |
 | :--- | :--- |
-| `owner` | The column holding auth's user id. The account export (`GET /auth/me/export`, `auth.exportUser()`) adds the user's rows under `data.notes`, and the deletion (`POST /auth/me/delete`, `auth.deleteUser()`) deletes them first, in one transaction, tables in the reverse of the schema's order. If that fails, the account stays. |
+| `owner` | The column holding auth's user id. Composes with other plugins registering user data (such as `@prunellejs/files`): the account export (`GET /auth/me/export`, `auth.exportUser()`) adds the user's rows under `data.notes`, and the deletion (`POST /auth/me/delete`, `auth.deleteUser()`) deletes them first, in one transaction, tables in the reverse of the schema's order. If that fails, the account stays. |
 | `personal` | The personal columns, each with what it holds, in French as the record of processing is. Requires `purpose`. |
 | `purpose` | What the data is for (la finalité), in French. |
 | `name`, `people`, `legalBasis` | The processing's name in the record (default: the table's), whose data it is (default with `owner`: the people who have an account), and its RGPD art. 6 basis. Left out, the draft marks them `[à compléter]`. |

@@ -47,7 +47,7 @@ export default defineConfig({
 
 ## Compact schemas, shared schemas & resources
 
-- **Automatic schema compaction**: Any Standard Schema v1 library implementing Standard JSON Schema v1 (`~standard.jsonSchema.input`, such as Zod 4, Valibot, or ArkType) populates `inputSchema` in `tools/list`. By default `@prunellejs/mcp` strips boilerplate (`$schema`, `$id`, `x-*`, empty `required`, `additionalProperties: true`, unused `$defs`, no-op bounds, form-coercion string branches) and folds homogeneous optional objects (≥ 4 identical keys) into `additionalProperties`. Pass `compactSchemas: false` or a `CompactSchemaOptions` object to customize.
+- **Automatic schema compaction**: Any Standard Schema v1 library implementing Standard JSON Schema v1 (`~standard.jsonSchema.input`, such as Zod 4, Valibot, or ArkType) populates `inputSchema` in `tools/list`. By default `@prunellejs/mcp` strips boilerplate (`$schema`, `$id`, `x-*`, empty `required`, `additionalProperties: true`, unused `$defs`, no-op bounds, form-coercion string branches) while keeping object `properties` intact for strict tool validators. Pass `compactSchemas: false` or a `CompactSchemaOptions` object (for example `{ foldHomogeneousObjects: true }` to fold homogeneous optional objects with ≥ 4 identical keys into `additionalProperties`) to customize.
 - **Shared schemas on demand (`schemas` + `schemaRef`)**: When several tools accept the same large config object, register it once under `schemas` and point each tool to `schemaRef`. Server validation enforces the full schema while `tools/list` sends a compact stub alongside a `describe_schema` tool and `prunelle://schemas/<name>` resource.
 - **On-demand `resources`**: Put long docs, enum tables, or style guides in `resources` (served via `resources/list` and `resources/read`) instead of repeating them in tool descriptions.
 - **Actionable errors & form redirects**: Schema failures, `ctx.deny(status, message, fieldErrors)` responses, and thrown errors map to MCP tool results with `isError: true`. `3xx` redirects from reused form actions return a compact `ok -> <location>` receipt instead of failing.
@@ -114,13 +114,14 @@ Clients that load every MCP tool up front pay your whole `tools/list` on every t
 
 | State | HTTP response |
 | :--- | :--- |
-| Token unconfigured, missing env var or file, or under 32 bytes | `404 Not Found` (endpoint hidden) |
-| More than 10 failed bearer attempts a minute from one client | `429 Too Many Requests` (`Retry-After`), even with the right token |
+| Neither `token` nor `authenticate` configured, missing env var/file, or static `token` under 32 bytes | `404 Not Found` (endpoint hidden) |
+| More than 10 failed bearer attempts a minute from one client | `429 Too Many Requests` (`Retry-After`), even with a valid token |
 | Untrusted browser `Origin` header | `403 Forbidden` |
-| Missing or invalid `Authorization: Bearer <token>` | `401 Unauthorized` (`WWW-Authenticate: Bearer`) |
-| Valid token (constant-time SHA-256 comparison) | `200 OK` JSON-RPC 2.0 (`202 Accepted` on notifications) |
+| Missing or invalid `Authorization: Bearer <token>` (or `authenticate` returns falsy / throws) | `401 Unauthorized` (`WWW-Authenticate: Bearer`) |
+| Valid token (constant-time SHA-256 comparison and/or truthy `authenticate`) | `200 OK` JSON-RPC 2.0 (`202 Accepted` on notifications) |
 
-- **Token strength**: The token must be 32 bytes or more, such as the output of `openssl rand -hex 32`; a shorter one leaves the endpoint answering `404` and `prunelle check` says so.
+- **Token strength & file paths**: A static `token` must be 32 bytes or more, such as the output of `openssl rand -hex 32`; a shorter one leaves the endpoint answering `404` and `prunelle check` says so. Relative `token: { file }` paths resolve against your app root (absolute paths are used as-is).
+- **Per-user authentication (`authenticate`)**: Pass `authenticate: async (token, ctx) => ...` to validate dynamic bearer tokens (such as API keys or JWTs) and populate `ctx.locals` (for example `ctx.locals.user`) before tools, folder middleware guards, and resources run. Return a truthy value to allow the request, or `false` / `null` / `undefined` to reject with `401`. `authenticate` satisfies the production auth check on its own; when set alongside `token`, both must pass.
 - **Action guards**: A tool backed by an `action()` counts each call against that action's own `rateLimit` (or `protect.rateLimit`), in a counter apart from the one the web form uses, and answers an error result once it is spent. `protect.honeypot` and `protect.minTime` are not applied: they guard a form a browser rendered, which a client holding the bearer token never has.
 - **Origin validation**: Requests carrying a browser `Origin` header are checked against the server's same origin (or `trustedOrigins` in `prunelle.config.ts`). Non-browser clients omitting `Origin` pass through to bearer-token verification.
 - **Batch-aware rate limiting**: The endpoint ships with a default `120/min` per-IP rate limit (`rateLimit: { max, windowMs, key? } | false`), and JSON-RPC batches consume **1 rate-limit token per call** so batching cannot bypass throttling. A batch holds at most 50 calls, and none starts once the batch has run 30 s: each skipped request gets a `-32000` error asking the client to send it again.

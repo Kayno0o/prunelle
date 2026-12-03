@@ -16,7 +16,9 @@ import {
   schemaToJsonSchema,
   truncateOutput,
 } from '../../plugin-mcp/src/index'
+import type { PrunellePlugin } from '../src/plugins/types'
 import { action } from '../src/server/action'
+import { SHARED_STORE } from '../src/server/shared-store'
 import { testApp } from '../src/test/index'
 
 const fixtureDir = mkdtempSync(join(tmpdir(), 'prunelle-mcp-'))
@@ -723,6 +725,7 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
       },
     }
 
+    // By default, homogeneous objects keep their `properties` (opt-in folding only, #387).
     expect(compactSchema(schema, { stripDefaultBounds: { maxLength: 10000 } })).toEqual({
       type: 'object',
       properties: {
@@ -733,8 +736,14 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
         shortCode: { type: 'string', maxLength: 12 },
         csp: {
           type: 'object',
-          description: 'Keys: default-src, script-src, style-src, img-src, connect-src',
-          additionalProperties: { type: 'array', items: { type: 'string' } },
+          additionalProperties: false,
+          properties: {
+            'default-src': { type: 'array', items: { type: 'string' } },
+            'script-src': { type: 'array', items: { type: 'string' } },
+            'style-src': { type: 'array', items: { type: 'string' } },
+            'img-src': { type: 'array', items: { type: 'string' } },
+            'connect-src': { type: 'array', items: { type: 'string' } },
+          },
         },
         user: {
           type: 'object',
@@ -748,6 +757,31 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
         },
       },
     })
+
+    // Opting in via `foldHomogeneousObjects: true` (default threshold 4) or a numeric threshold folds homogeneous optional objects.
+    const folded = compactSchema(schema, { stripDefaultBounds: { maxLength: 10000 }, foldHomogeneousObjects: true })
+    expect((folded.properties as Record<string, unknown>).csp).toEqual({
+      type: 'object',
+      description: 'Keys: default-src, script-src, style-src, img-src, connect-src',
+      additionalProperties: { type: 'array', items: { type: 'string' } },
+    })
+    expect((folded.properties as Record<string, unknown>).user).toEqual({
+      type: 'object',
+      required: ['first'],
+      properties: {
+        first: { type: 'string' },
+        last: { type: 'string' },
+        email: { type: 'string' },
+        phone: { type: 'string' },
+      },
+    })
+    expect(((compactSchema(schema, { foldHomogeneousObjects: 6 }).properties as Record<string, Record<string, unknown>>).csp)?.properties).toBeDefined()
+    expect(((compactSchema(schema, { foldHomogeneousObjects: 5 }).properties as Record<string, Record<string, unknown>>).csp)?.properties).toBeUndefined()
+
+    // `inspectMcpFootprint` / `mcp()` inherits the default (no folding) and respects explicit opt-in.
+    const defaultFp = inspectMcpFootprint({ tools: { cfg: { description: 'Configure.', inputSchema: schema, handler: () => 'ok' } } })
+    const foldedFp = inspectMcpFootprint({ compactSchemas: { foldHomogeneousObjects: true }, tools: { cfg: { description: 'Configure.', inputSchema: schema, handler: () => 'ok' } } })
+    expect(defaultFp.tools[0]!.schemaBytes).toBeGreaterThan(foldedFp.tools[0]!.schemaBytes)
   })
 
   test('supports shared schemas (schemaRef + describe_schema), resources, budget warnings, and footprint command', async () => {
@@ -962,6 +996,348 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
         delete process.env.NODE_ENV
       else
         process.env.NODE_ENV = prevEnv
+    }
+  })
+
+  test('supports authenticate(token, ctx) hook, populates ctx.locals for actions/handlers/resources, and satisfies requires() (#387)', async () => {
+    const whoAction = action(async (ctx) => {
+      const user = (ctx.locals as { user?: { id: string, role: string } }).user
+      if (!user)
+        return ctx.deny(401, 'Not authenticated')
+      return { from: 'action', user }
+    })
+
+    const calls: string[] = []
+    const authPlugin = mcp({
+      rateLimit: false,
+      authenticate: async (token, ctx) => {
+        calls.push(token)
+        if (token === 'throw-token')
+          throw new Error('bad jwt')
+        if (token === 'false-token')
+          return false
+        if (token === 'null-token')
+          return null
+        if (token === 'undef-token')
+          return undefined
+        if (token === 'alice-token') {
+          ;(ctx.locals as { user?: { id: string, role: string } }).user = { id: 'u1', role: 'admin' }
+          return true
+        }
+        if (token === 'bob-token') {
+          const user = { id: 'u2', role: 'editor' }
+          ;(ctx.locals as { user?: { id: string, role: string } }).user = user
+          return user
+        }
+        return false
+      },
+      resources: {
+        'prunelle://me': {
+          name: 'me',
+          read: ctx => JSON.stringify((ctx.locals as { user?: unknown }).user ?? null),
+        },
+      },
+      tools: {
+        who_action: { action: whoAction, description: 'Read ctx.locals.user from action.' },
+        who_handler: mcpTool({
+          description: 'Read ctx.locals.user from handler.',
+          handler: (_input, ctx) => ({ from: 'handler', user: (ctx.locals as { user?: unknown }).user }),
+        }),
+      },
+    })
+
+    // Production readiness: authenticate satisfies requires() without a static token.
+    expect(await authPlugin.requires!({ root: fixtureDir, site: undefined, consentCategories: [] })).toEqual([])
+
+    const app = await testApp({
+      root: fixtureDir,
+      outDir: 'dist-authenticate',
+      plugins: [authPlugin],
+    })
+    const post = (token: string | undefined, body: unknown) => app.fetch('/mcp/tools', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(token !== undefined ? { authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify(body),
+    })
+
+    // Missing Authorization header -> 401 without calling authenticate
+    const missing = await post(undefined, { jsonrpc: '2.0', id: 1, method: 'ping' })
+    expect(missing.status).toBe(401)
+    expect(missing.headers.get('www-authenticate')).toBe('Bearer')
+    expect(calls).toEqual([])
+
+    // false / null / undefined / throw all reject with 401
+    for (const bad of ['false-token', 'null-token', 'undef-token', 'throw-token']) {
+      const res = await post(bad, { jsonrpc: '2.0', id: 1, method: 'ping' })
+      expect(res.status).toBe(401)
+      expect(res.headers.get('www-authenticate')).toBe('Bearer')
+    }
+
+    // Truthy boolean & truthy object pass and populate ctx.locals for actions, handlers, and resources
+    const actRes = await post('alice-token', { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'who_action', arguments: {} } })
+    expect(actRes.status).toBe(200)
+    const actJson = await actRes.json() as { result: { isError?: boolean, content: Array<{ text: string }> } }
+    expect(actJson.result.isError).toBeUndefined()
+    expect(JSON.parse(actJson.result.content[0]!.text)).toEqual({ from: 'action', user: { id: 'u1', role: 'admin' } })
+
+    const handlerRes = await post('bob-token', { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'who_handler', arguments: {} } })
+    expect(handlerRes.status).toBe(200)
+    const handlerJson = await handlerRes.json() as { result: { content: Array<{ text: string }> } }
+    expect(JSON.parse(handlerJson.result.content[0]!.text)).toEqual({ from: 'handler', user: { id: 'u2', role: 'editor' } })
+
+    const resourceRes = await post('alice-token', { jsonrpc: '2.0', id: 4, method: 'resources/read', params: { uri: 'prunelle://me' } })
+    expect(resourceRes.status).toBe(200)
+    const resourceJson = await resourceRes.json() as { result: { contents: Array<{ text: string }> } }
+    expect(JSON.parse(resourceJson.result.contents[0]!.text)).toEqual({ id: 'u1', role: 'admin' })
+
+    // Failed authenticate attempts count toward brute-force 429 lockout (already had 5 failures above)
+    for (let i = 0; i < 5; i++)
+      expect((await post(`bad-${i}`, { jsonrpc: '2.0', id: 5, method: 'ping' })).status).toBe(401)
+    const locked = await post('alice-token', { jsonrpc: '2.0', id: 6, method: 'ping' })
+    expect(locked.status).toBe(429)
+    expect(Number(locked.headers.get('retry-after'))).toBeGreaterThan(0)
+
+    // Both `token` AND `authenticate`: static token must match first, then authenticate runs to populate ctx.locals
+    const staticKey = 'static-mcp-token-0123456789abcdef0123456789abcdef'
+    let authCalls = 0
+    const combinedApp = await testApp({
+      root: fixtureDir,
+      outDir: 'dist-authenticate',
+      prebuilt: true,
+      plugins: [mcp({
+        token: staticKey,
+        rateLimit: false,
+        authenticate: async (tok, ctx) => {
+          authCalls++
+          ;(ctx.locals as { user?: { id: string, role: string } }).user = { id: `bot:${tok.slice(0, 6)}`, role: 'bot' }
+          return true
+        },
+        tools: { who_action: { action: whoAction, description: 'Read ctx.locals.user.' } },
+      })],
+    })
+    const wrongStatic = await combinedApp.fetch('/mcp/tools', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'authorization': 'Bearer wrong-static-token' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+    })
+    expect(wrongStatic.status).toBe(401)
+    expect(authCalls).toBe(0)
+
+    const rightStatic = await combinedApp.fetch('/mcp/tools', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'authorization': `Bearer ${staticKey}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'who_action', arguments: {} } }),
+    })
+    expect(rightStatic.status).toBe(200)
+    expect(authCalls).toBe(1)
+    const combinedJson = await rightStatic.json() as { result: { content: Array<{ text: string }> } }
+    expect(JSON.parse(combinedJson.result.content[0]!.text)).toEqual({ from: 'action', user: { id: 'bot:static', role: 'bot' } })
+
+    // GET / DELETE use the same authenticate hook, and a short static token alongside authenticate still fails closed (404 + requires()).
+    expect((await combinedApp.fetch('/mcp/tools', { method: 'DELETE', headers: { authorization: `Bearer ${staticKey}` } })).status).toBe(204)
+    expect((await combinedApp.fetch('/mcp/tools', { method: 'GET', headers: { authorization: `Bearer ${staticKey}` } })).status).toBe(405)
+    const shortCombined = mcp({ token: 'too-short', authenticate: () => true, tools: {} })
+    expect(await shortCombined.requires!({ root: fixtureDir, site: undefined, consentCategories: [] }))
+      .toEqual(['the `token` is under 32 bytes, so the endpoint answers 404 to every call: use 32 random bytes or more, such as `openssl rand -hex 32`.'])
+
+    // Folder `_middleware.ts` guard protecting an action sees `ctx.locals.user` populated by `authenticate`.
+    const guardedDir = mkdtempSync(join(tmpdir(), 'prunelle-mcp-guard-'))
+    mkdirSync(join(guardedDir, 'src/routes/admin'), { recursive: true })
+    writeFileSync(join(guardedDir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Home</h1> }\n')
+    writeFileSync(
+      join(guardedDir, 'src/routes/admin/_middleware.ts'),
+      `import type { Middleware } from 'prunelle/server'
+const guard: Middleware = (ctx, next) => {
+  const user = (ctx.locals as { user?: { id: string, role: string } }).user
+  if (!user) return ctx.json({ error: 'Authentication required' }, 401)
+  if (user.role !== 'admin') return ctx.json({ error: 'Admin only' }, 403)
+  return next()
+}
+export default guard
+`,
+    )
+    writeFileSync(
+      join(guardedDir, 'src/routes/admin/actions.ts'),
+      `import { action } from 'prunelle/server'
+export const purge = action(async (ctx) => ({ purgedBy: (ctx.locals as { user?: { id: string } }).user?.id }))
+`,
+    )
+    try {
+      const guardedApp = await testApp({
+        root: guardedDir,
+        outDir: 'dist-guarded',
+        plugins: [],
+      })
+      const mod = await guardedApp.import('src/routes/admin/actions.ts') as { purge: typeof whoAction }
+      const mcpGuardedApp = await testApp({
+        root: guardedDir,
+        outDir: 'dist-guarded',
+        prebuilt: true,
+        plugins: [mcp({
+          rateLimit: false,
+          authenticate: (tok, ctx) => {
+            if (tok === 'admin-tok') {
+              ;(ctx.locals as { user?: { id: string, role: string } }).user = { id: 'a1', role: 'admin' }
+              return true
+            }
+            if (tok === 'viewer-tok') {
+              ;(ctx.locals as { user?: { id: string, role: string } }).user = { id: 'v1', role: 'viewer' }
+              return true
+            }
+            return false
+          },
+          tools: { purge: { action: mod.purge, description: 'Purge cache.' } },
+        })],
+      })
+      const callPurge = async (tok: string) => {
+        const res = await mcpGuardedApp.fetch('/mcp/tools', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'authorization': `Bearer ${tok}` },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'purge', arguments: {} } }),
+        })
+        return (await res.json() as { result: { isError?: boolean, content: Array<{ text: string }> } }).result
+      }
+      const deniedViewer = await callPurge('viewer-tok')
+      expect(deniedViewer.isError).toBe(true)
+      expect(deniedViewer.content[0]!.text).toContain('Admin only')
+
+      const allowedAdmin = await callPurge('admin-tok')
+      expect(allowedAdmin.isError).toBeUndefined()
+      expect(JSON.parse(allowedAdmin.content[0]!.text)).toEqual({ purgedBy: 'a1' })
+    }
+    finally {
+      rmSync(guardedDir, { recursive: true, force: true })
+    }
+  })
+
+  test('resolves relative token: { file } against api.root and requires() root (#387)', async () => {
+    const relDir = mkdtempSync(join(tmpdir(), 'prunelle-mcp-relfile-'))
+    mkdirSync(join(relDir, 'src/routes'), { recursive: true })
+    mkdirSync(join(relDir, 'secrets'), { recursive: true })
+    writeFileSync(join(relDir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Home</h1> }\n')
+    const relSecret = 'relative-file-token-0123456789abcdef0123456789abcdef'
+    writeFileSync(join(relDir, 'secrets/mcp.key'), `${relSecret}\n`)
+
+    try {
+      const plugin = mcp({
+        token: { file: 'secrets/mcp.key' },
+        tools: { list: { action: listNotes, description: 'List notes' } },
+      })
+      expect(await plugin.requires!({ root: relDir, site: undefined, consentCategories: [] })).toEqual([])
+
+      const app = await testApp({
+        root: relDir,
+        outDir: 'dist-rel-file',
+        plugins: [plugin],
+      })
+      const ok = await app.fetch('/mcp/tools', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'authorization': `Bearer ${relSecret}` },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping', params: {} }),
+      })
+      expect(ok.status).toBe(200)
+      expect(await ok.json()).toEqual({ jsonrpc: '2.0', id: 1, result: {} })
+    }
+    finally {
+      rmSync(relDir, { recursive: true, force: true })
+    }
+  })
+
+  test('batches rate-limit checks in a single SQL statement under SHARED_STORE instead of N sequential hits (#387)', async () => {
+    const key = 'batch-rate-token-0123456789abcdef0123456789abcdef'
+    const storeFile = join(fixtureDir, 'mcp-batch-rate.db')
+    let sharedHitCalls = 0
+    let sharedRef: { sql: { (strings: TemplateStringsArray, ...values: unknown[]): Promise<unknown> } } | undefined
+
+    const spyStorePlugin: PrunellePlugin = {
+      name: 'spy-shared-store',
+      enforce: 'pre',
+      server(api) {
+        const shared = api.inject(SHARED_STORE)
+        if (!shared)
+          return
+        sharedRef = shared
+        const origHit = shared.hit.bind(shared)
+        shared.hit = async (scope, k, max, windowMs) => {
+          if (scope === '@prunellejs/mcp:post')
+            sharedHitCalls++
+          return origHit(scope, k, max, windowMs)
+        }
+      },
+    }
+
+    const app = await testApp({
+      root: fixtureDir,
+      outDir: 'dist-batch-rate',
+      store: storeFile,
+      plugins: [
+        spyStorePlugin,
+        mcp({
+          token: key,
+          rateLimit: { max: 120, windowMs: 60_000 },
+          tools: { list: { action: listNotes, description: 'List notes' } },
+        }),
+      ],
+    })
+
+    const sendBatch = (n: number) => app.fetch('/mcp/tools', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'authorization': `Bearer ${key}` },
+      body: JSON.stringify(Array.from({ length: n }, (_, i) => ({ jsonrpc: '2.0', id: i + 1, method: 'ping' }))),
+    })
+
+    try {
+      const b1 = await sendBatch(50)
+      expect(b1.status).toBe(200)
+      expect((await b1.json() as unknown[]).length).toBe(50)
+      // Must NOT call shared.hit 50 times in a loop — only 1 initial hit + 1 batched SQL insert!
+      expect(sharedHitCalls).toBe(1)
+
+      const [{ c: after1 }] = await sharedRef!.sql`select count(*) as c from prunelle_rate_hits where scope = '@prunellejs/mcp:post'` as [{ c: number }]
+      expect(after1).toBe(50)
+
+      const b2 = await sendBatch(50)
+      expect(b2.status).toBe(200)
+      expect(sharedHitCalls).toBe(2)
+
+      // 3rd batch of 50 would push to 150 > 120 -> rejected with 429 and Retry-After
+      const b3 = await sendBatch(50)
+      expect(b3.status).toBe(429)
+      expect(Number(b3.headers.get('retry-after'))).toBeGreaterThan(0)
+      expect(sharedHitCalls).toBe(3)
+
+      // A batch larger than max is rejected cleanly without burning extra rows
+      const tightApp = await testApp({
+        root: fixtureDir,
+        outDir: 'dist-batch-rate',
+        prebuilt: true,
+        store: join(fixtureDir, 'mcp-batch-tight.db'),
+        plugins: [
+          mcp({
+            token: key,
+            rateLimit: { max: 5, windowMs: 60_000 },
+            tools: { list: { action: listNotes, description: 'List notes' } },
+          }),
+        ],
+      })
+      try {
+        const tooMany = await tightApp.fetch('/mcp/tools', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'authorization': `Bearer ${key}` },
+          body: JSON.stringify(Array.from({ length: 10 }, (_, i) => ({ jsonrpc: '2.0', id: i + 1, method: 'ping' }))),
+        })
+        expect(tooMany.status).toBe(429)
+        expect(Number(tooMany.headers.get('retry-after'))).toBeGreaterThan(0)
+      }
+      finally {
+        await tightApp.app.dispose?.()
+      }
+    }
+    finally {
+      await app.app.dispose?.()
     }
   })
 })

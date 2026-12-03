@@ -705,24 +705,55 @@ describe('#117 mail buttons fit their label and emails speak the app language', 
     expect(vmlWidth('Read the terms & conditions now')).toBe('312')
   })
 
-  it('takes lang from prunelle.config.ts unless the email sets its own', async () => {
-    const dir = makeTemp('prunelle-mail-lang-')
-    mkdirSync(join(dir, 'src/routes'), { recursive: true })
-    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Salut</h1> }\n')
-    const mail = createMailer({ from: 'App <noreply@example.test>', optional: true })
+  it('takes lang from prunelle.config.ts per mailer instance without clobbering parallel servers', async () => {
+    const dirFr = makeTemp('prunelle-mail-lang-fr-')
+    const dirDe = makeTemp('prunelle-mail-lang-de-')
+    for (const dir of [dirFr, dirDe]) {
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Salut</h1> }\n')
+    }
+    const mailFr = createMailer({
+      from: 'App <noreply@example.test>',
+      optional: true,
+      previews: [{ name: 'Hi', render: () => Email({ children: Text({ children: 'Bonjour' }) }) }],
+    })
+    const mailDe = createMailer({ from: 'App <noreply@example.test>', optional: true })
+
+    // Standalone renderMail() defaults to en unless given an explicit { lang }.
     const before = await renderMail(Email({ children: Text({ children: 'Hi' }) }))
     expect(before.html).toContain('<html lang="en"')
-    const app = await testApp({ root: dir, plugins: [mail], lang: 'fr' })
+    const explicitOpt = await renderMail(Email({ children: Text({ children: 'Bonjour' }) }), { lang: 'fr' })
+    expect(explicitOpt.html).toContain('<html lang="fr"')
+
+    const appFr = await testApp({ root: dirFr, plugins: [mailFr], lang: 'fr' })
+    const appDe = await testApp({ root: dirDe, plugins: [mailDe], lang: 'de' })
     try {
-      const fr = await renderMail(Email({ children: Text({ children: 'Bonjour' }) }))
-      expect(fr.html).toContain('<html lang="fr"')
-      const de = await renderMail(Email({ lang: 'de', children: Text({ children: 'Hallo' }) }))
-      expect(de.html).toContain('<html lang="de"')
+      // Both eager JSX and lazy factories pick up their own server's lang concurrently.
+      const [sentFrEager, sentFrLazy, sentDeEager, sentExplicitEn] = await Promise.all([
+        mailFr.send({ to: 'a@example.test', subject: 'Fr eager', body: Email({ children: Text({ children: 'Bonjour' }) }) }),
+        mailFr.send({ to: 'a@example.test', subject: 'Fr lazy', body: () => Email({ children: Text({ children: 'Bonjour' }) }) }),
+        mailDe.send({ to: 'a@example.test', subject: 'De eager', body: Email({ children: Text({ children: 'Hallo' }) }) }),
+        mailFr.send({ to: 'a@example.test', subject: 'Explicit en', body: Email({ lang: 'en', children: Text({ children: 'Hello' }) }) }),
+      ])
+      expect(sentFrEager.html).toContain('<html lang="fr"')
+      expect(sentFrLazy.html).toContain('<html lang="fr"')
+      expect(sentDeEager.html).toContain('<html lang="de"')
+      expect(sentExplicitEn.html).toContain('<html lang="en"')
+
+      // Dev previews also inherit their server's lang.
+      const outboxJson = await (await appFr.get('/_pru/mail.json')).json() as { previews: Array<{ html: string }> }
+      expect(outboxJson.previews[0]!.html).toContain('<html lang="fr"')
+
+      // Disposing appDe must not clear mailFr's language.
+      await appDe.app.dispose?.()
+      const stillFr = await mailFr.send({ to: 'a@example.test', subject: 'Still Fr', body: Email({ children: Text({ children: 'Rebonjour' }) }) })
+      expect(stillFr.html).toContain('<html lang="fr"')
     }
     finally {
-      await app.app.dispose?.()
+      await appFr.app.dispose?.()
+      await appDe.app.dispose?.()
     }
-    const after = await renderMail(Email({ children: Text({ children: 'Hi' }) }))
+    const after = await mailFr.send({ to: 'a@example.test', subject: 'After', body: Email({ children: Text({ children: 'Hi' }) }) })
     expect(after.html).toContain('<html lang="en"')
   })
 })

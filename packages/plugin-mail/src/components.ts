@@ -2,6 +2,7 @@
 // Built with `raw`/`esc`/`escAttr` from `prunelle/server` so they render identically both in compiled Prunelle routes and direct Bun execution.
 
 import type { Html, PrunelleChild } from 'prunelle/jsx-runtime'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { esc, escAttr, raw, safeRedirect } from 'prunelle/server'
 
 export type TextAlign = 'left' | 'center' | 'right'
@@ -138,16 +139,22 @@ function safeAlign(align?: TextAlign): TextAlign {
   return align === 'center' || align === 'right' ? align : 'left'
 }
 
-let appLang: string | undefined
+const mailLangStorage = new AsyncLocalStorage<string | undefined>()
+// Marks `<Email>` outputs whose `lang` defaulted to `'en'` so `mail.send()` / `renderMail(..., { lang })` can still apply the mailer's language to eagerly evaluated JSX.
+const implicitDefaultLangEmails = new WeakSet<object>()
 
-/** Set by the mail plugin from `prunelle.config.ts`, so an email speaks the app's language unless it says otherwise. */
-export function setAppLang(lang: string | undefined): void {
-  appLang = lang
+export function withMailLang<T>(lang: string | undefined, fn: () => T): T {
+  return mailLangStorage.run(lang, fn)
+}
+
+export function hasImplicitDefaultLang(node: unknown): boolean {
+  return typeof node === 'object' && node !== null && implicitDefaultLangEmails.has(node)
 }
 
 /** Root HTML email document with Outlook MSO namespaces/DPI settings, dark-mode meta + CSS, and centered 600px table container. */
 export function Email(props: EmailProps = {}): Html {
-  const lang = props.lang ?? appLang ?? 'en'
+  const ambientLang = mailLangStorage.getStore()
+  const lang = props.lang ?? ambientLang ?? 'en'
   const bg = props.backgroundColor ?? '#f4f4f5'
   const cardBg = props.containerBackgroundColor ?? '#ffffff'
   const width = props.width ?? 600
@@ -156,7 +163,7 @@ export function Email(props: EmailProps = {}): Html {
     ? `<div data-pru-preview style="display:none;overflow:hidden;line-height:1px;opacity:0;max-height:0;max-width:0;font-size:1px;">${esc(props.preview)}${PREVIEW_SPACER}</div>`
     : ''
 
-  return raw(
+  const result = raw(
     `<!DOCTYPE html>`
     + `<html lang="${escAttr(lang)}" xmlns="http://www.w3.org/1999/xhtml" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">`
     + `<head>`
@@ -182,6 +189,9 @@ export function Email(props: EmailProps = {}): Html {
     + `</td></tr></table>`
     + `</body></html>`,
   )
+  if (props.lang === undefined && ambientLang === undefined)
+    implicitDefaultLangEmails.add(result as unknown as object)
+  return result
 }
 
 /** Table-based email layout section with inline padding and optional background color. */

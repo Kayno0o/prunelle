@@ -5,7 +5,7 @@ import type { Socket, SocketHandler, TLSOptions } from 'bun'
 import type { MailTransport, SentMail } from './types'
 import { isLoopbackHost } from 'prunelle/internal/server'
 import { buildMimeMessage, dotStuffSmtpData, mailDomain, validateEhloHost } from './mime'
-import { extractEmailAddress } from './types'
+import { extractEmailAddress, MailDeliveryError, MailDeliveryUnknownError } from './types'
 
 export { buildMimeMessage, dotStuffSmtpData } from './mime'
 
@@ -45,7 +45,13 @@ const DEFAULT_SMTP_CONNECTIONS = 4
 // A server's reply is a few lines: 64 KiB, or 100 replies nobody asked for, is a server that is not speaking SMTP.
 const MAX_REPLY_BYTES = 64 * 1024
 const MAX_QUEUED_REPLIES = 100
-const SMTP_LINE_RE = /^(\d{3})([ -])(.*)$/
+const SMTP_LINE_RE = /^(\d{3})(?:([ -])(.*))?$/
+
+function smtpReplyError(message: string, code: number): Error {
+  if (code >= 500 && code <= 599)
+    return new MailDeliveryError(message, { retryable: false, statusCode: code })
+  return new Error(message)
+}
 
 interface PendingRead {
   resolve: (res: SmtpResponse) => void
@@ -81,6 +87,7 @@ class SmtpConnection {
   private pendingDrain: PendingDrain | undefined
   private pendingHandshake: { resolve: () => void, reject: (err: Error) => void, timer: ReturnType<typeof setTimeout> } | undefined
   private fatalError: Error | undefined
+  private rejectUnauthorized = true
   private closed = false
   private decoder = new TextDecoder()
 
@@ -117,15 +124,21 @@ class SmtpConnection {
       handshake: (_socket, success, authorizationError) => {
         if (gen !== this.generation)
           return
-        const h = this.pendingHandshake
-        if (h === undefined)
+        const certAuthErrorOnly = !this.rejectUnauthorized
+          && authorizationError !== null
+          && 'code' in authorizationError
+          && typeof (authorizationError as { code?: unknown }).code === 'string'
+          && (authorizationError as { code: string }).code.length > 0
+        if (!success && !certAuthErrorOnly) {
+          this.fail(authorizationError ?? new Error('@prunellejs/mail (smtp): TLS handshake failed'))
           return
-        this.pendingHandshake = undefined
-        clearTimeout(h.timer)
-        if (success)
+        }
+        const h = this.pendingHandshake
+        if (h !== undefined) {
+          this.pendingHandshake = undefined
+          clearTimeout(h.timer)
           h.resolve()
-        else
-          h.reject(authorizationError ?? new Error('@prunellejs/mail (smtp): TLS handshake failed'))
+        }
       },
       error: (_socket, error) => {
         if (gen !== this.generation)
@@ -242,12 +255,26 @@ class SmtpConnection {
       throw this.fatalError ?? new Error('@prunellejs/mail (smtp): connection closed')
     let aborted = false
     const gen = this.generation
+    this.rejectUnauthorized = tls === false ? true : tls.rejectUnauthorized !== false
+    const handshakePromise = tls === false
+      ? undefined
+      : new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            aborted = true
+            this.pendingHandshake = undefined
+            reject(new Error(`@prunellejs/mail (smtp): TLS handshake timed out after ${this.timeoutMs}ms`))
+          }, this.timeoutMs)
+          this.pendingHandshake = { resolve, reject, timer }
+        })
     const connectPromise = Bun.connect<undefined>({
       hostname: host,
       port,
       tls: tls === false ? false : tls,
       socket: this.makeHandler(gen),
     })
+    const readyPromise = handshakePromise === undefined
+      ? connectPromise
+      : Promise.all([connectPromise, handshakePromise]).then(([sock]) => sock)
     const waiterPromise = new Promise<never>((_, reject) => {
       const timer = setTimeout(() => {
         aborted = true
@@ -263,7 +290,7 @@ class SmtpConnection {
       }
     })
     try {
-      const sock = await Promise.race([connectPromise, waiterPromise])
+      const sock = await Promise.race([readyPromise, waiterPromise])
       if (this.closed) {
         sock.end()
         throw this.fatalError ?? new Error('@prunellejs/mail (smtp): connection closed')
@@ -288,6 +315,10 @@ class SmtpConnection {
         clearTimeout(this.pendingConnect.timer)
         this.pendingConnect = undefined
       }
+      if (this.pendingHandshake !== undefined) {
+        clearTimeout(this.pendingHandshake.timer)
+        this.pendingHandshake = undefined
+      }
     }
   }
 
@@ -304,6 +335,7 @@ class SmtpConnection {
       throw new Error('@prunellejs/mail (smtp): unexpected plaintext data received after STARTTLS (RFC 3207)')
 
     const nextGen = ++this.generation
+    this.rejectUnauthorized = tls.rejectUnauthorized !== false
     const handshakePromise = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pendingHandshake = undefined
@@ -360,7 +392,7 @@ class SmtpConnection {
     await this.writeAll(`${line}\r\n`)
     const res = await this.readResponse()
     if (!expectedCodes.includes(res.code))
-      throw new Error(`@prunellejs/mail (smtp): unexpected response ${res.code} ${res.lines.join(' ')}`)
+      throw smtpReplyError(`@prunellejs/mail (smtp): unexpected response ${res.code} ${res.lines.join(' ')}`, res.code)
     return res
   }
 
@@ -416,7 +448,7 @@ async function negotiateEhlo(conn: SmtpConnection, ehloHost: string): Promise<{ 
     await conn.command(`HELO ${ehloHost}`, [250])
     return { starttls: false, authMethods: new Set() }
   }
-  throw new Error(`@prunellejs/mail (smtp): EHLO failed with ${res.code} ${res.lines.join(' ')}`)
+  throw smtpReplyError(`@prunellejs/mail (smtp): EHLO failed with ${res.code} ${res.lines.join(' ')}`, res.code)
 }
 
 async function authenticateSmtp(
@@ -479,7 +511,11 @@ export function smtp(options: SmtpOptions): MailTransport {
   return {
     async send(mail: SentMail): Promise<void> {
       const envelopeFrom = extractEmailAddress(mail.from)
-      const envelopeTo = mail.to.map(extractEmailAddress)
+      const envelopeTo = [...new Set([
+        ...mail.to,
+        ...(mail.cc ?? []),
+        ...(mail.bcc ?? []),
+      ].map(extractEmailAddress))]
       const ehloHost = configuredEhloHost ?? mailDomain(mail.from) ?? 'localhost'
       const message = buildMimeMessage(mail, ehloHost)
       await connections.acquire()
@@ -490,7 +526,7 @@ export function smtp(options: SmtpOptions): MailTransport {
         await conn.connect(host, port, secure ? tlsConfig : false)
         const greeting = await conn.readResponse()
         if (greeting.code !== 220)
-          throw new Error(`@prunellejs/mail (smtp): unexpected greeting ${greeting.code} ${greeting.lines.join(' ')}`)
+          throw smtpReplyError(`@prunellejs/mail (smtp): unexpected greeting ${greeting.code} ${greeting.lines.join(' ')}`, greeting.code)
 
         let caps = await negotiateEhlo(conn, ehloHost)
 
@@ -519,9 +555,16 @@ export function smtp(options: SmtpOptions): MailTransport {
 
         await conn.command('DATA', [354])
         await conn.writeAll(dotStuffSmtpData(message))
-        const dataRes = await conn.readResponse()
+        let dataRes: SmtpResponse
+        try {
+          dataRes = await conn.readResponse()
+        }
+        catch (err) {
+          // Once `\r\n.\r\n` has been written, a disconnect or timeout waiting for 250 means the server may already have queued the mail.
+          throw new MailDeliveryUnknownError('smtp', mail.id, err instanceof Error ? err.message : String(err))
+        }
         if (dataRes.code !== 250)
-          throw new Error(`@prunellejs/mail (smtp): DATA rejected with ${dataRes.code} ${dataRes.lines.join(' ')}`)
+          throw smtpReplyError(`@prunellejs/mail (smtp): DATA rejected with ${dataRes.code} ${dataRes.lines.join(' ')}`, dataRes.code)
 
         // The server has accepted the mail: a QUIT that stalls, fails or gets no 221 must not make the caller retry and send it twice.
         await conn.writeAll('QUIT\r\n').then(() => conn.readResponse()).catch(() => undefined)

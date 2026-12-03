@@ -3,12 +3,14 @@
 import type { SQL } from 'bun'
 import type { ClaimedJob, ClaimNextParams, EnqueueParams, JobsStore, PurgeParams } from './store'
 import type { EnqueueResult, JobListFilter, JobRecord, JobStatus } from './types'
+import { parsePayload } from './store'
 
 interface JobRow {
   id: string
   queue: string
   payload: string
   dedup_key: string | null
+  dedup_window_ms: number | string
   status: JobStatus
   attempts: number
   max_attempts: number
@@ -27,6 +29,7 @@ const SCHEMA = [
     queue text not null,
     payload text not null,
     dedup_key text,
+    dedup_window_ms bigint not null default 0,
     status text not null default 'pending',
     attempts integer not null default 0,
     max_attempts integer not null default 3,
@@ -38,6 +41,7 @@ const SCHEMA = [
     updated_at bigint not null,
     completed_at bigint
   )`,
+  'alter table prunelle_jobs add column if not exists dedup_window_ms bigint not null default 0',
   'create unique index if not exists idx_prunelle_jobs_dedup on prunelle_jobs (queue, dedup_key) where dedup_key is not null',
   'create index if not exists idx_prunelle_jobs_due on prunelle_jobs (status, run_at, created_at)',
   'create index if not exists idx_prunelle_jobs_lease on prunelle_jobs (status, lease_expires_at)',
@@ -60,7 +64,7 @@ function toRecord<T>(row: JobRow): JobRecord<T> {
   return {
     id: row.id,
     queue: row.queue,
-    data: JSON.parse(row.payload) as T,
+    data: parsePayload<T>(row.payload),
     status: row.status,
     attempts: row.attempts,
     maxAttempts: row.max_attempts,
@@ -99,10 +103,10 @@ async function claim(tx: SQL, params: ClaimNextParams): Promise<ClaimedJob | und
 
 async function enqueue(tx: SQL, params: EnqueueParams): Promise<EnqueueResult> {
   if (params.key !== undefined) {
-    await tx`update prunelle_jobs set dedup_key = null where queue = ${params.queue} and dedup_key = ${params.key} and status in ('completed', 'failed') and coalesce(completed_at, updated_at) <= ${params.now - params.dedupWindowMs}`
+    await tx`update prunelle_jobs set dedup_key = null where queue = ${params.queue} and dedup_key = ${params.key} and status in ('completed', 'failed') and coalesce(completed_at, updated_at) <= (${params.now}::bigint - greatest(dedup_window_ms, ${params.dedupWindowMs}::bigint))`
   }
-  const inserted = await tx`insert into prunelle_jobs (id, queue, payload, dedup_key, status, attempts, max_attempts, run_at, created_at, updated_at)
-    values (${params.id}, ${params.queue}, ${params.payload}, ${params.key ?? null}, 'pending', 0, ${params.maxAttempts}, ${params.runAt}, ${params.now}, ${params.now}) on conflict do nothing`
+  const inserted = await tx`insert into prunelle_jobs (id, queue, payload, dedup_key, dedup_window_ms, status, attempts, max_attempts, run_at, created_at, updated_at)
+    values (${params.id}, ${params.queue}, ${params.payload}, ${params.key ?? null}, ${params.dedupWindowMs}, 'pending', 0, ${params.maxAttempts}, ${params.runAt}, ${params.now}, ${params.now}) on conflict do nothing`
   if (inserted.count === 1)
     return { id: params.id, queue: params.queue, runAt: params.runAt, deduplicated: false }
   if (params.key !== undefined) {

@@ -48,7 +48,7 @@ export default defineConfig({
 
 | Option | Default | Purpose |
 | :--- | :--- | :--- |
-| `db` | the app's `store`, else `':memory:'` | SQLite file path (resolved relative to the app root inside `server(api)`) or an existing `bun:sqlite` `Database` instance. Left out, jobs use the SQLite file or Postgres database `store` names in `prunelle.config.ts`: on Postgres several machines share one queue and a job runs on one of them. `jobs.get()`, `list()`, `stats()` and `purge()` return a value or a promise, so `await` them. |
+| `db` | the app's `store`, else `':memory:'` | SQLite file path (resolved relative to the app root inside `server(api)`, created with `0600` permissions) or an existing `bun:sqlite` `Database` instance. Left out, jobs use the SQLite file or Postgres database `store` names in `prunelle.config.ts`: on Postgres several machines share one queue and a job runs on one of them. `jobs.get()`, `list()`, `stats()` and `purge()` return a value or a promise, so `await` them. |
 | `allowMemoryInProd` | `false` | Opt-in escape hatch; otherwise `requires()` refuses an in-memory database in `NODE_ENV=production` with a fix naming `createJobs({ db: 'data/jobs.db' })`. |
 | `pollIntervalMs` | `500` | Worker queue polling interval in milliseconds. |
 | `scheduleIntervalMs` | `1000` | Background cron check interval in milliseconds. |
@@ -64,7 +64,7 @@ export default defineConfig({
 
 ## Queues, Standard Schema validation & deduplication
 
-Define queues with either an explicit TypeScript type or any Standard Schema validator (Zod, Valibot, ArkType, TypeBox). Standard Schema queues infer `data` statically and validate payloads both at `enqueue()` time and before execution, throwing `JobValidationError` (with `.issues` and `.fieldErrors`) on invalid input:
+Define queues with either an explicit TypeScript type or any Standard Schema validator (Zod, Valibot, ArkType, TypeBox). Standard Schema queues infer `data` statically and validate the JSON-roundtripped payload both at `enqueue()` time and before execution, throwing `JobValidationError` (with `.issues` and `.fieldErrors`) on invalid input — so transforming schemas (such as ISO string to `Date`) receive the raw payload at execution time, top-level `undefined` round-trips cleanly, and values that do not survive JSON fail fast at `enqueue()`:
 
 ```ts
 // Positional schema form
@@ -96,7 +96,7 @@ const result = await jobs.enqueue(
 
 - **`delay`**: Accepts milliseconds or a duration string (`'500ms'`, `'5s'`, `'10m'`, `'2h'`, `'1d'`).
 - **`key`**: Enforced by a SQLite unique index per queue while the job is `pending` or `running`, so deduplication survives process restarts. Re-enqueuing the same key returns `{ id, queue, runAt, deduplicated: true }` without creating a duplicate job. The key is free again as soon as the job completes or fails, so `welcome:${id}` or `daily-report` can be enqueued again the next time. Keep personal data out of keys (use an id, not an email): the key stays on the finished row until it is purged.
-- **`dedupWindow`**: Pass a duration (`{ key, dedupWindow: '1h' }`) to keep the key taken for that long after its job finished, so a repeat inside the window is still a no-op. A window longer than the `retention` of the finished job is cut short when that row is purged.
+- **`dedupWindow`**: Pass a duration (`{ key, dedupWindow: '1h' }`) to keep the key taken for that long after its job finished, so a repeat inside the window is still a no-op. The window is persisted on the job row, so a later `enqueue()` with the same `key` respects it even without repeating `dedupWindow`. A window longer than the `retention` of the finished job is cut short when that row is purged.
 - **Retries & backoff**: Failed handlers are rescheduled up to `attempts` using `'exponential'` (starting at `backoffBaseMs`), `'fixed'`, or a literal millisecond number. Each delay is capped at `maxBackoffMs`, whatever the strategy, then jittered to between half of it and all of it, so the retries of one outage do not land at the same instant. A handler that throws an error with `retryable: false` is not rescheduled: the job is marked `failed` at once, for a step that may already have taken effect.
 - **`timeout`**: Sets a time limit per run on a queue, in milliseconds or a duration string (`{ timeout: '5m' }`). A run past it sees `ctx.signal` abort and counts as a failed attempt, retried with the queue's backoff. There is no limit by default, and a live worker keeps renewing a running job's lease, so a handler that never settles holds its job until the process stops: set one on any queue whose handler waits on the network. A handler that ignores `ctx.signal` keeps running after the limit, so pass the signal on to `fetch()` and the like.
 

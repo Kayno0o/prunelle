@@ -21,12 +21,13 @@
 - `allow`: allowed detected MIME types or wildcards (`'image/*'`, `'*/*'`). Default: `['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif', 'application/pdf']`.
 - `defaultPublic`: default visibility when `put()` omits `public` (default `false` — private by default).
 - `publicCacheControl` (default `'public, max-age=31536000, immutable'` for a key `put()` generated, `'public, no-cache'` for a key you passed; setting it applies to every public file) and `privateCacheControl` (default `'private, no-store'`).
+- `userPrefix`: optional per-user key prefix (`'users'` -> `'users/<userId>'`, or `(userId) => string`). When set, registers with `USER_DATA_SERVICE` (`registerUserDataService`) so `@prunellejs/auth` includes the user's file metadata in account export (`data.files`) and erases their files on account deletion. Rejects empty or traversal `userId` / resolved prefixes.
 - Refuses `prunelle build --static` with a clear error because uploads, signed private URLs, and deletions require a running server.
 
 ## Stores
 
-- `diskFiles(dir)`: stores objects under `<dir>/objects/<key>` and metadata under `<dir>/meta/<key>.json` (never directly served, zero sidecar key collisions), each written `0600`, with `isInside` + symlink-chain confinement on every call.
-- `s3Files({ bucket?, region?, endpoint?, accessKeyId?, secretAccessKey?, sessionToken?, prefix?, client? })`: built directly on `Bun.S3Client` (works with AWS S3, Cloudflare R2, MinIO, Scaleway, or an injected `S3ClientLike` mock in tests).
+- `diskFiles(dir)`: async local disk store (`node:fs/promises` + streamed reads). Relative paths resolve against `api.root` once mounted in `createFiles()` (or `process.cwd()` standalone); absolute paths stay unchanged. Stores objects under `<dir>/objects/<key>` and metadata under `<dir>/meta/<key>.json` (never directly served, zero sidecar key collisions), each written `0600`, with `isInside`, symlink-chain, and `O_NOFOLLOW` confinement on every call.
+- `s3Files({ bucket?, region?, endpoint?, accessKeyId?, secretAccessKey?, sessionToken?, prefix?, client? })`: built directly on `Bun.S3Client` (lazily instantiated on first store operation; bounded-concurrency parallel reads/deletes in `list()` and `deleteWhere()`; checks object existence in `open()`; works with AWS S3, Cloudflare R2, MinIO, Scaleway, or an injected `S3ClientLike` mock in tests).
 - `memoryFiles()`: in-memory store for dev and tests.
 
 ## Upload, Read, URLs & RGPD Erasure
@@ -42,7 +43,7 @@
 ## HTTP Serving (`GET ${basePath}/*key`)
 
 - Sets `Content-Type` (from sniffed MIME), `X-Content-Type-Options: nosniff`, `ETag` + `If-None-Match` (`304`), and `Cache-Control` (`private, no-store` for signed/private responses; public files: immutable for a generated key, `public, no-cache` for an explicit one).
-- One store lookup per request, body streamed. `FileStore.open?(key)` returns `{ meta, body() }` (`body()` a stream or bytes, called only on a 200); a store without it is read once through `get()`. `FileMetadata.immutable` marks generated keys.
+- One store lookup per request, body streamed. `HEAD` requests call `stat()` only and never open a body stream. `FileStore.open?(key)` returns `{ meta, body() }` (`body()` a stream or bytes, called only on a 200); a store without it is read once through `get()`. `FileMetadata.immutable` marks generated keys.
 - Forces `Content-Disposition: attachment` and `Content-Security-Policy: default-src 'none'; sandbox` for active types (`application/pdf`, `image/svg+xml`, `text/html`, `application/xhtml+xml`, `text/xml`, `application/xml`).
 
 ## Snippet

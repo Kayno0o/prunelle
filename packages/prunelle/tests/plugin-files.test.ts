@@ -18,6 +18,7 @@ import {
 } from '../../plugin-files/src/index'
 import { formatAttachmentDisposition } from '../../plugin-files/src/keys'
 import { build } from '../src/build/index'
+import { definePlugin, registerUserDataService, USER_DATA_SERVICE } from '../src/plugins/public'
 import { testApp } from '../src/test/index'
 
 const FILES_PKG = join(import.meta.dir, '../../plugin-files/src/index.ts')
@@ -793,5 +794,249 @@ describe('#332 files declares what it keeps for prunelle rgpd --draft', () => {
     const s3 = createFiles({ store: { ...memoryFiles(), kind: 's3' }, defaultPublic: true }).processing as ProcessingDeclaration[]
     expect(s3[0]!.recipients).toEqual(['le service de stockage compatible S3 qui garde les fichiers'])
     expect(s3[0]!.security![0]).toBe('fichiers publics par défaut, les fichiers privés servis par des liens signés (HMAC-SHA256) qui expirent')
+  })
+})
+
+describe('#387 @prunellejs/files hardening, async disk, S3 concurrency, sniffMime & USER_DATA_SERVICE', () => {
+  it('resolves relative diskFiles(dir) against api.root while keeping absolute paths unchanged', async () => {
+    const appDir = makeTemp('prunelle-files-387-root-')
+    mkdirSync(join(appDir, 'src/routes'), { recursive: true })
+    writeFileSync(join(appDir, 'src/routes/index.tsx'), 'export default function Home() { return <main>ok</main> }\n')
+
+    const relFiles = createFiles({ store: diskFiles('./data/uploads'), secret: TEST_SECRET, allow: ['image/png'] })
+    await using relApp = await testApp({ root: appDir, plugins: [relFiles] })
+
+    await relFiles.put(PNG_BYTES, { key: 'a/rel.png', public: true })
+    expect(existsSync(join(appDir, 'data/uploads/objects/a/rel.png'))).toBe(true)
+    expect((await relApp.get(relFiles.url('a/rel.png'))).status).toBe(200)
+
+    const absDir = makeTemp('prunelle-files-387-abs-')
+    const absFiles = createFiles({ store: diskFiles(absDir), secret: TEST_SECRET, allow: ['image/png'] })
+    await using absApp = await testApp({ root: appDir, plugins: [absFiles] })
+
+    await absFiles.put(PNG_BYTES, { key: 'a/abs.png', public: true })
+    expect(existsSync(join(absDir, 'objects/a/abs.png'))).toBe(true)
+    expect((await absApp.get(absFiles.url('a/abs.png'))).status).toBe(200)
+  })
+
+  it('rejects UTF-16 BOMs as audio/mpeg, strips arbitrary leading comments, detects HTML tags like <iframe>, and decodes only 4096 bytes', () => {
+    // UTF-16LE BOM (0xFF 0xFE) and UTF-16BE BOM (0xFE 0xFF) must never match MP3 frame sync
+    expect(sniffMime(new Uint8Array([0xFF, 0xFE, 0x48, 0x00, 0x69, 0x00]))).toBeUndefined()
+    expect(sniffMime(new Uint8Array([0xFF, 0xFE, 0x00, 0x00]))).toBeUndefined()
+    expect(sniffMime(new Uint8Array([0xFF, 0xFE]))).toBeUndefined()
+    expect(sniffMime(new Uint8Array([0xFE, 0xFF, 0x00, 0x48, 0x00, 0x69]))).toBeUndefined()
+
+    // Valid MP3 frame sync headers still sniff as audio/mpeg
+    expect(sniffMime(new Uint8Array([0xFF, 0xFB, 0x90, 0x00]))).toBe('audio/mpeg')
+    expect(sniffMime(new Uint8Array([0xFF, 0xFA, 0x90, 0x00]))).toBe('audio/mpeg')
+    expect(sniffMime(new Uint8Array([0xFF, 0xF3, 0x48, 0x00]))).toBe('audio/mpeg')
+
+    // Leading comments before HTML/SVG (including >8 comments) and active tags like <iframe>
+    const enc = new TextEncoder()
+    expect(sniffMime(enc.encode('<!-- comment --><html><body>hi</body></html>'))).toBe('text/html')
+    expect(sniffMime(enc.encode(`${'<!-- c -->'.repeat(20)}<html><body>hi</body></html>`))).toBe('text/html')
+    expect(sniffMime(enc.encode(`${'<!-- c -->'.repeat(20)}<svg xmlns="http://www.w3.org/2000/svg"/>`))).toBe('image/svg+xml')
+    expect(sniffMime(enc.encode('<iframe src="https://evil.example"></iframe>'))).toBe('text/html')
+    expect(sniffMime(enc.encode('  <!-- note --><iframe src="x"></iframe>'))).toBe('text/html')
+    expect(sniffMime(enc.encode('<img src=x onerror=alert(1)>'))).toBe('text/html')
+    expect(sniffMime(enc.encode(`<!-- ${'a'.repeat(5000)} --><script>alert(1)</script>`))).toBe('text/html')
+
+    // Multi-byte UTF-8 character straddling byte 4096 must still sniff cleanly as text/plain
+    const straddle = new Uint8Array(4200)
+    straddle.fill(0x61) // 'a'
+    straddle[4095] = 0xC3 // leading byte of 'é'
+    straddle[4096] = 0xA9 // trailing byte of 'é'
+    expect(sniffMime(straddle)).toBe('text/plain')
+
+    // Invalid UTF-8 bytes past byte 4096 (and non-control) are not decoded by UTF8_DECODER
+    const tailInvalid = new Uint8Array(5000)
+    tailInvalid.fill(0x61)
+    tailInvalid[4500] = 0xFF
+    expect(sniffMime(tailInvalid)).toBe('text/plain')
+
+    // Invalid UTF-8 inside the first 4096 bytes is still rejected
+    const headInvalid = new Uint8Array(5000)
+    headInvalid.fill(0x61)
+    headInvalid[100] = 0xFF
+    expect(sniffMime(headInvalid)).toBeUndefined()
+  })
+
+  it('instantiates S3Client lazily, runs list/deleteWhere with bounded parallelism, and returns undefined on orphaned S3 meta in open()', async () => {
+    // Lazy instantiation: creating s3Files() without credentials or client must not throw eagerly
+    const lazyStore = s3Files({ prefix: 'uploads' })
+    expect(lazyStore.kind).toBe('s3')
+    const lazyFiles = createFiles({ store: lazyStore, secret: TEST_SECRET })
+    expect(lazyFiles.store).toBe(lazyStore)
+
+    // Concurrency-tracking mock S3 client
+    const objects = new Map<string, Uint8Array>()
+    let inFlight = 0
+    let maxInFlight = 0
+    const track = async <T>(fn: () => T): Promise<T> => {
+      inFlight++
+      if (inFlight > maxInFlight)
+        maxInFlight = inFlight
+      await new Promise(resolve => setTimeout(resolve, 5))
+      try {
+        return fn()
+      }
+      finally {
+        inFlight--
+      }
+    }
+
+    const mockClient: S3ClientLike = {
+      file(path: string): S3FileLike {
+        return {
+          async exists() { return await track(() => objects.has(path)) },
+          async arrayBuffer() {
+            return await track(() => {
+              const data = objects.get(path)
+              if (data === undefined) {
+                const err = new Error(`NoSuchKey: ${path}`) as Error & { code: string }
+                err.code = 'NoSuchKey'
+                throw err
+              }
+              return data.slice().buffer
+            })
+          },
+          async text() {
+            const buf = await this.arrayBuffer()
+            return new TextDecoder().decode(buf)
+          },
+          async write(data: Uint8Array | string) {
+            const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : new Uint8Array(data)
+            objects.set(path, bytes)
+            return bytes.byteLength
+          },
+          async delete() {
+            await track(() => { objects.delete(path) })
+          },
+        }
+      },
+      async list(input) {
+        const prefix = input?.prefix ?? ''
+        const keys = [...objects.keys()].filter(k => k.startsWith(prefix)).sort()
+        return { contents: keys.map(key => ({ key })), isTruncated: false }
+      },
+      async delete(path: string) {
+        await track(() => { objects.delete(path) })
+      },
+    }
+
+    const store = s3Files({ prefix: 'app', client: mockClient })
+    const files = createFiles({ store, secret: TEST_SECRET, allow: ['image/png'] })
+
+    for (let i = 0; i < 16; i++)
+      await files.put(PNG_BYTES, { key: `users/42/f-${String(i).padStart(2, '0')}.png`, public: true })
+    await files.put(PNG_BYTES, { key: 'users/420/keep.png', public: true })
+
+    // Bounded-concurrency list()
+    maxInFlight = 0
+    const listed = await files.list('users/42')
+    expect(listed.length).toBe(16)
+    expect(maxInFlight).toBeGreaterThan(1)
+    expect(maxInFlight).toBeLessThanOrEqual(8)
+
+    // Orphaned meta in S3 (meta exists, object removed) -> open() returns undefined & signed GET returns 404
+    objects.delete('app/objects/users/42/f-00.png')
+    expect(await store.open!('users/42/f-00.png')).toBeUndefined()
+    const appDir = makeTemp('prunelle-files-387-s3open-')
+    mkdirSync(join(appDir, 'src/routes'), { recursive: true })
+    writeFileSync(join(appDir, 'src/routes/index.tsx'), 'export default function Home() { return <main>ok</main> }\n')
+    await using app = await testApp({ root: appDir, plugins: [files] })
+    expect((await app.get(files.signedUrl('users/42/f-00.png', '5m'))).status).toBe(404)
+
+    // Bounded-concurrency deleteWhere()
+    maxInFlight = 0
+    const removed = await files.deleteWhere('users/42')
+    expect(removed).toBe(16)
+    expect(maxInFlight).toBeGreaterThan(1)
+    expect((await files.list('users/42')).length).toBe(0)
+    expect((await files.list('users/420')).map(m => m.key)).toEqual(['users/420/keep.png'])
+  })
+
+  it('registers USER_DATA_SERVICE when userPrefix is configured, merges with other providers, and rejects unsafe userIds', async () => {
+    expect(() => createFiles({ userPrefix: '', secret: TEST_SECRET })).toThrow(FilesError)
+    expect(() => createFiles({ userPrefix: '../users', secret: TEST_SECRET })).toThrow(FilesError)
+
+    const appDir = makeTemp('prunelle-files-387-rgpd-')
+    mkdirSync(join(appDir, 'src/routes'), { recursive: true })
+    writeFileSync(join(appDir, 'src/routes/index.tsx'), 'export default function Home() { return <main>ok</main> }\n')
+
+    const files = createFiles({
+      store: memoryFiles(),
+      secret: TEST_SECRET,
+      userPrefix: 'users',
+      allow: ['image/png', 'application/pdf'],
+    })
+
+    const deletedOther: string[] = []
+    let capturedService: { exportUser(id: string): Promise<Record<string, unknown>>, deleteUser(id: string): Promise<void> } | undefined
+
+    const otherPlugin = definePlugin({
+      name: 'test-other-user-data',
+      server(api) {
+        registerUserDataService(api, {
+          async exportUser(userId) { return { notes: [{ owner: userId }] } },
+          async deleteUser(userId) { deletedOther.push(userId) },
+        })
+      },
+    })
+    const inspectorPlugin = definePlugin({
+      name: 'test-user-data-inspector',
+      server(api) {
+        capturedService = api.inject(USER_DATA_SERVICE)
+      },
+    })
+
+    await files.put(PNG_BYTES, { key: 'users/42/avatar.png', public: true })
+    await files.put(PDF_BYTES, { key: 'users/42/docs/invoice.pdf', public: false })
+    await files.put(PNG_BYTES, { key: 'users/420/avatar.png', public: true })
+
+    await using _app = await testApp({ root: appDir, plugins: [otherPlugin, files, inspectorPlugin] })
+    expect(capturedService).toBeDefined()
+
+    // Export merges both providers and includes only user 42's files
+    const exported = await capturedService!.exportUser('42')
+    expect(exported.notes).toEqual([{ owner: '42' }])
+    const exportedFiles = exported.files as Array<{ key: string }>
+    expect(exportedFiles.map(f => f.key)).toEqual(['users/42/avatar.png', 'users/42/docs/invoice.pdf'])
+
+    // Unsafe userIds must throw and never delete unrelated files
+    for (const badId of ['', '.', '..', '../420', '42/sub', '%2e%2e']) {
+      await expect(capturedService!.exportUser(badId)).rejects.toThrow(FilesError)
+      await expect(capturedService!.deleteUser(badId)).rejects.toThrow(FilesError)
+    }
+    expect((await files.list('users/42')).length).toBe(2)
+    expect((await files.list('users/420')).length).toBe(1)
+
+    // Delete erases both providers and leaves user 420 untouched
+    deletedOther.length = 0
+    await capturedService!.deleteUser('42')
+    expect(deletedOther).toEqual(['42'])
+    expect(await files.list('users/42')).toEqual([])
+    expect((await files.list('users/420')).map(m => m.key)).toEqual(['users/420/avatar.png'])
+
+    // Function form of userPrefix
+    const fnFiles = createFiles({
+      store: memoryFiles(),
+      secret: TEST_SECRET,
+      userPrefix: id => `tenants/acme/users/${id}`,
+      allow: ['image/png'],
+    })
+    let fnService: { exportUser(id: string): Promise<Record<string, unknown>>, deleteUser(id: string): Promise<void> } | undefined
+    const fnInspector = definePlugin({
+      name: 'test-fn-inspector',
+      server(api) { fnService = api.inject(USER_DATA_SERVICE) },
+    })
+    await fnFiles.put(PNG_BYTES, { key: 'tenants/acme/users/alice/pic.png', public: false })
+    await fnFiles.put(PNG_BYTES, { key: 'tenants/acme/users/bob/pic.png', public: false })
+    await using _app2 = await testApp({ root: appDir, plugins: [fnFiles, fnInspector] })
+    const aliceExport = await fnService!.exportUser('alice')
+    expect((aliceExport.files as Array<{ key: string }>).map(f => f.key)).toEqual(['tenants/acme/users/alice/pic.png'])
+    await fnService!.deleteUser('alice')
+    expect(await fnFiles.list('tenants/acme/users/alice')).toEqual([])
+    expect((await fnFiles.list('tenants/acme/users/bob')).length).toBe(1)
   })
 })

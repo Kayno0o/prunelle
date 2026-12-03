@@ -8,6 +8,8 @@ export type LiveStatus = 'connecting' | 'open' | 'closed'
 export interface LiveConnection<TMessage> {
   readonly status: Signal<LiveStatus>
   readonly last: Signal<TMessage | undefined>
+  /** Set when the server rejects the stream with 401 or 403 and reconnects stop; cleared on open. */
+  readonly error: Signal<Error | undefined>
   close(): void
 }
 
@@ -28,6 +30,69 @@ const DEFAULT_BASE_DELAY_MS = 1_000
 const DEFAULT_MAX_DELAY_MS = 30_000
 const DEFAULT_INITIAL_MAX_RETRIES = 2
 
+function withLastEventId(url: string, lastEventId: string | undefined): string {
+  if (lastEventId === undefined)
+    return url
+  const href = globalThis.location?.href
+  const parsed = new URL(url, href?.startsWith('http') ? href : 'http://localhost/')
+  parsed.searchParams.set('lastEventId', lastEventId)
+  return /^[a-z][a-z0-9+.-]*:|^\/\//i.test(url)
+    ? parsed.href
+    : `${parsed.pathname}${parsed.search}${parsed.hash}`
+}
+
+function authStatusOf(ev: Event | undefined): number | undefined {
+  const code = ev !== undefined && 'status' in ev ? (ev as { status?: unknown }).status : undefined
+  return code === 401 || code === 403 ? code : undefined
+}
+
+// EventSource hides HTTP status codes, so a failed stream probes with HEAD to detect 401/403 and stop reconnecting.
+function createAuthProbe(
+  withCredentials: boolean | undefined,
+  canRun: () => boolean,
+  onAuthError: (code: number) => void,
+) {
+  let controller: AbortController | undefined
+  let queued = false
+
+  return {
+    abort() {
+      queued = false
+      controller?.abort()
+      controller = undefined
+    },
+    check(target: string) {
+      if (queued || controller !== undefined || typeof fetch !== 'function')
+        return
+      queued = true
+      queueMicrotask(() => {
+        if (!queued || !canRun()) {
+          queued = false
+          return
+        }
+        queued = false
+        const ac = new AbortController()
+        controller = ac
+        void fetch(target, {
+          method: 'HEAD',
+          cache: 'no-store',
+          credentials: withCredentials ? 'include' : 'same-origin',
+          signal: ac.signal,
+        }).then((res) => {
+          if (controller !== ac)
+            return
+          controller = undefined
+          if (res.status === 401 || res.status === 403)
+            onAuthError(res.status)
+        }, () => {
+          if (controller === ac)
+            controller = undefined
+        })
+      })
+    },
+  }
+}
+
 export function useLive<TMessage>(
   url: string,
   onMessage?: (message: TMessage, type: string) => void,
@@ -35,6 +100,7 @@ export function useLive<TMessage>(
 ): LiveConnection<TMessage> {
   const status = signal<LiveStatus>('connecting')
   const last = signal<TMessage | undefined>(undefined)
+  const error = signal<Error | undefined>(undefined)
   let source: EventSource | undefined
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined
   let lastEventId: string | undefined
@@ -62,9 +128,29 @@ export function useLive<TMessage>(
     connect()
   }
 
+  const failAuth = (code: number) => {
+    if (manuallyClosed)
+      return
+    exhausted = true
+    clearReconnectTimer()
+    probe.abort()
+    detachWake()
+    source?.close()
+    source = undefined
+    error.value = new Error(`@prunellejs/live: HTTP ${code}`)
+    status.value = 'closed'
+  }
+
+  const probe = createAuthProbe(
+    options?.withCredentials,
+    () => !manuallyClosed && !exhausted && source === undefined,
+    failAuth,
+  )
+
   const close = () => {
     manuallyClosed = true
     clearReconnectTimer()
+    probe.abort()
     source?.close()
     source = undefined
     status.value = 'closed'
@@ -90,7 +176,7 @@ export function useLive<TMessage>(
     clearReconnectTimer()
     status.value = 'connecting'
     // A new EventSource cannot send Last-Event-ID, so the last id seen goes in the query for the server's replay.
-    const target = lastEventId === undefined ? url : `${url}${url.includes('?') ? '&' : '?'}lastEventId=${encodeURIComponent(lastEventId)}`
+    const target = withLastEventId(url, lastEventId)
     const es = options?.withCredentials !== undefined
       ? new EventSource(target, { withCredentials: options.withCredentials })
       : new EventSource(target)
@@ -99,14 +185,21 @@ export function useLive<TMessage>(
     es.onopen = () => {
       if (source !== es || manuallyClosed)
         return
+      probe.abort()
       hasOpened = true
       attempt = 0
+      error.value = undefined
       status.value = 'open'
     }
 
-    es.onerror = () => {
+    es.onerror = (ev) => {
       if (source !== es || manuallyClosed)
         return
+      const authStatus = authStatusOf(ev)
+      if (authStatus !== undefined) {
+        failAuth(authStatus)
+        return
+      }
       if (es.readyState !== EventSource.CLOSED) {
         status.value = 'connecting'
         return
@@ -115,6 +208,8 @@ export function useLive<TMessage>(
       status.value = 'closed'
       source = undefined
       scheduleReconnect()
+      if (!exhausted)
+        probe.check(target)
     }
 
     const handleEvent = (ev: Event) => {
@@ -149,11 +244,12 @@ export function useLive<TMessage>(
   onMount(() => {
     manuallyClosed = false
     exhausted = false
+    error.value = undefined
     addEventListener('online', wake)
     document.addEventListener('visibilitychange', wake)
     connect()
     return close
   })
 
-  return { status, last, close }
+  return { status, last, error, close }
 }

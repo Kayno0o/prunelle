@@ -45,6 +45,7 @@ export default defineConfig({
 | `defaultPublic` | `false` | Default visibility when `put()` omits `public` (**private by default**). |
 | `publicCacheControl` | `'public, max-age=31536000, immutable'` for a generated key, `'public, no-cache'` for a key you chose | `Cache-Control` header sent on public file responses. Set it and it applies to every public file. |
 | `privateCacheControl` | `'private, no-store'` | `Cache-Control` header sent on signed private file responses. |
+| `userPrefix` | `undefined` | Opt-in per-user key prefix (`'users'` → `'users/<userId>'`, or `(userId) => string`). Registers with `USER_DATA_SERVICE` so `@prunellejs/auth` includes the user's files in account exports (`data.files`) and erases them on account deletion. |
 
 <Callout title="Server runtime required" tone="note">
 `prunelle build --static` refuses builds when `@prunellejs/files` is registered because uploads, time-limited signed private URLs, and deletions require a running server.
@@ -54,8 +55,8 @@ export default defineConfig({
 
 Three backends implement `FileStore`:
 
-- **`diskFiles(dir)`**: Stores object bytes under `<dir>/objects/<key>` and JSON metadata under `<dir>/meta/<key>.json` (metadata files are never served directly and cannot collide with object keys). Every operation enforces `isInside()` plus symlink-chain confinement so a crafted key or symlink can never escape `dir`.
-- **`s3Files(options)`**: Built directly on Bun's native `Bun.S3Client` — works with AWS S3, Cloudflare R2, MinIO, Scaleway, or an injected `client` (`S3ClientLike`) in tests:
+- **`diskFiles(dir)`**: Async local disk backend (`node:fs/promises` + streamed responses). Relative paths resolve against the app root (`api.root`) when mounted through `createFiles()` (falling back to `process.cwd()` standalone), while absolute paths stay unchanged. Stores object bytes under `<dir>/objects/<key>` and JSON metadata under `<dir>/meta/<key>.json` (metadata files are never served directly and cannot collide with object keys). Every operation enforces `isInside()`, symlink-chain checks, and `O_NOFOLLOW` so a crafted key or symlink can never escape `dir`.
+- **`s3Files(options)`**: Built directly on Bun's native `Bun.S3Client` (instantiated lazily on the first store operation, with bounded-concurrency parallel metadata reads and deletes in `list()` / `deleteWhere()`) — works with AWS S3, Cloudflare R2, MinIO, Scaleway, or an injected `client` (`S3ClientLike`) in tests:
 
 ```ts
 import { createFiles, s3Files } from '@prunellejs/files'
@@ -113,12 +114,21 @@ The mounted `GET ${basePath}/*key` handler automatically sets:
 - `Content-Type` from the sniffed MIME type and `X-Content-Type-Options: nosniff`
 - `ETag` and conditional `If-None-Match` (`304 Not Modified`)
 - `Cache-Control` (`private, no-store` for private/signed responses; for public files, immutable for a year under a key `put()` generated, and `public, no-cache` (revalidated by ETag) under a key you passed, since you may overwrite it)
-- One store lookup per request, with the body streamed from `diskFiles()` and `s3Files()` rather than read into memory. A custom `FileStore` may add `open(key)` for the same; without it the server calls `get()` once.
+- One store lookup per request, with the body streamed from `diskFiles()` and `s3Files()` rather than read into memory (`HEAD` requests use `stat()` alone and never open a body stream). A custom `FileStore` may add `open(key)` for the same; without it the server calls `get()` once.
 - **Active-content hardening**: `Content-Disposition: attachment` and `Content-Security-Policy: default-src 'none'; sandbox` whenever serving active formats (`application/pdf`, `image/svg+xml`, `text/html`, `application/xhtml+xml`, `text/xml`, `application/xml`) so uploaded PDFs, SVGs or HTML files can never execute scripts on your origin. `diskFiles()` writes each object and its metadata with mode `0600`, so other users of the machine cannot read them.
 
-## RGPD erasure (`delete()` & `deleteWhere()`)
+## RGPD erasure (`delete()`, `deleteWhere()` & `userPrefix`)
 
-Store user files under a `users/<userId>` prefix so account deletion wipes every uploaded file cleanly alongside [`@prunellejs/auth`](/docs/plugins/auth):
+Store user files under a per-user prefix and set `userPrefix` in `createFiles()` so [`@prunellejs/auth`](/docs/plugins/auth) automatically includes the user's file metadata in `auth.exportUser()` (`data.files`) and erases every uploaded file in `auth.deleteUser()`:
+
+```ts
+export const files = createFiles({
+  store: diskFiles('./data/uploads'),
+  userPrefix: 'users', // maps userId -> `users/${userId}` (or pass `(userId) => ...`)
+})
+```
+
+You can also erase files directly at any time:
 
 ```ts
 await files.delete(singleKey)                  // Idempotent single-file delete

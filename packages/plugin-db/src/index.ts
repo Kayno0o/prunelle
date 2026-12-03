@@ -7,7 +7,7 @@ import type { Connection } from './migrations'
 import type { Schema } from './schema'
 import { mkdirSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
-import { definePlugin, scheduleDaily, USER_DATA_SERVICE } from 'prunelle/config'
+import { definePlugin, registerUserDataService, scheduleDaily } from 'prunelle/config'
 import { parseStoreSpec, SHARED_STORE } from 'prunelle/server'
 import { migrate, migrationStatus, readMigrations } from './migrations'
 import { schemaProcessing, schemaWarnings } from './schema'
@@ -47,25 +47,27 @@ function embedMigrations(root: string, migrations: string): BunPlugin {
 const MEMORY = ':memory:'
 
 interface Opened extends Connection {
+  /** True when a SQLite connection is file-backed (WAL applies). */
+  readonly file: boolean
   /** Closes the connection when this plugin opened it, not the store's. */
   readonly close: () => Promise<void>
 }
 
 function open(url: string | undefined, root: string, shared: SharedStore | undefined): Opened {
   if (url === undefined && shared !== undefined)
-    return { sql: shared.sql, kind: shared.kind, close: async () => undefined }
+    return { sql: shared.sql, kind: shared.kind, file: shared.file !== undefined, close: async () => undefined }
   const spec = url === MEMORY || url === undefined ? undefined : parseStoreSpec(url, root)
   if (spec?.kind === 'postgres') {
     const sql = new Bun.SQL(spec.url)
-    return { sql, kind: 'postgres', close: async () => sql.close() }
+    return { sql, kind: 'postgres', file: false, close: async () => sql.close() }
   }
   if (spec !== undefined)
     mkdirSync(dirname(spec.file), { recursive: true })
   const sql = new Bun.SQL({ adapter: 'sqlite', filename: spec?.file ?? MEMORY })
-  return { sql, kind: 'sqlite', close: async () => sql.close() }
+  return { sql, kind: 'sqlite', file: spec !== undefined, close: async () => sql.close() }
 }
 
-async function prepareSqlite({ sql, kind }: Connection, file: boolean): Promise<void> {
+async function prepareSqlite({ sql, kind, file }: Pick<Opened, 'sql' | 'kind' | 'file'>): Promise<void> {
   if (kind !== 'sqlite')
     return
   await sql`pragma busy_timeout = 5000`
@@ -106,6 +108,7 @@ function runCommand(options: DbOptions, migrations: string): (args: string[], ro
     const connection = open(url, root, undefined)
     const dir = resolve(root, migrations)
     try {
+      await prepareSqlite(connection)
       if (action === 'migrate') {
         const applied = await migrate(connection, dir, root)
         console.log(applied.length === 0 ? 'Nothing to apply.' : applied.map(name => `applied  ${name}`).join('\n'))
@@ -143,11 +146,15 @@ export function createDb(options: DbOptions = {}): Db {
     },
     async server(api) {
       const connection = open(options.url, api.root, api.inject(SHARED_STORE))
-      await prepareSqlite(connection, options.url !== undefined && options.url !== MEMORY)
+      await prepareSqlite(connection)
       await migrate(connection, resolve(api.root, migrations), api.root)
       await assertDeclaredColumns(connection, schema)
       current = connection
-      api.provide(USER_DATA_SERVICE, userDataService(connection, schema))
+      registerUserDataService(api, userDataService(connection, schema))
+      api.healthCheck('@prunellejs/db', async () => {
+        await connection.sql`select 1`
+        return true
+      })
 
       if (Object.values(schema).some(d => d.retention !== undefined))
         scheduleDaily(api, 'prunelle-db-retention', '0 3 * * *', async () => purgeExpired(connection, schema), 'prunelle: @prunellejs/db could not delete the rows past their retention; it tries again tomorrow.')

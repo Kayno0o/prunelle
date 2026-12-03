@@ -3,25 +3,25 @@
 
 import type { JobsQueueOptions, JobsService } from 'prunelle/config'
 import type { PrunelleChild } from 'prunelle/jsx-runtime'
-import type { MailBody, Mailer, MailerOptions, MailMessage, MailPreviewEntry, MailPreviewRegisterOptions, MailTransport, SentMail } from './types'
+import type { MailAttachment, MailBody, Mailer, MailerOptions, MailMessage, MailPreviewEntry, MailPreviewRegisterOptions, MailTransport, SentMail } from './types'
 import { definePlugin, JOBS_SERVICE } from 'prunelle/config'
 import { devFromEnv } from 'prunelle/internal/server'
 import { nodeEnv } from 'prunelle/server'
-import { setAppLang } from './components'
 import { renderOutboxHtml, renderPreviewEntries } from './preview'
 import { renderMail } from './render'
-import { resend, transportFromUrl } from './transports'
-import { assertNoHeaderInjection, formatAddress, MailDeliveryUnknownError, MailNotConfiguredError, normalizeList } from './types'
+import { postmark, resend, transportFromUrl } from './transports'
+import { assertNoHeaderInjection, formatAddress, isNonRetryableMailError, MailDeliveryUnknownError, MailNotConfiguredError, normalizeList, validateAttachments, validateHeaders } from './types'
 
 export { Button, Divider, Email, Footer, Heading, Link, Section, Text } from './components'
 export type { ButtonProps, DividerProps, EmailProps, FooterProps, HeadingProps, LinkProps, SectionProps, TextAlign, TextProps } from './components'
 export { htmlToText, renderMail } from './render'
+export type { RenderMailOptions } from './render'
 export { buildMimeMessage, dotStuffSmtpData, smtp } from './smtp'
 export type { SmtpOptions } from './smtp'
 export { postmark, resend, transportFromUrl } from './transports'
 export type { PostmarkOptions, ResendOptions } from './transports'
-export { MailDeliveryUnknownError, MailNotConfiguredError } from './types'
-export type { MailAddress, MailBody, Mailer, MailerOptions, MailMessage, MailPreviewEntry, MailPreviewOptions, MailPreviewRegisterOptions, MailRetryOptions, MailTransport, RenderedMail, RenderedMailPreview, SentMail } from './types'
+export { MailDeliveryError, MailDeliveryUnknownError, MailNotConfiguredError } from './types'
+export type { MailAddress, MailAttachment, MailBody, Mailer, MailerOptions, MailMessage, MailPreviewEntry, MailPreviewOptions, MailPreviewRegisterOptions, MailRetryOptions, MailTransport, RenderedMail, RenderedMailPreview, SentMail } from './types'
 
 const DEFAULT_QUEUE_NAME = 'mail.deliver'
 const DEFAULT_RETRY_OPTIONS: JobsQueueOptions = { attempts: 3, backoff: 'exponential' }
@@ -83,7 +83,56 @@ function createTransportResolver(explicitTransport: MailTransport | undefined): 
     }
     if (process.env.RESEND_API_KEY)
       return resend({ apiKey: process.env.RESEND_API_KEY })
+    if (process.env.POSTMARK_SERVER_TOKEN)
+      return postmark({ serverToken: process.env.POSTMARK_SERVER_TOKEN })
     return undefined
+  }
+}
+
+interface SerializedAttachment {
+  filename: string
+  contentType: string
+  content: string
+  binary?: true | undefined
+}
+
+type QueuedMailPayload = Omit<SentMail, 'attachments'> & {
+  attachments?: SerializedAttachment[] | undefined
+}
+
+// `@prunellejs/jobs` persists payloads via JSON, which would turn `Uint8Array` into `{ "0": ... }`: encode binary attachments to base64 across the queue boundary.
+function serializeMailForQueue(record: SentMail): SentMail | QueuedMailPayload {
+  if (record.attachments === undefined || !record.attachments.some(a => a.content instanceof Uint8Array))
+    return record
+  return {
+    ...record,
+    attachments: record.attachments.map(a => a.content instanceof Uint8Array
+      ? { filename: a.filename, contentType: a.contentType, content: Buffer.from(a.content).toString('base64'), binary: true as const }
+      : { filename: a.filename, contentType: a.contentType, content: a.content }),
+  }
+}
+
+function deserializeMailFromQueue(payload: SentMail | QueuedMailPayload): SentMail {
+  if (payload.attachments === undefined)
+    return payload as SentMail
+  const attachments: MailAttachment[] = payload.attachments.map((a) => {
+    if ('binary' in a && a.binary === true && typeof a.content === 'string')
+      return { filename: a.filename, contentType: a.contentType, content: new Uint8Array(Buffer.from(a.content, 'base64')) }
+    return { filename: a.filename, contentType: a.contentType, content: a.content }
+  })
+  return { ...payload, attachments }
+}
+
+function serializeOutboxMessage(record: SentMail): Record<string, unknown> | SentMail {
+  if (record.attachments === undefined || !record.attachments.some(a => a.content instanceof Uint8Array))
+    return record
+  return {
+    ...record,
+    attachments: record.attachments.map(a => ({
+      filename: a.filename,
+      contentType: a.contentType,
+      content: a.content instanceof Uint8Array ? Buffer.from(a.content).toString('base64') : a.content,
+    })),
   }
 }
 
@@ -104,7 +153,7 @@ async function deliverRecord(params: {
   }
 
   if (jobs !== undefined && asyncQueue) {
-    await jobs.enqueue(queueName, record, { key: record.id })
+    await jobs.enqueue(queueName, serializeMailForQueue(record), { key: record.id })
     return
   }
 
@@ -112,11 +161,49 @@ async function deliverRecord(params: {
     await transport.send(record)
   }
   catch (error) {
-    if (jobs !== undefined && !(error instanceof MailDeliveryUnknownError)) {
-      await jobs.enqueue(queueName, record, { key: record.id })
+    if (jobs !== undefined && !isNonRetryableMailError(error)) {
+      await jobs.enqueue(queueName, serializeMailForQueue(record), { key: record.id })
       return
     }
     throw error
+  }
+}
+
+async function buildSentRecord(
+  message: MailMessage,
+  defaults: { from?: MailerOptions['from'], to?: MailerOptions['to'], siteHost?: string | undefined, serverLang?: string | undefined },
+): Promise<SentMail> {
+  assertNoHeaderInjection(message.subject, 'subject')
+  const from = message.from ?? defaults.from ?? process.env.MAIL_FROM ?? `noreply@${defaults.siteHost ?? 'localhost'}`
+  const toList = normalizeList(message.to ?? defaults.to ?? process.env.MAIL_TO, 'to')
+  if (toList.length === 0)
+    throw new Error(`@prunellejs/mail: send({ subject: ${JSON.stringify(message.subject)} }) has no recipient: give it \`to\`, pass \`to\` to \`createMailer()\`, or set \`MAIL_TO\`.`)
+  const ccList = normalizeList(message.cc, 'cc')
+  const bccList = normalizeList(message.bcc, 'bcc')
+  const customHeaders = validateHeaders(message.headers)
+  const attachments = validateAttachments(message.attachments)
+
+  let html = message.html
+  let text = message.text
+  if (message.body !== undefined) {
+    const rendered = await renderMail(message.body, defaults.serverLang !== undefined ? { lang: defaults.serverLang } : undefined)
+    html = html ?? rendered.html
+    text = text ?? rendered.text
+  }
+
+  return {
+    id: crypto.randomUUID(),
+    from: formatAddress(from, 'from'),
+    to: toList,
+    ...(ccList.length > 0 ? { cc: ccList } : {}),
+    ...(bccList.length > 0 ? { bcc: bccList } : {}),
+    ...(message.replyTo !== undefined ? { replyTo: formatAddress(message.replyTo, 'replyTo') } : {}),
+    subject: message.subject,
+    ...(text !== undefined ? { text } : {}),
+    ...(html !== undefined ? { html } : {}),
+    ...(customHeaders !== undefined ? { headers: customHeaders } : {}),
+    ...(attachments !== undefined ? { attachments } : {}),
+    sentAt: new Date().toISOString(),
   }
 }
 
@@ -132,6 +219,8 @@ export function createMailer(options: MailerOptions = {}): Mailer {
 
   let serverDev: boolean | undefined
   let siteHost: string | undefined
+  let serverLang: string | undefined
+  let activeServer: symbol | undefined
   let injectJobs: (() => JobsService | undefined) | undefined
   const registeredJobs = new WeakSet<JobsService>()
   const getTransport = createTransportResolver(options.transport)
@@ -142,7 +231,8 @@ export function createMailer(options: MailerOptions = {}): Mailer {
       return undefined
     if (!registeredJobs.has(svc)) {
       registeredJobs.add(svc)
-      svc.queue<SentMail>(queueName, async (record) => {
+      svc.queue<SentMail | QueuedMailPayload>(queueName, async (payload) => {
+        const record = deserializeMailFromQueue(payload)
         const transport = getTransport()
         if (transport === undefined)
           throw new MailNotConfiguredError()
@@ -163,15 +253,20 @@ export function createMailer(options: MailerOptions = {}): Mailer {
     name: '@prunellejs/mail',
     after: ['@prunellejs/jobs'],
     server(api) {
+      const token = Symbol('mail-server')
+      activeServer = token
       serverDev = api.dev
       siteHost = hostOf(api.site)
-      setAppLang(typeof api.config?.lang === 'string' ? api.config.lang : undefined)
+      serverLang = typeof api.config?.lang === 'string' ? api.config.lang : undefined
       injectJobs = () => api.inject(JOBS_SERVICE)
       ensureJobsQueue()
 
       api.onShutdown(() => {
+        if (activeServer !== token)
+          return
+        activeServer = undefined
         injectJobs = undefined
-        setAppLang(undefined)
+        serverLang = undefined
       })
 
       const enablePreview = options.preview !== false && isDevOrTest(api.dev)
@@ -179,12 +274,12 @@ export function createMailer(options: MailerOptions = {}): Mailer {
         return
 
       api.route('GET', `${route}.json`, async (ctx) => {
-        const renderedPreviews = await renderPreviewEntries(previews)
-        return ctx.json({ count: outbox.length, messages: outbox, previews: renderedPreviews })
+        const renderedPreviews = await renderPreviewEntries(previews, serverLang)
+        return ctx.json({ count: outbox.length, messages: outbox.map(serializeOutboxMessage), previews: renderedPreviews })
       })
 
       api.route('GET', route, async () => {
-        const renderedPreviews = await renderPreviewEntries(previews)
+        const renderedPreviews = await renderPreviewEntries(previews, serverLang)
         const html = renderOutboxHtml(outbox, renderedPreviews)
         // prunelle adds the app's CSP with this page's <style> hash.
         return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } })
@@ -223,30 +318,12 @@ export function createMailer(options: MailerOptions = {}): Mailer {
         previews.push(entry)
     },
     async send(message: MailMessage) {
-      assertNoHeaderInjection(message.subject, 'subject')
-      const from = message.from ?? options.from ?? process.env.MAIL_FROM ?? `noreply@${siteHost ?? 'localhost'}`
-      const toList = normalizeList(message.to ?? options.to ?? process.env.MAIL_TO, 'to')
-      if (toList.length === 0)
-        throw new Error(`@prunellejs/mail: send({ subject: ${JSON.stringify(message.subject)} }) has no recipient: give it \`to\`, pass \`to\` to \`createMailer()\`, or set \`MAIL_TO\`.`)
-
-      let html = message.html
-      let text = message.text
-      if (message.body !== undefined) {
-        const rendered = await renderMail(message.body)
-        html = html ?? rendered.html
-        text = text ?? rendered.text
-      }
-
-      const record: SentMail = {
-        id: crypto.randomUUID(),
-        from: formatAddress(from, 'from'),
-        to: toList,
-        ...(message.replyTo !== undefined ? { replyTo: formatAddress(message.replyTo, 'replyTo') } : {}),
-        subject: message.subject,
-        ...(text !== undefined ? { text } : {}),
-        ...(html !== undefined ? { html } : {}),
-        sentAt: new Date().toISOString(),
-      }
+      const record = await buildSentRecord(message, {
+        from: options.from,
+        to: options.to,
+        siteHost,
+        serverLang,
+      })
 
       const devOrTest = isDevOrTest(serverDev ?? devFromEnv())
       await deliverRecord({
