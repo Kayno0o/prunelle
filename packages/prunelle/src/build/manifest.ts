@@ -29,6 +29,8 @@ export interface RouteManifestEntry {
   file: string
   layouts: string[]
   middlewares: string[]
+  /** True when the route is an API endpoint (exports no `default` page or handles `GET` directly). */
+  isApi?: boolean | undefined
   hasLoad?: boolean | undefined
   isIsland?: boolean | undefined
   islandChunk?: string | undefined
@@ -161,11 +163,13 @@ export function buildRouteEntries(options: {
     const cacheable = isRouteCacheable({ graph, islands, file, layoutSrcs, middlewareCount: middlewareSrcs.length, routePath })
     const cache = analysis?.cache
     const autoPre = options.autoPrerender === true && cacheable && cache === undefined
+    const isApi = analysis !== undefined && (!analysis.exportedNames.includes('default') || analysis.exportedNames.includes('GET'))
     return {
       path: routePath,
       file: toOutRel(file),
       layouts: layoutSrcs.map(toOutRel),
       middlewares: middlewareSrcs.map(toOutRel),
+      ...(isApi ? { isApi: true } : {}),
       hasLoad: analysis?.hasLoadExport,
       isIsland: page?.interactive,
       islandChunk: islandChunks.get(`${file}#default`),

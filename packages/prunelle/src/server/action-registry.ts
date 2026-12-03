@@ -27,9 +27,12 @@ export interface ActionRegistry {
 export function createActionRegistry(): ActionRegistry {
   const handlers = new Map<string, RegisteredAction>()
   const dirMiddlewaresByRef = new WeakMap<ServerAction<unknown, unknown>, Middleware[]>()
+  const dirMiddlewaresByUrl = new Map<string, Middleware[]>()
 
   async function invoke<I, O>(act: ServerAction<I, O>, input: I, ctx: RequestContext): Promise<ActionResult<O>> {
-    const dirMiddlewares = dirMiddlewaresByRef.get(act as unknown as ServerAction<unknown, unknown>) ?? []
+    const dirMiddlewares = dirMiddlewaresByRef.get(act as unknown as ServerAction<unknown, unknown>)
+      ?? (act.url ? dirMiddlewaresByUrl.get(act.url) : undefined)
+      ?? []
     if (dirMiddlewares.length === 0)
       return invokeActionCore(act, input, ctx)
 
@@ -65,6 +68,7 @@ export function createActionRegistry(): ActionRegistry {
       ;(act as { url: string }).url = url
       Object.defineProperty(act, 'name', { value: name, configurable: true })
       dirMiddlewaresByRef.set(act, dirMiddlewares)
+      dirMiddlewaresByUrl.set(url, dirMiddlewares)
       handlers.set(url, { act, middlewares: [...pluginMiddlewares, ...dirMiddlewares] })
     },
     byUrl: url => handlers.get(url),

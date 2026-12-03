@@ -411,7 +411,7 @@ describe('Server compression, zero-copy serving, and fast-path preservation (#35
 
 describe('prerendered pages stay on the native route table with i18n and auth (#3675)', () => {
   // An app with prerendered pages, a load-less page reading the user, and a plugin whose rewrite logs each path it sees and sends /alias to its own route.
-  async function pluginApp(prefixDefault: boolean) {
+  async function pluginApp(prefixDefault: boolean, detectLocale = false) {
     const dir = makeTemp('prunelle-native-prerender-')
     linkPrunelle(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
@@ -463,7 +463,7 @@ describe('prerendered pages stay on the native route table with i18n and auth (#
     const app = await testApp({
       root: dir,
       plugins: [
-        i18n({ locales: ['en', 'fr'], defaultLocale: 'en', prefixDefault, messages: { en: { hi: 'Hello' }, fr: { hi: 'Bonjour' } } }),
+        i18n({ locales: ['en', 'fr'], defaultLocale: 'en', prefixDefault, detectLocale, messages: { en: { hi: 'Hello' }, fr: { hi: 'Bonjour' } } }),
         createAuth({ secret: 'native-prerender-secret-32-bytes-min!', store, requireEmailVerification: false }),
         seo({ name: 'Demo', redirects: { '/fr/ancien': '/fr/about' } }),
         logRewrites,
@@ -546,7 +546,7 @@ describe('prerendered pages stay on the native route table with i18n and auth (#
   })
 
   it('with prefixDefault, serves /en and /fr natively and still redirects /', async () => {
-    const { app, rewrites } = await pluginApp(true)
+    const { app, rewrites } = await pluginApp(true, true)
     rewrites.length = 0
     expect(await (await app.get('/en/about')).text()).toContain('About Hello')
     expect(await (await app.get('/fr/about')).text()).toContain('About Bonjour')

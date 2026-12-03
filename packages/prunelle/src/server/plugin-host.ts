@@ -36,6 +36,7 @@ export interface PluginRouteDef {
 interface ScopedMiddleware {
   mw: Middleware
   scope: 'all' | 'rendered' | 'dynamic' | string
+  exact?: boolean | undefined
 }
 
 /** What a request reaches, as middleware scopes see it: a page built ahead of time, a page with no `load` that renders the same for everyone, or anything else answered per request. */
@@ -60,7 +61,8 @@ export interface ServerPluginHostOptions {
   notifyError: NotifyError
 }
 
-function middlewareAppliesToPath(scope: ScopedMiddleware['scope'], path: string, kind: RequestKind): boolean {
+function middlewareAppliesToPath(entry: ScopedMiddleware, path: string, kind: RequestKind): boolean {
+  const { scope, exact } = entry
   if (scope === 'all')
     return true
   if (scope === 'rendered')
@@ -69,15 +71,21 @@ function middlewareAppliesToPath(scope: ScopedMiddleware['scope'], path: string,
     return kind === 'dynamic'
   const normScope = scope.length > 1 && scope.endsWith('/') ? scope.slice(0, -1) : scope
   const normPath = path.length > 1 && path.endsWith('/') ? path.slice(0, -1) : path
+  if (exact === true)
+    return normPath === normScope
   if (normScope === '/')
     return normPath.startsWith('/')
   return normPath === normScope || normPath.startsWith(`${normScope}/`)
 }
 
 /** Whether a path scope covers some URL of a route pattern: `/m/vip` covers `/m/:id` for `/m/vip`, and `/m` covers it whole. */
-function scopeMayCover(scope: string, routePath: string): boolean {
+function scopeMayCover(scope: string, routePath: string, exact?: boolean): boolean {
   const scopeSegs = scope.split('/').filter(Boolean)
   const routeSegs = routePath.split('/').filter(Boolean)
+  if (exact === true && scopeSegs.length !== routeSegs.length) {
+    if (!(routeSegs.length > 0 && routeSegs.at(-1)!.startsWith('*') && routeSegs.length - 1 <= scopeSegs.length))
+      return false
+  }
   for (const [i, seg] of scopeSegs.entries()) {
     const routeSeg = routeSegs[i]
     if (routeSeg === undefined) return false
@@ -125,25 +133,25 @@ function createMiddlewareLookup(scopedMiddlewares: readonly ScopedMiddleware[]) 
   const hasPathScopedMiddlewares = scopedMiddlewares.some(m => !isKindScope(m.scope))
   // With no path-scoped middleware the list depends on the kind alone, so it is worked out once per kind.
   const byKind: Record<RequestKind, readonly Middleware[]> = {
-    prerendered: scopedMiddlewares.filter(m => middlewareAppliesToPath(m.scope, '/', 'prerendered')).map(m => m.mw),
-    static: scopedMiddlewares.filter(m => middlewareAppliesToPath(m.scope, '/', 'static')).map(m => m.mw),
+    prerendered: scopedMiddlewares.filter(m => middlewareAppliesToPath(m, '/', 'prerendered')).map(m => m.mw),
+    static: scopedMiddlewares.filter(m => middlewareAppliesToPath(m, '/', 'static')).map(m => m.mw),
     dynamic: allMiddlewares,
   }
   const middlewaresFor = (path: string, kind: RequestKind = 'dynamic'): readonly Middleware[] => {
     if (!hasPathScopedMiddlewares)
       return byKind[kind]
-    return scopedMiddlewares.filter(m => middlewareAppliesToPath(m.scope, path, kind)).map(m => m.mw)
+    return scopedMiddlewares.filter(m => middlewareAppliesToPath(m, path, kind)).map(m => m.mw)
   }
   const middlewaresForPaths = (paths: readonly string[], kind: RequestKind = 'dynamic'): readonly Middleware[] => {
     if (!hasPathScopedMiddlewares)
       return byKind[kind]
     return scopedMiddlewares
-      .filter(m => paths.some(path => middlewareAppliesToPath(m.scope, path, kind)))
+      .filter(m => paths.some(path => middlewareAppliesToPath(m, path, kind)))
       .map(m => m.mw)
   }
   // A middleware scoped to a path guards that part of the site; one scoped to a request kind (sessions, locales, analytics) runs everywhere and only feeds `ctx.locals`.
   const isGatedByPlugin = (routePath: string): boolean =>
-    hasPathScopedMiddlewares && scopedMiddlewares.some(m => !isKindScope(m.scope) && scopeMayCover(m.scope, routePath))
+    hasPathScopedMiddlewares && scopedMiddlewares.some(m => !isKindScope(m.scope) && scopeMayCover(m.scope, routePath, m.exact))
   return { allMiddlewares, hasPathScopedMiddlewares, middlewaresFor, middlewaresForPaths, isGatedByPlugin }
 }
 
@@ -264,7 +272,7 @@ export async function createServerPluginHost(options: ServerPluginHostOptions) {
           trustedOrigins: options.trustedOriginsList,
           config: readonlyRuntimeConfig,
           use(mw: Middleware, middlewareOptions?: MiddlewareOptions) {
-            scopedMiddlewares.push({ mw, scope: middlewareOptions?.scope ?? 'all' })
+            scopedMiddlewares.push({ mw, scope: middlewareOptions?.scope ?? 'all', exact: middlewareOptions?.exact })
           },
           route: registerRouteFor(plugin.name),
           rateLimiter(limit, name) {

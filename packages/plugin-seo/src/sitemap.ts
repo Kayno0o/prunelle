@@ -197,7 +197,7 @@ export function emitSitemap(
   const prerenderBaseDir = ctx.prerenderDir ?? ctx.outDir
   const urls = new Set<string>()
   for (const r of ctx.routes) {
-    if (isApiPath(r.path) || isErrorLikePath(r.path, i18nCfg) || isApiRouteFile(ctx.outDir, r.file))
+    if (r.isApi === true || isApiPath(r.path) || isErrorLikePath(r.path, i18nCfg) || isApiRouteFile(ctx.outDir, r.file))
       continue
     if (r.prerendered) {
       for (const [u, relHtml] of Object.entries(r.prerendered)) {

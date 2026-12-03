@@ -145,15 +145,19 @@ describe('@prunellejs/live + full-stack examples/noticeboard (auth + mail + live
     expect(manifest.routes.length).toBeGreaterThanOrEqual(3)
     expect(manifest.actions.some(a => a.exportName === 'pinNotice')).toBe(true)
 
-    // Pre-create a second member (Bob) so posting a notice delivers an announcement email to @prunellejs/mail outbox
-    const apiApp = await testApp({ root: NOTICEBOARD_ROOT, prebuilt: true })
-    await apiApp.post('/auth/signup', { email: 'bob@noticeboard.local', password: 'bob-password-123', name: 'Bob' })
-
     // Verify 404 on unknown notice ID via load() returning Response
-    const missing = await apiApp.get('/notices/99999')
+    const app = await createServer({ root: NOTICEBOARD_ROOT })
+    const missing = await app.handle(new Request('http://localhost/notices/99999'))
     expect(missing.status).toBe(404)
 
-    const app = await createServer({ root: NOTICEBOARD_ROOT })
+    // Pre-create a second member (Bob) on this server so posting a notice delivers an announcement email to @prunellejs/mail outbox
+    const signupBob = await app.handle(new Request('http://localhost/auth/signup', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'origin': 'http://localhost' },
+      body: JSON.stringify({ email: 'bob@noticeboard.local', password: 'bob-password-123', name: 'Bob' }),
+    }))
+    expect(signupBob.status).toBe(201)
+
     const server = app.serve(0)
     const origin = `http://127.0.0.1:${server.port}`
 

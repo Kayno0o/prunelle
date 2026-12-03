@@ -135,6 +135,8 @@ export interface MiddlewareOptions {
    * A path prefix runs on the pathnames under it.
    */
   scope?: 'all' | 'rendered' | 'dynamic' | string | undefined
+  /** When `scope` is a path, match only that exact path rather than its subpaths (e.g. `{ scope: '/', exact: true }`). */
+  exact?: boolean | undefined
 }
 
 /** What an action or an API route takes: no schema, a schema with its JSON Schema, or a schema whose library gives none (`vendor` names it). */
