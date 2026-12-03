@@ -11,7 +11,7 @@ import { checkProject } from '../src/cli/check'
 import { formatInspectReport, inspectProject } from '../src/cli/inspect'
 import { ACTION_ERROR_COOKIE } from '../src/server/action'
 import { CompressionCache } from '../src/server/compress'
-import { createServer, createServerFromEmbedded } from '../src/server/index'
+import { createServer, createServerFromEmbedded, definePlugin } from '../src/server/index'
 import { cacheTargetMatcher } from '../src/server/cache-invalidation'
 import { buildRouteCacheSpec, formatCacheSpec, parseCacheDuration, RouteCache, routeCacheKey } from '../src/server/route-cache'
 import { raw } from '../src/ssr/index'
@@ -1172,6 +1172,104 @@ describe('#384 routeCache SWR hardening for gated routes and invalidate cooldown
     }
     finally {
       Object.assign(globalThis, { gatedMwCalls: undefined, gatedRenderCount: undefined })
+      await app.dispose()
+    }
+  })
+})
+
+describe('#393 #394 #425 a cached route under plugin hooks and gates', () => {
+  const counter = [
+    'const g = globalThis as { gateRenders?: number }',
+    'export const cache = { maxAge: \'100ms\', staleWhileRevalidate: \'5s\' }',
+    'export function load() {',
+    '  g.gateRenders = (g.gateRenders ?? 0) + 1',
+    '  return { n: g.gateRenders }',
+    '}',
+    'export default function Page({ data }: { data: { n: number } }) { return <p>cached page #{data.n}</p> }',
+  ].join('\n')
+  const gate = definePlugin({
+    name: 'gate',
+    server(api) {
+      api.use((ctx, next) => (ctx.request.headers.get('x-api-key') === 'k' ? next() : new Response('no', { status: 403 })), { scope: '/pm' })
+      api.use((_ctx, next) => next(), { scope: '/free' })
+    },
+  })
+
+  it('does not store or share a page whose plugin head or transformHtml read private request data', async () => {
+    const reader = definePlugin({
+      name: 'headreader',
+      head(docHead, ctx) {
+        if (ctx.consent?.has('analytics'))
+          docHead.add('<meta name="consented" content="yes">')
+      },
+      transformHtml: (html, ctx) => (ctx.cookies.get('who') !== undefined ? html.replace('cached page', `hello ${ctx.cookies.get('who')}`) : html),
+    })
+    const dir = makeApp('prunelle-cache-hook-reads-', { 'src/routes/index.tsx': counter })
+    const app = await testApp({ root: dir, plugins: [reader] })
+    try {
+      const a = await app.get('/', { cookie: 'who=alice' })
+      expect(await a.text()).toContain('hello alice')
+      expect(a.headers.get('cache-control')).toBe('private, no-store')
+      const b = await app.get('/')
+      const text = await b.text()
+      expect(text).not.toContain('hello alice')
+      expect(b.headers.get('age')).toBeNull()
+    }
+    finally {
+      await app.dispose()
+    }
+  })
+
+  it('sends the private cache-control under a plugin middleware, scoped or not, and keeps public with none', async () => {
+    const all = definePlugin({ name: 'all', server(api) { api.use((_ctx, next) => next()) } })
+    const files = { 'src/routes/pm.tsx': counter, 'src/routes/free.tsx': counter }
+    const scoped = await testApp({ root: makeApp('prunelle-cache-plugin-gate-', files), plugins: [gate] })
+    try {
+      const pm = await scoped.get('/pm', { 'x-api-key': 'k' })
+      expect(pm.headers.get('cache-control')).toBe('private, no-cache')
+      expect((await scoped.get('/pm')).status).toBe(403)
+      expect((await scoped.get('/free')).headers.get('cache-control')).toBe('private, no-cache')
+    }
+    finally {
+      await scoped.dispose()
+    }
+    const everyRoute = await testApp({ root: makeApp('prunelle-cache-plugin-all-', files), plugins: [all] })
+    try {
+      expect((await everyRoute.get('/pm')).headers.get('cache-control')).toBe('private, no-cache')
+    }
+    finally {
+      await everyRoute.dispose()
+    }
+    const none = await testApp({ root: makeApp('prunelle-cache-no-gate-', files) })
+    try {
+      expect((await none.get('/pm')).headers.get('cache-control')).toBe('public, s-maxage=1, stale-while-revalidate=5')
+    }
+    finally {
+      await none.dispose()
+    }
+  })
+
+  it('refreshes a stale gated route on the request that passes the gate, whatever the gate reads', async () => {
+    const dir = makeApp('prunelle-cache-gate-swr-', {
+      'src/routes/pm.tsx': counter,
+      'src/routes/dm/_middleware.ts': 'export default (ctx: { request: Request }, next: () => Promise<Response>) => (ctx.request.headers.get(\'x-api-key\') === \'k\' ? next() : new Response(\'no\', { status: 403 }))',
+      'src/routes/dm/index.tsx': counter,
+    })
+    const app = await testApp({ root: dir, plugins: [gate] })
+    try {
+      for (const path of ['/pm', '/dm']) {
+        Object.assign(globalThis, { gateRenders: 0 })
+        const first = await app.get(path, { 'x-api-key': 'k' })
+        expect(await first.text()).toContain('#1')
+        await Bun.sleep(150)
+        const stale = await app.get(path, { 'x-api-key': 'k' })
+        expect(await stale.text()).toContain('#2')
+        await Bun.sleep(30)
+        expect(await (await app.get(path, { 'x-api-key': 'k' })).text()).toContain('#2')
+      }
+    }
+    finally {
+      Object.assign(globalThis, { gateRenders: undefined })
       await app.dispose()
     }
   })

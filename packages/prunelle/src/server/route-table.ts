@@ -126,8 +126,10 @@ export function compileRouteTable(options: RouteTableOptions): { router: Router<
     if (canFastPath)
       fastStaticPages.set(entry.path, createFastStaticPageHandler({ ...fast, entry, mod, layouts, doc, reviveScript: manifest.reviveScript, hasIslands: entry.islandChunks.length > 0, hasLoad }))
 
-    const routeEntry = entry.cache !== undefined && dirMiddlewares.length > 0 ? { ...entry, cache: { ...entry.cache, cacheControl: GATED_ROUTE_CACHE_CONTROL } } : entry
-    router.add(entry.path, { entry: routeEntry, mod, layouts, dirMiddlewares, middlewares: [...middlewaresFor(entry.path), ...dirMiddlewares], dynamic, doc, headStyleHashes: headTagStyleHashes(doc.headTags), idleTimeout })
+    // Any middleware may refuse a request, so a CDN must not hand a cached 200 to everyone: the route is cached by the server only.
+    const middlewares = [...middlewaresFor(entry.path), ...dirMiddlewares]
+    const routeEntry = entry.cache !== undefined && middlewares.length > 0 ? { ...entry, cache: { ...entry.cache, cacheControl: GATED_ROUTE_CACHE_CONTROL } } : entry
+    router.add(entry.path, { entry: routeEntry, mod, layouts, dirMiddlewares, middlewares, dynamic, doc, headStyleHashes: headTagStyleHashes(doc.headTags), idleTimeout })
   }
   return { router, fastStaticPages }
 }
@@ -209,7 +211,9 @@ async function renderPageDocument(
   }
   // A route's `export const lang` names the language it is written in, so a plugin head hook such as i18n's cannot replace it.
   const pageLang = typeof route.mod.lang === 'string' ? route.mod.lang : undefined
-  const resolvedHead = await deps.resolveDocumentHead(rctx, doc.headTags as readonly string[] | undefined, ctx.url, ctx.request, ctx)
+  // Plugin hooks get the tracked context too, so a head or transformHtml read of private request data keeps the page out of the cache.
+  const hookCtx = privateTracker?.ctx ?? ctx
+  const resolvedHead = await deps.resolveDocumentHead(rctx, doc.headTags as readonly string[] | undefined, ctx.url, ctx.request, hookCtx)
   const docHead = pageLang === undefined ? resolvedHead : { ...resolvedHead, lang: pageLang, htmlAttrs: { ...resolvedHead.htmlAttrs, lang: pageLang } }
   rctx.headFlushed = true
   const renderedIslands = resolveRenderedIslands(rctx, body)
@@ -233,17 +237,17 @@ async function renderPageDocument(
     }
     setIdleTimeout?.(0)
     const docShell = renderDocument({ ...doc, body: body + STREAM_TAIL_MARK, head: docHead.head, lang: docHead.lang, htmlAttrs: docHead.htmlAttrs, preloadChunks, hasIslands, hasSuspense: true })
-    const shell = deps.hasHtmlTransformers ? await deps.applyHtmlTransforms(docShell, ctx.url, ctx.request, ctx) : docShell
+    const shell = deps.hasHtmlTransformers ? await deps.applyHtmlTransforms(docShell, ctx.url, ctx.request, hookCtx) : docShell
     const streamStyleHashes = mergeStyleHashes(trustedStyleHashes, addedInlineStyleHashes(docShell, shell))
     rctx.headersFlushed = true
     endTimer(timing, 'stream', streamStart)
-    const transformChunk = deps.hasHtmlTransformers ? (html: string) => deps.applyHtmlTransforms(html, ctx.url, ctx.request, ctx) : undefined
+    const transformChunk = deps.hasHtmlTransformers ? (html: string) => deps.applyHtmlTransforms(html, ctx.url, ctx.request, hookCtx) : undefined
     const response = await compressedHtmlStream(streamDocument(shell, rctx, deps.streamTimeout, error => deps.notifyError(error, ctx.request, 'route', ctx.requestId), transformChunk, deps.streams), 200, withRegionVary(deps.htmlHeaders(needsIslandStyle, true, true, streamStyleHashes), hasRegions), ctx.request, deps.compressCache)
     return { kind: 'stream', response }
   }
 
   const docHtml = renderDocument({ ...doc, body, head: docHead.head, lang: docHead.lang, htmlAttrs: docHead.htmlAttrs, preloadChunks, hasIslands })
-  const html = deps.hasHtmlTransformers ? await deps.applyHtmlTransforms(docHtml, ctx.url, ctx.request, ctx) : docHtml
+  const html = deps.hasHtmlTransformers ? await deps.applyHtmlTransforms(docHtml, ctx.url, ctx.request, hookCtx) : docHtml
   const finalStyleHashes = mergeStyleHashes(trustedStyleHashes, addedInlineStyleHashes(docHtml, html))
   endTimer(timing, 'render', renderStart)
   return { kind: 'html', html, headers: withRegionVary(deps.htmlHeaders(needsIslandStyle, false, true, finalStyleHashes), hasRegions) }
@@ -397,15 +401,14 @@ export function createCompiledRouteRenderer(deps: CompiledRouteRendererDeps) {
     let inflight: PromiseWithResolvers<RouteCacheSingleflightResult | undefined> | undefined
     const generation = deps.routeCache?.generation
     if (cacheSpec !== undefined && cacheKey !== undefined && deps.routeCache !== undefined) {
-      // A route guarded by directory middleware with auth credentials may reject an unauthenticated background SWR; revalidate synchronously on the authorized request instead.
-      const hasCredentials = ctx.request.headers.has('cookie') || ctx.request.headers.has('authorization')
+      // A gate may read a cookie, a header or the client address, none of which an anonymous background render carries: a gated route revalidates synchronously on the request that passed it.
       const cached = serveCachedHit(
         deps.routeCache,
         cacheKey,
         ctx.request,
         ctx.requestId,
         deps.compressCache,
-        route.dirMiddlewares.length > 0 && hasCredentials ? undefined : () => revalidateCompiledRoute(deps, route, ctx.url, ctx.params, cacheKey, cacheSpec, middlewares),
+        middlewares.length > 0 ? undefined : () => revalidateCompiledRoute(deps, route, ctx.url, ctx.params, cacheKey, cacheSpec, middlewares),
         error => deps.notifyError(error, ctx.request, 'route', ctx.requestId),
       )
       if (cached !== undefined)
