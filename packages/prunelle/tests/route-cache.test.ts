@@ -585,6 +585,43 @@ describe('#158 cached route reading private data via helpers, aliases, or dynami
     expect(checked.errors).toEqual([])
   })
 
+  it('#402 allows a cached route whose helpers read their own fetch response headers, maps and records', async () => {
+    const dir = makeApp('prunelle-402-', {
+      'src/lib/feed.ts': [
+        'export async function readFeed() {',
+        '  const res = new Response(\'x\', { headers: { \'x-a\': \'1\' } })',
+        '  const name = \'x-a\'',
+        '  const all = [...res.headers.entries()]',
+        '  const headers = new Map<string, string>([[\'a\', \'b\']])',
+        '  return `${res.headers.get(name) ?? \'\'}${all.length}${[...headers.keys()].join()}`',
+        '}',
+        '',
+      ].join('\n'),
+      'src/routes/index.tsx': [
+        'import { readFeed } from \'../lib/feed\'',
+        'export const cache = \'1h\'',
+        'export async function load() { const res = await fetch(\'http://localhost/x\').catch(() => new Response(\'\')); const k = \'x-b\'; return { f: await readFeed(), v: res.headers.get(k), e: [...res.headers.entries()].length } }',
+        'export default function P({ data }: { data: { f: string } }) { return <p>{data.f}</p> }',
+      ].join('\n'),
+    })
+    const checked = await checkProject(dir, { skipTypecheck: true })
+    expect(checked.errors).toEqual([])
+  })
+
+  it('#402 still refuses an imported module reading request.headers by a variable key', async () => {
+    const dir = makeApp('prunelle-402-private-', {
+      'src/lib/h.ts': 'export function read(request: Request, k: string) { return request.headers.get(k) }\n',
+      'src/routes/index.tsx': [
+        'import { read } from \'../lib/h\'',
+        'export const cache = \'1h\'',
+        'export async function load({ request }: { request: Request }) { return { h: read(request, \'cookie\') } }',
+        'export default function P() { return <p>hi</p> }',
+      ].join('\n'),
+    })
+    const checked = await checkProject(dir, { skipTypecheck: true })
+    expect(checked.ok).toBe(false)
+  })
+
   it('guards the route cache at runtime so a route reading private request data never shares its HTML', async () => {
     const app = await createServerFromEmbedded({
       dev: false,

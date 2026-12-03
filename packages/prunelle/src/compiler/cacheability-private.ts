@@ -110,19 +110,29 @@ function headerOwner(obj: Node): string {
   return inner.type === 'MemberExpression' && inner.object.type === 'Identifier' && inner.object.name === 'ctx' ? 'ctx' : 'request'
 }
 
+// `request`, `req`, `ctx`, `ctx.request` or an alias the walk tracked: a `.headers` of anything else (a fetch `Response`, a local record) is not the visitor's.
+function isRequestExpr(node: Node, lookupAlias: (name: string) => AliasKind | undefined): boolean {
+  const inner = unwrapTsExpr(node)
+  if (inner.type === 'Identifier') {
+    const kind = lookupAlias(inner.name)
+    return kind === 'request' || kind === 'param' || (kind === undefined && (inner.name === 'request' || inner.name === 'req' || inner.name === 'ctx'))
+  }
+  return inner.type === 'MemberExpression' && memberPropName(inner) === 'request'
+}
+
 function isHeadersExpr(node: Node, lookupAlias: (name: string) => AliasKind | undefined, allowBareHeaders: boolean): boolean {
   const inner = unwrapTsExpr(node)
   if (inner.type === 'Identifier') {
     const kind = lookupAlias(inner.name)
     return kind === 'headers' || (allowBareHeaders && kind === undefined && inner.name === 'headers')
   }
-  return inner.type === 'MemberExpression' && memberPropName(inner) === 'headers'
+  return inner.type === 'MemberExpression' && memberPropName(inner) === 'headers' && isRequestExpr(inner.object, lookupAlias)
 }
 
 export function checkHeaderCall(
   node: Extract<Node, { type: 'CallExpression' }>,
   lookupAlias: (name: string) => AliasKind | undefined = () => undefined,
-  allowBareHeaders = true,
+  allowBareHeaders = false,
 ): string | undefined {
   const callee = unwrapTsExpr(node.callee)
   if (callee.type !== 'MemberExpression' || !isHeadersExpr(callee.object, lookupAlias, allowBareHeaders))
@@ -297,7 +307,7 @@ function exprAliasKind(node: Node, lookup: (name: string) => AliasKind | undefin
     const obj = unwrapTsExpr(inner.object)
     if (key === 'request' && obj.type === 'Identifier' && lookup(obj.name) === 'param')
       return 'request'
-    if (key === 'headers')
+    if (key === 'headers' && isRequestExpr(obj, lookup))
       return 'headers'
   }
   return undefined
