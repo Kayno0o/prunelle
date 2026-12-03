@@ -109,11 +109,11 @@ export default defineConfig({
 })
 ```
 
-- A request from a listed origin gets `Access-Control-Allow-Origin` with that origin and `Vary: Origin`, on pages, API routes, plugin routes, server actions, assets and pre-rendered pages alike.
+- A request from a listed origin gets `Access-Control-Allow-Origin` with that origin, on pages, API routes, plugin routes, server actions, assets and pre-rendered pages alike, and under `prunelle start --static`. Every response sends `Vary: Origin`, so a browser or CDN cache never hands one origin's answer to another.
 - Its preflight (an `OPTIONS` with `Access-Control-Request-Method`) is answered `204` before any middleware runs, allowing `GET`, `HEAD`, `POST`, `PUT`, `PATCH` and `DELETE` and the headers it asks for, cached by the browser for 10 minutes. A route's own `OPTIONS` export still answers every other `OPTIONS` request.
-- A listed origin also passes the CSRF check, so it is not repeated in `trustedOrigins`.
+- A listed origin also passes the CSRF check, so it is not repeated in `trustedOrigins`. Plugins see it in `api.trustedOrigins`, so their own origin checks (such as `@prunellejs/mcp`'s) accept it too.
 - `credentials: true` lets the browser send cookies and read the answer; it is off by default. `exposeHeaders` names the response headers the calling script may read.
-- `origins: '*'` lets any origin read, for a public API. It does not lift the CSRF check, so a `POST` from an origin not listed is still refused, and it throws at startup with `credentials: true`, a pair browsers refuse.
+- `origins: '*'` lets any origin read, for a public API: every response gets `Access-Control-Allow-Origin: *`, and the preflight allows `GET` and `HEAD` only. It does not lift the CSRF check, so a `POST` from another origin is still refused, and it throws at startup with `credentials: true`, a pair browsers refuse.
 - An origin written with a path, a trailing slash or no scheme throws at startup.
 
 Without `cors`, prunelle sends no CORS header, and a browser keeps other sites' scripts from reading the app's answers.

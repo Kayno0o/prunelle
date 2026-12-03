@@ -3,6 +3,7 @@
 import type { FSWatcher } from 'node:fs'
 import type { LogConfig, PrunellePlugin, ServerErrorInfo } from '../plugins/index'
 import type { NavigationConfig } from '../ssr/navigation'
+import type { CorsConfig } from './cors'
 import type { PrunelleApp, PrunelleServer, ServeOptions } from './http'
 import type { SecurityHeadersOptions, TrustProxy } from './security'
 import type { FileSource, ServedFile } from './served-file'
@@ -13,6 +14,7 @@ import { resolvePlugins } from '../plugins/index'
 import { createNavigation, cspSha256 } from '../ssr/navigation'
 import { staticMime } from './assets'
 import { CompressionCache, isCompressibleType } from './compress'
+import { withCorsSetting } from './cors'
 import { createErrorNotifier } from './errors'
 import { applyHstsHeader } from './http'
 import { createRequestObserver } from './request-log'
@@ -42,6 +44,7 @@ export interface StaticDirExtraOptions {
   httpsSite?: boolean | undefined
   nodeEnv?: string | undefined
   log?: LogConfig | undefined
+  cors?: CorsConfig | undefined
 }
 
 function findNotFound(rel: string | undefined, byDir: ReadonlyMap<string, ServedFile>): ServedFile | undefined {
@@ -215,7 +218,8 @@ export function createStaticDirServer(
     console.warn(`prunelle start: files changed in ${absRoot} will be served only after a restart: ${err instanceof Error ? err.message : String(err)}`)
   }
 
-  const answer = async (req: Request): Promise<Response> => {
+  // Behind `cors`, a preflight carries the headers the other answers do.
+  const answer = withCorsSetting(extra?.cors, (res, req) => withHsts(new Response(null, { status: res.status, headers: { ...securityRecord, ...Object.fromEntries(res.headers) } }), req), async (req: Request): Promise<Response> => {
     if (!isRead(req))
       return withHsts(new Response('Method Not Allowed', { status: 405, headers: { ...securityRecord, allow: 'GET, HEAD' } }), req)
     const rel = requestedRel(new URL(req.url).pathname)
@@ -226,7 +230,7 @@ export function createStaticDirServer(
     if (notFound !== undefined)
       return serveFile(req, notFound, 404)
     return withHsts(new Response('Not Found', { status: 404, headers: securityRecord }), req)
-  }
+  })
   const observe = createRequestObserver(extra?.log, [], isDev)
   const handle = observe?.(answer) ?? answer
 

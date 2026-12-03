@@ -127,6 +127,7 @@ async function serveStaticDir(options: ServerOptions, root: string, outDir: stri
       httpsSite: !isDev && site?.startsWith('https://') === true,
       nodeEnv: options.nodeEnv,
       log: options.log ?? config.log,
+      cors: options.cors ?? config.cors,
     },
   )
 }

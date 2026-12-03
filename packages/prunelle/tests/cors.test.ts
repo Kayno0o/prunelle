@@ -2,7 +2,9 @@ import { afterAll, describe, expect, it } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { ServerAction } from '../src/server/index'
 import { definePlugin } from '../src/plugins/index'
+import { createServer } from '../src/server/index'
 import { testApp } from '../src/test/index'
 
 const tempDirs: string[] = []
@@ -33,10 +35,21 @@ const files = {
 export function POST() { return new Response('created', { status: 201 }) }
 export function OPTIONS() { return new Response('route options', { status: 200 }) }
 `,
+  'src/routes/api/varied.ts': 'export function GET() { return new Response(\'v\', { headers: { vary: \'origin\' } }) }\n',
+  'src/actions/note.ts': 'import { action } from \'prunelle/server\'\nexport const saveNote = action(async () => ({ saved: true }), { protect: false })\n',
+  'src/routes/form.tsx': 'import { saveNote } from \'../actions/note\'\nexport default function Form() { return <form action={saveNote} method="post"><button>Save</button></form> }\n',
+  'src/routes/about.tsx': 'export const prerender = true\nexport default function About() { return <main>about</main> }\n',
+  'src/routes/count.tsx': 'import { signal } from \'prunelle\'\nexport default function Count() { const n = signal(0); return <button onClick={() => n.value++}>{n.value}</button> }\n',
   'src/routes/away.ts': 'import type { RequestContext } from \'prunelle\'\nexport function GET(ctx: RequestContext) { return ctx.redirect(\'/\') }\n',
   'public/robots.txt': 'User-agent: *\n',
 }
-const plugin = definePlugin({ name: 'cors-plug', server(api) { api.route('POST', '/plug', ctx => ctx.text('plug')) } })
+const plugin = definePlugin({
+  name: 'cors-plug',
+  server(api) {
+    api.route('POST', '/plug', ctx => ctx.text('plug'))
+    api.route('GET', '/plug/origins', ctx => ctx.json(api.trustedOrigins))
+  },
+})
 
 const app = await testApp({ root: appWith(files), plugins: [plugin], cors: { origins: ['https://front.example'] } })
 const withCredentials = await testApp({ root: appWith(files), cors: { origins: ['https://front.example'], credentials: true, exposeHeaders: ['x-request-id'] } })
@@ -62,16 +75,18 @@ describe('cors in prunelle.config.ts answers the origins it lists (#430)', () =>
     }
   })
 
-  it('keeps the Vary a response already sends', async () => {
-    const res = await app.fetch('/api/notes', { headers: front })
-    expect(res.headers.get('vary')).toBe('Accept-Encoding, Origin')
+  it('keeps the Vary a response already sends, without naming Origin twice', async () => {
+    expect((await app.fetch('/api/notes', { headers: front })).headers.get('vary')).toBe('Accept-Encoding, Origin')
+    expect((await app.fetch('/api/varied', { headers: front })).headers.get('vary')).toBe('origin')
   })
 
-  it('gives no CORS header to an origin it does not list, one differing by port or scheme included', async () => {
+  it('gives no CORS header to an origin it does not list, one differing by port or scheme included, but still varies on Origin', async () => {
     for (const origin of ['https://evil.example', 'https://front.example:8443', 'http://front.example']) {
       const res = await app.fetch('/api/notes', { headers: { origin } })
-      expect([origin, res.headers.get('access-control-allow-origin')]).toEqual([origin, null])
+      expect([origin, res.headers.get('access-control-allow-origin'), res.headers.get('vary')]).toEqual([origin, null, 'Accept-Encoding, Origin'])
     }
+    const plain = await app.fetch('/api/notes')
+    expect([plain.headers.get('access-control-allow-origin'), plain.headers.get('vary')]).toEqual([null, 'Accept-Encoding, Origin'])
   })
 
   it('answers a listed origin\'s preflight with 204 before any middleware or route', async () => {
@@ -82,6 +97,7 @@ describe('cors in prunelle.config.ts answers the origins it lists (#430)', () =>
     expect(res.headers.get('access-control-allow-headers')).toBe('content-type, x-token')
     expect(res.headers.get('access-control-max-age')).toBe('600')
     expect(res.headers.get('vary')).toContain('Origin')
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff')
   })
 
   it('leaves the preflight of an origin it does not list, and a plain OPTIONS, to the app', async () => {
@@ -91,27 +107,38 @@ describe('cors in prunelle.config.ts answers the origins it lists (#430)', () =>
     expect((await app.fetch('/api/notes', { method: 'OPTIONS', headers: { origin: 'https://front.example' } })).status).toBe(418)
   })
 
-  it('lets a listed origin through the CSRF check on a route and a plugin route, not another origin', async () => {
+  it('lets a listed origin through the CSRF check on a route, a server action and a plugin route, not another origin', async () => {
     expect((await app.fetch('/api/notes', { method: 'POST', headers: front })).status).toBe(201)
     expect((await app.fetch('/plug', { method: 'POST', headers: front })).status).toBe(200)
+    const { saveNote } = await app.import('src/actions/note.ts') as { saveNote: ServerAction<Record<string, never>, { saved: boolean }> }
+    const json = { 'content-type': 'application/json', 'accept': 'application/json' }
+    expect((await app.fetch(saveNote.url, { method: 'POST', headers: { ...front, ...json }, body: '{}' })).status).toBe(200)
+    expect((await app.fetch(saveNote.url, { method: 'POST', headers: { ...evil, ...json }, body: '{}' })).status).toBe(403)
     expect((await app.fetch('/api/notes', { method: 'POST', headers: evil })).status).toBe(403)
     expect((await noCors.fetch('/api/notes', { method: 'POST', headers: front })).status).toBe(403)
+  })
+
+  it('hands plugins the listed origins with the trusted ones, as their own origin checks read them', async () => {
+    expect(await (await app.fetch('/plug/origins')).json()).toEqual(['https://front.example'])
   })
 
   it('allows credentials and exposes headers only when asked', async () => {
     const res = await withCredentials.fetch('/api/notes', { headers: front })
     expect(res.headers.get('access-control-allow-credentials')).toBe('true')
     expect(res.headers.get('access-control-expose-headers')).toBe('x-request-id')
+    expect((await withCredentials.fetch('/api/notes', { headers: evil })).headers.get('access-control-expose-headers')).toBeNull()
     const pre = await withCredentials.fetch('/api/notes', { method: 'OPTIONS', headers: preflight('https://front.example') })
     expect(pre.headers.get('access-control-allow-credentials')).toBe('true')
   })
 
-  it('with \'*\', lets any origin read but keeps the CSRF check', async () => {
-    const res = await anyOrigin.fetch('/api/notes', { headers: evil })
-    expect(res.headers.get('access-control-allow-origin')).toBe('*')
-    expect(res.headers.get('vary')).toBe('Accept-Encoding')
+  it('with \'*\', answers every request alike, lets any origin read, and keeps the CSRF check', async () => {
+    for (const headers of [evil, {}]) {
+      const res = await anyOrigin.fetch('/api/notes', { headers })
+      expect([res.headers.get('access-control-allow-origin'), res.headers.get('vary')]).toEqual(['*', 'Accept-Encoding'])
+    }
+    const pre = await anyOrigin.fetch('/api/notes', { method: 'OPTIONS', headers: preflight('https://evil.example') })
+    expect(pre.headers.get('access-control-allow-methods')).toBe('GET, HEAD')
     expect((await anyOrigin.fetch('/api/notes', { method: 'POST', headers: evil })).status).toBe(403)
-    expect((await anyOrigin.fetch('/api/notes')).headers.get('access-control-allow-origin')).toBeNull()
   })
 
   it('adds nothing without the setting', async () => {
@@ -120,10 +147,12 @@ describe('cors in prunelle.config.ts answers the origins it lists (#430)', () =>
     expect(res.headers.get('access-control-allow-origin')).toBeNull()
   })
 
-  it('answers under serve() too: a page, a public file, an API route and a preflight', async () => {
+  it('answers under serve() too: a page, a pre-rendered page, a public file, a script, an API route and a preflight', async () => {
     const server = app.app.serve(0)
     try {
-      for (const path of ['/', '/robots.txt', '/api/notes']) {
+      const html = await (await fetch(new URL('/count', server.url))).text()
+      const script = html.match(/\/_pru\/[\w.-]+\.js/)![0]
+      for (const path of ['/', '/about', '/robots.txt', script, '/api/notes']) {
         const res = await fetch(new URL(path, server.url), { headers: { origin: 'https://front.example' } })
         expect([path, res.headers.get('access-control-allow-origin')]).toEqual([path, 'https://front.example'])
       }
@@ -135,9 +164,19 @@ describe('cors in prunelle.config.ts answers the origins it lists (#430)', () =>
     }
   })
 
+  it('answers under prunelle start --static too', async () => {
+    const root = appWith({ 'prunelle.config.ts': 'export default { cors: { origins: [\'https://front.example\'] } }\n', 'dist/index.html': '<!DOCTYPE html><h1>Home</h1>' })
+    const site = await createServer({ root })
+    const res = await site.handle(new Request('http://localhost/', { headers: front }))
+    expect([res.headers.get('access-control-allow-origin'), res.headers.get('vary')]).toEqual(['https://front.example', 'Accept-Encoding, Origin'])
+    const pre = await site.handle(new Request('http://localhost/', { method: 'OPTIONS', headers: preflight('https://front.example') }))
+    expect([pre.status, pre.headers.get('access-control-allow-origin'), pre.headers.get('x-content-type-options')]).toEqual([204, 'https://front.example', 'nosniff'])
+  })
+
   it('refuses at startup what browsers would refuse', async () => {
     const root = appWith(files)
     await expect(testApp({ root, cors: { origins: '*', credentials: true } })).rejects.toThrow('prunelle: cors.credentials cannot go with origins: \'*\', as browsers refuse that pair: list the origins that may send credentials.')
+    await expect(testApp({ root, cors: { origins: 'https://front.example' as unknown as string[] } })).rejects.toThrow('prunelle: cors.origins is "https://front.example", which is not a list: write origins: [\'https://front.example\'], or \'*\' to let any origin read.')
     for (const origin of ['https://front.example/', 'https://front.example/app', 'front.example'])
       await expect(testApp({ root, cors: { origins: [origin] } })).rejects.toThrow(`prunelle: cors.origins holds "${origin}", which is not an origin: write it as scheme://host[:port], with no path or trailing slash.`)
   })

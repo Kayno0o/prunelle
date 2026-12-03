@@ -1,7 +1,7 @@
 // The handlers `Bun.serve()` runs for an app: its native route table of files and fast pages, its fetch fallback and its error answer. `serve()` starts a server with them, `reloadInto()` swaps them into one already listening.
 
 import type { createAssets, ServedFile } from './assets'
-import type { Cors } from './cors'
+import type { CorsWrap } from './cors'
 import type { NotifyError } from './errors'
 import type { RequestIdResolver } from './health'
 import type { PrunelleServer } from './http'
@@ -31,7 +31,7 @@ export interface ServeHandlerSources {
   /** Wraps every handler but the health probe's, when the access log or an `onRequestEnd` hook listens. */
   observe?: ObserveHandler | undefined
   /** Answers the preflight and adds the CORS headers on every handler, the health probe's included. */
-  cors?: Cors | undefined
+  cors?: CorsWrap | undefined
 }
 
 export const isRead = (request: Request): boolean => request.method === 'GET' || request.method === 'HEAD'
@@ -65,10 +65,10 @@ export function serveHandlers(server: () => PrunelleServer | undefined, sources:
     const key = toBunRouteKey(path)
     if (key === undefined || key in routes)
       return
-    const answered = cors?.wrap(handler) ?? handler
+    const answered = cors?.(handler) ?? handler
     routes[key] = observed && observe !== undefined ? observe(answered) : answered
   }
-  const fetchAnswered = cors?.wrap(fetchReq) ?? fetchReq
+  const fetchAnswered = cors?.(fetchReq) ?? fetchReq
 
   // A container probes its health every few seconds: logging each probe would bury the requests.
   if (healthPath !== undefined && healthHandler !== undefined)

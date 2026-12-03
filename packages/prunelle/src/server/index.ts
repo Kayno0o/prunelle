@@ -308,7 +308,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
   const actions = createActionRegistry()
   const pluginHost = await startPlugins({
     plugins, config, manifest, appCtx: serverAppCtx, root: serverRoot, outDir: serverOutDir, assetPrefix, site, dev: isDev,
-    devExposed: config.devHost !== undefined && !isLoopbackHost(config.devHost), trustProxy, trustedOriginsList, trustedOrigins, notifyError,
+    devExposed: config.devHost !== undefined && !isLoopbackHost(config.devHost), trustProxy, trustedOriginsList: csrfOrigins, trustedOrigins, notifyError,
   }, routeCache)
   const { router: pluginRouter, middlewaresFor, middlewaresForPaths } = pluginHost
   const healthPath = `${assetPrefix}/health`
@@ -372,13 +372,14 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
 
   const observe = createRequestObserver(config.log, pluginHost.requestHooks, isDev)
   const handleInternalRequest = (request: Request, remoteIp?: string, setIdleTimeout?: (seconds: number) => void): Promise<Response> => runWithAppContext(serverAppCtx, () => handleInternal(request, remoteIp, setIdleTimeout))
-  const withCors = cors?.wrap(handleInternalRequest)
+  const corsWrap = cors?.wrapWith(finish)
+  const withCors = corsWrap?.(handleInternalRequest)
   const handleRequest = withCors === undefined ? handleInternalRequest : async (request: Request, remoteIp?: string, setIdleTimeout?: (seconds: number) => void): Promise<Response> => withCors(request, remoteIp, setIdleTimeout)
   const handle = observe?.(handleRequest) ?? handleRequest
 
   const runRequest = (req: Request, remoteIp: string | undefined, setIdleTimeout: (seconds: number) => void): Promise<Response> => runWithAppContext(serverAppCtx, () => handleInternal(req, remoteIp, setIdleTimeout, true))
   const runFast = (handler: FastHandler, req: Request, remoteIp: string | undefined): Response | Promise<Response> => runWithAppContext(serverAppCtx, () => handler(req, remoteIp))
-  const handlers = (server: () => PrunelleServer | undefined) => serveHandlers(server, { files, fastPrerenderedMap, fastStaticPages, pluginRouter, healthPath, healthHandler, resolveRequestId, runRequest, runFast, notifyError, serverError, fileGone, observe, cors })
+  const handlers = (server: () => PrunelleServer | undefined) => serveHandlers(server, { files, fastPrerenderedMap, fastStaticPages, pluginRouter, healthPath, healthHandler, resolveRequestId, runRequest, runFast, notifyError, serverError, fileGone, observe, cors: corsWrap })
 
   return appFacade({ config, plugins, handle, handlers, maxRequestBodySize, pluginHost, actions, inject: serverAppCtx.inject, streams, securityRecord })
 }
