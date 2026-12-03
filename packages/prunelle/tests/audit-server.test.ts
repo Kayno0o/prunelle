@@ -1704,6 +1704,16 @@ describe('#281 ctx.redirect origin and scheme hardening', () => {
     }
   })
 
+  it('#411 percent-encodes a Unicode target instead of throwing on the header', () => {
+    const { ctx } = makeRequestContext(new Request('http://example.com/login'), {})
+    const location = (target: string) => ctx.redirect(target).headers.get('location')
+    expect(location('/café')).toBe('/caf%C3%A9')
+    expect(location('/日本語')).toBe('/%E6%97%A5%E6%9C%AC%E8%AA%9E')
+    expect(location('/x?q=é€')).toBe('/x?q=%C3%A9%E2%82%AC')
+    expect(location('/ok%20already?a=b#frag')).toBe('/ok%20already?a=b#frag')
+    expect(ctx.redirect('https://example.com/日本', 302, { external: true }).headers.get('location')).toBe('https://example.com/%E6%97%A5%E6%9C%AC')
+  })
+
   it('uses trusted forwarded origin behind a TLS proxy', () => {
     const proxied = new Request('http://example.com/login', {
       headers: { 'x-forwarded-proto': 'https' },

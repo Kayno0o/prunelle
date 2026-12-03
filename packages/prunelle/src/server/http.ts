@@ -336,7 +336,8 @@ const makeRedirect = (request: Request, trustProxy: TrustProxy, url: URL): Reque
     if (!sameOrigin(location, baseOrigin))
       throw new Error(`prunelle: ctx.redirect("${location}") leaves ${baseOrigin}: redirect to a path of this site, or pass { external: true } as the third argument when the app chose that address itself (never one read from the request, which makes an open redirect).`)
   }
-  const res = new Response(null, { status, headers: { location } })
+  // A header holds Latin-1 at most, so a Unicode slug is sent percent-encoded.
+  const res = new Response(null, { status, headers: { location: location.toWellFormed().replace(/[^\x00-\x7F]+/g, chunk => encodeURI(chunk)) } })
   if (external)
     EXTERNAL_REDIRECTS.add(res)
   return res
