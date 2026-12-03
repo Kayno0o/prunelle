@@ -267,6 +267,13 @@ function buildCatalog(
 
   for (const [name, def] of Object.entries(options.tools)) {
     const rawSchema = isActionTool(def) ? def.action.schema : def.schema
+    if (def.schemaRef !== undefined && !sharedJsonSchemas.has(def.schemaRef)) {
+      const available = sharedJsonSchemas.size > 0 ? [...sharedJsonSchemas.keys()].join(', ') : 'none'
+      throw new Error(`prunelle: mcp tool "${name}" has schemaRef "${def.schemaRef}", which is not a key of \`schemas\` (available: ${available}): fix the name or add the schema.`)
+    }
+    if (rawSchema === undefined && def.schemaRef !== undefined && !sharedValidators.has(def.schemaRef)) {
+      throw new Error(`prunelle: mcp tool "${name}" has schemaRef "${def.schemaRef}", a plain JSON Schema the server cannot validate against: pass a Standard Schema (Zod, Valibot, ArkType) under \`schemas\`, or give the tool its own \`schema\`.`)
+    }
     const schema = rawSchema ?? (def.schemaRef !== undefined ? sharedValidators.get(def.schemaRef) : undefined)
     const handler = isActionTool(def)
       ? ((input: unknown, ctx: ActionContext) => def.action.handler(input as never, ctx))

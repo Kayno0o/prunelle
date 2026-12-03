@@ -791,6 +791,42 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
     expect(defaultFp.tools[0]!.schemaBytes).toBeGreaterThan(foldedFp.tools[0]!.schemaBytes)
   })
 
+  test('refuses a schemaRef that names no schema or a plain JSON Schema, and validates handler tools through a shared Standard Schema', async () => {
+    const key = 'mcp-schemaref-key-0123456789abcdef0123456789abcdef'
+    const plain = { type: 'object', properties: { title: { type: 'string' } }, required: ['title'] }
+
+    for (const tool of [{ action: listNotes }, { handler: () => 'ok' }]) {
+      expect(() => mcp({ token: key, schemas: { note: noteSchema }, tools: { make: { ...tool, description: 'Make.', schemaRef: 'nope' } } }))
+        .toThrow('prunelle: mcp tool "make" has schemaRef "nope", which is not a key of `schemas` (available: note): fix the name or add the schema.')
+      expect(() => mcp({ token: key, tools: { make: { ...tool, description: 'Make.', schemaRef: 'nope' } } }))
+        .toThrow('(available: none)')
+      expect(() => mcp({ token: key, schemas: { note: plain }, tools: { make: { ...tool, description: 'Make.', schemaRef: 'note' } } }))
+        .toThrow('prunelle: mcp tool "make" has schemaRef "note", a plain JSON Schema the server cannot validate against: pass a Standard Schema (Zod, Valibot, ArkType) under `schemas`, or give the tool its own `schema`.')
+    }
+    // The plain schema stays listed when no tool relies on it for validation.
+    expect(() => mcp({ token: key, schemas: { note: plain }, tools: { make: { action: writeNote, description: 'Make.' } } })).not.toThrow()
+
+    const app = await testApp({
+      root: fixtureDir,
+      outDir: 'dist-schemaref',
+      plugins: [mcp({
+        token: key,
+        schemas: { note: noteSchema },
+        tools: { make: { handler: () => 'made', description: 'Make.', schemaRef: 'note' } },
+      })],
+    })
+    const call = async (args: unknown) => {
+      const res = await app.fetch('/mcp/tools', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'authorization': `Bearer ${key}` },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'make', arguments: args } }),
+      })
+      return res.json() as Promise<{ result: any }>
+    }
+    expect((await call({ title: '   ' })).result.isError).toBe(true)
+    expect((await call({ title: 'ok' })).result.isError).toBeUndefined()
+  })
+
   test('supports shared schemas (schemaRef + describe_schema), resources, budget warnings, and footprint command', async () => {
     const key = 'mcp-resources-key-0123456789abcdef0123456789abcdef'
     const warnings: string[] = []
