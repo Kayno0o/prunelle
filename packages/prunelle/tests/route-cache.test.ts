@@ -16,6 +16,9 @@ import { cacheTargetMatcher } from '../src/server/cache-invalidation'
 import { buildRouteCacheSpec, formatCacheSpec, parseCacheDuration, RouteCache, routeCacheKey } from '../src/server/route-cache'
 import { raw } from '../src/ssr/index'
 import { testApp } from '../src/test/index'
+import { analytics, plausible } from '../../plugin-analytics/src/index'
+import { i18n } from '../../plugin-i18n/src/index'
+import { seo } from '../../plugin-seo/src/index'
 
 const REPO_ROOT = resolve(import.meta.dir, '../../..')
 const CLI = resolve(import.meta.dir, '../src/cli/index.ts')
@@ -615,6 +618,20 @@ describe('#158 cached route reading private data via helpers, aliases, or dynami
         'import { read } from \'../lib/h\'',
         'export const cache = \'1h\'',
         'export async function load({ request }: { request: Request }) { return { h: read(request, \'cookie\') } }',
+        'export default function P() { return <p>hi</p> }',
+      ].join('\n'),
+    })
+    const checked = await checkProject(dir, { skipTypecheck: true })
+    expect(checked.ok).toBe(false)
+  })
+
+  it('#402 still refuses a helper reading the cookie header of a request it takes under another name', async () => {
+    const dir = makeApp('prunelle-402-renamed-', {
+      'src/lib/h.ts': 'export function read(r: Request) { return r.headers.get(\'cookie\') }\n',
+      'src/routes/index.tsx': [
+        'import { read } from \'../lib/h\'',
+        'export const cache = \'1h\'',
+        'export async function load({ request }: { request: Request }) { return { h: read(request) } }',
         'export default function P() { return <p>hi</p> }',
       ].join('\n'),
     })
@@ -1261,6 +1278,18 @@ describe('#393 #394 #425 a cached route under plugin hooks and gates', () => {
     }
   })
 
+  it('sends the private cache-control on a dynamic route when a plugin scope covers one of its URLs', async () => {
+    const vip = definePlugin({ name: 'vip', server(api) { api.use((ctx, next) => (ctx.request.headers.get('x-api-key') === 'k' ? next() : new Response('no', { status: 403 })), { scope: '/m/vip' }) } })
+    const app = await testApp({ root: makeApp('prunelle-cache-plugin-gate-dyn-', { 'src/routes/m/[id].tsx': counter, 'src/routes/other/[id].tsx': counter }), plugins: [vip] })
+    try {
+      expect((await app.get('/m/vip', { 'x-api-key': 'k' })).headers.get('cache-control')).toBe('private, no-cache')
+      expect((await app.get('/other/vip')).headers.get('cache-control')).toStartWith('public')
+    }
+    finally {
+      await app.dispose()
+    }
+  })
+
   it('sends the private cache-control under a path-scoped plugin middleware, and keeps public under a kind-scoped one or none', async () => {
     const all = definePlugin({ name: 'all', server(api) { api.use((_ctx, next) => next()); api.use((_ctx, next) => next(), { scope: 'rendered' }) } })
     const files = { 'src/routes/pm.tsx': counter, 'src/routes/free.tsx': counter }
@@ -1287,6 +1316,33 @@ describe('#393 #394 #425 a cached route under plugin hooks and gates', () => {
     }
     finally {
       await none.dispose()
+    }
+  })
+
+  it('still stores a cached route under i18n, seo and analytics web vitals, whose hooks read only what the URL decides', async () => {
+    const files = {
+      'prunelle.config.ts': `export default { lang: 'en', site: 'https://example.com', consent: { categories: ['analytics'] } }`,
+      'src/routes/page.tsx': counter,
+    }
+    const app = await testApp({
+      root: makeApp('prunelle-cache-first-party-hooks-', files),
+      plugins: [
+        i18n({ locales: ['en', 'fr'], defaultLocale: 'en', messages: { en: {}, fr: {} } }),
+        seo({ name: 'Demo' }),
+        analytics({ provider: plausible({ domain: 'example.com', fetch: async () => new Response('ok', { status: 202 }) }), webVitals: true, consentCategory: 'analytics' }),
+      ],
+    })
+    try {
+      for (const path of ['/page', '/fr/page']) {
+        const first = await app.get(path)
+        expect(first.headers.get('cache-control')).toStartWith('public')
+        const again = await app.get(path)
+        expect(again.headers.get('age')).not.toBeNull()
+        expect(await again.text()).toBe(await first.text())
+      }
+    }
+    finally {
+      await app.dispose()
     }
   })
 

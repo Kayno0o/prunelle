@@ -22,6 +22,7 @@ import { createTiming, formatServerTiming, noteRoute, runTimedChain, withRequest
 import { stripHeadBody } from './page'
 import { allowedPluginMethodsHeader, takesEncoded } from './plugin-host'
 import { decodeRequestPath } from './request-path'
+import { markUrlDerivedLocals } from './route-cache'
 import { routeMethodHandler } from './route-table'
 import { methodNotAllowed } from './routing'
 import { isPlainRead, isRead } from './serve-handlers'
@@ -312,6 +313,8 @@ export function createRequestHandler(deps: RequestHandlerDeps) {
         if (nextPath !== undefined)
           effectivePath = nextPath
       }
+      if (pluginHost.rewrites.length > 0)
+        markUrlDerivedLocals(ctx.locals)
       let effective = requestPath
       if (effectivePath !== rawPathname) {
         const rewritten = decodeRequestPath(effectivePath)

@@ -473,11 +473,11 @@ export function analytics(options: AnalyticsOptions): PrunellePlugin {
     head(docHead, ctx) {
       if (webVitals === undefined || cfg.consentCategory === undefined)
         return
-      if (!ctx.consent.has(cfg.consentCategory) || isOptedOut(ctx))
-        return
+      // A cached or prerendered route got the tag at build, its script answering by consent: reading consent here would keep the page out of the cache.
       const tag = `<script defer src="${escAttr(`${webVitals.endpoint}.js`)}"></script>`
-      if (!docHead.headHtml.includes(tag))
-        docHead.add(tag)
+      if (docHead.headHtml.includes(tag) || !ctx.consent.has(cfg.consentCategory) || isOptedOut(ctx))
+        return
+      docHead.add(tag)
     },
 
     server(api) {

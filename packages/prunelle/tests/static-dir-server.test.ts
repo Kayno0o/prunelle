@@ -213,6 +213,22 @@ describe('createStaticDirServer boundary tests & ServerRuntimeConfig / rootLayou
     expect(await later.text()).toContain('Later')
   })
 
+  it('serves an exported data file at its bare path only where no page answers there (#403)', async () => {
+    const outDir = makeTemp('prunelle-static-data-alias-')
+    mkdirSync(join(outDir, 'feed'), { recursive: true })
+    mkdirSync(join(outDir, 'api'), { recursive: true })
+    writeFileSync(join(outDir, 'report.csv'), 'a,b\n')
+    writeFileSync(join(outDir, 'report.html'), '<!DOCTYPE html><main>Report page</main>')
+    writeFileSync(join(outDir, 'feed.json'), '{"items":[]}')
+    writeFileSync(join(outDir, 'feed/index.html'), '<!DOCTYPE html><main>Feed page</main>')
+    writeFileSync(join(outDir, 'api/ping.json'), '{"ok":true}')
+    const app = createStaticDirServer(outDir, '/_pru', undefined, false, false)
+
+    expect(await (await app.handle(new Request('http://localhost/report'))).text()).toContain('Report page')
+    expect(await (await app.handle(new Request('http://localhost/feed'))).text()).toContain('Feed page')
+    expect(await (await app.handle(new Request('http://localhost/api/ping'))).text()).toBe('{"ok":true}')
+  })
+
   it('stores rootLayoutFile explicitly: never leaks a subdirectory _layout.tsx into 404, and loads root _layout.tsx even with zero page routes', async () => {
     // Case A: only a subdirectory `admin/_layout.tsx` + root `_404.tsx` -> 404 MUST NOT render inside admin layout!
     const dirA = makeTemp('prunelle-sub-layout-404-')

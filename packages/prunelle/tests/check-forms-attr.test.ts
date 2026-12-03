@@ -194,4 +194,19 @@ describe('#401 form fields that come from a child expression', () => {
     const res = await checkProject(dir, { skipTypecheck: true })
     expect(res.errors.some(e => e.includes('form/missing-field'))).toBe(true)
   })
+
+  it('still reports a missing field when the child expressions are text: a label, an error message, a translation', async () => {
+    const dir = makeApp({
+      'src/actions.ts': emailSchemaAction,
+      'src/routes/index.tsx': `
+        import { save } from '../actions'
+        const t = (key: string) => key
+        export default function Home({ label, errors }: { label: string, errors: { email?: string } }) {
+          return <form action={save} method="post"><h2>{t('title')}</h2><label>{label}</label><p>{errors.email}</p><button type="submit">Go</button></form>
+        }
+      `,
+    })
+    const res = await checkProject(dir, { skipTypecheck: true })
+    expect(res.errors.some(e => e.includes('form/missing-field'))).toBe(true)
+  })
 })

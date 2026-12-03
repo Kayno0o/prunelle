@@ -25,7 +25,7 @@ export interface PasswordServiceDeps<TUser extends AuthUser = AuthUser> {
 }
 
 export interface PasswordService<TUser extends AuthUser = AuthUser> {
-  /** With `background`, the mail goes out after this resolves, so a known and an unknown address take the same time. */
+  /** With `background`, the mail goes out after this resolves, so the mailer's delay does not tell a known address from an unknown one. */
   requestPasswordReset(email: string, origin: string, redirectTo?: string, background?: MailInBackground): Promise<string | undefined>
   resetPassword(token: string, newPassword: string): Promise<PublicUser<TUser>>
   changePassword(userId: string, currentPassword: string, newPassword: string): Promise<void>
@@ -158,7 +158,7 @@ export function registerPasswordRoutes<TUser extends AuthUser = AuthUser>(deps: 
 
     const redirectTarget = safeRedirect(body.redirect ?? body.next, defaultRedirect)
     try {
-      // The mail goes out after the answer, so an address with an account takes no longer than one without; a failure is logged.
+      // The mail goes out after the answer, so the mailer's delay does not tell an address with an account from one without (the token write still does, by one store round trip); a failure is logged.
       await password.requestPasswordReset(email, linkOrigin, redirectTarget, { onFailure: () => {} })
     }
     catch (err) {

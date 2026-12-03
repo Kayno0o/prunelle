@@ -31,7 +31,7 @@ function aliasApiRoute(table: Map<string, ServedFile>, rel: string, entry: Serve
     table.set(bare, entry)
 }
 
-const isRead =(request: Request): boolean => request.method === 'GET' || request.method === 'HEAD'
+const isRead = (request: Request): boolean => request.method === 'GET' || request.method === 'HEAD'
 
 export interface StaticDirExtraOptions {
   navigation?: NavigationConfig | undefined
@@ -170,7 +170,7 @@ export function createStaticDirServer(
     })
   }
 
-  // Each file at its own path, then `x.html` at `x` and `x/index.html` at `x`, a real file always winning.
+  // Each file at its own path, then `x.html` at `x`, `x/index.html` at `x` and an exported `x.json` at `x`, a real file always winning.
   function buildTable(): { table: Map<string, ServedFile>, notFoundByDir: Map<string, ServedFile> } {
     const files = listFiles(absRoot, realRoot)
     const table = new Map<string, ServedFile>()
@@ -186,7 +186,6 @@ export function createStaticDirServer(
     for (const [rel, entry] of [...table]) {
       if (rel.endsWith('.html') && !table.has(rel.slice(0, -5)))
         table.set(rel.slice(0, -5), entry)
-      aliasApiRoute(table, rel, entry)
     }
     for (const [rel, entry] of [...table]) {
       if (rel === 'index.html' || rel.endsWith('/index.html')) {
@@ -195,6 +194,9 @@ export function createStaticDirServer(
           table.set(dir, entry)
       }
     }
+    // Last, so a page (`x.html`, `x/index.html`) keeps `x` over a data file beside it.
+    for (const [rel, entry] of [...table])
+      aliasApiRoute(table, rel, entry)
     return { table, notFoundByDir }
   }
 

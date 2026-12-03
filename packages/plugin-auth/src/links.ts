@@ -43,7 +43,7 @@ export function buildMailDeliverer(
 
 type MailDeliverer = (mail: AuthMailPayload) => void | Promise<void>
 
-/** A mail sent after the response, so a taken and a new address take the same time to answer; `onFailure` undoes what the sign-up did when it cannot be sent. */
+/** A mail sent after the response, so the mailer's delay does not tell a taken address from a new one; `onFailure` undoes what the sign-up did when it cannot be sent. */
 export interface MailInBackground {
   onFailure: () => void | Promise<void>
 }
@@ -93,7 +93,7 @@ export function createLinkService<TUser extends AuthUser = AuthUser>(deps: LinkS
         await delivery
       }
       else {
-        const tracked = delivery.catch(err => failBackgroundMail(err, background)).finally(() => { pendingDeliveries.delete(tracked) })
+        const tracked = delivery.catch(err => failBackgroundMail(err, background, kind)).finally(() => { pendingDeliveries.delete(tracked) })
         pendingDeliveries.add(tracked)
       }
     }
@@ -124,8 +124,8 @@ export function createLinkService<TUser extends AuthUser = AuthUser>(deps: LinkS
     }
   }
 
-  async function failBackgroundMail(err: unknown, background: MailInBackground): Promise<void> {
-    console.error('[prunelle/auth] could not send a verification mail:', err)
+  async function failBackgroundMail(err: unknown, background: MailInBackground, kind: LinkKind): Promise<void> {
+    console.error(`[prunelle/auth] could not send a ${kind} mail:`, err)
     try {
       await background.onFailure()
     }

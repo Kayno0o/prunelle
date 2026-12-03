@@ -74,6 +74,19 @@ function middlewareAppliesToPath(scope: ScopedMiddleware['scope'], path: string,
   return normPath === normScope || normPath.startsWith(`${normScope}/`)
 }
 
+/** Whether a path scope covers some URL of a route pattern: `/m/vip` covers `/m/:id` for `/m/vip`, and `/m` covers it whole. */
+function scopeMayCover(scope: string, routePath: string): boolean {
+  const scopeSegs = scope.split('/').filter(Boolean)
+  const routeSegs = routePath.split('/').filter(Boolean)
+  for (const [i, seg] of scopeSegs.entries()) {
+    const routeSeg = routeSegs[i]
+    if (routeSeg === undefined) return false
+    if (routeSeg.startsWith('*')) return true
+    if (!routeSeg.startsWith(':') && routeSeg !== seg) return false
+  }
+  return true
+}
+
 /** The methods of `match` that may answer `path`: for a path with an encoded separator, only those that set `encodedSlashes`; none left is no match. */
 export function takesEncoded(match: RouteMatch<Map<string, PluginRouteDef>> | undefined, path: RequestPath): RouteMatch<Map<string, PluginRouteDef>> | undefined {
   if (match === undefined || path.encoded === undefined || path.encoded.size === 0)
@@ -129,8 +142,8 @@ function createMiddlewareLookup(scopedMiddlewares: readonly ScopedMiddleware[]) 
       .map(m => m.mw)
   }
   // A middleware scoped to a path guards that part of the site; one scoped to a request kind (sessions, locales, analytics) runs everywhere and only feeds `ctx.locals`.
-  const isGatedByPlugin = (path: string): boolean =>
-    hasPathScopedMiddlewares && scopedMiddlewares.some(m => !isKindScope(m.scope) && middlewareAppliesToPath(m.scope, path, 'dynamic'))
+  const isGatedByPlugin = (routePath: string): boolean =>
+    hasPathScopedMiddlewares && scopedMiddlewares.some(m => !isKindScope(m.scope) && scopeMayCover(m.scope, routePath))
   return { allMiddlewares, hasPathScopedMiddlewares, middlewaresFor, middlewaresForPaths, isGatedByPlugin }
 }
 
