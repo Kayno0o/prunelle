@@ -455,7 +455,7 @@ if (typeof document !== 'undefined') {
     const url = isEligibleLink(link)
     if (url === undefined)
       return
-    if (url.pathname === location.pathname && url.search === location.search && url.hash) {
+    if (url.pathname === location.pathname && url.search === location.search && (url.hash || link.getAttribute('href') === '#')) {
       saveScroll()
       return
     }
@@ -489,6 +489,8 @@ if (typeof document !== 'undefined') {
     const nextDocKey = `${location.pathname}${location.search}`
     const st = event.state as { __pruIdx?: number, __pruDoc?: number } | null
     if (nextDocKey === currentDocKey) {
+      // The newest entry wins: a slower page still in flight must not land under this address.
+      activeController?.abort()
       // Between two hashes of one page the browser's own restoring is off, so the entry's saved scroll goes back here.
       const saved = entryScroll(st)
       if (saved !== undefined)

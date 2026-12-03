@@ -569,3 +569,33 @@ describe('#379 spa() preserves data-pru-build, uses moveBefore for [data-persist
     expect(await page.evaluate('document.getElementById("n")?.textContent')).toBe('n=2')
   }, 30_000)
 })
+
+describe('#397 #421 the newest navigation wins, and a bare # link is the browser\'s', () => {
+  it('keeps the page of the newest history entry when Back then Forward come before the slow page lands', async () => {
+    const page = await open('/c')
+    await click(page, 'to-a')
+    await page.waitFor(() => document.querySelector('h1')?.textContent === 'A')
+    await page.evaluate('(() => { const real = fetch; window.fetch = (url, init) => new Promise(r => setTimeout(r, 400)).then(() => real(url, init)) })()')
+    // Forward goes in the same task as Back's popstate, well inside the 400 ms the delayed page takes.
+    await page.evaluate('new Promise(done => { addEventListener("popstate", () => { history.forward(); done() }, { once: true }); history.back() })')
+    await Bun.sleep(900)
+    expect(await page.evaluate('[location.pathname, document.querySelector("h1")?.textContent]')).toEqual(['/a', 'A'])
+  }, 30_000)
+
+  it('does not fetch the page for href="#"', async () => {
+    const page = await open('/a')
+    await page.evaluate(() => {
+      const w = window as unknown as { __fetched: number }
+      const real = fetch
+      w.__fetched = 0
+      ;(window as unknown as { fetch: Spy }).fetch = (url, init) => { w.__fetched++; return real(url, init) }
+    })
+    const before = await page.evaluate('history.length')
+    await addLink(page, 'top', '#')
+    await click(page, 'top')
+    await Bun.sleep(300)
+    // The one entry is the browser's own fragment navigation, which spa() no longer doubles with a fetch and a pushState.
+    expect(await page.evaluate('[window.__fetched, history.length, location.hash]')).toEqual([0, (before as number) + 1, ''])
+    expect(await page.evaluate('location.href.endsWith("#")')).toBe(true)
+  }, 30_000)
+})
