@@ -1,4 +1,4 @@
-// The fetch cache `spa()` and `regions()` share: a link inside [data-pru-prefetch] is fetched on hover or focus, and the swap that follows takes the answer from here.
+// The fetch cache core `<Region>` swaps and `@prunellejs/spa` share: a link inside `[data-pru-prefetch]` is fetched on hover or focus, and the swap that follows takes the answer from here.
 
 export interface PrefetchEntry {
   html: string
@@ -10,7 +10,7 @@ export interface PrefetchEntry {
   title: string | null
   /** The `x-pru-build` of a region answer: the build whose scripts and stylesheets its markup expects. */
   build?: string | null | undefined
-  /** Response Content-Security-Policy header, used by spa() to detect blocked destination <style> tags. */
+  /** Response Content-Security-Policy header, used by `spa()` to detect blocked destination `<style>` tags. */
   csp?: string | null | undefined
   /** The `x-pru-view` the server answered a prefetch with: where to post the page when the visitor opens it, since a cache hit makes no request for the server to count. */
   view?: string | null | undefined
@@ -25,7 +25,7 @@ const HOVER_INTENT = 80
 export const prefetchCache = new Map<string, PrefetchEntry>()
 export const inflightPrefetch = new Map<string, Promise<PrefetchEntry | undefined>>()
 
-// Document generation counter shared by spa() and regions() so popstate separates same-doc region swaps from cross-doc page navigations.
+// Document generation counter shared by core `<Region>` swaps and `spa()` so popstate separates same-doc region swaps from cross-doc page navigations.
 function initialDocId(): number {
   const st = typeof history === 'undefined' ? undefined : history.state as { __pruDoc?: unknown } | null
   return typeof st?.__pruDoc === 'number' ? st.__pruDoc : 0

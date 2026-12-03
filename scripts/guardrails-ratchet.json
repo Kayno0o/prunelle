@@ -4,8 +4,6 @@
     "packages/plugin-analytics/src/request.ts": 1,
     "packages/plugin-live/src/index.ts": 1,
     "packages/plugin-mail/src/smtp.ts": 1,
-    "packages/plugin-spa/src/client.ts": 1,
-    "packages/plugin-spa/src/swap.ts": 1,
     "packages/prunelle/src/cli/inspect.ts": 2,
     "packages/prunelle/src/dom/action.ts": 1,
     "packages/prunelle/src/test/browser.ts": 1

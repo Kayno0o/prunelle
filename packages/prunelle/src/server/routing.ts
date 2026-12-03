@@ -263,7 +263,8 @@ export function createFastStaticPageHandler(options: FastStaticPageOptions): Fas
   const respondHtml = (body: string, request: Request, rctx: RenderContext, cookieStore: CookieStore, ctx: RequestContext, timing?: PhaseTiming): Response => {
     const html = withKeepScroll(rctx.revives ? revivingPrefix : docPrefix, body, docSuffix)
     const styleHashes = mergeStyleHashes(headStyleHashes, styleHashesOf(rctx.inlineStyles))
-    const headers = withRegionVary(htmlHeaders(hasIslands, false, true, styleHashes), rctx.regionNames.size > 0)
+    const needsIslandStyle = hasIslands || (doc.regionScript !== undefined && doc.runtimeScript !== undefined)
+    const headers = withRegionVary(htmlHeaders(needsIslandStyle, false, true, styleHashes), rctx.regionNames.size > 0)
     const st = timing !== undefined ? finishRenderTiming(timing) : undefined
     const res = compressedHtmlResponse(html, 200, headers, request, compressCache, !hasLoad)
     res.headers.set('x-request-id', ctx.requestId)

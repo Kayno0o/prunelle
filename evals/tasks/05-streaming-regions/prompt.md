@@ -1,13 +1,10 @@
 # Task 05: Streaming Suspense & Partial Region Swaps
 
-Build a searchable article/library catalog page at `/` that combines streaming `<Suspense>` with `<Region>` partial HTML swaps using `@prunellejs/spa` (`regions()`).
+Build a searchable article/library catalog page at `/` that combines streaming `<Suspense>` with core `<Region>` partial HTML swaps.
 
 ## Requirements
 
-1. **Plugin Setup (`prunelle.config.ts`)**:
-   - Register `regions()` from `@prunellejs/spa` in `prunelle.config.ts`.
-
-2. **Search & Detail Page (`src/routes/index.tsx`)**:
+1. **Search & Detail Page (`src/routes/index.tsx`)**:
    - Have a dataset of at least 5 items (each with `id`, `title`, `category`, `summary`), including clearly distinct searchable titles (for example containing words like `Signals`, `Streaming`, `Regions`, `Actions`, `Auth`).
    - Render a `<form method="get" data-pru-target="results" data-pru-live>` with `<input name="q" value={q} data-pru-sync />` and a submit `<button type="submit">` so it works with and without JS.
    - Render category or item filter links `<a href="/?q=..." data-pru-target="results">`.

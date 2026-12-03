@@ -326,8 +326,6 @@ export interface PrunellePlugin {
   processing?: readonly ProcessingDeclaration[] | ((app: { site: string | undefined }) => readonly ProcessingDeclaration[]) | undefined
   /** What goes wrong when several processes serve the app with no `store`, as a clause (`"publish() reaches the streams of its own process only"`): `prunelle start --workers` warns with it. */
   perProcess?: string | undefined
-  /** Client module bundled on its own and loaded only on routes whose tree renders a `<Region>`; every other page stays free of it. */
-  regionClientEntry?: string | undefined
   /**
    * What the plugin needs to run in production, read from its options, the app's config and the environment: one message per unmet setting, naming it and its fix.
    * A production start refuses while any is unmet, listing them all; `prunelle dev`, tests and `prunelle check` warn.

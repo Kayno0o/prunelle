@@ -67,10 +67,9 @@ export function myPlugin() {
     // Native Bun.build plugins per target ('client' | 'server' | 'compile')
     bunPlugins: ({ root, assetPrefix, minify, target, lang }) => [],
 
-    // Global CSS files or optional client bootstrap script (clientEntry loads on every page; regionClientEntry only on routes rendering <Region>)
+    // Global CSS files or optional client bootstrap script (clientEntry loads on every page)
     css: ['src/plugin.css'],
     clientEntry: undefined,
-    regionClientEntry: undefined,
 
     // Validate plugin invariants during `prunelle check`
     check(ctx) {

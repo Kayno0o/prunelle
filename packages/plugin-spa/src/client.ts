@@ -1,25 +1,25 @@
 // @prunellejs/spa client bootstrap:
 // - Intercepts internal <a> clicks with AbortController cancellation (no dropped rapid clicks)
 // - Diffs <head> stylesheets (zero-FOUC load-before-remove), <html lang>, <title>, meta/canonical tags
-// - Preserves [data-persist] islands alive across View Transitions swaps
+// - Preserves [data-persist] islands and stateful elements alive via Element.moveBefore across View Transitions swaps
+// - Preserves <script data-pru-build> across navigations and verifies same-origin before importing page module scripts
 // - Restores scroll position on popstate, scrolls to #hash targets, manages focus & polite live announcements
 // - Opt-in prefetch via [data-pru-prefetch] (bounded 8-entry / 15s TTL cache, respects Save-Data)
 
-import type { EntryScroll } from './swap'
-import { ANNOUNCER_ID, announce } from './announcer'
-import { countView, fetchKeyOf, getCachedHtml, HTML_ACCEPT, inflightPrefetch, isSameDocRegionState, listenIntent, nextDocId, prefetch, prefetchCache, setDocId } from './prefetch'
-import { entryScroll, readScrolls, restoreScroll, saveScroll, swapInTransition, trackScroll, writeScrolls } from './swap'
-import { trustedHtml } from './trusted'
+import type { EntryScroll } from 'prunelle/internal/swap'
+import { countView, fetchKeyOf, getCachedHtml, HTML_ACCEPT, inflightPrefetch, isSameDocRegionState, listenIntent, nextDocId, prefetch, prefetchCache, setDocId } from 'prunelle/internal/prefetch'
+import { announce, ANNOUNCER_ID, entryScroll, readScrolls, replaceKeeping, restoreScroll, saveScroll, swapInTransition, syncElementAttrs, trackScroll, trustedHtml, writeScrolls } from 'prunelle/internal/swap'
 
 export { prefetch }
 
 let activeController: AbortController | undefined
 let currentDocKey = typeof location !== 'undefined' ? `${location.pathname}${location.search}` : ''
 
-// Framework inline styles shipped in pru-island.css so SPA navigation never injects unhashed <style> tags.
+// Framework inline styles shipped in <head> so SPA navigation never injects unhashed <style> tags.
 const PRUNELLE_BUILTIN_STYLES = new Set([
   'pru-island,pru-slot{display:contents}',
   'pru-s{display:contents}',
+  'pru-island,pru-slot,pru-s{display:contents}',
 ])
 
 // One-time token and OAuth redirect endpoints must hit the server once via normal navigation, never via SPA fetch.
@@ -108,12 +108,13 @@ function resolveSuspenseTemplates(doc: Document): void {
 
 function scrollToHash(hash: string): HTMLElement | null {
   if (hash.length > 1) {
-    let id = hash.slice(1)
+    const raw = hash.slice(1)
+    let id: string
     try {
-      id = decodeURIComponent(id)
+      id = decodeURIComponent(raw)
     }
     catch {
-      // Malformed percent-encoding in hash: use the raw fragment id.
+      id = raw
     }
     const anchor = document.getElementById(id)
     if (anchor !== null) {
@@ -137,6 +138,51 @@ function focusPrimaryLandmark(anchor: HTMLElement | null): void {
   }
   catch {
     target.focus()
+  }
+}
+
+function isFocusedPersistedField(): boolean {
+  const active = document.activeElement
+  if (active === null || active === document.body || active.closest('[data-persist]') === null)
+    return false
+  return active instanceof HTMLInputElement
+    || active instanceof HTMLTextAreaElement
+    || active instanceof HTMLSelectElement
+    || (active as HTMLElement).isContentEditable === true
+}
+
+/** Imports new same-origin head module scripts (e.g. core's region client) and preserves `data-pru-build` / `data-pru-runtime` across navigations. */
+function syncHeadModuleScripts(nextDoc: Document): void {
+  const existingSrcs = new Set<string>()
+  let hostScript: HTMLScriptElement | null = null
+  for (const cur of document.head.querySelectorAll<HTMLScriptElement>('script[type="module"][src]')) {
+    hostScript ??= cur
+    const raw = cur.getAttribute('src')
+    if (raw)
+      existingSrcs.add(new URL(raw, location.href).href)
+  }
+  for (const script of nextDoc.head.querySelectorAll<HTMLScriptElement>('script[type="module"][src]')) {
+    const rawSrc = script.getAttribute('src')
+    if (!rawSrc)
+      continue
+    const scriptUrl = new URL(rawSrc, location.href)
+    if (scriptUrl.origin !== location.origin)
+      continue
+    const buildId = script.getAttribute('data-pru-build')
+    const runtimeSrc = script.getAttribute('data-pru-runtime')
+    if (buildId !== null && document.head.querySelector('script[data-pru-build]') === null) {
+      // Stamp on an existing module script (or a non-executable JSON script tag) so strict CSP + Trusted Types never block setting `script.src`.
+      const target = hostScript ?? document.head.appendChild(Object.assign(document.createElement('script'), { type: 'application/json' }))
+      target.setAttribute('data-pru-build', buildId)
+      if (runtimeSrc !== null && !target.hasAttribute('data-pru-runtime'))
+        target.setAttribute('data-pru-runtime', runtimeSrc)
+    }
+    if (!existingSrcs.has(scriptUrl.href)) {
+      existingSrcs.add(scriptUrl.href)
+      void import(scriptUrl.href).catch((err) => {
+        console.error('[prunelle] failed to load module script:', scriptUrl.href, err)
+      })
+    }
   }
 }
 
@@ -209,7 +255,7 @@ async function prepareHeadStyles(nextDoc: Document): Promise<{ commit: () => voi
       }
       for (const el of moved)
         el.remove()
-      // Sync non-builtin <head> <style> tags (skipping pru-island/pru-s styles already covered by pru-island.css).
+      // Sync non-builtin <head> <style> tags (skipping pru-island/pru-s styles already covered in <head>).
       const nextHeadStyles = new Set<string>()
       for (const nextStyle of nextDoc.head.querySelectorAll('style')) {
         const txt = nextStyle.textContent ?? ''
@@ -339,27 +385,16 @@ export async function navigate(url: string, push = true, restore?: EntryScroll, 
 
       const existingAnnouncer = document.getElementById(ANNOUNCER_ID)
 
-      // Preserve live [data-persist] elements (e.g. persistent audio player or counter island) across navigations
-      const persisted = new Map<string, Element>()
-      for (const el of document.querySelectorAll('[data-persist]')) {
-        const key = el.getAttribute('data-persist')
-        if (key)
-          persisted.set(key, el)
-      }
-
       headPrep.commit()
 
-      for (const incoming of nextDoc.querySelectorAll('[data-persist]')) {
-        const key = incoming.getAttribute('data-persist')
-        const existing = key ? persisted.get(key) : undefined
-        if (existing !== undefined)
-          incoming.replaceWith(existing)
-      }
-
+      // Swap body children in place via shared moveBefore helper so persisted islands, iframes, and focused inputs stay alive.
+      const nextContent = document.createDocumentFragment()
+      nextContent.append(...nextDoc.body.childNodes)
+      syncElementAttrs(document.body, nextDoc.body)
+      replaceKeeping(document.body, nextContent, existingAnnouncer !== null ? new Set([existingAnnouncer]) : undefined)
       if (existingAnnouncer !== null)
-        nextDoc.body.appendChild(existingAnnouncer)
+        document.body.append(existingAnnouncer)
 
-      document.body.replaceWith(nextDoc.body)
       if (push) {
         const newDocId = nextDocId()
         setDocId(newDocId)
@@ -370,9 +405,7 @@ export async function navigate(url: string, push = true, restore?: EntryScroll, 
       }
       currentDocKey = `${nextParsed.pathname}${nextParsed.search}`
       writeScrolls(kept)
-      // A page module the next page loads that this one did not (regions' client) runs now: scripts of a parsed page never do.
-      for (const script of nextDoc.head.querySelectorAll<HTMLScriptElement>('script[type="module"][src]'))
-        void import(new URL(script.getAttribute('src') ?? '', location.href).href)
+      syncHeadModuleScripts(nextDoc)
       const fb = nextDoc.querySelector<HTMLScriptElement>('script[data-kui-fallback]')?.dataset.kuiFallback
       if (fb && !('command' in HTMLButtonElement.prototype && 'closedBy' in HTMLDialogElement.prototype && typeof CSS !== 'undefined' && CSS.supports?.('position-area:block-end'))) {
         const fbUrl = new URL(fb, location.href)
@@ -386,7 +419,8 @@ export async function navigate(url: string, push = true, restore?: EntryScroll, 
       else
         anchor = scrollToHash(hash)
 
-      focusPrimaryLandmark(anchor)
+      if (anchor !== null || !isFocusedPersistedField())
+        focusPrimaryLandmark(anchor)
       announce(document.title)
 
       window.dispatchEvent(new CustomEvent('pru:navigate', { detail: { url: nextFullUrl } }))
@@ -433,7 +467,7 @@ if (typeof document !== 'undefined') {
   const onIntent = (event: Event) => {
     const target = event.target as Element | null
     const link = target?.closest?.('a[href]') as HTMLAnchorElement | null
-    // A region link prefetches its region alone, in regions().
+    // A region link prefetches its region alone, in core's region client.
     if (!link || link.hasAttribute('data-no-prefetch') || link.hasAttribute('data-pru-target'))
       return
     // Prefetch is strictly opt-in via [data-pru-prefetch] so side-effecting links like /logout are never prefetched
@@ -463,7 +497,7 @@ if (typeof document !== 'undefined') {
         scrollToHash(location.hash)
       return
     }
-    // Only same-document region swaps belong to regions(); cross-document entries (even with __pruIdx) belong to spa().
+    // Only same-document region swaps belong to core's region client; cross-document entries (even with __pruIdx) belong to spa().
     if (isSameDocRegionState(st))
       return
     const targetDocId = typeof st?.__pruDoc === 'number' ? st.__pruDoc : undefined

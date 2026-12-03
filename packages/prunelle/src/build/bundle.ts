@@ -20,6 +20,7 @@ import { recordMetafileOutputs, scanEnvLeaks } from './client-outputs'
 import { clientLeakError, islandKey } from './islands'
 import { pluginHookError } from './plugin-host'
 import { ensureCacheGitignore } from './precompress'
+import { graphUsesRegion } from './reach'
 import { PRUNELLE_SRC_ROOT, resolvePrunelleSpecifier } from './resolve'
 import { nameModuleState } from './seed-ids'
 
@@ -180,7 +181,7 @@ function buildClientSignature(
   env: BundleEnv,
   standaloneCss: readonly string[],
   pluginClientEntries: readonly string[],
-  regionClientEntries: readonly string[],
+  hasRegions: boolean,
   transformsKey: string,
   strategies: ReturnType<typeof hydrateStrategies>['strategies'],
   hasClientOnlyHydrate: boolean,
@@ -198,7 +199,7 @@ function buildClientSignature(
     strategies,
     hasClientOnlyHydrate,
     pluginClientEntries,
-    regionClientEntries,
+    hasRegions,
     standaloneCss: [...standaloneCss].sort(),
     islands: [...env.islands.targets.entries()]
       .sort(([a], [b]) => a.localeCompare(b))
@@ -229,8 +230,8 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[]): Prom
     metafile: undefined,
   }
   const pluginClientEntries = env.plugins.map(p => p.clientEntry).filter((e): e is string => Boolean(e))
-  const regionClientEntries = env.plugins.map(p => p.regionClientEntry).filter((e): e is string => Boolean(e))
-  if (islands.targets.size === 0 && pluginClientEntries.length === 0 && regionClientEntries.length === 0 && standaloneCss.length === 0) {
+  const hasRegions = graphUsesRegion(graph)
+  if (islands.targets.size === 0 && pluginClientEntries.length === 0 && !hasRegions && standaloneCss.length === 0) {
     if (cache !== undefined) {
       cache.lastClient = undefined
       prunedClientCss.delete(cache)
@@ -242,7 +243,7 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[]): Prom
   const { strategies, hasClientOnlyHydrate } = hydrateStrategies(graph.analyses.values())
 
   const envDefines = publicEnvDefines()
-  const clientSignature = buildClientSignature(env, standaloneCss, pluginClientEntries, regionClientEntries, transforms.key, strategies, hasClientOnlyHydrate, envDefines)
+  const clientSignature = buildClientSignature(env, standaloneCss, pluginClientEntries, hasRegions, transforms.key, strategies, hasClientOnlyHydrate, envDefines)
 
   const reused = reuseClientBuild(env, clientSignature)
   if (reused !== undefined)
@@ -252,7 +253,7 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[]): Prom
   const entriesDir = join(root, '.prunelle-cache/entries')
   mkdirSync(entriesDir, { recursive: true })
   ensureCacheGitignore(dirname(entriesDir))
-  const { entryPoints, islandEntryToKey, runtimeEntryPath, regionEntryPath } = writeClientEntries(env, entriesDir, { pluginClientEntries, regionClientEntries, hasClientOnlyHydrate, standaloneCss })
+  const { entryPoints, islandEntryToKey, runtimeEntryPath, regionEntryPath } = writeClientEntries(env, entriesDir, { pluginClientEntries, hasRegions, hasClientOnlyHydrate, standaloneCss })
 
   const clientLeaks = new Set<string>()
   const inlinedEnvKey = (key: string): boolean => key === 'NODE_ENV' || `process.env.${key}` in envDefines
@@ -312,7 +313,7 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[]): Prom
   if (cache !== undefined) {
     const affectsClientCss = env.plugins.some(p => p.affectsClientCss === true)
     const cssSourceFiles = affectsClientCss ? [...graph.analyses.keys()].filter(f => !isInNodeModules(f)) : []
-    rememberClientBuild(cache, result, { signature: clientSignature, clientDir, inputFiles: [...standaloneCss, ...pluginClientEntries, ...regionClientEntries, ...cssSourceFiles], entriesDir, actionsByFile, graph, resolveMetaPath })
+    rememberClientBuild(cache, result, { signature: clientSignature, clientDir, inputFiles: [...standaloneCss, ...pluginClientEntries, ...cssSourceFiles], entriesDir, actionsByFile, graph, resolveMetaPath })
   }
   return result
 }

@@ -560,7 +560,7 @@ export interface DocumentOptions {
   htmlAttrs?: Record<string, string> | undefined
   runtimeScript?: string | undefined
   alwaysLoadRuntime?: boolean | undefined
-  /** Set on a route that renders a `<Region>`: the plugins' `regionClientEntry` bundle. */
+  /** Set on a route that renders a `<Region>`: the core region client bundle. */
   regionScript?: string | undefined
   /** The manifest's `buildId`, stamped on the region script so a swap can tell an answer from another build. */
   buildId?: string | undefined
@@ -609,8 +609,10 @@ export function renderDocument(options: DocumentOptions): string {
     for (const dep of chunkImports?.[script] ?? [])
       preloads.add(dep)
   }
-  if (hasIslands) {
+  const hasCombinedIslandStyle = headExtra.includes('pru-island,pru-slot,pru-s{display:contents}')
+  if (!hasCombinedIslandStyle && (hasIslands || (regionScript !== undefined && runtimeScript !== undefined)))
     headExtra += `<style>${PRUNELLE_ISLAND_STYLE}</style>`
+  if (hasIslands) {
     for (const chunk of preloadChunks ?? [])
       preload(chunk, true)
   }
@@ -620,12 +622,15 @@ export function renderDocument(options: DocumentOptions): string {
     headExtra += `<link rel="modulepreload" href="${escAttr(href)}">`
 
   if (hasSuspense)
-    headExtra += `<style>${PRUNELLE_SUSPENSE_STYLE}</style><script>${PRUNELLE_STREAM_SCRIPT}</script>`
+    headExtra += `${hasCombinedIslandStyle ? '' : `<style>${PRUNELLE_SUSPENSE_STYLE}</style>`}<script>${PRUNELLE_STREAM_SCRIPT}</script>`
 
   if (loadsRuntime)
     headExtra += `<script type="module" src="${escAttr(runtimeScript)}"></script>`
-  if (regionScript !== undefined)
-    headExtra += `<script type="module" src="${escAttr(regionScript)}"${buildId === undefined ? '' : ` data-pru-build="${escAttr(buildId)}"`}></script>`
+  if (regionScript !== undefined) {
+    const buildAttr = buildId === undefined ? '' : ` data-pru-build="${escAttr(buildId)}"`
+    const runtimeAttr = !loadsRuntime && runtimeScript !== undefined ? ` data-pru-runtime="${escAttr(runtimeScript)}"` : ''
+    headExtra += `<script type="module" src="${escAttr(regionScript)}"${buildAttr}${runtimeAttr}></script>`
+  }
 
   let attrStr = ''
   const effectiveLang = htmlAttrs?.lang ?? lang

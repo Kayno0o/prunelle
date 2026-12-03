@@ -133,7 +133,7 @@ Core holds the compiler, runtime, router, SSR and build. Every optional capabili
 | **`@prunellejs/icons`** | Virtual `~icons/<set>/<name>` imports + browser-pure `<Icon>`, your `.svg` folders as sets, `prunelle icons-find` search by related word or typo | Bring your Iconify sets (`@iconify-json/<set>` or `@iconify/json`, optional peer) or your own `.svg` folders |
 | **`@prunellejs/seo`** | `titleTemplate`, OpenGraph/Twitter meta, JSON-LD, sitemap, redirects, self-hosted fonts | Zero external deps |
 | **`@prunellejs/tailwind`** | Tailwind v4 CSS integration (auto-loads `bun-plugin-tailwind`) | Opt-in; you install `bun-plugin-tailwind` (optional peer) |
-| **`@prunellejs/spa`** | `regions()` swaps one `<Region>` of a page in a view transition and keeps its scroll per history entry, shipping its client only on pages that render one (the default beside plain page loads); opt-in `spa()` navigation for apps that need `[data-persist]` islands kept alive | Opt-in |
+| **`@prunellejs/spa`** | Opt-in full-page `spa()` navigation for apps that need `[data-persist]` islands, iframes, or media kept alive across route changes (`<Region>` partial swaps are built into core `prunelle`) | Opt-in |
 | **`@prunellejs/i18n`** | Locale URL rewriting, plurals and typed keys, `Accept-Language` on `/`, right-to-left, localized HTML & `prunelle i18n-check` | Zero external deps |
 
 ---

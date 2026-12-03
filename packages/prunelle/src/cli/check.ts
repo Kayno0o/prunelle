@@ -26,6 +26,7 @@ import { cookieWarnings } from './check-consent'
 import { checkAppForms } from './check-forms'
 import { unresolvedImport } from './check-imports'
 import { checkAppLinks } from './check-links'
+import { checkRegionTargets } from './check-regions'
 import { unknownCacheTagWarnings } from './check-cache'
 import { csrfOffWarnings, externalRedirectWarnings, htmlSinkWarnings, proxyWithoutSiteWarnings, publicDotfileWarnings, securityConfigWarnings } from './check-security'
 
@@ -242,6 +243,10 @@ function removedImportWarning(imp: { source: string, specifiers: readonly { impo
     return 'prunelle check: @prunellejs/cms was removed: remove it from prunelle.config.ts and package.json, and edit Markdown files directly or load from a headless CMS via @prunellejs/content `load()`.'
   if (imp.source === 'prunelle/config' && imp.specifiers.some(s => s.imported === 'a11y'))
     return 'prunelle check: `a11y()` was removed from prunelle/config: `prunelle a11y` is now a built-in CLI command, so remove `a11y()` from prunelle.config.ts.'
+  if (imp.source === '@prunellejs/spa' && imp.specifiers.some(s => s.imported === 'regions'))
+    return 'prunelle check: `regions()` was removed from @prunellejs/spa: `<Region>` swapping is built into `prunelle` automatically on routes rendering `<Region>`, so remove `regions()` from prunelle.config.ts and import `refreshRegion` from `prunelle`.'
+  if (imp.source === '@prunellejs/spa/regions')
+    return 'prunelle check: `@prunellejs/spa/regions` was removed: import `refreshRegion` from `prunelle` instead.'
   return undefined
 }
 
@@ -414,8 +419,9 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
   warnings.push(...unknownCacheTagWarnings(files, file => sourceOf(file, sources), (file, offset) => locOf(root, file, sources, offset), new Set(routeFiles.flatMap(file => analyses.get(file)?.cache?.tags ?? []))))
   warnings.push(...cookieWarnings(loadedConfig.consent !== undefined, files, file => sourceOf(file, sources), (file, offset) => locOf(root, file, sources, offset), compliance))
 
-  // 3e. Broken internal link checks (#3)
+  // 3e. Broken internal link & region target checks (#3, #379)
   warnings.push(...await checkAppLinks({ root, routesDir, publicDir, assetPrefix, site, config: loadedConfig, plugins, routeFiles, analyses, sources }))
+  errors.push(...checkRegionTargets({ graph, routesDir, pageFiles, locate: (file, offset) => locOf(root, file, sources, offset) }))
 
   // 3f. Plugin check(ctx) hooks
   await runPluginChecks(plugins, { root, routesDir, publicDir, outDir, assetPrefix, site, consentCategories, store: loadedConfig.store }, errors, warnings)

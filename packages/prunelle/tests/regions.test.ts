@@ -3,7 +3,6 @@ import { Window } from 'happy-dom'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { regions } from '../../plugin-spa/src/index'
 import { checkProject } from '../src/cli/check'
 import { PRUNELLE_STREAM_SCRIPT } from '../src/ssr/context'
 import { testApp } from '../src/test/index'
@@ -130,15 +129,10 @@ describe('a prerendered page varies on x-pru-region only when it can render a re
   })
 })
 
-describe('prunelle check names a region link that targets no region (#3597)', () => {
-  it('reports the file and the name, and stays quiet when every target exists or a region name is computed', async () => {
-    const config = `
-      import { defineConfig } from 'prunelle/config'
-      import { regions } from ${JSON.stringify(join(import.meta.dir, '../../plugin-spa/src/index.ts'))}
-      export default defineConfig({ plugins: [regions()] })
-    `
-    const make = (route: string): string => {
-      const dir = appWith({ 'prunelle.config.ts': config, 'src/routes/index.tsx': route })
+describe('prunelle check names a region link that targets no region (#3597, #379)', () => {
+  it('reports the file and the name using parsed JSX AST, ignores comments/strings, and scopes dynamic regions per route', async () => {
+    const make = (files: Record<string, string>): string => {
+      const dir = appWith(files)
       mkdirSync(join(dir, 'node_modules/@prunellejs'), { recursive: true })
       symlinkSync(join(import.meta.dir, '..'), join(dir, 'node_modules/prunelle'), 'dir')
       return dir
@@ -147,10 +141,50 @@ describe('prunelle check names a region link that targets no region (#3597)', ()
       import { Region } from 'prunelle'
       export default function Home() { return <main><a href="/?a=1" data-pru-target="${target}">go</a>${region}</main> }
     `
-    const broken = await checkProject(make(page('pane', '<Region name="panel"><p>x</p></Region>')), { skipTypecheck: true })
-    expect(broken.errors).toEqual([expect.stringContaining('[regions] src/routes/index.tsx: data-pru-target="pane" names no <Region name="pane"> in src/')])
-    expect((await checkProject(make(page('pane', '<Region name="pane"><p>x</p></Region>')), { skipTypecheck: true })).errors).toEqual([])
-    expect((await checkProject(make(page('pane', '<Region name={String(1)}><p>x</p></Region>')), { skipTypecheck: true })).errors).toEqual([])
+    const broken = await checkProject(make({ 'src/routes/index.tsx': page('pane', '<Region name="panel"><p>x</p></Region>') }), { skipTypecheck: true })
+    expect(broken.errors).toEqual([expect.stringContaining('src/routes/index.tsx:'), expect.stringContaining('[regions] data-pru-target="pane" names no <Region name="pane"> in src/')].slice(1))
+    expect(broken.errors[0]).toContain('src/routes/index.tsx:')
+    expect((await checkProject(make({ 'src/routes/index.tsx': page('pane', '<Region name="pane"><p>x</p></Region>') }), { skipTypecheck: true })).errors).toEqual([])
+    expect((await checkProject(make({ 'src/routes/index.tsx': page('pane', '<Region name={String(1)}><p>x</p></Region>') }), { skipTypecheck: true })).errors).toEqual([])
+
+    // Comments and string literals must neither cause false positives nor hide real missing targets.
+    const commentsAndStrings = await checkProject(make({
+      'src/routes/index.tsx': `
+        import { Region } from 'prunelle'
+        // <Region name="ghost"><p>commented</p></Region>
+        const example = '<a data-pru-target="nonexistent-in-string">x</a> <Region name="fake">'
+        export default function Home() {
+          return <main><p>{example}</p><a href="/?a=1" data-pru-target="ghost">go</a><Region name="real"><p>ok</p></Region></main>
+        }
+      `,
+    }), { skipTypecheck: true })
+    expect(commentsAndStrings.errors).toHaveLength(1)
+    expect(commentsAndStrings.errors[0]).toContain('data-pru-target="ghost"')
+
+    // One dynamic <Region name={expr}> on /dynamic must NOT disable checking on unrelated route /other.
+    const scopedDynamic = await checkProject(make({
+      'src/routes/dynamic.tsx': `
+        import { Region } from 'prunelle'
+        export default function Dyn() { return <main><Region name={String(1)}><p>dyn</p></Region></main> }
+      `,
+      'src/routes/other.tsx': `
+        import { Region } from 'prunelle'
+        export default function Other() { return <main><a href="/other?x=1" data-pru-target="typo">go</a><Region name="panel"><p>ok</p></Region></main> }
+      `,
+    }), { skipTypecheck: true })
+    expect(scopedDynamic.errors).toHaveLength(1)
+    expect(scopedDynamic.errors[0]).toContain('src/routes/other.tsx:')
+    expect(scopedDynamic.errors[0]).toContain('data-pru-target="typo"')
+
+    // Importing removed regions() from @prunellejs/spa emits a helpful check warning.
+    const removedImport = await checkProject(make({
+      'prunelle.config.ts': `
+        import { regions } from '@prunellejs/spa'
+        export default { plugins: [] }
+      `,
+      'src/routes/index.tsx': `export default function Home() { return <main>ok</main> }`,
+    }), { skipTypecheck: true })
+    expect(removedImport.warnings.some(w => w.includes('`regions()` was removed from @prunellejs/spa'))).toBe(true)
   })
 })
 
@@ -350,8 +384,8 @@ describe('a region answer names the build that made it (#331)', () => {
   })
   const buildOf = (html: string) => /<script type="module" src="[^"]+" data-pru-build="([^"]+)"><\/script>/.exec(html)?.[1]
 
-  it('stamps the page with the build its region answers carry', async () => {
-    const app = await testApp({ root: appWith(files('.x { color: red }')), plugins: [regions()] })
+  it('stamps the page with the build its region answers carry without needing any plugin', async () => {
+    const app = await testApp({ root: appWith(files('.x { color: red }')) })
     const build = buildOf(await (await app.get('/')).text())
     expect(build).toMatch(/^[\w-]{8,}$/)
     expect((await app.get('/', REGION)).headers.get('x-pru-build')).toBe(build!)
@@ -359,10 +393,119 @@ describe('a region answer names the build that made it (#331)', () => {
 
   it('keeps the build of the same sources, and changes it when a stylesheet does', async () => {
     const dir = appWith(files('.x { color: red }'))
-    const page = async () => buildOf(await (await (await testApp({ root: dir, plugins: [regions()] })).get('/')).text())
+    const page = async () => buildOf(await (await (await testApp({ root: dir })).get('/')).text())
     const red = await page()
     expect(await page()).toBe(red!)
     writeFileSync(join(dir, 'src/page.css'), '.x { color: blue }')
     expect(await page()).not.toBe(red!)
+  })
+})
+
+describe('core <Region> automatic runtime, lazy island runtime attr, and POST 4xx validation swaps (#379)', () => {
+  it('bundles region client automatically without plugins, keeps static pages at 0 scripts, and emits data-pru-runtime on island-less region routes', async () => {
+    const dir = appWith({
+      'src/components/Counter.tsx': `
+        import { signal } from 'prunelle'
+        export function Counter() {
+          const n = signal(0)
+          return <button type="button" onClick={() => n.value++}>{n.value}</button>
+        }
+      `,
+      'src/routes/static.tsx': `
+        export default function Static() { return <main><h1>Static</h1></main> }
+      `,
+      'src/routes/panel.tsx': `
+        import { Region } from 'prunelle'
+        import type { RequestContext } from 'prunelle/server'
+        import { Counter } from '../components/Counter'
+        export function load(ctx: RequestContext) { return { interactive: ctx.url.searchParams.has('i') } }
+        export default function Panel({ data }: { data: { interactive: boolean } }) {
+          return (
+            <main>
+              <a href="/panel?i=1" data-pru-target="pane">Load counter</a>
+              <Region name="pane">{data.interactive ? <Counter /> : <p>Plain</p>}</Region>
+            </main>
+          )
+        }
+      `,
+    })
+    const app = await testApp({ root: dir })
+
+    const staticHtml = await (await app.get('/static')).text()
+    expect(staticHtml).not.toContain('<script type="module"')
+    expect(staticHtml).not.toContain('pru-island,pru-slot{display:contents}')
+
+    const panelRes = await app.get('/panel')
+    const panelHtml = await panelRes.text()
+    // Island-less initial render must NOT eagerly load runtimeScript, but MUST expose data-pru-runtime + CSP-hashed island style
+    expect(panelHtml).not.toMatch(/<script type="module" src="\/_pru\/runtime-[^"]+"><\/script>/)
+    expect(panelHtml).toMatch(/<script type="module" src="\/_pru\/regions-[^"]+" data-pru-build="[^"]+" data-pru-runtime="\/_pru\/runtime-[^"]+"><\/script>/)
+    expect(panelHtml).toContain('<style>pru-island,pru-slot{display:contents}</style>')
+    expect(panelRes.headers.get('content-security-policy')).toContain('sha256-')
+  })
+
+  it('swaps POST 400/422 HTML validation responses into the region in place without navigating away', async () => {
+    const { GlobalRegistrator } = await import('@happy-dom/global-registrator')
+    GlobalRegistrator.register({ url: 'http://localhost/contact', settings: { handleDisabledFileLoadingAsSuccess: true } })
+    const origFetch = globalThis.fetch
+    const assigned: string[] = []
+    let nativeSubmits = 0
+    try {
+      Object.defineProperty(window.location, 'assign', { configurable: true, value: (u: string) => { assigned.push(u) } })
+      document.head.innerHTML = '<title>Contact</title>'
+      document.body.innerHTML = `
+        <main>
+          <div data-pru-region="form" id="region">
+            <form id="f" method="post" action="/contact/submit" data-pru-target="form">
+              <input name="email" value="bad" />
+              <button type="submit">Send</button>
+            </form>
+          </div>
+        </main>
+      `
+      const form = document.getElementById('f') as HTMLFormElement
+      form.submit = () => { nativeSubmits++ }
+
+      let status = 422
+      let sendHeader = true
+      globalThis.fetch = (async () => {
+        const html = sendHeader
+          ? '<p role="alert">Invalid email (422)</p>'
+          : '<!DOCTYPE html><html><body><div data-pru-region="form"><p role="alert">Bad request (400)</p></div></body></html>'
+        const headers: Record<string, string> = { 'content-type': 'text/html; charset=utf-8' }
+        if (sendHeader)
+          headers['x-pru-region'] = 'form'
+        const res = new Response(html, { status, headers })
+        Object.defineProperty(res, 'url', { value: 'http://localhost/contact/submit' })
+        Object.defineProperty(res, 'redirected', { value: false })
+        return res
+      }) as unknown as typeof fetch
+
+      const { initRegions } = await import(`../src/dom/regions.ts?post422=${Date.now()}`)
+      initRegions()
+
+      // 1. 422 with x-pru-region header swaps in place, keeps URL on /contact, never calls location.assign or native submit
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      await Bun.sleep(20)
+      expect(document.getElementById('region')?.innerHTML).toBe('<p role="alert">Invalid email (422)</p>')
+      expect(location.pathname).toBe('/contact')
+      expect(assigned).toEqual([])
+      expect(nativeSubmits).toBe(0)
+
+      // 2. 400 full-page HTML containing [data-pru-region="form"] also swaps in place
+      document.getElementById('region')!.innerHTML = '<form id="f2" method="post" action="/contact/submit" data-pru-target="form"><button type="submit">Send</button></form>'
+      status = 400
+      sendHeader = false
+      document.getElementById('f2')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      await Bun.sleep(20)
+      expect(document.getElementById('region')?.innerHTML).toBe('<p role="alert">Bad request (400)</p>')
+      expect(location.pathname).toBe('/contact')
+      expect(assigned).toEqual([])
+      expect(nativeSubmits).toBe(0)
+    }
+    finally {
+      globalThis.fetch = origFetch
+      await GlobalRegistrator.unregister()
+    }
   })
 })

@@ -278,7 +278,7 @@ describe('spa same-page #hash scroll saving and popstate fallback (#299)', () =>
         return res
       }) as typeof globalThis.fetch
 
-      const { prefetch, prefetchCache } = await import(`../../plugin-spa/src/prefetch.ts?spa304=${Date.now()}`)
+      const { prefetch, prefetchCache } = await import(`../src/dom/prefetch.ts?spa304=${Date.now()}`)
       prefetchCache.clear()
       await prefetch('/prefetched', 'results')
       expect(seenHeaders[0]).toEqual({
@@ -288,7 +288,8 @@ describe('spa same-page #hash scroll saving and popstate fallback (#299)', () =>
       })
       expect(cancelCount).toBe(1)
 
-      await import(`../../plugin-spa/src/regions.ts?spa304=${Date.now()}`)
+      const { initRegions } = await import(`../src/dom/regions.ts?spa304=${Date.now()}`)
+      initRegions()
       const link = document.getElementById('go')!
       // Intercept navigation fallback so happy-dom does not attempt real navigation when load() returns undefined.
       link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }))

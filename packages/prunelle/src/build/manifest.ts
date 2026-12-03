@@ -60,7 +60,7 @@ export interface BuildManifest {
   /** Names what the browser of this build loads, its hashed scripts and stylesheets: a page from another build cannot take this one's region markup. */
   buildId?: string | undefined
   runtimeScript: string | undefined
-  /** The plugins' `regionClientEntry`, loaded by the routes with `usesRegion`. */
+  /** The core `<Region>` client bundle, loaded by routes with `usesRegion`. */
   regionScript?: string | undefined
   /** The prop revivers, preloaded by a page whose island props hold a Date, Map, Set or another tagged value. */
   reviveScript?: string | undefined

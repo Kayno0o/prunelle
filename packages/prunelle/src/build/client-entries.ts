@@ -36,12 +36,12 @@ export interface ClientEntryFiles {
   entryPoints: string[]
   islandEntryToKey: Map<string, string>
   runtimeEntryPath: string | undefined
-  /** The plugins' `regionClientEntry` modules, bundled apart so only the routes that render a `<Region>` load them. */
+  /** The core `<Region>` client bundle, built apart so only the routes that render a `<Region>` load it. */
   regionEntryPath: string | undefined
 }
 
-export function writeClientEntries(env: BundleEnv, entriesDir: string, options: { pluginClientEntries: string[], regionClientEntries: string[], hasClientOnlyHydrate: boolean, standaloneCss: string[] }): ClientEntryFiles {
-  const { pluginClientEntries, regionClientEntries, hasClientOnlyHydrate } = options
+export function writeClientEntries(env: BundleEnv, entriesDir: string, options: { pluginClientEntries: string[], hasRegions: boolean, hasClientOnlyHydrate: boolean, standaloneCss: string[] }): ClientEntryFiles {
+  const { pluginClientEntries, hasRegions, hasClientOnlyHydrate } = options
   const out: ClientEntryFiles = { entryPoints: [], islandEntryToKey: new Map(), runtimeEntryPath: undefined, regionEntryPath: undefined }
   if (env.islands.targets.size > 0 || pluginClientEntries.length > 0) {
     const runtimeLines: string[] = []
@@ -55,9 +55,9 @@ export function writeClientEntries(env: BundleEnv, entriesDir: string, options: 
     writeEntry(out.runtimeEntryPath, `${runtimeLines.join('\n')}\n`)
     out.entryPoints.push(out.runtimeEntryPath)
   }
-  if (regionClientEntries.length > 0) {
+  if (hasRegions) {
     out.regionEntryPath = join(entriesDir, 'regions.ts')
-    writeEntry(out.regionEntryPath, `${regionClientEntries.map(pe => `import ${JSON.stringify(pe)};`).join('\n')}\n`)
+    writeEntry(out.regionEntryPath, `import { initRegions } from 'prunelle/internal/regions';\ninitRegions();\n`)
     out.entryPoints.push(out.regionEntryPath)
   }
 

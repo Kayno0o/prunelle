@@ -16,8 +16,8 @@ beforeAll(async () => {
   symlinkSync(join(import.meta.dir, '..'), join(dir, 'node_modules/prunelle'), 'dir')
   writeFileSync(join(dir, 'prunelle.config.ts'), `
     import { defineConfig } from 'prunelle/config'
-    import { regions, spa } from ${JSON.stringify(SPA)}
-    export default defineConfig({ plugins: [spa(), regions()] })
+    import { spa } from ${JSON.stringify(SPA)}
+    export default defineConfig({ plugins: [spa()] })
   `)
   writeFileSync(join(dir, 'src/components/Counter.tsx'), `
     import { signal } from 'prunelle'
@@ -66,9 +66,8 @@ beforeAll(async () => {
   // A live-search region around a sidebar and a list, and Load more appending to the list alone (#3621); its title follows the query (#3622).
   // Hands refreshRegion to the test's scripts, the way an app's island imports it (#3624).
   writeFileSync(join(dir, 'src/components/Refresher.tsx'), `
-    import { onMount } from 'prunelle'
-    import { prefetch } from ${JSON.stringify(join(SPA, '../prefetch.ts'))}
-    import { refreshRegion } from ${JSON.stringify(join(SPA, '../regions.ts'))}
+    import { onMount, refreshRegion } from 'prunelle'
+    import { prefetch } from ${JSON.stringify(join(SPA, '../client.ts'))}
     export function Refresher() {
       onMount(() => { Object.assign(window, { __refresh: refreshRegion, __prefetch: prefetch }) })
       return <span id="refresher" />
@@ -802,4 +801,83 @@ describe('a region answered by another build loads the page whole (#331)', () =>
     expect(await page.evaluate('location.pathname + location.search')).toBe('/swap?saved=1')
     expect(await posts(page)).toBe(before + 1)
   }, 30_000)
+})
+
+describe('core <Region> without any plugin: lazy island hydration & POST 422 validation swap (#379)', () => {
+  it('swaps regions with zero plugins, lazily loads island runtime when a swap delivers <pru-island>, and swaps POST 422 HTML errors in place', async () => {
+    const coreDir = mkdtempSync(join(tmpdir(), 'prunelle-core-regions-browser-'))
+    mkdirSync(join(coreDir, 'src/routes'), { recursive: true })
+    mkdirSync(join(coreDir, 'src/components'), { recursive: true })
+    mkdirSync(join(coreDir, 'node_modules'), { recursive: true })
+    symlinkSync(join(import.meta.dir, '..'), join(coreDir, 'node_modules/prunelle'), 'dir')
+    writeFileSync(join(coreDir, 'src/components/Counter.tsx'), `
+      import { signal } from 'prunelle'
+      export function Counter() {
+        const count = signal(0)
+        return <button id="swapped-counter" type="button" onClick={() => count.value++}>count={count.value}</button>
+      }
+    `)
+    writeFileSync(join(coreDir, 'src/routes/index.tsx'), `
+      import { Region } from 'prunelle'
+      import type { RequestContext } from 'prunelle/server'
+      import { Counter } from '../components/Counter'
+      export function load(ctx: RequestContext) {
+        return { mode: ctx.url.searchParams.get('mode') ?? 'plain' }
+      }
+      export async function POST(ctx: RequestContext) {
+        const form = await ctx.request.formData()
+        const email = String(form.get('email') ?? '')
+        if (!email.includes('@')) {
+          return new Response('<p id="val-err" role="alert">Invalid email: ' + email + '</p>', {
+            status: 422,
+            headers: { 'content-type': 'text/html; charset=utf-8', 'x-pru-region': 'form' },
+          })
+        }
+        return ctx.redirect('/?mode=island', 303)
+      }
+      export default function Home({ data }: { data: { mode: string } }) {
+        return (
+          <main>
+            <a id="to-island" href="/?mode=island" data-pru-target="pane">Show island</a>
+            <Region name="pane">
+              {data.mode === 'island' ? <Counter /> : <p id="plain-msg">plain</p>}
+            </Region>
+            <Region name="form">
+              <form id="val-form" method="post" action="/" data-pru-target="form">
+                <input name="email" value="not-an-email" />
+                <button id="val-submit" type="submit">Submit</button>
+              </form>
+            </Region>
+          </main>
+        )
+      }
+    `)
+
+    const coreBrowser = await testBrowser({ root: coreDir })
+    try {
+      const page = await coreBrowser.open('/')
+      await page.evaluate('window.__coreMarker = 1')
+
+      // Initially island-less: <pru-island> custom element is NOT registered yet
+      expect(await page.evaluate('Boolean(customElements.get("pru-island"))')).toBe(false)
+      expect(await page.evaluate('document.getElementById("plain-msg")?.textContent')).toBe('plain')
+
+      // 1. Click region link that swaps in <Counter /> -> lazily loads runtime and hydrates the island!
+      await page.click('#to-island')
+      await page.waitFor(() => document.getElementById('swapped-counter') !== null && Boolean(customElements.get('pru-island')))
+      await page.click('#swapped-counter')
+      await page.waitFor(() => document.getElementById('swapped-counter')?.textContent === 'count=1')
+      expect(await page.evaluate('window.__coreMarker')).toBe(1)
+
+      // 2. Submit POST form -> 422 HTML response swaps validation error into <Region name="form"> in place!
+      await page.click('#val-submit')
+      await page.waitFor(() => document.getElementById('val-err')?.textContent === 'Invalid email: not-an-email')
+      expect(await page.evaluate('window.__coreMarker')).toBe(1)
+      expect(await page.evaluate('location.pathname + location.search')).toBe('/?mode=island')
+    }
+    finally {
+      await coreBrowser.close()
+      rmSync(coreDir, { recursive: true, force: true })
+    }
+  }, 60_000)
 })

@@ -461,7 +461,7 @@ function checkRegionNesting(
   })
 }
 
-// The markup `regions()` from `@prunellejs/spa` reads: <Region name>, and data-pru-target, data-pru-append and data-pru-live on the elements that can use them.
+// The markup core `<Region>` reads: <Region name>, and data-pru-target, data-pru-append and data-pru-live on the elements that can use them.
 function checkRegionMarkup(
   tag: string,
   canonical: string | undefined,

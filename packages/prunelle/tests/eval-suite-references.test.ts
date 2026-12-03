@@ -359,12 +359,10 @@ test('a signed-up user creates a note, sees it listed and signs out', async () =
   it('05-streaming-regions passes a streamed searchable Region and fails the bare scaffold', async () => {
     const grade = await gradeWorkspace('05-streaming-regions', {
       'prunelle.config.ts': `
-import { regions } from '@prunellejs/spa'
 import { defineConfig } from 'prunelle/config'
 
 export default defineConfig({
   lang: 'en',
-  plugins: [regions()],
 })
 `,
       'src/routes/index.tsx': `

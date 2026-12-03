@@ -1,24 +1,22 @@
-// @prunellejs/spa regions() client: a link or GET form with data-pru-target swaps one <Region> of the page, fetched alone.
+// Core `<Region>` client runtime: a link or form with `data-pru-target` swaps one `<Region>` of the page, fetched alone.
 // - a[data-pru-target] replaces the region; with data-pru-append the response is added to it and the clicked link goes (Load more)
 // - form[data-pru-target] swaps on submit; with data-pru-live also while typing: one history entry per typing burst
 // - [data-pru-sync="a b"] copies those query params of the current URL into links and fields outside the region
-// - form[method=post][data-pru-target] posts through fetch, follows the redirect and swaps the region with the page it lands on
+// - form[method=post][data-pru-target] posts through fetch, follows redirects, and swaps 4xx validation HTML in place
 // - history push and back/forward re-fetch the region the entry changed; aria-busy while a fetch is slow
-// - [data-persist="<key>"] inside the region survives the swap in the place of the new element of that key: a field keeps focus, caret and value, an iframe its document
-// - a swap runs in a view transition (not under reduced motion), keeps the scroll of [data-pru-keep-scroll] elements, resets the region's own, and moves aria-current to the links that match the new URL
-// - a link to a #hash already on the page scrolls to it without a fetch; after a swap the page scrolls to the URL's hash
-// - prefetch on hover and focus inside [data-pru-prefetch], through the cache spa() shares
+// - [data-persist="<key>"] inside the region survives the swap in the place of the new element of that key via `moveBefore`
+// - loads the island runtime lazily if a swap delivers `<pru-island>` onto an initially island-less page
 
 import type { PrefetchEntry } from './prefetch'
 import type { EntryScroll } from './swap'
-import { announce } from './announcer'
 import { countView, fetchKeyOf, getCachedHtml, getDocId, HTML_ACCEPT, inflightPrefetch, isSameDocRegionState, listenIntent, prefetch, prefetchCache } from './prefetch'
-import { entryScroll, readScrolls, restoreScroll, saveScroll, swapInTransition, trackScroll, writeScrolls } from './swap'
-import { trustedHtml } from './trusted'
+import { announce, entryScroll, persistedIn, readScrolls, replaceKeeping, restoreScroll, saveScroll, swapInTransition, trackScroll, trustedHtml, writeScrolls } from './swap'
 
 const BUSY_DELAY = 150
 const LIVE_DEBOUNCE = 200
 const BURST_PAUSE = 1000
+const BUILD = 'script[data-pru-build]'
+const RUNTIME = 'script[data-pru-runtime]'
 
 interface RegionState { __pruIdx: number, __pruDoc?: number | undefined, __pruRegion?: string | undefined }
 
@@ -37,9 +35,9 @@ interface Swap {
   trigger?: Element
   /** Skips the prefetch cache: the region is redrawn because the server's state changed. */
   fresh?: boolean
-  /** A form posted to `url`: the swap shows the page its redirect lands on. */
+  /** A form posted to `url`: the swap shows the page its redirect lands on, or swaps 4xx validation HTML in place. */
   post?: { form: HTMLFormElement, body: FormData }
-  /** Where the post's redirect ended, once it did. */
+  /** Where the post's redirect ended, once it redirected. */
   landed?: string
   /** The scroll a back or forward entry had, put back after the swap. */
   restore?: EntryScroll
@@ -61,6 +59,7 @@ const appended = new Set<string>()
 let burstOpen = false
 let burstTimer: ReturnType<typeof setTimeout> | undefined
 let liveTimer: ReturnType<typeof setTimeout> | undefined
+const loadedRuntimes = new Set<string>()
 
 function findRegion(name: string): HTMLElement | null {
   return document.querySelector<HTMLElement>(`[data-pru-region="${name.replace(/["\\]/g, '\\$&')}"]`)
@@ -74,6 +73,25 @@ function pathOf(region: HTMLElement): string {
   return names.join('/')
 }
 
+/** Loads the island runtime lazily when a region swap introduces `<pru-island>` onto an initially island-less page. */
+function ensureIslandRuntime(root: ParentNode): void {
+  if (root.querySelector('pru-island') === null)
+    return
+  if (typeof customElements !== 'undefined' && customElements.get('pru-island') !== undefined)
+    return
+  const src = document.querySelector<HTMLScriptElement>(RUNTIME)?.getAttribute('data-pru-runtime')
+  if (!src)
+    return
+  const url = new URL(src, location.href)
+  if (url.origin !== location.origin || loadedRuntimes.has(url.href))
+    return
+  loadedRuntimes.add(url.href)
+  void import(url.href).catch((err) => {
+    loadedRuntimes.delete(url.href)
+    console.error('[prunelle] failed to load island runtime:', url.href, err)
+  })
+}
+
 async function load(swap: Swap, region: string, signal: AbortSignal): Promise<PrefetchEntry | undefined> {
   const { url, post } = swap
   const key = fetchKeyOf(url, region)
@@ -83,16 +101,18 @@ async function load(swap: Swap, region: string, signal: AbortSignal): Promise<Pr
     return ready
   }
   const res = await fetch(fetchKeyOf(url), { headers: { 'x-pru-region': region, 'accept': HTML_ACCEPT }, signal, ...(post === undefined ? {} : { method: 'POST', body: post.body }) })
-  if (post !== undefined)
+  if (post !== undefined && res.redirected)
     swap.landed = res.url
-  if (!res.ok || !(res.headers.get('content-type') ?? '').includes('text/html')) {
+  const isHtml = (res.headers.get('content-type') ?? '').includes('text/html')
+  const isValidationHtml = post !== undefined && !res.ok && res.status >= 400 && res.status < 500 && isHtml
+  if ((!res.ok && !isValidationHtml) || !isHtml) {
     void res.body?.cancel()
     return undefined
   }
+  if (isValidationHtml && !res.redirected)
+    swap.history = 'none'
   return { html: await res.text(), url: res.url || fetchKeyOf(url), ts: Date.now(), region: res.headers.get('x-pru-region'), title: res.headers.get('x-pru-title'), build: res.headers.get('x-pru-build') }
 }
-
-const BUILD = 'script[data-pru-build]'
 
 // A page and an answer that both name their build and name different ones: the tab was opened before a deploy.
 function fromOtherBuild(answer: string | null | undefined): boolean {
@@ -103,7 +123,8 @@ function fromOtherBuild(answer: string | null | undefined): boolean {
 // The region's inner HTML and the page title: the answer itself when the server sent the region alone, else the region cut out of a full page (a prerendered page, a proxy that dropped the header).
 function contentOf(entry: PrefetchEntry, path: string): { content: DocumentFragment, title: string | undefined, build: string | null | undefined } | undefined {
   const template = document.createElement('template')
-  if (entry.region === path) {
+  const leaf = path.split('/').at(-1)!
+  if (entry.region === path || entry.region === leaf) {
     template.innerHTML = trustedHtml(entry.html)
     // The title is HTML text, percent-encoded in the header: a textarea unescapes it.
     const unescape = document.createElement('textarea')
@@ -111,7 +132,7 @@ function contentOf(entry: PrefetchEntry, path: string): { content: DocumentFragm
     return { content: template.content, title: entry.title === null ? undefined : unescape.value, build: entry.build }
   }
   const page = new DOMParser().parseFromString(trustedHtml(entry.html), 'text/html')
-  const found = page.querySelector(`[data-pru-region="${path.split('/').at(-1)!.replace(/["\\]/g, '\\$&')}"]`)
+  const found = page.querySelector(`[data-pru-region="${leaf.replace(/["\\]/g, '\\$&')}"]`)
   if (found === null)
     return undefined
   template.innerHTML = trustedHtml(found.innerHTML)
@@ -188,59 +209,6 @@ function syncCurrent(): void {
   }
 }
 
-const PERSIST = '[data-persist]'
-
-// The outermost [data-persist] elements under `root` by key (a nested one moves with its own), and a key found on two of them.
-function persistedIn(root: ParentNode & Node): { byKey: Map<string, Element>, twice: string | undefined } {
-  const byKey = new Map<string, Element>()
-  let twice: string | undefined
-  for (const el of root.querySelectorAll(PERSIST)) {
-    const outer = el.parentElement?.closest(PERSIST)
-    const key = el.getAttribute('data-persist')
-    if (key === null || key === '' || (outer !== null && outer !== undefined && root.contains(outer)))
-      continue
-    if (byKey.has(key))
-      twice ??= key
-    byKey.set(key, el)
-  }
-  return { byKey, twice }
-}
-
-type Movable = ParentNode & { moveBefore?: (node: Node, child: Node | null) => void }
-
-// Swaps `content` in, each live [data-persist] element taking the place of the new one of its key. moveBefore keeps a field's focus and an iframe's document; where it is missing, a re-inserted field gets its focus and selection back.
-function replaceKeeping(region: HTMLElement, content: DocumentFragment): void {
-  const incoming = persistedIn(content).byKey
-  const live = persistedIn(region).byKey
-  const old = [...region.childNodes]
-  region.append(content)
-  const focused = document.activeElement
-  const field = focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement ? focused : undefined
-  const selection = field?.selectionStart == null ? undefined : [field.selectionStart, field.selectionEnd ?? field.selectionStart, field.selectionDirection ?? 'none'] as const
-  let refocus = false
-  for (const [key, el] of live) {
-    const slot = incoming.get(key)
-    const parent = slot?.parentNode as Movable | null | undefined
-    if (slot === undefined || parent === null || parent === undefined)
-      continue
-    if (typeof parent.moveBefore === 'function') {
-      parent.moveBefore(el, slot)
-    }
-    else {
-      refocus ||= focused !== null && el.contains(focused)
-      parent.insertBefore(el, slot)
-    }
-    slot.remove()
-  }
-  for (const node of old)
-    node.remove()
-  if (refocus && focused instanceof HTMLElement && document.activeElement !== focused) {
-    focused.focus({ preventScroll: true })
-    if (field !== undefined && selection !== undefined)
-      field.setSelectionRange(...selection)
-  }
-}
-
 function elementOfHash(hash: string): HTMLElement | null {
   const raw = hash.slice(1)
   let id: string
@@ -282,6 +250,7 @@ async function apply(region: HTMLElement, found: { content: DocumentFragment, ti
       if (swap.history !== 'none' && !region.hasAttribute('data-pru-keep-scroll'))
         region.scrollTop = 0
     }
+    ensureIslandRuntime(region)
     if (title !== undefined)
       document.title = title
     syncParams()
@@ -347,7 +316,7 @@ async function swapRegion(swap: Swap): Promise<boolean> {
   }
 }
 
-// A swap a link, a form or history asked for: what cannot be swapped loads the whole page. A form already posted loads the page its redirect reached, never posts twice; one whose post never got an answer posts the plain way.
+// A swap a link, a form or history asked for: what cannot be swapped loads the whole page. A form already posted and redirected loads the page its redirect reached, never posts twice; one whose post never got a redirect posts the plain way.
 async function navigate(swap: Swap): Promise<void> {
   if (await swapRegion(swap))
     return
@@ -415,7 +384,20 @@ function linkOf(event: Event): HTMLAnchorElement | null {
   return (event.target as Element | null)?.closest?.<HTMLAnchorElement>('a[href][data-pru-target]') ?? null
 }
 
-if (typeof document !== 'undefined') {
+const initializedDocs = new WeakSet<Document>()
+
+/** Attaches the core `<Region>` link, form, prefetch, and history listeners to the current document (idempotent per document). */
+export function initRegions(): void {
+  if (typeof document === 'undefined' || initializedDocs.has(document))
+    return
+  initializedDocs.add(document)
+  const initialState = stateOf(typeof history === 'undefined' ? undefined : history.state)
+  idx = initialState?.__pruIdx ?? 0
+  lastRegion = initialState?.__pruRegion
+  shown = typeof location === 'undefined' ? '' : location.pathname + location.search
+  appended.clear()
+  burstOpen = false
+
   document.addEventListener('click', (event) => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
       return

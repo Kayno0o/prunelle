@@ -217,6 +217,7 @@ async function renderPageDocument(
   const hasIslands = renderedIslands.hasIslands || (isStreamed && entry.islandChunks.length > 0)
   const preloadChunks = [...isStreamed ? entry.eagerIslandChunks ?? entry.islandChunks : renderedIslands.eagerChunks, ...revivePreload(rctx, deps.manifest.reviveScript)]
   const hasRegions = rctx.regionNames.size > 0
+  const needsIslandStyle = hasIslands || (doc.regionScript !== undefined && doc.runtimeScript !== undefined)
   const trustedStyleHashes = mergeStyleHashes(route.headStyleHashes, docHead.styleHashes, styleHashesOf(rctx.inlineStyles))
 
   if (isStreamed) {
@@ -225,7 +226,7 @@ async function renderPageDocument(
     if (ctx.request.method === 'HEAD') {
       rctx.aborted = true
       endTimer(timing, 'stream', streamStart)
-      const headers = withRegionVary(deps.htmlHeaders(hasIslands, true, true, trustedStyleHashes), hasRegions)
+      const headers = withRegionVary(deps.htmlHeaders(needsIslandStyle, true, true, trustedStyleHashes), hasRegions)
       if (deps.compressCache !== undefined)
         headers.vary = mergeVaryValue(headers.vary, 'Accept-Encoding')
       return { kind: 'stream', response: markCompressionHandled(new Response(null, { status: 200, headers })) }
@@ -237,7 +238,7 @@ async function renderPageDocument(
     rctx.headersFlushed = true
     endTimer(timing, 'stream', streamStart)
     const transformChunk = deps.hasHtmlTransformers ? (html: string) => deps.applyHtmlTransforms(html, ctx.url, ctx.request, ctx) : undefined
-    const response = await compressedHtmlStream(streamDocument(shell, rctx, deps.streamTimeout, error => deps.notifyError(error, ctx.request, 'route', ctx.requestId), transformChunk, deps.streams), 200, withRegionVary(deps.htmlHeaders(hasIslands, true, true, streamStyleHashes), hasRegions), ctx.request, deps.compressCache)
+    const response = await compressedHtmlStream(streamDocument(shell, rctx, deps.streamTimeout, error => deps.notifyError(error, ctx.request, 'route', ctx.requestId), transformChunk, deps.streams), 200, withRegionVary(deps.htmlHeaders(needsIslandStyle, true, true, streamStyleHashes), hasRegions), ctx.request, deps.compressCache)
     return { kind: 'stream', response }
   }
 
@@ -245,7 +246,7 @@ async function renderPageDocument(
   const html = deps.hasHtmlTransformers ? await deps.applyHtmlTransforms(docHtml, ctx.url, ctx.request, ctx) : docHtml
   const finalStyleHashes = mergeStyleHashes(trustedStyleHashes, addedInlineStyleHashes(docHtml, html))
   endTimer(timing, 'render', renderStart)
-  return { kind: 'html', html, headers: withRegionVary(deps.htmlHeaders(hasIslands, false, true, finalStyleHashes), hasRegions) }
+  return { kind: 'html', html, headers: withRegionVary(deps.htmlHeaders(needsIslandStyle, false, true, finalStyleHashes), hasRegions) }
 }
 
 async function revalidateCompiledRoute(

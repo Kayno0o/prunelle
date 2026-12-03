@@ -13,7 +13,7 @@ import { openapi } from '../packages/plugin-openapi/src/index'
 import { otel } from '../packages/plugin-otel/src/index'
 import { pwa } from '../packages/plugin-pwa/src/index'
 import { search } from '../packages/plugin-search/src/index'
-import { regions, spa } from '../packages/plugin-spa/src/index'
+import { spa } from '../packages/plugin-spa/src/index'
 import { tailwind } from '../packages/plugin-tailwind/src/index'
 
 export interface WeightApp {
@@ -25,17 +25,17 @@ export interface WeightApp {
 
 const noTailwind: BunPlugin = { name: 'weight-no-tailwind', setup() {} }
 
-// bench-app with one more plugin on top of its own `regions()`: the page weights show what that plugin adds to a page that would ship 0 B, and the build proves it still builds.
+// bench-app with one more plugin on top of its core config: the page weights show what that plugin adds to a page that would ship 0 B, and the build proves it still builds.
 const withPlugin = (name: string, plugin: () => PrunellePlugin | PrunellePlugin[]): WeightApp => ({
   name: `bench-app (+${name})`,
   dir: 'bench-app',
-  plugins: () => [regions(), ...[plugin()].flat()],
+  plugins: () => [plugin()].flat(),
 })
 
 // Each app under its own name; `bench-app (spa)` adds spa(), whose client entry every page loads, islands or not.
 export const APPS: WeightApp[] = [
   { name: 'bench-app', dir: 'bench-app' },
-  { name: 'bench-app (spa)', dir: 'bench-app', plugins: () => [regions(), spa()] },
+  { name: 'bench-app (spa)', dir: 'bench-app', plugins: () => [spa()] },
   withPlugin('analytics', () => analytics({ provider: custom({ sendPageview() {}, requiresConsent: false }) })),
   withPlugin('content', () => content()),
   withPlugin('db', () => createDb()),

@@ -7,6 +7,19 @@ import { islandKey } from './islands'
 
 const REGION_SOURCES = new Set(['prunelle', 'prunelle/internal/ssr'])
 
+function analysisImportsRegion(analysis: ModuleAnalysis): boolean {
+  return analysis.imports.some(imp => REGION_SOURCES.has(imp.source) && imp.specifiers.some(s => s.imported === 'Region' || s.imported === '*'))
+}
+
+/** True when any analyzed module in the build graph imports `<Region>`. */
+export function graphUsesRegion(graph: ModuleGraph): boolean {
+  for (const analysis of graph.analyses.values()) {
+    if (analysisImportsRegion(analysis))
+      return true
+  }
+  return false
+}
+
 interface ModuleEdge {
   source: string
   specifiers?: readonly { local: string, imported: string }[] | undefined
@@ -127,7 +140,7 @@ export function createReachWalker(graph: ModuleGraph, islands: IslandPlan, islan
         pruned = addIslandChunks(file, file === root, analysis, reach)
       if (atImports && !reach.usesRenderContext && analysis.usesRenderContext)
         reach.usesRenderContext = true
-      if (atImports && !reach.usesRegion && analysis.imports.some(imp => REGION_SOURCES.has(imp.source) && imp.specifiers.some(s => s.imported === 'Region' || s.imported === '*')))
+      if (atImports && !reach.usesRegion && analysisImportsRegion(analysis))
         reach.usesRegion = true
 
       // The imports follow at the lowest level this visit newly covers; a pruned island's imports are still walked for the levels after it.

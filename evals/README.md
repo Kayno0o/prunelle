@@ -10,7 +10,7 @@ This suite measures real-world coding-agent friction on Prunelle apps: whether a
 | `02-filter-island` | Server `load()` + interactive product filter/sort island (`signal`, `computed`, reactive `.map()`, `useId`) | `minimal` | `15kb` |
 | `03-action-form` | Typed `action()` with Standard Schema, progressive `useAction()` form, zero-JS `303` flash redirect, `testApp` tests | `minimal` | `15kb` |
 | `04-auth-crud-sqlite` | `@prunellejs/auth` (`sqliteAuthStore` + `auth.guard()`), `@prunellejs/ui`, `bun:sqlite` notes CRUD, `testApp` tests | `app` | `20kb` |
-| `05-streaming-regions` | Streaming `<Suspense>` + `<Region>` partial swaps with `@prunellejs/spa` (`regions()`), `x-pru-region` & `Vary`, zero-JS fallback | `minimal` | `15kb` |
+| `05-streaming-regions` | Streaming `<Suspense>` + core `<Region>` partial swaps, `x-pru-region` & `Vary`, zero-JS fallback | `minimal` | `15kb` |
 | `06-mcp-tools` | `@prunellejs/mcp` exposing typed `action()` tools at `/mcp/tools` with bearer auth, validation & strict budget | `minimal` | `15kb` |
 
 ## Usage

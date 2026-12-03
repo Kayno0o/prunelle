@@ -16,7 +16,7 @@ beforeAll(async () => {
   // A stylesheet link the server renders with attributes beyond rel and href, on the page `/c` alone.
   writeFileSync(join(dir, 'prunelle.config.ts'), `
     import { defineConfig } from 'prunelle/config'
-    import { regions, spa } from ${JSON.stringify(SPA)}
+    import { spa } from ${JSON.stringify(SPA)}
     const extra = { name: 'extra-sheet', build(ctx) { ctx.addRouteHead('/c', '<link rel="stylesheet" href="' + ctx.emitAsset('extra.css', '.extra { color: red }') + '" media="all" data-extra="1">') } }
     // Endpoints that answer something else than a page, and a count of the requests each one got.
     const files = { name: 'files', server(api) {
@@ -41,7 +41,7 @@ beforeAll(async () => {
       api.route('POST', '/_view', async ctx => { views.push({ body: await ctx.request.text(), referer: ctx.request.headers.get('referer') }); return new Response(null, { status: 204 }) })
       api.route('GET', '/_views', ctx => ctx.json(views))
     } }
-    export default defineConfig({ plugins: [spa(), regions(), extra, files] })
+    export default defineConfig({ plugins: [spa(), extra, files] })
   `)
   writeFileSync(join(dir, 'src/shared.css'), '.shared { margin: 1px; }\n')
   writeFileSync(join(dir, 'src/a.css'), '.a { margin: 2px; }\n')
@@ -70,6 +70,36 @@ beforeAll(async () => {
     export function load(ctx: RequestContext) { return { n: ctx.url.searchParams.get('n') ?? '1' } }
     export default function R({ data }: { data: { n: string } }) {
       return <main><h1>R</h1><a id="next" href="/r?n=2" data-pru-target="pane">Next</a><Region name="pane"><p id="n">n={data.n}</p></Region></main>
+    }
+  `)
+  writeFileSync(join(dir, 'src/routes/iframe-doc.tsx'), `
+    export default function IframeDoc() { return <p id="inside">frame</p> }
+  `)
+  writeFileSync(join(dir, 'src/routes/persist-a.tsx'), `
+    export default function PersistA() {
+      return (
+        <main>
+          <h1>Persist A</h1>
+          <a id="to-pb" href="/persist-b">To B</a>
+          <div data-persist="box">
+            <input id="pinput" type="text" value="hello" />
+            <iframe id="pframe" title="Persisted" src="/iframe-doc" />
+          </div>
+        </main>
+      )
+    }
+  `)
+  writeFileSync(join(dir, 'src/routes/persist-b.tsx'), `
+    export default function PersistB() {
+      return (
+        <main>
+          <h1>Persist B</h1>
+          <div data-persist="box">
+            <input id="pinput" type="text" value="replaced" />
+            <iframe id="pframe" title="Persisted" src="/iframe-doc" />
+          </div>
+        </main>
+      )
     }
   `)
   browser = await testBrowser({ root: dir })
@@ -494,5 +524,48 @@ describe('#249 a page opened from the prefetch cache is posted to the view endpo
     await page.waitFor(() => document.getElementById('n')?.textContent === 'n=3')
     await Bun.sleep(300)
     expect((await viewsOf()).filter(v => v.body === '/r?n=3&view=1')).toHaveLength(1)
+  }, 30_000)
+})
+
+describe('#379 spa() preserves data-pru-build, uses moveBefore for [data-persist], and emits no pru-island.css', () => {
+  it('preserves iframe document and focused input selection across spa() navigation via Element.moveBefore', async () => {
+    const page = await open('/persist-a')
+    await page.waitFor(() => {
+      const f = document.getElementById('pframe') as HTMLIFrameElement | null
+      return f?.contentDocument?.getElementById('inside')?.textContent === 'frame'
+    })
+    await page.evaluate(() => {
+      const f = document.getElementById('pframe') as HTMLIFrameElement
+      ;(f.contentWindow as unknown as Record<string, unknown>).__alive = 42
+      const input = document.getElementById('pinput') as HTMLInputElement
+      input.focus()
+      input.setSelectionRange(1, 4)
+    })
+    await page.evaluate('document.getElementById("to-pb").click()')
+    await page.waitFor(() => document.querySelector('h1')?.textContent === 'Persist B')
+    expect(await page.evaluate(() => {
+      const f = document.getElementById('pframe') as HTMLIFrameElement
+      const input = document.getElementById('pinput') as HTMLInputElement
+      return {
+        alive: (f.contentWindow as unknown as Record<string, unknown>).__alive,
+        focused: document.activeElement === input,
+        sel: [input.selectionStart, input.selectionEnd],
+        marker: (window as unknown as Record<string, unknown>).__marker,
+      }
+    })).toEqual({ alive: 42, focused: true, sel: [1, 4], marker: 1 })
+  }, 30_000)
+
+  it('preserves data-pru-build when navigating from a non-region page to a region page so stale builds reload', async () => {
+    const page = await open('/a')
+    expect(await page.evaluate('document.head.querySelector("script[data-pru-build]")')).toBeNull()
+    expect(await page.evaluate('[...document.head.querySelectorAll("link[rel=stylesheet]")].some(l => (l.getAttribute("href") || "").endsWith("pru-island.css"))')).toBe(false)
+    await addLink(page, 'to-r', '/r')
+    await click(page, 'to-r')
+    await page.waitFor(() => document.querySelector('h1')?.textContent === 'R' && document.head.querySelector('script[data-pru-build]') !== null && performance.getEntriesByType('resource').some(e => e.name.includes('/regions-')))
+    expect(await page.evaluate('window.__marker')).toBe(1)
+    await page.evaluate('document.head.querySelector("script[data-pru-build]").setAttribute("data-pru-build", "older")')
+    await click(page, 'next')
+    await page.waitFor(() => (window as unknown as Record<string, unknown>).__marker === undefined && document.readyState === 'complete')
+    expect(await page.evaluate('document.getElementById("n")?.textContent')).toBe('n=2')
   }, 30_000)
 })

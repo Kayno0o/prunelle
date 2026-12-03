@@ -335,7 +335,6 @@ describe('#64/#66 build, prerender, static export, resolution & compile fixes', 
     linkPrunelle(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     mkdirSync(join(dir, 'src/components'), { recursive: true })
-    writeFileSync(join(dir, 'src/region-client.ts'), 'export const regionReady = true\n')
     writeFileSync(join(dir, 'src/components/Regions.tsx'), `
       import { signal } from 'prunelle'
       export default function Regions() {
@@ -344,15 +343,12 @@ describe('#64/#66 build, prerender, static export, resolution & compile fixes', 
       }
     `)
     writeFileSync(join(dir, 'src/routes/index.tsx'), `
+      import { Region } from 'prunelle'
       import Regions from '../components/Regions'
-      export default function Home() { return <main><Regions /></main> }
+      export default function Home() { return <main><Region name="pane"><Regions /></Region></main> }
     `)
 
-    const regionPlugin: PrunellePlugin = {
-      name: 'region-plugin',
-      regionClientEntry: join(dir, 'src/region-client.ts'),
-    }
-    const manifest = await build({ root: dir, plugins: [regionPlugin], minify: false })
+    const manifest = await build({ root: dir, minify: false })
     expect(manifest.regionScript).toBeDefined()
     const islandUrls = Object.values(manifest.islands)
     expect(islandUrls).toHaveLength(1)
