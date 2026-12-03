@@ -12,7 +12,17 @@ import type { RemoveOrgMemberResult } from './store-ext'
 import { createKeyedLock } from './store-ext'
 
 const ORG_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+const MAX_ORG_ROLE_LENGTH = 64
 const DEFAULT_ORG_INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000
+
+function validateOrgRole(raw: string): string {
+  const role = raw.trim()
+  if (!role)
+    throw orgError(400, 'prunelle: organization role is required')
+  if (role.length > MAX_ORG_ROLE_LENGTH)
+    throw orgError(400, `prunelle: organization role must be at most ${MAX_ORG_ROLE_LENGTH} characters`)
+  return role
+}
 
 export interface OrgError extends Error {
   status: number
@@ -107,6 +117,7 @@ export interface OrgManagerDeps<TUser extends AuthUser = AuthUser> {
   sessions: SessionManager<TUser>
   basePath: string
   defaultRedirect: string
+  requireEmailVerification?: boolean | undefined
   orgInviteTtlMs?: number | undefined
   deliverMail?: ((mail: AuthMailPayload) => void | Promise<void>) | undefined
 }
@@ -167,7 +178,7 @@ function createInviteMethods<TUser extends AuthUser>(
       const email = normalizeEmail(input.email)
       if (!isValidEmail(email))
         throw orgError(400, 'prunelle: please enter a valid email address')
-      const role = (input.role?.trim()) || 'member'
+      const role = validateOrgRole(input.role !== undefined ? input.role : 'member')
 
       const rawToken = randomToken(32)
       const tokenHash = sha256Hex(rawToken)
@@ -225,6 +236,8 @@ function createInviteMethods<TUser extends AuthUser>(
       const user = await sessions.observeAsync(store.getUserById(userId))
       if (!user)
         throw orgError(404, 'prunelle: user not found')
+      if (deps.requireEmailVerification && !user.emailVerified)
+        throw orgError(403, 'prunelle: verify your email address before accepting this invitation')
       if (normalizeEmail(user.email) !== normalizeEmail(invite.email))
         throw orgError(403, 'prunelle: invitation email does not match your account')
 
@@ -320,12 +333,23 @@ export function createOrgManager<TUser extends AuthUser = AuthUser>(deps: OrgMan
         createdAt: now,
         updatedAt: now,
       }))
-      await sessions.observeAsync(os.addOrgMember({
-        orgId: org.id,
-        userId: ownerUserId,
-        role: 'owner',
-        createdAt: now,
-      }))
+      try {
+        await sessions.observeAsync(os.addOrgMember({
+          orgId: org.id,
+          userId: ownerUserId,
+          role: 'owner',
+          createdAt: now,
+        }))
+      }
+      catch (err) {
+        try {
+          await sessions.observeAsync(os.deleteOrg(org.id))
+        }
+        catch (cleanupErr) {
+          console.error('[prunelle/auth] failed to clean up orphan organization after addOrgMember error:', cleanupErr)
+        }
+        throw err
+      }
       return org
     },
 
@@ -348,9 +372,7 @@ export function createOrgManager<TUser extends AuthUser = AuthUser>(deps: OrgMan
 
     async addOrgMember(orgId, userId, role = 'member') {
       const os = requireOrgStore(store)
-      const cleanRole = role.trim()
-      if (!cleanRole)
-        throw orgError(400, 'prunelle: organization role is required')
+      const cleanRole = validateOrgRole(role)
       const org = await sessions.observeAsync(os.getOrgById(orgId))
       if (!org)
         throw orgError(404, 'prunelle: organization not found')
@@ -370,9 +392,7 @@ export function createOrgManager<TUser extends AuthUser = AuthUser>(deps: OrgMan
 
     async updateOrgMemberRole(orgId, userId, role) {
       const os = requireOrgStore(store)
-      const cleanRole = role.trim()
-      if (!cleanRole)
-        throw orgError(400, 'prunelle: organization role is required')
+      const cleanRole = validateOrgRole(role)
       if (store.updateOrgMemberRoleIfNotLastOwner) {
         const res = await sessions.observeAsync(store.updateOrgMemberRoleIfNotLastOwner(orgId, userId, cleanRole))
         if (res.status === 'last-owner')

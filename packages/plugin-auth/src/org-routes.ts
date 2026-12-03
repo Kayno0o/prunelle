@@ -42,11 +42,8 @@ function registerOrgMemberRoutes<TUser extends AuthUser>(
       return fail(ctx, 401, 'Authentication required')
 
     const org = await resolveOrgParam(body)
-    if (!org)
-      return fail(ctx, 404, 'Organization not found')
-
-    const caller = await orgs.getOrgMember(org.id, resolved.user.id)
-    if (!caller || !isAdminRole(caller.role))
+    const caller = org ? await orgs.getOrgMember(org.id, resolved.user.id) : undefined
+    if (!org || !caller || !isAdminRole(caller.role))
       return fail(ctx, 403, 'Forbidden')
 
     const targetUserId = (body.userId ?? '').trim()
@@ -79,13 +76,10 @@ function registerOrgMemberRoutes<TUser extends AuthUser>(
       return fail(ctx, 401, 'Authentication required')
 
     const org = await resolveOrgParam(body)
-    if (!org)
-      return fail(ctx, 404, 'Organization not found')
-
     const targetUserId = (body.userId ?? '').trim() || resolved.user.id
     const isSelfLeave = targetUserId === resolved.user.id
-    const caller = await orgs.getOrgMember(org.id, resolved.user.id)
-    if (!caller)
+    const caller = org ? await orgs.getOrgMember(org.id, resolved.user.id) : undefined
+    if (!org || !caller)
       return fail(ctx, 403, 'Forbidden')
     if (!isSelfLeave && !isAdminRole(caller.role))
       return fail(ctx, 403, 'Forbidden')
@@ -140,11 +134,8 @@ export function registerOrgRoutes<TUser extends AuthUser = AuthUser>(deps: OrgRo
       return fail(ctx, 401, 'Authentication required')
 
     const org = await resolveOrgParam(body)
-    if (!org)
-      return fail(ctx, 404, 'Organization not found')
-
-    const caller = await orgs.getOrgMember(org.id, resolved.user.id)
-    if (!caller || !isAdminRole(caller.role))
+    const caller = org ? await orgs.getOrgMember(org.id, resolved.user.id) : undefined
+    if (!org || !caller || !isAdminRole(caller.role))
       return fail(ctx, 403, 'Forbidden')
 
     const role = (body.role?.trim()) || 'member'

@@ -45,6 +45,7 @@ describe('@prunellejs/auth — Organizations, Invitations & Org-Scoped Guards (#
         store,
         secret: 'orgs-test-secret-must-be-at-least-32-bytes!!',
         requireEmailVerification: false,
+        orgs: true,
         rateLimit: { max: 100, windowMs: 60_000 },
         sendMail(mail) {
           mailed.push(mail)
@@ -310,7 +311,7 @@ describe('@prunellejs/auth — Organizations, Invitations & Org-Scoped Guards (#
     const appDir = join(TMP, 'orgs-invite-limit')
     mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
     writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
-    const auth = createAuth({ secret: 'orgs-invite-limit-secret-at-least-32-bytes!', requireEmailVerification: false, rateLimit: { max: 100 }, sendMail() {} })
+    const auth = createAuth({ secret: 'orgs-invite-limit-secret-at-least-32-bytes!', requireEmailVerification: false, orgs: true, rateLimit: { max: 100 }, sendMail() {} })
     const app = await testApp({ root: appDir, plugins: [auth] })
     try {
       await auth.createUser({ email: 'alice@example.com', password: 'strong-password-alice-123', emailVerified: true })
@@ -332,7 +333,7 @@ describe('@prunellejs/auth — Organizations, Invitations & Org-Scoped Guards (#
     const appDir = join(TMP, 'orgs-invite-bad-email')
     mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
     writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
-    const auth = createAuth({ secret: 'orgs-invite-bad-email-secret-at-least-32-bytes!', requireEmailVerification: false, rateLimit: { max: 100 }, sendMail() {} })
+    const auth = createAuth({ secret: 'orgs-invite-bad-email-secret-at-least-32-bytes!', requireEmailVerification: false, orgs: true, rateLimit: { max: 100 }, sendMail() {} })
     const app = await testApp({ root: appDir, plugins: [auth] })
     try {
       await auth.createUser({ email: 'alice@example.com', password: 'strong-password-alice-123', emailVerified: true })
@@ -359,6 +360,7 @@ describe('@prunellejs/auth — Organizations, Invitations & Org-Scoped Guards (#
     const auth = createAuth({
       secret: 'orgs-invite-198-secret-at-least-32-bytes!!',
       requireEmailVerification: true,
+      orgs: true,
       rateLimit: { max: 100, mailsPerAddress: 3 },
       sendMail() {},
     })

@@ -8,6 +8,7 @@ import { createSessionCookie } from './session-cookie'
 import { isKnownSyncStore } from './store'
 
 const AsyncFunctionCtor = Object.getPrototypeOf(async () => {}).constructor
+const MAX_RENEWED_AT_ENTRIES = 10_000
 
 export type ResolvedSession<TUser extends AuthUser> = { user: PublicUser<TUser>, session: AuthSession }
 
@@ -137,8 +138,13 @@ export function createSessionCore<TUser extends AuthUser>(deps: SessionManagerDe
     const prev = renewedAt.get(tokenHash)
     if (prev !== undefined && now - prev < renewalIntervalMs)
       return
-    if (renewedAt.size >= 10_000)
-      sweepRenewedAt()
+    renewedAt.delete(tokenHash)
+    while (renewedAt.size >= MAX_RENEWED_AT_ENTRIES) {
+      const oldest = renewedAt.keys().next().value
+      if (oldest === undefined)
+        break
+      renewedAt.delete(oldest)
+    }
     renewedAt.set(tokenHash, now)
     session.expiresAt = nextExpiry
     sessionCookie.set(ctx, rawToken, nextExpiry)

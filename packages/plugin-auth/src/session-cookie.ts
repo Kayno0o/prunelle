@@ -21,6 +21,37 @@ export function hostCookieName(cookieName: string): string {
   return cookieName.startsWith('__') ? cookieName : `${HOST_PREFIX}${cookieName}`
 }
 
+export interface ScopedCookie {
+  read: (ctx: RequestContext) => string | undefined
+  set: (ctx: RequestContext, value: string, maxAgeSeconds: number) => void
+  clear: (ctx: RequestContext) => void
+}
+
+/** A short-lived auth cookie (`_oauth`, `_2fa`, `_webauthn`): `__Host-` prefixed over https, plain over http. */
+export function createScopedCookie(
+  cookieName: string,
+  isSecureCookie: (ctx: RequestContext) => boolean,
+): ScopedCookie {
+  const hostName = cookieName.startsWith('__') ? undefined : hostCookieName(cookieName)
+  const requiresSecure = cookieName.startsWith(HOST_PREFIX) || cookieName.startsWith(SECURE_PREFIX)
+  const currentName = (ctx: RequestContext): string => hostName !== undefined && isSecureCookie(ctx) ? hostName : cookieName
+
+  return {
+    read: ctx => ctx.cookies.get(currentName(ctx)),
+    set(ctx, value, maxAgeSeconds) {
+      const name = currentName(ctx)
+      ctx.cookies.set(name, value, authCookie(requiresSecure || isSecureCookie(ctx), maxAgeSeconds))
+    },
+    clear(ctx) {
+      const secure = isSecureCookie(ctx)
+      if (hostName !== undefined && secure)
+        ctx.cookies.delete(hostName, { path: '/', secure: true })
+      else
+        ctx.cookies.delete(cookieName, requiresSecure ? { path: '/', secure: true } : { path: '/' })
+    },
+  }
+}
+
 export function createSessionCookie(
   cookieName: string,
   isSecureCookie: (ctx: RequestContext) => boolean,

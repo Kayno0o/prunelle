@@ -141,13 +141,19 @@ export function registerTotpRoutes<TUser extends AuthUser = AuthUser>(deps: Totp
     if (resolved instanceof Response)
       return resolved
 
+    const locked = await limits.refuseLockedSecondFactor(ctx, resolved.user.id)
+    if (locked)
+      return locked
+
     const code = (body.code ?? '').trim()
     if (!code)
       return fail(ctx, 400, 'Verification code is required')
 
     const disabled = await totp.disableTotp(resolved.user.id, code)
-    if (!disabled)
-      return fail(ctx, 401, 'Invalid verification code')
+    if (!disabled) {
+      const refused = await limits.countFailedSecondFactor(ctx, resolved.user.id)
+      return refused ?? fail(ctx, 401, 'Invalid verification code')
+    }
     await keepOnlyThisSession(ctx, sessions, store, resolved.user.id)
 
     if (wantsJson(ctx.request))

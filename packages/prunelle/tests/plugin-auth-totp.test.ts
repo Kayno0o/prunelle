@@ -394,6 +394,7 @@ describe('@prunellejs/auth — TOTP Second Factor & Recovery Codes (#16)', () =>
       secret: 'totp-all-paths-237-secret-at-least-32b!',
       requireEmailVerification: false,
       rateLimit: false,
+      totp: true,
       providers: [makeProvider('github'), makeProvider('google'), makeProvider('discord')],
     })
     const origin = 'http://localhost'
@@ -513,7 +514,7 @@ test('a signed auth cookie of another kind is refused as the pending 2FA cookie,
   mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
   writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
   const secret = 'cookie-purpose-313-secret-at-least-32-bytes!'
-  const auth = createAuth({ secret, requireEmailVerification: false, rateLimit: false })
+  const auth = createAuth({ secret, requireEmailVerification: false, rateLimit: false, totp: true })
   const app = await testApp({ root: appDir, plugins: [auth] })
   try {
     // A passkey 2FA challenge cookie as signed before the purpose binding: it carries a userId and an exp, as the pending 2FA cookie does.
@@ -552,7 +553,7 @@ test('adding or removing a factor needs a fresh sign-in and signs out the other 
   const appDir = join(TMP, 'fresh-factor-313')
   mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
   writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
-  const auth = createAuth({ secret: 'fresh-factor-313-secret-at-least-32-bytes!', requireEmailVerification: false, rateLimit: false })
+  const auth = createAuth({ secret: 'fresh-factor-313-secret-at-least-32-bytes!', requireEmailVerification: false, rateLimit: false, totp: true, passkeys: true })
   const app = await testApp({ root: appDir, plugins: [auth] })
   const realNow = Date.now()
   try {
@@ -601,7 +602,7 @@ test('#313 wrong second-factor codes are limited per account across addresses, a
   const appDir = join(TMP, 'code-limit-313')
   mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
   writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
-  const auth = createAuth({ secret: 'code-limit-313-secret-at-least-32-bytes!!', requireEmailVerification: false, trustProxy: true, rateLimit: { max: 100, windowMs: 60_000, twoFactorFailuresPerAccount: 3 } })
+  const auth = createAuth({ secret: 'code-limit-313-secret-at-least-32-bytes!!', requireEmailVerification: false, trustProxy: true, totp: true, passkeys: true, rateLimit: { max: 100, windowMs: 60_000, twoFactorFailuresPerAccount: 3 } })
   const app = await testApp({ root: appDir, trustProxy: true, plugins: [auth] })
   try {
     await auth.createUser({ email: 'alice@example.com', password: 'strong-password-alice-123', emailVerified: true })

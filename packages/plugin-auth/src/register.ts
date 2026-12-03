@@ -7,6 +7,7 @@ import type { AuthOptions } from './index'
 import type { OAuthRouteDeps } from './oauth-routes'
 import type { OrgManager } from './orgs'
 import type { PasskeyManager } from './passkeys'
+import type { PasswordService } from './password'
 import type { AuthRoutesDeps } from './routes'
 import type { SessionManager } from './session'
 import type { AuthUser } from './store'
@@ -16,6 +17,7 @@ import { authLimits, createAuthLimiters, createAuthRouteRegistrar } from './http
 import { registerOAuthRoutes } from './oauth-routes'
 import { registerOrgRoutes } from './org-routes'
 import { registerPasskeyRoutes } from './passkey-routes'
+import { registerPasswordRoutes } from './password'
 import { registerAuthRoutes } from './routes'
 import { registerTotpRoutes } from './totp-routes'
 
@@ -31,6 +33,10 @@ export interface AuthWiring<TUser extends AuthUser> {
   totp: TotpManager
   passkeys: PasskeyManager
   orgs: OrgManager
+  password: PasswordService<TUser>
+  totpEnabled: boolean
+  passkeysEnabled: boolean
+  orgsEnabled: boolean
   account: AccountService<TUser>
   providers: OAuthRouteDeps<TUser>['providers']
   secret: OAuthRouteDeps<TUser>['secret']
@@ -79,9 +85,28 @@ export function registerServerRoutes<TUser extends AuthUser>(api: ServerPluginAP
     consumeLink: w.consumeLink,
     sendMagicLink: w.sendMagicLink,
   })
-  registerTotpRoutes({ authRoute, limits, store, sessions, totp, basePath, defaultRedirect, messages })
-  registerPasskeyRoutes({ authRoute, limits, store, sessions, passkeys, totp, twoFactorRedirect, defaultRedirect, requireEmailVerification })
-  registerOrgRoutes({ authRoute, limits, sessions, orgs, defaultRedirect, hasMailTransport, mailedLinkOrigin })
+  registerPasswordRoutes({
+    authRoute,
+    limits,
+    store,
+    sessions,
+    totp,
+    password: w.password,
+    basePath,
+    twoFactorRedirect,
+    defaultRedirect,
+    minPasswordLength: w.minPasswordLength,
+    maxPasswordLength: w.maxPasswordLength,
+    messages,
+    hasMailTransport,
+    mailedLinkOrigin,
+  })
+  if (w.totpEnabled)
+    registerTotpRoutes({ authRoute, limits, store, sessions, totp, basePath, defaultRedirect, messages })
+  if (w.passkeysEnabled)
+    registerPasskeyRoutes({ authRoute, limits, store, sessions, passkeys, totp, twoFactorRedirect, defaultRedirect, requireEmailVerification })
+  if (w.orgsEnabled)
+    registerOrgRoutes({ authRoute, limits, sessions, orgs, defaultRedirect, hasMailTransport, mailedLinkOrigin })
   registerAccountRoutes({ authRoute, sessions, account, clearPendingCookie: ctx => totp.clearPendingCookie(ctx) })
   registerOAuthRoutes({
     route: (method, path, handler) => api.route(method, path, handler),
@@ -97,6 +122,8 @@ export function registerServerRoutes<TUser extends AuthUser>(api: ServerPluginAP
     mailedLinkOrigin,
     issueLink,
     limitIp: limits.limitIp,
+    limitMail: limits.limitMail,
+    messages,
     isSecureCookie,
     claimUnverified,
     insertUser,

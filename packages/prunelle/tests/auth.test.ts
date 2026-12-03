@@ -907,15 +907,23 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
   }
 })
 
-test('auth declares its cookies for <CookieTable>: the __Host- session name over https, the OAuth one only with a provider (#333)', () => {
-  const declared = (site: string | undefined, withProvider: boolean) => {
-    const auth = createAuth({ secret: 'test-auth-secret-32-chars-minimum', sessionTtlSeconds: 3600, providers: withProvider ? [oauthProvider({ id: 'mock', clientId: 'c', clientSecret: 's', authorizeUrl: 'https://id.example/a', tokenUrl: 'https://id.example/t', scopes: ['email'], fetchProfile: async () => ({ id: '1', email: 'a@b.c', emailVerified: true }) })] : [] })
+test('auth declares its cookies for <CookieTable>: __Host- names over https, optional cookies only when enabled (#333, #380)', () => {
+  const declared = (site: string | undefined, opts: Partial<Parameters<typeof createAuth>[0]> = {}) => {
+    const auth = createAuth({ secret: 'test-auth-secret-32-chars-minimum', sessionTtlSeconds: 3600, ...opts })
     const cookies = typeof auth.cookies === 'function' ? auth.cookies({ site }) : auth.cookies
     auth.dispose()
     return cookies?.map(c => `${c.name} ${c.category} ${c.maxAge}`)
   }
-  expect(declared('https://example.com', true)).toEqual(['__Host-pru_session essential 3600', 'pru_session_2fa essential 300', 'pru_session_webauthn essential 300', 'pru_session_oauth essential 600'])
-  expect(declared(undefined, false)).toEqual(['pru_session essential 3600', 'pru_session_2fa essential 300', 'pru_session_webauthn essential 300'])
+  const provider = oauthProvider({ id: 'mock', clientId: 'c', clientSecret: 's', authorizeUrl: 'https://id.example/a', tokenUrl: 'https://id.example/t', scopes: ['email'], fetchProfile: async () => ({ id: '1', email: 'a@b.c', emailVerified: true }) })
+  expect(declared('https://example.com', { providers: [provider], totp: true, passkeys: true })).toEqual([
+    '__Host-pru_session essential 3600',
+    '__Host-pru_session_2fa essential 300',
+    '__Host-pru_session_webauthn essential 300',
+    '__Host-pru_session_oauth essential 600',
+  ])
+  expect(declared(undefined, {})).toEqual(['pru_session essential 3600'])
+  expect(declared(undefined, { totp: true })).toEqual(['pru_session essential 3600', 'pru_session_2fa essential 300'])
+  expect(declared('https://example.com', { passkeys: true })).toEqual(['__Host-pru_session essential 3600', '__Host-pru_session_webauthn essential 300'])
 })
 
 test('auth declares what it stores for prunelle rgpd --draft, following its options (#332)', () => {

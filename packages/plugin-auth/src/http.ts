@@ -42,6 +42,19 @@ export function formPagePath(ctx: RequestContext, param: 'error' | 'notice', cod
 const ATTR_SPECIALS_RE = /[&"<>]/g
 const ATTR_ENTITIES: Record<string, string> = { '&': '&amp;', '"': '&quot;', '<': '&lt;', '>': '&gt;' }
 
+export function isPasswordTooLong(password: string, max: number): boolean {
+  return password.length > max || Buffer.byteLength(password, 'utf8') > max
+}
+
+/** Appends `?error=` or `?notice=` to a relative path, dropping any earlier error or notice param. */
+export function withQueryParam(path: string, param: 'error' | 'notice', value: string): string {
+  const parsed = new URL(path, 'http://local.invalid')
+  parsed.searchParams.delete('error')
+  parsed.searchParams.delete('notice')
+  parsed.searchParams.set(param, value)
+  return `${parsed.pathname}${parsed.search}${parsed.hash}`
+}
+
 export function escapeHtml(value: string): string {
   return value.replace(ATTR_SPECIALS_RE, c => ATTR_ENTITIES[c]!)
 }

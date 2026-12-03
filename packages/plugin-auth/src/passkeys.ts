@@ -6,7 +6,8 @@ import type { AuthStore, AuthUser, PasskeyRecord, PasskeySummary } from './store
 import { createHmac } from 'node:crypto'
 import { safeEqual } from 'prunelle/server'
 import { fromBase64Url, randomToken, sha256Bytes, sha256Hex, signJson, toBase64Url, verifyJson } from './crypto'
-import { authCookie, linkOrigin } from './http'
+import { linkOrigin } from './http'
+import { createScopedCookie } from './session-cookie'
 import { normalizeEmail, toPasskeySummary } from './store'
 import { COSE_ALG_EDDSA, COSE_ALG_ES256, COSE_ALG_RS256, coseKeyToJwk, decodeCborExact, importPasskeyKey, parseAuthenticatorData, verifyWebAuthnSignature } from './webauthn-crypto'
 
@@ -272,6 +273,7 @@ function decoyCredentialId(secret: string, email: string): string {
 
 export function createPasskeyManager<TUser extends AuthUser = AuthUser>(deps: PasskeyManagerDeps<TUser>): PasskeyManager {
   const { store, sessions, secret, challengeCookieName, getSite, options, isSecureCookie } = deps
+  const challengeCookie = createScopedCookie(challengeCookieName, isSecureCookie)
   const userVerificationFor = (purpose: 'register' | 'login' | '2fa'): PasskeyUserVerification =>
     options?.userVerification ?? (purpose === '2fa' ? 'preferred' : 'required')
 
@@ -297,13 +299,13 @@ export function createPasskeyManager<TUser extends AuthUser = AuthUser>(deps: Pa
       ...(userId !== undefined ? { userId } : {}),
       exp,
     }
-    ctx.cookies.set(challengeCookieName, signJson(secret(), 'webauthn', payload), authCookie(isSecureCookie(ctx), Math.floor(CHALLENGE_TTL_MS / 1000)))
+    challengeCookie.set(ctx, signJson(secret(), 'webauthn', payload), Math.floor(CHALLENGE_TTL_MS / 1000))
     return challenge
   }
 
   async function consumeChallenge(ctx: RequestContext, purpose: 'register' | 'login' | '2fa', expectedUserId?: string): Promise<string> {
-    const raw = ctx.cookies.get(challengeCookieName)
-    ctx.cookies.delete(challengeCookieName, { path: '/' })
+    const raw = challengeCookie.read(ctx)
+    challengeCookie.clear(ctx)
     if (!raw)
       throw passkeyError(400, 'Missing passkey challenge')
     const payload = verifyJson<ChallengeCookiePayload>(secret(), 'webauthn', raw)

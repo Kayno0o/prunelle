@@ -57,7 +57,7 @@ export interface OAuthAccount {
   createdAt: number
 }
 
-/** Verification token purposes. `'reset-password'` is reserved for app-defined password-reset flows via `store.createToken`/`store.consumeToken`; `'passkey-challenge'` holds a WebAuthn challenge, with no user and an empty email, for 5 minutes. */
+/** Verification token purposes. `'reset-password'` powers `/forgot-password` & `/reset-password`; `'passkey-challenge'` holds a WebAuthn challenge, with no user and an empty email, for 5 minutes. */
 export type TokenKind = 'magic-link' | 'verify-email' | 'reset-password' | 'passkey-challenge'
 
 export interface VerificationToken {
@@ -141,6 +141,7 @@ interface MemoryState<TUser extends AuthUser = AuthUser> {
 
 const inMemoryStores = new WeakSet<object>()
 const syncStores = new WeakSet<object>()
+const atomicStores = new WeakSet<object>()
 
 /** Marks `store` as one whose data lives in the process alone when `inMemory`, for `requires` to refuse it in production. */
 export function keptInMemory<T extends object>(inMemory: boolean, store: T): T {
@@ -163,6 +164,17 @@ export function markSyncStore<T extends object>(store: T): T {
 /** Whether `store` is a known built-in synchronous `AuthStore`. */
 export function isKnownSyncStore(store: object): boolean {
   return syncStores.has(store)
+}
+
+/** Marks a built-in store implementing all atomic compare-and-write and inactivity methods, so `check` and `requires` do not open lazy stores. */
+export function markAtomicStore<T extends object>(store: T): T {
+  atomicStores.add(store)
+  return store
+}
+
+/** Whether `store` is a known built-in store implementing atomic compare-and-write and inactivity methods. */
+export function isKnownAtomicStore(store: object): boolean {
+  return atomicStores.has(store)
 }
 
 function deleteMemoryUser<TUser extends AuthUser>(
@@ -272,7 +284,7 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
   }
   const ext = createMemoryStoreExt()
 
-  return markSyncStore(keptInMemory(true, {
+  return markAtomicStore(markSyncStore(keptInMemory(true, {
     ...ext.methods,
     ...memoryActivity(state),
     getUserById(userId) {
@@ -404,20 +416,27 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
           deleteMemoryUser(state, ext, user.id)
       }
     },
-  }))
+  })))
 }
 
 /** The store `createAuth` uses when given none: memory, until `use` hands it the store the app's `store` setting opens, which every service already holding this one then reaches. */
-export function deferredAuthStore<TUser extends AuthUser>(): { store: AuthStore<TUser>, use: (target: AuthStore<TUser> | undefined) => void } {
+export function deferredAuthStore<TUser extends AuthUser>(): { store: AuthStore<TUser>, use: (target: AuthStore<TUser> | undefined) => AuthStore<TUser> | undefined } {
   const memory = memoryAuthStore<TUser>()
   let current = memory
   // Not marked synchronous: the store it hands over may be Postgres, so the session manager learns from the first answer which it got.
-  const store = new Proxy(memory, {
+  const store = markAtomicStore(new Proxy(memory, {
     get(_, key) {
       const value: unknown = Reflect.get(current, key)
       return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(current) : value
     },
     has: (_, key) => Reflect.has(current, key),
-  })
-  return { store, use: target => current = target ?? memory }
+  }))
+  return {
+    store,
+    use(target) {
+      const previous = current
+      current = target ?? memory
+      return previous !== memory && previous !== current ? previous : undefined
+    },
+  }
 }

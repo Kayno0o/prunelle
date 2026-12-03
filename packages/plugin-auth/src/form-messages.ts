@@ -6,6 +6,8 @@ export type AuthFormCode =
   | 'signin.invalid-credentials'
   | 'signin.email-not-verified'
   | 'signin.password-too-long'
+  | 'signin.oauth-cancelled'
+  | 'signin.oauth-failed'
   | 'signup.invalid-email'
   | 'signup.password-too-short'
   | 'signup.password-too-long'
@@ -15,11 +17,18 @@ export type AuthFormCode =
   | 'totp.invalid-code'
   | 'account.reauth-required'
   | 'account.last-owner'
+  | 'password.invalid-email'
+  | 'password.reset-sent'
+  | 'password.invalid-token'
+  | 'password.too-short'
+  | 'password.too-long'
+  | 'password.current-invalid'
+  | 'password.changed'
 
 export interface AuthFormMessage {
   code: AuthFormCode
   /** The form the message belongs to, for a page holding several. */
-  form: 'signin' | 'signup' | 'totp' | 'account'
+  form: 'signin' | 'signup' | 'totp' | 'account' | 'password'
   /** The field the message is about, to show it beside that field; absent for a message about the whole form. */
   field?: 'email' | 'password' | 'code' | undefined
   tone: 'danger' | 'success'
@@ -35,6 +44,8 @@ export function authFormMessages(minPasswordLength: number, maxPasswordLength: n
     'signin.invalid-credentials': danger('signin.invalid-credentials', undefined, 'Invalid email or password'),
     'signin.email-not-verified': danger('signin.email-not-verified', undefined, 'Email not verified'),
     'signin.password-too-long': danger('signin.password-too-long', 'password', `Password must be at most ${maxPasswordLength} characters`),
+    'signin.oauth-cancelled': danger('signin.oauth-cancelled', undefined, 'Sign-in was cancelled'),
+    'signin.oauth-failed': danger('signin.oauth-failed', undefined, 'Sign-in with the provider failed'),
     'signup.invalid-email': danger('signup.invalid-email', 'email', 'Please enter a valid email address'),
     'signup.password-too-short': danger('signup.password-too-short', 'password', `Password must be at least ${minPasswordLength} characters`),
     'signup.password-too-long': danger('signup.password-too-long', 'password', `Password must be at most ${maxPasswordLength} characters`),
@@ -44,6 +55,13 @@ export function authFormMessages(minPasswordLength: number, maxPasswordLength: n
     'totp.invalid-code': danger('totp.invalid-code', 'code', 'Invalid verification code'),
     'account.reauth-required': danger('account.reauth-required', undefined, REAUTH_REQUIRED),
     'account.last-owner': danger('account.last-owner', undefined, 'You are the last owner of an organization other members still use: make one of them owner, or delete the organization, before deleting your account'),
+    'password.invalid-email': danger('password.invalid-email', 'email', 'Please enter a valid email address'),
+    'password.reset-sent': { code: 'password.reset-sent', form: 'password', tone: 'success', text: 'If an account with that email exists, a password reset link has been sent.' },
+    'password.invalid-token': danger('password.invalid-token', undefined, 'Invalid or expired password reset link'),
+    'password.too-short': danger('password.too-short', 'password', `Password must be at least ${minPasswordLength} characters`),
+    'password.too-long': danger('password.too-long', 'password', `Password must be at most ${maxPasswordLength} characters`),
+    'password.current-invalid': danger('password.current-invalid', 'password', 'Current password is incorrect'),
+    'password.changed': { code: 'password.changed', form: 'password', tone: 'success', text: 'Your password has been updated.' },
   }
 }
 

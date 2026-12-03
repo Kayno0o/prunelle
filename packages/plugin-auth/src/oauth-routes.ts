@@ -1,13 +1,15 @@
 // OAuth 2.0 authorization-code + PKCE routes: provider redirect and callback with a signed, short-lived state cookie.
 
 import type { RequestContext } from 'prunelle/server'
-import { safeEqual, safeRedirect } from 'prunelle/server'
+import { safeEqual, safeRedirect, wantsJson } from 'prunelle/server'
+import type { AuthFormMessages } from './form-messages'
 import type { OAuthProfile, OAuthProvider } from './oauth'
 import type { AuthStore, AuthUser, PublicUser } from './store'
 import type { TotpManager } from './totp'
 import { pkceChallenge, randomToken, signJson, verifyJson } from './crypto'
-import { authCookie, fail, withNoStore } from './http'
+import { fail, withNoStore, withQueryParam } from './http'
 import { OAUTH_FETCH_TIMEOUT_MS } from './oauth'
+import { createScopedCookie } from './session-cookie'
 import { normalizeEmail, toPublicUser } from './store'
 import { respondTwoFactorChallenge } from './totp'
 
@@ -36,6 +38,8 @@ export interface OAuthRouteDeps<TUser extends AuthUser = AuthUser> {
   mailedLinkOrigin: (url: URL) => string | undefined
   issueLink: (kind: 'magic-link' | 'verify-email', userId: string | undefined, email: string, origin: string | undefined, redirectTo: string | undefined) => Promise<string>
   limitIp: (ctx: RequestContext, scope: string) => Promise<Response | undefined>
+  limitMail: (ctx: RequestContext, email: string | undefined) => Promise<Response | undefined>
+  messages: AuthFormMessages
   isSecureCookie: (ctx: RequestContext) => boolean
   claimUnverified: (user: TUser) => Promise<TUser>
   insertUser: (fields: Pick<AuthUser, 'email' | 'emailVerified'> & Partial<TUser>) => Promise<TUser>
@@ -68,6 +72,9 @@ async function handleUnverifiedOAuthSignup<TUser extends AuthUser>(
     console.error(`[prunelle/auth] refusing to mail a verification link for host ${ctx.url.host}: set the auth \`site\` option to the public origin`)
     return fail(ctx, 500, 'Verification links are not configured')
   }
+  const limited = await deps.limitMail(ctx, profile.email)
+  if (limited)
+    return limited
   const created = await deps.insertUser({ ...profileFields(deps, profile), email: profile.email, emailVerified: false } as Pick<AuthUser, 'email' | 'emailVerified'> & Partial<TUser>)
   try {
     await deps.issueLink('verify-email', created.id, created.email, linkOrigin, redirectTarget)
@@ -81,7 +88,7 @@ async function handleUnverifiedOAuthSignup<TUser extends AuthUser>(
     }
     return fail(ctx, 500, 'Unable to send verification email')
   }
-  return ctx.redirect(redirectTarget, 302)
+  return ctx.redirect(withQueryParam(redirectTarget, 'notice', 'signup.verification-sent'), 302)
 }
 
 async function resolveOAuthUser<TUser extends AuthUser>(
@@ -138,9 +145,12 @@ async function resolveOAuthUser<TUser extends AuthUser>(
 }
 
 export function registerOAuthRoutes<TUser extends AuthUser = AuthUser>(deps: OAuthRouteDeps<TUser>): void {
-  const { route, providers, secret, site, basePath, stateCookieName, defaultRedirect, limitIp } = deps
-  const callbackUrlFor = (ctx: RequestContext, provider: OAuthProvider): string =>
-    `${site ?? ctx.url.origin}${basePath}/oauth/${encodeURIComponent(provider.id)}/callback`
+  const { route, providers, secret, basePath, stateCookieName, defaultRedirect, limitIp, messages } = deps
+  const stateCookie = createScopedCookie(stateCookieName, deps.isSecureCookie)
+  const callbackUrlFor = (ctx: RequestContext, provider: OAuthProvider): string | undefined => {
+    const origin = deps.mailedLinkOrigin(ctx.url)
+    return origin === undefined ? undefined : `${origin}${basePath}/oauth/${encodeURIComponent(provider.id)}/callback`
+  }
 
   const noStoreRoute = (method: string, path: string, handler: (ctx: RequestContext) => Response | Promise<Response>): void => {
     route(method, path, async ctx => withNoStore(await handler(ctx)))
@@ -155,6 +165,12 @@ export function registerOAuthRoutes<TUser extends AuthUser = AuthUser>(deps: OAu
     if (!provider)
       return fail(ctx, 404, 'Unknown OAuth provider')
 
+    const callbackUrl = callbackUrlFor(ctx, provider)
+    if (callbackUrl === undefined) {
+      console.error(`[prunelle/auth] refusing OAuth callback URL for host ${ctx.url.host}: set the auth \`site\` option to the public origin`)
+      return fail(ctx, 500, 'OAuth callbacks are not configured')
+    }
+
     const state = randomToken(24)
     const verifier = provider.pkce !== false ? randomToken(32) : undefined
     const redirectTarget = safeRedirect(ctx.url.searchParams.get('redirect') ?? ctx.url.searchParams.get('next'), defaultRedirect)
@@ -167,9 +183,8 @@ export function registerOAuthRoutes<TUser extends AuthUser = AuthUser>(deps: OAu
       exp: Date.now() + OAUTH_STATE_TTL_S * 1000,
     } satisfies OAuthStateCookie)
 
-    ctx.cookies.set(stateCookieName, cookieVal, authCookie(deps.isSecureCookie(ctx), OAUTH_STATE_TTL_S))
+    stateCookie.set(ctx, cookieVal, OAUTH_STATE_TTL_S)
 
-    const callbackUrl = callbackUrlFor(ctx, provider)
     const authUrl = new URL(provider.authorizeUrl)
     authUrl.searchParams.set('client_id', provider.clientId)
     authUrl.searchParams.set('redirect_uri', callbackUrl)
@@ -194,17 +209,32 @@ export function registerOAuthRoutes<TUser extends AuthUser = AuthUser>(deps: OAu
 
     const code = ctx.url.searchParams.get('code')
     const returnedState = ctx.url.searchParams.get('state')
-    const rawCookie = ctx.cookies.get(stateCookieName)
-    ctx.cookies.delete(stateCookieName, { path: '/' })
+    const oauthError = ctx.url.searchParams.get('error')
+    const rawCookie = stateCookie.read(ctx)
+    stateCookie.clear(ctx)
+
+    const saved = rawCookie ? verifyJson<OAuthStateCookie>(secret(), 'oauth', rawCookie) : undefined
+    const stateValid = saved !== undefined && saved.exp > Date.now() && saved.provider === provider.id && returnedState !== null && safeEqual(saved.state, returnedState)
+
+    if (!code && oauthError) {
+      const msg = messages[oauthError === 'access_denied' ? 'signin.oauth-cancelled' : 'signin.oauth-failed']
+      if (wantsJson(ctx.request))
+        return ctx.json({ ok: false, error: msg.text, code: msg.code }, { status: 400 })
+      const target = stateValid ? safeRedirect(saved.redirect, defaultRedirect) : defaultRedirect
+      return ctx.redirect(withQueryParam(target, 'error', msg.code), 302)
+    }
 
     if (!code || !returnedState || !rawCookie)
       return fail(ctx, 400, 'Invalid OAuth callback parameters')
 
-    const saved = verifyJson<OAuthStateCookie>(secret(), 'oauth', rawCookie)
-    if (!saved || saved.exp <= Date.now() || saved.provider !== provider.id || !safeEqual(saved.state, returnedState))
+    if (!stateValid)
       return fail(ctx, 400, 'Invalid or expired OAuth state')
 
     const callbackUrl = callbackUrlFor(ctx, provider)
+    if (callbackUrl === undefined) {
+      console.error(`[prunelle/auth] refusing OAuth callback URL for host ${ctx.url.host}: set the auth \`site\` option to the public origin`)
+      return fail(ctx, 500, 'OAuth callbacks are not configured')
+    }
     const tokenBody = new URLSearchParams({
       grant_type: 'authorization_code',
       code,

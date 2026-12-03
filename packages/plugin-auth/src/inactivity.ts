@@ -6,6 +6,7 @@ import type { AuthMailPayload } from './index'
 import type { AuthStore, AuthUser } from './store'
 import { scheduleDaily } from 'prunelle/config'
 import { escapeHtml } from './http'
+import { isKnownAtomicStore } from './store'
 
 export interface InactivityOptions {
   /** Days without a sign-in after which an account is deleted (default: 730, the two years the CNIL deems proportionate). */
@@ -32,7 +33,7 @@ export function inactivityProblems(period: InactivityPeriod | undefined, store: 
   if (period === undefined)
     return []
   const problems: string[] = []
-  if (store !== undefined && (store.listInactiveUsers === undefined || store.markInactivityWarned === undefined))
+  if (store !== undefined && !isKnownAtomicStore(store) && (store.listInactiveUsers === undefined || store.markInactivityWarned === undefined))
     problems.push('`inactivity` needs the store to list idle accounts, and this AuthStore has no `listInactiveUsers` and `markInactivityWarned`: implement them as memoryAuthStore and sqliteAuthStore do.')
   if (!sendsMail)
     problems.push('`inactivity` deletes an account only after mailing its owner, and no mailer is set, so none is ever deleted: pass `mailer` (`createMailer()` from `@prunellejs/mail`) or `sendMail`.')

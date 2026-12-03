@@ -6,7 +6,7 @@ import type { SessionManager } from './session'
 import type { AuthStore, AuthUser, RecoveryCodeRecord } from './store'
 import { safeEqual, wantsJson } from 'prunelle/server'
 import { decryptSecret, encryptSecret, randomToken, sha256Hex, signJson, verifyJson } from './crypto'
-import { authCookie } from './http'
+import { createScopedCookie } from './session-cookie'
 import { createKeyedLock } from './store-ext'
 
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
@@ -158,6 +158,8 @@ export interface TotpManagerDeps<TUser extends AuthUser = AuthUser> {
   twoFactorCookieName: string
   getDefaultIssuer: () => string
   isSecureCookie: (ctx: RequestContext) => boolean
+  totpEnabled: boolean
+  passkeysEnabled: boolean
 }
 
 export interface TotpManager {
@@ -207,6 +209,7 @@ function createPendingCookieHelpers(
   twoFactorCookieName: string,
   isSecureCookie: (ctx: RequestContext) => boolean,
 ): Pick<TotpManager, 'issuePendingCookie' | 'readPendingCookie' | 'clearPendingCookie'> {
+  const cookie = createScopedCookie(twoFactorCookieName, isSecureCookie)
   return {
     issuePendingCookie(ctx, userId, redirect, methods) {
       const payload: PendingTwoFactor = {
@@ -215,11 +218,11 @@ function createPendingCookieHelpers(
         methods,
         exp: Date.now() + PENDING_2FA_TTL_MS,
       }
-      ctx.cookies.set(twoFactorCookieName, signJson(secret(), '2fa', payload), authCookie(isSecureCookie(ctx), Math.floor(PENDING_2FA_TTL_MS / 1000)))
+      cookie.set(ctx, signJson(secret(), '2fa', payload), Math.floor(PENDING_2FA_TTL_MS / 1000))
     },
 
     readPendingCookie(ctx) {
-      const raw = ctx.cookies.get(twoFactorCookieName)
+      const raw = cookie.read(ctx)
       if (!raw)
         return undefined
       const parsed = verifyJson<PendingTwoFactor>(secret(), '2fa', raw)
@@ -229,13 +232,13 @@ function createPendingCookieHelpers(
     },
 
     clearPendingCookie(ctx) {
-      ctx.cookies.delete(twoFactorCookieName, { path: '/' })
+      cookie.clear(ctx)
     },
   }
 }
 
 export function createTotpManager<TUser extends AuthUser = AuthUser>(deps: TotpManagerDeps<TUser>): TotpManager {
-  const { store, sessions, secret, twoFactorCookieName, getDefaultIssuer, isSecureCookie } = deps
+  const { store, sessions, secret, twoFactorCookieName, getDefaultIssuer, isSecureCookie, totpEnabled, passkeysEnabled } = deps
   const withUserLock = createKeyedLock()
 
   async function tryConsumeRecoveryCode(userId: string, rawCode: string): Promise<boolean> {
@@ -366,13 +369,13 @@ export function createTotpManager<TUser extends AuthUser = AuthUser>(deps: TotpM
     },
 
     async getTwoFactorMethods(userId) {
-      if (!store.getTotp)
+      if (!totpEnabled || !store.getTotp)
         return []
       const record = await sessions.observeAsync(store.getTotp(userId))
       if (!record?.enabled)
         return []
       const methods: TwoFactorMethod[] = ['totp']
-      if (store.listPasskeys) {
+      if (passkeysEnabled && store.listPasskeys) {
         const passkeys = await sessions.observeAsync(store.listPasskeys(userId))
         if (passkeys.length > 0)
           methods.push('passkey')

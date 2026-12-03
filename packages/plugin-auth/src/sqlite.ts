@@ -9,7 +9,7 @@ import { getAppContext } from 'prunelle/internal/server'
 import type { SqliteActivity } from './sqlite-activity'
 import { sqliteActivity } from './sqlite-activity'
 import { createSqliteStoreExt } from './sqlite-ext'
-import { keptInMemory, markSyncStore, normalizeEmail, toPublicUser } from './store'
+import { keptInMemory, markAtomicStore, markSyncStore, normalizeEmail, toPublicUser } from './store'
 
 interface UserRow {
   id: string
@@ -289,14 +289,17 @@ export function sqliteAuthStore(dbOrPath: string | Database = ':memory:'): Sqlit
   let opened: SqliteAuthStore | undefined
   const open = (): SqliteAuthStore => (opened ??= openSqliteAuthStore(appPath(dbOrPath)))
   const target = Object.create(null) as SqliteAuthStore
-  return markSyncStore(new Proxy(target, {
+  return markAtomicStore(markSyncStore(new Proxy(target, {
     get: (_, key) => {
-      if (opened === undefined) {
-        if (key === 'close')
-          return () => {}
-        if (key === 'then' || typeof key === 'symbol')
-          return undefined
+      if (key === 'close') {
+        return () => {
+          const current = opened
+          opened = undefined
+          current?.close?.()
+        }
       }
+      if (opened === undefined && (key === 'then' || typeof key === 'symbol'))
+        return undefined
       return Reflect.get(open(), key)
     },
     has: (_, key) => {
@@ -304,7 +307,7 @@ export function sqliteAuthStore(dbOrPath: string | Database = ':memory:'): Sqlit
         return false
       return Reflect.has(open(), key)
     },
-  }))
+  })))
 }
 
 // A relative path belongs to the app: under its root, wherever the server was started from.
@@ -352,7 +355,7 @@ function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
     return qListUserSessions.all(userId, Date.now()).map(row => rowToSession(row)!)
   }
 
-  return markSyncStore(keptInMemory(isInMemorySqlitePath(db.filename), {
+  return markAtomicStore(markSyncStore(keptInMemory(isInMemorySqlitePath(db.filename), {
     ...ext.methods,
     db,
     close() {
@@ -467,5 +470,5 @@ function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
         expiresAt: row.expires_at,
       }
     },
-  }))
+  })))
 }

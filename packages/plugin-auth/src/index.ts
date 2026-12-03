@@ -36,12 +36,13 @@ import { createAuthGuard, createOrgManager } from './orgs'
 import { createAccountService } from './account'
 import { createInactivityPurge, inactivityPeriod, inactivityProblems, warnIfAccountsKeptForever } from './inactivity'
 import { createPasskeyManager } from './passkeys'
+import { createPasswordService } from './password'
 import { authFormMessages, readFormMessage } from './form-messages'
 import { registerServerRoutes } from './register'
 import type { SessionManager } from './session'
 import { reportSessionFailure } from './session-core'
 import { createSessionManager } from './session'
-import { deferredAuthStore, isKeptInMemory, normalizeEmail, toPublicUser } from './store'
+import { deferredAuthStore, isKeptInMemory, isKnownAtomicStore, normalizeEmail, toPublicUser } from './store'
 import { createTotpManager } from './totp'
 
 declare module 'prunelle/server' {
@@ -218,12 +219,14 @@ export interface AuthOptions<TUser extends AuthUser = AuthUser> {
   storeOAuthProfile?: boolean | undefined
   /** Whether to record the `User-Agent` header on sessions (default: `true`). */
   storeUserAgent?: boolean | undefined
-  /** TOTP second-factor configuration (`issuer`, `verifyPath`). */
-  totp?: TotpOptions | undefined
+  /** Enable TOTP second-factor routes (`true`, or `{ issuer?, verifyPath? }`; default: `false`). */
+  totp?: boolean | TotpOptions | undefined
   /** Redirect path for HTML form sign-ins when 2FA is required (overrides `totp.verifyPath`, defaults to `${basePath}/totp/verify`). */
   twoFactorRedirect?: string | undefined
-  /** WebAuthn Passkeys configuration (`rpId`, `rpName`, `origin`, `userVerification`). */
-  passkeys?: PasskeyOptions | undefined
+  /** Enable WebAuthn Passkeys routes (`true`, or `{ rpId?, rpName?, origin?, userVerification? }`; default: `false`). */
+  passkeys?: boolean | PasskeyOptions | undefined
+  /** Enable multi-tenant Organization routes and `org`/`orgMembership` locals (default: `false`). */
+  orgs?: boolean | undefined
   /** Organization invitation lifetime in seconds (default: 7 days). */
   orgInviteTtlSeconds?: number | undefined
 }
@@ -260,6 +263,9 @@ export interface Auth<TUser extends AuthUser = AuthUser> extends PrunellePlugin 
   revokeAllSessions(userId: string): Promise<void>
   sendMagicLink(email: string, origin: string, redirectTo?: string): Promise<string>
   sendVerificationEmail(email: string, origin: string, redirectTo?: string): Promise<string>
+  requestPasswordReset(email: string, origin: string, redirectTo?: string): Promise<string | undefined>
+  resetPassword(token: string, newPassword: string): Promise<PublicUser<TUser>>
+  changePassword(userId: string, currentPassword: string, newPassword: string): Promise<void>
   setupTotp(userId: string, opts?: { issuer?: string | undefined }): Promise<{ secret: string, otpauthUrl: string }>
   confirmTotp(userId: string, code: string): Promise<{ enabled: true, recoveryCodes: string[] }>
   verifyTotp(userId: string, code: string): Promise<{ valid: boolean, method?: 'totp' | 'recovery' | undefined }>
@@ -313,12 +319,12 @@ function unverifiedPruneOptions(ttlSeconds: number | false | undefined, requireE
 }
 
 // What `<CookieTable>` and `prunelle rgpd --draft` say auth sets and stores.
-function authDeclarations(options: Parameters<typeof sessionConfig>[0] & Pick<AuthOptions, 'site' | 'unverifiedTtlSeconds' | 'storeOAuthProfile'>, scope: { cookieName: string, basePath: string, providers: string[], sendsMail: boolean, requireEmailVerification: boolean, inactivity: InactivityPeriod | undefined }): Pick<PrunellePlugin, 'cookies' | 'processing'> {
+function authDeclarations(options: Parameters<typeof sessionConfig>[0] & Pick<AuthOptions, 'site' | 'unverifiedTtlSeconds' | 'storeOAuthProfile'>, scope: { cookieName: string, basePath: string, providers: string[], sendsMail: boolean, requireEmailVerification: boolean, inactivity: InactivityPeriod | undefined, hasTotp: boolean, hasPasskeys: boolean }): Pick<PrunellePlugin, 'cookies' | 'processing'> {
   const session = sessionConfig(options)
   const sessionTtlSeconds = session.sessionTtlMs / 1000
   const unverifiedTtlSeconds = scope.requireEmailVerification && options.unverifiedTtlSeconds !== false ? options.unverifiedTtlSeconds ?? DEFAULT_UNVERIFIED_TTL_SECONDS : undefined
   return {
-    cookies: app => authCookieList({ cookieName: scope.cookieName, sessionTtlSeconds, hasOAuth: scope.providers.length > 0, https: (options.site ?? app.site)?.startsWith('https:') === true }),
+    cookies: app => authCookieList({ cookieName: scope.cookieName, sessionTtlSeconds, hasOAuth: scope.providers.length > 0, hasTotp: scope.hasTotp, hasPasskeys: scope.hasPasskeys, https: (options.site ?? app.site)?.startsWith('https:') === true }),
     processing: authProcessingList({ ...scope, sessionTtlSeconds, absoluteTtlSeconds: session.absoluteTtlMs === undefined ? undefined : session.absoluteTtlMs / 1000, unverifiedTtlSeconds, storeIp: session.storeIp, storeUserAgent: session.storeUserAgent, storeOAuthProfile: options.storeOAuthProfile === true }),
   }
 }
@@ -340,6 +346,8 @@ function authChecks(store: AuthStore<AuthUser>, inactivity: AuthOptions['inactiv
 }
 
 function warnIfStoreNotAtomic(store: AuthStore<AuthUser>, warn: (message: string) => void): void {
+  if (isKnownAtomicStore(store))
+    return
   const methods = [
     'updateUserIfUnverified',
     'deleteUserIfUnverified',
@@ -511,6 +519,72 @@ function useSessionLocals<TUser extends AuthUser>(api: ServerPluginAPI, sessions
   }, { scope: 'rendered' })
 }
 
+// Builds the feature managers (`totp`, `passkeys`, `orgs`, `account`, `inactivity`, `links`, `password`) from settled auth options.
+function buildAuthServices<TUser extends AuthUser>(cfg: {
+  options: AuthOptions<TUser>
+  store: AuthStore<TUser>
+  sessions: SessionManager<TUser>
+  secret: () => string
+  basePath: string
+  cookieName: string
+  defaultRedirect: string
+  tokenTtlMs: number
+  minPasswordLength: number
+  maxPasswordLength: number
+  requireEmailVerification: boolean
+  period: InactivityPeriod | undefined
+  deliverMail: ((mail: AuthMailPayload) => void | Promise<void>) | undefined
+  getSite: () => string | undefined
+  isSecureCookie: (ctx: RequestContext) => boolean
+}) {
+  const { options, store, sessions, secret, basePath, cookieName, defaultRedirect, tokenTtlMs, minPasswordLength, maxPasswordLength, requireEmailVerification, period, deliverMail, getSite, isSecureCookie } = cfg
+  const totpEnabled = options.totp !== undefined && options.totp !== false
+  const totpOptions = typeof options.totp === 'object' ? options.totp : undefined
+  const passkeysEnabled = options.passkeys !== undefined && options.passkeys !== false
+  const passkeyOptions = typeof options.passkeys === 'object' ? options.passkeys : undefined
+  const orgsEnabled = options.orgs === true
+  const twoFactorRedirect = options.twoFactorRedirect ?? totpOptions?.verifyPath ?? `${basePath}/totp/verify`
+
+  const totp = createTotpManager({
+    store,
+    sessions,
+    secret,
+    twoFactorCookieName: `${cookieName}_2fa`,
+    getDefaultIssuer: () => {
+      const site = getSite()
+      return totpOptions?.issuer ?? (site ? new URL(site).hostname : 'Prunelle')
+    },
+    isSecureCookie,
+    totpEnabled,
+    passkeysEnabled,
+  })
+  const account = createAccountService(store, sessions, options)
+  const inactivity = createInactivityPurge({
+    store,
+    account,
+    period,
+    deliverMail,
+    signInUrl: () => {
+      const site = getSite()
+      return site === undefined ? undefined : new URL(defaultRedirect, site).href
+    },
+  })
+  const passkeys = createPasskeyManager({ store, sessions, secret, challengeCookieName: `${cookieName}_webauthn`, getSite, options: passkeyOptions, isSecureCookie })
+  const orgs = createOrgManager({
+    store,
+    sessions,
+    basePath,
+    defaultRedirect,
+    requireEmailVerification,
+    orgInviteTtlMs: options.orgInviteTtlSeconds !== undefined ? options.orgInviteTtlSeconds * 1000 : undefined,
+    deliverMail,
+  })
+  const links = createLinkService({ store, sessions, basePath, defaultRedirect, tokenTtlMs, deliverMail })
+  const password = createPasswordService({ store, sessions, minPasswordLength, maxPasswordLength, sendPasswordResetEmail: links.sendPasswordResetEmail, consumeLink: links.consumeLink })
+
+  return { totpEnabled, passkeysEnabled, orgsEnabled, twoFactorRedirect, totp, account, inactivity, passkeys, orgs, links, password }
+}
+
 export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptions<TUser> = {}): Auth<TUser> {
   const secret = lazySecret(options.secret)
   const deferred = options.store === undefined ? deferredAuthStore<TUser>() : undefined
@@ -534,61 +608,21 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
   const pruneOptions = unverifiedPruneOptions(options.unverifiedTtlSeconds, requireEmailVerification)
   const providers = new Map<string, OAuthProvider>((options.providers ?? []).map(p => [p.id, p]))
   const messages = authFormMessages(minPasswordLength, maxPasswordLength)
-
   const isSecureCookie = (ctx: RequestContext): boolean => isSecureRequest(ctx, trustProxy)
 
-  const sessions = createSessionManager({
-    store,
-    cookieName,
-    ...sessionConfig(options),
-    getTrustProxy: () => trustProxy,
-    isSecureCookie,
+  const sessions = createSessionManager({ store, cookieName, ...sessionConfig(options), getTrustProxy: () => trustProxy, isSecureCookie })
+  const { totpEnabled, passkeysEnabled, orgsEnabled, twoFactorRedirect, totp, account, inactivity, passkeys, orgs, links, password } = buildAuthServices({
+    options, store, sessions, secret, basePath, cookieName, defaultRedirect, tokenTtlMs, minPasswordLength, maxPasswordLength, requireEmailVerification, period, deliverMail, getSite: () => site, isSecureCookie,
   })
-
-  const twoFactorRedirect = options.twoFactorRedirect ?? options.totp?.verifyPath ?? `${basePath}/totp/verify`
-  const totp = createTotpManager({
-    store,
-    sessions,
-    secret,
-    twoFactorCookieName: `${cookieName}_2fa`,
-    getDefaultIssuer: () => options.totp?.issuer ?? (site ? new URL(site).hostname : 'Prunelle'),
-    isSecureCookie,
-  })
-  const account = createAccountService(store, sessions, options)
-  const inactivity = createInactivityPurge({ store, account, period, deliverMail, signInUrl: () => site === undefined ? undefined : new URL(defaultRedirect, site).href })
-  const passkeys = createPasskeyManager({
-    store,
-    sessions,
-    secret,
-    challengeCookieName: `${cookieName}_webauthn`,
-    getSite: () => site,
-    options: options.passkeys,
-    isSecureCookie,
-  })
-  const orgs = createOrgManager({
-    store,
-    sessions,
-    basePath,
-    defaultRedirect,
-    orgInviteTtlMs: options.orgInviteTtlSeconds !== undefined ? options.orgInviteTtlSeconds * 1000 : undefined,
-    deliverMail,
-  })
+  const { issueLink, sendVerificationEmail, sendMagicLink, consumeLink } = links
 
   const pruneTimers = createPruneTimers(pruneIntervalMs, () => pruneStore(store, pruneOptions(), sessions))
   let activeServers = 0
-
   const insertUser = userInserter(store, sessions.observeAsync, defaultRole, options.defaultUserFields)
-
   const createUser = (input: CreateUserInput<TUser>): Promise<PublicUser<TUser>> =>
     registerUser(store, sessions.observeAsync, insertUser, input)
-
   const mailedLinkOrigin = (url: URL): string | undefined => linkOrigin(site, url)
-
   const claimUnverified = unverifiedClaimer(store, sessions)
-
-  const links = createLinkService({ store, sessions, basePath, defaultRedirect, tokenTtlMs, deliverMail })
-  const { issueLink, sendVerificationEmail, sendMagicLink, consumeLink } = links
-
   const guard = (guardOpts?: GuardOptions<TUser>): Middleware => createAuthGuard(sessions.resolve, orgs, guardOpts)
 
   const dispose = (): void => {
@@ -602,12 +636,14 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
     enforce: 'pre',
     // Its daily purge of inactive accounts runs on the scheduler `@prunellejs/jobs` provides.
     after: ['@prunellejs/jobs'],
-    providesLocals: ['user', 'session', 'org', 'orgMembership'],
+    providesLocals: orgsEnabled ? ['user', 'session', 'org', 'orgMembership'] : ['user', 'session'],
     requires: ctx => [storeProblem(options.store, ctx), requireEmailVerification && deliverMail === undefined ? NO_MAILER : undefined, secretProblem(configuredSecret(options.secret)), ...inactivityProblems(period, options.store, deliverMail !== undefined, site ?? ctx.site)].filter(line => line !== undefined),
     check: authChecks(store, options.inactivity),
-    ...authDeclarations(options, { cookieName, basePath, providers: [...providers.keys()], sendsMail: deliverMail !== undefined, requireEmailVerification, inactivity: period }),
+    ...authDeclarations(options, { cookieName, basePath, providers: [...providers.keys()], sendsMail: deliverMail !== undefined, requireEmailVerification, inactivity: period, hasTotp: totpEnabled, hasPasskeys: passkeysEnabled }),
     async server(api) {
-      deferred?.use(await sharedStore<TUser>(api))
+      const previousStore = deferred?.use(await sharedStore<TUser>(api))
+      if (previousStore !== undefined)
+        await Promise.resolve(previousStore.close?.()).catch(reportSessionFailure('could not close the previous store'))
       account.readUserDataFrom(() => api.inject(USER_DATA_SERVICE))
       if (options.trustProxy === undefined)
         trustProxy = api.trustProxy
@@ -631,7 +667,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
 
       registerServerRoutes(api, {
         options, basePath, authRouteOpts, getTrustProxy: () => trustProxy, hasMailTransport: deliverMail !== undefined,
-        store, sessions, totp, passkeys, orgs, account, providers, secret, site, oauthCookieName,
+        store, sessions, totp, passkeys, orgs, password, totpEnabled, passkeysEnabled, orgsEnabled, account, providers, secret, site, oauthCookieName,
         twoFactorRedirect, defaultRedirect, minPasswordLength, maxPasswordLength, messages, requireEmailVerification, isSecureCookie,
         mailedLinkOrigin, createUser, insertUser, claimUnverified, issueLink, consumeLink, sendMagicLink,
       })
@@ -653,6 +689,9 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
     revokeAllSessions: async (userId) => { await sessions.observeAsync(store.deleteUserSessions(userId)) },
     sendMagicLink,
     sendVerificationEmail,
+    requestPasswordReset: password.requestPasswordReset,
+    resetPassword: password.resetPassword,
+    changePassword: password.changePassword,
     setupTotp: totp.setupTotp,
     confirmTotp: totp.confirmTotp,
     verifyTotp: totp.verifyTotp,

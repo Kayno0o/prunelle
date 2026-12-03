@@ -6,7 +6,7 @@ import type { AuthStore, AuthUser, TokenKind, UserExport } from './store'
 import { postgresStoreExt, POSTGRES_EXT_SCHEMA } from './postgres-ext'
 import type { OAuthRow, SessionRow } from './postgres-sessions'
 import { postgresSessionMethods, toSession } from './postgres-sessions'
-import { normalizeEmail, toPublicUser } from './store'
+import { markAtomicStore, normalizeEmail, toPublicUser } from './store'
 
 interface UserRow {
   id: string
@@ -172,7 +172,7 @@ export function postgresAuthStore(source: string | SQL): PostgresAuthStore {
     }
   }
 
-  return {
+  return markAtomicStore({
     ...ext.methods(),
     ...postgresSessionMethods(using),
     get sql(): SQL {
@@ -235,7 +235,7 @@ export function postgresAuthStore(source: string | SQL): PostgresAuthStore {
       return true
     })),
     exportUser: async userId => using(async sql => exportUser(sql, userId)),
-  }
+  })
 }
 
 /** Which unique constraint a Postgres error broke: the email column, another one, or none. */

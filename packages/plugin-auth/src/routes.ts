@@ -10,17 +10,13 @@ import type { AuthStore, AuthUser, PublicUser } from './store'
 import type { TotpManager } from './totp'
 import { safeRedirect, wantsJson } from 'prunelle/server'
 import { hashPassword, verifyPassword } from './crypto'
-import { fail, formPagePath, isValidEmail, linkConfirmPage, respondAuthError } from './http'
+import { fail, formPagePath, isPasswordTooLong, isValidEmail, linkConfirmPage, respondAuthError } from './http'
 import { normalizeEmail, toPublicUser } from './store'
 import { respondTwoFactorChallenge } from './totp'
 
 const LINK_PAGES = {
   'magic-link': { title: 'Sign in', button: 'Sign in' },
   'verify-email': { title: 'Confirm your email address', button: 'Confirm' },
-}
-
-function isPasswordTooLong(password: string, max: number): boolean {
-  return password.length > max || Buffer.byteLength(password, 'utf8') > max
 }
 
 // A form goes back to its page to say a link was sent: the redirect target is for after the link, and a guard would bounce an unverified visitor from it.

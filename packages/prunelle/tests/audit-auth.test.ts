@@ -1320,7 +1320,8 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
       const appDir = makeMinimalApp('issue3634-sqlite-lifecycle')
       const dbPath = join(TMP, 'issue3634-lifecycle.sqlite')
       const store = sqliteAuthStore(dbPath)
-      const busy = store.db.query<{ timeout: number }, []>('PRAGMA busy_timeout').get()
+      const firstDb = store.db
+      const busy = firstDb.query<{ timeout: number }, []>('PRAGMA busy_timeout').get()
       expect(busy?.timeout).toBe(5000)
 
       const auth = createAuth({
@@ -1330,8 +1331,10 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
       const app = await testApp({ root: appDir, plugins: [auth] })
       await app.app.dispose?.()
 
-      // Owned DB handle is closed after shutdown
-      expect(() => store.db.query('SELECT 1').get()).toThrow()
+      // Owned DB handle is closed after shutdown, while the lazy proxy can cleanly reopen on reload (#380)
+      expect(() => firstDb.query('SELECT 1').get()).toThrow()
+      expect(store.db.query<{ n: number }, []>('SELECT 1 as n').get()?.n).toBe(1)
+      store.close?.()
 
       // Externally supplied Database handle is NOT closed on shutdown
       const externalDb = new Database(':memory:')

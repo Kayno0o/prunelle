@@ -209,6 +209,7 @@ describe('@prunellejs/auth — Passkeys (WebAuthn L2) (#16)', () => {
         secret: 'passkey-test-secret-must-be-at-least-32-bytes!',
         requireEmailVerification: false,
         rateLimit: { max: 100, windowMs: 60_000 },
+        totp: true,
         passkeys: { rpName: 'Prunelle Passkey Test' },
       })
 
@@ -408,7 +409,7 @@ describe('@prunellejs/auth — Passkeys (WebAuthn L2) (#16)', () => {
     const appDir = join(TMP, 'passkey-site-313')
     mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
     writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
-    const auth = createAuth({ secret: 'passkey-site-313-secret-32-bytes-ok!', requireEmailVerification: false, rateLimit: false })
+    const auth = createAuth({ secret: 'passkey-site-313-secret-32-bytes-ok!', requireEmailVerification: false, rateLimit: false, passkeys: true })
     const app = await testApp({ root: appDir, plugins: [auth] })
     try {
       const options = (origin: string) => app.fetch(`${origin}/auth/passkeys/login/options`, { method: 'POST', headers: { 'accept': 'application/json', 'content-type': 'application/json', origin }, body: '{}' })
@@ -442,6 +443,7 @@ describe('@prunellejs/auth — Passkeys (WebAuthn L2) (#16)', () => {
       secret: 'passkey-uv-default-secret-32-bytes-ok!',
       requireEmailVerification: false,
       rateLimit: false,
+      totp: true,
       passkeys: { rpName: 'UV Default' },
     })
     const appDefault = await testApp({ root: appDir, plugins: [authDefault] })
@@ -547,6 +549,7 @@ describe('@prunellejs/auth — Passkeys (WebAuthn L2) (#16)', () => {
       secret: 'passkey-totp-237-secret-at-least-32-b!',
       requireEmailVerification: false,
       rateLimit: false,
+      totp: true,
       passkeys: { rpName: 'Passkey TOTP' },
     })
     const app = await testApp({ root: appDir, plugins: [auth] })
