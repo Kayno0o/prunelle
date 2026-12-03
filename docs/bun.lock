@@ -30,7 +30,7 @@
 
     "@joplin/turndown-plugin-gfm": ["@joplin/turndown-plugin-gfm@1.0.71", "", {}, "sha512-lzquxBhjG9ad6ykVsUYjs+lQc4Xmh3ob0n+oOUL5cvdQ2xUO0tsAAvIJ8Wm/+Pf59/4NNpmRa/zlbKeYP4XBrw=="],
 
-    "@kaynooo/cli-kit": ["@kaynooo/cli-kit@0.52.1", "https://git.kaynooo.fr/api/packages/kaynooo/npm/%40kaynooo%2Fcli-kit/-/0.52.1/cli-kit-0.52.1.tgz", { "dependencies": { "@kaynooo/utils": "3.1.0" }, "peerDependencies": { "@xterm/headless": ">=6.0.0" } }, "sha512-XRAiLd++1cSVDhrPh+WLNWeQuYdGfCnD1xw1bJ1MhjDE/CbKRHjICKFjKuhnVJBExiOMpJPp0Uq4SzIMcASnqg=="],
+    "@kaynooo/cli-kit": ["@kaynooo/cli-kit@0.55.0", "https://git.kaynooo.fr/api/packages/kaynooo/npm/%40kaynooo%2Fcli-kit/-/0.55.0/cli-kit-0.55.0.tgz", { "dependencies": { "@kaynooo/utils": "3.1.0" }, "peerDependencies": { "@xterm/headless": ">=6.0.0" } }, "sha512-HXwPfYM6mARxVHoAix5lDN2C5kpye5OXbMR5zNy7AfjChnSymtnjgUbHpAL6H02jl8eimQzRN/k29ctE/6wkJA=="],
 
     "@kaynooo/utils": ["@kaynooo/utils@3.1.0", "https://git.kaynooo.fr/api/packages/kaynooo/npm/%40kaynooo%2Futils/-/3.1.0/utils-3.1.0.tgz", { "dependencies": { "uqr": "^0.1.3" }, "peerDependencies": { "@joplin/turndown-plugin-gfm": "^1.0.68", "turndown": "^7.2.5", "typescript": "^6.0.3" } }, "sha512-5Q9T4pmYx57wzBWpsUtfOnJVgoXH+2AMUmq8u3wOxp4Y2l6Uyn5iySN469TewyB5j9AR82k82R/tW1Zp8I8K0A=="],
 
@@ -142,7 +142,7 @@
 
     "property-information": ["property-information@7.2.0", "", {}, "sha512-IAtzIB6sUiWaJYrX9smp3V46pBGbBeLFRGdh25kg1334VcBlD8HzhPeNIWQH9zhGmo2itIe25EHt9dQP7G5hmg=="],
 
-    "prunelle": ["prunelle@file:../packages/prunelle", { "dependencies": { "@kaynooo/cli-kit": "^0.52.1", "oxc-parser": "^0.155.0" }, "peerDependencies": { "axe-core": "^4.14.0", "playwright-core": "^1.64.0" }, "optionalPeers": ["axe-core", "playwright-core"], "bin": { "prunelle": "./src/cli/index.ts" } }],
+    "prunelle": ["prunelle@file:../packages/prunelle", { "dependencies": { "@kaynooo/cli-kit": "^0.55.0", "oxc-parser": "^0.155.0" }, "peerDependencies": { "axe-core": "^4.14.0", "playwright-core": "^1.64.0" }, "optionalPeers": ["axe-core", "playwright-core"], "bin": { "prunelle": "./src/cli/index.ts" } }],
 
     "space-separated-tokens": ["space-separated-tokens@2.0.2", "", {}, "sha512-PEGlAwrG8yXGXRjW32fGbg66JAlOAwbObuqVoJpv/mRgoWDQfgH1wDPvtzWyUSNAXBGSk8h755YDbbcEy3SH2Q=="],
 
