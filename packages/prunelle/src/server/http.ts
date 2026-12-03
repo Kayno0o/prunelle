@@ -377,6 +377,7 @@ export function makeRequestContext(
     request.headers.get('cookie'),
     opts?.httpsSite === true || isHttpsRequest(request, trustProxy),
     category => getConsent().has(category),
+    category => consentConfig?.categorySet.has(category) === true,
   )
   const locals: PrunelleLocals = {}
   const resolveLocale = (): string | undefined => {

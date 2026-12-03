@@ -1164,6 +1164,30 @@ describe('#104 consent banner, stamped and versioned choice, retention and uncat
       warn.mockRestore()
     }
   })
+
+  test('prunelle dev warns once per cookie whose category consent does not declare, or with no consent configured', () => {
+    const warn = spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const dev = createAppContext({ root: '/app', outDir: '/app/dist', publicDir: '/app/dist/public', assetPrefix: '/_pru', dev: true })
+      const declared = (category: string): boolean => category === 'analytics'
+      runWithAppContext(dev, () => {
+        for (let i = 0; i < 2; i++) {
+          const jar = new CookieStore(null, false, declared, declared)
+          jar.set('pru_typo_ga', 'x', { category: 'analytic' })
+          jar.set('pru_declared_ga', 'x', { category: 'analytics' })
+          const noConsent = new CookieStore(null, false, () => false, () => false)
+          noConsent.set('pru_noconsent_ga', 'x', { category: 'analytics' })
+        }
+      })
+      expect(warn.mock.calls).toEqual([
+        ['prunelle: cookie "pru_typo_ga" was not set: its category "analytic" is not declared in consent.categories of prunelle.config.ts, so no visitor can ever grant it: fix the category name, or declare it there.'],
+        ['prunelle: cookie "pru_noconsent_ga" was not set: its category "analytics" is not declared in consent.categories of prunelle.config.ts, so no visitor can ever grant it: fix the category name, or declare it there.'],
+      ])
+    }
+    finally {
+      warn.mockRestore()
+    }
+  })
 })
 
 test('the consent redirect stays on the site, from the form field and from the Referer (#3654)', async () => {

@@ -1208,6 +1208,28 @@ describe('Audit #3526 Batch 1 — Server, Security, Compression, CLI & Dev', () 
       expect(new Uint8Array(await diskBrRes.arrayBuffer())).toEqual(customBr)
     })
 
+    it('answers a HEAD for a precompressed asset with the encoding and length of the GET it stands for (#414)', async () => {
+      const payload = new TextEncoder().encode('console.log("head precompressed");\n'.repeat(30))
+      const gzBytes = new Uint8Array(gzipSync(payload))
+      const app = await createServerFromEmbedded({
+        manifest: { runtimeScript: undefined, styles: [], routes: [], actions: [], islands: {}, assets: ['app-abc.js'], publicFiles: [] },
+        modules: {},
+        assets: { 'app-abc.js': payload, 'app-abc.js.gz': gzBytes },
+        prerendered: {},
+      })
+      const ask = (method: string, encoding: string) => app.handle(new Request('http://localhost/_pru/app-abc.js', { method, headers: { 'accept-encoding': encoding } }))
+      const get = await ask('GET', 'gzip')
+      const head = await ask('HEAD', 'gzip')
+      expect(head.status).toBe(200)
+      expect(head.headers.get('content-encoding')).toBe('gzip')
+      expect(head.headers.get('content-length')).toBe(String(gzBytes.byteLength))
+      expect(head.headers.get('etag')).toBe(get.headers.get('etag'))
+      expect(await head.text()).toBe('')
+      const plain = await ask('HEAD', 'identity')
+      expect(plain.headers.get('content-encoding')).toBeNull()
+      expect(plain.headers.get('content-length')).toBe(String(payload.byteLength))
+    })
+
     it('skips 206, Cache-Control: no-transform, and streaming bodies without Content-Length; weakens strong ETag', async () => {
       const cache = new CompressionCache()
       const req = new Request('http://localhost/data', { headers: { 'accept-encoding': 'gzip' } })

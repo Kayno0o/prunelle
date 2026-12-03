@@ -15,6 +15,8 @@ interface Variant {
   headers: Record<string, string>
   /** The file's path and size, for a variant on disk the compression cache may keep in memory. */
   disk: { path: string, size: () => number } | undefined
+  /** The variant's byte length, for the `content-length` of a `HEAD`. */
+  size: () => number
 }
 
 export interface ServedFile {
@@ -54,6 +56,10 @@ async function bytesOf(source: FileSource): Promise<Uint8Array<ArrayBuffer>> {
   return 'path' in source ? new Uint8Array(await Bun.file(source.path).arrayBuffer()) : 'bytes' in source ? source.bytes : textEncoder.encode(source.text)
 }
 
+function sizeOf(source: FileSource): number {
+  return 'path' in source ? Bun.file(source.path).size : 'bytes' in source ? source.bytes.byteLength : textEncoder.encode(source.text).byteLength
+}
+
 /** `W/"<size>-<mtime>"` for a file on disk, a hash of the bytes otherwise. */
 export function sourceEtag(source: FileSource): string {
   if ('path' in source) {
@@ -73,7 +79,7 @@ export function servedFile(init: ServedFileInit): ServedFile {
     return { path, size: () => bytes ??= Bun.file(path).size }
   }
   const encoded = (source: FileSource | undefined, encoding: string): Variant | undefined =>
-    source === undefined ? undefined : { body: bodyOf(source), headers: { ...headers, 'content-encoding': encoding, 'etag': toWeakEtag(etag) }, disk: 'path' in source ? onDisk(source.path) : undefined }
+    source === undefined ? undefined : { body: bodyOf(source), headers: { ...headers, 'content-encoding': encoding, 'etag': toWeakEtag(etag) }, disk: 'path' in source ? onDisk(source.path) : undefined, size: () => sizeOf(source) }
   let size: number | undefined
   return {
     key: `${init.key}:${etag}`,
@@ -85,7 +91,7 @@ export function servedFile(init: ServedFileInit): ServedFile {
     gz: encoded(init.gz, 'gzip'),
     body: bodyOf(init.source),
     read: () => bytesOf(init.source),
-    size: () => size ??= 'path' in init.source ? Bun.file(init.source.path).size : 'bytes' in init.source ? init.source.bytes.byteLength : textEncoder.encode(init.source.text).byteLength,
+    size: () => size ??= sizeOf(init.source),
   }
 }
 
@@ -101,19 +107,18 @@ export function createFileServer(options: {
   return async function serveFile(request: Request, file: ServedFile, status = 200): Promise<Response> {
     if (status === 200 && file.etag !== undefined && etagMatches(request.headers.get('if-none-match'), file.etag))
       return done(new Response(null, { status: 304, headers: file.notModifiedHeaders }), request)
-    if (request.method === 'HEAD')
-      return done(new Response(null, { status, headers: { ...file.headers, 'content-length': String(file.size()) } }), request)
     const accept = request.headers.get('accept-encoding')
-    if (compressEnabled && (file.br !== undefined || file.gz !== undefined)) {
-      const pre = pickPrecompressedEncoding(accept, { br: file.br !== undefined, gz: file.gz !== undefined })
-      if (pre !== undefined) {
-        const variant = pre === 'br' ? file.br! : file.gz!
-        const { disk } = variant
-        const kept = disk !== undefined && compressCache?.keeps(disk.size()) === true
-          ? await compressCache.sidecar(`${file.key}:${pre}`, async () => new Uint8Array(await Bun.file(disk.path).arrayBuffer()))
-          : undefined
-        return done(new Response(kept ?? variant.body, { status, headers: variant.headers }), request)
-      }
+    const pre = compressEnabled && (file.br !== undefined || file.gz !== undefined) ? pickPrecompressedEncoding(accept, { br: file.br !== undefined, gz: file.gz !== undefined }) : undefined
+    const variant = pre === undefined ? undefined : pre === 'br' ? file.br! : file.gz!
+    // A HEAD carries the headers of the GET it stands for, the sidecar's encoding and length included.
+    if (request.method === 'HEAD')
+      return done(new Response(null, { status, headers: { ...variant?.headers ?? file.headers, 'content-length': String(variant?.size() ?? file.size()) } }), request)
+    if (variant !== undefined) {
+      const { disk } = variant
+      const kept = disk !== undefined && compressCache?.keeps(disk.size()) === true
+        ? await compressCache.sidecar(`${file.key}:${pre}`, async () => new Uint8Array(await Bun.file(disk.path).arrayBuffer()))
+        : undefined
+      return done(new Response(kept ?? variant.body, { status, headers: variant.headers }), request)
     }
     if (file.compressedHeaders !== undefined && compressCache !== undefined) {
       const enc = pickEncoding(accept)

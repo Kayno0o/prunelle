@@ -891,6 +891,10 @@ describe('#340 server code drops cached renders by path, subtree or tag', () => 
     expect(cacheTargetMatcher(['/'])('/', [])).toBe(true)
     expect(cacheTargetMatcher(['/'])('/a', [])).toBe(false)
     expect(cacheTargetMatcher(['/café'])('/caf%C3%A9', [])).toBe(true)
+    // A slug is a path as written: "%", "?" and "#" in it name its own page.
+    for (const [slug, served] of [['100%', '100%25'], ['what?', 'what%3F'], ['a#b', 'a%23b'], ['a%20b', 'a%20b'], ['a b', 'a%20b']] as const)
+      expect(cacheTargetMatcher([`/posts/${slug}`])(`/posts/${served}`, [])).toBe(true)
+    expect(cacheTargetMatcher(['/posts/100%/*'])('/posts/100%25/x', [])).toBe(true)
     const tag = cacheTargetMatcher([{ tag: 'posts' }])
     expect(tag('/x', ['news', 'posts'])).toBe(true)
     expect(tag('/posts', ['news'])).toBe(false)
@@ -898,7 +902,7 @@ describe('#340 server code drops cached renders by path, subtree or tag', () => 
 
   it('refuses a target that would match nothing it names', () => {
     expect(() => cacheTargetMatcher(['posts'])).toThrow('prunelle: invalidateCache() takes a path starting with "/", not "posts": write \'/posts\', \'/posts/*\' for the pages under it, or { tag: \'...\' }.')
-    expect(() => cacheTargetMatcher(['/posts?page=2'])).toThrow('without its query or hash')
+    expect(() => cacheTargetMatcher(['/posts?page=2'])).toThrow('without its query')
     expect(() => cacheTargetMatcher(['/posts/*/edit'])).toThrow('a "*" only at the end')
     expect(() => cacheTargetMatcher([{ tag: '' }])).toThrow('an empty tag')
   })

@@ -28,6 +28,14 @@ function warnUncategorized(name: string): void {
   console.warn(`prunelle: cookie "${name}" was set without a category, so it counts as essential and is set without consent: pass { category: 'essential' } when the site cannot work without it, or its consent category (such as 'analytics') so it waits for the visitor's consent.`)
 }
 
+// A category consent does not declare is never granted, so its cookie would vanish without a trace: same once-per-name dev warning.
+function warnUndeclaredCategory(name: string, category: string): void {
+  if (warnedUncategorized.has(name) || getAppContext()?.dev !== true)
+    return
+  warnedUncategorized.add(name)
+  console.warn(`prunelle: cookie "${name}" was not set: its category "${category}" is not declared in consent.categories of prunelle.config.ts, so no visitor can ever grant it: fix the category name, or declare it there.`)
+}
+
 // The cookies this server instance set under each consent category, kept on AppRuntimeContext so servers stay isolated,
 // paired with COOKIE_INVENTORY so consent withdrawal also expires declared cookies across restarts and worker processes.
 const MAX_REMEMBERED_PER_CATEGORY = 200
@@ -158,11 +166,13 @@ export class CookieStore implements Cookies {
   readonly #headers = new Map<string, string>()
   readonly #isHttps: boolean
   readonly #isConsentGranted: ((category: string) => boolean) | undefined
+  readonly #isDeclared: ((category: string) => boolean) | undefined
 
-  constructor(cookieHeader: string | null, isHttps = false, isConsentGranted?: (category: string) => boolean) {
+  constructor(cookieHeader: string | null, isHttps = false, isConsentGranted?: (category: string) => boolean, isDeclared?: (category: string) => boolean) {
     this.#rawHeader = cookieHeader
     this.#isHttps = isHttps
     this.#isConsentGranted = isConsentGranted
+    this.#isDeclared = isDeclared
   }
 
   #ensureValues(): Map<string, string> {
@@ -181,8 +191,11 @@ export class CookieStore implements Cookies {
     if (options?.category === undefined)
       warnUncategorized(name)
     else if (options.category !== 'essential') {
-      if (this.#isConsentGranted === undefined || !this.#isConsentGranted(options.category))
+      if (this.#isConsentGranted === undefined || !this.#isConsentGranted(options.category)) {
+        if (this.#isDeclared?.(options.category) === false)
+          warnUndeclaredCategory(name, options.category)
         return
+      }
       rememberUnderCategory(options.category, name, options)
     }
     const serialized = serializeCookie(name, value, options, this.#isHttps)

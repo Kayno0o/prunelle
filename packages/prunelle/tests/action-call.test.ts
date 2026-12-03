@@ -3,6 +3,7 @@ import { afterAll, describe, expect, it } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { definePlugin } from '../src/server/index'
 import { testApp } from '../src/test/index'
 
 const tempDirs: string[] = []
@@ -85,6 +86,25 @@ describe('a server action called from server code (#3580)', () => {
     try {
       const mod = await app.import('src/routes/notes/actions.ts') as { addNote: ServerAction<{ title: string }, string> }
       await expect(mod.addNote({ title: 'Hi' })).rejects.toThrow('prunelle: addNote was called outside a request; call it from a route, load(), middleware or another action, or with app.submit in a test.')
+    }
+    finally {
+      await app.app.dispose?.()
+    }
+  })
+
+  it('answers a plugin rewrite that throws on an action request with the framework 500 instead of rejecting handle() (#414)', async () => {
+    const dir = appWith({
+      'src/routes/actions.ts': 'import { action } from \'prunelle/server\'\nexport const ping = action(async () => ({ ok: 1 }))\n',
+      'src/routes/index.tsx': 'export default function Home() { return <p>Home</p> }\n',
+    })
+    const boom = definePlugin({ name: 'boom', server(api) { api.rewrite((pathname) => { if (pathname.startsWith('/_pru/action')) throw new Error('rewrite boom'); return undefined }) } })
+    const errors: string[] = []
+    const app = await testApp({ root: dir, plugins: [boom], onError: info => void errors.push(`${info.source} ${(info.error as Error).message}`) })
+    try {
+      const mod = await app.import('src/routes/actions.ts') as { ping: ServerAction<undefined, { ok: number }> }
+      const res = await app.submit(mod.ping, {})
+      expect(res.status).toBe(500)
+      expect(errors).toEqual(['route rewrite boom'])
     }
     finally {
       await app.app.dispose?.()

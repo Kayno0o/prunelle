@@ -310,7 +310,7 @@ export const publish = action(z.object({ slug: z.string() }), async ({ slug }) =
 })
 ```
 
-- A path drops that page for every host and query string, with or without its trailing slash. `'/archive/*'` drops `/archive` and every page under it, and `'/*'` drops the whole cache.
+- A path drops that page for every host and query string, with or without its trailing slash. It is read as written, so a slug such as `100%`, `what?` or `a#b` names its own page; a path that carries a query (`'/posts?page=2'`) throws. `'/archive/*'` drops `/archive` and every page under it, and `'/*'` drops the whole cache.
 - `{ tag: 'post-lists' }` drops every page of the routes whose `cache.tags` lists `post-lists`. `prunelle check` warns `cache/unknown-tag` when no route lists it.
 - It runs from server code: an action, a route, a `load()`, a job or a plugin's server hook. Called anywhere else, it throws.
 - A render already running when its page is dropped still answers its own request, but it is not stored, since it may have read the data before the change.

@@ -78,8 +78,12 @@ export function registerCspReportRoute(register: Register, notifyError: NotifyEr
     if (violations === undefined)
       return new Response(null, { status: 400 })
     for (const v of violations) {
-      if (!fromExtension(v))
-        notifyError(new Error(`CSP violation: ${v.directive} blocked ${loggable(v.blockedUrl)} on ${loggable(v.page)}`, { cause: v }), ctx.request, 'csp', ctx.requestId)
+      if (fromExtension(v))
+        continue
+      const safe: CspViolation = { ...v, directive: loggable(v.directive), blockedUrl: loggable(v.blockedUrl), page: loggable(v.page) }
+      if (v.sourceFile !== undefined)
+        safe.sourceFile = loggable(v.sourceFile)
+      notifyError(new Error(`CSP violation: ${safe.directive} blocked ${safe.blockedUrl} on ${safe.page}`, { cause: safe }), ctx.request, 'csp', ctx.requestId)
     }
     return new Response(null, { status: 204 })
   }, { csrf: false, rateLimit: REPORT_RATE_LIMIT })

@@ -286,7 +286,7 @@ export function createRequestHandler(deps: RequestHandlerDeps) {
       // 2. Server actions (POST /_pru/action/<id>; non-POST runs applicable middlewares before 405)
       const registeredAction = staticPath !== undefined ? actions.byUrl(staticPath) : undefined
       if (registeredAction !== undefined)
-        return dispatchAction(registeredAction, request, url, rawPathname, remoteIp, bodyLimited, requestId)
+        return await dispatchAction(registeredAction, request, url, rawPathname, remoteIp, bodyLimited, requestId)
 
       // 3. Prerendered static HTML, then 4. the zero-overhead static route path
       const plainRead = isPlainRead(request)
@@ -318,7 +318,7 @@ export function createRequestHandler(deps: RequestHandlerDeps) {
         effective = rewritten
         const rewrittenAction = rewritten.staticPath !== undefined ? actions.byUrl(rewritten.staticPath) : undefined
         if (rewrittenAction !== undefined)
-          return dispatchAction(rewrittenAction, request, url, effectivePath, remoteIp, bodyLimited, requestId, { ctx, cookieStore })
+          return await dispatchAction(rewrittenAction, request, url, effectivePath, remoteIp, bodyLimited, requestId, { ctx, cookieStore })
       }
       const { scopedPath: effectiveScopedPath, staticPath: effectiveStaticPath } = effective
 

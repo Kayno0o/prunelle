@@ -22,9 +22,10 @@ const trimmed = (pathname: string): string => pathname.endsWith('/') ? pathname.
 function pathnameOf(target: string): string {
   if (!target.startsWith('/'))
     throw new Error(`prunelle: invalidateCache() takes a path starting with "/", not "${target}": write '/${target}', '/${target}/*' for the pages under it, or { tag: '...' }.`)
-  if (/[?#]/.test(target))
-    throw new Error(`prunelle: invalidateCache() takes a path without its query or hash, not "${target}": a path drops the renders of every query.`)
-  return trimmed(new URL(target, BASE).pathname)
+  if (/\?[^/]*=/.test(target))
+    throw new Error(`prunelle: invalidateCache() takes a path without its query, not "${target}": a path drops the renders of every query.`)
+  // A path is read as written, so a slug such as "100%", "what?" or "a#b" names its own page; a "%" opening a valid escape stays an escape.
+  return trimmed(new URL(target.replace(/%(?![0-9a-f]{2})/gi, '%25').replaceAll('?', '%3F').replaceAll('#', '%23'), BASE).pathname)
 }
 
 /** Whether a render of `pathname`, from a route declaring `tags`, is one of `targets`; throws on a target that names nothing. */

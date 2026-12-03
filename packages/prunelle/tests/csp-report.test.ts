@@ -81,16 +81,21 @@ describe('security.cspReports sends CSP violations to onError (#353)', () => {
     ]])
   })
 
-  it('keeps a forged line break and a very long URL out of the error message, leaving the cause whole', async () => {
+  it('keeps a forged line break and a very long value of any field out of the error message and its cause', async () => {
     const { errors, post } = await app()
     const blocked = `https://a.example/\n[forged] line${'x'.repeat(5000)}`
-    const body = JSON.stringify({ 'csp-report': { 'document-uri': 'http://localhost/\r\nfake', 'effective-directive': 'img-src', 'blocked-uri': blocked } })
+    const body = JSON.stringify({ 'csp-report': { 'document-uri': 'http://localhost/\r\nfake', 'effective-directive': `script-src\nFAKE LOG LINE ${'x'.repeat(5000)}`, 'blocked-uri': blocked, 'source-file': `http://localhost/\nforged ${'y'.repeat(5000)}` } })
     expect((await post(body)).status).toBe(204)
     const error = errors[0]!.error as Error
     expect(error.message).not.toMatch(/[\r\n]/)
-    expect(error.message.length).toBeLessThan(400)
-    expect(error.message).toStartWith('CSP violation: img-src blocked https://a.example/ [forged] line')
-    expect((error.cause as { blockedUrl: string }).blockedUrl).toBe(blocked)
+    expect(error.message.length).toBeLessThan(600)
+    expect(error.message).toStartWith('CSP violation: script-src FAKE LOG LINE xxx')
+    const cause = error.cause as { directive: string, blockedUrl: string, page: string, sourceFile: string }
+    for (const field of [cause.directive, cause.blockedUrl, cause.page, cause.sourceFile]) {
+      expect(field).not.toMatch(/[\r\n]/)
+      expect(field.length).toBeLessThanOrEqual(203)
+    }
+    expect(cause.blockedUrl).toStartWith('https://a.example/ [forged] line')
   })
 
   it('hands each report-to report on, skipping other report types and what browser extensions trip', async () => {
