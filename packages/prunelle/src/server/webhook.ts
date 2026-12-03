@@ -17,19 +17,21 @@ const STANDARD_PREFIX = 'whsec_'
 export async function verifyWebhook(request: Request, scheme: WebhookScheme, secret: string | undefined, options: VerifyWebhookOptions = {}): Promise<string | undefined> {
   if (!secret)
     throw new Error(`prunelle: verifyWebhook('${scheme}') got no secret: pass the signing secret the sender shows, read from an environment variable`)
-  const body = await request.text()
+  // The signature covers the bytes the sender wrote: decoding them first would turn a non-UTF-8 byte into U+FFFD and fail a valid body.
+  const bytes = Buffer.from(await request.arrayBuffer())
+  const body = new TextDecoder().decode(bytes)
   const headers = request.headers
   const tolerance = options.toleranceSeconds ?? TOLERANCE_SECONDS
   if (scheme === 'github') {
     const signature = headers.get('x-hub-signature-256') ?? ''
-    return safeEqual(signature, `sha256=${hmac(secret, body).toString('hex')}`) ? body : undefined
+    return safeEqual(signature, `sha256=${hmac(secret, bytes).toString('hex')}`) ? body : undefined
   }
   if (scheme === 'stripe') {
     const fields = (headers.get('stripe-signature') ?? '').split(',').map(field => field.split('='))
     const timestamp = fields.find(([key]) => key === 't')?.[1]
     if (timestamp === undefined || !fresh(timestamp, tolerance))
       return undefined
-    const expected = hmac(secret, `${timestamp}.${body}`).toString('hex')
+    const expected = hmac(secret, Buffer.concat([Buffer.from(`${timestamp}.`), bytes])).toString('hex')
     return fields.some(([key, value]) => key === 'v1' && value !== undefined && safeEqual(value, expected)) ? body : undefined
   }
   const id = headers.get('webhook-id')
@@ -37,7 +39,7 @@ export async function verifyWebhook(request: Request, scheme: WebhookScheme, sec
   if (id === null || timestamp === null || !fresh(timestamp, tolerance))
     return undefined
   const key = Buffer.from(secret.startsWith(STANDARD_PREFIX) ? secret.slice(STANDARD_PREFIX.length) : secret, 'base64')
-  const expected = hmac(key, `${id}.${timestamp}.${body}`).toString('base64')
+  const expected = hmac(key, Buffer.concat([Buffer.from(`${id}.${timestamp}.`), bytes])).toString('base64')
   const signatures = (headers.get('webhook-signature') ?? '').split(' ')
   return signatures.some(entry => entry.startsWith('v1,') && safeEqual(entry.slice(3), expected)) ? body : undefined
 }

@@ -68,6 +68,9 @@ export function assertActionProtect(protect: ActionProtectOptions): void {
     throw new Error(`prunelle: protect.minTime of an action is ${String(protect.minTime)}; give a non-negative number of milliseconds.`)
   if (typeof protect.honeypot === 'string' && protect.honeypot.trim() === '')
     throw new Error('prunelle: protect.honeypot of an action must be a non-empty field name.')
+  // parseFormData nests `a.b` and `a[]`, so the field a bot fills would never be found under its own name.
+  if (typeof protect.honeypot === 'string' && /[.[\]]/.test(protect.honeypot))
+    throw new Error(`prunelle: protect.honeypot "${protect.honeypot.trim()}" holds a "." or a "[", which the form parser nests, so the trap would never trip: name it with letters, digits, "-" or "_", such as "website_url".`)
   if (protect.minTime !== undefined)
     warnEphemeralSecret()
 }

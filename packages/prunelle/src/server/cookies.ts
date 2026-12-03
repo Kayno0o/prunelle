@@ -144,10 +144,14 @@ function serializeCookie(name: string, value: string, options: CookieOptions = {
   if (options.maxAge !== undefined) {
     if (!Number.isFinite(options.maxAge))
       throw new TypeError(`prunelle: invalid cookie maxAge "${options.maxAge}"`)
-    out += `; Max-Age=${Math.floor(options.maxAge)}`
+    // A fraction above zero rounds up: flooring 0.5 to 0 would delete the cookie it sets.
+    out += `; Max-Age=${options.maxAge > 0 ? Math.ceil(options.maxAge) : Math.floor(options.maxAge)}`
   }
-  if (options.expires !== undefined)
+  if (options.expires !== undefined) {
+    if (Number.isNaN(options.expires.getTime()))
+      throw new TypeError('prunelle: invalid cookie expires: pass a valid Date.')
     out += `; Expires=${options.expires.toUTCString()}`
+  }
   if (options.httpOnly ?? true)
     out += '; HttpOnly'
   if (secure)

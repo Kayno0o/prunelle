@@ -439,6 +439,20 @@ describe('PrunellePlugin lifecycle, build-to-server handoff & HTTP/CSRF preceden
   })
 })
 
+describe('#413 a plugin route at the path of an app page', () => {
+  it('refuses to start, naming the plugin and the page file, prerendered pages included', async () => {
+    const dir = makeTemp('prunelle-plugin-shadow-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/about.tsx'), `export default function About() { return <p>about</p> }`)
+    writeFileSync(join(dir, 'src/routes/blog.tsx'), `export const prerender = true\nexport default function Blog() { return <p>blog</p> }`)
+    const shadow = (path: string) => definePlugin({ name: 'shadow', server(api) { api.route('GET', path, () => new Response('plugin')) } })
+    await expect(testApp({ root: dir, plugins: [shadow('/about')] })).rejects.toThrow('prunelle: plugin "shadow" serves GET /about, which hides the page')
+    await expect(testApp({ root: dir, plugins: [shadow('/blog')] })).rejects.toThrow(/serves GET \/blog, which hides the page .*blog/)
+    const app = await testApp({ root: dir, plugins: [shadow('/elsewhere')] })
+    expect(await (await app.get('/about')).text()).toContain('about')
+  })
+})
+
 describe('PrunellePlugin.inlineScripts (#3686)', () => {
   it('allows the inline scripts a plugin declares by hash in the CSP of every page, prerendered or not', async () => {
     const dir = makeTemp('prunelle-3686-')

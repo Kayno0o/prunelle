@@ -151,6 +151,12 @@ describe('action protect helpers (#5)', () => {
     expect(() => action(() => 'ok', { protect: { rateLimit: { max: 0, windowMs: 1000 } } })).toThrow(/rateLimit\.max/)
   })
 
+  it('#413 refuses a honeypot name the form parser would nest, since the trap would never trip', () => {
+    for (const name of ['website.url', 'trap[]', 'trap[0]'])
+      expect(() => action(() => 'ok', { protect: { honeypot: name } })).toThrow(/protect\.honeypot .* holds a "\." or a "\["/)
+    expect(() => action(() => 'ok', { protect: { honeypot: 'trap-field_2' } })).not.toThrow()
+  })
+
   it('renders accessible visually-hidden honeypot and hidden signed timestamp', () => {
     const html = renderProtectFields({ honeypot: true, minTime: 1500 })
     expect(html).toContain('name="_pru_hp"')

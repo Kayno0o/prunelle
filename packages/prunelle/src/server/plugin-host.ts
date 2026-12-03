@@ -18,6 +18,7 @@ import { assertRateLimit, createRateLimitStore, hitFor, tooManyRequests } from '
 import { openSharedStore, SHARED_STORE } from './shared-store'
 import type { RequestPath } from './request-path'
 import type { RouteMatch } from './router'
+import { shadowedPages, shadowMessage } from './plugin-route-shadow'
 import { Router } from './router'
 
 export interface PluginRouteDef {
@@ -276,6 +277,10 @@ export async function createServerPluginHost(options: ServerPluginHostOptions) {
         await runWithAppContext(appCtx, () => plugin.server!(pluginApi))
       }
     }
+    const claims = [...routeEntries].flatMap(([path, byMethod]) => [...byMethod].map(([method, def]) => ({ plugin: def.plugin, method, path })))
+    const [shadow] = shadowedPages(manifest.routes, claims)
+    if (shadow !== undefined)
+      throw new Error(`prunelle: ${shadowMessage(shadow)}`)
   }
   catch (error) {
     await dispose()

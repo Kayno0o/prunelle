@@ -67,6 +67,19 @@ describe('#354 verifyWebhook', () => {
     expect(await verifyWebhook(post(body, { 'stripe-signature': header }), 'stripe', secret)).toBeUndefined()
   })
 
+  it('#413 checks the signature over the raw bytes of a body that is not UTF-8', async () => {
+    const secret = 'whsec_test_secret'
+    const bytes = Buffer.from([0x7B, 0xFF, 0xFE, 0x7D])
+    const signature = `sha256=${createHmac('sha256', secret).update(bytes).digest('hex')}`
+    const signed = new Request('https://app.example/hook', { method: 'POST', body: bytes, headers: { 'x-hub-signature-256': signature } })
+    expect(await verifyWebhook(signed, 'github', secret)).toBeString()
+    const t = 1700000000
+    setSystemTime(new Date(t * 1000))
+    const v1 = createHmac('sha256', secret).update(Buffer.concat([Buffer.from(`${t}.`), bytes])).digest('hex')
+    const stripe = new Request('https://app.example/hook', { method: 'POST', body: bytes, headers: { 'stripe-signature': `t=${t},v1=${v1}` } })
+    expect(await verifyWebhook(stripe, 'stripe', secret)).toBeString()
+  })
+
   it('throws when the secret is missing, as an unset environment variable gives', async () => {
     await expect(verifyWebhook(post('x', {}), 'stripe', undefined)).rejects.toThrow('prunelle: verifyWebhook(\'stripe\') got no secret: pass the signing secret the sender shows, read from an environment variable')
   })

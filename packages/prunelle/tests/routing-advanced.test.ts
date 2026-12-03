@@ -74,6 +74,16 @@ describe('Router precedence with matchers, optionals, and catch-alls (#1)', () =
     expect(router.match('/blog/3')).toEqual({ data: 'blog', params: { page: '3' } })
     expect(router.match('/blog/not-a-number')).toBeUndefined()
   })
+
+  it('#413 answers repeated trailing slashes alike: none of them matches', () => {
+    const router = new Router<string>()
+    router.add('/', 'home')
+    router.add('/about', 'about')
+    expect(router.match('/')).toEqual({ data: 'home', params: {} })
+    expect(router.match('/about/')).toEqual({ data: 'about', params: {} })
+    expect(router.match('//')).toBeUndefined()
+    expect(router.match('/about//')).toBeUndefined()
+  })
 })
 
 describe('Route groups (name)/, optional segments [[param]], and param matchers (#1)', () => {

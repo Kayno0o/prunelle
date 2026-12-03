@@ -17,18 +17,21 @@ import { createAppContext, I18N_CONFIG_SERVICE, pickRuntimeConfig, runWithAppCon
 import { BUILTIN_PARAM_MATCHERS, extractMatcherFn } from '../server/param-matchers'
 import { compileDynamicPatterns, type DynamicSegment, normalizePathname, patternMatchesPrefix, patternMatchesTemplate, staticPrefixOfPattern } from './check-links-patterns'
 import { decodeRequestPath } from '../server/request-path'
+import { type PluginRouteClaim, shadowedPages, shadowMessage } from '../server/plugin-route-shadow'
 import { Router } from '../server/router'
 
 export interface LinkCheckInput {
   root: string; routesDir: string; publicDir: string; assetPrefix: string; site?: string | undefined
   config: PrunelleConfig; plugins: readonly PrunellePlugin[]; routeFiles: readonly string[]
   analyses: ReadonlyMap<string, ModuleAnalysis>; sources: ReadonlyMap<string, string>
+  /** Receives the errors found beside the link warnings: a plugin route that hides a page. */
+  errors?: string[] | undefined
 }
 
 interface RouteEntry { pattern: string, fileRel?: string | undefined, isDynamic: boolean, knownPaths?: ReadonlySet<string> | undefined, knownPathList?: readonly string[] | undefined }
 interface LinkTarget { kind: 'exact' | 'prefix' | 'template', value: string, parts?: readonly string[] | undefined, offset: number, parentOffset: number }
 interface LinkResolver { checkExact: (raw: string) => string | undefined, checkPrefix: (raw: string) => string | undefined, checkTemplate: (parts: readonly string[]) => string | undefined }
-interface PluginProbeResult { pluginRoutes: string[], emittedPublic: string[], locales: string[] }
+interface PluginProbeResult { pluginRoutes: string[], claims: PluginRouteClaim[], emittedPublic: string[], locales: string[] }
 
 const LINK_ATTRS = new Set(['href', 'action', 'formaction', 'formAction'])
 const LINK_IGNORE_TOKENS = new Set(['link', 'broken-link', 'link/broken'])
@@ -160,7 +163,7 @@ async function probeSinglePlugin(
   plugin: PrunellePlugin,
   config: PrunelleConfig,
   paths: { root: string, outDir: string, assetPrefix: string, site: string | undefined },
-  state: { routes: string[], emitted: string[], services: Map<string, unknown>, shutdowns: (() => void | Promise<void>)[], provide: <T>(k: { readonly name: string }, v: T) => void },
+  state: { routes: string[], claims: PluginRouteClaim[], emitted: string[], services: Map<string, unknown>, shutdowns: (() => void | Promise<void>)[], provide: <T>(k: { readonly name: string }, v: T) => void },
 ): Promise<void> {
   const { root, outDir, assetPrefix, site } = paths
   const inject = <T>(key: { readonly name: string }) => state.services.get(key.name) as T | undefined
@@ -170,7 +173,7 @@ async function probeSinglePlugin(
       trustProxy: config.trustProxy ?? false, trustedOrigins: config.trustedOrigins ?? [],
       config: pickRuntimeConfig(config) as Readonly<Record<string, unknown>>,
       use: (_mw, opts) => { if (plugin.name === '@prunellejs/seo' && typeof opts?.scope === 'string' && opts.scope.startsWith('/')) state.routes.push(opts.scope) },
-      route: (_method, path) => { state.routes.push(path) },
+      route: (method, path) => { state.routes.push(path); state.claims.push({ plugin: plugin.name, method, path }) },
       rateLimiter: () => ({ hit: () => 0, peek: () => 0 }), rewrite: () => {}, provide: state.provide,
       inject: key => inject(key) as never, getBuildData: () => undefined, healthCheck: () => {},
       onShutdown: fn => { state.shutdowns.push(fn) },
@@ -201,11 +204,12 @@ async function probePlugins(
   const services = new Map<string, unknown>()
   const shutdowns: (() => void | Promise<void>)[] = []
   const routes: string[] = []
+  const claims: PluginRouteClaim[] = []
   const emitted: string[] = []
   const provide = <T>(key: { readonly name: string }, value: T): void => { services.set(key.name, value); appCtx.provide(key, value) }
   try {
     await runWithAppContext(appCtx, async () => {
-      for (const plugin of plugins) await probeSinglePlugin(plugin, config, paths, { routes, emitted, services, shutdowns, provide })
+      for (const plugin of plugins) await probeSinglePlugin(plugin, config, paths, { routes, claims, emitted, services, shutdowns, provide })
     })
   }
   finally {
@@ -225,7 +229,7 @@ async function probePlugins(
       }
     }
   }
-  return { pluginRoutes: routes, emittedPublic: emitted, locales: [...locales] }
+  return { pluginRoutes: routes, claims, emittedPublic: emitted, locales: [...locales] }
 }
 
 function collectPublicPaths(publicDir: string, emittedPublic: readonly string[]): Set<string> {
@@ -521,6 +525,11 @@ export async function checkAppLinks(input: LinkCheckInput): Promise<string[]> {
     register(pattern, { pattern, fileRel: relPosix(root, file), isDynamic, knownPaths: knownPathList !== undefined ? new Set(knownPathList.map(decodePathname)) : undefined, knownPathList })
   }
   probe.pluginRoutes.forEach(p => register(p, { pattern: p, isDynamic: p.includes(':') || p.includes('*') }))
+  if (input.errors !== undefined) {
+    const pages = pageFiles.map(file => ({ path: fileToRoutePath(routesDir, file), file: relPosix(root, file) }))
+    for (const shadow of shadowedPages(pages, probe.claims))
+      input.errors.push(formatDiagnostic(`${shadow.file}:1:1`, `prunelle check: ${shadowMessage(shadow)}`))
+  }
   if (config.consent !== undefined) {
     const rawEp = (config.consent.endpoint ?? '/_pru/consent').trim()
     const ep = rawEp.startsWith('/') ? rawEp : `/${rawEp}`

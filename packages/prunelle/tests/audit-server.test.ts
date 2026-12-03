@@ -495,6 +495,21 @@ describe('Audit #3526 Batch 1 — Server, Security, Compression, CLI & Dev', () 
       expect(() => httpStore.set('cross', '1', { sameSite: 'none', secure: true })).not.toThrow()
     })
 
+    it('#413 keeps a cookie of a fractional maxAge alive and refuses an invalid expires', () => {
+      const store = new CookieStore(null, false)
+      const header = (options: Parameters<CookieStore['set']>[2]) => {
+        store.set('a', '1', options)
+        const headers = new Headers()
+        store.applyTo(headers)
+        return headers.getSetCookie()[0]!
+      }
+      expect(header({ maxAge: 0.5 })).toContain('Max-Age=1')
+      expect(header({ maxAge: 90.4 })).toContain('Max-Age=91')
+      expect(header({ maxAge: 0 })).toContain('Max-Age=0')
+      expect(header({ maxAge: -3.5 })).toContain('Max-Age=-4')
+      expect(() => store.set('a', '1', { expires: new Date('nope') })).toThrow('prunelle: invalid cookie expires')
+    })
+
     it('never echoes sensitive fields in action error flash and caps flash cookie strictly under 4 KB', async () => {
       const dir = makeTemp('prunelle-audit-box7-')
       mkdirSync(join(dir, 'src/routes'), { recursive: true })

@@ -43,6 +43,7 @@ async function runCheckLinksOn(
     publicDir?: string
     assetPrefix?: string
     site?: string
+    errors?: string[]
   } = {},
 ): Promise<string[]> {
   const config = options.config ?? {}
@@ -79,6 +80,7 @@ async function runCheckLinksOn(
     routeFiles,
     analyses,
     sources,
+    errors: options.errors,
   })
 }
 
@@ -372,6 +374,25 @@ export function GET(ctx: { redirect: (u: string) => Response }) {
     const warnings = await runCheckLinksOn(root)
     expect(warnings).toHaveLength(1)
     expect(warnings[0]).toContain('"/still-broken"')
+  })
+
+  it('#413 errors on a plugin route that hides a page, naming the plugin and the page file', async () => {
+    const shadowing = definePlugin({
+      name: 'shadow',
+      server(api) {
+        api.route('GET', '/about', () => new Response('plugin about'))
+        api.route('POST', '/contact', () => new Response('plugin contact'))
+      },
+    })
+    const root = makeTempApp({
+      'src/routes/about.tsx': 'export default function About() { return <p>About</p> }\n',
+      'src/routes/contact.tsx': 'export default function Contact() { return <p>Contact</p> }\n',
+    })
+    const errors: string[] = []
+    await runCheckLinksOn(root, { plugins: [shadowing], errors })
+    expect(errors).toHaveLength(1)
+    expect(errors[0]).toContain('src/routes/about.tsx')
+    expect(errors[0]).toContain('plugin "shadow" serves GET /about')
   })
 
   it('handles custom assetPrefix, consent endpoint, public/ files, i18n locales, and plugin routes/emitted files', async () => {

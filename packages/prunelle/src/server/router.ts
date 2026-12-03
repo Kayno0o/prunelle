@@ -43,8 +43,9 @@ export interface RouteMatch<T> {
 
 const MAX_OPTIONAL_SEGMENTS = 6
 
+// One trailing slash is dropped; a repeated one is left, so `//` and `/about//` both stay unmatched instead of `//` serving the home page.
 function normalizePath(path: string): string {
-  return path.length > 1 && path.endsWith('/') ? path.slice(0, -1) : path
+  return path.length > 1 && path.endsWith('/') && !path.endsWith('//') ? path.slice(0, -1) : path
 }
 
 /**
