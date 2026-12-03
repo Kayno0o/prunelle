@@ -768,6 +768,50 @@ describe('a field error is tied to its field (#337)', () => {
     }
   }, 60_000)
 
+  it('#376 sends the file once when a middleware answers an upload with progress 307, because the server turns the redirect into a 204 the island follows, in Chromium', async () => {
+    const dir = makeTemp('prunelle-upload-307-')
+    mkdirSync(join(dir, 'src/routes/guarded'), { recursive: true })
+    mkdirSync(join(dir, 'src/components'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/guarded/send.ts'), `
+      import { action } from 'prunelle/server'
+      const any = { '~standard': { version: 1 as const, vendor: 'test', validate: (raw: unknown) => ({ value: raw as Record<string, unknown> }) } }
+      export const send = action(any, async () => 'sent')
+    `)
+    writeFileSync(join(dir, 'src/routes/guarded/_middleware.ts'), `
+      export default async function () {
+        return new Response(null, { status: 307, headers: { location: '/sink' } })
+      }
+    `)
+    writeFileSync(join(dir, 'src/routes/sink.ts'), `
+      export async function POST({ request }: { request: Request }) {
+        const size = (await request.formData().then(f => (f.get('file') as File).size))
+        ;((globalThis as { __sinks?: number[] }).__sinks ??= []).push(size)
+        return Response.json({ ok: true, data: 'sink' })
+      }
+    `)
+    writeFileSync(join(dir, 'src/components/Up.tsx'), `
+      import { useAction } from 'prunelle'
+      import { send } from '../routes/guarded/send'
+      export function Up() {
+        const form = useAction(send)
+        const go = () => { const f = new FormData(); f.set('file', new Blob([new Uint8Array(1000)]), 'a.bin'); form.submit(f) }
+        return <div><button id="file" onClick={go}>f</button><output id="data">{form.data.value ?? ''}</output><output id="err">{form.error.value ?? ''}</output><i>{form.progress.value}</i></div>
+      }
+    `)
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `import { Up } from '../components/Up'\nexport default function Page() { return <main><Up /></main> }`)
+    const browser = await testBrowser({ root: dir })
+    try {
+      const page = await browser.open('/')
+      await page.click('#file')
+      // The island follows the redirect itself, as a navigation.
+      await page.waitFor(() => location.pathname === '/sink')
+      expect((globalThis as { __sinks?: number[] }).__sinks).toBeUndefined()
+    }
+    finally {
+      await browser.close()
+    }
+  }, 60_000)
+
   it('marks the fields of an island form after a failed submit and clears them at the next', async () => {
     GlobalRegistrator.register()
     try {
