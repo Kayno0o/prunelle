@@ -1,4 +1,4 @@
-// HTML allow-list sanitizer for rendered Markdown, shared by @prunellejs/content and the @prunellejs/cms preview: drops dangerous tags, non-allowlisted attributes and unsafe URL schemes.
+// HTML allow-list sanitizer for rendered Markdown, used by @prunellejs/content: drops dangerous tags, non-allowlisted attributes and unsafe URL schemes.
 
 const DROP_CONTENT_TAGS = new Set([
   'script',

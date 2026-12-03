@@ -1,6 +1,5 @@
 // Service keys: `serviceKey` for any plugin, and the keys shared between two plugins, kept in core as contracts so neither depends on the other.
 
-import type { RequestContext } from '../server/http'
 import type { StandardSchemaV1 } from '../server/standard-schema'
 
 declare const SERVICE_TYPE: unique symbol
@@ -64,23 +63,12 @@ export interface ContentCollectionDescriptor {
   clearCache(): void
 }
 
-export interface AccessedContentEntry {
-  readonly collection: string
-  readonly slug: string
-  readonly locale?: string | undefined
-}
-
 export interface ContentCollectionsService {
   list(root?: string): readonly ContentCollectionDescriptor[] | Promise<readonly ContentCollectionDescriptor[]>
   discover?(root: string): Promise<readonly ContentCollectionDescriptor[]>
-  /** Returns file-backed content entries accessed during the given dev request (primary `get()` entries first). */
-  accessedEntries?(ctx: RequestContext): readonly AccessedContentEntry[]
 }
 
 export const CONTENT_COLLECTIONS_SERVICE = serviceKey<ContentCollectionsService>('prunelle.content.collections')
-
-/** Provided by `@prunellejs/cms` in dev mode when in-page editing is enabled so `@prunellejs/content` emits body anchor comments. */
-export const CMS_INLINE_ENABLED_SERVICE = serviceKey<boolean>('prunelle.cms.inline')
 
 export interface JobsQueueOptions {
   attempts?: number | undefined

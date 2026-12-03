@@ -912,7 +912,7 @@ describe('#193 frontmatter: an empty block, and errors that name the file and th
     },
   }
 
-  it('reads an empty block, as the CMS writes it', () => {
+  it('reads an empty frontmatter block', () => {
     expect(parseFrontmatter('---\n---\n\nBody')).toEqual({ data: {}, body: '\nBody' })
     expect(parseFrontmatter('---\r\n---\r\nBody')).toEqual({ data: {}, body: 'Body' })
     expect(parseFrontmatter('---\ntitle: a\n---  \nBody')).toEqual({ data: { title: 'a' }, body: 'Body' })

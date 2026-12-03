@@ -7,7 +7,7 @@ order: 7
 
 Every capability outside the small `prunelle` core is an opt-in package built strictly on `PrunellePlugin` via `definePlugin(...)` — **21 first-party packages** in total (`prunelle` plus 20 `@prunellejs/*` plugins).
 
-## First-party ecosystem (22 packages)
+## First-party ecosystem (21 packages)
 
 | Package | Role | Guide |
 | :--- | :--- | :--- |
@@ -19,7 +19,6 @@ Every capability outside the small `prunelle` core is an opt-in package built st
 | `@prunellejs/files` | Disk / Bun `S3Client` / memory uploads, magic-byte sniffing, HMAC signed URLs, RGPD erasure | [Files](/docs/plugins/files) |
 | `@prunellejs/pwa` | Zero-overhead offline Service Worker, RFC 8291/8292 Web Push, manifest installability checks | [PWA](/docs/plugins/pwa) |
 | `@prunellejs/content` | Markdown/YAML file & headless CMS collections, Standard Schema validation, TOC, RSS | [Content](/docs/plugins/content) |
-| `@prunellejs/cms` | Dev-only schema-driven CMS at `/_pru/cms` with 0 B production footprint | [CMS](/docs/plugins/cms) |
 | `@prunellejs/search` | Build-time per-locale site search, zero-JS `GET /search`, lazy `CommandPalette` source | [Search](/docs/plugins/search) |
 | `@prunellejs/openapi` | OpenAPI 3.1 document of the server actions and API routes from the schemas they declare | [OpenAPI](/docs/plugins/openapi) |
 | `@prunellejs/otel` | OpenTelemetry traces over OTLP/HTTP: each request and its middleware, load, render and stream phases | [Traces](/docs/production/deploy-and-compile#traces) |
@@ -38,11 +37,11 @@ A plugin of your own is written on the same interface: [Writing a plugin](/docs/
 
 ## Conventions, ordering & shared services
 
-- **Stateless plugins** export a camelCase factory matching the package name: `tailwind()`, `images()`, `i18n()`, `content()`, `cms()`, `search()`, `analytics()`, `seo()`, `pwa()`, `spa()`, `regions()`, `mcp()`.
+- **Stateless plugins** export a camelCase factory matching the package name: `tailwind()`, `images()`, `i18n()`, `content()`, `search()`, `analytics()`, `seo()`, `pwa()`, `spa()`, `regions()`, `mcp()`.
 - **Stateful service plugins** return one object that is both the plugin and the app handle: `plugins: [auth, mail, rooms, jobs, files]` registers what `createAuth()`, `createMailer()`, `createRooms()`, `createJobs()`, and `createFiles()` return.
 - **Client-safe barrels**: `@prunellejs/ui` and `@prunellejs/icons` export only browser-safe components; their build plugins live at `@prunellejs/ui/plugin` (`ui()`) and `@prunellejs/icons/plugin` (`icons()`).
 - **Declarative ordering**: Plugins declare `enforce: 'pre' | 'post'`, `after: ['...']`, `providesLocals`, and `readsLocals`. Core sorts plugins deterministically (`pre` → normal → `post`, respecting `after`), rejects duplicate plugin names, catches typo'd `after` names, and fails startup if a reader runs before its `providesLocals` provider.
-- **Cross-plugin services (`prunelle/config`)**: Plugins interoperate without hard dependencies through typed `serviceKey<T>()` tokens — core exports `I18N_CONFIG_SERVICE`, `CONTENT_IMAGE_RESOLVER_SERVICE`, `CONTENT_COLLECTIONS_SERVICE`, `JOBS_SERVICE`, `CMS_INLINE_ENABLED_SERVICE`, `UI_KUI_LAYER_SERVICE` and `WEB_MANIFEST_SERVICE`. Build plugins can also read `FinalizeBuildContext.assets` in `afterPrerender`, and programmatic hosts/tests can look up server-scoped services via `PrunelleApp.inject(key)` (used by `drainJobs()`). See [Plugin API](/docs/production/plugin-api).
+- **Cross-plugin services (`prunelle/config`)**: Plugins interoperate without hard dependencies through typed `serviceKey<T>()` tokens — core exports `I18N_CONFIG_SERVICE`, `CONTENT_IMAGE_RESOLVER_SERVICE`, `CONTENT_COLLECTIONS_SERVICE`, `JOBS_SERVICE`, `UI_KUI_LAYER_SERVICE` and `WEB_MANIFEST_SERVICE`. Build plugins can also read `FinalizeBuildContext.assets` in `afterPrerender`, and programmatic hosts/tests can look up server-scoped services via `PrunelleApp.inject(key)` (used by `drainJobs()`). See [Plugin API](/docs/production/plugin-api).
 
 ## `@prunellejs/i18n`
 

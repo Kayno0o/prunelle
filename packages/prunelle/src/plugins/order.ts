@@ -16,7 +16,7 @@ function splitScope(name: string): { scope: string | undefined, pkg: string } {
   return { scope: undefined, pkg: name }
 }
 
-// Compares scoped plugin names without their shared `@scope/` prefix so short official plugins (`@prunellejs/cms` vs `@prunellejs/mcp`, `@prunellejs/seo` vs `@prunellejs/spa`) never false-positive as typos.
+// Compares scoped plugin names without their shared `@scope/` prefix so short official plugins (`@prunellejs/pwa` vs `@prunellejs/spa`, `@prunellejs/seo` vs `@prunellejs/spa`) never false-positive as typos.
 function closestPluginName(depName: string, names: readonly string[]): string | undefined {
   const dep = splitScope(depName)
   if (dep.scope === undefined)

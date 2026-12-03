@@ -13,9 +13,9 @@ Choose one source:
 - **Loader-backed (`load`)**: `async (ctx?: { locale?: string }) => LoadedEntryInput[]` returning `{ slug, data, body?, locale?, id? }[]` from any headless CMS, REST/GraphQL API, or database. Returns `AsyncCollection<TData>` whose `all()`, `get()`, `byTag()`, and `paths()` return Promises.
 
 Shared options:
-- `name`: optional collection identifier for diagnostics, CMS, and search (defaults to `dir` basename or `'collection'`).
+- `name`: optional collection identifier for diagnostics and search (defaults to `dir` basename or `'collection'`).
 - `schema`: optional Standard Schema v1 (`Zod`, `Valibot`, `ArkType`, custom) validating frontmatter / loaded `data` into `entry.data` (file-backed is synchronous; loader-backed supports both sync and async validators).
-- `localized`: `true` reads `<dir>/<locale>/<slug>.md` for file collections, or passes `{ locale }` to `load()` and filters entries whose `entry.locale` is set for loaded collections; `defaultLocale` defaults to the app's i18n default or `'en'`; `locales` lists known locales for `prunelle check`, search, and CMS.
+- `localized`: `true` reads `<dir>/<locale>/<slug>.md` for file collections, or passes `{ locale }` to `load()` and filters entries whose `entry.locale` is set for loaded collections; `defaultLocale` defaults to the app's i18n default or `'en'`; `locales` lists known locales for `prunelle check` and search.
 - `render`: lazy async factory `async () => ({ highlight, components, headingLinks, resolveImage, trusted })` so index pages, config, and RSS never import Shiki or TSX components until `await entry.render()` runs.
 - Direct options: `highlight(code, lang)`, `components` (MDX-lite TSX components usable inside Markdown; a non-literal prop like `tone={someVar}` and an unregistered `<Foo />` tag throw naming the file, and `__proto__`, `constructor` and `prototype` props are dropped), `headingLinks` (`true` wraps `h2`–`h6` in `#id` anchor links), `resolveImage` (auto-wired with `@prunellejs/images`; pass `false` to disable; the first image gets `loading="eager"`, the others `lazy`, unless it returns a `loading`), `trusted` (default `false`; HTML is sanitized unless `true`), `includeDrafts` (defaults to `true` in `prunelle dev` / `testApp({ dev: true })` and `false` in `prunelle build` / production; RSS feeds always leave drafts out), `sort(a, b)` (default newest `date` first, undated last, then `slug`).
 
@@ -25,7 +25,7 @@ Shared options:
 - At runtime: `load()` is cached per request (`currentRequest()?.ctx`), so layout, `load()`, and page share one fetch while the next request gets fresh data. Requests arriving while a load of the same locale runs share it.
 - `ttlMs` keeps the entries of a finished load for every request that long, per locale (default `0`; `Infinity` until `clearCache()`); a failed load is not kept.
 - `load({ locale, signal })`: pass `signal` to `fetch()` or the database client. It aborts after `timeoutMs` (default `30000`) or on `clearCache()`, and the load then fails even if the loader ignores it. `ttlMs < 0` or a `timeoutMs` that is not a positive finite number throws at `defineCollection`.
-- Call `col.clearCache()` to drop cached entries. In production a file collection trusts its first scan: a file added afterwards is seen after `clearCache()` (the CMS plugin calls it on every write).
+- Call `col.clearCache()` to drop cached entries. In production a file collection trusts its first scan: a file added afterwards is seen after `clearCache()`.
 
 ## Collection & Entry API
 

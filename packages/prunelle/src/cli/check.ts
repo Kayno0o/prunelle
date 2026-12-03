@@ -232,6 +232,17 @@ function discoverProjectFiles(srcDir: string, routesDir: string, configFile: str
   return [...fileSet].sort()
 }
 
+function removedImportWarning(imp: { source: string, specifiers: readonly { imported: string }[] }): string | undefined {
+  if (imp.source === '@prunellejs/auth') {
+    const removed = imp.specifiers.find(s => s.imported === 'createRateLimiter' || s.imported === 'RateLimiter')
+    if (removed !== undefined)
+      return `prunelle check: ${removed.imported} was removed from @prunellejs/auth in 0.2.0: use \`rateLimit\` on \`api.route()\`/\`action()\`, \`api.rateLimiter()\` in a plugin, or \`createRateLimitStore()\` from \`prunelle/server\`.`
+  }
+  if (imp.source === '@prunellejs/cms' || imp.source.startsWith('@prunellejs/cms/'))
+    return 'prunelle check: @prunellejs/cms was removed: remove it from prunelle.config.ts and package.json, and edit Markdown files directly or load from a headless CMS via @prunellejs/content `load()`.'
+  return undefined
+}
+
 export async function checkProject(rootDir: string, options: { skipTypecheck?: boolean } = {}): Promise<CheckResult> {
   const root = resolve(rootDir)
   const errors: string[] = []
@@ -335,11 +346,9 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
       const unresolved = unresolvedImport(file, rel, imp.source, imp.specifiers)
       if (unresolved !== undefined)
         errors.push(formatDiagnostic(locOf(root, file, sources, imp.start), unresolved))
-      if (imp.source === '@prunellejs/auth') {
-        const removed = imp.specifiers.find(s => s.imported === 'createRateLimiter' || s.imported === 'RateLimiter')
-        if (removed !== undefined)
-          warnings.push(formatDiagnostic(locOf(root, file, sources, imp.start), `prunelle check: ${removed.imported} was removed from @prunellejs/auth in 0.2.0: use \`rateLimit\` on \`api.route()\`/\`action()\`, \`api.rateLimiter()\` in a plugin, or \`createRateLimitStore()\` from \`prunelle/server\`.`, 'warning'))
-      }
+      const removedWarning = removedImportWarning(imp)
+      if (removedWarning !== undefined)
+        warnings.push(formatDiagnostic(locOf(root, file, sources, imp.start), removedWarning, 'warning'))
     }
     if (file !== configFile) {
       for (const offset of serverNodeEnvReads(analysis, islands, file))

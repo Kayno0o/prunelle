@@ -55,7 +55,6 @@
       "@prunellejs/analytics/client": ["./packages/plugin-analytics/src/client.ts"],
       "@prunellejs/search": ["./packages/plugin-search/src/index.ts"],
       "@prunellejs/search/client": ["./packages/plugin-search/src/client.ts"],
-      "@prunellejs/cms": ["./packages/plugin-cms/src/index.ts"],
       "@prunellejs/ui": ["./packages/ui/src/index.ts"],
       "@prunellejs/ui/plugin": ["./packages/ui/src/plugin.ts"],
       "@prunellejs/tailwind": ["./packages/plugin-tailwind/src/index.ts"]

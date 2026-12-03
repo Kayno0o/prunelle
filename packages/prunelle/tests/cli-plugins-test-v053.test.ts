@@ -399,8 +399,8 @@ describe('Issue #68: prunelle inspect fixes', () => {
 describe('Issue #68: plugin ordering & document head escaping/sync', () => {
   it('never false-positives distinct short scoped plugins as typos in optional after lists', () => {
     const mcp = definePlugin({ name: '@prunellejs/mcp' })
-    const cmsConsumer = definePlugin({ name: 'custom-a', after: ['@prunellejs/cms'] })
-    expect(resolvePlugins([mcp, cmsConsumer]).map(p => p.name)).toEqual(['@prunellejs/mcp', 'custom-a'])
+    const pwaConsumer = definePlugin({ name: 'custom-a', after: ['@prunellejs/pwa'] })
+    expect(resolvePlugins([mcp, pwaConsumer]).map(p => p.name)).toEqual(['@prunellejs/mcp', 'custom-a'])
 
     const spa = definePlugin({ name: '@prunellejs/spa' })
     const seoConsumer = definePlugin({ name: 'custom-b', after: ['@prunellejs/seo'] })

@@ -31,13 +31,6 @@
         "prunelle": "^0.8.0",
       },
     },
-    "packages/plugin-cms": {
-      "name": "@prunellejs/cms",
-      "version": "0.8.0",
-      "peerDependencies": {
-        "prunelle": "^0.8.0",
-      },
-    },
     "packages/plugin-content": {
       "name": "@prunellejs/content",
       "version": "0.8.0",
@@ -246,8 +239,6 @@
     "@prunellejs/analytics": ["@prunellejs/analytics@workspace:packages/plugin-analytics"],
 
     "@prunellejs/auth": ["@prunellejs/auth@workspace:packages/plugin-auth"],
-
-    "@prunellejs/cms": ["@prunellejs/cms@workspace:packages/plugin-cms"],
 
     "@prunellejs/content": ["@prunellejs/content@workspace:packages/plugin-content"],
 

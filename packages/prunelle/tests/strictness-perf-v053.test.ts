@@ -490,6 +490,15 @@ describe('#62.6 ts-plugin parity & prunelle.config.ts discovery', () => {
     const res = await checkProject(dir, { skipTypecheck: true })
     expect(res.warnings.some(w => w.startsWith('prunelle.config.ts:') && w.includes('createRateLimiter'))).toBe(true)
   })
+
+  test('prunelle check warns when a file imports the removed @prunellejs/cms package (#378)', async () => {
+    const dir = makeApp('prunelle-check-cms-removed-', {
+      'prunelle.config.ts': `import { cms } from '@prunellejs/cms'\nvoid cms\nexport default { compliance: { legalNotice: false } }\n`,
+      'src/routes/index.tsx': `export default function Home() { return <main>ok</main> }\n`,
+    })
+    const res = await checkProject(dir, { skipTypecheck: true })
+    expect(res.warnings.some(w => w.startsWith('prunelle.config.ts:') && w.includes('@prunellejs/cms was removed'))).toBe(true)
+  })
 })
 
 describe('#63 compiler performance: lazy ExprContext, O(1) dom alias resolution, O(log N) offsetToLineCol', () => {

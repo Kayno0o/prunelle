@@ -36,14 +36,14 @@ const asyncSchema: StandardSchemaV1<unknown, { name: string }> = {
 }
 
 describe('#3570 ecosystem packaging & shared helpers', () => {
-  test('all 21 ecosystem packages declare a peer dependency on prunelle', async () => {
+  test('all 20 ecosystem packages declare a peer dependency on prunelle', async () => {
     const pkgPaths: string[] = []
     for await (const p of new Glob('packages/*/package.json').scan(REPO_ROOT)) {
       if (p === 'packages/prunelle/package.json')
         continue
       pkgPaths.push(p)
     }
-    expect(pkgPaths.length).toBe(21)
+    expect(pkgPaths.length).toBe(20)
 
     for (const rel of pkgPaths) {
       const pkg = JSON.parse(readFileSync(join(REPO_ROOT, rel), 'utf8')) as {

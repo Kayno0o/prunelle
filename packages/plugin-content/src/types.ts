@@ -103,13 +103,13 @@ export type CollectionLoader = (
 ) => LoadedEntryInput[] | Promise<LoadedEntryInput[]>
 
 export interface BaseCollectionOptions<TData = Record<string, unknown>> {
-  /** Collection identifier for diagnostics, CMS, and search (defaults to `dir` basename or `'collection'`). */
+  /** Collection identifier for diagnostics and search (defaults to `dir` basename or `'collection'`). */
   name?: string | undefined
   /** When true, queries are scoped by locale. */
   localized?: boolean | undefined
   /** Default locale when `localized: true` and no locale is passed (default: app defaultLocale or `'en'`). */
   defaultLocale?: string | undefined
-  /** Known locales for localized collections (used by `prunelle check`, search, and CMS). */
+  /** Known locales for localized collections (used by `prunelle check` and search). */
   locales?: readonly string[] | undefined
   /** Optional Standard Schema (Zod, Valibot, ArkType, custom) to validate entry metadata. */
   schema?: StandardSchemaV1<unknown, TData> | undefined

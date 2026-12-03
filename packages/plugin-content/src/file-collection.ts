@@ -23,7 +23,6 @@ import {
 } from './entry'
 import { findFrontmatterFieldLine, parseFrontmatter } from './frontmatter'
 import { registerFileCollection } from './registry'
-import { recordAccessedEntry } from './tracking'
 import {
   COLLECTION_DIR_FOR_ROOT_KEY,
   COLLECTION_META_KEY,
@@ -151,14 +150,6 @@ function findEntryFileCandidate(scanDir: string, clean: string): string | undefi
   return undefined
 }
 
-function trackAccessed<TData>(collectionName: string, entry: ContentEntry<TData>, primary: boolean): void {
-  recordAccessedEntry({
-    collection: collectionName,
-    slug: entry.slug,
-    ...(entry.locale !== undefined ? { locale: entry.locale } : {}),
-  }, primary)
-}
-
 export function createFileCollection<TData = Record<string, unknown>>(
   options: CollectionOptions<TData>,
 ): Collection<TData> {
@@ -176,7 +167,7 @@ export function createFileCollection<TData = Record<string, unknown>>(
   const visible = (entry: ContentEntry<TData>): ContentEntry<TData> | null =>
     !allowsDrafts() && isDraft(entry.data) ? null : entry
 
-  function loadFile(absFile: string, baseDir: string, collectionName: string, entryLocale?: string): ContentEntry<TData> | null {
+  function loadFile(absFile: string, baseDir: string, entryLocale?: string): ContentEntry<TData> | null {
     const dev = isDevMode()
     const cached = cache.get(absFile)
     if (!dev && cached !== undefined)
@@ -194,28 +185,27 @@ export function createFileCollection<TData = Record<string, unknown>>(
       .replace(/\/index$/, '')
 
     const data = validateFileFrontmatter(options.schema, rawData, slug, absFile)
-    const entry = buildContentEntry({ slug, locale: entryLocale, file: absFile, data, body, renderLoader, collectionName })
+    const entry = buildContentEntry({ slug, locale: entryLocale, file: absFile, data, body, renderLoader })
     cache.set(absFile, { mtimeMs, entry })
     return visible(entry)
   }
 
-  function scanAllEntries(locale?: string): { entries: ContentEntry<TData>[], collectionName: string } {
+  function scanAllEntries(locale?: string): ContentEntry<TData>[] {
     const absDir = getDir()
-    const collectionName = getName(absDir)
     const targetLocale = localized ? (locale ?? getDefaultLocale()) : undefined
     const scanDir = localeDir(absDir, targetLocale)
     if (scanDir === undefined)
-      return { entries: [], collectionName }
+      return []
     const dev = isDevMode()
     if (!dev) {
       const hit = allCache.get(scanDir)
       if (hit !== undefined)
-        return { entries: hit.slice(), collectionName }
+        return hit.slice()
     }
     const entries: ContentEntry<TData>[] = []
     const bySlug = new Map<string, ContentEntry<TData>>()
     for (const f of walkMarkdownFiles(scanDir)) {
-      const entry = loadFile(f, scanDir, collectionName, targetLocale)
+      const entry = loadFile(f, scanDir, targetLocale)
       if (entry === null)
         continue
       entries.push(entry)
@@ -226,19 +216,15 @@ export function createFileCollection<TData = Record<string, unknown>>(
       allCache.set(scanDir, entries)
       slugCache.set(scanDir, bySlug)
     }
-    return { entries: entries.slice(), collectionName }
+    return entries.slice()
   }
 
   function all(locale?: string): ContentEntry<TData>[] {
-    const { entries, collectionName } = scanAllEntries(locale)
-    for (const entry of entries)
-      trackAccessed(collectionName, entry, false)
-    return entries
+    return scanAllEntries(locale)
   }
 
   function get(slug: string, locale?: string): ContentEntry<TData> | undefined {
     const absDir = getDir()
-    const collectionName = getName(absDir)
     const clean = slug.replace(/^\/+|\/+$/g, '')
     const targetLocale = localized ? (locale ?? getDefaultLocale()) : undefined
     const scanDir = localeDir(absDir, targetLocale)
@@ -256,7 +242,7 @@ export function createFileCollection<TData = Record<string, unknown>>(
     const candidate = findEntryFileCandidate(scanDir, clean)
     let found: ContentEntry<TData> | undefined
     if (candidate !== undefined) {
-      found = loadFile(candidate, scanDir, collectionName, targetLocale) ?? undefined
+      found = loadFile(candidate, scanDir, targetLocale) ?? undefined
       if (!dev && found !== undefined) {
         let map = slugCache.get(scanDir)
         if (map === undefined) {
@@ -266,9 +252,7 @@ export function createFileCollection<TData = Record<string, unknown>>(
         map.set(clean, found)
       }
     }
-    found ??= scanAllEntries(locale).entries.find(e => e.slug === clean)
-    if (found !== undefined)
-      trackAccessed(collectionName, found, true)
+    found ??= scanAllEntries(locale).find(e => e.slug === clean)
     return found
   }
 

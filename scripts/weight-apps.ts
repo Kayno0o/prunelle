@@ -3,7 +3,6 @@
 import type { BunPlugin } from 'bun'
 import type { PrunellePlugin } from 'prunelle/config'
 import { analytics, custom } from '../packages/plugin-analytics/src/index'
-import { cms } from '../packages/plugin-cms/src/index'
 import { content } from '../packages/plugin-content/src/index'
 import { createDb } from '../packages/plugin-db/src/index'
 import { createFiles } from '../packages/plugin-files/src/index'
@@ -38,7 +37,7 @@ export const APPS: WeightApp[] = [
   { name: 'bench-app', dir: 'bench-app' },
   { name: 'bench-app (spa)', dir: 'bench-app', plugins: () => [regions(), spa()] },
   withPlugin('analytics', () => analytics({ provider: custom({ sendPageview() {}, requiresConsent: false }) })),
-  withPlugin('cms', () => [content(), cms()]),
+  withPlugin('content', () => content()),
   withPlugin('db', () => createDb()),
   withPlugin('files', () => createFiles()),
   withPlugin('i18n', () => i18n({ locales: ['en', 'fr'], defaultLocale: 'en' })),
