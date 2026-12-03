@@ -493,7 +493,7 @@ describe('core <Region> automatic runtime, lazy island runtime attr, and POST 4x
       globalThis.fetch = (async () => {
         const html = sendHeader
           ? '<p role="alert">Invalid email (422)</p>'
-          : '<!DOCTYPE html><html><body><div data-pru-region="form"><p role="alert">Bad request (400)</p></div></body></html>'
+          : '<!DOCTYPE html><html><body><div data-pru-region="form" id="region"><p role="alert">Bad request (400)</p></div></body></html>'
         const headers: Record<string, string> = { 'content-type': 'text/html; charset=utf-8' }
         if (sendHeader)
           headers['x-pru-region'] = 'form'

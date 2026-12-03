@@ -53,7 +53,10 @@ export function withRegionVary(headers: Record<string, string>, hasRegions: bool
 
 const TITLE_INNER_RE = /<title\b[^>]*>([\s\S]*?)<\/title>/i
 
-/** Answers with the region's HTML and the page's title as it renders at this URL, in `x-pru-title` (percent-encoded), so the browser can retitle the tab without the head. */
+// The href of the page's `<link rel="icon">`, whichever order its attributes come in.
+const ICON_HREF_RE = /<link\b(?=[^>]*\brel="icon")[^>]*\bhref="([^"]*)"/i
+
+/** Answers with the region's HTML, the page's title as it renders at this URL in `x-pru-title` and its icon in `x-pru-icon` (the title percent-encoded, the icon's address with its bytes outside printable ASCII percent-encoded), so the browser can retitle the tab without the head, and the region's own attributes in `x-pru-attrs`. */
 export async function respondRegion(
   request: Request,
   mod: LoadedPageModule,
@@ -89,10 +92,14 @@ export async function respondRegion(
     })
   }
   const outHtml = request.method === 'HEAD' ? null : (transformHtml !== undefined ? await transformHtml(html) : html)
-  const title = TITLE_INNER_RE.exec((await resolveHead(rctx)).head)?.[1]
-  const headers: Record<string, string> = { ...htmlHeaders(rctx.hasIslands, false, true), 'vary': REGION_HEADER, [REGION_HEADER]: path.join('/') }
+  const head = (await resolveHead(rctx)).head
+  const title = TITLE_INNER_RE.exec(head)?.[1]
+  const icon = ICON_HREF_RE.exec(head)?.[1]
+  const headers: Record<string, string> = { ...htmlHeaders(rctx.hasIslands, false, true), 'vary': REGION_HEADER, [REGION_HEADER]: path.join('/'), 'x-pru-attrs': encodeURIComponent(rctx.regionAttrs) }
   if (title !== undefined)
     headers['x-pru-title'] = encodeURIComponent(title)
+  if (icon !== undefined)
+    headers['x-pru-icon'] = icon.replaceAll('&amp;', '&').replace(/[^\x21-\x7E]/g, encodeURIComponent)
   if (buildId !== undefined)
     headers['x-pru-build'] = buildId
   return new Response(outHtml, { status: 200, headers })

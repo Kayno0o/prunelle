@@ -27,21 +27,27 @@ export function Region(props: RegionProps): Html {
       throw new Error(`prunelle: two <Region name="${name}"> on one page: give each region its own name.`)
     ctx.regionNames.add(name)
     if (ctx.region !== undefined && !isInTarget(ctx)) {
-      if (ctx.region === name)
+      if (ctx.region === name) {
+        ctx.regionAttrs = ssrSpread(attributesOf(props))
         ctx.regionHtml = renderTarget(ctx, () => props.children)
+      }
       else if (ctx.regionAncestors.has(name))
         ssrChild(props.children)
       return raw('')
     }
   }
   const inner = ssrChild(props.children)
-  // Copied key by key: spreading `props` would read `children`, a lazy getter the other regions must never trigger.
+  return raw(`<${as} data-pru-region="${escAttr(name)}"${ssrSpread(attributesOf(props))}>${inner}</${as}>`)
+}
+
+// Copied key by key: spreading `props` would read `children`, a lazy getter the other regions must never trigger.
+function attributesOf(props: RegionProps): Record<string, unknown> {
   const attributes: Record<string, unknown> = {}
   for (const key of Object.keys(props)) {
     if (key !== 'name' && key !== 'as' && key !== 'children')
       attributes[key] = props[key]
   }
-  return raw(`<${as} data-pru-region="${escAttr(name)}"${ssrSpread(attributes)}>${inner}</${as}>`)
+  return attributes
 }
 
 function findPlaceholderRange(html: string, id: number): [number, number] | undefined {

@@ -2,105 +2,105 @@
   "bench-app": {
     "/about": 0,
     "/": 4354,
-    "/regions": 5336,
-    "/table": 8763
+    "/regions": 5532,
+    "/table": 8784
   },
   "bench-app (spa)": {
-    "/about": 6707,
-    "/": 9914,
-    "/regions": 10356,
-    "/table": 14270
+    "/about": 6766,
+    "/": 9970,
+    "/regions": 10540,
+    "/table": 14351
   },
   "bench-app (+analytics)": {
     "/about": 0,
     "/": 4354,
-    "/regions": 5336,
-    "/table": 8763
+    "/regions": 5532,
+    "/table": 8784
   },
   "bench-app (+content)": {
     "/about": 0,
     "/": 4354,
-    "/regions": 5336,
-    "/table": 8763
+    "/regions": 5532,
+    "/table": 8784
   },
   "bench-app (+db)": {
     "/about": 0,
     "/": 4354,
-    "/regions": 5336,
-    "/table": 8763
+    "/regions": 5532,
+    "/table": 8784
   },
   "bench-app (+files)": {
     "/about": 0,
     "/": 4354,
-    "/regions": 5336,
-    "/table": 8763
+    "/regions": 5532,
+    "/table": 8784
   },
   "bench-app (+i18n)": {
     "/about": 0,
     "/": 4354,
-    "/regions": 5336,
-    "/table": 8763
+    "/regions": 5532,
+    "/table": 8784
   },
   "bench-app (+jobs)": {
     "/about": 0,
     "/": 4354,
-    "/regions": 5336,
-    "/table": 8763
+    "/regions": 5532,
+    "/table": 8784
   },
   "bench-app (+mcp)": {
     "/about": 0,
     "/": 4354,
-    "/regions": 5336,
-    "/table": 8763
+    "/regions": 5532,
+    "/table": 8784
   },
   "bench-app (+openapi)": {
     "/about": 0,
     "/": 4354,
-    "/regions": 5336,
-    "/table": 8763
+    "/regions": 5532,
+    "/table": 8784
   },
   "bench-app (+otel)": {
     "/about": 0,
     "/": 4354,
-    "/regions": 5336,
-    "/table": 8763
+    "/regions": 5532,
+    "/table": 8784
   },
   "bench-app (+pwa)": {
     "/about": 169,
     "/": 4523,
-    "/regions": 5505,
-    "/table": 8932
+    "/regions": 5701,
+    "/table": 8953
   },
   "bench-app (+search)": {
     "/about": 0,
     "/": 4354,
-    "/regions": 5336,
-    "/table": 8763
+    "/regions": 5532,
+    "/table": 8784
   },
   "bench-app (+tailwind)": {
     "/about": 0,
     "/": 4354,
-    "/regions": 5336,
-    "/table": 8763
+    "/regions": 5532,
+    "/table": 8784
   },
   "bench-probes": {
-    "/animate": 8549,
-    "/list": 7495,
-    "/shared": 5262
+    "/animate": 8572,
+    "/list": 7517,
+    "/shared": 5271
   },
   "examples/noticeboard": {
-    "/": 18677,
-    "/login": 11503,
-    "/notices/:id": 11503
+    "/": 18702,
+    "/login": 11526,
+    "/notices/:id": 11526
   },
   "examples/showcase": {
-    "/account": 11246,
-    "/": 22586
+    "/account": 11280,
+    "/": 22623
   },
   "docs": {
     "/accessibilite": 1784,
     "/docs/*slug": 1784,
-    "/grammars": 15647,
+    "/grammars": 15674,
     "/": 1784,
     "/legal": 1784
   }

@@ -174,14 +174,14 @@ export function replaceKeeping(container: HTMLElement, content: DocumentFragment
   }
 }
 
-/** Copies attributes from `source` to `target`, removing attributes absent on `source`. */
-export function syncElementAttrs(target: Element, source: Element): void {
+/** Copies attributes from `source` to `target`, removing attributes absent on `source`; the `keep` attribute is left as it is. */
+export function syncElementAttrs(target: Element, source: Element, keep = ''): void {
   for (const attr of [...target.attributes]) {
-    if (!source.hasAttribute(attr.name))
+    if (!source.hasAttribute(attr.name) && attr.name !== keep)
       target.removeAttribute(attr.name)
   }
   for (const attr of source.attributes) {
-    if (target.getAttribute(attr.name) !== attr.value)
+    if (attr.name !== keep && target.getAttribute(attr.name) !== attr.value)
       target.setAttribute(attr.name, attr.value)
   }
 }

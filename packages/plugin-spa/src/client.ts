@@ -91,7 +91,7 @@ function isEligibleLink(link: HTMLAnchorElement): URL | undefined {
   return url
 }
 
-const SYNC_HEAD_SELECTOR = 'meta[name="description"],meta[name="robots"],meta[property^="og:"],meta[name^="twitter:"],link[rel="canonical"],link[rel="alternate"][hreflang],script[type="application/ld+json"]'
+const SYNC_HEAD_SELECTOR = 'meta[name="description"],meta[name="robots"],meta[property^="og:"],meta[name^="twitter:"],link[rel="canonical"],link[rel="alternate"][hreflang],link[rel="icon"],link[rel="apple-touch-icon"],link[rel="mask-icon"],script[type="application/ld+json"]'
 
 function resolveSuspenseTemplates(doc: Document): void {
   for (const tpl of doc.querySelectorAll<HTMLTemplateElement>('template[data-ks]')) {

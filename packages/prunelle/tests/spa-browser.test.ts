@@ -72,6 +72,23 @@ beforeAll(async () => {
       return <main><h1>R</h1><a id="next" href="/r?n=2" data-pru-target="pane">Next</a><Region name="pane"><p id="n">n={data.n}</p></Region></main>
     }
   `)
+  // Two pages whose tab icon and region class differ, to swap whole and to swap by region (#367, #368).
+  writeFileSync(join(dir, 'src/routes/ia.tsx'), `
+    import { Head } from 'prunelle'
+    export default function Ia() { return <main><Head><title>Ia</title><link rel="icon" href="/ia.svg" /><link rel="apple-touch-icon" href="/ia.png" /></Head><h1>Ia</h1><a id="to-ib" href="/ib">Ib</a></main> }
+  `)
+  writeFileSync(join(dir, 'src/routes/ib.tsx'), `
+    import { Head } from 'prunelle'
+    export default function Ib() { return <main><Head><title>Ib</title><link rel="icon" href="/ib.svg?v=1&w=2" /><link rel="apple-touch-icon" href="/ib.png" /></Head><h1>Ib</h1></main> }
+  `)
+  writeFileSync(join(dir, 'src/routes/ri.tsx'), `
+    import { Head, Region } from 'prunelle'
+    import type { RequestContext } from 'prunelle/server'
+    export function load(ctx: RequestContext) { return { n: ctx.url.searchParams.get('n') ?? '1' } }
+    export default function Ri({ data }: { data: { n: string } }) {
+      return <main><Head><title>Ri {data.n}</title><link rel="icon" href={'/ri' + data.n + '.svg?a=1&b=2'} /></Head><h1>Ri</h1><a id="next" href="/ri?n=2" data-pru-target="pane">Next</a><a id="plain" href="/ri?n=3" data-pru-target="pane">Plain</a><Region name="pane" class={data.n === '1' ? 'one' : data.n === '2' ? 'two' : undefined} data-mode={data.n}><p id="n">n={data.n}</p></Region></main>
+    }
+  `)
   writeFileSync(join(dir, 'src/routes/iframe-doc.tsx'), `
     export default function IframeDoc() { return <p id="inside">frame</p> }
   `)
@@ -197,6 +214,45 @@ describe('spa() swaps whole pages without losing scroll or style order (#3642)',
     expect(await page.evaluate('location.search')).toBe('?n=2')
     expect(await page.evaluate('window.__marker')).toBe(1)
     expect(page.errors).toEqual([])
+  }, 30_000)
+})
+
+describe('#367 the tab icon follows the page', () => {
+  const icons = `[...document.head.querySelectorAll('link[rel$=icon]')].map(l => l.getAttribute('rel') + ' ' + l.getAttribute('href'))`
+
+  it('puts the next page\'s icons on the tab after a navigation', async () => {
+    const page = await open('/ia')
+    expect(await page.evaluate(icons)).toEqual(['icon /ia.svg', 'apple-touch-icon /ia.png'])
+    await click(page, 'to-ib')
+    await page.waitFor(() => document.querySelector('h1')?.textContent === 'Ib')
+    expect(await page.evaluate(icons)).toEqual(['icon /ib.svg?v=1&w=2', 'apple-touch-icon /ib.png'])
+  }, 30_000)
+
+  it('puts the icon a region answer names on the tab, as the title is', async () => {
+    const page = await open('/ri')
+    expect(await page.evaluate('document.querySelector("link[rel=icon]").getAttribute("href")')).toBe('/ri1.svg?a=1&b=2')
+    await click(page, 'next')
+    await page.waitFor(() => document.getElementById('n')?.textContent === 'n=2')
+    expect(await page.evaluate('document.title')).toBe('Ri 2')
+    expect(await page.evaluate('document.querySelector("link[rel=icon]").getAttribute("href")')).toBe('/ri2.svg?a=1&b=2')
+    expect(await page.evaluate('window.__marker')).toBe(1)
+  }, 30_000)
+})
+
+describe('#368 a region swap brings the region\'s own attributes', () => {
+  it('follows the new page\'s class and data attributes, drops the ones it lacks, keeps the region\'s identity', async () => {
+    const page = await open('/ri')
+    const region = 'document.querySelector("[data-pru-region=pane]")'
+    expect(await page.evaluate(`${region}.className`)).toBe('one')
+    await click(page, 'next')
+    await page.waitFor(() => document.getElementById('n')?.textContent === 'n=2')
+    expect(await page.evaluate(`${region}.className`)).toBe('two')
+    expect(await page.evaluate(`${region}.getAttribute('data-mode')`)).toBe('2')
+    await click(page, 'plain')
+    await page.waitFor(() => document.getElementById('n')?.textContent === 'n=3')
+    expect(await page.evaluate(`${region}.hasAttribute('class')`)).toBe(false)
+    expect(await page.evaluate(`${region}.getAttribute('data-pru-region')`)).toBe('pane')
+    expect(await page.evaluate(`${region}.hasAttribute('aria-busy')`)).toBe(false)
   }, 30_000)
 })
 

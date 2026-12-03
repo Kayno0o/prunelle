@@ -10,7 +10,7 @@
 import type { PrefetchEntry } from './prefetch'
 import type { EntryScroll } from './swap'
 import { countView, fetchKeyOf, getCachedHtml, getDocId, HTML_ACCEPT, inflightPrefetch, isSameDocRegionState, listenIntent, prefetch, prefetchCache } from './prefetch'
-import { announce, entryScroll, persistedIn, readScrolls, replaceKeeping, restoreScroll, saveScroll, swapInTransition, trackScroll, trustedHtml, writeScrolls } from './swap'
+import { announce, entryScroll, persistedIn, readScrolls, replaceKeeping, restoreScroll, saveScroll, swapInTransition, syncElementAttrs, trackScroll, trustedHtml, writeScrolls } from './swap'
 
 const BUSY_DELAY = 150
 const LIVE_DEBOUNCE = 200
@@ -111,7 +111,7 @@ async function load(swap: Swap, region: string, signal: AbortSignal): Promise<Pr
   }
   if (isValidationHtml && !res.redirected)
     swap.history = 'none'
-  return { html: await res.text(), url: res.url || fetchKeyOf(url), ts: Date.now(), region: res.headers.get('x-pru-region'), title: res.headers.get('x-pru-title'), build: res.headers.get('x-pru-build') }
+  return { html: await res.text(), url: res.url || fetchKeyOf(url), ts: Date.now(), region: res.headers.get('x-pru-region'), title: res.headers.get('x-pru-title'), icon: res.headers.get('x-pru-icon'), attrs: res.headers.get('x-pru-attrs'), build: res.headers.get('x-pru-build') }
 }
 
 // A page and an answer that both name their build and name different ones: the tab was opened before a deploy.
@@ -121,7 +121,9 @@ function fromOtherBuild(answer: string | null | undefined): boolean {
 }
 
 // The region's inner HTML and the page title: the answer itself when the server sent the region alone, else the region cut out of a full page (a prerendered page, a proxy that dropped the header).
-function contentOf(entry: PrefetchEntry, path: string): { content: DocumentFragment, title: string | undefined, build: string | null | undefined } | undefined {
+interface Found { content: DocumentFragment, title: string | undefined, icon: string | undefined, attrs: Element | undefined, build: string | null | undefined }
+
+function contentOf(entry: PrefetchEntry, path: string): Found | undefined {
   const template = document.createElement('template')
   const leaf = path.split('/').at(-1)!
   if (entry.region === path || entry.region === leaf) {
@@ -129,14 +131,18 @@ function contentOf(entry: PrefetchEntry, path: string): { content: DocumentFragm
     // The title is HTML text, percent-encoded in the header: a textarea unescapes it.
     const unescape = document.createElement('textarea')
     unescape.innerHTML = trustedHtml(entry.title === null ? '' : decodeURIComponent(entry.title))
-    return { content: template.content, title: entry.title === null ? undefined : unescape.value, build: entry.build }
+    // The region's own attributes, as its tag renders them: parsed as a tag of their own. An answer without the header (a proxy, an older server) leaves them as they are.
+    const tag = document.createElement('template')
+    if (entry.attrs != null)
+      tag.innerHTML = trustedHtml(`<i${decodeURIComponent(entry.attrs)}>`)
+    return { content: template.content, title: entry.title === null ? undefined : unescape.value, icon: entry.icon ?? undefined, attrs: tag.content.firstElementChild ?? undefined, build: entry.build }
   }
   const page = new DOMParser().parseFromString(trustedHtml(entry.html), 'text/html')
   const found = page.querySelector(`[data-pru-region="${leaf.replace(/["\\]/g, '\\$&')}"]`)
   if (found === null)
     return undefined
   template.innerHTML = trustedHtml(found.innerHTML)
-  return { content: template.content, title: page.title === '' ? undefined : page.title, build: page.querySelector(BUILD)?.getAttribute('data-pru-build') }
+  return { content: template.content, title: page.title === '' ? undefined : page.title, icon: page.querySelector('link[rel=icon]')?.getAttribute('href') ?? undefined, attrs: found, build: page.querySelector(BUILD)?.getAttribute('data-pru-build') }
 }
 
 function record(url: URL, name: string, mode: 'push' | 'replace' | 'burst'): void {
@@ -221,8 +227,8 @@ function elementOfHash(hash: string): HTMLElement | null {
   return id === '' ? null : document.getElementById(id)
 }
 
-async function apply(region: HTMLElement, found: { content: DocumentFragment, title: string | undefined }, swap: Swap, finalUrl: URL): Promise<void> {
-  const { content, title } = found
+async function apply(region: HTMLElement, found: Found, swap: Swap, finalUrl: URL): Promise<void> {
+  const { content, title, icon, attrs } = found
   // A typing burst and an append stay put: a transition freezes the page, and the field being typed in with it.
   const animate = !swap.append && swap.history !== 'burst' && swap.fresh !== true
   await swapInTransition(() => {
@@ -246,6 +252,9 @@ async function apply(region: HTMLElement, found: { content: DocumentFragment, ti
       for (const inner of region.querySelectorAll('[data-pru-region]'))
         controllers.get(inner.getAttribute('data-pru-region')!)?.abort()
       replaceKeeping(region, content)
+      // The region's own attributes follow the new page, its name apart.
+      if (attrs !== undefined)
+        syncElementAttrs(region, attrs, 'data-pru-region')
       writeScrolls(kept)
       if (swap.history !== 'none' && !region.hasAttribute('data-pru-keep-scroll'))
         region.scrollTop = 0
@@ -253,6 +262,8 @@ async function apply(region: HTMLElement, found: { content: DocumentFragment, ti
     ensureIslandRuntime(region)
     if (title !== undefined)
       document.title = title
+    if (icon !== undefined)
+      document.querySelector('link[rel=icon]')?.setAttribute('href', icon)
     syncParams()
     syncCurrent()
     if (swap.restore !== undefined)

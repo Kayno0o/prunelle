@@ -59,6 +59,8 @@ export interface RenderContext {
   region: string | undefined
   /** The requested region's HTML, once the page rendered it. */
   regionHtml: string | undefined
+  /** The requested region's own attributes as its tag renders them (` class="a"`), sent so a swap keeps the element as the new page has it. */
+  regionAttrs: string
   regionNames: Set<string>
   /** The regions around the requested one: rendered through, their own HTML dropped. */
   regionAncestors: ReadonlySet<string>
@@ -249,6 +251,7 @@ export function createRenderContext(
     htmlAttrs: {},
     region,
     regionHtml: undefined,
+    regionAttrs: '',
     regionNames: new Set(),
     regionAncestors: ancestors,
     inTarget: false,

@@ -8,6 +8,9 @@ export interface PrefetchEntry {
   region: string | null
   /** The percent-encoded `x-pru-title` of a region answer: the title the page has at this URL. */
   title: string | null
+  /** The `x-pru-icon` (a URL) and the percent-encoded `x-pru-attrs` of a region answer: the page's tab icon, and the region element's own attributes. */
+  icon?: string | null | undefined
+  attrs?: string | null | undefined
   /** The `x-pru-build` of a region answer: the build whose scripts and stylesheets its markup expects. */
   build?: string | null | undefined
   /** Response Content-Security-Policy header, used by `spa()` to detect blocked destination `<style>` tags. */
@@ -105,7 +108,7 @@ export async function prefetch(url: string, region?: string): Promise<void> {
         void res.body?.cancel()
         return undefined
       }
-      const entry: PrefetchEntry = { html: await res.text(), url: res.url || clean.href, ts: Date.now(), region: res.headers.get('x-pru-region'), title: res.headers.get('x-pru-title'), build: res.headers.get('x-pru-build'), csp: res.headers.get('content-security-policy'), view: res.headers.get('x-pru-view') }
+      const entry: PrefetchEntry = { html: await res.text(), url: res.url || clean.href, ts: Date.now(), region: res.headers.get('x-pru-region'), title: res.headers.get('x-pru-title'), icon: res.headers.get('x-pru-icon'), attrs: res.headers.get('x-pru-attrs'), build: res.headers.get('x-pru-build'), csp: res.headers.get('content-security-policy'), view: res.headers.get('x-pru-view') }
       putCachedHtml(key, entry)
       return entry
     }
