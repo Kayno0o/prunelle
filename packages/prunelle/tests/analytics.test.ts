@@ -26,6 +26,7 @@ import {
   coarseUserAgent,
   computeVisitorId,
   custom,
+  isBotUserAgent,
   matomo,
   plausible,
   umami,
@@ -1438,6 +1439,63 @@ describe('#256 browser prerender activation beacon and Vary: Purpose', () => {
       const script = extractInlineBeaconScript(html)
       expect(script).toBeDefined()
       expect(pre.headers.get('content-security-policy')).toContain(hash(script!))
+    }
+    finally {
+      await app.app.dispose?.()
+    }
+  })
+})
+
+describe('#407 #408 crawlers are not visitors and a 304 revalidation is a view', () => {
+  const FIREFOX = 'Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0'
+
+  test('isBotUserAgent knows crawlers by the name before bot, monitors and http libraries', () => {
+    const bots = [
+      'Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)',
+      'Googlebot-Image/1.0',
+      'Mozilla/5.0 (Linux; Android 6.0.1; Nexus 5X) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36 (compatible; Googlebot/2.1)',
+      'Mozilla/5.0 (compatible; Amazonbot/0.1; +https://developer.amazon.com/support/amazonbot)',
+      'Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)',
+      'Mozilla/5.0 (compatible; SeznamBot/4.0)',
+      'Mozilla/5.0 (compatible; PerplexityBot/1.0; +https://perplexity.ai/perplexitybot)',
+      'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; ChatGPT-User/1.0; +https://openai.com/bot',
+      'Mozilla/5.0 (compatible; UptimeRobot/2.0; http://www.uptimerobot.com/)',
+      'Mozilla/5.0 (compatible; Google-InspectionTool/1.0)',
+      'Mozilla/5.0 (compatible; AhrefsBot/7.0)',
+      'Mozilla/5.0 (compatible; SemrushBot/7~bl)',
+      'Mozilla/5.0 (compatible; YandexBot/3.0)',
+      'okhttp/4.9.0',
+      'Java/11.0.2',
+      'Apache-HttpClient/4.5.13 (Java/11.0.2)',
+      'python-urllib3/1.26.5',
+      'Scrapy/2.5.1 (+https://scrapy.org)',
+    ]
+    for (const ua of bots)
+      expect(isBotUserAgent(ua), ua).toBe(true)
+    const people = [
+      'Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0',
+      'Mozilla/5.0 (Linux; Android 11; CUBOT P40) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36',
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1',
+    ]
+    for (const ua of people)
+      expect(isBotUserAgent(ua), ua).toBe(false)
+  })
+
+  test('counts a page answered 304 to If-None-Match, but not a bot or a file', async () => {
+    const dir = makeBasicApp('prunelle-analytics-304-')
+    const seen: string[] = []
+    const plugin = analytics({ provider: custom({ requiresConsent: false, sendPageview: (pv) => { seen.push(pv.path) } }), secret: 's' })
+    const app = await testApp({ root: dir, plugins: [plugin] })
+    try {
+      const first = await app.get('/about', { 'user-agent': FIREFOX })
+      expect(first.status).toBe(200)
+      const etag = first.headers.get('etag')!
+      expect(etag).toBeTruthy()
+      const again = await app.get('/about', { 'user-agent': FIREFOX, 'if-none-match': etag })
+      expect(again.status).toBe(304)
+      expect(seen).toEqual(['/about', '/about'])
+      await app.get('/about', { 'user-agent': 'Mozilla/5.0 (compatible; bingbot/2.0)', 'if-none-match': etag })
+      expect(seen).toHaveLength(2)
     }
     finally {
       await app.app.dispose?.()

@@ -15,7 +15,8 @@ export interface VisitorIdInput {
   hostname: string
 }
 
-const BOT_UA_RE = /\b(?:bot|crawl(?:er|ing)?|spider|slurp|bingpreview|facebookexternalhit|linkedinbot|twitterbot|whatsapp|telegrambot|discordbot|applebot|duckduckbot|yandex|baiduspider|semrush|ahrefs|mj12bot|dotbot|petalbot|bytespider|gptbot|claudebot|anthropic-ai|googleother|lighthouse|pagespeed|headlesschrome|phantomjs|uptime|pingdom|datadog|statuscake|check_http)\b|^(?:curl|wget|python-requests|go-http-client|axios|node-fetch|undici|libwww-perl|httpie)\//i
+// A name ending in `bot` is a crawler whatever comes before it (bingbot, Googlebot-Image, SeznamBot), but Cubot is a phone. The other names are matched anywhere, the HTTP libraries at the start of the User-Agent.
+const BOT_UA_RE = /(?<!cu)bot\b|crawl|spider|slurp|bingpreview|facebookexternalhit|whatsapp|yandex|semrush|ahrefs|anthropic-ai|googleother|google-inspectiontool|chatgpt-user|oai-searchbot|perplexity-user|lighthouse|pagespeed|headlesschrome|phantomjs|uptime|pingdom|datadog|statuscake|check_http|^(?:curl|wget|libcurl|python-requests|python-urllib3?|python-httpx|aiohttp|go-http-client|okhttp|java|apache-httpclient|scrapy|guzzlehttp|axios|node-fetch|undici|libwww-perl|httpie)\b/i
 
 /** Formats `date` as a UTC `YYYY-MM-DD` string for daily visitor-hash rotation. */
 export function formatUtcDate(date: Date = new Date()): string {
@@ -158,9 +159,15 @@ export function isPathExcluded(
   return false
 }
 
-export function isHtmlSuccessResponse(res: Response): boolean {
-  if (res.status < 200 || res.status >= 300)
-    return false
+const FILE_EXTENSION_RE = /\.[^/.]+$/
+
+/**
+ * Whether `res` is a page view: HTML answered 2xx, or a 304 revalidation of a page. A 304 of a prerendered page carries no content type,
+ * so it counts when it names no other type and the path is no file.
+ */
+export function isHtmlSuccessResponse(res: Response, pathname: string): boolean {
   const ct = res.headers.get('content-type')?.toLowerCase() ?? ''
-  return ct.includes('text/html')
+  if (res.status === 304)
+    return ct === '' ? !FILE_EXTENSION_RE.test(pathname) : ct.includes('text/html')
+  return res.status >= 200 && res.status < 300 && ct.includes('text/html')
 }

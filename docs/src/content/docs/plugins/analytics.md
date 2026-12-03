@@ -66,7 +66,7 @@ custom({
 `analytics()` registers a server middleware with `scope: 'all'`, so both dynamic routes and prerendered pages are counted without adding any client bundle or hydration runtime. It automatically skips:
 
 - non-`GET` requests (`POST`, `HEAD`, etc.)
-- non-2xx responses and non-HTML responses (`application/json`, feeds, files)
+- non-2xx responses and non-HTML responses (`application/json`, feeds, files); a `304` answer to a page's `If-None-Match` is a view, since a reload or a repeat visit of a cached page is one
 - static assets under `/_pru/` and the analytics endpoints themselves
 - `/auth` and `/auth/*` routes so verification, magic-link, or OAuth tokens are never sent to providers
 - speculative browser prefetches and `@prunellejs/spa` prefetches (`Sec-Purpose: prefetch`, `Purpose: prefetch`, `X-Moz: prefetch`), which are counted when the visitor opens the page, see below
