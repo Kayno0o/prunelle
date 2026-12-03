@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { createDevHostCheck } from '../src/dev/host-check'
 import { handleOpenEditorRequest } from '../src/dev/open-editor'
 import { devServer } from '../src/dev/index'
+import { injectReloadStream } from '../src/dev/reload'
 import { devSupervisor } from '../src/dev/supervisor'
 import { createServerFromEmbedded, devFromEnv } from '../src/server/index'
 
@@ -20,6 +21,24 @@ afterEach(() => {
     else
       process.env[key] = value
   }
+})
+
+describe('#415 the dev reload injector never splits an emoji at its hold-back', () => {
+  it('keeps every character whole whatever the chunk size', async () => {
+    const html = `<html><body><p>${'\u{1F600}'.repeat(12)}yyyy${'\u{1F4A9}'.repeat(7)}</p></body></html>`
+    for (const size of [1, 2, 3, 5, 7, 11]) {
+      const bytes = new TextEncoder().encode(html)
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (let at = 0; at < bytes.length; at += size)
+            controller.enqueue(bytes.slice(at, at + size))
+          controller.close()
+        },
+      })
+      const out = await new Response(injectReloadStream(body, '<script>r()</script>')).text()
+      expect(out).toBe(html.replace('</body>', '<script>r()</script></body>'))
+    }
+  })
 })
 
 describe('PRUNELLE_DEV', () => {
@@ -98,6 +117,14 @@ describe('the dev server Host check', () => {
     for (const bad of ['evil.example@localhost', 'user:pass@127.0.0.1:3000', 'localhost/evil', 'localhost?a=1', 'localhost#x', 'localhost\\evil', 'local host', 'localhost\tevil']) {
       expect(createDevHostCheck(undefined, [])(request(bad))?.status).toBe(421)
     }
+  })
+
+  it('#415 takes a host with a trailing dot for the same host', () => {
+    const request = (host: string) => new Request('http://localhost/', { headers: { host } })
+    const check = createDevHostCheck(undefined, ['https://app.example.com'])
+    for (const host of ['localhost.', 'localhost.:3000', 'app.example.com.', 'app.example.com'])
+      expect(check(request(host))).toBeUndefined()
+    expect(check(request('evil.example.'))?.status).toBe(421)
   })
 
   it('applies the same check in the supervisor prunelle dev runs', async () => {

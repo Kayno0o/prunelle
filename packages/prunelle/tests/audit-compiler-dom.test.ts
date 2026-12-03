@@ -1765,3 +1765,14 @@ describe('destructured loop rows and component props in an island', () => {
     })
   })
 })
+
+test('#415 a bigint child is text in the browser as it is on the server', async () => {
+  expect(ssrRt.ssrChild(10n)).toBe('10')
+  await withDom(() => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    domExtras.insert(host, () => 10n)
+    expect(host.textContent).toBe('10')
+    host.remove()
+  })
+})

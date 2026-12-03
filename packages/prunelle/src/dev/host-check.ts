@@ -24,7 +24,8 @@ export function createDevHostCheck(hostname: string | undefined, origins: readon
   }
   return (request) => {
     const host = request.headers.get('host') ?? ''
-    const name = hostnameOf(host)
+    // `localhost.` names the same host as `localhost`.
+    const name = hostnameOf(host)?.replace(/\.$/, '')
     if (name !== undefined && (LOOPBACK_NAMES.has(name) || name.endsWith('.localhost') || name.startsWith('[') || IPV4_RE.test(name) || names.has(name)))
       return undefined
     return new Response(`prunelle dev: refused Host "${name ?? host}": a dev server answers only localhost, an IP address, its --host and the hosts of site and trustedOrigins in prunelle.config.ts, so that a page on another domain cannot reach it by DNS rebinding. Add the origin you open it under to trustedOrigins.\n`, { status: 421, headers: { 'content-type': 'text/plain; charset=utf-8' } })

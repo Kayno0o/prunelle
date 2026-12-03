@@ -19,6 +19,14 @@ export function markFields(form: HTMLFormElement, errors: Record<string, string>
     field.setAttribute('data-pru-err', before)
     field.setAttribute('aria-invalid', 'true')
     if (shown)
-      field.setAttribute('aria-describedby', `${before} ${shown.id ||= `pru-err-${field.name}`}`.trim())
+      field.setAttribute('aria-describedby', `${before} ${shown.id ||= freeId(form, field.name)}`.trim())
   }
+}
+
+// An id no element of the document holds yet, so two forms with a same-named field do not share one.
+function freeId(form: HTMLFormElement, name: string): string {
+  const base = `pru-err-${name.replace(/\s+/g, '-')}`
+  let id = base
+  for (let n = 1; form.ownerDocument.getElementById(id); n++) id = `${base}-${n}`
+  return id
 }

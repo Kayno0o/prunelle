@@ -11,7 +11,7 @@ import * as domExtras from '../src/dom/extras'
 import * as domCore from '../src/dom/index'
 import * as domLoop from '../src/dom/loop'
 import { createOwner, effect, runWithOwner, signal } from '../src/reactivity/index'
-import { createRenderContext, runWithRenderContext } from '../src/ssr/context'
+import { Catch as ssrCatch, createRenderContext, runWithRenderContext } from '../src/ssr/context'
 import * as ssrRt from '../src/ssr/index'
 import { testApp } from '../src/test/index'
 
@@ -66,6 +66,14 @@ describe('#3664 <Catch> on the server', () => {
     `, false)
     expect(html).toBe('<main><p>failed</p></main>')
     expect(caught.map(e => (e as Error).message)).toEqual(['db down'])
+  })
+
+  test('#415 an async child whose resolved value cannot render renders the fallback', async () => {
+    const caught: unknown[] = []
+    const rctx = createRenderContext(undefined, undefined, undefined, error => caught.push(error))
+    const out = await runWithRenderContext(rctx, async () => await ssrCatch({ fallback: 'FALLBACK', children: Promise.resolve({ not: 'renderable' }) }))
+    expect(out.__html).toBe('FALLBACK')
+    expect(caught).toHaveLength(1)
   })
 })
 

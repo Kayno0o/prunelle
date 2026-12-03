@@ -55,7 +55,10 @@ export function injectReloadStream(body: ReadableStream<Uint8Array>, reloadScrip
         return
       }
       if (text.length > KEEP) {
-        const split = text.length - KEEP
+        let split = text.length - KEEP
+        // A cut between the halves of an emoji would encode each half as U+FFFD.
+        if (text.charCodeAt(split) >= 0xDC00 && text.charCodeAt(split) <= 0xDFFF)
+          split--
         controller.enqueue(encoder.encode(text.slice(0, split)))
         tail = text.slice(split)
       }

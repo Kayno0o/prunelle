@@ -790,6 +790,30 @@ describe('a field error is tied to its field (#337)', () => {
       await GlobalRegistrator.unregister()
     }
   })
+
+  it('#415 gives each form its own error id when two forms share a field name, spaces included', async () => {
+    GlobalRegistrator.register()
+    try {
+      const save = Object.assign(async () => ({ ok: false, status: 422, error: 'Validation failed', fieldErrors: { 'e mail': 'Invalid email' } }) as ActionResult<string>, { url: '/_pru/action/save-1', toString: () => '/_pru/action/save-1' })
+      const forms = [1, 2].map(() => {
+        const el = document.createElement('form')
+        el.innerHTML = '<input name="e mail"><p>Invalid email</p>'
+        document.body.appendChild(el)
+        return el
+      })
+      for (const el of forms) {
+        const form = useAction(save)
+        await form.onSubmit({ preventDefault() {}, currentTarget: el, submitter: null } as unknown as SubmitEvent & { currentTarget: HTMLFormElement })
+      }
+      const ids = forms.map(el => el.querySelector('p')!.id)
+      expect(new Set(ids).size).toBe(2)
+      forms.forEach((el, i) => expect(el.querySelector('input')!.getAttribute('aria-describedby')).toBe(ids[i]!))
+      expect(ids.every(id => !/\s/.test(id))).toBe(true)
+    }
+    finally {
+      await GlobalRegistrator.unregister()
+    }
+  })
 })
 
 describe('an upload answers as fetch would (#347)', () => {

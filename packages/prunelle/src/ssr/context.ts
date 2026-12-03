@@ -364,7 +364,7 @@ export function Catch(props: CatchProps): Html | Promise<Html> {
   try {
     const children = props.children as PrunelleChild | Promise<PrunelleChild>
     if (children instanceof Promise)
-      return children.then(resolved => raw(ssrChild(resolved)), fail)
+      return children.then(resolved => raw(ssrChild(resolved))).catch(fail)
     return raw(ssrChild(children))
   }
   catch (error) {

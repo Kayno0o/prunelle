@@ -326,7 +326,7 @@ export function insert(parent: Node, value: () => unknown, marker: Node | null =
       return
     }
 
-    if (typeof next === 'string' || typeof next === 'number') {
+    if (typeof next === 'string' || typeof next === 'number' || typeof next === 'bigint') {
       const str = String(next)
       if (current !== null) {
         clearRendered(current)
