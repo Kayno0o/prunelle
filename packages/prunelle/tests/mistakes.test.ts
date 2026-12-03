@@ -583,3 +583,20 @@ describe('#364 each refusal of an Astro or Next habit links the guide for that f
     expect(routeProblem('export async function loader() { return {} }')).not.toContain('see https://')
   })
 })
+
+describe('#416 a static component that spreads its props warns only about a handler that reaches the spread', () => {
+  const warned = (source: string): string[] => analyzeModule('Page.tsx', source).warnings.map(w => w.message)
+  const page = (alert: string): string => `${alert}\nexport default function Page() { return <Alert onDismiss={() => {}}>x</Alert> }`
+
+  test('a handler the parameter pattern takes out of the rest is not warned about', () => {
+    expect(warned(page('function Alert({ onDismiss, ...rest }) { return <div {...rest}>x</div> }'))).toEqual([])
+    expect(warned(page('function Alert({ onDismiss: dismiss, ...rest }) { return <div {...rest}>{String(dismiss)}</div> }'))).toEqual([])
+  })
+
+  test('a handler that stays in the rest, or comes through props, still warns', () => {
+    expect(warned(page('function Alert({ title, ...rest }) { return <div {...rest}>{title}</div> }'))).toHaveLength(1)
+    expect(warned(page('function Alert(props) { return <div {...props}>x</div> }'))).toHaveLength(1)
+    expect(warned(page('function Inner({ onDismiss, ...rest }) { return <div {...rest}>x</div> }\nfunction Alert({ title, ...rest }) { return <Inner {...rest}>{title}</Inner> }'))).toEqual([])
+    expect(warned(page('function Inner(props) { return <div {...props}>x</div> }\nfunction Alert({ title, ...rest }) { return <Inner {...rest}>{title}</Inner> }'))).toHaveLength(1)
+  })
+})

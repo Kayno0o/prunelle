@@ -348,7 +348,7 @@ function emitLoopSlot(env: SsrEnv, slot: LoopSlot, emit: Sink): void {
 
     const target = compileSubExpression(match.target)
     pushStmt(
-      `const ${arrVar} = ${target}; if (${arrVar}) for (let ${idxVar} = 0; ${idxVar} < ${arrVar}.length; ${idxVar}++) { const ${itemParam} = ${arrVar}[${idxVar}]; ${innerStmts.join(' ')} }`,
+      `let ${arrVar} = ${target}; if (${arrVar} && !Array.isArray(${arrVar})) ${arrVar} = Array.from(${arrVar}); if (${arrVar}) for (let ${idxVar} = 0; ${idxVar} < ${arrVar}.length; ${idxVar}++) { const ${itemParam} = ${arrVar}[${idxVar}]; ${innerStmts.join(' ')} }`,
     )
   }
   else if (match.isJsxBody) {

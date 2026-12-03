@@ -28,8 +28,19 @@ function takeHelpers(used: Set<string>, names: readonly string[]): string[] {
   return names.filter(name => used.delete(name))
 }
 
+/** The local name a runtime helper is imported under: `__esc`, with underscores added when the app's own source already uses that name. */
+export function runtimeAlias(code: string): (name: string) => string {
+  const mentioned = new Set(code.match(/__[\w$]+/g))
+  return (name) => {
+    let alias = `__${name}`
+    while (mentioned.has(alias))
+      alias += '_'
+    return alias
+  }
+}
+
 /** The import lines, hoisted templates and delegation call a compiled module starts with. Marks the helpers it needs in `used`. */
-export function moduleHeader(used: Set<string>, templates: readonly { name: string, html: string, isSvg?: boolean }[], delegatedEvents: ReadonlySet<string>): string {
+export function moduleHeader(used: Set<string>, templates: readonly { name: string, html: string, isSvg?: boolean }[], delegatedEvents: ReadonlySet<string>, alias: (name: string) => string = name => `__${name}`): string {
   let header = ''
   if (templates.length > 0)
     used.add('template')
@@ -43,18 +54,18 @@ export function moduleHeader(used: Set<string>, templates: readonly { name: stri
     const usedExtras = takeHelpers(used, EXTRA_HELPERS)
     for (const [names, module] of [[[...used].sort(), 'dom'], [usedAttrs, 'dom-attrs'], [usedClaims, 'dom-claim'], [usedExtras, 'dom-extras']] as const) {
       if (names.length > 0)
-        header += `import { ${names.map(name => `${name} as __${name}`).join(', ')} } from 'prunelle/internal/${module}';\n`
+        header += `import { ${names.map(name => `${name} as ${alias(name)}`).join(', ')} } from 'prunelle/internal/${module}';\n`
     }
     // Bun groups modules by the islands reaching them: an island binding attributes or claims reaches the extras too, so the extras other islands use share that chunk instead of costing the page a request of their own (#3683).
     if (usedExtras.length === 0 && usedAttrs.length + usedClaims.length > 0)
       header += `import 'prunelle/internal/dom-extras';\n`
     if (hasLoop)
-      header += `import { loop as __loop } from 'prunelle/internal/dom-loop';\n`
+      header += `import { loop as ${alias('loop')} } from 'prunelle/internal/dom-loop';\n`
   }
   for (const t of templates)
-    header += `const ${t.name} = /* @__PURE__ */ __template(${JSON.stringify(t.html)}${t.isSvg ? ', true' : ''});\n`
+    header += `const ${t.name} = /* @__PURE__ */ ${alias('template')}(${JSON.stringify(t.html)}${t.isSvg ? ', true' : ''});\n`
   if (delegatedEvents.size > 0)
-    header += `__delegate(${JSON.stringify([...delegatedEvents].sort())});\n`
+    header += `${alias('delegate')}(${JSON.stringify([...delegatedEvents].sort())});\n`
   return header
 }
 

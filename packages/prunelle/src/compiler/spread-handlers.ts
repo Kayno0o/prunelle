@@ -142,11 +142,13 @@ function unwrapComponentFn(node: Node): OxcFunction | Extract<Node, { type: 'Arr
   return undefined
 }
 
-function collectPropVars(fn: OxcFunction | Extract<Node, { type: 'ArrowFunctionExpression' }>): Set<string> {
+// The props variables of a component, and the names its parameter pattern takes out of its rest (`{ onDismiss, ...rest }` leaves `onDismiss` out of `rest`).
+function collectPropVars(fn: OxcFunction | Extract<Node, { type: 'ArrowFunctionExpression' }>): { vars: Set<string>, excluded: Set<string> } {
   const vars = new Set<string>()
+  const excluded = new Set<string>()
   const p0 = fn.params[0]
   if (p0 === undefined)
-    return vars
+    return { vars, excluded }
   const pat = p0.type === 'AssignmentPattern' ? p0.left : p0
   if (pat.type === 'Identifier') {
     vars.add(pat.name)
@@ -155,10 +157,15 @@ function collectPropVars(fn: OxcFunction | Extract<Node, { type: 'ArrowFunctionE
     for (const prop of pat.properties) {
       if (prop.type === 'RestElement' && prop.argument.type === 'Identifier')
         vars.add(prop.argument.name)
+      else if (prop.type === 'Property' && !prop.computed) {
+        const key = propKeyName(prop.key)
+        if (key !== undefined)
+          excluded.add(key)
+      }
     }
   }
   if (vars.size === 0 || fn.body === null)
-    return vars
+    return { vars, excluded }
   walk(fn.body, (node) => {
     if (node.type !== 'VariableDeclarator' || node.init === null)
       return
@@ -177,7 +184,7 @@ function collectPropVars(fn: OxcFunction | Extract<Node, { type: 'ArrowFunctionE
       }
     }
   })
-  return vars
+  return { vars, excluded }
 }
 
 function exprCarriesPropVar(expr: Node, propVars: ReadonlySet<string>): boolean {
@@ -195,8 +202,10 @@ function exprCarriesPropVar(expr: Node, propVars: ReadonlySet<string>): boolean 
   return false
 }
 
-function findStaticPropSpreaders(units: readonly BindingUnit[], inIsland: (offset: number) => boolean): Set<string> {
-  const direct = new Set<string>()
+// The static components that put their props on a DOM element, each with the props its parameter pattern keeps out of the spread.
+function findStaticPropSpreaders(units: readonly BindingUnit[], inIsland: (offset: number) => boolean): Map<string, ReadonlySet<string>> {
+  const direct = new Map<string, ReadonlySet<string>>()
+  const own = new Map<string, ReadonlySet<string>>()
   const forwardsTo = new Map<string, Set<string>>()
   const staticNames = new Set<string>()
 
@@ -207,9 +216,10 @@ function findStaticPropSpreaders(units: readonly BindingUnit[], inIsland: (offse
     if (fn === undefined || fn.body === null)
       continue
     staticNames.add(unit.name)
-    const propVars = collectPropVars(fn)
+    const { vars: propVars, excluded } = collectPropVars(fn)
     if (propVars.size === 0)
       continue
+    own.set(unit.name, excluded)
     walk(fn.body, (node) => {
       if (node.type !== 'JSXOpeningElement')
         return
@@ -220,7 +230,7 @@ function findStaticPropSpreaders(units: readonly BindingUnit[], inIsland: (offse
       if (!spreadsProps)
         return
       if (!isComponentTag(tag)) {
-        direct.add(unit.name)
+        direct.set(unit.name, excluded)
       }
       else if (!tag.includes('.')) {
         const set = forwardsTo.get(unit.name) ?? new Set<string>()
@@ -236,8 +246,9 @@ function findStaticPropSpreaders(units: readonly BindingUnit[], inIsland: (offse
       if (direct.has(name) || !staticNames.has(name))
         continue
       for (const target of targets) {
-        if (direct.has(target)) {
-          direct.add(name)
+        const through = direct.get(target)
+        if (through !== undefined) {
+          direct.set(name, new Set([...own.get(name) ?? [], ...through]))
           changed = true
           break
         }
@@ -268,12 +279,13 @@ export function checkStaticSpreadHandlers(
       if (node.type !== 'JSXOpeningElement')
         return
       const tag = jsxTagName(node.name)
-      if (!spreaders.has(tag))
+      const excluded = spreaders.get(tag)
+      if (excluded === undefined)
         return
       for (const attr of node.attributes) {
         if (attr.type === 'JSXAttribute' && attr.name.type === 'JSXIdentifier') {
           const name = attr.name.name
-          if (isInteractiveKey(name) && !isOmittedHandlerValue(attr.value)) {
+          if (isInteractiveKey(name) && !excluded.has(name) && !isOmittedHandlerValue(attr.value)) {
             warnings.push({
               start: attr.start,
               message: `prunelle compiler: "${name}" passed to <${tag}> in ${filename} will not bind because <${tag}> is static and its caller is not an island: move the handler inside <${tag}>, or render <${tag}> from an island.`,
@@ -282,7 +294,7 @@ export function checkStaticSpreadHandlers(
         }
         else if (attr.type === 'JSXSpreadAttribute') {
           const found = findSpreadInteractiveAttr(attr.argument, inits)
-          if (found !== undefined) {
+          if (found !== undefined && !excluded.has(found)) {
             warnings.push({
               start: attr.start,
               message: `prunelle compiler: "${found}" spread into <${tag}> in ${filename} will not bind because <${tag}> is static and its caller is not an island: move the handler inside <${tag}>, or render <${tag}> from an island.`,

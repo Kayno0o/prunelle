@@ -263,6 +263,30 @@ describe('ts-plugin diagnostics', () => {
     expect(supported).toContain(String(PRUNELLE_CODE.LOWERCASE_EVENT))
   })
 
+  test('#416 follows a config held in a const, a const ignore list with a spread, and a const site', () => {
+    const dir = makeTempProject()
+    writeFileSync(
+      join(dir, 'prunelle.config.ts'),
+      [
+        `const IGNORED = ['rgaa/img-alt']`,
+        `const EXTRA = ['rgaa/form-label']`,
+        `const site = 'https://assets.example.org'`,
+        `const config = defineConfig({ site, compliance: { ignore: [...IGNORED, ...EXTRA] } })`,
+        `export default config`,
+      ].join('\n'),
+    )
+    const code = [
+      `export default function Page() {`,
+      `  return <div><img src="/a.png" /><script src="https://assets.example.org/app.js"></script><input type="text" /></div>`,
+      `}`,
+    ].join('\n')
+    const h = createHarness({ 'src/Page.tsx': code }, { projectRoot: dir })
+    const msgs = h.prunelleDiags('src/Page.tsx').map(d => String(d.messageText))
+    expect(msgs.some(m => m.includes('[rgaa/img-alt]'))).toBe(false)
+    expect(msgs.some(m => m.includes('[rgaa/form-label]'))).toBe(false)
+    expect(msgs.some(m => m.includes('[rgpd/third-party-url]'))).toBe(false)
+  })
+
   test('produces exact message parity with prunelle check', async () => {
     const dir = makeTempProject()
     mkdirSync(join(dir, 'src/routes'), { recursive: true })

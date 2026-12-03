@@ -186,7 +186,7 @@ function createRows<T>(parent: Node, marker: Node | null, items: readonly T[], n
 export function loop<T>(
   parent: Node,
   marker: Node | null,
-  each: () => readonly T[] | null | undefined | false,
+  each: () => Iterable<T> | null | undefined | false,
   keyFn: (item: T, index: number) => unknown,
   renderRow: RenderRow<T>,
   skip = 0,
@@ -259,7 +259,8 @@ export function loop<T>(
     }
 
     const list = each()
-    const next = list === false || list == null ? EMPTY : list
+    // An iterator or a Set has no `.length`: read it into an array so `set.values().map(...)` renders its rows.
+    const next: readonly T[] = list === false || list == null ? EMPTY : Array.isArray(list) ? list : Array.from(list)
     const nextLen = next.length
     const prevLen = rows.length
 

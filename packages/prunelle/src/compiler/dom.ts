@@ -18,7 +18,7 @@ import { analyzeModule, getExprContext, loadDeclarations, parseTsx } from './ana
 import { walk } from './ast'
 import { createDevSourceAttr } from './dev-source'
 import { collectStaticStyleNames, compileElementAttributes, compileRawTextChildren, formatSetTextOp, resolveComponentCallee } from './dom-attrs'
-import { emitWalkStatements, moduleHeader, SVG_CHILD_TAGS } from './emit'
+import { emitWalkStatements, moduleHeader, runtimeAlias, SVG_CHILD_TAGS } from './emit'
 import { SourceEditor } from './patch'
 import { compileParamList, createPropCompiler, isStaticPropExpr, withoutBindings } from './props'
 import { extractBlockKeyExpr, extractKeyExpr, literalArrayConsts, rewriteFreeIdentifiers } from './scope'
@@ -582,9 +582,10 @@ export function compileDom(filename: string, code: string, options: CompileDomOp
   const counters = new Map<string, number>()
   let varCounter = 0
 
+  const alias = runtimeAlias(code)
   const use = (name: string): string => {
     used.add(name)
-    return `__${name}`
+    return alias(name)
   }
   const freshVar = (prefix = '_e'): string => {
     let n = counters.get(prefix) ?? 0
@@ -659,7 +660,7 @@ export function compileDom(filename: string, code: string, options: CompileDomOp
     return undefined
   })
 
-  const header = moduleHeader(used, templates, delegatedEvents)
+  const header = moduleHeader(used, templates, delegatedEvents, alias)
   if (header !== '')
     editor.prepend(header)
 

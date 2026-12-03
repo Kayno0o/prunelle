@@ -268,7 +268,7 @@ function processFunction(ctx: PropCompilerContext, fn: ArrowFunctionExpression |
   let prelude = ''
 
   if (destructured !== undefined) {
-    const pVar = '__p'
+    const pVar = code.includes('__p') ? ctx.freshVar('__p') : '__p'
     const defSuffix = destructured.defaultExpr !== undefined
       ? ` = ${compileExpression(destructured.defaultExpr, new Map())}`
       : ''

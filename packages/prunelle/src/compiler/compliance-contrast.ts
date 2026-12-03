@@ -31,7 +31,11 @@ const SELECTOR_SCHEME_RE = /\[data-theme\s*=\s*["']?(light|dark)["']?\s*\]|\.(li
 const OPAQUE_AT_RULE_RE = /^@(?:keyframes|-webkit-keyframes|font-face|property|page|counter-style|font-feature-values)\b/
 const HEX_RE = /^#([\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i
 const FUNCTION_COLOR_RE = /^(rgba?|hsla?)\(([^()]*)\)$/i
-const FONT_SIZE_RE = /^([\d.]+)(px|rem|pt)$/
+const FONT_SIZE_RE = /^([\d.]+)(px|rem|em|pt)$/
+const BOLD_RE = /^(?:bold|bolder|\d{3,4})$/
+const SIZE_KEYWORDS: Record<string, number> = {
+  'xx-small': 9, 'x-small': 10, 'small': 13, 'medium': 16, 'large': 18, 'x-large': 24, 'xx-large': 32, 'xxx-large': 48,
+}
 // The 17 colours of CSS 2.1 and their common aliases; a name outside them is not resolved, so its rule is skipped.
 const NAMED: Record<string, Rgb> = {
   black: [0, 0, 0], white: [255, 255, 255], gray: [128, 128, 128], grey: [128, 128, 128], silver: [192, 192, 192],
@@ -218,10 +222,27 @@ export function parseColor(raw: string): Rgb | undefined {
     return undefined
   if (fn[1]!.startsWith('rgb')) {
     const [r, g, b] = [channel(parts[0]!, 255), channel(parts[1]!, 255), channel(parts[2]!, 255)]
-    return r === undefined || g === undefined || b === undefined ? undefined : [Math.round(r), Math.round(g), Math.round(b)]
+    return r === undefined || g === undefined || b === undefined ? undefined : [clamp255(r), clamp255(g), clamp255(b)]
   }
-  const [h, s, l] = [Number.parseFloat(parts[0]!), channel(parts[1]!, 1), channel(parts[2]!, 1)]
-  return Number.isNaN(h) || s === undefined || l === undefined ? undefined : hslToRgb(((h % 360) + 360) % 360, s, l)
+  const [h, s, l] = [hueDegrees(parts[0]!), channel(parts[1]!, 1), channel(parts[2]!, 1)]
+  return h === undefined || s === undefined || l === undefined ? undefined : hslToRgb(((h % 360) + 360) % 360, clamp01(s), clamp01(l))
+}
+
+const clamp255 = (n: number): number => Math.max(0, Math.min(255, Math.round(n)))
+const clamp01 = (n: number): number => Math.max(0, Math.min(1, n))
+
+// A hue in degrees: a bare number or `deg`, or `grad`, `rad` and `turn`; any other unit is not read.
+function hueDegrees(raw: string): number | undefined {
+  const match = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(deg|grad|rad|turn)?$/.exec(raw)
+  if (match === null)
+    return undefined
+  const n = Number.parseFloat(match[1]!)
+  switch (match[2]) {
+    case 'grad': return n * 0.9
+    case 'rad': return n * 180 / Math.PI
+    case 'turn': return n * 360
+    default: return n
+  }
 }
 
 function luminance(rgb: Rgb): number {
@@ -238,14 +259,31 @@ export function contrastRatio(a: Rgb, b: Rgb): number {
   return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05)
 }
 
-// Text from 24px, or from 18.66px when bold, needs 3:1 instead of 4.5:1.
-function isLargeText(decls: ReadonlyMap<string, string>): boolean {
-  const size = FONT_SIZE_RE.exec(decls.get('font-size') ?? '')
+// A font size in px: a length (`em` read against the 16px default) or a keyword.
+function pxOfSize(token: string): number | undefined {
+  if (Object.hasOwn(SIZE_KEYWORDS, token))
+    return SIZE_KEYWORDS[token]
+  const size = FONT_SIZE_RE.exec(token)
   if (size === null)
+    return undefined
+  return Number.parseFloat(size[1]!) * (size[2] === 'rem' || size[2] === 'em' ? 16 : size[2] === 'pt' ? 4 / 3 : 1)
+}
+
+// Text from 24px, or from 18.66px when bold, needs 3:1 instead of 4.5:1; the size and weight come from `font-size` and `font-weight`, else from the `font` shorthand.
+function isLargeText(decls: ReadonlyMap<string, string>): boolean {
+  const shorthand = (decls.get('font') ?? '').toLowerCase().split(/\s+/)
+  let px = pxOfSize((decls.get('font-size') ?? '').toLowerCase())
+  if (px === undefined) {
+    for (const token of shorthand) {
+      px = pxOfSize(token.split('/')[0]!)
+      if (px !== undefined)
+        break
+    }
+  }
+  if (px === undefined)
     return false
-  const px = Number.parseFloat(size[1]!) * (size[2] === 'rem' ? 16 : size[2] === 'pt' ? 4 / 3 : 1)
-  const weight = decls.get('font-weight') ?? ''
-  const bold = weight === 'bold' || weight === 'bolder' || Number.parseInt(weight, 10) >= 700
+  const weight = (decls.get('font-weight') ?? shorthand.find(token => BOLD_RE.test(token)) ?? '').toLowerCase()
+  const bold = BOLD_RE.test(weight) && (weight === 'bold' || weight === 'bolder' || Number.parseInt(weight, 10) >= 700)
   return px >= 24 || (bold && px >= 18.66)
 }
 

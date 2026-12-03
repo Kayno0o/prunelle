@@ -27,13 +27,20 @@ async function withDom<T>(fn: () => T | Promise<T>): Promise<T> {
   }
 }
 
+// The helpers a compiled module imports under a name other than `__<helper>` (when the app's own source took that one).
+function renamedHelpers(compiled: string, rt: Record<string, unknown>): [string[], unknown[]] {
+  const pairs = [...compiled.matchAll(/\b(\w+) as (__\w+)/g)].filter(m => m[2] !== `__${m[1]}`)
+  return [pairs.map(m => m[2]!), pairs.map(m => rt[m[1]!])]
+}
+
 function evalDom(src: string, exportName: string, bindings: Record<string, unknown> = {}): (...args: unknown[]) => Node | null {
   const compiled = compileDom('Test.tsx', src).code
   const stripped = compiled
     .replace(/^\s*import\s+[^\n]+\n/gm, '')
     .replace(/^\s*export\s+(default\s+)?/gm, '')
-  const rtNames = Object.keys(domRt).map(k => `__${k}`)
-  const rtVals = Object.values(domRt)
+  const [renamedNames, renamedVals] = renamedHelpers(compiled, domRt)
+  const rtNames = [...Object.keys(domRt).map(k => `__${k}`), ...renamedNames]
+  const rtVals = [...Object.values(domRt), ...renamedVals]
   const extraNames = Object.keys(bindings)
   const extraVals = Object.values(bindings)
   const fn = new Function(...rtNames, 'signal', 'useId', ...extraNames, `${stripped}\nreturn ${exportName};`)
@@ -45,8 +52,9 @@ function evalSsr(src: string, exportName: string, options?: Parameters<typeof co
   const stripped = compiled
     .replace(/^\s*import\s+[^\n]+\n/gm, '')
     .replace(/^\s*export\s+(default\s+)?/gm, '')
-  const rtNames = Object.keys(ssrRt).map(k => `__${k}`)
-  const rtVals = Object.values(ssrRt)
+  const [renamedNames, renamedVals] = renamedHelpers(compiled, ssrRt)
+  const rtNames = [...Object.keys(ssrRt).map(k => `__${k}`), ...renamedNames]
+  const rtVals = [...Object.values(ssrRt), ...renamedVals]
   const extraNames = Object.keys(bindings)
   const extraVals = Object.values(bindings)
   const fn = new Function(...rtNames, 'Suspense', 'Catch', 'createContext', 'useContext', 'signal', ...extraNames, `${stripped}\nreturn ${exportName};`)
@@ -544,5 +552,44 @@ describe('#61 compiler & runtime fixes for v0.5.2', () => {
       }
     `).code
     expect(mathInSvg).toContain('__template("<mrow><mi>x</mi></mrow>");')
+  })
+})
+
+describe('#416 iterator .map in JSX and generated names that avoid the app\'s own', () => {
+  const iterSrc = `export function L({ set }) { return <ul>{set.values().map(v => <li>{v}</li>)}</ul> }`
+
+  test('SSR renders the rows of an iterator\'s .map instead of nothing', () => {
+    const L = evalSsr(iterSrc, 'L')
+    expect((L({ set: new Set(['a', 'b']) }) as { __html: string }).__html).toBe('<ul><li>a</li><li>b</li></ul>')
+    expect((L({ set: new Set() }) as { __html: string }).__html).toBe('<ul></ul>')
+  })
+
+  test('the DOM loop renders the rows of an iterator\'s .map', async () => {
+    await withDom(() => {
+      const L = evalDom(iterSrc, 'L')
+      const host = document.createElement('div')
+      const dispose = domIndex.mount(host, () => L({ set: new Set(['a', 'b']) }))
+      expect([...host.querySelectorAll('li')].map(li => li.textContent)).toEqual(['a', 'b'])
+      dispose()
+    })
+  })
+
+  test('a component\'s own __p, __esc and __raw do not clash with the generated ones', async () => {
+    const src = `
+      export function App({ label }) {
+        const __p = 'pp'
+        const __esc = 2
+        const __raw = 3
+        return <p>{__p}{__esc}{__raw}{label}</p>
+      }
+    `
+    expect((evalSsr(src, 'App')({ label: 'x' }) as { __html: string }).__html).toBe('<p>pp23x</p>')
+    await withDom(() => {
+      const App = evalDom(src, 'App')
+      const host = document.createElement('div')
+      const dispose = domIndex.mount(host, () => App({ label: 'x' }))
+      expect(host.textContent).toBe('pp23x')
+      dispose()
+    })
   })
 })

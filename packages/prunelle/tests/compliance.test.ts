@@ -1650,6 +1650,21 @@ describe('#336 rgaa/contrast reads the colours of the app\'s own stylesheets', (
     expect(contrastFindings('h1 { color: #999; background: #fff; font-size: 2rem; }')[0]!.message).toContain('under the 3:1 RGAA 3.2 asks of large text')
   })
 
+  test('#416 hue units and out-of-range channels follow CSS Color 4, and the font shorthand and size keywords set large text', () => {
+    expect(parseColor('hsl(0.5turn 100% 50%)')).toEqual([0, 255, 255])
+    expect(parseColor('hsl(200grad 100% 50%)')).toEqual(parseColor('hsl(180 100% 50%)'))
+    expect(parseColor('hsl(3.14159265rad 100% 50%)')).toEqual([0, 255, 255])
+    expect(parseColor('hsl(60deg 100% 50%)')).toEqual([255, 255, 0])
+    expect(parseColor('hsl(10foo 100% 50%)')).toBeUndefined()
+    expect(parseColor('rgb(300, 0, -5)')).toEqual([255, 0, 0])
+    expect(failing('p { color: #777; background: #fff; font: bold 24px/1 sans-serif; }')).toEqual([])
+    expect(failing('p { color: #777; background: #fff; font-size: x-large; }')).toEqual([])
+    expect(failing('p { color: #777; background: #fff; font-size: 1.5em; }')).toEqual([])
+    expect(failing('p { color: #777; background: #fff; font: 14pt serif; }')).toHaveLength(1)
+    expect(failing('p { color: #777; background: #fff; font: 700 14pt/1.2 serif; }')).toEqual([])
+    expect(failing('p { color: #777; background: #fff; font: 12px serif; }')).toHaveLength(1)
+  })
+
   test(':root tokens resolve, a fallback stands in for a missing one, and what cannot be read is skipped', () => {
     expect(failing(':root { --ink: #777; --paper: #fff; }\n.a { color: var(--ink); background: var(--paper); }')).toEqual(['[rgaa/contrast] ".a" sets #777777 on #ffffff, 4.47:1'])
     expect(failing(':root { --base: #777; --ink: var(--base); }\n.a { color: var(--ink); background: #fff; }')).toHaveLength(1)

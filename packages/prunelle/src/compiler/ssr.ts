@@ -11,6 +11,7 @@ import type { SsrEnv } from './ssr-emit'
 import { analyzeModule, getExprContext, parseTsx } from './analyze'
 import { walk } from './ast'
 import { createDevSourceAttr } from './dev-source'
+import { runtimeAlias } from './emit'
 import { alignLines, lineMarker, SourceEditor } from './patch'
 import { containsJsx, isJsxNode } from './shared'
 import { precomputeSsrSubtreeFlags } from './ssr-helpers'
@@ -85,6 +86,7 @@ export function compileSsr(filename: string, code: string, options: CompileSsrOp
   // Generated code keeps each expression on its source line: Bun maps a stack trace by the code this compiler hands it, not by a source map of its own.
   const mark = lineMarker(code)
   const used = new Set<string>()
+  const alias = runtimeAlias(code)
   const jsxNodes = analysis.jsxNodes
   const { directAwaitNodes, dynamicChildNodes } = precomputeSsrSubtreeFlags(program)
 
@@ -100,7 +102,7 @@ export function compileSsr(filename: string, code: string, options: CompileSsrOp
     dynamicChildNodes,
     use: (name) => {
       used.add(name)
-      return `__${name}`
+      return alias(name)
     },
     nextId: createIdCounter(code),
     mark,
@@ -117,7 +119,7 @@ export function compileSsr(filename: string, code: string, options: CompileSsrOp
   })
 
   if (used.size > 0) {
-    const specifiers = [...used].sort().map(name => `${name} as __${name}`).join(', ')
+    const specifiers = [...used].sort().map(name => `${name} as ${alias(name)}`).join(', ')
     // Last, where it moves no line: an import is hoisted wherever it is written.
     editor.append(`\nimport { ${specifiers} } from 'prunelle/internal/ssr';\n`)
   }

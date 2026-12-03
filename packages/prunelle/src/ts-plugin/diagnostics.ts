@@ -68,22 +68,49 @@ function propKeyName(node: Node): string | undefined {
   return undefined
 }
 
-function staticString(node: Node): string | undefined {
-  const inner = unwrapTsExpr(node)
+/** Follows an identifier to the top-level `const` that holds it, so a config kept in a variable reads like an inline one. */
+type ResolveConst = (node: Node) => Node
+
+function topLevelConsts(program: Program): ResolveConst {
+  const consts = new Map<string, Node>()
+  for (const stmt of program.body) {
+    const decl = stmt.type === 'ExportNamedDeclaration' ? stmt.declaration : stmt
+    if (decl?.type !== 'VariableDeclaration' || decl.kind !== 'const')
+      continue
+    for (const d of decl.declarations) {
+      if (d.id.type === 'Identifier' && d.init !== null)
+        consts.set(d.id.name, d.init)
+    }
+  }
+  const resolve: ResolveConst = (node) => {
+    let inner = unwrapTsExpr(node)
+    for (let depth = 0; inner.type === 'Identifier' && depth < 8; depth++) {
+      const init = consts.get(inner.name)
+      if (init === undefined)
+        break
+      inner = unwrapTsExpr(init)
+    }
+    return inner
+  }
+  return resolve
+}
+
+function staticString(node: Node, resolve: ResolveConst): string | undefined {
+  const inner = resolve(node)
   if (inner.type === 'Literal' && typeof inner.value === 'string')
     return inner.value
   return undefined
 }
 
-function extractConfigObject(program: Program): Extract<Node, { type: 'ObjectExpression' }> | undefined {
+function extractConfigObject(program: Program, resolve: ResolveConst): Extract<Node, { type: 'ObjectExpression' }> | undefined {
   for (const stmt of program.body) {
     if (stmt.type !== 'ExportDefaultDeclaration')
       continue
-    const decl = unwrapTsExpr(stmt.declaration)
+    const decl = resolve(stmt.declaration)
     if (decl.type === 'ObjectExpression')
       return decl
     if (decl.type === 'CallExpression' && decl.arguments[0] !== undefined) {
-      const arg = unwrapTsExpr(decl.arguments[0])
+      const arg = resolve(decl.arguments[0])
       if (arg.type === 'ObjectExpression')
         return arg
     }
@@ -91,8 +118,24 @@ function extractConfigObject(program: Program): Extract<Node, { type: 'ObjectExp
   return undefined
 }
 
-function parseStaticCompliance(node: Node): ComplianceConfig | undefined {
-  const obj = unwrapTsExpr(node)
+function collectIgnoredRules(array: Extract<Node, { type: 'ArrayExpression' }>, resolve: ResolveConst, rules: ComplianceRule[]): void {
+  for (const el of array.elements) {
+    if (el === null)
+      continue
+    if (el.type === 'SpreadElement') {
+      const spread = resolve(el.argument)
+      if (spread.type === 'ArrayExpression')
+        collectIgnoredRules(spread, resolve, rules)
+      continue
+    }
+    const s = staticString(el, resolve)
+    if (s !== undefined)
+      rules.push(s as ComplianceRule)
+  }
+}
+
+function parseStaticCompliance(node: Node, resolve: ResolveConst): ComplianceConfig | undefined {
+  const obj = resolve(node)
   if (obj.type !== 'ObjectExpression')
     return undefined
   const out: ComplianceConfig = {}
@@ -100,7 +143,7 @@ function parseStaticCompliance(node: Node): ComplianceConfig | undefined {
     if (prop.type !== 'Property')
       continue
     const key = propKeyName(prop.key)
-    const val = unwrapTsExpr(prop.value)
+    const val = resolve(prop.value)
     if (key === 'publicBody' && val.type === 'Literal' && typeof val.value === 'boolean') {
       out.publicBody = val.value
     }
@@ -109,13 +152,7 @@ function parseStaticCompliance(node: Node): ComplianceConfig | undefined {
     }
     else if (key === 'ignore' && val.type === 'ArrayExpression') {
       const rules: ComplianceRule[] = []
-      for (const el of val.elements) {
-        if (el !== null && el.type !== 'SpreadElement') {
-          const s = staticString(el)
-          if (s !== undefined)
-            rules.push(s as ComplianceRule)
-        }
-      }
+      collectIgnoredRules(val, resolve, rules)
       out.ignore = rules
     }
   }
@@ -145,16 +182,17 @@ export function readStaticProjectConfig(projectRoot: string | undefined): { site
   try {
     const code = readFileSync(cfgPath, 'utf8')
     const parsed = parseSync(cfgPath, code, { lang: 'ts', sourceType: 'module' })
-    const obj = parsed.errors.length === 0 ? extractConfigObject(parsed.program) : undefined
+    const resolve = topLevelConsts(parsed.program)
+    const obj = parsed.errors.length === 0 ? extractConfigObject(parsed.program, resolve) : undefined
     if (obj !== undefined) {
       for (const prop of obj.properties) {
         if (prop.type !== 'Property')
           continue
         const key = propKeyName(prop.key)
         if (key === 'site')
-          site = staticString(prop.value)
+          site = staticString(prop.value, resolve)
         else if (key === 'compliance')
-          compliance = parseStaticCompliance(prop.value)
+          compliance = parseStaticCompliance(prop.value, resolve)
       }
     }
   }
