@@ -270,6 +270,43 @@ describe('a region response carries the page title (#3622)', () => {
   })
 })
 
+describe('a region response carries the page icon and the region attributes (#367, #368)', () => {
+  const page = (icon: string, attrs: string) => `
+    import { Head, Region } from 'prunelle'
+    export default function Page() {
+      return <main><Head><link rel="icon" href={${JSON.stringify(icon)}} /></Head><Region name="pane" ${attrs}><p>x</p></Region></main>
+    }
+  `
+  const icons: Record<string, string> = {
+    'emoji': '/😀.svg',
+    'accent': '/é.png',
+    'space': '/a b.ico',
+    'query': '/i.svg?v=1&t="2"\'3',
+  }
+
+  for (const [name, href] of Object.entries(icons)) {
+    it(`sends an icon href with ${name === 'query' ? 'a query, quotes and an ampersand' : `a ${name}`} as an address the browser reads back unchanged`, async () => {
+      const app = await testApp({ root: appWith({ 'src/routes/index.tsx': page(href, '') }) })
+      const res = await app.get('/', REGION)
+      expect(res.status).toBe(200)
+      expect(decodeURI(res.headers.get('x-pru-icon')!)).toBe(href)
+    })
+  }
+
+  it('sends the region attributes encoded, quotes and accents included, and leaves them out past 2 KB', async () => {
+    const app = await testApp({ root: appWith({
+      'src/routes/index.tsx': page('/i.svg', `class="a é" data-note={'say "hi"'}`),
+      'src/routes/big.tsx': page('/i.svg', `data-blob={${JSON.stringify('x'.repeat(3000))}}`),
+    }) })
+    const res = await app.get('/', REGION)
+    // The attributes as the region's tag renders them, which the browser parses as a tag of their own.
+    expect(decodeURIComponent(res.headers.get('x-pru-attrs')!)).toBe(' class="a é" data-note="say &quot;hi&quot;"')
+    const big = await app.get('/big', REGION)
+    expect(big.status).toBe(200)
+    expect(big.headers.has('x-pru-attrs')).toBe(false)
+  })
+})
+
 describe('nested Suspense inside an async child in regions and full-page streaming (#166)', () => {
   it('resolves inner-first, outer-first, and three-level nested Suspense in region responses', async () => {
     const dir = appWith({

@@ -120,7 +120,7 @@ function fromOtherBuild(answer: string | null | undefined): boolean {
   return typeof answer === 'string' && typeof page === 'string' && answer !== page
 }
 
-// The region's inner HTML and the page title: the answer itself when the server sent the region alone, else the region cut out of a full page (a prerendered page, a proxy that dropped the header).
+// The region's inner HTML, the page title and icon, and the region's own attributes: the answer itself when the server sent the region alone, else the region cut out of a full page (a prerendered page, a proxy that dropped the header).
 interface Found { content: DocumentFragment, title: string | undefined, icon: string | undefined, attrs: Element | undefined, build: string | null | undefined }
 
 function contentOf(entry: PrefetchEntry, path: string): Found | undefined {

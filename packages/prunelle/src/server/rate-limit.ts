@@ -38,8 +38,6 @@ export interface RateLimitStoreOptions {
   maxHits?: number | undefined
   /** Where named limiters count, so every process of the app shares their windows. */
   shared?: SharedStore | undefined
-  /** @internal A server's own store, which that server counts itself and `memoryLimiters()` leaves out. */
-  own?: boolean | undefined
 }
 
 interface Bucket {
@@ -70,6 +68,15 @@ export function assertRateLimit(limit: Pick<RateLimit, 'max' | 'windowMs'>, wher
 }
 
 export function createRateLimitStore(options: RateLimitStoreOptions = {}): RateLimitStore {
+  return makeRateLimitStore(options, false)
+}
+
+/** A server's own store, which that server counts itself and `memoryLimiters()` leaves out. */
+export function createServerRateLimitStore(options: RateLimitStoreOptions): RateLimitStore {
+  return makeRateLimitStore(options, true)
+}
+
+function makeRateLimitStore(options: RateLimitStoreOptions, own: boolean): RateLimitStore {
   const maxKeys = Math.max(1, options.maxKeys ?? 10_000)
   const maxHits = Math.max(1, options.maxHits ?? 1_000_000)
   // Each limiter owns a bounded LRU map so flooding one endpoint cannot evict keys from another.
@@ -129,7 +136,7 @@ export function createRateLimitStore(options: RateLimitStoreOptions = {}): RateL
         return { hit: async key => shared.hit(name, key, max, windowMs), peek: async key => shared.peek(name, key, max, windowMs) }
       const bucket: Bucket = { entries: new Map(), windowMs, hitCount: 0 }
       buckets.push(bucket)
-      if (options.own !== true)
+      if (!own)
         openStores.add(self)
       if (timer === undefined) {
         timer = setInterval(sweep, SWEEP_MS)

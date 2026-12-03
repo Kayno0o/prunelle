@@ -55,8 +55,15 @@ const TITLE_INNER_RE = /<title\b[^>]*>([\s\S]*?)<\/title>/i
 
 // The href of the page's `<link rel="icon">`, whichever order its attributes come in.
 const ICON_HREF_RE = /<link\b(?=[^>]*\brel="icon")[^>]*\bhref="([^"]*)"/i
+// The escapes an attribute value comes out of `escAttr` with, Bun's own included.
+const ATTR_ENTITY_RE = /&(?:amp|quot|lt|gt|#x27|#39);/g
+const ATTR_ENTITIES: Record<string, string> = { '&amp;': '&', '&quot;': '"', '&lt;': '<', '&gt;': '>', '&#x27;': '\'', '&#39;': '\'' }
+// A code point a header cannot carry, matched whole so an astral one is encoded and never split into lone surrogates.
+const NOT_HEADER_SAFE_RE = /[^\x21-\x7E]/gu
+// Above this the attributes are left out, so a proxy's response-header limit never fails the swap; the region then keeps its attributes.
+const MAX_ATTRS_HEADER = 2048
 
-/** Answers with the region's HTML, the page's title as it renders at this URL in `x-pru-title` and its icon in `x-pru-icon` (the title percent-encoded, the icon's address with its bytes outside printable ASCII percent-encoded), so the browser can retitle the tab without the head, and the region's own attributes in `x-pru-attrs`. */
+/** Answers with the region's HTML, the page's title as it renders at this URL in `x-pru-title` and its icon in `x-pru-icon` (the title percent-encoded, the icon's address with its bytes outside printable ASCII percent-encoded), so the browser can retitle the tab without the head, and the region's own attributes in `x-pru-attrs` unless they pass 2 KB encoded. */
 export async function respondRegion(
   request: Request,
   mod: LoadedPageModule,
@@ -95,11 +102,14 @@ export async function respondRegion(
   const head = (await resolveHead(rctx)).head
   const title = TITLE_INNER_RE.exec(head)?.[1]
   const icon = ICON_HREF_RE.exec(head)?.[1]
-  const headers: Record<string, string> = { ...htmlHeaders(rctx.hasIslands, false, true), 'vary': REGION_HEADER, [REGION_HEADER]: path.join('/'), 'x-pru-attrs': encodeURIComponent(rctx.regionAttrs) }
+  const attrs = encodeURIComponent(rctx.regionAttrs)
+  const headers: Record<string, string> = { ...htmlHeaders(rctx.hasIslands, false, true), 'vary': REGION_HEADER, [REGION_HEADER]: path.join('/') }
+  if (attrs.length <= MAX_ATTRS_HEADER)
+    headers['x-pru-attrs'] = attrs
   if (title !== undefined)
     headers['x-pru-title'] = encodeURIComponent(title)
   if (icon !== undefined)
-    headers['x-pru-icon'] = icon.replaceAll('&amp;', '&').replace(/[^\x21-\x7E]/g, encodeURIComponent)
+    headers['x-pru-icon'] = icon.replace(ATTR_ENTITY_RE, entity => ATTR_ENTITIES[entity]!).replace(NOT_HEADER_SAFE_RE, encodeURIComponent)
   if (buildId !== undefined)
     headers['x-pru-build'] = buildId
   return new Response(outHtml, { status: 200, headers })

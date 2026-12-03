@@ -184,14 +184,16 @@ describe('runPrePush checks the pushed head, not the working tree', () => {
     return proc.stdout.toString().trim()
   }
 
-  // A repo whose `check` fails when state.txt says bad, or when the untracked node_modules of a package is not linked into the checked tree.
+  // A repo whose `check` fails when state.txt says bad, or when the untracked node_modules of a package or of the docs is not linked into the checked tree.
   function repo(committed: string): { dir: string, base: string, head: string } {
     const dir = project({
       'package.json': '{"name":"r","scripts":{"check":"bun check.ts"}}\n',
-      'check.ts': 'import { existsSync, readFileSync } from \'node:fs\'\nif (!existsSync(\'packages/p/node_modules/dep/index.js\')) { console.error(\'missing dep\'); process.exit(1) }\nif (readFileSync(\'state.txt\', \'utf8\').trim() === \'bad\') { console.error(\'check: state is bad\'); process.exit(1) }\n',
+      'check.ts': 'import { existsSync, readFileSync } from \'node:fs\'\nif (!existsSync(\'packages/p/node_modules/dep/index.js\') || !existsSync(\'docs/node_modules/astro/index.js\')) { console.error(\'missing dep\'); process.exit(1) }\nif (readFileSync(\'state.txt\', \'utf8\').trim() === \'bad\') { console.error(\'check: state is bad\'); process.exit(1) }\n',
       'state.txt': 'start\n',
       'packages/p/index.ts': '',
       'packages/p/node_modules/dep/index.js': '',
+      'docs/package.json': '{"name":"docs"}\n',
+      'docs/node_modules/astro/index.js': '',
       '.gitignore': 'node_modules\n',
     })
     sh(dir, 'git', 'init', '-q', '-b', 'main')
@@ -230,5 +232,22 @@ describe('runPrePush checks the pushed head, not the working tree', () => {
     expect((await push(bad.dir, bad.base, bad.head)).ok).toBe(false)
     for (const { dir } of [good, bad])
       expect(sh(dir, 'git', 'worktree', 'list').split('\n')).toHaveLength(1)
+  })
+
+  test('Ctrl-C during the check removes the temporary tree before the hook exits', async () => {
+    const { dir, base, head } = repo('good')
+    const script = join(dir, 'interrupt.ts')
+    writeFileSync(script, `import { runPrePush } from ${JSON.stringify(join(import.meta.dir, '../../../scripts/pre-push'))}
+await runPrePush('refs/heads/main ${head} refs/heads/main ${base}\\n', { root: ${JSON.stringify(dir)}, run: async () => { console.log('running'); return await new Promise<boolean>(() => {}) } })
+`)
+    const child = Bun.spawn([process.execPath, script], { cwd: dir, stdout: 'pipe', stderr: 'inherit' })
+    const reader = child.stdout.getReader()
+    let out = ''
+    while (!out.includes('running'))
+      out += new TextDecoder().decode((await reader.read()).value)
+    expect(sh(dir, 'git', 'worktree', 'list').split('\n')).toHaveLength(2)
+    child.kill('SIGINT')
+    expect(await child.exited).toBe(130)
+    expect(sh(dir, 'git', 'worktree', 'list').split('\n')).toHaveLength(1)
   })
 })

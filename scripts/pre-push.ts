@@ -129,15 +129,23 @@ function linkModules(source: string, target: string): void {
 /** A temporary worktree at `head` that reuses the checkout's installed `node_modules`, so no install runs per push. */
 async function checkoutHead(root: string, head: string): Promise<Checkout> {
   const dir = mkdtempSync(join(tmpdir(), 'prunelle-pre-push-head-'))
+  // Ctrl-C during the push kills the hook before any `finally`: the tree goes first.
+  const interrupted = (signal: NodeJS.Signals): void => {
+    void cleanup().then(() => process.exit(signal === 'SIGINT' ? 130 : 143))
+  }
   const cleanup = async (): Promise<void> => {
+    process.off('SIGINT', interrupted)
+    process.off('SIGTERM', interrupted)
     await tryGit(['worktree', 'remove', '--force', dir], root)
     rmSync(dir, { recursive: true, force: true })
     await tryGit(['worktree', 'prune'], root)
   }
+  process.once('SIGINT', interrupted)
+  process.once('SIGTERM', interrupted)
   try {
     await git(['worktree', 'add', '--detach', '--force', dir, head], root)
-    const parents = ['packages', 'docs'].filter(parent => existsSync(join(root, parent)))
-    const homes = ['', ...parents.flatMap(parent => readdirSync(join(root, parent)).map(name => join(parent, name)))]
+    const packages = existsSync(join(root, 'packages')) ? readdirSync(join(root, 'packages')).map(name => join('packages', name)) : []
+    const homes = ['', 'docs', ...packages]
     for (const home of homes) {
       if (existsSync(join(root, home, 'node_modules')) && existsSync(join(dir, home)))
         linkModules(join(root, home, 'node_modules'), join(dir, home, 'node_modules'))

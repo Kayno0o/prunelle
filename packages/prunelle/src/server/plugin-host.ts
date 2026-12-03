@@ -14,7 +14,7 @@ import { enforceRequirements } from '../plugins/requires'
 import { normalizeConsentConfig, registerConsentRoute } from './consent'
 import { registerCspReportRoute } from './csp-report'
 import { appSurface } from './surface'
-import { assertRateLimit, createRateLimitStore, hitFor, tooManyRequests } from './rate-limit'
+import { assertRateLimit, createServerRateLimitStore, hitFor, tooManyRequests } from './rate-limit'
 import { openSharedStore, SHARED_STORE } from './shared-store'
 import type { RequestPath } from './request-path'
 import type { RouteMatch } from './router'
@@ -153,7 +153,7 @@ export async function createServerPluginHost(options: ServerPluginHostOptions) {
   if (shared !== undefined)
     appCtx.provide(SHARED_STORE, shared)
   // The counters of every limited route and action of this server, dropped with it.
-  const rateLimits = createRateLimitStore({ shared, own: true })
+  const rateLimits = createServerRateLimitStore({ shared })
   const scopedMiddlewares: ScopedMiddleware[] = []
   const healthChecks: HealthCheckEntry[] = []
   const shutdownHooks: { plugin: string, hook: () => void | Promise<void> }[] = []
