@@ -2,7 +2,7 @@ import { afterAll, describe, expect, it, spyOn } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { otel, parseTraceparent } from '@prunellejs/otel'
+import { otel, parseTraceparent, spansOf } from '@prunellejs/otel'
 import { build } from '../src/build/index'
 import { createServer } from '../src/server/index'
 
@@ -79,7 +79,7 @@ describe('@prunellejs/otel sends each request as a trace whose spans are its pha
       expect(server!.kind).toBe(2)
       expect(server!.name).toBe('GET')
       expect(server!.status).toBeUndefined()
-      expect(attr(server!, 'url.path')).toBe('/admin')
+      expect(attr(server!, 'url.path')).toBeUndefined()
       expect(attr(server!, 'http.response.status_code')).toBe('200')
       expect(attr(server!, 'prunelle.request_id')).toBe(res.headers.get('x-request-id')!)
       expect(phases.map(p => p.name)).toEqual(['middleware', 'load', 'render'])
@@ -219,6 +219,22 @@ describe('@prunellejs/otel sends each request as a trace whose spans are its pha
           process.env[key] = before[i]
       })
     }
+  })
+
+  it('exports the route template, never the raw path unless rawPath is set, so a token in a path stays out (#428)', () => {
+    const record = (path: string, route?: string) => ({ request: new Request(`http://localhost${path}?token=abc`), requestId: undefined, status: 200, start: 0, duration: 1, phases: [], ...(route === undefined ? {} : { route }) })
+    const exported = (path: string, route?: string, rawPath?: boolean) => JSON.stringify(spansOf(record(path, route), { rawPath })[0]!.attributes)
+    for (const [path, route] of [['/reset/SECRETTOKEN', '/reset/:token'], ['/files/a/SECRETTOKEN', '/files/*'], ['/about', '/about']] as const) {
+      const out = exported(path, route)
+      expect(out).toContain(`"http.route","value":{"stringValue":"${route}"}`)
+      expect(out).not.toContain('url.path')
+      expect(out).not.toContain('SECRETTOKEN')
+      expect(out).not.toContain('abc')
+    }
+    const unmatched = exported('/nothing/SECRETTOKEN')
+    expect(unmatched).not.toContain('SECRETTOKEN')
+    expect(unmatched).not.toContain('http.route')
+    expect(exported('/reset/SECRETTOKEN', '/reset/:token', true)).toContain('"url.path","value":{"stringValue":"/reset/SECRETTOKEN"}')
   })
 
   it('reads a W3C traceparent and refuses a malformed or all-zero one', () => {

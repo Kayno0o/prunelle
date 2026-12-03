@@ -12,7 +12,12 @@ export interface OtelOptions {
   headers?: Record<string, string> | undefined
   /** Milliseconds between exports (default 5000); a batch of 512 spans goes out at once. */
   interval?: number | undefined
+  /** Also export the raw request path as `url.path` (default `false`: only the route template, as `http.route`, since a path can carry a token such as `/reset/<token>`). */
+  rawPath?: boolean | undefined
 }
+
+/** What the server tells of a request, plus the route template it matched (`/reset/:token`); none for a request that matched no route. */
+type RoutedRecord = RequestRecord & { route?: string | undefined }
 
 interface OtlpAttribute {
   key: string
@@ -65,18 +70,20 @@ export function parseTraceparent(header: string | null): { traceId: string, pare
 }
 
 /** A request's spans: the server span, then one child per phase. Empty when an upstream service chose not to sample the trace. */
-export function spansOf(record: RequestRecord): OtlpSpan[] {
+export function spansOf(record: RoutedRecord, options: Pick<OtelOptions, 'rawPath'> = {}): OtlpSpan[] {
   const parent = parseTraceparent(record.request.headers.get('traceparent'))
   if (parent?.sampled === false)
     return []
   const traceId = parent?.traceId ?? randomHex(16)
   const spanId = randomHex(8)
-  const path = URL.parse(record.request.url)?.pathname ?? '/'
   const attributes = [
     text('http.request.method', record.request.method),
-    text('url.path', path),
     { key: 'http.response.status_code', value: { intValue: String(record.status) } },
   ]
+  if (record.route !== undefined)
+    attributes.push(text('http.route', record.route))
+  if (options.rawPath === true)
+    attributes.push(text('url.path', URL.parse(record.request.url)?.pathname ?? '/'))
   if (record.requestId !== undefined)
     attributes.push(text('prunelle.request_id', record.requestId))
   const server: OtlpSpan = {
@@ -179,7 +186,7 @@ export function otel(options: OtelOptions = {}): PrunellePlugin {
       const timer = setInterval(() => void flush(), options.interval ?? 5000)
       timer.unref()
       api.onRequestEnd((record) => {
-        const spans = spansOf(record)
+        const spans = spansOf(record, options)
         if (queue.length + spans.length > MAX_QUEUED) {
           dropped += spans.length
           return

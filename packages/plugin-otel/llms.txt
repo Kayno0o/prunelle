@@ -19,10 +19,11 @@ export default defineConfig({ plugins: [otel()] })
 - `serviceName`: `service.name` on the resource (default `OTEL_SERVICE_NAME`, else `'prunelle'`).
 - `headers`: sent with each export, such as an API key (default `OTEL_EXPORTER_OTLP_HEADERS`, `key=value` pairs split by commas, values URL-decoded).
 - `interval`: milliseconds between exports (default `5000`); 512 spans waiting go out at once, and shutdown sends what is left.
+- `rawPath`: also export the request path as `url.path` (default `false`; never the query). A path can carry a token (`/reset/<token>`), so the raw one is opt-in.
 
 ## What a trace holds
 
-- The server span is named after the method (`GET`), kind `SERVER`, with `http.request.method`, `url.path` (never the query), `http.response.status_code` and `prunelle.request_id` (the `x-request-id` the response carries); a `5xx` sets its status to `ERROR`. The client's address is not recorded.
+- The server span is named after the method (`GET`), kind `SERVER`, with `http.request.method`, `http.route` (the route template, such as `/reset/:token`; none for a request that matched no route), `http.response.status_code` and `prunelle.request_id` (the `x-request-id` the response carries); a `5xx` sets its status to `ERROR`. The client's address is not recorded.
 - One `INTERNAL` child per phase the request went through, from `api.onRequestEnd()`: none for a file or a prerendered page; `middleware` is the time spent in middlewares before and after the page, drawn from where the chain began. The server span ends when the response is ready to send, before a streamed body.
 - A W3C `traceparent` header continues the caller's trace; one whose sampled flag is off sends nothing.
 - One batch is in flight at a time, each export times out after 10 s, and at most 8192 spans wait for a slow or unreachable collector: newer ones are dropped, and the next export logs how many. A refused or failed export is logged with the collector's URL.

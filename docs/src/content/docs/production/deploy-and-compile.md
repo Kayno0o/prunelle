@@ -60,7 +60,7 @@ With neither the access log nor a plugin listening through `api.onRequestEnd()`,
 
 ### Traces
 
-`@prunellejs/otel` sends each request to an OpenTelemetry collector as a trace: a server span with its method, path, status and request id, and one child span per phase (`middleware`, `load`, `render`, `stream`). It has no dependency and speaks OTLP/HTTP JSON, which Jaeger, Tempo, Honeycomb and the OpenTelemetry Collector accept:
+`@prunellejs/otel` sends each request to an OpenTelemetry collector as a trace: a server span with its method, route template (`/reset/:token`, never the raw path, which can hold a token), status and request id, and one child span per phase (`middleware`, `load`, `render`, `stream`). It has no dependency and speaks OTLP/HTTP JSON, which Jaeger, Tempo, Honeycomb and the OpenTelemetry Collector accept:
 
 ```ts
 import { otel } from '@prunellejs/otel'
@@ -70,7 +70,7 @@ export default defineConfig({
 })
 ```
 
-It reads the standard variables: `OTEL_EXPORTER_OTLP_ENDPOINT` (such as `http://localhost:4318`), `OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_SERVICE_NAME`, or `endpoint`, `headers` and `serviceName` passed to `otel()`. Without a collector, `prunelle check` and a production start say so. A request carrying a W3C `traceparent` continues that trace, so a span from the proxy or the caller links to it. Spans go out every 5 s or 512 at a time, at most 8192 wait for a collector that does not answer, and shutdown sends what is left.
+It reads the standard variables: `OTEL_EXPORTER_OTLP_ENDPOINT` (such as `http://localhost:4318`), `OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_SERVICE_NAME`, or `endpoint`, `headers` and `serviceName` passed to `otel()`. `rawPath: true` also exports the request path as `url.path`; the query is never exported. Without a collector, `prunelle check` and a production start say so. A request carrying a W3C `traceparent` continues that trace, so a span from the proxy or the caller links to it. Spans go out every 5 s or 512 at a time, at most 8192 wait for a collector that does not answer, and shutdown sends what is left.
 
 ## Behind a proxy, in a container
 
