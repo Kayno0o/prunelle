@@ -63,7 +63,8 @@ export interface ModuleAnalysis extends Interactivity {
   hasPaths: boolean
   usesRenderContext: boolean
   defaultHydrate: string | undefined
-  deferredIslandTags: Set<string>
+  /** Per component tag, the `$hydrate` modes of its uses (`''` for a use with none, which takes the island file's own mode). */
+  hydrateUses: Map<string, Set<string>>
   /** `$hydrate` modes the module writes; `*` stands for one computed at runtime. */
   hydrateModes: Set<string>
   /** Component tags the module renders, `NS.Tag` included. */
@@ -308,10 +309,10 @@ function scanDeclarations(program: Program, filename: string, imports: ImportSca
         scan.localInits.set(d.id.name, d.init)
     }
   }
-  // `import X from './x'; export default X` (or `export { X }`) re-exports './x', so islands and state behind it are followed like `export { default } from './x'`.
+  // `import X from './x'; export default X` (or `export { X }`, or `export const Y = X`) re-exports './x', so islands and state behind it are followed like `export { default } from './x'`; a namespace import follows like `export * as X from './x'`.
   const reexportImported = (exported: string, local: string, start: number): void => {
     for (const imp of imports.imports) {
-      const spec = imp.specifiers.find(s => s.local === local && s.imported !== '*')
+      const spec = imp.specifiers.find(s => s.local === local)
       if (spec !== undefined) {
         scan.reexports.push({ exported, local: spec.imported, source: imp.source, start })
         return
@@ -337,7 +338,7 @@ function scanDeclarations(program: Program, filename: string, imports: ImportSca
     }
     else if (stmt.type === 'ExportAllDeclaration') {
       if (stmt.exportKind !== 'type')
-        scan.reexports.push({ exported: '*', local: '*', source: stmt.source.value, start: stmt.start })
+        scan.reexports.push({ exported: (stmt.exported === null ? undefined : exportedName(stmt.exported)) ?? '*', local: '*', source: stmt.source.value, start: stmt.start })
     }
     else if (stmt.type === 'ExportDefaultDeclaration') {
       const decl = unwrapTsExpr(stmt.declaration)
@@ -367,7 +368,7 @@ function scanDeclarations(program: Program, filename: string, imports: ImportSca
           scan.defaultLocal = local
       }
       if (stmt.declaration !== null)
-        scanExportedDeclaration(scan, stmt.declaration, filename, imports, collectInits, addExport)
+        scanExportedDeclaration(scan, stmt.declaration, filename, imports, collectInits, addExport, reexportImported)
     }
   }
   const hydrateLocal = scan.defaultHydrate === undefined ? scan.exportLocals.get('hydrate') : undefined
@@ -376,7 +377,7 @@ function scanDeclarations(program: Program, filename: string, imports: ImportSca
   return scan
 }
 
-function scanExportedDeclaration(scan: DeclarationScan, decl: NonNullable<ExportNamedDeclaration['declaration']>, filename: string, imports: ImportScan, collectInits: (decl: VariableDeclaration) => void, addExport: (exported: string, local: string) => void): void {
+function scanExportedDeclaration(scan: DeclarationScan, decl: NonNullable<ExportNamedDeclaration['declaration']>, filename: string, imports: ImportScan, collectInits: (decl: VariableDeclaration) => void, addExport: (exported: string, local: string) => void, reexportImported: (exported: string, local: string, start: number) => void): void {
   if (decl.type === 'FunctionDeclaration' && decl.id !== null) {
     if (decl.async === true)
       scan.asyncLocals.add(decl.id.name)
@@ -392,6 +393,8 @@ function scanExportedDeclaration(scan: DeclarationScan, decl: NonNullable<Export
         continue
       const name = d.id.name
       addExport(name, name)
+      if (d.init?.type === 'Identifier')
+        reexportImported(name, d.init.name, d.start)
       if (name === 'prerender' && d.init?.type === 'Literal') {
         if (d.init.value === true)
           scan.hasPrerender = true
@@ -412,7 +415,8 @@ function scanExportedDeclaration(scan: DeclarationScan, decl: NonNullable<Export
 interface BodyScan {
   hasJsx: boolean
   usesRenderContext: boolean
-  deferredIslandTags: Set<string>
+  /** Per component tag, the `$hydrate` modes of its uses (`''` for a use with none, which takes the island file's own mode). */
+  hydrateUses: Map<string, Set<string>>
   hydrateModes: Set<string>
   jsxTags: Set<string>
   dynamicImports: { source: string, start: number }[]
@@ -425,7 +429,7 @@ const TS_EXPR_WRAPPERS = new Set(['TSAsExpression', 'TSNonNullExpression', 'TSSa
 // Walks each top-level binding for JSX, mistakes, action() placement and what makes it run in the browser.
 function scanBody(program: Program, filename: string, code: string, imports: ImportScan, decls: DeclarationScan, warnings: CompilerWarning[], loadCode: ReadonlySet<Node>): BodyScan {
   const units = bindingUnits(program)
-  const body: BodyScan = { hasJsx: false, usesRenderContext: imports.usesRenderContext, deferredIslandTags: new Set(), hydrateModes: new Set(), jsxTags: new Set(), dynamicImports: [], bindings: [], units }
+  const body: BodyScan = { hasJsx: false, usesRenderContext: imports.usesRenderContext, hydrateUses: new Map(), hydrateModes: new Set(), jsxTags: new Set(), dynamicImports: [], bindings: [], units }
   const tracked = new Set(units.map(u => u.name))
   for (const imp of imports.imports) {
     for (const spec of imp.specifiers)
@@ -512,6 +516,7 @@ function scanOpeningElement(node: Extract<Node, { type: 'JSXOpeningElement' }>, 
         binding.serverOnlyTag ??= member
     }
   }
+  let useMode = ''
   for (const attr of node.attributes) {
     if (attr.type === 'JSXSpreadAttribute') {
       if (!isComponent && tag !== '') {
@@ -528,13 +533,14 @@ function scanOpeningElement(node: Extract<Node, { type: 'JSXOpeningElement' }>, 
       const mode = hydrateMode(attr.value)
       guarded(attr.start, () => checkHydrateMode(mode, `$hydrate="${mode}"`, filename))
       body.hydrateModes.add(mode)
-      if (mode !== 'load')
-        body.deferredIslandTags.add(tag)
+      useMode = mode
     }
     // A handler or ref on a component tag is a prop for that component; only a DOM element binds it in the browser.
     if (!isComponent && tag !== '' && (EVENT_ATTR.test(attrName) || attrName === 'ref'))
       binding.fact ??= { reason: `uses ${attrName}`, offset: attr.start }
   }
+  if (isComponent)
+    body.hydrateUses.set(tag, (body.hydrateUses.get(tag) ?? new Set()).add(useMode))
 }
 
 // `prunelle.signal(...)`, `prunelle.Head` and the like, through a namespace import of prunelle.
@@ -644,7 +650,7 @@ export function analyzeModule(filename: string, code: string, program: Program =
     hasPaths: decls.hasPaths,
     usesRenderContext: body.usesRenderContext,
     defaultHydrate: decls.defaultHydrate,
-    deferredIslandTags: body.deferredIslandTags,
+    hydrateUses: body.hydrateUses,
     hydrateModes: body.hydrateModes,
     jsxTags: body.jsxTags,
     asyncLocals: decls.hasAsyncDefault ? new Set([...decls.asyncLocals, decls.exportLocals.get('default') ?? 'default']) : decls.asyncLocals,

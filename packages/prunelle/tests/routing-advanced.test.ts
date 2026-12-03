@@ -423,3 +423,26 @@ describe('route patterns are types: href(), RouteContext and PageProps refuse on
     expect(srcChangeKind('src/routes/index.tsx')).toBe('code')
   })
 })
+
+describe('route names the router cannot match (#417)', () => {
+  const page = 'export default function P() { return <main>p</main> }\n'
+
+  it('refuses a segment mixing text and a parameter, in a file or a folder, at build and in prunelle check', async () => {
+    for (const file of ['src/routes/pre-[id].tsx', 'src/routes/docs/[id]-edit/index.tsx']) {
+      const dir = makeApp('prunelle-partial-segment-', { [file]: page })
+      await expect(build({ root: dir })).rejects.toThrow(`prunelle build: ${file} names a route`)
+      expect((await checkProject(dir, { skipTypecheck: true })).errors.join('\n')).toContain('mixes text and a parameter')
+    }
+  })
+
+  it('refuses an optional catch-all, and still accepts [id], [[lang]], [...rest] and (group) names', async () => {
+    const dir = makeApp('prunelle-optional-catch-all-', { 'src/routes/wiki/[[...rest]].tsx': page })
+    await expect(build({ root: dir })).rejects.toThrow('src/routes/wiki/[[...rest]].tsx names a route "[[...rest]]", an optional catch-all prunelle does not route: name it [...rest] for the sub-paths and add an index route for the bare path.')
+    const ok = makeApp('prunelle-route-names-', {
+      'src/routes/[id].tsx': page,
+      'src/routes/(g)/[[lang]]/about.tsx': page,
+      'src/routes/docs/[...rest=slug].tsx': page,
+    })
+    await expect(build({ root: ok })).resolves.toBeDefined()
+  })
+})

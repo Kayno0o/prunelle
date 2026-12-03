@@ -23,6 +23,14 @@ import { createFileServer, servedFile } from './served-file'
 // The extensions `prunelle build --static` gives an extension-less API route by its content type (`CONTENT_TYPE_EXT` in `build/prerender.ts`).
 const PRERENDERED_API_EXTS = new Set(['.json', '.xml', '.rss', '.atom', '.txt', '.ics', '.csv'])
 
+// An extension-less API route the export wrote as `x.json`, `x.xml` or `x.txt` is also served at `x`.
+function aliasApiRoute(table: Map<string, ServedFile>, rel: string, entry: ServedFile): void {
+  const ext = extname(rel)
+  const bare = rel.slice(0, -ext.length)
+  if (PRERENDERED_API_EXTS.has(ext) && extname(bare) === '' && !table.has(bare))
+    table.set(bare, entry)
+}
+
 const isRead =(request: Request): boolean => request.method === 'GET' || request.method === 'HEAD'
 
 export interface StaticDirExtraOptions {
@@ -178,11 +186,7 @@ export function createStaticDirServer(
     for (const [rel, entry] of [...table]) {
       if (rel.endsWith('.html') && !table.has(rel.slice(0, -5)))
         table.set(rel.slice(0, -5), entry)
-      // An extension-less API route the export wrote as `x.json`, `x.xml` or `x.txt` is also served at `x`.
-      const ext = extname(rel)
-      const bare = rel.slice(0, -ext.length)
-      if (PRERENDERED_API_EXTS.has(ext) && extname(bare) === '' && !table.has(bare))
-        table.set(bare, entry)
+      aliasApiRoute(table, rel, entry)
     }
     for (const [rel, entry] of [...table]) {
       if (rel === 'index.html' || rel.endsWith('/index.html')) {

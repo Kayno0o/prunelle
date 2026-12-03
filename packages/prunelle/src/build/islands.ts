@@ -12,7 +12,7 @@ import { findPrivateEnv, isServerOnlyModule } from '../compiler/server-only'
 import { checkBareSignals } from '../compiler/signal-reads'
 import { clientNeeds, clientView } from './client-prune'
 import { isInNodeModules, isTsFile, relPosix } from './files'
-import { collectExportedSignals, createPromoter, resolveExportTarget } from './island-promote'
+import { collectExportedSignals, createPromoter, resolveExportTarget, resolveNamespaceModule } from './island-promote'
 import { writesModuleState } from './seed-writes'
 
 /** A component that is not an island, as a module renders it. */
@@ -78,6 +78,7 @@ export interface AnalyzeIslandsOptions {
 }
 
 const EMPTY_SET = new Set<string>()
+const UNSAFE_ID_CHARS_RE = /[^a-z0-9_.-]/g
 
 export function islandKey(target: { file: string, exportName: string }): string {
   return `${target.file}#${target.exportName}`
@@ -139,6 +140,19 @@ function checkCrossFileServerOnlyTags(graph: ModuleGraph, load: LoadModule, issu
   }
 }
 
+/** The export a rendered tag stands for when `spec` imports it: `<Counter />`, `<UI.Counter />`, or a namespace exported on, as in `<inner.B />` and `<W.X.B />`. */
+function tagTarget(graph: ModuleGraph, load: LoadModule, spec: { local: string, imported: string }, resolved: string, tag: string): { file: string, exportName: string } | undefined {
+  if (tag === spec.local)
+    return spec.imported === '*' ? undefined : resolveExportTarget(graph, load, resolved, spec.imported)
+  if (!tag.startsWith(`${spec.local}.`))
+    return undefined
+  const path = tag.slice(spec.local.length + 1).split('.')
+  let module: string | undefined = spec.imported === '*' ? resolved : resolveNamespaceModule(graph, load, resolved, spec.imported)
+  for (const segment of path.slice(0, -1))
+    module = module === undefined ? undefined : resolveNamespaceModule(graph, load, module, segment)
+  return module === undefined ? undefined : resolveExportTarget(graph, load, module, path.at(-1)!)
+}
+
 function discoverBindings(
   graph: ModuleGraph,
   load: LoadModule,
@@ -168,11 +182,8 @@ function discoverBindings(
       if (resolved === undefined || !isTsFile(resolved))
         continue
       for (const spec of imp.specifiers) {
-        const tags = spec.imported === '*'
-          ? [...analysis.staticJsxTags].filter(tag => tag.startsWith(`${spec.local}.`) && !tag.slice(spec.local.length + 1).includes('.')).map(tag => [tag, tag.slice(spec.local.length + 1)] as const)
-          : analysis.staticJsxTags.has(spec.local) ? [[spec.local, spec.imported] as const] : []
-        for (const [tag, exportName] of tags) {
-          const target = resolveExportTarget(graph, load, resolved, exportName)
+        for (const tag of analysis.staticJsxTags) {
+          const target = tagTarget(graph, load, spec, resolved, tag)
           const component = target?.file.endsWith('.tsx') === true ? loadPromoted(target.file) : undefined
           if (target === undefined || component === undefined)
             continue
@@ -347,8 +358,9 @@ export function analyzeIslands(options: AnalyzeIslandsOptions): IslandPlan {
     const existing = targets.get(key)
     if (existing !== undefined)
       return existing
-    const baseName = basename(file, extname(file)).toLowerCase()
-    const expLower = exportName.toLowerCase()
+    // The id lands in a chunk URL, so a name holding `%`, `#`, `?`, `&` or the like keeps only letters, digits, `_`, `.` and `-`.
+    const baseName = basename(file, extname(file)).toLowerCase().replace(UNSAFE_ID_CHARS_RE, '-')
+    const expLower = exportName.toLowerCase().replace(UNSAFE_ID_CHARS_RE, '-')
     let id = exportName === 'default' || expLower === baseName ? baseName : `${baseName}-${expLower}`
     // The id names the entry file and the chunk: two islands sharing a basename (or 'runtime') keep it readable and add a hash of their path.
     if (usedIds.has(id))

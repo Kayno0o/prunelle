@@ -178,7 +178,7 @@ function referenceReach(graph: Pick<ModuleGraph, 'analyses' | 'localDeps' | 'res
       if (chunk === undefined)
         continue
       reach.chunks.add(chunk)
-      if (!(analysis.deferredIslandTags.has(localName) || (target.defaultHydrate !== undefined && target.defaultHydrate !== 'load')))
+      if (!(analysis.hydrateUses.has(localName) || (target.defaultHydrate !== undefined && target.defaultHydrate !== 'load')))
         reach.eager.add(chunk)
     }
     for (const dep of graph.localDeps(file))
@@ -313,7 +313,7 @@ function randomGraph(seed: number, count: number) {
       isInteractive: f.isInteractive,
       staticJsxTags: new Set(f.hasStatic ? ['X'] : []),
       defaultHydrate: f.hydrate,
-      deferredIslandTags: new Set(f.deferred ? ['L0', 'L1', 'L2'] : []),
+      hydrateUses: new Map(f.deferred ? ['L0', 'L1', 'L2'].map(tag => [tag, new Set(['visible'])]) : []),
       usesRenderContext: f.renderCtx,
       imports: [
         ...(f.region ? [{ source: 'prunelle', specifiers: [{ imported: 'Region' }] }] : []),

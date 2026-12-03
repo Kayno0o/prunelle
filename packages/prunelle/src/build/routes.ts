@@ -98,8 +98,26 @@ const SPECIAL_FILE_DEFAULTS = new Map([
   ['_503', '503 status page component'],
 ])
 
+// A file or folder name the router cannot match: a parameter beside text (`pre-[id]`), or an optional catch-all (`[[...rest]]`).
+function routeSegmentProblem(file: string, routesRel: string): string | undefined {
+  const inside = file.startsWith(`${routesRel}/`) ? file.slice(routesRel.length + 1) : file
+  for (const part of inside.replace(TS_EXT_RE, '').split('/')) {
+    if (!part.includes('[') || isRouteGroupSegment(part))
+      continue
+    const optional = OPTIONAL_PARAM_SEG_RE.exec(part)
+    if (optional?.[1]?.startsWith('...') === true)
+      return `${file} names a route "${part}", an optional catch-all prunelle does not route: name it [${optional[1]}] for the sub-paths and add an index route for the bare path.`
+    if (!OPTIONAL_PARAM_SEG_RE.test(part) && !CATCH_ALL_SEG_RE.test(part) && !PARAM_SEG_RE.test(part))
+      return `${file} names a route "${part}" that mixes text and a parameter, which the router never matches: make the whole name the parameter (such as [id]), or put the text in a folder (such as pre/[id]).`
+  }
+  return undefined
+}
+
 /** For a route file or a special route file (`_layout`, `_middleware`, `_error`, `_404`, `_401`, `_403`, `_429`, `_503`), reports missing default export or non-route files. */
 export function routeFileProblem(analysis: ModuleAnalysis, file: string, routesRel: string): string | undefined {
+  const segmentProblem = routeSegmentProblem(file, routesRel)
+  if (segmentProblem !== undefined)
+    return segmentProblem
   const name = basename(file)
   if (SPECIAL_ROUTE_FILES.has(name))
     return analysis.exportedNames.includes('default') ? undefined : `${file} has no default export: export default its ${SPECIAL_FILE_DEFAULTS.get(name.replace(TS_EXT_RE, ''))}.`

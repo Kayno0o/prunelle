@@ -62,6 +62,31 @@ export function resolveExportTarget(
   return { file, exportName }
 }
 
+/** The module a namespace stands for once exported by `file` as `name`: `export * as name from './m'`, or `import * as name from './m'` then `export { name }`, through any re-export chain. */
+export function resolveNamespaceModule(graph: ModuleGraph, load: LoadModule, file: string, name: string, depth = 0): string | undefined {
+  if (depth > MAX_REEXPORT_DEPTH)
+    return undefined
+  const analysis = load(file)
+  if (analysis === undefined)
+    return undefined
+  const direct = analysis.reexports.find(r => r.exported === name)
+  if (direct !== undefined) {
+    const next = graph.resolve(file, direct.source)
+    if (next === undefined || !isTsFile(next))
+      return undefined
+    return direct.local === '*' ? next : resolveNamespaceModule(graph, load, next, direct.local, depth + 1)
+  }
+  for (const re of analysis.reexports) {
+    if (re.exported !== '*')
+      continue
+    const next = graph.resolve(file, re.source)
+    const found = next !== undefined && isTsFile(next) ? resolveNamespaceModule(graph, load, next, name, depth + 1) : undefined
+    if (found !== undefined)
+      return found
+  }
+  return undefined
+}
+
 export function moduleHasInteractiveExport(graph: ModuleGraph, load: LoadModule, file: string, seen = new Set<string>()): boolean {
   if (seen.has(file))
     return false
@@ -75,7 +100,7 @@ export function moduleHasInteractiveExport(graph: ModuleGraph, load: LoadModule,
     const next = graph.resolve(file, re.source)
     if (next === undefined || !isTsFile(next))
       continue
-    if (re.exported === '*') {
+    if (re.local === '*') {
       if (moduleHasInteractiveExport(graph, load, next, seen))
         return true
     }
@@ -134,6 +159,20 @@ const COMPONENT_NAME_RE = /^[A-Z]/
 // Every binding's value read of `local`, in source order.
 const allValueReads = (analysis: ModuleAnalysis, local: string): number[] =>
   analysis.bindings.map(b => b.valueRefs.get(local)).filter((offset): offset is number => offset !== undefined)
+
+// Where `local` is the whole initialiser of an exported `const`, which re-exports it under that name instead of reading it.
+function exportAliasStarts(analysis: ModuleAnalysis, local: string): Set<number> {
+  const starts = new Set<number>()
+  for (const stmt of analysis.program.body) {
+    if (stmt.type !== 'ExportNamedDeclaration' || stmt.declaration?.type !== 'VariableDeclaration')
+      continue
+    for (const d of stmt.declaration.declarations) {
+      if (d.id.type === 'Identifier' && d.init?.type === 'Identifier' && d.init.name === local)
+        starts.add(d.init.start)
+    }
+  }
+  return starts
+}
 
 // All unshadowed non-JSX value reads of `local` in `analysis.program`, used only when a line-ignore hides the first recorded offset.
 function allProgramValueReads(analysis: ModuleAnalysis, local: string): number[] {
@@ -234,7 +273,8 @@ export function createPromoter(
   const recordValueUses = (file: string, analysis: ModuleAnalysis): void => {
     for (const imp of analysis.imports) {
       for (const spec of imp.specifiers) {
-        const offsets = spec.imported === '*' || !COMPONENT_NAME_RE.test(spec.local) ? [] : allValueReads(analysis, spec.local)
+        // `export const Y = B` is a re-export under another name, followed like `export { B as Y }`, not a value read.
+        const offsets = spec.imported === '*' || !COMPONENT_NAME_RE.test(spec.local) ? [] : allValueReads(analysis, spec.local).filter(o => !exportAliasStarts(analysis, spec.local).has(o))
         if (offsets.length === 0 || reportedValueUses.has(`${file}#${spec.local}`) || interactiveKind(file, imp.source, spec.imported) !== 'export')
           continue
         reportedValueUses.add(`${file}#${spec.local}`)

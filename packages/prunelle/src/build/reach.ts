@@ -105,9 +105,10 @@ export function createReachWalker(graph: ModuleGraph, islands: IslandPlan, islan
       if (chunk === undefined)
         continue
       reach.chunks.add(chunk)
-      const isDeferred = analysis.deferredIslandTags.has(localName)
-        || (target.defaultHydrate !== undefined && target.defaultHydrate !== 'load')
-      if (!isDeferred)
+      // Each use counts on its own: `$hydrate="load"` is eager whatever the island file says, and a use with no `$hydrate` takes the file's mode.
+      const fileLoads = target.defaultHydrate === undefined || target.defaultHydrate === 'load'
+      const uses = analysis.hydrateUses.get(localName)
+      if (uses === undefined ? fileLoads : [...uses].some(mode => mode === 'load' || (mode === '' && fileLoads)))
         reach.eager.add(chunk)
     }
     return false

@@ -317,3 +317,78 @@ describe('only islands a page renders count (#162)', () => {
     expect(htmlC).not.toContain(defaultChunk)
   })
 })
+
+describe('island chunk names and weight classes (#417)', () => {
+  const widget = (name: string) => `import { signal } from 'prunelle'\nexport default function ${name}() { const n = signal(0); return <button type="button" onClick={() => n.value++}>{n.value}</button> }\n`
+
+  it('gives an island file named with %, #, ?, & a chunk URL that needs no escaping', async () => {
+    const names = ['a%b', 'c#d', 'q?r', 'x&y']
+    const dir = appWith({
+      'src/routes/index.tsx': `${names.map((n, i) => `import W${i} from '../c/${n}'`).join('\n')}\nexport const prerender = true\nexport default function P() { return <main>${names.map((_, i) => `<W${i} />`).join('')}</main> }\n`,
+      ...Object.fromEntries(names.map((n, i) => [`src/c/${n}.tsx`, widget(`W${i}`)])),
+    })
+    const manifest = await build({ root: dir })
+    const chunks = Object.values(manifest.islands)
+    expect(chunks).toHaveLength(4)
+    for (const chunk of chunks)
+      expect(chunk).toMatch(/^\/_pru\/[\w.-]+$/)
+    const t = await testApp({ root: dir, prebuilt: true })
+    for (const chunk of chunks)
+      expect((await t.get(chunk)).status).toBe(200)
+  })
+
+  it('counts a tag used eagerly and with $hydrate="visible" as eager, and $hydrate="load" over a file defaulting to visible', async () => {
+    const dir = appWith({
+      'src/c/Both.tsx': widget('Both'),
+      'src/c/Lazy.tsx': `${widget('Lazy')}export const hydrate = 'visible'\n`,
+      'src/routes/both.tsx': 'import Both from \'../c/Both\'\nexport const prerender = true\nexport default function P() { return <main><Both /><Both $hydrate="visible" /></main> }\n',
+      'src/routes/lazy.tsx': 'import Lazy from \'../c/Lazy\'\nexport const prerender = true\nexport default function P() { return <main><Lazy $hydrate="load" /></main> }\n',
+      'src/routes/onlylazy.tsx': 'import Both from \'../c/Both\'\nexport const prerender = true\nexport default function P() { return <main><Both $hydrate="visible" /></main> }\n',
+    })
+    const manifest = await build({ root: dir })
+    const route = (path: string) => manifest.routes.find(r => r.path === path)!
+    expect(route('/both').eagerIslandChunks ?? []).toEqual(route('/both').islandChunks)
+    expect(route('/lazy').eagerIslandChunks ?? []).toEqual(route('/lazy').islandChunks)
+    expect(route('/lazy').islandChunks).toHaveLength(1)
+    expect(route('/onlylazy').eagerIslandChunks ?? []).toEqual([])
+  })
+})
+
+describe('islands reached through a .js specifier, a namespace re-export or a const alias (#405, #406)', () => {
+  const button = (name: string) => `import { signal } from 'prunelle'\nexport function ${name}() { const n = signal(0); return <button type="button" onClick={() => n.value++}>{n.value}</button> }\n`
+  const page = (body: string, imports: string) => `${imports}\nexport const prerender = true\nexport default function P() { return <main>${body}</main> }\n`
+
+  it('follows ../c/Counter.js to Counter.tsx, util.js to util.ts and index.js to index.tsx', async () => {
+    const counter = 'import { signal } from \'prunelle\'\nimport { start } from \'./util.js\'\nexport default function Counter() { const n = signal(start); return <button type="button" onClick={() => n.value++}>{n.value}</button> }\n'
+    const dir = appWith({
+      'src/routes/a.tsx': page('<Counter />', 'import Counter from \'../c/Counter.js\''),
+      'src/routes/b.tsx': page('<Other />', 'import { Other } from \'../d/index.js\''),
+      'src/c/Counter.tsx': counter,
+      'src/c/util.ts': 'export const start = 41\n',
+      'src/d/index.tsx': button('Other'),
+    })
+    const manifest = await build({ root: dir })
+    expect(manifest.routes.find(r => r.path === '/a')!.islandChunks).toHaveLength(1)
+    expect(manifest.routes.find(r => r.path === '/b')!.islandChunks).toHaveLength(1)
+    const chunkText = readdirSync(join(dir, 'dist/client')).filter(f => f.endsWith('.js')).map(f => readFileSync(join(dir, 'dist/client', f), 'utf8')).join('\n')
+    expect(chunkText).toContain('41')
+  })
+
+  const barrel = { 'src/c/barrel.tsx': button('B') }
+  const cases: Record<string, Record<string, string>> = {
+    'export * as inner from a barrel': { ...barrel, 'src/c/index.ts': 'export * as inner from \'./barrel\'\n', 'src/routes/a.tsx': page('<inner.B />', 'import { inner } from \'../c\'') },
+    'import * as X then export { X }': { ...barrel, 'src/c/index.ts': 'import * as X from \'./barrel\'\nexport { X }\n', 'src/routes/a.tsx': page('<X.B />', 'import { X } from \'../c\'') },
+    'a nested namespace W.X.B': { ...barrel, 'src/c/mid.ts': 'import * as X from \'./barrel\'\nexport { X }\n', 'src/c/index.ts': 'import * as W from \'./mid\'\nexport { W }\n', 'src/routes/a.tsx': page('<W.X.B />', 'import { W } from \'../c\'') },
+    'export const Y = B': { ...barrel, 'src/c/index.ts': 'import { B } from \'./barrel\'\nexport const Y = B\n', 'src/routes/a.tsx': page('<Y />', 'import { Y } from \'../c\'') },
+  }
+  for (const [name, files] of Object.entries(cases)) {
+    it(`ships the island for ${name}`, async () => {
+      const dir = appWith(files)
+      expect((await checkProject(dir, { skipTypecheck: true })).warnings.filter(w => w.includes('island-by-value'))).toEqual([])
+      const manifest = await build({ root: dir })
+      expect(manifest.routes.find(r => r.path === '/a')!.islandChunks).toHaveLength(1)
+      const t = await testApp({ root: dir, prebuilt: true })
+      expect(await (await t.get('/a')).text()).toContain('<pru-island')
+    })
+  }
+})
