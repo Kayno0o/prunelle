@@ -1,34 +1,16 @@
 // File-level primitive/JSX expression analysis shared identically by SSR and DOM compilers for `setText` vs `insert` slot planning.
 
-import type {
-  CallExpression,
-  Expression,
-  Node,
-  ObjectPattern,
-  ParamPattern,
-  Program,
-} from 'oxc-parser'
+import type { CallExpression, Expression, Node, ObjectPattern, ParamPattern, Program } from 'oxc-parser'
 import { walk } from './ast'
 import { collectPatternNames, containsJsx, unwrapTsExpr } from './shared'
 import { matchJsxMapCall } from './slots'
 
-const PRIMITIVE_GLOBALS = new Set([
-  'String', 'Number', 'Boolean', 'parseInt', 'parseFloat',
-  'encodeURI', 'encodeURIComponent', 'decodeURI', 'decodeURIComponent',
-])
-
-const PRIMITIVE_METHODS = new Set([
-  'toString', 'toFixed', 'toPrecision', 'toExponential', 'toLocaleString',
-  'toLocaleDateString', 'toLocaleTimeString', 'toISOString', 'toUpperCase',
-  'toLowerCase', 'toLocaleUpperCase', 'toLocaleLowerCase', 'trim', 'trimStart',
-  'trimEnd', 'join', 'padStart', 'padEnd', 'repeat', 'replace', 'replaceAll',
-  'substring', 'substr', 'charAt', 'charCodeAt', 'codePointAt', 'indexOf',
-  'lastIndexOf', 'includes', 'startsWith', 'endsWith', 'getTime', 'getFullYear',
-  'getMonth', 'getDate', 'getHours', 'getMinutes', 'getSeconds',
-])
-
+const PRIMITIVE_GLOBALS = new Set(['String', 'Number', 'Boolean', 'parseInt', 'parseFloat', 'encodeURI', 'encodeURIComponent', 'decodeURI', 'decodeURIComponent'])
+const PRIMITIVE_METHODS = new Set(['toString', 'toFixed', 'toPrecision', 'toExponential', 'toLocaleString', 'toLocaleDateString', 'toLocaleTimeString', 'toISOString', 'toUpperCase', 'toLowerCase', 'toLocaleUpperCase', 'toLocaleLowerCase', 'trim', 'trimStart', 'trimEnd', 'join', 'padStart', 'padEnd', 'repeat', 'replace', 'replaceAll', 'substring', 'substr', 'charAt', 'charCodeAt', 'codePointAt', 'indexOf', 'lastIndexOf', 'includes', 'startsWith', 'endsWith', 'getTime', 'getFullYear', 'getMonth', 'getDate', 'getHours', 'getMinutes', 'getSeconds'])
 const PRIMITIVE_PROPS = new Set(['length', 'size', 'byteLength'])
 const PRIMITIVE_IDENTIFIERS = new Set(['undefined', 'NaN', 'Infinity'])
+const PRIMITIVE_TS_TYPES = new Set(['TSStringKeyword', 'TSNumberKeyword', 'TSBooleanKeyword', 'TSBigIntKeyword', 'TSSymbolKeyword', 'TSNullKeyword', 'TSUndefinedKeyword', 'TSVoidKeyword', 'TSNeverKeyword', 'TSLiteralType', 'TSTemplateLiteralType'])
+const WRAPPER_OBJECT_TYPES = new Set(['Readonly', 'Partial', 'Required'])
 
 function isKnownPrimitiveCall(node: CallExpression): boolean {
   const callee = node.callee
@@ -47,39 +29,76 @@ function isKnownPrimitiveCall(node: CallExpression): boolean {
   return false
 }
 
-function isPrimitiveTypeNode(node: Node | null | undefined): boolean {
-  if (node === null || node === undefined)
-    return false
-  switch (node.type) {
-    case 'TSStringKeyword':
-    case 'TSNumberKeyword':
-    case 'TSBooleanKeyword':
-    case 'TSBigIntKeyword':
-    case 'TSSymbolKeyword':
-    case 'TSNullKeyword':
-    case 'TSUndefinedKeyword':
-    case 'TSVoidKeyword':
-    case 'TSNeverKeyword':
-    case 'TSLiteralType':
-    case 'TSTemplateLiteralType':
-      return true
-    case 'TSParenthesizedType':
-      return isPrimitiveTypeNode(node.typeAnnotation)
-    case 'TSUnionType':
-      return node.types.length > 0 && node.types.every(isPrimitiveTypeNode)
-    default:
-      return false
-  }
+type LocalTypeDef = Extract<Node, { type: 'TSInterfaceDeclaration' | 'TSTypeAliasDeclaration' }>
+type LocalTypeMap = ReadonlyMap<string, readonly LocalTypeDef[]>
+
+interface ObjectTypePrimitives {
+  prims: Set<string>
+  primSignals: Set<string>
+  arrayElemPrims: Map<string, Set<string>>
+  nestedPrims: Map<string, Set<string>>
 }
 
-function isPrimitiveSignalTypeNode(node: Node | null | undefined): boolean {
-  if (node === null || node === undefined || node.type !== 'TSTypeReference')
+const emptyObjPrims = (): ObjectTypePrimitives => ({ prims: new Set(), primSignals: new Set(), arrayElemPrims: new Map(), nestedPrims: new Map() })
+
+function collectLocalTypes(program: Program): Map<string, LocalTypeDef[]> {
+  const types = new Map<string, LocalTypeDef[]>()
+  for (const stmt of program.body) {
+    const decl = stmt.type === 'ExportNamedDeclaration' ? stmt.declaration : stmt
+    if (decl?.type === 'TSInterfaceDeclaration' || decl?.type === 'TSTypeAliasDeclaration') {
+      const list = types.get(decl.id.name) ?? []
+      list.push(decl)
+      types.set(decl.id.name, list)
+    }
+  }
+  return types
+}
+
+function withTypeParams(seen: ReadonlySet<string> | undefined, name: string, def: LocalTypeDef): Set<string> {
+  const next = new Set(seen)
+  next.add(name)
+  for (const tp of def.typeParameters?.params ?? [])
+    next.add(tp.name.name)
+  return next
+}
+
+function resolveSingleAlias(name: string, types: LocalTypeMap | undefined, seen: ReadonlySet<string> | undefined): { node: Node, nextSeen: Set<string> } | undefined {
+  if (types === undefined || seen?.has(name))
+    return undefined
+  const defs = types.get(name)
+  if (defs?.length !== 1 || defs[0]!.type !== 'TSTypeAliasDeclaration')
+    return undefined
+  return { node: defs[0]!.typeAnnotation, nextSeen: withTypeParams(seen, name, defs[0]!) }
+}
+
+function isPrimitiveTypeNode(node: Node | null | undefined, types?: LocalTypeMap, seen?: ReadonlySet<string>): boolean {
+  if (node == null)
     return false
-  const name = node.typeName.type === 'Identifier' ? node.typeName.name : ''
-  if (name !== 'Signal' && name !== 'ReadonlySignal')
+  if (PRIMITIVE_TS_TYPES.has(node.type))
+    return true
+  if (node.type === 'TSParenthesizedType')
+    return isPrimitiveTypeNode(node.typeAnnotation, types, seen)
+  if (node.type === 'TSUnionType')
+    return node.types.length > 0 && node.types.every(t => isPrimitiveTypeNode(t, types, seen))
+  if (node.type === 'TSTypeReference' && node.typeName.type === 'Identifier') {
+    const alias = resolveSingleAlias(node.typeName.name, types, seen)
+    return alias !== undefined && isPrimitiveTypeNode(alias.node, types, alias.nextSeen)
+  }
+  return false
+}
+
+function isPrimitiveSignalTypeNode(node: Node | null | undefined, types?: LocalTypeMap, seen?: ReadonlySet<string>): boolean {
+  if (node == null)
     return false
-  const params = node.typeArguments?.params
-  return params !== undefined && params.length === 1 && isPrimitiveTypeNode(params[0])
+  if (node.type === 'TSParenthesizedType')
+    return isPrimitiveSignalTypeNode(node.typeAnnotation, types, seen)
+  if (node.type !== 'TSTypeReference' || node.typeName.type !== 'Identifier')
+    return false
+  const name = node.typeName.name
+  if (name === 'Signal' || name === 'ReadonlySignal')
+    return node.typeArguments?.params.length === 1 && isPrimitiveTypeNode(node.typeArguments.params[0], types, seen)
+  const alias = resolveSingleAlias(name, types, seen)
+  return alias !== undefined && isPrimitiveSignalTypeNode(alias.node, types, alias.nextSeen)
 }
 
 function memberPropKey(node: Node): string | undefined {
@@ -90,50 +109,117 @@ function memberPropKey(node: Node): string | undefined {
   return undefined
 }
 
-function extractTypeLiteralPrimitives(typeNode: Node | null | undefined): { prims: Set<string>, primSignals: Set<string>, arrayElemPrims: Map<string, Set<string>>, nestedPrims: Map<string, Set<string>> } | undefined {
-  if (typeNode === null || typeNode === undefined || typeNode.type !== 'TSTypeLiteral')
-    return undefined
-  const prims = new Set<string>()
-  const primSignals = new Set<string>()
-  const arrayElemPrims = new Map<string, Set<string>>()
-  const nestedPrims = new Map<string, Set<string>>()
-  for (const m of typeNode.members) {
-    if (m.type !== 'TSPropertySignature' || m.computed || m.typeAnnotation === null || m.typeAnnotation === undefined)
+function mergeObjectTypePrimitives(target: ObjectTypePrimitives, src: ObjectTypePrimitives): void {
+  for (const k of src.prims) target.prims.add(k)
+  for (const k of src.primSignals) target.primSignals.add(k)
+  for (const [k, v] of src.arrayElemPrims) target.arrayElemPrims.set(k, v)
+  for (const [k, v] of src.nestedPrims) target.nestedPrims.set(k, v)
+}
+
+function collectMembersPrimitives(members: readonly Node[], out: ObjectTypePrimitives, types?: LocalTypeMap, seen?: ReadonlySet<string>): void {
+  for (const m of members) {
+    if (m.type !== 'TSPropertySignature' || m.computed)
       continue
     const key = memberPropKey(m.key)
     if (key === undefined)
       continue
+    out.prims.delete(key)
+    out.primSignals.delete(key)
+    out.arrayElemPrims.delete(key)
+    out.nestedPrims.delete(key)
+    if (m.typeAnnotation == null)
+      continue
     const ann = m.typeAnnotation.typeAnnotation
-    if (isPrimitiveTypeNode(ann))
-      prims.add(key)
-    else if (isPrimitiveSignalTypeNode(ann))
-      primSignals.add(key)
-    else if (ann.type === 'TSTypeLiteral') {
-      const nested = extractTypeLiteralPrimitives(ann)
-      if (nested !== undefined && nested.prims.size > 0)
-        nestedPrims.set(key, nested.prims)
-    }
+    if (isPrimitiveTypeNode(ann, types, seen))
+      out.prims.add(key)
+    else if (isPrimitiveSignalTypeNode(ann, types, seen))
+      out.primSignals.add(key)
     else {
-      const elem = extractArrayElementPrimitives(ann)
+      const elem = extractArrayElementPrimitives(ann, types, seen)
       if (elem !== undefined && elem.size > 0)
-        arrayElemPrims.set(key, elem)
+        out.arrayElemPrims.set(key, elem)
+      else {
+        const nested = extractTypeLiteralPrimitives(ann, types, seen)
+        if (nested !== undefined && nested.prims.size > 0)
+          out.nestedPrims.set(key, nested.prims)
+      }
     }
   }
-  return { prims, primSignals, arrayElemPrims, nestedPrims }
 }
 
-function extractArrayElementPrimitives(typeNode: Node | null | undefined): Set<string> | undefined {
-  if (typeNode === null || typeNode === undefined)
+function resolveLocalObjectType(name: string, types: LocalTypeMap, seen?: ReadonlySet<string>): ObjectTypePrimitives | undefined {
+  const defs = seen?.has(name) ? undefined : types.get(name)
+  if (defs === undefined)
     return undefined
-  if (typeNode.type === 'TSParenthesizedType' || typeNode.type === 'TSTypeOperator')
-    return extractArrayElementPrimitives(typeNode.typeAnnotation)
+  const out = emptyObjPrims()
+  let resolved = false
+  for (const def of defs) {
+    const nextSeen = withTypeParams(seen, name, def)
+    if (def.type === 'TSInterfaceDeclaration') {
+      resolved = true
+      for (const ext of def.extends) {
+        const base = ext.expression.type === 'Identifier' ? resolveLocalObjectType(ext.expression.name, types, nextSeen) : undefined
+        if (base !== undefined)
+          mergeObjectTypePrimitives(out, base)
+      }
+      collectMembersPrimitives(def.body.body, out, types, nextSeen)
+    }
+    else {
+      const aliased = extractTypeLiteralPrimitives(def.typeAnnotation, types, nextSeen)
+      if (aliased !== undefined) {
+        resolved = true
+        mergeObjectTypePrimitives(out, aliased)
+      }
+    }
+  }
+  return resolved ? out : undefined
+}
+
+function extractTypeLiteralPrimitives(typeNode: Node | null | undefined, types?: LocalTypeMap, seen?: ReadonlySet<string>): ObjectTypePrimitives | undefined {
+  if (typeNode == null)
+    return undefined
+  if (typeNode.type === 'TSParenthesizedType' || (typeNode.type === 'TSTypeOperator' && typeNode.operator === 'readonly'))
+    return extractTypeLiteralPrimitives(typeNode.typeAnnotation, types, seen)
+  if (typeNode.type === 'TSTypeLiteral' || typeNode.type === 'TSInterfaceBody') {
+    const out = emptyObjPrims()
+    collectMembersPrimitives(typeNode.type === 'TSTypeLiteral' ? typeNode.members : typeNode.body, out, types, seen)
+    return out
+  }
+  if (typeNode.type === 'TSIntersectionType') {
+    const out = emptyObjPrims()
+    let resolved = false
+    for (const part of typeNode.types) {
+      const info = extractTypeLiteralPrimitives(part, types, seen)
+      if (info !== undefined) {
+        resolved = true
+        mergeObjectTypePrimitives(out, info)
+      }
+    }
+    return resolved ? out : undefined
+  }
+  if (typeNode.type === 'TSTypeReference' && typeNode.typeName.type === 'Identifier') {
+    const name = typeNode.typeName.name
+    if (WRAPPER_OBJECT_TYPES.has(name) && typeNode.typeArguments?.params.length === 1)
+      return extractTypeLiteralPrimitives(typeNode.typeArguments.params[0], types, seen)
+    return types !== undefined ? resolveLocalObjectType(name, types, seen) : undefined
+  }
+  return undefined
+}
+
+function extractArrayElementPrimitives(typeNode: Node | null | undefined, types?: LocalTypeMap, seen?: ReadonlySet<string>): Set<string> | undefined {
+  if (typeNode == null)
+    return undefined
+  if (typeNode.type === 'TSParenthesizedType' || (typeNode.type === 'TSTypeOperator' && typeNode.operator === 'readonly'))
+    return extractArrayElementPrimitives(typeNode.typeAnnotation, types, seen)
   if (typeNode.type === 'TSArrayType')
-    return extractTypeLiteralPrimitives(typeNode.elementType)?.prims
+    return extractTypeLiteralPrimitives(typeNode.elementType, types, seen)?.prims
   if (typeNode.type === 'TSTypeReference' && typeNode.typeName.type === 'Identifier') {
     const name = typeNode.typeName.name
     const params = typeNode.typeArguments?.params
-    if ((name === 'Array' || name === 'ReadonlyArray') && params !== undefined && params.length === 1)
-      return extractTypeLiteralPrimitives(params[0])?.prims
+    if ((name === 'Array' || name === 'ReadonlyArray') && params?.length === 1)
+      return extractTypeLiteralPrimitives(params[0], types, seen)?.prims
+    const alias = resolveSingleAlias(name, types, seen)
+    return alias !== undefined ? extractArrayElementPrimitives(alias.node, types, alias.nextSeen) : undefined
   }
   return undefined
 }
@@ -147,30 +233,21 @@ function mapTargetArrayName(target: Node): string | undefined {
   return undefined
 }
 
-function markAmbiguousPropObject(
-  name: string,
-  map: Map<string, Set<string>>,
-  ambiguous: Set<string>,
-): void {
+function markAmbiguousPropObject(name: string, map: Map<string, Set<string>>, ambiguous: Set<string>): void {
   map.delete(name)
   ambiguous.add(name)
 }
 
-function registerTypedParamKeys(
-  name: string,
-  keys: Set<string>,
-  map: Map<string, Set<string>>,
-  ambiguous: Set<string>,
-): void {
+function registerTypedParamKeys(name: string, keys: Set<string> | undefined, map: Map<string, Set<string>>, ambiguous: Set<string>): void {
+  if (keys === undefined) {
+    markAmbiguousPropObject(name, map, ambiguous)
+    return
+  }
   if (ambiguous.has(name))
     return
   const prev = map.get(name)
   if (prev !== undefined) {
-    const shared = new Set<string>()
-    for (const k of prev) {
-      if (keys.has(k))
-        shared.add(k)
-    }
+    const shared = new Set<string>([...prev].filter(k => keys.has(k)))
     if (shared.size > 0)
       map.set(name, shared)
     else
@@ -244,6 +321,7 @@ function resolveDeferredInits(
 }
 
 interface ParamTypeState {
+  types: LocalTypeMap
   primCandidates: Set<string>
   nonPrimNames: Set<string>
   sigCandidates: Set<string>
@@ -268,7 +346,7 @@ function markPatternUnknownObjects(pat: Node | null | undefined, state: ParamTyp
 }
 
 function recordObjectPatternTypes(pat: ObjectPattern, typeNode: Node | null | undefined, state: ParamTypeState): void {
-  const info = extractTypeLiteralPrimitives(typeNode)
+  const info = extractTypeLiteralPrimitives(typeNode, state.types)
   for (const prop of pat.properties) {
     if (prop.type === 'RestElement') {
       state.markNonPrim(prop.argument)
@@ -290,16 +368,8 @@ function recordObjectPatternTypes(pat: ObjectPattern, typeNode: Node | null | un
         markPatternUnknownObjects(val, state)
         continue
       }
-      const elemPrims = info.arrayElemPrims.get(key)
-      if (elemPrims !== undefined)
-        registerTypedParamKeys(val.name, elemPrims, state.arrayElemPrimKeys, state.ambiguousArrayObjects)
-      else
-        markAmbiguousPropObject(val.name, state.arrayElemPrimKeys, state.ambiguousArrayObjects)
-      const nested = info.nestedPrims.get(key)
-      if (nested !== undefined)
-        registerTypedParamKeys(val.name, nested, state.primitivePropKeys, state.ambiguousPropObjects)
-      else
-        markAmbiguousPropObject(val.name, state.primitivePropKeys, state.ambiguousPropObjects)
+      registerTypedParamKeys(val.name, info.arrayElemPrims.get(key), state.arrayElemPrimKeys, state.ambiguousArrayObjects)
+      registerTypedParamKeys(val.name, info.nestedPrims.get(key), state.primitivePropKeys, state.ambiguousPropObjects)
       state.markNonPrim(val)
       continue
     }
@@ -308,13 +378,7 @@ function recordObjectPatternTypes(pat: ObjectPattern, typeNode: Node | null | un
   }
 }
 
-function recordParam(
-  param: ParamPattern,
-  isComponentFirstParam: boolean,
-  isMapItemParam: boolean,
-  isMapIndexParam: boolean,
-  state: ParamTypeState,
-): void {
+function recordParam(param: ParamPattern, isComponentFirstParam: boolean, isMapItemParam: boolean, isMapIndexParam: boolean, state: ParamTypeState): void {
   const inner = param.type === 'AssignmentPattern' ? param.left : param
   if (inner.type === 'ObjectPattern') {
     recordObjectPatternTypes(inner, inner.typeAnnotation?.typeAnnotation, state)
@@ -322,13 +386,13 @@ function recordParam(
   }
   if (inner.type === 'Identifier') {
     const ann = inner.typeAnnotation?.typeAnnotation
-    if (isMapIndexParam || isPrimitiveTypeNode(ann)) {
+    if (isMapIndexParam || isPrimitiveTypeNode(ann, state.types)) {
       state.primCandidates.add(inner.name)
       state.nonSigNames.add(inner.name)
       markPatternUnknownObjects(inner, state)
       return
     }
-    if (isPrimitiveSignalTypeNode(ann)) {
+    if (isPrimitiveSignalTypeNode(ann, state.types)) {
       state.sigCandidates.add(inner.name)
       state.nonPrimNames.add(inner.name)
       markPatternUnknownObjects(inner, state)
@@ -336,21 +400,62 @@ function recordParam(
     }
     if (isComponentFirstParam)
       state.propsParams.add(inner.name)
-    const info = extractTypeLiteralPrimitives(ann)
-    if (info !== undefined)
-      registerTypedParamKeys(inner.name, info.prims, state.primitivePropKeys, state.ambiguousPropObjects)
-    else if (!isMapItemParam)
-      markAmbiguousPropObject(inner.name, state.primitivePropKeys, state.ambiguousPropObjects)
-    const elemPrims = extractArrayElementPrimitives(ann)
-    if (elemPrims !== undefined)
-      registerTypedParamKeys(inner.name, elemPrims, state.arrayElemPrimKeys, state.ambiguousArrayObjects)
-    else
-      markAmbiguousPropObject(inner.name, state.arrayElemPrimKeys, state.ambiguousArrayObjects)
+    const info = extractTypeLiteralPrimitives(ann, state.types)
+    if (info !== undefined || !isMapItemParam)
+      registerTypedParamKeys(inner.name, info?.prims, state.primitivePropKeys, state.ambiguousPropObjects)
+    registerTypedParamKeys(inner.name, extractArrayElementPrimitives(ann, state.types), state.arrayElemPrimKeys, state.ambiguousArrayObjects)
     state.markNonPrim(inner)
     return
   }
   state.markNonPrim(inner)
   markPatternUnknownObjects(inner, state)
+}
+
+type DeferredInit = { name: string, init: Node, isSignal: boolean, signalKind?: 'signal' | 'computed' }
+
+function recordVarDeclaration(
+  node: Extract<Node, { type: 'VariableDeclaration' }>,
+  state: ParamTypeState,
+  jsxNodes: WeakSet<Node>,
+  jsxVars: Set<string>,
+  deferredInits: DeferredInit[],
+): void {
+  for (const d of node.declarations) {
+    markPatternUnknownObjects(d.id, state)
+    if (d.init !== null && containsJsx(d.init, jsxNodes))
+      collectPatternNames(d.id, jsxVars)
+    if (d.id.type === 'Identifier') {
+      const ann = d.id.typeAnnotation?.typeAnnotation
+      if (isPrimitiveTypeNode(ann, state.types)) {
+        state.primCandidates.add(d.id.name)
+        state.nonSigNames.add(d.id.name)
+        continue
+      }
+      if (isPrimitiveSignalTypeNode(ann, state.types)) {
+        state.sigCandidates.add(d.id.name)
+        state.nonPrimNames.add(d.id.name)
+        continue
+      }
+      if (node.kind === 'const' && d.init !== null) {
+        const sig = isSignalCall(d.init)
+        if (sig !== undefined) {
+          state.nonPrimNames.add(d.id.name)
+          const tArgs = sig.call.typeArguments?.params
+          if (ann === undefined && (tArgs === undefined || tArgs.length === 0))
+            deferredInits.push({ name: d.id.name, init: sig.call, isSignal: true, signalKind: sig.kind })
+          else if (ann === undefined && tArgs?.length === 1 && isPrimitiveTypeNode(tArgs[0], state.types))
+            state.sigCandidates.add(d.id.name)
+          else
+            state.nonSigNames.add(d.id.name)
+          continue
+        }
+        deferredInits.push({ name: d.id.name, init: d.init, isSignal: false })
+        state.nonSigNames.add(d.id.name)
+        continue
+      }
+    }
+    state.markNonPrim(d.id)
+  }
 }
 
 /**
@@ -368,28 +473,17 @@ export function createExprContext(program: Program, jsxNodes: WeakSet<Node>): Ex
   const arrayElemPrimKeys = new Map<string, Set<string>>()
   const ambiguousArrayObjects = new Set<string>()
   const jsxVars = new Set<string>()
-  const deferredInits: { name: string, init: Node, isSignal: boolean, signalKind?: 'signal' | 'computed' }[] = []
-
+  const deferredInits: DeferredInit[] = []
   const markNonPrim = (pat: Node | null | undefined): void => {
-    if (pat === null || pat === undefined)
-      return
-    collectPatternNames(pat, nonPrimNames)
-    collectPatternNames(pat, nonSigNames)
+    if (pat != null) {
+      collectPatternNames(pat, nonPrimNames)
+      collectPatternNames(pat, nonSigNames)
+    }
   }
-
   const paramState: ParamTypeState = {
-    primCandidates,
-    nonPrimNames,
-    sigCandidates,
-    nonSigNames,
-    propsParams,
-    primitivePropKeys,
-    ambiguousPropObjects,
-    arrayElemPrimKeys,
-    ambiguousArrayObjects,
-    markNonPrim,
+    types: collectLocalTypes(program), primCandidates, nonPrimNames, sigCandidates, nonSigNames,
+    propsParams, primitivePropKeys, ambiguousPropObjects, arrayElemPrimKeys, ambiguousArrayObjects, markNonPrim,
   }
-
   const mapCallbacks = new WeakSet<Node>()
   const mapItemTargets = new Map<Node, { targetName: string, paramName: string }>()
   walk(program, (node) => {
@@ -403,43 +497,9 @@ export function createExprContext(program: Program, jsxNodes: WeakSet<Node>): Ex
         mapItemTargets.set(mapMatch.cb, { targetName, paramName })
     }
   })
-
   walk(program, (node) => {
     if (node.type === 'VariableDeclaration') {
-      for (const d of node.declarations) {
-        markPatternUnknownObjects(d.id, paramState)
-        if (d.init !== null && containsJsx(d.init, jsxNodes))
-          collectPatternNames(d.id, jsxVars)
-        if (d.id.type === 'Identifier') {
-          const ann = d.id.typeAnnotation?.typeAnnotation
-          if (isPrimitiveTypeNode(ann)) {
-            primCandidates.add(d.id.name)
-            nonSigNames.add(d.id.name)
-            continue
-          }
-          if (isPrimitiveSignalTypeNode(ann)) {
-            sigCandidates.add(d.id.name)
-            nonPrimNames.add(d.id.name)
-            continue
-          }
-          if (node.kind === 'const' && d.init !== null) {
-            const sig = isSignalCall(d.init)
-            if (sig !== undefined) {
-              nonPrimNames.add(d.id.name)
-              const tArgs = sig.call.typeArguments?.params
-              if (tArgs !== undefined && tArgs.length === 1 && isPrimitiveTypeNode(tArgs[0]))
-                sigCandidates.add(d.id.name)
-              else
-                deferredInits.push({ name: d.id.name, init: sig.call, isSignal: true, signalKind: sig.kind })
-              continue
-            }
-            deferredInits.push({ name: d.id.name, init: d.init, isSignal: false })
-            nonSigNames.add(d.id.name)
-            continue
-          }
-        }
-        markNonPrim(d.id)
-      }
+      recordVarDeclaration(node, paramState, jsxNodes, jsxVars, deferredInits)
       return
     }
     if (node.type === 'ImportSpecifier' || node.type === 'ImportDefaultSpecifier' || node.type === 'ImportNamespaceSpecifier') {
@@ -485,7 +545,6 @@ export function createExprContext(program: Program, jsxNodes: WeakSet<Node>): Ex
       }
     }
   })
-
   for (const { targetName, paramName } of mapItemTargets.values()) {
     const elemPrims = arrayElemPrimKeys.get(targetName)
     if (elemPrims !== undefined)
@@ -493,27 +552,12 @@ export function createExprContext(program: Program, jsxNodes: WeakSet<Node>): Ex
     else
       markAmbiguousPropObject(paramName, primitivePropKeys, ambiguousPropObjects)
   }
-
-  for (const n of nonPrimNames)
-    primCandidates.delete(n)
-  for (const n of nonSigNames)
-    sigCandidates.delete(n)
-
-  const ctx: ExprContext = {
-    primitiveVars: primCandidates,
-    primitiveSignals: sigCandidates,
-    propsParams,
-    primitivePropKeys,
-    jsxVars,
-  }
-
+  for (const n of nonPrimNames) primCandidates.delete(n)
+  for (const n of nonSigNames) sigCandidates.delete(n)
+  const ctx: ExprContext = { primitiveVars: primCandidates, primitiveSignals: sigCandidates, propsParams, primitivePropKeys, jsxVars }
   resolveDeferredInits(deferredInits, primCandidates, sigCandidates, nonPrimNames, nonSigNames, ctx)
-
-  for (const n of nonPrimNames)
-    primCandidates.delete(n)
-  for (const n of nonSigNames)
-    sigCandidates.delete(n)
-
+  for (const n of nonPrimNames) primCandidates.delete(n)
+  for (const n of nonSigNames) sigCandidates.delete(n)
   return ctx
 }
 

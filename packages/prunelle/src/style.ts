@@ -1,7 +1,7 @@
 // The CSS text of a style object, shared by the server and the browser so both render the same declarations.
 
 // Properties that take a bare number; any other number gets `px`.
-const UNITLESS = new Set([
+const UNITLESS = /* @__PURE__ */ new Set([
   'animation-iteration-count', 'aspect-ratio', 'border-image-outset', 'border-image-slice', 'border-image-width',
   'box-flex', 'box-flex-group', 'box-ordinal-group', 'column-count', 'columns', 'fill-opacity', 'flex',
   'flex-grow', 'flex-negative', 'flex-order', 'flex-positive', 'flex-shrink', 'flood-opacity', 'font-weight',
@@ -82,9 +82,8 @@ function isOneValue(value: string): boolean {
   return quote === '' && depth === 0
 }
 
-/** The CSS text of a style object. A declaration that could not stay one is dropped, as a browser drops an invalid one: a key that is not a property name, a non-finite number, a string value `isOneValue` refuses. */
-export function styleText(style: Record<string, unknown>): string {
-  let out = ''
+/** Iterates valid CSS property-value pairs of a style object, dropping any declaration that could not stay one. */
+export function eachStyleProp(style: Record<string, unknown>, fn: (name: string, value: string) => void): void {
   for (const [key, value] of Object.entries(style)) {
     if (value == null || value === '' || value === false || !PROPERTY_NAME.test(key))
       continue
@@ -92,7 +91,15 @@ export function styleText(style: Record<string, unknown>): string {
       continue
     const name = cssName(key)
     const px = typeof value === 'number' && !name.startsWith('--') && !UNITLESS.has(name.replace(VENDOR, ''))
-    out += `${name}:${value}${px ? 'px' : ''};`
+    fn(name, `${value}${px ? 'px' : ''}`)
   }
+}
+
+/** The CSS text of a style object. A declaration that could not stay one is dropped, as a browser drops an invalid one: a key that is not a property name, a non-finite number, a string value `isOneValue` refuses. */
+export function styleText(style: Record<string, unknown>): string {
+  let out = ''
+  eachStyleProp(style, (name, value) => {
+    out += `${name}:${value};`
+  })
   return out
 }

@@ -282,9 +282,9 @@ function dispatchEvent(event: Event): void {
   }
   const key = `$$${event.type}`
   let current: EventTarget | null = null
-  const prevDesc = Object.getOwnPropertyDescriptor(event, 'currentTarget')
-  Object.defineProperty(event, 'currentTarget', { configurable: true, get: () => current })
-  const errors: unknown[] = []
+  let defined = false
+  let prevDesc: PropertyDescriptor | undefined
+  let errors: unknown[] | undefined
 
   try {
     const path = event.composedPath?.()
@@ -294,12 +294,17 @@ function dispatchEvent(event: Event): void {
     while (node != null) {
       const handler = node[key]
       if (typeof handler === 'function') {
+        if (!defined) {
+          prevDesc = Object.getOwnPropertyDescriptor(event, 'currentTarget')
+          Object.defineProperty(event, 'currentTarget', { configurable: true, get: () => current })
+          defined = true
+        }
         current = node
         try {
           batch(() => handler(event))
         }
         catch (err) {
-          errors.push(err)
+          ;(errors ??= []).push(err)
         }
         if (event.cancelBubble)
           break
@@ -308,16 +313,19 @@ function dispatchEvent(event: Event): void {
     }
   }
   finally {
-    if (prevDesc !== undefined)
-      Object.defineProperty(event, 'currentTarget', prevDesc)
-    else
-      delete (event as unknown as Record<string, unknown>).currentTarget
+    if (defined) {
+      if (prevDesc !== undefined)
+        Object.defineProperty(event, 'currentTarget', prevDesc)
+      else
+        delete (event as unknown as Record<string, unknown>).currentTarget
+    }
   }
   // Every handler ran: the first error is thrown as before, the others are reported.
-  for (let i = 1; i < errors.length; i++)
-    reportError(errors[i])
-  if (errors.length > 0)
+  if (errors !== undefined) {
+    for (let i = 1; i < errors.length; i++)
+      reportError(errors[i])
     throw errors[0]
+  }
 }
 
 export function delegate(events: string[]): void {

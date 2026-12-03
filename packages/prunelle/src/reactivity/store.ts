@@ -1,7 +1,8 @@
 // Deep reactive proxy store (tree-shakable: 0 B if unused).
 
+import type { HmrHost } from './hmr'
 import type { Signal } from './index'
-import { batch, isObserving, isSharedWrite, isTracking, recordSharedWrite, shareOutsideRender, sharedPath, signal, untrack, watchedSignal, writeRecorder } from './index'
+import { batch, isObserving, isSharedWrite, isTracking, recordSharedWrite, shareOutsideRender, sharedPath, untrack, watchedSignal, writeRecorder } from './index'
 
 declare const PRUNELLE_BROWSER: boolean | undefined
 // The client build defines PRUNELLE_BROWSER, which drops what only the server checks.
@@ -63,7 +64,10 @@ function getDep(target: object, key: PropertyKey): Signal<number> {
       return existing
     let ver = verCache.get(target)
     if (ver === undefined) {
-      ver = signal(0)
+      ver = watchedSignal(0, () => {
+        if (verCache.get(target) === ver)
+          verCache.delete(target)
+      })
       verCache.set(target, ver)
     }
     return ver
@@ -167,33 +171,36 @@ function wrap<T extends object>(target: T): T {
       const recorder = writeRecorder()
       const isShared = onServer() && isSharedWrite(obj)
       let dropped: [number, unknown][] | undefined
-      if (isArr && key === 'length' && (recorder || isShared)) {
-        const nextLen = typeof rawValue === 'number' || typeof rawValue === 'string' ? +rawValue : -1
-        if (Number.isInteger(nextLen) && nextLen >= 0 && nextLen < prevLength) {
-          dropped = []
-          for (let i = nextLen; i < prevLength; i++) {
-            if (Object.hasOwn(obj, i))
-              dropped.push([i, obj[i]])
+      let restore: ((fixLen: boolean) => void) | undefined
+      if (recorder || isShared) {
+        if (isArr && key === 'length') {
+          const nextLen = typeof rawValue === 'number' || typeof rawValue === 'string' ? +rawValue : -1
+          if (Number.isInteger(nextLen) && nextLen >= 0 && nextLen < prevLength) {
+            dropped = []
+            for (let i = nextLen; i < prevLength; i++) {
+              if (Object.hasOwn(obj, i))
+                dropped.push([i, obj[i]])
+            }
           }
         }
-      }
-      const restore = (fixLen: boolean) => {
-        const self = proxy as Record<PropertyKey, unknown>
-        if (had)
-          self[key] = prev
-        else
-          delete self[key]
-        if (dropped) {
-          for (const [i, v] of dropped)
-            self[i] = v
+        restore = (fixLen: boolean) => {
+          const self = proxy as Record<PropertyKey, unknown>
+          if (had)
+            self[key] = prev
+          else
+            delete self[key]
+          if (dropped) {
+            for (const [i, v] of dropped)
+              self[i] = v
+          }
+          else if (fixLen) {
+            self.length = prevLength
+          }
         }
-        else if (fixLen) {
-          self.length = prevLength
+        if (isShared && (!had || !Object.is(prev, rawValue))) {
+          const self = proxy as Record<PropertyKey, unknown>
+          recordWrite(obj, key, () => self[key] = rawValue, () => restore!(isArr), rawValue)
         }
-      }
-      if (isShared && (!had || !Object.is(prev, rawValue))) {
-        const self = proxy as Record<PropertyKey, unknown>
-        recordWrite(obj, key, () => self[key] = rawValue, () => restore(isArr), rawValue)
       }
       const ok = Reflect.set(obj, key, rawValue, receiver)
       if (!ok)
@@ -201,8 +208,8 @@ function wrap<T extends object>(target: T): T {
       const changed = !had || !Object.is(prev, rawValue)
       const lenChanged = isArr && obj.length !== prevLength
       // Undone through the proxy so readers hear it; an index written past the end also grew `length`, and truncating `length` restores dropped elements.
-      if (changed)
-        recorder?.(() => restore(lenChanged))
+      if (changed && recorder)
+        recorder(() => restore!(lenChanged))
       if (changed || lenChanged) {
         batch(() => {
           if (changed) {
@@ -261,7 +268,72 @@ export function store<T extends object>(initial: T): T {
     return initial
   if (onServer())
     shareOutsideRender(initial)
-  return wrap(initial)
+  const proxy = wrap(initial)
+  if (process.env.NODE_ENV !== 'production')
+    (globalThis as HmrHost).__pruHmr?.noteStore?.(proxy, snapshot, reconcile)
+  return proxy
+}
+
+function reconcileNode(target: Record<PropertyKey, unknown>, next: Record<PropertyKey, unknown>, seen: WeakSet<object>): void {
+  const targetRaw = unwrap(target)
+  const nextRaw = unwrap(next)
+  if (targetRaw === nextRaw || seen.has(nextRaw))
+    return
+  seen.add(nextRaw)
+  try {
+    if (Array.isArray(targetRaw)) {
+      if (!Array.isArray(nextRaw))
+        return
+      const targetArr = target as unknown as unknown[]
+      for (let i = 0; i < nextRaw.length; i++) {
+        const nv = unwrap(nextRaw[i])
+        if (i < targetRaw.length) {
+          const tv = targetRaw[i]
+          if (Object.is(tv, nv))
+            continue
+          if (isPlain(tv) && isPlain(nv) && Array.isArray(tv) === Array.isArray(nv) && !Object.isFrozen(tv)) {
+            reconcileNode(targetArr[i] as Record<PropertyKey, unknown>, nv, seen)
+            continue
+          }
+        }
+        targetArr[i] = nv
+      }
+      if (targetRaw.length !== nextRaw.length)
+        targetArr.length = nextRaw.length
+      return
+    }
+    if (Array.isArray(nextRaw))
+      return
+    for (const key of Object.keys(targetRaw)) {
+      if (!Object.hasOwn(nextRaw, key))
+        delete target[key]
+    }
+    for (const key of Object.keys(nextRaw)) {
+      if (key === '__proto__')
+        continue
+      const nv = unwrap(nextRaw[key])
+      if (Object.hasOwn(targetRaw, key)) {
+        const tv = targetRaw[key]
+        if (Object.is(tv, nv))
+          continue
+        if (isPlain(tv) && isPlain(nv) && Array.isArray(tv) === Array.isArray(nv) && !Object.isFrozen(tv)) {
+          reconcileNode(target[key] as Record<PropertyKey, unknown>, nv, seen)
+          continue
+        }
+      }
+      target[key] = nv
+    }
+  }
+  finally {
+    seen.delete(nextRaw)
+  }
+}
+
+export function reconcile<T extends object>(target: T, next: T): T {
+  if (!isPlain(unwrap(target)) || !isPlain(unwrap(next)))
+    return target
+  batch(() => untrack(() => reconcileNode(target as Record<PropertyKey, unknown>, next as Record<PropertyKey, unknown>, new WeakSet())))
+  return target
 }
 
 export function snapshot<T>(value: T): T {
@@ -271,6 +343,11 @@ export function snapshot<T>(value: T): T {
 /** @internal Test helper: number of tracked dependency keys currently cached for `target`. */
 export function _storeDepsSize(target: object): number {
   return depsCache.get(unwrap(target))?.size ?? 0
+}
+
+/** @internal Test helper: whether `target` currently has a cached fallback version signal. */
+export function _storeVerCached(target: object): boolean {
+  return verCache.has(unwrap(target))
 }
 
 function cloneRaw<T>(value: T, seen: Map<object, unknown>): T {

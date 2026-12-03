@@ -2,13 +2,15 @@
 
 import type { Signal } from './graph'
 
-/** A signal an island made while it rendered, and what its declaration was. */
-export interface HmrSignal { k: string, s: Signal<unknown> }
+/** A signal or store an island made while it rendered, and what its declaration was. */
+export interface HmrSignal { k: string, s?: Signal<unknown>, st?: () => unknown }
 
 /** What the reactivity and DOM runtimes call, once an island chunk has put it on the page. */
 export interface HmrHooks {
   /** Lists a signal made now, and gives it the value the previous render's signal in the same place ended with, when both were declared alike. */
   note: (s: Signal<unknown>) => void
+  /** Lists a store made now, and reconciles it with the previous render's store snapshot when both were declared alike. */
+  noteStore?: <T extends object>(s: T, snap: (v: T) => T, apply: (target: T, next: T) => T) => void
   /** `render`, listing the signals made while it runs (the ones made later, from an effect or a handler, are not listed). */
   wrap: <T>(render: () => T) => () => T
   /** Ties the signals the render that just ran made to the function that disposes it, so the next render can start from them. */
@@ -48,9 +50,18 @@ export const hooks: HmrHooks = {
       return
     const k = declarationOf(s.peek())
     const before = recording.prev?.[recording.made.length]
-    if (before !== undefined && before.k === k)
+    if (before !== undefined && before.k === k && before.s !== undefined)
       (s as unknown as { _v: unknown })._v = before.s.peek()
     recording.made.push({ k, s })
+  },
+  noteStore(s, snap, apply) {
+    if (recording === undefined)
+      return
+    const k = `store:${declarationOf(snap(s))}`
+    const before = recording.prev?.[recording.made.length]
+    if (before !== undefined && before.k === k && before.st !== undefined)
+      apply(s, before.st() as typeof s)
+    recording.made.push({ k, st: () => snap(s) })
   },
   wrap(render) {
     return () => {

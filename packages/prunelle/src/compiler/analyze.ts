@@ -24,7 +24,7 @@ import { bindingUnits, checkStaticSpreadHandlers, collectUnitInits, findSpreadIn
 
 const REACTIVE_IMPORTS = new Set(['signal', 'computed', 'effect', 'onMount', 'onCleanup', 'selector', 'store', 'useAction', 'resource'])
 // Primitives whose result is reactive state another module can import and read.
-const STATE_PRIMITIVES = new Set(['signal', 'computed', 'selector', 'store'])
+const STATE_PRIMITIVES = new Set(['signal', 'computed', 'selector', 'store', 'resource'])
 const PRUNELLE_SOURCES = new Set(['prunelle'])
 const PRUNELLE_SSR_SOURCES = new Set(['prunelle', 'prunelle/internal/ssr'])
 const PRUNELLE_SERVER_SOURCES = new Set(['prunelle/server'])
@@ -268,7 +268,7 @@ function scanPrunelleImport(scan: ImportScan, source: string, imported: string, 
       guarded(start, () => { throw islandRemoved(filename, start) })
     if (STATE_PRIMITIVES.has(imported))
       scan.stateCallees.add(local)
-    if (imported === 'signal' || imported === 'computed')
+    if (imported === 'signal' || imported === 'computed' || imported === 'resource')
       scan.signalCallees.add(local)
     if (imported === 'effect')
       scan.effectCallees.add(local)
@@ -555,7 +555,7 @@ function scanPrunelleMember(node: Extract<Node, { type: 'MemberExpression' }>, b
     binding.fact ??= { reason: `calls ${callee}`, offset: node.start }
   if (STATE_PRIMITIVES.has(member))
     imports.stateCallees.add(callee)
-  if (member === 'signal' || member === 'computed')
+  if (member === 'signal' || member === 'computed' || member === 'resource')
     imports.signalCallees.add(callee)
   if (RENDER_CONTEXT_IMPORTS.has(member))
     body.usesRenderContext = true

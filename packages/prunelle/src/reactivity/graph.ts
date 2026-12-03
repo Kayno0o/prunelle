@@ -3,6 +3,7 @@
 const enum F {
   DISPOSED = 8,
   COMPUTED = 16,
+  EFFECT = 32,
   UNOBSERVED = 128,
 }
 
@@ -130,21 +131,27 @@ export function linkSub(dep: DepNode, sub: SubNode): void {
 
 // Puts a link at the end of its source's subscriber list; a computed gaining its first subscriber follows its own sources again.
 export function addSub(link: Link): void {
-  const dep = link.d
-  const tail = dep.st
-  link.ps = tail
-  link.ns = undefined
-  if (tail) {
-    tail.ns = link
-    dep.st = link
-    return
-  }
-  dep.s = dep.st = link
-  if (dep.f & F.UNOBSERVED) {
-    const comp = dep as unknown as SubNode
-    comp.f &= ~F.UNOBSERVED
-    for (let l = comp.d; l; l = l.nd)
-      addSub(l)
+  let stack: Link[] | undefined
+  let cur: Link | undefined = link
+  while (cur) {
+    const dep = cur.d
+    const tail = dep.st
+    cur.ps = tail
+    cur.ns = undefined
+    if (tail) {
+      tail.ns = cur
+      dep.st = cur
+    }
+    else {
+      dep.s = dep.st = cur
+      if (dep.f & F.UNOBSERVED) {
+        const comp = dep as unknown as SubNode
+        comp.f &= ~F.UNOBSERVED
+        for (let l = comp.d; l; l = l.nd)
+          (stack ??= []).push(l)
+      }
+    }
+    cur = stack?.pop()
   }
 }
 
@@ -156,21 +163,31 @@ export function unobserve(comp: SubNode): void {
 
 // Takes a link out of its source's subscriber list; a computed losing its last subscriber lets go of its own sources.
 export function removeSub(link: Link): void {
-  const { d, ps, ns } = link
-  if (ps)
-    ps.ns = ns
-  else
-    d.s = ns
-  if (ns)
-    ns.ps = ps
-  else
-    d.st = ps
-  link.ps = link.ns = undefined
-  if (!d.s) {
-    if ((d.f & (F.COMPUTED | F.UNOBSERVED)) === F.COMPUTED)
-      unobserve(d as unknown as SubNode)
-    else if (d.u)
-      d.u()
+  let stack: Link[] | undefined
+  let cur: Link | undefined = link
+  while (cur) {
+    const { d, ps, ns } = cur
+    if (ps)
+      ps.ns = ns
+    else
+      d.s = ns
+    if (ns)
+      ns.ps = ps
+    else
+      d.st = ps
+    cur.ps = cur.ns = undefined
+    if (!d.s) {
+      if ((d.f & (F.COMPUTED | F.UNOBSERVED)) === F.COMPUTED) {
+        const comp = d as unknown as SubNode
+        comp.f |= F.UNOBSERVED
+        for (let l = comp.d; l; l = l.nd)
+          (stack ??= []).push(l)
+      }
+      else if (d.u) {
+        d.u()
+      }
+    }
+    cur = stack?.pop()
   }
 }
 
@@ -256,4 +273,60 @@ export function throwErrors(errors: unknown[] | undefined): void {
   if (errors.length === 1)
     throw errors[0]
   throw new AggregateError(errors, `prunelle: ${errors.length} errors`)
+}
+
+function detach(node: Owned, f: number): void {
+  node.f = f | F.DISPOSED
+  if (f & (F.COMPUTED | F.EFFECT))
+    unlinkAll(node as unknown as SubNode)
+  if (f & F.COMPUTED)
+    unlinkSubs(node as unknown as DepNode)
+}
+
+// Disposes an owner, an effect or a computed: leaves its owner, drops its sources, releases what it owns, runs its cleanup.
+export function disposeOwner(node: Owner): void {
+  const f = node.f
+  if (f & F.DISPOSED)
+    return
+  unadopt(node)
+  detach(node, f)
+  if (!(f & F.COMPUTED))
+    releaseOwned(node)
+}
+
+// Pops the head each time, so a cleanup that disposes a sibling cannot cut the walk short; every child and cleanup runs even if one throws.
+export function releaseOwned(owner: Owner): void {
+  if (!owner.fs && !owner.cl)
+    return
+  let errors: unknown[] | undefined
+  const stack: Owner[] = [owner]
+  while (stack.length > 0) {
+    const cur = stack[stack.length - 1]!
+    const child = cur.fs
+    if (child) {
+      unadopt(child)
+      const f = child.f
+      if (f & F.DISPOSED)
+        continue
+      detach(child, f)
+      if (!(f & F.COMPUTED) && ((child as Owner).fs || (child as Owner).cl))
+        stack.push(child as Owner)
+      continue
+    }
+    stack.pop()
+    const fns = cur.cl
+    if (fns) {
+      cur.cl = undefined
+      for (let i = fns.length - 1; i >= 0; i--) {
+        try {
+          fns[i]!()
+        }
+        catch (err) {
+          ;(errors ??= []).push(err)
+        }
+      }
+    }
+  }
+
+  throwErrors(errors)
 }

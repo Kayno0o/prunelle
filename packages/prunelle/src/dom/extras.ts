@@ -84,8 +84,50 @@ export function omit(props: Record<string, unknown>, excluded: string[]): Record
   return out
 }
 
+function applySpreadProp(el: Element, name: string, value: unknown): void {
+  if (name === 'class')
+    setClass(el, value)
+  else if (name === 'style')
+    setStyle(el as HTMLElement, value)
+  else if (DOM_PROPS.has(name))
+    setProp(el, name, value)
+  else
+    setAttr(el, name, value)
+}
+
+function clearRemovedProps(el: Element, props: Record<string, unknown>, prevVals: Map<string, unknown>): void {
+  for (const k of prevVals.keys()) {
+    if (Object.hasOwn(props, k))
+      continue
+    prevVals.delete(k)
+    if (k === 'class' || k === 'className') {
+      const other = k === 'class' ? 'className' : 'class'
+      if (Object.hasOwn(props, other))
+        prevVals.delete(other)
+      else
+        setClass(el, '')
+    }
+    else if (k === 'style') {
+      setStyle(el as HTMLElement, null)
+    }
+    else {
+      const name = k === 'htmlFor' ? 'for' : k
+      if (name === 'for') {
+        const other = k === 'for' ? 'htmlFor' : 'for'
+        if (Object.hasOwn(props, other)) {
+          prevVals.delete(other)
+          continue
+        }
+      }
+      if (DOM_PROPS.has(name))
+        setProp(el, name, name === 'value' ? '' : false)
+      setAttr(el, name, null)
+    }
+  }
+}
+
 export function spread(el: Element, getProps: () => Record<string, unknown> | null | undefined): void {
-  let prevKeys: string[] = []
+  const prevVals = new Map<string, unknown>()
   let lastRef: unknown
   const elRec = el as unknown as Record<string, unknown>
   // Delegated events share document-level dispatch with compiled handlers so stopPropagation() runs child->parent.
@@ -115,6 +157,7 @@ export function spread(el: Element, getProps: () => Record<string, unknown> | nu
     for (const [type, entry] of delegated)
       releaseDelegated(type, entry)
     delegated.clear()
+    prevVals.clear()
   })
 
   effect(() => {
@@ -122,25 +165,7 @@ export function spread(el: Element, getProps: () => Record<string, unknown> | nu
     const props = getProps() ?? {}
     const nextKeys = Object.keys(props)
 
-    for (let i = 0; i < prevKeys.length; i++) {
-      const k = prevKeys[i]!
-      if (k in props)
-        continue
-      if (k === 'class' || k === 'className') {
-        setClass(el, '')
-      }
-      else if (k === 'style') {
-        setStyle(el as HTMLElement, null)
-      }
-      else if (k !== 'key' && k !== 'ref' && k !== '$hydrate' && k !== 'children') {
-        const name = k === 'htmlFor' ? 'for' : k
-        if (!isBlockedAttr(name)) {
-          if (DOM_PROPS.has(name))
-            setProp(el, name, name === 'value' ? '' : false)
-          setAttr(el, name, null)
-        }
-      }
-    }
+    clearRemovedProps(el, props, prevVals)
 
     for (let i = 0; i < nextKeys.length; i++) {
       const k = nextKeys[i]!
@@ -168,7 +193,7 @@ export function spread(el: Element, getProps: () => Record<string, unknown> | nu
             delegate([type])
             elRec[key] = v
           }
-          else if (elRec[key] === entry[0]) {
+          else if (elRec[key] === entry[0] && entry[0] !== v) {
             elRec[key] = v
             entry[0] = v
           }
@@ -183,14 +208,12 @@ export function spread(el: Element, getProps: () => Record<string, unknown> | nu
       const name = k === 'className' ? 'class' : k === 'htmlFor' ? 'for' : k
       if (isBlockedAttr(name))
         continue
-      if (name === 'class')
-        setClass(el, v)
-      else if (name === 'style')
-        setStyle(el as HTMLElement, v)
-      else if (DOM_PROPS.has(name))
-        setProp(el, name, v)
-      else
-        setAttr(el, name, v)
+      // A reactive store() style object may mutate in place while keeping the same reference; setStyle diffs per property.
+      const isStyleObj = name === 'style' && v !== null && typeof v === 'object'
+      if (!isStyleObj && prevVals.has(k) && Object.is(prevVals.get(k), v))
+        continue
+      prevVals.set(k, v)
+      applySpreadProp(el, name, v)
     }
 
     for (const [type, entry] of delegated) {
@@ -205,7 +228,6 @@ export function spread(el: Element, getProps: () => Record<string, unknown> | nu
         el.removeEventListener(type, listen)
       }
     }
-    prevKeys = nextKeys
   })
 }
 

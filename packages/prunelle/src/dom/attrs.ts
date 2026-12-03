@@ -1,8 +1,9 @@
 // Attribute, class, property and style bindings, in a module of their own (`dom-attrs`): only the islands that bind one load it.
 
 import { isBlockedAttr, isStringBoolAttr, isUnsafeUrlAttr } from '../attrs'
-import { styleText } from '../style'
+import { eachStyleProp } from '../style'
 import { assertRenderable } from '../unrenderable'
+import { isHydrating } from './index'
 
 export function setClass(el: Element, value: unknown): void {
   if (process.env.NODE_ENV !== 'production')
@@ -33,19 +34,31 @@ export function setAttr(el: Element, name: string, value: unknown): void {
     assertRenderable(value, name)
   const isXlink = name === 'xlink:href'
   const remove = (): void => {
-    if (isXlink)
-      el.removeAttributeNS(XLINK_NS, 'href')
-    else
+    if (isXlink) {
+      if (el.hasAttributeNS(XLINK_NS, 'href'))
+        el.removeAttributeNS(XLINK_NS, 'href')
+    }
+    else if (el.hasAttribute(name)) {
       el.removeAttribute(name)
+    }
+  }
+  const write = (next: string): void => {
+    if (isXlink) {
+      if (el.getAttributeNS(XLINK_NS, 'href') !== next)
+        el.setAttributeNS(XLINK_NS, name, next)
+    }
+    else if (el.getAttribute(name) !== next) {
+      el.setAttribute(name, next)
+    }
   }
   if (value == null) {
     remove()
   }
   else if (typeof value === 'boolean') {
     if (isStringBoolAttr(name))
-      el.setAttribute(name, value ? 'true' : 'false')
+      write(value ? 'true' : 'false')
     else if (value)
-      el.setAttribute(name, '')
+      write('')
     else
       remove()
   }
@@ -54,11 +67,8 @@ export function setAttr(el: Element, name: string, value: unknown): void {
       console.warn(`prunelle: dropped unsafe URL on <${el.tagName.toLowerCase()} ${name}>.`)
     remove()
   }
-  else if (isXlink) {
-    el.setAttributeNS(XLINK_NS, name, String(value))
-  }
   else {
-    el.setAttribute(name, String(value))
+    write(String(value))
   }
 }
 
@@ -79,14 +89,66 @@ export function setSelectValues(el: HTMLSelectElement, value: unknown): void {
     option.selected = value.some(v => String(v) === option.value)
 }
 
+const IMPORTANT = /\s*!\s*important\s*$/i
+let prevStyles: WeakMap<Element, Record<string, string> | string> | undefined
+
+function applyProp(style: CSSStyleDeclaration, prop: string, raw: string): void {
+  const important = IMPORTANT.test(raw)
+  const val = important ? raw.replace(IMPORTANT, '') : raw
+  const priority = important ? 'important' : ''
+  if (style.getPropertyValue(prop) !== val || style.getPropertyPriority(prop) !== priority)
+    style.setProperty(prop, val, priority)
+}
+
 export function setStyle(el: HTMLElement, value: unknown): void {
+  const prev = prevStyles?.get(el)
   if (value == null || value === false) {
-    el.removeAttribute('style')
+    prevStyles?.delete(el)
+    if (prev !== undefined && typeof prev === 'object') {
+      for (const prop in prev)
+        el.style.removeProperty(prop)
+      if (el.style.cssText === '' && el.hasAttribute('style'))
+        el.removeAttribute('style')
+    }
+    else if (el.hasAttribute('style')) {
+      el.removeAttribute('style')
+    }
   }
   else if (typeof value === 'string') {
-    el.style.cssText = value
+    if (prev === value)
+      return
+    ;(prevStyles ??= new WeakMap()).set(el, value)
+    if (el.style.cssText !== value)
+      el.style.cssText = value
   }
   else if (typeof value === 'object') {
-    el.style.cssText = styleText(value as Record<string, unknown>)
+    const next = Object.create(null) as Record<string, string>
+    eachStyleProp(value as Record<string, unknown>, (prop, raw) => {
+      next[prop] = raw
+    })
+    let prevObj = typeof prev === 'object' ? prev : undefined
+    if (prev === undefined && isHydrating() && el.style.length > 0) {
+      prevObj = Object.create(null) as Record<string, string>
+      for (let i = 0; i < el.style.length; i++) {
+        const prop = el.style.item(i)
+        const val = el.style.getPropertyValue(prop)
+        const prio = el.style.getPropertyPriority(prop)
+        prevObj[prop] = prio ? `${val} !${prio}` : val
+      }
+    }
+    if (typeof prev === 'string' && prev !== '')
+      el.style.cssText = ''
+    if (prevObj !== undefined) {
+      for (const prop in prevObj) {
+        if (!(prop in next))
+          el.style.removeProperty(prop)
+      }
+    }
+    for (const prop in next) {
+      const raw = next[prop]!
+      if (prevObj === undefined || prevObj[prop] !== raw)
+        applyProp(el.style, prop, raw)
+    }
+    ;(prevStyles ??= new WeakMap()).set(el, next)
   }
 }

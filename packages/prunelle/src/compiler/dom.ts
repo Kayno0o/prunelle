@@ -17,7 +17,7 @@ import type { ExprContext, HydrationMarker, MapCallMatch } from './shared'
 import { analyzeModule, getExprContext, loadDeclarations, parseTsx } from './analyze'
 import { walk } from './ast'
 import { createDevSourceAttr } from './dev-source'
-import { collectStaticStyleNames, compileElementAttributes, compileRawTextChildren, formatSetTextOp, resolveComponentCallee } from './dom-attrs'
+import { coalesceLeafEffects, collectStaticStyleNames, compileElementAttributes, compileRawTextChildren, formatSetTextOp, pushTextSlotOp, resolveComponentCallee } from './dom-attrs'
 import { emitWalkStatements, moduleHeader, runtimeAlias, SVG_CHILD_TAGS } from './emit'
 import { SourceEditor } from './patch'
 import { compileParamList, createPropCompiler, isStaticPropExpr, withoutBindings } from './props'
@@ -62,6 +62,7 @@ interface DomCompilerCtx {
   templates: { name: string, html: string, isSvg?: boolean }[]
   delegatedEvents: Set<string>
   svgDepth: number
+  alias: (name: string) => string
   use: (name: string) => string
   freshVar: (prefix?: string) => string
   nextVarId: () => number
@@ -72,6 +73,7 @@ interface DomCompilerCtx {
 
 interface ElementTreeState {
   ops: string[]
+  depKeys: Map<number, string>
   walkPlan: WalkItem[]
   childRefs: Map<string, string>
   textSlotsByParent: Map<string, Set<number>>
@@ -280,7 +282,7 @@ function emitTextSlotOp(
     }
     tree.ops.push(`const ${txtVar} = ${ctx.use('textAfter')}(${markerVar});`)
   }
-  tree.ops.push(formatSetTextOp(txtVar, exprCode, expr, scopeRewrites, ctx.use))
+  pushTextSlotOp(tree.ops, tree.depKeys, txtVar, exprCode, expr, scopeRewrites, ctx.use)
   return { html, nextIndex }
 }
 
@@ -295,17 +297,8 @@ function buildElementHtml(
   const rawTextTag = RAW_TEXT_ELEMENTS.has(tag) ? tag as 'style' | 'script' : undefined
   const postChildOps: string[] = []
   const attrHtml = compileElementAttributes({
-    el,
-    tag,
-    elVar,
-    scopeRewrites,
-    staticStyleNames: ctx.staticStyleNames,
-    ops: tree.ops,
-    postChildOps,
-    delegatedEvents: ctx.delegatedEvents,
-    use: ctx.use,
-    freshVar: ctx.freshVar,
-    compileExpression: ctx.compileExpression,
+    el, tag, elVar, scopeRewrites, staticStyleNames: ctx.staticStyleNames, ops: tree.ops, depKeys: tree.depKeys,
+    postChildOps, delegatedEvents: ctx.delegatedEvents, use: ctx.use, freshVar: ctx.freshVar, compileExpression: ctx.compileExpression,
   })
 
   let html = `<${tag}${ctx.devSrc(el, tag)}${attrHtml}>`
@@ -439,16 +432,13 @@ function buildElementHtml(
 function compileElementTree(ctx: DomCompilerCtx, rootEl: JSXElement, scopeRewrites: ReadonlyMap<string, string>): string {
   const rootVar = ctx.freshVar('_e')
   const tree: ElementTreeState = {
-    ops: [],
-    walkPlan: [],
-    childRefs: new Map(),
-    textSlotsByParent: new Map(),
-    rangeSlotsByParent: new Map(),
-    varAliases: new Map(),
+    ops: [], depKeys: new Map(), walkPlan: [], childRefs: new Map(),
+    textSlotsByParent: new Map(), rangeSlotsByParent: new Map(), varAliases: new Map(),
   }
 
   const html = buildElementHtml(ctx, tree, rootEl, rootVar, scopeRewrites)
   resolveElementAliases(tree)
+  coalesceLeafEffects(tree.ops, tree.depKeys, ctx.alias)
 
   const rootTag = jsxTagName(rootEl.openingElement.name)
   const tmplName = ctx.freshVar('_t')
@@ -628,22 +618,8 @@ export function compileDom(filename: string, code: string, options: CompileDomOp
   }
 
   const ctx: DomCompilerCtx = {
-    code,
-    analysis,
-    jsxNodes,
-    exprContext,
-    staticArrays,
-    staticStyleNames,
-    devSrc,
-    templates,
-    delegatedEvents,
-    svgDepth: 0,
-    use,
-    freshVar,
-    nextVarId: () => varCounter++,
-    compileExpression,
-    compileLoopRow,
-    withPrelude,
+    code, analysis, jsxNodes, exprContext, staticArrays, staticStyleNames, devSrc, templates, delegatedEvents,
+    svgDepth: 0, alias, use, freshVar, nextVarId: () => varCounter++, compileExpression, compileLoopRow, withPrelude,
   }
 
   walk(program, (node) => {

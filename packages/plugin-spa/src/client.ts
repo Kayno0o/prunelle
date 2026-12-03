@@ -11,6 +11,16 @@ import { countView, fetchKeyOf, getCachedHtml, HTML_ACCEPT, inflightPrefetch, is
 import { announce, ANNOUNCER_ID, entryScroll, readScrolls, replaceKeeping, restoreScroll, saveScroll, swapInTransition, syncElementAttrs, trackScroll, trustedHtml, writeScrolls } from 'prunelle/internal/swap'
 
 export { prefetch }
+export { useNavigation } from './navigation'
+export type { NavigationState } from './navigation'
+
+const INIT_KEY = Symbol.for('pru.spa.init')
+const NAVIGATING_KEY = Symbol.for('pru.navigating')
+const emit = (name: string, detail: unknown) => window.dispatchEvent(new CustomEvent(name, { detail }))
+const setNavigating = (busy: boolean) => {
+  ;(window as unknown as Record<symbol, boolean | undefined>)[NAVIGATING_KEY] = busy
+  emit('pru:navigating', busy)
+}
 
 let activeController: AbortController | undefined
 let currentDocKey = typeof location !== 'undefined' ? `${location.pathname}${location.search}` : ''
@@ -324,10 +334,13 @@ async function fetchPageHtml(fetchKey: string, signal: AbortSignal): Promise<{ h
 }
 
 export async function navigate(url: string, push = true, restore?: EntryScroll, targetDocId?: number): Promise<void> {
+  const wasBusy = activeController !== undefined
   // Abort any in-flight navigation so rapid clicks always win immediately
   activeController?.abort()
   const controller = new AbortController()
   activeController = controller
+  if (!wasBusy)
+    setNavigating(true)
   const root = document.documentElement
   const busy = setTimeout(() => root.setAttribute('data-pru-navigating', ''), 150)
 
@@ -423,7 +436,8 @@ export async function navigate(url: string, push = true, restore?: EntryScroll, 
         focusPrimaryLandmark(anchor)
       announce(document.title)
 
-      window.dispatchEvent(new CustomEvent('pru:navigate', { detail: { url: nextFullUrl } }))
+      ;(globalThis as unknown as Record<symbol, ((root?: ParentNode) => void) | undefined>)[Symbol.for('pru.reseed')]?.(document)
+      emit('pru:navigate', { url: nextFullUrl })
     }
 
     countView(view, nextParsed)
@@ -440,72 +454,77 @@ export async function navigate(url: string, push = true, restore?: EntryScroll, 
     if (activeController === controller) {
       activeController = undefined
       root.removeAttribute('data-pru-navigating')
+      setNavigating(false)
     }
   }
 }
 
 if (typeof document !== 'undefined') {
-  document.addEventListener('click', (event) => {
-    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
-      return
-    const target = event.target as Element | null
-    const link = target?.closest?.('a[href]') as HTMLAnchorElement | null
-    if (!link)
-      return
-    const url = isEligibleLink(link)
-    if (url === undefined)
-      return
-    if (url.pathname === location.pathname && url.search === location.search && (url.hash || link.getAttribute('href') === '#')) {
-      saveScroll()
-      return
+  const doc = document as Document & Record<symbol, boolean | undefined>
+  if (!doc[INIT_KEY]) {
+    doc[INIT_KEY] = true
+    document.addEventListener('click', (event) => {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+        return
+      const target = event.target as Element | null
+      const link = target?.closest?.('a[href]') as HTMLAnchorElement | null
+      if (!link)
+        return
+      const url = isEligibleLink(link)
+      if (url === undefined)
+        return
+      if (url.pathname === location.pathname && url.search === location.search && (url.hash || link.getAttribute('href') === '#')) {
+        saveScroll()
+        return
+      }
+
+      event.preventDefault()
+      void navigate(url.href, true)
+    })
+
+    const onIntent = (event: Event) => {
+      const target = event.target as Element | null
+      const link = target?.closest?.('a[href]') as HTMLAnchorElement | null
+      // A region link prefetches its region alone, in core's region client.
+      if (!link || link.hasAttribute('data-no-prefetch') || link.hasAttribute('data-pru-target'))
+        return
+      // Prefetch is strictly opt-in via [data-pru-prefetch] so side-effecting links like /logout are never prefetched
+      if (link.closest('[data-pru-prefetch]') === null)
+        return
+      const url = isEligibleLink(link)
+      if (url === undefined)
+        return
+      if (url.pathname === location.pathname && url.search === location.search)
+        return
+      void prefetch(url.href)
     }
 
-    event.preventDefault()
-    void navigate(url.href, true)
-  })
+    listenIntent(onIntent)
 
-  const onIntent = (event: Event) => {
-    const target = event.target as Element | null
-    const link = target?.closest?.('a[href]') as HTMLAnchorElement | null
-    // A region link prefetches its region alone, in core's region client.
-    if (!link || link.hasAttribute('data-no-prefetch') || link.hasAttribute('data-pru-target'))
-      return
-    // Prefetch is strictly opt-in via [data-pru-prefetch] so side-effecting links like /logout are never prefetched
-    if (link.closest('[data-pru-prefetch]') === null)
-      return
-    const url = isEligibleLink(link)
-    if (url === undefined)
-      return
-    if (url.pathname === location.pathname && url.search === location.search)
-      return
-    void prefetch(url.href)
+    // A region swap moves the address too, so a later #hash entry of that address is no new page.
+    window.addEventListener('pru:region', () => { currentDocKey = `${location.pathname}${location.search}` })
+    window.addEventListener('popstate', (event) => {
+      const nextDocKey = `${location.pathname}${location.search}`
+      const st = event.state as { __pruIdx?: number, __pruDoc?: number } | null
+      if (nextDocKey === currentDocKey) {
+        // The newest entry wins: a slower page still in flight must not land under this address.
+        activeController?.abort()
+        // Between two hashes of one page the browser's own restoring is off, so the entry's saved scroll goes back here.
+        const saved = entryScroll(st)
+        if (saved !== undefined)
+          restoreScroll(saved)
+        else
+          scrollToHash(location.hash)
+        return
+      }
+      // Only same-document region swaps belong to core's region client; cross-document entries (even with __pruIdx) belong to spa().
+      if (isSameDocRegionState(st))
+        return
+      const targetDocId = typeof st?.__pruDoc === 'number' ? st.__pruDoc : undefined
+      void navigate(location.href, false, entryScroll(st), targetDocId)
+    })
+    // The browser's own restoring would fight the one the swap does, once the new page is in.
+    history.scrollRestoration = 'manual'
+    trackScroll()
   }
-
-  listenIntent(onIntent)
-
-  // A region swap moves the address too, so a later #hash entry of that address is no new page.
-  window.addEventListener('pru:region', () => { currentDocKey = `${location.pathname}${location.search}` })
-  window.addEventListener('popstate', (event) => {
-    const nextDocKey = `${location.pathname}${location.search}`
-    const st = event.state as { __pruIdx?: number, __pruDoc?: number } | null
-    if (nextDocKey === currentDocKey) {
-      // The newest entry wins: a slower page still in flight must not land under this address.
-      activeController?.abort()
-      // Between two hashes of one page the browser's own restoring is off, so the entry's saved scroll goes back here.
-      const saved = entryScroll(st)
-      if (saved !== undefined)
-        restoreScroll(saved)
-      else
-        scrollToHash(location.hash)
-      return
-    }
-    // Only same-document region swaps belong to core's region client; cross-document entries (even with __pruIdx) belong to spa().
-    if (isSameDocRegionState(st))
-      return
-    const targetDocId = typeof st?.__pruDoc === 'number' ? st.__pruDoc : undefined
-    void navigate(location.href, false, entryScroll(st), targetDocId)
-  })
-  // The browser's own restoring would fight the one the swap does, once the new page is in.
-  history.scrollRestoration = 'manual'
-  trackScroll()
 }

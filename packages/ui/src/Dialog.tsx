@@ -75,9 +75,8 @@ function closeButtonAttrs(dialog: Shared, ids: DialogIds) {
   }
 }
 
-// Takes `props` without spreading so lazy `get children()` getters evaluate strictly inside `<div data-part="body">`.
-function DialogPanel(props: { dialog: Shared, ids: DialogIds }) {
-  const { dialog, ids } = props
+// Parameter destructuring keeps lazy `get children()` getters evaluating strictly inside `<div data-part="body">`.
+function DialogPanel({ dialog, ids }: { dialog: Shared, ids: DialogIds }) {
   return (
     <div data-part="panel">
       <header data-part="header" data-layout="split">

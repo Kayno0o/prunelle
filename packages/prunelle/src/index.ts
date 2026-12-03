@@ -8,15 +8,16 @@ export {
   onCleanup,
   onMount,
   root,
+  runWithOwner,
   signal,
   untrack,
 } from './reactivity/index'
-export type { Owner, ReadonlySignal, Signal } from './reactivity/index'
+export type { Owner, ReadonlySignal, Signal, SignalOptions } from './reactivity/index'
 export { resource } from './reactivity/resource'
 export type { Resource, ResourceOptions, ResourceRun } from './reactivity/resource'
 export { selector } from './reactivity/selector'
 export type { Selector } from './reactivity/selector'
-export { snapshot, store } from './reactivity/store'
+export { reconcile, snapshot, store } from './reactivity/store'
 export { animate } from './animate'
 export type { AnimateEffect, AnimateOptions } from './animate'
 export { useAction } from './dom/action'

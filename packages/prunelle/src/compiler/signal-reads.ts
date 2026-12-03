@@ -1,4 +1,4 @@
-// Refuses a local signal() or computed() read without `.value`, in JSX or in plain code, following each name through its scopes.
+// Refuses a local signal(), computed(), resource(), or signal-valued field read without `.value`, in JSX or in plain code, following each name through its scopes.
 
 import type { Node, Program } from 'oxc-parser'
 import { visitorKeys } from 'oxc-parser'
@@ -6,19 +6,113 @@ import { walk } from './ast'
 import { guarded, mistake } from './mistakes'
 import { calleeName, EVENT_ATTR, isComponentTag, jsxTagName, unwrapTsExpr } from './shared'
 
-// Each name a scope binds, true when it holds a signal() or computed().
-type Scope = Map<string, boolean>
+export const RESOURCE_SIGNAL_FIELDS: ReadonlySet<string> = new Set(['loading', 'error'])
+export const USE_ACTION_SIGNAL_FIELDS: ReadonlySet<string> = new Set(['pending', 'error', 'fieldErrors', 'data', 'progress'])
+export const USE_LIVE_SIGNAL_FIELDS: ReadonlySet<string> = new Set(['status', 'last', 'error'])
+export const USE_NAVIGATION_SIGNAL_FIELDS: ReadonlySet<string> = new Set(['url', 'pathname', 'navigating'])
 
-function bindPattern(scope: Scope, pattern: Node | null | undefined, isSignal = false): void {
+const CLIENT_FIELD_HOOKS: ReadonlyMap<string, ReadonlyMap<string, ReadonlySet<string>>> = new Map([
+  ['@prunellejs/live/client', new Map([['useLive', USE_LIVE_SIGNAL_FIELDS]])],
+  ['@prunellejs/spa/client', new Map([['useNavigation', USE_NAVIGATION_SIGNAL_FIELDS]])],
+])
+
+export interface ReactiveImportCallees {
+  signalCallees: Set<string>
+  signalFieldCallees: Map<string, ReadonlySet<string>>
+  storeCallees: Set<string>
+}
+
+const EMPTY_FIELD_MAP: ReadonlyMap<string, ReadonlySet<string>> = new Map()
+
+/** Collects local callee names (direct, aliased, and namespace) for prunelle signals, stores, and hooks returning signal-valued fields. */
+export function collectReactiveImportCallees(program: Program): ReactiveImportCallees {
+  const signalCallees = new Set<string>()
+  const signalFieldCallees = new Map<string, ReadonlySet<string>>()
+  const storeCallees = new Set<string>()
+  for (const stmt of program.body) {
+    if (stmt.type !== 'ImportDeclaration' || stmt.importKind === 'type')
+      continue
+    const src = stmt.source.value
+    const clientHooks = CLIENT_FIELD_HOOKS.get(src)
+    if (src !== 'prunelle' && clientHooks === undefined)
+      continue
+    for (const spec of stmt.specifiers) {
+      if (spec.type === 'ImportSpecifier') {
+        if (spec.importKind === 'type')
+          continue
+        const imported = spec.imported.type === 'Identifier' ? spec.imported.name : spec.imported.value
+        const local = spec.local.name
+        if (src === 'prunelle') {
+          if (imported === 'signal' || imported === 'computed' || imported === 'resource')
+            signalCallees.add(local)
+          if (imported === 'resource')
+            signalFieldCallees.set(local, RESOURCE_SIGNAL_FIELDS)
+          else if (imported === 'useAction')
+            signalFieldCallees.set(local, USE_ACTION_SIGNAL_FIELDS)
+          else if (imported === 'store')
+            storeCallees.add(local)
+        }
+        else {
+          const fields = clientHooks?.get(imported)
+          if (fields !== undefined)
+            signalFieldCallees.set(local, fields)
+        }
+      }
+      else if (spec.type === 'ImportNamespaceSpecifier') {
+        const ns = spec.local.name
+        if (src === 'prunelle') {
+          signalCallees.add(`${ns}.signal`)
+          signalCallees.add(`${ns}.computed`)
+          signalCallees.add(`${ns}.resource`)
+          signalFieldCallees.set(`${ns}.resource`, RESOURCE_SIGNAL_FIELDS)
+          signalFieldCallees.set(`${ns}.useAction`, USE_ACTION_SIGNAL_FIELDS)
+          storeCallees.add(`${ns}.store`)
+        }
+        else if (clientHooks !== undefined) {
+          for (const [hook, fields] of clientHooks)
+            signalFieldCallees.set(`${ns}.${hook}`, fields)
+        }
+      }
+    }
+  }
+  return { signalCallees, signalFieldCallees, storeCallees }
+}
+
+interface ScopeEntry {
+  isSignal: boolean
+  fields?: ReadonlySet<string> | undefined
+}
+
+const PLAIN_ENTRY: ScopeEntry = { isSignal: false }
+const SIGNAL_ENTRY: ScopeEntry = { isSignal: true }
+
+// Each name a scope binds, with whether it holds a signal/computed/resource and any signal-valued fields on it.
+type Scope = Map<string, ScopeEntry>
+
+function bindPattern(scope: Scope, pattern: Node | null | undefined, entry: ScopeEntry = PLAIN_ENTRY): void {
   if (pattern === null || pattern === undefined)
     return
   if (pattern.type === 'Identifier') {
-    scope.set(pattern.name, isSignal)
+    scope.set(pattern.name, entry)
+    return
+  }
+  if (pattern.type === 'ObjectPattern' && entry.fields !== undefined) {
+    for (const prop of pattern.properties) {
+      if (prop.type === 'RestElement') {
+        bindPattern(scope, prop.argument)
+        continue
+      }
+      const key = !prop.computed
+        ? (prop.key.type === 'Identifier' ? prop.key.name : prop.key.type === 'Literal' ? String(prop.key.value) : undefined)
+        : undefined
+      const target = prop.value.type === 'AssignmentPattern' ? prop.value.left : prop.value
+      bindPattern(scope, target, key !== undefined && entry.fields.has(key) ? SIGNAL_ENTRY : PLAIN_ENTRY)
+    }
     return
   }
   walk(pattern, (node) => {
     if (node.type === 'Identifier')
-      scope.set(node.name, false)
+      scope.set(node.name, PLAIN_ENTRY)
     // A default value or a computed key reads names, it binds none.
     if (node.type === 'AssignmentPattern')
       bindPattern(scope, node.left)
@@ -28,41 +122,55 @@ function bindPattern(scope: Scope, pattern: Node | null | undefined, isSignal = 
   })
 }
 
-function bindStatements(scope: Scope, statements: readonly Node[], signalCallees: ReadonlySet<string>, importedSignals?: ReadonlySet<string>): void {
+function bindStatements(
+  scope: Scope,
+  statements: readonly Node[],
+  signalCallees: ReadonlySet<string>,
+  signalFieldCallees: ReadonlyMap<string, ReadonlySet<string>>,
+  importedSignals?: ReadonlySet<string>,
+): void {
   for (const stmt of statements) {
     const decl = (stmt.type === 'ExportNamedDeclaration' || stmt.type === 'ExportDefaultDeclaration') ? stmt.declaration : stmt
     if (decl?.type === 'VariableDeclaration') {
       for (const d of decl.declarations) {
         const init = d.init === null ? undefined : unwrapTsExpr(d.init)
-        bindPattern(scope, d.id, init?.type === 'CallExpression' && signalCallees.has(calleeName(init.callee)))
+        const callee = init?.type === 'CallExpression' ? calleeName(init.callee) : ''
+        const isSignal = callee !== '' && signalCallees.has(callee)
+        const fields = callee !== '' ? signalFieldCallees.get(callee) : undefined
+        bindPattern(scope, d.id, isSignal || fields !== undefined ? { isSignal, fields } : PLAIN_ENTRY)
       }
     }
     else if ((decl?.type === 'FunctionDeclaration' || decl?.type === 'ClassDeclaration') && decl.id !== null) {
-      scope.set(decl.id.name, false)
+      scope.set(decl.id.name, PLAIN_ENTRY)
     }
     else if (decl?.type === 'ImportDeclaration') {
       for (const spec of decl.specifiers)
-        scope.set(spec.local.name, importedSignals?.has(spec.local.name) === true)
+        scope.set(spec.local.name, importedSignals?.has(spec.local.name) === true ? SIGNAL_ENTRY : PLAIN_ENTRY)
     }
   }
 }
 
 // The names a node opens a scope for, or undefined when it opens none.
-function scopeOf(node: Node, signalCallees: ReadonlySet<string>, importedSignals?: ReadonlySet<string>): Scope | undefined {
+function scopeOf(
+  node: Node,
+  signalCallees: ReadonlySet<string>,
+  signalFieldCallees: ReadonlyMap<string, ReadonlySet<string>>,
+  importedSignals?: ReadonlySet<string>,
+): Scope | undefined {
   const scope: Scope = new Map()
   switch (node.type) {
     case 'Program':
-      bindStatements(scope, node.body, signalCallees, importedSignals)
+      bindStatements(scope, node.body, signalCallees, signalFieldCallees, importedSignals)
       return scope
     case 'BlockStatement':
     case 'StaticBlock':
-      bindStatements(scope, node.body, signalCallees)
+      bindStatements(scope, node.body, signalCallees, signalFieldCallees)
       return scope
     case 'FunctionDeclaration':
     case 'FunctionExpression':
     case 'ArrowFunctionExpression':
       if (node.type === 'FunctionExpression' && node.id !== null)
-        scope.set(node.id.name, false)
+        scope.set(node.id.name, PLAIN_ENTRY)
       for (const param of node.params)
         bindPattern(scope, param)
       return scope
@@ -71,7 +179,7 @@ function scopeOf(node: Node, signalCallees: ReadonlySet<string>, importedSignals
     case 'ForOfStatement': {
       const head = node.type === 'ForStatement' ? node.init : node.left
       if (head?.type === 'VariableDeclaration')
-        bindStatements(scope, [head], signalCallees)
+        bindStatements(scope, [head], signalCallees, signalFieldCallees)
       return scope
     }
     case 'CatchClause':
@@ -79,7 +187,7 @@ function scopeOf(node: Node, signalCallees: ReadonlySet<string>, importedSignals
       return scope
     case 'SwitchStatement':
       for (const c of node.cases)
-        bindStatements(scope, c.consequent, signalCallees)
+        bindStatements(scope, c.consequent, signalCallees, signalFieldCallees)
       return scope
     default:
       return undefined
@@ -95,6 +203,7 @@ interface SignalLookup {
 function walkWithSignals(
   program: Program,
   signalCallees: ReadonlySet<string>,
+  signalFieldCallees: ReadonlyMap<string, ReadonlySet<string>>,
   importedSignals: ReadonlySet<string>,
   importedSignalMembers: ReadonlyMap<string, ReadonlySet<string>>,
   visit: (node: Node, lookup: SignalLookup) => void,
@@ -105,25 +214,27 @@ function walkWithSignals(
       for (let i = scopes.length - 1; i >= 0; i--) {
         const found = scopes[i]!.get(name)
         if (found !== undefined)
-          return found
+          return found.isSignal
       }
       return false
     },
     isSignalMember(obj: string, prop: string): boolean {
-      const members = importedSignalMembers.get(obj)
-      if (members === undefined || !members.has(prop))
-        return false
-      // Any inner scope binding `obj` shadows the namespace import.
-      for (let i = scopes.length - 1; i >= 1; i--) {
-        if (scopes[i]!.has(obj))
-          return false
+      for (let i = scopes.length - 1; i >= 0; i--) {
+        const found = scopes[i]!.get(obj)
+        if (found !== undefined) {
+          if (found.fields !== undefined)
+            return found.fields.has(prop)
+          if (i > 0)
+            return false
+          break
+        }
       }
-      return true
+      return importedSignalMembers.get(obj)?.has(prop) === true
     },
   }
   const visitor = (node: Node): boolean | void => {
     visit(node, lookup)
-    const scope = scopeOf(node, signalCallees, importedSignals)
+    const scope = scopeOf(node, signalCallees, signalFieldCallees, importedSignals)
     if (scope === undefined)
       return
     scopes.push(scope)
@@ -219,7 +330,7 @@ function destructuredSignal(node: Node, lookup: SignalLookup): string | undefine
   return takesValue ? name : undefined
 }
 
-/** Throws when JSX or plain code prints or tests a local or imported signal/computed without `.value`, or copies its value out by destructuring. */
+/** Throws when JSX or plain code prints or tests a local or imported signal/computed/resource (or signal-valued hook field) without `.value`, or copies its value out by destructuring. */
 export function checkBareSignals(
   program: Program,
   signalCallees: ReadonlySet<string>,
@@ -227,11 +338,13 @@ export function checkBareSignals(
   importedSignals: ReadonlySet<string> = new Set(),
   importedSignalMembers: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
 ): void {
-  if (signalCallees.size === 0 && importedSignals.size === 0 && importedSignalMembers.size === 0)
+  const checkLocal = importedSignals.size === 0 && importedSignalMembers.size === 0
+  const signalFieldCallees = checkLocal ? collectReactiveImportCallees(program).signalFieldCallees : EMPTY_FIELD_MAP
+  if (signalCallees.size === 0 && signalFieldCallees.size === 0 && importedSignals.size === 0 && importedSignalMembers.size === 0)
     return
   // One read sits under several checks, `{!open}` under both the JSX child and the `!`, and is reported once.
   const reported = new Set<number>()
-  walkWithSignals(program, signalCallees, importedSignals, importedSignalMembers, (node, lookup) => {
+  walkWithSignals(program, signalCallees, signalFieldCallees, importedSignals, importedSignalMembers, (node, lookup) => {
     for (const expr of [...jsxReads(node), ...codeTests(node)]) {
       const found = bareSignal(expr, lookup)
       if (found === undefined || reported.has(found.start))

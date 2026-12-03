@@ -34,15 +34,16 @@ export function Counter({ step = 1 }: { step?: number }) {
 
 | Primitive | Purpose |
 | :--- | :--- |
-| `signal(initial)` | Reactive cell. Read and write via `.value`; read without subscribing via `.peek()`. |
-| `computed(fn)` | Lazy, memoized, glitch-free derived signal. |
+| `signal(initial, { equals? })` | Reactive cell. Read and write via `.value`; read without subscribing via `.peek()`. Pass `{ equals }` to override `Object.is`. |
+| `computed(fn, { equals? })` | Lazy, memoized, glitch-free derived signal. Pass `{ equals }` to override `Object.is`. |
 | `effect(fn)` | Runs whenever tracked dependencies change. Return a cleanup function if needed. Skipped during SSR so timers and requests never outlive a response; derive rendered values with `computed`. |
 | `batch(fn)` | Coalesces multiple signal writes into a single flush. |
 | `untrack(fn)` | Reads signals without subscribing the enclosing computation. |
 | `onMount(fn)` | Runs in the browser after the component's elements attach to the document. Return a cleanup function if needed. |
 | `onCleanup(fn)` | Runs when the enclosing component or effect is disposed. |
 | `root(dispose => ...)` | Creates an isolated disposal scope. |
-| `getOwner()` | Returns the current reactive disposal owner (or `null`). |
+| `getOwner()` | Returns the current reactive disposal owner (or `undefined`). |
+| `runWithOwner(owner, fn)` | Runs `fn` inside a previously captured owner (e.g. after an `await` or timer) so effects and cleanups dispose with it. |
 
 ## Compiler-safe prop destructuring
 
@@ -84,8 +85,8 @@ A context provided on the server does not cross into an island — reading it in
 
 ## Tree-shakable helpers (`selector`, `store` & `resource`)
 
-- **`selector(() => selectedId.value)`**: Turns O(N) row-highlight checks in large tables into **O(1)** updates. Only the previously selected and newly selected rows re-run.
-- **`store(initial)` + `snapshot(s)`**: Deep proxy store for nested objects and arrays. Costs 0 bytes if unimported.
+- **`selector(() => selectedId.value, fn?)`**: Turns O(N) row-highlight checks in large tables into **O(1)** updates. Only the previously selected and newly selected rows re-run. Pass a custom matcher `fn(key, value)` when matching is broader than `Object.is`.
+- **`store(initial)` + `snapshot(s)` + `reconcile(target, next)`**: Deep proxy store for nested objects and arrays. `reconcile(target, next)` structurally diffs a plain payload into a store inside `batch()`, updating only changed keys and leaving unchanged nested signals untouched. Costs 0 bytes if unimported.
 - **`resource(source, fetcher, { initial? })`**: Async data in an island. See below.
 
 ## Loading data in an island (`resource`)
@@ -112,7 +113,7 @@ export function Posts() {
 }
 ```
 
-- `posts.value` keeps the last result while the next run loads or fails, so the list does not flash empty. `posts.refetch()` runs it again.
+- `posts.value` keeps the last result while the next run loads or fails, so the list does not flash empty. `posts.refetch()` re-evaluates the source and runs it again; `posts.mutate(next)` writes to `posts.value` directly (and rolls back cleanly when called inside `useAction({ optimistic })`). Stale `posts.error` clears as soon as a new run starts or the source becomes `undefined`.
 - A late answer from a replaced run is dropped, even when the fetcher ignores `signal`. A source returning `undefined` waits: the run in progress is aborted and nothing starts.
 - An action as the fetcher is called with the source as its input. `value` gets the action's typed `data`, and `error` its failure: `resource(() => ({ page: page.value }), listPosts)`.
 - A fetcher given alone, `resource(async ({ signal }) => ...)`, runs once. It tracks nothing it reads, so put what it depends on in a source.
@@ -146,7 +147,7 @@ Prunelle's compiler and runtime reject common React, Solid, and Astro habits tha
 - **Refs**: Always pass a callback: `ref={el => ...}`. Ref objects (`{ current }`) are refused.
 - **Attributes & SVG**: Use `class` or `className` (never both), standard `value`/`checked` (never `defaultValue`/`defaultChecked`), kebab-case SVG attributes (`stroke-width`, `fill-opacity`), and boolean `{false}` (never `"false"`). `style` accepts either a CSS string or an object (`style={{ color: 'red' }}`); an object drops a declaration a browser would not read as one, so visitor data in a value cannot add others: a `;` or brace outside quotes and parentheses, a comment, a newline, an unclosed quote or parenthesis, `NaN` or `Infinity`, a key that is not a property name. HTML entities in string attributes decode like text (`title="Tom &amp; Jerry"` reads `Tom & Jerry`); only `innerHTML` strings stay as written.
 - **Renderable values**: Promises, functions, raw signal objects, and plain objects throw in JSX text and attributes. Read `count.value` instead of passing `count`.
-- **Signal reads in code**: Testing a local signal without `.value` (`if (count)`, `count ? a : b`, `!count`) fails compilation because a signal object is always truthy. So does `const { value } = count`, which reads once and stops tracking.
+- **Signal reads in code**: Testing a local signal, `computed`, `resource`, or signal-valued hook field (`posts.loading`, `form.pending`, `live.status`) without `.value` (`if (count)`, `count ? a : b`, `!count`) fails compilation because a signal object is always truthy. So does `const { value } = count`, which reads once and stops tracking. Destructuring a `store()`, snapshotting `const x = count.value` at a component's top level and rendering `{x}`, or mutating a destructured prop warns in browser-reachable components.
 - **Effects**: `effect(async () => ...)` fails compilation. An effect tracks only reads before the first `await` and expects a cleanup function, not a Promise. Start async work inside a plain effect.
 - **Other frameworks' primitives**: `import { useState } from 'react'`, `createSignal` from `solid-js`, `ref` from `vue`, `onDestroy` from `svelte` and the like fail compilation with the prunelle name to write (`signal()`, `computed()`, `effect()`, `onMount()`, `store()`). `prunelle check` also names an import that resolves to no file or package, with its file and line, where `prunelle build` would only say to run `bun install`.
 - **Astro, Vue and Svelte markup**: `<slot />` fails compilation and points at `children` (or a named prop for a named slot), and a `---` frontmatter block at the top of a file fails with a message naming it. A file that skipped the compiler throws `prunelle: <div> reached the JSX runtime` where it used to render nothing.

@@ -2,12 +2,14 @@
 
 import type { ModuleAnalysis } from '../compiler/analyze'
 import type { ServerOnlyInIsland } from '../compiler/interactivity'
+import type { CompilerWarning } from '../compiler/mistakes'
 import type { ModuleGraph } from './graph'
 import type { IslandValueUse, LoadModule, PromotedWarning } from './island-promote'
 import { basename, extname } from 'node:path'
 import { asyncInteractiveError } from '../compiler/analyze'
 import { findCrossFileServerOnly } from '../compiler/interactivity'
 import { collectMistakes, serverOnlyTagError } from '../compiler/mistakes'
+import { checkBodyPropsDestructure } from '../compiler/props-body'
 import { findPrivateEnv, isServerOnlyModule } from '../compiler/server-only'
 import { checkBareSignals } from '../compiler/signal-reads'
 import { clientNeeds, clientView } from './client-prune'
@@ -343,6 +345,42 @@ function walkIslandReach(
   return { reach, clientFiles: visited, cssFiles }
 }
 
+function checkCrossFileBrowserWarnings(
+  graph: ModuleGraph,
+  root: string,
+  reach: ReadonlySet<string>,
+  clientFiles: ReadonlySet<string>,
+  promotedWarnings: PromotedWarning[],
+): void {
+  const checked = new Set<string>(clientFiles)
+  for (const [file, analysis] of graph.analyses) {
+    if (analysis.browserSpans.length > 0)
+      checked.add(file)
+  }
+  for (const file of checked) {
+    if (isInNodeModules(file) || !file.endsWith('.tsx'))
+      continue
+    const analysis = graph.analyses.get(file)
+    if (analysis === undefined || !analysis.hasJsx)
+      continue
+    const code = graph.source(file)
+    const spans: readonly [number, number][] = reach.has(file) ? [[0, code.length]] : analysis.browserSpans
+    if (spans.length === 0)
+      continue
+    const rel = relPosix(root, file)
+    const existing = new Set(analysis.warnings.map(w => `${w.start}\0${w.message.replaceAll(file, rel)}`))
+    const extra: CompilerWarning[] = []
+    checkBodyPropsDestructure(analysis.program, code, spans, analysis.jsxNodes, analysis.filename, extra)
+    for (const warning of extra) {
+      const key = `${warning.start}\0${warning.message.replaceAll(file, rel)}`
+      if (!existing.has(key)) {
+        existing.add(key)
+        promotedWarnings.push({ file, warning })
+      }
+    }
+  }
+}
+
 /** Shared island planning and reachability analyzer used by both `prunelle build` and `prunelle check`. */
 export function analyzeIslands(options: AnalyzeIslandsOptions): IslandPlan {
   const { graph, root, pageFiles, specialFiles } = options
@@ -418,6 +456,7 @@ export function analyzeIslands(options: AnalyzeIslandsOptions): IslandPlan {
   }
 
   const { reach, clientFiles, cssFiles } = walkIslandReach(graph, load, [...rootFiles], clientKeep, options.checkLeaks === true, issues)
+  checkCrossFileBrowserWarnings(graph, root, reach, clientFiles, promotedWarnings)
   return { targets, pageBindings, staticTags, cssFiles, reach, clientFiles, clientKeep, issues, valueUses, promotedWarnings, seedsModuleState: writesModuleState(graph) }
 }
 

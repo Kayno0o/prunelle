@@ -17,6 +17,11 @@ const LIVE_DEBOUNCE = 200
 const BURST_PAUSE = 1000
 const BUILD = 'script[data-pru-build]'
 const RUNTIME = 'script[data-pru-runtime]'
+const RESEED = Symbol.for('pru.reseed')
+
+function reseedRegion(target: ParentNode): void {
+  ;(globalThis as unknown as Record<symbol, ((root?: ParentNode) => void) | undefined>)[RESEED]?.(target)
+}
 
 interface RegionState { __pruIdx: number, __pruDoc?: number | undefined, __pruRegion?: string | undefined }
 
@@ -259,6 +264,7 @@ async function apply(region: HTMLElement, found: Found, swap: Swap, finalUrl: UR
       if (swap.history !== 'none' && !region.hasAttribute('data-pru-keep-scroll'))
         region.scrollTop = 0
     }
+    reseedRegion(region)
     ensureIslandRuntime(region)
     if (title !== undefined)
       document.title = title

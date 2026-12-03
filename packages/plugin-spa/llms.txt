@@ -5,7 +5,10 @@
 ## Imports
 
 - `@prunellejs/spa`: `spa(options?: SpaOptions)` (returns a `PrunellePlugin` for `prunelle.config.ts`; `skipPaths?: readonly string[]` lists path prefixes that always perform full browser navigation).
-- `@prunellejs/spa/client`: `prefetch(url: string, region?: string)` (populates the shared 8-entry / 15s prefetch cache; respects `Save-Data`).
+- `@prunellejs/spa/client`:
+  - `navigate(url: string, push?: boolean)`: programmatic SPA navigation (pushes history by default; aborts any in-flight navigation).
+  - `prefetch(url: string, region?: string)`: populates the shared 8-entry / 15s prefetch cache; respects `Save-Data`.
+  - `useNavigation(): NavigationState` (`{ url: ReadonlySignal<string>, pathname: ReadonlySignal<string>, navigating: ReadonlySignal<boolean> }`): reactive navigation state shared across islands on the page (tree-shaken out of pages that never call it; calling it promotes the component to an island automatically). Type `NavigationState` is also exported.
 
 ## Default: MPA plus core `<Region>`
 
@@ -13,7 +16,7 @@ Most apps want plain multi-page loads (with the browser's cross-document view tr
 
 ## Full-Page SPA Navigation (`spa()`)
 
-- Intercepts same-origin `<a>` clicks, diffs `<head>` stylesheets (zero-FOUC, in the order the next page serves them, every attribute kept) and meta/title/tab icons (`icon`, `apple-touch-icon`, `mask-icon`)/lang/dir, preserves `[data-persist]` islands, iframes, and focused inputs alive via `Element.moveBefore` across navigations, focuses the element the URL's `#hash` names, else `<main>`/`<h1>` (unless focus is inside a persisted form field), announces the new title in a polite live region, and dispatches `pru:navigate`.
+- Intercepts same-origin `<a>` clicks, diffs `<head>` stylesheets (zero-FOUC, in the order the next page serves them, every attribute kept) and meta/title/tab icons (`icon`, `apple-touch-icon`, `mask-icon`)/lang/dir, preserves `[data-persist]` islands, iframes, and focused inputs alive via `Element.moveBefore` across navigations, focuses the element the URL's `#hash` names, else `<main>`/`<h1>` (unless focus is inside a persisted form field), announces the new title in a polite live region, re-seeds shared module state for the new document, and dispatches `pru:navigate` (with `{ url }` detail) and `pru:navigating` (`boolean` detail on navigation start/end).
 - Preserves `<script data-pru-build="...">` across navigations and verifies same-origin before dynamically importing head module scripts from the next page (e.g. core's `<Region>` client when navigating from a plain page to a `<Region>` page), so stale-build detection stays active.
 - Ships `pru-island,pru-slot,pru-s{display:contents}` as an inline CSP-hashed `<style>` in `<head>` (0 extra stylesheet network requests) so navigating from an island-less page to an island or `<Suspense>` page stays CSP-safe.
 - Sets `history.scrollRestoration = 'manual'` and restores the saved window and `data-pru-keep-scroll` offsets once on back/forward, between two hashes of one page too. Runs the swap in a view transition unless the user prefers reduced motion or `navigation: { viewTransitions: false }` is set.

@@ -593,5 +593,181 @@ describe('@prunellejs/live (#387)', () => {
         dispose()
       })
     })
+
+    it('reactively switches streams when url getter changes, resets replay/error state, pauses on undefined/null, and stops permanently on close()', async () => {
+      let probeStatus = 401
+      await withBrowserEnv(async () => new Response(null, { status: probeStatus }), async (useLive, root) => {
+        const { signal } = await import('../src/reactivity/index')
+        const room = signal<string | undefined | null>('secret')
+        const noise = signal(0)
+        const received: Array<{ msg: { text: string }, type: string }> = []
+        let dispose!: () => void
+        let conn!: ReturnType<typeof useLive<{ text: string }>>
+
+        // Compile-time check: LiveConnection exposes ReadonlySignal, not writable Signal
+        type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false
+        type RS<T> = import('../src/reactivity/index').ReadonlySignal<T>
+        type Status = import('../../plugin-live/src/client').LiveStatus
+        const readonlyCheck: [
+          Equal<typeof conn.status, RS<Status>>,
+          Equal<typeof conn.last, RS<{ text: string } | undefined>>,
+          Equal<typeof conn.error, RS<Error | undefined>>,
+        ] = [true, true, true]
+        expect(readonlyCheck).toEqual([true, true, true])
+
+        root((d) => {
+          dispose = d
+          conn = useLive<{ text: string }>(
+            () => {
+              void noise.value
+              const r = room.value
+              return r ? `/_live?room=${r}` : r
+            },
+            (msg, type) => { received.push({ msg, type }) },
+            { baseDelayMs: 25, maxDelayMs: 25 },
+          )
+        })
+        await Promise.resolve()
+
+        // 1. Connects to initial room and tracks lastEventId
+        expect(MockEventSource.all.length).toBe(1)
+        const es1 = MockEventSource.all[0]!
+        expect(es1.url).toBe('/_live?room=secret')
+        expect(conn.status.value).toBe('connecting')
+        es1.onopen?.()
+        expect(conn.status.value).toBe('open')
+        es1.onmessage?.(new MessageEvent('message', { data: '{"text":"hi"}', lastEventId: '42' }))
+        expect(conn.last.value).toEqual({ text: 'hi' })
+
+        // Unrelated dependency re-run producing the same URL does NOT reconnect
+        noise.value = 1
+        expect(MockEventSource.all.length).toBe(1)
+        expect(es1.closed).toBe(false)
+
+        // 2. Room 1 fails with 401 -> exhausted and error is set
+        es1.fail()
+        await Bun.sleep(10)
+        expect(conn.status.value).toBe('closed')
+        expect(conn.error.value?.message).toContain('401')
+
+        // 3. Switching to a new room clears error/exhausted/lastEventId and opens a clean EventSource
+        probeStatus = 503
+        room.value = 'general'
+        expect(MockEventSource.all.length).toBe(2)
+        const es2 = MockEventSource.all[1]!
+        expect(es2.url).toBe('/_live?room=general') // no stale lastEventId=42 from previous room
+        expect(conn.error.value).toBeUndefined()
+        expect(conn.status.value).toBe('connecting')
+        es2.onopen?.()
+        expect(conn.status.value).toBe('open')
+
+        // 4. Setting room to undefined disconnects and stays closed without waking on online/visibilitychange
+        room.value = undefined
+        expect(es2.closed).toBe(true)
+        expect(conn.status.value).toBe('closed')
+        dispatchEvent(new Event('online'))
+        document.dispatchEvent(new Event('visibilitychange'))
+        expect(MockEventSource.all.length).toBe(2)
+
+        // Null and empty string also stay closed
+        room.value = null
+        expect(MockEventSource.all.length).toBe(2)
+        room.value = ''
+        expect(MockEventSource.all.length).toBe(2)
+
+        // 5. Selecting a room again reconnects; switching while a reconnect timer is pending cancels the old timer
+        room.value = 'flaky'
+        expect(MockEventSource.all.length).toBe(3)
+        const es3 = MockEventSource.all[2]!
+        expect(es3.url).toBe('/_live?room=flaky')
+        es3.fail() // schedules reconnect timer in ~12.5ms
+        room.value = 'stable'
+        expect(MockEventSource.all.length).toBe(4)
+        const es4 = MockEventSource.all[3]!
+        expect(es4.url).toBe('/_live?room=stable')
+        es4.onopen?.()
+        await Bun.sleep(30)
+        expect(MockEventSource.all.length).toBe(4) // old timer was cancelled
+
+        // 6. Manual conn.close() permanently stops the connection even if the signal changes later
+        conn.close()
+        expect(es4.closed).toBe(true)
+        expect(conn.status.value).toBe('closed')
+        room.value = 'after-close'
+        expect(MockEventSource.all.length).toBe(4)
+        expect(conn.status.value).toBe('closed')
+        expect(received).toEqual([{ msg: { text: 'hi' }, type: 'message' }])
+        dispose()
+      })
+    })
+
+    it('stays safe and closed during SSR when document is undefined', async () => {
+      const { useLive } = await import('../../plugin-live/src/client')
+      const conn = useLive(() => '/_live?room=ssr')
+      expect(conn.status.value).toBe('closed')
+      expect(conn.last.value).toBeUndefined()
+      expect(conn.error.value).toBeUndefined()
+    })
+
+    it('batches status and error updates and avoids spurious closed flashes on mount and room switches', async () => {
+      await withBrowserEnv(async () => new Response(null, { status: 503 }), async (useLive, root) => {
+        const { effect, signal } = await import('../src/reactivity/index')
+
+        // 1. Static string URL: starts 'connecting' and goes straight to 'open' with zero 'closed' flash
+        const staticStatuses: string[] = []
+        let disposeStatic!: () => void
+        root((d) => {
+          disposeStatic = d
+          const conn = useLive('/_live?room=static')
+          effect(() => { staticStatuses.push(conn.status.value) })
+        })
+        await Promise.resolve()
+        MockEventSource.all[0]!.onopen?.()
+        expect(staticStatuses).toEqual(['connecting', 'open'])
+        disposeStatic()
+
+        // 2. Reactive URL getter: room-to-room switches never flash 'closed', and status+error flush atomically
+        MockEventSource.all = []
+        const room = signal<string | undefined>('room-a')
+        const transitions: string[] = []
+        let disposeReactive!: () => void
+        root((d) => {
+          disposeReactive = d
+          const conn = useLive(() => room.value ? `/_live?room=${room.value}` : undefined)
+          effect(() => {
+            transitions.push(`${conn.status.value}:${conn.error.value?.message ?? ''}`)
+          })
+        })
+        await Promise.resolve()
+        MockEventSource.all[0]!.onopen?.()
+
+        // Switch room-a -> room-b: direct 'open' -> 'connecting' -> 'open' (no 'closed' flash)
+        room.value = 'room-b'
+        MockEventSource.all[1]!.onopen?.()
+
+        // Auth error (401) batches error + status='closed' into one transition
+        MockEventSource.all[1]!.fail(Object.assign(new Event('error'), { status: 401 }))
+
+        // Switching from errored room-b -> room-c batches error=undefined + status='connecting' into one transition
+        room.value = 'room-c'
+        MockEventSource.all[2]!.onopen?.()
+
+        // Clearing room -> undefined transitions cleanly to 'closed'
+        room.value = undefined
+
+        expect(transitions).toEqual([
+          'closed:',
+          'connecting:',
+          'open:',
+          'connecting:',
+          'open:',
+          'closed:@prunellejs/live: HTTP 401',
+          'connecting:',
+          'open:',
+          'closed:',
+        ])
+        disposeReactive()
+      })
+    })
   })
 })

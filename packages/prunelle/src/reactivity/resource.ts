@@ -15,6 +15,8 @@ export interface Resource<T> extends ReadonlySignal<T | undefined> {
   readonly error: ReadonlySignal<Error | undefined>
   /** Runs the fetcher again with the source as it is. */
   refetch(): void
+  /** Updates the resource value directly without refetching. */
+  mutate(next: T | undefined | ((prev: T | undefined) => T | undefined)): void
 }
 
 export interface ResourceRun {
@@ -58,11 +60,17 @@ export function resource(
     controller?.abort()
     controller = undefined
     if (input === undefined) {
-      loading.value = false
+      batch(() => {
+        loading.value = false
+        error.value = undefined
+      })
       return
     }
     const mine = controller = new AbortController()
-    loading.value = true
+    batch(() => {
+      loading.value = true
+      error.value = undefined
+    })
     let pending: Promise<unknown>
     try {
       pending = fetcher(input, { signal: mine.signal })
@@ -110,6 +118,12 @@ export function resource(
     peek: () => value.peek(),
     loading,
     error,
-    refetch: () => untrack(run),
+    refetch: () => untrack(() => {
+      input = source()
+      run()
+    }),
+    mutate(next: unknown) {
+      value.value = typeof next === 'function' ? (next as (prev: unknown) => unknown)(value.peek()) : next
+    },
   }
 }

@@ -4,23 +4,142 @@ import type { JSXElement, Node, Program } from 'oxc-parser'
 import { walk } from './ast'
 import { DELEGATED_EVENTS } from './emit'
 import { isStaticPropExpr } from './props'
-import {
-  cleanJsxText,
-  collectPatternNames,
-  DOM_PROPS,
-  escapeRawText,
-  escapeStaticAttr,
-  EVENT_ATTR,
-  filterMeaningfulChildren,
-  isBlockedAttr,
-  isStringBoolAttr,
-  isUnsafeUrlAttr,
-  jsxTagName,
-  unwrapTsExpr,
-} from './shared'
+import { cleanJsxText, collectPatternNames, DOM_PROPS, escapeRawText, escapeStaticAttr, EVENT_ATTR, filterMeaningfulChildren, isBlockedAttr, isStringBoolAttr, isUnsafeUrlAttr, jsxTagName, unwrapTsExpr } from './shared'
 import { formatStaticAttrValue, formatStaticStyleExpr, staticLiteralOrTemplate } from './ssr-helpers'
 
 const SIMPLE_CALLEE_RE = /^[A-Za-z_$][\w$.]*$/
+const PURE_CALL_GLOBALS = new Set(['String', 'Number', 'Boolean', 'parseInt', 'parseFloat', 'encodeURI', 'encodeURIComponent', 'decodeURI', 'decodeURIComponent'])
+const PURE_UNARY_OPS = new Set(['!', '+', '-', '~', 'typeof', 'void'])
+const ROW_SIGNAL_RE = /^_(?:r|i)\d+\.value$/
+const SIMPLE_PROP_RE = /^[A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*$/
+const LEAF_DOM_OPS = ['setText', 'setClass', 'setAttr', 'setStyle'] as const
+
+function collectMemberDepKeys(node: Extract<Node, { type: 'MemberExpression' }>, scopeRewrites: ReadonlyMap<string, string>, keys: Set<string>): boolean {
+  const segments: { computed: boolean, name?: string, expr?: Node }[] = []
+  let cur: Node = node
+  while (cur.type === 'MemberExpression' || cur.type === 'ChainExpression') {
+    if (cur.type === 'ChainExpression') {
+      cur = unwrapTsExpr(cur.expression)
+      continue
+    }
+    if (cur.computed)
+      segments.push({ computed: true, expr: cur.property })
+    else if (cur.property.type === 'Identifier')
+      segments.push({ computed: false, name: cur.property.name })
+    else
+      return false
+    cur = unwrapTsExpr(cur.object)
+  }
+  if (cur.type !== 'Identifier')
+    return false
+  segments.reverse()
+  if (segments.some(s => s.computed && !collectLeafDepKeys(s.expr!, scopeRewrites, keys)))
+    return false
+  const rw = scopeRewrites.get(cur.name)
+  if (rw !== undefined) {
+    if (ROW_SIGNAL_RE.test(rw)) {
+      keys.add(`row:${rw}`)
+      return true
+    }
+    if (!SIMPLE_PROP_RE.test(rw) || segments.some(s => s.computed))
+      return false
+    keys.add(`rw:${rw}.${segments.map(s => s.name).join('.')}`)
+    return true
+  }
+  if (!segments[0]!.computed && segments[0]!.name === 'value') {
+    keys.add(`sig:${cur.name}`)
+    return true
+  }
+  if (segments.some(s => s.computed))
+    return false
+  const path = segments.map(s => s.name!)
+  keys.add(path[path.length - 1] === 'value' ? `sig:${cur.name}.${path.slice(0, -1).join('.')}` : `mem:${cur.name}.${path.join('.')}`)
+  return true
+}
+
+function collectLeafDepKeys(rawNode: Node, scopeRewrites: ReadonlyMap<string, string>, keys: Set<string>): boolean {
+  const node = unwrapTsExpr(rawNode)
+  switch (node.type) {
+    case 'Literal': return true
+    case 'ChainExpression': return collectLeafDepKeys(node.expression, scopeRewrites, keys)
+    case 'TemplateLiteral': return node.expressions.every(e => collectLeafDepKeys(e, scopeRewrites, keys))
+    case 'UnaryExpression': return PURE_UNARY_OPS.has(node.operator) && collectLeafDepKeys(node.argument, scopeRewrites, keys)
+    case 'BinaryExpression':
+    case 'LogicalExpression': return collectLeafDepKeys(node.left, scopeRewrites, keys) && collectLeafDepKeys(node.right, scopeRewrites, keys)
+    case 'ConditionalExpression': return collectLeafDepKeys(node.test, scopeRewrites, keys) && collectLeafDepKeys(node.consequent, scopeRewrites, keys) && collectLeafDepKeys(node.alternate, scopeRewrites, keys)
+    case 'ObjectExpression': return node.properties.every(p => p.type === 'Property' && p.kind === 'init' && (!p.computed || collectLeafDepKeys(p.key, scopeRewrites, keys)) && collectLeafDepKeys(p.value, scopeRewrites, keys))
+    case 'ArrayExpression': return node.elements.every(el => el === null || (el.type !== 'SpreadElement' && collectLeafDepKeys(el, scopeRewrites, keys)))
+    case 'CallExpression': {
+      const c = node.callee
+      const isPure = (c.type === 'Identifier' && PURE_CALL_GLOBALS.has(c.name))
+        || (c.type === 'MemberExpression' && !c.computed && c.object.type === 'Identifier' && c.object.name === 'Math' && c.property.type === 'Identifier')
+      return isPure && node.arguments.every(a => a.type !== 'SpreadElement' && collectLeafDepKeys(a, scopeRewrites, keys))
+    }
+    case 'Identifier': {
+      const rw = scopeRewrites.get(node.name)
+      if (rw === undefined)
+        return true
+      if (ROW_SIGNAL_RE.test(rw)) { keys.add(`row:${rw}`); return true }
+      if (SIMPLE_PROP_RE.test(rw)) { keys.add(`rw:${rw}`); return true }
+      return false
+    }
+    case 'MemberExpression': return collectMemberDepKeys(node, scopeRewrites, keys)
+    default: return false
+  }
+}
+
+/** Returns a canonical key when `rawNode` is a pure leaf expression subscribing to exactly one reactive root/path, or `undefined` when coalescing could break fine-grained updates or hide calls. */
+export function extractLeafDepKey(rawNode: Node, scopeRewrites: ReadonlyMap<string, string>, isStyle = false): string | undefined {
+  if (isStyle) {
+    const root = unwrapTsExpr(rawNode)
+    if (root.type === 'Identifier' || root.type === 'MemberExpression' || root.type === 'ChainExpression')
+      return undefined
+  }
+  const keys = new Set<string>()
+  return collectLeafDepKeys(rawNode, scopeRewrites, keys) && keys.size === 1 ? keys.values().next().value : undefined
+}
+
+/** Merges barrier-free leaf DOM effects sharing the exact same single reactive dependency key into one `__effect` placed at the last op of the group. */
+export function coalesceLeafEffects(ops: string[], depKeys: ReadonlyMap<number, string>, alias: (name: string) => string): void {
+  if (depKeys.size < 2)
+    return
+  const effPrefix = `${alias('effect')}(() => `
+  const effSuffix = ');'
+  const leafPrefixes = LEAF_DOM_OPS.map(name => `${alias(name)}(`)
+  const isNonBarrier = (op: string): boolean => {
+    if (op.startsWith('const _txt'))
+      return true
+    const body = op.startsWith(effPrefix) && op.endsWith(effSuffix) ? op.slice(effPrefix.length, -effSuffix.length) : op
+    return leafPrefixes.some(p => body.startsWith(p))
+  }
+  const groups = new Map<string, number[]>()
+  let merged = false
+  const flush = (): void => {
+    for (const indices of groups.values()) {
+      if (indices.length < 2)
+        continue
+      const stmts = indices.map(idx => ops[idx]!.slice(effPrefix.length, -effSuffix.length))
+      for (let j = 0; j < indices.length - 1; j++)
+        ops[indices[j]!] = ''
+      ops[indices[indices.length - 1]!] = `${effPrefix}{ ${stmts.join('; ')}; }${effSuffix}`
+      merged = true
+    }
+    groups.clear()
+  }
+  for (let i = 0; i < ops.length; i++) {
+    const op = ops[i]!
+    if (!isNonBarrier(op)) {
+      flush()
+      continue
+    }
+    const key = depKeys.get(i)
+    if (key !== undefined && op.startsWith(effPrefix) && op.endsWith(effSuffix))
+      groups.set(key, [...(groups.get(key) ?? []), i])
+  }
+  flush()
+  if (merged)
+    ops.splice(0, ops.length, ...ops.filter(op => op !== ''))
+}
 
 function isPlainInitObject(node: Node): boolean {
   const cur = unwrapTsExpr(node)
@@ -88,6 +207,29 @@ function wrapDomOp(stmt: string, isStatic: boolean, use: (name: string) => strin
   return isStatic ? `${stmt};` : `${use('effect')}(() => ${stmt});`
 }
 
+function pushLeafDomOp(
+  ops: string[],
+  depKeys: Map<number, string> | undefined,
+  stmt: string,
+  expr: Node,
+  scopeRewrites: ReadonlyMap<string, string>,
+  use: (name: string) => string,
+  isStyle = false,
+  staticStyleNames?: ReadonlySet<string>,
+): void {
+  if (isStaticDomExpr(expr, scopeRewrites, isStyle, staticStyleNames)) {
+    ops.push(`${stmt};`)
+    return
+  }
+  const idx = ops.length
+  ops.push(`${use('effect')}(() => ${stmt});`)
+  if (depKeys !== undefined) {
+    const key = extractLeafDepKey(expr, scopeRewrites, isStyle)
+    if (key !== undefined)
+      depKeys.set(idx, key)
+  }
+}
+
 export function formatSetTextOp(
   targetVar: string,
   exprCode: string,
@@ -96,6 +238,18 @@ export function formatSetTextOp(
   use: (name: string) => string,
 ): string {
   return wrapDomOp(`${use('setText')}(${targetVar}, ${exprCode})`, isStaticDomExpr(expr, scopeRewrites), use)
+}
+
+export function pushTextSlotOp(
+  ops: string[],
+  depKeys: Map<number, string>,
+  targetVar: string,
+  exprCode: string,
+  expr: Node,
+  scopeRewrites: ReadonlyMap<string, string>,
+  use: (name: string) => string,
+): void {
+  pushLeafDomOp(ops, depKeys, `${use('setText')}(${targetVar}, ${exprCode})`, expr, scopeRewrites, use)
 }
 
 /** Rewrites a JSX component tag's root identifier through `scopeRewrites` (`<Icon />` -> `__p.Icon`, `<ui.Icon />` -> `__p.ui.Icon`). */
@@ -116,6 +270,7 @@ export interface ElementAttrCompileContext {
   scopeRewrites: ReadonlyMap<string, string>
   staticStyleNames?: ReadonlySet<string> | undefined
   ops: string[]
+  depKeys?: Map<number, string> | undefined
   postChildOps: string[]
   delegatedEvents: Set<string>
   use: (name: string) => string
@@ -129,14 +284,14 @@ function emitDomExprAttr(
   expr: Node,
   isSelect: boolean,
 ): string {
-  const { tag, elVar, scopeRewrites, staticStyleNames, ops, postChildOps, use, compileExpression } = ctx
+  const { tag, elVar, scopeRewrites, staticStyleNames, ops, depKeys, postChildOps, use, compileExpression } = ctx
 
   if (name === 'style') {
     const staticStyle = formatStaticStyleExpr(expr)
     if (staticStyle !== undefined)
       return staticStyle
     const exprCode = compileExpression(expr, scopeRewrites)
-    ops.push(wrapDomOp(`${use('setStyle')}(${elVar}, ${exprCode})`, isStaticDomExpr(expr, scopeRewrites, true, staticStyleNames), use))
+    pushLeafDomOp(ops, depKeys, `${use('setStyle')}(${elVar}, ${exprCode})`, expr, scopeRewrites, use, true, staticStyleNames)
     return ''
   }
 
@@ -150,19 +305,19 @@ function emitDomExprAttr(
   }
 
   const exprCode = compileExpression(expr, scopeRewrites)
-  const isStatic = isStaticDomExpr(expr, scopeRewrites)
   if (name === 'class') {
-    ops.push(wrapDomOp(`${use('setClass')}(${elVar}, ${exprCode})`, isStatic, use))
+    pushLeafDomOp(ops, depKeys, `${use('setClass')}(${elVar}, ${exprCode})`, expr, scopeRewrites, use)
   }
   else if (DOM_PROPS.has(name)) {
-    const targetOps = isSelect && name === 'value' ? postChildOps : ops
+    const isSelectVal = isSelect && name === 'value'
+    const targetOps = isSelectVal ? postChildOps : ops
     // Only a <select multiple> pulls in setSelectValues, so other pages ship none of it.
-    const multiple = isSelect && name === 'value' && ctx.el.openingElement.attributes.some(a => a.type === 'JSXAttribute' && jsxTagName(a.name) === 'multiple')
+    const multiple = isSelectVal && ctx.el.openingElement.attributes.some(a => a.type === 'JSXAttribute' && jsxTagName(a.name) === 'multiple')
     const call = multiple ? `${use('setSelectValues')}(${elVar}, ${exprCode})` : `${use('setProp')}(${elVar}, ${JSON.stringify(name)}, ${exprCode})`
-    targetOps.push(wrapDomOp(call, isStatic, use))
+    pushLeafDomOp(targetOps, undefined, call, expr, scopeRewrites, use)
   }
   else {
-    ops.push(wrapDomOp(`${use('setAttr')}(${elVar}, ${JSON.stringify(name)}, ${exprCode})`, isStatic, use))
+    pushLeafDomOp(ops, depKeys, `${use('setAttr')}(${elVar}, ${JSON.stringify(name)}, ${exprCode})`, expr, scopeRewrites, use)
   }
   return ''
 }

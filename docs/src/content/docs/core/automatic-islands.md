@@ -11,7 +11,7 @@ Prunelle analyzes every `.tsx` file at build time with `oxc-parser`. Static comp
 
 You never write `'use client'` or `client:load`. A component becomes an island automatically when it uses any of:
 
-- A reactive primitive: `signal`, `computed`, `effect`, `onMount`, `store`, or `selector`.
+- A reactive primitive: `signal`, `computed`, `effect`, `onMount`, `onCleanup`, `store`, `selector`, `useAction`, or `resource`.
 - DOM interactivity: `on*` event handlers (`onClick`, `onInput`, etc.) or `ref` on an HTML or SVG element (on a component tag, `on*` is a plain prop).
 - Reactive state imported from another module, such as `export const cart = store([])` in `src/state.ts`.
 
@@ -82,7 +82,7 @@ Props passed from server code into an island are serialized into HTML and restor
 
 ## State shared between islands
 
-Islands importing the same module share its signals and stores, whatever their `$hydrate` modes: the build puts the module in one chunk, which the browser runs once per page, and an island hydrating late renders the value the others have set by then.
+Islands importing the same module share its signals, stores, and resources, whatever their `$hydrate` modes: the build puts the module in one chunk, which the browser runs once per page, and an island hydrating late renders the value the others have set by then. Server-seeded values re-apply automatically when `@prunellejs/spa` or `<Region>` swaps new islands into the document.
 
 ```tsx
 // src/cart.ts

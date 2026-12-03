@@ -83,9 +83,60 @@ function keepEnds<T>(rows: Row<T>[], start: number, oldEnd: number, newEnd: numb
 type RenderRow<T> = (item: Signal<T>, index?: Signal<number>) => Node | DocumentFragment | null | undefined | boolean | string | number
 
 
-function pushRange(out: Node[], from: Node | null, stop: Node | null): void {
+function warnDuplicateKey(key: unknown): void {
+  const label = typeof key === 'string' ? JSON.stringify(key) : String(key)
+  console.warn(`prunelle: duplicate key ${label} in list: each item's key must be unique.`)
+}
+
+function buildOldMap<T>(rows: Row<T>[], start: number, oldEnd: number): Map<unknown, number> {
+  const map = new Map<unknown, number>()
+  for (let i = start; i < oldEnd; i++) {
+    const k = rows[i]!.key
+    if (process.env.NODE_ENV !== 'production' && map.has(k))
+      warnDuplicateKey(k)
+    map.set(k, i)
+  }
+  return map
+}
+
+function matchMiddle<T>(
+  next: readonly T[],
+  start: number,
+  midLen: number,
+  keyFn: (item: T, index: number) => unknown,
+  oldMap: Map<unknown, number>,
+  used: Uint8Array,
+  newKeys: unknown[],
+  matchedOldIdx: Int32Array,
+): number {
+  const seen = process.env.NODE_ENV !== 'production' ? new Set<unknown>() : undefined
+  let reused = 0
+  for (let i = 0; i < midLen; i++) {
+    const idx = start + i
+    const k = keyFn(next[idx]!, idx)
+    newKeys[i] = k
+    if (seen !== undefined) {
+      if (seen.has(k))
+        warnDuplicateKey(k)
+      else
+        seen.add(k)
+    }
+    const oldIdx = oldMap.get(k)
+    if (oldIdx !== undefined && used[oldIdx - start] === 0) {
+      used[oldIdx - start] = 1
+      matchedOldIdx[i] = oldIdx
+      reused++
+    }
+    else {
+      matchedOldIdx[i] = -1
+    }
+  }
+  return reused
+}
+
+function pushRange(out: Set<Node>, from: Node | null, stop: Node | null): void {
   for (let n = from; n !== null && n !== stop && !isRangeEnd(n); n = n.nextSibling)
-    out.push(n)
+    out.add(n)
 }
 
 // While hydrating, a row that rendered no node of its own takes the server nodes the cursor moved over since `before`.
@@ -95,7 +146,7 @@ function adoptRowNodes<T>(
   row: Row<T>,
   before: Node | null,
   prevSib: Node | null,
-  leftover: Node[],
+  leftover: Set<Node>,
   fallbackEnd: Node | null,
 ): boolean {
   const afterCursor = hydrateCursor()
@@ -103,7 +154,7 @@ function adoptRowNodes<T>(
     const start = before.parentNode === parent ? before : prevSib !== null ? prevSib.nextSibling : parent.firstChild
     const claimed: Node[] = []
     for (let n: Node | null = start; n !== null && n !== afterCursor && n !== marker && n !== fallbackEnd && !isRangeEnd(n); n = n.nextSibling) {
-      if (!leftover.includes(n))
+      if (!leftover.has(n))
         claimed.push(n)
     }
     if (claimed.length === 1) {
@@ -122,23 +173,23 @@ function adoptRowNodes<T>(
 }
 
 // Server nodes no client row claimed (stepped over mid-list, or past the last row): the data changed between the render and hydration, so they would stay in the DOM outside `rows`. They are removed, and the island hears `pru:hydration-mismatch`.
-function dropServerRows(parent: Node, leftover: Node[], from: Node | null, marker: Node | null, added: number): void {
+function dropServerRows(parent: Node, leftover: Set<Node>, from: Node | null, marker: Node | null, added: number): void {
   pushRange(leftover, from, marker)
-  if (leftover.length === 0 && added === 0)
+  if (leftover.size === 0 && added === 0)
     return
   if (process.env.NODE_ENV !== 'production')
-    console.warn(`prunelle: hydration mismatch in a list: removed ${leftover.length} server node(s) and added ${added} client row(s): the island's data changed after the server rendered it.`)
+    console.warn(`prunelle: hydration mismatch in a list: removed ${leftover.size} server node(s) and added ${added} client row(s): the island's data changed after the server rendered it.`)
   for (const n of leftover)
     (n as ChildNode).remove()
   const { CustomEvent: Mismatch } = parent.ownerDocument!.defaultView!
-  parent.dispatchEvent(new Mismatch('pru:hydration-mismatch', { bubbles: true, detail: { removed: leftover.length, added } }))
+  parent.dispatchEvent(new Mismatch('pru:hydration-mismatch', { bubbles: true, detail: { removed: leftover.size, added } }))
 }
 
 // The first rows: claimed from the server's while hydrating, else rendered into a fragment inserted at once.
 function createRows<T>(parent: Node, marker: Node | null, items: readonly T[], newRow: (item: T, index: number) => Row<T>, skip: number, startMarker: Node | null | undefined): Row<T>[] {
   const created = new Array<Row<T>>(items.length)
   let end: Node | null = null
-  const leftover: Node[] = []
+  const leftover = new Set<Node>()
   let added = 0
   let fallbackEnd: Node | null = null
   if (claimLoop(parent, () => {
@@ -146,7 +197,7 @@ function createRows<T>(parent: Node, marker: Node | null, items: readonly T[], n
       if (p !== parent)
         return
       if (stale.parentNode === null) {
-        leftover.push(stale)
+        leftover.add(stale)
         added++
         pushRange(leftover, fallbackEnd = target.nextSibling, marker)
       }
@@ -351,32 +402,15 @@ export function loop<T>(
       }
 
       // General middle reconcile
-      const oldMap = new Map<unknown, number>()
-      for (let i = start; i < oldEnd; i++)
-        oldMap.set(rows[i]!.key, i)
+      const oldMap = buildOldMap(rows, start, oldEnd)
 
       const midLen = newEnd - start
       const result = keepEnds(rows, start, oldEnd, newEnd, nextLen)
 
       const used = new Uint8Array(oldEnd - start)
-      let reused = 0
-
       const newKeys = new Array<unknown>(midLen)
       const matchedOldIdx = new Int32Array(midLen)
-      for (let i = 0; i < midLen; i++) {
-        const idx = start + i
-        const k = keyFn(next[idx]!, idx)
-        newKeys[i] = k
-        const oldIdx = oldMap.get(k)
-        if (oldIdx !== undefined && used[oldIdx - start] === 0) {
-          used[oldIdx - start] = 1
-          matchedOldIdx[i] = oldIdx
-          reused++
-        }
-        else {
-          matchedOldIdx[i] = -1
-        }
-      }
+      const reused = matchMiddle(next, start, midLen, keyFn, oldMap, used, newKeys, matchedOldIdx)
 
       // Full replacement fast path (replace 1,000 rows)
       if (reused === 0 && start === 0 && oldEnd === prevLen && marker === null && skip === 0) {
@@ -434,8 +468,10 @@ export function loop<T>(
       rows = result
     })
     if (failed) {
+      const err = error
+      error = undefined
       failed = false
-      throw error
+      throw err
     }
   })
 }
