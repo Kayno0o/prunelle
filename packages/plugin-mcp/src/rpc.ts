@@ -280,6 +280,9 @@ export function createRpcDispatcher(cfg: RpcDispatcherConfig) {
     if (tool === undefined)
       throw Object.assign(new Error(`Unknown tool: ${name}${availableNamesHint}`), { rpcCode: -32602 })
 
+    // `tools/list` advertises an object, so a number, a string or an array never reaches a handler.
+    if (args !== undefined && args !== null && (typeof args !== 'object' || Array.isArray(args)))
+      throw Object.assign(new Error(`Invalid arguments for ${name}: expected an object`), { rpcCode: -32602 })
     let input: unknown = args ?? {}
     // When backed by an action that already declares a schema, `tool.action(input)` runs
     // `validateSchema` once inside `invokeActionCore`; re-validating here would double-run transforms/codecs.

@@ -542,6 +542,13 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
       params: {},
     })).json() as { error: { code: number, message: string } }
     expect(unknownMethod.error.code).toBe(-32601)
+
+    // 9. Arguments that are not an object are refused before a schemaless tool runs (#422)
+    for (const args of [5, 'str', true, [1]]) {
+      const bad = await (await rpc({ jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'fail', arguments: args } })).json() as { error?: { code: number, message: string }, result?: unknown }
+      expect(bad.error?.code).toBe(-32602)
+      expect(bad.result).toBeUndefined()
+    }
   })
 
   test('supports format hook, pruneEmpty, maxOutputChars, annotations, fieldErrors, 3xx redirects, and JSON minification', async () => {
