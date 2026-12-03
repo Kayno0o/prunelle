@@ -1,17 +1,18 @@
 # @prunellejs/pwa Reference
 
-> Zero-dependency offline Service Worker, RFC 8292 VAPID + RFC 8291 `aes128gcm` Web Push, and `prunelle check` manifest installability diagnostics. Adds no JS bundle: a 104-byte constant inline `<script>`, hashed into strict CSP, registers the worker.
+> Zero-dependency offline Service Worker, optional Web App Manifest emission, RFC 8292 VAPID + RFC 8291 `aes128gcm` Web Push, and `prunelle check` manifest installability diagnostics. Adds no JS bundle: a 213-byte constant inline `<script>`, hashed into strict CSP, registers the worker.
 
 ## Imports
 
-- `@prunellejs/pwa`: `pwa`, `generateVapidKeys`, `sendWebPush`, `encryptWebPushPayload`, `decryptWebPushPayload`, `createVapidAuthorizationHeader`, `validatePushEndpoint`, `generateServiceWorker`, `buildSwRegistrationScript`, `buildDefaultOfflineHtml`, `checkPwaManifest`, `DEFAULT_SW_PATH`, `DEFAULT_VAPID_PUBLIC_KEY_PATH`; types `Pwa`, `PwaOptions`, `PwaPushOptions`, `PwaSwStrategy`, `PushSubscriptionData`, `PushSubscriptionKeys`, `PushPayload`, `PushNotificationAction`, `PushSendOptions`, `PushSendResult`, `PushUrgency`, `VapidConfig`, `VapidKeyPair`, `FetchLike`.
+- `@prunellejs/pwa`: `pwa`, `generateVapidKeys`, `sendWebPush`, `encryptWebPushPayload`, `decryptWebPushPayload`, `createVapidAuthorizationHeader`, `validatePushEndpoint`, `generateServiceWorker`, `buildSwRegistrationScript`, `buildDefaultOfflineHtml`, `checkPwaManifest`, `hasInstallableIcons`, `DEFAULT_SW_PATH`, `DEFAULT_VAPID_PUBLIC_KEY_PATH`; types `Pwa`, `PwaOptions`, `PwaPushOptions`, `PwaSwStrategy`, `WebManifestConfig`, `PushSubscriptionData`, `PushSubscriptionKeys`, `PushPayload`, `PushNotificationAction`, `PushSendOptions`, `PushSendResult`, `PushUrgency`, `VapidConfig`, `VapidKeyPair`, `FetchLike`.
 - `@prunellejs/pwa/client`: `isPushSupported`, `getPushSubscription`, `subscribePush`, `unsubscribePush`; types `SubscribePushOptions`, `PushSubscriptionData`, `PushSubscriptionKeys` (browser-safe, zero server imports).
 
 ## Setup (`pwa(options?)`)
 
-Register in `prunelle.config.ts` `plugins` (runs after `@prunellejs/seo` automatically):
+Register in `prunelle.config.ts` `plugins` (runs after `@prunellejs/seo` and `@prunellejs/i18n` automatically):
 
-- **Service Worker (`swPath`, default `'/sw.js'`)**: emitted in `afterPrerender` via `ctx.emitPublic` and served with `Cache-Control: no-cache`. Precaches the build's client assets, listed `pages` (each must match a route, prerendered page or public file, else the build fails), and `offlinePage` (defaults to an emitted `/offline.html`; pass an existing app route like `'/offline'`, custom `offlineHtml`, or `offlinePage: false`).
+- **Web App Manifest (`manifest`)**: optional `WebManifestConfig` (`name`, `shortName`, `description`, `themeColor`, `backgroundColor`, `display`, `startUrl`, `icons`). Emits `/manifest.webmanifest` via `ctx.emitPublic`, injects `<link rel="manifest" href="/manifest.webmanifest">` (and `<meta name="theme-color">` when `themeColor` is set), and provides `WEB_MANIFEST_SERVICE` so apps do not need `@prunellejs/seo` just for a manifest. Fails build and `prunelle check` (`[pwa/manifest-conflict]`) if another plugin such as `seo({ manifest })` already configured one.
+- **Service Worker (`swPath`, default `'/sw.js'`)**: emitted in `afterPrerender` via `ctx.emitPublic` and served with `Cache-Control: no-cache`. Precaches the build's client assets, listed `pages` (each must match a route, prerendered page or public file, else the build fails), and `offlinePage` (defaults to an emitted CSP-safe `/offline.html` localized in French when `lang` / default locale starts with `'fr'` and English otherwise; pass an existing app route like `'/offline'`, custom `offlineHtml`, or `offlinePage: false`). Its `CACHE_NAME` hash covers client assets, prerendered HTML, server bundles, public files, and SW options so HTML-only deploys rotate the cache.
 - **Strategies (`strategy`)**: `'network-first'` (default) or `'stale-while-revalidate'` for document navigations; cache-first for the build's client assets only. Never stores a `Cache-Control: private` or `no-store` response, so a page that read the session or a cookie stays off the device. Notification clicks open same-origin URLs only. Deletes stale `pru-pwa-*` caches on `activate` and calls `clients.claim()`.
 - **Safety exclusions**: never caches non-GET requests, cross-origin requests, `swPath`, `/auth` & `/auth/*`, `/_pru/pwa/*`, extra `exclude` prefixes, or responses with `Cache-Control: no-store`.
 - **Zero-JS registration**: never sets `clientEntry`; injects a constant inline `<script>` declared in `inlineScripts` so strict CSP allows it by SHA-256 hash on server and `--static` builds.
@@ -21,37 +22,33 @@ Register in `prunelle.config.ts` `plugins` (runs after `@prunellejs/seo` automat
   - Validates `subscription.endpoint` (`https:` only, blocks loopback/private/link-local/special-purpose IPv4 & IPv6 ranges, literal or resolved by DNS, unless `allowInsecureEndpoint: true` for tests), never follows redirects, times out after `timeoutMs` (default 10 000), refuses payloads over 3,993 UTF-8 plaintext bytes (4,096-byte RFC 8030/8291 body limit) before sending, encrypts with RFC 8291 `aes128gcm`, signs RFC 8292 ES256 VAPID header, and returns `{ ok, status, gone }` (`gone: true` on `404`/`410`).
   - Exposes `GET /_pru/pwa/vapid` (`push.publicKeyPath`, or `false` to disable) returning `{ publicKey }` when configured.
   - Set `push: false` to omit SW `push`/`notificationclick` listeners and the VAPID endpoint.
-- **Manifest installability check (`prunelle check`)**: reads `WEB_MANIFEST_SERVICE` from `@prunellejs/seo` or `public/manifest.webmanifest` / `public/manifest.json` and emits `[pwa/manifest-missing]`, `[pwa/manifest-name]`, `[pwa/manifest-start-url]`, `[pwa/manifest-display]`, and `[pwa/manifest-icons]` warnings.
+- **Manifest installability check (`prunelle check`)**: reads `WEB_MANIFEST_SERVICE` (from `pwa({ manifest })` or `@prunellejs/seo`) or `public/manifest.webmanifest` / `public/manifest.json` and emits `[pwa/manifest-missing]`, `[pwa/manifest-name]`, `[pwa/manifest-start-url]`, `[pwa/manifest-display]`, and `[pwa/manifest-icons]` warnings (plus `[pwa/manifest-conflict]` error when both `seo({ manifest })` and `pwa({ manifest })` are configured).
 
 ## Snippet
 
 ```ts
 // prunelle.config.ts
 import { pwa } from '@prunellejs/pwa'
-import { seo } from '@prunellejs/seo'
 import { defineConfig } from 'prunelle/config'
 
 export const appPwa = pwa({
   pages: ['/', '/about'],
   offlinePage: '/offline',
+  manifest: {
+    name: 'My App',
+    shortName: 'App',
+    themeColor: '#111827',
+    display: 'standalone',
+    icons: [
+      { src: '/icon-192.png', sizes: '192x192', type: 'image/png' },
+      { src: '/icon-512.png', sizes: '512x512', type: 'image/png' },
+    ],
+  },
 })
 
 export default defineConfig({
   site: 'https://example.com',
-  plugins: [
-    seo({
-      manifest: {
-        name: 'My App',
-        shortName: 'App',
-        display: 'standalone',
-        icons: [
-          { src: '/icon-192.png', sizes: '192x192', type: 'image/png' },
-          { src: '/icon-512.png', sizes: '512x512', type: 'image/png' },
-        ],
-      },
-    }),
-    appPwa,
-  ],
+  plugins: [appPwa],
 })
 
 // Server action:

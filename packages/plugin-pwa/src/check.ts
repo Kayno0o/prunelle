@@ -70,12 +70,12 @@ function isSameSiteStartUrl(startUrl: string): boolean {
   }
 }
 
-function hasInstallableIcons(icons: readonly WebManifestIcon[] | undefined): boolean {
+export function hasInstallableIcons(icons: readonly WebManifestIcon[] | undefined): boolean {
   if (icons === undefined || icons.length === 0)
     return false
 
-  let mediumCount = 0
-  let largeCount = 0
+  let hasMedium = false
+  let hasLarge = false
 
   for (const icon of icons) {
     const isSvg = icon.type?.trim().toLowerCase() === 'image/svg+xml' || SVG_SRC_RE.test(icon.src)
@@ -92,18 +92,18 @@ function hasInstallableIcons(icons: readonly WebManifestIcon[] | undefined): boo
       const w = Number(m[1])
       const h = Number(m[2])
       if (w >= 512 && h >= 512)
-        largeCount++
-      if (w >= 192 && h >= 192)
-        mediumCount++
+        hasLarge = true
+      else if (w >= 192 && h >= 192)
+        hasMedium = true
     }
   }
 
-  return largeCount >= 1 && mediumCount >= 2
+  return hasMedium && hasLarge
 }
 
 /** Validates Web App Manifest installability requirements during `prunelle check`. */
-export function checkPwaManifest(ctx: CheckPluginContext): void {
-  const injected = ctx.inject?.(WEB_MANIFEST_SERVICE)
+export function checkPwaManifest(ctx: CheckPluginContext, fallbackInfo?: WebManifestInfo): void {
+  const injected = ctx.inject?.(WEB_MANIFEST_SERVICE) ?? fallbackInfo
   let file = 'prunelle.config.ts'
   let info: WebManifestInfo | undefined
 
@@ -118,7 +118,7 @@ export function checkPwaManifest(ctx: CheckPluginContext): void {
           'prunelle.config.ts',
           'manifest-missing',
           'no Web App Manifest found for PWA installability',
-          'configure `seo({ manifest: { name, icons } })` in prunelle.config.ts or add public/manifest.webmanifest',
+          'configure `pwa({ manifest: { name, icons } })`, `seo({ manifest: { name, icons } })`, or add public/manifest.webmanifest',
         ),
       )
       return

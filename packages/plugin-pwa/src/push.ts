@@ -413,6 +413,8 @@ export async function assertPublicPushHost(host: string, lookup: HostLookup = lo
   }
 }
 
+function ignoreCancelError(): void {}
+
 /** Sends an encrypted RFC 8291 Web Push notification signed with RFC 8292 VAPID. */
 export async function sendWebPush(
   subscription: PushSubscriptionData,
@@ -475,9 +477,12 @@ export async function sendWebPush(
     throw error
   })
 
-  return {
+  const result: PushSendResult = {
     ok: response.ok,
     status: response.status,
     gone: response.status === 404 || response.status === 410,
   }
+  // Release the underlying socket/stream when the push service sent a body (success or error status).
+  await (response.body?.cancel() ?? Promise.resolve()).then(undefined, ignoreCancelError)
+  return result
 }

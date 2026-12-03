@@ -2,26 +2,27 @@
 
 import type { FinalizeBuildContext } from 'prunelle/config'
 import type { PwaSwStrategy } from './types'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-const DEFAULT_OFFLINE_HTML = `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Offline</title>
-<style>body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Noto Sans','Helvetica Neue',Arial,sans-serif;max-width:34rem;margin:12vh auto;padding:0 1.25rem;line-height:1.6;color:#111;background:#fff}h1{font-size:1.5rem;margin:0 0 .5rem}p{color:#444}a{display:inline-block;margin-top:1rem;padding:.5rem 1rem;border:1px solid currentColor;border-radius:.375rem;color:inherit;text-decoration:none}@media(prefers-color-scheme:dark){body{color:#f3f4f6;background:#111827}p{color:#9ca3af}}</style>
-</head>
-<body>
-<main>
-<h1>You are offline</h1>
-<p>Check your internet connection and try again.</p>
-<a href="">Retry</a>
-</main>
-</body>
-</html>
-`
+const FRENCH_RE = /^fr(?:[-_]|$)/i
+
+const OFFLINE_COPY = {
+  en: {
+    lang: 'en',
+    title: 'Offline',
+    heading: 'You are offline',
+    body: 'Check your internet connection and try again.',
+    retry: 'Retry',
+  },
+  fr: {
+    lang: 'fr',
+    title: 'Hors ligne',
+    heading: 'Vous êtes hors ligne',
+    body: 'Vérifiez votre connexion Internet et réessayez.',
+    retry: 'Réessayer',
+  },
+} as const
 
 const UNSAFE_PATH_CHARS_RE = /[<>\r\n\0]/
 const SKIPPED_ASSET_EXT_RE = /\.(?:br|gz|map)$/i
@@ -46,9 +47,26 @@ export function buildSwRegistrationScript(swPath: string, scope?: string): strin
   return `if('serviceWorker'in navigator)addEventListener('load',()=>{let u=${pathLit};try{u=trustedTypes.createPolicy('prunelle',{createScriptURL:()=>${pathLit}}).createScriptURL(u)}catch{}navigator.serviceWorker.register(u${options})})`
 }
 
-/** Returns the built-in accessible, zero-JS offline fallback HTML document. */
-export function buildDefaultOfflineHtml(): string {
-  return DEFAULT_OFFLINE_HTML
+/** Returns the built-in accessible, CSP-safe, zero-JS offline fallback HTML document. */
+export function buildDefaultOfflineHtml(lang?: string): string {
+  const copy = lang !== undefined && FRENCH_RE.test(lang.trim()) ? OFFLINE_COPY.fr : OFFLINE_COPY.en
+  return `<!doctype html>
+<html lang="${copy.lang}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>${copy.title}</title>
+</head>
+<body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Noto Sans','Helvetica Neue',Arial,sans-serif;max-width:34rem;margin:12vh auto;padding:0 1.25rem;line-height:1.6">
+<main>
+<h1 style="font-size:1.5rem;margin:0 0 .5rem">${copy.heading}</h1>
+<p>${copy.body}</p>
+<a href="" style="display:inline-block;margin-top:1rem;padding:.5rem 1rem;border:1px solid currentColor;border-radius:.375rem;color:inherit;text-decoration:none">${copy.retry}</a>
+</main>
+</body>
+</html>
+`
 }
 
 export interface GenerateServiceWorkerInput {
@@ -268,6 +286,7 @@ export function resolveOfflinePageForBuild(
   ctx: FinalizeBuildContext,
   offlinePageOption: string | false | undefined,
   offlineHtml: string | undefined,
+  lang?: string,
 ): { url: string | null, emittedContent?: string | undefined } {
   if (offlinePageOption === false)
     return { url: null }
@@ -279,19 +298,74 @@ export function resolveOfflinePageForBuild(
     const rel = norm.endsWith('.html')
       ? norm.slice(1)
       : `${norm.replace(/^\/+|\/+$/g, '') || 'offline'}.html`
-    const html = offlineHtml ?? buildDefaultOfflineHtml()
+    const html = offlineHtml ?? buildDefaultOfflineHtml(lang)
     const emittedUrl = ctx.emitPublic(rel, html)
     return { url: emittedUrl, emittedContent: html }
   }
 
-  const html = offlineHtml ?? buildDefaultOfflineHtml()
+  const html = offlineHtml ?? buildDefaultOfflineHtml(lang)
   const emittedUrl = ctx.emitPublic('offline.html', html)
   return { url: emittedUrl, emittedContent: html }
+}
+
+function collectDirFiles(dir: string, prefix = ''): string[] {
+  if (!existsSync(dir))
+    return []
+  const out: string[] = []
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const rel = prefix === '' ? entry.name : `${prefix}/${entry.name}`
+    if (entry.isDirectory())
+      out.push(...collectDirFiles(join(dir, entry.name), rel))
+    else if (entry.isFile() && !SKIPPED_ASSET_EXT_RE.test(entry.name))
+      out.push(rel)
+  }
+  return out.sort()
+}
+
+function hashFileIfExists(hasher: Bun.CryptoHasher, label: string, absPath: string): void {
+  if (!existsSync(absPath))
+    return
+  hasher.update(`${label}\0`)
+  hasher.update(readFileSync(absPath))
+  hasher.update('\0')
+}
+
+function hashBuildContent(
+  hasher: Bun.CryptoHasher,
+  ctx: FinalizeBuildContext,
+  clientAssets: readonly string[],
+  swRel: string | undefined,
+): void {
+  for (const rel of clientAssets)
+    hashFileIfExists(hasher, `client:${rel}`, join(ctx.outDir, 'client', rel))
+
+  const prerenderBaseDir = ctx.prerenderDir ?? ctx.outDir
+  const prerendered: Array<[string, string]> = []
+  for (const route of ctx.routes) {
+    if (route.prerendered !== undefined) {
+      for (const [url, relHtml] of Object.entries(route.prerendered))
+        prerendered.push([url, relHtml])
+    }
+  }
+  prerendered.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]))
+  for (const [url, relHtml] of prerendered)
+    hashFileIfExists(hasher, `prerendered:${url}:${relHtml}`, join(prerenderBaseDir, relHtml))
+
+  const serverDir = join(ctx.outDir, 'server')
+  for (const rel of collectDirFiles(serverDir))
+    hashFileIfExists(hasher, `server:${rel}`, join(serverDir, rel))
+
+  const publicFiles = [...ctx.publicFiles]
+    .filter(rel => !SKIPPED_ASSET_EXT_RE.test(rel) && rel !== swRel)
+    .sort()
+  for (const rel of publicFiles)
+    hashFileIfExists(hasher, `public:${rel}`, join(ctx.outDir, 'public', rel))
 }
 
 /** Collects hashed client asset URLs, app-listed pages, and the offline page, and computes a deterministic build content hash. */
 export function collectPrecacheAndHash(params: {
   ctx: FinalizeBuildContext
+  swPath?: string | undefined
   pages: readonly string[]
   offlinePage: string | null
   offlineEmittedContent?: string | undefined
@@ -300,7 +374,7 @@ export function collectPrecacheAndHash(params: {
   pushEnabled: boolean
   skipWaiting: boolean
 }): { precacheUrls: string[], assetUrls: string[], buildHash: string } {
-  const { ctx, pages, offlinePage, offlineEmittedContent, strategy, excludePrefixes, pushEnabled, skipWaiting } = params
+  const { ctx, swPath, pages, offlinePage, offlineEmittedContent, strategy, excludePrefixes, pushEnabled, skipWaiting } = params
   const assetPrefix = ctx.assetPrefix.replace(/\/+$/, '')
   const clientAssets = [...(ctx.assets ?? [])].filter(rel => !SKIPPED_ASSET_EXT_RE.test(rel)).sort()
   const assetUrls = clientAssets.map(rel => `${assetPrefix}/${rel.replace(/^\/+/, '')}`)
@@ -320,11 +394,7 @@ export function collectPrecacheAndHash(params: {
   hasher.update(JSON.stringify({ precacheUrls, offlinePage, strategy, excludePrefixes, pushEnabled, skipWaiting }))
   if (offlineEmittedContent !== undefined)
     hasher.update(offlineEmittedContent)
-  for (const rel of clientAssets) {
-    const abs = join(ctx.outDir, 'client', rel)
-    if (existsSync(abs))
-      hasher.update(readFileSync(abs))
-  }
+  hashBuildContent(hasher, ctx, clientAssets, swPath?.slice(1))
   const buildHash = hasher.digest('hex').slice(0, 12)
   return { precacheUrls, assetUrls, buildHash }
 }

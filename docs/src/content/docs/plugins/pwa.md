@@ -5,11 +5,11 @@ section: plugins
 order: 13
 ---
 
-`@prunellejs/pwa` adds an offline-capable Service Worker, RFC 8291/8292 Web Push notifications, and `prunelle check` manifest installability checks. A page gains no JS bundle: only a 104-byte inline script that registers the worker.
+`@prunellejs/pwa` adds an offline-capable Service Worker, optional Web App Manifest emission, RFC 8291/8292 Web Push notifications, and `prunelle check` manifest installability checks. A page gains no JS bundle: only a 213-byte inline script that registers the worker.
 
 ## Setup
 
-Create a `pwa()` instance and register it in `prunelle.config.ts`. It orders itself automatically after `@prunellejs/seo` so it can read the generated web manifest:
+Create a `pwa()` instance and register it in `prunelle.config.ts`. You can declare `manifest` directly in `pwa({ manifest })` without installing `@prunellejs/seo`, or keep `manifest` in `@prunellejs/seo` (`pwa()` orders itself automatically after `@prunellejs/seo` and `@prunellejs/i18n`):
 
 ```ts
 // src/pwa.ts
@@ -19,47 +19,45 @@ export const appPwa = pwa({
   pages: ['/', '/about'],
   offlinePage: '/offline',
   strategy: 'network-first',
+  manifest: {
+    name: 'My App',
+    shortName: 'App',
+    themeColor: '#111827',
+    display: 'standalone',
+    icons: [
+      { src: '/icon-192.png', sizes: '192x192', type: 'image/png' },
+      { src: '/icon-512.png', sizes: '512x512', type: 'image/png' },
+    ],
+  },
 })
 ```
 
 ```ts
 // prunelle.config.ts
-import { seo } from '@prunellejs/seo'
 import { defineConfig } from 'prunelle/config'
 import { appPwa } from './src/pwa'
 
 export default defineConfig({
   site: 'https://example.com',
-  plugins: [
-    seo({
-      name: 'My App',
-      manifest: {
-        name: 'My App',
-        shortName: 'App',
-        display: 'standalone',
-        icons: [
-          { src: '/icon-192.png', sizes: '192x192', type: 'image/png' },
-          { src: '/icon-512.png', sizes: '512x512', type: 'image/png' },
-        ],
-      },
-    }),
-    appPwa,
-  ],
+  plugins: [appPwa],
 })
 ```
+
+When `pwa({ manifest })` is set, `@prunellejs/pwa` emits `/manifest.webmanifest`, injects `<link rel="manifest" href="/manifest.webmanifest">` (plus `<meta name="theme-color">` when `themeColor` is given), and publishes `WEB_MANIFEST_SERVICE`. If both `seo({ manifest })` and `pwa({ manifest })` are configured at the same time, `prunelle check` and `prunelle build` report the conflict so only one plugin owns the manifest.
 
 ## Offline Service Worker
 
 During `afterPrerender`, `@prunellejs/pwa` reads `ctx.assets` (hashed client bundles under `/_pru/*`), your `pages` list, and your offline fallback, then emits the Service Worker (`swPath`, default `'/sw.js'`) via `ctx.emitPublic()` served with `Cache-Control: no-cache`:
 
-- **No JS bundle**: `@prunellejs/pwa` never sets `clientEntry`. It registers the worker with a 104-byte constant inline `<script>` declared in `inlineScripts`, which Prunelle hashes into every page's strict CSP on both server builds and `--static` exports.
+- **No JS bundle**: `@prunellejs/pwa` never sets `clientEntry`. It registers the worker with a 213-byte constant inline `<script>` declared in `inlineScripts`, which Prunelle hashes into every page's strict CSP on both server builds and `--static` exports.
+- **Deploy cache rotation**: the worker's `CACHE_NAME` hashes client assets, prerendered HTML pages, server bundles, public files, and SW options so even HTML-only deploys on static or SSR apps rotate the cache on activation.
 - **Caching strategies (`strategy`)**:
   - The client assets of the build use **cache-first** (their names carry a content hash). Any other `/_pru/*` URL goes to the network.
   - Document navigations default to `'network-first'` (falling back to cached pages, then `offlinePage`), or opt into `'stale-while-revalidate'`.
 - **Private pages stay off the device**: a response marked `Cache-Control: private` or `no-store` is never stored. Prunelle marks every page that reads the session, a cookie or a header `private`, so a signed-in page is not served from the cache to the next person on a shared device. `pages` therefore only precaches pages that are the same for everyone.
 - **`pages` is checked at build**: an entry that no route, prerendered page or public file serves fails the build. Each URL is precached on its own, so one that fails at install time leaves the rest of the cache in place.
   - On `activate`, the worker deletes stale `pru-pwa-*` caches and calls `clients.claim()`.
-- **Offline fallback (`offlinePage`)**: Defaults to an emitted `/offline.html` page (customize HTML with `offlineHtml`). Pass an existing prerendered route like `'/offline'` to use your own page, or `offlinePage: false` to disable it.
+- **Offline fallback (`offlinePage`)**: Defaults to an emitted CSP-safe `/offline.html` page using inline style attributes (no unhashed `<style>` block) and matching the app language (French when `lang` or `@prunellejs/i18n`'s `defaultLocale` starts with `'fr'`, English otherwise; customize HTML with `offlineHtml`). Pass an existing prerendered route like `'/offline'` to use your own page, or `offlinePage: false` to disable it.
 - **Safety exclusions**: The generated worker never caches non-`GET` requests, cross-origin requests, `swPath`, `/auth` and `/auth/*`, `/_pru/pwa/*`, any custom `exclude` prefixes, or responses carrying `Cache-Control: private` or `no-store`. A notification click opens its `url` only when it is on the site's own origin, and the home page otherwise.
 
 ## Web Push (RFC 8291 & RFC 8292)
@@ -120,10 +118,11 @@ if (result.gone) {
 
 ## `prunelle check` manifest installability checks
 
-When `@prunellejs/pwa` is registered, `prunelle check` inspects the app's Web App Manifest — either via `WEB_MANIFEST_SERVICE` published by [`@prunellejs/seo`](/docs/plugins/images-and-seo) or from `public/manifest.webmanifest` / `public/manifest.json` — and warns with actionable fixes on installability gaps:
+When `@prunellejs/pwa` is registered, `prunelle check` inspects the app's Web App Manifest — via `WEB_MANIFEST_SERVICE` published by `pwa({ manifest })` or [`@prunellejs/seo`](/docs/plugins/images-and-seo), or from `public/manifest.webmanifest` / `public/manifest.json` — and reports installability gaps with actionable fixes:
 
-- **`[pwa/manifest-missing]`**: No web manifest emitted by `@prunellejs/seo` or present under `public/`.
+- **`[pwa/manifest-conflict]`** *(error)*: Both `pwa({ manifest })` and another plugin (such as `seo({ manifest })`) configured a web manifest.
+- **`[pwa/manifest-missing]`**: No web manifest configured in `pwa({ manifest })`, `@prunellejs/seo`, or present under `public/`.
 - **`[pwa/manifest-name]`**: Missing `name` or `short_name`.
 - **`[pwa/manifest-start-url]`**: Missing `start_url`, or one that is not a path of the site (`//host`, `https://other.example`, `javascript:`).
 - **`[pwa/manifest-display]`**: Missing or non-installable `display` mode (expects `'standalone'`, `'fullscreen'`, or `'minimal-ui'`).
-- **`[pwa/manifest-icons]`**: Missing installable icons (192×192 and 512×512 PNG or scalable SVG).
+- **`[pwa/manifest-icons]`**: Missing installable icons (both a 192×192–511×511 and a ≥512×512 raster icon, or a scalable `any` SVG).

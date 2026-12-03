@@ -8,20 +8,24 @@ import { join, resolve } from 'node:path'
 import {
   base64UrlDecode,
   base64UrlEncode,
+  buildDefaultOfflineHtml,
   buildSwRegistrationScript,
   createVapidAuthorizationHeader,
   decryptWebPushPayload,
   encryptWebPushPayload,
   generateServiceWorker,
   generateVapidKeys,
+  hasInstallableIcons,
   pwa,
   validatePushEndpoint,
 } from '@prunellejs/pwa'
+import { seo } from '@prunellejs/seo'
 import { getPushSubscription, isPushSupported, subscribePush, unsubscribePush } from '@prunellejs/pwa/client'
 import { assertPublicPushHost } from '../../plugin-pwa/src/push'
 import { build } from '../src/build/index'
 import { checkProject } from '../src/cli/check'
 import { runCli } from '../src/cli/index'
+import { definePlugin, WEB_MANIFEST_SERVICE } from '../src/plugins/public'
 import { createServer } from '../src/server/index'
 
 function cspSha256(script: string): string {
@@ -32,6 +36,7 @@ function cspSha256(script: string): string {
 
 const PWA_MOD = resolve(import.meta.dir, '../../plugin-pwa/src/index.ts')
 const SEO_MOD = resolve(import.meta.dir, '../../plugin-seo/src/index.ts')
+const I18N_MOD = resolve(import.meta.dir, '../../plugin-i18n/src/index.ts')
 const CONFIG_MOD = resolve(import.meta.dir, '../src/plugins/public.ts')
 
 function makeTempDir(prefix: string): string {
@@ -1277,5 +1282,348 @@ describe('@prunellejs/pwa — Web Push payload limit & non-public endpoint range
     ]) {
       expect(validatePushEndpoint(allowed).protocol).toBe('https:')
     }
+  })
+})
+
+describe('@prunellejs/pwa — manifest, cache hash, offline CSP/lang, icons & push cleanup (#382)', () => {
+  test('pwa({ manifest }) emits manifest.webmanifest, head tags, and WEB_MANIFEST_SERVICE without @prunellejs/seo', async () => {
+    const dir = makeTempDir('prunelle-pwa-manifest-')
+    try {
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      writeFileSync(join(dir, 'src/routes/index.tsx'), `
+import { Head } from 'prunelle'
+export default function Home() {
+  return <><Head><title>Home</title><meta name="description" content="Home" /></Head><main><h1>Home</h1></main></>
+}
+`)
+      writeFileSync(join(dir, 'prunelle.config.ts'), `
+import { defineConfig } from ${JSON.stringify(CONFIG_MOD)}
+import { pwa } from ${JSON.stringify(PWA_MOD)}
+export default defineConfig({
+  plugins: [
+    pwa({
+      manifest: {
+        name: 'Standalone PWA',
+        shortName: 'PWA',
+        description: 'Works without seo',
+        themeColor: '#0f172a',
+        backgroundColor: '#ffffff',
+        display: 'standalone',
+        startUrl: '/app',
+        icons: [
+          { src: '/icon-192.png', sizes: '192x192', type: 'image/png' },
+          { src: '/icon-512.png', sizes: '512x512', type: 'image/png' },
+        ],
+      },
+    }),
+  ],
+})
+`)
+
+      let seenManifestSource: string | undefined
+      let seenManifestName: string | undefined
+      const readerPlugin = definePlugin({
+        name: 'test-manifest-reader',
+        after: ['@prunellejs/pwa'],
+        build(ctx) {
+          const info = ctx.inject(WEB_MANIFEST_SERVICE)
+          seenManifestSource = info?.source
+          seenManifestName = info?.name
+        },
+      })
+      const pwaPlugin = pwa({
+        manifest: {
+          name: 'Standalone PWA',
+          shortName: 'PWA',
+          description: 'Works without seo',
+          themeColor: '#0f172a',
+          backgroundColor: '#ffffff',
+          display: 'standalone',
+          startUrl: '/app',
+          icons: [
+            { src: '/icon-192.png', sizes: '192x192', type: 'image/png' },
+            { src: '/icon-512.png', sizes: '512x512', type: 'image/png' },
+          ],
+        },
+      })
+
+      await build({ root: dir, plugins: [pwaPlugin, readerPlugin] })
+      expect(seenManifestSource).toBe('@prunellejs/pwa')
+      expect(seenManifestName).toBe('Standalone PWA')
+
+      const manifestPath = join(dir, 'dist/public/manifest.webmanifest')
+      expect(existsSync(manifestPath)).toBe(true)
+      expect(JSON.parse(readFileSync(manifestPath, 'utf8'))).toEqual({
+        name: 'Standalone PWA',
+        short_name: 'PWA',
+        description: 'Works without seo',
+        start_url: '/app',
+        display: 'standalone',
+        theme_color: '#0f172a',
+        background_color: '#ffffff',
+        icons: [
+          { src: '/icon-192.png', sizes: '192x192', type: 'image/png' },
+          { src: '/icon-512.png', sizes: '512x512', type: 'image/png' },
+        ],
+      })
+
+      const app = await createServer({ root: dir, plugins: [pwaPlugin] })
+      try {
+        const res = await app.handle(new Request('http://localhost/'))
+        const html = await res.text()
+        expect(html).toContain('<link rel="manifest" href="/manifest.webmanifest">')
+        expect(html).toContain('<meta name="theme-color" content="#0f172a">')
+      }
+      finally {
+        await app.dispose?.()
+      }
+
+      const check = await checkProject(dir, { skipTypecheck: true })
+      expect(check.errors.filter(e => e.includes('[pwa/'))).toEqual([])
+      expect(check.warnings.filter(w => w.includes('[pwa/'))).toEqual([])
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('detects conflict in build() and prunelle check when both seo({ manifest }) and pwa({ manifest }) are configured', async () => {
+    const dir = makeTempDir('prunelle-pwa-manifest-conflict-')
+    try {
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      writeFileSync(join(dir, 'src/routes/index.tsx'), `
+import { Head } from 'prunelle'
+export default function Home() {
+  return <><Head><title>Home</title><meta name="description" content="Home" /></Head><main><h1>Home</h1></main></>
+}
+`)
+      writeFileSync(join(dir, 'prunelle.config.ts'), `
+import { defineConfig } from ${JSON.stringify(CONFIG_MOD)}
+import { seo } from ${JSON.stringify(SEO_MOD)}
+import { pwa } from ${JSON.stringify(PWA_MOD)}
+export default defineConfig({
+  site: 'https://example.com',
+  plugins: [
+    seo({ manifest: { name: 'From SEO', icons: [{ src: '/icon.svg', sizes: 'any', type: 'image/svg+xml' }] } }),
+    pwa({ manifest: { name: 'From PWA', icons: [{ src: '/icon.svg', sizes: 'any', type: 'image/svg+xml' }] } }),
+  ],
+})
+`)
+
+      const check = await checkProject(dir, { skipTypecheck: true })
+      expect(check.errors.some(e => e.includes('[pwa/manifest-conflict]') && e.includes('remove `manifest` from either `seo()` or `pwa()`'))).toBe(true)
+
+      await expect(build({
+        root: dir,
+        plugins: [
+          seo({ manifest: { name: 'From SEO' } }),
+          pwa({ manifest: { name: 'From PWA' } }),
+        ],
+      })).rejects.toThrow('remove `manifest` from either `seo()` or `pwa()`')
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('rotates SW CACHE_NAME on HTML-only deploys for both static and SSR sites while remaining deterministic', async () => {
+    const extractCacheName = (swCode: string): string => {
+      const m = /const CACHE_NAME = "(pru-pwa-[a-f0-9]+)"/.exec(swCode)
+      expect(m).not.toBeNull()
+      return m![1]!
+    }
+
+    // 1. Static HTML-only site (zero islands / zero client assets)
+    const staticDir = makeTempDir('prunelle-pwa-hash-static-')
+    try {
+      mkdirSync(join(staticDir, 'src/routes'), { recursive: true })
+      writeFileSync(join(staticDir, 'src/routes/index.tsx'), 'export const prerender = true\nexport default function Home() { return <main><h1>Version 1</h1></main> }\n')
+
+      await build({ root: staticDir, static: true, plugins: [pwa({ pages: ['/'], push: false })] })
+      const hashV1a = extractCacheName(readFileSync(join(staticDir, 'dist/sw.js'), 'utf8'))
+
+      await build({ root: staticDir, static: true, plugins: [pwa({ pages: ['/'], push: false })] })
+      const hashV1b = extractCacheName(readFileSync(join(staticDir, 'dist/sw.js'), 'utf8'))
+      expect(hashV1b).toBe(hashV1a)
+
+      writeFileSync(join(staticDir, 'src/routes/index.tsx'), 'export const prerender = true\nexport default function Home() { return <main><h1>Version 2</h1></main> }\n')
+      await build({ root: staticDir, static: true, plugins: [pwa({ pages: ['/'], push: false })] })
+      const hashV2 = extractCacheName(readFileSync(join(staticDir, 'dist/sw.js'), 'utf8'))
+      expect(hashV2).not.toBe(hashV1a)
+    }
+    finally {
+      rmSync(staticDir, { recursive: true, force: true })
+    }
+
+    // 2. SSR-only site (no prerender, zero islands / zero client assets)
+    const ssrDir = makeTempDir('prunelle-pwa-hash-ssr-')
+    try {
+      mkdirSync(join(ssrDir, 'src/routes'), { recursive: true })
+      writeFileSync(join(ssrDir, 'src/routes/index.tsx'), 'export default function Home() { return <main><h1>SSR v1</h1></main> }\n')
+
+      await build({ root: ssrDir, plugins: [pwa({ pages: ['/'], push: false })] })
+      const ssrV1a = extractCacheName(readFileSync(join(ssrDir, 'dist/public/sw.js'), 'utf8'))
+
+      await build({ root: ssrDir, plugins: [pwa({ pages: ['/'], push: false })] })
+      const ssrV1b = extractCacheName(readFileSync(join(ssrDir, 'dist/public/sw.js'), 'utf8'))
+      expect(ssrV1b).toBe(ssrV1a)
+
+      writeFileSync(join(ssrDir, 'src/routes/index.tsx'), 'export default function Home() { return <main><h1>SSR v2</h1></main> }\n')
+      await build({ root: ssrDir, plugins: [pwa({ pages: ['/'], push: false })] })
+      const ssrV2 = extractCacheName(readFileSync(join(ssrDir, 'dist/public/sw.js'), 'utf8'))
+      expect(ssrV2).not.toBe(ssrV1a)
+    }
+    finally {
+      rmSync(ssrDir, { recursive: true, force: true })
+    }
+  })
+
+  test('DEFAULT_OFFLINE_HTML is CSP-safe (no inline <style> tag) and respects app lang / i18n defaultLocale', async () => {
+    const enHtml = buildDefaultOfflineHtml()
+    expect(enHtml).toContain('<html lang="en">')
+    expect(enHtml).toContain('You are offline')
+    expect(enHtml).toContain('Retry')
+    expect(enHtml).not.toContain('<style')
+    expect(enHtml).not.toContain('<script')
+    expect(enHtml).toContain('style="')
+
+    const frHtml = buildDefaultOfflineHtml('fr-FR')
+    expect(frHtml).toContain('<html lang="fr">')
+    expect(frHtml).toContain('<title>Hors ligne</title>')
+    expect(frHtml).toContain('Vous êtes hors ligne')
+    expect(frHtml).toContain('Réessayer')
+    expect(frHtml).not.toContain('<style')
+
+    // Build with config lang: 'fr' emits French offline.html
+    const dir = makeTempDir('prunelle-pwa-lang-fr-')
+    try {
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <main><h1>Accueil</h1></main> }\n')
+      await build({ root: dir, lang: 'fr', plugins: [pwa({ push: false })] })
+      const offline = readFileSync(join(dir, 'dist/public/offline.html'), 'utf8')
+      expect(offline).toContain('<html lang="fr">')
+      expect(offline).toContain('Vous êtes hors ligne')
+      expect(offline).not.toContain('<style')
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+
+    // Build with @prunellejs/i18n defaultLocale: 'fr' and no config lang emits French offline.html
+    const i18nDir = makeTempDir('prunelle-pwa-i18n-fr-')
+    try {
+      mkdirSync(join(i18nDir, 'src/routes'), { recursive: true })
+      writeFileSync(join(i18nDir, 'src/routes/index.tsx'), 'export default function Home() { return <main><h1>Accueil</h1></main> }\n')
+      writeFileSync(join(i18nDir, 'prunelle.config.ts'), `
+import { defineConfig } from ${JSON.stringify(CONFIG_MOD)}
+import { i18n } from ${JSON.stringify(I18N_MOD)}
+import { pwa } from ${JSON.stringify(PWA_MOD)}
+export default defineConfig({
+  plugins: [pwa({ push: false }), i18n({ locales: ['fr', 'en'], defaultLocale: 'fr', messages: { fr: {}, en: {} } })],
+})
+`)
+      await build({ root: i18nDir })
+      const offline = readFileSync(join(i18nDir, 'dist/public/offline.html'), 'utf8')
+      expect(offline).toContain('<html lang="fr">')
+      expect(offline).toContain('Vous êtes hors ligne')
+      expect(offline).not.toContain('<style')
+    }
+    finally {
+      rmSync(i18nDir, { recursive: true, force: true })
+    }
+  })
+
+  test('hasInstallableIcons requires a [192, 512) icon + >=512 icon (or any SVG), rejecting two 512x512 icons', async () => {
+    expect(hasInstallableIcons([
+      { src: '/a-512.png', sizes: '512x512', type: 'image/png' },
+      { src: '/b-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+    ])).toBe(false)
+    expect(hasInstallableIcons([
+      { src: '/a-192.png', sizes: '192x192', type: 'image/png' },
+      { src: '/b-192.png', sizes: '192x192', type: 'image/png' },
+    ])).toBe(false)
+    expect(hasInstallableIcons([
+      { src: '/icon-144.png', sizes: '144x144', type: 'image/png' },
+      { src: '/icon-512.png', sizes: '512x512', type: 'image/png' },
+    ])).toBe(false)
+    expect(hasInstallableIcons([
+      { src: '/icon-192.png', sizes: '192x192', type: 'image/png' },
+      { src: '/icon-512.png', sizes: '512x512', type: 'image/png' },
+    ])).toBe(true)
+    expect(hasInstallableIcons([
+      { src: '/multi.ico', sizes: '192x192 512x512' },
+    ])).toBe(true)
+    expect(hasInstallableIcons([
+      { src: '/icon.svg', sizes: 'any', type: 'image/svg+xml' },
+    ])).toBe(true)
+
+    const dir = makeTempDir('prunelle-pwa-two-512-')
+    try {
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      writeFileSync(join(dir, 'src/routes/index.tsx'), `
+import { Head } from 'prunelle'
+export default function Home() {
+  return <><Head><title>Home</title><meta name="description" content="Home" /></Head><main><h1>Home</h1></main></>
+}
+`)
+      writeFileSync(join(dir, 'prunelle.config.ts'), `
+import { defineConfig } from ${JSON.stringify(CONFIG_MOD)}
+import { pwa } from ${JSON.stringify(PWA_MOD)}
+export default defineConfig({
+  plugins: [
+    pwa({
+      manifest: {
+        name: 'Two 512 App',
+        icons: [
+          { src: '/icon-512.png', sizes: '512x512', type: 'image/png' },
+          { src: '/icon-512-maskable.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+        ],
+      },
+    }),
+  ],
+})
+`)
+      const check = await checkProject(dir, { skipTypecheck: true })
+      expect(check.warnings.some(w => w.includes('[pwa/manifest-icons]'))).toBe(true)
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('sendWebPush cancels response.body on success and error responses to avoid socket leaks', async () => {
+    const vapid = await generateVapidKeys()
+    const { subscription } = await makeSubscriber()
+    const handle = pwa({ push: { ...vapid, subject: 'mailto:ops@example.com' } })
+
+    const cancelledStatuses: number[] = []
+    for (const status of [201, 410, 500]) {
+      const body = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(`body-${status}`))
+        },
+        cancel() {
+          cancelledStatuses.push(status)
+        },
+      })
+      const res = await handle.push(subscription, 'hello', {
+        fetch: async () => new Response(body, { status }),
+      })
+      expect(res.status).toBe(status)
+      expect(res.ok).toBe(status === 201)
+      expect(res.gone).toBe(status === 410)
+    }
+    expect(cancelledStatuses).toEqual([201, 410, 500])
+
+    // Even if cancelling the stream rejects, sendWebPush still returns the HTTP result cleanly
+    const throwingBody = new ReadableStream({
+      cancel() {
+        return Promise.reject(new Error('stream already closed'))
+      },
+    })
+    const res = await handle.push(subscription, 'hello', {
+      fetch: async () => new Response(throwingBody, { status: 201 }),
+    })
+    expect(res).toEqual({ ok: true, status: 201, gone: false })
   })
 })

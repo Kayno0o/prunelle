@@ -1,6 +1,6 @@
 // Public types for @prunellejs/pwa.
 
-import type { PrunellePlugin } from 'prunelle/config'
+import type { PrunellePlugin, WebManifestIcon } from 'prunelle/config'
 
 export type PwaSwStrategy = 'network-first' | 'stale-while-revalidate'
 
@@ -37,7 +37,20 @@ export interface PwaPushOptions extends VapidConfig {
   allowInsecureEndpoint?: boolean | undefined
 }
 
+export interface WebManifestConfig {
+  name?: string | undefined
+  shortName?: string | undefined
+  description?: string | undefined
+  themeColor?: string | undefined
+  backgroundColor?: string | undefined
+  display?: 'standalone' | 'minimal-ui' | 'fullscreen' | 'browser' | undefined
+  startUrl?: string | undefined
+  icons?: readonly WebManifestIcon[] | undefined
+}
+
 export interface PwaOptions {
+  /** Optional Web App Manifest emitted as `/manifest.webmanifest` without needing `@prunellejs/seo`. */
+  manifest?: WebManifestConfig | undefined
   /** Public URL path for the emitted Service Worker (default: `'/sw.js'`). */
   swPath?: string | undefined
   /** Optional Service Worker registration scope (defaults to the worker directory). */

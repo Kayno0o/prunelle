@@ -1,7 +1,7 @@
 // @prunellejs/pwa — Zero-dependency offline Service Worker, Web Push (VAPID + aes128gcm), and manifest installability check plugin for Prunelle.
 // Built strictly on the public PrunellePlugin API. NEVER sets `clientEntry`: a page gains no JS bundle.
 
-import type { FinalizeBuildContext } from 'prunelle/config'
+import type { BuildPluginContext, FinalizeBuildContext, WebManifestInfo } from 'prunelle/config'
 import type {
   PushPayload,
   PushSendOptions,
@@ -10,10 +10,12 @@ import type {
   Pwa,
   PwaOptions,
   PwaPushOptions,
+  WebManifestConfig,
 } from './types'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { definePlugin } from 'prunelle/config'
+import { definePlugin, I18N_CONFIG_SERVICE, WEB_MANIFEST_SERVICE } from 'prunelle/config'
+import { escAttr } from 'prunelle/server'
 import { checkPwaManifest } from './check'
 import { sendWebPush } from './push'
 import {
@@ -25,7 +27,7 @@ import {
 } from './sw'
 import { generateVapidKeys } from './vapid'
 
-export { checkPwaManifest } from './check'
+export { checkPwaManifest, hasInstallableIcons } from './check'
 export { decryptWebPushPayload, encryptWebPushPayload, sendWebPush, validatePushEndpoint } from './push'
 export type { EncryptWebPushOptions } from './push'
 export { buildDefaultOfflineHtml, buildSwRegistrationScript, generateServiceWorker } from './sw'
@@ -47,6 +49,7 @@ export type {
   PwaSwStrategy,
   VapidConfig,
   VapidKeyPair,
+  WebManifestConfig,
 } from './types'
 
 export const DEFAULT_SW_PATH = '/sw.js'
@@ -107,6 +110,49 @@ function buildExcludedPrefixes(extra: readonly string[] | undefined, publicKeyPa
   return [...set].sort()
 }
 
+function buildPwaManifestInfo(manifest: WebManifestConfig): WebManifestInfo {
+  const name = manifest.name ?? ''
+  return {
+    name,
+    shortName: manifest.shortName ?? name,
+    startUrl: manifest.startUrl ?? '/',
+    display: manifest.display ?? 'standalone',
+    ...(manifest.icons !== undefined ? { icons: manifest.icons } : {}),
+    source: '@prunellejs/pwa',
+  }
+}
+
+function manifestConflictFix(source: string | undefined): string {
+  return source === '@prunellejs/seo'
+    ? 'remove `manifest` from either `seo()` or `pwa()`'
+    : `remove \`manifest\` from either ${source ?? 'the other plugin'} or \`pwa()\``
+}
+
+function emitPwaManifest(ctx: BuildPluginContext, manifest: WebManifestConfig): void {
+  const existing = ctx.inject(WEB_MANIFEST_SERVICE)
+  if (existing !== undefined) {
+    const provider = existing.source ?? 'another plugin'
+    throw new Error(`prunelle: @prunellejs/pwa cannot emit manifest.webmanifest because ${provider} already configured one: ${manifestConflictFix(existing.source)}.`)
+  }
+  const info = buildPwaManifestInfo(manifest)
+  const payload: Record<string, unknown> = {
+    name: info.name,
+    short_name: info.shortName,
+    description: manifest.description,
+    start_url: info.startUrl,
+    display: info.display,
+    theme_color: manifest.themeColor,
+    background_color: manifest.backgroundColor,
+  }
+  if (info.icons !== undefined && info.icons.length > 0)
+    payload.icons = info.icons
+  const href = ctx.emitPublic('manifest.webmanifest', JSON.stringify(payload, null, 2))
+  ctx.addHead(`<link rel="manifest" href="${escAttr(href)}">`)
+  if (manifest.themeColor)
+    ctx.addHead(`<meta name="theme-color" content="${escAttr(manifest.themeColor)}">`)
+  ctx.provide(WEB_MANIFEST_SERVICE, info)
+}
+
 function emitServiceWorker(
   ctx: FinalizeBuildContext,
   cfg: {
@@ -114,15 +160,17 @@ function emitServiceWorker(
     pages: readonly string[]
     offlinePageOption: string | false | undefined
     offlineHtml: string | undefined
+    lang: string | undefined
     strategy: 'network-first' | 'stale-while-revalidate'
     excludePrefixes: readonly string[]
     skipWaiting: boolean
     pushEnabled: boolean
   },
 ): string {
-  const offline = resolveOfflinePageForBuild(ctx, cfg.offlinePageOption, cfg.offlineHtml)
+  const offline = resolveOfflinePageForBuild(ctx, cfg.offlinePageOption, cfg.offlineHtml, cfg.lang)
   const { precacheUrls, assetUrls, buildHash } = collectPrecacheAndHash({
     ctx,
+    swPath: cfg.swPath,
     pages: cfg.pages,
     offlinePage: offline.url,
     offlineEmittedContent: offline.emittedContent,
@@ -152,7 +200,8 @@ function emitServiceWorker(
  * Progressive Web App plugin for Prunelle:
  *
  * - Generates a versioned offline Service Worker in `afterPrerender` precaching hashed assets, listed pages, and an offline fallback.
- * - Registers the worker via a 104-byte constant inline `<script>` hashed into strict CSP, with no JS bundle.
+ * - Registers the worker via a 213-byte constant inline `<script>` hashed into strict CSP, with no JS bundle.
+ * - Optionally emits `/manifest.webmanifest` directly via `pwa({ manifest })` without requiring `@prunellejs/seo`.
  * - Implements zero-dependency RFC 8292 VAPID + RFC 8291 `aes128gcm` Web Push delivery via `pwa.push()`.
  * - Audits Web App Manifest installability during `prunelle check`.
  * - Provides `prunelle pwa-vapid` CLI command to generate VAPID keys.
@@ -170,22 +219,32 @@ export function pwa(options: PwaOptions = {}): Pwa {
   const excludePrefixes = buildExcludedPrefixes(options.exclude, push.publicKeyPath)
   const registrationScript = buildSwRegistrationScript(swPath, scope)
   const swRel = swPath.slice(1)
+  let buildLang: string | undefined
 
   const plugin = definePlugin({
     name: '@prunellejs/pwa',
-    after: ['@prunellejs/seo'],
+    after: ['@prunellejs/seo', '@prunellejs/i18n'],
     inlineScripts: [registrationScript],
+
+    bunPlugins: ({ lang }) => {
+      buildLang = lang
+      return []
+    },
 
     build(ctx) {
       ctx.addHead(`<script>${registrationScript}</script>`)
+      if (options.manifest !== undefined)
+        emitPwaManifest(ctx, options.manifest)
     },
 
     afterPrerender(ctx) {
+      const lang = buildLang ?? ctx.inject(I18N_CONFIG_SERVICE)?.defaultLocale
       emitServiceWorker(ctx, {
         swPath,
         pages,
         offlinePageOption: options.offlinePage,
         offlineHtml: options.offlineHtml,
+        lang,
         strategy,
         excludePrefixes,
         skipWaiting,
@@ -238,6 +297,18 @@ export function pwa(options: PwaOptions = {}): Pwa {
     },
 
     check(ctx) {
+      if (options.manifest !== undefined) {
+        const existing = ctx.inject?.(WEB_MANIFEST_SERVICE)
+        if (existing !== undefined) {
+          const provider = existing.source ?? 'another plugin'
+          ctx.error(`prunelle.config.ts:1:1: error: [pwa/manifest-conflict] Web App Manifest is configured in both ${provider} and @prunellejs/pwa: ${manifestConflictFix(existing.source)}.`)
+          return
+        }
+        const info = buildPwaManifestInfo(options.manifest)
+        ctx.provide?.(WEB_MANIFEST_SERVICE, info)
+        checkPwaManifest(ctx, info)
+        return
+      }
       checkPwaManifest(ctx)
     },
 
