@@ -1,4 +1,4 @@
-@layer kui {
+@layer pru-ui {
   section[data-ui="consent"] {
     position: fixed;
     inset-inline: 1rem;

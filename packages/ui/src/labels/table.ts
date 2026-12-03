@@ -1,13 +1,7 @@
-export const placeholder = 'Filter rows...'
-export const search = 'Search'
-export const selectColumn = 'Select'
-export const selectRow = 'Select row'
-export const selectAll = 'Select all rows'
-export const ascending = 'ascending'
-export const descending = 'descending'
-export const rows = 'rows'
-export const selected = 'selected'
-export const page = 'Page'
-export const prev = 'Prev'
-export const next = 'Next'
-export const empty = 'No matching rows.'
+import type { TableLabels } from './en/table'
+import { LABELS } from './en/table'
+
+export type { TableLabels }
+export function tableLabels(): TableLabels {
+  return LABELS
+}

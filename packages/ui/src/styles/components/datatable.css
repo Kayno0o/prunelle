@@ -1,4 +1,4 @@
-@layer kui {
+@layer pru-ui {
   [data-ui="datatable"] { display: flex; flex-direction: column; gap: var(--ui-table-gap, 0.75rem); }
   [data-ui="datatable"] [data-part="scroll"] { overflow-x: auto; }
   [data-ui="datatable"] [data-part="search"] { min-block-size: var(--ui-touch-min, auto); font-size: var(--ui-input-floor, inherit); }

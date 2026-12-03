@@ -1,4 +1,4 @@
-@layer kui {
+@layer pru-ui {
   [data-ui="tabs"] [data-part="list"] {
     gap: var(--ui-tab-gap, 0.25rem);
     border-bottom: var(--ui-tab-lbb, none);

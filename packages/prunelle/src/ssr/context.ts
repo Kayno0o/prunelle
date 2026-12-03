@@ -189,6 +189,9 @@ registerServerContextBridge({
       return undefined
     return `${ctx.idPrefix}${ctx.idSeq++}`
   },
+  requestLocale() {
+    return requestLocale()
+  },
   region(props) {
     return Region(props)
   },

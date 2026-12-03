@@ -1,8 +1,7 @@
-export const placeholder = 'Type a command or search...'
-export const input = 'Search commands'
-export const palette = 'Command palette'
-export const trigger = 'Search (⌘K)'
-export const empty = 'No matching commands.'
-export const noResults = 'No results'
-export const result = 'result'
-export const results = 'results'
+import type { PaletteLabels } from './en/palette'
+import { LABELS } from './en/palette'
+
+export type { PaletteLabels }
+export function paletteLabels(): PaletteLabels {
+  return LABELS
+}

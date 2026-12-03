@@ -1,4 +1,4 @@
-@layer kui {
+@layer pru-ui {
   [data-ui="toast"] {
     --ui-tone: var(--ui-accent);
     background: var(--ui-tst-bg, var(--ui-surface));

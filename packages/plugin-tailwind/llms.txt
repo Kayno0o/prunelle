@@ -13,6 +13,7 @@ Install `tailwindcss` and `bun-plugin-tailwind` in your app (`bun add -d tailwin
 - `css`: global stylesheet entry path relative to project root (default `'src/app.css'`). Sets `affectsClientCss: true` so `prunelle dev` rebuilds CSS whenever static `.tsx`/`.ts` files change.
 - `bunPlugin`: optional `BunPlugin` override (auto-resolved from `bun-plugin-tailwind` when omitted).
 - `prunelle check`: reports an error if `bun-plugin-tailwind` cannot be resolved (when no `bunPlugin` was passed) or if the `css` entry file does not exist (builds also warn once on a missing CSS entry). An installed `bun-plugin-tailwind` that throws while loading fails the build with its own error as `cause`.
+- `@prunellejs/ui` interop: when `@prunellejs/ui` provides `UI_LAYER_SERVICE`, `tailwind()` declares `@layer properties,theme,base,pru-ui,components,utilities;` in `<head>` so Tailwind utilities override `@layer pru-ui` without Preflight wiping component styles.
 
 ## Snippets
 

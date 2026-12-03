@@ -65,7 +65,7 @@ export default function ShowcasePage({ data, locals, url }: PageProps<typeof loa
           <Cluster>
             <Badge tone="accent">Platform-First</Badge>
             <Badge tone="success">0 KB static JS</Badge>
-            <Badge>Pure CSS @layer kui</Badge>
+            <Badge>Pure CSS @layer pru-ui</Badge>
           </Cluster>
           <h1 style="margin:0;font-family:var(--ui-font-display,inherit);font-size:clamp(1.75rem,4vw,2.6rem)">
             Same DOM. Four structurally different apps.
@@ -196,7 +196,7 @@ export default function ShowcasePage({ data, locals, url }: PageProps<typeof loa
               defaultValue="overview"
               items={[
                 { id: 'overview', label: 'Overview', content: 'Roving arrow-key navigation powered by createTabs() and O(1) selector().' },
-                { id: 'layers', label: 'CSS Layers', content: 'Every rule lives inside @layer kui so Tailwind utilities or app CSS always win without !important.' },
+                { id: 'layers', label: 'CSS Layers', content: 'Every rule lives inside @layer pru-ui so Tailwind utilities or app CSS always win without !important.' },
                 { id: 'eject', label: 'Single-File Eject', content: 'Run `prunelle ui-eject editorial` to own 1 CSS file while keeping upstream a11y & behavior upgrades.' },
               ]}
             />
@@ -206,7 +206,7 @@ export default function ShowcasePage({ data, locals, url }: PageProps<typeof loa
                 No — it uses native HTML <code>&lt;details name="faq"&gt;</code> for exclusive disclosure with 0 KB JS.
               </AccordionItem>
               <AccordionItem title="Can I mix Tailwind v4 classes on top?" group="faq">
-                Yes — because all @prunellejs/ui styles live in <code>@layer kui</code>, Tailwind utilities override cleanly with zero specificity battles.
+                Yes — because all @prunellejs/ui styles live in <code>@layer pru-ui</code>, Tailwind utilities override cleanly with zero specificity battles.
               </AccordionItem>
             </Accordion>
           </Stack>

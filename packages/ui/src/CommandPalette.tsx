@@ -5,7 +5,7 @@ import type { Signal } from 'prunelle'
 import { computed, effect, onMount, signal } from 'prunelle'
 import { findFirstEnabledIndex, handleListKeyDown, isDialogBackdropClick, navigateSafeHref, nextUiId, syncDialogOpen } from './behaviors'
 import { foldText } from './fold'
-import * as PALETTE_LABELS from './labels/palette'
+import { paletteLabels } from './labels/palette'
 
 export interface CommandItem {
   id: string
@@ -54,14 +54,15 @@ function filterStaticItems(items: CommandItem[], rawQuery: string): CommandItem[
 }
 
 function createSourceLoader(
-  source: CommandSource | undefined,
+  getSource: () => CommandSource | undefined,
   sourceItems: Signal<CommandItem[]>,
   onLoaded: () => void,
 ): (q: string) => void {
-  if (!source)
-    return () => {}
   let seq = 0
   return (q: string) => {
+    const source = getSource()
+    if (!source)
+      return
     const id = ++seq
     const out = typeof source === 'function' ? source(q) : source.search(q)
     Promise.resolve(out).then(
@@ -83,7 +84,7 @@ function createSourceLoader(
 function bindPaletteShortcut(shortcutKey: string, isOpen: Signal<boolean>): string {
   onMount(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === shortcutKey) {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === shortcutKey) {
         e.preventDefault()
         isOpen.value = !isOpen.value
       }
@@ -118,33 +119,28 @@ function selectCommandItem(item: CommandItem, isOpen: Signal<boolean>, onSelect?
 }
 
 export function CommandPalette(props: CommandPaletteProps) {
-  const baseId = props.id ?? nextUiId('kui-cmd')
+  const labels = paletteLabels()
+  const baseId = props.id ?? nextUiId('pru-cmd')
   const listId = `${baseId}-list`
   const optionId = (idx: number) => `${baseId}-opt-${idx}`
-  const placeholder = props.placeholder ?? PALETTE_LABELS.placeholder
-  const inputLabel = props.inputLabel ?? PALETTE_LABELS.input
-  const ariaLabel = props.ariaLabel ?? PALETTE_LABELS.palette
-  const triggerLabel = props.triggerLabel ?? PALETTE_LABELS.trigger
-  const emptyLabel = props.emptyLabel ?? PALETTE_LABELS.empty
-  const noResultsLabel = props.noResultsLabel ?? PALETTE_LABELS.noResults
-  const resultLabel = props.resultLabel ?? PALETTE_LABELS.result
-  const resultsLabel = props.resultsLabel ?? PALETTE_LABELS.results
-  const staticItems = props.items ?? []
+  const staticItems = () => props.items ?? []
+  const triggerText = () => props.triggerLabel ?? labels.trigger
+  const inputText = () => props.inputLabel ?? labels.input
 
   const isOpen = props.open ?? signal(false)
   const query = signal('')
   const sourceItems = signal<CommandItem[]>([])
-  const activeIdx = signal(findFirstEnabledIndex(staticItems, isItemDisabled))
+  const activeIdx = signal(findFirstEnabledIndex(staticItems(), isItemDisabled))
   let dialogEl: HTMLDialogElement | undefined
   let inputEl: HTMLInputElement | undefined
 
   const filtered = computed(() => {
-    const base = filterStaticItems(staticItems, query.value)
+    const base = filterStaticItems(staticItems(), query.value)
     const remote = sourceItems.value
     return remote.length ? (base.length ? [...base, ...remote] : remote) : base
   })
 
-  const refreshSource = createSourceLoader(props.source, sourceItems, () => {
+  const refreshSource = createSourceLoader(() => props.source, sourceItems, () => {
     activeIdx.value = findFirstEnabledIndex(filtered.value, isItemDisabled)
   })
 
@@ -154,11 +150,13 @@ export function CommandPalette(props: CommandPaletteProps) {
     return !isOpen.value || idx < 0 || idx >= list.length || list[idx]?.disabled ? undefined : optionId(idx)
   }
 
-  const statusText = () => isOpen.value ? countLabel(filtered.value.length, noResultsLabel, resultLabel, resultsLabel) : ''
+  const statusText = () => isOpen.value
+    ? countLabel(filtered.value.length, props.noResultsLabel ?? labels.noResults, props.resultLabel ?? labels.result, props.resultsLabel ?? labels.results)
+    : ''
 
   const onOpened = () => {
     query.value = ''
-    activeIdx.value = findFirstEnabledIndex(staticItems, isItemDisabled)
+    activeIdx.value = findFirstEnabledIndex(staticItems(), isItemDisabled)
     refreshSource('')
     queueMicrotask(() => inputEl?.focus())
   }
@@ -171,7 +169,7 @@ export function CommandPalette(props: CommandPaletteProps) {
 
   return (
     <div data-ui="command-root" data-state={isOpen.value ? 'open' : 'closed'}>
-      {triggerLabel && (
+      {triggerText() && (
         <button
           data-ui="button"
           data-variant="outline"
@@ -182,14 +180,14 @@ export function CommandPalette(props: CommandPaletteProps) {
           aria-expanded={isOpen.value ? 'true' : 'false'}
           onClick={() => { isOpen.value = true }}
         >
-          {triggerLabel}
+          {triggerText()}
         </button>
       )}
       <dialog
         data-ui="command"
         data-part="content"
-        aria-label={ariaLabel}
-        aria-keyshortcuts={triggerLabel ? undefined : keyShortcuts}
+        aria-label={props.ariaLabel ?? labels.palette}
+        aria-keyshortcuts={triggerText() ? undefined : keyShortcuts}
         ref={(el) => {
           dialogEl = el
           syncDialogOpen(dialogEl, isOpen, isOpen.peek(), onOpened)
@@ -207,12 +205,12 @@ export function CommandPalette(props: CommandPaletteProps) {
               data-part="input"
               type="text"
               role="combobox"
-              aria-label={inputLabel}
+              aria-label={inputText()}
               aria-expanded={isOpen.value ? 'true' : 'false'}
               aria-autocomplete="list"
               aria-controls={filtered.value.length > 0 ? listId : undefined}
               aria-activedescendant={activeOptionId()}
-              placeholder={placeholder}
+              placeholder={props.placeholder ?? labels.placeholder}
               value={query.value}
               onInput={(e) => {
                 const val = e.currentTarget.value
@@ -236,7 +234,7 @@ export function CommandPalette(props: CommandPaletteProps) {
           </div>
           {filtered.value.length > 0
             ? (
-                <div id={listId} data-part="list" role="listbox" aria-label={inputLabel}>
+                <div id={listId} data-part="list" role="listbox" aria-label={inputText()}>
                   {filtered.value.map((item, idx) => (
                     <button
                       key={item.id}
@@ -263,9 +261,9 @@ export function CommandPalette(props: CommandPaletteProps) {
                 </div>
               )
             : (
-                <p data-part="empty">{emptyLabel}</p>
+                <p data-part="empty">{props.emptyLabel ?? labels.empty}</p>
               )}
-          <div class="kui-sr-only" role="status" aria-live="polite" aria-atomic="true">
+          <div class="pru-sr-only" role="status" aria-live="polite" aria-atomic="true">
             {statusText()}
           </div>
         </div>

@@ -6,7 +6,12 @@ import { walk } from '../compiler/ast'
 import { SourceEditor } from '../compiler/patch'
 
 const KAY_SOURCE_RE = /^@kayjs\//
+const PRUNELLE_SOURCE_RE = /^(?:prunelle(?:\/|$)|@prunellejs\/)/
 const REF_TYPES_RE = /^(\s*\/\/\/\s*<reference\s+types=)(["'])([^"']+)\2(\s*\/>)/gm
+
+const RENAMED_EXPORTS: Readonly<Record<string, string>> = {
+  UI_KUI_LAYER_SERVICE: 'UI_LAYER_SERVICE',
+}
 
 type Import = Extract<AstNode, { type: 'ImportDeclaration' }>
 type Specifier = Extract<AstNode, { type: 'ImportSpecifier' }>
@@ -19,8 +24,11 @@ interface Binding {
   pinned: boolean
 }
 
-/** What a name kay exported is called in prunelle, or undefined when it kept its name. */
+/** What a name kay or an older prunelle exported is called now, or undefined when it kept its name. */
 export function prunelleName(name: string): string | undefined {
+  const renamed = RENAMED_EXPORTS[name]
+  if (renamed !== undefined)
+    return renamed
   const next = name.replace(/KAY/g, 'PRUNELLE').replace(/Kay/g, 'Prunelle').replace(/kay/g, 'prunelle')
   return next === name ? undefined : next
 }
@@ -42,6 +50,10 @@ function resolveAlias(spec: string, aliases?: ReadonlyMap<string, string>): stri
 function hasKaySourceHint(code: string, aliases?: ReadonlyMap<string, string>): boolean {
   if (code.includes('@kayjs/'))
     return true
+  for (const name of Object.keys(RENAMED_EXPORTS)) {
+    if (code.includes(name))
+      return true
+  }
   if (aliases === undefined || aliases.size === 0)
     return false
   for (const alias of aliases.keys()) {
@@ -71,7 +83,7 @@ export function renameKayNames(file: string, code: string, aliases?: ReadonlyMap
   const skipped = new Set<number>()
   const patchedSources = new Set<number>()
   const fromKay = (source: { value?: unknown } | null | undefined): boolean =>
-    typeof source?.value === 'string' && (KAY_SOURCE_RE.test(source.value) || resolveAlias(source.value, aliases) !== undefined)
+    typeof source?.value === 'string' && (KAY_SOURCE_RE.test(source.value) || PRUNELLE_SOURCE_RE.test(source.value) || resolveAlias(source.value, aliases) !== undefined)
   const rewriteSource = (source: { start: number, end: number, value?: unknown } | null | undefined): void => {
     if (source === null || source === undefined || typeof source.value !== 'string' || patchedSources.has(source.start))
       return

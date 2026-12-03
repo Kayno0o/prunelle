@@ -99,7 +99,7 @@ export default function GrammarsPage() {
                     <Badge tone="danger">breaking</Badge>
                   </Cluster>
                   <Notice tone="accent">
-                    All styles live inside <code>@layer kui</code> so your app CSS or Tailwind utilities always win without <code>!important</code>.
+                    All styles live inside <code>@layer pru-ui</code> so your app CSS or Tailwind utilities always win without <code>!important</code>.
                   </Notice>
                   <Cluster>
                     <Menu
@@ -127,7 +127,7 @@ export default function GrammarsPage() {
                   <Tabs
                     defaultValue="css"
                     items={[
-                      { id: 'css', label: 'Pure CSS', content: 'Tokenized @layer kui sheets ship only the components each route renders, with native light-dark() support.' },
+                      { id: 'css', label: 'Pure CSS', content: 'Tokenized @layer pru-ui sheets ship only the components each route renders, with native light-dark() support.' },
                       { id: 'eject', label: 'One-File Eject', content: 'Run prunelle ui-eject prunelle to copy the complete standalone grammar into your repo and customize freely.' },
                     ]}
                   />

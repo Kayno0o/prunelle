@@ -35,6 +35,7 @@ const DATA_UI_ALIASES: Readonly<Record<string, readonly UiComponentPart[]>> = {
 const PRUNELLE_EXPORT_TO_PARTS: Readonly<Record<string, readonly UiComponentPart[]>> = {
   ConsentBanner: ['consent', 'button'],
   ConsentPreferences: ['consent', 'button'],
+  CookieTable: ['datatable'],
 }
 
 function isUiImportSource(specifier: string): boolean {

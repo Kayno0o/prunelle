@@ -1,4 +1,4 @@
-@layer kui {
+@layer pru-ui {
   [data-ui="popover"][popover] {
     inset: auto;
     margin: 0;

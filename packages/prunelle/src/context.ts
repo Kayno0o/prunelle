@@ -63,6 +63,7 @@ export interface ServerContextBridge {
   getContext(key: symbol): { found: true, value: unknown } | undefined
   runWithContext<T>(key: symbol, value: unknown, fn: () => T): T
   nextId(): string | undefined
+  requestLocale?(): string | undefined
   head(props: { children?: PrunelleChild }): PrunelleChild
   suspense(props: { fallback?: PrunelleChild, error?: PrunelleChild | ((error: unknown) => PrunelleChild), children?: PrunelleChild | Promise<PrunelleChild> }): PrunelleChild
   catch(props: CatchProps): PrunelleChild | Promise<PrunelleChild>

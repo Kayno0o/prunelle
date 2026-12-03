@@ -1,4 +1,4 @@
-@layer kui {
+@layer pru-ui {
   dialog[data-ui="drawer"] {
     border: var(--ui-dlg-bd, 1px solid var(--ui-line-strong));
     border-radius: 0;

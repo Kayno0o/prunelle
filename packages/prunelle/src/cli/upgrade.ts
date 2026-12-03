@@ -30,11 +30,14 @@ const PATH_RULES: [RegExp, string][] = [
 // The names kay sent the browser, as app code and styles may spell them.
 const WIRE_RULES: [RegExp, string][] = [
   [/\bdata-kay-/g, 'data-pru-'],
+  [/\bdata-kui-fallback\b/g, 'data-pru-fallback'],
   [/\bx-kay-/gi, 'x-pru-'],
   [/\/_kay\//g, '/_pru/'],
   [/\bkay-(island|slot|s)\b/g, 'pru-$1'],
   [/\bkay:(consent|navigate|region)\b/g, 'pru:$1'],
   [/\bkay_(session|consent)\b/g, 'pru_$1'],
+  [/@layer\b([^{;]*)\bkui\b/g, '@layer$1pru-ui'],
+  [/\bkui-sr-only\b/g, 'pru-sr-only'],
 ]
 // The kay CLI where a script, build, CI or agent file runs it, after a runner or before one of its commands, so a user, label or prose named kay stays (#142, #165).
 const KAY_COMMAND = String.raw`(?:new|check|inspect|docs|render|mcp|dev|build|eco|a11y|start|upgrade|test|[a-z]+-[a-z-]+)(?![\w:-])`

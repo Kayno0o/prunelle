@@ -1,4 +1,4 @@
-@layer kui {
+@layer pru-ui {
   [data-ui="checkbox"] {
     display: inline-flex;
     align-items: center;

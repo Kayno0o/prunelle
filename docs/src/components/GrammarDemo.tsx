@@ -14,8 +14,8 @@ const GRAMMARS = [
 
 const stripped: HTMLLinkElement[] = []
 
-// The page's sheets bundle the base grammar with the site's own styles, so only their `@layer kui` rules are taken out.
-function stripPageKui(): void {
+// The page's sheets bundle the base grammar with the site's own styles, so only their `@layer pru-ui` rules are taken out.
+function stripPageUiLayer(): void {
   if (stripped.length)
     return
   for (const s of document.styleSheets) {
@@ -24,7 +24,7 @@ function stripPageKui(): void {
       continue
     for (let i = s.cssRules.length; i--;) {
       const r = s.cssRules[i]
-      if (r instanceof CSSLayerBlockRule && r.name === 'kui') {
+      if (r instanceof CSSLayerBlockRule && r.name === 'pru-ui') {
         s.deleteRule(i)
         if (!stripped.includes(link))
           stripped.push(link)
@@ -34,7 +34,7 @@ function stripPageKui(): void {
 }
 
 // Re-inserting the removed rules' text loses some of them (the checkbox tick, the input font), so each sheet is parsed again from its cached file.
-function restorePageKui(): void {
+function restorePageUiLayer(): void {
   for (const old of stripped.splice(0)) {
     const fresh = old.cloneNode() as HTMLLinkElement
     fresh.onload = () => old.remove()
@@ -47,16 +47,16 @@ export function GrammarDemo() {
 
   const pick = (id: string) => {
     active.value = id
-    let live = document.getElementById('kui-live-grammar') as HTMLLinkElement | null
+    let live = document.getElementById('pru-live-grammar') as HTMLLinkElement | null
     if (id === BASE) {
-      restorePageKui()
+      restorePageUiLayer()
       live?.remove()
       return
     }
-    stripPageKui()
+    stripPageUiLayer()
     if (!live) {
       live = document.createElement('link')
-      live.id = 'kui-live-grammar'
+      live.id = 'pru-live-grammar'
       live.rel = 'stylesheet'
       document.head.appendChild(live)
     }

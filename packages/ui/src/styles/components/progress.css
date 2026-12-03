@@ -1,4 +1,4 @@
-@layer kui {
+@layer pru-ui {
   /* Progress: the native bar; a grammar may draw the eye instead */
   [data-ui="progress"] {
     display: inline-flex;

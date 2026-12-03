@@ -1,4 +1,4 @@
-@layer kui {
+@layer pru-ui {
   html:has(dialog[data-ui]:modal) { overflow: hidden; }
   /* The palette ends 1rem above the viewport's bottom; the input stays put and only the results scroll. */
   dialog[data-ui="command"] {

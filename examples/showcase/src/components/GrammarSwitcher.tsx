@@ -15,7 +15,7 @@ export function GrammarSwitcher({ initial = 'editorial' }: { initial?: string })
 
   const pick = (id: string) => {
     current.value = id
-    const link = document.getElementById('kui-grammar') as HTMLLinkElement | null
+    const link = document.getElementById('pru-grammar') as HTMLLinkElement | null
     if (link)
       link.href = `/grammars/${id}.css`
     document.documentElement.dataset.grammar = id

@@ -1,4 +1,4 @@
-@layer kui {
+@layer pru-ui {
   [data-ui="toaster"] {
     position: fixed;
     inset-block-end: 1rem;

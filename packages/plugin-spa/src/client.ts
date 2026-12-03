@@ -406,7 +406,7 @@ export async function navigate(url: string, push = true, restore?: EntryScroll, 
       currentDocKey = `${nextParsed.pathname}${nextParsed.search}`
       writeScrolls(kept)
       syncHeadModuleScripts(nextDoc)
-      const fb = nextDoc.querySelector<HTMLScriptElement>('script[data-kui-fallback]')?.dataset.kuiFallback
+      const fb = nextDoc.querySelector<HTMLScriptElement>('script[data-pru-fallback]')?.dataset.pruFallback
       if (fb && !('command' in HTMLButtonElement.prototype && 'closedBy' in HTMLDialogElement.prototype && typeof CSS !== 'undefined' && CSS.supports?.('position-area:block-end'))) {
         const fbUrl = new URL(fb, location.href)
         if (fbUrl.origin === location.origin)

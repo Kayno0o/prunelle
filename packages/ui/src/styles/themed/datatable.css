@@ -1,4 +1,4 @@
-@layer kui {
+@layer pru-ui {
   [data-ui="datatable"] {
     font-size: var(--ui-tbl-fs, inherit);
     & [data-part="search"] {

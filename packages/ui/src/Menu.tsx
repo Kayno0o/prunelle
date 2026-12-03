@@ -21,12 +21,10 @@ export interface MenuProps {
 }
 
 export function Menu(props: MenuProps) {
-  const baseId = props.id ?? nextUiId('kui-menu')
+  const baseId = props.id ?? nextUiId('pru-menu')
   const triggerId = `${baseId}-trigger`
   const menuId = `${baseId}-menu`
   const itemId = (idx: number) => `${baseId}-item-${idx}`
-  const variant = props.variant ?? 'outline'
-  const label = props.label
 
   const activate = (item: MenuItemDef, navigateHref: boolean) => {
     if (item.disabled)
@@ -56,7 +54,7 @@ export function Menu(props: MenuProps) {
       <button
         id={triggerId}
         data-ui="button"
-        data-variant={variant}
+        data-variant={props.variant ?? 'outline'}
         data-part="trigger"
         type="button"
         aria-haspopup="menu"
@@ -65,7 +63,7 @@ export function Menu(props: MenuProps) {
         onClick={e => popup.toggle(e)}
         onKeyDown={e => popup.onTriggerKeyDown(e)}
       >
-        {label}
+        {props.label}
       </button>
       {popup.open.value && (
         <div

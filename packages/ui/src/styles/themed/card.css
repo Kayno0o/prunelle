@@ -1,4 +1,4 @@
-@layer kui {
+@layer pru-ui {
   [data-ui="card"] {
     border: var(--ui-card-bd, 1px solid var(--ui-line));
     border-radius: var(--ui-radius);

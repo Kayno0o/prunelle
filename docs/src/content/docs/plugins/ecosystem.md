@@ -12,7 +12,7 @@ Every capability outside the small `prunelle` core is an opt-in package built st
 | Package | Role | Guide |
 | :--- | :--- | :--- |
 | `prunelle` | Core compiler, `.value` signals, DOM runtime, router, SSR, actions, CLI, and `prunelle/test` | [Introduction](/docs/getting-started/introduction) |
-| `@prunellejs/ui` | Zero-JS headless primitives, island widgets, and 6 pure CSS `@layer kui` Style Grammars | [UI](/docs/plugins/ui) |
+| `@prunellejs/ui` | Zero-JS headless primitives, island widgets, and 6 pure CSS `@layer pru-ui` Style Grammars | [UI](/docs/plugins/ui) |
 | `@prunellejs/auth` | Argon2id passwords, sessions, OAuth 2.0 + PKCE, TOTP 2FA, passkeys, organizations, RGPD | [Auth](/docs/plugins/auth) |
 | `@prunellejs/db` | `db.sql` on Bun.SQL (SQLite or Postgres), `.sql` migrations, personal columns exported, erased and purged | [Database](/docs/plugins/db) |
 | `@prunellejs/jobs` | Durable `bun:sqlite` job queues, Standard Schema validation, dedup keys, cron, `drainJobs()` | [Jobs](/docs/plugins/jobs) |
@@ -41,7 +41,7 @@ A plugin of your own is written on the same interface: [Writing a plugin](/docs/
 - **Stateful service plugins** return one object that is both the plugin and the app handle: `plugins: [auth, mail, rooms, jobs, files]` registers what `createAuth()`, `createMailer()`, `createRooms()`, `createJobs()`, and `createFiles()` return.
 - **Client-safe barrels**: `@prunellejs/ui` and `@prunellejs/icons` export only browser-safe components; their build plugins live at `@prunellejs/ui/plugin` (`ui()`) and `@prunellejs/icons/plugin` (`icons()`).
 - **Declarative ordering**: Plugins declare `enforce: 'pre' | 'post'`, `after: ['...']`, `providesLocals`, and `readsLocals`. Core sorts plugins deterministically (`pre` → normal → `post`, respecting `after`), rejects duplicate plugin names, catches typo'd `after` names, and fails startup if a reader runs before its `providesLocals` provider.
-- **Cross-plugin services (`prunelle/config`)**: Plugins interoperate without hard dependencies through typed `serviceKey<T>()` tokens — core exports `I18N_CONFIG_SERVICE`, `CONTENT_IMAGE_RESOLVER_SERVICE`, `CONTENT_COLLECTIONS_SERVICE`, `JOBS_SERVICE`, `UI_KUI_LAYER_SERVICE` and `WEB_MANIFEST_SERVICE`. Build plugins can also read `FinalizeBuildContext.assets` in `afterPrerender`, and programmatic hosts/tests can look up server-scoped services via `PrunelleApp.inject(key)` (used by `drainJobs()`). See [Plugin API](/docs/production/plugin-api).
+- **Cross-plugin services (`prunelle/config`)**: Plugins interoperate without hard dependencies through typed `serviceKey<T>()` tokens — core exports `I18N_CONFIG_SERVICE`, `CONTENT_IMAGE_RESOLVER_SERVICE`, `CONTENT_COLLECTIONS_SERVICE`, `JOBS_SERVICE`, `UI_LAYER_SERVICE` and `WEB_MANIFEST_SERVICE`. Build plugins can also read `FinalizeBuildContext.assets` in `afterPrerender`, and programmatic hosts/tests can look up server-scoped services via `PrunelleApp.inject(key)` (used by `drainJobs()`). See [Plugin API](/docs/production/plugin-api).
 
 ## `@prunellejs/i18n`
 

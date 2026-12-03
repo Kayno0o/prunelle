@@ -3,6 +3,7 @@
 
 import type { PrunelleChild } from 'prunelle'
 import type { ButtonVariant, SpaceValue, Tone, TrackValue } from './static'
+import { layoutStyle, restProps } from './static'
 
 const SPACE_TOKENS = new Set<string>(['none', '2xs', 'xs', 'sm', 'md', 'lg', 'xl', '2xl'])
 const TRACK_TOKENS = new Set<string>(['xs', 'sm', 'md', 'lg', 'xl'])
@@ -15,14 +16,16 @@ export function Badge(props: BoxProps & { tone?: Tone | undefined }) {
 }
 
 export function Grid(props: BoxProps & { min?: TrackValue | undefined, gap?: SpaceValue | undefined }) {
-  const rest = restProps(props, ['min', 'gap', 'class'])
+  const rest = restProps(props, ['min', 'gap', 'class', 'style'])
   return (
     <div
       data-layout="grid"
       data-min={isTrackToken(props.min) ? props.min : undefined}
-      data-min-value={props.min && !isTrackToken(props.min) ? props.min : undefined}
       data-gap={isSpaceToken(props.gap) ? props.gap : undefined}
-      data-gap-value={props.gap && !isSpaceToken(props.gap) ? props.gap : undefined}
+      style={layoutStyle({
+        '--ui-min': isTrackToken(props.min) ? undefined : props.min,
+        '--ui-gap': isSpaceToken(props.gap) ? undefined : props.gap,
+      }, props.style)}
       class={props.class}
       {...rest}
     >
@@ -32,14 +35,16 @@ export function Grid(props: BoxProps & { min?: TrackValue | undefined, gap?: Spa
 }
 
 export function Sidebar(props: BoxProps & { side?: TrackValue | undefined, gap?: SpaceValue | undefined }) {
-  const rest = restProps(props, ['side', 'gap', 'class'])
+  const rest = restProps(props, ['side', 'gap', 'class', 'style'])
   return (
     <div
       data-layout="sidebar"
       data-side={isTrackToken(props.side) ? props.side : undefined}
-      data-side-value={props.side && !isTrackToken(props.side) ? props.side : undefined}
       data-gap={isSpaceToken(props.gap) ? props.gap : undefined}
-      data-gap-value={props.gap && !isSpaceToken(props.gap) ? props.gap : undefined}
+      style={layoutStyle({
+        '--ui-side': isTrackToken(props.side) ? undefined : props.side,
+        '--ui-gap': isSpaceToken(props.gap) ? undefined : props.gap,
+      }, props.style)}
       class={props.class}
       {...rest}
     >
@@ -49,12 +54,12 @@ export function Sidebar(props: BoxProps & { side?: TrackValue | undefined, gap?:
 }
 
 export function Split(props: BoxProps & { gap?: SpaceValue | undefined }) {
-  const rest = restProps(props, ['gap', 'class'])
+  const rest = restProps(props, ['gap', 'class', 'style'])
   return (
     <div
       data-layout="split"
       data-gap={isSpaceToken(props.gap) ? props.gap : undefined}
-      data-gap-value={props.gap && !isSpaceToken(props.gap) ? props.gap : undefined}
+      style={layoutStyle({ '--ui-gap': isSpaceToken(props.gap) ? undefined : props.gap }, props.style)}
       class={props.class}
       {...rest}
     >
@@ -67,15 +72,6 @@ interface BoxProps {
   class?: string | undefined
   children?: PrunelleChild | undefined
   [attr: string]: unknown
-}
-
-function restProps(props: Record<string, unknown>, skip: readonly string[]): Record<string, unknown> {
-  const out: Record<string, unknown> = {}
-  for (const k of Object.keys(props)) {
-    if (k !== 'children' && !skip.includes(k))
-      out[k] = props[k]
-  }
-  return out
 }
 
 export function Card(props: BoxProps) {
@@ -122,23 +118,23 @@ export interface PopoverProps {
   children?: PrunelleChild | undefined
 }
 
-export function Popover({ id, triggerLabel, triggerVariant = 'outline', children }: PopoverProps) {
+export function Popover(props: PopoverProps) {
   return (
     <>
       <button
         data-ui="button"
-        data-variant={triggerVariant}
+        data-variant={props.triggerVariant ?? 'outline'}
         type="button"
-        popovertarget={id}
+        popovertarget={props.id}
       >
-        {triggerLabel}
+        {props.triggerLabel}
       </button>
       <div
-        id={id}
+        id={props.id}
         data-ui="popover"
         popover="auto"
       >
-        {children}
+        {props.children}
       </div>
     </>
   )
@@ -158,21 +154,23 @@ export interface CheckControlProps {
   [attr: string]: unknown
 }
 
-export function Checkbox({ id, name, value, label, checked, disabled, class: cls, ...rest }: CheckControlProps) {
+export function Checkbox(props: CheckControlProps) {
+  const rest = restProps(props, ['id', 'name', 'value', 'label', 'checked', 'disabled', 'class'])
   return (
-    <label data-ui="checkbox" data-disabled={disabled ? 'true' : undefined} class={cls}>
-      <input id={id} type="checkbox" name={name} value={value} checked={checked} disabled={disabled} {...rest} />
-      <span data-part="label">{label}</span>
+    <label data-ui="checkbox" data-disabled={props.disabled ? 'true' : undefined} class={props.class}>
+      <input id={props.id} type="checkbox" name={props.name} value={props.value} checked={props.checked} disabled={props.disabled} {...rest} />
+      <span data-part="label">{props.label}</span>
     </label>
   )
 }
 
-export function Switch({ id, name, value, label, checked, disabled, class: cls, ...rest }: CheckControlProps) {
+export function Switch(props: CheckControlProps) {
+  const rest = restProps(props, ['id', 'name', 'value', 'label', 'checked', 'disabled', 'class'])
   return (
-    <label data-ui="switch" data-disabled={disabled ? 'true' : undefined} class={cls}>
-      <input id={id} type="checkbox" role="switch" name={name} value={value} checked={checked} disabled={disabled} {...rest} />
+    <label data-ui="switch" data-disabled={props.disabled ? 'true' : undefined} class={props.class}>
+      <input id={props.id} type="checkbox" role="switch" name={props.name} value={props.value} checked={props.checked} disabled={props.disabled} {...rest} />
       <span data-part="track" aria-hidden="true" />
-      <span data-part="label">{label}</span>
+      <span data-part="label">{props.label}</span>
     </label>
   )
 }
@@ -192,18 +190,18 @@ export interface RadioGroupProps {
   class?: string | undefined
 }
 
-export function RadioGroup({ name, legend, options, defaultValue, class: cls }: RadioGroupProps) {
+export function RadioGroup(props: RadioGroupProps) {
   return (
-    <fieldset data-ui="radio-group" class={cls}>
-      {legend && <legend data-part="legend">{legend}</legend>}
+    <fieldset data-ui="radio-group" class={props.class}>
+      {props.legend && <legend data-part="legend">{props.legend}</legend>}
       <div data-part="options">
-        {options.map(opt => (
+        {props.options.map(opt => (
           <label key={opt.value} data-part="option" data-disabled={opt.disabled ? 'true' : undefined}>
             <input
               type="radio"
-              name={name}
+              name={props.name}
               value={opt.value}
-              checked={defaultValue === opt.value ? true : undefined}
+              checked={props.defaultValue === opt.value ? true : undefined}
               disabled={opt.disabled}
             />
             <span data-part="label">{opt.label}</span>
@@ -227,12 +225,13 @@ export interface ProgressProps {
 // The share done, rounded to the 5% step a grammar styles: a style attribute would break a CSP without 'unsafe-inline'.
 const progressStep = (value: number, max: number): string => String(Math.round(Math.min(Math.max(value / max, 0), 1) * 20) * 5)
 
-export function Progress({ label, value, max = 100, class: cls, ...rest }: ProgressProps) {
+export function Progress(props: ProgressProps) {
+  const rest = restProps(props, ['label', 'value', 'max', 'class'])
   return (
-    <span data-ui="progress" data-value={value === undefined ? undefined : progressStep(value, max)} class={cls} {...rest}>
+    <span data-ui="progress" data-value={props.value === undefined ? undefined : progressStep(props.value, props.max ?? 100)} class={props.class} {...rest}>
       <span data-part="eye" aria-hidden="true" />
-      <progress value={value} max={value === undefined ? undefined : max} aria-label={label} />
-      <span data-part="label" aria-hidden="true">{label}</span>
+      <progress value={props.value} max={props.value === undefined ? undefined : (props.max ?? 100)} aria-label={props.label} />
+      <span data-part="label" aria-hidden="true">{props.label}</span>
     </span>
   )
 }

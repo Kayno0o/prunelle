@@ -245,11 +245,11 @@ function scanTopBlocks(css: string): RawBlock[] {
   return blocks
 }
 
-function unwrapLayerKui(css: string): string {
+function unwrapLayerPruUi(css: string): string {
   const blocks = scanTopBlocks(css)
   const inner: string[] = []
   for (const b of blocks) {
-    if (/^@layer\s+kui\b/.test(b.prelude)) {
+    if (/^@layer\s+pru-ui\b/.test(b.prelude)) {
       const open = b.full.indexOf('{')
       const close = b.full.lastIndexOf('}')
       if (open !== -1 && close > open)
@@ -269,14 +269,14 @@ const cachedGrammars = new Map<GrammarName, ParsedGrammar>()
 
 function readBaseBody(): string {
   if (cachedBaseBody === undefined)
-    cachedBaseBody = unwrapLayerKui(readFileSync(join(STYLES_DIR, 'base.css'), 'utf8'))
+    cachedBaseBody = unwrapLayerPruUi(readFileSync(join(STYLES_DIR, 'base.css'), 'utf8'))
   return cachedBaseBody
 }
 
 function readComponentBody(part: UiComponentPart): string {
   let body = cachedComponentBodies.get(part)
   if (body === undefined) {
-    body = unwrapLayerKui(readFileSync(join(STYLES_DIR, 'components', `${part}.css`), 'utf8'))
+    body = unwrapLayerPruUi(readFileSync(join(STYLES_DIR, 'components', `${part}.css`), 'utf8'))
     cachedComponentBodies.set(part, body)
   }
   return body
@@ -286,7 +286,7 @@ function readThemedBody(part: UiComponentPart): string | null {
   let body = cachedThemedBodies.get(part)
   if (body === undefined) {
     const file = join(STYLES_DIR, 'themed', `${part}.css`)
-    body = existsSync(file) ? unwrapLayerKui(readFileSync(file, 'utf8')) : null
+    body = existsSync(file) ? unwrapLayerPruUi(readFileSync(file, 'utf8')) : null
     cachedThemedBodies.set(part, body)
   }
   return body
@@ -310,7 +310,7 @@ function parseGrammar(grammar: GrammarName): ParsedGrammar {
   const partBlocks: TaggedBlock[] = []
 
   for (const top of scanTopBlocks(raw)) {
-    if (/^@layer\s+kui\b/.test(top.prelude)) {
+    if (/^@layer\s+pru-ui\b/.test(top.prelude)) {
       const open = top.full.indexOf('{')
       const close = top.full.lastIndexOf('}')
       if (open === -1 || close <= open)
@@ -358,11 +358,11 @@ export function renderGrammarBaseCss(grammar: GrammarName): string {
       out.push(rule.css)
   }
   const layerBody = [readBaseBody(), ...parsed.baseBlocks].filter(Boolean).join('\n\n')
-  out.push(`@layer kui {\n${layerBody}\n}`)
+  out.push(`@layer pru-ui {\n${layerBody}\n}`)
   return `${out.join('\n\n')}\n`
 }
 
-/** Returns ONLY the component CSS (structural + tokenized + grammar overrides) for `parts`, in deterministic cascade order inside `@layer kui`. */
+/** Returns ONLY the component CSS (structural + tokenized + grammar overrides) for `parts`, in deterministic cascade order inside `@layer pru-ui`. */
 export function renderGrammarPartsCss(grammar: GrammarName, parts: Iterable<UiComponentPart>): string {
   const wanted = new Set<UiComponentPart>()
   for (const p of parts) {
@@ -397,7 +397,7 @@ export function renderGrammarPartsCss(grammar: GrammarName, parts: Iterable<UiCo
     }
   }
 
-  out.push(`@layer kui {\n${layerChunks.filter(Boolean).join('\n\n')}\n}`)
+  out.push(`@layer pru-ui {\n${layerChunks.filter(Boolean).join('\n\n')}\n}`)
   return `${out.join('\n\n')}\n`
 }
 
@@ -424,6 +424,6 @@ export function renderGrammarCss(grammar: GrammarName): string {
       layerChunks.push(blk.css)
   }
 
-  out.push(`@layer kui {\n${layerChunks.filter(Boolean).join('\n\n')}\n}`)
+  out.push(`@layer pru-ui {\n${layerChunks.filter(Boolean).join('\n\n')}\n}`)
   return `${out.join('\n\n')}\n`
 }

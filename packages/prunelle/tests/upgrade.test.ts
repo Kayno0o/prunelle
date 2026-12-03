@@ -589,4 +589,43 @@ describe('prunelle upgrade moves a kay v2 app onto prunelle (#27)', () => {
       'export const fixed: PrunellePlugin = { name: \'ok\' }',
     ))
   })
+
+  it('rewrites UI_KUI_LAYER_SERVICE, @layer kui, .kui-sr-only and data-kui-fallback (#383)', () => {
+    const dir = appWith({
+      'package.json': `${JSON.stringify({ name: 'app', dependencies: { prunelle: '^0.8.0' } }, null, 2)}\n`,
+      'src/plugin.ts': lines(
+        'import { definePlugin, UI_KUI_LAYER_SERVICE } from \'prunelle/config\'',
+        'export const p = definePlugin({ name: \'x\', build(ctx) { if (ctx.inject(UI_KUI_LAYER_SERVICE)) ctx.addHead(\'<style>@layer base,kui,utilities;</style>\') } })',
+        'export const keyMap = { UI_KUI_LAYER_SERVICE: true }',
+      ),
+      'src/from-kay.ts': lines(
+        'import { UI_KUI_LAYER_SERVICE } from \'@kayjs/kay/config\'',
+        'export const key = UI_KUI_LAYER_SERVICE',
+      ),
+      'src/view.tsx': 'export const A = () => <span class="kui-sr-only" data-kui-fallback="/x.js">Hidden</span>\n',
+      'src/styles/app.css': lines(
+        '@layer properties,theme,base,kui,components,utilities;',
+        '@layer kui { .kui-sr-only { position: absolute } }',
+      ),
+    })
+
+    expect(upgradeProject(dir)).toEqual({
+      changed: ['src/from-kay.ts', 'src/plugin.ts', 'src/styles/app.css', 'src/view.tsx'],
+      manual: [],
+    })
+    expect(read(dir, 'src/plugin.ts')).toBe(lines(
+      'import { definePlugin, UI_LAYER_SERVICE } from \'prunelle/config\'',
+      'export const p = definePlugin({ name: \'x\', build(ctx) { if (ctx.inject(UI_LAYER_SERVICE)) ctx.addHead(\'<style>@layer base,pru-ui,utilities;</style>\') } })',
+      'export const keyMap = { UI_KUI_LAYER_SERVICE: true }',
+    ))
+    expect(read(dir, 'src/from-kay.ts')).toBe(lines(
+      'import { UI_LAYER_SERVICE } from \'prunelle/config\'',
+      'export const key = UI_LAYER_SERVICE',
+    ))
+    expect(read(dir, 'src/view.tsx')).toBe('export const A = () => <span class="pru-sr-only" data-pru-fallback="/x.js">Hidden</span>\n')
+    expect(read(dir, 'src/styles/app.css')).toBe(lines(
+      '@layer properties,theme,base,pru-ui,components,utilities;',
+      '@layer pru-ui { .pru-sr-only { position: absolute } }',
+    ))
+  })
 })

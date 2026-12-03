@@ -1,4 +1,4 @@
-@layer kui {
+@layer pru-ui {
   [data-ui="menu"] [data-part="content"] {
     background: var(--ui-pop-bg, var(--ui-surface));
     color: var(--ui-ink);

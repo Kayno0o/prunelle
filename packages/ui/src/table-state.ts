@@ -39,13 +39,18 @@ export function createDataTable<T>(options: DataTableOptions<T>): DataTableState
   const rawPage = signal(1)
   const selected = signal<Set<string | number>>(new Set())
   const rowSelected = new Map<string | number, Signal<boolean>>()
-  const pageSize = options.pageSize ?? 25
+  const pageSize = () => options.pageSize ?? 25
   let collator: Intl.Collator | undefined
+  let collatorLocale: string | undefined
 
   const compare = (a: unknown, b: unknown): number => {
     if (typeof a === 'number' && typeof b === 'number')
       return a - b
-    collator ??= new Intl.Collator(options.locale ?? (typeof document === 'undefined' ? undefined : document.documentElement.lang || undefined), { numeric: true, sensitivity: 'base' })
+    const loc = options.locale ?? (typeof document === 'undefined' ? undefined : document.documentElement.lang || undefined)
+    if (collator === undefined || collatorLocale !== loc) {
+      collatorLocale = loc
+      collator = new Intl.Collator(loc, { numeric: true, sensitivity: 'base' })
+    }
     return collator.compare(String(a), String(b))
   }
 
@@ -75,7 +80,7 @@ export function createDataTable<T>(options: DataTableOptions<T>): DataTableState
     return list
   })
 
-  const totalPages = computed(() => Math.max(1, Math.ceil(filtered.value.length / pageSize)))
+  const totalPages = computed(() => Math.max(1, Math.ceil(filtered.value.length / pageSize())))
   const clampedPage = computed(() => Math.min(Math.max(1, rawPage.value), totalPages.value))
   const page: Signal<number> = {
     get value() { return clampedPage.value },
@@ -84,8 +89,9 @@ export function createDataTable<T>(options: DataTableOptions<T>): DataTableState
   }
 
   const visible = computed<T[]>(() => {
-    const start = (clampedPage.value - 1) * pageSize
-    return filtered.value.slice(start, start + pageSize)
+    const size = pageSize()
+    const start = (clampedPage.value - 1) * size
+    return filtered.value.slice(start, start + size)
   })
 
   const setSelected = (keys: Iterable<string | number>, on: boolean) => {

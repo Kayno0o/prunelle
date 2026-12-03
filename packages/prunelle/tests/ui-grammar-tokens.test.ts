@@ -160,7 +160,7 @@ describe('#32 @prunellejs/ui tokenized grammars, single focus ring & per-compone
     expect(UI_EXPORT_TO_PARTS.Stack).toEqual(['layout'])
   })
 
-  it('assembles only requested component parts via renderGrammarBaseCss + renderGrammarPartsCss in @layer kui order', () => {
+  it('assembles only requested component parts via renderGrammarBaseCss + renderGrammarPartsCss in @layer pru-ui order', () => {
     const subset = ['button', 'card', 'layout'] as const
 
     for (const grammar of GRAMMAR_NAMES) {
@@ -168,13 +168,13 @@ describe('#32 @prunellejs/ui tokenized grammars, single focus ring & per-compone
       const parts = renderGrammarPartsCss(grammar, subset)
       const combined = `${base}\n${parts}`
 
-      expect(base).toContain('@layer kui')
+      expect(base).toContain('@layer pru-ui')
       expect(base).toContain('box-sizing: border-box')
       expect(base).toContain('[data-ui] :focus-visible')
       expect(base).not.toContain('[data-ui="button"]')
       expect(base).not.toContain('[data-ui="datatable"]')
 
-      expect(parts).toContain('@layer kui')
+      expect(parts).toContain('@layer pru-ui')
       expect(parts).toContain('[data-ui="button"]')
       expect(parts).toContain('[data-ui="card"]')
       expect(parts).toContain('[data-layout="stack"]')

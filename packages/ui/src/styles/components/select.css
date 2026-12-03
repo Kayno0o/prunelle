@@ -1,4 +1,4 @@
-@layer kui {
+@layer pru-ui {
   [data-ui="select"] { display: inline-block; }
   [data-ui="select"] [data-part="trigger"] {
     display: inline-flex;

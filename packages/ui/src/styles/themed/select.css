@@ -1,4 +1,4 @@
-@layer kui {
+@layer pru-ui {
   [data-ui="select"] [data-part="trigger"] {
     gap: 0.85rem;
     min-inline-size: var(--ui-pop-w, 12rem);

@@ -19,15 +19,14 @@ export interface TabsProps {
   class?: string | undefined
 }
 
-export function Tabs({ id, items, defaultValue, label, class: cls }: TabsProps) {
-  const baseId = id ?? nextUiId('kui-tabs')
-  const ids = items.map(i => i.id)
-  const tabs = createTabs(defaultValue ?? items[0]?.id ?? '')
+export function Tabs(props: TabsProps) {
+  const baseId = props.id ?? nextUiId('pru-tabs')
+  const tabs = createTabs(props.defaultValue ?? props.items[0]?.id ?? '')
 
   return (
-    <div data-ui="tabs" class={cls}>
-      <div data-part="list" role="tablist" aria-label={label}>
-        {items.map(item => (
+    <div data-ui="tabs" class={props.class}>
+      <div data-part="list" role="tablist" aria-label={props.label}>
+        {props.items.map(item => (
           <button
             key={item.id}
             id={`${baseId}-tab-${item.id}`}
@@ -39,13 +38,13 @@ export function Tabs({ id, items, defaultValue, label, class: cls }: TabsProps) 
             aria-controls={`${baseId}-panel-${item.id}`}
             tabIndex={tabs.isActive(item.id) ? 0 : -1}
             onClick={() => tabs.select(item.id)}
-            onKeyDown={e => tabs.onKeyDown(e, ids)}
+            onKeyDown={e => tabs.onKeyDown(e, props.items.map(i => i.id))}
           >
             {item.label}
           </button>
         ))}
       </div>
-      {items.map(item => (
+      {props.items.map(item => (
         <div
           key={item.id}
           id={`${baseId}-panel-${item.id}`}

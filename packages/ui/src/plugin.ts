@@ -7,7 +7,7 @@ import type { GrammarName, UiComponentPart } from './styles/split'
 import { createHash } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { definePlugin, minifyCss, UI_KUI_LAYER_SERVICE } from 'prunelle/config'
+import { definePlugin, minifyCss, UI_LAYER_SERVICE } from 'prunelle/config'
 import { FALLBACK_FILE, FALLBACK_GUARD, FALLBACK_JS, withPlatformFallback } from './platform-fallback'
 import { createUiPartScanner } from './styles/scan'
 import {
@@ -128,20 +128,38 @@ function emitGrammarStyles(ctx: BuildPluginContext, grammar: GrammarName): void 
 }
 
 const LABELS_DIR = join(import.meta.dir, 'labels')
-const LABELS_FILTER = new RegExp(`^${LABELS_DIR.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\\\/](\\w+)\\.ts$`)
+const LABELS_FILTER = new RegExp(`^${LABELS_DIR.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\\\/](dialog|palette|select|table|toaster)\\.ts$`)
 const FRENCH_RE = /^fr(?:-|$)/i
 
-// A French app loads labels/fr/<name>.ts wherever ui imports labels/<name>.ts, so each island ships its own labels in one language.
-function frenchLabels(lang: string | undefined): BunPlugin[] {
+// Single-locale apps ship only their language (0 B overhead for EN); multi-locale (@prunellejs/i18n) apps pick per request / <html lang>.
+function labelsPlugin(lang: string | undefined, multiLocale: boolean | undefined): BunPlugin[] {
+  if (multiLocale) {
+    const fallback = JSON.stringify(lang ?? '')
+    return [{
+      name: 'prunelle-ui-labels',
+      setup(build) {
+        build.onLoad({ filter: LABELS_FILTER }, (args) => {
+          const name = LABELS_FILTER.exec(args.path)![1]!
+          return {
+            contents: `import { LABELS as en } from './en/${name}'\nimport { LABELS as fr } from './fr/${name}'\nimport { isFrenchLocale } from '../locale'\nexport function ${name}Labels() { return isFrenchLocale(${fallback}) ? fr : en }\n`,
+            loader: 'ts',
+          }
+        })
+      },
+    }]
+  }
   if (lang === undefined || !FRENCH_RE.test(lang))
     return []
   return [{
     name: 'prunelle-ui-labels',
     setup(build) {
-      build.onLoad({ filter: LABELS_FILTER }, async args => ({
-        contents: await Bun.file(join(LABELS_DIR, 'fr', `${LABELS_FILTER.exec(args.path)![1]}.ts`)).text(),
-        loader: 'ts',
-      }))
+      build.onLoad({ filter: LABELS_FILTER }, (args) => {
+        const name = LABELS_FILTER.exec(args.path)![1]!
+        return {
+          contents: `import { LABELS } from './fr/${name}'\nexport function ${name}Labels() { return LABELS }\n`,
+          loader: 'ts',
+        }
+      })
     },
   }]
 }
@@ -153,11 +171,12 @@ export function ui(options: UiPluginOptions = {}): PrunellePlugin {
   return definePlugin({
     name: '@prunellejs/ui',
     inlineScripts: [FALLBACK_GUARD],
-    bunPlugins: ({ lang }) => frenchLabels(lang),
+    bunPlugins: ({ lang, multiLocale }) => labelsPlugin(lang, multiLocale),
     build(ctx) {
+      assetPrefix = ctx.assetPrefix
       ctx.emitAsset(FALLBACK_FILE, FALLBACK_JS)
       if (grammar !== false) {
-        ctx.provide?.(UI_KUI_LAYER_SERVICE, true)
+        ctx.provide?.(UI_LAYER_SERVICE, true)
         emitGrammarStyles(ctx, grammar)
       }
       if (emit !== undefined) {

@@ -22,8 +22,8 @@ export interface ActiveI18nConfig {
 
 export const I18N_CONFIG_SERVICE = serviceKey<ActiveI18nConfig>('prunelle.i18n.config')
 
-/** Set by `@prunellejs/ui` when it emits its grammar layer, so `@prunellejs/tailwind` places the `kui` layer between its base and utilities layers. */
-export const UI_KUI_LAYER_SERVICE = serviceKey<boolean>('prunelle.ui.kuiLayer')
+/** Set by `@prunellejs/ui` when it emits its grammar layer, so `@prunellejs/tailwind` places the `pru-ui` layer between its base and utilities layers. */
+export const UI_LAYER_SERVICE = serviceKey<boolean>('prunelle.ui.layer')
 
 export interface ContentImageResult {
   src: string

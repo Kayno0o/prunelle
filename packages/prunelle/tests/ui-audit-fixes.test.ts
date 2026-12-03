@@ -187,7 +187,7 @@ export default function Page() {
       expect(html).toMatch(/<option value="" selected[^>]*>Select…<\/option>/)
       expect(html).toContain('aria-invalid="true"')
       expect(html).toContain('aria-describedby="plan-error"')
-      expect(html).not.toMatch(/id="kui-select-[^"]*-trigger"/)
+      expect(html).not.toMatch(/id="pru-select-[^"]*-trigger"/)
     }
     finally {
       rmSync(dir, { recursive: true, force: true })

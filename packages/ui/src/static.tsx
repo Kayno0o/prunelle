@@ -47,11 +47,14 @@ export interface ButtonProps {
   [attr: string]: unknown
 }
 
-function restProps(props: Record<string, unknown>, skip: readonly string[]): Record<string, unknown> {
+export function restProps(props: Record<string, unknown>, skip: readonly string[]): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   for (const k of Object.keys(props)) {
-    if (k !== 'children' && !skip.includes(k))
-      out[k] = props[k]
+    if (k !== 'children' && !skip.includes(k)) {
+      const desc = Object.getOwnPropertyDescriptor(props, k)
+      if (desc !== undefined)
+        Object.defineProperty(out, k, desc)
+    }
   }
   return out
 }
@@ -140,8 +143,8 @@ function wireFieldHtml(html: string, wiring: FieldControlWiring): string {
   let attrs = target.rawAttrs
   if (!/\bid\s*=/i.test(attrs))
     attrs += ` id="${escAttr(wiring.id)}"`
-  else if (/\bid\s*=\s*"kui-[^"]*"/i.test(attrs))
-    attrs = attrs.replace(/\bid\s*=\s*"kui-[^"]*"/i, `id="${escAttr(wiring.id)}"`)
+  else if (/\bid\s*=\s*"pru-[^"]*"/i.test(attrs))
+    attrs = attrs.replace(/\bid\s*=\s*"pru-[^"]*"/i, `id="${escAttr(wiring.id)}"`)
 
   if (wiring.describedBy) {
     const descRe = /(\baria-describedby\s*=\s*")([^"]*)(")/i
@@ -182,7 +185,7 @@ function syncFieldAria(el: Element, id: string, err: string | undefined, hint: s
 
 function wireFieldElement(el: Element, wiring: FieldControlWiring, err: string | undefined, hint: string | undefined): void {
   const curId = el.getAttribute('id')
-  if (!curId || curId.startsWith('kui-'))
+  if (!curId || curId.startsWith('pru-'))
     el.setAttribute('id', wiring.id)
   syncFieldAria(el, wiring.id, err, hint, false)
   if (wiring.required) {
@@ -290,16 +293,59 @@ export type SpaceValue = SpaceToken | (string & {})
 export type TrackValue = TrackSize | (string & {})
 
 const SPACE_TOKENS = new Set<string>(['none', '2xs', 'xs', 'sm', 'md', 'lg', 'xl', '2xl'])
+const UNSAFE_CSS_VALUE_RE = /[;{}\r\n\f\\"'`<>]|\/\*|\*\/|(?:^|[^\w-])(?:url|expression|image-set)\s*\(/i
 
 const isSpaceToken = (v: string | undefined): boolean => v !== undefined && SPACE_TOKENS.has(v)
 
+/** Validates a custom CSS length/track value so inline custom properties reject `;`, `url(`, `expression(`, or unbalanced parens. */
+export function safeCssLength(value: string | undefined): string | undefined {
+  if (value === undefined)
+    return undefined
+  const trimmed = value.trim()
+  if (trimmed === '' || UNSAFE_CSS_VALUE_RE.test(trimmed))
+    return undefined
+  let depth = 0
+  for (let i = 0; i < trimmed.length; i++) {
+    if (trimmed[i] === '(')
+      depth++
+    else if (trimmed[i] === ')' && --depth < 0)
+      return undefined
+  }
+  return depth === 0 ? trimmed : undefined
+}
+
+type StyleProp = string | Record<string, string | number | undefined> | undefined
+
+/** Merges validated layout CSS custom properties (`--ui-gap`, `--ui-min`, `--ui-side`) with a caller's `style` prop. */
+export function layoutStyle(
+  vars: Record<string, string | undefined>,
+  userStyle: unknown,
+): StyleProp {
+  const entries: Array<[string, string]> = []
+  for (const [k, raw] of Object.entries(vars)) {
+    const safe = safeCssLength(raw)
+    if (safe !== undefined)
+      entries.push([k, safe])
+  }
+  if (entries.length === 0)
+    return userStyle as StyleProp
+  if (typeof userStyle === 'string') {
+    const prefix = entries.map(([k, v]) => `${k}:${v}`).join(';')
+    const trimmed = userStyle.trim()
+    return trimmed === '' ? `${prefix};` : `${prefix};${trimmed}`
+  }
+  if (userStyle !== null && typeof userStyle === 'object')
+    return { ...Object.fromEntries(entries), ...(userStyle as Record<string, string | number | undefined>) }
+  return `${entries.map(([k, v]) => `${k}:${v}`).join(';')};`
+}
+
 export function Stack(props: BoxProps & { gap?: SpaceValue | undefined }) {
-  const rest = restProps(props, ['gap', 'class'])
+  const rest = restProps(props, ['gap', 'class', 'style'])
   return (
     <div
       data-layout="stack"
       data-gap={isSpaceToken(props.gap) ? props.gap : undefined}
-      data-gap-value={props.gap && !isSpaceToken(props.gap) ? props.gap : undefined}
+      style={layoutStyle({ '--ui-gap': isSpaceToken(props.gap) ? undefined : props.gap }, props.style)}
       class={props.class}
       {...rest}
     >
@@ -309,12 +355,12 @@ export function Stack(props: BoxProps & { gap?: SpaceValue | undefined }) {
 }
 
 export function Cluster(props: BoxProps & { gap?: SpaceValue | undefined }) {
-  const rest = restProps(props, ['gap', 'class'])
+  const rest = restProps(props, ['gap', 'class', 'style'])
   return (
     <div
       data-layout="cluster"
       data-gap={isSpaceToken(props.gap) ? props.gap : undefined}
-      data-gap-value={props.gap && !isSpaceToken(props.gap) ? props.gap : undefined}
+      style={layoutStyle({ '--ui-gap': isSpaceToken(props.gap) ? undefined : props.gap }, props.style)}
       class={props.class}
       {...rest}
     >

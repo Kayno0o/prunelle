@@ -45,7 +45,7 @@ describe('Dialog and Drawer on the platform (#3686)', () => {
     const html = await (await app.get('/')).text()
 
     expect(html.match(/<script\b[^>]*\bsrc=/g)).toBeNull()
-    expect(html).toMatch(/<script type="module" data-kui-fallback="\/_pru\/kui-fallback-[0-9a-f]{8}\.js">/)
+    expect(html).toMatch(/<script type="module" data-pru-fallback="\/_pru\/pru-fallback-[0-9a-f]{8}\.js">/)
     expect(html).toContain('<dialog id="confirm" closedby="any"')
 
     const chromePath = findChrome()
@@ -94,7 +94,7 @@ describe('Dialog and Drawer on the platform (#3686)', () => {
         expect(await isOpen(page, '#inspector')).toBe(false)
 
         expect(problems).toEqual([])
-        expect(fetched.some(path => path.includes('kui-fallback-'))).toBe(fallback)
+        expect(fetched.some(path => path.includes('pru-fallback-'))).toBe(fallback)
         await page.close()
       }
     }
@@ -222,7 +222,7 @@ describe('Dialog and Drawer on the platform (#3686)', () => {
       await page.click('[data-ui="menu"] [data-part="trigger"]')
       await page.waitForFunction(() => document.querySelector<HTMLElement>('[role="menu"]')?.style.inset !== '', undefined, { timeout: 2000 })
       expect(await below('[role="menu"]', '[data-ui="menu"] [data-part="trigger"]')(page)).toEqual({ gap: 4, left: 0 })
-      expect(fetched.some(path => path.includes('kui-fallback-'))).toBe(true)
+      expect(fetched.some(path => path.includes('pru-fallback-'))).toBe(true)
       expect(problems).toEqual([])
     }
     finally {
@@ -288,8 +288,7 @@ describe('@prunellejs/ui v2 — Platform-first primitives & Pure CSS Style Gramm
     // No script file: the speculation rules are data, and the Popover's inline guard imports the platform fallback only where anchor positioning is missing.
     expect(html.match(/<script\b[^>]*\bsrc=/g)).toBeNull()
     expect(html.replace(/<script type="speculationrules">[\s\S]*?<\/script>/, '').match(/<script\b/g)).toEqual(['<script'])
-    // Zero inline style="..." attributes — 100% compatible with strict zero-'unsafe-inline' CSP
-    expect(html).not.toContain(' style=')
+    // Custom non-token lengths emit validated inline CSS custom properties (cross-browser under DEFAULT_CSP); token gaps emit no inline style.
     expect(html).toContain('data-ui="button"')
     expect(html).toContain('data-ui="card"')
     expect(html).toContain('data-ui="switch"')
@@ -303,8 +302,10 @@ describe('@prunellejs/ui v2 — Platform-first primitives & Pure CSS Style Gramm
     // Without a value the native bar is indeterminate
     expect(html).toMatch(/<span data-ui="progress"><span data-part="eye" aria-hidden="true"><\/span><progress aria-label="Building 48 pages"><\/progress>/)
     expect(html).toContain('data-layout="stack"')
-    expect(html).toContain('data-gap-value="1.5rem"')
-    expect(html).toContain('data-min-value="14rem"')
+    expect(html).toContain('style="--ui-gap:1.5rem;"')
+    expect(html).toContain('style="--ui-min:14rem;"')
+    expect(html).not.toContain('data-gap-value=')
+    expect(html).not.toContain('data-min-value=')
   })
 
   it('ejects a complete standalone CSS Grammar file via ejectGrammar()', () => {
@@ -312,7 +313,7 @@ describe('@prunellejs/ui v2 — Platform-first primitives & Pure CSS Style Gramm
     const out = ejectGrammar(dir, 'workshop', 'src/styles/my-ui.css')
     expect(existsSync(out)).toBe(true)
     const css = readFileSync(out, 'utf8')
-    expect(css).toContain('@layer kui')
+    expect(css).toContain('@layer pru-ui')
     expect(css).toContain('[data-layout="stack"]')
     expect(css).toContain('Grammar: Workshop')
     expect(css).not.toContain("@import '../bare.css'")

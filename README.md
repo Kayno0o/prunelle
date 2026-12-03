@@ -115,7 +115,7 @@ Core holds the compiler, runtime, router, SSR and build. Every optional capabili
 | Package | Purpose | Notes |
 | :--- | :--- | :--- |
 | **`prunelle`** | Compiler, linked-list signals, DOM runtime, router, SSR/Suspense, actions, build/compile, `prunelle/test` | 2 runtime deps (`oxc-parser`, `@kaynooo/cli-kit` for the CLI) |
-| **`@prunellejs/ui`** | Platform-first headless primitives + 6 tokenized pure CSS `@layer kui` Grammars (`prunelle`, `editorial`, `workshop`, `console`, `soft`, `orbit`) with per-component route CSS & `prunelle ui-eject` | Zero JS recipe engine, zero Tailwind lock-in |
+| **`@prunellejs/ui`** | Platform-first headless primitives + 6 tokenized pure CSS `@layer pru-ui` Grammars (`prunelle`, `editorial`, `workshop`, `console`, `soft`, `orbit`) with per-component route CSS & `prunelle ui-eject` | Zero JS recipe engine, zero Tailwind lock-in |
 | **`@prunellejs/auth`** | Argon2id passwords, hashed DB sessions, email verification, magic links, OAuth 2.0 + PKCE (GitHub/Discord/Google), TOTP 2FA + recovery codes, passkeys (WebAuthn), organizations & `auth.guard({ org, role })`, RGPD export and deletion, inactive accounts deleted after a warning mail, `bun:sqlite` store | Zero external deps |
 | **`@prunellejs/jobs`** | Durable job queues on `bun:sqlite` or Postgres (`createJobs()`), Standard Schema typed handlers, dedup keys, retries/backoff, single-process cron `schedule()`, graceful `onShutdown()` drain, `drainJobs()` test helper | Zero external deps |
 | **`@prunellejs/openapi`** | OpenAPI 3.1 document of the server actions and the API routes that declare a `schema`, from the JSON Schema they already have; off until installed, dev-only unless `production: true`, limited by route prefix or `exclude` | Zero external deps |

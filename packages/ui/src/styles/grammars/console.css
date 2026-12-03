@@ -3,7 +3,7 @@
 
 @import '../theme.css';
 
-@layer kui {
+@layer pru-ui {
   :root {
     color-scheme: dark light;
     --ui-paper: light-dark(#f4f5f7, #0b0d10);

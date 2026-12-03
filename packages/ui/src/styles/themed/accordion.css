@@ -1,4 +1,4 @@
-@layer kui {
+@layer pru-ui {
   [data-ui="accordion"] details {
     border: var(--ui-acc-bd, none);
     border-bottom: var(--ui-acc-bb, var(--ui-acc-bd, none));

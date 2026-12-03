@@ -1,4 +1,4 @@
-@layer kui {
+@layer pru-ui {
   [data-ui="badge"] {
     font: var(--ui-badge-f, 600 0.74rem/1 var(--ui-font-body));
     padding: var(--ui-badge-pad, 0.25rem 0.55rem);

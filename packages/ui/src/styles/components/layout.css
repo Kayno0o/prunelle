@@ -1,4 +1,4 @@
-@layer kui {
+@layer pru-ui {
   /* Every Layout primitives (0 KB JS) */
   [data-layout="stack"] {
     display: flex;
@@ -59,11 +59,4 @@
   [data-layout="sidebar"][data-side="md"] { --ui-side: 16rem; }
   [data-layout="sidebar"][data-side="lg"] { --ui-side: 20rem; }
   [data-layout="sidebar"][data-side="xl"] { --ui-side: 24rem; }
-
-  /* Progressive CSS Values 5 attr() support for custom CSS lengths without inline style attributes */
-  @supports (gap: attr(data-gap-value type(<length-percentage>))) {
-    [data-layout][data-gap-value] { --ui-gap: attr(data-gap-value type(<length-percentage>)); }
-    [data-layout="grid"][data-min-value] { --ui-min: attr(data-min-value type(<length-percentage>)); }
-    [data-layout="sidebar"][data-side-value] { --ui-side: attr(data-side-value type(<length-percentage>)); }
-  }
 }

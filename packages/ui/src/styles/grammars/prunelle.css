@@ -10,7 +10,7 @@
 /* @part: radio-group, switch */
 @property --ui-lid-ink { syntax: '<color>'; inherits: true; initial-value: transparent; }
 
-@layer kui {
+@layer pru-ui {
   :root {
     color-scheme: light dark;
     --ui-paper: light-dark(#f8f4ee, #130e16);

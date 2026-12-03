@@ -59,7 +59,7 @@ afterAll(() => {
 })
 
 describe('Issue #70 — @prunellejs/spa navigation safety, fallback loading & skip paths', () => {
-  it('falls back to location.assign on cross-origin redirects before mutating DOM, respects data-no-spa & custom skipPaths, and loads data-kui-fallback when needed', async () => {
+  it('falls back to location.assign on cross-origin redirects before mutating DOM, respects data-no-spa & custom skipPaths, and loads data-pru-fallback when needed', async () => {
     const dir = appWith('prunelle-70-spa-meta-', {
       'src/routes/index.tsx': `export default function Home() { return <main><a href="/sso/login">SSO</a></main> }`,
     })
@@ -145,8 +145,8 @@ describe('Issue #70 — @prunellejs/spa navigation safety, fallback loading & sk
     }
   })
 
-  it('loads data-kui-fallback module lazily when SPA navigates onto a page with Dialog/Menu on browsers lacking command/closedBy', async () => {
-    const dir = appWith('prunelle-70-spa-kui-', {
+  it('loads data-pru-fallback module lazily when SPA navigates onto a page with Dialog/Menu on browsers lacking command/closedBy', async () => {
+    const dir = appWith('prunelle-70-spa-pru-ui-', {
       'src/routes/index.tsx': `export default function Home() { return <main><h1>Home</h1><a href="/modal">Modal</a></main> }`,
       'src/routes/modal.tsx': `
         import { Dialog } from ${JSON.stringify(UI_ENTRY)}
@@ -159,18 +159,18 @@ describe('Issue #70 — @prunellejs/spa navigation safety, fallback loading & sk
     const homeHtml = await (await app.get('/')).text()
     const modalHtml = await (await app.get('/modal')).text()
 
-    expect(homeHtml).not.toContain('data-kui-fallback')
-    expect(modalHtml).toMatch(/data-kui-fallback="\/_pru\/kui-fallback-[0-9a-f]{8}\.js"/)
+    expect(homeHtml).not.toContain('data-pru-fallback')
+    expect(modalHtml).toMatch(/data-pru-fallback="\/_pru\/pru-fallback-[0-9a-f]{8}\.js"/)
 
-    // Verify the compiled spa client bundle contains the data-kui-fallback loader logic
+    // Verify the compiled spa client bundle contains the data-pru-fallback loader logic
     const jsAssets = await Promise.all(
       app.manifest!.assets
         .filter(f => f.endsWith('.js'))
         .map(async f => await (await app.get(`/_pru/${f}`)).text()),
     )
     const allJs = jsAssets.join('\n')
-    expect(allJs).toContain('data-kui-fallback')
-    expect(allJs).toContain('kuiFallback')
+    expect(allJs).toContain('data-pru-fallback')
+    expect(allJs).toContain('pruFallback')
 
     // End-to-end Chromium verification: navigate from / (no Dialog) -> /modal (Dialog) with simulated missing command/closedBy under strict CSP
     const chromePath = findChrome()
@@ -191,11 +191,11 @@ describe('Issue #70 — @prunellejs/spa navigation safety, fallback loading & sk
         addEventListener('click', e => (e.target as Element).closest?.('[commandfor]') && e.preventDefault(), true)
       })
       await page.goto(`http://localhost:${server.port}/`)
-      expect(fetched.some(p => p.includes('kui-fallback-'))).toBe(false)
+      expect(fetched.some(p => p.includes('pru-fallback-'))).toBe(false)
 
       await page.click('a[href="/modal"]')
       await page.waitForSelector('[data-ui="dialog-root"] [data-part="trigger"]')
-      await page.waitForFunction(() => performance.getEntriesByType('resource').some(e => e.name.includes('kui-fallback-')), undefined, { timeout: 3000 })
+      await page.waitForFunction(() => performance.getEntriesByType('resource').some(e => e.name.includes('pru-fallback-')), undefined, { timeout: 3000 })
 
       await page.click('[data-ui="dialog-root"] [data-part="trigger"]')
       expect(await page.locator('#m1').evaluate(el => (el as HTMLDialogElement).open)).toBe(true)

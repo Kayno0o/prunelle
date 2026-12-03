@@ -1,11 +1,11 @@
 ---
 title: "@prunellejs/ui (6 Style Grammars)"
-description: Platform-first headless UI primitives and pure CSS @layer kui Style Grammars with zero JS styling runtime, tokenized per-component CSS, and one-file eject.
+description: Platform-first headless UI primitives and pure CSS @layer pru-ui Style Grammars with zero JS styling runtime, tokenized per-component CSS, and one-file eject.
 section: plugins
 order: 1
 ---
 
-`@prunellejs/ui` pairs **platform-first headless TSX primitives** (zero-JS native HTML wherever the platform suffices: `<details name>`, `<dialog>`, `popover`, `<input type="checkbox">`) with **6 structurally distinct pure CSS `@layer kui` Style Grammars**.
+`@prunellejs/ui` pairs **platform-first headless TSX primitives** (zero-JS native HTML wherever the platform suffices: `<details name>`, `<dialog>`, `popover`, `<input type="checkbox">`) with **6 structurally distinct pure CSS `@layer pru-ui` Style Grammars**.
 
 <Callout title="Try all 6 grammars live" tone="tip">
 Visit the interactive [UI Grammars sandbox](/grammars) to switch this site between **Prunelle**, **Orbit**, **Editorial**, **Workshop**, **Console**, **Soft**, and **Bare** in real time.
@@ -25,7 +25,7 @@ export default defineConfig({
 
 Available grammars: `'prunelle'` · `'orbit'` · `'editorial'` · `'workshop'` · `'console'` · `'soft'` · `'bare'` · `false` (skip injecting CSS). Pass `emitGrammars: true` (or a grammar list) to also emit standalone `/grammars/<name>.css` files for runtime theme switching.
 
-Built-in labels (the Dialog close button, Toaster's dismiss, Select's placeholder, the CommandPalette and DataTable texts) follow `lang` in `prunelle.config.ts`: French for `'fr'` or `'fr-*'`, English otherwise. A page ships them in that one language. Each label prop overrides them, so an app with several locales passes them for the locales other than `lang`.
+Built-in labels (the Dialog close button, Toaster's dismiss, Select's placeholder, the CommandPalette and DataTable texts) follow `lang` in `prunelle.config.ts` on single-locale apps (French for `'fr'` or `'fr-*'`, English otherwise, shipping only that one language), and automatically follow the active request locale (`ctx.locals.locale` / `<html lang>`) when `@prunellejs/i18n` is active. Each label prop still overrides them.
 
 ## Primitives
 
@@ -85,19 +85,19 @@ In the `prunelle` grammar, the eye is the sole ornament: a radio is a shut eye t
 
 ## Tokenized architecture & per-route CSS
 
-Every grammar is built on three layers inside `@layer kui`:
+Every grammar is built on three layers inside `@layer pru-ui`:
 
-1. **`base.css`**: `box-sizing`, `.kui-sr-only`, `prefers-reduced-motion`, `[hidden]`, and one consistent `:focus-visible` ring (`outline: 2px solid var(--ui-focus-color, var(--ui-accent, currentColor))`). No grammar ever removes focus outlines, preserving RGAA 10.7 across every theme.
+1. **`base.css`**: `box-sizing`, `.pru-sr-only`, `prefers-reduced-motion`, `[hidden]`, and one consistent `:focus-visible` ring (`outline: 2px solid var(--ui-focus-color, var(--ui-accent, currentColor))`). No grammar ever removes focus outlines, preserving RGAA 10.7 across every theme.
 2. **Per-component sheets (`components/<part>.css` + `themed/<part>.css`)**: structural layout, top-layer positioning, 44px mobile touch targets, and `--ui-*` token rules split into 21 component parts (`layout`, `button`, `card`, `badge`, `notice`, `consent`, `field`, `checkbox`, `switch`, `radio-group`, `progress`, `accordion`, `tabs`, `dialog`, `drawer`, `command`, `popover`, `menu`, `select`, `toast`, `datatable`).
 3. **Thin grammar sheets (`grammars/<name>.css`)**: `:root` CSS custom properties plus the small rules a token cannot express (Prunelle's eye controls, Orbit's starfield, Console's `[badge]` brackets).
 
-At build time, `ui()` scans each route's reachable imports so pages ship CSS only for the components they render (prunelle's `<ConsentBanner>` and `<ConsentPreferences>` count, and get the `consent` part), and `prunelle build` consolidates local stylesheets into at most one site-wide cached sheet plus one per-route sheet. Across apps and this docs site, that cuts shipped CSS by **19%–45%** gzip (dropping docs pages from 3 linked sheets to 1). See [Benchmarks](/docs/production/benchmarks).
+At build time, `ui()` scans each route's reachable imports so pages ship CSS only for the components they render (prunelle's `<ConsentBanner>`, `<ConsentPreferences>`, and `<CookieTable>` count, getting the `consent` and `datatable` parts), and `prunelle build` consolidates local stylesheets into at most one site-wide cached sheet plus one per-route sheet. Across apps and this docs site, that cuts shipped CSS by **19%–45%** gzip (dropping docs pages from 3 linked sheets to 1). See [Benchmarks](/docs/production/benchmarks).
 
 For custom tooling, `@prunellejs/ui/plugin` also exports `renderGrammarBaseCss(grammar)`, `renderGrammarPartsCss(grammar, parts)`, `UI_COMPONENT_PARTS`, and `UI_EXPORT_TO_PARTS`.
 
 ## Eject & own your CSS
 
-Because every grammar compiles to pure CSS wrapped in `@layer kui`, you can eject it into one standalone file anytime — and Tailwind utilities or your own stylesheet always win without `!important`:
+Because every grammar compiles to pure CSS wrapped in `@layer pru-ui`, you can eject it into one standalone file anytime — and Tailwind utilities or your own stylesheet always win without `!important`:
 
 ```bash
 prunelle ui-eject prunelle src/styles/ui.css

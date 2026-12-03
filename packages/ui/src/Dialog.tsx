@@ -6,7 +6,7 @@ import type { PrunelleChild, Signal } from 'prunelle'
 import type { ButtonVariant } from './static'
 import { effect } from 'prunelle'
 import { nextUiId, syncDialogOpen } from './behaviors'
-import * as DIALOG_LABELS from './labels/dialog'
+import { dialogLabels } from './labels/dialog'
 
 export interface DialogProps {
   id?: string | undefined
@@ -44,11 +44,12 @@ interface DialogIds {
 }
 
 function dialogIds(props: Shared, kind: Kind): DialogIds {
-  const baseId = props.id ?? nextUiId(`kui-${kind}`)
+  const baseId = props.id ?? nextUiId(`pru-${kind}`)
   return { baseId, titleId: `${baseId}-title`, descId: `${baseId}-desc` }
 }
 
 function dialogAttrs(props: Shared, kind: Kind, ids: DialogIds) {
+  const labels = dialogLabels()
   return {
     'id': ids.baseId,
     'closedby': 'any' as const,
@@ -56,7 +57,7 @@ function dialogAttrs(props: Shared, kind: Kind, ids: DialogIds) {
     'data-side': kind === 'drawer' ? (props.side ?? 'right') : undefined,
     'data-part': 'content',
     'aria-labelledby': props.title ? ids.titleId : undefined,
-    'aria-label': !props.title ? (props.ariaLabel ?? (kind === 'drawer' ? DIALOG_LABELS.drawer : DIALOG_LABELS.dialog)) : undefined,
+    'aria-label': !props.title ? (props.ariaLabel ?? (kind === 'drawer' ? labels.drawer : labels.dialog)) : undefined,
     'aria-describedby': props.description ? ids.descId : undefined,
   }
 }
@@ -70,7 +71,7 @@ function closeButtonAttrs(dialog: Shared, ids: DialogIds) {
     'type': 'button' as const,
     'commandfor': ids.baseId,
     'command': 'close' as const,
-    'aria-label': dialog.closeLabel ?? DIALOG_LABELS.close,
+    'aria-label': dialog.closeLabel ?? dialogLabels().close,
   }
 }
 

@@ -4,7 +4,7 @@
 import type { Signal } from 'prunelle'
 import { onMount, signal } from 'prunelle'
 import { createListPopup, nextUiId, useFieldContext } from './behaviors'
-import * as SELECT_LABELS from './labels/select'
+import { selectLabels } from './labels/select'
 
 export interface SelectOption {
   value: string
@@ -25,16 +25,18 @@ export interface SelectProps {
 
 export function Select(props: SelectProps) {
   const field = useFieldContext()
-  const baseId = props.id ?? field?.id ?? nextUiId('kui-select')
+  const labels = selectLabels()
+  const baseId = props.id ?? field?.id ?? nextUiId('pru-select')
   const triggerId = signal(props.id ?? field?.id ?? `${baseId}-trigger`)
+  const describedBy = signal(field?.describedBy)
+  const invalid = signal(field?.invalid ?? false)
+  const required = signal(field?.required ?? false)
   const listboxId = `${baseId}-listbox`
   const optionId = (idx: number) => `${baseId}-opt-${idx}`
-  const name = props.name
-  const placeholder = props.placeholder ?? SELECT_LABELS.placeholder
-  const ariaLabel = props.ariaLabel
+  const placeholder = () => props.placeholder ?? labels.placeholder
 
   const selected = props.value ?? signal(props.defaultValue ?? '')
-  const currentLabel = () => props.options.find(o => o.value === selected.value)?.label ?? placeholder
+  const currentLabel = () => props.options.find(o => o.value === selected.value)?.label ?? placeholder()
 
   const pick = (opt: SelectOption) => {
     if (opt.disabled)
@@ -65,13 +67,24 @@ export function Select(props: SelectProps) {
   let nativeEl: HTMLSelectElement | undefined
   onMount(() => {
     syncFieldLabel(rootEl)
-    if (nativeEl && nativeEl.value !== selected.value)
-      selected.value = nativeEl.value // a choice made before the island mounted
-    // The select turns into a hidden form field: a hidden `required` control would block the submit without a message.
-    nativeEl?.removeAttribute('required')
+    if (nativeEl) {
+      if (nativeEl.value !== selected.value)
+        selected.value = nativeEl.value // a choice made before the island mounted
+      if (!field) {
+        const desc = nativeEl.getAttribute('aria-describedby')
+        if (desc)
+          describedBy.value = desc
+        if (nativeEl.getAttribute('aria-invalid') === 'true')
+          invalid.value = true
+        if (nativeEl.hasAttribute('required') || nativeEl.getAttribute('aria-required') === 'true')
+          required.value = true
+      }
+      // The select turns into a hidden form field: a hidden `required` control would block the submit without a message.
+      nativeEl.removeAttribute('required')
+    }
     enhanced.value = true
   })
-  const hasEmptyOption = props.options.some(o => o.value === '')
+  const hasEmptyOption = () => props.options.some(o => o.value === '')
 
   return (
     <div
@@ -89,7 +102,10 @@ export function Select(props: SelectProps) {
         data-part="trigger"
         type="button"
         role="combobox"
-        aria-label={ariaLabel}
+        aria-label={props.ariaLabel}
+        aria-describedby={describedBy.value}
+        aria-invalid={invalid.value ? 'true' : undefined}
+        aria-required={required.value ? 'true' : undefined}
         aria-haspopup="listbox"
         aria-expanded={popup.open.value ? 'true' : 'false'}
         aria-controls={popup.open.value ? listboxId : undefined}
@@ -105,8 +121,8 @@ export function Select(props: SelectProps) {
           id={listboxId}
           data-part="listbox"
           role="listbox"
-          aria-label={ariaLabel}
-          aria-labelledby={ariaLabel ? undefined : triggerId.value}
+          aria-label={props.ariaLabel}
+          aria-labelledby={props.ariaLabel ? undefined : triggerId.value}
           popover="auto"
           ref={popup.mountPopup}
         >
@@ -134,11 +150,11 @@ export function Select(props: SelectProps) {
       <select
         id={enhanced.value ? undefined : triggerId.value}
         hidden={enhanced.value}
-        name={name}
-        aria-label={ariaLabel}
+        name={props.name}
+        aria-label={props.ariaLabel}
         ref={(el) => { nativeEl = el }}
       >
-        {!hasEmptyOption && <option value="" selected={selected.value === ''}>{placeholder}</option>}
+        {!hasEmptyOption() && <option value="" selected={selected.value === ''}>{placeholder()}</option>}
         {props.options.map(opt => (
           <option key={opt.value} value={opt.value} disabled={opt.disabled} selected={selected.value === opt.value}>{opt.label}</option>
         ))}

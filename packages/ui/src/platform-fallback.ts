@@ -19,18 +19,20 @@ export const FALLBACK_JS = 'const C=!("command"in HTMLButtonElement.prototype),B
   + '(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)&&t.close()}})'
 
 /** The fallback's file under the asset prefix, named by its content so a browser keeps it for good. */
-export const FALLBACK_FILE = `kui-fallback-${new Bun.CryptoHasher('sha256').update(FALLBACK_JS).digest('hex').slice(0, 8)}.js`
+export const FALLBACK_FILE = `pru-fallback-${new Bun.CryptoHasher('sha256').update(FALLBACK_JS).digest('hex').slice(0, 8)}.js`
 
 /** Inline on a page with a `commandfor` button or a popup: imports the fallback only where a feature is missing, so other browsers fetch nothing. */
-export const FALLBACK_GUARD = 'if(!("command"in HTMLButtonElement.prototype&&"closedBy"in HTMLDialogElement.prototype&&CSS.supports("position-area:block-end")))import(document.querySelector("script[data-kui-fallback]").dataset.kuiFallback)'
+export const FALLBACK_GUARD = 'if(!("command"in HTMLButtonElement.prototype&&"closedBy"in HTMLDialogElement.prototype&&CSS.supports("position-area:block-end")))import(document.querySelector("script[data-pru-fallback]").dataset.pruFallback)'
 
 const NEEDS_FALLBACK_RE = /<button\b[^>]*\scommandfor=|\sdata-ui="(?:menu|select|popover)"/
 
 /** `html` with the guard before `</head>` when a button in it carries `commandfor` or it holds a Menu, Select or Popover, pointing at the fallback under `assetPrefix`. */
 export function withPlatformFallback(html: string, assetPrefix: string): string {
-  if (!NEEDS_FALLBACK_RE.test(html) || html.includes('data-kui-fallback'))
+  if (!NEEDS_FALLBACK_RE.test(html) || html.includes('data-pru-fallback'))
     return html
-  const tag = `<script type="module" data-kui-fallback="${assetPrefix.replace(/\/$/, '')}/${FALLBACK_FILE}">${FALLBACK_GUARD}</script>`
   const head = html.indexOf('</head>')
-  return head === -1 ? `${tag}${html}` : `${html.slice(0, head)}${tag}${html.slice(head)}`
+  if (head === -1)
+    return html
+  const tag = `<script type="module" data-pru-fallback="${assetPrefix.replace(/\/$/, '')}/${FALLBACK_FILE}">${FALLBACK_GUARD}</script>`
+  return `${html.slice(0, head)}${tag}${html.slice(head)}`
 }

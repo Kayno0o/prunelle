@@ -1,4 +1,4 @@
-@layer kui {
+@layer pru-ui {
   [data-ui="button"] {
     gap: var(--ui-btn-gap, 0.5rem);
     min-block-size: max(var(--ui-touch-min, 0px), var(--ui-btn-h, 0px));

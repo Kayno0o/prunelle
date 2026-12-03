@@ -1,5 +1,5 @@
 /* @prunellejs/ui bare floor: behavior, layout primitives, accessibility & top-layer positioning only.
- * Everything sits inside @layer kui so Tailwind utilities and user CSS always win without !important. */
+ * Everything sits inside @layer pru-ui so Tailwind utilities and user CSS always win without !important. */
 
 @import './base.css';
 @import './components/layout.css';

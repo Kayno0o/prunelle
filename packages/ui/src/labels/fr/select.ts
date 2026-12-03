@@ -1,1 +1,5 @@
-export const placeholder = 'Choisir…'
+import type { SelectLabels } from '../en/select'
+
+export const LABELS: SelectLabels = {
+  placeholder: 'Choisir…',
+}

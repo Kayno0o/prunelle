@@ -1,4 +1,4 @@
-/* @prunellejs/ui tokenized component layer: shared by all 6 themed grammars inside @layer kui. */
+/* @prunellejs/ui tokenized component layer: shared by all 6 themed grammars inside @layer pru-ui. */
 
 @import './bare.css';
 @import './themed/button.css';

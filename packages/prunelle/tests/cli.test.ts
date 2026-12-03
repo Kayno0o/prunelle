@@ -175,7 +175,7 @@ export default { plugins: [ui({ grammar: 'editorial' })] }
       const code = await runCli(['ui-eject', 'editorial', 'src/styles/ui.css'], { cwd: dir })
       expect(code).toBe(0)
       expect(existsSync(join(dir, 'src/styles/ui.css'))).toBe(true)
-      expect(readFileSync(join(dir, 'src/styles/ui.css'), 'utf8')).toContain('@layer kui')
+      expect(readFileSync(join(dir, 'src/styles/ui.css'), 'utf8')).toContain('@layer pru-ui')
     }
     finally {
       rmSync(dir, { recursive: true, force: true })

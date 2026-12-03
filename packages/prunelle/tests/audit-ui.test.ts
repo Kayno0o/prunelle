@@ -686,7 +686,7 @@ describe('Box 21 — Dialog, Drawer, Field, DataTable search & CommandPalette la
         expect(th.getAttribute('scope')).toBe('col')
       const selectTh = t.host.querySelector('th[data-part="select-col"]')!
       expect(selectTh.textContent?.trim()).toBe('Sélectionner')
-      expect(selectTh.querySelector('.kui-sr-only')?.textContent).toBe('Sélectionner')
+      expect(selectTh.querySelector('.pru-sr-only')?.textContent).toBe('Sélectionner')
       // Non-sortable column omits aria-sort
       expect(ths[2]!.getAttribute('aria-sort')).toBeNull()
       // Sort arrow indicator is aria-hidden="true"
@@ -1413,8 +1413,8 @@ describe('#118 a French app gets French ui labels and ships no English ones', ()
     const names = readdirSync(dir).filter(name => name.endsWith('.ts')).sort()
     expect(names).toEqual(['dialog.ts', 'palette.ts', 'select.ts', 'table.ts', 'toaster.ts'])
     for (const name of names) {
-      const en = Object.keys(await import(join(dir, name))).sort()
-      const fr = Object.keys(await import(join(dir, 'fr', name))).sort()
+      const en = Object.keys((await import(join(dir, 'en', name))).LABELS).sort()
+      const fr = Object.keys((await import(join(dir, 'fr', name))).LABELS).sort()
       expect({ name, labels: fr }).toEqual({ name, labels: en })
     }
   })

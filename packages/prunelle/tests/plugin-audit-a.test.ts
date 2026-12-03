@@ -532,7 +532,7 @@ describe('Issue #3635 Part 1 — Cross-plugin audit fixes', () => {
   })
 
   describe('3. @prunellejs/tailwind + @prunellejs/ui cascade layer order', () => {
-    it('loads @layer kui before Tailwind @layer utilities regardless of plugin declaration order', async () => {
+    it('loads @layer pru-ui before Tailwind @layer utilities regardless of plugin declaration order', async () => {
       const orderA = resolvePlugins([tailwind({ css: 'src/app.css', bunPlugin: { name: 'noop', setup() {} } }), ui()])
       const orderB = resolvePlugins([ui(), tailwind({ css: 'src/app.css', bunPlugin: { name: 'noop', setup() {} } })])
       expect(orderA.map(p => p.name)).toEqual(['@prunellejs/ui', '@prunellejs/tailwind'])
@@ -550,7 +550,7 @@ describe('Issue #3635 Part 1 — Cross-plugin audit fixes', () => {
         plugins: [tailwind({ css: 'src/app.css', bunPlugin: noopTw }), ui({ grammar: 'editorial' })],
       })
       const html = await (await app.get('/')).text()
-      const layerIdx = html.indexOf('<style>@layer properties,theme,base,kui,components,utilities;</style>')
+      const layerIdx = html.indexOf('<style>@layer properties,theme,base,pru-ui,components,utilities;</style>')
       const links = [...html.matchAll(/<link rel="stylesheet" href="([^"]+)">/g)].map(m => m[1]!)
       expect(layerIdx).toBeGreaterThan(-1)
       expect(links.length).toBeGreaterThanOrEqual(1)
@@ -560,10 +560,10 @@ describe('Issue #3635 Part 1 — Cross-plugin audit fixes', () => {
       let combinedCss = ''
       for (const href of links)
         combinedCss += `${await (await app.get(href)).text()}\n`
-      const kuiIdx = combinedCss.indexOf('@layer kui')
+      const uiLayerIdx = combinedCss.indexOf('@layer pru-ui')
       const utilIdx = combinedCss.indexOf('@layer utilities')
-      expect(kuiIdx).toBeGreaterThan(-1)
-      expect(utilIdx).toBeGreaterThan(kuiIdx)
+      expect(uiLayerIdx).toBeGreaterThan(-1)
+      expect(utilIdx).toBeGreaterThan(uiLayerIdx)
     })
   })
 

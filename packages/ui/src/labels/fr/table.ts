@@ -1,13 +1,17 @@
-export const placeholder = 'Filtrer les lignes…'
-export const search = 'Rechercher'
-export const selectColumn = 'Sélection'
-export const selectRow = 'Sélectionner la ligne'
-export const selectAll = 'Sélectionner toutes les lignes'
-export const ascending = 'croissant'
-export const descending = 'décroissant'
-export const rows = 'lignes'
-export const selected = 'sélectionnées'
-export const page = 'Page'
-export const prev = 'Précédente'
-export const next = 'Suivante'
-export const empty = 'Aucune ligne ne correspond.'
+import type { TableLabels } from '../en/table'
+
+export const LABELS: TableLabels = {
+  placeholder: 'Filtrer les lignes…',
+  search: 'Rechercher',
+  selectColumn: 'Sélection',
+  selectRow: 'Sélectionner la ligne',
+  selectAll: 'Sélectionner toutes les lignes',
+  ascending: 'croissant',
+  descending: 'décroissant',
+  rows: 'lignes',
+  selected: 'sélectionnées',
+  page: 'Page',
+  prev: 'Précédente',
+  next: 'Suivante',
+  empty: 'Aucune ligne ne correspond.',
+}

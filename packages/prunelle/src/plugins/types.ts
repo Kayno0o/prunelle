@@ -305,7 +305,7 @@ export interface PrunellePlugin {
   /** Code transform run during client & server compilation (`.ts` and `.tsx`). */
   transform?: (code: string, id: string, target: 'server' | 'client') => string | undefined | void
   /** Native Bun.build plugins (e.g. bun-plugin-tailwind, images, icons). Factory is invoked per build target. */
-  bunPlugins?: BunPlugin[] | ((info: { root: string, assetPrefix: string, minify: boolean, target: BuildPluginTarget, lang?: string | undefined }) => BunPlugin[]) | undefined
+  bunPlugins?: BunPlugin[] | ((info: { root: string, assetPrefix: string, minify: boolean, target: BuildPluginTarget, lang?: string | undefined, multiLocale?: boolean | undefined }) => BunPlugin[]) | undefined
   /** Global CSS files to bundle and inject as <link rel="stylesheet"> in <head>. */
   css?: string[] | undefined
   /** Set `true` when this plugin scans app source files (e.g. Tailwind utility classes) to produce client CSS, so `prunelle dev` rebuilds client CSS on static `.tsx`/`.ts` edits. */

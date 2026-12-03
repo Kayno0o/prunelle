@@ -65,7 +65,7 @@ export function myPlugin() {
     processing: [{ name: 'Lettre d\'information', purpose: 'Envoyer la lettre aux abonnés.', people: 'les abonnés', data: ['adresse e-mail'], legalBasis: 'Consentement (RGPD art. 6.1.a).', retention: 'Jusqu\'au désabonnement.', formActions: ['/newsletter/'] }],
 
     // Native Bun.build plugins per target ('client' | 'server' | 'compile')
-    bunPlugins: ({ root, assetPrefix, minify, target, lang }) => [],
+    bunPlugins: ({ root, assetPrefix, minify, target, lang, multiLocale }) => [],
 
     // Global CSS files or optional client bootstrap script (clientEntry loads on every page)
     css: ['src/plugin.css'],

@@ -180,9 +180,9 @@ describe('Stylesheet consolidation (#29) and per-component UI CSS (#32)', () => 
     expect(adminCss).not.toContain('[data-ui="card"]')
     expect(adminCss).not.toContain('[data-ui="command"]')
 
-    // Site sheet preserves @layer kui before unlayered app.css
+    // Site sheet preserves @layer pru-ui before unlayered app.css
     const siteCss = await (await app.get(homeLinks[0]!)).text()
-    expect(siteCss.indexOf('@layer kui')).toBeLessThan(siteCss.indexOf('letter-spacing'))
+    expect(siteCss.indexOf('@layer pru-ui')).toBeLessThan(siteCss.indexOf('letter-spacing'))
 
     // Unused intermediate CSS files were pruned from dist/client
     expect(manifest.assets.filter(a => a.endsWith('.css')).length).toBeLessThanOrEqual(3)

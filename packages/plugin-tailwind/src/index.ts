@@ -6,10 +6,10 @@ import type { PrunellePlugin } from 'prunelle/config'
 import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join, resolve } from 'node:path'
-import { definePlugin, UI_KUI_LAYER_SERVICE } from 'prunelle/config'
+import { definePlugin, UI_LAYER_SERVICE } from 'prunelle/config'
 
-// Declares @layer kui after Tailwind's base Preflight and before utilities so utilities override @prunellejs/ui without Preflight wiping component styles.
-const KUI_LAYER_ORDER_TAG = '<style>@layer properties,theme,base,kui,components,utilities;</style>'
+// Declares @layer pru-ui after Tailwind's base Preflight and before utilities so utilities override @prunellejs/ui without Preflight wiping component styles.
+const UI_LAYER_ORDER_TAG = '<style>@layer properties,theme,base,pru-ui,components,utilities;</style>'
 
 export interface TailwindPluginOptions {
   /** Global stylesheet entry path relative to project root (default: 'src/app.css'). */
@@ -72,8 +72,8 @@ export function tailwind(options: TailwindPluginOptions = {}): PrunellePlugin {
         warnedMissingCss = true
         console.warn(missingCssMessage(cssEntry))
       }
-      if (ctx.inject(UI_KUI_LAYER_SERVICE) === true)
-        ctx.addHead(KUI_LAYER_ORDER_TAG)
+      if (ctx.inject(UI_LAYER_SERVICE) === true)
+        ctx.addHead(UI_LAYER_ORDER_TAG)
     },
     bunPlugins: options.bunPlugin !== undefined
       ? [options.bunPlugin]

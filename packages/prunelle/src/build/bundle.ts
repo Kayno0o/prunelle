@@ -9,6 +9,7 @@ import type { BuildCache, ModuleGraph } from './graph'
 import type { ActionsByFile, IslandPlan } from './islands'
 import { copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { pluginSetsLang } from '../compiler/compliance'
 import { compileSsr } from '../compiler/index'
 import { clientPlugin, PRUNELLE_SPECIFIER_FILTER, localIslandExports, TS_FILTER } from './client-plugin'
 import { buildAsides } from './asides'
@@ -101,9 +102,10 @@ const EXTERNAL_PRUNELLE_SPECIFIERS = new Set(['prunelle/build', 'prunelle/test']
 
 export function pluginBunPlugins(env: Pick<BundleEnv, 'plugins' | 'root' | 'assetPrefix' | 'minify' | 'lang'>, target: BuildPluginTarget): BunPlugin[] {
   const { root, assetPrefix, minify, lang } = env
+  const multiLocale = pluginSetsLang(env.plugins)
   return env.plugins.flatMap((p) => {
     const bp = p.bunPlugins
-    return typeof bp === 'function' ? bp({ root, assetPrefix, minify, target, lang }) : bp ?? []
+    return typeof bp === 'function' ? bp({ root, assetPrefix, minify, target, lang, multiLocale }) : bp ?? []
   })
 }
 
@@ -191,7 +193,7 @@ function buildClientSignature(
     return ''
   return JSON.stringify({
     minify: env.minify,
-    assetPrefix: env.assetPrefix, lang: env.lang,
+    assetPrefix: env.assetPrefix, lang: env.lang, multiLocale: pluginSetsLang(env.plugins),
     isDev: env.isDev,
     seeds: env.islands.seedsModuleState,
     nodeEnv: env.nodeEnv ?? (env.isDev ? 'development' : 'production'),
@@ -465,7 +467,7 @@ export async function buildServer(env: BundleEnv, entries: string[], serverRoot:
   const serverSignature = cache !== undefined
     ? JSON.stringify({
         serverRoot,
-        assetPrefix: env.assetPrefix, lang: env.lang,
+        assetPrefix: env.assetPrefix, lang: env.lang, multiLocale: pluginSetsLang(env.plugins),
         isDev: env.isDev,
         seeds: islands.seedsModuleState,
         transforms: transforms.key,

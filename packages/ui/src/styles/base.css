@@ -1,14 +1,14 @@
 /* @prunellejs/ui base floor: box-sizing, screen-reader utility, single focus indicator, reduced motion & [hidden].
- * Everything sits inside @layer kui so Tailwind utilities and user CSS always win without !important. */
+ * Everything sits inside @layer pru-ui so Tailwind utilities and user CSS always win without !important. */
 
-@layer kui {
+@layer pru-ui {
   [data-ui] *,
   [data-ui] *::before,
   [data-ui] *::after {
     box-sizing: border-box;
   }
 
-  .kui-sr-only {
+  .pru-sr-only {
     position: absolute;
     width: 1px;
     height: 1px;
