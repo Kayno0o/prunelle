@@ -150,6 +150,34 @@ for (const [name, database] of backends) {
   })
 }
 
+describe('retention on a SQLite text column (#419)', () => {
+  const now = Date.UTC(2026, 11, 2, 12)
+
+  it('purges epoch milliseconds kept as text like any other time, and keeps a recent one', async () => {
+    const root = appWith(NOTES)
+    const db = connectionTo(join(root, 'app.db'))
+    await migrate(db, join(root, 'db/migrations'), root)
+    await db.sql`insert into drafts (user_id, body, saved_at) values ('u1', 'digits-old', '1000000000001'), ('u1', 'iso-old', '2020-01-01T00:00:00Z'), ('u1', 'digits-new', ${String(now)})`
+    expect(await purgeExpired(db, schema, now)).toBe(2)
+    expect([...await db.sql`select body from drafts`]).toEqual([{ body: 'digits-new' }])
+  })
+
+  it('refuses epoch seconds kept as text, deleting nothing', async () => {
+    const root = appWith(NOTES)
+    const db = connectionTo(join(root, 'app.db'))
+    await migrate(db, join(root, 'db/migrations'), root)
+    await db.sql`insert into drafts (user_id, body, saved_at) values ('u1', 'seconds', '1796212800'), ('u1', 'iso-old', '2020-01-01T00:00:00Z')`
+    await expect(purgeExpired(db, schema, now)).rejects.toThrow('which holds 1796212800, a number of seconds')
+    expect([...await db.sql`select body from drafts order by body`]).toEqual([{ body: 'iso-old' }, { body: 'seconds' }])
+  })
+
+  it('compares the schema\'s column names without case, as SQLite does', async () => {
+    const root = appWith({ '001_notes.sql': 'create table Notes (UserId text not null, CreatedAt bigint not null);' })
+    const db = createDb({ schema: defineSchema({ notes: { owner: 'userid', retention: { column: 'createdat', days: 1 } } }) })
+    await using _app = await testApp({ root, plugins: [db] })
+  })
+})
+
 it('waits on SQLite for a process applying a migration, then finds it applied', async () => {
   const root = appWith(NOTES)
   const file = join(root, 'app.db')

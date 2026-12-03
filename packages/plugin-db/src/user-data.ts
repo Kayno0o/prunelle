@@ -42,9 +42,10 @@ function refuseSeconds(table: string, column: string, seconds: number | string |
 // Postgres compares a time column with a timestamp and a number column with milliseconds; SQLite holds either in any column, so it asks each row.
 async function olderThan(sql: SQL, kind: Connection['kind'], table: string, column: string, cutoff: number): Promise<number> {
   if (kind === 'sqlite') {
-    const [found] = await sql`select min(${sql(column)}) as seconds from ${sql(table)} where typeof(${sql(column)}) in ('integer', 'real') and ${sql(column)} > 0 and ${sql(column)} < ${MIN_EPOCH_MS}` as { seconds: number | null }[]
+    // A text of digits only is a number kept as text: julianday() would read it as a Julian day.
+    const [found] = await sql`select min(cast(${sql(column)} as real)) as seconds from ${sql(table)} where (typeof(${sql(column)}) in ('integer', 'real') or (typeof(${sql(column)}) = 'text' and ${sql(column)} <> '' and ${sql(column)} not glob '*[^0-9]*')) and cast(${sql(column)} as real) > 0 and cast(${sql(column)} as real) < ${MIN_EPOCH_MS}` as { seconds: number | null }[]
     refuseSeconds(table, column, found?.seconds)
-    const result = await sql`delete from ${sql(table)} where case typeof(${sql(column)}) when 'text' then julianday(${sql(column)}) < julianday(${new Date(cutoff).toISOString()}) else ${sql(column)} < ${cutoff} end`
+    const result = await sql`delete from ${sql(table)} where case when typeof(${sql(column)}) in ('integer', 'real') or (typeof(${sql(column)}) = 'text' and ${sql(column)} <> '' and ${sql(column)} not glob '*[^0-9]*') then cast(${sql(column)} as real) < ${cutoff} when typeof(${sql(column)}) = 'text' then julianday(${sql(column)}) < julianday(${new Date(cutoff).toISOString()}) else ${sql(column)} < ${cutoff} end`
     return result.count
   }
   const [type] = await sql`select data_type from information_schema.columns where table_schema = current_schema() and table_name = ${table} and column_name = ${column}` as { data_type: string }[]
@@ -78,9 +79,10 @@ export async function assertDeclaredColumns({ sql, kind }: Connection, schema: S
       const rows: { name: string }[] = kind === 'sqlite'
         ? await sql`select name from pragma_table_info(${table})`
         : await sql`select column_name as name from information_schema.columns where table_schema = current_schema() and table_name = ${table}`
-      columns.set(table, known = new Set(rows.map(row => row.name)))
+      // SQLite compares names without case; Postgres quotes them, so its names are exact.
+      columns.set(table, known = new Set(rows.map(row => kind === 'sqlite' ? row.name.toLowerCase() : row.name)))
     }
-    if (!known.has(column))
+    if (!known.has(kind === 'sqlite' ? column.toLowerCase() : column))
       throw new Error(`prunelle: the db schema names ${table}.${column}, which the migrations do not create: add it in a migration, or fix its name in the schema.`)
   }
 }
