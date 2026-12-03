@@ -75,7 +75,13 @@ interface Browser {
 }
 
 // True once every island that hydrates on load has hydrated; the ones waiting to be seen, idle, touched or matching a media query are left to the test.
-const ISLANDS_HYDRATED = `[...document.querySelectorAll('pru-island')].every(e => { const h = e.getAttribute('h'); return h === 'visible' || h === 'idle' || h === 'interaction' || (h !== null && h.startsWith('media(')) || e._d !== undefined })`
+// Passed as a function (not a string) so Playwright evaluates it via CDP rather than `eval()`, which strict CSP + Trusted Types blocks.
+function islandsHydrated(): boolean {
+  return [...document.querySelectorAll('pru-island')].every((el) => {
+    const h = el.getAttribute('h')
+    return h === 'visible' || h === 'idle' || h === 'interaction' || (h !== null && h.startsWith('media(')) || (el as Element & { _d?: unknown })._d !== undefined
+  })
+}
 
 interface PlaywrightCore {
   chromium: { launch: (options: { headless: boolean, executablePath: string }) => Promise<Browser>, executablePath: () => string }
@@ -180,7 +186,7 @@ export async function testBrowser(options: BrowserTestOptions): Promise<BrowserT
       // Not `networkidle`: a page that polls or streams never goes idle.
       await page.goto(url, { waitUntil: 'load', timeout })
       try {
-        await page.waitForFunction(ISLANDS_HYDRATED, undefined, { timeout })
+        await page.waitForFunction(islandsHydrated, undefined, { timeout })
       }
       catch (error) {
         const seen = wrapped.errors.length > 0 ? `; the page reported: ${wrapped.errors.join('; ')}` : ''

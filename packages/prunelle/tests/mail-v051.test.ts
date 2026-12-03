@@ -1,7 +1,6 @@
 import type { SentMail, SmtpOptions } from '../../plugin-mail/src/index'
 import { afterAll, describe, expect, it } from 'bun:test'
-import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createJobs } from '../../plugin-jobs/src/index'
@@ -964,24 +963,26 @@ describe('smtp reply cap, connect deadline, and header folding (#292)', () => {
 
 describe('SMTP protocol, MIME extensions, and env auto-detection (#387)', () => {
   it('rejects untrusted TLS certs on implicit TLS (smtps:// / secure: true) and delivers when trusted/opted-out', async () => {
-    const dir = makeTemp('prunelle-mail-smtps-')
-    execFileSync('openssl', [
-      'req',
-      '-x509',
-      '-newkey',
-      'rsa:2048',
-      '-keyout',
-      join(dir, 'key.pem'),
-      '-out',
-      join(dir, 'cert.pem'),
-      '-days',
-      '1',
-      '-nodes',
-      '-subj',
-      '/CN=localhost',
-    ], { stdio: 'ignore' })
-    const key = readFileSync(join(dir, 'key.pem'), 'utf8')
-    const cert = readFileSync(join(dir, 'cert.pem'), 'utf8')
+    // Self-signed EC P-256 test certificate for CN=localhost (valid 100 years, no openssl binary required in CI).
+    const key = [
+      '-----BEGIN PRIVATE KEY-----',
+      'MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQglp0orumuXDK6YSUw',
+      'egN8cuO/EMu/TAiQhjYpCkfyyiehRANCAAS6a1Ol7owFZyFYAkrVqbVKW6rPD/iZ',
+      '/tN4e5Y1VmJpsylii9FoiqlUxztz9TqWBBPGJDuKulhaYKNVNl7wmoc7',
+      '-----END PRIVATE KEY-----',
+    ].join('\n')
+    const cert = [
+      '-----BEGIN CERTIFICATE-----',
+      'MIIBXjCCAQSgAwIBAgIUHec1gyGgb3V6pHDvVvUqQffcLycwCgYIKoZIzj0EAwIw',
+      'FDESMBAGA1UEAwwJbG9jYWxob3N0MCAXDTI2MTIwMzEyMDgzM1oYDzIxMjYxMTA5',
+      'MTIwODMzWjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggqhkjO',
+      'PQMBBwNCAAS6a1Ol7owFZyFYAkrVqbVKW6rPD/iZ/tN4e5Y1VmJpsylii9FoiqlU',
+      'xztz9TqWBBPGJDuKulhaYKNVNl7wmoc7ozIwMDAdBgNVHQ4EFgQUuIgPA+JOjGIp',
+      '3eOLy4hTS/ZjZ5MwDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNIADBFAiEA',
+      'vtsVp5bAB9rymSZnPuTZXv/bHpsRVoObBBdLONxg2nQCIEkuaKAYXM0ab1JR3Crq',
+      'Y2D7OMsL0J2yZCVgOq6JpKQg',
+      '-----END CERTIFICATE-----',
+    ].join('\n')
     const received: string[] = []
 
     const server = Bun.listen<{ buf: string, inData: boolean }>({
