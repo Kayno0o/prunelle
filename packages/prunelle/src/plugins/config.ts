@@ -7,7 +7,7 @@ export function defineConfig(config: PrunelleConfig): PrunelleConfig {
 }
 
 // Typed as records so that a key added to the config types without being listed here fails the typecheck.
-const RUNTIME_KEYS: Record<keyof ServerRuntimeConfig, true> = { site: true, lang: true, assetPrefix: true, security: true, trustedOrigins: true, trustProxy: true, maxRequestBodySize: true, navigation: true, streamTimeout: true, consent: true, compress: true, routeCache: true, store: true, healthCheck: true, onError: true, log: true, plugins: true }
+const RUNTIME_KEYS: Record<keyof ServerRuntimeConfig, true> = { site: true, lang: true, assetPrefix: true, security: true, trustedOrigins: true, cors: true, trustProxy: true, maxRequestBodySize: true, navigation: true, streamTimeout: true, consent: true, compress: true, routeCache: true, store: true, healthCheck: true, onError: true, log: true, plugins: true }
 const BUILD_KEYS: Record<Exclude<keyof PrunelleConfig, keyof ServerRuntimeConfig>, true> = { port: true, routesDir: true, outDir: true, publicDir: true, compliance: true, autoPrerender: true, budget: true }
 const BUILD_KEY_SET = new Set<string>(Object.keys(BUILD_KEYS))
 const RUNTIME_CONFIG_KEYS = Object.keys(RUNTIME_KEYS) as (keyof ServerRuntimeConfig)[]

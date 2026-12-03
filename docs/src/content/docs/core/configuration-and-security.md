@@ -39,6 +39,7 @@ Any unknown key fails `prunelle check`, `prunelle dev`, and `prunelle build`, na
 | `assetPrefix` | `'/_pru'` | URL prefix for immutable hashed build assets. |
 | `security` | Enabled | Security headers config, or `false` to disable all of them. |
 | `trustedOrigins` | `undefined` | Extra origins allowed by CSRF checks (e.g. `['https://app.example.com']`). |
+| `cors` | `undefined` | Origins whose scripts may call the app, answered with CORS headers and their preflight: see [Cross-origin requests](#cross-origin-requests-cors). |
 | `trustProxy` | `false` | Reverse proxies in front of Prunelle: `true` for 1 hop, or `N` hops (e.g. `2` for CDN + nginx). |
 | `maxRequestBodySize` | `1048576` (1 MiB) | Maximum request body size before returning `413 Payload Too Large`. |
 | `navigation` | `{ viewTransitions: true, prefetch: 'conservative', prerender: false }` | Zero-JS cross-document view transitions and Speculation Rules: see [Page changes](/docs/core/routing-and-layouts#page-changes). |
@@ -97,6 +98,25 @@ Forwarded headers (`X-Forwarded-Proto`, `X-Forwarded-Host`, `X-Forwarded-For`, a
 - **Safe-method CSRF allowlist**: `verifyOrigin()` skips CSRF verification only for `GET`, `HEAD`, and `OPTIONS`; every other HTTP method checks `Origin` / `Sec-Fetch-Site` before any middleware runs, whether the path matches a route, a plugin route, a server action or nothing (so a `_middleware.ts` that answers a `POST` never sees a cross-site one); only a route exporting `csrf = false` skips it. A request with neither header passes when it carries no cookie (a script or a webhook), but one carrying a cookie, as from a browser too old to send them, needs a `Referer` on a trusted origin and gets `403` without one. When `trustProxy` resolves a forwarded origin, only that forwarded origin (or `trustedOrigins`) is trusted.
 - **Standard API method exports**: File-based API routes only dispatch standard `HTTP_METHOD_EXPORTS` (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`).
 - **Cached-route private-read guard**: `prunelle check` and `prunelle build` walk cached routes, their ancestor layouts (including layout `load()`), and imported local modules to fail on reads of `ctx.cookies`, `ctx.locals`, `ctx.consent`, `ctx.ip`, `Cookie`/`Authorization` headers, `getActionError()`, or `<ConsentGate>`.
+
+## Cross-origin requests (`cors`)
+
+A front end on another domain calls the app once `prunelle.config.ts` lists its origin:
+
+```ts
+export default defineConfig({
+  cors: { origins: ['https://front.example'], credentials: true, exposeHeaders: ['x-request-id'] },
+})
+```
+
+- A request from a listed origin gets `Access-Control-Allow-Origin` with that origin and `Vary: Origin`, on pages, API routes, plugin routes, server actions, assets and pre-rendered pages alike.
+- Its preflight (an `OPTIONS` with `Access-Control-Request-Method`) is answered `204` before any middleware runs, allowing `GET`, `HEAD`, `POST`, `PUT`, `PATCH` and `DELETE` and the headers it asks for, cached by the browser for 10 minutes. A route's own `OPTIONS` export still answers every other `OPTIONS` request.
+- A listed origin also passes the CSRF check, so it is not repeated in `trustedOrigins`.
+- `credentials: true` lets the browser send cookies and read the answer; it is off by default. `exposeHeaders` names the response headers the calling script may read.
+- `origins: '*'` lets any origin read, for a public API. It does not lift the CSRF check, so a `POST` from an origin not listed is still refused, and it throws at startup with `credentials: true`, a pair browsers refuse.
+- An origin written with a path, a trailing slash or no scheme throws at startup.
+
+Without `cors`, prunelle sends no CORS header, and a browser keeps other sites' scripts from reading the app's answers.
 
 ## Cookies
 

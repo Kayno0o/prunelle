@@ -32,6 +32,7 @@ import { createActionRegistry } from './action-registry'
 import { createAssets } from './assets'
 import { CompressionCache } from './compress'
 import { normalizeConsentConfig } from './consent'
+import { createCors } from './cors'
 import { createServerAppContext } from './cookie-inventory'
 import { devFromEnv, nodeEnv } from './env'
 import { createDocumentHooks, createHtmlHeaders } from './document'
@@ -267,7 +268,9 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
   const assetPrefix = (config.assetPrefix ?? '/_pru').replace(/\/$/, '')
   const site = config.site?.replace(/\/$/, '') || undefined
   const trustedOriginsList = config.trustedOrigins ?? []
-  const trustedOrigins = trustedOriginsList.length > 0 ? new Set(trustedOriginsList) : undefined
+  const cors = createCors(config.cors)
+  const csrfOrigins = [...trustedOriginsList, ...cors?.trusted ?? []]
+  const trustedOrigins = csrfOrigins.length > 0 ? new Set(csrfOrigins) : undefined
   const trustProxy = resolveTrustProxy(config.trustProxy ?? false, site, trustedOriginsList)
   const consent = normalizeConsentConfig(config.consent, lang)
   const maxRequestBodySize = config.maxRequestBodySize ?? DEFAULT_MAX_REQUEST_BODY_SIZE
@@ -368,12 +371,14 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
   })
 
   const observe = createRequestObserver(config.log, pluginHost.requestHooks, isDev)
-  const handleRequest = (request: Request, remoteIp?: string, setIdleTimeout?: (seconds: number) => void): Promise<Response> => runWithAppContext(serverAppCtx, () => handleInternal(request, remoteIp, setIdleTimeout))
+  const handleInternalRequest = (request: Request, remoteIp?: string, setIdleTimeout?: (seconds: number) => void): Promise<Response> => runWithAppContext(serverAppCtx, () => handleInternal(request, remoteIp, setIdleTimeout))
+  const withCors = cors?.wrap(handleInternalRequest)
+  const handleRequest = withCors === undefined ? handleInternalRequest : async (request: Request, remoteIp?: string, setIdleTimeout?: (seconds: number) => void): Promise<Response> => withCors(request, remoteIp, setIdleTimeout)
   const handle = observe?.(handleRequest) ?? handleRequest
 
   const runRequest = (req: Request, remoteIp: string | undefined, setIdleTimeout: (seconds: number) => void): Promise<Response> => runWithAppContext(serverAppCtx, () => handleInternal(req, remoteIp, setIdleTimeout, true))
   const runFast = (handler: FastHandler, req: Request, remoteIp: string | undefined): Response | Promise<Response> => runWithAppContext(serverAppCtx, () => handler(req, remoteIp))
-  const handlers = (server: () => PrunelleServer | undefined) => serveHandlers(server, { files, fastPrerenderedMap, fastStaticPages, pluginRouter, healthPath, healthHandler, resolveRequestId, runRequest, runFast, notifyError, serverError, fileGone, observe })
+  const handlers = (server: () => PrunelleServer | undefined) => serveHandlers(server, { files, fastPrerenderedMap, fastStaticPages, pluginRouter, healthPath, healthHandler, resolveRequestId, runRequest, runFast, notifyError, serverError, fileGone, observe, cors })
 
   return appFacade({ config, plugins, handle, handlers, maxRequestBodySize, pluginHost, actions, inject: serverAppCtx.inject, streams, securityRecord })
 }

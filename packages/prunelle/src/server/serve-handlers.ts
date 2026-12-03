@@ -1,6 +1,7 @@
 // The handlers `Bun.serve()` runs for an app: its native route table of files and fast pages, its fetch fallback and its error answer. `serve()` starts a server with them, `reloadInto()` swaps them into one already listening.
 
 import type { createAssets, ServedFile } from './assets'
+import type { Cors } from './cors'
 import type { NotifyError } from './errors'
 import type { RequestIdResolver } from './health'
 import type { PrunelleServer } from './http'
@@ -29,6 +30,8 @@ export interface ServeHandlerSources {
   fileGone: () => Response
   /** Wraps every handler but the health probe's, when the access log or an `onRequestEnd` hook listens. */
   observe?: ObserveHandler | undefined
+  /** Answers the preflight and adds the CORS headers on every handler, the health probe's included. */
+  cors?: Cors | undefined
 }
 
 export const isRead = (request: Request): boolean => request.method === 'GET' || request.method === 'HEAD'
@@ -39,7 +42,7 @@ export const hasActionErrorCookie = (request: Request): boolean => (request.head
 export const isPlainRead = (request: Request): boolean => isRead(request) && !hasActionErrorCookie(request) && !hasRegionHeader(request)
 
 export function serveHandlers(server: () => PrunelleServer | undefined, sources: ServeHandlerSources) {
-  const { files, fastPrerenderedMap, fastStaticPages, pluginRouter, healthPath, healthHandler, resolveRequestId, runRequest, runFast, notifyError, serverError, fileGone, observe } = sources
+  const { files, fastPrerenderedMap, fastStaticPages, pluginRouter, healthPath, healthHandler, resolveRequestId, runRequest, runFast, notifyError, serverError, fileGone, observe, cors } = sources
   const ipOf = (req: Request) => server()?.requestIP(req)?.address
   const fetchReq = (req: Request) => runRequest(req, ipOf(req), seconds => server()?.timeout(req, seconds))
   // A file that fails to open answers here, where the request is known: gone since the build is a 404, anything else is reported with it.
@@ -60,9 +63,12 @@ export function serveHandlers(server: () => PrunelleServer | undefined, sources:
   const routes: Record<string, (req: Request) => Response | Promise<Response>> = {}
   const registerServeRoute = (path: string, handler: (req: Request) => Response | Promise<Response>, observed = true): void => {
     const key = toBunRouteKey(path)
-    if (key !== undefined && !(key in routes))
-      routes[key] = observed && observe !== undefined ? observe(handler) : handler
+    if (key === undefined || key in routes)
+      return
+    const answered = cors?.wrap(handler) ?? handler
+    routes[key] = observed && observe !== undefined ? observe(answered) : answered
   }
+  const fetchAnswered = cors?.wrap(fetchReq) ?? fetchReq
 
   // A container probes its health every few seconds: logging each probe would bury the requests.
   if (healthPath !== undefined && healthHandler !== undefined)
@@ -84,7 +90,7 @@ export function serveHandlers(server: () => PrunelleServer | undefined, sources:
 
   return {
     routes,
-    fetch: observe?.(fetchReq) ?? fetchReq,
+    fetch: observe?.(fetchAnswered) ?? fetchAnswered,
     error(err: Error) {
       const fallbackReq = new Request('http://localhost/')
       const reqId = resolveRequestId?.(fallbackReq)

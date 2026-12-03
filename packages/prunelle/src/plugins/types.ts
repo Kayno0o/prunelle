@@ -4,6 +4,7 @@ import type { BunPlugin } from 'bun'
 import type { RouteManifestEntry } from '../build/index'
 import type { ComplianceConfig } from '../compiler/compliance'
 import type { ConsentConfig } from '../server/consent'
+import type { CorsConfig } from '../server/cors'
 import type { HealthCheckConfig, HealthCheckFn, HealthCheckResult, RequestPhaseName } from '../server/health'
 import type { Middleware, RequestContext } from '../server/index'
 import type { RateLimit, RateLimiter } from '../server/rate-limit'
@@ -349,6 +350,8 @@ export interface ServerRuntimeConfig {
   assetPrefix?: string | undefined
   security?: SecurityHeadersOptions | false | undefined
   trustedOrigins?: string[] | undefined
+  /** The origins whose scripts may call this app, answered with CORS headers and their preflight; unset, no other origin may. */
+  cors?: CorsConfig | undefined
   trustProxy?: boolean | number | undefined
   maxRequestBodySize?: number | undefined
   /** How plain page changes feel without client JS: view transitions between pages, Speculation Rules prefetch on hover, opt-in prerender. */

@@ -103,6 +103,9 @@ Every page fades into the next with a cross-document view transition (off under 
 ### Several processes, one store
 `store: 'data/app.db'` (or a `postgres://` URL) in `prunelle.config.ts` gives every process of the app one database for its rate limits, its cache drops and its `@prunellejs/live` messages: a client gets the same limit whichever process answers, a page `invalidateCache()` drops renders fresh on every process, and a message published on one process reaches the streams of all of them. On a SQLite file, `@prunellejs/auth` and `@prunellejs/jobs` keep their accounts and queues there too unless given their own. Without it, each process keeps them in memory, as before.
 
+### Called from another origin
+`cors: { origins: ['https://front.example'] }` in `prunelle.config.ts` lets a front end on another domain call the app's routes: prunelle answers the browser's preflight, adds the CORS headers to every response, and lets those origins through the CSRF check, so they are listed once. Without it, no other origin may call the app.
+
 ### Webhooks
 `verifyWebhook(request, 'stripe', process.env.STRIPE_WEBHOOK_SECRET)` in a route with `export const csrf = false` returns the body when the Stripe, GitHub or Standard Webhooks signature holds and was made within 5 minutes, and `undefined` otherwise. `prunelle check` stops warning that the route skips the cross-site check once it calls it.
 
