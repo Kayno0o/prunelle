@@ -125,7 +125,10 @@ function createMiddlewareLookup(scopedMiddlewares: readonly ScopedMiddleware[]) 
       .filter(m => paths.some(path => middlewareAppliesToPath(m.scope, path, kind)))
       .map(m => m.mw)
   }
-  return { allMiddlewares, hasPathScopedMiddlewares, middlewaresFor, middlewaresForPaths }
+  // A middleware scoped to a path guards that part of the site; one scoped to a request kind (sessions, locales, analytics) runs everywhere and only feeds `ctx.locals`.
+  const isGatedByPlugin = (path: string): boolean =>
+    hasPathScopedMiddlewares && scopedMiddlewares.some(m => !isKindScope(m.scope) && middlewareAppliesToPath(m.scope, path, 'dynamic'))
+  return { allMiddlewares, hasPathScopedMiddlewares, middlewaresFor, middlewaresForPaths, isGatedByPlugin }
 }
 
 export async function createServerPluginHost(options: ServerPluginHostOptions) {

@@ -58,6 +58,8 @@ export interface CompiledRoute {
   dirMiddlewares: Middleware[]
   /** Precomputed plugin + directory middlewares for non-rewritten static paths. */
   middlewares: Middleware[]
+  /** Under an app `_middleware.ts` or a path-scoped plugin middleware, which may let only some visitors in. */
+  gated: boolean
   /** Dynamic segments (`:param` / `*rest`), so the path names no single URL. */
   dynamic: boolean
   /** Options every document of this route shares; a request adds its body, head and islands. */
@@ -99,13 +101,15 @@ export interface RouteTableOptions {
   navigation: DocumentOptions['navigation']
   hasFavicon?: boolean | undefined
   middlewaresFor: (path: string, kind?: RequestKind) => readonly Middleware[]
+  /** Whether a plugin middleware scoped to a path covers `path`, so it may let only some visitors in. */
+  isGatedByPlugin: (path: string) => boolean
   /** Whether a plugin rewrite, head hook, HTML transform or route may change what `path` answers. */
   pluginIntercepts: (path: string) => boolean
   fast: SharedFastOptions
 }
 
 export function compileRouteTable(options: RouteTableOptions): { router: Router<CompiledRoute>, fastStaticPages: Map<string, FastHandler> } {
-  const { manifest, modules, paramMatchers, lang, alwaysLoadRuntime, navigation, middlewaresFor, pluginIntercepts, fast } = options
+  const { manifest, modules, paramMatchers, lang, alwaysLoadRuntime, navigation, middlewaresFor, isGatedByPlugin, pluginIntercepts, fast } = options
   const hasFavicon = options.hasFavicon ?? hasPublicFavicon(manifest)
   const router = new Router<CompiledRoute>(paramMatchers ?? BUILTIN_PARAM_MATCHERS)
   const fastStaticPages = new Map<string, FastHandler>()
@@ -126,10 +130,11 @@ export function compileRouteTable(options: RouteTableOptions): { router: Router<
     if (canFastPath)
       fastStaticPages.set(entry.path, createFastStaticPageHandler({ ...fast, entry, mod, layouts, doc, reviveScript: manifest.reviveScript, hasIslands: entry.islandChunks.length > 0, hasLoad }))
 
-    // Any middleware may refuse a request, so a CDN must not hand a cached 200 to everyone: the route is cached by the server only.
+    // A gate may refuse a request, so a CDN must not hand a cached 200 to everyone: the route is cached by the server only.
     const middlewares = [...middlewaresFor(entry.path), ...dirMiddlewares]
-    const routeEntry = entry.cache !== undefined && middlewares.length > 0 ? { ...entry, cache: { ...entry.cache, cacheControl: GATED_ROUTE_CACHE_CONTROL } } : entry
-    router.add(entry.path, { entry: routeEntry, mod, layouts, dirMiddlewares, middlewares, dynamic, doc, headStyleHashes: headTagStyleHashes(doc.headTags), idleTimeout })
+    const gated = dirMiddlewares.length > 0 || isGatedByPlugin(entry.path)
+    const routeEntry = entry.cache !== undefined && gated ? { ...entry, cache: { ...entry.cache, cacheControl: GATED_ROUTE_CACHE_CONTROL } } : entry
+    router.add(entry.path, { entry: routeEntry, mod, layouts, dirMiddlewares, middlewares, gated, dynamic, doc, headStyleHashes: headTagStyleHashes(doc.headTags), idleTimeout })
   }
   return { router, fastStaticPages }
 }
@@ -408,7 +413,7 @@ export function createCompiledRouteRenderer(deps: CompiledRouteRendererDeps) {
         ctx.request,
         ctx.requestId,
         deps.compressCache,
-        middlewares.length > 0 ? undefined : () => revalidateCompiledRoute(deps, route, ctx.url, ctx.params, cacheKey, cacheSpec, middlewares),
+        route.gated ? undefined : () => revalidateCompiledRoute(deps, route, ctx.url, ctx.params, cacheKey, cacheSpec, middlewares),
         error => deps.notifyError(error, ctx.request, 'route', ctx.requestId),
       )
       if (cached !== undefined)

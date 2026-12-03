@@ -1224,8 +1224,8 @@ describe('#393 #394 #425 a cached route under plugin hooks and gates', () => {
     }
   })
 
-  it('sends the private cache-control under a plugin middleware, scoped or not, and keeps public with none', async () => {
-    const all = definePlugin({ name: 'all', server(api) { api.use((_ctx, next) => next()) } })
+  it('sends the private cache-control under a path-scoped plugin middleware, and keeps public under a kind-scoped one or none', async () => {
+    const all = definePlugin({ name: 'all', server(api) { api.use((_ctx, next) => next()); api.use((_ctx, next) => next(), { scope: 'rendered' }) } })
     const files = { 'src/routes/pm.tsx': counter, 'src/routes/free.tsx': counter }
     const scoped = await testApp({ root: makeApp('prunelle-cache-plugin-gate-', files), plugins: [gate] })
     try {
@@ -1239,7 +1239,7 @@ describe('#393 #394 #425 a cached route under plugin hooks and gates', () => {
     }
     const everyRoute = await testApp({ root: makeApp('prunelle-cache-plugin-all-', files), plugins: [all] })
     try {
-      expect((await everyRoute.get('/pm')).headers.get('cache-control')).toBe('private, no-cache')
+      expect((await everyRoute.get('/pm')).headers.get('cache-control')).toBe('public, s-maxage=1, stale-while-revalidate=5')
     }
     finally {
       await everyRoute.dispose()
