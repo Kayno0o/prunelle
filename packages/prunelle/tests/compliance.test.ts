@@ -1021,14 +1021,31 @@ describe('#104 consent banner, stamped and versioned choice, retention and uncat
     expect(() => normalizeConsentConfig({ categories: ['analytics'], version: '2026:11' })).toThrow('prunelle: consent version "2026:11" must be 1 to 32 letters, digits, ".", "-" or "_", such as \'2026-11\' or \'3\'')
   })
 
+  test('a choice older than consent.maxAge counts as no choice', () => {
+    const maxAge = 1000
+    const now = 2_000_000_000_000
+    const at = (ageSeconds: number): string => `v2:${now / 1000 - ageSeconds}::analytics`
+    expect(parseConsentCookie(at(999), declared, '', maxAge, now).decided).toBe(true)
+    expect(parseConsentCookie(at(1000), declared, '', maxAge, now).decided).toBe(true)
+    expect(parseConsentCookie(at(1001), declared, '', maxAge, now)).toEqual({ decided: false, decidedAt: undefined, granted: new Set() })
+    expect(parseConsentCookie('v1:analytics', declared, '', maxAge, now).decided).toBe(true)
+
+    const aged = createRequestConsent(`v2:${Math.floor(Date.now() / 1000) - 7200}::analytics`, normalizeConsentConfig({ categories: ['analytics'], maxAge: 3600 }))
+    expect(aged.decided).toBe(false)
+    expect(aged.has('analytics')).toBe(false)
+    const fresh = createRequestConsent(`v2:${Math.floor(Date.now() / 1000) - 60}::analytics`, normalizeConsentConfig({ categories: ['analytics'], maxAge: 3600 }))
+    expect(fresh.has('analytics')).toBe(true)
+  })
+
   test('<ConsentBanner> asks until the visitor decides, and <ConsentPreferences> shows the choice in force', () => {
     expect(renderConsentBanner(createRequestConsent(undefined, config), { policyHref: '/cookies' })).toBe(banner)
-    expect(renderConsentBanner(createRequestConsent('v2:1764400000:2:', config), {})).toBe('')
+    const recent = Math.floor(Date.now() / 1000) - 60
+    expect(renderConsentBanner(createRequestConsent(`v2:${recent}:2:`, config), {})).toBe('')
     expect(renderConsentBanner(createRequestConsent(undefined, config), { title: 'Témoins', children: 'Texte', accept: 'Accepter', refuse: 'Refuser', choose: 'Choisir', save: 'Enregistrer', legend: 'Par usage' }))
       .toContain('<h2 id="pru-consent-title" data-part="title">Témoins</h2><div data-part="body">Texte</div>')
     expect(renderConsentBanner(undefined, {})).toBe('')
 
-    expect(renderConsentPreferences(createRequestConsent('v2:1764400000:2:media', config), {})).toBe(
+    expect(renderConsentPreferences(createRequestConsent(`v2:${recent}:2:media`, config), {})).toBe(
       '<form method="post" action="/_pru/consent" data-ui="consent" data-part="preferences"><fieldset data-part="choices"><legend>Cookies by purpose</legend>'
       + '<label data-part="choice"><input type="checkbox" name="categories" value="analytics"> Audience measurement</label>'
       + '<label data-part="choice"><input type="checkbox" name="categories" value="media" checked> External video embeds</label></fieldset>'
@@ -1071,15 +1088,16 @@ describe('#104 consent banner, stamped and versioned choice, retention and uncat
         body: new URLSearchParams([['action', 'save'], ['categories', 'media']]),
       }))
       expect(saved.status).toBe(303)
+      expect(app.cookies.get('pru_consent')).toBe('v2:1764400000:2:media')
+      // Read at the time of the choice: the same cookie a year on is past consent.maxAge.
+      const after = await (await app.get('/')).text()
+      expect(after).not.toContain('data-ui="consent"')
+      expect(after).toContain('<p id="at">2025-11-29T07:06:40.000Z</p>')
+      expect(await (await app.get('/cookies')).text()).toContain('value="media" checked>')
     }
     finally {
       setSystemTime()
     }
-    expect(app.cookies.get('pru_consent')).toBe('v2:1764400000:2:media')
-    const after = await (await app.get('/')).text()
-    expect(after).not.toContain('data-ui="consent"')
-    expect(after).toContain('<p id="at">2025-11-29T07:06:40.000Z</p>')
-    expect(await (await app.get('/cookies')).text()).toContain('value="media" checked>')
 
     // A choice stored under an older policy version brings the banner back.
     const stale = await app.fetch(new Request('http://localhost/', { headers: { cookie: 'pru_consent=v2%3A1764400000%3A1%3Amedia' } }))

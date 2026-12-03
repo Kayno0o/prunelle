@@ -115,8 +115,8 @@ function grantedOf(list: string, declared: ReadonlySet<string>): Set<string> {
   return granted
 }
 
-/** Reads `v2:<seconds>:<policy version>:<categories>`; a choice made under another policy version counts as no choice. */
-export function parseConsentCookie(raw: string | undefined, declared: ReadonlySet<string>, version = ''): ParsedConsent {
+/** Reads `v2:<seconds>:<policy version>:<categories>`; a choice made under another policy version, or more than `maxAge` seconds ago, counts as no choice. */
+export function parseConsentCookie(raw: string | undefined, declared: ReadonlySet<string>, version = '', maxAge?: number, now = Date.now()): ParsedConsent {
   const none: ParsedConsent = { decided: false, decidedAt: undefined, granted: new Set() }
   if (raw === undefined)
     return none
@@ -130,6 +130,8 @@ export function parseConsentCookie(raw: string | undefined, declared: ReadonlySe
   const [seconds, storedVersion, list] = parts
   const at = Number(seconds)
   if (list === undefined || storedVersion !== version || !Number.isSafeInteger(at) || at <= 0)
+    return none
+  if (maxAge !== undefined && (at + maxAge) * 1000 < now)
     return none
   return { decided: true, decidedAt: new Date(at * 1000), granted: grantedOf(list, declared) }
 }
@@ -146,7 +148,7 @@ export function createRequestConsent(
 ): RequestConsent {
   if (config === undefined)
     return EMPTY_CONSENT
-  const { decided, decidedAt, granted } = parseConsentCookie(rawCookie, config.categorySet, config.version)
+  const { decided, decidedAt, granted } = parseConsentCookie(rawCookie, config.categorySet, config.version, config.maxAge)
   return {
     decided,
     decidedAt,
