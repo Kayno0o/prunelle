@@ -25,9 +25,9 @@ const EXTENSION_URL_RE = /^(?:chrome|moz|safari(?:-web)?|ms-browser)-extension:/
 
 const MAX_LOGGED_CHARS = 200
 
-/** A report field fit for a log line: control characters become spaces, so a newline cannot forge a line, and a long value is cut. */
+/** A report field fit for a log line: control characters and the Unicode line separators (U+0085, U+2028, U+2029) become spaces, so a newline cannot forge a line, and a long value is cut. */
 const loggable = (value: string): string => {
-  const flat = value.replace(/[\x00-\x1F\x7F]/g, ' ')
+  const flat = value.replace(/[\x00-\x1F\x7F\x85\u2028\u2029]/g, ' ')
   return flat.length > MAX_LOGGED_CHARS ? `${flat.slice(0, MAX_LOGGED_CHARS)}...` : flat
 }
 

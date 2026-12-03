@@ -98,6 +98,17 @@ describe('security.cspReports sends CSP violations to onError (#353)', () => {
     expect(cause.blockedUrl).toStartWith('https://a.example/ [forged] line')
   })
 
+  it('keeps U+0085, U+2028 and U+2029 out of every field, as log viewers break lines on them (#372)', async () => {
+    const { errors, post } = await app()
+    const body = JSON.stringify({ 'csp-report': { 'document-uri': 'http://localhost/\u2029fake', 'effective-directive': 'img-src\u0085FAKE', 'blocked-uri': 'https://a.example/\u2028[forged]', 'source-file': 'http://localhost/\u2028x' } })
+    expect((await post(body)).status).toBe(204)
+    const error = errors[0]!.error as Error
+    expect(error.message).toBe('CSP violation: img-src FAKE blocked https://a.example/ [forged] on http://localhost/ fake')
+    const cause = error.cause as { directive: string, blockedUrl: string, page: string, sourceFile: string }
+    for (const field of [cause.directive, cause.blockedUrl, cause.page, cause.sourceFile])
+      expect(field).not.toMatch(/[\u0085\u2028\u2029]/)
+  })
+
   it('hands each report-to report on, skipping other report types and what browser extensions trip', async () => {
     const { errors, post } = await app()
     const reports = [
