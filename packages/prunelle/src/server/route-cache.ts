@@ -520,7 +520,6 @@ function wrapTrackedHeaders(headers: Headers, mark: () => void): Headers {
   })
 }
 
-/** Tracks runtime reads of per-visitor request data on a cached route so private HTML is never stored or shared. */
 const urlDerivedLocals = new WeakMap<object, ReadonlySet<PropertyKey>>()
 
 /** Records the `ctx.locals` keys plugin rewrites set (`locale` from `/fr/...`): a rewrite reads the URL, which keys the cache, so reading them later is not private. */
@@ -528,6 +527,7 @@ export function markUrlDerivedLocals(locals: object): void {
   urlDerivedLocals.set(locals, new Set(Reflect.ownKeys(locals)))
 }
 
+/** Tracks runtime reads of per-visitor request data on a cached route so private HTML is never stored or shared. */
 export function trackPrivateReads(ctx: RequestContext): PrivateReadTracker {
   let readPrivate = false
   const mark = (): void => { readPrivate = true }
