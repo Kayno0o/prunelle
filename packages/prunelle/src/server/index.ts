@@ -404,7 +404,7 @@ function appFacade(deps: AppFacadeDeps): PrunelleApp {
     reloadInto: server => server.reload(handlers(() => server)),
     perProcessState: () => perProcessState({
       store: config.store,
-      limiters: memoryLimiters(),
+      limiters: memoryLimiters() + pluginHost.rateLimits.limiters,
       actionsRateLimited: deps.actions.rateLimited(),
       cachedRoutes: config.manifest.routes.some(route => route.cache !== undefined),
       plugins,

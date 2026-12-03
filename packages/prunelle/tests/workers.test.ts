@@ -5,6 +5,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { build } from '../src/build/index'
+import { definePlugin } from '../src/plugins/index'
+import { createServerFromEmbedded } from '../src/server/index'
 import { parseWorkers, perProcessState, superviseWorkers, workerOf } from '../src/server/workers'
 
 const repoRoot = join(import.meta.dir, '../../..')
@@ -66,6 +68,23 @@ describe('#339 --workers: its value and the state each process keeps', () => {
 
   it('still lists the rate limits that count in memory when a store shares the rest', () => {
     expect(perProcessState({ store: 'data/app.db', limiters: 1, actionsRateLimited: true, cachedRoutes: true, plugins: [{ perProcess: 'x' }] })).toEqual(['each counts rate limits alone, so a client gets its limit once per process'])
+  })
+})
+
+describe('#373 an app\'s --workers warning counts its own in-memory limiters only', () => {
+  it('ignores the limiters of another app in the same process', async () => {
+    const emptyApp = { manifest: { runtimeScript: undefined, styles: [], routes: [], actions: [], islands: {}, assets: [], publicFiles: [] }, modules: {}, assets: {}, dev: false }
+    const counting = definePlugin({ name: 'counting', server: (api) => { api.rateLimiter({ max: 1, windowMs: 1000 }) } })
+    const limited = await createServerFromEmbedded({ ...emptyApp, plugins: [counting] })
+    const plain = await createServerFromEmbedded(emptyApp)
+    try {
+      expect(limited.perProcessState?.()).toEqual(['each counts rate limits alone, so a client gets its limit once per process'])
+      expect(plain.perProcessState?.()).toEqual([])
+    }
+    finally {
+      await limited.dispose?.()
+      await plain.dispose?.()
+    }
   })
 })
 

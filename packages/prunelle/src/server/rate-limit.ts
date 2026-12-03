@@ -38,6 +38,8 @@ export interface RateLimitStoreOptions {
   maxHits?: number | undefined
   /** Where named limiters count, so every process of the app shares their windows. */
   shared?: SharedStore | undefined
+  /** @internal A server's own store, which that server counts itself and `memoryLimiters()` leaves out. */
+  own?: boolean | undefined
 }
 
 interface Bucket {
@@ -48,10 +50,10 @@ interface Bucket {
 
 const SWEEP_MS = 60_000
 
-// Every store not closed yet, so `--workers` can tell whether a limiter counts in this process's memory wherever the app made it.
+// Every store the app made itself and has not closed yet, so `--workers` can tell whether a limiter counts in this process's memory wherever the app made it. A server's own store is not listed: that server asks it directly, and another server's `--workers` warning must not count it.
 const openStores = new Set<{ readonly limiters: number }>()
 
-/** How many limiters of every open store count in this process's memory. */
+/** How many limiters of every open app-made store count in this process's memory. */
 export function memoryLimiters(): number {
   let total = 0
   for (const store of openStores)
@@ -127,7 +129,8 @@ export function createRateLimitStore(options: RateLimitStoreOptions = {}): RateL
         return { hit: async key => shared.hit(name, key, max, windowMs), peek: async key => shared.peek(name, key, max, windowMs) }
       const bucket: Bucket = { entries: new Map(), windowMs, hitCount: 0 }
       buckets.push(bucket)
-      openStores.add(self)
+      if (options.own !== true)
+        openStores.add(self)
       if (timer === undefined) {
         timer = setInterval(sweep, SWEEP_MS)
         timer.unref()

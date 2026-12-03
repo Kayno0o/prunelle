@@ -153,7 +153,7 @@ export async function createServerPluginHost(options: ServerPluginHostOptions) {
   if (shared !== undefined)
     appCtx.provide(SHARED_STORE, shared)
   // The counters of every limited route and action of this server, dropped with it.
-  const rateLimits = createRateLimitStore({ shared })
+  const rateLimits = createRateLimitStore({ shared, own: true })
   const scopedMiddlewares: ScopedMiddleware[] = []
   const healthChecks: HealthCheckEntry[] = []
   const shutdownHooks: { plugin: string, hook: () => void | Promise<void> }[] = []
