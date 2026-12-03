@@ -306,7 +306,7 @@ async function revalidateCompiledRoute(
         return
       if (!nonCacheable && rendered?.kind === 'html' && res.status === 200 && !cookieStore.hasChanges)
         routeCache.set(cacheKey, rendered.html, withCacheControl(rendered.headers, cacheSpec.cacheControl), cacheSpec)
-      else
+      else if (rendered !== undefined || (res.status !== 401 && res.status !== 403 && (res.status < 300 || res.status >= 400)))
         routeCache.delete(cacheKey)
     })
   })
@@ -397,14 +397,15 @@ export function createCompiledRouteRenderer(deps: CompiledRouteRendererDeps) {
     let inflight: PromiseWithResolvers<RouteCacheSingleflightResult | undefined> | undefined
     const generation = deps.routeCache?.generation
     if (cacheSpec !== undefined && cacheKey !== undefined && deps.routeCache !== undefined) {
-      // A route guarded by directory middleware may require cookies/auth; never run an unauthenticated background SWR that would self-evict on stale hits.
+      // A route guarded by directory middleware with auth credentials may reject an unauthenticated background SWR; revalidate synchronously on the authorized request instead.
+      const hasCredentials = ctx.request.headers.has('cookie') || ctx.request.headers.has('authorization')
       const cached = serveCachedHit(
         deps.routeCache,
         cacheKey,
         ctx.request,
         ctx.requestId,
         deps.compressCache,
-        route.dirMiddlewares.length > 0 ? undefined : () => revalidateCompiledRoute(deps, route, ctx.url, ctx.params, cacheKey, cacheSpec, middlewares),
+        route.dirMiddlewares.length > 0 && hasCredentials ? undefined : () => revalidateCompiledRoute(deps, route, ctx.url, ctx.params, cacheKey, cacheSpec, middlewares),
         error => deps.notifyError(error, ctx.request, 'route', ctx.requestId),
       )
       if (cached !== undefined)
