@@ -899,6 +899,16 @@ describe('#147 hostile Markdown renders in linear time', () => {
     expect(ms).toBeLessThan(500)
     expect(html).toBe('<p>a</p>')
   })
+
+  it('#392 the sanitizer closes the allowed tags left open, inner ones first', () => {
+    expect(sanitizeMarkdownHtml('<div class="fixed inset-0 z-50">overlay')).toBe('<div class="fixed inset-0 z-50">overlay</div>')
+    expect(sanitizeMarkdownHtml('<div><span>x')).toBe('<div><span>x</span></div>')
+    expect(sanitizeMarkdownHtml('<details><summary>s</summary>x')).toBe('<details><summary>s</summary>x</details>')
+    expect(sanitizeMarkdownHtml('<table><tr><td>cell')).toBe('<table><tr><td>cell</td></tr></table>')
+    expect(sanitizeMarkdownHtml('<ul><li><div>item')).toBe('<ul><li><div>item</div></li></ul>')
+    expect(sanitizeMarkdownHtml('<div><span>x</div>after')).toBe('<div><span>x</span></div>after')
+    expect(renderMarkdown('<div class="hidden">overlay', {}).html.trimEnd()).toEndWith('</div>')
+  })
 })
 
 describe('#193 frontmatter: an empty block, and errors that name the file and the field', () => {

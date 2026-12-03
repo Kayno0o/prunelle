@@ -290,8 +290,8 @@ function sanitizePass(html: string, slotPrefixes: AllowedSlotPrefixes): string {
       const openIdx = openStack.lastIndexOf(tagName)
       if (openIdx === -1)
         continue
+      for (let k = openStack.length - 1; k >= openIdx; k--) out += `</${openStack[k]}>`
       openStack.length = openIdx
-      out += `</${tagName}>`
       continue
     }
 
@@ -308,6 +308,8 @@ function sanitizePass(html: string, slotPrefixes: AllowedSlotPrefixes): string {
     out += selfClosing ? `<${tagName}${attrOut} />` : `<${tagName}${attrOut}>`
   }
 
+  // Close what the input left open, or an untrusted `<div class="hidden">` swallows the page around it.
+  for (let k = openStack.length - 1; k >= 0; k--) out += `</${openStack[k]}>`
   return out
 }
 
