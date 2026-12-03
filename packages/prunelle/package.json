@@ -51,7 +51,7 @@
     "directory": "packages/prunelle"
   },
   "dependencies": {
-    "@kaynooo/cli-kit": "^0.52.1",
+    "@kaynooo/cli-kit": "^0.55.0",
     "oxc-parser": "^0.155.0"
   },
   "peerDependencies": {
