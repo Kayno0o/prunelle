@@ -1,10 +1,18 @@
-// Browser-safe text folding shared by the index builder and the query engine: lowercase, no diacritics, Latin ligatures spelled out.
+// Browser-safe text folding, French elision stripping, and lightweight FR/EN stemming shared by the index builder and the query engine.
 
 const COMBINING_MARKS_RE = /[̀-ͯ]/g
 const TOKEN_RE = /[\p{L}\p{N}]+/gu
 const ASCII_TOKEN_RE = /[a-z0-9]+/g
+// Strip French elision prefixes (l', d', qu', c', s', n', j', m', t' with straight or curly apostrophe) at word starts.
+const FR_ELISION_RE = /(?<![\p{L}\p{N}])(?:qu|[cdjlmnst])['\u2019](?=[\p{L}\p{N}])/giu
 export const WHITESPACE_RE = /\s+/g
 const LIGATURE_RE = /[æÆœŒßøØłŁđĐ]/g
+const DOUBLED_CONSONANT_RE = /([bdfglmnprt])\1$/
+const ES_AFTER_SIBILANT_RE = /(?:ch|sh|x|ss|zz|us|is|as|os)es$/
+const KEEP_S_RE = /(?:ss|us|is|as|os)$/
+const CONSONANT_IES_RE = /[^aeiouy]ies$/
+const CONSONANT_Y_RE = /[^aeiouy]y$/
+const CONSONANT_IE_RE = /[^aeiouy]ie$/
 
 const LIGATURE_MAP: Record<string, string> = {
   æ: 'ae',
@@ -50,12 +58,71 @@ export function normalizeText(text: string): string {
     .trim()
 }
 
-/** The alphanumeric runs of already normalized text, repeats kept. */
+/** The alphanumeric runs of already normalized text (French elision prefixes stripped), repeats kept. */
 export function extractTokens(norm: string): string[] {
   if (norm.length === 0)
     return []
-  const re = hasNonAscii(norm) ? TOKEN_RE : ASCII_TOKEN_RE
-  return norm.match(re) ?? []
+  const cleaned = norm.includes('\'') || norm.includes('\u2019')
+    ? norm.replace(FR_ELISION_RE, '')
+    : norm
+  const re = hasNonAscii(cleaned) ? TOKEN_RE : ASCII_TOKEN_RE
+  return cleaned.match(re) ?? []
+}
+
+/**
+ * Lightweight French/English prefix stemmer for a normalized token.
+ * Always returns a prefix of `word` (at least 3 chars for words >= 4 chars) so every
+ * token sharing a stem lives in one contiguous prefix range of the sorted vocabulary.
+ */
+export function stemToken(word: string): string {
+  if (word.length < 4)
+    return word
+  let s = word
+
+  if (s.length >= 5 && s.endsWith('eaux'))
+    return s.slice(0, -1)
+  if (s.length >= 5 && s.endsWith('aux'))
+    return s.slice(0, -2)
+  if (s.endsWith('eux') || s.endsWith('oux'))
+    return s.slice(0, -1)
+
+  if (s.length >= 6 && CONSONANT_IES_RE.test(s))
+    return s.slice(0, -3)
+  if (s.length >= 5 && ES_AFTER_SIBILANT_RE.test(s))
+    s = s.slice(0, -2)
+  else if (s.endsWith('s') && !KEEP_S_RE.test(s))
+    s = s.slice(0, -1)
+
+  if (s.length >= 5 && s.endsWith('al'))
+    return s.slice(0, -1)
+  if (s.length >= 4 && CONSONANT_Y_RE.test(s))
+    return s.slice(0, -1)
+  if (s.length >= 5 && CONSONANT_IE_RE.test(s))
+    return s.slice(0, -2)
+
+  return stripVerbSuffix(s)
+}
+
+function stripVerbSuffix(word: string): string {
+  let s = word
+  if (s.length >= 6 && s.endsWith('ing')) {
+    s = s.slice(0, -3)
+    if (s.length >= 4 && DOUBLED_CONSONANT_RE.test(s))
+      s = s.slice(0, -1)
+  }
+  else if (s.length >= 5 && s.endsWith('ed')) {
+    s = s.slice(0, -2)
+    if (s.length >= 4 && DOUBLED_CONSONANT_RE.test(s))
+      s = s.slice(0, -1)
+  }
+
+  if (s.length >= 6 && s.endsWith('ee'))
+    return s.slice(0, -2)
+  if (s.length >= 5 && s.endsWith('er'))
+    return s.slice(0, -2)
+  if (s.length >= 5 && s.endsWith('e'))
+    return s.slice(0, -1)
+  return s
 }
 
 /** Splits text into unique normalized alphanumeric Unicode tokens. */

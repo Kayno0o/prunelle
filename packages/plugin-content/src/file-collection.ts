@@ -226,9 +226,11 @@ export function createFileCollection<TData = Record<string, unknown>>(
   function get(slug: string, locale?: string): ContentEntry<TData> | undefined {
     const absDir = getDir()
     const clean = slug.replace(/^\/+|\/+$/g, '')
+    if (clean === '')
+      return undefined
     const targetLocale = localized ? (locale ?? getDefaultLocale()) : undefined
     const scanDir = localeDir(absDir, targetLocale)
-    if (scanDir === undefined || !isInside(scanDir, resolve(scanDir, clean), { orSame: true }))
+    if (scanDir === undefined || !isInside(scanDir, resolve(scanDir, clean)))
       return undefined
     const dev = isDevMode()
     if (!dev) {
@@ -242,14 +244,17 @@ export function createFileCollection<TData = Record<string, unknown>>(
     const candidate = findEntryFileCandidate(scanDir, clean)
     let found: ContentEntry<TData> | undefined
     if (candidate !== undefined) {
-      found = loadFile(candidate, scanDir, targetLocale) ?? undefined
-      if (!dev && found !== undefined) {
-        let map = slugCache.get(scanDir)
-        if (map === undefined) {
-          map = new Map()
-          slugCache.set(scanDir, map)
+      const loaded = loadFile(candidate, scanDir, targetLocale) ?? undefined
+      if (loaded !== undefined && loaded.slug === clean) {
+        found = loaded
+        if (!dev) {
+          let map = slugCache.get(scanDir)
+          if (map === undefined) {
+            map = new Map()
+            slugCache.set(scanDir, map)
+          }
+          map.set(clean, found)
         }
-        map.set(clean, found)
       }
     }
     found ??= scanAllEntries(locale).find(e => e.slug === clean)

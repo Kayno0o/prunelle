@@ -190,7 +190,7 @@ function collectPrerenderedDocuments(
         continue
       const html = readFileSync(abs, 'utf8')
       const { locale: prefixLocale } = stripLocalePrefix(url, i18n)
-      const fallbackLocale = prefixLocale ?? (i18n !== undefined ? i18n.defaultLocale : undefined)
+      const fallbackLocale = prefixLocale ?? i18n?.defaultLocale ?? defaultLocale
       const doc = extractHtmlDocument(html, url, {
         fallbackLocale,
         includeNoindex: options.includeNoindex,
@@ -266,9 +266,6 @@ function createRuntimeIndexLoader(
   const readBuiltIndex = (locale: string): SearchIndex | undefined => {
     if (buildData === undefined)
       return undefined
-    const embedded = pickLocaleRecord(buildData.indexes, locale, buildData.defaultLocale)
-    if (embedded !== undefined)
-      return embedded
     const rel = pickLocaleRecord(buildData.files, locale, buildData.defaultLocale)
     if (rel === undefined)
       return undefined
@@ -341,8 +338,6 @@ function createRuntimeIndexLoader(
 export function search(options: SearchPluginOptions = {}): PrunellePlugin {
   const indexPath = cleanIndexPath(options.indexPath)
   const routePath = options.route === false ? undefined : normalizeUrlPath(options.route ?? '/search')
-  let activeI18n: ActiveI18nConfig | undefined
-  let activeContent: ContentCollectionsService | undefined
 
   return definePlugin({
     name: '@prunellejs/search',
@@ -350,13 +345,13 @@ export function search(options: SearchPluginOptions = {}): PrunellePlugin {
     readsLocals: ['locale'],
 
     build(ctx) {
-      activeI18n = ctx.inject(I18N_CONFIG_SERVICE)
-      activeContent = ctx.inject(CONTENT_COLLECTIONS_SERVICE)
+      if (ctx.isStatic && routePath !== undefined)
+        console.warn(`@prunellejs/search: \`prunelle build --static\` cannot serve the server-side \`GET ${routePath}\` route; JSON indexes are still emitted under \`/${indexPath}/\`. Use \`@prunellejs/search/client\` (\`createSearchSource()\` / \`searchSite()\`) and set \`search({ route: false })\` to silence this warning.`)
     },
 
     async afterPrerender(ctx) {
-      const i18n = ctx.inject(I18N_CONFIG_SERVICE) ?? activeI18n
-      const contentSvc = ctx.inject(CONTENT_COLLECTIONS_SERVICE) ?? activeContent
+      const i18n = ctx.inject(I18N_CONFIG_SERVICE)
+      const contentSvc = ctx.inject(CONTENT_COLLECTIONS_SERVICE)
       const defaultLocale = options.defaultLocale ?? i18n?.defaultLocale ?? 'en'
 
       const routes = ctx.routes.map(route => route.path)
@@ -374,13 +369,11 @@ export function search(options: SearchPluginOptions = {}): PrunellePlugin {
       })
 
       const files: Record<string, string> = {}
-      const builtIndexes: Record<string, SearchIndex> = {}
       const locales: string[] = []
       for (const [locale, index] of indexes) {
         const rel = `${indexPath}/${locale}.json`
         ctx.emitPublic(rel, JSON.stringify(index))
         files[locale] = rel
-        builtIndexes[locale] = index
         locales.push(locale)
       }
       locales.sort()
@@ -390,15 +383,14 @@ export function search(options: SearchPluginOptions = {}): PrunellePlugin {
         defaultLocale,
         locales,
         files,
-        indexes: builtIndexes,
         routes,
       }
       ctx.setData({ ...data })
     },
 
     server(api) {
-      const i18n = api.inject(I18N_CONFIG_SERVICE) ?? activeI18n
-      const contentSvc = api.inject(CONTENT_COLLECTIONS_SERVICE) ?? activeContent
+      const i18n = api.inject(I18N_CONFIG_SERVICE)
+      const contentSvc = api.inject(CONTENT_COLLECTIONS_SERVICE)
       const buildData = api.getBuildData<SearchBuildData>()
       const defaultLocale = options.defaultLocale ?? i18n?.defaultLocale ?? buildData?.defaultLocale ?? 'en'
       const loadIndex = createRuntimeIndexLoader(api, options, routePath, i18n, contentSvc, buildData, defaultLocale, buildData?.routes)

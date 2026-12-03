@@ -278,7 +278,7 @@ export function normalizeUrlPath(url: string): string {
 }
 
 export interface ExtractHtmlOptions {
-  /** The document's locale when set, taking precedence over the page's `<html lang>`; `<html lang>` (then `en`) is used only when it is left out. */
+  /** Fallback locale used when the page has no `<html lang>` attribute (defaults to `'en'`). */
   fallbackLocale?: string | undefined
   includeNoindex?: boolean | undefined
   maxBodyLength?: number | undefined
@@ -295,7 +295,10 @@ export function extractHtmlDocument(html: string, url: string, options?: Extract
 
   const langMatch = HTML_LANG_RE.exec(html)
   const detectedLang = (langMatch?.[1] ?? langMatch?.[2] ?? langMatch?.[3])?.trim()
-  const locale = options?.fallbackLocale ?? (detectedLang && detectedLang.length > 0 ? detectedLang : 'en')
+  const fallback = options?.fallbackLocale?.trim()
+  const locale = (detectedLang && detectedLang.length > 0 ? detectedLang : undefined)
+    ?? (fallback && fallback.length > 0 ? fallback : undefined)
+    ?? 'en'
 
   const rawTitle = extractTitle(html)
   const description = extractMetaDescription(html)

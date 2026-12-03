@@ -81,6 +81,63 @@ export function* pluralProblems(messages: Messages, locales: readonly string[], 
   }
 }
 
+/** Keys present in `defaultLocale` that another configured locale omits. */
+export function* missingKeys(messages: Messages, locales: readonly string[], defaultLocale: string): Generator<{ locale: string, key: string }> {
+  const baseKeys = Object.keys(messages[defaultLocale] ?? {})
+  for (const locale of locales) {
+    if (locale === defaultLocale)
+      continue
+    const dict = messages[locale] ?? {}
+    for (const key of baseKeys) {
+      if (!(key in dict))
+        yield { locale, key }
+    }
+  }
+}
+
+/** Keys present in a non-default locale that do not exist in `defaultLocale`. */
+export function* orphanKeys(messages: Messages, locales: readonly string[], defaultLocale: string): Generator<{ locale: string, key: string }> {
+  const base = messages[defaultLocale] ?? {}
+  for (const locale of locales) {
+    if (locale === defaultLocale)
+      continue
+    for (const key of Object.keys(messages[locale] ?? {})) {
+      if (!(key in base))
+        yield { locale, key }
+    }
+  }
+}
+
+/** Reports missing keys, orphan keys, and plural issues for `prunelle i18n-check`, throwing on errors (or warnings under `--strict`). */
+export function runI18nCheck(messages: Messages, locales: readonly string[], defaultLocale: string, args: readonly string[]): void {
+  const strict = args.includes('--strict')
+  let errors = 0
+  let warnings = 0
+  for (const { locale, key } of missingKeys(messages, locales, defaultLocale)) {
+    console.log(`[i18n] ${locale}: missing "${key}"`)
+    errors++
+  }
+  for (const { locale, key } of orphanKeys(messages, locales, defaultLocale)) {
+    console.log(`[i18n] ${locale}: orphan "${key}" (not in ${defaultLocale})`)
+    warnings++
+  }
+  for (const problem of pluralProblems(messages, locales, defaultLocale)) {
+    console.log(`[i18n] ${problem.text}`)
+    if (problem.level === 'error')
+      errors++
+    else
+      warnings++
+  }
+  if (errors === 0 && warnings === 0) {
+    console.log('[i18n] all locales complete')
+    return
+  }
+  if (errors > 0 || (strict && warnings > 0)) {
+    const total = strict ? errors + warnings : errors
+    throw new Error(`@prunellejs/i18n: i18n-check found ${total} ${total === 1 ? 'problem' : 'problems'}`)
+  }
+}
+
 export const KEY_TYPES_FILE = 'prunelle-i18n.d.ts'
 
 /** Writes `prunelle-i18n.d.ts` beside the routes folder, so `t()` refuses a key the default locale does not have. */

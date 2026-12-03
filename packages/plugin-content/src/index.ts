@@ -7,6 +7,7 @@ import type { ContentFeed, RssFeedConfig } from './rss'
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { CONTENT_COLLECTIONS_SERVICE, definePlugin, isInside } from 'prunelle/config'
+import { getAppContext } from 'prunelle/internal/server'
 import { currentApp } from './app'
 import {
   COLLECTION_DIR_FOR_ROOT_KEY,
@@ -19,7 +20,7 @@ import {
   walkCollectionDefFiles,
 } from './collection'
 import { etagMatches, renderRssAsync } from './rss'
-import { CONTENT_PRERENDER_SERVICE, createCollectionsService } from './service'
+import { CONTENT_PRERENDER_SERVICE, createCollectionsService, markBuildFinished } from './service'
 
 export { defineCollection } from './collection'
 export type {
@@ -155,16 +156,26 @@ export function content(options: { feeds?: readonly ContentFeed[] | undefined, c
     async check(ctx) {
       await discoverAppCollections(ctx.root)
       ctx.provide?.(CONTENT_COLLECTIONS_SERVICE, collectionsService)
-      const seen = new Set<string>()
+      const seenErrors = new Set<string>()
+      const seenWarnings = new Set<string>()
       for (const c of activeCollections(ctx.root)) {
         const validate = c[COLLECTION_VALIDATE_KEY]
         if (validate === undefined)
           continue
-        for (const err of await validate(ctx.root)) {
-          if (seen.has(err))
+        const checked = await validate(ctx.root)
+        const errs = Array.isArray(checked) ? checked : checked.errors
+        const warns = Array.isArray(checked) ? [] : checked.warnings
+        for (const err of errs) {
+          if (seenErrors.has(err))
             continue
-          seen.add(err)
+          seenErrors.add(err)
           ctx.error(err)
+        }
+        for (const warn of warns) {
+          if (seenWarnings.has(warn))
+            continue
+          seenWarnings.add(warn)
+          ctx.warn(warn)
         }
       }
     },
@@ -182,6 +193,7 @@ export function content(options: { feeds?: readonly ContentFeed[] | undefined, c
     },
     afterPrerender(ctx) {
       ctx.provide(CONTENT_COLLECTIONS_SERVICE, collectionsService)
+      markBuildFinished(getAppContext())
     },
     server(api) {
       api.provide(CONTENT_COLLECTIONS_SERVICE, collectionsService)

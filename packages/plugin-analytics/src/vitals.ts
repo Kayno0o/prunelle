@@ -36,19 +36,19 @@ const MAX_VITALS_PER_BEACON = VALID_VITAL_NAMES.size
 export function buildWebVitalsScript(endpoint: string = DEFAULT_VITALS_ENDPOINT, sampleRate = 1): string {
   const ep = JSON.stringify(endpoint)
   return `(()=>{if(typeof PerformanceObserver>"t"${sampleRate < 1 ? `||Math.random()>=${sampleRate}` : ''})return;`
-    + `let e=${ep},j="application/json",s={},q=[],t={LCP:[2500,4e3],CLS:[.1,.25],INP:[200,500],FCP:[1800,3e3],TTFB:[800,1800]},l=-1,c=0,w=0,a=0,b=0,m={},`
-    + `p=(k,v)=>{if(s[k]||!(v>=0))return;s[k]=1;`
-    + `let r=t[k];q.push({name:k,value:+v.toFixed(3),rating:v<=r[0]?"good":v<=r[1]?"needs-improvement":"poor",path:location.pathname})},`
-    + `o=(y,f,x)=>{try{new PerformanceObserver(g=>f(g.getEntries())).observe({type:y,buffered:!0,...x})}catch(_){}},`
-    + `h=addEventListener;`
-    + `try{let n=performance.getEntriesByType("navigation")[0]?.responseStart;n>=0&&p("TTFB",n)}catch(_){}`
-    + `o("paint",g=>{for(let i of g)i.name=="first-contentful-paint"&&p("FCP",i.startTime)});`
-    + `o("largest-contentful-paint",g=>{let i=g.at(-1);i&&(l=i.startTime)});`
-    + `o("layout-shift",g=>{for(let i of g){if(i.hadRecentInput)continue;let u=i.startTime;w=w&&u-b<1e3&&u-a<=5e3?w+i.value:(a=u,i.value);b=u;if(w>c)c=w}});`
-    + `o("event",g=>{for(let i of g){let k=i.interactionId;if(k>0&&!(m[k]>=i.duration))m[k]=i.duration}},{durationThreshold:40});`
-    + `let f=()=>{p("LCP",l);p("CLS",c);let v=Object.values(m).sort((x,y)=>y-x);p("INP",v.length?v[v.length/50|0]:-1);if(!q.length)return;`
-    + `let d=JSON.stringify(q);q=[];try{if(navigator.sendBeacon?.(e,new Blob([d],{type:j})))return}catch(_){}`
-    + `fetch(e,{method:"POST",headers:{"content-type":j},body:d,keepalive:!0,credentials:"same-origin"}).catch(()=>{})};`
+    + `let e=${ep},j="application/json",s={},q=[],l=-1,D=0,c=0,w=0,a=0,b=0,u,k,m={},R=performance,h=addEventListener,`
+    + `p=(n,v,g,P)=>{!s[n]&&v>=0&&(s[n]=1,q.push({name:n,value:+v.toFixed(3),rating:v<=g?"good":v<=P?"needs-improvement":"poor",path:location.pathname}))},`
+    + `o=(y,f,x)=>{try{let z=new PerformanceObserver(g=>g.getEntries().map(f));return z.observe({type:y,buffered:!0,...x}),z}catch{}},`
+    + `O=o("largest-contentful-paint",i=>D||(l=i.startTime)),`
+    + `L=()=>{D||(D=1,O?.takeRecords?.()?.map(i=>l=i.startTime),O?.disconnect?.())},`
+    + `f=()=>{L();p("LCP",l,2500,4e3);p("CLS",c,.1,.25);let v=Object.values(m).sort((x,y)=>y-x),n=v.length;n&&(k=R.interactionCount,k=(k>n?k:n)/50|0,p("INP",v[k<n?k:n-1],200,500));`
+    + `if(q.length){let d=JSON.stringify(q);q=[];try{if(navigator.sendBeacon?.(e,new Blob([d],{type:j})))return}catch{}`
+    + `fetch(e,{method:"POST",headers:{"content-type":j},body:d,keepalive:!0}).catch(o)}};`
+    + `p("TTFB",R.getEntriesByType?.("navigation")[0]?.responseStart,800,1800);`
+    + `o("paint",i=>i.name=="first-contentful-paint"&&p("FCP",i.startTime,1800,3e3));`
+    + `["keydown","pointerdown"].map(y=>h(y,L,{once:!0,capture:!0}));`
+    + `o("layout-shift",i=>!i.hadRecentInput&&(u=i.startTime,w=w&&u-b<1e3&&u-a<=5e3?w+i.value:(a=u,i.value),b=u,w>c&&(c=w)));`
+    + `o("event",i=>(k=i.interactionId)>0&&!(m[k]>=i.duration)&&(m[k]=i.duration),{durationThreshold:0});`
     + `h("visibilitychange",()=>document.visibilityState=="hidden"&&f());h("pagehide",f)})();\n`
 }
 

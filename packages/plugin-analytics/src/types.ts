@@ -84,7 +84,7 @@ export interface PlausibleOptions {
   host?: string | undefined
   /** HTTP request timeout in milliseconds (default: `5000`). */
   timeoutMs?: number | undefined
-  /** Whether consent is required before sending to this Plausible instance (default: `true` for third-party `plausible.io`, `false` for self-hosted `host`). */
+  /** Whether consent is required before sending to this Plausible instance (default: `true` for third-party `plausible.io`; for any other `host`, `true` unless `host` is the app's own: the site's host, a subdomain of it, or loopback). */
   requiresConsent?: boolean | undefined
   /** Custom `fetch` implementation (useful for tests or proxying). */
   fetch?: FetchLike | undefined
@@ -160,7 +160,7 @@ export interface AnalyticsOptions {
   exclude?: readonly (string | RegExp)[] | ((ctx: RequestContext) => boolean) | undefined
   /** Names of the event props a custom event may carry (default: none, so props are dropped): a free-text prop is how personal data reaches a provider. Values are strings up to 100 characters, finite numbers or booleans. */
   eventProps?: readonly string[] | undefined
-  /** First-party endpoint a visitor posts to so their views stop being counted, and deletes to resume (default: `'/_pru/analytics/opt-out'`; set `false` to remove it). It sets an essential cookie. */
+  /** First-party endpoint a visitor posts to so their views stop being counted, and deletes (or posts with `_action=opt-in` / `opt=in`) to resume (default: `'/_pru/analytics/opt-out'`; set `false` to remove it). It sets an essential cookie. */
   optOutEndpoint?: string | false | undefined
   /** Allowlist of query parameter names to keep in reported `url` values (default: none — all query strings are stripped to prevent leaking tokens or PII). */
   includeQueryParams?: readonly string[] | undefined

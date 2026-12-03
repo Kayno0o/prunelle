@@ -47,6 +47,11 @@ export function isBotUserAgent(userAgent: string | null | undefined): boolean {
   return BOT_UA_RE.test(userAgent)
 }
 
+/** Returns `true` when the request carries a Global Privacy Control opt-out signal (`Sec-GPC: 1`). */
+export function isGpcEnabled(request: Request): boolean {
+  return request.headers.get('sec-gpc')?.trim() === '1'
+}
+
 /** Returns `true` when request headers indicate a speculative prefetch or prerender rather than a navigation. */
 export function isPrefetchRequest(request: Request): boolean {
   const secPurpose = request.headers.get('sec-purpose')?.toLowerCase() ?? ''

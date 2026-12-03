@@ -880,18 +880,18 @@ describe('#147 hostile Markdown renders in linear time', () => {
     const html = (md: string) => renderMarkdown(md, { highlight: code }).html
     expect(html('````md\n```js\nx\n```\n````\n\n~~~\nb\n~~~ \n')).toBe('<pre data-lang="md">```js\nx\n```</pre>\n<pre data-lang="text">b</pre>\n')
     expect(html('```js\r\nx\r\n```\r\n')).toBe('<pre data-lang="js">x\r</pre>\n')
-    expect(html('~~~~\nlong\n~~~\n')).toBe('<pre><code>long\n~~~\n</code></pre>\n')
+    expect(html('~~~~\nlong\n~~~\n')).toBe('<pre data-lang="text">long\n~~~</pre>\n')
   })
 
   it('unclosed components and tags with no end are scanned once, and pairs after them still match', () => {
-    const [unclosedMs] = timed(() => renderMarkdown('<Note>\n'.repeat(15_000), { components: { Note } }))
+    const [unclosedMs] = timed(() => expect(() => renderMarkdown('<Note>\n'.repeat(15_000), { components: { Note } })).toThrow('unclosed component <Note>'))
     expect(unclosedMs).toBeLessThan(500)
     const [openMs] = timed(() => renderMarkdown('<Note a\n'.repeat(20_000), { components: { Note } }))
     expect(openMs).toBeLessThan(500)
     const [bracesMs] = timed(() => renderMarkdown('<Note {'.repeat(20_000), { components: { Note } }))
     expect(bracesMs).toBeLessThan(500)
-    const html = renderMarkdown('<Note>\n\n<Note>inner <Note>deep</Note></Note>\n\n<Note "\n\n<Note>last</Note>', { components: { Note } }).html
-    expect(html).toBe('<aside></aside>\n<aside><p>inner</p>\n<aside><p>deep</p></aside></aside>\n<p>&lt;Note &quot;</p>\n<aside><p>last</p></aside>\n')
+    const html = renderMarkdown('<Note>inner <Note>deep</Note></Note>\n\n<Note "\n\n<Note>last</Note>', { components: { Note } }).html
+    expect(html).toBe('<aside><p>inner <aside><p>deep</p></aside></p></aside>\n<p>&lt;Note &quot;</p>\n<aside><p>last</p></aside>\n')
   })
 
   it('the sanitizer skips an unclosed script once', () => {

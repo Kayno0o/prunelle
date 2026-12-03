@@ -1,7 +1,7 @@
 // Browser-safe inverted index over page bodies: built once at build time, read by `queryIndex` without ever holding a body.
 
 import type { SearchDocument, SearchIndexDocument, SearchIndexTerms } from './types'
-import { extractTokens, normalizeText, WHITESPACE_RE } from './normalize'
+import { extractTokens, normalizeText, stemToken, WHITESPACE_RE } from './normalize'
 
 /** A term seen more than this many times in one body counts as this many: the body score stops growing at 6 occurrences. */
 const MAX_COUNT = 6
@@ -65,25 +65,66 @@ export function buildTerms(docs: readonly SearchDocument[]): SearchIndexTerms {
   return { terms, postings }
 }
 
-/** How well `term` matches the body of each document: 3 for a token, 2 for a token prefix, 1 inside a token, plus 0.4 per further token hit up to 2; 0 where it does not occur. */
+/** First index in sorted `terms` whose entry is `>= target` (lexicographic UTF-16 order matching `Array.prototype.sort`). */
+function lowerBound(terms: readonly string[], target: string): number {
+  let lo = 0
+  let hi = terms.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (terms[mid]! < target)
+      lo = mid + 1
+    else
+      hi = mid
+  }
+  return lo
+}
+
+function applyPostings(postings: readonly number[], grade: number, best: Uint8Array, hits: Uint32Array): void {
+  let docId = 0
+  for (const packed of postings) {
+    docId += Math.floor(packed / MAX_COUNT)
+    if (grade > best[docId]!)
+      best[docId] = grade
+    if (grade > 1)
+      hits[docId]! += (packed % MAX_COUNT) + 1
+  }
+}
+
+/**
+ * How well `term` matches the body of each document via binary search on the sorted vocabulary:
+ * 3 for an exact token, 2 for a prefix (length >= 3), 1 for a FR/EN stem match (length >= 3),
+ * plus 0.4 per further exact/prefix hit up to 2; 0 where it does not occur.
+ * Terms shorter than 3 characters require an exact token match to avoid noisy substring hits.
+ */
 export function scoreBodies(index: SearchIndexTerms, term: string, docCount: number): Float64Array {
   const best = new Uint8Array(docCount)
   const hits = new Uint32Array(docCount)
   const { terms, postings } = index
-  for (let k = 0; k < terms.length; k++) {
-    const token = terms[k]!
-    if (!token.includes(term))
-      continue
-    const grade = token === term ? 3 : token.startsWith(term) ? 2 : 1
-    let docId = 0
-    for (const packed of postings[k]!) {
-      docId += Math.floor(packed / MAX_COUNT)
-      if (grade > best[docId]!)
-        best[docId] = grade
-      if (grade > 1)
-        hits[docId]! += (packed % MAX_COUNT) + 1
+
+  if (term.length < 3) {
+    const idx = lowerBound(terms, term)
+    if (idx < terms.length && terms[idx] === term)
+      applyPostings(postings[idx]!, 3, best, hits)
+  }
+  else {
+    const stem = stemToken(term)
+    const start = lowerBound(terms, stem)
+    for (let k = start; k < terms.length; k++) {
+      const token = terms[k]!
+      if (!token.startsWith(stem))
+        break
+      const grade = token === term
+        ? 3
+        : token.startsWith(term)
+          ? 2
+          : stem !== term && stemToken(token) === stem
+            ? 1
+            : 0
+      if (grade !== 0)
+        applyPostings(postings[k]!, grade, best, hits)
     }
   }
+
   const scores = new Float64Array(docCount)
   for (let d = 0; d < docCount; d++) {
     if (best[d] !== 0)

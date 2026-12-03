@@ -171,12 +171,95 @@ export function parseEventPayload(
   }
 }
 
-// The body is the page path and query, as `navigator.sendBeacon` sends it: anything that does not resolve to a path of this origin is refused.
+export interface ParsedViewPayload {
+  url: URL
+  hasReferrer: boolean
+  referrer?: string | undefined
+}
+
+// The body is either the page path and query (as `@prunellejs/spa` sends it) or a JSON `{ path, referrer }` beacon from a prerendered page.
 export function parseViewPath(raw: string, origin: string): URL | undefined {
   if (raw.length > MAX_URL_LEN || !raw.startsWith('/') || raw.startsWith('//') || raw.startsWith('/\\') || !URL.canParse(raw, origin))
     return undefined
   const url = new URL(raw, origin)
   return url.origin === origin ? url : undefined
+}
+
+export function parseViewPayload(raw: string, origin: string): ParsedViewPayload | undefined {
+  const trimmed = raw.trim()
+  if (trimmed.startsWith('{')) {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(trimmed) as unknown
+    }
+    catch {
+      return undefined
+    }
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed))
+      return undefined
+    const obj = parsed as Record<string, unknown>
+    if (typeof obj.path !== 'string')
+      return undefined
+    const url = parseViewPath(obj.path.trim(), origin)
+    if (url === undefined)
+      return undefined
+    if ('referrer' in obj && obj.referrer !== undefined) {
+      if (typeof obj.referrer !== 'string' || obj.referrer.length > MAX_URL_LEN)
+        return undefined
+      return { url, hasReferrer: true, referrer: obj.referrer }
+    }
+    return { url, hasReferrer: false }
+  }
+  const url = parseViewPath(trimmed, origin)
+  return url === undefined ? undefined : { url, hasReferrer: false }
+}
+
+function isOptInParam(action: string | null | undefined, opt: string | null | undefined): boolean {
+  return action === 'opt-in' || opt === 'in'
+}
+
+export async function parseOptOutAction(ctx: RequestContext): Promise<'opt-in' | 'opt-out' | BodyFailure> {
+  if (ctx.request.method === 'DELETE')
+    return 'opt-in'
+  if (isOptInParam(ctx.url.searchParams.get('_action'), ctx.url.searchParams.get('opt')))
+    return 'opt-in'
+  const ct = (ctx.request.headers.get('content-type') ?? '').toLowerCase()
+  if (ct.includes('multipart/form-data')) {
+    if (Number(ctx.request.headers.get('content-length')) > MAX_BODY_BYTES)
+      return TOO_LARGE
+    try {
+      const form = await ctx.request.formData()
+      const action = form.get('_action')
+      const opt = form.get('opt')
+      return isOptInParam(typeof action === 'string' ? action : null, typeof opt === 'string' ? opt : null) ? 'opt-in' : 'opt-out'
+    }
+    catch {
+      return 'opt-out'
+    }
+  }
+  const body = await readBodyText(ctx.request)
+  if (typeof body !== 'string')
+    return body
+  const trimmed = body.trim()
+  if (trimmed === '')
+    return 'opt-out'
+  if (ct.includes('application/json')) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const obj = parsed as Record<string, unknown>
+        const action = typeof obj._action === 'string' ? obj._action : null
+        const opt = typeof obj.opt === 'string' ? obj.opt : null
+        return isOptInParam(action, opt) ? 'opt-in' : 'opt-out'
+      }
+    }
+    catch {
+      return 'opt-out'
+    }
+    return 'opt-out'
+  }
+  const params = new URLSearchParams(trimmed)
+  return isOptInParam(params.get('_action'), params.get('opt')) ? 'opt-in' : 'opt-out'
 }
 
 export function etagMatches(header: string | null, etag: string): boolean {

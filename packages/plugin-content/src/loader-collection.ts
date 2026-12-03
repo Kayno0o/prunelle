@@ -4,6 +4,7 @@ import type { AppRuntimeContext, RequestContext } from 'prunelle/internal/server
 import type { StandardSchemaV1 } from 'prunelle/server'
 import type {
   AsyncCollection,
+  CollectionCheckResult,
   ContentEntry,
   InternalCollection,
   LoadedEntryInput,
@@ -23,7 +24,7 @@ import {
   isDraft,
 } from './entry'
 import { currentDiscoverFile, registerLoadedCollection } from './registry'
-import { CONTENT_PRERENDER_SERVICE } from './service'
+import { CONTENT_PRERENDER_SERVICE, isBuildFinished } from './service'
 import {
   COLLECTION_DIR_FOR_ROOT_KEY,
   COLLECTION_META_KEY,
@@ -51,11 +52,44 @@ function getOrCreateLocaleMap<K extends object, T>(
   return map
 }
 
-function formatCheckPrefix(root: string, sourceFile: string | undefined): string {
+function formatCheckPrefix(root: string, sourceFile: string | undefined, severity: 'error' | 'warning' = 'error'): string {
   if (sourceFile === undefined)
     return ''
   const rel = relative(root, sourceFile).replace(/\\/g, '/')
-  return `${rel}:1:1: error: `
+  return `${rel}:1:1: ${severity}: `
+}
+
+const NETWORK_ERROR_CODES = new Set([
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'ECONNABORTED',
+  'EPIPE',
+  'ConnectionRefused',
+  'FailedToOpenSocket',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_SOCKET',
+  'ERR_NETWORK',
+  'ERR_INTERNET_DISCONNECTED',
+])
+
+const NETWORK_ERROR_MSG_RE = /\b(?:ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ECONNRESET|ETIMEDOUT|ECONNABORTED|EPIPE)\b|unable to connect|fetch failed|failed to fetch|network(?: error| request failed)?|socket hang up|getaddrinfo|loader took over \d+ ms|timed out|offline/i
+
+function isNetworkOrOfflineError(err: unknown, depth = 0): boolean {
+  if (depth > 4 || err === null || typeof err !== 'object')
+    return false
+  const record = err as { code?: unknown, name?: unknown, message?: unknown, cause?: unknown }
+  if (typeof record.code === 'string' && NETWORK_ERROR_CODES.has(record.code))
+    return true
+  if (record.name === 'AbortError' || record.name === 'TimeoutError')
+    return true
+  if (typeof record.message === 'string' && NETWORK_ERROR_MSG_RE.test(record.message))
+    return true
+  return record.cause !== undefined && isNetworkOrOfflineError(record.cause, depth + 1)
 }
 
 async function validateLoadedEntriesForCheck(params: {
@@ -67,10 +101,12 @@ async function validateLoadedEntriesForCheck(params: {
   locales: readonly string[] | undefined
   schema: StandardSchemaV1 | undefined
   load: (ctx: { locale?: string | undefined }) => Promise<LoadedEntryInput[]>
-}): Promise<string[]> {
+}): Promise<CollectionCheckResult> {
   const { name, root, sourceFile, localized, defaultLocale, locales, schema, load } = params
-  const prefix = formatCheckPrefix(root, sourceFile)
+  const errPrefix = formatCheckPrefix(root, sourceFile, 'error')
+  const warnPrefix = formatCheckPrefix(root, sourceFile, 'warning')
   const errors: string[] = []
+  const warnings: string[] = []
   const seenEntries = new Set<string>()
 
   const configuredLocales = localized ? (locales ?? currentApp.locales()) : undefined
@@ -88,7 +124,10 @@ async function validateLoadedEntriesForCheck(params: {
     catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       const locNote = run.locale !== undefined ? ` (locale "${run.locale}")` : ''
-      errors.push(`${prefix}@prunellejs/content: collection "${name}"${locNote} loader failed: ${msg}`)
+      if (isNetworkOrOfflineError(err))
+        warnings.push(`${warnPrefix}@prunellejs/content: skipped check for collection "${name}"${locNote} because its loader could not reach the source (${msg})`)
+      else
+        errors.push(`${errPrefix}@prunellejs/content: collection "${name}"${locNote} loader failed: ${msg}`)
       continue
     }
 
@@ -96,7 +135,7 @@ async function validateLoadedEntriesForCheck(params: {
       if (run.filterByLocale && raw.locale !== undefined && raw.locale !== run.locale)
         continue
       if (typeof raw.slug !== 'string' || raw.slug.trim() === '') {
-        errors.push(`${prefix}@prunellejs/content: collection "${name}": entry is missing a non-empty string "slug"`)
+        errors.push(`${errPrefix}@prunellejs/content: collection "${name}": entry is missing a non-empty string "slug"`)
         continue
       }
       const slug = raw.slug.trim().replace(/^\/+|\/+$/g, '')
@@ -113,12 +152,12 @@ async function validateLoadedEntriesForCheck(params: {
         const locSuffix = entryLocale !== undefined ? ` (${entryLocale})` : ''
         for (const issue of checked.issues) {
           const path = formatIssuePath(issue)
-          errors.push(`${prefix}@prunellejs/content: collection "${name}" entry "${slug}"${locSuffix}: ${path ? `${path}: ` : ''}${issue.message}`)
+          errors.push(`${errPrefix}@prunellejs/content: collection "${name}" entry "${slug}"${locSuffix}: ${path ? `${path}: ` : ''}${issue.message}`)
         }
       }
     }
   }
-  return errors
+  return { errors, warnings }
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000
@@ -136,12 +175,10 @@ interface SharedLoad<TData> {
   doneAt?: number
 }
 
-// Runs a collection's loader with a signal, and fails when the signal aborts even if the loader ignores it.
+// Runs a collection's loader with a timeout signal, and fails when it times out even if the loader ignores the signal.
 function createLoadRunner(name: string, timeoutMs: number, load: LoaderCollectionOptions<unknown>['load']) {
-  const running = new Set<AbortController>()
   async function run(ctx: { locale?: string | undefined }): Promise<LoadedEntryInput[]> {
     const controller = new AbortController()
-    running.add(controller)
     const timer = setTimeout(() => controller.abort(new Error(`@prunellejs/content: collection "${name}" loader took over ${timeoutMs} ms: raise timeoutMs, or make the source answer sooner.`)), timeoutMs)
     try {
       return await new Promise<LoadedEntryInput[]>((resolve, reject) => {
@@ -151,14 +188,9 @@ function createLoadRunner(name: string, timeoutMs: number, load: LoaderCollectio
     }
     finally {
       clearTimeout(timer)
-      running.delete(controller)
     }
   }
-  function cancelAll(): void {
-    for (const controller of running)
-      controller.abort(new Error(`@prunellejs/content: collection "${name}" load was cancelled: its cache was cleared.`))
-  }
-  return { run, cancelAll }
+  return { run }
 }
 
 // At runtime, per locale, the load every request shares while it runs and for ttlMs after.
@@ -214,16 +246,17 @@ export function createLoaderCollection<TData = Record<string, unknown>>(
       return { bucket: getOrCreateLocaleMap(buildCache, appCtx), runtime: false }
     }
     if (reqCtx !== undefined) {
-      const buildCtx = lastBuildCtx?.deref()
-      if (
-        buildCtx !== undefined
-        && appCtx !== undefined
-        && appCtx.root === buildCtx.root
-        && appCtx.outDir === buildCtx.outDir
-      )
-        return { bucket: getOrCreateLocaleMap(buildCache, buildCtx), runtime: false }
-      if (appCtx?.inject(CONTENT_PRERENDER_SERVICE) === true)
+      if (appCtx?.inject(CONTENT_PRERENDER_SERVICE) === true) {
+        const buildCtx = lastBuildCtx?.deref()
+        if (
+          buildCtx !== undefined
+          && !isBuildFinished(buildCtx)
+          && appCtx.root === buildCtx.root
+          && appCtx.outDir === buildCtx.outDir
+        )
+          return { bucket: getOrCreateLocaleMap(buildCache, buildCtx), runtime: false }
         return { bucket: getOrCreateLocaleMap(buildCache, appCtx), runtime: false }
+      }
       return { bucket: getOrCreateLocaleMap(requestCache, reqCtx), runtime: true }
     }
     return undefined
@@ -305,7 +338,6 @@ export function createLoaderCollection<TData = Record<string, unknown>>(
       requestCache = new WeakMap()
       lastBuildCtx = undefined
       shared.clear()
-      runner.cancelAll()
     },
     [COLLECTION_VALIDATE_KEY]: (root: string) => validateLoadedEntriesForCheck({
       name,

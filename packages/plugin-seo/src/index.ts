@@ -2,13 +2,15 @@
 // Built strictly on the public PrunellePlugin API (server, build, transformHtml).
 
 import type { Html } from 'prunelle'
-import type { ActiveI18nConfig, BuildPluginContext, DocumentHeadContext, FinalizeBuildContext, PrunellePlugin, ServerPluginAPI, WebManifestIcon, WebManifestInfo } from 'prunelle/config'
+import type { ActiveI18nConfig, BuildPluginContext, DocumentHeadContext, PrunellePlugin, ServerPluginAPI, WebManifestIcon, WebManifestInfo } from 'prunelle/config'
 import type { RequestContext } from 'prunelle/server'
 import { existsSync, readFileSync } from 'node:fs'
-import { basename, extname, join, resolve } from 'node:path'
+import { basename, extname, resolve } from 'node:path'
 import { definePlugin, I18N_CONFIG_SERVICE, WEB_MANIFEST_SERVICE } from 'prunelle/config'
-import { escAttr, escJson, escXml, raw } from 'prunelle/server'
+import { getAppContext } from 'prunelle/internal/server'
+import { escAttr, escJson, raw } from 'prunelle/server'
 import { checkSeo } from './check'
+import { emitRedirectsFile, emitSitemap, isErrorLikePath, localizeRedirectTarget, normalizePathname, stripLocaleFromPath } from './sitemap'
 
 export interface FontEntry {
   family: string
@@ -17,6 +19,8 @@ export interface FontEntry {
   weight?: number | string | undefined
   style?: 'normal' | 'italic' | undefined
   display?: 'swap' | 'optional' | 'fallback' | 'block' | undefined
+  /** Optional CSS `unicode-range` descriptor (e.g. `'U+0000-00FF, U+0131'`). Entries with a `unicodeRange` do not auto-preload unless `preload: true`. */
+  unicodeRange?: string | undefined
   preload?: boolean | undefined
 }
 
@@ -40,26 +44,21 @@ export interface SeoPluginOptions {
   description?: string | Record<string, string> | undefined
   image?: string | undefined
   imageAlt?: string | undefined
-  locale?: string | undefined
+  locale?: string | Record<string, string> | undefined
   jsonLd?: Record<string, unknown>[] | undefined
   sitemap?: boolean | undefined
   sitemapExclude?: string[] | undefined
-  extraUrls?: (() => string[]) | undefined
+  extraUrls?: readonly string[] | (() => readonly string[] | Promise<readonly string[]>) | undefined
   redirects?: Record<string, RedirectTarget> | undefined
   favicon?: string | string[] | undefined
   manifest?: ManifestOptions | undefined
   fonts?: FontEntry[] | undefined
 }
 
-const JS_SCANNER = new Bun.Transpiler({ loader: 'js' })
 const CANONICAL_LINK_RE = /<link rel="canonical" href="[^"]*">/
 // A list page past the first, the one query parameter a canonical link keeps: page 1 is the bare URL.
 const LIST_PAGE_RE = /^(?:[2-9]|[1-9]\d+)$/
 const ABSOLUTE_URL_RE = /^(?:https?:)?\/\//i
-const META_TAG_RE = /<meta\b[^>]*>/gi
-const ROBOTS_NAME_RE = /\bname\s*=\s*(?:"robots"|'robots'|robots(?:\s|>|\/|$))/i
-const CONTENT_ATTR_RE = /\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i
-const NOINDEX_TOKEN_RE = /(?:^|[\s,])noindex(?:$|[\s,])/i
 const HTML_ENTITY_RE = /&(?:amp|lt|gt|quot|apos|#39|#x27|#34|#38|#60|#62);/gi
 const HTML_ENTITY_MAP: Record<string, string> = {
   '&amp;': '&',
@@ -75,38 +74,13 @@ const HTML_ENTITY_MAP: Record<string, string> = {
   '&#62;': '>',
 }
 
+function normalizeSite(site: string | undefined): string | undefined {
+  const clean = site?.replace(/\/$/, '')
+  return clean !== undefined && clean !== '' ? clean : undefined
+}
+
 function decodeBasicHtmlEntities(text: string): string {
   return text.includes('&') ? text.replace(HTML_ENTITY_RE, m => HTML_ENTITY_MAP[m.toLowerCase()] ?? m) : text
-}
-
-function hasNoindexMeta(html: string): boolean {
-  const headEnd = html.toLowerCase().indexOf('</head>')
-  const slice = headEnd === -1 ? html : html.slice(0, headEnd)
-  META_TAG_RE.lastIndex = 0
-  let match = META_TAG_RE.exec(slice)
-  while (match !== null) {
-    const tag = match[0]
-    if (ROBOTS_NAME_RE.test(tag)) {
-      const contentMatch = CONTENT_ATTR_RE.exec(tag)
-      const content = contentMatch?.[1] ?? contentMatch?.[2] ?? contentMatch?.[3]
-      if (content !== undefined && NOINDEX_TOKEN_RE.test(content))
-        return true
-    }
-    match = META_TAG_RE.exec(slice)
-  }
-  return false
-}
-
-function isPrerenderedNoindex(baseDir: string, relHtml: string): boolean {
-  const abs = join(baseDir, relHtml)
-  if (!existsSync(abs))
-    return false
-  try {
-    return hasNoindexMeta(readFileSync(abs, 'utf8'))
-  }
-  catch {
-    return false
-  }
 }
 
 function serializeJsonLd(schema: Record<string, unknown>): string {
@@ -128,64 +102,6 @@ function resolveFileOrPkg(root: string, spec: string): string | undefined {
   }
   catch {
     return undefined
-  }
-}
-
-function normalizePathname(pathname: string): string {
-  const withSlash = pathname.startsWith('/') ? pathname : `/${pathname}`
-  return withSlash.length > 1 ? withSlash.replace(/\/+$/, '') || '/' : withSlash
-}
-
-function stripLocaleFromPath(pathname: string, i18n: ActiveI18nConfig): { locale: string, hasPrefix: boolean, basePath: string } {
-  const normalized = normalizePathname(pathname)
-  const parts = normalized.split('/')
-  const first = parts[1]
-  if (first !== undefined && i18n.locales.includes(first)) {
-    const rest = normalizePathname(`/${parts.slice(2).join('/')}`)
-    return { locale: first, hasPrefix: true, basePath: rest }
-  }
-  return { locale: i18n.defaultLocale, hasPrefix: false, basePath: normalized }
-}
-
-function localizeSitemapPath(basePath: string, locale: string, i18n: ActiveI18nConfig): string {
-  const clean = normalizePathname(basePath)
-  if (locale === i18n.defaultLocale && !i18n.prefixDefault)
-    return clean
-  return clean === '/' ? `/${locale}` : `/${locale}${clean}`
-}
-
-function localizeRedirectTarget(to: string, locale: string, i18n: ActiveI18nConfig): string {
-  if (!to.startsWith('/') || to.startsWith('//'))
-    return to
-  const cut = to.search(/[?#]/)
-  const pathname = cut === -1 ? to : to.slice(0, cut)
-  const suffix = cut === -1 ? '' : to.slice(cut)
-  const stripped = stripLocaleFromPath(pathname, i18n)
-  if (stripped.hasPrefix)
-    return to
-  return `${localizeSitemapPath(stripped.basePath, locale, i18n)}${suffix}`
-}
-
-function isErrorLikePath(pathname: string, i18n: ActiveI18nConfig | undefined): boolean {
-  const base = i18n !== undefined ? stripLocaleFromPath(pathname, i18n).basePath : normalizePathname(pathname)
-  return base === '/404' || base === '/500' || base === '/__pru_404__'
-}
-
-function isApiPath(pathname: string): boolean {
-  const norm = normalizePathname(pathname)
-  return norm === '/api' || norm.startsWith('/api/')
-}
-
-function isApiRouteFile(outDir: string, relFile: string): boolean {
-  const abs = join(outDir, relFile)
-  if (!existsSync(abs))
-    return false
-  try {
-    const { exports } = JS_SCANNER.scan(readFileSync(abs, 'utf8'))
-    return !exports.includes('default') || exports.includes('GET')
-  }
-  catch {
-    return false
   }
 }
 
@@ -310,6 +226,24 @@ function emitManifest(ctx: BuildPluginContext, options: SeoPluginOptions, favico
   ctx.provide(WEB_MANIFEST_SERVICE, info)
 }
 
+export function shouldPreloadFont(font: FontEntry, ext: string): boolean {
+  if (ext !== '.woff2')
+    return false
+  if (font.preload !== undefined)
+    return font.preload
+  return font.unicodeRange === undefined || font.unicodeRange.trim() === ''
+}
+
+function fontFormatForExt(ext: string): string {
+  if (ext === '.woff2')
+    return 'woff2'
+  if (ext === '.woff')
+    return 'woff'
+  if (ext === '.otf')
+    return 'opentype'
+  return 'truetype'
+}
+
 function emitFonts(ctx: BuildPluginContext, fonts: FontEntry[]): void {
   const cssRules: string[] = []
   for (const font of fonts) {
@@ -324,9 +258,11 @@ function emitFonts(ctx: BuildPluginContext, fonts: FontEntry[]): void {
     const weight = font.weight ?? 400
     const style = font.style ?? 'normal'
     const display = font.display ?? 'swap'
-    const format = ext === '.woff2' ? 'woff2' : ext === '.woff' ? 'woff' : 'truetype'
-    cssRules.push(`@font-face{font-family:${JSON.stringify(font.family)};font-style:${style};font-weight:${weight};font-display:${display};src:url(${JSON.stringify(url)}) format(${JSON.stringify(format)});}`)
-    if (font.preload !== false && ext === '.woff2')
+    const format = fontFormatForExt(ext)
+    const range = font.unicodeRange?.trim().replace(/;+$/, '')
+    const unicodeRange = range !== undefined && range !== '' ? `unicode-range:${range};` : ''
+    cssRules.push(`@font-face{font-family:${JSON.stringify(font.family)};font-style:${style};font-weight:${weight};font-display:${display};${unicodeRange}src:url(${JSON.stringify(url)}) format(${JSON.stringify(format)});}`)
+    if (shouldPreloadFont(font, ext))
       ctx.addHead(`<link rel="preload" href="${escAttr(url)}" as="font" type="font/woff2" crossorigin>`)
   }
   if (cssRules.length > 0) {
@@ -335,108 +271,6 @@ function emitFonts(ctx: BuildPluginContext, fonts: FontEntry[]): void {
     const cssUrl = ctx.emitAsset(`fonts-${cssHash}.css`, css)
     ctx.addStyle(cssUrl)
   }
-}
-
-const SAFE_SITEMAP_PATH_RE = /^\/[A-Za-z0-9\-._~/]*$/
-const XML_FORBIDDEN_RE = /[\0-\x08\v\f\x0E-\x1F\uFFFE\uFFFF\uD800-\uDFFF]/gu
-
-function encodeSitemapPath(urlPath: string): string {
-  if (SAFE_SITEMAP_PATH_RE.test(urlPath))
-    return urlPath
-  const cut = urlPath.search(/[?#]/)
-  const rawPath = (cut === -1 ? urlPath : urlPath.slice(0, cut)).replace(XML_FORBIDDEN_RE, '')
-  const suffix = cut === -1 ? '' : urlPath.slice(cut)
-  const encoded = rawPath.split('/').map(encodeURIComponent).join('/')
-  return `${encoded}${suffix}`
-}
-
-function emitSitemap(
-  ctx: FinalizeBuildContext,
-  site: string,
-  options: SeoPluginOptions,
-  i18nCfg: ActiveI18nConfig | undefined,
-): void {
-  const excluded = new Set(options.sitemapExclude ?? [])
-  const prerenderBaseDir = ctx.prerenderDir ?? ctx.outDir
-  const urls = new Set<string>()
-  for (const r of ctx.routes) {
-    if (isApiPath(r.path) || isErrorLikePath(r.path, i18nCfg) || isApiRouteFile(ctx.outDir, r.file))
-      continue
-    if (r.prerendered) {
-      for (const [u, relHtml] of Object.entries(r.prerendered)) {
-        if (!excluded.has(u) && !isApiPath(u) && !isErrorLikePath(u, i18nCfg) && !isPrerenderedNoindex(prerenderBaseDir, relHtml))
-          urls.add(u)
-      }
-    }
-    else if (!r.path.includes(':') && !r.path.includes('*')) {
-      if (i18nCfg !== undefined && i18nCfg.locales.length > 0) {
-        for (const loc of i18nCfg.locales) {
-          const localized = localizeSitemapPath(r.path, loc, i18nCfg)
-          if (!excluded.has(localized) && !excluded.has(r.path))
-            urls.add(localized)
-        }
-      }
-      else if (!excluded.has(r.path)) {
-        urls.add(r.path)
-      }
-    }
-  }
-  if (options.extraUrls !== undefined) {
-    for (const u of options.extraUrls()) {
-      if (!excluded.has(u) && !isErrorLikePath(u, i18nCfg))
-        urls.add(u)
-    }
-  }
-  const sortedUrls = [...urls].sort()
-  if (i18nCfg !== undefined && i18nCfg.locales.length > 0) {
-    const localeOrder = new Map(i18nCfg.locales.map((l, idx) => [l, idx]))
-    const byBase = new Map<string, Array<{ locale: string, path: string }>>()
-    for (const u of sortedUrls) {
-      const { locale, basePath } = stripLocaleFromPath(u, i18nCfg)
-      let group = byBase.get(basePath)
-      if (group === undefined) {
-        group = []
-        byBase.set(basePath, group)
-      }
-      if (!group.some(item => item.locale === locale))
-        group.push({ locale, path: u })
-    }
-    for (const group of byBase.values())
-      group.sort((a, b) => (localeOrder.get(a.locale) ?? 999) - (localeOrder.get(b.locale) ?? 999))
-
-    const entries = sortedUrls.map((u) => {
-      const { basePath } = stripLocaleFromPath(u, i18nCfg)
-      const group = byBase.get(basePath) ?? []
-      const alts = group
-        .map(a => `<xhtml:link rel="alternate" hreflang="${escXml(a.locale)}" href="${escXml(`${site}${encodeSitemapPath(a.path)}`)}"/>`)
-        .join('')
-      return `  <url><loc>${escXml(`${site}${encodeSitemapPath(u)}`)}</loc>${alts}</url>`
-    })
-    writeSitemaps(ctx, site, entries, ' xmlns:xhtml="http://www.w3.org/1999/xhtml"')
-  }
-  else {
-    writeSitemaps(ctx, site, sortedUrls.map(u => `  <url><loc>${escXml(`${site}${encodeSitemapPath(u)}`)}</loc></url>`), '')
-  }
-}
-
-// The most URLs one sitemap file may hold (sitemaps.org).
-const SITEMAP_MAX_URLS = 50_000
-
-// One `sitemap.xml`, or past SITEMAP_MAX_URLS, numbered files under a `sitemap.xml` index so robots.txt keeps its link.
-function writeSitemaps(ctx: FinalizeBuildContext, site: string, entries: readonly string[], namespaces: string): void {
-  const urlset = (part: readonly string[]): string =>
-    `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"${namespaces}>\n${part.join('\n')}\n</urlset>\n`
-  if (entries.length <= SITEMAP_MAX_URLS) {
-    ctx.emitPublic('sitemap.xml', urlset(entries))
-    return
-  }
-  const index: string[] = []
-  for (let start = 0; start < entries.length; start += SITEMAP_MAX_URLS) {
-    const file = `sitemap-${index.length + 1}.xml`
-    ctx.emitPublic(file, urlset(entries.slice(start, start + SITEMAP_MAX_URLS)))
-    index.push(`  <sitemap><loc>${escXml(`${site}/${file}`)}</loc></sitemap>`)
-  }
-  ctx.emitPublic('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${index.join('\n')}\n</sitemapindex>\n`)
 }
 
 function registerRedirects(
@@ -456,26 +290,17 @@ function registerRedirects(
       }, { scope: source })
       continue
     }
-    api.route('GET', from, (ctx) => {
+    const handler = (ctx: RequestContext): Response => {
       if (i18nCfg === undefined)
         return ctx.redirect(to, status, { external: true })
       const locale = 'locale' in ctx.locals && typeof ctx.locals.locale === 'string'
         ? ctx.locals.locale
         : i18nCfg.defaultLocale
       return ctx.redirect(localizeRedirectTarget(to, locale, i18nCfg), status, { external: true })
-    })
+    }
+    api.route('GET', from, handler)
+    api.route('HEAD', from, handler)
   }
-}
-
-// A static export has no server to run the redirect routes, so `prunelle build --static` reads them from `_redirects` (Netlify and Cloudflare Pages read it too) and states them in its Caddy and nginx snippets. A source holding a pattern is left out, and one under i18n answers with the default locale.
-function emitRedirectsFile(ctx: FinalizeBuildContext, redirects: Record<string, RedirectTarget>, i18nCfg: ActiveI18nConfig | undefined): void {
-  const lines = Object.entries(redirects).map(([from, target]) => {
-    const to = typeof target === 'string' ? target : target.to
-    const status = typeof target === 'string' ? 301 : (target.status ?? 301)
-    return `${from} ${i18nCfg === undefined ? to : localizeRedirectTarget(to, i18nCfg.defaultLocale, i18nCfg)} ${status}`
-  })
-  if (lines.length > 0)
-    ctx.emitPublic('_redirects', `${lines.join('\n')}\n`)
 }
 
 function resolveFallbackDescription(
@@ -492,12 +317,50 @@ function resolveFallbackDescription(
   return (loc && description[loc]) ?? (fallbackLoc && description[fallbackLoc]) ?? Object.values(description)[0]
 }
 
+function toOgLocale(tag: string): string {
+  try {
+    const loc = new Intl.Locale(tag.replaceAll('_', '-'))
+    const max = loc.region !== undefined ? loc : loc.maximize()
+    return max.region !== undefined ? `${max.language}_${max.region}` : max.language
+  }
+  catch {
+    return tag.replaceAll('-', '_')
+  }
+}
+
+function matchesLanguageWithoutRegion(tag: string, configured: string): boolean {
+  if (tag.includes('-') || tag.includes('_'))
+    return false
+  const cfgLang = configured.split(/[-_]/, 1)[0]
+  return cfgLang !== undefined && cfgLang.toLowerCase() === tag.toLowerCase()
+}
+
+function resolveOgLocale(
+  localeOpt: SeoPluginOptions['locale'],
+  reqLocale: string | undefined,
+  i18nCfg: ActiveI18nConfig | undefined,
+): string | undefined {
+  if (typeof localeOpt === 'object') {
+    if (reqLocale !== undefined)
+      return localeOpt[reqLocale] ?? toOgLocale(reqLocale)
+    if (i18nCfg !== undefined)
+      return localeOpt[i18nCfg.defaultLocale] ?? toOgLocale(i18nCfg.defaultLocale)
+    return Object.values(localeOpt)[0]
+  }
+  if (typeof localeOpt === 'string') {
+    if (reqLocale === undefined || matchesLanguageWithoutRegion(reqLocale, localeOpt))
+      return localeOpt
+    return toOgLocale(reqLocale)
+  }
+  return reqLocale !== undefined ? toOgLocale(reqLocale) : undefined
+}
+
 function applySeoHead(
   head: DocumentHeadContext,
   ctx: RequestContext,
   options: SeoPluginOptions,
-  activeSite: string | undefined,
-  activeI18n: ActiveI18nConfig | undefined,
+  site: string | undefined,
+  i18nCfg: ActiveI18nConfig | undefined,
   errorRequests: WeakSet<Request>,
   seoCanonicalRequests: WeakSet<Request>,
 ): void {
@@ -515,7 +378,27 @@ function applySeoHead(
     }
   }
 
-  const fallbackDesc = resolveFallbackDescription(options.description, ctx, activeI18n)
+  const reqLocale = 'locale' in ctx.locals && typeof ctx.locals.locale === 'string' ? ctx.locals.locale : undefined
+  const ogLocale = resolveOgLocale(options.locale, reqLocale, i18nCfg)
+  if (ogLocale !== undefined && !head.headHtml.includes('property="og:locale"'))
+    head.add(`<meta property="og:locale" content="${escAttr(ogLocale)}">`)
+  if (i18nCfg !== undefined && i18nCfg.locales.length > 1 && !head.headHtml.includes('property="og:locale:alternate"')) {
+    const currentLoc = reqLocale ?? i18nCfg.defaultLocale
+    const emitted = new Set<string>()
+    if (ogLocale !== undefined)
+      emitted.add(ogLocale)
+    for (const loc of i18nCfg.locales) {
+      if (loc === currentLoc)
+        continue
+      const altOg = resolveOgLocale(options.locale, loc, i18nCfg)
+      if (altOg !== undefined && !emitted.has(altOg)) {
+        emitted.add(altOg)
+        head.add(`<meta property="og:locale:alternate" content="${escAttr(altOg)}">`)
+      }
+    }
+  }
+
+  const fallbackDesc = resolveFallbackDescription(options.description, ctx, i18nCfg)
   if (fallbackDesc && !head.headHtml.includes('name="description"')) {
     const content = escAttr(fallbackDesc)
     head.add(`<meta name="description" content="${content}">`)
@@ -524,9 +407,9 @@ function applySeoHead(
   }
 
   if (options.image && !head.headHtml.includes('property="og:image"')) {
-    const imgUrl = ABSOLUTE_URL_RE.test(options.image) || !activeSite
+    const imgUrl = ABSOLUTE_URL_RE.test(options.image) || !site
       ? options.image
-      : `${activeSite}${options.image.startsWith('/') ? '' : '/'}${options.image}`
+      : `${site}${options.image.startsWith('/') ? '' : '/'}${options.image}`
     head.add(`<meta property="og:image" content="${escAttr(imgUrl)}">`)
     if (!head.headHtml.includes('name="twitter:card"'))
       head.add('<meta name="twitter:card" content="summary_large_image">')
@@ -534,23 +417,19 @@ function applySeoHead(
       head.add(`<meta property="og:image:alt" content="${escAttr(options.imageAlt)}">`)
   }
 
-  if (activeSite && !head.headHtml.includes('rel="canonical"') && !errorRequests.has(ctx.request) && !isErrorLikePath(ctx.url.pathname, activeI18n)) {
+  if (site && !head.headHtml.includes('rel="canonical"') && !errorRequests.has(ctx.request) && !isErrorLikePath(ctx.url.pathname, i18nCfg)) {
     const page = ctx.url.searchParams.get('page')
     const pageQuery = page !== null && LIST_PAGE_RE.test(page) ? `?page=${page}` : ''
-    const canonical = escAttr(`${activeSite}${normalizePathname(ctx.url.pathname)}${pageQuery}`)
+    const canonical = escAttr(`${site}${normalizePathname(ctx.url.pathname)}${pageQuery}`)
     head.add(`<link rel="canonical" href="${canonical}">`)
     seoCanonicalRequests.add(ctx.request)
   }
 }
 
 export function seo(options: SeoPluginOptions = {}): PrunellePlugin {
-  let activeSite = options.site?.replace(/\/$/, '')
-  let activeI18n: ActiveI18nConfig | undefined
+  const configuredSite = normalizeSite(options.site)
   const errorRequests = new WeakSet<Request>()
   const seoCanonicalRequests = new WeakSet<Request>()
-
-  const resolveSite = (ctxSite?: string): string | undefined =>
-    options.site?.replace(/\/$/, '') ?? ctxSite?.replace(/\/$/, '') ?? activeSite
 
   return definePlugin({
     name: '@prunellejs/seo',
@@ -558,13 +437,13 @@ export function seo(options: SeoPluginOptions = {}): PrunellePlugin {
     readsLocals: ['locale'],
 
     requires(ctx) {
-      return resolveSite(ctx.site) === undefined
+      return (configuredSite ?? normalizeSite(ctx.site)) === undefined
         ? ['no `site`, so pages go out with no canonical link, no absolute `og:image` and no sitemap: set `site` in `prunelle.config.ts` (or pass it to `seo()`).']
         : []
     },
 
     check(ctx) {
-      checkSeo(ctx, options, activeSite)
+      checkSeo(ctx, options, configuredSite ?? normalizeSite(ctx.site))
       const manifestInfo = buildManifestInfo(options, options.manifest?.icons ? [] : deriveFaviconIconsForCheck(ctx.root, options.favicon))
       if (manifestInfo !== undefined)
         ctx.provide?.(WEB_MANIFEST_SERVICE, manifestInfo)
@@ -575,10 +454,9 @@ export function seo(options: SeoPluginOptions = {}): PrunellePlugin {
     },
 
     server(api) {
-      activeSite = resolveSite(api.site)
-      activeI18n = api.inject<ActiveI18nConfig>(I18N_CONFIG_SERVICE)
+      const i18nCfg = api.inject<ActiveI18nConfig>(I18N_CONFIG_SERVICE)
       if (options.redirects !== undefined)
-        registerRedirects(api, options.redirects, activeI18n)
+        registerRedirects(api, options.redirects, i18nCfg)
 
       // Strip auto-injected canonical tag on 4xx/5xx fallback pages (e.g. _404.tsx / load() -> notFound()).
       api.use(async (ctx, next) => {
@@ -597,13 +475,8 @@ export function seo(options: SeoPluginOptions = {}): PrunellePlugin {
     },
 
     build(ctx) {
-      activeSite = resolveSite(ctx.site)
-      activeI18n = ctx.inject<ActiveI18nConfig>(I18N_CONFIG_SERVICE)
-
       if (options.name)
         ctx.addHead(`<meta property="og:site_name" content="${escAttr(options.name)}">`)
-      if (options.locale)
-        ctx.addHead(`<meta property="og:locale" content="${escAttr(options.locale)}">`)
       if (options.jsonLd) {
         for (const schema of options.jsonLd)
           ctx.addHead(serializeJsonLd(schema))
@@ -615,16 +488,19 @@ export function seo(options: SeoPluginOptions = {}): PrunellePlugin {
     },
 
     afterPrerender(ctx) {
-      const site = resolveSite(ctx.site)
-      const i18nCfg = ctx.inject<ActiveI18nConfig>(I18N_CONFIG_SERVICE) ?? activeI18n
-      if (site && options.sitemap !== false)
-        emitSitemap(ctx, site, options, i18nCfg)
+      const site = configuredSite ?? normalizeSite(ctx.site)
+      const i18nCfg = ctx.inject<ActiveI18nConfig>(I18N_CONFIG_SERVICE)
       if (ctx.isStatic && options.redirects !== undefined)
         emitRedirectsFile(ctx, options.redirects, i18nCfg)
+      if (site && options.sitemap !== false)
+        return emitSitemap(ctx, site, options, i18nCfg)
     },
 
     head(head, ctx) {
-      applySeoHead(head, ctx, options, activeSite, activeI18n, errorRequests, seoCanonicalRequests)
+      const appCtx = getAppContext()
+      const site = configuredSite ?? normalizeSite(appCtx?.site)
+      const i18nCfg = appCtx?.inject<ActiveI18nConfig>(I18N_CONFIG_SERVICE)
+      applySeoHead(head, ctx, options, site, i18nCfg, errorRequests, seoCanonicalRequests)
     },
   })
 }

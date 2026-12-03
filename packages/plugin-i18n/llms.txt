@@ -18,7 +18,7 @@
 
 ## Mounted Routes, Rewriting & `ctx.locals`
 
-- Request rewrite: strips `/<locale>` prefix (e.g. `/fr/about` → `/about`) before routing and populates `ctx.locals`:
+- Request rewrite: strips `/<locale>` prefix (e.g. `/fr/about` → `/about`) before routing and populates `ctx.locals`. On server action requests (`/_pru/action/<id>`), resolves the active locale from a prefixed URL (`/fr/_pru/action/<id>`), an `x-pru-locale` header, an explicit `_pru_locale` form field, a trusted `Referer`, or the `pru-locale` cookie when `Referer` is stripped:
   - `ctx.locals.locale`: active locale string
   - `ctx.locals.t(key, vars?)`: translate for the active locale; `{name}` placeholders take `vars.name` (numbers in the locale's format), `vars.count` picks a plural form. `key` is typed from the default locale's messages once `prunelle dev`, `build` or `check` has written `src/prunelle-i18n.d.ts` (gitignored by the templates).
   - `ctx.locals.localize(path, targetLocale?)`: build localized path
@@ -27,11 +27,11 @@
 - One URL per page: with `prefixDefault: false`, `/en/about` (the default locale prefixed) answers 301 to `/about`; with `true`, an unprefixed page answers 302 to `/en/about`. Both keep the query, apply to GET and HEAD, and only to pages: plugin and API routes and 404s answer as they are.
 - Mounted route: `GET /_i18n/locales` → `{ locales, defaultLocale, current }`.
 - HTML & build integration:
-  - The link rewrite reads attributes: only `href` (single or double quotes) on an `<a>` is changed, never `data-href`, and a `>` inside another attribute value does not hide it.
-  - Sets `<html lang={locale}>`, `dir="rtl"` for a right-to-left locale (ar, he, fa, ur, ps, yi, ckb, dv, sd, ug and others, or an `-Arab`/`-Hebr` script) and `hreflang` links in `head()`.
-  - Prefixes internal `<a href="/...">` and `<form action="/...">` for non-default locales, never inside `<script>`, `<style>`, comments, `<pre>`, `<code>` or `<textarea>` (`data-no-localize` opts a link out, e.g. language switchers; skips `/_pru/`, `/_i18n/`, already-prefixed paths).
-  - Expands `prerenderPaths` across all configured locales and shares `I18N_CONFIG_SERVICE` with `@prunellejs/seo` for multilingual `sitemap.xml`.
-- Checks & CLI: `prunelle check` fails on translation keys missing vs `defaultLocale` and on a plural form no language has (`plural:`), and warns on a form the locale uses that a message lacks (French has `one`, `many`, `other`) and on plain text where the default locale varies by count; `prunelle i18n-check` prints them all.
+  - The link rewrite reads attributes: `href` on `<a>`, `action` on `<form>`, and `formaction` on `<button>`/`<input>` (double-quoted, single-quoted, or unquoted) are localized; `data-href`/`data-formaction` and a `>` inside another attribute value are handled cleanly.
+  - Sets `<html lang={locale}>`, `dir="rtl"` for a right-to-left locale (ar, he, fa, ur, ps, yi, ckb, dv, sd, ug and others, or an `-Arab`/`-Hebr` script) and `hreflang` links in `head()`. A single-language route exporting `export const lang = '...'` keeps its own `lang` (and `dir="rtl"` if RTL) without multi-locale `hreflang` alternates, duplicate prerendered locale paths, or `prefixDefault` redirects.
+  - Prefixes internal `<a href="/...">`, `<form action="/...">`, `<button formaction="/...">`, and `<input formaction="/...">` for non-default locales, never inside `<script>`, `<style>`, comments, `<pre>`, `<code>` or `<textarea>` (`data-no-localize` opts an element out, e.g. language switchers; skips `/_pru/`, `/_i18n/`, already-prefixed paths).
+  - Expands `prerenderPaths` across all configured locales (except routes with `export const lang`) and shares `I18N_CONFIG_SERVICE` with `@prunellejs/seo` for multilingual `sitemap.xml`.
+- Checks & CLI: `prunelle check` fails on translation keys missing vs `defaultLocale` and on a plural form no language has (`plural:`), and warns on orphan keys in non-default locales, on a form the locale uses that a message lacks (French has `one`, `many`, `other`), and on plain text where the default locale varies by count; `prunelle i18n-check` prints them all and exits non-zero on missing keys or invalid plural forms (and on warnings with `--strict`).
 
 ## Helpers
 

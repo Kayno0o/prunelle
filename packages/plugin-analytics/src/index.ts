@@ -23,8 +23,9 @@ import {
 import {
   etagMatches,
   parseEventPayload,
+  parseOptOutAction,
   parseSameOriginCandidate,
-  parseViewPath,
+  parseViewPayload,
   readBodyText,
   readJsonBody,
   resolveBaseOrigin,
@@ -36,6 +37,7 @@ import {
   formatUtcDate,
   isBotUserAgent,
   isDefaultSensitivePath,
+  isGpcEnabled,
   isHtmlSuccessResponse,
   isPathExcluded,
   isPrefetchRequest,
@@ -45,7 +47,7 @@ import {
 import { buildWebVitalsScript, DEFAULT_VITALS_ENDPOINT, parseWebVitalPayloads } from './vitals'
 
 export { custom, matomo, plausible, umami } from './providers'
-export { coarseUserAgent, computeVisitorId, formatUtcDate, isBotUserAgent, isPrefetchRequest } from './visitor'
+export { coarseUserAgent, computeVisitorId, formatUtcDate, isBotUserAgent, isGpcEnabled, isPrefetchRequest } from './visitor'
 export { buildWebVitalsScript, DEFAULT_VITALS_ENDPOINT, rateWebVital } from './vitals'
 export type {
   AnalyticsEvent,
@@ -186,14 +188,25 @@ function createPageviewMiddleware(
   }
 }
 
-function isOptedOut(ctx: RequestContext): boolean {
-  return ctx.cookies.get(OPT_OUT_COOKIE) !== undefined
+function optOutReason(ctx: RequestContext): string | undefined {
+  if (ctx.cookies.get(OPT_OUT_COOKIE) !== undefined)
+    return 'visitor opted out'
+  if (isGpcEnabled(ctx.request))
+    return 'Sec-GPC enabled'
+  return undefined
 }
 
-// POST stops counting this visitor, DELETE resumes it; a form post (no JS) is sent back to the page it came from.
-function createOptOutHandler(site: string | undefined): (ctx: RequestContext) => Response {
-  return (ctx) => {
-    if (ctx.request.method === 'DELETE')
+function isOptedOut(ctx: RequestContext): boolean {
+  return optOutReason(ctx) !== undefined
+}
+
+// POST stops counting this visitor; DELETE or POST with `_action=opt-in` / `opt=in` resumes it; a form post (no JS) is sent back to the page it came from.
+function createOptOutHandler(site: string | undefined): (ctx: RequestContext) => Promise<Response> {
+  return async (ctx) => {
+    const action = await parseOptOutAction(ctx)
+    if (typeof action !== 'string')
+      return ctx.deny(action.status, action.status === 413 ? 'Request body too large' : 'Invalid opt-out body')
+    if (action === 'opt-in')
       ctx.cookies.delete(OPT_OUT_COOKIE, { path: '/' })
     else
       ctx.cookies.set(OPT_OUT_COOKIE, '1', { path: '/', maxAge: OPT_OUT_MAX_AGE_S, httpOnly: true, sameSite: 'lax', category: 'essential' })
@@ -213,11 +226,19 @@ function isCountable(cfg: RuntimeConfig, ctx: RequestContext): boolean {
 }
 
 // `ctx.url` is the page counted: the request's own URL for the middleware, the path in the body for the view beacon.
-function countPageview(cfg: RuntimeConfig, site: string | undefined, dispatch: DispatchFn, ctx: RequestContext, status: number): void {
+function countPageview(
+  cfg: RuntimeConfig,
+  site: string | undefined,
+  dispatch: DispatchFn,
+  ctx: RequestContext,
+  status: number,
+  explicitReferrer?: { value: string | undefined },
+): void {
   const userAgent = ctx.request.headers.get('user-agent') ?? undefined
   const timestamp = cfg.now()
   const loc = resolveCanonicalLocation(ctx.url, site, cfg.overrideHostname, cfg.includeQueryParams)
-  const referrer = sanitizeReferrer(ctx.request.headers.get('referer'))
+  const rawReferrer = explicitReferrer !== undefined ? explicitReferrer.value : ctx.request.headers.get('referer')
+  const referrer = sanitizeReferrer(rawReferrer)
   const language = extractPrimaryLanguage(ctx.request)
   const pageview: AnalyticsPageview = {
     ...loc,
@@ -242,12 +263,12 @@ function createViewHandler(
     const body = await readBodyText(ctx.request)
     if (typeof body !== 'string')
       return ctx.deny(body.status, body.status === 413 ? 'Request body too large' : 'Invalid view body')
-    const page = parseViewPath(body.trim(), ctx.url.origin)
-    if (page === undefined)
+    const parsed = parseViewPayload(body, ctx.url.origin)
+    if (parsed === undefined)
       return ctx.deny(400, 'Invalid analytics view: the body is the page path')
-    const view = Object.create(ctx, { url: { value: page } }) as RequestContext
-    if (!isInternalPath(page.pathname) && isCountable(cfg, view))
-      countPageview(cfg, site, dispatch, view, 200)
+    const view = Object.create(ctx, { url: { value: parsed.url } }) as RequestContext
+    if (!isInternalPath(parsed.url.pathname) && isCountable(cfg, view))
+      countPageview(cfg, site, dispatch, view, 200, parsed.hasReferrer ? { value: parsed.referrer } : undefined)
     return new Response(null, { status: 204 })
   }
 }
@@ -263,8 +284,9 @@ function createEventHandler(
       logDrop(dev, 'event', 'bot user agent')
       return new Response(null, { status: 204 })
     }
-    if (isOptedOut(ctx)) {
-      logDrop(dev, 'event', 'visitor opted out')
+    const optedOut = optOutReason(ctx)
+    if (optedOut !== undefined) {
+      logDrop(dev, 'event', optedOut)
       return new Response(null, { status: 204 })
     }
     const parsedBody = await readJsonBody(ctx.request)
@@ -296,11 +318,8 @@ function createEventHandler(
       timestamp,
     }
     const sendEvent = cfg.provider.sendEvent
-    if (sendEvent !== undefined) {
-      const pending = dispatch(() => sendEvent(event), 'event')
-      if (pending !== undefined)
-        await pending
-    }
+    if (sendEvent !== undefined)
+      dispatch(() => sendEvent(event), 'event')
     return new Response(null, { status: 202 })
   }
 }
@@ -316,8 +335,9 @@ function createVitalsHandler(
       logDrop(dev, 'vital', 'bot user agent')
       return new Response(null, { status: 204 })
     }
-    if (isOptedOut(ctx)) {
-      logDrop(dev, 'vital', 'visitor opted out')
+    const optedOut = optOutReason(ctx)
+    if (optedOut !== undefined) {
+      logDrop(dev, 'vital', optedOut)
       return new Response(null, { status: 204 })
     }
     const parsedBody = await readJsonBody(ctx.request)
@@ -336,30 +356,22 @@ function createVitalsHandler(
     }
 
     const sendVital = cfg.provider.sendVital
+    const onVital = vitals.onVital
     for (const vital of received) {
-      if (vitals.onVital !== undefined) {
-        try {
-          await vitals.onVital(vital, ctx)
-        }
-        catch (err) {
-          reportError(cfg.onError, err, 'vital', dev)
-        }
-      }
-      if (sendVital !== undefined) {
-        const pending = dispatch(() => sendVital(vital, ctx), 'vital')
-        if (pending !== undefined)
-          await pending
-      }
+      if (onVital !== undefined)
+        dispatch(() => onVital(vital, ctx), 'vital')
+      if (sendVital !== undefined)
+        dispatch(() => sendVital(vital, ctx), 'vital')
     }
     return new Response(null, { status: 202 })
   }
 }
 
-// Under consent, the page loads the collector from here: a visitor who granted the category gets it and anyone else an empty script, so the HTML stays the same for every visitor and a prerendered or cached page stays safe.
+// Under consent, prerendered/cached pages load the collector from here: a visitor who granted the category gets it and anyone else an empty script, so cached HTML stays shared and safe.
 function createVitalsScriptHandler(script: string, category: string): (ctx: RequestContext) => Response {
   const version = hashScript(script)
   return (ctx) => {
-    const granted = ctx.consent.has(category)
+    const granted = ctx.consent.has(category) && !isOptedOut(ctx)
     const etag = `"${granted ? version : 'off'}"`
     const headers = { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'private, no-cache', 'etag': etag }
     if (etagMatches(ctx.request.headers.get('if-none-match'), etag))
@@ -425,18 +437,18 @@ export function analytics(options: AnalyticsOptions): PrunellePlugin {
     cookies: cfg.optOutEndpoint === false ? [] : [{ name: OPT_OUT_COOKIE, purpose: { en: 'Remembers that you asked not to be counted in the audience measurement.', fr: 'Retient que vous avez demandé à ne pas être compté dans la mesure d\'audience.' }, category: 'essential', maxAge: OPT_OUT_MAX_AGE_S }],
 
     requires(ctx) {
-      cfg.consentCategory = resolveConsentCategory(options, ctx.site)
-      const category = cfg.consentCategory
+      const category = resolveConsentCategory(options, ctx.site)
       if (category === undefined || ctx.consentCategories.includes(category))
         return []
       return [`counting waits for consent to "${category}", which consent.categories in prunelle.config.ts does not declare, so no visitor can grant it and nothing is counted: declare it, such as consent: { categories: { ${category}: 'Audience measurement' } }`]
     },
 
     check(ctx) {
-      if (cfg.sendIp && cfg.consentCategory === undefined)
+      const consentCategory = resolveConsentCategory(options, ctx.site)
+      if (cfg.sendIp && consentCategory === undefined)
         ctx.warn("@prunellejs/analytics: sendIp: true forwards each visitor's IP address to the provider without their consent: drop sendIp, or remove requiresConsent: false and consentCategory: false so counting waits for consent.")
       const host = options.provider.host
-      if (cfg.consentCategory === undefined && host !== undefined && !isOwnHost(host, ctx.site))
+      if (consentCategory === undefined && host !== undefined && !isOwnHost(host, ctx.site))
         ctx.warn(`@prunellejs/analytics: views are counted without consent and sent to ${host}, which is not provably the site's own host (site: ${ctx.site ?? 'not set'}): the CNIL audience-measurement exemption covers a tool the publisher runs alone, so serve the collector from the site's host or a subdomain of it, set site in prunelle.config.ts, or drop requiresConsent: false so counting waits for consent.`)
     },
 
@@ -445,12 +457,26 @@ export function analytics(options: AnalyticsOptions): PrunellePlugin {
       if (webVitals === undefined)
         return
       if (cfg.consentCategory !== undefined) {
-        ctx.addHead(`<script defer src="${escAttr(`${webVitals.endpoint}.js`)}"></script>`)
+        const tag = `<script defer src="${escAttr(`${webVitals.endpoint}.js`)}"></script>`
+        for (const route of ctx.routes) {
+          if (ctx.isStatic || route.prerender === true || route.cache !== undefined)
+            ctx.addRouteHead(route.path, tag)
+        }
         return
       }
       const script = buildWebVitalsScript(webVitals.endpoint, webVitals.sampleRate)
       const assetUrl = ctx.emitAsset(`analytics-vitals-${hashScript(script)}.js`, script)
       ctx.addHead(`<script defer src="${escAttr(assetUrl)}"></script>`)
+    },
+
+    head(docHead, ctx) {
+      if (webVitals === undefined || cfg.consentCategory === undefined)
+        return
+      if (!ctx.consent.has(cfg.consentCategory) || isOptedOut(ctx))
+        return
+      const tag = `<script defer src="${escAttr(`${webVitals.endpoint}.js`)}"></script>`
+      if (!docHead.headHtml.includes(tag))
+        docHead.add(tag)
     },
 
     server(api) {

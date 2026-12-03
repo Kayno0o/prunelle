@@ -5,6 +5,7 @@ import type {
   ContentCollectionEntrySummary,
   ContentCollectionsService,
 } from 'prunelle/config'
+import type { AppRuntimeContext } from 'prunelle/internal/server'
 import type { ContentEntry, InternalCollection } from './types'
 import { basename } from 'node:path'
 import { serviceKey } from 'prunelle/config'
@@ -13,6 +14,18 @@ import { COLLECTION_DIR_FOR_ROOT_KEY, COLLECTION_META_KEY } from './types'
 
 /** Internal build-time marker provided on the prerender server's AppRuntimeContext so loaded collections cache across prerendered pages. */
 export const CONTENT_PRERENDER_SERVICE = serviceKey<boolean>('prunelle.content.prerender')
+
+const finishedBuildContexts = new WeakSet<AppRuntimeContext>()
+
+/** Marks a build's AppRuntimeContext finished once prerendering ends so later builds never reuse its cache. */
+export function markBuildFinished(ctx: AppRuntimeContext | undefined): void {
+  if (ctx !== undefined)
+    finishedBuildContexts.add(ctx)
+}
+
+export function isBuildFinished(ctx: AppRuntimeContext): boolean {
+  return finishedBuildContexts.has(ctx)
+}
 
 function toEntrySummary(entry: ContentEntry<unknown>): ContentCollectionEntrySummary {
   const data = entry.data !== null && typeof entry.data === 'object'

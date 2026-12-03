@@ -2,15 +2,15 @@
 // hreflang alternates, Intl formatters, and CLI missing-key check.
 // Implemented 100% through PrunellePlugin public hooks — zero i18n logic in @prunellejs/core.
 
-import type { ActiveI18nConfig, PrunellePlugin } from 'prunelle/config'
-import type { Middleware } from 'prunelle/server'
+import type { ActiveI18nConfig, PrunellePlugin, ServerPluginAPI } from 'prunelle/config'
+import type { Middleware, RequestContext } from 'prunelle/server'
 import type { I18nKey, I18nVars, Messages } from './messages'
-import type { CanonicalRouteIndex, I18nBuildData } from './routes'
+import type { CanonicalRouteIndex, I18nBuildData, RouteLangIndex } from './routes'
 import { definePlugin, I18N_CONFIG_SERVICE } from 'prunelle/config'
 import { escAttr, isTrustedOrigin, safeRedirect } from 'prunelle/server'
 import { createDetectMiddleware, isRtl, LOCALE_COOKIE, LOCALE_COOKIE_DECLARATION, LOCALE_COOKIE_MAX_AGE, SWITCH_PATH } from './detect'
-import { pluralProblems, translate, writeMessageKeyTypes } from './messages'
-import { buildCanonicalRouteIndex, collectI18nBuildData, isCanonicalHtmlTarget, normalizePathname } from './routes'
+import { missingKeys, orphanKeys, pluralProblems, runI18nCheck, translate, writeMessageKeyTypes } from './messages'
+import { buildCanonicalRouteIndex, buildRouteLangIndex, collectI18nBuildData, collectRouteLangs, isCanonicalHtmlTarget, matchRouteLang, normalizePathname } from './routes'
 
 export { acceptedLanguages, bestLocale, isRtl } from './detect'
 export { translate } from './messages'
@@ -40,11 +40,22 @@ export interface I18nOptions {
   site?: string | undefined
 }
 
-// One pass over the page: comments and whole <script>/<style> elements are matched to be skipped, <pre>/<code>/<textarea> tags track depth, <a> and <form> start tags are rewritten.
-const HTML_TOKEN_RE = /<!--[\s\S]*?-->|<(script|style)(?=[\s>/])[^<>]*>[\s\S]*?<\/\1\s*>|<(\/?)(pre|code|textarea)(?=[\s>/])[^<>]*>|<(a|form)(?=[\s>/])((?:[^<>"']|"[^"]*"|'[^']*')*)>/gi
+// One pass over the page: comments and whole <script>/<style> elements are matched to be skipped, <pre>/<code>/<textarea> tags track depth, <a>, <form>, <button> and <input> start tags are rewritten.
+const HTML_TOKEN_RE = /<!--[\s\S]*?-->|<(script|style)(?=[\s>/])[^<>]*>[\s\S]*?<\/\1\s*>|<(\/?)(pre|code|textarea)(?=[\s>/])[^<>]*>|<(a|form|button|input)(?=[\s>/])((?:[^<>"']|"[^"]*"|'[^']*')*)>/gi
 // One attribute of a start tag: optional leading separator, name, and optional `= value` (quoted or unquoted).
 const ATTR_RE = /([\s/]*)([^\s"'<>/=]+)(?:(\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s<>]+)))?/g
 const NON_HTML_EXT_RE = /\.(?:xml|json|txt|pdf|ico|png|jpe?g|gif|svg|webp|avif|webmanifest|zip|tar|gz|bz2|xz|7z|css|m?js|cjs|wasm|map|woff2?|ttf|otf|eot|mp3|mp4|webm|ogg|wav|csv|tsv|rss|atom|ics|vcf|epub|docx?|xlsx?|pptx?)$/i
+const LOCALE_HEADER = 'x-pru-locale'
+const LOCALE_FORM_FIELD = '_pru_locale'
+
+function linkAttrForTag(tag: string): string {
+  const lower = tag.toLowerCase()
+  if (lower === 'form')
+    return 'action'
+  if (lower === 'button' || lower === 'input')
+    return 'formaction'
+  return 'href'
+}
 
 function rewriteLinkAttrs(attrs: string, linkAttr: string, localizeHref: (href: string) => string | undefined): string {
   ATTR_RE.lastIndex = 0
@@ -59,10 +70,11 @@ function rewriteLinkAttrs(attrs: string, linkAttr: string, localizeHref: (href: 
       seenHref = true
       const double = match[4]
       const single = match[5]
-      const value = double ?? single
+      const unquoted = match[6]
+      const value = double ?? single ?? unquoted
       const next = value !== undefined ? localizeHref(value) : undefined
       if (next !== undefined) {
-        const quote = double !== undefined ? '"' : '\''
+        const quote = double !== undefined ? '"' : single !== undefined ? '\'' : ''
         hrefReplacement = {
           start: match.index,
           end: match.index + match[0].length,
@@ -141,7 +153,7 @@ function localizeHtmlLinks(
       }
       if (inTextarea || codePreDepth > 0 || attrs === undefined || linkTag === undefined)
         return match
-      const rewritten = rewriteLinkAttrs(attrs, linkTag.toLowerCase() === 'form' ? 'action' : 'href', localizeHref)
+      const rewritten = rewriteLinkAttrs(attrs, linkAttrForTag(linkTag), localizeHref)
       return rewritten === attrs ? match : `<${linkTag}${rewritten}>`
     },
   )
@@ -251,13 +263,15 @@ interface CanonicalRedirectOptions {
   readonly assetPrefix: string
   readonly assetPrefixSlash: string
   readonly canonicalRoutes: CanonicalRouteIndex | undefined
+  readonly routeLangIndex: () => RouteLangIndex
+  readonly renderedAppPages: WeakSet<RequestContext>
 }
 
 // One URL per page: the default locale is prefixed (301 away) only with prefixDefault, and unprefixed (302 to the prefix) only without it.
 // Matching against the build's prerendered HTML URLs and SSR HTML page routes lets us redirect before load() / downstream middleware
-// and avoids 404s on dynamic prerendered routes, while leaving plugin routes, API routes and missing pages alone.
+// and avoids 404s on dynamic prerendered routes, while leaving plugin routes, API routes, single-language pages and missing pages alone.
 function createCanonicalRedirectMiddleware(opts: CanonicalRedirectOptions): Middleware {
-  const { locales, defaultLocale, prefixDefault, assetPrefix, assetPrefixSlash, canonicalRoutes } = opts
+  const { locales, defaultLocale, prefixDefault, assetPrefix, assetPrefixSlash, canonicalRoutes, routeLangIndex, renderedAppPages } = opts
   return async (ctx, next) => {
     const method = ctx.request.method
     if (method !== 'GET' && method !== 'HEAD')
@@ -268,6 +282,8 @@ function createCanonicalRedirectMiddleware(opts: CanonicalRedirectOptions): Midd
     let status: 301 | 302
     if (locale === undefined && prefixDefault) {
       if (isSkippedI18nPath(rawPath, assetPrefix, assetPrefixSlash))
+        return next()
+      if (matchRouteLang(routeLangIndex(), path, ctx.params) !== undefined)
         return next()
       target = normalizePathname(localizePath(rawPath, defaultLocale, defaultLocale, locales, true))
       status = 302
@@ -285,32 +301,212 @@ function createCanonicalRedirectMiddleware(opts: CanonicalRedirectOptions): Midd
       return next()
     }
     const res = await next()
-    if (!isHtmlPage(res))
+    if (!isHtmlPage(res) || !renderedAppPages.has(ctx))
       return res
     void res.body?.cancel()
     return ctx.redirect(`${target}${ctx.url.search}`, status)
   }
 }
 
+interface ActionLocaleResolution {
+  locale: string | undefined
+  path: string
+  explicit: boolean
+}
+
+function resolveActionRequestLocale(
+  ctx: RequestContext,
+  locales: readonly string[],
+  localeSet: ReadonlySet<string>,
+  defaultLocale: string,
+  prefixDefault: boolean,
+  trustedOrigins: ReadonlySet<string> | undefined,
+  trustProxy: ServerPluginAPI['trustProxy'],
+): ActionLocaleResolution {
+  const headerLocale = ctx.request.headers.get(LOCALE_HEADER)?.trim()
+  if (headerLocale !== undefined && localeSet.has(headerLocale))
+    return { locale: headerLocale, path: '/', explicit: true }
+
+  let path = '/'
+  const referer = ctx.request.headers.get('referer')
+  if (referer !== null && URL.canParse(referer)) {
+    const refUrl = new URL(referer)
+    if (isTrustedOrigin(refUrl.origin, ctx.request, trustedOrigins, trustProxy, ctx.url)) {
+      const fromRef = stripLocalePrefix(refUrl.pathname, locales)
+      path = fromRef.path
+      if (fromRef.locale !== undefined)
+        return { locale: fromRef.locale, path, explicit: false }
+      if (!prefixDefault)
+        return { locale: defaultLocale, path, explicit: false }
+    }
+  }
+
+  const cookieLocale = ctx.cookies.get(LOCALE_COOKIE)
+  if (cookieLocale !== undefined && localeSet.has(cookieLocale))
+    return { locale: cookieLocale, path, explicit: false }
+
+  return { locale: undefined, path, explicit: false }
+}
+
+async function readActionLocaleField(request: Request): Promise<string | undefined> {
+  const contentType = (request.headers.get('content-type') ?? '').toLowerCase()
+  if (contentType.includes('application/x-www-form-urlencoded')) {
+    try {
+      const text = await request.clone().text()
+      return new URLSearchParams(text).get(LOCALE_FORM_FIELD) ?? undefined
+    }
+    catch {
+      return undefined
+    }
+  }
+  if (contentType.includes('multipart/form-data')) {
+    try {
+      const formData = await request.clone().formData()
+      const val = formData.get(LOCALE_FORM_FIELD)
+      return typeof val === 'string' ? val : undefined
+    }
+    catch {
+      return undefined
+    }
+  }
+  return undefined
+}
+
+interface I18nState {
+  readonly locales: readonly string[]
+  readonly defaultLocale: string
+  readonly messages: Messages
+  readonly prefixDefault: boolean
+  readonly detectLocale: boolean
+  readonly siteOption: string | undefined
+  readonly localeSet: ReadonlySet<string>
+  readonly sharedConfig: ActiveI18nConfig
+  readonly renderedAppPages: WeakSet<RequestContext>
+  activeSite: string | undefined
+  activeAssetPrefix: string
+  routeLangs: Record<string, string>
+  routeLangIndex: RouteLangIndex
+}
+
+function attachI18nLocals(state: I18nState, ctx: RequestContext, active: string, path: string): void {
+  const { locales, defaultLocale, messages, prefixDefault } = state
+  ctx.locals.locale = active
+  ctx.locals.t = (key, vars) => translate(messages, active, defaultLocale, key, vars)
+  ctx.locals.localize = (p: string, target = active) => localizePath(p, target, defaultLocale, locales, prefixDefault)
+  ctx.locals.switchLocale = target => `${SWITCH_PATH}?${new URLSearchParams({ locale: target, to: `${path}${ctx.url.search}` })}`
+  ctx.locals.alternates = () => alternateLinks(path, { site: state.activeSite, locales, defaultLocale, prefixDefault })
+}
+
+function registerI18nServer(state: I18nState, api: ServerPluginAPI): void {
+  const { locales, defaultLocale, prefixDefault, detectLocale, localeSet, sharedConfig, renderedAppPages } = state
+  if (state.siteOption === undefined && api.site !== undefined)
+    state.activeSite = api.site.replace(/\/$/, '')
+  if (api.assetPrefix)
+    state.activeAssetPrefix = api.assetPrefix.replace(/\/+$/, '') || '/_pru'
+  const assetPrefixSlash = `${state.activeAssetPrefix}/`
+  const actionPrefix = `${assetPrefixSlash}action/`
+  const trustedOrigins = api.trustedOrigins.length > 0 ? new Set(api.trustedOrigins) : undefined
+  const buildData = api.getBuildData<I18nBuildData>()
+  const canonicalRoutes = buildCanonicalRouteIndex(buildData)
+  if (buildData !== undefined) {
+    state.routeLangs = buildData.routeLangs ?? {}
+    state.routeLangIndex = buildRouteLangIndex(buildData.routeLangs)
+  }
+  const actionFallbackPaths = new WeakMap<RequestContext, string>()
+  api.provide(I18N_CONFIG_SERVICE, sharedConfig)
+
+  // Rewrite /fr/about -> /about and attach locale + helpers onto ctx.locals
+  api.rewrite((pathname, ctx) => {
+    const stripped = stripLocalePrefix(pathname, locales)
+    let matched = stripped.locale
+    let path = stripped.path
+    // Server action URLs live under <assetPrefix>/action/<id> without a locale prefix; recover locale from header, trusted Referer, or cookie.
+    if (matched === undefined && pathname.startsWith(actionPrefix)) {
+      const resolved = resolveActionRequestLocale(ctx, locales, localeSet, defaultLocale, prefixDefault, trustedOrigins, api.trustProxy)
+      matched = resolved.locale
+      path = resolved.path
+      if (!resolved.explicit)
+        actionFallbackPaths.set(ctx, path)
+    }
+    attachI18nLocals(state, ctx, matched ?? defaultLocale, path)
+    return stripped.locale !== undefined ? stripped.path : undefined
+  })
+
+  api.use(async (ctx, next) => {
+    const path = ctx.request.method === 'POST' ? actionFallbackPaths.get(ctx) : undefined
+    if (path !== undefined) {
+      const fieldLocale = await readActionLocaleField(ctx.request)
+      if (fieldLocale !== undefined && localeSet.has(fieldLocale))
+        attachI18nLocals(state, ctx, fieldLocale, path)
+    }
+    return next()
+  }, { scope: `${state.activeAssetPrefix}/action` })
+
+  const home = (locale: string): string => normalizePathname(localizePath('/', locale, defaultLocale, locales, prefixDefault))
+  if (detectLocale)
+    api.use(createDetectMiddleware({ locales, defaultLocale, home }), { scope: 'rendered' })
+
+  api.use(createCanonicalRedirectMiddleware({
+    locales,
+    defaultLocale,
+    prefixDefault,
+    assetPrefix: state.activeAssetPrefix,
+    assetPrefixSlash,
+    canonicalRoutes,
+    routeLangIndex: () => state.routeLangIndex,
+    renderedAppPages,
+  }), { scope: 'rendered' })
+
+  api.route('GET', '/_i18n/locales', ctx =>
+    ctx.json({ locales, defaultLocale, current: ctx.locals.locale ?? defaultLocale }))
+
+  // A language menu's link: keeps the choice so `/` sends the visitor there next time, then shows the same page in that locale.
+  api.route('GET', SWITCH_PATH, (ctx) => {
+    const locale = ctx.url.searchParams.get('locale')
+    if (locale === null || !localeSet.has(locale))
+      return ctx.deny(400, `locale must be one of ${locales.join(', ')}`)
+    if (detectLocale)
+      ctx.cookies.set(LOCALE_COOKIE, locale, { httpOnly: true, sameSite: 'lax', path: '/', maxAge: LOCALE_COOKIE_MAX_AGE, category: 'essential' })
+    const to = safeRedirect(ctx.url.searchParams.get('to'))
+    return ctx.redirect(localizePath(to, locale, defaultLocale, locales, prefixDefault), 303)
+  })
+}
+
+function expandPrerenderPaths(state: I18nState, paths: readonly string[], routePath: string | undefined): string[] {
+  if (routePath !== undefined && Object.hasOwn(state.routeLangs, routePath))
+    return [...new Set(paths)]
+  const { locales, defaultLocale, prefixDefault } = state
+  const out = new Set<string>()
+  for (const raw of paths) {
+    const { locale } = stripLocalePrefix(raw, locales)
+    if (locale !== undefined) {
+      // The default locale is only ever served unprefixed when prefixDefault is off: `/en/x` is a redirect, never a page.
+      out.add(locale === defaultLocale && !prefixDefault ? localizePath(raw, locale, defaultLocale, locales, false) : raw)
+      continue
+    }
+    for (const loc of locales)
+      out.add(localizePath(raw, loc, defaultLocale, locales, prefixDefault))
+  }
+  return [...out]
+}
+
 export function i18n(options: I18nOptions): PrunellePlugin {
   validateOptions(options)
   const { locales, defaultLocale, messages = {}, prefixDefault = false, detectLocale = true } = options
-  let activeSite = options.site?.replace(/\/$/, '')
-  let activeAssetPrefix = '/_pru'
-  const localeSet = new Set(locales)
-  const sharedConfig: ActiveI18nConfig = { locales, defaultLocale, prefixDefault }
-
-  function* missingKeys(): Generator<{ locale: string, key: string }> {
-    const baseKeys = Object.keys(messages[defaultLocale] ?? {})
-    for (const locale of locales) {
-      if (locale === defaultLocale)
-        continue
-      const dict = messages[locale] ?? {}
-      for (const key of baseKeys) {
-        if (!(key in dict))
-          yield { locale, key }
-      }
-    }
+  const state: I18nState = {
+    locales,
+    defaultLocale,
+    messages,
+    prefixDefault,
+    detectLocale,
+    siteOption: options.site,
+    localeSet: new Set(locales),
+    sharedConfig: { locales, defaultLocale, prefixDefault },
+    renderedAppPages: new WeakSet<RequestContext>(),
+    activeSite: options.site?.replace(/\/$/, ''),
+    activeAssetPrefix: '/_pru',
+    routeLangs: {},
+    routeLangIndex: buildRouteLangIndex(undefined),
   }
 
   return definePlugin({
@@ -323,105 +519,44 @@ export function i18n(options: I18nOptions): PrunellePlugin {
       if (ctx.routesDir !== undefined)
         writeMessageKeyTypes(ctx.root, ctx.routesDir, Object.keys(messages[defaultLocale] ?? {}))
       if (options.site === undefined && ctx.site !== undefined)
-        activeSite = ctx.site.replace(/\/$/, '')
+        state.activeSite = ctx.site.replace(/\/$/, '')
       if (ctx.assetPrefix)
-        activeAssetPrefix = ctx.assetPrefix.replace(/\/+$/, '') || '/_pru'
-      ctx.provide(I18N_CONFIG_SERVICE, sharedConfig)
+        state.activeAssetPrefix = ctx.assetPrefix.replace(/\/+$/, '') || '/_pru'
+      state.routeLangs = collectRouteLangs(ctx.root, ctx.routesDir, ctx.routes)
+      state.routeLangIndex = buildRouteLangIndex(state.routeLangs)
+      ctx.setData({ ...collectI18nBuildData(ctx.routes, state.routeLangs) })
+      ctx.provide(I18N_CONFIG_SERVICE, state.sharedConfig)
     },
 
     afterPrerender(ctx) {
-      ctx.setData({ ...collectI18nBuildData(ctx.routes) })
+      ctx.setData({ ...collectI18nBuildData(ctx.routes, state.routeLangs) })
     },
 
     server(api) {
-      if (options.site === undefined && api.site !== undefined)
-        activeSite = api.site.replace(/\/$/, '')
-      if (api.assetPrefix)
-        activeAssetPrefix = api.assetPrefix.replace(/\/+$/, '') || '/_pru'
-      const assetPrefixSlash = `${activeAssetPrefix}/`
-      const actionPrefix = `${assetPrefixSlash}action/`
-      const trustedOrigins = api.trustedOrigins.length > 0 ? new Set(api.trustedOrigins) : undefined
-      const canonicalRoutes = buildCanonicalRouteIndex(api.getBuildData<I18nBuildData>())
-      api.provide(I18N_CONFIG_SERVICE, sharedConfig)
-
-      // Rewrite /fr/about -> /about and attach locale + helpers onto ctx.locals
-      api.rewrite((pathname, ctx) => {
-        const stripped = stripLocalePrefix(pathname, locales)
-        let matched = stripped.locale
-        let path = stripped.path
-        // Server action URLs live under <assetPrefix>/action/<id> without a locale prefix; recover locale from trusted Referer.
-        if (matched === undefined && pathname.startsWith(actionPrefix)) {
-          const referer = ctx.request.headers.get('referer')
-          if (referer !== null && URL.canParse(referer)) {
-            const refUrl = new URL(referer)
-            if (isTrustedOrigin(refUrl.origin, ctx.request, trustedOrigins, api.trustProxy, ctx.url)) {
-              const fromRef = stripLocalePrefix(refUrl.pathname, locales)
-              matched = fromRef.locale
-              path = fromRef.path
-            }
-          }
-        }
-        const active = matched ?? defaultLocale
-        ctx.locals.locale = active
-        ctx.locals.t = (key, vars) => translate(messages, active, defaultLocale, key, vars)
-        ctx.locals.localize = (p: string, target = active) => localizePath(p, target, defaultLocale, locales, prefixDefault)
-        ctx.locals.switchLocale = target => `${SWITCH_PATH}?${new URLSearchParams({ locale: target, to: `${path}${ctx.url.search}` })}`
-        ctx.locals.alternates = () => alternateLinks(path, { site: activeSite, locales, defaultLocale, prefixDefault })
-        return stripped.locale !== undefined ? stripped.path : undefined
-      })
-
-      const home = (locale: string): string => normalizePathname(localizePath('/', locale, defaultLocale, locales, prefixDefault))
-      if (detectLocale)
-        api.use(createDetectMiddleware({ locales, defaultLocale, home }), { scope: 'rendered' })
-
-      api.use(createCanonicalRedirectMiddleware({
-        locales,
-        defaultLocale,
-        prefixDefault,
-        assetPrefix: activeAssetPrefix,
-        assetPrefixSlash,
-        canonicalRoutes,
-      }), { scope: 'rendered' })
-
-      api.route('GET', '/_i18n/locales', ctx =>
-        ctx.json({ locales, defaultLocale, current: ctx.locals.locale ?? defaultLocale }))
-
-      // A language menu's link: keeps the choice so `/` sends the visitor there next time, then shows the same page in that locale.
-      api.route('GET', SWITCH_PATH, (ctx) => {
-        const locale = ctx.url.searchParams.get('locale')
-        if (locale === null || !localeSet.has(locale))
-          return ctx.deny(400, `locale must be one of ${locales.join(', ')}`)
-        if (detectLocale)
-          ctx.cookies.set(LOCALE_COOKIE, locale, { httpOnly: true, sameSite: 'lax', path: '/', maxAge: LOCALE_COOKIE_MAX_AGE, category: 'essential' })
-        const to = safeRedirect(ctx.url.searchParams.get('to'))
-        return ctx.redirect(localizePath(to, locale, defaultLocale, locales, prefixDefault), 303)
-      })
+      registerI18nServer(state, api)
     },
 
-    prerenderPaths(paths) {
-      const out = new Set<string>()
-      for (const raw of paths) {
-        const { locale } = stripLocalePrefix(raw, locales)
-        if (locale !== undefined) {
-          // The default locale is only ever served unprefixed when prefixDefault is off: `/en/x` is a redirect, never a page.
-          out.add(locale === defaultLocale && !prefixDefault ? localizePath(raw, locale, defaultLocale, locales, false) : raw)
-          continue
-        }
-        for (const loc of locales)
-          out.add(localizePath(raw, loc, defaultLocale, locales, prefixDefault))
-      }
-      return [...out]
+    prerenderPaths(paths, route) {
+      return expandPrerenderPaths(state, paths, route?.path)
     },
 
     head(head, ctx) {
+      state.renderedAppPages.add(ctx)
+      const strippedPath = ctx.url !== undefined ? stripLocalePrefix(ctx.url.pathname, locales).path : undefined
+      const routeLang = strippedPath !== undefined ? matchRouteLang(state.routeLangIndex, strippedPath, ctx.params ?? {}) : undefined
+      if (routeLang !== undefined) {
+        head.lang = routeLang
+        if (isRtl(routeLang))
+          head.htmlAttrs.dir = 'rtl'
+        return
+      }
       const locale = ctx.locals.locale ?? defaultLocale
       head.lang = locale
       if (isRtl(locale))
         head.htmlAttrs.dir = 'rtl'
 
-      if (activeSite) {
-        const { path } = stripLocalePrefix(ctx.url.pathname, locales)
-        const links = alternateLinks(path, { site: activeSite, locales, defaultLocale, prefixDefault })
+      if (state.activeSite && strippedPath !== undefined) {
+        const links = alternateLinks(strippedPath, { site: state.activeSite, locales, defaultLocale, prefixDefault })
         for (const l of links)
           head.add(`<link rel="alternate" hreflang="${escAttr(l.locale)}" href="${escAttr(l.href)}">`)
         const base = links.find(l => l.locale === defaultLocale)
@@ -435,30 +570,22 @@ export function i18n(options: I18nOptions): PrunellePlugin {
       // Prefix internal <a href="/..."> links for non-default locales only
       if (locale === defaultLocale && !prefixDefault)
         return html
-      return localizeHtmlLinks(html, locale, localeSet, activeAssetPrefix)
+      return localizeHtmlLinks(html, locale, state.localeSet, state.activeAssetPrefix)
     },
 
     check(ctx) {
       writeMessageKeyTypes(ctx.root, ctx.routesDir, Object.keys(messages[defaultLocale] ?? {}))
-      for (const { locale, key } of missingKeys())
+      for (const { locale, key } of missingKeys(messages, locales, defaultLocale))
         ctx.error(`[i18n] ${locale}: missing translation key "${key}"`)
+      for (const { locale, key } of orphanKeys(messages, locales, defaultLocale))
+        ctx.warn(`[i18n] ${locale}: orphan translation key "${key}" (not in ${defaultLocale})`)
       for (const problem of pluralProblems(messages, locales, defaultLocale))
         ctx[problem.level](`[i18n] ${problem.text}`)
     },
 
     commands: {
-      'i18n-check': () => {
-        let problems = 0
-        for (const { locale, key } of missingKeys()) {
-          console.log(`[i18n] ${locale}: missing "${key}"`)
-          problems++
-        }
-        for (const problem of pluralProblems(messages, locales, defaultLocale)) {
-          console.log(`[i18n] ${problem.text}`)
-          problems++
-        }
-        if (problems === 0)
-          console.log('[i18n] all locales complete')
+      'i18n-check': (args) => {
+        runI18nCheck(messages, locales, defaultLocale, args)
       },
     },
   })

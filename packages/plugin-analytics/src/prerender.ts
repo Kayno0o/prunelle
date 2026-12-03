@@ -8,7 +8,7 @@ const VARY_PURPOSE_TOKENS = ['Purpose', 'Sec-Purpose'] as const
 /** Tiny inline script injected only on browser speculation-rules prefetch/prerender HTML answers so activation counts one view. */
 export function buildViewBeaconScript(endpoint: string): string {
   const ep = JSON.stringify(endpoint).replace(/</g, '\\u003c')
-  return `(()=>{let s=()=>navigator.sendBeacon?.(${ep},location.pathname+location.search);document.prerendering?document.addEventListener("prerenderingchange",s,{once:!0}):s()})()`
+  return `(()=>{let s=()=>navigator.sendBeacon?.(${ep},JSON.stringify({path:location.pathname+location.search,referrer:document.referrer||""}));document.prerendering?document.addEventListener("prerenderingchange",s,{once:!0}):s()})()`
 }
 
 export function scriptCspHash(script: string): string {

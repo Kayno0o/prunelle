@@ -191,7 +191,7 @@ describe('@prunellejs/analytics consent boundary fixes (#58)', () => {
     await app.app.dispose?.()
   })
 
-  test('plausible() defaults requiresConsent to true for third-party plausible.io and false for self-hosted host', async () => {
+  test('plausible() defaults requiresConsent to true for third-party plausible.io and undefined for custom hosts', async () => {
     const cloud = plausible({ domain: 'example.com' })
     const cloudExplicitHost = plausible({ domain: 'example.com', host: 'https://plausible.io' })
     const cloudOptOut = plausible({ domain: 'example.com', requiresConsent: false })
@@ -200,7 +200,7 @@ describe('@prunellejs/analytics consent boundary fixes (#58)', () => {
     expect(cloud.requiresConsent).toBe(true)
     expect(cloudExplicitHost.requiresConsent).toBe(true)
     expect(cloudOptOut.requiresConsent).toBe(false)
-    expect(selfHosted.requiresConsent).toBe(false)
+    expect(selfHosted.requiresConsent).toBeUndefined()
 
     // Verify cloud plausible actually blocks pageviews without consent
     const dir = makeAppDir('prunelle-analytics-plausible-cloud-')

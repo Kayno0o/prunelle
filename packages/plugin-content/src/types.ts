@@ -81,7 +81,7 @@ export interface RenderMarkdownOptions {
 export interface CollectionLoadContext {
   /** Requested locale when `localized: true`; `undefined` otherwise. */
   readonly locale?: string | undefined
-  /** Aborted after `timeoutMs` or when the collection's cache is cleared: pass it to `fetch()` or the database client. */
+  /** Aborted after `timeoutMs`: pass it to `fetch()` or the database client. */
   readonly signal: AbortSignal
 }
 
@@ -189,13 +189,18 @@ export interface AsyncCollection<TData = Record<string, unknown>> {
 
 export type AnyCollection<TData = Record<string, unknown>> = Collection<TData> | AsyncCollection<TData>
 
+export interface CollectionCheckResult {
+  readonly errors: readonly string[]
+  readonly warnings: readonly string[]
+}
+
 export interface InternalCollection {
   readonly dir?: string | undefined
   readonly name?: string | undefined
   all(locale?: string): ContentEntry<unknown>[] | Promise<ContentEntry<unknown>[]>
   get(slug: string, locale?: string): ContentEntry<unknown> | undefined | Promise<ContentEntry<unknown> | undefined>
   clearCache(): void
-  [COLLECTION_VALIDATE_KEY]?: (root: string) => string[] | Promise<string[]>
+  [COLLECTION_VALIDATE_KEY]?: (root: string) => string[] | CollectionCheckResult | Promise<string[] | CollectionCheckResult>
   [COLLECTION_DIR_FOR_ROOT_KEY]?: (root?: string) => string | undefined
   [COLLECTION_OWNER_ROOT_KEY]?: string | undefined
   [COLLECTION_META_KEY]?: (root?: string) => InternalCollectionMeta

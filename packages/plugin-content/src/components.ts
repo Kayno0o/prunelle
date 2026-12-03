@@ -5,10 +5,96 @@ import { ssrRaw } from 'prunelle/internal/ssr'
 import { raw } from 'prunelle/server'
 import { parseLiteralValue } from './literal'
 
+export const INLINE_SLOT_OPEN = '\uE000pru-md-slot-'
+export const INLINE_SLOT_CLOSE = '\uE001'
+
+const IDENT_CHAR_RE = /[A-Za-z0-9_$]/
+
 // Prop names that would reach the prototype chain are dropped, however the value is written.
 function setProp(props: Record<string, unknown>, name: string, value: unknown): void {
   if (name !== '__proto__' && name !== 'constructor' && name !== 'prototype')
     props[name] = value
+}
+
+// Skips a JS line or block comment at `i`. Returns new offset, -1 if not a comment, or -2 if unterminated `/*`.
+function skipJsComment(src: string, i: number): number {
+  if (src[i] !== '/')
+    return -1
+  const next = src[i + 1]
+  if (next === '/') {
+    const nl = src.indexOf('\n', i + 2)
+    return nl === -1 ? src.length : nl + 1
+  }
+  if (next === '*') {
+    const end = src.indexOf('*/', i + 2)
+    return end === -1 ? -2 : end + 2
+  }
+  return -1
+}
+
+function readQuotedProp(attrSrc: string, start: number): { value: string, next: number } {
+  const quote = attrSrc[start]!
+  const len = attrSrc.length
+  let i = start + 1
+  let value = ''
+  while (i < len && attrSrc[i] !== quote) {
+    if (attrSrc[i] === '\\' && i + 1 < len) {
+      const next = attrSrc[i + 1]!
+      if (next === quote || next === '\\') {
+        value += next
+        i += 2
+        continue
+      }
+    }
+    value += attrSrc[i]!
+    i++
+  }
+  return { value, next: i < len ? i + 1 : i }
+}
+
+function readBraceProp(attrSrc: string, start: number): { expr: string, next: number } {
+  const len = attrSrc.length
+  const exprStart = start + 1
+  let i = start
+  let depth = 0
+  let inStr: string | null = null
+  while (i < len) {
+    const c = attrSrc[i]!
+    if (inStr !== null) {
+      if (c === '\\') {
+        i += 2
+        continue
+      }
+      if (c === inStr)
+        inStr = null
+      i++
+      continue
+    }
+    if (depth > 0) {
+      const afterComment = skipJsComment(attrSrc, i)
+      if (afterComment === -2) {
+        i = len
+        break
+      }
+      if (afterComment >= 0) {
+        i = afterComment
+        continue
+      }
+    }
+    if (c === '"' || c === '\'' || c === '`') {
+      inStr = c
+    }
+    else if (c === '{') {
+      depth++
+    }
+    else if (c === '}') {
+      depth--
+      if (depth === 0)
+        break
+    }
+    i++
+  }
+  return { expr: attrSrc.slice(exprStart, i).trim(), next: i + 1 }
 }
 
 // Parse JSX-style attributes inside embedded Markdown components: title="hi" count={42} rows={[...]} flag
@@ -39,51 +125,18 @@ function parseComponentProps(attrSrc: string, tag: string, file: string | undefi
 
     const ch = attrSrc[i]
     if (ch === '"' || ch === '\'') {
-      const quote = ch
-      i++
-      let val = ''
-      while (i < len && attrSrc[i] !== quote) {
-        if (attrSrc[i] === '\\' && i + 1 < len) {
-          const next = attrSrc[i + 1]!
-          if (next === quote || next === '\\') {
-            val += next
-            i += 2
-            continue
-          }
-        }
-        val += attrSrc[i]!
-        i++
-      }
-      setProp(props, name, val)
-      if (i < len) i++
+      const parsed = readQuotedProp(attrSrc, i)
+      setProp(props, name, parsed.value)
+      i = parsed.next
     }
     else if (ch === '{') {
-      let depth = 0
-      const exprStart = i + 1
-      let inStr: string | null = null
-      while (i < len) {
-        const c = attrSrc[i]!
-        if (inStr !== null) {
-          if (c === '\\') { i += 2; continue }
-          if (c === inStr) inStr = null
-        }
-        else {
-          if (c === '"' || c === '\'' || c === '`') inStr = c
-          else if (c === '{') depth++
-          else if (c === '}') {
-            depth--
-            if (depth === 0) break
-          }
-        }
-        i++
-      }
-      const expr = attrSrc.slice(exprStart, i).trim()
-      i++ // skip closing '}'
+      const parsed = readBraceProp(attrSrc, i)
+      i = parsed.next
       try {
-        setProp(props, name, parseLiteralValue(expr))
+        setProp(props, name, parseLiteralValue(parsed.expr))
       }
       catch {
-        throw new Error(`@prunellejs/content: the prop "${name}" of <${tag}> in "${file ?? 'the markdown source'}" is not a literal (${expr}): write a string, number, boolean, array or object literal, or compute the value inside the component.`)
+        throw new Error(`@prunellejs/content: the prop "${name}" of <${tag}> in "${file ?? 'the markdown source'}" is not a literal (${parsed.expr}): write a string, number, boolean, array or object literal, or compute the value inside the component.`)
       }
     }
   }
@@ -112,7 +165,7 @@ function strStateBit(inStr: string | null): number {
   return inStr === '\'' ? 4 : 8
 }
 
-// Find the end of an opening JSX tag (`>` or `/>`), respecting strings and balanced `{...}` expressions.
+// Find the end of an opening JSX tag (`>` or `/>`), respecting strings, comments inside `{...}`, and balanced `{...}` expressions.
 function findTagEnd(src: string, start: number, memo: ScanMemo): { end: number, selfClosing: boolean } | undefined {
   let i = start
   const len = src.length
@@ -141,6 +194,15 @@ function findTagEnd(src: string, start: number, memo: ScanMemo): { end: number, 
       if (c === inStr) inStr = null
       i++
       continue
+    }
+    if (braceDepth > 0) {
+      const afterComment = skipJsComment(src, i)
+      if (afterComment === -2)
+        return fail()
+      if (afterComment >= 0) {
+        i = afterComment
+        continue
+      }
     }
     if (c === '"' || c === '\'' || c === '`') {
       inStr = c
@@ -175,6 +237,21 @@ function isBackslashEscaped(src: string, idx: number): boolean {
   for (let k = idx - 1; k >= 0 && src[k] === '\\'; k--)
     slashes++
   return (slashes & 1) === 1
+}
+
+// Avoid matching TypeScript generics like `Array<User>` or `Record<string, T>` as component tags.
+function canStartComponentTag(src: string, lt: number): boolean {
+  return lt === 0 || !IDENT_CHAR_RE.test(src[lt - 1]!)
+}
+
+// Block-level slot only when the component stands alone on its line; inline components stay inside their paragraph.
+function isStandaloneComponent(md: string, start: number, end: number): boolean {
+  const lineStart = md.lastIndexOf('\n', start - 1) + 1
+  if (!/^[ \t]*$/.test(md.slice(lineStart, start)))
+    return false
+  const nextNl = md.indexOf('\n', end)
+  const lineEnd = nextNl === -1 ? md.length : nextNl
+  return /^[ \t]*\r?$/.test(md.slice(end, lineEnd))
 }
 
 // Advances past a CommonMark inline code span starting at backtick offset `start`.
@@ -230,7 +307,7 @@ function findMatchingCloseTag(md: string, tagName: string, start: number, memo: 
         pos += closeTag.length
         continue
       }
-      if (md.startsWith(`<${tagName}`, pos) && /[\s/>]/.test(md[pos + 1 + tagName.length] ?? '')) {
+      if (canStartComponentTag(md, pos) && md.startsWith(`<${tagName}`, pos) && /[\s/>]/.test(md[pos + 1 + tagName.length] ?? '')) {
         const innerEnd = findTagEnd(md, pos + 1 + tagName.length, memo)
         if (innerEnd !== undefined) {
           if (!innerEnd.selfClosing)
@@ -290,6 +367,12 @@ export function expandComponents(
       break
     }
 
+    if (!canStartComponentTag(md, lt)) {
+      out += md.slice(i, lt + 1)
+      i = lt + 1
+      continue
+    }
+
     const match = /^<([A-Z][\w]*)(?=[\s/>])/.exec(md.slice(lt))
     if (match && !Object.hasOwn(components, match[1]!))
       throw new Error(`@prunellejs/content: unknown component <${match[1]}> in "${options.file ?? 'the markdown source'}": registered components are ${names.join(', ')}; register it in the \`components\` option, or wrap the text in backticks if it is not a component.`)
@@ -315,12 +398,15 @@ export function expandComponents(
     if (!tagEnd.selfClosing) {
       const closeTag = `</${tagName}>`
       const closeIdx = findMatchingCloseTag(md, tagName, tagEnd.end, memo)
-      if (closeIdx !== -1) {
-        const innerMd = md.slice(tagEnd.end, closeIdx).trim()
-        const innerRendered = renderMarkdown(innerMd, options)
-        props.children = raw(innerRendered.html.trim())
-        afterIndex = closeIdx + closeTag.length
+      if (closeIdx === -1) {
+        throw new Error(
+          `@prunellejs/content: unclosed component <${tagName}> in "${options.file ?? 'the markdown source'}": add a matching </${tagName}> closing tag, or self-close it as <${tagName} />.`,
+        )
       }
+      const innerMd = md.slice(tagEnd.end, closeIdx).trim()
+      const innerRendered = renderMarkdown(innerMd, options)
+      props.children = raw(innerRendered.html.trim())
+      afterIndex = closeIdx + closeTag.length
     }
 
     if (options.locale !== undefined && props.locale === undefined)
@@ -329,7 +415,9 @@ export function expandComponents(
     const renderedHtml = ssrRaw(components[tagName]!(props as never))
     const slotIdx = slots.length
     slots.push(renderedHtml)
-    out += `\n\n<div data-pru-md-slot="${slotPrefix}${slotIdx}"></div>\n\n`
+    out += isStandaloneComponent(md, lt, afterIndex)
+      ? `\n\n<div data-pru-md-slot="${slotPrefix}${slotIdx}"></div>\n\n`
+      : `${INLINE_SLOT_OPEN}${slotPrefix}${slotIdx}${INLINE_SLOT_CLOSE}`
     i = afterIndex
   }
 

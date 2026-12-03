@@ -3,12 +3,14 @@
 import type { CheckPluginContext } from 'prunelle/config'
 import type { SeoPluginOptions } from './index'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { basename, dirname, join, relative } from 'node:path'
+import { basename, dirname, extname, join, relative } from 'node:path'
 import { isInside } from 'prunelle/config'
 import { getAppContext } from 'prunelle/internal/server'
+import { shouldPreloadFont } from './index'
 
 const MAX_TITLE = 60
 const MAX_DESC = 160
+const MAX_FONT_PRELOADS = 2
 const TS_EXT_RE = /\.(?:tsx|ts)$/
 const TEST_FILE_RE = /\.(?:test|spec)\.(?:tsx|ts)$/
 const HEAD_BLOCK_RE = /<Head(?:\s(?:[^>"']|"[^"]*"|'[^']*')*)?(?<!\/)>([\s\S]*?)<\/Head>/g
@@ -42,7 +44,6 @@ interface OwnedEntry { value: string | undefined, file: string, code: string, of
 interface StaticState {
   longTitleUrls: Set<string>
   longDescUrls: Set<string>
-  noindexUrls: Set<string>
   dupTitles: Set<string>
   dupDescs: Set<string>
   warnedLayouts: Set<string>
@@ -368,6 +369,11 @@ function checkConfigOptions(options: SeoPluginOptions, siteConfigured: boolean, 
         warn(formatWarn('prunelle.config.ts', undefined, 0, 'long-description', `seo({ description }) for locale "${locale}" is ${len} characters (recommended max ${MAX_DESC})`, `shorten it to ${MAX_DESC} characters or fewer`))
     }
   }
+  if (options.fonts !== undefined && options.fonts.length > MAX_FONT_PRELOADS) {
+    const preloaded = options.fonts.filter(f => shouldPreloadFont(f, extname(f.src).toLowerCase() || '.woff2')).length
+    if (preloaded > MAX_FONT_PRELOADS)
+      warn(formatWarn('prunelle.config.ts', undefined, 0, 'excessive-font-preload', `seo({ fonts }) preloads ${preloaded} fonts, which delays initial rendering and downloads unused weights`, `set \`preload: false\` on non-critical fonts so at most ${MAX_FONT_PRELOADS} are preloaded`))
+  }
 }
 
 const REMOTE_URL_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i
@@ -485,7 +491,7 @@ function checkRouteDescription(ctx: CheckPluginContext, state: StaticState, fall
 
 function checkStaticRoutes(ctx: CheckPluginContext, options: SeoPluginOptions, siteConfigured: boolean, excluded: ReadonlySet<string>): StaticState {
   const state: StaticState = {
-    longTitleUrls: new Set(), longDescUrls: new Set(), noindexUrls: new Set(),
+    longTitleUrls: new Set(), longDescUrls: new Set(),
     dupTitles: new Set(), dupDescs: new Set(), warnedLayouts: new Set(),
     seenTitles: new Map(), seenDescs: new Map(),
   }
@@ -512,10 +518,9 @@ function checkStaticRoutes(ctx: CheckPluginContext, options: SeoPluginOptions, s
 
     const isDynamic = routePath.includes(':') || routePath.includes('*')
     const hasPrerender = exports.includes('prerender') && PRERENDER_TRUE_RE.test(stripped)
-    if (effective.noindex !== undefined && options.sitemap !== false && (!isDynamic || hasPrerender) && !excluded.has(routePath)) {
+    // Prerendered pages are already filtered out of sitemap.xml by `isPrerenderedNoindex`; only non-prerendered SSR routes stay in sitemap.xml unless excluded.
+    if (effective.noindex !== undefined && options.sitemap !== false && !isDynamic && !hasPrerender && !excluded.has(routePath))
       ctx.warn(formatWarn(relFile, code, effective.noindex.file === file ? effective.noindex.offset : 0, 'noindex-in-sitemap', `route "${routePath}" sets noindex but is included in sitemap.xml`, `add "${routePath}" to \`seo({ sitemapExclude })\` or remove \`noindex\``))
-      state.noindexUrls.add(routePath)
-    }
     if (siteConfigured && !hasDefaultImage && !effective.hasOgImage)
       ctx.warn(formatWarn(relFile, code, 0, 'missing-image', `route "${routePath}" has no share image while \`site\` is configured`, 'set `seo({ image: \'/og.png\' })` or add <meta property="og:image" content="..." /> in <Head>'))
   }
@@ -543,12 +548,11 @@ function htmlFileToUrl(htmlRoot: string, file: string): string {
   return rel === '404.html' || rel === '500.html' ? `/${rel.slice(0, -5)}` : `/${rel}`
 }
 
-function parsePrerenderedHead(html: string): { title: string | undefined, description: string | undefined, noindex: boolean } {
+function parsePrerenderedHead(html: string): { title: string | undefined, description: string | undefined } {
   const head = HTML_HEAD_RE.exec(html)?.[1] ?? html
   const rawTitle = HTML_TITLE_RE.exec(head)?.[1]
   const title = rawTitle !== undefined ? decodeEntities(rawTitle).replace(/\s+/g, ' ').trim() || undefined : undefined
   let description: string | undefined
-  let noindex = false
   HTML_META_RE.lastIndex = 0
   for (let m = HTML_META_RE.exec(head); m !== null; m = HTML_META_RE.exec(head)) {
     const attrs = new Map<string, string>()
@@ -558,12 +562,11 @@ function parsePrerenderedHead(html: string): { title: string | undefined, descri
     const name = attrs.get('name')?.trim().toLowerCase()
     const content = attrs.get('content')?.trim()
     if (name === 'description' && content) description = content
-    else if (name === 'robots' && content && NOINDEX_RE.test(content)) noindex = true
   }
-  return { title, description, noindex }
+  return { title, description }
 }
 
-function checkPrerenderedHtml(ctx: CheckPluginContext, options: SeoPluginOptions, excluded: ReadonlySet<string>, state: StaticState): void {
+function checkPrerenderedHtml(ctx: CheckPluginContext, state: StaticState): void {
   const outDir = getAppContext()?.outDir ?? join(ctx.root, 'dist')
   const prerenderDir = join(outDir, 'prerendered')
   const htmlRoot = existsSync(prerenderDir) ? prerenderDir : (existsSync(join(outDir, '.prunelle-output')) || existsSync(join(outDir, 'index.html'))) ? outDir : undefined
@@ -580,7 +583,7 @@ function checkPrerenderedHtml(ctx: CheckPluginContext, options: SeoPluginOptions
     const shipped = join(publicDir, relative(htmlRoot, file))
     if (htmlRoot === outDir && existsSync(shipped) && readFileSync(shipped).equals(html)) continue
     const relFile = relPosix(ctx.root, file)
-    const { title, description, noindex } = parsePrerenderedHead(html.toString('utf8'))
+    const { title, description } = parsePrerenderedHead(html.toString('utf8'))
 
     if (title !== undefined) {
       if (title.length > MAX_TITLE && !state.longTitleUrls.has(url))
@@ -598,8 +601,6 @@ function checkPrerenderedHtml(ctx: CheckPluginContext, options: SeoPluginOptions
         ctx.warn(formatWarn(relFile, undefined, 0, 'duplicate-description', `prerendered page "${url}" has the same meta description as "${prev}"`, 'give each prerendered page a unique meta description'))
       else if (prev === undefined) seenDescs.set(description, url)
     }
-    if (noindex && options.sitemap !== false && !excluded.has(url) && !state.noindexUrls.has(url))
-      ctx.warn(formatWarn(relFile, undefined, 0, 'noindex-in-sitemap', `prerendered page "${url}" sets noindex but is included in sitemap.xml`, `add "${url}" to \`seo({ sitemapExclude })\` or remove \`noindex\``))
   }
 }
 
@@ -609,5 +610,5 @@ export function checkSeo(ctx: CheckPluginContext, options: SeoPluginOptions, act
   checkConfigOptions(options, siteConfigured, ctx.warn)
   checkImageFile(ctx, options.image)
   const state = checkStaticRoutes(ctx, options, siteConfigured, excluded)
-  checkPrerenderedHtml(ctx, options, excluded, state)
+  checkPrerenderedHtml(ctx, state)
 }

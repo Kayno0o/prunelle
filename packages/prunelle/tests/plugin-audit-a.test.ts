@@ -10,7 +10,7 @@ import { i18n } from '../../plugin-i18n/src/index'
 import { images, optimizeImageFile, shareCard } from '../../plugin-images/src/index'
 import { ENCODE_SLOTS } from '../../plugin-images/src/pipeline'
 import { seo } from '../../plugin-seo/src/index'
-import { regions, spa } from '../../plugin-spa/src/index'
+import { spa } from '../../plugin-spa/src/index'
 import { tailwind } from '../../plugin-tailwind/src/index'
 import { ui } from '../../ui/src/plugin'
 import { build } from '../src/build/index'
@@ -56,17 +56,15 @@ afterAll(() => {
 
 describe('Issue #3635 Part 1 — Cross-plugin audit fixes', () => {
   describe('1. @prunellejs/spa — CSP styles, history coordination, redirects, DOM clobbering, dir, auth links', () => {
-    it('emits pru-island.css in spa() and regions() builds for CSP-safe island styles', async () => {
+    it('inlines CSP-safe island styles in spa() without emitting pru-island.css network requests', async () => {
       const dir = makeTemp('prunelle-spa-css-')
       mkdirSync(join(dir, 'src/routes'), { recursive: true })
       writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Static</h1> }\n')
 
-      const manifest = await build({ root: dir, plugins: [spa(), regions()] })
-      expect(manifest.assets).toContain('pru-island.css')
-      expect(manifest.styles.filter(s => s.endsWith('/pru-island.css'))).toHaveLength(1)
-      const css = readFileSync(join(dir, 'dist/client/pru-island.css'), 'utf8')
-      expect(css).toContain('pru-island')
-      expect(css).toContain('display:contents')
+      const manifest = await build({ root: dir, plugins: [spa()] })
+      expect(manifest.assets).not.toContain('pru-island.css')
+      expect(manifest.styles.some(s => s.endsWith('/pru-island.css'))).toBe(false)
+      expect(manifest.headTags?.some(t => t.includes('pru-island,pru-slot,pru-s{display:contents}'))).toBe(true)
     })
 
     it('syncs <html dir>, skips pru-island inline <style>, falls back on blocked CSP <style>, and skips auth links', async () => {
@@ -234,7 +232,8 @@ describe('Issue #3635 Part 1 — Cross-plugin audit fixes', () => {
 
         const q = `?auditHist=${Date.now()}`
         const spaMod = await import(`../../plugin-spa/src/client.ts${q}`)
-        await import(`../../plugin-spa/src/regions.ts${q}`)
+        const regionsMod = await import(`../src/dom/regions.ts${q}`)
+        regionsMod.initRegions()
 
         // 1. Region link whose server response redirects records the post-redirect URL (/sets?q=a, not /old-filter?q=a)
         document.getElementById('filter')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }))
@@ -278,6 +277,63 @@ describe('Issue #3635 Part 1 — Cross-plugin audit fixes', () => {
         expect(calls.some(c => c.region === 'results')).toBe(true)
         expect(calls.some(c => c.spa === '1')).toBe(false)
         expect(document.getElementById('results')?.innerHTML).toBe('<p>results:a</p>')
+      }
+      finally {
+        globalThis.fetch = origFetch
+        await GlobalRegistrator.unregister()
+      }
+    })
+
+    it('preserves script[data-pru-build], skips cross-origin head module scripts, and uses Element.moveBefore for [data-persist] (#379)', async () => {
+      GlobalRegistrator.register({ url: 'http://localhost/plain', settings: { handleDisabledFileLoadingAsSuccess: true } })
+      const origFetch = globalThis.fetch
+      const moveBeforeCalls: Element[] = []
+      try {
+        document.head.innerHTML = '<title>Plain</title>'
+        document.body.innerHTML = '<main><h1>Plain</h1><div data-persist="player" id="live-player">PLAYING</div></main>'
+
+        // Stub Element.prototype.moveBefore in happy-dom to verify spa() calls it instead of replaceWith.
+        const origMoveBefore = (Element.prototype as unknown as { moveBefore?: (node: Node, child: Node | null) => void }).moveBefore
+        ;(Element.prototype as unknown as { moveBefore: (node: Node, child: Node | null) => void }).moveBefore = function (this: Element, node: Node, child: Node | null) {
+          moveBeforeCalls.push(node as Element)
+          this.insertBefore(node, child)
+        }
+
+        const pages: Record<string, string> = {
+          'http://localhost/with-region': [
+            '<!DOCTYPE html><html><head><title>With Region</title>',
+            '<script type="module" src="https://evil.example/payload.js"></script>',
+            '<script type="module" src="/_pru/regions-abc.js" data-pru-build="build-v1" data-pru-runtime="/_pru/runtime-xyz.js"></script>',
+            '</head><body><main><h1>With Region</h1><div data-persist="player">STUB</div></main></body></html>',
+          ].join(''),
+          'http://localhost/next': '<!DOCTYPE html><html><head><title>Next</title></head><body><main><h1>Next</h1><div data-persist="player">STUB2</div></main></body></html>',
+        }
+        globalThis.fetch = (async (input: RequestInfo | URL) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+          const res = new Response(pages[url] ?? '<html><body>404</body></html>', { status: 200, headers: { 'content-type': 'text/html' } })
+          Object.defineProperty(res, 'url', { value: url })
+          return res
+        }) as typeof fetch
+
+        const spaMod = await import(`../../plugin-spa/src/client.ts?issue379=${Date.now()}`)
+        const liveEl = document.getElementById('live-player')!
+
+        await spaMod.navigate('http://localhost/with-region', true)
+        expect(document.head.querySelector('script[data-pru-build]')?.getAttribute('data-pru-build')).toBe('build-v1')
+        expect(document.head.querySelector('script[data-pru-runtime]')?.getAttribute('data-pru-runtime')).toBe('/_pru/runtime-xyz.js')
+        expect(document.head.querySelector('script[src*="evil.example"]')).toBeNull()
+        expect(document.getElementById('live-player')).toBe(liveEl)
+        expect(moveBeforeCalls).toContain(liveEl)
+
+        // Navigating onward to a page without <Region> keeps data-pru-build intact on the document.
+        await spaMod.navigate('http://localhost/next', true)
+        expect(document.head.querySelector('script[data-pru-build]')?.getAttribute('data-pru-build')).toBe('build-v1')
+        expect(document.getElementById('live-player')).toBe(liveEl)
+
+        if (origMoveBefore === undefined)
+          delete (Element.prototype as unknown as { moveBefore?: unknown }).moveBefore
+        else
+          ;(Element.prototype as unknown as { moveBefore: unknown }).moveBefore = origMoveBefore
       }
       finally {
         globalThis.fetch = origFetch
@@ -999,6 +1055,6 @@ describe('@prunellejs/seo keeps list pages apart and splits a large sitemap (#22
     const extraUrls = () => Array.from({ length: 50_000 }, (_, i) => `/p/${String(i).padStart(5, '0')}`)
     await build({ root: dir, site: 'https://example.test', plugins: [i18n({ locales: ['en', 'fr'], defaultLocale: 'en' }), seo({ name: 'Demo', extraUrls })] })
     expect(readFileSync(join(dir, 'dist/public/sitemap.xml'), 'utf8')).toContain('<sitemap><loc>https://example.test/sitemap-2.xml</loc></sitemap>')
-    expect(readFileSync(join(dir, 'dist/public/sitemap-1.xml'), 'utf8')).toStartWith('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">\n  <url><loc>https://example.test/</loc><xhtml:link rel="alternate" hreflang="en" href="https://example.test/"/><xhtml:link rel="alternate" hreflang="fr" href="https://example.test/fr"/></url>\n')
+    expect(readFileSync(join(dir, 'dist/public/sitemap-1.xml'), 'utf8')).toStartWith('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">\n  <url><loc>https://example.test/</loc><xhtml:link rel="alternate" hreflang="en" href="https://example.test/"/><xhtml:link rel="alternate" hreflang="fr" href="https://example.test/fr"/><xhtml:link rel="alternate" hreflang="x-default" href="https://example.test/"/></url>\n')
   })
 })

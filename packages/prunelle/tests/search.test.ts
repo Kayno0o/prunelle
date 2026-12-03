@@ -733,18 +733,20 @@ describe('#279 the index is inverted and keeps excerpts, not page bodies', () =>
     expect(hit!.url).toBe('/long')
     expect(hit!.excerpt.startsWith('Opening words of the page.')).toBe(true)
     expect(queryIndex(index, 'needle').map(h => h.url)).toEqual(['/long'])
-    expect(queryIndex(index, 'eedlew').map(h => h.url)).toEqual(['/long'])
+    // Binary search on sorted terms matches exact/prefix/stem, not arbitrary mid-word substrings (#388).
+    expect(queryIndex(index, 'eedlew')).toEqual([])
   })
 
-  it('ranks a body match as an exact word, then a word prefix, then inside a word, with a bonus per extra hit', () => {
+  it('ranks a body match as an exact word, then a word prefix, then a stem match, with a bonus per extra hit', () => {
     const index = buildSearchIndex([
-      doc('/once', 'Once', 'say alpha now'),
-      doc('/thrice', 'Thrice', 'alpha alpha alpha'),
-      doc('/prefix', 'Prefix', 'say alphabet now'),
-      doc('/inside', 'Inside', 'say unalphabetical now'),
+      doc('/once', 'Once', 'say routes now'),
+      doc('/thrice', 'Thrice', 'routes routes routes'),
+      doc('/prefix', 'Prefix', 'say routeset now'),
+      doc('/stem', 'Stem', 'say routing now'),
+      doc('/inside', 'Inside', 'say unrouteset now'),
     ])
-    const hits = queryIndex(index, 'alpha')
-    expect(hits.map(h => [h.url, h.score])).toEqual([['/thrice', 3.8], ['/once', 3], ['/prefix', 2], ['/inside', 1]])
+    const hits = queryIndex(index, 'routes')
+    expect(hits.map(h => [h.url, h.score])).toEqual([['/thrice', 3.8], ['/once', 3], ['/prefix', 2], ['/stem', 1]])
   })
 
   it('still answers from an index written with whole bodies (version 1)', () => {

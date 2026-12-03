@@ -239,14 +239,14 @@ describe('@prunellejs/analytics server-side page views & providers (#11)', () =>
     expect(pvBody.type).toBe('event')
     expect(pvBody.payload.website).toBe('site-uuid-123')
     expect(pvBody.payload.hostname).toBe('example.com')
-    expect(pvBody.payload.url).toBe('/')
+    expect(pvBody.payload.url).toBe('https://example.com/')
     expect(pvBody.payload.language).toBe('fr-FR')
     expect(pvBody.payload.id).toMatch(/^[0-9a-f]{64}$/)
 
     const evCall = transport.calls[1]!
     const evBody = JSON.parse(evCall.body) as { type: string, payload: Record<string, unknown> }
     expect(evBody.payload.name).toBe('cta_click')
-    expect(evBody.payload.url).toBe('/pricing')
+    expect(evBody.payload.url).toBe('https://example.com/pricing')
     expect(evBody.payload.data).toEqual({ tier: 'pro', seats: 5 })
 
     await app.app.dispose?.()
@@ -742,8 +742,9 @@ describe('@prunellejs/analytics consent it waits on (#105)', () => {
     }
     const vendor = umami({ websiteId: 'w', host: 'https://stats.vendor.example', requiresConsent: false })
     expect(await warningsAt(analytics({ provider: vendor }), 'https://example.com')).toEqual([warningFor('stats.vendor.example', 'https://example.com')])
-    expect(await warningsAt(analytics({ provider: plausible({ domain: 'example.com', host: 'https://stats.vendor.example' }) }), 'https://example.com')).toEqual([warningFor('stats.vendor.example', 'https://example.com')])
-    expect(await warningsAt(analytics({ provider: plausible({ domain: 'example.com', host: 'https://stats.example.com' }) }), undefined)).toEqual([warningFor('stats.example.com', undefined)])
+    expect(await warningsAt(analytics({ provider: plausible({ domain: 'example.com', host: 'https://stats.vendor.example', requiresConsent: false }) }), 'https://example.com')).toEqual([warningFor('stats.vendor.example', 'https://example.com')])
+    expect(await warningsAt(analytics({ provider: plausible({ domain: 'example.com', host: 'https://stats.vendor.example' }) }), 'https://example.com')).toEqual([])
+    expect(await warningsAt(analytics({ provider: plausible({ domain: 'example.com', host: 'https://stats.example.com', requiresConsent: false }) }), undefined)).toEqual([warningFor('stats.example.com', undefined)])
     expect(await warningsAt(analytics({ provider: plausible({ domain: 'example.com', host: 'https://stats.example.com' }) }), 'https://example.com')).toEqual([])
     expect(await warningsAt(analytics({ provider: umami({ websiteId: 'w', host: 'http://localhost:3000', requiresConsent: false }) }), undefined)).toEqual([])
     expect(await warningsAt(analytics({ provider: umami({ websiteId: 'w', host: 'https://stats.vendor.example' }) }), 'https://example.com')).toEqual([])
@@ -772,7 +773,8 @@ describe('@prunellejs/analytics consent it waits on (#105)', () => {
       plugins: [analytics({ provider: custom({ sendPageview() {}, requiresConsent: true }), webVitals: true })],
     })
     expect(app.manifest!.assets.filter(a => a.includes('vitals'))).toEqual([])
-    expect(await (await app.get('/')).text()).toContain('<script defer src="/_pru/analytics/vitals.js"></script>')
+    expect(await (await app.get('/')).text()).not.toContain('<script defer src="/_pru/analytics/vitals.js"></script>')
+    expect(await (await app.get('/about')).text()).toContain('<script defer src="/_pru/analytics/vitals.js"></script>')
 
     const refused = await app.get('/_pru/analytics/vitals.js')
     expect(refused.status).toBe(200)
@@ -1330,7 +1332,7 @@ describe('#256 browser prerender activation beacon and Vary: Purpose', () => {
         fn()
       for (const fn of listeners)
         fn()
-      expect(beacons).toEqual([{ url: '/_pru/analytics/view', body: '/about?ref=home' }])
+      expect(beacons).toEqual([{ url: '/_pru/analytics/view', body: JSON.stringify({ path: '/about?ref=home', referrer: '' }) }])
 
       // Deliver beacon to server -> counted once!
       const beaconRes = await app.fetch(new Request(`http://localhost${beacons[0]!.url}`, {
@@ -1375,7 +1377,7 @@ describe('#256 browser prerender activation beacon and Vary: Purpose', () => {
         { sendBeacon(url: string, body: string) { beacons.push({ url, body }); return true } },
         { pathname: '/about', search: '' },
       )
-      expect(beacons).toEqual([{ url: '/_pru/analytics/view', body: '/about' }])
+      expect(beacons).toEqual([{ url: '/_pru/analytics/view', body: JSON.stringify({ path: '/about', referrer: '' }) }])
 
       // @prunellejs/spa prefetch gets x-pru-view + Vary without injecting the inline script.
       const spaPrefetch = await app.get('/about', { 'user-agent': FIREFOX, 'purpose': 'prefetch', 'x-pru-spa': '1' })

@@ -8,12 +8,13 @@ const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
 export function isOwnHost(host: string | undefined, site: string | undefined): boolean {
   if (host === undefined)
     return false
-  if (LOOPBACK_HOSTS.has(host))
+  const normalizedHost = host.toLowerCase()
+  if (LOOPBACK_HOSTS.has(normalizedHost))
     return true
   if (site === undefined || !URL.canParse(site))
     return false
   const base = new URL(site).hostname.toLowerCase().replace(/^www\./, '')
-  return host === base || host === `www.${base}` || host.endsWith(`.${base}`)
+  return normalizedHost === base || normalizedHost === `www.${base}` || normalizedHost.endsWith(`.${base}`)
 }
 
 export function resolveConsentCategory(options: AnalyticsOptions, site: string | undefined): string | undefined {

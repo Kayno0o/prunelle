@@ -89,8 +89,8 @@ function isThirdPartyPlausibleHost(host: string): boolean {
 
 /**
  * Plausible Events API provider (`POST <host>/api/event`).
- * Self-hosted Plausible without `sendIp: true` defaults to `requiresConsent: false`.
  * Third-party `https://plausible.io` defaults to `requiresConsent: true` unless explicitly opted out.
+ * Any other `host` leaves `requiresConsent` unset so `analytics()` requires consent unless `host` is the app's own.
  */
 export function plausible(options: PlausibleOptions): AnalyticsProvider {
   const domain = assertNonEmpty(options.domain, 'plausible() domain')
@@ -98,7 +98,7 @@ export function plausible(options: PlausibleOptions): AnalyticsProvider {
   const endpoint = `${host}/api/event`
   const timeoutMs = resolveTimeoutMs(options.timeoutMs)
   const fetchImpl: FetchLike = options.fetch ?? globalThis.fetch
-  const defaultRequiresConsent = isThirdPartyPlausibleHost(host)
+  const defaultRequiresConsent = isThirdPartyPlausibleHost(host) ? true : undefined
 
   const send = async (
     name: string,
@@ -159,7 +159,7 @@ export function umami(options: UmamiOptions): AnalyticsProvider {
     const payload: Record<string, unknown> = {
       website: websiteId,
       hostname: item.hostname,
-      url: item.path,
+      url: item.url,
       referrer: item.referrer ?? '',
       language: item.language ?? '',
       id: item.visitorId,

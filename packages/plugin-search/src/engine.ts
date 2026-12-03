@@ -2,7 +2,7 @@
 
 import type { HighlightSegment, LegacySearchIndex, SearchHit, SearchIndex, SearchIndexDocument, SearchQueryOptions } from './types'
 import { buildTerms, scoreBodies, toIndexDocument } from './inverted'
-import { extractTokens, hasNonAscii, normalizeChar, normalizeText, tokenize, WHITESPACE_RE } from './normalize'
+import { extractTokens, hasNonAscii, normalizeChar, normalizeText, stemToken, tokenize, WHITESPACE_RE } from './normalize'
 
 export { normalizeText, tokenize }
 
@@ -10,6 +10,7 @@ export { normalizeText, tokenize }
 const MAX_QUERY_LENGTH = 128
 const MAX_QUERY_TERMS = 8
 const HTML_ESC_RE = /[&<>"']/g
+const WORD_CHAR_RE = /[\p{L}\p{N}]/u
 const HTML_ESC_MAP: Record<string, string> = {
   '&': '&amp;',
   '<': '&lt;',
@@ -42,12 +43,13 @@ interface Span {
 interface PreparedField {
   norm: string
   tokenSet: Set<string>
+  stemSet: Set<string>
 }
 
 interface PreparedDoc {
   doc: SearchIndexDocument
   localeLower: string
-  urlNorm: string
+  url: PreparedField
   title: PreparedField
   headings: PreparedField
   tags: PreparedField
@@ -63,6 +65,7 @@ interface PreparedIndex {
 const EMPTY_FIELD: PreparedField = {
   norm: '',
   tokenSet: new Set<string>(),
+  stemSet: new Set<string>(),
 }
 
 const preparedIndexCache = new WeakMap<SearchIndex | LegacySearchIndex, PreparedIndex>()
@@ -73,7 +76,11 @@ function prepareField(text: string | undefined): PreparedField {
   const norm = normalizeText(text)
   if (norm.length === 0)
     return EMPTY_FIELD
-  return { norm, tokenSet: new Set(extractTokens(norm)) }
+  const tokenSet = new Set(extractTokens(norm))
+  const stemSet = new Set<string>()
+  for (const tok of tokenSet)
+    stemSet.add(stemToken(tok))
+  return { norm, tokenSet, stemSet }
 }
 
 /** The index in the current format: a version 1 index (page bodies) is inverted the first time it is queried. */
@@ -91,7 +98,7 @@ function getPrepared(source: SearchIndex | LegacySearchIndex): PreparedIndex {
     docs: index.documents.map(doc => ({
       doc,
       localeLower: doc.locale.toLowerCase(),
-      urlNorm: normalizeText(doc.url),
+      url: prepareField(doc.url),
       title: prepareField(doc.title),
       headings: prepareField(doc.headings.length > 0 ? doc.headings.join(' ') : undefined),
       tags: prepareField(doc.tags !== undefined && doc.tags.length > 0 ? doc.tags.join(' ') : undefined),
@@ -146,21 +153,68 @@ function buildNormalizedMap(text: string): NormalizedMap {
   return { norm, origStart, origEnd }
 }
 
+function isWordChar(ch: string | undefined): boolean {
+  return ch !== undefined && WORD_CHAR_RE.test(ch)
+}
+
+function pushSpan(map: NormalizedMap, spans: Span[], idx: number, len: number): void {
+  const start = map.origStart[idx]
+  const end = map.origEnd[idx + len - 1]
+  if (start !== undefined && end !== undefined && end > start)
+    spans.push({ start, end })
+}
+
+function findDirectTermSpans(map: NormalizedMap, term: string, spans: Span[]): number {
+  const before = spans.length
+  const wholeWordOnly = term.length < 3
+  let from = 0
+  while (from < map.norm.length) {
+    const idx = map.norm.indexOf(term, from)
+    if (idx === -1)
+      break
+    const atStart = !isWordChar(map.norm[idx - 1])
+    const atEnd = !wholeWordOnly || !isWordChar(map.norm[idx + term.length])
+    if (atStart && atEnd) {
+      pushSpan(map, spans, idx, term.length)
+      from = idx + term.length
+    }
+    else {
+      from = idx + 1
+    }
+  }
+  return spans.length - before
+}
+
+function findStemSpans(map: NormalizedMap, stem: string, spans: Span[]): void {
+  let from = 0
+  while (from < map.norm.length) {
+    const idx = map.norm.indexOf(stem, from)
+    if (idx === -1)
+      break
+    if (!isWordChar(map.norm[idx - 1])) {
+      let endIdx = idx + stem.length
+      while (endIdx < map.norm.length && isWordChar(map.norm[endIdx]))
+        endIdx++
+      if (stemToken(map.norm.slice(idx, endIdx)) === stem) {
+        pushSpan(map, spans, idx, endIdx - idx)
+        from = endIdx
+        continue
+      }
+    }
+    from = idx + 1
+  }
+}
+
 function findTermSpans(map: NormalizedMap, terms: readonly string[]): Span[] {
   const spans: Span[] = []
   for (const term of terms) {
     if (term.length === 0)
       continue
-    let from = 0
-    while (from < map.norm.length) {
-      const idx = map.norm.indexOf(term, from)
-      if (idx === -1)
-        break
-      const start = map.origStart[idx]
-      const end = map.origEnd[idx + term.length - 1]
-      if (start !== undefined && end !== undefined && end > start)
-        spans.push({ start, end })
-      from = idx + term.length
+    const matched = findDirectTermSpans(map, term, spans)
+    if (matched === 0 && term.length >= 3) {
+      const stem = stemToken(term)
+      if (stem !== term)
+        findStemSpans(map, stem, spans)
     }
   }
   if (spans.length <= 1)
@@ -222,19 +276,32 @@ export function renderHighlightedHtml(text: string, query: string): string {
 function scoreFieldForTerm(
   field: PreparedField,
   term: string,
+  stem: string,
   weights: FieldWeights,
 ): number {
   if (field.norm.length === 0)
     return 0
   if (field.tokenSet.has(term))
     return weights.exact
-  if (!field.norm.includes(term))
+  if (term.length < 3)
     return 0
   for (const tok of field.tokenSet) {
     if (tok.startsWith(term))
       return weights.prefix
   }
-  return weights.sub
+  return field.stemSet.has(stem) ? weights.sub : 0
+}
+
+function matchesUrlTerm(field: PreparedField, term: string, stem: string): boolean {
+  if (field.tokenSet.has(term))
+    return true
+  if (term.length < 3)
+    return false
+  for (const tok of field.tokenSet) {
+    if (tok.startsWith(term))
+      return true
+  }
+  return field.stemSet.has(stem)
 }
 
 function scorePreparedDocument(
@@ -242,6 +309,7 @@ function scorePreparedDocument(
   bodyScores: readonly Float64Array[],
   docId: number,
   terms: readonly string[],
+  stems: readonly string[],
   normPhrase: string,
 ): { score: number, matchedTerms: string[] } | undefined {
   let total = 0
@@ -249,11 +317,12 @@ function scorePreparedDocument(
 
   for (let t = 0; t < terms.length; t++) {
     const term = terms[t]!
-    const termScore = scoreFieldForTerm(prepared.title, term, TITLE_WEIGHTS)
-      + scoreFieldForTerm(prepared.headings, term, HEADINGS_WEIGHTS)
-      + scoreFieldForTerm(prepared.tags, term, TAGS_WEIGHTS)
+    const stem = stems[t]!
+    const termScore = scoreFieldForTerm(prepared.title, term, stem, TITLE_WEIGHTS)
+      + scoreFieldForTerm(prepared.headings, term, stem, HEADINGS_WEIGHTS)
+      + scoreFieldForTerm(prepared.tags, term, stem, TAGS_WEIGHTS)
       + bodyScores[t]![docId]!
-      + (prepared.urlNorm.includes(term) ? 2 : 0)
+      + (matchesUrlTerm(prepared.url, term, stem) ? 2 : 0)
     if (termScore === 0)
       return undefined
     total += termScore
@@ -262,7 +331,7 @@ function scorePreparedDocument(
 
   if (prepared.title.norm === normPhrase)
     total += 25
-  else if (normPhrase.length > 0 && prepared.title.norm.includes(normPhrase))
+  else if (normPhrase.length >= 3 && prepared.title.norm.includes(normPhrase))
     total += 12
   if (terms.length > 1 && prepared.headings.norm.includes(normPhrase))
     total += 6
@@ -295,7 +364,12 @@ export function buildExcerpt(body: string, terms: readonly string[], maxLength =
   const map = buildNormalizedMap(clean)
   let firstMatch = -1
   for (const term of terms) {
-    const pos = map.norm.indexOf(term)
+    let pos = map.norm.indexOf(term)
+    if (pos === -1 && term.length >= 3) {
+      const stem = stemToken(term)
+      if (stem !== term)
+        pos = map.norm.indexOf(stem)
+    }
     if (pos !== -1) {
       const origPos = map.origStart[pos] ?? 0
       if (firstMatch === -1 || origPos < firstMatch)
@@ -345,13 +419,14 @@ export function queryIndex(source: SearchIndex | LegacySearchIndex, query: strin
 
   const { index, docs } = getPrepared(source)
   const localeFilter = resolveLocaleFilter(docs, options?.locale)
+  const stems = terms.map(term => term.length >= 3 ? stemToken(term) : term)
   const bodyScores = terms.map(term => scoreBodies(index, term, docs.length))
   const candidates: Array<{ doc: SearchIndexDocument, score: number, matchedTerms: string[] }> = []
   for (let docId = 0; docId < docs.length; docId++) {
     const prepared = docs[docId]!
     if (localeFilter !== undefined && prepared.localeLower !== localeFilter)
       continue
-    const scored = scorePreparedDocument(prepared, bodyScores, docId, terms, normPhrase)
+    const scored = scorePreparedDocument(prepared, bodyScores, docId, terms, stems, normPhrase)
     if (scored === undefined)
       continue
     candidates.push({ doc: prepared.doc, score: scored.score, matchedTerms: scored.matchedTerms })

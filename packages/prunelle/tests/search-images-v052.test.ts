@@ -10,10 +10,10 @@ import type { SearchDocument, SearchIndex } from '@prunellejs/search'
 import { buildSearchIndex, normalizeText, queryIndex, renderSearchPage, search } from '@prunellejs/search'
 import { renderMarkdown } from '../../plugin-content/src/markdown'
 import { persistedCardResolver, SHARE_CARD_CONFIG_SERVICE, shareCard } from '../../plugin-images/src/card'
-import { runtimeStoreLimits } from '../../plugin-images/src/cache'
+import { runtimeStoreLimits, unusedOgAndMdCacheFiles } from '../../plugin-images/src/cache'
 import { readImageDimensions } from '../../plugin-images/src/dimensions'
 import { stripImageMetadata } from '../../plugin-images/src/metadata'
-import { encodeVariants, planVariantJobs } from '../../plugin-images/src/pipeline'
+import { assembleImageAsset, encodeVariants, planVariantJobs } from '../../plugin-images/src/pipeline'
 import { createMarkdownImageResolver, images, optimizeImageFile } from '../../plugin-images/src/plugin'
 import {
   computeEtag,
@@ -97,24 +97,23 @@ describe('#69 @prunellejs/search — pre-normalized index, --compile buildData, 
     expect(normalizeText('Café Œuvre Straße Łódź')).toBe('cafe oeuvre strasse lodz')
   })
 
-  it('serves GET /search from buildData.indexes even when dist/public is absent (--compile single binary)', async () => {
+  it('serves GET /search lazily from dist/public without duplicating indexes in manifest pluginData (#388)', async () => {
     const dir = makeTemp('prunelle-search-compile-')
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     writeFileSync(join(dir, 'src/routes/index.tsx'), `
       import { Head } from 'prunelle'
       export const prerender = true
       export default function Home() {
-        return <main><Head><title>Embedded Binary Search</title></Head><h1>Single Binary</h1><p>Works without public directory on disk.</p></main>
+        return <main><Head><title>Embedded Binary Search</title></Head><h1>Single Binary</h1><p>Works lazily from public index.</p></main>
       }
     `)
 
     const plugins = [search()]
     const manifest = await build({ root: dir, plugins })
-    expect(manifest.pluginData?.['@prunellejs/search']).toBeDefined()
-
-    // Remove dist/public completely to simulate a --compile single-binary runtime with no public files on disk
-    rmSync(join(dir, 'dist/public'), { recursive: true, force: true })
-    expect(existsSync(join(dir, 'dist/public'))).toBe(false)
+    const pluginData = manifest.pluginData?.['@prunellejs/search']
+    expect(pluginData).toBeDefined()
+    expect(pluginData).not.toHaveProperty('indexes')
+    expect(pluginData?.files).toEqual({ en: 'search-index/en.json' })
 
     const app = await createServer({ root: dir, plugins })
     try {
@@ -126,6 +125,17 @@ describe('#69 @prunellejs/search — pre-normalized index, --compile buildData, 
     }
     finally {
       await app.dispose?.()
+    }
+
+    // When dist/public is absent, server falls back cleanly to live index without throwing.
+    rmSync(join(dir, 'dist/public'), { recursive: true, force: true })
+    const fallbackApp = await createServer({ root: dir, plugins })
+    try {
+      const res = await fallbackApp.handle(new Request('http://localhost/search?q=binary'))
+      expect(res.status).toBe(200)
+    }
+    finally {
+      await fallbackApp.dispose?.()
     }
   })
 
@@ -1022,5 +1032,154 @@ describe('#190 shareCard wraps long titles, subtitles, and overlong words with e
     finally {
       process.env.PATH = prevPath
     }
+  })
+})
+
+describe('#386 @prunellejs/images — ogsrc retention, async failure safety, GIF pass-through, <Picture> & fallbackSrc cap', () => {
+  // Minimal valid 2x3 GIF89a header + image descriptor
+  const VALID_2X3_GIF = new Uint8Array([
+    0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x02, 0x00, 0x03, 0x00, 0x80, 0x00, 0x00,
+    0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x2C, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00,
+    0x03, 0x00, 0x00, 0x02, 0x02, 0x4C, 0x01, 0x00, 0x3B,
+  ])
+
+  it('preserves ogsrc-*.svg restart-survival files and runtime/ cache dir during pruneCache and unusedOgAndMdCacheFiles', async () => {
+    expect(unusedOgAndMdCacheFiles(
+      ['og-kept.png', 'og-stale.png', 'ogsrc-dyn-123.svg', 'md-stale-320w.webp', 'runtime'],
+      ['og/kept.png'],
+    )).toEqual(['og-stale.png', 'md-stale-320w.webp'])
+
+    const dir = makeTemp('prunelle-ogsrc-prune-')
+    const cacheDir = join(dir, '.prunelle-cache/images')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    mkdirSync(join(dir, 'src/assets'), { recursive: true })
+    mkdirSync(join(cacheDir, 'runtime'), { recursive: true })
+    writeFileSync(join(dir, 'src/assets/hero.png'), VALID_1X1_PNG)
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `
+      import hero from '../assets/hero.png'
+      export const prerender = true
+      export default function Home() { return <main><img src={hero.src} width={hero.width} height={hero.height} alt="" /></main> }
+    `)
+    writeFileSync(join(cacheDir, 'ogsrc-dynamic-card-abc.svg'), '<svg/>')
+    writeFileSync(join(cacheDir, 'stale-imported-old.webp'), 'stale')
+    writeFileSync(join(cacheDir, 'runtime/kept-runtime.webp'), 'rt')
+
+    await build({ root: dir, plugins: [images({ widths: [1], formats: ['webp'] })] })
+
+    expect(existsSync(join(cacheDir, 'ogsrc-dynamic-card-abc.svg'))).toBe(true)
+    expect(existsSync(join(cacheDir, 'runtime/kept-runtime.webp'))).toBe(true)
+    expect(existsSync(join(cacheDir, 'stale-imported-old.webp'))).toBe(false)
+  })
+
+  it('fails the build instead of leaving broken 404 URLs when async shareCard or optimizeImageFile encoding fails', async () => {
+    const dir = makeTemp('prunelle-async-fail-')
+    const failBin = join(dir, 'fail-bin')
+    mkdirSync(failBin)
+    writeFileSync(join(failBin, 'rsvg-convert'), '#!/bin/sh\nexit 1\n')
+    writeFileSync(join(failBin, 'magick'), '#!/bin/sh\nexit 1\n')
+    chmodSync(join(failBin, 'rsvg-convert'), 0o755)
+    chmodSync(join(failBin, 'magick'), 0o755)
+
+    const prevPath = process.env.PATH
+    process.env.PATH = `${failBin}:/usr/bin:/bin`
+    try {
+      // 1. shareCard rasterization failure during prerender build
+      const cardApp = makeTemp('prunelle-card-fail-')
+      mkdirSync(join(cardApp, 'src/routes'), { recursive: true })
+      writeFileSync(join(cardApp, 'src/routes/index.tsx'), `
+        import { shareCard } from ${JSON.stringify(join(import.meta.dir, '../../plugin-images/src/index.ts'))}
+        export const prerender = true
+        export default function Home() { return <main data-card={shareCard({ title: 'Broken Card' })} /> }
+      `)
+      await expect(build({ root: cardApp, plugins: [images()] })).rejects.toThrow('failed to rasterize')
+
+      // 2. optimizeImageFile encoding failure during prerender build
+      const mdApp = makeTemp('prunelle-md-fail-')
+      mkdirSync(join(mdApp, 'src/routes'), { recursive: true })
+      writeFileSync(join(mdApp, 'hero.png'), VALID_1X1_PNG)
+      writeFileSync(join(mdApp, 'src/routes/index.tsx'), `
+        import { optimizeImageFile } from ${JSON.stringify(join(import.meta.dir, '../../plugin-images/src/index.ts'))}
+        export const prerender = true
+        export default function Home() {
+          const hero = optimizeImageFile(${JSON.stringify(join(mdApp, 'hero.png'))}, { widths: [1], formats: ['webp'] })
+          return <main><img src={hero.src} width={hero.width} height={hero.height} alt="" /></main>
+        }
+      `)
+      await expect(build({ root: mdApp, plugins: [images({ widths: [1], formats: ['webp'] })] })).rejects.toThrow('failed to encode')
+    }
+    finally {
+      process.env.PATH = prevPath
+    }
+  })
+
+  it('caps fallbackSrc width at <= 1280 and avoids duplicating webpSrcset on <Picture> <img>', async () => {
+    const asset4k = assembleImageAsset(
+      {
+        width: 4000,
+        height: 3000,
+        files: [320, 640, 1280, 1920, 4000].flatMap(w => [
+          { rel: `img/hero-abc-${w}w.avif`, width: w, format: 'avif' },
+          { rel: `img/hero-abc-${w}w.webp`, width: w, format: 'webp' },
+        ]),
+      },
+      '/tmp',
+      '',
+      '/_pru',
+      () => {},
+    )
+    expect(asset4k.src).toBe('/_pru/img/hero-abc-1280w.webp')
+    expect(asset4k.webpSrcset).toContain('4000w')
+
+    // When all widths exceed 1280, picks the smallest available width
+    const assetAllLarge = assembleImageAsset(
+      {
+        width: 2400,
+        height: 1600,
+        files: [
+          { rel: 'img/big-abc-1600w.webp', width: 1600, format: 'webp' },
+          { rel: 'img/big-abc-2400w.webp', width: 2400, format: 'webp' },
+        ],
+      },
+      '/tmp',
+      '',
+      '/_pru',
+      () => {},
+    )
+    expect(assetAllLarge.src).toBe('/_pru/img/big-abc-1600w.webp')
+
+    // Render <Picture> in a real page and verify <img> has no duplicate srcset/sizes and uses capped fallback src
+    const dir = makeTemp('prunelle-picture-nodup-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    mkdirSync(join(dir, 'src/assets'), { recursive: true })
+    writeFileSync(join(dir, 'src/assets/anim.gif'), VALID_2X3_GIF)
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `
+      import { Picture } from ${JSON.stringify(join(import.meta.dir, '../../plugin-images/src/index.ts'))}
+      import anim from '../assets/anim.gif'
+      const hero = ${JSON.stringify(asset4k)}
+      export const prerender = true
+      export default function Home() {
+        return (
+          <main>
+            <Picture src={hero} alt="Hero" sizes="100vw" />
+            <img src={anim.src} width={anim.width} height={anim.height} alt="Anim" />
+          </main>
+        )
+      }
+    `)
+    const manifest = await build({ root: dir, plugins: [images()], static: true })
+    const html = readFileSync(join(dir, 'dist/index.html'), 'utf8')
+    const pictureMatch = /<picture>([\s\S]*?)<\/picture>/.exec(html)
+    expect(pictureMatch).not.toBeNull()
+    const pictureHtml = pictureMatch![1]!
+    expect(pictureHtml).toContain('<source type="image/avif"')
+    expect(pictureHtml).toContain('<source type="image/webp"')
+    const imgTag = /<img\b[^>]*>/.exec(pictureHtml)?.[0] ?? ''
+    expect(imgTag).toContain('src="/_pru/img/hero-abc-1280w.webp"')
+    expect(imgTag).not.toContain('srcset=')
+    expect(imgTag).not.toContain('sizes=')
+
+    // .gif import passed through as-is with parsed 2x3 dimensions
+    expect(manifest.assets.some(a => a.startsWith('img/anim-') && a.endsWith('.gif'))).toBe(true)
+    expect(html).toContain('width="2" height="3" alt="Anim"')
   })
 })

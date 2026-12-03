@@ -753,19 +753,31 @@ describe('#196 loader collections share loads across requests and time out', () 
     expect(seen?.aborted).toBe(true)
   })
 
-  it('aborts the signal of a load in flight when the cache is cleared', async () => {
+  it('lets an in-flight load finish when clearCache() is called, while future reads start fresh (#388)', async () => {
     let seen: AbortSignal | undefined
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    let loads = 0
     const col = defineCollection({
       name: 'reload',
-      load: ({ signal }) => {
-        seen = signal
-        return new Promise(() => {})
+      load: async ({ signal }) => {
+        const n = ++loads
+        if (n === 1) {
+          seen = signal
+          await gate
+        }
+        return [{ slug: `v${n}`, data: { n } }]
       },
     })
     const pending = inRequest(() => col.all())
     col.clearCache()
-    await expect(pending).rejects.toThrow('@prunellejs/content: collection "reload" load was cancelled: its cache was cleared.')
-    expect(seen?.aborted).toBe(true)
+    expect(seen?.aborted).toBe(false)
+    const fresh = await inRequest(() => col.all())
+    expect(fresh.map(e => e.slug)).toEqual(['v2'])
+    release()
+    const inFlight = await pending
+    expect(inFlight.map(e => e.slug)).toEqual(['v1'])
+    expect(seen?.aborted).toBe(false)
   })
 
   it('refuses a ttlMs or timeoutMs that is not a usable duration', () => {
@@ -777,23 +789,28 @@ describe('#196 loader collections share loads across requests and time out', () 
     expect(() => defineCollection({ name: 'x', ttlMs: Infinity, load: () => [] })).not.toThrow()
   })
 
-  it('keeps the load that replaced a cancelled one', async () => {
+  it('keeps the load that replaced a cleared one without poisoning the new cache (#388)', async () => {
     let loads = 0
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve })
     const col = defineCollection({
       name: 'replaced',
       ttlMs: 60_000,
       load: async () => {
-        if (++loads === 1)
-          await new Promise(() => {})
-        return [{ slug: 'a', data: {} }]
+        const n = ++loads
+        if (n === 1)
+          await firstGate
+        return [{ slug: 'a', data: { n } }]
       },
     })
-    const cancelled = inRequest(() => col.all())
+    const first = inRequest(() => col.all())
     col.clearCache()
     const replacing = inRequest(() => col.all())
-    await expect(cancelled).rejects.toThrow('load was cancelled')
-    await replacing
-    await inRequest(() => col.all())
+    expect((await replacing)[0]?.data.n).toBe(2)
+    releaseFirst()
+    expect((await first)[0]?.data.n).toBe(1)
+    // Cached value stays the replacement (2), not the late-finishing stale load (1).
+    expect((await inRequest(() => col.all()))[0]?.data.n).toBe(2)
     expect(loads).toBe(2)
   })
 })

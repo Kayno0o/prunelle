@@ -7,7 +7,7 @@ order: 5
 
 ## Responsive images & OG `shareCard()` (`@prunellejs/images`)
 
-Add `images()` to `prunelle.config.ts` to compile imported `.png`, `.jpg`, and `.webp` assets into content-hashed AVIF and WebP variants cached in `.prunelle-cache/images/`:
+Add `images()` to `prunelle.config.ts` to compile imported `.png`, `.jpg`, `.webp`, and `.avif` assets into content-hashed AVIF and WebP variants cached in `.prunelle-cache/images/` (imported `.gif` files pass through as-is with their dimensions to preserve animations):
 
 ```ts
 import { images } from '@prunellejs/images'
@@ -37,7 +37,7 @@ Every image the build ships loses its EXIF, XMP, IPTC and text metadata, so a ph
 
 The ICC colour profile is the one thing kept: a wide-gamut photo (Display P3) stays in its colours in the AVIF and WebP variants. `-strip` would drop it too.
 
-The build prunes `.prunelle-cache/images/` (`pruneCache`, on by default): after a build that prerendered pages, the share cards (`og-`) and Markdown variants (`md-`) no page registered are deleted, and the cache of imported images keeps only what the build loaded. A build that prerenders nothing leaves the cache alone, since the server reads it. The server holds the cards and Markdown variants it renders at runtime in two in-memory stores, each as large as twice the `og/` or `img/` files the build registered, and at least 256 cards and 4096 variants; the least recently served leaves first, so a flood of unique URLs cannot grow either for ever.
+The build prunes `.prunelle-cache/images/` (`pruneCache`, on by default): after a build that prerendered pages, the share cards (`og-`) and Markdown variants (`md-`) no page registered are deleted, while runtime restart-survival card sources (`ogsrc-*.svg`) and the `runtime/` variant cache stay intact, and the cache of imported images keeps only what the build loaded. A build that prerenders nothing leaves the cache alone, since the server reads it. The server holds the cards and Markdown variants it renders at runtime in two in-memory stores, each as large as twice the `og/` or `img/` files the build registered, and at least 256 cards and 4096 variants; the least recently served leaves first, so a flood of unique URLs cannot grow either for ever.
 
 Render responsive images with `<Picture>` or `image()`:
 
@@ -96,14 +96,14 @@ seo({
   },
   redirects: { '/old-url': '/new-url' },
   sitemapExclude: ['/admin'],
-  extraUrls: () => ['/docs/getting-started/introduction'],
+  extraUrls: async () => ['/docs/getting-started/introduction'],
   fonts: [
     { family: 'Fraunces', src: '@fontsource/fraunces/files/fraunces-latin-500-normal.woff2', weight: 500 },
   ],
 })
 ```
 
-The canonical link is the page's path on `site`. A list page past the first keeps its number (`/blog?page=2`), so each page of a paginated list is indexed on its own; every other query parameter, such as `utm_source`, is left out. Past 50,000 URLs, `/sitemap.xml` becomes a sitemap index over `sitemap-1.xml`, `sitemap-2.xml` and so on, 50,000 URLs each, the most one file may hold.
+The canonical link is the page's path on `site`. A list page past the first keeps its number (`/blog?page=2`), so each page of a paginated list is indexed on its own; every other query parameter, such as `utm_source`, is left out. When `@prunellejs/i18n` is active, `og:locale` and `og:locale:alternate` are emitted per request (mapping BCP 47 tags to `ll_CC`, with optional `locale` overrides as a string or `Record<locale, string>`), `/sitemap.xml` includes `hreflang="x-default"` alongside every locale alternate, and static `_redirects` exports expand exact redirect rules across all configured locales while skipping route patterns. `extraUrls` accepts a static array or a synchronous/async function. Font entries support optional `unicodeRange` (`unicode-range` in `@font-face`, opting out of automatic preload unless `preload: true`) and emit `format("opentype")` for `.otf` files. Past 50,000 URLs, `/sitemap.xml` becomes a sitemap index over `sitemap-1.xml`, `sitemap-2.xml` and so on, 50,000 URLs each, the most one file may hold.
 
 ### Web manifest icons & `@prunellejs/pwa` integration
 
@@ -132,6 +132,7 @@ When `@prunellejs/seo` is enabled, `prunelle check` warns with file, line, and f
 - Pages without a `<title>` or meta description (`[seo/missing-title]`, `[seo/missing-description]`)
 - Titles over 60 characters or descriptions over 160 characters (`[seo/long-title]`, `[seo/long-description]`)
 - Duplicate titles or descriptions across static or prerendered pages (`[seo/duplicate-title]`, `[seo/duplicate-description]`); HTML files shipped as they are from `public/` are no pages of the app and are left out
-- `noindex` pages still included in the sitemap (`[seo/noindex-in-sitemap]`)
+- Non-prerendered `noindex` routes still included in the sitemap (`[seo/noindex-in-sitemap]`); prerendered `noindex` pages are automatically omitted from `sitemap.xml`
+- More than 2 preloaded fonts in `seo({ fonts })` (`[seo/excessive-font-preload]`)
 - Missing share image (`og:image` / `seo({ image })`) when `site` is set (`[seo/missing-image]`)
 - A `seo({ image })` path with no file in `publicDir` (`[seo/missing-image-file]`)

@@ -737,7 +737,7 @@ describe('a --static export tells its host the security headers and redirects', 
     const redirects = { '/old': '/new', '/promo': { to: 'https://example.com/promo', status: 302 as const }, '/blog/:slug': '/posts/:slug' }
     const dir = appWith({})
     await build({ root: dir, static: true, minify: false, plugins: [seo({ redirects })] })
-    expect(read(dir, '_redirects')).toBe('/old /new 301\n/promo https://example.com/promo 302\n/blog/:slug /posts/:slug 301\n')
+    expect(read(dir, '_redirects')).toBe('/old /new 301\n/promo https://example.com/promo 302\n')
     const caddy = read(dir, 'prunelle.caddy')
     expect(caddy).toContain('\nredir /old /new 301\nredir /promo https://example.com/promo 302\n')
     expect(caddy).not.toContain(':slug')
