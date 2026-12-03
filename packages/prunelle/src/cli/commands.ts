@@ -233,7 +233,8 @@ function a11yCommand(cwd: string): Commands[string] {
         ? { date: new Date(`${values['audit-date']}T00:00:00Z`), rate: rawRate === '' ? Number.NaN : Number(rawRate) }
         : undefined
       if (manualAudit !== undefined) {
-        if (Number.isNaN(manualAudit.date.getTime()))
+        // A day that does not exist (2026-02-30) rolls over to the next month instead of turning NaN, so it must round-trip.
+        if (Number.isNaN(manualAudit.date.getTime()) || manualAudit.date.toISOString().slice(0, 10) !== values['audit-date'])
           return badUsage('--audit-date must be a valid YYYY-MM-DD date, e.g. --audit-date 2026-03-31')
         if (!(manualAudit.rate >= 0 && manualAudit.rate <= 100))
           return badUsage(`--rate must be a percentage from 0 to 100, got "${values.rate}"`)

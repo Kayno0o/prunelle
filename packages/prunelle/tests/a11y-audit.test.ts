@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { A11yAuditReport } from '../src/a11y/index'
+import { formatFrenchDate } from '../src/a11y/declaration'
 import { auditAccessibility, draftAccessibilityStatement, formatA11yReport, inferComplianceStatus, rgaaCriteriaForAxeRule } from '../src/a11y/index'
 import { build } from '../src/build/index'
 import { checkProject } from '../src/cli/check'
@@ -527,6 +528,20 @@ describe('accessibility statement from a recorded manual audit (#106)', () => {
     expect(await runCli(['a11y', '--draft', '--audit-date', '2026-03-31', '--rate', '   '], { cwd: dir })).toBe(2)
     expect(existsSync(join(dir, 'src/routes/accessibilite.tsx'))).toBe(false)
     rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('refuses an --audit-date that is not a real day instead of rolling it over (#418)', async () => {
+    const dir = statementApp()
+    expect(await runCli(['a11y', '--draft', '--audit-date', '2026-02-30', '--rate', '90'], { cwd: dir })).toBe(2)
+    expect(await runCli(['a11y', '--draft', '--audit-date', '2026-04-31', '--rate', '90'], { cwd: dir })).toBe(2)
+    expect(existsSync(join(dir, 'src/routes/accessibilite.tsx'))).toBe(false)
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('dates a draft by the day in Paris, not in UTC (#418)', () => {
+    expect(formatFrenchDate(new Date('2026-07-01T22:30:00Z'))).toEqual({ iso: '2026-07-02', human: '2 juillet 2026' })
+    expect(formatFrenchDate(new Date('2026-01-01T22:30:00Z'))).toEqual({ iso: '2026-01-01', human: '1 janvier 2026' })
+    expect(formatFrenchDate(new Date('2026-03-31T00:00:00Z'))).toEqual({ iso: '2026-03-31', human: '31 mars 2026' })
   })
 
   it('prunelle check warns when prunelle.config.ts still imports removed a11y() from prunelle/config (#381)', async () => {

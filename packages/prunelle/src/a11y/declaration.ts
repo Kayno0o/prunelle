@@ -88,14 +88,11 @@ export function escapeAttr(value: string): string {
     .replaceAll('>', '&gt;')
 }
 
+// The day in Paris: a draft written between midnight and 2 a.m. there is still dated by the UTC day before otherwise.
 export function formatFrenchDate(date: Date): { iso: string, human: string } {
-  const iso = date.toISOString().slice(0, 10)
-  const human = new Intl.DateTimeFormat('fr-FR', {
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric',
-    timeZone: 'UTC',
-  }).format(date)
+  const timeZone = 'Europe/Paris'
+  const iso = new Intl.DateTimeFormat('en-CA', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone }).format(date)
+  const human = new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'long', year: 'numeric', timeZone }).format(date)
   return { iso, human }
 }
 
