@@ -154,3 +154,44 @@ describe('#164 HTML form attribute support in form field checks', () => {
     expect(res.errors).toEqual([])
   })
 })
+
+describe('#401 form fields that come from a child expression', () => {
+  const routes = {
+    children: `
+      import { save } from '../actions'
+      function Wrap(props: { children?: unknown }) { return <form action={save} method="post">{props.children}<button type="submit">Go</button></form> }
+      function Wrap2({ children }: { children?: unknown }) { return <form action={save} method="post">{children}<button type="submit">Go</button></form> }
+      export default function Home() { return <main><Wrap><input name="email" /></Wrap><Wrap2><input name="email" /></Wrap2></main> }
+    `,
+    variable: `
+      import { save } from '../actions'
+      const fields = <input name="email" />
+      export default function Home() { return <form action={save} method="post">{fields}<button type="submit">Go</button></form> }
+    `,
+    call: `
+      import { save } from '../actions'
+      function renderFields() { return <input name="email" /> }
+      export default function Home() { return <form action={save} method="post"><div>{renderFields()}</div><button type="submit">Go</button></form> }
+    `,
+  }
+
+  for (const [name, source] of Object.entries(routes)) {
+    it(`does not report a missing field for ${name}`, async () => {
+      const dir = makeApp({ 'src/actions.ts': emailSchemaAction, 'src/routes/index.tsx': source })
+      const res = await checkProject(dir, { skipTypecheck: true })
+      expect(res.errors).toEqual([])
+    })
+  }
+
+  it('still reports a missing field when the children are literal and lack it', async () => {
+    const dir = makeApp({
+      'src/actions.ts': emailSchemaAction,
+      'src/routes/index.tsx': `
+        import { save } from '../actions'
+        export default function Home() { return <form action={save} method="post"><p>hello</p><button type="submit">Go</button></form> }
+      `,
+    })
+    const res = await checkProject(dir, { skipTypecheck: true })
+    expect(res.errors.some(e => e.includes('form/missing-field'))).toBe(true)
+  })
+})

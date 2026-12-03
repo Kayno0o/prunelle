@@ -369,6 +369,24 @@ function recordControlField(node: JSXElement, tag: string, file: string, propsSc
   return false
 }
 
+function containsJsx(node: Node): boolean {
+  let found = false
+  walk(node, (n) => {
+    if (n.type === 'JSXElement' || n.type === 'JSXFragment') found = true
+    return found ? false : undefined
+  })
+  return found
+}
+
+/** A child like `{props.children}`, `{fields}` or `{renderFields()}`: the check cannot see which controls it renders. */
+function hasOpaqueChild(children: readonly Node[]): boolean {
+  return children.some((child) => {
+    if (child.type !== 'JSXExpressionContainer' || child.expression.type === 'JSXEmptyExpression') return false
+    const expr = unwrapTsExpr(child.expression)
+    return (expr.type === 'Identifier' || expr.type === 'MemberExpression' || expr.type === 'CallExpression') && !containsJsx(expr)
+  })
+}
+
 function collectFormFields(formNode: JSXElement, enclosingRoot: Node, rootFile: string, graph: ModuleGraph): { fields: CollectedField[], hasOpaqueFields: boolean } {
   const fields: CollectedField[] = []
   let hasOpaqueFields = false
@@ -382,11 +400,18 @@ function collectFormFields(formNode: JSXElement, enclosingRoot: Node, rootFile: 
     const analysis = graph.analyses.get(file)
     if (analysis === undefined) return
 
+    if (!externalOnly && Array.isArray(target) && hasOpaqueChild(target)) hasOpaqueFields = true
+
     walk(target, (node) => {
+      if (node.type === 'JSXFragment') {
+        if (!externalOnly && hasOpaqueChild(node.children)) hasOpaqueFields = true
+        return undefined
+      }
       if (node.type !== 'JSXElement') return undefined
       if (node === formNode) return false
       const tag = jsxTagName(node.openingElement.name)
       if (!externalOnly && tag === 'form') return false
+      if (!externalOnly && tag !== 'select' && hasOpaqueChild(node.children)) hasOpaqueFields = true
 
       if (tag === 'input' || tag === 'select' || tag === 'textarea' || tag === 'button') {
         const match = controlFormMatch(node.openingElement.attributes, propsScope, formId, hasDynamicId, externalOnly)
