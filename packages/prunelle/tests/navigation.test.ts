@@ -102,6 +102,23 @@ describe('plain page changes: view transitions and speculation rules, with 0 B o
     expect(JSON.parse(/>([^<]*)<\/script>/.exec(createNavigation({ prefetch: false, prerender: true }).html)![1]!).prefetch).toBeUndefined()
   })
 
+  it('uses custom assetPrefix in speculation rules exclusion instead of hardcoding /_pru/* (#384)', async () => {
+    const custom = createNavigation(undefined, '/_assets')
+    const parsed = JSON.parse(/>([^<]*)<\/script>/.exec(custom.html)![1]!)
+    expect(parsed.prefetch[0].where.and).toContainEqual({ not: { href_matches: '/_assets/*' } })
+    expect(parsed.prefetch[0].where.and).not.toContainEqual({ not: { href_matches: '/_pru/*' } })
+
+    const app = await testApp({ root: appWith(PAGE, 'assetPrefix: \'/_static\'') })
+    try {
+      const html = await (await app.get('/')).text()
+      const rules = JSON.parse(/<script type="speculationrules">([\s\S]*?)<\/script>/.exec(html)![1]!)
+      expect(rules.prefetch[0].where.and).toContainEqual({ not: { href_matches: '/_static/*' } })
+    }
+    finally {
+      await app.dispose()
+    }
+  })
+
   it('refuses a setting the browser would ignore', () => {
     expect(() => createNavigation({ prefetch: 'hover' as never })).toThrow(/^prunelle: navigation\.prefetch is "hover" in prunelle\.config\.ts: use/)
     expect(() => createNavigation({ prefetch: true as never })).toThrow(/navigation\.prefetch is true/)
@@ -142,6 +159,22 @@ describe('a marked panel keeps its scroll across page loads: the script, its CSP
     const head = '<head><template data-pru-keep-scroll="side"></template></head><body>'
     expect(withKeepScroll(head, '<p>none</p>', '<i data-pru-keep-scroll="x"></i></body>')).toBe(`${head}<p>none</p><i data-pru-keep-scroll="x"></i></body>`)
     expect(withKeepScroll(head, '<ul data-pru-keep-scroll="side"></ul>', '<i data-pru-keep-scroll="side"></i></body>')).toBe(`${head}<ul data-pru-keep-scroll="side"></ul>${KEEP_SCROLL_TAG}<i data-pru-keep-scroll="side"></i></body>`)
+  })
+
+  it('ignores literal data-pru-keep-scroll mentions in text, code blocks, scripts, comments and other attributes (#384)', () => {
+    const docsHtml = [
+      '<p>Use data-pru-keep-scroll="nav" on a sidebar, never put data-pru-keep-scroll="nav" twice.</p>',
+      '<pre><code>&lt;ul data-pru-keep-scroll="nav"&gt;&lt;/ul&gt;\n&lt;div data-pru-keep-scroll="nav"&gt;&lt;/div&gt;</code></pre>',
+      '<code><div data-pru-keep-scroll="raw"></div><div data-pru-keep-scroll="raw"></div></code>',
+      '<script>const ex = \'<div data-pru-keep-scroll="nav"></div><div data-pru-keep-scroll="nav"></div>\'</script>',
+      '<!-- <div data-pru-keep-scroll="nav"></div><div data-pru-keep-scroll="nav"></div> -->',
+      '<div title=\'data-pru-keep-scroll="nav" data-pru-keep-scroll="nav"\'></div>',
+    ].join('')
+    // Never throws a false-positive duplicate 500 and never injects KEEP_SCROLL_TAG when no real element carries the attribute.
+    expect(withKeepScroll('<body>', docsHtml, '</body>')).toBe(`<body>${docsHtml}</body>`)
+    // A real `<pre data-pru-keep-scroll="log">` still works.
+    const realPre = '<pre data-pru-keep-scroll="log"><code>data-pru-keep-scroll="log"</code></pre>'
+    expect(withKeepScroll('<body>', realPre, '</body>')).toBe(`<body>${realPre}${KEEP_SCROLL_TAG}</body>`)
   })
 })
 

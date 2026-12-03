@@ -1,13 +1,13 @@
-// Built-in `a11y()` plugin, axe-core + Chromium route auditor, RGAA 4.1 reporting, and accessibility declaration drafter.
+// Built-in `prunelle a11y` axe-core + Chromium route auditor, RGAA 4.1 reporting, and accessibility declaration drafter.
 
 import type { RouteManifestEntry } from '../build/manifest'
 import type { PrunellePlugin } from '../plugins/types'
 import type { BrowserTest, BrowserTestOptions } from '../test/browser'
+import type { AccessibilityDeclarationResult, ManualAudit } from './declaration'
 import type { RgaaCriterion } from './rgaa-map'
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { relPosix } from '../build/files'
-import { definePlugin } from '../plugins/config'
 import { loadConfig } from '../plugins/load'
 import { DEFAULT_DECLARATION_PATH, draftAccessibilityStatement } from './declaration'
 import { rgaaCriteriaForAxeRule } from './rgaa-map'
@@ -81,29 +81,9 @@ export interface A11yAuditOptions {
   plugins?: PrunellePlugin[] | undefined
 }
 
-export interface A11yPluginOptions {
-  /** Default routes to audit when `--routes` is not given on the CLI. */
-  routes?: readonly string[] | undefined
-  /** Include static non-dynamic HTML routes alongside prerendered routes (default: `false`). */
-  includeAllStatic?: boolean | undefined
-  /** Axe tags to evaluate (default: `['RGAAv4', 'wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']`, axe's RGAA rules plus WCAG 2.1 A and AA). */
-  tags?: readonly string[] | undefined
-  /** Default destination path for `prunelle a11y --draft` (default: `'src/routes/accessibilite.tsx'`). */
-  declarationPath?: string | undefined
-  /** Organization name pre-filled in `--draft` declarations. */
-  organization?: string | undefined
-  /** Contact email pre-filled in `--draft` declarations. */
-  contactEmail?: string | undefined
-  /** Chrome or Chromium executable path. */
-  browserPath?: string | undefined
-  /** Per-page timeout in milliseconds. */
-  timeout?: number | undefined
-}
-
 export const DEFAULT_AXE_TAGS: readonly string[] = ['RGAAv4', 'wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']
 
 const AXE_SPECIFIER = 'axe-core'
-const CLI_KIT_SPECIFIER = '@kaynooo/cli-kit'
 
 interface LoadedAxe {
   source: string
@@ -401,109 +381,48 @@ export function formatA11yReport(report: A11yAuditReport): string {
   return lines.join('\n')
 }
 
-async function runA11yCommand(args: string[], root: string, pluginOptions: A11yPluginOptions): Promise<void> {
-  const { badUsage, Exit, parse } = await import(CLI_KIT_SPECIFIER) as typeof import('@kaynooo/cli-kit')
-  const { values, positionals } = parse(args, 'prunelle a11y [options]: audits rendered routes with axe-core + RGAA 4.1 and drafts an accessibility declaration', {
-    'routes': { type: 'string', description: 'comma-separated routes to audit (e.g. /,/about)' },
-    'all-static': { type: 'boolean', description: 'include static non-dynamic HTML routes alongside prerendered routes' },
-    'json': { type: 'boolean', description: 'print the audit report as JSON on stdout' },
-    'draft': { type: 'string', optional: { bare: '' }, description: 'write an editable RGAA 4.1.2 accessibility declaration page (default: src/routes/accessibilite.tsx)' },
-    'force': { type: 'boolean', description: 'overwrite an existing declaration file when used with --draft' },
-    'out': { type: 'string', description: 'destination path for --draft (default: src/routes/accessibilite.tsx)' },
-    'audit-date': { type: 'string', description: 'day the manual RGAA audit ended (YYYY-MM-DD), written into --draft with --rate' },
-    'rate': { type: 'string', description: 'applicable RGAA criteria the manual audit found met, in percent: 100 is totally, 50 or more partially compliant' },
-    'status': { type: 'string', description: 'removed: the level now follows --audit-date and --rate' },
-    'org': { type: 'string', description: 'organization name written into --draft' },
-    'contact': { type: 'string', description: 'contact email written into --draft' },
-    'no-fail': { type: 'boolean', description: 'exit 0 even when accessibility violations are found' },
-  }, {
-    positionals: ['[dest]'],
-    exits: [
-      [0, 'no accessibility violations found (or --draft / --no-fail)'],
-      [1, 'one or more accessibility violations found, or audit failed'],
-      [2, 'a usage error'],
-    ],
-  })
-
-  const rawRoutes = values.routes !== undefined
-    ? values.routes.split(',').map(s => s.trim()).filter(Boolean)
-    : pluginOptions.routes
-  if (values.routes !== undefined && (rawRoutes === undefined || rawRoutes.length === 0))
-    return badUsage('--routes requires at least one route path, e.g. --routes /,/about')
-
-  if (values.status !== undefined)
-    return badUsage('--status is gone: the compliance level follows the manual audit, so pass --audit-date YYYY-MM-DD and --rate <percent> (100 is totally, 50 or more partially compliant)')
-  if ((values['audit-date'] === undefined) !== (values.rate === undefined))
-    return badUsage('--audit-date and --rate go together: pass the day the manual RGAA audit ended and the percentage of criteria it found met')
-  const rawRate = values.rate?.trim()
-  const manualAudit = values['audit-date'] !== undefined && rawRate !== undefined
-    ? { date: new Date(`${values['audit-date']}T00:00:00Z`), rate: rawRate === '' ? Number.NaN : Number(rawRate) }
-    : undefined
-  if (manualAudit !== undefined) {
-    if (Number.isNaN(manualAudit.date.getTime()))
-      return badUsage('--audit-date must be a valid YYYY-MM-DD date, e.g. --audit-date 2026-03-31')
-    if (!(manualAudit.rate >= 0 && manualAudit.rate <= 100))
-      return badUsage(`--rate must be a percentage from 0 to 100, got "${values.rate}"`)
-  }
-
-  const wantDraft = values.draft !== undefined
-  const force = values.force === true
-  const draftDest = values.out
-    ?? (values.draft !== undefined && values.draft !== '' ? values.draft : undefined)
-    ?? positionals[0]
-    ?? pluginOptions.declarationPath
-    ?? DEFAULT_DECLARATION_PATH
-
-  if (wantDraft && !force) {
-    const dest = resolve(root, draftDest)
-    if (existsSync(dest))
-      throw new Exit(`${relPosix(root, dest)} already exists: pass --force to overwrite it`, 1)
-  }
-
-  const report = await auditAccessibility({
-    root,
-    routes: rawRoutes,
-    includeAllStatic: values['all-static'] === true || pluginOptions.includeAllStatic === true,
-    tags: pluginOptions.tags,
-    browserPath: pluginOptions.browserPath,
-    timeout: pluginOptions.timeout,
-  })
-
-  let drafted: ReturnType<typeof draftAccessibilityStatement> | undefined
-  if (wantDraft) {
-    drafted = draftAccessibilityStatement({
-      root,
-      outPath: draftDest,
-      report,
-      organization: values.org ?? pluginOptions.organization,
-      contactEmail: values.contact ?? pluginOptions.contactEmail,
-      siteUrl: (await loadConfig(root)).site,
-      audit: manualAudit,
-      force,
-    })
-  }
-
-  if (values.json === true) {
-    console.log(JSON.stringify(drafted !== undefined ? { ...report, declaration: { path: drafted.relativePath, status: drafted.status } } : report, null, 2))
-    if (!report.ok && !wantDraft && values['no-fail'] !== true)
-      process.exitCode = 1
-    return
-  }
-
-  console.log(formatA11yReport(report))
-  if (drafted !== undefined)
-    console.log(`prunelle a11y: drafted RGAA 4.1.2 accessibility declaration at ${drafted.relativePath} (${drafted.status})`)
-
-  if (!report.ok && !wantDraft && values['no-fail'] !== true)
-    throw new Exit(`found ${report.totalViolations} accessibility violation${report.totalViolations === 1 ? '' : 's'}`, 1)
+export interface RunA11yOptions {
+  root: string
+  routes?: readonly string[] | undefined
+  includeAllStatic?: boolean | undefined
+  draft?: string | undefined
+  force?: boolean | undefined
+  audit?: ManualAudit | undefined
+  organization?: string | undefined
+  contactEmail?: string | undefined
 }
 
-/** Built-in accessibility plugin: registers `prunelle a11y` (axe-core Chromium audit + RGAA 4.1 mapping + declaration draft). */
-export function a11y(options: A11yPluginOptions = {}): PrunellePlugin {
-  return definePlugin({
-    name: 'prunelle:a11y',
-    commands: {
-      a11y: (args, root) => runA11yCommand(args, root, options),
-    },
+export interface RunA11yResult {
+  report: A11yAuditReport
+  drafted?: AccessibilityDeclarationResult | undefined
+}
+
+/** Runs `prunelle a11y`: audits rendered routes with axe-core + RGAA 4.1 and optionally drafts the accessibility declaration. */
+export async function runA11y(options: RunA11yOptions): Promise<RunA11yResult> {
+  const root = resolve(options.root)
+  const wantDraft = options.draft !== undefined
+  const draftDest = options.draft !== undefined && options.draft !== '' ? options.draft : DEFAULT_DECLARATION_PATH
+  if (wantDraft && options.force !== true) {
+    const dest = resolve(root, draftDest)
+    if (existsSync(dest))
+      throw new Error(`prunelle a11y: ${relPosix(root, dest)} already exists: pass --force to overwrite it`)
+  }
+  const report = await auditAccessibility({
+    root,
+    routes: options.routes,
+    includeAllStatic: options.includeAllStatic === true,
   })
+  const drafted = wantDraft
+    ? draftAccessibilityStatement({
+        root,
+        outPath: draftDest,
+        report,
+        organization: options.organization,
+        contactEmail: options.contactEmail,
+        siteUrl: (await loadConfig(root)).site,
+        audit: options.audit,
+        force: options.force === true,
+      })
+    : undefined
+  return { report, drafted }
 }

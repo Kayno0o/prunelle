@@ -1,6 +1,8 @@
 // Typed cookie jar for RequestContext (lazy Cookie header parsing, validated & deduplicated Set-Cookie serialization).
 
 import { getAppContext } from '../plugins/context'
+import { serviceKey } from '../plugins/services'
+import { COOKIE_INVENTORY } from './cookie-inventory'
 
 export interface CookieOptions {
   path?: string | undefined
@@ -26,15 +28,25 @@ function warnUncategorized(name: string): void {
   console.warn(`prunelle: cookie "${name}" was set without a category, so it counts as essential and is set without consent: pass { category: 'essential' } when the site cannot work without it, or its consent category (such as 'analytics') so it waits for the visitor's consent.`)
 }
 
-// The cookies this process set under each consent category, so withdrawing a category can expire them: a cookie set before a restart is not known.
+// The cookies this server instance set under each consent category, kept on AppRuntimeContext so servers stay isolated,
+// paired with COOKIE_INVENTORY so consent withdrawal also expires declared cookies across restarts and worker processes.
 const MAX_REMEMBERED_PER_CATEGORY = 200
-const setUnderCategory = new Map<string, Map<string, Pick<CookieOptions, 'path' | 'domain'>>>()
+type CategoryCookieMap = Map<string, Map<string, Pick<CookieOptions, 'path' | 'domain'>>>
+const SET_COOKIES_BY_CATEGORY = serviceKey<CategoryCookieMap>('prunelle.cookies.byCategory')
 
 function rememberUnderCategory(category: string, name: string, options: CookieOptions): void {
-  let names = setUnderCategory.get(category)
+  const appCtx = getAppContext()
+  if (appCtx === undefined)
+    return
+  let byCategory = appCtx.inject(SET_COOKIES_BY_CATEGORY)
+  if (byCategory === undefined) {
+    byCategory = new Map()
+    appCtx.provide(SET_COOKIES_BY_CATEGORY, byCategory)
+  }
+  let names = byCategory.get(category)
   if (names === undefined) {
     names = new Map()
-    setUnderCategory.set(category, names)
+    byCategory.set(category, names)
   }
   if (names.size < MAX_REMEMBERED_PER_CATEGORY || names.has(name))
     names.set(name, { path: options.path, domain: options.domain })
@@ -42,10 +54,21 @@ function rememberUnderCategory(category: string, name: string, options: CookieOp
 
 /** Expires, on the visitor's browser, each cookie of these refused categories that the request still carries. */
 export function expireCookiesOf(jar: Cookies, categories: Iterable<string>): void {
+  const appCtx = getAppContext()
+  const byCategory = appCtx?.inject(SET_COOKIES_BY_CATEGORY)
+  const inventory = appCtx?.inject(COOKIE_INVENTORY)
   for (const category of categories) {
-    for (const [name, scope] of setUnderCategory.get(category) ?? []) {
+    const expired = new Set<string>()
+    for (const [name, scope] of byCategory?.get(category) ?? []) {
+      expired.add(name)
       if (jar.get(name) !== undefined)
         jar.delete(name, scope)
+    }
+    for (const row of inventory?.rows ?? []) {
+      if (row.category === category && row.name !== undefined && !expired.has(row.name) && jar.get(row.name) !== undefined) {
+        expired.add(row.name)
+        jar.delete(row.name)
+      }
     }
   }
 }

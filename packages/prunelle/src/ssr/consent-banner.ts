@@ -29,13 +29,13 @@ function saveButton(texts: ConsentTexts, defaults: ConsentDefaults): string {
   return `<button type="submit" name="action" value="save" data-ui="button">${esc(texts.save ?? defaults.save)}</button>`
 }
 
-export function renderConsentBanner(consent: RequestConsent | undefined, props: ConsentBannerProps): string {
+export function renderConsentBanner(consent: RequestConsent | undefined, props: ConsentBannerProps, lang?: string): string {
   if (consent === undefined)
     return ''
   requireCategories(consent, 'ConsentBanner')
   if (consent.decided)
     return ''
-  const defaults = consentDefaults(consent.lang)
+  const defaults = consentDefaults(lang ?? consent.lang)
   const labels = consent.categories.map(category => consent.labels[category] ?? category).join(', ')
   const body = props.children !== undefined
     ? ssrChild(props.children)
@@ -52,11 +52,11 @@ export function renderConsentBanner(consent: RequestConsent | undefined, props: 
     + `</form></section>`
 }
 
-export function renderConsentPreferences(consent: RequestConsent | undefined, texts: ConsentTexts): string {
+export function renderConsentPreferences(consent: RequestConsent | undefined, texts: ConsentTexts, lang?: string): string {
   if (consent === undefined)
     return ''
   requireCategories(consent, 'ConsentPreferences')
-  const defaults = consentDefaults(consent.lang)
+  const defaults = consentDefaults(lang ?? consent.lang)
   return `<form method="post" action="${escAttr(consent.endpoint)}" data-ui="consent" data-part="preferences">`
     + `${checkboxes(consent, texts.legend ?? defaults.legend)}`
     + `<div data-part="actions">${saveButton(texts, defaults)}${decisionButtons(texts, defaults)}</div>`

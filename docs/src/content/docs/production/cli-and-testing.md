@@ -17,11 +17,11 @@ order: 3
 | `prunelle mcp [dir] [--allow-write]` | Run the built-in stdio MCP server for coding agents (`check`, `inspect`, `build_analyze`, `build`, `render`, `docs`, `dev_errors`, and `prunelle://llms/*`). |
 | `prunelle dev [dir] [--port 3000] [--host [addr]]` | Fast incremental dev server with live reload and Alt-click jump-to-source (`127.0.0.1` default; pass `--host` for `0.0.0.0`). |
 | `prunelle build [dir] [--static] [--compile [out]] [--auto-prerender] [--analyze] [--json] [--max-js <size>]` | Single-pass production build, static export, or standalone binary with optional bundle/EcoIndex report and eager JS budget check. |
+| `prunelle a11y [--routes /a,/b] [--all-static] [--json] [--draft [dest]] [--force] [--audit-date YYYY-MM-DD --rate <percent>] [--no-fail]` | Run `axe-core` in Chromium mapped to RGAA 4.1 and draft `src/routes/accessibilite.tsx` (`--draft` refuses to overwrite an existing file unless `--force` is given). |
 | `prunelle eco [dir] [--declaration [path]] [--service <name>] [--org <name>] [--contact <email>]` | Builds the app and reports what it saw of the RGESN 2024 criteria it can read, with no verdict; `--declaration` drafts the French eco-design declaration page, each verdict left for you to write. See [Eco-design & RGESN](/docs/production/eco-design). |
 | `prunelle rgpd [dir] [--draft [path]] [--force] [--org <name>] [--contact <email>]` | Lists the personal data the plugins declare and the app's forms collect; `--draft` writes the French privacy notice (`src/routes/confidentialite.tsx`) and the record of processing (`registre-des-traitements.md`), refusing to overwrite either without `--force`. See [Compliance & Consent](/docs/core/compliance-and-consent#drafting-the-privacy-notice). |
 | `prunelle start [dir] [--port 3000] [--host [addr]] [--workers n]` | Serve a built `dist/` server or `--static` export on `Bun.serve()`, reloading new builds without restart; `--workers` runs n processes, or one per core with `auto`, on one port (Linux). |
 | `prunelle upgrade [dir] [--no-install]` | Migrate a kay v2 app (or workspace) onto Prunelle. See [Upgrading from kay](/docs/production/upgrading-from-kay). |
-| `prunelle a11y [--routes /a,/b] [--all-static] [--json] [--draft [dest]] [--force] [--audit-date YYYY-MM-DD --rate <percent>] [--no-fail]` | Run `axe-core` in Chromium mapped to RGAA 4.1 and draft `src/routes/accessibilite.tsx` (via built-in `a11y()` plugin; `--draft` refuses to overwrite an existing file unless `--force` is given). |
 | `prunelle ui-eject <grammar> [dest]` | Eject a `@prunellejs/ui` CSS Grammar into one standalone stylesheet. |
 | `prunelle mcp-footprint` | Inspect `@prunellejs/mcp` tool sizes in bytes and estimated tokens. |
 | `prunelle i18n-check` | List missing translation keys across `@prunellejs/i18n` locales. |
@@ -162,21 +162,12 @@ it('counts clicks', async () => {
 - `page.errors`: Collects page errors, `console.error` calls, and 4xx/5xx responses.
 - `browser.app` & `browser.origin`: Access the underlying `TestApp` and `http://127.0.0.1:<port>`.
 
-## Accessibility audit & RGAA declaration (`a11y()`)
+## Accessibility audit & RGAA declaration (`prunelle a11y`)
 
-The built-in `a11y()` plugin in `prunelle/config` adds `prunelle a11y`, which opens your rendered routes in Chromium via `testBrowser()`, runs `axe-core` with its RGAA 4 rules (tag `RGAAv4`) and WCAG 2.0/2.1 A & AA, maps each violation to the RGAA 4.1 criterion axe-core names for it, lists what axe-core could not decide as "to check by hand", and can draft an editable RGAA 4.1.2 accessibility declaration page:
+The built-in `prunelle a11y` command opens your rendered routes in Chromium via `testBrowser()`, runs `axe-core` with its RGAA 4 rules (tag `RGAAv4`) and WCAG 2.0/2.1 A & AA, maps each violation to the RGAA 4.1 criterion axe-core names for it, lists what axe-core could not decide as "to check by hand", and can draft an editable RGAA 4.1.2 accessibility declaration page:
 
 ```bash
 bun add -d axe-core playwright-core
-```
-
-```ts
-// prunelle.config.ts
-import { a11y, defineConfig } from 'prunelle/config'
-
-export default defineConfig({
-  plugins: [a11y()],
-})
 ```
 
 ```bash

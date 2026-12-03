@@ -10,6 +10,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { registerServerContextBridge } from '../context'
 import { getAppContext } from '../plugins/context'
 import { COOKIE_INVENTORY } from '../server/cookie-inventory'
+import { currentRequest } from '../server/request-scope'
 import { renderConsentBanner, renderConsentPreferences } from './consent-banner'
 import { renderCookieTable } from './cookie-table'
 import { raw, ssrChild } from './index'
@@ -370,16 +371,21 @@ export function ConsentGate(props: ConsentGateProps): Html {
   return raw(ssrChild(granted ? props.children : props.fallback))
 }
 
+function requestLocale(): string | undefined {
+  const locale = (currentRequest()?.ctx.locals as { locale?: unknown } | undefined)?.locale
+  return typeof locale === 'string' && locale !== '' ? locale : undefined
+}
+
 export function ConsentBanner(props: ConsentBannerProps): Html {
-  return raw(renderConsentBanner(renderStorage.getStore()?.consent, props))
+  return raw(renderConsentBanner(renderStorage.getStore()?.consent, props, requestLocale()))
 }
 
 export function ConsentPreferences(props: ConsentTexts): Html {
-  return raw(renderConsentPreferences(renderStorage.getStore()?.consent, props))
+  return raw(renderConsentPreferences(renderStorage.getStore()?.consent, props, requestLocale()))
 }
 
 export function CookieTable(props: CookieTableProps): Html {
-  return raw(renderCookieTable(getAppContext()?.inject(COOKIE_INVENTORY), props))
+  return raw(renderCookieTable(getAppContext()?.inject(COOKIE_INVENTORY), props, requestLocale()))
 }
 
 const STACK_FRAME_RE = /^\s*at\s+(?:async\s+)?([A-Za-z_$][\w$]*)\s+\(/

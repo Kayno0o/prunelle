@@ -1092,3 +1092,87 @@ describe('#340 server code drops cached renders by path, subtree or tag', () => 
     expect(formatCacheSpec(buildRouteCacheSpec(3_600_000, 3_600_000, ['posts', 'news']))).toBe('1h,tags=posts+news')
   })
 })
+
+describe('#384 routeCache SWR hardening for gated routes and invalidate cooldown reset', () => {
+  it('clears failure cooldown on invalidate() so revalidation retries immediately', async () => {
+    const cache = new RouteCache({ failureCooldownMs: 60_000 })
+    const spec = buildRouteCacheSpec(100, 1000, ['posts'])
+    cache.set('localhost/posts', '<h1>v1</h1>', { 'content-type': 'text/html' }, spec, 1000)
+
+    let attempts = 0
+    const errors: unknown[] = []
+    expect(cache.revalidate('localhost/posts', async () => {
+      attempts++
+      throw new Error('upstream down')
+    }, err => errors.push(err), 1200)).toBe(true)
+    await Bun.sleep(20)
+    expect(attempts).toBe(1)
+    expect(errors).toHaveLength(1)
+
+    // Still in failure cooldown -> suppressed.
+    expect(cache.revalidate('localhost/posts', async () => { attempts++ }, () => {}, 1300)).toBe(false)
+    expect(attempts).toBe(1)
+
+    // After invalidate(), cooldown is cleared so revalidation runs immediately.
+    cache.invalidate((_path, tags) => tags.includes('posts'))
+    expect(cache.revalidate('localhost/posts', async () => { attempts++ }, () => {}, 1300)).toBe(true)
+    await Bun.sleep(20)
+    expect(attempts).toBe(2)
+  })
+
+  it('does not run unauthenticated cookie-less background SWR on dirMiddleware-gated cached routes', async () => {
+    const dir = makeApp('prunelle-cache-gated-swr-', {
+      'src/routes/members/_middleware.ts': [
+        'import type { Middleware } from \'prunelle/server\'',
+        'const g = globalThis as { gatedMwCalls?: number }',
+        'const mw: Middleware = (ctx, next) => {',
+        '  g.gatedMwCalls = (g.gatedMwCalls ?? 0) + 1',
+        '  if (ctx.cookies.get(\'auth\') !== \'ok\') return new Response(\'Unauthorized\', { status: 401 })',
+        '  return next()',
+        '}',
+        'export default mw',
+      ].join('\n'),
+      'src/routes/members/feed.tsx': [
+        'export const cache = { maxAge: \'100ms\', staleWhileRevalidate: \'5s\' }',
+        'const g = globalThis as { gatedRenderCount?: number }',
+        'export function load() {',
+        '  g.gatedRenderCount = (g.gatedRenderCount ?? 0) + 1',
+        '  return { n: g.gatedRenderCount }',
+        '}',
+        'export default function Feed({ data }: { data: { n: number } }) { return <p>feed #{data.n}</p> }',
+      ].join('\n'),
+    })
+    Object.assign(globalThis, { gatedMwCalls: 0, gatedRenderCount: 0 })
+    const app = await testApp({ root: dir })
+    try {
+      // Unauthenticated request is blocked by middleware.
+      expect((await app.get('/members/feed')).status).toBe(401)
+      // Authenticated request populates cache (#1).
+      const r1 = await app.get('/members/feed', { cookie: 'auth=ok' })
+      expect(r1.status).toBe(200)
+      expect(await r1.text()).toContain('feed #1')
+      // Fresh hit serves cached #1 without re-rendering.
+      const r2 = await app.get('/members/feed', { cookie: 'auth=ok' })
+      expect(await r2.text()).toContain('feed #1')
+      expect((globalThis as { gatedRenderCount?: number }).gatedRenderCount).toBe(1)
+
+      // Wait until stale (past 100ms maxAge, inside 5s SWR).
+      await Bun.sleep(150)
+      const mwBefore = (globalThis as { gatedMwCalls?: number }).gatedMwCalls ?? 0
+      // Stale hit revalidates synchronously on the authorized request (returns fresh #2 immediately, and no background unauthenticated request runs).
+      const r3 = await app.get('/members/feed', { cookie: 'auth=ok' })
+      expect(r3.status).toBe(200)
+      expect(await r3.text()).toContain('feed #2')
+      await Bun.sleep(60)
+      // Only the single authorized middleware call happened (no extra cookie-less background SWR call), and cache now holds fresh #2!
+      expect((globalThis as { gatedMwCalls?: number }).gatedMwCalls).toBe(mwBefore + 1)
+      const r4 = await app.get('/members/feed', { cookie: 'auth=ok' })
+      expect(await r4.text()).toContain('feed #2')
+      expect((globalThis as { gatedRenderCount?: number }).gatedRenderCount).toBe(2)
+    }
+    finally {
+      Object.assign(globalThis, { gatedMwCalls: undefined, gatedRenderCount: undefined })
+      await app.dispose()
+    }
+  })
+})

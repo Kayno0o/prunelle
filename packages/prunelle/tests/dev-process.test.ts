@@ -190,4 +190,34 @@ describe('#3665 prunelle dev runs the app in a child process', () => {
     expect(existsSync(join(dir, '.prunelle-dev'))).toBe(false)
     expect(running()).toBe(false)
   })
+
+  it('updates supervisor allowedOrigins and maxRequestBodySize across config recycles (#384)', async () => {
+    const dir = makeApp({
+      'prunelle.config.ts': `import { defineConfig } from 'prunelle/config'\nexport default defineConfig({ site: 'https://one.test', maxRequestBodySize: 16 })\n`,
+      'src/routes/upload.ts': `export const csrf = false\nexport async function POST(ctx) { return new Response(String((await ctx.request.text()).length)) }\n`,
+    })
+    const { cli, url } = await startCli(dir)
+    try {
+      const before = await home(url)
+      // Initially one.test is allowed, two.test is refused (421), and >16B body is refused (413).
+      expect((await fetch(url, { headers: { host: 'one.test' } })).status).toBe(200)
+      expect((await fetch(url, { headers: { host: 'two.test' } })).status).toBe(421)
+      expect((await fetch(`${url}/upload`, { method: 'POST', body: 'x'.repeat(64) })).status).toBe(413)
+
+      // Edit prunelle.config.ts to change site/trustedOrigins and raise maxRequestBodySize.
+      writeFileSync(join(dir, 'prunelle.config.ts'), `import { defineConfig } from 'prunelle/config'\nexport default defineConfig({ site: 'https://two.test', maxRequestBodySize: 256 })\n`)
+      await nextProcess(url, before.pid)
+
+      // Supervisor picks up the child's updated allowedOrigins and lets the child enforce the new maxRequestBodySize.
+      expect((await fetch(url, { headers: { host: 'two.test' } })).status).toBe(200)
+      expect((await fetch(url, { headers: { host: 'one.test' } })).status).toBe(421)
+      const okPost = await fetch(`${url}/upload`, { method: 'POST', body: 'x'.repeat(64) })
+      expect(okPost.status).toBe(200)
+      expect(await okPost.text()).toBe('64')
+    }
+    finally {
+      cli.kill('SIGTERM')
+      await cli.exited
+    }
+  })
 })

@@ -43,6 +43,24 @@ export interface DevServerOptions {
 
 const errorText = (err: unknown): string => err instanceof Error ? err.stack ?? err.message : String(err)
 
+function allowedOriginsOf(cfg: { site?: string | undefined, trustedOrigins?: readonly string[] | undefined }): string[] {
+  return [cfg.site, ...cfg.trustedOrigins ?? []].filter((o): o is string => typeof o === 'string' && o !== '')
+}
+
+async function finishDevStop(queue: { stop: () => Promise<void> }, app: PrunelleApp | undefined, devRoot: string, recycled: boolean): Promise<void> {
+  await queue.stop()
+  try {
+    await app?.dispose?.()
+  }
+  catch (err) {
+    console.warn(`[prunelle dev] the app failed to dispose: ${errorText(err)}`)
+  }
+  if (recycled)
+    cleanDevArtifacts(devRoot)
+  else
+    rmSync(devRoot, { recursive: true, force: true })
+}
+
 /** Removes stale dev build folders (`b*`, `server/`) while keeping `.prunelle-dev/last-errors.jsonl` intact across child recycles. */
 function cleanDevArtifacts(devRoot: string): void {
   if (!existsSync(devRoot))
@@ -111,6 +129,7 @@ async function handleAppFetch(
 export async function devServer(options: DevServerOptions): Promise<{
   url: string
   assetPrefix: string
+  allowedOrigins: readonly string[]
   stop: () => Promise<void>
   rebuild: () => Promise<void>
   stats: () => BuildCacheStats
@@ -231,8 +250,9 @@ export async function devServer(options: DevServerOptions): Promise<{
   }
 
   const runtimeCfg = resolveServerConfig(initialCfg, { maxRequestBodySize: options.maxRequestBodySize })
+  const allowedOrigins = allowedOriginsOf(activeCfg)
   // Behind the supervisor's socket, the supervisor has checked the Host already.
-  const checkHost = options.unix === undefined ? createDevHostCheck(options.hostname, [initialCfg.site, ...initialCfg.trustedOrigins ?? []]) : undefined
+  const checkHost = options.unix === undefined ? createDevHostCheck(options.hostname, allowedOrigins) : undefined
   const { server, url } = startDevHttpServer(
     options,
     runtimeCfg.maxRequestBodySize ?? DEFAULT_MAX_REQUEST_BODY_SIZE,
@@ -244,6 +264,7 @@ export async function devServer(options: DevServerOptions): Promise<{
   return {
     url,
     assetPrefix: activeAssetPrefix,
+    allowedOrigins,
     rebuild: () => queue.now(),
     stats: () => ({ ...buildCache.stats }),
     stop() {
@@ -253,19 +274,7 @@ export async function devServer(options: DevServerOptions): Promise<{
       hub?.close()
       watchers.close()
       server.stop(true)
-      stopPromise = (async () => {
-        await queue.stop()
-        try {
-          await current?.app.dispose?.()
-        }
-        catch (err) {
-          console.warn(`[prunelle dev] the app failed to dispose: ${errorText(err)}`)
-        }
-        if (recycled)
-          cleanDevArtifacts(devRoot)
-        else
-          rmSync(devRoot, { recursive: true, force: true })
-      })()
+      stopPromise = finishDevStop(queue, current?.app, devRoot, recycled)
       return stopPromise
     },
   }

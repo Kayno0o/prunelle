@@ -378,11 +378,16 @@ export function makeRequestContext(
     opts?.httpsSite === true || isHttpsRequest(request, trustProxy),
     category => getConsent().has(category),
   )
+  const locals: PrunelleLocals = {}
+  const resolveLocale = (): string | undefined => {
+    const locale = (locals as { locale?: unknown }).locale
+    return typeof locale === 'string' && locale !== '' ? locale : undefined
+  }
   const getConsent = (): RequestConsent => {
     const raw = consentConfig !== undefined ? cookieStore.get(consentConfig.cookieName) : undefined
     if (cachedConsent === undefined || raw !== cachedConsentRaw) {
       cachedConsentRaw = raw
-      cachedConsent = createRequestConsent(raw, consentConfig)
+      cachedConsent = createRequestConsent(raw, consentConfig, resolveLocale)
     }
     return cachedConsent
   }
@@ -398,7 +403,7 @@ export function makeRequestContext(
     get consent() {
       return getConsent()
     },
-    locals: {},
+    locals,
     requestId,
     get ip() {
       if (!ipComputed) {

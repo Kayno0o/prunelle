@@ -36,8 +36,8 @@ let qNext: SubNode[] = []
 let flushing = false
 // Signal writes so far: an unobserved computed that checked at the same count can skip its version walk.
 let writes = 0
-// Set while recordWrites() runs: each signal write hands it the signal and the value it replaced, a store write the undo itself.
-let rec: ((target: Signal<unknown> | (() => void), prev?: unknown) => void) | undefined
+// Set while recordWrites() runs: each signal write hands it the signal, the value it replaced, and the new value; a store write hands the undo itself.
+let rec: ((target: Signal<unknown> | (() => void), prev?: unknown, next?: unknown) => void) | undefined
 // Bumped after a flush that threw so observed computeds still left DIRTY/CHECK re-propagate downstream on recovery.
 let propWave = 0
 
@@ -187,7 +187,7 @@ class SignalNode<T> implements DepNode, Signal<T> {
       const prev = this._v
       recordSharedWrite(this, [], () => this.value = next, () => this.value = prev, next)
     }
-    rec?.(this, this._v)
+    rec?.(this, this._v, next)
     this._v = next
     this.v++
     writes++
@@ -458,7 +458,7 @@ export function writeRecorder(): ((undo: () => void) => void) | undefined {
 /** Internal: runs `fn` in a batch and pushes onto `undos` what restores each signal and store write it made, in order. */
 export function recordWrites<T>(fn: () => T, undos: (() => void)[]): T {
   const outer = rec
-  rec = (target, prev) => undos.push(typeof target === 'function' ? target : () => target.value = prev)
+  rec = (target, prev, next) => undos.push(typeof target === 'function' ? target : () => { if (Object.is(target.peek(), next)) target.value = prev })
   try {
     return batch(fn)
   }

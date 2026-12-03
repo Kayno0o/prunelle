@@ -104,7 +104,7 @@ export function createStaticDirServer(
   const securityEntries = buildSecurityHeaderEntries(withoutCspReports(security))
   const securityRecord = Object.fromEntries(securityEntries)
   const baseCsp = resolveCspPolicy(withoutCspReports(security))
-  const nav = extra !== undefined ? createNavigation(extra.navigation) : undefined
+  const nav = extra !== undefined ? createNavigation(extra.navigation, assetPrefix) : undefined
   const plugins = extra?.plugins !== undefined ? resolvePlugins(extra.plugins) : []
   const extraStyleHashes = [PRUNELLE_ISLAND_STYLE_HASH, ...(nav?.styleHashes ?? [])]
   const extraScriptHashes = [

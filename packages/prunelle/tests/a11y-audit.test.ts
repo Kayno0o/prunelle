@@ -1,13 +1,14 @@
-// End-to-end tests for the built-in `a11y()` plugin, axe-core + Chromium route audit, RGAA 4.1 mapping, and accessibility declaration drafter (#18).
+// End-to-end tests for the built-in `prunelle a11y` CLI command, axe-core + Chromium route audit, RGAA 4.1 mapping, and accessibility declaration drafter (#18, #381).
 
 import { afterAll, beforeAll, describe, expect, it, spyOn } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { A11yAuditReport } from '../src/a11y/index'
-import { a11y, auditAccessibility, draftAccessibilityStatement, formatA11yReport, inferComplianceStatus, rgaaCriteriaForAxeRule } from '../src/a11y/index'
+import { auditAccessibility, draftAccessibilityStatement, formatA11yReport, inferComplianceStatus, rgaaCriteriaForAxeRule } from '../src/a11y/index'
 import { build } from '../src/build/index'
 import { checkProject } from '../src/cli/check'
+import { builtinCommands } from '../src/cli/commands'
 import { runCli } from '../src/cli/index'
 
 const PRUNELLE_PKG_DIR = resolve(import.meta.dir, '..')
@@ -31,14 +32,14 @@ function readAllFiles(dir: string): string[] {
   return out
 }
 
-describe('a11y plugin, RGAA 4.1 audit & declaration draft (#18)', () => {
+describe('built-in prunelle a11y command, RGAA 4.1 audit & declaration draft (#18, #381)', () => {
   let appDir: string
 
   beforeAll(() => {
     appDir = makeTempApp('prunelle-a11y-e2e-')
 
     writeFileSync(join(appDir, 'prunelle.config.ts'), `
-import { a11y, defineConfig } from 'prunelle/config'
+import { defineConfig } from 'prunelle/config'
 
 export default defineConfig({
   lang: 'fr',
@@ -47,7 +48,6 @@ export default defineConfig({
     publicBody: true,
     legalNotice: false,
   },
-  plugins: [a11y({ organization: 'Mairie Exemple', contactEmail: 'a11y@exemple.fr' })],
 })
 `)
 
@@ -223,7 +223,7 @@ export default function Broken() {
     const draftDir = makeTempApp('prunelle-a11y-draft-')
     try {
       writeFileSync(join(draftDir, 'prunelle.config.ts'), `
-import { a11y, defineConfig } from 'prunelle/config'
+import { defineConfig } from 'prunelle/config'
 
 export default defineConfig({
   lang: 'fr',
@@ -232,7 +232,6 @@ export default defineConfig({
     publicBody: true,
     legalNotice: false,
   },
-  plugins: [a11y()],
 })
 `)
       writeFileSync(join(draftDir, 'src/routes/index.tsx'), `
@@ -299,10 +298,8 @@ export default function Home() {
     }
   }, 60_000)
 
-  it('registers the `a11y` plugin CLI command and supports --routes, --json, --draft, and non-zero exit on violations', async () => {
-    const plugin = a11y()
-    expect(plugin.name).toBe('prunelle:a11y')
-    expect(typeof plugin.commands?.a11y).toBe('function')
+  it('exposes `a11y` as a built-in CLI command without any plugin and supports --routes, --json, --draft, and non-zero exit on violations', async () => {
+    expect(builtinCommands(appDir).a11y).toBeDefined()
 
     // Auditing only the clean `/` route exits 0
     const cleanCode = await runCli(['a11y', '--routes', '/'], { cwd: appDir })
@@ -321,13 +318,15 @@ export default function Home() {
     // A rate of 100 contradicts the violations found in the same run (#315): nothing is written.
     expect(await runCli(['a11y', '--routes', '/broken', '--draft', draftRel, '--audit-date', '2026-03-31', '--rate', '100'], { cwd: appDir })).toBe(1)
     expect(existsSync(join(appDir, draftRel))).toBe(false)
-    const draftCode = await runCli(['a11y', '--routes', '/broken', '--draft', draftRel, '--audit-date', '2026-03-31', '--rate', '90'], { cwd: appDir })
+    const draftCode = await runCli(['a11y', '--routes', '/broken', '--draft', draftRel, '--audit-date', '2026-03-31', '--rate', '90', '--org', 'Mairie Exemple', '--contact', 'a11y@exemple.fr'], { cwd: appDir })
     expect(draftCode).toBe(0)
     const draftFile = join(appDir, draftRel)
     expect(existsSync(draftFile)).toBe(true)
     const draftSource = readFileSync(draftFile, 'utf8')
     expect(draftSource).toContain('<strong>https://exemple.fr</strong> est <strong>partiellement conforme</strong>')
     expect(draftSource).toContain('achevé le <time dateTime="2026-03-31">31 mars 2026</time>')
+    expect(draftSource).toContain('Mairie Exemple')
+    expect(draftSource).toContain('a11y@exemple.fr')
     expect(draftSource).toContain('RGAA 1.1')
     expect(draftSource).toContain('/broken')
 
@@ -521,7 +520,6 @@ describe('accessibility statement from a recorded manual audit (#106)', () => {
 
   it('prunelle a11y refuses --status and a rate without its date before auditing anything', async () => {
     const dir = statementApp()
-    writeFileSync(join(dir, 'prunelle.config.ts'), `import { a11y } from 'prunelle/config'\nexport default { plugins: [a11y()] }\n`)
     expect(await runCli(['a11y', '--draft', '--status', 'full'], { cwd: dir })).toBe(2)
     expect(await runCli(['a11y', '--draft', '--rate', '80'], { cwd: dir })).toBe(2)
     expect(await runCli(['a11y', '--draft', '--audit-date', '2026-03-31'], { cwd: dir })).toBe(2)
@@ -531,9 +529,20 @@ describe('accessibility statement from a recorded manual audit (#106)', () => {
     rmSync(dir, { recursive: true, force: true })
   })
 
+  it('prunelle check warns when prunelle.config.ts still imports removed a11y() from prunelle/config (#381)', async () => {
+    const dir = statementApp()
+    try {
+      writeFileSync(join(dir, 'prunelle.config.ts'), `import { a11y } from 'prunelle/config'\nexport default { plugins: [a11y()] }\n`)
+      const res = await checkProject(dir, { skipTypecheck: true })
+      expect(res.warnings.some(w => w.includes('`a11y()` was removed from prunelle/config') && w.includes('built-in CLI command'))).toBe(true)
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('refuses to overwrite an existing statement unless --force is given (#239)', async () => {
     const dir = statementApp()
-    writeFileSync(join(dir, 'prunelle.config.ts'), `import { a11y } from 'prunelle/config'\nexport default { plugins: [a11y()] }\n`)
     try {
       const opts = { root: dir, organization: 'Acme', audit: { date: day, rate: 80 }, contactEmail: 'a@x.fr' }
       const first = draftAccessibilityStatement(opts)

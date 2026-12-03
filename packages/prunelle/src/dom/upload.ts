@@ -7,17 +7,26 @@ export function upload(url: string, init: RequestInit, onProgress: (fraction: nu
     return fetch(url, init)
   const headers = init.headers as Record<string, string>
   return new Promise<Response>((resolve, reject) => {
+    const signal = init.signal
+    if (signal?.aborted) {
+      reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+      return
+    }
+    const onAbort = () => xhr.abort()
     const end = <T>(settle: (value: T) => void, value: T) => {
+      signal?.removeEventListener('abort', onAbort)
       onProgress(0)
       settle(value)
     }
     const xhr = new XMLHttpRequest()
+    signal?.addEventListener('abort', onAbort, { once: true })
     xhr.open('POST', url)
     xhr.responseType = 'arraybuffer'
     for (const name in headers)
       xhr.setRequestHeader(name, headers[name]!)
     xhr.upload.onprogress = e => e.lengthComputable && onProgress(e.loaded / e.total)
-    xhr.onerror = xhr.ontimeout = xhr.onabort = () => end(reject, new Error('Network error'))
+    xhr.onerror = xhr.ontimeout = () => end(reject, new Error('Network error'))
+    xhr.onabort = () => end(reject, signal?.aborted ? (signal.reason ?? new DOMException('Aborted', 'AbortError')) : new Error('Network error'))
     xhr.onload = () => {
       // XHR follows redirects without telling: an answer from another URL is one, which `fetch` with `redirect: 'manual'` refuses.
       if (xhr.responseURL && xhr.responseURL !== new URL(url, location.href).href)

@@ -22,7 +22,7 @@ export interface ResourceRun {
   readonly signal: AbortSignal
 }
 
-type ActionCall<Input, Output> = ((input: Input) => Promise<ActionResult<Output>>) & { readonly url: string }
+type ActionCall<Input, Output> = ((input: Input, run?: ResourceRun) => Promise<ActionResult<Output>>) & { readonly url: string }
 
 export function resource<T>(fetcher: (run: ResourceRun) => Promise<T>, options?: ResourceOptions<T>): Resource<T>
 export function resource<S, Output>(source: () => S | undefined, action: ActionCall<S, Output>, options?: ResourceOptions<Output>): Resource<Output>
@@ -39,7 +39,7 @@ export function resource(
   const options = alone ? second : third
   const isAction = typeof (fetcher as { url?: unknown }).url === 'string'
   const value = signal(options?.initial)
-  const loading = signal(options?.initial === undefined)
+  const loading = signal(false)
   const error = signal<Error | undefined>(undefined)
   let controller: AbortController | undefined
   let input: unknown
@@ -86,7 +86,9 @@ export function resource(
 
   // The value given stands for the first run, so the browser does not fetch what the server already rendered.
   let given = options?.initial !== undefined
+  let ran = false
   effect(() => {
+    ran = true
     input = source()
     const skip = given
     given = false
@@ -97,6 +99,9 @@ export function resource(
       controller = undefined
     }
   })
+  // During SSR, `effect()` is skipped: reflect `loading` only when the resource has a defined source and no initial value.
+  if (!ran && options?.initial === undefined && (alone || untrack(source) !== undefined))
+    loading.value = true
 
   return {
     get value() {

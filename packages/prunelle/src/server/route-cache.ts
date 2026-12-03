@@ -227,6 +227,7 @@ export class RouteCache {
       }
     }
     this.#inflight.clear()
+    this.#failedUntil.clear()
     return dropped
   }
 
@@ -458,21 +459,24 @@ export class RouteCache {
   }
 }
 
-/** Looks up a cached hit and schedules background revalidation when stale. */
+/** Looks up a cached hit and schedules background revalidation when stale (or returns undefined on stale when `revalidate` is omitted, forcing synchronous revalidation). */
 export function serveCachedHit(
   routeCache: RouteCache,
   key: string,
   request: Request,
   requestId: string,
   compressCache: CompressionCache | undefined,
-  revalidate: () => Promise<void>,
+  revalidate: (() => Promise<void>) | undefined,
   onError: (error: unknown) => void,
 ): Response | undefined {
   const hit = routeCache.lookup(key)
   if (hit === undefined)
     return undefined
-  if (hit.status === 'stale')
+  if (hit.status === 'stale') {
+    if (revalidate === undefined)
+      return undefined
     routeCache.revalidate(key, revalidate, onError)
+  }
   return routeCache.respondHit(hit.entry, request, requestId, compressCache)
 }
 

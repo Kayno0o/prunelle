@@ -62,6 +62,7 @@ export async function devSupervisor(options: DevSupervisorOptions): Promise<{ ur
   const socketDir = mkdtempSync(join(tmpdir(), 'prunelle-dev-sockets-'))
   const hub = createReloadHub()
   let reloadAssets = makeDevReloadAssets('/_pru')
+  let checkHost = createDevHostCheck(options.hostname, options.allowedOrigins ?? [])
   let spawned = 0
   let live: Child | undefined
   let crashed: string | undefined
@@ -95,6 +96,8 @@ export async function devSupervisor(options: DevSupervisorOptions): Promise<{ ur
           hub.broadcast(message.payload)
         else if (message.t === 'ready') {
           reloadAssets = makeDevReloadAssets(message.assetPrefix)
+          if (message.allowedOrigins !== undefined)
+            checkHost = createDevHostCheck(options.hostname, [...options.allowedOrigins ?? [], ...message.allowedOrigins])
           crashed = undefined
           recordDevCrashError(root, undefined)
           onReady(child)
@@ -144,7 +147,6 @@ export async function devSupervisor(options: DevSupervisorOptions): Promise<{ ur
   ready = spawnChild()
   await ready
 
-  const checkHost = createDevHostCheck(options.hostname, options.allowedOrigins ?? [])
   const server = Bun.serve({
     port: options.port ?? 3000,
     hostname: options.hostname ?? '127.0.0.1',

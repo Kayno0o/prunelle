@@ -208,6 +208,9 @@ function buildClientSignature(
       .map(([f, list]) => [f, list.map(a => `${a.exportName}=${a.url}`)]),
     envDefines: Object.entries(envDefines).sort(([a], [b]) => a.localeCompare(b)),
     bunPlugins: env.plugins.filter(p => p.bunPlugins !== undefined).map(p => p.name),
+    cssSources: env.plugins.some(p => p.affectsClientCss === true)
+      ? [...env.graph.analyses.keys()].filter(f => !isInNodeModules(f)).sort()
+      : [],
   })
 }
 
@@ -306,8 +309,11 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[]): Prom
 
   recordClientFiles(result, clientResult.outputs, env, asides)
 
-  if (cache !== undefined)
-    rememberClientBuild(cache, result, { signature: clientSignature, clientDir, inputFiles: [...standaloneCss, ...pluginClientEntries, ...regionClientEntries], entriesDir, actionsByFile, graph, resolveMetaPath })
+  if (cache !== undefined) {
+    const affectsClientCss = env.plugins.some(p => p.affectsClientCss === true)
+    const cssSourceFiles = affectsClientCss ? [...graph.analyses.keys()].filter(f => !isInNodeModules(f)) : []
+    rememberClientBuild(cache, result, { signature: clientSignature, clientDir, inputFiles: [...standaloneCss, ...pluginClientEntries, ...regionClientEntries, ...cssSourceFiles], entriesDir, actionsByFile, graph, resolveMetaPath })
+  }
   return result
 }
 

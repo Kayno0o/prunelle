@@ -19,6 +19,6 @@ export interface DevChildOptions {
 }
 
 export type DevChildMessage =
-  | { t: 'ready', assetPrefix: string }
+  | { t: 'ready', assetPrefix: string, allowedOrigins?: readonly string[] | undefined }
   | { t: 'event', payload: string }
   | { t: 'recycle', reason: RecycleReason }

@@ -1,7 +1,8 @@
 // Per-build / per-server scoped runtime context (AsyncLocalStorage-backed, zero mutable process globals).
 
-import type { ServiceKey } from './services'
+import type { ServiceKey, UserDataService } from './services'
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { mergeUserDataServices, USER_DATA_SERVICE } from './services'
 
 export interface AppRuntimeContext {
   readonly root: string
@@ -46,6 +47,11 @@ export function createAppContext(options: CreateAppContextOptions): AppRuntimeCo
     ...(options.nodeEnv !== undefined ? { nodeEnv: options.nodeEnv } : {}),
     // Keyed by name: the natively loaded config and the bundled app each hold their own key object.
     provide<T>(key: ServiceKey<T>, value: T): void {
+      if (key.name === USER_DATA_SERVICE.name && value !== undefined) {
+        const existing = services.get(key.name) as UserDataService | undefined
+        services.set(key.name, mergeUserDataServices(existing, value as unknown as UserDataService))
+        return
+      }
       services.set(key.name, value)
     },
     inject<T>(key: ServiceKey<T>): T | undefined {

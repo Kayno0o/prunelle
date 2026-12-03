@@ -177,7 +177,7 @@ export async function emitStaticNotFoundPages(options: StaticNotFoundOptions): P
     renderError ??= err
   }
   const document = createDocumentHooks({ plugins, lang, trustProxy, notifyError })
-  const navigation = createNavigation(options.entry.prunelleConfig.navigation)
+  const navigation = createNavigation(options.entry.prunelleConfig.navigation, options.entry.prunelleConfig.assetPrefix)
   const htmlHeaders = createHtmlHeaders(options.entry.prunelleConfig.security, {}, navigation, plugins)
   const routesPrefix = inferRoutesServerPrefix(options.manifest)
   const paramMatchers = resolveParamMatchers(options.manifest.paramMatchers, options.entry.modules)

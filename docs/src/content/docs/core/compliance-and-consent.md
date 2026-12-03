@@ -57,7 +57,7 @@ Every rule reports the exact `file:line:col` and how to fix it:
 | `rgaa/accessibility-statement` | When `compliance: { publicBody: true }` is set, missing an accessibility statement route (`/accessibilite`, `/accessibility`, `/declaration-accessibilite`, or `/accessibility-statement`). On any site, a statement route still holding `[à compléter : ...]` from `prunelle a11y --draft`. |
 
 <Callout title="Runtime RGAA audit" tone="tip">
-Static JSX checks pair with the built-in `a11y()` plugin (`prunelle a11y`), which runs `axe-core` in Chromium and drafts an editable RGAA 4.1.2 declaration at `src/routes/accessibilite.tsx`. See [CLI & Testing](/docs/production/cli-and-testing).
+Static JSX checks pair with the built-in `prunelle a11y` command, which runs `axe-core` in Chromium and drafts an editable RGAA 4.1.2 declaration at `src/routes/accessibilite.tsx`. See [CLI & Testing](/docs/production/cli-and-testing).
 </Callout>
 
 ## Silencing warnings

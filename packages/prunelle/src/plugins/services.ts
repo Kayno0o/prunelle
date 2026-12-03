@@ -99,8 +99,65 @@ export interface UserDataService {
   deleteUser(userId: string): Promise<void>
 }
 
-/** Provided by `@prunellejs/db`, read by `@prunellejs/auth` when it exports or deletes an account. */
+/** Provided by plugins keeping personal data (such as `@prunellejs/db` and `@prunellejs/files`), read by `@prunellejs/auth` when it exports or deletes an account. */
 export const USER_DATA_SERVICE = serviceKey<UserDataService>('prunelle.userData')
+
+const USER_DATA_PROVIDERS = Symbol.for('prunelle.userData.providers')
+
+interface CompositeUserDataService extends UserDataService {
+  readonly [USER_DATA_PROVIDERS]: UserDataService[]
+}
+
+function providersOf(service: UserDataService): readonly UserDataService[] {
+  return USER_DATA_PROVIDERS in service ? (service as CompositeUserDataService)[USER_DATA_PROVIDERS] : [service]
+}
+
+/** Merges two `UserDataService` providers into one that runs every registered provider's `exportUser` and `deleteUser`. */
+export function mergeUserDataServices(existing: UserDataService | undefined, added: UserDataService): UserDataService {
+  if (existing === undefined)
+    return added
+  const incoming = providersOf(added)
+  if (USER_DATA_PROVIDERS in existing) {
+    const list = (existing as CompositeUserDataService)[USER_DATA_PROVIDERS]
+    for (const provider of incoming) {
+      if (!list.includes(provider))
+        list.push(provider)
+    }
+    return existing
+  }
+  const providers: UserDataService[] = [existing]
+  for (const provider of incoming) {
+    if (!providers.includes(provider))
+      providers.push(provider)
+  }
+  if (providers.length === 1)
+    return existing
+  const composite: CompositeUserDataService = {
+    [USER_DATA_PROVIDERS]: providers,
+    async exportUser(userId) {
+      const out: Record<string, unknown> = {}
+      for (const provider of providers)
+        Object.assign(out, await provider.exportUser(userId))
+      return out
+    },
+    async deleteUser(userId) {
+      for (const provider of providers)
+        await provider.deleteUser(userId)
+    },
+  }
+  return composite
+}
+
+/** Registers an RGPD user-data provider so `api.inject(USER_DATA_SERVICE)` merges exports and runs deletions across every registered plugin. */
+export function registerUserDataService(
+  api: { provide<T>(key: ServiceKey<T>, value: T): void, inject<T>(key: ServiceKey<T>): T | undefined },
+  service: UserDataService,
+): void {
+  const existing = api.inject(USER_DATA_SERVICE)
+  const merged = mergeUserDataServices(existing, service)
+  if (merged !== existing)
+    api.provide(USER_DATA_SERVICE, merged)
+}
 
 export interface WebManifestIcon {
   readonly src: string

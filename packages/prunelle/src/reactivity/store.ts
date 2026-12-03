@@ -164,34 +164,45 @@ function wrap<T extends object>(target: T): T {
       const prev = Reflect.get(obj, key, obj)
       const isArr = Array.isArray(obj)
       const prevLength = isArr ? obj.length : 0
-      if (onServer() && isSharedWrite(obj) && (!had || !Object.is(prev, rawValue))) {
+      const recorder = writeRecorder()
+      const isShared = onServer() && isSharedWrite(obj)
+      let dropped: [number, unknown][] | undefined
+      if (isArr && key === 'length' && (recorder || isShared)) {
+        const nextLen = typeof rawValue === 'number' || typeof rawValue === 'string' ? +rawValue : -1
+        if (Number.isInteger(nextLen) && nextLen >= 0 && nextLen < prevLength) {
+          dropped = []
+          for (let i = nextLen; i < prevLength; i++) {
+            if (Object.hasOwn(obj, i))
+              dropped.push([i, obj[i]])
+          }
+        }
+      }
+      const restore = (fixLen: boolean) => {
         const self = proxy as Record<PropertyKey, unknown>
-        recordWrite(obj, key, () => self[key] = rawValue, () => {
-          if (had)
-            self[key] = prev
-          else
-            delete self[key]
-          if (isArr)
-            self.length = prevLength
-        }, rawValue)
+        if (had)
+          self[key] = prev
+        else
+          delete self[key]
+        if (dropped) {
+          for (const [i, v] of dropped)
+            self[i] = v
+        }
+        else if (fixLen) {
+          self.length = prevLength
+        }
+      }
+      if (isShared && (!had || !Object.is(prev, rawValue))) {
+        const self = proxy as Record<PropertyKey, unknown>
+        recordWrite(obj, key, () => self[key] = rawValue, () => restore(isArr), rawValue)
       }
       const ok = Reflect.set(obj, key, rawValue, receiver)
       if (!ok)
         return false
       const changed = !had || !Object.is(prev, rawValue)
       const lenChanged = isArr && obj.length !== prevLength
-      // Undone through the proxy so readers hear it; an index written past the end also grew `length`, which is put back.
-      if (changed) {
-        writeRecorder()?.(() => {
-          const self = proxy as Record<PropertyKey, unknown>
-          if (had)
-            self[key] = prev
-          else
-            delete self[key]
-          if (lenChanged)
-            self.length = prevLength
-        })
-      }
+      // Undone through the proxy so readers hear it; an index written past the end also grew `length`, and truncating `length` restores dropped elements.
+      if (changed)
+        recorder?.(() => restore(lenChanged))
       if (changed || lenChanged) {
         batch(() => {
           if (changed) {

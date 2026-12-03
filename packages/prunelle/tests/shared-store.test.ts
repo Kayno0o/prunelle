@@ -160,3 +160,63 @@ it('stops looking for messages on SQLite once its last subscriber leaves', async
     cleared.mockRestore()
   }
 })
+
+describe('#384 shared-store hardening', () => {
+  it('clamps secondsUntilFree to at least 1 even when a rate-limited hit lands at the window edge', async () => {
+    const [store] = await twoProcesses(sqliteSpec())
+    const fixedNow = 1_700_000_000_000
+    const origNow = Date.now
+    Date.now = () => fixedNow
+    try {
+      expect(await store.hit('edge', 'k', 1, 60_000)).toBe(0)
+      // A hit 1ms inside the window still yields Retry-After >= 1 (never 0).
+      await store.sql`update prunelle_rate_hits set at = ${fixedNow - 60_000 + 1} where scope = 'edge' and key = 'k'`
+      expect(await store.peek('edge', 'k', 1, 60_000)).toBe(1)
+      expect(await store.hit('edge', 'k', 1, 60_000)).toBe(1)
+      // Even if a returned hit row has `at + windowMs - now <= 0` (e.g. clock skew), clamping guarantees >= 1.
+      const fakeStore = openSharedStore(sqliteSpec(), '/app')
+      opened.push(fakeStore)
+      await fakeStore.hit('skew', 'k', 1, 60_000)
+      await fakeStore.sql`update prunelle_rate_hits set at = ${fixedNow} where scope = 'skew' and key = 'k'`
+      // Use a small window where `at > now - windowMs` holds in SQLite (integer vs float) while `(at + windowMs - now) / 1000` rounds down if unclamped.
+      Date.now = () => 1_000_000
+      await fakeStore.sql`update prunelle_rate_hits set at = ${1_000_000} where scope = 'skew' and key = 'k'`
+      expect(await fakeStore.peek('skew', 'k', 1, 0.001)).toBe(1)
+    }
+    finally {
+      Date.now = origNow
+    }
+  })
+
+  it('clears cached schema promise on transient failure and retries ensureReading with backoff and logging', async () => {
+    const spec = sqliteSpec()
+    const [a, b] = await twoProcesses(spec)
+    // Force the first schema statement to fail transiently, then succeed.
+    const origUnsafe = a.sql.unsafe.bind(a.sql)
+    let failCount = 2 // createSchema retries each statement once, so fail 2 calls to make prepare() reject once
+    ;(a.sql as { unsafe: typeof a.sql.unsafe }).unsafe = ((query: string) => {
+      if (failCount-- > 0)
+        return Promise.reject(new Error('transient boot failure'))
+      return origUnsafe(query)
+    }) as typeof a.sql.unsafe
+
+    const errors: unknown[][] = []
+    const errSpy = spyOn(console, 'error').mockImplementation((...args: unknown[]) => { errors.push(args) })
+    try {
+      const received: string[] = []
+      a.subscribe('recover', payload => received.push(payload))
+      await until(() => errors.length > 0)
+      expect(String(errors[0]![0])).toContain('could not start reading messages')
+      // Wait for the backoff retry (~200ms) to recover and start reading.
+      await Bun.sleep(350)
+      await b.publish('recover', 'after-recovery')
+      await until(() => received.length === 1)
+      expect(received).toEqual(['after-recovery'])
+      // And prepare() also works normally after clearing the rejected ready promise.
+      expect(await a.hit('recover', 'k', 1, 60_000)).toBe(0)
+    }
+    finally {
+      errSpy.mockRestore()
+    }
+  })
+})

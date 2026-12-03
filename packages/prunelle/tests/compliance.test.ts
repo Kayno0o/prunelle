@@ -1660,3 +1660,129 @@ describe('#336 rgaa/contrast reads the colours of the app\'s own stylesheets', (
     expect(await warningsBesidesTitle(dir)).toEqual([])
   })
 })
+
+describe('#384 consent cookie expiry across restarts & locale-aware consent UI', () => {
+  test('expires refused cookies from COOKIE_INVENTORY across fresh server instances and isolates parallel servers', async () => {
+    const dir = makeTemp('prunelle-consent-restart-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'prunelle.config.ts'), `
+      export default {
+        lang: 'en',
+        compliance: { legalNotice: false },
+        consent: { categories: { analytics: 'Analytics' } },
+      }
+    `)
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `
+      import type { RequestContext } from 'prunelle/server'
+      export function load(ctx: RequestContext) {
+        ctx.cookies.set('ga_static', '1', { category: 'analytics', purpose: 'Stats', maxAge: 3600 })
+        return { ok: true }
+      }
+      export default function Home() { return <main><h1>Home</h1></main> }
+    `)
+
+    // Fresh server instance that has NEVER called cookies.set('ga_static', ...) itself (simulating a restart / second worker)
+    const app1 = await testApp({ root: dir })
+    try {
+      const revokeRes = await app1.fetch(new Request('http://localhost/_pru/consent', {
+        method: 'POST',
+        headers: {
+          'origin': 'http://localhost',
+          'content-type': 'application/json',
+          'accept': 'application/json',
+          'cookie': 'ga_static=oldval; pru_consent=v2:1764400000::analytics',
+        },
+        body: JSON.stringify({ action: 'reject-all' }),
+      }))
+      expect(revokeRes.status).toBe(200)
+      const setCookies = revokeRes.headers.getSetCookie()
+      expect(setCookies.some(c => c.startsWith('ga_static=;') && c.includes('Max-Age=0'))).toBe(true)
+    }
+    finally {
+      await app1.dispose()
+    }
+
+    // Parallel instances with dynamic cookies do not leak remembered cookies between servers
+    const dirA = makeTemp('prunelle-consent-iso-a-')
+    const dirB = makeTemp('prunelle-consent-iso-b-')
+    mkdirSync(join(dirA, 'src/routes'), { recursive: true })
+    mkdirSync(join(dirB, 'src/routes'), { recursive: true })
+    const cfg = `export default { lang: 'en', compliance: { legalNotice: false }, consent: { categories: ['analytics'] } }\n`
+    writeFileSync(join(dirA, 'prunelle.config.ts'), cfg)
+    writeFileSync(join(dirB, 'prunelle.config.ts'), cfg)
+    writeFileSync(join(dirA, 'src/routes/index.tsx'), `
+      import type { RequestContext } from 'prunelle/server'
+      export function load(ctx: RequestContext) {
+        const dyn = 'only_in_a'
+        ctx.cookies.set(dyn, '1', { category: 'analytics' })
+        return {}
+      }
+      export default function Home() { return <main>A</main> }
+    `)
+    writeFileSync(join(dirB, 'src/routes/index.tsx'), `export default function Home() { return <main>B</main> }\n`)
+
+    const [isoA, isoB] = await Promise.all([testApp({ root: dirA }), testApp({ root: dirB })])
+    try {
+      await isoA.post('/_pru/consent', { acceptAll: true })
+      await isoA.get('/')
+      // Server B never set `only_in_a` and does not declare it in its inventory, so rejecting on B must not expire it via a shared global Map.
+      const resB = await isoB.fetch(new Request('http://localhost/_pru/consent', {
+        method: 'POST',
+        headers: {
+          'origin': 'http://localhost',
+          'content-type': 'application/json',
+          'accept': 'application/json',
+          'cookie': 'only_in_a=1',
+        },
+        body: JSON.stringify({ action: 'reject-all' }),
+      }))
+      expect(resB.headers.getSetCookie().some(c => c.startsWith('only_in_a='))).toBe(false)
+    }
+    finally {
+      await Promise.all([isoA.dispose(), isoB.dispose()])
+    }
+  })
+
+  test('<ConsentBanner>, <ConsentPreferences>, and <CookieTable> follow ctx.locals.locale falling back to config.lang', async () => {
+    const dir = makeTemp('prunelle-consent-locale-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'prunelle.config.ts'), `
+      export default {
+        lang: 'en',
+        compliance: { legalNotice: false },
+        consent: { categories: { analytics: 'Analytics' } },
+      }
+    `)
+    writeFileSync(join(dir, 'src/routes/_middleware.ts'), `
+      import type { Middleware } from 'prunelle/server'
+      const mw: Middleware = (ctx, next) => {
+        const lang = ctx.url.searchParams.get('locale')
+        if (lang)
+          (ctx.locals as { locale?: string }).locale = lang
+        return next()
+      }
+      export default mw
+    `)
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `
+      import { ConsentBanner, ConsentPreferences, CookieTable } from 'prunelle'
+      export default function Page() {
+        return <main><ConsentBanner /><ConsentPreferences /><CookieTable /></main>
+      }
+    `)
+    const app = await testApp({ root: dir })
+    try {
+      const enHtml = await (await app.get('/')).text()
+      expect(enHtml).toContain('Refuse all')
+      expect(enHtml).toContain('Save my choices')
+      expect(enHtml).toContain('Cookies this site sets')
+
+      const frHtml = await (await app.get('/?locale=fr')).text()
+      expect(frHtml).toContain('Tout refuser')
+      expect(frHtml).toContain('Enregistrer mes choix')
+      expect(frHtml).toContain('Cookies déposés par ce site')
+    }
+    finally {
+      await app.dispose()
+    }
+  })
+})

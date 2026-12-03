@@ -9,6 +9,7 @@ import type { TrustProxy } from './security'
 import type { InferInput, InferOutput, StandardSchemaIssue, StandardSchemaV1, ValidationFailure, ValidationResult } from './standard-schema'
 import { ACTION_ERROR_COOKIE, ACTION_ERROR_MAX_AGE, buildActionErrorFlash, flashAllowlist } from './action-flash'
 import { assertActionProtect, needsProtectBody, verifyActionProtection } from './action-protect'
+import { extractFormSchema } from './form-schema'
 import { isExternalRedirect, wantsJson } from './http'
 import { assertRateLimit, hitFor, tooManyRequests } from './rate-limit'
 import { currentRequest } from './request-scope'
@@ -293,6 +294,33 @@ function setField(target: Record<string, unknown>, key: string, value: unknown):
   Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true })
 }
 
+// Coerces known array fields declared in the schema's JSON Schema before validation so single-checked or unchecked checkbox groups work regardless of custom/localized error messages.
+function coerceFormArraysFromSchema(schema: StandardSchemaV1, body: Record<string, unknown>): { body: Record<string, unknown>, hasJsonSchema: boolean } {
+  const extracted = extractFormSchema(schema)
+  if (!extracted.ok)
+    return { body, hasJsonSchema: false }
+  let out: Record<string, unknown> | undefined
+  for (const [pathKey, constraint] of extracted.fields) {
+    if (constraint.isArray !== true)
+      continue
+    const path = pathKey.split('.')
+    if (path.length > MAX_NESTED_DEPTH || path.some(p => p.length === 0 || (path.length > 1 && UNSAFE_NESTED_KEYS.has(p))))
+      continue
+    const current = getAtPath(out ?? body, path)
+    if (current.has) {
+      if (Array.isArray(current.value))
+        continue
+      out ??= { ...body }
+      setAtPath(out, path, [current.value])
+    }
+    else if (constraint.required === true) {
+      out ??= { ...body }
+      setAtPath(out, path, [])
+    }
+  }
+  return { body: out ?? body, hasJsonSchema: true }
+}
+
 const ARRAY_WORD_RE = /\barray\b/i
 const MISSING_WORD_RE = /\b(?:required|missing|undefined)\b/i
 const NON_ARRAY_TYPE_RE = /\b(?:string|number|boolean|object|file|date|bigint|symbol)\b/i
@@ -473,9 +501,11 @@ export async function executeAction(
   }
 
   if (act.schema !== undefined) {
-    let checked = await validateSchema(act.schema, cleanBody)
-    if (!checked.ok && !isJsonBody(request) && cleanBody !== null && typeof cleanBody === 'object' && !Array.isArray(cleanBody))
-      checked = await retryWithFormArrays(act.schema, cleanBody as Record<string, unknown>, checked)
+    const formBody = !isJsonBody(request) && isPlainRecord(cleanBody) ? cleanBody : undefined
+    const coerced = formBody !== undefined ? coerceFormArraysFromSchema(act.schema, formBody) : undefined
+    let checked = await validateSchema(act.schema, coerced !== undefined ? coerced.body : cleanBody)
+    if (!checked.ok && formBody !== undefined && coerced !== undefined && !coerced.hasJsonSchema)
+      checked = await retryWithFormArrays(act.schema, formBody, checked)
     if (!checked.ok) {
       // Zero-JS progressive HTML <form> submit: flash fieldErrors + safe submitted values (<4KB) and redirect 303 back to trusted Referer
       const redirected = flashAndRedirect('Validation failed', checked.fieldErrors, cleanBody)

@@ -50,12 +50,14 @@ export function checkNavigationConfig(config: NavigationConfig | undefined): voi
 }
 
 // Never a link that opts out (or sits in a container that does), a download, a nofollow link (a sign-out link often is), prunelle's own routes (an action's URL among them); `href_matches: '/*'` only reaches this origin.
-function rulesWhere(): object {
-  return { and: [{ href_matches: '/*' }, { not: { href_matches: '/_pru/*' } }, { not: { selector_matches: `[${NO_PREFETCH_ATTR}], [${NO_PREFETCH_ATTR}] a, [download], [rel~=nofollow]` } }] }
+function rulesWhere(assetPrefix = '/_pru'): object {
+  const trimmed = assetPrefix.replace(/\/+$/, '')
+  const internalPattern = trimmed.startsWith('/') && trimmed.length > 1 ? `${trimmed}/*` : '/_pru/*'
+  return { and: [{ href_matches: '/*' }, { not: { href_matches: internalPattern } }, { not: { selector_matches: `[${NO_PREFETCH_ATTR}], [${NO_PREFETCH_ATTR}] a, [download], [rel~=nofollow]` } }] }
 }
 
 /** What a page's head holds for the `navigation` settings, made once at start: the rules for each setting left on, as one style and one script the policy hashes. */
-export function createNavigation(config: NavigationConfig | undefined): Navigation {
+export function createNavigation(config: NavigationConfig | undefined, assetPrefix?: string): Navigation {
   checkNavigationConfig(config)
   const styleHashes: string[] = []
   const scriptHashes = [cspSha256(KEEP_SCROLL_SCRIPT)]
@@ -67,7 +69,7 @@ export function createNavigation(config: NavigationConfig | undefined): Navigati
   const prefetch = config?.prefetch === undefined ? 'conservative' : config.prefetch
   const prerender = config?.prerender === true ? 'moderate' : config?.prerender || undefined
   if (prefetch !== false || prerender !== undefined) {
-    const where = rulesWhere()
+    const where = rulesWhere(assetPrefix)
     const rules: Record<string, unknown[]> = {}
     if (prefetch !== false)
       rules.prefetch = [{ source: 'document', where, eagerness: prefetch }]
@@ -81,7 +83,151 @@ export function createNavigation(config: NavigationConfig | undefined): Navigati
 }
 
 const KEEP_SCROLL_MARK = ` ${KEEP_SCROLL_ATTR}`
-const DUPLICATE_RE = new RegExp(` ${KEEP_SCROLL_ATTR}="([^"]*)"`, 'g')
+const TAG_NAME_RE = /^([a-z][a-z0-9:-]*)/i
+const ATTR_NAME_RE = /^[a-z0-9_:-]+/i
+const RAW_TEXT_TAGS = new Set(['script', 'style', 'textarea', 'title'])
+
+function findTagEnd(html: string, start: number): number {
+  for (let i = start; i < html.length; i++) {
+    const ch = html.charCodeAt(i)
+    if (ch === 34 || ch === 39) {
+      const close = html.indexOf(ch === 34 ? '"' : '\'', i + 1)
+      if (close === -1)
+        return -1
+      i = close
+    }
+    else if (ch === 62) {
+      return i
+    }
+  }
+  return -1
+}
+
+function scanTagKeepScroll(html: string, start: number, end: number, seen: Set<string>): boolean {
+  let found = false
+  let i = start
+  while (i < end) {
+    while (i < end && (html.charCodeAt(i) <= 32 || html.charCodeAt(i) === 47))
+      i++
+    if (i >= end)
+      break
+    const nameMatch = ATTR_NAME_RE.exec(html.slice(i, end))
+    if (nameMatch === null) {
+      i++
+      continue
+    }
+    const name = nameMatch[0].toLowerCase()
+    i += name.length
+    while (i < end && html.charCodeAt(i) <= 32)
+      i++
+    let value = ''
+    if (i < end && html.charCodeAt(i) === 61) {
+      i++
+      while (i < end && html.charCodeAt(i) <= 32)
+        i++
+      if (i < end) {
+        const q = html.charCodeAt(i)
+        if (q === 34 || q === 39) {
+          const close = html.indexOf(q === 34 ? '"' : '\'', i + 1)
+          const valEnd = close === -1 || close > end ? end : close
+          value = html.slice(i + 1, valEnd)
+          i = valEnd + 1
+        }
+        else {
+          let valEnd = i
+          while (valEnd < end && html.charCodeAt(valEnd) > 32)
+            valEnd++
+          value = html.slice(i, valEnd)
+          i = valEnd
+        }
+      }
+    }
+    if (name === KEEP_SCROLL_ATTR) {
+      found = true
+      if (seen.has(value))
+        throw new Error(`prunelle: ${KEEP_SCROLL_ATTR}="${value}" is on two elements of one page: give each panel its own key.`)
+      seen.add(value)
+    }
+  }
+  return found
+}
+
+// Scans only real element open tags outside comments, raw-text elements, and `<code>`/`<pre>` bodies so literal docs/code text never triggers false-positive duplicate errors.
+function scanKeepScrollBody(body: string): boolean {
+  const seen = new Set<string>()
+  let found = false
+  let codeDepth = 0
+  let preDepth = 0
+  let i = 0
+  while (i < body.length) {
+    const lt = body.indexOf('<', i)
+    if (lt === -1)
+      break
+    if (body.startsWith('<!--', lt)) {
+      const end = body.indexOf('-->', lt + 4)
+      if (end === -1)
+        break
+      i = end + 3
+      continue
+    }
+    const next = body.charCodeAt(lt + 1)
+    if (next === 47) {
+      const tagMatch = TAG_NAME_RE.exec(body.slice(lt + 2, lt + 32))
+      const gt = body.indexOf('>', lt + 2)
+      if (tagMatch !== null) {
+        const tag = tagMatch[1]!.toLowerCase()
+        if (tag === 'code' && codeDepth > 0)
+          codeDepth--
+        else if (tag === 'pre' && preDepth > 0)
+          preDepth--
+      }
+      if (gt === -1)
+        break
+      i = gt + 1
+      continue
+    }
+    if (next === 33 || next === 63) {
+      const gt = body.indexOf('>', lt + 2)
+      if (gt === -1)
+        break
+      i = gt + 1
+      continue
+    }
+    const tagMatch = TAG_NAME_RE.exec(body.slice(lt + 1, lt + 32))
+    if (tagMatch === null) {
+      i = lt + 1
+      continue
+    }
+    const tag = tagMatch[1]!.toLowerCase()
+    const attrsStart = lt + 1 + tag.length
+    const gt = findTagEnd(body, attrsStart)
+    if (gt === -1)
+      break
+    const selfClosing = body.charCodeAt(gt - 1) === 47
+    if (codeDepth === 0 && preDepth === 0) {
+      const markAt = body.indexOf(KEEP_SCROLL_ATTR, attrsStart)
+      if (markAt !== -1 && markAt < gt && scanTagKeepScroll(body, attrsStart, selfClosing ? gt - 1 : gt, seen))
+        found = true
+    }
+    if (!selfClosing && RAW_TEXT_TAGS.has(tag)) {
+      const closeRe = new RegExp(`</${tag}\\s*>`, 'gi')
+      closeRe.lastIndex = gt + 1
+      const closeMatch = closeRe.exec(body)
+      if (closeMatch === null)
+        break
+      i = closeMatch.index + closeMatch[0].length
+      continue
+    }
+    if (!selfClosing) {
+      if (tag === 'code')
+        codeDepth++
+      else if (tag === 'pre')
+        preDepth++
+    }
+    i = gt + 1
+  }
+  return found
+}
 
 /** `before + body + after`, with the script keeping the scroll offset of the panels `body` marks ahead of `after`, or always when `always`: a page marking none costs one `indexOf`. Two panels of one key throw, as the browser could keep only one offset for them. */
 export function withKeepScroll(before: string, body: string, after: string, always = false): string {
@@ -91,13 +237,7 @@ export function withKeepScroll(before: string, body: string, after: string, alwa
   const first = html.indexOf(KEEP_SCROLL_MARK, before.length)
   if (first === -1 || first >= end)
     return html
-  const seen = new Set<string>()
-  DUPLICATE_RE.lastIndex = first
-  for (let match = DUPLICATE_RE.exec(html); match !== null && match.index < end; match = DUPLICATE_RE.exec(html)) {
-    const key = match[1]!
-    if (seen.has(key))
-      throw new Error(`prunelle: ${KEEP_SCROLL_ATTR}="${key}" is on two elements of one page: give each panel its own key.`)
-    seen.add(key)
-  }
+  if (!scanKeepScrollBody(body))
+    return html
   return always ? html : before + body + KEEP_SCROLL_TAG + after
 }

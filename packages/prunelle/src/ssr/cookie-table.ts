@@ -54,16 +54,17 @@ function purposeIn(purpose: CookieRow['purpose'], lang: string): string | undefi
   return purpose[lang] ?? purpose[lang.split('-', 1)[0]!] ?? purpose.en ?? Object.values(purpose)[0]
 }
 
-export function renderCookieTable(inventory: CookieInventory | undefined, props: CookieTableProps): string {
+export function renderCookieTable(inventory: CookieInventory | undefined, props: CookieTableProps, lang?: string): string {
   if (inventory === undefined)
     return ''
-  const french = inventory.lang.split('-', 1)[0]!.toLowerCase() === 'fr'
+  const activeLang = lang ?? inventory.lang
+  const french = activeLang.split('-', 1)[0]!.toLowerCase() === 'fr'
   const texts = french ? FRENCH : ENGLISH
   const missing = (field: string): string => esc(texts.missing(french ? FRENCH_FIELDS[field]! : field))
   const rows = inventory.rows.map((row) => {
-    const purpose = purposeIn(row.purpose, inventory.lang)
+    const purpose = purposeIn(row.purpose, activeLang)
     const category = row.category === 'essential' ? texts.essential : row.category === undefined ? undefined : inventory.labels[row.category] ?? row.category
-    const lifetime = row.lifetime === 'session' ? texts.session : row.lifetime === undefined ? undefined : formatLifetime(row.lifetime, inventory.lang)
+    const lifetime = row.lifetime === 'session' ? texts.session : row.lifetime === undefined ? undefined : formatLifetime(row.lifetime, activeLang)
     return `<tr><td>${row.name === undefined ? missing('name') : `<code>${esc(row.name)}</code>`}</td>`
       + `<td>${purpose === undefined ? missing('purpose') : esc(purpose)}</td>`
       + `<td>${category === undefined ? missing('category') : esc(category)}</td>`

@@ -547,6 +547,77 @@ describe('useAction optimistic changes (#346)', () => {
     await expect(form.submit('milk')).rejects.toThrow('prunelle: useAction\'s `optimistic` returned a promise')
     expect([notes.value, form.pending.value]).toEqual([[], false])
   })
+
+  it('undoes partial writes when optimistic throws synchronously (#384)', async () => {
+    const notes = signal<string[]>(['init'])
+    const list = store({ items: ['a', 'b', 'c'] })
+    const server = controlled()
+    const form = useAction(server.action, {
+      optimistic: () => {
+        notes.value = ['init', 'partial']
+        list.items.length = 0
+        throw new Error('boom')
+      },
+    })
+    await expect(form.submit('milk')).rejects.toThrow('boom')
+    expect(notes.value).toEqual(['init'])
+    expect([...list.items]).toEqual(['a', 'b', 'c'])
+    expect(0 in list.items && 1 in list.items && 2 in list.items).toBe(true)
+  })
+
+  it('restores truncated array elements on store rollback instead of leaving sparse slots (#384)', async () => {
+    const list = store({ items: ['alpha', 'beta', 'gamma'] })
+    const server = controlled()
+    const form = useAction(server.action, {
+      optimistic: () => {
+        list.items.length = 1
+      },
+    })
+    const sent = form.submit('truncate')
+    expect([...list.items]).toEqual(['alpha'])
+    server.answer(refused)
+    await sent
+    expect([...list.items]).toEqual(['alpha', 'beta', 'gamma'])
+    expect(1 in list.items && 2 in list.items).toBe(true)
+  })
+
+  it('does not replay a settled entry optimistic draft over its confirmed onSuccess state when an earlier concurrent action fails (#384)', async () => {
+    const aDraft = signal('')
+    const bItem = signal('initial')
+    const shared = signal<string[]>(['start'])
+    const first = controlled<string>()
+    const second = controlled<string>()
+    const formA = useAction(first.action, {
+      optimistic: () => {
+        aDraft.value = 'draft-a'
+        shared.value = [...shared.value, 'draft-a']
+      },
+    })
+    const formB = useAction(second.action, {
+      optimistic: () => {
+        bItem.value = 'draft-b'
+        shared.value = [...shared.value, 'draft-b']
+      },
+      onSuccess: (confirmed) => {
+        bItem.value = confirmed
+        shared.value = ['start', confirmed]
+      },
+    })
+
+    const a = formA.submit('a')
+    const b = formB.submit('b')
+    expect([aDraft.value, bItem.value]).toEqual(['draft-a', 'draft-b'])
+
+    second.answer({ ok: true, data: 'confirmed-b' })
+    await b
+    expect([bItem.value, shared.value]).toEqual(['confirmed-b', ['start', 'confirmed-b']])
+
+    first.answer(refused)
+    await a
+    expect(aDraft.value).toBe('')
+    expect(bItem.value).toBe('confirmed-b')
+    expect(shared.value).toEqual(['start', 'confirmed-b'])
+  })
 })
 
 describe('a field error is tied to its field (#337)', () => {
@@ -820,5 +891,39 @@ describe('an upload answers as fetch would (#347)', () => {
     expect(form.progress.value).toBe(0)
     await form.submit({})
     expect(seen).toEqual(['undefined', 'function'])
+  })
+
+  it('forwards AbortSignal to fetch() so resource(source, serverAction) aborts stale action requests (#384)', async () => {
+    const signals: (AbortSignal | undefined)[] = []
+    globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+      signals.push(init?.signal ?? undefined)
+      return new Promise<Response>((resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true })
+        setTimeout(() => resolve(Response.json({ ok: true, data: signals.length })), 50)
+      })
+    }) as unknown as typeof fetch
+
+    const stub = actionStub<{ page: number }, number>('/_pru/action/list')
+    const ac = new AbortController()
+    const pending = stub({ page: 1 }, { signal: ac.signal })
+    expect(signals).toHaveLength(1)
+    expect(signals[0]?.aborted).toBe(false)
+    ac.abort()
+    expect(signals[0]?.aborted).toBe(true)
+    const abortedRes = await pending
+    expect(abortedRes.ok).toBe(false)
+
+    // Also works through resource(source, actionStub): changing source aborts the previous request.
+    const { root } = await import('../src/reactivity/index')
+    const { resource } = await import('../src/reactivity/resource')
+    const page = signal(1)
+    const r = root(() => resource(() => ({ page: page.value }), stub))
+    expect(signals).toHaveLength(2)
+    expect(signals[1]?.aborted).toBe(false)
+    page.value = 2
+    expect(signals[1]?.aborted).toBe(true)
+    expect(signals).toHaveLength(3)
+    await Bun.sleep(70)
+    expect(r.value).toBe(3)
   })
 })

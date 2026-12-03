@@ -893,4 +893,79 @@ describe('a dotted form field colliding with another field (#308)', () => {
       await app.dispose()
     }
   })
+
+  it('coerces known JSON Schema array fields before validateSchema so French/custom error messages work on checkbox groups (#384)', async () => {
+    const dir = appWith({
+      'src/routes/index.tsx': `
+        import type { StandardSchemaV1 } from 'prunelle/server'
+        import { action } from 'prunelle/server'
+
+        const frenchSchema: StandardSchemaV1<{ tags: string[] }, { tags: string[] }> = {
+          '~standard': {
+            version: 1,
+            vendor: 'test',
+            validate(raw: unknown) {
+              const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+              if (!Array.isArray(obj.tags))
+                return { issues: [{ message: 'Format invalide', path: ['tags'] }] }
+              if (obj.tags.length === 0)
+                return { issues: [{ message: 'Choisissez au moins une option', path: ['tags'] }] }
+              return { value: { tags: obj.tags.map(String) } }
+            },
+            jsonSchema: {
+              input: () => ({
+                type: 'object',
+                required: ['tags'],
+                properties: {
+                  tags: { type: 'array', items: { type: 'string' } },
+                },
+              }),
+            },
+          },
+        }
+
+        export const saveTags = action(frenchSchema, async input => input)
+
+        export default function Page() {
+          return (
+            <main>
+              <form action={saveTags} method="post">
+                <input type="checkbox" name="tags" value="news" />
+                <input type="checkbox" name="tags" value="tech" />
+                <button>Envoyer</button>
+              </form>
+            </main>
+          )
+        }
+      `,
+    })
+
+    const app = await testApp({ root: dir })
+    try {
+      const html = await (await app.get('/')).text()
+      const actionUrl = /action="(\/_pru\/action\/[^"]+)"/.exec(html)![1]!
+
+      // Single checked box -> coerced to ['news'] before validateSchema (never trips on French 'Format invalide')
+      const oneRes = await app.fetch(new Request(`http://localhost${actionUrl}`, {
+        method: 'POST',
+        headers: { origin: 'http://localhost', accept: 'application/json' },
+        body: new URLSearchParams([['tags', 'news']]),
+      }))
+      expect(oneRes.status).toBe(200)
+      expect(await oneRes.json()).toEqual({ ok: true, data: { tags: ['news'] } })
+
+      // Unchecked group -> coerced to [] before validateSchema so custom French min(1) message is returned
+      const noneRes = await app.fetch(new Request(`http://localhost${actionUrl}`, {
+        method: 'POST',
+        headers: { origin: 'http://localhost', accept: 'application/json' },
+        body: new URLSearchParams([]),
+      }))
+      expect(noneRes.status).toBe(400)
+      const body = await noneRes.json() as { fieldErrors?: Record<string, string> }
+      expect(body.fieldErrors?.tags).toBe('Choisissez au moins une option')
+    }
+    finally {
+      await app.dispose()
+    }
+  })
 })

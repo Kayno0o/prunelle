@@ -139,7 +139,11 @@ export function serializeConsentCookie(granted: ReadonlySet<string>, declared: r
   return `${COOKIE_PREFIX}${Math.floor(decidedAt.getTime() / 1000)}:${version}:${ordered.join(',')}`
 }
 
-export function createRequestConsent(rawCookie: string | undefined, config: NormalizedConsentConfig | undefined): RequestConsent {
+export function createRequestConsent(
+  rawCookie: string | undefined,
+  config: NormalizedConsentConfig | undefined,
+  resolveLang?: () => string | undefined,
+): RequestConsent {
   if (config === undefined)
     return EMPTY_CONSENT
   const { decided, decidedAt, granted } = parseConsentCookie(rawCookie, config.categorySet, config.version)
@@ -149,7 +153,9 @@ export function createRequestConsent(rawCookie: string | undefined, config: Norm
     categories: config.categories,
     labels: config.labels,
     endpoint: config.endpoint,
-    lang: config.lang,
+    get lang(): string {
+      return resolveLang?.() ?? config.lang
+    },
     has(category: string): boolean {
       return category === 'essential' || granted.has(category)
     },

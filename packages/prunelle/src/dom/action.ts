@@ -4,9 +4,14 @@ import type { ReadonlySignal, Signal } from '../reactivity/index'
 import type { ActionResult, ServerAction } from '../server/action'
 import { batch, recordWrites, signal } from '../reactivity/index'
 
+export interface ClientActionOptions {
+  signal?: AbortSignal | undefined
+  onProgress?: ((fraction: number) => void) | undefined
+}
+
 export interface ClientAction<Input, Output> {
   /** A FormData input is sent as multipart, so it can carry files; `onProgress` is called with the fraction uploaded (0 to 1) when it holds a `File`. */
-  (input: Input | FormData, onProgress?: (fraction: number) => void): Promise<ActionResult<Output>>
+  (input: Input | FormData, options?: ((fraction: number) => void) | ClientActionOptions): Promise<ActionResult<Output>>
   readonly url: string
   toString(): string
 }
@@ -54,14 +59,22 @@ function undo(change: Change): void {
 }
 
 function apply(change: Change): void {
+  let ret: unknown
+  try {
+    ret = recordWrites(change.r, change.u = [])
+  }
+  catch (err) {
+    undo(change)
+    throw err
+  }
   // Writes after an await would land outside the recording and never be undone.
-  if (recordWrites(change.r, change.u = []) as unknown instanceof Promise) {
+  if (ret instanceof Promise) {
     undo(change)
     throw new Error('prunelle: useAction\'s `optimistic` returned a promise: change the page synchronously, and await in `onSuccess`.')
   }
 }
 
-function settle(change: Change, ok: boolean): void {
+function settle(change: Change, ok: boolean, keep?: boolean): void {
   if (!(change.d = ok)) {
     batch(() => {
       const later = changes.splice(changes.indexOf(change)).reverse()
@@ -73,7 +86,13 @@ function settle(change: Change, ok: boolean): void {
       }
     })
   }
-  // A change that succeeded is kept for replay until no earlier one can fail.
+  else if (!keep) {
+    // Once `onSuccess` will reconcile confirmed state, never undo it or replay this stale draft over it if an earlier concurrent action fails.
+    const i = changes.indexOf(change)
+    if (i >= 0)
+      changes.splice(i, 1)
+  }
+  // A change that succeeded without `onSuccess` is kept for replay until no earlier one can fail.
   while (changes[0]?.d)
     changes.shift()
 }
@@ -124,7 +143,7 @@ export function useAction<Input, Output>(
       res = fail(0, errMsg(err))
     }
     if (change)
-      settle(change, res.ok)
+      settle(change, res.ok, !options.onSuccess)
     if (!res.ok) {
       set(false, res.error, res.fieldErrors)
       if (formEl && res.fieldErrors)
@@ -187,14 +206,17 @@ function isSameDocHash(to: string): boolean {
 }
 
 export function actionStub<Input = unknown, Output = unknown>(url: string): ClientAction<Input, Output> {
-  const call = (async (input: Input | FormData, onProgress?: (fraction: number) => void): Promise<ActionResult<Output>> => {
+  const call = (async (input: Input | FormData, opts?: ((fraction: number) => void) | ClientActionOptions): Promise<ActionResult<Output>> => {
+    const isFn = typeof opts == 'function'
+    const onProgress = isFn ? opts : opts?.onProgress
+    const signal = isFn ? undefined : opts?.signal
     const isForm = typeof FormData !== 'undefined' && input instanceof FormData
     const headers: Record<string, string> = { 'accept': 'application/json', 'x-pru-action': '1' }
     if (!isForm)
       headers['content-type'] = 'application/json'
     let res: Response
     try {
-      const init: RequestInit = { method: 'POST', headers, body: isForm ? input : input === undefined ? '{}' : JSON.stringify(input), redirect: 'manual' }
+      const init: RequestInit = { method: 'POST', headers, body: isForm ? input : input === undefined ? '{}' : JSON.stringify(input), redirect: 'manual', ...(signal && { signal }) }
       res = await (typeof onProgress == 'function' ? (typeof PRUNELLE_UPLOAD === 'undefined' ? import('./upload') : import(PRUNELLE_UPLOAD) as Promise<typeof import('./upload')>).then(m => m.upload(url, init, onProgress)) : fetch(url, init))
     }
     catch (err) {

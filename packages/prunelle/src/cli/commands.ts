@@ -195,6 +195,78 @@ function buildCommand(cwd: string): Commands[string] {
   }
 }
 
+function a11yCommand(cwd: string): Commands[string] {
+  return {
+    summary: 'audit rendered routes with axe-core + RGAA 4.1 and draft the accessibility declaration',
+    run: async (args) => {
+      const { values, positionals } = parse(args, 'prunelle a11y [options] [dest]: audits rendered routes with axe-core + RGAA 4.1 and drafts an accessibility declaration', {
+        'routes': { type: 'string', description: 'comma-separated routes to audit (e.g. /,/about)' },
+        'all-static': { type: 'boolean', description: 'include static non-dynamic HTML routes alongside prerendered routes' },
+        'json': { type: 'boolean', description: 'print the audit report as JSON on stdout' },
+        'draft': { type: 'string', optional: { bare: '' }, description: 'write an editable RGAA 4.1.2 accessibility declaration page (default: src/routes/accessibilite.tsx)' },
+        'force': { type: 'boolean', description: 'overwrite an existing declaration file when used with --draft' },
+        'out': { type: 'string', description: 'destination path for --draft (default: src/routes/accessibilite.tsx)' },
+        'audit-date': { type: 'string', description: 'day the manual RGAA audit ended (YYYY-MM-DD), written into --draft with --rate' },
+        'rate': { type: 'string', description: 'applicable RGAA criteria the manual audit found met, in percent: 100 is totally, 50 or more partially compliant' },
+        'status': { type: 'string', description: 'removed: the level now follows --audit-date and --rate' },
+        'org': { type: 'string', description: 'organization name written into --draft' },
+        'contact': { type: 'string', description: 'contact email written into --draft' },
+        'no-fail': { type: 'boolean', description: 'exit 0 even when accessibility violations are found' },
+        'root': ROOT,
+      }, {
+        positionals: ['[dest]'],
+        exits: [
+          [0, 'no accessibility violations found (or --draft / --no-fail)'],
+          [1, 'one or more accessibility violations found, or audit failed'],
+          USAGE_EXIT,
+        ],
+      })
+      const rawRoutes = values.routes !== undefined ? values.routes.split(',').map(s => s.trim()).filter(Boolean) : undefined
+      if (values.routes !== undefined && (rawRoutes === undefined || rawRoutes.length === 0))
+        return badUsage('--routes requires at least one route path, e.g. --routes /,/about')
+      if (values.status !== undefined)
+        return badUsage('--status is gone: the compliance level follows the manual audit, so pass --audit-date YYYY-MM-DD and --rate <percent> (100 is totally, 50 or more partially compliant)')
+      if ((values['audit-date'] === undefined) !== (values.rate === undefined))
+        return badUsage('--audit-date and --rate go together: pass the day the manual RGAA audit ended and the percentage of criteria it found met')
+      const rawRate = values.rate?.trim()
+      const manualAudit = values['audit-date'] !== undefined && rawRate !== undefined
+        ? { date: new Date(`${values['audit-date']}T00:00:00Z`), rate: rawRate === '' ? Number.NaN : Number(rawRate) }
+        : undefined
+      if (manualAudit !== undefined) {
+        if (Number.isNaN(manualAudit.date.getTime()))
+          return badUsage('--audit-date must be a valid YYYY-MM-DD date, e.g. --audit-date 2026-03-31')
+        if (!(manualAudit.rate >= 0 && manualAudit.rate <= 100))
+          return badUsage(`--rate must be a percentage from 0 to 100, got "${values.rate}"`)
+      }
+      const wantDraft = values.draft !== undefined
+      const draft = wantDraft
+        ? (values.out ?? (values.draft !== '' ? values.draft : undefined) ?? positionals[0] ?? '')
+        : undefined
+      const { formatA11yReport, runA11y } = await import('../a11y/index')
+      const { report, drafted } = await failing('a11y', () => runA11y({
+        root: rootOf(cwd, values.root, undefined),
+        routes: rawRoutes,
+        includeAllStatic: values['all-static'] === true,
+        draft,
+        force: values.force === true,
+        audit: manualAudit,
+        organization: values.org,
+        contactEmail: values.contact,
+      }))
+      if (values.json === true) {
+        console.log(JSON.stringify(drafted !== undefined ? { ...report, declaration: { path: drafted.relativePath, status: drafted.status } } : report, null, 2))
+        return !report.ok && !wantDraft && values['no-fail'] !== true ? 1 : 0
+      }
+      console.log(formatA11yReport(report))
+      if (drafted !== undefined)
+        console.log(`prunelle a11y: drafted RGAA 4.1.2 accessibility declaration at ${drafted.relativePath} (${drafted.status})`)
+      if (!report.ok && !wantDraft && values['no-fail'] !== true)
+        return fail(`found ${report.totalViolations} accessibility violation${report.totalViolations === 1 ? '' : 's'}`, 1)
+      return 0
+    },
+  }
+}
+
 function ecoCommand(cwd: string): Commands[string] {
   return {
     summary: 'report what prunelle saw of the RGESN eco-design criteria, and draft the declaration',
@@ -291,12 +363,12 @@ function devCommand(cwd: string): Commands[string] {
     run: async (args) => {
       const { values, positionals: [dir] } = parse(args, 'prunelle dev [options] [dir]: serves the app and rebuilds it when a file changes', { port: PORT, host: HOST, root: ROOT }, { positionals: ['[dir]'], exits: SERVE_EXITS })
       const root = rootOf(cwd, values.root, dir)
-      const { loadConfig, resolveServerConfig } = await import('../plugins/index')
+      const { loadConfig } = await import('../plugins/index')
       const config = await failing('dev', async () => loadConfig(root, { dev: true }))
       const port = parsePort(values.port ?? (process.env.PORT || config.port), 3000)
       const hostname = values.host ?? (process.env.HOST || '127.0.0.1')
       const { devSupervisor } = await import('../dev/supervisor')
-      const dev = await failing('dev', async () => devSupervisor({ root, port, hostname, maxRequestBodySize: resolveServerConfig(config, {}).maxRequestBodySize, allowedOrigins: [config.site, ...config.trustedOrigins ?? []] }))
+      const dev = await failing('dev', async () => devSupervisor({ root, port, hostname }))
       for (const signal of ['SIGINT', 'SIGTERM'] as const)
         process.once(signal, () => void dev.stop().finally(() => process.exit(0)))
       return 0
@@ -388,6 +460,7 @@ export function builtinCommands(cwd: string): Commands {
     mcp: mcpCommand(cwd),
     dev: devCommand(cwd),
     build: buildCommand(cwd),
+    a11y: a11yCommand(cwd),
     eco: ecoCommand(cwd),
     rgpd: rgpdCommand(cwd),
     start: startCommand(cwd),

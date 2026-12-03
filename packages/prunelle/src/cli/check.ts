@@ -240,6 +240,8 @@ function removedImportWarning(imp: { source: string, specifiers: readonly { impo
   }
   if (imp.source === '@prunellejs/cms' || imp.source.startsWith('@prunellejs/cms/'))
     return 'prunelle check: @prunellejs/cms was removed: remove it from prunelle.config.ts and package.json, and edit Markdown files directly or load from a headless CMS via @prunellejs/content `load()`.'
+  if (imp.source === 'prunelle/config' && imp.specifiers.some(s => s.imported === 'a11y'))
+    return 'prunelle check: `a11y()` was removed from prunelle/config: `prunelle a11y` is now a built-in CLI command, so remove `a11y()` from prunelle.config.ts.'
   return undefined
 }
 

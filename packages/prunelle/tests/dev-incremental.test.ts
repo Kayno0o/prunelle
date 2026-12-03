@@ -330,4 +330,94 @@ describe('prunelle dev incremental client/server split, build-driven watch set, 
       expect(existsSync(join(dir, '.dev-b2/client', rel))).toBe(true)
     expect(existsSync(otherCachedVariant)).toBe(true)
   })
+
+  it('invalidates cache.lastClient on static .tsx edits when a plugin sets affectsClientCss: true (#386)', async () => {
+    const dir = makeTemp('prunelle-affects-client-css-')
+    linkPrunelle(dir)
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'src/app.css'), 'body { color: black; }\n')
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `
+      import '../app.css'
+      export default function Home() {
+        return <main class="p-4">v1</main>
+      }
+    `)
+
+    let cssPluginRuns = 0
+    const cssScanningPlugin = {
+      name: 'test-css-scanner',
+      affectsClientCss: true,
+      bunPlugins: ({ target }: { target: string }) => target !== 'client'
+        ? []
+        : [{
+            name: 'scan-css',
+            setup(b: import('bun').PluginBuilder) {
+              b.onStart(() => { cssPluginRuns++ })
+            },
+          }],
+    }
+
+    const cache = createBuildCache()
+    await build({ root: dir, outDir: '.dev-c1', dev: true, minify: false, prerender: false, copyPublic: false, cache, plugins: [cssScanningPlugin] })
+    expect(cssPluginRuns).toBe(1)
+    expect(cache.stats.clientBuilds).toBe(1)
+    expect(cache.stats.clientSkips).toBe(0)
+
+    // Unchanged rebuild still hits cache.lastClient
+    await build({ root: dir, outDir: '.dev-c2', dev: true, minify: false, prerender: false, copyPublic: false, cache, plugins: [cssScanningPlugin] })
+    expect(cssPluginRuns).toBe(1)
+    expect(cache.stats.clientSkips).toBe(1)
+
+    // Static .tsx edit invalidates cache.lastClient because affectsClientCss is true
+    await Bun.sleep(20)
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `
+      import '../app.css'
+      export default function Home() {
+        return <main class="p-8 bg-blue-500">v2</main>
+      }
+    `)
+    await build({ root: dir, outDir: '.dev-c3', dev: true, minify: false, prerender: false, copyPublic: false, cache, plugins: [cssScanningPlugin] })
+    expect(cssPluginRuns).toBe(2)
+    expect(cache.stats.clientBuilds).toBe(2)
+    expect(cache.stats.clientSkips).toBe(1)
+  })
+
+  it('merges multiple USER_DATA_SERVICE providers via registerUserDataService and legacy provide() (#387)', async () => {
+    const { createAppContext, registerUserDataService, USER_DATA_SERVICE } = await import('../src/plugins/index')
+    const deleted: string[] = []
+    const appCtx = createAppContext({ root: '/tmp', outDir: '/tmp/dist', publicDir: '/tmp/public', assetPrefix: '/_pru', dev: false })
+
+    // Mix legacy api.provide() + registerUserDataService() + another api.provide()
+    appCtx.provide(USER_DATA_SERVICE, {
+      async exportUser(id) { return { posts: [`post-of-${id}`] } },
+      async deleteUser(id) { deleted.push(`db:${id}`) },
+    })
+    registerUserDataService(appCtx, {
+      async exportUser(id) { return { files: [`file-of-${id}`] } },
+      async deleteUser(id) { deleted.push(`files:${id}`) },
+    })
+    appCtx.provide(USER_DATA_SERVICE, {
+      async exportUser(id) { return { audit: [`audit-of-${id}`] } },
+      async deleteUser(id) { deleted.push(`audit:${id}`) },
+    })
+
+    const merged = appCtx.inject(USER_DATA_SERVICE)!
+    expect(await merged.exportUser('u42')).toEqual({
+      posts: ['post-of-u42'],
+      files: ['file-of-u42'],
+      audit: ['audit-of-u42'],
+    })
+    await merged.deleteUser('u42')
+    expect(deleted).toEqual(['db:u42', 'files:u42', 'audit:u42'])
+
+    // Also works with a plain mock api (not backed by createAppContext)
+    const bag = new Map<string, unknown>()
+    const mockApi = {
+      provide<T>(k: import('../src/plugins/services').ServiceKey<T>, v: T) { bag.set(k.name, v) },
+      inject<T>(k: import('../src/plugins/services').ServiceKey<T>) { return bag.get(k.name) as T | undefined },
+    }
+    registerUserDataService(mockApi, { async exportUser() { return { a: 1 } }, async deleteUser() {} })
+    registerUserDataService(mockApi, { async exportUser() { return { b: 2 } }, async deleteUser() {} })
+    expect(await mockApi.inject(USER_DATA_SERVICE)!.exportUser('u1')).toEqual({ a: 1, b: 2 })
+  })
 })

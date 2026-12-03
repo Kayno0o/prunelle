@@ -29,6 +29,8 @@ export const SQLITE_POLL_MS = 200
 const LOOKBACK_MS = 2000
 const MESSAGE_TTL_MS = 60_000
 const SWEEP_MS = 60_000
+const START_RETRY_BASE_MS = 200
+const START_RETRY_MAX_MS = 30_000
 const NOTIFY_CHANNEL = 'prunelle_store'
 const POSTGRES_RE = /^postgres(?:ql)?:\/\//i
 
@@ -79,7 +81,7 @@ interface MessageRow { id: number | string, channel: string, payload: string, or
 function rateCounter(sql: SQL, kind: Kind, prepare: () => Promise<void>): Pick<SharedStore, 'hit' | 'peek'> {
   async function secondsUntilFree(scope: string, key: string, max: number, windowMs: number, now: number): Promise<number> {
     const rows: { at: number | string }[] = await sql`select at from prunelle_rate_hits where scope = ${scope} and key = ${key} and at > ${now - windowMs} order by at desc limit ${max}`
-    return rows.length < max ? 0 : Math.ceil((Number(rows[max - 1]!.at) + windowMs - now) / 1000)
+    return rows.length < max ? 0 : Math.max(1, Math.ceil((Number(rows[max - 1]!.at) + windowMs - now) / 1000))
   }
 
   return {
@@ -114,6 +116,9 @@ function messageChannel(sql: SQL, kind: Kind, prepare: () => Promise<void>): Pic
   let since = 0
   let reading: { stop: () => void } | undefined
   let starting: Promise<{ stop: () => void }> | undefined
+  let retryTimer: ReturnType<typeof setTimeout> | undefined
+  let retryAttempt = 0
+  let startFailing = false
   let draining: Promise<void> | undefined
   let again = false
   let closed = false
@@ -191,18 +196,39 @@ function messageChannel(sql: SQL, kind: Kind, prepare: () => Promise<void>): Pic
     return { stop: () => clearInterval(timer) }
   }
 
+  function clearRetry(): void {
+    if (retryTimer !== undefined) {
+      clearTimeout(retryTimer)
+      retryTimer = undefined
+    }
+    retryAttempt = 0
+  }
+
   function ensureReading(): void {
-    if (reading !== undefined || starting !== undefined)
+    if (reading !== undefined || starting !== undefined || retryTimer !== undefined || closed || listeners.size === 0)
       return
     starting = startReading()
     void starting.then((handle) => {
       starting = undefined
+      retryAttempt = 0
+      startFailing = false
       if (listeners.size === 0 || closed)
         handle.stop()
       else
         reading = handle
-    }, () => {
+    }, (error: unknown) => {
       starting = undefined
+      if (!startFailing)
+        console.error('prunelle: the shared store could not start reading messages from other processes; it tries again.', error)
+      startFailing = true
+      if (closed || listeners.size === 0)
+        return
+      const delay = Math.min(START_RETRY_MAX_MS, START_RETRY_BASE_MS * 2 ** Math.min(retryAttempt++, 8))
+      retryTimer = setTimeout(() => {
+        retryTimer = undefined
+        ensureReading()
+      }, delay)
+      retryTimer.unref()
     })
   }
 
@@ -227,6 +253,7 @@ function messageChannel(sql: SQL, kind: Kind, prepare: () => Promise<void>): Pic
         if (set.size === 0)
           listeners.delete(channel)
         if (listeners.size === 0) {
+          clearRetry()
           reading?.stop()
           reading = undefined
         }
@@ -234,6 +261,7 @@ function messageChannel(sql: SQL, kind: Kind, prepare: () => Promise<void>): Pic
     },
     async stop() {
       closed = true
+      clearRetry()
       reading?.stop()
       reading = undefined
       listeners.clear()

@@ -26,5 +26,5 @@ if (import.meta.main) {
   process.on('disconnect', stop)
   process.on('SIGINT', stop)
   process.on('SIGTERM', stop)
-  send({ t: 'ready', assetPrefix: srv.assetPrefix })
+  send({ t: 'ready', assetPrefix: srv.assetPrefix, allowedOrigins: srv.allowedOrigins })
 }

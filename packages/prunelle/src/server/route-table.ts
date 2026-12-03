@@ -178,6 +178,7 @@ export interface CompiledRouteRendererDeps {
   actions: ActionRegistry
   rewrites: readonly ((pathname: string, ctx: RequestContext) => string | undefined)[]
   trustProxy: TrustProxy
+  httpsSite?: boolean | undefined
   consent: NormalizedConsentConfig | undefined
   resolveRequestId: RequestIdResolver
   serverAppCtx: AppRuntimeContext
@@ -263,7 +264,7 @@ async function revalidateCompiledRoute(
   await runWithAppContext(deps.serverAppCtx, async () => {
     const bgReq = new Request(url.href, { method: 'GET' })
     const bgReqId = deps.resolveRequestId(bgReq)
-    const { ctx, cookieStore } = makeRequestContext(bgReq, { ...params }, { trustProxy: deps.trustProxy, url, consent: deps.consent, requestId: bgReqId })
+    const { ctx, cookieStore } = makeRequestContext(bgReq, { ...params }, { trustProxy: deps.trustProxy, httpsSite: deps.httpsSite, url, consent: deps.consent, requestId: bgReqId })
     for (const rewrite of deps.rewrites)
       rewrite(url.pathname, ctx)
     await deps.actions.run(ctx, async () => {
@@ -395,13 +396,14 @@ export function createCompiledRouteRenderer(deps: CompiledRouteRendererDeps) {
     let inflight: PromiseWithResolvers<RouteCacheSingleflightResult | undefined> | undefined
     const generation = deps.routeCache?.generation
     if (cacheSpec !== undefined && cacheKey !== undefined && deps.routeCache !== undefined) {
+      // A route guarded by directory middleware may require cookies/auth; never run an unauthenticated background SWR that would self-evict on stale hits.
       const cached = serveCachedHit(
         deps.routeCache,
         cacheKey,
         ctx.request,
         ctx.requestId,
         deps.compressCache,
-        () => revalidateCompiledRoute(deps, route, ctx.url, ctx.params, cacheKey, cacheSpec, middlewares),
+        route.dirMiddlewares.length > 0 ? undefined : () => revalidateCompiledRoute(deps, route, ctx.url, ctx.params, cacheKey, cacheSpec, middlewares),
         error => deps.notifyError(error, ctx.request, 'route', ctx.requestId),
       )
       if (cached !== undefined)

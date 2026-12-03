@@ -1179,9 +1179,11 @@ describe('resource (#345)', () => {
       return 'fetched'
     }
     const loading = renderOnServer(() => root(() => resource(() => 1, fetcher)))
+    const waiting = renderOnServer(() => root(() => resource(() => undefined as number | undefined, fetcher)))
     const given = renderOnServer(() => root(() => resource(() => 1, fetcher, { initial: 'from load' })))
     expect(calls).toBe(0)
     expect([loading.loading.value, loading.value]).toEqual([true, undefined])
+    expect([waiting.loading.value, waiting.value]).toEqual([false, undefined])
     expect([given.loading.value, given.value]).toEqual([false, 'from load'])
   })
 

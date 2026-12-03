@@ -308,6 +308,8 @@ export interface PrunellePlugin {
   bunPlugins?: BunPlugin[] | ((info: { root: string, assetPrefix: string, minify: boolean, target: BuildPluginTarget, lang?: string | undefined }) => BunPlugin[]) | undefined
   /** Global CSS files to bundle and inject as <link rel="stylesheet"> in <head>. */
   css?: string[] | undefined
+  /** Set `true` when this plugin scans app source files (e.g. Tailwind utility classes) to produce client CSS, so `prunelle dev` rebuilds client CSS on static `.tsx`/`.ts` edits. */
+  affectsClientCss?: boolean | undefined
   /** Mutate `<html lang>`, `htmlAttrs`, `<title>`, or append tags to `<head>` before core renders the document once. */
   head?: (head: DocumentHeadContext, ctx: RequestContext) => void | Promise<void>
   /** Post-process rendered HTML before sending (applies to pages, `<Suspense>` shells, `_error.tsx`, and `_404.tsx`). */

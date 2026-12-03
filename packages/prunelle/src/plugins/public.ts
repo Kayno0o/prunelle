@@ -1,7 +1,7 @@
 // `prunelle/config`: what `prunelle.config.ts` and plugin packages use.
 
-export { a11y, auditAccessibility, draftAccessibilityStatement, formatA11yReport, rgaaCriteriaForAxeRule } from '../a11y/index'
-export type { A11yAuditOptions, A11yAuditReport, A11yImpact, A11yPluginOptions, A11yRouteReport, A11yViolation, A11yViolationNode, AccessibilityDeclarationOptions, AccessibilityDeclarationResult, ComplianceStatus, RgaaCriterion } from '../a11y/index'
+export { auditAccessibility, draftAccessibilityStatement, formatA11yReport, rgaaCriteriaForAxeRule } from '../a11y/index'
+export type { A11yAuditOptions, A11yAuditReport, A11yImpact, A11yRouteReport, A11yViolation, A11yViolationNode, AccessibilityDeclarationOptions, AccessibilityDeclarationResult, ComplianceStatus, RgaaCriterion } from '../a11y/index'
 export { isInside } from '../build/is-inside'
 export { distLocator, firstLoadUrls, measureFirstLoad } from '../build/first-load'
 export type { FirstLoad, Locate } from '../build/first-load'
@@ -11,7 +11,7 @@ export type { KeyTypes } from '../build/key-types'
 export { minifyCss } from '../build/style-bundles'
 export { defineConfig, definePlugin } from './config'
 export { scheduleDaily } from './daily'
-export { CONTENT_COLLECTIONS_SERVICE, CONTENT_IMAGE_RESOLVER_SERVICE, I18N_CONFIG_SERVICE, JOBS_SERVICE, PUBLIC_FILES_SERVICE, serviceKey, UI_KUI_LAYER_SERVICE, USER_DATA_SERVICE, WEB_MANIFEST_SERVICE } from './services'
+export { CONTENT_COLLECTIONS_SERVICE, CONTENT_IMAGE_RESOLVER_SERVICE, I18N_CONFIG_SERVICE, JOBS_SERVICE, PUBLIC_FILES_SERVICE, registerUserDataService, serviceKey, UI_KUI_LAYER_SERVICE, USER_DATA_SERVICE, WEB_MANIFEST_SERVICE } from './services'
 export type { ActiveI18nConfig, ContentCollectionDescriptor, ContentCollectionEntrySummary, ContentCollectionsService, ContentImageResolver, ContentImageResult, JobsEnqueueOptions, JobsQueueOptions, JobsService, PublicFile, PublicFilesService, ServiceKey, UserDataService, WebManifestIcon, WebManifestInfo } from './services'
 export type { ComplianceConfig, ComplianceRule } from '../compiler/compliance'
 export type { ConsentConfig } from '../server/consent'
