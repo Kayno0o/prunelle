@@ -87,7 +87,7 @@ describe('@prunellejs/spa reactive navigation & re-seeding', () => {
         order.push(`navigate:${document.title}`)
       })
 
-      const { navigate, useNavigation } = await import('../../plugin-spa/src/client')
+      const { navigate, useNavigation } = await import(`../../plugin-spa/src/client.ts?spaReactivity=${Date.now()}`)
 
       let disposeA!: () => void
       let disposeB!: () => void

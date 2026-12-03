@@ -116,11 +116,6 @@ export class StringParts {
     return this.#code().join(' + ')
   }
 
-  /** The parts as the arguments of a buffer's `push`. */
-  toArgs(): string {
-    return this.#code().join(', ')
-  }
-
   #code(): string[] {
     return this.#parts.map(p => (p.static ? JSON.stringify(p.value) : `(${p.value})`))
   }

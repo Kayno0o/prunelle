@@ -241,13 +241,19 @@ function createSecurityResponders(
   const hstsValue = resolveHstsValue(security)
   // Every response passes here, so it is where a production server first sees it runs behind a proxy it does not trust.
   let proxyChecked = trustProxy !== false || isDev || resolvedNodeEnv !== 'production'
-  const withHsts = (res: Response, request: Request): Response => {
-    if (!proxyChecked && request.headers.has('x-forwarded-proto')) {
-      proxyChecked = true
-      console.warn('prunelle: a request came through a proxy (it carries x-forwarded-proto) but trustProxy is off, so ctx.ip and rate limits see the proxy\'s address and https is known from site alone: set trustProxy in prunelle.config.ts to the proxy the server runs behind.')
-    }
-    return applyHstsHeader(res, request, hstsValue, trustProxy, isDev, explicitNodeEnv, httpsSite)
-  }
+  const hstsAlwaysOff = hstsValue === undefined || isDev
+  const noProxyHsts = !httpsSite && trustProxy === false
+  const withHsts = proxyChecked && hstsAlwaysOff
+    ? (res: Response): Response => res
+    : (res: Response, request: Request): Response => {
+        if (!proxyChecked && request.headers.has('x-forwarded-proto')) {
+          proxyChecked = true
+          console.warn('prunelle: a request came through a proxy (it carries x-forwarded-proto) but trustProxy is off, so ctx.ip and rate limits see the proxy\'s address and https is known from site alone: set trustProxy in prunelle.config.ts to the proxy the server runs behind.')
+        }
+        if (hstsAlwaysOff || (noProxyHsts && !request.url.startsWith('https:')))
+          return res
+        return applyHstsHeader(res, request, hstsValue, trustProxy, isDev, explicitNodeEnv, httpsSite)
+      }
   // The one way out of every response not built with the security headers already in place.
   const finish = (res: Response, request: Request, cookieStore?: CookieStore, requestId?: string, serverTiming?: string): Response =>
     withHsts(finalizeResponse(res, cookieStore, securityEntries, requestId, serverTiming), request)

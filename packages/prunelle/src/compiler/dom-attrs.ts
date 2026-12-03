@@ -13,6 +13,7 @@ const PURE_UNARY_OPS = new Set(['!', '+', '-', '~', 'typeof', 'void'])
 const ROW_SIGNAL_RE = /^_(?:r|i)\d+\.value$/
 const SIMPLE_PROP_RE = /^[A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*$/
 const LEAF_DOM_OPS = ['setText', 'setClass', 'setAttr', 'setStyle'] as const
+const DELEGATED_EVENT_OP_RE = /^_e\d+\.\$\$[a-z]+ = /
 
 function collectMemberDepKeys(node: Extract<Node, { type: 'MemberExpression' }>, scopeRewrites: ReadonlyMap<string, string>, keys: Set<string>): boolean {
   const segments: { computed: boolean, name?: string, expr?: Node }[] = []
@@ -107,7 +108,7 @@ export function coalesceLeafEffects(ops: string[], depKeys: ReadonlyMap<number, 
   const effSuffix = ');'
   const leafPrefixes = LEAF_DOM_OPS.map(name => `${alias(name)}(`)
   const isNonBarrier = (op: string): boolean => {
-    if (op.startsWith('const _txt'))
+    if (op.startsWith('const _txt') || DELEGATED_EVENT_OP_RE.test(op))
       return true
     const body = op.startsWith(effPrefix) && op.endsWith(effSuffix) ? op.slice(effPrefix.length, -effSuffix.length) : op
     return leafPrefixes.some(p => body.startsWith(p))

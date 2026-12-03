@@ -5,7 +5,7 @@ import type { CatchProps } from '../context'
 import type { Owned } from '../reactivity/graph'
 import type { Owner } from '../reactivity/index'
 import { DOM_PROPS, isBlockedAttr } from '../attrs'
-import { batch, createOwner, disposeOwner, effect, getOwner, onCleanup, onEffectError, runOwned, runWithOwner, signal, untrack } from '../reactivity/index'
+import { batch, createOwner, disposeOwner, domEffect, getOwner, onCleanup, onEffectError, runOwned, runWithOwner, signal, untrack } from '../reactivity/index'
 import { assertRenderable } from '../unrenderable'
 import { setAttr, setClass, setProp, setStyle } from './attrs'
 import { claimInsert } from './claim'
@@ -160,7 +160,7 @@ export function spread(el: Element, getProps: () => Record<string, unknown> | nu
     prevVals.clear()
   })
 
-  effect(() => {
+  domEffect(() => {
     const types = new Set<string>()
     const props = getProps() ?? {}
     const nextKeys = Object.keys(props)
@@ -309,31 +309,40 @@ export function insert(parent: Node, value: () => unknown, marker: Node | null =
   let textNode: Text | undefined
   let firstRun = true
 
-  effect(() => {
-    let res: { result: unknown, marker: Node | null, claimed: Node | null, nodes: Node[] | undefined, consumed: boolean }
+  domEffect(() => {
+    let next: unknown
+    let claimedNode: Node | null = null
+    let ssrNodes: Node[] | undefined
+    let consumed = false
     if (firstRun) {
       firstRun = false
-      let effMarker = marker
       let effStart = startMarker
-      if (effStart === undefined && effMarker !== null && effMarker.nodeType === 8) {
-        const close = skipRange(effMarker)
+      if (effStart === undefined && marker !== null && marker.nodeType === 8) {
+        const close = skipRange(marker)
         if (close !== null) {
-          effStart = effMarker
-          effMarker = close
+          effStart = marker
+          marker = close
         }
       }
-      res = claimInsert(parent, effMarker, value, effStart)
-      marker = res.marker
+      if (isHydrating()) {
+        const res = claimInsert(parent, marker, value, effStart)
+        marker = res.marker
+        next = res.result
+        claimedNode = res.claimed
+        ssrNodes = res.nodes
+        consumed = res.consumed
+      }
+      else {
+        next = value()
+      }
     }
     else {
-      res = { result: value(), marker, claimed: null, nodes: undefined, consumed: false }
+      next = value()
     }
-    const next = res.result
-    const ssrNodes = res.nodes
     // An insert born in a fragment follows its marker into the parent the fragment was appended to.
     const host = marker?.parentNode ?? parent
 
-    if (next === null && res.consumed && ssrNodes !== undefined) {
+    if (next === null && consumed && ssrNodes !== undefined) {
       current = ssrNodes
       return
     }
@@ -355,7 +364,7 @@ export function insert(parent: Node, value: () => unknown, marker: Node | null =
         current = null
       }
       if (textNode === undefined) {
-        const claimed = claimTextNode(res.claimed, str)
+        const claimed = claimTextNode(claimedNode, str)
         if (claimed !== undefined) {
           textNode = claimed
           if (ssrNodes !== undefined)
@@ -498,7 +507,7 @@ export function show(
     nodes = []
   }
 
-  effect(() => {
+  domEffect(() => {
     const cond = Boolean(when())
     const nextBranch: 1 | 2 = cond ? 1 : 2
     if (branch === nextBranch)

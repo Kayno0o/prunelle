@@ -200,7 +200,7 @@ describe('PrunellePlugin lifecycle hooks (check, watchPaths, addRouteStyle, addR
         return res
       }) as typeof document.head.appendChild
 
-      const spa = await import('../../plugin-spa/src/client')
+      const spa = await import(`../../plugin-spa/src/client.ts?hooksSpa=${Date.now()}`)
 
       // 1. Prefetch /about -> caches HTML, so navigate('/about') issues 0 extra fetches
       await spa.prefetch('http://localhost/about')

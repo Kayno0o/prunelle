@@ -167,7 +167,7 @@ function cookieKey(name: string, options?: Pick<CookieOptions, 'path' | 'domain'
 export class CookieStore implements Cookies {
   #rawHeader: string | null
   #values: Map<string, string> | undefined
-  readonly #headers = new Map<string, string>()
+  #headers: Map<string, string> | undefined
   readonly #isHttps: boolean
   readonly #isConsentGranted: ((category: string) => boolean) | undefined
   readonly #isDeclared: ((category: string) => boolean) | undefined
@@ -204,12 +204,12 @@ export class CookieStore implements Cookies {
     }
     const serialized = serializeCookie(name, value, options, this.#isHttps)
     this.#ensureValues().set(name, value)
-    this.#headers.set(cookieKey(name, options), serialized)
+    ;(this.#headers ??= new Map()).set(cookieKey(name, options), serialized)
   }
 
   delete(name: string, options?: Pick<CookieOptions, 'path' | 'domain' | 'secure'>): void {
     this.#ensureValues().delete(name)
-    this.#headers.set(cookieKey(name, options), serializeCookie(name, '', { ...options, maxAge: 0, expires: new Date(0) }, this.#isHttps))
+    ;(this.#headers ??= new Map()).set(cookieKey(name, options), serializeCookie(name, '', { ...options, maxAge: 0, expires: new Date(0) }, this.#isHttps))
   }
 
   all(): Record<string, string> {
@@ -217,10 +217,12 @@ export class CookieStore implements Cookies {
   }
 
   get hasChanges(): boolean {
-    return this.#headers.size > 0
+    return this.#headers !== undefined && this.#headers.size > 0
   }
 
   applyTo(headers: Headers): void {
+    if (this.#headers === undefined)
+      return
     for (const serialized of this.#headers.values())
       headers.append('set-cookie', serialized)
   }

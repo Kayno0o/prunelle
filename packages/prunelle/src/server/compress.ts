@@ -358,7 +358,7 @@ function tryAppendVaryAcceptEncoding(res: Response): Response {
   }
 }
 
-function withVaryAcceptEncoding(baseHeaders: Record<string, string>): Record<string, string> {
+export function withVaryAcceptEncoding(baseHeaders: Record<string, string>): Record<string, string> {
   const headers: Record<string, string> = { ...baseHeaders }
   let existing: string | undefined
   for (const key of Object.keys(headers)) {
@@ -372,6 +372,46 @@ function withVaryAcceptEncoding(baseHeaders: Record<string, string>): Record<str
   return headers
 }
 
+export interface CompressedHtmlOptions {
+  /** `baseHeaders` already includes `vary: Accept-Encoding` and does not set `Cache-Control: no-transform`. */
+  varyPremerged?: boolean | undefined
+  /** Skip `WeakSet` tracking on paths where `maybeCompressResponse` never runs on the returned response. */
+  skipMarkHandled?: boolean | undefined
+  requestId?: string | undefined
+  serverTiming?: string | undefined
+}
+
+function finalizeHtmlHeaders(
+  baseHeaders: Record<string, string>,
+  addVary: boolean,
+  enc: CompressionEncoding | undefined,
+  opts: CompressedHtmlOptions | undefined,
+): Record<string, string> {
+  const reqId = opts?.requestId
+  const timing = opts?.serverTiming || undefined
+  if (!addVary && enc === undefined) {
+    if (reqId === undefined && timing === undefined)
+      return baseHeaders
+    return timing === undefined
+      ? { ...baseHeaders, 'x-request-id': reqId! }
+      : reqId === undefined ? { ...baseHeaders, 'server-timing': timing } : { ...baseHeaders, 'x-request-id': reqId, 'server-timing': timing }
+  }
+  const headers = addVary ? withVaryAcceptEncoding(baseHeaders) : { ...baseHeaders }
+  if (enc !== undefined) {
+    headers['content-encoding'] = enc
+    const etag = headers.etag ?? headers.ETag
+    if (etag !== undefined) {
+      delete headers.ETag
+      headers.etag = toWeakEtag(etag)
+    }
+  }
+  if (reqId !== undefined)
+    headers['x-request-id'] = reqId
+  if (timing !== undefined)
+    headers['server-timing'] = timing
+  return headers
+}
+
 /** `reuse` keeps the compressed page by content hash, for routes whose HTML holds nothing per visitor. */
 export function compressedHtmlResponse(
   html: string,
@@ -380,31 +420,26 @@ export function compressedHtmlResponse(
   request: Request,
   cache: CompressionCache | undefined,
   reuse = false,
+  opts?: CompressedHtmlOptions,
 ): Response {
-  const noTransform = hasNoTransform(baseHeaders['cache-control'] ?? baseHeaders['Cache-Control'])
+  const varyPremerged = opts?.varyPremerged === true
+  const noTransform = !varyPremerged && hasNoTransform(baseHeaders['cache-control'] ?? baseHeaders['Cache-Control'])
+  const addVary = cache !== undefined && !noTransform && !varyPremerged
+  const finishRes = (res: Response): Response => (opts?.skipMarkHandled === true ? res : markCompressionHandled(res))
+
   if (cache !== undefined && !noTransform && request.method !== 'HEAD') {
     const enc = pickEncoding(request.headers.get('accept-encoding'))
     if (enc !== undefined && html.length >= MIN_COMPRESS_BYTES) {
       // SHA-256 of the page, so two pages never share a kept body: a 64-bit hash could be made to collide by a page that renders the query string.
       const staticKey = reuse ? `s:${new Bun.CryptoHasher('sha256').update(html).digest('base64url')}` : undefined
-      let compressed = staticKey !== undefined ? cache.get(`${enc}:${staticKey}`) : undefined
-      if (compressed === undefined)
-        compressed = cache.compress(html, enc, staticKey)
-      if (compressed !== undefined) {
-        const headers = withVaryAcceptEncoding(baseHeaders)
-        headers['content-encoding'] = enc
-        const etag = headers.etag ?? headers.ETag
-        if (etag !== undefined) {
-          delete headers.ETag
-          headers.etag = toWeakEtag(etag)
-        }
-        return markCompressionHandled(new Response(compressed, { status, headers }))
-      }
+      const compressed = (staticKey !== undefined ? cache.get(`${enc}:${staticKey}`) : undefined) ?? cache.compress(html, enc, staticKey)
+      if (compressed !== undefined)
+        return finishRes(new Response(compressed, { status, headers: finalizeHtmlHeaders(baseHeaders, addVary, enc, opts) }))
     }
   }
-  return markCompressionHandled(new Response(request.method === 'HEAD' ? null : html, {
+  return finishRes(new Response(request.method === 'HEAD' ? null : html, {
     status,
-    headers: cache !== undefined && !noTransform ? withVaryAcceptEncoding(baseHeaders) : baseHeaders,
+    headers: finalizeHtmlHeaders(baseHeaders, addVary, undefined, opts),
   }))
 }
 

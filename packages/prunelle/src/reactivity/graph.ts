@@ -1,10 +1,16 @@
 // Internal dependency-graph links, flags, and ownership list primitives for the reactive kernel.
 
 const enum F {
+  CLEAN = 0,
+  CHECK = 1,
+  DIRTY = 2,
+  RUNNING = 4,
   DISPOSED = 8,
   COMPUTED = 16,
   EFFECT = 32,
+  QUEUED = 64,
   UNOBSERVED = 128,
+  PENDING = 256,
 }
 
 export interface Link {
@@ -41,6 +47,133 @@ export interface SubNode extends Owned {
   dt: Link | undefined // deps tail
   c: Link | undefined // cursor
   r(): void // run
+}
+
+interface ComputedLike extends DepNode, SubNode {
+  w: number
+  pw: number
+}
+
+// Signal writes so far: an unobserved computed that checked at the same count can skip its version walk.
+let writes = 0
+export const writeCount = (): number => writes
+export const bumpWrites = (): void => { writes++ }
+
+const propStack: DepNode[] = []
+const srStack: (SubNode | Link)[] = []
+
+export function propagate(dep: DepNode, flag: number, q: SubNode[], propWave: number): void {
+  let cur: DepNode | undefined = dep
+  let fFlag = flag
+  while (cur) {
+    for (let l = cur.s; l; l = l.ns) {
+      const sub = l.s
+      const f = sub.f
+      if (f & F.DISPOSED)
+        continue
+      const prev = f & (F.DIRTY | F.CHECK)
+      if (prev < fFlag)
+        sub.f = (f & ~(F.DIRTY | F.CHECK)) | fFlag
+      if (f & F.EFFECT) {
+        if (!(f & F.QUEUED)) {
+          sub.f |= F.QUEUED
+          q.push(sub)
+        }
+      }
+      else if (f & F.COMPUTED) {
+        const comp = sub as unknown as ComputedLike
+        if (prev === F.CLEAN || comp.pw !== propWave) {
+          comp.pw = propWave
+          if (comp.s)
+            propStack.push(comp)
+        }
+      }
+    }
+    cur = propStack.pop()
+    fFlag = F.CHECK
+  }
+}
+
+export function shouldRun(sub: SubNode): boolean {
+  const f0 = sub.f
+  if (f0 & F.DISPOSED)
+    return false
+  if (f0 & F.DIRTY)
+    return true
+  if (!(f0 & F.CHECK) && (!(f0 & F.UNOBSERVED) || (sub as unknown as ComputedLike).w === writes))
+    return false
+
+  const base = srStack.length
+  const w = writes
+  let cur: SubNode = sub
+  let l: Link | undefined = sub.d
+
+  try {
+    while (true) {
+      let dirty = false
+      while (l) {
+        const dep = l.d
+        if (dep.f & F.COMPUTED) {
+          const comp = dep as unknown as ComputedLike
+          const cf = comp.f
+          if (!(cf & F.DISPOSED)) {
+            if (cf & F.DIRTY) {
+              comp.r()
+              if (cur.f & F.DISPOSED)
+                break
+            }
+            else if ((cf & F.CHECK) || ((cf & F.UNOBSERVED) && comp.w !== writes)) {
+              srStack.push(cur, l)
+              cur = comp
+              l = comp.d
+              continue
+            }
+          }
+        }
+        if (dep.v !== l.v) {
+          dirty = true
+          break
+        }
+        l = l.nd
+      }
+
+      while (true) {
+        if (cur.f & F.DISPOSED) {
+          dirty = false
+        }
+        else if (dirty) {
+          cur.f |= F.DIRTY
+        }
+        else {
+          cur.f &= ~F.CHECK
+          if (cur.f & F.UNOBSERVED)
+            (cur as unknown as ComputedLike).w = w
+        }
+        if (srStack.length === base)
+          return dirty
+
+        const child = cur as unknown as ComputedLike
+        if (dirty)
+          child.r()
+
+        l = srStack.pop() as Link
+        cur = srStack.pop() as SubNode
+        if (cur.f & F.DISPOSED) {
+          dirty = false
+          continue
+        }
+        if (child.v !== l.v) {
+          dirty = true
+          continue
+        }
+        l = l.nd
+        break
+      }
+    }
+  }
+  finally {
+    srStack.length = base
+  }
 }
 
 export interface IdScope {
@@ -94,17 +227,7 @@ export function linkSub(dep: DepNode, sub: SubNode): void {
     return
   }
 
-  const link: Link = {
-    d: dep,
-    s: sub,
-    v: dep.v,
-    e,
-    pd: undefined,
-    nd: undefined,
-    ps: undefined,
-    ns: undefined,
-  }
-
+  const link: Link = { d: dep, s: sub, v: dep.v, e, pd: undefined, nd: undefined, ps: undefined, ns: undefined }
   if (!(sub.f & F.UNOBSERVED))
     addSub(link)
 
@@ -131,8 +254,8 @@ export function linkSub(dep: DepNode, sub: SubNode): void {
 
 // Puts a link at the end of its source's subscriber list; a computed gaining its first subscriber follows its own sources again.
 export function addSub(link: Link): void {
-  let stack: Link[] | undefined
   let cur: Link | undefined = link
+  let stack: Link[] | undefined
   while (cur) {
     const dep = cur.d
     const tail = dep.st
@@ -163,8 +286,8 @@ export function unobserve(comp: SubNode): void {
 
 // Takes a link out of its source's subscriber list; a computed losing its last subscriber lets go of its own sources.
 export function removeSub(link: Link): void {
-  let stack: Link[] | undefined
   let cur: Link | undefined = link
+  let stack: Link[] | undefined
   while (cur) {
     const { d, ps, ns } = cur
     if (ps)
@@ -299,9 +422,9 @@ export function releaseOwned(owner: Owner): void {
   if (!owner.fs && !owner.cl)
     return
   let errors: unknown[] | undefined
-  const stack: Owner[] = [owner]
-  while (stack.length > 0) {
-    const cur = stack[stack.length - 1]!
+  let stack: Owner[] | undefined
+  let cur: Owner = owner
+  while (true) {
     const child = cur.fs
     if (child) {
       unadopt(child)
@@ -309,11 +432,15 @@ export function releaseOwned(owner: Owner): void {
       if (f & F.DISPOSED)
         continue
       detach(child, f)
-      if (!(f & F.COMPUTED) && ((child as Owner).fs || (child as Owner).cl))
-        stack.push(child as Owner)
+      if (!(f & F.COMPUTED)) {
+        const co = child as Owner
+        if (co.fs || co.cl) {
+          ;(stack ??= []).push(cur)
+          cur = co
+        }
+      }
       continue
     }
-    stack.pop()
     const fns = cur.cl
     if (fns) {
       cur.cl = undefined
@@ -326,6 +453,9 @@ export function releaseOwned(owner: Owner): void {
         }
       }
     }
+    if (!stack || stack.length === 0)
+      break
+    cur = stack.pop()!
   }
 
   throwErrors(errors)

@@ -5,7 +5,7 @@ import { batch, createOwner, disposeOwner, getOwner, onCleanup, runWithOwner } f
 import { assertRenderable } from '../unrenderable'
 import { trustedHtml } from './trusted'
 
-export { effect } from '../reactivity/index'
+export { domEffect as effect } from '../reactivity/index'
 
 let hydrating = false
 let mounting = false
@@ -281,8 +281,7 @@ function dispatchEvent(event: Event): void {
     seen[Symbol.for('prunelle.dispatched')] = true
   }
   const key = `$$${event.type}`
-  let current: EventTarget | null = null
-  let defined = false
+  let current: EventTarget | undefined
   let prevDesc: PropertyDescriptor | undefined
   let errors: unknown[] | undefined
 
@@ -294,10 +293,9 @@ function dispatchEvent(event: Event): void {
     while (node != null) {
       const handler = node[key]
       if (typeof handler === 'function') {
-        if (!defined) {
+        if (current === undefined) {
           prevDesc = Object.getOwnPropertyDescriptor(event, 'currentTarget')
-          Object.defineProperty(event, 'currentTarget', { configurable: true, get: () => current })
-          defined = true
+          Object.defineProperty(event, 'currentTarget', { configurable: true, get: () => current ?? null })
         }
         current = node
         try {
@@ -313,7 +311,7 @@ function dispatchEvent(event: Event): void {
     }
   }
   finally {
-    if (defined) {
+    if (current !== undefined) {
       if (prevDesc !== undefined)
         Object.defineProperty(event, 'currentTarget', prevDesc)
       else

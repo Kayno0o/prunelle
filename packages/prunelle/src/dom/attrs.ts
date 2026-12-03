@@ -1,6 +1,6 @@
 // Attribute, class, property and style bindings, in a module of their own (`dom-attrs`): only the islands that bind one load it.
 
-import { isBlockedAttr, isStringBoolAttr, isUnsafeUrlAttr } from '../attrs'
+import { isStringBoolAttr, isUnsafeUrlAttr, URL_ATTRS, VALID_ATTR_NAME } from '../attrs'
 import { eachStyleProp } from '../style'
 import { assertRenderable } from '../unrenderable'
 import { isHydrating } from './index'
@@ -9,8 +9,9 @@ export function setClass(el: Element, value: unknown): void {
   if (process.env.NODE_ENV !== 'production')
     assertRenderable(value, 'class')
   const str = value == null || value === false ? '' : String(value)
-  if (typeof el.className === 'string') {
-    if (el.className !== str) {
+  const cur = el.className
+  if (typeof cur === 'string') {
+    if (cur !== str) {
       if (str === '')
         el.removeAttribute('class')
       else
@@ -27,48 +28,53 @@ export function setClass(el: Element, value: unknown): void {
 
 const XLINK_NS = 'http://www.w3.org/1999/xlink'
 
+function removeAttr(el: Element, name: string, isXlink: boolean): void {
+  if (isXlink) {
+    if (el.hasAttributeNS(XLINK_NS, 'href'))
+      el.removeAttributeNS(XLINK_NS, 'href')
+  }
+  else if (el.hasAttribute(name)) {
+    el.removeAttribute(name)
+  }
+}
+
+function writeAttr(el: Element, name: string, isXlink: boolean, next: string): void {
+  if (isXlink) {
+    if (el.getAttributeNS(XLINK_NS, 'href') !== next)
+      el.setAttributeNS(XLINK_NS, name, next)
+  }
+  else if (el.getAttribute(name) !== next) {
+    el.setAttribute(name, next)
+  }
+}
+
 export function setAttr(el: Element, name: string, value: unknown): void {
-  if (isBlockedAttr(name))
+  if (!VALID_ATTR_NAME.test(name))
+    return
+  const lower = name.toLowerCase()
+  if (lower.startsWith('on') || lower === 'innerhtml' || lower === 'srcdoc')
     return
   if (process.env.NODE_ENV !== 'production')
     assertRenderable(value, name)
   const isXlink = name === 'xlink:href'
-  const remove = (): void => {
-    if (isXlink) {
-      if (el.hasAttributeNS(XLINK_NS, 'href'))
-        el.removeAttributeNS(XLINK_NS, 'href')
-    }
-    else if (el.hasAttribute(name)) {
-      el.removeAttribute(name)
-    }
-  }
-  const write = (next: string): void => {
-    if (isXlink) {
-      if (el.getAttributeNS(XLINK_NS, 'href') !== next)
-        el.setAttributeNS(XLINK_NS, name, next)
-    }
-    else if (el.getAttribute(name) !== next) {
-      el.setAttribute(name, next)
-    }
-  }
   if (value == null) {
-    remove()
+    removeAttr(el, name, isXlink)
   }
   else if (typeof value === 'boolean') {
-    if (isStringBoolAttr(name))
-      write(value ? 'true' : 'false')
+    if (isStringBoolAttr(lower))
+      writeAttr(el, name, isXlink, value ? 'true' : 'false')
     else if (value)
-      write('')
+      writeAttr(el, name, isXlink, '')
     else
-      remove()
+      removeAttr(el, name, isXlink)
   }
-  else if (isUnsafeUrlAttr(name, value, el.tagName)) {
+  else if (URL_ATTRS.has(lower) && isUnsafeUrlAttr(lower, value, el.tagName)) {
     if (process.env.NODE_ENV !== 'production')
       console.warn(`prunelle: dropped unsafe URL on <${el.tagName.toLowerCase()} ${name}>.`)
-    remove()
+    removeAttr(el, name, isXlink)
   }
   else {
-    write(String(value))
+    writeAttr(el, name, isXlink, String(value))
   }
 }
 

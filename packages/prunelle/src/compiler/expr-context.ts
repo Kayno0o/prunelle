@@ -87,18 +87,23 @@ function isPrimitiveTypeNode(node: Node | null | undefined, types?: LocalTypeMap
   return false
 }
 
-function isPrimitiveSignalTypeNode(node: Node | null | undefined, types?: LocalTypeMap, seen?: ReadonlySet<string>): boolean {
+function unwrapSignalTypeArg(node: Node | null | undefined, types?: LocalTypeMap, seen?: ReadonlySet<string>): { node: Node, seen: ReadonlySet<string> | undefined } | undefined {
   if (node == null)
-    return false
+    return undefined
   if (node.type === 'TSParenthesizedType')
-    return isPrimitiveSignalTypeNode(node.typeAnnotation, types, seen)
+    return unwrapSignalTypeArg(node.typeAnnotation, types, seen)
   if (node.type !== 'TSTypeReference' || node.typeName.type !== 'Identifier')
-    return false
+    return undefined
   const name = node.typeName.name
   if (name === 'Signal' || name === 'ReadonlySignal')
-    return node.typeArguments?.params.length === 1 && isPrimitiveTypeNode(node.typeArguments.params[0], types, seen)
+    return node.typeArguments?.params.length === 1 ? { node: node.typeArguments.params[0]!, seen } : undefined
   const alias = resolveSingleAlias(name, types, seen)
-  return alias !== undefined && isPrimitiveSignalTypeNode(alias.node, types, alias.nextSeen)
+  return alias !== undefined ? unwrapSignalTypeArg(alias.node, types, alias.nextSeen) : undefined
+}
+
+function isPrimitiveSignalTypeNode(node: Node | null | undefined, types?: LocalTypeMap, seen?: ReadonlySet<string>): boolean {
+  const inner = unwrapSignalTypeArg(node, types, seen)
+  return inner !== undefined && isPrimitiveTypeNode(inner.node, types, inner.seen)
 }
 
 function memberPropKey(node: Node): string | undefined {
@@ -239,23 +244,20 @@ function markAmbiguousPropObject(name: string, map: Map<string, Set<string>>, am
 }
 
 function registerTypedParamKeys(name: string, keys: Set<string> | undefined, map: Map<string, Set<string>>, ambiguous: Set<string>): void {
-  if (keys === undefined) {
+  if (keys === undefined || keys.size === 0) {
     markAmbiguousPropObject(name, map, ambiguous)
     return
   }
   if (ambiguous.has(name))
     return
   const prev = map.get(name)
-  if (prev !== undefined) {
-    const shared = new Set<string>([...prev].filter(k => keys.has(k)))
-    if (shared.size > 0)
-      map.set(name, shared)
-    else
-      markAmbiguousPropObject(name, map, ambiguous)
+  if (prev === undefined) {
+    map.set(name, keys)
     return
   }
-  if (keys.size > 0)
-    map.set(name, keys)
+  const shared = new Set<string>([...prev].filter(k => keys.has(k)))
+  if (shared.size > 0)
+    map.set(name, shared)
   else
     markAmbiguousPropObject(name, map, ambiguous)
 }
@@ -421,40 +423,47 @@ function recordVarDeclaration(
   deferredInits: DeferredInit[],
 ): void {
   for (const d of node.declarations) {
-    markPatternUnknownObjects(d.id, state)
     if (d.init !== null && containsJsx(d.init, jsxNodes))
       collectPatternNames(d.id, jsxVars)
-    if (d.id.type === 'Identifier') {
-      const ann = d.id.typeAnnotation?.typeAnnotation
-      if (isPrimitiveTypeNode(ann, state.types)) {
-        state.primCandidates.add(d.id.name)
-        state.nonSigNames.add(d.id.name)
-        continue
+    if (d.id.type !== 'Identifier') {
+      markPatternUnknownObjects(d.id, state)
+      state.markNonPrim(d.id)
+      continue
+    }
+    const name = d.id.name
+    const ann = d.id.typeAnnotation?.typeAnnotation
+    markAmbiguousPropObject(name, state.primitivePropKeys, state.ambiguousPropObjects)
+    const sig = node.kind === 'const' && d.init !== null ? isSignalCall(d.init) : undefined
+    const tArgs = sig?.call.typeArguments?.params
+    const sigAnn = unwrapSignalTypeArg(ann, state.types)
+    const arrNode = sigAnn !== undefined ? sigAnn.node : ann ?? (tArgs?.length === 1 ? tArgs[0] : undefined)
+    registerTypedParamKeys(name, extractArrayElementPrimitives(arrNode, state.types, sigAnn?.seen), state.arrayElemPrimKeys, state.ambiguousArrayObjects)
+    if (isPrimitiveTypeNode(ann, state.types)) {
+      state.primCandidates.add(name)
+      state.nonSigNames.add(name)
+    }
+    else if (sigAnn !== undefined && isPrimitiveTypeNode(sigAnn.node, state.types, sigAnn.seen)) {
+      state.sigCandidates.add(name)
+      state.nonPrimNames.add(name)
+    }
+    else if (node.kind === 'const' && d.init !== null) {
+      if (sig !== undefined) {
+        state.nonPrimNames.add(name)
+        if (ann === undefined && (tArgs === undefined || tArgs.length === 0))
+          deferredInits.push({ name, init: sig.call, isSignal: true, signalKind: sig.kind })
+        else if (ann === undefined && tArgs?.length === 1 && isPrimitiveTypeNode(tArgs[0], state.types))
+          state.sigCandidates.add(name)
+        else
+          state.nonSigNames.add(name)
       }
-      if (isPrimitiveSignalTypeNode(ann, state.types)) {
-        state.sigCandidates.add(d.id.name)
-        state.nonPrimNames.add(d.id.name)
-        continue
-      }
-      if (node.kind === 'const' && d.init !== null) {
-        const sig = isSignalCall(d.init)
-        if (sig !== undefined) {
-          state.nonPrimNames.add(d.id.name)
-          const tArgs = sig.call.typeArguments?.params
-          if (ann === undefined && (tArgs === undefined || tArgs.length === 0))
-            deferredInits.push({ name: d.id.name, init: sig.call, isSignal: true, signalKind: sig.kind })
-          else if (ann === undefined && tArgs?.length === 1 && isPrimitiveTypeNode(tArgs[0], state.types))
-            state.sigCandidates.add(d.id.name)
-          else
-            state.nonSigNames.add(d.id.name)
-          continue
-        }
-        deferredInits.push({ name: d.id.name, init: d.init, isSignal: false })
-        state.nonSigNames.add(d.id.name)
-        continue
+      else {
+        deferredInits.push({ name, init: d.init, isSignal: false })
+        state.nonSigNames.add(name)
       }
     }
-    state.markNonPrim(d.id)
+    else {
+      state.markNonPrim(d.id)
+    }
   }
 }
 

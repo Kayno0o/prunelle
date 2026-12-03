@@ -46,6 +46,10 @@ export interface RouteManifestEntry {
   usesRenderContext?: boolean | undefined
   /** The route, a layout or a component it renders imports `<Region>`. */
   usesRegion?: boolean | undefined
+  /** `false` when static analysis proves no reachable module can emit `data-pru-keep-scroll`. */
+  usesKeepScroll?: boolean | undefined
+  /** `false` when static analysis proves no reachable module reads `currentRequest()` or calls a server action. */
+  usesRequestScope?: boolean | undefined
   prerender?: boolean | undefined
   /** Prerendered only because `autoPrerender` found it static, so the build may render it at request time instead. */
   autoPrerender?: boolean | undefined
@@ -109,6 +113,82 @@ export interface RouteEntries {
   globalSourceFiles: string[]
 }
 
+const JSX_SPREAD_RE = /\{\s*\.\.\./
+const RAW_SPECIFIERS = new Set(['raw', '*'])
+const REQUEST_SCOPE_SPECIFIERS = new Set(['currentRequest', 'action', 'getActionError', 'getLocale', 'ConsentBanner', 'ConsentPreferences', 'CookieTable', '*'])
+
+function isKnownSafeExternal(source: string): boolean {
+  return source === 'prunelle' || source.startsWith('prunelle/') || source.startsWith('node:') || source === 'bun' || source.endsWith('.css')
+}
+
+function createRouteFlagScanner(graph: ModuleGraph): (file: string) => { keepScroll: boolean, requestScope: boolean } {
+  const memo = new Map<string, { keepScroll: boolean, requestScope: boolean }>()
+  return (file: string) => {
+    const cached = memo.get(file)
+    if (cached !== undefined)
+      return cached
+    const analysis = graph.analyses.get(file)
+    if (analysis === undefined) {
+      const unknown = { keepScroll: true, requestScope: true }
+      memo.set(file, unknown)
+      return unknown
+    }
+    const code = graph.source(file)
+    let keepScroll = code.includes('data-pru-keep-scroll')
+      || code.includes('innerHTML')
+      || code.includes('dangerouslySetInnerHTML')
+      || code.includes('pru.html')
+      || code.includes('require(')
+      || JSX_SPREAD_RE.test(code)
+      || analysis.dynamicImports.length > 0
+    let requestScope = code.includes('currentRequest')
+      || code.includes('pru.request')
+      || code.includes('require(')
+      || analysis.dynamicImports.length > 0
+
+    for (const imp of analysis.imports) {
+      if (keepScroll && requestScope)
+        break
+      if (graph.resolve(file, imp.source) !== undefined)
+        continue
+      if (!isKnownSafeExternal(imp.source)) {
+        keepScroll = true
+        requestScope = true
+        break
+      }
+      if (imp.source === 'prunelle' || imp.source.startsWith('prunelle/')) {
+        for (const spec of imp.specifiers) {
+          if (RAW_SPECIFIERS.has(spec.imported))
+            keepScroll = true
+          if (REQUEST_SCOPE_SPECIFIERS.has(spec.imported))
+            requestScope = true
+        }
+      }
+    }
+    if ((!keepScroll || !requestScope) && analysis.reexports !== undefined) {
+      for (const re of analysis.reexports) {
+        if (graph.resolve(file, re.source) !== undefined)
+          continue
+        if (!isKnownSafeExternal(re.source)) {
+          keepScroll = true
+          requestScope = true
+          break
+        }
+        if (re.source === 'prunelle' || re.source.startsWith('prunelle/')) {
+          if (re.local === '*' || RAW_SPECIFIERS.has(re.local))
+            keepScroll = true
+          if (re.local === '*' || REQUEST_SCOPE_SPECIFIERS.has(re.local))
+            requestScope = true
+        }
+      }
+    }
+
+    const result = { keepScroll, requestScope }
+    memo.set(file, result)
+    return result
+  }
+}
+
 export function buildRouteEntries(options: {
   graph: ModuleGraph
   islands: IslandPlan
@@ -127,6 +207,7 @@ export function buildRouteEntries(options: {
 }): RouteEntries {
   const { graph, islands, islandChunks, routesDir, toOutRel } = options
   const reachOf = createReachWalker(graph, islands, islandChunks, options.srcCssToUrl, options.islandCssUrl)
+  const scanFlags = createRouteFlagScanner(graph)
 
   const globalPluginStyles = [...new Set(options.pluginCssFiles.map(css => options.srcCssToUrl.get(css)).filter((url): url is string => url !== undefined))]
   const rootLayout = join(routesDir, '_layout.tsx')
@@ -159,6 +240,17 @@ export function buildRouteEntries(options: {
     }
     const routePath = fileToRoutePath(routesDir, file)
     routeSourceFiles.set(routePath, [...reachableFiles])
+    let usesKeepScroll = false
+    let usesRequestScope = false
+    for (const f of reachableFiles) {
+      const flags = scanFlags(f)
+      if (flags.keepScroll)
+        usesKeepScroll = true
+      if (flags.requestScope)
+        usesRequestScope = true
+      if (usesKeepScroll && usesRequestScope)
+        break
+    }
     const middlewareSrcs = ancestorFiles(routesDir, file, MIDDLEWARE_NAMES)
     const cacheable = isRouteCacheable({ graph, islands, file, layoutSrcs, middlewareCount: middlewareSrcs.length, routePath })
     const cache = analysis?.cache
@@ -180,6 +272,8 @@ export function buildRouteEntries(options: {
       styles: [...styles],
       usesRenderContext,
       usesRegion,
+      ...(usesKeepScroll ? {} : { usesKeepScroll: false }),
+      ...(usesRequestScope ? {} : { usesRequestScope: false }),
       prerender: analysis?.hasPrerender || options.isStatic || autoPre,
       ...(autoPre && analysis?.hasPrerender !== true && !options.isStatic ? { autoPrerender: true } : {}),
       ...(cache !== undefined ? { cache } : {}),

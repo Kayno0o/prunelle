@@ -1,14 +1,31 @@
 // O(1) row selection primitive: zero WeakSet overhead per row.
 
-import type { Signal } from './index'
-import { effect, isObserving, isTracking, untrack, watchedSignal, writeCount } from './index'
+import { bumpWrites, domEffect, isObserving, isTracking, SignalNode, untrack, writeCount } from './index'
 
 export interface Selector<K> {
   is(key: K): boolean
 }
 
+class SelectorSub<K> extends SignalNode<boolean> {
+  _m: Map<K, SelectorSub<K>>
+  _k: K
+
+  constructor(initial: boolean, map: Map<K, SelectorSub<K>>, key: K) {
+    super(initial)
+    this._m = map
+    this._k = key
+  }
+
+  u(): void {
+    this.v++
+    bumpWrites()
+    if (this._m.get(this._k) === this)
+      this._m.delete(this._k)
+  }
+}
+
 export function selector<T, U = T>(source: () => T, fn?: (key: U, value: T) => boolean): Selector<U> {
-  const subs = new Map<U, Signal<boolean>>()
+  const subs = new Map<U, SelectorSub<U>>()
   let current: T | undefined
   let active = false
   let checked = -1
@@ -17,16 +34,7 @@ export function selector<T, U = T>(source: () => T, fn?: (key: U, value: T) => b
   let pending: Map<U, boolean> | undefined
   const match = (key: U, value: T): boolean => fn ? fn(key, value) : Object.is(key, value)
 
-  const readLatest = (): T => {
-    const w = writeCount()
-    if (checked !== w) {
-      latest = untrack(source)
-      checked = w
-    }
-    return latest as T
-  }
-
-  effect(() => {
+  domEffect(() => {
     const next = source()
     latest = next
     if (pending !== undefined) {
@@ -37,7 +45,7 @@ export function selector<T, U = T>(source: () => T, fn?: (key: U, value: T) => b
         if (s === undefined)
           continue
         const target = match(k, next)
-        if (s.peek() !== target) {
+        if (s._v !== target) {
           s.value = target
         }
         else if (target !== observed) {
@@ -73,23 +81,32 @@ export function selector<T, U = T>(source: () => T, fn?: (key: U, value: T) => b
     is(key: U): boolean {
       if (!active)
         return match(key, source())
-      if (!isObserving())
-        return match(key, isTracking() ? source() : readLatest())
+      const w = writeCount()
+      if (!isObserving()) {
+        if (isTracking())
+          return match(key, source())
+        if (checked !== w) {
+          latest = untrack(source)
+          checked = w
+        }
+        return match(key, latest as T)
+      }
 
-      const val = readLatest()
+      if (checked !== w) {
+        latest = untrack(source)
+        checked = w
+      }
+      const val = latest as T
       const matched = match(key, val)
       let sub = subs.get(key)
-      const unflushed = writeCount() !== lastWrite
+      const unflushed = w !== lastWrite
       if (sub === undefined) {
-        sub = watchedSignal(matched, () => {
-          if (subs.get(key) === sub)
-            subs.delete(key)
-        })
+        sub = new SelectorSub(matched, subs, key)
         subs.set(key, sub)
         if (unflushed && !Object.is(current, val))
           (pending ??= new Map()).set(key, matched)
       }
-      else if (unflushed && !Object.is(sub.peek(), matched)) {
+      else if (unflushed && sub._v !== matched) {
         (pending ??= new Map()).set(key, matched)
       }
       sub.value

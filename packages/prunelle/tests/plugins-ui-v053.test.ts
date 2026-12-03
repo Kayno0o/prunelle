@@ -111,7 +111,7 @@ describe('Issue #70 — @prunellejs/spa navigation safety, fallback loading & sk
         return res
       }) as typeof fetch
 
-      const spaClient = await import('../../plugin-spa/src/client')
+      const spaClient = await import(`../../plugin-spa/src/client.ts?v053=${Date.now()}`)
 
       // 1. Cross-origin redirect must fall back via location.assign WITHOUT mutating document.body or throwing SecurityError
       await spaClient.navigate('http://localhost/redirect-out', true)

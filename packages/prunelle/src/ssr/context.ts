@@ -32,7 +32,7 @@ export interface PendingChunk {
 
 export interface RenderContext {
   headParts: string[]
-  headKeys: Set<string>
+  headKeys: Set<string> | undefined
   title: string | undefined
   pending: PendingChunk[]
   nextId: number
@@ -51,6 +51,8 @@ export interface RenderContext {
   seeds: RequestSeeds | undefined
   /** Maps island chunk URL -> eager (true if hydrate is undefined/'load'). */
   renderedIslands: Map<string, boolean>
+  /** True on fast-static routes whose island preload chunks were already precomputed into the document shell. */
+  skipIslandMap: boolean
   hasIslands: boolean
   /** True once an island's props hold a tagged value (a Date, Map, Set…), whose page preloads the revivers. */
   revives: boolean
@@ -127,6 +129,93 @@ function activeScope(ctx: RenderContext): RenderScope {
   }
 }
 
+const EMPTY_SET: ReadonlySet<string> = new Set()
+const EMPTY_STRINGS: string[] = Object.freeze([]) as unknown as string[]
+const EMPTY_PENDING: PendingChunk[] = Object.freeze([]) as unknown as PendingChunk[]
+const EMPTY_CONTEXTS: Map<symbol, unknown> = new Map()
+const EMPTY_ISLANDS: Map<string, boolean> = new Map()
+const EMPTY_HTML_ATTRS: Record<string, string> = Object.freeze({})
+
+class RenderContextImpl implements RenderContext {
+  headParts: string[] = EMPTY_STRINGS
+  headKeys: Set<string> | undefined = undefined
+  title: string | undefined = undefined
+  pending: PendingChunk[] = EMPTY_PENDING
+  nextId = 0
+  islandDepth = 0
+  islandSeq = 0
+  idPrefix: string
+  idScope: string
+  idSeq = 0
+  contexts: Map<symbol, unknown> = EMPTY_CONTEXTS
+  outerContexts: Map<symbol, unknown> | undefined = undefined
+  island: string | undefined = undefined
+  seeds: RequestSeeds | undefined = undefined
+  renderedIslands: Map<string, boolean> = EMPTY_ISLANDS
+  skipIslandMap: boolean
+  hasIslands = false
+  revives = false
+  htmlAttrs: Record<string, string> = EMPTY_HTML_ATTRS
+  region: string | undefined
+  regionHtml: string | undefined = undefined
+  regionAttrs = ''
+  #regionNames: Set<string> | undefined = undefined
+  regionAncestors: ReadonlySet<string>
+  inTarget = false
+  inlineStyles: string[] | undefined = undefined
+  headersFlushed = false
+  headFlushed = false
+  warnedStreamStyle = false
+  warnedStreamHead = false
+  aborted = false
+  consent: RequestConsent | undefined
+  onCaught: ((error: unknown) => void) | undefined
+  formActions: Map<string, unknown> | undefined = undefined
+
+  constructor(
+    region: string | undefined,
+    ancestors: ReadonlySet<string>,
+    consent: RequestConsent | undefined,
+    onCaught: ((error: unknown) => void) | undefined,
+    skipIslandMap: boolean,
+  ) {
+    // A region answer is swapped or appended into a document that already holds ids from its own render, so it gets a scope of its own.
+    const idScope = region === undefined ? '' : `r${Math.random().toString(36).slice(2, 8)}-`
+    this.idPrefix = idScope
+    this.idScope = idScope
+    this.region = region
+    this.regionAncestors = ancestors
+    this.consent = consent
+    this.onCaught = onCaught
+    this.skipIslandMap = skipIslandMap
+  }
+
+  get regionNames(): Set<string> {
+    return this.#regionNames ??= new Set()
+  }
+
+  set regionNames(value: Set<string>) {
+    this.#regionNames = value
+  }
+
+  hasRenderedRegions(): boolean {
+    return this.#regionNames !== undefined && this.#regionNames.size > 0
+  }
+}
+
+/** True when `<Region>` actually rendered during this request, without materializing an empty `Set`. */
+export function hasRenderedRegions(ctx: RenderContext): boolean {
+  const probe = ctx as RenderContext & { hasRenderedRegions?: () => boolean }
+  return typeof probe.hasRenderedRegions === 'function' ? probe.hasRenderedRegions() : ctx.regionNames.size > 0
+}
+
+/** Returns a mutable per-request island map, replacing the shared empty sentinel on first write. */
+export function ensureRenderedIslands(ctx: RenderContext): Map<string, boolean> {
+  if (ctx.renderedIslands.size === 0)
+    ctx.renderedIslands = new Map()
+  return ctx.renderedIslands
+}
+
 export function lookupFormAction(url: string): unknown {
   const ctx = renderStorage.getStore()
   if (ctx !== undefined)
@@ -136,7 +225,10 @@ export function lookupFormAction(url: string): unknown {
 
 export function currentFormFields(): ReadonlyMap<string, FieldConstraint> | undefined {
   const ctx = renderStorage.getStore()
-  return ctx !== undefined ? activeScope(ctx).formFields : fallbackFormFields
+  if (ctx === undefined)
+    return fallbackFormFields
+  const scope = scopeStorage.getStore()
+  return scope !== undefined && scope.owner === ctx ? scope.formFields : undefined
 }
 
 export function runWithFormFields<T>(fields: ReadonlyMap<string, FieldConstraint>, fn: () => T): T {
@@ -159,7 +251,8 @@ export function runWithFormFields<T>(fields: ReadonlyMap<string, FieldConstraint
 }
 
 export function isInTarget(ctx: RenderContext): boolean {
-  return activeScope(ctx).inTarget
+  const scope = scopeStorage.getStore()
+  return scope !== undefined && scope.owner === ctx ? scope.inTarget : ctx.inTarget
 }
 
 export function runInTarget<T>(ctx: RenderContext, fn: () => T): T {
@@ -171,11 +264,14 @@ registerServerContextBridge({
     const ctx = renderStorage.getStore()
     if (ctx === undefined)
       return undefined
-    const scope = activeScope(ctx)
-    if (scope.contexts.has(key))
-      return { found: true, value: scope.contexts.get(key) }
-    if (scope.outerContexts?.has(key) === true)
-      throw new Error(`prunelle: <${scope.island}> reads a context provided outside the island, which the browser never sees; pass its value as a prop.`)
+    const scope = scopeStorage.getStore()
+    const own = scope !== undefined && scope.owner === ctx
+    const contexts = own ? scope.contexts : ctx.contexts
+    if (contexts.has(key))
+      return { found: true, value: contexts.get(key) }
+    const outer = own ? scope.outerContexts : ctx.outerContexts
+    if (outer?.has(key) === true)
+      throw new Error(`prunelle: <${own ? scope.island : ctx.island}> reads a context provided outside the island, which the browser never sees; pass its value as a prop.`)
     return undefined
   },
   runWithContext<T>(key: symbol, value: unknown, fn: () => T): T {
@@ -224,47 +320,12 @@ registerServerContextBridge({
 
 export function createRenderContext(
   region?: string,
-  ancestors: ReadonlySet<string> = new Set(),
+  ancestors: ReadonlySet<string> = EMPTY_SET,
   consent?: RequestConsent,
   onCaught?: (error: unknown) => void,
+  skipIslandMap = false,
 ): RenderContext {
-  // A region answer is swapped or appended into a document that already holds ids from its own render, so it gets a scope of its own.
-  const idScope = region === undefined ? '' : `r${Math.random().toString(36).slice(2, 8)}-`
-  return {
-    headParts: [],
-    headKeys: new Set(),
-    title: undefined,
-    pending: [],
-    nextId: 0,
-    islandDepth: 0,
-    islandSeq: 0,
-    idPrefix: idScope,
-    idScope,
-    idSeq: 0,
-    contexts: new Map(),
-    outerContexts: undefined,
-    island: undefined,
-    seeds: undefined,
-    renderedIslands: new Map(),
-    hasIslands: false,
-    revives: false,
-    htmlAttrs: {},
-    region,
-    regionHtml: undefined,
-    regionAttrs: '',
-    regionNames: new Set(),
-    regionAncestors: ancestors,
-    inTarget: false,
-    inlineStyles: undefined,
-    headersFlushed: false,
-    headFlushed: false,
-    warnedStreamStyle: false,
-    warnedStreamHead: false,
-    aborted: false,
-    consent,
-    onCaught,
-    formActions: undefined,
-  }
+  return new RenderContextImpl(region, ancestors, consent, onCaught, skipIslandMap)
 }
 
 /** Records a compiler-emitted inline `<style>` block's CSS in the active RenderContext for CSP hashing. */
@@ -289,10 +350,30 @@ export function ssrStyleBlock(css: string): string {
   return css
 }
 
+/** True when an island needs a fresh `scopeStorage` entry to isolate outer `Context.Provider` values. */
+export function needsIslandScope(ctx: RenderContext): boolean {
+  const scope = scopeStorage.getStore()
+  const cur = scope !== undefined && scope.owner === ctx ? scope : undefined
+  const contexts = cur !== undefined ? cur.contexts : ctx.contexts
+  return contexts.size > 0 || (cur !== undefined ? cur.outerContexts : ctx.outerContexts) !== undefined
+}
+
 // An island sees only the contexts provided inside it, as in the browser.
 export function renderIsland(ctx: RenderContext, name: string, render: () => string): string {
-  const cur = activeScope(ctx)
-  return scopeStorage.run({ ...cur, contexts: new Map(), outerContexts: cur.contexts, island: name }, render)
+  const scope = scopeStorage.getStore()
+  const cur = scope !== undefined && scope.owner === ctx ? scope : undefined
+  const contexts = cur !== undefined ? cur.contexts : ctx.contexts
+  if (contexts.size === 0 && (cur !== undefined ? cur.outerContexts : ctx.outerContexts) === undefined)
+    return render()
+  const base = cur ?? {
+    owner: ctx,
+    contexts,
+    outerContexts: ctx.outerContexts,
+    island: ctx.island,
+    inTarget: ctx.inTarget,
+    formFields: undefined,
+  }
+  return scopeStorage.run({ ...base, contexts: EMPTY_CONTEXTS, outerContexts: contexts, island: name }, render)
 }
 
 
@@ -420,7 +501,8 @@ export function Head(props: { children?: PrunelleChild }): Html {
   if (ctx === undefined)
     return raw('')
 
-  if (ctx.headersFlushed || ctx.headFlushed || activeScope(ctx).inSuspense === true) {
+  const scope = scopeStorage.getStore()
+  if (ctx.headersFlushed || ctx.headFlushed || (scope !== undefined && scope.owner === ctx && scope.inSuspense === true)) {
     if (!ctx.warnedStreamHead) {
       ctx.warnedStreamHead = true
       const component = callerComponentName()
@@ -440,9 +522,13 @@ export function Head(props: { children?: PrunelleChild }): Html {
     html = html.replace(TITLE_RE, '')
   }
   if (html !== '')
-    html = dedupeHeadTags(html, ctx.headKeys)
-  if (html !== '')
-    ctx.headParts.push(html)
+    html = dedupeHeadTags(html, ctx.headKeys ??= new Set())
+  if (html !== '') {
+    if (ctx.headParts.length === 0)
+      ctx.headParts = [html]
+    else
+      ctx.headParts.push(html)
+  }
 
   return raw('')
 }
@@ -474,12 +560,16 @@ export function Suspense(props: { fallback?: PrunelleChild, error?: PrunelleChil
   }
   let discarded = false
   const isAborted = (): boolean => ctx.aborted || discarded
-  ctx.pending.push({
+  const entry: PendingChunk = {
     id,
     settled: settle(ctx, scope, child, renderError, isAborted),
     renderError,
     discard: () => { discarded = true },
-  })
+  }
+  if (ctx.pending.length === 0)
+    ctx.pending = [entry]
+  else
+    ctx.pending.push(entry)
 
   const fallbackHtml = ssrChild(props.fallback)
   return raw(`<pru-s id="k-s-${id}">${fallbackHtml}</pru-s>`)

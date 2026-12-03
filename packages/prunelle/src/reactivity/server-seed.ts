@@ -44,7 +44,7 @@ function replay(ops: readonly SharedWrite[], to: number, step: 'redo' | 'undo'):
  * Internal: runs an island's server render, during which `effect` and `onMount` do nothing.
  * The writes the request's earlier islands made to module state are applied first and the ones this render makes are undone after it, so the next request sees the module's own value.
  */
-export function renderOnServer<T>(fn: () => T, seeds?: RequestSeeds): T {
+export function renderOnServer<T>(fn: () => T, seeds?: RequestSeeds, holder?: { seeds: RequestSeeds | undefined }): T {
   if (serverRenders > 0) {
     serverRenders++
     try {
@@ -54,37 +54,45 @@ export function renderOnServer<T>(fn: () => T, seeds?: RequestSeeds): T {
       serverRenders--
     }
   }
-  const mine = seeds ?? { ops: [], out: undefined }
-  const start = mine.ops.length
-  mine.out = undefined
+  const start = seeds !== undefined ? seeds.ops.length : 0
+  if (seeds !== undefined)
+    seeds.out = undefined
   serverRenders++
-  seedsInUse = mine
+  seedsInUse = seeds
   let ok = false
   try {
-    replay(mine.ops, start, 'redo')
+    if (seeds !== undefined && start > 0)
+      replay(seeds.ops, start, 'redo')
     const result = fn()
     ok = true
     return result
   }
   finally {
     serverRenders--
+    const mine = seedsInUse
     seedsInUse = undefined
-    const end = mine.ops.length
-    if (ok && end > start) {
-      const out = new Map<string, unknown[]>()
-      for (let i = start; i < end; i++) {
-        out.delete(mine.ops[i]!.key)
-        out.set(mine.ops[i]!.key, mine.ops[i]!.entry)
+    if (mine !== undefined) {
+      if (seeds === undefined && holder !== undefined)
+        holder.seeds = mine
+      const end = mine.ops.length
+      if (ok && end > start) {
+        const out = new Map<string, unknown[]>()
+        for (let i = start; i < end; i++) {
+          out.delete(mine.ops[i]!.key)
+          out.set(mine.ops[i]!.key, mine.ops[i]!.entry)
+        }
+        mine.out = [...out.values()]
       }
-      mine.out = [...out.values()]
-    }
-    // Every write undone in reverse leaves each place on its first value, also when a redo above threw halfway.
-    try {
-      replay(mine.ops, end, 'undo')
-    }
-    finally {
-      if (!ok)
-        mine.ops.length = start
+      // Every write undone in reverse leaves each place on its first value, also when a redo above threw halfway.
+      if (end > 0) {
+        try {
+          replay(mine.ops, end, 'undo')
+        }
+        finally {
+          if (!ok)
+            mine.ops.length = start
+        }
+      }
     }
   }
 }
@@ -177,7 +185,7 @@ function carry(value: unknown, at: string, owner: string, up: object[] = []): un
  */
 export function recordSharedWrite(owner: object, path: readonly PropertyKey[], redo: () => void, undo: () => void, value: unknown, deleted = false): void {
   const named = seedIds.get(owner)
-  if (named === undefined || seedsInUse === undefined)
+  if (named === undefined || serverRenders === 0)
     throw new Error('prunelle: an island wrote a signal or store made outside its own render, and prunelle cannot hand its value to the browser, while it rendered on the server, where the next visitor could see the value. Make it with `const cart = signal(0)` or `store({ … })` at a module\'s top level (not in load() or another function that runs per request), write it in onMount() or an event handler, or make the signal inside the component.')
   const [file, name = named.label] = named.label.split('#') as [string, string?]
   const owned = name === named.label ? name : `${name} in ${file}`
@@ -189,6 +197,6 @@ export function recordSharedWrite(owner: object, path: readonly PropertyKey[], r
     return k
   })
   const entry = deleted ? [named.id, keys, 0, 1] : value === undefined ? [named.id, keys] : [named.id, keys, carry(value, '', owned)]
-  seedsInUse.ops.push({ key: JSON.stringify([named.id, keys]), entry, redo, undo })
+  ;(seedsInUse ??= { ops: [], out: undefined }).ops.push({ key: JSON.stringify([named.id, keys]), entry, redo, undo })
 }
 

@@ -383,7 +383,7 @@ describe('#361 server render allocations', () => {
   test('a loop pushes each row into one array joined once, never a string grown row by row', () => {
     const code = compileSsr('List.tsx', 'export function List({ rows }) { return <ul>{rows.map(row => <li>{row.label}</li>)}</ul> }').code
     expect(code).toContain('const _o0 = []; _o0.push("<ul>");')
-    expect(code).toContain('_o0.push("<li>", (__esc(row.label)), "</li>"); } _o0.push("</ul>"); return _o0.join("");')
+    expect(code).toContain('_o0.push("<li>" + (__esc(row.label)) + "</li>"); } _o0.push("</ul>"); return _o0.join("");')
     expect(code).not.toContain('+=')
   })
 })

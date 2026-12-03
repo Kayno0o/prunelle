@@ -21,11 +21,12 @@ import { acceptsHtml, enforceRequestBodyLimit, getDeniedInfo, makeRequestContext
 import { createTiming, formatServerTiming, noteRoute, runTimedChain, withRequestId } from './health'
 import { stripHeadBody } from './page'
 import { allowedPluginMethodsHeader, takesEncoded } from './plugin-host'
-import { decodeRequestPath } from './request-path'
+import { hasRegionHeader } from './region'
+import { decodeRequestPath, literalPath } from './request-path'
 import { markUrlDerivedLocals } from './route-cache'
 import { routeMethodHandler } from './route-table'
 import { methodNotAllowed } from './routing'
-import { isPlainRead, isRead } from './serve-handlers'
+import { hasActionErrorCookie, isRead } from './serve-handlers'
 import { logOriginHint, verifyOrigin } from './security'
 
 type Finish = (res: Response, request: Request, cookieStore?: CookieStore, requestId?: string, serverTiming?: string) => Response
@@ -64,21 +65,23 @@ function matchPluginRoute(pluginRouter: ServerPluginHost['router'], requestPath:
 
 function matchStaticOrPublic(
   request: Request,
-  requestPath: RequestPath,
+  staticPath: string | undefined,
+  getRequestPath: () => RequestPath,
   assetMap: ReadonlyMap<string, ServedFile>,
   publicMap: ReadonlyMap<string, ServedFile>,
   pluginRouter: ServerPluginHost['router'],
 ): ServedFile | undefined {
-  const { staticPath } = requestPath
   if (staticPath === undefined)
     return undefined
   const asset = assetMap.get(staticPath)
   if (asset !== undefined)
     return asset
+  if (publicMap.size === 0)
+    return undefined
   const pub = publicMap.get(staticPath)
   if (pub === undefined)
     return undefined
-  const matchedPlugin = pluginRouter.match(requestPath)
+  const matchedPlugin = pluginRouter.match(getRequestPath())
   const reqMethod = request.method.toUpperCase()
   const shadowedByPlugin = matchedPlugin !== undefined
     && (matchedPlugin.data.has(reqMethod) || (reqMethod === 'HEAD' && matchedPlugin.data.has('GET')) || matchedPlugin.data.has('ALL'))
@@ -263,23 +266,52 @@ export function createRequestHandler(deps: RequestHandlerDeps) {
   const pluginRouter = pluginHost.router
   const { servePluginRoute, pluginMethodNotAllowed, serveCompiledRoute } = createRouteServers(deps)
 
+  const isPlainFastRead = (request: Request): boolean => !hasActionErrorCookie(request) && !hasRegionHeader(request)
+
+  const matchFastRoute = (
+    request: Request,
+    staticPath: string,
+    url: URL,
+    remoteIp: string | undefined,
+    requestId: string,
+  ): Promise<Response> | Response | undefined => {
+    const pre = fastPrerenderedMap.get(staticPath)
+    if (pre !== undefined && isPlainFastRead(request))
+      return serveFile(request, pre).then(res => withRequestId(res, requestId))
+    const fast = fastStaticPages.get(staticPath)
+    if (fast !== undefined && isPlainFastRead(request)) {
+      noteRoute(request, staticPath)
+      return fast(request, remoteIp, url, requestId)
+    }
+    return undefined
+  }
+
   // `bodyLimited` is set under `serve()`, where Bun.serve already enforces maxRequestBodySize on every body, chunked ones included.
   return async function handleInternal(request: Request, remoteIp?: string, setIdleTimeout?: (seconds: number) => void, bodyLimited = false): Promise<Response> {
     const requestId = resolveRequestId(request)
     try {
       const url = new URL(request.url)
       const rawPathname = url.pathname
-      const requestPath = decodeRequestPath(rawPathname)
-      if (requestPath === undefined)
-        return finish(badRequest(), request, undefined, requestId)
-      const { staticPath, scopedPath } = requestPath
+      // Avoid allocating a `DecodedPath` wrapper when the pathname has no percent-escapes and resolves on a fast path.
+      let decodedPath: RequestPath | undefined
+      let staticPath: string | undefined
+      if (rawPathname.includes('%')) {
+        decodedPath = decodeRequestPath(rawPathname)
+        if (decodedPath === undefined)
+          return finish(badRequest(), request, undefined, requestId)
+        staticPath = decodedPath.staticPath
+      }
+      else {
+        staticPath = rawPathname
+      }
       if (staticPath === healthPath)
         return healthHandler(request, requestId)
+      const getRequestPath = (): RequestPath => (decodedPath ??= literalPath(rawPathname))
       const read = isRead(request)
 
       // 1. Static client assets, then public/ files (explicit plugin routes take precedence over public/ files)
       if (read) {
-        const staticFile = matchStaticOrPublic(request, requestPath, assetMap, publicMap, pluginRouter)
+        const staticFile = matchStaticOrPublic(request, staticPath, getRequestPath, assetMap, publicMap, pluginRouter)
         if (staticFile !== undefined)
           return withRequestId(await serveFile(request, staticFile), requestId)
       }
@@ -290,19 +322,15 @@ export function createRequestHandler(deps: RequestHandlerDeps) {
         return await dispatchAction(registeredAction, request, url, rawPathname, remoteIp, bodyLimited, requestId)
 
       // 3. Prerendered static HTML, then 4. the zero-overhead static route path
-      const plainRead = isPlainRead(request)
-      if (plainRead && staticPath !== undefined) {
-        const pre = fastPrerenderedMap.get(staticPath)
-        if (pre !== undefined)
-          return withRequestId(await serveFile(request, pre), requestId)
-        const fast = fastStaticPages.get(staticPath)
-        if (fast !== undefined) {
-          noteRoute(request, staticPath)
-          return fast(request, remoteIp, url, requestId)
-        }
+      if (read && staticPath !== undefined) {
+        const fastRes = matchFastRoute(request, staticPath, url, remoteIp, requestId)
+        if (fastRes !== undefined)
+          return fastRes
       }
 
       // 5. Full Router + Plugin Rewrites + Plugin Routes + Middleware + Streaming/Head/Error pipeline
+      const requestPath = getRequestPath()
+      const { scopedPath } = requestPath
       const { ctx, cookieStore } = makeRequestContext(request, {}, { trustProxy, httpsSite, remoteIp, url, consent, requestId })
       const timing = createTiming(isDev, request)
 

@@ -2,9 +2,9 @@
 // LIS minimal DOM moves (swap = 2 moves), and O(1) parent.textContent = '' clear.
 
 import type { Owner, Signal } from '../reactivity/index'
-import { createOwner, disposeOwner, effect, getOwner, onCleanup, runWithOwner, signal, untrack } from '../reactivity/index'
+import { createOwner, disposeOwner, domEffect, getOwner, onCleanup, runInOwner, signal, untrack } from '../reactivity/index'
 import { claimLoop } from './claim'
-import { hydrateCursor, isRangeEnd, setMismatchHook, skipRange } from './index'
+import { hydrateCursor, isHydrating, isRangeEnd, setMismatchHook, skipRange } from './index'
 
 interface Row<T> {
   key: unknown
@@ -188,50 +188,162 @@ function dropServerRows(parent: Node, leftover: Set<Node>, from: Node | null, ma
 // The first rows: claimed from the server's while hydrating, else rendered into a fragment inserted at once.
 function createRows<T>(parent: Node, marker: Node | null, items: readonly T[], newRow: (item: T, index: number) => Row<T>, skip: number, startMarker: Node | null | undefined): Row<T>[] {
   const created = new Array<Row<T>>(items.length)
-  let end: Node | null = null
-  const leftover = new Set<Node>()
-  let added = 0
-  let fallbackEnd: Node | null = null
-  if (claimLoop(parent, () => {
-    const prevHook = setMismatchHook((p, stale, target) => {
-      if (p !== parent)
-        return
-      if (stale.parentNode === null) {
-        leftover.add(stale)
-        added++
-        pushRange(leftover, fallbackEnd = target.nextSibling, marker)
-      }
-      else {
-        pushRange(leftover, stale, target)
-      }
-    })
-    try {
-      for (let i = 0; i < items.length; i++) {
-        const before = hydrateCursor()
-        const prevSib = before?.previousSibling ?? null
-        const row = newRow(items[i]!, i)
-        if (adoptRowNodes(parent, marker, row, before, prevSib, leftover, fallbackEnd))
+  if (isHydrating()) {
+    let end: Node | null = null
+    const leftover = new Set<Node>()
+    let added = 0
+    let fallbackEnd: Node | null = null
+    claimLoop(parent, () => {
+      const prevHook = setMismatchHook((p, stale, target) => {
+        if (p !== parent)
+          return
+        if (stale.parentNode === null) {
+          leftover.add(stale)
           added++
-        created[i] = row
+          pushRange(leftover, fallbackEnd = target.nextSibling, marker)
+        }
+        else {
+          pushRange(leftover, stale, target)
+        }
+      })
+      try {
+        for (let i = 0; i < items.length; i++) {
+          const before = hydrateCursor()
+          const prevSib = before?.previousSibling ?? null
+          const row = newRow(items[i]!, i)
+          if (adoptRowNodes(parent, marker, row, before, prevSib, leftover, fallbackEnd))
+            added++
+          created[i] = row
+        }
+        end = hydrateCursor()
       }
-      end = hydrateCursor()
-    }
-    finally {
-      setMismatchHook(prevHook)
-    }
-  }, skip, startMarker)) {
+      finally {
+        setMismatchHook(prevHook)
+      }
+    }, skip, startMarker)
     dropServerRows(parent, leftover, end, marker, added)
     return created
   }
   if (items.length > 0) {
     const frag = document.createDocumentFragment()
     for (let i = 0; i < items.length; i++) {
-      created[i] = newRow(items[i]!, i)
-      insertRow(frag, created[i]!, null)
+      const row = newRow(items[i]!, i)
+      created[i] = row
+      insertRow(frag, row, null)
     }
     parent.insertBefore(frag, marker)
   }
   return created
+}
+
+function updateRow<T>(row: Row<T>, item: T, idx: number): void {
+  row.item.value = item
+  if (row.index !== undefined)
+    row.index.value = idx
+}
+
+function materializeRow<T>(raw: ReturnType<RenderRow<T>>, key: unknown, item: Signal<T>, index: Signal<number> | undefined, owner: Owner): Row<T> {
+  let node: Node | null = null
+  let nodes: Node[] | undefined
+  if (raw instanceof Node) {
+    if (raw.nodeType === 11) {
+      const len = raw.childNodes.length
+      if (len === 1) {
+        node = raw.firstChild
+      }
+      else if (len > 1) {
+        nodes = Array.from(raw.childNodes)
+        node = nodes[0]!
+      }
+    }
+    else {
+      node = raw
+    }
+  }
+  else if (typeof raw === 'string' || typeof raw === 'number') {
+    const str = String(raw)
+    if (str !== '')
+      node = document.createTextNode(str)
+  }
+  return nodes !== undefined ? { key, node, nodes, item, index, owner } : { key, node, item, index, owner }
+}
+
+function reconcileMiddle<T>(
+  parent: Node,
+  marker: Node | null,
+  after: Node | null,
+  rows: Row<T>[],
+  next: readonly T[],
+  start: number,
+  oldEnd: number,
+  newEnd: number,
+  keyFn: (item: T, index: number) => unknown,
+  makeRow: (itemVal: T, idx: number, key: unknown) => Row<T>,
+  skip: number,
+): Row<T>[] {
+  const prevLen = rows.length
+  const nextLen = next.length
+  const oldMap = buildOldMap(rows, start, oldEnd)
+
+  const midLen = newEnd - start
+  const result = keepEnds(rows, start, oldEnd, newEnd, nextLen)
+
+  const used = new Uint8Array(oldEnd - start)
+  const newKeys = new Array<unknown>(midLen)
+  const matchedOldIdx = new Int32Array(midLen)
+  const reused = matchMiddle(next, start, midLen, keyFn, oldMap, used, newKeys, matchedOldIdx)
+
+  // Full replacement fast path (replace 1,000 rows)
+  if (reused === 0 && start === 0 && oldEnd === prevLen && marker === null && skip === 0) {
+    for (let i = 0; i < prevLen; i++)
+      disposeOwner(rows[i]!.owner)
+    ;(parent as Element).textContent = ''
+    const frag = document.createDocumentFragment()
+    for (let i = 0; i < nextLen; i++) {
+      const row = makeRow(next[i]!, i, newKeys[i])
+      result[i] = row
+      insertRow(frag, row, null)
+    }
+    parent.appendChild(frag)
+    return result
+  }
+
+  // Remove unused old rows
+  for (let i = start; i < oldEnd; i++) {
+    if (used[i - start] === 0) {
+      const row = rows[i]!
+      disposeOwner(row.owner)
+      removeRow(row)
+    }
+  }
+
+  // Longest Increasing Subsequence for minimal DOM moves (swap = 2 moves)
+  const lis = reused > 0 ? longestIncreasingSubsequence(matchedOldIdx) : EMPTY_NUMS
+  let lisPos = lis.length - 1
+
+  let anchor: Node | null = after
+  for (let i = midLen - 1; i >= 0; i--) {
+    const idx = start + i
+    const oldIdx = matchedOldIdx[i]!
+    let row: Row<T>
+    if (oldIdx !== -1) {
+      row = rows[oldIdx]!
+      updateRow(row, next[idx]!, idx)
+      if (lisPos >= 0 && lis[lisPos] === i)
+        lisPos--
+      else
+        insertRow(parent, row, anchor)
+    }
+    else {
+      row = makeRow(next[idx]!, idx, newKeys[i])
+      insertRow(parent, row, anchor)
+    }
+    result[idx] = row
+    if (row.node !== null)
+      anchor = row.node
+  }
+
+  return result
 }
 
 export function loop<T>(
@@ -261,7 +373,7 @@ export function loop<T>(
     const index = needsIndex ? signal(idx) : undefined
     let raw: ReturnType<RenderRow<T>>
     try {
-      raw = runWithOwner(owner, () => renderRow(item, index))
+      raw = runInOwner(owner, renderRow, item, index)
     }
     catch (err) {
       disposeOwner(owner)
@@ -271,32 +383,10 @@ export function loop<T>(
       }
       return { key: Symbol(), node: null, item, index, owner }
     }
-    let node: Node | null = null
-    let nodes: Node[] | undefined
-    if (raw instanceof Node) {
-      if (raw.nodeType === 11) {
-        const len = raw.childNodes.length
-        if (len === 1) {
-          node = raw.firstChild
-        }
-        else if (len > 1) {
-          nodes = Array.from(raw.childNodes)
-          node = nodes[0]!
-        }
-      }
-      else {
-        node = raw
-      }
-    }
-    else if (typeof raw === 'string' || typeof raw === 'number') {
-      const str = String(raw)
-      if (str !== '')
-        node = document.createTextNode(str)
-    }
-    return nodes !== undefined ? { key, node, nodes, item, index, owner } : { key, node, item, index, owner }
+    return materializeRow(raw, key, item, index, owner)
   }
 
-  effect(() => {
+  domEffect(() => {
     let startMarker: Node | null | undefined
     if (firstRun) {
       firstRun = false
@@ -320,13 +410,10 @@ export function loop<T>(
       if (nextLen === 0 && prevLen > 0) {
         for (let i = 0; i < prevLen; i++)
           disposeOwner(rows[i]!.owner)
-        if (marker === null && skip === 0) {
-          ;(parent as Element).textContent = ''
-        }
-        else {
-          for (let i = 0; i < prevLen; i++)
-            removeRow(rows[i]!)
-        }
+        if (marker === null && skip === 0)
+          (parent as Element).textContent = ''
+        else
+          for (let i = 0; i < prevLen; i++) removeRow(rows[i]!)
         rows = []
         return
       }
@@ -337,37 +424,50 @@ export function loop<T>(
         return
       }
 
-      // Common prefix scan
+      // Common prefix, common suffix, and cross-end swap fast paths
       let start = 0
-      while (start < prevLen && start < nextLen) {
-        const item = next[start]!
-        const k = keyFn(item, start)
-        const prevRow = rows[start]!
-        if (prevRow.key !== k)
-          break
-        prevRow.item.value = item
-        if (prevRow.index !== undefined)
-          prevRow.index.value = start
-        start++
-      }
-
-      // Common suffix scan
       let oldEnd = prevLen
       let newEnd = nextLen
-      while (oldEnd > start && newEnd > start) {
-        const item = next[newEnd - 1]!
-        const k = keyFn(item, newEnd - 1)
-        const prevRow = rows[oldEnd - 1]!
-        if (prevRow.key !== k)
-          break
-        prevRow.item.value = item
-        if (prevRow.index !== undefined)
-          prevRow.index.value = newEnd - 1
-        oldEnd--
-        newEnd--
+      let hasStartKey = false
+      let startKey: unknown
+      while (start < oldEnd && start < newEnd) {
+        const startItem = next[start]!
+        if (!hasStartKey) {
+          startKey = keyFn(startItem, start)
+          hasStartKey = true
+        }
+        if (rows[start]!.key === startKey) {
+          updateRow(rows[start]!, startItem, start++)
+          hasStartKey = false
+          continue
+        }
+        const endItem = next[newEnd - 1]!
+        const endKey = keyFn(endItem, newEnd - 1)
+        if (rows[oldEnd - 1]!.key === endKey) {
+          updateRow(rows[--oldEnd]!, endItem, --newEnd)
+          continue
+        }
+        if (oldEnd === newEnd && start < oldEnd - 1 && rows[start]!.key === endKey && rows[oldEnd - 1]!.key === startKey) {
+          const a = rows[start]!
+          const b = rows[oldEnd - 1]!
+          if (a.node !== null && b.node !== null && a.nodes === undefined && b.nodes === undefined) {
+            const bNext = b.node.nextSibling
+            const adj = a.node.nextSibling === b.node
+            parent.insertBefore(b.node, a.node)
+            if (!adj)
+              parent.insertBefore(a.node, bNext)
+            rows[start] = b
+            rows[--oldEnd] = a
+            updateRow(b, startItem, start++)
+            updateRow(a, endItem, --newEnd)
+            hasStartKey = false
+            continue
+          }
+        }
+        break
       }
 
-      // Fast path 3: In-place update only (e.g. update every 10th row)
+      // Fast path 3: In-place update / cross-end swaps only
       if (start === oldEnd && start === newEnd)
         return
 
@@ -375,11 +475,9 @@ export function loop<T>(
 
       // Fast path 4: Pure insertion (e.g. append 1,000 rows)
       if (start === oldEnd) {
-        const addCount = newEnd - start
         const result = keepEnds(rows, start, oldEnd, newEnd, nextLen)
         const frag = document.createDocumentFragment()
-        for (let i = 0; i < addCount; i++) {
-          const idx = start + i
+        for (let idx = start; idx < newEnd; idx++) {
           const item = next[idx]!
           const row = makeRow(item, idx, keyFn(item, idx))
           result[idx] = row
@@ -401,71 +499,7 @@ export function loop<T>(
         return
       }
 
-      // General middle reconcile
-      const oldMap = buildOldMap(rows, start, oldEnd)
-
-      const midLen = newEnd - start
-      const result = keepEnds(rows, start, oldEnd, newEnd, nextLen)
-
-      const used = new Uint8Array(oldEnd - start)
-      const newKeys = new Array<unknown>(midLen)
-      const matchedOldIdx = new Int32Array(midLen)
-      const reused = matchMiddle(next, start, midLen, keyFn, oldMap, used, newKeys, matchedOldIdx)
-
-      // Full replacement fast path (replace 1,000 rows)
-      if (reused === 0 && start === 0 && oldEnd === prevLen && marker === null && skip === 0) {
-        for (let i = 0; i < prevLen; i++)
-          disposeOwner(rows[i]!.owner)
-        ;(parent as Element).textContent = ''
-        const frag = document.createDocumentFragment()
-        for (let i = 0; i < nextLen; i++) {
-          const row = makeRow(next[i]!, i, newKeys[i])
-          result[i] = row
-          insertRow(frag, row, null)
-        }
-        parent.appendChild(frag)
-        rows = result
-        return
-      }
-
-      // Remove unused old rows
-      for (let i = start; i < oldEnd; i++) {
-        if (used[i - start] === 0) {
-          const row = rows[i]!
-          disposeOwner(row.owner)
-          removeRow(row)
-        }
-      }
-
-      // Longest Increasing Subsequence for minimal DOM moves (swap = 2 moves)
-      const lis = reused > 0 ? longestIncreasingSubsequence(matchedOldIdx) : EMPTY_NUMS
-      let lisPos = lis.length - 1
-
-      let anchor: Node | null = after
-      for (let i = midLen - 1; i >= 0; i--) {
-        const idx = start + i
-        const oldIdx = matchedOldIdx[i]!
-        let row: Row<T>
-        if (oldIdx !== -1) {
-          row = rows[oldIdx]!
-          row.item.value = next[idx]!
-          if (row.index !== undefined)
-            row.index.value = idx
-          if (lisPos >= 0 && lis[lisPos] === i)
-            lisPos--
-          else
-            insertRow(parent, row, anchor)
-        }
-        else {
-          row = makeRow(next[idx]!, idx, newKeys[i])
-          insertRow(parent, row, anchor)
-        }
-        result[idx] = row
-        if (row.node !== null)
-          anchor = row.node
-      }
-
-      rows = result
+      rows = reconcileMiddle(parent, marker, after, rows, next, start, oldEnd, newEnd, keyFn, makeRow, skip)
     })
     if (failed) {
       const err = error

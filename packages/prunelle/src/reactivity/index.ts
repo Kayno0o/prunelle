@@ -2,12 +2,12 @@
 // Glitch-free lazy computed values, O(1) link/unlink, compact internal fields for tiny bundle size.
 
 import type { DepNode, Link, Owned, Owner, ReadonlySignal, Signal, SubNode } from './graph'
-import { adopt, disposeOwner, linkSub, releaseOwned, throwErrors, unlinkRemaining, unobserve } from './graph'
+import { adopt, bumpWrites, disposeOwner, linkSub, propagate, releaseOwned, shouldRun, throwErrors, unlinkRemaining, unobserve, writeCount } from './graph'
 import type { HmrHost } from './hmr'
 import { inServerRender, isSharedWrite, recordSharedWrite, shareOutsideRender } from './server-seed'
 
 export type { IdScope, Owner, ReadonlySignal, Signal } from './graph'
-export { disposeOwner } from './graph'
+export { bumpWrites, disposeOwner, writeCount } from './graph'
 export type { RequestSeeds } from './server-seed'
 export { isSharedWrite, nameSeed, recordSharedWrite, renderOnServer, shareOutsideRender, sharedPath } from './server-seed'
 
@@ -26,6 +26,8 @@ const enum F {
   UNOBSERVED = 128,
   // Queued for the current flush round (distinct from QUEUED, which marks the next round).
   PENDING = 256,
+  // Computed has produced at least one value.
+  INIT = 512,
 }
 
 let currentSub: SubNode | undefined
@@ -35,215 +37,113 @@ let batchDepth = 0
 let q: SubNode[] = []
 let qNext: SubNode[] = []
 let flushing = false
-// Signal writes so far: an unobserved computed that checked at the same count can skip its version walk.
-let writes = 0
 // Set while recordWrites() runs: each signal write hands it the signal, the value it replaced, and the new value; a store write hands the undo itself.
 let rec: ((target: Signal<unknown> | (() => void), prev?: unknown, next?: unknown) => void) | undefined
 // Bumped after a flush that threw so observed computeds still left DIRTY/CHECK re-propagate downstream on recovery.
 let propWave = 0
 
+function runEffect(node: SubNode, errors: unknown[] | undefined): unknown[] | undefined {
+  const f = node.f
+  if (!(f & F.DISPOSED)) {
+    try {
+      if ((f & F.DIRTY) || shouldRun(node))
+        node.r()
+    }
+    catch (err) {
+      if (!catchEffectError?.(node, err)) {
+        (errors ??= []).push(err)
+      }
+    }
+  }
+  return errors
+}
+
 // A child effect can sit ahead of its parent in the queue; the parent runs first, since its run may dispose the child.
-function runParentFirst(sub: SubNode, errors: unknown[]): void {
-  let chain: SubNode[] | undefined
-  let cur: SubNode = sub
-  while (true) {
-    cur.f &= ~(F.PENDING | F.QUEUED)
-    let ancestor: SubNode | undefined
-    for (let o = cur.o; o; o = o.o) {
-      if (o.f & (F.PENDING | F.QUEUED)) {
-        ancestor = o as unknown as SubNode
-        break
-      }
-    }
-    if (!ancestor)
+function runParentFirst(sub: SubNode, errors: unknown[] | undefined): unknown[] | undefined {
+  sub.f &= ~(F.PENDING | F.QUEUED)
+  for (let o = sub.o; o; o = o.o) {
+    if (o.f & (F.PENDING | F.QUEUED)) {
+      errors = runParentFirst(o as unknown as SubNode, errors)
       break
-    ;(chain ??= []).push(cur)
-    cur = ancestor
-  }
-  while (true) {
-    if (!(cur.f & F.DISPOSED)) {
-      try {
-        if (shouldRun(cur))
-          cur.r()
-      }
-      catch (err) {
-        if (!catchEffectError?.(cur, err))
-          errors.push(err)
-      }
     }
-    if (!chain || !chain.length)
-      break
-    cur = chain.pop()!
   }
-}
-
-function enqueue(sub: SubNode): void {
-  if (sub.f & (F.QUEUED | F.DISPOSED))
-    return
-  sub.f |= F.QUEUED
-  q.push(sub)
-}
-
-function propagate(dep: DepNode, flag: number): void {
-  let stack: DepNode[] | undefined
-  let cur: DepNode | undefined = dep
-  let fFlag = flag
-  while (cur) {
-    for (let l = cur.s; l; l = l.ns) {
-      const sub = l.s
-      const f = sub.f
-      if (f & F.DISPOSED)
-        continue
-      const prev = f & (F.DIRTY | F.CHECK)
-      if (prev < fFlag)
-        sub.f = (f & ~(F.DIRTY | F.CHECK)) | fFlag
-      if (f & F.EFFECT) {
-        enqueue(sub)
-      }
-      else if (f & F.COMPUTED) {
-        const comp = sub as ComputedNode<unknown>
-        if (prev === F.CLEAN || comp.pw !== propWave) {
-          comp.pw = propWave
-          if (comp.s)
-            (stack ??= []).push(comp)
-        }
-      }
-    }
-    cur = stack?.pop()
-    fFlag = F.CHECK
-  }
+  return runEffect(sub, errors)
 }
 
 // One effect throwing must not strand the rest of the queue: every node still runs, then a lone error is rethrown as is and several as one AggregateError.
 function flush(): void {
-  if (flushing || batchDepth > 0)
+  if (flushing || batchDepth > 0 || q.length === 0)
     return
   flushing = true
-  const errors: unknown[] = []
+  let errors: unknown[] | undefined
   try {
     let rounds = 0
     while (q.length > 0) {
       if (++rounds > 1000) {
-        errors.push(new Error('prunelle: reactive cycle'))
+        (errors ??= []).push(new Error('prunelle: reactive cycle'))
         break
       }
       const round = q
       q = qNext
       qNext = round
-      for (const node of round)
+      const len = round.length
+      let hasParent = false
+      for (let i = 0; i < len; i++) {
+        const node = round[i]!
         node.f = (node.f & ~F.QUEUED) | F.PENDING
-      for (const node of round) {
-        if (node.f & F.PENDING)
-          runParentFirst(node, errors)
+        if ((node as Owner).fs !== undefined)
+          hasParent = true
+      }
+      for (let i = 0; i < len; i++) {
+        const node = round[i]!
+        const f = node.f
+        if (!(f & F.PENDING))
+          continue
+        if (hasParent || q.length > 0) {
+          errors = runParentFirst(node, errors)
+        }
+        else {
+          node.f = f & ~F.PENDING
+          errors = runEffect(node, errors)
+        }
       }
       round.length = 0
     }
   }
   finally {
     flushing = false
-    for (const node of q)
-      node.f &= ~F.QUEUED
+    for (let i = 0; i < q.length; i++)
+      q[i]!.f &= ~F.QUEUED
     q.length = 0
-    if (errors.length > 0)
+    for (let i = 0; i < qNext.length; i++)
+      qNext[i]!.f &= ~F.PENDING
+    qNext.length = 0
+    if (errors !== undefined)
       propWave++
   }
-  throwErrors(errors)
+  if (errors !== undefined)
+    throwErrors(errors)
 }
 
 // Installed by the first <Catch>, so an island without one carries no owner walk.
 let catchEffectError: ((node: Owned, err: unknown) => boolean) | undefined
 
-export function onEffectError(fn: (node: Owned, err: unknown) => boolean): void {
+export const onEffectError = (fn: (node: Owned, err: unknown) => boolean): void => {
   catchEffectError = fn
-}
-
-function shouldRun(sub: SubNode): boolean {
-  const f0 = sub.f
-  if (f0 & F.DISPOSED)
-    return false
-  if (f0 & F.DIRTY)
-    return true
-  if (!(f0 & F.CHECK) && (!(f0 & F.UNOBSERVED) || (sub as ComputedNode<unknown>).w === writes))
-    return false
-
-  let stack: (SubNode | Link | number)[] | undefined
-  let cur: SubNode = sub
-  let l: Link | undefined = sub.d
-  let w = writes
-
-  while (true) {
-    let dirty = false
-    while (l) {
-      const dep = l.d
-      if (dep.f & F.COMPUTED) {
-        const comp = dep as unknown as ComputedNode<unknown>
-        const cf = comp.f
-        if (!(cf & F.DISPOSED)) {
-          if (cf & F.DIRTY) {
-            comp.r()
-          }
-          else if ((cf & F.CHECK) || ((cf & F.UNOBSERVED) && comp.w !== writes)) {
-            ;(stack ??= []).push(cur, l, w)
-            cur = comp
-            l = comp.d
-            w = writes
-            continue
-          }
-        }
-      }
-      if (dep.v !== l.v) {
-        dirty = true
-        break
-      }
-      l = l.nd
-    }
-
-    while (true) {
-      if (cur.f & F.DISPOSED) {
-        dirty = false
-      }
-      else if (dirty) {
-        cur.f |= F.DIRTY
-      }
-      else {
-        cur.f &= ~F.CHECK
-        if (cur.f & F.UNOBSERVED)
-          (cur as ComputedNode<unknown>).w = w
-      }
-      if (!stack || !stack.length)
-        return dirty
-
-      const child = cur as ComputedNode<unknown>
-      if (dirty)
-        child.r()
-
-      w = stack.pop() as number
-      l = stack.pop() as Link
-      cur = stack.pop() as SubNode
-
-      if (child.v !== l.v) {
-        dirty = true
-        continue
-      }
-      l = l.nd
-      break
-    }
-  }
 }
 
 export interface SignalOptions<T> {
   equals?: ((prev: T, next: T) => boolean) | undefined
 }
 
-class SignalNode<T> implements DepNode, Signal<T> {
+export class SignalNode<T> implements DepNode, Signal<T> {
   v = 0
-  s: Link | undefined
-  st: Link | undefined
+  declare s: Link | undefined
+  declare st: Link | undefined
   le = -1
   f = 0
-  declare u?: (() => void) | undefined
-  _v: T
-  _eq: ((prev: T, next: T) => boolean) | undefined
+  declare _v: T
+  declare _eq: ((prev: T, next: T) => boolean) | undefined
 
   constructor(initial: T, equals?: (prev: T, next: T) => boolean) {
     this._v = initial
@@ -266,9 +166,9 @@ class SignalNode<T> implements DepNode, Signal<T> {
     rec?.(this, this._v, next)
     this._v = next
     this.v++
-    writes++
+    bumpWrites()
     if (this.s) {
-      propagate(this, F.DIRTY)
+      propagate(this, F.DIRTY, q, propWave)
       flush()
     }
   }
@@ -280,21 +180,20 @@ class SignalNode<T> implements DepNode, Signal<T> {
 
 class ComputedNode<T> implements DepNode, SubNode, ReadonlySignal<T> {
   v = 0
-  s: Link | undefined
-  st: Link | undefined
+  declare s: Link | undefined
+  declare st: Link | undefined
   le = -1
   f = F.COMPUTED | F.DIRTY | F.UNOBSERVED
   e = -1
-  d: Link | undefined
-  dt: Link | undefined
-  c: Link | undefined
-  po: Owned | undefined
-  no: Owned | undefined
-  o: Owner | undefined
-  _f: () => T
-  _eq: ((prev: T, next: T) => boolean) | undefined
-  _v!: T
-  _i = false
+  declare d: Link | undefined
+  declare dt: Link | undefined
+  declare c: Link | undefined
+  declare po: Owned | undefined
+  declare no: Owned | undefined
+  declare o: Owner | undefined
+  declare _f: () => T
+  declare _eq: ((prev: T, next: T) => boolean) | undefined
+  declare _v: T
   w = -1
   pw = 0
 
@@ -312,7 +211,7 @@ class ComputedNode<T> implements DepNode, SubNode, ReadonlySignal<T> {
       throw new Error('prunelle: cyclic computed')
     const prevSub = currentSub
     const prevOwner = currentOwner
-    const w = writes
+    const w = writeCount()
     // A first run for an observed reader links straight into its sources; roll back if the compute throws.
     const direct = observe && !this.d
     if (direct)
@@ -325,16 +224,17 @@ class ComputedNode<T> implements DepNode, SubNode, ReadonlySignal<T> {
     let ok = false
     try {
       const next = (this._f)()
-      if (!this._i || !(this._eq ? this._eq(this._v, next) : Object.is(this._v, next))) {
+      if (!(this.f & F.INIT) || !(this._eq ? this._eq(this._v, next) : Object.is(this._v, next))) {
         this._v = next
-        this._i = true
+        this.f |= F.INIT
         this.v++
       }
       this.w = w
       ok = true
     }
     finally {
-      unlinkRemaining(this)
+      if (this.c !== undefined)
+        unlinkRemaining(this)
       this.f &= ~F.RUNNING
       if (!ok) {
         this.f |= F.DIRTY
@@ -347,22 +247,26 @@ class ComputedNode<T> implements DepNode, SubNode, ReadonlySignal<T> {
   }
 
   get value(): T {
-    if (!(this.f & F.DISPOSED)) {
+    const f = this.f
+    if (!(f & F.DISPOSED)) {
       const sub = currentSub
-      if (shouldRun(this))
-        this.r(!!sub && !(sub.f & (F.UNOBSERVED | F.DISPOSED)))
-      if (!(this.f & F.DISPOSED)) {
-        if (sub)
-          linkSub(this, sub)
-        if (!this.s && !(this.f & F.UNOBSERVED))
-          unobserve(this)
+      if ((f & (F.DIRTY | F.CHECK)) || ((f & F.UNOBSERVED) && this.w !== writeCount())) {
+        if (shouldRun(this))
+          this.r(!!sub && !(sub.f & (F.UNOBSERVED | F.DISPOSED)))
+        if (this.f & F.DISPOSED)
+          return this._v
       }
+      if (sub)
+        linkSub(this, sub)
+      if (!this.s && !(this.f & F.UNOBSERVED))
+        unobserve(this)
     }
     return this._v
   }
 
   peek(): T {
-    if (!(this.f & F.DISPOSED) && shouldRun(this))
+    const f = this.f
+    if (!(f & F.DISPOSED) && ((f & (F.DIRTY | F.CHECK)) || ((f & F.UNOBSERVED) && this.w !== writeCount())) && shouldRun(this))
       this.r()
     return this._v
   }
@@ -370,17 +274,17 @@ class ComputedNode<T> implements DepNode, SubNode, ReadonlySignal<T> {
 
 // An effect is also the owner of what its run creates (effects, onCleanup), released before the next run.
 class EffectNode implements SubNode, Owner {
-  f = F.EFFECT | F.DIRTY
+  f = F.EFFECT
   e = -1
-  d: Link | undefined
-  dt: Link | undefined
-  c: Link | undefined
-  po: Owned | undefined
-  no: Owned | undefined
-  o: Owner | undefined
-  fs: Owned | undefined
-  cl: (() => void)[] | undefined
-  _f: () => void | (() => void)
+  declare d: Link | undefined
+  declare dt: Link | undefined
+  declare c: Link | undefined
+  declare po: Owned | undefined
+  declare no: Owned | undefined
+  declare o: Owner | undefined
+  declare fs: Owned | undefined
+  declare cl: (() => void)[] | undefined
+  declare _f: () => void | (() => void)
 
   constructor(fn: () => void | (() => void), owner: Owner | undefined) {
     this._f = fn
@@ -389,23 +293,26 @@ class EffectNode implements SubNode, Owner {
   }
 
   r(): void {
-    if (this.f & F.DISPOSED)
+    const f = this.f
+    if (f & F.DISPOSED)
       return
-    this.f &= ~(F.DIRTY | F.CHECK)
+    this.f = f & ~(F.DIRTY | F.CHECK)
     let errors: unknown[] | undefined
-    try {
-      releaseOwned(this)
+    if (this.fs !== undefined || this.cl !== undefined) {
+      try {
+        releaseOwned(this)
+      }
+      catch (err) {
+        errors = [err]
+      }
+      if (this.f & F.DISPOSED) {
+        throwErrors(errors)
+        return
+      }
     }
-    catch (err) {
-      errors = [err]
-    }
-    if (this.f & F.DISPOSED) {
-      throwErrors(errors)
-      return
-    }
+    this.f |= F.RUNNING
     const prevSub = currentSub
     const prevOwner = currentOwner
-    this.f |= F.RUNNING
     this.e = ++globalEpoch
     this.c = this.d
     currentSub = this
@@ -413,22 +320,26 @@ class EffectNode implements SubNode, Owner {
     try {
       const ret = (this._f)()
       if (typeof ret === 'function') {
-        if (this.f & F.DISPOSED)
+        if (this.f & F.DISPOSED) {
           ret()
-        else
-          ;(this.cl ??= []).unshift(ret)
+        }
+        else {
+          (this.cl ??= []).unshift(ret)
+        }
       }
     }
     catch (err) {
-      ;(errors ??= []).push(err)
+      (errors ??= []).push(err)
     }
     finally {
-      unlinkRemaining(this)
+      if (this.c !== undefined)
+        unlinkRemaining(this)
       this.f &= ~F.RUNNING
       currentSub = prevSub
       currentOwner = prevOwner
     }
-    throwErrors(errors)
+    if (errors !== undefined)
+      throwErrors(errors)
   }
 }
 
@@ -453,6 +364,20 @@ export function runWithOwner<T>(owner: Owner | undefined, fn: () => T): T {
   }
 }
 
+export function runInOwner<A, B, R>(owner: Owner | undefined, fn: (a: A, b: B) => R, a: A, b: B): R {
+  const prevOwner = currentOwner
+  const prevSub = currentSub
+  currentOwner = owner
+  currentSub = undefined
+  try {
+    return fn(a, b)
+  }
+  finally {
+    currentOwner = prevOwner
+    currentSub = prevSub
+  }
+}
+
 // Like runWithOwner, but the running computation still tracks what fn reads.
 export function runOwned<T>(owner: Owner, fn: () => T): T {
   const prev = currentOwner
@@ -465,28 +390,18 @@ export function runOwned<T>(owner: Owner, fn: () => T): T {
   }
 }
 
-export function getOwner(): Owner | undefined {
-  return currentOwner
-}
-
-export function isTracking(): boolean {
-  return currentSub !== undefined
-}
-
+export const getOwner = (): Owner | undefined => currentOwner
+export const isTracking = (): boolean => currentSub !== undefined
 /** Internal: true when the active subscriber will attach to any source it reads (observed and not disposed). */
-export function isObserving(): boolean {
-  return !!currentSub && !(currentSub.f & (F.UNOBSERVED | F.DISPOSED))
-}
-
-/** Internal: total signal writes so far, used by selector() to detect un-flushed changes without importing computed. */
-export function writeCount(): number {
-  return writes
-}
-
+export const isObserving = (): boolean => !!currentSub && !(currentSub.f & (F.UNOBSERVED | F.DISPOSED))
+/** Internal: true while inside a batch or effect initialization. */
+export const isBatching = (): boolean => batchDepth > 0
+/** Internal: enters a batch without allocating a callback closure. */
+export const beginBatch = (): void => { batchDepth++ }
+/** Internal: exits a batch started by beginBatch(). */
+export const endBatch = (threw: boolean): void => flushAfterBatch(threw)
 /** Internal: the undo sink of the running recordWrites(), for the store's own writes. */
-export function writeRecorder(): ((undo: () => void) => void) | undefined {
-  return rec
-}
+export const writeRecorder = (): ((undo: () => void) => void) | undefined => rec
 
 /** Internal: runs `fn` in a batch and pushes onto `undos` what restores each signal and store write it made, in order. */
 export function recordWrites<T>(fn: () => T, undos: (() => void)[]): T {
@@ -498,17 +413,6 @@ export function recordWrites<T>(fn: () => T, undos: (() => void)[]): T {
   finally {
     rec = outer
   }
-}
-
-/** Internal: signal that runs `onUnsub` and bumps its version when its last subscriber detaches. */
-export function watchedSignal<T>(initial: T, onUnsub: () => void): Signal<T> {
-  const s = new SignalNode(initial)
-  s.u = () => {
-    s.v++
-    writes++
-    onUnsub()
-  }
-  return s
 }
 
 export function root<T>(fn: (dispose: () => void) => T): T {
@@ -525,9 +429,7 @@ export function signal<T>(initial: T, options?: SignalOptions<T>): Signal<T> {
   return s
 }
 
-export function computed<T>(fn: () => T, options?: SignalOptions<T>): ReadonlySignal<T> {
-  return new ComputedNode(fn, currentOwner, options?.equals)
-}
+export const computed = <T>(fn: () => T, options?: SignalOptions<T>): ReadonlySignal<T> => new ComputedNode(fn, currentOwner, options?.equals)
 
 function noop(): void {}
 
@@ -546,13 +448,7 @@ function flushAfterBatch(threw: boolean): void {
   }
 }
 
-// An effect skips the server render, as onMount does: a timer or request it starts would outlive the response. The client build defines PRUNELLE_BROWSER, which drops the check.
-export function effect(fn: () => void | (() => void)): () => void {
-  if ((typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && inServerRender())
-    return noop
-  if (process.env.NODE_ENV !== 'production' && !currentOwner && currentSub && (currentSub.f & F.COMPUTED))
-    console.warn('prunelle: effect() created while a computed runs has no owner and is never disposed. Create it in a component or an effect.')
-  const node = new EffectNode(fn, currentOwner)
+function runEffectNode(node: EffectNode): void {
   batchDepth++
   let threw = true
   try {
@@ -562,6 +458,33 @@ export function effect(fn: () => void | (() => void)): () => void {
   finally {
     flushAfterBatch(threw)
   }
+}
+
+// Internal void effect for compiled DOM bindings and helpers: skips allocating a dispose closure.
+export function domEffect(fn: () => void): void {
+  if ((typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && inServerRender())
+    return
+  const parent = currentOwner
+  if (parent && (parent.f & F.DISPOSED))
+    return
+  const node = new EffectNode(fn, parent)
+  try {
+    runEffectNode(node)
+  }
+  catch (err) {
+    disposeOwner(node)
+    throw err
+  }
+}
+
+// An effect skips the server render, as onMount does: a timer or request it starts would outlive the response. The client build defines PRUNELLE_BROWSER, which drops the check.
+export function effect(fn: () => void | (() => void)): () => void {
+  if ((typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && inServerRender())
+    return noop
+  if (process.env.NODE_ENV !== 'production' && !currentOwner && currentSub && (currentSub.f & F.COMPUTED))
+    console.warn('prunelle: effect() created while a computed runs has no owner and is never disposed. Create it in a component or an effect.')
+  const node = new EffectNode(fn, currentOwner)
+  runEffectNode(node)
   return () => disposeOwner(node)
 }
 

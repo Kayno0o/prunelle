@@ -178,7 +178,7 @@ export default function ExplicitPage({ data }: { data: { count: number, note?: s
 }
 `)
 
-      const manifest = await build({ root: dir, minify: true, prerender: false })
+      const manifest = await build({ root: dir, minify: true, prerender: false, nodeEnv: 'production' })
       const app = await createServer({ root: dir })
 
       const homeHtml = await (await app.handle(new Request('http://localhost/'))).text()

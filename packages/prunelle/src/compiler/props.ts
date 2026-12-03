@@ -2,6 +2,7 @@
 
 import type { ArrowFunctionExpression, Function as OxcFunction, Node, ObjectPattern, ParamPattern } from 'oxc-parser'
 import type { PatternContext } from './props-pattern'
+import { walk } from './ast'
 import { SourceEditor } from './patch'
 import { patternReads } from './props-pattern'
 import { collectMutatedNames, isSafeLazyJsxRef } from './scope'
@@ -300,7 +301,134 @@ function processFunction(ctx: PropCompilerContext, fn: ArrowFunctionExpression |
 
 type LoopRowOptions = Parameters<PropCompiler['compileLoopRow']>[0]
 
-function compileLoopRow(ctx: PropCompilerContext, opts: LoopRowOptions): { keyFn: string, rowRewrites: Map<string, string>, prelude: string } {
+interface PendingKeyBind {
+  paramName: string | undefined
+  keyIdent: string | undefined
+  propName: string
+  expr: string
+  keyVar: string
+  basePrelude: string
+}
+
+const PLAIN_IDENT_RE = /^[A-Za-z_$][\w$]*$/
+const IDENT_CHAR_RE = /[\w$]/
+const ASSIGN_AFTER_RE = /^\s*(?:[+\-*/%&|^]|<<|>>|>>>|\*\*|&&|\|\||\?\?)?=(?![=>])/
+const UPDATE_AFTER_RE = /^\s*(?:\+\+|--)/
+const CALL_AFTER_RE = /^\s*(?:\?\.\s*)?[(`]/
+const UPDATE_BEFORE_RE = /(?:\+\+|--)\s*$/
+const DELETE_BEFORE_RE = /\bdelete\s+$/
+
+function extractInvariantKeyBind(
+  firstParam: ParamPattern | undefined,
+  keyAst: Node | undefined,
+  rowSig: string,
+  rowRewrites: ReadonlyMap<string, string>,
+): Omit<PendingKeyBind, 'keyVar' | 'basePrelude'> | undefined {
+  if (keyAst === undefined)
+    return undefined
+  const keyNode = unwrapTsExpr(keyAst)
+  if (firstParam?.type === 'Identifier') {
+    if (keyNode.type !== 'MemberExpression' || keyNode.computed || keyNode.optional || keyNode.property.type !== 'Identifier')
+      return undefined
+    const obj = unwrapTsExpr(keyNode.object)
+    if (obj.type !== 'Identifier' || obj.name !== firstParam.name)
+      return undefined
+    const propName = keyNode.property.name
+    return { paramName: firstParam.name, keyIdent: undefined, propName, expr: `${rowSig}.value.${propName}` }
+  }
+  if (firstParam?.type === 'ObjectPattern' && keyNode.type === 'Identifier') {
+    const prefix = `${rowSig}.value.`
+    const read = rowRewrites.get(keyNode.name)
+    if (read === undefined || !read.startsWith(prefix))
+      return undefined
+    const propName = read.slice(prefix.length)
+    if (!PLAIN_IDENT_RE.test(propName))
+      return undefined
+    return { paramName: undefined, keyIdent: keyNode.name, propName, expr: read }
+  }
+  return undefined
+}
+
+function targetTouchesProp(target: Node | null | undefined, propName: string): boolean {
+  if (target === null || target === undefined)
+    return false
+  let found = false
+  walk(target, (node) => {
+    if (found)
+      return false
+    if (node.type === 'MemberExpression' && !node.computed && node.property.type === 'Identifier' && node.property.name === propName) {
+      found = true
+      return false
+    }
+    return undefined
+  })
+  return found
+}
+
+function hasKeyMutation(body: Node, bind: PendingKeyBind): boolean {
+  const watched = new Set<string>()
+  if (bind.paramName !== undefined)
+    watched.add(bind.paramName)
+  if (bind.keyIdent !== undefined)
+    watched.add(bind.keyIdent)
+  if (collectMutatedNames(body, watched).size > 0)
+    return true
+  let mutated = false
+  walk(body, (node) => {
+    if (mutated)
+      return false
+    if (node.type === 'AssignmentExpression' && targetTouchesProp(node.left, bind.propName))
+      mutated = true
+    else if (node.type === 'UpdateExpression' && targetTouchesProp(node.argument, bind.propName))
+      mutated = true
+    else if (node.type === 'UnaryExpression' && node.operator === 'delete' && targetTouchesProp(node.argument, bind.propName))
+      mutated = true
+    else if ((node.type === 'ForInStatement' || node.type === 'ForOfStatement') && targetTouchesProp(node.left, bind.propName))
+      mutated = true
+    return mutated ? false : undefined
+  })
+  return mutated
+}
+
+function rewriteInvariantKeyReads(compiledBody: string, expr: string, keyVar: string): { code: string, replaced: number } {
+  const len = expr.length
+  let out = ''
+  let last = 0
+  let pos = 0
+  let replaced = 0
+  while ((pos = compiledBody.indexOf(expr, pos)) !== -1) {
+    const before = pos > 0 ? compiledBody[pos - 1]! : ''
+    const after = pos + len < compiledBody.length ? compiledBody[pos + len]! : ''
+    const tail = compiledBody.slice(pos + len)
+    const head = compiledBody.slice(Math.max(0, pos - 16), pos)
+    const blocked = (before !== '' && (IDENT_CHAR_RE.test(before) || before === '.'))
+      || (after !== '' && IDENT_CHAR_RE.test(after))
+      || ASSIGN_AFTER_RE.test(tail)
+      || UPDATE_AFTER_RE.test(tail)
+      || CALL_AFTER_RE.test(tail)
+      || UPDATE_BEFORE_RE.test(head)
+      || DELETE_BEFORE_RE.test(head)
+    if (!blocked) {
+      out += compiledBody.slice(last, pos) + keyVar
+      last = pos + len
+      replaced++
+    }
+    pos += len
+  }
+  return replaced > 0 ? { code: out + compiledBody.slice(last), replaced } : { code: compiledBody, replaced: 0 }
+}
+
+function formatLoopBody(compiledBody: string, body: Node, prelude: string): string {
+  if (body.type === 'JSXElement' && compiledBody.startsWith('(() => { ') && compiledBody.endsWith(' })()'))
+    return prelude === '' ? compiledBody.slice(7, -3) : `{ ${prelude} ${compiledBody.slice(9, -3)}`
+  return withPrelude(compiledBody, body, prelude)
+}
+
+function compileLoopRow(
+  ctx: PropCompilerContext,
+  opts: LoopRowOptions,
+  pendingKeyBinds: Map<string, PendingKeyBind>,
+): { keyFn: string, rowRewrites: Map<string, string>, prelude: string } {
   const { freshVar, compileExpression } = ctx
   const { firstParam, idxParam, keyAst, rowSig, scopeRewrites, keyRewrites } = opts
   const rowRewrites = new Map(scopeRewrites)
@@ -327,14 +455,36 @@ function compileLoopRow(ctx: PropCompilerContext, opts: LoopRowOptions): { keyFn
       : `(${itemParam}) => ${itemParam}`
     rowRewrites.set(itemParam, `${rowSig}.value`)
   }
-  return { keyFn, rowRewrites, prelude: hoisted.join(' ') }
+  const basePrelude = hoisted.join(' ')
+  const keyBind = extractInvariantKeyBind(firstParam, keyAst, rowSig, rowRewrites)
+  if (keyBind !== undefined) {
+    const keyVar = freshVar('_k')
+    hoisted.push(`const ${keyVar} = ${rowSig}.peek().${keyBind.propName};`)
+    const prelude = hoisted.join(' ')
+    pendingKeyBinds.set(prelude, { ...keyBind, keyVar, basePrelude })
+    return { keyFn, rowRewrites, prelude }
+  }
+  return { keyFn, rowRewrites, prelude: basePrelude }
 }
 
 export function createPropCompiler(ctx: PropCompilerContext): PropCompiler {
+  const pendingKeyBinds = new Map<string, PendingKeyBind>()
   return {
     patternReads: (pattern, source, outerRewrites, hoisted) => patternReads(ctx, pattern, source, outerRewrites, hoisted),
-    compileLoopRow: opts => compileLoopRow(ctx, opts),
-    withPrelude,
+    compileLoopRow: opts => compileLoopRow(ctx, opts, pendingKeyBinds),
+    withPrelude: (compiledBody, body, prelude) => {
+      const bind = pendingKeyBinds.get(prelude)
+      if (bind !== undefined) {
+        pendingKeyBinds.delete(prelude)
+        if (!hasKeyMutation(body, bind)) {
+          const rewritten = rewriteInvariantKeyReads(compiledBody, bind.expr, bind.keyVar)
+          if (rewritten.replaced > 0)
+            return formatLoopBody(rewritten.code, body, prelude)
+        }
+        return formatLoopBody(compiledBody, body, bind.basePrelude)
+      }
+      return formatLoopBody(compiledBody, body, prelude)
+    },
     extractDestructuredParam: firstParam => extractDestructuredParam(ctx.code, firstParam),
     buildCompiledFunction: (fn, outerRewrites) => buildCompiledFunction(ctx, fn, outerRewrites),
     processFunction: fn => processFunction(ctx, fn),

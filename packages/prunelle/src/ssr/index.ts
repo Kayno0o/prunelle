@@ -9,7 +9,8 @@ import { renderProtectFields } from '../server/action-protect'
 import { extractFormSchema, lookupFieldConstraint } from '../server/form-schema'
 import { styleText } from '../style'
 import { assertRenderable } from '../unrenderable'
-import { currentFormFields, currentRenderContext, lookupFormAction, PRUNELLE_STREAM_SCRIPT, renderIsland, runWithFormFields } from './context'
+import type { RenderContext } from './context'
+import { currentFormFields, currentRenderContext, ensureRenderedIslands, lookupFormAction, needsIslandScope, PRUNELLE_STREAM_SCRIPT, renderIsland, runWithFormFields } from './context'
 import { withKeepScroll } from './navigation'
 export { ssrStyleBlock } from './context'
 
@@ -24,15 +25,13 @@ function isRawHtml(value: unknown): value is Html {
 
 const ESC_TEXT = /[&<>]/
 const ESC_ATTR = /[&"<>]/
-const bunEscape = typeof Bun !== 'undefined' && typeof Bun.escapeHTML === 'function' ? Bun.escapeHTML : undefined
-
-function escText(str: string): string {
-  if (bunEscape !== undefined)
-    return bunEscape(str)
-  if (!ESC_TEXT.test(str))
-    return str
-  return str.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
-}
+const hasBunEscape = typeof Bun !== 'undefined' && typeof Bun.escapeHTML === 'function'
+const escText: (str: string) => string = hasBunEscape
+  ? Bun.escapeHTML
+  : (str: string): string => (ESC_TEXT.test(str) ? str.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;') : str)
+const escAttrStr: (str: string) => string = hasBunEscape
+  ? Bun.escapeHTML
+  : (str: string): string => (ESC_ATTR.test(str) ? str.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;') : str)
 
 export function esc(value: unknown): string {
   if (typeof value === 'string')
@@ -88,16 +87,7 @@ export function ssrRawText(tag: 'style' | 'script', value: unknown): string {
 }
 
 export function escAttr(value: unknown): string {
-  const str = String(value)
-  if (bunEscape !== undefined)
-    return bunEscape(str)
-  if (!ESC_ATTR.test(str))
-    return str
-  return str
-    .replaceAll('&', '&amp;')
-    .replaceAll('"', '&quot;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
+  return escAttrStr(typeof value === 'string' ? value : String(value))
 }
 
 // What XML 1.0 forbids in a document: C0 controls but tab, LF and CR, U+FFFE, U+FFFF and lone surrogates.
@@ -309,7 +299,7 @@ export function ssrLoop<T>(items: Iterable<T> | null | undefined | false, render
 
 export function ssrChild(value: PrunelleChild): string {
   if (typeof value === 'string')
-    return esc(value)
+    return escText(value)
   if (typeof value === 'number')
     return String(value)
   if (value == null || typeof value === 'boolean')
@@ -323,7 +313,7 @@ export function ssrChild(value: PrunelleChild): string {
     return out
   }
   assertRenderable(value, 'text')
-  return esc(String(value))
+  return escText(String(value))
 }
 
 function serializeIslandProps(props: Record<string, unknown>): string {
@@ -372,31 +362,32 @@ function serializeIslandProps(props: Record<string, unknown>): string {
 
 let fallbackIslandDepth = 0
 
-function getIslandDepth(): number {
-  const ctx = currentRenderContext()
-  return ctx !== undefined ? ctx.islandDepth : fallbackIslandDepth
+function recordIslandOn(ctx: RenderContext, chunk: string, hydrate?: HydrateStrategy): void {
+  ctx.hasIslands = true
+  if (ctx.skipIslandMap)
+    return
+  const map = ensureRenderedIslands(ctx)
+  const eager = hydrate === undefined || hydrate === 'load'
+  if (eager)
+    map.set(chunk, true)
+  else if (!map.has(chunk))
+    map.set(chunk, false)
 }
 
 export function recordRenderedIsland(chunk: string, hydrate?: HydrateStrategy): void {
   const ctx = currentRenderContext()
-  if (ctx === undefined)
-    return
-  ctx.hasIslands = true
-  const eager = hydrate === undefined || hydrate === 'load'
-  if (eager)
-    ctx.renderedIslands.set(chunk, true)
-  else if (!ctx.renderedIslands.has(chunk))
-    ctx.renderedIslands.set(chunk, false)
+  if (ctx !== undefined)
+    recordIslandOn(ctx, chunk, hydrate)
 }
 
-export function ssrInIsland(render: () => string, chunk?: string, hydrate?: HydrateStrategy, name = 'island'): string {
-  const ctx = currentRenderContext()
+function runInIsland(ctx: RenderContext | undefined, render: () => string, chunk?: string, hydrate?: HydrateStrategy, name = 'island'): string {
   if (ctx !== undefined) {
     if (chunk !== undefined && ctx.islandDepth === 0)
-      recordRenderedIsland(chunk, hydrate)
+      recordIslandOn(ctx, chunk, hydrate)
     ctx.islandDepth++
     try {
-      return renderOnServer(ctx.islandDepth === 1 ? () => renderIsland(ctx, name, render) : render, ctx.seeds ??= { ops: [], out: undefined })
+      const fn = ctx.islandDepth === 1 && needsIslandScope(ctx) ? () => renderIsland(ctx, name, render) : render
+      return renderOnServer(fn, ctx.seeds, ctx)
     }
     finally {
       ctx.islandDepth--
@@ -409,6 +400,10 @@ export function ssrInIsland(render: () => string, chunk?: string, hydrate?: Hydr
   finally {
     fallbackIslandDepth--
   }
+}
+
+export function ssrInIsland(render: () => string, chunk?: string, hydrate?: HydrateStrategy, name = 'island'): string {
+  return runInIsland(currentRenderContext(), render, chunk, hydrate, name)
 }
 
 
@@ -473,7 +468,7 @@ function renderIslandBody(
       ctx.idPrefix = islandPrefix
       ctx.idSeq = 0
       try {
-        inner = ssrInIsland(render, undefined, undefined, name)
+        inner = runInIsland(ctx, render, undefined, undefined, name)
         if (ctx.idSeq > 0)
           idAttr = ` i="${islandPrefix}"`
         // The module state this island wrote, for the browser to start from as the server rendered it.
@@ -486,7 +481,7 @@ function renderIslandBody(
       }
     }
     else {
-      inner = ssrInIsland(render, undefined, undefined, name)
+      inner = runInIsland(undefined, render, undefined, undefined, name)
     }
   }
 
@@ -504,12 +499,12 @@ export function ssrIslandStatic(
   name?: string,
   slot?: TrackedSlot,
 ): string {
-  if (getIslandDepth() > 0)
+  const ctx = currentRenderContext()
+  if ((ctx !== undefined ? ctx.islandDepth : fallbackIslandDepth) > 0)
     return render !== undefined ? render() : ''
 
-  const ctx = currentRenderContext()
   if (ctx !== undefined)
-    recordRenderedIsland(chunk, hydrate)
+    recordIslandOn(ctx, chunk, hydrate)
 
   const { idAttr, inner, hiddenSlot } = renderIslandBody(ctx, render, hydrate, name, slot)
   const tag = idAttr === '' ? openTag : `${openTag.slice(0, -1)}${idAttr}>`
@@ -526,12 +521,12 @@ export function ssrIsland(
   name?: string,
   slot?: TrackedSlot,
 ): string {
-  if (getIslandDepth() > 0)
+  const ctx = currentRenderContext()
+  if ((ctx !== undefined ? ctx.islandDepth : fallbackIslandDepth) > 0)
     return render()
 
-  const ctx = currentRenderContext()
   if (ctx !== undefined)
-    recordRenderedIsland(chunk, hydrate)
+    recordIslandOn(ctx, chunk, hydrate)
 
   let propsAttr = ''
   let propsScript = ''

@@ -1,7 +1,5 @@
 {
   "files": {},
-  "functionLines": {
-    "packages/prunelle/src/dom/loop.ts::loop": 209
-  },
+  "functionLines": {},
   "functionComplexity": {}
 }

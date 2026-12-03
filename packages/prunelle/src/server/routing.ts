@@ -17,10 +17,10 @@ import type { LoadedLayoutModule, LoadedMiddlewareModule, LoadedPageModule } fro
 import type { ParamMatcherMap } from './param-matchers'
 import type { RequestPath } from './request-path'
 import type { TrustProxy } from './security'
-import { createRenderContext, runWithRenderContext } from '../ssr/context'
+import { createRenderContext, hasRenderedRegions, runWithRenderContext } from '../ssr/context'
 import { raw, renderDocument, ssrChild, ssrIsland } from '../ssr/index'
 import { withKeepScroll } from '../ssr/navigation'
-import { compressedHtmlResponse, maybeCompressResponse } from './compress'
+import { compressedHtmlResponse, maybeCompressResponse, withVaryAcceptEncoding } from './compress'
 import { headTagStyleHashes, mergeStyleHashes } from './document'
 import { createTiming, endTimer, finishRenderTiming, formatServerTiming, resolveFallbackRequestId, startTimer } from './health'
 import { acceptsHtml, getDeniedInfo, isNotFound, makeRequestContext } from './http'
@@ -247,6 +247,52 @@ function buildFastDocShell(doc: DocumentOptions, eagerChunks: string[], reviveSc
   return { docPrefix, revivingPrefix, docSuffix }
 }
 
+interface FastHtmlResponderConfig {
+  docPrefix: string
+  revivingPrefix: string
+  docSuffix: string
+  headStyleHashes: readonly string[]
+  needsIslandStyle: boolean
+  baseVaryHeaders: Record<string, string>
+  varyPremerged: boolean
+  skipKeepScroll: boolean
+  hasLoad: boolean
+  htmlHeaders: HtmlHeaders
+  compressCache: CompressionCache | undefined
+  finish: FastStaticPageOptions['finish']
+  withHsts: FastStaticPageOptions['withHsts']
+}
+
+function createFastHtmlResponder(cfg: FastHtmlResponderConfig) {
+  const { docPrefix, revivingPrefix, docSuffix, headStyleHashes, needsIslandStyle, baseVaryHeaders, varyPremerged, skipKeepScroll, hasLoad, htmlHeaders, compressCache, finish, withHsts } = cfg
+  return (body: string, request: Request, rctx: RenderContext, reqId: string, cookieStore?: CookieStore, timing?: PhaseTiming): Response => {
+    const prefix = rctx.revives ? revivingPrefix : docPrefix
+    const html = skipKeepScroll ? prefix + body + docSuffix : withKeepScroll(prefix, body, docSuffix)
+    const hasInlineStyles = rctx.inlineStyles !== undefined
+    const hasRegions = hasRenderedRegions(rctx)
+    const st = timing !== undefined ? finishRenderTiming(timing) : undefined
+    let res: Response
+    if (!hasInlineStyles && !hasRegions) {
+      res = compressedHtmlResponse(html, 200, baseVaryHeaders, request, compressCache, !hasLoad, {
+        varyPremerged,
+        skipMarkHandled: true,
+        requestId: reqId,
+        serverTiming: st,
+      })
+    }
+    else {
+      const styleHashes = hasInlineStyles ? mergeStyleHashes(headStyleHashes, styleHashesOf(rctx.inlineStyles)) : headStyleHashes
+      const headers = hasRegions ? withRegionVary(htmlHeaders(needsIslandStyle, false, true, styleHashes), true) : htmlHeaders(needsIslandStyle, false, true, styleHashes)
+      res = compressedHtmlResponse(html, 200, headers, request, compressCache, !hasLoad, {
+        skipMarkHandled: true,
+        requestId: reqId,
+        serverTiming: st,
+      })
+    }
+    return cookieStore?.hasChanges ? finish(res, request, cookieStore, reqId, st) : withHsts(res, request)
+  }
+}
+
 /** Builds the zero-overhead static-path page handler, keeping `actions.run()` active through load, render, and 404 fallback. */
 export function createFastStaticPageHandler(options: FastStaticPageOptions): FastHandler {
   const { entry, mod, layouts, doc, reviveScript, hasIslands, hasLoad, trustProxy, consent, htmlHeaders, compressCache, actions, buildNotFoundResponse, renderError, renderDenied, notifyError, finish, withHsts } = options
@@ -255,69 +301,71 @@ export function createFastStaticPageHandler(options: FastStaticPageOptions): Fas
   const { docPrefix, revivingPrefix, docSuffix } = buildFastDocShell(doc, entry.eagerIslandChunks ?? entry.islandChunks, reviveScript, hasIslands)
   const headStyleHashes = headTagStyleHashes(doc.headTags)
   const singleLayout = layouts.length === 1 ? layouts[0]! : undefined
+  const needsIslandStyle = hasIslands || (doc.regionScript !== undefined && doc.runtimeScript !== undefined)
+  const baseHeaders = htmlHeaders(needsIslandStyle, false, true, headStyleHashes)
+  const baseVaryHeaders = compressCache !== undefined ? withVaryAcceptEncoding(baseHeaders) : baseHeaders
+  const skipRequestScope = !hasLoad && consent === undefined && entry.usesRequestScope === false
+  const hasHeadHandler = typeof mod.HEAD === 'function'
 
-  const fail = (error: unknown, request: Request, url: URL, cookieStore?: CookieStore, ctx?: RequestContext): Promise<Response> => {
-    notifyError(error, request, 'route', ctx?.requestId)
+  const fail = (error: unknown, request: Request, url: URL, reqId: string, cookieStore?: CookieStore, ctx?: RequestContext, remoteIp?: string): Promise<Response> => {
+    notifyError(error, request, 'route', reqId)
+    if (ctx === undefined) {
+      const built = makeRequestContext(request, {}, { trustProxy, httpsSite: options.httpsSite, remoteIp, url, consent, requestId: reqId })
+      return renderError(error, built.cookieStore, url, request, built.ctx, entry.file)
+    }
     return renderError(error, cookieStore, url, request, ctx, entry.file)
   }
-  const respondHtml = (body: string, request: Request, rctx: RenderContext, cookieStore: CookieStore, ctx: RequestContext, timing?: PhaseTiming): Response => {
-    const html = withKeepScroll(rctx.revives ? revivingPrefix : docPrefix, body, docSuffix)
-    const styleHashes = mergeStyleHashes(headStyleHashes, styleHashesOf(rctx.inlineStyles))
-    const needsIslandStyle = hasIslands || (doc.regionScript !== undefined && doc.runtimeScript !== undefined)
-    const headers = withRegionVary(htmlHeaders(needsIslandStyle, false, true, styleHashes), rctx.regionNames.size > 0)
-    const st = timing !== undefined ? finishRenderTiming(timing) : undefined
-    const res = compressedHtmlResponse(html, 200, headers, request, compressCache, !hasLoad)
-    res.headers.set('x-request-id', ctx.requestId)
-    if (st !== undefined)
-      res.headers.set('server-timing', st)
-    return cookieStore.hasChanges ? finish(res, request, cookieStore, ctx.requestId, st) : withHsts(res, request)
-  }
+  const respondHtml = createFastHtmlResponder({
+    docPrefix, revivingPrefix, docSuffix, headStyleHashes, needsIslandStyle, baseVaryHeaders,
+    varyPremerged: compressCache !== undefined, skipKeepScroll: entry.usesKeepScroll === false,
+    hasLoad, htmlHeaders, compressCache, finish, withHsts,
+  })
   const layoutProps = (inner: string, url: URL, locals: PrunelleLocals) => ({ children: raw(inner), url, params: {}, locals })
 
-  const finishSingleLayout = async (wrapped: Promise<Html | string>, request: Request, url: URL, rctx: RenderContext, cookieStore: CookieStore, ctx: RequestContext, timing?: PhaseTiming): Promise<Response> => {
+  const finishSingleLayout = async (wrapped: Promise<Html | string>, request: Request, url: URL, rctx: RenderContext, reqId: string, cookieStore?: CookieStore, ctx?: RequestContext, timing?: PhaseTiming): Promise<Response> => {
     try {
-      return respondHtml(ssrChild(await wrapped as Html), request, rctx, cookieStore, ctx, timing)
+      return respondHtml(ssrChild(await wrapped as Html), request, rctx, reqId, cookieStore, timing)
     }
     catch (error) {
-      return fail(error, request, url, cookieStore, ctx)
+      return fail(error, request, url, reqId, cookieStore, ctx)
     }
   }
 
-  const wrapLayouts = (inner: string, request: Request, url: URL, locals: PrunelleLocals, rctx: RenderContext, cookieStore: CookieStore, ctx: RequestContext, timing?: PhaseTiming): Response | Promise<Response> => {
+  const wrapLayouts = (inner: string, request: Request, url: URL, locals: PrunelleLocals, rctx: RenderContext, reqId: string, cookieStore?: CookieStore, ctx?: RequestContext, timing?: PhaseTiming): Response | Promise<Response> => {
     if (layouts.length === 0)
-      return respondHtml(inner, request, rctx, cookieStore, ctx, timing)
+      return respondHtml(inner, request, rctx, reqId, cookieStore, timing)
     if (singleLayout !== undefined) {
       const wrapped = singleLayout.default(layoutProps(inner, url, locals))
       if (wrapped instanceof Promise)
-        return finishSingleLayout(wrapped, request, url, rctx, cookieStore, ctx, timing)
-      return respondHtml(ssrChild(wrapped as Html), request, rctx, cookieStore, ctx, timing)
+        return finishSingleLayout(wrapped, request, url, rctx, reqId, cookieStore, ctx, timing)
+      return respondHtml(ssrChild(wrapped as Html), request, rctx, reqId, cookieStore, timing)
     }
     return (async () => {
       try {
         let cur = inner
         for (let i = layouts.length - 1; i >= 0; i--)
           cur = ssrChild(await layouts[i]!.default(layoutProps(cur, url, locals)) as Html)
-        return respondHtml(cur, request, rctx, cookieStore, ctx, timing)
+        return respondHtml(cur, request, rctx, reqId, cookieStore, timing)
       }
       catch (error) {
-        return fail(error, request, url, cookieStore, ctx)
+        return fail(error, request, url, reqId, cookieStore, ctx)
       }
     })()
   }
 
-  const finishAsyncPage = async (rendered: Promise<Html | string>, request: Request, url: URL, locals: PrunelleLocals, rctx: RenderContext, cookieStore: CookieStore, ctx: RequestContext, timing?: PhaseTiming): Promise<Response> => {
+  const finishAsyncPage = async (rendered: Promise<Html | string>, request: Request, url: URL, locals: PrunelleLocals, rctx: RenderContext, reqId: string, cookieStore?: CookieStore, ctx?: RequestContext, timing?: PhaseTiming): Promise<Response> => {
     try {
-      return await wrapLayouts(ssrChild(await rendered as Html), request, url, locals, rctx, cookieStore, ctx, timing)
+      return await wrapLayouts(ssrChild(await rendered as Html), request, url, locals, rctx, reqId, cookieStore, ctx, timing)
     }
     catch (error) {
-      return fail(error, request, url, cookieStore, ctx)
+      return fail(error, request, url, reqId, cookieStore, ctx)
     }
   }
 
-  const renderPage = (data: unknown, request: Request, url: URL, locals: PrunelleLocals, rctx: RenderContext, cookieStore: CookieStore, ctx: RequestContext, timing?: PhaseTiming): Response | Promise<Response> => {
+  const renderPage = (data: unknown, request: Request, url: URL, locals: PrunelleLocals, rctx: RenderContext, reqId: string, cookieStore?: CookieStore, ctx?: RequestContext, timing?: PhaseTiming): Response | Promise<Response> => {
     if (timing !== undefined)
       timing.render = performance.now()
-    const pageProps: Record<string, unknown> = { params: {}, locals, url, ...(data !== undefined ? { data } : {}) }
+    const pageProps: Record<string, unknown> = data !== undefined ? { params: {}, locals, url, data } : { params: {}, locals, url }
     if (entry.isIsland && entry.islandChunk !== undefined) {
       return wrapLayouts(ssrIsland(
         entry.islandChunk,
@@ -326,32 +374,42 @@ export function createFastStaticPageHandler(options: FastStaticPageOptions): Fas
         entry.islandHydrate as HydrateStrategy | undefined,
         true,
         mod.default!.name,
-      ), request, url, locals, rctx, cookieStore, ctx, timing)
+      ), request, url, locals, rctx, reqId, cookieStore, ctx, timing)
     }
     const rendered = mod.default!(pageProps)
     if (rendered instanceof Promise)
-      return finishAsyncPage(rendered, request, url, locals, rctx, cookieStore, ctx, timing)
-    return wrapLayouts(ssrChild(rendered as Html), request, url, locals, rctx, cookieStore, ctx, timing)
+      return finishAsyncPage(rendered, request, url, locals, rctx, reqId, cookieStore, ctx, timing)
+    return wrapLayouts(ssrChild(rendered as Html), request, url, locals, rctx, reqId, cookieStore, ctx, timing)
   }
 
   return (request, remoteIp, url = new URL(request.url), requestId?: string) => {
     const reqId = requestId ?? getRequestId(request)
     const timing = createTiming(isDev, request)
+    if (skipRequestScope && !(hasHeadHandler && request.method === 'HEAD')) {
+      const locals: PrunelleLocals = {}
+      const rctx = createRenderContext(undefined, undefined, undefined, error => notifyError(error, request, 'route', reqId), true)
+      try {
+        return runWithRenderContext(rctx, () => renderPage(undefined, request, url, locals, rctx, reqId, undefined, undefined, timing))
+      }
+      catch (error) {
+        return fail(error, request, url, reqId, undefined, undefined, remoteIp)
+      }
+    }
     const { ctx, cookieStore } = makeRequestContext(request, {}, { trustProxy, httpsSite: options.httpsSite, remoteIp, url, consent, requestId: reqId })
-    if (request.method === 'HEAD' && typeof mod.HEAD === 'function') {
+    if (hasHeadHandler && request.method === 'HEAD') {
       return actions.run(ctx, async () => {
         try {
           return finish(await mod.HEAD!(ctx), request, cookieStore, reqId, formatServerTiming(timing))
         }
         catch (error) {
-          return fail(error, request, url, cookieStore, ctx)
+          return fail(error, request, url, reqId, cookieStore, ctx)
         }
       })
     }
-    const rctx = createRenderContext(undefined, undefined, ctx.consent, error => notifyError(error, request, 'route', reqId))
+    const rctx = createRenderContext(undefined, undefined, consent !== undefined ? ctx.consent : undefined, error => notifyError(error, request, 'route', reqId), true)
     try {
       if (!hasLoad)
-        return actions.run(ctx, () => runWithRenderContext(rctx, () => renderPage(undefined, request, url, ctx.locals, rctx, cookieStore, ctx, timing)))
+        return actions.run(ctx, () => runWithRenderContext(rctx, () => renderPage(undefined, request, url, ctx.locals, rctx, reqId, cookieStore, ctx, timing)))
 
       return actions.run(ctx, async () => {
         let loaded: unknown
@@ -362,7 +420,7 @@ export function createFastStaticPageHandler(options: FastStaticPageOptions): Fas
         catch (error) {
           if (isNotFound(error))
             return finish(await maybeCompressResponse(await buildNotFoundResponse(url, request, ctx, entry.file), request, compressCache), request, cookieStore, reqId, formatServerTiming(timing))
-          return fail(error, request, url, cookieStore, ctx)
+          return fail(error, request, url, reqId, cookieStore, ctx)
         }
         endTimer(timing, 'load', loadStart)
         if (isNotFound(loaded))
@@ -375,15 +433,15 @@ export function createFastStaticPageHandler(options: FastStaticPageOptions): Fas
           return finish(await maybeCompressResponse(out, request, compressCache), request, cookieStore, reqId, formatServerTiming(timing))
         }
         try {
-          return await runWithRenderContext(rctx, () => renderPage(loaded, request, url, ctx.locals, rctx, cookieStore, ctx, timing))
+          return await runWithRenderContext(rctx, () => renderPage(loaded, request, url, ctx.locals, rctx, reqId, cookieStore, ctx, timing))
         }
         catch (error) {
-          return fail(error, request, url, cookieStore, ctx)
+          return fail(error, request, url, reqId, cookieStore, ctx)
         }
       })
     }
     catch (error) {
-      return fail(error, request, url, cookieStore, ctx)
+      return fail(error, request, url, reqId, cookieStore, ctx)
     }
   }
 }
