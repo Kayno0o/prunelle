@@ -142,16 +142,21 @@ describe('<Icon> in a hydrated island', () => {
         import wide from '~icons/demo/wide'
         export function Swap() {
           const on = signal(false)
-          return <button type="button" onClick={() => { on.value = true }}><Icon icon={on.value ? wide : arrow} width="3em" aria-label={on.value ? 'Wide' : undefined} /></button>
+          return <button type="button" onClick={() => { on.value = true }}><Icon icon={on.value ? wide : arrow} width="3em" class={on.value ? 'is-wide' : 'is-arrow'} aria-label={on.value ? 'Wide' : undefined} /></button>
         }
       `,
       'src/routes/index.tsx': `import { Swap } from '../Swap'\nexport default function Home() { return <main><Swap /></main> }`,
     }, (host, hydrate) => {
       hydrate()
-      host.querySelector('button')!.click()
       const svg = host.querySelector('svg')!
+      expect(svg.innerHTML).toContain('M5 12h14')
+      expect(svg.getAttribute('class')).toBe('is-arrow')
 
-      expect([svg.getAttribute('viewBox'), svg.getAttribute('width'), svg.getAttribute('role'), svg.getAttribute('aria-hidden')]).toEqual(['0 0 32 16', '3em', 'img', null])
+      host.querySelector('button')!.click()
+
+      expect([svg.getAttribute('viewBox'), svg.getAttribute('width'), svg.getAttribute('class'), svg.getAttribute('role'), svg.getAttribute('aria-hidden')]).toEqual(['0 0 32 16', '3em', 'is-wide', 'img', null])
+      expect(svg.innerHTML).toContain('width="32"')
+      expect(svg.innerHTML).not.toContain('M5 12h14')
     })
   })
 
@@ -297,14 +302,39 @@ describe('svgIcon', () => {
     expect(svgHazard(raw)).toBeUndefined()
   })
 
-  it('flags an <iframe srcdoc> that holds script once its entities are decoded, and no on…= text inside a quoted value (#307)', () => {
+  it('flags <foreignObject>, <style>, and <iframe srcdoc> with script, and no on…= text inside a quoted value (#307, #386)', () => {
     const svg = (inner: string): string => `<svg viewBox="0 0 8 8">${inner}</svg>`
 
-    expect(svgHazard(svg('<foreignObject><iframe srcdoc="&lt;script&gt;alert(1)&lt;/script&gt;"></iframe></foreignObject>'))).toBe('a <script> element')
-    expect(svgHazard(svg('<foreignObject><iframe srcdoc="&#60;img src=x onerror=alert(1)&#62;"></iframe></foreignObject>'))).toBe('an on* event attribute')
-    expect(svgHazard(svg('<foreignObject><iframe srcdoc="&lt;b&gt;hi&lt;/b&gt;"></iframe></foreignObject>'))).toBeUndefined()
+    expect(svgHazard(svg('<foreignObject><div>hi</div></foreignObject>'))).toBe('a <foreignObject> element')
+    expect(svgHazard(svg('<style>.a { fill: red }</style><path class="a" d="M0 0h8"/>'))).toBe('a <style> element')
+    expect(svgHazard(svg('<iframe srcdoc="&lt;script&gt;alert(1)&lt;/script&gt;"></iframe>'))).toBe('a <script> element')
+    expect(svgHazard(svg('<iframe srcdoc="&#60;img src=x onerror=alert(1)&#62;"></iframe>'))).toBe('an on* event attribute')
+    expect(svgHazard(svg('<iframe srcdoc="&lt;b&gt;hi&lt;/b&gt;"></iframe>'))).toBeUndefined()
     expect(svgHazard(svg('<path aria-label="hover onmouseover= to see" d="M0 0h8"/>'))).toBeUndefined()
     expect(svgHazard(svg('<path data-x=\'a onclick="b"\' d="M0 0h8"/>'))).toBeUndefined()
+  })
+
+  it('scopes internal id, url(#...), href="#...", and xlink:href="#..." references deterministically (#386)', () => {
+    const src = '<svg viewBox="0 0 24 24"><defs><clipPath id="clip0"><rect width="24" height="24"/></clipPath><linearGradient id="g1"><stop offset="0"/></linearGradient></defs><g clip-path="url(#clip0)"><path id="p" fill="url(#g1)" d="M0 0h24"/><use href="#p"/><use xlink:href=\'#p\'/><use href="#external"/></g></svg>'
+    const a = svgIcon(src, 'local/a')
+    const b = svgIcon(src, 'local/b')
+    expect(typeof a).toBe('object')
+    expect(typeof b).toBe('object')
+    const bodyA = (a as { body: string }).body
+    const bodyB = (b as { body: string }).body
+
+    expect(bodyA).not.toContain('id="clip0"')
+    expect(bodyA).not.toContain('url(#clip0)')
+    expect(bodyA).toContain('href="#external"')
+    const prefixA = /id="(i-[a-z0-9]+-)clip0"/.exec(bodyA)?.[1]
+    const prefixB = /id="(i-[a-z0-9]+-)clip0"/.exec(bodyB)?.[1]
+    expect(prefixA).toBeDefined()
+    expect(prefixB).toBeDefined()
+    expect(prefixA).not.toBe(prefixB)
+    expect(bodyA).toContain(`clip-path="url(#${prefixA}clip0)"`)
+    expect(bodyA).toContain(`fill="url(#${prefixA}g1)"`)
+    expect(bodyA).toContain(`href="#${prefixA}p"`)
+    expect(bodyA).toContain(`xlink:href='#${prefixA}p'`)
   })
 
   it('catches HTML5 delimiter, quoted >, entity, control-char, vbscript and data:text/html bypasses in svgHazard (#285)', () => {
@@ -402,7 +432,7 @@ describe('a folder of .svg files as a set', () => {
       .toEqual(['src/icons/logo.svg:1:1: error: @prunellejs/icons: this file has no viewBox, nor a width and height, to size it: add viewBox="0 0 <width> <height>" to its <svg>.'])
   })
 
-  it('warns in prunelle check about a script, an event attribute or a javascript: URL in a file, and about a clean one not at all (#276)', async () => {
+  it('rejects <script>, <foreignObject>, <style>, on* handlers, and javascript: URLs in prunelle check and build (#276, #386)', async () => {
     const svg = (inner: string): string => `<svg viewBox="0 0 8 8">${inner}</svg>`
     const root = linkedApp({
       ...page('~icons/local/clean'),
@@ -410,16 +440,44 @@ describe('a folder of .svg files as a set', () => {
       'src/icons/script.svg': svg('<script>alert(1)</script>'),
       'src/icons/event.svg': svg('<path onload="alert(1)" d="M0 0h8"/>'),
       'src/icons/link.svg': svg('<a href="javascript:alert(1)"><path d="M0 0h8"/></a>'),
+      'src/icons/foreign.svg': svg('<foreignObject><div>hi</div></foreignObject>'),
+      'src/icons/styled.svg': svg('<style>.a{fill:red}</style><path class="a" d="M0 0h8"/>'),
       'src/icons/commented.svg': svg('<!-- <script>alert(1)</script> --><path d="M0 0h8"/>'),
       'prunelle.config.ts': `import { icons } from '@prunellejs/icons/plugin'\nexport default { plugins: [icons()] }\n`,
     })
-    const warning = (file: string, what: string): string => `src/icons/${file}.svg:1:1: warning: [icons/svg-script] this file holds ${what}, which runs once the icon is inlined in a page: remove it from the file, or take the icon from a source you trust.`
 
-    expect((await checkProject(root, { skipTypecheck: true })).warnings.filter(w => w.includes('[icons/svg-script]')).sort()).toEqual([
-      warning('event', 'an on* event attribute'),
-      warning('link', 'a javascript: URL'),
-      warning('script', 'a <script> element'),
+    const errors = (await checkProject(root, { skipTypecheck: true })).errors.filter(e => e.includes('@prunellejs/icons')).sort()
+    expect(errors).toEqual([
+      'src/icons/event.svg:1:1: error: @prunellejs/icons: this file holds an on* event attribute, which is not allowed in inlined icons: remove it from the file.',
+      'src/icons/foreign.svg:1:1: error: @prunellejs/icons: this file holds a <foreignObject> element, which is not allowed in inlined icons: remove it from the file.',
+      'src/icons/link.svg:1:1: error: @prunellejs/icons: this file holds a javascript: URL, which is not allowed in inlined icons: remove it from the file.',
+      'src/icons/script.svg:1:1: error: @prunellejs/icons: this file holds a <script> element, which is not allowed in inlined icons: remove it from the file.',
+      'src/icons/styled.svg:1:1: error: @prunellejs/icons: this file holds a <style> element, which breaks Prunelle\'s strict CSP: inline its fill/stroke attributes on the shapes instead.',
     ])
+
+    // Importing a rejected hazardous SVG also fails prunelle build
+    const badBuildRoot = linkedApp({
+      ...page('~icons/local/styled'),
+      'src/icons/styled.svg': svg('<style>.a{fill:red}</style><path class="a" d="M0 0h8"/>'),
+    })
+    await expect(build({ root: badBuildRoot, plugins: [icons()], static: true })).rejects.toThrow('breaks Prunelle\'s strict CSP')
+  })
+
+  it('scopes colliding ids across two local SVGs rendered on the same page (#386)', async () => {
+    const clipSvg = '<svg viewBox="0 0 16 16"><defs><clipPath id="clip0"><rect width="16" height="16"/></clipPath></defs><g clip-path="url(#clip0)"><path d="M0 0h16"/></g></svg>'
+    const root = linkedApp({
+      ...page('~icons/local/first', '~icons/local/second'),
+      'src/icons/first.svg': clipSvg,
+      'src/icons/second.svg': clipSvg,
+    })
+    await build({ root, plugins: [icons()], static: true })
+    const out = html(root)
+    const ids = [...out.matchAll(/id="([^"]+)"/g)].map(m => m[1]!)
+    const urls = [...out.matchAll(/url\(#([^)]+)\)/g)].map(m => m[1]!)
+    expect(ids).toHaveLength(2)
+    expect(new Set(ids).size).toBe(2)
+    expect(ids).not.toContain('clip0')
+    expect(urls).toEqual(ids)
   })
 
   it('fails prunelle check on a dirs folder that does not exist or a prefix that is no set name', async () => {
@@ -595,7 +653,7 @@ describe('the type of an ~icons import', () => {
 })
 
 describe('@prunellejs/icons/search in an island', () => {
-  it('warns at build that the island ships the word table, naming the file', async () => {
+  it('fails the client build when an island imports @prunellejs/icons/search (#386)', async () => {
     const root = linkedApp({
       'src/Picker.tsx': `
         import { signal } from 'prunelle'
@@ -607,15 +665,7 @@ describe('@prunellejs/icons/search in an island', () => {
       `,
       'src/routes/index.tsx': `import { Picker } from '../Picker'\nexport default function Home() { return <main><Picker /></main> }`,
     })
-    const warn = spyOn(console, 'warn').mockImplementation(() => {})
 
-    try {
-      await build({ root, plugins: [icons()], static: true })
-
-      expect(warn.mock.calls.map(call => String(call[0])).filter(line => line.startsWith('@prunellejs/icons'))).toEqual(['@prunellejs/icons: src/Picker.tsx imports @prunellejs/icons/search into an island, which ships its 1.7 MB word table to the browser. Search on the server instead, in a route or an action.'])
-    }
-    finally {
-      warn.mockRestore()
-    }
+    await expect(build({ root, plugins: [icons()], static: true })).rejects.toThrow('src/Picker.tsx imports @prunellejs/icons/search into an island')
   })
 })

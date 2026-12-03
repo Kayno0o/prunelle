@@ -23,3 +23,8 @@ declare module '*.avif' {
   const asset: ImageAsset
   export default asset
 }
+declare module '*.gif' {
+  import type { ImageAsset } from '@prunellejs/images'
+  const asset: ImageAsset
+  export default asset
+}

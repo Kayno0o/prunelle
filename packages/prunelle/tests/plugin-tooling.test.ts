@@ -326,4 +326,32 @@ describe('#224 @prunellejs/tailwind reports a broken bun-plugin-tailwind', () =>
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  test('#386 fails prunelle check and warns once at build when the CSS entry file does not exist', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'prunelle-tw-missing-css-'))
+    const warnings: string[] = []
+    const origWarn = console.warn
+    try {
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <p>tw</p> }\n')
+      writeFileSync(join(dir, 'prunelle.config.ts'), `
+import { tailwind } from ${JSON.stringify(TAILWIND_MOD)}
+export default { plugins: [tailwind({ css: 'src/missing.css', bunPlugin: { name: 'noop-tw', setup() {} } })] }
+`)
+      console.warn = (...args: unknown[]) => { warnings.push(args.map(String).join(' ')) }
+
+      const plugin = tailwind({ css: 'src/missing.css', bunPlugin: { name: 'noop-tw', setup() {} } })
+      await build({ root: dir, plugins: [plugin] })
+      await build({ root: dir, plugins: [plugin] })
+      expect(warnings.filter(w => w.includes('src/missing.css'))).toHaveLength(1)
+
+      const check = await checkProject(dir, { skipTypecheck: true })
+      expect(check.ok).toBe(false)
+      expect(check.errors.some(e => e.includes('src/missing.css') && e.includes('does not exist'))).toBe(true)
+    }
+    finally {
+      console.warn = origWarn
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })

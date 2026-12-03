@@ -19,6 +19,7 @@ const respelled = new Map<string, [string, number][]>()
 const REMEMBERED = 1000
 const PERCENT = 100
 const BASE = 36
+const EMPTY_RELATED: [string, number][] = []
 
 function load(): PackedTable {
   // A synchronous lazy load keeps findIcons synchronous.
@@ -105,15 +106,22 @@ export function relatedWords(word: string): [string, number][] {
     return known
 
   const { lines } = load()
-  const line = Object.hasOwn(lines, word) ? lines[word]! : ''
-  const parts = line === '' ? [] : line.split(' ')
-  const related: [string, number][] = []
+  if (!Object.hasOwn(lines, word))
+    return EMPTY_RELATED
 
-  targets ??= load().targets.split(' ')
-  for (let i = 0; i + 1 < parts.length; i += 2)
-    related.push([targets[Number.parseInt(parts[i]!, BASE)]!, Number(parts[i + 1]) / PERCENT])
+  return remember(decoded, word, () => {
+    const line = lines[word]!
+    const parts = line === '' ? [] : line.split(' ')
+    const related: [string, number][] = []
 
-  decoded.set(word, related)
+    targets ??= load().targets.split(' ')
+    for (let i = 0; i + 1 < parts.length; i += 2)
+      related.push([targets[Number.parseInt(parts[i]!, BASE)]!, Number(parts[i + 1]) / PERCENT])
 
-  return related
+    return related
+  })
+}
+
+export function decodedCacheSize(): number {
+  return decoded.size
 }

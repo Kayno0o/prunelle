@@ -326,7 +326,7 @@ export function shareCard(input: ShareCardInput, overrides?: ShareCardDefaults):
       queueBuildTask(appCtx.outDir, (async () => {
         const png = await rasterizeSvgToPngBytesAsync(svg)
         if (png === undefined)
-          return
+          throw new Error(`@prunellejs/images: shareCard("${input.title}") failed to rasterize "og/${fileName}" to PNG (rsvg-convert and ImageMagick failed); refusing to leave a broken 404 URL in the build.`)
         mkdirSync(cacheDir, { recursive: true })
         writePngAtomic(cachedPng, png)
         mkdirSync(ogDir, { recursive: true })

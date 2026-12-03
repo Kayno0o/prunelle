@@ -7,12 +7,12 @@
 - `@prunellejs/icons`: `Icon`, `iconData`; types `IconComponentProps`, `IconData`, `IconifyIcon`, `IconSet`.
 - `@prunellejs/icons/plugin`: `icons(options?)`; type `IconsPluginOptions`. Registering it in `prunelle.config.ts` automatically loads ambient `~icons/*` types.
 - `@prunellejs/icons/ambient`: `/// <reference types="@prunellejs/icons/ambient" />` (only needed if `prunelle.config.ts` is outside your `tsconfig` include).
-- `@prunellejs/icons/search` (server-only — 1.7 MB word table; build warns if imported in an island): `findIcons(source, query, { limit?, offset? }?)`, `relatedWords(word)`; types `IconifyNames`, `IconPage`.
+- `@prunellejs/icons/search` (server-only — 1.7 MB word table; client build fails if imported in an island): `findIcons(source, query, { limit?, offset? }?)`, `relatedWords(word)`; types `IconifyNames`, `IconPage`.
 
 ## Plugin Setup (`icons(options?)`)
 
 - `sets`: optional `Record<string, IconSet>` of custom in-memory sets keyed by prefix.
-- `dirs`: optional `Record<string, string>` mapping prefixes to local `.svg` folders relative to app root (e.g. `{ brand: 'assets/brand' }`). `src/icons` is automatically mounted as `~icons/local/<name>` unless overridden; edited files reload in `prunelle dev`. A file is inlined as is: `prunelle check` warns `[icons/svg-script]` on a `<script>`, an `on*` attribute or a `javascript:` URL in one, and the root paint attributes are escaped.
+- `dirs`: optional `Record<string, string>` mapping prefixes to local `.svg` folders relative to app root (e.g. `{ brand: 'assets/brand' }`). `src/icons` is automatically mounted as `~icons/local/<name>` unless overridden; edited files reload in `prunelle dev`. Internal `id`, `url(#...)`, `href="#..."`, and `xlink:href="#..."` references are deterministically scoped per icon so inlined SVGs never collide on a page; `<script>`, `<foreignObject>`, `<style>`, `on*` event attributes, and `javascript:`/`vbscript:`/`data:text/html` URLs are rejected by `prunelle check` and `prunelle build`.
 - `credited`: optional `readonly string[]` of installed Iconify set prefixes whose licence terms the app has already satisfied (e.g. credited on the legal notice page), silencing `[icons/licence]`.
 - Install Iconify icon packs as dev dependencies (e.g. `bun add -d @iconify-json/tabler`), then import `~icons/tabler/home`.
 - CLI & checks: run `prunelle icons-find <words> [--set <prefix>] [--limit <n>]` instead of guessing names. `prunelle check` and `prunelle build` fail on missing/invalid icons and suggest closest matches; `prunelle check` warns `[icons/licence]` at the first import of any installed set outside the permissive allowlist (MIT, Apache-2.0, ISC, BSD, OFL, MPL, CC0, Unlicense).

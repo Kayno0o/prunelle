@@ -22,6 +22,21 @@ export interface ImgSpreadProps {
   fetchpriority?: 'high' | 'low' | 'auto' | undefined
 }
 
+export const MAX_FALLBACK_WIDTH = 1280
+
+/** Picks the largest width `<= MAX_FALLBACK_WIDTH`, or the smallest available width when all exceed it. */
+export function pickFallbackWidth(widths: readonly number[]): number | undefined {
+  let best: number | undefined
+  let smallest: number | undefined
+  for (const w of widths) {
+    if (smallest === undefined || w < smallest)
+      smallest = w
+    if (w <= MAX_FALLBACK_WIDTH && (best === undefined || w > best))
+      best = w
+  }
+  return best ?? smallest
+}
+
 /** Returns responsive <img> props for spreading: `<img {...image(hero, { sizes: '50vw' })} alt="..." />`. */
 export function image(asset: ImageAsset | string, options: ImageHelperOptions = {}): ImgSpreadProps {
   if (typeof asset === 'string') {

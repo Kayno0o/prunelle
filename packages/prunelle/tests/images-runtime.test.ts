@@ -107,6 +107,16 @@ describe('#357 runtime images: <Picture> and /_img', () => {
     expect(html).toContain('src="/_img?src=%2Ffiles%2Fhero.png&amp;w=640&amp;f=webp"')
   })
 
+  it('caps runtime <Picture> fallback width at <= 1280 when larger widths are configured (#386)', async () => {
+    const root = tempDir()
+    mkdirSync(join(root, 'src/routes'), { recursive: true })
+    writeFileSync(join(root, 'src/routes/index.tsx'), `import { Picture } from '${IMAGES_PKG}'\nexport default function Home() { return <Picture src="/files/hero.png" alt="Hero" sizes="100vw" /> }`)
+    const app = await testApp({ root, plugins: [createFiles(), images({ widths: [320, 1280, 2560], formats: ['avif', 'webp'] })] })
+    const html = await (await app.get('/')).text()
+    expect(html).toContain('src="/_img?src=%2Ffiles%2Fhero.png&amp;w=1280&amp;f=webp"')
+    expect(html).not.toContain('src="/_img?src=%2Ffiles%2Fhero.png&amp;w=2560&amp;f=webp"')
+  })
+
   it('refuses to render a remote image that is not on the allow list', async () => {
     const { app } = await appWith({ remote: ['https://cms.test/uploads/'] }, `import { Picture } from '${IMAGES_PKG}'\nexport default function Home() { return <Picture src="https://evil.test/a.png" alt="A" /> }`)
     expect((await app.get('/')).status).toBe(500)

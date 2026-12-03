@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { build, createBuildCache } from '../src/build/index'
 import { devServer } from '../src/dev/index'
 import { images } from '../../plugin-images/src/plugin'
+import { tailwind } from '../../plugin-tailwind/src/index'
 
 const tempDirs: string[] = []
 function makeTemp(prefix: string): string {
@@ -380,6 +381,95 @@ describe('prunelle dev incremental client/server split, build-driven watch set, 
     expect(cssPluginRuns).toBe(2)
     expect(cache.stats.clientBuilds).toBe(2)
     expect(cache.stats.clientSkips).toBe(1)
+  })
+
+  it('#386: tailwind() rebuilds client CSS in prunelle dev when a static .tsx route adds a new utility class', async () => {
+    const dir = makeTemp('prunelle-tw-dev-rebuild-')
+    linkPrunelle(dir)
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'src/app.css'), '@import "tailwindcss";\n')
+    const routeFile = join(dir, 'src/routes/index.tsx')
+    writeFileSync(routeFile, 'export default function Home() { return <main class="tw-v1">v1</main> }\n')
+
+    const twMod = join(repoRoot, 'packages/plugin-tailwind/src/index.ts')
+    writeFileSync(join(dir, 'prunelle.config.ts'), `
+      import { readFileSync } from 'node:fs'
+      import { tailwind } from ${JSON.stringify(twMod)}
+      const mockTailwindPlugin = {
+        name: 'mock-tailwind-scanner',
+        setup(b: import('bun').PluginBuilder) {
+          b.onLoad({ filter: /app\\.css$/ }, () => {
+            const src = readFileSync(${JSON.stringify(routeFile)}, 'utf8')
+            const rules = [...src.matchAll(/\\b(tw-[a-z0-9-]+)\\b/g)].map(m => \`.\${m[1]} { display: block; }\`).join('\\n')
+            return { contents: rules || 'body { margin: 0; }', loader: 'css' as const }
+          })
+        },
+      }
+      export default { plugins: [tailwind({ bunPlugin: mockTailwindPlugin })] }
+    `)
+
+    expect(tailwind().affectsClientCss).toBe(true)
+
+    const srv = await devServer({ root: dir, port: 0 })
+    try {
+      const readCss = async (): Promise<string> => {
+        const html = await (await fetch(srv.url)).text()
+        const href = /<link[^>]+href="([^"]+\.css)"/.exec(html)?.[1]
+        expect(href).toBeDefined()
+        return await (await fetch(`${srv.url}${href}`)).text()
+      }
+
+      const css1 = await readCss()
+      expect(css1).toContain('.tw-v1')
+      expect(css1).not.toContain('.tw-new-util')
+
+      await Bun.sleep(20)
+      writeFileSync(routeFile, 'export default function Home() { return <main class="tw-v1 tw-new-util">v2</main> }\n')
+      await srv.rebuild()
+
+      const css2 = await readCss()
+      expect(css2).toContain('.tw-v1')
+      expect(css2).toContain('.tw-new-util')
+    }
+    finally {
+      srv.stop()
+    }
+  })
+
+  it('#386: images() retains emittedAssets across dev cached rebuilds even when previous client/img is gone', async () => {
+    const dir = makeTemp('prunelle-img-dev-retain-')
+    linkPrunelle(dir)
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    mkdirSync(join(dir, 'src/assets'), { recursive: true })
+    const pngBytes = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+      'base64',
+    )
+    writeFileSync(join(dir, 'src/assets/hero.png'), pngBytes)
+    writeFileSync(join(dir, 'src/app.css'), 'body { color: rgb(1, 2, 3); }\n')
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `
+      import '../app.css'
+      import hero from '../assets/hero.png'
+      export default function Home() { return <main><img src={hero.src} width={hero.width} height={hero.height} alt="" /></main> }
+    `)
+
+    const cache = createBuildCache()
+    const imgPlugin = images({ widths: [320], formats: ['webp'] })
+    const m1 = await build({ root: dir, outDir: '.dev-r1', dev: true, minify: false, prerender: false, copyPublic: false, cache, plugins: [imgPlugin] })
+    const imgAssets1 = m1.assets.filter(a => a.startsWith('img/'))
+    expect(imgAssets1.length).toBeGreaterThan(0)
+
+    // Remove previous client/img so restoreCachedPluginAssets cannot copy from disk; images() itself must re-emit on CSS-only rebuild
+    rmSync(join(dir, '.dev-r1/client/img'), { recursive: true, force: true })
+    await Bun.sleep(20)
+    writeFileSync(join(dir, 'src/app.css'), 'body { color: rgb(4, 5, 6); }\n')
+
+    const m2 = await build({ root: dir, outDir: '.dev-r2', dev: true, minify: false, prerender: false, copyPublic: false, cache, plugins: [imgPlugin] })
+    expect(cache.stats.serverSkips).toBeGreaterThanOrEqual(1)
+    for (const rel of imgAssets1) {
+      expect(m2.assets).toContain(rel)
+      expect(existsSync(join(dir, '.dev-r2/client', rel))).toBe(true)
+    }
   })
 
   it('merges multiple USER_DATA_SERVICE providers via registerUserDataService and legacy provide() (#387)', async () => {

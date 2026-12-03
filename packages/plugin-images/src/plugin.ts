@@ -68,8 +68,8 @@ const DEFAULT_WIDTHS = [320, 640, 960, 1280, 1920]
 const DEFAULT_FORMATS: ('avif' | 'webp')[] = ['avif', 'webp']
 const PUBLIC_IMAGE = /\.(?:png|jpe?g|webp)$/i
 const PERSONAL_METADATA = new Set(['exif', 'xmp', 'iptc'])
-// Formats shipped as-is rather than rasterized to AVIF/WebP variants.
-const RAW_ONLY_IMAGE_EXTS = new Set(['.svg', '.ico'])
+// Formats shipped as-is rather than rasterized to AVIF/WebP variants (GIFs keep animations intact).
+const RAW_ONLY_IMAGE_EXTS = new Set(['.svg', '.ico', '.gif'])
 // Non-core Markdown image formats that fall back to the original <img> when their header cannot be parsed.
 const FALLBACK_MARKDOWN_EXTS = new Set(['.ico', '.bmp', '.tif', '.tiff'])
 
@@ -108,6 +108,43 @@ function checkImages(ctx: CheckPluginContext): void {
 
 const MISSING_MAGICK_MESSAGE = '@prunellejs/images: ImageMagick ("magick") was not found on PATH; AVIF/WebP optimization is disabled. Install ImageMagick to enable responsive image optimization.'
 
+function recordSourceAssets(
+  sourceAssets: Map<string, Set<string>>,
+  emittedAssets: Map<string, Uint8Array>,
+  srcPath: string,
+  nextRels: Set<string>,
+): void {
+  const prevRels = sourceAssets.get(srcPath)
+  sourceAssets.set(srcPath, nextRels)
+  if (prevRels === undefined)
+    return
+  for (const oldRel of prevRels) {
+    if (nextRels.has(oldRel))
+      continue
+    let shared = false
+    for (const rels of sourceAssets.values()) {
+      if (rels.has(oldRel)) {
+        shared = true
+        break
+      }
+    }
+    if (!shared)
+      emittedAssets.delete(oldRel)
+  }
+}
+
+function pruneImportedCache(cacheRoot: string, activeCacheFiles: ReadonlySet<string>): void {
+  if (activeCacheFiles.size === 0 || !existsSync(cacheRoot))
+    return
+  for (const entry of readdirSync(cacheRoot, { withFileTypes: true })) {
+    if (!entry.isFile())
+      continue
+    const { name } = entry
+    if (!name.startsWith('og-') && !name.startsWith('ogsrc-') && !name.startsWith('md-') && !activeCacheFiles.has(name))
+      rmSync(join(cacheRoot, name), { force: true })
+  }
+}
+
 interface PersistedImagesConfig extends KnownImages {
   cacheDirRel: string
   widths: number[]
@@ -127,6 +164,7 @@ export function images(options: ImagesPluginOptions = {}): PrunellePlugin {
   const pruneCache = options.pruneCache ?? true
 
   const emittedAssets = new Map<string, Uint8Array>()
+  const sourceAssets = new Map<string, Set<string>>()
   const activeCacheFiles = new Set<string>()
   let lastCacheRoot: string | undefined
   let warnedMissingMagick = false
@@ -153,23 +191,25 @@ export function images(options: ImagesPluginOptions = {}): PrunellePlugin {
       return [{
         name: 'prunelle-images',
         setup(b) {
-          b.onLoad({ filter: /\.(?:png|jpe?g|webp|avif)$/i }, async (args) => {
+          b.onLoad({ filter: /\.(?:png|jpe?g|webp|avif|gif)$/i }, async (args) => {
             if (args.path.includes('/node_modules/'))
               return undefined
 
+            const ext = extname(args.path).toLowerCase()
             const rawBytes = stripImageMetadata(new Uint8Array(readFileSync(args.path))).bytes
             const { hash, stem, rawFileName } = computeImageKey(args.path, rawBytes, pipelineCfg)
             const emitRaw = (width: number, height: number) => {
               const rel = `img/${rawFileName}`
               emittedAssets.set(rel, rawBytes)
+              recordSourceAssets(sourceAssets, emittedAssets, args.path, new Set([rel]))
               const asset: ImageAsset = { src: `${prefix}/${rel}`, width, height }
               return { contents: `export default ${JSON.stringify(asset)};\n`, loader: 'js' as const }
             }
 
-            if (!magickAvailable) {
-              const dims = readImageDimensions(rawBytes)
+            if (ext === '.gif' || !magickAvailable) {
+              const dims = readImageDimensions(rawBytes) ?? (magickAvailable ? await identifyImageAsync(args.path) : undefined)
               if (dims === undefined)
-                throw new Error(`@prunellejs/images: could not determine dimensions for "${args.path}" (ImageMagick is unavailable and binary header could not be parsed)`)
+                throw new Error(`@prunellejs/images: could not determine dimensions for "${args.path}"${magickAvailable ? '' : ' (ImageMagick is unavailable and binary header could not be parsed)'}`)
               return emitRaw(dims.width, dims.height)
             }
 
@@ -196,11 +236,14 @@ export function images(options: ImagesPluginOptions = {}): PrunellePlugin {
                 writeFileAtomic(metaPath, JSON.stringify(meta))
             }
 
+            const nextRels = new Set<string>()
             const asset = assembleImageAsset(meta, cacheRoot, '', prefix, (rel, fileName, cachedFile) => {
               activeCacheFiles.add(fileName)
+              nextRels.add(rel)
               if (!emittedAssets.has(rel))
                 emittedAssets.set(rel, new Uint8Array(readFileSync(cachedFile)))
             })
+            recordSourceAssets(sourceAssets, emittedAssets, args.path, nextRels)
             return { contents: `export default ${JSON.stringify(asset)};\n`, loader: 'js' }
           })
         },
@@ -236,13 +279,12 @@ export function images(options: ImagesPluginOptions = {}): PrunellePlugin {
       }))
       for (const [rel, bytes] of emittedAssets)
         ctx.emitAsset(rel, bytes)
-      if (pruneCache && !ctx.dev && lastCacheRoot !== undefined && activeCacheFiles.size > 0 && existsSync(lastCacheRoot)) {
-        for (const entry of readdirSync(lastCacheRoot)) {
-          if (!entry.startsWith('og-') && !entry.startsWith('md-') && !activeCacheFiles.has(entry))
-            rmSync(join(lastCacheRoot, entry), { force: true })
-        }
+      if (pruneCache && !ctx.dev && lastCacheRoot !== undefined)
+        pruneImportedCache(lastCacheRoot, activeCacheFiles)
+      if (!ctx.dev) {
+        emittedAssets.clear()
+        sourceAssets.clear()
       }
-      emittedAssets.clear()
       activeCacheFiles.clear()
     },
     async afterPrerender(ctx) {
@@ -408,9 +450,13 @@ export function optimizeImageFile(absPath: string, options: OptimizeImageFileOpt
     const encoded = await encodeVariants(absPath, jobs)
     for (const job of encoded)
       writeFileSync(join(imgOutDir, job.fileName), readFileSync(job.cachedFile))
+    if (encoded.length < jobs.length) {
+      const encodedFiles = new Set(encoded.map(job => job.fileName))
+      const missing = jobs.filter(job => !encodedFiles.has(job.fileName)).map(job => `${job.width}w.${job.format}`)
+      throw new Error(`@prunellejs/images: failed to encode ${missing.join(', ')} for "${absPath}"; refusing to leave broken 404 URLs in the build.`)
+    }
     const files = encoded.map(job => ({ rel: `img/${job.fileName}`, width: job.width, format: job.format }))
-    if (files.length === jobs.length)
-      writeFileAtomic(metaPath, JSON.stringify({ width: dims.width, height: dims.height, files }))
+    writeFileAtomic(metaPath, JSON.stringify({ width: dims.width, height: dims.height, files }))
   })())
   return assembleImageAsset(plannedMeta, cacheRoot, 'md-', '', (_rel, fileName) => {
     appCtx.registerPublicFile(`img/${fileName}`)

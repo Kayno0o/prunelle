@@ -4,6 +4,7 @@ import type { ImageAsset } from './helpers'
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { availableParallelism } from 'node:os'
 import { basename, extname, join } from 'node:path'
+import { pickFallbackWidth } from './helpers'
 
 export const ALLOWED_IMAGE_EXTS = new Set([
   '.png',
@@ -257,7 +258,8 @@ export function assembleImageAsset(
 ): ImageAsset {
   const webpEntries: string[] = []
   const avifEntries: string[] = []
-  let fallbackSrc = ''
+  const webpUrls: { width: number, url: string }[] = []
+  const avifUrls: { width: number, url: string }[] = []
 
   for (const f of meta.files) {
     const fileName = basename(f.rel)
@@ -266,14 +268,17 @@ export function assembleImageAsset(
     const url = `${urlPrefix}/${f.rel}`
     if (f.format === 'webp') {
       webpEntries.push(`${url} ${f.width}w`)
-      fallbackSrc = url
+      webpUrls.push({ width: f.width, url })
     }
     else if (f.format === 'avif') {
       avifEntries.push(`${url} ${f.width}w`)
-      if (fallbackSrc === '')
-        fallbackSrc = url
+      avifUrls.push({ width: f.width, url })
     }
   }
+
+  const candidates = webpUrls.length > 0 ? webpUrls : avifUrls
+  const fallbackWidth = pickFallbackWidth(candidates.map(c => c.width))
+  const fallbackSrc = candidates.find(c => c.width === fallbackWidth)?.url ?? ''
 
   return {
     src: fallbackSrc,

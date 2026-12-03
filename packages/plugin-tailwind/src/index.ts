@@ -3,8 +3,9 @@
 
 import type { BunPlugin } from 'bun'
 import type { PrunellePlugin } from 'prunelle/config'
+import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { definePlugin, UI_KUI_LAYER_SERVICE } from 'prunelle/config'
 
 // Declares @layer kui after Tailwind's base Preflight and before utilities so utilities override @prunellejs/ui without Preflight wiping component styles.
@@ -18,6 +19,12 @@ export interface TailwindPluginOptions {
 }
 
 const MISSING_PLUGIN_MESSAGE = '@prunellejs/tailwind: "bun-plugin-tailwind" could not be resolved; CSS will not be processed by Tailwind. Install it with `bun add -d bun-plugin-tailwind` or pass tailwind({ bunPlugin }).'
+const MISSING_MODULE_CODES = new Set(['MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUND'])
+const MISSING_TAILWIND_MSG_RE = /Cannot find (?:module|package) ['"]bun-plugin-tailwind['"]/
+
+function missingCssMessage(cssEntry: string): string {
+  return `@prunellejs/tailwind: CSS entry "${cssEntry}" does not exist; no Tailwind CSS will be generated. Create "${cssEntry}" with \`@import "tailwindcss";\` or pass tailwind({ css: '...' }).`
+}
 
 function loadDefaultTailwindPlugin(root: string): BunPlugin | undefined {
   for (const base of [join(root, 'package.json'), import.meta.url]) {
@@ -40,17 +47,31 @@ function loadDefaultTailwindPlugin(root: string): BunPlugin | undefined {
 
 // Absent from this base, as opposed to installed and broken (a missing dependency of its own names another module).
 function isMissingTailwindPlugin(err: unknown): boolean {
-  return err instanceof Error && err.message.startsWith('Cannot find module \'bun-plugin-tailwind\'')
+  if (typeof err !== 'object' || err === null)
+    return false
+  const e = err as { code?: unknown, specifier?: unknown, message?: unknown }
+  if (e.code !== undefined && (typeof e.code !== 'string' || !MISSING_MODULE_CODES.has(e.code)))
+    return false
+  if (typeof e.specifier === 'string')
+    return e.specifier === 'bun-plugin-tailwind'
+  return typeof e.message === 'string' && MISSING_TAILWIND_MSG_RE.test(e.message)
 }
 
 export function tailwind(options: TailwindPluginOptions = {}): PrunellePlugin {
+  const cssEntry = options.css ?? 'src/app.css'
   let warnedMissing = false
+  let warnedMissingCss = false
 
   return definePlugin({
     name: '@prunellejs/tailwind',
     after: ['@prunellejs/ui'],
-    css: [options.css ?? 'src/app.css'],
+    css: [cssEntry],
+    affectsClientCss: true,
     build(ctx) {
+      if (!existsSync(resolve(ctx.root, cssEntry)) && !warnedMissingCss) {
+        warnedMissingCss = true
+        console.warn(missingCssMessage(cssEntry))
+      }
       if (ctx.inject(UI_KUI_LAYER_SERVICE) === true)
         ctx.addHead(KUI_LAYER_ORDER_TAG)
     },
@@ -70,6 +91,8 @@ export function tailwind(options: TailwindPluginOptions = {}): PrunellePlugin {
     check(ctx) {
       if (options.bunPlugin === undefined && loadDefaultTailwindPlugin(ctx.root) === undefined)
         ctx.error(MISSING_PLUGIN_MESSAGE)
+      if (!existsSync(resolve(ctx.root, cssEntry)))
+        ctx.error(missingCssMessage(cssEntry))
     },
   })
 }

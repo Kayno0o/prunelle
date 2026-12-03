@@ -125,8 +125,6 @@ export function icons(options: IconsPluginOptions = {}): PrunellePlugin {
         const dirSet = await lookup.dirSet(prefix)
         for (const [name, problem] of dirSet?.problems ?? [])
           ctx.error(`${relative(ctx.root, join(lookup.dirs.get(prefix)!, `${name}.svg`))}:1:1: error: @prunellejs/icons: this file ${problem}.`)
-        for (const [name, hazard] of dirSet?.hazards ?? [])
-          ctx.warn(`${relative(ctx.root, join(lookup.dirs.get(prefix)!, `${name}.svg`))}:1:1: warning: [icons/svg-script] this file holds ${hazard}, which runs once the icon is inlined in a page: remove it from the file, or take the icon from a source you trust.`)
       }
       // Where each installed set is first imported, for the one warning its licence may need.
       const firstImport = new Map<string, string>()
@@ -165,8 +163,7 @@ export function icons(options: IconsPluginOptions = {}): PrunellePlugin {
         const lookup = lookupIn(root)
         if (target === 'client') {
           b.onResolve({ filter: SEARCH_ENTRY_RE }, (args) => {
-            console.warn(`@prunellejs/icons: ${relative(root, args.importer)} imports @prunellejs/icons/search into an island, which ships its 1.7 MB word table to the browser. Search on the server instead, in a route or an action.`)
-            return undefined
+            throw new Error(`@prunellejs/icons: ${relative(root, args.importer)} imports @prunellejs/icons/search into an island, which would ship its 1.7 MB word table to the browser. Search on the server instead, in a route or an action.`)
           })
         }
         // The first file importing each icon, for an error to name it.

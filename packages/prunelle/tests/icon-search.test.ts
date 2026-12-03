@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { stem } from '../../plugin-icons/src/name-words'
 import { icons } from '../../plugin-icons/src/plugin'
 import { findIcons, relatedWords } from '../../plugin-icons/src/search'
-import { replaceTable } from '../../plugin-icons/src/table'
+import { decodedCacheSize, replaceTable } from '../../plugin-icons/src/table'
 
 // Each test swaps in the small table it needs, so the shipped one can change without moving these cases.
 beforeEach(() => replaceTable({}))
@@ -236,6 +236,23 @@ describe('relatedWords', () => {
     replaceTable({ bin: 'trash 90 delete 40' })
 
     expect(relatedWords('bin')).toEqual([['trash', 0.9], ['delete', 0.4]])
+  })
+
+  it('bounds the decoded cache and does not cache unknown query words (#386)', () => {
+    const entries: Record<string, string> = {}
+    for (let i = 0; i < 1200; i++)
+      entries[`word${i}`] = 'home 80'
+    replaceTable(entries)
+
+    // Unknown user queries must never populate decoded
+    for (let i = 0; i < 1500; i++)
+      expect(relatedWords(`unknown-query-${i}`)).toEqual([])
+    expect(decodedCacheSize()).toBe(0)
+
+    // Known table words are capped at REMEMBERED (1000)
+    for (let i = 0; i < 1200; i++)
+      expect(relatedWords(`word${i}`)).toEqual([['home', 0.8]])
+    expect(decodedCacheSize()).toBeLessThanOrEqual(1000)
   })
 })
 

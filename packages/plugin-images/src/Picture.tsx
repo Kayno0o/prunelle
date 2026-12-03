@@ -2,7 +2,7 @@
 import type { ImageAsset } from './helpers'
 import type { RuntimeImageConfig } from './remote'
 import { getAppContext } from 'prunelle/internal/server'
-import { image } from './helpers'
+import { image, pickFallbackWidth } from './helpers'
 import { isAllowedRemote, runtimeImageUrl, runtimeSrcset, RUNTIME_IMAGE_CONFIG_SERVICE } from './remote'
 
 // The srcsets are the files this plugin wrote into the app's own build or serves itself, never another site's.
@@ -31,8 +31,9 @@ function runtimeConfig(src: string): RuntimeImageConfig {
 export function Picture({ src, alt, sizes, priority, class: cls, pictureClass, ...rest }: PictureProps) {
   if (typeof src === 'string') {
     const { widths, formats } = runtimeConfig(src)
-    // A browser too old for <source> gets the largest width in the last format, served from this site like the rest.
-    const fallback = runtimeImageUrl(src, widths[widths.length - 1]!, formats[formats.length - 1]!)
+    // A browser too old for <source> gets a bounded fallback width (<= 1280px) in the last format, served from this site like the rest.
+    const fallbackWidth = pickFallbackWidth(widths) ?? widths[widths.length - 1]!
+    const fallback = runtimeImageUrl(src, fallbackWidth, formats[formats.length - 1]!)
     return (
       <picture class={pictureClass}>
         {formats.map(format => <source type={`image/${format}`} srcset={runtimeSrcset(src, widths, format)} sizes={sizes} />)}
@@ -40,7 +41,7 @@ export function Picture({ src, alt, sizes, priority, class: cls, pictureClass, .
       </picture>
     )
   }
-  const imgProps = image(src, { sizes, priority })
+  const { srcset: _srcset, ...imgProps } = image(src, { priority })
   return (
     <picture class={pictureClass}>
       {src.avifSrcset && <source type="image/avif" srcset={src.avifSrcset} sizes={sizes} />}
