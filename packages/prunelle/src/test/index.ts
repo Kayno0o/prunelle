@@ -4,7 +4,7 @@ import type { BuildManifest, BuildOptions } from '../build/index'
 import type { PrunelleApp, ServerAction, ServerRuntimeConfig } from '../server/index'
 import { existsSync, readdirSync, rmSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { build } from '../build/index'
+import { build, createBuildCache } from '../build/index'
 import { relPosix } from '../build/files'
 import { processSuffix, removeDeadProcessDirs } from '../build/output'
 import { ensureCacheGitignore } from '../build/precompress'
@@ -130,6 +130,8 @@ async function buildForTest(root: string, options: TestAppOptions): Promise<Test
     return reused
   }
   const outDir = options.outDir ?? ownOutDir(root)
+  // The build cache records every file the bundles read, which a reused build is checked against.
+  const cache = options.cache ?? createBuildCache()
   const manifest = await build({
     root: options.root,
     routesDir: options.routesDir,
@@ -139,7 +141,7 @@ async function buildForTest(root: string, options: TestAppOptions): Promise<Test
     assetPrefix: options.assetPrefix,
     site: options.site,
     plugins: options.plugins,
-    cache: options.cache,
+    cache,
     analyze: options.analyze,
     analyzeJson: options.analyzeJson,
     onAnalyze: options.onAnalyze,
@@ -151,7 +153,7 @@ async function buildForTest(root: string, options: TestAppOptions): Promise<Test
     nodeEnv: options.nodeEnv,
   })
   if (reusable)
-    rememberBuild(root, inputs, { outDir, manifest })
+    rememberBuild(root, inputs, { outDir, manifest }, cache)
   return { outDir, manifest }
 }
 

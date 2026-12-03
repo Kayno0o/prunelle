@@ -1,8 +1,10 @@
 // testApp() builds an app once per test run: `bun test` runs every file in one process, so a later call with the same build options, environment and files reuses the build the first one made.
 
-import type { BuildManifest } from '../build/index'
+import type { BuildCache, BuildManifest } from '../build/index'
+import type { FileStamp } from '../build/graph'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { isAbsolute, join, relative, sep } from 'node:path'
+import { stampsMatch } from '../build/graph'
 
 /** The build options that change what a build writes; a call passing `plugins` or an analysis callback always builds. */
 export interface ReusableBuildOptions {
@@ -30,17 +32,30 @@ export interface TestBuild {
   manifest: BuildManifest
 }
 
-const lastBuilds = new Map<string, { key: string, build: TestBuild }>()
+const lastBuilds = new Map<string, { key: string, build: TestBuild, outside: ReadonlyMap<string, FileStamp> }>()
 
 /** This process's last build of `root` when nothing it depends on has changed since. */
 export function reusableBuild(root: string, options: ReusableBuildOptions): TestBuild | undefined {
   const last = lastBuilds.get(root)
-  return last !== undefined && last.key === buildKey(root, options) ? last.build : undefined
+  return last !== undefined && last.key === buildKey(root, options) && stampsMatch(last.outside) ? last.build : undefined
 }
 
-/** Remembers a build of `root`, keyed on the files as the build left them: it writes route types into `src/`. */
-export function rememberBuild(root: string, options: ReusableBuildOptions, build: TestBuild): void {
-  lastBuilds.set(root, { key: buildKey(root, options), build })
+/** Remembers a build of `root`, keyed on the files as the build left them (it writes route types into `src/`) and on the files it read outside the root, which `cache` recorded. */
+export function rememberBuild(root: string, options: ReusableBuildOptions, build: TestBuild, cache: BuildCache): void {
+  const outside = new Map<string, FileStamp>()
+  for (const stamps of [cache.lastClient?.inputStamps, cache.lastServer?.inputStamps]) {
+    for (const [file, stamp] of stamps ?? []) {
+      if (!fingerprinted(root, file))
+        outside.set(file, stamp)
+    }
+  }
+  lastBuilds.set(root, { key: buildKey(root, options), build, outside })
+}
+
+/** Whether `fingerprint()` already reads `file`: under the root and out of the folders it skips. */
+function fingerprinted(root: string, file: string): boolean {
+  const rel = relative(root, file)
+  return !rel.startsWith('..') && !isAbsolute(rel) && !rel.split(sep).slice(0, -1).some(dir => SKIPPED_DIRS.has(dir))
 }
 
 function buildKey(root: string, options: ReusableBuildOptions): string {
