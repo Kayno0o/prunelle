@@ -184,7 +184,7 @@ prunelle build --static
 
 Outputs a ready-to-host directory in `dist/` containing:
 
-- Every route and `paths()` page (expanded across locales if `@prunellejs/i18n` is enabled). Dynamic pages without `paths()` fail the build because a static host cannot render them; dynamic API routes are skipped.
+- Every route and `paths()` page (expanded across locales if `@prunellejs/i18n` is enabled). Dynamic pages without `paths()` fail the build because a static host cannot render them; dynamic API routes are skipped. A static `GET` API route is written with the extension of its content type (`/api/ping` answering JSON becomes `api/ping.json`, and `prunelle start` serves it at `/api/ping` too), and one whose `GET` answers 204, 405 or another non-200 below 500 is skipped with a warning naming it, while a page answering non-200 fails the build.
 - `404.html` (from `src/routes/_404.tsx`), plus `<folder>/404.html` for each static non-group subfolder `_404.tsx`.
 - Consolidated, content-hashed CSS/JS/font assets under `dist/_pru/` with `.br` and `.gz` sidecars.
 - All `public/` files, RSS feeds, `sitemap.xml`, and generated OG `shareCard()` PNGs.

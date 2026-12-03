@@ -3,7 +3,7 @@
 import type { AppRuntimeContext } from '../plugins/context'
 import type { BuildPluginContext, FinalizeBuildContext, PrunellePlugin } from '../plugins/index'
 import type { RouteManifestEntry, StatusPageManifestEntry } from './manifest'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { relPosix } from './files'
 import { isInside } from './is-inside'
@@ -171,10 +171,19 @@ export function createPluginHost(options: PluginHostOptions) {
   const precompressed = new Set<string>()
   const styles = createStyleMutators(styleUrls, globalStyles, routes, statusPages)
 
+  // A file rewritten after it was precompressed loses its sidecars, so the next precompressOutput() writes them from the final content.
+  function dropSidecars(abs: string): void {
+    if (precompressed.delete(abs)) {
+      rmSync(`${abs}.br`, { force: true })
+      rmSync(`${abs}.gz`, { force: true })
+    }
+  }
+
   function emitAsset(plugin: string, relPath: string, content: string | Uint8Array): string {
     const clean = confinedRel(plugin, 'emitAsset', clientDir, relPath)
     const dst = join(clientDir, clean)
     mkdirSync(dirname(dst), { recursive: true })
+    dropSidecars(dst)
     writeFileSync(dst, content)
     if (!assetSet.has(clean)) {
       assetSet.add(clean)
@@ -187,6 +196,7 @@ export function createPluginHost(options: PluginHostOptions) {
     const clean = options.publicFiles.register(confinedRel(plugin, 'emitPublic', outPublicDir, relPath))
     const dst = join(outPublicDir, clean)
     mkdirSync(dirname(dst), { recursive: true })
+    dropSidecars(dst)
     writeFileSync(dst, content)
     return `/${clean}`
   }

@@ -1,7 +1,8 @@
 import { afterAll, describe, expect, it, spyOn } from 'bun:test'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { brotliDecompressSync, gunzipSync } from 'node:zlib'
 import { createAuth, memoryAuthStore } from '../../plugin-auth/src/index'
 import { createJobs } from '../../plugin-jobs/src/index'
 import { content, defineCollection } from '../../plugin-content/src/index'
@@ -666,5 +667,88 @@ describe('PrunellePlugin.requires: what a plugin needs to run in production (#36
       'the feed at /fr/rss.xml has no `site`, so its links are relative and feed readers cannot open them: set `site` in `prunelle.config.ts` (or on the feed).',
     ])
     expect(await plugin.requires!({ ...ctx, site: 'https://example.test' })).toEqual([])
+  })
+})
+
+describe('precompressed sidecars after a plugin rewrites a file (#404)', () => {
+  const big = (tag: string) => JSON.stringify({ v: tag, pad: 'x'.repeat(2000) })
+
+  it('match the final file when afterPrerender rewrites a public file and an asset, twice', async () => {
+    const dir = makeTemp('prunelle-404-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    mkdirSync(join(dir, 'public'), { recursive: true })
+    writeFileSync(join(dir, 'public/data.json'), big('PUBLIC_ORIGINAL'))
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export const prerender = true\nexport default function Home() { return <h1>Home</h1> }\n')
+    const plugin = definePlugin({
+      name: 'rewriter',
+      build(ctx) {
+        ctx.emitAsset('data.js', `export const v = ${JSON.stringify(big('ASSET_ORIGINAL'))}`)
+      },
+      afterPrerender(ctx) {
+        ctx.emitPublic('data.json', big('REWRITTEN_ONCE'))
+        ctx.emitPublic('data.json', big('REWRITTEN_AFTER'))
+        ctx.emitAsset('data.js', `export const v = ${JSON.stringify(big('ASSET_AFTER'))}`)
+      },
+    })
+    await build({ root: dir, plugins: [plugin] })
+    const pub = join(dir, 'dist/public/data.json')
+    expect(readFileSync(pub, 'utf8')).toContain('REWRITTEN_AFTER')
+    expect(brotliDecompressSync(readFileSync(`${pub}.br`)).toString()).toContain('REWRITTEN_AFTER')
+    expect(gunzipSync(readFileSync(`${pub}.gz`)).toString()).toContain('REWRITTEN_AFTER')
+    const asset = join(dir, 'dist/client/data.js')
+    expect(readFileSync(asset, 'utf8')).toContain('ASSET_AFTER')
+    expect(brotliDecompressSync(readFileSync(`${asset}.br`)).toString()).toContain('ASSET_AFTER')
+    expect(gunzipSync(readFileSync(`${asset}.gz`)).toString()).toContain('ASSET_AFTER')
+  })
+})
+
+describe('--static export of API routes (#403, #417)', () => {
+  function appWith(routes: Record<string, string>): string {
+    const dir = makeTemp('prunelle-403-')
+    mkdirSync(join(dir, 'src/routes/api'), { recursive: true })
+    for (const [file, text] of Object.entries(routes))
+      writeFileSync(join(dir, 'src/routes', file), text)
+    return dir
+  }
+
+  it('writes an extension-less json, xml and text route with the extension of its content type, as the server build does', async () => {
+    const dir = appWith({
+      'api/ping.ts': 'export function GET() { return Response.json({ ok: true }) }\n',
+      'api/map.ts': 'export function GET() { return new Response(\'<a/>\', { headers: { \'content-type\': \'application/xml\' } }) }\n',
+      'api/hello.ts': 'export function GET() { return new Response(\'hi\', { headers: { \'content-type\': \'text/plain\' } }) }\n',
+      'api/feed.xml.ts': 'export function GET() { return new Response(\'<f/>\', { headers: { \'content-type\': \'application/xml\' } }) }\n',
+    })
+    await build({ root: dir, static: true })
+    expect(readFileSync(join(dir, 'dist/api/ping.json'), 'utf8')).toBe('{"ok":true}')
+    expect(readFileSync(join(dir, 'dist/api/map.xml'), 'utf8')).toBe('<a/>')
+    expect(readFileSync(join(dir, 'dist/api/hello.txt'), 'utf8')).toBe('hi')
+    expect(readFileSync(join(dir, 'dist/api/feed.xml'), 'utf8')).toBe('<f/>')
+    expect(existsSync(join(dir, 'dist/api/ping/index.html'))).toBe(false)
+    const app = await createServer({ root: dir, outDir: 'dist' })
+    const res = await app.handle(new Request('http://localhost/api/ping'))
+    expect(res.headers.get('content-type')).toContain('application/json')
+    expect(await res.text()).toBe('{"ok":true}')
+    await app.dispose?.()
+  })
+
+  it('skips a GET API route answering 405 or 204 with a warning naming it, while a page answering 404 still fails', async () => {
+    const dir = appWith({
+      'api/sub.ts': 'export function POST() { return Response.json({}) }\n',
+      'api/none.ts': 'export function GET() { return new Response(null, { status: 204 }) }\n',
+      'api/ok.ts': 'export function GET() { return Response.json({ ok: 1 }) }\n',
+    })
+    const warn = spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await build({ root: dir, static: true })
+      const text = warn.mock.calls.map(c => String(c[0])).join('\n')
+      expect(text).toContain('/api/sub')
+      expect(text).toContain('/api/none')
+      expect(existsSync(join(dir, 'dist/api/ok.json'))).toBe(true)
+    }
+    finally {
+      warn.mockRestore()
+    }
+    const page = appWith({ 'index.tsx': 'export const prerender = true\nexport default function H() { return new Response(\'x\', { status: 404 }) as never }\n' })
+    await expect(build({ root: page, static: true })).rejects.toThrow('answered HTTP')
   })
 })

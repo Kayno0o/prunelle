@@ -71,7 +71,7 @@ function resolvePrerenderPath(prerenderDir: string, pathname: string, isStatic: 
   const lastSeg = trimmed.slice(trimmed.lastIndexOf('/') + 1)
   const ext = extname(lastSeg).toLowerCase()
   const isHtml = (contentType ?? '').toLowerCase().includes('text/html')
-  const inferredExt = !isStatic && !isHtml && ext === '' ? extForContentType(contentType) : ''
+  const inferredExt = !isHtml && ext === '' ? extForContentType(contentType) : ''
   const preserveFile = ext !== '' && (ext === '.html' || ext === '.htm' || !isHtml)
   const rel = pathname === '/'
     ? 'index.html'
@@ -226,6 +226,11 @@ export async function prerender(options: PrerenderOptions) {
         const res = await app.handle(request)
         const isExplicit404 = u === '/404' && res.status === 404
         if (res.status !== 200 && !isExplicit404) {
+          // An API route (a module with no default export) answering 204 or 405 to GET has nothing to export; only a page answering non-200 fails the export.
+          if (isStatic && res.status < 500 && typeof (entry?.modules?.[task.route.file] as { default?: unknown } | undefined)?.default !== 'function') {
+            console.warn(`prunelle build --static: skipping API route "${u}" (${routeSource(options, task.route)}) because its GET answered HTTP ${res.status}, so a static host answers 404 for it: give it a GET that answers 200, or ignore this if it is meant for other methods.`)
+            continue
+          }
           if (isStatic || res.status >= 500) {
             failed = true
             throw pageFailure(`prunelle build: prerender route "${u}" answered HTTP ${res.status}`, pageErrors.get(request.url))
