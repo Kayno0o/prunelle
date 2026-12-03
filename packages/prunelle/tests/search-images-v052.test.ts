@@ -854,6 +854,22 @@ describe('#170 @prunellejs/images handles SVG, ICO, BMP, and TIFF in Markdown wi
   })
 })
 
+describe('#409 a Markdown image whose file name has a space, an accent or a percent sign is found', () => {
+  it('resolves the percent-encoded src the renderer hands over', () => {
+    const dir = makeTemp('prunelle-409-md-')
+    const mdFile = join(dir, 'post.md')
+    for (const name of ['plain.png', 'my image.png', 'café.png', '100%.png', 'a%20b.png'])
+      writeFileSync(join(dir, name), VALID_1X1_PNG)
+    const resolver = createMarkdownImageResolver({ root: dir, outPublicDir: join(dir, 'dist/public'), cacheDir: join(dir, '.cache') })
+    const md = ['![a](./plain.png)', '![b](<./my image.png>)', '![c](./café.png)', '![d](<./100%.png>)', '![e](<./a%20b.png>)'].join('\n\n')
+    const { html } = renderMarkdown(md, { file: mdFile, resolveImage: resolver })
+    expect([...html.matchAll(/<img src="([^"]*)"/g)].map(m => m[1]!.startsWith('/img/'))).toEqual([true, true, true, true, true])
+    expect(html).not.toContain('%20')
+    expect(resolver('./nope image.png', mdFile)).toBeUndefined()
+    expect(resolver('./%2e%2e/outside.png', mdFile)).toBeUndefined()
+  })
+})
+
 describe('#171 rotated PNG, AVIF, and WebP dimensions and stripped orientation', () => {
   const crcTable = new Uint32Array(256)
   for (let n = 0; n < 256; n++) {

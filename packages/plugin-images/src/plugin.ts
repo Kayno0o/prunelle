@@ -469,6 +469,15 @@ export interface MarkdownImageResolverOptions extends OptimizeImageFileOptions {
   root?: string | undefined
 }
 
+function percentDecoded(src: string): string {
+  try {
+    return decodeURIComponent(src)
+  }
+  catch {
+    return src
+  }
+}
+
 /** Creates a `@prunellejs/content` `resolveImage` function backed by `optimizeImageFile()`. Automatically wired by `images()`. */
 export function createMarkdownImageResolver(options: MarkdownImageResolverOptions = {}) {
   const sizes = options.sizes ?? '(min-width: 48rem) 42rem, 100vw'
@@ -487,12 +496,11 @@ export function createMarkdownImageResolver(options: MarkdownImageResolverOption
         : dirname(absFile)
     }
 
-    const abs = resolve(dirname(absFile), src)
-    if (!isInside(boundary, abs))
-      return undefined
-    if (!ALLOWED_IMAGE_EXTS.has(extname(abs).toLowerCase()))
-      return undefined
-    if (!existsSync(abs))
+    // The renderer percent-encodes a src (`my%20image.png`), so the decoded name is tried first and the literal one next, for a file really named with a `%`.
+    const abs = [percentDecoded(src), src]
+      .map(candidate => resolve(dirname(absFile), candidate))
+      .find(candidate => isInside(boundary, candidate) && ALLOWED_IMAGE_EXTS.has(extname(candidate).toLowerCase()) && existsSync(candidate))
+    if (abs === undefined)
       return undefined
 
     let realBoundary: string
