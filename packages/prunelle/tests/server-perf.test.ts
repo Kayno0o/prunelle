@@ -424,7 +424,6 @@ describe('prerendered pages stay on the native route table with i18n and auth (#
       `)
     }
     writeFileSync(join(dir, 'src/routes/target.tsx'), 'export default function Target() { return <p>target</p> }\n')
-    writeFileSync(join(dir, 'src/routes/hook.tsx'), 'export default function Hook() { return <p>hook page</p> }\n')
     mkdirSync(join(dir, 'src/routes/members'))
     writeFileSync(join(dir, 'src/routes/members/index.tsx'), 'export const prerender = true\nexport default function Members() { return <p>members</p> }\n')
     writeFileSync(join(dir, 'src/routes/members/_middleware.ts'), `

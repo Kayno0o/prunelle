@@ -42,7 +42,7 @@ afterAll(() => {
 })
 
 describe('#66 — 1. RouteCache: SWR middleware, host keys, singleflight, failure backoff, post-middleware cookies', () => {
-  it('runs route middlewares during background SWR revalidation so ctx.locals is preserved', async () => {
+  it('runs plugin and route middlewares when a stale gated route refreshes, so ctx.locals is preserved', async () => {
     const dir = makeApp('prunelle-66-swr-mw-', {
       'src/counter.ts': 'export let n = 0\nexport function bump() { return ++n }\n',
       'src/routes/_middleware.ts': [
@@ -84,11 +84,7 @@ describe('#66 — 1. RouteCache: SWR middleware, host keys, singleflight, failur
       expect(first).toContain('data-tags="from-plugin-mw:from-dir-mw"')
 
       await Bun.sleep(70)
-      // Stale hit triggers background SWR revalidation
-      const stale = await (await app.handle(new Request('http://tenant.test/'))).text()
-      expect(stale).toContain('Render #1')
-
-      await Bun.sleep(50)
+      // A route under _middleware.ts refreshes on the stale request that passed it, not in a background render (#394)
       const refreshed = await (await app.handle(new Request('http://tenant.test/'))).text()
       expect(refreshed).toContain('Render #2')
       expect(refreshed).toContain('data-tags="from-plugin-mw:from-dir-mw"')
