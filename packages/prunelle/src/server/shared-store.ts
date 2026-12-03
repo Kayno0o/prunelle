@@ -125,8 +125,14 @@ function messageChannel(sql: SQL, kind: Kind, prepare: () => Promise<void>): Pic
   const inBackground = backgroundTask('read the messages of the other processes')
 
   function deliver(channel: string, payload: string): void {
-    for (const onMessage of [...listeners.get(channel) ?? []])
-      onMessage(payload)
+    for (const onMessage of [...listeners.get(channel) ?? []]) {
+      try {
+        onMessage(payload)
+      }
+      catch (error) {
+        console.error(`prunelle: a listener of the shared store channel "${channel}" threw; the other listeners still got the message.`, error)
+      }
+    }
   }
 
   async function readNew(): Promise<void> {

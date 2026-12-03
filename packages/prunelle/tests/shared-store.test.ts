@@ -141,6 +141,28 @@ for (const [name, spec] of backends) {
       await until(() => kept.length === 1)
       expect(dropped).toEqual([])
     })
+
+    it('#395 hands every listener every message of a burst, whatever another one throws', async () => {
+      const logged = spyOn(console, 'error').mockImplementation(() => undefined)
+      try {
+        const [a, b] = await twoProcesses(spec())
+        const received: string[] = []
+        a.subscribe('live', () => {
+          throw new Error('broken listener')
+        })
+        a.subscribe('live', payload => received.push(payload))
+        await Bun.sleep(50)
+        await b.publish('live', 'one')
+        await b.publish('live', 'two')
+        await b.publish('live', 'three')
+        await until(() => received.length === 3)
+        expect(received).toEqual(['one', 'two', 'three'])
+        expect(logged.mock.calls.some(call => String(call[0]).startsWith('prunelle: '))).toBe(true)
+      }
+      finally {
+        logged.mockRestore()
+      }
+    })
   })
 }
 
