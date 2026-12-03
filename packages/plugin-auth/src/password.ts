@@ -3,7 +3,7 @@
 import type { RequestContext } from 'prunelle/server'
 import type { AuthFormMessages } from './form-messages'
 import type { AuthLimits, AuthRouteRegistrar } from './http'
-import type { LinkKind } from './links'
+import type { LinkKind, MailInBackground } from './links'
 import type { SessionManager } from './session'
 import type { AuthStore, AuthUser, PublicUser } from './store'
 import type { TotpManager } from './totp'
@@ -20,12 +20,13 @@ export interface PasswordServiceDeps<TUser extends AuthUser = AuthUser> {
   sessions: SessionManager<TUser>
   minPasswordLength: number
   maxPasswordLength: number
-  sendPasswordResetEmail: (email: string, origin: string, redirectTo?: string) => Promise<string | undefined>
+  sendPasswordResetEmail: (email: string, origin: string, redirectTo?: string, background?: MailInBackground) => Promise<string | undefined>
   consumeLink: (kind: LinkKind, rawToken: string) => Promise<{ email: string, user: TUser | undefined } | undefined>
 }
 
 export interface PasswordService<TUser extends AuthUser = AuthUser> {
-  requestPasswordReset(email: string, origin: string, redirectTo?: string): Promise<string | undefined>
+  /** With `background`, the mail goes out after this resolves, so a known and an unknown address take the same time. */
+  requestPasswordReset(email: string, origin: string, redirectTo?: string, background?: MailInBackground): Promise<string | undefined>
   resetPassword(token: string, newPassword: string): Promise<PublicUser<TUser>>
   changePassword(userId: string, currentPassword: string, newPassword: string): Promise<void>
   applyReset(token: string, newPassword: string): Promise<TUser | undefined>
@@ -70,11 +71,11 @@ export function createPasswordService<TUser extends AuthUser = AuthUser>(deps: P
   }
 
   return {
-    async requestPasswordReset(rawEmail, origin, redirectTo) {
+    async requestPasswordReset(rawEmail, origin, redirectTo, background) {
       const email = normalizeEmail(rawEmail)
       if (!isValidEmail(email))
         throw new Error('prunelle: invalid email address')
-      return sendPasswordResetEmail(email, origin, redirectTo)
+      return sendPasswordResetEmail(email, origin, redirectTo, background)
     },
 
     async resetPassword(token, newPassword) {
@@ -157,7 +158,8 @@ export function registerPasswordRoutes<TUser extends AuthUser = AuthUser>(deps: 
 
     const redirectTarget = safeRedirect(body.redirect ?? body.next, defaultRedirect)
     try {
-      await password.requestPasswordReset(email, linkOrigin, redirectTarget)
+      // The mail goes out after the answer, so an address with an account takes no longer than one without; a failure is logged.
+      await password.requestPasswordReset(email, linkOrigin, redirectTarget, { onFailure: () => {} })
     }
     catch (err) {
       console.error('[prunelle/auth] could not send a password reset mail:', err)

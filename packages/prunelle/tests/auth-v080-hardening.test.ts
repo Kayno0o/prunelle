@@ -585,3 +585,93 @@ describe('@prunellejs/auth (#380)', () => {
     expect(performance.now() - start).toBeLessThan(2000)
   })
 })
+
+describe('emailed links (#391, #426)', () => {
+  const PASSWORD = 'initial-password-123'
+  const jsonHeaders = { 'accept': 'application/json', 'content-type': 'application/json', 'origin': 'http://localhost' }
+
+  async function linkApp(name: string, sendMail: (mail: AuthMailPayload) => void | Promise<void>) {
+    const auth = createAuth({ secret: SECRET, requireEmailVerification: false, rateLimit: false, sendMail })
+    const app = await testApp({ root: makeMinimalApp(name), plugins: [auth] })
+    return { auth, app, close: async () => { await app.dispose(); auth.dispose() } }
+  }
+  const post = (app: Awaited<ReturnType<typeof linkApp>>['app'], path: string, body: unknown) => app.fetch(path, { method: 'POST', headers: jsonHeaders, body: JSON.stringify(body) })
+  const tokenOf = (mail: AuthMailPayload): string => new URL(mail.url).searchParams.get('token')!
+
+  test('forgot-password answers a known and an unknown address in the same time, and still sends the mail (#391)', async () => {
+    const mails: AuthMailPayload[] = []
+    const { auth, app, close } = await linkApp('forgot-timing', async (mail) => {
+      await Bun.sleep(300)
+      mails.push(mail)
+    })
+    try {
+      await auth.createUser({ email: 'known@example.com', password: PASSWORD, emailVerified: true })
+      const timed = async (email: string) => {
+        const started = performance.now()
+        const res = await post(app, '/auth/forgot-password', { email })
+        expect(res.status).toBe(200)
+        return performance.now() - started
+      }
+      expect(await timed('known@example.com')).toBeLessThan(150)
+      expect(await timed('unknown@example.com')).toBeLessThan(150)
+      expect(mails).toHaveLength(0)
+      for (let i = 0; i < 50 && mails.length === 0; i++)
+        await Bun.sleep(20)
+      expect(mails.map(mail => mail.kind)).toEqual(['reset-password'])
+    }
+    finally {
+      await close()
+    }
+  })
+
+  test('a magic link asked before a password reset or change no longer signs in (#426)', async () => {
+    const mails: AuthMailPayload[] = []
+    const { auth, app, close } = await linkApp('magic-voided', (mail) => { mails.push(mail) })
+    try {
+      const alice = await auth.createUser({ email: 'alice@example.com', password: PASSWORD, emailVerified: true })
+      const magic = async () => {
+        await post(app, '/auth/magic-link', { email: 'alice@example.com' })
+        return tokenOf(mails.at(-1)!)
+      }
+      const viaReset = await magic()
+      const viaChange = await magic()
+      await post(app, '/auth/forgot-password', { email: 'alice@example.com' })
+      const reset = await post(app, '/auth/reset-password', { token: tokenOf(mails.at(-1)!), password: 'brand-new-password-456' })
+      expect(reset.status).toBe(200)
+      const refused = await post(app, '/auth/magic-link/verify', { token: viaReset })
+      expect(refused.status).toBe(400)
+      expect(extractCookie(refused, 'pru_session')).toBeUndefined()
+      expect(await auth.listSessions(alice.id)).toHaveLength(1)
+
+      const signed = extractCookie(await app.post('/auth/signin', { email: 'alice@example.com', password: 'brand-new-password-456' }), 'pru_session')!
+      expect((await app.fetch('/auth/change-password', { method: 'POST', headers: { ...jsonHeaders, cookie: signed }, body: JSON.stringify({ currentPassword: 'brand-new-password-456', newPassword: 'another-password-789' }) })).status).toBe(200)
+      expect((await post(app, '/auth/magic-link/verify', { token: viaChange })).status).toBe(400)
+      expect((await post(app, '/auth/magic-link/verify', { token: await magic() })).status).toBe(200)
+    }
+    finally {
+      await close()
+    }
+  })
+
+  test('a magic link dies when the account it was asked for gets its first password, or is created after it (#426)', async () => {
+    const mails: AuthMailPayload[] = []
+    const { auth, app, close } = await linkApp('magic-no-password', (mail) => { mails.push(mail) })
+    try {
+      await post(app, '/auth/magic-link', { email: 'bob@example.com' })
+      const first = tokenOf(mails.at(-1)!)
+      await auth.createUser({ email: 'bob@example.com', password: PASSWORD, emailVerified: true })
+      expect((await post(app, '/auth/magic-link/verify', { token: first })).status).toBe(400)
+
+      await post(app, '/auth/magic-link', { email: 'carol@example.com' })
+      expect((await post(app, '/auth/magic-link/verify', { token: tokenOf(mails.at(-1)!) })).status).toBe(200)
+      await post(app, '/auth/magic-link', { email: 'carol@example.com' })
+      const older = tokenOf(mails.at(-1)!)
+      await post(app, '/auth/forgot-password', { email: 'carol@example.com' })
+      expect((await post(app, '/auth/reset-password', { token: tokenOf(mails.at(-1)!), password: 'carol-first-password-1' })).status).toBe(200)
+      expect((await post(app, '/auth/magic-link/verify', { token: older })).status).toBe(400)
+    }
+    finally {
+      await close()
+    }
+  })
+})

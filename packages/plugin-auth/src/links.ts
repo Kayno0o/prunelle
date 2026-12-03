@@ -21,10 +21,11 @@ const LINK_MAILS: Record<LinkKind, { subject: string, text: string, html: string
   'reset-password': { subject: 'Reset your password', text: 'Reset your password using this one-time link', html: 'Click to reset your password', label: 'Reset password' },
 }
 
-// A tag of the user's current password, carried by verify-email and reset-password links so a password change invalidates earlier links.
-function passwordTag(kind: 'verify-email' | 'reset-password', user: { id: string, passwordHash?: string | undefined }): string {
-  const prefix = kind === 'verify-email' ? 'verify' : 'reset'
-  return sha256Hex(`${prefix}:${user.id}:${user.passwordHash ?? ''}`).slice(0, 32)
+const TAG_PREFIXES: Record<LinkKind, string> = { 'magic-link': 'magic', 'verify-email': 'verify', 'reset-password': 'reset' }
+
+// A tag of the user's current password, carried by every emailed link so a password reset, change or first set invalidates earlier links. A magic link asked for an address with no account carries the tag of no user, so it dies once the account exists.
+function passwordTag(kind: LinkKind, user: { id: string, passwordHash?: string | undefined } | undefined): string {
+  return sha256Hex(`${TAG_PREFIXES[kind]}:${user?.id ?? ''}:${user?.passwordHash ?? ''}`).slice(0, 32)
 }
 
 export function buildMailDeliverer(
@@ -69,10 +70,8 @@ export function createLinkService<TUser extends AuthUser = AuthUser>(deps: LinkS
     background?: MailInBackground,
   ): Promise<string> {
     const normalized = normalizeEmail(email)
-    const boundUser = (kind === 'verify-email' || kind === 'reset-password') && userId !== undefined
-      ? await sessions.observeAsync(store.getUserById(userId))
-      : undefined
-    const rawToken = boundUser && (kind === 'verify-email' || kind === 'reset-password')
+    const boundUser = userId !== undefined ? await sessions.observeAsync(store.getUserById(userId)) : undefined
+    const rawToken = boundUser || kind === 'magic-link'
       ? `${randomToken(32)}.${passwordTag(kind, boundUser)}`
       : randomToken(32)
     const tokenHash = sha256Hex(rawToken)
@@ -147,12 +146,12 @@ export function createLinkService<TUser extends AuthUser = AuthUser>(deps: LinkS
     return issueLink('magic-link', existing?.id, normalized, origin, redirectTo)
   }
 
-  async function sendPasswordResetEmail(email: string, origin: string, redirectTo?: string): Promise<string | undefined> {
+  async function sendPasswordResetEmail(email: string, origin: string, redirectTo?: string, background?: MailInBackground): Promise<string | undefined> {
     const normalized = normalizeEmail(email)
     const existing = await sessions.observeAsync(store.getUserByEmail(normalized))
     if (!existing)
       return undefined
-    return issueLink('reset-password', existing.id, existing.email, origin, redirectTo)
+    return issueLink('reset-password', existing.id, existing.email, origin, redirectTo, background)
   }
 
   async function consumeLink(kind: LinkKind, rawToken: string): Promise<{ email: string, user: TUser | undefined } | undefined> {
@@ -162,11 +161,9 @@ export function createLinkService<TUser extends AuthUser = AuthUser>(deps: LinkS
     const user = consumed.userId
       ? await sessions.observeAsync(store.getUserById(consumed.userId))
       : await sessions.observeAsync(store.getUserByEmail(consumed.email))
-    if (kind === 'verify-email' || kind === 'reset-password') {
-      const dot = rawToken.lastIndexOf('.')
-      if (!user || dot <= 0 || !safeEqual(rawToken.slice(dot + 1), passwordTag(kind, user)))
-        return undefined
-    }
+    const dot = rawToken.lastIndexOf('.')
+    if ((kind !== 'magic-link' && !user) || dot <= 0 || !safeEqual(rawToken.slice(dot + 1), passwordTag(kind, user)))
+      return undefined
     return { email: consumed.email, user }
   }
 
