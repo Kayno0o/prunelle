@@ -1,5 +1,5 @@
 // Static scanner detecting which `@prunellejs/ui` component parts a set of source files renders.
-// Checks imports and re-exports from `@prunellejs/ui` plus literal `data-ui="..."` / `data-layout="..."` attributes.
+// Checks imports, dynamic imports, requires and re-exports from `@prunellejs/ui` plus literal `data-ui="..."` / `data-layout="..."` attributes.
 
 import type { UiComponentPart } from './split'
 import { existsSync, readFileSync } from 'node:fs'
@@ -19,6 +19,7 @@ const IMPORT_EXPORT_RE = new RegExp(
 const NAMED_LIST_RE = /\{([\s\S]*?)\}/
 const NAMESPACE_RE = /^\s*\*(?:\s+as\s+[A-Za-z_$][\w$]*)?\s*$|,\s*\*\s+as\s+[A-Za-z_$][\w$]*/
 const COMMENT_RE = /\/\/[^\n]*|\/\*[\s\S]*?\*\//g
+const MODULE_CALL_RE = /\b(?:import|require)\s*\(\s*['"]([^'"]+)['"]\s*\)/g
 const DATA_UI_ATTR_RE = /\bdata-ui\s*=\s*(?:["']([^"']+)["']|\{([^}]*)\})/g
 const DATA_LAYOUT_ATTR_RE = /\bdata-layout\s*=/
 const STATIC_QUOTED_RE = /^\s*["']([^"']+)["']\s*$/
@@ -36,6 +37,13 @@ const PRUNELLE_EXPORT_TO_PARTS: Readonly<Record<string, readonly UiComponentPart
   ConsentBanner: ['consent', 'button'],
   ConsentPreferences: ['consent', 'button'],
   CookieTable: ['datatable'],
+}
+
+function addPrunelleParts(out: Set<UiComponentPart>): void {
+  for (const parts of Object.values(PRUNELLE_EXPORT_TO_PARTS)) {
+    for (const p of parts)
+      out.add(p)
+  }
 }
 
 function isUiImportSource(specifier: string): boolean {
@@ -81,9 +89,12 @@ function scanSingleFile(file: string): FileUiScan {
     const fromPrunelle = source === 'prunelle'
     if (!fromPrunelle && !isUiImportSource(source))
       continue
-    if (!fromPrunelle && NAMESPACE_RE.test(clause)) {
-      all = true
-      break
+    if (NAMESPACE_RE.test(clause)) {
+      if (!fromPrunelle) {
+        all = true
+        break
+      }
+      addPrunelleParts(parts)
     }
     const named = NAMED_LIST_RE.exec(clause)
     if (named !== null) {
@@ -99,6 +110,14 @@ function scanSingleFile(file: string): FileUiScan {
         }
       }
     }
+  }
+
+  // A dynamic import or a require hands over the whole module, so every part of it counts.
+  for (const match of code.matchAll(MODULE_CALL_RE)) {
+    if (isUiImportSource(match[1]!))
+      all = true
+    else if (match[1] === 'prunelle')
+      addPrunelleParts(parts)
   }
 
   if (!all) {

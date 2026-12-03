@@ -68,7 +68,7 @@ describe('#32 @prunellejs/ui tokenized grammars, single focus ring & per-compone
       const scan = createUiPartScanner()
       expect([...scan([file('banner.tsx', `import { ConsentBanner, signal } from 'prunelle'\n`)])].sort()).toEqual(['button', 'consent'])
       expect([...scan([file('prefs.tsx', `import { ConsentPreferences as Prefs } from 'prunelle'\n`)])].sort()).toEqual(['button', 'consent'])
-      expect([...scan([file('ns.tsx', `import * as prunelle from 'prunelle'\n`)])]).toEqual([])
+      expect([...scan([file('ns.tsx', `import * as p from 'prunelle'\nexport default () => <p.ConsentBanner />\n`)])].sort()).toEqual(['button', 'consent', 'datatable'])
       expect([...scan([file('other.tsx', `import { ConsentBanner } from 'somewhere-else'\n`)])]).toEqual([])
 
       for (const grammar of GRAMMAR_NAMES) {
@@ -98,7 +98,7 @@ describe('#32 @prunellejs/ui tokenized grammars, single focus ring & per-compone
       expect([...scan([file('type-named.ts', `export type { ButtonProps } from '@prunellejs/ui'\n`)])]).toEqual([])
       expect([...scan([file('type-star.ts', `export type * from '@prunellejs/ui'\n`)])]).toEqual([])
       expect([...scan([file('consent.ts', `export { ConsentBanner } from 'prunelle'\n`)])].sort()).toEqual(['button', 'consent'])
-      expect([...scan([file('prunelle-star.ts', `export * from 'prunelle'\n`)])]).toEqual([])
+      expect([...scan([file('prunelle-star.ts', `export * from 'prunelle'\n`)])].sort()).toEqual(['button', 'consent', 'datatable'])
       expect([...scan([file('mixed.tsx', `export function Home() { const n = 2 * 3; return <div>{n}</div> }\nexport { Button } from '@prunellejs/ui'\n`)])]).toEqual(['button'])
       expect([...scan([file('after-export.tsx', `export const x = { a: 1 }\nimport { Card } from '@prunellejs/ui'\n`)])]).toEqual(['card'])
 
@@ -135,6 +135,25 @@ describe('#32 @prunellejs/ui tokenized grammars, single focus ring & per-compone
       expect([...scan([file('braces-block.tsx', `import {\n  Toaster /* { toast } */,\n  Card\n} from '@prunellejs/ui'\n`)])].sort()).toEqual(['card', 'toast'])
       expect([...scan([file('adjacent-block.tsx', `import {\n  Toaster/*alias*/as T,\n  type/*kind*/ButtonProps,\n  Badge\n} from '@prunellejs/ui'\n`)])].sort()).toEqual(['badge', 'toast'])
       expect([...scan([file('around.tsx', `import /* ui */ { Toaster } /* from ui */ from '@prunellejs/ui'\n`)])]).toEqual(['toast'])
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('counts a dynamic import and a require of @prunellejs/ui or prunelle as a use (#424)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'prunelle-ui-dynamic-'))
+    try {
+      const file = (name: string, code: string) => {
+        writeFileSync(join(dir, name), code)
+        return join(dir, name)
+      }
+      const scan = createUiPartScanner()
+      const all = [...UI_COMPONENT_PARTS].sort()
+      expect([...scan([file('dyn.tsx', `const { Card } = await import('@prunellejs/ui')\n`)])].sort()).toEqual(all)
+      expect([...scan([file('req.ts', `const ui = require("@prunellejs/ui")\n`)])].sort()).toEqual(all)
+      expect([...scan([file('dyn-prunelle.tsx', `const m = await import('prunelle')\n`)])].sort()).toEqual(['button', 'consent', 'datatable'])
+      expect([...scan([file('dyn-other.tsx', `const m = await import('somewhere-else')\n`)])]).toEqual([])
     }
     finally {
       rmSync(dir, { recursive: true, force: true })
