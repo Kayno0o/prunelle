@@ -71,7 +71,7 @@ describe('#3664 <Catch> on the server', () => {
   test('#415 an async child whose resolved value cannot render renders the fallback', async () => {
     const caught: unknown[] = []
     const rctx = createRenderContext(undefined, undefined, undefined, error => caught.push(error))
-    const out = await runWithRenderContext(rctx, async () => await ssrCatch({ fallback: 'FALLBACK', children: Promise.resolve({ not: 'renderable' }) }))
+    const out = await runWithRenderContext(rctx, async () => await ssrCatch({ fallback: 'FALLBACK', children: Promise.resolve({ not: 'renderable' }) as never }))
     expect(out.__html).toBe('FALLBACK')
     expect(caught).toHaveLength(1)
   })
