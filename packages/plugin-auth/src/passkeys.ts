@@ -9,6 +9,7 @@ import { fromBase64Url, randomToken, sha256Bytes, sha256Hex, signJson, toBase64U
 import { linkOrigin } from './http'
 import { createScopedCookie } from './session-cookie'
 import { normalizeEmail, toPasskeySummary } from './store'
+import { AuthStoreConflict } from './store-errors'
 import { COSE_ALG_EDDSA, COSE_ALG_ES256, COSE_ALG_RS256, coseKeyToJwk, decodeCborExact, importPasskeyKey, parseAuthenticatorData, verifyWebAuthnSignature } from './webauthn-crypto'
 
 export const CHALLENGE_TTL_MS = 5 * 60 * 1000
@@ -212,7 +213,13 @@ async function performRegistrationVerify<TUser extends AuthUser>(
     ...(parsed.aaguid !== undefined ? { aaguid: parsed.aaguid } : {}),
     createdAt: Date.now(),
   }
-  await sessions.observeAsync(ps.createPasskey(record))
+  try {
+    await sessions.observeAsync(ps.createPasskey(record))
+  }
+  catch (err) {
+    // The same credential registered twice at once passes the check above; the store refuses the second.
+    throw err instanceof AuthStoreConflict ? passkeyError(409, 'Passkey is already registered') : err
+  }
   return toPasskeySummary(record)
 }
 

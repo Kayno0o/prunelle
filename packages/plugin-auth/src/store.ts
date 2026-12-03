@@ -2,6 +2,7 @@
 
 import type { AuthStoreExt, UserExportExt } from './store-ext'
 import { createMemoryStoreExt } from './store-ext'
+import { duplicate, missingParent } from './store-errors'
 
 export type {
   AuthStoreExt,
@@ -206,6 +207,8 @@ function deleteMemoryUser<TUser extends AuthUser>(
 function memoryActivity<TUser extends AuthUser>(state: MemoryState<TUser>): Required<Pick<AuthStore<TUser>, 'createSession' | 'updateSessionExpiry' | 'listInactiveUsers' | 'markInactivityWarned'>> {
   return {
     createSession(session) {
+      if (!state.users.has(session.userId))
+        throw missingParent()
       state.sessions.set(session.id, session)
       state.activity.set(session.userId, { activeAt: session.createdAt })
     },
@@ -282,7 +285,7 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
     tokens: new Map(),
     activity: new Map(),
   }
-  const ext = createMemoryStoreExt()
+  const ext = createMemoryStoreExt(userId => state.users.has(userId))
 
   return markAtomicStore(markSyncStore(keptInMemory(true, {
     ...ext.methods,
@@ -297,9 +300,9 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
     createUser(user) {
       const norm: TUser = { ...user, email: normalizeEmail(user.email) }
       if (state.users.has(norm.id))
-        throw new Error(`prunelle: user id "${norm.id}" already exists`)
+        throw duplicate('users.id')
       if (state.usersByEmail.has(norm.email))
-        throw new Error('prunelle: Email is already registered')
+        throw duplicate('users.email')
       state.users.set(norm.id, norm)
       state.usersByEmail.set(norm.email, norm.id)
       return norm
@@ -312,7 +315,7 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
       if (nextEmail !== cur.email) {
         const owner = state.usersByEmail.get(nextEmail)
         if (owner !== undefined && owner !== userId)
-          throw new Error('prunelle: Email is already registered')
+          throw duplicate('users.email')
         state.usersByEmail.delete(cur.email)
         state.usersByEmail.set(nextEmail, userId)
       }
@@ -327,7 +330,7 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
       const cur = state.users.get(userId)
       if (!cur || cur.emailVerified || cur.updatedAt !== updatedAt)
         return false
-      state.users.set(userId, { ...cur, ...patch, email: cur.email, updatedAt: Date.now() })
+      state.users.set(userId, { ...cur, ...patch, email: cur.email, updatedAt: patch.updatedAt ?? Date.now() })
       return true
     },
     deleteUserIfUnverified(userId, updatedAt) {
@@ -377,6 +380,8 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
       return state.oauth.get(`${provider}:${providerAccountId}`)
     },
     linkOAuthAccount(account) {
+      if (!state.users.has(account.userId))
+        throw missingParent()
       state.oauth.set(`${account.provider}:${account.providerAccountId}`, account)
     },
     deleteUserOAuthAccounts(userId) {
@@ -386,6 +391,8 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
       }
     },
     createToken(token) {
+      if (token.userId !== undefined && !state.users.has(token.userId))
+        throw missingParent()
       state.tokens.set(token.tokenHash, { ...token, email: normalizeEmail(token.email) })
     },
     consumeToken(tokenHash, kind) {

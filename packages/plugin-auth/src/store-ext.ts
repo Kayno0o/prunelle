@@ -1,6 +1,8 @@
 // Extended AuthStore types (TOTP 2FA, Passkeys/WebAuthn, Organizations) and in-memory implementation.
 // All extension methods are optional on `AuthStore` so existing custom stores remain 100% compatible.
 
+import { duplicate, missingParent } from './store-errors'
+
 export interface TotpRecord {
   userId: string
   /** AES-256-GCM encrypted base32 secret (`v1.<iv>.<ciphertext>`). */
@@ -190,7 +192,7 @@ interface MemoryExtState {
 
 const memberKey = (orgId: string, userId: string): string => `${orgId}:${userId}`
 
-function buildMemoryTotpPasskeyMethods(state: MemoryExtState) {
+function buildMemoryTotpPasskeyMethods(state: MemoryExtState, userExists: (userId: string) => boolean) {
   const clonePasskey = (rec: PasskeyRecord): PasskeyRecord => ({
     ...rec,
     ...(rec.transports ? { transports: [...rec.transports] } : {}),
@@ -201,6 +203,8 @@ function buildMemoryTotpPasskeyMethods(state: MemoryExtState) {
       return rec ? { ...rec } : undefined
     },
     setTotp(record: TotpRecord): void {
+      if (!userExists(record.userId))
+        throw missingParent()
       state.totp.set(record.userId, { ...record })
     },
     advanceTotpStep(userId: string, step: number, updatedAt: number): boolean {
@@ -223,6 +227,8 @@ function buildMemoryTotpPasskeyMethods(state: MemoryExtState) {
       return out
     },
     setRecoveryCodes(userId: string, codes: RecoveryCodeRecord[]): void {
+      if (codes.some(code => !userExists(code.userId)))
+        throw missingParent()
       for (const [id, rec] of state.recoveryCodes) {
         if (rec.userId === userId)
           state.recoveryCodes.delete(id)
@@ -254,7 +260,9 @@ function buildMemoryTotpPasskeyMethods(state: MemoryExtState) {
     },
     createPasskey(record: PasskeyRecord): void {
       if (state.passkeys.has(record.id))
-        throw new Error('prunelle: Passkey is already registered')
+        throw duplicate('passkeys.id')
+      if (!userExists(record.userId))
+        throw missingParent()
       state.passkeys.set(record.id, clonePasskey(record))
     },
     updatePasskeyUsage(credentialId: string, signCount: number, lastUsedAt: number): void {
@@ -288,12 +296,23 @@ function countMemoryOrgOwners(state: MemoryExtState, orgId: string): number {
   return owners
 }
 
-function buildMemoryOrgMethods(state: MemoryExtState) {
+function assertNewMemoryInvite(state: MemoryExtState, invite: OrgInvitation): void {
+  if (!state.orgs.has(invite.orgId))
+    throw missingParent()
+  if ([...state.orgInvites.values()].some(existing => existing.id === invite.id))
+    throw duplicate('org_invites.id')
+  if (state.orgInvites.has(invite.tokenHash))
+    throw duplicate('org_invites.token_hash')
+}
+
+function buildMemoryOrgMethods(state: MemoryExtState, userExists: (userId: string) => boolean) {
   return {
     createOrg(org: Organization): Organization {
       const copy: Organization = { ...org, slug: org.slug.toLowerCase() }
+      if (state.orgs.has(copy.id))
+        throw duplicate('orgs.id')
       if (state.orgsBySlug.has(copy.slug))
-        throw new Error(`prunelle: organization slug "${copy.slug}" already exists`)
+        throw duplicate('orgs.slug')
       state.orgs.set(copy.id, copy)
       state.orgsBySlug.set(copy.slug, copy.id)
       return { ...copy }
@@ -349,6 +368,8 @@ function buildMemoryOrgMethods(state: MemoryExtState) {
       return out
     },
     addOrgMember(membership: OrgMembership): OrgMembership {
+      if (!state.orgs.has(membership.orgId) || !userExists(membership.userId))
+        throw missingParent()
       const copy: OrgMembership = { ...membership }
       state.orgMembers.set(memberKey(copy.orgId, copy.userId), copy)
       return { ...copy }
@@ -383,6 +404,7 @@ function buildMemoryOrgMethods(state: MemoryExtState) {
     },
     createOrgInvite(invite: OrgInvitation): OrgInvitation {
       const copy: OrgInvitation = { ...invite, email: invite.email.trim().toLowerCase() }
+      assertNewMemoryInvite(state, copy)
       state.orgInvites.set(copy.tokenHash, copy)
       return { ...copy }
     },
@@ -431,7 +453,8 @@ function buildMemoryOrgMethods(state: MemoryExtState) {
   }
 }
 
-export function createMemoryStoreExt(): MemoryStoreExtHooks {
+/** The in-memory extension tables; `userExists` stands for the foreign key the SQL stores' tables have on the users table. */
+export function createMemoryStoreExt(userExists: (userId: string) => boolean): MemoryStoreExtHooks {
   const state: MemoryExtState = {
     totp: new Map(),
     recoveryCodes: new Map(),
@@ -441,8 +464,8 @@ export function createMemoryStoreExt(): MemoryStoreExtHooks {
     orgMembers: new Map(),
     orgInvites: new Map(),
   }
-  const tp = buildMemoryTotpPasskeyMethods(state)
-  const org = buildMemoryOrgMethods(state)
+  const tp = buildMemoryTotpPasskeyMethods(state, userExists)
+  const org = buildMemoryOrgMethods(state, userExists)
 
   return {
     methods: { ...tp, ...org },

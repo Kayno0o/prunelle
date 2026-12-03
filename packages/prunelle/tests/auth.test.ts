@@ -9,6 +9,7 @@ import { checkProject } from '../src/cli/check'
 import { createAppContext, runWithAppContext } from '../src/plugins/context'
 import { definePlugin, JOBS_SERVICE } from '../src/plugins/index'
 import { sqliteAuthStore } from '../../plugin-auth/src/sqlite'
+import { AuthStoreConflict } from '../../plugin-auth/src/store-errors'
 import { postgresAuthStores } from './helpers/postgres-auth'
 import { createMailer } from '../../plugin-mail/src/index'
 import { testApp } from '../src/test/index'
@@ -902,6 +903,57 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
       }
       finally {
         auth.dispose()
+      }
+    })
+
+    test(`${label}: answers a duplicate or a row with no parent with the same error, and keeps a given updatedAt (#423)`, async () => {
+      const store = makeStore()
+      const now = Date.now()
+      const failure = async (run: () => unknown): Promise<string | undefined> => {
+        try {
+          await run()
+        }
+        catch (err) {
+          expect(err).toBeInstanceOf(AuthStoreConflict)
+          return (err as Error).message
+        }
+        return undefined
+      }
+      const user = (id: string, email: string) => ({ id, email, role: 'user', emailVerified: false, createdAt: now, updatedAt: now })
+      try {
+        await store.createUser(user('u1', 'one@example.com'))
+        await store.createUser(user('u2', 'two@example.com'))
+        expect(await failure(async () => store.createUser(user('u1', 'other@example.com')))).toBe('prunelle: user id already exists')
+        expect(await failure(async () => store.createUser(user('u3', 'one@example.com')))).toBe('prunelle: Email is already registered')
+
+        const org = { id: 'o1', slug: 'acme', name: 'Acme', createdAt: now, updatedAt: now }
+        await store.createOrg!(org)
+        expect(await failure(async () => store.createOrg!({ ...org, slug: 'other' }))).toBe('prunelle: organization id already exists')
+        expect(await failure(async () => store.createOrg!({ ...org, id: 'o2' }))).toBe('prunelle: organization slug already exists')
+
+        const invite = { id: 'i1', orgId: 'o1', email: 'x@example.com', role: 'member', invitedBy: 'u1', tokenHash: 'h1', expiresAt: now + 60_000, createdAt: now }
+        await store.createOrgInvite!(invite)
+        expect(await failure(async () => store.createOrgInvite!({ ...invite, tokenHash: 'h2' }))).toBe('prunelle: invitation id already exists')
+        expect(await failure(async () => store.createOrgInvite!({ ...invite, id: 'i2' }))).toBe('prunelle: invitation token already exists')
+
+        const passkey = { id: 'cred-1', userId: 'u1', publicKeyJwk: '{}', algorithm: -7, signCount: 0, createdAt: now }
+        await store.createPasskey!(passkey)
+        expect(await failure(async () => store.createPasskey!({ ...passkey, userId: 'u2' }))).toBe('prunelle: Passkey is already registered')
+
+        const missing = 'prunelle: the row points at a user or an organization that does not exist'
+        expect(await failure(async () => store.createSession!({ id: 's1', userId: 'nobody', createdAt: now, expiresAt: now + 60_000 }))).toBe(missing)
+        expect(await failure(async () => store.linkOAuthAccount({ provider: 'github', providerAccountId: '1', userId: 'nobody', createdAt: now }))).toBe(missing)
+        expect(await failure(async () => store.createToken({ tokenHash: 't1', userId: 'nobody', email: 'a@example.com', kind: 'magic-link', expiresAt: now + 60_000 }))).toBe(missing)
+        expect(await failure(async () => store.createPasskey!({ ...passkey, id: 'cred-2', userId: 'nobody' }))).toBe(missing)
+        expect(await failure(async () => store.addOrgMember!({ orgId: 'o1', userId: 'nobody', role: 'member', createdAt: now }))).toBe(missing)
+        expect(await failure(async () => store.addOrgMember!({ orgId: 'nowhere', userId: 'u1', role: 'member', createdAt: now }))).toBe(missing)
+        expect(await failure(async () => store.createOrgInvite!({ ...invite, id: 'i3', tokenHash: 'h3', orgId: 'nowhere' }))).toBe(missing)
+
+        expect(await store.updateUserIfUnverified!('u2', now, { name: 'Two', updatedAt: now + 5 })).toBe(true)
+        expect((await store.getUserById('u2'))?.updatedAt).toBe(now + 5)
+      }
+      finally {
+        await store.close?.()
       }
     })
   }

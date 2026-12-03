@@ -10,6 +10,7 @@ import { escapeHtml, fail, isValidEmail } from './http'
 import { normalizeEmail } from './store'
 import type { RemoveOrgMemberResult } from './store-ext'
 import { createKeyedLock } from './store-ext'
+import { AuthStoreConflict } from './store-errors'
 
 const ORG_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 const MAX_ORG_ROLE_LENGTH = 64
@@ -326,13 +327,20 @@ export function createOrgManager<TUser extends AuthUser = AuthUser>(deps: OrgMan
         throw orgError(409, `prunelle: organization slug "${slug}" already exists`)
 
       const now = Date.now()
-      const org = await sessions.observeAsync(os.createOrg({
-        id: crypto.randomUUID(),
-        slug,
-        name,
-        createdAt: now,
-        updatedAt: now,
-      }))
+      let org: Organization
+      try {
+        org = await sessions.observeAsync(os.createOrg({
+          id: crypto.randomUUID(),
+          slug,
+          name,
+          createdAt: now,
+          updatedAt: now,
+        }))
+      }
+      catch (err) {
+        // Two requests for one slug can both pass the check above; the store refuses the second.
+        throw err instanceof AuthStoreConflict ? orgError(409, `prunelle: organization slug "${slug}" already exists`) : err
+      }
       try {
         await sessions.observeAsync(os.addOrgMember({
           orgId: org.id,

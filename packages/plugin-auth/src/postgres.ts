@@ -7,6 +7,7 @@ import { postgresStoreExt, POSTGRES_EXT_SCHEMA } from './postgres-ext'
 import type { OAuthRow, SessionRow } from './postgres-sessions'
 import { postgresSessionMethods, toSession } from './postgres-sessions'
 import { markAtomicStore, normalizeEmail, toPublicUser } from './store'
+import { withStoreConflicts } from './store-errors'
 
 interface UserRow {
   id: string
@@ -172,7 +173,7 @@ export function postgresAuthStore(source: string | SQL): PostgresAuthStore {
     }
   }
 
-  return markAtomicStore({
+  return markAtomicStore(withStoreConflicts({
     ...ext.methods(),
     ...postgresSessionMethods(using),
     get sql(): SQL {
@@ -209,22 +210,10 @@ export function postgresAuthStore(source: string | SQL): PostgresAuthStore {
     }),
     createUser: async user => using(async (sql) => {
       const norm: AuthUser = { ...user, email: normalizeEmail(user.email) }
-      try {
-        await sql`insert into prunelle_auth_users (id, email, name, avatar_url, role, email_verified, password_hash, created_at, updated_at) values (${norm.id}, ${norm.email}, ${norm.name ?? null}, ${norm.avatarUrl ?? null}, ${norm.role}, ${norm.emailVerified}, ${norm.passwordHash ?? null}, ${norm.createdAt}, ${norm.updatedAt})`
-      }
-      catch (err) {
-        throw uniqueViolation(err) === 'email' ? new Error('prunelle: Email is already registered', { cause: err }) : err
-      }
+      await sql`insert into prunelle_auth_users (id, email, name, avatar_url, role, email_verified, password_hash, created_at, updated_at) values (${norm.id}, ${norm.email}, ${norm.name ?? null}, ${norm.avatarUrl ?? null}, ${norm.role}, ${norm.emailVerified}, ${norm.passwordHash ?? null}, ${norm.createdAt}, ${norm.updatedAt})`
       return norm
     }),
-    updateUser: async (id, patch) => using(async (sql) => {
-      try {
-        return await sql.begin(async tx => patchUserIn(tx, id, patch))
-      }
-      catch (err) {
-        throw uniqueViolation(err) === 'email' ? new Error('prunelle: Email is already registered', { cause: err }) : err
-      }
-    }),
+    updateUser: async (id, patch) => using(async sql => sql.begin(async tx => patchUserIn(tx, id, patch))),
     deleteUser: async userId => using(async sql => sql.begin(async tx => deleteUserIn(tx, userId))),
     updateUserIfUnverified: async (id, updatedAt, patch) => using(async sql => sql.begin(async tx => await patchUserIn(tx, id, patch, { updatedAt }) !== undefined)),
     deleteUserIfUnverified: async (id, updatedAt) => using(async sql => sql.begin(async (tx) => {
@@ -235,12 +224,5 @@ export function postgresAuthStore(source: string | SQL): PostgresAuthStore {
       return true
     })),
     exportUser: async userId => using(async sql => exportUser(sql, userId)),
-  })
-}
-
-/** Which unique constraint a Postgres error broke: the email column, another one, or none. */
-function uniqueViolation(err: unknown): 'email' | 'other' | undefined {
-  if (typeof err !== 'object' || err === null || !('errno' in err) || err.errno !== '23505')
-    return undefined
-  return 'constraint' in err && typeof err.constraint === 'string' && err.constraint.includes('email') ? 'email' : 'other'
+  }))
 }

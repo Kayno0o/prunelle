@@ -10,6 +10,7 @@ import type { SqliteActivity } from './sqlite-activity'
 import { sqliteActivity } from './sqlite-activity'
 import { createSqliteStoreExt } from './sqlite-ext'
 import { keptInMemory, markAtomicStore, markSyncStore, normalizeEmail, toPublicUser } from './store'
+import { withStoreConflicts } from './store-errors'
 
 interface UserRow {
   id: string
@@ -355,7 +356,7 @@ function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
     return qListUserSessions.all(userId, Date.now()).map(row => rowToSession(row)!)
   }
 
-  return markAtomicStore(markSyncStore(keptInMemory(isInMemorySqlitePath(db.filename), {
+  return markAtomicStore(markSyncStore(keptInMemory(isInMemorySqlitePath(db.filename), withStoreConflicts({
     ...ext.methods,
     db,
     close() {
@@ -470,5 +471,5 @@ function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
         expiresAt: row.expires_at,
       }
     },
-  })))
+  }))))
 }
