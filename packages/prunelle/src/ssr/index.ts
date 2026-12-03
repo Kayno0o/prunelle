@@ -469,7 +469,7 @@ function renderIslandBody(
     if (ctx !== undefined) {
       const prevPrefix = ctx.idPrefix
       const prevSeq = ctx.idSeq
-      const islandPrefix = `i${ctx.islandSeq++}-`
+      const islandPrefix = `i${ctx.idScope}${ctx.islandSeq++}-`
       ctx.idPrefix = islandPrefix
       ctx.idSeq = 0
       try {

@@ -104,6 +104,28 @@ describe('regions: the server renders only the requested region (#3597)', () => 
   })
 })
 
+describe('#396 useId stays unique in the document after a region swap or an append', () => {
+  it('gives each region answer ids the page and the other answers do not hold', async () => {
+    const dir = appWith({
+      'src/routes/index.tsx': `
+        import { Region, useId } from 'prunelle'
+        function Field({ label }: { label: string }) { const id = useId(); return <p><label for={id}>{label}</label><input id={id} /></p> }
+        export default function Home() {
+          return <main><Region name="a"><Field label="A1" /></Region><Region name="b"><Field label="B1" /></Region></main>
+        }
+      `,
+    })
+    const app = await testApp({ root: dir })
+    const idsOf = (html: string): string[] => [...html.matchAll(/ id="([^"]+)"/g)].map(m => m[1]!)
+    const full = idsOf(await (await app.get('/')).text())
+    const swapB = idsOf(await (await app.get('/', { 'x-pru-region': 'b' })).text())
+    const swapAgain = idsOf(await (await app.get('/', { 'x-pru-region': 'b' })).text())
+    expect(full).toHaveLength(2)
+    expect(swapB).toHaveLength(1)
+    expect(new Set([...full, ...swapB, ...swapAgain]).size).toBe(4)
+  })
+})
+
 describe('a prerendered page varies on x-pru-region only when it can render a region', () => {
   it('adds the header to Vary for a page whose component renders a <Region>, and leaves it out for a page with none', async () => {
     const dir = appWith({

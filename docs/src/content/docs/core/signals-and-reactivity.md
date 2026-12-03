@@ -76,7 +76,7 @@ export function FieldHint({ text }: { text: string }) {
 }
 ```
 
-`useId(prefix = 'k')` produces matching IDs on the server and during browser hydration, scoped per SSR request and per island.
+`useId(prefix = 'k')` produces matching IDs on the server and during browser hydration, scoped per SSR request and per island. A region answer (a swap, or Load more) adds a prefix of its own, so its ids never repeat one already in the document.
 
 <Callout title="Context & island boundaries" tone="warning">
 A context provided on the server does not cross into an island — reading it inside an island throws during SSR. Pass server values into islands as props instead; contexts provided *inside* an island work on both sides.

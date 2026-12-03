@@ -39,6 +39,8 @@ export interface RenderContext {
   islandDepth: number
   islandSeq: number
   idPrefix: string
+  /** Starts every `useId` and island prefix of a region answer, so its ids differ from the page's and from the other answers' already in the document. */
+  idScope: string
   idSeq: number
   contexts: Map<symbol, unknown>
   /** While an island renders, the contexts provided outside it, which the browser never sees. */
@@ -224,6 +226,8 @@ export function createRenderContext(
   consent?: RequestConsent,
   onCaught?: (error: unknown) => void,
 ): RenderContext {
+  // A region answer is swapped or appended into a document that already holds ids from its own render, so it gets a scope of its own.
+  const idScope = region === undefined ? '' : `r${Math.random().toString(36).slice(2, 8)}-`
   return {
     headParts: [],
     headKeys: new Set(),
@@ -232,7 +236,8 @@ export function createRenderContext(
     nextId: 0,
     islandDepth: 0,
     islandSeq: 0,
-    idPrefix: '',
+    idPrefix: idScope,
+    idScope,
     idSeq: 0,
     contexts: new Map(),
     outerContexts: undefined,
