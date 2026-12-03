@@ -132,32 +132,51 @@ function scanOpeningTags(html: string): ScannedTag[] {
 }
 
 const NATIVE_CTRL_RE = /^(?:input|textarea|select)$/i
+const ATTR_RE = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g
+const CTRL_ROLES = new Set(['combobox', 'textbox', 'listbox', 'spinbutton'])
+
+interface ScannedAttr {
+  name: string
+  value: string
+  start: number
+  end: number
+}
+
+/** The attributes of an opening tag by name, so `data-id` or a value holding `id=` is never taken for `id`. */
+function readAttrs(raw: string): ScannedAttr[] {
+  return [...raw.matchAll(ATTR_RE)].map(m => ({ name: m[1]!.toLowerCase(), value: m[2] ?? m[3] ?? m[4] ?? '', start: m.index, end: m.index + m[0].length }))
+}
 
 function wireFieldHtml(html: string, wiring: FieldControlWiring): string {
   const tags = scanOpeningTags(html)
-  const target = tags.find(t => NATIVE_CTRL_RE.test(t.tag) && !(/\btype\s*=\s*(?:"hidden"|'hidden'|hidden\b)/i.test(t.rawAttrs) && /^input$/i.test(t.tag)))
-    ?? tags.find(t => /\brole\s*=\s*["'](?:combobox|textbox|listbox|spinbutton)["']/i.test(t.rawAttrs))
+  const valueOf = (t: ScannedTag, name: string): string | undefined => readAttrs(t.rawAttrs).find(a => a.name === name)?.value.toLowerCase()
+  const target = tags.find(t => NATIVE_CTRL_RE.test(t.tag) && !(/^input$/i.test(t.tag) && valueOf(t, 'type') === 'hidden'))
+    ?? tags.find(t => CTRL_ROLES.has(valueOf(t, 'role') ?? ''))
   if (target === undefined)
     return html
 
   let attrs = target.rawAttrs
-  if (!/\bid\s*=/i.test(attrs))
+  const find = (name: string) => readAttrs(attrs).find(a => a.name === name)
+  const replace = (a: ScannedAttr, text: string) => { attrs = `${attrs.slice(0, a.start)}${text}${attrs.slice(a.end)}` }
+  const id = find('id')
+  if (id === undefined)
     attrs += ` id="${escAttr(wiring.id)}"`
-  else if (/\bid\s*=\s*"pru-[^"]*"/i.test(attrs))
-    attrs = attrs.replace(/\bid\s*=\s*"pru-[^"]*"/i, `id="${escAttr(wiring.id)}"`)
+  else if (id.value.startsWith('pru-'))
+    replace(id, `id="${escAttr(wiring.id)}"`)
 
   if (wiring.describedBy) {
-    const descRe = /(\baria-describedby\s*=\s*")([^"]*)(")/i
-    attrs = descRe.test(attrs)
-      ? attrs.replace(descRe, (_, p1: string, cur: string, p3: string) => `${p1}${escAttr(mergeTokenAttr(cur, wiring.describedBy!))}${p3}`)
-      : `${attrs} aria-describedby="${escAttr(wiring.describedBy)}"`
+    const described = find('aria-describedby')
+    if (described === undefined)
+      attrs += ` aria-describedby="${escAttr(wiring.describedBy)}"`
+    else
+      replace(described, `aria-describedby="${escAttr(mergeTokenAttr(described.value, wiring.describedBy))}"`)
   }
-  if (wiring.invalid && !/\baria-invalid\s*=/i.test(attrs))
+  if (wiring.invalid && find('aria-invalid') === undefined)
     attrs += ' aria-invalid="true"'
   if (wiring.required) {
-    if (NATIVE_CTRL_RE.test(target.tag) && !/\brequired(?:\s|=|$)/i.test(attrs))
+    if (NATIVE_CTRL_RE.test(target.tag) && find('required') === undefined)
       attrs += ' required'
-    if (!/\baria-required\s*=/i.test(attrs))
+    if (find('aria-required') === undefined)
       attrs += ' aria-required="true"'
   }
   return `${html.slice(0, target.start)}<${target.tag}${attrs}${target.selfClose}>${html.slice(target.end)}`

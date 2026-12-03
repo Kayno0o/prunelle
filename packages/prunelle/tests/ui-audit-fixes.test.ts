@@ -117,6 +117,43 @@ export default function Page() {
     }
   })
 
+  test('Field reads the control\'s attributes by name, not by substring (#398)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'prunelle-398-field-'))
+    try {
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      writeFileSync(join(dir, 'src/routes/index.tsx'), `
+import { Field } from ${JSON.stringify(UI_MOD)}
+export default function Page() {
+  return (
+    <form>
+      <Field id="a" label="A" required><input name="a" data-id="5" /></Field>
+      <Field id="b" label="B" required><input name="b" aria-required="true" /></Field>
+      <Field id="c" label="C"><input name="c" data-type="hidden" /></Field>
+      <Field id="d" label="D"><input name="d" placeholder="enter id = 5" /></Field>
+      <Field id="e" label="E" required><input name="e" placeholder="required type=hidden" /></Field>
+      <Field id="f" label="F" required>{{ __html: "<input NAME='f' DATA-ID='5' TYPE=text>", [Symbol.for('pru.html')]: true }}</Field>
+    </form>
+  )
+}
+`)
+      await build({ root: dir, prerender: false })
+      const app = await createServer({ root: dir })
+      const html = await (await app.handle(new Request('http://localhost/'))).text()
+      const control = (name: string) => new RegExp(`<input [^>]*name="${name}"[^>]*>`, 'i').exec(html)![0]
+      expect(control('a')).toContain(' id="a"')
+      expect(control('a')).toMatch(/ required[ >]/)
+      expect(control('b')).toMatch(/ required[ >]/)
+      expect(control('c')).toContain(' id="c"')
+      expect(control('d')).toContain(' id="d"')
+      expect(control('e')).toContain(' id="e"')
+      expect(control('e')).toMatch(/ required[ >]/)
+      expect(/<input [^>]*name='f'[^>]*>/i.exec(html)![0]).toContain(' id="f"')
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   test('Menu renders <a> links for MenuItemDef.href and Dialog/Drawer share ModalDialogSurface cleanly', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'prunelle-3571-menu-'))
     try {
