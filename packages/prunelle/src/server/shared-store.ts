@@ -76,6 +76,15 @@ function backgroundTask(what: string): (task: () => Promise<unknown>) => void {
   }
 }
 
+function callListener(channel: string, onMessage: (payload: string) => void, payload: string): void {
+  try {
+    onMessage(payload)
+  }
+  catch (error) {
+    console.error(`prunelle: a listener of the shared store channel "${channel}" threw; the other listeners still got the message.`, error)
+  }
+}
+
 interface MessageRow { id: number | string, channel: string, payload: string, origin: string, at: number | string }
 
 function rateCounter(sql: SQL, kind: Kind, prepare: () => Promise<void>): Pick<SharedStore, 'hit' | 'peek'> {
@@ -125,14 +134,8 @@ function messageChannel(sql: SQL, kind: Kind, prepare: () => Promise<void>): Pic
   const inBackground = backgroundTask('read the messages of the other processes')
 
   function deliver(channel: string, payload: string): void {
-    for (const onMessage of [...listeners.get(channel) ?? []]) {
-      try {
-        onMessage(payload)
-      }
-      catch (error) {
-        console.error(`prunelle: a listener of the shared store channel "${channel}" threw; the other listeners still got the message.`, error)
-      }
-    }
+    for (const onMessage of [...listeners.get(channel) ?? []])
+      callListener(channel, onMessage, payload)
   }
 
   async function readNew(): Promise<void> {
