@@ -366,8 +366,8 @@ function routeOriginOptions(options: Pick<AuthOptions, 'trustedOrigins' | 'trust
   }
 }
 
-function isSecureRequest(ctx: RequestContext, trustProxy: Parameters<typeof isHttpsRequest>[1]): boolean {
-  return ctx.url.protocol === 'https:' || isHttpsRequest(ctx.request, trustProxy) || nodeEnv() === 'production'
+function isSecureRequest(ctx: RequestContext, trustProxy: Parameters<typeof isHttpsRequest>[1], httpsSite: boolean): boolean {
+  return ctx.url.protocol === 'https:' || isHttpsRequest(ctx.request, trustProxy) || httpsSite
 }
 
 function configuredSecret(optionSecret: string | undefined): string | undefined {
@@ -603,12 +603,14 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
   const requireEmailVerification = options.requireEmailVerification !== false
   const period = inactivityPeriod(options.inactivity)
   let trustProxy = options.trustProxy ?? false
+  let isDev = false
 
   const pruneIntervalMs = options.pruneIntervalMs === false ? undefined : (options.pruneIntervalMs ?? DEFAULT_PRUNE_INTERVAL_MS)
   const pruneOptions = unverifiedPruneOptions(options.unverifiedTtlSeconds, requireEmailVerification)
   const providers = new Map<string, OAuthProvider>((options.providers ?? []).map(p => [p.id, p]))
   const messages = authFormMessages(minPasswordLength, maxPasswordLength)
-  const isSecureCookie = (ctx: RequestContext): boolean => isSecureRequest(ctx, trustProxy)
+  const isHttpsSite = (): boolean => !isDev && nodeEnv() !== 'development' && nodeEnv() !== 'test' && site?.startsWith('https://') === true
+  const isSecureCookie = (ctx: RequestContext): boolean => isSecureRequest(ctx, trustProxy, isHttpsSite())
 
   const sessions = createSessionManager({ store, cookieName, ...sessionConfig(options), getTrustProxy: () => trustProxy, isSecureCookie })
   const { totpEnabled, passkeysEnabled, orgsEnabled, twoFactorRedirect, totp, account, inactivity, passkeys, orgs, links, password } = buildAuthServices({
@@ -641,10 +643,14 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
     check: authChecks(store, options.inactivity),
     ...authDeclarations(options, { cookieName, basePath, providers: [...providers.keys()], sendsMail: deliverMail !== undefined, requireEmailVerification, inactivity: period, hasTotp: totpEnabled, hasPasskeys: passkeysEnabled }),
     async server(api) {
-      const previousStore = deferred?.use(await sharedStore<TUser>(api))
+      const boundStore = deferred !== undefined ? await sharedStore<TUser>(api) : undefined
+      const previousStore = deferred?.use(boundStore)
+      if (deferred !== undefined)
+        sessions.syncStoreMode(boundStore ?? store)
       if (previousStore !== undefined)
         await Promise.resolve(previousStore.close?.()).catch(reportSessionFailure('could not close the previous store'))
       account.readUserDataFrom(() => api.inject(USER_DATA_SERVICE))
+      isDev = api.dev === true
       if (options.trustProxy === undefined)
         trustProxy = api.trustProxy
       if (options.site === undefined && api.site !== undefined)

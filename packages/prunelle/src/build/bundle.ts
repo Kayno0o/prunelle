@@ -35,6 +35,8 @@ export interface BundleEnv {
   lang?: string | undefined
   minify: boolean
   isDev: boolean
+  /** Split the server bundle by route so `prunelle dev` can keep unchanged chunks loaded; single-entry builds isolate every reload/test cleanly. */
+  splitServer?: boolean | undefined
   nodeEnv?: string | undefined
   analyze?: boolean | undefined
   graph: ModuleGraph
@@ -461,6 +463,7 @@ function resolveServerImports(b: PluginBuilder, isDev: boolean, root: string, re
 /** `entry` is the generated `_entry.js`, an in-memory file bundled beside `entries` so it shares their chunks. */
 export async function buildServer(env: BundleEnv, entries: string[], serverRoot: string, islandChunks: Map<string, string>, entry: { file: string, source: string }): Promise<void> {
   const { root, outDir, serverDir, graph, cache, islands } = env
+  const splitServer = env.splitServer ?? env.isDev
   const transforms = pluginTransforms(env.plugins)
   const externalOutDir = !isInside(root, outDir, { orSame: true })
 
@@ -469,6 +472,7 @@ export async function buildServer(env: BundleEnv, entries: string[], serverRoot:
         serverRoot,
         assetPrefix: env.assetPrefix, lang: env.lang, multiLocale: pluginSetsLang(env.plugins),
         isDev: env.isDev,
+        splitServer,
         seeds: islands.seedsModuleState,
         transforms: transforms.key,
         entries: [...entries].sort(),
@@ -575,13 +579,13 @@ export async function buildServer(env: BundleEnv, entries: string[], serverRoot:
     if (transforms.failure !== undefined)
       throw transforms.failure
   }, {
-    entrypoints: [...entries, entry.file],
+    entrypoints: splitServer ? [...entries, entry.file] : [entry.file],
     files: { [entry.file]: entry.source },
     outdir: serverDir,
     root: serverRoot,
     target: 'bun',
     format: 'esm',
-    splitting: true,
+    splitting: splitServer,
     packages: 'external',
     minify: false,
     // A stack trace names the source file and line: Bun reads the map beside each chunk.

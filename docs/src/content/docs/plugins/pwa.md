@@ -126,3 +126,4 @@ When `@prunellejs/pwa` is registered, `prunelle check` inspects the app's Web Ap
 - **`[pwa/manifest-start-url]`**: Missing `start_url`, or one that is not a path of the site (`//host`, `https://other.example`, `javascript:`).
 - **`[pwa/manifest-display]`**: Missing or non-installable `display` mode (expects `'standalone'`, `'fullscreen'`, or `'minimal-ui'`).
 - **`[pwa/manifest-icons]`**: Missing installable icons (both a 192×192–511×511 and a ≥512×512 raster icon, or a scalable `any` SVG).
+- **`[pwa/private-precache]`**: A `pages` or `offlinePage` entry points at a dynamic route that exports neither `prerender = true` nor `cache` (so Prunelle answers `Cache-Control: private` and the service worker will not store it).

@@ -33,7 +33,7 @@ import { isNotFound, makeRequestContext, runChain } from './http'
 import { allowedMethodsHeader, hasPublicFavicon, mergedHeadTags, pickPageIslandProps, stripHeadBody } from './page'
 import { BUILTIN_PARAM_MATCHERS } from './param-matchers'
 import { hasRegionHeader, invalidRegionResponse, requestedRegion, respondRegion, withRegionVary } from './region'
-import { GATED_ROUTE_CACHE_CONTROL, isCacheableRequest, parseCacheDuration, routeCacheKey, serveCachedHit, trackPrivateReads, withCacheControl } from './route-cache'
+import { GATED_ROUTE_CACHE_CONTROL, isCacheableRequest, markUrlDerivedLocals, parseCacheDuration, routeCacheKey, serveCachedHit, trackPrivateReads, withCacheControl } from './route-cache'
 import { validateRouteInput } from './route-input'
 import { Router } from './router'
 import { createFastStaticPageHandler, methodNotAllowed } from './routing'
@@ -277,6 +277,8 @@ async function revalidateCompiledRoute(
     const { ctx, cookieStore } = makeRequestContext(bgReq, { ...params }, { trustProxy: deps.trustProxy, httpsSite: deps.httpsSite, url, consent: deps.consent, requestId: bgReqId })
     for (const rewrite of deps.rewrites)
       rewrite(url.pathname, ctx)
+    if (deps.rewrites.length > 0)
+      markUrlDerivedLocals(ctx.locals)
     await deps.actions.run(ctx, async () => {
       let rendered: RenderedPageOutput | undefined
       let nonCacheable = false

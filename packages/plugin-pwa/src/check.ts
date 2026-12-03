@@ -1,8 +1,8 @@
 // Web App Manifest installability diagnostics for `@prunellejs/pwa`'s `prunelle check` hook.
 
 import type { CheckPluginContext, WebManifestIcon, WebManifestInfo } from 'prunelle/config'
-import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { join, relative } from 'node:path'
 import { WEB_MANIFEST_SERVICE } from 'prunelle/config'
 
 const INSTALLABLE_DISPLAY_MODES = new Set(['standalone', 'fullscreen', 'minimal-ui'])
@@ -194,6 +194,102 @@ export function checkPwaManifest(ctx: CheckPluginContext, fallbackInfo?: WebMani
         'manifest-icons',
         'Web App Manifest is missing installable icons (needs an `any` SVG icon or both >=192x192 and >=512x512 icons)',
         `add a scalable SVG icon or 192x192 and 512x512 PNG icons in ${file}`,
+      ),
+    )
+  }
+}
+
+const tsxScanner = new Bun.Transpiler({ loader: 'tsx' })
+
+function isExistingFile(path: string): boolean {
+  try {
+    return statSync(path).isFile()
+  }
+  catch {
+    return false
+  }
+}
+
+function matchesPublicFile(publicDir: string, urlPath: string): boolean {
+  const rel = urlPath.replace(/^\/+/, '')
+  if (rel === '')
+    return isExistingFile(join(publicDir, 'index.html'))
+  return isExistingFile(join(publicDir, rel)) || isExistingFile(join(publicDir, rel, 'index.html'))
+}
+
+function findStaticRouteFile(routesDir: string, urlPath: string): string | undefined {
+  if (!existsSync(routesDir))
+    return undefined
+  const targetSegs = urlPath.split('/').filter(Boolean)
+  const visit = (dir: string, urlSegs: string[]): string | undefined => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name.startsWith('_'))
+        continue
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) {
+        const isGroup = entry.name.startsWith('(') && entry.name.endsWith(')')
+        if (isGroup) {
+          const found = visit(full, urlSegs)
+          if (found !== undefined)
+            return found
+          continue
+        }
+        if (entry.name.includes('['))
+          continue
+        if (targetSegs[urlSegs.length] === entry.name) {
+          const found = visit(full, [...urlSegs, entry.name])
+          if (found !== undefined)
+            return found
+        }
+        continue
+      }
+      if (!entry.isFile() || !entry.name.endsWith('.tsx'))
+        continue
+      const stem = entry.name.slice(0, -4)
+      if (stem.includes('['))
+        continue
+      const routeSegs = stem === 'index' ? urlSegs : [...urlSegs, stem]
+      if (routeSegs.length === targetSegs.length && routeSegs.every((s, i) => s === targetSegs[i]))
+        return full
+    }
+    return undefined
+  }
+  return visit(routesDir, [])
+}
+
+function routeHasPublicCacheExport(file: string): boolean {
+  try {
+    const exports = tsxScanner.scan(readFileSync(file, 'utf8')).exports
+    return exports.includes('prerender') || exports.includes('cache')
+  }
+  catch {
+    return true
+  }
+}
+
+/** Warns when `pages` or `offlinePage` targets a dynamic route that answers `Cache-Control: private` (so the SW never stores it). */
+export function checkPwaPrecacheRoutes(
+  ctx: CheckPluginContext,
+  pages: readonly string[],
+  offlinePage: string | false | undefined,
+): void {
+  const pubDir = ctx.publicDir ?? join(ctx.root, 'public')
+  const targets: Array<{ kind: string, url: string }> = pages.map(url => ({ kind: 'pages entry', url }))
+  if (typeof offlinePage === 'string')
+    targets.push({ kind: 'offlinePage', url: offlinePage })
+  for (const { kind, url } of targets) {
+    if (matchesPublicFile(pubDir, url))
+      continue
+    const routeFile = findStaticRouteFile(ctx.routesDir, url)
+    if (routeFile === undefined || routeHasPublicCacheExport(routeFile))
+      continue
+    const rel = relative(ctx.root, routeFile).replaceAll('\\', '/')
+    ctx.warn(
+      formatPwaWarn(
+        'prunelle.config.ts',
+        'private-precache',
+        `${kind} "${url}" is a dynamic route that answers Cache-Control: private, so the service worker will not cache it`,
+        `export \`prerender = true\` or \`cache = '...'\` in ${rel}, or remove "${url}"`,
       ),
     )
   }

@@ -75,6 +75,7 @@ export interface SessionCore<TUser extends AuthUser> {
   readonly renewedAt: Map<string, number>
   readonly sessionCookie: SessionCookie
   storeMode: () => 'unknown' | 'sync' | 'async'
+  syncStoreMode: (target?: AuthStore<TUser>) => void
   observeAsync: <T>(value: T | Promise<T>) => T | Promise<T>
   endResolution: (ctx: RequestContext, clearCookie?: boolean) => void
   setResolvedUser: (ctx: RequestContext, pub: PublicUser<TUser>) => void
@@ -86,9 +87,9 @@ export interface SessionCore<TUser extends AuthUser> {
 export function createSessionCore<TUser extends AuthUser>(deps: SessionManagerDeps<TUser>): SessionCore<TUser> {
   const { store, cookieName, acceptLegacyCookie, sessionTtlMs, absoluteTtlMs, renewalIntervalMs, isSecureCookie } = deps
 
-  let storeMode: 'unknown' | 'sync' | 'async' = isKnownSyncStore(store)
-    ? 'sync'
-    : (hasAsyncStoreMethods(store) ? 'async' : 'unknown')
+  const modeFor = (target: AuthStore<TUser>): 'unknown' | 'sync' | 'async' =>
+    isKnownSyncStore(target) ? 'sync' : (hasAsyncStoreMethods(target) ? 'async' : 'unknown')
+  let storeMode: 'unknown' | 'sync' | 'async' = modeFor(store)
   const resolvedContexts = new WeakSet<object>()
   const resolvedUsers = new WeakMap<object, PublicUser<TUser>>()
   const renewedAt = new Map<string, number>()
@@ -158,6 +159,9 @@ export function createSessionCore<TUser extends AuthUser>(deps: SessionManagerDe
     renewedAt,
     sessionCookie,
     storeMode: () => storeMode,
+    syncStoreMode(target = store) {
+      storeMode = modeFor(target)
+    },
     observeAsync,
     endResolution,
     setResolvedUser,

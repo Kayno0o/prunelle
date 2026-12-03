@@ -444,7 +444,7 @@ function registerI18nServer(state: I18nState, api: ServerPluginAPI): void {
 
   const home = (locale: string): string => normalizePathname(localizePath('/', locale, defaultLocale, locales, prefixDefault))
   if (detectLocale)
-    api.use(createDetectMiddleware({ locales, defaultLocale, home }), { scope: 'rendered' })
+    api.use(createDetectMiddleware({ locales, defaultLocale, home }), { scope: 'all' })
 
   api.use(createCanonicalRedirectMiddleware({
     locales,

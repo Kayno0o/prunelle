@@ -83,6 +83,8 @@ export interface BuildOptions {
   compile?: string | boolean | undefined
   /** Run in development mode (keeps NODE_ENV as development and skips production client asset precompression; auto-detected via PRUNELLE_DEV=1). */
   dev?: boolean | undefined
+  /** Split the server bundle across route chunks (defaults to `dev`; false yields one `_entry.js` for clean `?v=` reloads). */
+  splitServer?: boolean | undefined
   /** Explicit NODE_ENV threaded through AppRuntimeContext and client defines without mutating process.env. */
   nodeEnv?: string | undefined
 }
@@ -432,7 +434,7 @@ async function runBuild(run: BuildRun): Promise<BuildManifest> {
     .map(c => resolve(root, c))
     .filter(c => existsSync(c))
   const wantsAnalyze = wantsBundleAnalysis(run)
-  const env = { root, outDir, clientDir, serverDir, assetPrefix, lang: run.lang, minify: run.minify, isDev, nodeEnv: run.nodeEnv, analyze: wantsAnalyze, graph, cache: options.cache, plugins, actionsByFile, islands }
+  const env = { root, outDir, clientDir, serverDir, assetPrefix, lang: run.lang, minify: run.minify, isDev, splitServer: options.splitServer ?? isDev, nodeEnv: run.nodeEnv, analyze: wantsAnalyze, graph, cache: options.cache, plugins, actionsByFile, islands }
 
   const routeEntryFiles = new Set([...specialFiles, ...pageFiles])
   const standaloneActionFiles = [...actionsByFile.keys()].filter(f => !routeEntryFiles.has(f))

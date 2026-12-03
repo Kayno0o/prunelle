@@ -62,6 +62,8 @@ const rethrow = (err: unknown): never => {
   throw conflictOf(err) ?? err
 }
 
+const AsyncFunctionCtor = Object.getPrototypeOf(async () => {}).constructor
+
 /** The store with each method answering a duplicate or a missing parent row as an `AuthStoreConflict`, whatever database refused it. */
 export function withStoreConflicts<T extends object>(store: T): T {
   const descriptors = Object.getOwnPropertyDescriptors(store)
@@ -69,15 +71,24 @@ export function withStoreConflicts<T extends object>(store: T): T {
     const method: unknown = descriptor.value
     if (typeof method !== 'function')
       continue
-    descriptor.value = function (this: unknown, ...args: unknown[]): unknown {
-      try {
-        const result: unknown = Reflect.apply(method, this, args)
-        return result instanceof Promise ? result.catch(rethrow) : result
+    descriptor.value = method instanceof AsyncFunctionCtor
+      ? async function (this: unknown, ...args: unknown[]): Promise<unknown> {
+        try {
+          return await Reflect.apply(method, this, args)
+        }
+        catch (err) {
+          return rethrow(err)
+        }
       }
-      catch (err) {
-        return rethrow(err)
+      : function (this: unknown, ...args: unknown[]): unknown {
+        try {
+          const result: unknown = Reflect.apply(method, this, args)
+          return result instanceof Promise ? result.catch(rethrow) : result
+        }
+        catch (err) {
+          return rethrow(err)
+        }
       }
-    }
   }
   return Object.defineProperties({}, descriptors) as T
 }

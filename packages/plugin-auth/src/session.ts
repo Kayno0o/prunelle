@@ -58,6 +58,7 @@ export interface SessionManagerDeps<TUser extends AuthUser = AuthUser> {
 
 export interface SessionManager<TUser extends AuthUser = AuthUser> {
   isAsyncStore(): boolean
+  syncStoreMode(target?: AuthStore<TUser>): void
   observeAsync<T>(value: T | Promise<T>): T | Promise<T>
   prepareRequest(ctx: RequestContext): Promise<unknown> | undefined
   attachLazy(ctx: RequestContext): void
@@ -212,6 +213,7 @@ export function createSessionManager<TUser extends AuthUser = AuthUser>(deps: Se
 
   return {
     isAsyncStore: () => core.storeMode() === 'async',
+    syncStoreMode: target => core.syncStoreMode(target),
     observeAsync,
     prepareRequest,
     attachLazy,

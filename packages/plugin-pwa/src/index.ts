@@ -16,7 +16,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { definePlugin, I18N_CONFIG_SERVICE, WEB_MANIFEST_SERVICE } from 'prunelle/config'
 import { escAttr } from 'prunelle/server'
-import { checkPwaManifest } from './check'
+import { checkPwaManifest, checkPwaPrecacheRoutes } from './check'
 import { sendWebPush } from './push'
 import {
   buildSwRegistrationScript,
@@ -297,6 +297,7 @@ export function pwa(options: PwaOptions = {}): Pwa {
     },
 
     check(ctx) {
+      checkPwaPrecacheRoutes(ctx, pages, options.offlinePage)
       if (options.manifest !== undefined) {
         const existing = ctx.inject?.(WEB_MANIFEST_SERVICE)
         if (existing !== undefined) {

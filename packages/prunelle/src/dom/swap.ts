@@ -3,21 +3,22 @@
 
 import { getDocId } from './prefetch'
 
-// Kept apart from `dom/trusted.ts` so island pages without `<Region>` never download a shared Trusted Types chunk.
+// Kept apart from `dom/trusted.ts` so island pages without `<Region>` never download a shared Trusted Types chunk, while sharing the created policy on `globalThis`.
 interface HtmlPolicy { createHTML: (html: string) => string }
-let htmlPolicy: HtmlPolicy | undefined
+interface TrustedGlobal { __pruTT?: HtmlPolicy, trustedTypes?: { createPolicy: (name: string, rules: HtmlPolicy) => HtmlPolicy } }
 
 export function trustedHtml(html: string): string {
-  if (htmlPolicy === undefined) {
+  const g = globalThis as TrustedGlobal
+  if (g.__pruTT === undefined) {
     const pass: HtmlPolicy = { createHTML: s => s }
     try {
-      htmlPolicy = (globalThis as { trustedTypes?: { createPolicy: (name: string, rules: HtmlPolicy) => HtmlPolicy } }).trustedTypes?.createPolicy('prunelle', pass) ?? pass
+      g.__pruTT = g.trustedTypes?.createPolicy('prunelle', pass) ?? pass
     }
     catch {
-      htmlPolicy = pass
+      g.__pruTT = pass
     }
   }
-  return htmlPolicy.createHTML(html)
+  return g.__pruTT.createHTML(html)
 }
 
 export interface EntryScroll { y: number, k: Record<string, number> }

@@ -150,6 +150,7 @@ async function buildForTest(root: string, options: TestAppOptions): Promise<Test
     autoPrerender: options.autoPrerender,
     copyPublic: options.copyPublic,
     dev: options.dev,
+    splitServer: false,
     nodeEnv: options.nodeEnv,
   })
   if (reusable)
@@ -175,6 +176,7 @@ export async function testApp(options: TestAppOptions): Promise<TestApp> {
     },
   }).catch((error: unknown) => {
     outside.release()
+    time.restore()
     throw error
   })
 
