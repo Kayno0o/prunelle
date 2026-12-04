@@ -1,5 +1,8 @@
 // Edge-case tests for reactive kernel, domEffect, runInOwner, dep reordering, selector, and store optimizations.
 
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'bun:test'
 import {
   batch,
@@ -32,6 +35,32 @@ describe('domEffect() void internal effect', () => {
     expect(runs).toBe(1)
     dispose()
     expect(runs).toBe(1)
+  })
+
+  it('leaves its owner\'s list when its first run reads no signal, registers no cleanup and owns nothing', () => {
+    const count = signal(0)
+    const owner = createOwner(undefined)
+    runWithOwner(owner, () => domEffect(() => {}))
+    expect(owner.fs).toBeUndefined()
+
+    runWithOwner(owner, () => domEffect(() => void count.value))
+    expect(owner.fs).not.toBeUndefined()
+
+    const withCleanup = createOwner(undefined)
+    let cleaned = 0
+    runWithOwner(withCleanup, () => domEffect(() => onCleanup(() => cleaned++)))
+    disposeOwner(withCleanup)
+    expect(cleaned).toBe(1)
+
+    const withChild = createOwner(undefined)
+    let childRuns = 0
+    runWithOwner(withChild, () => domEffect(() => domEffect(() => void (childRuns++, count.value))))
+    count.value = 1
+    expect(childRuns).toBe(2)
+    disposeOwner(withChild)
+    count.value = 2
+    expect(childRuns).toBe(2)
+    disposeOwner(owner)
   })
 
   it('tracks reactive reads in domEffect and disposes with its owner', () => {
@@ -480,5 +509,32 @@ describe('selector() and store() optimizations', () => {
     expect(fresh.inner.count).toBe(1)
 
     dispose()
+  })
+})
+
+describe('kernel tree-shaking', () => {
+  // The client bundle of an entry importing `names` from the kernel, identifiers kept.
+  async function bundle(names: string): Promise<string> {
+    const dir = mkdtempSync(join(tmpdir(), 'pru-shake-'))
+    try {
+      const entry = join(dir, 'entry.ts')
+      writeFileSync(entry, `import { ${names} } from '${resolve(import.meta.dir, '../src/reactivity/index.ts')}'\nconsole.log(${names})\n`)
+      const built = await Bun.build({
+        entrypoints: [entry],
+        target: 'browser',
+        minify: { whitespace: true, syntax: true },
+        define: { 'process.env.NODE_ENV': '"production"', 'PRUNELLE_BROWSER': 'true' },
+      })
+      expect(built.success).toBe(true)
+      return await built.outputs[0]!.text()
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+
+  it('leaves the computed dependency walk out of a page that never creates a computed', async () => {
+    expect(await bundle('signal, effect')).not.toContain('function shouldRun(')
+    expect(await bundle('signal, effect, computed')).toContain('function shouldRun(')
   })
 })

@@ -241,12 +241,20 @@ function compileLoopCall(
     rowRewrites.set(idxParam, `${idxSig}.value`)
 
   const rawRowBody = match.isJsxBody ? compileRootJsx(ctx, match.body as JSXElement | JSXFragment, rowRewrites) : ctx.compileExpression(match.body, rowRewrites)
-  const rowBody = ctx.withPrelude(rawRowBody, match.body, prelude)
+  const rowBody = staticKeyInserts(ctx, ctx.withPrelude(rawRowBody, match.body, prelude))
   const rowParams = idxSig !== undefined ? `${rowSig}, ${idxSig}` : rowSig
   return {
     isStatic: false,
     call: (p, a) => `${ctx.use('loop')}(${p}, ${a}, () => ${eachCode}, ${keyFn}, (${rowParams}) => ${rowBody}${skipArg})`,
   }
+}
+
+// The key rewrite leaves `insert(el, () => _k0, ...)` where a child reads only the hoisted key: a bare name tracks nothing, so it is inserted once.
+function staticKeyInserts(ctx: DomCompilerCtx, rowBody: string): string {
+  const insertName = ctx.alias('insert')
+  if (!rowBody.includes(`${insertName}(`))
+    return rowBody
+  return rowBody.replace(new RegExp(`\\b${insertName}\\((\\w+), \\(\\) => ([A-Za-z_$][\\w$]*), `, 'g'), (_, el: string, name: string) => `${ctx.use('insertStatic')}(${el}, ${name}, `)
 }
 
 function emitTextSlotOp(
@@ -324,15 +332,17 @@ function buildElementHtml(
     return v
   }
 
-  const emitInsert = (valueCode: string, marker: HydrationMarker, open: string, close: string): void => {
+  // A value that reads no signal is inserted once, without an effect.
+  const emitInsert = (valueCode: string, marker: HydrationMarker, open: string, close: string, isStatic = false): void => {
+    const call = isStatic ? `${ctx.use('insertStatic')}(${elVar}, ${valueCode}` : `${ctx.use('insert')}(${elVar}, () => ${valueCode}`
     if (marker === 'none') {
-      tree.ops.push(`${ctx.use('insert')}(${elVar}, () => ${valueCode}, null, null);`)
+      tree.ops.push(`${call}, null, null);`)
     }
     else if (marker === 'range-open') {
       const startVar = requestTreeChild(ctx, tree, elVar, domIndex)
       html += open
       domIndex++
-      tree.ops.push(`${ctx.use('insert')}(${elVar}, () => ${valueCode}, null, ${startVar});`)
+      tree.ops.push(`${call}, null, ${startVar});`)
     }
     else {
       const startVar = requestTreeChild(ctx, tree, elVar, domIndex)
@@ -340,7 +350,7 @@ function buildElementHtml(
       html += open + close
       addSlot(tree.rangeSlotsByParent, elVar, domIndex + 1)
       domIndex += 2
-      tree.ops.push(`${ctx.use('insert')}(${elVar}, () => ${valueCode}, ${endVar}, ${startVar});`)
+      tree.ops.push(`${call}, ${endVar}, ${startVar});`)
     }
   }
 
@@ -410,7 +420,7 @@ function buildElementHtml(
 
       const exprCode = ctx.compileExpression(slot.expr, scopeRewrites)
       if (nodeCapable) {
-        emitInsert(exprCode, marker, open, close)
+        emitInsert(exprCode, marker, open, close, isStaticPropExpr(slot.expr, scopeRewrites))
       }
       else {
         const res = emitTextSlotOp(ctx, tree, elVar, domIndex, marker, open, close, exprCode, slot.expr, scopeRewrites)

@@ -84,6 +84,7 @@ function evalDom(src: string, exportName = 'Comp', bindings: Record<string, unkn
     '__on',
     '__effect',
     '__insert',
+    '__insertStatic',
     '__show',
     '__spread',
     '__setInnerHtml',
@@ -115,6 +116,7 @@ function evalDom(src: string, exportName = 'Comp', bindings: Record<string, unkn
     domCore.on,
     domCore.effect,
     domExtras.insert,
+    domExtras.insertStatic,
     domExtras.show,
     domExtras.spread,
     domExtras.setInnerHtml,
@@ -575,6 +577,9 @@ describe('DOM, loop & compiler perf optimizations', () => {
       expect(domCode).toContain('item.id !== _k0')
       expect(domCode).not.toContain('_r0.value.id')
       expect(domCode).not.toContain('(_r0) => (() => {')
+      // A child reading only the hoisted key is inserted once, with no effect.
+      expect(domCode).toMatch(/__insertStatic\(_e\d+, _k0, null, null\)/)
+      expect(domCode).not.toContain('() => _k0')
 
       // Hydrate SSR output and verify reactivity + zero wasted class re-runs on label update
       const rows = signal([{ id: 1, label: 'One' }, { id: 2, label: 'Two' }])
@@ -613,6 +618,32 @@ describe('DOM, loop & compiler perf optimizations', () => {
       ;(host.querySelectorAll('td.remove a')[0] as HTMLElement).click()
       expect(rows.value.map(r => r.id)).toEqual([2])
       expect(host.querySelectorAll('tr').length).toBe(1)
+
+      // A row created after hydration renders its key children too.
+      rows.value = [...rows.value, { id: 3, label: 'Three' }]
+      expect([...host.querySelectorAll('td.id')].map(td => td.textContent)).toEqual(['2', '3'])
+      expect([...host.querySelectorAll('td.sib')].map(td => td.textContent)).toEqual(['#2', '#3'])
+      dispose()
+    })
+
+    it('inserts a child that reads no signal once, with no effect', () => {
+      const src = `
+        import { badge } from './badge'
+        export function Comp() {
+          return <p>{badge}</p>
+        }
+      `
+      expect(compileDom('Badge.tsx', src).code).toMatch(/__insertStatic\(_e\d+, badge, null, null\)/)
+
+      const badge = document.createElement('b')
+      badge.textContent = 'new'
+      const Comp = evalDom(src, 'Comp', { badge })
+      const host = document.createElement('div')
+      const dispose = root((stop) => {
+        host.appendChild(Comp())
+        return stop
+      })
+      expect(host.innerHTML).toBe('<p><b>new</b></p>')
       dispose()
     })
 

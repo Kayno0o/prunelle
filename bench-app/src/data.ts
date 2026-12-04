@@ -41,7 +41,8 @@ export function buildProducts(count: number): Product[] {
   }))
 }
 
-export const PRODUCTS = buildProducts(500)
+// Pure, so the Table island, which imports only rowBuilder, neither ships nor builds the 500 products.
+export const PRODUCTS = /* @__PURE__ */ buildProducts(500)
 
 export function formatPrice(price: number): string {
   return `$${price.toFixed(2)}`

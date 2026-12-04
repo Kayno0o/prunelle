@@ -305,11 +305,20 @@ function claimTextNode(claimed: Node | null, str: string): Text | undefined {
 }
 
 export function insert(parent: Node, value: () => unknown, marker: Node | null = null, startMarker?: Node | null): void {
+  domEffect(inserter(parent, value, marker, startMarker))
+}
+
+// A child the compiler proved reads no signal (a hoisted loop key, a plain const): rendered once, with no effect to allocate or dispose.
+export function insertStatic(parent: Node, value: unknown, marker: Node | null = null, startMarker?: Node | null): void {
+  inserter(parent, () => value, marker, startMarker)()
+}
+
+function inserter(parent: Node, value: () => unknown, marker: Node | null, startMarker: Node | null | undefined): () => void {
   let current: Node | Node[] | null = null
   let textNode: Text | undefined
   let firstRun = true
 
-  domEffect(() => {
+  return () => {
     let next: unknown
     let claimedNode: Node | null = null
     let ssrNodes: Node[] | undefined
@@ -422,7 +431,7 @@ export function insert(parent: Node, value: () => unknown, marker: Node | null =
       clearRendered(current)
       current = insertAll(host, marker, next, ssrNodes)
     }
-  })
+  }
 }
 
 // A dynamic child of a root fragment: hydrates against its SSR range, or renders between two comments that travel with the fragment, so whoever removes the fragment's nodes removes what it renders later.

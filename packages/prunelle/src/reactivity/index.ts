@@ -2,7 +2,7 @@
 // Glitch-free lazy computed values, O(1) link/unlink, compact internal fields for tiny bundle size.
 
 import type { DepNode, Link, Owned, Owner, ReadonlySignal, Signal, SubNode } from './graph'
-import { adopt, bumpWrites, disposeOwner, linkSub, propagate, releaseOwned, shouldRun, throwErrors, unlinkRemaining, unobserve, writeCount } from './graph'
+import { adopt, bumpWrites, disposeOwner, linkSub, propagate, releaseOwned, shouldRun, throwErrors, unadopt, unlinkRemaining, unobserve, writeCount } from './graph'
 import type { HmrHost } from './hmr'
 import { inServerRender, isSharedWrite, recordSharedWrite, shareOutsideRender } from './server-seed'
 
@@ -28,6 +28,8 @@ const enum F {
   PENDING = 256,
   // Computed has produced at least one value.
   INIT = 512,
+  // Handed out by getOwner(): code may attach cleanups or children to it later.
+  KEPT = 1024,
 }
 
 let currentSub: SubNode | undefined
@@ -42,11 +44,14 @@ let rec: ((target: Signal<unknown> | (() => void), prev?: unknown, next?: unknow
 // Bumped after a flush that threw so observed computeds still left DIRTY/CHECK re-propagate downstream on recovery.
 let propWave = 0
 
+// Installed by the first computed: without one no node is ever CHECK, so a page that creates none ships no dependency walk.
+let checkDeps: ((sub: SubNode) => boolean) | undefined
+
 function runEffect(node: SubNode, errors: unknown[] | undefined): unknown[] | undefined {
   const f = node.f
   if (!(f & F.DISPOSED)) {
     try {
-      if ((f & F.DIRTY) || shouldRun(node))
+      if ((f & F.DIRTY) || checkDeps?.(node))
         node.r()
     }
     catch (err) {
@@ -200,6 +205,7 @@ class ComputedNode<T> implements DepNode, SubNode, ReadonlySignal<T> {
   constructor(fn: () => T, owner: Owner | undefined, equals?: (prev: T, next: T) => boolean) {
     this._f = fn
     this._eq = equals
+    checkDeps = shouldRun
     if (owner)
       adopt(this, owner)
   }
@@ -390,7 +396,12 @@ export function runOwned<T>(owner: Owner, fn: () => T): T {
   }
 }
 
-export const getOwner = (): Owner | undefined => currentOwner
+export function getOwner(): Owner | undefined {
+  const owner = currentOwner
+  if (owner)
+    owner.f |= F.KEPT
+  return owner
+}
 export const isTracking = (): boolean => currentSub !== undefined
 /** Internal: true when the active subscriber will attach to any source it reads (observed and not disposed). */
 export const isObserving = (): boolean => !!currentSub && !(currentSub.f & (F.UNOBSERVED | F.DISPOSED))
@@ -475,6 +486,9 @@ export function domEffect(fn: () => void): void {
     disposeOwner(node)
     throw err
   }
+  // Nothing can rerun it or attach to it: out of its owner's list, it goes with its DOM.
+  if (node.d === undefined && node.fs === undefined && node.cl === undefined && !(node.f & F.KEPT))
+    unadopt(node)
 }
 
 // An effect skips the server render, as onMount does: a timer or request it starts would outlive the response. The client build defines PRUNELLE_BROWSER, which drops the check.
@@ -530,7 +544,7 @@ export function onCleanup(fn: () => void): void {
 export function onMount(fn: () => void | (() => void)): void {
   if (((typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && inServerRender()) || typeof document === 'undefined')
     return
-  const owner = currentOwner
+  const owner = getOwner()
   queueMicrotask(() => {
     if (owner && owner.f & F.DISPOSED)
       return
