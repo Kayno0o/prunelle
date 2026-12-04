@@ -537,11 +537,10 @@ function longestIncreasingSubsequence(arr: Int32Array): number[] {
         hi = mid
     }
 
-    if (val < arr[result[lo]!]!) {
-      if (lo > 0)
-        p[i] = result[lo - 1]!
-      result[lo] = i
-    }
+    // Old indexes are distinct, so `arr[result[lo]]` is strictly greater than `val` here.
+    if (lo > 0)
+      p[i] = result[lo - 1]!
+    result[lo] = i
   }
 
   let len = result.length
