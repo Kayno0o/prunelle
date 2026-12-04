@@ -174,12 +174,10 @@ function notifySet(obj: object, key: PropertyKey, had: boolean, isArr: boolean, 
     if (!had || isArr)
       notifyKey(obj, OWN_KEYS)
   }
-  // Writing past the end grows the array without a later `length` write that differs; truncating drops trailing elements.
-  if (lenChanged) {
+  // Growth needs no `length` notice: a length reader also reads the key list, which every new index notifies. Truncating drops the trailing entries' dependencies.
+  if (lenChanged && key === 'length') {
     const nextLen = (obj as unknown[]).length
-    if (key !== 'length')
-      notifyKey(obj, 'length')
-    else if (nextLen < prevLength)
+    if (nextLen < prevLength)
       evictTruncated(obj, nextLen, prevLength)
   }
 }
