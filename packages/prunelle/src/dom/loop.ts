@@ -488,16 +488,6 @@ export function loop<T>(
         return
       }
 
-      // Fast path 5: Pure removal (e.g. remove 1 row)
-      if (start === newEnd) {
-        for (let i = start; i < oldEnd; i++) {
-          const row = rows[i]!
-          disposeOwner(row.owner)
-          removeRow(row)
-        }
-        rows = keepEnds(rows, start, oldEnd, newEnd, nextLen)
-        return
-      }
 
       rows = reconcileMiddle(parent, marker, after, rows, next, start, oldEnd, newEnd, keyFn, makeRow, skip)
     })
