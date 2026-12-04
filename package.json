@@ -25,6 +25,7 @@
     "@kaynooo/cli-kit": "^0.55.0",
     "@types/bun": "^1.4.4",
     "axe-core": "^4.14.1",
+    "fast-check": "4.10.3",
     "happy-dom": "^21.0.4",
     "jscpd": "5.4.3",
     "mitata": "1.0.34",
