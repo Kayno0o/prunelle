@@ -160,6 +160,12 @@ const MARKER_DELIMITERS: Record<HydrationMarker, readonly [open: string, close: 
   'range': ['<!--k[-->', '<!--k]-->'],
 }
 
+function showsFragment(slot: ChildSlotKind): boolean {
+  if (slot.kind === 'and-show')
+    return slot.right.type === 'JSXFragment'
+  return slot.kind === 'ternary-show' && (slot.cons.type === 'JSXFragment' || slot.alt.type === 'JSXFragment')
+}
+
 /**
  * Single hydration-marker planner shared by SSR and DOM compilers.
  * Computes each child slot's marker shape once so SSR markup and DOM hydration walks stay in lockstep.
@@ -202,7 +208,8 @@ export function planChildSlots(children: readonly JSXChild[], options: PlanChild
         break
       case 'and-show':
       case 'ternary-show':
-        if (bracketed)
+        // A fragment branch is several nodes, so alone it still needs its range: hydration would otherwise claim the last one only.
+        if (bracketed || showsFragment(slot))
           marker = 'range'
         hadVariableRange = true
         break

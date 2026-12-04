@@ -1067,7 +1067,7 @@ describe('a fragment hydrates against its server markup and hides and shows like
     }), { numRuns: 250 })
   })
 
-  test.failing('a fragment shown by a conditional inside an element hydrates in place', () => {
+  test('a fragment shown by a conditional inside an element hydrates in place', () => {
     const src = 'export function A({ show }) { return <div>{show.value && <><b>1</b><i>2</i></>}</div> }'
     const host = document.createElement('pru-island')
     host.innerHTML = ssrOf(src, 'A', { isIsland: true })({ show: signal(true) })
