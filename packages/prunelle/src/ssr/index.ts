@@ -23,19 +23,11 @@ function isRawHtml(value: unknown): value is Html {
   return typeof value === 'object' && value !== null && (value as Record<symbol, unknown>)[RAW_HTML] === true && '__html' in value
 }
 
-const ESC_TEXT = /[&<>]/
-const ESC_ATTR = /[&"<>]/
-const hasBunEscape = typeof Bun !== 'undefined' && typeof Bun.escapeHTML === 'function'
-const escText: (str: string) => string = hasBunEscape
-  ? Bun.escapeHTML
-  : (str: string): string => (ESC_TEXT.test(str) ? str.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;') : str)
-const escAttrStr: (str: string) => string = hasBunEscape
-  ? Bun.escapeHTML
-  : (str: string): string => (ESC_ATTR.test(str) ? str.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;') : str)
+const escapeHtml = Bun.escapeHTML
 
 export function esc(value: unknown): string {
   if (typeof value === 'string')
-    return escText(value)
+    return escapeHtml(value)
   if (typeof value === 'number')
     return String(value)
   if (value == null || typeof value === 'boolean')
@@ -49,7 +41,7 @@ export function esc(value: unknown): string {
     return out
   }
   assertRenderable(value, 'text')
-  return escText(String(value))
+  return escapeHtml(String(value))
 }
 
 export function ssrRaw(value: unknown): string {
@@ -87,7 +79,7 @@ export function ssrRawText(tag: 'style' | 'script', value: unknown): string {
 }
 
 export function escAttr(value: unknown): string {
-  return escAttrStr(typeof value === 'string' ? value : String(value))
+  return escapeHtml(typeof value === 'string' ? value : String(value))
 }
 
 // What XML 1.0 forbids in a document: C0 controls but tab, LF and CR, U+FFFE, U+FFFF and lone surrogates.
@@ -166,7 +158,7 @@ export function ssrSpread(props: Record<string, unknown> | null | undefined, tag
     if (rawKey === 'dangerouslySetInnerHTML')
       throw new TypeError(SPREAD_DANGEROUS_HTML)
     const name = rawKey === 'className' ? 'class' : rawKey === 'htmlFor' ? 'for' : rawKey
-    if (isBlockedAttr(name) || ((tag === 'textarea' || tag === 'select') && name === 'value'))
+    if ((tag === 'textarea' || tag === 'select') && name === 'value')
       continue
     if (trackForm && value !== undefined) {
       const bit = FORM_ATTR_BITS[name.toLowerCase()]
@@ -299,7 +291,7 @@ export function ssrLoop<T>(items: Iterable<T> | null | undefined | false, render
 
 export function ssrChild(value: PrunelleChild): string {
   if (typeof value === 'string')
-    return escText(value)
+    return escapeHtml(value)
   if (typeof value === 'number')
     return String(value)
   if (value == null || typeof value === 'boolean')
@@ -313,7 +305,7 @@ export function ssrChild(value: PrunelleChild): string {
     return out
   }
   assertRenderable(value, 'text')
-  return escText(String(value))
+  return escapeHtml(String(value))
 }
 
 function serializeIslandProps(props: Record<string, unknown>): string {
