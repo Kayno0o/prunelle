@@ -610,9 +610,7 @@ describe('hydrating any server markup gives the DOM of a fresh mount, and stays 
         // A template that finds its node past another server node steps over it, so a head node of another markup stays; a tail node never does.
         const strayAllowed = injected || (typeof other === 'object' && fresh(other) !== fresh(state))
         expectFresh(host, fresh(state), strayAllowed, !injected)
-        // A text between two claimed elements of one array makes the first template step over it, and warn, though the server rendered exactly this.
-        const textBetween = state.a.k === 'mixed' || state.yes === 'arr' || state.no === 'arr' || state.yes === 'tarr' || state.no === 'tarr'
-        if (other === undefined && damages.length === 0 && !textBetween) {
+        if (other === undefined && damages.length === 0) {
           expect(warnings).toEqual([])
           expect(events).toEqual([])
           // Markup that is right is claimed as it stands: not a node taken out and put back. (An array is gathered into a fragment first, and a node made by hand replaces the server's.)

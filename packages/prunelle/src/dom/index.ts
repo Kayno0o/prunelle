@@ -144,7 +144,8 @@ export function template(html: string, isSvg?: boolean): () => Node {
         node = node.nextSibling
       if (node !== null && isRangeEnd(node))
         node = null
-      if (process.env.NODE_ENV !== 'production' && node !== stale)
+      // The text of an array between two elements is the server's own, and no template claims it.
+      if (process.env.NODE_ENV !== 'production' && node !== stale && !(node !== null && stale.nodeType === 3 && stale.nextSibling === node))
         warnMismatch(stale, expectedTag!, node !== null)
       const parent = stale.parentNode
       if (node === null) {
