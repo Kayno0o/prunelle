@@ -874,15 +874,9 @@ describe('a dynamic child template takes the namespace of its nearest svg, forei
 
   test('every element, in a template of its own or not, is made in the namespace its ancestors give it', () => {
     // A component may return an SVG-only tag as its root, to be used under an svg of its parent: that root is SVG without an svg around it.
-    // A dynamic <a> or <title> below such a root, with no <svg> of the component's own between, is left out: see the failing test below.
-    const leaks = (t: Tree, ns: Ns, sawSvg: boolean): boolean => {
-      const inside = within(ns, t.tag)
-      const saw = inside === 'svg' && (sawSvg || t.tag === 'svg')
-      return t.kids.some(k => (k.wrap !== 'none' && (k.tag === 'a' || k.tag === 'title') && inside === 'svg' && !saw) || leaks(k, inside, saw))
-    }
     const roots = fc.oneof(
       tree('html', 0).map(t => [t, 'html'] as const),
-      tree('svg', 0, false, ['g', 'feOffset', 'text', 'foreignObject']).filter(t => !leaks(t, 'svg', false)).map(t => [t, 'svg'] as const),
+      tree('svg', 0, false, ['g', 'feOffset', 'text', 'foreignObject']).map(t => [t, 'svg'] as const),
     )
     fc.assert(fc.property(roots, ([root, ns]) => {
       const A = domOf(`export function A() { const c = signal(true); const items = signal([1]); return ${markup(root)} }`)
@@ -894,8 +888,7 @@ describe('a dynamic child template takes the namespace of its nearest svg, forei
     }), { numRuns: 150 })
   })
 
-  // Found by the property above: svgDepth only rises at an <svg> tag, so the dynamic children of a component rooted in <g> are parsed as HTML unless their tag is an SVG-only one.
-  test.failing('a dynamic <a> under a component rooted in <g> is an SVG element', () => {
+  test('a dynamic <a> under a component rooted in <g> is an SVG element', () => {
     const A = domOf('export function A() { const c = signal(true); return <g>{c.value && <a />}</g> }')
     const host = document.createElement('div')
     host.appendChild(A())
@@ -1074,7 +1067,6 @@ describe('a fragment hydrates against its server markup and hides and shows like
     }), { numRuns: 250 })
   })
 
-  // Found by the property above, left out of it: a fragment that is the branch of a conditional inside an element is hydrated beside the server's copy of it.
   test.failing('a fragment shown by a conditional inside an element hydrates in place', () => {
     const src = 'export function A({ show }) { return <div>{show.value && <><b>1</b><i>2</i></>}</div> }'
     const host = document.createElement('pru-island')

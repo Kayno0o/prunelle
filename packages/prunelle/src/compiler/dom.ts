@@ -446,11 +446,21 @@ function compileElementTree(ctx: DomCompilerCtx, rootEl: JSXElement, scopeRewrit
     textSlotsByParent: new Map(), rangeSlotsByParent: new Map(), varAliases: new Map(),
   }
 
-  const html = buildElementHtml(ctx, tree, rootEl, rootVar, scopeRewrites)
+  const rootTag = jsxTagName(rootEl.openingElement.name)
+  // A root only SVG has (a component under its parent's <svg>) puts its dynamic children in the SVG namespace too, `<a>` and `<title>` included.
+  const prevSvgDepth = ctx.svgDepth
+  if (prevSvgDepth === 0 && SVG_CHILD_TAGS.has(rootTag))
+    ctx.svgDepth = 1
+  let html: string
+  try {
+    html = buildElementHtml(ctx, tree, rootEl, rootVar, scopeRewrites)
+  }
+  finally {
+    ctx.svgDepth = prevSvgDepth
+  }
   resolveElementAliases(tree)
   coalesceLeafEffects(tree.ops, tree.depKeys, ctx.alias)
 
-  const rootTag = jsxTagName(rootEl.openingElement.name)
   const tmplName = ctx.freshVar('_t')
   const isSvg = ctx.svgDepth > 0 ? rootTag !== 'svg' : SVG_CHILD_TAGS.has(rootTag)
   ctx.templates.push({ name: tmplName, html, isSvg })
