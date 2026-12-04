@@ -618,7 +618,7 @@ describe('hydrating any server markup gives the DOM of a fresh mount, and stays 
           if (!rebuilt)
             expect(touched).toEqual([])
         }
-        // The list in the <ul> reports exactly what it removed and added. The two-node rows report what is left over or missing as whole rows: a node lost from the end of a row is rebuilt without a word, so only exact markup and extra nodes are checked.
+        // The list in the <ul> reports exactly what it removed and added. The two-node rows report what is left over or missing as whole rows: a node lost from the end of a row is rebuilt without a word (the event counts whole rows, as the docs say, #458), so only exact markup and extra nodes are checked.
         expect(events.filter(e => e.from === 'UL').map(e => e.detail)).toEqual(listMismatch ? [detail] : [])
         const rangedEvents = events.filter(e => e.from === 'DIV').length
         if (rangedExact || typeof other === 'string')
