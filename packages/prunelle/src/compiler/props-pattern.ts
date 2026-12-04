@@ -48,6 +48,7 @@ function createBinder(
   const { jsxNodes, use, freshVar, compileExpression } = ctx
 
   const hoist = (init: string): string => hoistInto(ctx, hoisted!, init)
+  const unsourced = new Set<string>()
 
   function bindDefault(pat: Extract<Node, { type: 'AssignmentPattern' }>, src: string): void {
     const defExpr = compileExpression(pat.right, running)
@@ -95,12 +96,19 @@ function createBinder(
       else {
         canOmit = false
       }
-      if (propSrc !== undefined)
+      if (propSrc === undefined)
+        collectPatternNames(prop.value, unsourced)
+      else
         bind(prop.value, propSrc)
     }
   }
 
   function bind(pat: Node, src: string): void {
+    // A name a read cannot source here (under a computed key with nothing hoisted) and every name whose default reads one are read through a getter of their own.
+    if (unsourced.size > 0 && pat.type !== 'Identifier' && referencesAny(pat, unsourced)) {
+      collectPatternNames(pat, unsourced)
+      return
+    }
     if (pat.type === 'Identifier') {
       reads.set(pat.name, src)
       running.set(pat.name, src)
@@ -167,20 +175,35 @@ function compilePatternSource(ctx: PatternContext, patNode: Node, outerRewrites:
   return sub.toString()
 }
 
-// The pattern a read runs: only the property binding `name`, so another property's default does not run on this read.
+type ObjectProperty = Extract<ObjectPattern['properties'][number], { type: 'Property' }>
+
+function propertySource(ctx: PatternContext, prop: ObjectProperty, outerRewrites: ReadonlyMap<string, string>): string {
+  const sub = new SourceEditor(ctx.code.slice(prop.start, prop.end))
+  const base = prop.start
+  if (prop.computed)
+    sub.replace(prop.key.start - base, prop.key.end - base, ctx.compileExpression(prop.key, outerRewrites))
+  sub.replace(prop.value.start - base, prop.value.end - base, compilePatternSource(ctx, prop.value, outerRewrites))
+  return sub.toString()
+}
+
+// The pattern a read runs: only the property binding `name`, so another property's default does not run on this read, plus the earlier properties its default reads.
 function patternFor(ctx: PatternContext, pattern: Node, name: string, outerRewrites: ReadonlyMap<string, string>): string {
   if (pattern.type === 'ObjectPattern') {
-    for (const prop of (pattern as ObjectPattern).properties) {
+    const props = (pattern as ObjectPattern).properties
+    const boundBy = (prop: (typeof props)[number]): Set<string> => {
       const bound = new Set<string>()
       collectPatternNames(prop.type === 'RestElement' ? prop.argument : prop.value, bound)
-      if (prop.type === 'Property' && bound.has(name)) {
-        const sub = new SourceEditor(ctx.code.slice(prop.start, prop.end))
-        const base = prop.start
-        if (prop.computed)
-          sub.replace(prop.key.start - base, prop.key.end - base, ctx.compileExpression(prop.key, outerRewrites))
-        sub.replace(prop.value.start - base, prop.value.end - base, compilePatternSource(ctx, prop.value, outerRewrites))
-        return `{ ${sub.toString()} }`
+      return bound
+    }
+    const at = props.findIndex(prop => prop.type === 'Property' && boundBy(prop).has(name))
+    if (at !== -1) {
+      const needed = [props[at] as ObjectProperty]
+      for (let i = at - 1; i >= 0; i--) {
+        const earlier = props[i]!
+        if (earlier.type === 'Property' && needed.some(later => referencesAny(later, boundBy(earlier))))
+          needed.unshift(earlier)
       }
+      return `{ ${needed.map(prop => propertySource(ctx, prop, outerRewrites)).join(', ')} }`
     }
   }
   return compilePatternSource(ctx, pattern, outerRewrites)

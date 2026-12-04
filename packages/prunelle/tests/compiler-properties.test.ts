@@ -1337,8 +1337,6 @@ describe('destructured props and loop rows with defaults behave like native dest
     ))
     fc.assert(fc.property(keyedCase, ([c, keyName, rows, next]) => {
       const src = `export function A({ rows }) { return <ul>{rows.value.map((${c.pattern}) => <li key={fmt(${keyName})}>${readsOf(c)}</li>)}</ul> }`
-      // A computed key in a keyed row is left out: see the failing test below.
-      fc.pre(!c.pattern.includes(COMPUTED))
       const wanted = rows.map(row => native(c, row))
       const wantedNext = next.map(row => native(c, row))
       const keyAt = c.names.indexOf(keyName)
@@ -1361,8 +1359,7 @@ describe('destructured props and loop rows with defaults behave like native dest
     }), { numRuns: 100 })
   })
 
-  // Found by the property above, left out of it: the key function of a keyed loop does not know a name bound under a computed key, so a default reading it is a ReferenceError.
-  test.failing('a keyed row whose key reads a default that reads a binding under a computed key renders', () => {
+  test('a keyed row whose key reads a default that reads a binding under a computed key renders', () => {
     const run = harness(false)
     const rows = signal([{ kk: 1 }])
     const host = document.createElement('div')
