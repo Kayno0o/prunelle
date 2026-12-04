@@ -149,7 +149,8 @@ export function template(html: string, isSvg?: boolean): () => Node {
       const parent = stale.parentNode
       if (node === null) {
         hydrating = false
-        hydrateNode = null
+        // Where the server's nodes go on, for the range that claimed them to clear.
+        hydrateNode = stale.nextSibling
         node = clone()
         parent?.replaceChild(node, stale)
       }

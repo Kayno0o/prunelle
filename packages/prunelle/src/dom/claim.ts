@@ -56,17 +56,23 @@ export function claimInsert<T>(
   const prev = claimed === null ? moveCursor(false, null) : moveCursor(true, claimed)
   let result: T
   let end: Node | null
+  let tail: Node | null
   try {
     result = fn()
     end = hydrateCursor()
   }
   finally {
-    moveCursor(...prev)
+    tail = moveCursor(...prev)[1]
   }
   const consumed = claimed !== null && end !== claimed
   if (startMarker !== undefined) {
     const firstNow = startMarker === null ? parent.firstChild : startMarker.nextSibling
-    return { result, marker, claimed, nodes: between(firstNow, marker), consumed }
+    const nodes = between(firstNow, marker)
+    // A fragment hydrates to null: the server's nodes from where its cursor stopped, a mismatch included, were never claimed.
+    const at = nodes?.indexOf(tail!) ?? 0
+    if (result === null && at > 0)
+      nodes!.splice(at).forEach(n => parent.removeChild(n))
+    return { result, marker, claimed, nodes, consumed }
   }
   if (marker === null) {
     const from = claimed !== null && claimed.parentNode === parent ? claimed : parent.lastChild

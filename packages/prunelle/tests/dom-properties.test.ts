@@ -477,7 +477,7 @@ describe('hydrating any server markup gives the DOM of a fresh mount, and stays 
   }
 
   // The hydrated DOM is the fresh mount's. A node a branch or a dynamic child stepped over stays where it was, as an extension's node would, so after one of those the fresh nodes only have to be there in order.
-  function expectFresh(host: Element, html: string, strayAllowed: boolean): void {
+  function expectFresh(host: Element, html: string, strayAllowed: boolean, tailExact = false): void {
     if (!strayAllowed) {
       expect(host.innerHTML).toBe(html)
       return
@@ -490,6 +490,11 @@ describe('hydrating any server markup gives the DOM of a fresh mount, and stays 
     expect(got.list).toEqual(want.list)
     expect(subsequence(want.branch, got.branch)).toBe(true)
     expect(subsequence(want.dynamic, got.dynamic)).toBe(true)
+    if (tailExact) {
+      const last = (shapes: string[]): string | undefined => shapes.findLast(s => s !== '""')
+      expect(last(got.branch)).toEqual(last(want.branch))
+      expect(last(got.dynamic)).toEqual(last(want.dynamic))
+    }
   }
 
   type Damage =
@@ -601,10 +606,10 @@ describe('hydrating any server markup gives the DOM of a fresh mount, and stays 
           for (const [name, original] of originals)
             proto[name] = original
         }
-        // Known gap: a branch or child that hydrates to nothing but claimed nodes (a fragment) takes every server node of its range as its own, so the ones its fresh nodes do not replace stay until the next toggle.
-        const keepsServerTail = typeof other === 'object' && (state.a.k === 'frag' || (state.cond ? state.yes : state.no) === 'frag') && fresh(other) !== fresh(state)
-        const strayAllowed = keepsServerTail || damages.some(d => (d.region === 1 || d.region === 2) && (d.t === 'inject' || d.t === 'copy' || d.t === 'swap'))
-        expectFresh(host, fresh(state), strayAllowed)
+        const injected = damages.some(d => (d.region === 1 || d.region === 2) && (d.t === 'inject' || d.t === 'copy' || d.t === 'swap'))
+        // A template that finds its node past another server node steps over it, so a head node of another markup stays; a tail node never does.
+        const strayAllowed = injected || (typeof other === 'object' && fresh(other) !== fresh(state))
+        expectFresh(host, fresh(state), strayAllowed, !injected)
         // A text between two claimed elements of one array makes the first template step over it, and warn, though the server rendered exactly this.
         const textBetween = state.a.k === 'mixed' || state.yes === 'arr' || state.no === 'arr' || state.yes === 'tarr' || state.no === 'tarr'
         if (other === undefined && damages.length === 0 && !textBetween) {
