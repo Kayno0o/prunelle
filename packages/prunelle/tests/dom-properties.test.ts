@@ -795,8 +795,7 @@ describe('insert and show render any value, leave no stale node, and keep the ol
   })
 
   test('a show renders the branch its condition picks, and a branch that throws leaves the old one standing with its cleanups unrun', () => {
-    // `show` has no case for a bigint at the top of a branch (it renders nothing where `insert` renders its digits), so none is generated there.
-    const branch = spec.filter(s => distinctRefs(s) && !(s.t === 'text' && typeof s.v === 'bigint'))
+    const branch = spec.filter(distinctRefs)
     const step = fc.record({ cond: fc.boolean(), throws: fc.boolean(), a: branch, b: branch })
     fc.assert(fc.property(fc.boolean(), fc.boolean(), fc.array(step, { minLength: 1, maxLength: 10 }), (withMarker, withElse, steps) => {
       const { parent, pre, post, marker } = frame(withMarker)

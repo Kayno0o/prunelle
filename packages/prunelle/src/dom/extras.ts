@@ -579,7 +579,7 @@ export function show(
       return
     }
 
-    if (typeof rendered === 'string' || typeof rendered === 'number') {
+    if (typeof rendered === 'string' || typeof rendered === 'number' || typeof rendered === 'bigint') {
       const str = String(rendered)
       if (str === '') {
         clearStale()
