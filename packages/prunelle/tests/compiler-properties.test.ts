@@ -1368,13 +1368,15 @@ describe('destructured props and loop rows with defaults behave like native dest
     dispose()
   })
 
-  // Found by the property above, left out of it: the key function of a keyed loop recomputes a default of its own.
-  test.failing('a keyed row whose key reads a defaulted binding runs that default once', () => {
+  // Found by the property above, left out of it: the key evaluates a computed default apart from the row, which the compiler warns about rather than ship a shared evaluation in every keyed list (#463).
+  test('a keyed row whose key reads a computed default is warned about, the key evaluating it apart from the row', () => {
+    const source = 'export function A({ rows }) { return <ul>{rows.value.map(({ a = make() }) => <li key={fmt(a)}>{a}</li>)}</ul> }'
     const run = harness(false)
     const rows = signal([{}])
     const host = document.createElement('div')
-    const dispose = domIndex.mount(host, () => domWith('export function A({ rows }) { return <ul>{rows.value.map(({ a = make() }) => <li key={fmt(a)}>{a}</li>)}</ul> }', { ...run.bindings, fmt })({ rows }))
-    expect(run.counter.makes).toBe(1)
+    const dispose = domIndex.mount(host, () => domWith(source, { ...run.bindings, fmt })({ rows }))
+    expect(run.counter.makes).toBe(2)
+    expect(analyzeModule('A.tsx', source).warnings.map(w => w.message)).toEqual(['prunelle compiler: key={fmt(a)} in A.tsx reads `a`, whose default `make()` the key evaluates again on every update, apart from the row: key on a field of the item itself, such as key={item.id}.'])
     dispose()
   })
 })

@@ -88,6 +88,20 @@ describe('prunelle refuses mistakes carried over from other frameworks', () => {
     accepts('<div onFocusIn={fn} />')
   })
 
+  test('a list key reading a row binding with a computed default warns, since the key evaluates it again on every update (#463)', () => {
+    const warningsOf = (row: string): string[] => analyzeModule('List.tsx', `export default function List({ rows, make }) { return <ul>{rows.map(${row})}</ul> }`).warnings.map(w => w.message)
+    expect(warningsOf('({ a = make() }) => <li key={a}>{a}</li>')).toEqual(['prunelle compiler: key={a} in List.tsx reads `a`, whose default `make()` the key evaluates again on every update, apart from the row: key on a field of the item itself, such as key={item.id}.'])
+    expect(warningsOf('({ a: { b } = {} }) => <li key={String(b)}>x</li>')).toHaveLength(1)
+    expect(warningsOf('(row = make()) => <li key={row.id}>x</li>')).toHaveLength(1)
+    expect(warningsOf('([first = make()]) => <li key={first}>x</li>')).toHaveLength(1)
+    expect(warningsOf('({ ...rest } = make()) => <li key={rest.id}>x</li>')).toHaveLength(1)
+    expect(warningsOf('({ a = make() }) => <li title={a}>x</li>')).toEqual([])
+    expect(warningsOf('({ a = 1, b = \'x\' }) => <li key={`${a}${b}`}>x</li>')).toEqual([])
+    expect(warningsOf('({ id, a = make() }) => <li key={id}>{a}</li>')).toEqual([])
+    expect(warningsOf('({ id, a = make() }) => <li key={id.a}>{a}</li>')).toEqual([])
+    expect(warningsOf('({ a = make() }) => <li>{a}</li>')).toEqual([])
+  })
+
   test('onChange on a text field warns, since it fires on commit rather than per keystroke', () => {
     const warningsOf = (jsx: string): string[] => analyzeModule('Page.tsx', `export default function Page() { const fn = () => {}; return ${jsx} }`).warnings.map(w => w.message)
     expect(warningsOf('<input aria-label="x" onChange={fn} />')).toEqual(['prunelle compiler: onChange on <input> in Page.tsx fires when the field loses focus, not per keystroke; write onInput={...} for every keystroke.'])

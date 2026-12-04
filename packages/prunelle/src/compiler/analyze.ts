@@ -17,6 +17,7 @@ import { findNodeEnvReads } from './node-env'
 import { assertNoKayImport, checkExportHydrate, checkHabits, checkHydrateMode, checkMistakes, frontmatterMistake, guarded, islandRemoved, PrunelleMistake, mistake, serverOnlyTagError, staticStringValue } from './mistakes'
 import { walkScoped } from './scope'
 import { calleeName, createExprContext, decodeHtmlEntities, EVENT_ATTR, formatCodeFrame, formatDiagnostic, formatLoc, isComponentTag, isJsxNode, jsxTagName, resolvePrunelleTag, unwrapTsExpr } from './shared'
+import { checkKeyDefaults } from './key-defaults'
 import { checkBodyPropsDestructure } from './props-body'
 import { checkBareSignals } from './signal-reads'
 import type { BindingUnit } from './spread-handlers'
@@ -623,6 +624,7 @@ export function analyzeModule(filename: string, code: string, program: Program =
   const interactivity = resolveInteractivity(body.bindings, decls.exportLocals)
   if (body.hasJsx) {
     checkBodyPropsDestructure(program, code, interactivity.browserSpans, jsxNodes, filename, warnings)
+    checkKeyDefaults(program, code, filename, warnings)
     checkStaticSpreadHandlers(body.units, decls.localInits, interactivity, filename, warnings)
   }
   const page = interactivity.exports.get('default')
