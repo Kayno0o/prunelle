@@ -164,6 +164,12 @@ export function spread(el: Element, getProps: () => Record<string, unknown> | nu
     const types = new Set<string>()
     const props = getProps() ?? {}
     const nextKeys = Object.keys(props)
+    if (process.env.NODE_ENV !== 'production') {
+      for (const [a, b] of [['class', 'className'], ['for', 'htmlFor']] as const) {
+        if (Object.hasOwn(props, a) && Object.hasOwn(props, b))
+          throw new TypeError(`prunelle: a spread holds both ${a} and ${b}: keep one, they set the same attribute.`)
+      }
+    }
 
     clearRemovedProps(el, props, prevVals)
 

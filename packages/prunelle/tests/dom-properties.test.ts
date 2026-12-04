@@ -994,6 +994,25 @@ describe('a style object is the same declarations on the server, in the DOM, and
     }), { numRuns: 1000 })
   })
 
+  test('a spread holding class and className, or for and htmlFor, is refused with its fix, as written together in markup', () => {
+    for (const [a, b, pair] of [['class', 'className', 'class and className'], ['className', 'class', 'class and className'], ['for', 'htmlFor', 'for and htmlFor'], ['htmlFor', 'for', 'for and htmlFor']] as const) {
+      const message = (thrown(() => {
+        root((dispose) => {
+          spread(el('label'), () => ({ [a]: 'x', [b]: 'y' }))
+          dispose()
+        })
+      }) as Error).message
+      expect(message).toBe(`prunelle: a spread holds both ${pair}: keep one, they set the same attribute.`)
+    }
+    // One of each pair alone is fine.
+    const label = el('label')
+    root((dispose) => {
+      spread(label, () => ({ className: 'x', htmlFor: 'y' }))
+      dispose()
+    })
+    expect([label.getAttribute('class'), label.getAttribute('for')]).toEqual(['x', 'y'])
+  })
+
   test('a spread leaves an element as a fresh spread of the last props would, whatever the props before', () => {
     const value = fc.oneof(fc.constantFrom('a', 'b'), fc.constant(true), fc.constant(false), fc.constantFrom(null, undefined))
     const props = fc.record({
@@ -1009,7 +1028,7 @@ describe('a style object is the same declarations on the server, in the DOM, and
       value: fc.constantFrom('v', '', null, undefined),
       checked: fc.boolean(),
     }, { requiredKeys: [] })
-    // `class` and `className` (and `for` and `htmlFor`) together are one attribute given twice, and the last one given wins only when both are written: not a case to model.
+    // `class` and `className` (and `for` and `htmlFor`) together are one attribute given twice, refused in dev by the test above, so never generated here.
     const withStyle = fc.record({ props: props.filter(p => !('class' in p && 'className' in p) && !('for' in p && 'htmlFor' in p)), asString: fc.boolean() }).map(({ props, asString }) => (asString && props.style !== undefined ? { ...props, style: styleText(props.style) } : props))
     fc.assert(fc.property(withStyle, withStyle, (first, second) => {
       const make = (): HTMLInputElement => el('input')
