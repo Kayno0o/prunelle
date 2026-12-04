@@ -2,7 +2,7 @@
 
 import type { JSXElement } from 'oxc-parser'
 import { isAbsolute, relative } from 'node:path'
-import { escapeStaticAttr, jsxTagName } from './shared'
+import { escapeStaticAttr, jsxTagName, offsetToLineCol } from './shared'
 
 const DEV_SOURCE_SKIP_TAGS = new Set([
   'html',
@@ -35,41 +35,16 @@ function hasDevSourceAttr(node: JSXElement): boolean {
   return false
 }
 
-/** Precomputes the character offset of every 1-based line start in `code`. */
-export function buildLineStarts(code: string): number[] {
-  const starts = [0]
-  for (let i = 0; i < code.length; i++) {
-    if (code.charCodeAt(i) === 10)
-      starts.push(i + 1)
-  }
-  return starts
-}
-
-/** O(log N) lookup of 1-based `{ line, col }` for a character offset using precomputed `lineStarts`. */
-export function offsetToLineColFast(lineStarts: readonly number[], offset: number): { line: number, col: number } {
-  const clamped = offset < 0 ? 0 : offset
-  let lo = 0
-  let hi = lineStarts.length - 1
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1
-    if (lineStarts[mid]! <= clamped)
-      lo = mid
-    else
-      hi = mid - 1
-  }
-  return { line: lo + 1, col: clamped - lineStarts[lo]! + 1 }
-}
-
 /** Formats ` data-pru-src="relPath:line:col"` for an intrinsic JSX element, or `''` when skipped. */
 export function formatDevSourceAttr(
   node: JSXElement,
   tag: string,
   relPath: string,
-  lineStarts: readonly number[],
+  code: string,
 ): string {
   if (DEV_SOURCE_SKIP_TAGS.has(tag) || hasDevSourceAttr(node))
     return ''
-  const { line, col } = offsetToLineColFast(lineStarts, node.openingElement.start)
+  const { line, col } = offsetToLineCol(code, node.openingElement.start)
   return ` data-pru-src="${escapeStaticAttr(`${relPath}:${line}:${col}`)}"`
 }
 
@@ -82,6 +57,5 @@ export function createDevSourceAttr(
   if (devSourceRoot === undefined)
     return NOOP_DEV_SOURCE
   const relPath = toDevRelPath(filename, devSourceRoot)
-  const lineStarts = buildLineStarts(code)
-  return (node, tag) => formatDevSourceAttr(node, tag, relPath, lineStarts)
+  return (node, tag) => formatDevSourceAttr(node, tag, relPath, code)
 }
