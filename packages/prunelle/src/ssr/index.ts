@@ -116,7 +116,7 @@ export function ssrAttr(name: string, value: unknown, tag?: string): string {
     assertRenderable(value, name)
     return value ? ` ${name}` : ''
   }
-  if (name === 'value' && typeof value === 'boolean')
+  if ((name === 'value' || name === 'class') && typeof value === 'boolean')
     return ''
   if (typeof value === 'boolean') {
     if (isStringBoolAttr(name))

@@ -8,7 +8,7 @@ import { isHydrating } from './index'
 export function setClass(el: Element, value: unknown): void {
   if (process.env.NODE_ENV !== 'production')
     assertRenderable(value, 'class')
-  const str = value == null || value === false ? '' : String(value)
+  const str = value == null || typeof value === 'boolean' ? '' : String(value)
   const cur = el.className
   if (typeof cur === 'string') {
     if (cur !== str) {

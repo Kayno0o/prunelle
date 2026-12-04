@@ -141,7 +141,7 @@ export function formatStaticAttrValue(name: string, value: string | number | boo
     return ''
   if (name === 'checked' || name === 'selected' || name === 'muted')
     return value ? ` ${name}` : ''
-  if (name === 'value' && typeof value === 'boolean')
+  if ((name === 'value' || name === 'class') && typeof value === 'boolean')
     return ''
   if (typeof value === 'boolean') {
     if (isStringBoolAttr(name))

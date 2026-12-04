@@ -362,12 +362,12 @@ describe('SSR and DOM output show the same page for the same props (d296fd7, 48d
 
   // The same attributes written as literals, which the compiler folds into the template, and passed as props, which the runtime writes.
   test('a literal folded at compile time renders the same as the value passed as a prop, on both targets', () => {
-    const names = ['title', 'data-n', 'aria-expanded', 'hidden', 'draggable', 'tabindex'] as const
+    const names = ['class', 'title', 'data-n', 'aria-expanded', 'hidden', 'draggable', 'tabindex'] as const
     const literal = fc.oneof(text, fc.integer({ min: -3, max: 3 }), fc.boolean(), fc.constant(null), fc.constant(undefined), fc.constantFrom(0, ''))
     const code = (v: unknown): string => v === undefined ? 'undefined' : JSON.stringify(v)
     const props = names.map(n => `${n}={p[${JSON.stringify(n)}]}`).join(' ')
     const viaProps = `export function A(p) { return <div ${props}><input type="checkbox" checked={p.checked} indeterminate={p.indeterminate} /><input type="text" value={p.value} /><select><option>first</option><option selected={p.selected}>{p.text}</option></select><video muted={p.muted} /></div> }`
-    fc.assert(fc.property(fc.record({ title: literal, 'data-n': literal, 'aria-expanded': literal, hidden: literal, draggable: literal, tabindex: literal, checked: flag, indeterminate: flag, value: fieldValue, selected: flag, muted: flag, text: literal }), (p) => {
+    fc.assert(fc.property(fc.record({ class: literal, title: literal, 'data-n': literal, 'aria-expanded': literal, hidden: literal, draggable: literal, tabindex: literal, checked: flag, indeterminate: flag, value: fieldValue, selected: flag, muted: flag, text: literal }), (p) => {
       const folded = `export function A() { return <div ${names.map(n => `${n}={${code(p[n])}}`).join(' ')}><input type="checkbox" checked={${code(p.checked)}} indeterminate={${code(p.indeterminate)}} /><input type="text" value={${code(p.value)}} /><select><option>first</option><option selected={${code(p.selected)}}>{${code(p.text)}}</option></select><video muted={${code(p.muted)}} /></div> }`
       const [server, dom] = bothShapes(folded, undefined)
       expect(dom).toEqual(server)
@@ -380,7 +380,7 @@ describe('SSR and DOM output show the same page for the same props (d296fd7, 48d
   test('plain, boolean and aria attributes of any value, and text children', () => {
     parity(
       'export function A(p) { return <div class={p.c} title={p.t} id="x" data-n={p.n} hidden={p.h} aria-expanded={p.b} draggable={p.d} tabindex={p.i}>{p.text}<b>{p.t}</b></div> }',
-      fc.record({ c: value, t: value, n: value, h: flag, b: flag, d: flag, i: value, text: value }),
+      fc.record({ c: fc.oneof(value, fc.boolean()), t: value, n: value, h: flag, b: flag, d: flag, i: value, text: value }),
     )
   })
 
@@ -395,7 +395,7 @@ describe('SSR and DOM output show the same page for the same props (d296fd7, 48d
     parity(
       'export function A(p) { return <div><input {...p.r} {...p.f} /><div {...p.r}>{p.r.children}</div><textarea {...p.r} {...p.a} /><select {...p.r}><option {...p.o}>a</option><option>b</option></select></div> }',
       fc.record({
-        r: fc.record({ hidden: flag, 'aria-hidden': flag, title: value, class: value, htmlFor: value, 'data-x': value, onclick: value, key: value, ref: value, children: value }, { requiredKeys: [] }),
+        r: fc.record({ hidden: flag, 'aria-hidden': flag, title: value, class: fc.oneof(value, fc.boolean()), htmlFor: value, 'data-x': value, onclick: value, key: value, ref: value, children: value }, { requiredKeys: [] }),
         f: fc.record({ checked: flag, disabled: flag, indeterminate: flag, value: fieldValue, type: fc.constantFrom('text', undefined) }, { requiredKeys: [] }),
         a: fc.record({ value: areaValue, disabled: flag }, { requiredKeys: [] }),
         // A falsy `selected` leaves a single-option select with nothing chosen in happy-dom; a browser picks the first option again.
