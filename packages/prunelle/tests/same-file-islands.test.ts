@@ -4,11 +4,11 @@ import { afterAll, describe, expect, it, spyOn } from 'bun:test'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { pruneForClient } from '../src/build/client-prune'
+import { clientNeeds, pruneForClient } from '../src/build/client-prune'
 import { analyzeBundleWeights, build } from '../src/build/index'
 import { checkProject } from '../src/cli/check'
 import { runCli } from '../src/cli/index'
-import { parseTsx } from '../src/compiler/analyze'
+import { analyzeModule, parseTsx } from '../src/compiler/analyze'
 import { testApp, testBrowser } from '../src/test/index'
 
 const tempDirs: string[] = []
@@ -88,6 +88,47 @@ describe('the client copy of a module holding islands (#3661)', () => {
       '',
       'sideEffect()',
     ].join('\n'))
+  })
+
+  it('keeps a top-level array or object destructuring an island reads, and drops one it does not (#450)', () => {
+    const code = [
+      'import { signal } from \'prunelle\'',
+      'import { env } from \'./server\'',
+      'import { zipOf } from \'./zip\'',
+      'const [first, ...rest] = \'Julie Kierzek\'.split(\' \')',
+      'const { city, zip: postcode } = { city: \'Lyon\', zip: zipOf(\'69001\') }',
+      'const { secret } = env',
+      'export function Name() { const open = signal(false); return <button type="button" onClick={() => open.value = !open.value}>{first} {rest.join(\' \')} {postcode}</button> }',
+      'export default function Page() { return <main>{secret}<Name /></main> }',
+    ].join('\n')
+    const analysis = analyzeModule('Page.tsx', code)
+    const pruned = pruneForClient(code, analysis.program, clientNeeds(analysis, ['Name']))
+    expect(pruned).toContain('const [first, ...rest] = \'Julie Kierzek\'.split(\' \')')
+    expect(pruned).toContain('import { zipOf } from \'./zip\'')
+    expect(pruned).toContain('const { city, zip: postcode } = { city: \'Lyon\', zip: zipOf(\'69001\') }')
+    expect(pruned).not.toContain('secret')
+    expect(pruned).not.toContain('./server')
+  })
+
+  it('scans a destructuring\'s initialiser once, whatever the names it binds (#450)', () => {
+    const lazy = 'const [lazy, label] = [import(\'./x\'), \'x\']\nexport default function Page() { return <main>{label}</main> }'
+    expect(analyzeModule('Page.tsx', lazy).dynamicImports).toEqual([{ source: './x', start: 23 }])
+    const spread = 'function Btn(props: Record<string, unknown>) { return <button type="button" {...props} /> }\nconst { button, size } = { button: <Btn onClick={() => 1} />, size: 1 }\nexport default function Page() { return <main>{button}{size}</main> }'
+    expect(analyzeModule('Page.tsx', spread).warnings.map(w => w.message.slice(0, 42))).toEqual(['prunelle compiler: "onClick" passed to <Bt'])
+  })
+
+  it('ships the destructured name an imported island renders in its chunk (#450)', async () => {
+    const dir = appWith({
+      'src/components/name.tsx': [
+        'import { signal } from \'prunelle\'',
+        'const [first, ...rest] = \'Julie Kierzek\'.split(\' \')',
+        'export function Name() { const open = signal(false); return <button type="button" onClick={() => open.value = !open.value}>{first} {rest.join(\' \')} {open.value ? \'open\' : \'closed\'}</button> }',
+      ].join('\n'),
+      'src/routes/index.tsx': 'import { Name } from \'../components/name\'\nexport default function Home() { return <main><Name /></main> }\n',
+    })
+    await build({ root: dir, minify: false })
+    const client = readdirSync(join(dir, 'dist/client')).filter(f => f.endsWith('.js')).map(f => readFileSync(join(dir, 'dist/client', f), 'utf8')).join('\n')
+    expect(client).toContain('Julie Kierzek')
   })
 })
 

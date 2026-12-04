@@ -4,11 +4,13 @@ import type { Function as OxcFunction, Node, Program } from 'oxc-parser'
 import type { Interactivity } from './interactivity'
 import type { CompilerWarning } from './mistakes'
 import { walk } from './ast'
-import { EVENT_ATTR, isComponentTag, jsxTagName, unwrapTsExpr } from './shared'
+import { collectPatternNames, EVENT_ATTR, isComponentTag, jsxTagName, unwrapTsExpr } from './shared'
 
 export interface BindingUnit {
   name: string
   node: Node
+  /** The other names a destructuring declarator binds, sharing its facts (#450). */
+  aliases?: string[] | undefined
 }
 
 // A module's body as top-level bindings, each with the node holding its code; module-level statements go under ''.
@@ -21,8 +23,12 @@ export function bindingUnits(program: Program): BindingUnit[] {
       units.push({ name: node.id.name, node })
     }
     else if (node.type === 'VariableDeclaration') {
-      for (const d of node.declarations)
-        units.push({ name: d.id.type === 'Identifier' ? d.id.name : '', node: d })
+      for (const d of node.declarations) {
+        const names = new Set<string>()
+        collectPatternNames(d.id, names)
+        const [name = '', ...aliases] = names
+        units.push({ name, node: d, aliases })
+      }
     }
     else {
       units.push({ name: '', node })

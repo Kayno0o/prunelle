@@ -430,7 +430,7 @@ const TS_EXPR_WRAPPERS = new Set(['TSAsExpression', 'TSNonNullExpression', 'TSSa
 function scanBody(program: Program, filename: string, code: string, imports: ImportScan, decls: DeclarationScan, warnings: CompilerWarning[], loadCode: ReadonlySet<Node>): BodyScan {
   const units = bindingUnits(program)
   const body: BodyScan = { hasJsx: false, usesRenderContext: imports.usesRenderContext, hydrateUses: new Map(), hydrateModes: new Set(), jsxTags: new Set(), dynamicImports: [], bindings: [], units }
-  const tracked = new Set(units.map(u => u.name))
+  const tracked = new Set(units.flatMap(u => [u.name, ...u.aliases ?? []]))
   for (const imp of imports.imports) {
     for (const spec of imp.specifiers)
       tracked.add(spec.local)
@@ -498,6 +498,7 @@ function scanBody(program: Program, filename: string, code: string, imports: Imp
       if (!memberObjStarts.has(start))
         addMember(binding, name, '*')
     }
+    body.bindings.push(...unit.aliases?.map(name => ({ ...binding, name })) ?? [])
   }
   return body
 }
