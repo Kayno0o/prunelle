@@ -1,6 +1,6 @@
 {
   "name": "@prunellejs/otel",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "Zero-dependency OpenTelemetry traces for Prunelle: each request and its middleware, load, render and stream phases, sent over OTLP/HTTP",
   "license": "MIT",
   "type": "module",
@@ -21,6 +21,6 @@
     "directory": "packages/plugin-otel"
   },
   "peerDependencies": {
-    "prunelle": "^0.10.0"
+    "prunelle": "^0.10.1"
   }
 }
