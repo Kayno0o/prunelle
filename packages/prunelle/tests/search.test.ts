@@ -22,7 +22,7 @@ import {
   search,
 } from '@prunellejs/search'
 import type { SearchIndex } from '@prunellejs/search'
-import type { LegacySearchIndex, SearchIndexDocument } from '@prunellejs/search/client'
+import type { SearchIndexDocument } from '@prunellejs/search/client'
 import {
   clearSearchCache,
   createSearchSource,
@@ -749,10 +749,6 @@ describe('#279 the index is inverted and keeps excerpts, not page bodies', () =>
     expect(hits.map(h => [h.url, h.score])).toEqual([['/thrice', 3.8], ['/once', 3], ['/prefix', 2], ['/stem', 1]])
   })
 
-  it('still answers from an index written with whole bodies (version 1)', () => {
-    const legacy = { version: 1 as const, locale: 'en', documents: [doc('/old', 'Old', 'legacy body about espresso machines')] }
-    expect(queryIndex(legacy, 'espresso').map(h => h.url)).toEqual(['/old'])
-  })
 })
 
 describe('#147 search extraction runs in linear time on hostile input', () => {
@@ -867,11 +863,9 @@ describe('#192 search links only to routed, indexable pages on the site', () => 
     expect(renderSearchPage({ action: '/search', query: 'x', locale: 'en', hits: [] })).toContain('<meta name="robots" content="noindex">')
   })
 
-  it('re-exports SearchIndexDocument and LegacySearchIndex from @prunellejs/search/client (#302)', () => {
+  it('re-exports SearchIndexDocument from @prunellejs/search/client (#302)', () => {
     const doc: SearchIndexDocument = { url: '/a', title: 'A', headings: [], excerpt: 'lead', locale: 'en' }
-    const legacy: LegacySearchIndex = { version: 1, locale: 'en', documents: [{ url: '/a', title: 'A', headings: [], body: 'lead', locale: 'en' }] }
     expect(doc.url).toBe('/a')
-    expect(queryIndex(legacy, 'lead')).toHaveLength(1)
   })
 
   it('falls back to the primary locale subtag when filtering regional locales (#184)', async () => {

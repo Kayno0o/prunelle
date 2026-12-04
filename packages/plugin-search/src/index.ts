@@ -25,7 +25,6 @@ export { renderSearchPage } from './page'
 export type {
   BuildSearchIndexOptions,
   HighlightSegment,
-  LegacySearchIndex,
   SearchBuildData,
   SearchCommandItem,
   SearchCommandSource,

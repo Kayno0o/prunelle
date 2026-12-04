@@ -45,13 +45,6 @@ export interface SearchIndex extends SearchIndexTerms {
   documents: SearchIndexDocument[]
 }
 
-/** An index built before version 2: whole page bodies, indexed on first query. */
-export interface LegacySearchIndex {
-  version: 1
-  locale: string
-  generatedAt?: string | undefined
-  documents: SearchDocument[]
-}
 
 export interface SearchHit {
   url: string

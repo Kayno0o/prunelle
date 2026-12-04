@@ -16,7 +16,6 @@ export { highlightMatches, normalizeText, queryIndex, renderHighlightedHtml, tok
 export type {
   HighlightSegment,
   LandingHighlightOptions,
-  LegacySearchIndex,
   SearchCommandItem,
   SearchCommandSource,
   SearchDocument,

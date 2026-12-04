@@ -1,7 +1,7 @@
 // Browser-safe diacritic-insensitive search, scoring, excerpt generation, and match highlighting engine.
 
-import type { HighlightSegment, LegacySearchIndex, SearchHit, SearchIndex, SearchIndexDocument, SearchQueryOptions } from './types'
-import { buildTerms, scoreBodies, toIndexDocument } from './inverted'
+import type { HighlightSegment, SearchHit, SearchIndex, SearchIndexDocument, SearchQueryOptions } from './types'
+import { scoreBodies } from './inverted'
 import { extractTokens, hasNonAscii, normalizeChar, normalizeText, stemToken, tokenize, WHITESPACE_RE } from './normalize'
 
 export { normalizeText, tokenize }
@@ -68,7 +68,7 @@ const EMPTY_FIELD: PreparedField = {
   stemSet: new Set<string>(),
 }
 
-const preparedIndexCache = new WeakMap<SearchIndex | LegacySearchIndex, PreparedIndex>()
+const preparedIndexCache = new WeakMap<SearchIndex, PreparedIndex>()
 
 function prepareField(text: string | undefined): PreparedField {
   if (text === undefined || text.length === 0)
@@ -83,18 +83,14 @@ function prepareField(text: string | undefined): PreparedField {
   return { norm, tokenSet, stemSet }
 }
 
-/** The index in the current format: a version 1 index (page bodies) is inverted the first time it is queried. */
-function getPrepared(source: SearchIndex | LegacySearchIndex): PreparedIndex {
-  const cached = preparedIndexCache.get(source)
-  if (cached !== undefined && cached.documentsRef === source.documents && cached.length === source.documents.length)
+function getPrepared(index: SearchIndex): PreparedIndex {
+  const cached = preparedIndexCache.get(index)
+  if (cached !== undefined && cached.documentsRef === index.documents && cached.length === index.documents.length)
     return cached
-  const index: SearchIndex = source.version === 2
-    ? source
-    : { version: 2, locale: source.locale, documents: source.documents.map(doc => toIndexDocument(doc)), ...buildTerms(source.documents) }
   const prepared: PreparedIndex = {
     index,
-    documentsRef: source.documents,
-    length: source.documents.length,
+    documentsRef: index.documents,
+    length: index.documents.length,
     docs: index.documents.map(doc => ({
       doc,
       localeLower: doc.locale.toLowerCase(),
@@ -104,7 +100,7 @@ function getPrepared(source: SearchIndex | LegacySearchIndex): PreparedIndex {
       tags: prepareField(doc.tags !== undefined && doc.tags.length > 0 ? doc.tags.join(' ') : undefined),
     })),
   }
-  preparedIndexCache.set(source, prepared)
+  preparedIndexCache.set(index, prepared)
   return prepared
 }
 
@@ -409,7 +405,7 @@ function resolveLocaleFilter(docs: readonly PreparedDoc[], rawLocale: string | u
 }
 
 /** Queries a `SearchIndex` with diacritic-insensitive prefix+token matching and title > heading > body ranking, reading the first 8 distinct terms of the query's first 128 characters. A body is matched through the index's vocabulary, so a result shows the lead of the page, not the sentence around the match. */
-export function queryIndex(source: SearchIndex | LegacySearchIndex, query: string, options?: SearchQueryOptions): SearchHit[] {
+export function queryIndex(source: SearchIndex, query: string, options?: SearchQueryOptions): SearchHit[] {
   const terms = queryTerms(query)
   if (terms.length === 0)
     return []
