@@ -48,6 +48,8 @@ export interface BrowserTest {
 interface OpenOptions { reducedMotion?: boolean | undefined }
 
 const DEFAULT_TIMEOUT_MS = 10_000
+// A specifier tsc does not resolve, so an app that never calls testBrowser() typechecks without playwright-core (#445).
+const PLAYWRIGHT_SPECIFIER = 'playwright-core'
 
 // The few playwright-core types used here, so an app's typecheck never needs playwright-core installed.
 interface Page {
@@ -89,7 +91,7 @@ interface PlaywrightCore {
 
 async function loadPlaywright(): Promise<PlaywrightCore> {
   try {
-    return await import('playwright-core') as unknown as PlaywrightCore
+    return await import(PLAYWRIGHT_SPECIFIER) as PlaywrightCore
   }
   catch {
     throw new Error('prunelle: browser tests need playwright-core, and it is not installed: run `bun add -d playwright-core`.')

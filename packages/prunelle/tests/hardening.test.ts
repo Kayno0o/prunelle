@@ -1,6 +1,6 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { afterAll, describe, expect, it } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import rootPkg from '../../../package.json' with { type: 'json' }
@@ -365,6 +365,23 @@ describe('#252 prunelle new on a fresh repo, --force, pinned types and the packe
       rmSync(join(templateDir, 'node_modules/.cache/x.ts'), { force: true })
     }
   })
+
+  it('typechecks an app importing prunelle/test without playwright-core installed (#445)', () => {
+    const dir = makeTemp('prunelle-445-')
+    const installed = join(dir, 'node_modules/prunelle')
+    mkdirSync(join(dir, 'node_modules/@types'), { recursive: true })
+    cpSync(join(PRUNELLE_PKG_DIR, 'src'), join(installed, 'src'), { recursive: true })
+    cpSync(join(PRUNELLE_PKG_DIR, 'package.json'), join(installed, 'package.json'))
+    for (const dep of ['oxc-parser', '@kaynooo'])
+      symlinkSync(realpathSync(join(PRUNELLE_PKG_DIR, 'node_modules', dep)), join(dir, 'node_modules', dep), 'dir')
+    symlinkSync(realpathSync(join(PRUNELLE_PKG_DIR, '../../node_modules/@types/bun')), join(dir, 'node_modules/@types/bun'), 'dir')
+    writeFileSync(join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, module: 'preserve', moduleResolution: 'bundler', target: 'esnext', skipLibCheck: true, types: ['bun'] }, files: ['app.test.ts'] }))
+    writeFileSync(join(dir, 'app.test.ts'), `import { testApp } from 'prunelle/test'\nexport const app = testApp\n`)
+
+    const tsc = Bun.spawnSync([join(PRUNELLE_PKG_DIR, '../../node_modules/.bin/tsc'), '-p', 'tsconfig.json'], { cwd: dir, stdout: 'pipe', stderr: 'pipe' })
+    expect(tsc.stdout.toString()).toBe('')
+    expect(tsc.exitCode).toBe(0)
+  }, 60_000)
 })
 
 describe('Milestone 4: prunelle new scaffolder & prunelle check validator', () => {
