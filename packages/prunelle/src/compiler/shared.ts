@@ -25,6 +25,7 @@ export const EVENT_ATTR = /^on([A-Z]\w*)$/
 const CLOSE_STYLE_RE = /<\/(style)/gi
 const SCRIPT_UNSAFE_RE = /<(\/script|script|!--)/gi
 const LINE_BREAK_RE = /\r\n|\n|\r/
+const LINE_BREAKS_RE = /\r\n|\n|\r/g
 
 export function escapeRawText(str: string, tag: 'style' | 'script'): string {
   if (tag === 'script') {
@@ -116,10 +117,17 @@ export function getLineStarts(code: string): readonly number[] {
   if (cached !== undefined)
     return cached
   const starts = [0]
-  let idx = code.indexOf('\n')
-  while (idx !== -1) {
-    starts.push(idx + 1)
-    idx = code.indexOf('\n', idx + 1)
+  // A lone CR ends a line too, as editors and TypeScript count it; most files have none, so they take the faster scan.
+  if (code.includes('\r')) {
+    for (const m of code.matchAll(LINE_BREAKS_RE))
+      starts.push(m.index + m[0].length)
+  }
+  else {
+    let idx = code.indexOf('\n')
+    while (idx !== -1) {
+      starts.push(idx + 1)
+      idx = code.indexOf('\n', idx + 1)
+    }
   }
   if (lineStartsCache.size >= LINE_STARTS_CACHE_LIMIT) {
     const oldest = lineStartsCache.keys().next().value
@@ -164,7 +172,7 @@ export function formatCodeFrame(code: string, offset: number, endOffset?: number
     return ''
   const clamped = Math.min(Math.max(0, offset), code.length)
   const { line, col } = offsetToLineCol(code, clamped)
-  const lines = code.split(/\r?\n/)
+  const lines = code.split(LINE_BREAK_RE)
   const lineIdx = Math.min(line - 1, lines.length - 1)
   const startIdx = Math.max(0, lineIdx - 1)
   const endIdx = Math.min(lines.length - 1, lineIdx + 1)

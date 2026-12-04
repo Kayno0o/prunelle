@@ -622,13 +622,13 @@ describe('server-only load and clientData code never reaches the client build, i
 })
 
 describe('a compiler mistake points at the code it names, wherever it sits in the file (30b4d8b)', () => {
-  const filler = fc.array(fc.constantFrom('\n', '\r\n', ' ', '\t', '\n\n', '/* é😀 日本 */', '// ñ😀\n', 'const s = \'😀é\'\n', '\n  '), { maxLength: 12 }).map(p => p.join(''))
-  const gap = fc.constantFrom(' ', '\n', '\r\n  ', '\t', '\n\t\t')
+  const filler = fc.array(fc.constantFrom('\n', '\r\n', '\r', ' ', '\t', '\n\n', '/* é😀 日本 */', '// ñ😀\n', 'const s = \'😀é\'\n', '\n  '), { maxLength: 12 }).map(p => p.join(''))
+  const gap = fc.constantFrom(' ', '\n', '\r\n  ', '\r', '\t', '\n\t\t')
 
-  // The 1-based line and column of an offset, every LF and CRLF ending a line. A lone CR is left out of the filler: formatLoc does not count it as a line break, where an editor does.
+  // The 1-based line and column of an offset, every LF, CRLF and lone CR ending a line, as an editor and TypeScript count them.
   const place = (code: string, offset: number): string => {
     const before = code.slice(0, offset)
-    const breaks = [...before.matchAll(/\r?\n/g)]
+    const breaks = [...before.matchAll(/\r\n|\r|\n/g)]
     const last = breaks.at(-1)
     return `${breaks.length + 1}:${offset - (last === undefined ? 0 : last.index + last[0].length) + 1}`
   }
