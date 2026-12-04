@@ -6,6 +6,12 @@ import type { RequestContext } from 'prunelle/server'
 import { definePlugin } from 'prunelle/config'
 import { SHARED_STORE } from 'prunelle/server'
 
+declare module 'prunelle/config' {
+  interface PrunellePluginRules {
+    'live/authorize': true
+  }
+}
+
 export interface Subscriber<TMember> {
   readonly id: string
   readonly member: TMember

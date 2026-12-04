@@ -95,6 +95,8 @@ The form check's warnings are silenced the same way: `action/unguarded-public-fo
 
 A form error, such as a field missing from the action's schema, cannot be silenced.
 
+A plugin's warning is silenced by the tag it prints, in `compliance.ignore`: `ignore: ['pwa/manifest-missing']` for an app that uses `@prunellejs/pwa` for push alone and ships no manifest. The tags are typed from the plugins the config imports, so a misspelt one fails the typecheck. A plugin warning is reported at `prunelle.config.ts:1:1`, so it has no line for a comment to sit on.
+
 ## One-declaration CNIL consent (`consent` & `<ConsentGate>`)
 
 Declare your non-essential cookie and embed categories once in `prunelle.config.ts`. Prunelle wires everything automatically with **0 KB of browser JS**:

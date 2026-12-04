@@ -17,6 +17,12 @@ import { licenceProblem } from './licence'
 import { installedPrefixes, isSetPrefix, setFile, setInfo } from './sets'
 import { readSvgDir } from './svg-dir'
 
+declare module 'prunelle/config' {
+  interface PrunellePluginRules {
+    'icons/licence': true
+  }
+}
+
 const ICON_SPEC_RE = /^~icons\/([^/]+)\/(.+)$/
 const SEARCH_ENTRY_RE = /^@prunellejs\/icons\/search$/
 const ICON_IMPORT_RE = /\b(?:from|import)\s*\(?\s*(['"])(~icons\/[^/'"]+\/[^'"]+)\1/g

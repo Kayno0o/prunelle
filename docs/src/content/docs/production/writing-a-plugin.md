@@ -32,7 +32,7 @@ The folder's name becomes the package name and the plugin's `name`. Prunelle pri
 Prunelle reports a mistake as early as it can, and a plugin follows the same order. Each message names the option and its fix.
 
 - **A misused option** throws from the factory, so the config fails to load with the plugin's message. The template throws for a contact that is neither a `mailto:` nor an `https://` URL.
-- **What may be intended** is a `ctx.warn()` in `check()`, which `prunelle check` prints and `--strict` fails on. Use `ctx.error()` for what is always wrong but can only be seen once the app is known, such as a file missing from the app.
+- **What may be intended** is a `ctx.warn()` in `check()`, which `prunelle check` prints and `--strict` fails on. Use `ctx.error()` for what is always wrong but can only be seen once the app is known, such as a file missing from the app. Tag a warning with its rule, `[security-txt/expiry] ...`, and declare the tag so an app can list it in `compliance.ignore`: `declare module 'prunelle/config' { interface PrunellePluginRules { 'security-txt/expiry': true } }`.
 - **What production cannot run without** is a message returned by `requires()`. A production start refuses while any is returned, and `prunelle dev`, tests and `prunelle check` warn. The template returns one once the file's expiry date has passed.
 
 ```ts

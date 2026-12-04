@@ -73,6 +73,8 @@ export interface CheckDiagnostic {
 }
 
 const DIAGNOSTIC_RE = /^(.+?):(\d+):(\d+): (error|warning): ([\s\S]*)$/
+// The `[pwa/manifest-missing]` tag a plugin's warning names its rule with.
+const PLUGIN_RULE_RE = /\[([a-z0-9-]+\/[a-z0-9-]+)\]/
 
 export function diagnosticData(text: string, severity: 'error' | 'warning'): CheckDiagnostic {
   const m = DIAGNOSTIC_RE.exec(text)
@@ -188,9 +190,9 @@ function formatIslandIssue(issue: IslandIssue, root: string, sources: Map<string
   }
 }
 
-// Each plugin's check(ctx) runs inside a real AppRuntimeContext; what it reports without a place lands on prunelle.config.ts.
-async function runPluginChecks(plugins: readonly PrunellePlugin[], paths: { root: string, routesDir: string, publicDir: string, outDir: string, assetPrefix: string, site: string | undefined, consentCategories: readonly string[], store: string | undefined }, errors: string[], warnings: string[]): Promise<void> {
-  const { root, routesDir, publicDir, outDir, assetPrefix, site, consentCategories, store } = paths
+// Each plugin's check(ctx) runs inside a real AppRuntimeContext; what it reports without a place lands on prunelle.config.ts, and a warning whose `[ns/rule]` tag `compliance.ignore` lists is dropped.
+async function runPluginChecks(plugins: readonly PrunellePlugin[], paths: { root: string, routesDir: string, publicDir: string, outDir: string, assetPrefix: string, site: string | undefined, consentCategories: readonly string[], store: string | undefined, ignore: readonly string[] }, errors: string[], warnings: string[]): Promise<void> {
+  const { root, routesDir, publicDir, outDir, assetPrefix, site, consentCategories, store, ignore } = paths
   const appCtx = createAppContext({ root, outDir, publicDir: join(outDir, 'public'), assetPrefix, site, dev: false })
   const placed = (message: string, severity: 'error' | 'warning'): string =>
     DIAGNOSTIC_PREFIX_RE.test(message) ? message : formatDiagnostic('prunelle.config.ts:1:1', message, severity)
@@ -200,7 +202,11 @@ async function runPluginChecks(plugins: readonly PrunellePlugin[], paths: { root
     publicDir,
     site,
     error: message => errors.push(placed(message, 'error')),
-    warn: message => warnings.push(placed(message, 'warning')),
+    warn: (message) => {
+      const rule = PLUGIN_RULE_RE.exec(message)?.[1]
+      if (rule === undefined || !ignore.includes(rule))
+        warnings.push(placed(message, 'warning'))
+    },
     provide: appCtx.provide,
     inject: appCtx.inject,
   }
@@ -424,7 +430,7 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
   errors.push(...checkRegionTargets({ graph, routesDir, pageFiles, locate: (file, offset) => locOf(root, file, sources, offset) }))
 
   // 3f. Plugin check(ctx) hooks
-  await runPluginChecks(plugins, { root, routesDir, publicDir, outDir, assetPrefix, site, consentCategories, store: loadedConfig.store }, errors, warnings)
+  await runPluginChecks(plugins, { root, routesDir, publicDir, outDir, assetPrefix, site, consentCategories, store: loadedConfig.store, ignore: compliance?.ignore ?? [] }, errors, warnings)
 
   const typecheck = options.skipTypecheck === true ? { ran: false as const, reason: "skipped by --no-typecheck" } : runTypecheck(root, errors)
 

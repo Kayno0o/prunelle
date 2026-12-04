@@ -10,7 +10,13 @@ const PUBLIC_MANIFEST_CANDIDATES = ['public/manifest.webmanifest', 'public/manif
 const SIZE_DIM_RE = /^(\d+)x(\d+)$/i
 const SVG_SRC_RE = /\.svg(?:[?#]|$)/i
 
-function formatPwaWarn(file: string, rule: string, detail: string, fix: string): string {
+type PwaRule = 'manifest-missing' | 'manifest-name' | 'manifest-start-url' | 'manifest-display' | 'manifest-icons' | 'private-precache'
+
+declare module 'prunelle/config' {
+  interface PrunellePluginRules extends Record<`pwa/${PwaRule}`, true> {}
+}
+
+function formatPwaWarn(file: string, rule: PwaRule, detail: string, fix: string): string {
   return `${file}:1:1: warning: [pwa/${rule}] ${detail}: ${fix}.`
 }
 

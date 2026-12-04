@@ -45,6 +45,13 @@ import { createSessionManager } from './session'
 import { deferredAuthStore, isKeptInMemory, isKnownAtomicStore, normalizeEmail, toPublicUser } from './store'
 import { createTotpManager } from './totp'
 
+declare module 'prunelle/config' {
+  interface PrunellePluginRules {
+    'auth/store-not-atomic': true
+    'auth/no-inactivity': true
+  }
+}
+
 declare module 'prunelle/server' {
   interface PrunelleLocals {
     user?: PublicUser | undefined

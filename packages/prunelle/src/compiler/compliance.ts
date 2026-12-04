@@ -4,9 +4,9 @@ import type { JSXElement, Node, Program } from 'oxc-parser'
 import type { ModuleAnalysis } from './analyze'
 import type { EcoJsxRule } from './compliance-eco'
 import type { RgaaJsxRule, RgaaScope } from './compliance-rgaa'
-import type { ContrastRule } from './compliance-contrast'
-import type { RgaaPageRule } from './compliance-rgaa-pages'
+
 import type { CompilerWarning } from './mistakes'
+import type { ComplianceConfig, ComplianceRule } from './compliance-rules'
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { parseSync, visitorKeys } from 'oxc-parser'
@@ -23,11 +23,12 @@ import {
   hasNonEmptyAttr,
   INTERACTIVE_ANCESTORS,
   mergeRgaaScope,
-  RGAA_JSX_RULES,
+
   staticStringValueOf,
 } from './compliance-rgaa'
 import { STATEMENT_PLACEHOLDER } from '../a11y/declaration'
-import { checkEcoElement, ECO_JSX_RULES, largePublicFileWarnings } from './compliance-eco'
+import { checkEcoElement, largePublicFileWarnings } from './compliance-eco'
+import { COMPLIANCE_RULES } from './compliance-rules'
 import { contrastFindings } from './compliance-contrast'
 import { rendersNoText } from './compliance-empty'
 import { rgaaPageFindings } from './compliance-rgaa-pages'
@@ -35,68 +36,7 @@ import { checkThirdPartyComponent, checkThirdPartyElement } from './compliance-t
 import { CSS_IMPORT_RE, CSS_URL_RE, parseOrigin, thirdPartyOrigin } from './compliance-urls'
 import { formatDiagnostic, formatLoc, getLineStarts, isComponentTag, jsxTagName, lineIndexAtOffset, unwrapTsExpr } from './shared'
 
-export type ComplianceRule =
-  | RgaaJsxRule
-  | RgaaPageRule
-  | ContrastRule
-  | EcoJsxRule
-  | 'rgesn/large-public-file'
-  | 'rgesn/declaration'
-  | 'rgesn/island-by-value'
-  | 'rgpd/third-party-url'
-  | 'rgpd/consent-retention'
-  | 'rgpd/consent-preferences'
-  | 'rgpd/cookie-category'
-  | 'rgpd/cookie-purpose'
-  | 'rgpd/privacy-notice'
-  | 'lcen/legal-notice'
-  | 'rgaa/document-lang'
-  | 'rgaa/accessibility-statement'
-  | 'security/csrf-off'
-  | 'security/proxy-no-site'
-  | 'security/html-sink'
-  | FormWarningRule
-
-/** The warnings of the form-vs-action check (`cli/check-forms.ts`), silenced like the compliance rules. */
-export type FormWarningRule = 'action/unguarded-public-form' | 'form/invalid-option' | 'form/schema-unsupported' | 'form/unchecked'
-
-export interface ComplianceConfig {
-  /** Compliance rules to silence across the app. */
-  ignore?: readonly ComplianceRule[] | undefined
-  /** Set `true` for French public-sector sites (RGAA requires an accessibility statement page). */
-  publicBody?: boolean | undefined
-  /** Custom route path for the legal notice page, or `false` to silence `lcen/legal-notice`. */
-  legalNotice?: string | false | undefined
-  /** Custom route path for the privacy notice page, or `false` to silence `rgpd/privacy-notice`. */
-  privacyNotice?: string | false | undefined
-}
-
-const COMPLIANCE_RULES = new Set<ComplianceRule>([
-  ...RGAA_JSX_RULES,
-  ...ECO_JSX_RULES,
-  'rgesn/large-public-file',
-  'rgesn/declaration',
-  'rgesn/island-by-value',
-  'rgpd/third-party-url',
-  'rgpd/consent-retention',
-  'rgpd/consent-preferences',
-  'rgpd/cookie-category',
-  'rgpd/cookie-purpose',
-  'rgpd/privacy-notice',
-  'lcen/legal-notice',
-  'rgaa/document-lang',
-  'rgaa/accessibility-statement',
-  'rgaa/skip-link',
-  'rgaa/page-title',
-  'rgaa/contrast',
-  'security/csrf-off',
-  'security/proxy-no-site',
-  'security/html-sink',
-  'action/unguarded-public-form',
-  'form/invalid-option',
-  'form/schema-unsupported',
-  'form/unchecked',
-])
+export type { ComplianceConfig, ComplianceRule, FormWarningRule } from './compliance-rules'
 
 // The CNIL recommends keeping a cookie choice, consent or refusal, 6 months before asking again.
 const CNIL_CHOICE_MAX_AGE = 15_552_000

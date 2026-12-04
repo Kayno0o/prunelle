@@ -2,7 +2,7 @@ import type { BuildManifest } from '../src/build/index'
 import type { PushSubscriptionData } from '@prunellejs/pwa'
 import { describe, expect, test } from 'bun:test'
 import { chromium } from 'playwright-core'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import {
@@ -1036,6 +1036,42 @@ export default defineConfig({ plugins: [pwa()] })
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  test('compliance.ignore silences a plugin rule such as pwa/manifest-missing (#448)', async () => {
+    const dir = createMinimalCheckApp(`
+import { defineConfig } from ${JSON.stringify(CONFIG_MOD)}
+import { pwa } from ${JSON.stringify(PWA_MOD)}
+export default defineConfig({ plugins: [pwa()], compliance: { ignore: ['pwa/manifest-missing'] } })
+`)
+    try {
+      const res = await checkProject(dir, { skipTypecheck: true })
+      expect(res.warnings.filter(w => w.includes('[pwa/'))).toEqual([])
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('compliance.ignore types the rules of the plugins the config imports, and refuses a misspelt one (#448)', async () => {
+    const config = (ignore: string): string => `
+import { defineConfig } from ${JSON.stringify(CONFIG_MOD)}
+import { pwa } from ${JSON.stringify(PWA_MOD)}
+import { seo } from ${JSON.stringify(SEO_MOD)}
+export default defineConfig({ site: 'https://example.fr', plugins: [seo(), pwa()], compliance: { ignore: [${ignore}] } })
+`
+    const dir = createMinimalCheckApp(config(`'pwa/manifest-missing', 'seo/missing-image', 'rgaa/img-alt'`))
+    writeFileSync(join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { target: 'ESNext', module: 'ESNext', moduleResolution: 'bundler', jsx: 'react-jsx', jsxImportSource: 'prunelle', strict: true, noEmit: true, skipLibCheck: true, allowImportingTsExtensions: true, types: ['bun'] }, include: ['prunelle.config.ts'] }))
+    mkdirSync(join(dir, 'node_modules/@types'), { recursive: true })
+    symlinkSync(resolve(import.meta.dir, '../../../node_modules/@types/bun'), join(dir, 'node_modules/@types/bun'), 'dir')
+    try {
+      expect((await checkProject(dir)).errors).toEqual([])
+      writeFileSync(join(dir, 'prunelle.config.ts'), config(`'pwa/manifest-mising'`))
+      expect((await checkProject(dir)).errors.join('\n')).toContain('"pwa/manifest-mising"')
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }, 60_000)
 
   test('warns on incomplete manifest provided by @prunellejs/seo via WEB_MANIFEST_SERVICE', async () => {
     const dir = createMinimalCheckApp(`

@@ -2,6 +2,12 @@
 
 import type { ProcessingDeclaration } from 'prunelle/config'
 
+declare module 'prunelle/config' {
+  interface PrunellePluginRules {
+    'db/unowned-personal': true
+  }
+}
+
 export interface TableDeclaration {
   /** The column holding the id of the user a row belongs to: `@prunellejs/auth` exports and erases the user's rows by it. */
   owner?: string | undefined

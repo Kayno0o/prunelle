@@ -71,7 +71,13 @@ function fileToRoutePath(routesDir: string, file: string): string {
   return `/${clean.replace(/\[\.\.\.([^\]]+)\]/g, '*$1').replace(/\[([^\]]+)\]/g, ':$1')}`
 }
 
-function formatWarn(relFile: string, code: string | undefined, offset: number, rule: string, detail: string, fix: string): string {
+type SeoRule = 'missing-site' | 'long-title' | 'long-description' | 'excessive-font-preload' | 'missing-image-file' | 'missing-title' | 'duplicate-title' | 'missing-description' | 'duplicate-description' | 'noindex-in-sitemap' | 'missing-image'
+
+declare module 'prunelle/config' {
+  interface PrunellePluginRules extends Record<`seo/${SeoRule}`, true> {}
+}
+
+function formatWarn(relFile: string, code: string | undefined, offset: number, rule: SeoRule, detail: string, fix: string): string {
   let line = 1
   let col = 1
   if (code !== undefined) {

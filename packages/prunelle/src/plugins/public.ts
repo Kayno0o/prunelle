@@ -1,5 +1,9 @@
 // `prunelle/config`: what `prunelle.config.ts` and plugin packages use.
 
+// Declared here, the file `prunelle/config` resolves to: an augmentation reaches an interface only where it is declared, not through a re-export.
+/** The warning rules plugins report from `check(ctx)`, each a key `compliance.ignore` accepts; a plugin adds its own with `declare module 'prunelle/config' { interface PrunellePluginRules { 'pwa/manifest-missing': true } }`. */
+export interface PrunellePluginRules {}
+
 export { auditAccessibility, draftAccessibilityStatement, formatA11yReport, rgaaCriteriaForAxeRule } from '../a11y/index'
 export type { A11yAuditOptions, A11yAuditReport, A11yImpact, A11yRouteReport, A11yViolation, A11yViolationNode, AccessibilityDeclarationOptions, AccessibilityDeclarationResult, ComplianceStatus, RgaaCriterion } from '../a11y/index'
 export { isInside } from '../build/is-inside'
