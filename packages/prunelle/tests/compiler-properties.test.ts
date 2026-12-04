@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs'
 import { isBlockedAttr, isUnsafeUrlAttr } from '../src/attrs'
 import { analyzeModule, parseTsx } from '../src/compiler/analyze'
 import { compileDom, compileSsr } from '../src/compiler/index'
+import { shouldEmitWarning } from '../src/compiler/compliance'
 import { collectMistakes } from '../src/compiler/mistakes'
 import { readsPrivateEnv } from '../src/compiler/server-only'
 import { decodeHtmlEntities, escapeRawText, escapeStaticAttr, escapeStaticText, formatLoc } from '../src/compiler/shared'
@@ -779,5 +780,612 @@ describe('HTML entities in JSX literals decode as a browser does (39ea18a, 0f79d
       expect(parse(ssrOf(src)()).firstElementChild!.innerHTML).toBe(expected)
       expect((domOf(src)() as Element).innerHTML).toBe(expected)
     }), { numRuns: 60 })
+  })
+})
+
+describe('one rgpd/third-party-url warning per distinct third-party origin, in the order they appear (0eee291, 943f64f)', () => {
+  const SITE = 'https://mysite.com'
+  // Same-site, relative, non-web, local and third-party URLs, several of them on one origin or differing from another only by scheme, port, host case or a suffix.
+  const urls = fc.constantFrom(
+    'https://mysite.com/a.png', 'https://MYSITE.com/b.png', '/rel/c.png', 'rel/d.png', 'data:image/png;base64,AAAA', 'http://localhost:3000/e.png', 'https://app.localhost/f.png',
+    'https://cdn1.example/x.png', 'https://cdn1.example/y.png', 'HTTPS://CDN1.EXAMPLE/z.png', 'http://cdn1.example/x.png', 'https://cdn1.example:8443/x.png',
+    'https://cdn2.example/x.png', '//cdn3.example/q.png', '//cdn2.example/other.png', 'https://sub.cdn2.example/x.png', 'https://mysite.com.evil.example/x.png',
+  )
+  const list = fc.array(urls, { minLength: 1, maxLength: 7 })
+
+  // The distinct origins of the URLs that leave this site and this machine, first appearance first.
+  const origins = (all: string[]): string[] => {
+    const out: string[] = []
+    for (const u of all) {
+      if (!/^(?:https?:)?\/\//i.test(u))
+        continue
+      const parsed = new URL(u, 'https://site.invalid')
+      if (parsed.hostname === 'localhost' || parsed.hostname.endsWith('.localhost') || parsed.origin === SITE || out.includes(parsed.origin))
+        continue
+      out.push(parsed.origin)
+    }
+    return out
+  }
+
+  const emitted = (jsx: string): string[] => analyzeModule('Page.tsx', `export default function Page(props) { const c = props.c\n return ${jsx} }`).warnings
+    .filter(w => w.rule === 'rgpd/third-party-url' && shouldEmitWarning(w, undefined, SITE))
+    .map(w => w.urlOrigin!)
+
+  // Each way a list of URLs reaches one attribute of one element: the markup, and the URLs it holds.
+  const q = (u: string): string => JSON.stringify(u)
+  const placements: Array<[name: string, build: (all: string[]) => [jsx: string, shown: string[]]]> = [
+    ['a srcset', all => [`<img alt="" width="1" height="1" srcset="${all.map((u, i) => `${u} ${i + 1}x`).join(', ')}" />`, all]],
+    ['a style with a url() list', all => [`<div style="background-image: ${all.map(u => `url(${u})`).join(', ')}" />`, all]],
+    ['a quoted url() list in a style expression', all => [`<div style={"background-image: ${all.map(u => `url('${u}')`).join(', ')}"} />`, all]],
+    ['a conditional chain in src', all => [`<img alt="" width="1" height="1" src={${all.map(q).reduceRight((rest, lit) => `c ? ${lit} : ${rest}`)}} />`, all]],
+    ['a logical chain in src', all => [`<iframe title="t" src={${all.map(q).join(' || ')}} />`, all]],
+    ['a poster that is conditional', all => [`<video poster={c ? ${q(all[0]!)} : ${q(all.at(-1)!)}} />`, [all[0]!, all.at(-1)!]]],
+    ['an svg image href', all => [`<svg><image href={c ? ${q(all[0]!)} : ${q(all.at(-1)!)}} /></svg>`, [all[0]!, all.at(-1)!]]],
+    ['an svg use xlink:href', all => [`<svg><use xlink:href={${q(all[0]!)}} /></svg>`, [all[0]!]]],
+  ]
+
+  for (const [name, build] of placements) {
+    test(`${name} names each third-party origin once, in order, and a same-site URL before it hides nothing`, () => {
+      fc.assert(fc.property(list, (all) => {
+        const [jsx, shown] = build(all)
+        expect(emitted(jsx)).toEqual(origins(shown))
+      }), { numRuns: 100 })
+    })
+  }
+})
+
+describe('a dynamic child template takes the namespace of its nearest svg, foreignObject or math ancestor (48d6926)', () => {
+  type Ns = 'html' | 'svg' | 'math'
+  interface Tree { tag: string, wrap: 'none' | 'cond' | 'map', kids: Tree[] }
+  // happy-dom has no MathML: the HTML parser gives a math element the HTML namespace.
+  const NS_URI: Record<Ns, string> = { html: 'http://www.w3.org/1999/xhtml', svg: 'http://www.w3.org/2000/svg', math: 'http://www.w3.org/1999/xhtml' }
+  // `a`, `title` and `style`-like names exist in both HTML and SVG: they must follow the ancestor, never flip it.
+  const TAGS: Record<Ns, string[]> = {
+    html: ['div', 'a', 'title', 'svg', 'math'],
+    svg: ['g', 'a', 'title', 'feOffset', 'foreignObject', 'text', 'svg'],
+    math: ['mrow'],
+  }
+  // The namespace the children of `tag` live in, and so the one their own tag is made in.
+  const within = (ns: Ns, tag: string): Ns => tag === 'svg' ? 'svg' : tag === 'math' ? 'math' : tag === 'foreignObject' && ns === 'svg' ? 'html' : ns
+  const own = (ns: Ns, tag: string): Ns => tag === 'svg' ? 'svg' : tag === 'math' ? 'math' : ns
+
+  // An HTML parser closes an <a> that opens inside another <a>, and happy-dom does the same in SVG, so no <a> sits under one.
+  const tree = (ns: Ns, depth: number, inA = false, only?: string[]): fc.Arbitrary<Tree> => fc.constantFrom(...(only ?? TAGS[ns]).filter(t => !(inA && t === 'a'))).chain(tag => fc.record({
+    tag: fc.constant(tag),
+    wrap: fc.constantFrom('none', 'cond', 'map'),
+    // A <title> holds text only in HTML and happy-dom, so it stays a leaf.
+    kids: depth >= 3 || tag === 'title' ? fc.constant([]) : fc.array(tree(within(ns, tag), depth + 1, inA || tag === 'a'), { maxLength: 2 }),
+  }))
+
+  const markup = (t: Tree): string => {
+    const kids = t.kids.map(k => k.wrap === 'cond' ? `{c.value && ${markup(k)}}` : k.wrap === 'map' ? `{items.value.map(() => ${markup(k)})}` : markup(k)).join('')
+    return `<${t.tag}>${kids}</${t.tag}>`
+  }
+  // Each element's `tag namespace` in document order, `null` where happy-dom's own parser gets it wrong: it keeps the SVG namespace for the HTML inside a foreignObject of the same template.
+  const expected = (t: Tree, ns: Ns, quirk: boolean): Array<string | null> => {
+    const mine = own(ns, t.tag)
+    const inside = within(ns, t.tag)
+    const next = t.tag === 'foreignObject' && ns === 'svg' ? true : inside === 'svg' ? false : quirk
+    return [
+      mine !== 'svg' && quirk ? null : `${t.tag.toLowerCase()} ${NS_URI[mine]}`,
+      ...t.kids.flatMap(k => expected(k, inside, k.wrap === 'none' ? next : false)),
+    ]
+  }
+
+  test('every element, in a template of its own or not, is made in the namespace its ancestors give it', () => {
+    // A component may return an SVG-only tag as its root, to be used under an svg of its parent: that root is SVG without an svg around it.
+    // A dynamic <a> or <title> below such a root, with no <svg> of the component's own between, is left out: see the failing test below.
+    const leaks = (t: Tree, ns: Ns, sawSvg: boolean): boolean => {
+      const inside = within(ns, t.tag)
+      const saw = inside === 'svg' && (sawSvg || t.tag === 'svg')
+      return t.kids.some(k => (k.wrap !== 'none' && (k.tag === 'a' || k.tag === 'title') && inside === 'svg' && !saw) || leaks(k, inside, saw))
+    }
+    const roots = fc.oneof(
+      tree('html', 0).map(t => [t, 'html'] as const),
+      tree('svg', 0, false, ['g', 'feOffset', 'text', 'foreignObject']).filter(t => !leaks(t, 'svg', false)).map(t => [t, 'svg'] as const),
+    )
+    fc.assert(fc.property(roots, ([root, ns]) => {
+      const A = domOf(`export function A() { const c = signal(true); const items = signal([1]); return ${markup(root)} }`)
+      const host = document.createElement('div')
+      host.appendChild(A())
+      const got = [...host.querySelectorAll('*')].map(el => `${el.localName.toLowerCase()} ${el.namespaceURI}`)
+      const wanted = expected(root, ns, false)
+      expect(got.map((g, i) => wanted[i] === null ? null : g)).toEqual(wanted)
+    }), { numRuns: 150 })
+  })
+
+  // Found by the property above: svgDepth only rises at an <svg> tag, so the dynamic children of a component rooted in <g> are parsed as HTML unless their tag is an SVG-only one.
+  test.failing('a dynamic <a> under a component rooted in <g> is an SVG element', () => {
+    const A = domOf('export function A() { const c = signal(true); return <g>{c.value && <a />}</g> }')
+    const host = document.createElement('div')
+    host.appendChild(A())
+    expect(host.querySelector('a')!.namespaceURI).toBe('http://www.w3.org/2000/svg')
+  })
+})
+
+describe('a fragment hydrates against its server markup and hides and shows like a fresh mount (f28e73c, 4f3ff38, 4deba15, 78d3bbd)', () => {
+  type Item =
+    | { k: 'el' | 'text' | 'sig' | 'and' | 'tern' | 'map' | 'sub', n: number }
+    | { k: 'frag' | 'andFrag', n: number, kids: Item[] }
+  interface State { a: boolean, sig: string | number, list: string[], show: boolean }
+
+  const leaf = fc.constantFrom('el', 'text', 'text', 'sig', 'sig', 'and', 'tern', 'map').map(k => ({ k, n: 0 }) as Item)
+  const items = (depth: number, allowSub: boolean): fc.Arbitrary<Item[]> => {
+    const kinds: Array<fc.Arbitrary<Item>> = [leaf, leaf, leaf]
+    if (allowSub)
+      kinds.push(fc.constant<Item>({ k: 'sub', n: 0 }))
+    if (depth < 3)
+      kinds.push(fc.record({ k: fc.constantFrom('frag', 'andFrag'), n: fc.constant(0), kids: items(depth + 1, allowSub) }) as fc.Arbitrary<Item>)
+    // A component that is the only child of its fragment is called once, with no effect around it: it re-renders on a signal only beside a sibling.
+    return fc.array(fc.oneof(...kinds), { minLength: 1, maxLength: 3 }).filter(list => list.length > 1 || list[0]!.k !== 'sub')
+  }
+  // Numbers every item so each element and text of a case is told apart.
+  const label = (list: Item[], c: { n: number }): Item[] => list.map(item => 'kids' in item ? { ...item, n: c.n++, kids: label(item.kids, c) } : { ...item, n: c.n++ })
+
+  // A local component may take the name of one of prunelle's own tags: it is still the app's own.
+  const subName = fc.constantFrom('Sub', 'Catch', 'Head', 'Region', 'Suspense', 'ConsentGate')
+  const SIGS: Array<string | number> = ['x', '', 0, 5, 'y']
+  const LISTS = [[], ['p'], ['p', 'q'], ['q', 'p', 'r']]
+  const ops = fc.array(fc.constantFrom('a', 'sig', 'list', 'show'), { maxLength: 8 })
+  const cases = fc.record({
+    main: items(0, true),
+    sub: items(1, false),
+    name: subName,
+    branching: fc.boolean(),
+    a: fc.boolean(),
+    sig: fc.nat(SIGS.length - 1),
+    list: fc.nat(LISTS.length - 1),
+    ops,
+  })
+
+  const jsxOf = (list: Item[], name: string): string => list.map((item): string => {
+    switch (item.k) {
+      case 'el': return `<span>e${item.n}</span>`
+      case 'text': return `t${item.n}`
+      case 'sig': return '{sig.value}'
+      case 'and': return `{a.value && <u>u${item.n}</u>}`
+      case 'tern': return `{a.value ? <p>p${item.n}</p> : "x${item.n}"}`
+      case 'map': return '{list.value.map(i => <li>{i}</li>)}'
+      case 'sub': return `<${name} a={a} sig={sig} list={list} />`
+      case 'frag': return `<>${jsxOf(item.kids, name)}</>`
+      case 'andFrag': return `{a.value && <>${jsxOf(item.kids, name)}</>}`
+    }
+  }).join('')
+
+  // What the page should hold, written as the HTML the markup gives, from the grammar and the state alone.
+  const modelOf = (list: Item[], sub: Item[], s: State, branching: boolean): string => list.map((item): string => {
+    switch (item.k) {
+      case 'el': return `<span>e${item.n}</span>`
+      case 'text': return `t${item.n}`
+      case 'sig': return String(s.sig)
+      case 'and': return s.a ? `<u>u${item.n}</u>` : ''
+      case 'tern': return s.a ? `<p>p${item.n}</p>` : `x${item.n}`
+      case 'map': return s.list.map(i => `<li>${i}</li>`).join('')
+      case 'sub': return branching && !s.a ? '<i>alt</i>alt' : modelOf(sub, sub, s, branching)
+      case 'frag': return modelOf(item.kids, sub, s, branching)
+      case 'andFrag': return s.a ? modelOf(item.kids, sub, s, branching) : ''
+    }
+  }).join('')
+
+  const serialize = (shape: Shape[]): string => shape.map(s => typeof s === 'string' ? s : `<${s.tag}>${serialize(s.kids)}</${s.tag}>`).join('')
+
+  // A branching component reads `a` in its own body, so the parent re-renders it whole when `a` changes.
+  const sourceOf = (c: { main: Item[], sub: Item[], name: string, wrapped: boolean, branching: boolean }): string => {
+    const main = jsxOf(c.main, c.name)
+    const body = c.wrapped ? `<div>{show.value ? <>${main}</> : null}</div>` : `<>${main}</>`
+    const shown = `<>${jsxOf(c.sub, c.name)}</>`
+    const sub = c.branching ? `if (a.value) return ${shown}; return <><i>alt</i>alt</>` : `return ${shown}`
+    return `function ${c.name}({ a, sig, list }) { ${sub} }\nexport function A({ a, sig, list, show }) { return ${body} }`
+  }
+
+
+  const signalsOf = (s: State): Record<string, { value: unknown }> => ({ a: signal(s.a), sig: signal(s.sig), list: signal(s.list), show: signal(s.show) })
+  const stateOf = (raw: { a: boolean, sig: number, list: number }): State => ({ a: raw.a, sig: SIGS[raw.sig]!, list: LISTS[raw.list]!, show: true })
+
+  // Moves the state one step and writes it to each set of signals.
+  const apply = (state: State, op: string, targets: Array<Record<string, { value: unknown }>>): void => {
+    if (op === 'a')
+      state.a = !state.a
+    else if (op === 'sig')
+      state.sig = SIGS[(SIGS.indexOf(state.sig) + 1) % SIGS.length]!
+    else if (op === 'list')
+      state.list = LISTS[(LISTS.indexOf(state.list) + 1) % LISTS.length]!
+    else
+      state.show = !state.show
+    for (const target of targets) {
+      target.a!.value = state.a
+      target.sig!.value = state.sig
+      target.list!.value = state.list
+      target.show!.value = state.show
+    }
+  }
+
+  test('a root fragment hydrates every server element in place with no warning, and then follows a fresh mount through any changes', () => {
+    fc.assert(fc.property(cases, (raw) => {
+      const counter = { n: 0 }
+      const main = label(raw.main, counter)
+      const sub = label(raw.sub, counter)
+      const src = sourceOf({ ...raw, main, sub, wrapped: false })
+      const state = stateOf(raw)
+      const want = (): string => modelOf(main, sub, state, raw.branching)
+
+      const server = ssrOf(src, 'A', { isIsland: true })(signalsOf(state))
+      expect(serialize(shapeOf(parse(server), true))).toBe(want())
+
+      const A = domOf(src)
+      const mounted = document.createElement('div')
+      const fresh = signalsOf(state)
+      const dispose = domIndex.mount(mounted, () => A(fresh) as Node)
+      expect(serialize(shapeOf(mounted))).toBe(want())
+
+      const host = document.createElement('pru-island')
+      host.innerHTML = server
+      document.body.replaceChildren(host)
+      const before = [...host.querySelectorAll('*')]
+      const hydrated = signalsOf(state)
+      const warnings: string[] = []
+      const quiet = console.warn
+      const env = process.env.NODE_ENV ?? 'test'
+      console.warn = (...args: unknown[]) => { warnings.push(args.join(' ')) }
+      process.env.NODE_ENV = 'production'
+      try {
+        domIndex.hydrate(host, () => A(hydrated) as Node)
+      }
+      finally {
+        console.warn = quiet
+        process.env.NODE_ENV = env
+      }
+      expect(before.filter(el => !host.contains(el)).map(el => el.outerHTML)).toEqual([])
+      expect(warnings).toEqual([])
+      expect(serialize(shapeOf(host))).toBe(want())
+
+      for (const op of raw.ops.filter(o => o !== 'show')) {
+        apply(state, op, [fresh, hydrated])
+        expect(serialize(shapeOf(mounted))).toBe(want())
+        expect(serialize(shapeOf(host))).toBe(want())
+      }
+      dispose()
+    }), { numRuns: 250 })
+  })
+
+  test('hiding a fragment removes every node it rendered, and showing it again renders the children the state calls for', () => {
+    fc.assert(fc.property(cases, (raw) => {
+      const counter = { n: 0 }
+      const main = label(raw.main, counter)
+      const sub = label(raw.sub, counter)
+      const src = sourceOf({ ...raw, main, sub, wrapped: true })
+      const state = stateOf(raw)
+      const want = (): string => `<div>${state.show ? modelOf(main, sub, state, raw.branching) : ''}</div>`
+      expect(serialize(shapeOf(parse(ssrOf(src, 'A', { isIsland: true })(signalsOf(state))), true))).toBe(want())
+
+      const props = signalsOf(state)
+      const host = document.createElement('div')
+      const dispose = domIndex.mount(host, () => domOf(src)(props) as Node)
+      expect(serialize(shapeOf(host))).toBe(want())
+      for (const op of raw.ops) {
+        const rendered = [...host.querySelector('div')!.querySelectorAll('*')]
+        const hiding = op === 'show' && state.show
+        apply(state, op, [props])
+        expect(serialize(shapeOf(host))).toBe(want())
+        if (hiding)
+          expect(rendered.filter(el => host.contains(el)).map(el => el.outerHTML)).toEqual([])
+      }
+      dispose()
+    }), { numRuns: 250 })
+  })
+
+  // Found by the property above, left out of it: a fragment that is the branch of a conditional inside an element is hydrated beside the server's copy of it.
+  test.failing('a fragment shown by a conditional inside an element hydrates in place', () => {
+    const src = 'export function A({ show }) { return <div>{show.value && <><b>1</b><i>2</i></>}</div> }'
+    const host = document.createElement('pru-island')
+    host.innerHTML = ssrOf(src, 'A', { isIsland: true })({ show: signal(true) })
+    document.body.replaceChildren(host)
+    const env = process.env.NODE_ENV ?? 'test'
+    process.env.NODE_ENV = 'production'
+    try {
+      domIndex.hydrate(host, () => domOf(src)({ show: signal(true) }) as Node)
+    }
+    finally {
+      process.env.NODE_ENV = env
+    }
+    expect(serialize(shapeOf(host))).toBe('<div><b>1</b><i>2</i></div>')
+  })
+})
+
+describe('destructured props and loop rows with defaults behave like native destructuring, each default running at most once (912a465, 249d269, bf44910, d541e5e, 4deba15)', () => {
+  type Def = 'none' | 'lit' | 'make' | 'emptyArr' | 'emptyObj' | 'ident' | 'prev'
+  type Shape =
+    | { t: 'leaf' }
+    | { t: 'obj', entries: Array<{ key: string, def: Def, sub: Shape }>, rest: boolean }
+    | { t: 'arr', entries: Array<{ def: Def, sub: Shape }>, rest: boolean }
+
+  // A computed key: a call the pattern must run once, and that answers `kk`.
+  const COMPUTED = '[kfn()]'
+  const defFor = (sub: Shape): fc.Arbitrary<Def> => sub.t === 'leaf'
+    ? fc.constantFrom('none', 'none', 'lit', 'make', 'emptyArr', 'emptyObj', 'ident', 'prev')
+    : sub.t === 'obj' ? fc.constantFrom('none', 'none', 'make', 'emptyArr', 'emptyObj') : fc.constantFrom('none', 'none', 'make', 'emptyArr')
+
+  const shape = (depth: number): fc.Arbitrary<Shape> => depth >= 3
+    ? fc.constant<Shape>({ t: 'leaf' })
+    : fc.oneof({ weight: 3, arbitrary: fc.constant<Shape>({ t: 'leaf' }) }, { weight: 1, arbitrary: objShape(depth) }, { weight: 1, arbitrary: arrShape(depth) })
+  const entry = (depth: number): fc.Arbitrary<{ def: Def, sub: Shape }> => shape(depth + 1).chain(sub => defFor(sub).map(def => ({ def, sub })))
+  const objShape = (depth: number): fc.Arbitrary<Shape> => fc.uniqueArray(fc.constantFrom('a', 'b', 'c', 'x-y', COMPUTED), { minLength: 1, maxLength: 3 }).chain(keys => fc.tuple(
+    fc.tuple(...keys.map(() => entry(depth))),
+    fc.boolean(),
+  ).map(([entries, rest]) => ({ t: 'obj', entries: entries.map((e, i) => ({ key: keys[i]!, ...e })), rest }) as Shape))
+  const arrShape = (depth: number): fc.Arbitrary<Shape> => fc.tuple(fc.array(entry(depth), { minLength: 1, maxLength: 3 }), fc.boolean()).map(([entries, rest]) => ({ t: 'arr', entries, rest }) as Shape)
+
+  // The pattern's source and the names it binds, in the order JS binds them; a default may read only the names bound before it.
+  const render = (s: Shape, st: { n: number, scope: string[], makes: number, rests: string[] }): string => {
+    const defSrc = (def: Def): string => {
+      switch (def) {
+        case 'none': return ''
+        case 'lit': return ' = 7'
+        case 'make': st.makes++; return ' = make()'
+        case 'emptyArr': return ' = []'
+        case 'emptyObj': return ' = {}'
+        case 'ident': return ' = DEF'
+        // A rest binding is rebuilt on each read, so what copies it would differ from read to read.
+        case 'prev': return ` = ${st.scope.filter(n => !st.rests.includes(n)).at(-1) ?? 'DEF'}`
+      }
+    }
+    if (s.t === 'leaf') {
+      const name = `n${st.n++}`
+      st.scope.push(name)
+      return name
+    }
+    const rest = (): string => {
+      const name = `n${st.n++}`
+      st.scope.push(name)
+      st.rests.push(name)
+      return `, ...${name}`
+    }
+    if (s.t === 'obj') {
+      const parts = s.entries.map((e) => {
+        const def = defSrc(e.def)
+        return `${e.key === 'x-y' ? '\'x-y\'' : e.key}: ${render(e.sub, st)}${def}`
+      })
+      return `{ ${parts.join(', ')}${s.rest ? rest() : ''} }`
+    }
+    const parts = s.entries.map((e) => {
+      const def = defSrc(e.def)
+      return `${render(e.sub, st)}${def}`
+    })
+    return `[${parts.join(', ')}${s.rest ? rest() : ''}]`
+  }
+
+  const leafValue = fc.oneof(fc.constant(undefined), fc.constant(undefined), fc.constant(null), fc.constantFrom(0, 5, 'v', '', false), fc.constant([1]), fc.constant({ k: 1 }))
+  // A value the pattern can destructure without throwing, with `undefined` wherever a default or a plain leaf allows it.
+  const inputOf = (s: Shape): fc.Arbitrary<unknown> => {
+    const optional = (e: { def: Def, sub: Shape }): fc.Arbitrary<unknown> => e.def !== 'none' || e.sub.t === 'leaf' ? fc.oneof(fc.constant(undefined), inputOf(e.sub)) : inputOf(e.sub)
+    if (s.t === 'leaf')
+      return leafValue
+    if (s.t === 'obj') {
+      return fc.tuple(fc.tuple(...s.entries.map(optional)), fc.array(fc.constantFrom(1, 'q', undefined), { maxLength: 2 })).map(([values, extra]) => {
+        const out: Record<string, unknown> = {}
+        s.entries.forEach((e, i) => { out[e.key === COMPUTED ? 'kk' : e.key] = values[i] })
+        if (s.rest)
+          extra.forEach((v, i) => { out[`z${i}`] = v })
+        return out
+      })
+    }
+    return fc.tuple(fc.tuple(...s.entries.map(optional)), fc.array(fc.constantFrom(1, 'q', undefined), { maxLength: 2 })).map(([values, extra]) => [...values, ...(s.rest ? extra : [])])
+  }
+
+  const fmt = (v: unknown): string => v === undefined ? 'undefined' : JSON.stringify(v)
+  const topShape = fc.oneof(objShape(0), arrShape(0))
+
+  interface Case { shape: Shape, pattern: string, names: string[], makes: number, reads: number[], rests: string[] }
+  const caseOf = (s: Shape, reads: number[]): Case => {
+    const st = { n: 0, scope: [] as string[], makes: 0, rests: [] as string[] }
+    const pattern = render(s, st)
+    return { shape: s, pattern, names: Array.from({ length: st.n }, (_, i) => `n${i}`), makes: st.makes, reads: Array.from({ length: st.n }, (_, i) => reads[i % reads.length]!), rests: st.rests }
+  }
+  const readsOf = (c: Case): string => c.names.map((n, i) => `{r('${n}', ${n})}`.repeat(c.reads[i]!)).join('')
+  const reads = fc.array(fc.constantFrom(2, 3), { minLength: 1, maxLength: 4 })
+
+  // A default that is too short for the pattern beside it makes native destructuring throw: such an input is discarded.
+  const native = (c: Case, input: unknown): { values: unknown[], makes: number, keys: number } => {
+    let makes = 0
+    let keys = 0
+    const run = new Function('make', 'kfn', 'DEF', 'input', `const ${c.pattern} = input; return [${c.names.join(', ')}]`)
+    let values: unknown[] = []
+    try {
+      values = run(() => { makes++; return [7] }, () => { keys++; return 'kk' }, 'dflt', input) as unknown[]
+    }
+    catch {
+      fc.pre(false)
+    }
+    return { values, makes, keys }
+  }
+  // What the page should read: every binding's value, once per read.
+  const textOf = (c: Case, values: unknown[]): string => c.names.map((_, i) => fmt(values[i]).repeat(c.reads[i]!)).join('')
+
+  // One component call or row's reads, in the log: each binding read as often as written, to the same value (the same object, for an object) every time.
+  const checkReads = (c: Case, log: Array<[string, unknown]>, values: unknown[]): void => {
+    const expected = c.names.flatMap((n, i) => Array.from({ length: c.reads[i]! }, () => [n, fmt(values[i])]))
+    expect(log.map(([n, v]) => [n, fmt(v)])).toEqual(expected)
+    // A rest element is rebuilt on each read, so it is the one binding left out.
+    for (const n of c.names.filter(m => !c.rests.includes(m))) {
+      const mine = log.filter(([m]) => m === n).map(([, v]) => v)
+      expect(mine.every(v => Object.is(v, mine[0]))).toBe(true)
+    }
+  }
+
+  // The bindings a compiled pattern's module calls: what it reads, the defaults it runs and the computed keys it evaluates, in the order they happen.
+  const harness = (flag: boolean): { log: Array<[string, unknown]>, events: string[], counter: { makes: number, keys: number }, bindings: Record<string, unknown> } => {
+    const log: Array<[string, unknown]> = []
+    const events: string[] = []
+    const counter = { makes: 0, keys: 0 }
+    return {
+      log,
+      events,
+      counter,
+      bindings: {
+        r: (name: string, v: unknown) => { log.push([name, v]); events.push('r'); return fmt(v) },
+        make: () => { counter.makes++; events.push('m'); return [7] },
+        kfn: () => { counter.keys++; return 'kk' },
+        DEF: 'dflt',
+        FLAG: flag,
+      },
+    }
+  }
+
+  const domWith = (src: string, bindings: Record<string, unknown>): ((props: unknown) => Node) => runModule(compileDom('Test.tsx', src).code, domRt, ['A'], bindings).A as (props: unknown) => Node
+
+  // Props that follow a signal: reading a key reads the signal, and the keys are the signal's own.
+  const reactiveProps = (first: Record<string, unknown>): { props: object, set: (next: Record<string, unknown>) => void } => {
+    const current = signal<Record<string, unknown>>(first)
+    const props = new Proxy({}, {
+      get: (_t, key) => current.value[key as string],
+      ownKeys: () => Reflect.ownKeys(current.value),
+      getOwnPropertyDescriptor: (_t, key) => key in current.value ? { enumerable: true, configurable: true, get: () => current.value[key as string] } : undefined,
+      has: (_t, key) => key in current.value,
+    })
+    return { props, set: (next) => { current.value = next } }
+  }
+
+  type Wrap = 'function body' | 'arrow expression body' | 'early return' | 'first binding assigned'
+  const wrapSrc = (wrap: Wrap, c: Case): string => {
+    const body = readsOf(c)
+    switch (wrap) {
+      case 'function body': return `export function A(${c.pattern}) { return <p>${body}</p> }`
+      case 'arrow expression body': return `export const A = (${c.pattern}) => <p>${body}</p>`
+      case 'early return': return `export function A(${c.pattern}) { if (FLAG) return <b>${body}</b>; return <p>${body}</p> }`
+      case 'first binding assigned': return `export function A(${c.pattern}) { ${c.names[0]} = 'M'; return <p>${body}</p> }`
+    }
+  }
+
+  const objCase = fc.tuple(objShape(0), reads).map(([s, r]) => caseOf(s, r))
+  const wraps = fc.constantFrom<Wrap>('function body', 'arrow expression body', 'early return', 'first binding assigned')
+
+  test('a destructured prop pattern reads what native destructuring gives, runs each default once, and follows its props', () => {
+    fc.assert(fc.property(objCase.chain(c => fc.tuple(fc.constant(c), inputOf(c.shape), inputOf(c.shape), wraps, fc.boolean())), ([c, input, next, wrap, flag]) => {
+      const src = wrapSrc(wrap, c)
+      const wanted = native(c, input)
+      const wantedNext = native(c, next)
+      // An assigned binding becomes a local set once, so it stays what the body made it.
+      if (wrap === 'first binding assigned') {
+        wanted.values[0] = 'M'
+        wantedNext.values[0] = 'M'
+      }
+      const per = c.reads.reduce((a, b) => a + b, 0)
+
+      // The server
+      const server = harness(flag)
+      const html = ssrOf(src, 'A', undefined, server.bindings)(input)
+      expect(parse(html).textContent).toBe(textOf(c, wanted.values))
+      checkReads(c, server.log, wanted.values)
+      expect(server.counter).toEqual({ makes: wanted.makes, keys: wanted.keys })
+      expect(server.events.join('')).toMatch(new RegExp(`^m*r{${per}}$`))
+
+      // The browser, on props that change afterwards
+      const browser = harness(flag)
+      const { props, set } = reactiveProps(input as Record<string, unknown>)
+      const host = document.createElement('div')
+      const dispose = domIndex.mount(host, () => domWith(src, browser.bindings)(props))
+      expect(host.textContent).toBe(textOf(c, wanted.values))
+      checkReads(c, browser.log, wanted.values)
+      expect(browser.counter).toEqual({ makes: wanted.makes, keys: wanted.keys })
+      expect(browser.events.join('')).toMatch(new RegExp(`^m*r{${per}}$`))
+
+      set(next as Record<string, unknown>)
+      expect(host.textContent).toBe(textOf(c, wantedNext.values))
+      expect(browser.counter.makes).toBeLessThanOrEqual(c.makes)
+      expect(browser.counter.keys).toBe(wanted.keys)
+      dispose()
+    }), { numRuns: 150 })
+  })
+
+  test('a destructured .map row reads what native destructuring gives for each row, runs each default once per row, and follows its rows', () => {
+    const rowsCase = fc.tuple(topShape, reads).map(([s, r]) => caseOf(s, r)).chain(c => fc.tuple(
+      fc.constant(c),
+      fc.array(inputOf(c.shape), { minLength: 1, maxLength: 3 }),
+      fc.array(inputOf(c.shape), { minLength: 1, maxLength: 3 }),
+    ))
+    fc.assert(fc.property(rowsCase, ([c, rows, next]) => {
+      const src = `export function A({ rows }) { return <ul>{rows.value.map((${c.pattern}) => <li>${readsOf(c)}</li>)}</ul> }`
+      const per = c.reads.reduce((a, b) => a + b, 0)
+      const wanted = rows.map(row => native(c, row))
+      const wantedNext = next.map(row => native(c, row))
+      const rowTexts = (all: Array<{ values: unknown[] }>): string[] => all.map(w => textOf(c, w.values))
+      // Each row's defaults run before its reads, and once.
+      const checkRows = (run: ReturnType<typeof harness>): void => {
+        expect(run.log.length).toBe(per * rows.length)
+        wanted.forEach((w, i) => checkReads(c, run.log.slice(i * per, (i + 1) * per), w.values))
+        expect(run.counter).toEqual({ makes: wanted.reduce((n, w) => n + w.makes, 0), keys: wanted.reduce((n, w) => n + w.keys, 0) })
+        expect(run.events.join('')).toMatch(new RegExp(`^(?:m*r{${per}})+$`))
+      }
+
+      const server = harness(false)
+      const html = ssrOf(src, 'A', undefined, server.bindings)({ rows: signal(rows) })
+      expect([...parse(html).querySelectorAll('li')].map(li => li.textContent)).toEqual(rowTexts(wanted))
+      checkRows(server)
+
+      const browser = harness(false)
+      const rowsSignal = signal(rows)
+      const host = document.createElement('div')
+      const dispose = domIndex.mount(host, () => domWith(src, browser.bindings)({ rows: rowsSignal }))
+      expect([...host.querySelectorAll('li')].map(li => li.textContent)).toEqual(rowTexts(wanted))
+      checkRows(browser)
+
+      rowsSignal.value = next
+      expect([...host.querySelectorAll('li')].map(li => li.textContent)).toEqual(rowTexts(wantedNext))
+      dispose()
+    }), { numRuns: 150 })
+  })
+
+  // A keyed row's key function reads the row apart from the row itself, so only what the rows show is held to native destructuring here.
+  test('a keyed destructured .map row shows what native destructuring gives, whichever binding is the key', () => {
+    const keyedCase = fc.tuple(topShape, reads, fc.nat(9)).map(([s, r, k]) => [caseOf(s, r), k] as const).chain(([c, k]) => fc.tuple(
+      fc.constant(c),
+      fc.constant(c.names[k % c.names.length]!),
+      fc.array(inputOf(c.shape), { minLength: 1, maxLength: 3 }),
+      fc.array(inputOf(c.shape), { minLength: 1, maxLength: 3 }),
+    ))
+    fc.assert(fc.property(keyedCase, ([c, keyName, rows, next]) => {
+      const src = `export function A({ rows }) { return <ul>{rows.value.map((${c.pattern}) => <li key={fmt(${keyName})}>${readsOf(c)}</li>)}</ul> }`
+      // A computed key in a keyed row is left out: see the failing test below.
+      fc.pre(!c.pattern.includes(COMPUTED))
+      const wanted = rows.map(row => native(c, row))
+      const wantedNext = next.map(row => native(c, row))
+      const keyAt = c.names.indexOf(keyName)
+      for (const set of [wanted, wantedNext])
+        fc.pre(new Set(set.map(w => fmt(w.values[keyAt]))).size === set.length)
+      const texts = (all: Array<{ values: unknown[] }>): string[] => all.map(w => textOf(c, w.values))
+
+      const server = harness(false)
+      const html = ssrOf(src, 'A', undefined, { ...server.bindings, fmt })({ rows: signal(rows) })
+      expect([...parse(html).querySelectorAll('li')].map(li => li.textContent)).toEqual(texts(wanted))
+
+      const browser = harness(false)
+      const rowsSignal = signal(rows)
+      const host = document.createElement('div')
+      const dispose = domIndex.mount(host, () => domWith(src, { ...browser.bindings, fmt })({ rows: rowsSignal }))
+      expect([...host.querySelectorAll('li')].map(li => li.textContent)).toEqual(texts(wanted))
+      rowsSignal.value = next
+      expect([...host.querySelectorAll('li')].map(li => li.textContent)).toEqual(texts(wantedNext))
+      dispose()
+    }), { numRuns: 100 })
+  })
+
+  // Found by the property above, left out of it: the key function of a keyed loop does not know a name bound under a computed key, so a default reading it is a ReferenceError.
+  test.failing('a keyed row whose key reads a default that reads a binding under a computed key renders', () => {
+    const run = harness(false)
+    const rows = signal([{ kk: 1 }])
+    const host = document.createElement('div')
+    const dispose = domIndex.mount(host, () => domWith('export function A({ rows }) { return <ul>{rows.value.map(({ [kfn()]: a, b = a }) => <li key={fmt(b)}>{b}</li>)}</ul> }', { ...run.bindings, fmt })({ rows }))
+    expect(host.textContent).toBe('1')
+    dispose()
+  })
+
+  // Found by the property above, left out of it: the key function of a keyed loop recomputes a default of its own.
+  test.failing('a keyed row whose key reads a defaulted binding runs that default once', () => {
+    const run = harness(false)
+    const rows = signal([{}])
+    const host = document.createElement('div')
+    const dispose = domIndex.mount(host, () => domWith('export function A({ rows }) { return <ul>{rows.value.map(({ a = make() }) => <li key={fmt(a)}>{a}</li>)}</ul> }', { ...run.bindings, fmt })({ rows }))
+    expect(run.counter.makes).toBe(1)
+    dispose()
   })
 })
