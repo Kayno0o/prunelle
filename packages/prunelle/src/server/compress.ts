@@ -1,13 +1,13 @@
 // Zero-dependency native HTTP compression (Bun.zstdCompressSync / Bun.gzipSync) with bounded byte-budget LRU.
 // `node:zlib` (3 MB of RSS) loads only with the first page streamed to a client taking gzip and not zstd, as Bun has no streaming gzip of its own that flushes.
 
+import type { CompressionEncoding } from './compress-cache'
+import { CompressionCache, GZIP_PER_RESPONSE, MIN_COMPRESS_BYTES } from './compress-cache'
 import { markHandled } from './discard'
 
-export type CompressionEncoding = 'zstd' | 'gzip'
+export type { CompressionEncoding } from './compress-cache'
+export { CompressionCache } from './compress-cache'
 export type PrecompressedEncoding = 'br' | 'gzip'
-
-const MIN_COMPRESS_BYTES = 256
-const DEFAULT_MAX_CACHE_BYTES = 2 * 1024 * 1024
 
 const COMPRESSIBLE_EXACT = new Set([
   'application/javascript',
@@ -38,13 +38,22 @@ export function isCompressibleType(contentType: string | null | undefined): bool
 
 const Q_VALUE_RE = /;\s*q\s*=\s*([0-9.]+)/i
 
+function hasUpperAscii(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i)
+    if (c >= 65 && c <= 90)
+      return true
+  }
+  return false
+}
+
 // The `first` token wins ties; a token the header omits or gives q=0 never wins. Headers without q-values (the usual browser ones) take the allocation-free path.
 function pickToken<A extends string, B extends string>(acceptEncoding: string, first: A | undefined, second: B | undefined): A | B | undefined {
   if (!acceptEncoding.includes(';')) {
-    const lower = acceptEncoding.toLowerCase()
-    if (first !== undefined && hasToken(lower, first))
+    const hay = hasUpperAscii(acceptEncoding) ? acceptEncoding.toLowerCase() : acceptEncoding
+    if (first !== undefined && hasToken(hay, first))
       return first
-    return second !== undefined && hasToken(lower, second) ? second : undefined
+    return second !== undefined && hasToken(hay, second) ? second : undefined
   }
 
   let firstQ = -1
@@ -194,144 +203,6 @@ function hasToken(haystack: string, token: string): boolean {
   return false
 }
 
-// A variant compressed once and served many times takes gzip 6; one compressed for a single response takes gzip 3, about a quarter of the CPU for some 9% more bytes.
-const GZIP_KEPT = 6
-const GZIP_PER_RESPONSE = 3
-type GzipLevel = typeof GZIP_KEPT | typeof GZIP_PER_RESPONSE
-
-// `undefined` when the input is too small to be worth compressing or does not shrink. A string goes to the compressor as is: encoding it first costs more than compressing it.
-function shrink(input: Uint8Array<ArrayBuffer> | string, encoding: CompressionEncoding, gzipLevel: GzipLevel): Uint8Array<ArrayBuffer> | undefined {
-  const size = typeof input === 'string' ? Buffer.byteLength(input) : input.byteLength
-  if (size < MIN_COMPRESS_BYTES)
-    return undefined
-  const compressed = (encoding === 'zstd' ? Bun.zstdCompressSync(input, { level: 3 }) : Bun.gzipSync(input, { level: gzipLevel })) as Uint8Array<ArrayBuffer>
-  return compressed.byteLength < size ? compressed : undefined
-}
-
-const DEFAULT_MAX_FILE_CACHE_BYTES = 8 * 1024 * 1024
-
-export class CompressionCache {
-  // Path-keyed build files (assets, public, prerendered pages): bounded byte-budget LRU + in-flight dedup. `null` marks a file that does not shrink.
-  readonly #files = new Map<string, Uint8Array<ArrayBuffer> | null>()
-  readonly #fileInflight = new Map<string, Promise<Uint8Array<ArrayBuffer> | undefined>>()
-  readonly #maxFileBytes: number
-  readonly #maxFileEntryBytes: number
-  #fileBytes = 0
-  // Content-hashed HTML of routes rendered per request: a byte-budget LRU.
-  readonly #map = new Map<string, Uint8Array<ArrayBuffer>>()
-  readonly #maxBytes: number
-  readonly #maxEntryBytes: number
-  #totalBytes = 0
-
-  constructor(maxBytes = DEFAULT_MAX_CACHE_BYTES, maxFileBytes = DEFAULT_MAX_FILE_CACHE_BYTES) {
-    this.#maxBytes = maxBytes
-    this.#maxEntryBytes = Math.floor(maxBytes / 4)
-    this.#maxFileBytes = maxFileBytes
-    this.#maxFileEntryBytes = Math.floor(maxFileBytes / 4)
-  }
-
-  get(key: string): Uint8Array<ArrayBuffer> | undefined {
-    const hit = this.#map.get(key)
-    if (hit === undefined)
-      return undefined
-    // Refresh recency
-    this.#map.delete(key)
-    this.#map.set(key, hit)
-    return hit
-  }
-
-  set(key: string, value: Uint8Array<ArrayBuffer>): void {
-    const size = value.byteLength
-    if (size > this.#maxEntryBytes)
-      return
-    const prev = this.#map.get(key)
-    if (prev !== undefined) {
-      this.#totalBytes -= prev.byteLength
-      this.#map.delete(key)
-    }
-    this.#map.set(key, value)
-    this.#totalBytes += size
-    while (this.#totalBytes > this.#maxBytes) {
-      const oldest = this.#map.keys().next()
-      if (oldest.done)
-        break
-      const evicted = this.#map.get(oldest.value)!
-      this.#map.delete(oldest.value)
-      this.#totalBytes -= evicted.byteLength
-    }
-  }
-
-  /** Compresses `input`, kept in the LRU under `staticKey` when given; without one nothing is stored. */
-  compress(input: Uint8Array<ArrayBuffer> | string, encoding: CompressionEncoding, staticKey?: string): Uint8Array<ArrayBuffer> | undefined {
-    const cacheKey = staticKey !== undefined ? `${encoding}:${staticKey}` : undefined
-    const cached = cacheKey !== undefined ? this.get(cacheKey) : undefined
-    if (cached !== undefined)
-      return cached
-    const compressed = shrink(input, encoding, cacheKey !== undefined ? GZIP_KEPT : GZIP_PER_RESPONSE)
-    if (compressed !== undefined && cacheKey !== undefined)
-      this.set(cacheKey, compressed)
-    return compressed
-  }
-
-  /** The compressed variant of a build file, read and compressed on its first request only (deduped + bounded LRU); `undefined` when it does not shrink. */
-  file(key: string, encoding: CompressionEncoding, read: () => Uint8Array<ArrayBuffer> | Promise<Uint8Array<ArrayBuffer>>): Promise<Uint8Array<ArrayBuffer> | undefined> {
-    return this.#kept(`${encoding}:${key}`, async () => shrink(await read(), encoding, GZIP_KEPT))
-  }
-
-  /** Whether a file of `bytes` fits in the build-file LRU, so a request for it is answered from memory once read. */
-  keeps(bytes: number): boolean {
-    return bytes <= this.#maxFileEntryBytes
-  }
-
-  /** A `.br` or `.gz` file the build wrote, read on its first request only and kept in the same LRU, so a hot one is not opened per request. */
-  sidecar(key: string, read: () => Promise<Uint8Array<ArrayBuffer>>): Promise<Uint8Array<ArrayBuffer> | undefined> {
-    return this.#kept(`sidecar:${key}`, read)
-  }
-
-  async #kept(variantKey: string, produce: () => Promise<Uint8Array<ArrayBuffer> | undefined>): Promise<Uint8Array<ArrayBuffer> | undefined> {
-    if (this.#files.has(variantKey)) {
-      const hit = this.#files.get(variantKey)!
-      // Refresh LRU recency
-      this.#files.delete(variantKey)
-      this.#files.set(variantKey, hit)
-      return hit ?? undefined
-    }
-    const inflight = this.#fileInflight.get(variantKey)
-    if (inflight !== undefined)
-      return inflight
-
-    const task = (async () => {
-      const variant = (await produce()) ?? null
-      if (variant === null) {
-        this.#files.set(variantKey, null)
-        return undefined
-      }
-      if (variant.byteLength <= this.#maxFileEntryBytes) {
-        this.#files.set(variantKey, variant)
-        this.#fileBytes += variant.byteLength
-        while (this.#fileBytes > this.#maxFileBytes) {
-          const oldest = this.#files.keys().next()
-          if (oldest.done)
-            break
-          const evicted = this.#files.get(oldest.value)
-          this.#files.delete(oldest.value)
-          if (evicted !== null && evicted !== undefined)
-            this.#fileBytes -= evicted.byteLength
-        }
-      }
-      return variant
-    })()
-
-    this.#fileInflight.set(variantKey, task)
-    try {
-      return await task
-    }
-    finally {
-      this.#fileInflight.delete(variantKey)
-    }
-  }
-}
-
 export function mergeVaryValue(existing: string | null | undefined, token: string): string {
   if (!existing)
     return token
@@ -430,9 +301,7 @@ export function compressedHtmlResponse(
   if (cache !== undefined && !noTransform && request.method !== 'HEAD') {
     const enc = pickEncoding(request.headers.get('accept-encoding'))
     if (enc !== undefined && html.length >= MIN_COMPRESS_BYTES) {
-      // SHA-256 of the page, so two pages never share a kept body: a 64-bit hash could be made to collide by a page that renders the query string.
-      const staticKey = reuse ? `s:${new Bun.CryptoHasher('sha256').update(html).digest('base64url')}` : undefined
-      const compressed = (staticKey !== undefined ? cache.get(`${enc}:${staticKey}`) : undefined) ?? cache.compress(html, enc, staticKey)
+      const compressed = reuse ? cache.compressStaticHtml(html, enc) : cache.compress(html, enc)
       if (compressed !== undefined)
         return finishRes(new Response(compressed, { status, headers: finalizeHtmlHeaders(baseHeaders, addVary, enc, opts) }))
     }

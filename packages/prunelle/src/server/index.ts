@@ -37,7 +37,7 @@ import { createServerAppContext } from './cookie-inventory'
 import { devFromEnv, nodeEnv } from './env'
 import { createDocumentHooks, createHtmlHeaders } from './document'
 import { createErrorNotifier, createFallbackPages } from './errors'
-import { collectHealthChecks, createHealthHandler, createRequestIdResolver, createTiming, formatServerTiming, runTimedChain } from './health'
+import { collectHealthChecks, createHealthHandler, createRequestIdResolver, createTiming, formatServerTiming, noteRoute, runTimedChain } from './health'
 import { createRequestObserver } from './request-log'
 import { createRequestGuards, createRequestHandler, maybeRenderDenied } from './request-handler'
 import { applyHstsHeader, DEFAULT_MAX_REQUEST_BODY_SIZE, finalizeResponse, makeRequestContext, runChain } from './http'
@@ -52,9 +52,9 @@ import { receiveCacheInvalidation, serveCacheInvalidation } from './cache-invali
 import { createRouteCache } from './route-cache'
 import { SHARED_STORE } from './shared-store'
 import { perProcessState } from './workers'
-import { compileRouteTable, createCompiledRouteRenderer } from './route-table'
-import { actionRoutePrefix, createAncestorMiddlewareLookup, inferRoutesServerPrefix, methodNotAllowed } from './routing'
-import { serveHandlers } from './serve-handlers'
+import { buildFastCachedPages, compileRouteTable, createCompiledRouteRenderer } from './route-table'
+import { actionRoutePrefix, createAncestorMiddlewareLookup, fastPathname, inferRoutesServerPrefix, methodNotAllowed } from './routing'
+import { isPlainRead, serveHandlers } from './serve-handlers'
 import { buildSecurityHeaderEntries, isLoopbackHost, resolveHstsValue, resolveTrustProxy, verifyOrigin } from './security'
 import { createStreamTracker } from './stream'
 
@@ -330,6 +330,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
   let checkBodyLimit: ReturnType<typeof createRequestGuards>['checkBodyLimit']
   let router: ReturnType<typeof compileRouteTable>['router']
   let fastStaticPages: ReturnType<typeof compileRouteTable>['fastStaticPages']
+  let fastCachedPages: ReturnType<typeof buildFastCachedPages>
   let fastPrerenderedMap: ReadonlyMap<string, ServedFile>
   let renderCompiledRoute: ReturnType<typeof createCompiledRouteRenderer>
   let dispatchAction: ReturnType<typeof createActionDispatcher>
@@ -345,11 +346,12 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
     ;({ renderError, renderDenied } = fallbacks)
     renderNotFound = createNotFoundRenderer({ actions, pluginMiddlewaresFor, ancestorMiddlewaresFor, buildNotFoundResponse: fallbacks.buildNotFoundResponse, renderDenied, renderError, notifyError, finish })
     ;({ refuseCrossSite, checkBodyLimit } = createRequestGuards(maxRequestBodySize, finish))
-    ;({ router, fastStaticPages } = compileRouteTable({
+    const compiledTable = compileRouteTable({
       manifest, modules, paramMatchers, lang, alwaysLoadRuntime, navigation: navigation.html, hasFavicon, middlewaresFor, isGatedByPlugin: pluginHost.isGatedByPlugin,
       pluginIntercepts: path => hasPluginRewrites || hasHeadHooks || hasHtmlTransformers || pluginRouter.match(literalPath(path)) !== undefined,
       fast: { trustProxy, httpsSite, consent, htmlHeaders, compressCache, actions, buildNotFoundResponse: fallbacks.buildNotFoundResponse, renderError, renderDenied, notifyError, finish, withHsts, dev: isDev, resolveRequestId },
-    }))
+    })
+    ;({ router, fastStaticPages } = compiledTable)
     const collected = files.collectPrerendered(manifest.routes, {
       prerendered, prerenderedFiles, prerenderedEtags,
       // The route's region script is what sends `x-pru-region`, so a page without one never varies on it.
@@ -358,9 +360,11 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
       isFast: nativePrerenderedCheck({ site, rewrites: pluginHost.rewrites, pluginRouter, router, actions, middlewaresForPaths, trustProxy, consent }),
     })
     fastPrerenderedMap = collected.fast
-    renderCompiledRoute = createCompiledRouteRenderer({
+    const compiledRouteDeps = {
       manifest, prerenderedMap: collected.all, serveFile, buildNotFoundResponse: fallbacks.buildNotFoundResponse, htmlHeaders, resolveDocumentHead, applyHtmlTransforms, hasHtmlTransformers, streamTimeout, streams, compressCache, routeCache, notifyError, actions, rewrites: pluginHost.rewrites, trustProxy, httpsSite, consent, resolveRequestId, serverAppCtx,
-    })
+    }
+    renderCompiledRoute = createCompiledRouteRenderer(compiledRouteDeps)
+    fastCachedPages = buildFastCachedPages(compiledTable.cacheableStaticRoutes, compiledRouteDeps, withHsts)
     dispatchAction = createActionDispatcher({
       actions, rewrites: pluginHost.rewrites, trustedOrigins, trustProxy, httpsSite, consent, rateLimits: pluginHost.rateLimits, isDev, refuseCrossSite, checkBodyLimit, finish, notifyError, renderError,
     })
@@ -377,7 +381,21 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
   })
 
   const observe = createRequestObserver(config.log, pluginHost.requestHooks, isDev)
-  const handleInternalRequest = (request: Request, remoteIp?: string, setIdleTimeout?: (seconds: number) => void): Promise<Response> => runWithAppContext(serverAppCtx, () => handleInternal(request, remoteIp, setIdleTimeout))
+  const handleInternalRequest = (request: Request, remoteIp?: string, setIdleTimeout?: (seconds: number) => void): Promise<Response> => {
+    if (fastCachedPages.size > 0 && isPlainRead(request)) {
+      const path = fastPathname(request.url)
+      const hitFn = fastCachedPages.get(path)
+      if (hitFn !== undefined) {
+        const hit = hitFn(request)
+        if (hit !== undefined) {
+          if (observe !== undefined)
+            noteRoute(request, path)
+          return Promise.resolve(hit)
+        }
+      }
+    }
+    return runWithAppContext(serverAppCtx, () => handleInternal(request, remoteIp, setIdleTimeout))
+  }
   const corsWrap = cors?.wrapWith(finish)
   const withCors = corsWrap?.(handleInternalRequest)
   const handleRequest = withCors === undefined ? handleInternalRequest : async (request: Request, remoteIp?: string, setIdleTimeout?: (seconds: number) => void): Promise<Response> => withCors(request, remoteIp, setIdleTimeout)
@@ -385,7 +403,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
 
   const runRequest = (req: Request, remoteIp: string | undefined, setIdleTimeout: (seconds: number) => void): Promise<Response> => runWithAppContext(serverAppCtx, () => handleInternal(req, remoteIp, setIdleTimeout, true))
   const runFast = (handler: FastHandler, req: Request, remoteIp: string | undefined): Response | Promise<Response> => runWithAppContext(serverAppCtx, () => handler(req, remoteIp))
-  const handlers = (server: () => PrunelleServer | undefined) => serveHandlers(server, { files, fastPrerenderedMap, fastStaticPages, pluginRouter, healthPath, healthHandler, resolveRequestId, runRequest, runFast, notifyError, serverError, fileGone, observe, cors: corsWrap })
+  const handlers = (server: () => PrunelleServer | undefined) => serveHandlers(server, { files, fastPrerenderedMap, fastStaticPages, fastCachedPages, pluginRouter, healthPath, healthHandler, resolveRequestId, runRequest, runFast, notifyError, serverError, fileGone, observe, cors: corsWrap })
 
   return appFacade({ config, plugins, handle, handlers, maxRequestBodySize, pluginHost, actions, inject: serverAppCtx.inject, streams, securityRecord })
 }

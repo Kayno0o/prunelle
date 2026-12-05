@@ -1,18 +1,30 @@
 // High-performance keyed list reconciler: fast prefix/suffix, DocumentFragment batch insert,
 // LIS minimal DOM moves (swap = 2 moves), and O(1) parent.textContent = '' clear.
 
-import type { Owner, Signal } from '../reactivity/index'
-import { createOwner, disposeOwner, domEffect, getOwner, onCleanup, runInOwner, signal, untrack } from '../reactivity/index'
+import type { Owned, Owner, Signal } from '../reactivity/index'
+import { adopt, disposeOwner, domEffect, getOwner, onCleanup, runInOwner, signal, SignalNode, untrack } from '../reactivity/index'
 import { claimLoop } from './claim'
 import { hydrateCursor, isHydrating, isRangeEnd, setMismatchHook, skipRange } from './index'
 
-interface Row<T> {
+// Merged Row + Owner + item SignalNode: one monomorphic allocation per row instead of three.
+class Row<T> extends SignalNode<T> implements Owner {
   key: unknown
-  node: Node | null
-  nodes?: Node[] | undefined
-  item: Signal<T>
+  node: Node | null = null
+  declare nodes: Node[] | undefined
   index: Signal<number> | undefined
-  owner: Owner
+  declare o: Owner | undefined
+  declare po: Owned | undefined
+  declare no: Owned | undefined
+  declare fs: Owned | undefined
+  declare cl: (() => void)[] | undefined
+
+  constructor(initial: T, key: unknown, index: Signal<number> | undefined, parentOwner: Owner | undefined) {
+    super(initial)
+    this.key = key
+    this.index = index
+    if (parentOwner !== undefined)
+      adopt(this, parentOwner)
+  }
 }
 
 const EMPTY: readonly never[] = []
@@ -189,6 +201,15 @@ function dropServerRows(parent: Node, leftover: Set<Node>, from: Node | null, ma
 function createRows<T>(parent: Node, marker: Node | null, items: readonly T[], newRow: (item: T, index: number) => Row<T>, skip: number, startMarker: Node | null | undefined): Row<T>[] {
   const created = new Array<Row<T>>(items.length)
   if (isHydrating()) {
+    if (items.length === 0) {
+      if (startMarker !== undefined && startMarker !== null) {
+        if (startMarker.nextSibling === marker)
+          return created
+      }
+      else if (skip === 0 && marker === null && parent.firstChild === null) {
+        return created
+      }
+    }
     let end: Node | null = null
     const leftover = new Set<Node>()
     let added = 0
@@ -237,35 +258,33 @@ function createRows<T>(parent: Node, marker: Node | null, items: readonly T[], n
 }
 
 function updateRow<T>(row: Row<T>, item: T, idx: number): void {
-  row.item.value = item
+  row.value = item
   if (row.index !== undefined)
     row.index.value = idx
 }
 
-function materializeRow<T>(raw: ReturnType<RenderRow<T>>, key: unknown, item: Signal<T>, index: Signal<number> | undefined, owner: Owner): Row<T> {
-  let node: Node | null = null
-  let nodes: Node[] | undefined
+function materializeRow<T>(raw: ReturnType<RenderRow<T>>, row: Row<T>): Row<T> {
   if (raw instanceof Node) {
     if (raw.nodeType === 11) {
       const len = raw.childNodes.length
       if (len === 1) {
-        node = raw.firstChild
+        row.node = raw.firstChild
       }
       else if (len > 1) {
-        nodes = Array.from(raw.childNodes)
-        node = nodes[0]!
+        row.nodes = Array.from(raw.childNodes)
+        row.node = row.nodes[0]!
       }
     }
     else {
-      node = raw
+      row.node = raw
     }
   }
   else if (typeof raw === 'string' || typeof raw === 'number') {
     const str = String(raw)
     if (str !== '')
-      node = document.createTextNode(str)
+      row.node = document.createTextNode(str)
   }
-  return nodes !== undefined ? { key, node, nodes, item, index, owner } : { key, node, item, index, owner }
+  return row
 }
 
 function reconcileMiddle<T>(
@@ -296,7 +315,7 @@ function reconcileMiddle<T>(
   // Full replacement fast path (replace 1,000 rows)
   if (reused === 0 && start === 0 && oldEnd === prevLen && marker === null && skip === 0) {
     for (let i = 0; i < prevLen; i++)
-      disposeOwner(rows[i]!.owner)
+      disposeOwner(rows[i]!)
     ;(parent as Element).textContent = ''
     const frag = document.createDocumentFragment()
     for (let i = 0; i < nextLen; i++) {
@@ -312,7 +331,7 @@ function reconcileMiddle<T>(
   for (let i = start; i < oldEnd; i++) {
     if (used[i - start] === 0) {
       const row = rows[i]!
-      disposeOwner(row.owner)
+      disposeOwner(row)
       removeRow(row)
     }
   }
@@ -368,22 +387,22 @@ export function loop<T>(
   let failed = false
   let error: unknown
   const makeRow = (itemVal: T, idx: number, key: unknown): Row<T> => {
-    const owner = createOwner(parentOwner)
-    const item = signal(itemVal)
     const index = needsIndex ? signal(idx) : undefined
+    const row = new Row(itemVal, key, index, parentOwner)
     let raw: ReturnType<RenderRow<T>>
     try {
-      raw = runInOwner(owner, renderRow, item, index)
+      raw = runInOwner(row, renderRow, row, index)
     }
     catch (err) {
-      disposeOwner(owner)
+      disposeOwner(row)
       if (!failed) {
         failed = true
         error = err
       }
-      return { key: Symbol(), node: null, item, index, owner }
+      row.key = Symbol()
+      return row
     }
-    return materializeRow(raw, key, item, index, owner)
+    return materializeRow(raw, row)
   }
 
   domEffect(() => {
@@ -409,7 +428,7 @@ export function loop<T>(
       // Fast path 1: Clear all rows
       if (nextLen === 0 && prevLen > 0) {
         for (let i = 0; i < prevLen; i++)
-          disposeOwner(rows[i]!.owner)
+          disposeOwner(rows[i]!)
         if (marker === null && skip === 0)
           (parent as Element).textContent = ''
         else

@@ -19,8 +19,8 @@ function evalSsr(source: string): Record<string, unknown> {
     .replace(/^import\s+[^\n]+;\n/gm, '')
     .replace(/export\s+function\s+/g, 'function ')
     .replace(/export\s+default\s+function\s+(\w+)/g, 'function $1')
-  const fn = new Function('__ssrChild', '__raw', '__esc', '__ssrAttr', '__ssrSpread', '__ssrStyle', '__ssrRaw', '__ssrRawText', '__ssrChildProp', `${stripped}\nreturn { Page };`)
-  return fn(ssrMod.ssrChild, ssrMod.raw, ssrMod.esc, ssrMod.ssrAttr, ssrMod.ssrSpread, ssrMod.ssrStyle, ssrMod.ssrRaw, ssrMod.ssrRawText, ssrMod.ssrChildProp) as Record<string, unknown>
+  const fn = new Function('__ssrChild', '__raw', '__esc', '__ssrAttr', '__ssrSafeAttr', '__ssrSpread', '__ssrStyle', '__ssrRaw', '__ssrRawText', '__ssrChildProp', `${stripped}\nreturn { Page };`)
+  return fn(ssrMod.ssrChild, ssrMod.raw, ssrMod.esc, ssrMod.ssrAttr, ssrMod.ssrSafeAttr, ssrMod.ssrSpread, ssrMod.ssrStyle, ssrMod.ssrRaw, ssrMod.ssrRawText, ssrMod.ssrChildProp) as Record<string, unknown>
 }
 
 function evalDom(source: string): Record<string, unknown> {

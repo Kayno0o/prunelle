@@ -27,6 +27,8 @@ export interface ServedFile {
   notModifiedHeaders: Record<string, string>
   /** Headers of the variant compressed here on first request; undefined when the file is never compressed here. */
   compressedHeaders: Record<string, string> | undefined
+  zstdHeaders: Record<string, string> | undefined
+  gzipHeaders: Record<string, string> | undefined
   br: Variant | undefined
   gz: Variant | undefined
   body: BodyInit
@@ -80,13 +82,16 @@ export function servedFile(init: ServedFileInit): ServedFile {
   }
   const encoded = (source: FileSource | undefined, encoding: string): Variant | undefined =>
     source === undefined ? undefined : { body: bodyOf(source), headers: { ...headers, 'content-encoding': encoding, 'etag': toWeakEtag(etag) }, disk: 'path' in source ? onDisk(source.path) : undefined, size: () => sizeOf(source) }
+  const compressedHeaders = init.compressible ? { ...headers, etag: toWeakEtag(etag) } : undefined
   let size: number | undefined
   return {
     key: `${init.key}:${etag}`,
     etag,
     headers,
     notModifiedHeaders,
-    compressedHeaders: init.compressible ? { ...headers, etag: toWeakEtag(etag) } : undefined,
+    compressedHeaders,
+    zstdHeaders: compressedHeaders !== undefined ? { ...compressedHeaders, 'content-encoding': 'zstd' } : undefined,
+    gzipHeaders: compressedHeaders !== undefined ? { ...compressedHeaders, 'content-encoding': 'gzip' } : undefined,
     br: encoded(init.br, 'br'),
     gz: encoded(init.gz, 'gzip'),
     body: bodyOf(init.source),
@@ -104,28 +109,46 @@ export function createFileServer(options: {
   const { compressEnabled, compressCache, withHsts } = options
   const done = (res: Response, request: Request): Response => markCompressionHandled(withHsts(res, request))
 
-  return async function serveFile(request: Request, file: ServedFile, status = 200): Promise<Response> {
-    if (status === 200 && file.etag !== undefined && etagMatches(request.headers.get('if-none-match'), file.etag))
-      return done(new Response(null, { status: 304, headers: file.notModifiedHeaders }), request)
+  return function serveFile(request: Request, file: ServedFile, status = 200): Response | Promise<Response> {
+    if (status === 200 && file.etag !== undefined) {
+      const inm = request.headers.get('if-none-match')
+      if (inm !== null && etagMatches(inm, file.etag))
+        return done(new Response(null, { status: 304, headers: file.notModifiedHeaders }), request)
+    }
     const accept = request.headers.get('accept-encoding')
-    const pre = compressEnabled && (file.br !== undefined || file.gz !== undefined) ? pickPrecompressedEncoding(accept, { br: file.br !== undefined, gz: file.gz !== undefined }) : undefined
+    const hasBr = file.br !== undefined
+    const hasGz = file.gz !== undefined
+    const pre = compressEnabled && (hasBr || hasGz) ? pickPrecompressedEncoding(accept, { br: hasBr, gz: hasGz }) : undefined
     const variant = pre === undefined ? undefined : pre === 'br' ? file.br! : file.gz!
     // A HEAD carries the headers of the GET it stands for, the sidecar's encoding and length included.
     if (request.method === 'HEAD')
       return done(new Response(null, { status, headers: { ...variant?.headers ?? file.headers, 'content-length': String(variant?.size() ?? file.size()) } }), request)
     if (variant !== undefined) {
       const { disk } = variant
-      const kept = disk !== undefined && compressCache?.keeps(disk.size()) === true
-        ? await compressCache.sidecar(`${file.key}:${pre}`, async () => new Uint8Array(await Bun.file(disk.path).arrayBuffer()))
-        : undefined
-      return done(new Response(kept ?? variant.body, { status, headers: variant.headers }), request)
+      if (disk !== undefined && compressCache?.keeps(disk.size()) === true) {
+        const sidecarKey = `${file.key}:${pre}`
+        const hit = compressCache.getSidecarSync(sidecarKey)
+        if (hit !== undefined)
+          return done(new Response(hit ?? variant.body, { status, headers: variant.headers }), request)
+        return compressCache.sidecar(sidecarKey, async () => new Uint8Array(await Bun.file(disk.path).arrayBuffer()))
+          .then(kept => done(new Response(kept ?? variant.body, { status, headers: variant.headers }), request))
+      }
+      return done(new Response(variant.body, { status, headers: variant.headers }), request)
     }
     if (file.compressedHeaders !== undefined && compressCache !== undefined) {
       const enc = pickEncoding(accept)
       if (enc !== undefined) {
-        const compressed = await compressCache.file(file.key, enc, file.read)
-        if (compressed !== undefined)
-          return done(new Response(compressed, { status, headers: { ...file.compressedHeaders, 'content-encoding': enc } }), request)
+        const hit = compressCache.getFileSync(file.key, enc)
+        if (hit !== undefined) {
+          if (hit !== null)
+            return done(new Response(hit, { status, headers: enc === 'zstd' ? file.zstdHeaders! : file.gzipHeaders! }), request)
+          return done(new Response(file.body, { status, headers: file.headers }), request)
+        }
+        return compressCache.file(file.key, enc, file.read).then((compressed) => {
+          if (compressed !== undefined)
+            return done(new Response(compressed, { status, headers: enc === 'zstd' ? file.zstdHeaders! : file.gzipHeaders! }), request)
+          return done(new Response(file.body, { status, headers: file.headers }), request)
+        })
       }
     }
     return done(new Response(file.body, { status, headers: file.headers }), request)

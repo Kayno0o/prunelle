@@ -388,10 +388,15 @@ function emitSsrExprAttr(
   }
 
   const exprCode = compileSubExpression(expr)
-  if (URL_ATTRS.has(name.toLowerCase()))
+  if (URL_ATTRS.has(name.toLowerCase())) {
     parts.pushExpr(`${use('ssrAttr')}(${JSON.stringify(name)}, ${exprCode}, ${JSON.stringify(tag)})`)
-  else
+  }
+  else if (name === 'checked' || name === 'selected' || name === 'muted' || name === 'value' || name === 'class' || name === 'indeterminate' || isStringBoolAttr(name)) {
     parts.pushExpr(`${use('ssrAttr')}(${JSON.stringify(name)}, ${exprCode})`)
+  }
+  else {
+    parts.pushExpr(`${use('ssrSafeAttr')}(${JSON.stringify(name)}, ${exprCode})`)
+  }
   return undefined
 }
 

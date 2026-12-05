@@ -33,7 +33,7 @@ import { isNotFound, makeRequestContext, runChain } from './http'
 import { allowedMethodsHeader, hasPublicFavicon, mergedHeadTags, pickPageIslandProps, stripHeadBody } from './page'
 import { BUILTIN_PARAM_MATCHERS } from './param-matchers'
 import { hasRegionHeader, invalidRegionResponse, requestedRegion, respondRegion, withRegionVary } from './region'
-import { GATED_ROUTE_CACHE_CONTROL, isCacheableRequest, markUrlDerivedLocals, parseCacheDuration, routeCacheKey, serveCachedHit, trackPrivateReads, withCacheControl } from './route-cache'
+import { GATED_ROUTE_CACHE_CONTROL, isCacheableRequest, markUrlDerivedLocals, parseCacheDuration, routeCacheKey, routeCacheKeyFromUrl, serveCachedHit, trackPrivateReads, withCacheControl } from './route-cache'
 import { validateRouteInput } from './route-input'
 import { Router } from './router'
 import { createFastStaticPageHandler, methodNotAllowed } from './routing'
@@ -108,11 +108,14 @@ export interface RouteTableOptions {
   fast: SharedFastOptions
 }
 
-export function compileRouteTable(options: RouteTableOptions): { router: Router<CompiledRoute>, fastStaticPages: Map<string, FastHandler> } {
+export type FastCachedHitHandler = (request: Request, requestId?: string) => Response | undefined
+
+export function compileRouteTable(options: RouteTableOptions): { router: Router<CompiledRoute>, fastStaticPages: Map<string, FastHandler>, cacheableStaticRoutes: CompiledRoute[] } {
   const { manifest, modules, paramMatchers, lang, alwaysLoadRuntime, navigation, middlewaresFor, isGatedByPlugin, pluginIntercepts, fast } = options
   const hasFavicon = options.hasFavicon ?? hasPublicFavicon(manifest)
   const router = new Router<CompiledRoute>(paramMatchers ?? BUILTIN_PARAM_MATCHERS)
   const fastStaticPages = new Map<string, FastHandler>()
+  const cacheableStaticRoutes: CompiledRoute[] = []
   for (const entry of manifest.routes) {
     const mod = modules[entry.file] as LoadedPageModule
     const layouts = entry.layouts.map(l => modules[l] as LoadedLayoutModule)
@@ -123,20 +126,58 @@ export function compileRouteTable(options: RouteTableOptions): { router: Router<
     const idleTimeout = routeIdleTimeout(mod.idleTimeout)
 
     // Zero-overhead path for a static route with no middleware, no <Head>/<Suspense>, no route cache, and no intercepting plugin hook
-    const canFastPath = middlewaresFor(entry.path, hasLoad ? 'dynamic' : 'static').length === 0
-      && !pluginIntercepts(entry.path) && !dynamic
-      && dirMiddlewares.length === 0 && !entry.usesRenderContext && entry.cache === undefined
+    const ungatedStatic = middlewaresFor(entry.path, hasLoad ? 'dynamic' : 'static').length === 0
+      && !pluginIntercepts(entry.path) && !dynamic && dirMiddlewares.length === 0
       && typeof mod.default === 'function' && mod.GET === undefined && idleTimeout === undefined
-    if (canFastPath)
+    if (ungatedStatic && !entry.usesRenderContext && entry.cache === undefined)
       fastStaticPages.set(entry.path, createFastStaticPageHandler({ ...fast, entry, mod, layouts, doc, reviveScript: manifest.reviveScript, hasIslands: entry.islandChunks.length > 0, hasLoad }))
 
     // A gate may refuse a request, so a CDN must not hand a cached 200 to everyone: the route is cached by the server only.
     const middlewares = [...middlewaresFor(entry.path), ...dirMiddlewares]
     const gated = dirMiddlewares.length > 0 || isGatedByPlugin(entry.path)
     const routeEntry = entry.cache !== undefined && gated ? { ...entry, cache: { ...entry.cache, cacheControl: GATED_ROUTE_CACHE_CONTROL } } : entry
-    router.add(entry.path, { entry: routeEntry, mod, layouts, dirMiddlewares, middlewares, gated, dynamic, doc, headStyleHashes: headTagStyleHashes(doc.headTags), idleTimeout })
+    const compiled: CompiledRoute = { entry: routeEntry, mod, layouts, dirMiddlewares, middlewares, gated, dynamic, doc, headStyleHashes: headTagStyleHashes(doc.headTags), idleTimeout }
+    router.add(entry.path, compiled)
+    if (ungatedStatic && entry.cache !== undefined && entry.prerender !== true && typeof mod.HEAD !== 'function')
+      cacheableStaticRoutes.push(compiled)
   }
-  return { router, fastStaticPages }
+  return { router, fastStaticPages, cacheableStaticRoutes }
+}
+
+/** Builds zero-ceremony hit handlers for ungated static cached routes; misses return `undefined` and fall through to the full pipeline. */
+export function buildFastCachedPages(
+  routes: readonly CompiledRoute[],
+  deps: CompiledRouteRendererDeps,
+  withHsts: (res: Response, request: Request) => Response,
+): Map<string, FastCachedHitHandler> {
+  const map = new Map<string, FastCachedHitHandler>()
+  const { routeCache, compressCache, resolveRequestId, notifyError } = deps
+  if (routeCache === undefined || routes.length === 0)
+    return map
+  for (const route of routes) {
+    const cacheSpec = route.entry.cache
+    if (cacheSpec === undefined)
+      continue
+    map.set(route.entry.path, (request: Request, requestId?: string): Response | undefined => {
+      const key = routeCacheKeyFromUrl(request.url)
+      const now = Date.now()
+      const entry = routeCache.lookupEntry(key, now)
+      if (entry === undefined)
+        return undefined
+      const reqId = requestId ?? resolveRequestId(request)
+      if (now >= entry.freshUntil) {
+        const url = new URL(request.url)
+        routeCache.revalidate(
+          key,
+          () => revalidateCompiledRoute(deps, route, url, {}, key, cacheSpec, route.middlewares),
+          error => notifyError(error, request, 'route', reqId),
+          now,
+        )
+      }
+      return withHsts(routeCache.respondHit(entry, request, reqId, compressCache, now, true), request)
+    })
+  }
+  return map
 }
 
 function lookupPrerendered<T>(map: ReadonlyMap<string, T>, staticPath: string | undefined): T | undefined {
@@ -170,7 +211,7 @@ async function renderRouteBody(route: CompiledRoute, data: unknown, pageProps: R
 export interface CompiledRouteRendererDeps {
   manifest: BuildManifest
   prerenderedMap: ReadonlyMap<string, ServedFile>
-  serveFile: (request: Request, file: ServedFile) => Promise<Response>
+  serveFile: (request: Request, file: ServedFile) => Response | Promise<Response>
   buildNotFoundResponse: (url?: URL, req?: Request, ctx?: RequestContext, routeFile?: string) => Promise<Response>
   htmlHeaders: HtmlHeaders
   resolveDocumentHead: DocumentHooks['resolveDocumentHead']
@@ -251,7 +292,7 @@ async function renderPageDocument(
     return { kind: 'stream', response }
   }
 
-  const docHtml = renderDocument({ ...doc, body, head: docHead.head, lang: docHead.lang, htmlAttrs: docHead.htmlAttrs, preloadChunks, hasIslands })
+  const docHtml = renderDocument({ ...doc, body, head: docHead.head, lang: docHead.lang, htmlAttrs: docHead.htmlAttrs, preloadChunks, hasIslands, skipKeepScroll: entry.usesKeepScroll === false })
   const html = deps.hasHtmlTransformers ? await deps.applyHtmlTransforms(docHtml, ctx.url, ctx.request, hookCtx) : docHtml
   const finalStyleHashes = mergeStyleHashes(trustedStyleHashes, addedInlineStyleHashes(docHtml, html))
   endTimer(timing, 'render', renderStart)

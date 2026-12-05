@@ -158,7 +158,8 @@ export function clientPlugin(env: ClientPluginEnv): BunPlugin {
         const stamp = graph.stamp(args.path)
         const extraExports = localExports.get(args.path) ?? ''
         const keep = clientKeep.get(args.path)
-        const key = `${isDev ? 'd:' : ''}${seedsModuleState ? 'n:' : ''}${transforms.key}${extraExports}${keep === undefined ? '' : `|keep=${[...keep].sort().join(',')}`}`
+        const extTypes = graph.externalTypesFor(args.path)
+        const key = `${isDev ? 'd:' : ''}${seedsModuleState ? 'n:' : ''}${transforms.key}${extraExports}${keep === undefined ? '' : `|keep=${[...keep].sort().join(',')}`}${extTypes.key}`
         const cachedDom = stamp !== undefined ? cache?.domCompiled.get(args.path) : undefined
         if (cachedDom !== undefined && cachedDom.mtimeMs === stamp!.mtimeMs && cachedDom.size === stamp!.size && (cachedDom.key ?? '') === key)
           return { contents: cachedDom.code, loader: 'tsx' }
@@ -167,6 +168,7 @@ export function clientPlugin(env: ClientPluginEnv): BunPlugin {
         const clientSource = keep === undefined || analysis === undefined ? source : pruneForClient(source, analysis.program, keep, { preserveLines: isDev })
         const dom = compileDom(args.path, clientSource, {
           ...(clientSource === source ? { analysis } : {}),
+          externalTypes: extTypes.types,
           devSourceRoot: isDev ? root : undefined,
         })
         const named = isInNodeModules(args.path) || !seedsModuleState ? dom.code : nameModuleState(dom.code, args.path, relPosix(root, args.path), 'client')

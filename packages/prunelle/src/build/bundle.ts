@@ -16,7 +16,7 @@ import { buildAsides } from './asides'
 import { isInNodeModules, isTsFile, relPosix, runBunBuild } from './files'
 import { isInside } from './is-inside'
 import { stampFiles, stampsMatch } from './graph'
-import { entryStaticImports, hydrateStrategies, writeClientEntries } from './client-entries'
+import { entryStaticImports, hydrateStrategies, islandLoaderFeatures, writeClientEntries } from './client-entries'
 import { recordMetafileOutputs, scanEnvLeaks } from './client-outputs'
 import { clientLeakError, islandKey } from './islands'
 import { pluginHookError } from './plugin-host'
@@ -189,6 +189,7 @@ function buildClientSignature(
   transformsKey: string,
   strategies: ReturnType<typeof hydrateStrategies>['strategies'],
   hasClientOnlyHydrate: boolean,
+  loaderFeatures: ReturnType<typeof islandLoaderFeatures>,
   envDefines: Readonly<Record<string, string>>,
 ): string {
   if (env.cache === undefined)
@@ -202,6 +203,7 @@ function buildClientSignature(
     transforms: transformsKey,
     strategies,
     hasClientOnlyHydrate,
+    loaderFeatures,
     pluginClientEntries,
     hasRegions,
     standaloneCss: [...standaloneCss].sort(),
@@ -245,9 +247,10 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[]): Prom
 
   const transforms = pluginTransforms(env.plugins)
   const { strategies, hasClientOnlyHydrate } = hydrateStrategies(graph.analyses.values())
+  const loaderFeatures = islandLoaderFeatures(env)
 
   const envDefines = publicEnvDefines()
-  const clientSignature = buildClientSignature(env, standaloneCss, pluginClientEntries, hasRegions, transforms.key, strategies, hasClientOnlyHydrate, envDefines)
+  const clientSignature = buildClientSignature(env, standaloneCss, pluginClientEntries, hasRegions, transforms.key, strategies, hasClientOnlyHydrate, loaderFeatures, envDefines)
 
   const reused = reuseClientBuild(env, clientSignature)
   if (reused !== undefined)
@@ -286,6 +289,8 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[]): Prom
       PRUNELLE_INTERACTION: String(strategies.interaction),
       PRUNELLE_MEDIA: String(strategies.media),
       PRUNELLE_CLIENT_ONLY: hasClientOnlyHydrate ? 'true' : 'false',
+      PRUNELLE_SLOTS: String(loaderFeatures.hasSlots),
+      PRUNELLE_SCRIPT_PROPS: String(loaderFeatures.hasScriptProps),
       PRUNELLE_BROWSER: 'true',
       'process.env.NODE_ENV': JSON.stringify(env.nodeEnv ?? (env.isDev ? 'development' : 'production')),
       ...envDefines,
@@ -461,7 +466,7 @@ function resolveServerImports(b: PluginBuilder, isDev: boolean, root: string, re
 }
 
 /** `entry` is the generated `_entry.js`, an in-memory file bundled beside `entries` so it shares their chunks. */
-export async function buildServer(env: BundleEnv, entries: string[], serverRoot: string, islandChunks: Map<string, string>, entry: { file: string, source: string }): Promise<void> {
+export async function buildServer(env: BundleEnv, entries: string[], serverRoot: string, islandChunks: Map<string, string>, entry: { file: string, source: string }): Promise<string[]> {
   const { root, outDir, serverDir, graph, cache, islands } = env
   const splitServer = env.splitServer ?? env.isDev
   const transforms = pluginTransforms(env.plugins)
@@ -494,7 +499,7 @@ export async function buildServer(env: BundleEnv, entries: string[], serverRoot:
   ) {
     cache.stats.serverSkips++
     cache.lastServer.serverDir = serverDir
-    return
+    return []
   }
 
   // Whether a file renders components, directly or through what it imports: such packages are bundled so Prunelle's SSR compiler transforms them.
@@ -544,8 +549,9 @@ export async function buildServer(env: BundleEnv, entries: string[], serverRoot:
         const isInteractive = analysis?.isInteractive === true
         // Island code of another module may render any component of a module it imports; in its own module, only the code an island reaches.
         const emitMarkers = islands.reach.has(args.path) || (isInteractive && analysis.browserSpans)
+        const extTypes = graph.externalTypesFor(args.path)
         let islandMap: Map<string, IslandBinding> | undefined
-        let key = `${env.isDev ? 'd:' : ''}${islands.seedsModuleState ? 'n' : ''}${isInteractive ? '1' : '0'}:${emitMarkers === true ? '1' : emitMarkers === false ? '0' : 's'}|t=${transforms.key}`
+        let key = `${env.isDev ? 'd:' : ''}${islands.seedsModuleState ? 'n' : ''}${isInteractive ? '1' : '0'}:${emitMarkers === true ? '1' : emitMarkers === false ? '0' : 's'}|t=${transforms.key}${extTypes.key}`
         if (rawBindings !== undefined) {
           islandMap = new Map()
           for (const [localName, target] of rawBindings) {
@@ -562,6 +568,7 @@ export async function buildServer(env: BundleEnv, entries: string[], serverRoot:
           return { contents: cachedSsr.code, loader: 'tsx' }
         const compiled = compileSsr(args.path, graph.source(args.path), {
           analysis,
+          externalTypes: extTypes.types,
           islands: islandMap,
           isIsland: isInteractive,
           emitMarkers,
@@ -616,4 +623,5 @@ export async function buildServer(env: BundleEnv, entries: string[], serverRoot:
       inputStamps: stampFiles(inputFiles),
     }
   }
+  return serverResult.outputs.filter(o => o.path.endsWith('.js')).map(o => o.path)
 }

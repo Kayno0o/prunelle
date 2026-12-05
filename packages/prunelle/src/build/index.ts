@@ -21,6 +21,7 @@ import { createAppContext, loadConfig, resolvePlugins, runWithAppContext } from 
 import { actionHash } from '../server/action'
 import { devFromEnv } from '../server/env'
 import { buildClient, buildServer, linkOrCopyFile, pluginBunPlugins, setPrunedClientCss, standaloneCssFiles } from './bundle'
+import { runParallelIslandBuild } from './client-entries'
 import { compileExecutable } from './compile'
 import { assertSafeOutDir, fileSize, isHiddenPublicPath, isInNodeModules, relPosix, walkAllFiles, walkRoutes } from './files'
 import { isInside } from './is-inside'
@@ -455,19 +456,16 @@ async function runBuild(run: BuildRun): Promise<BuildManifest> {
   if (existsSync(serverEntry.file))
     throw new Error(`prunelle build: ${relPosix(root, serverEntry.file)} is the path of prunelle's server entry; rename that file.`)
 
-  // The server compiles against the island chunk URLs, so islands build first; without islands both passes run in parallel.
+  // Run client and server builds in parallel: on uncached builds with islands, substitute hashed chunk URLs once both finish.
   const clientSkipsBefore = options.cache?.stats.clientSkips ?? 0
   const serverSkipsBefore = options.cache?.stats.serverSkips ?? 0
   const clientPass = () => buildClient(env, standaloneCssFiles(graph, pluginCssFiles, islands.cssFiles))
-  let client: Awaited<ReturnType<typeof clientPass>>
-  if (islands.targets.size === 0) {
-    const [built] = await Promise.all([clientPass(), buildServer(env, serverEntries, serverRoot, new Map(), serverEntry)])
-    client = built
-  }
-  else {
-    client = await clientPass()
-    await buildServer(env, serverEntries, serverRoot, client.islandChunks, serverEntry)
-  }
+  const runServer = (chunks: Map<string, string>) => buildServer(env, serverEntries, serverRoot, chunks, serverEntry)
+  const client = islands.targets.size === 0
+    ? (await Promise.all([clientPass(), runServer(new Map())]))[0]
+    : options.cache === undefined
+      ? await runParallelIslandBuild(islands.targets.keys(), clientPass, runServer)
+      : await clientPass().then(async (built) => { await runServer(built.islandChunks); return built })
   const anyPassSkipped = options.cache !== undefined
     && (options.cache.stats.clientSkips > clientSkipsBefore || options.cache.stats.serverSkips > serverSkipsBefore)
 

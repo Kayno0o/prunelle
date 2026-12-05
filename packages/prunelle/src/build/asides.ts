@@ -1,18 +1,16 @@
 // Modules an island imports only when a page needs them, each built on its own so the importing chunk names it through a define: a literal `import('./x')` would make Bun add its preload helper, 400 B, to every chunk that has one.
 
 import type { BundleEnv } from './bundle'
-import { join } from 'node:path'
-import { relPosix, runBunBuild } from './files'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { runBunBuild } from './files'
 import { PRUNELLE_SRC_ROOT } from './resolve'
 
-const ASIDE_MODULES = {
-  /** The prop revivers, for an island whose props hold a Date, Map, Set or another tagged value. */
-  PRUNELLE_REVIVE: 'dom/revive.ts',
-  /** `useAction`'s field error marks, for a submit that failed with field errors. */
-  PRUNELLE_FIELD_MARKS: 'dom/field-marks.ts',
-  /** `useAction`'s XHR sender, for a submit holding a `File`, which reports upload progress. */
-  PRUNELLE_UPLOAD: 'dom/upload.ts',
-}
+const ASIDE_ENTRIES = [
+  { name: 'PRUNELLE_REVIVE', path: 'dom/revive.ts' },
+  { name: 'PRUNELLE_FIELD_MARKS', path: 'dom/field-marks.ts' },
+  { name: 'PRUNELLE_UPLOAD', path: 'dom/upload.ts' },
+] as const
 
 export interface Asides {
   reviveScript: string | undefined
@@ -22,17 +20,34 @@ export interface Asides {
   define: Record<string, string>
 }
 
-async function buildAside(env: BundleEnv, path: string): Promise<{ url: string, file: string }> {
+interface BuiltAside {
+  name: string
+  file: string
+  bytes: Uint8Array
+}
+
+// The aside modules are static prunelle internals independent of app code: build all 3 in one Bun.build and reuse per minify mode.
+const asideCache = new Map<boolean, BuiltAside[]>()
+
+async function compileAsides(env: BundleEnv): Promise<BuiltAside[]> {
+  const cached = asideCache.get(env.minify)
+  if (cached !== undefined)
+    return cached
   const built = await runBunBuild('client', env.root, () => {}, {
-    entrypoints: [join(PRUNELLE_SRC_ROOT, path)],
-    outdir: env.clientDir,
+    entrypoints: ASIDE_ENTRIES.map(e => join(PRUNELLE_SRC_ROOT, e.path)),
     target: 'browser',
     format: 'esm',
     minify: env.minify,
     naming: '[name]-[hash].[ext]',
   })
-  const file = relPosix(env.clientDir, built.outputs[0]!.path)
-  return { url: `${env.assetPrefix}/${file}`, file }
+  const entries: BuiltAside[] = []
+  for (let i = 0; i < ASIDE_ENTRIES.length; i++) {
+    const out = built.outputs[i]!
+    const file = out.path.replace(/^\.\//, '')
+    entries.push({ name: ASIDE_ENTRIES[i]!.name, file, bytes: new Uint8Array(await out.arrayBuffer()) })
+  }
+  asideCache.set(env.minify, entries)
+  return entries
 }
 
 /** Builds them when the app has islands, with what the client build needs to leave them out of its chunks and name them. */
@@ -40,12 +55,18 @@ export async function buildAsides(env: BundleEnv, hasIslands: boolean): Promise<
   const asides: Asides = { reviveScript: undefined, files: [], external: [], define: {} }
   if (!hasIslands)
     return asides
-  const built = await Promise.all(Object.entries(ASIDE_MODULES).map(async ([name, path]) => ({ name, ...await buildAside(env, path) })))
-  for (const { name, url, file } of built) {
+  const built = await compileAsides(env)
+  mkdirSync(env.clientDir, { recursive: true })
+  for (const { name, file, bytes } of built) {
+    const dst = join(env.clientDir, file)
+    mkdirSync(dirname(dst), { recursive: true })
+    writeFileSync(dst, bytes)
+    const url = `${env.assetPrefix}/${file}`
     asides.files.push(file)
     asides.external.push(url)
     asides.define[name] = JSON.stringify(url)
+    if (name === 'PRUNELLE_REVIVE')
+      asides.reviveScript = url
   }
-  asides.reviveScript = built.find(b => b.name === 'PRUNELLE_REVIVE')?.url
   return asides
 }

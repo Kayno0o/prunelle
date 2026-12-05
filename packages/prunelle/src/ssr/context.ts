@@ -223,7 +223,11 @@ export function lookupFormAction(url: string): unknown {
   return fallbackFormAction?.url === url ? fallbackFormAction.action : undefined
 }
 
+let activeFormFieldCount = 0
+
 export function currentFormFields(): ReadonlyMap<string, FieldConstraint> | undefined {
+  if (activeFormFieldCount === 0)
+    return undefined
   const ctx = renderStorage.getStore()
   if (ctx === undefined)
     return fallbackFormFields
@@ -232,20 +236,36 @@ export function currentFormFields(): ReadonlyMap<string, FieldConstraint> | unde
 }
 
 export function runWithFormFields<T>(fields: ReadonlyMap<string, FieldConstraint>, fn: () => T): T {
+  activeFormFieldCount++
+  const finish = <R>(out: R): R => {
+    if (out instanceof Promise)
+      return out.finally(() => { activeFormFieldCount-- }) as R
+    activeFormFieldCount--
+    return out
+  }
   const ctx = renderStorage.getStore()
-  if (ctx !== undefined)
-    return scopeStorage.run({ ...activeScope(ctx), formFields: fields }, fn)
+  if (ctx !== undefined) {
+    try {
+      return finish(scopeStorage.run({ ...activeScope(ctx), formFields: fields }, fn))
+    }
+    catch (err) {
+      activeFormFieldCount--
+      throw err
+    }
+  }
   const prev = fallbackFormFields
   fallbackFormFields = fields
   try {
     const out = fn()
     if (out instanceof Promise)
-      return out.finally(() => { fallbackFormFields = prev }) as T
+      return out.finally(() => { fallbackFormFields = prev; activeFormFieldCount-- }) as T
     fallbackFormFields = prev
+    activeFormFieldCount--
     return out
   }
   catch (err) {
     fallbackFormFields = prev
+    activeFormFieldCount--
     throw err
   }
 }

@@ -134,8 +134,13 @@ export function coalesceLeafEffects(ops: string[], depKeys: ReadonlyMap<number, 
       continue
     }
     const key = depKeys.get(i)
-    if (key !== undefined && op.startsWith(effPrefix) && op.endsWith(effSuffix))
-      groups.set(key, [...(groups.get(key) ?? []), i])
+    if (key !== undefined && op.startsWith(effPrefix) && op.endsWith(effSuffix)) {
+      const list = groups.get(key)
+      if (list === undefined)
+        groups.set(key, [i])
+      else
+        list.push(i)
+    }
   }
   flush()
   if (merged)

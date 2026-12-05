@@ -109,6 +109,20 @@ export function ssrLeadNl(html: string): string {
   return html.startsWith('\n') || html.startsWith('\r') ? `\n${html}` : html
 }
 
+/** Fast serializer for compiler-validated plain attributes (non-URL, non-blocked, non-string-bool, non-special-bool). */
+export function ssrSafeAttr(name: string, value: unknown): string {
+  if (value == null || value === false)
+    return ''
+  if (value === true)
+    return ` ${name}`
+  if (typeof value === 'string')
+    return ` ${name}="${escapeHtml(value)}"`
+  if (typeof value === 'number')
+    return ` ${name}="${value}"`
+  assertRenderable(value, name)
+  return ` ${name}="${escapeHtml(String(value))}"`
+}
+
 export function ssrAttr(name: string, value: unknown, tag?: string): string {
   if (value == null || isBlockedAttr(name) || name === 'indeterminate')
     return ''
@@ -308,7 +322,40 @@ export function ssrChild(value: PrunelleChild): string {
   return escapeHtml(String(value))
 }
 
+function isPlainJsonValue(value: unknown, depth = 0): boolean {
+  if (depth > 32)
+    return false
+  if (value === null || typeof value === 'string' || typeof value === 'boolean')
+    return true
+  if (typeof value === 'number')
+    return Number.isFinite(value) && !Object.is(value, -0)
+  if (typeof value !== 'object')
+    return false
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      if (!(i in value) || !isPlainJsonValue(value[i], depth + 1))
+        return false
+    }
+    return true
+  }
+  const proto = Object.getPrototypeOf(value)
+  if (proto !== Object.prototype && proto !== null)
+    return false
+  if (RAW_HTML in value || Object.hasOwn(value, '__k') || ('peek' in value && 'value' in value))
+    return false
+  for (const key in value) {
+    if (!Object.hasOwn(value, key))
+      continue
+    const entry = (value as Record<string, unknown>)[key]
+    if (entry !== undefined && !isPlainJsonValue(entry, depth + 1))
+      return false
+  }
+  return true
+}
+
 function serializeIslandProps(props: Record<string, unknown>): string {
+  if (isPlainJsonValue(props))
+    return JSON.stringify(props)
   return JSON.stringify(props, function (this: Record<string, unknown>, key: string, value: unknown) {
     const orig = key !== '' && this != null && typeof this === 'object' ? this[key] : value
     if (orig === undefined)
@@ -522,7 +569,14 @@ export function ssrIsland(
 
   let propsAttr = ''
   let propsScript = ''
-  if (Object.keys(props).length > 0) {
+  let hasProps = false
+  for (const _ in props) {
+    if (Object.hasOwn(props, _)) {
+      hasProps = true
+      break
+    }
+  }
+  if (hasProps) {
     const json = serializeIslandProps(props)
     if (ctx !== undefined && json.includes('"__k":'))
       ctx.revives = true
@@ -561,6 +615,8 @@ export interface DocumentOptions {
   hasFavicon?: boolean | undefined
   // The head markup every page shares for the `navigation` settings: see `createNavigation`.
   navigation?: string | undefined
+  /** True when build analysis proved no element in the route carries `data-pru-keep-scroll`. */
+  skipKeepScroll?: boolean | undefined
 }
 
 // A tab icon link (`icon`, `shortcut icon`); an `apple-touch-icon` alone still leaves the browser asking for /favicon.ico.
@@ -569,7 +625,7 @@ const TAB_ICON_RE = /<link\b[^>]*\brel=["']?(?:[^"'>]*\s)?icon(?=[\s"'>])/i
 const EMPTY_ICON = '<link rel="icon" href="data:,">'
 
 export function renderDocument(options: DocumentOptions): string {
-  const { body, head = '', headTags, lang = 'en', htmlAttrs, runtimeScript, alwaysLoadRuntime, regionScript, buildId, preloadChunks, chunkImports, styles, hasIslands, hasSuspense, hasFavicon, navigation } = options
+  const { body, head = '', headTags, lang = 'en', htmlAttrs, runtimeScript, alwaysLoadRuntime, regionScript, buildId, preloadChunks, chunkImports, styles, hasIslands, hasSuspense, hasFavicon, navigation, skipKeepScroll } = options
   let headExtra = head
 
   if (headTags !== undefined) {
@@ -629,5 +685,6 @@ export function renderDocument(options: DocumentOptions): string {
     }
   }
 
-  return withKeepScroll(`<!DOCTYPE html><html${attrStr}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${headExtra}</head><body>`, body, '</body></html>', hasSuspense)
+  const prefix = `<!DOCTYPE html><html${attrStr}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${headExtra}</head><body>`
+  return skipKeepScroll === true ? `${prefix}${body}</body></html>` : withKeepScroll(prefix, body, '</body></html>', hasSuspense)
 }

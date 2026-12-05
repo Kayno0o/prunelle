@@ -22,7 +22,7 @@ export const DELEGATED_EVENTS = new Set([
 // Helpers kept out of the dom core, which every island loads: a page pays for them only when one of its islands binds them.
 const ATTR_HELPERS = ['setAttr', 'setClass', 'setProp', 'setSelectValues', 'setStyle']
 const CLAIM_HELPERS = ['eachStatic']
-const EXTRA_HELPERS = ['catchBoundary', 'fragInsert', 'insert', 'insertStatic', 'mergeProps', 'omit', 'propDefault', 'setInnerHtml', 'show', 'spread']
+const EXTRA_HELPERS = ['catchBoundary', 'fragInsert', 'fragRange', 'insert', 'insertStatic', 'mergeProps', 'omit', 'propDefault', 'setInnerHtml', 'show', 'spread']
 
 function takeHelpers(used: Set<string>, names: readonly string[]): string[] {
   return names.filter(name => used.delete(name))
@@ -67,6 +67,37 @@ export function moduleHeader(used: Set<string>, templates: readonly { name: stri
   if (delegatedEvents.size > 0)
     header += `${alias('delegate')}(${JSON.stringify([...delegatedEvents].sort())});\n`
   return header
+}
+
+/** Turns `(() => { ... return _e0; })()` into a bare arrow `() => { ... return _e0; }` to avoid double-wrapped closures. */
+export function asThunk(expr: string): string {
+  return expr.startsWith('(() => {') && expr.endsWith('})()') ? `() => ${expr.slice(7, -3)}` : `() => ${expr}`
+}
+
+/** Turns `(() => { ... return _e0; })()` into a getter body `get prop() { ... return _e0; }` to avoid an extra IIFE. */
+export function asGetter(prop: string, expr: string): string {
+  return expr.startsWith('(() => {') && expr.endsWith('})()') ? `get ${prop}() ${expr.slice(7, -3)}` : `get ${prop}() { return ${expr} }`
+}
+
+/** Unwraps hoisted-key bindings inside a compiled loop row so static key reads run once without an effect or `insert()`. */
+export function unwrapStaticKeyOps(rowBody: string, alias: (name: string) => string, use: (name: string) => string): string {
+  const insertName = alias('insert')
+  let out = rowBody
+  if (out.includes(`${insertName}(`))
+    out = out.replace(new RegExp(`\\b${insertName}\\((\\w+), \\(\\) => ([A-Za-z_$][\\w$]*), `, 'g'), (_, el: string, name: string) => `${use('insertStatic')}(${el}, ${name}, `)
+  const effName = alias('effect')
+  const setTextName = alias('setText')
+  if (out.includes(`${effName}(`) && out.includes(`${setTextName}(`)) {
+    out = out.replace(new RegExp(`\\b${effName}\\(\\(\\) => ${setTextName}\\((\\w+), (_k\\d+)\\)\\);`, 'g'), `${setTextName}($1, $2);`)
+    out = out.replace(
+      new RegExp(`\\b${effName}\\(\\(\\) => \\{ ${setTextName}\\((\\w+), (_k\\d+)\\); ([^}]+)\\}\\);`, 'g'),
+      (_, t: string, k: string, rest: string) => {
+        const trimmed = rest.trim().replace(/;$/, '')
+        return `${setTextName}(${t}, ${k}); ${effName}(() => ${trimmed.includes(';') ? `{ ${trimmed}; }` : trimmed});`
+      },
+    )
+  }
+  return out
 }
 
 export interface WalkItem { parentVar: string, index: number, varName: string }

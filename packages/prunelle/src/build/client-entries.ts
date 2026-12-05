@@ -3,6 +3,8 @@
 import type { BundleEnv } from './bundle'
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { walk } from '../compiler/ast'
+import { filterMeaningfulChildren, jsxTagName } from '../compiler/shared'
 
 const LEADING_DOT_SLASH_RE = /^\.\//
 
@@ -21,6 +23,68 @@ export function hydrateStrategies(analyses: Iterable<{ defaultHydrate?: string |
     }
   }
   return { strategies, hasClientOnlyHydrate }
+}
+
+/** Whether any island in the app receives JSX children / slots, or uses page-level `<script data-pru-props>`. */
+export function islandLoaderFeatures(env: BundleEnv): { hasSlots: boolean, hasScriptProps: boolean } {
+  let hasScriptProps = false
+  for (const target of env.islands.targets.values()) {
+    if (target.exportName === 'default') {
+      hasScriptProps = true
+      break
+    }
+  }
+  let hasSlots = false
+  for (const [file, bindings] of env.islands.pageBindings) {
+    const analysis = env.graph.analyses.get(file)
+    if (analysis === undefined)
+      continue
+    walk(analysis.program, (node) => {
+      if (hasSlots)
+        return false
+      if (node.type !== 'JSXElement')
+        return undefined
+      const tag = jsxTagName(node.openingElement.name)
+      if (!bindings.has(tag))
+        return undefined
+      if (filterMeaningfulChildren(node.children).length > 0
+        || node.openingElement.attributes.some(a => a.type === 'JSXSpreadAttribute' || (a.type === 'JSXAttribute' && jsxTagName(a.name) === 'children'))) {
+        hasSlots = true
+        return false
+      }
+      return undefined
+    })
+    if (hasSlots)
+      break
+  }
+  return { hasSlots, hasScriptProps }
+}
+
+/** Runs client and server builds in parallel on uncached builds with islands by substituting hashed chunk URLs into emitted server files once both finish. */
+export async function runParallelIslandBuild<T extends { islandChunks: Map<string, string> }>(
+  islandKeys: Iterable<string>,
+  clientPass: () => Promise<T>,
+  serverPass: (chunks: Map<string, string>) => Promise<string[]>,
+): Promise<T> {
+  const nonce = Math.random().toString(36).slice(2, 10)
+  const placeholders = new Map<string, string>()
+  let idx = 0
+  for (const key of islandKeys)
+    placeholders.set(key, `__PRU_IC_${nonce}_${idx++}__`)
+  const [client, serverOutputs] = await Promise.all([clientPass(), serverPass(placeholders)])
+  const prefix = `__PRU_IC_${nonce}_`
+  for (const outPath of serverOutputs) {
+    let text = readFileSync(outPath, 'utf8')
+    if (!text.includes(prefix))
+      continue
+    for (const [key, token] of placeholders) {
+      const real = client.islandChunks.get(key)
+      if (real !== undefined)
+        text = text.replaceAll(token, real)
+    }
+    writeFileSync(outPath, text)
+  }
+  return client
 }
 
 // Another build of the same app (`prunelle build` beside `prunelle dev`) may be reading the file, hence the rename.

@@ -9,6 +9,8 @@ declare const PRUNELLE_IDLE: boolean | undefined
 declare const PRUNELLE_INTERACTION: boolean | undefined
 declare const PRUNELLE_MEDIA: boolean | undefined
 declare const PRUNELLE_CLIENT_ONLY: boolean | undefined
+declare const PRUNELLE_SLOTS: boolean | undefined
+declare const PRUNELLE_SCRIPT_PROPS: boolean | undefined
 /** The URL `prunelle build` gave the prop revivers; left undefined, they load from source. */
 declare const PRUNELLE_REVIVE: string | undefined
 
@@ -295,10 +297,12 @@ export function defineIslandElement(): void {
       let dispose: (() => void) | undefined
       let mod: IslandModule | undefined
       try {
-        const ps = findOwnPropsScript(this)
-        if (ps !== null) {
-          this._p = ps.textContent || '{}'
-          ps.remove()
+        if (typeof PRUNELLE_SCRIPT_PROPS === 'undefined' || PRUNELLE_SCRIPT_PROPS) {
+          const ps = findOwnPropsScript(this)
+          if (ps !== null) {
+            this._p = ps.textContent || '{}'
+            ps.remove()
+          }
         }
         const raw = this._p ?? this.getAttribute('p')
         const [loaded, revive] = await Promise.all([import(chunk) as Promise<IslandModule>, raw?.includes('"__k":') ? reviver() : undefined])
@@ -313,10 +317,12 @@ export function defineIslandElement(): void {
         }
 
         const props = (raw ? revive?.parseIslandProps(raw) ?? JSON.parse(raw) : {}) as Record<string, unknown>
-        const slot = extractOwnSlot(this) ?? this._slot ?? null
-        if (slot !== null) {
-          this._slot = slot
-          props.children = slot
+        if (typeof PRUNELLE_SLOTS === 'undefined' || PRUNELLE_SLOTS) {
+          const slot = extractOwnSlot(this) ?? this._slot ?? null
+          if (slot !== null) {
+            this._slot = slot
+            props.children = slot
+          }
         }
         const idPrefix = this.getAttribute('i') ?? `c${clientIslandIdSeq++}-`
         const render = () => loaded.default(props)

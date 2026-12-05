@@ -37,6 +37,8 @@ export interface CachedRouteEntry {
   /** The key it is stored under, so a holder can tell whether it is still the stored entry. */
   key: string
   html: string
+  /** Pre-encoded UTF-8 bytes of `html` so uncompressed hits skip string encoding. */
+  utf8?: Uint8Array<ArrayBuffer> | undefined
   bytes: number
   headers: Record<string, string>
   createdAt: number
@@ -46,7 +48,18 @@ export interface CachedRouteEntry {
   /** Weak validator of `html`, so a revisit can get a 304. */
   etag: string
   compressed: Partial<Record<CompressionEncoding, Uint8Array<ArrayBuffer> | null>>
+  /** Prebuilt header templates (with etag and merged Vary / Content-Encoding) to avoid per-hit Vary parsing. */
+  prebuilt?: {
+    identity: Record<string, string>
+    vary: Record<string, string>
+    zstd: Record<string, string>
+    gzip: Record<string, string>
+  } | undefined
+  ageSec?: number | undefined
+  ageStr?: string | undefined
 }
+
+const routeTextEncoder = new TextEncoder()
 
 export type RouteCacheLookup =
   | { status: 'fresh', entry: CachedRouteEntry }
@@ -135,12 +148,9 @@ export function withCacheControl(headers: Record<string, string>, cacheControl: 
   return { ...headers, 'cache-control': cacheControl }
 }
 
-/** Builds a host-scoped cache key so multi-domain deployments never poison one host from another; tracking parameters are left out, so a campaign link reuses the page. */
-export function routeCacheKey(url: URL): string {
-  if (!TRACKING_SEARCH_RE.test(url.search))
-    return `${url.host}${url.pathname}${url.search}`
+function stripTrackingSearch(search: string): string {
   const kept: string[] = []
-  for (const part of url.search.slice(1).split('&')) {
+  for (const part of search.slice(1).split('&')) {
     if (part.length === 0)
       continue
     const eq = part.indexOf('=')
@@ -148,7 +158,45 @@ export function routeCacheKey(url: URL): string {
     if (!TRACKING_PARAM_RE.test(name))
       kept.push(part)
   }
-  return `${url.host}${url.pathname}${kept.length === 0 ? '' : `?${kept.join('&')}`}`
+  return kept.length === 0 ? '' : `?${kept.join('&')}`
+}
+
+/** Builds a host-scoped cache key so multi-domain deployments never poison one host from another; tracking parameters are left out, so a campaign link reuses the page. */
+export function routeCacheKey(url: URL): string {
+  if (!TRACKING_SEARCH_RE.test(url.search))
+    return `${url.host}${url.pathname}${url.search}`
+  return `${url.host}${url.pathname}${stripTrackingSearch(url.search)}`
+}
+
+/** Allocation-light cache key directly from `request.url`, avoiding `new URL()` on cache hits. */
+export function routeCacheKeyFromUrl(urlStr: string): string {
+  const schemeEnd = urlStr.indexOf('://')
+  if (schemeEnd === -1)
+    return routeCacheKey(new URL(urlStr))
+  const hostStart = schemeEnd + 3
+  const hashIdx = urlStr.indexOf('#', hostStart)
+  const end = hashIdx === -1 ? urlStr.length : hashIdx
+  const queryIdx = urlStr.indexOf('?', hostStart)
+  const pathEnd = queryIdx !== -1 && queryIdx < end ? queryIdx : end
+  // Normalize uppercase host or default ports via URL only when needed; localhost/lowercase hosts skip URL entirely.
+  const slashIdx = urlStr.indexOf('/', hostStart)
+  if (slashIdx === -1 || slashIdx >= pathEnd)
+    return routeCacheKey(new URL(urlStr))
+  for (let i = hostStart; i < slashIdx; i++) {
+    const c = urlStr.charCodeAt(i)
+    if ((c >= 65 && c <= 90) || c === 64)
+      return routeCacheKey(new URL(urlStr))
+  }
+  if ((urlStr.startsWith('http://') && urlStr.slice(slashIdx - 3, slashIdx) === ':80')
+    || (urlStr.startsWith('https://') && urlStr.slice(slashIdx - 4, slashIdx) === ':443')) {
+    return routeCacheKey(new URL(urlStr))
+  }
+  if (queryIdx === -1 || queryIdx >= end)
+    return urlStr.slice(hostStart, end)
+  const search = urlStr.slice(queryIdx, end)
+  if (!TRACKING_SEARCH_RE.test(search))
+    return urlStr.slice(hostStart, end)
+  return urlStr.slice(hostStart, queryIdx) + stripTrackingSearch(search)
 }
 
 // A key is the host, then the path from its first "/", then the query.
@@ -262,8 +310,8 @@ export class RouteCache {
     this.#totalBytes -= prev.bytes
   }
 
-  /** Looks up `key`, refreshing LRU recency on fresh/stale hits and deleting expired entries. */
-  lookup(key: string, now = Date.now()): RouteCacheLookup | undefined {
+  /** Looks up `key`, returning the entry directly without wrapper allocation (or `undefined` when absent/expired). */
+  lookupEntry(key: string, now = Date.now()): CachedRouteEntry | undefined {
     const entry = this.#map.get(key)
     if (entry === undefined)
       return undefined
@@ -272,8 +320,18 @@ export class RouteCache {
       this.#totalBytes -= entry.bytes
       return undefined
     }
-    this.#map.delete(key)
-    this.#map.set(key, entry)
+    if (this.#map.size > 1) {
+      this.#map.delete(key)
+      this.#map.set(key, entry)
+    }
+    return entry
+  }
+
+  /** Looks up `key`, refreshing LRU recency on fresh/stale hits and deleting expired entries. */
+  lookup(key: string, now = Date.now()): RouteCacheLookup | undefined {
+    const entry = this.lookupEntry(key, now)
+    if (entry === undefined)
+      return undefined
     return now < entry.freshUntil
       ? { status: 'fresh', entry }
       : { status: 'stale', entry }
@@ -281,7 +339,8 @@ export class RouteCache {
 
   /** Stores rendered HTML and headers under `key`, evicting LRU entries to enforce both caps. */
   set(key: string, html: string, headers: Record<string, string>, spec: RouteCacheSpec, now = Date.now()): CachedRouteEntry | undefined {
-    const rawBytes = Buffer.byteLength(html, 'utf8')
+    const utf8 = routeTextEncoder.encode(html)
+    const rawBytes = utf8.byteLength
     if (this.#maxEntries <= 0 || this.#maxBytes <= 0 || rawBytes > this.#maxBytes)
       return undefined
     this.#failedUntil.delete(key)
@@ -290,17 +349,27 @@ export class RouteCache {
       this.#totalBytes -= prev.bytes
       this.#map.delete(key)
     }
+    const etag = weakEtagOf(html)
+    const identity: Record<string, string> = { ...headers, etag }
+    const vary: Record<string, string> = { ...identity, vary: mergeVaryValue(headers.vary, 'Accept-Encoding') }
     const entry: CachedRouteEntry = {
       key,
       html,
+      utf8,
       bytes: rawBytes,
       headers,
       createdAt: now,
       freshUntil: now + spec.maxAgeMs,
       staleUntil: now + spec.maxAgeMs + spec.swrMs,
       spec,
-      etag: weakEtagOf(html),
+      etag,
       compressed: {},
+      prebuilt: {
+        identity,
+        vary,
+        zstd: { ...vary, 'content-encoding': 'zstd' },
+        gzip: { ...vary, 'content-encoding': 'gzip' },
+      },
     }
     this.#map.set(key, entry)
     this.#totalBytes += rawBytes
@@ -355,8 +424,27 @@ export class RouteCache {
     requestId: string,
     compressCache: CompressionCache | undefined,
     now = Date.now(),
+    skipMarkHandled = false,
   ): Response {
-    const age = String(Math.max(0, Math.floor((now - entry.createdAt) / 1000)))
+    const sec = Math.max(0, Math.floor((now - entry.createdAt) / 1000))
+    const age = entry.ageSec === sec ? entry.ageStr! : (entry.ageSec = sec, entry.ageStr = String(sec))
+    const pre = entry.prebuilt
+    if (pre !== undefined) {
+      const finish = (res: Response): Response => (skipMarkHandled ? res : markCompressionHandled(res))
+      const inm = request.headers.get('if-none-match')
+      if (inm !== null && etagMatches(inm, entry.etag))
+        return finish(new Response(null, { status: 304, headers: { ...(compressCache !== undefined ? pre.vary : pre.identity), 'x-request-id': requestId, age } }))
+      if (compressCache !== undefined && request.method !== 'HEAD') {
+        const enc = pickEncoding(request.headers.get('accept-encoding'))
+        if (enc !== undefined) {
+          const compressed = this.#getOrCompress(entry, entry.html, enc)
+          if (compressed !== null)
+            return finish(new Response(compressed, { status: 200, headers: { ...(enc === 'zstd' ? pre.zstd : pre.gzip), 'x-request-id': requestId, age } }))
+        }
+      }
+      const base = compressCache !== undefined ? pre.vary : pre.identity
+      return finish(new Response(request.method === 'HEAD' ? null : (entry.utf8 ?? entry.html), { status: 200, headers: { ...base, 'x-request-id': requestId, age } }))
+    }
     return this.#buildResponse(entry, entry.html, entry.headers, request, requestId, compressCache, age)
   }
 

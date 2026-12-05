@@ -18,6 +18,7 @@ export interface ServeHandlerSources {
   files: ReturnType<typeof createAssets>
   fastPrerenderedMap: ReadonlyMap<string, ServedFile>
   fastStaticPages: ReadonlyMap<string, FastHandler>
+  fastCachedPages?: ReadonlyMap<string, (req: Request, requestId?: string) => Response | undefined> | undefined
   pluginRouter: { match: (path: RequestPath) => unknown }
   healthPath?: string | undefined
   healthHandler?: ((request: Request, requestId?: string) => Response | Promise<Response>) | undefined
@@ -42,21 +43,27 @@ export const hasActionErrorCookie = (request: Request): boolean => (request.head
 export const isPlainRead = (request: Request): boolean => isRead(request) && !hasActionErrorCookie(request) && !hasRegionHeader(request)
 
 export function serveHandlers(server: () => PrunelleServer | undefined, sources: ServeHandlerSources) {
-  const { files, fastPrerenderedMap, fastStaticPages, pluginRouter, healthPath, healthHandler, resolveRequestId, runRequest, runFast, notifyError, serverError, fileGone, observe, cors } = sources
+  const { files, fastPrerenderedMap, fastStaticPages, fastCachedPages, pluginRouter, healthPath, healthHandler, resolveRequestId, runRequest, runFast, notifyError, serverError, fileGone, observe, cors } = sources
   const ipOf = (req: Request) => server()?.requestIP(req)?.address
   const fetchReq = (req: Request) => runRequest(req, ipOf(req), seconds => server()?.timeout(req, seconds))
   // A file that fails to open answers here, where the request is known: gone since the build is a 404, anything else is reported with it.
-  const serveFile = async (req: Request, file: ServedFile): Promise<Response> => {
+  const onFileErr = (err: unknown, req: Request, reqId: string | undefined, tagged: (res: Response) => Response): Response => {
+    if (err instanceof Error && 'code' in err && err.code === 'ENOENT')
+      return tagged(fileGone())
+    notifyError(err, req, 'route', reqId)
+    return tagged(serverError())
+  }
+  const serveFile = (req: Request, file: ServedFile): Response | Promise<Response> => {
     const reqId = resolveRequestId?.(req)
     const tagged = (res: Response): Response => reqId === undefined ? res : withRequestId(res, reqId)
     try {
-      return tagged(await files.serveFile(req, file))
+      const out = files.serveFile(req, file)
+      if (out instanceof Promise)
+        return out.then(tagged, err => onFileErr(err, req, reqId, tagged))
+      return tagged(out)
     }
     catch (err) {
-      if (err instanceof Error && 'code' in err && err.code === 'ENOENT')
-        return tagged(fileGone())
-      notifyError(err, req, 'route', reqId)
-      return tagged(serverError())
+      return onFileErr(err, req, reqId, tagged)
     }
   }
 
@@ -87,6 +94,11 @@ export function serveHandlers(server: () => PrunelleServer | undefined, sources:
 
   for (const [path, handler] of fastStaticPages)
     registerServeRoute(path, req => isPlainRead(req) ? runFast(handler, req, ipOf(req)) : fetchReq(req))
+
+  if (fastCachedPages !== undefined) {
+    for (const [path, hit] of fastCachedPages)
+      registerServeRoute(path, req => isPlainRead(req) ? (hit(req) ?? fetchReq(req)) : fetchReq(req))
+  }
 
   return {
     routes,

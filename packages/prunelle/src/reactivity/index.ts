@@ -6,8 +6,8 @@ import { adopt, bumpWrites, disposeOwner, linkSub, propagate, releaseOwned, shou
 import type { HmrHost } from './hmr'
 import { inServerRender, isSharedWrite, recordSharedWrite, shareOutsideRender } from './server-seed'
 
-export type { IdScope, Owner, ReadonlySignal, Signal } from './graph'
-export { bumpWrites, disposeOwner, writeCount } from './graph'
+export type { IdScope, Owned, Owner, ReadonlySignal, Signal } from './graph'
+export { adopt, bumpWrites, disposeOwner, writeCount } from './graph'
 export type { RequestSeeds } from './server-seed'
 export { isSharedWrite, nameSeed, recordSharedWrite, renderOnServer, shareOutsideRender, sharedPath } from './server-seed'
 

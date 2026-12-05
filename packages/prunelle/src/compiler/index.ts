@@ -4,5 +4,7 @@ export { checkCompliance, checkCssCompliance, checkRouteCompliance, collectProje
 export type { ComplianceConfig, ComplianceRule } from './compliance'
 export { compileDom } from './dom'
 export type { CompileDomOptions, CompileDomResult } from './dom'
+export { collectLocalTypes } from './expr-context'
+export type { LocalTypeDef, LocalTypeMap } from './expr-context'
 export { compileSsr } from './ssr'
 export type { CompileResult, CompileSsrOptions, IslandBinding } from './ssr'

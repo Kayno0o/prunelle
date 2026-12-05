@@ -1,14 +1,14 @@
 // Shared HTML attribute safety & classification rules used identically by compiler, SSR, and DOM runtimes.
 
 export const VALID_ATTR_NAME = /^[A-Za-z_:][-\w:.]*$/
-export const URL_ATTRS = new Set(['href', 'src', 'action', 'formaction', 'xlink:href', 'data'])
+export const URL_ATTRS = /* @__PURE__ */ new Set(['href', 'src', 'action', 'formaction', 'xlink:href', 'data'])
 const UNSAFE_URL_RE = /^(?:javascript|vbscript):/i
 const SAFE_RASTER_DATA_URL_RE = /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp|ico|x-icon|vnd\.microsoft\.icon)[;,]/i
 const SAFE_SVG_DATA_URL_RE = /^data:image\/svg\+xml[;,]/i
-const SVG_DATA_SRC_TAGS = new Set(['img', 'source'])
-const STRING_BOOL_ATTRS = new Set(['draggable', 'spellcheck', 'contenteditable'])
+const SVG_DATA_SRC_TAGS = /* @__PURE__ */ new Set(['img', 'source'])
+const STRING_BOOL_ATTRS = /* @__PURE__ */ new Set(['draggable', 'spellcheck', 'contenteditable'])
 
-export const DOM_PROPS = new Set(['value', 'checked', 'selected', 'muted', 'indeterminate'])
+export const DOM_PROPS = /* @__PURE__ */ new Set(['value', 'checked', 'selected', 'muted', 'indeterminate'])
 
 export function isBlockedAttr(name: string): boolean {
   if (!VALID_ATTR_NAME.test(name))

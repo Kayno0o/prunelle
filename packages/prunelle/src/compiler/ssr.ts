@@ -7,6 +7,7 @@ import type {
   Node,
 } from 'oxc-parser'
 import type { ModuleAnalysis } from './analyze'
+import type { LocalTypeMap } from './expr-context'
 import type { SsrEnv } from './ssr-emit'
 import { analyzeModule, getExprContext, parseTsx } from './analyze'
 import { walk } from './ast'
@@ -29,6 +30,8 @@ export interface CompileSsrOptions {
   /** Hydration markers everywhere, nowhere, or only inside these source spans. */
   emitMarkers?: boolean | readonly (readonly [number, number])[] | undefined
   analysis?: ModuleAnalysis | undefined
+  /** Imported `interface` / `type` declarations resolved by the module graph so SSR and DOM slot planning agree across files. */
+  externalTypes?: LocalTypeMap | undefined
   /** Project root for dev-only `data-pru-src="file:line:col"` attributes; omit in production. */
   devSourceRoot?: string | undefined
 }
@@ -97,7 +100,7 @@ export function compileSsr(filename: string, code: string, options: CompileSsrOp
     devSrc: createDevSourceAttr(filename, code, options.devSourceRoot),
     markersAt: markerTest(options.emitMarkers ?? options.isIsland ?? analysis.isInteractive),
     jsxNodes,
-    exprContext: getExprContext(analysis),
+    exprContext: getExprContext(analysis, options.externalTypes),
     directAwaitNodes,
     dynamicChildNodes,
     use: (name) => {

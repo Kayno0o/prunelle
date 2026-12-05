@@ -13,9 +13,9 @@ import { claimRange, delegate, hydrateCursor, isHydrating, moveCursor, skipRange
 import { trustedHtml } from './trusted'
 
 // A literal rather than a split string, so the bundler drops it from an island that imports this module for its chunk alone (#3683).
-const DELEGATED_EVENTS = new Set(['beforeinput', 'click', 'dblclick', 'focusin', 'focusout', 'input', 'keydown', 'keyup', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'touchstart', 'touchend'])
+const DELEGATED_EVENTS = /* @__PURE__ */ new Set(['beforeinput', 'click', 'dblclick', 'focusin', 'focusout', 'input', 'keydown', 'keyup', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'touchstart', 'touchend'])
 
-const RAW_HTML = Symbol.for('pru.html')
+const RAW_HTML = /* @__PURE__ */ Symbol.for('pru.html')
 
 function isRawHtml(value: unknown): value is { __html: string } {
   return typeof value === 'object' && value !== null && (value as Record<symbol, unknown>)[RAW_HTML] === true && '__html' in value
@@ -441,6 +441,22 @@ function inserter(parent: Node, value: () => unknown, marker: Node | null, start
 }
 
 // A dynamic child of a root fragment: hydrates against its SSR range, or renders between two comments that travel with the fragment, so whoever removes the fragment's nodes removes what it renders later.
+export function fragRange(run: (parent: Node, marker: Node | null) => void, needsRemove?: boolean): Node | null {
+  const start = claimRange()
+  if (start !== null) {
+    run(start.parentNode!, start)
+    return null
+  }
+  const f = document.createDocumentFragment()
+  f.appendChild(document.createComment(''))
+  const m = f.appendChild(document.createComment(''))
+  const p = needsRemove
+    ? { insertBefore: (n: Node, r: Node | null) => (m.parentNode || f).insertBefore(n, r), removeChild: (n: Node) => n.parentNode && n.parentNode.removeChild(n) }
+    : { insertBefore: (n: Node, r: Node | null) => (m.parentNode || f).insertBefore(n, r) }
+  run(p as unknown as Node, m)
+  return f
+}
+
 export function fragInsert(value: () => unknown): Node | null {
   const start = claimRange()
   if (start !== null) {

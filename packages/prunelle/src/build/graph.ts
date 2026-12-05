@@ -1,14 +1,14 @@
 // The module graph of one build: every .ts/.tsx file reachable from the routes, analyzed once (and reused across `prunelle dev` rebuilds while mtime and size match).
 
-import type { ModuleAnalysis } from '../compiler/index'
+import type { LocalTypeDef, LocalTypeMap, ModuleAnalysis } from '../compiler/index'
 import type { Stats } from 'node:fs'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { parseTsx } from '../compiler/analyze'
 import { computeJsxNodes } from '../compiler/ast'
-import { analyzeModule } from '../compiler/index'
+import { analyzeModule, collectLocalTypes } from '../compiler/index'
 import { PrunelleMistake } from '../compiler/mistakes'
 import { formatCodeFrame, formatDiagnostic, formatLoc } from '../compiler/shared'
-import { isTsFile, relPosix } from './files'
+import { isInNodeModules, isTsFile, relPosix } from './files'
 import { resolveExportTarget } from './island-promote'
 import { resolveImportPath } from './resolve'
 
@@ -133,12 +133,25 @@ export function stampsMatch(inputStamps: ReadonlyMap<string, FileStamp>): boolea
 }
 
 
+export interface ResolvedExternalTypes {
+  types: LocalTypeMap
+  key: string
+}
+
+const EMPTY_EXTERNAL_TYPES: ResolvedExternalTypes = { types: new Map(), key: '' }
+
+function exportSpecifierName(node: { type: string, name?: string, value?: unknown }): string | undefined {
+  return node.type === 'Identifier' ? node.name : typeof node.value === 'string' ? node.value : undefined
+}
+
 export class ModuleGraph {
   readonly analyses = new Map<string, ModuleAnalysis>()
   private readonly sources = new Map<string, string>()
   private readonly stamps = new Map<string, FileStamp>()
   private readonly resolved = new Map<string, string | undefined>()
   private readonly deps = new Map<string, string[]>()
+  private readonly localTypesCache = new Map<string, Map<string, LocalTypeDef[]>>()
+  private readonly externalTypesCache = new Map<string, ResolvedExternalTypes>()
 
   /** `root` is the app's folder, for the root-relative paths in errors. */
   constructor(readonly root: string, private readonly cache?: BuildCache) {}
@@ -241,5 +254,106 @@ export class ModuleGraph {
   /** The module that declares `exportName`, following re-export chains and loading each file (parse errors are never swallowed). */
   exportTarget(file: string, exportName: string): { file: string, exportName: string } {
     return resolveExportTarget(this, f => this.load(f), file, exportName) ?? { file, exportName }
+  }
+
+  private localTypes(file: string): Map<string, LocalTypeDef[]> {
+    let map = this.localTypesCache.get(file)
+    if (map === undefined) {
+      const analysis = this.load(file)
+      map = collectLocalTypes(analysis.program)
+      this.localTypesCache.set(file, map)
+    }
+    return map
+  }
+
+  private resolveTypeExport(file: string, name: string, seen: Set<string>): { file: string, defs: LocalTypeDef[], peerTypes: Map<string, LocalTypeDef[]> } | undefined {
+    const visitKey = `${file}\0${name}`
+    if (seen.has(visitKey))
+      return undefined
+    seen.add(visitKey)
+    const own = this.localTypes(file)
+    const direct = own.get(name)
+    if (direct !== undefined)
+      return { file, defs: direct, peerTypes: own }
+    const analysis = this.analyses.get(file)
+    if (analysis === undefined)
+      return undefined
+    for (const stmt of analysis.program.body) {
+      if (stmt.type === 'ExportNamedDeclaration' && stmt.source != null) {
+        for (const spec of stmt.specifiers) {
+          if (exportSpecifierName(spec.exported) !== name)
+            continue
+          const local = exportSpecifierName(spec.local)
+          const target = local !== undefined ? this.resolve(file, stmt.source.value) : undefined
+          if (target !== undefined && isTsFile(target) && !isInNodeModules(target)) {
+            const found = this.resolveTypeExport(target, local!, seen)
+            if (found !== undefined)
+              return found
+          }
+        }
+      }
+      else if (stmt.type === 'ExportAllDeclaration') {
+        const target = this.resolve(file, stmt.source.value)
+        if (target !== undefined && isTsFile(target) && !isInNodeModules(target)) {
+          const found = this.resolveTypeExport(target, name, seen)
+          if (found !== undefined)
+            return found
+        }
+      }
+    }
+    return undefined
+  }
+
+  /** Imported `interface` / `type` declarations for `file`, shared identically by SSR and DOM compilation. */
+  externalTypesFor(file: string): ResolvedExternalTypes {
+    const cached = this.externalTypesCache.get(file)
+    if (cached !== undefined)
+      return cached
+    const analysis = this.analyses.get(file)
+    if (analysis === undefined || isInNodeModules(file)) {
+      this.externalTypesCache.set(file, EMPTY_EXTERNAL_TYPES)
+      return EMPTY_EXTERNAL_TYPES
+    }
+    const types = new Map<string, LocalTypeDef[]>()
+    const peerPools: Map<string, LocalTypeDef[]>[] = []
+    const depFiles = new Set<string>()
+    for (const stmt of analysis.program.body) {
+      if (stmt.type !== 'ImportDeclaration')
+        continue
+      const target = this.resolve(file, stmt.source.value)
+      if (target === undefined || !isTsFile(target) || isInNodeModules(target))
+        continue
+      for (const spec of stmt.specifiers) {
+        if (spec.type !== 'ImportSpecifier')
+          continue
+        const imported = exportSpecifierName(spec.imported)
+        if (imported === undefined)
+          continue
+        const resolved = this.resolveTypeExport(target, imported, new Set())
+        if (resolved === undefined)
+          continue
+        types.set(spec.local.name, resolved.defs)
+        peerPools.push(resolved.peerTypes)
+        depFiles.add(resolved.file)
+      }
+    }
+    if (types.size === 0) {
+      this.externalTypesCache.set(file, EMPTY_EXTERNAL_TYPES)
+      return EMPTY_EXTERNAL_TYPES
+    }
+    for (const pool of peerPools) {
+      for (const [k, v] of pool) {
+        if (!types.has(k))
+          types.set(k, v)
+      }
+    }
+    let key = ''
+    for (const dep of [...depFiles].sort()) {
+      const st = this.stamp(dep)
+      key += st !== undefined ? `|t:${dep}@${st.mtimeMs}:${st.size}` : `|t:${dep}`
+    }
+    const result: ResolvedExternalTypes = { types, key }
+    this.externalTypesCache.set(file, result)
+    return result
   }
 }

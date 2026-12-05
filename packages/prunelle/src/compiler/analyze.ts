@@ -16,7 +16,7 @@ import { resolveInteractivity } from './interactivity'
 import { findNodeEnvReads } from './node-env'
 import { assertNoKayImport, checkExportHydrate, checkHabits, checkHydrateMode, checkMistakes, frontmatterMistake, guarded, islandRemoved, PrunelleMistake, mistake, serverOnlyTagError, staticStringValue } from './mistakes'
 import { walkScoped } from './scope'
-import { calleeName, createExprContext, decodeHtmlEntities, EVENT_ATTR, formatCodeFrame, formatDiagnostic, formatLoc, isComponentTag, isJsxNode, jsxTagName, resolvePrunelleTag, unwrapTsExpr } from './shared'
+import { calleeName, decodeHtmlEntities, EVENT_ATTR, formatCodeFrame, formatDiagnostic, formatLoc, isComponentTag, isJsxNode, jsxTagName, resolvePrunelleTag, unwrapTsExpr } from './shared'
 import { checkKeyDefaults } from './key-defaults'
 import { checkBodyPropsDestructure } from './props-body'
 import { checkBareSignals } from './signal-reads'
@@ -580,20 +580,7 @@ function stateExportsOf(decls: DeclarationScan, callees: ReadonlySet<string>, co
   return [...decls.exportLocals].filter(([, local]) => containsStateInit(decls.localInits.get(local), callees, containers)).map(([exported]) => exported)
 }
 
-const exprContextCache = new WeakMap<Program, ExprContext>()
-
-/** Lazily computes and caches `ExprContext` on `analysis` (and by `program` across shallow copies) so SSR and DOM compilation never build it twice. */
-export function getExprContext(analysis: ModuleAnalysis): ExprContext {
-  if (analysis.exprContext !== undefined)
-    return analysis.exprContext
-  let ctx = exprContextCache.get(analysis.program)
-  if (ctx === undefined) {
-    ctx = createExprContext(analysis.program, analysis.jsxNodes)
-    exprContextCache.set(analysis.program, ctx)
-  }
-  analysis.exprContext = ctx
-  return ctx
-}
+export { getExprContext } from './expr-context'
 
 // An island page whose reads of `data` the compiler cannot follow ships the whole `load()` result, personal data it never shows included.
 export function wholeLoadShippedWarning(filename: string, start: number): CompilerWarning {
