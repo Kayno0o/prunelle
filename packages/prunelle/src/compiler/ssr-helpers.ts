@@ -391,7 +391,10 @@ function emitSsrExprAttr(
   if (URL_ATTRS.has(name.toLowerCase())) {
     parts.pushExpr(`${use('ssrAttr')}(${JSON.stringify(name)}, ${exprCode}, ${JSON.stringify(tag)})`)
   }
-  else if (name === 'checked' || name === 'selected' || name === 'muted' || name === 'value' || name === 'class' || name === 'indeterminate' || isStringBoolAttr(name)) {
+  else if (name === 'class' || name === 'value') {
+    parts.pushExpr(`${use('ssrStrAttr')}(${JSON.stringify(name)}, ${exprCode})`)
+  }
+  else if (name === 'checked' || name === 'selected' || name === 'muted' || name === 'indeterminate' || isStringBoolAttr(name)) {
     parts.pushExpr(`${use('ssrAttr')}(${JSON.stringify(name)}, ${exprCode})`)
   }
   else {

@@ -8,8 +8,8 @@ import { DOM_PROPS, isBlockedAttr } from '../attrs'
 import { batch, createOwner, disposeOwner, domEffect, getOwner, onCleanup, onEffectError, runOwned, runWithOwner, signal, untrack } from '../reactivity/index'
 import { assertRenderable } from '../unrenderable'
 import { setAttr, setClass, setProp, setStyle } from './attrs'
-import { claimInsert } from './claim'
-import { claimRange, delegate, hydrateCursor, isHydrating, moveCursor, skipRange } from './index'
+import { claimInsert, claimRange, skipRange } from './claim'
+import { delegate, hydrateCursor, isHydrating, moveCursor } from './index'
 import { trustedHtml } from './trusted'
 
 // A literal rather than a split string, so the bundler drops it from an island that imports this module for its chunk alone (#3683).

@@ -9,7 +9,9 @@ import { checkProject } from '../src/cli/check'
 import { analyzeModule, compileDom, compileSsr } from '../src/compiler/index'
 import * as domAttrs from '../src/dom/attrs'
 import * as domExtras from '../src/dom/extras'
-import * as domCore from '../src/dom/index'
+import * as domClaim from '../src/dom/claim'
+import * as domIndex from '../src/dom/index'
+const domCore = { ...domIndex, ...domClaim }
 import * as domLoop from '../src/dom/loop'
 import { computed, effect, signal } from '../src/reactivity/index'
 

@@ -1,6 +1,85 @@
 // Claiming the SSR nodes of a list or an insert while hydrating (`dom-claim`): only the islands that render one load it.
 
-import { hydrateCursor, isHydrating, isRangeEnd, moveCursor, skipRange } from './index'
+import { hydrateCursor, isHydrating, isRangeEnd, moveCursor, textAfter } from './index'
+
+/** Advance past an optional SSR text node (`<!-->text<!-->` or `<!--><!-->`) to the closing comment marker. */
+export function skipText(marker: Node): Node | null {
+  const next = marker.nextSibling
+  return next !== null && next.nodeType === 3 ? next.nextSibling : next
+}
+
+/** Advance past an SSR-bracketed dynamic range (`<!--k[-->...<!--k]-->` or `<!---->...<!---->`) to its closing comment marker. */
+export function skipRange(marker: Node): Node | null {
+  const balanced = marker.nodeType === 8 && (marker as Comment).data === 'k['
+  let depth = balanced ? 1 : 0
+  let cur = marker.nextSibling
+  while (cur !== null) {
+    if (cur.nodeType === 8) {
+      if (!balanced)
+        return cur
+      const data = (cur as Comment).data
+      if (data === 'k[')
+        depth++
+      else if (data === 'k]' && --depth === 0)
+        return cur
+    }
+    cur = cur.nextSibling
+  }
+  return null
+}
+
+// Moves the hydration cursor past the SSR range of a root fragment's dynamic child (`<!--k[-->...<!--k]-->` or `<!---->text<!---->`) and returns its opening marker; null when not hydrating.
+export function claimRange(): Node | null {
+  const start = hydrateCursor()
+  if (start === null || start.nodeType !== 8)
+    return null
+  moveCursor(true, skipRange(start)?.nextSibling ?? null)
+  return start
+}
+
+// A text child of a root fragment, claimed from the SSR markup while hydrating; a dynamic one sits between `<!---->` markers.
+export function fragText(data: string, dynamic?: boolean): Text {
+  if (dynamic) {
+    const start = claimRange()
+    if (start !== null)
+      return textAfter(start)
+  }
+  else {
+    const cur = hydrateCursor()
+    if (cur !== null && cur.nodeType === 3) {
+      moveCursor(true, cur.nextSibling)
+      return cur as Text
+    }
+  }
+  return document.createTextNode(data)
+}
+
+export function frag(...nodes: (Node | null)[]): Node | null {
+  const first = nodes.find(n => n?.parentNode && n.parentNode.nodeType !== 11)
+  if (first) {
+    const parent = first.parentNode!
+    let prev: Node | null = null
+    for (const n of nodes) {
+      if (!n)
+        continue
+      if (n.parentNode === parent) {
+        prev = n
+        continue
+      }
+      const tail = n.nodeType === 11 ? n.lastChild : n
+      parent.insertBefore(n, prev ? prev.nextSibling : first)
+      if (prev && tail)
+        prev = tail
+    }
+    return null
+  }
+  let f: DocumentFragment | null = null
+  for (const n of nodes) {
+    if (n)
+      (f ??= document.createDocumentFragment()).appendChild(n)
+  }
+  return f
+}
 
 export function claimLoop(parent: Node, fn: () => void, skip = 0, startMarker?: Node | null): boolean {
   if (!isHydrating())

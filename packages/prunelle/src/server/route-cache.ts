@@ -48,15 +48,14 @@ export interface CachedRouteEntry {
   /** Weak validator of `html`, so a revisit can get a 304. */
   etag: string
   compressed: Partial<Record<CompressionEncoding, Uint8Array<ArrayBuffer> | null>>
-  /** Prebuilt header templates (with etag and merged Vary / Content-Encoding) to avoid per-hit Vary parsing. */
+  /** Prebuilt native Headers instances (with etag, Vary, Content-Encoding, and per-second Age) to avoid per-hit object spreading. */
   prebuilt?: {
-    identity: Record<string, string>
-    vary: Record<string, string>
-    zstd: Record<string, string>
-    gzip: Record<string, string>
+    identity: Headers
+    vary: Headers
+    zstd: Headers
+    gzip: Headers
   } | undefined
   ageSec?: number | undefined
-  ageStr?: string | undefined
 }
 
 const routeTextEncoder = new TextEncoder()
@@ -350,8 +349,8 @@ export class RouteCache {
       this.#map.delete(key)
     }
     const etag = weakEtagOf(html)
-    const identity: Record<string, string> = { ...headers, etag }
-    const vary: Record<string, string> = { ...identity, vary: mergeVaryValue(headers.vary, 'Accept-Encoding') }
+    const identityRec: Record<string, string> = { ...headers, etag, age: '0' }
+    const varyRec: Record<string, string> = { ...identityRec, vary: mergeVaryValue(headers.vary, 'Accept-Encoding') }
     const entry: CachedRouteEntry = {
       key,
       html,
@@ -365,11 +364,12 @@ export class RouteCache {
       etag,
       compressed: {},
       prebuilt: {
-        identity,
-        vary,
-        zstd: { ...vary, 'content-encoding': 'zstd' },
-        gzip: { ...vary, 'content-encoding': 'gzip' },
+        identity: new Headers(identityRec),
+        vary: new Headers(varyRec),
+        zstd: new Headers({ ...varyRec, 'content-encoding': 'zstd' }),
+        gzip: new Headers({ ...varyRec, 'content-encoding': 'gzip' }),
       },
+      ageSec: 0,
     }
     this.#map.set(key, entry)
     this.#totalBytes += rawBytes
@@ -427,25 +427,35 @@ export class RouteCache {
     skipMarkHandled = false,
   ): Response {
     const sec = Math.max(0, Math.floor((now - entry.createdAt) / 1000))
-    const age = entry.ageSec === sec ? entry.ageStr! : (entry.ageSec = sec, entry.ageStr = String(sec))
     const pre = entry.prebuilt
     if (pre !== undefined) {
-      const finish = (res: Response): Response => (skipMarkHandled ? res : markCompressionHandled(res))
+      if (entry.ageSec !== sec) {
+        entry.ageSec = sec
+        const age = String(sec)
+        pre.identity.set('age', age)
+        pre.vary.set('age', age)
+        pre.zstd.set('age', age)
+        pre.gzip.set('age', age)
+      }
+      const send = (body: BodyInit | null, status: number, h: Headers): Response => {
+        const res = new Response(body, { status, headers: h })
+        res.headers.set('x-request-id', requestId)
+        return skipMarkHandled ? res : markCompressionHandled(res)
+      }
       const inm = request.headers.get('if-none-match')
       if (inm !== null && etagMatches(inm, entry.etag))
-        return finish(new Response(null, { status: 304, headers: { ...(compressCache !== undefined ? pre.vary : pre.identity), 'x-request-id': requestId, age } }))
+        return send(null, 304, compressCache !== undefined ? pre.vary : pre.identity)
       if (compressCache !== undefined && request.method !== 'HEAD') {
         const enc = pickEncoding(request.headers.get('accept-encoding'))
         if (enc !== undefined) {
           const compressed = this.#getOrCompress(entry, entry.html, enc)
           if (compressed !== null)
-            return finish(new Response(compressed, { status: 200, headers: { ...(enc === 'zstd' ? pre.zstd : pre.gzip), 'x-request-id': requestId, age } }))
+            return send(compressed, 200, enc === 'zstd' ? pre.zstd : pre.gzip)
         }
       }
-      const base = compressCache !== undefined ? pre.vary : pre.identity
-      return finish(new Response(request.method === 'HEAD' ? null : (entry.utf8 ?? entry.html), { status: 200, headers: { ...base, 'x-request-id': requestId, age } }))
+      return send(request.method === 'HEAD' ? null : (entry.utf8 ?? entry.html), 200, compressCache !== undefined ? pre.vary : pre.identity)
     }
-    return this.#buildResponse(entry, entry.html, entry.headers, request, requestId, compressCache, age)
+    return this.#buildResponse(entry, entry.html, entry.headers, request, requestId, compressCache, String(sec))
   }
 
   /** Builds a 200 HTML response for a freshly rendered miss (stored in cache when it fits). */

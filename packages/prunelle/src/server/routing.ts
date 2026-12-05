@@ -279,6 +279,11 @@ interface FastHtmlResponderConfig {
 
 function createFastHtmlResponder(cfg: FastHtmlResponderConfig) {
   const { docPrefix, revivingPrefix, docSuffix, headStyleHashes, needsIslandStyle, baseVaryHeaders, varyPremerged, skipKeepScroll, hasLoad, htmlHeaders, compressCache, finish, withHsts } = cfg
+  const prebuiltHeaders = {
+    raw: new Headers(baseVaryHeaders),
+    gzip: new Headers({ ...baseVaryHeaders, 'content-encoding': 'gzip' }),
+    zstd: new Headers({ ...baseVaryHeaders, 'content-encoding': 'zstd' }),
+  }
   return (body: string, request: Request, rctx: RenderContext, reqId: string, cookieStore?: CookieStore, timing?: PhaseTiming): Response => {
     const prefix = rctx.revives ? revivingPrefix : docPrefix
     const html = skipKeepScroll ? prefix + body + docSuffix : withKeepScroll(prefix, body, docSuffix)
@@ -290,6 +295,7 @@ function createFastHtmlResponder(cfg: FastHtmlResponderConfig) {
       res = compressedHtmlResponse(html, 200, baseVaryHeaders, request, compressCache, !hasLoad, {
         varyPremerged,
         skipMarkHandled: true,
+        prebuiltHeaders,
         requestId: reqId,
         serverTiming: st,
       })

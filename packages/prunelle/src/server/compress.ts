@@ -248,6 +248,8 @@ export interface CompressedHtmlOptions {
   varyPremerged?: boolean | undefined
   /** Skip `WeakSet` tracking on paths where `maybeCompressResponse` never runs on the returned response. */
   skipMarkHandled?: boolean | undefined
+  /** Prebuilt native `Headers` templates (with `Vary` pre-merged) for zero-spread response creation. */
+  prebuiltHeaders?: { raw: Headers, gzip: Headers, zstd: Headers } | undefined
   requestId?: string | undefined
   serverTiming?: string | undefined
 }
@@ -298,18 +300,29 @@ export function compressedHtmlResponse(
   const addVary = cache !== undefined && !noTransform && !varyPremerged
   const finishRes = (res: Response): Response => (opts?.skipMarkHandled === true ? res : markCompressionHandled(res))
 
+  const ph = opts?.prebuiltHeaders
+  const respond = (body: BodyInit | null, enc: CompressionEncoding | undefined): Response => {
+    if (ph !== undefined) {
+      const h = enc === 'zstd' ? ph.zstd : enc === 'gzip' ? ph.gzip : ph.raw
+      const res = new Response(body, { status, headers: h })
+      if (opts?.requestId !== undefined)
+        res.headers.set('x-request-id', opts.requestId)
+      if (opts?.serverTiming)
+        res.headers.set('server-timing', opts.serverTiming)
+      return finishRes(res)
+    }
+    return finishRes(new Response(body, { status, headers: finalizeHtmlHeaders(baseHeaders, addVary, enc, opts) }))
+  }
+
   if (cache !== undefined && !noTransform && request.method !== 'HEAD') {
     const enc = pickEncoding(request.headers.get('accept-encoding'))
     if (enc !== undefined && html.length >= MIN_COMPRESS_BYTES) {
       const compressed = reuse ? cache.compressStaticHtml(html, enc) : cache.compress(html, enc)
       if (compressed !== undefined)
-        return finishRes(new Response(compressed, { status, headers: finalizeHtmlHeaders(baseHeaders, addVary, enc, opts) }))
+        return respond(compressed, enc)
     }
   }
-  return finishRes(new Response(request.method === 'HEAD' ? null : html, {
-    status,
-    headers: finalizeHtmlHeaders(baseHeaders, addVary, undefined, opts),
-  }))
+  return respond(request.method === 'HEAD' ? null : html, undefined)
 }
 
 function compressedHeaders(res: Response, enc: CompressionEncoding): Headers {

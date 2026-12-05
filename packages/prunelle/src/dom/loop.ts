@@ -2,9 +2,9 @@
 // LIS minimal DOM moves (swap = 2 moves), and O(1) parent.textContent = '' clear.
 
 import type { Owned, Owner, Signal } from '../reactivity/index'
-import { adopt, disposeOwner, domEffect, getOwner, onCleanup, runInOwner, signal, SignalNode, untrack } from '../reactivity/index'
-import { claimLoop } from './claim'
-import { hydrateCursor, isHydrating, isRangeEnd, setMismatchHook, skipRange } from './index'
+import { adopt, batch, disposeOwner, domEffect, getOwner, onCleanup, runInOwner, signal, SignalNode, untrack } from '../reactivity/index'
+import { claimLoop, skipRange } from './claim'
+import { hydrateCursor, isHydrating, isRangeEnd, setMismatchHook } from './index'
 
 // Merged Row + Owner + item SignalNode: one monomorphic allocation per row instead of three.
 class Row<T> extends SignalNode<T> implements Owner {
@@ -424,7 +424,7 @@ export function loop<T>(
     const nextLen = next.length
     const prevLen = rows.length
 
-    untrack(() => {
+    batch(() => untrack(() => {
       // Fast path 1: Clear all rows
       if (nextLen === 0 && prevLen > 0) {
         for (let i = 0; i < prevLen; i++)
@@ -509,7 +509,7 @@ export function loop<T>(
 
 
       rows = reconcileMiddle(parent, marker, after, rows, next, start, oldEnd, newEnd, keyFn, makeRow, skip)
-    })
+    }))
     if (failed) {
       const err = error
       error = undefined

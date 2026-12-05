@@ -19,6 +19,7 @@ import { createErrorNotifier } from './errors'
 import { applyHstsHeader } from './http'
 import { createRequestObserver } from './request-log'
 import { decodeRequestPath } from './request-path'
+import { fastPathname } from './routing'
 import { buildSecurityHeaderEntries, inlineStyleHashes, PRUNELLE_ISLAND_STYLE_HASH, resolveCspPolicy, resolveHstsValue, withCspHashes, withoutCspReports } from './security'
 import { createFileServer, servedFile } from './served-file'
 
@@ -222,7 +223,7 @@ export function createStaticDirServer(
   const answer = withCorsSetting(extra?.cors, (res, req) => withHsts(new Response(null, { status: res.status, headers: { ...securityRecord, ...Object.fromEntries(res.headers) } }), req), async (req: Request): Promise<Response> => {
     if (!isRead(req))
       return withHsts(new Response('Method Not Allowed', { status: 405, headers: { ...securityRecord, allow: 'GET, HEAD' } }), req)
-    const rel = requestedRel(new URL(req.url).pathname)
+    const rel = requestedRel(fastPathname(req.url))
     const found = rel === undefined ? undefined : current.table.get(rel)
     if (found !== undefined)
       return serveFile(req, found)

@@ -11,6 +11,7 @@ import { styleText } from '../style'
 import { assertRenderable } from '../unrenderable'
 import type { RenderContext } from './context'
 import { currentFormFields, currentRenderContext, ensureRenderedIslands, lookupFormAction, needsIslandScope, PRUNELLE_STREAM_SCRIPT, renderIsland, runWithFormFields } from './context'
+import { serializeIslandProps } from './island-props'
 import { withKeepScroll } from './navigation'
 export { ssrStyleBlock } from './context'
 
@@ -107,6 +108,18 @@ export function raw(html: string): Html {
 /** HTML strips one leading newline after `<textarea>` and `<pre>`; double it so the parsed text keeps it. */
 export function ssrLeadNl(html: string): string {
   return html.startsWith('\n') || html.startsWith('\r') ? `\n${html}` : html
+}
+
+/** Fast serializer for compiler-validated `class` and `value` attributes (booleans omitted, no regex/URL checks). */
+export function ssrStrAttr(name: string, value: unknown): string {
+  if (value == null || typeof value === 'boolean')
+    return ''
+  if (typeof value === 'string')
+    return ` ${name}="${escapeHtml(value)}"`
+  if (typeof value === 'number')
+    return ` ${name}="${value}"`
+  assertRenderable(value, name)
+  return ` ${name}="${escapeHtml(String(value))}"`
 }
 
 /** Fast serializer for compiler-validated plain attributes (non-URL, non-blocked, non-string-bool, non-special-bool). */
@@ -320,83 +333,6 @@ export function ssrChild(value: PrunelleChild): string {
   }
   assertRenderable(value, 'text')
   return escapeHtml(String(value))
-}
-
-function isPlainJsonValue(value: unknown, depth = 0): boolean {
-  if (depth > 32)
-    return false
-  if (value === null || typeof value === 'string' || typeof value === 'boolean')
-    return true
-  if (typeof value === 'number')
-    return Number.isFinite(value) && !Object.is(value, -0)
-  if (typeof value !== 'object')
-    return false
-  if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i++) {
-      if (!(i in value) || !isPlainJsonValue(value[i], depth + 1))
-        return false
-    }
-    return true
-  }
-  const proto = Object.getPrototypeOf(value)
-  if (proto !== Object.prototype && proto !== null)
-    return false
-  if (RAW_HTML in value || Object.hasOwn(value, '__k') || ('peek' in value && 'value' in value))
-    return false
-  for (const key in value) {
-    if (!Object.hasOwn(value, key))
-      continue
-    const entry = (value as Record<string, unknown>)[key]
-    if (entry !== undefined && !isPlainJsonValue(entry, depth + 1))
-      return false
-  }
-  return true
-}
-
-function serializeIslandProps(props: Record<string, unknown>): string {
-  if (isPlainJsonValue(props))
-    return JSON.stringify(props)
-  return JSON.stringify(props, function (this: Record<string, unknown>, key: string, value: unknown) {
-    const orig = key !== '' && this != null && typeof this === 'object' ? this[key] : value
-    if (orig === undefined)
-      return Array.isArray(this) ? { __k: 'u', v: 0 } : value
-    if (typeof orig === 'number') {
-      if (!Number.isFinite(orig))
-        return { __k: 'N', v: String(orig) }
-      if (Object.is(orig, -0))
-        return { __k: 'N', v: '-0' }
-      return value
-    }
-    if (orig instanceof Date)
-      return { __k: 'D', v: Number.isNaN(orig.getTime()) ? 'NaN' : orig.toISOString() }
-    if (orig instanceof Set)
-      return { __k: 'S', v: [...orig] }
-    if (orig instanceof Map)
-      return { __k: 'M', v: [...orig.entries()] }
-    if (orig instanceof URL)
-      return { __k: 'U', v: orig.href }
-    if (orig instanceof RegExp)
-      return { __k: 'R', v: [orig.source, orig.flags] }
-    if (typeof orig === 'bigint')
-      return { __k: 'B', v: orig.toString() }
-    if (isRawHtml(orig))
-      throw new TypeError(`prunelle: island prop "${key}" is server-rendered JSX, which cannot reach the browser; pass it as children, or build it inside the island.`)
-    if (typeof orig === 'function')
-      throw new TypeError(`prunelle: island prop "${key}" is a function, which cannot reach the browser; define it inside the island, or import it there.`)
-    if (typeof orig === 'object' && orig !== null && 'peek' in orig && 'value' in orig)
-      throw new TypeError(`prunelle: island prop "${key}" is a signal; pass ${key}.value, or import the signal in the island from a shared module.`)
-    if (typeof orig === 'object' && orig !== null && !Array.isArray(orig)) {
-      const proto = Object.getPrototypeOf(orig) as { constructor?: { name?: string } } | null
-      if (proto !== Object.prototype && proto !== null) {
-        const typeName = proto?.constructor?.name || 'Object'
-        const propName = key ? `"${key}"` : '(root)'
-        throw new TypeError(`prunelle: island prop ${propName} (${typeName}) cannot be serialized to the browser; pass a plain object, array, primitive, Date, Map, Set, URL, RegExp, or BigInt.`)
-      }
-      if (Object.hasOwn(orig, '__k'))
-        return { __k: 'O', v: Object.entries(orig).filter(([, x]) => x !== undefined) }
-    }
-    return value
-  })
 }
 
 let fallbackIslandDepth = 0

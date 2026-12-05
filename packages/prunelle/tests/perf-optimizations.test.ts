@@ -10,7 +10,7 @@ import { CompressionCache, pickEncoding } from '../src/server/compress'
 import { createServer } from '../src/server/index'
 import { routeCacheKey, routeCacheKeyFromUrl } from '../src/server/route-cache'
 import { runWithFormFields } from '../src/ssr/context'
-import { ssrFormAttrs, ssrIsland, ssrSafeAttr } from '../src/ssr/index'
+import { ssrFormAttrs, ssrIsland, ssrSafeAttr, ssrStrAttr } from '../src/ssr/index'
 import { linkWorkspacePackages } from './link-workspace'
 
 const tempDirs: string[] = []
@@ -183,6 +183,10 @@ describe('performance optimizations', () => {
     expect(ssrSafeAttr('disabled', false)).toBe('')
     expect(ssrSafeAttr('title', null)).toBe('')
     expect(() => ssrSafeAttr('title', {})).toThrow()
+    expect(ssrStrAttr('class', 'a "b"')).toBe(' class="a &quot;b&quot;"')
+    expect(ssrStrAttr('class', true)).toBe('')
+    expect(ssrStrAttr('value', false)).toBe('')
+    expect(ssrStrAttr('value', 0)).toBe(' value="0"')
 
     expect(ssrFormAttrs('input', 'email', 0)).toBe('')
     const fields = new Map([['email', { type: 'email' as const, required: true }]])

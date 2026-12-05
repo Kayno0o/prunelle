@@ -13,6 +13,7 @@ export type FileSource = { path: string } | { bytes: Uint8Array<ArrayBuffer> } |
 interface Variant {
   body: BodyInit
   headers: Record<string, string>
+  headersObj: Headers
   /** The file's path and size, for a variant on disk the compression cache may keep in memory. */
   disk: { path: string, size: () => number } | undefined
   /** The variant's byte length, for the `content-length` of a `HEAD`. */
@@ -24,11 +25,13 @@ export interface ServedFile {
   key: string
   etag: string | undefined
   headers: Record<string, string>
+  headersObj: Headers
   notModifiedHeaders: Record<string, string>
+  notModifiedHeadersObj: Headers
   /** Headers of the variant compressed here on first request; undefined when the file is never compressed here. */
   compressedHeaders: Record<string, string> | undefined
-  zstdHeaders: Record<string, string> | undefined
-  gzipHeaders: Record<string, string> | undefined
+  zstdHeadersObj: Headers | undefined
+  gzipHeadersObj: Headers | undefined
   br: Variant | undefined
   gz: Variant | undefined
   body: BodyInit
@@ -80,18 +83,24 @@ export function servedFile(init: ServedFileInit): ServedFile {
     let bytes: number | undefined
     return { path, size: () => bytes ??= Bun.file(path).size }
   }
-  const encoded = (source: FileSource | undefined, encoding: string): Variant | undefined =>
-    source === undefined ? undefined : { body: bodyOf(source), headers: { ...headers, 'content-encoding': encoding, 'etag': toWeakEtag(etag) }, disk: 'path' in source ? onDisk(source.path) : undefined, size: () => sizeOf(source) }
+  const encoded = (source: FileSource | undefined, encoding: string): Variant | undefined => {
+    if (source === undefined)
+      return undefined
+    const vHeaders = { ...headers, 'content-encoding': encoding, 'etag': toWeakEtag(etag) }
+    return { body: bodyOf(source), headers: vHeaders, headersObj: new Headers(vHeaders), disk: 'path' in source ? onDisk(source.path) : undefined, size: () => sizeOf(source) }
+  }
   const compressedHeaders = init.compressible ? { ...headers, etag: toWeakEtag(etag) } : undefined
   let size: number | undefined
   return {
     key: `${init.key}:${etag}`,
     etag,
     headers,
+    headersObj: new Headers(headers),
     notModifiedHeaders,
+    notModifiedHeadersObj: new Headers(notModifiedHeaders),
     compressedHeaders,
-    zstdHeaders: compressedHeaders !== undefined ? { ...compressedHeaders, 'content-encoding': 'zstd' } : undefined,
-    gzipHeaders: compressedHeaders !== undefined ? { ...compressedHeaders, 'content-encoding': 'gzip' } : undefined,
+    zstdHeadersObj: compressedHeaders !== undefined ? new Headers({ ...compressedHeaders, 'content-encoding': 'zstd' }) : undefined,
+    gzipHeadersObj: compressedHeaders !== undefined ? new Headers({ ...compressedHeaders, 'content-encoding': 'gzip' }) : undefined,
     br: encoded(init.br, 'br'),
     gz: encoded(init.gz, 'gzip'),
     body: bodyOf(init.source),
@@ -113,7 +122,7 @@ export function createFileServer(options: {
     if (status === 200 && file.etag !== undefined) {
       const inm = request.headers.get('if-none-match')
       if (inm !== null && etagMatches(inm, file.etag))
-        return done(new Response(null, { status: 304, headers: file.notModifiedHeaders }), request)
+        return done(new Response(null, { status: 304, headers: file.notModifiedHeadersObj }), request)
     }
     const accept = request.headers.get('accept-encoding')
     const hasBr = file.br !== undefined
@@ -121,19 +130,22 @@ export function createFileServer(options: {
     const pre = compressEnabled && (hasBr || hasGz) ? pickPrecompressedEncoding(accept, { br: hasBr, gz: hasGz }) : undefined
     const variant = pre === undefined ? undefined : pre === 'br' ? file.br! : file.gz!
     // A HEAD carries the headers of the GET it stands for, the sidecar's encoding and length included.
-    if (request.method === 'HEAD')
-      return done(new Response(null, { status, headers: { ...variant?.headers ?? file.headers, 'content-length': String(variant?.size() ?? file.size()) } }), request)
+    if (request.method === 'HEAD') {
+      const res = new Response(null, { status, headers: variant?.headersObj ?? file.headersObj })
+      res.headers.set('content-length', String(variant?.size() ?? file.size()))
+      return done(res, request)
+    }
     if (variant !== undefined) {
       const { disk } = variant
       if (disk !== undefined && compressCache?.keeps(disk.size()) === true) {
         const sidecarKey = `${file.key}:${pre}`
         const hit = compressCache.getSidecarSync(sidecarKey)
         if (hit !== undefined)
-          return done(new Response(hit ?? variant.body, { status, headers: variant.headers }), request)
+          return done(new Response(hit ?? variant.body, { status, headers: variant.headersObj }), request)
         return compressCache.sidecar(sidecarKey, async () => new Uint8Array(await Bun.file(disk.path).arrayBuffer()))
-          .then(kept => done(new Response(kept ?? variant.body, { status, headers: variant.headers }), request))
+          .then(kept => done(new Response(kept ?? variant.body, { status, headers: variant.headersObj }), request))
       }
-      return done(new Response(variant.body, { status, headers: variant.headers }), request)
+      return done(new Response(variant.body, { status, headers: variant.headersObj }), request)
     }
     if (file.compressedHeaders !== undefined && compressCache !== undefined) {
       const enc = pickEncoding(accept)
@@ -141,16 +153,16 @@ export function createFileServer(options: {
         const hit = compressCache.getFileSync(file.key, enc)
         if (hit !== undefined) {
           if (hit !== null)
-            return done(new Response(hit, { status, headers: enc === 'zstd' ? file.zstdHeaders! : file.gzipHeaders! }), request)
-          return done(new Response(file.body, { status, headers: file.headers }), request)
+            return done(new Response(hit, { status, headers: enc === 'zstd' ? file.zstdHeadersObj! : file.gzipHeadersObj! }), request)
+          return done(new Response(file.body, { status, headers: file.headersObj }), request)
         }
         return compressCache.file(file.key, enc, file.read).then((compressed) => {
           if (compressed !== undefined)
-            return done(new Response(compressed, { status, headers: enc === 'zstd' ? file.zstdHeaders! : file.gzipHeaders! }), request)
-          return done(new Response(file.body, { status, headers: file.headers }), request)
+            return done(new Response(compressed, { status, headers: enc === 'zstd' ? file.zstdHeadersObj! : file.gzipHeadersObj! }), request)
+          return done(new Response(file.body, { status, headers: file.headersObj }), request)
         })
       }
     }
-    return done(new Response(file.body, { status, headers: file.headers }), request)
+    return done(new Response(file.body, { status, headers: file.headersObj }), request)
   }
 }
