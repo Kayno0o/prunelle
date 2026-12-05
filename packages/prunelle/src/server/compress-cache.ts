@@ -6,6 +6,8 @@ export const MIN_COMPRESS_BYTES = 256
 const DEFAULT_MAX_CACHE_BYTES = 2 * 1024 * 1024
 const DEFAULT_MAX_FILE_CACHE_BYTES = 8 * 1024 * 1024
 
+const WYHASH_SEED = 0x9e3779b97f4a7c15n
+
 // A variant compressed once and served many times takes gzip 6; one compressed for a single response takes gzip 3, about a quarter of the CPU for some 9% more bytes.
 const GZIP_KEPT = 6
 export const GZIP_PER_RESPONSE = 3
@@ -28,7 +30,7 @@ export class CompressionCache {
   readonly #maxFileEntryBytes: number
   #fileBytes = 0
   // Content-hashed HTML of routes rendered per request: a byte-budget LRU.
-  readonly #map = new Map<string, { compressed: Uint8Array<ArrayBuffer>, source?: string }>()
+  readonly #map = new Map<string, Uint8Array<ArrayBuffer>>()
   readonly #maxBytes: number
   readonly #maxEntryBytes: number
   #totalBytes = 0
@@ -48,19 +50,19 @@ export class CompressionCache {
       this.#map.delete(key)
       this.#map.set(key, hit)
     }
-    return hit.compressed
+    return hit
   }
 
-  #setEntry(key: string, entry: { compressed: Uint8Array<ArrayBuffer>, source?: string }): void {
-    const size = entry.compressed.byteLength
+  set(key: string, value: Uint8Array<ArrayBuffer>): void {
+    const size = value.byteLength
     if (size > this.#maxEntryBytes)
       return
     const prev = this.#map.get(key)
     if (prev !== undefined) {
-      this.#totalBytes -= prev.compressed.byteLength
+      this.#totalBytes -= prev.byteLength
       this.#map.delete(key)
     }
-    this.#map.set(key, entry)
+    this.#map.set(key, value)
     this.#totalBytes += size
     while (this.#totalBytes > this.#maxBytes) {
       const oldest = this.#map.keys().next()
@@ -68,12 +70,8 @@ export class CompressionCache {
         break
       const evicted = this.#map.get(oldest.value)!
       this.#map.delete(oldest.value)
-      this.#totalBytes -= evicted.compressed.byteLength
+      this.#totalBytes -= evicted.byteLength
     }
-  }
-
-  set(key: string, value: Uint8Array<ArrayBuffer>): void {
-    this.#setEntry(key, { compressed: value })
   }
 
   /** Compresses `input`, kept in the LRU under `staticKey` when given; without one nothing is stored. */
@@ -88,20 +86,15 @@ export class CompressionCache {
     return compressed
   }
 
-  /** Fast-path static HTML cache keyed by xxHash3 + length and verified by exact source equality (zero collision risk, zero SHA-256). */
+  /** Fast-path static HTML cache keyed by 128-bit double hash (xxHash3 + seeded wyhash) + length (zero retained source string, zero full-body comparison). */
   compressStaticHtml(html: string, encoding: CompressionEncoding): Uint8Array<ArrayBuffer> | undefined {
-    const key = `${encoding}:h:${Bun.hash.xxHash3(html)}:${html.length}`
-    const hit = this.#map.get(key)
-    if (hit !== undefined && hit.source === html) {
-      if (this.#map.size > 1) {
-        this.#map.delete(key)
-        this.#map.set(key, hit)
-      }
-      return hit.compressed
-    }
+    const key = `${encoding}:h:${Bun.hash.xxHash3(html)}:${Bun.hash.wyhash(html, WYHASH_SEED)}:${html.length}`
+    const hit = this.get(key)
+    if (hit !== undefined)
+      return hit
     const compressed = shrink(html, encoding, GZIP_KEPT)
     if (compressed !== undefined)
-      this.#setEntry(key, { compressed, source: html })
+      this.set(key, compressed)
     return compressed
   }
 

@@ -9,7 +9,7 @@ import type { ServedFile } from './assets'
 import type { CompressionCache } from './compress'
 import type { NormalizedConsentConfig } from './consent'
 import type { CookieStore } from './cookies'
-import type { DocumentHooks, HtmlHeaders } from './document'
+import type { DocumentHooks, DynamicDocShell, HtmlHeaders } from './document'
 import type { NotifyError } from './errors'
 import type { PhaseTiming, RequestIdResolver } from './health'
 import type { Middleware, RequestContext } from './http'
@@ -21,13 +21,13 @@ import type { FastHandler, FastStaticPageOptions } from './routing'
 import type { TrustProxy } from './security'
 import type { StreamTracker } from './stream'
 import { runWithAppContext } from '../plugins/index'
-import { createRenderContext, runWithRenderContext } from '../ssr/context'
+import { createRenderContext, hasRenderedRegions, runWithRenderContext } from '../ssr/context'
 import { raw, renderDocument, ssrChild, ssrIsland } from '../ssr/index'
 import { ACTION_ERROR_COOKIE, getActionError, hydrateActionErrorFlash } from './action'
 import { markFlashedFields } from './field-errors'
 import { compressedHtmlResponse, compressedHtmlStream, markCompressionHandled, mergeVaryValue } from './compress'
 import { cancelQuietly, markHandled } from './discard'
-import { addedInlineStyleHashes, headTagStyleHashes, mergeStyleHashes, resolveRenderedIslands, revivePreload } from './document'
+import { addedInlineStyleHashes, buildDynamicDocShell, headTagStyleHashes, mergeStyleHashes, renderFromDynamicShell, resolveRenderedIslands, revivePreload } from './document'
 import { endTimer, startTimer } from './health'
 import { isNotFound, makeRequestContext, runChain } from './http'
 import { allowedMethodsHeader, hasPublicFavicon, mergedHeadTags, pickPageIslandProps, stripHeadBody } from './page'
@@ -64,6 +64,8 @@ export interface CompiledRoute {
   dynamic: boolean
   /** Options every document of this route shares; a request adds its body, head and islands. */
   doc: DocumentOptions
+  /** Prebuilt static `<head>` prefix/tail parts for zero-regex non-streamed renders. */
+  dynamicShell: DynamicDocShell
   headStyleHashes: string[]
   /** The route's `export const idleTimeout` in whole seconds, as `server.timeout()` takes it. */
   idleTimeout: number | undefined
@@ -136,7 +138,8 @@ export function compileRouteTable(options: RouteTableOptions): { router: Router<
     const middlewares = [...middlewaresFor(entry.path), ...dirMiddlewares]
     const gated = dirMiddlewares.length > 0 || isGatedByPlugin(entry.path)
     const routeEntry = entry.cache !== undefined && gated ? { ...entry, cache: { ...entry.cache, cacheControl: GATED_ROUTE_CACHE_CONTROL } } : entry
-    const compiled: CompiledRoute = { entry: routeEntry, mod, layouts, dirMiddlewares, middlewares, gated, dynamic, doc, headStyleHashes: headTagStyleHashes(doc.headTags), idleTimeout }
+    const dynamicShell = buildDynamicDocShell(doc, entry.islandChunks, entry.eagerIslandChunks, entry.usesKeepScroll === false)
+    const compiled: CompiledRoute = { entry: routeEntry, mod, layouts, dirMiddlewares, middlewares, gated, dynamic, doc, dynamicShell, headStyleHashes: headTagStyleHashes(doc.headTags), idleTimeout }
     router.add(entry.path, compiled)
     if (ungatedStatic && entry.cache !== undefined && entry.prerender !== true && typeof mod.HEAD !== 'function')
       cacheableStaticRoutes.push(compiled)
@@ -189,11 +192,12 @@ function lookupPrerendered<T>(map: ReadonlyMap<string, T>, staticPath: string | 
 
 async function renderRouteBody(route: CompiledRoute, data: unknown, pageProps: Record<string, unknown>, ctx: RequestContext): Promise<string> {
   const { entry, mod, layouts } = route
+  const pageFn = mod.__pruSyncDefault ?? mod.default!
   let inner: string
   if (entry.isIsland && entry.islandChunk !== undefined) {
     inner = ssrIsland(
       entry.islandChunk,
-      () => ssrChild(mod.default!(pageProps) as Html),
+      () => ssrChild(pageFn(pageProps) as Html),
       pickPageIslandProps(data, entry, mod),
       entry.islandHydrate as HydrateStrategy | undefined,
       true,
@@ -201,10 +205,14 @@ async function renderRouteBody(route: CompiledRoute, data: unknown, pageProps: R
     )
   }
   else {
-    inner = ssrChild(await mod.default!(pageProps) as Html)
+    const rendered = pageFn(pageProps)
+    inner = ssrChild((rendered instanceof Promise ? await rendered : rendered) as Html)
   }
-  for (let i = layouts.length - 1; i >= 0; i--)
-    inner = ssrChild(await layouts[i]!.default({ children: raw(inner), url: ctx.url, params: ctx.params, locals: ctx.locals }) as Html)
+  for (let i = layouts.length - 1; i >= 0; i--) {
+    const layoutFn = layouts[i]!.__pruSyncDefault ?? layouts[i]!.default
+    const wrapped = layoutFn({ children: raw(inner), url: ctx.url, params: ctx.params, locals: ctx.locals })
+    inner = ssrChild((wrapped instanceof Promise ? await wrapped : wrapped) as Html)
+  }
   return inner
 }
 
@@ -249,7 +257,7 @@ async function renderPageDocument(
 ): Promise<RenderedPageOutput> {
   const { entry, doc } = route
   const renderStart = startTimer(timing)
-  const rctx = createRenderContext(undefined, undefined, privateTracker !== undefined ? privateTracker.consent : ctx.consent, error => deps.notifyError(error, ctx.request, 'route', ctx.requestId))
+  const rctx = createRenderContext(undefined, undefined, privateTracker !== undefined ? privateTracker.consent : deps.consent !== undefined ? ctx.consent : undefined, error => deps.notifyError(error, ctx.request, 'route', ctx.requestId))
   let body = await runWithRenderContext(rctx, () => renderRouteBody(route, data, pageProps, privateTracker?.ctx ?? ctx))
   if (hasFlash) {
     ctx.cookies.delete(ACTION_ERROR_COOKIE)
@@ -259,16 +267,21 @@ async function renderPageDocument(
   const pageLang = typeof route.mod.lang === 'string' ? route.mod.lang : undefined
   // Plugin hooks get the tracked context too, so a head or transformHtml read of private request data keeps the page out of the cache.
   const hookCtx = privateTracker?.ctx ?? ctx
-  const resolvedHead = await deps.resolveDocumentHead(rctx, doc.headTags as readonly string[] | undefined, ctx.url, ctx.request, hookCtx)
+  const headOut = deps.resolveDocumentHead(rctx, doc.headTags as readonly string[] | undefined, ctx.url, ctx.request, hookCtx)
+  const resolvedHead = headOut instanceof Promise ? await headOut : headOut
   const docHead = pageLang === undefined ? resolvedHead : { ...resolvedHead, lang: pageLang, htmlAttrs: { ...resolvedHead.htmlAttrs, lang: pageLang } }
   rctx.headFlushed = true
   const renderedIslands = resolveRenderedIslands(rctx, body)
   const isStreamed = rctx.pending.length > 0
   const hasIslands = renderedIslands.hasIslands || (isStreamed && entry.islandChunks.length > 0)
-  const preloadChunks = [...isStreamed ? entry.eagerIslandChunks ?? entry.islandChunks : renderedIslands.eagerChunks, ...revivePreload(rctx, deps.manifest.reviveScript)]
-  const hasRegions = rctx.regionNames.size > 0
+  const preloadChunks = !isStreamed && !rctx.revives
+    ? renderedIslands.eagerChunks
+    : [...isStreamed ? entry.eagerIslandChunks ?? entry.islandChunks : renderedIslands.eagerChunks, ...revivePreload(rctx, deps.manifest.reviveScript)]
+  const hasRegions = hasRenderedRegions(rctx)
   const needsIslandStyle = hasIslands || (doc.regionScript !== undefined && doc.runtimeScript !== undefined)
-  const trustedStyleHashes = mergeStyleHashes(route.headStyleHashes, docHead.styleHashes, styleHashesOf(rctx.inlineStyles))
+  const trustedStyleHashes = docHead.styleHashes.length === 0 && rctx.inlineStyles === undefined
+    ? route.headStyleHashes
+    : mergeStyleHashes(route.headStyleHashes, docHead.styleHashes, styleHashesOf(rctx.inlineStyles))
 
   if (isStreamed) {
     endTimer(timing, 'render', renderStart)
@@ -292,9 +305,10 @@ async function renderPageDocument(
     return { kind: 'stream', response }
   }
 
-  const docHtml = renderDocument({ ...doc, body, head: docHead.head, lang: docHead.lang, htmlAttrs: docHead.htmlAttrs, preloadChunks, hasIslands, skipKeepScroll: entry.usesKeepScroll === false })
+  const docHtml = renderFromDynamicShell(route.dynamicShell, body, docHead.head, docHead.lang, docHead.htmlAttrs, hasIslands, preloadChunks)
+    ?? renderDocument({ ...doc, body, head: docHead.head, lang: docHead.lang, htmlAttrs: docHead.htmlAttrs, preloadChunks, hasIslands, skipKeepScroll: entry.usesKeepScroll === false })
   const html = deps.hasHtmlTransformers ? await deps.applyHtmlTransforms(docHtml, ctx.url, ctx.request, hookCtx) : docHtml
-  const finalStyleHashes = mergeStyleHashes(trustedStyleHashes, addedInlineStyleHashes(docHtml, html))
+  const finalStyleHashes = deps.hasHtmlTransformers ? mergeStyleHashes(trustedStyleHashes, addedInlineStyleHashes(docHtml, html)) : trustedStyleHashes
   endTimer(timing, 'render', renderStart)
   return { kind: 'html', html, headers: withRegionVary(deps.htmlHeaders(needsIslandStyle, false, true, finalStyleHashes), hasRegions) }
 }

@@ -1,8 +1,10 @@
 // Typed cookie jar for RequestContext (lazy Cookie header parsing, validated & deduplicated Set-Cookie serialization).
 
+import type { TrustProxy } from './security'
 import { getAppContext } from '../plugins/context'
 import { serviceKey } from '../plugins/services'
 import { COOKIE_INVENTORY } from './cookie-inventory'
+import { isHttpsRequest } from './security'
 
 export interface CookieOptions {
   path?: string | undefined
@@ -166,22 +168,50 @@ function cookieKey(name: string, options?: Pick<CookieOptions, 'path' | 'domain'
 
 export class CookieStore implements Cookies {
   #rawHeader: string | null
+  #request: Request | undefined
+  #trustProxy: TrustProxy
+  #httpsSite: boolean
+  #isHttps: boolean | undefined
   #values: Map<string, string> | undefined
   #headers: Map<string, string> | undefined
-  readonly #isHttps: boolean
   readonly #isConsentGranted: ((category: string) => boolean) | undefined
   readonly #isDeclared: ((category: string) => boolean) | undefined
 
   constructor(cookieHeader: string | null, isHttps = false, isConsentGranted?: (category: string) => boolean, isDeclared?: (category: string) => boolean) {
     this.#rawHeader = cookieHeader
+    this.#trustProxy = false
+    this.#httpsSite = isHttps
     this.#isHttps = isHttps
     this.#isConsentGranted = isConsentGranted
     this.#isDeclared = isDeclared
   }
 
+  /** Lazily reads `cookie` and HTTPS status from `request` only when cookies are actually inspected or written. */
+  static fromRequest(
+    request: Request,
+    trustProxy: TrustProxy,
+    httpsSite: boolean,
+    isConsentGranted?: (category: string) => boolean,
+    isDeclared?: (category: string) => boolean,
+  ): CookieStore {
+    const store = new CookieStore(null, httpsSite, isConsentGranted, isDeclared)
+    store.#request = request
+    store.#trustProxy = trustProxy
+    store.#httpsSite = httpsSite
+    store.#isHttps = httpsSite ? true : undefined
+    return store
+  }
+
+  #resolveHttps(): boolean {
+    if (this.#isHttps === undefined)
+      this.#isHttps = this.#httpsSite || (this.#request !== undefined && isHttpsRequest(this.#request, this.#trustProxy))
+    return this.#isHttps
+  }
+
   #ensureValues(): Map<string, string> {
     if (this.#values === undefined) {
-      this.#values = parseCookieHeader(this.#rawHeader)
+      const header = this.#request !== undefined ? this.#request.headers.get('cookie') : this.#rawHeader
+      this.#values = parseCookieHeader(header)
       this.#rawHeader = null
     }
     return this.#values
@@ -202,14 +232,14 @@ export class CookieStore implements Cookies {
       }
       rememberUnderCategory(options.category, name, options)
     }
-    const serialized = serializeCookie(name, value, options, this.#isHttps)
+    const serialized = serializeCookie(name, value, options, this.#resolveHttps())
     this.#ensureValues().set(name, value)
     ;(this.#headers ??= new Map()).set(cookieKey(name, options), serialized)
   }
 
   delete(name: string, options?: Pick<CookieOptions, 'path' | 'domain' | 'secure'>): void {
     this.#ensureValues().delete(name)
-    ;(this.#headers ??= new Map()).set(cookieKey(name, options), serializeCookie(name, '', { ...options, maxAge: 0, expires: new Date(0) }, this.#isHttps))
+    ;(this.#headers ??= new Map()).set(cookieKey(name, options), serializeCookie(name, '', { ...options, maxAge: 0, expires: new Date(0) }, this.#resolveHttps()))
   }
 
   all(): Record<string, string> {

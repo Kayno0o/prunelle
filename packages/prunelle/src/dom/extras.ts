@@ -310,6 +310,73 @@ function claimTextNode(claimed: Node | null, str: string): Text | undefined {
   return undefined
 }
 
+function clearStale(ssrNodes: Node[] | undefined, keep?: Node): void {
+  if (ssrNodes !== undefined)
+    clearInserted(keep === undefined ? ssrNodes : ssrNodes.filter(n => n !== keep))
+}
+
+function mountNodes(
+  host: Node,
+  marker: Node | null,
+  value: unknown,
+  claimedNode: Node | null,
+  ssrNodes: Node[] | undefined,
+  consumed: boolean,
+  wasEmpty: boolean,
+  allowEmptyText: boolean,
+): Node | Node[] | null {
+  if (value == null || typeof value === 'boolean') {
+    if (value === null && consumed && ssrNodes !== undefined)
+      return ssrNodes
+    clearStale(ssrNodes)
+    return null
+  }
+
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'bigint') {
+    const str = String(value)
+    if (str === '' && !allowEmptyText) {
+      clearStale(ssrNodes)
+      return null
+    }
+    const claimed = claimTextNode(claimedNode, str)
+    if (claimed !== undefined) {
+      clearStale(ssrNodes, claimed)
+      return claimed
+    }
+    clearStale(ssrNodes)
+    const text = document.createTextNode(str)
+    host.insertBefore(text, marker)
+    return text
+  }
+
+  if (process.env.NODE_ENV !== 'production') {
+    if (isRawHtml(value))
+      throw new TypeError('prunelle: raw() HTML cannot be a dynamic child in the browser; set it with innerHTML={html} on an element.')
+    assertRenderable(value, 'text')
+  }
+
+  if (value instanceof Node) {
+    if (value.nodeType === 11) {
+      clearStale(ssrNodes)
+      const list = Array.from(value.childNodes)
+      host.insertBefore(value, marker)
+      return list
+    }
+    if (wasEmpty && value.parentNode === host) {
+      clearStale(ssrNodes, value)
+      return value
+    }
+    clearStale(ssrNodes)
+    host.insertBefore(value, marker)
+    return value
+  }
+
+  if (Array.isArray(value))
+    return insertAll(host, marker, value, ssrNodes)
+
+  return null
+}
+
 export function insert(parent: Node, value: () => unknown, marker: Node | null = null, startMarker?: Node | null): void {
   domEffect(inserter(parent, value, marker, startMarker))
 }
@@ -357,15 +424,13 @@ function inserter(parent: Node, value: () => unknown, marker: Node | null, start
     // An insert born in a fragment follows its marker into the parent the fragment was appended to.
     const host = marker?.parentNode ?? parent
 
-    if (next === null && consumed && ssrNodes !== undefined) {
-      current = ssrNodes
-      return
-    }
-
     if (next == null || typeof next === 'boolean') {
+      if (next === null && consumed && ssrNodes !== undefined) {
+        current = ssrNodes
+        return
+      }
       clearRendered(current)
-      if (ssrNodes !== undefined)
-        clearInserted(ssrNodes)
+      clearStale(ssrNodes)
       current = null
       if (textNode !== undefined)
         textNode.data = ''
@@ -373,30 +438,23 @@ function inserter(parent: Node, value: () => unknown, marker: Node | null, start
     }
 
     if (typeof next === 'string' || typeof next === 'number' || typeof next === 'bigint') {
-      const str = String(next)
       if (current !== null) {
         clearRendered(current)
         current = null
       }
-      if (textNode === undefined) {
-        const claimed = claimTextNode(claimedNode, str)
-        if (claimed !== undefined) {
-          textNode = claimed
-          if (ssrNodes !== undefined)
-            clearInserted(ssrNodes.filter(n => n !== claimed))
-        }
-        else {
-          if (ssrNodes !== undefined)
-            clearInserted(ssrNodes)
-          textNode = document.createTextNode(str)
-          host.insertBefore(textNode, marker)
-        }
+      if (textNode !== undefined) {
+        const str = String(next)
+        if (textNode.data !== str)
+          textNode.data = str
       }
-      else if (textNode.data !== str) {
-        textNode.data = str
+      else {
+        textNode = mountNodes(host, marker, next, claimedNode, ssrNodes, consumed, true, true) as Text
       }
       return
     }
+
+    if (current !== null && current === next)
+      return
 
     if (process.env.NODE_ENV !== 'production') {
       if (isRawHtml(next))
@@ -409,34 +467,9 @@ function inserter(parent: Node, value: () => unknown, marker: Node | null, start
       textNode = undefined
     }
 
-    if (next instanceof Node) {
-      if (current === next)
-        return
-      if (current === null && next.parentNode === host) {
-        if (ssrNodes !== undefined)
-          clearInserted(ssrNodes.filter(n => n !== next))
-        current = next
-        return
-      }
-      clearRendered(current)
-      if (ssrNodes !== undefined)
-        clearInserted(ssrNodes)
-      if (next.nodeType === 11) {
-        const nodes = Array.from(next.childNodes)
-        host.insertBefore(next, marker)
-        current = nodes
-      }
-      else {
-        host.insertBefore(next, marker)
-        current = next
-      }
-      return
-    }
-
-    if (Array.isArray(next)) {
-      clearRendered(current)
-      current = insertAll(host, marker, next, ssrNodes)
-    }
+    const wasEmpty = current === null
+    clearRendered(current)
+    current = mountNodes(host, marker, next, claimedNode, ssrNodes, consumed, wasEmpty, true)
   }
 }
 
@@ -526,7 +559,7 @@ export function show(
   const parentOwner = getOwner()
   let branch: 0 | 1 | 2 = 0
   let owner: Owner | undefined
-  let nodes: Node[] = []
+  let nodes: Node | Node[] | null = null
   let firstRun = true
 
   const clear = () => {
@@ -535,7 +568,7 @@ export function show(
       owner = undefined
     }
     clearRendered(nodes)
-    nodes = []
+    nodes = null
   }
 
   domEffect(() => {
@@ -585,58 +618,6 @@ export function show(
     owner = nextOwner
     branch = nextBranch
     marker = res.marker
-    const rendered = res.result
-    const clearStale = (keep?: Node) => {
-      if (res.nodes !== undefined)
-        clearInserted(keep === undefined ? res.nodes : res.nodes.filter(n => n !== keep))
-    }
-    if (rendered == null || typeof rendered === 'boolean') {
-      if (rendered === null && res.consumed) {
-        nodes = res.nodes ?? []
-      }
-      else {
-        clearStale()
-        nodes = []
-      }
-      return
-    }
-
-    if (typeof rendered === 'string' || typeof rendered === 'number' || typeof rendered === 'bigint') {
-      const str = String(rendered)
-      if (str === '') {
-        clearStale()
-        return
-      }
-      const claimedText = claimTextNode(res.claimed, str)
-      if (claimedText !== undefined) {
-        clearStale(claimedText)
-        nodes = [claimedText]
-      }
-      else {
-        clearStale()
-        const text = document.createTextNode(str)
-        parent.insertBefore(text, marker)
-        nodes = [text]
-      }
-      return
-    }
-
-    if (rendered instanceof Node) {
-      if (rendered.nodeType === 11) {
-        clearStale()
-        nodes = Array.from(rendered.childNodes)
-        parent.insertBefore(rendered, marker)
-      }
-      else {
-        clearStale(rendered)
-        nodes = [rendered]
-        if (rendered.parentNode !== parent)
-          parent.insertBefore(rendered, marker)
-      }
-      return
-    }
-
-    if (Array.isArray(rendered))
-      nodes = insertAll(parent, marker, rendered, res.nodes)
+    nodes = mountNodes(parent, marker, res.result, res.claimed, res.nodes, res.consumed, true, false)
   })
 }

@@ -1,107 +1,107 @@
 {
   "bench-app": {
     "/about": 0,
-    "/": 4141,
+    "/": 4061,
     "/regions": 5574,
-    "/table": 8112
+    "/table": 7778
   },
   "bench-app (spa)": {
-    "/about": 6664,
-    "/": 9936,
-    "/regions": 10483,
-    "/table": 13858
+    "/about": 6563,
+    "/": 9848,
+    "/regions": 10380,
+    "/table": 13512
   },
   "bench-app (+analytics)": {
     "/about": 0,
-    "/": 4141,
+    "/": 4061,
     "/regions": 5574,
-    "/table": 8112
+    "/table": 7778
   },
   "bench-app (+content)": {
     "/about": 0,
-    "/": 4141,
+    "/": 4061,
     "/regions": 5574,
-    "/table": 8112
+    "/table": 7778
   },
   "bench-app (+db)": {
     "/about": 0,
-    "/": 4141,
+    "/": 4061,
     "/regions": 5574,
-    "/table": 8112
+    "/table": 7778
   },
   "bench-app (+files)": {
     "/about": 0,
-    "/": 4141,
+    "/": 4061,
     "/regions": 5574,
-    "/table": 8112
+    "/table": 7778
   },
   "bench-app (+i18n)": {
     "/about": 0,
-    "/": 4141,
+    "/": 4061,
     "/regions": 5574,
-    "/table": 8112
+    "/table": 7778
   },
   "bench-app (+jobs)": {
     "/about": 0,
-    "/": 4141,
+    "/": 4061,
     "/regions": 5574,
-    "/table": 8112
+    "/table": 7778
   },
   "bench-app (+mcp)": {
     "/about": 0,
-    "/": 4141,
+    "/": 4061,
     "/regions": 5574,
-    "/table": 8112
+    "/table": 7778
   },
   "bench-app (+openapi)": {
     "/about": 0,
-    "/": 4141,
+    "/": 4061,
     "/regions": 5574,
-    "/table": 8112
+    "/table": 7778
   },
   "bench-app (+otel)": {
     "/about": 0,
-    "/": 4141,
+    "/": 4061,
     "/regions": 5574,
-    "/table": 8112
+    "/table": 7778
   },
   "bench-app (+pwa)": {
     "/about": 169,
-    "/": 4310,
+    "/": 4230,
     "/regions": 5743,
-    "/table": 8281
+    "/table": 7947
   },
   "bench-app (+search)": {
     "/about": 0,
-    "/": 4141,
+    "/": 4061,
     "/regions": 5574,
-    "/table": 8112
+    "/table": 7778
   },
   "bench-app (+tailwind)": {
     "/about": 0,
-    "/": 4141,
+    "/": 4061,
     "/regions": 5574,
-    "/table": 8112
+    "/table": 7778
   },
   "bench-probes": {
-    "/animate": 8926,
-    "/list": 7873,
-    "/shared": 5362
+    "/animate": 8658,
+    "/list": 7606,
+    "/shared": 5333
   },
   "examples/noticeboard": {
-    "/": 19885,
-    "/login": 12501,
-    "/notices/:id": 12501
+    "/": 19798,
+    "/login": 12472,
+    "/notices/:id": 12472
   },
   "examples/showcase": {
-    "/account": 11932,
-    "/": 23499
+    "/account": 11807,
+    "/": 23319
   },
   "docs": {
-    "/accessibilite": 1515,
-    "/docs/*slug": 1515,
-    "/grammars": 16579,
-    "/": 1515,
-    "/legal": 1515
+    "/accessibilite": 1546,
+    "/docs/*slug": 1546,
+    "/grammars": 16384,
+    "/": 1546,
+    "/legal": 1546
   }
 }

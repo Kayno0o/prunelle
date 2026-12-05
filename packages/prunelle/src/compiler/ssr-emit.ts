@@ -1,17 +1,21 @@
 // SSR emitters: each turns one kind of JSX node into string parts or buffer statements, sharing the state of one `compileSsr` call through `SsrEnv`.
 
 import type {
+  BlockStatement,
   JSXChild,
   JSXElement,
   JSXFragment,
   Node,
+  Statement,
 } from 'oxc-parser'
 import type { ModuleAnalysis } from './analyze'
 import type { createDevSourceAttr } from './dev-source'
-import type { ChildSlotKind, ExprContext } from './shared'
+import type { ChildSlotKind, ExprContext, MapCallMatch } from './shared'
 import type { IslandBinding } from './ssr'
 import type { SelectValueBinding } from './ssr-helpers'
 import type { PrunelleTagEmitter } from './ssr-prunelle-tags'
+import { walk } from './ast'
+import { exprSsrKind, isDefinitelyArray } from './expr-context'
 import { hydrateMistake } from './mistakes'
 import {
   decodeHtmlEntities,
@@ -55,7 +59,7 @@ export interface SsrEnv {
   activeSelectValue: SelectValueBinding | undefined
 }
 
-type Sink = [bufVar: string, parts: StringParts, flush: () => void, pushStmt: (stmt: string) => void]
+type Sink = [bufVar: string, parts: StringParts, flush: () => void, pushStmt: (stmt: string) => void, inLoop?: boolean]
 type ActionOverride = { node: Node, ident: string }
 type LoopSlot = Extract<ChildSlotKind, { kind: 'loop' }>
 
@@ -161,6 +165,57 @@ function flushStringParts(bufVar: string, parts: StringParts, stmts: string[]): 
     stmts.push(`${bufVar}.push(${parts.toExpr()});`)
     parts.clear()
   }
+}
+
+function flushIntoString(strVar: string, parts: StringParts, stmts: string[]): void {
+  if (!parts.isEmpty()) {
+    stmts.push(`${strVar} += ${parts.toExpr()};`)
+    parts.clear()
+  }
+}
+
+function isNestedFunction(type: string): boolean {
+  return type === 'FunctionDeclaration' || type === 'FunctionExpression' || type === 'ArrowFunctionExpression'
+}
+
+// A `.map()` callback block is inlineable into a `for` loop when it ends in `return <jsx>` and has no early returns, `var` hoisting, or `FunctionExpression` `this`/`arguments`.
+function inlineableBlockBody(
+  cb: MapCallMatch['cb'],
+  body: BlockStatement,
+): { prefix: readonly Statement[], jsx: JSXElement | JSXFragment } | undefined {
+  if (body.body.length === 0)
+    return undefined
+  const last = body.body[body.body.length - 1]!
+  if (last.type !== 'ReturnStatement' || last.argument === null)
+    return undefined
+  const retNode = unwrapParens(last.argument)
+  if (!isJsxNode(retNode))
+    return undefined
+  const rejectThisArgs = cb.type === 'FunctionExpression'
+  const prefix = body.body.slice(0, -1)
+  let unsafe = false
+  const check = (root: Node, allowReturn: boolean): void => {
+    walk(root, (child) => {
+      if (unsafe)
+        return false
+      if (child !== root && isNestedFunction(child.type))
+        return false
+      if (!allowReturn && (child.type === 'ReturnStatement' || child.type === 'FunctionDeclaration' || (child.type === 'VariableDeclaration' && child.kind === 'var'))) {
+        unsafe = true
+        return false
+      }
+      if (rejectThisArgs && (child.type === 'ThisExpression' || (child.type === 'Identifier' && child.name === 'arguments'))) {
+        unsafe = true
+        return false
+      }
+      return undefined
+    })
+  }
+  for (let i = 0; i < prefix.length && !unsafe; i++)
+    check(prefix[i]!, false)
+  if (!unsafe && rejectThisArgs)
+    check(retNode, true)
+  return unsafe ? undefined : { prefix, jsx: retNode }
 }
 
 function bufferBody(bufVar: string, stmts: readonly string[]): string {
@@ -279,14 +334,14 @@ function emitElementBody(
       parts.pushExpr(`${use(tag === 'style' ? 'ssrStyleBlock' : 'ssrLeadNl')}(${bodyExpr})`)
   }
   else
-    emitChildrenIntoBuffer(env, node.children, bufVar, parts, flushParts, pushStmt, RAW_TEXT_ELEMENTS.has(tag) ? tag as 'style' | 'script' : undefined)
+    emitChildrenIntoBuffer(env, node.children, bufVar, parts, flushParts, pushStmt, RAW_TEXT_ELEMENTS.has(tag) ? tag as 'style' | 'script' : undefined, undefined, false, emit[4])
 }
 
 // Emits JSX directly into a string accumulator variable `_out` (zero closures on nested `.map()` loops!)
-export function emitIntoBuffer(env: SsrEnv, node: JSXElement | JSXFragment, bufVar: string, parts: StringParts, flushParts: () => void, pushStmt: (stmt: string) => void, actionOverride?: ActionOverride): void {
+export function emitIntoBuffer(env: SsrEnv, node: JSXElement | JSXFragment, bufVar: string, parts: StringParts, flushParts: () => void, pushStmt: (stmt: string) => void, actionOverride?: ActionOverride, inLoop = false): void {
   const { use, nextId, markersAt, compileSubExpression } = env
   if (node.type === 'JSXFragment') {
-    emitChildrenIntoBuffer(env, node.children, bufVar, parts, flushParts, pushStmt, undefined, markersAt(node.start), true)
+    emitChildrenIntoBuffer(env, node.children, bufVar, parts, flushParts, pushStmt, undefined, markersAt(node.start), true, inLoop)
     return
   }
 
@@ -318,7 +373,7 @@ export function emitIntoBuffer(env: SsrEnv, node: JSXElement | JSXFragment, bufV
     env.activeSelectValue = attrs.nextSelectValue
 
   try {
-    emitElementBody(env, node, tag, attrs, [bufVar, parts, flushParts, pushStmt])
+    emitElementBody(env, node, tag, attrs, [bufVar, parts, flushParts, pushStmt, inLoop])
   }
   finally {
     env.activeSelectValue = prevSelectValue
@@ -327,28 +382,68 @@ export function emitIntoBuffer(env: SsrEnv, node: JSXElement | JSXFragment, bufV
     parts.pushStatic(`</${tag}>`)
 }
 
-// A `.map()` with a JSX body: an inline `for` over the array when its params are plain, else a `ssrLoop` call.
+// A `.map()` with a JSX (or inlineable block) body: an inline `for` over the array when its params are plain, else `ssrLoop`/`esc`.
+// Nested loops accumulate into one local string per outer row so inner iterations avoid pushing thousands of small slices into the outer array.
 function emitLoopSlot(env: SsrEnv, slot: LoopSlot, emit: Sink): void {
   const { use, nextId, compileSubExpression } = env
-  const [bufVar, parts, flushParts, pushStmt] = emit
+  const [bufVar, parts, flushParts, pushStmt, inLoop] = emit
   const { match } = slot
   const itemParam = match.params[0]?.type === 'Identifier' ? match.params[0].name : undefined
   const idxParam = match.params[1]?.type === 'Identifier' ? match.params[1].name : undefined
+  const block = !match.isJsxBody && match.body.type === 'BlockStatement' ? inlineableBlockBody(match.cb, match.body) : undefined
+  const loopJsx = match.isJsxBody ? match.body as JSXElement | JSXFragment : block?.jsx
 
-  if (match.isJsxBody && itemParam !== undefined && match.params.length <= 2 && (match.params.length < 2 || idxParam !== undefined)) {
+  if (loopJsx !== undefined && itemParam !== undefined && match.params.length <= 2 && (match.params.length < 2 || idxParam !== undefined)) {
     flushParts()
     const n = nextId()
     const arrVar = `_a${n}`
     const idxVar = idxParam ?? `_i${n}`
-    const innerStmts: string[] = []
-    const innerParts = new StringParts()
-    const flushInner = () => flushStringParts(bufVar, innerParts, innerStmts)
-    emitIntoBuffer(env, match.body as JSXElement | JSXFragment, bufVar, innerParts, flushInner, s => innerStmts.push(s))
-    flushInner()
+    const prefixCode = block !== undefined && block.prefix.length > 0
+      ? `${block.prefix.map(s => `${compileSubExpression(s)};`).join(' ')} `
+      : ''
+    let bodyCode: string
+    if (inLoop === true) {
+      const innerStmts: string[] = []
+      const innerParts = new StringParts()
+      const flushInner = () => flushIntoString(bufVar, innerParts, innerStmts)
+      emitIntoBuffer(env, loopJsx, bufVar, innerParts, flushInner, s => innerStmts.push(s), undefined, true)
+      flushInner()
+      bodyCode = innerStmts.join(' ')
+    }
+    else {
+      const strVar = `_s${n}`
+      const innerStmts: string[] = []
+      const innerParts = new StringParts()
+      let initializedStr = false
+      const flushInner = (): void => {
+        if (innerParts.isEmpty())
+          return
+        innerStmts.push(initializedStr ? `${strVar} += ${innerParts.toExpr()};` : `let ${strVar} = ${innerParts.toExpr()};`)
+        initializedStr = true
+        innerParts.clear()
+      }
+      const pushInnerStmt = (stmt: string): void => {
+        if (!initializedStr) {
+          initializedStr = true
+          innerStmts.push(`let ${strVar} = "";`)
+        }
+        innerStmts.push(stmt)
+      }
+      emitIntoBuffer(env, loopJsx, strVar, innerParts, flushInner, pushInnerStmt, undefined, true)
+      if (innerStmts.length === 0) {
+        bodyCode = innerParts.isEmpty() ? '' : `${bufVar}.push(${innerParts.toExpr()});`
+      }
+      else {
+        flushInner()
+        innerStmts.push(`${bufVar}.push(${strVar});`)
+        bodyCode = innerStmts.join(' ')
+      }
+    }
 
     const target = compileSubExpression(match.target)
+    const norm = isDefinitelyArray(match.target, env.exprContext) ? '' : ` if (${arrVar} && !Array.isArray(${arrVar})) ${arrVar} = Array.from(${arrVar});`
     pushStmt(
-      `let ${arrVar} = ${target}; if (${arrVar} && !Array.isArray(${arrVar})) ${arrVar} = Array.from(${arrVar}); if (${arrVar}) for (let ${idxVar} = 0; ${idxVar} < ${arrVar}.length; ${idxVar}++) { const ${itemParam} = ${arrVar}[${idxVar}]; ${innerStmts.join(' ')} }`,
+      `let ${arrVar} = ${target};${norm} if (${arrVar}) for (let ${idxVar} = 0; ${idxVar} < ${arrVar}.length; ${idxVar}++) { const ${itemParam} = ${arrVar}[${idxVar}]; ${prefixCode}${bodyCode} }`,
     )
   }
   else if (match.isJsxBody) {
@@ -380,9 +475,9 @@ function emitRawTextChild(env: SsrEnv, child: JSXChild, rawTextTag: 'style' | 's
 // A dynamic slot that is neither an element nor a static text: components, fragments, loops, `&&` and ternary shows, plain expressions.
 function emitDynamicSlot(env: SsrEnv, slot: Exclude<ChildSlotKind, { kind: 'static-text' | 'element' }>, emit: Sink): void {
   const { use, compileSubExpression } = env
-  const [bufVar, parts, flushParts, pushStmt] = emit
+  const [bufVar, parts, flushParts, pushStmt, inLoop] = emit
   if (slot.kind === 'component' || slot.kind === 'fragment') {
-    emitIntoBuffer(env, slot.node, bufVar, parts, flushParts, pushStmt)
+    emitIntoBuffer(env, slot.node, bufVar, parts, flushParts, pushStmt, undefined, inLoop)
   }
   else if (slot.kind === 'loop') {
     emitLoopSlot(env, slot, emit)
@@ -399,7 +494,14 @@ function emitDynamicSlot(env: SsrEnv, slot: Exclude<ChildSlotKind, { kind: 'stat
     parts.pushExpr(`((${test}) ? (${cons}) : (${alt}))`)
   }
   else {
-    parts.pushExpr(`${use('esc')}(${compileSubExpression(slot.expr)})`)
+    const code = compileSubExpression(slot.expr)
+    const kind = exprSsrKind(slot.expr, env.exprContext)
+    if (kind === 'number')
+      parts.pushExpr(parts.isEmpty() ? `"" + (${code})` : `(${code})`)
+    else if (kind === 'string')
+      parts.pushExpr(`${use('escStr')}(${code})`)
+    else
+      parts.pushExpr(`${use('esc')}(${code})`)
   }
 }
 
@@ -413,6 +515,7 @@ function emitChildrenIntoBuffer(
   rawTextTag?: 'style' | 'script',
   slotMarkers = env.markersAt(children[0]?.start ?? 0),
   inFragment = false,
+  inLoop = false,
 ): void {
   const planned = planChildSlots(children, { jsxNodes: env.jsxNodes, exprContext: env.exprContext, emitMarkers: slotMarkers, inFragment })
 
@@ -429,13 +532,13 @@ function emitChildrenIntoBuffer(
       continue
 
     if (slot.kind === 'element') {
-      emitIntoBuffer(env, slot.node, bufVar, parts, flushParts, pushStmt)
+      emitIntoBuffer(env, slot.node, bufVar, parts, flushParts, pushStmt, undefined, inLoop)
       continue
     }
 
     if (open !== '')
       parts.pushStatic(open)
-    emitDynamicSlot(env, slot, [bufVar, parts, flushParts, pushStmt])
+    emitDynamicSlot(env, slot, [bufVar, parts, flushParts, pushStmt, inLoop])
     if (close !== '')
       parts.pushStatic(close)
   }

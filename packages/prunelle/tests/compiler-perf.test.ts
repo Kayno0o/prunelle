@@ -150,7 +150,7 @@ describe('#3637 item 2: DOM skips effect() for static objects/identifiers while 
     expect(out).not.toContain('__effect')
     expect(out).toContain('style=\\"display:flex;gap:8px;\\"')
     expect(out).toContain('__setStyle(')
-    expect(out).toContain('__setClass(')
+    expect(out).toContain('__setHtmlClass(')
     expect(out).toContain('__setText(')
     expect(out).toContain('__setProp(')
 
@@ -202,7 +202,7 @@ describe('#3637 item 2: DOM skips effect() for static objects/identifiers while 
     `
     const out = compileDom('Reactive.tsx', src).code
     // Every reactive binding must stay wrapped in __effect
-    expect(out).toContain('__effect(() => __setClass(')
+    expect(out).toContain('__effect(() => __setHtmlClass(')
     expect(out).toContain('__effect(() => __setStyle(')
     expect(out).toContain('__effect(() => __setText(')
 

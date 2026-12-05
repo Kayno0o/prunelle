@@ -17,7 +17,7 @@ import type { LoadedLayoutModule, LoadedMiddlewareModule, LoadedPageModule } fro
 import type { ParamMatcherMap } from './param-matchers'
 import type { RequestPath } from './request-path'
 import type { TrustProxy } from './security'
-import { createRenderContext, hasRenderedRegions, runWithRenderContext } from '../ssr/context'
+import { createRenderContext, hasRenderedRegions, runWithRenderContext, runWithSyncRenderContext } from '../ssr/context'
 import { raw, renderDocument, ssrChild, ssrIsland } from '../ssr/index'
 import { withKeepScroll } from '../ssr/navigation'
 import { compressedHtmlResponse, maybeCompressResponse, withVaryAcceptEncoding } from './compress'
@@ -313,16 +313,21 @@ function createFastHtmlResponder(cfg: FastHtmlResponderConfig) {
   }
 }
 
+const EMPTY_PARAMS: Record<string, string> = Object.freeze({})
+const EMPTY_PAGE_PROPS: Record<string, unknown> = Object.freeze({})
+const isAsyncFn = (fn: unknown): boolean => typeof fn === 'function' && fn.constructor?.name === 'AsyncFunction'
+
 function createLayoutWrapper(
   layouts: readonly LoadedLayoutModule[],
   respondHtml: ReturnType<typeof createFastHtmlResponder>,
   fail: (error: unknown, request: Request, url: URL, reqId: string, cookieStore?: CookieStore, ctx?: RequestContext, remoteIp?: string) => Promise<Response>,
 ) {
-  const singleLayout = layouts.length === 1 ? layouts[0]! : undefined
+  const layoutFns = layouts.map(l => l.__pruSyncDefault ?? l.default)
+  const singleLayout = layoutFns.length === 1 ? layoutFns[0]! : undefined
   const layoutProps = (inner: string, getUrl: () => URL, locals: PrunelleLocals) => ({
     children: raw(inner),
     get url() { return getUrl() },
-    params: {},
+    params: EMPTY_PARAMS,
     locals,
   })
   const finishSingleLayout = async (wrapped: Promise<Html | string>, request: Request, getUrl: () => URL, rctx: RenderContext, reqId: string, cookieStore?: CookieStore, ctx?: RequestContext, timing?: PhaseTiming): Promise<Response> => {
@@ -334,10 +339,10 @@ function createLayoutWrapper(
     }
   }
   return (inner: string, request: Request, getUrl: () => URL, locals: PrunelleLocals, rctx: RenderContext, reqId: string, cookieStore?: CookieStore, ctx?: RequestContext, timing?: PhaseTiming): Response | Promise<Response> => {
-    if (layouts.length === 0)
+    if (layoutFns.length === 0)
       return respondHtml(inner, request, rctx, reqId, cookieStore, timing)
     if (singleLayout !== undefined) {
-      const wrapped = singleLayout.default(layoutProps(inner, getUrl, locals))
+      const wrapped = singleLayout(layoutProps(inner, getUrl, locals))
       if (wrapped instanceof Promise)
         return finishSingleLayout(wrapped, request, getUrl, rctx, reqId, cookieStore, ctx, timing)
       return respondHtml(ssrChild(wrapped as Html), request, rctx, reqId, cookieStore, timing)
@@ -345,8 +350,8 @@ function createLayoutWrapper(
     return (async () => {
       try {
         let cur = inner
-        for (let i = layouts.length - 1; i >= 0; i--)
-          cur = ssrChild(await layouts[i]!.default(layoutProps(cur, getUrl, locals)) as Html)
+        for (let i = layoutFns.length - 1; i >= 0; i--)
+          cur = ssrChild(await layoutFns[i]!(layoutProps(cur, getUrl, locals)) as Html)
         return respondHtml(cur, request, rctx, reqId, cookieStore, timing)
       }
       catch (error) {
@@ -356,10 +361,50 @@ function createLayoutWrapper(
   }
 }
 
+const EMPTY_LOCALS: PrunelleLocals = Object.freeze({})
+
+function createSyncScopeRunner(
+  notifyError: NotifyError,
+  render: (request: Request, getUrl: () => URL, locals: PrunelleLocals, rctx: RenderContext, reqId: string, timing?: PhaseTiming) => Response | Promise<Response>,
+  fail: (error: unknown, request: Request, url: URL, reqId: string, cookieStore?: CookieStore, ctx?: RequestContext, remoteIp?: string) => Promise<Response>,
+  needsLocals: boolean,
+) {
+  let syncReq: Request | undefined
+  let syncReqId: string | undefined
+  const syncOnCaught = (error: unknown): void => {
+    notifyError(error, syncReq!, 'route', syncReqId)
+  }
+  return (request: Request, remoteIp: string | undefined, getUrl: () => URL, reqId: string, timing?: PhaseTiming): Response | Promise<Response> => {
+    const locals: PrunelleLocals = needsLocals ? {} : EMPTY_LOCALS
+    const prevReq = syncReq
+    const prevReqId = syncReqId
+    syncReq = request
+    syncReqId = reqId
+    try {
+      return runWithSyncRenderContext(true, syncOnCaught, (rctx) => {
+        const out = render(request, getUrl, locals, rctx, reqId, timing)
+        if (out instanceof Promise)
+          rctx.onCaught = error => notifyError(error, request, 'route', reqId)
+        return out
+      })
+    }
+    catch (error) {
+      return fail(error, request, getUrl(), reqId, undefined, undefined, remoteIp)
+    }
+    finally {
+      syncReq = prevReq
+      syncReqId = prevReqId
+    }
+  }
+}
+
 /** Builds the zero-overhead static-path page handler, keeping `actions.run()` active through load, render, and 404 fallback. */
 export function createFastStaticPageHandler(options: FastStaticPageOptions): FastHandler {
   const { entry, mod, layouts, doc, reviveScript, hasIslands, hasLoad, trustProxy, consent, htmlHeaders, compressCache, actions, buildNotFoundResponse, renderError, renderDenied, notifyError, finish, withHsts } = options
   const isDev = options.dev === true
+  const pageFn = mod.__pruSyncDefault ?? mod.default!
+  const pageTakesNoArgs = pageFn.length === 0 && !entry.isIsland
+  const allSync = !isAsyncFn(pageFn) && layouts.every(l => !isAsyncFn(l.__pruSyncDefault ?? l.default))
   const getRequestId: RequestIdResolver = options.resolveRequestId ?? (req => resolveFallbackRequestId(req, trustProxy))
   const { docPrefix, revivingPrefix, docSuffix } = buildFastDocShell(doc, entry.eagerIslandChunks ?? entry.islandChunks, reviveScript, hasIslands)
   const headStyleHashes = headTagStyleHashes(doc.headTags)
@@ -384,9 +429,10 @@ export function createFastStaticPageHandler(options: FastStaticPageOptions): Fas
   })
   const wrapLayouts = createLayoutWrapper(layouts, respondHtml, fail)
 
-  const finishAsyncPage = async (rendered: Promise<Html | string>, request: Request, getUrl: () => URL, locals: PrunelleLocals, rctx: RenderContext, reqId: string, cookieStore?: CookieStore, ctx?: RequestContext, timing?: PhaseTiming): Promise<Response> => {
+  const finishAsyncRender = async (rendered: Promise<Html | string>, request: Request, getUrl: () => URL, locals: PrunelleLocals, rctx: RenderContext, reqId: string, cookieStore?: CookieStore, ctx?: RequestContext, timing?: PhaseTiming): Promise<Response> => {
     try {
-      return await wrapLayouts(ssrChild(await rendered as Html), request, getUrl, locals, rctx, reqId, cookieStore, ctx, timing)
+      const resolved = await rendered
+      return await runWithRenderContext(rctx, () => wrapLayouts(ssrChild(resolved as Html), request, getUrl, locals, rctx, reqId, cookieStore, ctx, timing))
     }
     catch (error) {
       return fail(error, request, getUrl(), reqId, cookieStore, ctx)
@@ -396,24 +442,30 @@ export function createFastStaticPageHandler(options: FastStaticPageOptions): Fas
   const renderPage = (data: unknown, request: Request, getUrl: () => URL, locals: PrunelleLocals, rctx: RenderContext, reqId: string, cookieStore?: CookieStore, ctx?: RequestContext, timing?: PhaseTiming): Response | Promise<Response> => {
     if (timing !== undefined)
       timing.render = performance.now()
-    const pageProps: Record<string, unknown> = data !== undefined
-      ? { params: {}, locals, get url() { return getUrl() }, data }
-      : { params: {}, locals, get url() { return getUrl() } }
+    const pageProps: Record<string, unknown> = pageTakesNoArgs
+      ? EMPTY_PAGE_PROPS
+      : data !== undefined
+        ? { params: EMPTY_PARAMS, locals, get url() { return getUrl() }, data }
+        : { params: EMPTY_PARAMS, locals, get url() { return getUrl() } }
     if (entry.isIsland && entry.islandChunk !== undefined) {
       return wrapLayouts(ssrIsland(
         entry.islandChunk,
-        () => ssrChild(mod.default!(pageProps) as Html),
+        () => ssrChild(pageFn(pageProps) as Html),
         pickPageIslandProps(data, entry, mod),
         entry.islandHydrate as HydrateStrategy | undefined,
         true,
         mod.default!.name,
       ), request, getUrl, locals, rctx, reqId, cookieStore, ctx, timing)
     }
-    const rendered = mod.default!(pageProps)
+    const rendered = pageFn(pageProps)
     if (rendered instanceof Promise)
-      return finishAsyncPage(rendered, request, getUrl, locals, rctx, reqId, cookieStore, ctx, timing)
+      return finishAsyncRender(rendered, request, getUrl, locals, rctx, reqId, cookieStore, ctx, timing)
     return wrapLayouts(ssrChild(rendered as Html), request, getUrl, locals, rctx, reqId, cookieStore, ctx, timing)
   }
+
+  const runSyncFast = allSync
+    ? createSyncScopeRunner(notifyError, (req, getUrl, locals, rctx, reqId, timing) => renderPage(undefined, req, getUrl, locals, rctx, reqId, undefined, undefined, timing), fail, !pageTakesNoArgs || layouts.length > 0)
+    : undefined
 
   return (request, remoteIp, initialUrl, requestId?: string) => {
     const reqId = requestId ?? getRequestId(request)
@@ -421,6 +473,8 @@ export function createFastStaticPageHandler(options: FastStaticPageOptions): Fas
     let parsedUrl = initialUrl
     const getUrl = (): URL => (parsedUrl ??= new URL(request.url))
     if (skipRequestScope && !(hasHeadHandler && request.method === 'HEAD')) {
+      if (runSyncFast !== undefined)
+        return runSyncFast(request, remoteIp, getUrl, reqId, timing)
       const locals: PrunelleLocals = {}
       const rctx = createRenderContext(undefined, undefined, undefined, error => notifyError(error, request, 'route', reqId), true)
       try {

@@ -1,9 +1,21 @@
 // Attribute, class, property and style bindings, in a module of their own (`dom-attrs`): only the islands that bind one load it.
 
-import { isStringBoolAttr, isUnsafeUrlAttr, URL_ATTRS, VALID_ATTR_NAME } from '../attrs'
+import { isUnsafeUrlAttr, URL_ATTRS, VALID_ATTR_NAME } from '../attrs'
 import { eachStyleProp } from '../style'
 import { assertRenderable } from '../unrenderable'
 import { isHydrating } from './index'
+
+export function setHtmlClass(el: HTMLElement, value: unknown): void {
+  if (process.env.NODE_ENV !== 'production')
+    assertRenderable(value, 'class')
+  const str = value == null || typeof value === 'boolean' ? '' : String(value)
+  if (el.className !== str) {
+    if (str === '')
+      el.removeAttribute('class')
+    else
+      el.className = str
+  }
+}
 
 export function setClass(el: Element, value: unknown): void {
   if (process.env.NODE_ENV !== 'production')
@@ -28,23 +40,30 @@ export function setClass(el: Element, value: unknown): void {
 
 const XLINK_NS = 'http://www.w3.org/1999/xlink'
 
-function removeAttr(el: Element, name: string, isXlink: boolean): void {
-  if (isXlink) {
-    if (el.hasAttributeNS(XLINK_NS, 'href'))
-      el.removeAttributeNS(XLINK_NS, 'href')
-  }
-  else if (el.hasAttribute(name)) {
-    el.removeAttribute(name)
-  }
+function writePlainAttr(el: Element, name: string, next: string): void {
+  if (el.getAttribute(name) !== next)
+    el.setAttribute(name, next)
 }
 
-function writeAttr(el: Element, name: string, isXlink: boolean, next: string): void {
-  if (isXlink) {
-    if (el.getAttributeNS(XLINK_NS, 'href') !== next)
-      el.setAttributeNS(XLINK_NS, name, next)
+// Fast attribute setter for statically validated non-URL, non-xlink attributes (no regex/URL_ATTRS import).
+export function setSafeAttr(el: Element, name: string, value: unknown): void {
+  if (process.env.NODE_ENV !== 'production')
+    assertRenderable(value, name)
+  if (value == null) {
+    if (el.hasAttribute(name))
+      el.removeAttribute(name)
   }
-  else if (el.getAttribute(name) !== next) {
-    el.setAttribute(name, next)
+  else if (typeof value === 'boolean') {
+    const lower = name.toLowerCase()
+    if (lower.startsWith('aria-') || lower === 'draggable' || lower === 'spellcheck' || lower === 'contenteditable')
+      writePlainAttr(el, name, value ? 'true' : 'false')
+    else if (value)
+      writePlainAttr(el, name, '')
+    else if (el.hasAttribute(name))
+      el.removeAttribute(name)
+  }
+  else {
+    writePlainAttr(el, name, String(value))
   }
 }
 
@@ -54,27 +73,26 @@ export function setAttr(el: Element, name: string, value: unknown): void {
   const lower = name.toLowerCase()
   if (lower.startsWith('on') || lower === 'innerhtml' || lower === 'srcdoc')
     return
-  if (process.env.NODE_ENV !== 'production')
-    assertRenderable(value, name)
   const isXlink = name === 'xlink:href'
-  if (value == null) {
-    removeAttr(el, name, isXlink)
-  }
-  else if (typeof value === 'boolean') {
-    if (isStringBoolAttr(lower))
-      writeAttr(el, name, isXlink, value ? 'true' : 'false')
-    else if (value)
-      writeAttr(el, name, isXlink, '')
-    else
-      removeAttr(el, name, isXlink)
-  }
-  else if (URL_ATTRS.has(lower) && isUnsafeUrlAttr(lower, value, el.tagName)) {
+  if (value != null && typeof value !== 'boolean' && URL_ATTRS.has(lower) && isUnsafeUrlAttr(lower, value, el.tagName)) {
     if (process.env.NODE_ENV !== 'production')
       console.warn(`prunelle: dropped unsafe URL on <${el.tagName.toLowerCase()} ${name}>.`)
-    removeAttr(el, name, isXlink)
+    value = null
+  }
+  if (!isXlink) {
+    setSafeAttr(el, name, value)
+    return
+  }
+  if (process.env.NODE_ENV !== 'production')
+    assertRenderable(value, name)
+  if (value == null || value === false) {
+    if (el.hasAttributeNS(XLINK_NS, 'href'))
+      el.removeAttributeNS(XLINK_NS, 'href')
   }
   else {
-    writeAttr(el, name, isXlink, String(value))
+    const next = value === true ? '' : String(value)
+    if (el.getAttributeNS(XLINK_NS, 'href') !== next)
+      el.setAttributeNS(XLINK_NS, name, next)
   }
 }
 

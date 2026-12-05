@@ -12,9 +12,12 @@ export const BROTLI_QUALITY = 11
 
 export const COMPRESSIBLE_EXTS = new Set(['.html', '.js', '.mjs', '.css', '.svg', '.xml', '.json', '.txt', '.webmanifest', '.wasm', '.ttf', '.otf', '.ico'])
 const STALE_MS = 7 * 86_400_000
+const TOUCH_INTERVAL_MS = 86_400_000
+const MAX_GZIP_CACHE_ENTRIES = 512
 
 const compress = promisify(brotliCompress)
 const optionsFor = (data: Uint8Array) => ({ params: { [zlibConstants.BROTLI_PARAM_QUALITY]: BROTLI_QUALITY, [zlibConstants.BROTLI_PARAM_SIZE_HINT]: data.byteLength } })
+const gzipCache = new Map<string, Uint8Array>()
 let tmpCount = 0
 
 /** Where the app under `root` keeps the brotli of each content a build compressed. */
@@ -28,15 +31,24 @@ export function appBrotliCacheDir(): string | undefined {
   return root === undefined ? undefined : brotliCacheDir(root)
 }
 
-function entryFile(data: Uint8Array, cacheDir: string | undefined): string | undefined {
-  return cacheDir === undefined ? undefined : join(cacheDir, new Bun.CryptoHasher('sha256').update(data).digest('hex'))
+function contentHash(data: Uint8Array): string {
+  return new Bun.CryptoHasher('sha256').update(data).digest('hex')
+}
+
+function entryFile(data: Uint8Array, cacheDir: string | undefined, hash?: string): string | undefined {
+  return cacheDir === undefined ? undefined : join(cacheDir, hash ?? contentHash(data))
 }
 
 function readEntry(file: string): Buffer | undefined {
+  const stat = statSync(file, { throwIfNoEntry: false })
+  if (stat === undefined)
+    return undefined
   try {
     const packed = readFileSync(file)
-    const now = new Date()
-    utimesSync(file, now, now)
+    if (Date.now() - stat.mtimeMs >= TOUCH_INTERVAL_MS) {
+      const now = new Date()
+      utimesSync(file, now, now)
+    }
     return packed
   }
   catch (error) {
@@ -67,9 +79,8 @@ function writeEntry(file: string, packed: Uint8Array): void {
   renameSync(tmp, file)
 }
 
-/** Brotli of `data` at `BROTLI_QUALITY`, off the main thread; with `cacheDir`, read from there when this content was compressed before. */
-export async function brotli(data: Uint8Array, cacheDir?: string): Promise<Uint8Array> {
-  const file = entryFile(data, cacheDir)
+async function brotliHashed(data: Uint8Array, cacheDir: string | undefined, hash?: string): Promise<Uint8Array> {
+  const file = entryFile(data, cacheDir, hash)
   const cached = file === undefined ? undefined : readEntry(file)
   if (cached !== undefined)
     return cached
@@ -77,6 +88,11 @@ export async function brotli(data: Uint8Array, cacheDir?: string): Promise<Uint8
   if (file !== undefined)
     writeEntry(file, packed)
   return packed
+}
+
+/** Brotli of `data` at `BROTLI_QUALITY`, off the main thread; with `cacheDir`, read from there when this content was compressed before. */
+export async function brotli(data: Uint8Array, cacheDir?: string): Promise<Uint8Array> {
+  return brotliHashed(data, cacheDir)
 }
 
 /** `brotli` on the main thread, for a caller that cannot wait. */
@@ -112,16 +128,26 @@ export function pruneBrotliCache(cacheDir: string, now = Date.now()): number {
   return removed
 }
 
+function gzipCached(data: Uint8Array<ArrayBuffer>, hash: string): Uint8Array {
+  const cached = gzipCache.get(hash)
+  if (cached !== undefined)
+    return cached
+  const packed = Bun.gzipSync(data, { level: 9 })
+  if (gzipCache.size >= MAX_GZIP_CACHE_ENTRIES)
+    gzipCache.clear()
+  gzipCache.set(hash, packed)
+  return packed
+}
+
 async function precompressFile(abs: string, minBytes: number, cacheDir: string): Promise<void> {
-  if (!COMPRESSIBLE_EXTS.has(extname(abs).toLowerCase()))
-    return
   const raw = readFileSync(abs)
   if (raw.byteLength < minBytes)
     return
-  const br = await brotli(raw, cacheDir)
+  const hash = contentHash(raw)
+  const br = await brotliHashed(raw, cacheDir, hash)
   if (br.byteLength < raw.byteLength)
     writeFileSync(`${abs}.br`, br)
-  const gz = Bun.gzipSync(raw, { level: 9 })
+  const gz = gzipCached(raw, hash)
   if (gz.byteLength < raw.byteLength)
     writeFileSync(`${abs}.gz`, gz)
 }
@@ -130,7 +156,13 @@ async function precompressFile(abs: string, minBytes: number, cacheDir: string):
 export async function precompressFiles(files: Iterable<string>, minBytes: number, root: string): Promise<void> {
   const cacheDir = brotliCacheDir(root)
   pruneBrotliCache(cacheDir)
-  const queue = [...files]
+  const queue: string[] = []
+  for (const abs of files) {
+    if (COMPRESSIBLE_EXTS.has(extname(abs).toLowerCase()))
+      queue.push(abs)
+  }
+  if (queue.length === 0)
+    return
   const next = async (): Promise<void> => {
     for (let abs = queue.pop(); abs !== undefined; abs = queue.pop())
       await precompressFile(abs, minBytes, cacheDir)

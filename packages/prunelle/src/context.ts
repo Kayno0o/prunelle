@@ -69,9 +69,13 @@ export interface ServerContextBridge {
   catch(props: CatchProps): PrunelleChild | Promise<PrunelleChild>
 }
 
-const BRIDGE_KEY = Symbol.for('pru.server.context.bridge')
+declare const PRUNELLE_BROWSER: boolean | undefined
+
+const BRIDGE_KEY = /* @__PURE__ */ Symbol.for('pru.server.context.bridge')
 
 function getServerBridge(): ServerContextBridge | undefined {
+  if (typeof PRUNELLE_BROWSER !== 'undefined' && PRUNELLE_BROWSER)
+    return undefined
   return (globalThis as Record<symbol, ServerContextBridge | undefined>)[BRIDGE_KEY]
 }
 
@@ -82,54 +86,82 @@ export function registerServerContextBridge(bridge: ServerContextBridge): void {
 
 /** Collects document `<head>` tags during SSR; no-op in the browser. */
 export function Head(props: { children?: PrunelleChild }): PrunelleChild {
-  const bridge = getServerBridge()
-  return bridge !== undefined ? bridge.head(props) : null
+  if (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) {
+    const bridge = getServerBridge()
+    if (bridge !== undefined)
+      return bridge.head(props)
+  }
+  return null
 }
 
 /** Streaming SSR boundary: flushes `fallback` immediately and streams resolved async children. */
 export function Suspense(props: { fallback?: PrunelleChild, error?: PrunelleChild | ((error: unknown) => PrunelleChild), children?: PrunelleChild | Promise<PrunelleChild> }): PrunelleChild {
-  const bridge = getServerBridge()
-  if (bridge !== undefined)
-    return bridge.suspense(props)
+  if (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) {
+    const bridge = getServerBridge()
+    if (bridge !== undefined)
+      return bridge.suspense(props)
+  }
   return props.children instanceof Promise ? (props.fallback ?? null) : (props.children ?? null)
 }
 
 /** Renders `fallback` in place of `children` when they throw, on the server and in an island; the app's `onError` hook still gets the error. */
 export function Catch(props: CatchProps): PrunelleChild | Promise<PrunelleChild> {
-  const bridge = getOwner() === undefined ? getServerBridge() : undefined
-  if (bridge !== undefined)
-    return bridge.catch(props)
+  if (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) {
+    const bridge = getOwner() === undefined ? getServerBridge() : undefined
+    if (bridge !== undefined)
+      return bridge.catch(props)
+  }
   throw new Error('prunelle: Catch was called as a function in the browser: write it as <Catch fallback={...}>...</Catch>, which the compiler turns into the browser boundary.')
 }
 
 /** A part of the page that a link or form with `data-pru-target` swaps alone: a request for it renders only its children. Server-only, like `Head`. */
 export function Region(props: RegionProps): PrunelleChild {
-  const bridge = getServerBridge()
-  return bridge !== undefined ? bridge.region(props) : null
+  if (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) {
+    const bridge = getServerBridge()
+    if (bridge !== undefined)
+      return bridge.region(props)
+  }
+  return null
 }
 
 /** Renders `children` on the server only when consent for `category` has been granted; otherwise renders `fallback`. Server-only, 0 KB browser JS. */
 export function ConsentGate(props: ConsentGateProps): PrunelleChild {
-  const bridge = getServerBridge()
-  return bridge !== undefined ? bridge.consentGate(props) : (props.fallback ?? null)
+  if (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) {
+    const bridge = getServerBridge()
+    if (bridge !== undefined)
+      return bridge.consentGate(props)
+  }
+  return props.fallback ?? null
 }
 
 /** Asks for consent until the visitor accepts, refuses or picks categories: a zero-JS form posting to the consent endpoint, with Accept and Refuse given the same weight. Server-only. */
 export function ConsentBanner(props: ConsentBannerProps): PrunelleChild {
-  const bridge = getServerBridge()
-  return bridge !== undefined ? bridge.consentBanner(props) : null
+  if (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) {
+    const bridge = getServerBridge()
+    if (bridge !== undefined)
+      return bridge.consentBanner(props)
+  }
+  return null
 }
 
 /** The visitor's current choice per category, to change or withdraw it as easily as it was given: put it on the cookie policy page or behind a footer link. Server-only. */
 export function ConsentPreferences(props: ConsentTexts): PrunelleChild {
-  const bridge = getServerBridge()
-  return bridge !== undefined ? bridge.consentPreferences(props) : null
+  if (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) {
+    const bridge = getServerBridge()
+    if (bridge !== undefined)
+      return bridge.consentPreferences(props)
+  }
+  return null
 }
 
 /** Every cookie the site sets, with its purpose, its consent category and how long it lives: prunelle's, each plugin's, and the app's, read from its `cookies.set` calls at build time. Server-only, 0 KB browser JS. */
 export function CookieTable(props: CookieTableProps): PrunelleChild {
-  const bridge = getServerBridge()
-  return bridge !== undefined ? bridge.cookieTable(props) : null
+  if (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) {
+    const bridge = getServerBridge()
+    if (bridge !== undefined)
+      return bridge.cookieTable(props)
+  }
+  return null
 }
 
 export interface Context<T> {
@@ -162,9 +194,11 @@ export function provideContext<T, R>(ctx: Context<T>, value: T, fn: () => R): R 
     ;(scope.cx ??= new Map()).set(ctx.id, value)
     return runWithOwner(scope, fn)
   }
-  const bridge = getServerBridge()
-  if (bridge !== undefined)
-    return bridge.runWithContext(ctx.id, value, fn)
+  if (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) {
+    const bridge = getServerBridge()
+    if (bridge !== undefined)
+      return bridge.runWithContext(ctx.id, value, fn)
+  }
   return fn()
 }
 
@@ -190,11 +224,13 @@ export function useContext<T>(ctx: Context<T>): T {
     if (hit !== undefined)
       return hit.value as T
   }
-  const bridge = getServerBridge()
-  if (bridge !== undefined) {
-    const hit = bridge.getContext(ctx.id)
-    if (hit !== undefined)
-      return hit.value as T
+  if (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) {
+    const bridge = getServerBridge()
+    if (bridge !== undefined) {
+      const hit = bridge.getContext(ctx.id)
+      if (hit !== undefined)
+        return hit.value as T
+    }
   }
   return ctx.defaultValue
 }
@@ -206,9 +242,10 @@ export function useId(prefix = 'k'): string {
   const scope = findOwnerIdScope(getOwner())
   if (scope !== undefined)
     return `${prefix}-${scope.p}${scope.n++}`
-  const bridge = getServerBridge()
-  const serverId = bridge?.nextId()
-  if (serverId !== undefined)
-    return `${prefix}-${serverId}`
+  if (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) {
+    const serverId = getServerBridge()?.nextId()
+    if (serverId !== undefined)
+      return `${prefix}-${serverId}`
+  }
   return `${prefix}-g${fallbackIdSeq++}`
 }

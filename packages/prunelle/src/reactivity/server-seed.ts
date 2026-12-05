@@ -113,15 +113,19 @@ const parents = new WeakMap<object, { parent: object, key: PropertyKey }>()
 
 /** Internal, server only: marks `node` as shared by every request when it is made outside an island's render, or sits in a store object that is. */
 export function shareOutsideRender(node: object, parent?: object, key?: PropertyKey): void {
-  if (parent !== undefined && shared.has(parent)) {
-    shared.add(node)
+  if (parent !== undefined) {
     const at = parents.get(node)
-    if (node !== parent && (at === undefined || at.parent !== parent || at.key !== key))
-      parents.set(node, { parent, key: key! })
+    if (at !== undefined && at.parent === parent && at.key === key)
+      return
+    if (shared.has(parent)) {
+      shared.add(node)
+      if (node !== parent)
+        parents.set(node, { parent, key: key! })
+      return
+    }
   }
-  else if (serverRenders === 0) {
+  if (serverRenders === 0)
     shared.add(node)
-  }
 }
 
 /** Internal, server only: the root store object `node` hangs from, and the keys down to it. */

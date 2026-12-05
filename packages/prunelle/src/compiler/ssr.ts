@@ -2,9 +2,13 @@
 // static attribute literal folding, compile-time static island props, and shared balanced hydration markers.
 
 import type {
+  ArrowFunctionExpression,
+  ExportDefaultDeclaration,
+  Function as OxcFunction,
   JSXElement,
   JSXFragment,
   Node,
+  Program,
 } from 'oxc-parser'
 import type { ModuleAnalysis } from './analyze'
 import type { LocalTypeMap } from './expr-context'
@@ -14,7 +18,7 @@ import { walk } from './ast'
 import { createDevSourceAttr } from './dev-source'
 import { runtimeAlias } from './emit'
 import { alignLines, lineMarker, SourceEditor } from './patch'
-import { containsJsx, isJsxNode } from './shared'
+import { containsJsx, isJsxNode, unwrapParens } from './shared'
 import { precomputeSsrSubtreeFlags } from './ssr-helpers'
 import { compileRootJsx } from './ssr-emit'
 
@@ -78,6 +82,104 @@ function createIdCounter(code: string): () => number {
   }
 }
 
+function isNestedFn(type: string): boolean {
+  return type === 'FunctionDeclaration' || type === 'FunctionExpression' || type === 'ArrowFunctionExpression'
+}
+
+function isReferencedOutside(program: Program, name: string, start: number, end: number): boolean {
+  let found = false
+  walk(program, (child) => {
+    if (found)
+      return false
+    if (child.type === 'Identifier' && child.name === name && (child.start < start || child.end > end)) {
+      found = true
+      return false
+    }
+    return undefined
+  })
+  return found
+}
+
+function isAwaitFreeJsxBody(fn: OxcFunction | ArrowFunctionExpression): boolean {
+  const body = fn.body
+  if (body === null)
+    return false
+  if (body.type !== 'BlockStatement')
+    return isJsxNode(unwrapParens(body)) && !containsAwaitOrSpecial(body, false)
+  return !containsAwaitOrSpecial(body, true)
+}
+
+function containsAwaitOrSpecial(root: Node, requireJsxReturn: boolean): boolean {
+  let unsafe = false
+  let returnCount = 0
+  walk(root, (child) => {
+    if (unsafe)
+      return false
+    if (child !== root && isNestedFn(child.type))
+      return false
+    if (
+      child.type === 'AwaitExpression'
+      || (child.type === 'ForOfStatement' && child.await === true)
+      || (child.type === 'VariableDeclaration' && child.kind === 'await using')
+      || child.type === 'ThisExpression'
+      || (child.type === 'Identifier' && child.name === 'arguments')
+    ) {
+      unsafe = true
+      return false
+    }
+    if (requireJsxReturn && child.type === 'ReturnStatement') {
+      if (child.argument === null || !isJsxNode(unwrapParens(child.argument))) {
+        unsafe = true
+        return false
+      }
+      returnCount++
+    }
+    return undefined
+  })
+  return unsafe || (requireJsxReturn && returnCount === 0)
+}
+
+/** Emits a synchronous `__pruSyncDefault` sibling when `export default async` contains zero `await`s and returns JSX directly, keeping `export default` async intact. */
+function maybeEmitSyncDefault(program: Program, code: string, editor: SourceEditor, nextId: () => number): void {
+  if (code.includes('__pruSyncDefault'))
+    return
+  let exportDecl: ExportDefaultDeclaration | undefined
+  for (const stmt of program.body) {
+    if (stmt.type === 'ExportDefaultDeclaration') {
+      exportDecl = stmt
+      break
+    }
+  }
+  if (exportDecl === undefined)
+    return
+  const decl = exportDecl.declaration
+  if (decl.type === 'FunctionDeclaration' && decl.async === true && !decl.generator && decl.body !== null) {
+    if (decl.id !== null && isReferencedOutside(program, decl.id.name, decl.start, decl.end))
+      return
+    if (!isAwaitFreeJsxBody(decl))
+      return
+    const fnKw = code.indexOf('function', decl.start)
+    if (fnKw === -1 || fnKw >= decl.body.start)
+      return
+    editor.replace(exportDecl.start, fnKw, 'export const __pruSyncDefault = ')
+    if (code[decl.end] !== ';')
+      editor.replace(decl.end, decl.end, ';')
+    if (decl.id !== null) {
+      const defVar = `_pruDef${nextId()}`
+      editor.append(`\nconst ${defVar} = async function ${decl.id.name}(..._a) { return __pruSyncDefault(..._a); }; export default ${defVar};\n`)
+    }
+    else {
+      editor.append('\nexport default async function (..._a) { return __pruSyncDefault(..._a); }\n')
+    }
+  }
+  else if (decl.type === 'ArrowFunctionExpression' && decl.async === true) {
+    if (!isAwaitFreeJsxBody(decl) || code.slice(decl.start, decl.start + 5) !== 'async')
+      return
+    editor.replace(exportDecl.start, decl.start + 5, 'export const __pruSyncDefault =')
+    editor.append('\nexport default async (..._a) => __pruSyncDefault(..._a);\n')
+  }
+}
+
 export function compileSsr(filename: string, code: string, options: CompileSsrOptions = {}): CompileResult {
   const program = options.analysis?.program ?? parseTsx(filename, code)
   const analysis = options.analysis ?? analyzeModule(filename, code, program)
@@ -120,6 +222,8 @@ export function compileSsr(filename: string, code: string, options: CompileSsrOp
     }
     return undefined
   })
+
+  maybeEmitSyncDefault(program, code, editor, env.nextId)
 
   if (used.size > 0) {
     const specifiers = [...used].sort().map(name => `${name} as ${alias(name)}`).join(', ')

@@ -110,22 +110,33 @@ export function withRequestId(res: Response, requestId: string): Response {
 
 // The timings of the requests something listens to, set where the request enters the server and read wherever a phase runs.
 const observedTimings = new WeakMap<Request, PhaseTiming>()
+let activeObserved = 0
 
 /** Starts measuring the phases of `request`, for the access log or an `onRequestEnd` hook. */
 export function observeTiming(request: Request, isDev: boolean): PhaseTiming {
   const timing: PhaseTiming = isDev ? { starts: {} } : { starts: {}, headerless: true }
   observedTimings.set(request, timing)
+  activeObserved++
   return timing
+}
+
+/** Releases per-request timing tracking once an observed request finishes. */
+export function unobserveTiming(request: Request): void {
+  if (observedTimings.delete(request) && activeObserved > 0)
+    activeObserved--
 }
 
 /** Tells the access log and `onRequestEnd` hooks which route template answered `request`, when one listens. */
 export function noteRoute(request: Request, route: string): void {
+  if (activeObserved === 0)
+    return
   const timing = observedTimings.get(request)
   if (timing !== undefined)
     timing.route = route
 }
 
-export const createTiming = (isDev: boolean, request: Request): PhaseTiming | undefined => observedTimings.get(request) ?? (isDev ? {} : undefined)
+export const createTiming = (isDev: boolean, request: Request): PhaseTiming | undefined =>
+  activeObserved === 0 ? (isDev ? {} : undefined) : (observedTimings.get(request) ?? (isDev ? {} : undefined))
 
 export const startTimer = (timing: PhaseTiming | undefined): number => (timing !== undefined ? performance.now() : 0)
 

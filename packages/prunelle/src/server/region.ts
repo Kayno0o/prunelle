@@ -70,7 +70,7 @@ export async function respondRegion(
   pageProps: Record<string, unknown>,
   routePath: string,
   htmlHeaders: HtmlHeaders,
-  resolveHead: (rctx: RenderContext) => Promise<{ head: string }>,
+  resolveHead: (rctx: RenderContext) => { head: string } | Promise<{ head: string }>,
   streamTimeout?: number,
   onError?: (error: unknown) => void,
   transformHtml?: (html: string) => Promise<string>,

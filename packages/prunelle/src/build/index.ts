@@ -225,7 +225,7 @@ function emitBuildWarnings(run: BuildRun, graph: ModuleGraph, routeFiles: readon
     }
   }
   if (!run.isDev) {
-    const projectWarnings = collectProjectComplianceWarnings({ root: run.root, srcDir: join(run.root, 'src'), routesDir: run.routesDir, publicDir: run.publicDir, routeFiles, analyses: graph.analyses, compliance: run.compliance, consentMaxAge: run.consentMaxAge, site: run.site, lang: run.lang, langFromPlugin: pluginSetsLang(run.plugins), titleChecked: pluginChecksTitle(run.plugins) })
+    const projectWarnings = collectProjectComplianceWarnings({ root: run.root, srcDir: join(run.root, 'src'), routesDir: run.routesDir, publicDir: run.publicDir, routeFiles, analyses: graph.analyses, source: file => graph.source(file), compliance: run.compliance, consentMaxAge: run.consentMaxAge, site: run.site, lang: run.lang, langFromPlugin: pluginSetsLang(run.plugins), titleChecked: pluginChecksTitle(run.plugins) })
     for (const warning of projectWarnings)
       console.warn(warning)
   }

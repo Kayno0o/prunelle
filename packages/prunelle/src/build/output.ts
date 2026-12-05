@@ -40,14 +40,16 @@ function isAlive(pid: number): boolean {
   }
 }
 
-/** Removes the folders under `parent` whose name is `prefix` then a process suffix, when that process has died. */
-export function removeDeadProcessDirs(parent: string, prefix: string): void {
+/** Removes the folders under `parent` whose name starts with `prefix` (or any of `prefix`) then a process suffix, when that process has died. */
+export function removeDeadProcessDirs(parent: string, prefix: string | readonly string[]): void {
   if (!existsSync(parent))
     return
+  const prefixes = typeof prefix === 'string' ? [prefix] : prefix
   for (const name of readdirSync(parent)) {
-    if (!name.startsWith(prefix))
+    const matched = prefixes.find(p => name.startsWith(p))
+    if (matched === undefined)
       continue
-    const pid = Number.parseInt(name.slice(prefix.length), 10)
+    const pid = Number.parseInt(name.slice(matched.length), 10)
     if (Number.isInteger(pid) && pid !== process.pid && !isAlive(pid))
       rmSync(join(parent, name), { recursive: true, force: true })
   }
@@ -55,9 +57,8 @@ export function removeDeadProcessDirs(parent: string, prefix: string): void {
 
 /** Removes the stage and backup folders a killed build left beside `finalOutDir`. */
 export function removeStaleStages(finalOutDir: string): void {
-  const parent = dirname(finalOutDir)
-  removeDeadProcessDirs(parent, `.${basename(finalOutDir)}.stage-`)
-  removeDeadProcessDirs(parent, `.${basename(finalOutDir)}.prev-`)
+  const base = basename(finalOutDir)
+  removeDeadProcessDirs(dirname(finalOutDir), [`.${base}.stage-`, `.${base}.prev-`])
 }
 
 /** Marks `stageDir` as prunelle's output and renames it to `finalOutDir`, putting the previous folder back if the rename fails. */

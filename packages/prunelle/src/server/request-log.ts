@@ -2,7 +2,7 @@
 
 import type { LogConfig, RequestPhase, RequestRecord, ServerErrorInfo } from '../plugins/types'
 import type { PhaseTiming, RequestPhaseName } from './health'
-import { observeTiming } from './health'
+import { observeTiming, unobserveTiming } from './health'
 
 export interface RequestHook {
   owner: string
@@ -88,6 +88,7 @@ export function createRequestObserver(log: LogConfig | undefined, pluginHooks: r
       return res
     }
     finally {
+      unobserveTiming(request)
       tell({ request, requestId: requestId ?? undefined, status, start: performance.timeOrigin + start, duration: performance.now() - start, phases: phasesOf(timing), route: timing.route })
     }
   }

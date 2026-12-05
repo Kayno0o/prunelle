@@ -1,11 +1,10 @@
 // Deep reactive proxy store (tree-shakable: 0 B if unused).
 
 import type { HmrHost } from './hmr'
-import { batch, beginBatch, bumpWrites, endBatch, isBatching, isObserving, isSharedWrite, isTracking, recordSharedWrite, shareOutsideRender, sharedPath, SignalNode, untrack, writeRecorder } from './index'
+import { batch, beginBatch, bumpWrites, endBatch, isBatching, isObserving, isSharedWrite, isTracking, pauseTracking, recordSharedWrite, resumeTracking, shareOutsideRender, sharedPath, SignalNode, untrack, writeRecorder } from './index'
 
 declare const PRUNELLE_BROWSER: boolean | undefined
-// The client build defines PRUNELLE_BROWSER, which drops what only the server checks.
-const onServer = (): boolean => typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER
+declare const PRUNELLE_RECORD_WRITES: boolean | undefined
 
 const RAW = Symbol('prunelle.store.raw')
 const OWN_KEYS = Symbol('prunelle.store.keys')
@@ -187,8 +186,8 @@ function setRaw(obj: object, key: PropertyKey, value: unknown, receiver: object,
   const had = Object.hasOwn(obj, key)
   const prev = Reflect.get(obj, key, obj)
   const prevLength = isArr ? (obj as unknown[]).length : 0
-  const recorder = writeRecorder()
-  const isShared = onServer() && isSharedWrite(obj)
+  const recorder = (typeof PRUNELLE_RECORD_WRITES === 'undefined' || PRUNELLE_RECORD_WRITES) ? writeRecorder() : undefined
+  const isShared = (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && isSharedWrite(obj)
   let dropped: [number, unknown][] | undefined
   let restore: ((fixLen: boolean) => void) | undefined
   if (recorder || isShared) {
@@ -256,13 +255,13 @@ function setRaw(obj: object, key: PropertyKey, value: unknown, receiver: object,
 function deleteRaw(obj: object, key: PropertyKey): boolean {
   const had = Object.hasOwn(obj, key)
   const prev = Reflect.get(obj, key, obj)
-  if (had && onServer() && isSharedWrite(obj)) {
+  if (had && (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && isSharedWrite(obj)) {
     const self = wrap(obj) as Record<PropertyKey, unknown>
     recordWrite(obj, key, () => delete self[key], () => self[key] = prev, undefined, true)
   }
   const ok = Reflect.deleteProperty(obj, key)
   if (had && ok) {
-    const recorder = writeRecorder()
+    const recorder = (typeof PRUNELLE_RECORD_WRITES === 'undefined' || PRUNELLE_RECORD_WRITES) ? writeRecorder() : undefined
     if (recorder) {
       const self = wrap(obj) as Record<PropertyKey, unknown>
       recorder(() => self[key] = prev)
@@ -285,14 +284,17 @@ function getProp(obj: object, key: PropertyKey, receiver: object): unknown {
   if (isTracking())
     getDep(obj, key).value
   const value = Reflect.get(obj, key, receiver)
-  if (!isPlain(value))
+  if (typeof value !== 'object' || value === null)
+    return value
+  const cached = proxyCache.get(value)
+  if (cached === undefined && !isPlain(value))
     return value
   const desc = Object.getOwnPropertyDescriptor(obj, key)
   if (desc !== undefined && !desc.configurable && !desc.writable && !desc.get)
     return value
-  if (onServer())
+  if (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER)
     shareOutsideRender(value, obj, key)
-  return wrap(value)
+  return cached !== undefined ? cached : wrap(value)
 }
 
 function hasProp(obj: object, key: PropertyKey): boolean {
@@ -360,7 +362,7 @@ function wrap<T extends object>(target: T): T {
 export function store<T extends object>(initial: T): T {
   if (!isPlain(initial))
     return initial
-  if (onServer())
+  if (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER)
     shareOutsideRender(initial)
   const proxy = wrap(initial)
   if (process.env.NODE_ENV !== 'production')
@@ -368,64 +370,123 @@ export function store<T extends object>(initial: T): T {
   return proxy
 }
 
-const reconcileSeen = new WeakSet<object>()
+const reconcileStack: object[] = []
 
-function reconcileNode(targetRaw: Record<PropertyKey, unknown>, nextRaw: Record<PropertyKey, unknown>): void {
-  if (targetRaw === nextRaw || reconcileSeen.has(nextRaw))
-    return
-  reconcileSeen.add(nextRaw)
-  try {
-    if (Array.isArray(targetRaw)) {
-      if (!Array.isArray(nextRaw))
-        return
-      const nextLen = nextRaw.length
-      const targetLen = targetRaw.length
-      for (let i = 0; i < nextLen; i++) {
-        const nv = unwrap(nextRaw[i])
-        if (i < targetLen) {
-          const tv = targetRaw[i]
-          if (Object.is(tv, nv))
-            continue
-          if (isPlain(tv) && isPlain(nv) && Array.isArray(tv) === Array.isArray(nv) && !Object.isFrozen(tv)) {
-            if (onServer() && isSharedWrite(targetRaw))
-              shareOutsideRender(tv, targetRaw, String(i))
-            reconcileNode(tv, nv)
-            continue
-          }
-        }
-        setRaw(targetRaw, String(i), nv, targetRaw, true)
+function canReconcile(tv: unknown, nv: unknown): tv is Record<PropertyKey, unknown> {
+  if (typeof tv !== 'object' || tv === null || typeof nv !== 'object' || nv === null)
+    return false
+  const tvArr = Array.isArray(tv)
+  if (tvArr !== Array.isArray(nv))
+    return false
+  if (!tvArr) {
+    const tp = Object.getPrototypeOf(tv)
+    if (tp !== Object.prototype && tp !== null)
+      return false
+    const np = Object.getPrototypeOf(nv)
+    if (np !== Object.prototype && np !== null)
+      return false
+  }
+  return !Object.isFrozen(tv)
+}
+
+function reconcileArray(targetRaw: unknown[], nextRaw: unknown[], base: number, checkServer: boolean, hasRecorder: boolean): void {
+  const nextLen = nextRaw.length
+  const targetLen = targetRaw.length
+  const serverShared = checkServer && (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && isSharedWrite(targetRaw)
+  for (let i = 0; i < nextLen; i++) {
+    const raw = nextRaw[i]
+    const nv = typeof raw === 'object' && raw !== null ? unwrap(raw) : raw
+    if (i < targetLen) {
+      const tv = targetRaw[i]
+      if (Object.is(tv, nv))
+        continue
+      if (canReconcile(tv, nv)) {
+        if (serverShared && (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER))
+          shareOutsideRender(tv, targetRaw, String(i))
+        reconcileNode(tv, nv as Record<PropertyKey, unknown>, base, checkServer, hasRecorder)
+        continue
       }
-      if (targetRaw.length !== nextLen)
-        setRaw(targetRaw, 'length', nextLen, targetRaw, true)
-      return
     }
-    if (Array.isArray(nextRaw))
+    setRaw(targetRaw, String(i), nv, targetRaw, true)
+  }
+  if (targetRaw.length !== nextLen)
+    setRaw(targetRaw, 'length', nextLen, targetRaw, true)
+}
+
+function reconcileNode(targetRaw: Record<PropertyKey, unknown>, nextRaw: Record<PropertyKey, unknown>, base: number, checkServer: boolean, hasRecorder: boolean): void {
+  if (targetRaw === nextRaw)
+    return
+  for (let i = base; i < reconcileStack.length; i++) {
+    if (reconcileStack[i] === nextRaw)
       return
-    for (const key in targetRaw) {
-      if (Object.hasOwn(targetRaw, key) && !Object.hasOwn(nextRaw, key))
+  }
+  reconcileStack.push(nextRaw)
+  if (Array.isArray(targetRaw)) {
+    if (Array.isArray(nextRaw))
+      reconcileArray(targetRaw, nextRaw, base, checkServer, hasRecorder)
+    reconcileStack.pop()
+    return
+  }
+  if (Array.isArray(nextRaw)) {
+    reconcileStack.pop()
+    return
+  }
+  const serverShared = checkServer && (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && isSharedWrite(targetRaw)
+  const tKeys = Object.keys(targetRaw)
+  const nKeys = Object.keys(nextRaw)
+  let sameOrder = tKeys.length === nKeys.length
+  if (sameOrder) {
+    for (let i = 0; i < nKeys.length; i++) {
+      if (tKeys[i] !== nKeys[i]) {
+        sameOrder = false
+        break
+      }
+    }
+  }
+  if (!sameOrder) {
+    for (let i = 0; i < tKeys.length; i++) {
+      const key = tKeys[i]!
+      if (!Object.hasOwn(nextRaw, key))
         deleteRaw(targetRaw, key)
     }
-    for (const key in nextRaw) {
-      if (key === '__proto__' || !Object.hasOwn(nextRaw, key))
+  }
+  let depMap: Map<PropertyKey, SignalNode<number>> | undefined
+  let depMapLoaded = false
+  for (let i = 0; i < nKeys.length; i++) {
+    const key = nKeys[i]!
+    if (key === '__proto__')
+      continue
+    const raw = nextRaw[key]
+    const nv = typeof raw === 'object' && raw !== null ? unwrap(raw) : raw
+    const had = sameOrder || Object.hasOwn(targetRaw, key)
+    if (had) {
+      const tv = targetRaw[key]
+      if (Object.is(tv, nv))
         continue
-      const nv = unwrap(nextRaw[key])
-      if (Object.hasOwn(targetRaw, key)) {
-        const tv = targetRaw[key]
-        if (Object.is(tv, nv))
-          continue
-        if (isPlain(tv) && isPlain(nv) && Array.isArray(tv) === Array.isArray(nv) && !Object.isFrozen(tv)) {
-          if (onServer() && isSharedWrite(targetRaw))
-            shareOutsideRender(tv, targetRaw, key)
-          reconcileNode(tv, nv)
-          continue
-        }
+      if (canReconcile(tv, nv)) {
+        if (serverShared && (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER))
+          shareOutsideRender(tv, targetRaw, key)
+        reconcileNode(tv, nv as Record<PropertyKey, unknown>, base, checkServer, hasRecorder)
+        continue
       }
-      setRaw(targetRaw, key, nv, targetRaw, false)
+      if (!serverShared && !hasRecorder) {
+        if (Reflect.set(targetRaw, key, nv, targetRaw)) {
+          if (!depMapLoaded) {
+            depMap = depsCache.get(targetRaw)
+            depMapLoaded = true
+          }
+          const dep = depMap?.get(key)
+          if (dep !== undefined)
+            dep.value = dep._v + 1
+          if (verCount > 0)
+            bumpVer(targetRaw)
+        }
+        continue
+      }
     }
+    setRaw(targetRaw, key, nv, targetRaw, false)
   }
-  finally {
-    reconcileSeen.delete(nextRaw)
-  }
+  reconcileStack.pop()
 }
 
 export function reconcile<T extends object>(target: T, next: T): T {
@@ -433,7 +494,21 @@ export function reconcile<T extends object>(target: T, next: T): T {
   const nextRaw = unwrap(next)
   if (!isPlain(targetRaw) || !isPlain(nextRaw))
     return target
-  batch(() => untrack(() => reconcileNode(targetRaw as Record<PropertyKey, unknown>, nextRaw as Record<PropertyKey, unknown>)))
+  const base = reconcileStack.length
+  const checkServer = (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && isSharedWrite(targetRaw)
+  const hasRecorder = (typeof PRUNELLE_RECORD_WRITES === 'undefined' || PRUNELLE_RECORD_WRITES) && writeRecorder() !== undefined
+  const prevSub = pauseTracking()
+  beginBatch()
+  let threw = true
+  try {
+    reconcileNode(targetRaw as Record<PropertyKey, unknown>, nextRaw as Record<PropertyKey, unknown>, base, checkServer, hasRecorder)
+    threw = false
+  }
+  finally {
+    reconcileStack.length = base
+    resumeTracking(prevSub)
+    endBatch(threw)
+  }
   return target
 }
 

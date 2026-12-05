@@ -114,6 +114,21 @@ export function rgaaPageFindings(input: RgaaPageInput): RgaaPageFinding[] {
     }
     return found
   }
+  const titledCache = new Map<string, boolean>()
+  const titledOf = (file: string): boolean => {
+    let found = titledCache.get(file)
+    if (found === undefined) {
+      const analysis = analyses.get(file)
+      if (analysis === undefined)
+        found = true
+      else if (!analysis.hasJsx || !analysis.jsxTags.has('Head'))
+        found = false
+      else
+        found = rendersTitle(analysis.program)
+      titledCache.set(file, found)
+    }
+    return found
+  }
   for (const file of routeFiles) {
     const layouts = ancestorFiles(routesDir, file, ['_layout.tsx'])
     if (basename(file) === '_layout.tsx') {
@@ -127,10 +142,7 @@ export function rgaaPageFindings(input: RgaaPageInput): RgaaPageFinding[] {
     const analysis = analyses.get(file)
     if (titleChecked || basename(file).startsWith('_') || analysis === undefined || !analysis.exportedNames.includes('default'))
       continue
-    const titled = [file, ...layouts].some((f) => {
-      const program = analyses.get(f)?.program
-      return program === undefined || rendersTitle(program)
-    })
+    const titled = layouts.some(titledOf) || titledOf(file)
     if (!titled) {
       const rel = relPosix(root, file)
       findings.push({ rule: 'rgaa/page-title', file: rel, line: 1, message: `Route "${fileToRoutePath(routesDir, file)}" has no <title>, so a tab, a bookmark and a screen reader all name it by its URL: add <Head><title>...</title></Head> to ${rel}, or a default one to its _layout.tsx.` })

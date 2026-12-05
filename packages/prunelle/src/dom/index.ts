@@ -1,7 +1,7 @@
 // Prunelle minimal DOM & hydration core. Every island imports it, so what only some islands need lives apart: attribute bindings in prunelle/internal/dom-attrs, claiming SSR lists and inserts in dom-claim, lists in dom-loop, inserts and spreads in dom-extras.
 
 import type { HmrHost } from '../reactivity/hmr'
-import { batch, createOwner, disposeOwner, getOwner, onCleanup, runWithOwner } from '../reactivity/index'
+import { beginBatch, createOwner, disposeOwner, endBatch, getOwner, onCleanup, runWithOwner } from '../reactivity/index'
 import { assertRenderable } from '../unrenderable'
 import { trustedHtml } from './trusted'
 
@@ -116,7 +116,7 @@ function warnMismatch(node: Node, expectedTag: string, steppedOver: boolean): vo
 
 export function template(html: string, isSvg?: boolean): () => Node {
   let cached: Node | undefined
-  const expectedTag = /^<([A-Za-z][^\s/>]*)/.exec(html)?.[1]?.toLowerCase()
+  let expectedTag: string | null | undefined
 
   const clone = (): Node => {
     if (cached === undefined) {
@@ -129,10 +129,12 @@ export function template(html: string, isSvg?: boolean): () => Node {
 
   return (): Node => {
     if (hydrating && hydrateNode !== null) {
+      if (expectedTag === undefined)
+        expectedTag = /^<([A-Za-z][^\s/>]*)/.exec(html)?.[1]?.toLowerCase() ?? null
       const stale = hydrateNode
       // Stop at a closing range marker so a mismatch inside a branch never steals or replaces nodes outside it.
       if (isRangeEnd(stale)) {
-        if (process.env.NODE_ENV !== 'production' && expectedTag !== undefined)
+        if (process.env.NODE_ENV !== 'production' && expectedTag !== null)
           warnMismatch(stale, expectedTag, false)
         hydrating = false
         hydrateNode = null
@@ -140,7 +142,7 @@ export function template(html: string, isSvg?: boolean): () => Node {
       }
       // A node injected before the markup (an extension, a password manager) is stepped over; no matching node at all means the server rendered something else.
       let node: Node | null = stale
-      while (node !== null && !isRangeEnd(node) && expectedTag !== undefined && node.nodeName.toLowerCase() !== expectedTag)
+      while (node !== null && !isRangeEnd(node) && expectedTag !== null && node.nodeName.toLowerCase() !== expectedTag)
         node = node.nextSibling
       if (node !== null && isRangeEnd(node))
         node = null
@@ -167,23 +169,17 @@ export function template(html: string, isSvg?: boolean): () => Node {
   }
 }
 
-export function firstText(el: Node): Text {
-  const first = el.firstChild
-  if (first !== null && first.nodeType === 3)
-    return first as Text
+function ensureText(parent: Node, node: Node | null): Text {
+  if (node !== null && node.nodeType === 3)
+    return node as Text
   const text = document.createTextNode('')
-  el.insertBefore(text, first)
+  parent.insertBefore(text, node)
   return text
 }
 
-export function textAfter(marker: Node): Text {
-  const next = marker.nextSibling
-  if (next !== null && next.nodeType === 3)
-    return next as Text
-  const text = document.createTextNode('')
-  marker.parentNode!.insertBefore(text, next)
-  return text
-}
+export const firstText = (el: Node): Text => ensureText(el, el.firstChild)
+
+export const textAfter = (marker: Node): Text => ensureText(marker.parentNode!, marker.nextSibling)
 
 export function setText(node: Text, value: unknown): void {
   if (process.env.NODE_ENV !== 'production')
@@ -211,10 +207,10 @@ function dispatchEvent(event: Event): void {
   let errors: unknown[] | undefined
 
   try {
-    const path = event.composedPath?.()
-    const usePath = path !== undefined && path.length > 0
+    const target = event.target as (Node & { shadowRoot?: ShadowRoot | null }) | null
+    const path = target?.shadowRoot != null ? event.composedPath?.() : undefined
     let i = 0
-    let node = (usePath ? path[0] : event.target) as (EventTarget & Record<string, ((e: Event) => void) | undefined>) | null | undefined
+    let node = (path !== undefined && path.length > 0 ? path[0] : target) as (EventTarget & Record<string, ((e: Event) => void) | undefined>) | null | undefined
     while (node != null) {
       const handler = node[key]
       if (typeof handler === 'function') {
@@ -224,7 +220,15 @@ function dispatchEvent(event: Event): void {
         }
         current = node
         try {
-          batch(() => handler(event))
+          let threw = true
+          beginBatch()
+          try {
+            handler(event)
+            threw = false
+          }
+          finally {
+            endBatch(threw)
+          }
         }
         catch (err) {
           ;(errors ??= []).push(err)
@@ -232,7 +236,13 @@ function dispatchEvent(event: Event): void {
         if (event.cancelBubble)
           break
       }
-      node = (usePath ? path[++i] : (node as unknown as Node).parentNode) as (EventTarget & Record<string, ((e: Event) => void) | undefined>) | null | undefined
+      if (path !== undefined && path.length > 0) {
+        node = path[++i] as (EventTarget & Record<string, ((e: Event) => void) | undefined>) | null | undefined
+      }
+      else {
+        const cur = node as unknown as Node
+        node = (cur.parentNode ?? (cur.nodeType === 11 ? (cur as ShadowRoot).host : null)) as (EventTarget & Record<string, ((e: Event) => void) | undefined>) | null | undefined
+      }
     }
   }
   finally {
@@ -272,7 +282,15 @@ export function on(el: Node, event: string, handler: ((e: Event) => void) | fals
   if (typeof handler !== 'function')
     return
   const fn = (e: Event) => {
-    batch(() => handler(e))
+    beginBatch()
+    let threw = true
+    try {
+      handler(e)
+      threw = false
+    }
+    finally {
+      endBatch(threw)
+    }
   }
   el.addEventListener(event, fn)
   if (getOwner() !== undefined)

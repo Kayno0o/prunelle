@@ -4,14 +4,39 @@
 import type { DepNode, Link, Owned, Owner, ReadonlySignal, Signal, SubNode } from './graph'
 import { adopt, bumpWrites, disposeOwner, linkSub, propagate, releaseOwned, shouldRun, throwErrors, unadopt, unlinkRemaining, unobserve, writeCount } from './graph'
 import type { HmrHost } from './hmr'
-import { inServerRender, isSharedWrite, recordSharedWrite, shareOutsideRender } from './server-seed'
+import type { RequestSeeds } from './server-seed'
+import { inServerRender, isSharedWrite, recordSharedWrite, renderOnServer as runServerRender, shareOutsideRender } from './server-seed'
 
-export type { IdScope, Owned, Owner, ReadonlySignal, Signal } from './graph'
-export { adopt, bumpWrites, disposeOwner, writeCount } from './graph'
+export type { IdScope, Owned, Owner, ReadonlySignal, Signal, SubNode } from './graph'
+export { adopt, bumpWrites, disposeOwner, throwErrors, writeCount } from './graph'
 export type { RequestSeeds } from './server-seed'
-export { isSharedWrite, nameSeed, recordSharedWrite, renderOnServer, shareOutsideRender, sharedPath } from './server-seed'
+export { isSharedWrite, nameSeed, recordSharedWrite, shareOutsideRender, sharedPath } from './server-seed'
 
 declare const PRUNELLE_BROWSER: boolean | undefined
+declare const PRUNELLE_COMPUTED: boolean | undefined
+declare const PRUNELLE_RECORD_WRITES: boolean | undefined
+declare const PRUNELLE_CATCH: boolean | undefined
+if (typeof PRUNELLE_BROWSER === 'undefined')
+  (globalThis as Record<string, unknown>).PRUNELLE_BROWSER = false
+if (typeof PRUNELLE_COMPUTED === 'undefined')
+  (globalThis as Record<string, unknown>).PRUNELLE_COMPUTED = true
+if (typeof PRUNELLE_RECORD_WRITES === 'undefined')
+  (globalThis as Record<string, unknown>).PRUNELLE_RECORD_WRITES = true
+if (typeof PRUNELLE_CATCH === 'undefined')
+  (globalThis as Record<string, unknown>).PRUNELLE_CATCH = true
+
+// Local counter mirroring server-seed's render depth: short-circuits SignalNode.set and effects in 0.2 ns outside SSR while still folding to 0 B when PRUNELLE_BROWSER is true.
+let ssrActive = 0
+
+export function renderOnServer<T>(fn: () => T, seeds?: RequestSeeds, holder?: { seeds: RequestSeeds | undefined }): T {
+  ssrActive++
+  try {
+    return runServerRender(fn, seeds, holder)
+  }
+  finally {
+    ssrActive--
+  }
+}
 
 const enum F {
   CLEAN = 0,
@@ -51,13 +76,12 @@ function runEffect(node: SubNode, errors: unknown[] | undefined): unknown[] | un
   const f = node.f
   if (!(f & F.DISPOSED)) {
     try {
-      if ((f & F.DIRTY) || checkDeps?.(node))
+      if ((f & F.DIRTY) || ((typeof PRUNELLE_COMPUTED === 'undefined' || PRUNELLE_COMPUTED) && checkDeps !== undefined && checkDeps(node)))
         node.r()
     }
     catch (err) {
-      if (!catchEffectError?.(node, err)) {
+      if (!((typeof PRUNELLE_CATCH === 'undefined' || PRUNELLE_CATCH) && catchEffectError !== undefined && catchEffectError(node, err)))
         (errors ??= []).push(err)
-      }
     }
   }
   return errors
@@ -88,6 +112,12 @@ function flush(): void {
         (errors ??= []).push(new Error('prunelle: reactive cycle'))
         break
       }
+      if (q.length === 1) {
+        const node = q.pop()!
+        node.f &= ~F.QUEUED
+        errors = runEffect(node, errors)
+        continue
+      }
       const round = q
       q = qNext
       qNext = round
@@ -96,7 +126,7 @@ function flush(): void {
       for (let i = 0; i < len; i++) {
         const node = round[i]!
         node.f = (node.f & ~F.QUEUED) | F.PENDING
-        if ((node as Owner).fs !== undefined)
+        if ((node as Owner).fs !== undefined || (node as Owner).cl !== undefined)
           hasParent = true
       }
       for (let i = 0; i < len; i++) {
@@ -123,7 +153,7 @@ function flush(): void {
     for (let i = 0; i < qNext.length; i++)
       qNext[i]!.f &= ~F.PENDING
     qNext.length = 0
-    if (errors !== undefined)
+    if ((typeof PRUNELLE_COMPUTED === 'undefined' || PRUNELLE_COMPUTED) && errors !== undefined)
       propWave++
   }
   if (errors !== undefined)
@@ -164,16 +194,24 @@ export class SignalNode<T> implements DepNode, Signal<T> {
   set value(next: T) {
     if (this._eq ? this._eq(this._v, next) : Object.is(this._v, next))
       return
-    if ((typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && isSharedWrite(this)) {
+    if ((typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && ssrActive > 0 && isSharedWrite(this)) {
       const prev = this._v
       recordSharedWrite(this, [], () => this.value = next, () => this.value = prev, next)
     }
-    rec?.(this, this._v, next)
+    if ((typeof PRUNELLE_RECORD_WRITES === 'undefined' || PRUNELLE_RECORD_WRITES) && rec !== undefined)
+      rec(this, this._v, next)
     this._v = next
     this.v++
     bumpWrites()
-    if (this.s) {
-      propagate(this, F.DIRTY, q, propWave)
+    const head = this.s
+    if (head !== undefined) {
+      if (head === this.st && (head.s.f & (F.EFFECT | F.DISPOSED | F.QUEUED)) === F.EFFECT) {
+        head.s.f |= F.DIRTY | F.QUEUED
+        q.push(head.s)
+      }
+      else {
+        propagate(this, F.DIRTY, q, (typeof PRUNELLE_COMPUTED === 'undefined' || PRUNELLE_COMPUTED) ? propWave : 0)
+      }
       flush()
     }
   }
@@ -411,8 +449,19 @@ export const isBatching = (): boolean => batchDepth > 0
 export const beginBatch = (): void => { batchDepth++ }
 /** Internal: exits a batch started by beginBatch(). */
 export const endBatch = (threw: boolean): void => flushAfterBatch(threw)
+/** Internal: suspends tracking without allocating a closure; restore with resumeTracking(). */
+export const pauseTracking = (): SubNode | undefined => {
+  const prev = currentSub
+  currentSub = undefined
+  return prev
+}
+/** Internal: restores the subscriber returned by pauseTracking(). */
+export const resumeTracking = (prev: SubNode | undefined): void => {
+  currentSub = prev
+}
 /** Internal: the undo sink of the running recordWrites(), for the store's own writes. */
-export const writeRecorder = (): ((undo: () => void) => void) | undefined => rec
+export const writeRecorder = (): ((undo: () => void) => void) | undefined =>
+  rec !== undefined && (typeof PRUNELLE_RECORD_WRITES === 'undefined' || PRUNELLE_RECORD_WRITES) ? rec : undefined
 
 /** Internal: runs `fn` in a batch and pushes onto `undos` what restores each signal and store write it made, in order. */
 export function recordWrites<T>(fn: () => T, undos: (() => void)[]): T {
@@ -460,6 +509,10 @@ function flushAfterBatch(threw: boolean): void {
 }
 
 function runEffectNode(node: EffectNode): void {
+  if (batchDepth > 0) {
+    node.r()
+    return
+  }
   batchDepth++
   let threw = true
   try {
@@ -473,7 +526,7 @@ function runEffectNode(node: EffectNode): void {
 
 // Internal void effect for compiled DOM bindings and helpers: skips allocating a dispose closure.
 export function domEffect(fn: () => void): void {
-  if ((typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && inServerRender())
+  if ((typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && ssrActive > 0 && inServerRender())
     return
   const parent = currentOwner
   if (parent && (parent.f & F.DISPOSED))
@@ -493,7 +546,7 @@ export function domEffect(fn: () => void): void {
 
 // An effect skips the server render, as onMount does: a timer or request it starts would outlive the response. The client build defines PRUNELLE_BROWSER, which drops the check.
 export function effect(fn: () => void | (() => void)): () => void {
-  if ((typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && inServerRender())
+  if ((typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && ssrActive > 0 && inServerRender())
     return noop
   if (process.env.NODE_ENV !== 'production' && !currentOwner && currentSub && (currentSub.f & F.COMPUTED))
     console.warn('prunelle: effect() created while a computed runs has no owner and is never disposed. Create it in a component or an effect.')
@@ -542,7 +595,7 @@ export function onCleanup(fn: () => void): void {
 
 // A render creates its nodes and inserts them in the same task, so a microtask later they are in the document.
 export function onMount(fn: () => void | (() => void)): void {
-  if (((typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && inServerRender()) || typeof document === 'undefined')
+  if ((ssrActive > 0 && (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && inServerRender()) || typeof document === 'undefined')
     return
   const owner = getOwner()
   queueMicrotask(() => {

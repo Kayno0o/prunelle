@@ -501,7 +501,7 @@ describe('Track C.3: safe same-dependency DOM effect coalescing', () => {
       }
     `
     const rangeCode = compileDom('Range.tsx', rangeSrc).code
-    const minIdx = rangeCode.indexOf('__setAttr(')
+    const minIdx = rangeCode.indexOf('__setSafeAttr(')
     const valIdx = rangeCode.indexOf('__setProp(')
     const maxIdx = rangeCode.indexOf('"max"')
     expect(minIdx).toBeGreaterThan(-1)

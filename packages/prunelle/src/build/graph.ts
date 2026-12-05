@@ -151,6 +151,7 @@ export class ModuleGraph {
   private readonly resolved = new Map<string, string | undefined>()
   private readonly deps = new Map<string, string[]>()
   private readonly localTypesCache = new Map<string, Map<string, LocalTypeDef[]>>()
+  private readonly localValueTypesCache = new Map<string, Map<string, LocalTypeDef>>()
   private readonly externalTypesCache = new Map<string, ResolvedExternalTypes>()
 
   /** `root` is the app's folder, for the root-relative paths in errors. */
@@ -266,7 +267,41 @@ export class ModuleGraph {
     return map
   }
 
-  private resolveTypeExport(file: string, name: string, seen: Set<string>): { file: string, defs: LocalTypeDef[], peerTypes: Map<string, LocalTypeDef[]> } | undefined {
+  private localValueTypes(file: string): Map<string, LocalTypeDef> {
+    let out = this.localValueTypesCache.get(file)
+    if (out !== undefined)
+      return out
+    const analysis = this.load(file)
+    out = new Map<string, LocalTypeDef>()
+    for (const stmt of analysis.program.body) {
+      const decl = stmt.type === 'ExportNamedDeclaration' ? stmt.declaration : stmt
+      if (decl?.type === 'FunctionDeclaration' && decl.id != null && !decl.async && decl.returnType != null) {
+        out.set(decl.id.name, { type: 'ExternalFnReturn', returnType: decl.returnType.typeAnnotation })
+      }
+      else if (decl?.type === 'VariableDeclaration' && decl.kind === 'const') {
+        for (const d of decl.declarations) {
+          if (d.id.type !== 'Identifier')
+            continue
+          const ann = d.id.typeAnnotation?.typeAnnotation
+          if (ann != null) {
+            out.set(d.id.name, { type: 'ExternalVarType', typeAnnotation: ann })
+          }
+          else if (d.init != null && (d.init.type === 'ArrowFunctionExpression' || d.init.type === 'FunctionExpression') && !d.init.async && d.init.returnType != null) {
+            out.set(d.id.name, { type: 'ExternalFnReturn', returnType: d.init.returnType.typeAnnotation })
+          }
+          else if (d.init != null && d.init.type === 'CallExpression' && d.init.callee.type === 'Identifier') {
+            const calleeRet = out.get(d.init.callee.name)
+            if (calleeRet?.type === 'ExternalFnReturn')
+              out.set(d.id.name, { type: 'ExternalVarType', typeAnnotation: calleeRet.returnType })
+          }
+        }
+      }
+    }
+    this.localValueTypesCache.set(file, out)
+    return out
+  }
+
+  private resolveTypeExport(file: string, name: string, seen: Set<string>): { file: string, defs: LocalTypeDef[], peerTypes: Map<string, LocalTypeDef[]>, isValue?: boolean } | undefined {
     const visitKey = `${file}\0${name}`
     if (seen.has(visitKey))
       return undefined
@@ -275,6 +310,9 @@ export class ModuleGraph {
     const direct = own.get(name)
     if (direct !== undefined)
       return { file, defs: direct, peerTypes: own }
+    const valDef = this.localValueTypes(file).get(name)
+    if (valDef !== undefined)
+      return { file, defs: [valDef], peerTypes: own, isValue: true }
     const analysis = this.analyses.get(file)
     if (analysis === undefined)
       return undefined
@@ -332,7 +370,7 @@ export class ModuleGraph {
         const resolved = this.resolveTypeExport(target, imported, new Set())
         if (resolved === undefined)
           continue
-        types.set(spec.local.name, resolved.defs)
+        types.set(resolved.isValue ? `val:${spec.local.name}` : spec.local.name, resolved.defs)
         peerPools.push(resolved.peerTypes)
         depFiles.add(resolved.file)
       }

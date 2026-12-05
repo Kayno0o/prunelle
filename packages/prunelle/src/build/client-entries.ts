@@ -2,11 +2,230 @@
 
 import type { BundleEnv } from './bundle'
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { walk } from '../compiler/ast'
-import { filterMeaningfulChildren, jsxTagName } from '../compiler/shared'
+import { filterMeaningfulChildren, isComponentTag, jsxTagName, unwrapTsExpr } from '../compiler/shared'
+import { matchJsxMapCall } from '../compiler/slots'
+import { isTsFile } from './files'
 
 const LEADING_DOT_SLASH_RE = /^\.\//
+const COMPUTED_RE = /\b(?:computed|resource|store|createStore)\s*(?:<|\()/
+const CATCH_RE = /<Catch\b|\b(?:catchBoundary|onEffectError)\b/
+const RECORD_WRITES_RE = /\b(?:useAction|recordWrites)\s*(?:<|\()/
+
+export interface ClientRuntimeFeatures {
+  hasComputed: boolean
+  hasCatch: boolean
+  hasRecordWrites: boolean
+  hasReviveProps: boolean
+  hasLoopMulti: boolean
+}
+
+function isPlainStaticPropExpr(expr: Parameters<typeof unwrapTsExpr>[0]): boolean {
+  const cur = unwrapTsExpr(expr)
+  if (cur.type === 'Literal')
+    return !(cur.value instanceof RegExp) && typeof cur.value !== 'bigint'
+  if (cur.type === 'Identifier')
+    return cur.name === 'undefined' || cur.name === 'NaN' || cur.name === 'Infinity'
+  if (cur.type === 'UnaryExpression')
+    return (cur.operator === '-' || cur.operator === '+' || cur.operator === '!') && isPlainStaticPropExpr(cur.argument)
+  if (cur.type === 'TemplateLiteral')
+    return cur.expressions.every(e => isPlainStaticPropExpr(e))
+  return false
+}
+
+function isSingleElementJsxExpr(node: Parameters<typeof unwrapTsExpr>[0]): boolean {
+  const cur = unwrapTsExpr(node)
+  if (cur.type === 'JSXElement')
+    return !isComponentTag(jsxTagName(cur.openingElement.name))
+  if (cur.type === 'ConditionalExpression')
+    return isSingleElementJsxExpr(cur.consequent) && isSingleElementJsxExpr(cur.alternate)
+  return false
+}
+
+function isSingleElementMapBody(body: Parameters<typeof unwrapTsExpr>[0], isJsxBody: boolean): boolean {
+  if (isJsxBody)
+    return isSingleElementJsxExpr(body)
+  if (body.type !== 'BlockStatement')
+    return false
+  let foundReturn = false
+  let multi = false
+  walk(body, (n) => {
+    if (multi)
+      return false
+    if (n !== body && (n.type === 'FunctionDeclaration' || n.type === 'FunctionExpression' || n.type === 'ArrowFunctionExpression'))
+      return false
+    if (n.type === 'ReturnStatement') {
+      foundReturn = true
+      if (n.argument == null || !isSingleElementJsxExpr(n.argument)) {
+        multi = true
+        return false
+      }
+    }
+    return undefined
+  })
+  return foundReturn && !multi
+}
+
+function resolveClientImport(env: BundleEnv, from: string, source: string): string | undefined {
+  const local = env.graph.resolve(from, source)
+  if (local !== undefined)
+    return local
+  if (source.startsWith('.'))
+    return undefined
+  try {
+    const resolved = Bun.resolveSync(source, dirname(from))
+    return isTsFile(resolved) ? resolved : undefined
+  }
+  catch {
+    return undefined
+  }
+}
+
+function collectClientFiles(env: BundleEnv, pluginClientEntries: readonly string[]): { files: Set<string>, hasExternalDep: boolean } {
+  const files = new Set<string>()
+  const queue: string[] = []
+  let hasExternalDep = false
+  const enqueue = (file: string): void => {
+    if (files.has(file) || env.actionsByFile.has(file))
+      return
+    files.add(file)
+    if (!env.graph.analyses.has(file)) {
+      if (!isTsFile(file) || !existsSync(file)) {
+        hasExternalDep = true
+        return
+      }
+      try {
+        env.graph.load(file)
+      }
+      catch {
+        hasExternalDep = true
+        return
+      }
+    }
+    queue.push(file)
+  }
+  for (const entry of pluginClientEntries)
+    enqueue(entry)
+  for (const target of env.islands.targets.values())
+    enqueue(target.file)
+  for (const file of env.islands.reach)
+    enqueue(file)
+  while (queue.length > 0) {
+    const file = queue.pop()!
+    const analysis = env.graph.analyses.get(file)
+    if (analysis === undefined) {
+      hasExternalDep = true
+      continue
+    }
+    for (const imp of analysis.imports) {
+      if (imp.source === 'prunelle' || imp.source.startsWith('prunelle/') || imp.source.endsWith('.css'))
+        continue
+      const target = resolveClientImport(env, file, imp.source)
+      if (target === undefined) {
+        if (!imp.source.startsWith('.'))
+          hasExternalDep = true
+        continue
+      }
+      if (env.actionsByFile.has(target))
+        continue
+      // Follow named imports through package barrels (e.g. `@prunellejs/ui`) so unused peer exports don't trigger features.
+      if (imp.specifiers.length > 0 && imp.specifiers.every(s => s.imported !== '*' && s.imported !== 'default')) {
+        let barrelOk = true
+        try {
+          const targetAnalysis = env.graph.load(target)
+          if (targetAnalysis.reexports.length > 0 && targetAnalysis.imports.length === 0) {
+            for (const spec of imp.specifiers)
+              enqueue(env.graph.exportTarget(target, spec.imported).file)
+            continue
+          }
+        }
+        catch {
+          barrelOk = false
+        }
+        if (!barrelOk) {
+          hasExternalDep = true
+          continue
+        }
+      }
+      enqueue(target)
+    }
+  }
+  return { files, hasExternalDep }
+}
+
+/** Static client-bundle feature flags so `Bun.build({ define })` dead-code-eliminates unused reactivity/loader paths. */
+export function clientRuntimeFeatures(env: BundleEnv, pluginClientEntries: readonly string[], hasScriptProps: boolean): ClientRuntimeFeatures {
+  const { files, hasExternalDep } = collectClientFiles(env, pluginClientEntries)
+  let hasComputed = hasExternalDep || env.isDev
+  let hasCatch = hasExternalDep || env.isDev
+  let hasRecordWrites = hasExternalDep || env.isDev
+  let hasLoopMulti = hasExternalDep || env.isDev
+  for (const file of files) {
+    if (hasComputed && hasCatch && hasRecordWrites && hasLoopMulti)
+      break
+    const analysis = env.graph.analyses.get(file)
+    const src = analysis !== undefined ? env.graph.source(file) : (existsSync(file) ? readFileSync(file, 'utf8') : '')
+    if (!hasComputed && COMPUTED_RE.test(src))
+      hasComputed = true
+    if (!hasCatch && CATCH_RE.test(src))
+      hasCatch = true
+    if (!hasRecordWrites && RECORD_WRITES_RE.test(src))
+      hasRecordWrites = true
+    if (!hasLoopMulti && src.includes('.map(')) {
+      if (analysis === undefined) {
+        hasLoopMulti = true
+      }
+      else {
+        walk(analysis.program, (node) => {
+          if (hasLoopMulti)
+            return false
+          const match = matchJsxMapCall(node, analysis.jsxNodes)
+          if (match === undefined)
+            return undefined
+          if (!isSingleElementMapBody(match.body, match.isJsxBody)) {
+            hasLoopMulti = true
+            return false
+          }
+          return undefined
+        })
+      }
+    }
+  }
+  let hasReviveProps = hasScriptProps || env.isDev
+  if (!hasReviveProps && env.islands.targets.size > 0) {
+    for (const [file, bindings] of env.islands.pageBindings) {
+      const analysis = env.graph.analyses.get(file)
+      if (analysis === undefined)
+        continue
+      walk(analysis.program, (node) => {
+        if (hasReviveProps)
+          return false
+        if (node.type !== 'JSXElement')
+          return undefined
+        if (!bindings.has(jsxTagName(node.openingElement.name)))
+          return undefined
+        for (const attr of node.openingElement.attributes) {
+          if (attr.type === 'JSXSpreadAttribute') {
+            hasReviveProps = true
+            return false
+          }
+          const name = jsxTagName(attr.name)
+          if (name === 'key' || name === '$hydrate' || name === 'children')
+            continue
+          if (attr.value?.type === 'JSXExpressionContainer' && attr.value.expression.type !== 'JSXEmptyExpression' && !isPlainStaticPropExpr(attr.value.expression)) {
+            hasReviveProps = true
+            return false
+          }
+        }
+        return undefined
+      })
+      if (hasReviveProps)
+        break
+    }
+  }
+  return { hasComputed, hasCatch, hasRecordWrites, hasReviveProps, hasLoopMulti }
+}
 
 /** The lazy strategies some island of the app hydrates with, so the loader keeps only theirs. A mode computed at runtime (`*`) may be any of them. */
 export function hydrateStrategies(analyses: Iterable<{ defaultHydrate?: string | undefined, hydrateModes: Set<string> }>): { strategies: Record<'visible' | 'idle' | 'interaction' | 'media', boolean>, hasClientOnlyHydrate: boolean } {
@@ -71,7 +290,13 @@ export async function runParallelIslandBuild<T extends { islandChunks: Map<strin
   let idx = 0
   for (const key of islandKeys)
     placeholders.set(key, `__PRU_IC_${nonce}_${idx++}__`)
-  const [client, serverOutputs] = await Promise.all([clientPass(), serverPass(placeholders)])
+  const [clientRes, serverRes] = await Promise.allSettled([clientPass(), serverPass(placeholders)])
+  if (clientRes.status === 'rejected')
+    throw clientRes.reason
+  if (serverRes.status === 'rejected')
+    throw serverRes.reason
+  const client = clientRes.value
+  const serverOutputs = serverRes.value
   const prefix = `__PRU_IC_${nonce}_`
   for (const outPath of serverOutputs) {
     let text = readFileSync(outPath, 'utf8')

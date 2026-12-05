@@ -13,6 +13,7 @@ import { COOKIE_INVENTORY } from '../server/cookie-inventory'
 import { currentRequest } from '../server/request-scope'
 import { renderConsentBanner, renderConsentPreferences } from './consent-banner'
 import { renderCookieTable } from './cookie-table'
+import { callerComponentName, collectHead } from './head'
 import { raw, ssrChild } from './index'
 import { Region } from './region'
 
@@ -100,26 +101,54 @@ interface RenderScope {
 
 const STORAGE_KEY = Symbol.for('pru.render.storage')
 const SCOPE_STORAGE_KEY = Symbol.for('pru.render.scope.storage')
+const RENDER_FAST_KEY = Symbol.for('pru.render.fastState')
+interface RenderFastState {
+  syncCtx: RenderContext | undefined
+  alsDepth: number
+  scopeDepth: number
+  pendingSuspense: number
+}
 const renderStorage: AsyncLocalStorage<RenderContext> = ((globalThis as Record<symbol, AsyncLocalStorage<RenderContext> | undefined>)[STORAGE_KEY] ??= new AsyncLocalStorage<RenderContext>())
 const scopeStorage: AsyncLocalStorage<RenderScope> = ((globalThis as Record<symbol, AsyncLocalStorage<RenderScope> | undefined>)[SCOPE_STORAGE_KEY] ??= new AsyncLocalStorage<RenderScope>())
+const renderFast: RenderFastState = ((globalThis as Record<symbol, RenderFastState | undefined>)[RENDER_FAST_KEY] ??= { syncCtx: undefined, alsDepth: 0, scopeDepth: 0, pendingSuspense: 0 })
 let fallbackFormAction: { url: string, action: unknown } | undefined
 let fallbackFormFields: ReadonlyMap<string, FieldConstraint> | undefined
 
 ;(globalThis as { __pruAct?: (url: string, action: unknown) => void }).__pruAct = (url, action) => {
   if (url === '')
     return
-  const ctx = renderStorage.getStore()
+  const ctx = currentRenderContext()
   if (ctx !== undefined)
     (ctx.formActions ??= new Map()).set(url, action)
   else
     fallbackFormAction = { url, action }
 }
 
-function activeScope(ctx: RenderContext): RenderScope {
+function currentScope(ctx: RenderContext): RenderScope | undefined {
+  if (renderFast.scopeDepth === 0 && renderFast.pendingSuspense === 0)
+    return undefined
   const scope = scopeStorage.getStore()
-  if (scope !== undefined && scope.owner === ctx)
-    return scope
-  return {
+  return scope !== undefined && scope.owner === ctx ? scope : undefined
+}
+
+function runScope<T>(scope: RenderScope, fn: () => T): T {
+  renderFast.scopeDepth++
+  let out: T
+  try {
+    out = scopeStorage.run(scope, fn)
+  }
+  catch (err) {
+    renderFast.scopeDepth--
+    throw err
+  }
+  if (out instanceof Promise)
+    return out.finally(() => { renderFast.scopeDepth-- }) as T
+  renderFast.scopeDepth--
+  return out
+}
+
+function activeScope(ctx: RenderContext): RenderScope {
+  return currentScope(ctx) ?? {
     owner: ctx,
     contexts: ctx.contexts,
     outerContexts: ctx.outerContexts,
@@ -201,6 +230,34 @@ class RenderContextImpl implements RenderContext {
   hasRenderedRegions(): boolean {
     return this.#regionNames !== undefined && this.#regionNames.size > 0
   }
+
+  reset(onCaught: ((error: unknown) => void) | undefined, skipIslandMap: boolean): void {
+    this.islandDepth = 0
+    this.islandSeq = 0
+    this.idPrefix = ''
+    this.idScope = ''
+    this.idSeq = 0
+    this.hasIslands = false
+    this.revives = false
+    this.skipIslandMap = skipIslandMap
+    this.onCaught = onCaught
+    this.inlineStyles = undefined
+    this.seeds = undefined
+    this.formActions = undefined
+    this.#regionNames = undefined
+    this.headParts = EMPTY_STRINGS
+    this.headKeys = undefined
+    this.title = undefined
+    this.pending = EMPTY_PENDING
+    this.renderedIslands = EMPTY_ISLANDS
+    this.htmlAttrs = EMPTY_HTML_ATTRS
+    this.nextId = 0
+    this.aborted = false
+    this.headersFlushed = false
+    this.headFlushed = false
+    this.warnedStreamStyle = false
+    this.warnedStreamHead = false
+  }
 }
 
 /** True when `<Region>` actually rendered during this request, without materializing an empty `Set`. */
@@ -217,7 +274,7 @@ export function ensureRenderedIslands(ctx: RenderContext): Map<string, boolean> 
 }
 
 export function lookupFormAction(url: string): unknown {
-  const ctx = renderStorage.getStore()
+  const ctx = currentRenderContext()
   if (ctx !== undefined)
     return ctx.formActions?.get(url)
   return fallbackFormAction?.url === url ? fallbackFormAction.action : undefined
@@ -228,11 +285,10 @@ let activeFormFieldCount = 0
 export function currentFormFields(): ReadonlyMap<string, FieldConstraint> | undefined {
   if (activeFormFieldCount === 0)
     return undefined
-  const ctx = renderStorage.getStore()
+  const ctx = currentRenderContext()
   if (ctx === undefined)
     return fallbackFormFields
-  const scope = scopeStorage.getStore()
-  return scope !== undefined && scope.owner === ctx ? scope.formFields : undefined
+  return currentScope(ctx)?.formFields
 }
 
 export function runWithFormFields<T>(fields: ReadonlyMap<string, FieldConstraint>, fn: () => T): T {
@@ -243,10 +299,10 @@ export function runWithFormFields<T>(fields: ReadonlyMap<string, FieldConstraint
     activeFormFieldCount--
     return out
   }
-  const ctx = renderStorage.getStore()
+  const ctx = currentRenderContext()
   if (ctx !== undefined) {
     try {
-      return finish(scopeStorage.run({ ...activeScope(ctx), formFields: fields }, fn))
+      return finish(runScope({ ...activeScope(ctx), formFields: fields }, fn))
     }
     catch (err) {
       activeFormFieldCount--
@@ -271,40 +327,38 @@ export function runWithFormFields<T>(fields: ReadonlyMap<string, FieldConstraint
 }
 
 export function isInTarget(ctx: RenderContext): boolean {
-  const scope = scopeStorage.getStore()
-  return scope !== undefined && scope.owner === ctx ? scope.inTarget : ctx.inTarget
+  return currentScope(ctx)?.inTarget ?? ctx.inTarget
 }
 
 export function runInTarget<T>(ctx: RenderContext, fn: () => T): T {
-  return scopeStorage.run({ ...activeScope(ctx), inTarget: true }, fn)
+  return runScope({ ...activeScope(ctx), inTarget: true }, fn)
 }
 
 registerServerContextBridge({
   getContext(key: symbol) {
-    const ctx = renderStorage.getStore()
+    const ctx = currentRenderContext()
     if (ctx === undefined)
       return undefined
-    const scope = scopeStorage.getStore()
-    const own = scope !== undefined && scope.owner === ctx
-    const contexts = own ? scope.contexts : ctx.contexts
+    const scope = currentScope(ctx)
+    const contexts = scope !== undefined ? scope.contexts : ctx.contexts
     if (contexts.has(key))
       return { found: true, value: contexts.get(key) }
-    const outer = own ? scope.outerContexts : ctx.outerContexts
+    const outer = scope !== undefined ? scope.outerContexts : ctx.outerContexts
     if (outer?.has(key) === true)
-      throw new Error(`prunelle: <${own ? scope.island : ctx.island}> reads a context provided outside the island, which the browser never sees; pass its value as a prop.`)
+      throw new Error(`prunelle: <${scope !== undefined ? scope.island : ctx.island}> reads a context provided outside the island, which the browser never sees; pass its value as a prop.`)
     return undefined
   },
   runWithContext<T>(key: symbol, value: unknown, fn: () => T): T {
-    const ctx = renderStorage.getStore()
+    const ctx = currentRenderContext()
     if (ctx === undefined)
       return fn()
     const cur = activeScope(ctx)
     const next = new Map(cur.contexts)
     next.set(key, value)
-    return scopeStorage.run({ ...cur, contexts: next }, fn)
+    return runScope({ ...cur, contexts: next }, fn)
   },
   nextId() {
-    const ctx = renderStorage.getStore()
+    const ctx = currentRenderContext()
     if (ctx === undefined)
       return undefined
     return `${ctx.idPrefix}${ctx.idSeq++}`
@@ -350,7 +404,7 @@ export function createRenderContext(
 
 /** Records a compiler-emitted inline `<style>` block's CSS in the active RenderContext for CSP hashing. */
 export function recordInlineStyle(css: string): void {
-  const ctx = renderStorage.getStore()
+  const ctx = currentRenderContext()
   if (ctx === undefined || css === '')
     return
   const isNew = ctx.inlineStyles === undefined || !ctx.inlineStyles.includes(css)
@@ -372,91 +426,91 @@ export function ssrStyleBlock(css: string): string {
 
 /** True when an island needs a fresh `scopeStorage` entry to isolate outer `Context.Provider` values. */
 export function needsIslandScope(ctx: RenderContext): boolean {
-  const scope = scopeStorage.getStore()
-  const cur = scope !== undefined && scope.owner === ctx ? scope : undefined
+  const cur = currentScope(ctx)
   const contexts = cur !== undefined ? cur.contexts : ctx.contexts
   return contexts.size > 0 || (cur !== undefined ? cur.outerContexts : ctx.outerContexts) !== undefined
 }
 
 // An island sees only the contexts provided inside it, as in the browser.
 export function renderIsland(ctx: RenderContext, name: string, render: () => string): string {
-  const scope = scopeStorage.getStore()
-  const cur = scope !== undefined && scope.owner === ctx ? scope : undefined
+  const cur = currentScope(ctx)
   const contexts = cur !== undefined ? cur.contexts : ctx.contexts
   if (contexts.size === 0 && (cur !== undefined ? cur.outerContexts : ctx.outerContexts) === undefined)
     return render()
-  const base = cur ?? {
-    owner: ctx,
-    contexts,
-    outerContexts: ctx.outerContexts,
-    island: ctx.island,
-    inTarget: ctx.inTarget,
-    formFields: undefined,
-  }
-  return scopeStorage.run({ ...base, contexts: EMPTY_CONTEXTS, outerContexts: contexts, island: name }, render)
+  const base = cur ?? { owner: ctx, contexts, outerContexts: ctx.outerContexts, island: ctx.island, inTarget: ctx.inTarget, formFields: undefined }
+  return runScope({ ...base, contexts: EMPTY_CONTEXTS, outerContexts: contexts, island: name }, render)
 }
 
-
 export function runWithRenderContext<T>(ctx: RenderContext, fn: () => T): T {
-  return renderStorage.run(ctx, fn)
+  renderFast.alsDepth++
+  const prevSync = renderFast.syncCtx
+  renderFast.syncCtx = undefined
+  let out: T
+  try {
+    out = renderStorage.run(ctx, fn)
+  }
+  catch (err) {
+    renderFast.syncCtx = prevSync
+    renderFast.alsDepth--
+    throw err
+  }
+  renderFast.syncCtx = prevSync
+  if (out instanceof Promise)
+    return out.finally(() => { renderFast.alsDepth-- }) as T
+  renderFast.alsDepth--
+  return out
+}
+
+let syncPool: RenderContextImpl | undefined
+let syncPoolBusy = false
+
+/** Zero-ALS, zero-allocation synchronous render scope for fast static routes without `<Head>`/`<Suspense>`. */
+export function runWithSyncRenderContext<T>(skipIslandMap: boolean, onCaught: ((error: unknown) => void) | undefined, fn: (ctx: RenderContext) => T): T {
+  const pooled = !syncPoolBusy
+  let ctx: RenderContextImpl
+  if (pooled) {
+    syncPoolBusy = true
+    if (syncPool === undefined)
+      syncPool = new RenderContextImpl(undefined, EMPTY_SET, undefined, onCaught, skipIslandMap)
+    else
+      syncPool.reset(onCaught, skipIslandMap)
+    ctx = syncPool
+  }
+  else {
+    ctx = new RenderContextImpl(undefined, EMPTY_SET, undefined, onCaught, skipIslandMap)
+  }
+  const prev = renderFast.syncCtx
+  renderFast.syncCtx = ctx
+  let out: T
+  try {
+    out = fn(ctx)
+  }
+  catch (err) {
+    renderFast.syncCtx = prev
+    if (pooled) {
+      ctx.onCaught = undefined
+      syncPoolBusy = false
+    }
+    throw err
+  }
+  renderFast.syncCtx = prev
+  if (pooled) {
+    if (out instanceof Promise)
+      syncPool = undefined
+    else
+      ctx.onCaught = undefined
+    syncPoolBusy = false
+  }
+  return out
 }
 
 export function currentRenderContext(): RenderContext | undefined {
-  return renderStorage.getStore()
-}
-
-const TITLE_RE = /<title\b[^>]*>([\s\S]*?)<\/title>/gi
-const HEAD_DEDUPE_TAG_RE = /<(meta|link)\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi
-const HEAD_ATTR_RE = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g
-
-function headTagDedupeKey(tag: string, attrs: string): string | undefined {
-  let name = ''
-  let property = ''
-  let rel = ''
-  HEAD_ATTR_RE.lastIndex = 0
-  let m: RegExpExecArray | null
-  while ((m = HEAD_ATTR_RE.exec(attrs)) !== null) {
-    const attrName = m[1]!.toLowerCase()
-    const attrVal = (m[2] ?? m[3] ?? m[4] ?? '').trim().toLowerCase()
-    if (attrName === 'name')
-      name = attrVal
-    else if (attrName === 'property')
-      property = attrVal
-    else if (attrName === 'rel')
-      rel = attrVal
-  }
-  if (tag === 'meta') {
-    if (name === 'description' || name.startsWith('og:') || name.startsWith('twitter:'))
-      return `meta:${name}`
-    if (property.startsWith('og:') || property.startsWith('twitter:'))
-      return `meta:${property}`
-    return undefined
-  }
-  if (tag === 'link' && rel.split(/\s+/).includes('canonical'))
-    return 'link:canonical'
-  return undefined
-}
-
-function dedupeHeadTags(html: string, seen: Set<string>): string {
-  const added: string[] = []
-  HEAD_DEDUPE_TAG_RE.lastIndex = 0
-  const out = html.replace(HEAD_DEDUPE_TAG_RE, (full, rawTag: string, attrs: string) => {
-    const key = headTagDedupeKey(rawTag.toLowerCase(), attrs)
-    if (key === undefined)
-      return full
-    if (seen.has(key))
-      return ''
-    added.push(key)
-    return full
-  })
-  for (const key of added)
-    seen.add(key)
-  return out
+  return renderFast.syncCtx ?? (renderFast.alsDepth > 0 || renderFast.pendingSuspense > 0 ? renderStorage.getStore() : undefined)
 }
 
 /** Renders `children`, or `fallback` when they throw or reject; the compiler hands it `children` as a getter, so they render inside the try. */
 export function Catch(props: CatchProps): Html | Promise<Html> {
-  const ctx = renderStorage.getStore()
+  const ctx = currentRenderContext()
   const fail = (error: unknown): Html => {
     if (ctx?.onCaught !== undefined)
       ctx.onCaught(error)
@@ -478,7 +532,7 @@ export function Catch(props: CatchProps): Html | Promise<Html> {
 
 /** Renders `children` only when consent for `category` is granted; otherwise renders `fallback`. */
 export function ConsentGate(props: ConsentGateProps): Html {
-  const ctx = renderStorage.getStore()
+  const ctx = currentRenderContext()
   const granted = props.category === 'essential' || ctx?.consent?.has(props.category) === true
   return raw(ssrChild(granted ? props.children : props.fallback))
 }
@@ -489,40 +543,25 @@ function requestLocale(): string | undefined {
 }
 
 export function ConsentBanner(props: ConsentBannerProps): Html {
-  return raw(renderConsentBanner(renderStorage.getStore()?.consent, props, requestLocale()))
+  return raw(renderConsentBanner(currentRenderContext()?.consent, props, requestLocale()))
 }
 
 export function ConsentPreferences(props: ConsentTexts): Html {
-  return raw(renderConsentPreferences(renderStorage.getStore()?.consent, props, requestLocale()))
+  return raw(renderConsentPreferences(currentRenderContext()?.consent, props, requestLocale()))
 }
 
 export function CookieTable(props: CookieTableProps): Html {
   return raw(renderCookieTable(getAppContext()?.inject(COOKIE_INVENTORY), props, requestLocale()))
 }
 
-const STACK_FRAME_RE = /^\s*at\s+(?:async\s+)?([A-Za-z_$][\w$]*)\s+\(/
-const INTERNAL_HEAD_FRAME_RE = /^(?:callerComponentName|Head\d*|head|ssrChild|settle|runWithRenderContext|run)$/
-
-function callerComponentName(): string | undefined {
-  const stack = new Error().stack
-  if (stack === undefined)
-    return undefined
-  for (const line of stack.split('\n').slice(1)) {
-    const match = STACK_FRAME_RE.exec(line)
-    if (match !== null && !INTERNAL_HEAD_FRAME_RE.test(match[1]!))
-      return match[1]!
-  }
-  return undefined
-}
-
 /** Collects document <head> tags during SSR; innermost <title>, description, og:*, twitter:* and canonical win. */
 export function Head(props: { children?: PrunelleChild }): Html {
-  const ctx = renderStorage.getStore()
+  const ctx = currentRenderContext()
   if (ctx === undefined)
     return raw('')
 
-  const scope = scopeStorage.getStore()
-  if (ctx.headersFlushed || ctx.headFlushed || (scope !== undefined && scope.owner === ctx && scope.inSuspense === true)) {
+  const scope = currentScope(ctx)
+  if (ctx.headersFlushed || ctx.headFlushed || scope?.inSuspense === true) {
     if (!ctx.warnedStreamHead) {
       ctx.warnedStreamHead = true
       const component = callerComponentName()
@@ -532,24 +571,7 @@ export function Head(props: { children?: PrunelleChild }): Html {
     return raw('')
   }
 
-  let html = ssrChild(props.children)
-  TITLE_RE.lastIndex = 0
-  const titleMatch = TITLE_RE.exec(html)
-  if (titleMatch !== null) {
-    // Inner page renders before outer layouts, so the first (innermost) <title> wins.
-    ctx.title ??= titleMatch[0]
-    TITLE_RE.lastIndex = 0
-    html = html.replace(TITLE_RE, '')
-  }
-  if (html !== '')
-    html = dedupeHeadTags(html, ctx.headKeys ??= new Set())
-  if (html !== '') {
-    if (ctx.headParts.length === 0)
-      ctx.headParts = [html]
-    else
-      ctx.headParts.push(html)
-  }
-
+  collectHead(ctx, ssrChild(props.children))
   return raw('')
 }
 
@@ -558,7 +580,7 @@ export function Head(props: { children?: PrunelleChild }): Html {
  * with a zero-dependency inline swap script. Islands inside streamed chunks hydrate automatically!
  */
 export function Suspense(props: { fallback?: PrunelleChild, error?: PrunelleChild | ((error: unknown) => PrunelleChild), children?: PrunelleChild | Promise<PrunelleChild> }): Html {
-  const ctx = renderStorage.getStore()
+  const ctx = currentRenderContext()
   const child = props.children
 
   if (!(child instanceof Promise))
@@ -572,19 +594,31 @@ export function Suspense(props: { fallback?: PrunelleChild, error?: PrunelleChil
   // Capture RenderContext and RenderScope so timeout / error fallback renders still see outer Context.Provider and <Region> state.
   const renderError = (error: unknown): string => {
     try {
-      return runWithRenderContext(ctx, () => scopeStorage.run(scope, () => ssrChild(typeof props.error === 'function' ? props.error(error) : props.error)))
+      return runWithRenderContext(ctx, () => runScope(scope, () => ssrChild(typeof props.error === 'function' ? props.error(error) : props.error)))
     }
     catch {
       return ''
     }
   }
   let discarded = false
+  let released = false
+  const releasePending = (): void => {
+    if (!released) {
+      released = true
+      if (renderFast.pendingSuspense > 0)
+        renderFast.pendingSuspense--
+    }
+  }
+  renderFast.pendingSuspense++
   const isAborted = (): boolean => ctx.aborted || discarded
   const entry: PendingChunk = {
     id,
-    settled: settle(ctx, scope, child, renderError, isAborted),
+    settled: settle(ctx, scope, child, renderError, isAborted, releasePending),
     renderError,
-    discard: () => { discarded = true },
+    discard: () => {
+      discarded = true
+      releasePending()
+    },
   }
   if (ctx.pending.length === 0)
     ctx.pending = [entry]
@@ -601,17 +635,21 @@ async function settle(
   child: Promise<PrunelleChild>,
   renderError: (error: unknown) => string,
   isAborted: () => boolean,
+  releasePending: () => void,
 ): Promise<SettledChunk> {
   try {
     const resolved = await child
     if (isAborted())
       return { html: '' }
-    return { html: runWithRenderContext(ctx, () => scopeStorage.run(scope, () => ssrChild(resolved))) }
+    return { html: runWithRenderContext(ctx, () => runScope(scope, () => ssrChild(resolved))) }
   }
   catch (error) {
     if (isAborted())
       return { html: '' }
     return { html: renderError(error), error }
+  }
+  finally {
+    releasePending()
   }
 }
 

@@ -10,6 +10,8 @@ import { cancelQuietly } from './discard'
 
 export interface LoadedPageModule {
   default?: (props: Record<string, unknown>) => Html | string | Promise<Html | string>
+  /** Compiler-emitted synchronous sibling for an `async` default component with zero `await`s. */
+  __pruSyncDefault?: (props: Record<string, unknown>) => Html | string
   load?: (ctx: RequestContext) => unknown | Promise<unknown>
   clientData?: readonly string[] | ((data: unknown) => unknown) | undefined
   csrf?: boolean | undefined
@@ -29,6 +31,8 @@ export interface LoadedPageModule {
 
 export interface LoadedLayoutModule {
   default: (props: { children: Html, url?: URL, params?: Record<string, string>, locals?: PrunelleLocals }) => Html | string | Promise<Html | string>
+  /** Compiler-emitted synchronous sibling for an `async` default layout with zero `await`s. */
+  __pruSyncDefault?: (props: { children: Html, url?: URL, params?: Record<string, string>, locals?: PrunelleLocals }) => Html | string
 }
 
 export interface LoadedMiddlewareModule {

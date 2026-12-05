@@ -315,6 +315,11 @@ export function clientBuildId(manifest: BuildManifest): string {
 /** What `<CookieTable>` lists of the app's own cookies, from each module's `cookies.set` calls. */
 export function appCookiesOf(graph: ModuleGraph): Pick<BuildManifest, 'cookies'> {
   const files = [...graph.analyses.keys()].sort()
-  const cookies = mergeCookies(files.flatMap(file => scanCookieSets(file, graph.source(file), graph.analyses.get(file)!.program)))
+  const cookies = mergeCookies(files.flatMap((file) => {
+    const src = graph.source(file)
+    if (!src.includes('cookies'))
+      return []
+    return scanCookieSets(file, src, graph.analyses.get(file)!.program)
+  }))
   return cookies.length > 0 ? { cookies: cookies.map(({ file: _file, start: _start, ...cookie }) => cookie) } : {}
 }

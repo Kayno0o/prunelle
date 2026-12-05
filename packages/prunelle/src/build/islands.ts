@@ -286,6 +286,10 @@ function checkReachEdges(
     visitEdge(dyn.source, dyn.start, false, [])
 }
 
+function mayReadEnv(code: string): boolean {
+  return code.includes('env') && (code.includes('process') || code.includes('Bun') || code.includes('import.meta'))
+}
+
 /** Walks what the browser loads from the island roots. A root no other island code imports is walked as its client copy, the code its islands reach, so the server code beside them stays out. */
 function walkIslandReach(
   graph: ModuleGraph,
@@ -335,7 +339,7 @@ function walkIslandReach(
 
     const checkFileLeaks = checkLeaks && !inNodeModules
     checkReachEdges(graph, load, file, island, analysis, checkFileLeaks, cssFiles, issues, enqueue)
-    if (checkFileLeaks) {
+    if (checkFileLeaks && mayReadEnv(graph.source(file))) {
       const envMatch = findPrivateEnv(analysis.program)
       if (envMatch !== undefined)
         issues.push({ kind: 'private-env', file, island, offset: envMatch.offset, envKind: envMatch.kind })
@@ -350,6 +354,7 @@ function checkCrossFileBrowserWarnings(
   root: string,
   reach: ReadonlySet<string>,
   clientFiles: ReadonlySet<string>,
+  initialBrowserSpans: ReadonlyMap<string, readonly [number, number][]>,
   promotedWarnings: PromotedWarning[],
 ): void {
   const checked = new Set<string>(clientFiles)
@@ -363,8 +368,12 @@ function checkCrossFileBrowserWarnings(
     const analysis = graph.analyses.get(file)
     if (analysis === undefined || !analysis.hasJsx)
       continue
+    const inReach = reach.has(file)
+    // A file outside `reach` whose `browserSpans` did not change during promotion was already checked with the exact same spans in `analyzeModule`.
+    if (!inReach && initialBrowserSpans.get(file) === analysis.browserSpans)
+      continue
     const code = graph.source(file)
-    const spans: readonly [number, number][] = reach.has(file) ? [[0, code.length]] : analysis.browserSpans
+    const spans: readonly [number, number][] = inReach ? [[0, code.length]] : analysis.browserSpans
     if (spans.length === 0)
       continue
     const rel = relPosix(root, file)
@@ -413,6 +422,9 @@ export function analyzeIslands(options: AnalyzeIslandsOptions): IslandPlan {
   }
 
   // A component or hook reading reactive state or calling an interactive hook runs in the browser too. The promoted analysis lives in this run's map only, so the cached one still reflects the file alone.
+  const initialBrowserSpans = new Map<string, readonly [number, number][]>()
+  for (const [file, analysis] of graph.analyses)
+    initialBrowserSpans.set(file, analysis.browserSpans)
   const valueUses: IslandValueUse[] = []
   const promotedWarnings: PromotedWarning[] = []
   const { promoteAll, loadPromoted } = createPromoter(graph, load, issues, valueUses, promotedWarnings)
@@ -456,7 +468,7 @@ export function analyzeIslands(options: AnalyzeIslandsOptions): IslandPlan {
   }
 
   const { reach, clientFiles, cssFiles } = walkIslandReach(graph, load, [...rootFiles], clientKeep, options.checkLeaks === true, issues)
-  checkCrossFileBrowserWarnings(graph, root, reach, clientFiles, promotedWarnings)
+  checkCrossFileBrowserWarnings(graph, root, reach, clientFiles, initialBrowserSpans, promotedWarnings)
   return { targets, pageBindings, staticTags, cssFiles, reach, clientFiles, clientKeep, issues, valueUses, promotedWarnings, seedsModuleState: writesModuleState(graph) }
 }
 

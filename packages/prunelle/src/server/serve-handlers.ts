@@ -31,6 +31,10 @@ export interface ServeHandlerSources {
   fileGone: () => Response
   /** Wraps every handler but the health probe's, when the access log or an `onRequestEnd` hook listens. */
   observe?: ObserveHandler | undefined
+  /** True when the app registers at least one server action (so `__pru_action_err` flash cookies can exist). */
+  hasActions?: boolean | undefined
+  /** Route paths whose manifest entry has `usesRegion: true` (so `x-pru-region` must be checked). */
+  regionPaths?: ReadonlySet<string> | undefined
   /** Answers the preflight and adds the CORS headers on every handler, the health probe's included. */
   cors?: CorsWrap | undefined
 }
@@ -44,6 +48,8 @@ export const isPlainRead = (request: Request): boolean => isRead(request) && !ha
 
 export function serveHandlers(server: () => PrunelleServer | undefined, sources: ServeHandlerSources) {
   const { files, fastPrerenderedMap, fastStaticPages, fastCachedPages, pluginRouter, healthPath, healthHandler, resolveRequestId, runRequest, runFast, notifyError, serverError, fileGone, observe, cors } = sources
+  const hasActions = sources.hasActions !== false
+  const regionPaths = sources.regionPaths
   const ipOf = (req: Request) => server()?.requestIP(req)?.address
   const fetchReq = (req: Request) => runRequest(req, ipOf(req), seconds => server()?.timeout(req, seconds))
   // A file that fails to open answers here, where the request is known: gone since the build is a 404, anything else is reported with it.
@@ -89,15 +95,29 @@ export function serveHandlers(server: () => PrunelleServer | undefined, sources:
       registerServeRoute(path, req => isRead(req) ? serveFile(req, pub) : fetchReq(req))
   }
 
-  for (const [path, pre] of fastPrerenderedMap)
-    registerServeRoute(path, req => isPlainRead(req) ? serveFile(req, pre) : fetchReq(req))
+  for (const [path, pre] of fastPrerenderedMap) {
+    const checkRegion = regionPaths === undefined || regionPaths.has(path)
+    registerServeRoute(path, req =>
+      isRead(req) && (!hasActions || !hasActionErrorCookie(req)) && (!checkRegion || !hasRegionHeader(req))
+        ? serveFile(req, pre)
+        : fetchReq(req))
+  }
 
-  for (const [path, handler] of fastStaticPages)
-    registerServeRoute(path, req => isPlainRead(req) ? runFast(handler, req, ipOf(req)) : fetchReq(req))
+  for (const [path, handler] of fastStaticPages) {
+    registerServeRoute(path, req =>
+      isRead(req) && (!hasActions || !hasActionErrorCookie(req))
+        ? runFast(handler, req, ipOf(req))
+        : fetchReq(req))
+  }
 
   if (fastCachedPages !== undefined) {
-    for (const [path, hit] of fastCachedPages)
-      registerServeRoute(path, req => isPlainRead(req) ? (hit(req) ?? fetchReq(req)) : fetchReq(req))
+    for (const [path, hit] of fastCachedPages) {
+      const checkRegion = regionPaths === undefined || regionPaths.has(path)
+      registerServeRoute(path, req =>
+        isRead(req) && !hasActionErrorCookie(req) && (!checkRegion || !hasRegionHeader(req))
+          ? (hit(req) ?? fetchReq(req))
+          : fetchReq(req))
+    }
   }
 
   return {

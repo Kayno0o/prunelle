@@ -37,7 +37,7 @@ import { createServerAppContext } from './cookie-inventory'
 import { devFromEnv, nodeEnv } from './env'
 import { createDocumentHooks, createHtmlHeaders } from './document'
 import { createErrorNotifier, createFallbackPages } from './errors'
-import { collectHealthChecks, createHealthHandler, createRequestIdResolver, createTiming, formatServerTiming, noteRoute, runTimedChain } from './health'
+import { collectHealthChecks, createHealthHandler, createRequestIdResolver, createTiming, formatServerTiming, noteRoute, runTimedChain, withRequestId } from './health'
 import { createRequestObserver } from './request-log'
 import { createRequestGuards, createRequestHandler, maybeRenderDenied } from './request-handler'
 import { applyHstsHeader, DEFAULT_MAX_REQUEST_BODY_SIZE, finalizeResponse, makeRequestContext, runChain } from './http'
@@ -45,7 +45,7 @@ import { hasPublicFavicon } from './page'
 import { resolveParamMatchers } from './param-matchers'
 import { createServerPluginHost } from './plugin-host'
 
-import { withRegionVary } from './region'
+import { hasRegionHeader, withRegionVary } from './region'
 import { literalPath } from './request-path'
 import { nativePrerenderedCheck } from './prerendered'
 import { receiveCacheInvalidation, serveCacheInvalidation } from './cache-invalidation'
@@ -54,7 +54,7 @@ import { SHARED_STORE } from './shared-store'
 import { perProcessState } from './workers'
 import { buildFastCachedPages, compileRouteTable, createCompiledRouteRenderer } from './route-table'
 import { actionRoutePrefix, createAncestorMiddlewareLookup, fastPathname, inferRoutesServerPrefix, methodNotAllowed } from './routing'
-import { isPlainRead, serveHandlers } from './serve-handlers'
+import { hasActionErrorCookie, isRead, serveHandlers } from './serve-handlers'
 import { buildSecurityHeaderEntries, isLoopbackHost, resolveHstsValue, resolveTrustProxy, verifyOrigin } from './security'
 import { createStreamTracker } from './stream'
 
@@ -240,17 +240,23 @@ function createSecurityResponders(
   const nosniffHeader: Record<string, string> = security !== false && (security?.contentTypeOptions ?? true) ? { 'x-content-type-options': 'nosniff' } : {}
   const hstsValue = resolveHstsValue(security)
   // Every response passes here, so it is where a production server first sees it runs behind a proxy it does not trust.
-  let proxyChecked = trustProxy !== false || isDev || resolvedNodeEnv !== 'production'
+  // Bounded to the first 16 non-proxied requests so direct HTTP traffic stops paying a Headers.has() call per request.
+  let proxyChecksLeft = trustProxy !== false || isDev || resolvedNodeEnv !== 'production' ? 0 : 16
   const hstsAlwaysOff = hstsValue === undefined || isDev
   const noProxyHsts = !httpsSite && trustProxy === false
-  const withHsts = proxyChecked && hstsAlwaysOff
+  const withHsts = proxyChecksLeft === 0 && hstsAlwaysOff
     ? (res: Response): Response => res
     : (res: Response, request: Request): Response => {
-        if (!proxyChecked && request.headers.has('x-forwarded-proto')) {
-          proxyChecked = true
-          console.warn('prunelle: a request came through a proxy (it carries x-forwarded-proto) but trustProxy is off, so ctx.ip and rate limits see the proxy\'s address and https is known from site alone: set trustProxy in prunelle.config.ts to the proxy the server runs behind.')
+        if (proxyChecksLeft > 0) {
+          if (request.headers.has('x-forwarded-proto')) {
+            proxyChecksLeft = 0
+            console.warn('prunelle: a request came through a proxy (it carries x-forwarded-proto) but trustProxy is off, so ctx.ip and rate limits see the proxy\'s address and https is known from site alone: set trustProxy in prunelle.config.ts to the proxy the server runs behind.')
+          }
+          else {
+            proxyChecksLeft--
+          }
         }
-        if (hstsAlwaysOff || (noProxyHsts && !request.url.startsWith('https:')))
+        if (hstsAlwaysOff || (noProxyHsts && request.url.charCodeAt(4) !== 115))
           return res
         return applyHstsHeader(res, request, hstsValue, trustProxy, isDev, explicitNodeEnv, httpsSite)
       }
@@ -374,28 +380,25 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
     throw error
   }
 
+  const hasActions = manifest.actions.length > 0
+  const regionPaths = new Set<string>()
+  for (const r of manifest.routes) {
+    if (r.usesRegion === true)
+      regionPaths.add(r.path)
+  }
+
   const handleInternal = createRequestHandler({
     isDev, healthPath, healthHandler, resolveRequestId, finish, withHsts, serverError, assetMap, publicMap, serveFile, pluginHost, pluginMiddlewaresFor,
-    actions, dispatchAction, fastPrerenderedMap, fastStaticPages, router, trustProxy, httpsSite, consent, trustedOrigins, refuseCrossSite, checkBodyLimit,
+    actions, dispatchAction, fastPrerenderedMap, fastStaticPages, hasActions, regionPaths, router, trustProxy, httpsSite, consent, trustedOrigins, refuseCrossSite, checkBodyLimit,
     streams, htmlHeaders, compressCache, notifyError, renderError, renderDenied, renderNotFound, renderCompiledRoute,
   })
 
   const observe = createRequestObserver(config.log, pluginHost.requestHooks, isDev)
-  const handleInternalRequest = (request: Request, remoteIp?: string, setIdleTimeout?: (seconds: number) => void): Promise<Response> => {
-    if (fastCachedPages.size > 0 && isPlainRead(request)) {
-      const path = fastPathname(request.url)
-      const hitFn = fastCachedPages.get(path)
-      if (hitFn !== undefined) {
-        const hit = hitFn(request)
-        if (hit !== undefined) {
-          if (observe !== undefined)
-            noteRoute(request, path)
-          return Promise.resolve(hit)
-        }
-      }
-    }
-    return runWithAppContext(serverAppCtx, () => handleInternal(request, remoteIp, setIdleTimeout))
-  }
+  const hasFastRoutes = fastCachedPages.size > 0 || fastPrerenderedMap.size > 0 || fastStaticPages.size > 0
+  const handleInternalRequest = createFastHandleDispatcher({
+    hasFastRoutes, hasActions, regionPaths, fastCachedPages, fastPrerenderedMap, fastStaticPages,
+    assetMap, publicMap, serveFile, resolveRequestId, serverAppCtx, hasObserver: observe !== undefined, handleInternal,
+  })
   const corsWrap = cors?.wrapWith(finish)
   const withCors = corsWrap?.(handleInternalRequest)
   const handleRequest = withCors === undefined ? handleInternalRequest : async (request: Request, remoteIp?: string, setIdleTimeout?: (seconds: number) => void): Promise<Response> => withCors(request, remoteIp, setIdleTimeout)
@@ -403,9 +406,82 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
 
   const runRequest = (req: Request, remoteIp: string | undefined, setIdleTimeout: (seconds: number) => void): Promise<Response> => runWithAppContext(serverAppCtx, () => handleInternal(req, remoteIp, setIdleTimeout, true))
   const runFast = (handler: FastHandler, req: Request, remoteIp: string | undefined): Response | Promise<Response> => runWithAppContext(serverAppCtx, () => handler(req, remoteIp))
-  const handlers = (server: () => PrunelleServer | undefined) => serveHandlers(server, { files, fastPrerenderedMap, fastStaticPages, fastCachedPages, pluginRouter, healthPath, healthHandler, resolveRequestId, runRequest, runFast, notifyError, serverError, fileGone, observe, cors: corsWrap })
+  const handlers = (server: () => PrunelleServer | undefined) => serveHandlers(server, { files, fastPrerenderedMap, fastStaticPages, fastCachedPages, hasActions, regionPaths, pluginRouter, healthPath, healthHandler, resolveRequestId, runRequest, runFast, notifyError, serverError, fileGone, observe, cors: corsWrap })
 
   return appFacade({ config, plugins, handle, handlers, maxRequestBodySize, pluginHost, actions, inject: serverAppCtx.inject, streams, securityRecord })
+}
+
+interface FastDispatchDeps {
+  hasFastRoutes: boolean
+  hasActions: boolean
+  regionPaths: ReadonlySet<string>
+  fastCachedPages: ReturnType<typeof buildFastCachedPages>
+  fastPrerenderedMap: ReadonlyMap<string, ServedFile>
+  fastStaticPages: ReturnType<typeof compileRouteTable>['fastStaticPages']
+  assetMap: ReadonlyMap<string, ServedFile>
+  publicMap: ReadonlyMap<string, ServedFile>
+  serveFile: ReturnType<typeof createAssets>['serveFile']
+  resolveRequestId: ReturnType<typeof createRequestIdResolver>
+  serverAppCtx: ReturnType<typeof createServerAppContext>
+  hasObserver: boolean
+  handleInternal: (request: Request, remoteIp?: string, setIdleTimeout?: (seconds: number) => void, bodyLimited?: boolean) => Promise<Response>
+}
+
+// Flat fast-hit dispatch for `app.handle()`: answers cached, prerendered, and fast-static pages without entering `async handleInternal`.
+function createFastHandleDispatcher(deps: FastDispatchDeps) {
+  const { hasFastRoutes, hasActions, regionPaths, fastCachedPages, fastPrerenderedMap, fastStaticPages, assetMap, publicMap, serveFile, resolveRequestId, serverAppCtx, hasObserver, handleInternal } = deps
+  const hasCached = fastCachedPages.size > 0
+  const hasPrerendered = fastPrerenderedMap.size > 0
+  const hasStatic = fastStaticPages.size > 0
+  const hasPublic = publicMap.size > 0
+  const fallback = (request: Request, remoteIp?: string, setIdleTimeout?: (seconds: number) => void): Promise<Response> =>
+    runWithAppContext(serverAppCtx, () => handleInternal(request, remoteIp, setIdleTimeout))
+
+  return (request: Request, remoteIp?: string, setIdleTimeout?: (seconds: number) => void): Promise<Response> => {
+    if (hasFastRoutes && isRead(request)) {
+      const path = fastPathname(request.url)
+      if (!path.includes('%')) {
+        if (hasCached) {
+          const hitFn = fastCachedPages.get(path)
+          if (hitFn !== undefined && !hasActionErrorCookie(request) && (!regionPaths.has(path) || !hasRegionHeader(request))) {
+            const hit = hitFn(request)
+            if (hit !== undefined) {
+              if (hasObserver)
+                noteRoute(request, path)
+              return Promise.resolve(hit)
+            }
+          }
+        }
+        if ((hasPrerendered || hasStatic) && !assetMap.has(path) && (!hasPublic || !publicMap.has(path))) {
+          if (hasPrerendered) {
+            const pre = fastPrerenderedMap.get(path)
+            if (pre !== undefined && (!hasActions || !hasActionErrorCookie(request)) && (!regionPaths.has(path) || !hasRegionHeader(request))) {
+              const reqId = resolveRequestId(request)
+              try {
+                const out = serveFile(request, pre)
+                return out instanceof Promise
+                  ? out.then(res => withRequestId(res, reqId), () => fallback(request, remoteIp, setIdleTimeout))
+                  : Promise.resolve(withRequestId(out, reqId))
+              }
+              catch {
+                return fallback(request, remoteIp, setIdleTimeout)
+              }
+            }
+          }
+          if (hasStatic) {
+            const fast = fastStaticPages.get(path)
+            if (fast !== undefined && (!hasActions || !hasActionErrorCookie(request))) {
+              if (hasObserver)
+                noteRoute(request, path)
+              const out = runWithAppContext(serverAppCtx, () => fast(request, remoteIp))
+              return out instanceof Promise ? out : Promise.resolve(out)
+            }
+          }
+        }
+      }
+    }
+    return fallback(request, remoteIp, setIdleTimeout)
+  }
 }
 
 interface AppFacadeDeps {

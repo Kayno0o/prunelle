@@ -135,6 +135,8 @@ export interface RequestHandlerDeps {
   ) => Promise<Response>
   fastPrerenderedMap: ReadonlyMap<string, ServedFile>
   fastStaticPages: ReturnType<typeof compileRouteTable>['fastStaticPages']
+  hasActions: boolean
+  regionPaths: ReadonlySet<string>
   router: ReturnType<typeof compileRouteTable>['router']
   trustProxy: TrustProxy
   httpsSite: boolean
@@ -261,12 +263,10 @@ function createRouteServers(deps: RequestHandlerDeps) {
 export function createRequestHandler(deps: RequestHandlerDeps) {
   const {
     isDev, healthPath, healthHandler, resolveRequestId, finish, withHsts, serverError, assetMap, publicMap, serveFile, pluginHost, actions, dispatchAction,
-    fastPrerenderedMap, fastStaticPages, router, trustProxy, httpsSite, consent, trustedOrigins, refuseCrossSite, checkBodyLimit, notifyError, renderNotFound,
+    fastPrerenderedMap, fastStaticPages, hasActions, regionPaths, router, trustProxy, httpsSite, consent, trustedOrigins, refuseCrossSite, checkBodyLimit, notifyError, renderNotFound,
   } = deps
   const pluginRouter = pluginHost.router
   const { servePluginRoute, pluginMethodNotAllowed, serveCompiledRoute } = createRouteServers(deps)
-
-  const isPlainFastRead = (request: Request): boolean => !hasActionErrorCookie(request) && !hasRegionHeader(request)
 
   const matchFastRoute = (
     request: Request,
@@ -275,12 +275,12 @@ export function createRequestHandler(deps: RequestHandlerDeps) {
     requestId: string,
   ): Promise<Response> | Response | undefined => {
     const pre = fastPrerenderedMap.get(staticPath)
-    if (pre !== undefined && isPlainFastRead(request)) {
+    if (pre !== undefined && (!hasActions || !hasActionErrorCookie(request)) && (!regionPaths.has(staticPath) || !hasRegionHeader(request))) {
       const out = serveFile(request, pre)
       return out instanceof Promise ? out.then(res => withRequestId(res, requestId)) : withRequestId(out, requestId)
     }
     const fast = fastStaticPages.get(staticPath)
-    if (fast !== undefined && isPlainFastRead(request)) {
+    if (fast !== undefined && (!hasActions || !hasActionErrorCookie(request))) {
       noteRoute(request, staticPath)
       return fast(request, remoteIp, undefined, requestId)
     }

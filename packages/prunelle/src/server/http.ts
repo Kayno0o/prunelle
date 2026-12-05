@@ -364,6 +364,8 @@ export function etagMatches(ifNoneMatch: string | null, etag: string): boolean {
   return false
 }
 
+const NEVER_DECLARED = (): boolean => false
+
 export function makeRequestContext(
   request: Request,
   params: Record<string, string>,
@@ -374,12 +376,6 @@ export function makeRequestContext(
   const consentConfig = opts?.consent
   let cachedConsent: RequestConsent | undefined
   let cachedConsentRaw: string | undefined
-  const cookieStore = new CookieStore(
-    request.headers.get('cookie'),
-    opts?.httpsSite === true || isHttpsRequest(request, trustProxy),
-    category => getConsent().has(category),
-    category => consentConfig?.categorySet.has(category) === true,
-  )
   const locals: PrunelleLocals = {}
   const resolveLocale = (): string | undefined => {
     const locale = (locals as { locale?: unknown }).locale
@@ -393,9 +389,17 @@ export function makeRequestContext(
     }
     return cachedConsent
   }
+  const cookieStore = CookieStore.fromRequest(
+    request,
+    trustProxy,
+    opts?.httpsSite === true,
+    consentConfig !== undefined ? category => getConsent().has(category) : undefined,
+    consentConfig !== undefined ? category => consentConfig.categorySet.has(category) : NEVER_DECLARED,
+  )
   const requestId = opts?.requestId ?? resolveFallbackRequestId(request, trustProxy)
   let cachedIp: string | undefined
   let ipComputed = false
+  let cachedRedirect: RequestContext['redirect'] | undefined
   const url = opts?.url ?? new URL(request.url)
   const ctx: RequestContext = {
     request,
@@ -423,7 +427,9 @@ export function makeRequestContext(
     },
     json,
     text,
-    redirect: makeRedirect(request, trustProxy, url),
+    get redirect() {
+      return cachedRedirect ??= makeRedirect(request, trustProxy, url)
+    },
     deny,
   }
   return { ctx, cookieStore }

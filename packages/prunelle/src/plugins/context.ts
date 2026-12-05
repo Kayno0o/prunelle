@@ -34,6 +34,18 @@ const appStorage: AsyncLocalStorage<AppRuntimeContext> = (
     ??= new AsyncLocalStorage<AppRuntimeContext>()
 )
 
+interface AppFastState {
+  depth: number
+  activeCtx: AppRuntimeContext | undefined
+  alsDepth: number
+}
+
+const APP_FAST_STATE_KEY = Symbol.for('pru.app.fastState')
+const appFastState: AppFastState = (
+  (globalThis as Record<symbol, AppFastState | undefined>)[APP_FAST_STATE_KEY]
+    ??= { depth: 0, activeCtx: undefined, alsDepth: 0 }
+)
+
 export function createAppContext(options: CreateAppContextOptions): AppRuntimeContext {
   const services = new Map<string, unknown>()
   const site = options.site?.replace(/\/$/, '')
@@ -64,7 +76,44 @@ export function createAppContext(options: CreateAppContextOptions): AppRuntimeCo
 }
 
 export function runWithAppContext<T>(ctx: AppRuntimeContext, fn: () => T): T {
-  return appStorage.run(ctx, fn)
+  if (appFastState.alsDepth === 0 && (appFastState.depth === 0 || appFastState.activeCtx === ctx)) {
+    appFastState.activeCtx = ctx
+    appFastState.depth++
+    let out: T
+    try {
+      out = fn()
+    }
+    catch (err) {
+      if (--appFastState.depth === 0)
+        appFastState.activeCtx = undefined
+      throw err
+    }
+    if (out instanceof Promise) {
+      return out.finally(() => {
+        if (--appFastState.depth === 0)
+          appFastState.activeCtx = undefined
+      }) as T
+    }
+    if (--appFastState.depth === 0)
+      appFastState.activeCtx = undefined
+    return out
+  }
+  appFastState.alsDepth++
+  let out: T
+  try {
+    out = appStorage.run(ctx, fn)
+  }
+  catch (err) {
+    appFastState.alsDepth--
+    throw err
+  }
+  if (out instanceof Promise) {
+    return out.finally(() => {
+      appFastState.alsDepth--
+    }) as T
+  }
+  appFastState.alsDepth--
+  return out
 }
 
 // Bun does not carry an AsyncLocalStorage store into the top level of a module imported inside `run()` (1.4.5), so the context of a config being imported is also kept here.
@@ -128,5 +177,10 @@ export async function importWithAppContext<T>(ctx: AppRuntimeContext, load: () =
 }
 
 export function getAppContext(): AppRuntimeContext | undefined {
-  return appStorage.getStore() ?? importState.current
+  if (appFastState.alsDepth > 0) {
+    const stored = appStorage.getStore()
+    if (stored !== undefined)
+      return stored
+  }
+  return importState.current ?? appFastState.activeCtx
 }

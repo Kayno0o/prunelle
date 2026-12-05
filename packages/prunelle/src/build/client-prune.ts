@@ -19,24 +19,35 @@ export function clientNeeds(analysis: Pick<ModuleAnalysis, 'bindings'>, localNam
   return keep
 }
 
-/** The analysis of the client copy `keep` gives, for the walk of what the browser loads: its imports, dynamic imports and program. */
+/** The analysis of the client copy `keep` gives, for the walk of what the browser loads: its imports, dynamic imports and lazy pruned program. */
 export function clientView(analysis: ModuleAnalysis, code: string, keep: ReadonlySet<string>): ModuleAnalysis {
-  const pruned = pruneForClient(code, analysis.program, keep)
-  if (pruned === code)
-    return analysis
   const spans = analysis.bindings.filter(b => b.name === '' || keep.has(b.name))
-  return {
-    ...analysis,
-    program: parseTsx(analysis.filename, pruned),
-    imports: analysis.imports.flatMap((imp) => {
-      if (imp.specifiers.length === 0)
-        return [imp]
-      const specifiers = imp.specifiers.filter(s => keep.has(s.local))
-      return specifiers.length === 0 ? [] : [{ ...imp, specifiers }]
-    }),
-    reexports: [],
-    dynamicImports: analysis.dynamicImports.filter(d => spans.some(b => d.start >= b.start && d.start < b.end)),
-  }
+  const imports = analysis.imports.flatMap((imp) => {
+    if (imp.specifiers.length === 0)
+      return [imp]
+    const specifiers = imp.specifiers.filter(s => keep.has(s.local))
+    return specifiers.length === 0 ? [] : [{ ...imp, specifiers }]
+  })
+  const dynamicImports = analysis.dynamicImports.filter(d => spans.some(b => d.start >= b.start && d.start < b.end))
+  let program: Program | undefined
+  // Copy descriptors so lazy AST getters on a revived cached analysis stay unevaluated unless `.program` is read.
+  const view = Object.defineProperties({}, Object.getOwnPropertyDescriptors(analysis)) as ModuleAnalysis
+  return Object.defineProperties(view, {
+    imports: { value: imports, enumerable: true, configurable: true },
+    reexports: { value: [], enumerable: true, configurable: true },
+    dynamicImports: { value: dynamicImports, enumerable: true, configurable: true },
+    program: {
+      get(): Program {
+        if (program === undefined) {
+          const pruned = pruneForClient(code, analysis.program, keep)
+          program = pruned === code ? analysis.program : parseTsx(analysis.filename, pruned)
+        }
+        return program
+      },
+      enumerable: true,
+      configurable: true,
+    },
+  })
 }
 
 function padPreservingLines(original: string, replacement: string): string {

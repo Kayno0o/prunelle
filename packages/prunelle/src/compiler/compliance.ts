@@ -467,6 +467,8 @@ export interface ProjectComplianceInput {
   publicDir?: string | undefined
   routeFiles: readonly string[]
   analyses: ReadonlyMap<string, ModuleAnalysis>
+  /** Optional cached source reader (e.g. `file => graph.source(file)`), avoiding re-reading files from disk. */
+  source?: ((file: string) => string) | undefined
   compliance?: ComplianceConfig | undefined
   /** `consent.maxAge` from the config, in seconds. */
   consentMaxAge?: number | undefined
@@ -500,6 +502,15 @@ export function pluginChecksTitle(plugins: readonly { name: string }[]): boolean
 export function collectProjectComplianceWarnings(input: ProjectComplianceInput): string[] {
   const { root, srcDir, routesDir, routeFiles, analyses, compliance, consentMaxAge, site, lang, langFromPlugin } = input
   const publicDir = input.publicDir ?? join(root, 'public')
+  const sourceCache = new Map<string, string>()
+  const readSource = (file: string): string => {
+    let code = sourceCache.get(file)
+    if (code === undefined) {
+      code = input.source !== undefined ? input.source(file) : readFileSync(file, 'utf8')
+      sourceCache.set(file, code)
+    }
+    return code
+  }
   const warnings: string[] = []
   if (consentMaxAge !== undefined && consentMaxAge > CNIL_CHOICE_MAX_AGE && !isRuleIgnored('rgpd/consent-retention', compliance))
     warnings.push(formatDiagnostic('prunelle.config.ts:1:1', `[rgpd/consent-retention] consent.maxAge keeps the visitor's choice ${Math.round(consentMaxAge / 86_400)} days, past the 6 months the CNIL recommends before asking again: lower it to 15552000 (180 days) or remove it.`, 'warning'))
@@ -529,26 +540,26 @@ export function collectProjectComplianceWarnings(input: ProjectComplianceInput):
     const routePath = fileToRoutePath(routesDir, file)
     pagePaths.push(routePath)
     if (isLegalNoticePath(routePath, compliance) && !isRuleIgnored('lcen/legal-notice', compliance))
-      warnings.push(...legalNoticeWarnings(relPosix(root, file), readFileSync(file, 'utf8'), analysis))
+      warnings.push(...legalNoticeWarnings(relPosix(root, file), readSource(file), analysis))
     if (matchesNoticePath(routePath, compliance?.privacyNotice, DEFAULT_PRIVACY_PATHS) && !isRuleIgnored('rgpd/privacy-notice', compliance))
-      warnings.push(...placeholderWarnings(relPosix(root, file), readFileSync(file, 'utf8'), PRIVACY_NOTICE_DETAILS))
+      warnings.push(...placeholderWarnings(relPosix(root, file), readSource(file), PRIVACY_NOTICE_DETAILS))
     // Any site that publishes a statement, public body or not, publishes what it says.
     if (isStatementPath(routePath) && !isRuleIgnored('rgaa/accessibility-statement', compliance))
-      warnings.push(...placeholderWarnings(relPosix(root, file), readFileSync(file, 'utf8'), STATEMENT_DETAILS))
+      warnings.push(...placeholderWarnings(relPosix(root, file), readSource(file), STATEMENT_DETAILS))
     if (matchesNoticePath(routePath, undefined, ECO_DECLARATION_PATHS) && !isRuleIgnored('rgesn/declaration', compliance))
-      warnings.push(...placeholderWarnings(relPosix(root, file), readFileSync(file, 'utf8'), ECO_DECLARATION_DETAILS))
+      warnings.push(...placeholderWarnings(relPosix(root, file), readSource(file), ECO_DECLARATION_DETAILS))
   }
   warnings.push(...checkRouteCompliance(pagePaths, compliance))
   if (pagePaths.length > 0 && lang === undefined && langFromPlugin !== true && !isRuleIgnored('rgaa/document-lang', compliance))
     warnings.push(formatDiagnostic('prunelle.config.ts:1:1', '[rgaa/document-lang] No lang in prunelle.config.ts, so every page says <html lang="en"> and @prunellejs/ui speaks English: set lang: \'fr\' (or the language your pages are written in).', 'warning'))
-  for (const finding of rgaaPageFindings({ root, routesDir, routeFiles, analyses, titleChecked: input.titleChecked === true, source: file => readFileSync(file, 'utf8') })) {
-    if (!isRuleIgnored(finding.rule, compliance) && !parsePrunelleIgnores(readFileSync(join(root, finding.file), 'utf8')).fileRules.has(finding.rule))
+  for (const finding of rgaaPageFindings({ root, routesDir, routeFiles, analyses, titleChecked: input.titleChecked === true, source: readSource })) {
+    if (!isRuleIgnored(finding.rule, compliance) && !parsePrunelleIgnores(readSource(join(root, finding.file))).fileRules.has(finding.rule))
       warnings.push(formatDiagnostic(`${finding.file}:${finding.line}:1`, `[${finding.rule}] ${finding.message}`, 'warning'))
   }
   warnings.push(...largePublicFileWarnings(root, isRuleIgnored('rgesn/large-public-file', compliance), publicDir))
   if (!isRuleIgnored('rgpd/privacy-notice', compliance) && !pagePaths.some(p => matchesNoticePath(p, compliance?.privacyNotice, DEFAULT_PRIVACY_PATHS))) {
     const tsxFiles = [...new Set([...srcFiles.filter(file => file.endsWith('.tsx')), ...routeFiles.filter(file => file.endsWith('.tsx'))])].sort()
-    warnings.push(...privacyNoticeWarnings(root, tsxFiles, analyses, compliance?.privacyNotice))
+    warnings.push(...privacyNoticeWarnings(root, tsxFiles, analyses, compliance?.privacyNotice, readSource))
   }
   return warnings
 }
@@ -581,12 +592,14 @@ function findPersonalDataInputOffset(program: Program, ignores: IgnoreMap): numb
 }
 
 // One warning, at the first un-ignored form field collecting an email or a phone number: a single privacy page covers every form.
-function privacyNoticeWarnings(root: string, tsxFiles: readonly string[], analyses: ReadonlyMap<string, ModuleAnalysis>, custom: string | false | undefined): string[] {
+function privacyNoticeWarnings(root: string, tsxFiles: readonly string[], analyses: ReadonlyMap<string, ModuleAnalysis>, custom: string | false | undefined, readSource: (file: string) => string): string[] {
   for (const file of tsxFiles) {
     const analysis = analyses.get(file)
     if (analysis !== undefined && !analysis.hasJsx)
       continue
-    const code = readFileSync(file, 'utf8')
+    const code = readSource(file)
+    if (!code.includes('<input'))
+      continue
     const ignores = parsePrunelleIgnores(code)
     if (ignores.fileRules.has('rgpd/privacy-notice'))
       continue

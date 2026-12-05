@@ -25,6 +25,8 @@ function isRawHtml(value: unknown): value is Html {
 }
 
 const escapeHtml = Bun.escapeHTML
+/** Fast HTML escaper for values statically proven to be strings by the compiler. */
+export const escStr: (value: string) => string = escapeHtml
 
 export function esc(value: unknown): string {
   if (typeof value === 'string')
@@ -426,20 +428,25 @@ export function ssrSlot(html: string): TrackedSlot {
   return slot
 }
 
-function renderIslandBody(
+const ISLAND_PREFIXES = Array.from({ length: 16 }, (_, i) => `i${i}-`)
+
+function formatIslandOutput(
   ctx: ReturnType<typeof currentRenderContext>,
+  openTag: string,
+  propsScript: string,
   render: (() => string) | undefined,
   hydrate: HydrateStrategy | undefined,
   name: string | undefined,
   slot: TrackedSlot | undefined,
-): { idAttr: string, inner: string, hiddenSlot: string } {
+): string {
   let idAttr = ''
   let inner = ''
   if (render !== undefined && hydrate !== 'client') {
     if (ctx !== undefined) {
       const prevPrefix = ctx.idPrefix
       const prevSeq = ctx.idSeq
-      const islandPrefix = `i${ctx.idScope}${ctx.islandSeq++}-`
+      const seq = ctx.islandSeq++
+      const islandPrefix = ctx.idScope === '' && seq < ISLAND_PREFIXES.length ? ISLAND_PREFIXES[seq]! : `i${ctx.idScope}${seq}-`
       ctx.idPrefix = islandPrefix
       ctx.idSeq = 0
       try {
@@ -459,11 +466,10 @@ function renderIslandBody(
       inner = runInIsland(undefined, render, undefined, undefined, name)
     }
   }
-
-  const hiddenSlot = slot !== undefined && !slot.used && slot.html !== ''
-    ? `<template data-pru-slot>${slot.html}</template>`
-    : ''
-  return { idAttr, inner, hiddenSlot }
+  const tag = idAttr === '' ? openTag : `${openTag.slice(0, -1)}${idAttr}>`
+  if (slot !== undefined && !slot.used && slot.html !== '')
+    return `${tag}${inner}<template data-pru-slot>${slot.html}</template>${propsScript}</pru-island>`
+  return propsScript === '' ? `${tag}${inner}</pru-island>` : `${tag}${inner}${propsScript}</pru-island>`
 }
 
 export function ssrIslandStatic(
@@ -481,9 +487,7 @@ export function ssrIslandStatic(
   if (ctx !== undefined)
     recordIslandOn(ctx, chunk, hydrate)
 
-  const { idAttr, inner, hiddenSlot } = renderIslandBody(ctx, render, hydrate, name, slot)
-  const tag = idAttr === '' ? openTag : `${openTag.slice(0, -1)}${idAttr}>`
-  return `${tag}${inner}${hiddenSlot}</pru-island>`
+  return formatIslandOutput(ctx, openTag, '', render, hydrate, name, slot)
 }
 
 
@@ -525,8 +529,8 @@ export function ssrIsland(
     ? ` h="${escAttr(hydrate)}"`
     : ''
 
-  const { idAttr, inner, hiddenSlot } = renderIslandBody(ctx, render, hydrate, name, slot)
-  return `<pru-island c="${escAttr(chunk)}"${propsAttr}${hydrateAttr}${idAttr}>${inner}${hiddenSlot}${propsScript}</pru-island>`
+  const openTag = `<pru-island c="${escAttr(chunk)}"${propsAttr}${hydrateAttr}>`
+  return formatIslandOutput(ctx, openTag, propsScript, render, hydrate, name, slot)
 }
 
 export interface DocumentOptions {
@@ -556,9 +560,9 @@ export interface DocumentOptions {
 }
 
 // A tab icon link (`icon`, `shortcut icon`); an `apple-touch-icon` alone still leaves the browser asking for /favicon.ico.
-const TAB_ICON_RE = /<link\b[^>]*\brel=["']?(?:[^"'>]*\s)?icon(?=[\s"'>])/i
+export const TAB_ICON_RE = /<link\b[^>]*\brel=["']?(?:[^"'>]*\s)?icon(?=[\s"'>])/i
 // Named in a page with no icon of its own: the browser takes it as the icon and never requests /favicon.ico, which most apps answer with a 404.
-const EMPTY_ICON = '<link rel="icon" href="data:,">'
+export const EMPTY_ICON = '<link rel="icon" href="data:,">'
 
 export function renderDocument(options: DocumentOptions): string {
   const { body, head = '', headTags, lang = 'en', htmlAttrs, runtimeScript, alwaysLoadRuntime, regionScript, buildId, preloadChunks, chunkImports, styles, hasIslands, hasSuspense, hasFavicon, navigation, skipKeepScroll } = options

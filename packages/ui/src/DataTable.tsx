@@ -198,31 +198,30 @@ export function DataTable(props: DataTableProps) {
             </tr>
           </thead>
           <tbody>
-            {table.visible.value.length === 0
-              ? (
-                  <tr data-part="empty">
-                    <td colspan={Math.max(1, props.columns.length + (selectable() ? 1 : 0))}>
-                      {props.emptyLabel ?? labels.empty}
-                    </td>
-                  </tr>
-                )
-              : table.visible.value.map(row => (
-                  <tr key={keyOf(row)} data-selected={table.isSelected(keyOf(row)) ? 'true' : undefined}>
-                    {selectable() && (
-                      <td data-part="select-col">
-                        <input
-                          type="checkbox"
-                          checked={table.isSelected(keyOf(row))}
-                          aria-label={`${props.selectRowLabel ?? labels.selectRow} ${String(row[labelKey()] ?? keyOf(row))}`}
-                          onChange={() => table.toggleSelect(keyOf(row))}
-                        />
-                      </td>
-                    )}
-                    {props.columns.map(col => (
-                      <td key={col.key}>{String(row[col.key] ?? '')}</td>
-                    ))}
-                  </tr>
+            {table.visible.value.length === 0 && (
+              <tr data-part="empty">
+                <td colspan={Math.max(1, props.columns.length + (selectable() ? 1 : 0))}>
+                  {props.emptyLabel ?? labels.empty}
+                </td>
+              </tr>
+            )}
+            {table.visible.value.map(row => (
+              <tr key={keyOf(row)} data-selected={table.isSelected(keyOf(row)) ? 'true' : undefined}>
+                {selectable() && (
+                  <td data-part="select-col">
+                    <input
+                      type="checkbox"
+                      checked={table.isSelected(keyOf(row))}
+                      aria-label={`${props.selectRowLabel ?? labels.selectRow} ${String(row[labelKey()] ?? keyOf(row))}`}
+                      onChange={() => table.toggleSelect(keyOf(row))}
+                    />
+                  </td>
+                )}
+                {props.columns.map(col => (
+                  <td key={col.key}>{String(row[col.key] ?? '')}</td>
                 ))}
+              </tr>
+            ))}
           </tbody>
         </table>
       </div>

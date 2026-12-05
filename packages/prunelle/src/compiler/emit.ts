@@ -20,7 +20,7 @@ export const DELEGATED_EVENTS = new Set([
 ])
 
 // Helpers kept out of the dom core, which every island loads: a page pays for them only when one of its islands binds them.
-const ATTR_HELPERS = ['setAttr', 'setClass', 'setProp', 'setSelectValues', 'setStyle']
+const ATTR_HELPERS = ['setAttr', 'setClass', 'setHtmlClass', 'setProp', 'setSafeAttr', 'setSelectValues', 'setStyle']
 const CLAIM_HELPERS = ['claimRange', 'eachStatic', 'frag', 'fragText', 'skipRange', 'skipText']
 const EXTRA_HELPERS = ['catchBoundary', 'fragInsert', 'fragRange', 'insert', 'insertStatic', 'mergeProps', 'omit', 'propDefault', 'setInnerHtml', 'show', 'spread']
 

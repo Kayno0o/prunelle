@@ -1,7 +1,7 @@
 // Resolves an import the way prunelle build follows it: relative files, then packages and tsconfig aliases through Bun's resolver; prunelle, node:, bun and virtual prefixes stay unresolved.
 
 import { statSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, extname, join, resolve } from 'node:path'
 import pkg from '../../package.json' with { type: 'json' }
 
 export const PRUNELLE_SRC_ROOT = resolve(import.meta.dir, '..')
@@ -12,9 +12,15 @@ const JS_SUFFIX_RE = /\.(?:js|jsx|mjs)$/
 export function resolveImportPath(fromFile: string, specifier: string): string | undefined {
   if (specifier.startsWith('.')) {
     const base = resolve(dirname(fromFile), specifier)
-    // NodeNext projects write `./Counter.js` for `Counter.tsx`: the source file stands behind the suffix, as for TypeScript.
-    const bare = base.replace(JS_SUFFIX_RE, '')
-    const candidates = [base, `${base}.tsx`, `${base}.ts`, join(base, 'index.tsx'), join(base, 'index.ts'), ...bare === base ? [] : [`${bare}.tsx`, `${bare}.ts`]]
+    let candidates: string[]
+    if (extname(base) === '') {
+      candidates = [`${base}.tsx`, `${base}.ts`, join(base, 'index.tsx'), join(base, 'index.ts'), base]
+    }
+    else {
+      // NodeNext projects write `./Counter.js` for `Counter.tsx`: the source file stands behind the suffix, as for TypeScript.
+      const bare = base.replace(JS_SUFFIX_RE, '')
+      candidates = [base, `${base}.tsx`, `${base}.ts`, join(base, 'index.tsx'), join(base, 'index.ts'), ...(bare === base ? [] : [`${bare}.tsx`, `${bare}.ts`])]
+    }
     for (const c of candidates) {
       if (statSync(c, { throwIfNoEntry: false })?.isFile())
         return c

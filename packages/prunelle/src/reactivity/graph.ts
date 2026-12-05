@@ -1,5 +1,9 @@
 // Internal dependency-graph links, flags, and ownership list primitives for the reactive kernel.
 
+declare const PRUNELLE_COMPUTED: boolean | undefined
+if (typeof PRUNELLE_COMPUTED === 'undefined')
+  (globalThis as Record<string, unknown>).PRUNELLE_COMPUTED = true
+
 const enum F {
   CLEAN = 0,
   CHECK = 1,
@@ -80,7 +84,7 @@ export function propagate(dep: DepNode, flag: number, q: SubNode[], propWave: nu
           q.push(sub)
         }
       }
-      else if (f & F.COMPUTED) {
+      else if ((typeof PRUNELLE_COMPUTED === 'undefined' || PRUNELLE_COMPUTED) && (f & F.COMPUTED)) {
         const comp = sub as unknown as ComputedLike
         if (prev === F.CLEAN || comp.pw !== propWave) {
           comp.pw = propWave
@@ -89,6 +93,8 @@ export function propagate(dep: DepNode, flag: number, q: SubNode[], propWave: nu
         }
       }
     }
+    if (!(typeof PRUNELLE_COMPUTED === 'undefined' || PRUNELLE_COMPUTED))
+      return
     cur = propStack.pop()
     fFlag = F.CHECK
   }
@@ -220,15 +226,36 @@ export function linkSub(dep: DepNode, sub: SubNode): void {
   dep.le = e
 
   const cur = sub.c
-  if (cur && cur.d === dep) {
-    cur.e = e
-    cur.v = dep.v
-    sub.c = cur.nd
-    return
+  if (cur) {
+    if (cur.d === dep) {
+      cur.e = e
+      cur.v = dep.v
+      sub.c = cur.nd
+      return
+    }
+    // Reuse an existing link reordered later in this subscriber's dep list without allocating or touching the source's sub list.
+    for (let n = sub.dt, i = 0; n && n !== cur && i < 16; n = n.pd, i++) {
+      if (n.d === dep) {
+        const sp = n.pd!
+        const sn = n.nd
+        sp.nd = sn
+        if (sn) sn.pd = sp
+        else sub.dt = sp
+        const prev = cur.pd
+        n.pd = prev
+        n.nd = cur
+        cur.pd = n
+        if (prev) prev.nd = n
+        else sub.d = n
+        n.e = e
+        n.v = dep.v
+        return
+      }
+    }
   }
 
   const link: Link = { d: dep, s: sub, v: dep.v, e, pd: undefined, nd: undefined, ps: undefined, ns: undefined }
-  if (!(sub.f & F.UNOBSERVED))
+  if (!(typeof PRUNELLE_COMPUTED === 'undefined' || PRUNELLE_COMPUTED) || !(sub.f & F.UNOBSERVED))
     addSub(link)
 
   if (cur) {
@@ -267,13 +294,15 @@ export function addSub(link: Link): void {
     }
     else {
       dep.s = dep.st = cur
-      if (dep.f & F.UNOBSERVED) {
+      if ((typeof PRUNELLE_COMPUTED === 'undefined' || PRUNELLE_COMPUTED) && (dep.f & F.UNOBSERVED)) {
         const comp = dep as unknown as SubNode
         comp.f &= ~F.UNOBSERVED
         for (let l = comp.d; l; l = l.nd)
           (stack ??= []).push(l)
       }
     }
+    if (!(typeof PRUNELLE_COMPUTED === 'undefined' || PRUNELLE_COMPUTED))
+      return
     cur = stack?.pop()
   }
 }
@@ -300,7 +329,7 @@ export function removeSub(link: Link): void {
       d.st = ps
     cur.ps = cur.ns = undefined
     if (!d.s) {
-      if ((d.f & (F.COMPUTED | F.UNOBSERVED)) === F.COMPUTED) {
+      if ((typeof PRUNELLE_COMPUTED === 'undefined' || PRUNELLE_COMPUTED) && (d.f & (F.COMPUTED | F.UNOBSERVED)) === F.COMPUTED) {
         const comp = d as unknown as SubNode
         comp.f |= F.UNOBSERVED
         for (let l = comp.d; l; l = l.nd)
@@ -310,6 +339,8 @@ export function removeSub(link: Link): void {
         d.u()
       }
     }
+    if (!(typeof PRUNELLE_COMPUTED === 'undefined' || PRUNELLE_COMPUTED))
+      return
     cur = stack?.pop()
   }
 }
@@ -327,7 +358,7 @@ function unlink(l: Link): void {
   else
     s.dt = pd
   l.pd = l.nd = undefined
-  if (!(s.f & F.UNOBSERVED))
+  if (!(typeof PRUNELLE_COMPUTED === 'undefined' || PRUNELLE_COMPUTED) || !(s.f & F.UNOBSERVED))
     removeSub(l)
 }
 
@@ -353,7 +384,7 @@ export function unlinkRemaining(sub: SubNode): void {
 export function unlinkAll(sub: SubNode): void {
   let l = sub.d
   sub.d = sub.dt = sub.c = undefined
-  if (sub.f & F.UNOBSERVED)
+  if ((typeof PRUNELLE_COMPUTED === 'undefined' || PRUNELLE_COMPUTED) && (sub.f & F.UNOBSERVED))
     return
   while (l) {
     const next = l.nd
@@ -402,7 +433,7 @@ function detach(node: Owned, f: number): void {
   node.f = f | F.DISPOSED
   if (f & (F.COMPUTED | F.EFFECT))
     unlinkAll(node as unknown as SubNode)
-  if (f & F.COMPUTED)
+  if ((typeof PRUNELLE_COMPUTED === 'undefined' || PRUNELLE_COMPUTED) && (f & F.COMPUTED))
     unlinkSubs(node as unknown as DepNode)
 }
 
@@ -413,7 +444,7 @@ export function disposeOwner(node: Owner): void {
     return
   unadopt(node)
   detach(node, f)
-  if (!(f & F.COMPUTED))
+  if (!(typeof PRUNELLE_COMPUTED === 'undefined' || PRUNELLE_COMPUTED) || !(f & F.COMPUTED))
     releaseOwned(node)
 }
 
@@ -432,7 +463,7 @@ export function releaseOwned(owner: Owner): void {
       if (f & F.DISPOSED)
         continue
       detach(child, f)
-      if (!(f & F.COMPUTED)) {
+      if (!(typeof PRUNELLE_COMPUTED === 'undefined' || PRUNELLE_COMPUTED) || !(f & F.COMPUTED)) {
         const co = child as Owner
         if (co.fs || co.cl) {
           ;(stack ??= []).push(cur)

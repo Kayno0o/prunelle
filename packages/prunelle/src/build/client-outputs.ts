@@ -17,12 +17,11 @@ export async function scanEnvLeaks(
   clientLeaks: Set<string>,
 ): Promise<void> {
   const { root, clientDir, graph } = env
-  for (const output of outputs) {
-    if (!output.path.endsWith('.js'))
-      continue
+  const jsOutputs = outputs.filter(output => output.path.endsWith('.js'))
+  await Promise.all(jsOutputs.map(async (output) => {
     const js = await output.text()
     if (!js.includes('process.env') && !js.includes('Bun.env'))
-      continue
+      return
     const relFile = relPosix(clientDir, output.path)
     const info = metafile?.outputs[relFile] ?? metafile?.outputs[`./${relFile}`]
     for (const [inKey, input] of Object.entries(info?.inputs ?? {})) {
@@ -35,7 +34,7 @@ export async function scanEnvLeaks(
       if (program !== undefined && readsPrivateEnv(program, inlinedEnvKey))
         clientLeaks.add(`${relPosix(root, abs)} reads process.env or Bun.env (only a process.env.PUBLIC_* set at build time is inlined)`)
     }
-  }
+  }))
 }
 
 // Each emitted file of the metafile into the result: the runtime and region scripts, the island chunks and the stylesheets.

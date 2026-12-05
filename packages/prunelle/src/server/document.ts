@@ -2,10 +2,12 @@
 
 import type { DocumentHeadContext, PrunellePlugin, ServerErrorInfo } from '../plugins/index'
 import type { RenderContext } from '../ssr/context'
+import type { DocumentOptions } from '../ssr/index'
 import type { Navigation } from '../ssr/navigation'
 import type { RequestContext } from './http'
 import type { SecurityHeadersOptions, TrustProxy } from './security'
-import { cspSha256 } from '../ssr/navigation'
+import { EMPTY_ICON, renderDocument, TAB_ICON_RE } from '../ssr/index'
+import { cspSha256, withKeepScroll } from '../ssr/navigation'
 import { readBufferedOrPassThrough } from './compress'
 import { extractRenderedIslands, makeRequestContext } from './http'
 import { inlineStyleHashes, PRUNELLE_ISLAND_STYLE_HASH, PRUNELLE_STREAM_SCRIPT_HASH, PRUNELLE_SUSPENSE_STYLE_HASH, resolveCspPolicy, withCspHashes } from './security'
@@ -168,6 +170,118 @@ export function resolveRenderedIslands(rctx: RenderContext, body: string): { has
   return { hasIslands: false, eagerChunks: [] }
 }
 
+export interface DynamicDocShell {
+  lang: string
+  headOpen: string
+  staticHeadTags: string
+  hasStaticTabIcon: boolean
+  tailNoIslands: string
+  tailWithIslands: string | undefined
+  defaultEagerChunks: readonly string[]
+  skipKeepScroll: boolean
+}
+
+const COMBINED_ISLAND_STYLE = 'pru-island,pru-slot,pru-s{display:contents}'
+const EMPTY_STYLE_HASHES: string[] = []
+
+function extractShellTail(doc: DocumentOptions, hasIslands: boolean, preloadChunks: readonly string[]): { headOpen: string, staticHeadTags: string, tail: string } {
+  const staticTags = doc.headTags !== undefined ? [...doc.headTags] : []
+  const rendered = renderDocument({
+    ...doc,
+    body: '\0',
+    head: '\x01',
+    headTags: [...staticTags, '\x02'],
+    hasFavicon: true,
+    preloadChunks,
+    hasIslands,
+    skipKeepScroll: true,
+  })
+  const m1 = rendered.indexOf('\x01')
+  const m2 = rendered.indexOf('\x02', m1 + 1)
+  const m0 = rendered.indexOf('\0', m2 + 1)
+  return {
+    headOpen: rendered.slice(0, m1),
+    staticHeadTags: rendered.slice(m1 + 1, m2),
+    tail: rendered.slice(m2 + 1, m0),
+  }
+}
+
+/** Precomputes a dynamic route's static `<head>` prefix/tail parts once at startup so per-request renders skip regex, `Set`, and attribute loops. */
+export function buildDynamicDocShell(
+  doc: DocumentOptions,
+  islandChunks: readonly string[],
+  eagerIslandChunks: readonly string[] | undefined,
+  skipKeepScroll: boolean,
+): DynamicDocShell {
+  const noIslands = extractShellTail(doc, false, [])
+  const defaultEagerChunks = eagerIslandChunks ?? islandChunks
+  const withIslands = islandChunks.length > 0 ? extractShellTail(doc, true, defaultEagerChunks).tail : undefined
+  return {
+    lang: doc.lang ?? 'en',
+    headOpen: noIslands.headOpen,
+    staticHeadTags: noIslands.staticHeadTags,
+    hasStaticTabIcon: doc.hasFavicon === true || TAB_ICON_RE.test(noIslands.staticHeadTags),
+    tailNoIslands: noIslands.tail,
+    tailWithIslands: withIslands,
+    defaultEagerChunks,
+    skipKeepScroll,
+  }
+}
+
+function hasCustomHtmlAttrs(attrs: Record<string, string>, expectedLang: string): boolean {
+  for (const k in attrs) {
+    if (k !== 'lang' || attrs[k] !== expectedLang)
+      return true
+  }
+  return false
+}
+
+function sameChunkList(actual: readonly string[], expected: readonly string[]): boolean {
+  if (actual.length !== expected.length)
+    return false
+  for (let i = 0; i < actual.length; i++) {
+    if (actual[i] !== expected[i])
+      return false
+  }
+  return true
+}
+
+/** Renders a non-streamed dynamic page using its prebuilt shell, returning `undefined` when custom `htmlAttrs`/islands need full `renderDocument`. */
+export function renderFromDynamicShell(
+  shell: DynamicDocShell,
+  body: string,
+  head: string,
+  lang: string,
+  htmlAttrs: Record<string, string>,
+  hasIslands: boolean,
+  preloadChunks: readonly string[],
+): string | undefined {
+  if (lang !== shell.lang || hasCustomHtmlAttrs(htmlAttrs, shell.lang) || (head !== '' && head.includes(COMBINED_ISLAND_STYLE)))
+    return undefined
+  let tail: string
+  if (!hasIslands) {
+    if (preloadChunks.length > 0)
+      return undefined
+    tail = shell.tailNoIslands
+  }
+  else {
+    if (shell.tailWithIslands === undefined || !sameChunkList(preloadChunks, shell.defaultEagerChunks))
+      return undefined
+    tail = shell.tailWithIslands
+  }
+  const hasDynamicIcon = !shell.hasStaticTabIcon && head !== '' && (head.includes('icon') || head.includes('ICON')) && TAB_ICON_RE.test(head)
+  const icon = shell.hasStaticTabIcon || hasDynamicIcon ? '' : EMPTY_ICON
+  const prefix = `${shell.headOpen}${head}${shell.staticHeadTags}${icon}${tail}`
+  return shell.skipKeepScroll ? `${prefix}${body}</body></html>` : withKeepScroll(prefix, body, '</body></html>')
+}
+
+export interface ResolvedDocumentHead {
+  head: string
+  lang: string
+  htmlAttrs: Record<string, string>
+  styleHashes: string[]
+}
+
 export interface DocumentHooksOptions {
   plugins: readonly PrunellePlugin[]
   lang: string
@@ -186,23 +300,14 @@ export function createDocumentHooks(options: DocumentHooksOptions) {
   const hasHeadHooks = headHooks.length > 0
   const hasHtmlTransformers = htmlTransformers.length > 0
 
-  async function resolveDocumentHead(
+  async function resolveDocumentHeadAsync(
     rctx: RenderContext,
+    collectedParts: string,
     baseHeadTags: readonly string[] | undefined,
     url: URL,
     req?: Request,
     ctx?: RequestContext,
-  ): Promise<{ head: string, lang: string, htmlAttrs: Record<string, string>, styleHashes: string[] }> {
-    const collectedParts = rctx.headParts.join('')
-    if (!hasHeadHooks) {
-      return {
-        head: (rctx.title ?? '') + collectedParts,
-        lang: rctx.htmlAttrs.lang ?? lang,
-        htmlAttrs: rctx.htmlAttrs,
-        styleHashes: [],
-      }
-    }
-
+  ): Promise<ResolvedDocumentHead> {
     const headCtx = ctx ?? makeRequestContext(req ?? new Request(url.toString()), {}, { trustProxy, url }).ctx
     const htmlAttrs: Record<string, string> = { ...rctx.htmlAttrs }
     const initialTitleTag = rctx.title
@@ -264,8 +369,28 @@ export function createDocumentHooks(options: DocumentHooksOptions) {
       head: titleHtml + collectedParts + addedHtml,
       lang: htmlAttrs.lang ?? currentLang,
       htmlAttrs,
-      styleHashes: addedHtml !== '' ? inlineStyleHashes(addedHtml) : [],
+      styleHashes: addedHtml !== '' ? inlineStyleHashes(addedHtml) : EMPTY_STYLE_HASHES,
     }
+  }
+
+  function resolveDocumentHead(
+    rctx: RenderContext,
+    baseHeadTags: readonly string[] | undefined,
+    url: URL,
+    req?: Request,
+    ctx?: RequestContext,
+  ): ResolvedDocumentHead | Promise<ResolvedDocumentHead> {
+    const parts = rctx.headParts
+    const collectedParts = parts.length === 0 ? '' : parts.length === 1 ? parts[0]! : parts.join('')
+    if (!hasHeadHooks) {
+      return {
+        head: (rctx.title ?? '') + collectedParts,
+        lang: rctx.htmlAttrs.lang ?? lang,
+        htmlAttrs: rctx.htmlAttrs,
+        styleHashes: EMPTY_STYLE_HASHES,
+      }
+    }
+    return resolveDocumentHeadAsync(rctx, collectedParts, baseHeadTags, url, req, ctx)
   }
 
   async function applyHtmlTransforms(html: string, url: URL, req?: Request, ctx?: RequestContext): Promise<string> {

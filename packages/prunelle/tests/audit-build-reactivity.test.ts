@@ -559,14 +559,14 @@ describe('audit #3526 — Box 36: disposed row owners & computeds unlink from pa
       expect(parentEl.children.length).toBe(10)
 
       let childOwners = 0
-      // The loop's own effect (flag 32) shares the list with its row owners.
+      // Rows are owned by loop's single cleanup instead of splicing N owners into parentOwner.fs.
       let cur = rootOwner!.fs
       while (cur !== undefined) {
         if (!(cur.f & 32))
           childOwners++
         cur = cur.no
       }
-      expect(childOwners).toBe(10)
+      expect(childOwners).toBe(0)
 
       dispose()
       expect(rootOwner!.fs).toBeUndefined()

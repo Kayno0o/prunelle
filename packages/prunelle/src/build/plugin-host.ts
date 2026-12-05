@@ -300,7 +300,8 @@ export function createPluginHost(options: PluginHostOptions) {
         for (const rel of Object.values(route.prerendered ?? {}))
           once(join(outDir, rel))
       }
-      await precompressFiles(pending, 256, options.root)
+      if (pending.length > 0)
+        await precompressFiles(pending, 256, options.root)
     },
   }
 }

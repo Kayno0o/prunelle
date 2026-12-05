@@ -1,8 +1,9 @@
 // Element attribute, event, spread, ref, component callee, and raw-text compilation helpers for the DOM compiler.
 
 import type { JSXElement, Node, Program } from 'oxc-parser'
+import { URL_ATTRS } from '../attrs'
 import { walk } from './ast'
-import { DELEGATED_EVENTS } from './emit'
+import { DELEGATED_EVENTS, SVG_CHILD_TAGS } from './emit'
 import { isStaticPropExpr } from './props'
 import { cleanJsxText, collectPatternNames, DOM_PROPS, escapeRawText, escapeStaticAttr, EVENT_ATTR, filterMeaningfulChildren, isBlockedAttr, isStringBoolAttr, isUnsafeUrlAttr, jsxTagName, unwrapTsExpr } from './shared'
 import { formatStaticAttrValue, formatStaticStyleExpr, staticLiteralOrTemplate } from './ssr-helpers'
@@ -12,7 +13,7 @@ const PURE_CALL_GLOBALS = new Set(['String', 'Number', 'Boolean', 'parseInt', 'p
 const PURE_UNARY_OPS = new Set(['!', '+', '-', '~', 'typeof', 'void'])
 const ROW_SIGNAL_RE = /^_(?:r|i)\d+\.value$/
 const SIMPLE_PROP_RE = /^[A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*$/
-const LEAF_DOM_OPS = ['setText', 'setClass', 'setAttr', 'setStyle'] as const
+const LEAF_DOM_OPS = ['setText', 'setClass', 'setHtmlClass', 'setAttr', 'setSafeAttr', 'setStyle'] as const
 const DELEGATED_EVENT_OP_RE = /^_e\d+\.\$\$[a-z]+ = /
 
 function collectMemberDepKeys(node: Extract<Node, { type: 'MemberExpression' }>, scopeRewrites: ReadonlyMap<string, string>, keys: Set<string>): boolean {
@@ -97,7 +98,9 @@ export function extractLeafDepKey(rawNode: Node, scopeRewrites: ReadonlyMap<stri
       return undefined
   }
   const keys = new Set<string>()
-  return collectLeafDepKeys(rawNode, scopeRewrites, keys) && keys.size === 1 ? keys.values().next().value : undefined
+  if (!collectLeafDepKeys(rawNode, scopeRewrites, keys) || keys.size === 0)
+    return undefined
+  return keys.size === 1 ? keys.values().next().value : [...keys].sort().join('&')
 }
 
 /** Merges barrier-free leaf DOM effects sharing the exact same single reactive dependency key into one `__effect` placed at the last op of the group. */
@@ -312,7 +315,8 @@ function emitDomExprAttr(
 
   const exprCode = compileExpression(expr, scopeRewrites)
   if (name === 'class') {
-    pushLeafDomOp(ops, depKeys, `${use('setClass')}(${elVar}, ${exprCode})`, expr, scopeRewrites, use)
+    const classHelper = tag === 'svg' || SVG_CHILD_TAGS.has(tag) ? 'setClass' : 'setHtmlClass'
+    pushLeafDomOp(ops, depKeys, `${use(classHelper)}(${elVar}, ${exprCode})`, expr, scopeRewrites, use)
   }
   else if (DOM_PROPS.has(name)) {
     const isSelectVal = isSelect && name === 'value'
@@ -323,7 +327,8 @@ function emitDomExprAttr(
     pushLeafDomOp(targetOps, undefined, call, expr, scopeRewrites, use)
   }
   else {
-    pushLeafDomOp(ops, depKeys, `${use('setAttr')}(${elVar}, ${JSON.stringify(name)}, ${exprCode})`, expr, scopeRewrites, use)
+    const attrHelper = URL_ATTRS.has(name.toLowerCase()) ? 'setAttr' : 'setSafeAttr'
+    pushLeafDomOp(ops, depKeys, `${use(attrHelper)}(${elVar}, ${JSON.stringify(name)}, ${exprCode})`, expr, scopeRewrites, use)
   }
   return ''
 }

@@ -6,6 +6,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { build } from '../src/build/index'
+import { compileDom, compileSsr } from '../src/compiler/index'
+import { batch, effect, root, signal } from '../src/reactivity/index'
 import { CompressionCache, pickEncoding } from '../src/server/compress'
 import { createHealthHandler } from '../src/server/health'
 import { createServer } from '../src/server/index'
@@ -266,5 +268,111 @@ describe('performance optimizations', () => {
     expect(h2.headers.get('x-request-id')).toBe('req-2')
     expect(h1.headers.get('content-length')).toBe('11')
     expect(await h1.text()).toBe('{"ok":true}')
+  })
+
+  test('type-specialized SSR emits escStr/raw numbers/array-checked loops and sync elision; DOM emits setHtmlClass/setSafeAttr and multi-dep coalescing', async () => {
+    const rootDir = makeTempApp({
+      'src/data.ts': `
+        export interface Item { id: number; name: string; tags: string[] }
+        export function makeItems(): Item[] { return [{ id: 7, name: 'A & B', tags: ['<x>'] }] }
+        export const ITEMS = makeItems()
+        export function fmt(n: number): string { return '#' + n }
+      `,
+      'src/routes/index.tsx': `
+        import { fmt, ITEMS } from '../data'
+        export default async function Page() {
+          const items = ITEMS
+          return (
+            <section>
+              <p>{items.length}</p>
+              <ul>
+                {items.map(item => (
+                  <li key={item.id}>
+                    <span>{item.name}</span>
+                    <b>{item.id}</b>
+                    <i>{fmt(item.id)}</i>
+                    <ul>{item.tags.map(t => <li key={t}>{t}</li>)}</ul>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )
+        }
+      `,
+    })
+    await build({ root: rootDir, minify: true })
+    const serverEntry = readFileSync(join(rootDir, 'dist/server/_entry.js'), 'utf8')
+    const pageStart = serverEntry.indexOf('__pruSyncDefault = function Page')
+    expect(pageStart).toBeGreaterThan(-1)
+    const pageSlice = serverEntry.slice(pageStart, pageStart + 700)
+    expect(pageSlice).toContain('escStr(item.name)')
+    expect(pageSlice).toContain('escStr(fmt(item.id))')
+    expect(pageSlice).toContain('escStr(t)')
+    expect(pageSlice).not.toContain('Array.isArray')
+
+    const app = await createServer({ root: rootDir })
+    try {
+      const html = await (await app.handle(new Request('http://localhost/'))).text()
+      expect(html).toContain('<p>1</p>')
+      expect(html).toContain('<span>A &amp; B</span><b>7</b><i>#7</i>')
+      expect(html).toContain('<li>&lt;x&gt;</li>')
+    }
+    finally {
+      await app.dispose?.()
+    }
+
+    const dom = compileDom('Item.tsx', `
+      import { signal } from 'prunelle'
+      export function Item() {
+        const a = signal(1)
+        const b = signal(1)
+        return <button class={a.value === b.value ? 'on' : ''} data-active={a.value === b.value ? 'true' : undefined} aria-selected={a.value === b.value}>ok</button>
+      }
+    `).code
+    expect(dom).toContain('__setHtmlClass(')
+    expect(dom).toContain('__setSafeAttr(')
+    expect(dom).not.toContain('__setClass(')
+    expect(dom).not.toContain('__setAttr(')
+    // All three leaf bindings share {a, b} and coalesce into one effect.
+    expect(dom.match(/__effect\(/g)?.length).toBe(1)
+
+    // Backward-scan Link reuse on dynamic dep reordering preserves exact reactive results.
+    const sigs = Array.from({ length: 16 }, (_, i) => signal(i))
+    let reverse = false
+    let sum = 0
+    let runs = 0
+    root((dispose) => {
+      effect(() => {
+        runs++
+        let acc = 0
+        if (reverse) {
+          for (let i = 15; i >= 0; i--) acc += sigs[i]!.value
+        }
+        else {
+          for (let i = 0; i < 16; i++) acc += sigs[i]!.value
+        }
+        sum = acc
+      })
+      expect(sum).toBe(120)
+      for (let step = 0; step < 6; step++) {
+        reverse = !reverse
+        batch(() => {
+          sigs[0]!.value += 1
+          sigs[15]!.value += 2
+        })
+      }
+      expect(runs).toBe(7)
+      expect(sum).toBe(120 + 6 * 3)
+      dispose()
+    })
+
+    // Unused feature defines are stripped cleanly from client runtime & loop chunks.
+    const ssrLoop = compileSsr('BlockMap.tsx', `
+      export function Page({ list }: { list: { id: number; name: string }[] }) {
+        return <ul>{list.map(x => { const label = x.name.toUpperCase(); return <li key={x.id}>{label}</li> })}</ul>
+      }
+    `).code
+    expect(ssrLoop).toContain('for (let ')
+    expect(ssrLoop).not.toContain('.map(')
   })
 })

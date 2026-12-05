@@ -16,7 +16,7 @@ import { buildAsides } from './asides'
 import { isInNodeModules, isTsFile, relPosix, runBunBuild } from './files'
 import { isInside } from './is-inside'
 import { stampFiles, stampsMatch } from './graph'
-import { entryStaticImports, hydrateStrategies, islandLoaderFeatures, writeClientEntries } from './client-entries'
+import { clientRuntimeFeatures, entryStaticImports, hydrateStrategies, islandLoaderFeatures, writeClientEntries } from './client-entries'
 import { recordMetafileOutputs, scanEnvLeaks } from './client-outputs'
 import { clientLeakError, islandKey } from './islands'
 import { pluginHookError } from './plugin-host'
@@ -190,6 +190,7 @@ function buildClientSignature(
   strategies: ReturnType<typeof hydrateStrategies>['strategies'],
   hasClientOnlyHydrate: boolean,
   loaderFeatures: ReturnType<typeof islandLoaderFeatures>,
+  runtimeFeatures: ReturnType<typeof clientRuntimeFeatures>,
   envDefines: Readonly<Record<string, string>>,
 ): string {
   if (env.cache === undefined)
@@ -204,6 +205,7 @@ function buildClientSignature(
     strategies,
     hasClientOnlyHydrate,
     loaderFeatures,
+    runtimeFeatures,
     pluginClientEntries,
     hasRegions,
     standaloneCss: [...standaloneCss].sort(),
@@ -248,9 +250,10 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[]): Prom
   const transforms = pluginTransforms(env.plugins)
   const { strategies, hasClientOnlyHydrate } = hydrateStrategies(graph.analyses.values())
   const loaderFeatures = islandLoaderFeatures(env)
+  const runtimeFeatures = clientRuntimeFeatures(env, pluginClientEntries, loaderFeatures.hasScriptProps)
 
   const envDefines = publicEnvDefines()
-  const clientSignature = buildClientSignature(env, standaloneCss, pluginClientEntries, hasRegions, transforms.key, strategies, hasClientOnlyHydrate, loaderFeatures, envDefines)
+  const clientSignature = buildClientSignature(env, standaloneCss, pluginClientEntries, hasRegions, transforms.key, strategies, hasClientOnlyHydrate, loaderFeatures, runtimeFeatures, envDefines)
 
   const reused = reuseClientBuild(env, clientSignature)
   if (reused !== undefined)
@@ -265,7 +268,8 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[]): Prom
   const clientLeaks = new Set<string>()
   const inlinedEnvKey = (key: string): boolean => key === 'NODE_ENV' || `process.env.${key}` in envDefines
   const plugin = clientPlugin({ root, isDev: env.isDev, graph, cache, actionsByFile, transforms, leaks: clientLeaks, localExports: localIslandExports(islands.targets.values()), clientKeep: islands.clientKeep, seedsModuleState: islands.seedsModuleState })
-  const asides = await buildAsides(env, islands.targets.size > 0)
+  const asides = await buildAsides(env, islands.targets.size > 0, actionsByFile.size > 0)
+  const hasStrategies = strategies.visible || strategies.idle || strategies.interaction || strategies.media
 
   const clientResult = await runBunBuild('client', env.root, () => {
     if (clientLeaks.size > 0)
@@ -284,6 +288,7 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[]): Prom
     external: asides.external,
     define: {
       ...asides.define,
+      PRUNELLE_STRATEGIES: String(hasStrategies),
       PRUNELLE_VISIBLE: String(strategies.visible),
       PRUNELLE_IDLE: String(strategies.idle),
       PRUNELLE_INTERACTION: String(strategies.interaction),
@@ -291,6 +296,11 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[]): Prom
       PRUNELLE_CLIENT_ONLY: hasClientOnlyHydrate ? 'true' : 'false',
       PRUNELLE_SLOTS: String(loaderFeatures.hasSlots),
       PRUNELLE_SCRIPT_PROPS: String(loaderFeatures.hasScriptProps),
+      PRUNELLE_COMPUTED: String(runtimeFeatures.hasComputed),
+      PRUNELLE_CATCH: String(runtimeFeatures.hasCatch),
+      PRUNELLE_RECORD_WRITES: String(runtimeFeatures.hasRecordWrites),
+      PRUNELLE_LOOP_MULTI: String(runtimeFeatures.hasLoopMulti),
+      ...(!runtimeFeatures.hasReviveProps ? { PRUNELLE_REVIVE: 'false' } : {}),
       PRUNELLE_BROWSER: 'true',
       'process.env.NODE_ENV': JSON.stringify(env.nodeEnv ?? (env.isDev ? 'development' : 'production')),
       ...envDefines,
@@ -531,13 +541,14 @@ export async function buildServer(env: BundleEnv, entries: string[], serverRoot:
     return false
   }
 
+  const serverLoadFilter = islands.seedsModuleState || transforms.active ? TS_FILTER : /\.tsx$/
   const serverPlugin: BunPlugin = {
     name: 'prunelle-server',
     setup(b) {
       resolveServerImports(b, env.isDev, root, reachesTsx, externalOutDir)
-      b.onLoad({ filter: TS_FILTER }, (args) => {
+      b.onLoad({ filter: serverLoadFilter }, (args) => {
         if (!args.path.endsWith('.tsx')) {
-          if (isInNodeModules(args.path))
+          if (isInNodeModules(args.path) || isInside(args.path, PRUNELLE_SRC_ROOT))
             return undefined
           const raw = graph.source(args.path)
           const named = islands.seedsModuleState ? nameModuleState(raw, args.path, relPosix(root, args.path), 'server') : raw

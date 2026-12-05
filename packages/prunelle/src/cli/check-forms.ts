@@ -122,7 +122,7 @@ function safeExportTarget(graph: ModuleGraph, file: string, exportName: string):
   return resolveExportTarget(graph, f => graph.analyses.get(f), file, exportName) ?? { file, exportName }
 }
 
-function createActionResolver(file: string, analysis: ModuleAnalysis, graph: ModuleGraph): ModuleActionResolver {
+function createActionResolver(file: string, analysis: ModuleAnalysis, graph: ModuleGraph): ModuleActionResolver | undefined {
   const directActions = new Map<string, ActionRef>()
   const namespaceImports = new Map<string, string>()
   const useActionVars = new Map<string, ActionRef>()
@@ -148,6 +148,9 @@ function createActionResolver(file: string, analysis: ModuleAnalysis, graph: Mod
       if (isExportedAction(graph, resolved)) directActions.set(spec.local, resolved)
     }
   }
+
+  if (directActions.size === 0 && namespaceImports.size === 0)
+    return undefined
 
   const resolveBase = (node: Node): ActionRef | undefined => {
     const inner = unwrapTsExpr(node)
@@ -434,8 +437,10 @@ function collectFormFields(formNode: JSXElement, enclosingRoot: Node, rootFile: 
   return { fields, hasOpaqueFields }
 }
 
-function collectModuleForms(file: string, analysis: ModuleAnalysis, graph: ModuleGraph): CollectedForm[] {
+function collectModuleForms(file: string, analysis: ModuleAnalysis, graph: ModuleGraph, source: string): CollectedForm[] {
+  if (!source.includes('<form')) return []
   const resolver = createActionResolver(file, analysis, graph)
+  if (resolver === undefined) return []
   const forms: CollectedForm[] = []
 
   walk(analysis.program, (node) => {
@@ -605,6 +610,11 @@ function frozenTimestampErrors(form: CollectedForm, pages: readonly string[], gr
 /** Checks every `<form action={fn}>` across the app against its action's schema and public protection config. */
 export async function checkAppForms(input: FormCheckInput): Promise<FormCheckResult> {
   const { root, routesDir, routeFiles, graph, sources } = input
+  let hasAnyAction = false
+  for (const analysis of graph.analyses.values()) {
+    if (analysis.exportedActions.length > 0) { hasAnyAction = true; break }
+  }
+  if (!hasAnyAction) return { errors: [], warnings: [] }
   const errors: string[] = []
   const warnings: string[] = []
   const moduleCache = new Map<string, LoadedModule>()
@@ -626,7 +636,7 @@ export async function checkAppForms(input: FormCheckInput): Promise<FormCheckRes
 
   for (const [file, analysis] of graph.analyses) {
     if (isInNodeModules(file) || !file.endsWith('.tsx') || !analysis.hasJsx) continue
-    const forms = collectModuleForms(file, analysis, graph)
+    const forms = collectModuleForms(file, analysis, graph, sourceOf(file))
     if (forms.length === 0) continue
 
     const pages = pagesRendering(file)
