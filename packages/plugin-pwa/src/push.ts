@@ -8,7 +8,6 @@ import type {
   PushSubscriptionData,
   PwaPushOptions,
 } from './types'
-import { lookup as dnsLookup } from 'node:dns/promises'
 import {
   base64UrlDecode,
   createVapidAuthorizationHeader,
@@ -399,7 +398,7 @@ export function validatePushEndpoint(endpoint: string, allowInsecureEndpoint = f
 
 type HostLookup = (host: string) => Promise<readonly { address: string }[]>
 
-const lookupAll: HostLookup = host => dnsLookup(host, { all: true })
+const lookupAll: HostLookup = host => Bun.dns.lookup(host)
 
 /** Refuses a push host whose name resolves to a loopback or private address, which the URL check alone cannot see. */
 export async function assertPublicPushHost(host: string, lookup: HostLookup = lookupAll): Promise<void> {

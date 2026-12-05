@@ -26,6 +26,7 @@ export const ENCODE_SLOTS = Math.max(1, Math.min(8, Math.floor(availableParallel
 // One thread and bounded memory each (magick spills to its disk cache past the limit), killed after two minutes.
 const MAGICK_LIMITS = ['-limit', 'thread', '1', '-limit', 'memory', '512MiB', '-limit', 'map', '1GiB']
 const MAGICK_TIMEOUT_MS = 120_000
+const UTF8_DECODER = new TextDecoder()
 
 // Resolved from the current PATH, as `hasMagick()` checks it: a bare `magick` would come from the PATH the process started with.
 let magickBin: { path: string | undefined, bin: string } | undefined
@@ -74,9 +75,9 @@ export async function runMagick(args: readonly string[], stdin?: Response): Prom
   await takeSlot()
   try {
     const proc = Bun.spawn(argv, { stdin: stdin ?? 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: MAGICK_TIMEOUT_MS, killSignal: 'SIGKILL' })
-    const [exitCode, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).arrayBuffer(), new Response(proc.stderr).text()])
+    const [exitCode, stdout, stderr] = await Promise.all([proc.exited, Bun.readableStreamToBytes(proc.stdout), Bun.readableStreamToText(proc.stderr)])
     const error = proc.signalCode === 'SIGKILL' ? `timed out after ${MAGICK_TIMEOUT_MS / 1000} s` : stderr.trim()
-    return { ok: exitCode === 0, stdout: new Uint8Array(stdout), error }
+    return { ok: exitCode === 0, stdout, error }
   }
   finally {
     releaseSlot()
@@ -123,7 +124,7 @@ export async function identifyImageAsync(filePath: string): Promise<{ width: num
   const result = await runMagick(['identify', '-ping', '-format', '%w %h %[orientation]', `${filePath}[0]`])
   if (!result.ok)
     return undefined
-  return parseMagickDimensions(new TextDecoder().decode(result.stdout))
+  return parseMagickDimensions(UTF8_DECODER.decode(result.stdout))
 }
 
 

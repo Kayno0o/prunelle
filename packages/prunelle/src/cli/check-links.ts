@@ -7,7 +7,6 @@ import type { ActiveI18nConfig, AppRuntimeContext, BuildPluginContext, PrunelleC
 import type { ParamMatcher, ParamMatcherMap } from '../server/param-matchers'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { basename, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { isHiddenPublicPath, isInNodeModules, relPosix, walkAllFiles, walkFiles } from '../build/files'
 import { isInside } from '../build/is-inside'
 import { discoverRouteMatchers, fileToRoutePath, hasRouteHandlerExport, SPECIAL_ROUTE_FILES } from '../build/routes'
@@ -141,7 +140,7 @@ async function evaluateRoutePaths(file: string, analysis: ModuleAnalysis, appCtx
   const staticUrls = extractStaticPathsArray(analysis.program)
   if (staticUrls !== undefined) return staticUrls
   const urls = await silently(() => runWithAppContext(appCtx, async () => {
-    const mod = await import(pathToFileURL(file).href) as { paths?: unknown }
+    const mod = await import(Bun.pathToFileURL(file).href) as { paths?: unknown }
     return typeof mod.paths === 'function' ? await (mod.paths as () => unknown)() : undefined
   }))
   return Array.isArray(urls) && urls.every((u): u is string => typeof u === 'string' && u.startsWith('/')) ? urls.map(normalizePathname) : undefined
@@ -151,7 +150,7 @@ async function loadParamMatchers(root: string, routesDir: string, routeFiles: re
   const merged: Record<string, ParamMatcher> = { ...BUILTIN_PARAM_MATCHERS }
   const { customFiles } = discoverRouteMatchers({ root, routesDir, routeFiles, loadAnalysis: f => analyses.get(f) })
   for (const [name, absFile] of customFiles) {
-    const mod = await silently(() => import(pathToFileURL(absFile).href) as Promise<unknown>)
+    const mod = await silently(() => import(Bun.pathToFileURL(absFile).href) as Promise<unknown>)
     if (mod === undefined) { merged[name] = () => true; continue }
     const fn = extractMatcherFn(mod)
     if (fn !== undefined) merged[name] = (v: string) => { try { return Boolean(fn(v)) } catch (e) { void e; return false } }

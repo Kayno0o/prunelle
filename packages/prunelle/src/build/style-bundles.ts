@@ -2,7 +2,6 @@
 // both content-hashed and immutable, preserving cascade order (layers, @import/@charset, plugin CSS before app CSS).
 
 import type { RouteManifestEntry, StatusPageManifestEntry } from './manifest'
-import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, posix } from 'node:path'
 
@@ -311,7 +310,7 @@ function combineCssFiles(clientDir: string, relFiles: readonly string[], minify:
 }
 
 function shortHash(text: string): string {
-  return createHash('sha256').update(text).digest('hex').slice(0, 8)
+  return new Bun.CryptoHasher('sha256').update(text).digest('hex').slice(0, 8)
 }
 
 export interface ConsolidateStylesheetsOptions {

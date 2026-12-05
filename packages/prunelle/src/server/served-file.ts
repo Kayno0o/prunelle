@@ -58,11 +58,11 @@ export function bodyOf(source: FileSource): BodyInit {
 }
 
 async function bytesOf(source: FileSource): Promise<Uint8Array<ArrayBuffer>> {
-  return 'path' in source ? new Uint8Array(await Bun.file(source.path).arrayBuffer()) : 'bytes' in source ? source.bytes : textEncoder.encode(source.text)
+  return 'path' in source ? await Bun.file(source.path).bytes() : 'bytes' in source ? source.bytes : textEncoder.encode(source.text)
 }
 
 function sizeOf(source: FileSource): number {
-  return 'path' in source ? Bun.file(source.path).size : 'bytes' in source ? source.bytes.byteLength : textEncoder.encode(source.text).byteLength
+  return 'path' in source ? Bun.file(source.path).size : 'bytes' in source ? source.bytes.byteLength : Buffer.byteLength(source.text)
 }
 
 /** `W/"<size>-<mtime>"` for a file on disk, a hash of the bytes otherwise. */
@@ -142,7 +142,7 @@ export function createFileServer(options: {
         const hit = compressCache.getSidecarSync(sidecarKey)
         if (hit !== undefined)
           return done(new Response(hit ?? variant.body, { status, headers: variant.headersObj }), request)
-        return compressCache.sidecar(sidecarKey, async () => new Uint8Array(await Bun.file(disk.path).arrayBuffer()))
+        return compressCache.sidecar(sidecarKey, () => Bun.file(disk.path).bytes())
           .then(kept => done(new Response(kept ?? variant.body, { status, headers: variant.headersObj }), request))
       }
       return done(new Response(variant.body, { status, headers: variant.headersObj }), request)

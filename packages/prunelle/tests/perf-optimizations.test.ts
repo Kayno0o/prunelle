@@ -1,5 +1,5 @@
 // Regression tests for cross-module type-directed compilation, fast route cache hits,
-// collision-free wyhash compression cache, island loader DCE, SSR fast paths, and parallel island builds.
+// collision-free xxHash3 compression cache, island loader DCE, SSR fast paths, static-dir routes, and parallel island builds.
 
 import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -7,8 +7,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { build } from '../src/build/index'
 import { CompressionCache, pickEncoding } from '../src/server/compress'
+import { createHealthHandler } from '../src/server/health'
 import { createServer } from '../src/server/index'
 import { routeCacheKey, routeCacheKeyFromUrl } from '../src/server/route-cache'
+import { createStaticDirServer } from '../src/server/static-dir'
 import { runWithFormFields } from '../src/ssr/context'
 import { ssrFormAttrs, ssrIsland, ssrSafeAttr, ssrStrAttr } from '../src/ssr/index'
 import { linkWorkspacePackages } from './link-workspace'
@@ -204,5 +206,65 @@ describe('performance optimizations', () => {
     expect(tagged).toContain('__k')
     expect(() => ssrIsland('/_pru/a.js', () => 'ok', { fn: () => {} })).toThrow(/function/)
     expect(() => ssrIsland('/_pru/a.js', () => 'ok', { sig: { peek: 1, value: 2 } })).toThrow(/signal/)
+  })
+
+  test('static-dir serves native Bun.serve routes, handles 405/special paths, and reloads on disk changes; health prebuilt headers isolate x-request-id', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'prunelle-perf-static-'))
+    tempDirs.push(dir)
+    writeFileSync(join(dir, 'index.html'), '<!doctype html><h1>Home</h1>')
+    writeFileSync(join(dir, 'about.html'), '<!doctype html><h1>About</h1>')
+    writeFileSync(join(dir, 'a:b.txt'), 'colon-file')
+    const app = createStaticDirServer(dir, '/_pru', undefined, true, false)
+    const server = app.serve(0, '127.0.0.1')
+    try {
+      const base = `http://127.0.0.1:${server.port}`
+      const home = await fetch(`${base}/`)
+      expect(home.status).toBe(200)
+      expect(await home.text()).toContain('Home')
+
+      const about = await fetch(`${base}/about`)
+      expect(about.status).toBe(200)
+      expect(await about.text()).toContain('About')
+
+      const post = await fetch(`${base}/about`, { method: 'POST' })
+      expect(post.status).toBe(405)
+      expect(post.headers.get('allow')).toBe('GET, HEAD')
+
+      // Special-char filename bypasses Bun.serve route pattern syntax and falls through to fetch
+      const colon = await fetch(`${base}/a:b.txt`)
+      expect(colon.status).toBe(200)
+      expect(await colon.text()).toBe('colon-file')
+
+      // Adding a file on disk triggers watcher reload of Bun.serve routes
+      writeFileSync(join(dir, 'later.html'), '<!doctype html><h1>Later</h1>')
+      let later: Response | undefined
+      for (let i = 0; i < 20; i++) {
+        later = await fetch(`${base}/later`)
+        if (later.status === 200)
+          break
+        await Bun.sleep(25)
+      }
+      expect(later?.status).toBe(200)
+      expect(await later!.text()).toContain('Later')
+    }
+    finally {
+      server.stop(true)
+      await app.dispose?.()
+    }
+
+    // Prebuilt health Headers template must not leak x-request-id across calls
+    let seq = 0
+    const health = createHealthHandler({
+      checks: [],
+      securityRecord: { 'x-content-type-options': 'nosniff' },
+      withHsts: res => res,
+      resolveRequestId: () => `req-${++seq}`,
+    })
+    const h1 = await health(new Request('http://localhost/_pru/health'))
+    const h2 = await health(new Request('http://localhost/_pru/health'))
+    expect(h1.headers.get('x-request-id')).toBe('req-1')
+    expect(h2.headers.get('x-request-id')).toBe('req-2')
+    expect(h1.headers.get('content-length')).toBe('11')
+    expect(await h1.text()).toBe('{"ok":true}')
   })
 })

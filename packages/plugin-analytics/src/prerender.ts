@@ -1,9 +1,9 @@
 // Browser speculation-rules prerender/prefetch activation beacon, Vary: Purpose/Sec-Purpose, and CSP script hashing.
 
-import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib'
-
 const VIEW_HEADER = 'x-pru-view'
 const VARY_PURPOSE_TOKENS = ['Purpose', 'Sec-Purpose'] as const
+const UTF8 = new TextDecoder()
+let zlib: Promise<typeof import('node:zlib')> | undefined
 
 /** Tiny inline script injected only on browser speculation-rules prefetch/prerender HTML answers so activation counts one view. */
 export function buildViewBeaconScript(endpoint: string): string {
@@ -93,14 +93,16 @@ async function decodeHtmlBody(res: Response): Promise<string | undefined> {
     return res.text()
   if (enc !== 'gzip' && enc !== 'br' && enc !== 'deflate' && enc !== 'zstd')
     return undefined
-  const buf = new Uint8Array(await res.arrayBuffer())
+  const buf = await res.bytes()
   if (enc === 'gzip')
-    return new TextDecoder().decode(gunzipSync(buf))
-  if (enc === 'br')
-    return new TextDecoder().decode(brotliDecompressSync(buf))
+    return UTF8.decode(Bun.gunzipSync(buf))
+  if (enc === 'br') {
+    const { brotliDecompressSync } = await (zlib ??= import('node:zlib'))
+    return UTF8.decode(brotliDecompressSync(buf))
+  }
   if (enc === 'deflate')
-    return new TextDecoder().decode(inflateSync(buf))
-  return new TextDecoder().decode(Bun.zstdDecompressSync(buf))
+    return UTF8.decode(Bun.inflateSync(buf, { windowBits: 15 }))
+  return UTF8.decode(Bun.zstdDecompressSync(buf))
 }
 
 function injectBeforeBodyClose(html: string, tag: string): string {

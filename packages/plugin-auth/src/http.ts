@@ -39,9 +39,6 @@ export function formPagePath(ctx: RequestContext, param: 'error' | 'notice', cod
   return path === '' ? undefined : path
 }
 
-const ATTR_SPECIALS_RE = /[&"<>]/g
-const ATTR_ENTITIES: Record<string, string> = { '&': '&amp;', '"': '&quot;', '<': '&lt;', '>': '&gt;' }
-
 export function isPasswordTooLong(password: string, max: number): boolean {
   return password.length > max || Buffer.byteLength(password, 'utf8') > max
 }
@@ -56,7 +53,7 @@ export function withQueryParam(path: string, param: 'error' | 'notice', value: s
 }
 
 export function escapeHtml(value: string): string {
-  return value.replace(ATTR_SPECIALS_RE, c => ATTR_ENTITIES[c]!)
+  return Bun.escapeHTML(value)
 }
 
 /** The page a mailed link opens: one button posting the token back, so a mail scanner's GET leaves the link unused. No script or style, so any CSP lets it through. */

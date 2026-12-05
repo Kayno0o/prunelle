@@ -351,7 +351,7 @@ function optimizeForRuntime(
       const mime = mimeForImageExt(extname(fileName))
       runtimeStore.setLazy(`/img/${fileName}`, async () => {
         try {
-          const bytes = new Uint8Array(await Bun.file(cachedFile).arrayBuffer())
+          const bytes = await Bun.file(cachedFile).bytes()
           return { body: bytes, contentType: mime, etag: computeEtag(bytes) }
         }
         catch {

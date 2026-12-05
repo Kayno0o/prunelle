@@ -4,7 +4,6 @@
 import type { PublicFilesService } from 'prunelle/config'
 import type { RequestContext } from 'prunelle/server'
 import type { FileInput, FileMetadata, Files, FilesOptions, FileStore, OpenedFile, PutFileOptions, StoredFile, TtlInput } from './types'
-import { createHash, randomBytes } from 'node:crypto'
 import { definePlugin, PUBLIC_FILES_SERVICE, registerUserDataService } from 'prunelle/config'
 import { nodeEnv } from 'prunelle/server'
 import { encodeKeySegments, formatAttachmentDisposition, normalizeBasePath, normalizeFileKey, normalizeFilePrefix, parseTtlSeconds, sanitizeFilenameStem, signFileUrl, verifyFileSignature } from './keys'
@@ -86,7 +85,7 @@ async function readInputBytes(input: FileInput, maxSize: number): Promise<{ byte
         413,
       )
     }
-    const bytes = new Uint8Array(await input.arrayBuffer())
+    const bytes = await input.bytes()
     if (bytes.byteLength > maxSize) {
       throw new FilesError(
         'FILE_TOO_LARGE',
@@ -117,7 +116,7 @@ function generateKey(prefix: string | undefined, filename: string | undefined, c
     ? normalizeFilePrefix(prefix, { allowEmpty: false })
     : ''
   const stem = sanitizeFilenameStem(filename)
-  const id = randomBytes(16).toString('hex')
+  const id = crypto.getRandomValues(new Uint8Array(16)).toHex()
   const ext = extensionForMime(contentType)
   const leaf = stem.length > 0 ? `${stem}-${id}.${ext}` : `${id}.${ext}`
   return normPrefix.length > 0 ? `${normPrefix}/${leaf}` : leaf
@@ -185,7 +184,7 @@ function publicFilesService(store: FileStore, basePath: string): PublicFilesServ
         etag: opened.meta.etag,
         bytes: async () => {
           const body = await opened.body()
-          return body instanceof Uint8Array ? new Uint8Array(body) : new Uint8Array(await new Response(body).arrayBuffer())
+          return body instanceof Uint8Array ? new Uint8Array(body) : await Bun.readableStreamToBytes(body)
         },
       }
     },
@@ -263,7 +262,7 @@ function createSecretResolver(explicitSecret: string | undefined): {
         500,
       )
     }
-    ephemeralSecret ??= randomBytes(32).toString('hex')
+    ephemeralSecret ??= crypto.getRandomValues(new Uint8Array(32)).toHex()
     return ephemeralSecret
   }
 
@@ -475,7 +474,7 @@ export function createFiles(options: FilesOptions = {}): Files {
         ? normalizeFileKey(putOpts.key)
         : generateKey(putOpts.prefix, putOpts.filename ?? inferredName, contentType)
 
-      const etag = createHash('sha256').update(bytes).digest('hex').slice(0, 32)
+      const etag = new Bun.CryptoHasher('sha256').update(bytes).digest('hex').slice(0, 32)
       const isPublic = putOpts.public ?? defaultPublic
 
       await store.put({

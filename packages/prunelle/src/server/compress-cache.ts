@@ -88,9 +88,9 @@ export class CompressionCache {
     return compressed
   }
 
-  /** Fast-path static HTML cache keyed by wyhash + length and verified by exact source equality (zero collision risk, zero SHA-256). */
+  /** Fast-path static HTML cache keyed by xxHash3 + length and verified by exact source equality (zero collision risk, zero SHA-256). */
   compressStaticHtml(html: string, encoding: CompressionEncoding): Uint8Array<ArrayBuffer> | undefined {
-    const key = `${encoding}:h:${Bun.hash.wyhash(html)}:${html.length}`
+    const key = `${encoding}:h:${Bun.hash.xxHash3(html)}:${html.length}`
     const hit = this.#map.get(key)
     if (hit !== undefined && hit.source === html) {
       if (this.#map.size > 1) {

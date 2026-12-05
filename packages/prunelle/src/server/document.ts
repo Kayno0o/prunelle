@@ -127,6 +127,7 @@ function withBaseCsp(res: Response, htmlHeaders: HtmlHeaders): Response {
 }
 
 const HEAD_END_RE = /<\/head\s*>|<body[\s>]/i
+const UTF8_DECODER = new TextDecoder()
 
 /** A plugin's HTML page without a CSP of its own gets the app's, with the `<style>` blocks of its `<head>` hashed: one in the body may be content the page echoes, so it stays blocked. */
 export async function withPluginHtmlCsp(res: Response, htmlHeaders: HtmlHeaders): Promise<Response> {
@@ -138,7 +139,7 @@ export async function withPluginHtmlCsp(res: Response, htmlHeaders: HtmlHeaders)
   const probed = await readBufferedOrPassThrough(res)
   if ('passthrough' in probed)
     return withBaseCsp(probed.passthrough, htmlHeaders)
-  const html = new TextDecoder().decode(probed.buffered)
+  const html = UTF8_DECODER.decode(probed.buffered)
   const headers = new Headers(res.headers)
   const headEnd = HEAD_END_RE.exec(html)?.index ?? 0
   const csp = htmlHeaders(false, false, true, inlineStyleHashes(html.slice(0, headEnd)))['content-security-policy']

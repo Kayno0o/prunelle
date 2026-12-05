@@ -4,7 +4,6 @@
 import type { BunPlugin } from 'bun'
 import type { BuildPluginContext, PrunellePlugin } from 'prunelle/config'
 import type { GrammarName, UiComponentPart } from './styles/split'
-import { createHash } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { definePlugin, minifyCss, UI_LAYER_SERVICE } from 'prunelle/config'
@@ -70,7 +69,7 @@ function resolveEmitGrammars(opt: UiPluginOptions['emitGrammars']): { dir: strin
 }
 
 function cssHash(css: string): string {
-  return createHash('sha256').update(css).digest('hex').slice(0, 8)
+  return new Bun.CryptoHasher('sha256').update(css).digest('hex').slice(0, 8)
 }
 
 function emitGrammarStyles(ctx: BuildPluginContext, grammar: GrammarName): void {

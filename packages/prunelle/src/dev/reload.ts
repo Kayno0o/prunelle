@@ -15,11 +15,10 @@ export function makeDevReloadAssets(assetPrefix: string): { script: string, hash
   return { script: `<script>${js}</script>`, hash, eventsPath, openEditorPath }
 }
 
+const SSE_CONNECTED = new TextEncoder().encode(': connected\n\n')
+
 export function renderErrorOverlay(errText: string, reloadScript: string): string {
-  const escaped = errText
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
+  const escaped = Bun.escapeHTML(errText)
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Prunelle Dev Error</title><style>body{margin:0;min-height:100vh;background:#0d1117;color:#e6edf3;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;display:grid;place-items:center;padding:2rem}main{max-width:56rem;width:100%;background:#161b22;border:1px solid #f85149;border-radius:10px;padding:1.5rem 2rem;box-shadow:0 16px 48px rgba(0,0,0,.45)}h1{margin:0 0 1rem;color:#ff7b72;font-size:1.15rem}pre{margin:0;white-space:pre-wrap;word-break:break-word;line-height:1.5;font-size:.9rem;color:#ffa198}p{margin:1rem 0 0;font-size:.8rem;color:#8b949e}</style></head><body><main><h1>Prunelle Dev Build Error</h1><pre>${escaped}</pre><p>Save a fix to auto-reload.</p></main>${reloadScript}</body></html>`
 }
 
@@ -90,7 +89,7 @@ function reloadEvents(request: Request, clients: Set<ReadableStreamDefaultContro
     start(controller) {
       ctrl = controller
       clients.add(controller)
-      controller.enqueue(new TextEncoder().encode(': connected\n\n'))
+      controller.enqueue(SSE_CONNECTED)
       request.signal.addEventListener('abort', () => {
         clients.delete(controller)
         if (open) {

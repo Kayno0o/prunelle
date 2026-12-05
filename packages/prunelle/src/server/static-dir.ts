@@ -35,6 +35,10 @@ function aliasApiRoute(table: Map<string, ServedFile>, rel: string, entry: Serve
 }
 
 const isRead = (request: Request): boolean => request.method === 'GET' || request.method === 'HEAD'
+// Bun.serve({ routes }) parses `:` and `*` as route parameters/wildcards; leave paths with special chars on `fetch`.
+const STATIC_ROUTE_UNSAFE_RE = /[:*%#?\s]/
+// Very large static trees (thousands of files) stay fast on the JS Map lookup without rebuilding a giant Zig route table on every save.
+const MAX_NATIVE_STATIC_ROUTES = 2048
 
 export interface StaticDirExtraOptions {
   navigation?: NavigationConfig | undefined
@@ -97,6 +101,68 @@ function requestedRel(pathname: string): string | undefined {
   return decodeRequestPath(pathname)?.staticPath?.replace(/^\/+/, '').replace(/\/+$/, '')
 }
 
+interface StaticEntryOptions {
+  securityRecord: Record<string, string>
+  htmlCsp: string | undefined
+  compressEnabled: boolean
+  prefix: string
+}
+
+function buildStaticEntry(rel: string, path: string, all: ReadonlyMap<string, string>, opts: StaticEntryOptions): ServedFile {
+  const ext = extname(rel).toLowerCase()
+  const type = staticMime(ext)
+  const isHtml = ext === '.html' || ext === '.htm'
+  // An exported page's CSP gains the hashes of its own `<style>` blocks.
+  const csp = isHtml && opts.htmlCsp !== undefined ? withCspHashes(opts.htmlCsp, { styleHashes: inlineStyleHashes(readFileSync(path, 'utf8')) }) : undefined
+  const sidecar = (sExt: string): FileSource | undefined => {
+    const at = opts.compressEnabled ? all.get(`${rel}.${sExt}`) : undefined
+    return at === undefined ? undefined : { path: at }
+  }
+  return servedFile({
+    key: `sd:${path}`,
+    source: { path },
+    headers: {
+      ...opts.securityRecord,
+      ...(csp !== undefined ? { 'content-security-policy': csp } : {}),
+      'content-type': type,
+      'cache-control': opts.prefix !== '' && rel.startsWith(`${opts.prefix}/`) ? 'public, max-age=31536000, immutable' : 'public, max-age=0, must-revalidate',
+    },
+    compressible: opts.compressEnabled && isCompressibleType(type),
+    br: sidecar('br'),
+    gz: sidecar('gz'),
+  })
+}
+
+// Each file at its own path, then `x.html` at `x`, `x/index.html` at `x` and an exported `x.json` at `x`, a real file always winning.
+function buildStaticTable(absRoot: string, realRoot: string, opts: StaticEntryOptions): { table: Map<string, ServedFile>, notFoundByDir: Map<string, ServedFile> } {
+  const files = listFiles(absRoot, realRoot)
+  const table = new Map<string, ServedFile>()
+  const notFoundByDir = new Map<string, ServedFile>()
+  for (const [rel, path] of files) {
+    const entry = buildStaticEntry(rel, path, files, opts)
+    table.set(rel, entry)
+    if (rel === '404.html')
+      notFoundByDir.set('', entry)
+    else if (rel.endsWith('/404.html'))
+      notFoundByDir.set(rel.slice(0, -'/404.html'.length), entry)
+  }
+  for (const [rel, entry] of [...table]) {
+    if (rel.endsWith('.html') && !table.has(rel.slice(0, -5)))
+      table.set(rel.slice(0, -5), entry)
+  }
+  for (const [rel, entry] of [...table]) {
+    if (rel === 'index.html' || rel.endsWith('/index.html')) {
+      const dir = rel.slice(0, -'index.html'.length).replace(/\/$/, '')
+      if (!table.has(dir))
+        table.set(dir, entry)
+    }
+  }
+  // Last, so a page (`x.html`, `x/index.html`) keeps `x` over a data file beside it.
+  for (const [rel, entry] of [...table])
+    aliasApiRoute(table, rel, entry)
+  return { table, notFoundByDir }
+}
+
 export function createStaticDirServer(
   outDir: string,
   assetPrefix: string,
@@ -136,93 +202,38 @@ export function createStaticDirServer(
     : (res: Response, req: Request) => applyHstsHeader(res, req, hstsValue, trustProxy, isDev, extra?.nodeEnv, httpsSite)
   const serveFileUnguarded = createFileServer({ compressEnabled, compressCache, withHsts })
   const notifyError = createErrorNotifier(extra?.onError, plugins, { dev: isDev, sink: extra?.errorSink, format: extra?.log?.format })
+  const notFoundNoStoreHeaders = new Headers({ 'cache-control': 'no-store', ...securityRecord })
+  const methodNotAllowedHeaders = new Headers({ ...securityRecord, allow: 'GET, HEAD' })
+  const notFoundHeaders = new Headers(securityRecord)
+  const errorHeaders = new Headers({ 'content-type': 'text/plain; charset=utf-8', ...securityRecord })
+  const error = (): Response => new Response('Internal Server Error', { status: 500, headers: errorHeaders })
+
+  const onFileError = (err: unknown, req: Request): Response => {
+    if (err instanceof Error && 'code' in err && err.code === 'ENOENT')
+      return withHsts(new Response('Not Found', { status: 404, headers: notFoundNoStoreHeaders }), req)
+    notifyError(err, req, 'route')
+    return error()
+  }
   // A file that fails to open answers here, where the request is known: gone since the listing is a 404, anything else is reported.
-  const serveFile = async (req: Request, file: ServedFile, status?: number): Promise<Response> => {
+  const serveFile = (req: Request, file: ServedFile, status?: number): Response | Promise<Response> => {
     try {
-      return await serveFileUnguarded(req, file, status)
+      const res = serveFileUnguarded(req, file, status)
+      return res instanceof Promise ? res.catch(err => onFileError(err, req)) : res
     }
     catch (err) {
-      if (err instanceof Error && 'code' in err && err.code === 'ENOENT')
-        return withHsts(new Response('Not Found', { status: 404, headers: { 'cache-control': 'no-store', ...securityRecord } }), req)
-      notifyError(err, req, 'route')
-      return error()
+      return onFileError(err, req)
     }
   }
 
-  function entryFor(rel: string, path: string, all: ReadonlyMap<string, string>): ServedFile {
-    const ext = extname(rel).toLowerCase()
-    const type = staticMime(ext)
-    const isHtml = ext === '.html' || ext === '.htm'
-    // An exported page's CSP gains the hashes of its own `<style>` blocks.
-    const csp = isHtml && htmlCsp !== undefined ? withCspHashes(htmlCsp, { styleHashes: inlineStyleHashes(readFileSync(path, 'utf8')) }) : undefined
-    const sidecar = (ext: string): FileSource | undefined => {
-      const at = compressEnabled ? all.get(`${rel}.${ext}`) : undefined
-      return at === undefined ? undefined : { path: at }
-    }
-    return servedFile({
-      key: `sd:${path}`,
-      source: { path },
-      headers: {
-        ...securityRecord,
-        ...(csp !== undefined ? { 'content-security-policy': csp } : {}),
-        'content-type': type,
-        'cache-control': prefix !== '' && rel.startsWith(`${prefix}/`) ? 'public, max-age=31536000, immutable' : 'public, max-age=0, must-revalidate',
-      },
-      compressible: compressEnabled && isCompressibleType(type),
-      br: sidecar('br'),
-      gz: sidecar('gz'),
-    })
-  }
+  const entryOpts: StaticEntryOptions = { securityRecord, htmlCsp, compressEnabled, prefix }
+  const buildTable = () => buildStaticTable(absRoot, realRoot, entryOpts)
 
-  // Each file at its own path, then `x.html` at `x`, `x/index.html` at `x` and an exported `x.json` at `x`, a real file always winning.
-  function buildTable(): { table: Map<string, ServedFile>, notFoundByDir: Map<string, ServedFile> } {
-    const files = listFiles(absRoot, realRoot)
-    const table = new Map<string, ServedFile>()
-    const notFoundByDir = new Map<string, ServedFile>()
-    for (const [rel, path] of files) {
-      const entry = entryFor(rel, path, files)
-      table.set(rel, entry)
-      if (rel === '404.html')
-        notFoundByDir.set('', entry)
-      else if (rel.endsWith('/404.html'))
-        notFoundByDir.set(rel.slice(0, -'/404.html'.length), entry)
-    }
-    for (const [rel, entry] of [...table]) {
-      if (rel.endsWith('.html') && !table.has(rel.slice(0, -5)))
-        table.set(rel.slice(0, -5), entry)
-    }
-    for (const [rel, entry] of [...table]) {
-      if (rel === 'index.html' || rel.endsWith('/index.html')) {
-        const dir = rel.slice(0, -'index.html'.length).replace(/\/$/, '')
-        if (!table.has(dir))
-          table.set(dir, entry)
-      }
-    }
-    // Last, so a page (`x.html`, `x/index.html`) keeps `x` over a data file beside it.
-    for (const [rel, entry] of [...table])
-      aliasApiRoute(table, rel, entry)
-    return { table, notFoundByDir }
-  }
-
-  let current = buildTable()
-  // A file written in place is listed again; a `prunelle build` swap replaces the whole app (`start.ts`).
-  let timer: ReturnType<typeof setTimeout> | undefined
-  let watcher: FSWatcher | undefined
-  try {
-    watcher = watch(absRoot, { recursive: true }, () => {
-      clearTimeout(timer)
-      timer = setTimeout(() => current = buildTable(), 20)
-    })
-    watcher.unref()
-  }
-  catch (err) {
-    console.warn(`prunelle start: files changed in ${absRoot} will be served only after a restart: ${err instanceof Error ? err.message : String(err)}`)
-  }
-
+  const observe = createRequestObserver(extra?.log, [], isDev)
+  const preflightCors = (res: Response, req: Request): Response => withHsts(new Response(null, { status: res.status, headers: { ...securityRecord, ...Object.fromEntries(res.headers) } }), req)
   // Behind `cors`, a preflight carries the headers the other answers do.
-  const answer = withCorsSetting(extra?.cors, (res, req) => withHsts(new Response(null, { status: res.status, headers: { ...securityRecord, ...Object.fromEntries(res.headers) } }), req), async (req: Request): Promise<Response> => {
+  const answer = withCorsSetting(extra?.cors, preflightCors, async (req: Request): Promise<Response> => {
     if (!isRead(req))
-      return withHsts(new Response('Method Not Allowed', { status: 405, headers: { ...securityRecord, allow: 'GET, HEAD' } }), req)
+      return withHsts(new Response('Method Not Allowed', { status: 405, headers: methodNotAllowedHeaders }), req)
     const rel = requestedRel(fastPathname(req.url))
     const found = rel === undefined ? undefined : current.table.get(rel)
     if (found !== undefined)
@@ -230,31 +241,76 @@ export function createStaticDirServer(
     const notFound = findNotFound(rel, current.notFoundByDir)
     if (notFound !== undefined)
       return serveFile(req, notFound, 404)
-    return withHsts(new Response('Not Found', { status: 404, headers: securityRecord }), req)
+    return withHsts(new Response('Not Found', { status: 404, headers: notFoundHeaders }), req)
   })
-  const observe = createRequestObserver(extra?.log, [], isDev)
   const handle = observe?.(answer) ?? answer
 
-  const error = (): Response => new Response('Internal Server Error', {
-    status: 500,
-    headers: { 'content-type': 'text/plain; charset=utf-8', ...securityRecord },
-  })
   // What escapes `serveFile` (a body stream failing after its headers) reaches `Bun.serve` without a request: logged, never silent.
   const lastResort = (err: Error): Response => {
     console.error('prunelle start: unhandled error while serving a file', err)
     return error()
   }
 
+  const wrapRoute = (file: ServedFile): ((req: Request) => Response | Promise<Response>) => {
+    if (extra?.cors === undefined && observe === undefined) {
+      return (req: Request): Response | Promise<Response> => {
+        if (!isRead(req))
+          return withHsts(new Response('Method Not Allowed', { status: 405, headers: methodNotAllowedHeaders }), req)
+        return serveFile(req, file)
+      }
+    }
+    const corsed = withCorsSetting(extra?.cors, preflightCors, async (req: Request): Promise<Response> => {
+      if (!isRead(req))
+        return withHsts(new Response('Method Not Allowed', { status: 405, headers: methodNotAllowedHeaders }), req)
+      return serveFile(req, file)
+    })
+    return observe?.(corsed) ?? corsed
+  }
+
+  const buildRoutes = (table: ReadonlyMap<string, ServedFile>): Record<string, (req: Request) => Response | Promise<Response>> => {
+    const routes: Record<string, (req: Request) => Response | Promise<Response>> = {}
+    if (table.size > MAX_NATIVE_STATIC_ROUTES)
+      return routes
+    for (const [rel, file] of table) {
+      if (STATIC_ROUTE_UNSAFE_RE.test(rel))
+        continue
+      routes[rel === '' ? '/' : `/${rel}`] = wrapRoute(file)
+    }
+    return routes
+  }
+
+  let activeServer: PrunelleServer | undefined
+  let current = buildTable()
+  // A file written in place is listed again; a `prunelle build` swap replaces the whole app (`start.ts`).
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let watcher: FSWatcher | undefined
+  try {
+    watcher = watch(absRoot, { recursive: true }, () => {
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        current = buildTable()
+        activeServer?.reload({ routes: buildRoutes(current.table), fetch: handle, error: lastResort })
+      }, 20)
+    })
+    watcher.unref()
+  }
+  catch (err) {
+    console.warn(`prunelle start: files changed in ${absRoot} will be served only after a restart: ${err instanceof Error ? err.message : String(err)}`)
+  }
+
   return {
     handle,
     securityHeaders: securityRecord,
     serve(port = 3000, hostname = '127.0.0.1', options: ServeOptions = {}) {
-      return Bun.serve({ port, hostname, reusePort: options.reusePort === true, idleTimeout: 30, development: false, fetch: handle, error: lastResort })
+      activeServer = Bun.serve({ port, hostname, reusePort: options.reusePort === true, idleTimeout: 30, development: false, routes: buildRoutes(current.table), fetch: handle, error: lastResort })
+      return activeServer
     },
     reloadInto(server: PrunelleServer) {
-      server.reload({ routes: {}, fetch: handle, error: lastResort })
+      activeServer = server
+      server.reload({ routes: buildRoutes(current.table), fetch: handle, error: lastResort })
     },
     async dispose() {
+      activeServer = undefined
       clearTimeout(timer)
       watcher?.close()
     },

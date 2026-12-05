@@ -527,7 +527,7 @@ export async function maybeCompressResponse(
   if (staticKey !== undefined) {
     let readRaw: Uint8Array<ArrayBuffer> | undefined
     const compressed = await cache.file(staticKey, enc, async () => {
-      readRaw = new Uint8Array(await res.arrayBuffer())
+      readRaw = await res.bytes()
       return readRaw
     })
     if (compressed !== undefined)
@@ -545,7 +545,7 @@ export async function maybeCompressResponse(
 
   let raw: Uint8Array<ArrayBuffer>
   if (hasValidCl) {
-    raw = new Uint8Array(await res.arrayBuffer())
+    raw = await res.bytes()
   }
   else {
     const probe = await readBufferedOrPassThrough(res)

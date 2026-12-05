@@ -10,6 +10,7 @@ const MAX_URL_LEN = 2000
 const MAX_BODY_BYTES = 16 * 1024
 const MAX_PROP_KEY_LEN = 64
 const MAX_PROP_STR_LEN = 100
+const UTF8_DECODER = new TextDecoder()
 
 export type BodyFailure = { ok: false, status: 400 | 413, reason: string }
 export type JsonBody = { ok: true, value: unknown } | BodyFailure
@@ -125,7 +126,9 @@ export async function readBodyText(request: Request): Promise<string | BodyFailu
   catch {
     return { ok: false, status: 400, reason: 'unreadable body' }
   }
-  return new TextDecoder().decode(Buffer.concat(chunks))
+  if (chunks.length === 0)
+    return ''
+  return UTF8_DECODER.decode(chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks))
 }
 
 export async function readJsonBody(request: Request): Promise<JsonBody> {

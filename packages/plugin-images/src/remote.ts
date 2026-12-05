@@ -1,8 +1,7 @@
 // Images known only once the app runs, an upload or a CMS's: resized and re-encoded on first request, at the widths and in the formats the app declared, each variant kept once in a bounded disk cache.
 
 import type { PublicFilesService, ServerPluginAPI } from 'prunelle/config'
-import { createHash } from 'node:crypto'
-import { mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { mkdirSync, readdirSync, statSync } from 'node:fs'
 import { rename } from 'node:fs/promises'
 import { join } from 'node:path'
 import { PUBLIC_FILES_SERVICE, serviceKey } from 'prunelle/config'
@@ -119,7 +118,13 @@ export function createVariantCache(dir: string, maxBytes: number): VariantCache 
         if (total <= maxBytes || oldest === name)
           break
         forget(map, oldest)
-        rmSync(join(dir, oldest), { force: true })
+        try {
+          await Bun.file(join(dir, oldest)).delete()
+        }
+        catch (err) {
+          if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT')
+            throw err
+        }
       }
     },
   }
@@ -140,7 +145,11 @@ async function readCapped(res: Response): Promise<Uint8Array<ArrayBuffer> | unde
     }
     chunks.push(chunk)
   }
-  return new Uint8Array(await new Blob(chunks).arrayBuffer())
+  if (chunks.length === 0)
+    return new Uint8Array(0)
+  if (chunks.length === 1)
+    return chunks[0]!
+  return new Uint8Array(Buffer.concat(chunks))
 }
 
 async function fetchRemote(src: string): Promise<Uint8Array<ArrayBuffer> | undefined> {
@@ -217,7 +226,7 @@ export function registerRuntimeImages(api: ServerPluginAPI, options: RuntimeImag
     if (!hasMagick())
       return ctx.redirect(src, 302, { external: true })
 
-    const name = `${createHash('sha256').update(`${src}\n${source.version}`).digest('hex').slice(0, 32)}-${width}.${format}`
+    const name = `${new Bun.CryptoHasher('sha256').update(`${src}\n${source.version}`).digest('hex').slice(0, 32)}-${width}.${format}`
     const headers = { 'content-type': `image/${format}`, 'cache-control': source.cacheControl, 'etag': `"${name}"`, 'x-content-type-options': 'nosniff' }
     if (etagMatchesHeader(ctx.request.headers.get('if-none-match'), headers.etag))
       return new Response(null, { status: 304, headers })

@@ -4,6 +4,7 @@
 import { sha256Bytes, toBase64Url } from './crypto'
 
 const MAX_CBOR_DEPTH = 16
+const UTF8_DECODER = new TextDecoder()
 // WebAuthn L2 caps a credential ID at 1023 bytes; a 2048-bit RSA modulus is 256.
 const MAX_CREDENTIAL_ID_BYTES = 1023
 const MIN_RSA_MODULUS_BYTES = 256
@@ -98,7 +99,7 @@ export function decodeCbor(bytes: Uint8Array, offset = 0, depth = 0): CborDecode
   if (major === 3) {
     if (pos + arg.value > bytes.length)
       throw new Error('prunelle: truncated CBOR text string')
-    return { value: new TextDecoder().decode(bytes.subarray(pos, pos + arg.value)), nextOffset: pos + arg.value }
+    return { value: UTF8_DECODER.decode(bytes.subarray(pos, pos + arg.value)), nextOffset: pos + arg.value }
   }
   if (major === 4) {
     const arr: unknown[] = []

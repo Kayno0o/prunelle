@@ -255,17 +255,27 @@ export interface HealthHandlerOptions {
 /** Handles `GET`/`HEAD` requests to `${assetPrefix}/health`, returning 200 when healthy and 503 if any check fails. */
 export function createHealthHandler(options: HealthHandlerOptions): (request: Request, requestId?: string) => Response | Promise<Response> {
   const { checks, securityRecord, withHsts, resolveRequestId, exposeErrors = false, cacheMs = 5000, timeoutMs = 5000 } = options
-  const baseHeaders: Record<string, string> = {
+  const baseHeadersObj = new Headers({
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
     ...securityRecord,
-  }
+  })
   const okPayload = '{"ok":true}'
-  const okLength = String(okPayload.length)
+  const okHeadersObj = new Headers(baseHeadersObj)
+  okHeadersObj.set('content-length', String(okPayload.length))
+  const methodNotAllowedHeadersObj = new Headers({
+    'content-type': 'text/plain; charset=utf-8',
+    'cache-control': 'no-store',
+    'allow': 'GET, HEAD',
+    ...securityRecord,
+  })
 
-  const jsonReply = (request: Request, status: number, payload: string, length: string, reqId: string): Response => {
+  const jsonReply = (request: Request, status: number, payload: string, length: string | undefined, reqId: string): Response => {
     const body = request.method === 'HEAD' ? null : payload
-    const res = new Response(body, { status, headers: { ...baseHeaders, 'content-length': length, 'x-request-id': reqId } })
+    const res = new Response(body, { status, headers: length === undefined ? okHeadersObj : baseHeadersObj })
+    if (length !== undefined)
+      res.headers.set('content-length', length)
+    res.headers.set('x-request-id', reqId)
     return withHsts(res, request)
   }
 
@@ -288,14 +298,12 @@ export function createHealthHandler(options: HealthHandlerOptions): (request: Re
   return (request: Request, requestId?: string): Response | Promise<Response> => {
     const reqId = requestId ?? resolveRequestId(request)
     if (request.method !== 'GET' && request.method !== 'HEAD') {
-      const res = new Response('Method Not Allowed', {
-        status: 405,
-        headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'allow': 'GET, HEAD', ...securityRecord, 'x-request-id': reqId },
-      })
+      const res = new Response('Method Not Allowed', { status: 405, headers: methodNotAllowedHeadersObj })
+      res.headers.set('x-request-id', reqId)
       return withHsts(res, request)
     }
     if (checks.length === 0)
-      return jsonReply(request, 200, okPayload, okLength, reqId)
+      return jsonReply(request, 200, okPayload, undefined, reqId)
 
     if (cached !== undefined && Date.now() - cached.at < cacheMs)
       return jsonReply(request, cached.status, cached.payload, cached.length, reqId)

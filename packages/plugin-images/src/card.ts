@@ -49,6 +49,8 @@ export interface ShareCardInput {
 
 export const SHARE_CARD_CONFIG_SERVICE = serviceKey<ShareCardDefaults>('prunelle.images.shareCardConfig')
 
+const UTF8_ENCODER = new TextEncoder()
+
 let standaloneCardConfig: ShareCardDefaults | undefined
 
 export function configureShareCard(defaults: ShareCardDefaults): void {
@@ -219,7 +221,7 @@ function writePngAtomic(dstPath: string, bytes: Uint8Array): void {
 
 async function renderCardPayload(svg: string, cachedPng: string | undefined): Promise<RuntimeImagePayload> {
   if (cachedPng !== undefined && existsSync(cachedPng)) {
-    const cached = await Bun.file(cachedPng).arrayBuffer().then(buf => new Uint8Array(buf), () => undefined)
+    const cached = await Bun.file(cachedPng).bytes().catch(() => undefined)
     if (cached !== undefined)
       return { body: cached, contentType: 'image/png', etag: computeEtag(cached) }
   }
@@ -236,7 +238,7 @@ function persistCardSource(cacheDir: string, stem: string, svg: string): void {
     if (existsSync(file))
       return
     mkdirSync(cacheDir, { recursive: true })
-    writePngAtomic(file, new TextEncoder().encode(svg))
+    writePngAtomic(file, UTF8_ENCODER.encode(svg))
   }
   catch {
     // A read-only cache folder only costs the restart survival of this card.

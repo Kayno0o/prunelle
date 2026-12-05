@@ -29,13 +29,15 @@ export function sha256Bytes(value: string | Uint8Array): Uint8Array {
   return new Uint8Array(hasher.digest())
 }
 
-const HKDF_SALT = new TextEncoder().encode('prunelle-auth-v1')
-const TOTP_KEY_INFO = new TextEncoder().encode('totp-secret-aes-256-gcm')
+const UTF8_ENCODER = new TextEncoder()
+const UTF8_DECODER = new TextDecoder()
+const HKDF_SALT = UTF8_ENCODER.encode('prunelle-auth-v1')
+const TOTP_KEY_INFO = UTF8_ENCODER.encode('totp-secret-aes-256-gcm')
 
 async function deriveAesKey(masterSecret: string): Promise<CryptoKey> {
   const baseKey = await crypto.subtle.importKey(
     'raw',
-    new TextEncoder().encode(masterSecret),
+    UTF8_ENCODER.encode(masterSecret),
     'HKDF',
     false,
     ['deriveKey'],
@@ -56,7 +58,7 @@ export async function encryptSecret(masterSecret: string, plaintext: string): Pr
   const ct = await crypto.subtle.encrypt(
     { name: 'AES-GCM', iv },
     key,
-    new TextEncoder().encode(plaintext),
+    UTF8_ENCODER.encode(plaintext),
   )
   return `v1.${toBase64Url(iv)}.${toBase64Url(new Uint8Array(ct))}`
 }
@@ -73,7 +75,7 @@ export async function decryptSecret(masterSecret: string, encoded: string): Prom
     key,
     new Uint8Array(ct),
   )
-  return new TextDecoder().decode(plain)
+  return UTF8_DECODER.decode(plain)
 }
 
 export function pkceChallenge(verifier: string): string {

@@ -5,6 +5,7 @@ import { deriveKey, safeEqual } from 'prunelle/server'
 import { FilesError } from './types'
 
 const SIGNING_PURPOSE = 'files-url'
+const UTF8_ENCODER = new TextEncoder()
 const MAX_KEY_LENGTH = 1024
 // POSIX NAME_MAX is 255 UTF-8 bytes and disk metadata appends `.json` (5 bytes); capping each segment at 240 UTF-8 bytes keeps memory and disk aligned.
 const MAX_SEGMENT_BYTES = 240
@@ -236,7 +237,7 @@ const RFC5987_ATTR_CHAR = new Set<number>(
 )
 
 function encodeRfc5987(value: string): string {
-  const bytes = new TextEncoder().encode(value)
+  const bytes = UTF8_ENCODER.encode(value)
   let out = ''
   for (let i = 0; i < bytes.length; i++) {
     const b = bytes[i]!

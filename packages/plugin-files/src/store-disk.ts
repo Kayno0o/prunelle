@@ -2,7 +2,6 @@
 
 import type { Stats } from 'node:fs'
 import type { FileMetadata, FilePutRecord, FileStore, OpenedFile, StoredFile } from './types'
-import { randomBytes } from 'node:crypto'
 import { constants as fsConstants } from 'node:fs'
 import { lstat, mkdir, open, readdir, realpath, rename, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
@@ -13,6 +12,7 @@ import { FilesError } from './types'
 
 const BIND_DISK_ROOT = Symbol.for('prunelle.files.bindDiskRoot')
 const NOFOLLOW_READ_FLAGS = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0)
+const UTF8_DECODER = new TextDecoder()
 
 interface DiskRootBindable {
   [BIND_DISK_ROOT]?: (root: string) => void
@@ -80,7 +80,7 @@ async function readNoFollowBytes(path: string): Promise<Uint8Array | undefined> 
 
 async function readNoFollowUtf8(path: string): Promise<string | undefined> {
   const bytes = await readNoFollowBytes(path)
-  return bytes === undefined ? undefined : new TextDecoder().decode(bytes)
+  return bytes === undefined ? undefined : UTF8_DECODER.decode(bytes)
 }
 
 async function assertNoSymlinkChain(baseDir: string, targetPath: string): Promise<void> {
@@ -178,7 +178,7 @@ async function writeFileAtomic(tmpDir: string, targetPath: string, data: Uint8Ar
   const parent = dirname(targetPath)
   await mkdir(parent, { recursive: true })
   await mkdir(tmpDir, { recursive: true })
-  const tmpPath = join(tmpDir, `${randomBytes(12).toString('hex')}.tmp`)
+  const tmpPath = join(tmpDir, `${crypto.getRandomValues(new Uint8Array(12)).toHex()}.tmp`)
   await writeFile(tmpPath, data, { mode: 0o600 })
   try {
     await rename(tmpPath, targetPath)

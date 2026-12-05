@@ -31,9 +31,7 @@ export const errorDetail = (error: unknown): string => error instanceof Error ? 
 
 const errorMessage = (error: unknown): string => error instanceof Error ? error.message : describeNonError(error)
 
-const HTML_ESCAPE_RE = /[&<>"']/g
-const HTML_ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
-const escapeHtml = (value: string): string => value.replace(HTML_ESCAPE_RE, ch => HTML_ESCAPES[ch]!)
+const escapeHtml = Bun.escapeHTML
 
 const STATUS_KINDS = new Set<string>(['401', '403', '404', '429', '503'])
 

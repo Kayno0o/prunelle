@@ -40,9 +40,7 @@ function timestampPayload(ts: string, actionUrl: string): string {
   return actionUrl !== '' ? `${ts}\0${actionUrl}` : ts
 }
 
-function escapeAttrValue(value: string): string {
-  return value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
-}
+const escapeAttrValue = Bun.escapeHTML
 
 /** Returns the configured honeypot field name, or `undefined` when honeypot is disabled. */
 export function honeypotFieldName(protect: ActionProtectOptions | undefined): string | undefined {
