@@ -1,8 +1,10 @@
 // Compiles a component's destructured props: reads stay reactive through `__p`, and the function is rewritten around it.
 
-import type { ArrowFunctionExpression, Function as OxcFunction, Node, ObjectPattern, ParamPattern } from 'oxc-parser'
+import type { ArrowFunctionExpression, BlockStatement, Function as OxcFunction, Node, ObjectPattern, ParamPattern } from 'oxc-parser'
+import type { LoopHoistContext } from './emit'
 import type { PatternContext } from './props-pattern'
 import { walk } from './ast'
+import { rewriteInvariantKeyReads } from './emit'
 import { SourceEditor } from './patch'
 import { patternReads } from './props-pattern'
 import { collectMutatedNames, isSafeLazyJsxRef } from './scope'
@@ -130,9 +132,11 @@ export interface PropCompiler {
     idxParam: string | undefined
     keyAst: Node | undefined
     rowSig: string
+    idxSig?: string | undefined
+    body?: Node | undefined
     scopeRewrites: ReadonlyMap<string, string>
     keyRewrites: ReadonlyMap<string, string>
-  }) => { keyFn: string, rowRewrites: Map<string, string>, prelude: string }
+  }) => { keyFn: string, rowRewrites: Map<string, string>, prelude: string, invariantKey: LoopHoistContext | undefined }
   withPrelude: (compiledBody: string, body: Node, prelude: string) => string
   extractDestructuredParam: (firstParam: ParamPattern | undefined) => DestructuredParam | undefined
   buildCompiledFunction: (fn: ArrowFunctionExpression | OxcFunction, outerRewrites: ReadonlyMap<string, string>) => string
@@ -304,30 +308,27 @@ type LoopRowOptions = Parameters<PropCompiler['compileLoopRow']>[0]
 interface PendingKeyBind {
   paramName: string | undefined
   keyIdent: string | undefined
-  propName: string
+  propName: string | undefined
   expr: string
   keyVar: string
   basePrelude: string
+  hoistCtx: LoopHoistContext | undefined
 }
 
 const PLAIN_IDENT_RE = /^[A-Za-z_$][\w$]*$/
-const IDENT_CHAR_RE = /[\w$]/
-const ASSIGN_AFTER_RE = /^\s*(?:[+\-*/%&|^]|<<|>>|>>>|\*\*|&&|\|\||\?\?)?=(?![=>])/
-const UPDATE_AFTER_RE = /^\s*(?:\+\+|--)/
-const CALL_AFTER_RE = /^\s*(?:\?\.\s*)?[(`]/
-const UPDATE_BEFORE_RE = /(?:\+\+|--)\s*$/
-const DELETE_BEFORE_RE = /\bdelete\s+$/
 
 function extractInvariantKeyBind(
   firstParam: ParamPattern | undefined,
   keyAst: Node | undefined,
   rowSig: string,
   rowRewrites: ReadonlyMap<string, string>,
-): Omit<PendingKeyBind, 'keyVar' | 'basePrelude'> | undefined {
+): Omit<PendingKeyBind, 'keyVar' | 'basePrelude' | 'hoistCtx'> | undefined {
   if (keyAst === undefined)
     return undefined
   const keyNode = unwrapTsExpr(keyAst)
   if (firstParam?.type === 'Identifier') {
+    if (keyNode.type === 'Identifier' && keyNode.name === firstParam.name)
+      return { paramName: firstParam.name, keyIdent: undefined, propName: undefined, expr: `${rowSig}.value` }
     if (keyNode.type !== 'MemberExpression' || keyNode.computed || keyNode.optional || keyNode.property.type !== 'Identifier')
       return undefined
     const obj = unwrapTsExpr(keyNode.object)
@@ -365,7 +366,7 @@ function targetTouchesProp(target: Node | null | undefined, propName: string): b
   return found
 }
 
-function hasKeyMutation(body: Node, bind: PendingKeyBind): boolean {
+function hasKeyMutation(body: Node, bind: Pick<PendingKeyBind, 'paramName' | 'keyIdent' | 'propName'>): boolean {
   const watched = new Set<string>()
   if (bind.paramName !== undefined)
     watched.add(bind.paramName)
@@ -373,49 +374,24 @@ function hasKeyMutation(body: Node, bind: PendingKeyBind): boolean {
     watched.add(bind.keyIdent)
   if (collectMutatedNames(body, watched).size > 0)
     return true
+  if (bind.propName === undefined)
+    return false
+  const propName = bind.propName
   let mutated = false
   walk(body, (node) => {
     if (mutated)
       return false
-    if (node.type === 'AssignmentExpression' && targetTouchesProp(node.left, bind.propName))
+    if (node.type === 'AssignmentExpression' && targetTouchesProp(node.left, propName))
       mutated = true
-    else if (node.type === 'UpdateExpression' && targetTouchesProp(node.argument, bind.propName))
+    else if (node.type === 'UpdateExpression' && targetTouchesProp(node.argument, propName))
       mutated = true
-    else if (node.type === 'UnaryExpression' && node.operator === 'delete' && targetTouchesProp(node.argument, bind.propName))
+    else if (node.type === 'UnaryExpression' && node.operator === 'delete' && targetTouchesProp(node.argument, propName))
       mutated = true
-    else if ((node.type === 'ForInStatement' || node.type === 'ForOfStatement') && targetTouchesProp(node.left, bind.propName))
+    else if ((node.type === 'ForInStatement' || node.type === 'ForOfStatement') && targetTouchesProp(node.left, propName))
       mutated = true
     return mutated ? false : undefined
   })
   return mutated
-}
-
-function rewriteInvariantKeyReads(compiledBody: string, expr: string, keyVar: string): { code: string, replaced: number } {
-  const len = expr.length
-  let out = ''
-  let last = 0
-  let pos = 0
-  let replaced = 0
-  while ((pos = compiledBody.indexOf(expr, pos)) !== -1) {
-    const before = pos > 0 ? compiledBody[pos - 1]! : ''
-    const after = pos + len < compiledBody.length ? compiledBody[pos + len]! : ''
-    const tail = compiledBody.slice(pos + len)
-    const head = compiledBody.slice(Math.max(0, pos - 16), pos)
-    const blocked = (before !== '' && (IDENT_CHAR_RE.test(before) || before === '.'))
-      || (after !== '' && IDENT_CHAR_RE.test(after))
-      || ASSIGN_AFTER_RE.test(tail)
-      || UPDATE_AFTER_RE.test(tail)
-      || CALL_AFTER_RE.test(tail)
-      || UPDATE_BEFORE_RE.test(head)
-      || DELETE_BEFORE_RE.test(head)
-    if (!blocked) {
-      out += compiledBody.slice(last, pos) + keyVar
-      last = pos + len
-      replaced++
-    }
-    pos += len
-  }
-  return replaced > 0 ? { code: out + compiledBody.slice(last), replaced } : { code: compiledBody, replaced: 0 }
 }
 
 function formatLoopBody(compiledBody: string, body: Node, prelude: string): string {
@@ -424,13 +400,33 @@ function formatLoopBody(compiledBody: string, body: Node, prelude: string): stri
   return withPrelude(compiledBody, body, prelude)
 }
 
+function collectRowBoundNames(firstParam: ParamPattern | undefined, idxParam: string | undefined, body: Node | undefined): Set<string> {
+  const names = new Set<string>()
+  if (firstParam !== undefined)
+    collectPatternNames(firstParam, names)
+  if (idxParam !== undefined)
+    names.add(idxParam)
+  if (body?.type === 'BlockStatement') {
+    for (const stmt of (body as BlockStatement).body) {
+      if (stmt.type === 'VariableDeclaration') {
+        for (const d of stmt.declarations)
+          collectPatternNames(d.id, names)
+      }
+      else if ((stmt.type === 'FunctionDeclaration' || stmt.type === 'ClassDeclaration') && stmt.id !== null) {
+        names.add(stmt.id.name)
+      }
+    }
+  }
+  return names
+}
+
 function compileLoopRow(
   ctx: PropCompilerContext,
   opts: LoopRowOptions,
   pendingKeyBinds: Map<string, PendingKeyBind>,
-): { keyFn: string, rowRewrites: Map<string, string>, prelude: string } {
+): { keyFn: string, rowRewrites: Map<string, string>, prelude: string, invariantKey: LoopHoistContext | undefined } {
   const { freshVar, compileExpression } = ctx
-  const { firstParam, idxParam, keyAst, rowSig, scopeRewrites, keyRewrites } = opts
+  const { firstParam, idxParam, keyAst, rowSig, idxSig, body, scopeRewrites, keyRewrites } = opts
   const rowRewrites = new Map(scopeRewrites)
   const hoisted: string[] = []
   let keyFn: string
@@ -457,14 +453,18 @@ function compileLoopRow(
   }
   const basePrelude = hoisted.join(' ')
   const keyBind = extractInvariantKeyBind(firstParam, keyAst, rowSig, rowRewrites)
-  if (keyBind !== undefined) {
+  if (keyBind !== undefined && (body === undefined || !hasKeyMutation(body, keyBind))) {
     const keyVar = freshVar('_k')
-    hoisted.push(`const ${keyVar} = ${rowSig}.peek().${keyBind.propName};`)
+    hoisted.push(keyBind.propName !== undefined ? `const ${keyVar} = ${rowSig}.peek().${keyBind.propName};` : `const ${keyVar} = ${rowSig}.peek();`)
     const prelude = hoisted.join(' ')
-    pendingKeyBinds.set(prelude, { ...keyBind, keyVar, basePrelude })
-    return { keyFn, rowRewrites, prelude }
+    const hoistCtx: LoopHoistContext = {
+      rowSig, idxSig, keyVar, keyExpr: keyBind.expr, paramName: keyBind.paramName, keyPropName: keyBind.propName,
+      keyIdent: keyBind.keyIdent, rowBoundNames: collectRowBoundNames(firstParam, idxParam, body), keyUsed: false, hoistedHandlers: [],
+    }
+    pendingKeyBinds.set(prelude, { ...keyBind, keyVar, basePrelude, hoistCtx })
+    return { keyFn, rowRewrites, prelude, invariantKey: hoistCtx }
   }
-  return { keyFn, rowRewrites, prelude: basePrelude }
+  return { keyFn, rowRewrites, prelude: basePrelude, invariantKey: undefined }
 }
 
 export function createPropCompiler(ctx: PropCompilerContext): PropCompiler {
@@ -478,7 +478,7 @@ export function createPropCompiler(ctx: PropCompilerContext): PropCompiler {
         pendingKeyBinds.delete(prelude)
         if (!hasKeyMutation(body, bind)) {
           const rewritten = rewriteInvariantKeyReads(compiledBody, bind.expr, bind.keyVar)
-          if (rewritten.replaced > 0)
+          if (rewritten.replaced > 0 || bind.hoistCtx?.keyUsed === true)
             return formatLoopBody(rewritten.code, body, prelude)
         }
         return formatLoopBody(compiledBody, body, bind.basePrelude)

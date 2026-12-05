@@ -4,6 +4,7 @@ import type { BundleEnv } from './bundle'
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { walk } from '../compiler/ast'
+import { SVG_CHILD_TAGS } from '../compiler/emit'
 import { filterMeaningfulChildren, isComponentTag, jsxTagName, unwrapTsExpr } from '../compiler/shared'
 import { matchJsxMapCall } from '../compiler/slots'
 import { isTsFile } from './files'
@@ -12,6 +13,9 @@ const LEADING_DOT_SLASH_RE = /^\.\//
 const COMPUTED_RE = /\b(?:computed|resource|store|createStore)\s*(?:<|\()/
 const CATCH_RE = /<Catch\b|\b(?:catchBoundary|onEffectError)\b/
 const RECORD_WRITES_RE = /\b(?:useAction|recordWrites)\s*(?:<|\()/
+const SVG_SRC_RE = /<svg\b|http:\/\/www\.w3\.org\/2000\/svg|createElementNS\b/
+const DYNAMIC_ISLANDS_RE = /\bpru-island\b|\bdefineIslandElement\b/
+const SIGNAL_EQUALS_FALLBACK_RE = /\bsignal\s*(?:<[^>]*>)?\s*\([^)]*,/
 
 export interface ClientRuntimeFeatures {
   hasComputed: boolean
@@ -19,6 +23,12 @@ export interface ClientRuntimeFeatures {
   hasRecordWrites: boolean
   hasReviveProps: boolean
   hasLoopMulti: boolean
+  hasSvg: boolean
+  hasUseId: boolean
+  hasUserEffect: boolean
+  hasSignalEquals: boolean
+  hasKeyShortcuts: boolean
+  hasDynamicIslands: boolean
 }
 
 function isPlainStaticPropExpr(expr: Parameters<typeof unwrapTsExpr>[0]): boolean {
@@ -154,77 +164,133 @@ function collectClientFiles(env: BundleEnv, pluginClientEntries: readonly string
   return { files, hasExternalDep }
 }
 
+function scanClientImportFeatures(
+  analysis: NonNullable<ReturnType<BundleEnv['graph']['analyses']['get']>>,
+  src: string,
+  flags: ClientRuntimeFeatures,
+): { signalLocals: Set<string>, prunelleNamespaces: Set<string> } {
+  const signalLocals = new Set<string>()
+  const prunelleNamespaces = new Set<string>()
+  for (const imp of analysis.imports) {
+    const isCore = imp.source === 'prunelle'
+    const isPrunelle = isCore || imp.source.startsWith('prunelle/')
+    if (!isPrunelle)
+      continue
+    for (const spec of imp.specifiers) {
+      if (spec.imported === 'useId')
+        flags.hasUseId = true
+      if (isCore && (spec.imported === 'effect' || spec.imported === 'resource'))
+        flags.hasUserEffect = true
+      if (isCore && spec.imported === 'signal')
+        signalLocals.add(spec.local)
+      if ((isCore || imp.source === 'prunelle/internal/dom') && spec.imported === 'mount')
+        flags.hasDynamicIslands = true
+      if (spec.imported === '*') {
+        if (src.includes('useId'))
+          flags.hasUseId = true
+        if (isCore) {
+          prunelleNamespaces.add(spec.local)
+          if (/\.(?:effect|resource)\s*\(/.test(src))
+            flags.hasUserEffect = true
+          if (/\.mount\s*\(/.test(src))
+            flags.hasDynamicIslands = true
+        }
+      }
+    }
+  }
+  return { signalLocals, prunelleNamespaces }
+}
+
+function scanClientAstFeatures(
+  analysis: NonNullable<ReturnType<BundleEnv['graph']['analyses']['get']>>,
+  signalLocals: ReadonlySet<string>,
+  prunelleNamespaces: ReadonlySet<string>,
+  flags: ClientRuntimeFeatures,
+  checkMap: boolean,
+): void {
+  const checkSvg = !flags.hasSvg && analysis.hasJsx
+  const checkSigEq = !flags.hasSignalEquals && (signalLocals.size > 0 || prunelleNamespaces.size > 0)
+  if (!checkMap && !checkSvg && !checkSigEq)
+    return
+  walk(analysis.program, (node) => {
+    if ((!checkMap || flags.hasLoopMulti) && (!checkSvg || flags.hasSvg) && (!checkSigEq || flags.hasSignalEquals))
+      return false
+    if (checkSvg && !flags.hasSvg && node.type === 'JSXOpeningElement') {
+      const tag = jsxTagName(node.name)
+      if (tag === 'svg' || SVG_CHILD_TAGS.has(tag))
+        flags.hasSvg = true
+    }
+    if (checkSigEq && !flags.hasSignalEquals && node.type === 'CallExpression' && (node.arguments.length >= 2 || node.arguments.some(a => a.type === 'SpreadElement'))) {
+      const c = node.callee
+      const isSig = (c.type === 'Identifier' && signalLocals.has(c.name))
+        || (c.type === 'MemberExpression' && !c.computed && c.object.type === 'Identifier' && prunelleNamespaces.has(c.object.name) && c.property.type === 'Identifier' && c.property.name === 'signal')
+      if (isSig)
+        flags.hasSignalEquals = true
+    }
+    if (checkMap && !flags.hasLoopMulti) {
+      const match = matchJsxMapCall(node, analysis.jsxNodes)
+      if (match !== undefined && !isSingleElementMapBody(match.body, match.isJsxBody))
+        flags.hasLoopMulti = true
+    }
+    return undefined
+  })
+}
+
 /** Static client-bundle feature flags so `Bun.build({ define })` dead-code-eliminates unused reactivity/loader paths. */
 export function clientRuntimeFeatures(env: BundleEnv, pluginClientEntries: readonly string[], hasScriptProps: boolean): ClientRuntimeFeatures {
   const { files, hasExternalDep } = collectClientFiles(env, pluginClientEntries)
-  let hasComputed = hasExternalDep || env.isDev
-  let hasCatch = hasExternalDep || env.isDev
-  let hasRecordWrites = hasExternalDep || env.isDev
-  let hasLoopMulti = hasExternalDep || env.isDev
+  const fallback = hasExternalDep || env.isDev
+  const flags: ClientRuntimeFeatures = {
+    hasComputed: fallback,
+    hasCatch: fallback,
+    hasRecordWrites: fallback,
+    hasReviveProps: hasScriptProps || env.isDev,
+    hasLoopMulti: fallback,
+    hasSvg: fallback,
+    hasUseId: fallback,
+    hasUserEffect: fallback,
+    hasSignalEquals: fallback,
+    hasKeyShortcuts: fallback,
+    hasDynamicIslands: fallback,
+  }
   for (const file of files) {
-    if (hasComputed && hasCatch && hasRecordWrites && hasLoopMulti)
-      break
     const analysis = env.graph.analyses.get(file)
     const src = analysis !== undefined ? env.graph.source(file) : (existsSync(file) ? readFileSync(file, 'utf8') : '')
-    if (!hasComputed && COMPUTED_RE.test(src))
-      hasComputed = true
-    if (!hasCatch && CATCH_RE.test(src))
-      hasCatch = true
-    if (!hasRecordWrites && RECORD_WRITES_RE.test(src))
-      hasRecordWrites = true
-    if (!hasLoopMulti && src.includes('.map(')) {
-      if (analysis === undefined) {
-        hasLoopMulti = true
-      }
-      else {
-        walk(analysis.program, (node) => {
-          if (hasLoopMulti)
-            return false
-          const match = matchJsxMapCall(node, analysis.jsxNodes)
-          if (match === undefined)
-            return undefined
-          if (!isSingleElementMapBody(match.body, match.isJsxBody)) {
-            hasLoopMulti = true
-            return false
-          }
-          return undefined
-        })
-      }
+    if (!flags.hasComputed && COMPUTED_RE.test(src))
+      flags.hasComputed = true
+    if (!flags.hasCatch && CATCH_RE.test(src))
+      flags.hasCatch = true
+    if (!flags.hasRecordWrites && RECORD_WRITES_RE.test(src))
+      flags.hasRecordWrites = true
+    if (!flags.hasSvg && SVG_SRC_RE.test(src))
+      flags.hasSvg = true
+    if (!flags.hasKeyShortcuts && src.includes('aria-keyshortcuts'))
+      flags.hasKeyShortcuts = true
+    if (!flags.hasDynamicIslands && DYNAMIC_ISLANDS_RE.test(src))
+      flags.hasDynamicIslands = true
+    if (analysis === undefined) {
+      if (!flags.hasLoopMulti && src.includes('.map('))
+        flags.hasLoopMulti = true
+      if (!flags.hasUseId && /\buseId\b/.test(src))
+        flags.hasUseId = true
+      if (!flags.hasUserEffect && /\b(?:effect|resource)\s*\(/.test(src))
+        flags.hasUserEffect = true
+      if (!flags.hasSignalEquals && SIGNAL_EQUALS_FALLBACK_RE.test(src))
+        flags.hasSignalEquals = true
+      continue
     }
+    const { signalLocals, prunelleNamespaces } = scanClientImportFeatures(analysis, src, flags)
+    scanClientAstFeatures(analysis, signalLocals, prunelleNamespaces, flags, !flags.hasLoopMulti && src.includes('.map('))
   }
-  let hasReviveProps = hasScriptProps || env.isDev
-  if (!hasReviveProps && env.islands.targets.size > 0) {
-    for (const [file, bindings] of env.islands.pageBindings) {
-      const analysis = env.graph.analyses.get(file)
-      if (analysis === undefined)
-        continue
-      walk(analysis.program, (node) => {
-        if (hasReviveProps)
-          return false
-        if (node.type !== 'JSXElement')
-          return undefined
-        if (!bindings.has(jsxTagName(node.openingElement.name)))
-          return undefined
-        for (const attr of node.openingElement.attributes) {
-          if (attr.type === 'JSXSpreadAttribute') {
-            hasReviveProps = true
-            return false
-          }
-          const name = jsxTagName(attr.name)
-          if (name === 'key' || name === '$hydrate' || name === 'children')
-            continue
-          if (attr.value?.type === 'JSXExpressionContainer' && attr.value.expression.type !== 'JSXEmptyExpression' && !isPlainStaticPropExpr(attr.value.expression)) {
-            hasReviveProps = true
-            return false
-          }
-        }
-        return undefined
-      })
-      if (hasReviveProps)
+  if (!flags.hasKeyShortcuts) {
+    for (const file of env.graph.analyses.keys()) {
+      if (env.graph.source(file).includes('aria-keyshortcuts')) {
+        flags.hasKeyShortcuts = true
         break
+      }
     }
   }
-  return { hasComputed, hasCatch, hasRecordWrites, hasReviveProps, hasLoopMulti }
+  return flags
 }
 
 /** The lazy strategies some island of the app hydrates with, so the loader keeps only theirs. A mode computed at runtime (`*`) may be any of them. */
@@ -244,7 +310,7 @@ export function hydrateStrategies(analyses: Iterable<{ defaultHydrate?: string |
   return { strategies, hasClientOnlyHydrate }
 }
 
-/** Whether any island in the app receives JSX children / slots, or uses page-level `<script data-pru-props>`. */
+/** Whether any island in the app receives JSX children / slots, or uses page-level / dynamic `<script data-pru-props>`. */
 export function islandLoaderFeatures(env: BundleEnv): { hasSlots: boolean, hasScriptProps: boolean } {
   let hasScriptProps = false
   for (const target of env.islands.targets.values()) {
@@ -255,26 +321,40 @@ export function islandLoaderFeatures(env: BundleEnv): { hasSlots: boolean, hasSc
   }
   let hasSlots = false
   for (const [file, bindings] of env.islands.pageBindings) {
+    if (hasSlots && hasScriptProps)
+      break
     const analysis = env.graph.analyses.get(file)
     if (analysis === undefined)
       continue
     walk(analysis.program, (node) => {
-      if (hasSlots)
+      if (hasSlots && hasScriptProps)
         return false
       if (node.type !== 'JSXElement')
         return undefined
       const tag = jsxTagName(node.openingElement.name)
       if (!bindings.has(tag))
         return undefined
-      if (filterMeaningfulChildren(node.children).length > 0
-        || node.openingElement.attributes.some(a => a.type === 'JSXSpreadAttribute' || (a.type === 'JSXAttribute' && jsxTagName(a.name) === 'children'))) {
+      if (!hasSlots && (filterMeaningfulChildren(node.children).length > 0
+        || node.openingElement.attributes.some(a => a.type === 'JSXSpreadAttribute' || (a.type === 'JSXAttribute' && jsxTagName(a.name) === 'children')))) {
         hasSlots = true
-        return false
+      }
+      if (!hasScriptProps) {
+        for (const attr of node.openingElement.attributes) {
+          if (attr.type === 'JSXSpreadAttribute') {
+            hasScriptProps = true
+            break
+          }
+          const name = jsxTagName(attr.name)
+          if (name === 'key' || name === '$hydrate' || name === 'children')
+            continue
+          if (attr.value?.type === 'JSXExpressionContainer' && attr.value.expression.type !== 'JSXEmptyExpression' && !isPlainStaticPropExpr(attr.value.expression)) {
+            hasScriptProps = true
+            break
+          }
+        }
       }
       return undefined
     })
-    if (hasSlots)
-      break
   }
   return { hasSlots, hasScriptProps }
 }

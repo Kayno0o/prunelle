@@ -6,7 +6,7 @@ export const MIN_COMPRESS_BYTES = 256
 const DEFAULT_MAX_CACHE_BYTES = 2 * 1024 * 1024
 const DEFAULT_MAX_FILE_CACHE_BYTES = 8 * 1024 * 1024
 
-const WYHASH_SEED = 0x9e3779b97f4a7c15n
+const XXHASH3_SEED = 0x9e3779b97f4a7c15n
 
 // A variant compressed once and served many times takes gzip 6; one compressed for a single response takes gzip 3, about a quarter of the CPU for some 9% more bytes.
 const GZIP_KEPT = 6
@@ -86,9 +86,9 @@ export class CompressionCache {
     return compressed
   }
 
-  /** Fast-path static HTML cache keyed by 128-bit double hash (xxHash3 + seeded wyhash) + length (zero retained source string, zero full-body comparison). */
+  /** Fast-path static HTML cache keyed by 128-bit double hash (two independent SIMD xxHash3 passes) + length (zero retained source string, zero full-body comparison). */
   compressStaticHtml(html: string, encoding: CompressionEncoding): Uint8Array<ArrayBuffer> | undefined {
-    const key = `${encoding}:h:${Bun.hash.xxHash3(html)}:${Bun.hash.wyhash(html, WYHASH_SEED)}:${html.length}`
+    const key = `${encoding}:h:${Bun.hash.xxHash3(html)}:${Bun.hash.xxHash3(html, XXHASH3_SEED)}:${html.length}`
     const hit = this.get(key)
     if (hit !== undefined)
       return hit

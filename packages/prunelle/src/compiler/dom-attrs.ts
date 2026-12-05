@@ -1,12 +1,15 @@
 // Element attribute, event, spread, ref, component callee, and raw-text compilation helpers for the DOM compiler.
 
-import type { JSXElement, Node, Program } from 'oxc-parser'
+import type { JSXElement, Node } from 'oxc-parser'
+import type { LoopHoistContext } from './emit'
+import type { ExprContext } from './expr-context'
 import { URL_ATTRS } from '../attrs'
-import { walk } from './ast'
-import { DELEGATED_EVENTS, SVG_CHILD_TAGS } from './emit'
+import { DELEGATED_EVENTS, SVG_CHILD_TAGS, tryHoistLoopEventHandler } from './emit'
 import { isStaticPropExpr } from './props'
-import { cleanJsxText, collectPatternNames, DOM_PROPS, escapeRawText, escapeStaticAttr, EVENT_ATTR, filterMeaningfulChildren, isBlockedAttr, isStringBoolAttr, isUnsafeUrlAttr, jsxTagName, unwrapTsExpr } from './shared'
+import { cleanJsxText, DOM_PROPS, escapeRawText, escapeStaticAttr, EVENT_ATTR, filterMeaningfulChildren, isBlockedAttr, isStringBoolAttr, isUnsafeUrlAttr, jsxTagName, unwrapTsExpr } from './shared'
 import { formatStaticAttrValue, formatStaticStyleExpr, staticLiteralOrTemplate } from './ssr-helpers'
+
+export { collectStaticStyleNames } from './emit'
 
 const SIMPLE_CALLEE_RE = /^[A-Za-z_$][\w$.]*$/
 const PURE_CALL_GLOBALS = new Set(['String', 'Number', 'Boolean', 'parseInt', 'parseFloat', 'encodeURI', 'encodeURIComponent', 'decodeURI', 'decodeURIComponent'])
@@ -14,7 +17,7 @@ const PURE_UNARY_OPS = new Set(['!', '+', '-', '~', 'typeof', 'void'])
 const ROW_SIGNAL_RE = /^_(?:r|i)\d+\.value$/
 const SIMPLE_PROP_RE = /^[A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*$/
 const LEAF_DOM_OPS = ['setText', 'setClass', 'setHtmlClass', 'setAttr', 'setSafeAttr', 'setStyle'] as const
-const DELEGATED_EVENT_OP_RE = /^_e\d+\.\$\$[a-z]+ = /
+const DELEGATED_EVENT_OP_RE = /^_e\d+\.\$\$[a-z]+(?:Data)? = /
 
 function collectMemberDepKeys(node: Extract<Node, { type: 'MemberExpression' }>, scopeRewrites: ReadonlyMap<string, string>, keys: Set<string>): boolean {
   const segments: { computed: boolean, name?: string, expr?: Node }[] = []
@@ -150,51 +153,6 @@ export function coalesceLeafEffects(ops: string[], depKeys: ReadonlyMap<number, 
     ops.splice(0, ops.length, ...ops.filter(op => op !== ''))
 }
 
-function isPlainInitObject(node: Node): boolean {
-  const cur = unwrapTsExpr(node)
-  if (cur.type !== 'ObjectExpression')
-    return false
-  for (const prop of cur.properties) {
-    if (prop.type !== 'Property' || prop.kind !== 'init')
-      return false
-  }
-  return true
-}
-
-/** Names provably never holding a reactive `store()` proxy (local plain-object `const`s or known primitives). */
-export function collectStaticStyleNames(program: Program, primitiveVars: ReadonlySet<string>): Set<string> {
-  const safe = new Set<string>(primitiveVars)
-  const unsafe = new Set<string>()
-  const mark = (pat: Node | null | undefined): void => {
-    if (pat != null)
-      collectPatternNames(pat, unsafe)
-  }
-  walk(program, (n) => {
-    if (n.type === 'VariableDeclaration') {
-      for (const d of n.declarations) {
-        if (n.kind === 'const' && d.id.type === 'Identifier' && d.init !== null && isPlainInitObject(d.init))
-          safe.add(d.id.name)
-        else if (n.kind !== 'const' || d.id.type !== 'Identifier' || !primitiveVars.has(d.id.name))
-          mark(d.id)
-      }
-      return
-    }
-    if (n.type === 'ImportSpecifier' || n.type === 'ImportDefaultSpecifier' || n.type === 'ImportNamespaceSpecifier')
-      mark(n.local)
-    else if (n.type === 'CatchClause')
-      mark(n.param)
-    else if (n.type === 'FunctionDeclaration' || n.type === 'ClassDeclaration')
-      mark(n.id)
-    if (n.type === 'FunctionDeclaration' || n.type === 'FunctionExpression' || n.type === 'ArrowFunctionExpression') {
-      for (const p of n.params)
-        mark(p)
-    }
-  })
-  for (const name of unsafe)
-    safe.delete(name)
-  return safe
-}
-
 /** True when a DOM expression cannot subscribe to any signal, prop getter, or reactive store, so `__effect()` can be omitted. */
 export function isStaticDomExpr(
   rawNode: Node,
@@ -245,7 +203,13 @@ export function formatSetTextOp(
   expr: Node,
   scopeRewrites: ReadonlyMap<string, string>,
   use: (name: string) => string,
+  _exprContext?: ExprContext,
+  loopHoist?: LoopHoistContext,
 ): string {
+  if (loopHoist !== undefined && (exprCode === loopHoist.keyExpr || exprCode === `(${loopHoist.keyExpr})`)) {
+    loopHoist.keyUsed = true
+    return `${use('setText')}(${targetVar}, ${loopHoist.keyVar});`
+  }
   return wrapDomOp(`${use('setText')}(${targetVar}, ${exprCode})`, isStaticDomExpr(expr, scopeRewrites), use)
 }
 
@@ -257,7 +221,14 @@ export function pushTextSlotOp(
   expr: Node,
   scopeRewrites: ReadonlyMap<string, string>,
   use: (name: string) => string,
+  _exprContext?: ExprContext,
+  loopHoist?: LoopHoistContext,
 ): void {
+  if (loopHoist !== undefined && exprCode === loopHoist.keyExpr) {
+    loopHoist.keyUsed = true
+    ops.push(`${use('setText')}(${targetVar}, ${loopHoist.keyVar});`)
+    return
+  }
   pushLeafDomOp(ops, depKeys, `${use('setText')}(${targetVar}, ${exprCode})`, expr, scopeRewrites, use)
 }
 
@@ -278,6 +249,9 @@ export interface ElementAttrCompileContext {
   elVar: string
   scopeRewrites: ReadonlyMap<string, string>
   staticStyleNames?: ReadonlySet<string> | undefined
+  code?: string | undefined
+  jsxNodes?: WeakSet<Node> | undefined
+  loopHoist?: LoopHoistContext | undefined
   ops: string[]
   depKeys?: Map<number, string> | undefined
   postChildOps: string[]
@@ -505,6 +479,13 @@ export function compileElementAttributes(ctx: ElementAttrCompileContext): string
         const isStaticHandler = isStaticPropExpr(expr, scopeRewrites)
         if (DELEGATED_EVENTS.has(eventName)) {
           delegatedEvents.add(eventName)
+          if (ctx.loopHoist !== undefined && ctx.code !== undefined) {
+            const hoisted = tryHoistLoopEventHandler({ expr, loopHoist: ctx.loopHoist, code: ctx.code, scopeRewrites, jsxNodes: ctx.jsxNodes, freshVar, compileExpression })
+            if (hoisted !== undefined) {
+              ops.push(hoisted.dataVar !== undefined ? `${elVar}.$$${eventName} = ${hoisted.handlerVar}; ${elVar}.$$${eventName}Data = ${hoisted.dataVar};` : `${elVar}.$$${eventName} = ${hoisted.handlerVar};`)
+              continue
+            }
+          }
           if (isStaticHandler)
             ops.push(`${elVar}.$$${eventName} = ${handlerCode};`)
           else

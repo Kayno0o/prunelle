@@ -20,13 +20,28 @@ export const PRUNELLE_SUSPENSE_STYLE = 'pru-s{display:contents}'
 
 export const RAW_HTML = Symbol.for('pru.html')
 
-function isRawHtml(value: unknown): value is Html {
+export function isRawHtml(value: unknown): value is Html {
   return typeof value === 'object' && value !== null && (value as Record<symbol, unknown>)[RAW_HTML] === true && '__html' in value
 }
 
 const escapeHtml = Bun.escapeHTML
 /** Fast HTML escaper for values statically proven to be strings by the compiler. */
 export const escStr: (value: string) => string = escapeHtml
+
+/** JIT-inlined HTML text-node escaper: only `<` and `&` need escaping in text content, avoiding FFI overhead on short clean strings. */
+export function escText(value: string): string {
+  const len = value.length
+  if (len === 0)
+    return ''
+  if (len > 20)
+    return escapeHtml(value)
+  for (let i = 0; i < len; i++) {
+    const c = value.charCodeAt(i)
+    if (c <= 60 && (c === 60 || c === 38))
+      return escapeHtml(value)
+  }
+  return value
+}
 
 export function esc(value: unknown): string {
   if (typeof value === 'string')
@@ -96,11 +111,15 @@ export function escXml(value: unknown): string {
 }
 
 // `<`, then the two line separators, built from their code points so the source shows no invisible character.
-const SCRIPT_JSON_RE = new RegExp(`[<${String.fromCharCode(0x2028, 0x2029)}]`, 'g')
+const LINE_SEP = String.fromCharCode(0x2028)
+const PARA_SEP = String.fromCharCode(0x2029)
+const SCRIPT_JSON_RE = new RegExp(`[<${LINE_SEP}${PARA_SEP}]`, 'g')
 
 /** JSON text made safe inside a `<script>` element: `<` can no longer close it or open a comment, and U+2028 and U+2029 cannot end a line of script. */
 export function escJson(json: string): string {
-  return json.replace(SCRIPT_JSON_RE, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
+  if (json.indexOf('<') === -1 && json.indexOf(LINE_SEP) === -1 && json.indexOf(PARA_SEP) === -1)
+    return json
+  return json.replace(SCRIPT_JSON_RE, c => (c === '<' ? '\\u003c' : c === LINE_SEP ? '\\u2028' : '\\u2029'))
 }
 
 export function raw(html: string): Html {
@@ -491,6 +510,8 @@ export function ssrIslandStatic(
 }
 
 
+const SCRIPT_PROPS_THRESHOLD = 512
+
 export function ssrIsland(
   chunk: string,
   render: () => string,
@@ -520,7 +541,7 @@ export function ssrIsland(
     const json = serializeIslandProps(props)
     if (ctx !== undefined && json.includes('"__k":'))
       ctx.revives = true
-    if (scriptProps)
+    if (scriptProps || json.length > SCRIPT_PROPS_THRESHOLD)
       propsScript = `<script type="application/json" data-pru-props>${escJson(json)}</script>`
     else
       propsAttr = ` p="${escAttr(json)}"`

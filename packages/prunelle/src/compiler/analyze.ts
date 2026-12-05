@@ -52,6 +52,8 @@ export interface ModuleAnalysis extends Interactivity {
   hasAsyncDefault: boolean
   hasLoadExport: boolean
   hasJsx: boolean
+  /** True when the AST contains a JSX spread attribute (`<el {...props} />`). */
+  hasJsxSpread: boolean
   /** Precomputed set of AST nodes containing JSX (itself included), for O(1) subtree checks during codegen. */
   jsxNodes: WeakSet<Node>
   /** Lazily cached expression type/primitivity context shared between SSR and DOM compilers. */
@@ -415,6 +417,7 @@ function scanExportedDeclaration(scan: DeclarationScan, decl: NonNullable<Export
 /** What the walk over a module's body finds. */
 interface BodyScan {
   hasJsx: boolean
+  hasJsxSpread: boolean
   usesRenderContext: boolean
   /** Per component tag, the `$hydrate` modes of its uses (`''` for a use with none, which takes the island file's own mode). */
   hydrateUses: Map<string, Set<string>>
@@ -430,7 +433,7 @@ const TS_EXPR_WRAPPERS = new Set(['TSAsExpression', 'TSNonNullExpression', 'TSSa
 // Walks each top-level binding for JSX, mistakes, action() placement and what makes it run in the browser.
 function scanBody(program: Program, filename: string, code: string, imports: ImportScan, decls: DeclarationScan, warnings: CompilerWarning[], loadCode: ReadonlySet<Node>): BodyScan {
   const units = bindingUnits(program)
-  const body: BodyScan = { hasJsx: false, usesRenderContext: imports.usesRenderContext, hydrateUses: new Map(), hydrateModes: new Set(), jsxTags: new Set(), dynamicImports: [], bindings: [], units }
+  const body: BodyScan = { hasJsx: false, hasJsxSpread: false, usesRenderContext: imports.usesRenderContext, hydrateUses: new Map(), hydrateModes: new Set(), jsxTags: new Set(), dynamicImports: [], bindings: [], units }
   const tracked = new Set(units.flatMap(u => [u.name, ...u.aliases ?? []]))
   for (const imp of imports.imports) {
     for (const spec of imp.specifiers)
@@ -521,6 +524,7 @@ function scanOpeningElement(node: Extract<Node, { type: 'JSXOpeningElement' }>, 
   let useMode = ''
   for (const attr of node.attributes) {
     if (attr.type === 'JSXSpreadAttribute') {
+      body.hasJsxSpread = true
       if (!isComponent && tag !== '') {
         const found = findSpreadInteractiveAttr(attr.argument, unitInits)
         if (found !== undefined)
@@ -633,6 +637,7 @@ export function analyzeModule(filename: string, code: string, program: Program =
     hasAsyncDefault,
     hasLoadExport,
     hasJsx: body.hasJsx,
+    hasJsxSpread: body.hasJsxSpread,
     jsxNodes,
     hasPrerender: decls.hasPrerender,
     prerenderFalse: decls.prerenderFalse,

@@ -54,9 +54,11 @@ export function createDataTable<T>(options: DataTableOptions<T>): DataTableState
     return collator.compare(String(a), String(b))
   }
 
+  const baseRows = computed(() => options.rows())
+
   const filtered = computed<T[]>(() => {
     const q = foldText(query.value.trim())
-    const base = options.rows()
+    const base = baseRows.value
     if (rowSelected.size > 0) {
       const alive = live.value
       for (const k of rowSelected.keys()) {
@@ -115,7 +117,7 @@ export function createDataTable<T>(options: DataTableOptions<T>): DataTableState
   }
 
   // Rows that leave the data leave the selection.
-  const live = computed(() => new Set(options.rows().map(options.getKey)))
+  const live = computed(() => new Set(baseRows.value.map(options.getKey)))
   effect(() => {
     const keys = live.value
     const gone = [...selected.peek()].filter(k => !keys.has(k))

@@ -11,7 +11,7 @@ import { Catch, Suspense } from '../../src/ssr/context'
 import * as ssrRt from '../../src/ssr/index'
 
 const tsTranspiler = new Bun.Transpiler({ loader: 'ts' })
-const domRt: Record<string, unknown> = { ...domIndex, ...domAttrs, ...domClaim, ...domExtras, loop: domLoop.loop }
+const domRt: Record<string, unknown> = { ...domIndex, ...domAttrs, ...domClaim, ...domExtras, ...domLoop }
 const ssrRtMap: Record<string, unknown> = { ...ssrRt }
 
 // Helpers imported under a disambiguated alias (e.g. `template as __template$1`) when user code owns `__template`.

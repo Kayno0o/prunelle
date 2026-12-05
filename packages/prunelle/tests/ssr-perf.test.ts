@@ -27,8 +27,8 @@ function makeApp(prefix: string, files: Record<string, string>): string {
 describe('SSR & server hot-path optimizations', () => {
   it('compiles SSR loops to single-arg array pushes joined once with local row accumulators for nested loops', () => {
     const code = compileSsr('Grid.tsx', 'export function Grid({ rows }) { return <ul>{rows.map(r => <li><span>{r.name}</span><ul>{r.tags.map(t => <li>{t}</li>)}</ul></li>)}</ul> }').code
-    expect(code).toContain('let _s1 = "<li><span>" + (__esc(r.name)) + "</span><ul>";')
-    expect(code).toContain('_s1 += "<li>" + (__esc(t)) + "</li>";')
+    expect(code).toContain('let _s1 = `<li><span>${__esc(r.name)}</span><ul>`;')
+    expect(code).toContain('_s1 += `<li>${__esc(t)}</li>`;')
     expect(code).toContain('_o0.push(_s1);')
     expect(code).toContain('return _o0.join("");')
   })

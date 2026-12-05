@@ -7,6 +7,9 @@ import { trustedHtml } from './trusted'
 
 export { domEffect as effect } from '../reactivity/index'
 
+declare const PRUNELLE_SVG: boolean | undefined
+declare const PRUNELLE_USE_ID: boolean | undefined
+
 let hydrating = false
 let mounting = false
 let hydrateNode: Node | null = null
@@ -46,7 +49,7 @@ export function moveCursor(on: boolean, node: Node | null): [boolean, Node | nul
 
 export function hydrate(container: Element, render: () => Node | DocumentFragment | null, idPrefix?: string): () => void {
   const owner = createOwner(undefined)
-  if (idPrefix !== undefined)
+  if ((typeof PRUNELLE_USE_ID === 'undefined' || PRUNELLE_USE_ID) && idPrefix !== undefined)
     owner.id = { p: idPrefix, n: 0 }
   const prevHydrating = hydrating
   const prevNode = hydrateNode
@@ -78,7 +81,7 @@ export function hydrate(container: Element, render: () => Node | DocumentFragmen
 
 export function mount(container: Element, render: () => Node | DocumentFragment | null, idPrefix?: string): () => void {
   const owner = createOwner(undefined)
-  if (idPrefix !== undefined)
+  if ((typeof PRUNELLE_USE_ID === 'undefined' || PRUNELLE_USE_ID) && idPrefix !== undefined)
     owner.id = { p: idPrefix, n: 0 }
   const prevHydrating = hydrating
   const prevMounting = mounting
@@ -111,61 +114,65 @@ function warnMismatch(node: Node, expectedTag: string, steppedOver: boolean): vo
       : node.nodeType === 8
         ? `<!--${(node as Comment).data}-->`
         : `nodeType(${node.nodeType})`
-  console.warn(`prunelle: hydration mismatch in island "${island}": expected <${expectedTag}>, found ${found}; ${steppedOver ? `hydrating the next <${expectedTag}>` : 'falling back to fresh clone'}.`)
+  console.warn(`prunelle: hydration mismatch in island "${island}": expected <${expectedTag.toLowerCase()}>, found ${found}; ${steppedOver ? `hydrating the next <${expectedTag.toLowerCase()}>` : 'falling back to fresh clone'}.`)
 }
 
-export function template(html: string, isSvg?: boolean): () => Node {
+function parseTemplate(html: string, svg: boolean): Node {
+  const t = document.createElement('template')
+  if ((typeof PRUNELLE_SVG === 'undefined' || PRUNELLE_SVG) && svg) {
+    t.innerHTML = trustedHtml(`<svg>${html}</svg>`)
+    return t.content.firstChild!.firstChild!
+  }
+  t.innerHTML = trustedHtml(html)
+  return t.content.firstChild!
+}
+
+export function template(html: string, isSvg = false): () => Node {
   let cached: Node | undefined
   let expectedTag: string | null | undefined
 
-  const clone = (): Node => {
-    if (cached === undefined) {
-      const t = document.createElement('template')
-      t.innerHTML = trustedHtml(isSvg ? `<svg>${html}</svg>` : html)
-      cached = isSvg ? t.content.firstChild!.firstChild! : t.content.firstChild!
-    }
-    return cached.cloneNode(true)
-  }
-
   return (): Node => {
-    if (hydrating && hydrateNode !== null) {
+    if (!hydrating && cached)
+      return cached.cloneNode(true)
+    if (hydrating && hydrateNode) {
       if (expectedTag === undefined)
         expectedTag = /^<([A-Za-z][^\s/>]*)/.exec(html)?.[1]?.toLowerCase() ?? null
       const stale = hydrateNode
       // Stop at a closing range marker so a mismatch inside a branch never steals or replaces nodes outside it.
       if (isRangeEnd(stale)) {
-        if (process.env.NODE_ENV !== 'production' && expectedTag !== null)
+        if (process.env.NODE_ENV !== 'production' && expectedTag)
           warnMismatch(stale, expectedTag, false)
         hydrating = false
         hydrateNode = null
-        return clone()
-      }
-      // A node injected before the markup (an extension, a password manager) is stepped over; no matching node at all means the server rendered something else.
-      let node: Node | null = stale
-      while (node !== null && !isRangeEnd(node) && expectedTag !== null && node.nodeName.toLowerCase() !== expectedTag)
-        node = node.nextSibling
-      if (node !== null && isRangeEnd(node))
-        node = null
-      // The text of an array between two elements is the server's own, and no template claims it.
-      if (process.env.NODE_ENV !== 'production' && node !== stale && !(node !== null && stale.nodeType === 3 && stale.nextSibling === node))
-        warnMismatch(stale, expectedTag!, node !== null)
-      const parent = stale.parentNode
-      if (node === null) {
-        hydrating = false
-        // Where the server's nodes go on, for the range that claimed them to clear.
-        hydrateNode = stale.nextSibling
-        node = clone()
-        parent?.replaceChild(node, stale)
       }
       else {
-        hydrateNode = node.nextSibling
+        // A node injected before the markup (an extension, a password manager) is stepped over; no matching node at all means the server rendered something else.
+        let node: Node | null = stale
+        while (node && !isRangeEnd(node) && expectedTag && node.nodeName.toLowerCase() !== expectedTag)
+          node = node.nextSibling
+        if (node && isRangeEnd(node))
+          node = null
+        // The text of an array between two elements is the server's own, and no template claims it.
+        if (process.env.NODE_ENV !== 'production' && node !== stale && !(node && stale.nodeType === 3 && stale.nextSibling === node))
+          warnMismatch(stale, expectedTag!, !!node)
+        const parent = stale.parentNode
+        if (!node) {
+          hydrating = false
+          // Where the server's nodes go on, for the range that claimed them to clear.
+          hydrateNode = stale.nextSibling
+          node = (cached ??= parseTemplate(html, isSvg)).cloneNode(true)
+          parent?.replaceChild(node, stale)
+        }
+        else {
+          hydrateNode = node.nextSibling
+        }
+        if (node !== stale && parent)
+          mismatchHook?.(parent, stale, node)
+        return node
       }
-      if (node !== stale && parent !== null)
-        mismatchHook?.(parent, stale, node)
-      return node
     }
 
-    return clone()
+    return (cached ??= parseTemplate(html, isSvg)).cloneNode(true)
   }
 }
 
@@ -191,6 +198,8 @@ export function setText(node: Text, value: unknown): void {
 
 // ---- Delegated events
 
+type DelegatedNode = EventTarget & Record<string, unknown>
+
 const delegated = new WeakMap<Document, Set<string>>()
 
 function dispatchEvent(event: Event): void {
@@ -204,13 +213,15 @@ function dispatchEvent(event: Event): void {
   const key = `$$${event.type}`
   let current: EventTarget | undefined
   let prevDesc: PropertyDescriptor | undefined
-  let errors: unknown[] | undefined
+  let firstErr: unknown
+  let hasErr = false
 
   try {
     const target = event.target as (Node & { shadowRoot?: ShadowRoot | null }) | null
-    const path = target?.shadowRoot != null ? event.composedPath?.() : undefined
+    const rawPath = target?.shadowRoot ? event.composedPath?.() : undefined
+    const path = rawPath?.length ? rawPath : undefined
     let i = 0
-    let node = (path !== undefined && path.length > 0 ? path[0] : target) as (EventTarget & Record<string, ((e: Event) => void) | undefined>) | null | undefined
+    let node = (path ? path[0] : target) as DelegatedNode | null | undefined
     while (node != null) {
       const handler = node[key]
       if (typeof handler === 'function') {
@@ -219,30 +230,34 @@ function dispatchEvent(event: Event): void {
           Object.defineProperty(event, 'currentTarget', { configurable: true, get: () => current ?? null })
         }
         current = node
+        const data = node[`${key}Data`]
+        let threw = true
+        beginBatch()
         try {
-          let threw = true
-          beginBatch()
-          try {
-            handler(event)
-            threw = false
-          }
-          finally {
-            endBatch(threw)
-          }
+          if (data !== undefined)
+            (handler as (d: unknown, e: Event) => void)(data, event)
+          else
+            (handler as (e: Event) => void)(event)
+          threw = false
+          endBatch(false)
         }
         catch (err) {
-          ;(errors ??= []).push(err)
+          if (threw)
+            endBatch(true)
+          if (!hasErr) {
+            hasErr = true
+            firstErr = err
+          }
+          else {
+            reportError(err)
+          }
         }
         if (event.cancelBubble)
           break
       }
-      if (path !== undefined && path.length > 0) {
-        node = path[++i] as (EventTarget & Record<string, ((e: Event) => void) | undefined>) | null | undefined
-      }
-      else {
-        const cur = node as unknown as Node
-        node = (cur.parentNode ?? (cur.nodeType === 11 ? (cur as ShadowRoot).host : null)) as (EventTarget & Record<string, ((e: Event) => void) | undefined>) | null | undefined
-      }
+      node = (path !== undefined
+        ? path[++i]
+        : (node as unknown as Node).parentNode ?? ((node as unknown as Node).nodeType === 11 ? (node as unknown as ShadowRoot).host : null)) as DelegatedNode | null | undefined
     }
   }
   finally {
@@ -254,11 +269,8 @@ function dispatchEvent(event: Event): void {
     }
   }
   // Every handler ran: the first error is thrown as before, the others are reported.
-  if (errors !== undefined) {
-    for (let i = 1; i < errors.length; i++)
-      reportError(errors[i])
-    throw errors[0]
-  }
+  if (hasErr)
+    throw firstErr
 }
 
 export function delegate(events: string[]): void {

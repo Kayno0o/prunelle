@@ -491,16 +491,19 @@ describe('#156 prop primitive analysis does not leak across components in one fi
 
     for (const [label, src] of cases) {
       const dom = compileDom('P.tsx', src).code
-      expect(dom, label).not.toContain('__setText(')
-      expect(dom, label).toContain('__insert(')
+      const fnC = dom.match(/export function C\b[\s\S]*?(?=\n\s*export function |\s*$)/)![0]
+      expect(fnC, label).not.toContain('__setText(')
+      expect(fnC, label).toContain('__insert(')
     }
 
-    // With a sibling text node, SSR and DOM both emit range markers matching insert().
+    // With a sibling text node, SSR and DOM both emit range markers matching insert() on untyped C.
     const withSibling = `
       export function A(props: { title: string }) { return <p>Hi {props.title}</p> }
       export function C(props) { return <p onClick={() => 1}>Hi {props.title}</p> }
     `
-    expect(compileDom('S.tsx', withSibling).code).not.toContain('__setText(')
+    const domSib = compileDom('S.tsx', withSibling).code
+    expect(domSib.slice(domSib.indexOf('export function C'))).not.toContain('__setText(')
+    expect(domSib.slice(domSib.indexOf('export function C'))).toContain('__insert(')
     expect(compileSsr('S.tsx', withSibling).code).toContain('<!--k[-->')
   })
 

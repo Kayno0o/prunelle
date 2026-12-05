@@ -12,11 +12,25 @@ declare const PRUNELLE_MEDIA: boolean | undefined
 declare const PRUNELLE_CLIENT_ONLY: boolean | undefined
 declare const PRUNELLE_SLOTS: boolean | undefined
 declare const PRUNELLE_SCRIPT_PROPS: boolean | undefined
+declare const PRUNELLE_HAS_REVIVE: boolean | undefined
 /** The URL `prunelle build` gave the prop revivers, `false` when no tagged props exist, or undefined in tests. */
 declare const PRUNELLE_REVIVE: string | false | undefined
+declare const PRUNELLE_DYNAMIC_ISLANDS: boolean | undefined
+declare const PRUNELLE_KEY_SHORTCUTS: boolean | undefined
+declare const PRUNELLE_USE_ID: boolean | undefined
 
 // An island chunk also re-exports the DOM runtime it imports (`writeClientEntries`), `mount` only in an app with a client-only island.
 type IslandModule = { default: (props: Record<string, unknown>) => Node | DocumentFragment | null, hydrate: typeof hydrate, mount?: typeof mount }
+type IslandEl = HTMLElement & {
+  _d?: (() => void) | undefined
+  _c?: (() => void) | undefined
+  _p?: string | undefined
+  _slot?: Element | undefined
+  _s?: boolean
+  _t?: number
+  _hr?: HotRender
+  _h?: (chunk: string) => Promise<void>
+}
 
 /** Finds this island's own `<script type="application/json" data-pru-props>` direct child. */
 function findOwnPropsScript(root: Element): Element | null {
@@ -75,21 +89,24 @@ function replayEvent(root: Element, ev: Event, target: EventTarget | null): void
     return
   if (typeof (target as Node).nodeType === 'number' && target !== document && !root.contains(target as Node))
     return
-  const init: EventInit = { bubbles: ev.bubbles, cancelable: ev.cancelable, composed: ev.composed }
-  let clone: Event
-  if (ev.type === 'keydown') {
-    const ke = ev as KeyboardEvent
-    clone = new KeyboardEvent(ev.type, { ...init, key: ke.key, code: ke.code, altKey: ke.altKey, ctrlKey: ke.ctrlKey, shiftKey: ke.shiftKey, metaKey: ke.metaKey })
+  const type = ev.type
+  const init: Record<string, unknown> = { bubbles: ev.bubbles, cancelable: ev.cancelable, composed: ev.composed }
+  let Ctor: new (t: string, i?: EventInit) => Event = typeof FocusEvent === 'function' ? FocusEvent : Event
+  let extra = ''
+  if (type === 'keydown') {
+    Ctor = KeyboardEvent
+    extra = 'key,code'
   }
-  else if (ev.type === 'click' || ev.type === 'pointerdown') {
-    const me = ev as MouseEvent
-    const Ctor = ev.type === 'pointerdown' && typeof PointerEvent === 'function' ? PointerEvent : MouseEvent
-    clone = new Ctor(ev.type, { ...init, button: me.button, buttons: me.buttons, clientX: me.clientX, clientY: me.clientY, altKey: me.altKey, ctrlKey: me.ctrlKey, shiftKey: me.shiftKey, metaKey: me.metaKey })
+  else if (type === 'click' || type === 'pointerdown') {
+    Ctor = type === 'pointerdown' && typeof PointerEvent === 'function' ? PointerEvent : MouseEvent
+    extra = 'button,buttons,clientX,clientY'
   }
-  else {
-    clone = typeof FocusEvent === 'function' ? new FocusEvent(ev.type, init) : new Event(ev.type, init)
+  if (extra !== '') {
+    const src = ev as unknown as Record<string, unknown>
+    for (const k of `${extra},altKey,ctrlKey,shiftKey,metaKey`.split(','))
+      init[k] = src[k]
   }
-  target.dispatchEvent(clone)
+  target.dispatchEvent(new Ctor(type, init))
 }
 
 const MODIFIERS = ['Alt', 'Control', 'Meta', 'Shift']
@@ -130,18 +147,22 @@ function watchInteraction(root: Element, onTrigger: (after: () => void) => Promi
       })
     }
   }
-  const onShortcut = (ev: Event) => {
-    if (!isKeyShortcut(root, ev as KeyboardEvent))
-      return
-    ev.preventDefault()
-    if (!root.contains(ev.target as Node))
-      go(ev, document)
+  let onShortcut: ((ev: Event) => void) | undefined
+  if (typeof PRUNELLE_KEY_SHORTCUTS === 'undefined' || PRUNELLE_KEY_SHORTCUTS) {
+    onShortcut = (ev: Event) => {
+      if (!isKeyShortcut(root, ev as KeyboardEvent))
+        return
+      ev.preventDefault()
+      if (!root.contains(ev.target as Node))
+        go(ev, document)
+    }
+    addEventListener('keydown', onShortcut, true)
   }
   for (const e of evs) root.addEventListener(e, go, true)
-  addEventListener('keydown', onShortcut, true)
   return () => {
     for (const e of evs) root.removeEventListener(e, go, true)
-    removeEventListener('keydown', onShortcut, true)
+    if ((typeof PRUNELLE_KEY_SHORTCUTS === 'undefined' || PRUNELLE_KEY_SHORTCUTS) && onShortcut !== undefined)
+      removeEventListener('keydown', onShortcut, true)
   }
 }
 
@@ -224,7 +245,9 @@ function hydrateIsland(
   raw: string | null,
   revive: typeof import('./revive') | undefined,
 ): () => void {
-  const props = (raw ? (revive !== undefined ? revive.parseIslandProps(raw) : JSON.parse(raw)) : {}) as Record<string, unknown>
+  const props = (raw
+    ? ((typeof PRUNELLE_HAS_REVIVE === 'undefined' || PRUNELLE_HAS_REVIVE) && revive !== undefined ? revive.parseIslandProps(raw) : JSON.parse(raw))
+    : {}) as Record<string, unknown>
   if (typeof PRUNELLE_SLOTS === 'undefined' || PRUNELLE_SLOTS) {
     const slot = extractOwnSlot(el) ?? el._slot ?? null
     if (slot !== null) {
@@ -232,154 +255,178 @@ function hydrateIsland(
       props.children = slot
     }
   }
-  const idPrefix = el.getAttribute('i') ?? `c${clientIslandIdSeq++}-`
+  const idPrefix = (typeof PRUNELLE_USE_ID === 'undefined' || PRUNELLE_USE_ID) ? (el.getAttribute('i') ?? `c${clientIslandIdSeq++}-`) : undefined
   const render = () => mod.default(props)
-  const clientOnly = (typeof PRUNELLE_CLIENT_ONLY === 'undefined' || PRUNELLE_CLIENT_ONLY) && el.getAttribute('h') === 'client'
-  const dispose = (typeof PRUNELLE_CLIENT_ONLY === 'undefined' || PRUNELLE_CLIENT_ONLY) && clientOnly
-    ? mod.mount!(el, render, idPrefix)
-    : mod.hydrate(el, render, idPrefix)
+  let dispose: () => void
+  if (typeof PRUNELLE_CLIENT_ONLY === 'undefined' || PRUNELLE_CLIENT_ONLY) {
+    const clientOnly = el.getAttribute('h') === 'client'
+    dispose = clientOnly ? mod.mount!(el, render, idPrefix) : mod.hydrate(el, render, idPrefix)
+  }
+  else {
+    dispose = mod.hydrate(el, render, idPrefix)
+  }
   if (process.env.NODE_ENV !== 'production')
-    el._hr = { props, idPrefix }
+    el._hr = { props, idPrefix: idPrefix ?? '' }
   return dispose
 }
 
-export function defineIslandElement(): void {
-  if (typeof customElements === 'undefined' || customElements.get('pru-island'))
+function clearStrategy(el: IslandEl, token?: number, keepStrategy?: boolean): void {
+  if ((typeof PRUNELLE_INTERACTION === 'undefined' || PRUNELLE_INTERACTION) && keepStrategy)
     return
+  if ((typeof PRUNELLE_DYNAMIC_ISLANDS === 'undefined' || PRUNELLE_DYNAMIC_ISLANDS) && token !== undefined && token !== el._t)
+    return
+  el._c?.()
+  el._c = undefined
+}
 
-  class PrunelleIsland extends HTMLElement {
-    declare _d?: (() => void) | undefined
-    declare _c?: (() => void) | undefined
-    declare _p?: string | undefined
-    declare _slot?: Element | undefined
-    _s = false
-    _t = 0
-    declare _hr?: HotRender
-    declare _h?: (chunk: string) => Promise<void>
-
-    _cs(token?: number, keepStrategy?: boolean): void {
-      if ((typeof PRUNELLE_INTERACTION === 'undefined' || PRUNELLE_INTERACTION) && keepStrategy)
-        return
-      if (token !== undefined && token !== this._t)
-        return
-      this._c?.()
-      this._c = undefined
+function initIsland(el: IslandEl): void {
+  if (el._s) return
+  el._s = true
+  const token = (typeof PRUNELLE_DYNAMIC_ISLANDS === 'undefined' || PRUNELLE_DYNAMIC_ISLANDS) ? (el._t = (el._t ?? 0) + 1) : 0
+  if (typeof PRUNELLE_STRATEGIES === 'undefined' || PRUNELLE_STRATEGIES) {
+    const h = el.getAttribute('h')
+    if ((typeof PRUNELLE_VISIBLE === 'undefined' || PRUNELLE_VISIBLE) && h === 'visible') {
+      el._c = watchVisible(el, () => void loadIsland(el, token))
+      return
     }
-
-    connectedCallback(): void {
-      if (this._s)
-        return
-      this._s = true
-      const token = ++this._t
-      const h = (typeof PRUNELLE_STRATEGIES === 'undefined' || PRUNELLE_STRATEGIES) ? this.getAttribute('h') : null
-      if ((typeof PRUNELLE_VISIBLE === 'undefined' || PRUNELLE_VISIBLE) && h === 'visible') {
-        this._c = watchVisible(this, () => void this._l(token))
-        return
-      }
-      if ((typeof PRUNELLE_INTERACTION === 'undefined' || PRUNELLE_INTERACTION) && h === 'interaction') {
-        this._c = watchInteraction(this, after => this._l(token, true, after))
-        return
-      }
-      if ((typeof PRUNELLE_STRATEGIES === 'undefined' || PRUNELLE_STRATEGIES) && h !== null) {
-        const res = watchIdleOrMedia(h, () => void this._l(token))
-        if (res !== undefined) {
-          if (typeof res === 'function')
-            this._c = res
-          return
-        }
-      }
-      void this._l(token)
+    if ((typeof PRUNELLE_INTERACTION === 'undefined' || PRUNELLE_INTERACTION) && h === 'interaction') {
+      el._c = watchInteraction(el, after => loadIsland(el, token, true, after))
+      return
     }
-
-    disconnectedCallback(): void {
-      // Defer disposal by a microtask so synchronous DOM moves (e.g. SPA persistent islands) stay alive!
-      queueMicrotask(() => {
-        if (!this.isConnected) {
-          this._t++
-          if (typeof PRUNELLE_STRATEGIES === 'undefined' || PRUNELLE_STRATEGIES)
-            this._cs()
-          this._d?.()
-          this._d = undefined
-          this._s = false
-        }
-      })
-    }
-
-    // Resolves false when the chunk failed to load or hydrate.
-    async _l(token: number, keepStrategy?: boolean, after?: () => void): Promise<boolean> {
-      if (token !== this._t)
-        return true
-      if (typeof PRUNELLE_STRATEGIES === 'undefined' || PRUNELLE_STRATEGIES)
-        this._cs(token, keepStrategy)
-      const chunk = this.getAttribute('c')
-      const allowed = chunk ? isAllowedChunkUrl(chunk) : false
-      if (!allowed || !this.isConnected || this._d !== undefined) {
-        if (chunk && !allowed)
-          console.error(`[pru-island] refused chunk URL ${chunk}: it must be on this origin.`)
-        if (typeof PRUNELLE_STRATEGIES === 'undefined' || PRUNELLE_STRATEGIES)
-          this._cs(token)
-        if (!this.isConnected)
-          this._s = false
-        return true
-      }
-
-      let dispose: (() => void) | undefined
-      let mod: IslandModule | undefined
-      try {
-        if (typeof PRUNELLE_SCRIPT_PROPS === 'undefined' || PRUNELLE_SCRIPT_PROPS) {
-          const ps = findOwnPropsScript(this)
-          if (ps !== null) {
-            this._p = ps.textContent || '{}'
-            ps.remove()
-          }
-        }
-        const raw = (typeof PRUNELLE_SCRIPT_PROPS === 'undefined' || PRUNELLE_SCRIPT_PROPS) ? (this._p ?? this.getAttribute('p')) : this.getAttribute('p')
-        let revive: typeof import('./revive') | undefined
-        if (typeof PRUNELLE_REVIVE === 'undefined' || PRUNELLE_REVIVE !== false) {
-          ;[mod, revive] = await Promise.all([
-            import(chunk!) as Promise<IslandModule>,
-            raw?.includes('"__k":') ? (typeof PRUNELLE_REVIVE === 'string' ? import(PRUNELLE_REVIVE) : import('./revive')) : undefined,
-          ])
-        }
-        else {
-          mod = await (import(chunk!) as Promise<IslandModule>)
-        }
-        if (token !== this._t)
-          return true
-        if (typeof PRUNELLE_STRATEGIES === 'undefined' || PRUNELLE_STRATEGIES)
-          this._cs(token)
-        if (!this.isConnected) {
-          this._s = false
-          return true
-        }
-        if (this._d !== undefined)
-          return true
-        dispose = hydrateIsland(this, mod, raw, revive)
-        if (!this.isConnected || token !== this._t) {
-          dispose()
-          if (token === this._t)
-            this._s = false
-          return true
-        }
-        this._d = dispose
-        // Queued behind the component's `onMount` callbacks, so a listener it binds there hears the replayed event.
-        if ((typeof PRUNELLE_INTERACTION === 'undefined' || PRUNELLE_INTERACTION) && after)
-          queueMicrotask(after)
-        return true
-      }
-      catch (err) {
-        if (typeof PRUNELLE_STRATEGIES === 'undefined' || PRUNELLE_STRATEGIES)
-          this._cs(token, keepStrategy)
-        dispose?.()
-        // The chunk URL is a hash; in dev the component's own name says which island failed.
-        console.error(`[pru-island] failed to hydrate ${process.env.NODE_ENV !== 'production' && mod?.default?.name ? `<${mod.default.name}> (${chunk})` : chunk}:`, err)
-        return false
+    if ((typeof PRUNELLE_IDLE === 'undefined' || PRUNELLE_IDLE || typeof PRUNELLE_MEDIA === 'undefined' || PRUNELLE_MEDIA) && h !== null) {
+      const res = watchIdleOrMedia(h, () => void loadIsland(el, token))
+      if (res !== undefined) {
+        if (typeof res === 'function') el._c = res
+        return
       }
     }
   }
+  void loadIsland(el, token)
+}
 
-  if (process.env.NODE_ENV !== 'production')
-    PrunelleIsland.prototype._h = function (this: PrunelleIsland, chunk) { return hotSwapIsland(this as unknown as HotIsland, chunk) }
+function readIslandProps(el: IslandEl): string | null {
+  if (typeof PRUNELLE_SCRIPT_PROPS === 'undefined' || PRUNELLE_SCRIPT_PROPS) {
+    const ps = findOwnPropsScript(el)
+    if (ps !== null) {
+      el._p = ps.textContent || '{}'
+      ps.remove()
+    }
+    return el._p ?? el.getAttribute('p')
+  }
+  else {
+    return el.getAttribute('p')
+  }
+}
 
-  customElements.define('pru-island', PrunelleIsland)
+function fetchRevive(raw: string | null): Promise<typeof import('./revive')> | undefined {
+  return raw?.includes('"__k":') ? (typeof PRUNELLE_REVIVE === 'string' ? import(PRUNELLE_REVIVE) : import('./revive')) : undefined
+}
+
+function isStaleIsland(el: IslandEl, token: number): boolean {
+  if ((typeof PRUNELLE_DYNAMIC_ISLANDS === 'undefined' || PRUNELLE_DYNAMIC_ISLANDS) && token !== el._t)
+    return true
+  if (typeof PRUNELLE_STRATEGIES === 'undefined' || PRUNELLE_STRATEGIES)
+    clearStrategy(el, token)
+  if ((typeof PRUNELLE_DYNAMIC_ISLANDS === 'undefined' || PRUNELLE_DYNAMIC_ISLANDS) && !el.isConnected) {
+    el._s = false
+    return true
+  }
+  return el._d !== undefined
+}
+
+// Resolves false when the chunk failed to load or hydrate.
+async function loadIsland(el: IslandEl, token: number, keepStrategy?: boolean, after?: () => void): Promise<boolean> {
+  if ((typeof PRUNELLE_DYNAMIC_ISLANDS === 'undefined' || PRUNELLE_DYNAMIC_ISLANDS) && token !== el._t)
+    return true
+  if (typeof PRUNELLE_STRATEGIES === 'undefined' || PRUNELLE_STRATEGIES)
+    clearStrategy(el, token, keepStrategy)
+  const chunk = el.getAttribute('c')
+  const allowed = chunk ? isAllowedChunkUrl(chunk) : false
+  if (!allowed || ((typeof PRUNELLE_DYNAMIC_ISLANDS === 'undefined' || PRUNELLE_DYNAMIC_ISLANDS) && !el.isConnected) || el._d !== undefined) {
+    if (chunk && !allowed)
+      console.error(process.env.NODE_ENV !== 'production' ? `[pru-island] refused chunk URL ${chunk}: it must be on this origin.` : `[pru-island] bad chunk ${chunk}`)
+    if (typeof PRUNELLE_STRATEGIES === 'undefined' || PRUNELLE_STRATEGIES)
+      clearStrategy(el, token)
+    if ((typeof PRUNELLE_DYNAMIC_ISLANDS === 'undefined' || PRUNELLE_DYNAMIC_ISLANDS) && !el.isConnected)
+      el._s = false
+    return true
+  }
+
+  let dispose: (() => void) | undefined
+  let mod: IslandModule | undefined
+  try {
+    const raw = readIslandProps(el)
+    let revive: typeof import('./revive') | undefined
+    if (typeof PRUNELLE_HAS_REVIVE === 'undefined' || PRUNELLE_HAS_REVIVE)
+      [mod, revive] = await Promise.all([import(chunk!) as Promise<IslandModule>, fetchRevive(raw)])
+    else
+      mod = await (import(chunk!) as Promise<IslandModule>)
+    if (isStaleIsland(el, token))
+      return true
+    dispose = hydrateIsland(el, mod, raw, revive)
+    if ((typeof PRUNELLE_DYNAMIC_ISLANDS === 'undefined' || PRUNELLE_DYNAMIC_ISLANDS) && (!el.isConnected || token !== el._t)) {
+      dispose()
+      if (token === el._t)
+        el._s = false
+      return true
+    }
+    el._d = dispose
+    // Queued behind the component's `onMount` callbacks, so a listener it binds there hears the replayed event.
+    if ((typeof PRUNELLE_INTERACTION === 'undefined' || PRUNELLE_INTERACTION) && after)
+      queueMicrotask(after)
+    return true
+  }
+  catch (err) {
+    if (typeof PRUNELLE_STRATEGIES === 'undefined' || PRUNELLE_STRATEGIES)
+      clearStrategy(el, token, keepStrategy)
+    dispose?.()
+    // The chunk URL is a hash; in dev the component's own name says which island failed.
+    console.error(`[pru-island] failed to hydrate ${process.env.NODE_ENV !== 'production' && mod?.default?.name ? `<${mod.default.name}> (${chunk})` : chunk}:`, err)
+    return false
+  }
+}
+
+export function defineIslandElement(): void {
+  if (typeof PRUNELLE_DYNAMIC_ISLANDS === 'undefined' || PRUNELLE_DYNAMIC_ISLANDS) {
+    if (typeof customElements === 'undefined' || customElements.get('pru-island'))
+      return
+
+    class PrunelleIsland extends HTMLElement {
+      connectedCallback(): void {
+        initIsland(this as IslandEl)
+      }
+
+      disconnectedCallback(): void {
+        // Defer disposal by a microtask so synchronous DOM moves (e.g. SPA persistent islands) stay alive!
+        queueMicrotask(() => {
+          if (!this.isConnected) {
+            const el = this as IslandEl
+            el._t = (el._t ?? 0) + 1
+            if (typeof PRUNELLE_STRATEGIES === 'undefined' || PRUNELLE_STRATEGIES)
+              clearStrategy(el)
+            el._d?.()
+            el._d = undefined
+            el._s = false
+          }
+        })
+      }
+    }
+
+    if (process.env.NODE_ENV !== 'production')
+      (PrunelleIsland.prototype as IslandEl)._h = function (this: IslandEl, chunk) { return hotSwapIsland(this as unknown as HotIsland, chunk) }
+
+    customElements.define('pru-island', PrunelleIsland)
+  }
+  else {
+    if (typeof document === 'undefined')
+      return
+    const boot = (): void => {
+      for (const el of document.querySelectorAll('pru-island'))
+        initIsland(el as IslandEl)
+    }
+    if (document.readyState === 'loading')
+      document.addEventListener('DOMContentLoaded', boot, { once: true })
+    else
+      boot()
+  }
 }

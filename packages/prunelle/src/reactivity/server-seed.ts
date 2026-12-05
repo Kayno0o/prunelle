@@ -2,10 +2,16 @@
 
 let serverRenders = 0
 let replaying = false
+let hasShared = false
 
 /** Internal, server only: an island is rendering, where `effect` and `onMount` do nothing. */
 export function inServerRender(): boolean {
   return serverRenders > 0
+}
+
+/** Internal, server only: sets the server render flag when entering/leaving the fast path. */
+export function setServerRender(depth: number): void {
+  serverRenders = depth
 }
 
 /** Internal, server only: what the islands of one request wrote to state every request shares, in order, so each island renders with its predecessors' writes. */
@@ -40,6 +46,47 @@ function replay(ops: readonly SharedWrite[], to: number, step: 'redo' | 'undo'):
   }
 }
 
+/** Internal, server only: starts a seeded server render and replays earlier islands' writes. */
+export function beginServerRender(seeds: RequestSeeds): number {
+  const start = seeds.ops.length
+  seeds.out = undefined
+  serverRenders = 1
+  seedsInUse = seeds
+  if (start > 0)
+    replay(seeds.ops, start, 'redo')
+  return start
+}
+
+/** Internal, server only: finishes a server render, collects outgoing seeds and undoes module-state writes. */
+export function endServerRender(start: number, ok: boolean, hadSeeds: boolean, holder?: { seeds: RequestSeeds | undefined }): void {
+  serverRenders = 0
+  const mine = seedsInUse
+  if (mine === undefined)
+    return
+  seedsInUse = undefined
+  if (!hadSeeds && holder !== undefined)
+    holder.seeds = mine
+  const end = mine.ops.length
+  if (ok && end > start) {
+    const out = new Map<string, unknown[]>()
+    for (let i = start; i < end; i++) {
+      out.delete(mine.ops[i]!.key)
+      out.set(mine.ops[i]!.key, mine.ops[i]!.entry)
+    }
+    mine.out = [...out.values()]
+  }
+  // Every write undone in reverse leaves each place on its first value, also when a redo above threw halfway.
+  if (end > 0) {
+    try {
+      replay(mine.ops, end, 'undo')
+    }
+    finally {
+      if (!ok)
+        mine.ops.length = start
+    }
+  }
+}
+
 /**
  * Internal: runs an island's server render, during which `effect` and `onMount` do nothing.
  * The writes the request's earlier islands made to module state are applied first and the ones this render makes are undone after it, so the next request sees the module's own value.
@@ -54,46 +101,19 @@ export function renderOnServer<T>(fn: () => T, seeds?: RequestSeeds, holder?: { 
       serverRenders--
     }
   }
-  const start = seeds !== undefined ? seeds.ops.length : 0
-  if (seeds !== undefined)
-    seeds.out = undefined
-  serverRenders++
-  seedsInUse = seeds
+  let start = 0
   let ok = false
   try {
-    if (seeds !== undefined && start > 0)
-      replay(seeds.ops, start, 'redo')
+    if (seeds !== undefined)
+      start = beginServerRender(seeds)
+    else
+      serverRenders = 1
     const result = fn()
     ok = true
     return result
   }
   finally {
-    serverRenders--
-    const mine = seedsInUse
-    seedsInUse = undefined
-    if (mine !== undefined) {
-      if (seeds === undefined && holder !== undefined)
-        holder.seeds = mine
-      const end = mine.ops.length
-      if (ok && end > start) {
-        const out = new Map<string, unknown[]>()
-        for (let i = start; i < end; i++) {
-          out.delete(mine.ops[i]!.key)
-          out.set(mine.ops[i]!.key, mine.ops[i]!.entry)
-        }
-        mine.out = [...out.values()]
-      }
-      // Every write undone in reverse leaves each place on its first value, also when a redo above threw halfway.
-      if (end > 0) {
-        try {
-          replay(mine.ops, end, 'undo')
-        }
-        finally {
-          if (!ok)
-            mine.ops.length = start
-        }
-      }
-    }
+    endServerRender(start, ok, seeds !== undefined, holder)
   }
 }
 
@@ -117,15 +137,17 @@ export function shareOutsideRender(node: object, parent?: object, key?: Property
     const at = parents.get(node)
     if (at !== undefined && at.parent === parent && at.key === key)
       return
-    if (shared.has(parent)) {
+    if (hasShared && shared.has(parent)) {
       shared.add(node)
       if (node !== parent)
         parents.set(node, { parent, key: key! })
       return
     }
   }
-  if (serverRenders === 0)
+  if (serverRenders === 0) {
+    hasShared = true
     shared.add(node)
+  }
 }
 
 /** Internal, server only: the root store object `node` hangs from, and the keys down to it. */
@@ -141,7 +163,7 @@ export function sharedPath(node: object): { root: object, path: PropertyKey[] } 
 
 /** Internal, server only: true when an island renders on the server and `node` is state every request shares. */
 export function isSharedWrite(node: object): boolean {
-  return serverRenders > 0 && !replaying && shared.has(node)
+  return serverRenders > 0 && hasShared && !replaying && shared.has(node)
 }
 
 function describe(value: unknown): string {
@@ -203,4 +225,3 @@ export function recordSharedWrite(owner: object, path: readonly PropertyKey[], r
   const entry = deleted ? [named.id, keys, 0, 1] : value === undefined ? [named.id, keys] : [named.id, keys, carry(value, '', owned)]
   ;(seedsInUse ??= { ops: [], out: undefined }).ops.push({ key: JSON.stringify([named.id, keys]), entry, redo, undo })
 }
-

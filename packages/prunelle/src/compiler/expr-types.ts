@@ -1,6 +1,7 @@
 // TypeScript type-annotation inspection helpers shared by expression analysis and cross-module type resolution.
 
-import type { Node, Program } from 'oxc-parser'
+import type { BlockStatement, CallExpression, Node, Program, Statement } from 'oxc-parser'
+import { walk } from './ast'
 
 const PRIMITIVE_TS_TYPES = new Set(['TSStringKeyword', 'TSNumberKeyword', 'TSBooleanKeyword', 'TSBigIntKeyword', 'TSSymbolKeyword', 'TSNullKeyword', 'TSUndefinedKeyword', 'TSVoidKeyword', 'TSNeverKeyword', 'TSLiteralType', 'TSTemplateLiteralType'])
 const WRAPPER_OBJECT_TYPES = new Set(['Readonly', 'Partial', 'Required'])
@@ -9,10 +10,39 @@ export type PrimitiveKind = 'number' | 'string' | 'primitive'
 
 export type ExternalValueDef =
   | { type: 'ExternalVarType', typeAnnotation: Node }
-  | { type: 'ExternalFnReturn', returnType: Node }
+  | { type: 'ExternalFnReturn', returnType?: Node | undefined, safeString?: boolean | undefined }
+  | { type: 'ExternalSignalKind', primKind?: PrimitiveKind | undefined, arrayElemKind?: PrimitiveKind | undefined, innerType?: Node | undefined }
 
 export type LocalTypeDef = Extract<Node, { type: 'TSInterfaceDeclaration' | 'TSTypeAliasDeclaration' }> | ExternalValueDef
 export type LocalTypeMap = ReadonlyMap<string, readonly LocalTypeDef[]>
+
+export interface ScopedParamBinding {
+  kind: 'primitive' | 'number' | 'string' | 'prim-signal' | 'object' | 'unknown' | 'shadow'
+  objInfo?: ObjectTypePrimitives | undefined
+  arrayElemPrims?: ReadonlySet<string> | undefined
+  arrayElemObjInfo?: ObjectTypePrimitives | undefined
+  primArrayElemKind?: PrimitiveKind | undefined
+}
+
+export interface FnParamScope {
+  start: number
+  end: number
+  bindings: Map<string, ScopedParamBinding>
+}
+
+export function lookupFnScope(scopes: readonly FnParamScope[] | undefined, node: Node, name: string): ScopedParamBinding | undefined {
+  if (scopes === undefined || scopes.length === 0)
+    return undefined
+  for (let i = 0; i < scopes.length; i++) {
+    const s = scopes[i]!
+    if (s.start <= node.start && node.end <= s.end) {
+      const binding = s.bindings.get(name)
+      if (binding !== undefined)
+        return binding.kind === 'shadow' ? undefined : binding
+    }
+  }
+  return undefined
+}
 
 export interface ObjectTypePrimitives {
   prims: Set<string>
@@ -26,17 +56,114 @@ export interface ObjectTypePrimitives {
   nestedPrims: Map<string, Set<string>>
 }
 
-const emptyObjPrims = (): ObjectTypePrimitives => ({
-  prims: new Set(),
-  numPrims: new Set(),
-  strPrims: new Set(),
-  primSignals: new Set(),
-  arrayProps: new Set(),
-  arrayElemPrims: new Map(),
-  arrayElemObjInfo: new Map(),
-  primArrayElemKinds: new Map(),
-  nestedPrims: new Map(),
-})
+export function emptyObjPrims(prims?: ReadonlySet<string>): ObjectTypePrimitives {
+  return {
+    prims: prims !== undefined ? new Set(prims) : new Set(),
+    numPrims: new Set(),
+    strPrims: new Set(),
+    primSignals: new Set(),
+    arrayProps: new Set(),
+    arrayElemPrims: new Map(),
+    arrayElemObjInfo: new Map(),
+    primArrayElemKinds: new Map(),
+    nestedPrims: new Map(),
+  }
+}
+
+const TS_WRAPPERS = new Set(['TSAsExpression', 'TSNonNullExpression', 'TSSatisfiesExpression', 'TSTypeAssertion', 'ParenthesizedExpression'])
+const MUTATING_ARRAY_METHODS = new Set(['push', 'pop', 'shift', 'unshift', 'splice', 'sort', 'reverse', 'fill', 'copyWithin'])
+
+function unwrapExpr(node: Node): Node {
+  let cur = node
+  while (TS_WRAPPERS.has(cur.type))
+    cur = (cur as { expression: Node }).expression
+  return cur
+}
+
+export function inferLiteralPrimKind(node: Node): PrimitiveKind | undefined {
+  const cur = unwrapExpr(node)
+  if (cur.type === 'Literal')
+    return typeof cur.value === 'number' ? 'number' : typeof cur.value === 'string' ? 'string' : typeof cur.value === 'boolean' ? 'primitive' : undefined
+  if (cur.type === 'TemplateLiteral')
+    return 'string'
+  if (cur.type === 'UnaryExpression') {
+    if ((cur.operator === '-' || cur.operator === '+') && cur.argument.type === 'Literal' && typeof cur.argument.value === 'number')
+      return 'number'
+    if (cur.operator === '!')
+      return 'primitive'
+  }
+  return undefined
+}
+
+export function inferArrayLiteralElemKind(node: Node): PrimitiveKind | undefined {
+  const cur = unwrapExpr(node)
+  if (cur.type !== 'ArrayExpression' || cur.elements.length === 0)
+    return undefined
+  let kind: PrimitiveKind | undefined
+  for (const el of cur.elements) {
+    if (el === null || el.type === 'SpreadElement')
+      return undefined
+    const k = inferLiteralPrimKind(el)
+    if (k === undefined)
+      return undefined
+    kind = kind === undefined ? k : (kind === k ? kind : 'primitive')
+  }
+  return kind
+}
+
+export function findEnclosingScope(scopes: readonly FnParamScope[], node: Node): FnParamScope | undefined {
+  let best: FnParamScope | undefined
+  for (let i = scopes.length - 1; i >= 0; i--) {
+    const s = scopes[i]!
+    if (s.start <= node.start && node.end <= s.end && (best === undefined || (s.end - s.start) < (best.end - best.start)))
+      best = s
+  }
+  return best
+}
+
+export function shadowNamesInScope(names: Iterable<string>, scope: FnParamScope | undefined): void {
+  if (scope === undefined)
+    return
+  for (const name of names)
+    scope.bindings.set(name, { kind: scope.bindings.has(name) ? 'unknown' : 'shadow' })
+}
+
+export function isEmptySignalSyncSafe(name: string, decl: Node, fnBody: Node): boolean {
+  let safe = true
+  const visit = (node: Node | null | undefined, parent: Node | undefined): void => {
+    if (!safe || node == null || node === decl)
+      return
+    if (node !== fnBody && (node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression'))
+      return
+    if (node.type === 'Identifier' && node.name === name) {
+      if (parent?.type === 'MemberExpression' && !parent.computed && parent.object === node && parent.property.type === 'Identifier' && (parent.property.name === 'value' || parent.property.name === 'peek'))
+        return
+      if (parent?.type === 'Property' && !parent.computed && parent.key === node && !parent.shorthand)
+        return
+      safe = false
+      return
+    }
+    if (node.type === 'AssignmentExpression' && node.left.type === 'MemberExpression' && !node.left.computed && node.left.object.type === 'Identifier' && node.left.object.name === name) {
+      safe = false
+      return
+    }
+    if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression' && !node.callee.computed && node.callee.property.type === 'Identifier' && MUTATING_ARRAY_METHODS.has(node.callee.property.name)) {
+      const obj = unwrapExpr(node.callee.object)
+      if (obj.type === 'MemberExpression' && !obj.computed && obj.object.type === 'Identifier' && obj.object.name === name && obj.property.type === 'Identifier' && obj.property.name === 'value') {
+        safe = false
+        return
+      }
+    }
+    walk(node, (child) => {
+      if (child === node)
+        return undefined
+      visit(child, node)
+      return false
+    })
+  }
+  visit(fnBody, undefined)
+  return safe
+}
 
 export function collectLocalTypes(program: Program, externalTypes?: LocalTypeMap): Map<string, LocalTypeDef[]> {
   const types = new Map<string, LocalTypeDef[]>()
@@ -299,4 +426,99 @@ export function extractTypeLiteralPrimitives(typeNode: Node | null | undefined, 
 export function extractArrayElementPrimitives(typeNode: Node | null | undefined, types?: LocalTypeMap, seen?: ReadonlySet<string>): Set<string> | undefined {
   const arr = unwrapArrayElementType(typeNode, types, seen)
   return arr !== undefined ? extractTypeLiteralPrimitives(arr.elem, types, arr.seen)?.prims : undefined
+}
+
+export const PRIMITIVE_GLOBALS = new Set(['String', 'Number', 'Boolean', 'parseInt', 'parseFloat', 'encodeURI', 'encodeURIComponent', 'decodeURI', 'decodeURIComponent'])
+export const PRIMITIVE_METHODS = new Set(['toString', 'toFixed', 'toPrecision', 'toExponential', 'toLocaleString', 'toLocaleDateString', 'toLocaleTimeString', 'toISOString', 'toUpperCase', 'toLowerCase', 'toLocaleUpperCase', 'toLocaleLowerCase', 'trim', 'trimStart', 'trimEnd', 'join', 'padStart', 'padEnd', 'repeat', 'replace', 'replaceAll', 'substring', 'substr', 'charAt', 'charCodeAt', 'codePointAt', 'indexOf', 'lastIndexOf', 'includes', 'startsWith', 'endsWith', 'getTime', 'getFullYear', 'getMonth', 'getDate', 'getHours', 'getMinutes', 'getSeconds'])
+export const PRIMITIVE_PROPS = new Set(['length', 'size', 'byteLength'])
+export const PRIMITIVE_IDENTIFIERS = new Set(['undefined', 'NaN', 'Infinity'])
+
+export function isKnownPrimitiveCall(node: CallExpression): boolean {
+  const callee = node.callee
+  if (callee.type === 'Identifier' && PRIMITIVE_GLOBALS.has(callee.name))
+    return true
+  if (callee.type === 'MemberExpression' && !callee.computed && callee.property.type === 'Identifier') {
+    const prop = callee.property.name
+    if (callee.object.type === 'Identifier') {
+      const obj = callee.object.name
+      if (obj === 'Math' || (obj === 'JSON' && prop === 'stringify') || (obj === 'Date' && prop === 'now'))
+        return true
+    }
+    if (PRIMITIVE_METHODS.has(prop))
+      return true
+  }
+  return false
+}
+
+export function rootIdentifierName(node: Node): string | undefined {
+  let cur = unwrapExpr(node)
+  while (cur.type === 'MemberExpression' || cur.type === 'ChainExpression')
+    cur = unwrapExpr(cur.type === 'ChainExpression' ? cur.expression : cur.object)
+  return cur.type === 'Identifier' ? cur.name : undefined
+}
+
+export function mayReturnNode(node: Node): boolean {
+  const cur = unwrapExpr(node)
+  if (cur.type === 'CallExpression')
+    return !isKnownPrimitiveCall(cur)
+  if (cur.type === 'LogicalExpression')
+    return mayReturnNode(cur.left) || mayReturnNode(cur.right)
+  if (cur.type === 'ConditionalExpression')
+    return mayReturnNode(cur.consequent) || mayReturnNode(cur.alternate)
+  return false
+}
+
+export function markAmbiguousPropObject(name: string, map: Map<string, Set<string>>, ambiguous: Set<string>): void {
+  map.delete(name)
+  ambiguous.add(name)
+}
+
+export function registerTypedParamKeys(name: string, keys: Set<string> | undefined, map: Map<string, Set<string>>, ambiguous: Set<string>): void {
+  if (keys === undefined || keys.size === 0) {
+    markAmbiguousPropObject(name, map, ambiguous)
+    return
+  }
+  if (ambiguous.has(name))
+    return
+  const prev = map.get(name)
+  if (prev === undefined) {
+    map.set(name, keys)
+    return
+  }
+  const shared = new Set<string>([...prev].filter(k => keys.has(k)))
+  if (shared.size > 0)
+    map.set(name, shared)
+  else
+    markAmbiguousPropObject(name, map, ambiguous)
+}
+
+export function isSignalCallExpr(node: Node): { kind: 'signal' | 'computed', call: CallExpression } | undefined {
+  const cur = unwrapExpr(node)
+  if (cur.type !== 'CallExpression')
+    return undefined
+  const c = cur.callee
+  const name = c.type === 'Identifier'
+    ? c.name
+    : c.type === 'MemberExpression' && !c.computed && c.property.type === 'Identifier'
+      ? c.property.name
+      : ''
+  return name === 'signal' || name === 'computed' ? { kind: name, call: cur } : undefined
+}
+
+function stmtAlwaysReturns(stmt: Statement): boolean {
+  if (stmt.type === 'ReturnStatement')
+    return true
+  if (stmt.type === 'BlockStatement')
+    return blockAlwaysReturns(stmt)
+  if (stmt.type === 'IfStatement')
+    return stmt.alternate !== null && stmtAlwaysReturns(stmt.consequent) && stmtAlwaysReturns(stmt.alternate)
+  return false
+}
+
+export function blockAlwaysReturns(block: BlockStatement): boolean {
+  for (let i = block.body.length - 1; i >= 0; i--) {
+    if (stmtAlwaysReturns(block.body[i]!))
+      return true
+  }
+  return false
 }

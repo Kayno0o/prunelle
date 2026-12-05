@@ -31,46 +31,52 @@ const arrayMethods = new Map<PropertyKey, (this: unknown[], ...args: unknown[]) 
   }),
 ])
 
-const proxyCache = new WeakMap<object, object>()
-const depsCache = new WeakMap<object, Map<PropertyKey, SignalNode<number>>>()
-const verCache = new WeakMap<object, SignalNode<number>>()
+// Single WeakMap mapping each proxied raw target to its handler, which directly holds proxy, per-key deps, fallback ver, and last server-share parent.
+const metaCache = new WeakMap<object, StoreHandler>()
 let verCount = 0
 
+interface StoreHandler extends ProxyHandler<object> {
+  proxy: object
+  deps: Map<PropertyKey, SignalNode<number>> | undefined
+  ver: SignalNode<number> | undefined
+  sp: object | undefined
+  sk: PropertyKey | undefined
+}
+
 class StoreVer extends SignalNode<number> {
-  _t: object
-  constructor(target: object) {
+  _h: StoreHandler
+  constructor(handler: StoreHandler) {
     super(0)
-    this._t = target
+    this._h = handler
   }
 
   u(): void {
     this.v++
     bumpWrites()
-    if (verCache.get(this._t) === this) {
-      verCache.delete(this._t)
+    if (this._h.ver === this) {
+      this._h.ver = undefined
       verCount--
     }
   }
 }
 
 class StoreDep extends SignalNode<number> {
-  _t: object
-  _m: Map<PropertyKey, SignalNode<number>>
+  _h: StoreHandler
   _k: PropertyKey
-  constructor(target: object, map: Map<PropertyKey, SignalNode<number>>, key: PropertyKey) {
+  constructor(handler: StoreHandler, key: PropertyKey) {
     super(0)
-    this._t = target
-    this._m = map
+    this._h = handler
     this._k = key
   }
 
   u(): void {
     this.v++
     bumpWrites()
-    if (this._m.get(this._k) === this) {
-      this._m.delete(this._k)
-      if (this._m.size === 0)
-        depsCache.delete(this._t)
+    const map = this._h.deps
+    if (map !== undefined && map.get(this._k) === this) {
+      map.delete(this._k)
+      if (map.size === 0)
+        this._h.deps = undefined
     }
   }
 }
@@ -89,61 +95,67 @@ function unwrap<T>(value: T): T {
   return typeof value === 'object' && value !== null ? ((value as { [RAW]?: T })[RAW] ?? value) : value
 }
 
-function bumpVer(target: object): void {
-  const ver = verCache.get(target)
+function bumpVer(handler: StoreHandler | undefined): void {
+  const ver = handler?.ver
   if (ver !== undefined)
     ver.value = ver._v + 1
 }
 
-function getDep(target: object, key: PropertyKey): SignalNode<number> {
+function getDep(handler: StoreHandler, key: PropertyKey): SignalNode<number> {
   if (!isObserving()) {
-    const existing = depsCache.get(target)?.get(key)
+    const existing = handler.deps?.get(key)
     if (existing !== undefined)
       return existing
-    let ver = verCache.get(target)
+    let ver = handler.ver
     if (ver === undefined) {
-      ver = new StoreVer(target)
-      verCache.set(target, ver)
+      ver = new StoreVer(handler)
+      handler.ver = ver
       verCount++
     }
     return ver
   }
-  let map = depsCache.get(target)
+  let map = handler.deps
   if (map === undefined) {
     map = new Map()
-    depsCache.set(target, map)
+    handler.deps = map
   }
   let dep = map.get(key)
   if (dep === undefined) {
-    dep = new StoreDep(target, map, key)
+    dep = new StoreDep(handler, key)
     map.set(key, dep)
   }
   return dep
 }
 
-function notifyKey(target: object, key: PropertyKey): void {
-  const dep = depsCache.get(target)?.get(key)
+function notifyKey(handler: StoreHandler | undefined, key: PropertyKey): void {
+  if (handler === undefined)
+    return
+  const dep = handler.deps?.get(key)
   if (dep !== undefined)
     dep.value = dep._v + 1
-  if (verCount > 0)
-    bumpVer(target)
+  if (verCount > 0 && handler.ver !== undefined)
+    handler.ver.value = handler.ver._v + 1
 }
 
-function deleteDep(target: object, key: PropertyKey): void {
-  const map = depsCache.get(target)
+function deleteDep(handler: StoreHandler | undefined, key: PropertyKey): void {
+  if (handler === undefined)
+    return
+  const map = handler.deps
   const dep = map?.get(key)
   if (dep !== undefined) {
     dep.value = dep._v + 1
     map!.delete(key)
     if (map!.size === 0)
-      depsCache.delete(target)
+      handler.deps = undefined
   }
   if (verCount > 0)
-    bumpVer(target)
+    bumpVer(handler)
 }
 
-function evictTruncated(target: object, nextLen: number, prevLen: number): void {
-  const map = depsCache.get(target)
+function evictTruncated(handler: StoreHandler | undefined, nextLen: number, prevLen: number): void {
+  if (handler === undefined)
+    return
+  const map = handler.deps
   if (map !== undefined) {
     for (const [k, dep] of map) {
       if (typeof k === 'string') {
@@ -155,33 +167,33 @@ function evictTruncated(target: object, nextLen: number, prevLen: number): void 
       }
     }
     if (map.size === 0)
-      depsCache.delete(target)
+      handler.deps = undefined
   }
   if (verCount > 0)
-    bumpVer(target)
+    bumpVer(handler)
 }
 
 // A write to a store every request shares, kept in the request: `redo` applies it again for the islands after, `undo` takes it back.
 function recordWrite(obj: object, key: PropertyKey, redo: () => void, undo: () => void, value: unknown, deleted = false): void {
   const { root, path } = sharedPath(obj)
-  recordSharedWrite(proxyCache.get(root)!, [...path, key], redo, undo, value, deleted)
+  recordSharedWrite(metaCache.get(root)!.proxy, [...path, key], redo, undo, value, deleted)
 }
 
-function notifySet(obj: object, key: PropertyKey, had: boolean, isArr: boolean, changed: boolean, lenChanged: boolean, prevLength: number): void {
+function notifySet(obj: object, handler: StoreHandler | undefined, key: PropertyKey, had: boolean, isArr: boolean, changed: boolean, lenChanged: boolean, prevLength: number): void {
   if (changed) {
-    notifyKey(obj, key)
+    notifyKey(handler, key)
     if (!had || isArr)
-      notifyKey(obj, OWN_KEYS)
+      notifyKey(handler, OWN_KEYS)
   }
   // Growth needs no `length` notice: a length reader also reads the key list, which every new index notifies. Truncating drops the trailing entries' dependencies.
   if (lenChanged && key === 'length') {
     const nextLen = (obj as unknown[]).length
     if (nextLen < prevLength)
-      evictTruncated(obj, nextLen, prevLength)
+      evictTruncated(handler, nextLen, prevLength)
   }
 }
 
-function setRaw(obj: object, key: PropertyKey, value: unknown, receiver: object, isArr: boolean): boolean {
+function setRaw(obj: object, key: PropertyKey, value: unknown, receiver: object, isArr: boolean, handler: StoreHandler | undefined): boolean {
   const rawValue = unwrap(value)
   const had = Object.hasOwn(obj, key)
   const prev = Reflect.get(obj, key, obj)
@@ -205,13 +217,10 @@ function setRaw(obj: object, key: PropertyKey, value: unknown, receiver: object,
     const proxy = wrap(obj)
     restore = (fixLen: boolean) => {
       const self = proxy as Record<PropertyKey, unknown>
-      if (had)
-        self[key] = prev
-      else
-        delete self[key]
+      if (had) self[key] = prev
+      else delete self[key]
       if (dropped) {
-        for (const [i, v] of dropped)
-          self[i] = v
+        for (const [i, v] of dropped) self[i] = v
       }
       else if (fixLen) {
         self.length = prevLength
@@ -232,16 +241,16 @@ function setRaw(obj: object, key: PropertyKey, value: unknown, receiver: object,
     recorder(() => restore!(lenChanged))
   if (changed || lenChanged) {
     if (!isArr && had && verCount === 0) {
-      notifyKey(obj, key)
+      notifyKey(handler, key)
     }
     else if (isBatching()) {
-      notifySet(obj, key, had, isArr, changed, lenChanged, prevLength)
+      notifySet(obj, handler, key, had, isArr, changed, lenChanged, prevLength)
     }
     else {
       beginBatch()
       let threw = true
       try {
-        notifySet(obj, key, had, isArr, changed, lenChanged, prevLength)
+        notifySet(obj, handler, key, had, isArr, changed, lenChanged, prevLength)
         threw = false
       }
       finally {
@@ -252,7 +261,7 @@ function setRaw(obj: object, key: PropertyKey, value: unknown, receiver: object,
   return true
 }
 
-function deleteRaw(obj: object, key: PropertyKey): boolean {
+function deleteRaw(obj: object, key: PropertyKey, handler: StoreHandler | undefined): boolean {
   const had = Object.hasOwn(obj, key)
   const prev = Reflect.get(obj, key, obj)
   if (had && (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && isSharedWrite(obj)) {
@@ -267,67 +276,73 @@ function deleteRaw(obj: object, key: PropertyKey): boolean {
       recorder(() => self[key] = prev)
     }
     if (isBatching()) {
-      deleteDep(obj, key)
-      notifyKey(obj, OWN_KEYS)
+      deleteDep(handler, key)
+      notifyKey(handler, OWN_KEYS)
     }
     else {
       batch(() => {
-        deleteDep(obj, key)
-        notifyKey(obj, OWN_KEYS)
+        deleteDep(handler, key)
+        notifyKey(handler, OWN_KEYS)
       })
     }
   }
   return ok
 }
 
-function getProp(obj: object, key: PropertyKey, receiver: object): unknown {
+function getProp(obj: object, key: PropertyKey, receiver: object, handler: StoreHandler): unknown {
   if (isTracking())
-    getDep(obj, key).value
+    getDep(handler, key).value
   const value = Reflect.get(obj, key, receiver)
   if (typeof value !== 'object' || value === null)
     return value
-  const cached = proxyCache.get(value)
+  let cached = metaCache.get(value)
   if (cached === undefined && !isPlain(value))
     return value
   const desc = Object.getOwnPropertyDescriptor(obj, key)
   if (desc !== undefined && !desc.configurable && !desc.writable && !desc.get)
     return value
-  if (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER)
+  if (cached === undefined)
+    cached = createMeta(value)
+  if ((typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && (cached.sp !== obj || cached.sk !== key)) {
     shareOutsideRender(value, obj, key)
-  return cached !== undefined ? cached : wrap(value)
+    cached.sp = obj
+    cached.sk = key
+  }
+  return cached.proxy
 }
 
-function hasProp(obj: object, key: PropertyKey): boolean {
-  if (isTracking())
-    getDep(obj, key).value
-  return Reflect.has(obj, key)
+class ObjectHandler implements StoreHandler {
+  proxy!: object
+  deps: Map<PropertyKey, SignalNode<number>> | undefined = undefined
+  ver: SignalNode<number> | undefined = undefined
+  sp: object | undefined = undefined
+  sk: PropertyKey | undefined = undefined
+
+  get(obj: object, key: PropertyKey, receiver: object): unknown {
+    return key === RAW ? obj : getProp(obj, key, receiver, this)
+  }
+
+  set(obj: object, key: PropertyKey, value: unknown, receiver: object): boolean {
+    return setRaw(obj, key, value, receiver, false, this)
+  }
+
+  deleteProperty(obj: object, key: PropertyKey): boolean {
+    return deleteRaw(obj, key, this)
+  }
+
+  has(obj: object, key: PropertyKey): boolean {
+    if (isTracking()) getDep(this, key).value
+    return Reflect.has(obj, key)
+  }
+
+  ownKeys(obj: object): (string | symbol)[] {
+    if (isTracking()) getDep(this, OWN_KEYS).value
+    return Reflect.ownKeys(obj)
+  }
 }
 
-function ownKeysProp(obj: object): (string | symbol)[] {
-  if (isTracking())
-    getDep(obj, OWN_KEYS).value
-  return Reflect.ownKeys(obj)
-}
-
-const baseHandler: ProxyHandler<object> = {
-  deleteProperty: deleteRaw,
-  has: hasProp,
-  ownKeys: ownKeysProp,
-}
-
-const objectHandler: ProxyHandler<object> = {
-  ...baseHandler,
-  get(obj, key, receiver) {
-    return key === RAW ? obj : getProp(obj, key, receiver)
-  },
-  set(obj, key, value, receiver) {
-    return setRaw(obj, key, value, receiver, false)
-  },
-}
-
-const arrayHandler: ProxyHandler<object> = {
-  ...baseHandler,
-  get(obj, key, receiver) {
+class ArrayHandler extends ObjectHandler {
+  override get(obj: object, key: PropertyKey, receiver: object): unknown {
     if (key === RAW)
       return obj
     if (typeof key === 'string' && key.charCodeAt(0) >= 97) {
@@ -337,26 +352,29 @@ const arrayHandler: ProxyHandler<object> = {
       // A reader of an array's length is walking it (a list loop reads entries untracked), so any entry write reaches it.
       if (key === 'length') {
         if (isTracking()) {
-          getDep(obj, key).value
-          getDep(obj, OWN_KEYS).value
+          getDep(this, key).value
+          getDep(this, OWN_KEYS).value
         }
         return (obj as unknown[]).length
       }
     }
-    return getProp(obj, key, receiver)
-  },
-  set(obj, key, value, receiver) {
-    return setRaw(obj, key, value, receiver, true)
-  },
+    return getProp(obj, key, receiver, this)
+  }
+
+  override set(obj: object, key: PropertyKey, value: unknown, receiver: object): boolean {
+    return setRaw(obj, key, value, receiver, true, this)
+  }
+}
+
+function createMeta(target: object): StoreHandler {
+  const handler = Array.isArray(target) ? new ArrayHandler() : new ObjectHandler()
+  handler.proxy = new Proxy(target, handler)
+  metaCache.set(target, handler)
+  return handler
 }
 
 function wrap<T extends object>(target: T): T {
-  const existing = proxyCache.get(target)
-  if (existing !== undefined)
-    return existing as T
-  const proxy = new Proxy(target, Array.isArray(target) ? arrayHandler : objectHandler)
-  proxyCache.set(target, proxy)
-  return proxy as T
+  return (metaCache.get(target) ?? createMeta(target)).proxy as T
 }
 
 export function store<T extends object>(initial: T): T {
@@ -372,27 +390,43 @@ export function store<T extends object>(initial: T): T {
 
 const reconcileStack: object[] = []
 
-function canReconcile(tv: unknown, nv: unknown): tv is Record<PropertyKey, unknown> {
+// 0 = cannot reconcile, 1 = plain object, 2 = array.
+function reconcileKind(tv: unknown, nv: unknown): 0 | 1 | 2 {
   if (typeof tv !== 'object' || tv === null || typeof nv !== 'object' || nv === null)
-    return false
+    return 0
+  if (tv.constructor === Object && nv.constructor === Object)
+    return (Object.isExtensible(tv) || !Object.isFrozen(tv)) ? 1 : 0
   const tvArr = Array.isArray(tv)
   if (tvArr !== Array.isArray(nv))
-    return false
+    return 0
   if (!tvArr) {
     const tp = Object.getPrototypeOf(tv)
     if (tp !== Object.prototype && tp !== null)
-      return false
+      return 0
     const np = Object.getPrototypeOf(nv)
     if (np !== Object.prototype && np !== null)
-      return false
+      return 0
   }
-  return !Object.isFrozen(tv)
+  return (Object.isExtensible(tv) || !Object.isFrozen(tv)) ? (tvArr ? 2 : 1) : 0
+}
+
+function hasCycle(nextRaw: object, base: number): boolean {
+  for (let i = base; i < reconcileStack.length; i++) {
+    if (reconcileStack[i] === nextRaw)
+      return true
+  }
+  return false
 }
 
 function reconcileArray(targetRaw: unknown[], nextRaw: unknown[], base: number, checkServer: boolean, hasRecorder: boolean): void {
+  if (targetRaw === nextRaw || hasCycle(nextRaw, base))
+    return
+  reconcileStack.push(nextRaw)
   const nextLen = nextRaw.length
   const targetLen = targetRaw.length
   const serverShared = checkServer && (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && isSharedWrite(targetRaw)
+  let handler: StoreHandler | undefined
+  let handlerLoaded = false
   for (let i = 0; i < nextLen; i++) {
     const raw = nextRaw[i]
     const nv = typeof raw === 'object' && raw !== null ? unwrap(raw) : raw
@@ -400,99 +434,90 @@ function reconcileArray(targetRaw: unknown[], nextRaw: unknown[], base: number, 
       const tv = targetRaw[i]
       if (Object.is(tv, nv))
         continue
-      if (canReconcile(tv, nv)) {
+      const kind = reconcileKind(tv, nv)
+      if (kind !== 0) {
         if (serverShared && (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER))
-          shareOutsideRender(tv, targetRaw, String(i))
-        reconcileNode(tv, nv as Record<PropertyKey, unknown>, base, checkServer, hasRecorder)
+          shareOutsideRender(tv as object, targetRaw, String(i))
+        if (kind === 2)
+          reconcileArray(tv as unknown[], nv as unknown[], base, checkServer, hasRecorder)
+        else
+          reconcileObject(tv as Record<PropertyKey, unknown>, nv as Record<PropertyKey, unknown>, base, checkServer, hasRecorder)
         continue
       }
     }
-    setRaw(targetRaw, String(i), nv, targetRaw, true)
+    if (!handlerLoaded) { handler = metaCache.get(targetRaw); handlerLoaded = true }
+    setRaw(targetRaw, String(i), nv, targetRaw, true, handler)
   }
-  if (targetRaw.length !== nextLen)
-    setRaw(targetRaw, 'length', nextLen, targetRaw, true)
+  if (targetRaw.length !== nextLen) {
+    if (!handlerLoaded) handler = metaCache.get(targetRaw)
+    setRaw(targetRaw, 'length', nextLen, targetRaw, true, handler)
+  }
+  reconcileStack.pop()
 }
 
-function reconcileNode(targetRaw: Record<PropertyKey, unknown>, nextRaw: Record<PropertyKey, unknown>, base: number, checkServer: boolean, hasRecorder: boolean): void {
-  if (targetRaw === nextRaw)
+function reconcileObject(targetRaw: Record<PropertyKey, unknown>, nextRaw: Record<PropertyKey, unknown>, base: number, checkServer: boolean, hasRecorder: boolean): void {
+  if (targetRaw === nextRaw || hasCycle(nextRaw, base))
     return
-  for (let i = base; i < reconcileStack.length; i++) {
-    if (reconcileStack[i] === nextRaw)
-      return
-  }
-  reconcileStack.push(nextRaw)
-  if (Array.isArray(targetRaw)) {
-    if (Array.isArray(nextRaw))
-      reconcileArray(targetRaw, nextRaw, base, checkServer, hasRecorder)
-    reconcileStack.pop()
-    return
-  }
-  if (Array.isArray(nextRaw)) {
-    reconcileStack.pop()
-    return
-  }
   const serverShared = checkServer && (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && isSharedWrite(targetRaw)
-  const tKeys = Object.keys(targetRaw)
-  const nKeys = Object.keys(nextRaw)
-  let sameOrder = tKeys.length === nKeys.length
-  if (sameOrder) {
-    for (let i = 0; i < nKeys.length; i++) {
-      if (tKeys[i] !== nKeys[i]) {
-        sameOrder = false
-        break
-      }
+  const directWrite = !serverShared && !hasRecorder
+  const extensible = directWrite && Object.isExtensible(targetRaw)
+  let handler: StoreHandler | undefined
+  let handlerLoaded = false
+  let pushed = false
+
+  for (const key in targetRaw) {
+    if (!(key in nextRaw)) {
+      if (!handlerLoaded) { handler = metaCache.get(targetRaw); handlerLoaded = true }
+      deleteRaw(targetRaw, key, handler)
     }
   }
-  if (!sameOrder) {
-    for (let i = 0; i < tKeys.length; i++) {
-      const key = tKeys[i]!
-      if (!Object.hasOwn(nextRaw, key))
-        deleteRaw(targetRaw, key)
-    }
-  }
-  let depMap: Map<PropertyKey, SignalNode<number>> | undefined
-  let depMapLoaded = false
-  for (let i = 0; i < nKeys.length; i++) {
-    const key = nKeys[i]!
+
+  for (const key in nextRaw) {
     if (key === '__proto__')
       continue
     const raw = nextRaw[key]
     const nv = typeof raw === 'object' && raw !== null ? unwrap(raw) : raw
-    const had = sameOrder || Object.hasOwn(targetRaw, key)
-    if (had) {
+    if (key in targetRaw && Object.hasOwn(targetRaw, key)) {
       const tv = targetRaw[key]
       if (Object.is(tv, nv))
         continue
-      if (canReconcile(tv, nv)) {
+      const kind = reconcileKind(tv, nv)
+      if (kind !== 0) {
+        if (!pushed) { reconcileStack.push(nextRaw); pushed = true }
         if (serverShared && (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER))
-          shareOutsideRender(tv, targetRaw, key)
-        reconcileNode(tv, nv as Record<PropertyKey, unknown>, base, checkServer, hasRecorder)
+          shareOutsideRender(tv as object, targetRaw, key)
+        if (kind === 2)
+          reconcileArray(tv as unknown[], nv as unknown[], base, checkServer, hasRecorder)
+        else
+          reconcileObject(tv as Record<PropertyKey, unknown>, nv as Record<PropertyKey, unknown>, base, checkServer, hasRecorder)
         continue
       }
-      if (!serverShared && !hasRecorder) {
-        if (Reflect.set(targetRaw, key, nv, targetRaw)) {
-          if (!depMapLoaded) {
-            depMap = depsCache.get(targetRaw)
-            depMapLoaded = true
-          }
-          const dep = depMap?.get(key)
-          if (dep !== undefined)
-            dep.value = dep._v + 1
-          if (verCount > 0)
-            bumpVer(targetRaw)
+      if (directWrite) {
+        if (extensible) targetRaw[key] = nv
+        else if (!Reflect.set(targetRaw, key, nv, targetRaw)) continue
+        if (!handlerLoaded) { handler = metaCache.get(targetRaw); handlerLoaded = true }
+        if (handler !== undefined) {
+          const dep = handler.deps?.get(key)
+          if (dep !== undefined) dep.value = dep._v + 1
+          if (verCount > 0 && handler.ver !== undefined) handler.ver.value = handler.ver._v + 1
         }
         continue
       }
     }
-    setRaw(targetRaw, key, nv, targetRaw, false)
+    if (!handlerLoaded) { handler = metaCache.get(targetRaw); handlerLoaded = true }
+    setRaw(targetRaw, key, nv, targetRaw, false, handler)
   }
-  reconcileStack.pop()
+  if (pushed)
+    reconcileStack.pop()
 }
 
 export function reconcile<T extends object>(target: T, next: T): T {
   const targetRaw = unwrap(target)
   const nextRaw = unwrap(next)
   if (!isPlain(targetRaw) || !isPlain(nextRaw))
+    return target
+  const isArr = Array.isArray(targetRaw)
+  if (isArr !== Array.isArray(nextRaw))
     return target
   const base = reconcileStack.length
   const checkServer = (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && isSharedWrite(targetRaw)
@@ -501,7 +526,10 @@ export function reconcile<T extends object>(target: T, next: T): T {
   beginBatch()
   let threw = true
   try {
-    reconcileNode(targetRaw as Record<PropertyKey, unknown>, nextRaw as Record<PropertyKey, unknown>, base, checkServer, hasRecorder)
+    if (isArr)
+      reconcileArray(targetRaw, nextRaw as unknown[], base, checkServer, hasRecorder)
+    else
+      reconcileObject(targetRaw as Record<PropertyKey, unknown>, nextRaw as Record<PropertyKey, unknown>, base, checkServer, hasRecorder)
     threw = false
   }
   finally {
@@ -518,12 +546,12 @@ export function snapshot<T>(value: T): T {
 
 /** @internal Test helper: number of tracked dependency keys currently cached for `target`. */
 export function _storeDepsSize(target: object): number {
-  return depsCache.get(unwrap(target))?.size ?? 0
+  return metaCache.get(unwrap(target))?.deps?.size ?? 0
 }
 
 /** @internal Test helper: whether `target` currently has a cached fallback version signal. */
 export function _storeVerCached(target: object): boolean {
-  return verCache.has(unwrap(target))
+  return metaCache.get(unwrap(target))?.ver !== undefined
 }
 
 function cloneRaw<T>(value: T, seen: Map<object, unknown>): T {
@@ -538,8 +566,7 @@ function cloneRaw<T>(value: T, seen: Map<object, unknown>): T {
     copy.length = raw.length
     seen.set(raw, copy)
     for (let i = 0; i < raw.length; i++) {
-      if (i in raw)
-        copy[i] = cloneRaw(raw[i], seen)
+      if (i in raw) copy[i] = cloneRaw(raw[i], seen)
     }
     return copy as unknown as T
   }

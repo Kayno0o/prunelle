@@ -14,7 +14,7 @@ import { createServer } from '../src/server/index'
 import { routeCacheKey, routeCacheKeyFromUrl } from '../src/server/route-cache'
 import { createStaticDirServer } from '../src/server/static-dir'
 import { runWithFormFields } from '../src/ssr/context'
-import { ssrFormAttrs, ssrIsland, ssrSafeAttr, ssrStrAttr } from '../src/ssr/index'
+import { escText, ssrFormAttrs, ssrIsland, ssrSafeAttr, ssrStrAttr } from '../src/ssr/index'
 import { linkWorkspacePackages } from './link-workspace'
 
 const tempDirs: string[] = []
@@ -305,9 +305,12 @@ describe('performance optimizations', () => {
     const pageStart = serverEntry.indexOf('__pruSyncDefault = function Page')
     expect(pageStart).toBeGreaterThan(-1)
     const pageSlice = serverEntry.slice(pageStart, pageStart + 700)
-    expect(pageSlice).toContain('escStr(item.name)')
-    expect(pageSlice).toContain('escStr(fmt(item.id))')
-    expect(pageSlice).toContain('escStr(t)')
+    expect(pageSlice).toContain('escText(item.name)')
+    // fmt(n: number) returns '#' + n, proven HTML-safe ('safe-string') so zero escText/escStr call
+    expect(pageSlice).not.toContain('escText(fmt(item.id))')
+    expect(pageSlice).not.toContain('escStr(fmt(item.id))')
+    expect(pageSlice).toContain('fmt(item.id)')
+    expect(pageSlice).toContain('escText(t)')
     expect(pageSlice).not.toContain('Array.isArray')
 
     const app = await createServer({ root: rootDir })
@@ -374,5 +377,70 @@ describe('performance optimizations', () => {
     `).code
     expect(ssrLoop).toContain('for (let ')
     expect(ssrLoop).not.toContain('.map(')
+  })
+
+  test('Pass 5: escText, auto script-props, loopClient, hoisted loop events, and cross-module signal/array inference', async () => {
+    // 1. escText fast-path (< & escaped, short clean strings & quotes pass through untouched, >20 chars uses SIMD)
+    expect(escText('')).toBe('')
+    expect(escText('Widget "Pro"')).toBe('Widget "Pro"')
+    expect(escText('A & <B>')).toBe('A &amp; &lt;B&gt;')
+    expect(escText('Longer string over twenty chars & <tag>')).toBe('Longer string over twenty chars &amp; &lt;tag&gt;')
+
+    // 2. ssrIsland auto-switches large dynamic props (>512 B) to <script type="application/json" data-pru-props>
+    const largeProps = { rows: Array.from({ length: 30 }, (_, i) => ({ id: i, name: `Item ${i}` })) }
+    const largeHtml = ssrIsland('/_pru/list.js', () => '<div></div>', largeProps)
+    expect(largeHtml).toContain('<script type="application/json" data-pru-props>')
+    expect(largeHtml).not.toContain(' p="')
+    const smallHtml = ssrIsland('/_pru/small.js', () => '<div></div>', { count: 1 })
+    expect(smallHtml).toContain(' p="{&quot;count&quot;:1}"')
+    expect(smallHtml).not.toContain('data-pru-props')
+
+    // 3. loopClient for empty-init signal([]), hoisted $$clickData event handlers, and bare key={task} without __insert
+    const domLoop = compileDom('Table.tsx', `
+      import { signal } from 'prunelle'
+      interface Row { id: number; label: string }
+      export function Table() {
+        const rows = signal<Row[]>([])
+        const sel = signal<number | null>(null)
+        return <table><tbody>{rows.value.map(r => <tr key={r.id}><td onClick={() => sel.value = r.id}>{r.label}</td></tr>)}</tbody></table>
+      }
+    `).code
+    expect(domLoop).toContain('__loopClient(')
+    expect(domLoop).toContain('.$$clickData = _k0')
+
+    const domPlainList = compileDom('Plain.tsx', `
+      import { signal } from 'prunelle'
+      export function Plain() {
+        const tasks = signal(['Write', 'Ship'])
+        return <ul>{tasks.value.map(task => <li key={task}>{task}</li>)}</ul>
+      }
+    `).code
+    expect(domPlainList).not.toContain('__insert(')
+    expect(domPlainList).toContain('__setText(')
+
+    // 4. Cross-module exported signal(0) avoids __insert and JS object spread does not disable usesKeepScroll
+    const rootDir = makeTempApp({
+      'src/shared.ts': `
+        import { signal } from 'prunelle'
+        export const shared = signal(0)
+      `,
+      'src/components/Counter.tsx': `
+        import { shared } from '../shared'
+        export function Counter() {
+          const bump = () => { const copy = { ...{ a: 1 } }; void copy; shared.value++ }
+          return <button type="button" onClick={bump}>{shared.value}</button>
+        }
+      `,
+      'src/routes/index.tsx': `
+        import { Counter } from '../components/Counter'
+        export default function Page() { return <main><Counter /></main> }
+      `,
+    })
+    const manifest = await build({ root: rootDir, minify: true })
+    const route = manifest.routes.find(r => r.path === '/')!
+    expect(route.usesKeepScroll).toBe(false)
+    const counterAsset = Object.values(manifest.islands)[0]!.replace(/^\/_pru\//, '')
+    const counterJs = readFileSync(join(rootDir, 'dist/client', counterAsset), 'utf8')
+    expect(counterJs).not.toContain('createDocumentFragment')
   })
 })

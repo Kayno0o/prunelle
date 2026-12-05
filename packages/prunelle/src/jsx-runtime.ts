@@ -350,6 +350,7 @@ interface HtmlElementOverrides {
   input: {
     form?: string | undefined
     value?: string | number | undefined
+    indeterminate?: boolean | undefined
     autocomplete?: string | undefined
     maxlength?: number | string | undefined
     minlength?: number | string | undefined

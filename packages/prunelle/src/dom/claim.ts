@@ -5,7 +5,7 @@ import { hydrateCursor, isHydrating, isRangeEnd, moveCursor, textAfter } from '.
 /** Advance past an optional SSR text node (`<!-->text<!-->` or `<!--><!-->`) to the closing comment marker. */
 export function skipText(marker: Node): Node | null {
   const next = marker.nextSibling
-  return next !== null && next.nodeType === 3 ? next.nextSibling : next
+  return next && next.nodeType === 3 ? next.nextSibling : next
 }
 
 /** Advance past an SSR-bracketed dynamic range (`<!--k[-->...<!--k]-->` or `<!---->...<!---->`) to its closing comment marker. */
@@ -13,15 +13,12 @@ export function skipRange(marker: Node): Node | null {
   const balanced = marker.nodeType === 8 && (marker as Comment).data === 'k['
   let depth = balanced ? 1 : 0
   let cur = marker.nextSibling
-  while (cur !== null) {
+  while (cur) {
     if (cur.nodeType === 8) {
-      if (!balanced)
-        return cur
+      if (!balanced) return cur
       const data = (cur as Comment).data
-      if (data === 'k[')
-        depth++
-      else if (data === 'k]' && --depth === 0)
-        return cur
+      if (data === 'k[') depth++
+      else if (data === 'k]' && --depth === 0) return cur
     }
     cur = cur.nextSibling
   }
@@ -31,8 +28,7 @@ export function skipRange(marker: Node): Node | null {
 // Moves the hydration cursor past the SSR range of a root fragment's dynamic child (`<!--k[-->...<!--k]-->` or `<!---->text<!---->`) and returns its opening marker; null when not hydrating.
 export function claimRange(): Node | null {
   const start = hydrateCursor()
-  if (start === null || start.nodeType !== 8)
-    return null
+  if (!start || start.nodeType !== 8) return null
   moveCursor(true, skipRange(start)?.nextSibling ?? null)
   return start
 }
@@ -41,12 +37,11 @@ export function claimRange(): Node | null {
 export function fragText(data: string, dynamic?: boolean): Text {
   if (dynamic) {
     const start = claimRange()
-    if (start !== null)
-      return textAfter(start)
+    if (start) return textAfter(start)
   }
   else {
     const cur = hydrateCursor()
-    if (cur !== null && cur.nodeType === 3) {
+    if (cur && cur.nodeType === 3) {
       moveCursor(true, cur.nextSibling)
       return cur as Text
     }
@@ -82,36 +77,31 @@ export function frag(...nodes: (Node | null)[]): Node | null {
 }
 
 export function claimLoop(parent: Node, fn: () => void, skip = 0, startMarker?: Node | null): boolean {
-  if (!isHydrating())
-    return false
+  if (!isHydrating()) return false
   let cur: Node | null
-  if (startMarker !== undefined && startMarker !== null) {
+  if (startMarker) {
     cur = startMarker.nextSibling
   }
   else {
     cur = parent.firstChild
-    for (let i = 0; i < skip && cur !== null; i++) {
+    for (let i = 0; i < skip && cur; i++) {
       cur = cur.nextSibling
-      while (cur !== null && (cur as unknown as { __pruAnchor?: boolean }).__pruAnchor === true)
+      while (cur && (cur as unknown as { __pruAnchor?: boolean }).__pruAnchor)
         cur = cur.nextSibling
     }
   }
-  const prev = cur === null || isRangeEnd(cur) ? moveCursor(false, null) : moveCursor(true, cur)
-  try {
-    fn()
-  }
-  finally {
-    moveCursor(...prev)
-  }
+  const prev = !cur || isRangeEnd(cur) ? moveCursor(false, null) : moveCursor(true, cur)
+  try { fn() }
+  finally { moveCursor(...prev) }
   return true
 }
 
 // The siblings from `from` up to, not including, `to`; undefined when there are none.
 function between(from: Node | null, to: Node | null): Node[] | undefined {
   const nodes: Node[] = []
-  for (let n = from; n !== null && n !== to; n = n.nextSibling)
+  for (let n = from; n && n !== to; n = n.nextSibling)
     nodes.push(n)
-  return nodes.length > 0 ? nodes : undefined
+  return nodes.length ? nodes : undefined
 }
 
 // `nodes` is the SSR range the render claimed through template() (a fragment hydrates to null, so the caller learns its nodes here).

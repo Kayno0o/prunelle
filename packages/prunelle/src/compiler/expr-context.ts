@@ -1,38 +1,17 @@
 // File-level primitive/JSX expression analysis shared identically by SSR and DOM compilers for `setText` vs `insert` slot planning.
 
 import type { CallExpression, Expression, Node, ObjectPattern, ParamPattern, Program } from 'oxc-parser'
-import type { LocalTypeMap, ObjectTypePrimitives } from './expr-types'
+import type { FnParamScope, LocalTypeMap, ObjectTypePrimitives } from './expr-types'
 import { walk } from './ast'
-import { applyExternalValueTypes, createSsrTypeMaps, propagateAliasesAndMaps, recordConstSsrInfo, recordFnReturnKind, recordObjTypeProps } from './expr-ssr-kinds'
-import { collectLocalTypes, extractArrayElementPrimitives, extractTypeLiteralPrimitives, isPrimitiveSignalTypeNode, isPrimitiveTypeNode, memberPropKey, primitiveTypeKind, unwrapSignalTypeArg } from './expr-types'
+import { applyExternalValueTypes, createSsrTypeMaps, isSafeStringFunction, propagateAliasesAndMaps, recordConstSsrInfo, recordFnReturnKind, recordObjTypeProps } from './expr-ssr-kinds'
+import { collectLocalTypes, emptyObjPrims, extractArrayElementPrimitives, extractTypeLiteralPrimitives, findEnclosingScope, isEmptySignalSyncSafe, isKnownPrimitiveCall, isPrimitiveSignalTypeNode, isPrimitiveTypeNode, isSignalCallExpr, lookupFnScope, markAmbiguousPropObject, memberPropKey, PRIMITIVE_IDENTIFIERS, PRIMITIVE_PROPS, primitiveTypeKind, registerTypedParamKeys, rootIdentifierName, shadowNamesInScope, unwrapArrayElementType, unwrapSignalTypeArg } from './expr-types'
 import { collectPatternNames, containsJsx, unwrapTsExpr } from './shared'
 import { matchJsxMapCall } from './slots'
 
 export { exprSsrKind, isDefinitelyArray } from './expr-ssr-kinds'
-export { collectLocalTypes } from './expr-types'
+export type { SsrExprKind } from './expr-ssr-kinds'
+export { collectLocalTypes, mayReturnNode } from './expr-types'
 export type { LocalTypeDef, LocalTypeMap } from './expr-types'
-
-const PRIMITIVE_GLOBALS = new Set(['String', 'Number', 'Boolean', 'parseInt', 'parseFloat', 'encodeURI', 'encodeURIComponent', 'decodeURI', 'decodeURIComponent'])
-const PRIMITIVE_METHODS = new Set(['toString', 'toFixed', 'toPrecision', 'toExponential', 'toLocaleString', 'toLocaleDateString', 'toLocaleTimeString', 'toISOString', 'toUpperCase', 'toLowerCase', 'toLocaleUpperCase', 'toLocaleLowerCase', 'trim', 'trimStart', 'trimEnd', 'join', 'padStart', 'padEnd', 'repeat', 'replace', 'replaceAll', 'substring', 'substr', 'charAt', 'charCodeAt', 'codePointAt', 'indexOf', 'lastIndexOf', 'includes', 'startsWith', 'endsWith', 'getTime', 'getFullYear', 'getMonth', 'getDate', 'getHours', 'getMinutes', 'getSeconds'])
-const PRIMITIVE_PROPS = new Set(['length', 'size', 'byteLength'])
-const PRIMITIVE_IDENTIFIERS = new Set(['undefined', 'NaN', 'Infinity'])
-
-function isKnownPrimitiveCall(node: CallExpression): boolean {
-  const callee = node.callee
-  if (callee.type === 'Identifier' && PRIMITIVE_GLOBALS.has(callee.name))
-    return true
-  if (callee.type === 'MemberExpression' && !callee.computed && callee.property.type === 'Identifier') {
-    const prop = callee.property.name
-    if (callee.object.type === 'Identifier') {
-      const obj = callee.object.name
-      if (obj === 'Math' || (obj === 'JSON' && prop === 'stringify') || (obj === 'Date' && prop === 'now'))
-        return true
-    }
-    if (PRIMITIVE_METHODS.has(prop))
-      return true
-  }
-  return false
-}
 
 function mapTargetKey(target: Node): { targetName: string, propName?: string } | undefined {
   const cur = unwrapTsExpr(target)
@@ -43,42 +22,15 @@ function mapTargetKey(target: Node): { targetName: string, propName?: string } |
   return undefined
 }
 
-function markAmbiguousPropObject(name: string, map: Map<string, Set<string>>, ambiguous: Set<string>): void {
-  map.delete(name)
-  ambiguous.add(name)
-}
-
-function registerTypedParamKeys(name: string, keys: Set<string> | undefined, map: Map<string, Set<string>>, ambiguous: Set<string>): void {
-  if (keys === undefined || keys.size === 0) {
-    markAmbiguousPropObject(name, map, ambiguous)
-    return
-  }
-  if (ambiguous.has(name))
-    return
-  const prev = map.get(name)
-  if (prev === undefined) {
-    map.set(name, keys)
-    return
-  }
-  const shared = new Set<string>([...prev].filter(k => keys.has(k)))
-  if (shared.size > 0)
-    map.set(name, shared)
-  else
-    markAmbiguousPropObject(name, map, ambiguous)
-}
-
-function rootIdentifierName(node: Node): string | undefined {
-  let cur = unwrapTsExpr(node)
-  while (cur.type === 'MemberExpression' || cur.type === 'ChainExpression')
-    cur = unwrapTsExpr(cur.type === 'ChainExpression' ? cur.expression : cur.object)
-  return cur.type === 'Identifier' ? cur.name : undefined
-}
-
 export interface ExprContext {
   primitiveVars: ReadonlySet<string>
   numberVars: ReadonlySet<string>
   stringVars: ReadonlySet<string>
   primitiveSignals: ReadonlySet<string>
+  numberSignals: ReadonlySet<string>
+  stringSignals: ReadonlySet<string>
+  knownSignals: ReadonlySet<string>
+  emptyInitSignals: ReadonlySet<string>
   propsParams: ReadonlySet<string>
   primitivePropKeys: ReadonlyMap<string, ReadonlySet<string>>
   numberPropKeys: ReadonlyMap<string, ReadonlySet<string>>
@@ -88,22 +40,9 @@ export interface ExprContext {
   primitiveReturnFns: ReadonlySet<string>
   numberReturnFns: ReadonlySet<string>
   stringReturnFns: ReadonlySet<string>
+  safeStringReturnFns: ReadonlySet<string>
   jsxVars: ReadonlySet<string>
-}
-
-function isSignalCall(node: Node): { kind: 'signal' | 'computed', call: CallExpression } | undefined {
-  const cur = unwrapTsExpr(node)
-  if (cur.type !== 'CallExpression')
-    return undefined
-  const c = cur.callee
-  const name = c.type === 'Identifier'
-    ? c.name
-    : c.type === 'MemberExpression' && !c.computed && c.property.type === 'Identifier'
-      ? c.property.name
-      : ''
-  if (name === 'signal' || name === 'computed')
-    return { kind: name, call: cur }
-  return undefined
+  fnScopes: readonly FnParamScope[]
 }
 
 function resolveDeferredInits(
@@ -142,12 +81,25 @@ interface ParamTypeState {
   nonPrimNames: Set<string>
   sigCandidates: Set<string>
   nonSigNames: Set<string>
+  anySigCandidates: Set<string>
+  nonAnySigNames: Set<string>
   propsParams: Set<string>
   primitivePropKeys: Map<string, Set<string>>
   ambiguousPropObjects: Set<string>
   arrayElemPrimKeys: Map<string, Set<string>>
   ambiguousArrayObjects: Set<string>
+  emptyInitCandidates: { name: string, decl: Node, fnBody: Node }[]
+  nonEmptyInitNames: Set<string>
   markNonPrim: (pat: Node | null | undefined) => void
+  markNonAnySig: (pat: Node | null | undefined) => void
+}
+
+function shadowPatternInScope(pat: Node | null | undefined, scope: FnParamScope | undefined): void {
+  if (pat == null || scope === undefined)
+    return
+  const names = new Set<string>()
+  collectPatternNames(pat, names)
+  shadowNamesInScope(names, scope)
 }
 
 function markPatternUnknownObjects(pat: Node | null | undefined, state: ParamTypeState): void {
@@ -161,55 +113,84 @@ function markPatternUnknownObjects(pat: Node | null | undefined, state: ParamTyp
   }
 }
 
-function recordObjectPatternTypes(pat: ObjectPattern, typeNode: Node | null | undefined, state: ParamTypeState): void {
+function recordObjectPatternTypes(pat: ObjectPattern, typeNode: Node | null | undefined, state: ParamTypeState, scope: FnParamScope): void {
   const info = extractTypeLiteralPrimitives(typeNode, state.types)
   for (const prop of pat.properties) {
     if (prop.type === 'RestElement') {
       state.markNonPrim(prop.argument)
+      state.markNonAnySig(prop.argument)
       markPatternUnknownObjects(prop.argument, state)
+      shadowPatternInScope(prop.argument, scope)
       continue
     }
     const key = !prop.computed ? memberPropKey(prop.key) : undefined
     const val = prop.value.type === 'AssignmentPattern' ? prop.value.left : prop.value
     if (val.type === 'Identifier' && key !== undefined && info !== undefined) {
       if (info.prims.has(key)) {
+        const k = info.numPrims.has(key) ? 'number' : info.strPrims.has(key) ? 'string' : 'primitive'
+        scope.bindings.set(val.name, { kind: k })
         state.primCandidates.add(val.name)
         state.nonSigNames.add(val.name)
+        state.nonAnySigNames.add(val.name)
         markPatternUnknownObjects(val, state)
         continue
       }
       if (info.primSignals.has(key)) {
+        scope.bindings.set(val.name, { kind: 'prim-signal' })
         state.sigCandidates.add(val.name)
+        state.anySigCandidates.add(val.name)
         state.nonPrimNames.add(val.name)
         markPatternUnknownObjects(val, state)
         continue
       }
-      registerTypedParamKeys(val.name, info.arrayElemPrims.get(key), state.arrayElemPrimKeys, state.ambiguousArrayObjects)
-      registerTypedParamKeys(val.name, info.nestedPrims.get(key), state.primitivePropKeys, state.ambiguousPropObjects)
+      const arrObj = info.arrayElemObjInfo.get(key)
+      const arrPrims = info.arrayElemPrims.get(key)
+      const primArrKind = info.primArrayElemKinds.get(key)
+      const nestedPrims = info.nestedPrims.get(key)
+      scope.bindings.set(val.name, {
+        kind: arrObj !== undefined || arrPrims !== undefined || primArrKind !== undefined || nestedPrims !== undefined ? 'object' : 'unknown',
+        ...(arrObj !== undefined ? { arrayElemObjInfo: arrObj } : {}),
+        ...(arrPrims !== undefined ? { arrayElemPrims: arrPrims } : {}),
+        ...(primArrKind !== undefined ? { primArrayElemKind: primArrKind } : {}),
+        ...(nestedPrims !== undefined ? { objInfo: emptyObjPrims(nestedPrims) } : {}),
+      })
+      registerTypedParamKeys(val.name, arrPrims, state.arrayElemPrimKeys, state.ambiguousArrayObjects)
+      registerTypedParamKeys(val.name, nestedPrims, state.primitivePropKeys, state.ambiguousPropObjects)
       state.markNonPrim(val)
+      state.markNonAnySig(val)
       continue
     }
     state.markNonPrim(val)
+    state.markNonAnySig(val)
     markPatternUnknownObjects(val, state)
+    const names = new Set<string>()
+    collectPatternNames(val, names)
+    for (const n of names)
+      scope.bindings.set(n, { kind: 'unknown' })
   }
 }
 
-function recordParam(param: ParamPattern, isComponentFirstParam: boolean, isMapItemParam: boolean, isMapIndexParam: boolean, state: ParamTypeState): void {
+function recordParam(param: ParamPattern, isComponentFirstParam: boolean, isMapItemParam: boolean, isMapIndexParam: boolean, state: ParamTypeState, scope: FnParamScope): void {
   const inner = param.type === 'AssignmentPattern' ? param.left : param
   if (inner.type === 'ObjectPattern') {
-    recordObjectPatternTypes(inner, inner.typeAnnotation?.typeAnnotation, state)
+    recordObjectPatternTypes(inner, inner.typeAnnotation?.typeAnnotation, state, scope)
     return
   }
   if (inner.type === 'Identifier') {
     const ann = inner.typeAnnotation?.typeAnnotation
-    if (isMapIndexParam || isPrimitiveTypeNode(ann, state.types)) {
+    const pk = isMapIndexParam ? 'number' : primitiveTypeKind(ann, state.types)
+    if (pk !== undefined) {
+      scope.bindings.set(inner.name, { kind: pk })
       state.primCandidates.add(inner.name)
       state.nonSigNames.add(inner.name)
+      state.nonAnySigNames.add(inner.name)
       markPatternUnknownObjects(inner, state)
       return
     }
     if (isPrimitiveSignalTypeNode(ann, state.types)) {
+      scope.bindings.set(inner.name, { kind: 'prim-signal' })
       state.sigCandidates.add(inner.name)
+      state.anySigCandidates.add(inner.name)
       state.nonPrimNames.add(inner.name)
       markPatternUnknownObjects(inner, state)
       return
@@ -217,14 +198,35 @@ function recordParam(param: ParamPattern, isComponentFirstParam: boolean, isMapI
     if (isComponentFirstParam)
       state.propsParams.add(inner.name)
     const info = extractTypeLiteralPrimitives(ann, state.types)
+    const arr = unwrapArrayElementType(ann, state.types)
+    const arrElemKind = arr !== undefined ? primitiveTypeKind(arr.elem, state.types, arr.seen) : undefined
+    const arrElemObj = arr !== undefined && arrElemKind === undefined ? extractTypeLiteralPrimitives(arr.elem, state.types, arr.seen) : undefined
+    if (info !== undefined) {
+      scope.bindings.set(inner.name, { kind: 'object', objInfo: info })
+    }
+    else if (arr !== undefined) {
+      scope.bindings.set(inner.name, { kind: 'object', primArrayElemKind: arrElemKind, arrayElemObjInfo: arrElemObj, arrayElemPrims: arrElemObj?.prims })
+    }
+    else if (!isMapItemParam) {
+      scope.bindings.set(inner.name, { kind: 'unknown' })
+    }
     if (info !== undefined || !isMapItemParam)
       registerTypedParamKeys(inner.name, info?.prims, state.primitivePropKeys, state.ambiguousPropObjects)
     registerTypedParamKeys(inner.name, extractArrayElementPrimitives(ann, state.types), state.arrayElemPrimKeys, state.ambiguousArrayObjects)
     state.markNonPrim(inner)
+    if (unwrapSignalTypeArg(ann, state.types) === undefined)
+      state.markNonAnySig(inner)
+    else
+      state.anySigCandidates.add(inner.name)
     return
   }
   state.markNonPrim(inner)
+  state.markNonAnySig(inner)
   markPatternUnknownObjects(inner, state)
+  const names = new Set<string>()
+  collectPatternNames(inner, names)
+  for (const n of names)
+    scope.bindings.set(n, { kind: 'unknown' })
 }
 
 type DeferredInit = { name: string, init: Node, isSignal: boolean, signalKind?: 'signal' | 'computed' }
@@ -235,6 +237,7 @@ function recordVarDeclaration(
   jsxNodes: WeakSet<Node>,
   jsxVars: Set<string>,
   deferredInits: DeferredInit[],
+  enclosingFnBody: Node | undefined,
 ): void {
   for (const d of node.declarations) {
     if (d.init !== null && containsJsx(d.init, jsxNodes))
@@ -242,16 +245,28 @@ function recordVarDeclaration(
     if (d.id.type !== 'Identifier') {
       markPatternUnknownObjects(d.id, state)
       state.markNonPrim(d.id)
+      state.markNonAnySig(d.id)
       continue
     }
     const name = d.id.name
     const ann = d.id.typeAnnotation?.typeAnnotation
-    markAmbiguousPropObject(name, state.primitivePropKeys, state.ambiguousPropObjects)
-    const sig = node.kind === 'const' && d.init !== null ? isSignalCall(d.init) : undefined
+    const unwrappedInit = d.init !== null ? unwrapTsExpr(d.init) : null
+    if (!(node.kind === 'const' && unwrappedInit !== null && unwrappedInit.type === 'CallExpression' && unwrappedInit.callee.type === 'Identifier'))
+      markAmbiguousPropObject(name, state.primitivePropKeys, state.ambiguousPropObjects)
+    const sig = node.kind === 'const' && d.init !== null ? isSignalCallExpr(d.init) : undefined
     const tArgs = sig?.call.typeArguments?.params
     const sigAnn = unwrapSignalTypeArg(ann, state.types)
     const arrNode = sigAnn !== undefined ? sigAnn.node : ann ?? (tArgs?.length === 1 ? tArgs[0] : undefined)
     registerTypedParamKeys(name, extractArrayElementPrimitives(arrNode, state.types, sigAnn?.seen), state.arrayElemPrimKeys, state.ambiguousArrayObjects)
+    if (sig !== undefined || sigAnn !== undefined)
+      state.anySigCandidates.add(name)
+    else
+      state.nonAnySigNames.add(name)
+    const sigArg = sig?.kind === 'signal' && sig.call.arguments[0] != null && sig.call.arguments[0].type !== 'SpreadElement' ? unwrapTsExpr(sig.call.arguments[0]) : undefined
+    if (enclosingFnBody !== undefined && sig?.kind === 'signal' && sigArg?.type === 'ArrayExpression' && sigArg.elements.length === 0)
+      state.emptyInitCandidates.push({ name, decl: d, fnBody: enclosingFnBody })
+    else
+      state.nonEmptyInitNames.add(name)
     if (isPrimitiveTypeNode(ann, state.types)) {
       state.primCandidates.add(name)
       state.nonSigNames.add(name)
@@ -291,16 +306,28 @@ function recordAssignment(
   jsxVars: Set<string>,
   nonPrimNames: Set<string>,
   nonSigNames: Set<string>,
+  nonAnySigNames: Set<string>,
   extra: ReturnType<typeof createSsrTypeMaps>,
+  fnScopes: readonly FnParamScope[],
 ): void {
   if (containsJsx(node.right, jsxNodes)) {
     const targetRoot = rootIdentifierName(node.left)
     if (targetRoot !== undefined)
       jsxVars.add(targetRoot)
   }
-  if (node.left.type === 'MemberExpression' && !node.left.computed && node.left.object.type === 'Identifier' && node.left.property.type === 'Identifier' && node.left.property.name === 'value') {
-    if (!isDefinitelyPrimitive(node.right, undefined))
-      nonSigNames.add(node.left.object.name)
+  if (node.left.type === 'MemberExpression' && !node.left.computed && node.left.object.type === 'Identifier' && node.left.property.type === 'Identifier') {
+    if (node.left.property.name === 'value') {
+      if (!isDefinitelyPrimitive(node.right, undefined)) {
+        nonSigNames.add(node.left.object.name)
+        extra.numberSignals.delete(node.left.object.name)
+        extra.stringSignals.delete(node.left.object.name)
+      }
+      return
+    }
+    const objScope = findEnclosingScope(fnScopes, node)
+    const objBind = objScope?.bindings.get(node.left.object.name)
+    if (objBind !== undefined && objBind.kind === 'object')
+      objScope!.bindings.set(node.left.object.name, { kind: 'unknown' })
     return
   }
   const names = new Set<string>()
@@ -309,51 +336,37 @@ function recordAssignment(
     if (!isDefinitelyPrimitive(node.right, undefined))
       nonPrimNames.add(n)
     nonSigNames.add(n)
+    nonAnySigNames.add(n)
     extra.numberVars.delete(n)
     extra.stringVars.delete(n)
     extra.arrayVars.delete(n)
+    for (let i = fnScopes.length - 1; i >= 0; i--) {
+      const s = fnScopes[i]!
+      if (s.start <= node.start && node.end <= s.end && s.bindings.has(n)) {
+        s.bindings.set(n, { kind: 'unknown' })
+        break
+      }
+    }
   }
 }
 
-export function createExprContext(program: Program, jsxNodes: WeakSet<Node>, externalTypes?: LocalTypeMap): ExprContext {
-  const primCandidates = new Set<string>()
-  const nonPrimNames = new Set<string>()
-  const sigCandidates = new Set<string>()
-  const nonSigNames = new Set<string>()
-  const propsParams = new Set<string>()
-  const primitivePropKeys = new Map<string, Set<string>>()
-  const ambiguousPropObjects = new Set<string>()
-  const arrayElemPrimKeys = new Map<string, Set<string>>()
-  const ambiguousArrayObjects = new Set<string>()
-  const jsxVars = new Set<string>()
-  const deferredInits: DeferredInit[] = []
-  const extra = createSsrTypeMaps()
-  const markNonPrim = (pat: Node | null | undefined): void => {
-    if (pat != null) {
-      collectPatternNames(pat, nonPrimNames)
-      collectPatternNames(pat, nonSigNames)
-    }
-  }
-  const paramState: ParamTypeState = {
-    types: collectLocalTypes(program, externalTypes), primCandidates, nonPrimNames, sigCandidates, nonSigNames,
-    propsParams, primitivePropKeys, ambiguousPropObjects, arrayElemPrimKeys, ambiguousArrayObjects, markNonPrim,
-  }
-  const registerObj = (name: string, info: ObjectTypePrimitives): void => {
-    registerTypedParamKeys(name, info.prims, primitivePropKeys, ambiguousPropObjects)
-    recordObjTypeProps(name, info, ambiguousPropObjects, extra)
-  }
-  applyExternalValueTypes(
-    externalTypes,
-    paramState.types,
-    extra,
-    n => primCandidates.add(n),
-    (n, prims) => registerTypedParamKeys(n, prims, arrayElemPrimKeys, ambiguousArrayObjects),
-    registerObj,
-  )
+function scanProgramBindings(
+  program: Program,
+  jsxNodes: WeakSet<Node>,
+  externalTypes: LocalTypeMap | undefined,
+  paramState: ParamTypeState,
+  extra: ReturnType<typeof createSsrTypeMaps>,
+  jsxVars: Set<string>,
+  deferredInits: DeferredInit[],
+) {
   const mapCallbacks = new WeakSet<Node>()
   const mapItemTargets = new Map<Node, { targetName: string, propName?: string, paramName: string }>()
   const localAliases = new Map<string, string>()
   const localArrowBodies = new Map<string, Node>()
+  const localFnNodes = new Map<string, Node>()
+  const fnScopeMap = new Map<Node, FnParamScope>()
+  const fnBodyMap = new Map<FnParamScope, Node>()
+  const fnScopes: FnParamScope[] = []
   walk(program, (node) => {
     const mapMatch = matchJsxMapCall(node, jsxNodes)
     if (mapMatch !== undefined) {
@@ -367,80 +380,137 @@ export function createExprContext(program: Program, jsxNodes: WeakSet<Node>, ext
   })
   walk(program, (node) => {
     if (node.type === 'VariableDeclaration') {
-      recordVarDeclaration(node, paramState, jsxNodes, jsxVars, deferredInits)
-      recordConstSsrInfo(node, paramState.types, extra, localAliases, localArrowBodies)
+      const enc = findEnclosingScope(fnScopes, node)
+      recordVarDeclaration(node, paramState, jsxNodes, jsxVars, deferredInits, enc !== undefined ? fnBodyMap.get(enc) : undefined)
+      recordConstSsrInfo(node, paramState.types, extra, localAliases, localArrowBodies, localFnNodes)
+      for (const d of node.declarations) shadowPatternInScope(d.id, enc)
       return
     }
     if (node.type === 'ImportSpecifier' || node.type === 'ImportDefaultSpecifier' || node.type === 'ImportNamespaceSpecifier') {
       if (externalTypes?.has(`val:${node.local.name}`) !== true) {
-        markNonPrim(node.local)
+        paramState.markNonPrim(node.local)
+        paramState.markNonAnySig(node.local)
         markPatternUnknownObjects(node.local, paramState)
       }
       return
     }
     if (node.type === 'FunctionDeclaration' || node.type === 'ClassDeclaration') {
-      markNonPrim(node.id)
+      shadowPatternInScope(node.id, findEnclosingScope(fnScopes, node))
+      paramState.markNonPrim(node.id)
+      paramState.markNonAnySig(node.id)
       markPatternUnknownObjects(node.id, paramState)
-      if (node.type === 'FunctionDeclaration' && node.id != null && !node.async && node.returnType != null)
-        recordFnReturnKind(node.id.name, primitiveTypeKind(node.returnType.typeAnnotation, paramState.types), extra)
+      if (node.type === 'FunctionDeclaration' && node.id != null && !node.async) {
+        localFnNodes.set(node.id.name, node)
+        if (node.returnType != null) {
+          const pk = primitiveTypeKind(node.returnType.typeAnnotation, paramState.types)
+          if (pk !== undefined) recordFnReturnKind(node.id.name, pk, extra)
+          else {
+            const obj = extractTypeLiteralPrimitives(node.returnType.typeAnnotation, paramState.types)
+            if (obj !== undefined) extra.fnReturnObjInfo.set(node.id.name, obj)
+          }
+        }
+      }
     }
     if (node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression') {
+      const scope: FnParamScope = { start: node.start, end: node.end, bindings: new Map() }
+      fnScopeMap.set(node, scope)
+      if (node.body !== null) fnBodyMap.set(scope, node.body)
+      fnScopes.push(scope)
       const isMapCb = mapCallbacks.has(node)
       const isMapItemCb = mapItemTargets.has(node)
       const isComponent = !isMapCb && node.body !== null && containsJsx(node.body, jsxNodes)
       for (let i = 0; i < node.params.length; i++)
-        recordParam(node.params[i]!, isComponent && i === 0, isMapItemCb && i === 0, isMapCb && i === 1, paramState)
+        recordParam(node.params[i]!, isComponent && i === 0, isMapItemCb && i === 0, isMapCb && i === 1, paramState, scope)
       return
     }
     if (node.type === 'CatchClause') {
-      markNonPrim(node.param)
+      shadowPatternInScope(node.param, findEnclosingScope(fnScopes, node))
+      paramState.markNonPrim(node.param)
+      paramState.markNonAnySig(node.param)
       markPatternUnknownObjects(node.param, paramState)
       return
     }
     if (node.type === 'AssignmentExpression')
-      recordAssignment(node, jsxNodes, jsxVars, nonPrimNames, nonSigNames, extra)
+      recordAssignment(node, jsxNodes, jsxVars, paramState.nonPrimNames, paramState.nonSigNames, paramState.nonAnySigNames, extra, fnScopes)
   })
+  return { mapItemTargets, localAliases, localArrowBodies, localFnNodes, fnScopeMap, sortedScopes: fnScopes.slice().sort((a, b) => (a.end - a.start) - (b.end - b.start)) }
+}
+
+export function createExprContext(program: Program, jsxNodes: WeakSet<Node>, externalTypes?: LocalTypeMap): ExprContext {
+  const primCandidates = new Set<string>()
+  const nonPrimNames = new Set<string>()
+  const sigCandidates = new Set<string>()
+  const nonSigNames = new Set<string>()
+  const anySigCandidates = new Set<string>()
+  const nonAnySigNames = new Set<string>()
+  const propsParams = new Set<string>()
+  const primitivePropKeys = new Map<string, Set<string>>()
+  const ambiguousPropObjects = new Set<string>()
+  const arrayElemPrimKeys = new Map<string, Set<string>>()
+  const ambiguousArrayObjects = new Set<string>()
+  const emptyInitCandidates: { name: string, decl: Node, fnBody: Node }[] = []
+  const nonEmptyInitNames = new Set<string>()
+  const jsxVars = new Set<string>()
+  const deferredInits: DeferredInit[] = []
+  const extra = createSsrTypeMaps()
+  const markNonPrim = (pat: Node | null | undefined): void => {
+    if (pat != null) { collectPatternNames(pat, nonPrimNames); collectPatternNames(pat, nonSigNames) }
+  }
+  const markNonAnySig = (pat: Node | null | undefined): void => {
+    if (pat != null) collectPatternNames(pat, nonAnySigNames)
+  }
+  const paramState: ParamTypeState = {
+    types: collectLocalTypes(program, externalTypes), primCandidates, nonPrimNames, sigCandidates, nonSigNames,
+    anySigCandidates, nonAnySigNames, propsParams, primitivePropKeys, ambiguousPropObjects, arrayElemPrimKeys,
+    ambiguousArrayObjects, emptyInitCandidates, nonEmptyInitNames, markNonPrim, markNonAnySig,
+  }
+  const registerObj = (name: string, info: ObjectTypePrimitives): void => {
+    registerTypedParamKeys(name, info.prims, primitivePropKeys, ambiguousPropObjects)
+    recordObjTypeProps(name, info, ambiguousPropObjects, extra)
+  }
+  applyExternalValueTypes(
+    externalTypes, paramState.types, extra,
+    n => primCandidates.add(n), (n) => { sigCandidates.add(n); nonPrimNames.add(n) }, n => anySigCandidates.add(n),
+    (n, prims) => registerTypedParamKeys(n, prims, arrayElemPrimKeys, ambiguousArrayObjects), registerObj,
+  )
+  const { mapItemTargets, localAliases, localArrowBodies, localFnNodes, fnScopeMap, sortedScopes } = scanProgramBindings(program, jsxNodes, externalTypes, paramState, extra, jsxVars, deferredInits)
   propagateAliasesAndMaps(
-    localAliases,
-    mapItemTargets,
-    extra,
-    nonPrimNames,
-    primCandidates,
-    arrayElemPrimKeys,
-    ambiguousArrayObjects,
-    (n, prims) => registerTypedParamKeys(n, prims, arrayElemPrimKeys, ambiguousArrayObjects),
-    registerObj,
+    localAliases, mapItemTargets, fnScopeMap, sortedScopes, extra, nonPrimNames, primCandidates, arrayElemPrimKeys, ambiguousArrayObjects,
+    (n, prims) => registerTypedParamKeys(n, prims, arrayElemPrimKeys, ambiguousArrayObjects), registerObj,
     (n, prims) => registerTypedParamKeys(n, prims, primitivePropKeys, ambiguousPropObjects),
   )
+  const emptyInitSignals = new Set<string>()
+  for (const cand of emptyInitCandidates) {
+    if (!nonEmptyInitNames.has(cand.name) && isEmptySignalSyncSafe(cand.name, cand.decl, cand.fnBody))
+      emptyInitSignals.add(cand.name)
+  }
   const pruneNonPrim = (): void => {
-    for (const n of nonPrimNames) {
-      primCandidates.delete(n)
-      extra.numberVars.delete(n)
-      extra.stringVars.delete(n)
-    }
-    for (const n of nonSigNames) sigCandidates.delete(n)
+    for (const n of nonPrimNames) { primCandidates.delete(n); extra.numberVars.delete(n); extra.stringVars.delete(n) }
+    for (const n of nonSigNames) { sigCandidates.delete(n); extra.numberSignals.delete(n); extra.stringSignals.delete(n) }
+    for (const n of nonAnySigNames) anySigCandidates.delete(n)
   }
   pruneNonPrim()
   const ctx: ExprContext = {
-    primitiveVars: primCandidates,
-    numberVars: extra.numberVars,
-    stringVars: extra.stringVars,
-    primitiveSignals: sigCandidates,
-    propsParams,
-    primitivePropKeys,
-    numberPropKeys: extra.numberPropKeys,
-    stringPropKeys: extra.stringPropKeys,
-    arrayVars: extra.arrayVars,
-    arrayPropKeys: extra.arrayPropKeys,
-    primitiveReturnFns: extra.primitiveReturnFns,
-    numberReturnFns: extra.numberReturnFns,
-    stringReturnFns: extra.stringReturnFns,
-    jsxVars,
+    primitiveVars: primCandidates, numberVars: extra.numberVars, stringVars: extra.stringVars,
+    primitiveSignals: sigCandidates, numberSignals: extra.numberSignals, stringSignals: extra.stringSignals,
+    knownSignals: anySigCandidates, emptyInitSignals, propsParams, primitivePropKeys,
+    numberPropKeys: extra.numberPropKeys, stringPropKeys: extra.stringPropKeys,
+    arrayVars: extra.arrayVars, arrayPropKeys: extra.arrayPropKeys,
+    primitiveReturnFns: extra.primitiveReturnFns, numberReturnFns: extra.numberReturnFns,
+    stringReturnFns: extra.stringReturnFns, safeStringReturnFns: extra.safeStringReturnFns,
+    jsxVars, fnScopes: sortedScopes,
   }
   resolveDeferredInits(deferredInits, primCandidates, sigCandidates, nonPrimNames, nonSigNames, ctx)
   for (const [fnName, body] of localArrowBodies) {
     if (!extra.nonPrimFns.has(fnName) && !containsJsx(body, jsxNodes) && isDefinitelyPrimitive(body, ctx))
       extra.primitiveReturnFns.add(fnName)
+  }
+  for (const [fnName, fnNode] of localFnNodes) {
+    if (!extra.nonPrimFns.has(fnName) && isSafeStringFunction(fnNode, paramState.types, ctx)) {
+      extra.safeStringReturnFns.add(fnName)
+      extra.stringReturnFns.add(fnName)
+      extra.primitiveReturnFns.add(fnName)
+    }
   }
   pruneNonPrim()
   return ctx
@@ -460,8 +530,14 @@ export function isDefinitelyPrimitive(node: Node, ctx?: ExprContext): boolean {
     case 'UnaryExpression':
     case 'UpdateExpression':
       return true
-    case 'Identifier':
-      return PRIMITIVE_IDENTIFIERS.has(cur.name) || ctx?.primitiveVars.has(cur.name) === true
+    case 'Identifier': {
+      if (PRIMITIVE_IDENTIFIERS.has(cur.name))
+        return true
+      const scoped = lookupFnScope(ctx?.fnScopes, cur, cur.name)
+      if (scoped !== undefined)
+        return scoped.kind === 'primitive' || scoped.kind === 'number' || scoped.kind === 'string'
+      return ctx?.primitiveVars.has(cur.name) === true
+    }
     case 'CallExpression':
       return isKnownPrimitiveCall(cur) || (cur.callee.type === 'Identifier' && ctx?.primitiveReturnFns.has(cur.callee.name) === true)
     case 'LogicalExpression':
@@ -481,13 +557,23 @@ export function isDefinitelyPrimitive(node: Node, ctx?: ExprContext): boolean {
           return true
         if (prop === 'children')
           return false
-        if (prop === 'value')
-          return cur.object.type === 'Identifier' && ctx?.primitiveSignals.has(cur.object.name) === true
+        if (prop === 'value') {
+          if (cur.object.type !== 'Identifier')
+            return false
+          const scoped = lookupFnScope(ctx?.fnScopes, cur, cur.object.name)
+          if (scoped !== undefined)
+            return scoped.kind === 'prim-signal'
+          return ctx?.primitiveSignals.has(cur.object.name) === true
+        }
         const root = rootIdentifierName(cur.object)
         if (root !== undefined && ctx?.jsxVars.has(root) === true)
           return false
-        if (cur.object.type === 'Identifier' && ctx?.primitivePropKeys.get(cur.object.name)?.has(prop) === true)
-          return true
+        if (cur.object.type === 'Identifier') {
+          const scoped = lookupFnScope(ctx?.fnScopes, cur, cur.object.name)
+          if (scoped !== undefined)
+            return scoped.objInfo?.prims.has(prop) === true
+          return ctx?.primitivePropKeys.get(cur.object.name)?.has(prop) === true
+        }
         return false
       }
       return false
@@ -495,17 +581,6 @@ export function isDefinitelyPrimitive(node: Node, ctx?: ExprContext): boolean {
     default:
       return false
   }
-}
-
-export function mayReturnNode(node: Node): boolean {
-  const cur = unwrapTsExpr(node)
-  if (cur.type === 'CallExpression')
-    return !isKnownPrimitiveCall(cur)
-  if (cur.type === 'LogicalExpression')
-    return mayReturnNode(cur.left) || mayReturnNode(cur.right)
-  if (cur.type === 'ConditionalExpression')
-    return mayReturnNode(cur.consequent) || mayReturnNode(cur.alternate)
-  return false
 }
 
 /** Shared SSR/DOM check for whether a dynamic expression slot may produce DOM nodes/fragments (requiring balanced `<!--k[-->...<!--k]-->` markers). */

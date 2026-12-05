@@ -6,18 +6,21 @@ function isRawHtmlValue(value: unknown): boolean {
   return typeof value === 'object' && value !== null && (value as Record<symbol, unknown>)[RAW_HTML] === true && '__html' in value
 }
 
-function isPlainJsonValue(value: unknown, depth = 0): boolean {
+function isPlainContainer(value: object, depth: number): boolean {
   if (depth > 32)
     return false
-  if (value === null || typeof value === 'string' || typeof value === 'boolean')
-    return true
-  if (typeof value === 'number')
-    return Number.isFinite(value) && !Object.is(value, -0)
-  if (typeof value !== 'object')
-    return false
+  const next = depth + 1
   if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i++) {
-      if (!(i in value) || !isPlainJsonValue(value[i], depth + 1))
+    for (let i = 0, len = value.length; i < len; i++) {
+      const el = value[i]
+      if (typeof el === 'string' || typeof el === 'boolean' || el === null)
+        continue
+      if (typeof el === 'number') {
+        if (el - el !== 0 || (el === 0 && 1 / el < 0))
+          return false
+        continue
+      }
+      if (typeof el !== 'object' || !isPlainContainer(el, next))
         return false
     }
     return true
@@ -25,20 +28,28 @@ function isPlainJsonValue(value: unknown, depth = 0): boolean {
   const proto = Object.getPrototypeOf(value)
   if (proto !== Object.prototype && proto !== null)
     return false
-  if (RAW_HTML in value || Object.hasOwn(value, '__k') || ('peek' in value && 'value' in value))
+  const rec = value as Record<PropertyKey, unknown>
+  if (rec.__k !== undefined || rec[RAW_HTML] === true || (rec.peek !== undefined && 'value' in rec))
     return false
-  for (const key in value) {
-    if (!Object.hasOwn(value, key))
+  for (const key in rec) {
+    if (!Object.hasOwn(rec, key))
       continue
-    const entry = (value as Record<string, unknown>)[key]
-    if (entry !== undefined && !isPlainJsonValue(entry, depth + 1))
+    const entry = rec[key]
+    if (typeof entry === 'string' || typeof entry === 'boolean' || entry === null || entry === undefined)
+      continue
+    if (typeof entry === 'number') {
+      if (entry - entry !== 0 || (entry === 0 && 1 / entry < 0))
+        return false
+      continue
+    }
+    if (typeof entry !== 'object' || !isPlainContainer(entry, next))
       return false
   }
   return true
 }
 
 export function serializeIslandProps(props: Record<string, unknown>): string {
-  if (isPlainJsonValue(props))
+  if (isPlainContainer(props, 0))
     return JSON.stringify(props)
   return JSON.stringify(props, function (this: Record<string, unknown>, key: string, value: unknown) {
     const orig = key !== '' && this != null && typeof this === 'object' ? this[key] : value

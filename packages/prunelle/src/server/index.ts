@@ -395,9 +395,10 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
 
   const observe = createRequestObserver(config.log, pluginHost.requestHooks, isDev)
   const hasFastRoutes = fastCachedPages.size > 0 || fastPrerenderedMap.size > 0 || fastStaticPages.size > 0
+  const runFast = createFastAppRunner(serverAppCtx)
   const handleInternalRequest = createFastHandleDispatcher({
     hasFastRoutes, hasActions, regionPaths, fastCachedPages, fastPrerenderedMap, fastStaticPages,
-    assetMap, publicMap, serveFile, resolveRequestId, serverAppCtx, hasObserver: observe !== undefined, handleInternal,
+    assetMap, publicMap, serveFile, resolveRequestId, serverAppCtx, runFast, hasObserver: observe !== undefined, handleInternal,
   })
   const corsWrap = cors?.wrapWith(finish)
   const withCors = corsWrap?.(handleInternalRequest)
@@ -405,7 +406,6 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
   const handle = observe?.(handleRequest) ?? handleRequest
 
   const runRequest = (req: Request, remoteIp: string | undefined, setIdleTimeout: (seconds: number) => void): Promise<Response> => runWithAppContext(serverAppCtx, () => handleInternal(req, remoteIp, setIdleTimeout, true))
-  const runFast = (handler: FastHandler, req: Request, remoteIp: string | undefined): Response | Promise<Response> => runWithAppContext(serverAppCtx, () => handler(req, remoteIp))
   const handlers = (server: () => PrunelleServer | undefined) => serveHandlers(server, { files, fastPrerenderedMap, fastStaticPages, fastCachedPages, hasActions, regionPaths, pluginRouter, healthPath, healthHandler, resolveRequestId, runRequest, runFast, notifyError, serverError, fileGone, observe, cors: corsWrap })
 
   return appFacade({ config, plugins, handle, handlers, maxRequestBodySize, pluginHost, actions, inject: serverAppCtx.inject, streams, securityRecord })
@@ -423,13 +423,38 @@ interface FastDispatchDeps {
   serveFile: ReturnType<typeof createAssets>['serveFile']
   resolveRequestId: ReturnType<typeof createRequestIdResolver>
   serverAppCtx: ReturnType<typeof createServerAppContext>
+  runFast: (handler: FastHandler, req: Request, remoteIp: string | undefined) => Response | Promise<Response>
   hasObserver: boolean
   handleInternal: (request: Request, remoteIp?: string, setIdleTimeout?: (seconds: number) => void, bodyLimited?: boolean) => Promise<Response>
 }
 
+// Re-entrant closure-free wrapper around `runWithAppContext` for fast static route invocations.
+function createFastAppRunner(serverAppCtx: ReturnType<typeof createServerAppContext>) {
+  let activeHandler: FastHandler | undefined
+  let activeReq: Request | undefined
+  let activeIp: string | undefined
+  const invoke = (): Response | Promise<Response> => activeHandler!(activeReq!, activeIp)
+  return (handler: FastHandler, req: Request, remoteIp: string | undefined): Response | Promise<Response> => {
+    const prevHandler = activeHandler
+    const prevReq = activeReq
+    const prevIp = activeIp
+    activeHandler = handler
+    activeReq = req
+    activeIp = remoteIp
+    try {
+      return runWithAppContext(serverAppCtx, invoke)
+    }
+    finally {
+      activeHandler = prevHandler
+      activeReq = prevReq
+      activeIp = prevIp
+    }
+  }
+}
+
 // Flat fast-hit dispatch for `app.handle()`: answers cached, prerendered, and fast-static pages without entering `async handleInternal`.
 function createFastHandleDispatcher(deps: FastDispatchDeps) {
-  const { hasFastRoutes, hasActions, regionPaths, fastCachedPages, fastPrerenderedMap, fastStaticPages, assetMap, publicMap, serveFile, resolveRequestId, serverAppCtx, hasObserver, handleInternal } = deps
+  const { hasFastRoutes, hasActions, regionPaths, fastCachedPages, fastPrerenderedMap, fastStaticPages, assetMap, publicMap, serveFile, resolveRequestId, serverAppCtx, runFast, hasObserver, handleInternal } = deps
   const hasCached = fastCachedPages.size > 0
   const hasPrerendered = fastPrerenderedMap.size > 0
   const hasStatic = fastStaticPages.size > 0
@@ -473,7 +498,7 @@ function createFastHandleDispatcher(deps: FastDispatchDeps) {
             if (fast !== undefined && (!hasActions || !hasActionErrorCookie(request))) {
               if (hasObserver)
                 noteRoute(request, path)
-              const out = runWithAppContext(serverAppCtx, () => fast(request, remoteIp))
+              const out = runFast(fast, request, remoteIp)
               return out instanceof Promise ? out : Promise.resolve(out)
             }
           }

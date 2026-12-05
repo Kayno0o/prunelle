@@ -242,8 +242,8 @@ function clearRendered(current: Node | Node[] | null): void {
   if (Array.isArray(current) && current.length > 1) {
     const last = current[current.length - 1]!
     let node: Node | null = current[0]!
-    if (last.parentNode !== null && node.parentNode === last.parentNode) {
-      while (node !== null) {
+    if (last.parentNode && node.parentNode === last.parentNode) {
+      while (node) {
         const next: Node | null = node === last ? null : node.nextSibling
         node.parentNode!.removeChild(node)
         node = next
@@ -255,8 +255,7 @@ function clearRendered(current: Node | Node[] | null): void {
 }
 
 function clearInserted(current: Node | Node[] | null): void {
-  if (current === null)
-    return
+  if (!current) return
   if (Array.isArray(current)) {
     for (let i = 0; i < current.length; i++)
       current[i]!.parentNode?.removeChild(current[i]!)
@@ -277,10 +276,8 @@ function insertAll(parent: Node, marker: Node | null, items: unknown[], ssrNodes
         append(item)
       }
       else if (item instanceof Node) {
-        if (item.nodeType === 11)
-          nodes.push(...Array.from(item.childNodes))
-        else
-          nodes.push(item)
+        if (item.nodeType === 11) nodes.push(...Array.from(item.childNodes))
+        else nodes.push(item)
         f.appendChild(item)
       }
       else if (item != null && typeof item !== 'boolean' && item !== '') {
@@ -291,7 +288,7 @@ function insertAll(parent: Node, marker: Node | null, items: unknown[], ssrNodes
     }
   }
   append(items)
-  if (ssrNodes !== undefined) {
+  if (ssrNodes) {
     const kept = new Set(nodes)
     clearInserted(ssrNodes.filter(n => !kept.has(n)))
   }
@@ -300,19 +297,16 @@ function insertAll(parent: Node, marker: Node | null, items: unknown[], ssrNodes
 }
 
 function claimTextNode(claimed: Node | null, str: string): Text | undefined {
-  if (claimed === null || claimed.nodeType !== 3)
-    return undefined
+  if (!claimed || claimed.nodeType !== 3) return undefined
   const text = claimed as Text
-  if (text.data === str)
-    return text
-  if (str.length > 0 && text.data.endsWith(str))
-    return text.splitText(text.data.length - str.length)
+  if (text.data === str) return text
+  if (str && text.data.endsWith(str)) return text.splitText(text.data.length - str.length)
   return undefined
 }
 
 function clearStale(ssrNodes: Node[] | undefined, keep?: Node): void {
-  if (ssrNodes !== undefined)
-    clearInserted(keep === undefined ? ssrNodes : ssrNodes.filter(n => n !== keep))
+  if (ssrNodes)
+    clearInserted(keep ? ssrNodes.filter(n => n !== keep) : ssrNodes)
 }
 
 function mountNodes(
@@ -326,20 +320,19 @@ function mountNodes(
   allowEmptyText: boolean,
 ): Node | Node[] | null {
   if (value == null || typeof value === 'boolean') {
-    if (value === null && consumed && ssrNodes !== undefined)
-      return ssrNodes
+    if (value === null && consumed && ssrNodes) return ssrNodes
     clearStale(ssrNodes)
     return null
   }
 
   if (typeof value === 'string' || typeof value === 'number' || typeof value === 'bigint') {
     const str = String(value)
-    if (str === '' && !allowEmptyText) {
+    if (!str && !allowEmptyText) {
       clearStale(ssrNodes)
       return null
     }
     const claimed = claimTextNode(claimedNode, str)
-    if (claimed !== undefined) {
+    if (claimed) {
       clearStale(ssrNodes, claimed)
       return claimed
     }
@@ -399,9 +392,9 @@ function inserter(parent: Node, value: () => unknown, marker: Node | null, start
     if (firstRun) {
       firstRun = false
       let effStart = startMarker
-      if (effStart === undefined && marker !== null && marker.nodeType === 8) {
+      if (effStart === undefined && marker && marker.nodeType === 8) {
         const close = skipRange(marker)
-        if (close !== null) {
+        if (close) {
           effStart = marker
           marker = close
         }
@@ -425,27 +418,25 @@ function inserter(parent: Node, value: () => unknown, marker: Node | null, start
     const host = marker?.parentNode ?? parent
 
     if (next == null || typeof next === 'boolean') {
-      if (next === null && consumed && ssrNodes !== undefined) {
+      if (next === null && consumed && ssrNodes) {
         current = ssrNodes
         return
       }
       clearRendered(current)
       clearStale(ssrNodes)
       current = null
-      if (textNode !== undefined)
-        textNode.data = ''
+      if (textNode) textNode.data = ''
       return
     }
 
     if (typeof next === 'string' || typeof next === 'number' || typeof next === 'bigint') {
-      if (current !== null) {
+      if (current) {
         clearRendered(current)
         current = null
       }
-      if (textNode !== undefined) {
+      if (textNode) {
         const str = String(next)
-        if (textNode.data !== str)
-          textNode.data = str
+        if (textNode.data !== str) textNode.data = str
       }
       else {
         textNode = mountNodes(host, marker, next, claimedNode, ssrNodes, consumed, true, true) as Text
@@ -453,7 +444,7 @@ function inserter(parent: Node, value: () => unknown, marker: Node | null, start
       return
     }
 
-    if (current !== null && current === next)
+    if (current && current === next)
       return
 
     if (process.env.NODE_ENV !== 'production') {
@@ -462,12 +453,12 @@ function inserter(parent: Node, value: () => unknown, marker: Node | null, start
       assertRenderable(next, 'text')
     }
 
-    if (textNode !== undefined) {
+    if (textNode) {
       textNode.remove()
       textNode = undefined
     }
 
-    const wasEmpty = current === null
+    const wasEmpty = !current
     clearRendered(current)
     current = mountNodes(host, marker, next, claimedNode, ssrNodes, consumed, wasEmpty, true)
   }
@@ -476,7 +467,7 @@ function inserter(parent: Node, value: () => unknown, marker: Node | null, start
 // A dynamic child of a root fragment: hydrates against its SSR range, or renders between two comments that travel with the fragment, so whoever removes the fragment's nodes removes what it renders later.
 export function fragRange(run: (parent: Node, marker: Node | null) => void, needsRemove?: boolean): Node | null {
   const start = claimRange()
-  if (start !== null) {
+  if (start) {
     run(start.parentNode!, start)
     return null
   }
@@ -492,7 +483,7 @@ export function fragRange(run: (parent: Node, marker: Node | null) => void, need
 
 export function fragInsert(value: () => unknown): Node | null {
   const start = claimRange()
-  if (start !== null) {
+  if (start) {
     insert(start.parentNode!, value, skipRange(start), start)
     return null
   }
@@ -504,8 +495,8 @@ export function fragInsert(value: () => unknown): Node | null {
 
 // The nearest <Catch> around an effect that threw takes its error.
 function catchInOwners(node: Owned, err: unknown): boolean {
-  for (let o = node.o; o !== undefined; o = o.o) {
-    if (o.eh !== undefined) {
+  for (let o = node.o; o; o = o.o) {
+    if (o.eh) {
       o.eh(err)
       return true
     }
@@ -528,7 +519,7 @@ export function catchBoundary(props: CatchProps): Node | null {
   }
   return fragInsert(() => {
     void tries.value
-    if (failed === undefined) {
+    if (!failed) {
       const owner = createOwner(getOwner())
       owner.eh = fail
       const from = isHydrating() ? hydrateCursor() : undefined
@@ -563,7 +554,7 @@ export function show(
   let firstRun = true
 
   const clear = () => {
-    if (owner !== undefined) {
+    if (owner) {
       disposeOwner(owner)
       owner = undefined
     }
@@ -580,9 +571,9 @@ export function show(
     let startMarker: Node | null | undefined
     if (firstRun) {
       firstRun = false
-      if (marker !== null && marker.nodeType === 8 && (marker as Comment).data === 'k[') {
+      if (marker && marker.nodeType === 8 && (marker as Comment).data === 'k[') {
         const close = skipRange(marker)
-        if (close !== null) {
+        if (close) {
           startMarker = marker
           marker = close
         }
@@ -590,12 +581,12 @@ export function show(
     }
 
     const fn = cond ? renderTrue : renderFalse
-    if (fn === undefined) {
+    if (!fn) {
       clear()
       branch = nextBranch
-      if (startMarker !== undefined && startMarker !== null) {
+      if (startMarker) {
         let n = startMarker.nextSibling
-        while (n !== null && n !== marker) {
+        while (n && n !== marker) {
           const next = n.nextSibling
           n.parentNode?.removeChild(n)
           n = next

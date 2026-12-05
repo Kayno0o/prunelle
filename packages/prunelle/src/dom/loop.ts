@@ -2,13 +2,11 @@
 // LIS minimal DOM moves (swap = 2 moves), and O(1) parent.textContent = '' clear.
 
 import type { Owned, Owner, Signal } from '../reactivity/index'
-import { beginBatch, disposeOwner, domEffect, endBatch, getOwner, onCleanup, pauseTracking, resumeTracking, runInOwner, SignalNode, throwErrors } from '../reactivity/index'
+import { beginBatch, disposeRowOwner, domEffect, endBatch, getOwner, onCleanup, pauseTracking, resumeTracking, setOwner, SignalNode, throwErrors } from '../reactivity/index'
 import { claimLoop, skipRange } from './claim'
 import { hydrateCursor, isHydrating, isRangeEnd, setMismatchHook } from './index'
 
 declare const PRUNELLE_LOOP_MULTI: boolean | undefined
-if (typeof PRUNELLE_LOOP_MULTI === 'undefined')
-  (globalThis as Record<string, unknown>).PRUNELLE_LOOP_MULTI = true
 
 // Merged Row + Owner + item SignalNode: one monomorphic allocation per row instead of three.
 // Rows point `.o` at parentOwner for context/error/id walks without splicing into parentOwner.fs; loop's single cleanup disposes them all.
@@ -37,8 +35,7 @@ const EMPTY_NUMS: number[] = []
 function nextAnchor<T>(rows: Row<T>[], from: number, fallback: Node | null): Node | null {
   for (let i = from; i < rows.length; i++) {
     const n = rows[i]!.node
-    if (n !== null)
-      return n
+    if (n) return n
   }
   return fallback
 }
@@ -47,8 +44,8 @@ function walkRowRange(list: Node[], fn: (n: Node, parent: Node) => void, fallbac
   const first = list[0]!
   const last = list[list.length - 1]!
   const fp = first.parentNode
-  if (fp !== null && fp === last.parentNode && (!skipFrag || fp.nodeType !== 11)) {
-    for (let cur: Node | null = first; cur !== null;) {
+  if (fp && fp === last.parentNode && (!skipFrag || fp.nodeType !== 11)) {
+    for (let cur: Node | null = first; cur;) {
       const next: Node | null = cur === last ? null : cur.nextSibling
       fn(cur, fp)
       cur = next
@@ -60,9 +57,8 @@ function walkRowRange(list: Node[], fn: (n: Node, parent: Node) => void, fallbac
 }
 
 function insertRow<T>(parent: Node, row: Row<T>, anchor: Node | null): void {
-  if (!(typeof PRUNELLE_LOOP_MULTI === 'undefined' || PRUNELLE_LOOP_MULTI) || row.nodes === undefined) {
-    if (row.node !== null)
-      parent.insertBefore(row.node, anchor)
+  if (!(typeof PRUNELLE_LOOP_MULTI === 'undefined' || PRUNELLE_LOOP_MULTI) || !row.nodes) {
+    if (row.node) parent.insertBefore(row.node, anchor)
   }
   else {
     walkRowRange(row.nodes, n => parent.insertBefore(n, anchor), n => parent.insertBefore(n, anchor), true)
@@ -70,7 +66,7 @@ function insertRow<T>(parent: Node, row: Row<T>, anchor: Node | null): void {
 }
 
 function removeRow<T>(row: Row<T>): void {
-  if (!(typeof PRUNELLE_LOOP_MULTI === 'undefined' || PRUNELLE_LOOP_MULTI) || row.nodes === undefined)
+  if (!(typeof PRUNELLE_LOOP_MULTI === 'undefined' || PRUNELLE_LOOP_MULTI) || !row.nodes)
     row.node?.parentNode?.removeChild(row.node)
   else
     walkRowRange(row.nodes, (n, fp) => fp.removeChild(n), n => n.parentNode?.removeChild(n), false)
@@ -141,7 +137,7 @@ function matchMiddle<T>(
 }
 
 function pushRange(out: Set<Node>, from: Node | null, stop: Node | null): void {
-  for (let n = from; n !== null && n !== stop && !isRangeEnd(n); n = n.nextSibling)
+  for (let n = from; n && n !== stop && !isRangeEnd(n); n = n.nextSibling)
     out.add(n)
 }
 
@@ -157,10 +153,10 @@ function adoptRowNodes<T>(
 ): boolean {
   if (typeof PRUNELLE_LOOP_MULTI === 'undefined' || PRUNELLE_LOOP_MULTI) {
     const afterCursor = hydrateCursor()
-    if (row.node === null && before !== null && before !== afterCursor) {
-      const start = before.parentNode === parent ? before : prevSib !== null ? prevSib.nextSibling : parent.firstChild
+    if (!row.node && before && before !== afterCursor) {
+      const start = before.parentNode === parent ? before : prevSib ? prevSib.nextSibling : parent.firstChild
       const claimed: Node[] = []
-      for (let n: Node | null = start; n !== null && n !== afterCursor && n !== marker && n !== fallbackEnd && !isRangeEnd(n); n = n.nextSibling) {
+      for (let n: Node | null = start; n && n !== afterCursor && n !== marker && n !== fallbackEnd && !isRangeEnd(n); n = n.nextSibling) {
         if (!leftover.has(n))
           claimed.push(n)
       }
@@ -174,7 +170,7 @@ function adoptRowNodes<T>(
       return false
     }
   }
-  if (row.node !== null && row.node.parentNode !== parent) {
+  if (row.node && row.node.parentNode !== parent) {
     insertRow(parent, row, marker)
     return true
   }
@@ -194,8 +190,7 @@ function dropServerRows(parent: Node, leftover: Set<Node>, from: Node | null, ma
   parent.dispatchEvent(new Mismatch('pru:hydration-mismatch', { bubbles: true, detail: { removed: leftover.size, added } }))
 }
 
-// The first rows: claimed from the server's while hydrating, else rendered into a fragment inserted at once.
-function createRows<T>(
+type CreateRowsFn<T> = (
   parent: Node,
   marker: Node | null,
   items: readonly T[],
@@ -203,54 +198,16 @@ function createRows<T>(
   makeRow: (item: T, index: number, key: unknown) => Row<T>,
   skip: number,
   startMarker: Node | null | undefined,
+) => Row<T>[]
+
+function createRowsClient<T>(
+  parent: Node,
+  marker: Node | null,
+  items: readonly T[],
+  keyFn: (item: T, index: number) => unknown,
+  makeRow: (item: T, index: number, key: unknown) => Row<T>,
 ): Row<T>[] {
   const created = new Array<Row<T>>(items.length)
-  if (isHydrating()) {
-    if (items.length === 0) {
-      if (startMarker !== undefined && startMarker !== null) {
-        if (startMarker.nextSibling === marker)
-          return created
-      }
-      else if (skip === 0 && marker === null && parent.firstChild === null) {
-        return created
-      }
-    }
-    let end: Node | null = null
-    const leftover = new Set<Node>()
-    let added = 0
-    let fallbackEnd: Node | null = null
-    claimLoop(parent, () => {
-      const prevHook = setMismatchHook((p, stale, target) => {
-        if (p !== parent)
-          return
-        if (stale.parentNode === null) {
-          leftover.add(stale)
-          added++
-          pushRange(leftover, fallbackEnd = target.nextSibling, marker)
-        }
-        else {
-          pushRange(leftover, stale, target)
-        }
-      })
-      try {
-        for (let i = 0; i < items.length; i++) {
-          const before = hydrateCursor()
-          const prevSib = before?.previousSibling ?? null
-          const item = items[i]!
-          const row = makeRow(item, i, keyFn(item, i))
-          if (adoptRowNodes(parent, marker, row, before, prevSib, leftover, fallbackEnd))
-            added++
-          created[i] = row
-        }
-        end = hydrateCursor()
-      }
-      finally {
-        setMismatchHook(prevHook)
-      }
-    }, skip, startMarker)
-    dropServerRows(parent, leftover, end, marker, added)
-    return created
-  }
   if (items.length > 0) {
     const frag = document.createDocumentFragment()
     for (let i = 0; i < items.length; i++) {
@@ -264,33 +221,95 @@ function createRows<T>(
   return created
 }
 
+// The first rows: claimed from the server's while hydrating, else rendered into a fragment inserted at once.
+function createRowsHydrated<T>(
+  parent: Node,
+  marker: Node | null,
+  items: readonly T[],
+  keyFn: (item: T, index: number) => unknown,
+  makeRow: (item: T, index: number, key: unknown) => Row<T>,
+  skip: number,
+  startMarker: Node | null | undefined,
+): Row<T>[] {
+  if (!isHydrating())
+    return createRowsClient(parent, marker, items, keyFn, makeRow)
+  const created = new Array<Row<T>>(items.length)
+  if (!items.length) {
+    if (startMarker) {
+      if (startMarker.nextSibling === marker) return created
+    }
+    else if (!skip && !marker && !parent.firstChild) {
+      return created
+    }
+  }
+  let end: Node | null = null
+  const leftover = new Set<Node>()
+  let added = 0
+  let fallbackEnd: Node | null = null
+  claimLoop(parent, () => {
+    const prevHook = setMismatchHook((p, stale, target) => {
+      if (p !== parent) return
+      if (!stale.parentNode) {
+        leftover.add(stale)
+        added++
+        pushRange(leftover, fallbackEnd = target.nextSibling, marker)
+      }
+      else {
+        pushRange(leftover, stale, target)
+      }
+    })
+    try {
+      for (let i = 0; i < items.length; i++) {
+        const before = hydrateCursor()
+        const prevSib = before?.previousSibling ?? null
+        const item = items[i]!
+        const row = makeRow(item, i, keyFn(item, i))
+        if (adoptRowNodes(parent, marker, row, before, prevSib, leftover, fallbackEnd))
+          added++
+        created[i] = row
+      }
+      end = hydrateCursor()
+    }
+    finally {
+      setMismatchHook(prevHook)
+    }
+  }, skip, startMarker)
+  dropServerRows(parent, leftover, end, marker, added)
+  return created
+}
+
 function updateRow<T>(row: Row<T>, item: T, idx: number): void {
   if (!Object.is(row._v, item))
     row.value = item
-  if (row.index !== undefined && row.index._v !== idx)
+  if (row.index && row.index._v !== idx)
     row.index.value = idx
 }
 
 function materializeRow<T>(raw: ReturnType<RenderRow<T>>, row: Row<T>): Row<T> {
-  if (raw instanceof Node) {
-    if ((typeof PRUNELLE_LOOP_MULTI === 'undefined' || PRUNELLE_LOOP_MULTI) && raw.nodeType === 11) {
-      const len = raw.childNodes.length
-      if (len === 1) {
-        row.node = raw.firstChild
+  if (typeof PRUNELLE_LOOP_MULTI === 'undefined' || PRUNELLE_LOOP_MULTI) {
+    if (raw instanceof Node) {
+      if (raw.nodeType === 11) {
+        const len = raw.childNodes.length
+        if (len === 1) {
+          row.node = raw.firstChild
+        }
+        else if (len > 1) {
+          row.nodes = Array.from(raw.childNodes)
+          row.node = row.nodes[0]!
+        }
       }
-      else if (len > 1) {
-        row.nodes = Array.from(raw.childNodes)
-        row.node = row.nodes[0]!
+      else {
+        row.node = raw
       }
     }
-    else {
-      row.node = raw
+    else if (typeof raw === 'string' || typeof raw === 'number') {
+      const str = String(raw)
+      if (str !== '')
+        row.node = document.createTextNode(str)
     }
   }
-  else if ((typeof PRUNELLE_LOOP_MULTI === 'undefined' || PRUNELLE_LOOP_MULTI) && (typeof raw === 'string' || typeof raw === 'number')) {
-    const str = String(raw)
-    if (str !== '')
-      row.node = document.createTextNode(str)
+  else {
+    row.node = (raw as Node | null | undefined) ?? null
   }
   return row
 }
@@ -321,9 +340,9 @@ function reconcileMiddle<T>(
   const reused = matchMiddle(next, start, midLen, keyFn, oldMap, used, newKeys, matchedOldIdx)
 
   // Full replacement fast path (replace 1,000 rows)
-  if (reused === 0 && start === 0 && oldEnd === prevLen && marker === null && skip === 0) {
+  if (!reused && !start && oldEnd === prevLen && !marker && !skip) {
     for (let i = 0; i < prevLen; i++)
-      disposeOwner(rows[i]!)
+      disposeRowOwner(rows[i]!)
     ;(parent as Element).textContent = ''
     const frag = document.createDocumentFragment()
     for (let i = 0; i < nextLen; i++) {
@@ -339,7 +358,7 @@ function reconcileMiddle<T>(
   for (let i = start; i < oldEnd; i++) {
     if (used[i - start] === 0) {
       const row = rows[i]!
-      disposeOwner(row)
+      disposeRowOwner(row)
       removeRow(row)
     }
   }
@@ -366,8 +385,7 @@ function reconcileMiddle<T>(
       insertRow(parent, row, anchor)
     }
     result[idx] = row
-    if (row.node !== null)
-      anchor = row.node
+    if (row.node) anchor = row.node
   }
 
   return result
@@ -383,14 +401,15 @@ function reconcileRows<T>(
   makeRow: (itemVal: T, idx: number, key: unknown) => Row<T>,
   skip: number,
   startMarker: Node | null | undefined,
+  createFn: CreateRowsFn<T>,
 ): Row<T>[] {
   const prevLen = rows.length
 
   // Fast path 1: Clear all rows
   if (nextLen === 0 && prevLen > 0) {
     for (let i = 0; i < prevLen; i++)
-      disposeOwner(rows[i]!)
-    if (marker === null && skip === 0)
+      disposeRowOwner(rows[i]!)
+    if (!marker && !skip)
       (parent as Element).textContent = ''
     else
       for (let i = 0; i < prevLen; i++) removeRow(rows[i]!)
@@ -399,7 +418,7 @@ function reconcileRows<T>(
 
   // Fast path 2: Initial creation from empty
   if (prevLen === 0)
-    return createRows(parent, marker, next, keyFn, makeRow, skip, startMarker)
+    return createFn(parent, marker, next, keyFn, makeRow, skip, startMarker)
 
   // Common prefix, common suffix, and cross-end swap fast paths
   let start = 0
@@ -427,7 +446,7 @@ function reconcileRows<T>(
     if (oldEnd === newEnd && start < oldEnd - 1 && rows[start]!.key === endKey && rows[oldEnd - 1]!.key === startKey) {
       const a = rows[start]!
       const b = rows[oldEnd - 1]!
-      if (a.node !== null && b.node !== null && (!(typeof PRUNELLE_LOOP_MULTI === 'undefined' || PRUNELLE_LOOP_MULTI) || (a.nodes === undefined && b.nodes === undefined))) {
+      if (a.node && b.node && (!(typeof PRUNELLE_LOOP_MULTI === 'undefined' || PRUNELLE_LOOP_MULTI) || (!a.nodes && !b.nodes))) {
         const bNext = b.node.nextSibling
         const adj = a.node.nextSibling === b.node
         parent.insertBefore(b.node, a.node)
@@ -452,7 +471,7 @@ function reconcileRows<T>(
   if (start === newEnd) {
     for (let i = start; i < oldEnd; i++) {
       const row = rows[i]!
-      disposeOwner(row)
+      disposeRowOwner(row)
       removeRow(row)
     }
     return keepEnds(rows, start, oldEnd, newEnd, nextLen)
@@ -477,30 +496,28 @@ function reconcileRows<T>(
   return reconcileMiddle(parent, marker, after, rows, next, start, oldEnd, newEnd, keyFn, makeRow, skip)
 }
 
-export function loop<T>(
+function runLoop<T>(
   parent: Node,
   marker: Node | null,
   each: () => Iterable<T> | null | undefined | false,
   keyFn: (item: T, index: number) => unknown,
   renderRow: RenderRow<T>,
-  skip = 0,
+  skip: number,
+  createFn: CreateRowsFn<T>,
+  resolveRange?: (m: Node | null) => [Node | null, Node | null | undefined],
 ): void {
   const parentOwner = getOwner()
   const needsIndex = renderRow.length >= 2
   let rows: Row<T>[] = []
-  let firstRun = true
-  if (parentOwner !== undefined) {
+  let firstRun = !!resolveRange
+  if (parentOwner) {
     onCleanup(() => {
       const prev = rows
       rows = []
       let errors: unknown[] | undefined
       for (let i = 0; i < prev.length; i++) {
-        try {
-          disposeOwner(prev[i]!)
-        }
-        catch (err) {
-          ;(errors ??= []).push(err)
-        }
+        try { disposeRowOwner(prev[i]!) }
+        catch (err) { (errors ??= []).push(err) }
       }
       throwErrors(errors)
     })
@@ -512,12 +529,14 @@ export function loop<T>(
   const makeRow = (itemVal: T, idx: number, key: unknown): Row<T> => {
     const index = needsIndex ? new SignalNode(idx) : undefined
     const row = new Row(itemVal, key, index, parentOwner)
+    setOwner(row)
     let raw: ReturnType<RenderRow<T>>
     try {
-      raw = runInOwner(row, renderRow, row, index)
+      raw = renderRow(row, index)
     }
     catch (err) {
-      disposeOwner(row)
+      setOwner(undefined)
+      disposeRowOwner(row)
       if (!failed) {
         failed = true
         error = err
@@ -532,13 +551,7 @@ export function loop<T>(
     let startMarker: Node | null | undefined
     if (firstRun) {
       firstRun = false
-      if (marker !== null && marker.nodeType === 8 && (marker as Comment).data === 'k[') {
-        const close = skipRange(marker)
-        if (close !== null) {
-          startMarker = marker
-          marker = close
-        }
-      }
+      ;[marker, startMarker] = resolveRange!(marker)
     }
 
     const list = each()
@@ -548,13 +561,15 @@ export function loop<T>(
     const nextLen = next.length
 
     const prevSub = pauseTracking()
+    const prevOwner = setOwner(undefined)
     beginBatch()
     let threw = true
     try {
-      rows = reconcileRows(parent, marker, rows, next, nextLen, keyFn, makeRow, skip, startMarker)
+      rows = reconcileRows(parent, marker, rows, next, nextLen, keyFn, makeRow, skip, startMarker, createFn)
       threw = false
     }
     finally {
+      setOwner(prevOwner)
       resumeTracking(prevSub)
       endBatch(threw)
     }
@@ -565,6 +580,35 @@ export function loop<T>(
       throw err
     }
   })
+}
+
+function resolveLoopRange(marker: Node | null): [Node | null, Node | null | undefined] {
+  if (marker !== null && marker.nodeType === 8 && (marker as Comment).data === 'k[') {
+    const close = skipRange(marker)
+    if (close !== null)
+      return [close, marker]
+  }
+  return [marker, undefined]
+}
+
+export function loop<T>(
+  parent: Node,
+  marker: Node | null,
+  each: () => Iterable<T> | null | undefined | false,
+  keyFn: (item: T, index: number) => unknown,
+  renderRow: RenderRow<T>,
+  skip = 0,
+): void {
+  runLoop(parent, marker, each, keyFn, renderRow, skip, createRowsHydrated, resolveLoopRange)
+}
+
+export function loopClient<T>(
+  parent: Node,
+  each: () => Iterable<T> | null | undefined | false,
+  keyFn: (item: T, index: number) => unknown,
+  renderRow: RenderRow<T>,
+): void {
+  runLoop(parent, null, each, keyFn, renderRow, 0, createRowsClient)
 }
 
 function longestIncreasingSubsequence(arr: Int32Array): number[] {

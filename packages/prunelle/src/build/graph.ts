@@ -1,13 +1,16 @@
 // The module graph of one build: every .ts/.tsx file reachable from the routes, analyzed once (and reused across `prunelle dev` rebuilds while mtime and size match).
 
+import type { Node } from 'oxc-parser'
 import type { LocalTypeDef, LocalTypeMap, ModuleAnalysis } from '../compiler/index'
 import type { Stats } from 'node:fs'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { parseTsx } from '../compiler/analyze'
 import { computeJsxNodes } from '../compiler/ast'
 import { analyzeModule, collectLocalTypes } from '../compiler/index'
+import { inferArrayLiteralElemKind, inferLiteralPrimKind, isSafeStringFunction } from '../compiler/expr-ssr-kinds'
+import { isSignalCallExpr } from '../compiler/expr-types'
 import { PrunelleMistake } from '../compiler/mistakes'
-import { formatCodeFrame, formatDiagnostic, formatLoc } from '../compiler/shared'
+import { formatCodeFrame, formatDiagnostic, formatLoc, unwrapTsExpr } from '../compiler/shared'
 import { isInNodeModules, isTsFile, relPosix } from './files'
 import { resolveExportTarget } from './island-promote'
 import { resolveImportPath } from './resolve'
@@ -144,6 +147,48 @@ function exportSpecifierName(node: { type: string, name?: string, value?: unknow
   return node.type === 'Identifier' ? node.name : typeof node.value === 'string' ? node.value : undefined
 }
 
+function inferConstValueType(
+  d: Extract<Node, { type: 'VariableDeclarator' }>,
+  types: LocalTypeMap,
+  out: ReadonlyMap<string, LocalTypeDef>,
+): LocalTypeDef | undefined {
+  const ann = d.id.type === 'Identifier' ? d.id.typeAnnotation?.typeAnnotation : undefined
+  const init = d.init != null ? unwrapTsExpr(d.init) : null
+  if (ann != null) {
+    if (init != null && (init.type === 'ArrowFunctionExpression' || init.type === 'FunctionExpression') && !init.async && isSafeStringFunction(init, types))
+      return { type: 'ExternalFnReturn', returnType: init.returnType?.typeAnnotation, safeString: true }
+    return { type: 'ExternalVarType', typeAnnotation: ann }
+  }
+  if (init == null)
+    return undefined
+  if ((init.type === 'ArrowFunctionExpression' || init.type === 'FunctionExpression') && !init.async) {
+    const safe = isSafeStringFunction(init, types)
+    if (init.returnType != null || safe)
+      return { type: 'ExternalFnReturn', returnType: init.returnType?.typeAnnotation, safeString: safe || undefined }
+    return undefined
+  }
+  if (init.type !== 'CallExpression')
+    return undefined
+  const sig = isSignalCallExpr(init)
+  if (sig !== undefined) {
+    if (sig.call.typeArguments?.params.length === 1)
+      return { type: 'ExternalSignalKind', innerType: sig.call.typeArguments.params[0]! }
+    if (sig.kind === 'signal' && sig.call.arguments[0] != null && sig.call.arguments[0].type !== 'SpreadElement') {
+      const primKind = inferLiteralPrimKind(sig.call.arguments[0])
+      const arrayElemKind = primKind === undefined ? inferArrayLiteralElemKind(sig.call.arguments[0]) : undefined
+      if (primKind !== undefined || arrayElemKind !== undefined)
+        return { type: 'ExternalSignalKind', primKind, arrayElemKind }
+    }
+    return undefined
+  }
+  if (init.callee.type === 'Identifier') {
+    const calleeRet = out.get(init.callee.name)
+    if (calleeRet?.type === 'ExternalFnReturn' && calleeRet.returnType !== undefined)
+      return { type: 'ExternalVarType', typeAnnotation: calleeRet.returnType }
+  }
+  return undefined
+}
+
 export class ModuleGraph {
   readonly analyses = new Map<string, ModuleAnalysis>()
   private readonly sources = new Map<string, string>()
@@ -272,28 +317,22 @@ export class ModuleGraph {
     if (out !== undefined)
       return out
     const analysis = this.load(file)
+    const types = this.localTypes(file)
     out = new Map<string, LocalTypeDef>()
     for (const stmt of analysis.program.body) {
       const decl = stmt.type === 'ExportNamedDeclaration' ? stmt.declaration : stmt
-      if (decl?.type === 'FunctionDeclaration' && decl.id != null && !decl.async && decl.returnType != null) {
-        out.set(decl.id.name, { type: 'ExternalFnReturn', returnType: decl.returnType.typeAnnotation })
+      if (decl?.type === 'FunctionDeclaration' && decl.id != null && !decl.async) {
+        const safe = isSafeStringFunction(decl, types)
+        if (decl.returnType != null || safe)
+          out.set(decl.id.name, { type: 'ExternalFnReturn', returnType: decl.returnType?.typeAnnotation, safeString: safe || undefined })
       }
       else if (decl?.type === 'VariableDeclaration' && decl.kind === 'const') {
         for (const d of decl.declarations) {
           if (d.id.type !== 'Identifier')
             continue
-          const ann = d.id.typeAnnotation?.typeAnnotation
-          if (ann != null) {
-            out.set(d.id.name, { type: 'ExternalVarType', typeAnnotation: ann })
-          }
-          else if (d.init != null && (d.init.type === 'ArrowFunctionExpression' || d.init.type === 'FunctionExpression') && !d.init.async && d.init.returnType != null) {
-            out.set(d.id.name, { type: 'ExternalFnReturn', returnType: d.init.returnType.typeAnnotation })
-          }
-          else if (d.init != null && d.init.type === 'CallExpression' && d.init.callee.type === 'Identifier') {
-            const calleeRet = out.get(d.init.callee.name)
-            if (calleeRet?.type === 'ExternalFnReturn')
-              out.set(d.id.name, { type: 'ExternalVarType', typeAnnotation: calleeRet.returnType })
-          }
+          const inferred = inferConstValueType(d, types, out)
+          if (inferred !== undefined)
+            out.set(d.id.name, inferred)
         }
       }
     }
@@ -327,6 +366,29 @@ export class ModuleGraph {
             const found = this.resolveTypeExport(target, local!, seen)
             if (found !== undefined)
               return found
+          }
+        }
+      }
+      else if (stmt.type === 'ExportNamedDeclaration' && stmt.source == null) {
+        for (const spec of stmt.specifiers) {
+          if (exportSpecifierName(spec.exported) !== name)
+            continue
+          const local = exportSpecifierName(spec.local)
+          if (local === undefined)
+            continue
+          for (const imp of analysis.program.body) {
+            if (imp.type !== 'ImportDeclaration')
+              continue
+            const match = imp.specifiers.find(s => s.type === 'ImportSpecifier' && s.local.name === local)
+            if (match?.type !== 'ImportSpecifier')
+              continue
+            const imported = exportSpecifierName(match.imported)
+            const target = imported !== undefined ? this.resolve(file, imp.source.value) : undefined
+            if (target !== undefined && isTsFile(target) && !isInNodeModules(target)) {
+              const found = this.resolveTypeExport(target, imported!, seen)
+              if (found !== undefined)
+                return found
+            }
           }
         }
       }

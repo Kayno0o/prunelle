@@ -186,6 +186,7 @@ function buildClientSignature(
   standaloneCss: readonly string[],
   pluginClientEntries: readonly string[],
   hasRegions: boolean,
+  hasSpa: boolean,
   transformsKey: string,
   strategies: ReturnType<typeof hydrateStrategies>['strategies'],
   hasClientOnlyHydrate: boolean,
@@ -208,6 +209,7 @@ function buildClientSignature(
     runtimeFeatures,
     pluginClientEntries,
     hasRegions,
+    hasSpa,
     standaloneCss: [...standaloneCss].sort(),
     islands: [...env.islands.targets.entries()]
       .sort(([a], [b]) => a.localeCompare(b))
@@ -248,12 +250,13 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[]): Prom
   }
 
   const transforms = pluginTransforms(env.plugins)
+  const hasSpa = env.plugins.some(p => p.name === 'spa' || p.name === '@prunellejs/spa')
   const { strategies, hasClientOnlyHydrate } = hydrateStrategies(graph.analyses.values())
   const loaderFeatures = islandLoaderFeatures(env)
   const runtimeFeatures = clientRuntimeFeatures(env, pluginClientEntries, loaderFeatures.hasScriptProps)
 
   const envDefines = publicEnvDefines()
-  const clientSignature = buildClientSignature(env, standaloneCss, pluginClientEntries, hasRegions, transforms.key, strategies, hasClientOnlyHydrate, loaderFeatures, runtimeFeatures, envDefines)
+  const clientSignature = buildClientSignature(env, standaloneCss, pluginClientEntries, hasRegions, hasSpa, transforms.key, strategies, hasClientOnlyHydrate, loaderFeatures, runtimeFeatures, envDefines)
 
   const reused = reuseClientBuild(env, clientSignature)
   if (reused !== undefined)
@@ -296,6 +299,13 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[]): Prom
       PRUNELLE_CLIENT_ONLY: hasClientOnlyHydrate ? 'true' : 'false',
       PRUNELLE_SLOTS: String(loaderFeatures.hasSlots),
       PRUNELLE_SCRIPT_PROPS: String(loaderFeatures.hasScriptProps),
+      PRUNELLE_HAS_REVIVE: String(runtimeFeatures.hasReviveProps),
+      PRUNELLE_DYNAMIC_ISLANDS: String(env.isDev || hasRegions || hasSpa || runtimeFeatures.hasDynamicIslands),
+      PRUNELLE_SVG: String(runtimeFeatures.hasSvg),
+      PRUNELLE_USE_ID: String(runtimeFeatures.hasUseId),
+      PRUNELLE_USER_EFFECT: String(runtimeFeatures.hasUserEffect),
+      PRUNELLE_SIGNAL_EQUALS: String(runtimeFeatures.hasSignalEquals),
+      PRUNELLE_KEY_SHORTCUTS: String(runtimeFeatures.hasKeyShortcuts),
       PRUNELLE_COMPUTED: String(runtimeFeatures.hasComputed),
       PRUNELLE_CATCH: String(runtimeFeatures.hasCatch),
       PRUNELLE_RECORD_WRITES: String(runtimeFeatures.hasRecordWrites),

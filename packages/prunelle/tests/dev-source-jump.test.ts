@@ -72,23 +72,23 @@ describe('Dev source tagging in compileSsr & compileDom (#22)', () => {
     const ssr = compileSsr('/app/src/routes/index.tsx', sampleTsx, { devSourceRoot: '/app' }).code
     const dom = compileDom('/app/src/routes/index.tsx', sampleTsx, { devSourceRoot: '/app' }).code
 
-    for (const out of [ssr, dom]) {
+    for (const [out, q] of [[ssr, '"'], [dom, '\\"']] as const) {
       // Skipped document/head/raw-text tags never get data-pru-src
       expect(out).not.toMatch(/<(?:html|head|meta|title|link|base|style|script|noscript)\s+data-pru-src=/)
 
       // Exact 1-based line and col on intrinsic elements
-      expect(out).toContain('<body data-pru-src=\\"src/routes/index.tsx:14:7\\">')
-      expect(out).toContain('<main data-pru-src=\\"src/routes/index.tsx:15:9\\" class=\\"shell\\">')
-      expect(out).toContain('<h1 data-pru-src=\\"src/routes/index.tsx:16:11\\">')
-      expect(out).toContain('<button data-pru-src=\\"src/routes/index.tsx:17:11\\" type=\\"button\\">')
-      expect(out).toContain('<p data-pru-src=\\"src/routes/index.tsx:12:19\\">')
+      expect(out).toContain(`<body data-pru-src=${q}src/routes/index.tsx:14:7${q}>`)
+      expect(out).toContain(`<main data-pru-src=${q}src/routes/index.tsx:15:9${q} class=${q}shell${q}>`)
+      expect(out).toContain(`<h1 data-pru-src=${q}src/routes/index.tsx:16:11${q}>`)
+      expect(out).toContain(`<button data-pru-src=${q}src/routes/index.tsx:17:11${q} type=${q}button${q}>`)
+      expect(out).toContain(`<p data-pru-src=${q}src/routes/index.tsx:12:19${q}>`)
 
       // Explicit data-pru-src is respected without duplication
-      expect(out).toContain('data-pru-src=\\"custom:1:1\\"')
+      expect(out).toContain(`data-pru-src=${q}custom:1:1${q}`)
       expect(out).not.toContain('src/routes/index.tsx:18:')
 
       // Spread elements keep data-pru-src cleanly
-      expect(out).toContain('<div data-pru-src=\\"src/routes/index.tsx:19:11\\"')
+      expect(out).toContain(`<div data-pru-src=${q}src/routes/index.tsx:19:11${q}`)
     }
   })
 
@@ -116,7 +116,7 @@ describe('Dev source tagging in compileSsr & compileDom (#22)', () => {
     const ssr = compileSsr('/app/src/routes/index.tsx', sameFile, { devSourceRoot: '/app' }).code
     const dom = compileDom('/app/src/routes/index.tsx', pruned, { devSourceRoot: '/app' }).code
 
-    expect(ssr).toContain('data-pru-src=\\"src/routes/index.tsx:11:10\\"')
+    expect(ssr).toContain('data-pru-src="src/routes/index.tsx:11:10"')
     expect(dom).toContain('data-pru-src=\\"src/routes/index.tsx:11:10\\"')
   })
 })

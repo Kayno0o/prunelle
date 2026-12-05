@@ -10,17 +10,21 @@ export interface AnimateOptions {
   easing?: string
 }
 
-const PRESETS: Record<string, (el: Element) => Keyframe[]> = {
-  fade: () => [{ opacity: 0 }, { opacity: 1 }],
-  slide: () => [{ opacity: 0, transform: 'translateY(0.5rem)' }, { opacity: 1, transform: 'none' }],
-  scale: () => [{ opacity: 0, transform: 'scale(0.95)' }, { opacity: 1, transform: 'none' }],
+type Frames = Keyframe[] | ((el: Element) => Keyframe[])
+
+const PRESETS: Record<string, Frames> = {
+  fade: [{ opacity: 0 }, { opacity: 1 }],
+  slide: [{ opacity: 0, transform: 'translateY(0.5rem)' }, { opacity: 1, transform: 'none' }],
+  scale: [{ opacity: 0, transform: 'scale(0.95)' }, { opacity: 1, transform: 'none' }],
   collapse: el => [
     { opacity: 0, height: '0px', marginBlock: '0px', paddingBlock: '0px', overflow: 'hidden' },
     { opacity: 1, height: `${(el as HTMLElement).offsetHeight}px`, overflow: 'hidden' },
   ],
 }
 
-interface Config { frames: (el: Element) => Keyframe[], timing: { duration: number, easing: string } }
+interface Config { frames: Frames, timing: { duration: number, easing: string } }
+
+const resolveFrames = (frames: Frames, el: Element): Keyframe[] => (typeof frames === 'function' ? frames(el) : frames)
 
 const configs = new WeakMap<Node, Config>()
 // The elements held by a leave animation, each with the call that lets it go now.
@@ -49,12 +53,11 @@ function leave(parent: Node, child: Node, drop: (child: Node) => void): boolean 
       el.removeAttribute('inert')
     run.cancel()
   }
-  const run = el.animate(config.frames(el), { ...config.timing, direction: 'reverse', fill: 'forwards' })
+  const run = el.animate(resolveFrames(config.frames, el), { ...config.timing, direction: 'reverse', fill: 'forwards' })
   // Throttled timers still fire when the animation clock does not.
   const timer = setTimeout(done, config.timing.duration + 100)
   leaving.set(child, done)
-  run.onfinish = done
-  run.oncancel = done
+  run.onfinish = run.oncancel = done
   return true
 }
 
@@ -105,9 +108,12 @@ function patch(): void {
  * A ref callback: `<li key={t.id} ref={animate('slide')}>`. The element animates in when an island adds it after hydration and out when a conditional or a list row removes it; with `prefers-reduced-motion: reduce` it appears and goes at once. `effect` is a preset, the keyframes of the enter (the leave plays them backwards), or a function of the element returning them.
  */
 export function animate(effect: AnimateEffect = 'fade', options: AnimateOptions = {}): (el: Element) => void {
-  const frames = typeof effect === 'string' ? PRESETS[effect] : typeof effect === 'function' ? effect : () => effect
-  if (frames === undefined)
-    throw new TypeError(`prunelle: animate() got the unknown effect ${JSON.stringify(effect)}: use 'fade', 'slide', 'scale', 'collapse', keyframes or a function returning them.`)
+  const frames = typeof effect === 'string' ? PRESETS[effect] : effect
+  if (frames === undefined) {
+    throw new TypeError(process.env.NODE_ENV !== 'production'
+      ? `prunelle: animate() got the unknown effect ${JSON.stringify(effect)}: use 'fade', 'slide', 'scale', 'collapse', keyframes or a function returning them.`
+      : `prunelle: unknown animate ${String(effect)}`)
+  }
   const timing = { duration: options.duration ?? 200, easing: options.easing ?? 'ease' }
   return (el) => {
     patch()
@@ -121,7 +127,7 @@ export function animate(effect: AnimateEffect = 'fade', options: AnimateOptions 
         return
       dismissLeaving(el)
       if (!reduced())
-        el.animate(frames(el), timing)
+        el.animate(resolveFrames(frames, el), timing)
     })
   }
 }

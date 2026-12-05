@@ -3,7 +3,7 @@
 
 import type { TableLabels } from './labels/table'
 import type { DataTableState } from './table-state'
-import { effect, signal } from 'prunelle'
+import { signal } from 'prunelle'
 import { tableLabels } from './labels/table'
 import { createDataTable } from './table-state'
 
@@ -48,14 +48,15 @@ type Row = Record<string, string | number>
 // Rows without a key, or sharing one, would select together: refuse them with the fix.
 function checkedRows(rows: Row[], rowKey: string): Row[] {
   const seen = new Map<string, number>()
-  for (const [i, row] of rows.entries()) {
-    const key = row[rowKey]
+  for (let i = 0; i < rows.length; i++) {
+    const key = rows[i]![rowKey]
     if (key === undefined || key === null || key === '')
       throw new Error(`prunelle: DataTable row ${i} has no "${rowKey}" value: give every row a unique "${rowKey}", or pass rowKey="<column>" naming a column that is unique.`)
-    const first = seen.get(String(key))
+    const k = String(key)
+    const first = seen.get(k)
     if (first !== undefined)
-      throw new Error(`prunelle: DataTable rows ${first} and ${i} share the key "${String(key)}": pass rowKey="<column>" naming a column that is unique.`)
-    seen.set(String(key), i)
+      throw new Error(`prunelle: DataTable rows ${first} and ${i} share the key "${k}": pass rowKey="<column>" naming a column that is unique.`)
+    seen.set(k, i)
   }
   return rows
 }
@@ -166,7 +167,7 @@ export function DataTable(props: DataTableProps) {
                     aria-label={props.selectAllLabel ?? labels.selectAll}
                     disabled={table.filtered.value.length === 0}
                     checked={allShownSelected()}
-                    ref={(el: HTMLInputElement) => effect(() => { el.indeterminate = someShownSelected() && !allShownSelected() })}
+                    indeterminate={someShownSelected() && !allShownSelected()}
                     onChange={() => table.setSelected(shownKeys(), !allShownSelected())}
                   />
                 </th>

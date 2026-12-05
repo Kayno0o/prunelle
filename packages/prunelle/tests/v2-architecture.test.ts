@@ -288,11 +288,11 @@ describe('Prunelle architecture & regression suite', () => {
 
       const domBody = domCompiled.code.replace(/^import .*?;\n/gm, '').replace(/export function /, 'function ')
       const makeDom = new Function(
-        '__template', '__loop', '__insert', '__show', '__effect', '__setText', '__firstText', '__textAfter', '__skipText', '__skipRange', 'items', 'show', 'count',
+        '__template', '__loop', '__insert', '__insertStatic', '__show', '__effect', '__setText', '__firstText', '__textAfter', '__skipText', '__skipRange', 'items', 'show', 'count',
         `${domBody}\nreturn Panel({ items, show, count })`,
       )
       const dispose = domCore.hydrate(host, () => makeDom(
-        domCore.template, domLoop.loop, domExtras.insert, domExtras.show, domCore.effect, domCore.setText, domCore.firstText, domCore.textAfter, domCore.skipText, domCore.skipRange,
+        domCore.template, domLoop.loop, domExtras.insert, domExtras.insertStatic, domExtras.show, domCore.effect, domCore.setText, domCore.firstText, domCore.textAfter, domCore.skipText, domCore.skipRange,
         items, show, count,
       ))
 

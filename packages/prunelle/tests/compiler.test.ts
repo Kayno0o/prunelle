@@ -258,8 +258,8 @@ describe('TSX compiler', () => {
 
     const ssrOut = compileSsr('Explorer.tsx', src, { isIsland: true })
     expect(ssrOut.code).toContain('__esc(')
-    expect(ssrOut.code).toContain('<li class=\\"folder\\">')
-    expect(ssrOut.code).toContain('<li class=\\"link\\">')
+    expect(ssrOut.code).toContain('<li class="folder">')
+    expect(ssrOut.code).toContain('<li class="link">')
   })
 })
 

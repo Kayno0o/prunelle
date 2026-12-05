@@ -113,7 +113,6 @@ export interface RouteEntries {
   globalSourceFiles: string[]
 }
 
-const JSX_SPREAD_RE = /\{\s*\.\.\./
 const RAW_SPECIFIERS = new Set(['raw', '*'])
 const REQUEST_SCOPE_SPECIFIERS = new Set(['currentRequest', 'action', 'getActionError', 'getLocale', 'ConsentBanner', 'ConsentPreferences', 'CookieTable', '*'])
 
@@ -139,7 +138,7 @@ function createRouteFlagScanner(graph: ModuleGraph): (file: string) => { keepScr
       || code.includes('dangerouslySetInnerHTML')
       || code.includes('pru.html')
       || code.includes('require(')
-      || JSX_SPREAD_RE.test(code)
+      || analysis.hasJsxSpread
       || analysis.dynamicImports.length > 0
     let requestScope = code.includes('currentRequest')
       || code.includes('pru.request')

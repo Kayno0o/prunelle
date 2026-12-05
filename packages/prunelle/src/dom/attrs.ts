@@ -5,32 +5,34 @@ import { eachStyleProp } from '../style'
 import { assertRenderable } from '../unrenderable'
 import { isHydrating } from './index'
 
+declare const PRUNELLE_SVG: boolean | undefined
+
 export function setHtmlClass(el: HTMLElement, value: unknown): void {
   if (process.env.NODE_ENV !== 'production')
     assertRenderable(value, 'class')
   const str = value == null || typeof value === 'boolean' ? '' : String(value)
   if (el.className !== str) {
-    if (str === '')
-      el.removeAttribute('class')
-    else
-      el.className = str
+    if (!str) el.removeAttribute('class')
+    else el.className = str
   }
 }
 
 export function setClass(el: Element, value: unknown): void {
+  if (!(typeof PRUNELLE_SVG === 'undefined' || PRUNELLE_SVG)) {
+    setHtmlClass(el as HTMLElement, value)
+    return
+  }
   if (process.env.NODE_ENV !== 'production')
     assertRenderable(value, 'class')
   const str = value == null || typeof value === 'boolean' ? '' : String(value)
   const cur = el.className
   if (typeof cur === 'string') {
     if (cur !== str) {
-      if (str === '')
-        el.removeAttribute('class')
-      else
-        el.className = str
+      if (!str) el.removeAttribute('class')
+      else el.className = str
     }
   }
-  else if (str === '') {
+  else if (!str) {
     el.removeAttribute('class')
   }
   else {
@@ -73,27 +75,26 @@ export function setAttr(el: Element, name: string, value: unknown): void {
   const lower = name.toLowerCase()
   if (lower.startsWith('on') || lower === 'innerhtml' || lower === 'srcdoc')
     return
-  const isXlink = name === 'xlink:href'
   if (value != null && typeof value !== 'boolean' && URL_ATTRS.has(lower) && isUnsafeUrlAttr(lower, value, el.tagName)) {
     if (process.env.NODE_ENV !== 'production')
       console.warn(`prunelle: dropped unsafe URL on <${el.tagName.toLowerCase()} ${name}>.`)
     value = null
   }
-  if (!isXlink) {
-    setSafeAttr(el, name, value)
+  if ((typeof PRUNELLE_SVG === 'undefined' || PRUNELLE_SVG) && name === 'xlink:href') {
+    if (process.env.NODE_ENV !== 'production')
+      assertRenderable(value, name)
+    if (value == null || value === false) {
+      if (el.hasAttributeNS(XLINK_NS, 'href'))
+        el.removeAttributeNS(XLINK_NS, 'href')
+    }
+    else {
+      const next = value === true ? '' : String(value)
+      if (el.getAttributeNS(XLINK_NS, 'href') !== next)
+        el.setAttributeNS(XLINK_NS, name, next)
+    }
     return
   }
-  if (process.env.NODE_ENV !== 'production')
-    assertRenderable(value, name)
-  if (value == null || value === false) {
-    if (el.hasAttributeNS(XLINK_NS, 'href'))
-      el.removeAttributeNS(XLINK_NS, 'href')
-  }
-  else {
-    const next = value === true ? '' : String(value)
-    if (el.getAttributeNS(XLINK_NS, 'href') !== next)
-      el.setAttributeNS(XLINK_NS, name, next)
-  }
+  setSafeAttr(el, name, value)
 }
 
 export function setProp(el: Element, name: string, value: unknown): void {

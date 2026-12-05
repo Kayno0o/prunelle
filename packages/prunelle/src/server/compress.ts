@@ -309,6 +309,75 @@ function buildHtmlResponse(
   return opts?.skipMarkHandled === true ? res : markCompressionHandled(res)
 }
 
+export interface PrebuiltHtmlHeaders {
+  raw: Headers
+  gzip: Headers
+  zstd: Headers
+  rawInit: ResponseInit
+  gzipInit: ResponseInit
+  zstdInit: ResponseInit
+}
+
+/** Builds reusable scratch `Headers` and `ResponseInit` templates for `prebuiltHtmlResponse` (Bun clones `Headers` synchronously inside `new Response`). */
+export function createPrebuiltHtmlHeaders(baseVaryHeaders: Record<string, string>, status = 200): PrebuiltHtmlHeaders {
+  const raw = new Headers(baseVaryHeaders)
+  const gzip = new Headers({ ...baseVaryHeaders, 'content-encoding': 'gzip' })
+  const zstd = new Headers({ ...baseVaryHeaders, 'content-encoding': 'zstd' })
+  return {
+    raw,
+    gzip,
+    zstd,
+    rawInit: { status, headers: raw },
+    gzipInit: { status, headers: gzip },
+    zstdInit: { status, headers: zstd },
+  }
+}
+
+/** Zero-allocation positional fast path for static HTML routes with prebuilt `Headers` (with `Vary` pre-merged and no `no-transform`). */
+export function prebuiltHtmlResponse(
+  html: string,
+  prebuilt: PrebuiltHtmlHeaders,
+  request: Request,
+  cache: CompressionCache | undefined,
+  reuse: boolean,
+  requestId: string,
+  serverTiming?: string,
+): Response {
+  let body: BodyInit | null
+  let headers: Headers
+  let init: ResponseInit
+  if (cache !== undefined && request.method !== 'HEAD') {
+    const enc = pickEncoding(request.headers.get('accept-encoding'))
+    if (enc !== undefined && html.length >= MIN_COMPRESS_BYTES) {
+      const compressed = reuse ? cache.compressStaticHtml(html, enc) : cache.compress(html, enc)
+      if (compressed !== undefined) {
+        body = compressed
+        if (enc === 'zstd') {
+          headers = prebuilt.zstd
+          init = prebuilt.zstdInit
+        }
+        else {
+          headers = prebuilt.gzip
+          init = prebuilt.gzipInit
+        }
+        headers.set('x-request-id', requestId)
+        const res = new Response(body, init)
+        if (serverTiming)
+          res.headers.set('server-timing', serverTiming)
+        return res
+      }
+    }
+  }
+  body = request.method === 'HEAD' ? null : html
+  headers = prebuilt.raw
+  init = prebuilt.rawInit
+  headers.set('x-request-id', requestId)
+  const res = new Response(body, init)
+  if (serverTiming)
+    res.headers.set('server-timing', serverTiming)
+  return res
+}
+
 /** `reuse` keeps the compressed page by content hash, for routes whose HTML holds nothing per visitor. */
 export function compressedHtmlResponse(
   html: string,

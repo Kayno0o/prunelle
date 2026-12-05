@@ -11,7 +11,7 @@ import type {
   Node,
 } from 'oxc-parser'
 import type { ModuleAnalysis } from './analyze'
-import type { WalkItem } from './emit'
+import type { LoopHoistContext, WalkItem } from './emit'
 import type { LocalTypeMap } from './expr-context'
 import type { ExprContext, HydrationMarker, MapCallMatch } from './shared'
 
@@ -19,7 +19,7 @@ import { analyzeModule, getExprContext, loadDeclarations, parseTsx } from './ana
 import { walk } from './ast'
 import { createDevSourceAttr } from './dev-source'
 import { coalesceLeafEffects, collectStaticStyleNames, compileElementAttributes, compileRawTextChildren, formatSetTextOp, pushTextSlotOp, resolveComponentCallee } from './dom-attrs'
-import { asGetter, asThunk, emitWalkStatements, moduleHeader, runtimeAlias, SVG_CHILD_TAGS, unwrapStaticKeyOps } from './emit'
+import { addSlot, asGetter, asThunk, emitWalkStatements, moduleHeader, resolveElementAliases, runtimeAlias, SVG_CHILD_TAGS, unwrapStaticKeyOps } from './emit'
 import { SourceEditor } from './patch'
 import { compileParamList, createPropCompiler, isStaticPropExpr, withoutBindings } from './props'
 import { extractBlockKeyExpr, extractKeyExpr, literalArrayConsts, rewriteFreeIdentifiers } from './scope'
@@ -36,6 +36,7 @@ import {
   planChildSlots,
   RAW_TEXT_ELEMENTS,
   resolvePrunelleTag,
+  unwrapTsExpr,
   VOID_ELEMENTS,
 } from './shared'
 
@@ -52,8 +53,6 @@ export interface CompileDomResult {
   analysis: ModuleAnalysis
 }
 
-const SUB_VAR_RE = /__SUB_\d+/g
-
 interface DomCompilerCtx {
   code: string
   analysis: ModuleAnalysis
@@ -62,9 +61,11 @@ interface DomCompilerCtx {
   staticArrays: ReadonlySet<string>
   staticStyleNames: ReadonlySet<string>
   devSrc: (el: JSXElement, tag: string) => string
-  templates: { name: string, html: string, isSvg?: boolean }[]
+  templates: { name: string, html: string, isSvg?: boolean, tag?: string | undefined }[]
   delegatedEvents: Set<string>
   svgDepth: number
+  mathDepth: number
+  loopHoist: LoopHoistContext | undefined
   alias: (name: string) => string
   use: (name: string) => string
   freshVar: (prefix?: string) => string
@@ -82,50 +83,6 @@ interface ElementTreeState {
   textSlotsByParent: Map<string, Set<number>>
   rangeSlotsByParent: Map<string, Set<number>>
   varAliases: Map<string, string>
-}
-
-function addSlot(map: Map<string, Set<number>>, parentVar: string, idx: number): void {
-  let s = map.get(parentVar)
-  if (s === undefined) {
-    s = new Set()
-    map.set(parentVar, s)
-  }
-  s.add(idx)
-}
-
-function remapSlotMap(map: Map<string, Set<number>>, aliases: ReadonlyMap<string, string>): void {
-  if (map.size === 0)
-    return
-  const moved: [string, string, Set<number>][] = []
-  for (const [k, v] of map) {
-    const target = aliases.get(k)
-    if (target !== undefined)
-      moved.push([k, target, v])
-  }
-  for (const [from, to, v] of moved) {
-    map.delete(from)
-    map.set(to, v)
-  }
-}
-
-function resolveElementAliases(tree: ElementTreeState): void {
-  const { varAliases, walkPlan, ops, textSlotsByParent, rangeSlotsByParent } = tree
-  if (varAliases.size === 0)
-    return
-  for (let i = 0; i < walkPlan.length; i++) {
-    const item = walkPlan[i]!
-    const mapped = varAliases.get(item.parentVar)
-    if (mapped !== undefined)
-      item.parentVar = mapped
-  }
-  remapSlotMap(textSlotsByParent, varAliases)
-  remapSlotMap(rangeSlotsByParent, varAliases)
-  const replaceFn = (match: string): string => varAliases.get(match) ?? match
-  for (let i = 0; i < ops.length; i++) {
-    const op = ops[i]!
-    if (op.includes('__SUB_'))
-      ops[i] = op.replace(SUB_VAR_RE, replaceFn)
-  }
 }
 
 function requestTreeChild(ctx: DomCompilerCtx, tree: ElementTreeState, parentVar: string, index: number): string {
@@ -212,7 +169,7 @@ function compileLoopCall(
   match: MapCallMatch,
   scopeRewrites: ReadonlyMap<string, string>,
   skipArg = '',
-): { isStatic: boolean, call: (p: string, a: string) => string } {
+): { isStatic: boolean, hoisted: string[], call: (p: string, a: string) => string } {
   const eachCode = ctx.compileExpression(match.target, scopeRewrites)
   const params = match.params
   const firstParam = params[0]
@@ -231,6 +188,7 @@ function compileLoopCall(
     const rowBody = match.isJsxBody ? compileRootJsx(ctx, match.body as JSXElement | JSXFragment, shadowed) : ctx.compileExpression(match.body, shadowed)
     return {
       isStatic: true,
+      hoisted: [],
       call: (p, a) => `${ctx.use('eachStatic')}(${p}, ${a}, ${eachCode}, (${rawParams}) => ${rowBody}${skipArg})`,
     }
   }
@@ -239,16 +197,29 @@ function compileLoopCall(
   const rowSig = ctx.freshVar('_r')
   const idxSig = idxParam !== undefined ? ctx.freshVar('_i') : undefined
   const keyRewrites = withoutBindings(scopeRewrites, params)
-  const { keyFn, rowRewrites, prelude } = ctx.compileLoopRow({ firstParam, idxParam, keyAst, rowSig, scopeRewrites, keyRewrites })
+  const { keyFn, rowRewrites, prelude, invariantKey } = ctx.compileLoopRow({ firstParam, idxParam, keyAst, rowSig, idxSig, body: match.body, scopeRewrites, keyRewrites })
   if (idxParam !== undefined && idxSig !== undefined)
     rowRewrites.set(idxParam, `${idxSig}.value`)
 
-  const rawRowBody = match.isJsxBody ? compileRootJsx(ctx, match.body as JSXElement | JSXFragment, rowRewrites) : ctx.compileExpression(match.body, rowRewrites)
+  const prevHoist = ctx.loopHoist
+  ctx.loopHoist = invariantKey
+  let rawRowBody: string
+  try {
+    rawRowBody = match.isJsxBody ? compileRootJsx(ctx, match.body as JSXElement | JSXFragment, rowRewrites) : ctx.compileExpression(match.body, rowRewrites)
+  }
+  finally {
+    ctx.loopHoist = prevHoist
+  }
   const rowBody = unwrapStaticKeyOps(ctx.withPrelude(rawRowBody, match.body, prelude), ctx.alias, ctx.use)
   const rowParams = idxSig !== undefined ? `${rowSig}, ${idxSig}` : rowSig
+  const t = unwrapTsExpr(match.target)
+  const isEmptyInit = t.type === 'MemberExpression' && !t.computed && !t.optional && t.object.type === 'Identifier' && t.property.type === 'Identifier' && t.property.name === 'value' && !scopeRewrites.has(t.object.name) && ctx.exprContext.emptyInitSignals.has(t.object.name)
   return {
     isStatic: false,
-    call: (p, a) => `${ctx.use('loop')}(${p}, ${a}, () => ${eachCode}, ${keyFn}, (${rowParams}) => ${rowBody}${skipArg})`,
+    hoisted: invariantKey?.hoistedHandlers ?? [],
+    call: (p, a) => a === 'null' && skipArg === '' && isEmptyInit
+      ? `${ctx.use('loopClient')}(${p}, () => ${eachCode}, ${keyFn}, (${rowParams}) => ${rowBody})`
+      : `${ctx.use('loop')}(${p}, ${a}, () => ${eachCode}, ${keyFn}, (${rowParams}) => ${rowBody}${skipArg})`,
   }
 }
 
@@ -285,7 +256,7 @@ function emitTextSlotOp(
     }
     tree.ops.push(`const ${txtVar} = ${ctx.use('textAfter')}(${markerVar});`)
   }
-  pushTextSlotOp(tree.ops, tree.depKeys, txtVar, exprCode, expr, scopeRewrites, ctx.use)
+  pushTextSlotOp(tree.ops, tree.depKeys, txtVar, exprCode, expr, scopeRewrites, ctx.use, ctx.exprContext, ctx.loopHoist)
   return { html, nextIndex }
 }
 
@@ -300,7 +271,7 @@ function buildElementHtml(
   const rawTextTag = RAW_TEXT_ELEMENTS.has(tag) ? tag as 'style' | 'script' : undefined
   const postChildOps: string[] = []
   const attrHtml = compileElementAttributes({
-    el, tag, elVar, scopeRewrites, staticStyleNames: ctx.staticStyleNames, ops: tree.ops, depKeys: tree.depKeys,
+    el, tag, elVar, scopeRewrites, staticStyleNames: ctx.staticStyleNames, code: ctx.code, jsxNodes: ctx.jsxNodes, loopHoist: ctx.loopHoist, ops: tree.ops, depKeys: tree.depKeys,
     postChildOps, delegatedEvents: ctx.delegatedEvents, use: ctx.use, freshVar: ctx.freshVar, compileExpression: ctx.compileExpression,
   })
 
@@ -350,10 +321,19 @@ function buildElementHtml(
   }
 
   const prevSvgDepth = ctx.svgDepth
-  if (tag === 'svg')
+  const prevMathDepth = ctx.mathDepth
+  if (tag === 'svg') {
     ctx.svgDepth = 1
-  else if (tag === 'foreignObject' || tag === 'math')
+    ctx.mathDepth = 0
+  }
+  else if (tag === 'math') {
     ctx.svgDepth = 0
+    ctx.mathDepth = 1
+  }
+  else if (tag === 'foreignObject') {
+    ctx.svgDepth = 0
+    ctx.mathDepth = 0
+  }
 
   try {
     for (const { slot, marker, open, close, nodeCapable } of planned) {
@@ -392,6 +372,8 @@ function buildElementHtml(
         const anchorVar = claimRangeAnchor(marker, open, close)
         const skipArg = marker === 'none' && domIndex > 0 ? `, ${domIndex}` : ''
         const compiled = compileLoopCall(ctx, slot.match, scopeRewrites, skipArg)
+        for (const h of compiled.hoisted)
+          tree.ops.push(h)
         tree.ops.push(`${compiled.call(elVar, anchorVar)};`)
         continue
       }
@@ -426,6 +408,7 @@ function buildElementHtml(
   }
   finally {
     ctx.svgDepth = prevSvgDepth
+    ctx.mathDepth = prevMathDepth
   }
 
   for (const op of postChildOps)
@@ -515,7 +498,7 @@ function compileFragmentChildren(ctx: DomCompilerCtx, children: readonly JSXChil
         items.push(`(() => { const ${sVar} = ${ctx.use('claimRange')}(); if (${sVar} !== null) { ${compiled.call(`${sVar}.parentNode`, sVar)}; return null; } const ${fVar} = document.createDocumentFragment(); ${compiled.call(fVar, 'null')}; return ${fVar}; })()`)
       }
       else {
-        items.push(emitFragRangeOp((p, m) => compiled.call(p, m), true))
+        items.push(emitFragRangeOp((p, m) => compiled.hoisted.length > 0 ? `{ ${compiled.hoisted.join(' ')} ${compiled.call(p, m)}; }` : compiled.call(p, m), true))
       }
     }
     else if (slot.kind === 'and-show') {
@@ -536,7 +519,7 @@ function compileFragmentChildren(ctx: DomCompilerCtx, children: readonly JSXChil
       }
       else {
         const tVar = ctx.freshVar('_t')
-        items.push(`(() => { const ${tVar} = ${ctx.use('fragText')}("", true); ${formatSetTextOp(tVar, `(${exprCode})`, slot.expr, scopeRewrites, ctx.use)} return ${tVar}; })()`)
+        items.push(`(() => { const ${tVar} = ${ctx.use('fragText')}("", true); ${formatSetTextOp(tVar, `(${exprCode})`, slot.expr, scopeRewrites, ctx.use, ctx.exprContext, ctx.loopHoist)} return ${tVar}; })()`)
       }
     }
   }
@@ -569,7 +552,7 @@ export function compileDom(filename: string, code: string, options: CompileDomOp
 
   const editor = new SourceEditor(code)
   const used = new Set<string>()
-  const templates: { name: string, html: string, isSvg?: boolean }[] = []
+  const templates: { name: string, html: string, isSvg?: boolean, tag?: string | undefined }[] = []
   const delegatedEvents = new Set<string>()
   const taken = new Set(code.match(/\b_[\w$]*/g))
   const counters = new Map<string, number>()
@@ -613,7 +596,14 @@ export function compileDom(filename: string, code: string, options: CompileDomOp
       return undefined
     if (extractDestructuredParam(fn.params[0]) === undefined)
       return undefined
-    return buildCompiledFunction(fn, outerRewrites)
+    const prevHoist = ctx.loopHoist
+    ctx.loopHoist = undefined
+    try {
+      return buildCompiledFunction(fn, outerRewrites)
+    }
+    finally {
+      ctx.loopHoist = prevHoist
+    }
   }
 
   function compileExpression(node: Node, scopeRewrites: ReadonlyMap<string, string>): string {
@@ -622,7 +612,7 @@ export function compileDom(filename: string, code: string, options: CompileDomOp
 
   const ctx: DomCompilerCtx = {
     code, analysis, jsxNodes, exprContext, staticArrays, staticStyleNames, devSrc, templates, delegatedEvents,
-    svgDepth: 0, alias, use, freshVar, nextVarId: () => varCounter++, compileExpression, compileLoopRow, withPrelude,
+    svgDepth: 0, mathDepth: 0, loopHoist: undefined, alias, use, freshVar, nextVarId: () => varCounter++, compileExpression, compileLoopRow, withPrelude,
   }
 
   walk(program, (node) => {

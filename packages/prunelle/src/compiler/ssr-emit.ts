@@ -231,6 +231,7 @@ function isSingleLoopChild(meaningful: readonly JSXChild[], jsxNodes: WeakSet<No
 
 function compileSsrExprAsString(
   expr: Node,
+  exprContext: ExprContext,
   use: (name: string) => string,
   compileSubExpression: (node: Node) => string,
   compileJsxToStringExpr: (node: JSXElement | JSXFragment) => string,
@@ -246,9 +247,15 @@ function compileSsrExprAsString(
     const consNode = unwrapParens(expr.consequent)
     const altNode = unwrapParens(expr.alternate)
     if (isJsxNode(consNode) || isJsxNode(altNode))
-      return `((${compileSubExpression(expr.test)}) ? (${compileSsrExprAsString(consNode, use, compileSubExpression, compileJsxToStringExpr)}) : (${compileSsrExprAsString(altNode, use, compileSubExpression, compileJsxToStringExpr)}))`
+      return `((${compileSubExpression(expr.test)}) ? (${compileSsrExprAsString(consNode, exprContext, use, compileSubExpression, compileJsxToStringExpr)}) : (${compileSsrExprAsString(altNode, exprContext, use, compileSubExpression, compileJsxToStringExpr)}))`
   }
-  return `${use('esc')}(${compileSubExpression(expr)})`
+  const code = compileSubExpression(expr)
+  const kind = exprSsrKind(expr, exprContext)
+  if (kind === 'number' || kind === 'safe-string')
+    return `"" + (${code})`
+  if (kind === 'string')
+    return `${use('escText')}(${code})`
+  return `${use('esc')}(${code})`
 }
 
 function pushLeadNlStatic(parts: StringParts, text: string): void {
@@ -302,7 +309,7 @@ export function compileRootJsx(env: SsrEnv, node: JSXElement | JSXFragment): str
 }
 
 function compileExpressionAsString(env: SsrEnv, expr: Node): string {
-  return compileSsrExprAsString(expr, env.use, env.compileSubExpression, n => compileJsxToStringExpr(env, n))
+  return compileSsrExprAsString(expr, env.exprContext, env.use, env.compileSubExpression, n => compileJsxToStringExpr(env, n))
 }
 
 function compileComponentRaw(env: SsrEnv, node: JSXElement, tag: string): string {
@@ -361,7 +368,7 @@ export function emitIntoBuffer(env: SsrEnv, node: JSXElement | JSXFragment, bufV
 
   parts.pushStatic(`<${tag}${env.devSrc(node, tag)}`)
   const compileAttrExpr = actionOverride !== undefined ? (n: Node) => (n === actionOverride.node ? actionOverride.ident : compileSubExpression(n)) : compileSubExpression
-  const attrs = emitSsrElementAttrs({ node, tag, parts, activeSelectValue: env.activeSelectValue, flushParts, pushStmt, nextId, use, compileSubExpression: compileAttrExpr })
+  const attrs = emitSsrElementAttrs({ node, tag, parts, exprContext: env.exprContext, activeSelectValue: env.activeSelectValue, flushParts, pushStmt, nextId, use, compileSubExpression: compileAttrExpr })
   if (FORM_CONTROL_TAGS.has(tag))
     emitFormControlAttrs(node, tag as 'input' | 'select' | 'textarea', parts, use, compileSubExpression)
   parts.pushStatic('>')
@@ -496,10 +503,10 @@ function emitDynamicSlot(env: SsrEnv, slot: Exclude<ChildSlotKind, { kind: 'stat
   else {
     const code = compileSubExpression(slot.expr)
     const kind = exprSsrKind(slot.expr, env.exprContext)
-    if (kind === 'number')
+    if (kind === 'number' || kind === 'safe-string')
       parts.pushExpr(parts.isEmpty() ? `"" + (${code})` : `(${code})`)
     else if (kind === 'string')
-      parts.pushExpr(`${use('escStr')}(${code})`)
+      parts.pushExpr(`${use('escText')}(${code})`)
     else
       parts.pushExpr(`${use('esc')}(${code})`)
   }

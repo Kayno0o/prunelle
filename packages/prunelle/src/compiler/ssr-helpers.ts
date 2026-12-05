@@ -1,9 +1,11 @@
 // Helper utilities for the SSR compiler: string buffer builder, static attribute folding, component prop serialization, and `<select>`/`<option>` helpers.
 
 import type { JSXAttributeItem, JSXChild, JSXElement, Node, Program } from 'oxc-parser'
+import type { ExprContext } from './expr-context'
 import { visitorKeys } from 'oxc-parser'
 import { URL_ATTRS } from '../attrs'
 import { styleText } from '../style'
+import { exprSsrKind } from './expr-context'
 import {
   cleanJsxText,
   decodeHtmlEntities,
@@ -85,6 +87,24 @@ export function precomputeSsrSubtreeFlags(program: Program): SsrSubtreeFlags {
   return { directAwaitNodes, dynamicChildNodes }
 }
 
+const TEMPLATE_CHUNK_RE = /[`\\$\r\n\u2028\u2029]/g
+
+function escapeTemplateChunk(s: string): string {
+  return s.replace(TEMPLATE_CHUNK_RE, (ch, idx: number) => {
+    if (ch === '$')
+      return s[idx + 1] === '{' ? '\\$' : '$'
+    if (ch === '\n')
+      return '\\n'
+    if (ch === '\r')
+      return '\\r'
+    if (ch === '\u2028')
+      return '\\u2028'
+    if (ch === '\u2029')
+      return '\\u2029'
+    return `\\${ch}`
+  })
+}
+
 export class StringParts {
   #parts: { static: boolean, value: string }[] = []
 
@@ -111,13 +131,19 @@ export class StringParts {
   }
 
   toExpr(): string {
-    if (this.#parts.length === 0)
+    const len = this.#parts.length
+    if (len === 0)
       return '""'
-    return this.#code().join(' + ')
-  }
-
-  #code(): string[] {
-    return this.#parts.map(p => (p.static ? JSON.stringify(p.value) : `(${p.value})`))
+    if (len === 1) {
+      const only = this.#parts[0]!
+      return only.static ? JSON.stringify(only.value) : `(${only.value})`
+    }
+    let out = '`'
+    for (let i = 0; i < len; i++) {
+      const p = this.#parts[i]!
+      out += p.static ? escapeTemplateChunk(p.value) : `\${${p.value}}`
+    }
+    return `${out}\``
   }
 }
 
@@ -323,6 +349,7 @@ export interface SsrElementAttrsContext {
   node: JSXElement
   tag: string
   parts: StringParts
+  exprContext?: ExprContext | undefined
   activeSelectValue: SelectValueBinding | undefined
   flushParts: () => void
   pushStmt: (stmt: string) => void
@@ -391,14 +418,22 @@ function emitSsrExprAttr(
   if (URL_ATTRS.has(name.toLowerCase())) {
     parts.pushExpr(`${use('ssrAttr')}(${JSON.stringify(name)}, ${exprCode}, ${JSON.stringify(tag)})`)
   }
-  else if (name === 'class' || name === 'value') {
-    parts.pushExpr(`${use('ssrStrAttr')}(${JSON.stringify(name)}, ${exprCode})`)
-  }
   else if (name === 'checked' || name === 'selected' || name === 'muted' || name === 'indeterminate' || isStringBoolAttr(name)) {
     parts.pushExpr(`${use('ssrAttr')}(${JSON.stringify(name)}, ${exprCode})`)
   }
   else {
-    parts.pushExpr(`${use('ssrSafeAttr')}(${JSON.stringify(name)}, ${exprCode})`)
+    const kind = exprSsrKind(expr, ctx.exprContext)
+    if (kind === 'number' || kind === 'safe-string') {
+      parts.pushStatic(` ${name}="`)
+      parts.pushExpr(`(${exprCode})`)
+      parts.pushStatic('"')
+    }
+    else if (name === 'class' || name === 'value') {
+      parts.pushExpr(`${use('ssrStrAttr')}(${JSON.stringify(name)}, ${exprCode})`)
+    }
+    else {
+      parts.pushExpr(`${use('ssrSafeAttr')}(${JSON.stringify(name)}, ${exprCode})`)
+    }
   }
   return undefined
 }
