@@ -1,7 +1,6 @@
 import type { ServerAction } from '../src/server/index'
-import { afterAll, describe, expect, it } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, it } from 'bun:test'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createAuth, memoryAuthStore } from '../../plugin-auth/src/index'
 import { createMailer } from '../../plugin-mail/src/index'
@@ -9,28 +8,9 @@ import { build } from '../src/build/index'
 import { devServer } from '../src/dev/index'
 import { createServer } from '../src/server/index'
 import { testApp } from '../src/test/index'
+import { linkWorkspacePackages, useTempFixtures } from './helpers/fixtures'
 
-const tempDirs: string[] = []
-function makeTemp(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
-}
-
-const repoRoot = join(import.meta.dir, '../../..')
-function linkWorkspace(dir: string): void {
-  mkdirSync(join(dir, 'node_modules/@prunellejs'), { recursive: true })
-  symlinkSync(join(repoRoot, 'packages/prunelle'), join(dir, 'node_modules/prunelle'))
-  symlinkSync(join(repoRoot, 'packages/plugin-auth'), join(dir, 'node_modules/@prunellejs/auth'))
-  symlinkSync(join(repoRoot, 'packages/plugin-live'), join(dir, 'node_modules/@prunellejs/live'))
-  symlinkSync(join(repoRoot, 'packages/plugin-mail'), join(dir, 'node_modules/@prunellejs/mail'))
-  symlinkSync(join(repoRoot, 'packages/plugin-mcp'), join(dir, 'node_modules/@prunellejs/mcp'))
-}
-
-afterAll(() => {
-  for (const d of tempDirs)
-    rmSync(d, { recursive: true, force: true })
-})
+const { makeApp, makeTemp } = useTempFixtures()
 
 describe('Shared server module instances & createAuth({ mailer }) (#3552)', () => {
   it('createAuth({ mailer }) delivers magic-link and verification emails without sendMail glue', async () => {
@@ -63,7 +43,7 @@ describe('Shared server module instances & createAuth({ mailer }) (#3552)', () =
 
   it('shares a single module instance between prunelle.config.ts and routes without manual ids (build + start and dev)', async () => {
     const dir = makeTemp('prunelle-single-instance-')
-    linkWorkspace(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
 
     writeFileSync(join(dir, 'src/services.ts'), `
@@ -161,17 +141,12 @@ describe('Shared server module instances & createAuth({ mailer }) (#3552)', () =
 })
 
 describe('one bundled entry assembles the app (#3577)', () => {
-  function writeApp(dir: string, files: Record<string, string>): void {
-    linkWorkspace(dir)
-    for (const [rel, src] of Object.entries(files)) {
-      mkdirSync(join(dir, rel, '..'), { recursive: true })
-      writeFileSync(join(dir, rel), src)
-    }
+  function writeApp(prefix: string, files: Record<string, string>): string {
+    return makeApp(files, { prefix, linkWorkspace: true })
   }
 
   it('runs prunelle.config.ts on the same module instances as the routes when a test passes plugins', async () => {
-    const dir = makeTemp('prunelle-entry-plugins-')
-    writeApp(dir, {
+    const dir = writeApp('prunelle-entry-plugins-', {
       'src/errors.ts': 'export const errors = { count: 0 }\n',
       'prunelle.config.ts': `
         import { defineConfig } from 'prunelle/config'
@@ -197,8 +172,7 @@ describe('one bundled entry assembles the app (#3577)', () => {
   })
 
   it('gives an action imported only by prunelle.config.ts its url', async () => {
-    const dir = makeTemp('prunelle-entry-config-action-')
-    writeApp(dir, {
+    const dir = writeApp('prunelle-entry-config-action-', {
       'src/ping.ts': `
         import { action } from 'prunelle/server'
         export const ping = action(async () => 'pong')
@@ -223,8 +197,7 @@ describe('one bundled entry assembles the app (#3577)', () => {
   })
 
   it('runs the _middleware.ts of an action folder when an MCP tool calls it', async () => {
-    const dir = makeTemp('prunelle-entry-mcp-middleware-')
-    writeApp(dir, {
+    const dir = writeApp('prunelle-entry-mcp-middleware-', {
       'src/routes/admin/_middleware.ts': `
         import type { Middleware } from 'prunelle/server'
         const adminsOnly: Middleware = ctx => ctx.deny(403, 'Admins only')
@@ -262,8 +235,7 @@ describe('one bundled entry assembles the app (#3577)', () => {
   })
 
   it('lets a test import a bundled module and submit its action', async () => {
-    const dir = makeTemp('prunelle-entry-import-')
-    writeApp(dir, {
+    const dir = writeApp('prunelle-entry-import-', {
       'src/actions/preferences.ts': `
         import { action } from 'prunelle/server'
         const preferences = { '~standard': { version: 1 as const, vendor: 'test', validate: (value: unknown) => ({ value: value as { theme: string } }) } }

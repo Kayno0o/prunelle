@@ -1,7 +1,6 @@
 import type { AuthStore } from '../../plugin-auth/src/store'
-import { afterAll, describe, expect, setSystemTime, test } from 'bun:test'
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, setSystemTime, test } from 'bun:test'
+import { existsSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { Database } from 'bun:sqlite'
 import { Window } from 'happy-dom'
@@ -12,19 +11,9 @@ import { isKeptInMemory } from '../../plugin-auth/src/store'
 import { scaffoldProject } from '../src/cli/new'
 import { createRateLimitStore } from '../src/server/rate-limit'
 import { testApp } from '../src/test/index'
+import { useTempFixtures } from './helpers/fixtures'
 
-const TMP = join(tmpdir(), `prunelle-audit-auth-${Date.now()}`)
-
-afterAll(() => {
-  rmSync(TMP, { recursive: true, force: true })
-})
-
-function makeMinimalApp(name: string): string {
-  const dir = join(TMP, name)
-  mkdirSync(join(dir, 'src', 'routes'), { recursive: true })
-  writeFileSync(join(dir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
-  return dir
-}
+const { makeTemp, makeApp, minimalApp } = useTempFixtures('prunelle-audit-auth-')
 
 interface ConfirmForm { method: string | null, action: string | null, fields: Record<string, string>, buttons: number, scripts: number, styles: number }
 
@@ -63,7 +52,7 @@ function submitConfirmForm(app: Awaited<ReturnType<typeof testApp>>, link: strin
 describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
   describe('Box 11: Sign-up does not open a session before email verification', () => {
     test('POST /auth/signup creates unverified user without session, rejects signin until verified, opens session on GET /auth/verify-email', async () => {
-      const appDir = makeMinimalApp('box11-get-verify')
+      const appDir = minimalApp()
       const mailed: Array<{ to: string, kind: string, url: string }> = []
       const auth = createAuth({
         secret: 'audit-box11-secret-32-bytes-minimum!!',
@@ -151,7 +140,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
     })
 
     test('POST /auth/verify-email verifies token and returns 200 JSON with session cookie', async () => {
-      const appDir = makeMinimalApp('box11-post-verify')
+      const appDir = minimalApp()
       let sentUrl = ''
       const auth = createAuth({
         secret: 'audit-box11-post-secret-32-bytes-min!',
@@ -178,7 +167,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
     })
 
     test('opening a magic link twice leaves it valid; its page posts once without JS, inline script or style (#3656)', async () => {
-      const appDir = makeMinimalApp('magic-confirm')
+      const appDir = minimalApp()
       const mailed: string[] = []
       const auth = createAuth({
         secret: 'audit-3656-magic-secret-32-bytes-min!',
@@ -225,7 +214,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
     })
 
     test('a mailed link page escapes the redirect it carries, and its POST refuses an open redirect (#3656)', async () => {
-      const appDir = makeMinimalApp('magic-confirm-escape')
+      const appDir = minimalApp()
       const mailed: string[] = []
       const auth = createAuth({
         secret: 'audit-3656-escape-secret-32-bytes-mn!',
@@ -252,7 +241,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
     })
 
     test('POST /auth/signup refuses to mail verification link on foreign Host when `site` is unset', async () => {
-      const appDir = makeMinimalApp('box11-foreign-host')
+      const appDir = minimalApp()
       const mailed: string[] = []
       const auth = createAuth({
         secret: 'audit-box11-host-secret-32-bytes-min!',
@@ -275,7 +264,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
     })
 
     test('requireEmailVerification: false explicitly opts in to immediate session on signup', async () => {
-      const appDir = makeMinimalApp('box11-opt-out')
+      const appDir = minimalApp()
       const auth = createAuth({
         secret: 'audit-box11-optout-secret-32-bytes!!',
         requireEmailVerification: false,
@@ -296,7 +285,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
     test('refuses an empty secret at once, and a missing or short one in production through requires and at first use (#140)', async () => {
       const prevEnv = process.env.NODE_ENV
       const prevSecret = process.env.AUTH_SECRET
-      const ctx = { root: TMP, site: undefined, consentCategories: [] }
+      const ctx = { root: makeTemp('box12-'), site: undefined, consentCategories: [] }
       const secretLines = async (auth: ReturnType<typeof createAuth>): Promise<string[]> => (await auth.requires!(ctx)).filter(line => line.includes('`secret`'))
       try {
         process.env.NODE_ENV = 'development'
@@ -347,7 +336,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
     })
 
     test('app scaffold drops fallback secret and :memory: store and includes .env.example', () => {
-      const dir = join(TMP, 'scaffold-app')
+      const dir = join(makeTemp('scaffold-'), 'scaffold-app')
       const result = scaffoldProject(dir, { template: 'app' })
       const authTs = readFileSync(join(dir, 'src', 'auth.ts'), 'utf8')
       expect(authTs).not.toContain('dev-secret-change-in-production')
@@ -362,7 +351,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
 
   describe('Box 13: Auth rate limit keys on real client IP + email, covers verify & OAuth, evicts expired keys', () => {
     test('ignores spoofed X-Forwarded-For by default and prefers ctx.ip when populated by server', async () => {
-      const appDir = makeMinimalApp('box13-ip-spoof')
+      const appDir = minimalApp()
       const auth = createAuth({
         secret: 'audit-box13-secret-32-bytes-minimum!!',
         rateLimit: { max: 2, windowMs: 60_000 },
@@ -421,7 +410,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
     })
 
     test('limits the mails sent to one normalized address across distinct client IPs (trustProxy: true)', async () => {
-      const appDir = makeMinimalApp('box13-email-bucket')
+      const appDir = minimalApp()
       const auth = createAuth({
         secret: 'audit-box13-email-secret-32-bytes-min!',
         trustProxy: true,
@@ -461,7 +450,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
     })
 
     test('sends at most 3 mails to one address by default, whatever max allows', async () => {
-      const appDir = makeMinimalApp('box13-mail-default')
+      const appDir = minimalApp()
       const auth = createAuth({ secret: 'audit-box13-mail-default-secret-32-b!', trustProxy: true, rateLimit: { max: 100 } })
       try {
         const app = await testApp({ root: appDir, trustProxy: true, plugins: [auth] })
@@ -479,7 +468,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
     })
 
     test('refuses an account past its wrong passwords across addresses, counting no right one', async () => {
-      const appDir = makeMinimalApp('box13-account-failures')
+      const appDir = minimalApp()
       const auth = createAuth({
         secret: 'audit-box13-failures-secret-32-bytes!',
         trustProxy: true,
@@ -511,7 +500,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
     })
 
     test('rate-limits /magic-link/verify, /verify-email, and OAuth start & callback endpoints', async () => {
-      const appDir = makeMinimalApp('box13-verify-oauth')
+      const appDir = minimalApp()
       const auth = createAuth({
         secret: 'audit-box13-verify-secret-32-bytes-min',
         rateLimit: { max: 2, windowMs: 60_000 },
@@ -690,7 +679,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
         secret: 'audit-box19-timer-secret-32-bytes-min!',
         pruneIntervalMs: 25,
       })
-      const appDir = makeMinimalApp('box19-timer')
+      const appDir = minimalApp()
       const first = await testApp({ root: appDir, plugins: [auth] })
       const second = await testApp({ root: appDir, prebuilt: true, plugins: [auth] })
       await first.app.dispose?.()
@@ -716,7 +705,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
     })
 
     test('storeIp defaults to truncate (RGPD Art. 25.2), supports true/false, storeUserAgent (false), and default minPasswordLength is 12 (CNIL)', async () => {
-      const appDir = makeMinimalApp('box19-pii')
+      const appDir = minimalApp()
       const authDefault = createAuth({
         secret: 'audit-box19-pii-secret-32-bytes-min!!',
         trustProxy: true,
@@ -791,9 +780,9 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
     const password = 'very-strong-password-123'
     const minutes = (n: number) => n * 60 * 1000
 
-    async function signedIn(name: string, options: Partial<Parameters<typeof createAuth>[0]> = {}, store: AuthStore = memoryAuthStore()) {
+    async function signedIn(options: Partial<Parameters<typeof createAuth>[0]> = {}, store: AuthStore = memoryAuthStore()) {
       const auth = createAuth({ store, secret: 'audit-account-routes-secret-32-bytes!', requireEmailVerification: false, pruneIntervalMs: false, ...options })
-      const app = await testApp({ root: makeMinimalApp(name), plugins: [auth] })
+      const app = await testApp({ root: minimalApp(), plugins: [auth] })
       const user = await auth.createUser({ email: 'ada@example.com', password, emailVerified: true })
       const signedInAt = Date.now()
       setSystemTime(new Date(signedInAt))
@@ -804,11 +793,11 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
     test.each([
       ['memoryAuthStore', () => memoryAuthStore()],
       ['sqliteAuthStore', () => sqliteAuthStore(':memory:')],
-    ] as const)('GET /auth/me/export downloads the account with its pending links and the app\'s data, only after a sign-in in the last 10 minutes (%s)', async (label, createStore) => {
-      const anonymous = await testApp({ root: makeMinimalApp(`account-export-anon-${label}`), plugins: [createAuth({ secret: 'audit-account-routes-secret-32-bytes!', pruneIntervalMs: false })] })
+    ] as const)('GET /auth/me/export downloads the account with its pending links and the app\'s data, only after a sign-in in the last 10 minutes (%s)', async (_label, createStore) => {
+      const anonymous = await testApp({ root: minimalApp(), plugins: [createAuth({ secret: 'audit-account-routes-secret-32-bytes!', pruneIntervalMs: false })] })
       expect((await anonymous.get('/auth/me/export')).status).toBe(401)
 
-      const { store, auth, app, signedInAt } = await signedIn(`account-export-${label}`, { onExportUser: user => ({ notes: [`kept for ${user.email}`] }) }, createStore())
+      const { store, auth, app, signedInAt } = await signedIn({ onExportUser: user => ({ notes: [`kept for ${user.email}`] }) }, createStore())
       try {
         await store.createToken({ tokenHash: 'pending-hash', email: 'ada@example.com', kind: 'magic-link', expiresAt: signedInAt + minutes(15) })
         await store.createToken({ tokenHash: 'expired-hash', email: 'ada@example.com', kind: 'verify-email', expiresAt: signedInAt - 1 })
@@ -839,7 +828,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
     test('POST /auth/me/delete erases the account after the app\'s own data and signs out; a failing hook or a stale sign-in keeps it', async () => {
       const erased: string[] = []
       let failHook = true
-      const { store, auth, app, user, signedInAt } = await signedIn('account-delete', {
+      const { store, auth, app, user, signedInAt } = await signedIn({
         onDeleteUser: (u) => {
           if (failHook)
             throw new Error('app data still referenced')
@@ -871,7 +860,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
     })
 
     test('a form refused for a last owner or a stale sign-in goes back to its page with a message auth.formMessage reads (#100)', async () => {
-      const { auth, app, user, signedInAt } = await signedIn('account-form-refusals')
+      const { auth, app, user, signedInAt } = await signedIn()
       const fromDashboard = { referer: 'http://localhost/dashboard?notice=signup.verification-sent' }
       const messageAt = (res: Response) => auth.formMessage(new URL(res.headers.get('location')!, 'http://localhost'))
       try {
@@ -900,7 +889,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
     })
 
     test('deleting the account takes the organizations it alone belongs to, and refuses while it is the last owner of one with other members', async () => {
-      const { store, auth, app, user } = await signedIn('account-delete-orgs')
+      const { store, auth, app, user } = await signedIn()
       try {
         const bob = await auth.createUser({ email: 'bob@example.com', password, emailVerified: true })
         const solo = await auth.createOrg(user.id, { name: 'Solo' })
@@ -930,10 +919,8 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
 
   describe('Issue #3634: async AuthStore locals, session/OAuth/signup hardening, SQLite lifecycle, and rate limiter', () => {
     test('1. async AuthStore populates ctx.locals.user and ctx.locals.session on pages and actions', async () => {
-      const appDir = join(TMP, 'issue3634-async-store')
-      const routesDir = join(appDir, 'src', 'routes')
-      mkdirSync(routesDir, { recursive: true })
-      writeFileSync(join(routesDir, 'index.tsx'), `
+      const appDir = makeApp({
+        'src/routes/index.tsx': `
         import type { PageProps } from 'prunelle'
         import { action } from 'prunelle/server'
 
@@ -945,7 +932,8 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
         export default function Page({ locals }: PageProps) {
           return <main>{locals.user?.email ?? 'anon'}|{locals.session?.id ? 'sess' : 'nosess'}</main>
         }
-      `)
+      `,
+      })
 
       const base = memoryAuthStore()
       let getSessionCalls = 0
@@ -1081,7 +1069,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
     })
 
     test('2. revokes previous session on sign-in and sets Cache-Control: no-store on all auth endpoints', async () => {
-      const appDir = makeMinimalApp('issue3634-session-nostore')
+      const appDir = minimalApp()
       const mailed: string[] = []
       const auth = createAuth({
         secret: 'issue3634-nostore-secret-32-bytes-ok!',
@@ -1205,7 +1193,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
       }
 
       // OAuth callback gracefully returns 502 on invalid JSON token response or fetchProfile failure
-      const appDir = makeMinimalApp('issue3634-oauth-hardening')
+      const appDir = minimalApp()
       let tokenMode: 'bad-json' | 'ok' = 'bad-json'
       const mockTokenServer = Bun.serve({
         port: 0,
@@ -1263,7 +1251,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
     })
 
     test('4. /signup rolls back after a mail delivery failure and avoids email enumeration when verification is required', async () => {
-      const appDir = makeMinimalApp('issue3634-signup-rollback')
+      const appDir = minimalApp()
       let failMail = true
       const mailed: Array<{ to: string, url: string }> = []
       const auth = createAuth({
@@ -1317,8 +1305,8 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
     })
 
     test('5. sqliteAuthStore sets busy_timeout = 5000 and closes owned DB handle on server shutdown', async () => {
-      const appDir = makeMinimalApp('issue3634-sqlite-lifecycle')
-      const dbPath = join(TMP, 'issue3634-lifecycle.sqlite')
+      const appDir = minimalApp()
+      const dbPath = join(makeTemp('sqlite-lifecycle-'), 'issue3634-lifecycle.sqlite')
       const store = sqliteAuthStore(dbPath)
       const firstDb = store.db
       const busy = firstDb.query<{ timeout: number }, []>('PRAGMA busy_timeout').get()
@@ -1370,7 +1358,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
       }
 
       // Prune timer runs sweepRenewedAt() alongside store.pruneExpired()
-      const appDir = makeMinimalApp('issue3634-renewed-sweep')
+      const appDir = minimalApp()
       const base = memoryAuthStore()
       let renewCalls = 0
       const store: AuthStore = {
@@ -1413,7 +1401,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
     const https = { 'x-forwarded-proto': 'https', 'x-forwarded-host': 'app.example', 'origin': 'https://app.example' }
 
     test('a session used often still ends at absoluteTtlSeconds, and absoluteTtlSeconds: false lets it go on', async () => {
-      const appDir = makeMinimalApp('issue267-absolute')
+      const appDir = minimalApp()
       const run = async (absoluteTtlSeconds: number | false): Promise<unknown> => {
         const auth = createAuth({ secret: 'issue267-absolute-secret-32-bytes-min!', requireEmailVerification: false, sessionTtlSeconds: 120, absoluteTtlSeconds, renewalIntervalSeconds: 0 })
         const app = await testApp({ root: appDir, plugins: [auth] })
@@ -1437,7 +1425,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
     })
 
     test('over https the session cookie is __Host- prefixed, over http it keeps its name', async () => {
-      const appDir = makeMinimalApp('issue267-host')
+      const appDir = minimalApp()
       const auth = createAuth({ secret: 'issue267-host-secret-32-bytes-minimum!', requireEmailVerification: false, trustProxy: true })
       try {
         const app = await testApp({ root: appDir, trustProxy: true, plugins: [auth] })
@@ -1457,7 +1445,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
     })
 
     test('a session under the old cookie name is ignored over https by default (#282)', async () => {
-      const appDir = makeMinimalApp('issue282-no-legacy-default')
+      const appDir = minimalApp()
       const auth = createAuth({ secret: 'issue282-legacy-secret-32-bytes-min!!', requireEmailVerification: false, trustProxy: true })
       try {
         const app = await testApp({ root: appDir, trustProxy: true, plugins: [auth] })
@@ -1473,7 +1461,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
     })
 
     test('a session under the old cookie name keeps working over https and moves to the new name when acceptLegacyCookie is enabled (#267, #282)', async () => {
-      const appDir = makeMinimalApp('issue267-legacy')
+      const appDir = minimalApp()
       const auth = createAuth({ secret: 'issue267-legacy-secret-32-bytes-min!!', requireEmailVerification: false, trustProxy: true, acceptLegacyCookie: true })
       try {
         const app = await testApp({ root: appDir, trustProxy: true, plugins: [auth] })
@@ -1492,7 +1480,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
 
     test('signing out with a custom __Host- or __Secure- cookieName emits Secure on the delete cookie (#282)', async () => {
       for (const cookieName of ['__Host-custom', '__Secure-custom']) {
-        const appDir = makeMinimalApp(`issue282-clear-${cookieName}`)
+        const appDir = minimalApp()
         const auth = createAuth({ secret: 'issue282-clear-secret-32-bytes-min!!!', requireEmailVerification: false, cookieName })
         try {
           const app = await testApp({ root: appDir, plugins: [auth] })
@@ -1517,7 +1505,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
   describe('personal data kept by the auth plugin (#270)', () => {
     for (const [storeOAuthProfile, expected] of [[undefined, undefined], [true, 'Pat Provider']] as const) {
       test(`an OAuth sign-up ${storeOAuthProfile === true ? 'keeps' : 'drops'} the provider's name and avatar with storeOAuthProfile: ${String(storeOAuthProfile)}`, async () => {
-        const appDir = makeMinimalApp(`issue270-oauth-${String(storeOAuthProfile)}`)
+        const appDir = minimalApp()
         const profile = { id: 'p-1', email: 'pat@example.com', emailVerified: true, name: 'Pat Provider', avatarUrl: 'https://cdn.example/pat.png' }
         const mockOAuth = Bun.serve({
           port: 0,
@@ -1555,7 +1543,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
     }
 
     test('sqliteAuthStore creates its file readable by its owner alone and overwrites what it deletes', async () => {
-      const dbPath = join(TMP, 'issue270', 'nested', 'auth.sqlite')
+      const dbPath = join(makeTemp('issue270-'), 'nested', 'auth.sqlite')
       const store = sqliteAuthStore(dbPath)
       try {
         expect(store.db.query<{ secure_delete: number }, []>('PRAGMA secure_delete').get()?.secure_delete).toBe(1)
@@ -1586,7 +1574,8 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
 
   describe('SQLite 0600 file creation (#283)', () => {
     test('creates new DB file with 0600 atomically without truncating an existing database', async () => {
-      const dbPath = join(TMP, 'issue283', 'auth.sqlite')
+      const dbDir = makeTemp('issue283-')
+      const dbPath = join(dbDir, 'auth.sqlite')
       const store1 = sqliteAuthStore(dbPath)
       const now = Date.now()
       try {
@@ -1614,7 +1603,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
       }
 
       // Concurrent opens on a fresh path must all see the DB intact with 0600 permissions
-      const racePath = join(TMP, 'issue283', 'race.sqlite')
+      const racePath = join(dbDir, 'race.sqlite')
       const stores = Array.from({ length: 4 }, () => sqliteAuthStore(racePath))
       try {
         await Promise.all(stores.map(async (s, i) => {
@@ -1640,7 +1629,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
 
   describe('background signup rollback hardening (#280)', () => {
     test('failing contesting background mail does not restore attacker password onto a verified account', async () => {
-      const appDir = makeMinimalApp('issue280-restore-guard')
+      const appDir = minimalApp()
       let failContestMail!: (err: Error) => void
       let mailCount = 0
       let magicUrl = ''
@@ -1698,7 +1687,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
     })
 
     test('failing initial signup background mail does not delete a verified account', async () => {
-      const appDir = makeMinimalApp('issue280-delete-guard')
+      const appDir = minimalApp()
       let failSignupMail!: (err: Error) => void
       let magicUrl = ''
       const auth = createAuth({
@@ -1742,7 +1731,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
     })
 
     test('server shutdown drains in-flight background mail sends before closing the store', async () => {
-      const appDir = makeMinimalApp('issue280-shutdown-drain')
+      const appDir = minimalApp()
       const base = memoryAuthStore()
       const events: string[] = []
       let closed = false
@@ -1783,7 +1772,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
 
   describe('Issue #220: lazy sqliteAuthStore Proxy and URI memory paths', () => {
     test('does not open the DB file on Promise.resolve or Symbol inspection before first use (#220)', async () => {
-      const dbPath = join(TMP, 'lazy-220-proxy.sqlite')
+      const dbPath = join(makeTemp('lazy-220-'), 'lazy-220-proxy.sqlite')
       const store = sqliteAuthStore(dbPath)
       try {
         expect(existsSync(dbPath)).toBe(false)
@@ -1800,13 +1789,14 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
     })
 
     test('marks empty path and file: memory URIs as in-memory so requires() refuses them (#220)', async () => {
+      const root = makeTemp('issue220-')
       const paths = ['', 'file::memory:', 'file::memory:?cache=shared', 'file:mem220?mode=memory&cache=shared']
       for (const path of paths) {
         const store = sqliteAuthStore(path)
         try {
           expect(isKeptInMemory(store), path).toBe(true)
           const auth = createAuth({ store, secret: 'issue220-secret-32-bytes-minimum!!!!' })
-          const reqs = await auth.requires!({ root: TMP, site: undefined, consentCategories: [] })
+          const reqs = await auth.requires!({ root, site: undefined, consentCategories: [] })
           expect(reqs.some(r => r.includes('in memory')), path).toBe(true)
         }
         finally {
@@ -1866,7 +1856,7 @@ describe('signup rollback is atomic with a verification (#305)', () => {
         },
       })
       try {
-        const app = await testApp({ root: makeMinimalApp(`issue305-delete-${label}`), plugins: [auth] })
+        const app = await testApp({ root: minimalApp(), plugins: [auth] })
         expect((await app.post('/auth/signup', { email: 'bob@example.com', password: 'bob-password-123' })).status).toBe(202)
         await Bun.sleep(50)
         expect((await auth.store.getUserByEmail('bob@example.com'))?.emailVerified).toBe(true)
@@ -1893,7 +1883,7 @@ describe('signup rollback is atomic with a verification (#305)', () => {
         },
       })
       try {
-        const app = await testApp({ root: makeMinimalApp(`issue305-restore-${label}`), plugins: [auth] })
+        const app = await testApp({ root: minimalApp(), plugins: [auth] })
         expect((await app.post('/auth/signup', { email: 'victim@example.com', password: 'attacker-password-123', name: 'Mallory' })).status).toBe(202)
         await Bun.sleep(10)
         expect((await app.post('/auth/signup', { email: 'victim@example.com', password: 'other-password-123' })).status).toBe(202)
@@ -1926,7 +1916,7 @@ describe('signup rollback is atomic with a verification (#305)', () => {
       },
     })
     try {
-      const app = await testApp({ root: makeMinimalApp('issue305-noreturn'), plugins: [auth] })
+      const app = await testApp({ root: minimalApp(), plugins: [auth] })
       expect((await app.post('/auth/signup', { email: 'ann@example.com', password: 'first-password-123', name: 'Ann' })).status).toBe(202)
       await Bun.sleep(10)
       const first = (await base.getUserByEmail('ann@example.com'))!.passwordHash

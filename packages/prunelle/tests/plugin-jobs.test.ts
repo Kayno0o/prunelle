@@ -4,10 +4,9 @@
 
 import type { SentMail } from '../../plugin-mail/src/index'
 import type { StandardSchemaV1 } from '../src/server/index'
-import { afterAll, describe, expect, it, spyOn } from 'bun:test'
+import { describe, expect, it, spyOn } from 'bun:test'
 import { Database } from 'bun:sqlite'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import {
   assertValidTimeZone,
@@ -23,29 +22,10 @@ import { createJobsRuntime } from '../../plugin-jobs/src/runner'
 import { createSqliteJobsStore } from '../../plugin-jobs/src/store'
 import { createMailer } from '../../plugin-mail/src/index'
 import { testApp } from '../src/test/index'
+import { linkWorkspacePackages, useTempFixtures } from './helpers/fixtures'
 
 const REPO_ROOT = resolve(import.meta.dir, '../../..')
-const tempDirs: string[] = []
-
-function makeTemp(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
-}
-
-function linkWorkspace(dir: string): void {
-  const nm = join(dir, 'node_modules')
-  const scope = join(nm, '@prunellejs')
-  mkdirSync(scope, { recursive: true })
-  symlinkSync(join(REPO_ROOT, 'packages/prunelle'), join(nm, 'prunelle'), 'dir')
-  symlinkSync(join(REPO_ROOT, 'packages/plugin-jobs'), join(scope, 'jobs'), 'dir')
-  symlinkSync(join(REPO_ROOT, 'packages/plugin-mail'), join(scope, 'mail'), 'dir')
-}
-
-afterAll(() => {
-  for (const dir of tempDirs)
-    rmSync(dir, { recursive: true, force: true })
-})
+const { makeTemp, minimalApp } = useTempFixtures()
 
 const emailPayloadSchema: StandardSchemaV1<{ email: string, count: number | string }, { email: string, count: number }> = {
   '~standard': {
@@ -741,9 +721,7 @@ describe('@prunellejs/jobs (#9)', () => {
       const fileJobs = createJobs({ db: 'data/jobs.db' })
       expect(await fileJobs.requires!({ root: '/tmp', site: undefined, consentCategories: [] })).toEqual([])
 
-      const dir = makeTemp('prunelle-jobs-prod-req-')
-      mkdirSync(join(dir, 'src/routes'), { recursive: true })
-      writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Hi</h1> }\n')
+      const dir = minimalApp()
 
       let prodError: unknown
       try {
@@ -775,10 +753,7 @@ describe('@prunellejs/jobs (#9)', () => {
     })
 
     it('registers /_pru/health check and waits for in-flight job on graceful shutdown', async () => {
-      const dir = makeTemp('prunelle-jobs-shutdown-ok-')
-      const dbPath = join(dir, 'jobs.db')
-      mkdirSync(join(dir, 'src/routes'), { recursive: true })
-      writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Jobs</h1> }\n')
+      const dbPath = join(makeTemp('prunelle-jobs-shutdown-ok-'), 'jobs.db')
 
       let startedJob!: () => void
       const jobStarted = new Promise<void>((r) => {
@@ -793,7 +768,7 @@ describe('@prunellejs/jobs (#9)', () => {
         finished = true
       })
 
-      const app = await testApp({ root: dir, plugins: [jobs] })
+      const app = await testApp({ root: minimalApp(), plugins: [jobs] })
       const healthRes = await app.get('/_pru/health')
       expect(healthRes.status).toBe(200)
       const healthJson = await healthRes.json() as { ok: boolean, checks: { jobs: { ok: boolean, message: string } } }
@@ -819,10 +794,7 @@ describe('@prunellejs/jobs (#9)', () => {
     })
 
     it('releases uncompleted in-flight jobs back to pending when shutdownTimeoutMs expires and does not close external Database', async () => {
-      const dir = makeTemp('prunelle-jobs-shutdown-timeout-')
-      const dbPath = join(dir, 'jobs.db')
-      mkdirSync(join(dir, 'src/routes'), { recursive: true })
-      writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Jobs</h1> }\n')
+      const dbPath = join(makeTemp('prunelle-jobs-shutdown-timeout-'), 'jobs.db')
 
       let startedJob!: () => void
       const jobStarted = new Promise<void>((r) => {
@@ -843,7 +815,7 @@ describe('@prunellejs/jobs (#9)', () => {
         await blocker
       })
 
-      const app = await testApp({ root: dir, plugins: [jobs] })
+      const app = await testApp({ root: minimalApp(), plugins: [jobs] })
       const enq = await jobs.enqueue('hung', { task: 'recover-me' })
       await jobStarted
 
@@ -884,10 +856,7 @@ describe('@prunellejs/jobs (#9)', () => {
 
   describe('@prunellejs/mail integration & drainJobs(app) in testApp()', () => {
     it('automatically retries failed @prunellejs/mail deliveries via JOBS_SERVICE and drainJobs(app)', async () => {
-      const dir = makeTemp('prunelle-jobs-mail-')
-      const dbPath = join(dir, 'jobs.db')
-      mkdirSync(join(dir, 'src/routes'), { recursive: true })
-      writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Mail+Jobs</h1> }\n')
+      const dbPath = join(makeTemp('prunelle-jobs-mail-'), 'jobs.db')
 
       let attempts = 0
       const delivered: SentMail[] = []
@@ -906,7 +875,7 @@ describe('@prunellejs/jobs (#9)', () => {
       const jobs = createJobs({ db: dbPath })
 
       // Register mail BEFORE jobs to verify enforce: 'pre' + after: ['@prunellejs/jobs'] ordering
-      const app = await testApp({ root: dir, plugins: [mail, jobs] })
+      const app = await testApp({ root: minimalApp(), plugins: [mail, jobs] })
       try {
         const sent = await mail.send({
           to: 'ada@example.test',
@@ -931,7 +900,7 @@ describe('@prunellejs/jobs (#9)', () => {
 
     it('drains jobs inside a bundled prunelle.config.ts app via drainJobs(testApp), drainJobs(app.app), and drainJobs(jobs)', async () => {
       const dir = makeTemp('prunelle-jobs-bundled-')
-      linkWorkspace(dir)
+      linkWorkspacePackages(dir)
       mkdirSync(join(dir, 'src/routes'), { recursive: true })
       const outputLog = join(dir, 'executed.log')
 

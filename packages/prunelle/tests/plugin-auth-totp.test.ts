@@ -1,17 +1,12 @@
-import { afterAll, describe, expect, spyOn, test } from 'bun:test'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, spyOn, test } from 'bun:test'
 import { join } from 'node:path'
 import { createAuth, generateTotpCode, memoryAuthStore, oauthProvider } from '../../plugin-auth/src/index'
 import { sqliteAuthStore } from '../../plugin-auth/src/sqlite'
+import { useTempFixtures } from './helpers/fixtures'
 import { postgresAuthStores } from './helpers/postgres-auth'
 import { testApp } from '../src/test/index'
 
-const TMP = join(tmpdir(), `prunelle-auth-totp-${Date.now()}`)
-
-afterAll(() => {
-  rmSync(TMP, { recursive: true, force: true })
-})
+const { makeTemp, minimalApp } = useTempFixtures('prunelle-auth-totp-')
 
 function extractCookie(res: Response, name: string): string | undefined {
   for (const h of res.headers.getSetCookie()) {
@@ -40,10 +35,7 @@ describe('@prunellejs/auth — TOTP Second Factor & Recovery Codes (#16)', () =>
     ...postgresAuthStores().map(([name, make]) => [name, () => ({ store: make(), db: undefined })] as const),
   ] as const) {
     test(`${label}: setup, encrypted storage, confirm, JSON & zero-JS form 2FA sign-in, replay protection, recovery codes, disable, and RGPD export/delete`, async () => {
-      const appDir = join(TMP, `totp-${label}`)
-      const routesDir = join(appDir, 'src', 'routes')
-      mkdirSync(routesDir, { recursive: true })
-      writeFileSync(join(routesDir, 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+      const appDir = minimalApp()
 
       const { store, db } = makeStore()
       const auth = createAuth({
@@ -320,7 +312,7 @@ describe('@prunellejs/auth — TOTP Second Factor & Recovery Codes (#16)', () =>
     test(`${kind}: concurrent verifyTotp accepts a code only once and does not undo concurrent deleteTotp (#150)`, async () => {
       const store = kind === 'memory'
         ? memoryAuthStore()
-        : sqliteAuthStore(join(TMP, `totp-race-${kind}.sqlite`))
+        : sqliteAuthStore(join(makeTemp('totp-race-'), `totp-race-${kind}.sqlite`))
       const auth = createAuth({
         store,
         secret: 'totp-race-test-secret-at-least-32-bytes!',
@@ -357,9 +349,7 @@ describe('@prunellejs/auth — TOTP Second Factor & Recovery Codes (#16)', () =>
   }
 
   test('magic link (JSON & form) and OAuth callbacks enforce TOTP 2FA when enabled, leaving non-2FA accounts unchanged (#237)', async () => {
-    const appDir = join(TMP, 'totp-all-paths-237')
-    mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
-    writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+    const appDir = minimalApp()
 
     let oauthEmail = 'alice@example.com'
     let oauthId = 'oauth-alice'
@@ -510,9 +500,7 @@ describe('@prunellejs/auth — TOTP Second Factor & Recovery Codes (#16)', () =>
 })
 
 test('a signed auth cookie of another kind is refused as the pending 2FA cookie, with a 401 (#313)', async () => {
-  const appDir = join(TMP, 'cookie-purpose-313')
-  mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
-  writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+  const appDir = minimalApp()
   const secret = 'cookie-purpose-313-secret-at-least-32-bytes!'
   const auth = createAuth({ secret, requireEmailVerification: false, rateLimit: false, totp: true })
   const app = await testApp({ root: appDir, plugins: [auth] })
@@ -550,9 +538,7 @@ test('a recovery code cannot be checked against a leaked record without the app 
 })
 
 test('adding or removing a factor needs a fresh sign-in and signs out the other sessions; recovery codes regenerate over HTTP (#313)', async () => {
-  const appDir = join(TMP, 'fresh-factor-313')
-  mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
-  writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+  const appDir = minimalApp()
   const auth = createAuth({ secret: 'fresh-factor-313-secret-at-least-32-bytes!', requireEmailVerification: false, rateLimit: false, totp: true, passkeys: true })
   const app = await testApp({ root: appDir, plugins: [auth] })
   const realNow = Date.now()
@@ -599,9 +585,7 @@ test('adding or removing a factor needs a fresh sign-in and signs out the other 
 })
 
 test('#313 wrong second-factor codes are limited per account across addresses, and the pending cookie dies past the limit', async () => {
-  const appDir = join(TMP, 'code-limit-313')
-  mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
-  writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+  const appDir = minimalApp()
   const auth = createAuth({ secret: 'code-limit-313-secret-at-least-32-bytes!!', requireEmailVerification: false, trustProxy: true, totp: true, passkeys: true, rateLimit: { max: 100, windowMs: 60_000, twoFactorFailuresPerAccount: 3 } })
   const app = await testApp({ root: appDir, trustProxy: true, plugins: [auth] })
   try {

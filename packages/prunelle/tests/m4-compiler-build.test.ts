@@ -8,10 +8,10 @@ import { compileDom } from '../src/compiler/dom'
 import { compileSsr } from '../src/compiler/ssr'
 import { setProp } from '../src/dom/attrs'
 import { effect, onCleanup, root, signal } from '../src/index'
-import * as ssrRt from '../src/ssr/index'
-import { esc, raw, ssrAttr, ssrChild, ssrSpread } from '../src/ssr/index'
+import { esc, ssrAttr, ssrChild, ssrSpread } from '../src/ssr/index'
 import { styleText } from '../src/style'
 import { assertRenderable } from '../src/unrenderable'
+import { evalSsr } from './helpers/eval-compiler'
 
 describe('#179 onCleanup throwing does not skip effect body', () => {
   test('effect body still runs and updates dependencies when onCleanup throws, then rethrows cleanup error', () => {
@@ -112,11 +112,7 @@ export function Page() {
     expect(ssr.code).not.toContain('const _o0 = []')
     expect(ssr.code).not.toContain('const _a0 = _a0')
     expect(ssr.code).not.toContain('let _i0 = 0')
-    const ssrBody = ssr.code
-      .replace(/^export\s+/m, '')
-      .replace(/import\s+\{[^}]+\}\s+from\s+'prunelle\/internal\/ssr';?/g, '')
-    const runSsr = new Function('__esc', '__raw', `${ssrBody}\nreturn Page()`) as (e: typeof esc, r: typeof raw) => { __html: string }
-    expect(runSsr(esc, raw).__html).toBe('<div><i>1</i><p>SECRET-IDX</p></div>')
+    expect(evalSsr(ssrSrc, 'Page', { filename: 'page.tsx' })().__html).toBe('<div><i>1</i><p>SECRET-IDX</p></div>')
 
     const domSrc = `
 export function Comp() {
@@ -163,15 +159,6 @@ export function Comp() {
   })
 })
 
-function evalSsr(src: string, fnName: string, ...args: unknown[]): string {
-  const ssr = compileSsr('Page.tsx', src)
-  const body = ssr.code
-    .replace(/^export\s+/gm, '')
-    .replace(/^import\s+.*$/gm, '')
-  const fn = new Function(...Object.keys(ssrRt).map(k => `__${k}`), 'args', `${body}\nreturn ${fnName}(...args).__html`)
-  return fn(...Object.values(ssrRt), args) as string
-}
-
 describe('#177 SSR and DOM parity on form control values', () => {
   test('1. SSR renders value on spread <textarea> and selects matching <option> on spread <select>', () => {
     const src = `
@@ -194,13 +181,11 @@ export function Form(pTa, pSel, pMulti) {
   )
 }
 `
-    const html = evalSsr(
-      src,
-      'Form',
+    const html = evalSsr(src, 'Form', { filename: 'Page.tsx' })(
       { value: 'hi', name: 'a' },
       { value: 'b', name: 'pick' },
       { value: ['x', 'z'], multiple: true, name: 'tags' },
-    )
+    ).__html
     expect(html).toContain('<textarea name="a">hi</textarea>')
     expect(html).not.toContain('<textarea value=')
     expect(html).toContain('<textarea name="t2">fallback</textarea>')
@@ -234,7 +219,7 @@ export function Inputs() {
     <input id="vf" value={false} />
   </div>
 }
-`, 'Inputs')
+`, 'Inputs', { filename: 'Page.tsx' })().__html
     expect(html).toContain('<input id="c0" type="checkbox">')
     expect(html).toContain('<input id="ce" type="checkbox">')
     expect(html).toContain('<input id="c1" type="checkbox" checked>')
@@ -279,7 +264,7 @@ export function Newlines(val, preText, p) {
   )
 }
 `
-    const html = evalSsr(src, 'Newlines', '\ndyn', '\nline1\nline2', { value: '\nfrom-spread' })
+    const html = evalSsr(src, 'Newlines', { filename: 'Page.tsx' })('\ndyn', '\nline1\nline2', { value: '\nfrom-spread' }).__html
     expect(html).toContain('<textarea id="ta-static">\n\nabc</textarea>')
     expect(html).toContain('<textarea id="ta-plain">abc</textarea>')
     expect(html).toContain('<textarea id="ta-dyn">\n\ndyn</textarea>')

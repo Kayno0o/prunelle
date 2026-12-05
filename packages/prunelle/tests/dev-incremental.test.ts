@@ -1,34 +1,19 @@
-import { afterAll, describe, expect, it } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, it } from 'bun:test'
+import { existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { build, createBuildCache } from '../src/build/index'
 import { devServer } from '../src/dev/index'
 import { images } from '../../plugin-images/src/plugin'
 import { tailwind } from '../../plugin-tailwind/src/index'
+import { linkWorkspacePackages, useTempFixtures } from './helpers/fixtures'
 
-const tempDirs: string[] = []
-function makeTemp(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
-}
-
+const { makeTemp } = useTempFixtures()
 const repoRoot = join(import.meta.dir, '../../..')
-function linkPrunelle(dir: string): void {
-  mkdirSync(join(dir, 'node_modules/@prunellejs'), { recursive: true })
-  symlinkSync(join(repoRoot, 'packages/prunelle'), join(dir, 'node_modules/prunelle'))
-}
-
-afterAll(() => {
-  for (const d of tempDirs)
-    rmSync(d, { recursive: true, force: true })
-})
 
 describe('prunelle dev incremental client/server split, build-driven watch set, streaming & flat memory (#3548)', () => {
   it('skips client build on server-only edits and skips server build on client-only CSS edits', async () => {
     const dir = makeTemp('prunelle-dev-split-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     mkdirSync(join(dir, 'src/components'), { recursive: true })
 
@@ -91,7 +76,7 @@ describe('prunelle dev incremental client/server split, build-driven watch set, 
   it('derives watch set from files the build actually read (including external workspace packages)', async () => {
     const dir = makeTemp('prunelle-dev-watch-graph-')
     const extPkgDir = makeTemp('prunelle-ext-pkg-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     mkdirSync(join(extPkgDir, 'src'), { recursive: true })
 
@@ -131,7 +116,7 @@ describe('prunelle dev incremental client/server split, build-driven watch set, 
 
   it('streams <Suspense> incrementally in prunelle dev while still injecting the reload script', async () => {
     const dir = makeTemp('prunelle-dev-suspense-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
 
     writeFileSync(join(dir, 'src/routes/index.tsx'), `
@@ -193,7 +178,7 @@ describe('prunelle dev incremental client/server split, build-driven watch set, 
 
   it('keeps heap memory and build directories bounded over 200 saves', async () => {
     const dir = makeTemp('prunelle-dev-mem200-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     const routeFile = join(dir, 'src/routes/index.tsx')
     writeFileSync(routeFile, 'export default function Home() { return <p>save-0</p> }\n')
@@ -230,7 +215,7 @@ describe('prunelle dev incremental client/server split, build-driven watch set, 
 
   it('#3633: preserves plugin-emitted client assets across cache.lastClient skips and guards @prunellejs/images pruneCache in dev mode', async () => {
     const dir = makeTemp('prunelle-3633-plugin-assets-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     mkdirSync(join(dir, 'src/components'), { recursive: true })
     mkdirSync(join(dir, 'src/assets'), { recursive: true })
@@ -334,7 +319,7 @@ describe('prunelle dev incremental client/server split, build-driven watch set, 
 
   it('invalidates cache.lastClient on static .tsx edits when a plugin sets affectsClientCss: true (#386)', async () => {
     const dir = makeTemp('prunelle-affects-client-css-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     writeFileSync(join(dir, 'src/app.css'), 'body { color: black; }\n')
     writeFileSync(join(dir, 'src/routes/index.tsx'), `
@@ -385,7 +370,7 @@ describe('prunelle dev incremental client/server split, build-driven watch set, 
 
   it('#386: tailwind() rebuilds client CSS in prunelle dev when a static .tsx route adds a new utility class', async () => {
     const dir = makeTemp('prunelle-tw-dev-rebuild-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     writeFileSync(join(dir, 'src/app.css'), '@import "tailwindcss";\n')
     const routeFile = join(dir, 'src/routes/index.tsx')
@@ -438,7 +423,7 @@ describe('prunelle dev incremental client/server split, build-driven watch set, 
 
   it('#386: images() retains emittedAssets across dev cached rebuilds even when previous client/img is gone', async () => {
     const dir = makeTemp('prunelle-img-dev-retain-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     mkdirSync(join(dir, 'src/assets'), { recursive: true })
     const pngBytes = Buffer.from(

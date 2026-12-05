@@ -17,6 +17,16 @@ check:
 test *args:
 	if [ $# -eq 0 ]; then bun test packages/prunelle/tests; else bun test --path-ignore-patterns='**/templates/**' "$@"; fi
 
+# Run fast tests only (excludes Chromium E2E `*-browser.test.*` files)
+[positional-arguments]
+test-fast *args:
+	bun test packages/prunelle/tests --path-ignore-patterns='**/*-browser.test.*' "$@"
+
+# Run Chromium E2E tests only (`*-browser.test.*` files)
+[positional-arguments]
+test-browser *args:
+	bun test packages/prunelle/tests/*-browser.test.* "$@"
+
 # Run the benchmark suite
 bench:
 	bun run bench

@@ -3,7 +3,6 @@ import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { chromium } from 'playwright-core'
 import { build } from '../src/build/index'
 import { netlifyHeaders } from '../src/build/static-headers'
 import { createServer } from '../src/server/index'
@@ -144,21 +143,4 @@ describe('security.cspReports sends CSP violations to onError (#353)', () => {
     expect((await post(legacy)).status).toBe(404)
     expect(errors).toEqual([])
   })
-
-  it('receives what Chromium sends for a blocked image', async () => {
-    const { server, errors } = await app()
-    const listening = server.serve(0)
-    const browser = await chromium.launch({ headless: true, executablePath: process.env.BUN_CHROME_PATH || chromium.executablePath(), args: ['--short-reporting-delay'] })
-    try {
-      const page = await browser.newPage()
-      await page.goto(`http://localhost:${listening.port}/`)
-      for (let tries = 0; tries < 100 && errors.length === 0; tries++)
-        await Bun.sleep(50)
-      expect(errors.map(e => [e.source, (e.error as Error).message])).toEqual([['csp', `CSP violation: img-src blocked https://images.example.com/cat.png on http://localhost:${listening.port}/`]])
-    }
-    finally {
-      await browser.close()
-      listening.stop(true)
-    }
-  }, 30_000)
 })

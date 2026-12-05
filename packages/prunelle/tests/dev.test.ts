@@ -1,25 +1,13 @@
-import { afterAll, describe, expect, it, spyOn } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, it, spyOn } from 'bun:test'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { build, createBuildCache } from '../src/build/index'
 import { runCli } from '../src/cli/index'
 import { devServer } from '../src/dev/index'
 import { localImports } from '../src/dev/watchers'
+import { linkWorkspacePackages, useTempFixtures } from './helpers/fixtures'
 
-const PRUNELLE_PKG_DIR = join(import.meta.dir, '..')
-const tempDirs: string[] = []
-
-function makeTemp(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
-}
-
-function linkPrunelle(dir: string): void {
-  mkdirSync(join(dir, 'node_modules/@prunellejs'), { recursive: true })
-  symlinkSync(PRUNELLE_PKG_DIR, join(dir, 'node_modules/prunelle'), 'dir')
-}
+const { makeTemp } = useTempFixtures()
 
 async function readNextSseData(reader: ReadableStreamDefaultReader<Uint8Array>, timeoutMs = 4000): Promise<string> {
   const dec = new TextDecoder()
@@ -40,11 +28,6 @@ async function readNextSseData(reader: ReadableStreamDefaultReader<Uint8Array>, 
   }
   throw new Error(`SSE timeout, received: ${JSON.stringify(buf)}`)
 }
-
-afterAll(() => {
-  for (const d of tempDirs)
-    rmSync(d, { recursive: true, force: true })
-})
 
 describe('Incremental BuildCache & prunelle dev (#3520)', () => {
   it('reuses cached OXC analysis and compiled DOM/SSR outputs for unchanged files and invalidates edited files', async () => {
@@ -92,7 +75,7 @@ describe('Incremental BuildCache & prunelle dev (#3520)', () => {
 
   it('pushes CSS hot-swap, build-error overlay triggers over SSE, and reloads prunelle.config.ts live', async () => {
     const dir = makeTemp('prunelle-dev-live-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     mkdirSync(join(dir, 'src/styles'), { recursive: true })
 
@@ -177,7 +160,7 @@ describe('Incremental BuildCache & prunelle dev (#3520)', () => {
 
   it('keeps unchanged server modules loaded across rebuilds and reloads the edited ones', async () => {
     const dir = makeTemp('prunelle-dev-modules-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     const statePath = join(dir, 'src/state.ts')
     const otherPath = join(dir, 'src/routes/other.tsx')
@@ -216,7 +199,7 @@ describe('Incremental BuildCache & prunelle dev (#3520)', () => {
 
   it('re-imports every server module when a file no bundle holds changes', async () => {
     const dir = makeTemp('prunelle-dev-data-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     const dataPath = join(dir, 'src/data.txt')
     writeFileSync(dataPath, 'data v1')
@@ -244,7 +227,7 @@ describe('Incremental BuildCache & prunelle dev (#3520)', () => {
 
   it('serves an edited public/ file fresh with no rebuild, and rebuilds when one is added', async () => {
     const dir = makeTemp('prunelle-dev-public-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     mkdirSync(join(dir, 'public'), { recursive: true })
     writeFileSync(join(dir, 'public/robots.txt'), 'v1')
@@ -287,7 +270,7 @@ describe('Incremental BuildCache & prunelle dev (#3520)', () => {
 
   it('retries a server module whose import threw on the next rebuild', async () => {
     const dir = makeTemp('prunelle-dev-retry-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     const flagPath = join(dir, 'ready.flag')
     writeFileSync(join(dir, 'src/routes/index.tsx'), `
@@ -315,7 +298,7 @@ describe('Incremental BuildCache & prunelle dev (#3520)', () => {
 
   it('re-runs prunelle.config.ts only when it changes', async () => {
     const dir = makeTemp('prunelle-dev-config-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     const configPath = join(dir, 'prunelle.config.ts')
     const routePath = join(dir, 'src/routes/index.tsx')
@@ -382,7 +365,7 @@ describe('prunelle dev with a broken prunelle.config.ts (#3584)', () => {
 describe('#3633 prunelle dev config propagation, cleanup, shutdown race, and dynamic watchers', () => {
   it('forwards maxRequestBodySize to createServer and cleans stale .prunelle-dev on startup', async () => {
     const dir = makeTemp('prunelle-3633-dev-body-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     mkdirSync(join(dir, '.prunelle-dev/stale-b99'), { recursive: true })
     writeFileSync(join(dir, '.prunelle-dev/stale-b99/old.txt'), 'stale')
@@ -411,7 +394,7 @@ describe('#3633 prunelle dev config propagation, cleanup, shutdown race, and dyn
 
   it('awaits in-flight rebuild and currentApp.dispose() before removing .prunelle-dev on stop()', async () => {
     const dir = makeTemp('prunelle-3633-dev-stop-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     const disposeFlag = join(dir, 'disposed.flag')
     writeFileSync(join(dir, 'prunelle.config.ts'), `
@@ -442,7 +425,7 @@ describe('#3633 prunelle dev config propagation, cleanup, shutdown race, and dyn
 
   it('attaches watchers when public/ is created after startup and when prunelle.config.ts changes routesDir', async () => {
     const dir = makeTemp('prunelle-3633-dev-watchers-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <p>orig</p> }\n')
     writeFileSync(join(dir, 'prunelle.config.ts'), 'export default {}\n')

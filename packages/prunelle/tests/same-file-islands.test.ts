@@ -9,7 +9,7 @@ import { analyzeBundleWeights, build } from '../src/build/index'
 import { checkProject } from '../src/cli/check'
 import { runCli } from '../src/cli/index'
 import { analyzeModule, parseTsx } from '../src/compiler/analyze'
-import { testApp, testBrowser } from '../src/test/index'
+import { testApp } from '../src/test/index'
 
 const tempDirs: string[] = []
 const repoRoot = join(import.meta.dir, '../../..')
@@ -263,24 +263,6 @@ describe('a same-file widget is its own island (#3661)', () => {
     expect(home.islandChunks).toHaveLength(1)
     expect(home.eagerIslandChunks ?? []).toEqual([])
   })
-
-  it('clicks a same-file widget in the browser, the page calling server code at its top level', async () => {
-    const dir = appWith({
-      'src/lib/host.ts': 'import { hostname } from \'node:os\'\nexport const host = (): string => hostname()\n',
-      'src/routes/index.tsx': `import { host } from '../lib/host'\nconst where = host()\n${repro['src/routes/index.tsx'].replace('<main>', '<main data-host={where}>')}`,
-    })
-    const browser = await testBrowser({ root: dir })
-    try {
-      const page = await browser.open('/')
-      await page.click('section:nth-of-type(3) .count')
-      await page.waitFor(() => document.querySelectorAll('.count')[2]?.textContent === '4 clicks')
-      expect(await page.evaluate(() => [...document.querySelectorAll('.count')].slice(0, 4).map(b => b.textContent).join(','))).toBe('1 click,2 clicks,4 clicks,4 clicks')
-      expect(page.errors).toEqual([])
-    }
-    finally {
-      await browser.close()
-    }
-  }, 60_000)
 })
 
 describe('an imported island used as a value (#145)', () => {

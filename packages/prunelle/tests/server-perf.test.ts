@@ -1,8 +1,7 @@
-import { afterAll, describe, expect, it, spyOn } from 'bun:test'
+import { describe, expect, it, spyOn } from 'bun:test'
 import type { PrunellePlugin } from '../src/plugins/types'
 import type { Middleware } from '../src/server/http'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { brotliDecompressSync, createGunzip, createZstdDecompress } from 'node:zlib'
 import { createAuth, memoryAuthStore } from '../../plugin-auth/src/index'
@@ -16,28 +15,10 @@ import { createFileServer, type ServedFile, servedFile } from '../src/server/ser
 import { Router } from '../src/server/router'
 import { verifyOrigin } from '../src/server/security'
 import { testApp } from '../src/test/index'
+import { linkWorkspacePackages, useTempFixtures } from './helpers/fixtures'
 
 const PRUNELLE_PKG_DIR = join(import.meta.dir, '..')
-const tempDirs: string[] = []
-
-function makeTemp(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
-}
-
-function linkPrunelle(dir: string): void {
-  mkdirSync(join(dir, 'node_modules/@prunellejs'), { recursive: true })
-  symlinkSync(PRUNELLE_PKG_DIR, join(dir, 'node_modules/prunelle'), 'dir')
-  const pkgRoot = join(PRUNELLE_PKG_DIR, '..')
-  symlinkSync(join(pkgRoot, 'plugin-seo'), join(dir, 'node_modules/@prunellejs/seo'), 'dir')
-  symlinkSync(join(pkgRoot, 'plugin-i18n'), join(dir, 'node_modules/@prunellejs/i18n'), 'dir')
-}
-
-afterAll(() => {
-  for (const d of tempDirs)
-    rmSync(d, { recursive: true, force: true })
-})
+const { makeTemp } = useTempFixtures()
 
 describe('Server compression primitives (compress.ts)', () => {
   it('negotiates zstd and gzip cleanly with q-values and token boundaries', () => {
@@ -254,7 +235,7 @@ describe('Server compression, zero-copy serving, and fast-path preservation (#35
 
   it('preserves prerendered fast path with @prunellejs/seo & @prunellejs/i18n while still respecting route _middleware.ts', async () => {
     const dir = makeTemp('prunelle-fastpath-plugins-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes/guarded'), { recursive: true })
 
     const counterFile = join(dir, 'render-count.txt')
@@ -352,7 +333,7 @@ describe('Server compression, zero-copy serving, and fast-path preservation (#35
 
   it('embeds prerendered HTML via with { type: "file" } in --compile and serves compressed over live Bun.serve', async () => {
     const dir = makeTemp('prunelle-compile-pre-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
 
     writeFileSync(join(dir, 'src/routes/index.tsx'), `
@@ -413,7 +394,7 @@ describe('prerendered pages stay on the native route table with i18n and auth (#
   // An app with prerendered pages, a load-less page reading the user, and a plugin whose rewrite logs each path it sees and sends /alias to its own route.
   async function pluginApp(prefixDefault: boolean, detectLocale = false) {
     const dir = makeTemp('prunelle-native-prerender-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     for (const [name, text] of [['index', 'Home'], ['about', 'About'], ['alias', 'Alias page'], ['gated', 'Gated page'], ['kept', 'Kept page']]) {
       writeFileSync(join(dir, `src/routes/${name}.tsx`), `
@@ -513,7 +494,7 @@ describe('prerendered pages stay on the native route table with i18n and auth (#
 
   it('runs auth on a load-less page in an app with no rewrite', async () => {
     const dir = makeTemp('prunelle-native-auth-only-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     writeFileSync(join(dir, 'src/routes/me.tsx'), `
       export default function Me({ locals }: { locals: { user?: { email: string } } }) {

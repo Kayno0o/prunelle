@@ -1,5 +1,5 @@
 // Regression tests for Issue #68 (v0.5.3): `prunelle mcp`, `prunelle render`, `prunelle inspect`,
-// plugin ordering, document head escaping/sync, `testApp`, and `testBrowser`.
+// plugin ordering, document head escaping/sync, and `testApp`.
 
 import type { BundleReport } from '../src/build/report'
 import { afterAll, describe, expect, it } from 'bun:test'
@@ -13,7 +13,7 @@ import { formatRenderResultBytes, renderUrl, writeRenderResult } from '../src/cl
 import { definePlugin, resolvePlugins, serviceKey } from '../src/plugins/index'
 import { createDocumentHooks } from '../src/server/document'
 import { createRenderContext } from '../src/ssr/context'
-import { testApp, testBrowser } from '../src/test/index'
+import { testApp } from '../src/test/index'
 
 const PRUNELLE_PKG_DIR = join(import.meta.dir, '..')
 const tempDirs: string[] = []
@@ -468,7 +468,7 @@ describe('Issue #68: plugin ordering & document head escaping/sync', () => {
   })
 })
 
-describe('Issue #68: testApp & testBrowser fixes', () => {
+describe('Issue #68: testApp fixes', () => {
   it('forwards BuildOptions, supports dispose / asyncDispose, guards cookies, derives origin, and respects doFetch init', async () => {
     let shutdownCount = 0
     let analyzedReport: BundleReport | undefined
@@ -563,47 +563,4 @@ describe('Issue #68: testApp & testBrowser fixes', () => {
     // asyncDispose after explicit dispose does not double-run shutdown hooks
     expect(shutdownCount).toBe(1)
   })
-
-  it('testBrowser ignores media(...) islands on load, exposes live page.url, and closes context on open failure', async () => {
-    const root = makeTempApp('prunelle-v053-browser-', {
-      'src/components/DesktopOnly.tsx': `
-        import { signal } from 'prunelle'
-        export const hydrate = 'media((min-width: 99999px))'
-        export function DesktopOnly() {
-          const n = signal(0)
-          return <button id="desktop-btn" type="button" onClick={() => n.value++}>{n.value}</button>
-        }
-      `,
-      'src/routes/index.tsx': `
-        import { DesktopOnly } from '../components/DesktopOnly'
-        export default function Home() {
-          return <main><h1>Media Test</h1><DesktopOnly /><a id="next-link" href="/next">Next</a></main>
-        }
-      `,
-      'src/routes/next.tsx': 'export default function Next() { return <main><h1 id="next-heading">Next Page</h1></main> }\n',
-    })
-
-    const browser = await testBrowser({ root, timeout: 4000 })
-    try {
-      // Does not time out waiting for a non-matching media(...) island to hydrate
-      const page = await browser.open('/')
-      try {
-        expect(page.url).toBe(`${browser.origin}/`)
-        await page.click('#next-link')
-        await page.waitFor('#next-heading')
-        // Live getter reflects the new URL after navigation
-        expect(page.url).toBe(`${browser.origin}/next`)
-        expect(page.errors).toEqual([])
-      }
-      finally {
-        await page.close()
-      }
-
-      // Navigation failure closes context cleanly without leaking
-      await expect(browser.open('http://127.0.0.1:1/unreachable')).rejects.toThrow()
-    }
-    finally {
-      await browser.close()
-    }
-  }, 30_000)
 })

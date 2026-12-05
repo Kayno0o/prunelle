@@ -1,7 +1,6 @@
 import type { StandardSchemaV1 } from 'prunelle/server'
-import { afterAll, describe, expect, setSystemTime, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, setSystemTime, test } from 'bun:test'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   compactSchema,
@@ -20,14 +19,9 @@ import type { PrunellePlugin } from '../src/plugins/types'
 import { action } from '../src/server/action'
 import { SHARED_STORE } from '../src/server/shared-store'
 import { testApp } from '../src/test/index'
+import { useTempFixtures } from './helpers/fixtures'
 
-const fixtureDir = mkdtempSync(join(tmpdir(), 'prunelle-mcp-'))
-mkdirSync(join(fixtureDir, 'src/routes'), { recursive: true })
-writeFileSync(join(fixtureDir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Home</h1> }\n')
-
-afterAll(() => {
-  rmSync(fixtureDir, { recursive: true, force: true })
-})
+const { makeTemp, makeApp, minimalApp } = useTempFixtures('prunelle-mcp-')
 
 interface NoteInput {
   title: string
@@ -190,8 +184,7 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
 
   test('returns 404 when token is unconfigured and 401 on missing/invalid bearer token', async () => {
     const unconfigured = await testApp({
-      root: fixtureDir,
-      outDir: 'dist-unconfigured',
+      root: minimalApp(),
       plugins: [mcp({ tools: { list: { action: listNotes, description: 'List notes' } } })],
     })
 
@@ -204,8 +197,7 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
 
     const key = 'secret-mcp-token-123456-0123456789abcdef0123456789abcdef'
     const secured = await testApp({
-      root: fixtureDir,
-      outDir: 'dist-secured',
+      root: minimalApp(),
       plugins: [mcp({ token: key, tools: { list: { action: listNotes, description: 'List notes' } } })],
     })
 
@@ -234,9 +226,9 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
   test('refuses a token under 32 bytes: requires() says so and the endpoint answers 404 (#274)', async () => {
     const short = 'short-mcp-token-1234567890'
     const tools = { list: { action: listNotes, description: 'List notes' } }
-    expect(await mcp({ token: short, tools }).requires!({ root: fixtureDir, site: undefined, consentCategories: [] }))
+    expect(await mcp({ token: short, tools }).requires!({ root: minimalApp(), site: undefined, consentCategories: [] }))
       .toEqual(['the `token` is under 32 bytes, so the endpoint answers 404 to every call: use 32 random bytes or more, such as `openssl rand -hex 32`.'])
-    const app = await testApp({ root: fixtureDir, outDir: 'dist-short-token', plugins: [mcp({ token: short, tools })] })
+    const app = await testApp({ root: minimalApp(), plugins: [mcp({ token: short, tools })] })
     const res = await app.fetch('/mcp/tools', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'authorization': `Bearer ${short}` },
@@ -247,7 +239,7 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
 
   test('answers 429 to a client past 10 failed bearer attempts a minute, even with the right token (#274)', async () => {
     const key = 'secret-mcp-token-123456-0123456789abcdef0123456789abcdef'
-    const app = await testApp({ root: fixtureDir, outDir: 'dist-failed-auth', plugins: [mcp({ token: key, rateLimit: false, tools: { list: { action: listNotes, description: 'List notes' } } })] })
+    const app = await testApp({ root: minimalApp(), plugins: [mcp({ token: key, rateLimit: false, tools: { list: { action: listNotes, description: 'List notes' } } })] })
     const ping = (token: string) => app.fetch('/mcp/tools', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'authorization': `Bearer ${token}` },
@@ -263,7 +255,7 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
   test('applies the rateLimit of the action behind a tool, and counts the machine client apart (#274)', async () => {
     const key = 'secret-mcp-token-123456-0123456789abcdef0123456789abcdef'
     const limited = action(async () => ({ ok: true }), { rateLimit: { max: 2, windowMs: 60_000 } })
-    const app = await testApp({ root: fixtureDir, outDir: 'dist-action-limit', plugins: [mcp({ token: key, rateLimit: false, tools: { ping: { action: limited, description: 'Ping' } } })] })
+    const app = await testApp({ root: minimalApp(), plugins: [mcp({ token: key, rateLimit: false, tools: { ping: { action: limited, description: 'Ping' } } })] })
     const call = async (id: number) => {
       const res = await app.fetch('/mcp/tools', {
         method: 'POST',
@@ -287,14 +279,14 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping', params: {} }),
     })
     const tools = { list: { action: listNotes, description: 'List notes' } }
-    const byDefault = await testApp({ root: fixtureDir, outDir: 'dist-rate-limit', plugins: [mcp({ token: key, tools })] })
+    const byDefault = await testApp({ root: minimalApp(), plugins: [mcp({ token: key, tools })] })
     const statuses: number[] = []
     for (let i = 0; i < 121; i++)
       statuses.push((await ping(byDefault)).status)
     expect(statuses.filter(s => s === 200)).toHaveLength(120)
     expect(statuses[120]).toBe(429)
 
-    const tight = await testApp({ root: fixtureDir, outDir: 'dist-rate-limit', prebuilt: true, plugins: [mcp({ token: key, tools, rateLimit: { max: 1, windowMs: 60_000 } })] })
+    const tight = await testApp({ root: minimalApp(), prebuilt: true, plugins: [mcp({ token: key, tools, rateLimit: { max: 1, windowMs: 60_000 } })] })
     expect((await ping(tight)).status).toBe(200)
     expect((await ping(tight)).status).toBe(429)
 
@@ -305,12 +297,12 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
         return next()
       })
     } }
-    const perNetwork = await testApp({ root: fixtureDir, outDir: 'dist-rate-limit', prebuilt: true, plugins: [injectIp as never, mcp({ token: key, tools, rateLimit: { max: 1, windowMs: 60_000 } })] })
+    const perNetwork = await testApp({ root: minimalApp(), prebuilt: true, plugins: [injectIp as never, mcp({ token: key, tools, rateLimit: { max: 1, windowMs: 60_000 } })] })
     expect((await ping(perNetwork)).status).toBe(200)
     ip = '2001:db8:1:2:ffff::b'
     expect((await ping(perNetwork)).status).toBe(429)
 
-    const off = await testApp({ root: fixtureDir, outDir: 'dist-rate-limit', prebuilt: true, plugins: [mcp({ token: key, tools, rateLimit: false })] })
+    const off = await testApp({ root: minimalApp(), prebuilt: true, plugins: [mcp({ token: key, tools, rateLimit: false })] })
     for (let i = 0; i < 121; i++)
       expect((await ping(off)).status).toBe(200)
   })
@@ -328,7 +320,7 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
         },
       }),
     }
-    const app = await testApp({ root: fixtureDir, outDir: 'dist-batch-budget', plugins: [mcp({ token: key, tools })] })
+    const app = await testApp({ root: minimalApp(), plugins: [mcp({ token: key, tools })] })
     const call = (id: number | undefined) => ({ jsonrpc: '2.0', ...(id === undefined ? {} : { id }), method: 'tools/call', params: { name: 'slow' } })
     try {
       setSystemTime(Date.UTC(2026, 10, 29, 12))
@@ -351,13 +343,12 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
     const envVar = 'PRUNELLE_TEST_MCP_TOKEN'
     const prev = process.env[envVar]
     process.env[envVar] = 'env-token-xyz-0123456789abcdef0123456789abcdef'
-    const keyFile = join(fixtureDir, 'mcp.key')
+    const keyFile = join(makeTemp('mcp-key-'), 'mcp.key')
     writeFileSync(keyFile, 'file-token-abc-0123456789abcdef0123456789abcdef\n')
 
     try {
       const envApp = await testApp({
-        root: fixtureDir,
-        outDir: 'dist-env',
+        root: minimalApp(),
         plugins: [mcp({ token: { env: envVar }, tools: { list: { action: listNotes, description: 'List notes' } } })],
       })
       const envOk = await envApp.fetch('/mcp/tools', {
@@ -369,8 +360,7 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
       expect(await envOk.json()).toEqual({ jsonrpc: '2.0', id: 1, result: {} })
 
       const fileApp = await testApp({
-        root: fixtureDir,
-        outDir: 'dist-file',
+        root: minimalApp(),
         plugins: [mcp({ path: '/custom/mcp', token: { file: keyFile }, tools: { list: { action: listNotes, description: 'List notes' } } })],
       })
       const fileOk = await fileApp.fetch('/custom/mcp', {
@@ -382,8 +372,7 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
       expect(await fileOk.json()).toEqual({ jsonrpc: '2.0', id: 2, result: {} })
 
       const fnApp = await testApp({
-        root: fixtureDir,
-        outDir: 'dist-fn-token',
+        root: minimalApp(),
         plugins: [mcp({ path: '/fn/mcp', token: async () => 'fn-token-999-0123456789abcdef0123456789abcdef', tools: { list: { action: listNotes, description: 'List notes' } } })],
       })
       const fnOk = await fnApp.fetch('/fn/mcp', {
@@ -406,8 +395,7 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
     notes.length = 0
     const key = 'mcp-key-0123456789-0123456789abcdef0123456789abcdef'
     const app = await testApp({
-      root: fixtureDir,
-      outDir: 'dist-rpc',
+      root: minimalApp(),
       plugins: [
         mcp({
           name: 'lyra-v2',
@@ -573,8 +561,7 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
     const giantAction = action(async () => 'A'.repeat(500))
 
     const app = await testApp({
-      root: fixtureDir,
-      outDir: 'dist-efficiency',
+      root: minimalApp(),
       plugins: [
         mcp({
           token: key,
@@ -807,8 +794,7 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
     expect(() => mcp({ token: key, schemas: { note: plain }, tools: { make: { action: writeNote, description: 'Make.' } } })).not.toThrow()
 
     const app = await testApp({
-      root: fixtureDir,
-      outDir: 'dist-schemaref',
+      root: minimalApp(),
       plugins: [mcp({
         token: key,
         schemas: { note: noteSchema },
@@ -865,10 +851,11 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
     })
 
     // Strict check() reports budget error for oversized edit_note
+    const appDir = minimalApp()
     const checkErrors: string[] = []
     await plugin.check?.({
-      root: fixtureDir,
-      routesDir: join(fixtureDir, 'src/routes'),
+      root: appDir,
+      routesDir: join(appDir, 'src/routes'),
       error: msg => checkErrors.push(msg),
       warn: () => {},
     })
@@ -893,8 +880,7 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
     expect(typeof plugin.commands?.['mcp-footprint']).toBe('function')
 
     const app = await testApp({
-      root: fixtureDir,
-      outDir: 'dist-resources',
+      root: appDir,
       plugins: [plugin],
     })
     // Dev startup emitted warning via onWarn
@@ -985,8 +971,8 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
     const limited = action(async () => ({ ok: true }), { rateLimit: { max: 2, windowMs: 60_000 } })
     const plugin = mcp({ token: key, rateLimit: false, tools: { ping: { action: limited, description: 'Ping' } } })
 
-    const appA = await testApp({ root: fixtureDir, outDir: 'dist-mcp-291', plugins: [plugin] })
-    const appB = await testApp({ root: fixtureDir, outDir: 'dist-mcp-291', prebuilt: true, plugins: [plugin] })
+    const appA = await testApp({ root: minimalApp(), plugins: [plugin] })
+    const appB = await testApp({ root: minimalApp(), prebuilt: true, plugins: [plugin] })
 
     const callTool = async (app: Awaited<ReturnType<typeof testApp>>, id: number) => {
       const res = await app.fetch('/mcp/tools', {
@@ -1026,8 +1012,8 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
     }
     process.env.NODE_ENV = 'production'
     try {
-      const prod1 = await testApp({ root: fixtureDir, outDir: 'dist-mcp-291', prebuilt: true, nodeEnv: 'production', plugins: [plugin] })
-      const prod2 = await testApp({ root: fixtureDir, outDir: 'dist-mcp-291', prebuilt: true, nodeEnv: 'production', plugins: [plugin] })
+      const prod1 = await testApp({ root: minimalApp(), prebuilt: true, nodeEnv: 'production', plugins: [plugin] })
+      const prod2 = await testApp({ root: minimalApp(), prebuilt: true, nodeEnv: 'production', plugins: [plugin] })
       await pingWith(prod1, key)
       await pingWith(prod2, key)
       const missingIpWarns = warns.filter(w => w.includes('rateLimit ran with no client IP'))
@@ -1090,11 +1076,11 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
     })
 
     // Production readiness: authenticate satisfies requires() without a static token.
-    expect(await authPlugin.requires!({ root: fixtureDir, site: undefined, consentCategories: [] })).toEqual([])
+    const appDir = minimalApp()
+    expect(await authPlugin.requires!({ root: appDir, site: undefined, consentCategories: [] })).toEqual([])
 
     const app = await testApp({
-      root: fixtureDir,
-      outDir: 'dist-authenticate',
+      root: appDir,
       plugins: [authPlugin],
     })
     const post = (token: string | undefined, body: unknown) => app.fetch('/mcp/tools', {
@@ -1147,8 +1133,7 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
     const staticKey = 'static-mcp-token-0123456789abcdef0123456789abcdef'
     let authCalls = 0
     const combinedApp = await testApp({
-      root: fixtureDir,
-      outDir: 'dist-authenticate',
+      root: appDir,
       prebuilt: true,
       plugins: [mcp({
         token: staticKey,
@@ -1183,16 +1168,13 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
     expect((await combinedApp.fetch('/mcp/tools', { method: 'DELETE', headers: { authorization: `Bearer ${staticKey}` } })).status).toBe(204)
     expect((await combinedApp.fetch('/mcp/tools', { method: 'GET', headers: { authorization: `Bearer ${staticKey}` } })).status).toBe(405)
     const shortCombined = mcp({ token: 'too-short', authenticate: () => true, tools: {} })
-    expect(await shortCombined.requires!({ root: fixtureDir, site: undefined, consentCategories: [] }))
+    expect(await shortCombined.requires!({ root: appDir, site: undefined, consentCategories: [] }))
       .toEqual(['the `token` is under 32 bytes, so the endpoint answers 404 to every call: use 32 random bytes or more, such as `openssl rand -hex 32`.'])
 
     // Folder `_middleware.ts` guard protecting an action sees `ctx.locals.user` populated by `authenticate`.
-    const guardedDir = mkdtempSync(join(tmpdir(), 'prunelle-mcp-guard-'))
-    mkdirSync(join(guardedDir, 'src/routes/admin'), { recursive: true })
-    writeFileSync(join(guardedDir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Home</h1> }\n')
-    writeFileSync(
-      join(guardedDir, 'src/routes/admin/_middleware.ts'),
-      `import type { Middleware } from 'prunelle/server'
+    const guardedDir = makeApp({
+      'src/routes/index.tsx': 'export default function Home() { return <h1>Home</h1> }\n',
+      'src/routes/admin/_middleware.ts': `import type { Middleware } from 'prunelle/server'
 const guard: Middleware = (ctx, next) => {
   const user = (ctx.locals as { user?: { id: string, role: string } }).user
   if (!user) return ctx.json({ error: 'Authentication required' }, 401)
@@ -1201,97 +1183,81 @@ const guard: Middleware = (ctx, next) => {
 }
 export default guard
 `,
-    )
-    writeFileSync(
-      join(guardedDir, 'src/routes/admin/actions.ts'),
-      `import { action } from 'prunelle/server'
+      'src/routes/admin/actions.ts': `import { action } from 'prunelle/server'
 export const purge = action(async (ctx) => ({ purgedBy: (ctx.locals as { user?: { id: string } }).user?.id }))
 `,
-    )
-    try {
-      const guardedApp = await testApp({
-        root: guardedDir,
-        outDir: 'dist-guarded',
-        plugins: [],
+    }, { prefix: 'prunelle-mcp-guard-' })
+    const guardedApp = await testApp({
+      root: guardedDir,
+      plugins: [],
+    })
+    const mod = await guardedApp.import('src/routes/admin/actions.ts') as { purge: typeof whoAction }
+    const mcpGuardedApp = await testApp({
+      root: guardedDir,
+      prebuilt: true,
+      plugins: [mcp({
+        rateLimit: false,
+        authenticate: (tok, ctx) => {
+          if (tok === 'admin-tok') {
+            ;(ctx.locals as { user?: { id: string, role: string } }).user = { id: 'a1', role: 'admin' }
+            return true
+          }
+          if (tok === 'viewer-tok') {
+            ;(ctx.locals as { user?: { id: string, role: string } }).user = { id: 'v1', role: 'viewer' }
+            return true
+          }
+          return false
+        },
+        tools: { purge: { action: mod.purge, description: 'Purge cache.' } },
+      })],
+    })
+    const callPurge = async (tok: string) => {
+      const res = await mcpGuardedApp.fetch('/mcp/tools', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'authorization': `Bearer ${tok}` },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'purge', arguments: {} } }),
       })
-      const mod = await guardedApp.import('src/routes/admin/actions.ts') as { purge: typeof whoAction }
-      const mcpGuardedApp = await testApp({
-        root: guardedDir,
-        outDir: 'dist-guarded',
-        prebuilt: true,
-        plugins: [mcp({
-          rateLimit: false,
-          authenticate: (tok, ctx) => {
-            if (tok === 'admin-tok') {
-              ;(ctx.locals as { user?: { id: string, role: string } }).user = { id: 'a1', role: 'admin' }
-              return true
-            }
-            if (tok === 'viewer-tok') {
-              ;(ctx.locals as { user?: { id: string, role: string } }).user = { id: 'v1', role: 'viewer' }
-              return true
-            }
-            return false
-          },
-          tools: { purge: { action: mod.purge, description: 'Purge cache.' } },
-        })],
-      })
-      const callPurge = async (tok: string) => {
-        const res = await mcpGuardedApp.fetch('/mcp/tools', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', 'authorization': `Bearer ${tok}` },
-          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'purge', arguments: {} } }),
-        })
-        return (await res.json() as { result: { isError?: boolean, content: Array<{ text: string }> } }).result
-      }
-      const deniedViewer = await callPurge('viewer-tok')
-      expect(deniedViewer.isError).toBe(true)
-      expect(deniedViewer.content[0]!.text).toContain('Admin only')
+      return (await res.json() as { result: { isError?: boolean, content: Array<{ text: string }> } }).result
+    }
+    const deniedViewer = await callPurge('viewer-tok')
+    expect(deniedViewer.isError).toBe(true)
+    expect(deniedViewer.content[0]!.text).toContain('Admin only')
 
-      const allowedAdmin = await callPurge('admin-tok')
-      expect(allowedAdmin.isError).toBeUndefined()
-      expect(JSON.parse(allowedAdmin.content[0]!.text)).toEqual({ purgedBy: 'a1' })
-    }
-    finally {
-      rmSync(guardedDir, { recursive: true, force: true })
-    }
+    const allowedAdmin = await callPurge('admin-tok')
+    expect(allowedAdmin.isError).toBeUndefined()
+    expect(JSON.parse(allowedAdmin.content[0]!.text)).toEqual({ purgedBy: 'a1' })
   })
 
   test('resolves relative token: { file } against api.root and requires() root (#387)', async () => {
-    const relDir = mkdtempSync(join(tmpdir(), 'prunelle-mcp-relfile-'))
-    mkdirSync(join(relDir, 'src/routes'), { recursive: true })
-    mkdirSync(join(relDir, 'secrets'), { recursive: true })
-    writeFileSync(join(relDir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Home</h1> }\n')
     const relSecret = 'relative-file-token-0123456789abcdef0123456789abcdef'
-    writeFileSync(join(relDir, 'secrets/mcp.key'), `${relSecret}\n`)
+    const relDir = makeApp({
+      'src/routes/index.tsx': 'export default function Home() { return <h1>Home</h1> }\n',
+      'secrets/mcp.key': `${relSecret}\n`,
+    }, { prefix: 'prunelle-mcp-relfile-' })
 
-    try {
-      const plugin = mcp({
-        token: { file: 'secrets/mcp.key' },
-        tools: { list: { action: listNotes, description: 'List notes' } },
-      })
-      expect(await plugin.requires!({ root: relDir, site: undefined, consentCategories: [] })).toEqual([])
+    const plugin = mcp({
+      token: { file: 'secrets/mcp.key' },
+      tools: { list: { action: listNotes, description: 'List notes' } },
+    })
+    expect(await plugin.requires!({ root: relDir, site: undefined, consentCategories: [] })).toEqual([])
 
-      const app = await testApp({
-        root: relDir,
-        outDir: 'dist-rel-file',
-        plugins: [plugin],
-      })
-      const ok = await app.fetch('/mcp/tools', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'authorization': `Bearer ${relSecret}` },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping', params: {} }),
-      })
-      expect(ok.status).toBe(200)
-      expect(await ok.json()).toEqual({ jsonrpc: '2.0', id: 1, result: {} })
-    }
-    finally {
-      rmSync(relDir, { recursive: true, force: true })
-    }
+    const app = await testApp({
+      root: relDir,
+      plugins: [plugin],
+    })
+    const ok = await app.fetch('/mcp/tools', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'authorization': `Bearer ${relSecret}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping', params: {} }),
+    })
+    expect(ok.status).toBe(200)
+    expect(await ok.json()).toEqual({ jsonrpc: '2.0', id: 1, result: {} })
   })
 
   test('batches rate-limit checks in a single SQL statement under SHARED_STORE instead of N sequential hits (#387)', async () => {
     const key = 'batch-rate-token-0123456789abcdef0123456789abcdef'
-    const storeFile = join(fixtureDir, 'mcp-batch-rate.db')
+    const dbDir = makeTemp('mcp-batch-rate-')
+    const storeFile = join(dbDir, 'mcp-batch-rate.db')
     let sharedHitCalls = 0
     let sharedRef: { sql: { (strings: TemplateStringsArray, ...values: unknown[]): Promise<unknown> } } | undefined
 
@@ -1313,8 +1279,7 @@ export const purge = action(async (ctx) => ({ purgedBy: (ctx.locals as { user?: 
     }
 
     const app = await testApp({
-      root: fixtureDir,
-      outDir: 'dist-batch-rate',
+      root: minimalApp(),
       store: storeFile,
       plugins: [
         spyStorePlugin,
@@ -1354,10 +1319,9 @@ export const purge = action(async (ctx) => ({ purgedBy: (ctx.locals as { user?: 
 
       // A batch larger than max is rejected cleanly without burning extra rows
       const tightApp = await testApp({
-        root: fixtureDir,
-        outDir: 'dist-batch-rate',
+        root: minimalApp(),
         prebuilt: true,
-        store: join(fixtureDir, 'mcp-batch-tight.db'),
+        store: join(dbDir, 'mcp-batch-tight.db'),
         plugins: [
           mcp({
             token: key,

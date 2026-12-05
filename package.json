@@ -13,6 +13,8 @@
     "check:ratchets": "bun scripts/ratchet-check.ts",
     "build:ts-plugin": "bun scripts/build-ts-plugin.ts",
     "test": "bun test packages/prunelle/tests",
+    "test:fast": "bun test packages/prunelle/tests --path-ignore-patterns='**/*-browser.test.*'",
+    "test:browser": "bun test packages/prunelle/tests/*-browser.test.*",
     "bench": "bun bench-app/bench.ts",
     "bench:server": "bun bench-app/server-bench.ts",
     "bench:compare": "bun bench-compare/run.ts",

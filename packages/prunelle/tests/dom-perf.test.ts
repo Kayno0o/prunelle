@@ -1,138 +1,12 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import { compileDom, compileSsr } from '../src/compiler/index'
+import { compileDom } from '../src/compiler/index'
 import * as domAttrs from '../src/dom/attrs'
-import * as domClaim from '../src/dom/claim'
 import * as domExtras from '../src/dom/extras'
 import * as domIndex from '../src/dom/index'
 import * as domLoop from '../src/dom/loop'
-import { effect, root, selector, signal } from '../src/index'
-import * as ssrRt from '../src/ssr/index'
-
-const domCore = { ...domIndex, ...domAttrs, ...domClaim }
-const tsTranspiler = new Bun.Transpiler({ loader: 'ts' })
-
-function stripModule(code: string): string {
-  const noImports = code.replace(/^\s*import\s+[^\n]+\n/gm, '')
-  return tsTranspiler.transformSync(noImports)
-    .replace(/^\s*export\s+(default\s+)?/gm, '')
-}
-
-function evalSsr(src: string, exportName = 'Comp', bindings: Record<string, unknown> = {}): (...args: unknown[]) => { __html: string } {
-  const compiled = compileSsr('Test.tsx', src, { isIsland: true }).code
-  const stripped = stripModule(compiled)
-  const extraNames = Object.keys(bindings)
-  const extraVals = extraNames.map(k => bindings[k])
-  const fn = new Function(
-    '__ssrChild',
-    '__raw',
-    '__esc',
-    '__ssrAttr',
-    '__ssrSafeAttr',
-    '__ssrStrAttr',
-    '__ssrSpread',
-    '__ssrStyle',
-    '__ssrRaw',
-    '__ssrRawText',
-    '__ssrLoop',
-    '__ssrIsland',
-    '__ssrIslandStatic',
-    '__ssrSlot',
-    'signal',
-    'selector',
-    ...extraNames,
-    `${stripped}\nreturn ${exportName};`,
-  )
-  return fn(
-    ssrRt.ssrChild,
-    ssrRt.raw,
-    ssrRt.esc,
-    ssrRt.ssrAttr,
-    ssrRt.ssrSafeAttr,
-    ssrRt.ssrStrAttr,
-    ssrRt.ssrSpread,
-    ssrRt.ssrStyle,
-    ssrRt.ssrRaw,
-    ssrRt.ssrRawText,
-    ssrRt.ssrLoop,
-    ssrRt.ssrIsland,
-    ssrRt.ssrIslandStatic,
-    ssrRt.ssrSlot,
-    signal,
-    selector,
-    ...extraVals,
-  ) as (...args: unknown[]) => { __html: string }
-}
-
-function evalDom(src: string, exportName = 'Comp', bindings: Record<string, unknown> = {}): (...args: unknown[]) => Node {
-  const compiled = compileDom('Test.tsx', src).code
-  const stripped = stripModule(compiled)
-  const extraNames = Object.keys(bindings)
-  const extraVals = extraNames.map(k => bindings[k])
-  const fn = new Function(
-    '__template',
-    '__firstText',
-    '__textAfter',
-    '__skipText',
-    '__skipRange',
-    '__fragText',
-    '__frag',
-    '__claimRange',
-    '__eachStatic',
-    '__setText',
-    '__setClass',
-    '__setAttr',
-    '__setProp',
-    '__setStyle',
-    '__delegate',
-    '__on',
-    '__effect',
-    '__insert',
-    '__insertStatic',
-    '__show',
-    '__spread',
-    '__setInnerHtml',
-    '__mergeProps',
-    '__omit',
-    '__propDefault',
-    '__loop',
-    'signal',
-    'selector',
-    ...extraNames,
-    `${stripped}\nreturn ${exportName};`,
-  )
-  return fn(
-    domCore.template,
-    domCore.firstText,
-    domCore.textAfter,
-    domCore.skipText,
-    domCore.skipRange,
-    domCore.fragText,
-    domCore.frag,
-    domCore.claimRange,
-    domCore.eachStatic,
-    domCore.setText,
-    domCore.setClass,
-    domCore.setAttr,
-    domCore.setProp,
-    domCore.setStyle,
-    domCore.delegate,
-    domCore.on,
-    domCore.effect,
-    domExtras.insert,
-    domExtras.insertStatic,
-    domExtras.show,
-    domExtras.spread,
-    domExtras.setInnerHtml,
-    domExtras.mergeProps,
-    domExtras.omit,
-    domExtras.propDefault,
-    domLoop.loop,
-    signal,
-    selector,
-    ...extraVals,
-  ) as (...args: unknown[]) => Node
-}
+import { effect, root, signal } from '../src/index'
+import { evalDom, evalSsr } from './helpers/eval-compiler'
 
 describe('DOM, loop & compiler perf optimizations', () => {
   const origWarn = console.warn
@@ -265,9 +139,9 @@ describe('DOM, loop & compiler perf optimizations', () => {
       const origDiv = host.firstElementChild as HTMLElement
       const origText = origDiv.firstChild as Text
       const msg = signal('hello')
-      const tDiv = domCore.template('<div></div>')
+      const tDiv = domIndex.template('<div></div>')
 
-      const dispose = domCore.hydrate(host, () => {
+      const dispose = domIndex.hydrate(host, () => {
         const el = tDiv() as HTMLElement
         domExtras.insert(el, () => msg.value, null, null)
         return el
@@ -285,12 +159,12 @@ describe('DOM, loop & compiler perf optimizations', () => {
     it('swaps 2 adjacent rows in 1 insertBefore call without Map allocation', () => {
       const ul = document.createElement('ul')
       const items = signal([{ id: 1, name: 'A' }, { id: 2, name: 'B' }])
-      const tLi = domCore.template('<li> </li>')
+      const tLi = domIndex.template('<li> </li>')
 
       const dispose = root((stop) => {
         domLoop.loop(ul, null, () => items.value, x => x.id, (item, idx) => {
           const li = tLi() as HTMLElement
-          effect(() => domCore.setText(li.firstChild as Text, `${idx!.value}:${item.value.name}`))
+          effect(() => domIndex.setText(li.firstChild as Text, `${idx!.value}:${item.value.name}`))
           return li
         })
         return stop
@@ -317,12 +191,12 @@ describe('DOM, loop & compiler perf optimizations', () => {
       const tbody = document.createElement('tbody')
       const initial = Array.from({ length: 1000 }, (_, i) => ({ id: i + 1, label: `r${i + 1}` }))
       const rows = signal(initial)
-      const tTr = domCore.template('<tr><td> </td></tr>')
+      const tTr = domIndex.template('<tr><td> </td></tr>')
 
       const dispose = root((stop) => {
         domLoop.loop(tbody, null, () => rows.value, r => r.id, (row) => {
           const tr = tTr() as HTMLElement
-          effect(() => domCore.setText(tr.firstChild!.firstChild as Text, row.value.label))
+          effect(() => domIndex.setText(tr.firstChild!.firstChild as Text, row.value.label))
           return tr
         })
         return stop
@@ -371,12 +245,12 @@ describe('DOM, loop & compiler perf optimizations', () => {
         const ul = document.createElement('ul')
         const init = Array.from({ length: len }, (_, i) => ({ id: i + 1, v: `v${i + 1}` }))
         const items = signal(init)
-        const tLi = domCore.template('<li> </li>')
+        const tLi = domIndex.template('<li> </li>')
 
         const dispose = root((stop) => {
           domLoop.loop(ul, null, () => items.value, x => x.id, (item, idx) => {
             const li = tLi() as HTMLElement
-            effect(() => domCore.setText(li.firstChild as Text, `${idx!.value}:${item.value.v}`))
+            effect(() => domIndex.setText(li.firstChild as Text, `${idx!.value}:${item.value.v}`))
             return li
           })
           return stop
@@ -472,7 +346,7 @@ describe('DOM, loop & compiler perf optimizations', () => {
       const Comp = evalDom(src)
       const rootEl = document.createElement('div')
       document.body.appendChild(rootEl)
-      const dispose = domCore.mount(rootEl, () => Comp())
+      const dispose = domIndex.mount(rootEl, () => Comp())
       const div = rootEl.firstElementChild as HTMLElement
       expect(div.getAttribute('data-c')).toBe('1')
       expect(div.querySelector('a')!.textContent).toBe('1')
@@ -536,14 +410,14 @@ describe('DOM, loop & compiler perf optimizations', () => {
       expect((domCode.match(/__insert\(/g) ?? []).length).toBe(1)
 
       const init = [{ id: 1, label: 'Alpha', extra: 'E1' }, { id: 2, label: 'Beta', extra: 'E2' }]
-      const ssrHtml = evalSsr(src)({ init }).__html
+      const ssrHtml = evalSsr(src, 'Comp', { compile: { isIsland: true } })({ init }).__html
       const host = document.createElement('div')
       host.innerHTML = ssrHtml
       document.body.appendChild(host)
 
       const origLis = [...host.querySelectorAll('ul.a li')]
       const Comp = evalDom(src)
-      const dispose = domCore.hydrate(host, () => Comp({ init }))
+      const dispose = domIndex.hydrate(host, () => Comp({ init }))
       expect([...host.querySelectorAll('ul.a li')]).toEqual(origLis)
       expect(host.querySelector('ul.a li b')!.textContent).toBe('1')
       expect(host.querySelector('ul.a li span')!.textContent).toBe('Alpha')
@@ -589,7 +463,7 @@ describe('DOM, loop & compiler perf optimizations', () => {
       const rows = signal([{ id: 1, label: 'One' }, { id: 2, label: 'Two' }])
       const selectedId = signal<number | null>(null)
       const ssrChecks: number[] = []
-      const ssrHtml = evalSsr(src)({ rows, selectedId, onClassCheck: (id: number) => ssrChecks.push(id) }).__html
+      const ssrHtml = evalSsr(src, 'Comp', { compile: { isIsland: true } })({ rows, selectedId, onClassCheck: (id: number) => ssrChecks.push(id) }).__html
 
       const host = document.createElement('div')
       host.innerHTML = ssrHtml
@@ -598,7 +472,7 @@ describe('DOM, loop & compiler perf optimizations', () => {
 
       const classChecks: number[] = []
       const Comp = evalDom(src)
-      const dispose = domCore.hydrate(host, () => Comp({ rows, selectedId, onClassCheck: (id: number) => classChecks.push(id) }))
+      const dispose = domIndex.hydrate(host, () => Comp({ rows, selectedId, onClassCheck: (id: number) => classChecks.push(id) }))
 
       expect([...host.querySelectorAll('tr')]).toEqual(origTrs)
       expect(host.querySelectorAll('td.id')[0]!.textContent).toBe('1')
@@ -641,7 +515,7 @@ describe('DOM, loop & compiler perf optimizations', () => {
 
       const badge = document.createElement('b')
       badge.textContent = 'new'
-      const Comp = evalDom(src, 'Comp', { badge })
+      const Comp = evalDom(src, 'Comp', { bindings: { badge } })
       const host = document.createElement('div')
       const dispose = root((stop) => {
         host.appendChild(Comp())

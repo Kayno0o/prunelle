@@ -2,11 +2,12 @@
 
 import type { BuildCache, BuildManifest } from '../build/index'
 import type { FileStamp } from '../build/graph'
+import type { PrunellePlugin } from '../plugins/types'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { stampsMatch } from '../build/graph'
 
-/** The build options that change what a build writes; a call passing `plugins` or an analysis callback always builds. */
+/** The build options that change what a build writes; a call with build-time plugins or an analysis callback always builds. */
 export interface ReusableBuildOptions {
   routesDir?: string | undefined
   publicDir?: string | undefined
@@ -20,6 +21,24 @@ export interface ReusableBuildOptions {
   copyPublic?: boolean | undefined
   dev?: boolean | undefined
   nodeEnv?: string | undefined
+  pluginsOverridden?: boolean | undefined
+}
+
+/** True when a plugin participates in `prunelle build` (its hooks or assets change what `dist/` holds). */
+export function hasBuildHooks(plugin: PrunellePlugin): boolean {
+  return plugin.build !== undefined
+    || plugin.afterPrerender !== undefined
+    || plugin.transform !== undefined
+    || plugin.bunPlugins !== undefined
+    || (plugin.css !== undefined && plugin.css.length > 0)
+    || plugin.affectsClientCss === true
+    || Boolean(plugin.clientEntry)
+    || plugin.prerenderPaths !== undefined
+}
+
+/** True when the build wrote any prerendered HTML (where runtime hooks like `head`, `transformHtml` or `server` ran at build time). */
+export function hasPrerenderedRoutes(manifest: BuildManifest): boolean {
+  return manifest.routes.some(route => route.prerendered !== undefined && Object.keys(route.prerendered).length > 0)
 }
 
 const SKIPPED_DIRS = new Set(['node_modules', '.git', '.prunelle-cache', '.prunelle-dev', 'dist', 'data', 'data-prod'])
@@ -34,9 +53,13 @@ export interface TestBuild {
 
 const lastBuilds = new Map<string, { key: string, build: TestBuild, outside: ReadonlyMap<string, FileStamp> }>()
 
+function slotKey(root: string, options: ReusableBuildOptions): string {
+  return options.pluginsOverridden === true ? `${root}\0plugins` : root
+}
+
 /** This process's last build of `root` when nothing it depends on has changed since. */
 export function reusableBuild(root: string, options: ReusableBuildOptions): TestBuild | undefined {
-  const last = lastBuilds.get(root)
+  const last = lastBuilds.get(slotKey(root, options))
   return last !== undefined && last.key === buildKey(root, options) && stampsMatch(last.outside) ? last.build : undefined
 }
 
@@ -49,7 +72,7 @@ export function rememberBuild(root: string, options: ReusableBuildOptions, build
         outside.set(file, stamp)
     }
   }
-  lastBuilds.set(root, { key: buildKey(root, options), build, outside })
+  lastBuilds.set(slotKey(root, options), { key: buildKey(root, options), build, outside })
 }
 
 /** Whether `fingerprint()` already reads `file`: under the root and out of the folders it skips. */

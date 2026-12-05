@@ -6,16 +6,13 @@ import { clientNeeds, pruneForClient } from '../src/build/client-prune'
 import { analyzeModule, parseTsx } from '../src/compiler/analyze'
 import { compileDom, compileSsr } from '../src/compiler/index'
 import * as domAttrs from '../src/dom/attrs'
-import * as domClaim from '../src/dom/claim'
 import * as domExtras from '../src/dom/extras'
 import * as domIndex from '../src/dom/index'
-import * as domLoop from '../src/dom/loop'
-import { createContext, signal, useContext, useId } from '../src/index'
+import { signal } from '../src/index'
 import { STREAM_TAIL_MARK, streamDocument } from '../src/server/stream'
-import { Catch, createRenderContext, runWithRenderContext, Suspense } from '../src/ssr/context'
+import { createRenderContext, runWithRenderContext } from '../src/ssr/context'
 import * as ssrRt from '../src/ssr/index'
-
-const domRt = { ...domIndex, ...domAttrs, ...domClaim, ...domExtras, loop: domLoop.loop }
+import { evalDom, evalSsr } from './helpers/eval-compiler'
 
 async function withDom<T>(fn: () => T | Promise<T>): Promise<T> {
   GlobalRegistrator.register()
@@ -25,40 +22,6 @@ async function withDom<T>(fn: () => T | Promise<T>): Promise<T> {
   finally {
     await GlobalRegistrator.unregister()
   }
-}
-
-// The helpers a compiled module imports under a name other than `__<helper>` (when the app's own source took that one).
-function renamedHelpers(compiled: string, rt: Record<string, unknown>): [string[], unknown[]] {
-  const pairs = [...compiled.matchAll(/\b(\w+) as (__\w+)/g)].filter(m => m[2] !== `__${m[1]}`)
-  return [pairs.map(m => m[2]!), pairs.map(m => rt[m[1]!])]
-}
-
-function evalDom(src: string, exportName: string, bindings: Record<string, unknown> = {}): (...args: unknown[]) => Node | null {
-  const compiled = compileDom('Test.tsx', src).code
-  const stripped = compiled
-    .replace(/^\s*import\s+[^\n]+\n/gm, '')
-    .replace(/^\s*export\s+(default\s+)?/gm, '')
-  const [renamedNames, renamedVals] = renamedHelpers(compiled, domRt)
-  const rtNames = [...Object.keys(domRt).map(k => `__${k}`), ...renamedNames]
-  const rtVals = [...Object.values(domRt), ...renamedVals]
-  const extraNames = Object.keys(bindings)
-  const extraVals = Object.values(bindings)
-  const fn = new Function(...rtNames, 'signal', 'useId', ...extraNames, `${stripped}\nreturn ${exportName};`)
-  return fn(...rtVals, signal, useId, ...extraVals) as (...args: unknown[]) => Node | null
-}
-
-function evalSsr(src: string, exportName: string, options?: Parameters<typeof compileSsr>[2], bindings: Record<string, unknown> = {}): (...args: unknown[]) => unknown {
-  const compiled = compileSsr('Test.tsx', src, options).code
-  const stripped = compiled
-    .replace(/^\s*import\s+[^\n]+\n/gm, '')
-    .replace(/^\s*export\s+(default\s+)?/gm, '')
-  const [renamedNames, renamedVals] = renamedHelpers(compiled, ssrRt)
-  const rtNames = [...Object.keys(ssrRt).map(k => `__${k}`), ...renamedNames]
-  const rtVals = [...Object.values(ssrRt), ...renamedVals]
-  const extraNames = Object.keys(bindings)
-  const extraVals = Object.values(bindings)
-  const fn = new Function(...rtNames, 'Suspense', 'Catch', 'createContext', 'useContext', 'signal', ...extraNames, `${stripped}\nreturn ${exportName};`)
-  return fn(...rtVals, Suspense, Catch, createContext, useContext, signal, ...extraVals) as (...args: unknown[]) => unknown
 }
 
 describe('#61 compiler & runtime fixes for v0.5.2', () => {
@@ -176,7 +139,7 @@ describe('#61 compiler & runtime fixes for v0.5.2', () => {
 
     await withDom(() => {
       const AppDom = evalDom(src, 'App')
-      const AppSsr = evalSsr(src, 'App', { isIsland: true })
+      const AppSsr = evalSsr(src, 'App', { compile: { isIsland: true } })
 
       // Client mount: DOM identity preserved on reorder
       const items1 = signal([{ id: 1, name: 'A' }, { id: 2, name: 'B' }])
@@ -284,16 +247,12 @@ describe('#61 compiler & runtime fixes for v0.5.2', () => {
     expect(domCode).not.toContain('const c = () =>')
 
     await withDom(() => {
-      const compiled = compileDom('Lazy.tsx', src).code
-        .replace(/^\s*import\s+[^\n]+\n/gm, '')
-        .replace(/^\s*export\s+/gm, '')
-      const fn = new Function(...Object.keys(domRt).map(k => `__${k}`), `${compiled}\nreturn { PropCase, TestPosCase, LogicalLeftCase, getMounts };`)
-      const mod = fn(...Object.values(domRt)) as {
+      const mod = evalDom<{
         PropCase: () => Node
         TestPosCase: () => Node
         LogicalLeftCase: () => Node
         getMounts: () => number
-      }
+      }>(src, '() => ({ PropCase, TestPosCase, LogicalLeftCase, getMounts })', { filename: 'Lazy.tsx' })()
 
       const h1 = document.createElement('div')
       const d1 = domIndex.mount(h1, () => mod.PropCase())
@@ -338,14 +297,10 @@ describe('#61 compiler & runtime fixes for v0.5.2', () => {
     expect(domCode).not.toContain('__propDefault(() => (`Ext:')
 
     await withDom(() => {
-      const compiled = compileDom('Badge.tsx', src).code
-        .replace(/^\s*import\s+[^\n]+\n/gm, '')
-        .replace(/^\s*export\s+/gm, '')
-      const fn = new Function(...Object.keys(domRt).map(k => `__${k}`), 'signal', 'useId', `${compiled}\nreturn { Badge, setExt };`)
-      const { Badge, setExt } = fn(...Object.values(domRt), signal, useId) as {
+      const { Badge, setExt } = evalDom<{
         Badge: (p: Record<string, unknown>) => Node
         setExt: (v: number) => void
-      }
+      }>(src, '() => ({ Badge, setExt })', { filename: 'Badge.tsx' })()
 
       const countSig = signal(1)
       const labelSig = signal<string | undefined>(undefined)
@@ -387,15 +342,11 @@ describe('#61 compiler & runtime fixes for v0.5.2', () => {
       }
     `
     await withDom(() => {
-      const compiled = compileDom('SpreadRef.tsx', src).code
-        .replace(/^\s*import\s+[^\n]+\n/gm, '')
-        .replace(/^\s*export\s+/gm, '')
-      const fn = new Function(...Object.keys(domRt).map(k => `__${k}`), `${compiled}\nreturn { RefAfter, RefBefore, InnerOrder };`)
-      const { RefAfter, RefBefore, InnerOrder } = fn(...Object.values(domRt)) as {
+      const { RefAfter, RefBefore, InnerOrder } = evalDom<{
         RefAfter: (p: Record<string, unknown>) => Node
         RefBefore: (p: Record<string, unknown>) => Node
         InnerOrder: (p: Record<string, unknown>) => Node
-      }
+      }>(src, '() => ({ RefAfter, RefBefore, InnerOrder })', { filename: 'SpreadRef.tsx' })()
 
       // 1. <div {...rest} ref={el => ...} /> runs once even as rest updates, and overrides rest.ref
       let afterCalls = 0
@@ -493,7 +444,7 @@ describe('#61 compiler & runtime fixes for v0.5.2', () => {
     expect(ssrCode).toContain('get children()')
     expect(ssrCode).toMatch(/__ssrIsland(?:Static)?\(/)
 
-    const Page = evalSsr(src, 'Page', { islands })
+    const Page = evalSsr(src, 'Page', { compile: { islands } })
     const Island = ({ n }: { n: number }) => ssrRt.raw(`<b>${n}</b>`)
 
     const rctx = createRenderContext(undefined, new Set(), undefined, () => {})

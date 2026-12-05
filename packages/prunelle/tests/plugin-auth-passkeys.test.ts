@@ -1,19 +1,15 @@
-import { afterAll, describe, expect, test } from 'bun:test'
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createAuth, generateTotpCode, memoryAuthStore } from '../../plugin-auth/src/index'
 import { isPasskeySupported } from '../../plugin-auth/src/passkey-client'
 import { sqliteAuthStore } from '../../plugin-auth/src/sqlite'
+import { useTempFixtures } from './helpers/fixtures'
 import { postgresAuthStores } from './helpers/postgres-auth'
 import { COSE_ALG_ES256, derToRawEcdsa, verifyWebAuthnSignature } from '../../plugin-auth/src/webauthn-crypto'
 import { testApp } from '../src/test/index'
 
-const TMP = join(tmpdir(), `prunelle-auth-passkeys-${Date.now()}`)
-
-afterAll(() => {
-  rmSync(TMP, { recursive: true, force: true })
-})
+const { makeTemp, minimalApp } = useTempFixtures('prunelle-auth-passkeys-')
 
 function extractCookie(res: Response, name: string): string | undefined {
   for (const h of res.headers.getSetCookie()) {
@@ -198,10 +194,7 @@ describe('@prunellejs/auth — Passkeys (WebAuthn L2) (#16)', () => {
     ...postgresAuthStores(),
   ] as const) {
     test(`${label}: register P-256 passkey, passwordless sign-in, 2FA passkey verify, signCount clone detection, origin/challenge checks, delete & RGPD`, async () => {
-      const appDir = join(TMP, `passkey-${label}`)
-      const routesDir = join(appDir, 'src', 'routes')
-      mkdirSync(routesDir, { recursive: true })
-      writeFileSync(join(routesDir, 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+      const appDir = minimalApp()
 
       const store = makeStore()
       const auth = createAuth({
@@ -406,9 +399,7 @@ describe('@prunellejs/auth — Passkeys (WebAuthn L2) (#16)', () => {
   }
 
   test('passkeys refuse a non-loopback host when neither site nor passkeys.origin is set, as its Host is the client\'s (#313)', async () => {
-    const appDir = join(TMP, 'passkey-site-313')
-    mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
-    writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+    const appDir = minimalApp()
     const auth = createAuth({ secret: 'passkey-site-313-secret-32-bytes-ok!', requireEmailVerification: false, rateLimit: false, passkeys: true })
     const app = await testApp({ root: appDir, plugins: [auth] })
     try {
@@ -425,9 +416,7 @@ describe('@prunellejs/auth — Passkeys (WebAuthn L2) (#16)', () => {
   })
 
   test('passwordless login requires user verification by default, keeps preferred for 2FA, and allows explicit opt-out (#238)', async () => {
-    const appDir = join(TMP, 'passkey-uv-238')
-    mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
-    writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+    const appDir = minimalApp()
 
     const origin = 'http://localhost'
     const rpId = new URL(origin).hostname
@@ -532,9 +521,7 @@ describe('@prunellejs/auth — Passkeys (WebAuthn L2) (#16)', () => {
   })
 
   test('passkey sign-in enforces TOTP 2FA when enabled and refuses reusing passkey as second factor (#237)', async () => {
-    const appDir = join(TMP, 'passkey-totp-237')
-    mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
-    writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+    const appDir = minimalApp()
 
     const origin = 'http://localhost'
     const rpId = new URL(origin).hostname
@@ -653,10 +640,8 @@ describe('@prunellejs/auth — Passkeys (WebAuthn L2) (#16)', () => {
 })
 
 test('#313 a passkey challenge lives in the auth store: it survives a restart and is used once across instances', async () => {
-  const appDir = join(TMP, 'challenge-store-313')
-  mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
-  writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
-  const dbPath = join(appDir, 'auth.db')
+  const appDir = minimalApp()
+  const dbPath = join(makeTemp('challenge-store-'), 'auth.db')
   const instance = async () => {
     const auth = createAuth({ store: sqliteAuthStore(dbPath), secret: 'challenge-store-313-secret-at-least-32-bytes!', requireEmailVerification: false, rateLimit: false, passkeys: {} })
     return { auth, app: await testApp({ root: appDir, plugins: [auth] }) }
@@ -703,9 +688,7 @@ test('#313 a passkey challenge lives in the auth store: it survives a restart an
 })
 
 test('#313 registration refuses a malformed passkey: off-curve EC point, small RSA key, duplicate CBOR keys, trailing bytes', async () => {
-  const appDir = join(TMP, 'malformed-313')
-  mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
-  writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+  const appDir = minimalApp()
   const auth = createAuth({ secret: 'malformed-313-secret-at-least-32-bytes-long!', requireEmailVerification: false, rateLimit: false, passkeys: {} })
   const app = await testApp({ root: appDir, plugins: [auth] })
   const origin = 'http://localhost'

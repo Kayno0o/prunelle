@@ -87,7 +87,7 @@ describe('testApp reuses the build of this process while the app, its options an
     }
   })
 
-  test('a call with plugins builds on its own, and prebuilt serves the build reused after it', async () => {
+  test('a call with plugins that run at build time builds on its own, and prebuilt serves the build reused after it', async () => {
     writeHome('third')
     const marker = { name: 'marker', build: (ctx: { addHead(html: string): void }) => ctx.addHead('<meta name="reuse-marker">') }
     const base = await open()
@@ -98,5 +98,73 @@ describe('testApp reuses the build of this process while the app, its options an
     const prebuilt = await open({ prebuilt: true })
     expect(prebuilt.text).toContain('<p>third</p>')
     expect(prebuilt.text).not.toContain('reuse-marker')
+  })
+
+  test('runtime-only plugins reuse the build on the same root while mounting each call\'s own server routes and head', async () => {
+    writeHome('runtime-plugin')
+    const makePlugin = (tag: string) => ({
+      name: `rt-${tag}`,
+      server(api: { route(method: string, path: string, handler: () => Response): void }) {
+        api.route('GET', '/api/tag', () => new Response(tag))
+      },
+      head(head: { add(html: string): void }) {
+        head.add(`<meta name="rt-tag" content="${tag}">`)
+      },
+    })
+
+    const first = await testApp({ root: appDir, plugins: [makePlugin('alpha')] })
+    const firstTag = await (await first.get('/api/tag')).text()
+    const firstHtml = await (await first.get('/')).text()
+    await first.dispose()
+
+    const second = await testApp({ root: appDir, plugins: [makePlugin('beta')] })
+    const secondTag = await (await second.get('/api/tag')).text()
+    const secondHtml = await (await second.get('/')).text()
+    await second.dispose()
+
+    expect(second.manifest).toBe(first.manifest!)
+    expect(firstTag).toBe('alpha')
+    expect(secondTag).toBe('beta')
+    expect(firstHtml).toContain('content="alpha"')
+    expect(secondHtml).toContain('content="beta"')
+  })
+
+  test('runtime-only plugins do not reuse a build when a route is prerendered, or when prunelle.config.ts has build plugins', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'prunelle-build-reuse-rt-'))
+    try {
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <p>hi</p> }\n')
+      writeFileSync(join(dir, 'prunelle.config.ts'), `export default { plugins: [{ name: 'cfg-head', build(ctx: { addHead(h: string): void }) { ctx.addHead('<meta name="from-config">') } }] }\n`)
+
+      const fromConfig = await testApp({ root: dir })
+      const configHtml = await (await fromConfig.get('/')).text()
+      await fromConfig.dispose()
+      expect(configHtml).toContain('from-config')
+
+      const override = await testApp({ root: dir, plugins: [{ name: 'rt-only', server() {} }] })
+      const overrideHtml = await (await override.get('/')).text()
+      await override.dispose()
+      expect(override.manifest).not.toBe(fromConfig.manifest!)
+      expect(overrideHtml).not.toContain('from-config')
+
+      // Adding a prerendered route prevents caching across runtime-only plugin overrides because `head` runs during prerender.
+      writeFileSync(join(dir, 'prunelle.config.ts'), 'export default {}\n')
+      writeFileSync(join(dir, 'src/routes/static.tsx'), 'export const prerender = true\nexport default function Static() { return <p>static</p> }\n')
+
+      const preA = await testApp({ root: dir, plugins: [{ name: 'p-a', head(h) { h.add('<meta name="pre" content="a">') } }] })
+      const preAHtml = await (await preA.get('/static')).text()
+      await preA.dispose()
+
+      const preB = await testApp({ root: dir, plugins: [{ name: 'p-b', head(h) { h.add('<meta name="pre" content="b">') } }] })
+      const preBHtml = await (await preB.get('/static')).text()
+      await preB.dispose()
+
+      expect(preB.manifest).not.toBe(preA.manifest!)
+      expect(preAHtml).toContain('content="a"')
+      expect(preBHtml).toContain('content="b"')
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

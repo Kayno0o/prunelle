@@ -1,31 +1,13 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
-import { afterAll, describe, expect, it } from 'bun:test'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, it } from 'bun:test'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { spa } from '../../plugin-spa/src/index'
 import { build } from '../src/build/index'
 import { effect, root } from '../src/reactivity/index'
+import { linkWorkspacePackages, useTempFixtures } from './helpers/fixtures'
 
-const PRUNELLE_PKG_DIR = join(import.meta.dir, '..')
-const tempDirs: string[] = []
-
-function makeTemp(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
-}
-
-function linkPackages(dir: string): void {
-  mkdirSync(join(dir, 'node_modules/@prunellejs'), { recursive: true })
-  symlinkSync(PRUNELLE_PKG_DIR, join(dir, 'node_modules/prunelle'), 'dir')
-  symlinkSync(join(PRUNELLE_PKG_DIR, '../plugin-spa'), join(dir, 'node_modules/@prunellejs/spa'), 'dir')
-}
-
-afterAll(() => {
-  for (const d of tempDirs)
-    rmSync(d, { recursive: true, force: true })
-})
+const { makeTemp } = useTempFixtures()
 
 describe('@prunellejs/spa reactive navigation & re-seeding', () => {
   it('useNavigation() returns safe defaults during SSR when window is undefined', async () => {
@@ -159,7 +141,7 @@ describe('@prunellejs/spa reactive navigation & re-seeding', () => {
 
   it('auto-promotes components calling useNavigation() to islands and tree-shakes navigation.ts out of static SPA pages', async () => {
     const dir = makeTemp('prunelle-spa-treeshake-')
-    linkPackages(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     mkdirSync(join(dir, 'src/components'), { recursive: true })
 

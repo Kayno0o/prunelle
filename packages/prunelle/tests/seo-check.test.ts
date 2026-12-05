@@ -1,6 +1,5 @@
-import { afterAll, describe, expect, it } from 'bun:test'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, it } from 'bun:test'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { seo } from '../../plugin-seo/src/index'
 import type { ServiceKey } from '../src/plugins/index'
@@ -8,22 +7,9 @@ import { I18N_CONFIG_SERVICE } from '../src/plugins/index'
 import { build } from '../src/build/index'
 import { checkProject, diagnosticData } from '../src/cli/check'
 import { createServer } from '../src/server/index'
+import { linkWorkspacePackages, useTempFixtures } from './helpers/fixtures'
 
-const PRUNELLE_PKG_DIR = join(import.meta.dir, '..')
-const SEO_PKG_DIR = join(import.meta.dir, '../../plugin-seo')
-
-const tempDirs: string[] = []
-function makeTemp(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
-}
-
-function linkPackages(dir: string): void {
-  mkdirSync(join(dir, 'node_modules/@prunellejs'), { recursive: true })
-  symlinkSync(PRUNELLE_PKG_DIR, join(dir, 'node_modules/prunelle'), 'dir')
-  symlinkSync(SEO_PKG_DIR, join(dir, 'node_modules/@prunellejs/seo'), 'dir')
-}
+const { makeTemp } = useTempFixtures()
 
 function runSeoCheck(dir: string, options: Parameters<typeof seo>[0] = {}): { errors: string[], warnings: string[] } {
   const errors: string[] = []
@@ -37,11 +23,6 @@ function runSeoCheck(dir: string, options: Parameters<typeof seo>[0] = {}): { er
   })
   return { errors, warnings }
 }
-
-afterAll(() => {
-  for (const d of tempDirs)
-    rmSync(d, { recursive: true, force: true })
-})
 
 describe('@prunellejs/seo prunelle check diagnostics (#15)', () => {
   it('warns on missing site unless configured in seo({ site }) or top-level prunelle.config.ts', () => {
@@ -351,7 +332,7 @@ describe('@prunellejs/seo prunelle check diagnostics (#15)', () => {
 
   it('warns when seo({ image }) names a file the public folder does not hold (#135)', async () => {
     const dir = makeTemp('prunelle-seo-image-file-')
-    linkPackages(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     writeFileSync(join(dir, 'src/routes/index.tsx'), `
       import { Head } from 'prunelle'
@@ -391,7 +372,7 @@ describe('@prunellejs/seo prunelle check diagnostics (#15)', () => {
 
   it('leaves the HTML files shipped from public/ out of the prerendered-page rules, under --static and a server build (#72)', async () => {
     const dir = makeTemp('prunelle-seo-public-html-')
-    linkPackages(dir)
+    linkWorkspacePackages(dir)
     const page = (name: string) => `
       import { Head } from 'prunelle'
       export const prerender = true
@@ -435,7 +416,7 @@ describe('@prunellejs/seo prunelle check diagnostics (#15)', () => {
 
   it('catches duplicate titles/descriptions across prerendered dynamic pages after build via checkProject()', async () => {
     const dir = makeTemp('prunelle-seo-prerender-')
-    linkPackages(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes/posts'), { recursive: true })
     mkdirSync(join(dir, 'public'))
     writeFileSync(join(dir, 'public/og.png'), 'png')
@@ -638,7 +619,7 @@ describe('@prunellejs/seo sitemap URL percent-encoding (#169)', () => {
 
   it('matches the prerendered page canonical link byte-for-byte in a real build', async () => {
     const dir = makeTemp('prunelle-seo-169-build-')
-    linkPackages(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes/blog'), { recursive: true })
     writeFileSync(join(dir, 'prunelle.config.ts'), `
       import { defineConfig } from 'prunelle/config'

@@ -1,37 +1,19 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
-import { afterAll, describe, expect, it } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, it } from 'bun:test'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { build } from '../src/build/index'
 import { checkProject } from '../src/cli/check'
 import { devServer } from '../src/dev/index'
 import { createServer } from '../src/server/index'
+import { linkWorkspacePackages, useTempFixtures } from './helpers/fixtures'
 
-const PRUNELLE_PKG_DIR = join(import.meta.dir, '..')
-const tempDirs: string[] = []
-
-function makeTemp(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
-}
-
-function linkPrunelle(dir: string): void {
-  mkdirSync(join(dir, 'node_modules/@prunellejs'), { recursive: true })
-  symlinkSync(PRUNELLE_PKG_DIR, join(dir, 'node_modules/prunelle'), 'dir')
-  symlinkSync(join(PRUNELLE_PKG_DIR, '../plugin-i18n'), join(dir, 'node_modules/@prunellejs/i18n'), 'dir')
-}
-
-afterAll(() => {
-  for (const d of tempDirs)
-    rmSync(d, { recursive: true, force: true })
-})
+const { makeApp, makeTemp } = useTempFixtures()
 
 describe('PrunellePlugin lifecycle hooks (check, watchPaths, addRouteStyle, addRouteHead) & @prunellejs/spa (#3522)', () => {
   it('runs plugin check(ctx) hooks during prunelle check (including @prunellejs/i18n missing keys)', async () => {
     const dir = makeTemp('prunelle-plugin-check-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
 
     writeFileSync(join(dir, 'src/routes/index.tsx'), `
@@ -100,7 +82,7 @@ describe('PrunellePlugin lifecycle hooks (check, watchPaths, addRouteStyle, addR
 
   it('watches plugin-declared watchPaths in prunelle dev and rebuilds on change', async () => {
     const dir = makeTemp('prunelle-watch-paths-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     mkdirSync(join(dir, 'content'), { recursive: true })
 
@@ -235,15 +217,10 @@ describe('PrunellePlugin lifecycle hooks (check, watchPaths, addRouteStyle, addR
 
 describe('build output confinement and dotfiles in public/', () => {
   function appWith(prefix: string, files: Record<string, string>): string {
-    const dir = makeTemp(prefix)
-    linkPrunelle(dir)
-    mkdirSync(join(dir, 'src/routes'), { recursive: true })
-    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Hi</h1> }')
-    for (const [rel, text] of Object.entries(files)) {
-      mkdirSync(join(dir, rel, '..'), { recursive: true })
-      writeFileSync(join(dir, rel), text)
-    }
-    return dir
+    return makeApp({
+      'src/routes/index.tsx': 'export default function Home() { return <h1>Hi</h1> }',
+      ...files,
+    }, { prefix, linkWorkspace: true })
   }
 
   it('refuses a plugin emitAsset path that climbs out of dist and names the plugin', async () => {

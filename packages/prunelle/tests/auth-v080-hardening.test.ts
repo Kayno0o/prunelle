@@ -2,26 +2,17 @@
 // password reset & change flows, and security/lifecycle hardening.
 
 import type { AuthMailPayload, AuthStore } from '../../plugin-auth/src/index'
-import { afterAll, describe, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, test } from 'bun:test'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { createAuth, generateTotpCode, memoryAuthStore, oauthProvider } from '../../plugin-auth/src/index'
 import { createSessionManager } from '../../plugin-auth/src/session'
 import { sqliteAuthStore } from '../../plugin-auth/src/sqlite'
 import { deferredAuthStore } from '../../plugin-auth/src/store'
 import { testApp } from '../src/test/index'
+import { useTempFixtures } from './helpers/fixtures'
 
-const TMP = join(tmpdir(), `prunelle-auth-380-${process.pid}-${Date.now()}`)
-mkdirSync(TMP, { recursive: true })
-afterAll(() => rmSync(TMP, { recursive: true, force: true }))
-
-function makeMinimalApp(name: string): string {
-  const dir = join(TMP, name)
-  mkdirSync(join(dir, 'src/routes'), { recursive: true })
-  writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Home</h1> }\n')
-  return dir
-}
+const { makeTemp, minimalApp } = useTempFixtures('prunelle-auth-380-')
 
 function extractCookie(res: Response, name: string): string | undefined {
   for (const h of res.headers.getSetCookie()) {
@@ -40,7 +31,7 @@ const SECRET = 'auth-issue-380-secret-at-least-32-bytes!!'
 
 describe('@prunellejs/auth (#380)', () => {
   test('1. orgs, TOTP, and passkeys routes are opt-in and not mounted by default', async () => {
-    const appDir = makeMinimalApp('opt-in-defaults')
+    const appDir = minimalApp()
     const auth = createAuth({ secret: SECRET, requireEmailVerification: false, rateLimit: false })
     expect(auth.providesLocals).toEqual(['user', 'session'])
     const app = await testApp({ root: appDir, plugins: [auth] })
@@ -63,7 +54,7 @@ describe('@prunellejs/auth (#380)', () => {
   })
 
   test('2. POST /auth/totp/disable enforces per-account 2FA lockout across IPs', async () => {
-    const appDir = makeMinimalApp('totp-disable-lockout')
+    const appDir = minimalApp()
     const auth = createAuth({
       secret: SECRET,
       requireEmailVerification: false,
@@ -110,7 +101,7 @@ describe('@prunellejs/auth (#380)', () => {
   })
 
   test('3. _oauth, _2fa, and _webauthn cookies use __Host- prefix and Secure over HTTPS', async () => {
-    const appDir = makeMinimalApp('host-cookies')
+    const appDir = minimalApp()
     const mockProvider = oauthProvider({
       id: 'mock',
       clientId: 'cid',
@@ -190,7 +181,7 @@ describe('@prunellejs/auth (#380)', () => {
   })
 
   test('4. forgot-password, reset-password, and change-password flows (HTTP + programmatic + 2FA + escaping)', async () => {
-    const appDir = makeMinimalApp('password-flows')
+    const appDir = minimalApp()
     const mails: AuthMailPayload[] = []
     const auth = createAuth({
       secret: SECRET,
@@ -333,7 +324,7 @@ describe('@prunellejs/auth (#380)', () => {
   })
 
   test('5. forgot-password refuses 500 when no mailer is configured and enforces mailsPerAddress', async () => {
-    const appDir = makeMinimalApp('forgot-no-mailer')
+    const appDir = minimalApp()
     const authNoMail = createAuth({ secret: SECRET, requireEmailVerification: false, rateLimit: false })
     const appNoMail = await testApp({ root: appDir, plugins: [authNoMail] })
     try {
@@ -368,7 +359,8 @@ describe('@prunellejs/auth (#380)', () => {
   })
 
   test('6. prunelle check and requires do NOT open lazy sqliteAuthStore or create file on disk', async () => {
-    const dbDir = join(TMP, 'never-created-dir')
+    const root = makeTemp('lazy-sqlite-')
+    const dbDir = join(root, 'never-created-dir')
     const dbPath = join(dbDir, 'auth.db')
     const store = sqliteAuthStore(dbPath)
     const auth = createAuth({
@@ -379,8 +371,8 @@ describe('@prunellejs/auth (#380)', () => {
       sendMail() {},
     })
     const warnings: string[] = []
-    auth.check!({ root: TMP, routesDir: TMP, error: () => {}, warn: msg => warnings.push(msg) })
-    const reqs = await auth.requires!({ root: TMP, site: 'https://example.com', store: undefined, consentCategories: [] })
+    auth.check!({ root, routesDir: root, error: () => {}, warn: msg => warnings.push(msg) })
+    const reqs = await auth.requires!({ root, site: 'https://example.com', store: undefined, consentCategories: [] })
     auth.dispose()
     expect(warnings).toEqual([])
     expect(reqs).toEqual([])
@@ -389,7 +381,7 @@ describe('@prunellejs/auth (#380)', () => {
   })
 
   test('7. OAuth hardening: access_denied redirect, unverified notice + limitMail, and non-loopback refusal without site', async () => {
-    const appDir = makeMinimalApp('oauth-hardening')
+    const appDir = minimalApp()
     const mails: AuthMailPayload[] = []
     let emailIdx = 0
     const mockServer = Bun.serve({
@@ -469,7 +461,7 @@ describe('@prunellejs/auth (#380)', () => {
   })
 
   test('8. org security fixes: 403 on unknown org, emailVerified check on invite accept, role length cap, createOrg rollback', async () => {
-    const appDir = makeMinimalApp('org-hardening')
+    const appDir = minimalApp()
     const baseStore = memoryAuthStore()
     let failAddMember = false
     const store: AuthStore = {
@@ -590,9 +582,9 @@ describe('emailed links (#391, #426)', () => {
   const PASSWORD = 'initial-password-123'
   const jsonHeaders = { 'accept': 'application/json', 'content-type': 'application/json', 'origin': 'http://localhost' }
 
-  async function linkApp(name: string, sendMail: (mail: AuthMailPayload) => void | Promise<void>) {
+  async function linkApp(sendMail: (mail: AuthMailPayload) => void | Promise<void>) {
     const auth = createAuth({ secret: SECRET, requireEmailVerification: false, rateLimit: false, sendMail })
-    const app = await testApp({ root: makeMinimalApp(name), plugins: [auth] })
+    const app = await testApp({ root: minimalApp(), plugins: [auth] })
     return { auth, app, close: async () => { await app.dispose(); auth.dispose() } }
   }
   const post = (app: Awaited<ReturnType<typeof linkApp>>['app'], path: string, body: unknown) => app.fetch(path, { method: 'POST', headers: jsonHeaders, body: JSON.stringify(body) })
@@ -600,7 +592,7 @@ describe('emailed links (#391, #426)', () => {
 
   test('forgot-password answers a known and an unknown address in the same time, and still sends the mail (#391)', async () => {
     const mails: AuthMailPayload[] = []
-    const { auth, app, close } = await linkApp('forgot-timing', async (mail) => {
+    const { auth, app, close } = await linkApp(async (mail) => {
       await Bun.sleep(300)
       mails.push(mail)
     })
@@ -626,7 +618,7 @@ describe('emailed links (#391, #426)', () => {
 
   test('a magic link asked before a password reset or change no longer signs in (#426)', async () => {
     const mails: AuthMailPayload[] = []
-    const { auth, app, close } = await linkApp('magic-voided', (mail) => { mails.push(mail) })
+    const { auth, app, close } = await linkApp((mail) => { mails.push(mail) })
     try {
       const alice = await auth.createUser({ email: 'alice@example.com', password: PASSWORD, emailVerified: true })
       const magic = async () => {
@@ -655,7 +647,7 @@ describe('emailed links (#391, #426)', () => {
 
   test('a magic link dies when the account it was asked for gets its first password, or is created after it (#426)', async () => {
     const mails: AuthMailPayload[] = []
-    const { auth, app, close } = await linkApp('magic-no-password', (mail) => { mails.push(mail) })
+    const { auth, app, close } = await linkApp((mail) => { mails.push(mail) })
     try {
       await post(app, '/auth/magic-link', { email: 'bob@example.com' })
       const first = tokenOf(mails.at(-1)!)

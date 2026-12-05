@@ -11,7 +11,7 @@ import { ensureCacheGitignore } from '../build/precompress'
 import { resolveServerConfig } from '../server/index'
 import { FORM_TIMESTAMP_FIELD, honeypotFieldName, signFormTimestamp } from '../server/action-protect'
 import { startBuiltApp } from '../server/loader'
-import { rememberBuild, reusableBuild, type TestBuild } from './build-reuse'
+import { hasBuildHooks, hasPrerenderedRoutes, rememberBuild, reusableBuild, type TestBuild } from './build-reuse'
 import type { StubAnswer, TestClock } from './outside'
 import { guardOutgoing, testClock } from './outside'
 
@@ -122,8 +122,9 @@ function ownOutDir(root: string): string {
 
 /** Builds the app, or reuses the folder of this process's last build when its inputs match: the server modules load under a fresh `?v=`, so two apps never share module state. */
 async function buildForTest(root: string, options: TestAppOptions): Promise<TestBuild> {
-  const reusable = options.outDir === undefined && options.plugins === undefined && options.analyze === undefined && options.analyzeJson === undefined && options.onAnalyze === undefined
-  const inputs = { routesDir: options.routesDir, publicDir: options.publicDir, minify: options.minify, assetPrefix: options.assetPrefix, site: options.site, cache: options.cache, maxJs: options.maxJs, prerender: options.prerender, autoPrerender: options.autoPrerender, copyPublic: options.copyPublic, dev: options.dev, nodeEnv: options.nodeEnv }
+  const runtimeOnlyPlugins = options.plugins === undefined || options.plugins.every(plugin => !hasBuildHooks(plugin))
+  const reusable = options.outDir === undefined && runtimeOnlyPlugins && options.analyze === undefined && options.analyzeJson === undefined && options.onAnalyze === undefined
+  const inputs = { routesDir: options.routesDir, publicDir: options.publicDir, minify: options.minify, assetPrefix: options.assetPrefix, site: options.site, cache: options.cache, maxJs: options.maxJs, prerender: options.prerender, autoPrerender: options.autoPrerender, copyPublic: options.copyPublic, dev: options.dev, nodeEnv: options.nodeEnv, pluginsOverridden: options.plugins !== undefined }
   const reused = reusable ? reusableBuild(root, inputs) : undefined
   if (reused !== undefined && existsSync(reused.outDir)) {
     latestOutDirs.set(root, reused.outDir)
@@ -153,7 +154,8 @@ async function buildForTest(root: string, options: TestAppOptions): Promise<Test
     splitServer: false,
     nodeEnv: options.nodeEnv,
   })
-  if (reusable)
+  // Runtime-only plugin overrides can reuse the build only when nothing was prerendered (prerendering invokes `server`/`head`/`transformHtml`).
+  if (reusable && (options.plugins === undefined || !hasPrerenderedRoutes(manifest)))
     rememberBuild(root, inputs, { outDir, manifest }, cache)
   return { outDir, manifest }
 }

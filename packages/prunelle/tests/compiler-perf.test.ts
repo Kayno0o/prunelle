@@ -1,126 +1,11 @@
 import { describe, expect, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { compileDom, compileSsr } from '../src/compiler/index'
-import * as domExtras from '../src/dom/extras'
-import * as domAttrs from '../src/dom/attrs'
-import * as domClaim from '../src/dom/claim'
-import * as domIndex from '../src/dom/index'
-import * as domLoop from '../src/dom/loop'
+import { mount } from '../src/dom/index'
 import { signal, store, useId } from '../src/index'
 import { createRenderContext, runWithRenderContext } from '../src/ssr/context'
 import * as ssrRt from '../src/ssr/index'
-
-const domCore = { ...domIndex, ...domAttrs, ...domClaim }
-
-function evalSsr(src: string, exportName = 'Page'): (...args: unknown[]) => { __html: string } {
-  const compiled = compileSsr('Test.tsx', src).code
-  const stripped = compiled
-    .replace(/^\s*import\s+[^\n]+\n/gm, '')
-    .replace(/^\s*export\s+(default\s+)?/gm, '')
-  const fn = new Function(
-    '__ssrChild',
-    '__raw',
-    '__esc',
-    '__ssrAttr',
-    '__ssrSafeAttr',
-    '__ssrStrAttr',
-    '__ssrSpread',
-    '__ssrStyle',
-    '__ssrRaw',
-    '__ssrRawText',
-    '__ssrLoop',
-    '__ssrIsland',
-    '__ssrIslandStatic',
-    '__ssrSlot',
-    `${stripped}\nreturn ${exportName};`,
-  )
-  return fn(
-    ssrRt.ssrChild,
-    ssrRt.raw,
-    ssrRt.esc,
-    ssrRt.ssrAttr,
-    ssrRt.ssrSafeAttr,
-    ssrRt.ssrStrAttr,
-    ssrRt.ssrSpread,
-    ssrRt.ssrStyle,
-    ssrRt.ssrRaw,
-    ssrRt.ssrRawText,
-    ssrRt.ssrLoop,
-    ssrRt.ssrIsland,
-    ssrRt.ssrIslandStatic,
-    ssrRt.ssrSlot,
-  ) as (...args: unknown[]) => { __html: string }
-}
-
-function evalDom(src: string, exportName = 'Comp', bindings: Record<string, unknown> = {}): (...args: unknown[]) => Node {
-  const compiled = compileDom('Test.tsx', src).code
-  const stripped = compiled
-    .replace(/^\s*import\s+[^\n]+\n/gm, '')
-    .replace(/^\s*export\s+(default\s+)?/gm, '')
-  const extraNames = Object.keys(bindings)
-  const extraVals = extraNames.map(k => bindings[k])
-  const fn = new Function(
-    '__template',
-    '__firstText',
-    '__textAfter',
-    '__skipText',
-    '__skipRange',
-    '__fragText',
-    '__frag',
-    '__claimRange',
-    '__eachStatic',
-    '__setText',
-    '__setClass',
-    '__setAttr',
-    '__setProp',
-    '__setStyle',
-    '__delegate',
-    '__on',
-    '__effect',
-    '__insert',
-    '__show',
-    '__spread',
-    '__setInnerHtml',
-    '__mergeProps',
-    '__omit',
-    '__propDefault',
-    '__loop',
-    'signal',
-    'store',
-    ...extraNames,
-    `${stripped}\nreturn ${exportName};`,
-  )
-  return fn(
-    domCore.template,
-    domCore.firstText,
-    domCore.textAfter,
-    domCore.skipText,
-    domCore.skipRange,
-    domCore.fragText,
-    domCore.frag,
-    domCore.claimRange,
-    domCore.eachStatic,
-    domCore.setText,
-    domCore.setClass,
-    domCore.setAttr,
-    domCore.setProp,
-    domCore.setStyle,
-    domCore.delegate,
-    domCore.on,
-    domCore.effect,
-    domExtras.insert,
-    domExtras.show,
-    domExtras.spread,
-    domExtras.setInnerHtml,
-    domExtras.mergeProps,
-    domExtras.omit,
-    domExtras.propDefault,
-    domLoop.loop,
-    signal,
-    store,
-    ...extraVals,
-  ) as (...args: unknown[]) => Node
-}
+import { evalDom, evalSsr } from './helpers/eval-compiler'
 
 async function withDom<T>(fn: () => T | Promise<T>): Promise<T> {
   GlobalRegistrator.register()
@@ -329,7 +214,7 @@ describe('#3637 item 2: DOM skips effect() for static objects/identifiers while 
       const Comp = evalDom(src)
       const root = document.createElement('div')
       document.body.appendChild(root)
-      const dispose = domCore.mount(root, () => Comp({
+      const dispose = mount(root, () => Comp({
         get cls() { return clsSig.value },
         get title() { return titleSig.value },
         get color() { return colorSig.value },

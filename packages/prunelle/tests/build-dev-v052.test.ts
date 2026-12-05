@@ -1,7 +1,6 @@
 import type { PrunellePlugin } from '../src/plugins/index'
-import { afterAll, describe, expect, it } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, it } from 'bun:test'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { build, createBuildCache } from '../src/build/index'
 import { resolveImportPath } from '../src/build/resolve'
@@ -15,24 +14,9 @@ import { createServer } from '../src/server/index'
 import { toBunRouteKey } from '../src/server/routing'
 import { cspSha256, KEEP_SCROLL_SCRIPT, VIEW_TRANSITION_STYLE } from '../src/ssr/navigation'
 import { testApp } from '../src/test/index'
+import { linkWorkspacePackages, useTempFixtures } from './helpers/fixtures'
 
-const tempDirs: string[] = []
-function makeTemp(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
-}
-
-const repoRoot = join(import.meta.dir, '../../..')
-function linkPrunelle(dir: string): void {
-  mkdirSync(join(dir, 'node_modules/@prunellejs'), { recursive: true })
-  symlinkSync(join(repoRoot, 'packages/prunelle'), join(dir, 'node_modules/prunelle'))
-}
-
-afterAll(() => {
-  for (const d of tempDirs)
-    rmSync(d, { recursive: true, force: true })
-})
+const { makeTemp } = useTempFixtures()
 
 describe('#64/#66 build, prerender, static export, resolution & compile fixes', () => {
   it('handles Unicode/French prerendered routes consistently in server, dynamic paths(), Bun.serve, and --static', async () => {
@@ -40,7 +24,7 @@ describe('#64/#66 build, prerender, static export, resolution & compile fixes', 
     expect(toBunRouteKey('/articles/%C3%A9t%C3%A9')).toBe('/articles/%C3%A9t%C3%A9')
 
     const dir = makeTemp('prunelle-64-unicode-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes/articles'), { recursive: true })
 
     writeFileSync(join(dir, 'src/routes/café.tsx'), `
@@ -106,7 +90,7 @@ describe('#64/#66 build, prerender, static export, resolution & compile fixes', 
   it('rejects unsafe percent-encoded prerender paths (%2F, %5C, %00, ..)', async () => {
     for (const bad of ['/articles/a%2Fb', '/articles/a%5Cb', '/articles/a%00b', '/articles/%2e%2e/secret']) {
       const dir = makeTemp('prunelle-64-unsafe-')
-      linkPrunelle(dir)
+      linkWorkspacePackages(dir)
       mkdirSync(join(dir, 'src/routes/articles'), { recursive: true })
       writeFileSync(join(dir, 'src/routes/articles/[slug].tsx'), `
         export const prerender = true
@@ -119,7 +103,7 @@ describe('#64/#66 build, prerender, static export, resolution & compile fixes', 
 
   it('preserves MIME types and omits HTML CSP for prerendered non-HTML routes (.json, .xml, .rss, .txt, .svg, .ics)', async () => {
     const dir = makeTemp('prunelle-64-mime-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
 
     writeFileSync(join(dir, 'src/routes/data.json.ts'), `
@@ -167,7 +151,7 @@ describe('#64/#66 build, prerender, static export, resolution & compile fixes', 
 
   it('static export renders _404.tsx with plugin services/rewrites before afterPrerender, resolves nested 404.html, and sends full CSP headers', async () => {
     const dir = makeTemp('prunelle-64-static-404-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes/admin'), { recursive: true })
 
     const inlineScript = 'window.__themeInit=1'
@@ -260,7 +244,7 @@ describe('#64/#66 build, prerender, static export, resolution & compile fixes', 
 
   it('enforces plugin requires() during production --static builds', async () => {
     const dir = makeTemp('prunelle-64-static-requires-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <p>hi</p> }\n')
     const strictPlugin: PrunellePlugin = {
@@ -275,7 +259,7 @@ describe('#64/#66 build, prerender, static export, resolution & compile fixes', 
 
   it('resolves package CSS, tsconfig @/* and ~/* aliases (without breaking ~icons/)', async () => {
     const dir = makeTemp('prunelle-64-resolve-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     mkdirSync(join(dir, 'src/styles'), { recursive: true })
     mkdirSync(join(dir, 'src/components'), { recursive: true })
@@ -332,7 +316,7 @@ describe('#64/#66 build, prerender, static export, resolution & compile fixes', 
 
   it('reserves island id "regions" so Regions.tsx never collides with entriesDir/regions.ts', async () => {
     const dir = makeTemp('prunelle-64-regions-id-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     mkdirSync(join(dir, 'src/components'), { recursive: true })
     writeFileSync(join(dir, 'src/components/Regions.tsx'), `
@@ -358,7 +342,7 @@ describe('#64/#66 build, prerender, static export, resolution & compile fixes', 
 
   it('--compile --health exits before importing/initializing the heavy server entry', async () => {
     const dir = makeTemp('prunelle-64-compile-health-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     const binPath = join(dir, 'server-bin')
     const markerPath = join(dir, 'entry-evaluated.txt')
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
@@ -382,7 +366,7 @@ describe('#64/#66 build, prerender, static export, resolution & compile fixes', 
 
   it('#66 disposes the prerender server app when paths() or a route render throws', async () => {
     const dir = makeTemp('prunelle-66-dispose-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes/items'), { recursive: true })
     writeFileSync(join(dir, 'src/routes/items/[id].tsx'), `
       export const prerender = true
@@ -408,7 +392,7 @@ describe('#64/#66 build, prerender, static export, resolution & compile fixes', 
 describe('#65 dev cache, CSS bundler/minifier, hot-swap stems, watchers & supervisor fixes', () => {
   it('hits client cache on server-only edits with >= 2 CSS files and never accumulates dead site-*.css', async () => {
     const dir = makeTemp('prunelle-65-css-cache-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     mkdirSync(join(dir, 'src/styles'), { recursive: true })
 
@@ -470,7 +454,7 @@ describe('#65 dev cache, CSS bundler/minifier, hot-swap stems, watchers & superv
 
   it('gives distinct stable dev CSS bundle stems per route so hot-swap never swaps the wrong route sheet', async () => {
     const dir = makeTemp('prunelle-65-stems-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     mkdirSync(join(dir, 'src/styles'), { recursive: true })
 
@@ -581,7 +565,7 @@ describe('#65 dev cache, CSS bundler/minifier, hot-swap stems, watchers & superv
 
   it('orders route CSS in module import order with dependency CSS before importer CSS (#159)', async () => {
     const dir = makeTemp('prunelle-159-css-order-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     mkdirSync(join(dir, 'src/components'), { recursive: true })
 
@@ -622,7 +606,7 @@ describe('#65 dev cache, CSS bundler/minifier, hot-swap stems, watchers & superv
 
   it('does not trigger rebuild loops on unrelated root files when a route imports a root file, and handles atomic saves on plugin watchPaths', async () => {
     const dir = makeTemp('prunelle-65-watchers-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     writeFileSync(join(dir, 'root-const.ts'), 'export const ROOT_VAL = "r1"\n')
     writeFileSync(join(dir, 'data.txt'), 'd1')
@@ -702,7 +686,7 @@ for (let i = 0; i < 10; i++) recordDevRuntimeError(${JSON.stringify(dir)}, { mes
 
   it('supervisor preserves last-errors.jsonl across config recycle, supports atomic config-import saves, drains stderr on crash, and syncs maxRequestBodySize', async () => {
     const dir = makeTemp('prunelle-65-supervisor-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     mkdirSync(join(dir, 'lib'), { recursive: true })
     writeFileSync(join(dir, 'lib/cfg.ts'), 'export const LIMIT = 32\nexport const TAG = "v1"\n')

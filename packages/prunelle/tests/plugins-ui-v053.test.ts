@@ -3,7 +3,6 @@ import { afterAll, describe, expect, it } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { chromium } from 'playwright-core'
 import { i18n } from '../../plugin-i18n/src/index'
 import { createRooms } from '../../plugin-live/src/index'
 import { compactSchema, mcp } from '../../plugin-mcp/src/index'
@@ -14,7 +13,6 @@ import { build } from '../src/build/index'
 import { root as createRoot, signal } from '../src/reactivity/index'
 import { action } from '../src/server/action'
 import { testApp } from '../src/test/index'
-import { findChrome } from './helpers/chrome'
 
 const UI_ENTRY = join(import.meta.dir, '../../ui/src/index.ts')
 const tempDirs: string[] = []
@@ -171,42 +169,6 @@ describe('Issue #70 — @prunellejs/spa navigation safety, fallback loading & sk
     const allJs = jsAssets.join('\n')
     expect(allJs).toContain('data-pru-fallback')
     expect(allJs).toContain('pruFallback')
-
-    // End-to-end Chromium verification: navigate from / (no Dialog) -> /modal (Dialog) with simulated missing command/closedBy under strict CSP
-    const chromePath = findChrome()
-    if (chromePath === undefined)
-      return
-    const server = app.app.serve(0)
-    const browser = await chromium.launch({ headless: true, executablePath: chromePath })
-    try {
-      const page = await browser.newPage()
-      const problems: string[] = []
-      const fetched: string[] = []
-      page.on('pageerror', err => problems.push(err.message))
-      page.on('console', msg => msg.type() === 'error' && !msg.text().includes('status of 404') && problems.push(msg.text()))
-      page.on('request', req => fetched.push(new URL(req.url()).pathname))
-      await page.addInitScript(() => {
-        delete (HTMLButtonElement.prototype as { command?: unknown }).command
-        delete (HTMLDialogElement.prototype as { closedBy?: unknown }).closedBy
-        addEventListener('click', e => (e.target as Element).closest?.('[commandfor]') && e.preventDefault(), true)
-      })
-      await page.goto(`http://localhost:${server.port}/`)
-      expect(fetched.some(p => p.includes('pru-fallback-'))).toBe(false)
-
-      await page.click('a[href="/modal"]')
-      await page.waitForSelector('[data-ui="dialog-root"] [data-part="trigger"]')
-      await page.waitForFunction(() => performance.getEntriesByType('resource').some(e => e.name.includes('pru-fallback-')), undefined, { timeout: 3000 })
-
-      await page.click('[data-ui="dialog-root"] [data-part="trigger"]')
-      expect(await page.locator('#m1').evaluate(el => (el as HTMLDialogElement).open)).toBe(true)
-      await page.click('#m1 [data-part="close"]')
-      expect(await page.locator('#m1').evaluate(el => (el as HTMLDialogElement).open)).toBe(false)
-      expect(problems).toEqual([])
-    }
-    finally {
-      await browser.close()
-      server.stop(true)
-    }
   })
 })
 

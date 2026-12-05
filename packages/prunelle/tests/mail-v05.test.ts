@@ -1,8 +1,7 @@
 import type { JobsEnqueueOptions, JobsQueueOptions, JobsService } from '../src/plugins/index'
 import type { SentMail } from '../../plugin-mail/src/index'
-import { afterAll, describe, expect, it } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, it } from 'bun:test'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   Button,
@@ -23,25 +22,9 @@ import {
 } from '../../plugin-mail/src/index'
 import { definePlugin, JOBS_SERVICE } from '../src/plugins/index'
 import { testApp } from '../src/test/index'
+import { linkWorkspacePackages, useTempFixtures } from './helpers/fixtures'
 
-const tempDirs: string[] = []
-function makeTemp(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
-}
-
-const repoRoot = join(import.meta.dir, '../../..')
-function linkWorkspace(dir: string): void {
-  mkdirSync(join(dir, 'node_modules/@prunellejs'), { recursive: true })
-  symlinkSync(join(repoRoot, 'packages/prunelle'), join(dir, 'node_modules/prunelle'))
-  symlinkSync(join(repoRoot, 'packages/plugin-mail'), join(dir, 'node_modules/@prunellejs/mail'))
-}
-
-afterAll(() => {
-  for (const d of tempDirs)
-    rmSync(d, { recursive: true, force: true })
-})
+const { makeTemp, minimalApp } = useTempFixtures()
 
 interface MockSmtpTranscript {
   commands: string[]
@@ -246,7 +229,7 @@ describe('@prunellejs/mail v0.5 (#14)', () => {
 
     it('renders compiled TSX email components inside a built Prunelle app', async () => {
       const dir = makeTemp('prunelle-mail-tsx-')
-      linkWorkspace(dir)
+      linkWorkspacePackages(dir)
       mkdirSync(join(dir, 'src/routes'), { recursive: true })
       mkdirSync(join(dir, 'src/emails'), { recursive: true })
 
@@ -343,9 +326,7 @@ describe('@prunellejs/mail v0.5 (#14)', () => {
 
   describe('dev outbox template previews', () => {
     it('lists registered previews with sample props (HTML + text) in /_pru/mail and /_pru/mail.json, CSP-clean, and hides in production', async () => {
-      const dir = makeTemp('prunelle-mail-previews-')
-      mkdirSync(join(dir, 'src/routes'), { recursive: true })
-      writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Hi</h1> }\n')
+      const dir = minimalApp()
 
       function ResetPassword(props: { code: string }) {
         return Email({
@@ -584,9 +565,7 @@ describe('@prunellejs/mail v0.5 (#14)', () => {
 
   describe('@prunellejs/jobs (JOBS_SERVICE) retry integration', () => {
     it('registers mail.deliver queue on JOBS_SERVICE and enqueues retries with key: record.id on transport failure', async () => {
-      const dir = makeTemp('prunelle-mail-jobs-')
-      mkdirSync(join(dir, 'src/routes'), { recursive: true })
-      writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Jobs</h1> }\n')
+      const dir = minimalApp()
 
       const queues = new Map<string, { handler: (data: unknown) => void | Promise<void>, options?: JobsQueueOptions | undefined }>()
       const enqueued: Array<{ name: string, data: unknown, options?: JobsEnqueueOptions | undefined }> = []
@@ -653,9 +632,7 @@ describe('@prunellejs/mail v0.5 (#14)', () => {
     })
 
     it('enqueues upfront without inline transport attempt when asyncQueue: true', async () => {
-      const dir = makeTemp('prunelle-mail-jobs-async-')
-      mkdirSync(join(dir, 'src/routes'), { recursive: true })
-      writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Jobs</h1> }\n')
+      const dir = minimalApp()
 
       const enqueued: Array<{ name: string, data: SentMail, options?: JobsEnqueueOptions | undefined }> = []
       let inlineCalls = 0
@@ -706,12 +683,7 @@ describe('#117 mail buttons fit their label and emails speak the app language', 
   })
 
   it('takes lang from prunelle.config.ts per mailer instance without clobbering parallel servers', async () => {
-    const dirFr = makeTemp('prunelle-mail-lang-fr-')
-    const dirDe = makeTemp('prunelle-mail-lang-de-')
-    for (const dir of [dirFr, dirDe]) {
-      mkdirSync(join(dir, 'src/routes'), { recursive: true })
-      writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Salut</h1> }\n')
-    }
+    const dir = minimalApp()
     const mailFr = createMailer({
       from: 'App <noreply@example.test>',
       optional: true,
@@ -725,8 +697,8 @@ describe('#117 mail buttons fit their label and emails speak the app language', 
     const explicitOpt = await renderMail(Email({ children: Text({ children: 'Bonjour' }) }), { lang: 'fr' })
     expect(explicitOpt.html).toContain('<html lang="fr"')
 
-    const appFr = await testApp({ root: dirFr, plugins: [mailFr], lang: 'fr' })
-    const appDe = await testApp({ root: dirDe, plugins: [mailDe], lang: 'de' })
+    const appFr = await testApp({ root: dir, plugins: [mailFr], lang: 'fr' })
+    const appDe = await testApp({ root: dir, plugins: [mailDe], lang: 'de' })
     try {
       // Both eager JSX and lazy factories pick up their own server's lang concurrently.
       const [sentFrEager, sentFrLazy, sentDeEager, sentExplicitEn] = await Promise.all([

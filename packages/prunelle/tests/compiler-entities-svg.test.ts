@@ -3,44 +3,9 @@
 
 import { describe, expect, test } from 'bun:test'
 import { Window } from 'happy-dom'
-import { compileDom, compileSsr } from '../src/compiler/index'
-import * as domExtras from '../src/dom/extras'
-import * as domAttrs from '../src/dom/attrs'
-import * as domClaim from '../src/dom/claim'
-import * as domIndex from '../src/dom/index'
-import * as domLoop from '../src/dom/loop'
+import { compileDom } from '../src/compiler/index'
 import * as ssrMod from '../src/ssr/index'
-
-const domCore = { ...domIndex, ...domAttrs, ...domClaim }
-
-function evalSsr(source: string): Record<string, unknown> {
-  const { code } = compileSsr('Test.tsx', source)
-  const stripped = code
-    .replace(/^import\s+[^\n]+;\n/gm, '')
-    .replace(/export\s+function\s+/g, 'function ')
-    .replace(/export\s+default\s+function\s+(\w+)/g, 'function $1')
-  const fn = new Function('__ssrChild', '__raw', '__esc', '__ssrAttr', '__ssrSafeAttr', '__ssrStrAttr', '__ssrSpread', '__ssrStyle', '__ssrRaw', '__ssrRawText', '__ssrChildProp', `${stripped}\nreturn { Page };`)
-  return fn(ssrMod.ssrChild, ssrMod.raw, ssrMod.esc, ssrMod.ssrAttr, ssrMod.ssrSafeAttr, ssrMod.ssrStrAttr, ssrMod.ssrSpread, ssrMod.ssrStyle, ssrMod.ssrRaw, ssrMod.ssrRawText, ssrMod.ssrChildProp) as Record<string, unknown>
-}
-
-function evalDom(source: string): Record<string, unknown> {
-  const { code } = compileDom('Test.tsx', source)
-  const stripped = code
-    .replace(/^import\s+[^\n]+;\n/gm, '')
-    .replace(/export\s+function\s+/g, 'function ')
-    .replace(/export\s+default\s+function\s+(\w+)/g, 'function $1')
-  const fn = new Function(
-    '__template', '__frag', '__eachStatic', '__firstText', '__textAfter', '__skipText', '__skipRange',
-    '__setText', '__setClass', '__setAttr', '__setProp', '__setStyle', '__delegate', '__on', '__effect',
-    '__insert', '__show', '__spread', '__setInnerHtml', '__loop',
-    `${stripped}\nreturn { Page };`,
-  )
-  return fn(
-    domCore.template, domCore.frag, domCore.eachStatic, domCore.firstText, domCore.textAfter, domCore.skipText, domCore.skipRange,
-    domCore.setText, domCore.setClass, domCore.setAttr, domCore.setProp, domCore.setStyle, domCore.delegate, domCore.on, domCore.effect,
-    domExtras.insert, domExtras.show, domExtras.spread, domExtras.setInnerHtml, domLoop.loop,
-  ) as Record<string, unknown>
-}
+import { evalDom, evalSsr } from './helpers/eval-compiler'
 
 describe('#3539 entities, events, and SVG namespace', () => {
   test('entities (&eacute;, &hearts;, numeric, and unknown) render identically across templates, component children, SSR, and DOM', async () => {
@@ -57,8 +22,8 @@ export function Page() {
   )
 }
 `
-    const ssrExports = evalSsr(src)
-    const ssrHtml = ssrMod.ssrChild((ssrExports.Page as () => Parameters<typeof ssrMod.ssrChild>[0])())
+    const ssrPage = evalSsr<Parameters<typeof ssrMod.ssrChild>[0]>(src, 'Page')
+    const ssrHtml = ssrMod.ssrChild(ssrPage())
 
     const win = new Window()
     const prevDoc = globalThis.document
@@ -74,8 +39,7 @@ export function Page() {
       const ssrChildText = ssrContainer.querySelector('#child')!.textContent
 
       // Check DOM compiler output
-      const domExports = evalDom(src)
-      const domRoot = (domExports.Page as () => Element)()
+      const domRoot = evalDom<Element>(src, 'Page')()
       const domTpl = domRoot.querySelector('#tpl')!.textContent
       const domChildText = domRoot.querySelector('#child')!.textContent
 
@@ -122,7 +86,7 @@ export function Page() {
     })
     const expected = { attr: 't&u é', href: '/s?a=1&b=2', propTitle: 'a & b', propText: 'a & b', dyn: 'x<y', inner: '&lt;b&gt;x&lt;/b&gt;', js: null }
 
-    const ssrHtml = ssrMod.ssrChild((evalSsr(src).Page as () => Parameters<typeof ssrMod.ssrChild>[0])())
+    const ssrHtml = ssrMod.ssrChild(evalSsr<Parameters<typeof ssrMod.ssrChild>[0]>(src, 'Page')())
     const win = new Window()
     const prevDoc = globalThis.document
     const prevNode = globalThis.Node
@@ -132,7 +96,7 @@ export function Page() {
       const ssrContainer = win.document.createElement('div')
       ssrContainer.innerHTML = ssrHtml
       expect(read(ssrContainer as unknown as Element)).toEqual(expected)
-      expect(read((evalDom(src).Page as () => Element)())).toEqual(expected)
+      expect(read(evalDom<Element>(src, 'Page')())).toEqual(expected)
     }
     finally {
       globalThis.document = prevDoc

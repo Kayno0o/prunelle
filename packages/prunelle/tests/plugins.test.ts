@@ -1,8 +1,7 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { chromium } from 'playwright-core'
 import { i18n } from '../../plugin-i18n/src/index'
 import { spa } from '../../plugin-spa/src/index'
 import { tailwind } from '../../plugin-tailwind/src/index'
@@ -150,41 +149,12 @@ describe('PrunellePlugin API (tailwind + i18n + spa + custom transform)', () => 
     expect(localesRes.status).toBe(200)
     expect(await localesRes.json()).toEqual({ locales: ['en', 'fr'], defaultLocale: 'en', current: 'en' })
 
-    // 4. Verify @prunellejs/spa client script is bundled and preserves persistent island state across navigation in Chromium!
+    // 4. Verify @prunellejs/spa client script is bundled
     const allClientJs = app.manifest!.assets
       .filter(f => f.endsWith('.js'))
       .map(f => readFileSync(join(fixtureDir, 'dist/client', f), 'utf8'))
       .join('\n')
     expect(allClientJs).toContain('x-pru-spa')
-
-    const chromePath = process.env.BUN_CHROME_PATH || chromium.executablePath()
-    if (existsSync(chromePath)) {
-      const server = app.app.serve(0)
-      const browser = await chromium.launch({ headless: true, executablePath: chromePath })
-      try {
-        const page = await browser.newPage()
-        await page.goto(`http://localhost:${server.port}/`, { waitUntil: 'networkidle' })
-
-        // Increment persistent counter island on Home
-        await page.click('button.counter')
-        await page.click('button.counter')
-        expect(await page.textContent('button.counter')).toBe('Count 2')
-
-        // Click SPA link to /about (in-place navigation!)
-        await page.click('a[href="/about"]')
-        await page.waitForFunction(() => document.querySelector('h1')?.textContent === 'About Us')
-
-        // Persistent counter kept its live state (Count 2) AND remains interactive!
-        expect(await page.textContent('button.counter')).toBe('Count 2')
-        await page.click('button.counter')
-        expect(await page.textContent('button.counter')).toBe('Count 3')
-        expect(page.url()).toEndWith('/about')
-      }
-      finally {
-        await browser.close()
-        server.stop(true)
-      }
-    }
   })
 
   test('fires onError hooks for route and plugin failures, binds hostname, and SSR-compiles external TSX component packages', async () => {

@@ -1,42 +1,20 @@
-import { afterAll, describe, expect, it, spyOn } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, it, spyOn } from 'bun:test'
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { build } from '../src/build/index'
 import { checkProject } from '../src/cli/check'
+import { linkWorkspacePackages, useTempFixtures } from './helpers/fixtures'
 
-const tempDirs: string[] = []
-function makeTemp(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
-}
-
-const repoRoot = join(import.meta.dir, '../../..')
-function linkPrunelle(dir: string): void {
-  mkdirSync(join(dir, 'node_modules/@prunellejs'), { recursive: true })
-  symlinkSync(join(repoRoot, 'packages/prunelle'), join(dir, 'node_modules/prunelle'))
-}
+const { makeApp, makeTemp } = useTempFixtures()
 
 function appWith(prefix: string, files: Record<string, string>): string {
-  const dir = makeTemp(prefix)
-  linkPrunelle(dir)
-  for (const [file, text] of Object.entries(files)) {
-    mkdirSync(join(dir, file, '..'), { recursive: true })
-    writeFileSync(join(dir, file), text)
-  }
-  return dir
+  return makeApp(files, { prefix, linkWorkspace: true })
 }
-
-afterAll(() => {
-  for (const d of tempDirs)
-    rmSync(d, { recursive: true, force: true })
-})
 
 describe('prunelle check and prunelle build graph/route parity (#3567)', () => {
   it('agrees on _-prefixed subdirs, _-prefixed helpers, action files, a default re-exported by name, and barrel re-exports', async () => {
     const dir = makeTemp('prunelle-parity-ok-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes/_components'), { recursive: true })
     mkdirSync(join(dir, 'src/ui'), { recursive: true })
 
@@ -129,7 +107,7 @@ describe('prunelle check and prunelle build graph/route parity (#3567)', () => {
 
   it('agrees when a server-only module leaks into an island through a barrel re-export', async () => {
     const dir = makeTemp('prunelle-parity-leak-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     mkdirSync(join(dir, 'src/lib'), { recursive: true })
     mkdirSync(join(dir, 'src/components'), { recursive: true })
@@ -162,7 +140,7 @@ describe('prunelle check and prunelle build graph/route parity (#3567)', () => {
 
   it('agrees when a route passes a non-serializable function prop into a barrel-re-exported island', async () => {
     const dir = makeTemp('prunelle-parity-fn-prop-')
-    linkPrunelle(dir)
+    linkWorkspacePackages(dir)
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     mkdirSync(join(dir, 'src/ui'), { recursive: true })
 

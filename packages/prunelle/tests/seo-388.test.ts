@@ -1,6 +1,5 @@
-import { afterAll, describe, expect, it } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, it } from 'bun:test'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { i18n } from '../../plugin-i18n/src/index'
 import { seo } from '../../plugin-seo/src/index'
@@ -8,27 +7,9 @@ import { build } from '../src/build/index'
 import { checkProject } from '../src/cli/check'
 import { createServer } from '../src/server/index'
 import { testApp } from '../src/test/index'
+import { linkWorkspacePackages, useTempFixtures } from './helpers/fixtures'
 
-const PRUNELLE_PKG_DIR = join(import.meta.dir, '..')
-const SEO_PKG_DIR = join(import.meta.dir, '../../plugin-seo')
-
-const tempDirs: string[] = []
-function makeTemp(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
-}
-
-function linkPackages(dir: string): void {
-  mkdirSync(join(dir, 'node_modules/@prunellejs'), { recursive: true })
-  symlinkSync(PRUNELLE_PKG_DIR, join(dir, 'node_modules/prunelle'), 'dir')
-  symlinkSync(SEO_PKG_DIR, join(dir, 'node_modules/@prunellejs/seo'), 'dir')
-}
-
-afterAll(() => {
-  for (const d of tempDirs)
-    rmSync(d, { recursive: true, force: true })
-})
+const { makeTemp } = useTempFixtures()
 
 describe('@prunellejs/seo issue #388', () => {
   describe('1. dynamic per-request og:locale and og:locale:alternate', () => {
@@ -465,7 +446,7 @@ describe('@prunellejs/seo issue #388', () => {
   describe('5. check.ts noindex self-contradiction fix and zero mutable closure state', () => {
     it('does not warn [seo/noindex-in-sitemap] on prerendered noindex pages (static or built HTML), while still warning on non-prerendered SSR routes', async () => {
       const dir = makeTemp('prunelle-seo-388-noindex-')
-      linkPackages(dir)
+      linkWorkspacePackages(dir)
       mkdirSync(join(dir, 'src/routes'), { recursive: true })
       mkdirSync(join(dir, 'public'), { recursive: true })
       writeFileSync(join(dir, 'public/og.png'), 'png')

@@ -1,29 +1,13 @@
 import type { AuthStore } from '../../plugin-auth/src/store'
-import { afterAll, describe, expect, test } from 'bun:test'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { describe, expect, test } from 'bun:test'
 import { sha256Hex } from '../../plugin-auth/src/crypto'
 import { createAuth, memoryAuthStore, oauthProvider } from '../../plugin-auth/src/index'
 import { sqliteAuthStore } from '../../plugin-auth/src/sqlite'
+import { useTempFixtures } from './helpers/fixtures'
 import { postgresAuthStores } from './helpers/postgres-auth'
 import { testApp } from '../src/test/index'
 
-const TMP = join(tmpdir(), `prunelle-auth-v051-${Date.now()}`)
-
-afterAll(() => {
-  rmSync(TMP, { recursive: true, force: true })
-})
-
-function makeMinimalApp(name: string, pageCode?: string): string {
-  const dir = join(TMP, name)
-  mkdirSync(join(dir, 'src', 'routes'), { recursive: true })
-  writeFileSync(
-    join(dir, 'src', 'routes', 'index.tsx'),
-    pageCode ?? 'export default function Home() { return <main>ok</main> }',
-  )
-  return dir
-}
+const { minimalApp } = useTempFixtures('prunelle-auth-v051-')
 
 describe('@prunellejs/auth v0.5.1 security & session fixes (#57)', () => {
   describe('1. Password signup squatting & pre-hijacking', () => {
@@ -33,7 +17,7 @@ describe('@prunellejs/auth v0.5.1 security & session fixes (#57)', () => {
       ...postgresAuthStores(),
     ]) {
       test(`${label}: victim re-signing up after squatter clears the contested password and name, invalidates old verify link, and revokes prior sessions/OAuth`, async () => {
-        const appDir = makeMinimalApp(`squat-${label}`)
+        const appDir = minimalApp()
         const mailed: Array<{ to: string, url: string }> = []
         const store = makeStore()
         const auth = createAuth({
@@ -128,7 +112,7 @@ describe('@prunellejs/auth v0.5.1 security & session fixes (#57)', () => {
     }
 
     test('reverse pre-hijacking: attacker re-submitting signup after victim invalidates victim old token instead of verifying attacker password', async () => {
-      const appDir = makeMinimalApp('squat-reverse')
+      const appDir = minimalApp()
       const mailed: Array<{ url: string }> = []
       const auth = createAuth({
         secret: 'v051-reverse-squat-secret-32-bytes!!',
@@ -167,7 +151,7 @@ describe('@prunellejs/auth v0.5.1 security & session fixes (#57)', () => {
     })
 
     test('mail outage during unverified re-registration rolls back passwordHash so earlier link stays valid', async () => {
-      const appDir = makeMinimalApp('squat-rollback')
+      const appDir = minimalApp()
       let failMail = false
       const mailed: string[] = []
       const auth = createAuth({
@@ -206,7 +190,7 @@ describe('@prunellejs/auth v0.5.1 security & session fixes (#57)', () => {
 
   describe('2. Unverified OAuth session & permanent backdoor', () => {
     test('requireEmailVerification: true refuses session and omits OAuth link when provider email is unverified', async () => {
-      const appDir = makeMinimalApp('oauth-unverified')
+      const appDir = minimalApp()
       let mockProfile = { id: 'gh-unverified-1', email: 'target@example.com', emailVerified: false, name: 'Unverified' }
       const mockOAuth = Bun.serve({
         port: 0,
@@ -310,15 +294,12 @@ describe('@prunellejs/auth v0.5.1 security & session fixes (#57)', () => {
   describe('3. Promise-returning non-async AuthStore works on the very first request', () => {
     for (const variant of ['arrow', 'proxy', 'bound'] as const) {
       test(`${variant} Promise-returning AuthStore populates ctx.locals.user on cold first request`, async () => {
-        const appDir = makeMinimalApp(
-          `cold-async-${variant}`,
-          `
+        const appDir = minimalApp(`
             import type { PageProps } from 'prunelle'
             export default function Me({ locals }: PageProps) {
               return <main>{locals.user?.email ?? 'anon'}|{locals.session?.id ? 'sess' : 'nosess'}</main>
             }
-          `,
-        )
+          `)
 
         const backing = memoryAuthStore()
         const now = Date.now()
@@ -393,7 +374,7 @@ describe('@prunellejs/auth v0.5.1 security & session fixes (#57)', () => {
 
   describe('4. createSessionForUser refreshes ctx.locals.user and resolve() in the same request', () => {
     test('switching from User A to User B and from guest to User B updates getUser, locals.user, and resolve', async () => {
-      const appDir = makeMinimalApp('session-switch')
+      const appDir = minimalApp()
       const auth = createAuth({
         secret: 'v051-switch-user-secret-32-bytes-min!',
         requireEmailVerification: false,
@@ -451,7 +432,7 @@ describe('@prunellejs/auth v0.5.1 security & session fixes (#57)', () => {
 
   describe('5. Password length cap & signup timing equalization', () => {
     test('rejects passwords exceeding maxPasswordLength (1024 chars / UTF-8 bytes) with 400 on signup and signin before Argon2id', async () => {
-      const appDir = makeMinimalApp('password-cap')
+      const appDir = minimalApp()
       const auth = createAuth({
         secret: 'v051-pw-cap-secret-32-bytes-minimum!',
         requireEmailVerification: false,
@@ -487,7 +468,7 @@ describe('@prunellejs/auth v0.5.1 security & session fixes (#57)', () => {
     })
 
     test('POST /signup answers before the mail is sent, for a new, an unverified and a verified address alike', async () => {
-      const appDir = makeMinimalApp('signup-timing')
+      const appDir = minimalApp()
       const mailed: string[] = []
       const auth = createAuth({
         secret: 'v051-timing-secret-32-bytes-minimum!',
@@ -528,7 +509,7 @@ describe('@prunellejs/auth v0.5.1 security & session fixes (#57)', () => {
     })
 
     test('POST /signup refuses an address with a comma, a semicolon or an angle bracket', async () => {
-      const appDir = makeMinimalApp('signup-email-chars')
+      const appDir = minimalApp()
       const auth = createAuth({ secret: 'v051-email-chars-secret-32-bytes-min!', requireEmailVerification: false })
       try {
         const app = await testApp({ root: appDir, plugins: [auth] })

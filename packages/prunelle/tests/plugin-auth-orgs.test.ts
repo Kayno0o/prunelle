@@ -1,20 +1,15 @@
-import { afterAll, describe, expect, test } from 'bun:test'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 import type { AuthMailPayload, AuthStore } from '../../plugin-auth/src/index'
 import { createAuth, memoryAuthStore } from '../../plugin-auth/src/index'
 import { createAuthGuard } from '../../plugin-auth/src/orgs'
 import { sqliteAuthStore } from '../../plugin-auth/src/sqlite'
+import { useTempFixtures } from './helpers/fixtures'
 import { postgresAuthStores } from './helpers/postgres-auth'
 import { makeRequestContext } from '../src/server/http'
 import { testApp } from '../src/test/index'
 
-const TMP = join(tmpdir(), `prunelle-auth-orgs-${Date.now()}`)
-
-afterAll(() => {
-  rmSync(TMP, { recursive: true, force: true })
-})
+const { makeApp, minimalApp } = useTempFixtures('prunelle-auth-orgs-')
 
 function extractCookie(res: Response, name: string): string | undefined {
   for (const h of res.headers.getSetCookie()) {
@@ -32,13 +27,6 @@ describe('@prunellejs/auth — Organizations, Invitations & Org-Scoped Guards (#
     ...postgresAuthStores(),
   ] as const) {
     test(`${label}: create org, mail invites, wrong-email rejection, role updates, last-owner protection, auth.guard({ org, role }), and RGPD export/delete`, async () => {
-      const appDir = join(TMP, `orgs-${label}`)
-      const routesDir = join(appDir, 'src', 'routes')
-      mkdirSync(join(routesDir, 'org', '[org]'), { recursive: true })
-      mkdirSync(join(routesDir, 'team', '[teamSlug]'), { recursive: true })
-      mkdirSync(join(routesDir, 'custom-org'), { recursive: true })
-      mkdirSync(join(routesDir, 'global-admin'), { recursive: true })
-
       const mailed: AuthMailPayload[] = []
       const store = makeStore()
       const auth = createAuth({
@@ -55,51 +43,54 @@ describe('@prunellejs/auth — Organizations, Invitations & Org-Scoped Guards (#
       const authKey = `__TEST_AUTH_ORG_${label}`
       ;(globalThis as Record<string, unknown>)[authKey] = auth
 
-      writeFileSync(join(routesDir, 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
-      writeFileSync(join(routesDir, 'org', '[org]', '_middleware.ts'), `
-        import type { Auth } from '${join(import.meta.dir, '../../plugin-auth/src/index.ts')}'
+      const authEntry = join(import.meta.dir, '../../plugin-auth/src/index.ts')
+      const appDir = makeApp({
+        'src/routes/index.tsx': 'export default function Home() { return <main>ok</main> }',
+        'src/routes/org/[org]/_middleware.ts': `
+        import type { Auth } from '${authEntry}'
         const auth = (globalThis as Record<string, Auth>)['${authKey}']!
         export default auth.guard({ org: true, role: ['owner', 'admin'] })
-      `)
-      writeFileSync(join(routesDir, 'org', '[org]', 'index.ts'), `
+      `,
+        'src/routes/org/[org]/index.ts': `
         import type { RequestContext } from 'prunelle/server'
         export function GET(ctx: RequestContext) {
           return ctx.json({ org: ctx.locals.org, membership: ctx.locals.orgMembership })
         }
-      `)
-      writeFileSync(join(routesDir, 'team', '[teamSlug]', '_middleware.ts'), `
-        import type { Auth } from '${join(import.meta.dir, '../../plugin-auth/src/index.ts')}'
+      `,
+        'src/routes/team/[teamSlug]/_middleware.ts': `
+        import type { Auth } from '${authEntry}'
         const auth = (globalThis as Record<string, Auth>)['${authKey}']!
         export default auth.guard({ org: 'teamSlug' })
-      `)
-      writeFileSync(join(routesDir, 'team', '[teamSlug]', 'index.ts'), `
+      `,
+        'src/routes/team/[teamSlug]/index.ts': `
         import type { RequestContext } from 'prunelle/server'
         export function GET(ctx: RequestContext) {
           return ctx.json({ slug: ctx.locals.org?.slug, role: ctx.locals.orgMembership?.role })
         }
-      `)
-      writeFileSync(join(routesDir, 'custom-org', '_middleware.ts'), `
-        import type { Auth } from '${join(import.meta.dir, '../../plugin-auth/src/index.ts')}'
+      `,
+        'src/routes/custom-org/_middleware.ts': `
+        import type { Auth } from '${authEntry}'
         const auth = (globalThis as Record<string, Auth>)['${authKey}']!
         export default auth.guard({ org: ctx => ctx.request.headers.get('x-org') ?? undefined, role: 'member' })
-      `)
-      writeFileSync(join(routesDir, 'custom-org', 'index.ts'), `
+      `,
+        'src/routes/custom-org/index.ts': `
         import type { RequestContext } from 'prunelle/server'
         export function GET(ctx: RequestContext) {
           return ctx.json({ orgId: ctx.locals.org?.id, role: ctx.locals.orgMembership?.role })
         }
-      `)
-      writeFileSync(join(routesDir, 'global-admin', '_middleware.ts'), `
-        import type { Auth } from '${join(import.meta.dir, '../../plugin-auth/src/index.ts')}'
+      `,
+        'src/routes/global-admin/_middleware.ts': `
+        import type { Auth } from '${authEntry}'
         const auth = (globalThis as Record<string, Auth>)['${authKey}']!
         export default auth.guard({ role: 'admin' })
-      `)
-      writeFileSync(join(routesDir, 'global-admin', 'index.ts'), `
+      `,
+        'src/routes/global-admin/index.ts': `
         import type { RequestContext } from 'prunelle/server'
         export function GET(ctx: RequestContext) {
           return ctx.json({ ok: true })
         }
-      `)
+      `,
+      })
 
       const origin = 'http://localhost'
       const app = await testApp({ root: appDir, plugins: [auth] })
@@ -308,9 +299,7 @@ describe('@prunellejs/auth — Organizations, Invitations & Org-Scoped Guards (#
   }
 
   test('sends at most 3 invites to one address in 10 minutes', async () => {
-    const appDir = join(TMP, 'orgs-invite-limit')
-    mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
-    writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+    const appDir = minimalApp()
     const auth = createAuth({ secret: 'orgs-invite-limit-secret-at-least-32-bytes!', requireEmailVerification: false, orgs: true, rateLimit: { max: 100 }, sendMail() {} })
     const app = await testApp({ root: appDir, plugins: [auth] })
     try {
@@ -330,9 +319,7 @@ describe('@prunellejs/auth — Organizations, Invitations & Org-Scoped Guards (#
   })
 
   test('an org invite to an invalid email answers 400 without the prunelle prefix, as /magic-link does (#198)', async () => {
-    const appDir = join(TMP, 'orgs-invite-bad-email')
-    mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
-    writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+    const appDir = minimalApp()
     const auth = createAuth({ secret: 'orgs-invite-bad-email-secret-at-least-32-bytes!', requireEmailVerification: false, orgs: true, rateLimit: { max: 100 }, sendMail() {} })
     const app = await testApp({ root: appDir, plugins: [auth] })
     try {
@@ -354,9 +341,7 @@ describe('@prunellejs/auth — Organizations, Invitations & Org-Scoped Guards (#
   })
 
   test('unauthenticated org invites do not exhaust mailLimit, and mailLimit is shared across mail routes (#198)', async () => {
-    const appDir = join(TMP, 'orgs-invite-limit-198')
-    mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
-    writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+    const appDir = minimalApp()
     const auth = createAuth({
       secret: 'orgs-invite-198-secret-at-least-32-bytes!!',
       requireEmailVerification: true,

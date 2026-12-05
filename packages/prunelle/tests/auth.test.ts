@@ -1,8 +1,6 @@
 import type { AuthStore } from '../../plugin-auth/src/store'
-import { afterAll, afterEach, describe, expect, jest, setSystemTime, test } from 'bun:test'
+import { afterEach, describe, expect, jest, setSystemTime, test } from 'bun:test'
 import { Database } from 'bun:sqlite'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createAuth, github, memoryAuthStore, oauthProvider, safeRedirect } from '../../plugin-auth/src/index'
 import { checkProject } from '../src/cli/check'
@@ -10,11 +8,12 @@ import { createAppContext, runWithAppContext } from '../src/plugins/context'
 import { definePlugin, JOBS_SERVICE } from '../src/plugins/index'
 import { sqliteAuthStore } from '../../plugin-auth/src/sqlite'
 import { AuthStoreConflict } from '../../plugin-auth/src/store-errors'
+import { useTempFixtures } from './helpers/fixtures'
 import { postgresAuthStores } from './helpers/postgres-auth'
 import { createMailer } from '../../plugin-mail/src/index'
 import { testApp } from '../src/test/index'
 
-const TMP = join(tmpdir(), `prunelle-auth-${Date.now()}`)
+const { makeTemp, makeApp, minimalApp } = useTempFixtures('prunelle-auth-')
 
 // Whether `run` fails, as a store that answers synchronously throws and one that answers asynchronously rejects.
 async function throws(run: () => unknown): Promise<boolean> {
@@ -26,10 +25,6 @@ async function throws(run: () => unknown): Promise<boolean> {
   }
   return false
 }
-
-afterAll(() => {
-  rmSync(TMP, { recursive: true, force: true })
-})
 
 describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
   test('safeRedirect rejects open redirects and preserves relative paths', () => {
@@ -56,11 +51,7 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
   })
 
   test('full password signup/signin/signout, CSRF, guards, server action ctx.locals.user, magic link + @prunellejs/mail, SQLite persistence, and OAuth2 + PKCE', async () => {
-    const appDir = join(TMP, 'auth-app')
-    const routesDir = join(appDir, 'src', 'routes')
-    const dbPath = join(TMP, 'auth.sqlite')
-    mkdirSync(join(routesDir, 'dashboard'), { recursive: true })
-    mkdirSync(join(routesDir, 'admin'), { recursive: true })
+    const dbPath = join(makeTemp('auth-db-'), 'auth.sqlite')
 
     // Local mock OAuth2 + PKCE server
     let lastCodeChallenge = ''
@@ -125,21 +116,21 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
     // Expose auth instance via globalThis so compiled test route files share the same guard/auth
     ;(globalThis as Record<string, unknown>).__TEST_AUTH = auth
 
-    writeFileSync(join(routesDir, 'index.tsx'), `
+    const authEntry = join(import.meta.dir, '../../plugin-auth/src/index.ts')
+    const appDir = makeApp({
+      'src/routes/index.tsx': `
       export default function Home({ locals }: { locals: { user?: { email: string } } }) {
         return <main><p id="who">{locals.user ? locals.user.email : 'guest'}</p></main>
       }
-    `)
-
-    writeFileSync(join(routesDir, 'dashboard', '_middleware.ts'), `
-      import type { Auth } from '${join(import.meta.dir, '../../plugin-auth/src/index.ts')}'
+    `,
+      'src/routes/dashboard/_middleware.ts': `
+      import type { Auth } from '${authEntry}'
       const auth = (globalThis as Record<string, Auth>).__TEST_AUTH!
       export default auth.guard({ redirectTo: '/login' })
-    `)
-
-    writeFileSync(join(routesDir, 'dashboard', 'index.tsx'), `
+    `,
+      'src/routes/dashboard/index.tsx': `
       import { action } from 'prunelle/server'
-      import type { Auth } from '${join(import.meta.dir, '../../plugin-auth/src/index.ts')}'
+      import type { Auth } from '${authEntry}'
       const auth = (globalThis as Record<string, Auth>).__TEST_AUTH!
 
       export const createNote = action(async (ctx) => {
@@ -156,15 +147,13 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
           </main>
         )
       }
-    `)
-
-    writeFileSync(join(routesDir, 'admin', '_middleware.ts'), `
-      import type { Auth } from '${join(import.meta.dir, '../../plugin-auth/src/index.ts')}'
+    `,
+      'src/routes/admin/_middleware.ts': `
+      import type { Auth } from '${authEntry}'
       const auth = (globalThis as Record<string, Auth>).__TEST_AUTH!
       export default auth.guard({ role: 'admin' })
-    `)
-
-    writeFileSync(join(routesDir, 'admin', 'index.tsx'), `
+    `,
+      'src/routes/admin/index.tsx': `
       import { action } from 'prunelle/server'
 
       export const purge = action(async () => ({ purged: true }))
@@ -172,7 +161,8 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
       export default function Admin() {
         return <main><h1>Secret Admin</h1></main>
       }
-    `)
+    `,
+    })
 
     try {
       const app = await testApp({
@@ -386,7 +376,7 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
   })
 
   test('sqliteAuthStore on a file creates it at first use, so importing the config at build creates no database (#141)', async () => {
-    const dbPath = join(TMP, 'lazy', 'data', 'auth.sqlite')
+    const dbPath = join(makeTemp('lazy-'), 'data', 'auth.sqlite')
     const unused = sqliteAuthStore(dbPath)
     unused.close?.()
     expect(await Bun.file(dbPath).exists()).toBe(false)
@@ -402,7 +392,7 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
   })
 
   test('a relative sqliteAuthStore path lands under the root of the app that opens it, not the working directory (#146)', async () => {
-    const root = join(TMP, 'app-root')
+    const root = makeTemp('app-root-')
     const ctx = createAppContext({ root, outDir: join(root, 'dist'), publicDir: join(root, 'dist/public'), assetPrefix: '', dev: false })
     const store = sqliteAuthStore('data/rel.sqlite')
     await runWithAppContext(ctx, () => store.getUserByEmail('a@example.com'))
@@ -455,9 +445,7 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
   })
 
   test('builds mailed sign-in links and OAuth callbacks from `site`, never from the request host', async () => {
-    const appDir = join(TMP, 'site-app')
-    mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
-    writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+    const appDir = minimalApp()
     const mailed: string[] = []
     let tokenRedirectUri = null as string | null
     const tokenServer = Bun.serve({
@@ -497,13 +485,11 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
   })
 
   test('with no store of its own, keeps accounts in the app\'s SQLite store, where every process finds them (#338)', async () => {
-    const appDir = join(TMP, 'shared-store-app')
-    mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
-    writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+    const appDir = minimalApp()
     const options = { secret: 'shared-store-test-secret-32-bytes!', site: 'http://localhost', sendMail: () => {} }
     const authOne = createAuth(options)
     const authTwo = createAuth(options)
-    const store = join(appDir, 'app.db')
+    const store = join(makeTemp('shared-store-'), 'app.db')
     const one = await testApp({ root: appDir, plugins: [authOne], store })
     const two = await testApp({ root: appDir, prebuilt: true, plugins: [authTwo], store })
     try {
@@ -524,9 +510,7 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
   })
 
   test('a form post that fails goes back to its page with a code auth.formMessage turns into the message, never a JSON page', async () => {
-    const appDir = join(TMP, 'form-message-app')
-    mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
-    writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+    const appDir = minimalApp()
     const auth = createAuth({ store: memoryAuthStore(), secret: 'form-message-test-secret-32-bytes!', site: 'http://localhost', sendMail: () => {} })
     const app = await testApp({ root: appDir, plugins: [auth] })
     const fromLogin = { referer: 'http://localhost/login?next=%2Fdashboard&error=signup.email-taken' }
@@ -562,10 +546,7 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
   })
 
   test('rate-limits repeated failed sign-in attempts with 429', async () => {
-    const appDir = join(TMP, 'rate-app')
-    const routesDir = join(appDir, 'src', 'routes')
-    mkdirSync(routesDir, { recursive: true })
-    writeFileSync(join(routesDir, 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+    const appDir = minimalApp()
 
     const auth = createAuth({
       secret: 'rate-limit-test-secret-32-chars-min',
@@ -591,15 +572,12 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
   })
 
   test('#3558: resolves session lazily on first read, skips asset/internal routes, and writes sliding expiry at most once per interval', async () => {
-    const appDir = join(TMP, 'lazy-auth-app')
-    const routesDir = join(appDir, 'src', 'routes')
-    mkdirSync(join(appDir, 'public'), { recursive: true })
-    mkdirSync(routesDir, { recursive: true })
-    writeFileSync(join(appDir, 'public', 'logo.txt'), 'brand')
-    writeFileSync(join(routesDir, 'index.tsx'), `
+    const appDir = makeApp({
+      'public/logo.txt': 'brand',
+      'src/routes/index.tsx': `
       export default function PublicHome() { return <main>public-only</main> }
-    `)
-    writeFileSync(join(routesDir, 'me.tsx'), `
+    `,
+      'src/routes/me.tsx': `
       import type { PageProps } from 'prunelle'
       export default function Me({ locals }: PageProps) {
         const a = locals.user?.email ?? 'anon'
@@ -607,7 +585,8 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
         const s = locals.session?.id ? 'yes' : 'no'
         return <p>{a}:{b}:{s}</p>
       }
-    `)
+    `,
+    })
 
     const baseStore = memoryAuthStore()
     let getSessionCalls = 0
@@ -682,12 +661,12 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
   })
 
   test('#363: a store that cannot extend a session leaves the request signed in and logs the failure without the token', async () => {
-    const appDir = join(TMP, 'renew-failure-app')
-    mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
-    writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), `
+    const appDir = makeApp({
+      'src/routes/index.tsx': `
       import type { PageProps } from 'prunelle'
       export default function Home({ locals }: PageProps) { return <p>{locals.user?.email ?? 'anon'}</p> }
-    `)
+    `,
+    })
     const baseStore = memoryAuthStore()
     let failRenewals = false
     const store: typeof baseStore = {
@@ -722,9 +701,7 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
   })
 
   test('reRegisterUnverified re-checks emailVerified after hashPassword (#209)', async () => {
-    const appDir = join(TMP, 'issue209-reregister-race')
-    mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
-    writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+    const appDir = minimalApp()
 
     const mailed: string[] = []
     const baseStore = memoryAuthStore()
@@ -785,9 +762,7 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
   })
 
   test('mailLimit runs only after validation and skips signup when requireEmailVerification is false (#198)', async () => {
-    const appDir = join(TMP, 'issue198-signup-mail-limit')
-    mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
-    writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+    const appDir = minimalApp()
 
     // 1. Invalid signups (short password) must not burn the mail quota
     const auth1 = createAuth({
@@ -833,9 +808,7 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
     ...postgresAuthStores(),
   ] as const) {
     test(`${label}: enforces email & passkey uniqueness and handles concurrent signup without 500 (#188)`, async () => {
-      const appDir = join(TMP, `issue188-${label}`)
-      mkdirSync(join(appDir, 'src', 'routes'), { recursive: true })
-      writeFileSync(join(appDir, 'src', 'routes', 'index.tsx'), 'export default function Home() { return <main>ok</main> }')
+      const appDir = minimalApp()
 
       const store = makeStore()
       const auth = createAuth({
@@ -1174,7 +1147,8 @@ describe('accounts nobody signs in to are deleted after a warning mail (#334)', 
   })
 
   test('requires names what the purge cannot run without, and check warns when accounts are kept forever', async () => {
-    const ctx = { root: TMP, site: undefined, consentCategories: [], store: 'data/app.db' }
+    const root = makeTemp('inactivity-check-')
+    const ctx = { root, site: undefined, consentCategories: [], store: 'data/app.db' }
     const problems = async (options: Partial<Parameters<typeof createAuth>[0]>, site?: string): Promise<string[]> => {
       const auth = createAuth({ secret, requireEmailVerification: false, ...options })
       auth.dispose()
@@ -1191,7 +1165,7 @@ describe('accounts nobody signs in to are deleted after a warning mail (#334)', 
       const found: string[] = []
       const auth = createAuth({ secret, store: memoryAuthStore(), ...options })
       auth.dispose()
-      await auth.check!({ root: TMP, routesDir: join(TMP, 'src/routes'), error() {}, warn: message => found.push(message) })
+      await auth.check!({ root, routesDir: join(root, 'src/routes'), error() {}, warn: message => found.push(message) })
       return found.filter(line => line.includes('inactivity'))
     }
     expect(await warnings({})).toEqual(['[auth/no-inactivity] accounts are kept until their owner deletes them, even when nobody signs in for years, which the CNIL does not deem proportionate: pass `inactivity: true` to `createAuth()` to delete an account after 2 years without a sign-in, its owner warned by mail 30 days before, or `inactivity: false` to keep accounts on purpose.'])
@@ -1207,9 +1181,7 @@ describe('accounts nobody signs in to are deleted after a warning mail (#334)', 
   })
 
   test('the purge runs daily on @prunellejs/jobs when the app has it', async () => {
-    const dir = join(TMP, 'inactivity-jobs')
-    mkdirSync(join(dir, 'src/routes'), { recursive: true })
-    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Jobs</h1> }\n')
+    const dir = minimalApp()
     const scheduled: Array<{ name: string, cron: string, handler: () => void | Promise<void> }> = []
     const jobs = definePlugin({
       name: '@prunellejs/jobs',
@@ -1234,10 +1206,10 @@ describe('accounts nobody signs in to are deleted after a warning mail (#334)', 
   })
 
   test('without @prunellejs/jobs, each process runs the purge a minute after it starts, and prunelle check never does', async () => {
-    const dir = join(TMP, 'inactivity-timer')
-    mkdirSync(join(dir, 'src/routes'), { recursive: true })
-    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Timer</h1> }\n')
-    writeFileSync(join(dir, 'prunelle.config.ts'), 'export default { plugins: [(globalThis as any).checkedAuth] }\n')
+    const dir = makeApp({
+      'src/routes/index.tsx': 'export default function Home() { return <h1>Timer</h1> }\n',
+      'prunelle.config.ts': 'export default { plugins: [(globalThis as any).checkedAuth] }\n',
+    })
     const { auth, mailed } = idleAuth(memoryAuthStore())
     ;(globalThis as { checkedAuth?: unknown }).checkedAuth = auth
     at(0)

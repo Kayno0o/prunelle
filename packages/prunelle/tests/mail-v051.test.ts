@@ -1,8 +1,5 @@
 import type { SentMail, SmtpOptions } from '../../plugin-mail/src/index'
-import { afterAll, describe, expect, it } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { describe, expect, it } from 'bun:test'
 import { createJobs } from '../../plugin-jobs/src/index'
 import {
   buildMimeMessage,
@@ -17,18 +14,9 @@ import {
   transportFromUrl,
 } from '../../plugin-mail/src/index'
 import { testApp } from '../src/test/index'
+import { useTempFixtures } from './helpers/fixtures'
 
-const tempDirs: string[] = []
-function makeTemp(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
-}
-
-afterAll(() => {
-  for (const d of tempDirs)
-    rmSync(d, { recursive: true, force: true })
-})
+const { minimalApp } = useTempFixtures('prunelle-mail-')
 
 function sampleMail(id = 'mail-v051-1'): SentMail {
   return {
@@ -537,9 +525,7 @@ describe('@prunellejs/mail v0.5.1 (#60)', () => {
 
   describe('/_pru/mail preview route gating', () => {
     it('does not mount /_pru/mail on a built server with NODE_ENV=development, while still mounting under dev: true and NODE_ENV=test', async () => {
-      const dir = makeTemp('prunelle-mail-gating-')
-      mkdirSync(join(dir, 'src/routes'), { recursive: true })
-      writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Hi</h1> }\n')
+      const dir = minimalApp()
 
       const builtDevEnvMail = createMailer({
         from: 'App <noreply@example.test>',
@@ -1224,9 +1210,7 @@ describe('SMTP protocol, MIME extensions, and env auto-detection (#387)', () => 
     }
 
     // 4. Dev outbox preview + @prunellejs/jobs binary attachment JSON round-trip
-    const dir = makeTemp('prunelle-mail-rich-')
-    mkdirSync(join(dir, 'src/routes'), { recursive: true })
-    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Hi</h1> }\n')
+    const dir = minimalApp()
     const delivered: SentMail[] = []
     const mailer = createMailer({
       from: 'App <sender@example.test>',

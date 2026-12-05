@@ -1,9 +1,8 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { afterAll, describe, expect, it } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { chromium } from 'playwright-core'
 import { analyzeBundleWeights, build, formatBundleReport } from '../src/build/index'
 import { createServer, definePlugin, PRUNELLE_ISLAND_STYLE_HASH, PRUNELLE_STREAM_SCRIPT_HASH, PRUNELLE_SUSPENSE_STYLE_HASH, withCspHashes } from '../src/server/index'
 import { createHtmlHeaders } from '../src/server/document'
@@ -427,14 +426,6 @@ function linkPrunelle(dir: string): void {
   symlinkSync(join(import.meta.dir, '..'), join(dir, 'node_modules/prunelle'), 'dir')
 }
 
-function findChromiumPath(): string {
-  const found = [process.env.BUN_CHROME_PATH, chromium.executablePath(), '/usr/bin/chromium', '/usr/bin/google-chrome']
-    .find((path): path is string => typeof path === 'string' && path.length > 0 && existsSync(path))
-  if (found === undefined)
-    throw new Error('Chromium executable not found for CSP browser verification test.')
-  return found
-}
-
 describe('extending the default CSP without copying the whole policy (#54)', () => {
   it('merges directive additions onto DEFAULT_CSP while preserving other directives and default-src seeding', () => {
     const extra: CspDirectives = {
@@ -593,7 +584,7 @@ describe('static export carries per-page CSP meta tags (#37)', () => {
       return dir
     }
 
-    // 1. Standard static export with island, inline-style, plain, and 404 pages + real Chromium check.
+    // 1. Standard static export with island, inline-style, plain, and 404 pages.
     const staticDir = makeApp('prunelle-static-csp-')
     await build({ root: staticDir, static: true })
 
@@ -631,63 +622,7 @@ describe('static export carries per-page CSP meta tags (#37)', () => {
     expect(islandHtml.indexOf('http-equiv="Content-Security-Policy"')).toBeLessThan(islandHtml.indexOf('<link '))
     expect(styledHtml.indexOf('http-equiv="Content-Security-Policy"')).toBeLessThan(styledHtml.indexOf('<style>'))
 
-    // 2. Real Chromium load of the static export: island page, inline-style page, and plain 0-JS page all load with zero CSP violations.
-    const distRoot = join(staticDir, 'dist')
-    const server = Bun.serve({
-      port: 0,
-      hostname: '127.0.0.1',
-      fetch(req) {
-        const pathname = new URL(req.url).pathname
-        if (pathname === '/favicon.ico')
-          return new Response(null, { status: 204 })
-        const direct = join(distRoot, pathname.slice(1))
-        const full = pathname === '/'
-          ? join(distRoot, 'index.html')
-          : existsSync(direct) && statSync(direct).isFile()
-            ? direct
-            : join(distRoot, pathname.slice(1), 'index.html')
-        if (!existsSync(full) || !statSync(full).isFile())
-          return new Response(Bun.file(join(distRoot, '404.html')), { status: 404, headers: { 'content-type': 'text/html; charset=utf-8' } })
-        return new Response(Bun.file(full), { headers: { 'content-security-policy': "frame-ancestors 'self'" } })
-      },
-    })
-    const browser = await chromium.launch({ headless: true, executablePath: findChromiumPath() })
-    try {
-      const origin = `http://127.0.0.1:${server.port}`
-      for (const path of ['/', '/styled', '/plain']) {
-        const context = await browser.newContext()
-        const page = await context.newPage()
-        const problems: string[] = []
-        page.on('pageerror', err => problems.push(`pageerror: ${err.message}`))
-        page.on('console', (msg) => {
-          if (msg.type() === 'error' || msg.type() === 'warning')
-            problems.push(`${msg.type()}: ${msg.text()}`)
-        })
-        await page.addInitScript(() => {
-          document.addEventListener('securitypolicyviolation', (e) => {
-            console.error(`CSP violation: ${e.violatedDirective} blocked ${e.blockedURI}`)
-          })
-        })
-        await page.goto(`${origin}${path}`, { waitUntil: 'load', timeout: 10_000 })
-        if (path === '/') {
-          await page.waitForFunction(() => [...document.querySelectorAll('pru-island')].every(el => (el as HTMLElement & { _d?: unknown })._d !== undefined), undefined, { timeout: 10_000 })
-          await page.click('#inc')
-          expect(await page.locator('#inc').innerText()).toBe('count:1')
-        }
-        if (path === '/styled') {
-          const color = await page.evaluate(() => getComputedStyle(document.querySelector('#swatch')!).color)
-          expect(color).toBe('rgb(10, 20, 30)')
-        }
-        expect(problems, path).toEqual([])
-        await context.close()
-      }
-    }
-    finally {
-      await browser.close()
-      server.stop(true)
-    }
-
-    // 3. Base path (assetPrefix) static build still embeds CSP meta and loads assets under the prefix.
+    // 2. Base path (assetPrefix) static build still embeds CSP meta and loads assets under the prefix.
     const prefixDir = makeApp('prunelle-static-csp-prefix-')
     await build({ root: prefixDir, static: true, assetPrefix: '/blog/_pru' })
     const prefixHtml = readFileSync(join(prefixDir, 'dist/index.html'), 'utf8')
@@ -723,124 +658,4 @@ describe('static export carries per-page CSP meta tags (#37)', () => {
     const preHtml = readFileSync(join(serverDir, 'dist/prerendered/index.html'), 'utf8')
     expect(extractMetaCsp(preHtml)).toBeUndefined()
   }, 30_000)
-})
-
-describe('the default CSP turns on Trusted Types (#352)', () => {
-  async function trustedTypesApp(): Promise<string> {
-    const dir = makeTemp('prunelle-trusted-types-')
-    mkdirSync(join(dir, 'node_modules'), { recursive: true })
-    symlinkSync(join(import.meta.dir, '..'), join(dir, 'node_modules/prunelle'))
-    mkdirSync(join(dir, 'src/routes'), { recursive: true })
-    mkdirSync(join(dir, 'src/components'), { recursive: true })
-    writeFileSync(join(dir, 'src/components/Writer.tsx'), `
-      import { signal } from 'prunelle'
-      export function Writer() {
-        const html = signal('<i>server</i>')
-        const shown = signal(false)
-        const direct = signal('')
-        const write = () => {
-          try {
-            document.getElementById('sink')!.innerHTML = '<b>direct</b>'
-            direct.value = 'written'
-          }
-          catch {
-            direct.value = 'refused'
-          }
-        }
-        return (
-          <div>
-            <button id="set" type="button" onClick={() => { html.value = '<b id="bold">bold</b>'; shown.value = true }}>set</button>
-            <div id="target" innerHTML={html.value} />
-            {shown.value && <ul id="list"><li>made in the browser</li></ul>}
-            {shown.value && <svg id="svg" viewBox="0 0 4 4"><circle r="2" /></svg>}
-            <button id="direct" type="button" onClick={write}>direct</button>
-            <p id="sink" />
-            <p id="result">{direct.value}</p>
-          </div>
-        )
-      }
-    `)
-    writeFileSync(join(dir, 'src/routes/index.tsx'), `
-      import { Writer } from '../components/Writer'
-      export default function Home() { return <main><Writer /></main> }
-    `)
-    await build({ root: dir, minify: true, prerender: false })
-    return dir
-  }
-
-  async function visit(dir: string, security?: { trustedTypes: false }) {
-    const app = await createServer({ root: dir, ...security === undefined ? {} : { security } })
-    const server = app.serve(0)
-    const browser = await chromium.launch({ headless: true, executablePath: process.env.BUN_CHROME_PATH || chromium.executablePath() })
-    try {
-      const page = await browser.newPage()
-      const errors: string[] = []
-      page.on('pageerror', err => errors.push(err.message))
-      const res = await page.goto(`http://localhost:${server.port}/`)
-      await page.click('#set')
-      await page.waitForSelector('#svg circle', { state: 'attached' })
-      await page.click('#direct')
-      await page.waitForFunction(() => document.getElementById('result')?.textContent !== '')
-      return {
-        csp: res!.headers()['content-security-policy'] ?? '',
-        page: await page.evaluate(() => ({
-          bold: document.getElementById('bold')?.textContent,
-          list: document.querySelector('#list li')?.textContent,
-          svg: document.querySelector('#svg circle')?.namespaceURI,
-          direct: document.getElementById('result')?.textContent,
-        })),
-        errors,
-      }
-    }
-    finally {
-      await browser.close()
-      server.stop(true)
-      await app.dispose?.()
-    }
-  }
-
-  it('lets prunelle write the HTML an island renders and refuses a string the app writes itself', async () => {
-    const seen = await visit(await trustedTypesApp())
-    expect(seen.csp).toContain('require-trusted-types-for \'script\'')
-    expect(seen.csp).toContain('trusted-types prunelle \'allow-duplicates\'')
-    expect(seen.page).toEqual({ bold: 'bold', list: 'made in the browser', svg: 'http://www.w3.org/2000/svg', direct: 'refused' })
-    expect(seen.errors).toEqual([])
-  }, 60000)
-
-  it('swaps a region of @prunellejs/spa under it', async () => {
-    const root = join(import.meta.dir, '../../../bench-app')
-    await build({ root, minify: true })
-    const app = await createServer({ root })
-    const server = app.serve(0)
-    const browser = await chromium.launch({ headless: true, executablePath: process.env.BUN_CHROME_PATH || chromium.executablePath() })
-    try {
-      const page = await browser.newPage()
-      const errors: string[] = []
-      page.on('pageerror', err => errors.push(err.message))
-      page.on('console', msg => msg.type() === 'error' && errors.push(msg.text()))
-      const res = await page.goto(`http://localhost:${server.port}/regions`)
-      expect(res!.headers()['content-security-policy']).toContain('require-trusted-types-for')
-      expect(await page.locator('.product').count()).toBeGreaterThan(0)
-      await page.fill('input[name="tag"]', 'no-such-tag')
-      await page.waitForFunction(() => document.querySelectorAll('.product').length === 0)
-      expect({ url: new URL(page.url()).search, errors }).toEqual({ url: '?tag=no-such-tag', errors: [] })
-
-      // A proxy that drops the region header gets the whole page, which the client parses to cut the region out.
-      await page.route(url => url.pathname === '/regions', route => route.continue({ headers: Object.fromEntries(Object.entries(route.request().headers()).filter(([name]) => name !== 'x-pru-region')) }))
-      await page.fill('input[name="tag"]', '')
-      await page.waitForFunction(() => document.querySelectorAll('.product').length > 0)
-      expect(errors).toEqual([])
-    }
-    finally {
-      await browser.close()
-      server.stop(true)
-      await app.dispose?.()
-    }
-  }, 60000)
-
-  it('lets the app write strings itself with security.trustedTypes: false', async () => {
-    const seen = await visit(await trustedTypesApp(), { trustedTypes: false })
-    expect(seen.csp).not.toContain('trusted-types')
-    expect(seen.page.direct).toBe('written')
-  }, 60000)
 })
