@@ -224,7 +224,9 @@ describe('prunelle only replaces a folder it marked as its own output (#3658)', 
       await build({ root: dir, minify: false })
     }
     finally {
-      chmodSync(locked, 0o755)
+      // Root, as in CI, deletes it all the same.
+      if (existsSync(locked))
+        chmodSync(locked, 0o755)
     }
 
     expect(dead.filter(folder => existsSync(folder))).toEqual([])
