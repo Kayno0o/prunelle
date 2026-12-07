@@ -4,6 +4,7 @@ import type { JSXChild, JSXElement, Program } from 'oxc-parser'
 import type { ModuleAnalysis } from './analyze'
 import { basename } from 'node:path'
 import { relPosix } from '../build/files'
+import { resolveImportPath } from '../build/resolve'
 import { ancestorFiles, fileToRoutePath } from '../build/routes'
 import { walk } from './ast'
 import { isComponentTag, jsxTagName, staticLiteral, unwrapTsExpr } from './shared'
@@ -83,6 +84,19 @@ function rendersTitle(program: Program): boolean {
   return found
 }
 
+/** The analysed files `file` imports a component from and renders it, as `<Card>` or `<ui.Card>`. */
+function renderedComponentFiles(file: string, analysis: ModuleAnalysis, analyses: ReadonlyMap<string, ModuleAnalysis>): string[] {
+  const files: string[] = []
+  for (const { source, specifiers } of analysis.imports) {
+    if (!specifiers.some(({ local }) => analysis.jsxTags.has(local) || [...analysis.jsxTags].some(tag => tag.startsWith(`${local}.`))))
+      continue
+    const target = resolveImportPath(file, source)
+    if (target !== undefined && analyses.has(target))
+      files.push(target)
+  }
+  return files
+}
+
 function lineAt(code: string, offset: number): number {
   let line = 1
   for (let i = code.indexOf('\n'); i !== -1 && i < offset; i = code.indexOf('\n', i + 1))
@@ -114,20 +128,25 @@ export function rgaaPageFindings(input: RgaaPageInput): RgaaPageFinding[] {
     }
     return found
   }
-  const titledCache = new Map<string, boolean>()
-  const titledOf = (file: string): boolean => {
-    let found = titledCache.get(file)
+  const ownTitleCache = new Map<string, boolean>()
+  const ownTitleOf = (file: string, analysis: ModuleAnalysis): boolean => {
+    let found = ownTitleCache.get(file)
     if (found === undefined) {
-      const analysis = analyses.get(file)
-      if (analysis === undefined)
-        found = true
-      else if (!analysis.hasJsx || !analysis.jsxTags.has('Head'))
-        found = false
-      else
-        found = rendersTitle(analysis.program)
-      titledCache.set(file, found)
+      found = analysis.hasJsx && analysis.jsxTags.has('Head') && rendersTitle(analysis.program)
+      ownTitleCache.set(file, found)
     }
     return found
+  }
+  // A title the file sets in its <Head>, or one a component it renders sets, through the components that one renders in turn.
+  const titledOf = (file: string): boolean => {
+    if (!analyses.has(file))
+      return true
+    const seen = new Set([file])
+    const visit = (current: string): boolean => {
+      const analysis = analyses.get(current)!
+      return ownTitleOf(current, analysis) || renderedComponentFiles(current, analysis, analyses).some(component => !seen.has(component) && seen.add(component) && visit(component))
+    }
+    return visit(file)
   }
   for (const file of routeFiles) {
     const layouts = ancestorFiles(routesDir, file, ['_layout.tsx'])

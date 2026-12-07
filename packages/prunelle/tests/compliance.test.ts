@@ -1619,6 +1619,27 @@ describe('#335 RGAA checks on link text, captions, table titles, skip links and 
     expect(await project({ 'src/routes/about.tsx': `import { Head } from 'prunelle'\nconst meta = <title>About</title>\nexport default function About() { return <><Head>{meta}</Head><p>about</p></> }\n` })).toEqual([])
   })
 
+  test('rgaa/page-title counts a title a component the page or its layout renders sets, and not one it only imports', async () => {
+    const bare = 'export default function About() { return <p>about</p> }\n'
+    const card = `import { Head } from 'prunelle'\nexport function Card() { return <Head><title>About</title></Head> }\n`
+    const rendering = (from: string) => `import { Card } from '${from}'\nexport default function About() { return <Card /> }\n`
+    expect(await project({ 'src/components/card.tsx': card, 'src/routes/about.tsx': rendering('../components/card') })).toEqual([])
+    expect(await project({ 'src/components/card.tsx': card, 'src/routes/about.tsx': `import * as ui from '../components/card'\nexport default function About() { return <ui.Card /> }\n` })).toEqual([])
+    expect(await project({
+      'src/components/card.tsx': card,
+      'src/components/header.tsx': `import { Card as Share } from './card'\nexport default function Header() { return <header><Share /></header> }\n`,
+      'src/routes/about.tsx': `import Header from '../components/header'\nexport default function About() { return <Header /> }\n`,
+    })).toEqual([])
+    expect(await project({ 'src/components/card.tsx': card, 'src/routes/_layout.tsx': `import { Card } from '../components/card'\nexport default function Layout({ children }) { return <main><Card />{children}</main> }\n`, 'src/routes/about.tsx': bare })).toEqual([])
+    // Imported, never rendered; and two components rendering each other, neither with a title.
+    expect(await project({ 'src/components/card.tsx': card, 'src/routes/about.tsx': `import { Card } from '../components/card'\nconsole.log(Card)\n${bare}` })).toHaveLength(1)
+    expect(await project({
+      'src/components/a.tsx': `import { B } from './b'\nexport function A() { return <B /> }\n`,
+      'src/components/b.tsx': `import { A } from './a'\nexport function B() { return <p><A /></p> }\n`,
+      'src/routes/about.tsx': rendering('../components/a').replaceAll('Card', 'A'),
+    })).toHaveLength(1)
+  })
+
   test('rgaa/page-title is left to @prunellejs/seo when it is there, and silenced like the other rules', async () => {
     const bare = 'export default function About() { return <p>about</p> }\n'
     expect(await project({ 'src/routes/about.tsx': bare }, `{ lang: 'fr', plugins: [{ name: '@prunellejs/seo' }], compliance: { legalNotice: false, privacyNotice: false } }`)).toEqual([])
