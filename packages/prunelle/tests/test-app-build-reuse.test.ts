@@ -59,6 +59,15 @@ describe('testApp reuses the build of this process while the app, its options an
     expect(rebuilt.text).toContain('<p>second</p>')
   })
 
+  test('alternating between two option sets on the same root reuses both builds', async () => {
+    writeHome('multi-slot')
+    const base = await open()
+    const alt = await open({ site: 'https://a.example' })
+    expect(alt.manifest).not.toBe(base.manifest!)
+    expect((await open()).manifest).toBe(base.manifest!)
+    expect((await open({ site: 'https://a.example' })).manifest).toBe(alt.manifest!)
+  })
+
   test('a file outside the app root that the build read builds again once it changes (#371)', async () => {
     const workspace = mkdtempSync(join(tmpdir(), 'prunelle-build-reuse-ws-'))
     try {

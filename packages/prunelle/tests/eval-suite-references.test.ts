@@ -1,7 +1,35 @@
-import { afterAll, describe, expect, it } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
 import { cleanEvalWorkspaces, gradeWorkspace } from './helpers/eval-reference'
 
+type TaskGrade = Awaited<ReturnType<typeof gradeWorkspace>>
+type TaskId = '01-static-blog-i18n' | '04-auth-crud-sqlite' | '05-streaming-regions' | '06-mcp-tools'
+type GradeKey = `${TaskId}:${'ref' | 'bare'}`
+type GradeOutcome = { ok: true, value: TaskGrade } | { ok: false, error: unknown }
+
+interface ReferenceSpec {
+  files: Record<string, string>
+  remove?: string[]
+}
+
+const EVAL_CONCURRENCY = 4
+
 afterAll(cleanEvalWorkspaces)
+
+async function runPool(jobs: Array<() => Promise<void>>, concurrency: number): Promise<void> {
+  let cursor = 0
+  const workers = Array.from({ length: Math.min(concurrency, jobs.length) }, async () => {
+    while (cursor < jobs.length) {
+      const next = jobs[cursor++]
+      if (next !== undefined)
+        await next()
+    }
+  })
+  await Promise.all(workers)
+}
+
+function markdownPost(title: string, date: string, summary: string, body: string): string {
+  return `---\ntitle: ${title}\ndate: '${date}'\nsummary: ${summary}\n---\n\n${body}\n`
+}
 
 // A sign-in or sign-up page: a @prunellejs/ui form posting to the auth plugin.
 function authPage(title: string, action: string, autocomplete: string): string {
@@ -28,14 +56,9 @@ export default function Page() {
 `
 }
 
-// Each eval task is graded on a minimal correct solution to its prompt, and the bare scaffold must fail:
-// a verify.ts that can never pass, or passes anything, would otherwise go unnoticed.
-describe('eval task reference solutions (#318)', () => {
-  it('01-static-blog-i18n passes a localized 0 KB blog and fails the bare scaffold', async () => {
-    const post = (title: string, date: string, summary: string, body: string) =>
-      `---\ntitle: ${title}\ndate: '${date}'\nsummary: ${summary}\n---\n\n${body}\n`
-
-    const grade = await gradeWorkspace('01-static-blog-i18n', {
+const REFERENCE_SPECS: Record<TaskId, ReferenceSpec> = {
+  '01-static-blog-i18n': {
+    files: {
       'prunelle.config.ts': `
 import { content } from '@prunellejs/content'
 import { i18n } from '@prunellejs/i18n'
@@ -85,10 +108,10 @@ const postSchema: StandardSchemaV1<unknown, PostMeta> = {
 
 export const posts = defineCollection({ dir: 'src/content/posts', localized: true, defaultLocale: 'en', schema: postSchema })
 `,
-      'src/content/posts/en/hello.md': post('Hello world', '2026-01-02', 'A first post', 'The first post body.'),
-      'src/content/posts/en/second.md': post('Second post', '2026-02-03', 'Another post', 'The second post body.'),
-      'src/content/posts/fr/hello.md': post('Bonjour le monde', '2026-01-02', 'Un premier billet', 'Le corps du premier billet.'),
-      'src/content/posts/fr/second.md': post('Deuxième billet', '2026-02-03', 'Un autre billet', 'Le corps du second billet.'),
+      'src/content/posts/en/hello.md': markdownPost('Hello world', '2026-01-02', 'A first post', 'The first post body.'),
+      'src/content/posts/en/second.md': markdownPost('Second post', '2026-02-03', 'Another post', 'The second post body.'),
+      'src/content/posts/fr/hello.md': markdownPost('Bonjour le monde', '2026-01-02', 'Un premier billet', 'Le corps du premier billet.'),
+      'src/content/posts/fr/second.md': markdownPost('Deuxième billet', '2026-02-03', 'Un autre billet', 'Le corps du second billet.'),
       'src/routes/index.tsx': `
 import type { PageProps } from 'prunelle'
 import { Head } from 'prunelle'
@@ -147,20 +170,10 @@ export default function PostPage({ data, locals }: PageProps<typeof load>) {
   )
 }
 `,
-    })
-    expect(grade.check.errors).toEqual([])
-    expect(grade.build.error).toBeUndefined()
-    expect(grade.build.maxEagerJsBytes).toBe(0)
-    expect(grade.assertions.filter(a => !a.ok)).toEqual([])
-    expect(grade.ok).toBe(true)
-
-    const bare = await gradeWorkspace('01-static-blog-i18n')
-    expect(bare.ok).toBe(false)
-    expect(bare.assertions.some(a => !a.ok)).toBe(true)
-  }, 60000)
-
-  it('04-auth-crud-sqlite passes a guarded notes CRUD on sqliteAuthStore and fails the bare scaffold', async () => {
-    const grade = await gradeWorkspace('04-auth-crud-sqlite', {
+    },
+  },
+  '04-auth-crud-sqlite': {
+    files: {
       'prunelle.config.ts': `
 import { ui } from '@prunellejs/ui/plugin'
 import { defineConfig } from 'prunelle/config'
@@ -342,22 +355,11 @@ test('a signed-up user creates a note, sees it listed and signs out', async () =
   expect((await app.get('/notes')).status).toBe(302)
 })
 `,
-    }, ['tests/app.test.ts', 'src/actions', 'src/routes/dashboard', 'db'])
-    expect(grade.check.errors).toEqual([])
-    expect(grade.build.error).toBeUndefined()
-    expect(grade.build.maxEagerJsBytes).toBeLessThanOrEqual(20 * 1024)
-    expect(grade.tests.output).toContain('1 pass')
-    expect(grade.tests.ok).toBe(true)
-    expect(grade.assertions.filter(a => !a.ok)).toEqual([])
-    expect(grade.ok).toBe(true)
-
-    const bare = await gradeWorkspace('04-auth-crud-sqlite')
-    expect(bare.ok).toBe(false)
-    expect(bare.assertions.some(a => !a.ok)).toBe(true)
-  }, 90000)
-
-  it('05-streaming-regions passes a streamed searchable Region and fails the bare scaffold', async () => {
-    const grade = await gradeWorkspace('05-streaming-regions', {
+    },
+    remove: ['tests/app.test.ts', 'src/actions', 'src/routes/dashboard', 'db'],
+  },
+  '05-streaming-regions': {
+    files: {
       'prunelle.config.ts': `
 import { defineConfig } from 'prunelle/config'
 
@@ -426,20 +428,10 @@ export default function SearchPage({ url }: PageProps) {
   )
 }
 `,
-    })
-    expect(grade.check.errors).toEqual([])
-    expect(grade.build.error).toBeUndefined()
-    expect(grade.build.maxEagerJsBytes).toBeLessThanOrEqual(15 * 1024)
-    expect(grade.assertions.filter(a => !a.ok)).toEqual([])
-    expect(grade.ok).toBe(true)
-
-    const bare = await gradeWorkspace('05-streaming-regions')
-    expect(bare.ok).toBe(false)
-    expect(bare.assertions.some(a => !a.ok)).toBe(true)
-  }, 60000)
-
-  it('06-mcp-tools passes bearer-guarded typed tools and fails the bare scaffold', async () => {
-    const grade = await gradeWorkspace('06-mcp-tools', {
+    },
+  },
+  '06-mcp-tools': {
+    files: {
       'src/actions/items.ts': `
 import type { StandardSchemaV1 } from 'prunelle/server'
 import { action } from 'prunelle/server'
@@ -509,14 +501,106 @@ export default function Status() {
   )
 }
 `,
-    })
+    },
+  },
+}
+
+// Each eval task is graded on a minimal correct solution to its prompt, and the bare scaffold must fail:
+// a verify.ts that can never pass, or passes anything, would otherwise go unnoticed.
+describe('eval task reference solutions (#318)', () => {
+  const outcomes = new Map<GradeKey, GradeOutcome>()
+
+  async function recordGrade(taskId: TaskId, kind: 'ref' | 'bare'): Promise<void> {
+    const key: GradeKey = `${taskId}:${kind}`
+    try {
+      const spec = REFERENCE_SPECS[taskId]
+      const value = kind === 'ref'
+        ? await gradeWorkspace(taskId, spec.files, spec.remove ?? [])
+        : await gradeWorkspace(taskId)
+      outcomes.set(key, { ok: true, value })
+    }
+    catch (error) {
+      outcomes.set(key, { ok: false, error })
+    }
+  }
+
+  function getGrade(taskId: TaskId, kind: 'ref' | 'bare'): TaskGrade {
+    const key: GradeKey = `${taskId}:${kind}`
+    const outcome = outcomes.get(key)
+    if (outcome === undefined)
+      throw new Error(`Missing graded workspace result for ${key}`)
+    if (!outcome.ok)
+      throw outcome.error
+    return outcome.value
+  }
+
+  beforeAll(async () => {
+    // Run the 8 workspace grades in a bounded pool. Start the heaviest task (04, which runs bun test) first,
+    // and serialize 06's ref and bare in one slot because its verifier mutates process.env.MCP_TOKEN.
+    await runPool([
+      () => recordGrade('04-auth-crud-sqlite', 'ref'),
+      () => recordGrade('01-static-blog-i18n', 'ref'),
+      () => recordGrade('05-streaming-regions', 'ref'),
+      async () => {
+        await recordGrade('06-mcp-tools', 'ref')
+        await recordGrade('06-mcp-tools', 'bare')
+      },
+      () => recordGrade('04-auth-crud-sqlite', 'bare'),
+      () => recordGrade('01-static-blog-i18n', 'bare'),
+      () => recordGrade('05-streaming-regions', 'bare'),
+    ], EVAL_CONCURRENCY)
+  }, 90000)
+
+  it('01-static-blog-i18n passes a localized 0 KB blog and fails the bare scaffold', () => {
+    const grade = getGrade('01-static-blog-i18n', 'ref')
+    expect(grade.check.errors).toEqual([])
+    expect(grade.build.error).toBeUndefined()
+    expect(grade.build.maxEagerJsBytes).toBe(0)
+    expect(grade.assertions.filter(a => !a.ok)).toEqual([])
+    expect(grade.ok).toBe(true)
+
+    const bare = getGrade('01-static-blog-i18n', 'bare')
+    expect(bare.ok).toBe(false)
+    expect(bare.assertions.some(a => !a.ok)).toBe(true)
+  })
+
+  it('04-auth-crud-sqlite passes a guarded notes CRUD on sqliteAuthStore and fails the bare scaffold', () => {
+    const grade = getGrade('04-auth-crud-sqlite', 'ref')
+    expect(grade.check.errors).toEqual([])
+    expect(grade.build.error).toBeUndefined()
+    expect(grade.build.maxEagerJsBytes).toBeLessThanOrEqual(20 * 1024)
+    expect(grade.tests.output).toContain('1 pass')
+    expect(grade.tests.ok).toBe(true)
+    expect(grade.assertions.filter(a => !a.ok)).toEqual([])
+    expect(grade.ok).toBe(true)
+
+    const bare = getGrade('04-auth-crud-sqlite', 'bare')
+    expect(bare.ok).toBe(false)
+    expect(bare.assertions.some(a => !a.ok)).toBe(true)
+  })
+
+  it('05-streaming-regions passes a streamed searchable Region and fails the bare scaffold', () => {
+    const grade = getGrade('05-streaming-regions', 'ref')
+    expect(grade.check.errors).toEqual([])
+    expect(grade.build.error).toBeUndefined()
+    expect(grade.build.maxEagerJsBytes).toBeLessThanOrEqual(15 * 1024)
+    expect(grade.assertions.filter(a => !a.ok)).toEqual([])
+    expect(grade.ok).toBe(true)
+
+    const bare = getGrade('05-streaming-regions', 'bare')
+    expect(bare.ok).toBe(false)
+    expect(bare.assertions.some(a => !a.ok)).toBe(true)
+  })
+
+  it('06-mcp-tools passes bearer-guarded typed tools and fails the bare scaffold', () => {
+    const grade = getGrade('06-mcp-tools', 'ref')
     expect(grade.check.errors).toEqual([])
     expect(grade.build.error).toBeUndefined()
     expect(grade.assertions.filter(a => !a.ok)).toEqual([])
     expect(grade.ok).toBe(true)
 
-    const bare = await gradeWorkspace('06-mcp-tools')
+    const bare = getGrade('06-mcp-tools', 'bare')
     expect(bare.ok).toBe(false)
     expect(bare.assertions.some(a => !a.ok)).toBe(true)
-  }, 60000)
+  })
 })

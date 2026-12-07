@@ -41,14 +41,24 @@ function hasTestFiles(dir: string): boolean {
   return walk(dir)
 }
 
-function runPrunelleCheck(dir: string): CheckSummary {
-  const proc = Bun.spawnSync([process.execPath, PRUNELLE_CLI_ENTRY, 'check', '--json', dir], {
-    cwd: dir,
+async function spawnCaptured(cmd: string[], cwd: string): Promise<{ exitCode: number, stdout: string, stderr: string }> {
+  const proc = Bun.spawn(cmd, {
+    cwd,
     stdout: 'pipe',
     stderr: 'pipe',
   })
-  const stdout = proc.stdout.toString().trim()
-  const stderr = proc.stderr.toString().trim()
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ])
+  return { exitCode, stdout, stderr }
+}
+
+async function runPrunelleCheck(dir: string): Promise<CheckSummary> {
+  const proc = await spawnCaptured([process.execPath, PRUNELLE_CLI_ENTRY, 'check', '--json', dir], dir)
+  const stdout = proc.stdout.trim()
+  const stderr = proc.stderr.trim()
 
   if (stdout.startsWith('{')) {
     try {
@@ -106,19 +116,15 @@ function parseBundleReport(stdout: string): BundleReport | undefined {
   }
 }
 
-function runPrunelleBuild(dir: string, maxJs?: string): { summary: BuildSummary, report?: BundleReport } {
+async function runPrunelleBuild(dir: string, maxJs?: string): Promise<{ summary: BuildSummary, report?: BundleReport }> {
   const args = [process.execPath, PRUNELLE_CLI_ENTRY, 'build', '--analyze', '--json']
   if (maxJs !== undefined)
     args.push('--max-js', maxJs)
   args.push(dir)
 
-  const proc = Bun.spawnSync(args, {
-    cwd: dir,
-    stdout: 'pipe',
-    stderr: 'pipe',
-  })
-  const stdout = proc.stdout.toString().trim()
-  const stderr = proc.stderr.toString().trim()
+  const proc = await spawnCaptured(args, dir)
+  const stdout = proc.stdout.trim()
+  const stderr = proc.stderr.trim()
   const report = parseBundleReport(stdout)
 
   const routeWeights = (report?.routes ?? []).map(r => ({
@@ -146,16 +152,12 @@ function runPrunelleBuild(dir: string, maxJs?: string): { summary: BuildSummary,
   return report !== undefined ? { summary, report } : { summary }
 }
 
-function runWorkspaceTests(dir: string): TestRunSummary {
+async function runWorkspaceTests(dir: string): Promise<TestRunSummary> {
   if (!hasTestFiles(dir)) {
     return { ran: false, ok: true, exitCode: 0, output: '' }
   }
-  const proc = Bun.spawnSync([process.execPath, 'test'], {
-    cwd: dir,
-    stdout: 'pipe',
-    stderr: 'pipe',
-  })
-  const output = `${proc.stdout.toString()}\n${proc.stderr.toString()}`.trim()
+  const proc = await spawnCaptured([process.execPath, 'test'], dir)
+  const output = `${proc.stdout}\n${proc.stderr}`.trim()
   return {
     ran: true,
     ok: proc.exitCode === 0,
@@ -204,11 +206,11 @@ export async function gradeTask(
     }
   }
 
-  const check = runPrunelleCheck(dir)
-  const { summary: build, report: bundleReport } = runPrunelleBuild(dir, task.spec.maxJs)
+  const check = await runPrunelleCheck(dir)
+  const { summary: build, report: bundleReport } = await runPrunelleBuild(dir, task.spec.maxJs)
   const tests = options.skipTests === true
     ? { ran: false, ok: true, exitCode: 0, output: '' }
-    : runWorkspaceTests(dir)
+    : await runWorkspaceTests(dir)
 
   let assertions = [] as TaskGrade['assertions']
   const manifestPath = join(dir, 'dist/manifest.json')

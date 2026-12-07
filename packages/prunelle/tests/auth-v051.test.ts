@@ -470,12 +470,22 @@ describe('@prunellejs/auth v0.5.1 security & session fixes (#57)', () => {
     test('POST /signup answers before the mail is sent, for a new, an unverified and a verified address alike', async () => {
       const appDir = minimalApp()
       const mailed: string[] = []
+      let releaseMail!: () => void
+      const mailGate = new Promise<void>((resolve) => {
+        releaseMail = resolve
+      })
+      let resolveTwoMailed!: () => void
+      const twoMailed = new Promise<void>((resolve) => {
+        resolveTwoMailed = resolve
+      })
       const auth = createAuth({
         secret: 'v051-timing-secret-32-bytes-minimum!',
         site: 'https://app.example',
         sendMail: async (m) => {
-          await Bun.sleep(400)
+          await mailGate
           mailed.push(m.url)
+          if (mailed.length === 2)
+            resolveTwoMailed()
         },
       })
       try {
@@ -490,7 +500,8 @@ describe('@prunellejs/auth v0.5.1 security & session fixes (#57)', () => {
         const unverified = await timed('other-password-456')
         expect([first.status, unverified.status]).toEqual([202, 202])
         expect(mailed.length).toBe(0)
-        await Bun.sleep(900)
+        releaseMail()
+        await twoMailed
         expect(mailed.length).toBe(2)
 
         const token = new URL(mailed[1]!).searchParams.get('token')!
@@ -500,10 +511,11 @@ describe('@prunellejs/auth v0.5.1 security & session fixes (#57)', () => {
         expect(verified.status).toBe(202)
         expect(mailed.length).toBe(2) // no mail sent for verified account
 
-        // None of the three waits for the 400 ms mail.
+        // None of the three waits for mail delivery.
         expect(Math.max(first.ms, unverified.ms, verified.ms)).toBeLessThan(300)
       }
       finally {
+        releaseMail()
         auth.dispose()
       }
     })

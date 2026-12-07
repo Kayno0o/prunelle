@@ -3,7 +3,7 @@
 import type { BuildCache, BuildManifest } from '../build/index'
 import type { FileStamp } from '../build/graph'
 import type { PrunellePlugin } from '../plugins/types'
-import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
 import { stampsMatch } from '../build/graph'
 
@@ -52,16 +52,23 @@ export interface TestBuild {
   manifest: BuildManifest
 }
 
-const lastBuilds = new Map<string, { key: string, build: TestBuild, outside: ReadonlyMap<string, FileStamp> }>()
+const MAX_REUSED_BUILDS = 64
 
-function slotKey(root: string, options: ReusableBuildOptions): string {
-  return options.pluginsOverridden === true ? `${root}\0plugins` : root
-}
+const lastBuilds = new Map<string, { build: TestBuild, outside: ReadonlyMap<string, FileStamp> }>()
 
-/** This process's last build of `root` when nothing it depends on has changed since. */
+/** A cached build of `root` in this process when nothing it depends on has changed since. */
 export function reusableBuild(root: string, options: ReusableBuildOptions): TestBuild | undefined {
-  const last = lastBuilds.get(slotKey(root, options))
-  return last !== undefined && last.key === buildKey(root, options) && stampsMatch(last.outside) ? last.build : undefined
+  const key = buildKey(root, options)
+  const entry = lastBuilds.get(key)
+  if (entry === undefined)
+    return undefined
+  if (!existsSync(entry.build.outDir) || !stampsMatch(entry.outside)) {
+    lastBuilds.delete(key)
+    return undefined
+  }
+  lastBuilds.delete(key)
+  lastBuilds.set(key, entry)
+  return entry.build
 }
 
 /** Remembers a build of `root`, keyed on the files as the build left them (it writes route types into `src/`) and on the files it read that the fingerprint leaves out (outside the root, or ignored by git), which `cache` recorded. */
@@ -75,12 +82,20 @@ export function rememberBuild(root: string, options: ReusableBuildOptions, build
         outside.set(file, stamp)
     }
   }
-  lastBuilds.set(slotKey(root, options), { key: buildKey(root, options, files), build, outside })
+  const key = buildKey(root, options, files)
+  lastBuilds.delete(key)
+  lastBuilds.set(key, { build, outside })
+  while (lastBuilds.size > MAX_REUSED_BUILDS) {
+    const oldest = lastBuilds.keys().next().value
+    if (oldest === undefined)
+      break
+    lastBuilds.delete(oldest)
+  }
 }
 
 function buildKey(root: string, options: ReusableBuildOptions, files = appFiles(root)): string {
   const env = Object.entries(process.env).sort(([a], [b]) => a < b ? -1 : 1)
-  return `${JSON.stringify(options)}\n${JSON.stringify(env)}\n${fingerprint(root, files)}`
+  return `${root}\n${JSON.stringify(options)}\n${JSON.stringify(env)}\n${fingerprint(root, files)}`
 }
 
 /** The files of the app, relative to `root` with `/`, sorted, out of the folders testApp() skips: as git lists them, leaving out what the app ignores (a database folder, a cache), or by walking the root outside a repository. */

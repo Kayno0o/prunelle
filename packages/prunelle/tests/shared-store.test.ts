@@ -28,10 +28,12 @@ function sqliteSpec(): string {
   return join(dir, 'app.db')
 }
 
+const FAST_STORE = { pollMs: 20, retryBaseMs: 20 }
+
 /** Two stores on the same database, as two processes of one app would open it. */
-async function twoProcesses(spec: string): Promise<[SharedStore, SharedStore]> {
-  const a = openSharedStore(spec, '/app')
-  const b = openSharedStore(spec, '/app')
+async function twoProcesses(spec: string, options?: { pollMs?: number | undefined, retryBaseMs?: number | undefined }): Promise<[SharedStore, SharedStore]> {
+  const a = openSharedStore(spec, '/app', options)
+  const b = openSharedStore(spec, '/app', options)
   opened.push(a, b)
   if (spec.startsWith('postgres'))
     await a.sql`drop table if exists prunelle_rate_hits, prunelle_messages`
@@ -99,7 +101,7 @@ for (const [name, spec] of backends) {
     })
 
     it('hands a message to the subscribers of its channel in every other process, once each', async () => {
-      const [a, b] = await twoProcesses(spec())
+      const [a, b] = await twoProcesses(spec(), FAST_STORE)
       const inA: string[] = []
       const inB: string[] = []
       const otherChannel: string[] = []
@@ -107,35 +109,35 @@ for (const [name, spec] of backends) {
       b.subscribe('live', payload => inB.push(payload))
       a.subscribe('cache', payload => otherChannel.push(payload))
       // A subscriber starts reading on its next tick: wait for both readers to be in place.
-      await Bun.sleep(50)
+      await Bun.sleep(20)
       await b.publish('live', 'one')
       await b.publish('live', 'two')
       await until(() => inA.length === 2)
-      await Bun.sleep(450)
+      await Bun.sleep(60)
       expect(inA).toEqual(['one', 'two'])
       expect(inB).toEqual([])
       expect(otherChannel).toEqual([])
     })
 
     it('hands a new subscriber only the messages published after it subscribed', async () => {
-      const [a, b] = await twoProcesses(spec())
+      const [a, b] = await twoProcesses(spec(), FAST_STORE)
       await b.publish('live', 'before')
       const received: string[] = []
       a.subscribe('live', payload => received.push(payload))
-      await Bun.sleep(50)
+      await Bun.sleep(20)
       await b.publish('live', 'after')
       await until(() => received.length >= 1)
-      await Bun.sleep(450)
+      await Bun.sleep(60)
       expect(received).toEqual(['after'])
     })
 
     it('stops handing messages to a subscriber once it unsubscribes', async () => {
-      const [a, b] = await twoProcesses(spec())
+      const [a, b] = await twoProcesses(spec(), FAST_STORE)
       const kept: string[] = []
       const dropped: string[] = []
       a.subscribe('live', payload => kept.push(payload))
       const unsubscribe = a.subscribe('live', payload => dropped.push(payload))
-      await Bun.sleep(50)
+      await Bun.sleep(20)
       unsubscribe()
       await b.publish('live', 'after')
       await until(() => kept.length === 1)
@@ -145,13 +147,13 @@ for (const [name, spec] of backends) {
     it('#395 hands every listener every message of a burst, whatever another one throws', async () => {
       const logged = spyOn(console, 'error').mockImplementation(() => undefined)
       try {
-        const [a, b] = await twoProcesses(spec())
+        const [a, b] = await twoProcesses(spec(), FAST_STORE)
         const received: string[] = []
         a.subscribe('live', () => {
           throw new Error('broken listener')
         })
         a.subscribe('live', payload => received.push(payload))
-        await Bun.sleep(50)
+        await Bun.sleep(20)
         await b.publish('live', 'one')
         await b.publish('live', 'two')
         await b.publish('live', 'three')
@@ -212,7 +214,7 @@ describe('#384 shared-store hardening', () => {
 
   it('clears cached schema promise on transient failure and retries ensureReading with backoff and logging', async () => {
     const spec = sqliteSpec()
-    const [a, b] = await twoProcesses(spec)
+    const [a, b] = await twoProcesses(spec, FAST_STORE)
     // Force the first schema statement to fail transiently, then succeed.
     const origUnsafe = a.sql.unsafe.bind(a.sql)
     let failCount = 2 // createSchema retries each statement once, so fail 2 calls to make prepare() reject once
@@ -229,8 +231,8 @@ describe('#384 shared-store hardening', () => {
       a.subscribe('recover', payload => received.push(payload))
       await until(() => errors.length > 0)
       expect(String(errors[0]![0])).toContain('could not start reading messages')
-      // Wait for the backoff retry (~200ms) to recover and start reading.
-      await Bun.sleep(350)
+      // Wait for the backoff retry (~20ms) to recover and start reading.
+      await Bun.sleep(60)
       await b.publish('recover', 'after-recovery')
       await until(() => received.length === 1)
       expect(received).toEqual(['after-recovery'])

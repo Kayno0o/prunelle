@@ -5,6 +5,7 @@ import { smtp } from './smtp'
 import { attachmentToBase64, MailDeliveryError, MailDeliveryUnknownError, MailNotConfiguredError, validateAttachments, validateHeaders } from './types'
 
 const DEFAULT_HTTP_TIMEOUT_MS = 10_000
+const DEFAULT_RETRY_BASE_MS = 500
 // A provider's error body lands in the thrown message and so in logs: enough to name the cause, not to copy a mail or a token back.
 const ERROR_BODY_MAX_CHARS = 200
 
@@ -13,6 +14,7 @@ export interface ResendOptions {
   endpoint?: string | undefined
   timeoutMs?: number | undefined
   retries?: number | undefined
+  retryBaseMs?: number | undefined
 }
 
 export interface PostmarkOptions {
@@ -20,13 +22,14 @@ export interface PostmarkOptions {
   endpoint?: string | undefined
   timeoutMs?: number | undefined
   retries?: number | undefined
+  retryBaseMs?: number | undefined
   messageStream?: string | undefined
 }
 
-/** The wait before retry `attempt` (0-based): the answer's `retry-after` when it gives one, else 0.5 s doubling, never past 5 s. */
-function retryDelayMs(res: Response | undefined, attempt: number): number {
+/** The wait before retry `attempt` (0-based): the answer's `retry-after` when it gives one, else `baseMs` (default 0.5 s) doubling, never past 5 s. */
+function retryDelayMs(res: Response | undefined, attempt: number, baseMs = DEFAULT_RETRY_BASE_MS): number {
   const seconds = res !== undefined ? Number(res.headers.get('retry-after')) : Number.NaN
-  return Math.min(Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 500 * 2 ** attempt, 5_000)
+  return Math.min(Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : baseMs * 2 ** attempt, 5_000)
 }
 
 function isRetryableFetchError(error: unknown): boolean {
@@ -43,10 +46,11 @@ async function sendJsonWithRetry(params: {
   body: string
   timeoutMs: number
   retries: number
+  retryBaseMs: number
   /** Whether the provider drops a repeated send (an idempotency key); without it only a 429, which sent nothing, is retried. */
   idempotent: boolean
 }): Promise<void> {
-  const { provider, mailId, endpoint, headers, body, timeoutMs, retries, idempotent } = params
+  const { provider, mailId, endpoint, headers, body, timeoutMs, retries, retryBaseMs, idempotent } = params
   for (let attempt = 0; ; attempt++) {
     let res: Response
     try {
@@ -62,7 +66,7 @@ async function sendJsonWithRetry(params: {
         throw new MailDeliveryUnknownError(provider, mailId, error instanceof Error ? error.message : String(error))
       if (!idempotent || !isRetryableFetchError(error) || attempt >= retries)
         throw error
-      await Bun.sleep(retryDelayMs(undefined, attempt))
+      await Bun.sleep(retryDelayMs(undefined, attempt, retryBaseMs))
       continue
     }
     if (res.ok)
@@ -78,7 +82,7 @@ async function sendJsonWithRetry(params: {
         ? new MailDeliveryError(message, { retryable: false, statusCode: res.status })
         : new Error(message)
     }
-    await Bun.sleep(retryDelayMs(res, attempt))
+    await Bun.sleep(retryDelayMs(res, attempt, retryBaseMs))
   }
 }
 
@@ -87,6 +91,7 @@ export function resend(options: ResendOptions = {}): MailTransport {
   const endpoint = options.endpoint ?? 'https://api.resend.com/emails'
   const timeoutMs = options.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS
   const retries = options.retries ?? 2
+  const retryBaseMs = options.retryBaseMs ?? DEFAULT_RETRY_BASE_MS
   return {
     async send(mail: SentMail) {
       const apiKey = options.apiKey ?? process.env.RESEND_API_KEY
@@ -126,6 +131,7 @@ export function resend(options: ResendOptions = {}): MailTransport {
         body,
         timeoutMs,
         retries,
+        retryBaseMs,
         idempotent: true,
       })
     },
@@ -137,6 +143,7 @@ export function postmark(options: PostmarkOptions = {}): MailTransport {
   const endpoint = options.endpoint ?? 'https://api.postmarkapp.com/email'
   const timeoutMs = options.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS
   const retries = options.retries ?? 2
+  const retryBaseMs = options.retryBaseMs ?? DEFAULT_RETRY_BASE_MS
   return {
     async send(mail: SentMail) {
       const serverToken = options.serverToken ?? process.env.POSTMARK_SERVER_TOKEN
@@ -177,6 +184,7 @@ export function postmark(options: PostmarkOptions = {}): MailTransport {
         body,
         timeoutMs,
         retries,
+        retryBaseMs,
         idempotent: false,
       })
     },

@@ -141,7 +141,7 @@ setTimeout(() => process.exit(3), Number(process.env.DIE_MS))`)
     messages.length = 0
     writeFileSync(join(dir, 'log'), '')
     // A slow migration or store connection can fail long after the start: the worker never listened, so it is not started again.
-    const failing = superviseWorkers({ count: 2, command, env: { ...env, DIE_MS: '1500' }, restartDelayMs: 10, log: message => messages.push(message) })
+    const failing = superviseWorkers({ count: 2, command, env: { ...env, DIE_MS: '300' }, restartDelayMs: 10, log: message => messages.push(message) })
     expect(await failing.exited).toBe(3)
     expect(messages).toEqual(['prunelle start: worker 1 exited with code 3 before it listened, so every worker is stopped: its error is above'])
     expect(readFileSync(join(dir, 'log'), 'utf8')).toBe('start\n')

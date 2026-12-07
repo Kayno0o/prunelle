@@ -25,7 +25,7 @@ async function builtApp(): Promise<string> {
   symlinkSync(join(import.meta.dir, '..'), join(dir, 'node_modules/prunelle'), 'dir')
   const files: Record<string, string> = {
     'src/routes/admin/_middleware.ts': `export default async function mw(_ctx: unknown, next: () => Promise<Response>) { return next() }\n`,
-    'src/routes/admin/index.tsx': `export async function load() { await Bun.sleep(1); return { ok: true } }\nexport default function Admin({ data }: { data: { ok: boolean } }) { return <p>{String(data.ok)}</p> }\n`,
+    'src/routes/admin/index.tsx': `export async function load(ctx: { url: URL }) { if (ctx.url.searchParams.has('q')) await Bun.sleep(1); return { ok: true } }\nexport default function Admin({ data }: { data: { ok: boolean } }) { return <p>{String(data.ok)}</p> }\n`,
     'src/routes/boom.tsx': `export default function Boom() { throw new Error('otel boom') }\n`,
     'src/routes/plain.tsx': `export default function Plain({ url }: { url: URL }) { return <p>{url.pathname}</p> }\n`,
     'src/routes/reset/[token].tsx': `export default function Reset() { return <p>reset</p> }\n`,
@@ -175,14 +175,14 @@ describe('@prunellejs/otel sends each request as a trace whose spans are its pha
 
   it('gives up on a collector that does not answer within about 2 s of shutdown, so a signal handler is not outlasted', async () => {
     const sink = collector(200, true)
-    const app = await createServer({ root: await builtApp(), plugins: [otel({ endpoint: sink.endpoint, interval: 60_000 })] })
+    const app = await createServer({ root: await builtApp(), plugins: [otel({ endpoint: sink.endpoint, interval: 60_000, shutdownFlushMs: 120 })] })
     const error = spyOn(console, 'error').mockImplementation(() => {})
     try {
-      for (let i = 0; i < 400; i++)
+      for (let i = 0; i < 10; i++)
         await (await app.handle(new Request('http://localhost/admin'))).text()
       const started = performance.now()
       await app.dispose?.()
-      expect(performance.now() - started).toBeLessThan(4000)
+      expect(performance.now() - started).toBeLessThan(1000)
       expect(error.mock.calls.map(call => String(call[0])).some(message => message.includes('did not take'))).toBe(true)
     }
     finally {

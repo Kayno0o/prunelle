@@ -72,7 +72,7 @@ function startSmtpServer(options: MockServerOptions = {}): {
           const tick = (): void => {
             if (sent++ < options.strayLines!) {
               socket.write(`${'x'.repeat(1000)}\r\n`)
-              setTimeout(tick, 3)
+              setTimeout(tick, 0)
             }
             else {
               socket.write('220 mock.local ESMTP ready\r\n')
@@ -449,6 +449,7 @@ describe('@prunellejs/mail v0.5.1 (#60)', () => {
           endpoint: `http://127.0.0.1:${server.port}/emails`,
           timeoutMs: 50,
           retries: 1,
+          retryBaseMs: 20,
         })
         await transport.send(sampleMail())
         expect(attempts).toBe(2)
@@ -513,6 +514,7 @@ describe('@prunellejs/mail v0.5.1 (#60)', () => {
           endpoint: `http://127.0.0.1:${slow.port}/emails`,
           timeoutMs: 30,
           retries: 1,
+          retryBaseMs: 20,
         })
         await expect(timedOut.send(sampleMail())).rejects.toThrow()
         expect(attempts).toBe(2)
@@ -681,7 +683,7 @@ describe('#227 smtp messages respect the line, header and encoding limits', () =
   it('counts the mail as sent when QUIT gets no answer after the data was accepted', async () => {
     const server = startSmtpServer({ silentQuit: true })
     try {
-      await smtp({ host: '127.0.0.1', port: server.port, timeoutMs: 300 }).send(base)
+      await smtp({ host: '127.0.0.1', port: server.port, timeoutMs: 60 }).send(base)
       expect(server.commands.at(-1)).toBe('QUIT')
       expect(server.messages).toHaveLength(1)
     }
@@ -720,7 +722,7 @@ describe('mail hardening (#269)', () => {
   it('smtp() ends a send that passes deadlineMs, however often the server answers in time', async () => {
     const server = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { open(socket) { socket.write('220 hi\r\n') }, data() {}, error() {} } })
     try {
-      await expect(smtp({ host: '127.0.0.1', port: server.port, timeoutMs: 1500, deadlineMs: 150 }).send(sampleMail())).rejects.toThrow('deadline')
+      await expect(smtp({ host: '127.0.0.1', port: server.port, timeoutMs: 1500, deadlineMs: 50 }).send(sampleMail())).rejects.toThrow('deadline')
     }
     finally {
       server.stop(true)
@@ -728,7 +730,7 @@ describe('mail hardening (#269)', () => {
   })
 
   it('smtp() keeps at most maxConnections open, and still sends every mail', async () => {
-    const server = startSmtpServer({ greetingDelayMs: 60 })
+    const server = startSmtpServer({ greetingDelayMs: 20 })
     try {
       const transport = smtp({ host: '127.0.0.1', port: server.port, maxConnections: 2 })
       await Promise.all([1, 2, 3, 4, 5].map(n => transport.send(sampleMail(`cap-${n}`))))

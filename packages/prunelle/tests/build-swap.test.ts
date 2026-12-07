@@ -430,13 +430,13 @@ const PAGES = (version: string): Record<string, string> => ({
 describe('a running prunelle start serves the build prunelle build swaps in (#3660)', () => {
   it('reloads the new build in-process: its pages, island chunks and public files, and the old chunks for one more deploy (#3663)', async () => {
     const dir = appWith(PAGES('v1'))
-    const first = await build({ root: dir })
+    const first = await build({ root: dir, minify: false, precompress: false })
     const { url, proc } = await prunelleStart(dir)
     try {
       for (const [file, text] of Object.entries(PAGES('v2')))
         write(dir, file, text)
       write(dir, 'src/components/Counter.tsx', COUNTER.replace('signal(0)', 'signal(1)'))
-      const second = await build({ root: dir })
+      const second = await build({ root: dir, minify: false, precompress: false })
 
       await untilServes(url, '<h1>v2</h1>')
       const gone = first.assets.filter(rel => !second.assets.includes(rel))
@@ -463,12 +463,12 @@ describe('a running prunelle start serves the build prunelle build swaps in (#36
 
   it('serves the new export once prunelle build --static swaps one in under a running prunelle start (#3667)', async () => {
     const dir = appWith(PAGES('v1'))
-    await build({ root: dir, static: true })
+    await build({ root: dir, static: true, minify: false, precompress: false })
     const { url, proc } = await prunelleStart(dir)
     try {
       for (const [file, text] of Object.entries(PAGES('v2')))
         write(dir, file, text)
-      await build({ root: dir, static: true })
+      await build({ root: dir, static: true, minify: false, precompress: false })
 
       await untilServes(url, '<h1>v2</h1>')
       expect((await get(`${url}/about`)).body).toContain('about v2')
@@ -486,12 +486,12 @@ describe('a running prunelle start serves the build prunelle build swaps in (#36
 
   it('holds a request sent once the swap landed until the new build answers it', async () => {
     const dir = appWith(PAGES('v1'))
-    await build({ root: dir })
+    await build({ root: dir, minify: false, precompress: false })
     const { url, proc } = await prunelleStart(dir)
     try {
       for (const [file, text] of Object.entries(PAGES('v2')))
         write(dir, file, text)
-      await build({ root: dir })
+      await build({ root: dir, minify: false, precompress: false })
       const sent = performance.now()
 
       const html = await (await fetch(`${url}/`)).text()
@@ -507,7 +507,7 @@ describe('a running prunelle start serves the build prunelle build swaps in (#36
 
   it('answers 404 with no-store, never 200, for an asset whose file is gone, before and after a reload', async () => {
     const dir = appWith({})
-    const first = await build({ root: dir })
+    const first = await build({ root: dir, minify: false })
     const { url, proc } = await prunelleStart(dir)
     const removeAsset = (rel: string): void => {
       for (const ext of ['', '.br', '.gz'])
@@ -519,7 +519,7 @@ describe('a running prunelle start serves the build prunelle build swaps in (#36
       const startup = await get(`${url}/_pru/${before}`)
       write(dir, 'src/routes/index.tsx', PAGES('v2')['src/routes/index.tsx']!)
       write(dir, 'src/components/Counter.tsx', COUNTER.replace('signal(0)', 'signal(1)'))
-      const second = await build({ root: dir })
+      const second = await build({ root: dir, minify: false })
       await untilServes(url, '<h1>v2</h1>')
       const after = second.assets.find(rel => rel.endsWith('.js') && !first.assets.includes(rel))!
       removeAsset(after)
@@ -538,12 +538,12 @@ describe('a running prunelle start serves the build prunelle build swaps in (#36
     const dir = appWith({})
     const ran = join(dir, 'server-hook-ran')
     write(dir, 'prunelle.config.ts', `import { appendFileSync } from 'node:fs'\nexport default { plugins: [{ name: 'probe', server() { appendFileSync(${JSON.stringify(ran)}, 'x') } }] }`)
-    await build({ root: dir })
+    await build({ root: dir, minify: false, precompress: false })
     const { url, proc } = await prunelleStart(dir)
     try {
       write(dir, 'notes.txt', 'beside dist/')
       write(dir, 'src/routes/index.tsx', PAGES('v2')['src/routes/index.tsx']!)
-      await build({ root: dir })
+      await build({ root: dir, minify: false, precompress: false })
       await untilServes(url, '<h1>v2</h1>')
 
       expect(readFileSync(ran, 'utf8')).toBe('xx')
@@ -556,7 +556,7 @@ describe('a running prunelle start serves the build prunelle build swaps in (#36
 
   it('keeps answering from the build it had when dist/ is deleted, and says so', async () => {
     const dir = appWith({})
-    await build({ root: dir })
+    await build({ root: dir, minify: false, precompress: false })
     const { url, proc } = await prunelleStart(dir)
     rmSync(join(dir, 'dist'), { recursive: true })
 
@@ -719,10 +719,11 @@ describe('carryPreviousAssets reads only inside the previous output (#3663)', ()
 
 describe('a --static export tells its host the security headers and redirects', () => {
   const read = (dir: string, file: string): string => readFileSync(join(dir, 'dist', file), 'utf8')
+  const staticApp = (files: Record<string, string> = {}): string => appWith({ 'src/routes/index.tsx': 'export default function Home() { return <p>v1</p> }', ...files })
 
   it('writes _headers, a Caddy snippet and an nginx snippet with the default headers', async () => {
-    const dir = appWith({})
-    await build({ root: dir, static: true, minify: false })
+    const dir = staticApp()
+    await build({ root: dir, static: true, minify: false, precompress: false })
 
     const headers = read(dir, '_headers')
     expect(headers.startsWith('/*\n  X-Content-Type-Options: nosniff\n  X-Frame-Options: SAMEORIGIN\n')).toBe(true)
@@ -744,8 +745,8 @@ describe('a --static export tells its host the security headers and redirects', 
   })
 
   it('follows the app\'s security options, and writes nothing for security: false', async () => {
-    const tuned = appWith({ 'prunelle.config.ts': `export default { security: { frameOptions: 'DENY', hsts: false, crossOriginOpenerPolicy: false, csp: "default-src 'self'; frame-ancestors 'none'" } }` })
-    await build({ root: tuned, static: true, minify: false })
+    const tuned = staticApp({ 'prunelle.config.ts': `export default { security: { frameOptions: 'DENY', hsts: false, crossOriginOpenerPolicy: false, csp: "default-src 'self'; frame-ancestors 'none'" } }` })
+    await build({ root: tuned, static: true, minify: false, precompress: false })
     const headers = read(tuned, '_headers')
     expect(headers).toContain('  X-Frame-Options: DENY\n')
     expect(headers).toContain('  Content-Security-Policy: frame-ancestors \'none\'\n')
@@ -753,15 +754,15 @@ describe('a --static export tells its host the security headers and redirects', 
     expect(headers).not.toContain('Cross-Origin-Opener-Policy')
     expect(read(tuned, 'prunelle.caddy')).not.toContain('Strict-Transport-Security')
 
-    const off = appWith({ 'prunelle.config.ts': 'export default { security: false }' })
-    await build({ root: off, static: true, minify: false })
+    const off = staticApp({ 'prunelle.config.ts': 'export default { security: false }' })
+    await build({ root: off, static: true, minify: false, precompress: false })
     expect(existsSync(join(off, 'dist/_headers'))).toBe(false)
     expect(read(off, 'prunelle.caddy')).toBe('# Written by `prunelle build --static`. Inside a site block: `import /path/to/dist/prunelle.caddy`.\n')
   })
 
   it('states the rules of a _redirects the app ships, skips its comments, and sends no CSP header when the policy has no static directive', async () => {
-    const dir = appWith({ 'public/_redirects': '# moved 302\n/a /b\n/c /d 308!\n', 'prunelle.config.ts': "export default { security: { csp: \"default-src 'self'\" } }" })
-    await build({ root: dir, static: true, minify: false })
+    const dir = staticApp({ 'public/_redirects': '# moved 302\n/a /b\n/c /d 308!\n', 'prunelle.config.ts': "export default { security: { csp: \"default-src 'self'\" } }" })
+    await build({ root: dir, static: true, minify: false, precompress: false })
     expect(read(dir, 'prunelle.caddy')).toContain('\nredir /a /b 301\nredir /c /d 308\n')
     expect(read(dir, 'prunelle.caddy')).not.toContain('redir #')
     expect(read(dir, 'prunelle.nginx.conf')).not.toContain('location = #')
@@ -769,15 +770,15 @@ describe('a --static export tells its host the security headers and redirects', 
   })
 
   it('keeps a _headers file the app ships in public/', async () => {
-    const dir = appWith({ 'public/_headers': '/*\n  X-Mine: 1\n' })
-    await build({ root: dir, static: true, minify: false })
+    const dir = staticApp({ 'public/_headers': '/*\n  X-Mine: 1\n' })
+    await build({ root: dir, static: true, minify: false, precompress: false })
     expect(read(dir, '_headers')).toBe('/*\n  X-Mine: 1\n')
   })
 
   it('writes the seo redirects to _redirects and both snippets, leaving patterns out, only in a static export', async () => {
     const redirects = { '/old': '/new', '/promo': { to: 'https://example.com/promo', status: 302 as const }, '/blog/:slug': '/posts/:slug' }
-    const dir = appWith({})
-    await build({ root: dir, static: true, minify: false, plugins: [seo({ redirects })] })
+    const dir = staticApp()
+    await build({ root: dir, static: true, minify: false, precompress: false, plugins: [seo({ redirects })] })
     expect(read(dir, '_redirects')).toBe('/old /new 301\n/promo https://example.com/promo 302\n')
     const caddy = read(dir, 'prunelle.caddy')
     expect(caddy).toContain('\nredir /old /new 301\nredir /promo https://example.com/promo 302\n')
@@ -786,13 +787,13 @@ describe('a --static export tells its host the security headers and redirects', 
     expect(nginx).toContain('location = /old { return 301 /new; }\nlocation = /promo { return 302 https://example.com/promo; }\n')
     expect(nginx).not.toContain(':slug')
 
-    const server = appWith({})
-    await build({ root: server, minify: false, plugins: [seo({ redirects })] })
+    const server = staticApp()
+    await build({ root: server, minify: false, precompress: false, plugins: [seo({ redirects })] })
     expect(existsSync(join(server, 'dist/public/_redirects'))).toBe(false)
   })
 
   it('skips non-3xx _redirects, keeps report-uri and sandbox CSP, and rejects unsafe redirect tokens (#293)', async () => {
-    const dir = appWith({
+    const dir = staticApp({
       'public/_redirects': [
         '/app /index.html 200',
         '/gone /410.html 410',
@@ -806,7 +807,7 @@ describe('a --static export tells its host the security headers and redirects', 
       ].join('\n'),
       'prunelle.config.ts': `export default { security: { csp: "default-src 'self'; frame-ancestors 'none'; report-uri /csp-report; sandbox allow-scripts" } }`,
     })
-    await build({ root: dir, static: true, minify: false })
+    await build({ root: dir, static: true, minify: false, precompress: false })
 
     const headers = read(dir, '_headers')
     const caddy = read(dir, 'prunelle.caddy')

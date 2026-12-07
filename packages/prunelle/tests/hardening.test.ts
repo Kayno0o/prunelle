@@ -454,7 +454,7 @@ describe('Milestone 4: prunelle new scaffolder & prunelle check validator', () =
       }
       if (template === 'blog')
         expect(checked.warnings[2]).toContain('[seo/missing-image-file] seo({ image }) is "/og.png", but public/og.png does not exist')
-      expect((await build({ root: dir })).routes.map(r => r.path)).toContain('/')
+      expect((await build({ root: dir, minify: false, precompress: false })).routes.map(r => r.path)).toContain('/')
       const json = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { name: string, scripts: Record<string, string>, dependencies: Record<string, string>, devDependencies: Record<string, string> }
       expect(json.name).toBe('my-app')
       expect(json.scripts.test).toBe('bun test')

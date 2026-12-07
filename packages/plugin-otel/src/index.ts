@@ -14,6 +14,8 @@ export interface OtelOptions {
   interval?: number | undefined
   /** Also export the raw request path as `url.path` (default `false`: only the route template, as `http.route`, since a path can carry a token such as `/reset/<token>`). */
   rawPath?: boolean | undefined
+  /** Milliseconds to wait for pending spans to flush on shutdown before dropping them (default 2000). */
+  shutdownFlushMs?: number | undefined
 }
 
 interface OtlpAttribute {
@@ -192,6 +194,7 @@ export function otel(options: OtelOptions = {}): PrunellePlugin {
         if (queue.length >= BATCH)
           void flush()
       })
+      const shutdownFlushMs = Math.max(0, options.shutdownFlushMs ?? SHUTDOWN_FLUSH_MS)
       api.onShutdown(async () => {
         clearInterval(timer)
         const drain = async (): Promise<void> => {
@@ -200,12 +203,12 @@ export function otel(options: OtelOptions = {}): PrunellePlugin {
         }
         let giveUp: ReturnType<typeof setTimeout> | undefined
         const gaveUp = new Promise<boolean>((resolve) => {
-          giveUp = setTimeout(resolve, SHUTDOWN_FLUSH_MS, true)
+          giveUp = setTimeout(resolve, shutdownFlushMs, true)
         })
         const timedOut = await Promise.race([drain().then(() => false), gaveUp])
         clearTimeout(giveUp)
         if (timedOut) {
-          console.error(`${NAME}: the collector at ${url} did not take the last spans within ${SHUTDOWN_FLUSH_MS / 1000} s of shutdown, so ${queue.length} queued spans are dropped.`)
+          console.error(`${NAME}: the collector at ${url} did not take the last spans within ${shutdownFlushMs / 1000} s of shutdown, so ${queue.length} queued spans are dropped.`)
           queue.length = 0
         }
       })

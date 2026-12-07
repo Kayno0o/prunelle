@@ -117,8 +117,15 @@ function rateCounter(sql: SQL, kind: Kind, prepare: () => Promise<void>): Pick<S
   }
 }
 
+async function dataVersion(sql: SQL): Promise<number> {
+  const [row] = await sql`pragma data_version` as [{ data_version: number }]
+  return row.data_version
+}
+
 // Each process reads the rows the others insert: on a NOTIFY on Postgres, on a change of `PRAGMA data_version` on SQLite, and only while something subscribes.
-function messageChannel(sql: SQL, kind: Kind, prepare: () => Promise<void>): Pick<SharedStore, 'publish' | 'subscribe'> & { stop: () => Promise<void> } {
+function messageChannel(sql: SQL, kind: Kind, prepare: () => Promise<void>, options?: { pollMs?: number | undefined, retryBaseMs?: number | undefined }): Pick<SharedStore, 'publish' | 'subscribe'> & { stop: () => Promise<void> } {
+  const pollMs = options?.pollMs ?? SQLITE_POLL_MS
+  const retryBaseMs = options?.retryBaseMs ?? START_RETRY_BASE_MS
   const origin = crypto.randomUUID()
   const listeners = new Map<string, Set<(payload: string) => void>>()
   const seen = new Map<number, number>()
@@ -173,15 +180,10 @@ function messageChannel(sql: SQL, kind: Kind, prepare: () => Promise<void>): Pic
     return draining
   }
 
-  async function dataVersion(): Promise<number> {
-    const [row] = await sql`pragma data_version` as [{ data_version: number }]
-    return row.data_version
-  }
-
   async function startReading(): Promise<{ stop: () => void }> {
     await prepare()
     // Read before the newest message, so a commit landing in between still changes the version the poll compares.
-    let version = kind === 'sqlite' ? await dataVersion() : 0
+    let version = kind === 'sqlite' ? await dataVersion(sql) : 0
     // The messages of the lookback window were published before this subscriber, so they count as read.
     const recent: Pick<MessageRow, 'id' | 'at'>[] = await sql`select id, at from prunelle_messages where at >= (select coalesce(max(at), 0) from prunelle_messages) - ${LOOKBACK_MS}`
     seen.clear()
@@ -195,12 +197,12 @@ function messageChannel(sql: SQL, kind: Kind, prepare: () => Promise<void>): Pic
       return { stop: () => inBackground(async () => registration.unlisten()) }
     }
     const timer = setInterval(() => inBackground(async () => {
-      const current = await dataVersion()
+      const current = await dataVersion(sql)
       if (current === version)
         return
       await drain()
       version = current
-    }), SQLITE_POLL_MS)
+    }), pollMs)
     timer.unref()
     return { stop: () => clearInterval(timer) }
   }
@@ -232,7 +234,7 @@ function messageChannel(sql: SQL, kind: Kind, prepare: () => Promise<void>): Pic
       startFailing = true
       if (closed || listeners.size === 0)
         return
-      const delay = Math.min(START_RETRY_MAX_MS, START_RETRY_BASE_MS * 2 ** Math.min(retryAttempt++, 8))
+      const delay = Math.min(START_RETRY_MAX_MS, retryBaseMs * 2 ** Math.min(retryAttempt++, 8))
       retryTimer = setTimeout(() => {
         retryTimer = undefined
         ensureReading()
@@ -279,7 +281,7 @@ function messageChannel(sql: SQL, kind: Kind, prepare: () => Promise<void>): Pic
   }
 }
 
-export function openSharedStore(spec: string, root: string): SharedStore {
+export function openSharedStore(spec: string, root: string, options?: { pollMs?: number | undefined, retryBaseMs?: number | undefined }): SharedStore {
   const parsed = parseStoreSpec(spec, root)
   if (parsed.kind === 'sqlite')
     mkdirSync(dirname(parsed.file), { recursive: true })
@@ -306,7 +308,7 @@ export function openSharedStore(spec: string, root: string): SharedStore {
     ready = undefined
     throw err
   })
-  const messages = messageChannel(sql, parsed.kind, prepare)
+  const messages = messageChannel(sql, parsed.kind, prepare, options)
   return {
     kind: parsed.kind,
     file: parsed.kind === 'sqlite' ? parsed.file : undefined,
