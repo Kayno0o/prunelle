@@ -12,7 +12,7 @@ export default async function AccountPage({ locals }: PageProps) {
             Authenticated via <code>@prunellejs/auth</code> middleware guard.
           </p>
           <p style="margin:0">
-            <strong>Email:</strong> {user.email} · <Badge tone="accent">{user.role}</Badge>
+            <strong>Email:</strong> {user.email} · <Badge tone="accent">{user.roles.join(", ")}</Badge>
           </p>
         </Stack>
       </CardBody>

@@ -137,7 +137,7 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
       export const createNote = action(async (ctx) => {
         const user = auth.getUser(ctx)
         if (!user) return ctx.deny(401, 'Not signed in')
-        return { author: user.email, role: user.role }
+        return { author: user.email, roles: user.roles }
       })
 
       export default function Dashboard({ locals }: { locals: { user?: { email: string } } }) {
@@ -216,7 +216,7 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
       const actionUrl = app.manifest!.actions.find(a => a.exportName === 'createNote')!.url
       const actionRes = await app.post(actionUrl, {})
       expect(actionRes.status).toBe(200)
-      expect(await actionRes.json()).toEqual({ ok: true, data: { author: 'alice@example.com', role: 'user' } })
+      expect(await actionRes.json()).toEqual({ ok: true, data: { author: 'alice@example.com', roles: ['user'] } })
 
       // 5. Role guard blocks non-admin user with 403, on the page and on an action declared beside it
       const adminDenied = await app.get('/admin')
@@ -249,7 +249,7 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
 
       // 8. Admin role succeeds after promoting user + revoking all sessions works
       const alice = await store.getUserByEmail('alice@example.com')
-      await store.updateUser(alice!.id, { role: 'admin' })
+      await store.updateUser(alice!.id, { roles: ['admin'] })
       const adminOk = await app.get('/admin')
       expect(adminOk.status).toBe(200)
       expect(await adminOk.text()).toContain('Secret Admin')
@@ -406,7 +406,7 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
   function kayDatabase(): Database {
     const db = new Database(':memory:')
     const store = sqliteAuthStore(db)
-    store.createUser({ id: 'u1', email: 'ada@example.com', role: 'user', emailVerified: true, createdAt: 1, updatedAt: 1 })
+    store.createUser({ id: 'u1', email: 'ada@example.com', roles: ['user'], emailVerified: true, createdAt: 1, updatedAt: 1 })
     store.linkOAuthAccount({ provider: 'github', providerAccountId: '42', userId: 'u1', createdAt: 1 })
     for (const table of ['users', 'sessions', 'oauth', 'tokens'])
       db.exec(`ALTER TABLE prunelle_auth_${table} RENAME TO kay_auth_${table}`)
@@ -893,7 +893,7 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
         }
         return undefined
       }
-      const user = (id: string, email: string) => ({ id, email, role: 'user', emailVerified: false, createdAt: now, updatedAt: now })
+      const user = (id: string, email: string) => ({ id, email, roles: ['user'], emailVerified: false, createdAt: now, updatedAt: now })
       try {
         await store.createUser(user('u1', 'one@example.com'))
         await store.createUser(user('u2', 'two@example.com'))
@@ -1273,18 +1273,18 @@ describe('app hooks on sign-up and OAuth sign-in (#466)', () => {
     const { auth, app, signInWithProvider, sessionUser } = await hookedApp({
       onSignUp: ({ user, provider: from, profile: seen }) => {
         events.push({ email: user.email, provider: from, profileId: seen?.id })
-        return { role: user.email === 'boss@example.com' ? 'admin' : 'member' }
+        return { roles: [user.email === 'boss@example.com' ? 'admin' : 'member'] }
       },
     })
     try {
       expect((await app.post('/auth/signup', { email: 'boss@example.com', password: 'password123456' })).status).toBe(201)
-      expect((await sessionUser())?.role).toBe('admin')
+      expect((await sessionUser())?.roles).toEqual(['admin'])
       app.clearCookies()
 
       expect((await signInWithProvider()).headers.get('location')).toBe('/home')
-      expect((await sessionUser())?.role).toBe('member')
+      expect((await sessionUser())?.roles).toEqual(['member'])
 
-      expect((await auth.createUser({ email: 'api@example.com' })).role).toBe('member')
+      expect((await auth.createUser({ email: 'api@example.com' })).roles).toEqual(['member'])
       expect(events).toEqual([
         { email: 'boss@example.com', provider: undefined, profileId: undefined },
         { email: 'oauth@example.com', provider: 'mock', profileId: 'p1' },
@@ -1391,7 +1391,7 @@ describe('usernames (#467)', () => {
   ] as const) {
     test(`${label}: a username is unique whatever its case, found by any case, and freed by a rename, a clear or a deletion`, async () => {
       const store = makeStore()
-      const base = { role: 'user', emailVerified: true, createdAt: 1, updatedAt: 1 }
+      const base = { roles: ['user'], emailVerified: true, createdAt: 1, updatedAt: 1 }
       try {
         await store.createUser({ ...base, id: 'u1', email: 'one@example.com', username: '  Alice   B ' })
         expect((await store.getUserById('u1'))?.username).toBe('Alice B')
@@ -1433,7 +1433,7 @@ describe('usernames (#467)', () => {
       expect((await store.getUserById('old'))?.email).toBe('old@example.com')
       await store.updateUser('old', { username: 'Veteran' })
       expect((await store.getUserByUsername('veteran'))?.id).toBe('old')
-      await store.createUser({ id: 'new', email: 'new@example.com', role: 'user', emailVerified: true, createdAt: 2, updatedAt: 2 })
+      await store.createUser({ id: 'new', email: 'new@example.com', roles: ['user'], emailVerified: true, createdAt: 2, updatedAt: 2 })
       expect(await conflict(() => store.updateUser('new', { username: 'VETERAN' }))).toBe('prunelle: Username is already taken')
     }
     finally {
@@ -1489,6 +1489,142 @@ describe('usernames (#467)', () => {
     }
     finally {
       await app.dispose()
+    }
+  })
+})
+
+describe('several roles per account, with a hierarchy (#468)', () => {
+  const SECRET = 'roles-test-secret-32-bytes-minimum!!'
+  const HIERARCHY = { super_admin: ['admin'], admin: ['user'] }
+
+  test('hasRole honours the hierarchy downward only, a role it does not name granting only itself', () => {
+    const auth = createAuth({ secret: SECRET, roles: HIERARCHY })
+    try {
+      expect(auth.hasRole({ roles: ['super_admin'] }, 'admin')).toBe(true)
+      expect(auth.hasRole({ roles: ['super_admin'] }, 'user')).toBe(true)
+      expect(auth.hasRole({ roles: ['admin'] }, 'user')).toBe(true)
+      expect(auth.hasRole({ roles: ['admin'] }, 'super_admin')).toBe(false)
+      expect(auth.hasRole({ roles: ['user'] }, 'admin')).toBe(false)
+      expect(auth.hasRole({ roles: ['user', 'editor'] }, 'editor')).toBe(true)
+      expect(auth.hasRole({ roles: ['editor'] }, 'user')).toBe(false)
+      expect(auth.hasRole({ roles: [] }, 'user')).toBe(false)
+      expect(auth.hasRole(undefined, 'user')).toBe(false)
+    }
+    finally {
+      auth.dispose()
+    }
+  })
+
+  test('a hierarchy that loops is refused when the auth is created', () => {
+    expect(() => createAuth({ secret: SECRET, roles: { a: ['b'], b: ['c'], c: ['a'] } })).toThrow('prunelle: the auth `roles` hierarchy loops through a > b > c > a')
+  })
+
+  test('guard({ role }) lets a role that includes the required one through, never one below it', async () => {
+    const auth = createAuth({ secret: SECRET, requireEmailVerification: false, rateLimit: false, roles: HIERARCHY })
+    const adminOnly = auth.guard({ role: 'admin' })
+    const probe = { name: 'probe', server(api: import('../src/server/index').ServerPluginAPI) { api.route('GET', '/admin', ctx => adminOnly(ctx, async () => new Response('in'))) } }
+    const app = await testApp({ root: minimalApp(), plugins: [auth, probe] })
+    const statusAs = async (roles: string[]): Promise<number> => {
+      const email = `${roles.join('-') || 'none'}@example.com`
+      await auth.createUser({ email, password: 'password123456', roles, emailVerified: true })
+      app.clearCookies()
+      await app.post('/auth/signin', { email, password: 'password123456' })
+      return (await app.get('/admin', { accept: 'application/json' })).status
+    }
+    try {
+      expect(await statusAs(['super_admin'])).toBe(200)
+      expect(await statusAs(['admin'])).toBe(200)
+      expect(await statusAs(['user'])).toBe(403)
+      expect(await statusAs(['user', 'admin'])).toBe(200)
+    }
+    finally {
+      await app.dispose()
+    }
+  })
+
+  test('a new account takes defaultRoles, [\'user\'] unless set, and auth.createUser can give others', async () => {
+    const plain = createAuth({ secret: SECRET })
+    const custom = createAuth({ secret: SECRET, defaultRoles: ['member', 'beta'] })
+    try {
+      expect((await plain.createUser({ email: 'a@example.com' })).roles).toEqual(['user'])
+      expect((await custom.createUser({ email: 'b@example.com' })).roles).toEqual(['member', 'beta'])
+      expect((await custom.createUser({ email: 'c@example.com', roles: ['admin'] })).roles).toEqual(['admin'])
+    }
+    finally {
+      plain.dispose()
+      custom.dispose()
+    }
+  })
+
+  for (const [label, makeStore] of [
+    ['memoryAuthStore', () => memoryAuthStore()],
+    ['sqliteAuthStore', () => sqliteAuthStore(':memory:')],
+    ...postgresAuthStores(),
+  ] as const) {
+    test(`${label}: keeps every role of an account, in order, through a write and an update`, async () => {
+      const store = makeStore()
+      try {
+        await store.createUser({ id: 'r1', email: 'r1@example.com', roles: ['admin', 'user'], emailVerified: true, createdAt: 1, updatedAt: 1 })
+        expect((await store.getUserById('r1'))?.roles).toEqual(['admin', 'user'])
+        await store.updateUser('r1', { roles: [] })
+        expect((await store.getUserByEmail('r1@example.com'))?.roles).toEqual([])
+        await store.updateUser('r1', { roles: ['editor', 'super_admin', 'user'] })
+        expect((await store.getUserById('r1'))?.roles).toEqual(['editor', 'super_admin', 'user'])
+      }
+      finally {
+        await store.close?.()
+      }
+    })
+  }
+
+  const OLD_USERS = `(id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT, avatar_url TEXT, role TEXT NOT NULL DEFAULT 'user', email_verified BOOLEAN NOT NULL DEFAULT false, password_hash TEXT, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)`
+
+  test('sqliteAuthStore turns the single role of a database an older version made into roles', async () => {
+    const path = join(makeTemp('roles-migrate-'), 'auth.sqlite')
+    const old = new Database(path)
+    old.exec(`CREATE TABLE prunelle_auth_users ${OLD_USERS}`)
+    old.exec(`INSERT INTO prunelle_auth_users (id, email, role, email_verified, created_at, updated_at) VALUES ('boss', 'boss@example.com', 'admin', 1, 1, 1), ('plain', 'plain@example.com', 'user', 1, 1, 1)`)
+    old.close()
+    const store = sqliteAuthStore(path)
+    try {
+      expect((await store.getUserById('boss'))?.roles).toEqual(['admin'])
+      expect((await store.getUserById('plain'))?.roles).toEqual(['user'])
+    }
+    finally {
+      store.close?.()
+    }
+    const reopened = sqliteAuthStore(path)
+    try {
+      await reopened.updateUser('plain', { roles: ['user', 'editor'] })
+      reopened.close?.()
+      const again = sqliteAuthStore(path)
+      expect((await again.getUserById('plain'))?.roles).toEqual(['user', 'editor'])
+      again.close?.()
+    }
+    finally {
+      reopened.close?.()
+    }
+  })
+
+  test.skipIf(postgresAuthStores().length === 0)('postgresAuthStore turns the single role of a database an older version made into roles', async () => {
+    const [[, makeStore]] = postgresAuthStores() as [readonly ['postgresAuthStore', () => AuthStore]]
+    const emptied = makeStore()
+    await emptied.getUserById('none')
+    await emptied.close?.()
+    const sql = new Bun.SQL(process.env.PRUNELLE_TEST_POSTGRES_URL!)
+    await sql.unsafe('drop table if exists prunelle_auth_users cascade')
+    await sql.unsafe(`create table prunelle_auth_users ${OLD_USERS}`)
+    await sql.unsafe(`insert into prunelle_auth_users (id, email, role, email_verified, created_at, updated_at) values ('boss', 'boss@example.com', 'admin', true, 1, 1)`)
+    await sql.close()
+    const { postgresAuthStore } = await import('../../plugin-auth/src/postgres')
+    const store = postgresAuthStore(process.env.PRUNELLE_TEST_POSTGRES_URL!)
+    try {
+      expect((await store.getUserById('boss'))?.roles).toEqual(['admin'])
+      await store.updateUser('boss', { roles: ['admin', 'user'] })
+      expect((await store.getUserById('boss'))?.roles).toEqual(['admin', 'user'])
+    }
+    finally {
+      await store.close?.()
     }
   })
 })

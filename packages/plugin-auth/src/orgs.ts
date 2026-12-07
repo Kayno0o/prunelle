@@ -457,6 +457,7 @@ function hasOrgRole(held: string, wanted: readonly string[]): boolean {
 export function createAuthGuard<TUser extends AuthUser>(
   resolve: (ctx: RequestContext) => Promise<{ user: PublicUser<TUser>, session: AuthSession } | undefined>,
   orgs: OrgManager,
+  hasRole: (user: PublicUser<TUser>, role: string) => boolean,
   guardOpts: GuardOptions<TUser> = {},
 ): Middleware {
   const roles = guardOpts.role === undefined ? undefined : (Array.isArray(guardOpts.role) ? guardOpts.role : [guardOpts.role])
@@ -486,7 +487,7 @@ export function createAuthGuard<TUser extends AuthUser>(
       ctx.locals.org = org
       ctx.locals.orgMembership = membership
     }
-    else if (roles && !roles.includes(resolved.user.role)) {
+    else if (roles && !roles.some(role => hasRole(resolved.user, role))) {
       return fail(ctx, 403, 'Forbidden')
     }
 

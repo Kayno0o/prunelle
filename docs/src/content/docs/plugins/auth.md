@@ -176,6 +176,19 @@ export default auth.guard({
 })
 ```
 
+An account holds several roles in `user.roles`, `['user']` by default (`defaultRoles`). Declare once which role includes which, and both `guard({ role })` and `auth.hasRole(user, role)` follow it downward, never upward:
+
+```ts
+export const auth = createAuth({
+  roles: { super_admin: ['admin'], admin: ['user'] },
+})
+
+auth.hasRole({ roles: ['super_admin'] }, 'admin') // true
+auth.hasRole({ roles: ['admin'] }, 'super_admin') // false
+```
+
+A role the hierarchy does not name grants only itself, and a hierarchy that loops is refused when `createAuth` runs. A database an older version made keeps working: the SQLite and Postgres stores fill the new `roles` column from the single `role` it held.
+
 Inside any route, layout, or server `action()`, `ctx.locals.user` (`PublicUser | undefined`) and `ctx.locals.session` (`AuthSession | undefined`) are populated lazily on first read. Because session middleware runs with `scope: 'rendered'`, prerendered pages stay on Bun's fast route table.
 
 ## Data retention & RGPD helpers

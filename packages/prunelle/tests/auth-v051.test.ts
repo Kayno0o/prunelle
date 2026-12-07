@@ -306,7 +306,7 @@ describe('@prunellejs/auth v0.5.1 security & session fixes (#57)', () => {
         backing.createUser({
           id: 'u-cold',
           email: 'cold@example.com',
-          role: 'user',
+          roles: ['user'],
           emailVerified: true,
           createdAt: now,
           updatedAt: now,

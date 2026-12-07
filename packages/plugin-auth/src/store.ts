@@ -26,7 +26,8 @@ export interface AuthUser {
   username?: string | undefined
   name?: string | undefined
   avatarUrl?: string | undefined
-  role: string
+  /** The roles the account holds, each also granting those the `roles` hierarchy says it includes. */
+  roles: string[]
   emailVerified: boolean
   passwordHash?: string | undefined
   createdAt: number

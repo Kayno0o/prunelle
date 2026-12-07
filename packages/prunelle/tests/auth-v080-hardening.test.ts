@@ -538,7 +538,7 @@ describe('@prunellejs/auth (#380)', () => {
 
     // 9b. renewedAt O(1) eviction past 10,000 active sessions
     const store = memoryAuthStore()
-    const user = await store.createUser({ id: 'u1', email: 'u1@example.com', role: 'user', emailVerified: true, createdAt: Date.now(), updatedAt: Date.now() })
+    const user = await store.createUser({ id: 'u1', email: 'u1@example.com', roles: ['user'], emailVerified: true, createdAt: Date.now(), updatedAt: Date.now() })
     const sessions = createSessionManager({
       store,
       cookieName: 'pru_session',

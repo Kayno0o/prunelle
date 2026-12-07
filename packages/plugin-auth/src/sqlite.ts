@@ -19,7 +19,7 @@ interface UserRow {
   username: string | null
   name: string | null
   avatar_url: string | null
-  role: string
+  roles: string | null
   email_verified: number
   password_hash: string | null
   created_at: number
@@ -59,7 +59,7 @@ function rowToUser(row: UserRow | null): AuthUser | undefined {
     ...(row.username !== null ? { username: row.username } : {}),
     ...(row.name !== null ? { name: row.name } : {}),
     ...(row.avatar_url !== null ? { avatarUrl: row.avatar_url } : {}),
-    role: row.role,
+    roles: row.roles === null ? [] : JSON.parse(row.roles) as string[],
     emailVerified: row.email_verified === 1,
     ...(row.password_hash !== null ? { passwordHash: row.password_hash } : {}),
     createdAt: row.created_at,
@@ -98,8 +98,8 @@ function adoptKayTables(db: Database): void {
   })()
 }
 
-// Columns added after a release, created on a database an older version made.
-const ADDED_USER_COLUMNS = ['username TEXT', 'username_key TEXT']
+// Columns added after a release, created on a database an older version made. The `role` column a single role lived in stays, unread, so an older version still opens the file.
+const ADDED_USER_COLUMNS = ['username TEXT', 'username_key TEXT', 'roles TEXT']
 
 function addUserColumns(db: Database): void {
   const present = new Set(db.query<{ name: string }, []>('PRAGMA table_info(prunelle_auth_users)').all().map(column => column.name))
@@ -107,6 +107,8 @@ function addUserColumns(db: Database): void {
     if (!present.has(column.slice(0, column.indexOf(' '))))
       db.exec(`ALTER TABLE prunelle_auth_users ADD COLUMN ${column}`)
   }
+  if (!present.has('roles'))
+    db.exec('UPDATE prunelle_auth_users SET roles = json_array(role)')
 }
 
 function createSchema(db: Database): void {
@@ -173,10 +175,10 @@ function prepareCoreQueries(db: Database) {
     qUserByEmail: db.query<UserRow, [string]>('SELECT * FROM prunelle_auth_users WHERE email = ?'),
     qUserByUsername: db.query<UserRow, [string]>('SELECT * FROM prunelle_auth_users WHERE username_key = ?'),
     qInsertUser: db.query<null, [string, string, string | null, string | null, string | null, string | null, string, number, string | null, number, number]>(
-      'INSERT INTO prunelle_auth_users (id, email, username, username_key, name, avatar_url, role, email_verified, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO prunelle_auth_users (id, email, username, username_key, name, avatar_url, roles, email_verified, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     ),
     qUpdateUser: db.query<null, [string, string | null, string | null, string | null, string | null, string, number, string | null, number, string]>(
-      'UPDATE prunelle_auth_users SET email = ?, username = ?, username_key = ?, name = ?, avatar_url = ?, role = ?, email_verified = ?, password_hash = ?, updated_at = ? WHERE id = ?',
+      'UPDATE prunelle_auth_users SET email = ?, username = ?, username_key = ?, name = ?, avatar_url = ?, roles = ?, email_verified = ?, password_hash = ?, updated_at = ? WHERE id = ?',
     ),
     qDelUser: db.query<null, [string]>('DELETE FROM prunelle_auth_users WHERE id = ?'),
     qGetSession: db.query<SessionRow, [string]>('SELECT * FROM prunelle_auth_sessions WHERE id = ?'),
@@ -246,7 +248,7 @@ function userWrites(
       username: patch.username !== undefined ? normalizeUsername(patch.username) : Object.hasOwn(patch, 'username') ? undefined : cur.username,
       updatedAt: patch.updatedAt ?? Date.now(),
     }
-    q.qUpdateUser.run(next.email, next.username ?? null, next.username === undefined ? null : usernameKey(next.username), next.name ?? null, next.avatarUrl ?? null, next.role, next.emailVerified ? 1 : 0, next.passwordHash ?? null, next.updatedAt, id)
+    q.qUpdateUser.run(next.email, next.username ?? null, next.username === undefined ? null : usernameKey(next.username), next.name ?? null, next.avatarUrl ?? null, JSON.stringify(next.roles), next.emailVerified ? 1 : 0, next.passwordHash ?? null, next.updatedAt, id)
     return next
   }
   const isUnchangedUnverified = (id: string, updatedAt: number): boolean => {
@@ -415,7 +417,7 @@ function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
         norm.username === undefined ? null : usernameKey(norm.username),
         norm.name ?? null,
         norm.avatarUrl ?? null,
-        norm.role,
+        JSON.stringify(norm.roles),
         norm.emailVerified ? 1 : 0,
         norm.passwordHash ?? null,
         norm.createdAt,

@@ -1030,7 +1030,7 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
 
   test('supports authenticate(token, ctx) hook, populates ctx.locals for actions/handlers/resources, and satisfies requires() (#387)', async () => {
     const whoAction = action(async (ctx) => {
-      const user = (ctx.locals as { user?: { id: string, role: string } }).user
+      const user = (ctx.locals as { user?: { id: string, roles: string[] } }).user
       if (!user)
         return ctx.deny(401, 'Not authenticated')
       return { from: 'action', user }
@@ -1050,12 +1050,12 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
         if (token === 'undef-token')
           return undefined
         if (token === 'alice-token') {
-          ;(ctx.locals as { user?: { id: string, role: string } }).user = { id: 'u1', role: 'admin' }
+          ;(ctx.locals as { user?: { id: string, roles: string[] } }).user = { id: 'u1', roles: ['admin'] }
           return true
         }
         if (token === 'bob-token') {
-          const user = { id: 'u2', role: 'editor' }
-          ;(ctx.locals as { user?: { id: string, role: string } }).user = user
+          const user = { id: 'u2', roles: ['editor'] }
+          ;(ctx.locals as { user?: { id: string, roles: string[] } }).user = user
           return user
         }
         return false
@@ -1110,17 +1110,17 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
     expect(actRes.status).toBe(200)
     const actJson = await actRes.json() as { result: { isError?: boolean, content: Array<{ text: string }> } }
     expect(actJson.result.isError).toBeUndefined()
-    expect(JSON.parse(actJson.result.content[0]!.text)).toEqual({ from: 'action', user: { id: 'u1', role: 'admin' } })
+    expect(JSON.parse(actJson.result.content[0]!.text)).toEqual({ from: 'action', user: { id: 'u1', roles: ['admin'] } })
 
     const handlerRes = await post('bob-token', { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'who_handler', arguments: {} } })
     expect(handlerRes.status).toBe(200)
     const handlerJson = await handlerRes.json() as { result: { content: Array<{ text: string }> } }
-    expect(JSON.parse(handlerJson.result.content[0]!.text)).toEqual({ from: 'handler', user: { id: 'u2', role: 'editor' } })
+    expect(JSON.parse(handlerJson.result.content[0]!.text)).toEqual({ from: 'handler', user: { id: 'u2', roles: ['editor'] } })
 
     const resourceRes = await post('alice-token', { jsonrpc: '2.0', id: 4, method: 'resources/read', params: { uri: 'prunelle://me' } })
     expect(resourceRes.status).toBe(200)
     const resourceJson = await resourceRes.json() as { result: { contents: Array<{ text: string }> } }
-    expect(JSON.parse(resourceJson.result.contents[0]!.text)).toEqual({ id: 'u1', role: 'admin' })
+    expect(JSON.parse(resourceJson.result.contents[0]!.text)).toEqual({ id: 'u1', roles: ['admin'] })
 
     // Failed authenticate attempts count toward brute-force 429 lockout (already had 5 failures above)
     for (let i = 0; i < 5; i++)
@@ -1140,7 +1140,7 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
         rateLimit: false,
         authenticate: async (tok, ctx) => {
           authCalls++
-          ;(ctx.locals as { user?: { id: string, role: string } }).user = { id: `bot:${tok.slice(0, 6)}`, role: 'bot' }
+          ;(ctx.locals as { user?: { id: string, roles: string[] } }).user = { id: `bot:${tok.slice(0, 6)}`, roles: ['bot'] }
           return true
         },
         tools: { who_action: { action: whoAction, description: 'Read ctx.locals.user.' } },
@@ -1162,7 +1162,7 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
     expect(rightStatic.status).toBe(200)
     expect(authCalls).toBe(1)
     const combinedJson = await rightStatic.json() as { result: { content: Array<{ text: string }> } }
-    expect(JSON.parse(combinedJson.result.content[0]!.text)).toEqual({ from: 'action', user: { id: 'bot:static', role: 'bot' } })
+    expect(JSON.parse(combinedJson.result.content[0]!.text)).toEqual({ from: 'action', user: { id: 'bot:static', roles: ['bot'] } })
 
     // GET / DELETE use the same authenticate hook, and a short static token alongside authenticate still fails closed (404 + requires()).
     expect((await combinedApp.fetch('/mcp/tools', { method: 'DELETE', headers: { authorization: `Bearer ${staticKey}` } })).status).toBe(204)
@@ -1176,9 +1176,9 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
       'src/routes/index.tsx': 'export default function Home() { return <h1>Home</h1> }\n',
       'src/routes/admin/_middleware.ts': `import type { Middleware } from 'prunelle/server'
 const guard: Middleware = (ctx, next) => {
-  const user = (ctx.locals as { user?: { id: string, role: string } }).user
+  const user = (ctx.locals as { user?: { id: string, roles: string[] } }).user
   if (!user) return ctx.json({ error: 'Authentication required' }, 401)
-  if (user.role !== 'admin') return ctx.json({ error: 'Admin only' }, 403)
+  if (!user.roles.includes('admin')) return ctx.json({ error: 'Admin only' }, 403)
   return next()
 }
 export default guard
@@ -1199,11 +1199,11 @@ export const purge = action(async (ctx) => ({ purgedBy: (ctx.locals as { user?: 
         rateLimit: false,
         authenticate: (tok, ctx) => {
           if (tok === 'admin-tok') {
-            ;(ctx.locals as { user?: { id: string, role: string } }).user = { id: 'a1', role: 'admin' }
+            ;(ctx.locals as { user?: { id: string, roles: string[] } }).user = { id: 'a1', roles: ['admin'] }
             return true
           }
           if (tok === 'viewer-tok') {
-            ;(ctx.locals as { user?: { id: string, role: string } }).user = { id: 'v1', role: 'viewer' }
+            ;(ctx.locals as { user?: { id: string, roles: string[] } }).user = { id: 'v1', roles: ['viewer'] }
             return true
           }
           return false

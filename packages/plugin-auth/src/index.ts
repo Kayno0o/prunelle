@@ -11,6 +11,7 @@ import type { InactivityOptions, InactivityPeriod } from './inactivity'
 import type { OAuthProvider } from './oauth'
 import type { CreateOrgInput, InviteToOrgInput, OrgManager } from './orgs'
 import type { PasskeyOptions } from './passkeys'
+import type { RoleHierarchy } from './roles'
 import type {
   AuthSession,
   AuthStore,
@@ -39,6 +40,7 @@ import { createAccountService } from './account'
 import { createInactivityPurge, inactivityPeriod, inactivityProblems, warnIfAccountsKeptForever } from './inactivity'
 import { createPasskeyManager } from './passkeys'
 import { createPasswordService } from './password'
+import { holdsRole, roleGrants } from './roles'
 import { authFormMessages, readFormMessage } from './form-messages'
 
 import { registerServerRoutes } from './register'
@@ -82,6 +84,7 @@ export { safeRedirect } from 'prunelle/server'
 export type { AuthFormCode, AuthFormMessage } from './form-messages'
 export type { AccountFields, AccountHook, OAuthSignInEvent, SignUpEvent } from './hooks'
 export { AuthRefusal } from './hooks'
+export type { RoleHierarchy } from './roles'
 export type { UsernameProblem } from './username'
 export { normalizeUsername, USERNAME_MAX_LENGTH, USERNAME_MIN_LENGTH, usernameKey, usernameProblem } from './username'
 export { discord, github, google, oauthProvider } from './oauth'
@@ -154,7 +157,7 @@ export type CreateUserInput<TUser extends AuthUser = AuthUser> = {
   username?: string | undefined
   name?: string | undefined
   avatarUrl?: string | undefined
-  role?: string | undefined
+  roles?: readonly string[] | undefined
   emailVerified?: boolean | undefined
 } & Omit<TUser, keyof AuthUser>
 
@@ -191,8 +194,10 @@ export interface AuthOptions<TUser extends AuthUser = AuthUser> {
   maxPasswordLength?: number | undefined
   /** Whether `POST /auth/signup` refuses a form without a `username` (default: `false`, a username being taken when given). OAuth and magic-link sign-ups create accounts without one, unless `onSignUp` sets it. */
   requireUsername?: boolean | undefined
-  /** Default role assigned to newly created users (default: 'user'). */
-  defaultRole?: string | undefined
+  /** The roles a new account holds (default: `['user']`), unless `auth.createUser` or `onSignUp` sets others. */
+  defaultRoles?: readonly string[] | undefined
+  /** Each role and the roles it includes, declared once: `{ super_admin: ['admin'], admin: ['user'] }` lets a super admin pass `guard({ role: 'admin' })` and `auth.hasRole(user, 'admin')`, never the reverse. A role it does not name grants only itself; a loop throws at `createAuth`. */
+  roles?: RoleHierarchy | undefined
   /** Default redirect after successful form login/signup/OAuth (default: '/'). */
   defaultRedirect?: string | undefined
   /** Additional trusted cross-origin origins merged with `PrunelleConfig.trustedOrigins` for auth POST routes. */
@@ -255,7 +260,7 @@ export interface AuthOptions<TUser extends AuthUser = AuthUser> {
 export interface GuardOptions<TUser extends AuthUser = AuthUser> {
   /** Redirect unauthenticated HTML requests here (JSON/API requests always receive 401). */
   redirectTo?: string | undefined
-  /** Required role(s): checks `orgMembership.role` when `org` is set, where `owner` outranks `admin`, which outranks `member`, and a custom role matches only itself; otherwise `user.role`, matched exactly. */
+  /** Required role(s): checks `orgMembership.role` when `org` is set, where `owner` outranks `admin`, which outranks `member`, and a custom role matches only itself; otherwise one of `user.roles`, or a role the `roles` hierarchy says includes it. */
   role?: string | string[] | undefined
   /**
    * Require organization membership and populate `ctx.locals.org` & `ctx.locals.orgMembership`:
@@ -278,6 +283,8 @@ export interface Auth<TUser extends AuthUser = AuthUser> extends PrunellePlugin 
   formMessage(url: URL): AuthFormMessage | undefined
   resolve(ctx: RequestContext): Promise<{ user: PublicUser<TUser>, session: AuthSession } | undefined>
   guard(options?: GuardOptions<TUser>): Middleware
+  /** Whether `user` holds `role`, or a role the `roles` hierarchy says includes it; `false` for no user. */
+  hasRole(user: Pick<AuthUser, 'roles'> | undefined, role: string): boolean
   createUser(input: CreateUserInput<TUser>): Promise<PublicUser<TUser>>
   createSessionForUser(userId: string, ctx: RequestContext): Promise<AuthSession>
   signOut(ctx: RequestContext): Promise<void>
@@ -561,7 +568,9 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
   const tokenTtlMs = (options.tokenTtlSeconds ?? 60 * 15) * 1000
   const minPasswordLength = options.minPasswordLength ?? 12
   const maxPasswordLength = options.maxPasswordLength ?? DEFAULT_MAX_PASSWORD_LENGTH
-  const defaultRole = options.defaultRole ?? 'user'
+  const defaultRoles = options.defaultRoles ?? ['user']
+  const grants = roleGrants(options.roles)
+  const hasRole = (user: Pick<AuthUser, 'roles'> | undefined, role: string): boolean => user !== undefined && holdsRole(grants, user.roles, role)
   const defaultRedirect = options.defaultRedirect ?? '/'
   const authRouteOpts = routeOriginOptions(options)
   let site = options.site !== undefined ? siteOrigin(options.site) : undefined
@@ -586,12 +595,12 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
 
   const pruneTimers = createPruneTimers(pruneIntervalMs, () => pruneStore(store, pruneOptions(), sessions))
   let activeServers = 0
-  const insertUser = userInserter(store, sessions.observeAsync, defaultRole, options)
+  const insertUser = userInserter(store, sessions.observeAsync, defaultRoles, options)
   const createUser = (input: CreateUserInput<TUser>): Promise<PublicUser<TUser>> =>
     registerUser(store, sessions.observeAsync, insertUser, input)
   const mailedLinkOrigin = (url: URL): string | undefined => linkOrigin(site, url)
   const claimUnverified = unverifiedClaimer(store, sessions)
-  const guard = (guardOpts?: GuardOptions<TUser>): Middleware => createAuthGuard(sessions.resolve, orgs, guardOpts)
+  const guard = (guardOpts?: GuardOptions<TUser>): Middleware => createAuthGuard(sessions.resolve, orgs, hasRole, guardOpts)
 
   const dispose = (): void => {
     pruneTimers.stopAll()
@@ -655,6 +664,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
     formMessage: url => readFormMessage(messages, url),
     resolve: sessions.resolve,
     guard,
+    hasRole,
     createUser,
     createSessionForUser: (userId, ctx) => sessions.createSessionForUser(userId, ctx),
     signOut: sessions.signOut,

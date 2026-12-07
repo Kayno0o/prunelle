@@ -155,7 +155,7 @@ describe('#432 P0 silent correctness regressions', () => {
     // Now swap to async store (like server(api) binding Postgres)
     deferred.use(asyncStore)
     sessions.syncStoreMode(asyncStore)
-    const user = await asyncStore.createUser({ id: 'u1', email: 'pg@example.com', role: 'user', emailVerified: true, createdAt: 1, updatedAt: 1 })
+    const user = await asyncStore.createUser({ id: 'u1', email: 'pg@example.com', roles: ['user'], emailVerified: true, createdAt: 1, updatedAt: 1 })
     const login = makeRequestContext(new Request('http://localhost/auth/signin'), {}, { trustProxy: false, url: new URL('http://localhost/auth/signin') })
     await sessions.createSessionForUser(user.id, login.ctx, user)
     const headers = new Headers()

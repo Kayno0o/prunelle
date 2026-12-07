@@ -294,7 +294,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
         expect(() => createAuth({ secret: '   ' })).toThrow('prunelle: @prunellejs/auth `secret` is empty')
         // The key made at start stays the same for the process, so a seed encrypted at setup decrypts at confirm.
         const ephemeral = createAuth()
-        await ephemeral.store.createUser({ id: 'u0', email: 'u0@example.com', role: 'user', emailVerified: true, createdAt: 0, updatedAt: 0 })
+        await ephemeral.store.createUser({ id: 'u0', email: 'u0@example.com', roles: ['user'], emailVerified: true, createdAt: 0, updatedAt: 0 })
         const seed = (await ephemeral.setupTotp('u0')).secret
         expect((await ephemeral.confirmTotp('u0', generateTotpCode(seed))).enabled).toBe(true)
         ephemeral.dispose()
@@ -303,7 +303,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
         expect(() => createAuth({ secret: '' })).toThrow('prunelle: @prunellejs/auth `secret` is empty')
         const missing = createAuth()
         expect(await secretLines(missing)).toEqual(['no `secret`, so TOTP seeds are encrypted, and the two-factor, passkey and OAuth cookies signed, with a key made at each start, and after a restart no one with two-factor sign-in can sign in: set `AUTH_SECRET` to 32 random bytes or more (`openssl rand -base64 32`), or pass `secret` to `createAuth()`.'])
-        await missing.store.createUser({ id: 'u1', email: 'u1@example.com', role: 'user', emailVerified: true, createdAt: 0, updatedAt: 0 })
+        await missing.store.createUser({ id: 'u1', email: 'u1@example.com', roles: ['user'], emailVerified: true, createdAt: 0, updatedAt: 0 })
         await expect(missing.setupTotp('u1')).rejects.toThrow('prunelle: @prunellejs/auth: no `secret`')
         missing.dispose()
 
@@ -319,7 +319,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
         process.env.AUTH_SECRET = 'b'.repeat(32)
         const fromEnv = createAuth()
         expect(await secretLines(fromEnv)).toEqual([])
-        await fromEnv.store.createUser({ id: 'u2', email: 'u2@example.com', role: 'user', emailVerified: true, createdAt: 0, updatedAt: 0 })
+        await fromEnv.store.createUser({ id: 'u2', email: 'u2@example.com', roles: ['user'], emailVerified: true, createdAt: 0, updatedAt: 0 })
         expect((await fromEnv.setupTotp('u2')).secret).toMatch(/^[A-Z2-7]+$/)
         fromEnv.dispose()
       }
@@ -575,7 +575,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
           id: 'u1',
           email: 'rgpd@example.com',
           name: 'RGPD User',
-          role: 'user',
+          roles: ['user'],
           emailVerified: true,
           passwordHash: 'secret-argon2-hash',
           createdAt: now,
@@ -624,7 +624,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
         const store: AuthStore = createStore()
         const cutoff = 1_000_000
         const user = (id: string, createdAt: number, emailVerified: boolean) =>
-          store.createUser({ id, email: `${id}@example.com`, role: 'user', emailVerified, createdAt, updatedAt: createdAt })
+          store.createUser({ id, email: `${id}@example.com`, roles: ['user'], emailVerified, createdAt, updatedAt: createdAt })
         await user('stale', cutoff - 1, false)
         await user('at-cutoff', cutoff, false)
         await user('verified', cutoff - 1, true)
@@ -649,7 +649,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
       const survivors = async (options: Parameters<typeof createAuth>[0]): Promise<string[]> => {
         const store = memoryAuthStore()
         for (const [id, age] of [['older', 7 * day + 1], ['week', 7 * day], ['hour', 60 * 60 * 1000 + 1]] as const)
-          await store.createUser({ id, email: `${id}@example.com`, role: 'user', emailVerified: false, createdAt: now - age, updatedAt: now - age })
+          await store.createUser({ id, email: `${id}@example.com`, roles: ['user'], emailVerified: false, createdAt: now - age, updatedAt: now - age })
         const auth = createAuth({ secret, store, pruneIntervalMs: false, ...options })
         setSystemTime(new Date(now))
         try {
@@ -686,11 +686,11 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
       const count = (table: string): number => store.db.query<{ c: number }, []>(`SELECT COUNT(*) as c FROM ${table}`).get()!.c
       try {
         const now = Date.now()
-        await store.createUser({ id: 'u-prune', email: 'prune@example.com', role: 'user', emailVerified: true, createdAt: now, updatedAt: now })
+        await store.createUser({ id: 'u-prune', email: 'prune@example.com', roles: ['user'], emailVerified: true, createdAt: now, updatedAt: now })
         await store.createSession({ id: 'exp-sess', userId: 'u-prune', createdAt: now - 5000, expiresAt: now - 10 })
         await store.createToken({ tokenHash: 'exp-tok', userId: 'u-prune', email: 'prune@example.com', kind: 'magic-link', expiresAt: now - 10 })
         const eightDaysAgo = now - 8 * 24 * 60 * 60 * 1000
-        await store.createUser({ id: 'u-stale', email: 'stale@example.com', role: 'user', emailVerified: false, createdAt: eightDaysAgo, updatedAt: eightDaysAgo })
+        await store.createUser({ id: 'u-stale', email: 'stale@example.com', roles: ['user'], emailVerified: false, createdAt: eightDaysAgo, updatedAt: eightDaysAgo })
         const deadline = Date.now() + 2000
         while (count('prunelle_auth_sessions') + count('prunelle_auth_tokens') + count('prunelle_auth_users') > 1 && Date.now() < deadline)
           await Bun.sleep(10)
@@ -1586,7 +1586,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
         store1.createUser({
           id: 'u-283',
           email: 'keep@example.com',
-          role: 'user',
+          roles: ['user'],
           emailVerified: true,
           createdAt: now,
           updatedAt: now,
@@ -1614,7 +1614,7 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
           s.createUser({
             id: `u-race-${i}`,
             email: `race-${i}@example.com`,
-            role: 'user',
+            roles: ['user'],
             emailVerified: true,
             createdAt: now,
             updatedAt: now,

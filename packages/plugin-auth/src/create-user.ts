@@ -15,7 +15,7 @@ export async function registerUser<TUser extends AuthUser>(
   insertUser: InsertUser<TUser>,
   input: CreateUserInput<TUser>,
 ): Promise<PublicUser<TUser>> {
-  const { email: rawEmail, password, name, avatarUrl, role, emailVerified, username, ...extra } = input
+  const { email: rawEmail, password, name, avatarUrl, roles, emailVerified, username, ...extra } = input
   const email = normalizeEmail(rawEmail)
   if (!isValidEmail(email))
     throw new Error('Invalid email address')
@@ -35,7 +35,7 @@ export async function registerUser<TUser extends AuthUser>(
       ...(name !== undefined ? { name } : {}),
       ...(username !== undefined ? { username } : {}),
       ...(avatarUrl !== undefined ? { avatarUrl } : {}),
-      ...(role !== undefined ? { role } : {}),
+      ...(roles !== undefined ? { roles: [...roles] } : {}),
       emailVerified: emailVerified ?? false,
       ...(passwordHash !== undefined ? { passwordHash } : {}),
     } as Pick<AuthUser, 'email' | 'emailVerified'> & Partial<TUser>)
@@ -51,7 +51,7 @@ export async function registerUser<TUser extends AuthUser>(
 export function userInserter<TUser extends AuthUser>(
   store: AuthStore<TUser>,
   observeAsync: <T>(value: T | Promise<T>) => T | Promise<T>,
-  defaultRole: string,
+  defaultRoles: readonly string[],
   options: Pick<AuthOptions<TUser>, 'defaultUserFields' | 'onSignUp'>,
 ): InsertUser<TUser> {
   const { defaultUserFields, onSignUp } = options
@@ -62,7 +62,7 @@ export function userInserter<TUser extends AuthUser>(
       : (defaultUserFields as Partial<TUser> | undefined)
     const draft = {
       id: crypto.randomUUID(),
-      role: defaultRole,
+      roles: [...defaultRoles],
       createdAt: now,
       updatedAt: now,
       ...defaults,

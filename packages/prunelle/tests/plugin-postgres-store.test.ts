@@ -65,7 +65,7 @@ describe.skipIf(postgresUrl === '')('auth and jobs on a Postgres store (#366)', 
     const store = postgresAuthStore(postgresUrl)
     const now = Date.now()
     for (const id of ['u1', 'u2'])
-      await store.createUser({ id, email: `${id}@example.com`, role: 'user', emailVerified: true, createdAt: now, updatedAt: now })
+      await store.createUser({ id, email: `${id}@example.com`, roles: ['user'], emailVerified: true, createdAt: now, updatedAt: now })
     for (let round = 0; round < 15; round++) {
       const org = await store.createOrg!({ id: `org${round}`, slug: `org${round}`, name: 'Org', createdAt: now, updatedAt: now })
       for (const userId of ['u1', 'u2'])
@@ -173,7 +173,7 @@ describe.skipIf(postgresUrl === '')('a store whose database is not up at first u
     const jobsStore = createPostgresJobsStore(jobsSql)
     const shared = openSharedStore(late.url, '/app')
     const now = Date.now()
-    const user = { id: 'u1', email: 'ada@example.com', role: 'user', emailVerified: true, createdAt: now, updatedAt: now } as const
+    const user = { id: 'u1', email: 'ada@example.com', roles: ['user'], emailVerified: true, createdAt: now, updatedAt: now }
     const job = { id: 'j1', queue: 'q', payload: '{}', key: undefined, dedupWindowMs: 0, maxAttempts: 1, runAt: now, now }
     try {
       await expect(auth.createUser(user)).rejects.toThrow()

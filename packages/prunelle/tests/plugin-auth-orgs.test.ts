@@ -95,9 +95,9 @@ describe('@prunellejs/auth — Organizations, Invitations & Org-Scoped Guards (#
       const origin = 'http://localhost'
       const app = await testApp({ root: appDir, plugins: [auth] })
       try {
-        const alice = await auth.createUser({ email: 'alice@example.com', password: 'strong-password-alice-123', role: 'user', emailVerified: true })
-        const bob = await auth.createUser({ email: 'bob@example.com', password: 'strong-password-bob-123', role: 'user', emailVerified: true })
-        const carol = await auth.createUser({ email: 'carol@example.com', password: 'strong-password-carol-123', role: 'admin', emailVerified: true })
+        const alice = await auth.createUser({ email: 'alice@example.com', password: 'strong-password-alice-123', roles: ['user'], emailVerified: true })
+        const bob = await auth.createUser({ email: 'bob@example.com', password: 'strong-password-bob-123', roles: ['user'], emailVerified: true })
+        const carol = await auth.createUser({ email: 'carol@example.com', password: 'strong-password-carol-123', roles: ['admin'], emailVerified: true })
 
         const signIn = async (email: string, password: string) => {
           app.clearCookies()
@@ -200,7 +200,7 @@ describe('@prunellejs/auth — Organizations, Invitations & Org-Scoped Guards (#
 
         // Bob is only 'member' -> 403 on owner/admin route
         expect((await app.fetch('/org/acme-studio', { headers: { cookie: bobCookie, accept: 'application/json' } })).status).toBe(403)
-        // Carol has global user.role === 'admin', NOT an org member -> still 403 on org-guarded route!
+        // Carol holds the global role 'admin', NOT an org member -> still 403 on org-guarded route!
         expect((await app.fetch('/org/acme-studio', { headers: { cookie: carolCookie, accept: 'application/json' } })).status).toBe(403)
         // Unknown org -> 403
         expect((await app.fetch('/org/does-not-exist', { headers: { cookie: aliceCookie, accept: 'application/json' } })).status).toBe(403)
@@ -217,7 +217,7 @@ describe('@prunellejs/auth — Organizations, Invitations & Org-Scoped Guards (#
         // Alice is 'owner', which outranks 'member' (#313)
         expect((await app.fetch('/custom-org', { headers: { cookie: aliceCookie, accept: 'application/json', 'x-org': org.id } })).status).toBe(200)
 
-        // Non-org guard({ role: 'admin' }) still checks user.role!
+        // Non-org guard({ role: 'admin' }) still checks user.roles!
         expect((await app.fetch('/global-admin', { headers: { cookie: carolCookie, accept: 'application/json' } })).status).toBe(200)
         expect((await app.fetch('/global-admin', { headers: { cookie: aliceCookie, accept: 'application/json' } })).status).toBe(403)
 
@@ -484,12 +484,12 @@ describe('@prunellejs/auth — Organizations, Invitations & Org-Scoped Guards (#
 
 describe('auth.guard roles rank owner over admin over member, and org names a route param (#313)', () => {
   const org = { id: 'o1', slug: 'acme', name: 'Acme', createdAt: 0 }
-  async function guardStatus(options: Parameters<typeof createAuthGuard>[2], role: string, params: Record<string, string> = { org: 'o1' }): Promise<number> {
+  async function guardStatus(options: Parameters<typeof createAuthGuard>[3], role: string, params: Record<string, string> = { org: 'o1' }): Promise<number> {
     const orgs = {
       getOrg: async (ref: string) => (['o1', 'acme', 'orgId'].includes(ref) ? org : undefined),
       getOrgMember: async (orgId: string, userId: string) => ({ orgId, userId, role, createdAt: 0 }),
     }
-    const guard = createAuthGuard(async () => ({ user: { id: 'u1', email: 'u1@example.test', role: 'user' }, session: { id: 's1' } }) as never, orgs as never, options)
+    const guard = createAuthGuard(async () => ({ user: { id: 'u1', email: 'u1@example.test', roles: ['user'] }, session: { id: 's1' } }) as never, orgs as never, () => false, options)
     const request = new Request('http://localhost/org/o1', { headers: { accept: 'application/json' } })
     const { ctx } = makeRequestContext(request, params, { url: new URL(request.url) })
     return (await guard(ctx, async () => new Response('ok'))).status
