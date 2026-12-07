@@ -6,11 +6,14 @@ import { REGION_HEADER } from '../server/region'
 import { cspSha256 } from '../ssr/navigation'
 import { OPEN_EDITOR_SUBPATH } from './open-editor'
 
+// The badge that names the app's type errors in the corner of a dev page, flat and tinted like the rest of the dev surfaces.
+const TYPES_BADGE_CSS = 'position:fixed;left:1rem;bottom:1rem;z-index:2147483647;max-width:min(40rem,calc(100vw - 2rem));padding:6px 10px;border:1px solid #f1c4c4;border-radius:6px;background:#fdf0f0;color:#8a1c1c;font:13px/1.4 Inter,"Segoe UI",Roboto,sans-serif'
+
 export function makeDevReloadAssets(assetPrefix: string): { script: string, hash: string, eventsPath: string, openEditorPath: string } {
   const prefix = assetPrefix.replace(/\/$/, '')
   const eventsPath = `${prefix}/dev-events`
   const openEditorPath = `${prefix}/${OPEN_EDITOR_SUBPATH}`
-  const js = `(()=>{const stem=u=>u.replace(/-[a-z0-9]+\\.css$/i,'');const s=new EventSource(${JSON.stringify(eventsPath)});s.onmessage=(e)=>{if(e.data.startsWith('island:')){const m=JSON.parse(e.data.slice(7));Promise.all([...document.querySelectorAll('pru-island[c]')].filter(i=>m[i.getAttribute('c')]).map(async i=>i._h(m[i.getAttribute('c')]))).catch(()=>location.reload());return;}if(e.data.startsWith('css:')){const urls=JSON.parse(e.data.slice(4));const byStem=new Map();for(const u of urls){const k=stem(u);byStem.set(k,byStem.has(k)?null:u);}const old=[...document.querySelectorAll('link[rel="stylesheet"][href^=${JSON.stringify(`${prefix}/`)}]')];if(old.length===0){location.reload();return;}const next=[];for(const o of old){const m=byStem.get(stem(o.getAttribute('href')||''));if(m===null){location.reload();return;}if(m)next.push(m);}if(next.length===0){location.reload();return;}let left=next.length;for(const u of next){const l=document.createElement('link');l.rel='stylesheet';l.href=u;const done=()=>{if(--left===0)for(const o of old)o.remove();};l.onload=done;l.onerror=done;document.head.appendChild(l);}}else{location.reload();}};document.addEventListener('click',e=>{if(!e.altKey||e.ctrlKey||e.metaKey||e.button!==0)return;const t=e.target instanceof Element?e.target.closest('[data-pru-src]'):null;if(!t)return;e.preventDefault();e.stopImmediatePropagation();fetch(${JSON.stringify(openEditorPath)},{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({src:t.getAttribute('data-pru-src')})}).catch(()=>{});},true);})();`
+  const js = `(()=>{const stem=u=>u.replace(/-[a-z0-9]+\\.css$/i,'');const s=new EventSource(${JSON.stringify(eventsPath)});s.onmessage=(e)=>{if(e.data.startsWith('types:')){const t=JSON.parse(e.data.slice(6));let b=document.getElementById('pru-dev-types');if(t.count===0){b?.remove();return;}if(!b){b=document.createElement('div');b.id='pru-dev-types';b.style.cssText=${JSON.stringify(TYPES_BADGE_CSS)};document.body.append(b);}b.textContent=(t.count===1?'1 type error':t.count+' type errors')+' \\u00b7 '+t.first;return;}if(e.data.startsWith('island:')){const m=JSON.parse(e.data.slice(7));Promise.all([...document.querySelectorAll('pru-island[c]')].filter(i=>m[i.getAttribute('c')]).map(async i=>i._h(m[i.getAttribute('c')]))).catch(()=>location.reload());return;}if(e.data.startsWith('css:')){const urls=JSON.parse(e.data.slice(4));const byStem=new Map();for(const u of urls){const k=stem(u);byStem.set(k,byStem.has(k)?null:u);}const old=[...document.querySelectorAll('link[rel="stylesheet"][href^=${JSON.stringify(`${prefix}/`)}]')];if(old.length===0){location.reload();return;}const next=[];for(const o of old){const m=byStem.get(stem(o.getAttribute('href')||''));if(m===null){location.reload();return;}if(m)next.push(m);}if(next.length===0){location.reload();return;}let left=next.length;for(const u of next){const l=document.createElement('link');l.rel='stylesheet';l.href=u;const done=()=>{if(--left===0)for(const o of old)o.remove();};l.onload=done;l.onerror=done;document.head.appendChild(l);}}else{location.reload();}};document.addEventListener('click',e=>{if(!e.altKey||e.ctrlKey||e.metaKey||e.button!==0)return;const t=e.target instanceof Element?e.target.closest('[data-pru-src]'):null;if(!t)return;e.preventDefault();e.stopImmediatePropagation();fetch(${JSON.stringify(openEditorPath)},{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({src:t.getAttribute('data-pru-src')})}).catch(()=>{});},true);})();`
   const hash = cspSha256(js)
   return { script: `<script>${js}</script>`, hash, eventsPath, openEditorPath }
 }
@@ -82,7 +85,7 @@ export function injectReloadStream(body: ReadableStream<Uint8Array>, reloadScrip
 }
 
 /** The reload script's event stream: `controller` joins `clients` until the browser goes away. */
-function reloadEvents(request: Request, clients: Set<ReadableStreamDefaultController<Uint8Array>>): Response {
+function reloadEvents(request: Request, clients: Set<ReadableStreamDefaultController<Uint8Array>>, replay: Uint8Array | undefined): Response {
   let ctrl: ReadableStreamDefaultController<Uint8Array> | undefined
   let open = true
   const stream = new ReadableStream<Uint8Array>({
@@ -90,6 +93,8 @@ function reloadEvents(request: Request, clients: Set<ReadableStreamDefaultContro
       ctrl = controller
       clients.add(controller)
       controller.enqueue(SSE_CONNECTED)
+      if (replay !== undefined)
+        controller.enqueue(replay)
       request.signal.addEventListener('abort', () => {
         clients.delete(controller)
         if (open) {
@@ -153,9 +158,16 @@ export function createReloadHub() {
   }
   const ping = encoder.encode(': ping\n\n')
   const pinger = setInterval(() => push(ping), 15_000)
+  // The last type-error state, sent to a page that connects after it, such as one reloaded by the rebuild that started the typecheck.
+  let types: Uint8Array | undefined
   return {
-    events: (request: Request): Response => reloadEvents(request, clients),
-    broadcast: (payload: string): void => push(encoder.encode(`data: ${payload}\n\n`)),
+    events: (request: Request): Response => reloadEvents(request, clients, types),
+    broadcast: (payload: string): void => {
+      const chunk = encoder.encode(`data: ${payload}\n\n`)
+      if (payload.startsWith('types:'))
+        types = chunk
+      push(chunk)
+    },
     close: (): void => clearInterval(pinger),
   }
 }

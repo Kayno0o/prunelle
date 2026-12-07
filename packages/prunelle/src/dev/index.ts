@@ -23,6 +23,7 @@ import { createHotSwaps } from './hot-islands'
 import { handleOpenEditorRequest } from './open-editor'
 import { DEV_CLIENT_IP_HEADER } from './protocol'
 import { createRebuildQueue } from './queue'
+import { createDevTypecheck, reportTypeErrors } from './typecheck'
 import { buildErrorResponse, createReloadHub, makeDevReloadAssets, withReloadScript } from './reload'
 import { createDevWatchers } from './watchers'
 
@@ -222,6 +223,7 @@ export async function devServer(options: DevServerOptions): Promise<{
   let buildNum = 0
   let current: { app: PrunelleApp, outDir: string } | undefined
   const hotSwaps = createHotSwaps(buildCache)
+  const types = createDevTypecheck(root, reportTypeErrors(broadcast))
   let lastError: string | undefined
   let stopped = false
 
@@ -277,6 +279,7 @@ export async function devServer(options: DevServerOptions): Promise<{
       if (n > 2)
         rmSync(join(devRoot, `b${n - 2}`), { recursive: true, force: true })
       console.log(`[prunelle dev] rebuilt in ${(performance.now() - t0).toFixed(1)} ms`)
+      types.schedule()
       const swaps = hotSwaps.land(manifest, hadApp && !resetCache && !reloadAll)
       broadcast(cssOnly && hadApp && manifest.styles.length > 0 ? `css:${JSON.stringify(manifest.styles)}` : swaps !== undefined ? `island:${JSON.stringify(swaps)}` : 'reload')
       if (n > 1 && recycle !== undefined && options.maxRssMb !== undefined && process.memoryUsage().rss > options.maxRssMb * 1024 * 1024)
@@ -328,6 +331,7 @@ export async function devServer(options: DevServerOptions): Promise<{
       if (stopPromise !== undefined)
         return stopPromise
       stopped = true
+      types.stop()
       hub?.close()
       watchers.close()
       server.stop(true)

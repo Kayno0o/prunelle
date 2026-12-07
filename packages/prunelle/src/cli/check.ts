@@ -29,9 +29,10 @@ import { checkAppLinks } from './check-links'
 import { checkRegionTargets } from './check-regions'
 import { unknownCacheTagWarnings } from './check-cache'
 import { csrfOffWarnings, externalRedirectWarnings, htmlSinkWarnings, proxyWithoutSiteWarnings, publicDotfileWarnings, securityConfigWarnings } from './check-security'
+import type { TypecheckRun } from './typecheck'
+import { runTypecheck } from './typecheck'
 
-/** Whether `prunelle check` typechecked the app, with which tool, or why it did not. */
-export type TypecheckRun = { ran: true, tool: string } | { ran: false, reason: string }
+export type { TypecheckRun }
 
 export interface CheckResult {
   ok: boolean
@@ -39,28 +40,6 @@ export interface CheckResult {
   errors: string[]
   warnings: string[]
   typecheck: TypecheckRun
-}
-
-// `bun check` first, else the app's or the PATH's tsgo or tsc; its output, when it fails, becomes one error.
-function runTypecheck(root: string, errors: string[]): TypecheckRun {
-  const tsconfigPath = join(root, 'tsconfig.json')
-  if (!existsSync(tsconfigPath))
-    return { ran: false, reason: 'the app has no tsconfig.json' }
-  const bunCheck = Bun.spawnSync([process.execPath, 'check', '--no-script', '-p', tsconfigPath], { cwd: root })
-  if (bunCheck.exitCode === 0)
-    return { ran: true, tool: 'bun check' }
-  const bunOut = (bunCheck.stdout.toString() + bunCheck.stderr.toString()).trim()
-  if (!bunOut.includes('Script not found "check"') && !bunOut.includes('Unknown command')) {
-    errors.push(bunOut || `bun check exited with code ${bunCheck.exitCode}`)
-    return { ran: true, tool: 'bun check' }
-  }
-  const bin = [join(root, 'node_modules/.bin/tsgo'), join(root, 'node_modules/.bin/tsc'), 'tsgo', 'tsc'].find(c => c.includes('/') ? existsSync(c) : Bun.which(c) !== null)
-  if (bin === undefined)
-    return { ran: false, reason: 'this Bun has no `bun check`, and neither tsgo nor tsc is installed' }
-  const proc = Bun.spawnSync([bin, '--noEmit', '-p', tsconfigPath], { cwd: root })
-  if (proc.exitCode !== 0)
-    errors.push((proc.stdout.toString() + proc.stderr.toString()).trim() || `${bin} exited with code ${proc.exitCode}`)
-  return { ran: true, tool: bin.includes('tsgo') ? 'tsgo' : 'tsc' }
 }
 
 /** One diagnostic of `prunelle check --json`; one without a place (a typecheck dump) has no file, line or col. */
@@ -256,6 +235,16 @@ function removedImportWarning(imp: { source: string, specifiers: readonly { impo
   return undefined
 }
 
+// The typecheck's output, when it finds errors, becomes one error of the check.
+async function typecheckInto(root: string, skip: boolean, errors: string[]): Promise<TypecheckRun> {
+  if (skip)
+    return { ran: false, reason: 'skipped by --no-typecheck' }
+  const { run, output } = await runTypecheck(root)
+  if (output !== undefined)
+    errors.push(output)
+  return run
+}
+
 export async function checkProject(rootDir: string, options: { skipTypecheck?: boolean } = {}): Promise<CheckResult> {
   const root = resolve(rootDir)
   const errors: string[] = []
@@ -432,7 +421,7 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
   // 3f. Plugin check(ctx) hooks
   await runPluginChecks(plugins, { root, routesDir, publicDir, outDir, assetPrefix, site, consentCategories, store: loadedConfig.store, ignore: compliance?.ignore ?? [] }, errors, warnings)
 
-  const typecheck = options.skipTypecheck === true ? { ran: false as const, reason: "skipped by --no-typecheck" } : runTypecheck(root, errors)
+  const typecheck = await typecheckInto(root, options.skipTypecheck === true, errors)
 
   return { ok: errors.length === 0, checkedFiles: files.length, errors, warnings, typecheck }
 }
