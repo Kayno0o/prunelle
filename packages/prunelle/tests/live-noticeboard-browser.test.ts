@@ -1,9 +1,8 @@
 import { describe, expect, it } from 'bun:test'
 import { join } from 'node:path'
-import { chromium } from 'playwright-core'
 import { build } from '../src/build/index'
 import { createServer } from '../src/server/index'
-import { findChrome } from './helpers/chrome'
+import { findChrome, sharedBrowser } from './helpers/chrome'
 
 const NOTICEBOARD_ROOT = join(import.meta.dir, '../../../examples/noticeboard')
 
@@ -37,7 +36,7 @@ describe('@prunellejs/live + full-stack examples/noticeboard (browser)', () => {
       return
     }
 
-    const browser = await chromium.launch({ headless: true, executablePath: chromePath })
+    const browser = await sharedBrowser(chromePath)
     try {
       const guestCtx = await browser.newContext()
       const aliceCtx = await browser.newContext()
@@ -49,11 +48,11 @@ describe('@prunellejs/live + full-stack examples/noticeboard (browser)', () => {
       alicePage.on('pageerror', e => errors.push(`alice: ${e.message}`))
 
       // 1. Guest opens the board -> sees SSE presence "Reading now: a guest"
-      await guestPage.goto(`${origin}/`, { waitUntil: 'networkidle' })
+      await guestPage.goto(`${origin}/`, { waitUntil: 'load' })
       await guestPage.waitForFunction(() => document.getElementById('presence')?.textContent?.includes('a guest'))
 
       // 2. Alice signs up via /login progressive form -> lands on / -> BOTH tabs update live!
-      await alicePage.goto(`${origin}/login`, { waitUntil: 'networkidle' })
+      await alicePage.goto(`${origin}/login`, { waitUntil: 'load' })
       await alicePage.fill('#up-name', 'Alice')
       await alicePage.fill('#up-email', 'alice@noticeboard.local')
       await alicePage.fill('#up-pass', 'alice-secret-123')
@@ -66,6 +65,7 @@ describe('@prunellejs/live + full-stack examples/noticeboard (browser)', () => {
       expect(await guestPage.locator('#presence').textContent()).toBe('Reading now: Alice, a guest')
 
       // 3. Alice opens the Dialog, pins a notice -> Guest tab immediately sees live toast AND the new notice card!
+      await alicePage.waitForFunction(() => [...document.querySelectorAll('pru-island')].every(el => (el as Element & { _d?: unknown })._d !== undefined))
       await alicePage.click('[data-ui="dialog-root"] [data-part="trigger"]')
       await alicePage.fill('#notice-title', 'Friday Potluck')
       await alicePage.fill('#notice-body', 'Bring snacks at 18:00 in the courtyard.')

@@ -1,10 +1,9 @@
 import { describe, expect, it } from 'bun:test'
 import { join } from 'node:path'
-import { chromium } from 'playwright-core'
 import { spa } from '../../plugin-spa/src/index'
 import { ui } from '../../ui/src/plugin'
 import { testApp } from '../src/test/index'
-import { findChrome } from './helpers/chrome'
+import { findChrome, sharedBrowser } from './helpers/chrome'
 import { useTempFixtures } from './helpers/fixtures'
 
 const UI_ENTRY = join(import.meta.dir, '../../ui/src/index.ts')
@@ -43,7 +42,7 @@ describe('Issue #70 — @prunellejs/spa fallback loading (browser)', () => {
     if (chromePath === undefined)
       return
     const server = app.app.serve(0)
-    const browser = await chromium.launch({ headless: true, executablePath: chromePath })
+    const browser = await sharedBrowser(chromePath)
     try {
       const page = await browser.newPage()
       const problems: string[] = []

@@ -1,11 +1,10 @@
 import { describe, expect, test } from 'bun:test'
-import { chromium } from 'playwright-core'
 import { i18n } from '../../plugin-i18n/src/index'
 import { spa } from '../../plugin-spa/src/index'
 import { tailwind } from '../../plugin-tailwind/src/index'
 import { definePlugin } from '../src/plugins/index'
 import { testApp } from '../src/test/index'
-import { findChrome } from './helpers/chrome'
+import { findChrome, sharedBrowser } from './helpers/chrome'
 import { useTempFixtures } from './helpers/fixtures'
 
 const fixtures = useTempFixtures('prunelle-plugins-browser-')
@@ -108,10 +107,11 @@ export default function About({ locals }: { locals: Record<string, unknown> }) {
 
     const app = await testApp({ root: fixtureDir, outDir: 'dist', plugins })
     const server = app.app.serve(0)
-    const browser = await chromium.launch({ headless: true, executablePath: chromePath })
+    const browser = await sharedBrowser(chromePath)
     try {
       const page = await browser.newPage()
-      await page.goto(`http://localhost:${server.port}/`, { waitUntil: 'networkidle' })
+      await page.goto(`http://localhost:${server.port}/`, { waitUntil: 'load' })
+      await page.waitForFunction(() => [...document.querySelectorAll('pru-island')].every(el => (el as Element & { _d?: unknown })._d !== undefined))
 
       // Increment persistent counter island on Home
       await page.click('button.counter')

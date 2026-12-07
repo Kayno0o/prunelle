@@ -1,11 +1,11 @@
+import type { SharedBrowserLease } from './helpers/chrome'
 import { describe, expect, it } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { chromium } from 'playwright-core'
 import { build } from '../src/build/index'
 import { createServer } from '../src/server/index'
-import { findChrome } from './helpers/chrome'
+import { findChrome, sharedBrowser } from './helpers/chrome'
 
 describe('@prunellejs/live WebSocket rooms (browser)', () => {
   it('connects over native WebSocket under DEFAULT_CSP, exchanges typed messages across two Chromium tabs, and replays missed events after disconnect', async () => {
@@ -114,14 +114,14 @@ export function POST(ctx: RequestContext) {
 
     let server: ReturnType<Awaited<ReturnType<typeof createServer>>['serve']> | undefined
     let app: Awaited<ReturnType<typeof createServer>> | undefined
-    let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined
+    let browser: SharedBrowserLease | undefined
     try {
       await build({ root: dir, minify: true })
       app = await createServer({ root: dir })
       server = app.serve(0, '127.0.0.1')
       const origin = `http://127.0.0.1:${server.port}`
 
-      browser = await chromium.launch({ headless: true, executablePath: chromePath })
+      browser = await sharedBrowser(chromePath)
       const ctxA = await browser.newContext()
       const ctxB = await browser.newContext()
       const pageA = await ctxA.newPage()
@@ -143,8 +143,8 @@ export function POST(ctx: RequestContext) {
         })
       }
 
-      await pageA.goto(`${origin}/?name=alice`, { waitUntil: 'networkidle' })
-      await pageB.goto(`${origin}/?name=bob`, { waitUntil: 'networkidle' })
+      await pageA.goto(`${origin}/?name=alice`, { waitUntil: 'load' })
+      await pageB.goto(`${origin}/?name=bob`, { waitUntil: 'load' })
       await pageA.waitForFunction(() => document.getElementById('status')?.textContent === 'open')
       await pageB.waitForFunction(() => document.getElementById('status')?.textContent === 'open')
 

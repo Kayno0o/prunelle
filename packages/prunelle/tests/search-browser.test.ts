@@ -1,7 +1,6 @@
 import { renderSearchPage } from '@prunellejs/search'
 import { describe, expect, it } from 'bun:test'
-import { chromium } from 'playwright-core'
-import { findChrome } from './helpers/chrome'
+import { findChrome, sharedBrowser } from './helpers/chrome'
 
 describe('#112 the standalone /search page is readable and labelled', () => {
   const chromePath = findChrome() ?? ''
@@ -13,7 +12,7 @@ describe('#112 the standalone /search page is readable and labelled', () => {
   })
 
   it.skipIf(chromePath === '')('reaches 4.5:1 on the button, 3:1 on the field edge, shows the label and keeps the list in both schemes', async () => {
-    const browser = await chromium.launch({ headless: true, executablePath: chromePath })
+    const browser = await sharedBrowser(chromePath)
     try {
       const page = await browser.newPage()
       for (const colorScheme of ['light', 'dark'] as const) {

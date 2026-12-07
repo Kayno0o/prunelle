@@ -164,4 +164,29 @@ describe('testBrowser (#3595)', () => {
     expect(await page.evaluate(() => (document.getElementById('gallery-dialog') as HTMLDialogElement).open)).toBe(false)
     expect(page.errors).toEqual([])
   }, 30_000)
+
+  it('reuses one Chromium process across testBrowser() calls under NODE_ENV=test while isolating contexts and closing them on close()', async () => {
+    const pool = (globalThis as Record<symbol, Map<string, Promise<{ contexts: () => unknown[] }>> | undefined>)[Symbol.for('pru.test.browsers')]
+    expect(pool?.size).toBe(1)
+    const shared = await [...pool!.values()][0]!
+    const second = await testBrowser({ root: dir })
+    try {
+      expect(pool?.size).toBe(1)
+      expect(await [...pool!.values()][0]!).toBe(shared)
+      const p1 = await second.open('/')
+      await p1.evaluate(() => localStorage.setItem('leak-check', '1'))
+      const p2 = await second.open('/')
+      expect(await p2.evaluate(() => localStorage.getItem('leak-check'))).toBeNull()
+      // Neither p1 nor p2 was closed manually; second.close() must close both tracked contexts.
+    }
+    finally {
+      await second.close()
+    }
+    const contextsAfter = shared.contexts().length
+    const third = await testBrowser({ root: dir })
+    await third.open('/')
+    expect(shared.contexts().length).toBe(contextsAfter + 1)
+    await third.close()
+    expect(shared.contexts().length).toBe(contextsAfter)
+  }, 30_000)
 })

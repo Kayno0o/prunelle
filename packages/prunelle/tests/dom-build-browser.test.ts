@@ -1,10 +1,9 @@
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { chromium } from 'playwright-core'
 import { build } from '../src/build/index'
 import { createServer } from '../src/server/index'
-import { findChrome } from './helpers/chrome'
+import { findChrome, sharedBrowser } from './helpers/chrome'
 import { useTempFixtures } from './helpers/fixtures'
 
 const fixtures = useTempFixtures('prunelle-dom-build-browser-')
@@ -36,7 +35,7 @@ describe('end-to-end build, SSR, and DOM hydration in Chromium', () => {
     const runtime = readFileSync(join(dir, 'dist/client', manifest.runtimeScript!.replace(/^\/_pru\//, '')), 'utf8')
     const app = await createServer({ root: dir })
     const server = app.serve(0)
-    const browser = await chromium.launch({ headless: true, executablePath: chromePath })
+    const browser = await sharedBrowser(chromePath)
     try {
       const visit = async (path: string) => {
         const page = await browser.newPage()

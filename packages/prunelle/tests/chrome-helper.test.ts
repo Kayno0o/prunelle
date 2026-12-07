@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { Glob } from 'bun'
 import { findChrome } from './helpers/chrome'
 
-const BROWSER_IMPORT_OR_CALL = /from\s+['"]playwright-core['"]|\btestBrowser\s*\(|\bchromium\.launch\s*\(|\bauditAccessibility\s*\(|\bfindChrome\s*\(/
+const BROWSER_IMPORT_OR_CALL = /from\s+['"]playwright-core['"]|\btestBrowser\s*\(|\bchromium\.launch\s*\(|\bauditAccessibility\s*\(|\bfindChrome\s*\(|\bsharedBrowser\s*\(/
 
 describe('findChrome (#318)', () => {
   it('returns undefined outside CI when no browser is installed, so a browser test can skip', () => {

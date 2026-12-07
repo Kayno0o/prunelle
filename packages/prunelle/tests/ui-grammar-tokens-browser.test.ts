@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'bun:test'
 import { readFileSync } from 'node:fs'
-import { chromium } from 'playwright-core'
 import {
   GRAMMAR_NAMES,
   grammarCssPath,
@@ -8,7 +7,7 @@ import {
   renderGrammarCss,
   renderGrammarPartsCss,
 } from '../../ui/src/plugin'
-import { findChrome } from './helpers/chrome'
+import { findChrome, sharedBrowser } from './helpers/chrome'
 
 const THEMED_GRAMMARS = GRAMMAR_NAMES.filter(g => g !== 'bare')
 
@@ -18,7 +17,7 @@ describe('#125 a browser without light-dark() paints the grammar\'s palette', ()
   const paint = `(() => { const s = (id, p) => getComputedStyle(document.getElementById(id) ?? document.body)[p]; return [s('body', 'backgroundColor'), s('body', 'color'), s('btn', 'backgroundColor'), s('btn', 'color'), s('muted', 'color'), s('muted', 'borderTopColor')] })()`
 
   it.skipIf(chromePath === '')('resolves every :root token to its light value, or its dark one under prefers-color-scheme: dark, in every grammar', async () => {
-    const browser = await chromium.launch({ headless: true, executablePath: chromePath })
+    const browser = await sharedBrowser(chromePath)
     try {
       const page = await browser.newPage()
       for (const grammar of THEMED_GRAMMARS) {
@@ -65,7 +64,7 @@ describe('#125 a browser without light-dark() paints the grammar\'s palette', ()
       expect(raw, `${grammar}: :not(:disabled) must also exclude [aria-disabled="true"]`).not.toMatch(/:not\(:disabled\)/)
     }
 
-    const browser = await chromium.launch({ headless: true, executablePath: chromePath })
+    const browser = await sharedBrowser(chromePath)
     try {
       const page = await browser.newPage()
       const ids = ['btn-default', 'btn-accent', 'btn-danger', 'btn-outline', 'btn-ghost'] as const
@@ -120,7 +119,7 @@ describe('#110 Windows high contrast keeps every state @prunellejs/ui draws', ()
     <span id="hl-text" style="background: HighlightText">probe</span>`
 
   it.skipIf(chromePath === '')('marks the active option and tab, the switch thumb and a filled button\'s edge with system colors in every grammar', async () => {
-    const browser = await chromium.launch({ headless: true, executablePath: chromePath })
+    const browser = await sharedBrowser(chromePath)
     try {
       const page = await browser.newPage()
       await page.emulateMedia({ forcedColors: 'active' })
@@ -175,7 +174,7 @@ describe('#110 Windows high contrast keeps every state @prunellejs/ui draws', ()
       <label data-ui="switch"><input id="sw-in-on" type="checkbox" role="switch" checked><span id="sw-kn-on" data-part="track" aria-hidden="true"></span><span data-part="label">On</span></label>
       <span id="hl-text" style="background: HighlightText">probe</span>`
 
-    const browser = await chromium.launch({ headless: true, executablePath: chromePath })
+    const browser = await sharedBrowser(chromePath)
     try {
       const page = await browser.newPage()
       await page.emulateMedia({ forcedColors: 'active' })

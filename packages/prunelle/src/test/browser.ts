@@ -73,7 +73,52 @@ interface BrowserContext {
 }
 interface Browser {
   newContext(options?: { reducedMotion: 'reduce' }): Promise<BrowserContext>
+  isConnected?(): boolean
+  on?(event: 'disconnected', listener: () => void): void
   close(): Promise<void>
+}
+
+const SHARED_BROWSERS_KEY = Symbol.for('pru.test.browsers')
+
+function sharedBrowserPool(): Map<string, Promise<Browser>> {
+  const g = globalThis as Record<symbol, Map<string, Promise<Browser>> | undefined>
+  return (g[SHARED_BROWSERS_KEY] ??= new Map())
+}
+
+async function acquireBrowser(playwright: PlaywrightCore, executablePath: string, pooled: boolean): Promise<Browser> {
+  if (!pooled)
+    return await playwright.chromium.launch({ headless: true, executablePath })
+  const pool = sharedBrowserPool()
+  const existing = pool.get(executablePath)
+  if (existing !== undefined) {
+    try {
+      const browser = await existing
+      if (browser.isConnected?.() !== false)
+        return browser
+    }
+    catch (error) {
+      if (pool.get(executablePath) === existing)
+        pool.delete(executablePath)
+      throw error
+    }
+    if (pool.get(executablePath) === existing)
+      pool.delete(executablePath)
+  }
+  const launching = playwright.chromium.launch({ headless: true, executablePath })
+  pool.set(executablePath, launching)
+  try {
+    const browser = await launching
+    browser.on?.('disconnected', () => {
+      if (pool.get(executablePath) === launching)
+        pool.delete(executablePath)
+    })
+    return browser
+  }
+  catch (error) {
+    if (pool.get(executablePath) === launching)
+      pool.delete(executablePath)
+    throw error
+  }
 }
 
 // True once every island that hydrates on load has hydrated; the ones waiting to be seen, idle, touched or matching a media query are left to the test.
@@ -111,7 +156,7 @@ function findBrowser(playwright: PlaywrightCore, given: string | undefined): str
   return found
 }
 
-function wrapPage(page: Page, context: BrowserContext, timeout: number): BrowserPage {
+function wrapPage(page: Page, context: BrowserContext, timeout: number, onClose: () => void): BrowserPage {
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
   // A failed load logs a console error without its URL, so the response names it instead; the favicon browsers ask for unprompted is no mistake of the app.
@@ -153,6 +198,7 @@ function wrapPage(page: Page, context: BrowserContext, timeout: number): Browser
       return await page.locator(selector).first().innerText({ timeout })
     },
     async close() {
+      onClose()
       await context.close()
     },
   }
@@ -170,21 +216,24 @@ export async function testBrowser(options: BrowserTestOptions): Promise<BrowserT
     server.stop(true)
     await app.app.dispose?.()
   }
+  const pooled = process.env.NODE_ENV === 'test'
   let browser: Browser
   try {
-    browser = await playwright.chromium.launch({ headless: true, executablePath })
+    browser = await acquireBrowser(playwright, executablePath, pooled)
   }
   catch (error) {
     await stop()
     throw error
   }
+  const contexts = new Set<BrowserContext>()
   const mounts = new Map<string, Promise<MountedApp>>()
   const openAt = async (at: string, path: string, openOptions: OpenOptions | undefined): Promise<BrowserPage> => {
     const context = await browser.newContext(openOptions?.reducedMotion === true ? { reducedMotion: 'reduce' } : undefined)
+    contexts.add(context)
     try {
       const page = await context.newPage()
       const url = new URL(path, at).href
-      const wrapped = wrapPage(page, context, timeout)
+      const wrapped = wrapPage(page, context, timeout, () => { contexts.delete(context) })
       // Not `networkidle`: a page that polls or streams never goes idle.
       await page.goto(url, { waitUntil: 'load', timeout })
       try {
@@ -197,6 +246,7 @@ export async function testBrowser(options: BrowserTestOptions): Promise<BrowserT
       return wrapped
     }
     catch (error) {
+      contexts.delete(context)
       await context.close().catch(() => undefined)
       throw error
     }
@@ -219,7 +269,14 @@ export async function testBrowser(options: BrowserTestOptions): Promise<BrowserT
     },
     async close() {
       try {
-        await browser.close()
+        if (pooled) {
+          const open = [...contexts]
+          contexts.clear()
+          await Promise.allSettled(open.map(context => context.close()))
+        }
+        else {
+          await browser.close()
+        }
       }
       finally {
         const built = await Promise.allSettled(mounts.values())

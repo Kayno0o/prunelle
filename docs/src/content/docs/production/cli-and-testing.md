@@ -133,7 +133,7 @@ Every stack frame maps back to your `src/` file and line via generated server so
 
 ## Testing islands in a browser (`testBrowser`)
 
-`testBrowser()` builds the app for production, serves it on an ephemeral loopback port, and opens pages in headless Chromium with `load`/`client` islands hydrated (`playwright-core` is an optional dev dependency):
+`testBrowser()` builds the app for production, serves it on an ephemeral loopback port, and opens pages in headless Chromium with `load`/`client` islands hydrated (`playwright-core` is an optional dev dependency). Under `NODE_ENV=test`, `testBrowser()` reuses one Chromium process across calls while isolating every `open()` and `mount()` in its own `BrowserContext` (closed by `browser.close()`):
 
 ```ts
 import { expect, it } from 'bun:test'

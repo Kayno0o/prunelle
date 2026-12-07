@@ -36,7 +36,7 @@ beforeAll(async () => {
       const icon = ctx.url.searchParams.get('icon') ?? ''
       const page = Number(ctx.url.searchParams.get('page') ?? 1)
       if (ctx.url.searchParams.has('slow'))
-        await Bun.sleep(500)
+        await Bun.sleep(250)
       const all = FRUIT.filter(f => f.includes(q))
       return { q, icon, page, items: all.slice((page - 1) * 2, page * 2), more: all.length > page * 2 }
     }
@@ -187,10 +187,8 @@ beforeAll(async () => {
   writeFileSync(join(dir, 'src/routes/persist.tsx'), `
     import { Region } from 'prunelle'
     import type { RequestContext } from 'prunelle/server'
-    export async function load(ctx: RequestContext) {
+    export function load(ctx: RequestContext) {
       const p = ctx.url.searchParams
-      if (p.has('slow'))
-        await Bun.sleep(400)
       return { q: p.get('q') ?? '', doc: p.get('doc') ?? 'a', gone: p.has('gone'), dup: p.has('dup') }
     }
     export default function Persist({ data }: { data: { q: string, doc: string, gone: boolean, dup: boolean } }) {
@@ -286,7 +284,7 @@ describe('regions() swaps one region of a page (#3597)', () => {
     const before = await page.evaluate<number>('history.length')
     await page.click('#warm')
     await page.waitFor(() => performance.getEntriesByType('resource').filter(e => e.name.includes('icon=warm')).length === 2)
-    await Bun.sleep(100)
+    await Bun.sleep(30)
     expect(await page.evaluate('history.length')).toBe(before)
   }, 30_000)
 
@@ -312,7 +310,7 @@ describe('regions() swaps one region of a page (#3597)', () => {
     await page.waitFor(() => document.querySelectorAll('#results li').length === 1)
     expect(await page.evaluate('location.search')).toContain('q=bl')
     expect(await page.evaluate('history.length')).toBe(before + 1)
-    await Bun.sleep(1300)
+    await Bun.sleep(1080)
     await type('c')
     await page.waitFor(() => location.search.includes('q=c'))
     expect(await page.evaluate('history.length')).toBe(before + 2)
@@ -420,7 +418,7 @@ describe('regions() swaps one region of a page (#3597)', () => {
       await page.waitFor(() => location.hash === '#top')
       await page.evaluate('history.back()')
       await page.waitFor(() => location.hash === '')
-      await Bun.sleep(300)
+      await Bun.sleep(50)
       expect(await items(page)).toBe('apple,apricot,banana,blueberry')
       expect(await page.evaluate('window.__fetches')).toBe(0)
     }, 30_000)
@@ -456,11 +454,25 @@ describe('regions() swaps one region of a page (#3597)', () => {
 
     it('drops an inner fetch that is still out when the outer region is swapped', async () => {
       const page = await open('/sets')
-      await page.evaluate('window.fetch = (f => (u, o) => String(u).includes("page=2") ? new Promise(r => setTimeout(() => r(f(u, o)), 600)) : f(u, o))(window.fetch)')
+      await page.evaluate(`(() => {
+        const real = window.fetch
+        window.__innerDone = false
+        window.fetch = (u, o) => {
+          if (!String(u).includes('page=2'))
+            return real(u, o)
+          const p = real(u, o)
+          return new Promise(r => {
+            window.__releaseInner = () => r(p.finally(() => { window.__innerDone = true }))
+          })
+        }
+      })()`)
       await page.click('#more')
+      await page.waitFor(() => typeof (window as unknown as Record<string, unknown>).__releaseInner === 'function')
       await type(page, 'b')
       await page.waitFor(() => document.getElementById('side')?.textContent === 'side b')
-      await Bun.sleep(900)
+      await page.evaluate('window.__releaseInner()')
+      await page.waitFor(() => (window as unknown as Record<string, unknown>).__innerDone === true)
+      await Bun.sleep(30)
       expect(await items(page)).toBe('banana,blueberry')
     }, 30_000)
   })
@@ -497,11 +509,20 @@ describe('a region swap keeps the [data-persist] elements the user is in (#327)'
   it('keeps a live search field\'s focus, caret and what was typed during the fetch, and an iframe of the same key', async () => {
     const page = await persistPage()
     await page.evaluate(`(async () => {
+      let release
+      const real = window.fetch
+      window.fetch = (u, o) => {
+        window.fetch = real
+        const p = real(u, o)
+        return new Promise(r => { release = () => r(p) })
+      }
       const q = document.getElementById('pq')
       q.focus(); q.value = 'ap'; q.setSelectionRange(1, 1)
       q.dispatchEvent(new Event('input', { bubbles: true }))
-      await new Promise(r => setTimeout(r, 300))
+      while (release === undefined)
+        await new Promise(r => setTimeout(r, 5))
       q.value = 'apr'; q.setSelectionRange(3, 3)
+      release()
     })()`)
     await pstate(page, 'q=ap doc=a')
     expect(await marker(page)).toBe(true)
@@ -619,7 +640,7 @@ describe('a region swap keeps the page in place (#3640)', () => {
     expect(await page.evaluate('window.__vt')).toBe(2)
     await page.evaluate('const input = document.querySelector("#filter input[name=b]"); input.value = "y"; input.dispatchEvent(new Event("input", { bubbles: true }))')
     await page.waitFor(() => location.search.includes('b=y'))
-    await Bun.sleep(300)
+    await Bun.sleep(50)
     expect(await page.evaluate('window.__vt')).toBe(2)
     await page.evaluate('window.matchMedia = q => ({ matches: q.includes("reduce") })')
     await click(page, 'push')
@@ -668,11 +689,17 @@ describe('a region swap keeps the page in place (#3640)', () => {
   it('restores the scroll an entry had on back and forward', async () => {
     const page = await swapPage()
     await page.evaluate('window.scrollTo(0, 150); document.getElementById("inner").scrollTop = 40; document.getElementById("scrolled").scrollTop = 60')
-    await Bun.sleep(300)
+    await page.waitFor(() => {
+      const s = (history.state as { __pruScroll?: { y?: number, k?: Record<string, number> } } | null)?.__pruScroll
+      return Math.round(s?.y ?? -1) === 150 && s?.k?.inner === 40 && s?.k?.['region:scrolled'] === 60
+    })
     await click(page, 'pushs')
     await page.waitFor(() => document.getElementById('sstate')?.textContent === 'n=2')
     await page.evaluate('window.scrollTo(0, 320); document.getElementById("inner").scrollTop = 10; document.getElementById("scrolled").scrollTop = 30')
-    await Bun.sleep(300)
+    await page.waitFor(() => {
+      const s = (history.state as { __pruScroll?: { y?: number, k?: Record<string, number> } } | null)?.__pruScroll
+      return Math.round(s?.y ?? -1) === 320 && s?.k?.inner === 10 && s?.k?.['region:scrolled'] === 30
+    })
     await page.evaluate('history.back()')
     await page.waitFor(() => document.getElementById('sstate')?.textContent === 'n=1')
     await page.waitFor(() => document.getElementById('scrolled')!.scrollTop === 60)

@@ -289,9 +289,15 @@ export async function auditAccessibility(options: A11yAuditOptions): Promise<A11
 
   try {
     const { routes, skipped } = await discoverRoutesToAudit(browser, options.routes, options.includeAllStatic === true)
-    const results: A11yRouteReport[] = []
-    for (const route of routes)
-      results.push(await auditRoute(browser, route, axe.source, tags))
+    const results: A11yRouteReport[] = Array.from({ length: routes.length })
+    let next = 0
+    const workers = Math.min(4, routes.length)
+    await Promise.all(Array.from({ length: workers }, async () => {
+      while (next < routes.length) {
+        const index = next++
+        results[index] = await auditRoute(browser, routes[index]!, axe.source, tags)
+      }
+    }))
 
     let totalViolations = 0
     let totalNodes = 0

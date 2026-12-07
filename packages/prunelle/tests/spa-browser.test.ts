@@ -26,7 +26,7 @@ beforeAll(async () => {
       for (const n of ['a', 'b']) serve('/feed-' + n, 'application/xml')
       api.route('GET', '/doc.html', () => new Response('<!doctype html><title>Doc</title><main><h1>Doc</h1></main>', { headers: { 'content-type': 'text/html' } }))
       const slow = '<!doctype html><title>Slow</title><link rel="modulepreload" href="/probe.js"><link rel="stylesheet" href="/slow.css"><main><h1>Slow</h1></main>'
-      api.route('GET', '/slow', async () => { await new Promise(r => setTimeout(r, 400)); return new Response(slow, { headers: { 'content-type': 'text/html' } }) })
+      api.route('GET', '/slow', async () => { await new Promise(r => setTimeout(r, 220)); return new Response(slow, { headers: { 'content-type': 'text/html' } }) })
       api.route('GET', '/probe.js', () => new Response('export {}', { headers: { 'content-type': 'text/javascript' } }))
       api.route('GET', '/slow.css', () => new Response('.slow{margin:0}', { headers: { 'content-type': 'text/css' } }))
       api.route('GET', '/_hits', ctx => ctx.json(hits))
@@ -145,8 +145,8 @@ describe('spa() swaps whole pages without losing scroll or style order (#3642)',
     await new HTMLRewriter().on('head link[rel=stylesheet]', { element: link => void served.push(link.getAttribute('href') ?? '') }).transform(await fetch(`${browser.origin}/c`)).text()
     const fresh = served.filter(h => !h.endsWith('pru-island.css'))
     // The old links go once the copies loaded, so poll until the head settles.
-    for (let tries = 0; tries < 50 && JSON.stringify(await page.evaluate(sheets)) !== JSON.stringify(fresh); tries++)
-      await Bun.sleep(100)
+    for (let tries = 0; tries < 200 && JSON.stringify(await page.evaluate(sheets)) !== JSON.stringify(fresh); tries++)
+      await Bun.sleep(15)
     expect(await page.evaluate(sheets)).toEqual(fresh)
     expect(await page.evaluate('window.__marker')).toBe(1)
   }, 30_000)
@@ -162,7 +162,7 @@ describe('spa() swaps whole pages without losing scroll or style order (#3642)',
     const page = await open('/a')
     expect(await page.evaluate('history.scrollRestoration')).toBe('manual')
     await page.evaluate('window.scrollTo(0, 400)')
-    await Bun.sleep(300)
+    await page.waitFor(() => Math.round((history.state as { __pruScroll?: { y?: number } } | null)?.__pruScroll?.y ?? -1) === 400)
     await click(page, 'to-c')
     await page.waitFor(() => document.querySelector('h1')?.textContent === 'C')
     expect(await page.evaluate('window.scrollY')).toBe(0)
@@ -170,7 +170,7 @@ describe('spa() swaps whole pages without losing scroll or style order (#3642)',
     await page.evaluate('history.back()')
     await page.waitFor(() => document.querySelector('h1')?.textContent === 'A')
     await page.waitFor(() => Math.round(window.scrollY) === 400)
-    await Bun.sleep(200)
+    await Bun.sleep(50)
     expect(await page.evaluate('Math.round(window.scrollY)')).toBe(400)
   }, 30_000)
 
@@ -181,7 +181,7 @@ describe('spa() swaps whole pages without losing scroll or style order (#3642)',
     await page.waitFor(() => document.querySelector('h1')?.textContent === 'C')
     expect(await page.evaluate('document.getElementById("inner").scrollTop')).toBe(40)
     await page.evaluate('document.getElementById("inner").scrollTop = 70')
-    await Bun.sleep(300)
+    await page.waitFor(() => (history.state as { __pruScroll?: { k?: Record<string, number> } } | null)?.__pruScroll?.k?.inner === 70)
     await page.evaluate('history.back()')
     await page.waitFor(() => document.querySelector('h1')?.textContent === 'A')
     await page.waitFor(() => document.getElementById('inner')!.scrollTop === 40)
@@ -310,7 +310,9 @@ describe('#230 a link that is not a page is left to the browser, and a response 
     const page = await open('/a')
     await addLink(page, 'pdf', '/files/a.pdf')
     await click(page, 'pdf')
-    await Bun.sleep(700)
+    for (let i = 0; i < 100 && await hitsOf('/files/a.pdf') < 1; i++)
+      await Bun.sleep(15)
+    await Bun.sleep(50)
     expect(await hitsOf('/files/a.pdf')).toBe(1)
   }, 30_000)
 
@@ -380,10 +382,13 @@ describe('#232 back between two hashes of one page restores the scroll saved for
   it('returns to the offset the page had before a hash link scrolled it, and forward to the hash', async () => {
     const page = await open('/a')
     await page.evaluate('window.scrollTo(0, 400)')
-    await Bun.sleep(300)
+    await page.waitFor(() => Math.round((history.state as { __pruScroll?: { y?: number } } | null)?.__pruScroll?.y ?? -1) === 400)
     await click(page, 'to-bottom')
     await page.waitFor(() => location.hash === '#bottom' && window.scrollY > 600)
-    await Bun.sleep(300)
+    await page.waitFor(() => {
+      const y = (history.state as { __pruScroll?: { y?: number } } | null)?.__pruScroll?.y
+      return typeof y === 'number' && y > 600 && Math.round(y) === Math.round(window.scrollY)
+    })
     const bottom = await page.evaluate<number>('Math.round(window.scrollY)')
     await page.evaluate('history.back()')
     await page.waitFor(() => location.hash === '')
@@ -457,7 +462,7 @@ describe('#234 a slow navigation is marked busy, and prefetch waits for intent a
     await page.evaluate(watchBusy)
     await click(page, 'to-c')
     await page.waitFor(() => document.querySelector('h1')?.textContent === 'C')
-    await Bun.sleep(300)
+    await Bun.sleep(180)
     expect(await page.evaluate('window.__busy')).toEqual([])
   }, 30_000)
 
@@ -470,7 +475,7 @@ describe('#234 a slow navigation is marked busy, and prefetch waits for intent a
     await page.waitFor(() => document.documentElement.hasAttribute('data-pru-navigating'))
     await click(page, 'slow2')
     await page.waitFor(() => document.querySelector('h1')?.textContent === 'Slow')
-    await Bun.sleep(300)
+    await Bun.sleep(180)
     const busy = await page.evaluate<boolean[]>('window.__busy')
     expect(busy.slice(0, -1).every(Boolean)).toBe(true)
     expect(busy.at(-1)).toBe(false)
@@ -483,7 +488,7 @@ describe('#234 a slow navigation is marked busy, and prefetch waits for intent a
     const over = 'document.getElementById("warm").dispatchEvent(new PointerEvent("pointerover", { bubbles: true }))'
     await page.evaluate(over)
     await page.evaluate('document.getElementById("warm").dispatchEvent(new PointerEvent("pointerout", { bubbles: true }))')
-    await Bun.sleep(250)
+    await Bun.sleep(130)
     expect(await fetched(page)).toEqual([])
     await page.evaluate(over)
     await page.waitFor(() => (window as unknown as { __fetched: string[] }).__fetched.length === 1)
@@ -495,7 +500,8 @@ describe('#234 a slow navigation is marked busy, and prefetch waits for intent a
     for (const n of [1, 2, 3, 4])
       await addLink(page, `warm${n}`, `/slow?n=${n}`, 'host.setAttribute("data-pru-prefetch", "")')
     await page.evaluate('for (const n of [1, 2, 3, 4]) document.getElementById("warm" + n).dispatchEvent(new FocusEvent("focusin", { bubbles: true }))')
-    await Bun.sleep(200)
+    await page.waitFor(() => (window as unknown as { __fetched: string[] }).__fetched.length === 3)
+    await Bun.sleep(50)
     expect((await fetched(page)).length).toBe(3)
   }, 30_000)
 
@@ -511,6 +517,16 @@ describe('#234 a slow navigation is marked busy, and prefetch waits for intent a
 
 describe('#249 a page opened from the prefetch cache is posted to the view endpoint the server named', () => {
   const viewsOf = async (): Promise<{ body: string, referer: string }[]> => (await (await fetch(`${browser.origin}/_views`)).json()) as { body: string, referer: string }[]
+  const waitViews = async (body: string): Promise<{ body: string, referer: string }[]> => {
+    const deadline = Date.now() + 3000
+    while (Date.now() < deadline) {
+      const matched = (await viewsOf()).filter(v => v.body === body)
+      if (matched.length > 0)
+        return matched
+      await Bun.sleep(15)
+    }
+    return (await viewsOf()).filter(v => v.body === body)
+  }
   const hover = (page: BrowserPage, id: string) => page.evaluate(`document.getElementById(${JSON.stringify(id)}).dispatchEvent(new PointerEvent("pointerover", { bubbles: true }))`)
   const warm = 'host.setAttribute("data-pru-prefetch", "")'
 
@@ -535,11 +551,10 @@ describe('#249 a page opened from the prefetch cache is posted to the view endpo
     const page = await open('/a')
     await addLink(page, 'warm', '/c?view=1', warm)
     await hover(page, 'warm')
-    await Bun.sleep(300)
+    await page.waitFor(() => performance.getEntriesByType('resource').some(e => e.name.includes('/c?view=1')))
     await click(page, 'warm')
     await page.waitFor(() => document.querySelector('h1')?.textContent === 'C')
-    await Bun.sleep(300)
-    expect((await viewsOf()).filter(v => v.body === '/c?view=1')).toEqual([{ body: '/c?view=1', referer: `${browser.origin}/a` }])
+    expect(await waitViews('/c?view=1')).toEqual([{ body: '/c?view=1', referer: `${browser.origin}/a` }])
   }, 30_000)
 
   it('posts nothing for a prefetched page the server did not name an endpoint for, nor for a navigation that was not prefetched', async () => {
@@ -547,27 +562,36 @@ describe('#249 a page opened from the prefetch cache is posted to the view endpo
     await page.evaluate('window.__beacons = []; navigator.sendBeacon = (...args) => { window.__beacons.push(args); return true }')
     await addLink(page, 'warm', '/c?plain=1', warm)
     await hover(page, 'warm')
-    await Bun.sleep(300)
+    await page.waitFor(() => performance.getEntriesByType('resource').some(e => e.name.includes('/c?plain=1')))
     await click(page, 'warm')
     await page.waitFor(() => document.querySelector('h1')?.textContent === 'C')
     const other = await open('/a')
     await addLink(other, 'cold', '/c?view=2')
     await click(other, 'cold')
     await other.waitFor(() => document.querySelector('h1')?.textContent === 'C')
-    await Bun.sleep(300)
+    await Bun.sleep(80)
     expect((await viewsOf()).filter(v => v.body === '/c?plain=1' || v.body === '/c?view=2')).toEqual([])
     expect(await page.evaluate('window.__beacons')).toEqual([])
   }, 30_000)
 
   it('posts once a page whose prefetch was still in flight when the visitor clicked', async () => {
     const page = await open('/a')
+    await page.evaluate(() => {
+      const w = window as unknown as { __started: boolean }
+      const real = fetch
+      w.__started = false
+      ;(window as unknown as { fetch: Spy }).fetch = (url, init) => {
+        if (String(url).includes('/slow?view=1'))
+          w.__started = true
+        return real(url, init)
+      }
+    })
     await addLink(page, 'warm', '/slow?view=1', warm)
     await hover(page, 'warm')
-    await Bun.sleep(150)
+    await page.waitFor(() => (window as unknown as { __started: boolean }).__started)
     await click(page, 'warm')
     await page.waitFor(() => document.querySelector('h1')?.textContent === 'Slow')
-    await Bun.sleep(300)
-    expect((await viewsOf()).filter(v => v.body === '/slow?view=1')).toHaveLength(1)
+    expect(await waitViews('/slow?view=1')).toHaveLength(1)
   }, 30_000)
 
   it('posts a region swap taken from a prefetched region answer', async () => {
@@ -575,11 +599,10 @@ describe('#249 a page opened from the prefetch cache is posted to the view endpo
     await page.evaluate('document.getElementById("next").setAttribute("href", "/r?n=3&view=1")')
     await page.evaluate('document.getElementById("next").parentElement.setAttribute("data-pru-prefetch", "")')
     await hover(page, 'next')
-    await Bun.sleep(300)
+    await page.waitFor(() => performance.getEntriesByType('resource').some(e => e.name.includes('/r?n=3&view=1')))
     await click(page, 'next')
     await page.waitFor(() => document.getElementById('n')?.textContent === 'n=3')
-    await Bun.sleep(300)
-    expect((await viewsOf()).filter(v => v.body === '/r?n=3&view=1')).toHaveLength(1)
+    expect(await waitViews('/r?n=3&view=1')).toHaveLength(1)
   }, 30_000)
 })
 
@@ -631,10 +654,25 @@ describe('#397 #421 the newest navigation wins, and a bare # link is the browser
     const page = await open('/c')
     await click(page, 'to-a')
     await page.waitFor(() => document.querySelector('h1')?.textContent === 'A')
-    await page.evaluate('(() => { const real = fetch; window.fetch = (url, init) => new Promise(r => setTimeout(r, 400)).then(() => real(url, init)) })()')
-    // Forward goes in the same task as Back's popstate, well inside the 400 ms the delayed page takes.
+    await page.evaluate(`(() => {
+      const real = fetch
+      window.__seen = 0
+      window.__inflight = 0
+      window.fetch = (url, init) => {
+        window.__seen++
+        window.__inflight++
+        return new Promise(r => setTimeout(r, 150))
+          .then(() => real(url, init))
+          .finally(() => { window.__inflight-- })
+      }
+    })()`)
+    // Forward goes in the same task as Back's popstate, well inside the 150 ms the delayed page takes.
     await page.evaluate('new Promise(done => { addEventListener("popstate", () => { history.forward(); done() }, { once: true }); history.back() })')
-    await Bun.sleep(900)
+    await page.waitFor(() => {
+      const w = window as unknown as { __seen: number, __inflight: number }
+      return w.__seen >= 1 && w.__inflight === 0
+    })
+    await Bun.sleep(50)
     expect(await page.evaluate('[location.pathname, document.querySelector("h1")?.textContent]')).toEqual(['/a', 'A'])
   }, 30_000)
 
@@ -649,7 +687,7 @@ describe('#397 #421 the newest navigation wins, and a bare # link is the browser
     const before = await page.evaluate('history.length')
     await addLink(page, 'top', '#')
     await click(page, 'top')
-    await Bun.sleep(300)
+    await Bun.sleep(60)
     // The one entry is the browser's own fragment navigation, which spa() no longer doubles with a fetch and a pushState.
     expect(await page.evaluate('[window.__fetched, history.length, location.hash]')).toEqual([0, (before as number) + 1, ''])
     expect(await page.evaluate('location.href.endsWith("#")')).toBe(true)

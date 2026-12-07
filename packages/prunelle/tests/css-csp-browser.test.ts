@@ -1,10 +1,9 @@
 import { describe, expect, it } from 'bun:test'
 import { existsSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { chromium } from 'playwright-core'
 import { build } from '../src/build/index'
 import { createServer } from '../src/server/index'
-import { findChrome } from './helpers/chrome'
+import { findChrome, sharedBrowser } from './helpers/chrome'
 import { useTempFixtures } from './helpers/fixtures'
 
 const fixtures = useTempFixtures('prunelle-css-csp-browser-')
@@ -73,7 +72,7 @@ describe('static export carries per-page CSP meta tags in Chromium (#37)', () =>
         return new Response(Bun.file(full), { headers: { 'content-security-policy': "frame-ancestors 'self'" } })
       },
     })
-    const browser = await chromium.launch({ headless: true, executablePath: chromePath })
+    const browser = await sharedBrowser(chromePath)
     try {
       const origin = `http://127.0.0.1:${server.port}`
       for (const path of ['/', '/styled', '/plain']) {
@@ -154,7 +153,7 @@ describe('the default CSP turns on Trusted Types (#352)', () => {
   async function visit(dir: string, chromePath: string, security?: { trustedTypes: false }) {
     const app = await createServer({ root: dir, ...security === undefined ? {} : { security } })
     const server = app.serve(0)
-    const browser = await chromium.launch({ headless: true, executablePath: chromePath })
+    const browser = await sharedBrowser(chromePath)
     try {
       const page = await browser.newPage()
       const errors: string[] = []
@@ -201,7 +200,7 @@ describe('the default CSP turns on Trusted Types (#352)', () => {
     await build({ root, minify: true })
     const app = await createServer({ root })
     const server = app.serve(0)
-    const browser = await chromium.launch({ headless: true, executablePath: chromePath })
+    const browser = await sharedBrowser(chromePath)
     try {
       const page = await browser.newPage()
       const errors: string[] = []

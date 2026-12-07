@@ -1,11 +1,10 @@
+import type { Page } from 'playwright-core'
 import { describe, expect, it } from 'bun:test'
 import { mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { Page } from 'playwright-core'
-import { chromium } from 'playwright-core'
 import { ejectGrammar, GRAMMAR_NAMES, ui } from '../../ui/src/plugin'
 import { testApp } from '../src/test/index'
-import { findChrome } from './helpers/chrome'
+import { findChrome, sharedBrowser } from './helpers/chrome'
 import { useTempFixtures } from './helpers/fixtures'
 
 const UI_ENTRY = join(import.meta.dir, '../../ui/src/index.ts')
@@ -40,7 +39,7 @@ describe('Dialog and Drawer on the platform (#3686)', () => {
     if (chromePath === undefined)
       return
     const server = app.app.serve(0)
-    const browser = await chromium.launch({ headless: true, executablePath: chromePath })
+    const browser = await sharedBrowser(chromePath)
     try {
       for (const fallback of [false, true]) {
         const page = await browser.newPage()
@@ -118,7 +117,7 @@ describe('Dialog and Drawer on the platform (#3686)', () => {
     if (chromePath === undefined)
       return
     const server = app.app.serve(0)
-    const browser = await chromium.launch({ headless: true, executablePath: chromePath })
+    const browser = await sharedBrowser(chromePath)
     try {
       const page = await browser.newPage()
       await page.goto(`http://localhost:${server.port}/`)
@@ -160,7 +159,7 @@ describe('Dialog and Drawer on the platform (#3686)', () => {
     if (chromePath === undefined)
       return
     const server = app.app.serve(0)
-    const browser = await chromium.launch({ headless: true, executablePath: chromePath })
+    const browser = await sharedBrowser(chromePath)
     const below = (popup: string, trigger: string) => (page: Page) => page.evaluate(([p, t]) => {
       const box = document.querySelector(p!)!.getBoundingClientRect()
       const anchor = document.querySelector(t!)!.getBoundingClientRect()
@@ -330,7 +329,7 @@ describe('@prunellejs/ui v2 — Chromium hydration & grammar switching', () => {
       return
     }
 
-    const browser = await chromium.launch({ headless: true, executablePath: chromePath })
+    const browser = await sharedBrowser(chromePath)
     try {
       const page = await browser.newPage()
       const errors: string[] = []
@@ -342,7 +341,8 @@ describe('@prunellejs/ui v2 — Chromium hydration & grammar switching', () => {
           ;(window as unknown as { __csp: string[] }).__csp.push(`${e.effectiveDirective}: ${e.blockedURI || e.sample}`)
         })
       })
-      await page.goto(`http://127.0.0.1:${server.port}/`, { waitUntil: 'networkidle' })
+      await page.goto(`http://127.0.0.1:${server.port}/`, { waitUntil: 'load' })
+      await page.waitForFunction(() => [...document.querySelectorAll('pru-island')].every(el => (el as Element & { _d?: unknown })._d !== undefined))
 
       // 0. Layout tokens + progressive CSS attr() + native implicit-anchor Popover under strict DEFAULT_CSP
       expect(await page.locator('#demo-stack').evaluate(el => getComputedStyle(el).gap)).toBe('24px')
@@ -517,13 +517,13 @@ describe('filled buttons stay readable while hovered (#325, RGAA 3.2)', () => {
   const chromePath = findChrome() ?? ''
   it.skipIf(chromePath === '')('keeps 4.5:1 between the text and the fill of a hovered accent or danger button, in every grammar, light and dark', async () => {
     const dir = fixtures.makeTemp('prunelle-325-')
-    const browser = await chromium.launch({ headless: true, executablePath: chromePath })
+    const browser = await sharedBrowser(chromePath)
+    const grammarCss = GRAMMAR_NAMES.map(grammar => [grammar, readFileSync(ejectGrammar(dir, grammar, `${grammar}.css`), 'utf8')] as const)
     const failures: string[] = []
     try {
       for (const scheme of ['light', 'dark'] as const) {
         const page = await browser.newPage({ colorScheme: scheme, reducedMotion: 'reduce' })
-        for (const grammar of GRAMMAR_NAMES) {
-          const css = readFileSync(ejectGrammar(dir, grammar, `${grammar}.css`), 'utf8')
+        for (const [grammar, css] of grammarCss) {
           await page.setContent(`<style>${css}</style><main style="padding:2rem;background:var(--ui-paper)">
             <button data-ui="button" data-tone="accent">Accent</button>
             <button data-ui="button" data-tone="accent" data-variant="solid">Solid accent</button>

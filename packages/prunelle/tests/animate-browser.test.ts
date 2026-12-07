@@ -23,8 +23,8 @@ beforeAll(async () => {
           <button id="drop" type="button" onClick={() => { items.value = items.value.slice(1) }}>drop</button>
           <button id="clear" type="button" onClick={() => { items.value = [] }}>clear</button>
           <button id="toggle" type="button" onClick={() => { open.value = !open.value }}>toggle</button>
-          <ul id="list">{items.value.map(i => <li key={i} ref={animate('slide', { duration: 600 })}>{i}</li>)}</ul>
-          {open.value && <p id="panel" ref={animate('fade', { duration: 600 })}>panel</p>}
+          <ul id="list">{items.value.map(i => <li key={i} ref={animate('slide', { duration: 120 })}>{i}</li>)}</ul>
+          {open.value && <p id="panel" ref={animate('fade', { duration: 120 })}>panel</p>}
         </div>
       )
     }
@@ -32,7 +32,7 @@ beforeAll(async () => {
   writeFileSync(join(dir, 'src/components/Fresh.tsx'), `
     import { animate } from 'prunelle'
     export function Fresh() {
-      return <p id="fresh" ref={animate('fade', { duration: 600 })}>fresh</p>
+      return <p id="fresh" ref={animate('fade', { duration: 120 })}>fresh</p>
     }
   `)
   writeFileSync(join(dir, 'src/routes/index.tsx'), `
@@ -101,7 +101,9 @@ describe('animate() never holds an element for good (#351)', () => {
       const li = document.querySelector('#list li')!
       const lane = document.body.appendChild(document.createElement('div'))
       lane.appendChild(li)
-      await new Promise(r => setTimeout(r, 900))
+      const deadline = Date.now() + 2000
+      while ((li.hasAttribute('inert') || li.getAnimations().length > 0) && Date.now() < deadline)
+        await new Promise(r => setTimeout(r, 15))
       return { inert: li.hasAttribute('inert'), animations: li.getAnimations().length }
     })
     expect(state).toEqual({ inert: false, animations: 0 })

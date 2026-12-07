@@ -1,9 +1,8 @@
 import { pwa } from '@prunellejs/pwa'
 import { describe, expect, test } from 'bun:test'
-import { chromium } from 'playwright-core'
 import { build } from '../src/build/index'
 import { createServer } from '../src/server/index'
-import { findChrome } from './helpers/chrome'
+import { findChrome, sharedBrowser } from './helpers/chrome'
 import { useTempFixtures } from './helpers/fixtures'
 
 const fixtures = useTempFixtures('prunelle-pwa-tt-')
@@ -21,7 +20,7 @@ describe('@prunellejs/pwa — browser service worker registration', () => {
     await build({ root: dir, plugins: [plugin] })
     const app = await createServer({ root: dir, plugins: [plugin] })
     const server = app.serve(0)
-    const browser = await chromium.launch({ headless: true, executablePath: chromePath })
+    const browser = await sharedBrowser(chromePath)
     try {
       const page = await browser.newPage()
       const errors: string[] = []

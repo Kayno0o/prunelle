@@ -1,10 +1,11 @@
 // An edit to an island's file swaps the island in the open page and keeps its signals; any other edit still reloads it (#350).
 
 import { afterAll, describe, expect, it } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { devServer } from '../src/dev/index'
+import { findChrome, sharedBrowser } from './helpers/chrome'
 
 const repoRoot = join(import.meta.dir, '../../..')
 const tempDirs: string[] = []
@@ -30,15 +31,14 @@ function appDir(): string {
   return dir
 }
 
-const chrome = [process.env.BUN_CHROME_PATH, '/usr/bin/chromium'].find(p => p !== undefined && existsSync(p))
+const chrome = findChrome()
 const marker = (): number | undefined => (window as unknown as { marker?: number }).marker
 
 describe.skipIf(chrome === undefined)('prunelle dev hot swap of an island (#350)', () => {
   it('swaps an edited island keeping its signal, reloads when the declaration or a server-only file changes', async () => {
     const dir = appDir()
     const dev = await devServer({ root: dir, port: 0 })
-    const { chromium } = await import('playwright-core')
-    const browser = await chromium.launch({ headless: true, executablePath: chrome! })
+    const browser = await sharedBrowser(chrome!)
     try {
       const page = await (await browser.newContext()).newPage()
       await page.goto(dev.url, { waitUntil: 'load' })
@@ -89,8 +89,7 @@ describe.skipIf(chrome === undefined)('prunelle dev hot swap of an island (#350)
     writeFileSync(join(dir, 'src/routes/b.tsx'), island('b', 'b'))
     writeFileSync(join(dir, 'src/routes/index.tsx'), `import A from './a'\nimport B from './b'\nexport default function Home() { return <main><A /><B /></main> }\n`)
     const dev = await devServer({ root: dir, port: 0 })
-    const { chromium } = await import('playwright-core')
-    const browser = await chromium.launch({ headless: true, executablePath: chrome! })
+    const browser = await sharedBrowser(chrome!)
     try {
       const page = await (await browser.newContext()).newPage()
       await page.goto(dev.url, { waitUntil: 'load' })
@@ -119,8 +118,7 @@ describe.skipIf(chrome === undefined)('prunelle dev hot swap of an island (#350)
     writeFileSync(join(dir, 'src/routes/counter.tsx'), file('one', 'count'))
     writeFileSync(join(dir, 'src/routes/index.tsx'), `import Counter, { Badge } from './counter'\nexport default function Home() { return <main><Badge /><Counter /></main> }\n`)
     const dev = await devServer({ root: dir, port: 0 })
-    const { chromium } = await import('playwright-core')
-    const browser = await chromium.launch({ headless: true, executablePath: chrome! })
+    const browser = await sharedBrowser(chrome!)
     try {
       const page = await (await browser.newContext()).newPage()
       await page.goto(dev.url, { waitUntil: 'load' })
