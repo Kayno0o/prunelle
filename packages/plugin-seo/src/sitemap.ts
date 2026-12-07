@@ -117,7 +117,10 @@ function encodeSitemapPath(urlPath: string): string {
 }
 
 // One `sitemap.xml`, or past SITEMAP_MAX_URLS, numbered files under a `sitemap.xml` index so robots.txt keeps its link.
+// The robots.txt naming it is written unless the app serves its own, from `public/`, a route or an earlier plugin.
 function writeSitemaps(ctx: FinalizeBuildContext, site: string, entries: readonly string[], namespaces: string): void {
+  if (!ctx.publicFiles.includes('robots.txt') && !ctx.routes.some(r => r.path === '/robots.txt'))
+    ctx.emitPublic('robots.txt', `User-agent: *\nAllow: /\n\nSitemap: ${site}/sitemap.xml\n`)
   const urlset = (part: readonly string[]): string =>
     `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"${namespaces}>\n${part.join('\n')}\n</urlset>\n`
   if (entries.length <= SITEMAP_MAX_URLS) {

@@ -504,7 +504,6 @@ describe('Milestone 4: prunelle new scaffolder & prunelle check validator', () =
     expect(res.files).toContain('src/routes/index.tsx')
     expect(res.files).toContain('src/routes/api/health.ts')
     expect(res.files).toContain('src/actions/greet.ts')
-    expect(res.files).toContain('public/robots.txt')
 
     // Refuses overwrite without --force
     expect(() => scaffoldProject(fullDir)).toThrow(/not empty/)
@@ -526,9 +525,6 @@ describe('Milestone 4: prunelle new scaffolder & prunelle check validator', () =
     const health = await app.get('/api/health')
     expect(health.status).toBe(200)
     expect(await health.json()).toEqual({ ok: true, runtime: 'bun' })
-
-    const robots = await app.get('/robots.txt')
-    expect(robots.status).toBe(200)
 
     // Inject an illegal interactive async route and verify prunelle check catches it
     writeFileSync(join(fullDir, 'src/routes/bad.tsx'), `

@@ -148,7 +148,7 @@
     - `@prunellejs/live` (`node_modules/@prunellejs/live/llms.txt`): typed SSE rooms (`createRooms()`, `publish()`) and the browser `useLive()` hook.
     - `@prunellejs/mcp` (`node_modules/@prunellejs/mcp/llms.txt`): MCP server over the JSON-only subset of Streamable HTTP (no SSE stream) exposing actions and handlers as tools, `prunelle mcp-footprint`.
     - `@prunellejs/images` (`node_modules/@prunellejs/images/llms.txt`): build-time AVIF/WebP pipeline, `<Picture>`, `shareCard()` OG images.
-    - `@prunellejs/seo` (`node_modules/@prunellejs/seo/llms.txt`): title template, canonical URLs, OG/Twitter/`jsonLd()`, `sitemap.xml`, redirects, manifest, favicons, self-hosted fonts and SEO checks.
+    - `@prunellejs/seo` (`node_modules/@prunellejs/seo/llms.txt`): title template, canonical URLs, OG/Twitter/`jsonLd()`, `sitemap.xml` and its `robots.txt`, redirects, manifest, favicons, self-hosted fonts and SEO checks.
     - `@prunellejs/i18n` (`node_modules/@prunellejs/i18n/llms.txt`): locale URLs (`ctx.locals.locale`/`t`/`localize`/`switchLocale`), plurals, typed keys, `Accept-Language` on `/`, `dir="rtl"`, `hreflang`, `Intl` formatters, `prunelle i18n-check`.
     - `@prunellejs/icons` (`node_modules/@prunellejs/icons/llms.txt`): `~icons/<set>/<name>` inline SVG imports, accessible `<Icon>`, `prunelle icons-find`.
     - `@prunellejs/mail` (`node_modules/@prunellejs/mail/llms.txt`): `createMailer()`, TSX email components, `MAIL_URL` (SMTP, Resend, Postmark), dev outbox at `/_pru/mail`.

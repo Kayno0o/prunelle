@@ -134,7 +134,7 @@ Core holds the compiler, runtime, router, SSR and build. Every optional capabili
 | **`@prunellejs/mail`** | TSX email components (Outlook & dark mode), `MAIL_URL` (`smtp://`, `smtps://`, `resend://`, `postmark://`) on Bun sockets, `@prunellejs/jobs` retries, dev `/_pru/mail` outbox + template previews | Zero external deps |
 | **`@prunellejs/images`** | Build-time responsive AVIF/WebP pipeline + content-hash cache + `<Picture>`, uploads and allowed remote images resized on request + OG `shareCard()` | Zero npm deps; needs `magick` (ImageMagick) on `PATH`, and `rsvg-convert` or `magick` for `shareCard()` PNGs (SVG without) |
 | **`@prunellejs/icons`** | Virtual `~icons/<set>/<name>` imports + browser-pure `<Icon>`, your `.svg` folders as sets, `prunelle icons-find` search by related word or typo | Bring your Iconify sets (`@iconify-json/<set>` or `@iconify/json`, optional peer) or your own `.svg` folders |
-| **`@prunellejs/seo`** | `titleTemplate`, OpenGraph/Twitter meta, JSON-LD, sitemap, redirects, self-hosted fonts | Zero external deps |
+| **`@prunellejs/seo`** | `titleTemplate`, OpenGraph/Twitter meta, JSON-LD, sitemap and robots.txt, redirects, self-hosted fonts | Zero external deps |
 | **`@prunellejs/tailwind`** | Tailwind v4 CSS integration (auto-loads `bun-plugin-tailwind`) | Opt-in; you install `bun-plugin-tailwind` (optional peer) |
 | **`@prunellejs/spa`** | Opt-in full-page `spa()` navigation for apps that need `[data-persist]` islands, iframes, or media kept alive across route changes (`<Region>` partial swaps are built into core `prunelle`) | Opt-in |
 | **`@prunellejs/i18n`** | Locale URL rewriting, plurals and typed keys, `Accept-Language` on `/`, right-to-left, localized HTML & `prunelle i18n-check` | Zero external deps |

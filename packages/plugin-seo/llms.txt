@@ -1,6 +1,6 @@
 # @prunellejs/seo Reference
 
-> SEO `<head>` tags, `titleTemplate`, localized descriptions, canonical URLs, JSON-LD, `sitemap.xml` (i18n-aware), redirects, web manifest, favicons, and self-hosted fonts.
+> SEO `<head>` tags, `titleTemplate`, localized descriptions, canonical URLs, JSON-LD, `sitemap.xml` (i18n-aware) and the `robots.txt` naming it, redirects, web manifest, favicons, and self-hosted fonts.
 
 ## Imports
 
@@ -15,7 +15,7 @@
 - `image`, `imageAlt`: default `og:image`, `twitter:card` (`summary_large_image`), and `og:image:alt`.
 - `locale`: `string` or `Record<locale, string>` for `og:locale` (resolved per request from `ctx.locals.locale` when `@prunellejs/i18n` is active, mapping BCP 47 tags to `ll_CC` and emitting `og:locale:alternate` for sibling locales).
 - `jsonLd`: array of Schema.org objects injected globally (`@context: 'https://schema.org'` auto-added).
-- `sitemap`: `boolean` (default `true`, emitted in `afterPrerender` as `/sitemap.xml` with `xhtml:link` alternates including `hreflang="x-default"` when `@prunellejs/i18n` is active; past 50,000 URLs it becomes a sitemap index over `sitemap-1.xml`, `sitemap-2.xml`, ...). `sitemapExclude`: `string[]`. `extraUrls`: `readonly string[] | (() => readonly string[] | Promise<readonly string[]>)`.
+- `sitemap`: `boolean` (default `true`, emitted in `afterPrerender` as `/sitemap.xml` with `xhtml:link` alternates including `hreflang="x-default"` when `@prunellejs/i18n` is active; past 50,000 URLs it becomes a sitemap index over `sitemap-1.xml`, `sitemap-2.xml`, ...). Alongside it goes a `/robots.txt` that allows every crawler and names `<site>/sitemap.xml`, unless the app serves its own from `public/robots.txt` or a `src/routes/robots.txt.ts` route. `sitemapExclude`: `string[]`. `extraUrls`: `readonly string[] | (() => readonly string[] | Promise<readonly string[]>)`.
 - `redirects`: `Record<fromPath, string | { to: string, status?: 301 | 302 | 307 | 308 }>` (mounted as `GET` and `HEAD` routes, default `301`; a `--static` export writes exact paths — expanded across all configured locales, excluding dynamic patterns — to `dist/_redirects`, and `prunelle build --static` adds them to its Caddy and nginx snippets).
 - `favicon`: `string | string[]` (relative path or package specifier; emits `favicon.{svg,png,ico}` and `<link rel="icon">`; a path that resolves to no file fails the build). `image` is prefixed with `site` unless it starts with `http://`, `https://` or `//`.
 - `manifest`: `{ name?, shortName?, description?, themeColor?, backgroundColor?, display?, startUrl? }` (emits `/manifest.webmanifest`).

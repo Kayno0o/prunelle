@@ -77,7 +77,7 @@ A card on a prerendered page is a file in `og/`. A card on a page rendered per r
 
 ## Metadata, self-hosted fonts & sitemap (`@prunellejs/seo`)
 
-`@prunellejs/seo` inherits top-level `site` from `prunelle.config.ts` and emits immutable hashed `.woff2` files, `<link rel="preload" as="font">` + `@font-face` CSS, `titleTemplate`, canonical URLs, OpenGraph/Twitter tags, `jsonLd()`, redirects, and `/sitemap.xml`:
+`@prunellejs/seo` inherits top-level `site` from `prunelle.config.ts` and emits immutable hashed `.woff2` files, `<link rel="preload" as="font">` + `@font-face` CSS, `titleTemplate`, canonical URLs, OpenGraph/Twitter tags, `jsonLd()`, redirects, `/sitemap.xml`, and a `/robots.txt` that names the sitemap (unless the app serves its own, from `public/robots.txt` or a `robots.txt.ts` route):
 
 ```ts
 import { seo } from '@prunellejs/seo'
