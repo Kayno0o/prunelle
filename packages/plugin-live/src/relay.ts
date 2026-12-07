@@ -40,8 +40,33 @@ export function createPingScheduler<TMember>(): (ms: number, sub: Subscriber<TMe
   }
 }
 
-function fanOutBytes<TMember>(set: Set<Subscriber<TMember>>, chunk: Uint8Array): void {
+/** Who in a room a message goes to: everyone but `except`, a subscriber of this process, and only those whose member is `to` as JSON, when given. */
+export interface Recipients<TMember> {
+  except?: Subscriber<TMember> | undefined
+  to?: string | undefined
+}
+
+const memberKeys = new WeakMap<object, string>()
+
+function receives<TMember>(sub: Subscriber<TMember>, recipients: Recipients<TMember> | undefined): boolean {
+  if (recipients === undefined)
+    return true
+  if (sub === recipients.except)
+    return false
+  if (recipients.to === undefined)
+    return true
+  let key = memberKeys.get(sub)
+  if (key === undefined) {
+    key = JSON.stringify(sub.member) ?? ''
+    memberKeys.set(sub, key)
+  }
+  return key === recipients.to
+}
+
+function fanOutBytes<TMember>(set: Set<Subscriber<TMember>>, chunk: Uint8Array, recipients: Recipients<TMember> | undefined): void {
   for (const sub of [...set]) {
+    if (!receives(sub, recipients))
+      continue
     try {
       sub.send(chunk)
     }
@@ -51,9 +76,11 @@ function fanOutBytes<TMember>(set: Set<Subscriber<TMember>>, chunk: Uint8Array):
   }
 }
 
-function fanOutText<TMember>(set: Set<Subscriber<TMember>>, frame: string): void {
+function fanOutText<TMember>(set: Set<Subscriber<TMember>>, frame: string, recipients: Recipients<TMember> | undefined): void {
   let encoded: Uint8Array | undefined
   for (const sub of [...set]) {
+    if (!receives(sub, recipients))
+      continue
     try {
       if (sub.sendText !== undefined)
         sub.sendText(frame)
@@ -76,24 +103,28 @@ export function createRelay<TMember>(
   hasSubscribers: () => boolean,
   isWebSocket: () => boolean,
 ) {
-  let forward: ((room: string, frame: string, eventId: string | undefined) => void) | undefined
+  let forward: ((room: string, frame: string, eventId: string | undefined, to: string | undefined) => void) | undefined
   let subscription: (() => void) | undefined
   let connectStore: (() => () => void) | undefined
 
-  function deliverBytes(room: string, chunk: Uint8Array, eventId: string | undefined): void {
-    if (eventId !== undefined && eventId !== '' && replayLimit > 0)
+  // A message for some of the room only is never replayed: a reconnecting client is not the one it was meant for.
+  const kept = (eventId: string | undefined, recipients: Recipients<TMember> | undefined): eventId is string =>
+    eventId !== undefined && eventId !== '' && replayLimit > 0 && recipients === undefined
+
+  function deliverBytes(room: string, chunk: Uint8Array, eventId: string | undefined, recipients?: Recipients<TMember>): void {
+    if (kept(eventId, recipients))
       rememberBytes(room, eventId, chunk)
     const set = map.get(room)
     if (set !== undefined)
-      fanOutBytes(set, chunk)
+      fanOutBytes(set, chunk, recipients)
   }
 
-  function deliverText(room: string, frame: string, eventId: string | undefined): void {
-    if (eventId !== undefined && eventId !== '' && replayLimit > 0)
+  function deliverText(room: string, frame: string, eventId: string | undefined, recipients?: Recipients<TMember>): void {
+    if (kept(eventId, recipients))
       rememberText(room, eventId, frame)
     const set = map.get(room)
     if (set !== undefined)
-      fanOutText(set, frame)
+      fanOutText(set, frame, recipients)
   }
 
   function unsubscribe(): void {
@@ -121,14 +152,16 @@ export function createRelay<TMember>(
     unsubscribe()
     const channel = `live:${name}`
     const onStoreMessage = (payload: string) => {
-      const { room, frame, eventId } = JSON.parse(payload) as { room: string, frame: string, eventId?: string }
+      const { room, frame, eventId, to } = JSON.parse(payload) as { room: string, frame: string, eventId?: string, to?: string }
+      const recipients = to === undefined ? undefined : { to }
       if (isWebSocket())
-        deliverText(room, frame, eventId)
+        deliverText(room, frame, eventId, recipients)
       else
-        deliverBytes(room, encoder.encode(frame), eventId)
+        deliverBytes(room, encoder.encode(frame), eventId, recipients)
     }
-    forward = (room, frame, eventId) => {
-      store.publish(channel, JSON.stringify({ room, frame, eventId })).catch((error: unknown) => {
+    // `except` stays behind: the subscriber it names is in this process.
+    forward = (room, frame, eventId, to) => {
+      store.publish(channel, JSON.stringify({ room, frame, eventId, to })).catch((error: unknown) => {
         console.error(`@prunellejs/live: a message for room "${room}" did not reach the other processes:`, error)
       })
     }
@@ -147,14 +180,14 @@ export function createRelay<TMember>(
     link,
     syncSubscription,
     linked: () => forward !== undefined,
-    sendBytes(room: string, chunk: Uint8Array, eventId: string | undefined): void {
-      deliverBytes(room, chunk, eventId)
+    sendBytes(room: string, chunk: Uint8Array, eventId: string | undefined, recipients?: Recipients<TMember>): void {
+      deliverBytes(room, chunk, eventId, recipients)
       if (forward !== undefined)
-        forward(room, decoder.decode(chunk), eventId)
+        forward(room, decoder.decode(chunk), eventId, recipients?.to)
     },
-    sendText(room: string, frame: string, eventId: string | undefined): void {
-      deliverText(room, frame, eventId)
-      forward?.(room, frame, eventId)
+    sendText(room: string, frame: string, eventId: string | undefined, recipients?: Recipients<TMember>): void {
+      deliverText(room, frame, eventId, recipients)
+      forward?.(room, frame, eventId, recipients?.to)
     },
   }
 }

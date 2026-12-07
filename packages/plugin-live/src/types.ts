@@ -91,6 +91,20 @@ export interface StreamOptions<TMember> extends ConnectionLimits {
   onLeave?: ((room: string, member: TMember) => void) | undefined
 }
 
+/** A subscriber the app built and joined, or the one a message handler was given. */
+export type SubscriberRef<TMember> = Subscriber<TMember> | RoomSubscriber<never, TMember>
+
+/** Where a `publish` goes beyond its room, and the SSE `event` and `id` it carries. */
+export interface PublishOptions<TMember> {
+  event?: string | undefined
+  /** The event id a reconnecting client resumes from; a message given `except` or `to` is not kept for replay. */
+  id?: string | undefined
+  /** A subscriber of this process left out, such as the one whose message caused the publish. */
+  except?: SubscriberRef<TMember> | undefined
+  /** Only the subscribers whose member equals this one, compared as JSON, in every process: a game's host, or one player in each of their tabs. */
+  to?: TMember | undefined
+}
+
 type MergeClient<TClient, K extends string, V> = ([TClient] extends [never] ? Record<K, V> : TClient & Record<K, V>)
 
 /** The plugin `prunelle.config.ts` registers (mounting the endpoint when `path` is set), and the handle routes publish with. */
@@ -108,13 +122,19 @@ export interface Rooms<
     schema: S,
     handler: LiveMessageHandler<TMessage, TMember, S>,
   ): Rooms<TMessage, TMember, TStream, MergeClient<TClient, K, InferInput<S>>>
+  /** Puts a subscriber in a room too, such as a handler's `subscriber` moving to the game it created; a connection leaves every room it is in when it closes, its `onLeave` told of each. */
   join(room: string, sub: Subscriber<TMember>): void
+  join(room: string, sub: RoomSubscriber<never, TMember>): void
   leave(room: string, sub: Subscriber<TMember>): void
+  leave(room: string, sub: RoomSubscriber<never, TMember>): void
+  /** The rooms a subscriber of this process is in: the one its connection opened on, and those `join` put it in. */
+  roomsOf(sub: SubscriberRef<TMember>): string[]
   /** The members of this process's connections in `room`. */
   members(room: string): TMember[]
   /** How many of this process's connections are in `room`. */
   size(room: string): number
-  /** Sends `message` to the room's subscribers, in every process when the app shares a `store`. */
+  /** Sends `message` to the room's subscribers, in every process when the app shares a `store`, but `except` one or only `to` one member. */
+  publish(room: string, message: TMessage, options?: PublishOptions<TMember>): void
   publish(room: string, message: TMessage, event?: string, id?: string): void
   /** Coalesce burst presence updates into a single microtask broadcast per room, to this process's subscribers only. */
   coalesce(build: (room: string) => TMessage, event?: string): (room: string) => void

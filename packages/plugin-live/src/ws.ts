@@ -1,6 +1,7 @@
 // WebSocket transport for @prunellejs/live rooms: frame encoding, schema-validated message dispatch, caps, replay, ping and backpressure.
 
 import type { RequestContext, StandardSchemaV1, WebSocketConnection, WebSocketHandlers } from 'prunelle/server'
+import type { RoomHooks } from './membership'
 import type { ConnectionLimits, RoomSubscriber, RoomsOptions, Subscriber } from './types'
 import { validateSchema } from 'prunelle/server'
 
@@ -18,8 +19,9 @@ export interface WsRoomState<TMember> {
   readonly defaultOpts: RoomsOptions<TMember>
   readonly clientCounts: Map<string, number>
   schedulePing(ms: number, sub: Subscriber<TMember>): () => void
+  connect(sub: Subscriber<TMember>, hooks: RoomHooks<TMember>, handle?: RoomSubscriber<never, TMember>): void
+  disconnect(sub: Subscriber<TMember>): void
   join(room: string, sub: Subscriber<TMember>): void
-  leave(room: string, sub: Subscriber<TMember>): void
   size(room: string): number
   getActiveConnections(): number
   missedSinceText(room: string, lastEventId: string): string[]
@@ -100,7 +102,6 @@ export function openRoomSocket<TMessage, TMember>(
   const lastEventId = ctx.request.headers.get('last-event-id') ?? ctx.url.searchParams.get('lastEventId')
 
   let cleaned = false
-  let joined = false
   let countedClient = false
   let stopPing: (() => void) | undefined
   let activeWs: WebSocketConnection | undefined
@@ -120,17 +121,8 @@ export function openRoomSocket<TMessage, TMember>(
       else
         clientCounts.set(clientId, remaining)
     }
-    if (sub !== undefined) {
-      state.leave(room, sub)
-      if (joined) {
-        try {
-          onLeave?.(room, member)
-        }
-        catch (error) {
-          console.error(`@prunellejs/live: onLeave of room "${room}" threw:`, error)
-        }
-      }
-    }
+    if (sub !== undefined)
+      state.disconnect(sub)
   }
 
   const drop = (code = 1000, reason = ''): void => {
@@ -186,6 +178,7 @@ export function openRoomSocket<TMessage, TMember>(
         },
         close: () => drop(1001, 'Server shutting down'),
       }
+      state.connect(sub, { onJoin, onLeave }, roomSub)
 
       if (clientId !== undefined) {
         clientCounts.set(clientId, (clientCounts.get(clientId) ?? 0) + 1)
@@ -201,11 +194,8 @@ export function openRoomSocket<TMessage, TMember>(
         if (cleaned)
           return
         state.join(room, sub)
-        joined = true
-        onJoin?.(room, member)
       }
       catch (err) {
-        joined = false
         drop(1011, 'Internal error')
         throw err
       }

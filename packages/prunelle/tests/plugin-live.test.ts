@@ -771,3 +771,40 @@ describe('@prunellejs/live (#387)', () => {
     })
   })
 })
+
+describe('@prunellejs/live publish to some subscribers over SSE (#486)', () => {
+  it('leaves out `except`, reaches only `to`, and still takes the event and id as arguments', () => {
+    const rooms = createRooms<string, { name: string }>()
+    const decoder = new TextDecoder()
+    const got: Record<string, string[]> = { ann: [], annTab: [], bob: [] }
+    const subscriber = (key: string, name: string) => ({ id: key, member: { name }, send: (c: Uint8Array) => got[key]!.push(decoder.decode(c)), close: () => {} })
+    const ann = subscriber('ann', 'ann')
+    rooms.join('r', ann)
+    rooms.join('r', subscriber('annTab', 'ann'))
+    rooms.join('r', subscriber('bob', 'bob'))
+
+    rooms.publish('r', 'not to ann\'s first tab', { except: ann })
+    rooms.publish('r', 'to ann', { to: { name: 'ann' }, except: ann })
+    rooms.publish('r', 'to all', 'news', '7')
+    expect(got).toEqual({
+      ann: ['id: 7\nevent: news\ndata: "to all"\n\n'],
+      annTab: ['data: "not to ann\'s first tab"\n\n', 'data: "to ann"\n\n', 'id: 7\nevent: news\ndata: "to all"\n\n'],
+      bob: ['data: "not to ann\'s first tab"\n\n', 'id: 7\nevent: news\ndata: "to all"\n\n'],
+    })
+  })
+
+  it('reaches only the member `to` names in another process', () => {
+    const fake = createFakeStore()
+    const here = createRooms<string, string>({ name: 'hall' })
+    const there = createRooms<string, string>({ name: 'hall' })
+    here.server!(fake.api)
+    there.server!(fake.api)
+    const decoder = new TextDecoder()
+    const got: string[] = []
+    for (const name of ['ann', 'bob'])
+      there.join('r', { id: name, member: name, send: c => got.push(`${name} ${decoder.decode(c)}`), close: () => {} })
+
+    here.publish('r', 'for bob', { to: 'bob' })
+    expect(got).toEqual(['bob data: "for bob"\n\n'])
+  })
+})

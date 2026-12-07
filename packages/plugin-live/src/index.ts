@@ -6,6 +6,7 @@ import type { RequestContext, StandardSchemaV1 } from 'prunelle/server'
 import type {
   ConnectionLimits,
   LiveMessageHandler,
+  PublishOptions,
   Rooms,
   RoomsBaseOptions,
   RoomsEndpointOptions,
@@ -17,6 +18,7 @@ import type {
 import type { RegisteredMessageHandler, WsRoomState } from './ws'
 import { definePlugin } from 'prunelle/config'
 import { escAttr } from 'prunelle/server'
+import { createMembership } from './membership'
 import { createPingScheduler, createRelay, createReplayBuffer } from './relay'
 import { assertSafeEventField, DEFAULT_MAX_MESSAGE_BYTES, encodeWsFrame, isStandardSchema, openRoomSocket } from './ws'
 
@@ -24,6 +26,7 @@ export type {
   ConnectionLimits,
   LiveAuthorizeHook,
   LiveMessageHandler,
+  PublishOptions,
   RoomClientMessages,
   RoomMessage,
   Rooms,
@@ -33,6 +36,7 @@ export type {
   RoomSubscriber,
   StreamOptions,
   Subscriber,
+  SubscriberRef,
   SyncLiveAuthorizeHook,
 } from './types'
 
@@ -154,7 +158,6 @@ function openRoomStream<TMember>(
     return new Response(null, { status: 200, headers: SSE_HEADERS })
 
   let cleaned = false
-  let joined = false
   let stopPing: (() => void) | undefined
   let sub: Subscriber<TMember> | undefined
   let countedClient = false
@@ -178,18 +181,8 @@ function openRoomStream<TMember>(
       else
         clientCounts.set(clientId, remaining)
     }
-    if (sub !== undefined) {
-      state.leave(room, sub)
-      // A throwing hook of the app must not stop the stream from closing.
-      if (joined) {
-        try {
-          onLeave?.(room, member)
-        }
-        catch (error) {
-          console.error(`@prunellejs/live: onLeave of room "${room}" threw:`, error)
-        }
-      }
-    }
+    if (sub !== undefined)
+      state.disconnect(sub)
   }
 
   const body = new ReadableStream<Uint8Array>({
@@ -223,6 +216,7 @@ function openRoomStream<TMember>(
         },
         close: drop,
       }
+      state.connect(sub, { onJoin, onLeave })
 
       if (clientId !== undefined) {
         clientCounts.set(clientId, (clientCounts.get(clientId) ?? 0) + 1)
@@ -237,11 +231,8 @@ function openRoomStream<TMember>(
           for (const chunk of state.missedSince(room, lastEventId))
             controller.enqueue(chunk)
         state.join(room, sub)
-        joined = true
-        onJoin?.(room, member)
       }
       catch (err) {
-        joined = false
         cleanup()
         throw err
       }
@@ -404,56 +395,31 @@ export function createRooms<TMessage, TMember = undefined>(
   const defaultOpts: RoomsOptions<TMember> = options
   const channelName = resolveChannelName(options)
 
-  const map = new Map<string, Set<Subscriber<TMember>>>()
   const clientCounts = new Map<string, number>()
   const handlers = new Map<string, RegisteredMessageHandler<TMessage, TMember>>()
-  let activeConnections = 0
   let started = false
 
   const replayLimit = Math.max(0, Math.floor(options.replay ?? 0))
   const byteReplay = createReplayBuffer<Uint8Array>(replayLimit)
   const textReplay = createReplayBuffer<string>(replayLimit)
-  const relay = createRelay(map, byteReplay.remember, textReplay.remember, replayLimit, () => activeConnections > 0, () => handlers.size > 0)
+  const membership = createMembership<TMember>(() => relay.syncSubscription())
+  const { map, size } = membership
+  const relay = createRelay(map, byteReplay.remember, textReplay.remember, replayLimit, () => membership.active() > 0, () => handlers.size > 0)
 
-  function join(room: string, sub: Subscriber<TMember>): void {
-    let set = map.get(room)
-    if (set === undefined) {
-      set = new Set()
-      map.set(room, set)
-    }
-    if (!set.has(sub)) {
-      set.add(sub)
-      if (++activeConnections === 1)
-        relay.syncSubscription()
-    }
-  }
-
-  function leave(room: string, sub: Subscriber<TMember>): void {
-    const set = map.get(room)
-    if (set === undefined)
-      return
-    if (set.delete(sub) && --activeConnections === 0)
-      relay.syncSubscription()
-    if (set.size === 0)
-      map.delete(room)
-  }
-
-  const members = (room: string): TMember[] => {
-    const set = map.get(room)
-    return set === undefined ? [] : [...set].map(sub => sub.member)
-  }
-  const size = (room: string): number => map.get(room)?.size ?? 0
-
-  function publish(room: string, message: TMessage, event?: string, eventId?: string): void {
+  function publish(room: string, message: TMessage, options?: string | PublishOptions<TMember>, eventId?: string): void {
+    const { event, id, except, to } = typeof options === 'object' ? options : { event: options, id: eventId }
     assertSafeEventField(event, 'event name')
-    assertSafeEventField(eventId, 'event id')
-    const keep = eventId !== undefined && eventId !== '' && replayLimit > 0
+    assertSafeEventField(id, 'event id')
+    const recipients = except === undefined && to === undefined
+      ? undefined
+      : { except: except === undefined ? undefined : membership.resolve(except), to: to === undefined ? undefined : JSON.stringify(to) }
+    const keep = id !== undefined && id !== '' && replayLimit > 0 && recipients === undefined
     if (!keep && !relay.linked() && size(room) === 0)
       return
     if (handlers.size > 0)
-      relay.sendText(room, encodeWsFrame(message, event, eventId), eventId)
+      relay.sendText(room, encodeWsFrame(message, event, id), id, recipients)
     else
-      relay.sendBytes(room, encodeEvent(message, event, eventId), eventId)
+      relay.sendBytes(room, encodeEvent(message, event, id), id, recipients)
   }
 
   function coalesce(build: (room: string) => TMessage, event?: string): (room: string) => void {
@@ -485,10 +451,11 @@ export function createRooms<TMessage, TMember = undefined>(
     defaultOpts,
     clientCounts,
     schedulePing: createPingScheduler<TMember>(),
-    join,
-    leave,
+    connect: membership.connect,
+    disconnect: membership.disconnect,
+    join: membership.join,
     size,
-    getActiveConnections: () => activeConnections,
+    getActiveConnections: membership.active,
     missedSince: byteReplay.missedSince,
     missedSinceText: textReplay.missedSince,
   }
@@ -536,9 +503,10 @@ export function createRooms<TMessage, TMember = undefined>(
       registerMessageHandler(options.path !== undefined, started, handlers, type, schema, handler)
       return handle as unknown as Rooms<TMessage, TMember, Response | Promise<Response>, Record<K, never>>
     },
-    join,
-    leave,
-    members,
+    join: membership.join,
+    leave: membership.leave,
+    roomsOf: membership.roomsOf,
+    members: membership.members,
     size,
     publish,
     coalesce,

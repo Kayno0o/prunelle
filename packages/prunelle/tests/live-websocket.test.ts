@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createAuth, memoryAuthStore } from '../../plugin-auth/src/index'
 import { useLive } from '../../plugin-live/src/client'
-import { createRooms, type RoomClientMessages, type RoomMessage } from '../../plugin-live/src/index'
+import { createRooms, type RoomClientMessages, type RoomMessage, type RoomSubscriber } from '../../plugin-live/src/index'
 import { devServer } from '../src/dev/index'
 import { devSupervisor } from '../src/dev/supervisor'
 import { definePlugin } from '../src/plugins/index'
@@ -677,5 +677,127 @@ describe('useLive() WebSocket client: auto-detect, typed send, reconnect, replay
         dispose()
       }
     })
+  })
+})
+
+describe('@prunellejs/live messages to some subscribers, and a subscriber in several rooms (#486)', () => {
+  it('leaves out the subscriber `except` names, and reaches only the member `to` names, in each of its tabs', async () => {
+    const dir = makeMinimalApp()
+    const game = createRooms<string, { name: string }>({
+      path: '/api/play',
+      authorize: () => true,
+      member: ctx => ({ name: ctx.url.searchParams.get('name') ?? 'anon' }),
+    }).on('chat', chatSchema, (input, sub) => {
+      if (input.text === 'move')
+        game.publish(sub.room, `${sub.member.name} moved`, { except: sub })
+      else if (input.text === 'hint')
+        game.publish(sub.room, 'a hint', { event: 'hint', to: { name: 'bob' } })
+      else
+        game.publish(sub.room, input.text)
+    })
+    try {
+      await using app = await testApp({ root: dir, plugins: [game] })
+      using alice = await app.ws('/api/play?name=alice')
+      using bob = await app.ws('/api/play?name=bob')
+      using bobTab = await app.ws('/api/play?name=bob')
+      alice.sendJson(['chat', { text: 'move' }])
+      alice.sendJson(['chat', { text: 'hint' }])
+      alice.sendJson(['chat', { text: 'end' }])
+      expect(await alice.nextJson()).toEqual(['end'])
+      for (const tab of [bob, bobTab]) {
+        expect(await tab.nextJson()).toEqual(['alice moved'])
+        expect(await tab.nextJson()).toEqual(['a hint', 'hint'])
+        expect(await tab.nextJson()).toEqual(['end'])
+      }
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('reaches the member `to` names in another process, and keeps a message for some of the room out of the replay', async () => {
+    const dir = makeMinimalApp()
+    const store = join(dir, 'shared.db')
+    const makeRoom = () => createRooms<string, string>({
+      path: '/api/hall',
+      authorize: () => true,
+      member: ctx => ctx.url.searchParams.get('name') ?? 'anon',
+      replay: 5,
+    }).on('chat', chatSchema, () => {})
+    const roomA = makeRoom()
+    const roomB = makeRoom()
+    try {
+      await using appA = await testApp({ root: dir, plugins: [roomA], store })
+      await using appB = await testApp({ root: dir, prebuilt: true, plugins: [roomB], store })
+      using alice = await appB.ws('/api/hall?name=alice')
+      using bob = await appB.ws('/api/hall?name=bob')
+      await Bun.sleep(50)
+      roomA.publish('default', 'for bob', { to: 'bob' })
+      roomA.publish('default', 'for all')
+      expect(await bob.nextJson()).toEqual(['for bob'])
+      expect(await bob.nextJson()).toEqual(['for all'])
+      expect(await alice.nextJson()).toEqual(['for all'])
+
+      roomA.publish('default', 'first', { id: '1' })
+      roomA.publish('default', 'secret', { id: '2', to: 'bob' })
+      roomA.publish('default', 'last', 'tick', '3')
+      using back = await appA.ws('/api/hall?name=bob&lastEventId=1')
+      expect(await back.nextJson()).toEqual(['last', 'tick', '3'])
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('lets a handler move its subscriber into other rooms, lists them, and leaves each with onLeave when the socket closes', async () => {
+    const dir = makeMinimalApp()
+    const joined: string[] = []
+    const left: string[] = []
+    let handle: RoomSubscriber<string, string> | undefined
+    const lobby = createRooms<string, string>({
+      path: '/api/lobby',
+      authorize: () => true,
+      member: ctx => ctx.url.searchParams.get('name') ?? 'anon',
+      onJoin: (room, member) => { joined.push(`${member}:${room}`) },
+      onLeave: (room, member) => { left.push(`${member}:${room}`) },
+    }).on('chat', chatSchema, (input, sub) => {
+      handle = sub
+      const [verb, room] = input.text.split(' ')
+      if (verb === 'join')
+        lobby.join(room!, sub)
+      else if (verb === 'leave')
+        lobby.leave(room!, sub)
+      sub.send(lobby.roomsOf(sub).join(','))
+    })
+    try {
+      await using app = await testApp({ root: dir, plugins: [lobby] })
+      using alice = await app.ws('/api/lobby?name=alice')
+      alice.sendJson(['chat', { text: 'join game-1' }])
+      expect(await alice.nextJson()).toEqual(['default,game-1'])
+      alice.sendJson(['chat', { text: 'join game-2' }])
+      expect(await alice.nextJson()).toEqual(['default,game-1,game-2'])
+      expect(joined).toEqual(['alice:default', 'alice:game-1', 'alice:game-2'])
+      lobby.publish('game-2', 'your move')
+      expect(await alice.nextJson()).toEqual(['your move'])
+
+      alice.sendJson(['chat', { text: 'leave game-1' }])
+      expect(await alice.nextJson()).toEqual(['default,game-2'])
+      expect(left).toEqual(['alice:game-1'])
+      expect(lobby.size('game-1')).toBe(0)
+
+      alice.close()
+      await alice.closed
+      await Bun.sleep(10)
+      expect(left).toEqual(['alice:game-1', 'alice:default', 'alice:game-2'])
+      expect(lobby.size('game-2')).toBe(0)
+
+      // The handle of a closed socket joins nothing, so no room keeps a dead subscriber.
+      lobby.join('game-3', handle!)
+      expect(lobby.size('game-3')).toBe(0)
+      expect(lobby.roomsOf(handle!)).toEqual([])
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
