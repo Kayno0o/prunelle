@@ -1,6 +1,7 @@
 // The codes a form post carries back to its page in `?error=` or `?notice=`, and the message each one stands for.
 
 import { REAUTH_REQUIRED } from './account'
+import { USERNAME_MAX_LENGTH, USERNAME_MIN_LENGTH } from './username'
 
 export type AuthFormCode =
   | 'signin.invalid-credentials'
@@ -13,6 +14,8 @@ export type AuthFormCode =
   | 'signup.password-too-short'
   | 'signup.password-too-long'
   | 'signup.email-taken'
+  | 'signup.invalid-username'
+  | 'signup.username-taken'
   | 'signup.verification-sent'
   | 'signup.refused'
   | 'totp.code-required'
@@ -32,7 +35,7 @@ export interface AuthFormMessage {
   /** The form the message belongs to, for a page holding several. */
   form: 'signin' | 'signup' | 'totp' | 'account' | 'password'
   /** The field the message is about, to show it beside that field; absent for a message about the whole form. */
-  field?: 'email' | 'password' | 'code' | undefined
+  field?: 'email' | 'username' | 'password' | 'code' | undefined
   tone: 'danger' | 'success'
   text: string
 }
@@ -54,6 +57,8 @@ export function authFormMessages(minPasswordLength: number, maxPasswordLength: n
     'signup.password-too-short': danger('signup.password-too-short', 'password', `Password must be at least ${minPasswordLength} characters`),
     'signup.password-too-long': danger('signup.password-too-long', 'password', `Password must be at most ${maxPasswordLength} characters`),
     'signup.email-taken': danger('signup.email-taken', 'email', 'An account with this email already exists'),
+    'signup.invalid-username': danger('signup.invalid-username', 'username', `A username is ${USERNAME_MIN_LENGTH} to ${USERNAME_MAX_LENGTH} letters or digits, with spaces, dots, hyphens or underscores between them`),
+    'signup.username-taken': danger('signup.username-taken', 'username', 'This username is already taken'),
     'signup.verification-sent': { code: 'signup.verification-sent', form: 'signup', tone: 'success', text: 'If that address can be registered, a verification link has been sent.' },
     'totp.code-required': danger('totp.code-required', 'code', 'Verification code is required'),
     'totp.invalid-code': danger('totp.invalid-code', 'code', 'Invalid verification code'),

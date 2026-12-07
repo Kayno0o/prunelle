@@ -11,10 +11,12 @@ import { sqliteActivity } from './sqlite-activity'
 import { createSqliteStoreExt } from './sqlite-ext'
 import { keptInMemory, markAtomicStore, markSyncStore, normalizeEmail, toPublicUser } from './store'
 import { withStoreConflicts } from './store-errors'
+import { normalizeUsername, usernameKey } from './username'
 
 interface UserRow {
   id: string
   email: string
+  username: string | null
   name: string | null
   avatar_url: string | null
   role: string
@@ -54,6 +56,7 @@ function rowToUser(row: UserRow | null): AuthUser | undefined {
   return {
     id: row.id,
     email: row.email,
+    ...(row.username !== null ? { username: row.username } : {}),
     ...(row.name !== null ? { name: row.name } : {}),
     ...(row.avatar_url !== null ? { avatarUrl: row.avatar_url } : {}),
     role: row.role,
@@ -95,6 +98,17 @@ function adoptKayTables(db: Database): void {
   })()
 }
 
+// Columns added after a release, created on a database an older version made.
+const ADDED_USER_COLUMNS = ['username TEXT', 'username_key TEXT']
+
+function addUserColumns(db: Database): void {
+  const present = new Set(db.query<{ name: string }, []>('PRAGMA table_info(prunelle_auth_users)').all().map(column => column.name))
+  for (const column of ADDED_USER_COLUMNS) {
+    if (!present.has(column.slice(0, column.indexOf(' '))))
+      db.exec(`ALTER TABLE prunelle_auth_users ADD COLUMN ${column}`)
+  }
+}
+
 function createSchema(db: Database): void {
   db.exec(`
     PRAGMA busy_timeout = 5000;
@@ -116,6 +130,10 @@ function createSchema(db: Database): void {
       updated_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_prunelle_auth_users_unverified ON prunelle_auth_users(created_at) WHERE email_verified = 0;
+  `)
+  addUserColumns(db)
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_prunelle_auth_users_username ON prunelle_auth_users(username_key);
 
     CREATE TABLE IF NOT EXISTS prunelle_auth_sessions (
       id TEXT PRIMARY KEY,
@@ -153,11 +171,12 @@ function prepareCoreQueries(db: Database) {
     qUserById: db.query<UserRow, [string]>('SELECT * FROM prunelle_auth_users WHERE id = ?'),
     qUnverifiedUserIds: db.query<{ id: string }, [number]>('SELECT id FROM prunelle_auth_users WHERE email_verified = 0 AND created_at < ?'),
     qUserByEmail: db.query<UserRow, [string]>('SELECT * FROM prunelle_auth_users WHERE email = ?'),
-    qInsertUser: db.query<null, [string, string, string | null, string | null, string, number, string | null, number, number]>(
-      'INSERT INTO prunelle_auth_users (id, email, name, avatar_url, role, email_verified, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    qUserByUsername: db.query<UserRow, [string]>('SELECT * FROM prunelle_auth_users WHERE username_key = ?'),
+    qInsertUser: db.query<null, [string, string, string | null, string | null, string | null, string | null, string, number, string | null, number, number]>(
+      'INSERT INTO prunelle_auth_users (id, email, username, username_key, name, avatar_url, role, email_verified, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     ),
-    qUpdateUser: db.query<null, [string, string | null, string | null, string, number, string | null, number, string]>(
-      'UPDATE prunelle_auth_users SET email = ?, name = ?, avatar_url = ?, role = ?, email_verified = ?, password_hash = ?, updated_at = ? WHERE id = ?',
+    qUpdateUser: db.query<null, [string, string | null, string | null, string | null, string | null, string, number, string | null, number, string]>(
+      'UPDATE prunelle_auth_users SET email = ?, username = ?, username_key = ?, name = ?, avatar_url = ?, role = ?, email_verified = ?, password_hash = ?, updated_at = ? WHERE id = ?',
     ),
     qDelUser: db.query<null, [string]>('DELETE FROM prunelle_auth_users WHERE id = ?'),
     qGetSession: db.query<SessionRow, [string]>('SELECT * FROM prunelle_auth_sessions WHERE id = ?'),
@@ -224,9 +243,10 @@ function userWrites(
       ...cur,
       ...patch,
       email: patch.email !== undefined ? normalizeEmail(patch.email) : cur.email,
+      username: patch.username !== undefined ? normalizeUsername(patch.username) : Object.hasOwn(patch, 'username') ? undefined : cur.username,
       updatedAt: patch.updatedAt ?? Date.now(),
     }
-    q.qUpdateUser.run(next.email, next.name ?? null, next.avatarUrl ?? null, next.role, next.emailVerified ? 1 : 0, next.passwordHash ?? null, next.updatedAt, id)
+    q.qUpdateUser.run(next.email, next.username ?? null, next.username === undefined ? null : usernameKey(next.username), next.name ?? null, next.avatarUrl ?? null, next.role, next.emailVerified ? 1 : 0, next.passwordHash ?? null, next.updatedAt, id)
     return next
   }
   const isUnchangedUnverified = (id: string, updatedAt: number): boolean => {
@@ -340,7 +360,7 @@ function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
   createSchema(db)
   const queries = prepareCoreQueries(db)
   const {
-    qUserById, qUnverifiedUserIds, qUserByEmail, qInsertUser,
+    qUserById, qUnverifiedUserIds, qUserByEmail, qUserByUsername, qInsertUser,
     qGetSession, qListUserSessions, qInsertSession, qTouchSession, qDelSession, qDelUserSessions,
     qGetOAuth, qLinkOAuth, qDelUserOAuth,
     qInsertToken, qConsumeToken,
@@ -383,11 +403,16 @@ function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
     getUserByEmail(email) {
       return rowToUser(qUserByEmail.get(normalizeEmail(email)))
     },
+    getUserByUsername(username) {
+      return rowToUser(qUserByUsername.get(usernameKey(username)))
+    },
     createUser(user) {
-      const norm: AuthUser = { ...user, email: normalizeEmail(user.email) }
+      const norm: AuthUser = { ...user, email: normalizeEmail(user.email), ...user.username !== undefined ? { username: normalizeUsername(user.username) } : {} }
       qInsertUser.run(
         norm.id,
         norm.email,
+        norm.username ?? null,
+        norm.username === undefined ? null : usernameKey(norm.username),
         norm.name ?? null,
         norm.avatarUrl ?? null,
         norm.role,

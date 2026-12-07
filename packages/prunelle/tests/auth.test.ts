@@ -3,7 +3,7 @@ import { afterEach, describe, expect, jest, setSystemTime, test } from 'bun:test
 import { Database } from 'bun:sqlite'
 import { join } from 'node:path'
 import type { OAuthProfile } from '../../plugin-auth/src/index'
-import { AuthRefusal, createAuth, github, memoryAuthStore, oauthProvider, safeRedirect } from '../../plugin-auth/src/index'
+import { AuthRefusal, createAuth, github, memoryAuthStore, normalizeUsername, oauthProvider, safeRedirect, usernameProblem } from '../../plugin-auth/src/index'
 import { checkProject } from '../src/cli/check'
 import { createAppContext, runWithAppContext } from '../src/plugins/context'
 import { definePlugin, JOBS_SERVICE } from '../src/plugins/index'
@@ -422,7 +422,7 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
     expect((await store.getUserByEmail('ada@example.com'))?.id).toBe('u1')
     expect(await store.getOAuthAccount('github', '42')).toEqual({ provider: 'github', providerAccountId: '42', userId: 'u1', createdAt: 1 })
     expect(objects(db)).toEqual([
-      'idx_prunelle_auth_oauth_user', 'idx_prunelle_auth_sessions_exp', 'idx_prunelle_auth_sessions_user', 'idx_prunelle_auth_tokens_exp', 'idx_prunelle_auth_users_unverified',
+      'idx_prunelle_auth_oauth_user', 'idx_prunelle_auth_sessions_exp', 'idx_prunelle_auth_sessions_user', 'idx_prunelle_auth_tokens_exp', 'idx_prunelle_auth_users_unverified', 'idx_prunelle_auth_users_username',
       'prunelle_auth_activity', 'prunelle_auth_oauth', 'prunelle_auth_sessions', 'prunelle_auth_tokens', 'prunelle_auth_users',
     ])
     await store.deleteUser('u1')
@@ -1353,6 +1353,141 @@ describe('app hooks on sign-up and OAuth sign-in (#466)', () => {
     }
     finally {
       restore()
+      await app.dispose()
+    }
+  })
+})
+
+describe('usernames (#467)', () => {
+  const SECRET = 'usernames-test-secret-32-bytes-min!'
+  const conflict = async (run: () => unknown): Promise<string | false> => {
+    try {
+      await run()
+      return false
+    }
+    catch (err) {
+      return err instanceof AuthStoreConflict && err.message
+    }
+  }
+
+  test('usernameProblem refuses a length, a character or a script mix, and normalizeUsername folds whitespace', () => {
+    expect(usernameProblem('Jean-Paul_2.0')).toBeUndefined()
+    expect(usernameProblem('Zoé Ñandú')).toBeUndefined()
+    expect(usernameProblem('ab')).toBeUndefined()
+    expect(usernameProblem('a')).toBe('length')
+    expect(usernameProblem('a'.repeat(32))).toBeUndefined()
+    expect(usernameProblem('a'.repeat(33))).toBe('length')
+    expect(usernameProblem('me@site')).toBe('characters')
+    expect(usernameProblem('_alice')).toBe('characters')
+    expect(usernameProblem('alice-')).toBe('characters')
+    expect(usernameProblem('аlice')).toBe('mixed-scripts')
+    expect(normalizeUsername('  Alice \t  B ')).toBe('Alice B')
+  })
+
+  for (const [label, makeStore] of [
+    ['memoryAuthStore', () => memoryAuthStore()],
+    ['sqliteAuthStore', () => sqliteAuthStore(':memory:')],
+    ...postgresAuthStores(),
+  ] as const) {
+    test(`${label}: a username is unique whatever its case, found by any case, and freed by a rename, a clear or a deletion`, async () => {
+      const store = makeStore()
+      const base = { role: 'user', emailVerified: true, createdAt: 1, updatedAt: 1 }
+      try {
+        await store.createUser({ ...base, id: 'u1', email: 'one@example.com', username: '  Alice   B ' })
+        expect((await store.getUserById('u1'))?.username).toBe('Alice B')
+        expect((await store.getUserByUsername('ALICE b'))?.id).toBe('u1')
+        expect(await conflict(() => store.createUser({ ...base, id: 'u2', email: 'two@example.com', username: 'alice b' }))).toBe('prunelle: Username is already taken')
+
+        await store.createUser({ ...base, id: 'u2', email: 'two@example.com' })
+        await store.updateUser('u1', { username: 'Alicia' })
+        expect(await store.getUserByUsername('alice b')).toBeUndefined()
+        expect((await store.getUserByUsername('alicia'))?.id).toBe('u1')
+        expect(await conflict(() => store.updateUser('u2', { username: 'ALICIA' }))).toBe('prunelle: Username is already taken')
+
+        await store.updateUser('u1', { name: 'Kept' })
+        expect((await store.getUserById('u1'))?.username).toBe('Alicia')
+        await store.updateUser('u1', { username: undefined })
+        expect(await store.getUserByUsername('alicia')).toBeUndefined()
+
+        await store.updateUser('u2', { username: 'alicia' })
+        expect((await store.getUserByUsername('Alicia'))?.id).toBe('u2')
+        await store.deleteUser('u2')
+        expect(await store.getUserByUsername('alicia')).toBeUndefined()
+        await store.createUser({ ...base, id: 'u3', email: 'three@example.com', username: 'Alicia' })
+      }
+      finally {
+        await store.close?.()
+      }
+    })
+  }
+
+  test('sqliteAuthStore adds the username columns to a database an older version made, keeping its accounts', async () => {
+    const path = join(makeTemp('usernames-migrate-'), 'auth.sqlite')
+    const old = new Database(path)
+    old.exec(`CREATE TABLE prunelle_auth_users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT, avatar_url TEXT, role TEXT NOT NULL DEFAULT 'user', email_verified INTEGER NOT NULL DEFAULT 0, password_hash TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`)
+    old.exec(`INSERT INTO prunelle_auth_users (id, email, role, email_verified, created_at, updated_at) VALUES ('old', 'old@example.com', 'user', 1, 1, 1)`)
+    old.close()
+
+    const store = sqliteAuthStore(path)
+    try {
+      expect((await store.getUserById('old'))?.email).toBe('old@example.com')
+      await store.updateUser('old', { username: 'Veteran' })
+      expect((await store.getUserByUsername('veteran'))?.id).toBe('old')
+      await store.createUser({ id: 'new', email: 'new@example.com', role: 'user', emailVerified: true, createdAt: 2, updatedAt: 2 })
+      expect(await conflict(() => store.updateUser('new', { username: 'VETERAN' }))).toBe('prunelle: Username is already taken')
+    }
+    finally {
+      store.close?.()
+    }
+  })
+
+  test('sign-up takes a username, refusing an invalid or taken one with its own code, and sign-in takes the email or the username', async () => {
+    const auth = createAuth({ secret: SECRET, requireEmailVerification: false, requireUsername: true, rateLimit: { failuresPerAccount: 2 } })
+    const app = await testApp({ root: minimalApp(), plugins: [auth] })
+    const signup = (email: string, username?: string) => app.post('/auth/signup', { email, password: 'password123456', ...username !== undefined ? { username } : {} })
+    const codeOf = async (res: Response) => [res.status, ((await res.json()) as { code?: string }).code]
+    try {
+      expect(await codeOf(await signup('none@example.com'))).toEqual([400, 'signup.invalid-username'])
+      expect(await codeOf(await signup('short@example.com', 'a'))).toEqual([400, 'signup.invalid-username'])
+      expect((await signup('alice@example.com', ' Alice  Liddell ')).status).toBe(201)
+      expect(((await (await app.get('/auth/session')).json()) as { user: { username: string } }).user.username).toBe('Alice Liddell')
+      app.clearCookies()
+      expect(await codeOf(await signup('copy@example.com', 'ALICE LIDDELL'))).toEqual([409, 'signup.username-taken'])
+      expect(await auth.store.getUserByEmail('copy@example.com')).toBeUndefined()
+
+      expect((await app.post('/auth/signin', { login: 'alice liddell', password: 'password123456' })).status).toBe(200)
+      app.clearCookies()
+      expect((await app.post('/auth/signin', { login: 'alice@example.com', password: 'password123456' })).status).toBe(200)
+      app.clearCookies()
+      expect((await app.post('/auth/signin', { email: 'Alice Liddell', password: 'password123456' })).status).toBe(200)
+      app.clearCookies()
+
+      // Wrong passwords count against the account whichever name they give, so switching from the username to the email does not reset them.
+      expect((await app.post('/auth/signin', { login: 'Alice Liddell', password: 'wrong-password' })).status).toBe(401)
+      expect((await app.post('/auth/signin', { login: 'alice@example.com', password: 'wrong-password' })).status).toBe(401)
+      expect((await app.post('/auth/signin', { login: 'alice liddell', password: 'password123456' })).status).toBe(429)
+
+      expect(await auth.createUser({ email: 'api@example.com', username: 'alice LIDDELL' }).catch((err: Error) => err.message)).toBe('Username is already taken')
+      expect(await auth.createUser({ email: 'api@example.com', username: 'x' }).catch((err: Error) => err.message)).toBe('Invalid username: length')
+      expect((await auth.createUser({ email: 'api@example.com', username: ' Api  Bot ' })).username).toBe('Api Bot')
+    }
+    finally {
+      await app.dispose()
+    }
+  })
+
+  test('a second sign-up on an unverified address clears the username, as it clears the password and the name (#75)', async () => {
+    const mail = createMailer()
+    const auth = createAuth({ secret: SECRET, mailer: mail, site: 'http://localhost' })
+    const app = await testApp({ root: minimalApp(), plugins: [auth] })
+    try {
+      expect((await app.post('/auth/signup', { email: 'pending@example.com', password: 'password123456', username: 'First' })).status).toBe(202)
+      expect((await auth.store.getUserByEmail('pending@example.com'))?.username).toBe('First')
+      expect((await app.post('/auth/signup', { email: 'pending@example.com', password: 'password654321', username: 'Second' })).status).toBe(202)
+      expect((await auth.store.getUserByEmail('pending@example.com'))?.username).toBeUndefined()
+      expect(await auth.store.getUserByUsername('first')).toBeUndefined()
+    }
+    finally {
       await app.dispose()
     }
   })

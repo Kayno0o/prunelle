@@ -82,6 +82,8 @@ export { safeRedirect } from 'prunelle/server'
 export type { AuthFormCode, AuthFormMessage } from './form-messages'
 export type { AccountFields, AccountHook, OAuthSignInEvent, SignUpEvent } from './hooks'
 export { AuthRefusal } from './hooks'
+export type { UsernameProblem } from './username'
+export { normalizeUsername, USERNAME_MAX_LENGTH, USERNAME_MIN_LENGTH, usernameKey, usernameProblem } from './username'
 export { discord, github, google, oauthProvider } from './oauth'
 export type { OAuthPresetConfig, OAuthProfile, OAuthProvider } from './oauth'
 export type { InactivityOptions } from './inactivity'
@@ -149,6 +151,7 @@ export interface AuthMailer {
 export type CreateUserInput<TUser extends AuthUser = AuthUser> = {
   email: string
   password?: string | undefined
+  username?: string | undefined
   name?: string | undefined
   avatarUrl?: string | undefined
   role?: string | undefined
@@ -186,6 +189,8 @@ export interface AuthOptions<TUser extends AuthUser = AuthUser> {
   minPasswordLength?: number | undefined
   /** Maximum password length in characters / UTF-8 bytes before Argon2id hashing (default: 1024). */
   maxPasswordLength?: number | undefined
+  /** Whether `POST /auth/signup` refuses a form without a `username` (default: `false`, a username being taken when given). OAuth and magic-link sign-ups create accounts without one, unless `onSignUp` sets it. */
+  requireUsername?: boolean | undefined
   /** Default role assigned to newly created users (default: 'user'). */
   defaultRole?: string | undefined
   /** Default redirect after successful form login/signup/OAuth (default: '/'). */

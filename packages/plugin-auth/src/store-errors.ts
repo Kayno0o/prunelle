@@ -8,6 +8,7 @@ export class AuthStoreConflict extends Error {
 const DUPLICATES = {
   'users.id': 'prunelle: user id already exists',
   'users.email': 'prunelle: Email is already registered',
+  'users.username_key': 'prunelle: Username is already taken',
   'passkeys.id': 'prunelle: Passkey is already registered',
   'orgs.id': 'prunelle: organization id already exists',
   'orgs.slug': 'prunelle: organization slug already exists',

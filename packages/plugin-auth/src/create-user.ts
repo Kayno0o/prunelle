@@ -7,6 +7,7 @@ import { hashPassword } from './crypto'
 import { runAccountHook } from './hooks'
 import { isValidEmail } from './http'
 import { normalizeEmail, toPublicUser } from './store'
+import { usernameProblem } from './username'
 
 export async function registerUser<TUser extends AuthUser>(
   store: AuthStore<TUser>,
@@ -14,12 +15,16 @@ export async function registerUser<TUser extends AuthUser>(
   insertUser: InsertUser<TUser>,
   input: CreateUserInput<TUser>,
 ): Promise<PublicUser<TUser>> {
-  const { email: rawEmail, password, name, avatarUrl, role, emailVerified, ...extra } = input
+  const { email: rawEmail, password, name, avatarUrl, role, emailVerified, username, ...extra } = input
   const email = normalizeEmail(rawEmail)
   if (!isValidEmail(email))
     throw new Error('Invalid email address')
   if (await observeAsync(store.getUserByEmail(email)))
     throw new Error('Email is already registered')
+  if (username !== undefined && usernameProblem(username) !== undefined)
+    throw new Error(`Invalid username: ${usernameProblem(username)}`)
+  if (username !== undefined && await observeAsync(store.getUserByUsername(username)))
+    throw new Error('Username is already taken')
 
   const passwordHash = password !== undefined ? await hashPassword(password) : undefined
   let created: TUser
@@ -28,6 +33,7 @@ export async function registerUser<TUser extends AuthUser>(
       ...extra,
       email,
       ...(name !== undefined ? { name } : {}),
+      ...(username !== undefined ? { username } : {}),
       ...(avatarUrl !== undefined ? { avatarUrl } : {}),
       ...(role !== undefined ? { role } : {}),
       emailVerified: emailVerified ?? false,

@@ -8,10 +8,12 @@ import type { OAuthRow, SessionRow } from './postgres-sessions'
 import { postgresSessionMethods, toSession } from './postgres-sessions'
 import { markAtomicStore, normalizeEmail, toPublicUser } from './store'
 import { withStoreConflicts } from './store-errors'
+import { normalizeUsername, usernameKey } from './username'
 
 interface UserRow {
   id: string
   email: string
+  username: string | null
   name: string | null
   avatar_url: string | null
   role: string
@@ -25,6 +27,7 @@ function toUser(row: UserRow): AuthUser {
   return {
     id: row.id,
     email: row.email,
+    ...(row.username !== null ? { username: row.username } : {}),
     ...(row.name !== null ? { name: row.name } : {}),
     ...(row.avatar_url !== null ? { avatarUrl: row.avatar_url } : {}),
     role: row.role,
@@ -48,6 +51,9 @@ const SCHEMA = [
     updated_at bigint not null
   )`,
   'create index if not exists idx_prunelle_auth_users_unverified on prunelle_auth_users (created_at) where not email_verified',
+  // Columns added after a release: a database an older version made gains them.
+  'alter table prunelle_auth_users add column if not exists username text',
+  'alter table prunelle_auth_users add column if not exists username_key text unique',
   `create table if not exists prunelle_auth_sessions (
     id text primary key,
     user_id text not null references prunelle_auth_users (id) on delete cascade,
@@ -145,9 +151,10 @@ export function postgresAuthStore(source: string | SQL): PostgresAuthStore {
       ...cur,
       ...patch,
       email: patch.email !== undefined && guard === undefined ? normalizeEmail(patch.email) : cur.email,
+      username: patch.username !== undefined ? normalizeUsername(patch.username) : Object.hasOwn(patch, 'username') ? undefined : cur.username,
       updatedAt: patch.updatedAt ?? Date.now(),
     }
-    await tx`update prunelle_auth_users set email = ${next.email}, name = ${next.name ?? null}, avatar_url = ${next.avatarUrl ?? null}, role = ${next.role}, email_verified = ${next.emailVerified}, password_hash = ${next.passwordHash ?? null}, updated_at = ${next.updatedAt} where id = ${id}`
+    await tx`update prunelle_auth_users set email = ${next.email}, username = ${next.username ?? null}, username_key = ${next.username === undefined ? null : usernameKey(next.username)}, name = ${next.name ?? null}, avatar_url = ${next.avatarUrl ?? null}, role = ${next.role}, email_verified = ${next.emailVerified}, password_hash = ${next.passwordHash ?? null}, updated_at = ${next.updatedAt} where id = ${id}`
     return next
   }
 
@@ -208,9 +215,13 @@ export function postgresAuthStore(source: string | SQL): PostgresAuthStore {
       const [row]: UserRow[] = await sql`select * from prunelle_auth_users where email = ${normalizeEmail(email)}`
       return row && toUser(row)
     }),
+    getUserByUsername: async username => using(async (sql) => {
+      const [row]: UserRow[] = await sql`select * from prunelle_auth_users where username_key = ${usernameKey(username)}`
+      return row && toUser(row)
+    }),
     createUser: async user => using(async (sql) => {
-      const norm: AuthUser = { ...user, email: normalizeEmail(user.email) }
-      await sql`insert into prunelle_auth_users (id, email, name, avatar_url, role, email_verified, password_hash, created_at, updated_at) values (${norm.id}, ${norm.email}, ${norm.name ?? null}, ${norm.avatarUrl ?? null}, ${norm.role}, ${norm.emailVerified}, ${norm.passwordHash ?? null}, ${norm.createdAt}, ${norm.updatedAt})`
+      const norm: AuthUser = { ...user, email: normalizeEmail(user.email), ...user.username !== undefined ? { username: normalizeUsername(user.username) } : {} }
+      await sql`insert into prunelle_auth_users (id, email, username, username_key, name, avatar_url, role, email_verified, password_hash, created_at, updated_at) values (${norm.id}, ${norm.email}, ${norm.username ?? null}, ${norm.username === undefined ? null : usernameKey(norm.username)}, ${norm.name ?? null}, ${norm.avatarUrl ?? null}, ${norm.role}, ${norm.emailVerified}, ${norm.passwordHash ?? null}, ${norm.createdAt}, ${norm.updatedAt})`
       return norm
     }),
     updateUser: async (id, patch) => using(async sql => sql.begin(async tx => patchUserIn(tx, id, patch))),

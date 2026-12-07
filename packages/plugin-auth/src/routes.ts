@@ -13,6 +13,7 @@ import { safeRedirect, wantsJson } from 'prunelle/server'
 import { hashPassword, verifyPassword } from './crypto'
 import { fail, formPagePath, isPasswordTooLong, isValidEmail, linkConfirmPage, respondAuthError } from './http'
 import { normalizeEmail, toPublicUser } from './store'
+import { usernameKey, usernameProblem } from './username'
 import { respondTwoFactorChallenge } from './totp'
 
 const LINK_PAGES = {
@@ -66,14 +67,15 @@ async function reRegisterUnverified<TUser extends AuthUser>(
     return true
   const prevHash = latest.passwordHash
   const prevName = latest.name
+  const prevUsername = latest.username
   await sessions.observeAsync(store.deleteUserSessions(existing.id))
   await sessions.observeAsync(store.deleteUserOAuthAccounts(existing.id))
-  const patch = { passwordHash: undefined, name: undefined } as Partial<Omit<TUser, 'id' | 'createdAt'>>
+  const patch = { passwordHash: undefined, name: undefined, username: undefined } as Partial<Omit<TUser, 'id' | 'createdAt'>>
   // A store's updateUser may return nothing, so the cleared state is read back for the rollback to compare against.
   const cleared = await sessions.observeAsync(store.updateUser(existing.id, patch)) ?? await sessions.observeAsync(store.getUserById(existing.id))
   const restore = async (): Promise<void> => {
     if (cleared)
-      await updateIfUnverified(deps, existing.id, cleared.updatedAt, { passwordHash: prevHash, name: prevName } as UnverifiedPatch<TUser>)
+      await updateIfUnverified(deps, existing.id, cleared.updatedAt, { passwordHash: prevHash, name: prevName, username: prevUsername } as UnverifiedPatch<TUser>)
   }
   try {
     await issueLink('verify-email', existing.id, existing.email, linkOrigin, redirectTarget, { onFailure: restore })
@@ -110,16 +112,39 @@ export interface AuthRoutesDeps<TUser extends AuthUser = AuthUser> {
   issueLink: (kind: 'magic-link' | 'verify-email', userId: string | undefined, email: string, origin: string | undefined, redirectTo: string | undefined, background?: MailInBackground) => Promise<string>
   consumeLink: (kind: 'magic-link' | 'verify-email', rawToken: string) => Promise<{ email: string, user: TUser | undefined } | undefined>
   sendMagicLink: (email: string, origin: string, redirectTo?: string) => Promise<string>
+  requireUsername: boolean
+}
+
+// A sign-up's username, refused when missing while required, unusable, or held by another address (an unverified sign-up on the same address contests it instead).
+async function usernameRefusal<TUser extends AuthUser>(deps: AuthRoutesDeps<TUser>, username: string | undefined, email: string): Promise<AuthFormMessage | undefined> {
+  if (username === undefined)
+    return deps.requireUsername ? deps.messages['signup.invalid-username'] : undefined
+  if (usernameProblem(username) !== undefined)
+    return deps.messages['signup.invalid-username']
+  const holder = await deps.sessions.observeAsync(deps.store.getUserByUsername(username))
+  return holder !== undefined && holder.email !== email ? deps.messages['signup.username-taken'] : undefined
+}
+
+// The account a sign-in names by its email or, with no `@`, its username, and the key its failed attempts count under.
+async function signInAccount<TUser extends AuthUser>({ store, sessions }: AuthRoutesDeps<TUser>, login: string): Promise<{ user: TUser | undefined, key: string }> {
+  if (login === '')
+    return { user: undefined, key: '' }
+  if (login.includes('@')) {
+    const email = normalizeEmail(login)
+    return { user: await sessions.observeAsync(store.getUserByEmail(email)), key: email }
+  }
+  const user = await sessions.observeAsync(store.getUserByUsername(login))
+  return { user, key: user?.email ?? `username:${usernameKey(login)}` }
 }
 
 // A sign-up that waits for its mailed link: the answer is the same whether the address was new, unverified or taken, so it does not tell them apart.
 async function signUpPendingVerification<TUser extends AuthUser>(
   deps: AuthRoutesDeps<TUser>,
   ctx: RequestContext,
-  input: { email: string, password: string, name: string | undefined, redirectTarget: string },
+  input: { email: string, password: string, name: string | undefined, username: string | undefined, redirectTarget: string },
 ): Promise<Response> {
   const { limits, store, sessions, messages, hasMailTransport, mailedLinkOrigin, createUser, issueLink } = deps
-  const { email, password, name, redirectTarget } = input
+  const { email, password, name, username, redirectTarget } = input
   const linkOrigin = mailedLinkOrigin(ctx.url)
   if (hasMailTransport && linkOrigin === undefined) {
     console.error(`[prunelle/auth] refusing to mail a verification link for host ${ctx.url.host}: set the auth \`site\` option to the public origin`)
@@ -145,7 +170,7 @@ async function signUpPendingVerification<TUser extends AuthUser>(
 
   let user: PublicUser<TUser>
   try {
-    user = await createUser({ email, password, name, emailVerified: false } as CreateUserInput<TUser>)
+    user = await createUser({ email, password, name, username, emailVerified: false } as CreateUserInput<TUser>)
   }
   catch (err) {
     if (await sessions.observeAsync(store.getUserByEmail(email)))
@@ -171,6 +196,45 @@ async function signUpPendingVerification<TUser extends AuthUser>(
   return respondVerificationAccepted(ctx, redirectTarget, messages['signup.verification-sent'])
 }
 
+// The end of a sign-in: the second-factor challenge when the account has one, else its session and the redirect.
+async function finishSignIn<TUser extends AuthUser>({ totp, twoFactorRedirect, sessions }: AuthRoutesDeps<TUser>, ctx: RequestContext, user: TUser, redirectTarget: string): Promise<Response> {
+  const twoFactorMethods = await totp.getTwoFactorMethods(user.id)
+  if (twoFactorMethods.length > 0)
+    return respondTwoFactorChallenge(totp, ctx, user.id, redirectTarget, twoFactorRedirect, twoFactorMethods)
+  const pub = toPublicUser(user)
+  await sessions.createSessionForUser(user.id, ctx, pub)
+  if (wantsJson(ctx.request))
+    return ctx.json({ ok: true, user: pub }, { status: 200 })
+  return ctx.redirect(redirectTarget, 303)
+}
+
+// A password sign-in, naming the account by its email or its username.
+function registerSignInRoute<TUser extends AuthUser>(deps: AuthRoutesDeps<TUser>): void {
+  const { authRoute, limits, maxPasswordLength, messages, defaultRedirect, requireEmailVerification } = deps
+  authRoute('POST', '/signin', { limit: 'signin', readBody: true }, async (ctx, body) => {
+    const password = body.password ?? ''
+    const redirectTarget = safeRedirect(body.redirect ?? body.next, defaultRedirect)
+
+    if (isPasswordTooLong(password, maxPasswordLength))
+      return respondAuthError(ctx, 400, messages['signin.password-too-long'])
+
+    const { user: userRecord, key } = await signInAccount(deps, (body.login ?? body.email ?? '').trim())
+    const locked = await limits.refuseLockedAccount(ctx, key)
+    if (locked)
+      return locked
+
+    const valid = await verifyPassword(password, userRecord?.passwordHash)
+    if (!userRecord || !valid) {
+      await limits.countFailedSignin(key)
+      return respondAuthError(ctx, 401, messages['signin.invalid-credentials'])
+    }
+
+    if (requireEmailVerification && !userRecord.emailVerified)
+      return respondAuthError(ctx, 403, messages['signin.email-not-verified'])
+    return finishSignIn(deps, ctx, userRecord, redirectTarget)
+  })
+}
+
 export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: AuthRoutesDeps<TUser>): void {
   const {
     authRoute,
@@ -178,7 +242,6 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
     store,
     sessions,
     totp,
-    twoFactorRedirect,
     minPasswordLength,
     maxPasswordLength,
     messages,
@@ -214,16 +277,7 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
       const userRecord = consumed && await signIn(consumed)
       if (!userRecord)
         return fail(ctx, 400, invalid)
-
-      const twoFactorMethods = await totp.getTwoFactorMethods(userRecord.id)
-      if (twoFactorMethods.length > 0)
-        return respondTwoFactorChallenge(totp, ctx, userRecord.id, redirectTarget, twoFactorRedirect, twoFactorMethods)
-
-      const pub = toPublicUser(userRecord)
-      await sessions.createSessionForUser(userRecord.id, ctx, pub)
-      if (wantsJson(ctx.request))
-        return ctx.json({ ok: true, user: pub }, { status: 200 })
-      return ctx.redirect(redirectTarget, 303)
+      return finishSignIn(deps, ctx, userRecord, redirectTarget)
     })
   }
 
@@ -239,6 +293,7 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
     const email = normalizeEmail(body.email ?? '')
     const password = body.password ?? ''
     const name = body.name?.trim() || undefined
+    const username = body.username?.trim() || undefined
     const redirectTarget = safeRedirect(body.redirect ?? body.next, defaultRedirect)
 
     if (!isValidEmail(email))
@@ -247,16 +302,19 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
       return respondAuthError(ctx, 400, messages['signup.password-too-short'])
     if (isPasswordTooLong(password, maxPasswordLength))
       return respondAuthError(ctx, 400, messages['signup.password-too-long'])
+    const refused = await usernameRefusal(deps, username, email)
+    if (refused !== undefined)
+      return respondAuthError(ctx, refused.code === 'signup.username-taken' ? 409 : 400, refused)
 
     if (requireEmailVerification)
-      return signUpPendingVerification(deps, ctx, { email, password, name, redirectTarget })
+      return signUpPendingVerification(deps, ctx, { email, password, name, username, redirectTarget })
 
     if (await sessions.observeAsync(store.getUserByEmail(email)))
       return respondAuthError(ctx, 409, messages['signup.email-taken'])
 
     let user: PublicUser<TUser>
     try {
-      user = await createUser({ email, password, name } as CreateUserInput<TUser>)
+      user = await createUser({ email, password, name, username } as CreateUserInput<TUser>)
     }
     catch (err) {
       if (await sessions.observeAsync(store.getUserByEmail(email)))
@@ -281,39 +339,7 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
     return (await sessions.observeAsync(store.updateUser(user.id, { emailVerified: true } as Partial<Omit<TUser, 'id' | 'createdAt'>>))) ?? { ...user, emailVerified: true }
   })
 
-  authRoute('POST', '/signin', { limit: 'signin', readBody: true }, async (ctx, body) => {
-    const email = normalizeEmail(body.email ?? '')
-    const password = body.password ?? ''
-    const redirectTarget = safeRedirect(body.redirect ?? body.next, defaultRedirect)
-
-    if (isPasswordTooLong(password, maxPasswordLength))
-      return respondAuthError(ctx, 400, messages['signin.password-too-long'])
-
-    const locked = await limits.refuseLockedAccount(ctx, email)
-    if (locked)
-      return locked
-
-    const userRecord = email ? await sessions.observeAsync(store.getUserByEmail(email)) : undefined
-    const valid = await verifyPassword(password, userRecord?.passwordHash)
-    if (!userRecord || !valid) {
-      await limits.countFailedSignin(email)
-      return respondAuthError(ctx, 401, messages['signin.invalid-credentials'])
-    }
-
-    if (requireEmailVerification && !userRecord.emailVerified)
-      return respondAuthError(ctx, 403, messages['signin.email-not-verified'])
-
-    const twoFactorMethods = await totp.getTwoFactorMethods(userRecord.id)
-    if (twoFactorMethods.length > 0)
-      return respondTwoFactorChallenge(totp, ctx, userRecord.id, redirectTarget, twoFactorRedirect, twoFactorMethods)
-
-    const pub = toPublicUser(userRecord)
-    await sessions.createSessionForUser(userRecord.id, ctx, pub)
-
-    if (wantsJson(ctx.request))
-      return ctx.json({ ok: true, user: pub }, { status: 200 })
-    return ctx.redirect(redirectTarget, 303)
-  })
+  registerSignInRoute(deps)
 
   authRoute('POST', '/signout', {}, async (ctx) => {
     totp.clearPendingCookie(ctx)

@@ -946,6 +946,10 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
           await Promise.resolve()
           return base.getUserByEmail(email)
         },
+        async getUserByUsername(username) {
+          await Promise.resolve()
+          return base.getUserByUsername(username)
+        },
         async createUser(u) {
           await Promise.resolve()
           return base.createUser(u)

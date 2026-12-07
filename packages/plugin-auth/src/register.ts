@@ -84,6 +84,7 @@ export function registerServerRoutes<TUser extends AuthUser>(api: ServerPluginAP
     issueLink,
     consumeLink: w.consumeLink,
     sendMagicLink: w.sendMagicLink,
+    requireUsername: options.requireUsername === true,
   })
   registerPasswordRoutes({
     authRoute,

@@ -3,6 +3,7 @@
 import type { AuthStoreExt, UserExportExt } from './store-ext'
 import { createMemoryStoreExt } from './store-ext'
 import { duplicate, missingParent } from './store-errors'
+import { normalizeUsername, usernameKey } from './username'
 
 export type {
   AuthStoreExt,
@@ -21,6 +22,8 @@ export { toPasskeySummary } from './store-ext'
 export interface AuthUser {
   id: string
   email: string
+  /** Unique whatever its case, stored as `normalizeUsername` gives it; an account may have none. */
+  username?: string | undefined
   name?: string | undefined
   avatarUrl?: string | undefined
   role: string
@@ -85,6 +88,9 @@ export interface UserExport<TUser extends AuthUser = AuthUser> extends UserExpor
 export interface AuthStore<TUser extends AuthUser = AuthUser> extends AuthStoreExt {
   getUserById(id: string): TUser | undefined | Promise<TUser | undefined>
   getUserByEmail(email: string): TUser | undefined | Promise<TUser | undefined>
+  /** The account holding `username`, matched whatever its case (`usernameKey`). */
+  getUserByUsername(username: string): TUser | undefined | Promise<TUser | undefined>
+  /** Stores the account; a username another account holds, whatever its case, is refused as a duplicate. */
   createUser(user: TUser): TUser | Promise<TUser>
   updateUser(id: string, patch: Partial<Omit<TUser, 'id' | 'createdAt'>>): TUser | undefined | Promise<TUser | undefined>
   deleteUser(userId: string): void | Promise<void>
@@ -134,6 +140,7 @@ export function toPublicUser<TUser extends AuthUser = AuthUser>(user: TUser): Pu
 interface MemoryState<TUser extends AuthUser = AuthUser> {
   users: Map<string, TUser>
   usersByEmail: Map<string, string>
+  usersByUsername: Map<string, string>
   sessions: Map<string, AuthSession>
   oauth: Map<string, OAuthAccount>
   tokens: Map<string, VerificationToken>
@@ -178,6 +185,32 @@ export function isKnownAtomicStore(store: object): boolean {
   return atomicStores.has(store)
 }
 
+// Moves an account's entry in the username index, refusing a key another account holds before changing anything.
+function claimUsername<TUser extends AuthUser>(state: MemoryState<TUser>, userId: string, prev: string | undefined, next: string | undefined): void {
+  const prevKey = prev === undefined ? undefined : usernameKey(prev)
+  const nextKey = next === undefined ? undefined : usernameKey(next)
+  if (prevKey === nextKey)
+    return
+  if (nextKey !== undefined) {
+    const owner = state.usersByUsername.get(nextKey)
+    if (owner !== undefined && owner !== userId)
+      throw duplicate('users.username_key')
+    state.usersByUsername.set(nextKey, userId)
+  }
+  if (prevKey !== undefined)
+    state.usersByUsername.delete(prevKey)
+}
+
+// The account after `patch`, its username normalised, and its index entry moved when the patch names one.
+function patchMemoryUser<TUser extends AuthUser>(state: MemoryState<TUser>, cur: TUser, patch: Partial<TUser>): TUser {
+  const next: TUser = { ...cur, ...patch, updatedAt: patch.updatedAt ?? Date.now() }
+  if (Object.hasOwn(patch, 'username')) {
+    next.username = patch.username === undefined ? undefined : normalizeUsername(patch.username)
+    claimUsername(state, cur.id, cur.username, next.username)
+  }
+  return next
+}
+
 function deleteMemoryUser<TUser extends AuthUser>(
   state: MemoryState<TUser>,
   ext: ReturnType<typeof createMemoryStoreExt>,
@@ -187,6 +220,8 @@ function deleteMemoryUser<TUser extends AuthUser>(
   state.users.delete(userId)
   if (cur)
     state.usersByEmail.delete(cur.email)
+  if (cur?.username !== undefined)
+    state.usersByUsername.delete(usernameKey(cur.username))
   for (const [k, s] of state.sessions) {
     if (s.userId === userId)
       state.sessions.delete(k)
@@ -276,20 +311,12 @@ function exportMemoryUser<TUser extends AuthUser>(
   }
 }
 
-export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<TUser> {
-  const state: MemoryState<TUser> = {
-    users: new Map(),
-    usersByEmail: new Map(),
-    sessions: new Map(),
-    oauth: new Map(),
-    tokens: new Map(),
-    activity: new Map(),
-  }
-  const ext = createMemoryStoreExt(userId => state.users.has(userId))
-
-  return markAtomicStore(markSyncStore(keptInMemory(true, {
-    ...ext.methods,
-    ...memoryActivity(state),
+// The memory store's account methods, each email and username index kept in step with the users.
+function memoryUsers<TUser extends AuthUser>(
+  state: MemoryState<TUser>,
+  ext: ReturnType<typeof createMemoryStoreExt>,
+): Pick<AuthStore<TUser>, 'getUserById' | 'getUserByEmail' | 'getUserByUsername' | 'createUser' | 'updateUser' | 'deleteUser' | 'updateUserIfUnverified' | 'deleteUserIfUnverified'> {
+  return {
     getUserById(userId) {
       return state.users.get(userId)
     },
@@ -297,12 +324,17 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
       const uid = state.usersByEmail.get(normalizeEmail(email))
       return uid !== undefined ? state.users.get(uid) : undefined
     },
+    getUserByUsername(username) {
+      const uid = state.usersByUsername.get(usernameKey(username))
+      return uid !== undefined ? state.users.get(uid) : undefined
+    },
     createUser(user) {
-      const norm: TUser = { ...user, email: normalizeEmail(user.email) }
+      const norm: TUser = { ...user, email: normalizeEmail(user.email), ...user.username !== undefined ? { username: normalizeUsername(user.username) } : {} }
       if (state.users.has(norm.id))
         throw duplicate('users.id')
       if (state.usersByEmail.has(norm.email))
         throw duplicate('users.email')
+      claimUsername(state, norm.id, undefined, norm.username)
       state.users.set(norm.id, norm)
       state.usersByEmail.set(norm.email, norm.id)
       return norm
@@ -316,10 +348,12 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
         const owner = state.usersByEmail.get(nextEmail)
         if (owner !== undefined && owner !== userId)
           throw duplicate('users.email')
+      }
+      const next = { ...patchMemoryUser(state, cur, patch as Partial<TUser>), email: nextEmail }
+      if (nextEmail !== cur.email) {
         state.usersByEmail.delete(cur.email)
         state.usersByEmail.set(nextEmail, userId)
       }
-      const next: TUser = { ...cur, ...patch, email: nextEmail, updatedAt: patch.updatedAt ?? Date.now() }
       state.users.set(userId, next)
       return next
     },
@@ -330,7 +364,7 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
       const cur = state.users.get(userId)
       if (!cur || cur.emailVerified || cur.updatedAt !== updatedAt)
         return false
-      state.users.set(userId, { ...cur, ...patch, email: cur.email, updatedAt: patch.updatedAt ?? Date.now() })
+      state.users.set(userId, { ...patchMemoryUser(state, cur, patch as Partial<TUser>), email: cur.email })
       return true
     },
     deleteUserIfUnverified(userId, updatedAt) {
@@ -340,6 +374,25 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
       deleteMemoryUser(state, ext, userId)
       return true
     },
+  }
+}
+
+export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<TUser> {
+  const state: MemoryState<TUser> = {
+    users: new Map(),
+    usersByEmail: new Map(),
+    usersByUsername: new Map(),
+    sessions: new Map(),
+    oauth: new Map(),
+    tokens: new Map(),
+    activity: new Map(),
+  }
+  const ext = createMemoryStoreExt(userId => state.users.has(userId))
+
+  return markAtomicStore(markSyncStore(keptInMemory(true, {
+    ...ext.methods,
+    ...memoryActivity(state),
+    ...memoryUsers(state, ext),
     exportUser(userId) {
       return exportMemoryUser(state, ext, userId)
     },
