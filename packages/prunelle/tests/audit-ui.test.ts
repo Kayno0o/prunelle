@@ -1411,7 +1411,7 @@ describe('#118 a French app gets French ui labels and ships no English ones', ()
   it('gives every English label module a French twin with the same labels', async () => {
     const dir = join(import.meta.dir, '../../ui/src/labels')
     const names = readdirSync(dir).filter(name => name.endsWith('.ts')).sort()
-    expect(names).toEqual(['dialog.ts', 'palette.ts', 'select.ts', 'table.ts', 'toaster.ts'])
+    expect(names).toEqual(['dialog.ts', 'dnd.ts', 'palette.ts', 'select.ts', 'table.ts', 'toaster.ts'])
     for (const name of names) {
       const en = Object.keys((await import(join(dir, 'en', name))).LABELS).sort()
       const fr = Object.keys((await import(join(dir, 'fr', name))).LABELS).sort()
