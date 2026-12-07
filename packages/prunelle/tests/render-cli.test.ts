@@ -4,7 +4,7 @@ import { describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { formatRenderResult, renderUrl } from '../src/cli/render'
+import { formatRenderResult, renderUrl, writeRenderResult } from '../src/cli/render'
 
 function makeTempApp(): string {
   const root = mkdtempSync(join(tmpdir(), 'prunelle-render-cli-'))
@@ -175,4 +175,13 @@ describe('prunelle render (#20)', () => {
       rmSync(root, { recursive: true, force: true })
     }
   })
+})
+
+test('#492 prunelle render prints the error behind a 500 on stderr, the body staying alone on stdout', () => {
+  const out: string[] = []
+  const err: string[] = []
+  const result = { status: 500, statusText: 'Internal Server Error', headers: {}, setCookies: [], body: 'Internal Server Error', ok: false, reusedBuild: true, errors: ['route GET /: Head is not defined'] }
+  writeRenderResult(result, false, chunk => out.push(String(chunk)), chunk => err.push(String(chunk)))
+  expect(out.join('')).toBe('Internal Server Error\n')
+  expect(err.join('')).toBe('prunelle render: route GET /: Head is not defined\n')
 })

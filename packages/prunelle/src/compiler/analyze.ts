@@ -12,9 +12,10 @@ import { parseCacheExport } from './cacheability'
 import { analyzeDefaultDataKeys } from './data-keys'
 import { checkCompliance } from './compliance'
 import { assertNoForeignImport } from './foreign-imports'
+import { checkMissingImports } from './missing-imports'
 import { resolveInteractivity } from './interactivity'
 import { findNodeEnvReads } from './node-env'
-import { assertNoKayImport, checkExportHydrate, checkHabits, checkHydrateMode, checkMistakes, frontmatterMistake, guarded, islandRemoved, PrunelleMistake, mistake, serverOnlyTagError, staticStringValue } from './mistakes'
+import { assertNoKayImport, asyncInteractiveError, checkExportHydrate, checkHabits, checkHydrateMode, checkMistakes, frontmatterMistake, guarded, islandRemoved, mistake, serverOnlyTagError, staticStringValue, wholeLoadShippedWarning } from './mistakes'
 import { walkScoped } from './scope'
 import { calleeName, decodeHtmlEntities, EVENT_ATTR, formatCodeFrame, formatDiagnostic, formatLoc, isComponentTag, isJsxNode, jsxTagName, resolvePrunelleTag, unwrapTsExpr } from './shared'
 import { checkKeyDefaults } from './key-defaults'
@@ -170,12 +171,6 @@ export function parseTsx(filename: string, code: string): Program {
   if (ENTITY_HINT_RE.test(code))
     decodeAttributeEntities(result.program)
   return result.program
-}
-
-export function asyncInteractiveError(filename: string, reason: string | undefined, start?: number): PrunelleMistake {
-  const err = new PrunelleMistake(`prunelle compiler: async route component in ${filename} cannot use browser interactivity (${reason}). Move interactive state/handlers into a non-async component and render it from the async page.`)
-  err.start = start
-  return err
 }
 
 function isAsyncFunction(node: Node | null | undefined): boolean {
@@ -590,14 +585,6 @@ function stateExportsOf(decls: DeclarationScan, callees: ReadonlySet<string>, co
 
 export { getExprContext } from './expr-context'
 
-// An island page whose reads of `data` the compiler cannot follow ships the whole `load()` result, personal data it never shows included.
-export function wholeLoadShippedWarning(filename: string, start: number): CompilerWarning {
-  return {
-    start,
-    message: `prunelle compiler: the island page in ${filename} uses \`data\` in a way the compiler cannot follow, so the whole load() result is sent to the browser: export \`clientData\` listing the keys the page reads (\`export const clientData = ['title']\`), or \`(data) => data\` to send all of it on purpose.`,
-  }
-}
-
 export function analyzeModule(filename: string, code: string, program: Program = parseTsx(filename, code)): ModuleAnalysis {
   const imports = scanImports(program, filename)
   const decls = scanDeclarations(program, filename, imports)
@@ -605,6 +592,7 @@ export function analyzeModule(filename: string, code: string, program: Program =
   const loadNodes = loadDeclarations(program)
   const body = scanBody(program, filename, code, imports, decls, warnings, new Set(loadNodes))
   checkBareSignals(program, imports.signalCallees, filename)
+  checkMissingImports(program, filename)
   const jsxNodes = body.hasJsx ? computeJsxNodes(program) : new WeakSet<Node>()
   if (body.hasJsx) {
     checkCompliance(program, filename, code, warnings, tag => resolvePrunelleTag(tag, imports.imports), jsxNodes)

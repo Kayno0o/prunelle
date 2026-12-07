@@ -28,7 +28,7 @@ order: 3
 | `prunelle icons-find <words> [--set <prefix>] [--limit <n>]` | Search installed `@iconify-json/*` packs and local `.svg` folders by word, synonym, or typo. |
 | `prunelle pwa-vapid [--json] [--subject mailto:...]` | Generate an RFC 8292 ES256 VAPID key pair for `@prunellejs/pwa` Web Push notifications. |
 
-`prunelle check` reports every finding in one pass at `file:line:col` (`--json` outputs structured data; `--strict` exits `1` on warnings; the summary names which typechecker ran or why it was skipped). It also says how many of the 106 RGAA 4.1 criteria its rules partly cover (23), so a clean run is not read as an accessible site: `prunelle a11y` audits the rendered pages and a manual audit covers the rest. `prunelle build` enforces the same compile and form-schema errors without running the typechecker.
+`prunelle check` reports every finding in one pass at `file:line:col` (`--json` outputs structured data; `--strict` exits `1` on warnings; the summary names which typechecker ran or why it was skipped). It also says how many of the 106 RGAA 4.1 criteria its rules partly cover (23), so a clean run is not read as an accessible site: `prunelle a11y` audits the rendered pages and a manual audit covers the rest. `prunelle build` and `prunelle dev` enforce the same compile and form-schema errors, a component tag or a `prunelle` function the file never imports included, but run no typechecker: a wrong prop type or action input shows in `prunelle check` alone.
 
 ### How `prunelle dev` reloads & jumps to source
 
@@ -52,7 +52,7 @@ prunelle render /api/items -X POST -d '{"name":"a"}' -i   # Show HTTP status, he
 prunelle render /dashboard -b "pru_session=..." --fresh   # Pass cookies and force a clean rebuild
 ```
 
-`prunelle render` exits `0` for `2xx`/`3xx` responses and `1` for `4xx`/`5xx` or errors, reusing the cached render build whenever sources are unchanged.
+`prunelle render` prints each error the app threw on stderr, the body staying alone on stdout, and exits `0` for `2xx`/`3xx` responses and `1` for `4xx`/`5xx` or errors, reusing the cached render build whenever sources are unchanged.
 
 Search the exact `llms.txt` documentation of `prunelle`, every installed `@prunellejs/*` package, and every third-party plugin your `package.json` lists that ships one:
 

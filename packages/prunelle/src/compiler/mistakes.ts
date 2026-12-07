@@ -128,6 +128,20 @@ export function serverOnlyTagError(filename: string, { tag, island, reason, offs
   return err
 }
 
+export function asyncInteractiveError(filename: string, reason: string | undefined, start?: number): PrunelleMistake {
+  const err = new PrunelleMistake(`prunelle compiler: async route component in ${filename} cannot use browser interactivity (${reason}). Move interactive state/handlers into a non-async component and render it from the async page.`)
+  err.start = start
+  return err
+}
+
+// An island page whose reads of `data` the compiler cannot follow ships the whole `load()` result, personal data it never shows included.
+export function wholeLoadShippedWarning(filename: string, start: number): CompilerWarning {
+  return {
+    start,
+    message: `prunelle compiler: the island page in ${filename} uses \`data\` in a way the compiler cannot follow, so the whole load() result is sent to the browser: export \`clientData\` listing the keys the page reads (\`export const clientData = ['title']\`), or \`(data) => data\` to send all of it on purpose.`,
+  }
+}
+
 /** The error for an Astro `---` block opening a file, at the first dash. */
 export function frontmatterMistake(filename: string, start: number): PrunelleMistake {
   const err = mistake('a --- frontmatter block', filename, withGuide('prunelle files are plain TypeScript with no --- fence; write that code above the component, or inside it, and delete both --- lines', ASTRO_GUIDE))

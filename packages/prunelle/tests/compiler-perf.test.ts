@@ -186,6 +186,7 @@ describe('#3637 item 2: DOM skips effect() for static objects/identifiers while 
 
   test('keeps effect() for reactive stores, getters, signals, destructured props, and non-destructured props', async () => {
     const src = `
+      import { signal, store } from 'prunelle'
       export function Comp({ cls, title, color, importedStyle }) {
         const count = signal(1)
         const boxStyle = store({ color: 'red', gap: 4 })

@@ -398,7 +398,7 @@ describe('islands per component, not per file (#3587)', () => {
 
 describe('shared hydration marker planner (#3600)', () => {
   function planJsx(jsx: string, options?: { emitMarkers?: boolean }) {
-    const src = `export function C({ a, b, show, items, children, slot, pick }: { a: string, b: number, show: boolean, items: any[], children: any, slot: any, pick: () => any }) { return (${jsx}) }`
+    const src = `export function C({ a, b, show, items, children, slot, pick }: { a: string, b: number, show: boolean, items: any[], children: any, slot: any, pick: () => any }) { return (${jsx}) }\nfunction Kid() { return null }`
     const analysis = analyzeModule('Plan.tsx', src)
     const fn = analysis.program.body[0] as unknown as { declaration: { body: { body: [{ argument: { expression: JSXElement | JSXFragment } }] } } }
     const root = fn.declaration.body.body[0].argument.expression

@@ -950,7 +950,7 @@ describe('destructured loop rows and component props in an island', () => {
       await withDom(() => {
         let n = 0
         const useId = (): string => `id${n++}`
-        const { host, dispose } = mountIsland('export function F({ id = useId() }) { const other = useId(); return <p data-a={id} data-b={id} data-o={other} /> }', 'F', {}, { useId })
+        const { host, dispose } = mountIsland("import { useId } from 'prunelle'\nexport function F({ id = useId() }) { const other = useId(); return <p data-a={id} data-b={id} data-o={other} /> }", 'F', {}, { useId })
         const p = host.querySelector('p')!
         expect([p.dataset.a, p.dataset.b, p.dataset.o]).toEqual(['id0', 'id0', 'id1'])
         expect(n).toBe(2)
@@ -1125,7 +1125,7 @@ describe('destructured loop rows and component props in an island', () => {
     })
   })
 
-  const FIELD = `export function Field({ seen }) { let el; onMount(() => { seen.push(el.isConnected); return () => seen.push('cleanup') }); return <input ref={e => el = e} /> }`
+  const FIELD = `import { onMount } from 'prunelle'\nexport function Field({ seen }) { let el; onMount(() => { seen.push(el.isConnected); return () => seen.push('cleanup') }); return <input ref={e => el = e} /> }`
 
   test.each([
     ['on the first render', `${FIELD}\nexport function Form({ seen }) { return <form><Field seen={seen} /></form> }`, false],
@@ -1185,6 +1185,7 @@ describe('destructured loop rows and component props in an island', () => {
 
   test('#3561: identifiers and constant literals pass as plain props, while rewritten props and reactive expressions stay getters', () => {
     const src = `
+      import { Child } from './Child'
       const TITLE = 'hi'
       export function Outer({ count }) {
         const local = 42

@@ -276,6 +276,7 @@ describe('#61 compiler & runtime fixes for v0.5.2', () => {
 
   test('6. reactive destructured prop defaults stay live while non-reactive defaults remain one-shot via __propDefault', async () => {
     const src = `
+      import { signal, useId } from 'prunelle'
       const ext = signal(10)
       export function Badge({
         count,

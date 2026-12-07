@@ -25,8 +25,8 @@ function load(code: string): (props: object) => unknown {
   return new Function(...names.map(n => `__${n}`), 'Catch', 'signal', 'effect', body)(...names.map(n => runtime[n]), Catch, signal, effect)
 }
 
-// The snippets below use <Catch> as an app does, imported from prunelle.
-const withCatch = (src: string): string => `import { Catch } from 'prunelle'\n${src}`
+// The snippets below use <Catch>, signal and effect as an app does, imported from prunelle.
+const withCatch = (src: string): string => `import { Catch, effect, signal } from 'prunelle'\n${src}`
 
 // Renders `src`'s default export on the server, the errors its boundaries caught collected.
 async function serverRender(src: string, isIsland: boolean, props: object = {}): Promise<{ html: string, caught: unknown[] }> {

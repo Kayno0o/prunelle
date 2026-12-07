@@ -614,3 +614,33 @@ describe('#416 a static component that spreads its props warns only about a hand
     expect(warned(page('function Inner(props) { return <div {...props}>x</div> }\nfunction Alert({ title, ...rest }) { return <Inner {...rest}>{title}</Inner> }'))).toHaveLength(1)
   })
 })
+
+describe('#492 prunelle refuses a component or a prunelle function the file never imports, which the build would let through to a ReferenceError', () => {
+  test('a prunelle component used without its import names the import to add', () => {
+    refuses('<Head><title>x</title></Head>', /<Head> without an import in Page\.tsx: add import \{ Head \} from 'prunelle'\./)
+  })
+
+  test('a prunelle function called without its import names the import to add', () => {
+    refuses('<p>{count.value}</p>', /signal\(\) without an import in Page\.tsx: add import \{ signal \} from 'prunelle'\./, 'const count = signal(0)')
+  })
+
+  test('an app component neither imported nor declared is refused, a member tag by its root', () => {
+    refuses('<Counter />', /<Counter> without an import or a declaration in Page\.tsx: import it from the file that exports it\./)
+    refuses('<Ui.Button />', /<Ui\.Button> without an import or a declaration in Page\.tsx/)
+  })
+
+  test('a type-only import gives the component no value at runtime', () => {
+    refuses('<Head><title>x</title></Head>', /<Head> without an import in Page\.tsx/, 'import type { Head } from \'prunelle\'')
+    refuses('<Head><title>x</title></Head>', /<Head> without an import in Page\.tsx/, 'import { type Head } from \'prunelle\'')
+  })
+
+  test('a component bound by an import, a declaration later in the file or a parameter is accepted', () => {
+    accepts('<Head><title>x</title></Head>', 'import { Head } from \'prunelle\'')
+    accepts('<p>{count.value}</p>', 'import { signal as signal } from \'prunelle\'\nconst count = signal(0)')
+    accepts('<Ui.Button />', 'import * as Ui from \'./ui\'')
+    accepts('<Card />', 'import Card from \'./Card\'')
+    expect(() => compileSsr('Page.tsx', 'export default function Page() { return <Card /> }\nfunction Card() { return <p>x</p> }')).not.toThrow()
+    expect(() => compileSsr('Page.tsx', 'export default function Page() { return <Card /> }\nconst Card = () => <p>x</p>')).not.toThrow()
+    expect(() => compileSsr('Page.tsx', 'export default function List({ Item }) { return <Item /> }')).not.toThrow()
+  })
+})

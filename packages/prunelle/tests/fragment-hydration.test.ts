@@ -120,6 +120,7 @@ describe('#3596 fragments nested in ranges', () => {
 
   test('a component among a root fragment\'s children hydrates in its range, and the button after it works', () => {
     const host = hydrated(`
+      import { signal } from 'prunelle'
       function Kid() { return <span>kid</span> }
       function Pair({ show }) { return <>{show.value && <u>u</u>}<span>pair</span></> }
       export default function X() {
@@ -136,6 +137,7 @@ describe('#3596 fragments nested in ranges', () => {
 
   test('a root fragment whose only child is a conditional hydrates it', () => {
     const host = hydrated(`
+      import { signal } from 'prunelle'
       export default function X() {
         const on = signal(false)
         return <>{on.value ? <button onClick={() => { on.value = false }}>on</button> : <button onClick={() => { on.value = true }}>off</button>}</>
@@ -168,6 +170,7 @@ describe('#3596 fragments nested in ranges', () => {
     expect(sole.textContent).toBe('hello')
 
     const mixed = hydrated(`
+      import { signal } from 'prunelle'
       export default function X() {
         const c = signal(1)
         return <><span>a</span>{"b"}<span>{c.value}</span><button onClick={() => c.value++}>+</button></>
@@ -178,6 +181,7 @@ describe('#3596 fragments nested in ranges', () => {
     expect(mixed.textContent).toBe('ab2+')
 
     const adjacent = hydrated(`
+      import { signal } from 'prunelle'
       export default function X() {
         const c = signal(10)
         return <>a{"b"}c<span>{c.value}</span><button onClick={() => c.value++}>+</button></>
@@ -190,6 +194,7 @@ describe('#3596 fragments nested in ranges', () => {
 
   test('#3629: keyed .map() inside fragments uses __loop, hydrates in place, preserves row identity, and mounts cleanly', () => {
     const src = `
+      import { signal } from 'prunelle'
       export default function X({ rows }) {
         const n = signal(0)
         return (
@@ -241,6 +246,7 @@ describe('#3596 fragments nested in ranges', () => {
 
   test('#3629: conditionals inside fragments use __show and dispose inner cleanups', () => {
     const src = `
+      import { onCleanup } from 'prunelle'
       function Kid({ log }) {
         onCleanup(() => log.push('disposed'))
         return <span>kid</span>

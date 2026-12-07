@@ -22,7 +22,8 @@ mock.module('oxc-parser', () => ({
     return realModule.parseSync(...args)
   },
 }))
-const { directPrunelleImports, PRUNELLE_BARREL_MODULES } = await import('../src/build/client-plugin')
+const { directPrunelleImports } = await import('../src/build/client-plugin')
+const { PRUNELLE_BARREL_MODULES } = await import('../src/compiler/prunelle-exports')
 
 const tempDirs: string[] = []
 afterAll(() => {

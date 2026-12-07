@@ -356,12 +356,13 @@ describe('ts-plugin quick fixes', () => {
     expect(ev.fixed).toBe(`export default function C() { return <button onClick={() => {}}>ok</button> }\n`)
     expect(ev.remainingErrors).toEqual([])
 
-    const vis = applyFirstFix(`export default function C() { return <Widget client:visible /> }\n`)
-    expect(vis.fixed).toBe(`export default function C() { return <Widget $hydrate="visible" /> }\n`)
+    const widget = `import { Widget } from './Widget'\n`
+    const vis = applyFirstFix(`${widget}export default function C() { return <Widget client:visible /> }\n`)
+    expect(vis.fixed).toBe(`${widget}export default function C() { return <Widget $hydrate="visible" /> }\n`)
     expect(vis.remainingErrors).toEqual([])
 
-    const only = applyFirstFix(`export default function C() { return <Widget client:only="react" /> }\n`)
-    expect(only.fixed).toBe(`export default function C() { return <Widget $hydrate="client" /> }\n`)
+    const only = applyFirstFix(`${widget}export default function C() { return <Widget client:only="react" /> }\n`)
+    expect(only.fixed).toBe(`${widget}export default function C() { return <Widget $hydrate="client" /> }\n`)
     expect(only.remainingErrors).toEqual([])
 
     const setHtml = applyFirstFix(`export default function C() { return <div set:html="<p>hi</p>" /> }\n`)

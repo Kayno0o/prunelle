@@ -6,6 +6,7 @@ import type { ActionsByFile } from './islands'
 import { join, sep } from 'node:path'
 import { parseSync } from 'oxc-parser'
 import { compileDom } from '../compiler/dom'
+import { PRUNELLE_BARREL_MODULES } from '../compiler/prunelle-exports'
 import { SERVER_ONLY_FILTER } from '../compiler/server-only'
 import { pruneForClient } from './client-prune'
 import { isInNodeModules, relPosix } from './files'
@@ -21,19 +22,6 @@ const PRUNELLE_SRC_PREFIX = `${PRUNELLE_SRC_ROOT}${sep}`
 interface BarrelTarget {
   file: string
   exportName: string
-}
-
-/** Static map of every runtime export in `packages/prunelle/src/index.ts` to its declaring module; verified by tests so builds never re-parse framework sources. */
-export const PRUNELLE_BARREL_MODULES: Readonly<Record<string, readonly string[]>> = {
-  'context.ts': ['Catch', 'ConsentBanner', 'ConsentGate', 'ConsentPreferences', 'CookieTable', 'createContext', 'Head', 'provideContext', 'Region', 'Suspense', 'useContext', 'useId'],
-  'reactivity/index.ts': ['batch', 'computed', 'effect', 'getOwner', 'onCleanup', 'onMount', 'root', 'runWithOwner', 'signal', 'untrack'],
-  'reactivity/resource.ts': ['resource'],
-  'reactivity/selector.ts': ['selector'],
-  'reactivity/store.ts': ['reconcile', 'snapshot', 'store'],
-  'animate.ts': ['animate'],
-  'dom/action.ts': ['useAction'],
-  'dom/regions.ts': ['refreshRegion'],
-  'href.ts': ['href'],
 }
 
 let barrelExportMap: Map<string, BarrelTarget> | undefined

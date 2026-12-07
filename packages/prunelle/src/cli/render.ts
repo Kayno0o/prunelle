@@ -406,7 +406,10 @@ export function writeRenderResult(
   result: RenderUrlResult,
   includeHeaders: boolean,
   write: (chunk: string | Uint8Array) => unknown = chunk => process.stdout.write(chunk),
+  writeError: (chunk: string) => unknown = chunk => process.stderr.write(chunk),
 ): void {
+  for (const error of result.errors)
+    writeError(`prunelle render: ${error}\n`)
   if (result.isBinary === true) {
     write(formatRenderResultBytes(result, includeHeaders))
     return

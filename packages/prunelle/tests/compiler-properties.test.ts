@@ -894,7 +894,7 @@ describe('a dynamic child template takes the namespace of its nearest svg, forei
       tree('svg', 0, false, ['g', 'feOffset', 'text', 'foreignObject']).map(t => [t, 'svg'] as const),
     )
     fc.assert(fc.property(roots, ([root, ns]) => {
-      const A = domOf(`export function A() { const c = signal(true); const items = signal([1]); return ${markup(root)} }`)
+      const A = domOf(`import { signal } from 'prunelle'\nexport function A() { const c = signal(true); const items = signal([1]); return ${markup(root)} }`)
       const host = document.createElement('div')
       host.appendChild(A())
       const got = [...host.querySelectorAll('*')].map(el => `${el.localName.toLowerCase()} ${el.namespaceURI}`)
@@ -904,7 +904,7 @@ describe('a dynamic child template takes the namespace of its nearest svg, forei
   })
 
   test('a dynamic <a> under a component rooted in <g> is an SVG element', () => {
-    const A = domOf('export function A() { const c = signal(true); return <g>{c.value && <a />}</g> }')
+    const A = domOf('import { signal } from \'prunelle\'\nexport function A() { const c = signal(true); return <g>{c.value && <a />}</g> }')
     const host = document.createElement('div')
     host.appendChild(A())
     expect(host.querySelector('a')!.namespaceURI).toBe('http://www.w3.org/2000/svg')

@@ -328,6 +328,7 @@ describe('DOM, loop & compiler perf optimizations', () => {
   describe('4. compiler/dom-attrs.ts: coalesceLeafEffects treats static $$event assignments as non-barriers', () => {
     it('coalesces leaf effects across static delegated $$click assignments while preserving order and handlers', () => {
       const src = `
+        import { signal } from 'prunelle'
         export function Comp() {
           const count = signal(1)
           const clicked = signal(0)
@@ -356,6 +357,7 @@ describe('DOM, loop & compiler perf optimizations', () => {
 
     it('still treats dynamic delegated handler effects as barriers', () => {
       const src = `
+        import { signal } from 'prunelle'
         export function Comp() {
           const count = signal(1)
           const fn1 = () => {}
@@ -376,6 +378,7 @@ describe('DOM, loop & compiler perf optimizations', () => {
   describe('5. compiler/expr-context.ts: signal<T[]>([]) element primitive inference', () => {
     it('compiles local-typed signal<Row[]>([]) and signal<readonly Row[]>([]) fields to setText with SSR+DOM hydration parity', () => {
       const src = `
+        import { signal } from 'prunelle'
         interface Row {
           id: number
           label: string
@@ -430,6 +433,7 @@ describe('DOM, loop & compiler perf optimizations', () => {
   describe('6. compiler/props.ts: invariant loop key binding', () => {
     it('hoists const _k0 = _r0.peek().id, eliminates inner IIFE, avoids _r0 subscription in selected.is(row.id), and preserves SSR hydration', () => {
       const src = `
+        import { selector } from 'prunelle'
         export function Comp({ rows, selectedId, onClassCheck }) {
           const selected = selector(() => selectedId.value)
           return (
