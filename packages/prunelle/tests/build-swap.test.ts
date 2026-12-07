@@ -3,12 +3,13 @@
 import type { Subprocess } from 'bun'
 import type { PrunellePlugin } from '../src/plugins/types'
 import { afterAll, describe, expect, it } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { linkOrCopyFile } from '../src/build/bundle'
 import { ASSET_RECORD, carryPreviousAssets } from '../src/build/carry'
 import { build } from '../src/build/index'
+import { processSuffix } from '../src/build/output'
 import { seo } from '../../plugin-seo/src/index'
 import { startBuiltApp } from '../src/server/loader'
 import { createStaticDirServer } from '../src/server/static-dir'
@@ -197,6 +198,44 @@ describe('prunelle only replaces a folder it marked as its own output (#3658)', 
 
     expect(dead.filter(folder => existsSync(folder))).toEqual([])
     expect(existsSync(live)).toBe(true)
+  })
+
+  it('removes a stage whose pid another process took since, and keeps those of running builds (#488)', async () => {
+    const dir = appWith({})
+    const stat = readFileSync(`/proc/${process.ppid}/stat`, 'utf8')
+    const parentStart = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]
+    const dead = [
+      // The pid of a live process of this user, which started at another time.
+      join(dir, `.dist.stage-${process.ppid}.1-1-a`),
+      // This build's own pid, seen from the pid namespace of a build run in a sandbox.
+      join(dir, `.dist.prev-${process.pid}.1-1-a`),
+      // A root process's pid, from a build made before names held the start time.
+      ...process.getuid?.() === 0 ? [] : [join(dir, '.dist.stage-1-1-a')],
+    ]
+    const live = [join(dir, `.dist.stage-${processSuffix()}`), join(dir, `.dist.prev-${process.ppid}.${parentStart}-1-a`), join(dir, '.dist.stage-unnamed')]
+    // A dead build's stage this user may not delete, as one a build run with sudo left.
+    const locked = join(dir, '.dist.stage-999999999-1-b/server')
+    for (const folder of [...dead, ...live, locked])
+      mkdirSync(folder, { recursive: true })
+    writeFileSync(join(locked, 'index.js'), '')
+    chmodSync(locked, 0o555)
+
+    try {
+      await build({ root: dir, minify: false })
+    }
+    finally {
+      chmodSync(locked, 0o755)
+    }
+
+    expect(dead.filter(folder => existsSync(folder))).toEqual([])
+    expect(live.filter(folder => existsSync(folder))).toEqual(live)
+    expect(readFileSync(join(dir, 'dist/.prunelle-output'), 'utf8')).toContain('Built by prunelle')
+  })
+
+  it('names a build\'s folders after its pid and the time its process started (#488)', () => {
+    const stat = readFileSync('/proc/self/stat', 'utf8')
+    const ownStart = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]
+    expect(processSuffix()).toStartWith(`${process.pid}.${ownStart}-`)
   })
 
   it('replaces its own static export of pages that ship no asset at all', async () => {

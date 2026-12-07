@@ -1,6 +1,6 @@
 // The output folder's life: a build writes into a stage beside it, and swaps the stage in only once every step passed.
 
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { relPosix } from './files'
 
@@ -25,19 +25,44 @@ export function stageDirFor(finalOutDir: string, suffix: string): string {
   return join(dirname(finalOutDir), `.${basename(finalOutDir)}.stage-${suffix}`)
 }
 
-/** A suffix naming the running process first, so a later build can tell a dead build's leftovers from a live one's. */
-export function processSuffix(): string {
-  return `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+// The pid, then the process's start time where the system tells it, as `processSuffix()` writes them.
+const OWNER_RE = /^(\d+)(?:\.(\d+))?-/
+
+/** When process `pid` started, in clock ticks since boot, as Linux's `/proc` tells it; undefined elsewhere, or once the process is gone. */
+function processStart(pid: number): string | undefined {
+  let stat: string
+  try {
+    stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
+  }
+  catch {
+    return undefined
+  }
+  // The command name, in parentheses, may hold spaces: the fields after it start with the 3rd, the state, so the 22nd, the start time, is the 20th of them.
+  return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]
 }
 
-function isAlive(pid: number): boolean {
+let ownStart: string | undefined | null = null
+
+/** A suffix naming the running process first, with its start time, so a later build can tell a dead build's leftovers from a live one's, even once the pid is reused. */
+export function processSuffix(): string {
+  if (ownStart === null)
+    ownStart = processStart(process.pid)
+  return `${process.pid}${ownStart === undefined ? '' : `.${ownStart}`}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+}
+
+function isAlive(pid: number, start: string | undefined): boolean {
   try {
     process.kill(pid, 0)
+  }
+  catch {
+    // Gone, or `EPERM`: the pid belongs to another user now, so not to a build of this one.
+    return false
+  }
+  if (start === undefined)
     return true
-  }
-  catch (err) {
-    return err instanceof Error && 'code' in err && err.code === 'EPERM'
-  }
+  // A pid another process took since, or one from another pid namespace, as a build in a sandbox has, started at another time.
+  const current = processStart(pid)
+  return current === undefined || current === start
 }
 
 /** Removes the folders under `parent` whose name starts with `prefix` (or any of `prefix`) then a process suffix, when that process has died. */
@@ -47,11 +72,18 @@ export function removeDeadProcessDirs(parent: string, prefix: string | readonly 
   const prefixes = typeof prefix === 'string' ? [prefix] : prefix
   for (const name of readdirSync(parent)) {
     const matched = prefixes.find(p => name.startsWith(p))
-    if (matched === undefined)
+    const owner = matched === undefined ? null : OWNER_RE.exec(name.slice(matched.length))
+    if (owner === null || isAlive(Number(owner[1]), owner[2]))
       continue
-    const pid = Number.parseInt(name.slice(matched.length), 10)
-    if (Number.isInteger(pid) && pid !== process.pid && !isAlive(pid))
+    try {
       rmSync(join(parent, name), { recursive: true, force: true })
+    }
+    catch (error) {
+      // A folder another user's build left, such as one run with sudo, is not this user's to delete.
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== 'EACCES' && code !== 'EPERM')
+        throw error
+    }
   }
 }
 

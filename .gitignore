@@ -1,5 +1,8 @@
 node_modules/
 dist/
+# What a prunelle build writes beside its output until the swap, and the previous output while it swaps
+.*.stage-*/
+.*.prev-*/
 .prunelle/
 .prunelle-cache/
 .prunelle-dev/

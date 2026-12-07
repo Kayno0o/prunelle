@@ -1,5 +1,7 @@
 node_modules/
 dist/
+.*.stage-*/
+.*.prev-*/
 .prunelle-cache/
 .prunelle-dev/
 .env
