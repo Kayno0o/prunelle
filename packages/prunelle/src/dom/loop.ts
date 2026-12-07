@@ -68,7 +68,8 @@ function insertRow<T>(parent: Node, row: Row<T>, anchor: Node | null): void {
 
 function removeRow<T>(row: Row<T>): void {
   if (!(typeof PRUNELLE_LOOP_MULTI === 'undefined' || PRUNELLE_LOOP_MULTI) || !row.nodes)
-    (row.node as ChildNode | null)?.remove()
+    // Through removeChild, not remove(): animate() patches removeChild to hold a leaving row until its animation ends.
+    row.node?.parentNode?.removeChild(row.node)
   else
     walkRowRange(row.nodes, (n, fp) => fp.removeChild(n), n => n.parentNode?.removeChild(n), false)
 }
