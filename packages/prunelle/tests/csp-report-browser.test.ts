@@ -25,7 +25,7 @@ describe('security.cspReports sends CSP violations to onError in Chromium (#353)
     const errors: ServerErrorInfo[] = []
     const server = await createServer({ root: dir, security: { cspReports: true }, onError: info => void errors.push(info) })
     const listening = server.serve(0)
-    const browser = await chromium.launch({ headless: true, executablePath: chromePath, args: ['--short-reporting-delay'] })
+    const browser = await chromium.launch({ headless: true, executablePath: chromePath, args: ['--short-reporting-delay'], handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false })
     try {
       const page = await browser.newPage()
       await page.goto(`http://localhost:${listening.port}/`)
