@@ -7,6 +7,8 @@ RUN apk add --no-cache imagemagick imagemagick-webp imagemagick-heic imagemagick
 
 WORKDIR /repo
 COPY package.json bun.lock ./
+# The root `prepare` script builds the editor plugin with it.
+COPY scripts/build-ts-plugin.ts ./scripts/
 COPY packages ./packages
 COPY llms.txt ./
 COPY docs ./docs
