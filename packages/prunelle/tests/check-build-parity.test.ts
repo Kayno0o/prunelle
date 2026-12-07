@@ -105,6 +105,25 @@ describe('prunelle check and prunelle build graph/route parity (#3567)', () => {
     await expect(build({ root: dir, minify: false })).rejects.toThrow(message)
   })
 
+  it('fails on <Head> in a page that is an island because a module-level lookup holds an interactive component (#490)', async () => {
+    const dir = appWith('prunelle-parity-head-lookup-', {
+      'src/components/Hex.tsx': 'import { signal } from \'prunelle\'\nexport function Hex() { const n = signal(0); return <button onClick={() => { n.value++ }}>{n.value}</button> }\n',
+      'src/routes/[puzzle].tsx': [
+        'import { Head } from \'prunelle\'',
+        'import { Hex } from \'../components/Hex\'',
+        'const MAP = { hex: Hex }',
+        'export default function Puzzle({ params }: { params: { puzzle: string } }) {',
+        '  const C = MAP[params.puzzle as \'hex\']',
+        '  return <main><Head><title>x</title></Head><C /></main>',
+        '}',
+        '',
+      ].join('\n'),
+    })
+    const checked = await checkProject(dir, { skipTypecheck: true })
+    expect(checked.errors).toEqual([expect.stringMatching(/^src\/routes\/\[puzzle\]\.tsx:\d+:\d+: error: prunelle compiler: <Head> in an island in src\/routes\/\[puzzle\]\.tsx: Puzzle is an island because .*move <Head> to the page or a layout/)])
+    await expect(build({ root: dir, minify: false })).rejects.toThrow(/<Head> in an island in src\/routes\/\[puzzle\]\.tsx/)
+  })
+
   it('agrees when a server-only module leaks into an island through a barrel re-export', async () => {
     const dir = makeTemp('prunelle-parity-leak-')
     linkWorkspacePackages(dir)
