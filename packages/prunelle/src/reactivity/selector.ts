@@ -3,50 +3,54 @@
 import type { DepNode, Link } from './index'
 import { domEffect, isObserving, isTracking, notifyDep, trackDep, untrack, writes } from './index'
 
+declare const PRUNELLE_SELECTOR_FN: boolean | undefined
+declare const PRUNELLE_COMPUTED: boolean | undefined
+
 export interface Selector<K> {
   is(key: K): boolean
 }
 
-// Lean DepNode per tracked key: bit 0 of `v` holds the current match state so parity flips and version bumps stay in one integer.
-class SelectorKey<K> implements DepNode {
-  f = 0
-  v: number
-  s: Link | undefined = undefined
-  st: Link | undefined = undefined
-  le = -1
-  _m: Map<K, SelectorKey<K>>
-  _k: K
-
-  constructor(matched: boolean, map: Map<K, SelectorKey<K>>, key: K) {
-    this.v = matched ? 1 : 0
-    this._m = map
-    this._k = key
-  }
-
-  u(): void {
-    this.v += 2
-    this._m.delete(this._k)
-  }
-}
-
-function setKey(dep: SelectorKey<unknown>, target: boolean): void {
+function setKey(dep: DepNode, target: boolean): void {
   if (((dep.v & 1) === 1) !== target)
     notifyDep(dep)
 }
 
 export function selector<T, U = T>(source: () => T, fn?: (key: U, value: T) => boolean): Selector<U> {
-  const subs = new Map<U, SelectorKey<U>>()
-  const eq: (key: U, value: T) => boolean = fn ?? (Object.is as (key: U, value: T) => boolean)
+  const subs = new Map<U, DepNode>()
+  // Lean DepNode per tracked key: bit 0 of `v` holds the current match state so parity flips and version bumps stay in one integer; `u()` closes over `subs` on the prototype so instances omit a map field.
+  class SelectorKey implements DepNode {
+    declare f: number
+    v: number
+    s: Link | undefined = undefined
+    st: Link | undefined = undefined
+    le = -1
+    _k: U
+
+    constructor(matched: boolean, key: U) {
+      if (typeof PRUNELLE_COMPUTED === 'undefined' || PRUNELLE_COMPUTED)
+        this.f = 0
+      this.v = matched ? 1 : 0
+      this._k = key
+    }
+
+    u(): void {
+      this.v += 2
+      subs.delete(this._k)
+    }
+  }
+
   let current: T | undefined
   let active = false
   let checked = -1
   let lastWrite = -1
   let latest: T | undefined
+  let stale = false
   let pending: Map<U, boolean> | undefined
 
   domEffect(() => {
     const next = source()
     latest = next
+    stale = false
     if (pending !== undefined) {
       const seen = pending
       pending = undefined
@@ -54,7 +58,7 @@ export function selector<T, U = T>(source: () => T, fn?: (key: U, value: T) => b
         const s = subs.get(k)
         if (s === undefined)
           continue
-        const target = eq(k, next)
+        const target = (typeof PRUNELLE_SELECTOR_FN === 'undefined' || PRUNELLE_SELECTOR_FN) && fn !== undefined ? fn(k, next) : Object.is(k, next)
         if (((s.v & 1) === 1) !== target) {
           notifyDep(s)
         }
@@ -66,7 +70,7 @@ export function selector<T, U = T>(source: () => T, fn?: (key: U, value: T) => b
       }
     }
     if (!active || !Object.is(current, next)) {
-      if (fn !== undefined) {
+      if ((typeof PRUNELLE_SELECTOR_FN === 'undefined' || PRUNELLE_SELECTOR_FN) && fn !== undefined) {
         active = true
         current = next
         for (const [k, s] of subs)
@@ -92,24 +96,25 @@ export function selector<T, U = T>(source: () => T, fn?: (key: U, value: T) => b
     is(key: U): boolean {
       const obs = active && isObserving()
       if (!active || (!obs && isTracking()))
-        return eq(key, source())
+        return (typeof PRUNELLE_SELECTOR_FN === 'undefined' || PRUNELLE_SELECTOR_FN) && fn !== undefined ? fn(key, source()) : Object.is(key, source())
       const w = writes
       if (checked !== w) {
         latest = untrack(source)
         checked = w
+        stale = w !== lastWrite && !Object.is(current, latest)
       }
       const val = latest as T
-      const matched = eq(key, val)
+      const matched = (typeof PRUNELLE_SELECTOR_FN === 'undefined' || PRUNELLE_SELECTOR_FN) && fn !== undefined ? fn(key, val) : Object.is(key, val)
       if (!obs)
         return matched
       let sub = subs.get(key)
       if (sub === undefined) {
-        sub = new SelectorKey(matched, subs, key)
+        sub = new SelectorKey(matched, key)
         subs.set(key, sub)
-        if (w !== lastWrite && !Object.is(current, val))
+        if (stale)
           (pending ??= new Map()).set(key, matched)
       }
-      else if (w !== lastWrite && ((sub.v & 1) === 1) !== matched) {
+      else if (stale && ((sub.v & 1) === 1) !== matched) {
         (pending ??= new Map()).set(key, matched)
       }
       trackDep(sub)

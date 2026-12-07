@@ -9,6 +9,28 @@ import { isInside } from './is-inside'
 const TEST_FILE_RE = /\.(?:test|spec)\.(?:tsx|ts)$/
 const BACKSLASH_RE = /\\/g
 const NODE_MODULES_RE = /[\\/]node_modules[\\/]/
+const REMOTE_ASSET_PREFIX_RE = /^(?:https?:)?\/\//i
+
+/** Validates `assetPrefix`: must be a root-relative path (`/assets`) or an absolute URL (`https://cdn.example.com/_pru`). */
+export function normalizeAssetPrefix(raw: string): string {
+  const hint = `prunelle: invalid assetPrefix ${JSON.stringify(raw)}: use a path starting with "/" (e.g. "/_pru") or an absolute URL (e.g. "https://cdn.example.com/_pru").`
+  if (raw === '' || /[\s?#]/.test(raw))
+    throw new Error(hint)
+  if (REMOTE_ASSET_PREFIX_RE.test(raw)) {
+    try {
+      const url = new URL(raw.startsWith('//') ? `https:${raw}` : raw)
+      if (url.hostname === '' || url.search !== '' || url.hash !== '')
+        throw new Error(hint)
+    }
+    catch {
+      throw new Error(hint)
+    }
+    return raw.replace(/\/+$/, '')
+  }
+  if (!raw.startsWith('/') || raw.split('/').some(seg => seg === '..' || seg.includes('\\')))
+    throw new Error(hint)
+  return raw.replace(/\/+$/, '')
+}
 
 /** `relative(from, to)` with forward slashes, the form manifests and messages use. */
 export function relPosix(from: string, to: string): string {

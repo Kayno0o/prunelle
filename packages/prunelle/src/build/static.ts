@@ -22,28 +22,8 @@ import { pageFailure } from './prerender'
 import { writeStaticHostFiles } from './static-headers'
 
 const LEADING_SLASH_RE = /^\//
-const REMOTE_ASSET_PREFIX_RE = /^(?:https?:)?\/\//i
-
-/** Validates `assetPrefix`: must be a root-relative path (`/assets`) or an absolute URL (`https://cdn.example.com/_pru`). */
-export function normalizeAssetPrefix(raw: string): string {
-  const hint = `prunelle: invalid assetPrefix ${JSON.stringify(raw)}: use a path starting with "/" (e.g. "/_pru") or an absolute URL (e.g. "https://cdn.example.com/_pru").`
-  if (raw === '' || /[\s?#]/.test(raw))
-    throw new Error(hint)
-  if (REMOTE_ASSET_PREFIX_RE.test(raw)) {
-    try {
-      const url = new URL(raw.startsWith('//') ? `https:${raw}` : raw)
-      if (url.hostname === '' || url.search !== '' || url.hash !== '')
-        throw new Error(hint)
-    }
-    catch {
-      throw new Error(hint)
-    }
-    return raw.replace(/\/+$/, '')
-  }
-  if (!raw.startsWith('/') || raw.split('/').some(seg => seg === '..' || seg.includes('\\')))
-    throw new Error(hint)
-  return raw.replace(/\/+$/, '')
-}
+const REMOTE_ASSET_PREFIX_RE = /^https?:\/\//i
+export { normalizeAssetPrefix } from './files'
 
 export interface StaticExportOptions {
   /** The app's folder, whose `.prunelle-cache/` keeps the brotli of what was compressed before. */

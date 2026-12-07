@@ -23,7 +23,7 @@ export const enum F {
 export interface Link {
   d: DepNode
   s: SubNode
-  v: number // dep version at link time
+  v?: number // dep version at link time (used only when PRUNELLE_COMPUTED is enabled)
   e: number // sub run epoch
   pd: Link | undefined
   nd: Link | undefined
@@ -83,45 +83,65 @@ export function shallowPropagate(dep: DepNode): void {
 export function propagate(dep: DepNode, q: SubNode[], propWave: number): boolean {
   let queuedParent = false
   let l = dep.s
-  let mark = F.DIRTY
-  while (l) {
-    const sub = l.s
-    const f = sub.f
-    if (!(f & F.DISPOSED)) {
-      const prev = f & (F.DIRTY | F.CHECK)
-      if (mark === F.DIRTY ? prev !== F.DIRTY : prev === F.CLEAN)
-        sub.f = (f & ~F.CHECK) | mark
-      if (f & F.EFFECT) {
-        if (!(f & F.QUEUED)) {
-          sub.f |= F.QUEUED
-          q.push(sub)
-          if (f & F.PARENT)
-            queuedParent = true
+  if (typeof PRUNELLE_COMPUTED === 'undefined' || PRUNELLE_COMPUTED) {
+    let mark = F.DIRTY
+    while (l) {
+      const sub = l.s
+      const f = sub.f
+      if (!(f & F.DISPOSED)) {
+        const prev = f & (F.DIRTY | F.CHECK)
+        if (mark === F.DIRTY ? prev !== F.DIRTY : prev === F.CLEAN)
+          sub.f = (f & ~F.CHECK) | mark
+        if (f & F.EFFECT) {
+          if (!(f & F.QUEUED)) {
+            sub.f |= F.QUEUED
+            q.push(sub)
+            if (f & F.PARENT)
+              queuedParent = true
+          }
         }
-      }
-      else if ((typeof PRUNELLE_COMPUTED === 'undefined' || PRUNELLE_COMPUTED) && (f & F.COMPUTED)) {
-        const comp = sub as unknown as ComputedLike
-        if (prev === F.CLEAN || comp.pw !== propWave) {
-          comp.pw = propWave
-          const first = comp.s
-          if (first) {
-            if (mark === F.DIRTY && l.ns) {
-              propStack.push(first)
-            }
-            else {
-              if (l.ns) propStack.push(l.ns)
-              mark = F.CHECK
-              l = first
-              continue
+        else if (f & F.COMPUTED) {
+          const comp = sub as unknown as ComputedLike
+          if (prev === F.CLEAN || comp.pw !== propWave) {
+            comp.pw = propWave
+            const first = comp.s
+            if (first) {
+              if (mark === F.DIRTY && l.ns) {
+                propStack.push(first)
+              }
+              else {
+                if (l.ns) propStack.push(l.ns)
+                mark = F.CHECK
+                l = first
+                continue
+              }
             }
           }
         }
       }
+      l = l.ns
+      if (!l) {
+        mark = F.CHECK
+        l = propStack.pop()
+      }
     }
-    l = l.ns
-    if ((typeof PRUNELLE_COMPUTED === 'undefined' || PRUNELLE_COMPUTED) && !l) {
-      mark = F.CHECK
-      l = propStack.pop()
+  }
+  else {
+    while (l) {
+      const sub = l.s
+      const f = sub.f
+      if (!(f & F.DISPOSED)) {
+        if (!(f & F.QUEUED)) {
+          sub.f = f | F.DIRTY | F.QUEUED
+          q.push(sub)
+          if (f & F.PARENT)
+            queuedParent = true
+        }
+        else {
+          sub.f = f | F.DIRTY
+        }
+      }
+      l = l.ns
     }
   }
   return queuedParent
@@ -272,7 +292,8 @@ export function linkSub(dep: DepNode, sub: SubNode): void {
   if (cur) {
     if (cur.d === dep) {
       cur.e = e
-      cur.v = dep.v
+      if (typeof PRUNELLE_COMPUTED === 'undefined' || PRUNELLE_COMPUTED)
+        cur.v = dep.v
       sub.c = cur.nd
       return
     }
@@ -299,9 +320,24 @@ export function linkSub(dep: DepNode, sub: SubNode): void {
     }
   }
 
-  const link: Link = { d: dep, s: sub, v: dep.v, e, pd: undefined, nd: undefined, ps: undefined, ns: undefined }
-  if (!(typeof PRUNELLE_COMPUTED === 'undefined' || PRUNELLE_COMPUTED) || !(sub.f & F.UNOBSERVED))
-    addSub(link)
+  const link: Link = (typeof PRUNELLE_COMPUTED === 'undefined' || PRUNELLE_COMPUTED)
+    ? { d: dep, s: sub, v: dep.v, e, pd: undefined, nd: undefined, ps: undefined, ns: undefined }
+    : { d: dep, s: sub, e, pd: undefined, nd: undefined, ps: undefined, ns: undefined }
+  if (typeof PRUNELLE_COMPUTED === 'undefined' || PRUNELLE_COMPUTED) {
+    if (!(sub.f & F.UNOBSERVED))
+      addSub(link)
+  }
+  else {
+    const depTail = dep.st
+    link.ps = depTail
+    if (depTail) {
+      depTail.ns = link
+      dep.st = link
+    }
+    else {
+      dep.s = dep.st = link
+    }
+  }
 
   if (cur) {
     const prev = cur.pd

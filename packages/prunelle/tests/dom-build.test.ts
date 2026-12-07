@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { build } from '../src/build/index'
@@ -787,9 +787,9 @@ describe('chunk names', () => {
       expect(Object.values(first.islands).length).toBeGreaterThan(0)
       expect(second.islands).toEqual(first.islands)
       expect(second.runtimeScript).toBe(first.runtimeScript)
-      // #265: the entries sit in the app's one scratch folder, which ignores itself in git.
+      // #265: generated entries are passed in-memory under the app's stable cache path so chunk names stay identical without touching disk.
       expect(existsSync(join(dir, 'node_modules/.cache/prunelle'))).toBe(false)
-      expect(readdirSync(join(dir, '.prunelle-cache/entries')).length).toBeGreaterThan(0)
+      expect(existsSync(join(dir, '.prunelle-cache/entries'))).toBe(false)
       expect(readFileSync(join(dir, '.prunelle-cache/.gitignore'), 'utf8')).toBe('*\n')
     }
     finally {

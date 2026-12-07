@@ -460,17 +460,20 @@ function scanBody(program: Program, filename: string, code: string, imports: Imp
     const memberObjStarts = new Set<number>()
     walkScoped(unit.node, {
       onIdentifier(id) {
-        freeIds.set(id.start, id.name)
-        ref(binding, id.name, id.start)
-        if (tracked.has(id.name) && !binding.valueRefs.has(id.name))
-          binding.valueRefs.set(id.name, id.start)
+        if (tracked.has(id.name)) {
+          freeIds.set(id.start, id.name)
+          if (!binding.refs.has(id.name))
+            binding.refs.set(id.name, id.start)
+          if (!binding.valueRefs.has(id.name))
+            binding.valueRefs.set(id.name, id.start)
+        }
         const reason = imports.reactiveLocals.get(id.name)
         if (reason !== undefined)
           binding.fact ??= { reason, offset: id.start }
       },
     })
     const isLoadUnit = loadCode.has(unit.node) || (unit.node.type === 'VariableDeclarator' && unit.node.init !== null && loadCode.has(unit.node.init))
-    const unitInits = collectUnitInits(unit.node, decls.localInits)
+    let unitInits: ReadonlyMap<string, Node> | undefined
     walk(unit.node, (node): boolean | void => {
       if (node.type.startsWith('TS') && !TS_EXPR_WRAPPERS.has(node.type))
         return false
@@ -478,7 +481,8 @@ function scanBody(program: Program, filename: string, code: string, imports: Imp
         body.hasJsx = true
       if (node.type === 'JSXElement')
         checkMistakes(node, filename, code, warnings, resolveTag)
-      checkHabits(node, isEffect, filename)
+      else if (node.type === 'ExpressionStatement' || node.type === 'CallExpression')
+        checkHabits(node, isEffect, filename)
       if (checkActions && isActionCall(node, imports.actionLocalName, imports.serverNamespaces) && !decls.registeredActions.has(node))
         guarded(node.start, () => { throw mistake('action() not declared as export const', filename, `write export const ${actionVariable(program, node) ?? 'name'} = ${imports.actionLocalName ?? 'action'}(...) at the top level, only those get a URL`) })
       if (node.type === 'ImportExpression' && !isLoadUnit) {
@@ -487,7 +491,7 @@ function scanBody(program: Program, filename: string, code: string, imports: Imp
           body.dynamicImports.push({ source: src, start: node.start })
       }
       else if (node.type === 'JSXOpeningElement') {
-        scanOpeningElement(node, binding, body, imports, unitInits, filename)
+        scanOpeningElement(node, binding, body, imports, unitInits ??= collectUnitInits(unit.node, decls.localInits), filename)
         const tag = jsxTagName(node.name)
         if (isComponentTag(tag))
           ref(binding, tag.split('.')[0]!, node.start)
@@ -603,7 +607,7 @@ export function analyzeModule(filename: string, code: string, program: Program =
   checkBareSignals(program, imports.signalCallees, filename)
   const jsxNodes = body.hasJsx ? computeJsxNodes(program) : new WeakSet<Node>()
   if (body.hasJsx) {
-    checkCompliance(program, filename, code, warnings, tag => resolvePrunelleTag(tag, imports.imports))
+    checkCompliance(program, filename, code, warnings, tag => resolvePrunelleTag(tag, imports.imports), jsxNodes)
     checkBrowserGlobals(program, code, filename, warnings, jsxNodes)
   }
 
@@ -615,8 +619,10 @@ export function analyzeModule(filename: string, code: string, program: Program =
   const interactivity = resolveInteractivity(body.bindings, decls.exportLocals)
   if (body.hasJsx) {
     checkBodyPropsDestructure(program, code, interactivity.browserSpans, jsxNodes, filename, warnings)
-    checkKeyDefaults(program, code, filename, warnings)
-    checkStaticSpreadHandlers(body.units, decls.localInits, interactivity, filename, warnings)
+    if (code.includes('.map('))
+      checkKeyDefaults(program, code, filename, warnings)
+    if (body.hasJsxSpread)
+      checkStaticSpreadHandlers(body.units, decls.localInits, interactivity, filename, warnings)
   }
   const page = interactivity.exports.get('default')
   if (hasAsyncDefault && page?.interactive === true)

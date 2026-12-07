@@ -5,47 +5,61 @@ import { visitorKeys } from 'oxc-parser'
 
 export type AstNode = Node
 
+function visitJsxNode(ast: Node, jsxNodes: WeakSet<Node>): boolean {
+  const type = ast.type
+  let found = type === 'JSXElement' || type === 'JSXFragment'
+  const keys = visitorKeys[type]
+  if (keys !== undefined) {
+    const rec = ast as unknown as Record<string, unknown>
+    for (let i = 0; i < keys.length; i++) {
+      const val = rec[keys[i]!]
+      if (val === null || typeof val !== 'object')
+        continue
+      if (Array.isArray(val)) {
+        for (let j = 0; j < val.length; j++) {
+          const item = val[j]
+          if (item !== null && typeof item === 'object' && typeof (item as Node).type === 'string' && visitJsxNode(item as Node, jsxNodes))
+            found = true
+        }
+      }
+      else if (typeof (val as Node).type === 'string' && visitJsxNode(val as Node, jsxNodes)) {
+        found = true
+      }
+    }
+  }
+  if (found)
+    jsxNodes.add(ast)
+  return found
+}
+
 export function computeJsxNodes(program: Program): WeakSet<Node> {
   const jsxNodes = new WeakSet<Node>()
-  const visit = (node: unknown): boolean => {
-    if (node === null || typeof node !== 'object')
-      return false
-    if (Array.isArray(node)) {
-      let any = false
-      for (let i = 0; i < node.length; i++) {
-        if (visit(node[i]))
-          any = true
-      }
-      return any
-    }
-    const ast = node as Node
-    const type = ast.type
-    if (typeof type !== 'string')
-      return false
-    let found = type === 'JSXElement' || type === 'JSXFragment'
-    const keys = visitorKeys[type]
-    if (keys !== undefined) {
-      const rec = ast as unknown as Record<string, unknown>
-      for (let i = 0; i < keys.length; i++) {
-        const val = rec[keys[i]!]
-        if (val !== null && typeof val === 'object' && visit(val))
-          found = true
-      }
-    }
-    else {
-      for (const [key, val] of Object.entries(ast)) {
-        if (key === 'start' || key === 'end' || key === 'type')
-          continue
-        if (val !== null && typeof val === 'object' && visit(val))
-          found = true
-      }
-    }
-    if (found)
-      jsxNodes.add(ast)
-    return found
-  }
-  visit(program)
+  visitJsxNode(program, jsxNodes)
   return jsxNodes
+}
+
+function walkNode(ast: Node, visit: (node: Node) => boolean | void): void {
+  if (visit(ast) === false)
+    return
+  const keys = visitorKeys[ast.type]
+  if (keys === undefined)
+    return
+  const rec = ast as unknown as Record<string, unknown>
+  for (let i = 0; i < keys.length; i++) {
+    const val = rec[keys[i]!]
+    if (val === null || typeof val !== 'object')
+      continue
+    if (Array.isArray(val)) {
+      for (let j = 0; j < val.length; j++) {
+        const item = val[j]
+        if (item !== null && typeof item === 'object' && typeof (item as Node).type === 'string')
+          walkNode(item as Node, visit)
+      }
+    }
+    else if (typeof (val as Node).type === 'string') {
+      walkNode(val as Node, visit)
+    }
+  }
 }
 
 /** Visits `node` and its children depth first; a visitor returning `false` skips the children of that node. */
@@ -57,26 +71,6 @@ export function walk(node: unknown, visit: (node: Node) => boolean | void): void
       walk(node[i], visit)
     return
   }
-  const ast = node as Node
-  const type = ast.type
-  if (typeof type !== 'string')
-    return
-  if (visit(ast) === false)
-    return
-  const keys = visitorKeys[type]
-  if (keys !== undefined) {
-    const rec = ast as unknown as Record<string, unknown>
-    for (let i = 0; i < keys.length; i++) {
-      const val = rec[keys[i]!]
-      if (val !== null && typeof val === 'object')
-        walk(val, visit)
-    }
-    return
-  }
-  for (const [key, val] of Object.entries(ast)) {
-    if (key === 'start' || key === 'end' || key === 'type')
-      continue
-    if (val !== null && typeof val === 'object')
-      walk(val, visit)
-  }
+  if (typeof (node as Node).type === 'string')
+    walkNode(node as Node, visit)
 }

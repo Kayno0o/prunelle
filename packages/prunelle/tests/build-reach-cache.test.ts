@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it, mock } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as oxc from 'oxc-parser'
@@ -22,7 +22,7 @@ mock.module('oxc-parser', () => ({
     return realModule.parseSync(...args)
   },
 }))
-const { directPrunelleImports } = await import('../src/build/client-plugin')
+const { directPrunelleImports, PRUNELLE_BARREL_MODULES } = await import('../src/build/client-plugin')
 
 const tempDirs: string[] = []
 afterAll(() => {
@@ -144,11 +144,47 @@ describe('#259: compiled DOM output is parsed again only when it imports the pru
     expect(parses.files).toEqual([])
   })
 
-  it('still parses code that imports the barrel', () => {
+  it('rewrites clean barrel imports without re-parsing, and falls back to parseSync for commented/complex ones', () => {
     const graph = new ModuleGraph('/x')
     parses.files.length = 0
-    directPrunelleImports(`import { signal } from 'prunelle'\nexport const a = signal(1)`, graph, 'probe.tsx')
+    const fast = directPrunelleImports(`import { signal } from 'prunelle'\nexport const a = signal(1)`, graph, 'probe.tsx')
+    expect(fast).toContain('reactivity/index.ts')
+    expect(fast).not.toContain(`from 'prunelle'`)
+    expect(parses.files.filter(f => f === 'probe.tsx')).toEqual([])
+
+    const complex = directPrunelleImports(`/* keep */ import { signal } from 'prunelle'\nexport const a = signal(1)`, graph, 'probe.tsx')
+    expect(complex).toContain('reactivity/index.ts')
     expect(parses.files.filter(f => f === 'probe.tsx')).toEqual(['probe.tsx'])
+  })
+
+  it('keeps PRUNELLE_BARREL_MODULES in exact sync with packages/prunelle/src/index.ts', () => {
+    const srcRoot = join(import.meta.dir, '../src')
+    const barrelPath = join(srcRoot, 'index.ts')
+    const parsed = realModule.parseSync(barrelPath, readFileSync(barrelPath, 'utf8'), { lang: 'ts', sourceType: 'module' })
+    const expected: Record<string, string[]> = {}
+    for (const stmt of parsed.program.body) {
+      if (stmt.type !== 'ExportNamedDeclaration' || stmt.exportKind === 'type' || stmt.source == null)
+        continue
+      const target = `${stmt.source.value.replace(/^\.\//, '')}.ts`
+      const names = stmt.specifiers
+        .filter(s => s.exportKind !== 'type' && s.exported.type === 'Identifier')
+        .map(s => (s.exported as { name: string }).name)
+      if (names.length > 0)
+        expected[target] = [...(expected[target] ?? []), ...names].sort()
+    }
+    const actual: Record<string, string[]> = {}
+    for (const [file, names] of Object.entries(PRUNELLE_BARREL_MODULES))
+      actual[file] = [...names].sort()
+    expect(actual).toEqual(expected)
+  })
+
+  it('prunelle/config lazy wrappers preserve helper behavior', async () => {
+    const cfg = await import('../src/plugins/public')
+    expect(cfg.defineConfig({ lang: 'fr' })).toEqual({ lang: 'fr' })
+    expect(cfg.minifyCss('body { color: red; }')).toBe('body{color:red}')
+    expect(cfg.firstLoadUrls('<link rel="stylesheet" href="/a.css">')).toEqual(['/a.css'])
+    expect(cfg.rgaaCriteriaForAxeRule('image-alt').length).toBeGreaterThan(0)
+    expect(await cfg.brotliSize('hello world '.repeat(20))).toBeGreaterThan(0)
   })
 })
 

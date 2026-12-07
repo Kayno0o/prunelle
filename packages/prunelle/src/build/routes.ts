@@ -6,7 +6,7 @@ import { existsSync } from 'node:fs'
 import { basename, dirname, join, relative } from 'node:path'
 import { parseCacheExport } from '../compiler/cacheability'
 import { ASTRO_GUIDE, NEXT_GUIDE, withGuide } from '../compiler/mistakes'
-import { parseCacheDuration } from '../server/route-cache'
+import { parseCacheDuration } from '../server/route-cache-spec'
 import { BUILTIN_PARAM_MATCHER_NAMES, extractPatternMatchers, isBuiltinMatcher, parsePatternSegment } from '../server/param-matchers'
 import { relPosix } from './files'
 

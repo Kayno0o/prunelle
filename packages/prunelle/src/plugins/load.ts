@@ -6,7 +6,6 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { existsSync, readFileSync } from 'node:fs'
 import { join, relative, resolve, sep } from 'node:path'
 import { assertKnownConfigKeys } from './config'
-import { devFromEnv } from '../server/env'
 import { createAppContext, getAppContext, importWithAppContext } from './context'
 
 let configReloadSeq = 0
@@ -44,7 +43,7 @@ export async function loadConfig(
   if (!existsSync(configPath))
     return {}
   const active = options?.appContext ?? getAppContext()
-  const isDev = options?.dev ?? active?.dev ?? devFromEnv()
+  const isDev = options?.dev ?? active?.dev ?? (process.env.PRUNELLE_DEV === '1' ? (await import('../server/env')).devFromEnv() : false)
   const resolvedNodeEnv = options?.nodeEnv ?? active?.nodeEnv
   const isFresh = options?.fresh ?? (freshConfigStorage.getStore() === true)
   if (isFresh)

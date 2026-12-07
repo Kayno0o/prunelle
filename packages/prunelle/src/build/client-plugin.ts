@@ -3,21 +3,19 @@
 import type { BunPlugin } from 'bun'
 import type { BuildCache, ModuleGraph } from './graph'
 import type { ActionsByFile } from './islands'
-import { readFileSync } from 'node:fs'
 import { join, sep } from 'node:path'
 import { parseSync } from 'oxc-parser'
-import { compileDom } from '../compiler/index'
+import { compileDom } from '../compiler/dom'
 import { SERVER_ONLY_FILTER } from '../compiler/server-only'
 import { pruneForClient } from './client-prune'
 import { isInNodeModules, relPosix } from './files'
-import { PRUNELLE_SRC_ROOT, resolveImportPath, resolvePrunelleSpecifier } from './resolve'
+import { PRUNELLE_SRC_ROOT, resolvePrunelleSpecifier } from './resolve'
 import { nameModuleState } from './seed-ids'
 
 export const PRUNELLE_SPECIFIER_FILTER = /^prunelle(?:\/.*)?$/
 export const TS_FILTER = /\.(?:ts|tsx)$/
 const TS_LANG_RE = /\.[cm]?ts$/i
 const BARREL_IMPORT_RE = /['"]prunelle['"]/
-const REEXPORT_HINT_RE = /\bexport\s+(?:\*|\{)/
 const PRUNELLE_SRC_PREFIX = `${PRUNELLE_SRC_ROOT}${sep}`
 
 interface BarrelTarget {
@@ -25,104 +23,29 @@ interface BarrelTarget {
   exportName: string
 }
 
-interface ParsedReexports {
-  named: Map<string, { source: string, local: string }>
-  stars: string[]
-  declared: Set<string>
+/** Static map of every runtime export in `packages/prunelle/src/index.ts` to its declaring module; verified by tests so builds never re-parse framework sources. */
+export const PRUNELLE_BARREL_MODULES: Readonly<Record<string, readonly string[]>> = {
+  'context.ts': ['Catch', 'ConsentBanner', 'ConsentGate', 'ConsentPreferences', 'CookieTable', 'createContext', 'Head', 'provideContext', 'Region', 'Suspense', 'useContext', 'useId'],
+  'reactivity/index.ts': ['batch', 'computed', 'effect', 'getOwner', 'onCleanup', 'onMount', 'root', 'runWithOwner', 'signal', 'untrack'],
+  'reactivity/resource.ts': ['resource'],
+  'reactivity/selector.ts': ['selector'],
+  'reactivity/store.ts': ['reconcile', 'snapshot', 'store'],
+  'animate.ts': ['animate'],
+  'dom/action.ts': ['useAction'],
+  'dom/regions.ts': ['refreshRegion'],
+  'href.ts': ['href'],
 }
 
 let barrelExportMap: Map<string, BarrelTarget> | undefined
 
-function exportNameOf(node: { type: string, name?: string, value?: string }): string | undefined {
-  return node.type === 'Identifier' ? node.name : node.value
-}
-
-function parseBarrelReexports(file: string, cache: Map<string, ParsedReexports | null>, force = false): ParsedReexports | null {
-  const cached = cache.get(file)
-  if (cached !== undefined)
-    return cached
-  const src = readFileSync(file, 'utf8')
-  if (!force && !REEXPORT_HINT_RE.test(src)) {
-    cache.set(file, null)
-    return null
-  }
-  const parsed = parseSync(file, src, { lang: TS_LANG_RE.test(file) ? 'ts' : 'tsx', sourceType: 'module' })
-  const info: ParsedReexports = { named: new Map(), stars: [], declared: new Set() }
-  for (const stmt of parsed.program.body) {
-    if (stmt.type === 'ExportNamedDeclaration' && stmt.exportKind !== 'type') {
-      if (stmt.source !== null) {
-        const target = resolveImportPath(file, stmt.source.value)
-        if (target === undefined)
-          continue
-        for (const spec of stmt.specifiers) {
-          if (spec.exportKind === 'type')
-            continue
-          const exported = exportNameOf(spec.exported)
-          const local = exportNameOf(spec.local)
-          if (exported !== undefined && local !== undefined)
-            info.named.set(exported, { source: target, local })
-        }
-      }
-      else {
-        for (const spec of stmt.specifiers) {
-          if (spec.exportKind === 'type')
-            continue
-          const exported = exportNameOf(spec.exported)
-          if (exported !== undefined)
-            info.declared.add(exported)
-        }
-        if (stmt.declaration?.type === 'FunctionDeclaration' || stmt.declaration?.type === 'ClassDeclaration') {
-          if (stmt.declaration.id !== null)
-            info.declared.add(stmt.declaration.id.name)
-        }
-        else if (stmt.declaration?.type === 'VariableDeclaration') {
-          for (const d of stmt.declaration.declarations) {
-            if (d.id.type === 'Identifier')
-              info.declared.add(d.id.name)
-          }
-        }
-      }
-    }
-    else if (stmt.type === 'ExportAllDeclaration' && stmt.exportKind !== 'type' && stmt.exported === null) {
-      const target = resolveImportPath(file, stmt.source.value)
-      if (target !== undefined)
-        info.stars.push(target)
-    }
-  }
-  cache.set(file, info)
-  return info
-}
-
-function followBarrelTarget(file: string, exportName: string, cache: Map<string, ParsedReexports | null>, seen: Set<string>): BarrelTarget {
-  const key = `${file}\0${exportName}`
-  if (seen.has(key))
-    return { file, exportName }
-  seen.add(key)
-  const info = parseBarrelReexports(file, cache)
-  if (info === null)
-    return { file, exportName }
-  const direct = info.named.get(exportName)
-  if (direct !== undefined)
-    return followBarrelTarget(direct.source, direct.local, cache, seen)
-  if (info.declared.has(exportName))
-    return { file, exportName }
-  for (const starFile of info.stars) {
-    const starInfo = parseBarrelReexports(starFile, cache, true)
-    if (starInfo !== null && (starInfo.declared.has(exportName) || starInfo.named.has(exportName)))
-      return followBarrelTarget(starFile, exportName, cache, seen)
-  }
-  return { file, exportName }
-}
-
-function getBarrelExportMap(barrel: string): Map<string, BarrelTarget> {
+function getBarrelExportMap(): Map<string, BarrelTarget> {
   if (barrelExportMap !== undefined)
     return barrelExportMap
-  const cache = new Map<string, ParsedReexports | null>()
   const map = new Map<string, BarrelTarget>()
-  const root = parseBarrelReexports(barrel, cache, true)
-  if (root !== null) {
-    for (const [exported, { source, local }] of root.named)
-      map.set(exported, followBarrelTarget(source, local, cache, new Set([`${barrel}\0${exported}`])))
+  for (const [relFile, names] of Object.entries(PRUNELLE_BARREL_MODULES)) {
+    const file = join(PRUNELLE_SRC_ROOT, relFile)
+    for (const exportName of names)
+      map.set(exportName, { file, exportName })
   }
   barrelExportMap = map
   return map
@@ -166,6 +89,8 @@ export function localIslandExports(targets: Iterable<{ file: string, exportName:
   return new Map([...names].map(([file, list]) => [file, `\nexport { ${list.join(', ')} };\n`]))
 }
 
+const SIMPLE_BARREL_IMPORT_RE = /^import\s*\{([^}]+)\}\s*from\s*['"]prunelle['"]\s*;?$/gm
+
 /**
  * Rewrites top-level `import { a, b } from 'prunelle'` statements to import each name from the module declaring it.
  * Through the barrel every island reaches every module it re-exports, and Bun then places a module only some islands use (the action runtime) in the shared chunk in one build and in the island's own chunk in the next (#3598).
@@ -175,12 +100,56 @@ export function directPrunelleImports(code: string, _graph?: ModuleGraph, filena
   if (!BARREL_IMPORT_RE.test(code))
     return code
   const barrel = resolvePrunelleSpecifier('prunelle')!
+  const exportMap = getBarrelExportMap()
+
+  // Fast path for clean top-level named imports without comments or string aliases (avoids an OXC re-parse on every island).
+  if (!code.includes('/*') && !code.includes('//')) {
+    let matchedAny = false
+    let complex = false
+    const fast = code.replace(SIMPLE_BARREL_IMPORT_RE, (full, body: string) => {
+      matchedAny = true
+      const byFile = new Map<string, string[]>()
+      const kept: string[] = []
+      for (const rawPart of body.split(',')) {
+        const part = rawPart.trim()
+        if (part === '')
+          continue
+        if (part.startsWith('type ')) {
+          kept.push(part)
+          continue
+        }
+        const m = /^([A-Za-z_$][\w$]*)(?:\s+as\s+([A-Za-z_$][\w$]*))?$/.exec(part)
+        if (m === null) {
+          complex = true
+          return full
+        }
+        const imported = m[1]!
+        const local = m[2] ?? imported
+        const target = exportMap.get(imported)
+        if (target === undefined || target.file === barrel) {
+          kept.push(part)
+          continue
+        }
+        const names = byFile.get(target.file) ?? []
+        names.push(target.exportName === local ? local : `${target.exportName} as ${local}`)
+        byFile.set(target.file, names)
+      }
+      if (byFile.size === 0)
+        return full
+      const lines = [...byFile].map(([file, names]) => `import { ${names.join(', ')} } from ${JSON.stringify(file)};`)
+      if (kept.length > 0)
+        lines.push(`import { ${kept.join(', ')} } from 'prunelle';`)
+      const nl = full.split('\n').length - 1
+      return `${lines.join(' ')}${nl > 0 ? '\n'.repeat(nl) : ''}`
+    })
+    if (matchedAny && !complex && !BARREL_IMPORT_RE.test(fast))
+      return fast
+  }
+
   const lang = TS_LANG_RE.test(filename) ? 'ts' : 'tsx'
   const parsed = parseSync(filename, code, { lang, sourceType: 'module' })
   if (parsed.errors.length > 0)
     return code
-
-  const exportMap = getBarrelExportMap(barrel)
   const edits: { start: number, end: number, text: string }[] = []
   for (const stmt of parsed.program.body) {
     if (stmt.type !== 'ImportDeclaration' || stmt.importKind === 'type' || stmt.source.value !== 'prunelle')

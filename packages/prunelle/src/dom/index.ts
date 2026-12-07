@@ -9,6 +9,7 @@ export { domEffect as effect } from '../reactivity/index'
 
 declare const PRUNELLE_SVG: boolean | undefined
 declare const PRUNELLE_USE_ID: boolean | undefined
+declare const PRUNELLE_LOOP_HYDRATE: boolean | undefined
 
 let hydrating = false
 let mounting = false
@@ -53,11 +54,13 @@ export function hydrate(container: Element, render: () => Node | DocumentFragmen
     owner.id = { p: idPrefix, n: 0 }
   const prevHydrating = hydrating
   const prevNode = hydrateNode
-  const prevRoot = process.env.NODE_ENV !== 'production' ? hydrateRoot : null
+  let prevRoot: Element | null | undefined
   hydrating = true
   hydrateNode = container.firstChild
-  if (process.env.NODE_ENV !== 'production')
+  if (process.env.NODE_ENV !== 'production') {
+    prevRoot = hydrateRoot
     hydrateRoot = container
+  }
 
   try {
     const node = runWithOwner(owner, process.env.NODE_ENV !== 'production' ? (globalThis as HmrHost).__pruHmr?.wrap(render) ?? render : render)
@@ -72,7 +75,7 @@ export function hydrate(container: Element, render: () => Node | DocumentFragmen
     hydrating = prevHydrating
     hydrateNode = prevNode
     if (process.env.NODE_ENV !== 'production')
-      hydrateRoot = prevRoot
+      hydrateRoot = prevRoot ?? null
   }
 
   const dispose = () => disposeOwner(owner)
@@ -117,7 +120,7 @@ function warnMismatch(node: Node, expectedTag: string, steppedOver: boolean): vo
   console.warn(`prunelle: hydration mismatch in island "${island}": expected <${expectedTag.toLowerCase()}>, found ${found}; ${steppedOver ? `hydrating the next <${expectedTag.toLowerCase()}>` : 'falling back to fresh clone'}.`)
 }
 
-function parseTemplate(html: string, svg: boolean): Node {
+function parseTemplate(html: string, svg?: boolean): Node {
   const t = document.createElement('template')
   if ((typeof PRUNELLE_SVG === 'undefined' || PRUNELLE_SVG) && svg) {
     t.innerHTML = trustedHtml(`<svg>${html}</svg>`)
@@ -127,7 +130,7 @@ function parseTemplate(html: string, svg: boolean): Node {
   return t.content.firstChild!
 }
 
-export function template(html: string, isSvg = false): () => Node {
+export function template(html: string, isSvg?: boolean): () => Node {
   let cached: Node | undefined
   let expectedTag: string | null | undefined
 
@@ -160,19 +163,19 @@ export function template(html: string, isSvg = false): () => Node {
           hydrating = false
           // Where the server's nodes go on, for the range that claimed them to clear.
           hydrateNode = stale.nextSibling
-          node = (cached ??= parseTemplate(html, isSvg)).cloneNode(true)
+          node = (cached ??= (typeof PRUNELLE_SVG === 'undefined' || PRUNELLE_SVG) ? parseTemplate(html, isSvg) : parseTemplate(html)).cloneNode(true)
           parent?.replaceChild(node, stale)
         }
         else {
           hydrateNode = node.nextSibling
         }
-        if (node !== stale && parent)
+        if ((typeof PRUNELLE_LOOP_HYDRATE === 'undefined' || PRUNELLE_LOOP_HYDRATE) && node !== stale && parent)
           mismatchHook?.(parent, stale, node)
         return node
       }
     }
 
-    return (cached ??= parseTemplate(html, isSvg)).cloneNode(true)
+    return (cached ??= (typeof PRUNELLE_SVG === 'undefined' || PRUNELLE_SVG) ? parseTemplate(html, isSvg) : parseTemplate(html)).cloneNode(true)
   }
 }
 

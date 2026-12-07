@@ -183,7 +183,7 @@ function buildCommand(cwd: string): Commands[string] {
       const maxJs = values['max-js'] === undefined ? undefined : parseSize(values['max-js'])
       const compile = values.compile === undefined ? undefined : values.compile === '' ? true : values.compile
       const analyzeJson = values.analyze === true && values.json === true
-      const { build } = await import('../build/index')
+      const { build } = await import('../build/run')
       const t0 = performance.now()
       const autoPrerender = values['auto-prerender'] === true ? true : undefined
       const manifest = await failing('build', async () => build({ root: rootOf(cwd, values.root, dir), static: values.static === true, autoPrerender, compile, analyze: values.analyze === true, analyzeJson, maxJs }))

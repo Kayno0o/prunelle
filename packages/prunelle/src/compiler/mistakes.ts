@@ -8,7 +8,7 @@ import { walk } from './ast'
 import { calleeName, EVENT_ATTR, filterMeaningfulChildren, isComponentTag, isUnsafeUrlAttr, jsxTagName, unwrapParens, unwrapTsExpr, VOID_ELEMENTS } from './shared'
 
 // The prunelle prop for each DOM event, keyed by the event name prunelle binds (`onKeyDown` binds `keydown`).
-const EVENT_PROPS = new Map(Object.entries({
+const EVENT_PROPS: Record<string, string> = {
   abort: 'onAbort', animationcancel: 'onAnimationCancel', animationend: 'onAnimationEnd', animationiteration: 'onAnimationIteration', animationstart: 'onAnimationStart',
   auxclick: 'onAuxClick', beforeinput: 'onBeforeInput', beforetoggle: 'onBeforeToggle', blur: 'onBlur', cancel: 'onCancel',
   canplay: 'onCanPlay', canplaythrough: 'onCanPlayThrough', change: 'onChange', click: 'onClick', close: 'onClose',
@@ -38,15 +38,15 @@ const EVENT_PROPS = new Map(Object.entries({
   command: 'onCommand', cuechange: 'onCueChange', encrypted: 'onEncrypted', waitingforkey: 'onWaitingForKey',
   pointerrawupdate: 'onPointerRawUpdate', contextlost: 'onContextLost', contextrestored: 'onContextRestored',
   contentvisibilityautostatechange: 'onContentVisibilityAutoStateChange',
-}))
+}
 
 // React names whose DOM event is spelled differently.
-const RENAMED_EVENTS = new Map([['doubleclick', 'dblclick']])
+const RENAMED_EVENTS: Record<string, string> = { doubleclick: 'dblclick' }
 const CAPTURE_SUFFIX = 'capture'
 const LOWERCASE_EVENT = /^on[a-z]/
 
 function eventProp(event: string): string {
-  return EVENT_PROPS.get(event) ?? `on${event.charAt(0).toUpperCase()}${event.slice(1)}`
+  return EVENT_PROPS[event] ?? `on${event.charAt(0).toUpperCase()}${event.slice(1)}`
 }
 
 /** A compiler mistake, with the source offset of the code it names once known. */
@@ -327,7 +327,7 @@ function checkElementAttribute(attr: JSXAttribute, tag: string, isCustomElement:
     if (urlText !== undefined && isUnsafeUrlAttr(name, urlText, tag))
       warnings.push({ message: `prunelle compiler: unsafe URL in ${name} on <${tag}> in ${filename}; prunelle strips javascript:, vbscript:, and non-image data: URLs.`, start: attr.start })
   }
-  if (LOWERCASE_EVENT.test(name) && EVENT_PROPS.has(name.slice(2)))
+  if (LOWERCASE_EVENT.test(name) && name.slice(2) in EVENT_PROPS)
     throw mistake(name, filename, `write ${eventProp(name.slice(2))}={...}, prunelle binds camelCase event props only`)
   if (!EVENT_ATTR.test(name))
     return
@@ -338,12 +338,12 @@ function checkElementAttribute(attr: JSXAttribute, tag: string, isCustomElement:
 
 function checkEventName(name: string, filename: string): void {
   const event = name.slice(2).toLowerCase()
-  if (EVENT_PROPS.has(event))
+  if (event in EVENT_PROPS)
     return
-  const renamed = RENAMED_EVENTS.get(event)
+  const renamed = RENAMED_EVENTS[event]
   if (renamed !== undefined)
     throw mistake(name, filename, `write ${eventProp(renamed)}={...}`)
-  if (event.endsWith(CAPTURE_SUFFIX) && EVENT_PROPS.has(event.slice(0, -CAPTURE_SUFFIX.length)))
+  if (event.endsWith(CAPTURE_SUFFIX) && event.slice(0, -CAPTURE_SUFFIX.length) in EVENT_PROPS)
     throw mistake(name, filename, `prunelle has no capture props, call addEventListener('${event.slice(0, -CAPTURE_SUFFIX.length)}', fn, { capture: true }) in a ref`)
   throw mistake(name, filename, `no DOM event is named "${event}"; for a custom event, call addEventListener in a ref`)
 }

@@ -4,6 +4,7 @@ import type { A11yAuditReport } from './index'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { relPosix } from '../build/files'
+import { STATEMENT_PLACEHOLDER } from '../compiler/compliance-rules'
 
 export type ComplianceStatus = 'full' | 'partial' | 'none'
 
@@ -50,7 +51,7 @@ export interface AccessibilityDeclarationResult {
 
 export const DEFAULT_DECLARATION_PATH = 'src/routes/accessibilite.tsx'
 /** Marks a fact a drafted statement still lacks: `prunelle check` warns while a published statement holds one. */
-export const STATEMENT_PLACEHOLDER = '[à compléter'
+export { STATEMENT_PLACEHOLDER } from '../compiler/compliance-rules'
 
 const STATUS_LABELS: Readonly<Record<ComplianceStatus, string>> = {
   full: 'totalement conforme',

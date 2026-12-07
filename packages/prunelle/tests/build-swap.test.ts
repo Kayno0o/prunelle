@@ -351,14 +351,14 @@ describe('testApp() leaves the app\'s dist/ alone (#3658)', () => {
     expect(snapshot(join(dir, 'dist'))).toEqual(before)
   })
 
-  it('removes its folder when the test process exits, leaving only the brotli cache and client entries builds share (#3684, #265)', async () => {
+  it('removes its folder when the test process exits, leaving only the brotli cache builds share (#3684, #265)', async () => {
     const dir = appWith({})
     write(dir, 'run.ts', `import { testApp } from 'prunelle/test'\nconst t = await testApp({ root: import.meta.dir, precompress: true })\nif ((await t.get('/')).status !== 200) process.exit(3)\n`)
 
     const proc = Bun.spawnSync(['bun', 'run.ts'], { cwd: dir, stderr: 'pipe' })
 
     expect(proc.exitCode).toBe(0)
-    expect(readdirSync(join(dir, '.prunelle-cache')).sort()).toEqual(['.gitignore', 'brotli-11', 'entries'])
+    expect(readdirSync(join(dir, '.prunelle-cache')).sort()).toEqual(['.gitignore', 'brotli-11'])
     expect(readFileSync(join(dir, '.prunelle-cache/.gitignore'), 'utf8')).toBe('*\n')
     expect(existsSync(join(dir, 'dist'))).toBe(false)
   })

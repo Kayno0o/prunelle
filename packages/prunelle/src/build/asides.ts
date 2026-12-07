@@ -11,7 +11,6 @@ const ACTION_ASIDE_ENTRIES = [
   { name: 'PRUNELLE_FIELD_MARKS', path: 'dom/field-marks.ts' },
   { name: 'PRUNELLE_UPLOAD', path: 'dom/upload.ts' },
 ] as const
-const ALL_ASIDE_ENTRIES = [REVIVE_ENTRY, ...ACTION_ASIDE_ENTRIES] as const
 
 export interface Asides {
   reviveScript: string | undefined
@@ -27,23 +26,24 @@ interface BuiltAside {
   bytes: Uint8Array
 }
 
-// The aside modules are static prunelle internals independent of app code: build once per (minify, hasActions) mode and reuse in memory.
+// The aside modules are static prunelle internals independent of app code: build once per (minify, needsRevive, needsActions) mode and reuse in memory.
 const asideCache = new Map<string, BuiltAside[]>()
 
-async function compileAsides(env: BundleEnv, hasActions: boolean): Promise<BuiltAside[]> {
-  const key = `${env.minify ? '1' : '0'}:${hasActions ? '1' : '0'}`
+async function compileAsides(env: BundleEnv, needsRevive: boolean, needsActions: boolean): Promise<BuiltAside[]> {
+  const key = `${env.minify ? '1' : '0'}:${needsRevive ? '1' : '0'}:${needsActions ? '1' : '0'}`
   const cached = asideCache.get(key)
   if (cached !== undefined)
     return cached
-  if (!hasActions) {
-    const full = asideCache.get(`${env.minify ? '1' : '0'}:1`)
-    if (full !== undefined) {
-      const reviveOnly = [full[0]!]
-      asideCache.set(key, reviveOnly)
-      return reviveOnly
-    }
+  const full = asideCache.get(`${env.minify ? '1' : '0'}:1:1`)
+  if (full !== undefined) {
+    const subset = full.filter(e => (e.name === REVIVE_ENTRY.name ? needsRevive : needsActions))
+    asideCache.set(key, subset)
+    return subset
   }
-  const targets = hasActions ? ALL_ASIDE_ENTRIES : [REVIVE_ENTRY]
+  const targets = [
+    ...(needsRevive ? [REVIVE_ENTRY] : []),
+    ...(needsActions ? ACTION_ASIDE_ENTRIES : []),
+  ]
   const built = await runBunBuild('client', env.root, () => {}, {
     entrypoints: targets.map(e => join(PRUNELLE_SRC_ROOT, e.path)),
     target: 'browser',
@@ -61,12 +61,12 @@ async function compileAsides(env: BundleEnv, hasActions: boolean): Promise<Built
   return entries
 }
 
-/** Builds them when the app has islands, with what the client build needs to leave them out of its chunks and name them. */
-export async function buildAsides(env: BundleEnv, hasIslands: boolean, hasActions = true): Promise<Asides> {
+/** Builds only the aside modules this app actually uses (revivers for non-JSON props, action helpers for actions). */
+export async function buildAsides(env: BundleEnv, needsRevive: boolean, needsActions: boolean): Promise<Asides> {
   const asides: Asides = { reviveScript: undefined, files: [], external: [], define: {} }
-  if (!hasIslands)
+  if (!needsRevive && !needsActions)
     return asides
-  const built = await compileAsides(env, hasActions)
+  const built = await compileAsides(env, needsRevive, needsActions)
   mkdirSync(env.clientDir, { recursive: true })
   for (const { name, file, bytes } of built) {
     const dst = join(env.clientDir, file)

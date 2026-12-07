@@ -1,10 +1,13 @@
 // The generated entry files of the client build (the island runtime, the region bundle, one per island) and the hydrate strategies its loader keeps.
 
+import type { CallExpression } from 'oxc-parser'
 import type { BundleEnv } from './bundle'
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { walk } from '../compiler/ast'
 import { SVG_CHILD_TAGS } from '../compiler/emit'
+import { getExprContext } from '../compiler/expr-context'
+import { literalArrayConsts } from '../compiler/scope'
 import { filterMeaningfulChildren, isComponentTag, jsxTagName, unwrapTsExpr } from '../compiler/shared'
 import { matchJsxMapCall } from '../compiler/slots'
 import { isTsFile } from './files'
@@ -14,8 +17,10 @@ const COMPUTED_RE = /\b(?:computed|resource|store|createStore)\s*(?:<|\()/
 const CATCH_RE = /<Catch\b|\b(?:catchBoundary|onEffectError)\b/
 const RECORD_WRITES_RE = /\b(?:useAction|recordWrites)\s*(?:<|\()/
 const SVG_SRC_RE = /<svg\b|http:\/\/www\.w3\.org\/2000\/svg|createElementNS\b/
+const SVG_CHILD_HINT_RE = /<(?:path|circle|rect|line|polyline|polygon|ellipse|g|defs|use|symbol|text|tspan|linearGradient|radialGradient|stop|clipPath|mask|filter|pattern|marker|foreignObject|image|switch|animate|animateTransform|set|desc|metadata|fe[A-Z])/
 const DYNAMIC_ISLANDS_RE = /\bpru-island\b|\bdefineIslandElement\b/
 const SIGNAL_EQUALS_FALLBACK_RE = /\bsignal\s*(?:<[^>]*>)?\s*\([^)]*,/
+const SELECTOR_FN_FALLBACK_RE = /\bselector\s*(?:<[^>]*>)?\s*\([^)]*,/
 
 export interface ClientRuntimeFeatures {
   hasComputed: boolean
@@ -23,10 +28,13 @@ export interface ClientRuntimeFeatures {
   hasRecordWrites: boolean
   hasReviveProps: boolean
   hasLoopMulti: boolean
+  hasLoopIndex: boolean
+  hasLoopHydrate: boolean
   hasSvg: boolean
   hasUseId: boolean
   hasUserEffect: boolean
   hasSignalEquals: boolean
+  hasSelectorFn: boolean
   hasKeyShortcuts: boolean
   hasDynamicIslands: boolean
 }
@@ -168,8 +176,9 @@ function scanClientImportFeatures(
   analysis: NonNullable<ReturnType<BundleEnv['graph']['analyses']['get']>>,
   src: string,
   flags: ClientRuntimeFeatures,
-): { signalLocals: Set<string>, prunelleNamespaces: Set<string> } {
+): { signalLocals: Set<string>, selectorLocals: Set<string>, prunelleNamespaces: Set<string> } {
   const signalLocals = new Set<string>()
+  const selectorLocals = new Set<string>()
   const prunelleNamespaces = new Set<string>()
   for (const imp of analysis.imports) {
     const isCore = imp.source === 'prunelle'
@@ -183,8 +192,12 @@ function scanClientImportFeatures(
         flags.hasUserEffect = true
       if (isCore && spec.imported === 'signal')
         signalLocals.add(spec.local)
+      if (isCore && spec.imported === 'selector')
+        selectorLocals.add(spec.local)
       if ((isCore || imp.source === 'prunelle/internal/dom') && spec.imported === 'mount')
         flags.hasDynamicIslands = true
+      if (imp.source === 'prunelle/internal/dom-loop' && (spec.imported === 'loop' || spec.imported === '*'))
+        flags.hasLoopHydrate = true
       if (spec.imported === '*') {
         if (src.includes('useId'))
           flags.hasUseId = true
@@ -198,40 +211,117 @@ function scanClientImportFeatures(
       }
     }
   }
-  return { signalLocals, prunelleNamespaces }
+  return { signalLocals, selectorLocals, prunelleNamespaces }
+}
+
+type ClientAnalysis = NonNullable<ReturnType<BundleEnv['graph']['analyses']['get']>>
+
+function matchesCoreCall(
+  callee: Parameters<typeof unwrapTsExpr>[0],
+  locals: ReadonlySet<string>,
+  namespaces: ReadonlySet<string>,
+  memberName: string,
+): boolean {
+  if (callee.type === 'Identifier')
+    return locals.has(callee.name)
+  return callee.type === 'MemberExpression'
+    && !callee.computed
+    && callee.object.type === 'Identifier'
+    && namespaces.has(callee.object.name)
+    && callee.property.type === 'Identifier'
+    && callee.property.name === memberName
+}
+
+function checkCallOptionFeatures(
+  node: CallExpression,
+  signalLocals: ReadonlySet<string>,
+  selectorLocals: ReadonlySet<string>,
+  prunelleNamespaces: ReadonlySet<string>,
+  flags: ClientRuntimeFeatures,
+): void {
+  if (node.arguments.length < 2 && !node.arguments.some(a => a.type === 'SpreadElement'))
+    return
+  if (!flags.hasSignalEquals && matchesCoreCall(node.callee, signalLocals, prunelleNamespaces, 'signal'))
+    flags.hasSignalEquals = true
+  if (!flags.hasSelectorFn && matchesCoreCall(node.callee, selectorLocals, prunelleNamespaces, 'selector'))
+    flags.hasSelectorFn = true
+}
+
+function isClientOnlyMapTarget(
+  target: Parameters<typeof unwrapTsExpr>[0],
+  node: unknown,
+  soleChildExprs: ReadonlySet<unknown> | undefined,
+  staticArrays: ReadonlySet<string>,
+  emptyInitSignals: ReadonlySet<string>,
+): boolean {
+  if (target.type === 'Identifier' && staticArrays.has(target.name))
+    return true
+  const t = unwrapTsExpr(target)
+  const isEmptySig = t.type === 'MemberExpression' && !t.computed && !t.optional && t.object.type === 'Identifier' && t.property.type === 'Identifier' && t.property.name === 'value' && emptyInitSignals.has(t.object.name)
+  return isEmptySig && soleChildExprs?.has(node) === true
+}
+
+function recordSoleChildExpr(node: Extract<Parameters<typeof unwrapTsExpr>[0], { type: 'JSXElement' }>, out: Set<unknown>): void {
+  if (isComponentTag(jsxTagName(node.openingElement.name)))
+    return
+  const kids = filterMeaningfulChildren(node.children)
+  if (kids.length === 1 && kids[0]!.type === 'JSXExpressionContainer' && kids[0]!.expression.type !== 'JSXEmptyExpression')
+    out.add(unwrapTsExpr(kids[0]!.expression))
 }
 
 function scanClientAstFeatures(
-  analysis: NonNullable<ReturnType<BundleEnv['graph']['analyses']['get']>>,
+  analysis: ClientAnalysis,
+  src: string,
   signalLocals: ReadonlySet<string>,
+  selectorLocals: ReadonlySet<string>,
   prunelleNamespaces: ReadonlySet<string>,
   flags: ClientRuntimeFeatures,
   checkMap: boolean,
 ): void {
-  const checkSvg = !flags.hasSvg && analysis.hasJsx
-  const checkSigEq = !flags.hasSignalEquals && (signalLocals.size > 0 || prunelleNamespaces.size > 0)
-  if (!checkMap && !checkSvg && !checkSigEq)
+  const checkSvg = !flags.hasSvg && analysis.hasJsx && SVG_CHILD_HINT_RE.test(src)
+  const checkSigEq = !flags.hasSignalEquals && (signalLocals.size > 0 || prunelleNamespaces.size > 0) && src.includes(',')
+  const checkSelFn = !flags.hasSelectorFn && (selectorLocals.size > 0 || prunelleNamespaces.size > 0) && src.includes(',')
+  const hasMapCall = src.includes('.map(')
+  const checkLoopIdx = !flags.hasLoopIndex && hasMapCall
+  const checkLoopHyd = !flags.hasLoopHydrate && hasMapCall
+  const checkLoop = checkMap || checkLoopIdx || checkLoopHyd
+  if (!checkLoop && !checkSvg && !checkSigEq && !checkSelFn)
     return
+  let soleChildExprs: Set<unknown> | undefined
+  let emptyInitSignals: ReadonlySet<string> | undefined
+  let staticArrays: ReadonlySet<string> | undefined
+  const isDone = (): boolean =>
+    (!checkMap || flags.hasLoopMulti) && (!checkLoopIdx || flags.hasLoopIndex) && (!checkLoopHyd || flags.hasLoopHydrate)
+    && (!checkSvg || flags.hasSvg) && (!checkSigEq || flags.hasSignalEquals) && (!checkSelFn || flags.hasSelectorFn)
+  const inspectMap = (node: Parameters<typeof matchJsxMapCall>[0]): void => {
+    const match = matchJsxMapCall(node, analysis.jsxNodes)
+    if (match === undefined)
+      return
+    if (!flags.hasLoopMulti && !isSingleElementMapBody(match.body, match.isJsxBody))
+      flags.hasLoopMulti = true
+    if (!flags.hasLoopIndex && (match.params.length >= 2 || match.params.some(p => p.type === 'RestElement')))
+      flags.hasLoopIndex = true
+    if (checkLoopHyd && !flags.hasLoopHydrate) {
+      staticArrays ??= literalArrayConsts(analysis.program)
+      emptyInitSignals ??= getExprContext(analysis).emptyInitSignals
+      if (!isClientOnlyMapTarget(match.target, node, soleChildExprs, staticArrays, emptyInitSignals))
+        flags.hasLoopHydrate = true
+    }
+  }
   walk(analysis.program, (node) => {
-    if ((!checkMap || flags.hasLoopMulti) && (!checkSvg || flags.hasSvg) && (!checkSigEq || flags.hasSignalEquals))
+    if (isDone())
       return false
+    if (checkLoopHyd && !flags.hasLoopHydrate && node.type === 'JSXElement')
+      recordSoleChildExpr(node, soleChildExprs ??= new Set())
     if (checkSvg && !flags.hasSvg && node.type === 'JSXOpeningElement') {
       const tag = jsxTagName(node.name)
       if (tag === 'svg' || SVG_CHILD_TAGS.has(tag))
         flags.hasSvg = true
     }
-    if (checkSigEq && !flags.hasSignalEquals && node.type === 'CallExpression' && (node.arguments.length >= 2 || node.arguments.some(a => a.type === 'SpreadElement'))) {
-      const c = node.callee
-      const isSig = (c.type === 'Identifier' && signalLocals.has(c.name))
-        || (c.type === 'MemberExpression' && !c.computed && c.object.type === 'Identifier' && prunelleNamespaces.has(c.object.name) && c.property.type === 'Identifier' && c.property.name === 'signal')
-      if (isSig)
-        flags.hasSignalEquals = true
-    }
-    if (checkMap && !flags.hasLoopMulti) {
-      const match = matchJsxMapCall(node, analysis.jsxNodes)
-      if (match !== undefined && !isSingleElementMapBody(match.body, match.isJsxBody))
-        flags.hasLoopMulti = true
-    }
+    if (node.type === 'CallExpression' && ((checkSigEq && !flags.hasSignalEquals) || (checkSelFn && !flags.hasSelectorFn)))
+      checkCallOptionFeatures(node, signalLocals, selectorLocals, prunelleNamespaces, flags)
+    if (checkLoop && (!flags.hasLoopMulti || !flags.hasLoopIndex || !flags.hasLoopHydrate))
+      inspectMap(node)
     return undefined
   })
 }
@@ -246,10 +336,13 @@ export function clientRuntimeFeatures(env: BundleEnv, pluginClientEntries: reado
     hasRecordWrites: fallback,
     hasReviveProps: hasScriptProps || env.isDev,
     hasLoopMulti: fallback,
+    hasLoopIndex: fallback,
+    hasLoopHydrate: fallback,
     hasSvg: fallback,
     hasUseId: fallback,
     hasUserEffect: fallback,
     hasSignalEquals: fallback,
+    hasSelectorFn: fallback,
     hasKeyShortcuts: fallback,
     hasDynamicIslands: fallback,
   }
@@ -271,16 +364,22 @@ export function clientRuntimeFeatures(env: BundleEnv, pluginClientEntries: reado
     if (analysis === undefined) {
       if (!flags.hasLoopMulti && src.includes('.map('))
         flags.hasLoopMulti = true
+      if (!flags.hasLoopIndex && src.includes('.map('))
+        flags.hasLoopIndex = true
+      if (!flags.hasLoopHydrate && (src.includes('.map(') || src.includes('dom-loop')))
+        flags.hasLoopHydrate = true
       if (!flags.hasUseId && /\buseId\b/.test(src))
         flags.hasUseId = true
       if (!flags.hasUserEffect && /\b(?:effect|resource)\s*\(/.test(src))
         flags.hasUserEffect = true
       if (!flags.hasSignalEquals && SIGNAL_EQUALS_FALLBACK_RE.test(src))
         flags.hasSignalEquals = true
+      if (!flags.hasSelectorFn && SELECTOR_FN_FALLBACK_RE.test(src))
+        flags.hasSelectorFn = true
       continue
     }
-    const { signalLocals, prunelleNamespaces } = scanClientImportFeatures(analysis, src, flags)
-    scanClientAstFeatures(analysis, signalLocals, prunelleNamespaces, flags, !flags.hasLoopMulti && src.includes('.map('))
+    const { signalLocals, selectorLocals, prunelleNamespaces } = scanClientImportFeatures(analysis, src, flags)
+    scanClientAstFeatures(analysis, src, signalLocals, selectorLocals, prunelleNamespaces, flags, !flags.hasLoopMulti && src.includes('.map('))
   }
   if (!flags.hasKeyShortcuts) {
     for (const file of env.graph.analyses.keys()) {
@@ -328,6 +427,8 @@ export function islandLoaderFeatures(env: BundleEnv): { hasSlots: boolean, hasSc
       continue
     walk(analysis.program, (node) => {
       if (hasSlots && hasScriptProps)
+        return false
+      if (!analysis.jsxNodes.has(node))
         return false
       if (node.type !== 'JSXElement')
         return undefined
@@ -392,17 +493,10 @@ export async function runParallelIslandBuild<T extends { islandChunks: Map<strin
   return client
 }
 
-// Another build of the same app (`prunelle build` beside `prunelle dev`) may be reading the file, hence the rename.
-function writeEntry(path: string, contents: string): void {
-  if (existsSync(path) && readFileSync(path, 'utf8') === contents)
-    return
-  const tmpPath = `${path}.${process.pid}.tmp`
-  writeFileSync(tmpPath, contents)
-  renameSync(tmpPath, path)
-}
-
 export interface ClientEntryFiles {
   entryPoints: string[]
+  /** In-memory virtual entry sources passed directly to `Bun.build({ files })`, avoiding `.prunelle-cache/entries/` disk writes. */
+  files: Record<string, string>
   islandEntryToKey: Map<string, string>
   runtimeEntryPath: string | undefined
   /** The core `<Region>` client bundle, built apart so only the routes that render a `<Region>` load it. */
@@ -411,7 +505,7 @@ export interface ClientEntryFiles {
 
 export function writeClientEntries(env: BundleEnv, entriesDir: string, options: { pluginClientEntries: string[], hasRegions: boolean, hasClientOnlyHydrate: boolean, standaloneCss: string[] }): ClientEntryFiles {
   const { pluginClientEntries, hasRegions, hasClientOnlyHydrate } = options
-  const out: ClientEntryFiles = { entryPoints: [], islandEntryToKey: new Map(), runtimeEntryPath: undefined, regionEntryPath: undefined }
+  const out: ClientEntryFiles = { entryPoints: [], files: {}, islandEntryToKey: new Map(), runtimeEntryPath: undefined, regionEntryPath: undefined }
   if (env.islands.targets.size > 0 || pluginClientEntries.length > 0) {
     const runtimeLines: string[] = []
     if (env.islands.targets.size > 0) {
@@ -421,12 +515,12 @@ export function writeClientEntries(env: BundleEnv, entriesDir: string, options: 
     for (const pe of pluginClientEntries)
       runtimeLines.push(`import ${JSON.stringify(pe)};`)
     out.runtimeEntryPath = join(entriesDir, 'runtime.ts')
-    writeEntry(out.runtimeEntryPath, `${runtimeLines.join('\n')}\n`)
+    out.files[out.runtimeEntryPath] = `${runtimeLines.join('\n')}\n`
     out.entryPoints.push(out.runtimeEntryPath)
   }
   if (hasRegions) {
     out.regionEntryPath = join(entriesDir, 'regions.ts')
-    writeEntry(out.regionEntryPath, `import { initRegions } from 'prunelle/internal/regions';\ninitRegions();\n`)
+    out.files[out.regionEntryPath] = `import { initRegions } from 'prunelle/internal/regions';\ninitRegions();\n`
     out.entryPoints.push(out.regionEntryPath)
   }
 
@@ -439,7 +533,7 @@ export function writeClientEntries(env: BundleEnv, entriesDir: string, options: 
     const exportStmt = target.exportName === 'default'
       ? `export { default } from ${JSON.stringify(target.file)};\n`
       : `export { ${target.exportName} as default } from ${JSON.stringify(target.file)};\n`
-    writeEntry(entryPath, exportStmt + domExports)
+    out.files[entryPath] = exportStmt + domExports
     out.entryPoints.push(entryPath)
     out.islandEntryToKey.set(entryPath, key)
   }

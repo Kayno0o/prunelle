@@ -78,6 +78,8 @@ export interface PluginHostOptions {
   isStatic: boolean
   isDev: boolean
   precompress?: boolean | undefined
+  /** Paths already precompressed during bundling so `precompressOutput` skips them. */
+  precompressed?: ReadonlySet<string> | undefined
   routes: RouteManifestEntry[]
   statusPages?: StatusPageManifestEntry[] | undefined
   routeSourceFiles?: ReadonlyMap<string, readonly string[]> | undefined
@@ -169,7 +171,7 @@ export function createPluginHost(options: PluginHostOptions) {
   const assetSet = new Set(assets)
   const headTags: string[] = []
   const pluginData: Record<string, Record<string, unknown>> = {}
-  const precompressed = new Set<string>()
+  const precompressed = new Set<string>(options.precompressed)
   const styles = createStyleMutators(styleUrls, globalStyles, routes, statusPages)
 
   // A file rewritten after it was precompressed loses its sidecars, so the next precompressOutput() writes them from the final content.
@@ -279,7 +281,7 @@ export function createPluginHost(options: PluginHostOptions) {
      * Writes `.br`/`.gz` sidecars for the client assets, public files and prerendered pages not compressed yet, so the server never compresses them itself.
      * Production server builds only: `--static` compresses its own output. A public file the app ships with its own sidecar keeps it.
      */
-    async precompressOutput(): Promise<void> {
+    async precompressOutput(knownBytes?: ReadonlyMap<string, Uint8Array<ArrayBuffer>>): Promise<void> {
       if (options.isDev || options.isStatic || options.precompress === false)
         return
       const pending: string[] = []
@@ -302,7 +304,7 @@ export function createPluginHost(options: PluginHostOptions) {
           once(join(outDir, rel))
       }
       if (pending.length > 0)
-        await precompressFiles(pending, 256, options.root)
+        await precompressFiles(pending, 256, options.root, knownBytes)
     },
   }
 }

@@ -1,10 +1,10 @@
 // Static cacheability detection, `export const cache` AST parsing, and private-read validation for cached routes.
 
 import type { ArrowFunctionExpression, Function as OxcFunction, Node, Program } from 'oxc-parser'
-import type { RouteCacheSpec } from '../server/route-cache'
+import type { RouteCacheSpec } from '../server/route-cache-spec'
 import type { ModuleAnalysis } from './analyze'
 import type { PrivateGraphView, PrivateReadHit } from './cacheability-private'
-import { buildRouteCacheSpec, parseCacheDuration } from '../server/route-cache'
+import { buildRouteCacheSpec, parseCacheDuration } from '../server/route-cache-spec'
 import { walk } from './ast'
 import {
   checkHeaderCall,

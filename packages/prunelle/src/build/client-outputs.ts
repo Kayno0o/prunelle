@@ -1,27 +1,45 @@
 // What the client build's metafile and chunks are read for: env keys left un-inlined, and the files each entry emitted.
 
 import type { BundleEnv, ClientBuild } from './bundle'
-import { existsSync } from 'node:fs'
+import type { ModuleGraph } from './graph'
+import { existsSync, readFileSync } from 'node:fs'
 import { readsPrivateEnv } from '../compiler/server-only'
 import { isInNodeModules, isTsFile, relPosix } from './files'
+
+/** CSS files imported outside islands (plus the plugins' own), built as standalone stylesheets. */
+export function standaloneCssFiles(graph: ModuleGraph, pluginCss: string[], islandCss: Set<string>): string[] {
+  const out = new Set(pluginCss)
+  for (const [file, analysis] of graph.analyses) {
+    for (const { source } of [...analysis.imports, ...analysis.reexports]) {
+      const target = graph.resolve(file, source)
+      if (target !== undefined && target.endsWith('.css') && !islandCss.has(target))
+        out.add(target)
+    }
+  }
+  return [...out]
+}
 
 const LEADING_DOT_SLASH_RE = /^\.\//
 
 // A process.env or Bun.env left in a chunk is a key the build did not inline: name the app module that put it there.
-export async function scanEnvLeaks(
+// Returns the raw bytes read for each JS output so precompression can reuse them without reading from disk again.
+export function scanEnvLeaks(
   outputs: readonly Bun.BuildArtifact[],
   metafile: ClientBuild['metafile'],
   env: BundleEnv,
   resolveMetaPath: (p: string) => string,
   inlinedEnvKey: (key: string) => boolean,
   clientLeaks: Set<string>,
-): Promise<void> {
+): Map<string, Uint8Array<ArrayBuffer>> {
   const { root, clientDir, graph } = env
-  const jsOutputs = outputs.filter(output => output.path.endsWith('.js'))
-  await Promise.all(jsOutputs.map(async (output) => {
-    const js = await output.text()
-    if (!js.includes('process.env') && !js.includes('Bun.env'))
-      return
+  const emittedBytes = new Map<string, Uint8Array<ArrayBuffer>>()
+  for (const output of outputs) {
+    if (!output.path.endsWith('.js'))
+      continue
+    const raw = readFileSync(output.path)
+    emittedBytes.set(output.path, raw as unknown as Uint8Array<ArrayBuffer>)
+    if (!raw.includes('process.env') && !raw.includes('Bun.env'))
+      continue
     const relFile = relPosix(clientDir, output.path)
     const info = metafile?.outputs[relFile] ?? metafile?.outputs[`./${relFile}`]
     for (const [inKey, input] of Object.entries(info?.inputs ?? {})) {
@@ -34,7 +52,8 @@ export async function scanEnvLeaks(
       if (program !== undefined && readsPrivateEnv(program, inlinedEnvKey))
         clientLeaks.add(`${relPosix(root, abs)} reads process.env or Bun.env (only a process.env.PUBLIC_* set at build time is inlined)`)
     }
-  }))
+  }
+  return emittedBytes
 }
 
 // Each emitted file of the metafile into the result: the runtime and region scripts, the island chunks and the stylesheets.

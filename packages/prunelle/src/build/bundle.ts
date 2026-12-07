@@ -8,19 +8,23 @@ import type { ClientTransforms } from './client-plugin'
 import type { BuildCache, ModuleGraph } from './graph'
 import type { ActionsByFile, IslandPlan } from './islands'
 import { copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pluginSetsLang } from '../compiler/compliance'
-import { compileSsr } from '../compiler/index'
+import { compileSsr } from '../compiler/ssr'
 import { clientPlugin, PRUNELLE_SPECIFIER_FILTER, localIslandExports, TS_FILTER } from './client-plugin'
 import { buildAsides } from './asides'
 import { isInNodeModules, isTsFile, relPosix, runBunBuild } from './files'
 import { isInside } from './is-inside'
 import { stampFiles, stampsMatch } from './graph'
-import { clientRuntimeFeatures, entryStaticImports, hydrateStrategies, islandLoaderFeatures, writeClientEntries } from './client-entries'
-import { recordMetafileOutputs, scanEnvLeaks } from './client-outputs'
+import { clientRuntimeFeatures, entryStaticImports, hydrateStrategies, islandLoaderFeatures, runParallelIslandBuild, writeClientEntries } from './client-entries'
+
+export { runParallelIslandBuild }
+import { recordMetafileOutputs, scanEnvLeaks, standaloneCssFiles } from './client-outputs'
+
+export { standaloneCssFiles }
 import { clientLeakError, islandKey } from './islands'
 import { pluginHookError } from './plugin-host'
-import { ensureCacheGitignore } from './precompress'
+import { precompressFiles } from './precompress'
 import { graphUsesRegion } from './reach'
 import { PRUNELLE_SRC_ROOT, resolvePrunelleSpecifier } from './resolve'
 import { nameModuleState } from './seed-ids'
@@ -100,7 +104,6 @@ function reuseDirFiles(srcDir: string, dstDir: string, relFiles?: readonly strin
 }
 
 const PRUNELLE_SCOPE_RE = /^@prunellejs\//
-const EXTERNAL_PRUNELLE_SPECIFIERS = new Set(['prunelle/build', 'prunelle/test'])
 
 export function pluginBunPlugins(env: Pick<BundleEnv, 'plugins' | 'root' | 'assetPrefix' | 'minify' | 'lang'>, target: BuildPluginTarget): BunPlugin[] {
   const { root, assetPrefix, minify, lang } = env
@@ -139,19 +142,6 @@ function pluginTransforms(plugins: PrunellePlugin[]): ClientTransforms {
 }
 
 
-/** CSS files imported outside islands (plus the plugins' own), built as standalone stylesheets. */
-export function standaloneCssFiles(graph: ModuleGraph, pluginCss: string[], islandCss: Set<string>): string[] {
-  const out = new Set(pluginCss)
-  for (const [file, analysis] of graph.analyses) {
-    for (const { source } of [...analysis.imports, ...analysis.reexports]) {
-      const target = graph.resolve(file, source)
-      if (target !== undefined && target.endsWith('.css') && !islandCss.has(target))
-        out.add(target)
-    }
-  }
-  return [...out]
-}
-
 export interface ClientBuild {
   /** Island key to the URL of its chunk. */
   islandChunks: Map<string, string>
@@ -168,6 +158,11 @@ export interface ClientBuild {
   /** Entry URL to the chunks it imports statically, transitively, for the page's preloads. */
   chunkImports: Record<string, string[]>
   metafile: Bun.BuildOutput['metafile']
+  /** Already-read client JS output bytes, reused by precompression to avoid a second disk read. */
+  emittedBytes?: Map<string, Uint8Array<ArrayBuffer>> | undefined
+  /** Background precompression started immediately after `scanEnvLeaks` so Brotli Q11 overlaps with metafile recording, route manifest building, and manifest writing. */
+  precompressPromise?: Promise<void> | undefined
+  precompressedPaths?: ReadonlySet<string> | undefined
 }
 
 
@@ -225,7 +220,7 @@ function buildClientSignature(
   })
 }
 
-export async function buildClient(env: BundleEnv, standaloneCss: string[]): Promise<ClientBuild> {
+export async function buildClient(env: BundleEnv, standaloneCss: string[], precompressClientJs = false): Promise<ClientBuild> {
   const { root, clientDir, graph, cache, actionsByFile, islands } = env
   const result: ClientBuild = {
     islandChunks: new Map(),
@@ -256,22 +251,22 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[]): Prom
   const runtimeFeatures = clientRuntimeFeatures(env, pluginClientEntries, loaderFeatures.hasScriptProps)
 
   const envDefines = publicEnvDefines()
-  const clientSignature = buildClientSignature(env, standaloneCss, pluginClientEntries, hasRegions, hasSpa, transforms.key, strategies, hasClientOnlyHydrate, loaderFeatures, runtimeFeatures, envDefines)
+  const clientSignature = cache !== undefined
+    ? buildClientSignature(env, standaloneCss, pluginClientEntries, hasRegions, hasSpa, transforms.key, strategies, hasClientOnlyHydrate, loaderFeatures, runtimeFeatures, envDefines)
+    : ''
 
   const reused = reuseClientBuild(env, clientSignature)
   if (reused !== undefined)
     return reused
 
-  // Bun hashes an entry's path into its chunk name, so the entries sit at one path per app: a dev rebuild or a static stage then keeps every unchanged chunk name.
+  // Bun hashes an entry's path into its chunk name, so the entries use one stable virtual path per app: a dev rebuild or a static stage keeps every unchanged chunk name without touching disk.
   const entriesDir = join(root, '.prunelle-cache/entries')
-  mkdirSync(entriesDir, { recursive: true })
-  ensureCacheGitignore(dirname(entriesDir))
-  const { entryPoints, islandEntryToKey, runtimeEntryPath, regionEntryPath } = writeClientEntries(env, entriesDir, { pluginClientEntries, hasRegions, hasClientOnlyHydrate, standaloneCss })
+  const { entryPoints, files: entryFiles, islandEntryToKey, runtimeEntryPath, regionEntryPath } = writeClientEntries(env, entriesDir, { pluginClientEntries, hasRegions, hasClientOnlyHydrate, standaloneCss })
 
   const clientLeaks = new Set<string>()
   const inlinedEnvKey = (key: string): boolean => key === 'NODE_ENV' || `process.env.${key}` in envDefines
   const plugin = clientPlugin({ root, isDev: env.isDev, graph, cache, actionsByFile, transforms, leaks: clientLeaks, localExports: localIslandExports(islands.targets.values()), clientKeep: islands.clientKeep, seedsModuleState: islands.seedsModuleState })
-  const asides = await buildAsides(env, islands.targets.size > 0, actionsByFile.size > 0)
+  const asides = await buildAsides(env, islands.targets.size > 0 && runtimeFeatures.hasReviveProps, islands.targets.size > 0 && actionsByFile.size > 0)
   const hasStrategies = strategies.visible || strategies.idle || strategies.interaction || strategies.media
 
   const clientResult = await runBunBuild('client', env.root, () => {
@@ -281,6 +276,7 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[]): Prom
       throw transforms.failure
   }, {
     entrypoints: entryPoints,
+    files: entryFiles,
     outdir: clientDir,
     target: 'browser',
     format: 'esm',
@@ -305,11 +301,14 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[]): Prom
       PRUNELLE_USE_ID: String(runtimeFeatures.hasUseId),
       PRUNELLE_USER_EFFECT: String(runtimeFeatures.hasUserEffect),
       PRUNELLE_SIGNAL_EQUALS: String(runtimeFeatures.hasSignalEquals),
+      PRUNELLE_SELECTOR_FN: String(runtimeFeatures.hasSelectorFn),
       PRUNELLE_KEY_SHORTCUTS: String(runtimeFeatures.hasKeyShortcuts),
       PRUNELLE_COMPUTED: String(runtimeFeatures.hasComputed),
       PRUNELLE_CATCH: String(runtimeFeatures.hasCatch),
       PRUNELLE_RECORD_WRITES: String(runtimeFeatures.hasRecordWrites),
       PRUNELLE_LOOP_MULTI: String(runtimeFeatures.hasLoopMulti),
+      PRUNELLE_LOOP_INDEX: String(runtimeFeatures.hasLoopIndex),
+      PRUNELLE_LOOP_HYDRATE: String(runtimeFeatures.hasLoopHydrate),
       ...(!runtimeFeatures.hasReviveProps ? { PRUNELLE_REVIVE: 'false' } : {}),
       PRUNELLE_BROWSER: 'true',
       'process.env.NODE_ENV': JSON.stringify(env.nodeEnv ?? (env.isDev ? 'development' : 'production')),
@@ -331,9 +330,16 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[]): Prom
     return abs
   }
 
-  await scanEnvLeaks(clientResult.outputs, metafile, env, resolveMetaPath, inlinedEnvKey, clientLeaks)
+  result.emittedBytes = scanEnvLeaks(clientResult.outputs, metafile, env, resolveMetaPath, inlinedEnvKey, clientLeaks)
   if (clientLeaks.size > 0)
     throw clientLeakError(clientLeaks)
+
+  // Start Brotli Q11 + gzip precompression on emitted client JS right away so it overlaps with metafile parsing, server patch, route entries, and manifest write.
+  if (precompressClientJs && result.emittedBytes.size > 0) {
+    const jsPaths = [...result.emittedBytes.keys(), ...asides.files.filter(f => f.endsWith('.js')).map(f => join(clientDir, f))]
+    result.precompressedPaths = new Set(jsPaths)
+    result.precompressPromise = precompressFiles(jsPaths, 256, root, result.emittedBytes)
+  }
 
   recordMetafileOutputs(result, metafile, env, islandEntryToKey, runtimeEntryPath, regionEntryPath, resolveMetaPath)
 
@@ -434,17 +440,28 @@ function isLinkedSource(resolved: string): boolean {
   }
 }
 
-// Where the server build takes each import from: `prunelle` from its source, packages that render components bundled for the SSR compiler, the rest external.
-// In dev prunelle's own source stays external too: Bun never unloads a module, so a bundled copy of prunelle's runtime was evaluated again and kept on every save.
-function resolveServerImports(b: PluginBuilder, isDev: boolean, root: string, reachesTsx: (file: string) => boolean, externalOutDir: boolean): void {
+function hasInstalledPrunellePkg(outDir: string): boolean {
+  if (outDir.includes(`${sep}.prunelle-cache${sep}`))
+    return false
+  for (let cur = outDir; ; cur = dirname(cur)) {
+    if (existsSync(join(cur, 'node_modules', 'prunelle', 'package.json')))
+      return existsSync(join(cur, 'package.json'))
+    const parent = dirname(cur)
+    if (parent === cur)
+      return false
+  }
+}
+
+// Where the server build takes each import from: `prunelle` stays external (bare specifier for portable app builds, or PRUNELLE_SRC_ROOT for cache/external/test dirs), packages that render components are bundled for the SSR compiler, and the rest stay external.
+function resolveServerImports(b: PluginBuilder, isDev: boolean, root: string, outDir: string, reachesTsx: (file: string) => boolean, externalOutDir: boolean): void {
+  const hasPrunellePkg = !isDev && !externalOutDir && hasInstalledPrunellePkg(outDir)
   b.onResolve({ filter: PRUNELLE_SPECIFIER_FILTER }, (args) => {
     const resolved = resolvePrunelleSpecifier(args.path)
     if (resolved === undefined)
       return undefined
-    return EXTERNAL_PRUNELLE_SPECIFIERS.has(args.path) || isDev ? { path: resolved, external: true } : { path: resolved }
+    return hasPrunellePkg ? { path: args.path, external: true } : { path: resolved, external: true }
   })
-  if (isDev)
-    b.onResolve({ filter: new RegExp(`^${RegExp.escape(`${PRUNELLE_SRC_ROOT}/`)}`) }, args => ({ path: args.path, external: true }))
+  b.onResolve({ filter: new RegExp(`^${RegExp.escape(`${PRUNELLE_SRC_ROOT}/`)}`) }, args => ({ path: args.path, external: true }))
   b.onResolve({ filter: PRUNELLE_SCOPE_RE }, (args) => {
     try {
       return { path: Bun.resolveSync(args.path, args.resolveDir || root) }
@@ -555,7 +572,7 @@ export async function buildServer(env: BundleEnv, entries: string[], serverRoot:
   const serverPlugin: BunPlugin = {
     name: 'prunelle-server',
     setup(b) {
-      resolveServerImports(b, env.isDev, root, reachesTsx, externalOutDir)
+      resolveServerImports(b, env.isDev, root, outDir, reachesTsx, externalOutDir)
       b.onLoad({ filter: serverLoadFilter }, (args) => {
         if (!args.path.endsWith('.tsx')) {
           if (isInNodeModules(args.path) || isInside(args.path, PRUNELLE_SRC_ROOT))

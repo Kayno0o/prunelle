@@ -293,27 +293,6 @@ function jsxReads(node: Node): Node[] {
   return reads
 }
 
-// The expressions plain code tests or interpolates: an if/loop/ternary condition, a switch discriminant, template literal slots, and the operand of `!`.
-function codeTests(node: Node): Node[] {
-  switch (node.type) {
-    case 'IfStatement':
-    case 'WhileStatement':
-    case 'DoWhileStatement':
-    case 'ConditionalExpression':
-      return [node.test]
-    case 'ForStatement':
-      return node.test === null ? [] : [node.test]
-    case 'SwitchStatement':
-      return [node.discriminant]
-    case 'TemplateLiteral':
-      return node.expressions
-    case 'UnaryExpression':
-      return node.operator === '!' ? [node.argument] : []
-    default:
-      return []
-  }
-}
-
 // `const { value } = count` copies a signal's value once, so the copy never updates.
 function destructuredSignal(node: Node, lookup: SignalLookup): string | undefined {
   if (node.type !== 'VariableDeclarator' || node.id.type !== 'ObjectPattern' || node.init === null)
@@ -344,16 +323,47 @@ export function checkBareSignals(
     return
   // One read sits under several checks, `{!open}` under both the JSX child and the `!`, and is reported once.
   const reported = new Set<number>()
+  const checkExpr = (expr: Node, lookup: SignalLookup): void => {
+    const found = bareSignal(expr, lookup)
+    if (found === undefined || reported.has(found.start))
+      return
+    reported.add(found.start)
+    guarded(found.start, () => { throw mistake(`${found.name} without .value`, filename, `write ${found.name}.value`) })
+  }
   walkWithSignals(program, signalCallees, signalFieldCallees, importedSignals, importedSignalMembers, (node, lookup) => {
-    for (const expr of [...jsxReads(node), ...codeTests(node)]) {
-      const found = bareSignal(expr, lookup)
-      if (found === undefined || reported.has(found.start))
-        continue
-      reported.add(found.start)
-      guarded(found.start, () => { throw mistake(`${found.name} without .value`, filename, `write ${found.name}.value`) })
+    switch (node.type) {
+      case 'JSXElement':
+      case 'JSXFragment':
+        for (const expr of jsxReads(node))
+          checkExpr(expr, lookup)
+        return
+      case 'IfStatement':
+      case 'WhileStatement':
+      case 'DoWhileStatement':
+      case 'ConditionalExpression':
+        checkExpr(node.test, lookup)
+        return
+      case 'ForStatement':
+        if (node.test !== null) checkExpr(node.test, lookup)
+        return
+      case 'SwitchStatement':
+        checkExpr(node.discriminant, lookup)
+        return
+      case 'TemplateLiteral':
+        for (const expr of node.expressions)
+          checkExpr(expr, lookup)
+        return
+      case 'UnaryExpression':
+        if (node.operator === '!') checkExpr(node.argument, lookup)
+        return
+      case 'VariableDeclarator': {
+        const copied = destructuredSignal(node, lookup)
+        if (copied !== undefined)
+          guarded(node.start, () => { throw mistake(`{ value } = ${copied}`, filename, `read ${copied}.value where it is used, a copied value never updates`) })
+        return
+      }
+      default:
+        return
     }
-    const copied = destructuredSignal(node, lookup)
-    if (copied !== undefined)
-      guarded(node.start, () => { throw mistake(`{ value } = ${copied}`, filename, `read ${copied}.value where it is used, a copied value never updates`) })
   })
 }

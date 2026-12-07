@@ -26,12 +26,8 @@ import {
 
   staticStringValueOf,
 } from './compliance-rgaa'
-import { STATEMENT_PLACEHOLDER } from '../a11y/declaration'
 import { checkEcoElement, largePublicFileWarnings } from './compliance-eco'
-import { COMPLIANCE_RULES } from './compliance-rules'
-import { contrastFindings } from './compliance-contrast'
-import { rendersNoText } from './compliance-empty'
-import { rgaaPageFindings } from './compliance-rgaa-pages'
+import { COMPLIANCE_RULES, STATEMENT_PLACEHOLDER } from './compliance-rules'
 import { checkThirdPartyComponent, checkThirdPartyElement } from './compliance-third-party'
 import { CSS_IMPORT_RE, CSS_URL_RE, parseOrigin, thirdPartyOrigin } from './compliance-urls'
 import { formatDiagnostic, formatLoc, getLineStarts, isComponentTag, jsxTagName, lineIndexAtOffset, unwrapTsExpr } from './shared'
@@ -167,7 +163,7 @@ function isFunctionNode(node: Node): boolean {
 }
 
 // Collects `<label for / htmlFor>` targets owned by the current component/function (including inline `.map()` callbacks, excluding nested functions).
-function collectDirectLabelTargets(root: Node | null | undefined): Set<string> {
+function collectDirectLabelTargets(root: Node | null | undefined, jsxNodes?: WeakSet<Node>): Set<string> {
   const targets = new Set<string>()
   const walkScope = (value: unknown, isRoot: boolean): void => {
     if (value === null || typeof value !== 'object')
@@ -179,6 +175,8 @@ function collectDirectLabelTargets(root: Node | null | undefined): Set<string> {
     }
     const node = value as Node
     if (typeof node.type !== 'string')
+      return
+    if (jsxNodes !== undefined && !jsxNodes.has(node))
       return
     if (!isRoot && isFunctionNode(node))
       return
@@ -230,10 +228,16 @@ export function checkCompliance(
   code: string,
   warnings: CompilerWarning[],
   resolveTag: (tag: string) => string | undefined,
+  jsxNodes?: WeakSet<Node>,
 ): void {
   const ignores = parsePrunelleIgnores(code)
+  const hasIgnores = ignores.fileRules.size > 0 || ignores.lineRules.size > 0
+  const hasLabelHint = code.includes('<label') || code.includes('Label')
+  const EMPTY_LABELS: ReadonlySet<string> = new Set()
+  const labelTargetsOf = (root: Node): ReadonlySet<string> => hasLabelHint ? collectDirectLabelTargets(root, jsxNodes) : EMPTY_LABELS
   const isIgnored = (rule: RgaaJsxRule | EcoJsxRule, elementStart: number, attrStart?: number): boolean =>
-    isIgnoredAt(ignores, rule, elementStart) || (attrStart !== undefined && isIgnoredAt(ignores, rule, attrStart))
+    hasIgnores && (isIgnoredAt(ignores, rule, elementStart) || (attrStart !== undefined && isIgnoredAt(ignores, rule, attrStart)))
+  const thirdPartyIgnored = (offset: number): boolean => hasIgnores && isIgnoredAt(ignores, 'rgpd/third-party-url', offset)
 
   const visitChildren = (node: Node, ancestors: AncestorState, scope: RgaaScope, labelTargets: ReadonlySet<string>): void => {
     const keys = visitorKeys[node.type]
@@ -255,6 +259,8 @@ export function checkCompliance(
     const node = value as Node
     if (typeof node.type !== 'string')
       return
+    if (jsxNodes !== undefined && !jsxNodes.has(node))
+      return
 
     if (isInlineMapCall(node)) {
       visit(node.callee, ancestors, scope, labelTargets)
@@ -275,7 +281,7 @@ export function checkCompliance(
         interactiveAncestor: undefined,
         inLoop: false,
       }
-      visitChildren(node, resetAncestors, createRgaaScope(), collectDirectLabelTargets(node))
+      visitChildren(node, resetAncestors, createRgaaScope(), labelTargetsOf(node))
       return
     }
 
@@ -318,7 +324,6 @@ export function checkCompliance(
           isIgnored,
           warnings,
         }
-        const thirdPartyIgnored = (offset: number): boolean => isIgnoredAt(ignores, 'rgpd/third-party-url', offset)
         if (isComponentTag(tag)) {
           checkRgaaComponent(node, tag, ctx)
           if (ancestors.consentGateDepth === 0)
@@ -354,7 +359,7 @@ export function checkCompliance(
     program,
     { labelDepth: 0, consentGateDepth: 0, interactiveAncestor: undefined, inLoop: false },
     createRgaaScope(),
-    collectDirectLabelTargets(program),
+    labelTargetsOf(program),
   )
 }
 
@@ -488,7 +493,7 @@ export function pluginSetsLang(plugins: readonly { name: string }[]): boolean {
 
 function contrastWarnings(relFile: string, code: string): string[] {
   const ignores = parsePrunelleIgnores(code)
-  return contrastFindings(code)
+  return (require('./compliance-contrast') as typeof import('./compliance-contrast')).contrastFindings(code)
     .filter(finding => !isIgnoredAt(ignores, 'rgaa/contrast', finding.offset))
     .map(finding => formatDiagnostic(formatLoc(relFile, code, finding.offset), finding.message, 'warning'))
 }
@@ -552,11 +557,13 @@ export function collectProjectComplianceWarnings(input: ProjectComplianceInput):
   warnings.push(...checkRouteCompliance(pagePaths, compliance))
   if (pagePaths.length > 0 && lang === undefined && langFromPlugin !== true && !isRuleIgnored('rgaa/document-lang', compliance))
     warnings.push(formatDiagnostic('prunelle.config.ts:1:1', '[rgaa/document-lang] No lang in prunelle.config.ts, so every page says <html lang="en"> and @prunellejs/ui speaks English: set lang: \'fr\' (or the language your pages are written in).', 'warning'))
+  const { rgaaPageFindings } = require('./compliance-rgaa-pages') as typeof import('./compliance-rgaa-pages')
   for (const finding of rgaaPageFindings({ root, routesDir, routeFiles, analyses, titleChecked: input.titleChecked === true, source: readSource })) {
     if (!isRuleIgnored(finding.rule, compliance) && !parsePrunelleIgnores(readSource(join(root, finding.file))).fileRules.has(finding.rule))
       warnings.push(formatDiagnostic(`${finding.file}:${finding.line}:1`, `[${finding.rule}] ${finding.message}`, 'warning'))
   }
-  warnings.push(...largePublicFileWarnings(root, isRuleIgnored('rgesn/large-public-file', compliance), publicDir))
+  if (existsSync(publicDir))
+    warnings.push(...largePublicFileWarnings(root, isRuleIgnored('rgesn/large-public-file', compliance), publicDir))
   if (!isRuleIgnored('rgpd/privacy-notice', compliance) && !pagePaths.some(p => matchesNoticePath(p, compliance?.privacyNotice, DEFAULT_PRIVACY_PATHS))) {
     const tsxFiles = [...new Set([...srcFiles.filter(file => file.endsWith('.tsx')), ...routeFiles.filter(file => file.endsWith('.tsx'))])].sort()
     warnings.push(...privacyNoticeWarnings(root, tsxFiles, analyses, compliance?.privacyNotice, readSource))
@@ -617,6 +624,7 @@ function privacyNoticeWarnings(root: string, tsxFiles: readonly string[], analys
 // A legal notice route that renders no text is a page, not a notice; one with text still has its placeholders checked.
 function legalNoticeWarnings(relFile: string, code: string, analysis: ModuleAnalysis): string[] {
   const { rule, page, law } = LEGAL_NOTICE_DETAILS
+  const { rendersNoText } = require('./compliance-empty') as typeof import('./compliance-empty')
   if (parsePrunelleIgnores(code).fileRules.has(rule) || !rendersNoText(analysis.program))
     return placeholderWarnings(relFile, code, LEGAL_NOTICE_DETAILS)
   return [formatDiagnostic(`${relFile}:1:1`, `[${rule}] The ${page} page ${relFile} renders no text: ${law}; write it in the page.`, 'warning')]

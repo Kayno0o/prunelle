@@ -88,10 +88,7 @@ export interface ServerAction<Input, Output> {
   toString(): string
 }
 
-export function actionHash(relFile: string, exportName: string): string {
-  const h = Bun.hash.wyhash(`${relFile}#${exportName}`).toString(36)
-  return `${exportName.toLowerCase()}-${h.slice(0, 8)}`
-}
+export { actionHash } from './action-hash'
 
 export function action<S extends StandardSchemaV1, Output>(
   schema: S,

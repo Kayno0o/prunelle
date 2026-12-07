@@ -3,8 +3,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { availableParallelism } from 'node:os'
 import { basename, dirname, extname, join } from 'node:path'
-import { promisify } from 'node:util'
-import { brotliCompress, brotliCompressSync, constants as zlibConstants } from 'node:zlib'
 import { getAppContext } from '../plugins/context'
 
 /** Brotli quality of the sidecars: written once per build, downloaded by every visitor, so the smallest the encoder makes. */
@@ -15,8 +13,26 @@ const STALE_MS = 7 * 86_400_000
 const TOUCH_INTERVAL_MS = 86_400_000
 const MAX_GZIP_CACHE_ENTRIES = 512
 
-const compress = promisify(brotliCompress)
-const optionsFor = (data: Uint8Array) => ({ params: { [zlibConstants.BROTLI_PARAM_QUALITY]: BROTLI_QUALITY, [zlibConstants.BROTLI_PARAM_SIZE_HINT]: data.byteLength } })
+type ZlibModule = typeof import('node:zlib')
+let zlibPromise: Promise<ZlibModule> | undefined
+let zlibSync: ZlibModule | undefined
+
+function loadZlib(): Promise<ZlibModule> {
+  return zlibPromise ??= import('node:zlib').then((mod) => {
+    zlibSync = mod
+    return mod
+  })
+}
+
+/** Starts loading `node:zlib` in the background so it overlaps with native `Bun.build` threads. */
+export function preloadZlib(): void {
+  void loadZlib()
+}
+
+function brotliOptions(zlib: ZlibModule, data: Uint8Array) {
+  return { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: BROTLI_QUALITY, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: data.byteLength } }
+}
+
 const gzipCache = new Map<string, Uint8Array>()
 let tmpCount = 0
 
@@ -67,26 +83,51 @@ export function ensureCacheGitignore(cacheRoot: string): void {
   writeFileSync(file, '*\n')
 }
 
-// Renamed into place, so a build running beside this one never reads half an entry.
-function writeEntry(file: string, packed: Uint8Array): void {
-  const dir = dirname(file)
+function ensureCacheDir(dir: string): void {
   mkdirSync(dir, { recursive: true })
   const parent = dirname(dir)
   if (basename(parent) === '.prunelle-cache')
     ensureCacheGitignore(parent)
+}
+
+// Renamed into place, so a build running beside this one never reads half an entry.
+function writeEntry(file: string, packed: Uint8Array, dirReady = false): void {
+  if (!dirReady)
+    ensureCacheDir(dirname(file))
   const tmp = `${file}.${process.pid}-${tmpCount++}.tmp`
   writeFileSync(tmp, packed)
   renameSync(tmp, file)
 }
 
-async function brotliHashed(data: Uint8Array, cacheDir: string | undefined, hash?: string): Promise<Uint8Array> {
+function compressAsync(zlib: ZlibModule, data: Uint8Array): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    zlib.brotliCompress(data, brotliOptions(zlib, data), (err, result) => {
+      if (err !== null) reject(err)
+      else resolve(result)
+    })
+  })
+}
+
+function gzipCached(data: Uint8Array<ArrayBuffer>, hash: string): Uint8Array {
+  const cached = gzipCache.get(hash)
+  if (cached !== undefined)
+    return cached
+  const packed = Bun.gzipSync(data, { level: 9 })
+  if (gzipCache.size >= MAX_GZIP_CACHE_ENTRIES)
+    gzipCache.clear()
+  gzipCache.set(hash, packed)
+  return packed
+}
+
+async function brotliHashed(data: Uint8Array, cacheDir: string | undefined, hash?: string, dirReady = false): Promise<Uint8Array> {
   const file = entryFile(data, cacheDir, hash)
   const cached = file === undefined ? undefined : readEntry(file)
   if (cached !== undefined)
     return cached
-  const packed = await compress(data, optionsFor(data))
+  const zlib = zlibSync ?? await loadZlib()
+  const packed = await compressAsync(zlib, data)
   if (file !== undefined)
-    writeEntry(file, packed)
+    writeEntry(file, packed, dirReady)
   return packed
 }
 
@@ -101,7 +142,8 @@ export function brotliSync(data: Uint8Array, cacheDir?: string): Uint8Array {
   const cached = file === undefined ? undefined : readEntry(file)
   if (cached !== undefined)
     return cached
-  const packed = brotliCompressSync(data, optionsFor(data))
+  const zlib = zlibSync ??= require('node:zlib') as ZlibModule
+  const packed = zlib.brotliCompressSync(data, brotliOptions(zlib, data))
   if (file !== undefined)
     writeEntry(file, packed)
   return packed
@@ -128,44 +170,69 @@ export function pruneBrotliCache(cacheDir: string, now = Date.now()): number {
   return removed
 }
 
-function gzipCached(data: Uint8Array<ArrayBuffer>, hash: string): Uint8Array {
-  const cached = gzipCache.get(hash)
-  if (cached !== undefined)
-    return cached
-  const packed = Bun.gzipSync(data, { level: 9 })
-  if (gzipCache.size >= MAX_GZIP_CACHE_ENTRIES)
-    gzipCache.clear()
-  gzipCache.set(hash, packed)
-  return packed
+interface PendingAsset {
+  abs: string
+  raw: Uint8Array<ArrayBuffer>
+  hash: string
 }
 
-async function precompressFile(abs: string, minBytes: number, cacheDir: string): Promise<void> {
-  const raw = readFileSync(abs)
-  if (raw.byteLength < minBytes)
-    return
-  const hash = contentHash(raw)
-  const br = await brotliHashed(raw, cacheDir, hash)
-  if (br.byteLength < raw.byteLength)
-    writeFileSync(`${abs}.br`, br)
-  const gz = gzipCached(raw, hash)
-  if (gz.byteLength < raw.byteLength)
-    writeFileSync(`${abs}.gz`, gz)
-}
-
-/** Writes `.br` and `.gz` sidecars next to each compressible file of at least `minBytes`, when they come out smaller, one file per core at a time off the main thread, the brotli cached for the app under `root`. */
-export async function precompressFiles(files: Iterable<string>, minBytes: number, root: string): Promise<void> {
+/** Writes `.br` and `.gz` sidecars next to each compressible file of at least `minBytes`, when they come out smaller, fully off the main thread, the brotli cached for the app under `root`. */
+export async function precompressFiles(
+  files: Iterable<string>,
+  minBytes: number,
+  root: string,
+  knownBytes?: ReadonlyMap<string, Uint8Array<ArrayBuffer>>,
+): Promise<void> {
   const cacheDir = brotliCacheDir(root)
-  pruneBrotliCache(cacheDir)
-  const queue: string[] = []
+  const cacheExisted = existsSync(cacheDir)
+  if (cacheExisted)
+    pruneBrotliCache(cacheDir)
+  const items: PendingAsset[] = []
   for (const abs of files) {
-    if (COMPRESSIBLE_EXTS.has(extname(abs).toLowerCase()))
-      queue.push(abs)
+    if (!COMPRESSIBLE_EXTS.has(extname(abs).toLowerCase()))
+      continue
+    const raw = knownBytes?.get(abs) ?? (readFileSync(abs) as Uint8Array<ArrayBuffer>)
+    if (raw.byteLength < minBytes)
+      continue
+    items.push({ abs, raw, hash: contentHash(raw) })
   }
-  if (queue.length === 0)
+  if (items.length === 0)
     return
-  const next = async (): Promise<void> => {
-    for (let abs = queue.pop(); abs !== undefined; abs = queue.pop())
-      await precompressFile(abs, minBytes, cacheDir)
-  }
-  await Promise.all(Array.from({ length: Math.min(availableParallelism(), queue.length) }, next))
+  ensureCacheDir(cacheDir)
+  const zlib = zlibSync ?? await loadZlib()
+  // Sort largest first so the slowest Brotli Q11 job claims a libuv thread immediately; gzip runs via Bun.gzipSync on the main thread (yielded via setImmediate so parallel `buildServer` callbacks aren't starved) without competing for libuv's 4-thread pool.
+  items.sort((a, b) => b.raw.byteLength - a.raw.byteLength)
+  let nextIdx = 0
+  const workers = Math.min(availableParallelism(), items.length)
+  const brotliWork = Promise.all(Array.from({ length: workers }, async () => {
+    for (;;) {
+      const i = nextIdx++
+      if (i >= items.length)
+        return
+      const { abs, raw, hash } = items[i]!
+      const file = join(cacheDir, hash)
+      const cached = cacheExisted ? readEntry(file) : undefined
+      let br: Uint8Array
+      if (cached !== undefined) {
+        br = cached
+      }
+      else {
+        br = await compressAsync(zlib, raw)
+        writeEntry(file, br, true)
+      }
+      if (br.byteLength < raw.byteLength)
+        writeFileSync(`${abs}.br`, br)
+    }
+  }))
+  const gzipWork = new Promise<void>((resolve) => {
+    setImmediate(() => {
+      for (const { abs, raw, hash } of items) {
+        const gz = gzipCached(raw, hash)
+        if (gz.byteLength < raw.byteLength)
+          writeFileSync(`${abs}.gz`, gz)
+      }
+      resolve()
+    })
+  })
+  await Promise.all([brotliWork, gzipWork])
 }

@@ -124,7 +124,7 @@ function flush(): void {
               if (!(f & F.QUEUED)) continue
               if (q.length) { errors = runParentFirst(node, errors, savedSub, savedOwner); continue }
               node.f = f & ~F.QUEUED
-              if (!(f & F.DISPOSED) && ((f & F.DIRTY) || ((typeof PRUNELLE_COMPUTED === 'undefined' || PRUNELLE_COMPUTED) && checkDeps && checkDeps(node))))
+              if (!(f & F.DISPOSED) && ((typeof PRUNELLE_COMPUTED === 'undefined' || PRUNELLE_COMPUTED) ? ((f & F.DIRTY) || (checkDeps && checkDeps(node))) : (f & F.DIRTY)))
                 node.r()
             }
           }
@@ -165,13 +165,14 @@ export interface SignalOptions<T> {
 }
 
 export class SignalNode<T> implements DepNode, Signal<T> {
-  f = 0; v = 0; s: Link | undefined; st: Link | undefined; le = -1
+  f = 0; declare v: number; s: Link | undefined; st: Link | undefined; le = -1
   _v: T
-  _eq: ((prev: T, next: T) => boolean) | undefined
+  declare _eq: ((prev: T, next: T) => boolean) | undefined
 
-  constructor(initial: T, equals?: (prev: T, next: T) => boolean) {
+  constructor(initial: T) {
     this._v = initial
-    if (typeof PRUNELLE_SIGNAL_EQUALS === 'undefined' || PRUNELLE_SIGNAL_EQUALS) this._eq = equals
+    if (typeof PRUNELLE_COMPUTED === 'undefined' || PRUNELLE_COMPUTED)
+      this.v = 0
   }
 
   get value(): T {
@@ -188,7 +189,10 @@ export class SignalNode<T> implements DepNode, Signal<T> {
     }
     if ((typeof PRUNELLE_RECORD_WRITES === 'undefined' || PRUNELLE_RECORD_WRITES) && rec)
       rec(this, this._v, next)
-    this._v = next; this.v++; bumpWrites()
+    this._v = next
+    if (typeof PRUNELLE_COMPUTED === 'undefined' || PRUNELLE_COMPUTED)
+      this.v++
+    bumpWrites()
     if (this.s) dispatchDep(this)
   }
 
@@ -289,7 +293,7 @@ function attachCleanup(node: Owner, ret: unknown): void {
 class EffectNode implements SubNode, Owner {
   f = F.EFFECT; o: Owner | undefined; po: Owned | undefined; no: Owned | undefined
   e = -1; d: Link | undefined; dt: Link | undefined; c: Link | undefined
-  fs: Owned | undefined; cl: (() => void)[] | undefined
+  declare fs: Owned | undefined; declare cl: (() => void)[] | undefined
   _f: () => void | (() => void)
 
   constructor(fn: () => void | (() => void), owner: Owner | undefined) {
@@ -363,7 +367,7 @@ export function getOwner(): Owner | undefined {
   return owner
 }
 export const isTracking = (): boolean => !!currentSub
-export const isObserving = (): boolean => !!currentSub && !(currentSub.f & (F.UNOBSERVED | F.DISPOSED))
+export const isObserving = (): boolean => !!currentSub && !((typeof PRUNELLE_COMPUTED === 'undefined' || PRUNELLE_COMPUTED) ? (currentSub.f & (F.UNOBSERVED | F.DISPOSED)) : (currentSub.f & F.DISPOSED))
 export const isBatching = (): boolean => batchDepth > 0
 export const beginBatch = (): void => { batchDepth++ }
 export const endBatch = (threw: boolean): void => flushAfterBatch(threw)
@@ -388,7 +392,9 @@ export function root<T>(fn: (dispose: () => void) => T): T {
 }
 
 export function signal<T>(initial: T, options?: SignalOptions<T>): Signal<T> {
-  const s = new SignalNode(initial, options?.equals)
+  const s = new SignalNode(initial)
+  if ((typeof PRUNELLE_SIGNAL_EQUALS === 'undefined' || PRUNELLE_SIGNAL_EQUALS) && options?.equals !== undefined)
+    s._eq = options.equals
   if (process.env.NODE_ENV !== 'production') (globalThis as HmrHost).__pruHmr?.note(s as Signal<unknown>)
   if ((typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && ssrActive === 0) shareOutsideRender(s)
   return s
@@ -422,14 +428,37 @@ function runEffectNode(node: EffectNode): void {
   finally { if (!nested) flushAfterBatch(threw) }
 }
 
-// Internal void effect for compiled DOM bindings and helpers: unadopted when its run reads no signal and owns nothing.
+// Internal void effect for compiled DOM bindings and helpers: runs fresh node directly when user `effect()` is absent, else shares `runEffectNode` to avoid duplicating the runner in apps that ship both.
 export function domEffect(fn: () => void): void {
   if ((typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && ssrActive > 0) return
   const parent = currentOwner
   if (parent && (parent.f & F.DISPOSED)) return
   const node = new EffectNode(fn, parent)
-  try { runEffectNode(node) }
-  catch (err) { disposeOwner(node); throw err }
+  if (typeof PRUNELLE_USER_EFFECT === 'undefined' || PRUNELLE_USER_EFFECT) {
+    try { runEffectNode(node) }
+    catch (err) { disposeOwner(node); throw err }
+  }
+  else {
+    const prevSub = currentSub
+    const nested = batchDepth > 0
+    if (!nested) batchDepth++
+    node.f = F.EFFECT | F.RUNNING
+    node.e = ++globalEpoch
+    currentSub = node
+    currentOwner = node
+    let threw = true
+    try {
+      fn()
+      threw = false
+    }
+    finally {
+      node.f &= ~F.RUNNING
+      currentSub = prevSub
+      currentOwner = parent
+      if (threw) disposeOwner(node)
+      if (!nested) flushAfterBatch(threw)
+    }
+  }
   if (!node.d && !(node.f & (F.PARENT | F.KEPT))) unadopt(node)
 }
 

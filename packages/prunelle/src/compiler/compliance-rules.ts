@@ -44,6 +44,8 @@ export interface ComplianceConfig {
   privacyNotice?: string | false | undefined
 }
 
+export const STATEMENT_PLACEHOLDER = '[à compléter'
+
 export const COMPLIANCE_RULES = new Set<ComplianceRule>([
   ...RGAA_JSX_RULES,
   ...ECO_JSX_RULES,

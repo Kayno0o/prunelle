@@ -65,6 +65,7 @@ interface DomCompilerCtx {
   delegatedEvents: Set<string>
   svgDepth: number
   mathDepth: number
+  clientOnlyDepth: number
   loopHoist: LoopHoistContext | undefined
   alias: (name: string) => string
   use: (name: string) => string
@@ -169,6 +170,7 @@ function compileLoopCall(
   match: MapCallMatch,
   scopeRewrites: ReadonlyMap<string, string>,
   skipArg = '',
+  noHydrate = false,
 ): { isStatic: boolean, hoisted: string[], call: (p: string, a: string) => string } {
   const eachCode = ctx.compileExpression(match.target, scopeRewrites)
   const params = match.params
@@ -201,19 +203,24 @@ function compileLoopCall(
   if (idxParam !== undefined && idxSig !== undefined)
     rowRewrites.set(idxParam, `${idxSig}.value`)
 
+  const t = unwrapTsExpr(match.target)
+  const isEmptyInit = t.type === 'MemberExpression' && !t.computed && !t.optional && t.object.type === 'Identifier' && t.property.type === 'Identifier' && t.property.name === 'value' && !scopeRewrites.has(t.object.name) && ctx.exprContext.emptyInitSignals.has(t.object.name)
+  const isClientOnly = noHydrate && skipArg === '' && isEmptyInit
   const prevHoist = ctx.loopHoist
   ctx.loopHoist = invariantKey
+  if (isClientOnly)
+    ctx.clientOnlyDepth++
   let rawRowBody: string
   try {
     rawRowBody = match.isJsxBody ? compileRootJsx(ctx, match.body as JSXElement | JSXFragment, rowRewrites) : ctx.compileExpression(match.body, rowRewrites)
   }
   finally {
+    if (isClientOnly)
+      ctx.clientOnlyDepth--
     ctx.loopHoist = prevHoist
   }
   const rowBody = unwrapStaticKeyOps(ctx.withPrelude(rawRowBody, match.body, prelude), ctx.alias, ctx.use)
   const rowParams = idxSig !== undefined ? `${rowSig}, ${idxSig}` : rowSig
-  const t = unwrapTsExpr(match.target)
-  const isEmptyInit = t.type === 'MemberExpression' && !t.computed && !t.optional && t.object.type === 'Identifier' && t.property.type === 'Identifier' && t.property.name === 'value' && !scopeRewrites.has(t.object.name) && ctx.exprContext.emptyInitSignals.has(t.object.name)
   return {
     isStatic: false,
     hoisted: invariantKey?.hoistedHandlers ?? [],
@@ -241,7 +248,8 @@ function emitTextSlotOp(
   if (marker === 'none') {
     html = ' '
     nextIndex = domIndex + 1
-    tree.ops.push(`const ${txtVar} = ${ctx.use('firstText')}(${elVar});`)
+    // Inside a client-only loop (e.g. `loopClient`), every row is freshly cloned from a template with this exact `' '` text node, so `firstChild` is guaranteed to be that Text node.
+    tree.ops.push(ctx.clientOnlyDepth > 0 ? `const ${txtVar} = ${elVar}.firstChild;` : `const ${txtVar} = ${ctx.use('firstText')}(${elVar});`)
   }
   else {
     const markerVar = requestTreeChild(ctx, tree, elVar, domIndex)
@@ -371,7 +379,7 @@ function buildElementHtml(
       if (slot.kind === 'loop') {
         const anchorVar = claimRangeAnchor(marker, open, close)
         const skipArg = marker === 'none' && domIndex > 0 ? `, ${domIndex}` : ''
-        const compiled = compileLoopCall(ctx, slot.match, scopeRewrites, skipArg)
+        const compiled = compileLoopCall(ctx, slot.match, scopeRewrites, skipArg, anchorVar === 'null')
         for (const h of compiled.hoisted)
           tree.ops.push(h)
         tree.ops.push(`${compiled.call(elVar, anchorVar)};`)
@@ -612,7 +620,7 @@ export function compileDom(filename: string, code: string, options: CompileDomOp
 
   const ctx: DomCompilerCtx = {
     code, analysis, jsxNodes, exprContext, staticArrays, staticStyleNames, devSrc, templates, delegatedEvents,
-    svgDepth: 0, mathDepth: 0, loopHoist: undefined, alias, use, freshVar, nextVarId: () => varCounter++, compileExpression, compileLoopRow, withPrelude,
+    svgDepth: 0, mathDepth: 0, clientOnlyDepth: 0, loopHoist: undefined, alias, use, freshVar, nextVarId: () => varCounter++, compileExpression, compileLoopRow, withPrelude,
   }
 
   walk(program, (node) => {

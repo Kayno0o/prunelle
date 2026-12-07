@@ -255,18 +255,25 @@ function hydrateIsland(
       props.children = slot
     }
   }
-  const idPrefix = (typeof PRUNELLE_USE_ID === 'undefined' || PRUNELLE_USE_ID) ? (el.getAttribute('i') ?? `c${clientIslandIdSeq++}-`) : undefined
-  const render = () => mod.default(props)
-  let dispose: () => void
   if (typeof PRUNELLE_CLIENT_ONLY === 'undefined' || PRUNELLE_CLIENT_ONLY) {
+    const idPrefix = (typeof PRUNELLE_USE_ID === 'undefined' || PRUNELLE_USE_ID) ? (el.getAttribute('i') ?? `c${clientIslandIdSeq++}-`) : undefined
     const clientOnly = el.getAttribute('h') === 'client'
-    dispose = clientOnly ? mod.mount!(el, render, idPrefix) : mod.hydrate(el, render, idPrefix)
+    const render = () => mod.default(props)
+    const dispose = clientOnly ? mod.mount!(el, render, idPrefix) : mod.hydrate(el, render, idPrefix)
+    if (process.env.NODE_ENV !== 'production')
+      el._hr = { props, idPrefix: idPrefix ?? '' }
+    return dispose
   }
-  else {
-    dispose = mod.hydrate(el, render, idPrefix)
+  if (typeof PRUNELLE_USE_ID === 'undefined' || PRUNELLE_USE_ID) {
+    const idPrefix = el.getAttribute('i') ?? `c${clientIslandIdSeq++}-`
+    const dispose = mod.hydrate(el, () => mod.default(props), idPrefix)
+    if (process.env.NODE_ENV !== 'production')
+      el._hr = { props, idPrefix }
+    return dispose
   }
+  const dispose = mod.hydrate(el, () => mod.default(props))
   if (process.env.NODE_ENV !== 'production')
-    el._hr = { props, idPrefix: idPrefix ?? '' }
+    el._hr = { props, idPrefix: '' }
   return dispose
 }
 
@@ -355,15 +362,20 @@ async function loadIsland(el: IslandEl, token: number, keepStrategy?: boolean, a
   let dispose: (() => void) | undefined
   let mod: IslandModule | undefined
   try {
-    const raw = readIslandProps(el)
-    let revive: typeof import('./revive') | undefined
-    if (typeof PRUNELLE_HAS_REVIVE === 'undefined' || PRUNELLE_HAS_REVIVE)
-      [mod, revive] = await Promise.all([import(chunk!) as Promise<IslandModule>, fetchRevive(raw)])
-    else
+    const raw = (typeof PRUNELLE_SCRIPT_PROPS === 'undefined' || PRUNELLE_SCRIPT_PROPS) ? readIslandProps(el) : el.getAttribute('p')
+    if (typeof PRUNELLE_HAS_REVIVE === 'undefined' || PRUNELLE_HAS_REVIVE) {
+      let revive: typeof import('./revive') | undefined
+      ;[mod, revive] = await Promise.all([import(chunk!) as Promise<IslandModule>, fetchRevive(raw)])
+      if (isStaleIsland(el, token))
+        return true
+      dispose = hydrateIsland(el, mod, raw, revive)
+    }
+    else {
       mod = await (import(chunk!) as Promise<IslandModule>)
-    if (isStaleIsland(el, token))
-      return true
-    dispose = hydrateIsland(el, mod, raw, revive)
+      if (isStaleIsland(el, token))
+        return true
+      dispose = hydrateIsland(el, mod, raw, undefined)
+    }
     if ((typeof PRUNELLE_DYNAMIC_ISLANDS === 'undefined' || PRUNELLE_DYNAMIC_ISLANDS) && (!el.isConnected || token !== el._t)) {
       dispose()
       if (token === el._t)
