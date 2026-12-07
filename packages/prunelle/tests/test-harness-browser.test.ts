@@ -188,5 +188,16 @@ describe('testBrowser (#3595)', () => {
     expect(shared.contexts().length).toBe(contextsAfter + 1)
     await third.close()
     expect(shared.contexts().length).toBe(contextsAfter)
+    // Pooled Chromium disables Playwright's signal traps so tests emitting SIGINT/SIGTERM in-process do not exit 130.
+    let sawSigint = false
+    const onSigint = () => { sawSigint = true }
+    process.on('SIGINT', onSigint)
+    try {
+      process.emit('SIGINT')
+      expect(sawSigint).toBe(true)
+    }
+    finally {
+      process.off('SIGINT', onSigint)
+    }
   }, 30_000)
 })

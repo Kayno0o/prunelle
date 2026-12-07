@@ -38,7 +38,7 @@ async function getSharedBrowser(executablePath: string): Promise<Browser> {
     if (pool.get(executablePath) === existing)
       pool.delete(executablePath)
   }
-  const launching = chromium.launch({ headless: true, executablePath })
+  const launching = chromium.launch({ headless: true, executablePath, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false })
   pool.set(executablePath, launching)
   try {
     const browser = await launching

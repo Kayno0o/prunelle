@@ -104,7 +104,8 @@ async function acquireBrowser(playwright: PlaywrightCore, executablePath: string
     if (pool.get(executablePath) === existing)
       pool.delete(executablePath)
   }
-  const launching = playwright.chromium.launch({ headless: true, executablePath })
+  // Disable Playwright's signal traps on the pooled browser so tests that call `process.emit('SIGINT'/'SIGTERM')` do not trigger `process.exit(130)`.
+  const launching = playwright.chromium.launch({ headless: true, executablePath, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false })
   pool.set(executablePath, launching)
   try {
     const browser = await launching
@@ -131,7 +132,16 @@ function islandsHydrated(): boolean {
 }
 
 interface PlaywrightCore {
-  chromium: { launch: (options: { headless: boolean, executablePath: string }) => Promise<Browser>, executablePath: () => string }
+  chromium: {
+    launch: (options: {
+      headless: boolean
+      executablePath: string
+      handleSIGINT?: boolean
+      handleSIGTERM?: boolean
+      handleSIGHUP?: boolean
+    }) => Promise<Browser>
+    executablePath: () => string
+  }
 }
 
 async function loadPlaywright(): Promise<PlaywrightCore> {
