@@ -1,10 +1,40 @@
-// @prunellejs/live — Zero-dependency typed real-time rooms, coalesced presence, and SSE streaming for Prunelle.
-// Built strictly on Web Streams (text/event-stream) + PrunellePlugin (`api.route`) — zero core WebSocket coupling.
+// @prunellejs/live — Zero-dependency typed real-time rooms, coalesced presence, SSE push and WebSocket messaging for Prunelle.
+// Push-only rooms run over Web Streams (text/event-stream); rooms declaring `.on()` handlers run over WebSockets automatically.
 
 import type { PrunellePlugin, ServerPluginAPI } from 'prunelle/config'
-import type { RequestContext } from 'prunelle/server'
+import type { RequestContext, StandardSchemaV1 } from 'prunelle/server'
+import type {
+  ConnectionLimits,
+  LiveMessageHandler,
+  Rooms,
+  RoomsBaseOptions,
+  RoomsEndpointOptions,
+  RoomsOptions,
+  StreamOptions,
+  Subscriber,
+  SyncLiveAuthorizeHook,
+} from './types'
+import type { RegisteredMessageHandler, WsRoomState } from './ws'
 import { definePlugin } from 'prunelle/config'
-import { SHARED_STORE } from 'prunelle/server'
+import { escAttr } from 'prunelle/server'
+import { createPingScheduler, createRelay, createReplayBuffer } from './relay'
+import { assertSafeEventField, DEFAULT_MAX_MESSAGE_BYTES, encodeWsFrame, isStandardSchema, openRoomSocket } from './ws'
+
+export type {
+  ConnectionLimits,
+  LiveAuthorizeHook,
+  LiveMessageHandler,
+  RoomClientMessages,
+  RoomMessage,
+  Rooms,
+  RoomsBaseOptions,
+  RoomsEndpointOptions,
+  RoomsOptions,
+  RoomSubscriber,
+  StreamOptions,
+  Subscriber,
+  SyncLiveAuthorizeHook,
+} from './types'
 
 declare module 'prunelle/config' {
   interface PrunellePluginRules {
@@ -12,112 +42,16 @@ declare module 'prunelle/config' {
   }
 }
 
-export interface Subscriber<TMember> {
-  readonly id: string
-  readonly member: TMember
-  send(chunk: Uint8Array): void
-  close(): void
-}
-
-export type SyncLiveAuthorizeHook = (
-  ctx: RequestContext,
-  room: string,
-) => boolean | Response
-
-export type LiveAuthorizeHook = (
-  ctx: RequestContext,
-  room: string,
-) => boolean | Response | Promise<boolean | Response>
-
-export interface ConnectionLimits {
-  /** Maximum concurrent subscribers per room (default: 1000). */
-  maxConnectionsPerRoom?: number | undefined
-  /** Maximum concurrent subscribers per client key / IP (default: 10). */
-  maxConnectionsPerClient?: number | undefined
-  /** Maximum concurrent subscribers across all rooms (default: 10000). */
-  maxTotalConnections?: number | undefined
-  /** Derive a client key for per-client caps (defaults to ctx.ip; skipped when unavailable). */
-  clientKey?: ((ctx: RequestContext) => string | undefined) | undefined
-  /** ReadableStream queue high-water mark in bytes before dropping stalled subscribers (default: 65536). */
-  highWaterMark?: number | undefined
-}
-
-interface RoomsBaseOptions extends ConnectionLimits {
-  /**
-   * Channel name used to relay messages across processes through the shared `store`.
-   * Defaults to `path` when mounted; set this on manual `createRooms()` instances that share a `store` across processes.
-   * When neither `name` nor `path` is set, each instance uses its own unique channel so unrelated rooms do not collide.
-   */
-  name?: string | undefined
-  /**
-   * How many recent events with an `id` each room keeps for a client that reconnects with `Last-Event-ID` (default: 0, none kept).
-   * A reconnecting client gets the kept events published after its id, and nothing when its id is no longer kept.
-   * The buffer lives in this process: another process or a restart starts empty.
-   */
-  replay?: number | undefined
-  /** Optional authorization hook checked before opening an SSE stream (both mounted endpoints and manual `rooms.stream()`). */
-  authorize?: LiveAuthorizeHook | undefined
-}
-
-/** The SSE endpoint the rooms plugin mounts at `path`, the member it streams as read from each request. */
-export interface RoomsEndpointOptions<TMember> extends RoomsBaseOptions {
-  path: string
-  room?: string | ((ctx: RequestContext) => string) | undefined
-  member: (ctx: RequestContext) => TMember | Promise<TMember>
-  pingMs?: number | undefined
-  onJoin?: ((room: string, member: TMember) => void) | undefined
-  onLeave?: ((room: string, member: TMember) => void) | undefined
-}
-
-/** Without `path`, no endpoint is mounted and routes open streams with `rooms.stream()`. */
-export type RoomsOptions<TMember = undefined> = RoomsEndpointOptions<TMember> | (RoomsBaseOptions & { path?: undefined })
-
-export interface StreamOptions<TMember> extends ConnectionLimits {
-  room: string
-  member: TMember
-  pingMs?: number | undefined
-  onJoin?: ((room: string, member: TMember) => void) | undefined
-  onLeave?: ((room: string, member: TMember) => void) | undefined
-}
-
-/** The plugin `prunelle.config.ts` registers (mounting the endpoint when `path` is set), and the handle routes publish with. */
-export interface Rooms<
-  TMessage,
-  TMember = undefined,
-  TStream extends Response | Promise<Response> = Response | Promise<Response>,
-> extends PrunellePlugin {
-  join(room: string, sub: Subscriber<TMember>): void
-  leave(room: string, sub: Subscriber<TMember>): void
-  /** The members of this process's streams in `room`. */
-  members(room: string): TMember[]
-  /** How many of this process's streams are in `room`. */
-  size(room: string): number
-  /** Sends `message` to the room's streams, in every process when the app shares a `store`. */
-  publish(room: string, message: TMessage, event?: string, id?: string): void
-  /** Coalesce burst presence updates into a single microtask broadcast per room, to this process's streams only. */
-  coalesce(build: (room: string) => TMessage, event?: string): (room: string) => void
-  /** Create a streaming SSE Response for a room with automatic keepalive, caps, authorization, backpressure drop, and disconnect cleanup. */
-  stream(ctx: RequestContext, options: StreamOptions<TMember>): TStream
-}
-
 const DEFAULT_MAX_PER_ROOM = 1_000
 const DEFAULT_MAX_PER_CLIENT = 10
 const DEFAULT_MAX_TOTAL = 10_000
 const DEFAULT_HIGH_WATER_MARK = 64 * 1024
-const MAX_REPLAY_ROOMS = 1_000
 
 const encoder = new TextEncoder()
-const decoder = new TextDecoder()
-const CR_LF_RE = /[\r\n]/
-
-function assertSafeSseField(value: string | undefined, label: string): void {
-  if (value !== undefined && CR_LF_RE.test(value))
-    throw new RangeError(`@prunellejs/live: SSE ${label} must not contain CR or LF characters`)
-}
 
 function encodeEvent(message: unknown, event?: string, id?: string): Uint8Array {
-  assertSafeSseField(event, 'event name')
-  assertSafeSseField(id, 'event id')
+  assertSafeEventField(event, 'event name')
+  assertSafeEventField(id, 'event id')
   let frame = ''
   if (id)
     frame += `id: ${id}\n`
@@ -134,12 +68,15 @@ function defaultClientKey(ctx: RequestContext): string | undefined {
   return ctx.ip || undefined
 }
 
-const PING_CHUNK = encoder.encode(': ping\n\n')
 const RETRY_CHUNK = encoder.encode('retry: 2000\n\n')
 const SSE_HEADERS = {
   'content-type': 'text/event-stream; charset=utf-8',
   'cache-control': 'no-cache, no-transform',
   'x-accel-buffering': 'no',
+} as const
+const WS_PROBE_HEADERS = {
+  upgrade: 'websocket',
+  'cache-control': 'no-store',
 } as const
 
 function authorizeDecision(decision: boolean | Response): Response | undefined {
@@ -165,16 +102,8 @@ function resolveChannelName(options: { name?: string | undefined, path?: string 
   return `anon:${crypto.randomUUID()}`
 }
 
-interface RoomState<TMember> {
-  readonly defaultOpts: RoomsOptions<TMember>
-  readonly clientCounts: Map<string, number>
-  /** Pings `sub` every `ms` on the timer all subscribers of that interval share; returns the call that stops it. */
-  schedulePing(ms: number, sub: Subscriber<TMember>): () => void
-  join(room: string, sub: Subscriber<TMember>): void
-  leave(room: string, sub: Subscriber<TMember>): void
-  size(room: string): number
-  getActiveConnections(): number
-  /** The kept events of `room` published after the one with `lastEventId`, none when that id is not kept. */
+interface RoomState<TMember> extends WsRoomState<TMember> {
+  /** The kept SSE events of `room` published after `lastEventId`, none when that id is not kept. */
   missedSince(room: string, lastEventId: string): Uint8Array[]
 }
 
@@ -342,151 +271,33 @@ function openRoomStream<TMember>(
   })
 }
 
-// One timer per ping interval, however many subscribers share it; it stops with the last of them.
-function createPingScheduler<TMember>(): (ms: number, sub: Subscriber<TMember>) => () => void {
-  const pingers = new Map<number, { subs: Set<Subscriber<TMember>>, timer: ReturnType<typeof setInterval> }>()
-  return (ms, sub) => {
-    let pinger = pingers.get(ms)
-    if (pinger === undefined) {
-      const subs = new Set<Subscriber<TMember>>()
-      const timer = setInterval(() => {
-        for (const each of [...subs])
-          each.send(PING_CHUNK)
-      }, ms)
-      ;(timer as unknown as { unref?: () => void }).unref?.()
-      pinger = { subs, timer }
-      pingers.set(ms, pinger)
-    }
-    const held = pinger
-    held.subs.add(sub)
-    return () => {
-      held.subs.delete(sub)
-      if (held.subs.size === 0 && pingers.get(ms) === held) {
-        clearInterval(held.timer)
-        pingers.delete(ms)
-      }
-    }
-  }
-}
-
-// Recent events with an id, per room, for `Last-Event-ID`. Bounded twice: `limit` events a room, and MAX_REPLAY_ROOMS rooms (the least recently published goes first).
-// Hands each frame to this process's streams and, once linked to the app's `store`, to every other process's. A frame crosses as its SSE text, so the other processes send it as it is.
-// Subscribes to the shared store only while at least one local connection is open so idle processes do not poll SQLite.
-function createRelay<TMember>(
-  map: Map<string, Set<Subscriber<TMember>>>,
-  remember: (room: string, id: string, chunk: Uint8Array) => void,
-  replayLimit: number,
-  hasSubscribers: () => boolean,
-) {
-  let forward: ((room: string, frame: Uint8Array, eventId: string | undefined) => void) | undefined
-  let subscription: (() => void) | undefined
-  let connectStore: (() => () => void) | undefined
-
-  function deliver(room: string, chunk: Uint8Array, eventId: string | undefined): void {
-    if (eventId !== undefined && eventId !== '' && replayLimit > 0)
-      remember(room, eventId, chunk)
-    const set = map.get(room)
-    if (set === undefined)
-      return
-    for (const sub of [...set]) {
-      try {
-        sub.send(chunk)
-      }
-      catch {
-        sub.close()
-      }
-    }
-  }
-
-  function unsubscribe(): void {
-    if (subscription === undefined)
-      return
-    const stop = subscription
-    subscription = undefined
-    stop()
-  }
-
-  function syncSubscription(): void {
-    if (hasSubscribers()) {
-      if (subscription === undefined && connectStore !== undefined)
-        subscription = connectStore()
-    }
-    else {
-      unsubscribe()
-    }
-  }
-
-  function link(api: ServerPluginAPI, name: string): void {
-    const store = api.inject(SHARED_STORE)
-    if (store === undefined)
-      return
-    unsubscribe()
-    const channel = `live:${name}`
-    const onStoreMessage = (payload: string) => {
-      const { room, frame, eventId } = JSON.parse(payload) as { room: string, frame: string, eventId?: string }
-      deliver(room, encoder.encode(frame), eventId)
-    }
-    forward = (room, frame, eventId) => {
-      store.publish(channel, JSON.stringify({ room, frame: decoder.decode(frame), eventId })).catch((error: unknown) => {
-        console.error(`@prunellejs/live: a message for room "${room}" did not reach the other processes:`, error)
-      })
-    }
-    connectStore = () => store.subscribe(channel, onStoreMessage)
-    syncSubscription()
-    api.onShutdown(() => {
-      forward = undefined
-      connectStore = undefined
-      unsubscribe()
-    })
-  }
-
-  return {
-    deliver,
-    link,
-    syncSubscription,
-    linked: () => forward !== undefined,
-    send(room: string, chunk: Uint8Array, eventId: string | undefined): void {
-      deliver(room, chunk, eventId)
-      forward?.(room, chunk, eventId)
-    },
-  }
-}
-
-function createReplayBuffer(limit: number): {
-  remember: (room: string, id: string, chunk: Uint8Array) => void
-  missedSince: (room: string, lastEventId: string) => Uint8Array[]
-} {
-  const buffers = new Map<string, { id: string, chunk: Uint8Array }[]>()
-  return {
-    remember(room, id, chunk) {
-      const buffer = buffers.get(room) ?? []
-      buffers.delete(room)
-      buffers.set(room, buffer)
-      buffer.push({ id, chunk })
-      if (buffer.length > limit)
-        buffer.shift()
-      if (buffers.size > MAX_REPLAY_ROOMS)
-        buffers.delete(buffers.keys().next().value!)
-    },
-    missedSince(room, lastEventId) {
-      const buffer = buffers.get(room)
-      const at = buffer?.findLastIndex(entry => entry.id === lastEventId) ?? -1
-      return at < 0 ? [] : buffer!.slice(at + 1).map(entry => entry.chunk)
-    },
-  }
-}
-
 const PER_PROCESS_NOTE = 'publish() reaches the streams of its own process only'
 
-function createEndpointPlugin<TMember>(
+function createEndpointPlugin<TMessage, TMember>(
   opts: RoomsEndpointOptions<TMember>,
   channelName: string,
   roomState: RoomState<TMember>,
+  handlers: Map<string, RegisteredMessageHandler<TMessage, TMember>>,
+  markStarted: () => void,
   linkRelay: (api: ServerPluginAPI, name: string) => void,
   closeAll: () => void,
 ): PrunellePlugin {
   if (typeof opts.member !== 'function')
     throw new TypeError(`@prunellejs/live: createRooms({ path: '${opts.path}' }) needs member(ctx), the member each stream joins as`)
+
+  const resolveRoom = (ctx: RequestContext): string =>
+    typeof opts.room === 'function' ? opts.room(ctx) : (opts.room ?? 'default')
+
+  const gateRequest = async (ctx: RequestContext, room: string): Promise<Response | undefined> => {
+    // Counts first: a flood of requests a full cap would refuse anyway never reaches the app's authorize.
+    const refused = refusalForCaps(roomState, ctx, room, opts)
+    if (refused !== undefined)
+      return refused
+    if (opts.authorize !== undefined)
+      return authorizeDecision(await opts.authorize(ctx, room))
+    return undefined
+  }
+
   return definePlugin({
     name: `@prunellejs/live(${opts.path})`,
     perProcess: PER_PROCESS_NOTE,
@@ -494,27 +305,87 @@ function createEndpointPlugin<TMember>(
       if (opts.authorize === undefined)
         ctx.warn(`prunelle.config.ts:1:1: warning: [live/authorize] the channel at ${opts.path} has no authorize, so anyone who can reach it joins the room and reads what it publishes: pass authorize(ctx, room) to say who may join, or authorize: () => true to say the channel is public.`)
     },
+    build(ctx) {
+      if (handlers.size > 0)
+        ctx.addHead(`<meta name="pru-ws" content="${escAttr(opts.path)}">`)
+    },
     server(api) {
+      markStarted()
       api.onShutdown(closeAll)
       linkRelay(api, channelName)
-      api.route('GET', opts.path, async (ctx) => {
-        const room = typeof opts.room === 'function' ? opts.room(ctx) : (opts.room ?? 'default')
-        // Counts first: a flood of requests a full cap would refuse anyway never reaches the app's authorize.
-        const refused = refusalForCaps(roomState, ctx, room, opts)
-        if (refused !== undefined)
-          return refused
-        if (opts.authorize !== undefined) {
-          const denied = authorizeDecision(await opts.authorize(ctx, room))
+      if (handlers.size === 0) {
+        api.route('GET', opts.path, async (ctx) => {
+          const room = resolveRoom(ctx)
+          const denied = await gateRequest(ctx, room)
           if (denied !== undefined)
             return denied
-        }
-        if (ctx.request.method === 'HEAD')
-          return new Response(null, { status: 200, headers: SSE_HEADERS })
+          if (ctx.request.method === 'HEAD')
+            return new Response(null, { status: 200, headers: SSE_HEADERS })
+          const member = await opts.member(ctx)
+          return openRoomStream(roomState, ctx, { ...opts, room, member })
+        })
+        return
+      }
+      const highWaterMark = opts.highWaterMark ?? DEFAULT_HIGH_WATER_MARK
+      const maxMessageBytes = opts.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES
+      api.ws(opts.path, async (ctx) => {
+        const room = resolveRoom(ctx)
+        const denied = await gateRequest(ctx, room)
+        if (denied !== undefined)
+          return denied
         const member = await opts.member(ctx)
-        return openRoomStream(roomState, ctx, { ...opts, room, member })
+        const rechecked = refusalForCaps(roomState, ctx, room, opts)
+        if (rechecked !== undefined)
+          return rechecked
+        return openRoomSocket(roomState, ctx, {
+          ...opts,
+          room,
+          member,
+          handlers,
+          clientId: clientIdOf(roomState, ctx, opts),
+          highWaterMark,
+          maxMessageBytes,
+          isOverCap: () => refusalForCaps(roomState, ctx, room, opts) !== undefined,
+        })
+      }, { maxPayloadLength: maxMessageBytes })
+      api.route('GET', opts.path, async (ctx) => {
+        if (ctx.request.method === 'HEAD') {
+          const room = resolveRoom(ctx)
+          const denied = await gateRequest(ctx, room)
+          if (denied !== undefined)
+            return denied
+          return new Response(null, { status: 200, headers: WS_PROBE_HEADERS })
+        }
+        return new Response('Upgrade Required', {
+          status: 426,
+          headers: { ...WS_PROBE_HEADERS, 'content-type': 'text/plain; charset=utf-8' },
+        })
       })
     },
   })
+}
+
+function registerMessageHandler<TMessage, TMember, S extends StandardSchemaV1>(
+  hasPath: boolean,
+  started: boolean,
+  handlers: Map<string, RegisteredMessageHandler<TMessage, TMember>>,
+  type: string,
+  schema: S,
+  handler: LiveMessageHandler<TMessage, TMember, S>,
+): void {
+  if (!hasPath)
+    throw new TypeError('@prunellejs/live: on() needs createRooms({ path }) so prunelle can mount its WebSocket endpoint')
+  if (started)
+    throw new Error('@prunellejs/live: on() must be called when the room is defined, before the server starts')
+  if (type.length === 0)
+    throw new RangeError('@prunellejs/live: on() requires a non-empty message type')
+  if (handlers.has(type))
+    throw new Error(`@prunellejs/live: duplicate message handler "${type}"`)
+  if (!isStandardSchema(schema))
+    throw new TypeError(`@prunellejs/live: on("${type}", schema, handler) requires a Standard Schema`)
+  if (typeof handler !== 'function')
+    throw new TypeError(`@prunellejs/live: on("${type}", schema, handler) requires a handler function`)
+  handlers.set(type, { schema, handler: handler as RegisteredMessageHandler<TMessage, TMember>['handler'] })
 }
 
 type SyncRoomsOptions<TMember> =
@@ -523,23 +394,26 @@ type SyncRoomsOptions<TMember> =
 
 export function createRooms<TMessage, TMember = undefined>(
   options?: SyncRoomsOptions<TMember>,
-): Rooms<TMessage, TMember, Response>
+): Rooms<TMessage, TMember, Response, never>
 export function createRooms<TMessage, TMember = undefined>(
   options: RoomsOptions<TMember>,
-): Rooms<TMessage, TMember, Response | Promise<Response>>
+): Rooms<TMessage, TMember, Response | Promise<Response>, never>
 export function createRooms<TMessage, TMember = undefined>(
   options: RoomsOptions<TMember> = {},
-): Rooms<TMessage, TMember, Response | Promise<Response>> {
+): Rooms<TMessage, TMember, Response | Promise<Response>, never> {
   const defaultOpts: RoomsOptions<TMember> = options
   const channelName = resolveChannelName(options)
 
   const map = new Map<string, Set<Subscriber<TMember>>>()
   const clientCounts = new Map<string, number>()
+  const handlers = new Map<string, RegisteredMessageHandler<TMessage, TMember>>()
   let activeConnections = 0
+  let started = false
 
   const replayLimit = Math.max(0, Math.floor(options.replay ?? 0))
-  const { remember, missedSince } = createReplayBuffer(replayLimit)
-  const relay = createRelay(map, remember, replayLimit, () => activeConnections > 0)
+  const byteReplay = createReplayBuffer<Uint8Array>(replayLimit)
+  const textReplay = createReplayBuffer<string>(replayLimit)
+  const relay = createRelay(map, byteReplay.remember, textReplay.remember, replayLimit, () => activeConnections > 0, () => handlers.size > 0)
 
   function join(room: string, sub: Subscriber<TMember>): void {
     let set = map.get(room)
@@ -549,8 +423,7 @@ export function createRooms<TMessage, TMember = undefined>(
     }
     if (!set.has(sub)) {
       set.add(sub)
-      activeConnections++
-      if (activeConnections === 1)
+      if (++activeConnections === 1)
         relay.syncSubscription()
     }
   }
@@ -559,47 +432,32 @@ export function createRooms<TMessage, TMember = undefined>(
     const set = map.get(room)
     if (set === undefined)
       return
-    if (set.delete(sub)) {
-      activeConnections--
-      if (activeConnections === 0)
-        relay.syncSubscription()
-    }
+    if (set.delete(sub) && --activeConnections === 0)
+      relay.syncSubscription()
     if (set.size === 0)
       map.delete(room)
   }
 
-  function members(room: string): TMember[] {
+  const members = (room: string): TMember[] => {
     const set = map.get(room)
-    if (set === undefined)
-      return []
-    const out: TMember[] = []
-    for (const sub of set)
-      out.push(sub.member)
-    return out
+    return set === undefined ? [] : [...set].map(sub => sub.member)
   }
-
-  function size(room: string): number {
-    return map.get(room)?.size ?? 0
-  }
+  const size = (room: string): number => map.get(room)?.size ?? 0
 
   function publish(room: string, message: TMessage, event?: string, eventId?: string): void {
-    // Validate event & id eagerly even if room is empty so injection attempts always fail fast
-    assertSafeSseField(event, 'event name')
-    assertSafeSseField(eventId, 'event id')
+    assertSafeEventField(event, 'event name')
+    assertSafeEventField(eventId, 'event id')
     const keep = eventId !== undefined && eventId !== '' && replayLimit > 0
     if (!keep && !relay.linked() && size(room) === 0)
       return
-    relay.send(room, encodeEvent(message, event, eventId), eventId)
-  }
-
-  // A coalesced message describes this process's streams (`size`, `members`), so it stays with them.
-  function publishHere(room: string, message: TMessage, event?: string): void {
-    if (size(room) > 0)
-      relay.deliver(room, encodeEvent(message, event), undefined)
+    if (handlers.size > 0)
+      relay.sendText(room, encodeWsFrame(message, event, eventId), eventId)
+    else
+      relay.sendBytes(room, encodeEvent(message, event, eventId), eventId)
   }
 
   function coalesce(build: (room: string) => TMessage, event?: string): (room: string) => void {
-    assertSafeSseField(event, 'event name')
+    assertSafeEventField(event, 'event name')
     const pending = new Set<string>()
     return (room: string) => {
       if (pending.has(room))
@@ -611,7 +469,10 @@ export function createRooms<TMessage, TMember = undefined>(
         if (size(room) === 0)
           return
         try {
-          publishHere(room, build(room), event)
+          if (handlers.size > 0)
+            relay.deliverText(room, encodeWsFrame(build(room), event), undefined)
+          else
+            relay.deliverBytes(room, encodeEvent(build(room), event), undefined)
         }
         catch (error) {
           console.error(`@prunellejs/live: coalesced message for room "${room}" was dropped:`, error)
@@ -620,17 +481,16 @@ export function createRooms<TMessage, TMember = undefined>(
     }
   }
 
-  const schedulePing = createPingScheduler<TMember>()
-
   const roomState: RoomState<TMember> = {
     defaultOpts,
     clientCounts,
-    schedulePing,
+    schedulePing: createPingScheduler<TMember>(),
     join,
     leave,
     size,
     getActiveConnections: () => activeConnections,
-    missedSince,
+    missedSince: byteReplay.missedSince,
+    missedSinceText: textReplay.missedSince,
   }
 
   function stream(ctx: RequestContext, opts: StreamOptions<TMember>): Response | Promise<Response> {
@@ -651,7 +511,6 @@ export function createRooms<TMessage, TMember = undefined>(
     return openRoomStream(roomState, ctx, opts)
   }
 
-  // An open stream would hold a graceful stop until its timeout.
   function closeAll(): void {
     for (const set of [...map.values()]) {
       for (const sub of [...set])
@@ -664,10 +523,26 @@ export function createRooms<TMessage, TMember = undefined>(
         name: options.name !== undefined && options.name.length > 0 ? `@prunellejs/live(${options.name})` : '@prunellejs/live',
         perProcess: PER_PROCESS_NOTE,
         server(api) {
+          started = true
           api.onShutdown(closeAll)
           relay.link(api, channelName)
         },
       })
-    : createEndpointPlugin(options, channelName, roomState, relay.link, closeAll)
-  return { ...plugin, join, leave, members, size, publish, coalesce, stream }
+    : createEndpointPlugin(options, channelName, roomState, handlers, () => { started = true }, relay.link, closeAll)
+
+  const handle: Rooms<TMessage, TMember, Response | Promise<Response>, never> = {
+    ...plugin,
+    on<K extends string, S extends StandardSchemaV1>(type: K, schema: S, handler: LiveMessageHandler<TMessage, TMember, S>) {
+      registerMessageHandler(options.path !== undefined, started, handlers, type, schema, handler)
+      return handle as unknown as Rooms<TMessage, TMember, Response | Promise<Response>, Record<K, never>>
+    },
+    join,
+    leave,
+    members,
+    size,
+    publish,
+    coalesce,
+    stream,
+  }
+  return handle
 }

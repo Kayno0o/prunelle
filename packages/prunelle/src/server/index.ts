@@ -13,6 +13,7 @@ import type { NotifyError } from './errors'
 import type { PhaseTiming } from './health'
 
 import type { DeniedInfo, EmbeddedServerConfig, PrunelleApp, PrunelleServer, Middleware, RequestContext, ServeOptions } from './http'
+import type { WebSocketHandlers } from './websocket'
 import type { RateLimiter, RateLimitStore } from './rate-limit'
 import { memoryLimiters } from './rate-limit'
 export { rateLimitKey } from './rate-limit'
@@ -57,6 +58,7 @@ import { actionRoutePrefix, createAncestorMiddlewareLookup, fastPathname, inferR
 import { hasActionErrorCookie, isRead, serveHandlers } from './serve-handlers'
 import { buildSecurityHeaderEntries, isLoopbackHost, resolveHstsValue, resolveTrustProxy, verifyOrigin } from './security'
 import { createStreamTracker } from './stream'
+import { createBunWebSocketHandler, createUpgradeHandler } from './websocket'
 
 export type { PrunelleLocals } from './public'
 
@@ -80,6 +82,7 @@ export { DEFAULT_COOP, DEFAULT_CORP, DEFAULT_CSP, DEFAULT_HSTS, DEFAULT_PERMISSI
 export type { SecurityHeadersOptions, TrustProxy } from './security'
 export { formatIssuePath, formatSchemaIssues, validateSchema, validateSchemaSync } from './standard-schema'
 export type { InferInput, InferOutput, StandardJSONSchemaConverter, StandardJSONSchemaOptions, StandardJSONSchemaTarget, StandardSchemaIssue, StandardSchemaV1, ValidationFailure, ValidationResult, ValidationSuccess } from './standard-schema'
+export type { PluginWebSocketOptions, WebSocketConnection, WebSocketHandlers, WebSocketUpgradeHandler, WebSocketUpgradeOutcome, WebSocketUpgradeResult } from './websocket'
 
 // Matches Bun.serve's 30 s idle timeout, which a streamed page turns off.
 const DEFAULT_STREAM_TIMEOUT = 30_000
@@ -406,9 +409,21 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
   const handle = observe?.(handleRequest) ?? handleRequest
 
   const runRequest = (req: Request, remoteIp: string | undefined, setIdleTimeout: (seconds: number) => void): Promise<Response> => runWithAppContext(serverAppCtx, () => handleInternal(req, remoteIp, setIdleTimeout, true))
-  const handlers = (server: () => PrunelleServer | undefined) => serveHandlers(server, { files, fastPrerenderedMap, fastStaticPages, fastCachedPages, hasActions, regionPaths, pluginRouter, healthPath, healthHandler, resolveRequestId, runRequest, runFast, notifyError, serverError, fileGone, observe, cors: corsWrap })
+  const upgrade = createUpgradeHandler({
+    appCtx: serverAppCtx, pluginHost, pluginMiddlewaresFor, actions, resolveRequestId, trustProxy, httpsSite, consent, refuseCrossSite, finish, notifyError, serverError,
+  })
+  const websocket = pluginHost.hasWebSockets
+    ? createBunWebSocketHandler({ appCtx: serverAppCtx, streams, maxPayloadLength: pluginHost.wsMaxPayloadLength, idleTimeout: pluginHost.wsIdleTimeout })
+    : undefined
+  const handlers = (server: () => PrunelleServer | undefined) => serveHandlers(server, {
+    files, fastPrerenderedMap, fastStaticPages, fastCachedPages, hasActions, regionPaths, pluginRouter,
+    wsRouter: pluginHost.hasWebSockets ? pluginHost.wsRouter : undefined,
+    runUpgrade: pluginHost.hasWebSockets ? upgrade : undefined,
+    websocket,
+    healthPath, healthHandler, resolveRequestId, runRequest, runFast, notifyError, serverError, fileGone, observe, cors: corsWrap,
+  })
 
-  return appFacade({ config, plugins, handle, handlers, maxRequestBodySize, pluginHost, actions, inject: serverAppCtx.inject, streams, securityRecord })
+  return appFacade({ config, plugins, handle, upgrade, handlers, maxRequestBodySize, pluginHost, actions, inject: serverAppCtx.inject, streams, securityRecord })
 }
 
 interface FastDispatchDeps {
@@ -513,6 +528,7 @@ interface AppFacadeDeps {
   config: EmbeddedServerConfig
   plugins: PerProcessInput['plugins']
   handle: PrunelleApp['handle']
+  upgrade: NonNullable<PrunelleApp['upgrade']>
   inject: NonNullable<PrunelleApp['inject']>
   handlers: (server: () => PrunelleServer | undefined) => ReturnType<typeof serveHandlers>
   maxRequestBodySize: number
@@ -526,13 +542,19 @@ interface AppFacadeDeps {
 function appFacade(deps: AppFacadeDeps): PrunelleApp {
   const { config, plugins, handlers, pluginHost, streams } = deps
   function serve(port = 3000, hostname = '127.0.0.1', serveOptions: ServeOptions = {}): PrunelleServer {
-    const server: PrunelleServer = Bun.serve({ port, hostname, reusePort: serveOptions.reusePort === true, idleTimeout: 30, maxRequestBodySize: deps.maxRequestBodySize, development: false, ...handlers(() => server) })
+    let server: PrunelleServer | undefined
+    const h = handlers(() => server)
+    const base = { port, hostname, reusePort: serveOptions.reusePort === true, idleTimeout: 30, maxRequestBodySize: deps.maxRequestBodySize, development: false as const, routes: h.routes, error: h.error }
+    server = h.websocket !== undefined
+      ? Bun.serve<WebSocketHandlers>({ ...base, fetch: h.fetch, websocket: h.websocket })
+      : (Bun.serve({ ...base, fetch: h.fetch as (req: Request) => Response | Promise<Response> }) as unknown as PrunelleServer)
     return server
   }
   return {
     handle: deps.handle,
+    upgrade: deps.upgrade,
     serve,
-    reloadInto: server => server.reload(handlers(() => server)),
+    reloadInto: server => server.reload(handlers(() => server) as Parameters<PrunelleServer['reload']>[0]),
     perProcessState: () => perProcessState({
       store: config.store,
       limiters: memoryLimiters() + pluginHost.rateLimits.limiters,

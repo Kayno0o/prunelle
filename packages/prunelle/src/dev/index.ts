@@ -1,10 +1,10 @@
 // prunelle dev: incremental cached rebuilds, serialized rebuild queue, CSS hot-swap, streaming reload injection,
 // SSE error push, and live config reload.
 
-import type { Server } from 'bun'
+import type { Server, WebSocketHandler } from 'bun'
 import type { BuildCacheStats } from '../build/graph'
 
-import type { PrunelleApp } from '../server/index'
+import type { PrunelleApp, WebSocketHandlers } from '../server/index'
 import type { TrustProxy } from '../server/security'
 import type { RecycleReason } from './protocol'
 import type { PendingBuild } from './queue'
@@ -15,6 +15,7 @@ import { build, createBuildCache } from '../build/index'
 import { loadConfig, resolveServerConfig } from '../plugins/index'
 import { DEFAULT_MAX_REQUEST_BODY_SIZE } from '../server/http'
 import { createServer } from '../server/index'
+import { DEFAULT_WS_IDLE_TIMEOUT, DEFAULT_WS_MAX_PAYLOAD_LENGTH, isWebSocketUpgrade } from '../server/websocket'
 import { createDevRuntimeErrorSink, recordDevBuildError } from './error-log'
 import { createModuleStore } from './modules'
 import { createDevHostCheck } from './host-check'
@@ -71,14 +72,58 @@ function cleanDevArtifacts(devRoot: string): void {
   }
 }
 
+const DEV_WEBSOCKET: WebSocketHandler<WebSocketHandlers> = {
+  maxPayloadLength: DEFAULT_WS_MAX_PAYLOAD_LENGTH,
+  idleTimeout: DEFAULT_WS_IDLE_TIMEOUT,
+  sendPings: true,
+  open(ws) {
+    try {
+      ws.data.open?.(ws)
+    }
+    catch (err) {
+      console.error('[prunelle dev] WebSocket open handler threw:', err)
+      ws.close(1011, 'Internal error')
+    }
+  },
+  message(ws, data) {
+    const fn = ws.data.message
+    if (fn === undefined)
+      return
+    try {
+      const out = fn(ws, data)
+      if (out instanceof Promise)
+        out.catch((err: unknown) => console.error('[prunelle dev] WebSocket message handler rejected:', err))
+    }
+    catch (err) {
+      console.error('[prunelle dev] WebSocket message handler threw:', err)
+    }
+  },
+  close(ws, code, reason) {
+    try {
+      ws.data.close?.(ws, code, reason)
+    }
+    catch (err) {
+      console.error('[prunelle dev] WebSocket close handler threw:', err)
+    }
+  },
+  drain(ws) {
+    try {
+      ws.data.drain?.(ws)
+    }
+    catch (err) {
+      console.error('[prunelle dev] WebSocket drain handler threw:', err)
+    }
+  },
+}
+
 function startDevHttpServer(
   options: DevServerOptions,
   maxRequestBodySize: number,
   configPort: number | undefined,
-  onFetch: (request: Request, srv: Server<undefined>) => Promise<Response>,
-): { server: Server<undefined>, url: string } {
+  onFetch: (request: Request, srv: Server<WebSocketHandlers>) => Promise<Response | undefined>,
+): { server: Server<WebSocketHandlers>, url: string } {
   const hostname = options.hostname ?? '127.0.0.1'
-  const serveOptions = { maxRequestBodySize, fetch: onFetch }
+  const serveOptions = { maxRequestBodySize, fetch: onFetch, websocket: DEV_WEBSOCKET }
   const server = options.unix !== undefined
     ? Bun.serve({ ...serveOptions, unix: options.unix })
     : Bun.serve({ ...serveOptions, port: options.port ?? configPort ?? 3000, hostname, idleTimeout: 30 })
@@ -91,7 +136,7 @@ function startDevHttpServer(
 
 async function handleAppFetch(
   request: Request,
-  srv: Server<undefined>,
+  srv: Server<WebSocketHandlers>,
   state: {
     root: string
     unix: string | undefined
@@ -103,7 +148,7 @@ async function handleAppFetch(
     trustedOrigins: readonly string[] | undefined
     trustProxy: TrustProxy | undefined
   },
-): Promise<Response> {
+): Promise<Response | undefined> {
   const refused = state.checkHost?.(request)
   if (refused !== undefined)
     return refused
@@ -118,6 +163,16 @@ async function handleAppFetch(
   if (state.lastError !== undefined)
     return buildErrorResponse(request, state.lastError, state.reloadAssets.script)
 
+  if (isWebSocketUpgrade(request) && state.app?.upgrade !== undefined) {
+    const outcome = await state.app.upgrade(request, remoteIp)
+    if (!outcome.upgraded)
+      return outcome.response
+    const upgradeOpts = outcome.headers !== undefined ? { data: outcome.handlers, headers: outcome.headers } : { data: outcome.handlers }
+    if (srv.upgrade(request, upgradeOpts))
+      return undefined
+    return new Response('Upgrade Required', { status: 426, headers: { upgrade: 'websocket' } })
+  }
+
   const res = await state.app!.handle(request, remoteIp, seconds => srv.timeout(request, seconds))
   const ct = res.headers.get('content-type') ?? ''
   const isStreamedHtml = ct.includes('text/html') && request.method !== 'HEAD' && res.body !== null && !res.headers.has('content-length')
@@ -130,6 +185,7 @@ export async function devServer(options: DevServerOptions): Promise<{
   url: string
   assetPrefix: string
   allowedOrigins: readonly string[]
+  currentApp: () => PrunelleApp | undefined
   stop: () => Promise<void>
   rebuild: () => Promise<void>
   stats: () => BuildCacheStats
@@ -265,6 +321,7 @@ export async function devServer(options: DevServerOptions): Promise<{
     url,
     assetPrefix: activeAssetPrefix,
     allowedOrigins,
+    currentApp: () => current?.app,
     rebuild: () => queue.now(),
     stats: () => ({ ...buildCache.stats }),
     stop() {

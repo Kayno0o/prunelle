@@ -2,13 +2,14 @@
 
 import type { BuildManifest } from '../build/index'
 import type { AppRuntimeContext } from '../plugins/context'
-import type { PrunellePlugin, MiddlewareOptions, PluginRouteOptions, ServerPluginAPI } from '../plugins/index'
+import type { PrunellePlugin, MiddlewareOptions, PluginRouteOptions, PluginWebSocketOptions, ServerPluginAPI, WebSocketUpgradeHandler } from '../plugins/index'
 import type { HealthCheckEntry } from './health'
 import type { RequestHook } from './request-log'
 import type { NotifyError } from './errors'
 import type { EmbeddedServerConfig, Middleware, RequestContext } from './http'
 
 import type { TrustProxy } from './security'
+import { DEFAULT_WS_IDLE_TIMEOUT, DEFAULT_WS_MAX_PAYLOAD_LENGTH } from './websocket'
 import { runWithAppContext } from '../plugins/context'
 import { enforceRequirements } from '../plugins/requires'
 import { normalizeConsentConfig, registerConsentRoute } from './consent'
@@ -30,6 +31,15 @@ export interface PluginRouteDef {
   /** The catch-all takes an encoded separator for this method (`PluginRouteOptions.encodedSlashes`). */
   encodedSlashes: boolean
   /** The path as the plugin registered it (`/reset/:token`), told to `onRequestEnd` hooks as the route. */
+  path: string
+}
+
+export interface PluginWebSocketDef {
+  plugin: string
+  handler: WebSocketUpgradeHandler
+  csrf: boolean
+  trustedOrigins: Set<string> | undefined
+  trustProxy: TrustProxy
   path: string
 }
 
@@ -155,20 +165,17 @@ function createMiddlewareLookup(scopedMiddlewares: readonly ScopedMiddleware[]) 
   return { allMiddlewares, hasPathScopedMiddlewares, middlewaresFor, middlewaresForPaths, isGatedByPlugin }
 }
 
-export async function createServerPluginHost(options: ServerPluginHostOptions) {
-  const { plugins, config, manifest, appCtx, trustedOrigins, trustProxy } = options
-  const shared = config.store === undefined ? undefined : openSharedStore(config.store, options.root)
-  if (shared !== undefined)
-    appCtx.provide(SHARED_STORE, shared)
-  // The counters of every limited route and action of this server, dropped with it.
-  const rateLimits = createServerRateLimitStore({ shared })
-  const scopedMiddlewares: ScopedMiddleware[] = []
-  const healthChecks: HealthCheckEntry[] = []
-  const shutdownHooks: { plugin: string, hook: () => void | Promise<void> }[] = []
-  const requestHooks: RequestHook[] = []
-  const rewrites: ((pathname: string, ctx: RequestContext) => string | undefined)[] = []
+function createRouteTables(
+  trustedOrigins: Set<string> | undefined,
+  trustProxy: TrustProxy,
+  rateLimits: ReturnType<typeof createServerRateLimitStore>,
+) {
   const router = new Router<Map<string, PluginRouteDef>>()
   const routeEntries = new Map<string, Map<string, PluginRouteDef>>()
+  const wsRouter = new Router<PluginWebSocketDef>()
+  const wsEntries = new Map<string, PluginWebSocketDef>()
+  let wsMaxPayloadLength = DEFAULT_WS_MAX_PAYLOAD_LENGTH
+  let wsIdleTimeout = DEFAULT_WS_IDLE_TIMEOUT
 
   const registerRouteFor = (pluginName: string) => (
     method: string,
@@ -194,9 +201,8 @@ export async function createServerPluginHost(options: ServerPluginHostOptions) {
         router.add(normPath, byMethod, { encodedSlashes })
     }
     let routeTrustedOrigins = trustedOrigins
-    if (routeOptions?.trustedOrigins !== undefined && routeOptions.trustedOrigins.length > 0) {
+    if (routeOptions?.trustedOrigins !== undefined && routeOptions.trustedOrigins.length > 0)
       routeTrustedOrigins = new Set([...(trustedOrigins ?? []), ...routeOptions.trustedOrigins])
-    }
     const limit = routeOptions?.rateLimit
     let limited = handler
     if (limit !== undefined) {
@@ -217,6 +223,69 @@ export async function createServerPluginHost(options: ServerPluginHostOptions) {
       path: normPath,
     })
   }
+
+  const registerWsFor = (pluginName: string) => (
+    path: string,
+    handler: WebSocketUpgradeHandler,
+    wsOptions?: PluginWebSocketOptions,
+  ): void => {
+    const normPath = path.length > 1 && path.endsWith('/') ? path.slice(0, -1) : path
+    const existing = wsEntries.get(normPath)
+    if (existing !== undefined)
+      throw new Error(`prunelle: plugin "${pluginName}" registered WS ${normPath}, which collides with "${existing.plugin}". Mount one of the plugins on a different path.`)
+    let routeTrustedOrigins = trustedOrigins
+    if (wsOptions?.trustedOrigins !== undefined && wsOptions.trustedOrigins.length > 0)
+      routeTrustedOrigins = new Set([...(trustedOrigins ?? []), ...wsOptions.trustedOrigins])
+    const limit = wsOptions?.rateLimit
+    let limited: WebSocketUpgradeHandler = handler
+    if (limit !== undefined) {
+      assertRateLimit(limit, `WS ${normPath} from "${pluginName}"`)
+      const limiter = rateLimits.limiter(limit, `ws:${normPath}`)
+      limited = async (ctx) => {
+        const retryAfter = await hitFor(limiter, limit, ctx)
+        return retryAfter > 0 ? tooManyRequests(retryAfter) : handler(ctx)
+      }
+    }
+    if (wsOptions?.maxPayloadLength !== undefined && wsOptions.maxPayloadLength > wsMaxPayloadLength)
+      wsMaxPayloadLength = wsOptions.maxPayloadLength
+    if (wsOptions?.idleTimeout !== undefined && wsOptions.idleTimeout > wsIdleTimeout)
+      wsIdleTimeout = wsOptions.idleTimeout
+    const def: PluginWebSocketDef = {
+      plugin: pluginName,
+      handler: limited,
+      csrf: wsOptions?.csrf ?? true,
+      trustedOrigins: routeTrustedOrigins,
+      trustProxy: wsOptions?.trustProxy ?? trustProxy,
+      path: normPath,
+    }
+    wsEntries.set(normPath, def)
+    wsRouter.add(normPath, def)
+  }
+
+  return {
+    router,
+    wsRouter,
+    routeEntries,
+    wsEntries,
+    registerRouteFor,
+    registerWsFor,
+    getWsConfig: () => ({ hasWebSockets: wsEntries.size > 0, wsMaxPayloadLength, wsIdleTimeout }),
+  }
+}
+
+export async function createServerPluginHost(options: ServerPluginHostOptions) {
+  const { plugins, config, manifest, appCtx, trustedOrigins, trustProxy } = options
+  const shared = config.store === undefined ? undefined : openSharedStore(config.store, options.root)
+  if (shared !== undefined)
+    appCtx.provide(SHARED_STORE, shared)
+  // The counters of every limited route and action of this server, dropped with it.
+  const rateLimits = createServerRateLimitStore({ shared })
+  const scopedMiddlewares: ScopedMiddleware[] = []
+  const healthChecks: HealthCheckEntry[] = []
+  const shutdownHooks: { plugin: string, hook: () => void | Promise<void> }[] = []
+  const requestHooks: RequestHook[] = []
+  const rewrites: ((pathname: string, ctx: RequestContext) => string | undefined)[] = []
+  const { router, wsRouter, routeEntries, wsEntries, registerRouteFor, registerWsFor, getWsConfig } = createRouteTables(trustedOrigins, trustProxy, rateLimits)
 
   let disposed = false
   async function dispose(): Promise<void> {
@@ -275,6 +344,7 @@ export async function createServerPluginHost(options: ServerPluginHostOptions) {
             scopedMiddlewares.push({ mw, scope: middlewareOptions?.scope ?? 'all', exact: middlewareOptions?.exact })
           },
           route: registerRouteFor(plugin.name),
+          ws: registerWsFor(plugin.name),
           rateLimiter(limit, name) {
             assertRateLimit(limit, `the rateLimiter of "${plugin.name}"`)
             return rateLimits.limiter(limit, `${plugin.name}:${name ?? `#${++limiters}`}`)
@@ -301,7 +371,10 @@ export async function createServerPluginHost(options: ServerPluginHostOptions) {
         await runWithAppContext(appCtx, () => plugin.server!(pluginApi))
       }
     }
-    const claims = [...routeEntries].flatMap(([path, byMethod]) => [...byMethod].map(([method, def]) => ({ plugin: def.plugin, method, path })))
+    const claims = [
+      ...[...routeEntries].flatMap(([path, byMethod]) => [...byMethod].map(([method, def]) => ({ plugin: def.plugin, method, path }))),
+      ...[...wsEntries].map(([path, def]) => ({ plugin: def.plugin, method: 'GET', path })),
+    ]
     const [shadow] = shadowedPages(manifest.routes, claims)
     if (shadow !== undefined)
       throw new Error(`prunelle: ${shadowMessage(shadow)}`)
@@ -311,7 +384,17 @@ export async function createServerPluginHost(options: ServerPluginHostOptions) {
     throw error
   }
 
-  return { router, rewrites, healthChecks, requestHooks, ...createMiddlewareLookup(scopedMiddlewares), rateLimits, dispose }
+  return {
+    router,
+    wsRouter,
+    ...getWsConfig(),
+    rewrites,
+    healthChecks,
+    requestHooks,
+    ...createMiddlewareLookup(scopedMiddlewares),
+    rateLimits,
+    dispose,
+  }
 }
 
 export type ServerPluginHost = Awaited<ReturnType<typeof createServerPluginHost>>

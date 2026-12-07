@@ -22,3 +22,14 @@ export type DevChildMessage =
   | { t: 'ready', assetPrefix: string, allowedOrigins?: readonly string[] | undefined }
   | { t: 'event', payload: string }
   | { t: 'recycle', reason: RecycleReason }
+  | { t: 'ws:accept', id: number, headers?: [string, string][] | undefined }
+  | { t: 'ws:reject', id: number, status: number, headers: [string, string][], body: string }
+  | { t: 'ws:send', id: number, text?: string | undefined, bin?: string | undefined }
+  | { t: 'ws:close', id: number, code?: number | undefined, reason?: string | undefined }
+
+export type DevParentMessage =
+  | { t: 'stop' }
+  | { t: 'ws:open', id: number, url: string, headers: [string, string][], remoteIp?: string | undefined }
+  | { t: 'ws:ready', id: number }
+  | { t: 'ws:msg', id: number, text?: string | undefined, bin?: string | undefined }
+  | { t: 'ws:closed', id: number, code: number, reason: string }

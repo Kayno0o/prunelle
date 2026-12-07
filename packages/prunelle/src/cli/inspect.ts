@@ -123,6 +123,13 @@ async function discoverPluginRoutes(
             else if (!methods.includes(upper))
               methods.push(upper)
           },
+          ws: (path) => {
+            const methods = byPath.get(path)
+            if (methods === undefined)
+              byPath.set(path, ['WS'])
+            else if (!methods.includes('WS'))
+              methods.push('WS')
+          },
           rateLimiter: () => ({ hit: () => 0, peek: () => 0 }),
           rewrite: () => {},
           provide: appCtx.provide,

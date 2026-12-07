@@ -29,3 +29,4 @@ export type { CspDirectives, SecurityHeadersOptions, TrustProxy } from './securi
 export { formatIssuePath, formatSchemaIssues, validateSchema, validateSchemaSync } from './standard-schema'
 export type { InferInput, InferOutput, StandardSchemaIssue, StandardSchemaV1, ValidationFailure, ValidationResult, ValidationSuccess } from './standard-schema'
 export { esc, escAttr, escJson, escXml, raw } from '../ssr/index'
+export type { PluginWebSocketOptions, WebSocketConnection, WebSocketHandlers, WebSocketUpgradeHandler, WebSocketUpgradeOutcome, WebSocketUpgradeResult } from './websocket'

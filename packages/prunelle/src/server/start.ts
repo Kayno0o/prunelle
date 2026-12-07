@@ -36,6 +36,7 @@ export async function startServer(options: StartOptions): Promise<{ app: Prunell
   const server = current.serve(options.port, options.hostname, { reusePort: options.reusePort })
   const app: PrunelleApp = {
     handle: async (request, remoteIp, setIdleTimeout) => current.handle(request, remoteIp, setIdleTimeout),
+    upgrade: async (request, remoteIp) => current.upgrade!(request, remoteIp),
     serve: () => server,
     perProcessState: () => current.perProcessState?.() ?? [],
     closeStreams: async () => current.closeStreams?.(),

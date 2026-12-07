@@ -1,5 +1,6 @@
 // HTTP helpers, MIME table, RequestContext factory, and island tag scanner for Prunelle server.
 
+import type { Server } from 'bun'
 import type { BuildManifest } from '../build/index'
 import type { PrunelleChild } from '../jsx-runtime'
 import type { ServerErrorInfo, ServerRuntimeConfig, ServiceKey } from '../plugins/index'
@@ -7,6 +8,7 @@ import type { NormalizedConsentConfig, RequestConsent } from './consent'
 import type { Cookies } from './cookies'
 import type { PrunelleLocals, PrunelleRoutes } from './public'
 import type { TrustProxy } from './security'
+import type { WebSocketHandlers, WebSocketUpgradeOutcome } from './websocket'
 import { createRequestConsent } from './consent'
 import { CookieStore } from './cookies'
 import { cancelQuietly } from './discard'
@@ -170,7 +172,7 @@ export type RouteContext<Path extends RoutePattern = RoutePattern> = RequestCont
 
 export type Middleware = (ctx: RequestContext, next: () => Promise<Response>) => Response | Promise<Response>
 
-export type PrunelleServer = ReturnType<typeof Bun.serve>
+export type PrunelleServer = Server<WebSocketHandlers>
 
 export interface ServeOptions {
   /** Lets other processes listen on the same port (`SO_REUSEPORT`, Linux), the kernel spreading connections across them: `prunelle start --workers` sets it. */
@@ -179,6 +181,8 @@ export interface ServeOptions {
 
 export interface PrunelleApp {
   handle: (request: Request, remoteIp?: string, setIdleTimeout?: (seconds: number) => void) => Promise<Response>
+  /** Runs the full WebSocket upgrade pipeline (origin check, rewrites, middlewares, plugin upgrade handler) without needing a listening socket. */
+  upgrade?: (request: Request, remoteIp?: string) => Promise<WebSocketUpgradeOutcome>
   serve: (port?: number, hostname?: string, options?: ServeOptions) => PrunelleServer
   /** @internal What each process of this app keeps alone, one clause each, when several serve it with no `store`: `prunelle start --workers` warns with them. */
   perProcessState?: () => string[]

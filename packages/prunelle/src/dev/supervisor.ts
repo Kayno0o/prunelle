@@ -2,14 +2,16 @@
 
 import type { FSWatcher } from 'node:fs'
 import type { Subprocess } from 'bun'
-import type { DevChildMessage, DevChildOptions } from './protocol'
+import type { DevChildMessage, DevChildOptions, DevParentMessage } from './protocol'
 import { existsSync, mkdtempSync, rmSync, watch } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { isWebSocketUpgrade } from '../server/websocket'
 import { recordDevCrashError } from './error-log'
 import { createDevHostCheck } from './host-check'
 import { DEV_CHILD_ENV, DEV_CLIENT_IP_HEADER } from './protocol'
 import { buildErrorResponse, createReloadHub, makeDevReloadAssets } from './reload'
+import { createSupervisorWsBridge } from './ws-bridge'
 
 export interface DevSupervisorOptions {
   root: string
@@ -57,10 +59,46 @@ async function stopChild(child: Child): Promise<void> {
   clearTimeout(kill)
 }
 
+function restartDirs(root: string, routesDir: string | undefined): readonly (readonly [string, boolean])[] {
+  return [[root, false], [join(root, 'src'), true], ...(routesDir !== undefined ? [[resolve(root, routesDir), true] as const] : [])]
+}
+
+async function proxyToChild(
+  request: Request,
+  srv: Bun.Server<unknown>,
+  url: URL,
+  child: Child,
+  getCrashed: () => string | undefined,
+  reloadScript: string,
+): Promise<Response> {
+  // The app process keeps its own idle timeout, which a stream or a route's `export const idleTimeout` sets, so this hop waits on it alone.
+  srv.timeout(request, 0)
+  const headers = new Headers(request.headers)
+  headers.set(DEV_CLIENT_IP_HEADER, srv.requestIP(request)?.address ?? '')
+  try {
+    return await fetch(`http://localhost${url.pathname}${url.search}`, {
+      unix: child.socket,
+      method: request.method,
+      headers,
+      body: request.body,
+      redirect: 'manual',
+      signal: request.signal,
+    })
+  }
+  catch (err) {
+    if (request.signal.aborted)
+      return new Response(null, { status: 499 })
+    // A refused connection is most often the child dying: wait for its exit and drained stderr before answering.
+    await Promise.race([child.crashHandled, Bun.sleep(1000)])
+    return buildErrorResponse(request, getCrashed() ?? `prunelle dev: the app process did not answer: ${err instanceof Error ? err.message : String(err)}`, reloadScript)
+  }
+}
+
 export async function devSupervisor(options: DevSupervisorOptions): Promise<{ url: string, stop: () => Promise<void> }> {
   const root = resolve(options.root)
   const socketDir = mkdtempSync(join(tmpdir(), 'prunelle-dev-sockets-'))
   const hub = createReloadHub()
+  const wsBridge = createSupervisorWsBridge()
   let reloadAssets = makeDevReloadAssets('/_pru')
   let checkHost = createDevHostCheck(options.hostname, options.allowedOrigins ?? [])
   let spawned = 0
@@ -92,6 +130,8 @@ export async function devSupervisor(options: DevSupervisorOptions): Promise<{ ur
       stdio: ['ignore', 'inherit', 'pipe'],
       serialization: 'json',
       ipc(message: DevChildMessage) {
+        if (wsBridge.onChildMessage(message))
+          return
         if (message.t === 'event')
           hub.broadcast(message.payload)
         else if (message.t === 'ready') {
@@ -102,7 +142,7 @@ export async function devSupervisor(options: DevSupervisorOptions): Promise<{ ur
           recordDevCrashError(root, undefined)
           onReady(child)
         }
-        else if (child === live && !child.stopping && !stopped) {
+        else if (message.t === 'recycle' && child === live && !child.stopping && !stopped) {
           console.log(`[prunelle dev] ${message.reason === 'config' ? 'prunelle.config.ts or a file it imports changed' : `the app passed ${childOptions.maxRssMb} MB`}: starting a new app process`)
           ready = stopChild(child).then(spawnChild)
         }
@@ -111,6 +151,7 @@ export async function devSupervisor(options: DevSupervisorOptions): Promise<{ ur
     const stderrDone = drainStderr(proc.stderr)
     const crashHandled = proc.exited.then(async (code) => {
       rmSync(socket, { force: true })
+      wsBridge.resetForChildExit()
       if (child.stopping || stopped)
         return
       const stderrTail = await stderrDone
@@ -130,8 +171,7 @@ export async function devSupervisor(options: DevSupervisorOptions): Promise<{ ur
 
   // A crashed app restarts on the next edit under the root (not recursively) or its source folders.
   function restartOnSave(): void {
-    const dirs = [[root, false], [join(root, 'src'), true], ...(options.routesDir !== undefined ? [[resolve(root, options.routesDir), true] as const] : [])] as const
-    for (const [dir, recursive] of dirs) {
+    for (const [dir, recursive] of restartDirs(root, options.routesDir)) {
       if (!existsSync(dir))
         continue
       saveWatchers.push(watch(dir, { recursive }, () => {
@@ -164,29 +204,11 @@ export async function devSupervisor(options: DevSupervisorOptions): Promise<{ ur
       const child = await ready
       if (child === undefined)
         return buildErrorResponse(request, crashed ?? 'prunelle dev: the app process is not running.', reloadAssets.script)
-      // The app process keeps its own idle timeout, which a stream or a route's `export const idleTimeout` sets, so this hop waits on it alone.
-      srv.timeout(request, 0)
-      const headers = new Headers(request.headers)
-      headers.set(DEV_CLIENT_IP_HEADER, srv.requestIP(request)?.address ?? '')
-      try {
-        const res = await fetch(`http://localhost${url.pathname}${url.search}`, {
-          unix: child.socket,
-          method: request.method,
-          headers,
-          body: request.body,
-          redirect: 'manual',
-          signal: request.signal,
-        })
-        return res
-      }
-      catch (err) {
-        if (request.signal.aborted)
-          return new Response(null, { status: 499 })
-        // A refused connection is most often the child dying: wait for its exit and drained stderr before answering.
-        await Promise.race([child.crashHandled, Bun.sleep(1000)])
-        return buildErrorResponse(request, crashed ?? `prunelle dev: the app process did not answer: ${err instanceof Error ? err.message : String(err)}`, reloadAssets.script)
-      }
+      if (isWebSocketUpgrade(request))
+        return wsBridge.upgrade(request, srv, srv.requestIP(request)?.address, (msg: DevParentMessage) => { child.proc.send(msg) })
+      return proxyToChild(request, srv, url, child, () => crashed, reloadAssets.script)
     },
+    websocket: wsBridge.websocket,
   })
 
   const host = options.hostname === undefined || options.hostname === '0.0.0.0' ? '127.0.0.1' : options.hostname

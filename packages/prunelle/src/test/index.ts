@@ -14,6 +14,8 @@ import { startBuiltApp } from '../server/loader'
 import { hasBuildHooks, hasPrerenderedRoutes, rememberBuild, reusableBuild, type TestBuild } from './build-reuse'
 import type { StubAnswer, TestClock } from './outside'
 import { guardOutgoing, testClock } from './outside'
+import type { TestWebSocket, TestWebSocketOptions } from './websocket'
+import { openTestWebSocket } from './websocket'
 
 const TEST_DIR_PREFIX = 'test-'
 const ABSOLUTE_URL_RE = /^https?:\/\//i
@@ -78,6 +80,8 @@ export interface TestApp {
   fetch(pathOrReq: string | Request, init?: RequestInit): Promise<Response>
   get(path: string, headers?: HeadersInit): Promise<Response>
   post(path: string, body?: unknown, headers?: HeadersInit): Promise<Response>
+  /** Opens an in-process WebSocket through the app's upgrade pipeline (origin check, cookies/session, middlewares, plugin handler). */
+  ws(path: string, options?: TestWebSocketOptions): Promise<TestWebSocket>
   /** The app's own bundled copy of a route, layout, middleware, action file or `prunelle.config.ts`, by path from the root. */
   import(path: string): Promise<Record<string, unknown>>
   /** Posts `fields` as a form to an action, given as one from `import()` or as its URL. */
@@ -190,8 +194,8 @@ export async function testApp(options: TestAppOptions): Promise<TestApp> {
     return [...cookies.entries()].map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('; ')
   }
 
-  function storeSetCookies(res: Response): void {
-    const list = res.headers.getSetCookie?.() ?? []
+  function storeSetCookiesFromHeaders(headers: Headers): void {
+    const list = headers.getSetCookie?.() ?? []
     for (const raw of list) {
       const first = raw.split(';')[0] ?? ''
       const eq = first.indexOf('=')
@@ -204,6 +208,10 @@ export async function testApp(options: TestAppOptions): Promise<TestApp> {
       else
         cookies.set(name, safeDecodeCookieValue(val))
     }
+  }
+
+  function storeSetCookies(res: Response): void {
+    storeSetCookiesFromHeaders(res.headers)
   }
 
   async function doFetch(pathOrReq: string | Request, init?: RequestInit): Promise<Response> {
@@ -224,12 +232,15 @@ export async function testApp(options: TestAppOptions): Promise<TestApp> {
     return res
   }
 
+  const activeSockets = new Set<() => void>()
   let disposed = false
   const disposeApp = app.dispose
   async function dispose(): Promise<void> {
     if (disposed)
       return
     disposed = true
+    for (const closeSocket of [...activeSockets])
+      closeSocket()
     try {
       await disposeApp?.()
     }
@@ -265,6 +276,9 @@ export async function testApp(options: TestAppOptions): Promise<TestApp> {
         body: body === undefined ? '{}' : JSON.stringify(body),
         headers: h,
       })
+    },
+    ws(path, wsOptions) {
+      return openTestWebSocket(app, path, cookieHeader, storeSetCookiesFromHeaders, activeSockets, wsOptions)
     },
     async import(path) {
       const source = relPosix(options.root, resolve(options.root, path))
@@ -305,3 +319,5 @@ export async function testApp(options: TestAppOptions): Promise<TestApp> {
 export { testBrowser } from './browser'
 export type { BrowserPage, BrowserTest, BrowserTestOptions } from './browser'
 export type { StubAnswer, TestClock } from './outside'
+export { WebSocketUpgradeError } from './websocket'
+export type { TestWebSocket, TestWebSocketOptions } from './websocket'

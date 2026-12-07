@@ -518,14 +518,15 @@ export function isLoopbackHost(host: string): boolean {
   return bare === 'localhost' || bare === '127.0.0.1' || bare === '::1'
 }
 
-/** Rejects cross-site state-changing requests based on Origin / Sec-Fetch-Site headers. */
+/** Rejects cross-site state-changing requests (and WebSocket upgrades when `alwaysCheck` is true) based on Origin / Sec-Fetch-Site headers. */
 export function verifyOrigin(
   request: Request,
   trustedOrigins?: ReadonlySet<string>,
   trustProxy: TrustProxy = false,
   requestUrl?: URL,
+  alwaysCheck = false,
 ): { ok: true } | ({ ok: false } & OriginRefusal) {
-  if (SAFE_METHODS.has(request.method.toUpperCase()))
+  if (!alwaysCheck && SAFE_METHODS.has(request.method.toUpperCase()))
     return { ok: true }
 
   const origin = request.headers.get('origin')

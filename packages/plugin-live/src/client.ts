@@ -1,26 +1,41 @@
-// Browser client helper for @prunellejs/live SSE rooms (zero dependencies).
+// Browser client helper for @prunellejs/live SSE and WebSocket rooms (zero dependencies).
 
 import type { ReadonlySignal } from 'prunelle'
+import type { WsTransportHandle } from './client-ws'
 import { batch, effect, onMount, signal, untrack } from 'prunelle'
+import { discoveredWsPaths, openWsTransport, parseLiveUrl, shouldUseWebSocket } from './client-ws'
 
 export type LiveStatus = 'connecting' | 'open' | 'closed'
 
-export interface LiveConnection<TMessage> {
+type LiveMessageOf<T> = T extends { readonly __liveTypes?: { readonly message: infer M } | undefined } ? M : T
+type LiveClientOf<T, TClient extends Record<string, unknown>> = [TClient] extends [never]
+  ? (T extends { readonly __liveTypes?: { readonly client: infer C extends Record<string, unknown> } | undefined } ? C : never)
+  : TClient
+
+export type LiveSendFn<TClient extends Record<string, unknown>> = [TClient] extends [never]
+  ? (type: never, payload?: never) => boolean
+  : <K extends keyof TClient & string>(
+      ...args: undefined extends TClient[K] ? [type: K, payload?: TClient[K]] : [type: K, payload: TClient[K]]
+    ) => boolean
+
+export interface LiveConnection<TMessage, TClient extends Record<string, unknown> = never> {
   readonly status: ReadonlySignal<LiveStatus>
   readonly last: ReadonlySignal<TMessage | undefined>
-  /** Set when the server rejects the stream with 401 or 403 and reconnects stop; cleared on open. */
+  /** Set when the server rejects the stream or upgrade with 401 or 403 and reconnects stop; cleared on open. */
   readonly error: ReadonlySignal<Error | undefined>
+  /** Sends a typed message to a WebSocket room (queued while connecting; returns false if closed or full). */
+  send: LiveSendFn<TClient>
   close(): void
 }
 
 export interface UseLiveOptions {
-  /** Base reconnect delay in milliseconds after EventSource enters CLOSED state (default: 1000). */
+  /** Base reconnect delay in milliseconds after disconnect (default: 1000). */
   baseDelayMs?: number | undefined
   /** Cap of the exponential backoff in milliseconds; each delay is a random value up to it (default: 30000). */
   maxDelayMs?: number | undefined
   /** Consecutive failed reconnects before staying closed (default: unlimited once opened, 2 before; resets on open). */
   maxRetries?: number | undefined
-  /** Named SSE `event:` types to listen for in addition to default unnamed `message` events. */
+  /** Named `event:` types to listen for in addition to default unnamed `message` events. */
   events?: readonly string[] | undefined
   /** Send cookies / credentials on cross-origin EventSource connections. */
   withCredentials?: boolean | undefined
@@ -29,12 +44,12 @@ export interface UseLiveOptions {
 const DEFAULT_BASE_DELAY_MS = 1_000
 const DEFAULT_MAX_DELAY_MS = 30_000
 const DEFAULT_INITIAL_MAX_RETRIES = 2
+const MAX_PENDING_SENDS = 64
 
 function withLastEventId(url: string, lastEventId: string | undefined): string {
   if (lastEventId === undefined)
     return url
-  const href = globalThis.location?.href
-  const parsed = new URL(url, href?.startsWith('http') ? href : 'http://localhost/')
+  const parsed = parseLiveUrl(url)
   parsed.searchParams.set('lastEventId', lastEventId)
   return /^[a-z][a-z0-9+.-]*:|^\/\//i.test(url)
     ? parsed.href
@@ -46,11 +61,12 @@ function authStatusOf(ev: Event | undefined): number | undefined {
   return code === 401 || code === 403 ? code : undefined
 }
 
-// EventSource hides HTTP status codes, so a failed stream probes with HEAD to detect 401/403 and stop reconnecting.
+// EventSource and WebSocket hide HTTP status codes, so a failed connection probes with HEAD to detect 401/403 (or 426 WebSocket upgrade).
 function createAuthProbe(
   withCredentials: boolean | undefined,
   canRun: () => boolean,
   onAuthError: (code: number) => void,
+  onUpgradeRequired: (pathname: string) => void,
 ) {
   let controller: AbortController | undefined
   let queued = false
@@ -61,7 +77,7 @@ function createAuthProbe(
       controller?.abort()
       controller = undefined
     },
-    check(target: string) {
+    check(target: string, allowSwitch: boolean) {
       if (queued || controller !== undefined || typeof fetch !== 'function')
         return
       queued = true
@@ -73,7 +89,7 @@ function createAuthProbe(
         queued = false
         const ac = new AbortController()
         controller = ac
-        void fetch(target, {
+        void fetch(target.replace(/^ws/i, 'http'), {
           method: 'HEAD',
           cache: 'no-store',
           credentials: withCredentials ? 'include' : 'same-origin',
@@ -84,6 +100,8 @@ function createAuthProbe(
           controller = undefined
           if (res.status === 401 || res.status === 403)
             onAuthError(res.status)
+          else if (allowSwitch && (res.status === 426 || res.headers.get('upgrade')?.toLowerCase() === 'websocket'))
+            onUpgradeRequired(parseLiveUrl(target).pathname)
         }, () => {
           if (controller === ac)
             controller = undefined
@@ -156,8 +174,10 @@ function backoffDelayMs(attempt: number, options: UseLiveOptions | undefined): n
   return Math.random() * cap
 }
 
+type ActiveTransport = { readonly kind: 'sse', close(): void } | WsTransportHandle
+
 interface StreamHandlers<TMessage> {
-  isCurrent: (es: EventSource) => boolean
+  isCurrent: (transport: ActiveTransport) => boolean
   onOpen: () => void
   onError: (es: EventSource, ev: Event) => void
   onEventId: (id: string) => void
@@ -168,20 +188,21 @@ function openStream<TMessage>(
   target: string,
   options: UseLiveOptions | undefined,
   handlers: StreamHandlers<TMessage>,
-): EventSource {
+): ActiveTransport {
   const es = options?.withCredentials !== undefined
     ? new EventSource(target, { withCredentials: options.withCredentials })
     : new EventSource(target)
+  const transport: ActiveTransport = { kind: 'sse', close: () => es.close() }
   es.onopen = () => {
-    if (handlers.isCurrent(es))
+    if (handlers.isCurrent(transport))
       handlers.onOpen()
   }
   es.onerror = (ev) => {
-    if (handlers.isCurrent(es))
+    if (handlers.isCurrent(transport))
       handlers.onError(es, ev)
   }
   attachEventTypes(es, options?.events, (ev) => {
-    if (!handlers.isCurrent(es))
+    if (!handlers.isCurrent(transport))
       return
     const msg = ev as MessageEvent<unknown>
     if (typeof msg.data !== 'string')
@@ -192,21 +213,81 @@ function openStream<TMessage>(
     if (parsed.ok)
       handlers.onMessage(parsed.value, ev.type)
   })
-  return es
+  return transport
 }
 
-export function useLive<TMessage>(
+function flushQueue(active: ActiveTransport | undefined, queue: string[]): void {
+  if (active?.kind !== 'ws')
+    return
+  while (queue.length > 0 && active.send(queue[0]!))
+    queue.shift()
+}
+
+function enqueueOrSend(active: ActiveTransport | undefined, statusPeek: () => LiveStatus, queue: string[], type: string, payload: unknown): boolean {
+  if (active?.kind === 'sse' && statusPeek() === 'open')
+    throw new Error('@prunellejs/live: send() requires a WebSocket room')
+  const frame = JSON.stringify(payload === undefined ? [type] : [type, payload])
+  if (active?.kind === 'ws' && active.send(frame))
+    return true
+  if (queue.length >= MAX_PENDING_SENDS)
+    return false
+  queue.push(frame)
+  return true
+}
+
+function openLiveTransport<TMessage>(
+  target: string,
+  options: UseLiveOptions | undefined,
+  cbs: {
+    isCurrent: (transport: ActiveTransport) => boolean
+    onOpen: () => void
+    onConnecting: () => void
+    onAuthError: (code: number) => void
+    onDrop: (allowSwitch: boolean) => void
+    onEventId: (id: string) => void
+    onMessage: (value: TMessage, type: string) => void
+  },
+): ActiveTransport {
+  if (shouldUseWebSocket(target)) {
+    return openWsTransport<TMessage>(target, options?.events, {
+      isCurrent: cbs.isCurrent,
+      onOpen: cbs.onOpen,
+      onClosed: () => cbs.onDrop(false),
+      onEventId: cbs.onEventId,
+      onMessage: cbs.onMessage,
+    })
+  }
+  return openStream<TMessage>(target, options, {
+    isCurrent: cbs.isCurrent,
+    onOpen: cbs.onOpen,
+    onError: (es, ev) => {
+      const authStatus = authStatusOf(ev)
+      if (authStatus !== undefined)
+        return cbs.onAuthError(authStatus)
+      if (es.readyState !== EventSource.CLOSED)
+        return cbs.onConnecting()
+      es.close()
+      cbs.onDrop(true)
+    },
+    onEventId: cbs.onEventId,
+    onMessage: cbs.onMessage,
+  })
+}
+
+export function useLive<TMessageOrRooms, TClient extends Record<string, unknown> = never>(
   url: string | (() => string | undefined | null),
-  onMessage?: (message: TMessage, type: string) => void,
+  onMessage?: (message: LiveMessageOf<TMessageOrRooms>, type: string) => void,
   options?: UseLiveOptions,
-): LiveConnection<TMessage> {
+): LiveConnection<LiveMessageOf<TMessageOrRooms>, LiveClientOf<TMessageOrRooms, TClient>> {
+  type TMessage = LiveMessageOf<TMessageOrRooms>
   const status = signal<LiveStatus>(typeof url === 'string' && url.length > 0 ? 'connecting' : 'closed')
   const last = signal<TMessage | undefined>(undefined)
   const error = signal<Error | undefined>(undefined)
   let currentUrl: string | undefined
   let urlInitialized = false
-  let source: EventSource | undefined
+  let active: ActiveTransport | undefined
   const reconnect = createReconnectTimer()
+  const pendingSends: string[] = []
   let lastEventId: string | undefined
   let attempt = 0
   let hasOpened = false
@@ -214,19 +295,17 @@ export function useLive<TMessage>(
   let exhausted = false
   let stopUrlEffect: (() => void) | undefined
 
-  // A closed connection the app did not close reconnects now; a hidden page waits until it is shown.
   const wake = () => {
-    if (source !== undefined || currentUrl === undefined || document.hidden || manuallyClosed || exhausted)
-      return
-    connect()
+    if (active === undefined && currentUrl !== undefined && !document.hidden && !manuallyClosed && !exhausted)
+      connect()
   }
   const wakeListener = createWakeListener(wake)
 
   const disconnect = (markClosed = true) => {
     reconnect.clear()
     probe.abort()
-    source?.close()
-    source = undefined
+    active?.close()
+    active = undefined
     wakeListener.detach()
     if (markClosed)
       status.value = 'closed'
@@ -236,6 +315,7 @@ export function useLive<TMessage>(
     if (manuallyClosed)
       return
     exhausted = true
+    pendingSends.length = 0
     batch(() => {
       error.value = new Error(`@prunellejs/live: HTTP ${code}`)
       disconnect()
@@ -244,26 +324,52 @@ export function useLive<TMessage>(
 
   const probe = createAuthProbe(
     options?.withCredentials,
-    () => !manuallyClosed && !exhausted && source === undefined && currentUrl !== undefined,
+    () => !manuallyClosed && !exhausted && active === undefined && currentUrl !== undefined,
     failAuth,
+    (pathname) => {
+      if (manuallyClosed || currentUrl === undefined)
+        return
+      discoveredWsPaths.add(pathname)
+      attempt = 0
+      exhausted = false
+      disconnect(false)
+      wakeListener.attach()
+      connect()
+    },
   )
 
   const close = () => {
     manuallyClosed = true
     currentUrl = undefined
+    pendingSends.length = 0
     stopUrlEffect?.()
     stopUrlEffect = undefined
     disconnect()
   }
 
-  const scheduleReconnect = () => {
+  const onDrop = (target: string, allowSwitch: boolean) => {
+    status.value = 'closed'
+    active = undefined
     const maxRetries = options?.maxRetries ?? (hasOpened ? Infinity : DEFAULT_INITIAL_MAX_RETRIES)
     if (attempt >= maxRetries) {
       exhausted = true
       wakeListener.detach()
-      return
     }
-    reconnect.schedule(backoffDelayMs(attempt++, options), wake)
+    else {
+      reconnect.schedule(backoffDelayMs(attempt++, options), wake)
+      probe.check(target, allowSwitch)
+    }
+  }
+
+  const onOpen = () => {
+    probe.abort()
+    hasOpened = true
+    attempt = 0
+    batch(() => {
+      error.value = undefined
+      status.value = 'open'
+    })
+    flushQueue(active, pendingSends)
   }
 
   const connect = () => {
@@ -271,45 +377,24 @@ export function useLive<TMessage>(
       return
     reconnect.clear()
     status.value = 'connecting'
-    // A new EventSource cannot send Last-Event-ID, so the last id seen goes in the query for the server's replay.
     const target = withLastEventId(currentUrl, lastEventId)
-    source = openStream<TMessage>(target, options, {
-      isCurrent: es => source === es && !manuallyClosed,
-      onOpen: () => {
-        probe.abort()
-        hasOpened = true
-        attempt = 0
-        batch(() => {
-          error.value = undefined
-          status.value = 'open'
-        })
-      },
-      onError: (es, ev) => {
-        const authStatus = authStatusOf(ev)
-        if (authStatus !== undefined) {
-          failAuth(authStatus)
-          return
-        }
-        if (es.readyState !== EventSource.CLOSED) {
-          status.value = 'connecting'
-          return
-        }
-        es.close()
-        status.value = 'closed'
-        source = undefined
-        scheduleReconnect()
-        if (!exhausted)
-          probe.check(target)
-      },
-      onEventId: (id) => {
-        lastEventId = id
-      },
+    active = openLiveTransport<TMessage>(target, options, {
+      isCurrent: t => active === t && !manuallyClosed,
+      onOpen,
+      onConnecting: () => { status.value = 'connecting' },
+      onAuthError: failAuth,
+      onDrop: allowSwitch => onDrop(target, allowSwitch),
+      onEventId: (id) => { lastEventId = id },
       onMessage: (value, type) => {
         last.value = value
         onMessage?.(value, type)
       },
     })
   }
+
+  const send = ((type: string, payload?: unknown): boolean =>
+    manuallyClosed || exhausted ? false : enqueueOrSend(active, () => status.peek(), pendingSends, type, payload)
+  ) as LiveSendFn<LiveClientOf<TMessageOrRooms, TClient>>
 
   const switchUrl = (raw: string | undefined | null) => {
     if (manuallyClosed)
@@ -323,6 +408,7 @@ export function useLive<TMessage>(
     attempt = 0
     hasOpened = false
     exhausted = false
+    pendingSends.length = 0
     batch(() => {
       disconnect(next === undefined)
       error.value = undefined
@@ -348,5 +434,5 @@ export function useLive<TMessage>(
     return close
   })
 
-  return { status, last, error, close }
+  return { status, last, error, send, close }
 }

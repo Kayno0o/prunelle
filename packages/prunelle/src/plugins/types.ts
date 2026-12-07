@@ -10,10 +10,11 @@ import type { Middleware, RequestContext } from '../server/index'
 import type { RateLimit, RateLimiter } from '../server/rate-limit'
 import type { RouteCacheOptions } from '../server/route-cache'
 import type { SecurityHeadersOptions, TrustProxy } from '../server/security'
+import type { PluginWebSocketOptions, WebSocketConnection, WebSocketHandlers, WebSocketUpgradeHandler, WebSocketUpgradeResult } from '../server/websocket'
 import type { NavigationConfig } from '../ssr/navigation'
 import type { ServiceKey } from './services'
 
-export type { HealthCheckConfig, HealthCheckFn, HealthCheckResult }
+export type { HealthCheckConfig, HealthCheckFn, HealthCheckResult, PluginWebSocketOptions, WebSocketConnection, WebSocketHandlers, WebSocketUpgradeHandler, WebSocketUpgradeResult }
 
 export type BuildPluginTarget = 'client' | 'server' | 'compile'
 
@@ -185,6 +186,8 @@ export interface ServerPluginAPI {
   use(middleware: Middleware, options?: MiddlewareOptions): void
   /** Register a custom HTTP route (e.g. GET /sitemap.xml, POST /auth/callback). */
   route(method: string, path: string, handler: (ctx: RequestContext) => Response | Promise<Response>, options?: PluginRouteOptions): void
+  /** Register a WebSocket upgrade endpoint at `path`: returns a `Response` to refuse or `{ open, message, close, drain }` to accept. */
+  ws(path: string, handler: WebSocketUpgradeHandler, options?: PluginWebSocketOptions): void
   /** A limiter counting in this server's store, for limits a route option cannot express (per account, per email): `await hit(key)` returns 0, or the seconds to wait, and `peek(key)` answers the same without counting. With a shared `store`, every process counts one window per `name` (default: the plugin's name and the call's order). */
   rateLimiter(limit: Pick<RateLimit, 'max' | 'windowMs'>, name?: string): RateLimiter
   /** Rewrite an incoming pathname before route matching (e.g. strip /fr locale prefix). */

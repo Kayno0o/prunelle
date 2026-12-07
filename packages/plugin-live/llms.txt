@@ -1,60 +1,81 @@
 # @prunellejs/live Reference
 
-> Zero-dependency typed Server-Sent Events (SSE) rooms, microtask-coalesced broadcasts, connection caps, backpressure handling, and a reactive `useLive()` browser hook.
+> Zero-dependency typed real-time rooms over Server-Sent Events (SSE) and WebSockets, microtask-coalesced broadcasts, connection caps, backpressure handling, and a reactive `useLive()` browser hook.
 
 ## Imports
 
-- `@prunellejs/live`: `createRooms`; types `Rooms`, `RoomsOptions`, `RoomsEndpointOptions`, `StreamOptions`, `Subscriber`, `ConnectionLimits`, `LiveAuthorizeHook`, `SyncLiveAuthorizeHook`.
-- `@prunellejs/live/client`: `useLive`; types `LiveConnection`, `LiveStatus`, `UseLiveOptions`.
+- `@prunellejs/live`: `createRooms`; types `Rooms`, `RoomsOptions`, `RoomsEndpointOptions`, `StreamOptions`, `Subscriber`, `RoomSubscriber`, `LiveMessageHandler`, `RoomMessage`, `RoomClientMessages`, `ConnectionLimits`, `LiveAuthorizeHook`, `SyncLiveAuthorizeHook`.
+- `@prunellejs/live/client`: `useLive`; types `LiveConnection`, `LiveSendFn`, `LiveStatus`, `UseLiveOptions`.
 
 ## Server Setup (`createRooms<TMessage, TMember>(options?)`)
 
-`createRooms()` returns a single object that is both the `PrunellePlugin` (register in `prunelle.config.ts` so streams close on `api.onShutdown()`) and the handle routes/actions publish with:
+`createRooms()` returns a single object that is both the `PrunellePlugin` (register in `prunelle.config.ts` so connections close on `api.onShutdown()`) and the handle routes/actions publish with. A room that only pushes runs over SSE; declaring at least one browser message handler with `.on()` switches it to WebSocket automatically with nothing else to declare:
 
-- Mounted endpoint mode (`path` set): mounts `GET <path>` as `text/event-stream`.
-  - `path`: route path (e.g. `'/api/events'`).
+- Mounted endpoint mode (`path` set):
+  - Push-only (no `.on()`): mounts `GET <path>` as `text/event-stream`.
+  - Bidirectional (one or more `.on()`): mounts `api.ws(path)` for WebSocket upgrades (enforcing Origin/Sec-Fetch-Site/Referer-with-Cookie checks, plugin middlewares/sessions, connection caps, and `authorize`), emits `<meta name="pru-ws" content="<path>">` at build time so `useLive()` opens a WebSocket directly with zero extra requests, answers `HEAD <path>` with caps + `authorize` + `Upgrade: websocket`, and answers non-upgrade `GET <path>` with `426 Upgrade Required`.
+  - `path`: route path (e.g. `'/api/events'` or `'/api/rooms/:id'`).
   - `room`: room name or `(ctx: RequestContext) => string` (default `'default'`).
   - `member`: `(ctx: RequestContext) => TMember | Promise<TMember>` (required when `path` is set).
-  - `authorize`: `(ctx, room) => boolean | Response | Promise<boolean | Response>` (`false` → `403`); runs after the connection caps (`429` per client, `503` per room or total) on both mounted endpoints and manual `rooms.stream()` calls. Without it on a mounted endpoint the channel is public and `prunelle check` warns `[live/authorize]`: pass `authorize: () => true` to say so.
+  - `authorize`: `(ctx, room) => boolean | Response | Promise<boolean | Response>` (`false` → `403`); runs after the connection caps (`429` per client, `503` per room or total) on SSE endpoints, WebSocket upgrades, and manual `rooms.stream()` calls. Without it on a mounted endpoint the channel is public and `prunelle check` warns `[live/authorize]`: pass `authorize: () => true` to say so.
   - `name`: optional shared-store channel name across processes (defaults to `path` when mounted; set on manual `createRooms()` instances that share a `store` across processes, otherwise each anonymous instance gets a unique channel so unrelated rooms never collide).
-  - `pingMs`: keepalive interval in ms (default `20000`, `0` disables); one timer per interval serves every subscriber. A throwing `onJoin` cleans up, frees its slot and rethrows; a throwing `onLeave` is caught and logged, and the stream still closes and frees its slot.
+  - `pingMs`: keepalive interval in ms (default `20000`, `0` disables); one timer per interval serves every subscriber (SSE `: ping` comment or WebSocket RFC 6455 ping frame). A throwing `onJoin` cleans up, frees its slot and rethrows; a throwing `onLeave` is caught and logged, and the connection still closes and frees its slot.
   - `onJoin(room, member)`, `onLeave(room, member)`.
-- Manual route mode (omit `path`): no route mounted; return `rooms.stream(ctx, { room, member, pingMs?, onJoin?, onLeave?, ...limits })` from a `GET` route handler (`authorize` is enforced there too; `stream()` returns `Promise<Response>` when `authorize` is async, and `Response` otherwise). `HEAD` requests run caps and `authorize` and answer `200` with no body without joining the room.
-- `ConnectionLimits`: `maxConnectionsPerRoom` (`1000`), `maxConnectionsPerClient` (`10`, returns `429`), `maxTotalConnections` (`10000`, returns `503`), `clientKey(ctx)` (defaults to `ctx.ip`), `highWaterMark` (`65536` bytes).
-
-- `replay` (default `0`, none): events with an `id` each room keeps (at most 1000 rooms). A client reconnecting with `Last-Event-ID` or `?lastEventId=` (what `useLive` sends on a new connection) first gets the kept events published after that id; an id no longer kept replays nothing. Rooms and buffers are per process and a restart starts them empty; with `store` set in `prunelle.config.ts`, `publish()` reaches the streams of every process (instantly on Postgres, within 200 ms on SQLite) while `members()`, `size()` and `coalesce()` stay per process. Each process subscribes to the store lazily only while at least one local stream is open and unsubscribes when the last stream closes.
+- Browser message handlers (`rooms.on(type, schema, handler)`):
+  - Registers a Standard Schema v1 (`StandardSchemaV1`) validated handler for browser messages of `type`, chained on `createRooms({ path, ... })` before the server starts: `rooms.on('vote', voteSchema, (input, sub) => ...)`.
+  - `sub` (`RoomSubscriber<TMessage, TMember>`) exposes `sub.id`, `sub.room`, `sub.member`, `sub.send(message, event?, id?)` (sends to that subscriber alone), and `sub.close(code?, reason?)`.
+  - Malformed JSON, unknown message types, and schema validation failures are ignored without closing the socket; oversized frames (`maxMessageBytes`, default `65536`) close the socket with `1009`; throwing handlers are caught and logged without tearing down the room.
+  - Wire format: browser -> server `[type, payload?]`; server -> browser `[message]`, `[message, event]`, or `[message, event, id]`.
+- Manual route mode (omit `path`): push-only SSE (`on()` throws `TypeError`); return `rooms.stream(ctx, { room, member, pingMs?, onJoin?, onLeave?, ...limits })` from a `GET` route handler (`authorize` is enforced there too; `stream()` returns `Promise<Response>` when `authorize` is async, and `Response` otherwise). `HEAD` requests run caps and `authorize` and answer `200` with no body without joining the room.
+- `ConnectionLimits`: `maxConnectionsPerRoom` (`1000`), `maxConnectionsPerClient` (`10`, returns `429`), `maxTotalConnections` (`10000`, returns `503`), `clientKey(ctx)` (defaults to `ctx.ip`), `highWaterMark` (`65536` bytes), `maxMessageBytes` (`65536` bytes for incoming WebSocket frames).
+- `replay` (default `0`, none): events with an `id` each room keeps (at most 1000 rooms). A client reconnecting over SSE or WebSocket with `Last-Event-ID` or `?lastEventId=` (what `useLive` sends on a new connection) first gets the kept events published after that id, then live frames; an id no longer kept replays nothing. Rooms and buffers are per process and a restart starts them empty; with `store` set in `prunelle.config.ts`, `publish()` reaches the connections of every process (instantly on Postgres, within 200 ms on SQLite) while `members()`, `size()` and `coalesce()` stay per process. Each process subscribes to the store lazily only while at least one local connection is open and unsubscribes when the last closes.
 
 ## Handle Methods & Client Hook
 
-- `rooms.publish(room, message, event?, id?)`: broadcasts JSON-serialized SSE frames to all room subscribers.
+- `rooms.on(type, schema, handler)`: registers a typed, schema-validated browser message handler and switches the room to WebSocket; chainable so `typeof rooms` carries both server and client message types.
+- `rooms.publish(room, message, event?, id?)`: broadcasts JSON-serialized frames to all room subscribers (SSE or WebSocket).
 - `rooms.coalesce(build, event?)`: returns `(room) => void` that batches burst updates into one microtask broadcast per room; a `build` that throws, or a message JSON cannot encode (a BigInt), is logged and dropped.
 - `rooms.members(room)`, `rooms.size(room)`, `rooms.stream(ctx, opts)`, `rooms.join(room, sub)`, `rooms.leave(room, sub)`.
-- `useLive<TMessage>(url, onMessage?, options?)` (`@prunellejs/live/client`): accepts a static `string` or a reactive getter `() => string | undefined | null` and returns `{ status: ReadonlySignal<'connecting' | 'open' | 'closed'>, last: ReadonlySignal<TMessage | undefined>, error: ReadonlySignal<Error | undefined>, close() }`, closing on unmount. When `url` is a function, an `effect()` watches it after mount: changing the URL closes the previous `EventSource`, cancels pending reconnect timers and auth probes, resets `lastEventId`/retry counters/`error`, and connects to the new URL (or stays `'closed'` when the getter returns `undefined`, `null`, or `''`). Calling `close()` permanently stops the connection and disposes the URL watcher. `onMessage(message, type)` gets the SSE event type (`'message'` or a name from `events`) and its errors are not caught; a frame that is not JSON is skipped. Options: `baseDelayMs` (1000), `maxDelayMs` (30000), `maxRetries`, `events`, `withCredentials`. Appends `lastEventId` via `URL` (preserving existing query params and `#hash`). Reconnect waits a random delay up to the doubling backoff capped at `maxDelayMs`, without end once the stream has opened (2 retries if it never did, which stops a wrong URL), none while the page is hidden, and at once when the page is shown again or back `online`. On a closed stream error, probes with `HEAD` and stops reconnecting permanently (setting `error`) if the server answers `401` or `403`.
+- `useLive<TMessageOrRooms, TClient?>(url, onMessage?, options?)` (`@prunellejs/live/client`): pass either `<typeof rooms>` (infers both incoming and outgoing message types via `import type`), `<TMessage>` (push-only SSE), or `<TMessage, TClient>` (explicit WebSocket send map). Accepts a static `string` or a reactive getter `() => string | undefined | null` and returns `{ status: ReadonlySignal<'connecting' | 'open' | 'closed'>, last: ReadonlySignal<TMessage | undefined>, error: ReadonlySignal<Error | undefined>, send(type, payload), close() }`, closing on unmount. Picks WebSocket automatically from `ws:`/`wss:` URLs, `<meta name="pru-ws">` (exact, `:param` or `*catchall` match), or a `426`/`Upgrade: websocket` `HEAD` response, and stays on `EventSource` for push-only rooms. `send(type, payload)` sends immediately on an open WebSocket, queues up to 64 frames while connecting, returns `false` when closed/exhausted/full, and throws on an open push-only SSE room. When `url` is a function, an `effect()` watches it after mount: changing the URL closes the previous connection, clears pending sends/timers/probes, resets `lastEventId`/retry counters/`error`, and connects to the new URL (or stays `'closed'` when `undefined`, `null`, or `''`). Reconnects with full-jitter doubling backoff (`baseDelayMs` 1000 to `maxDelayMs` 30000), appending `?lastEventId=` via `URL` (preserving existing query params and `#hash`), without end once opened (`2` retries before), paused while hidden, immediate on `online`/`visibilitychange`, and stops permanently on `401`/`403` from `HEAD`.
 
 ## Snippets
 
 ```ts
-// src/rooms.ts (and register `plugins: [chat]` in prunelle.config.ts)
+// src/rooms.ts (register `plugins: [game]` in prunelle.config.ts)
 import { createRooms } from '@prunellejs/live'
+import { z } from 'zod'
 
-export type ChatMsg = { from: string, text: string }
-export const chat = createRooms<ChatMsg, { name: string }>({
-  path: '/api/chat',
+export type GameEvent = { type: 'tally', counts: Record<string, number> }
+
+export const game = createRooms<GameEvent, { id: string, name: string }>({
+  path: '/api/game',
   authorize: ctx => ctx.locals.user !== undefined,
-  room: ctx => ctx.url.searchParams.get('room') ?? 'general',
-  member: ctx => ({ name: ctx.locals.user?.name ?? 'guest' }),
+  room: ctx => ctx.url.searchParams.get('room') ?? 'main',
+  member: ctx => ({ id: ctx.locals.user!.id, name: ctx.locals.user!.name }),
+  replay: 50,
+}).on('vote', z.object({ choice: z.string().min(1) }), ({ choice }, sub) => {
+  const counts = recordVote(sub.room, sub.member.id, choice)
+  game.publish(sub.room, { type: 'tally', counts }, 'tally', nextEventId())
 })
 ```
 
 ```tsx
-// src/components/ChatFeed.tsx (auto-island)
-import { signal } from 'prunelle'
+// src/components/VoteRoom.tsx (auto-island)
+import type { game } from '../rooms'
 import { useLive } from '@prunellejs/live/client'
-import type { ChatMsg } from '../rooms'
+import { signal } from 'prunelle'
 
-export function ChatFeed({ room }: { room: string }) {
-  const messages = signal<ChatMsg[]>([])
-  const live = useLive<ChatMsg>(`/api/chat?room=${room}`, m => { messages.value = [...messages.value, m] })
-  return <section data-status={live.status.value}>{messages.value.map((m, i) => <p key={i}>{m.from}: {m.text}</p>)}</section>
+export function VoteRoom({ room }: { room: string }) {
+  const counts = signal<Record<string, number>>({})
+  const live = useLive<typeof game>(`/api/game?room=${room}`, (msg) => {
+    if (msg.type === 'tally')
+      counts.value = msg.counts
+  })
+  return (
+    <section data-status={live.status.value}>
+      <button type="button" onClick={() => live.send('vote', { choice: 'a' })}>Vote A</button>
+      <p>A: {counts.value.a ?? 0}</p>
+    </section>
+  )
 }
 ```

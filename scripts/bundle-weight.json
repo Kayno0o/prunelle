@@ -89,9 +89,9 @@
     "/shared": 3934
   },
   "examples/noticeboard": {
-    "/": 20026,
-    "/login": 12661,
-    "/notices/:id": 12661
+    "/": 20906,
+    "/login": 12663,
+    "/notices/:id": 12663
   },
   "examples/showcase": {
     "/account": 12209,

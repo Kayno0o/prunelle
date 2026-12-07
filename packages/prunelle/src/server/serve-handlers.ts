@@ -1,5 +1,6 @@
 // The handlers `Bun.serve()` runs for an app: its native route table of files and fast pages, its fetch fallback and its error answer. `serve()` starts a server with them, `reloadInto()` swaps them into one already listening.
 
+import type { WebSocketHandler } from 'bun'
 import type { createAssets, ServedFile } from './assets'
 import type { CorsWrap } from './cors'
 import type { NotifyError } from './errors'
@@ -8,11 +9,13 @@ import type { PrunelleServer } from './http'
 import type { ObserveHandler } from './request-log'
 import type { RequestPath } from './request-path'
 import type { FastHandler } from './routing'
+import type { WebSocketHandlers, WebSocketUpgradeOutcome } from './websocket'
 import { ACTION_ERROR_COOKIE } from './action'
 import { withRequestId } from './health'
 import { hasRegionHeader } from './region'
 import { literalPath } from './request-path'
 import { toBunRouteKey } from './routing'
+import { isWebSocketUpgrade } from './websocket'
 
 export interface ServeHandlerSources {
   files: ReturnType<typeof createAssets>
@@ -20,6 +23,9 @@ export interface ServeHandlerSources {
   fastStaticPages: ReadonlyMap<string, FastHandler>
   fastCachedPages?: ReadonlyMap<string, (req: Request, requestId?: string) => Response | undefined> | undefined
   pluginRouter: { match: (path: RequestPath) => unknown }
+  wsRouter?: { match: (path: RequestPath) => unknown } | undefined
+  runUpgrade?: ((req: Request, remoteIp: string | undefined) => Promise<WebSocketUpgradeOutcome>) | undefined
+  websocket?: WebSocketHandler<WebSocketHandlers> | undefined
   healthPath?: string | undefined
   healthHandler?: ((request: Request, requestId?: string) => Response | Promise<Response>) | undefined
   resolveRequestId?: RequestIdResolver | undefined
@@ -47,7 +53,7 @@ export const hasActionErrorCookie = (request: Request): boolean => (request.head
 export const isPlainRead = (request: Request): boolean => isRead(request) && !hasActionErrorCookie(request) && !hasRegionHeader(request)
 
 export function serveHandlers(server: () => PrunelleServer | undefined, sources: ServeHandlerSources) {
-  const { files, fastPrerenderedMap, fastStaticPages, fastCachedPages, pluginRouter, healthPath, healthHandler, resolveRequestId, runRequest, runFast, notifyError, serverError, fileGone, observe, cors } = sources
+  const { files, fastPrerenderedMap, fastStaticPages, fastCachedPages, pluginRouter, wsRouter, runUpgrade, websocket, healthPath, healthHandler, resolveRequestId, runRequest, runFast, notifyError, serverError, fileGone, observe, cors } = sources
   const hasActions = sources.hasActions !== false
   const regionPaths = sources.regionPaths
   const ipOf = (req: Request) => server()?.requestIP(req)?.address
@@ -91,7 +97,8 @@ export function serveHandlers(server: () => PrunelleServer | undefined, sources:
     registerServeRoute(path, req => isRead(req) ? serveFile(req, asset) : fetchReq(req))
 
   for (const [path, pub] of files.publicMap) {
-    if (pluginRouter.match(literalPath(path)) === undefined)
+    const lit = literalPath(path)
+    if (pluginRouter.match(lit) === undefined && wsRouter?.match(lit) === undefined)
       registerServeRoute(path, req => isRead(req) ? serveFile(req, pub) : fetchReq(req))
   }
 
@@ -120,9 +127,27 @@ export function serveHandlers(server: () => PrunelleServer | undefined, sources:
     }
   }
 
+  const baseFetch = observe?.(fetchAnswered) ?? fetchAnswered
+  const fetch = runUpgrade === undefined
+    ? baseFetch
+    : async (req: Request): Promise<Response | undefined> => {
+      if (isWebSocketUpgrade(req)) {
+        const outcome = await runUpgrade(req, ipOf(req))
+        if (!outcome.upgraded)
+          return outcome.response
+        const srv = server()
+        const upgradeOpts = outcome.headers !== undefined ? { data: outcome.handlers, headers: outcome.headers } : { data: outcome.handlers }
+        if (srv !== undefined && srv.upgrade(req, upgradeOpts))
+          return undefined
+        return new Response('Upgrade Required', { status: 426, headers: { upgrade: 'websocket' } })
+      }
+      return baseFetch(req)
+    }
+
   return {
     routes,
-    fetch: observe?.(fetchAnswered) ?? fetchAnswered,
+    fetch,
+    ...(websocket !== undefined ? { websocket } : {}),
     error(err: Error) {
       const fallbackReq = new Request('http://localhost/')
       const reqId = resolveRequestId?.(fallbackReq)
