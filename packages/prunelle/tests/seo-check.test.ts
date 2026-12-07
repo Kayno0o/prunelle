@@ -330,6 +330,100 @@ describe('@prunellejs/seo prunelle check diagnostics (#15)', () => {
     expect(withDefaultImg.warnings).toEqual([])
   })
 
+  it('counts a <Head> set by a component the page or its layout renders (#491)', () => {
+    const dir = makeTemp('prunelle-seo-component-head-')
+    mkdirSync(join(dir, 'src/routes/docs'), { recursive: true })
+    mkdirSync(join(dir, 'src/components'), { recursive: true })
+    const page = (imports: string, body: string): string => `
+      import { Head } from 'prunelle'
+      ${imports}
+      export default function Page() {
+        return <main><Head><title>Page</title><meta name="description" content="Page." /></Head>${body}</main>
+      }
+    `
+    const imageWarnings = (): string[] => runSeoCheck(dir, { site: 'https://example.test' }).warnings.filter(w => w.includes('[seo/missing-image]'))
+    writeFileSync(join(dir, 'src/components/card.tsx'), `
+      import { Head } from 'prunelle'
+      export function Card() { return <Head><meta property="og:image" content="/x.png" /></Head> }
+    `)
+    writeFileSync(join(dir, 'src/components/plain.tsx'), `
+      export function Plain() { return <p>plain</p> }
+    `)
+
+    // Rendered by the page
+    writeFileSync(join(dir, 'src/routes/index.tsx'), page(`import { Card } from '../components/card'`, '<Card />'))
+    expect(imageWarnings()).toEqual([])
+
+    // Imported but never rendered
+    writeFileSync(join(dir, 'src/routes/index.tsx'), page(`import { Card } from '../components/card'`, ''))
+    expect(imageWarnings().length).toBe(1)
+
+    // Rendered under another name, and through a namespace import
+    writeFileSync(join(dir, 'src/components/ns.tsx'), `
+      import * as Parts from './card'
+      export function Wrapper() { return <Parts.Card /> }
+    `)
+    writeFileSync(join(dir, 'src/routes/index.tsx'), page(`import { Wrapper as Box } from '../components/ns'`, '<Box />'))
+    expect(imageWarnings()).toEqual([])
+
+    // An import that spells the extension
+    writeFileSync(join(dir, 'src/routes/index.tsx'), page(`import { Card } from '../components/card.tsx'`, '<Card />'))
+    expect(imageWarnings()).toEqual([])
+
+    // Two components deep
+    writeFileSync(join(dir, 'src/components/outer.tsx'), `
+      import { Card } from './card'
+      export function Outer() { return <div><Card /></div> }
+    `)
+    writeFileSync(join(dir, 'src/routes/index.tsx'), page(`import { Outer } from '../components/outer'`, '<Outer />'))
+    expect(imageWarnings()).toEqual([])
+
+    // Components that set no og:image
+    writeFileSync(join(dir, 'src/routes/index.tsx'), page(`import { Plain } from '../components/plain'`, '<Plain />'))
+    expect(imageWarnings().length).toBe(1)
+
+    // A rendered `<CardList>` does not render the imported `Card`
+    writeFileSync(join(dir, 'src/routes/index.tsx'), page(`import { Card } from '../components/card'\nimport { Plain as CardList } from '../components/plain'`, '<CardList />'))
+    expect(imageWarnings().length).toBe(1)
+
+    // A folder with an index.tsx
+    mkdirSync(join(dir, 'src/components/hero'), { recursive: true })
+    writeFileSync(join(dir, 'src/components/hero/index.tsx'), `
+      import { Head } from 'prunelle'
+      export default function Hero() { return <Head><meta property="og:image" content="/hero.png" /></Head> }
+    `)
+    writeFileSync(join(dir, 'src/routes/index.tsx'), page(`import Hero from '../components/hero'`, '<Hero />'))
+    expect(imageWarnings()).toEqual([])
+
+    // Rendered by a layout, and a render cycle ends
+    writeFileSync(join(dir, 'src/routes/index.tsx'), page(`import { Plain } from '../components/plain'`, '<Plain />'))
+    writeFileSync(join(dir, 'src/components/loop.tsx'), `
+      import { Loop } from './loop'
+      import { Card } from './card'
+      export function Looping() { return <><Card /><Loop /></> }
+    `)
+    writeFileSync(join(dir, 'src/routes/_layout.tsx'), `
+      import { Looping } from '../components/loop'
+      export default function Layout(props: { children: unknown }) { return <div><Looping />{props.children}</div> }
+    `)
+    expect(imageWarnings()).toEqual([])
+  })
+
+  it('counts a title and description set by a component the page renders (#491)', () => {
+    const dir = makeTemp('prunelle-seo-component-title-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    mkdirSync(join(dir, 'src/components'), { recursive: true })
+    writeFileSync(join(dir, 'src/components/meta.tsx'), `
+      import { Head } from 'prunelle'
+      export function Meta() { return <Head><title>From component</title><meta name="description" content="Set by a component." /></Head> }
+    `)
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `
+      import { Meta } from '../components/meta'
+      export default function Home() { return <Meta /> }
+    `)
+    expect(runSeoCheck(dir, { site: 'https://example.test', image: '/og.png' }).warnings).toEqual([])
+  })
+
   it('warns when seo({ image }) names a file the public folder does not hold (#135)', async () => {
     const dir = makeTemp('prunelle-seo-image-file-')
     linkWorkspacePackages(dir)

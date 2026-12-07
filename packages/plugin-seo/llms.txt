@@ -33,6 +33,7 @@
 - Warns with `[seo/duplicate-title]` and `[seo/duplicate-description]` when two static routes or prerendered pages share the same title or description.
 - Warns with `[seo/noindex-in-sitemap]` when a non-prerendered route sets `noindex` while still included in `sitemap.xml` (prerendered `noindex` pages are excluded from `sitemap.xml` automatically).
 - Warns with `[seo/excessive-font-preload]` when `seo({ fonts })` preloads more than 2 font files.
+- The head checks (title, description, noindex, image) read the `<Head>` of a route, its layouts and the components they render through relative imports, transitively; an imported component that is not rendered does not count.
 - Warns with `[seo/missing-image]` when `site` is configured and a page has neither `seo({ image })` nor `<meta property="og:image">`, and with `[seo/missing-image-file]` when a `seo({ image })` path names no file in `publicDir`.
 
 ## Snippet

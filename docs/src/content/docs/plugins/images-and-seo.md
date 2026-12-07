@@ -126,7 +126,7 @@ import { Head } from 'prunelle'
 
 ### `prunelle check` SEO validations
 
-When `@prunellejs/seo` is enabled, `prunelle check` warns with file, line, and fix on:
+When `@prunellejs/seo` is enabled, `prunelle check` warns with file, line, and fix on the items below. The title, description, `noindex` and share-image checks read the `<Head>` of the route, of its layouts and of the components they render, found through relative imports (`./` and `../`) and followed down; a component that is imported but not rendered does not count.
 
 - Missing `site` (`[seo/missing-site]`)
 - Pages without a `<title>` or meta description (`[seo/missing-title]`, `[seo/missing-description]`)

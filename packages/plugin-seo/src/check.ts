@@ -6,6 +6,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { basename, dirname, extname, join, relative } from 'node:path'
 import { isInside } from 'prunelle/config'
 import { getAppContext } from 'prunelle/internal/server'
+import { renderedLocalFiles } from './check-components'
 import { shouldPreloadFont } from './index'
 
 const MAX_TITLE = 60
@@ -412,33 +413,47 @@ function lastOwned(entries: readonly TextEntry[], file: string, code: string, fr
   return last === undefined ? undefined : { value: last.value, file, code, offset: last.offset, fromLayout }
 }
 
+type HeadCache = Map<string, { code: string, stripped: string, info: RouteHeadInfo }>
+
+function loadHead(file: string, cache: HeadCache): { code: string, stripped: string, info: RouteHeadInfo } {
+  let c = cache.get(file)
+  if (c === undefined) {
+    const code = readFileSync(file, 'utf8')
+    const stripped = stripCommentsPreserveOffsets(code)
+    c = { code, stripped, info: extractRouteHead(stripped) }
+    cache.set(file, c)
+  }
+  return c
+}
+
+// A layout's head, then the head of each component it renders, in render order: the last <title> or description wins, as the page's own does over its layouts.
 function resolveEffectiveHead(
   file: string,
   code: string,
+  stripped: string,
   pageInfo: RouteHeadInfo,
   layouts: readonly string[],
-  cache: Map<string, { code: string, info: RouteHeadInfo }>,
+  cache: HeadCache,
 ): { title: OwnedEntry | undefined, description: OwnedEntry | undefined, hasOgImage: boolean, noindex: { file: string, offset: number } | undefined } {
   let title: OwnedEntry | undefined
   let description: OwnedEntry | undefined
-  let hasOgImage = pageInfo.hasOgImage
+  let hasOgImage = false
   let noindex: { file: string, offset: number } | undefined
+  const apply = (owner: string, c: { code: string, info: RouteHeadInfo }, fromLayout: boolean): void => {
+    title = lastOwned(c.info.titles, owner, c.code, fromLayout) ?? title
+    description = lastOwned(c.info.descriptions, owner, c.code, fromLayout) ?? description
+    if (c.info.hasOgImage) hasOgImage = true
+    if (c.info.noindexOffset !== undefined) noindex = { file: owner, offset: c.info.noindexOffset }
+  }
+  const strippedOf = (f: string): string => loadHead(f, cache).stripped
 
   for (const lf of layouts) {
-    let c = cache.get(lf)
-    if (c === undefined) {
-      const lCode = readFileSync(lf, 'utf8')
-      c = { code: lCode, info: extractRouteHead(stripCommentsPreserveOffsets(lCode)) }
-      cache.set(lf, c)
-    }
-    title = lastOwned(c.info.titles, lf, c.code, true) ?? title
-    description = lastOwned(c.info.descriptions, lf, c.code, true) ?? description
-    if (c.info.hasOgImage) hasOgImage = true
-    if (c.info.noindexOffset !== undefined) noindex = { file: lf, offset: c.info.noindexOffset }
+    const c = loadHead(lf, cache)
+    for (const component of renderedLocalFiles(lf, c.stripped, strippedOf)) apply(component, loadHead(component, cache), true)
+    apply(lf, c, true)
   }
-  title = lastOwned(pageInfo.titles, file, code, false) ?? title
-  description = lastOwned(pageInfo.descriptions, file, code, false) ?? description
-  if (pageInfo.noindexOffset !== undefined) noindex = { file, offset: pageInfo.noindexOffset }
+  for (const component of renderedLocalFiles(file, stripped, strippedOf)) apply(component, loadHead(component, cache), true)
+  apply(file, { code, info: pageInfo }, false)
   return { title, description, hasOgImage, noindex }
 }
 
@@ -501,7 +516,7 @@ function checkStaticRoutes(ctx: CheckPluginContext, options: SeoPluginOptions, s
     dupTitles: new Set(), dupDescs: new Set(), warnedLayouts: new Set(),
     seenTitles: new Map(), seenDescs: new Map(),
   }
-  const layoutCache = new Map<string, { code: string, info: RouteHeadInfo }>()
+  const layoutCache: HeadCache = new Map()
   const descOpt = options.description
   const fallbackDesc = typeof descOpt === 'string' ? descOpt.trim().length > 0 : descOpt !== undefined && Object.values(descOpt).some(v => v.trim().length > 0)
   const hasDefaultImage = Boolean(options.image?.trim())
@@ -517,7 +532,7 @@ function checkStaticRoutes(ctx: CheckPluginContext, options: SeoPluginOptions, s
     const relFile = relPosix(ctx.root, file)
     const stripped = stripCommentsPreserveOffsets(code)
     const pageInfo = extractRouteHead(stripped)
-    const effective = resolveEffectiveHead(file, code, pageInfo, ancestorLayouts(ctx.routesDir, file), layoutCache)
+    const effective = resolveEffectiveHead(file, code, stripped, pageInfo, ancestorLayouts(ctx.routesDir, file), layoutCache)
 
     checkRouteTitle(ctx, options, state, relFile, routePath, code, pageInfo, effective.title)
     checkRouteDescription(ctx, state, fallbackDesc, relFile, routePath, code, pageInfo, effective.description)
