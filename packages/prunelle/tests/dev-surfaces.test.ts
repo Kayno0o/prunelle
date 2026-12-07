@@ -218,17 +218,22 @@ describe('open-editor', () => {
       writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>home</h1> }\n')
       writeFileSync(join(dir, 'prunelle.config.ts'), 'export default { trustedOrigins: [\'https://tunnel.example.net\'] }\n')
       const dev = await devServer({ root: dir, port: 0 })
+      const prevEditor = process.env.PRUNELLE_EDITOR
+      // An editor that exits at once: the developer's own one would open, detached, on every run.
+      process.env.PRUNELLE_EDITOR = 'true'
       try {
         const res = await fetch(`${dev.url}/_pru/open-editor`, {
           method: 'POST',
           headers: { 'content-type': 'Application/JSON', 'origin': 'https://tunnel.example.net' },
           body: JSON.stringify({ src: 'src/routes/index.tsx:1:1' }),
         })
-        // Editor may not be set (400) or opens (200), but must NOT be 403/415
-        expect(res.status).not.toBe(403)
-        expect(res.status).not.toBe(415)
+        expect(res.status).toBe(200)
       }
       finally {
+        if (prevEditor === undefined)
+          delete process.env.PRUNELLE_EDITOR
+        else
+          process.env.PRUNELLE_EDITOR = prevEditor
         await dev.stop()
       }
     }
