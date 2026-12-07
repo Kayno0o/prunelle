@@ -67,6 +67,7 @@ export interface StaticExportOptions {
   errorFor?: ((url: string) => unknown) | undefined
   hasNotFoundFile: boolean
   notFoundEmitted?: boolean | undefined
+  precompress?: boolean | undefined
   stageSuffix: string
 }
 
@@ -222,7 +223,8 @@ export async function exportStatic(options: StaticExportOptions): Promise<void> 
   for (const rel of publicFiles.files)
     copyInto(stageDir, rel, join(outPublicDir, rel))
   writeStaticHostFiles(stageDir, options.entry?.prunelleConfig.security)
-  await precompressFiles(walkAllFiles(stageDir), 128, options.root)
+  if (options.precompress !== false)
+    await precompressFiles(walkAllFiles(stageDir), 128, options.root)
   if (!options.isDev)
     carryPreviousAssets(finalOutDir, stageDir, relative(stageDir, assetDir), options.assets)
 

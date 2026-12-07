@@ -1,7 +1,7 @@
 // Zero-dependency Bun-native crypto helpers for @prunellejs/auth.
 // Uses crypto.getRandomValues, Bun.CryptoHasher (SHA-256 / HMAC-SHA256), and Bun.password (Argon2id).
 
-import { signPayload, verifyPayload } from 'prunelle/server'
+import { nodeEnv, signPayload, verifyPayload } from 'prunelle/server'
 
 export function toBase64Url(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString('base64url')
@@ -106,14 +106,21 @@ export function verifyJson<T>(secret: string, purpose: SignedPurpose, token: str
   }
 }
 
+const PROD_ARGON2 = { algorithm: 'argon2id', memoryCost: 19456, timeCost: 2 } as const
+// Under NODE_ENV=test, keep real Argon2id verification without paying production KDF cost on every test sign-up/sign-in.
+const TEST_ARGON2 = { algorithm: 'argon2id', memoryCost: 1024, timeCost: 1 } as const
+
 export async function hashPassword(password: string): Promise<string> {
-  return Bun.password.hash(password, { algorithm: 'argon2id', memoryCost: 19456, timeCost: 2 })
+  return Bun.password.hash(password, nodeEnv() === 'test' ? TEST_ARGON2 : PROD_ARGON2)
 }
 
 // Lazily computed dummy Argon2id hash so unknown-email sign-in spends the same CPU time as a real check.
-let dummyHashPromise: Promise<string> | undefined
+let prodDummyHashPromise: Promise<string> | undefined
+let testDummyHashPromise: Promise<string> | undefined
 function getDummyHash(): Promise<string> {
-  return (dummyHashPromise ??= hashPassword('prunelle-auth-dummy-timing-shield'))
+  if (nodeEnv() === 'test')
+    return (testDummyHashPromise ??= hashPassword('prunelle-auth-dummy-timing-shield'))
+  return (prodDummyHashPromise ??= hashPassword('prunelle-auth-dummy-timing-shield'))
 }
 
 export async function verifyPassword(password: string, storedHash: string | undefined): Promise<boolean> {

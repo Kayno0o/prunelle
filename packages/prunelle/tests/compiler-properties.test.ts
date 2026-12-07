@@ -338,14 +338,6 @@ function shapeOf(node: Node, parsed = false): Shape[] {
   return out
 }
 
-// The same component through both compilers on the same props: the HTML the server writes, parsed, and the nodes the browser builds.
-function bothShapes(src: string, props: unknown): [Shape[], Shape[]] {
-  const server = shapeOf(parse(ssrOf(src)(props)), true)
-  const host = document.createElement('div')
-  host.appendChild(domOf(src)(props))
-  return [server, shapeOf(host)]
-}
-
 describe('SSR and DOM output show the same page for the same props (d296fd7, 48d6926, 0f79d9f, 4deba15, 39ea18a, b84216b)', () => {
   const text = fc.oneof(nasty, fc.constantFrom('', 'a', '\nlead', '\n\nlead', '\r\nlead', '\rlead', 'x\n'))
   const value = fc.oneof(text, fc.integer({ min: -3, max: 3 }), fc.constant(null), fc.constant(undefined), fc.constantFrom(0, ''))
@@ -355,9 +347,13 @@ describe('SSR and DOM output show the same page for the same props (d296fd7, 48d
   const flag = fc.oneof(fc.boolean(), fc.boolean(), fc.constant(null), fc.constant(undefined), fc.constantFrom(0, 1, '', 'yes'))
 
   const parity = (src: string, props: fc.Arbitrary<unknown>, numRuns = 100): void => {
+    const renderSsr = ssrOf(src)
+    const renderDom = domOf(src)
     fc.assert(fc.property(props, (p) => {
-      const [server, dom] = bothShapes(src, p)
-      expect(dom).toEqual(server)
+      const server = shapeOf(parse(renderSsr(p)), true)
+      const host = document.createElement('div')
+      host.appendChild(renderDom(p))
+      expect(shapeOf(host)).toEqual(server)
     }), { numRuns })
   }
 
@@ -368,13 +364,22 @@ describe('SSR and DOM output show the same page for the same props (d296fd7, 48d
     const code = (v: unknown): string => v === undefined ? 'undefined' : JSON.stringify(v)
     const props = names.map(n => `${n}={p[${JSON.stringify(n)}]}`).join(' ')
     const viaProps = `export function A(p) { return <div ${props}><input type="checkbox" checked={p.checked} indeterminate={p.indeterminate} /><input type="text" value={p.value} /><select><option>first</option><option selected={p.selected}>{p.text}</option></select><video muted={p.muted} /></div> }`
+    const viaPropsSsr = ssrOf(viaProps)
+    const viaPropsDom = domOf(viaProps)
     fc.assert(fc.property(fc.record({ class: literal, title: literal, 'data-n': literal, 'aria-expanded': literal, hidden: literal, draggable: literal, tabindex: literal, checked: flag, indeterminate: flag, value: fieldValue, selected: flag, muted: flag, text: literal }), (p) => {
       const folded = `export function A() { return <div ${names.map(n => `${n}={${code(p[n])}}`).join(' ')}><input type="checkbox" checked={${code(p.checked)}} indeterminate={${code(p.indeterminate)}} /><input type="text" value={${code(p.value)}} /><select><option>first</option><option selected={${code(p.selected)}}>{${code(p.text)}}</option></select><video muted={${code(p.muted)}} /></div> }`
-      const [server, dom] = bothShapes(folded, undefined)
+      const foldedParsed = parse(ssrOf(folded)())
+      const server = shapeOf(foldedParsed, true)
+      const foldedHost = document.createElement('div')
+      foldedHost.appendChild(domOf(folded)())
+      const dom = shapeOf(foldedHost)
       expect(dom).toEqual(server)
-      expect(shapeOf(parse(ssrOf(viaProps)(p)), true)).toEqual(server)
-      expect(parse(ssrOf(viaProps)(p)).innerHTML).toBe(parse(ssrOf(folded)()).innerHTML)
-      expect(bothShapes(viaProps, p)[1]).toEqual(dom)
+      const viaPropsParsed = parse(viaPropsSsr(p))
+      expect(shapeOf(viaPropsParsed, true)).toEqual(server)
+      expect(viaPropsParsed.innerHTML).toBe(foldedParsed.innerHTML)
+      const viaPropsHost = document.createElement('div')
+      viaPropsHost.appendChild(viaPropsDom(p))
+      expect(shapeOf(viaPropsHost)).toEqual(dom)
     }), { numRuns: 40 })
   })
 
@@ -472,18 +477,20 @@ export function A(props) {
 
   test('each name the compilers write, taken by each of the app\'s own bindings in turn, changes nothing', () => {
     const taken = [...new Set([...emitted, ...ours])]
+    const props = { on: true, hit: () => {} }
+    const expectedSsr = ssrOf(canonical)(props)
+    const reference = document.createElement('div')
+    reference.appendChild(domOf(canonical)(props))
+    const expectedShape = shapeOf(reference)
     for (const name of taken) {
       for (let slot = 0; slot < 8; slot++) {
         const n = ['v0', 'v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7']
         n[slot] = name
         const src = template(n)
-        const props = { on: true, hit: () => {} }
-        expect(ssrOf(src)(props)).toBe(ssrOf(canonical)(props))
+        expect(ssrOf(src)(props)).toBe(expectedSsr)
         const host = document.createElement('div')
         host.appendChild(domOf(src)(props))
-        const reference = document.createElement('div')
-        reference.appendChild(domOf(canonical)(props))
-        expect(shapeOf(host)).toEqual(shapeOf(reference))
+        expect(shapeOf(host)).toEqual(expectedShape)
       }
     }
   })
@@ -498,16 +505,24 @@ export function A(props) {
   })
 
   test('the page renders the same whatever the app calls its constants, parameters and destructured props', () => {
+    const canonicalSsr = ssrOf(canonical)
+    const canonicalDom = domOf(canonical)
+    const expectedFor = (on: boolean) => {
+      const props = { on, hit: () => {} }
+      const reference = document.createElement('div')
+      reference.appendChild(canonicalDom(props))
+      return { ssr: canonicalSsr(props), shape: shapeOf(reference) }
+    }
+    const expected = { true: expectedFor(true), false: expectedFor(false) }
     fc.assert(fc.property(fc.oneof(names, colliding), fc.boolean(), (n, on) => {
       const src = template(n)
       let hits = 0
       const props = { on, hit: () => { hits++ } }
-      expect(ssrOf(src)(props)).toBe(ssrOf(canonical)(props))
+      const want = expected[on ? 'true' : 'false']
+      expect(ssrOf(src)(props)).toBe(want.ssr)
       const host = document.createElement('div')
       host.appendChild(domOf(src)(props))
-      const reference = document.createElement('div')
-      reference.appendChild(domOf(canonical)(props))
-      expect(shapeOf(host)).toEqual(shapeOf(reference))
+      expect(shapeOf(host)).toEqual(want.shape)
       document.body.replaceChildren(host)
       host.querySelector('p')!.dispatchEvent(new Event('click', { bubbles: true }))
       expect(hits).toBe(1)

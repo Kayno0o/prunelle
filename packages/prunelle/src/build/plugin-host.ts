@@ -77,6 +77,7 @@ export interface PluginHostOptions {
   minify: boolean
   isStatic: boolean
   isDev: boolean
+  precompress?: boolean | undefined
   routes: RouteManifestEntry[]
   statusPages?: StatusPageManifestEntry[] | undefined
   routeSourceFiles?: ReadonlyMap<string, readonly string[]> | undefined
@@ -279,7 +280,7 @@ export function createPluginHost(options: PluginHostOptions) {
      * Production server builds only: `--static` compresses its own output. A public file the app ships with its own sidecar keeps it.
      */
     async precompressOutput(): Promise<void> {
-      if (options.isDev || options.isStatic)
+      if (options.isDev || options.isStatic || options.precompress === false)
         return
       const pending: string[] = []
       const once = (abs: string): void => {

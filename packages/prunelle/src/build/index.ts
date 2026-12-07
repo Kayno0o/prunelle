@@ -84,6 +84,8 @@ export interface BuildOptions {
   compile?: string | boolean | undefined
   /** Run in development mode (keeps NODE_ENV as development and skips production client asset precompression; auto-detected via PRUNELLE_DEV=1). */
   dev?: boolean | undefined
+  /** Write `.br` and `.gz` sidecars for client assets, public files and prerendered pages (defaults to `!dev`, or `true` for `--static`). */
+  precompress?: boolean | undefined
   /** Split the server bundle across route chunks (defaults to `dev`; false yields one `_entry.js` for clean `?v=` reloads). */
   splitServer?: boolean | undefined
   /** Explicit NODE_ENV threaded through AppRuntimeContext and client defines without mutating process.env. */
@@ -154,6 +156,7 @@ interface BuildRun {
   autoPrerender: boolean
   minify: boolean
   isDev: boolean
+  precompress: boolean
   nodeEnv: string | undefined
   appCtx: AppRuntimeContext
   publicFiles: PublicFiles
@@ -200,7 +203,7 @@ export async function build(options: BuildOptions): Promise<BuildManifest> {
     return await runWithAppContext(appCtx, () => runBuild({
       options, root, plugins: resolvePlugins(options.plugins ?? fileConfig.plugins), routesDir, publicDir, finalOutDir, stageDir, outDir, stageSuffix, assetPrefix, site,
       lang: options.lang ?? fileConfig.lang, budget: resolveBudget(options.maxJs, fileConfig.budget), defaultPort: fileConfig.port, compliance: fileConfig.compliance,
-      consentMaxAge: fileConfig.consent?.maxAge, autoPrerender: options.autoPrerender ?? fileConfig.autoPrerender ?? false, minify: options.minify ?? true, isDev, nodeEnv: effectiveNodeEnv, appCtx, publicFiles,
+      consentMaxAge: fileConfig.consent?.maxAge, autoPrerender: options.autoPrerender ?? fileConfig.autoPrerender ?? false, minify: options.minify ?? true, isDev, precompress: options.precompress ?? (options.static === true ? true : !isDev), nodeEnv: effectiveNodeEnv, appCtx, publicFiles,
     }))
   }
   finally {
@@ -488,7 +491,7 @@ async function runBuild(run: BuildRun): Promise<BuildManifest> {
 
   const host = createPluginHost({
     plugins, appCtx: run.appCtx, root, routesDir, outDir, clientDir, outPublicDir, assetPrefix, site: run.site, minify: run.minify,
-    isStatic, isDev, routes, statusPages, routeSourceFiles, globalSourceFiles, publicFiles, assets, styleUrls: client.styleUrls, globalStyles,
+    isStatic, isDev, precompress: run.precompress, routes, statusPages, routeSourceFiles, globalSourceFiles, publicFiles, assets, styleUrls: client.styleUrls, globalStyles,
   })
   await host.runBuild()
   restoreCachedPluginAssets(options.cache, clientDir, assets, anyPassSkipped)
@@ -613,7 +616,7 @@ async function landBuild(run: BuildRun, built: BuiltOutput): Promise<void> {
       await exportStatic({
         ...staticNotFoundOpts,
         root: run.root, finalOutDir: run.finalOutDir, outDir, clientDir, assetPrefix, assets, publicFiles,
-        notFoundEmitted: true, stageSuffix: run.stageSuffix,
+        notFoundEmitted: true, precompress: run.precompress, stageSuffix: run.stageSuffix,
       })
     }
     else if (prerenderRoutes.length > 0 || ranAfterPrerender) {

@@ -218,7 +218,7 @@ export default { plugins: [ui({ grammar: 'editorial' })] }
       expect(readFileSync(join(appDir, '.gitignore'), 'utf8')).toContain('.prunelle-cache/')
       mkdirSync(join(appDir, 'node_modules/@prunellejs'), { recursive: true })
       symlinkSync(PRUNELLE_PKG_DIR, join(appDir, 'node_modules/prunelle'), 'dir')
-      writeFileSync(join(appDir, 'run.ts'), 'import { testApp } from \'prunelle/test\'\nconst t = await testApp({ root: import.meta.dir })\nif ((await t.get(\'/\')).status !== 200) process.exit(3)\n')
+      writeFileSync(join(appDir, 'run.ts'), 'import { testApp } from \'prunelle/test\'\nconst t = await testApp({ root: import.meta.dir, precompress: true })\nif ((await t.get(\'/\')).status !== 200) process.exit(3)\n')
 
       expect(Bun.spawnSync(['git', 'init'], { cwd: appDir, stdout: 'ignore', stderr: 'ignore' }).exitCode).toBe(0)
       const run = Bun.spawnSync(['bun', 'run.ts'], { cwd: appDir, stdout: 'pipe', stderr: 'pipe' })

@@ -292,7 +292,7 @@ describe('Server compression, zero-copy serving, and fast-path preservation (#35
       }
     `)
 
-    const app = await testApp({ root: dir })
+    const app = await testApp({ root: dir, precompress: true })
     const countAfterBuild = Number(await Bun.file(counterFile).text())
     expect(countAfterBuild).toBe(2) // en + fr prerendered during build
 

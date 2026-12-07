@@ -351,7 +351,7 @@ describe('testApp() leaves the app\'s dist/ alone (#3658)', () => {
 
   it('removes its folder when the test process exits, leaving only the brotli cache and client entries builds share (#3684, #265)', async () => {
     const dir = appWith({})
-    write(dir, 'run.ts', `import { testApp } from 'prunelle/test'\nconst t = await testApp({ root: import.meta.dir })\nif ((await t.get('/')).status !== 200) process.exit(3)\n`)
+    write(dir, 'run.ts', `import { testApp } from 'prunelle/test'\nconst t = await testApp({ root: import.meta.dir, precompress: true })\nif ((await t.get('/')).status !== 200) process.exit(3)\n`)
 
     const proc = Bun.spawnSync(['bun', 'run.ts'], { cwd: dir, stderr: 'pipe' })
 

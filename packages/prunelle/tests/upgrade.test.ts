@@ -525,7 +525,7 @@ describe('prunelle upgrade moves a kay v2 app onto prunelle (#27)', () => {
       'package.json': `${JSON.stringify({ name: 'app', dependencies: { '@kayjs/kay': '^2.0.0-alpha.9' } }, null, 2)}\n`,
       '.gitignore': 'node_modules/\ndist/',
       'src/routes/index.tsx': 'import { signal } from \'@kayjs/kay\'\nfunction Counter() { const n = signal(0); return <button type="button" onClick={() => n.value++}>{n.value}</button> }\nexport default function Home() { return <main><Counter /></main> }\n',
-      'run.ts': 'import { testApp } from \'prunelle/test\'\nconst t = await testApp({ root: import.meta.dir })\nif ((await t.get(\'/\')).status !== 200) process.exit(3)\n',
+      'run.ts': 'import { testApp } from \'prunelle/test\'\nconst t = await testApp({ root: import.meta.dir, precompress: true })\nif ((await t.get(\'/\')).status !== 200) process.exit(3)\n',
     })
     mkdirSync(join(dir, 'node_modules'), { recursive: true })
     symlinkSync(join(import.meta.dir, '..'), join(dir, 'node_modules/prunelle'), 'dir')

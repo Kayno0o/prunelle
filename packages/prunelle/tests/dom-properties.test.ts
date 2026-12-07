@@ -431,11 +431,9 @@ describe('hydrating any server markup gives the DOM of a fresh mount, and stays 
 
   function fresh(d: Data): string {
     const host = el('div')
-    document.body.append(host)
     const dispose = mount(host, view(signals(d)))
     const html = host.innerHTML
     dispose()
-    host.remove()
     return html
   }
 
@@ -571,7 +569,9 @@ describe('hydrating any server markup gives the DOM of a fresh mount, and stays 
       document.body.append(host)
       try {
         // The server rendered `other`, or `state` when the data did not change.
-        host.innerHTML = typeof other === 'string' ? other : fresh(other ?? state)
+        const stateHtml = fresh(state)
+        const servedHtml = typeof other === 'string' ? other : other === undefined ? stateHtml : fresh(other)
+        host.innerHTML = servedHtml
         for (const d of damages)
           perturb(host, d)
         const events: { from: string, detail: unknown }[] = []
@@ -609,8 +609,8 @@ describe('hydrating any server markup gives the DOM of a fresh mount, and stays 
         }
         const injected = damages.some(d => (d.region === 1 || d.region === 2) && (d.t === 'inject' || d.t === 'copy' || d.t === 'swap'))
         // A template that finds its node past another server node steps over it, so a head node of another markup stays; a tail node never does.
-        const strayAllowed = injected || (typeof other === 'object' && fresh(other) !== fresh(state))
-        expectFresh(host, fresh(state), strayAllowed, !injected)
+        const strayAllowed = injected || (typeof other === 'object' && servedHtml !== stateHtml)
+        expectFresh(host, stateHtml, strayAllowed, !injected)
         if (other === undefined && damages.length === 0) {
           expect(warnings).toEqual([])
           expect(events).toEqual([])

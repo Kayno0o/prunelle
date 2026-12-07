@@ -128,7 +128,8 @@ function ownOutDir(root: string): string {
 async function buildForTest(root: string, options: TestAppOptions): Promise<TestBuild> {
   const runtimeOnlyPlugins = options.plugins === undefined || options.plugins.every(plugin => !hasBuildHooks(plugin))
   const reusable = options.outDir === undefined && runtimeOnlyPlugins && options.analyze === undefined && options.analyzeJson === undefined && options.onAnalyze === undefined
-  const inputs = { routesDir: options.routesDir, publicDir: options.publicDir, minify: options.minify, assetPrefix: options.assetPrefix, site: options.site, cache: options.cache, maxJs: options.maxJs, prerender: options.prerender, autoPrerender: options.autoPrerender, copyPublic: options.copyPublic, dev: options.dev, nodeEnv: options.nodeEnv, pluginsOverridden: options.plugins !== undefined }
+  const precompress = options.precompress ?? false
+  const inputs = { routesDir: options.routesDir, publicDir: options.publicDir, minify: options.minify, assetPrefix: options.assetPrefix, site: options.site, cache: options.cache, maxJs: options.maxJs, prerender: options.prerender, autoPrerender: options.autoPrerender, copyPublic: options.copyPublic, dev: options.dev, precompress, nodeEnv: options.nodeEnv, pluginsOverridden: options.plugins !== undefined }
   const reused = reusable ? reusableBuild(root, inputs) : undefined
   if (reused !== undefined && existsSync(reused.outDir)) {
     latestOutDirs.set(root, reused.outDir)
@@ -155,6 +156,7 @@ async function buildForTest(root: string, options: TestAppOptions): Promise<Test
     autoPrerender: options.autoPrerender,
     copyPublic: options.copyPublic,
     dev: options.dev,
+    precompress,
     splitServer: false,
     nodeEnv: options.nodeEnv,
   })

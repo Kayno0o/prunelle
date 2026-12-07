@@ -1,11 +1,13 @@
 import { afterAll, describe, expect, it } from 'bun:test'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { brotliDecompressSync } from 'node:zlib'
 import { distLocator, measureFirstLoad } from '../src/build/first-load'
+import { build } from '../src/build/index'
 import { brotliCacheDir, brotliSize, precompressFiles, pruneBrotliCache } from '../src/build/precompress'
 import { createAppContext, runWithAppContext } from '../src/plugins/context'
+import { testApp } from '../src/test/index'
 
 const tempDirs: string[] = []
 function makeTemp(prefix: string): string {
@@ -150,5 +152,42 @@ describe('#127 sidecars of uncompressed font and icon formats', () => {
     const files = ['a.ttf', 'a.otf', 'a.ico', 'a.woff2'].map(name => pageIn(root, name))
     await precompressFiles(files, 128, root)
     expect(readdirSync(root).filter(name => name.startsWith('a.')).sort()).toEqual(['a.ico', 'a.ico.br', 'a.ico.gz', 'a.otf', 'a.otf.br', 'a.otf.gz', 'a.ttf', 'a.ttf.br', 'a.ttf.gz', 'a.woff2'])
+  })
+})
+
+describe('precompress option in build() and testApp()', () => {
+  function sampleApp(): string {
+    const root = makeTemp('prunelle-precompress-opt-')
+    mkdirSync(join(root, 'src/routes'), { recursive: true })
+    mkdirSync(join(root, 'public'), { recursive: true })
+    writeFileSync(join(root, 'public/site.css'), `body { margin: 0 } /* ${'compressible css text '.repeat(40)} */\n`)
+    writeFileSync(join(root, 'src/routes/index.tsx'), `export const prerender = true\nexport default function Home() { return <main><p>${'Hello '.repeat(80)}</p></main> }\n`)
+    return root
+  }
+
+  it('skips .br/.gz sidecars in build() when precompress: false (server and static)', async () => {
+    const serverRoot = sampleApp()
+    await build({ root: serverRoot, precompress: false })
+    expect(existsSync(join(serverRoot, 'dist/public/site.css.br'))).toBe(false)
+    expect(existsSync(join(serverRoot, 'dist/prerendered/index.html.br'))).toBe(false)
+    expect(existsSync(brotliCacheDir(serverRoot))).toBe(false)
+
+    const staticRoot = sampleApp()
+    await build({ root: staticRoot, static: true, precompress: false })
+    expect(existsSync(join(staticRoot, 'dist/index.html'))).toBe(true)
+    expect(existsSync(join(staticRoot, 'dist/index.html.br'))).toBe(false)
+    expect(existsSync(join(staticRoot, 'dist/site.css.br'))).toBe(false)
+  })
+
+  it('skips precompression by default in testApp() and writes sidecars when precompress: true', async () => {
+    const root = sampleApp()
+    await using fast = await testApp({ root })
+    expect(existsSync(brotliCacheDir(root))).toBe(false)
+
+    await using compressed = await testApp({ root, precompress: true })
+    expect(existsSync(brotliCacheDir(root))).toBe(true)
+    const res = await compressed.get('/site.css', { 'accept-encoding': 'br' })
+    expect(res.headers.get('content-encoding')).toBe('br')
+    expect((await fast.get('/site.css')).status).toBe(200)
   })
 })

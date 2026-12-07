@@ -20,6 +20,7 @@ export interface ReusableBuildOptions {
   autoPrerender?: unknown
   copyPublic?: boolean | undefined
   dev?: boolean | undefined
+  precompress?: boolean | undefined
   nodeEnv?: string | undefined
   pluginsOverridden?: boolean | undefined
 }
