@@ -127,7 +127,7 @@ function emitGrammarStyles(ctx: BuildPluginContext, grammar: GrammarName): void 
 }
 
 const LABELS_DIR = join(import.meta.dir, 'labels')
-const LABELS_FILTER = new RegExp(`^${LABELS_DIR.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\\\/](dialog|palette|select|table|toaster)\\.ts$`)
+const LABELS_FILTER = new RegExp(`^${LABELS_DIR.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\\\/](dialog|dnd|palette|select|table|toaster)\\.ts$`)
 const FRENCH_RE = /^fr(?:-|$)/i
 
 // Single-locale apps ship only their language (0 B overhead for EN); multi-locale (@prunellejs/i18n) apps pick per request / <html lang>.

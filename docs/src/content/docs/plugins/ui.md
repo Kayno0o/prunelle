@@ -83,6 +83,71 @@ The `label` of a `Checkbox`, `Switch`, `RadioGroup` option and `Field` is text o
 
 In the `prunelle` grammar, the eye is the sole ornament: a radio is a shut eye that opens when checked, a switch knob opens its eye when on, an indeterminate `Progress` looks left, right, and blinks, and a determinate `Progress` widens its pupil to fill the eye. Titles use Fraunces (loaded via `@prunellejs/seo`'s `fonts`, with Georgia as fallback).
 
+## Drag and drop
+
+`@prunellejs/ui/dnd` reorders a list and moves items between the columns of a board, by mouse, pen, touch and keyboard. It sits on an entry of its own, so a page that never drags downloads none of it. Nothing is reordered behind your back: a drag only slides items out of the way, and the list changes once your callback has updated the signal that renders it.
+
+`createSortable` reorders one vertical list. Put `sortable.item(id)` on each entry and `sortable.handle(id)` on the part a pointer grabs and a keyboard focuses (the entry itself works too):
+
+```tsx
+import { signal } from 'prunelle'
+import { createSortable, moveItem } from '@prunellejs/ui/dnd'
+
+export function Playlist() {
+  const tracks = signal(['Intro', 'Verse', 'Chorus'])
+  const sortable = createSortable({
+    onReorder: ({ from, to }) => { tracks.value = moveItem(tracks.value, from, to) },
+  })
+
+  return (
+    <ul>
+      {tracks.value.map(name => (
+        <li key={name} ref={sortable.item(name)}>
+          <span ref={sortable.handle(name)}></span> {name}
+        </li>
+      ))}
+    </ul>
+  )
+}
+```
+
+`createBoard` moves items between containers, each its own ordered list, and within them. Put `board.container(id)` on each column and `board.item(id, columnId)` on each card. `board.dragging.value` is the id being dragged, and `board.drop.value` is `{ container, index, bar }`, where the landing slot is and where to draw its insertion marker (viewport coordinates, for a `position: fixed` element):
+
+```tsx
+import { signal } from 'prunelle'
+import { applyMove, createBoard } from '@prunellejs/ui/dnd'
+
+export function Kanban() {
+  const cards = signal<Record<string, string[]>>({ todo: ['Plan', 'Build'], done: ['Ship'] })
+  const board = createBoard({
+    onMove: (move) => { cards.value = applyMove(cards.value, move, card => card) },
+  })
+
+  return (
+    <div>
+      {Object.keys(cards.value).map(column => (
+        <ul key={column} aria-label={column} ref={board.container(column)}>
+          {cards.value[column]!.map(card => (
+            <li key={card} tabindex="0" ref={board.item(card, column)}>{card}</li>
+          ))}
+        </ul>
+      ))}
+    </div>
+  )
+}
+```
+
+A callback may return a promise, to save the move before the next one: the list takes no other move until it settles.
+
+- **Pointer**: a mouse or pen starts a drag after a 10px move, a touch after a 250ms hold, so a swipe still scrolls the page. Escape or a cancelled pointer drops nothing, and the click that ends a drag is swallowed. A handle takes `touch-action: none`.
+- **Keyboard**: ArrowUp and ArrowDown on a focused handle move its item one place. On a board card, ArrowLeft and ArrowRight move it within its column and ArrowUp and ArrowDown into the column before or after, at the same slot. Arrow keys held with Ctrl, Alt, Meta or Shift stay the browser's.
+- **Screen readers**: a move by key is announced through one polite live region, `Moved to 2 of 3`, and `Moved to Done, 2 of 3` into another column (a column is named by its `aria-label` or `aria-labelledby`). A bare handle gets `role="button"` and a name taken from its item (`Reorder Milk`); a handle with its own text or label is left alone. Both carry `aria-keyshortcuts`. Focus stays on the item after a keyed list re-renders it.
+- **Labels**: `labels: { moved, movedTo, handle, handleItem }` on either option replaces the texts, with `{position}`, `{count}`, `{column}` and `{item}` slots. They follow the app's language like the other built-in labels, and French ships with the package.
+- **Scrolling**: near the edge of a scrolling column, then of the scrolling element holding it, then of the page, the drag scrolls the first that has room, in both directions, faster the nearer the pointer gets. The board scrolls the column under the pointer, not the one the card came from.
+- **Layout changes**: a board measures once per drag and again after a scroll, a resize or a change to a column's children. Call `board.remeasure()` if you change the layout some other way during a drag. A drag ends without a drop when its item leaves the page.
+
+`moveItem(list, from, to)` and `applyMove(columns, move, idOf)` compute the new order without touching the old one.
+
 ## Tokenized architecture & per-route CSS
 
 Every grammar is built on three layers inside `@layer pru-ui`:

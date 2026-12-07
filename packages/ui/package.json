@@ -11,6 +11,7 @@
   ],
   "exports": {
     ".": "./src/index.ts",
+    "./dnd": "./src/dnd.ts",
     "./plugin": "./src/plugin.ts",
     "./bare.css": "./src/styles/bare.css",
     "./grammars/editorial.css": "./src/styles/grammars/editorial.css",
