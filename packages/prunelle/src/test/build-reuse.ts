@@ -4,7 +4,7 @@ import type { BuildCache, BuildManifest } from '../build/index'
 import type { FileStamp } from '../build/graph'
 import type { PrunellePlugin } from '../plugins/types'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { isAbsolute, join, relative, sep } from 'node:path'
+import { join, relative, sep } from 'node:path'
 import { stampsMatch } from '../build/graph'
 
 /** The build options that change what a build writes; a call with build-time plugins or an analysis callback always builds. */
@@ -63,46 +63,84 @@ export function reusableBuild(root: string, options: ReusableBuildOptions): Test
   return last !== undefined && last.key === buildKey(root, options) && stampsMatch(last.outside) ? last.build : undefined
 }
 
-/** Remembers a build of `root`, keyed on the files as the build left them (it writes route types into `src/`) and on the files it read outside the root, which `cache` recorded. */
+/** Remembers a build of `root`, keyed on the files as the build left them (it writes route types into `src/`) and on the files it read that the fingerprint leaves out (outside the root, or ignored by git), which `cache` recorded. */
 export function rememberBuild(root: string, options: ReusableBuildOptions, build: TestBuild, cache: BuildCache): void {
+  const files = appFiles(root)
+  const fingerprinted = new Set(files)
   const outside = new Map<string, FileStamp>()
   for (const stamps of [cache.lastClient?.inputStamps, cache.lastServer?.inputStamps]) {
     for (const [file, stamp] of stamps ?? []) {
-      if (!fingerprinted(root, file))
+      if (!fingerprinted.has(relative(root, file).split(sep).join('/')))
         outside.set(file, stamp)
     }
   }
-  lastBuilds.set(slotKey(root, options), { key: buildKey(root, options), build, outside })
+  lastBuilds.set(slotKey(root, options), { key: buildKey(root, options, files), build, outside })
 }
 
-/** Whether `fingerprint()` already reads `file`: under the root and out of the folders it skips. */
-function fingerprinted(root: string, file: string): boolean {
-  const rel = relative(root, file)
-  return !rel.startsWith('..') && !isAbsolute(rel) && !rel.split(sep).slice(0, -1).some(dir => SKIPPED_DIRS.has(dir))
-}
-
-function buildKey(root: string, options: ReusableBuildOptions): string {
+function buildKey(root: string, options: ReusableBuildOptions, files = appFiles(root)): string {
   const env = Object.entries(process.env).sort(([a], [b]) => a < b ? -1 : 1)
-  return `${JSON.stringify(options)}\n${JSON.stringify(env)}\n${fingerprint(root)}`
+  return `${JSON.stringify(options)}\n${JSON.stringify(env)}\n${fingerprint(root, files)}`
 }
 
-function fingerprint(root: string): string {
-  const parts: string[] = []
+/** The files of the app, relative to `root` with `/`, sorted, out of the folders testApp() skips: as git lists them, leaving out what the app ignores (a database folder, a cache), or by walking the root outside a repository. */
+function appFiles(root: string): string[] {
+  const listed = gitFiles(root)?.filter(file => !file.split('/').slice(0, -1).some(dir => SKIPPED_DIRS.has(dir)))
+  // A root git lists nothing in is ignored by an enclosing repository, so git cannot say what it holds.
+  return listed !== undefined && listed.length > 0 ? listed.sort() : walkFiles(root)
+}
+
+function gitFiles(root: string): string[] | undefined {
+  try {
+    const listed = Bun.spawnSync(['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: root, stdout: 'pipe', stderr: 'ignore' })
+    // A nested repository comes as its folder, ending with `/`.
+    return listed.exitCode === 0 ? listed.stdout.toString().split('\0').filter(file => file !== '' && !file.endsWith('/')) : undefined
+  }
+  catch {
+    // No git on this machine: the walk does without it.
+    return undefined
+  }
+}
+
+function walkFiles(root: string): string[] {
+  const files: string[] = []
   const walk = (dir: string, rel: string): void => {
-    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1)) {
-      const path = join(dir, entry.name)
+    for (const entry of readable(() => readdirSync(dir, { withFileTypes: true })) ?? []) {
       const relPath = rel === '' ? entry.name : `${rel}/${entry.name}`
       if (entry.isDirectory()) {
         if (!SKIPPED_DIRS.has(entry.name))
-          walk(path, relPath)
-        continue
+          walk(join(dir, entry.name), relPath)
       }
-      if (!entry.isFile())
-        continue
-      const { size, mtimeMs } = statSync(path)
-      parts.push(`${relPath}:${size}:${size <= HASHED_MAX_BYTES ? Bun.hash(readFileSync(path)).toString(36) : mtimeMs}`)
+      else if (entry.isFile()) {
+        files.push(relPath)
+      }
     }
   }
   walk(root, '')
+  return files.sort()
+}
+
+// What `read` returns, or undefined when the file or folder is gone or this user may not read it, such as a container's database folder.
+function readable<T>(read: () => T): T | undefined {
+  try {
+    return read()
+  }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'EACCES' || code === 'EPERM' || code === 'ENOENT')
+      return undefined
+    throw error
+  }
+}
+
+function fingerprint(root: string, files: readonly string[]): string {
+  const parts: string[] = []
+  for (const file of files) {
+    const path = join(root, file)
+    const stat = readable(() => statSync(path))
+    if (stat === undefined)
+      continue
+    const content = stat.size <= HASHED_MAX_BYTES ? readable(() => readFileSync(path)) : undefined
+    parts.push(`${file}:${stat.size}:${content === undefined ? stat.mtimeMs : Bun.hash(content).toString(36)}`)
+  }
   return Bun.hash(parts.join('\n')).toString(36)
 }

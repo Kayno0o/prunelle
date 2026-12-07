@@ -1,7 +1,7 @@
 // testApp() reuses the build of this process while the app, its options and the environment are unchanged (#360).
 
 import { afterAll, describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { testApp, type TestAppOptions } from '../src/test/index'
@@ -165,6 +165,101 @@ describe('testApp reuses the build of this process while the app, its options an
     }
     finally {
       rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('testApp reads only the files of the app: what git ignores and what this user cannot read stay out (#489)', () => {
+  const makeApp = (prefix: string): string => {
+    const dir = mkdtempSync(join(tmpdir(), prefix))
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <p>home</p> }\n')
+    return dir
+  }
+  const open = async (root: string) => {
+    const app = await testApp({ root })
+    const text = await (await app.get('/')).text()
+    await app.dispose()
+    return { manifest: app.manifest, text }
+  }
+
+  test('skips a folder and a file it cannot read, at the root and nested, outside a git repository', async () => {
+    const dir = makeApp('prunelle-reuse-locked-')
+    const locked = [join(dir, 'pgdata'), join(dir, 'data-dev/postgres/18/docker')]
+    try {
+      for (const folder of locked) {
+        mkdirSync(folder, { recursive: true })
+        writeFileSync(join(folder, 'PG_VERSION'), '18\n')
+        chmodSync(folder, 0o000)
+      }
+      writeFileSync(join(dir, 'secret.key'), 'k')
+      chmodSync(join(dir, 'secret.key'), 0o000)
+      const first = await open(dir)
+      expect(first.text).toContain('<p>home</p>')
+      expect((await open(dir)).manifest).toBe(first.manifest!)
+    }
+    finally {
+      for (const folder of locked)
+        chmodSync(folder, 0o755)
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('in a git repository, leaves out what .gitignore ignores, yet builds again when an ignored file the build read changes', async () => {
+    const dir = makeApp('prunelle-reuse-git-')
+    const locked = join(dir, 'data-dev/postgres')
+    try {
+      Bun.spawnSync(['git', 'init', '-q'], { cwd: dir })
+      writeFileSync(join(dir, '.gitignore'), 'data-dev/\nsrc/generated.ts\n')
+      mkdirSync(locked, { recursive: true })
+      writeFileSync(join(dir, 'data-dev/notes.txt'), 'one')
+      chmodSync(locked, 0o000)
+      writeFileSync(join(dir, 'src/generated.ts'), 'export const label = \'one\'\n')
+      writeFileSync(join(dir, 'src/routes/index.tsx'), 'import { label } from \'../generated\'\nexport default function Home() { return <p>{label}</p> }\n')
+
+      const first = await open(dir)
+      expect(first.text).toContain('<p>one</p>')
+      writeFileSync(join(dir, 'data-dev/notes.txt'), 'two, longer')
+      expect((await open(dir)).manifest).toBe(first.manifest!)
+
+      writeFileSync(join(dir, 'src/generated.ts'), 'export const label = \'two, longer\'\n')
+      const second = await open(dir)
+      expect(second.manifest).not.toBe(first.manifest!)
+      expect(second.text).toContain('<p>two, longer</p>')
+
+      // An untracked file git does not ignore counts, and so does a tracked one deleted since.
+      writeFileSync(join(dir, 'notes.md'), 'draft')
+      const third = await open(dir)
+      expect(third.manifest).not.toBe(second.manifest!)
+      Bun.spawnSync(['git', 'add', 'notes.md'], { cwd: dir })
+      rmSync(join(dir, 'notes.md'))
+      expect((await open(dir)).manifest).not.toBe(third.manifest!)
+    }
+    finally {
+      chmodSync(locked, 0o755)
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('walks an app whose enclosing repository ignores it, where git lists nothing', async () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'prunelle-reuse-ignored-'))
+    try {
+      Bun.spawnSync(['git', 'init', '-q'], { cwd: workspace })
+      writeFileSync(join(workspace, '.gitignore'), 'app/\n')
+      const root = join(workspace, 'app')
+      mkdirSync(join(root, 'src/routes'), { recursive: true })
+      writeFileSync(join(root, 'src/routes/index.tsx'), 'export default function Home() { return <p>home</p> }\n')
+      const first = await open(root)
+      // A new route is a file the first build never read, so only the fingerprint sees it.
+      writeFileSync(join(root, 'src/routes/about.tsx'), 'export default function About() { return <p>about</p> }\n')
+      const app = await testApp({ root })
+      const about = await app.get('/about')
+      await app.dispose()
+      expect(app.manifest).not.toBe(first.manifest!)
+      expect(await about.text()).toContain('<p>about</p>')
+    }
+    finally {
+      rmSync(workspace, { recursive: true, force: true })
     }
   })
 })
