@@ -6,6 +6,7 @@
 import type { PrunellePlugin, RequiresPluginContext, ServerPluginAPI } from 'prunelle/config'
 import type { Middleware, PrunelleLocals, RequestContext, TrustProxy } from 'prunelle/server'
 import type { AuthFormMessage } from './form-messages'
+import type { AccountHook, OAuthSignInEvent, SignUpEvent } from './hooks'
 import type { InactivityOptions, InactivityPeriod } from './inactivity'
 import type { OAuthProvider } from './oauth'
 import type { CreateOrgInput, InviteToOrgInput, OrgManager } from './orgs'
@@ -28,9 +29,10 @@ import { definePlugin, USER_DATA_SERVICE } from 'prunelle/config'
 import { isHttpsRequest, nodeEnv, SHARED_STORE } from 'prunelle/server'
 import { authCookieList } from './cookie-list'
 import { authProcessingList } from './processing-list'
-import { hashPassword, randomToken } from './crypto'
+import { randomToken } from './crypto'
+import { registerUser, userInserter } from './create-user'
 import { createPruneTimers } from './prune-timer'
-import { isValidEmail, linkOrigin } from './http'
+import { linkOrigin } from './http'
 import { buildMailDeliverer, createLinkService } from './links'
 import { createAuthGuard, createOrgManager } from './orgs'
 import { createAccountService } from './account'
@@ -38,11 +40,12 @@ import { createInactivityPurge, inactivityPeriod, inactivityProblems, warnIfAcco
 import { createPasskeyManager } from './passkeys'
 import { createPasswordService } from './password'
 import { authFormMessages, readFormMessage } from './form-messages'
+
 import { registerServerRoutes } from './register'
 import type { SessionManager } from './session'
 import { reportSessionFailure } from './session-core'
 import { createSessionManager } from './session'
-import { deferredAuthStore, isKeptInMemory, isKnownAtomicStore, normalizeEmail, toPublicUser } from './store'
+import { deferredAuthStore, isKeptInMemory, isKnownAtomicStore } from './store'
 import { createTotpManager } from './totp'
 
 declare module 'prunelle/config' {
@@ -77,6 +80,8 @@ export interface RateLimitOptions {
 export { FRESH_SIGNIN_MS } from './account'
 export { safeRedirect } from 'prunelle/server'
 export type { AuthFormCode, AuthFormMessage } from './form-messages'
+export type { AccountFields, AccountHook, OAuthSignInEvent, SignUpEvent } from './hooks'
+export { AuthRefusal } from './hooks'
 export { discord, github, google, oauthProvider } from './oauth'
 export type { OAuthPresetConfig, OAuthProfile, OAuthProvider } from './oauth'
 export type { InactivityOptions } from './inactivity'
@@ -197,6 +202,10 @@ export interface AuthOptions<TUser extends AuthUser = AuthUser> {
   sendMail?: ((mail: AuthMailPayload) => void | Promise<void>) | undefined
   /** Adds the app's own data about a user to `GET /auth/me/export` and `auth.exportUser()`, under `app`. */
   onExportUser?: ((user: PublicUser<TUser>) => unknown) | undefined
+  /** Runs before an account is stored, however it is created (password or magic-link sign-up, OAuth, `auth.createUser`), with `provider` and `profile` on an OAuth sign-up. The fields it returns are set on the account; a throw refuses the sign-up as `signup.refused`, and `auth.createUser` rejects with an `AuthRefusal`. */
+  onSignUp?: AccountHook<SignUpEvent<TUser>, TUser> | undefined
+  /** Runs on every OAuth sign-in, the first included, with the provider's profile. The fields it returns are written to the account (an avatar refreshed, a role granted); a throw refuses the sign-in as `signin.refused`. */
+  onOAuthSignIn?: AccountHook<OAuthSignInEvent<TUser>, TUser> | undefined
   /** Erases the app's own data about a user before `POST /auth/me/delete` or `auth.deleteUser()` deletes the account; a throw keeps the account. */
   onDeleteUser?: ((user: PublicUser<TUser>) => void | Promise<void>) | undefined
   /** Deletes an account nobody signed in to for `days` (default: 730), through the same path as `auth.deleteUser()`, after mailing its owner `warnDays` before (default: 30). A sign-in in between keeps it. `true` takes the defaults; `false` keeps accounts until their owner deletes them, silencing the `prunelle check` warning. Needs a mailer and the site's address. */
@@ -407,61 +416,6 @@ function lazySecret(optionSecret: string | undefined): () => string {
   }
 }
 
-async function registerUser<TUser extends AuthUser>(
-  store: AuthStore<TUser>,
-  observeAsync: <T>(value: T | Promise<T>) => T | Promise<T>,
-  insertUser: (fields: Pick<AuthUser, 'email' | 'emailVerified'> & Partial<TUser>) => Promise<TUser>,
-  input: CreateUserInput<TUser>,
-): Promise<PublicUser<TUser>> {
-  const { email: rawEmail, password, name, avatarUrl, role, emailVerified, ...extra } = input
-  const email = normalizeEmail(rawEmail)
-  if (!isValidEmail(email))
-    throw new Error('Invalid email address')
-  if (await observeAsync(store.getUserByEmail(email)))
-    throw new Error('Email is already registered')
-
-  const passwordHash = password !== undefined ? await hashPassword(password) : undefined
-  let created: TUser
-  try {
-    created = await insertUser({
-      ...extra,
-      email,
-      ...(name !== undefined ? { name } : {}),
-      ...(avatarUrl !== undefined ? { avatarUrl } : {}),
-      ...(role !== undefined ? { role } : {}),
-      emailVerified: emailVerified ?? false,
-      ...(passwordHash !== undefined ? { passwordHash } : {}),
-    } as Pick<AuthUser, 'email' | 'emailVerified'> & Partial<TUser>)
-  }
-  catch (err) {
-    if (await observeAsync(store.getUserByEmail(email)))
-      throw new Error('Email is already registered', { cause: err })
-    throw err
-  }
-  return toPublicUser(created)
-}
-
-function userInserter<TUser extends AuthUser>(
-  store: AuthStore<TUser>,
-  observeAsync: <T>(value: T | Promise<T>) => T | Promise<T>,
-  defaultRole: string,
-  defaultUserFields: AuthOptions<TUser>['defaultUserFields'],
-): (fields: Pick<AuthUser, 'email' | 'emailVerified'> & Partial<TUser>) => Promise<TUser> {
-  return async (fields) => {
-    const now = Date.now()
-    const defaults = typeof defaultUserFields === 'function'
-      ? (defaultUserFields as () => Partial<TUser>)()
-      : (defaultUserFields as Partial<TUser> | undefined)
-    return observeAsync(store.createUser({
-      id: crypto.randomUUID(),
-      role: defaultRole,
-      createdAt: now,
-      updatedAt: now,
-      ...defaults,
-      ...fields,
-    } as TUser))
-  }
-}
 
 function pruneStore<TUser extends AuthUser>(store: AuthStore<TUser>, options: PruneOptions | undefined, sessions: SessionManager<TUser>): void {
   try {
@@ -627,7 +581,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
 
   const pruneTimers = createPruneTimers(pruneIntervalMs, () => pruneStore(store, pruneOptions(), sessions))
   let activeServers = 0
-  const insertUser = userInserter(store, sessions.observeAsync, defaultRole, options.defaultUserFields)
+  const insertUser = userInserter(store, sessions.observeAsync, defaultRole, options)
   const createUser = (input: CreateUserInput<TUser>): Promise<PublicUser<TUser>> =>
     registerUser(store, sessions.observeAsync, insertUser, input)
   const mailedLinkOrigin = (url: URL): string | undefined => linkOrigin(site, url)

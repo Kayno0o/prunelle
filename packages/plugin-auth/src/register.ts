@@ -61,7 +61,7 @@ export interface AuthWiring<TUser extends AuthUser> {
 export function registerServerRoutes<TUser extends AuthUser>(api: ServerPluginAPI, w: AuthWiring<TUser>): void {
   const { options, basePath, store, sessions, totp, passkeys, orgs, account, twoFactorRedirect, defaultRedirect, messages, hasMailTransport, mailedLinkOrigin, requireEmailVerification, issueLink, insertUser, claimUnverified, isSecureCookie } = w
   const authLimitsObj = authLimits(createAuthLimiters(api, options.rateLimit), w.getTrustProxy)
-  const authRoute = createAuthRouteRegistrar(api, basePath, w.authRouteOpts, authLimitsObj)
+  const authRoute = createAuthRouteRegistrar(api, basePath, w.authRouteOpts, authLimitsObj, messages)
   const limits = authLimitsObj
 
   registerAuthRoutes({
@@ -127,6 +127,7 @@ export function registerServerRoutes<TUser extends AuthUser>(api: ServerPluginAP
     isSecureCookie,
     claimUnverified,
     insertUser,
+    onOAuthSignIn: options.onOAuthSignIn,
     storeProfile: options.storeOAuthProfile === true,
     totp,
     twoFactorRedirect,

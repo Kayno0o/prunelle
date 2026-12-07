@@ -2,9 +2,10 @@
 
 import type { PluginRouteOptions, ServerPluginAPI } from 'prunelle/config'
 import type { CookieOptions, RateLimiter, RequestContext, TrustProxy } from 'prunelle/server'
-import type { AuthFormMessage } from './form-messages'
+import type { AuthFormMessage, AuthFormMessages } from './form-messages'
 import type { RateLimitOptions } from './index'
 import { getClientIp, rateLimitAddress, readStringFields, safeRedirect, wantsJson } from 'prunelle/server'
+import { AuthRefusal } from './hooks'
 import { normalizeEmail } from './store'
 
 /** Every auth cookie: HttpOnly and Lax, and essential, since no one can sign in without it. */
@@ -115,6 +116,7 @@ export function createAuthRouteRegistrar(
   basePath: string,
   authRouteOpts: PluginRouteOptions,
   limits: AuthLimits,
+  messages: AuthFormMessages,
 ): AuthRouteRegistrar {
   return (method, path, routeCfg, handler) => {
     api.route(method, `${basePath}${path}`, async (ctx) => {
@@ -130,7 +132,14 @@ export function createAuthRouteRegistrar(
           return withNoStore(parsed)
         body = parsed
       }
-      return withNoStore(await handler(ctx, body))
+      try {
+        return withNoStore(await handler(ctx, body))
+      }
+      catch (err) {
+        if (err instanceof AuthRefusal)
+          return withNoStore(respondAuthError(ctx, 403, messages[err.code]))
+        throw err
+      }
     }, method === 'POST' ? authRouteOpts : undefined)
   }
 }

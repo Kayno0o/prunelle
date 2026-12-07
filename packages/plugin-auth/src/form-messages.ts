@@ -8,11 +8,13 @@ export type AuthFormCode =
   | 'signin.password-too-long'
   | 'signin.oauth-cancelled'
   | 'signin.oauth-failed'
+  | 'signin.refused'
   | 'signup.invalid-email'
   | 'signup.password-too-short'
   | 'signup.password-too-long'
   | 'signup.email-taken'
   | 'signup.verification-sent'
+  | 'signup.refused'
   | 'totp.code-required'
   | 'totp.invalid-code'
   | 'account.reauth-required'
@@ -46,6 +48,8 @@ export function authFormMessages(minPasswordLength: number, maxPasswordLength: n
     'signin.password-too-long': danger('signin.password-too-long', 'password', `Password must be at most ${maxPasswordLength} characters`),
     'signin.oauth-cancelled': danger('signin.oauth-cancelled', undefined, 'Sign-in was cancelled'),
     'signin.oauth-failed': danger('signin.oauth-failed', undefined, 'Sign-in with the provider failed'),
+    'signin.refused': danger('signin.refused', undefined, 'This account cannot sign in'),
+    'signup.refused': danger('signup.refused', undefined, 'This account cannot be created'),
     'signup.invalid-email': danger('signup.invalid-email', 'email', 'Please enter a valid email address'),
     'signup.password-too-short': danger('signup.password-too-short', 'password', `Password must be at least ${minPasswordLength} characters`),
     'signup.password-too-long': danger('signup.password-too-long', 'password', `Password must be at most ${maxPasswordLength} characters`),

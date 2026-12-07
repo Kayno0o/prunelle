@@ -3,10 +3,12 @@
 import type { RequestContext } from 'prunelle/server'
 import { safeEqual, safeRedirect, wantsJson } from 'prunelle/server'
 import type { AuthFormMessages } from './form-messages'
+import type { AccountHook, InsertUser, OAuthSignInEvent } from './hooks'
 import type { OAuthProfile, OAuthProvider } from './oauth'
 import type { AuthStore, AuthUser, PublicUser } from './store'
 import type { TotpManager } from './totp'
 import { pkceChallenge, randomToken, signJson, verifyJson } from './crypto'
+import { AuthRefusal, runAccountHook } from './hooks'
 import { fail, withNoStore, withQueryParam } from './http'
 import { OAUTH_FETCH_TIMEOUT_MS } from './oauth'
 import { createScopedCookie } from './session-cookie'
@@ -42,7 +44,8 @@ export interface OAuthRouteDeps<TUser extends AuthUser = AuthUser> {
   messages: AuthFormMessages
   isSecureCookie: (ctx: RequestContext) => boolean
   claimUnverified: (user: TUser) => Promise<TUser>
-  insertUser: (fields: Pick<AuthUser, 'email' | 'emailVerified'> & Partial<TUser>) => Promise<TUser>
+  insertUser: InsertUser<TUser>
+  onOAuthSignIn: AccountHook<OAuthSignInEvent<TUser>, TUser> | undefined
   /** Keep the provider's name and avatar URL on a new account. */
   storeProfile: boolean
   totp: Pick<TotpManager, 'getTwoFactorMethods' | 'issuePendingCookie'>
@@ -64,6 +67,7 @@ function profileFields(deps: Pick<OAuthRouteDeps, 'storeProfile'>, profile: OAut
 async function handleUnverifiedOAuthSignup<TUser extends AuthUser>(
   deps: OAuthRouteDeps<TUser>,
   ctx: RequestContext,
+  providerId: string,
   profile: OAuthProfile,
   redirectTarget: string,
 ): Promise<Response> {
@@ -75,7 +79,7 @@ async function handleUnverifiedOAuthSignup<TUser extends AuthUser>(
   const limited = await deps.limitMail(ctx, profile.email)
   if (limited)
     return limited
-  const created = await deps.insertUser({ ...profileFields(deps, profile), email: profile.email, emailVerified: false } as Pick<AuthUser, 'email' | 'emailVerified'> & Partial<TUser>)
+  const created = await deps.insertUser({ ...profileFields(deps, profile), email: profile.email, emailVerified: false } as Pick<AuthUser, 'email' | 'emailVerified'> & Partial<TUser>, { provider: providerId, profile })
   try {
     await deps.issueLink('verify-email', created.id, created.email, linkOrigin, redirectTarget)
   }
@@ -128,8 +132,8 @@ async function resolveOAuthUser<TUser extends AuthUser>(
   }
   else if (!byEmail) {
     if (requireEmailVerification && !profile.emailVerified)
-      return handleUnverifiedOAuthSignup(deps, ctx, profile, redirectTarget)
-    userRecord = await deps.insertUser({ ...profileFields(deps, profile), email: profile.email, emailVerified: profile.emailVerified } as Pick<AuthUser, 'email' | 'emailVerified'> & Partial<TUser>)
+      return handleUnverifiedOAuthSignup(deps, ctx, provider.id, profile, redirectTarget)
+    userRecord = await deps.insertUser({ ...profileFields(deps, profile), email: profile.email, emailVerified: profile.emailVerified } as Pick<AuthUser, 'email' | 'emailVerified'> & Partial<TUser>, { provider: provider.id, profile })
   }
   else {
     return fail(ctx, 409, 'An account with this email already exists; verify email to link')
@@ -142,6 +146,43 @@ async function resolveOAuthUser<TUser extends AuthUser>(
     createdAt: Date.now(),
   }))
   return userRecord
+}
+
+// The app's `onOAuthSignIn` sees every OAuth sign-in, and what it returns is written before the session opens.
+async function applySignInHook<TUser extends AuthUser>(deps: OAuthRouteDeps<TUser>, user: TUser, provider: string, profile: OAuthProfile): Promise<TUser> {
+  const set = await runAccountHook(deps.onOAuthSignIn, { user: toPublicUser(user), provider, profile }, 'signin.refused')
+  if (set === undefined || Object.keys(set).length === 0)
+    return user
+  const patch = set as Partial<Omit<TUser, 'id' | 'createdAt'>>
+  return (await deps.observeAsync(deps.store.updateUser(user.id, patch))) ?? { ...user, ...patch }
+}
+
+async function signInWithProfile<TUser extends AuthUser>(
+  deps: OAuthRouteDeps<TUser>,
+  ctx: RequestContext,
+  provider: OAuthProvider,
+  profile: OAuthProfile,
+  redirectTarget: string,
+): Promise<Response> {
+  const resolved = await resolveOAuthUser(deps, ctx, provider, profile, redirectTarget)
+  if (resolved instanceof Response)
+    return resolved
+  const user = await applySignInHook(deps, resolved, provider.id, profile)
+
+  const twoFactorMethods = await deps.totp.getTwoFactorMethods(user.id)
+  if (twoFactorMethods.length > 0)
+    return respondTwoFactorChallenge(deps.totp, ctx, user.id, redirectTarget, deps.twoFactorRedirect, twoFactorMethods, 302)
+
+  await deps.createSessionForUser(user.id, ctx, toPublicUser(user))
+  return ctx.redirect(redirectTarget, 302)
+}
+
+// A refusal by an app hook goes back where the sign-in was headed, with its code, as a cancelled sign-in does.
+function respondOAuthError(ctx: RequestContext, messages: AuthFormMessages, code: 'signin.oauth-cancelled' | 'signin.oauth-failed' | AuthRefusal['code'], target: string): Response {
+  const msg = messages[code]
+  if (wantsJson(ctx.request))
+    return ctx.json({ ok: false, error: msg.text, code: msg.code }, { status: code === 'signin.oauth-cancelled' || code === 'signin.oauth-failed' ? 400 : 403 })
+  return ctx.redirect(withQueryParam(target, 'error', msg.code), 302)
 }
 
 export function registerOAuthRoutes<TUser extends AuthUser = AuthUser>(deps: OAuthRouteDeps<TUser>): void {
@@ -216,13 +257,8 @@ export function registerOAuthRoutes<TUser extends AuthUser = AuthUser>(deps: OAu
     const saved = rawCookie ? verifyJson<OAuthStateCookie>(secret(), 'oauth', rawCookie) : undefined
     const stateValid = saved !== undefined && saved.exp > Date.now() && saved.provider === provider.id && returnedState !== null && safeEqual(saved.state, returnedState)
 
-    if (!code && oauthError) {
-      const msg = messages[oauthError === 'access_denied' ? 'signin.oauth-cancelled' : 'signin.oauth-failed']
-      if (wantsJson(ctx.request))
-        return ctx.json({ ok: false, error: msg.text, code: msg.code }, { status: 400 })
-      const target = stateValid ? safeRedirect(saved.redirect, defaultRedirect) : defaultRedirect
-      return ctx.redirect(withQueryParam(target, 'error', msg.code), 302)
-    }
+    if (!code && oauthError)
+      return respondOAuthError(ctx, messages, oauthError === 'access_denied' ? 'signin.oauth-cancelled' : 'signin.oauth-failed', stateValid ? safeRedirect(saved.redirect, defaultRedirect) : defaultRedirect)
 
     if (!code || !returnedState || !rawCookie)
       return fail(ctx, 400, 'Invalid OAuth callback parameters')
@@ -278,15 +314,13 @@ export function registerOAuthRoutes<TUser extends AuthUser = AuthUser>(deps: OAu
       return fail(ctx, 502, 'OAuth profile fetch failed')
 
     const redirectTarget = safeRedirect(saved.redirect, defaultRedirect)
-    const resolved = await resolveOAuthUser(deps, ctx, provider, profile, redirectTarget)
-    if (resolved instanceof Response)
-      return resolved
-
-    const twoFactorMethods = await deps.totp.getTwoFactorMethods(resolved.id)
-    if (twoFactorMethods.length > 0)
-      return respondTwoFactorChallenge(deps.totp, ctx, resolved.id, redirectTarget, deps.twoFactorRedirect, twoFactorMethods, 302)
-
-    await deps.createSessionForUser(resolved.id, ctx, toPublicUser(resolved))
-    return ctx.redirect(redirectTarget, 302)
+    try {
+      return await signInWithProfile(deps, ctx, provider, profile, redirectTarget)
+    }
+    catch (err) {
+      if (err instanceof AuthRefusal)
+        return respondOAuthError(ctx, messages, err.code, redirectTarget)
+      throw err
+    }
   })
 }

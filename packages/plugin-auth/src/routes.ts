@@ -2,6 +2,7 @@
 
 import type { RequestContext } from 'prunelle/server'
 import type { AuthFormMessage, AuthFormMessages } from './form-messages'
+import type { InsertUser } from './hooks'
 import type { AuthLimits, AuthRouteRegistrar } from './http'
 import type { CreateUserInput } from './index'
 import type { MailInBackground } from './links'
@@ -104,7 +105,7 @@ export interface AuthRoutesDeps<TUser extends AuthUser = AuthUser> {
   hasMailTransport: boolean
   mailedLinkOrigin: (url: URL) => string | undefined
   createUser: (input: CreateUserInput<TUser>) => Promise<PublicUser<TUser>>
-  insertUser: (fields: Pick<AuthUser, 'email' | 'emailVerified'> & Partial<TUser>) => Promise<TUser>
+  insertUser: InsertUser<TUser>
   claimUnverified: (user: TUser) => Promise<TUser>
   issueLink: (kind: 'magic-link' | 'verify-email', userId: string | undefined, email: string, origin: string | undefined, redirectTo: string | undefined, background?: MailInBackground) => Promise<string>
   consumeLink: (kind: 'magic-link' | 'verify-email', rawToken: string) => Promise<{ email: string, user: TUser | undefined } | undefined>

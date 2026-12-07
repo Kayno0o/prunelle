@@ -8,6 +8,8 @@ export interface OAuthProfile {
   emailVerified: boolean
   name?: string | undefined
   avatarUrl?: string | undefined
+  /** The provider's own profile JSON, for what the fields above leave out (a Discord banner, a GitHub login). */
+  raw?: Record<string, unknown> | undefined
 }
 
 export interface OAuthProvider {
@@ -88,6 +90,7 @@ export function github(config: OAuthPresetConfig): OAuthProvider {
         emailVerified,
         name: user.name ?? user.login,
         avatarUrl: user.avatar_url,
+        raw: user,
       }
     },
   }
@@ -119,6 +122,7 @@ export function discord(config: OAuthPresetConfig): OAuthProvider {
         emailVerified: Boolean(u.verified),
         name: u.global_name ?? u.username,
         avatarUrl,
+        raw: u,
       }
     },
   }
@@ -149,6 +153,7 @@ export function google(config: OAuthPresetConfig): OAuthProvider {
         emailVerified: Boolean(u.email_verified),
         name: u.name,
         avatarUrl: u.picture,
+        raw: u,
       }
     },
   }

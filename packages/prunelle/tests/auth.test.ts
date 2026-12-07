@@ -2,7 +2,8 @@ import type { AuthStore } from '../../plugin-auth/src/store'
 import { afterEach, describe, expect, jest, setSystemTime, test } from 'bun:test'
 import { Database } from 'bun:sqlite'
 import { join } from 'node:path'
-import { createAuth, github, memoryAuthStore, oauthProvider, safeRedirect } from '../../plugin-auth/src/index'
+import type { OAuthProfile } from '../../plugin-auth/src/index'
+import { AuthRefusal, createAuth, github, memoryAuthStore, oauthProvider, safeRedirect } from '../../plugin-auth/src/index'
 import { checkProject } from '../src/cli/check'
 import { createAppContext, runWithAppContext } from '../src/plugins/context'
 import { definePlugin, JOBS_SERVICE } from '../src/plugins/index'
@@ -1240,6 +1241,119 @@ describe('accounts nobody signs in to are deleted after a warning mail (#334)', 
     }
     finally {
       jest.useRealTimers()
+    }
+  })
+})
+
+describe('app hooks on sign-up and OAuth sign-in (#466)', () => {
+  const SECRET = 'hooks-test-secret-32-bytes-minimum!'
+  let profile: OAuthProfile = { id: 'p1', email: 'oauth@example.com', emailVerified: true, name: 'Provider Name', avatarUrl: 'https://cdn.example/1.png' }
+  const provider = oauthProvider({ id: 'mock', clientId: 'c', clientSecret: 's', authorizeUrl: 'https://id.example/authorize', tokenUrl: 'https://id.example/token', scopes: ['email'], fetchProfile: async () => profile })
+
+  async function hookedApp(options: Partial<Parameters<typeof createAuth>[0]>) {
+    const auth = createAuth({ secret: SECRET, requireEmailVerification: false, providers: [provider], ...options })
+    const app = await testApp({ root: minimalApp(), plugins: [auth] })
+    app.stub('https://id.example/token', Response.json({ access_token: 'token' }))
+    const signInWithProvider = async (): Promise<Response> => {
+      const start = await app.get('/auth/oauth/mock?redirect=/home')
+      const state = new URL(start.headers.get('location')!).searchParams.get('state')!
+      return app.get(`/auth/oauth/mock/callback?code=c&state=${state}`)
+    }
+    const sessionUser = async () => ((await (await app.get('/auth/session')).json()) as { user: Record<string, unknown> | null }).user
+    return { auth, app, signInWithProvider, sessionUser }
+  }
+
+  function quietErrors(): () => void {
+    const spy = jest.spyOn(console, 'error').mockImplementation(() => {})
+    return () => spy.mockRestore()
+  }
+
+  test('onSignUp sets fields on an account created by password sign-up, OAuth or auth.createUser, and sees the provider on OAuth', async () => {
+    const events: Array<{ email: unknown, provider: string | undefined, profileId: string | undefined }> = []
+    const { auth, app, signInWithProvider, sessionUser } = await hookedApp({
+      onSignUp: ({ user, provider: from, profile: seen }) => {
+        events.push({ email: user.email, provider: from, profileId: seen?.id })
+        return { role: user.email === 'boss@example.com' ? 'admin' : 'member' }
+      },
+    })
+    try {
+      expect((await app.post('/auth/signup', { email: 'boss@example.com', password: 'password123456' })).status).toBe(201)
+      expect((await sessionUser())?.role).toBe('admin')
+      app.clearCookies()
+
+      expect((await signInWithProvider()).headers.get('location')).toBe('/home')
+      expect((await sessionUser())?.role).toBe('member')
+
+      expect((await auth.createUser({ email: 'api@example.com' })).role).toBe('member')
+      expect(events).toEqual([
+        { email: 'boss@example.com', provider: undefined, profileId: undefined },
+        { email: 'oauth@example.com', provider: 'mock', profileId: 'p1' },
+        { email: 'api@example.com', provider: undefined, profileId: undefined },
+      ])
+    }
+    finally {
+      await app.dispose()
+    }
+  })
+
+  test('onOAuthSignIn runs on every OAuth sign-in and writes what it returns, leaving other fields alone', async () => {
+    profile = { id: 'p2', email: 'avatar@example.com', emailVerified: true, avatarUrl: 'https://cdn.example/old.png' }
+    const { auth, app, signInWithProvider, sessionUser } = await hookedApp({
+      onSignUp: () => ({ name: 'Typed Name' }),
+      onOAuthSignIn: ({ provider: from, profile: seen }) => ({ avatarUrl: `${from}:${seen.avatarUrl}` }),
+    })
+    try {
+      await signInWithProvider()
+      expect(await sessionUser()).toMatchObject({ name: 'Typed Name', avatarUrl: 'mock:https://cdn.example/old.png' })
+      app.clearCookies()
+
+      profile = { ...profile, avatarUrl: 'https://cdn.example/new.png' }
+      await signInWithProvider()
+      expect(await sessionUser()).toMatchObject({ name: 'Typed Name', avatarUrl: 'mock:https://cdn.example/new.png' })
+      expect((await auth.store.getUserByEmail('avatar@example.com'))?.avatarUrl).toBe('mock:https://cdn.example/new.png')
+    }
+    finally {
+      await app.dispose()
+    }
+  })
+
+  test('a throw in onSignUp refuses the sign-up as signup.refused and stores no account', async () => {
+    const restore = quietErrors()
+    const { auth, app } = await hookedApp({ onSignUp: () => { throw new Error('sign-ups are closed') } })
+    try {
+      const json = await app.post('/auth/signup', { email: 'closed@example.com', password: 'password123456' })
+      expect(json.status).toBe(403)
+      expect(await json.json()).toMatchObject({ code: 'signup.refused' })
+
+      const form = new FormData()
+      form.set('email', 'closed@example.com')
+      form.set('password', 'password123456')
+      const page = await app.post('/auth/signup', form, { referer: 'http://localhost/join', accept: 'text/html' })
+      expect(page.status).toBe(303)
+      expect(page.headers.get('location')).toBe('/join?error=signup.refused')
+
+      expect(await auth.store.getUserByEmail('closed@example.com')).toBeUndefined()
+      expect(await auth.createUser({ email: 'closed@example.com' }).catch((err: unknown) => err instanceof AuthRefusal && err.code)).toBe('signup.refused')
+    }
+    finally {
+      restore()
+      await app.dispose()
+    }
+  })
+
+  test('a throw in onOAuthSignIn refuses the sign-in as signin.refused and opens no session', async () => {
+    profile = { id: 'p3', email: 'banned@example.com', emailVerified: true }
+    const restore = quietErrors()
+    const { app, signInWithProvider, sessionUser } = await hookedApp({ onOAuthSignIn: () => { throw new Error('banned') } })
+    try {
+      const refused = await signInWithProvider()
+      expect(refused.status).toBe(302)
+      expect(refused.headers.get('location')).toBe('/home?error=signin.refused')
+      expect(await sessionUser()).toBeNull()
+    }
+    finally {
+      restore()
+      await app.dispose()
     }
   })
 })
