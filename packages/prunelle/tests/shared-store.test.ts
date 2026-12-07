@@ -2,11 +2,9 @@ import type { SharedStore } from '../src/server/shared-store'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it, spyOn } from 'bun:test'
+import { afterAll, afterEach, describe, expect, it, spyOn } from 'bun:test'
 import { openSharedStore, parseStoreSpec, SQLITE_POLL_MS } from '../src/server/shared-store'
-
-// Set to a disposable Postgres (`postgres://postgres:test@localhost:55439/postgres`) to run the same cases on it.
-const postgresUrl = process.env.PRUNELLE_TEST_POSTGRES_URL ?? ''
+import { dropIsolatedPostgres, ensureIsolatedPostgresUrl, postgresUrl } from './helpers/postgres-auth'
 
 const opened: SharedStore[] = []
 const dirs: string[] = []
@@ -16,6 +14,8 @@ afterEach(async () => {
   for (const dir of dirs.splice(0))
     rmSync(dir, { recursive: true, force: true })
 })
+
+afterAll(dropIsolatedPostgres)
 
 async function until(check: () => boolean): Promise<void> {
   while (!check())
@@ -32,10 +32,11 @@ const FAST_STORE = { pollMs: 20, retryBaseMs: 20 }
 
 /** Two stores on the same database, as two processes of one app would open it. */
 async function twoProcesses(spec: string, options?: { pollMs?: number | undefined, retryBaseMs?: number | undefined }): Promise<[SharedStore, SharedStore]> {
-  const a = openSharedStore(spec, '/app', options)
-  const b = openSharedStore(spec, '/app', options)
+  const target = spec === postgresUrl && postgresUrl !== '' ? await ensureIsolatedPostgresUrl() : spec
+  const a = openSharedStore(target, '/app', options)
+  const b = openSharedStore(target, '/app', options)
   opened.push(a, b)
-  if (spec.startsWith('postgres'))
+  if (target.startsWith('postgres'))
     await a.sql`drop table if exists prunelle_rate_hits, prunelle_messages`
   return [a, b]
 }

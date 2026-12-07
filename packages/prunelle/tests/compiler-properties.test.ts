@@ -242,7 +242,7 @@ describe('untrusted attribute names and values stay inert (0f79d9f, 48d6926)', (
         }
       }
     }), { numRuns: 80 })
-  })
+  }, 30_000)
 
   test('a dynamic or spread href holding a script scheme is dropped on both targets', () => {
     const sources = ['export function A(props) { return <a href={props.u}>x</a> }', 'export function A(props) { return <a {...{ href: props.u }}>x</a> }']
@@ -493,7 +493,7 @@ export function A(props) {
         expect(shapeOf(host)).toEqual(expectedShape)
       }
     }
-  })
+  }, 30_000)
 
   test('a name with a number of two digits is not taken by the compiler\'s thirteenth loop either', () => {
     const page = (name: string): string => `export function A(props) {\n  const ${name} = ['q']\n  return <div>${'{props.xs.map((x, k) => <b>{x}{k}{NAME.length}</b>)}'.repeat(14)}</div>\n}`.replaceAll('NAME', name)
@@ -527,7 +527,7 @@ export function A(props) {
       host.querySelector('p')!.dispatchEvent(new Event('click', { bubbles: true }))
       expect(hits).toBe(1)
     }), { numRuns: 80 })
-  })
+  }, 30_000)
 })
 
 describe('a .map in JSX loops over any iterable, or nothing for null, undefined and false (9f9c9d3)', () => {
@@ -668,7 +668,7 @@ describe('a compiler mistake points at the code it names, wherever it sits in th
       const collected = collectMistakes(() => compileDom('A.tsx', src))
       expect(collected.mistakes.map(m => m.start)).toEqual([at])
     }), { numRuns: 80 })
-  })
+  }, 30_000)
 })
 
 describe('HTML entities in JSX literals decode as a browser does (39ea18a, 0f79d9f)', () => {

@@ -12,15 +12,15 @@
     "check:dup": "bun scripts/dup-check.ts",
     "check:ratchets": "bun scripts/ratchet-check.ts",
     "build:ts-plugin": "bun scripts/build-ts-plugin.ts",
-    "test": "bun test packages/prunelle/tests",
-    "test:fast": "bun test packages/prunelle/tests --path-ignore-patterns='**/*-browser.test.*'",
-    "test:browser": "bun test packages/prunelle/tests/*-browser.test.*",
+    "test": "bun test packages/prunelle/tests --parallel --no-isolate --timings=scripts/test-timings.json",
+    "test:fast": "bun test packages/prunelle/tests --path-ignore-patterns='**/*-browser.test.*' --parallel --no-isolate --timings=scripts/test-timings.json",
+    "test:browser": "bun test packages/prunelle/tests/*-browser.test.* --parallel --no-isolate --timings=scripts/test-timings.json",
     "bench": "bun bench-app/bench.ts",
     "bench:server": "bun bench-app/server-bench.ts",
     "bench:compare": "bun bench-compare/run.ts",
     "bench:effects": "bun bench-app/effects-bench.ts",
     "bench:weight": "bun scripts/bundle-weight.ts",
-    "verify": "bun check --no-script && bun run check:size && bun run check:guardrails && bun run check:dup && bun test packages/prunelle/tests && bun bench-app/build.ts"
+    "verify": "bun check --no-script && bun run check:size && bun run check:guardrails && bun run check:dup && bun run test && bun bench-app/build.ts"
   },
   "devDependencies": {
     "@happy-dom/global-registrator": "^21.0.4",

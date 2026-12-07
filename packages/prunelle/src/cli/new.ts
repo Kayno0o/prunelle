@@ -12,6 +12,8 @@ export interface ScaffoldOptions {
   template?: ScaffoldTemplate | undefined
   force?: boolean | undefined
   prunelleVersion?: string | undefined
+  /** Overrides the built-in templates directory (used by tests to stage throwaway template fixtures). */
+  templatesDir?: string | undefined
 }
 
 const TEMPLATES_DIR = join(import.meta.dir, '../../templates')
@@ -35,7 +37,8 @@ export function scaffoldProject(targetDir: string, options: ScaffoldOptions = {}
   const overwritten: string[] = []
   // A plugin is a package, not an app: it gets none of an app's pages, Docker files or accessibility statement.
   const isPlugin = template === 'plugin'
-  for (const dir of isPlugin ? [join(TEMPLATES_DIR, template)] : [join(TEMPLATES_DIR, '_shared'), join(TEMPLATES_DIR, template)]) {
+  const templatesRoot = options.templatesDir ?? TEMPLATES_DIR
+  for (const dir of isPlugin ? [join(templatesRoot, template)] : [join(templatesRoot, '_shared'), join(templatesRoot, template)]) {
     for (const abs of walkFiles(dir, { skipDir: isNotSourceDir, keep: entry => entry.isFile() })) {
       const rel = RENAMED[relPosix(dir, abs)] ?? relPosix(dir, abs)
       const text = readFileSync(abs, 'utf8').replaceAll('__APP_NAME__', name).replaceAll('__PRUNELLE_VERSION__', prunelleVersion).replaceAll('__BUN_VERSION__', Bun.version)

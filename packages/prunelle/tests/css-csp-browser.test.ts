@@ -197,8 +197,9 @@ describe('the default CSP turns on Trusted Types (#352)', () => {
     if (chromePath === undefined)
       return
     const root = join(import.meta.dir, '../../../bench-app')
-    await build({ root, minify: true })
-    const app = await createServer({ root })
+    const outDir = fixtures.makeTemp('prunelle-bench-csp-')
+    await build({ root, outDir, minify: true, precompress: false })
+    const app = await createServer({ root, outDir })
     const server = app.serve(0)
     const browser = await sharedBrowser(chromePath)
     try {

@@ -14,11 +14,85 @@ export const postgresUrl = disposableDatabaseUrl(process.env.PRUNELLE_TEST_POSTG
 
 export const AUTH_TABLES = ['org_invites', 'org_members', 'orgs', 'passkeys', 'recovery_codes', 'totp', 'activity', 'tokens', 'oauth', 'sessions', 'users'].map(name => `prunelle_auth_${name}`)
 
-/** A store on a database emptied first; the store opens and closes its own client. */
+/** Derives a worker-scoped disposable database URL from `baseUrl` so parallel test processes never share tables. */
+export function isolatedDatabaseUrl(baseUrl: string, suffix: string): string {
+  if (baseUrl === '')
+    return ''
+  const parsed = new URL(baseUrl)
+  const baseName = parsed.pathname.slice(1)
+  const clean = suffix.toLowerCase().replace(/[^a-z0-9_]/g, '_')
+  parsed.pathname = `/${baseName}_${clean}`
+  return parsed.toString()
+}
+
+let activeDb: { name: string, url: string, ready: Promise<void> } | undefined
+let dbSeq = 0
+
+function clearActiveDb(name: string): void {
+  if (activeDb?.name === name)
+    activeDb = undefined
+}
+
+function currentIsolatedDb(): { name: string, url: string, ready: Promise<void> } {
+  if (activeDb !== undefined)
+    return activeDb
+  const url = isolatedDatabaseUrl(postgresUrl, `p${process.pid}_${++dbSeq}`)
+  const name = new URL(url).pathname.slice(1)
+  const ready = (async () => {
+    const admin = new Bun.SQL(postgresUrl)
+    try {
+      await admin.unsafe(`create database ${name}`)
+    }
+    catch (error) {
+      clearActiveDb(name)
+      throw error
+    }
+    finally {
+      await admin.close()
+    }
+  })()
+  activeDb = { name, url, ready }
+  return activeDb
+}
+
+/** Creates (once per worker until dropped) and returns an isolated Postgres database URL for the current test file. */
+export async function ensureIsolatedPostgresUrl(): Promise<string> {
+  if (postgresUrl === '')
+    return ''
+  const db = currentIsolatedDb()
+  await db.ready
+  return db.url
+}
+
+/** Drops the worker's isolated Postgres database, if one was created. Safe to register in `afterAll`. */
+export async function dropIsolatedPostgres(): Promise<void> {
+  const db = activeDb
+  if (db === undefined)
+    return
+  activeDb = undefined
+  await db.ready
+  const admin = new Bun.SQL(postgresUrl)
+  try {
+    await admin.unsafe(`drop database if exists ${db.name} with (force)`)
+  }
+  finally {
+    await admin.close()
+  }
+}
+
+/** A store on an isolated database emptied first; the store opens and closes its own client. */
 export function freshPostgresAuthStore(): AuthStore {
-  const clean = new Bun.SQL(postgresUrl)
-  const emptied = clean.unsafe(`drop table if exists ${AUTH_TABLES.join(', ')} cascade`).then(async () => clean.close())
-  const store = postgresAuthStore(postgresUrl)
+  const db = currentIsolatedDb()
+  const emptied = db.ready.then(async () => {
+    const clean = new Bun.SQL(db.url)
+    try {
+      await clean.unsafe(`drop table if exists ${AUTH_TABLES.join(', ')} cascade`)
+    }
+    finally {
+      await clean.close()
+    }
+  })
+  const store = postgresAuthStore(db.url)
   return new Proxy(store, {
     get(target, key) {
       const value: unknown = Reflect.get(target, key)

@@ -492,6 +492,8 @@ describe('a running prunelle start serves the build prunelle build swaps in (#36
       for (const [file, text] of Object.entries(PAGES('v2')))
         write(dir, file, text)
       await build({ root: dir, minify: false, precompress: false })
+      // Let the child process drain the inotify event for the rename before the HTTP request hits loopback.
+      await Bun.sleep(20)
       const sent = performance.now()
 
       const html = await (await fetch(`${url}/`)).text()

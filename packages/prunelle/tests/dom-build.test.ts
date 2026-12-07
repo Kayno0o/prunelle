@@ -17,110 +17,116 @@ afterAll(() => {
 
 describe('end-to-end build, SSR, and DOM hydration', () => {
   test('builds bench-app, serves SSR HTML, and hydrates Counter & Table in Happy-DOM', async () => {
-    const manifest = await build({ root: BENCH_ROOT, minify: true })
+    const outDir = mkdtempSync(join(tmpdir(), 'prunelle-bench-dom-'))
+    tempDirs.push(outDir)
+    const manifest = await build({ root: BENCH_ROOT, outDir, minify: true, precompress: false })
 
     expect(manifest.runtimeScript).toBeDefined()
     expect(manifest.routes.map(r => r.path)).toEqual(['/about', '/', '/regions', '/table'])
 
-    const app = await createServer({ root: BENCH_ROOT })
-
-    // 1. Products SSR check
-    const res = await app.handle(new Request('http://localhost/'))
-    expect(res.status).toBe(200)
-    const html = await res.text()
-    expect(html).toContain('<h1>Products</h1>')
-    expect(html).toContain('<p class="summary">500 products</p>')
-    expect(html).toContain('<pru-island c="')
-    expect(html).toContain('<button class="counter">Clicked <!---->0</button>')
-    expect(html).toContain('500')
-
-    // 2. Table SSR check
-    const tableRes = await app.handle(new Request('http://localhost/table'))
-    expect(tableRes.status).toBe(200)
-    const tableHtml = await tableRes.text()
-    expect(tableHtml).toContain('<h1>Table</h1>')
-    expect(tableHtml).toContain('<button id="run">Create 1,000 rows</button>')
-
-    // 3. Hydrate Counter & Table in Happy-DOM using the built runtime & chunks
-    GlobalRegistrator.register()
+    const app = await createServer({ root: BENCH_ROOT, outDir })
     try {
-      // Load built client chunks directly
-      const counterChunkRel = Object.values(manifest.islands).find(u => u.includes('counter'))!
-      const tableChunkRel = Object.values(manifest.islands).find(u => u.includes('table'))!
-      const counterPath = join(BENCH_ROOT, 'dist/client', counterChunkRel.replace('/_pru/', ''))
-      const tablePath = join(BENCH_ROOT, 'dist/client', tableChunkRel.replace('/_pru/', ''))
+      // 1. Products SSR check
+      const res = await app.handle(new Request('http://localhost/'))
+      expect(res.status).toBe(200)
+      const html = await res.text()
+      expect(html).toContain('<h1>Products</h1>')
+      expect(html).toContain('<p class="summary">500 products</p>')
+      expect(html).toContain('<pru-island c="')
+      expect(html).toContain('<button class="counter">Clicked <!---->0</button>')
+      expect(html).toContain('500')
 
-      const CounterMod = await import(counterPath) as BuiltIsland<[{ start: number }]>
-      const TableMod = await import(tablePath) as BuiltIsland<[object]>
-      const { hydrate } = CounterMod
+      // 2. Table SSR check
+      const tableRes = await app.handle(new Request('http://localhost/table'))
+      expect(tableRes.status).toBe(200)
+      const tableHtml = await tableRes.text()
+      expect(tableHtml).toContain('<h1>Table</h1>')
+      expect(tableHtml).toContain('<button id="run">Create 1,000 rows</button>')
 
-      // Hydrate Counter
-      const counterHost = document.createElement('div')
-      counterHost.innerHTML = '<button class="counter">Clicked <!---->0</button>'
-      document.body.appendChild(counterHost)
+      // 3. Hydrate Counter & Table in Happy-DOM using the built runtime & chunks
+      GlobalRegistrator.register()
+      try {
+        // Load built client chunks directly
+        const counterChunkRel = Object.values(manifest.islands).find(u => u.includes('counter'))!
+        const tableChunkRel = Object.values(manifest.islands).find(u => u.includes('table'))!
+        const counterPath = join(outDir, 'client', counterChunkRel.replace('/_pru/', ''))
+        const tablePath = join(outDir, 'client', tableChunkRel.replace('/_pru/', ''))
 
-      const disposeCounter = hydrate(counterHost, () => CounterMod.default({ start: 0 }))
-      const btn = counterHost.querySelector('button')!
-      expect(btn.textContent).toBe('Clicked 0')
-      btn.click()
-      expect(btn.textContent).toBe('Clicked 1')
-      btn.click()
-      expect(btn.textContent).toBe('Clicked 2')
-      disposeCounter()
+        const CounterMod = await import(counterPath) as BuiltIsland<[{ start: number }]>
+        const TableMod = await import(tablePath) as BuiltIsland<[object]>
+        const { hydrate } = CounterMod
 
-      // Hydrate Table and verify all 9 benchmark operations!
-      const tableHost = document.createElement('div')
-      tableHost.innerHTML = '<div class="jumbotron"><button id="run">Create 1,000 rows</button><button id="runlots">Create 10,000 rows</button><button id="add">Append 1,000 rows</button><button id="update">Update every 10th row</button><button id="clear">Clear</button><button id="swaprows">Swap rows</button></div><table class="table"><tbody></tbody></table>'
-      document.body.appendChild(tableHost)
+        // Hydrate Counter
+        const counterHost = document.createElement('div')
+        counterHost.innerHTML = '<button class="counter">Clicked <!---->0</button>'
+        document.body.appendChild(counterHost)
 
-      const disposeTable = hydrate(tableHost, () => TableMod.default({}))
-      const tbody = tableHost.querySelector('tbody')!
+        const disposeCounter = hydrate(counterHost, () => CounterMod.default({ start: 0 }))
+        const btn = counterHost.querySelector('button')!
+        expect(btn.textContent).toBe('Clicked 0')
+        btn.click()
+        expect(btn.textContent).toBe('Clicked 1')
+        btn.click()
+        expect(btn.textContent).toBe('Clicked 2')
+        disposeCounter()
 
-      // Create 1,000 rows
-      ;(tableHost.querySelector('#run') as HTMLElement).click()
-      expect(tbody.children.length).toBe(1000)
-      expect(tbody.children[0]!.children[0]!.textContent).toBe('1')
+        // Hydrate Table and verify all 9 benchmark operations!
+        const tableHost = document.createElement('div')
+        tableHost.innerHTML = '<div class="jumbotron"><button id="run">Create 1,000 rows</button><button id="runlots">Create 10,000 rows</button><button id="add">Append 1,000 rows</button><button id="update">Update every 10th row</button><button id="clear">Clear</button><button id="swaprows">Swap rows</button></div><table class="table"><tbody></tbody></table>'
+        document.body.appendChild(tableHost)
 
-      // Update every 10th row
-      ;(tableHost.querySelector('#update') as HTMLElement).click()
-      expect(tbody.children[990]!.children[1]!.textContent?.endsWith(' !!!')).toBe(true)
-      expect(tbody.children[1]!.children[1]!.textContent?.endsWith(' !!!')).toBe(false)
+        const disposeTable = hydrate(tableHost, () => TableMod.default({}))
+        const tbody = tableHost.querySelector('tbody')!
 
-      // Select row 5
-      ;(tbody.children[4]!.querySelector('td.label a') as HTMLElement).click()
-      expect(tbody.children[4]!.className).toBe('danger')
-      ;(tbody.children[5]!.querySelector('td.label a') as HTMLElement).click()
-      expect(tbody.children[4]!.className).toBe('')
-      expect(tbody.children[5]!.className).toBe('danger')
+        // Create 1,000 rows
+        ;(tableHost.querySelector('#run') as HTMLElement).click()
+        expect(tbody.children.length).toBe(1000)
+        expect(tbody.children[0]!.children[0]!.textContent).toBe('1')
 
-      // Swap rows (index 1 <-> index 998)
-      const id1Before = tbody.children[1]!.children[0]!.textContent
-      const id998Before = tbody.children[998]!.children[0]!.textContent
-      ;(tableHost.querySelector('#swaprows') as HTMLElement).click()
-      expect(tbody.children[1]!.children[0]!.textContent).toBe(id998Before)
-      expect(tbody.children[998]!.children[0]!.textContent).toBe(id1Before)
+        // Update every 10th row
+        ;(tableHost.querySelector('#update') as HTMLElement).click()
+        expect(tbody.children[990]!.children[1]!.textContent?.endsWith(' !!!')).toBe(true)
+        expect(tbody.children[1]!.children[1]!.textContent?.endsWith(' !!!')).toBe(false)
 
-      // Remove row 5
-      ;(tbody.children[4]!.querySelector('td.remove a') as HTMLElement).click()
-      expect(tbody.children.length).toBe(999)
+        // Select row 5
+        ;(tbody.children[4]!.querySelector('td.label a') as HTMLElement).click()
+        expect(tbody.children[4]!.className).toBe('danger')
+        ;(tbody.children[5]!.querySelector('td.label a') as HTMLElement).click()
+        expect(tbody.children[4]!.className).toBe('')
+        expect(tbody.children[5]!.className).toBe('danger')
 
-      // Append 1,000 rows
-      ;(tableHost.querySelector('#add') as HTMLElement).click()
-      expect(tbody.children.length).toBe(1999)
+        // Swap rows (index 1 <-> index 998)
+        const id1Before = tbody.children[1]!.children[0]!.textContent
+        const id998Before = tbody.children[998]!.children[0]!.textContent
+        ;(tableHost.querySelector('#swaprows') as HTMLElement).click()
+        expect(tbody.children[1]!.children[0]!.textContent).toBe(id998Before)
+        expect(tbody.children[998]!.children[0]!.textContent).toBe(id1Before)
 
-      // Replace 1,000 rows
-      ;(tableHost.querySelector('#run') as HTMLElement).click()
-      expect(tbody.children.length).toBe(1000)
-      expect(tbody.children[0]!.children[0]!.textContent).toBe('2001')
+        // Remove row 5
+        ;(tbody.children[4]!.querySelector('td.remove a') as HTMLElement).click()
+        expect(tbody.children.length).toBe(999)
 
-      // Clear 1,000 rows
-      ;(tableHost.querySelector('#clear') as HTMLElement).click()
-      expect(tbody.children.length).toBe(0)
+        // Append 1,000 rows
+        ;(tableHost.querySelector('#add') as HTMLElement).click()
+        expect(tbody.children.length).toBe(1999)
 
-      disposeTable()
+        // Replace 1,000 rows
+        ;(tableHost.querySelector('#run') as HTMLElement).click()
+        expect(tbody.children.length).toBe(1000)
+        expect(tbody.children[0]!.children[0]!.textContent).toBe('2001')
+
+        // Clear 1,000 rows
+        ;(tableHost.querySelector('#clear') as HTMLElement).click()
+        expect(tbody.children.length).toBe(0)
+
+        disposeTable()
+      }
+      finally {
+        await GlobalRegistrator.unregister()
+      }
     }
     finally {
-      await GlobalRegistrator.unregister()
+      await app.dispose?.()
     }
   })
 

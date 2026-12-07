@@ -1,12 +1,13 @@
-import { describe, expect, spyOn, test } from 'bun:test'
+import { afterAll, describe, expect, spyOn, test } from 'bun:test'
 import { join } from 'node:path'
 import { createAuth, generateTotpCode, memoryAuthStore, oauthProvider } from '../../plugin-auth/src/index'
 import { sqliteAuthStore } from '../../plugin-auth/src/sqlite'
 import { useTempFixtures } from './helpers/fixtures'
-import { postgresAuthStores } from './helpers/postgres-auth'
+import { dropIsolatedPostgres, postgresAuthStores } from './helpers/postgres-auth'
 import { testApp } from '../src/test/index'
 
 const { makeTemp, minimalApp } = useTempFixtures('prunelle-auth-totp-')
+afterAll(dropIsolatedPostgres)
 
 function extractCookie(res: Response, name: string): string | undefined {
   for (const h of res.headers.getSetCookie()) {

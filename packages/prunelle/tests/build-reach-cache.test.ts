@@ -12,12 +12,13 @@ import type { IslandTarget } from '../src/build/islands'
 import { islandKey } from '../src/build/islands'
 
 // Counts the parses `directPrunelleImports` makes; every call goes through to the real parser.
-const parses = { files: [] as string[] }
+const parses = { files: [] as string[], active: true }
 const realModule = { ...oxc }
 mock.module('oxc-parser', () => ({
   ...realModule,
   parseSync: (...args: Parameters<typeof oxc.parseSync>) => {
-    parses.files.push(args[0])
+    if (parses.active)
+      parses.files.push(args[0])
     return realModule.parseSync(...args)
   },
 }))
@@ -25,6 +26,7 @@ const { directPrunelleImports } = await import('../src/build/client-plugin')
 
 const tempDirs: string[] = []
 afterAll(() => {
+  parses.active = false
   for (const d of tempDirs)
     rmSync(d, { recursive: true, force: true })
 })

@@ -1,15 +1,16 @@
-import { describe, expect, test } from 'bun:test'
+import { afterAll, describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 import type { AuthMailPayload, AuthStore } from '../../plugin-auth/src/index'
 import { createAuth, memoryAuthStore } from '../../plugin-auth/src/index'
 import { createAuthGuard } from '../../plugin-auth/src/orgs'
 import { sqliteAuthStore } from '../../plugin-auth/src/sqlite'
 import { useTempFixtures } from './helpers/fixtures'
-import { postgresAuthStores } from './helpers/postgres-auth'
+import { dropIsolatedPostgres, postgresAuthStores } from './helpers/postgres-auth'
 import { makeRequestContext } from '../src/server/http'
 import { testApp } from '../src/test/index'
 
 const { makeApp, minimalApp } = useTempFixtures('prunelle-auth-orgs-')
+afterAll(dropIsolatedPostgres)
 
 function extractCookie(res: Response, name: string): string | undefined {
   for (const h of res.headers.getSetCookie()) {

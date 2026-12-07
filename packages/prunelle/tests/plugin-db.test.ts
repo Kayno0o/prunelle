@@ -20,10 +20,8 @@ import { definePlugin, registerUserDataService, USER_DATA_SERVICE } from '../src
 import { draftPrivacyNotice } from '../src/rgpd/draft'
 import { testApp } from '../src/test/index'
 import { createServer } from '../src/server/index'
+import { dropIsolatedPostgres, ensureIsolatedPostgresUrl, postgresUrl } from './helpers/postgres-auth'
 import { linkWorkspacePackages } from './link-workspace'
-
-// Set to a disposable Postgres (`postgres://postgres:test@localhost:55439/postgres`) to run the same cases on it.
-const postgresUrl = process.env.PRUNELLE_TEST_POSTGRES_URL ?? ''
 
 const DAY = 86_400_000
 const dirs: string[] = []
@@ -33,7 +31,8 @@ afterEach(async () => {
   await Promise.all(opened.splice(0).map(async sql => sql.close()))
 })
 
-afterAll(() => {
+afterAll(async () => {
+  await dropIsolatedPostgres()
   for (const dir of dirs)
     rmSync(dir, { recursive: true, force: true })
 })
@@ -70,10 +69,15 @@ function connectionTo(spec: string): Connection {
 const backends: [string, (root: string) => Promise<string>][] = [['SQLite', async root => join(root, 'app.db')]]
 if (postgresUrl !== '') {
   backends.push(['Postgres', async () => {
-    const sql = new Bun.SQL(postgresUrl)
-    await sql`drop table if exists prunelle_migrations, notes, drafts, half, after`
-    await sql.close()
-    return postgresUrl
+    const url = await ensureIsolatedPostgresUrl()
+    const sql = new Bun.SQL(url)
+    try {
+      await sql`drop table if exists prunelle_migrations, notes, drafts, half, after`
+    }
+    finally {
+      await sql.close()
+    }
+    return url
   }])
 }
 

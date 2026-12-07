@@ -15,17 +15,17 @@ check:
 # Run tests: the whole suite, or only the files and flags given (`just test content.test.ts -t "#12"`)
 [positional-arguments]
 test *args:
-	if [ $# -eq 0 ]; then bun test packages/prunelle/tests; else bun test --path-ignore-patterns='**/templates/**' "$@"; fi
+	if [ $# -eq 0 ]; then bun run test; else bun test --path-ignore-patterns='**/templates/**' "$@"; fi
 
 # Run fast tests only (excludes Chromium E2E `*-browser.test.*` files)
 [positional-arguments]
 test-fast *args:
-	bun test packages/prunelle/tests --path-ignore-patterns='**/*-browser.test.*' "$@"
+	bun test packages/prunelle/tests --path-ignore-patterns='**/*-browser.test.*' --parallel --no-isolate --timings=scripts/test-timings.json "$@"
 
 # Run Chromium E2E tests only (`*-browser.test.*` files)
 [positional-arguments]
 test-browser *args:
-	bun test packages/prunelle/tests/*-browser.test.* "$@"
+	bun test packages/prunelle/tests/*-browser.test.* --parallel --no-isolate --timings=scripts/test-timings.json "$@"
 
 # Run the benchmark suite
 bench:

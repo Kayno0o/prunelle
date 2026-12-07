@@ -1,13 +1,14 @@
 import type { AuthStore } from '../../plugin-auth/src/store'
-import { describe, expect, test } from 'bun:test'
+import { afterAll, describe, expect, test } from 'bun:test'
 import { sha256Hex } from '../../plugin-auth/src/crypto'
 import { createAuth, memoryAuthStore, oauthProvider } from '../../plugin-auth/src/index'
 import { sqliteAuthStore } from '../../plugin-auth/src/sqlite'
 import { useTempFixtures } from './helpers/fixtures'
-import { postgresAuthStores } from './helpers/postgres-auth'
+import { dropIsolatedPostgres, postgresAuthStores } from './helpers/postgres-auth'
 import { testApp } from '../src/test/index'
 
 const { minimalApp } = useTempFixtures('prunelle-auth-v051-')
+afterAll(dropIsolatedPostgres)
 
 describe('@prunellejs/auth v0.5.1 security & session fixes (#57)', () => {
   describe('1. Password signup squatting & pre-hijacking', () => {

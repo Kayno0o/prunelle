@@ -1,15 +1,16 @@
-import { describe, expect, test } from 'bun:test'
+import { afterAll, describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createAuth, generateTotpCode, memoryAuthStore } from '../../plugin-auth/src/index'
 import { isPasskeySupported } from '../../plugin-auth/src/passkey-client'
 import { sqliteAuthStore } from '../../plugin-auth/src/sqlite'
 import { useTempFixtures } from './helpers/fixtures'
-import { postgresAuthStores } from './helpers/postgres-auth'
+import { dropIsolatedPostgres, postgresAuthStores } from './helpers/postgres-auth'
 import { COSE_ALG_ES256, derToRawEcdsa, verifyWebAuthnSignature } from '../../plugin-auth/src/webauthn-crypto'
 import { testApp } from '../src/test/index'
 
 const { makeTemp, minimalApp } = useTempFixtures('prunelle-auth-passkeys-')
+afterAll(dropIsolatedPostgres)
 
 function extractCookie(res: Response, name: string): string | undefined {
   for (const h of res.headers.getSetCookie()) {

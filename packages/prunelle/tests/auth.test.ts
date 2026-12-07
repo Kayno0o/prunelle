@@ -1,5 +1,5 @@
 import type { AuthStore } from '../../plugin-auth/src/store'
-import { afterEach, describe, expect, jest, setSystemTime, test } from 'bun:test'
+import { afterAll, afterEach, describe, expect, jest, setSystemTime, test } from 'bun:test'
 import { Database } from 'bun:sqlite'
 import { join } from 'node:path'
 import type { OAuthProfile } from '../../plugin-auth/src/index'
@@ -10,11 +10,12 @@ import { definePlugin, JOBS_SERVICE } from '../src/plugins/index'
 import { sqliteAuthStore } from '../../plugin-auth/src/sqlite'
 import { AuthStoreConflict } from '../../plugin-auth/src/store-errors'
 import { useTempFixtures } from './helpers/fixtures'
-import { postgresAuthStores } from './helpers/postgres-auth'
+import { dropIsolatedPostgres, ensureIsolatedPostgresUrl, postgresAuthStores } from './helpers/postgres-auth'
 import { createMailer } from '../../plugin-mail/src/index'
 import { testApp } from '../src/test/index'
 
 const { makeTemp, makeApp, minimalApp } = useTempFixtures('prunelle-auth-')
+afterAll(dropIsolatedPostgres)
 
 // Whether `run` fails, as a store that answers synchronously throws and one that answers asynchronously rejects.
 async function throws(run: () => unknown): Promise<boolean> {
@@ -1611,13 +1612,14 @@ describe('several roles per account, with a hierarchy (#468)', () => {
     const emptied = makeStore()
     await emptied.getUserById('none')
     await emptied.close?.()
-    const sql = new Bun.SQL(process.env.PRUNELLE_TEST_POSTGRES_URL!)
+    const pgUrl = await ensureIsolatedPostgresUrl()
+    const sql = new Bun.SQL(pgUrl)
     await sql.unsafe('drop table if exists prunelle_auth_users cascade')
     await sql.unsafe(`create table prunelle_auth_users ${OLD_USERS}`)
     await sql.unsafe(`insert into prunelle_auth_users (id, email, role, email_verified, created_at, updated_at) values ('boss', 'boss@example.com', 'admin', true, 1, 1)`)
     await sql.close()
     const { postgresAuthStore } = await import('../../plugin-auth/src/postgres')
-    const store = postgresAuthStore(process.env.PRUNELLE_TEST_POSTGRES_URL!)
+    const store = postgresAuthStore(pgUrl)
     try {
       expect((await store.getUserById('boss'))?.roles).toEqual(['admin'])
       await store.updateUser('boss', { roles: ['admin', 'user'] })

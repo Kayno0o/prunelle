@@ -822,6 +822,12 @@ describe('Audit #3526 Batch 2 — Compiler, SSR & DOM', () => {
         await Promise.resolve()
         expect(idleCancelled).toBe(1)
 
+        const waitUntil = async (check: () => boolean, timeoutMs = 2000): Promise<void> => {
+          const deadline = Date.now() + timeoutMs
+          while (!check() && Date.now() < deadline)
+            await Bun.sleep(5)
+        }
+
         // 4. Synchronous disconnect + reconnect (move) hydrates ONCE
         const moveEl = document.createElement('pru-island')
         moveEl.setAttribute('c', okChunk)
@@ -829,7 +835,7 @@ describe('Audit #3526 Batch 2 — Compiler, SSR & DOM', () => {
         const box = document.createElement('div')
         document.body.appendChild(box)
         box.appendChild(moveEl) // triggers disconnectedCallback then connectedCallback synchronously
-        await new Promise(r => setTimeout(r, 20))
+        await waitUntil(() => okMounts >= 1)
         expect(okMounts).toBe(1)
         expect(okCleanups).toBe(0)
         moveEl.remove()
@@ -845,7 +851,8 @@ describe('Audit #3526 Batch 2 — Compiler, SSR & DOM', () => {
         slowEl.remove()
         await Promise.resolve() // disconnected microtask runs while slowChunk is still loading
         document.body.appendChild(slowEl) // reconnects before slowChunk finishes
-        await new Promise(r => setTimeout(r, 60))
+        await waitUntil(() => okMounts >= 1)
+        await Bun.sleep(30) // ensure stale first load does not double-mount
         expect(okMounts).toBe(1)
         expect(okCleanups).toBe(0)
         slowEl.remove()
@@ -860,14 +867,14 @@ describe('Audit #3526 Batch 2 — Compiler, SSR & DOM', () => {
           const badRender = document.createElement('pru-island')
           badRender.setAttribute('c', throwChunk)
           document.body.appendChild(badRender)
-          await new Promise(r => setTimeout(r, 20))
+          await waitUntil(() => throwCleanups >= 1 && logged.length >= 1)
           expect(throwCleanups).toBe(1)
           expect(logged.length).toBeGreaterThanOrEqual(1)
 
           const badImport = document.createElement('pru-island')
           badImport.setAttribute('c', join(tmp, 'does-not-exist.mjs'))
           document.body.appendChild(badImport)
-          await new Promise(r => setTimeout(r, 20))
+          await waitUntil(() => logged.length >= 2)
           expect(logged.length).toBeGreaterThanOrEqual(2)
         }
         finally {

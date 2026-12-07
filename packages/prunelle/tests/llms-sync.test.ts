@@ -64,7 +64,7 @@ describe('#3609 llms.txt export sync & first-party package coverage', () => {
         stderr: 'pipe',
       })
       expect(pack.exitCode).toBe(0)
-      expect(pack.stdout.toString()).toMatch(/packed [\d.]+K?B llms\.txt/)
+      expect(Bun.stripANSI(pack.stdout.toString())).toMatch(/packed [\d.]+K?B llms\.txt/)
     }
   })
 })

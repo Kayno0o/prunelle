@@ -346,24 +346,20 @@ describe('#252 prunelle new on a fresh repo, --force, pinned types and the packe
   })
 
   it('leaves node_modules, dist and the cache of a template out of the packed files', async () => {
+    const pkgDir = makeTemp('prunelle-pack-')
+    cpSync(join(PRUNELLE_PKG_DIR, 'package.json'), join(pkgDir, 'package.json'))
+    const templateDir = join(pkgDir, 'templates/minimal')
+    cpSync(join(PRUNELLE_PKG_DIR, 'templates/minimal'), templateDir, { recursive: true })
     const leftovers = ['node_modules/.cache/x.ts', 'dist/y.js', '.prunelle-cache/z.json']
-    const templateDir = join(PRUNELLE_PKG_DIR, 'templates/minimal')
     for (const file of leftovers) {
       mkdirSync(join(templateDir, file, '..'), { recursive: true })
       writeFileSync(join(templateDir, file), '')
     }
-    try {
-      const proc = Bun.spawn(['bun', 'pm', 'pack', '--dry-run'], { cwd: PRUNELLE_PKG_DIR, stdout: 'pipe', stderr: 'pipe' })
-      const out = await new Response(proc.stdout).text()
-      await proc.exited
-      expect(out).toContain('templates/minimal/package.json')
-      expect(out).not.toMatch(/templates\/\S*(node_modules|\/dist\/|prunelle-cache)/)
-    }
-    finally {
-      for (const folder of ['dist', '.prunelle-cache'])
-        rmSync(join(templateDir, folder), { recursive: true, force: true })
-      rmSync(join(templateDir, 'node_modules/.cache/x.ts'), { force: true })
-    }
+    const proc = Bun.spawn(['bun', 'pm', 'pack', '--dry-run'], { cwd: pkgDir, stdout: 'pipe', stderr: 'pipe' })
+    const out = await new Response(proc.stdout).text()
+    await proc.exited
+    expect(out).toContain('templates/minimal/package.json')
+    expect(out).not.toMatch(/templates\/\S*(node_modules|\/dist\/|prunelle-cache)/)
   })
 
   it('typechecks an app importing prunelle/test without playwright-core installed (#445)', () => {
@@ -386,22 +382,19 @@ describe('#252 prunelle new on a fresh repo, --force, pinned types and the packe
 
 describe('Milestone 4: prunelle new scaffolder & prunelle check validator', () => {
   it('leaves out the build and test folders a template\'s own runs left in it (#3658)', () => {
-    const templateDir = join(PRUNELLE_PKG_DIR, 'templates/minimal')
+    const templatesDir = makeTemp('prunelle-3658-templates-')
+    cpSync(join(PRUNELLE_PKG_DIR, 'templates/_shared'), join(templatesDir, '_shared'), { recursive: true })
+    const templateDir = join(templatesDir, 'minimal')
+    cpSync(join(PRUNELLE_PKG_DIR, 'templates/minimal'), templateDir, { recursive: true })
     const leftovers = ['dist/server/_entry.js', '.prunelle-cache/test-1-1-a/manifest.json', 'src/.prunelle-dev/b1/x.js']
     for (const file of leftovers) {
       mkdirSync(join(templateDir, file, '..'), { recursive: true })
       writeFileSync(join(templateDir, file), '')
     }
-    try {
-      const { files } = scaffoldProject(join(makeTemp('prunelle-3658-'), 'my-app'), { template: 'minimal' })
+    const { files } = scaffoldProject(join(makeTemp('prunelle-3658-'), 'my-app'), { template: 'minimal', templatesDir })
 
-      expect(files.filter(file => file.includes('dist/') || file.includes('.prunelle-'))).toEqual([])
-      expect(files).toContain('src/routes/index.tsx')
-    }
-    finally {
-      for (const folder of ['dist', '.prunelle-cache', 'src/.prunelle-dev'])
-        rmSync(join(templateDir, folder), { recursive: true, force: true })
-    }
+    expect(files.filter(file => file.includes('dist/') || file.includes('.prunelle-'))).toEqual([])
+    expect(files).toContain('src/routes/index.tsx')
   })
 
   it('scaffolds a .gitignore keeping dependencies, the build and prunelle\'s cache out of git (#3685)', () => {

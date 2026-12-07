@@ -195,7 +195,7 @@ console.log('EXT_OK')
 describe('#3590 prunelle ships its own reference', () => {
   test('the prunelle tarball holds llms.txt, and a scaffolded app\'s AGENTS.md points its agent at the installed copy', async () => {
     const pack = Bun.spawnSync(['bun', 'pm', 'pack', '--dry-run'], { cwd: join(REPO_ROOT, 'packages/prunelle'), stdout: 'pipe', stderr: 'pipe' })
-    expect(pack.stdout.toString()).toMatch(/packed [\d.]+K?B llms\.txt/)
+    expect(Bun.stripANSI(pack.stdout.toString())).toMatch(/packed [\d.]+K?B llms\.txt/)
     const agents = readFileSync(join(REPO_ROOT, 'packages/prunelle/templates/_shared/AGENTS.md'), 'utf8')
     expect(agents).toContain('node_modules/prunelle/llms.txt')
   })

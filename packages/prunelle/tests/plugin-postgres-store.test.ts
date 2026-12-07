@@ -10,13 +10,14 @@ import { createJobs } from '../../plugin-jobs/src/index'
 import { createPostgresJobsStore } from '../../plugin-jobs/src/store-postgres'
 import { openSharedStore } from '../src/server/shared-store'
 import { testApp } from '../src/test/index'
-import { AUTH_TABLES, disposableDatabaseUrl, postgresUrl } from './helpers/postgres-auth'
+import { AUTH_TABLES, disposableDatabaseUrl, dropIsolatedPostgres, ensureIsolatedPostgresUrl, isolatedDatabaseUrl, postgresUrl } from './helpers/postgres-auth'
 import { linkWorkspacePackages } from './link-workspace'
 
 const dirs: string[] = []
 const SECRET = 'postgres-store-test-secret-32-bytes!!'
 
-afterAll(() => {
+afterAll(async () => {
+  await dropIsolatedPostgres()
   for (const dir of dirs)
     rmSync(dir, { recursive: true, force: true })
 })
@@ -31,10 +32,16 @@ function appDir(): string {
   return dir
 }
 
-async function emptyDatabase(): Promise<void> {
-  const sql = new Bun.SQL(postgresUrl)
-  await sql.unsafe(`drop table if exists ${[...AUTH_TABLES, 'prunelle_jobs', 'prunelle_job_schedule_runs'].join(', ')} cascade`)
-  await sql.close()
+async function emptyDatabase(): Promise<string> {
+  const url = await ensureIsolatedPostgresUrl()
+  const sql = new Bun.SQL(url)
+  try {
+    await sql.unsafe(`drop table if exists ${[...AUTH_TABLES, 'prunelle_jobs', 'prunelle_job_schedule_runs'].join(', ')} cascade`)
+  }
+  finally {
+    await sql.close()
+  }
+  return url
 }
 
 const cookieOf = (res: Response): string => res.headers.getSetCookie().map(c => c.split(';')[0]).join('; ')
@@ -43,17 +50,17 @@ describe.skipIf(postgresUrl === '')('auth and jobs on a Postgres store (#366)', 
   afterEach(emptyDatabase)
 
   it('auth keeps accounts and sessions in the app\'s Postgres store, so a second process signs the same user in', async () => {
-    await emptyDatabase()
+    const dbUrl = await emptyDatabase()
     const options = { secret: SECRET, requireEmailVerification: false, rateLimit: false } as const
     const first = createAuth(options)
-    const a = await testApp({ root: appDir(), plugins: [first], store: postgresUrl })
+    const a = await testApp({ root: appDir(), plugins: [first], store: dbUrl })
     const signup = await a.post('/auth/signup', { email: 'ada@example.com', password: 'a-strong-password-1' })
     expect(signup.status).toBe(201)
     const cookie = cookieOf(signup)
 
     // Another process: its own auth object and its own connection, the same database.
     const second = createAuth(options)
-    const b = await testApp({ root: appDir(), plugins: [second], store: postgresUrl })
+    const b = await testApp({ root: appDir(), plugins: [second], store: dbUrl })
     const me = await b.fetch('/me', { headers: { cookie } })
     expect(await me.text()).toContain('ada@example.com')
     await b.dispose()
@@ -61,8 +68,8 @@ describe.skipIf(postgresUrl === '')('auth and jobs on a Postgres store (#366)', 
   })
 
   it('two owners leaving an organization at once leave one of them, however the transactions interleave', async () => {
-    await emptyDatabase()
-    const store = postgresAuthStore(postgresUrl)
+    const dbUrl = await emptyDatabase()
+    const store = postgresAuthStore(dbUrl)
     const now = Date.now()
     for (const id of ['u1', 'u2'])
       await store.createUser({ id, email: `${id}@example.com`, roles: ['user'], emailVerified: true, createdAt: now, updatedAt: now })
@@ -78,7 +85,7 @@ describe.skipIf(postgresUrl === '')('auth and jobs on a Postgres store (#366)', 
   })
 
   it('jobs enqueued on one process run once, on whichever of the processes sharing the store claims them', async () => {
-    await emptyDatabase()
+    const dbUrl = await emptyDatabase()
     const ran: string[] = []
     const make = async (name: string) => {
       const jobs = createJobs({ autoStart: true, pollIntervalMs: 10 })
@@ -86,7 +93,7 @@ describe.skipIf(postgresUrl === '')('auth and jobs on a Postgres store (#366)', 
         ran.push(`${name}:${data.n}`)
         await Bun.sleep(5)
       })
-      return { jobs, app: await testApp({ root: appDir(), plugins: [jobs], store: postgresUrl }) }
+      return { jobs, app: await testApp({ root: appDir(), plugins: [jobs], store: dbUrl }) }
     }
     const a = await make('a')
     const b = await make('b')
@@ -103,14 +110,14 @@ describe.skipIf(postgresUrl === '')('auth and jobs on a Postgres store (#366)', 
   })
 
   it('a cron tick runs on one of the processes sharing the store', async () => {
-    await emptyDatabase()
+    const dbUrl = await emptyDatabase()
     let runs = 0
     const make = async () => {
       const jobs = createJobs({ autoStart: false })
       jobs.schedule('every-minute', '* * * * *', () => {
         runs++
       })
-      return { jobs, app: await testApp({ root: appDir(), plugins: [jobs], store: postgresUrl }) }
+      return { jobs, app: await testApp({ root: appDir(), plugins: [jobs], store: dbUrl }) }
     }
     const a = await make()
     const b = await make()
@@ -123,7 +130,7 @@ describe.skipIf(postgresUrl === '')('auth and jobs on a Postgres store (#366)', 
   })
 
   it('a key keeps a second enqueue from queuing the job again, retries and failures are recorded, and finished jobs are purged', async () => {
-    await emptyDatabase()
+    const dbUrl = await emptyDatabase()
     const jobs = createJobs({ autoStart: false, defaultBackoff: 0, retention: { completed: 0, failed: false } })
     let attempts = 0
     jobs.queue('flaky', () => {
@@ -131,7 +138,7 @@ describe.skipIf(postgresUrl === '')('auth and jobs on a Postgres store (#366)', 
       throw new Error('boom')
     }, { attempts: 2, backoff: 0 })
     jobs.queue('fine', () => {})
-    const app = await testApp({ root: appDir(), plugins: [jobs], store: postgresUrl })
+    const app = await testApp({ root: appDir(), plugins: [jobs], store: dbUrl })
     const first = await jobs.enqueue('fine', { a: 1 }, { key: 'k' })
     const again = await jobs.enqueue('fine', { a: 2 }, { key: 'k' })
     expect(again).toMatchObject({ id: first.id, deduplicated: true })
@@ -200,6 +207,13 @@ describe('the database the Postgres store tests drop tables in', () => {
     expect(disposableDatabaseUrl('postgres://postgres@127.0.0.1:55432/prunelle_test')).toBe('postgres://postgres@127.0.0.1:55432/prunelle_test')
     expect(disposableDatabaseUrl('')).toBe('')
     expect(() => disposableDatabaseUrl('postgres://postgres@127.0.0.1:5432/app')).toThrow('without "test" in its name')
+  })
+
+  it('derives an isolated disposable database URL per worker while keeping "test" in the database name', () => {
+    expect(isolatedDatabaseUrl('', 'p1_1')).toBe('')
+    const isolated = isolatedDatabaseUrl('postgres://postgres@127.0.0.1:55432/prunelle_test?sslmode=disable', 'P42-1')
+    expect(isolated).toBe('postgres://postgres@127.0.0.1:55432/prunelle_test_p42_1?sslmode=disable')
+    expect(disposableDatabaseUrl(isolated)).toBe(isolated)
   })
 })
 

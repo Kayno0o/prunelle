@@ -561,5 +561,5 @@ describe('filled buttons stay readable while hovered (#325, RGAA 3.2)', () => {
       await browser.close()
     }
     expect(failures).toEqual([])
-  })
+  }, 30_000)
 })

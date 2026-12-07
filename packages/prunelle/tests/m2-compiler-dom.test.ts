@@ -152,6 +152,12 @@ describe('#154 island moved out and back in while chunk loads', () => {
     await new Promise(r => setTimeout(r, ms))
   }
 
+  async function waitUntil(check: () => boolean, timeoutMs = 2000): Promise<void> {
+    const deadline = Date.now() + timeoutMs
+    while (!check() && Date.now() < deadline)
+      await Bun.sleep(5)
+  }
+
   beforeEach(() => {
     GlobalRegistrator.register()
     defineIslandElement()
@@ -189,7 +195,7 @@ describe('#154 island moved out and back in while chunk loads', () => {
 
     // Second click triggers token 3 and hydrates.
     el.querySelector('button')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    await flush()
+    await waitUntil(() => hydrated() === 1)
     expect(hydrated()).toBe(1)
   })
 
@@ -242,7 +248,7 @@ describe('#154 island moved out and back in while chunk loads', () => {
 
       // Second observer fires -> hydrates.
       callbacks[1]!([{ isIntersecting: true }])
-      await flush()
+      await waitUntil(() => hydrated() === 1)
       expect(hydrated()).toBe(1)
     }
     finally {
@@ -286,7 +292,7 @@ describe('#154 island moved out and back in while chunk loads', () => {
       // Media matches again -> hydrates.
       matches = true
       for (const fn of [...listeners]) fn()
-      await flush()
+      await waitUntil(() => hydrated() === 1)
       expect(hydrated()).toBe(1)
     }
     finally {
@@ -333,7 +339,7 @@ describe('#154 island moved out and back in while chunk loads', () => {
 
       // Fire idle callback 2 -> hydrates.
       scheduled.get(2)!()
-      await flush()
+      await waitUntil(() => hydrated() === 1)
       expect(hydrated()).toBe(1)
     }
     finally {
@@ -359,7 +365,7 @@ describe('#154 island moved out and back in while chunk loads', () => {
     await Promise.resolve()
 
     release()
-    await flush()
+    await waitUntil(() => hydrated() === 1)
     expect(hydrated()).toBe(1)
   })
 })

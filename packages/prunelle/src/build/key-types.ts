@@ -1,7 +1,7 @@
 // Declaration files that give an interface one key per entry, written beside the app's routes folder: the route patterns, a plugin's message keys.
 // Kept free of the compiler, so `prunelle/config` can export it to plugins.
 
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 export interface KeyTypes {
@@ -26,6 +26,10 @@ export function writeKeyTypes(root: string, routesDir: string, types: KeyTypes):
     return
   const file = join(dirname(routesDir), types.file)
   const source = keyTypesSource(types)
-  if (!existsSync(file) || readFileSync(file, 'utf8') !== source)
-    writeFileSync(file, source)
+  if (!existsSync(file) || readFileSync(file, 'utf8') !== source) {
+    // Renamed into place so parallel builds of the same app never read a half-written declaration.
+    const tmp = `${file}.${process.pid}.tmp`
+    writeFileSync(tmp, source)
+    renameSync(tmp, file)
+  }
 }

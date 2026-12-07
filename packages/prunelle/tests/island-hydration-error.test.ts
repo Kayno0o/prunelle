@@ -294,6 +294,12 @@ describe('#3631 island props script, serialization, <pru-slot>, and $hydrate edg
     try {
       defineIslandElement()
 
+      const waitForText = async (el: Element, text: string, timeoutMs = 2000): Promise<void> => {
+        const deadline = Date.now() + timeoutMs
+        while (el.textContent !== text && Date.now() < deadline)
+          await Bun.sleep(5)
+      }
+
       // 1. Synthetic / AT click (no pointerdown)
       const island1 = document.createElement('pru-island')
       island1.setAttribute('c', chunk)
@@ -302,7 +308,7 @@ describe('#3631 island props script, serialization, <pru-slot>, and $hydrate edg
       document.body.appendChild(island1)
       const btn1 = island1.querySelector('button')!
       btn1.click()
-      await new Promise(r => setTimeout(r, 40))
+      await waitForText(btn1, '1')
       expect(btn1.textContent).toBe('1')
       // Subsequent clicks fire normally without double-firing
       btn1.click()
@@ -317,7 +323,7 @@ describe('#3631 island props script, serialization, <pru-slot>, and $hydrate edg
       const btn2 = island2.querySelector('button')!
       btn2.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
       btn2.click()
-      await new Promise(r => setTimeout(r, 40))
+      await waitForText(btn2, '1')
       expect(btn2.textContent).toBe('1')
     }
     finally {
