@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { otel, parseTraceparent, spansOf } from '@prunellejs/otel'
 import { build } from '../src/build/index'
 import { createServer, definePlugin } from '../src/server/index'
+import { until } from './helpers/until'
 
 interface Span { traceId: string, spanId: string, parentSpanId?: string, name: string, kind: number, startTimeUnixNano: string, endTimeUnixNano: string, attributes: { key: string, value: Record<string, string> }[], status?: { code: number } }
 interface Export { resourceSpans: { resource: { attributes: { key: string, value: { stringValue: string } }[] }, scopeSpans: { spans: Span[] }[] }[] }
@@ -143,8 +144,8 @@ describe('@prunellejs/otel sends each request as a trace whose spans are its pha
     try {
       for (let i = 0; i < 128; i++)
         await (await app.handle(new Request('http://localhost/admin'))).text()
-      for (let i = 0; i < 50 && sink.received.length === 0; i++)
-        await Bun.sleep(10)
+      // The refusal is logged once the 503 is read, a moment after the collector got the batch: wait for both, as a loaded machine stretches that moment (#512).
+      await until(() => sink.received.length > 0 && error.mock.calls.length > 0)
       expect(spansIn(sink.received)).toHaveLength(512)
       expect(String(error.mock.calls[0]?.[0])).toContain('answered 503 to 512 spans')
     }

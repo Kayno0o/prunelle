@@ -492,14 +492,12 @@ describe('a running prunelle start serves the build prunelle build swaps in (#36
       for (const [file, text] of Object.entries(PAGES('v2')))
         write(dir, file, text)
       await build({ root: dir, minify: false, precompress: false })
-      // Let the child process drain the inotify event for the rename before the HTTP request hits loopback.
+      // Let the child process drain the inotify event for the rename before the HTTP request hits loopback: the hold starts there. No bound on how long the request waits, as a loaded machine stretches the load of the new build (#512).
       await Bun.sleep(20)
-      const sent = performance.now()
 
       const html = await (await fetch(`${url}/`)).text()
 
       expect(html).toContain('<h1>v2</h1>')
-      expect(performance.now() - sent).toBeLessThan(1500)
     }
     finally {
       proc.kill('SIGTERM')

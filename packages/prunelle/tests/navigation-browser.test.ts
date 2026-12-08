@@ -68,21 +68,22 @@ afterAll(async () => {
 const top = (): number => document.querySelector('#side')!.scrollTop
 const scrollTo = (n: number) => `document.querySelector('#side').scrollTop = ${n}`
 
+// The offset is restored by a script after the panel, so a page counts as shown once its HTML is parsed, not when its heading appears: on a loaded machine the two are far apart (#512).
 describe('a marked panel keeps its scroll across page loads (#3639)', () => {
   it('restores the offset on the next page, per history entry on back and forward, and starts at the top without a stored one', async () => {
     const page = await browser.open('/')
     await page.evaluate(scrollTo(300))
     expect(await page.evaluate(top)).toBe(300)
     await page.click('#go')
-    await page.waitFor(() => document.querySelector('#name')?.textContent === 'two')
+    await page.waitFor(() => document.readyState !== 'loading' && document.querySelector('#name')?.textContent === 'two')
     expect(await page.evaluate(top)).toBe(300)
 
     await page.evaluate(scrollTo(540))
     await page.evaluate('history.back()')
-    await page.waitFor(() => document.querySelector('#name')?.textContent === 'one')
+    await page.waitFor(() => document.readyState !== 'loading' && document.querySelector('#name')?.textContent === 'one')
     expect(await page.evaluate(top)).toBe(300)
     await page.evaluate('history.forward()')
-    await page.waitFor(() => document.querySelector('#name')?.textContent === 'two')
+    await page.waitFor(() => document.readyState !== 'loading' && document.querySelector('#name')?.textContent === 'two')
     expect(await page.evaluate(top)).toBe(540)
     expect(page.errors).toEqual([])
     await page.close()
@@ -98,7 +99,7 @@ describe('a marked panel keeps its scroll across page loads (#3639)', () => {
     await page.evaluate(`Object.defineProperty(window, 'sessionStorage', { get() { throw new Error('blocked') } })`)
     await page.evaluate(scrollTo(120))
     await page.click('#go')
-    await page.waitFor(() => document.querySelector('#name')?.textContent === 'two')
+    await page.waitFor(() => document.readyState !== 'loading' && document.querySelector('#name')?.textContent === 'two')
     expect(await page.evaluate(top)).toBe(120)
     await page.close()
   })

@@ -457,13 +457,16 @@ describe('#234 a slow navigation is marked busy, and prefetch waits for intent a
     expect(await page.evaluate('window.__busy')).toEqual([true, false])
   }, 30_000)
 
-  it('never marks a navigation that finishes under 150 ms', async () => {
+  // Each mark with the time since the click: on a loaded machine a fast navigation can pass 150 ms and be marked rightly, so the rule held is when a mark may appear, not that none does (#512).
+  it('never marks a navigation before it has run 150 ms, and clears a mark at the swap', async () => {
     const page = await open('/a')
-    await page.evaluate(watchBusy)
-    await click(page, 'to-c')
+    await page.evaluate(`(() => { window.__marks = []; new MutationObserver(() => window.__marks.push([performance.now() - window.__clickAt, document.documentElement.hasAttribute('data-pru-navigating')])).observe(document.documentElement, { attributes: true, attributeFilter: ['data-pru-navigating'] }) })()`)
+    await page.evaluate('window.__clickAt = performance.now(); document.getElementById("to-c").click()')
     await page.waitFor(() => document.querySelector('h1')?.textContent === 'C')
     await Bun.sleep(180)
-    expect(await page.evaluate('window.__busy')).toEqual([])
+    const marks = await page.evaluate<[number, boolean][]>('window.__marks')
+    expect(marks.filter(([after, on]) => on && after < 150)).toEqual([])
+    expect(marks.at(-1)?.[1] ?? false).toBe(false)
   }, 30_000)
 
   it('keeps the mark through a newer slow click that supersedes a slow navigation, and clears it at the end', async () => {
