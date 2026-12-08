@@ -4,7 +4,7 @@
 
 import { readFileSync, writeFileSync } from 'node:fs'
 import { Glob } from 'bun'
-import { lastMinorTag, minorRefusal } from './release-cadence'
+import { lastMinorTag, minorRefusal, patchRefusal } from './release-cadence'
 
 const args = process.argv.slice(2)
 const dryRun = args.includes('--dry-run')
@@ -47,6 +47,14 @@ if (next.endsWith('.0')) {
   const tags = Bun.spawnSync(['git', 'tag', '--sort=-creatordate', '--format=%(refname:short) %(creatordate:iso-strict)']).stdout.toString().split('\n')
   const refusal = minorRefusal(lastMinorTag(tags), new Date())
   if (refusal !== undefined && !early) {
+    console.error(refusal)
+    process.exit(1)
+  }
+}
+else {
+  const lastTag = Bun.spawnSync(['git', 'describe', '--tags', '--abbrev=0']).stdout.toString().trim()
+  const refusal = lastTag === '' ? undefined : patchRefusal(lastTag, Bun.spawnSync(['git', 'log', `${lastTag}..HEAD`, '--format=%B']).stdout.toString())
+  if (refusal !== undefined) {
     console.error(refusal)
     process.exit(1)
   }

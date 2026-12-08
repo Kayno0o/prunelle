@@ -6,11 +6,12 @@
   ],
   "scripts": {
     "prepare": "git config core.hooksPath .githooks 2>/dev/null || true; bun scripts/build-ts-plugin.ts",
-    "check": "bun check && bun run check:size && bun run check:guardrails && bun run check:ratchets && bun run check:dup",
+    "check": "bun check && bun run check:size && bun run check:guardrails && bun run check:ratchets && bun run check:api && bun run check:dup",
     "check:size": "bun scripts/size-check.ts",
     "check:guardrails": "bun scripts/guardrails-check.ts",
     "check:dup": "bun scripts/dup-check.ts",
     "check:ratchets": "bun scripts/ratchet-check.ts",
+    "check:api": "bun scripts/api-surface.ts",
     "build:ts-plugin": "bun scripts/build-ts-plugin.ts",
     "test": "bun test packages/prunelle/tests --parallel --no-isolate --timings=scripts/test-timings.json",
     "test:fast": "bun test packages/prunelle/tests --path-ignore-patterns='**/*-browser.test.*' --parallel --no-isolate --timings=scripts/test-timings.json",
@@ -20,7 +21,7 @@
     "bench:compare": "bun bench-compare/run.ts",
     "bench:effects": "bun bench-app/effects-bench.ts",
     "bench:weight": "bun scripts/bundle-weight.ts",
-    "verify": "bun check --no-script && bun run check:size && bun run check:guardrails && bun run check:dup && bun run test && bun bench-app/build.ts"
+    "verify": "bun check --no-script && bun run check:size && bun run check:guardrails && bun run check:api && bun run check:dup && bun run test && bun bench-app/build.ts"
   },
   "devDependencies": {
     "@happy-dom/global-registrator": "^21.0.4",

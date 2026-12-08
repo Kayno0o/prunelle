@@ -1,0 +1,228 @@
+// The public API ratchet (#498): every export of each package's entry points, with its type as TypeScript prints it, recorded in scripts/api-surface.json.
+// The check fails when the record is stale, and when a stable package lost an export or changed its type since the last tag without a `BREAKING CHANGE: <why>` line in a commit since then; experimental packages are recorded but not held.
+//   bun scripts/api-surface.ts [--update]
+
+import { readFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fail, parse, runMain } from '@kaynooo/cli-kit'
+import { Glob } from 'bun'
+import ts from 'typescript'
+import { isExperimentalPackage } from '../packages/prunelle/src/cli/check-tiers'
+import { BREAKING_TRAILER } from './release-cadence'
+
+const ROOT = resolve(import.meta.dir, '..')
+const SNAPSHOT = 'scripts/api-surface.json'
+// What the compiler's output imports, moved in lockstep with the compiler that writes it: never written by an app.
+const INTERNAL_ENTRY_RE = /^\.\/internal\//
+
+
+/** Each entry point (`prunelle/server`), then each of its exports and its type. */
+export type Surface = Record<string, Record<string, string>>
+
+const PRINT = ts.TypeFormatFlags.NoTruncation | ts.TypeFormatFlags.UseFullyQualifiedType | ts.TypeFormatFlags.WriteArrayAsGenericType
+
+/** The entry points of every workspace package an app imports, by specifier, to the file each resolves to. */
+export function entryPoints(root: string): Map<string, string> {
+  const entries = new Map<string, string>()
+  for (const rel of new Glob('packages/*/package.json').scanSync(root)) {
+    const pkg = JSON.parse(readFileSync(join(root, rel), 'utf8')) as { name: string, exports?: Record<string, unknown> }
+    for (const [key, target] of Object.entries(pkg.exports ?? {})) {
+      if (typeof target !== 'string' || !/\.tsx?$/.test(target) || INTERNAL_ENTRY_RE.test(key))
+        continue
+      entries.set(key === '.' ? pkg.name : `${pkg.name}${key.slice(1)}`, join(root, dirname(rel), target))
+    }
+  }
+  return new Map([...entries].sort(([a], [b]) => a.localeCompare(b)))
+}
+
+function typeParameters(checker: ts.TypeChecker, params: readonly ts.TypeParameter[] | undefined, at: ts.Node): string {
+  if (params === undefined || params.length === 0)
+    return ''
+  return `<${params.map((p) => {
+    const constraint = p.getConstraint()
+    const fallback = p.getDefault()
+    return `${checker.typeToString(p)}${constraint ? ` extends ${checker.typeToString(constraint, at, PRINT)}` : ''}${fallback ? ` = ${checker.typeToString(fallback, at, PRINT)}` : ''}`
+  }).join(', ')}>`
+}
+
+// An interface or a class, member by member, so a change to one member shows even where TypeScript prints the type by name.
+function members(checker: ts.TypeChecker, type: ts.Type, at: ts.Node): string {
+  const lines: string[] = []
+  for (const signature of type.getCallSignatures())
+    lines.push(checker.signatureToString(signature, at, PRINT))
+  for (const signature of type.getConstructSignatures())
+    lines.push(`new ${checker.signatureToString(signature, at, PRINT)}`)
+  for (const info of checker.getIndexInfosOfType(type))
+    lines.push(`[key: ${checker.typeToString(info.keyType)}]: ${checker.typeToString(info.type, at, PRINT)}`)
+  for (const prop of checker.getPropertiesOfType(type)) {
+    const optional = prop.flags & ts.SymbolFlags.Optional ? '?' : ''
+    const readonly = prop.declarations?.some(d => ts.getCombinedModifierFlags(d) & ts.ModifierFlags.Readonly) ? 'readonly ' : ''
+    lines.push(`${readonly}${prop.name}${optional}: ${checker.typeToString(checker.getTypeOfSymbolAtLocation(prop, at), at, PRINT)}`)
+  }
+  return `{ ${lines.join('; ')} }`
+}
+
+function describeExport(checker: ts.TypeChecker, exported: ts.Symbol): string {
+  const symbol = exported.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exported) : exported
+  const at = symbol.declarations?.[0]
+  if (at === undefined)
+    return 'unknown'
+  const parts: string[] = []
+  const flags = symbol.flags
+  if (flags & ts.SymbolFlags.Class) {
+    const instance = checker.getDeclaredTypeOfSymbol(symbol) as ts.InterfaceType
+    parts.push(`class${typeParameters(checker, instance.typeParameters, at)} ${members(checker, instance, at)} static ${members(checker, checker.getTypeOfSymbolAtLocation(symbol, at), at)}`)
+  }
+  else if (flags & ts.SymbolFlags.Value) {
+    parts.push(`value: ${checker.typeToString(checker.getTypeOfSymbolAtLocation(symbol, at), at, PRINT)}`)
+  }
+  if (flags & ts.SymbolFlags.Interface && !(flags & ts.SymbolFlags.Class)) {
+    const declared = checker.getDeclaredTypeOfSymbol(symbol) as ts.InterfaceType
+    parts.push(`interface${typeParameters(checker, declared.typeParameters, at)} ${members(checker, declared, at)}`)
+  }
+  if (flags & ts.SymbolFlags.TypeAlias) {
+    const declaration = symbol.declarations!.find(ts.isTypeAliasDeclaration)!
+    const params = (declaration.typeParameters ?? []).map(p => checker.getTypeAtLocation(p) as ts.TypeParameter)
+    parts.push(`type${typeParameters(checker, params, declaration)} = ${checker.typeToString(checker.getTypeAtLocation(declaration.type), declaration, PRINT | ts.TypeFormatFlags.InTypeAlias)}`)
+  }
+  return parts.join('\n')
+}
+
+const NAMED_TYPE = ts.SymbolFlags.Interface | ts.SymbolFlags.TypeAlias | ts.SymbolFlags.Class
+
+// The workspace's own interfaces, type aliases and classes that `symbol`'s declarations name in their types, function bodies and variable values left out.
+function namedTypesUsed(checker: ts.TypeChecker, symbol: ts.Symbol, root: string): ts.Symbol[] {
+  const found: ts.Symbol[] = []
+  const visit = (node: ts.Node): void => {
+    if (ts.isBlock(node))
+      return
+    if (ts.isVariableDeclaration(node) && node.type !== undefined)
+      return visit(node.type)
+    const name = ts.isTypeReferenceNode(node) ? node.typeName : ts.isExpressionWithTypeArguments(node) ? node.expression : undefined
+    let used = name && checker.getSymbolAtLocation(name)
+    if (used && used.flags & ts.SymbolFlags.Alias)
+      used = checker.getAliasedSymbol(used)
+    if (used && used.flags & NAMED_TYPE && used.declarations?.some(d => d.getSourceFile().fileName.startsWith(`${root}/packages/`) && !d.getSourceFile().fileName.includes('/node_modules/')))
+      found.push(used)
+    ts.forEachChild(node, visit)
+  }
+  for (const declaration of symbol.declarations ?? [])
+    visit(declaration)
+  return found
+}
+
+const sortedKeys = (record: Record<string, string>): Record<string, string> => Object.fromEntries(Object.entries(record).sort(([a], [b]) => a.localeCompare(b)))
+
+/** The surface of every entry point under `root`, as TypeScript sees it with the repo's tsconfig; under `<package>/~`, the types of the package that no entry point exports but an export names, which an app meets in its editor and its errors. */
+export function measureSurface(root: string): Surface {
+  const entries = entryPoints(root)
+  const config = ts.getParsedCommandLineOfConfigFile(join(root, 'tsconfig.json'), {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic: () => {} })!
+  const program = ts.createProgram([...entries.values()], { ...config.options, noEmit: true })
+  const checker = program.getTypeChecker()
+  const surface: Surface = {}
+  const seen = new Set<ts.Symbol>()
+  for (const [specifier, file] of entries) {
+    const source = program.getSourceFile(file)
+    const moduleSymbol = source && checker.getSymbolAtLocation(source)
+    const exports: Record<string, string> = {}
+    for (const symbol of moduleSymbol ? checker.getExportsOfModule(moduleSymbol) : []) {
+      exports[symbol.name] = describeExport(checker, symbol)
+      seen.add(symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol)
+    }
+    surface[specifier] = sortedKeys(exports)
+  }
+  const packageOfDir = new Map([...new Glob('packages/*/package.json').scanSync(root)].map(rel => [dirname(rel).slice('packages/'.length), (JSON.parse(readFileSync(join(root, rel), 'utf8')) as { name: string }).name]))
+  const unexported: Surface = {}
+  const queue = [...seen]
+  for (let symbol = queue.pop(); symbol !== undefined; symbol = queue.pop()) {
+    for (const used of namedTypesUsed(checker, symbol, root)) {
+      if (seen.has(used))
+        continue
+      seen.add(used)
+      queue.push(used)
+      const dir = used.declarations![0]!.getSourceFile().fileName.slice(`${root}/packages/`.length).split('/')[0]!
+      ;(unexported[`${packageOfDir.get(dir) ?? dir}/~`] ??= {})[used.name] = describeExport(checker, used)
+    }
+  }
+  for (const [key, types] of Object.entries(unexported).sort(([a], [b]) => a.localeCompare(b)))
+    surface[key] = sortedKeys(types)
+  return surface
+}
+
+export interface SurfaceChange {
+  entry: string
+  name: string
+  kind: 'removed' | 'changed' | 'added'
+  /** False for an entry point of an experimental package, which may break in any minor. */
+  held: boolean
+}
+
+const packageOf = (entry: string): string => entry.split('/').slice(0, entry.startsWith('@') ? 2 : 1).join('/')
+
+/** What differs from `before` to `after`, entry by entry and export by export. */
+export function surfaceChanges(before: Surface, after: Surface): SurfaceChange[] {
+  const changes: SurfaceChange[] = []
+  for (const entry of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    const held = !isExperimentalPackage(packageOf(entry))
+    const was = before[entry] ?? {}
+    const now = after[entry] ?? {}
+    for (const name of new Set([...Object.keys(was), ...Object.keys(now)])) {
+      if (was[name] === now[name])
+        continue
+      const kind = was[name] === undefined ? 'added' : now[name] === undefined ? 'removed' : 'changed'
+      changes.push({ entry, name, kind, held })
+    }
+  }
+  return changes
+}
+
+/** The changes that break an app on a stable package: an export gone or its type changed. */
+export function breakingChanges(changes: readonly SurfaceChange[]): SurfaceChange[] {
+  return changes.filter(change => change.held && change.kind !== 'added')
+}
+
+function git(args: string[]): string | undefined {
+  const proc = Bun.spawnSync(['git', ...args], { cwd: ROOT, stdout: 'pipe', stderr: 'pipe' })
+  return proc.exitCode === 0 ? proc.stdout.toString() : undefined
+}
+
+const changeLine = (change: SurfaceChange): string => `  ${change.entry} ${change.name}: ${change.kind}`
+const USAGE = 'bun scripts/api-surface.ts [--update]: fails when scripts/api-surface.json is stale, or when a stable package broke its API since the last tag without a BREAKING CHANGE line'
+
+if (import.meta.main) {
+  process.exitCode = await runMain({
+    name: 'api-surface',
+    usage: false,
+    run: async (args) => {
+      const { values } = parse(args, USAGE, {
+        update: { type: 'boolean', description: `record the current exports in ${SNAPSHOT}, to commit with the change that moved them` },
+      }, { exits: [[0, 'the record is current and no stable API broke unannounced'], [1, 'the record is stale, or a stable API broke since the last tag with no BREAKING CHANGE line'], [2, 'a usage error']] })
+      const current = measureSurface(ROOT)
+      const file = join(ROOT, SNAPSHOT)
+      if (values.update === true) {
+        await Bun.write(file, `${JSON.stringify(current, null, 2)}\n`)
+        console.log(`wrote ${SNAPSHOT}`)
+        return 0
+      }
+      const recorded = (await Bun.file(file).exists()) ? await Bun.file(file).json() as Surface : {}
+      const stale = surfaceChanges(recorded, current)
+      if (stale.length > 0) {
+        console.error(stale.map(changeLine).join('\n'))
+        return fail(`${SNAPSHOT} does not match the exports: ${stale.length} differ`, 1, `record them with \`bun run check:api --update\` and commit ${SNAPSHOT} with the change; a removed or changed export of a stable package also needs a \`BREAKING CHANGE: <why>\` line in its commit message`)
+      }
+      const tag = git(['describe', '--tags', '--abbrev=0'])?.trim()
+      const atTag = tag && git(['show', `${tag}:${SNAPSHOT}`])
+      if (!atTag) {
+        console.log(`✓ api surface recorded (${Object.keys(current).length} entry points); no tag records one yet, so nothing is compared`)
+        return 0
+      }
+      const broken = breakingChanges(surfaceChanges(JSON.parse(atTag) as Surface, current))
+      if (broken.length > 0 && !BREAKING_TRAILER.test(git(['log', `${tag}..HEAD`, '--format=%B']) ?? '')) {
+        console.error(broken.map(changeLine).join('\n'))
+        return fail(`${broken.length} export${broken.length === 1 ? '' : 's'} of a stable package broke since ${tag}`, 1, 'restore them, or add a `BREAKING CHANGE: <why>` line to the commit message: the release notes list it, and the next release has to be a minor')
+      }
+      console.log(`✓ api surface recorded (${Object.keys(current).length} entry points)${broken.length > 0 ? `, ${broken.length} breaking change${broken.length === 1 ? '' : 's'} since ${tag} announced` : ''}`)
+      return 0
+    },
+  })
+}
