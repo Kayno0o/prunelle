@@ -5,7 +5,7 @@ import * as domAttrs from '../src/dom/attrs'
 import * as domExtras from '../src/dom/extras'
 import * as domCore from '../src/dom/index'
 import * as domLoop from '../src/dom/loop'
-import { effect, root, signal } from '../src/reactivity/index'
+import { effect, onCleanup, root, signal } from '../src/reactivity/index'
 import { store } from '../src/reactivity/store'
 
 describe('Track B: DOM runtime performance & reactivity polish', () => {
@@ -436,6 +436,103 @@ describe('Track B: DOM runtime performance & reactivity polish', () => {
       expect(() => { items.value = ['ok', 'recovered'] }).not.toThrow()
       expect([...ul.children].map(c => c.textContent)).toEqual(['ok', 'recovered'])
       dispose()
+    })
+  })
+
+  describe('#504 a removed row whose cleanup throws does not stop the list update half way', () => {
+    beforeEach(() => GlobalRegistrator.register())
+    afterEach(() => GlobalRegistrator.unregister())
+
+    // Each item is keyed by its first letter and shows itself in capitals: 'b2' is item b showing B2.
+    function mountList(initial: string[], throwsOn: string) {
+      const ul = document.createElement('ul')
+      const items = signal(initial)
+      const tLi = domCore.template('<li> </li>')
+      root(() => {
+        domLoop.loop(ul, null, () => items.value, x => x[0], (item) => {
+          const li = tLi() as HTMLElement
+          effect(() => domCore.setText(li.firstChild as Text, item.value.toUpperCase()))
+          onCleanup(() => {
+            if (item.value === throwsOn)
+              throw new Error(`cleanup ${throwsOn}`)
+          })
+          return li
+        })
+      })
+      return {
+        set: (next: string[]) => { items.value = next },
+        shown: () => [...ul.children].map(c => c.textContent).join(','),
+      }
+    }
+
+    it('removing rows from the middle', () => {
+      const list = mountList(['a', 'b', 'c', 'd'], 'c')
+      expect(() => list.set(['a', 'd'])).toThrow('cleanup c')
+      expect(list.shown()).toBe('A,D')
+      list.set(['a', 'b2', 'd'])
+      expect(list.shown()).toBe('A,B2,D')
+    })
+
+    it('removing and reordering rows', () => {
+      const list = mountList(['a', 'b', 'c', 'd'], 'c')
+      expect(() => list.set(['d', 'a'])).toThrow('cleanup c')
+      expect(list.shown()).toBe('D,A')
+      list.set(['d', 'b2', 'a'])
+      expect(list.shown()).toBe('D,B2,A')
+    })
+
+    it('replacing every row', () => {
+      const list = mountList(['a', 'b', 'c'], 'a')
+      expect(() => list.set(['x', 'y'])).toThrow('cleanup a')
+      expect(list.shown()).toBe('X,Y')
+    })
+
+    it('clearing the list', () => {
+      const list = mountList(['a', 'b', 'c'], 'a')
+      expect(() => list.set([])).toThrow('cleanup a')
+      expect(list.shown()).toBe('')
+    })
+
+    it('a new row holding a list of its own, created in the same update', () => {
+      const ul = document.createElement('ul')
+      const items = signal(['a', 'b'])
+      root(() => {
+        domLoop.loop(ul, null, () => items.value, x => x, (item) => {
+          onCleanup(() => {
+            if (item.value === 'a')
+              throw new Error('cleanup a')
+          })
+          const li = document.createElement('li')
+          domLoop.loop(li, null, () => [item.value], x => x, inner => document.createTextNode(inner.value))
+          return li
+        })
+      })
+      expect(() => { items.value = ['c', 'b'] }).toThrow('cleanup a')
+      expect([...ul.children].map(c => c.textContent).join(',')).toBe('c,b')
+    })
+
+    it('a row whose render throws and whose cleanup throws too', () => {
+      const ul = document.createElement('ul')
+      const items = signal(['a'])
+      root(() => {
+        domLoop.loop(ul, null, () => items.value, x => x, (item) => {
+          onCleanup(() => {
+            throw new Error('cleanup')
+          })
+          if (item.value === 'boom')
+            throw new Error('render')
+          return document.createElement('li')
+        })
+      })
+      let thrown: unknown
+      try {
+        items.value = ['boom', 'a']
+      }
+      catch (err) {
+        thrown = err
+      }
+      expect((thrown as AggregateError).errors.map(e => (e as Error).message)).toEqual(['render', 'cleanup'])
+      expect(ul.children).toHaveLength(1)
     })
   })
 

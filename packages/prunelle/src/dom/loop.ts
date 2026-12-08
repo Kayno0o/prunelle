@@ -86,6 +86,17 @@ function keepEnds<T>(rows: Row<T>[], start: number, oldEnd: number, newEnd: numb
 
 type RenderRow<T> = (item: Signal<T>, index?: Signal<number>) => Node | DocumentFragment | null | undefined | boolean | string | number
 
+// What the cleanups of dropped rows and a failed render threw during an update, rethrown once the loop's rows match the DOM: a throwing row must not stop an update half way.
+let dropErrors: unknown[] | undefined
+
+function dropRow<T>(row: Row<T>): void {
+  try {
+    disposeRowOwner(row)
+  }
+  catch (err) {
+    (dropErrors ??= []).push(err)
+  }
+}
 
 function warnDuplicateKey(key: unknown): void {
   const label = typeof key === 'string' ? JSON.stringify(key) : String(key)
@@ -239,7 +250,7 @@ function reconcileMiddle<T>(
   // Full replacement fast path (replace 1,000 rows)
   if (!reused && !start && oldEnd === prevLen && (!(typeof PRUNELLE_LOOP_HYDRATE === 'undefined' || PRUNELLE_LOOP_HYDRATE) || !hyd || (!hyd.m && !hyd.k))) {
     for (let i = 0; i < prevLen; i++)
-      disposeRowOwner(rows[i]!)
+      dropRow(rows[i]!)
     ;(parent as Element).textContent = ''
     const frag = document.createDocumentFragment()
     for (let i = 0; i < nextLen; i++) {
@@ -258,7 +269,7 @@ function reconcileMiddle<T>(
   for (let i = start; i < oldEnd; i++) {
     if (used[i - start] === 0) {
       const row = rows[i]!
-      disposeRowOwner(row)
+      dropRow(row)
       removeRow(row)
     }
   }
@@ -308,7 +319,7 @@ function reconcileRows<T>(
   // Fast path 1: Clear all rows
   if (nextLen === 0 && prevLen > 0) {
     for (let i = 0; i < prevLen; i++)
-      disposeRowOwner(rows[i]!)
+      dropRow(rows[i]!)
     if (!(typeof PRUNELLE_LOOP_HYDRATE === 'undefined' || PRUNELLE_LOOP_HYDRATE) || !hyd || (!hyd.m && !hyd.k))
       (parent as Element).textContent = ''
     else
@@ -369,7 +380,7 @@ function reconcileRows<T>(
   if (start === newEnd) {
     for (let i = start; i < oldEnd; i++) {
       const row = rows[i]!
-      disposeRowOwner(row)
+      dropRow(row)
       removeRow(row)
     }
     return keepEnds(rows, start, oldEnd, newEnd, nextLen)
@@ -423,9 +434,8 @@ function runLoop<T>(
     })
   }
 
-  // A row that throws is disposed and left empty under a key no item matches, so the next update renders it again; its error is rethrown once the loop's rows match the DOM.
+  // A row whose render throws is disposed and left empty under a key no item matches, so the next update renders it again; only the first such error of an update is rethrown.
   let failed = false
-  let error: unknown
   const makeRow = (itemVal: T, idx: number, key: unknown): Row<T> => {
     const row = new Row(itemVal, key, parentOwner)
     if ((typeof PRUNELLE_LOOP_INDEX === 'undefined' || PRUNELLE_LOOP_INDEX) && renderRow.length >= 2)
@@ -437,11 +447,11 @@ function runLoop<T>(
     }
     catch (err) {
       setOwner(undefined)
-      disposeRowOwner(row)
       if (!failed) {
         failed = true
-        error = err
+        ;(dropErrors ??= []).push(err)
       }
+      dropRow(row)
       row.key = Symbol()
       return row
     }
@@ -463,6 +473,10 @@ function runLoop<T>(
 
     const prevSub = pauseTracking()
     const prevOwner = setOwner(undefined)
+    let dropped: unknown[] | undefined
+    const outerDropErrors = dropErrors
+    dropErrors = undefined
+    failed = false
     beginBatch()
     let threw = true
     try {
@@ -472,16 +486,13 @@ function runLoop<T>(
       threw = false
     }
     finally {
+      dropped = dropErrors
+      dropErrors = outerDropErrors
       setOwner(prevOwner)
       resumeTracking(prevSub)
       endBatch(threw)
     }
-    if (failed) {
-      const err = error
-      error = undefined
-      failed = false
-      throw err
-    }
+    throwErrors(dropped)
   })
 }
 
