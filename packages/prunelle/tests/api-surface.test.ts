@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { breakingChanges, measureSurface, surfaceChanges } from '../../../scripts/api-surface'
+import { announced, breakingChanges, measureSurface, surfaceChanges } from '../../../scripts/api-surface'
 import { BREAKING_TRAILER, patchRefusal } from '../../../scripts/release-cadence'
 
 describe('#498 the public API ratchet', () => {
@@ -13,7 +13,7 @@ describe('#498 the public API ratchet', () => {
     mkdirSync(join(root, 'packages/kit/src'), { recursive: true })
     writeFileSync(join(root, 'tsconfig.json'), '{ "compilerOptions": { "strict": true, "module": "ESNext", "moduleResolution": "bundler", "target": "ESNext" } }\n')
     writeFileSync(join(root, 'packages/kit/package.json'), JSON.stringify({ name: 'kit', exports: { '.': './src/index.ts', './internal/x': './src/x.ts' } }))
-    writeFileSync(join(root, 'packages/kit/src/options.ts'), 'export interface Options { size?: number, label: string }\nexport interface Draft { label: string }\n')
+    writeFileSync(join(root, 'packages/kit/src/options.ts'), 'export interface Options { size?: number, label: string }\nexport interface Draft { label: string }\nexport interface Extra { n: number }\n')
     writeFileSync(join(root, 'packages/kit/src/x.ts'), 'export const hidden = 1\n')
     writeFileSync(join(root, 'packages/kit/src/index.ts'), [
       'import type { Draft, Options } from \'./options\'',
@@ -21,15 +21,18 @@ describe('#498 the public API ratchet', () => {
       'export type Mode = \'a\' | \'b\'',
       'export interface Box<T extends string = \'a\'> { value: T }',
       'export const VERSION = 2',
+      'export function extra(): import(\'./options\').Extra { return { n: 1 } }',
     ].join('\n'))
     expect(measureSurface(root)).toEqual({
       'kit': {
         Box: 'interface<T extends string = "a"> { value: T }',
         Mode: 'type = "a" | "b"',
         VERSION: 'value: 2',
+        extra: 'value: () => Extra',
         make: 'value: <T extends string>(name: T, mode: Mode, options?: Options) => { name: T; }',
       },
       'kit/~': {
+        Extra: 'interface { n: number }',
         Options: 'interface { size?: number | undefined; label: string }',
       },
     })
@@ -58,6 +61,33 @@ describe('#498 the public API ratchet', () => {
     expect(breakingChanges(changes).map(c => `${c.entry} ${c.name}`)).toEqual(['prunelle signal', 'prunelle computed', 'prunelle/~ Options'])
   })
 
+  test('an interface gaining only optional members extends the API; a required member, or a member changed inside a nested type, breaks it', () => {
+    const config = 'interface { on?: (x: number) => void; site: { host: string; port: number } }'
+    const kinds = (now: string): string[] => surfaceChanges({ prunelle: { Config: config } }, { prunelle: { Config: now } }).map(change => change.kind)
+    expect(kinds('interface { on?: (x: number) => void; site: { host: string; port: number }; lang?: string | undefined }')).toEqual(['extended'])
+    expect(kinds('interface { readonly lang?: Map<string, () => void>; on?: (x: number) => void; site: { host: string; port: number } }')).toEqual(['extended'])
+    expect(kinds('interface { on?: (x: number) => void; site: { host: string; port: number }; lang: string }')).toEqual(['changed'])
+    expect(kinds('interface { on?: (x: number) => void; site: { host: string; port: string } }')).toEqual(['changed'])
+    expect(kinds('interface { site: { host: string; port: number } }')).toEqual(['changed'])
+    expect(kinds('interface<T> { on?: (x: number) => void; site: { host: string; port: number } }')).toEqual(['changed'])
+    expect(kinds('interface { on?: (x: number) => void; site: { host: string; port: number; tls?: boolean } }')).toEqual(['changed'])
+    expect(kinds('interface { on?: (x: number) => void; site: { host: string; tls?: boolean; port: number } }')).toEqual(['changed'])
+    expect(breakingChanges([{ entry: 'prunelle', name: 'Config', kind: 'extended', held: true }])).toEqual([])
+  })
+
+  test('a function gaining only optional parameters at the end extends the API; any other change to its signature breaks it', () => {
+    const kinds = (was: string, now: string): string[] => surfaceChanges({ prunelle: { f: was } }, { prunelle: { f: now } }).map(change => change.kind)
+    const f = 'value: <T extends () => void>(a: T, b: (x: number, y: string) => void) => Promise<T>'
+    expect(kinds(f, 'value: <T extends () => void>(a: T, b: (x: number, y: string) => void, c?: number, ...rest: Array<string>) => Promise<T>')).toEqual(['extended'])
+    expect(kinds('value: () => void', 'value: (c?: number) => void')).toEqual(['extended'])
+    expect(kinds(f, 'value: <T extends () => void>(a: T, b: (x: number, y: string) => void, c: number) => Promise<T>')).toEqual(['changed'])
+    expect(kinds(f, 'value: <T extends () => void>(c?: number, a: T, b: (x: number, y: string) => void) => Promise<T>')).toEqual(['changed'])
+    expect(kinds(f, 'value: <T extends () => void>(a: string, b: (x: number, y: string) => void, c?: number) => Promise<T>')).toEqual(['changed'])
+    expect(kinds(f, 'value: <T extends () => void>(a: T, b: (x: number, y: string) => void, c?: number) => Promise<void>')).toEqual(['changed'])
+    expect(kinds(f, 'value: <T>(a: T, b: (x: number, y: string) => void, c?: number) => Promise<T>')).toEqual(['changed'])
+    expect(kinds('value: () => void', 'value: { (): void; (c?: number): void; }')).toEqual(['changed'])
+  })
+
   test('a whole entry point gone counts each of its exports as removed', () => {
     expect(surfaceChanges(before, { ...before, '@prunellejs/auth': {}, 'prunelle': { signal: before.prunelle.signal } })).toEqual([
       { entry: 'prunelle', name: 'computed', kind: 'removed', held: true },
@@ -72,5 +102,13 @@ describe('#498 the public API ratchet', () => {
     expect(BREAKING_TRAILER.test('fix(x): mention BREAKING CHANGE: inline')).toBe(false)
     expect(patchRefusal('v0.11.0', 'fix(x): y\n\nBREAKING CHANGE: signal takes a number\n')).toBe('a commit since v0.11.0 carries a BREAKING CHANGE line, and a breaking change ships only in a minor: cut `just minor` instead.')
     expect(patchRefusal('v0.11.0', 'fix(x): y\n')).toBeUndefined()
+  })
+
+  test('a changed stable export is accounted for by a BREAKING CHANGE line, or by an API-change line that leaves a patch possible', () => {
+    expect(announced('feat(x): y\n\nBREAKING CHANGE: signal takes a number')).toBe(true)
+    expect(announced('feat(x): y\n\nAPI-change: TestApp gains ws, which apps only call')).toBe(true)
+    expect(patchRefusal('v0.11.0', 'feat(x): y\n\nAPI-change: TestApp gains ws, which apps only call')).toBeUndefined()
+    expect(announced('feat(x): y\n\nAPI-change:')).toBe(false)
+    expect(announced('feat(x): the API-change: line')).toBe(false)
   })
 })
