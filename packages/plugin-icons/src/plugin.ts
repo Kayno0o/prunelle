@@ -75,22 +75,27 @@ function lineAndColumn(code: string, offset: number): string {
 }
 
 export function icons(options: IconsPluginOptions = {}): PrunellePlugin {
-  // The in-flight read of each set, so icons loaded in parallel parse their set once; a set not installed is looked for again next time.
-  const cache = new Map<string, Promise<IconSet | undefined>>(Object.entries(options.sets ?? {}).map(([prefix, set]) => [prefix, Promise.resolve(set)]))
+  // The in-flight read of each installed set, keyed by (root, prefix) so two apps sharing one plugin instance do not collide; a set not installed is looked for again next time.
+  const cache = new Map<string, Promise<IconSet | undefined>>()
   const installedSet = (root: string, prefix: string): Promise<IconSet | undefined> => {
-    let set = cache.get(prefix)
+    const provided = options.sets?.[prefix]
+    if (provided !== undefined)
+      return Promise.resolve(provided)
+    const key = `${root}\0${prefix}`
+    let set = cache.get(key)
     if (set === undefined) {
       const file = setFile(prefix, root)
       if (file === undefined)
         return Promise.resolve(undefined)
       set = Bun.file(file).json() as Promise<IconSet>
-      cache.set(prefix, set)
+      cache.set(key, set)
     }
     return set
   }
   // Folder sets are read again by each build, so `prunelle dev` sees an edited file.
   const lookupIn = (root: string): PluginLookup => {
-    const dirs = svgDirs(root, options.dirs)
+    const absRoot = resolve(root)
+    const dirs = svgDirs(absRoot, options.dirs)
     if (options.sets?.local !== undefined && options.dirs?.local === undefined)
       dirs.delete('local')
     const dirSets = new Map<string, Promise<SvgDirSet | undefined>>()
@@ -106,8 +111,8 @@ export function icons(options: IconsPluginOptions = {}): PrunellePlugin {
     return {
       dirs,
       dirSet,
-      set: async prefix => dirs.has(prefix) ? (await dirSet(prefix))?.set : await installedSet(root, prefix),
-      prefixes: () => [...new Set([...Object.keys(options.sets ?? {}), ...[...dirs].filter(([, dir]) => existsSync(dir)).map(([prefix]) => prefix), ...installedPrefixes(root)])],
+      set: async prefix => dirs.has(prefix) ? (await dirSet(prefix))?.set : await installedSet(absRoot, prefix),
+      prefixes: () => [...new Set([...Object.keys(options.sets ?? {}), ...[...dirs].filter(([, dir]) => existsSync(dir)).map(([prefix]) => prefix), ...installedPrefixes(absRoot)])],
     }
   }
 

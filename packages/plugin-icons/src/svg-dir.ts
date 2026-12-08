@@ -23,12 +23,17 @@ export interface SvgDirSet {
 const TAG_NAME_RE = /^<([a-z][\w:-]*)/i
 const EVENT_ATTR_RE = /^on[a-z]+$/i
 const HTML_ENTITY_RE = /&(?:#x([0-9a-f]+);?|#(\d+);?|([a-z]+);)/gi
-const JAVASCRIPT_URL_RE = /(?:^|;)javascript:/i
-const VBSCRIPT_URL_RE = /(?:^|;)vbscript:/i
-const DATA_HTML_URL_RE = /(?:^|;)data:text\/html/i
+const JAVASCRIPT_URL_RE = /(?:^|;|url\(['"]?)javascript:/i
+const VBSCRIPT_URL_RE = /(?:^|;|url\(['"]?)vbscript:/i
+const DATA_HTML_URL_RE = /(?:^|;|url\(['"]?)data:text\/html/i
+const EXTERNAL_URL_RE = /(?:^|;)(?:https?:)?\/\//i
+const EXTERNAL_URL_FUNC_RE = /url\(['"]?(?:https?:)?\/\//i
 const URL_REF_RE = /url\(\s*(['"]?)#([^)'"\s]+)\1\s*\)/gi
 const NAMED_ENTITIES: Record<string, string> = {
   colon: ':',
+  sol: '/',
+  lpar: '(',
+  rpar: ')',
   tab: '\t',
   newline: '\n',
   amp: '&',
@@ -41,7 +46,7 @@ const NAMED_ENTITIES: Record<string, string> = {
 function attributes(source: string): Map<string, string> {
   const found = new Map<string, string>()
   for (const [, name, double, single] of source.matchAll(ATTR_RE))
-    found.set(name!, double ?? single ?? '')
+    found.set(name!.toLowerCase(), double ?? single ?? '')
   return found
 }
 
@@ -69,7 +74,7 @@ function stripAsciiControlAndSpace(value: string): string {
   return out
 }
 
-function urlHazard(rawValue: string): string | undefined {
+function urlHazard(attrName: string, rawValue: string): string | undefined {
   const normalized = stripAsciiControlAndSpace(decodeHtmlEntities(rawValue))
   if (JAVASCRIPT_URL_RE.test(normalized))
     return 'a javascript: URL'
@@ -77,6 +82,12 @@ function urlHazard(rawValue: string): string | undefined {
     return 'a vbscript: URL'
   if (DATA_HTML_URL_RE.test(normalized))
     return 'a data:text/html URL'
+  if (attrName === 'xmlns' || attrName.startsWith('xmlns:'))
+    return undefined
+  if ((attrName === 'href' || attrName === 'xlink:href' || attrName === 'src') && EXTERNAL_URL_RE.test(normalized))
+    return 'an external URL'
+  if (EXTERNAL_URL_FUNC_RE.test(normalized))
+    return 'an external URL'
   return undefined
 }
 
@@ -97,8 +108,9 @@ export function svgHazard(source: string): string | undefined {
       if (EVENT_ATTR_RE.test(name!))
         return 'an on* event attribute'
       const value = double ?? single ?? unquoted ?? ''
+      const attrName = name!.toLowerCase()
       // An iframe's srcdoc is a whole HTML page once its entities are decoded.
-      const hazard = name!.toLowerCase() === 'srcdoc' ? svgHazard(decodeHtmlEntities(value)) : urlHazard(value)
+      const hazard = attrName === 'srcdoc' ? svgHazard(decodeHtmlEntities(value)) : urlHazard(attrName, value)
       if (hazard !== undefined)
         return hazard
     }
@@ -190,7 +202,7 @@ export function svgIcon(source: string, scopeKey?: string): IconifyIcon | string
   if (hazard !== undefined)
     return hazardProblem(hazard)
   const attrs = attributes(svg[1]!)
-  const box = attrs.get('viewBox')?.trim().split(BOX_SEPARATOR_RE).map(Number)
+  const box = attrs.get('viewbox')?.trim().split(BOX_SEPARATOR_RE).map(Number)
   const [left, top, width, height] = box?.length === 4 && box.every(Number.isFinite) ? box : [0, 0, number(attrs.get('width')), number(attrs.get('height'))]
   if (width === undefined || height === undefined || width <= 0 || height <= 0)
     return 'has no viewBox, nor a width and height, to size it: add viewBox="0 0 <width> <height>" to its <svg>'

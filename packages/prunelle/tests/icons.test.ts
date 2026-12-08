@@ -260,6 +260,27 @@ describe('icons() loading an installed set', () => {
 
     expect(readFileSync(join(root, 'dist/index.html'), 'utf8')).toContain('M5 12h14')
   })
+
+  it('scopes the installed-set cache by (root, prefix) so two apps sharing one plugin instance do not collide (#442)', async () => {
+    const setA: IconSet = { prefix: 'demo', width: 24, height: 24, icons: { mark: { body: '<path d="M1 1h10"/>' } } }
+    const setB: IconSet = { prefix: 'demo', width: 24, height: 24, icons: { mark: { body: '<path d="M9 9h10"/>' } } }
+    const page = `
+      import { Icon } from '@prunellejs/icons'
+      import mark from '~icons/demo/mark'
+      export default function Home() { return <main><Icon icon={mark} /></main> }
+    `
+    const rootA = linkedApp({ 'node_modules/@iconify-json/demo/icons.json': JSON.stringify(setA), 'src/routes/index.tsx': page })
+    const rootB = linkedApp({ 'node_modules/@iconify-json/demo/icons.json': JSON.stringify(setB), 'src/routes/index.tsx': page })
+    const rootC = linkedApp({ 'src/routes/index.tsx': page })
+    const plugin = icons()
+
+    await build({ root: rootA, plugins: [plugin], static: true })
+    await build({ root: rootB, plugins: [plugin], static: true })
+
+    expect(readFileSync(join(rootA, 'dist/index.html'), 'utf8')).toContain('M1 1h10')
+    expect(readFileSync(join(rootB, 'dist/index.html'), 'utf8')).toContain('M9 9h10')
+    await expect(build({ root: rootC, plugins: [plugin], static: true })).rejects.toThrow('@iconify-json/demo')
+  })
 })
 
 describe('svgIcon', () => {
@@ -274,6 +295,15 @@ describe('svgIcon', () => {
 
   it('sizes an SVG from its width and height when its viewBox is malformed', () => {
     expect(svgIcon('<svg viewBox="0 0 24" width="16" height="16"><circle r="4"/></svg>')).toEqual({ body: '<circle r="4"/>', left: 0, top: 0, width: 16, height: 16 })
+  })
+
+  it('reads lowercase viewbox and case-insensitive width/height while keeping paint attributes (#442)', () => {
+    expect(svgIcon('<svg viewbox="0 0 24 24" fill="none" stroke="currentColor"><path d="M0 0h24"/></svg>'))
+      .toEqual({ body: '<g fill="none" stroke="currentColor"><path d="M0 0h24"/></g>', left: 0, top: 0, width: 24, height: 24 })
+    expect(svgIcon('<svg VIEWBOX="1 2 16 12"><path d="M0 0"/></svg>'))
+      .toEqual({ body: '<path d="M0 0"/>', left: 1, top: 2, width: 16, height: 12 })
+    expect(svgIcon('<svg Width="20" Height="10"><circle r="2"/></svg>'))
+      .toEqual({ body: '<circle r="2"/>', left: 0, top: 0, width: 20, height: 10 })
   })
 
   it('refuses an SVG with no size', () => {
@@ -350,6 +380,33 @@ describe('svgIcon', () => {
     expect(svgHazard(svg('<a href="vbscript:msgbox(1)"><path d="M0 0"/></a>'))).toBe('a vbscript: URL')
     expect(svgHazard(svg('<a href="data:text/html;base64,PHNjcmlwdD4="><path d="M0 0"/></a>'))).toBe('a data:text/html URL')
     expect(svgHazard(svg('<path fill="currentColor" d="M0 0h8"/>'))).toBeUndefined()
+  })
+
+  it('rejects external http(s):// and protocol-relative // URLs in href, xlink:href, and url(...) while keeping #fragments and xmlns (#442)', () => {
+    const svg = (inner: string): string => `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 8 8">${inner}</svg>`
+
+    expect(svgHazard(svg('<use href="https://evil.test/sprite.svg#icon"/>'))).toBe('an external URL')
+    expect(svgHazard(svg('<use xlink:href="http://evil.test/sprite.svg#icon"/>'))).toBe('an external URL')
+    expect(svgHazard(svg('<use href="//evil.test/sprite.svg#icon"/>'))).toBe('an external URL')
+    expect(svgHazard(svg('<image href="https://evil.test/a.png" width="8" height="8"/>'))).toBe('an external URL')
+    expect(svgHazard(svg('<image xlink:href="//evil.test/a.png" width="8" height="8"/>'))).toBe('an external URL')
+    expect(svgHazard(svg('<feImage href="http://evil.test/a.png"/>'))).toBe('an external URL')
+    expect(svgHazard(svg('<feImage xlink:href="https://evil.test/a.png"/>'))).toBe('an external URL')
+    expect(svgHazard(svg('<path fill="url(https://evil.test/g.svg#g)" d="M0 0h8"/>'))).toBe('an external URL')
+    expect(svgHazard(svg('<path stroke="url(\'http://evil.test/g.svg#g\')" d="M0 0h8"/>'))).toBe('an external URL')
+    expect(svgHazard(svg('<path clip-path=\'url("//evil.test/c.svg#c")\' d="M0 0h8"/>'))).toBe('an external URL')
+    expect(svgHazard(svg('<path style="fill: url( https://evil.test/g.svg#g )" d="M0 0h8"/>'))).toBe('an external URL')
+    expect(svgHazard(svg('<use href="&#104;ttps://evil.test/s.svg#i"/>'))).toBe('an external URL')
+    expect(svgHazard(svg('<use href="ht\ttps&colon;//evil.test/s.svg#i"/>'))).toBe('an external URL')
+    expect(svgHazard(svg('<use href="&sol;&sol;evil.test/s.svg#i"/>'))).toBe('an external URL')
+    expect(svgHazard(svg('<path fill="url(&#x68;ttps://evil.test/g#a)" d="M0 0h8"/>'))).toBe('an external URL')
+
+    expect(svgIcon(svg('<use href="https://evil.test/sprite.svg#icon"/>')))
+      .toBe('holds an external URL, which is not allowed in inlined icons: remove it from the file')
+
+    // Valid local #fragment references and XML namespace declarations stay allowed.
+    expect(svgHazard(svg('<defs><linearGradient id="g"><stop offset="0"/></linearGradient></defs><path id="p" fill="url(#g)" d="M0 0h8"/><use href="#p"/><use xlink:href="#p"/>'))).toBeUndefined()
+    expect(svgHazard('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:dc="http://purl.org/dc/elements/1.1/" viewBox="0 0 8 8"><path d="M0 0h8"/></svg>')).toBeUndefined()
   })
 })
 
