@@ -5,6 +5,8 @@ section: plugins
 order: 3
 ---
 
+**Tier: stable.** A breaking change waits for the next minor release, at most one every two weeks ([tiers](/docs/plugins/ecosystem#tiers)).
+
 `@prunellejs/content` turns folders of Markdown files — or entries fetched from any headless CMS or database — into typed, lazy-rendered collections using Bun's native Zig `Bun.markdown.html()` and `Bun.YAML.parse()` — **zero npm Markdown parser dependencies** and **0 KB** of client JS.
 
 ## Defining a collection

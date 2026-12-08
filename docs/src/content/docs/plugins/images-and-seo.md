@@ -5,6 +5,8 @@ section: plugins
 order: 5
 ---
 
+**Tier: stable**, both packages: a breaking change waits for the next minor release, at most one every two weeks ([tiers](/docs/plugins/ecosystem#tiers)).
+
 ## Responsive images & OG `shareCard()` (`@prunellejs/images`)
 
 Add `images()` to `prunelle.config.ts` to compile imported `.png`, `.jpg`, `.webp`, and `.avif` assets into content-hashed AVIF and WebP variants cached in `.prunelle-cache/images/` (imported `.gif` files pass through as-is with their dimensions to preserve animations):

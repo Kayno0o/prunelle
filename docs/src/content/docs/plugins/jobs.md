@@ -5,6 +5,8 @@ section: plugins
 order: 11
 ---
 
+**Tier: experimental.** It may break in any minor release until it has been hardened, and `prunelle check` says so in each app using it ([tiers](/docs/plugins/ecosystem#tiers)).
+
 `@prunellejs/jobs` adds durable background job queues and timezone-aware cron schedules backed directly by `bun:sqlite` — **zero external dependencies**, no Redis or broker sidecar, and deterministic in-process execution inside `testApp()`.
 
 ## Setup

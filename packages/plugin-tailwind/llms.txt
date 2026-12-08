@@ -2,6 +2,8 @@
 
 > Tailwind CSS v4 integration plugin for Prunelle via `bun-plugin-tailwind`.
 
+Tier: stable. A breaking change waits for the next minor, at most one every two weeks, with its line in the release notes.
+
 ## Imports
 
 - `@prunellejs/tailwind`: `tailwind(options?)`; type `TailwindPluginOptions`.

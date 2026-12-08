@@ -2,6 +2,8 @@
 
 > Locale URL rewriting, dictionary translation with plurals and typed keys, `Accept-Language` detection, `<html lang>` and `dir="rtl"`, automatic internal link prefixing, `hreflang` alternates, localized prerendering, `Intl` formatters, and missing-key and plural checks.
 
+Tier: stable. A breaking change waits for the next minor, at most one every two weeks, with its line in the release notes.
+
 ## Imports
 
 - `@prunellejs/i18n`: `i18n`, `translate`, `stripLocalePrefix`, `localizePath`, `alternateLinks`, `bestLocale`, `acceptedLanguages`, `isRtl`, `formatDate`, `formatNumber`; types `I18nOptions`, `Messages`, `Message`, `PluralMessage`, `I18nKey`, `I18nKeys`, `I18nVars`.

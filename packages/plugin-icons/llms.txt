@@ -2,6 +2,8 @@
 
 > Compile-time Iconify & local SVG icon imports (`~icons/<set>/<name>`) with zero runtime set overhead, accessible `<Icon>`, CLI discovery, and server-side search.
 
+Tier: stable. A breaking change waits for the next minor, at most one every two weeks, with its line in the release notes.
+
 ## Imports
 
 - `@prunellejs/icons`: `Icon`, `iconData`; types `IconComponentProps`, `IconData`, `IconifyIcon`, `IconSet`.

@@ -2,6 +2,8 @@
 
 > Zero-dependency `Bun.markdown` + `Bun.YAML` typed Markdown collections (local files or headless CMS loaders), Standard Schema validation, lazy Shiki/TSX rendering, TOC, localized content, and RSS feeds (`0 KB` client JS).
 
+Tier: stable. A breaking change waits for the next minor, at most one every two weeks, with its line in the release notes.
+
 ## Imports
 
 - `@prunellejs/content`: `content`, `defineCollection`, `parseFrontmatter`, `renderMarkdown`, `renderRss`, `renderRssAsync`; types `Collection`, `AsyncCollection`, `AnyCollection`, `BaseCollectionOptions`, `CollectionOptions`, `CollectionOptionsWithSchema`, `CollectionOptionsWithoutSchema`, `LoaderCollectionOptions`, `LoaderCollectionOptionsWithSchema`, `LoaderCollectionOptionsWithoutSchema`, `CollectionLoadContext`, `CollectionLoader`, `LoadedEntryInput`, `CollectionRenderConfig`, `ContentEntry`, `ContentHeading`, `RenderedMarkdown`, `RenderMarkdownOptions`, `CodeHighlighter`, `MarkdownComponent`, `MarkdownImageResolver`, `MarkdownImageResult`, `RssFeedConfig`, `ContentFeed`.

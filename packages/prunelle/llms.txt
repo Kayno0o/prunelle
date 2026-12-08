@@ -2,6 +2,8 @@
 
 > Prunelle is a Bun-native TSX web framework with zero-directive automatic islands, `.value` fine-grained signals, flat-string SSR, unified Standard-Schema actions, single-binary `--compile`, and a composable `PrunellePlugin` API. Each first-party plugin ships its own reference at `node_modules/@prunellejs/<name>/llms.txt`.
 
+Tier: stable. A breaking change waits for the next minor, at most one every two weeks, with its line in the release notes.
+
 ## Core Rules
 
 - **Imports**:
@@ -134,6 +136,7 @@
   - `perProcess: '<clause>'` names what goes wrong when several processes serve the app with no `store` (`@prunellejs/live`: `publish() reaches the streams of its own process only`); `prunelle start --workers` prints it.
   - `requires({ root, site, consentCategories })` returns one message per setting the plugin needs in production, naming it and its fix: a production start (`NODE_ENV=production`, not `prunelle dev`) refuses while any is unmet, listing them all; `prunelle dev`, tests and `prunelle check` warn once each; a throwing `requires` counts as unmet. First-party: auth refuses an in-memory store, a missing or short `secret`, a missing `mailer` when `requireEmailVerification` or `inactivity` is on, or a missing `site` with `inactivity`, jobs and db an in-memory database, files `memoryFiles()` or a missing signing secret, mail a missing transport or `from`, mcp a missing `token`, seo and a content feed a missing `site`, analytics a consent category `consent.categories` does not declare.
   - Runtime state (timers, connections, caches) is created in `server(api)` and released in `api.onShutdown()`, never in the plugin factory: `prunelle dev` starts the next server on the same instance before shutting the last one down, and a new process on a `prunelle.config.ts` edit. A throwing `onShutdown`, `onError` or `onRequestEnd` hook is logged with its plugin's name; the others still run.
+  - Tiers: `prunelle`, `@prunellejs/ui`, `content`, `seo`, `images`, `i18n`, `tailwind` and `icons` are stable, a breaking change waiting for the next minor (at most one every two weeks); every other `@prunellejs/*` package is experimental and may break in any minor, and `prunelle check` names the ones the config uses (`experimental` in `--json`).
   - First-party packages (21 total with `prunelle`), each with its full reference:
     - `@prunellejs/ui` (`node_modules/@prunellejs/ui/llms.txt`): zero-JS layout, form and overlay primitives, island widgets (`Tabs`, `Menu`, `Select`, `CommandPalette`, `DataTable`, `toast()`), drag and drop (`@prunellejs/ui/dnd`: `createSortable`, `createBoard`), `@layer pru-ui` Style Grammars, `prunelle ui-eject`.
     - `@prunellejs/auth` (`node_modules/@prunellejs/auth/llms.txt`): Argon2id passwords, hashed sessions, email verification, magic links, OAuth 2.0 + PKCE, TOTP 2FA with recovery codes, passkeys (`@prunellejs/auth/passkey`), organizations & `auth.guard({ org, role })`, RGPD export and deletion, deletion of accounts inactive for 2 years after a warning mail, `sqliteAuthStore()`.

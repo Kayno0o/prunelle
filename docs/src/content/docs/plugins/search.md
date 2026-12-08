@@ -5,6 +5,8 @@ section: plugins
 order: 9
 ---
 
+**Tier: experimental.** It may break in any minor release until it has been hardened, and `prunelle check` says so in each app using it ([tiers](/docs/plugins/ecosystem#tiers)).
+
 `@prunellejs/search` builds a compact, per-locale JSON search index at build time from your prerendered HTML pages and `@prunellejs/content` collections — **zero third-party services**, **zero npm dependencies**, and **0 B of client JS** on pages that do not render a search widget.
 
 ## Setup

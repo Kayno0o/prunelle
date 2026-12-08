@@ -5,6 +5,8 @@ section: plugins
 order: 13
 ---
 
+**Tier: experimental.** It may break in any minor release until it has been hardened, and `prunelle check` says so in each app using it ([tiers](/docs/plugins/ecosystem#tiers)).
+
 `@prunellejs/pwa` adds an offline-capable Service Worker, optional Web App Manifest emission, RFC 8291/8292 Web Push notifications, and `prunelle check` manifest installability checks. A page gains no JS bundle: only a 213-byte inline script that registers the worker.
 
 ## Setup

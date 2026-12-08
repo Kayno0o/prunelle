@@ -5,6 +5,8 @@ section: plugins
 order: 8
 ---
 
+**Tier: experimental.** It may break in any minor release until it has been hardened, and `prunelle check` says so in each app using it ([tiers](/docs/plugins/ecosystem#tiers)).
+
 `@prunellejs/analytics` provides first-party audience measurement built for French privacy law (RGPD and CNIL audience-measurement guidelines) and Prunelle's zero-JS budget:
 
 - **0 B of client JS** for page views, as long as nothing is prefetched or prerendered: counting happens server-side on both dynamic and prerendered HTML responses. A page the browser prefetches or prerenders through speculation rules carries a tiny inline beacon (hashed in the CSP) that counts the view once the visitor opens it, and Web Vitals, off by default, add a script under 1.5 KB.

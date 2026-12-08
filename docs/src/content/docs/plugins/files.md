@@ -5,6 +5,8 @@ section: plugins
 order: 12
 ---
 
+**Tier: experimental.** It may break in any minor release until it has been hardened, and `prunelle check` says so in each app using it ([tiers](/docs/plugins/ecosystem#tiers)).
+
 `@prunellejs/files` handles file uploads, validated serving, time-limited private downloads, and RGPD prefix deletion with **zero external dependencies** — supporting local disk, Bun's native `Bun.S3Client`, and an in-memory store for tests.
 
 ## Setup

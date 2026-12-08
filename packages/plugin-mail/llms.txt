@@ -2,6 +2,8 @@
 
 > Zero-dependency email delivery with JSX/TSX templates (auto HTML + plain text), email-safe components, native SMTP/SMTPS/STARTTLS, Resend, Postmark, `MAIL_URL`, `@prunellejs/jobs` retry integration, and a dev-only outbox + template preview.
 
+Tier: experimental. It may break in any minor release, outside prunelle's two-week minor cadence, until it moves to the stable tier.
+
 ## Imports
 
 - `@prunellejs/mail`:

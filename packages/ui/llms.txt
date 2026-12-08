@@ -2,6 +2,8 @@
 
 > Platform-first headless UI primitives and pure CSS `@layer pru-ui` Style Grammars (`0 KB` JS for static primitives; islands only for interactive widgets).
 
+Tier: stable. A breaking change waits for the next minor, at most one every two weeks, with its line in the release notes.
+
 ## Imports
 
 - `@prunellejs/ui`:

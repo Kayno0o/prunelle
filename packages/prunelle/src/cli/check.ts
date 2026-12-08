@@ -28,6 +28,7 @@ import { unresolvedImport } from './check-imports'
 import { checkAppLinks } from './check-links'
 import { checkRegionTargets } from './check-regions'
 import { unknownCacheTagWarnings } from './check-cache'
+import { experimentalPlugins } from './check-tiers'
 import { csrfOffWarnings, externalRedirectWarnings, htmlSinkWarnings, proxyWithoutSiteWarnings, publicDotfileWarnings, securityConfigWarnings } from './check-security'
 import type { TypecheckRun } from './typecheck'
 import { runTypecheck } from './typecheck'
@@ -39,6 +40,8 @@ export interface CheckResult {
   checkedFiles: number
   errors: string[]
   warnings: string[]
+  /** The experimental plugins the app's config uses (#501), each named once by package. */
+  experimental: string[]
   typecheck: TypecheckRun
 }
 
@@ -423,5 +426,5 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
 
   const typecheck = await typecheckInto(root, options.skipTypecheck === true, errors)
 
-  return { ok: errors.length === 0, checkedFiles: files.length, errors, warnings, typecheck }
+  return { ok: errors.length === 0, checkedFiles: files.length, errors, warnings, experimental: experimentalPlugins(plugins), typecheck }
 }

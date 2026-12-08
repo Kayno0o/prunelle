@@ -2,6 +2,8 @@
 
 > Zero-dependency build-time per-locale full-text site search, lazy `<CommandPalette>` source, and zero-JS `GET /search` page (`0 B` client JS on pages without search).
 
+Tier: experimental. It may break in any minor release, outside prunelle's two-week minor cadence, until it moves to the stable tier.
+
 ## Imports
 
 - `@prunellejs/search`: `search`, `buildSearchIndex`, `buildLocaleIndexes`, `extractHtmlDocument`, `extractMarkdownDocument`, `queryIndex`, `highlightMatches`, `renderHighlightedHtml`, `renderSearchPage`, `normalizeText`, `tokenize`; types `SearchPluginOptions`, `SearchDocument`, `SearchIndexDocument`, `SearchIndex`, `LegacySearchIndex`, `SearchHit`, `SearchQueryOptions`, `HighlightSegment`, `SearchPageLabels`, `SearchBuildData`.

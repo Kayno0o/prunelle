@@ -78,7 +78,7 @@ function checkCommand(cwd: string): Commands[string] {
     run: async (args) => {
       const { values, positionals: [dir] } = parse(args, 'prunelle check [options] [dir]: reports every mistake prunelle can find in the app: the compile, the config, the routes and the types', {
         'no-typecheck': { type: 'boolean', description: 'skip the TypeScript check' },
-        'json': { type: 'boolean', description: 'print { ok, checkedFiles, typecheck, errors, warnings } as JSON, each diagnostic with file, line, col, severity and message' },
+        'json': { type: 'boolean', description: 'print { ok, checkedFiles, typecheck, errors, warnings, experimental } as JSON, each diagnostic with file, line, col, severity and message, and experimental the experimental plugins the config uses' },
         'strict': { type: 'boolean', description: 'fail on a warning too' },
         'root': ROOT,
       }, { positionals: ['[dir]'], exits: [[0, 'no error found (warnings count only with --strict)'], [1, 'at least one error found, or a warning with --strict'], USAGE_EXIT] })
@@ -90,7 +90,7 @@ function checkCommand(cwd: string): Commands[string] {
       if (values.json === true) {
         const errors = res.errors.map(e => diagnosticData(e, 'error'))
         const warnings = res.warnings.map(w => diagnosticData(w, 'warning'))
-        console.log(JSON.stringify({ ok: !failed, checkedFiles: res.checkedFiles, typecheck: res.typecheck, errors, warnings }, null, 2))
+        console.log(JSON.stringify({ ok: !failed, checkedFiles: res.checkedFiles, typecheck: res.typecheck, errors, warnings, experimental: res.experimental }, null, 2))
         return failed ? 1 : 0
       }
       for (const warning of res.warnings)
@@ -99,6 +99,10 @@ function checkCommand(cwd: string): Commands[string] {
         console.error(e)
       const { rgaaCriteriaCovered, RGAA_CRITERIA_TOTAL } = await import('../compiler/compliance-rgaa-criteria')
       console.log(`prunelle check: its RGAA rules partly cover ${rgaaCriteriaCovered()} of the ${RGAA_CRITERIA_TOTAL} RGAA 4.1 criteria, so a clean run does not make the site accessible: \`prunelle a11y\` audits the rendered pages, and a manual audit covers the rest.`)
+      const { experimentalNote } = await import('./check-tiers')
+      const experimental = experimentalNote(res.experimental)
+      if (experimental !== undefined)
+        console.log(experimental)
       const typecheck = res.typecheck.ran ? `typechecked with ${res.typecheck.tool}` : `no typecheck: ${res.typecheck.reason}`
       if (failed) {
         if (res.ok)

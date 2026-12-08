@@ -5,6 +5,8 @@ section: plugins
 order: 2
 ---
 
+**Tier: experimental.** It may break in any minor release until it has been hardened, and `prunelle check` says so in each app using it ([tiers](/docs/plugins/ecosystem#tiers)).
+
 `@prunellejs/auth` ships a complete authentication and multi-tenant authorization layer with **zero external dependencies**, built natively on `Bun.password` (Argon2id), Web Crypto, and `bun:sqlite`.
 
 ## Setup

@@ -5,6 +5,8 @@ section: plugins
 order: 4
 ---
 
+**Tier: experimental.** It may break in any minor release until it has been hardened, and `prunelle check` says so in each app using it ([tiers](/docs/plugins/ecosystem#tiers)).
+
 `@prunellejs/live` adds real-time push updates, online presence, and bidirectional messaging in about 1,450 lines of code (server and browser hook, comments and blank lines left out) with **zero external dependencies**. A room that only pushes stays on Server-Sent Events (`text/event-stream`); a room that declares browser message handlers with `.on()` runs over WebSockets automatically, with nothing else to declare.
 
 ## Create typed rooms on the server

@@ -2,6 +2,8 @@
 
 > Zero-dependency offline Service Worker, optional Web App Manifest emission, RFC 8292 VAPID + RFC 8291 `aes128gcm` Web Push, and `prunelle check` manifest installability diagnostics. Adds no JS bundle: a 213-byte constant inline `<script>`, hashed into strict CSP, registers the worker.
 
+Tier: experimental. It may break in any minor release, outside prunelle's two-week minor cadence, until it moves to the stable tier.
+
 ## Imports
 
 - `@prunellejs/pwa`: `pwa`, `generateVapidKeys`, `sendWebPush`, `encryptWebPushPayload`, `decryptWebPushPayload`, `createVapidAuthorizationHeader`, `validatePushEndpoint`, `generateServiceWorker`, `buildSwRegistrationScript`, `buildDefaultOfflineHtml`, `checkPwaManifest`, `hasInstallableIcons`, `DEFAULT_SW_PATH`, `DEFAULT_VAPID_PUBLIC_KEY_PATH`; types `Pwa`, `PwaOptions`, `PwaPushOptions`, `PwaSwStrategy`, `WebManifestConfig`, `PushSubscriptionData`, `PushSubscriptionKeys`, `PushPayload`, `PushNotificationAction`, `PushSendOptions`, `PushSendResult`, `PushUrgency`, `VapidConfig`, `VapidKeyPair`, `FetchLike`.

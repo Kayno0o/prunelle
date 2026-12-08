@@ -5,6 +5,8 @@ section: plugins
 order: 1
 ---
 
+**Tier: stable.** A breaking change waits for the next minor release, at most one every two weeks ([tiers](/docs/plugins/ecosystem#tiers)).
+
 `@prunellejs/ui` pairs **platform-first headless TSX primitives** (zero-JS native HTML wherever the platform suffices: `<details name>`, `<dialog>`, `popover`, `<input type="checkbox">`) with **6 structurally distinct pure CSS `@layer pru-ui` Style Grammars**.
 
 <Callout title="Try all 6 grammars live" tone="tip">

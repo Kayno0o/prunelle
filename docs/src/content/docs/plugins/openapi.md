@@ -5,6 +5,8 @@ section: plugins
 order: 15
 ---
 
+**Tier: experimental.** It may break in any minor release until it has been hardened, and `prunelle check` says so in each app using it ([tiers](/docs/plugins/ecosystem#tiers)).
+
 `@prunellejs/openapi` describes what an outside client can call: a mobile app, a script, a code generator. It adds no declaration of its own, since it reads the schemas your actions and routes already validate with.
 
 ```bash

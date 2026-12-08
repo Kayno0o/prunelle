@@ -5,6 +5,7 @@ import { describe, expect, test } from 'bun:test'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { Glob } from 'bun'
+import { isExperimentalPackage } from '../src/cli/check-tiers'
 
 const REPO_ROOT = resolve(import.meta.dir, '../../..')
 const CORE_LLMS_PATH = join(REPO_ROOT, 'packages/prunelle/llms.txt')
@@ -89,5 +90,29 @@ describe('#317 quoted benchmark figures follow bench-compare/results.json', () =
     const page = readFileSync(join(REPO_ROOT, 'docs/src/content/docs/core/configuration-and-security.md'), 'utf8')
     expect(page).toContain(`(\`${DEFAULT_CSP}\`)`)
     expect(page).toContain(`(\`${DEFAULT_PERMISSIONS_POLICY}\`)`)
+  })
+})
+
+describe('#501 every package states the same tier everywhere an app reads it', () => {
+  const STABLE = ['prunelle', '@prunellejs/content', '@prunellejs/i18n', '@prunellejs/icons', '@prunellejs/images', '@prunellejs/seo', '@prunellejs/tailwind', '@prunellejs/ui']
+
+  test('its llms.txt, the README table, the docs table and prunelle check agree', async () => {
+    const readme = readFileSync(join(REPO_ROOT, 'README.md'), 'utf8')
+    const ecosystem = readFileSync(join(REPO_ROOT, 'docs/src/content/docs/plugins/ecosystem.md'), 'utf8')
+    const disagree: string[] = []
+    for await (const rel of new Glob('packages/*/package.json').scan(REPO_ROOT)) {
+      const { name } = JSON.parse(readFileSync(join(REPO_ROOT, rel), 'utf8')) as { name: string }
+      const tier = STABLE.includes(name) ? 'stable' : 'experimental'
+      const row = new RegExp(`^\\| (?:\\*\\*)?\`${escapeRe(name)}\`(?:\\*\\*)? \\| ${tier} \\|`, 'm')
+      if (!readFileSync(join(REPO_ROOT, dirname(rel), 'llms.txt'), 'utf8').includes(`\nTier: ${tier}. `))
+        disagree.push(`${name} llms.txt`)
+      if (!row.test(readme))
+        disagree.push(`${name} README.md`)
+      if (!row.test(ecosystem))
+        disagree.push(`${name} ecosystem.md`)
+      if (isExperimentalPackage(name) !== (tier === 'experimental'))
+        disagree.push(`${name} check-tiers.ts`)
+    }
+    expect(disagree).toEqual([])
   })
 })

@@ -5,6 +5,8 @@ section: plugins
 order: 6
 ---
 
+**Tier: experimental.** It may break in any minor release until it has been hardened, and `prunelle check` says so in each app using it ([tiers](/docs/plugins/ecosystem#tiers)).
+
 `@prunellejs/mcp` exposes your existing Prunelle server `action()` handlers as **Model Context Protocol (MCP)** tools over the JSON-only subset of Streamable HTTP (`2025-03-26`): every `POST` answers `application/json`, `GET` answers `405`, and there is no SSE stream, so a client that needs server-initiated messages cannot use it. Core stays free of MCP code — `@prunellejs/mcp` mounts strictly as an opt-in `PrunellePlugin` at `/mcp/tools` (configurable).
 
 <Callout title="App MCP vs. dev MCP" tone="info">

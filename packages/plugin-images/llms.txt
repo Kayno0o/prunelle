@@ -2,6 +2,8 @@
 
 > Build-time AVIF/WebP responsive image pipeline with content-hashed disk cache, `<Picture>` / `image()` helpers, automatic `@prunellejs/content` Markdown image optimization, and 1200×630 PNG OG `shareCard()`.
 
+Tier: stable. A breaking change waits for the next minor, at most one every two weeks, with its line in the release notes.
+
 ## Imports
 
 - `@prunellejs/images`: `images`, `image`, `Picture`, `shareCard`, `configureShareCard`, `optimizeImageFile`, `createMarkdownImageResolver`, `readImageDimensions`; types `ImagesPluginOptions`, `ImageAsset`, `ImageHelperOptions`, `ImgSpreadProps`, `PictureProps`, `ShareCardDefaults`, `ShareCardInput`, `OptimizeImageFileOptions`, `MarkdownImageResolverOptions`.

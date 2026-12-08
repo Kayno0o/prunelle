@@ -5,6 +5,8 @@ section: plugins
 order: 14
 ---
 
+**Tier: experimental.** It may break in any minor release until it has been hardened, and `prunelle check` says so in each app using it ([tiers](/docs/plugins/ecosystem#tiers)).
+
 `@prunellejs/db` gives an app its database without a query language of its own. Queries are Bun's tagged templates, migrations are `.sql` files, and a short `db/schema.ts` says what SQL cannot: which columns are personal and why, whose rows they are, and how long they are kept. From that, `@prunellejs/auth` exports and erases a user's rows with their account, old rows are purged every day, and `prunelle rgpd --draft` lists the columns in the record of processing. It has no npm dependency.
 
 ## Setup

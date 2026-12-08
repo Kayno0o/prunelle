@@ -7,31 +7,38 @@ order: 7
 
 Every capability outside the small `prunelle` core is an opt-in package built strictly on `PrunellePlugin` via `definePlugin(...)` — **21 first-party packages** in total (`prunelle` plus 20 `@prunellejs/*` plugins).
 
+## Tiers
+
+A stable package breaks only in a minor release, and prunelle ships at most one minor every two weeks, each breaking change with its line in the release notes. An experimental package may break in any minor until it has been hardened: `prunelle check` names the experimental plugins an app's config uses, once per run, and a package moving to stable is a line in the release notes.
+
+- Stable: `prunelle`, `@prunellejs/ui`, `content`, `seo`, `images`, `i18n`, `tailwind` and `icons`.
+- Experimental: `@prunellejs/auth`, `db`, `jobs`, `mail`, `files`, `live`, `otel`, `openapi`, `pwa`, `analytics`, `search`, `spa` and `mcp`.
+
 ## First-party ecosystem (21 packages)
 
-| Package | Role | Guide |
-| :--- | :--- | :--- |
-| `prunelle` | Core compiler, `.value` signals, DOM runtime, router, SSR, actions, CLI, and `prunelle/test` | [Introduction](/docs/getting-started/introduction) |
-| `@prunellejs/ui` | Zero-JS headless primitives, island widgets, and 6 pure CSS `@layer pru-ui` Style Grammars | [UI](/docs/plugins/ui) |
-| `@prunellejs/auth` | Argon2id passwords, sessions, OAuth 2.0 + PKCE, TOTP 2FA, passkeys, organizations, RGPD | [Auth](/docs/plugins/auth) |
-| `@prunellejs/db` | `db.sql` on Bun.SQL (SQLite or Postgres), `.sql` migrations, personal columns exported, erased and purged | [Database](/docs/plugins/db) |
-| `@prunellejs/jobs` | Durable `bun:sqlite` job queues, Standard Schema validation, dedup keys, cron, `drainJobs()` | [Jobs](/docs/plugins/jobs) |
-| `@prunellejs/files` | Disk / Bun `S3Client` / memory uploads, magic-byte sniffing, HMAC signed URLs, RGPD erasure | [Files](/docs/plugins/files) |
-| `@prunellejs/pwa` | Zero-overhead offline Service Worker, RFC 8291/8292 Web Push, manifest installability checks | [PWA](/docs/plugins/pwa) |
-| `@prunellejs/content` | Markdown/YAML file & headless CMS collections, Standard Schema validation, TOC, RSS | [Content](/docs/plugins/content) |
-| `@prunellejs/search` | Build-time per-locale site search, zero-JS `GET /search`, lazy `CommandPalette` source | [Search](/docs/plugins/search) |
-| `@prunellejs/openapi` | OpenAPI 3.1 document of the server actions and API routes from the schemas they declare | [OpenAPI](/docs/plugins/openapi) |
-| `@prunellejs/otel` | OpenTelemetry traces over OTLP/HTTP: each request and its middleware, load, render and stream phases | [Traces](/docs/production/deploy-and-compile#traces) |
-| `@prunellejs/analytics` | CNIL-compliant cookie-free server-side analytics, custom events, optional Web Vitals | [Analytics](/docs/plugins/analytics) |
-| `@prunellejs/live` | Typed SSE rooms (`createRooms()`) and reactive `useLive()` browser hooks | [Live](/docs/plugins/live) |
-| `@prunellejs/mcp` | MCP server over the JSON-only subset of Streamable HTTP, exposing actions and handlers as AI agent tools | [MCP](/docs/plugins/mcp) |
-| `@prunellejs/images` | Build-time AVIF/WebP pipeline, `<Picture>`, and `shareCard()` OpenGraph PNGs | [Images & SEO](/docs/plugins/images-and-seo) |
-| `@prunellejs/seo` | Title templates, canonicals, JSON-LD, sitemaps, favicons, self-hosted fonts, web manifest | [Images & SEO](/docs/plugins/images-and-seo) |
-| `@prunellejs/i18n` | Prefix-free default locale, `hreflang`, `Intl` helpers, missing-key checks | Below |
-| `@prunellejs/mail` | TSX email templates, `MAIL_URL` (SMTP/Resend/Postmark), `@prunellejs/jobs` retries, dev outbox | Below |
-| `@prunellejs/icons` | Zero-runtime `~icons/<set>/<name>` inline SVGs and `prunelle icons-find` | Below |
-| `@prunellejs/tailwind` | Tailwind CSS v4 integration via `bun-plugin-tailwind` | Below |
-| `@prunellejs/spa` | Opt-in full-page `spa()` navigation with `[data-persist]` islands | Below |
+| Package | Tier | Role | Guide |
+| :--- | :--- | :--- | :--- |
+| `prunelle` | stable | Core compiler, `.value` signals, DOM runtime, router, SSR, actions, CLI, and `prunelle/test` | [Introduction](/docs/getting-started/introduction) |
+| `@prunellejs/ui` | stable | Zero-JS headless primitives, island widgets, and 6 pure CSS `@layer pru-ui` Style Grammars | [UI](/docs/plugins/ui) |
+| `@prunellejs/auth` | experimental | Argon2id passwords, sessions, OAuth 2.0 + PKCE, TOTP 2FA, passkeys, organizations, RGPD | [Auth](/docs/plugins/auth) |
+| `@prunellejs/db` | experimental | `db.sql` on Bun.SQL (SQLite or Postgres), `.sql` migrations, personal columns exported, erased and purged | [Database](/docs/plugins/db) |
+| `@prunellejs/jobs` | experimental | Durable `bun:sqlite` job queues, Standard Schema validation, dedup keys, cron, `drainJobs()` | [Jobs](/docs/plugins/jobs) |
+| `@prunellejs/files` | experimental | Disk / Bun `S3Client` / memory uploads, magic-byte sniffing, HMAC signed URLs, RGPD erasure | [Files](/docs/plugins/files) |
+| `@prunellejs/pwa` | experimental | Zero-overhead offline Service Worker, RFC 8291/8292 Web Push, manifest installability checks | [PWA](/docs/plugins/pwa) |
+| `@prunellejs/content` | stable | Markdown/YAML file & headless CMS collections, Standard Schema validation, TOC, RSS | [Content](/docs/plugins/content) |
+| `@prunellejs/search` | experimental | Build-time per-locale site search, zero-JS `GET /search`, lazy `CommandPalette` source | [Search](/docs/plugins/search) |
+| `@prunellejs/openapi` | experimental | OpenAPI 3.1 document of the server actions and API routes from the schemas they declare | [OpenAPI](/docs/plugins/openapi) |
+| `@prunellejs/otel` | experimental | OpenTelemetry traces over OTLP/HTTP: each request and its middleware, load, render and stream phases | [Traces](/docs/production/deploy-and-compile#traces) |
+| `@prunellejs/analytics` | experimental | CNIL-compliant cookie-free server-side analytics, custom events, optional Web Vitals | [Analytics](/docs/plugins/analytics) |
+| `@prunellejs/live` | experimental | Typed SSE rooms (`createRooms()`) and reactive `useLive()` browser hooks | [Live](/docs/plugins/live) |
+| `@prunellejs/mcp` | experimental | MCP server over the JSON-only subset of Streamable HTTP, exposing actions and handlers as AI agent tools | [MCP](/docs/plugins/mcp) |
+| `@prunellejs/images` | stable | Build-time AVIF/WebP pipeline, `<Picture>`, and `shareCard()` OpenGraph PNGs | [Images & SEO](/docs/plugins/images-and-seo) |
+| `@prunellejs/seo` | stable | Title templates, canonicals, JSON-LD, sitemaps, favicons, self-hosted fonts, web manifest | [Images & SEO](/docs/plugins/images-and-seo) |
+| `@prunellejs/i18n` | stable | Prefix-free default locale, `hreflang`, `Intl` helpers, missing-key checks | Below |
+| `@prunellejs/mail` | experimental | TSX email templates, `MAIL_URL` (SMTP/Resend/Postmark), `@prunellejs/jobs` retries, dev outbox | Below |
+| `@prunellejs/icons` | stable | Zero-runtime `~icons/<set>/<name>` inline SVGs and `prunelle icons-find` | Below |
+| `@prunellejs/tailwind` | stable | Tailwind CSS v4 integration via `bun-plugin-tailwind` | Below |
+| `@prunellejs/spa` | experimental | Opt-in full-page `spa()` navigation with `[data-persist]` islands | Below |
 
 A plugin of your own is written on the same interface: [Writing a plugin](/docs/production/writing-a-plugin) scaffolds one with `prunelle new --template plugin`, and `prunelle docs` searches its `llms.txt` in any app that installs it.
 
@@ -44,6 +51,8 @@ A plugin of your own is written on the same interface: [Writing a plugin](/docs/
 - **Cross-plugin services (`prunelle/config`)**: Plugins interoperate without hard dependencies through typed `serviceKey<T>()` tokens — core exports `I18N_CONFIG_SERVICE`, `CONTENT_IMAGE_RESOLVER_SERVICE`, `CONTENT_COLLECTIONS_SERVICE`, `JOBS_SERVICE`, `UI_LAYER_SERVICE` and `WEB_MANIFEST_SERVICE`. Build plugins can also read `FinalizeBuildContext.assets` in `afterPrerender`, and programmatic hosts/tests can look up server-scoped services via `PrunelleApp.inject(key)` (used by `drainJobs()`). See [Plugin API](/docs/production/plugin-api).
 
 ## `@prunellejs/i18n`
+
+**Tier: stable.** A breaking change waits for the next minor release, at most one every two weeks ([tiers](/docs/plugins/ecosystem#tiers)).
 
 Prefix-free default locale with prefixed secondary locales (`/fr/...`), automatic `<html lang>` and internal `<a href="/...">` rewriting, `prerenderPaths` expansion, `hreflang` alternate links, and `Intl` helpers (`localizePath`, `alternateLinks`, `formatDate`, `formatNumber`):
 
@@ -70,6 +79,8 @@ i18n({
 - Missing translation keys, orphan keys in non-default locales, and plural issues are reported by both `prunelle check` and `prunelle i18n-check` (which exits non-zero on missing keys or invalid plural forms, and on warnings with `--strict`): a form the locale uses but a message lacks (French has `one`, `many` and `other`), a form no language has (an error), and a plain text where the default locale varies by count.
 
 ## `@prunellejs/mail`
+
+**Tier: experimental.** It may break in any minor release until it has been hardened, and `prunelle check` says so in each app using it ([tiers](/docs/plugins/ecosystem#tiers)).
 
 Write emails as standard Prunelle TSX components (auto-rendering HTML and plain text), send over SMTP/SMTPS/Resend/Postmark from a single `MAIL_URL`, retry durably through `@prunellejs/jobs` when registered, and inspect sent mail plus live template previews in dev at `/_pru/mail` (and `/_pru/mail.json`):
 
@@ -107,6 +118,8 @@ Send components directly with `await mail.send({ to, cc?, bcc?, subject: 'Welcom
 
 ## `@prunellejs/icons`
 
+**Tier: stable.** A breaking change waits for the next minor release, at most one every two weeks ([tiers](/docs/plugins/ecosystem#tiers)).
+
 Zero-runtime inline SVGs from any `@iconify-json/*` pack or your own SVG folders. Register `icons()` from `@prunellejs/icons/plugin` in `prunelle.config.ts`, then import icons anywhere, including islands:
 
 ```tsx
@@ -123,6 +136,8 @@ import arrowRight from '~icons/tabler/arrow-right'
 - **Discovery (`prunelle icons-find`)**: Search installed Iconify packs and local folders by related word, typo, or prefix (`prunelle icons-find garbage` finds `~icons/tabler/trash`; use `--set <prefix>` and `--limit <n>`). Apps building their own icon picker can import `findIcons` and `relatedWords` from `@prunellejs/icons/search` (server-only: importing it into a client island fails the build so the ~1.7 MB word table cannot ship to the browser).
 
 ## `@prunellejs/tailwind`
+
+**Tier: stable.** A breaking change waits for the next minor release, at most one every two weeks ([tiers](/docs/plugins/ecosystem#tiers)).
 
 Opt-in Tailwind CSS v4 integration. `tailwind()` auto-loads `bun-plugin-tailwind` from your project, defaults to `src/app.css`, and sets `affectsClientCss: true` so `prunelle dev` rebuilds CSS whenever static `.tsx`/`.ts` files change:
 
@@ -169,6 +184,8 @@ export default function Icons({ data }) {
 - **Compile & check safety**: `prunelle check` catches `data-pru-target` pointing to a missing `<Region>` using the parsed JSX AST; nested same-name regions and invalid attributes fail compile.
 
 ### Full-page `spa()`
+
+**Tier: experimental.** It may break in any minor release until it has been hardened, and `prunelle check` says so in each app using it ([tiers](/docs/plugins/ecosystem#tiers)).
 
 Add `spa()` only when an island must stay alive across route changes:
 

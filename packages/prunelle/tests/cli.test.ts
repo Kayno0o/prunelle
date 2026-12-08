@@ -102,6 +102,25 @@ describe('#3568 CLI argument parsing, plugin commands & dev config fidelity', ()
     }
   })
 
+  test('prunelle check names the experimental plugins the config uses, once each, and only those (#501)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'prunelle-check-tiers-'))
+    const config = (names: string[]): void => writeFileSync(join(dir, 'prunelle.config.ts'), `export default { plugins: ${JSON.stringify(names.map(name => ({ name })))} }\n`)
+    try {
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <p>Home</p> }\n')
+      config(['@prunellejs/seo', '@prunellejs/db:migrations', '@prunellejs/auth', '@prunellejs/db', 'my-plugin'])
+      expect((await prunelle(['check', '--no-typecheck'], dir)).out).toContain('prunelle check: @prunellejs/db and @prunellejs/auth are experimental, so they may break in any minor release: read the release notes before upgrading.\n')
+      expect(JSON.parse((await prunelle(['check', '--no-typecheck', '--json'], dir)).out).experimental).toEqual(['@prunellejs/db', '@prunellejs/auth'])
+      config(['@prunellejs/spa'])
+      expect((await prunelle(['check', '--no-typecheck'], dir)).out).toContain('prunelle check: @prunellejs/spa is experimental, so it may break in any minor release: read the release notes before upgrading.\n')
+      config(['@prunellejs/seo', 'my-plugin'])
+      expect((await prunelle(['check', '--no-typecheck'], dir)).out).not.toContain('experimental')
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   test('an unknown option is a usage error that exits 2 and names the option', async () => {
     const res = await prunelle(['check', '--nope'])
     expect(res.code).toBe(2)
