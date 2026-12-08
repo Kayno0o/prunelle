@@ -14,6 +14,8 @@ const MAX_FLASH_FIELD_CHARS = 512
 const SENSITIVE_SUBSTRING_RE = /password|passwd|passphrase|passcode|motdepasse|secret|token|jeton|credit|debit|card|carte|iban|routing|account|compte|bank|banque|bancaire|securite|vitale|passeport|passport|fiscal|impot|crypto|sante|medical|health|biometr|credential|private|session|bearer|csrf|xsrf|naissance/i
 // Short acronyms/words matched only on token boundaries (after camelCase/punctuation/accent normalization) to avoid false positives like `subscribe`, `article`, `souvenir`, or `description`.
 const SENSITIVE_TOKEN_RE = /\b(?:mot de passe|mdp|pwd|pw|pswd|psw|pass|pin|cvv|cvc|csc|ccv|rib|bic|sepa|cb|nir|secu|insee|cni|siret|siren|permis|ssn|sin|nin|tin|pan|otp|totp|mfa|2fa|auth|key|cle|code|tax|jwt)\b/i
+// In these pairs `code` names an address or locale field, not a secret: `postalCode`, `zip_code`, `countryCode`, `code_postal`, `codePays`.
+const PLAIN_CODE_RE = /\b(?:postal|post|zip|country|pays|lang|language|locale|currency|region|area|dial) code\b|\bcode (?:postal|pays|region|langue)\b/gi
 
 function isSensitiveField(name: string): boolean {
   const normalized = name
@@ -22,7 +24,7 @@ function isSensitiveField(name: string): boolean {
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .replace(/[^a-zA-Z0-9]+/g, ' ')
     .trim()
-  return SENSITIVE_SUBSTRING_RE.test(normalized) || SENSITIVE_TOKEN_RE.test(normalized)
+  return SENSITIVE_SUBSTRING_RE.test(normalized) || SENSITIVE_TOKEN_RE.test(normalized.replace(PLAIN_CODE_RE, ' '))
 }
 
 function parseStringRecord(raw: unknown): Record<string, string> | undefined {

@@ -751,7 +751,7 @@ describe('zero-JS action deny flash, RGPD filtering, and cookie lifecycle (#3627
 
       writeFileSync(join(dir, 'src/actions/account.ts'), `
         import { action } from 'prunelle/server'
-        const names = ['email', 'description', 'subscribe', 'article', 'souvenir', 'avenir', 'mot_de_passe', 'motDePasse', 'mdp', 'user_mdp', 'rib', 'mon_rib', 'nir', 'numero_nir', 'carte_bancaire', 'secu', 'sécu', 'cb', 'code_cb', 'bic', 'sepa', 'cle_api', 'clé', 'date_naissance', 'santé']
+        const names = ['email', 'description', 'subscribe', 'article', 'souvenir', 'avenir', 'mot_de_passe', 'motDePasse', 'mdp', 'user_mdp', 'rib', 'mon_rib', 'nir', 'numero_nir', 'carte_bancaire', 'secu', 'sécu', 'cb', 'code_cb', 'bic', 'sepa', 'cle_api', 'clé', 'date_naissance', 'santé', 'postalCode', 'zip_code', 'countryCode', 'code_postal', 'codePays', 'verificationCode', 'code']
         const passAll = { '~standard': { version: 1 as const, vendor: 'test', jsonSchema: { input: () => ({ type: 'object', properties: Object.fromEntries(names.map(n => [n, { type: 'string' }])) }) }, validate: (v: unknown) => ({ value: v as Record<string, string> }) } }
         export const register = action(passAll, async (_input, ctx) => ctx.deny(422, 'Email déjà utilisé', { email: 'Déjà pris' }))
         export const forbidden = action(async (ctx) => ctx.deny(403, 'Accès refusé'))
@@ -806,6 +806,13 @@ describe('zero-JS action deny flash, RGPD filtering, and cookie lifecycle (#3627
       fd.set('clé', 'k2')
       fd.set('date_naissance', '1990-01-01')
       fd.set('santé', 'private')
+      fd.set('postalCode', '75011')
+      fd.set('zip_code', '94103')
+      fd.set('countryCode', 'FR')
+      fd.set('code_postal', '69001')
+      fd.set('codePays', 'BE')
+      fd.set('verificationCode', '482913')
+      fd.set('code', '1234')
 
       const denyFormRes = await app.fetch(new Request(`http://localhost${urlOf('register')}`, {
         method: 'POST',
@@ -828,6 +835,11 @@ describe('zero-JS action deny flash, RGPD filtering, and cookie lifecycle (#3627
         article: 'news',
         souvenir: 'paris',
         avenir: 'bright',
+        postalCode: '75011',
+        zip_code: '94103',
+        countryCode: 'FR',
+        code_postal: '69001',
+        codePays: 'BE',
       })
 
       // 2. Schema-less action ctx.deny() on zero-JS form -> 303 + flash without fieldErrors
