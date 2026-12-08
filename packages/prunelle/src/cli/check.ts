@@ -209,6 +209,17 @@ async function runPluginChecks(plugins: readonly PrunellePlugin[], paths: { root
     errors.push(placed(line, 'error'))
 }
 
+/** The modules `prunelle build` bundles into its server entry, found as it finds them: the route entries, every action file the routes and the config reach, the param matchers and the config. */
+function bundledModules(graph: ModuleGraph, routeEntries: readonly string[], routeFiles: readonly string[], matcherFiles: readonly string[], configFile: string): string[] {
+  const config = existsSync(configFile) ? [configFile] : []
+  const reached = new Set([...routeFiles, ...config])
+  for (const file of reached) {
+    for (const dep of graph.localDeps(file))
+      reached.add(dep)
+  }
+  const actionFiles = [...reached].filter(file => (graph.analyses.get(file)?.exportedActions.length ?? 0) > 0)
+  return [...routeEntries, ...actionFiles, ...matcherFiles, ...config]
+}
 
 function discoverProjectFiles(srcDir: string, routesDir: string, configFile: string): string[] {
   const fileSet = new Set<string>()
@@ -313,13 +324,13 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
   const routeFileSet = new Set(routeFiles)
   const specialFiles = routeFiles.filter(f => SPECIAL_ROUTE_FILES.has(basename(f)))
   const pageFiles = routeFiles.filter(f => !basename(f).startsWith('_') && analyses.has(f) && hasRouteHandlerExport(analyses.get(f)!))
-  writeRouteTypes(root, routesDir, pageFiles)
   const matcherDiscovery = discoverRouteMatchers({
     root,
     routesDir,
     routeFiles: [...specialFiles, ...pageFiles],
     loadAnalysis: load,
   })
+  writeRouteTypes(root, routesDir, pageFiles, bundledModules(graph, [...specialFiles, ...pageFiles], routeFiles, [...matcherDiscovery.customFiles.values()], configFile))
   for (const problem of matcherDiscovery.problems)
     errors.push(formatDiagnostic(`${relPosix(root, problem.file)}:1:1`, `prunelle check: ${problem.message}`))
 

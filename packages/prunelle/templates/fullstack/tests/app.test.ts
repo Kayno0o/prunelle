@@ -1,4 +1,3 @@
-import type { ServerAction } from 'prunelle/server'
 import type { TestApp } from 'prunelle/test'
 import { beforeAll, describe, expect, it } from 'bun:test'
 import { resolve } from 'node:path'
@@ -25,7 +24,7 @@ describe('__APP_NAME__', () => {
   })
 
   it('validates and runs the greet action', async () => {
-    const { greet } = await app.import('src/actions/greet.ts') as { greet: ServerAction<{ name: string }, { message: string }> }
+    const { greet } = await app.import('src/actions/greet.ts')
 
     const ok = await app.submit(greet, { name: 'Prunelle' })
     expect(ok.status).toBe(200)

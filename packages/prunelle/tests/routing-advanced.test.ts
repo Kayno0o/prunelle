@@ -391,7 +391,7 @@ describe('route patterns are types: href(), RouteContext and PageProps refuse on
     await checkProject(dir, { skipTypecheck: true })
     expect(statSync(written).mtimeMs).toBe(0)
     expect(readFileSync(join(dir, 'src/prunelle-routes.d.ts'), 'utf8')).toBe([
-      '// Written by prunelle dev, build and check from the route files: the patterns href(), RouteContext and PageProps accept. Edits are overwritten.',
+      '// Written by prunelle dev, build and check from the app\'s files: the patterns href(), RouteContext and PageProps accept, and the modules testApp().import() answers. Edits are overwritten.',
       'export {}',
       '',
       'declare module \'prunelle/server\' {',
@@ -400,6 +400,15 @@ describe('route patterns are types: href(), RouteContext and PageProps refuse on
       '    "/[[lang]]/about": true',
       '    "/posts/[slug]": true',
       '    "/settings": true',
+      '  }',
+      '}',
+      '',
+      'declare module \'prunelle/test\' {',
+      '  interface PrunelleModules {',
+      '    "src/routes/(admin)/settings.ts": typeof import("./routes/(admin)/settings")',
+      '    "src/routes/[[lang]]/about.tsx": typeof import("./routes/[[lang]]/about")',
+      '    "src/routes/index.tsx": typeof import("./routes/index")',
+      '    "src/routes/posts/[slug].tsx": typeof import("./routes/posts/[slug]")',
       '  }',
       '}',
       '',
@@ -412,6 +421,46 @@ describe('route patterns are types: href(), RouteContext and PageProps refuse on
     expect(failed).toContain('src/broken.ts:5:40: error: TS2344: Type \'"/postz/[slug]"\' does not satisfy the constraint \'keyof PrunelleRoutes\'.')
     expect(failed).toContain('src/broken.ts:6:')
     expect(failed).toContain('\'"/abot"\'')
+  })
+
+  it('types testApp().import() from the path, so the action it answers passes to submit() with no cast, and lists only what the server bundles (#496)', async () => {
+    const dir = typedApp('prunelle-496-', {
+      'prunelle.config.ts': 'export default {}\n',
+      'src/routes/index.tsx': 'export default function Home() { return <main>home</main> }\n',
+      'src/routes/_layout.tsx': 'import type { LayoutProps } from \'prunelle\'\nexport default function Layout({ children }: LayoutProps) { return <main>{children}</main> }\n',
+      'src/actions/greet.ts': 'import type { StandardSchemaV1 } from \'prunelle/server\'\nimport { action } from \'prunelle/server\'\nconst name: StandardSchemaV1<{ name: string }> = { \'~standard\': { version: 1, vendor: \'test\', validate: raw => ({ value: { name: String((raw as { name?: unknown }).name) } }) } }\nexport const greet = action(name, async input => input.name)\n',
+      'src/actions/unused.ts': 'import { action } from \'prunelle/server\'\nexport const unused = action(async () => 1)\n',
+      'src/form.ts': [
+        'import { testApp } from \'prunelle/test\'',
+        'const app = await testApp({ root: import.meta.dir })',
+        'const { greet } = await app.import(\'src/actions/greet.ts\')',
+        'export const sent: Promise<Response> = app.submit(greet, { name: \'Ada\' })',
+        'export const loose: Record<string, unknown> = await app.import(\'src/elsewhere.ts\')',
+        '',
+      ].join('\n'),
+      'src/routes/about.tsx': 'import { greet } from \'../actions/greet\'\nexport default function About() { return <form action={greet}><button type="submit">Go</button></form> }\n',
+      'src/routes/n/[id=hex].tsx': 'export default function N() { return <main>n</main> }\n',
+      'src/params/hex.ts': 'export function match(value: string) { return /^[0-9a-f]+$/i.test(value) }\n',
+    })
+    expect((await checkProject(dir)).errors).toEqual([])
+    const written = readFileSync(join(dir, 'src/prunelle-routes.d.ts'), 'utf8')
+    rmSync(join(dir, 'src/prunelle-routes.d.ts'))
+    await build({ root: dir, minify: false, precompress: false })
+    expect(readFileSync(join(dir, 'src/prunelle-routes.d.ts'), 'utf8')).toBe(written)
+    expect(written).toEndWith([
+      'declare module \'prunelle/test\' {',
+      '  interface PrunelleModules {',
+      '    "prunelle.config.ts": typeof import("../prunelle.config")',
+      '    "src/actions/greet.ts": typeof import("./actions/greet")',
+      '    "src/params/hex.ts": typeof import("./params/hex")',
+      '    "src/routes/_layout.tsx": typeof import("./routes/_layout")',
+      '    "src/routes/about.tsx": typeof import("./routes/about")',
+      '    "src/routes/index.tsx": typeof import("./routes/index")',
+      '    "src/routes/n/[id=hex].tsx": typeof import("./routes/n/[id=hex]")',
+      '  }',
+      '}',
+      '',
+    ].join('\n'))
   })
 
   it('writes no route types for an app without a tsconfig.json, and a dev rebuild ignores a .d.ts', async () => {

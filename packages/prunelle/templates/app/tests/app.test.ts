@@ -57,7 +57,7 @@ describe('__APP_NAME__', () => {
     expect(refused).toContain('Sign in again to confirm it is you')
     expect(refused).toContain('<a href="/login">Sign in</a>')
 
-    const { addNote } = await app.import('src/actions/notes.ts') as typeof import('../src/actions/notes')
+    const { addNote } = await app.import('src/actions/notes.ts')
     expect((await app.submit(addNote, { body: 'Buy milk' }, fromDashboard)).headers.get('location')).toBe('/dashboard')
     expect(await (await app.get('/dashboard')).text()).toContain('<li>Buy milk</li>')
 

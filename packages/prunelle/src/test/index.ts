@@ -71,6 +71,12 @@ export interface TestAppOptions extends Omit<BuildOptions, 'compile' | 'static'>
   prebuilt?: boolean | undefined
 }
 
+/** The modules `import()` answers, by path from the root, filled in by the `prunelle-routes.d.ts` that `prunelle dev`, `build` and `check` write beside the routes folder. */
+export interface PrunelleModules {}
+
+/** The module at `P` when the app's route types list it, so its actions pass to `submit()` with no cast. */
+type TestModule<P extends string> = P extends keyof PrunelleModules ? PrunelleModules[P] : Record<string, unknown>
+
 export interface TestApp {
   readonly app: PrunelleApp
   readonly manifest: BuildManifest | undefined
@@ -83,7 +89,7 @@ export interface TestApp {
   /** Opens an in-process WebSocket through the app's upgrade pipeline (origin check, cookies/session, middlewares, plugin handler). */
   ws(path: string, options?: TestWebSocketOptions): Promise<TestWebSocket>
   /** The app's own bundled copy of a route, layout, middleware, action file or `prunelle.config.ts`, by path from the root. */
-  import(path: string): Promise<Record<string, unknown>>
+  import<P extends string>(path: P): Promise<TestModule<P>>
   /** Posts `fields` as a form to an action, given as one from `import()` or as its URL. */
   submit(action: ServerAction<never, unknown> | string, fields: Record<string, string>, headers?: HeadersInit): Promise<Response>
   /** Submits as a browser without JS on the page at `from`: posts the form, follows the action's redirect with the cookies it set, and answers the page it lands on, the form showing its field errors after a refusal. */
@@ -284,12 +290,12 @@ export async function testApp(options: TestAppOptions): Promise<TestApp> {
     ws(path, wsOptions) {
       return openTestWebSocket(app, path, cookieHeader, storeSetCookiesFromHeaders, activeSockets, wsOptions)
     },
-    async import(path) {
+    async import<P extends string>(path: P) {
       const source = relPosix(options.root, resolve(options.root, path))
       const mod = entry?.sources[source]
       if (mod === undefined)
         throw new Error(`prunelle: testApp().import('${path}') found no bundled module. Only routes, layouts, middlewares, action files and prunelle.config.ts are bundled entries; reach ${source} through one of them.`)
-      return mod
+      return mod as TestModule<P>
     },
     submit(action, fields, headers) {
       const actionUrl = typeof action === 'string' ? action : action.url

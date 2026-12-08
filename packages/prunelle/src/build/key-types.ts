@@ -22,10 +22,12 @@ export function keyTypesSource({ header, module, interface: name, keys }: KeyTyp
 
 /** Writes the file beside the routes folder of an app with a tsconfig.json, only when it changed, so a dev rebuild never sets off another. */
 export function writeKeyTypes(root: string, routesDir: string, types: KeyTypes): void {
+  writeDeclarationFile(root, join(dirname(routesDir), types.file), keyTypesSource(types))
+}
+
+export function writeDeclarationFile(root: string, file: string, source: string): void {
   if (!existsSync(join(root, 'tsconfig.json')))
     return
-  const file = join(dirname(routesDir), types.file)
-  const source = keyTypesSource(types)
   if (!existsSync(file) || readFileSync(file, 'utf8') !== source) {
     // Renamed into place so parallel builds of the same app never read a half-written declaration.
     const tmp = `${file}.${process.pid}.tmp`

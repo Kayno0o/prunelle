@@ -477,7 +477,7 @@ async function runBuild(run: BuildRun, bundleModPromise: Promise<typeof import('
       console.warn(warning)
   }
   if (existsSync(join(root, 'tsconfig.json')))
-    (await import('./route-types')).writeRouteTypes(root, routesDir, pageFiles)
+    (await import('./route-types')).writeRouteTypes(root, routesDir, pageFiles, serverEntries)
   const analyzeOrigins = wantsAnalyze
     ? (await import('./report')).islandOrigins(islands, client.islandChunks, graph, root)
     : undefined
