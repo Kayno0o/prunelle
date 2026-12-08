@@ -2,7 +2,7 @@
 // `autoPrerender` / `--auto-prerender`, and private-read validation on cached routes.
 
 import type { InspectReport } from '../src/cli/inspect'
-import { afterAll, describe, expect, it } from 'bun:test'
+import { afterAll, describe, expect, it, setSystemTime } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -1202,6 +1202,9 @@ describe('#384 routeCache SWR hardening for gated routes and invalidate cooldown
     })
     Object.assign(globalThis, { gatedMwCalls: 0, gatedRenderCount: 0 })
     const app = await testApp({ root: dir })
+    // The cache's clock stands still, so a loaded machine cannot let the fresh entry go stale between two requests.
+    const start = Date.now()
+    setSystemTime(start)
     try {
       // Unauthenticated request is blocked by middleware.
       expect((await app.get('/members/feed')).status).toBe(401)
@@ -1214,8 +1217,8 @@ describe('#384 routeCache SWR hardening for gated routes and invalidate cooldown
       expect(await r2.text()).toContain('feed #1')
       expect((globalThis as { gatedRenderCount?: number }).gatedRenderCount).toBe(1)
 
-      // Wait until stale (past 100ms maxAge, inside 5s SWR).
-      await Bun.sleep(150)
+      // Stale: past the 100ms maxAge, inside the 5s SWR.
+      setSystemTime(start + 150)
       const mwBefore = (globalThis as { gatedMwCalls?: number }).gatedMwCalls ?? 0
       // Stale hit revalidates synchronously on the authorized request (returns fresh #2 immediately, and no background unauthenticated request runs).
       const r3 = await app.get('/members/feed', { cookie: 'auth=ok' })
@@ -1229,6 +1232,7 @@ describe('#384 routeCache SWR hardening for gated routes and invalidate cooldown
       expect((globalThis as { gatedRenderCount?: number }).gatedRenderCount).toBe(2)
     }
     finally {
+      setSystemTime()
       Object.assign(globalThis, { gatedMwCalls: undefined, gatedRenderCount: undefined })
       await app.dispose()
     }
