@@ -37,6 +37,19 @@ async function twoProcesses(spec: string, options?: { pollMs?: number | undefine
   return [a, b]
 }
 
+/** Resolves once `reader` reads what `writer` publishes: a subscriber starts reading in the background, so a message published before that counts as old. */
+async function readingFrom(reader: SharedStore, writer: SharedStore): Promise<void> {
+  let seen = false
+  const unsubscribe = reader.subscribe('ready', () => {
+    seen = true
+  })
+  await until(async () => {
+    await writer.publish('ready', '')
+    return seen
+  })
+  unsubscribe()
+}
+
 describe('parseStoreSpec', () => {
   it('resolves a SQLite path, with or without its sqlite: prefix, against the app root', () => {
     expect(parseStoreSpec('data/app.db', '/srv/app')).toEqual({ kind: 'sqlite', file: '/srv/app/data/app.db' })
@@ -90,11 +103,20 @@ for (const [name, spec] of backends) {
 
     it('lets a key through again once its oldest hit leaves the window', async () => {
       const [a, b] = await twoProcesses(spec())
-      expect(await a.hit('signin', 'ip:1', 1, 50)).toBe(0)
-      expect(await b.hit('signin', 'ip:1', 1, 50)).toBe(1)
-      await Bun.sleep(60)
-      expect(await b.peek('signin', 'ip:1', 1, 50)).toBe(0)
-      expect(await b.hit('signin', 'ip:1', 1, 50)).toBe(0)
+      // The clock moves only when the test says, so a slow first hit cannot leave the window before the second one lands.
+      let now = 1_700_000_000_000
+      const clock = spyOn(Date, 'now').mockImplementation(() => now)
+      try {
+        expect(await a.hit('signin', 'ip:1', 1, 50)).toBe(0)
+        expect(await b.hit('signin', 'ip:1', 1, 50)).toBe(1)
+        now += 60
+        expect(await b.peek('signin', 'ip:1', 1, 50)).toBe(0)
+        expect(await b.hit('signin', 'ip:1', 1, 50)).toBe(0)
+        expect(await a.hit('signin', 'ip:1', 1, 50)).toBe(1)
+      }
+      finally {
+        clock.mockRestore()
+      }
     })
 
     it('hands a message to the subscribers of its channel in every other process, once each', async () => {
@@ -105,8 +127,7 @@ for (const [name, spec] of backends) {
       a.subscribe('live', payload => inA.push(payload))
       b.subscribe('live', payload => inB.push(payload))
       a.subscribe('cache', payload => otherChannel.push(payload))
-      // A subscriber starts reading on its next tick: wait for both readers to be in place.
-      await Bun.sleep(20)
+      await readingFrom(a, b)
       await b.publish('live', 'one')
       await b.publish('live', 'two')
       await until(() => inA.length === 2)
@@ -121,7 +142,7 @@ for (const [name, spec] of backends) {
       await b.publish('live', 'before')
       const received: string[] = []
       a.subscribe('live', payload => received.push(payload))
-      await Bun.sleep(20)
+      await readingFrom(a, b)
       await b.publish('live', 'after')
       await until(() => received.length >= 1)
       await Bun.sleep(60)
@@ -134,7 +155,7 @@ for (const [name, spec] of backends) {
       const dropped: string[] = []
       a.subscribe('live', payload => kept.push(payload))
       const unsubscribe = a.subscribe('live', payload => dropped.push(payload))
-      await Bun.sleep(20)
+      await readingFrom(a, b)
       unsubscribe()
       await b.publish('live', 'after')
       await until(() => kept.length === 1)
@@ -150,7 +171,7 @@ for (const [name, spec] of backends) {
           throw new Error('broken listener')
         })
         a.subscribe('live', payload => received.push(payload))
-        await Bun.sleep(20)
+        await readingFrom(a, b)
         await b.publish('live', 'one')
         await b.publish('live', 'two')
         await b.publish('live', 'three')
@@ -180,6 +201,21 @@ it('stops looking for messages on SQLite once its last subscriber leaves', async
     intervals.mockRestore()
     cleared.mockRestore()
   }
+})
+
+describe.skipIf(postgresUrl === '')('a shared store on Postgres starting to read', () => {
+  it('hands a subscriber a message published between its first read and its LISTEN', async () => {
+    const [a, b] = await twoProcesses(postgresUrl, FAST_STORE)
+    const listen = a.sql.listen.bind(a.sql)
+    spyOn(a.sql, 'listen').mockImplementation(async (...args) => {
+      await b.publish('live', 'meanwhile')
+      return listen(...args)
+    })
+    const received: string[] = []
+    a.subscribe('live', payload => received.push(payload))
+    await until(() => received.length > 0, 3000)
+    expect(received).toEqual(['meanwhile'])
+  })
 })
 
 describe('#384 shared-store hardening', () => {

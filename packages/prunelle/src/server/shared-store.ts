@@ -194,6 +194,8 @@ function messageChannel(sql: SQL, kind: Kind, prepare: () => Promise<void>, opti
     }
     if (kind === 'postgres') {
       const registration = await sql.listen(NOTIFY_CHANNEL, () => inBackground(drain))
+      // A message committed between the read above and the LISTEN sent no NOTIFY this process heard.
+      inBackground(drain)
       return { stop: () => inBackground(async () => registration.unlisten()) }
     }
     const timer = setInterval(() => inBackground(async () => {
