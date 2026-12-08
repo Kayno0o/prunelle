@@ -86,6 +86,8 @@ export interface TestApp {
   import(path: string): Promise<Record<string, unknown>>
   /** Posts `fields` as a form to an action, given as one from `import()` or as its URL. */
   submit(action: ServerAction<never, unknown> | string, fields: Record<string, string>, headers?: HeadersInit): Promise<Response>
+  /** Submits as a browser without JS on the page at `from`: posts the form, follows the action's redirect with the cookies it set, and answers the page it lands on, the form showing its field errors after a refusal. */
+  submitForm(action: ServerAction<never, unknown> | string, fields: Record<string, string>, from?: string): Promise<Response>
   clearCookies(): void
   /** The time the app reads, set and advanced by the test. */
   readonly clock: TestClock
@@ -254,7 +256,7 @@ export async function testApp(options: TestAppOptions): Promise<TestApp> {
   // A test that disposes `testApp().app` itself restores the clock and fetch too.
   app.dispose = dispose
 
-  return {
+  const testing: TestApp = {
     app,
     manifest,
     cookies,
@@ -308,6 +310,12 @@ export async function testApp(options: TestAppOptions): Promise<TestApp> {
         h.set('origin', defaultOriginFor(actionUrl))
       return doFetch(actionUrl, { method: 'POST', body: fd, headers: h })
     },
+    async submitForm(action, fields, from = '/') {
+      const actionUrl = typeof action === 'string' ? action : action.url
+      const res = await testing.submit(action, fields, { accept: 'text/html', referer: new URL(from, defaultOriginFor(actionUrl)).href })
+      const location = res.headers.get('location')
+      return res.status >= 300 && res.status < 400 && location !== null ? doFetch(location, { method: 'GET' }) : res
+    },
     clearCookies() {
       cookies.clear()
     },
@@ -316,6 +324,7 @@ export async function testApp(options: TestAppOptions): Promise<TestApp> {
     dispose,
     [Symbol.asyncDispose]: dispose,
   }
+  return testing
 }
 
 export { testBrowser } from './browser'

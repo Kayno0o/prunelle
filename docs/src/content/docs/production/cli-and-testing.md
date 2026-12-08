@@ -116,7 +116,8 @@ describe('app routes', () => {
 - `app.get(path, headers?)`: Sends a `GET` request with the persistent cookie jar.
 - `app.post(path, body?, headers?)`: Sends JSON or `FormData` with `Origin: http://localhost`.
 - `app.import(path)`: Imports the app's bundled copy of a route, middleware, action file, or `prunelle.config.ts` so module state and action URLs match the running app.
-- `app.submit(action, fields, headers?)`: Submits `FormData` to an action from `app.import()` (or a URL), automatically populating a clean honeypot and aged signed timestamp for `protect`ed actions unless overridden.
+- `app.submit(action, fields, headers?)`: Submits `FormData` to an action from `app.import()` (or a URL), automatically populating a clean honeypot and aged signed timestamp for `protect`ed actions unless overridden. It answers as island code sees it: JSON, with a `400` and `fieldErrors` when the schema refuses the fields.
+- `app.submitForm(action, fields, from = '/')`: Submits as a browser without JS on the page `from`: it follows the action's `303` with the cookies it set and answers the page it lands on, so a test reads the form with its field errors after a refusal, or the page a successful action redirected to.
 - `app.fetch(pathOrRequest, init?)`: Low-level request helper with cookie jar persistence.
 - `app.cookies` / `app.clearCookies()`: Inspect or reset cookies between test cases.
 - `app.errors`: Captures unhandled route, action, and plugin errors (`route GET /boom: message`).

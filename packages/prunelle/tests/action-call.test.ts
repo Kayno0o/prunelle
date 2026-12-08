@@ -195,3 +195,36 @@ describe('a server action called from server code (#3580)', () => {
     }
   })
 })
+
+describe('#496 testApp().submitForm runs the form round trip of a browser without JS', () => {
+  it('lands on the form showing its field errors after a refusal, and on the page the action redirects to after a success', async () => {
+    const root = appWith({
+      'src/actions/greet.ts': `
+        import { action } from 'prunelle/server'
+        const named = { '~standard': { version: 1 as const, vendor: 'test', validate: (value: unknown) => String((value as { name?: unknown })?.name ?? '').length >= 2 ? { value: value as { name: string } } : { issues: [{ message: 'Enter at least 2 characters', path: ['name'] }] } } }
+        export const greet = action(named, async (_input, ctx) => ctx.redirect('/hello'))
+      `,
+      'src/routes/signup.tsx': `
+        import type { RouteContext } from 'prunelle/server'
+        import { getActionError } from 'prunelle/server'
+        import { greet } from '../actions/greet'
+        export function load(ctx: RouteContext) { return { error: String(getActionError(ctx.locals)?.fieldErrors?.name ?? 'none') } }
+        export default function Signup({ data }: { data: { error: string } }) { return <form action={greet} method="post"><input name="name" aria-label="Name" /><p role="alert">{data.error}</p><button type="submit">Go</button></form> }
+      `,
+      'src/routes/hello.tsx': 'export default function Hello() { return <main>Hello there</main> }\n',
+    })
+    const app = await testApp({ root })
+    try {
+      const { greet } = await app.import('src/actions/greet.ts') as { greet: ServerAction<{ name: string }, unknown> }
+      const refused = await app.submitForm(greet, { name: 'a' }, '/signup')
+      expect(refused.status).toBe(200)
+      expect(await refused.text()).toContain('aria-invalid="true" aria-describedby="pru-err-name"><p role="alert" id="pru-err-name">Enter at least 2 characters</p>')
+      expect(await (await app.get('/signup')).text()).toContain('<p role="alert">none</p>')
+      const done = await app.submitForm(greet.url, { name: 'Ann' }, '/signup')
+      expect(await done.text()).toContain('<main>Hello there</main>')
+    }
+    finally {
+      await app.dispose()
+    }
+  })
+})
