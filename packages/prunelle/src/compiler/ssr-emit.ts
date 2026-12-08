@@ -33,11 +33,11 @@ import {
   VOID_ELEMENTS,
 } from './shared'
 import {
-  emitSsrElementAttrs,
   serializeComponentProps,
   staticLiteralOrTemplate,
   StringParts,
 } from './ssr-helpers'
+import { emitSsrElementAttrs } from './ssr-element-attrs'
 import { emitIsland } from './ssr-island'
 import { emitCatch, emitSuspense } from './ssr-prunelle-tags'
 
@@ -328,13 +328,15 @@ function emitElementBody(
 ): void {
   const { use } = env
   const [bufVar, parts, flushParts, pushStmt] = emit
-  const { innerHtmlExpr, textareaValue } = attrs
+  const { innerHtmlExpr, textareaValue, spreadChildren } = attrs
   const isTextarea = tag === 'textarea'
   const needsLeadNl = isTextarea || tag === 'pre'
   if (innerHtmlExpr !== undefined)
     parts.pushExpr(needsLeadNl ? `${use('ssrLeadNl')}(${innerHtmlExpr})` : innerHtmlExpr)
   else if (isTextarea && textareaValue !== undefined && filterMeaningfulChildren(node.children).length === 0)
     textareaValue.staticText !== undefined ? pushLeadNlStatic(parts, escapeStaticText(textareaValue.staticText)) : textareaValue.expr !== undefined && parts.pushExpr(`${use('ssrLeadNl')}(${use('esc')}(${textareaValue.expr}))`)
+  else if (spreadChildren !== undefined)
+    parts.pushExpr(needsLeadNl ? `${use('ssrLeadNl')}(${use('esc')}(${spreadChildren}))` : `${use('esc')}(${spreadChildren})`)
   else if (tag === 'style' || needsLeadNl) {
     const bodyExpr = tag === 'style' ? compileChildrenListToStringExpr(env, node.children, false, false, 'style') : compileChildrenListToStringExpr(env, node.children)
     if (bodyExpr !== '""')

@@ -9,8 +9,11 @@ import { build } from '../src/build/index'
 import { checkProject } from '../src/cli/check'
 import { scaffoldProject } from '../src/cli/new'
 import { compileDom, compileSsr } from '../src/compiler/index'
+import { hydrate, mount } from '../src/dom/index'
+import { signal } from '../src/index'
 import { testApp } from '../src/test/index'
 import type { BuiltIsland } from './built-island'
+import { evalDom, evalSsr } from './helpers/eval-compiler'
 import { linkWorkspacePackages } from './link-workspace'
 
 const PRUNELLE_PKG_DIR = join(import.meta.dir, '..')
@@ -160,6 +163,41 @@ describe('Milestone 4: Compiler hardening (spreads, SVG, destructured .map, pru-
       expect(islandEl.querySelector('.server-only')?.textContent).toBe('Rendered on server')
 
       dispose()
+    }
+    finally {
+      await GlobalRegistrator.unregister()
+    }
+  })
+
+  it('renders the children a spread carries on an element with none of its own, on the server, hydrated and client-built (#506)', async () => {
+    const src = `
+      export function Button(props) { return <button type="button" {...props} /> }
+      export function Page(props) { return <main><Button>{props.label}</Button><p {...props.rest}>own</p><i {...props.a} {...props.b} /><div {...{ children: 'x' }} /><input {...props.a} /><textarea {...props.a} /><select {...props.a} /><style {...props.a} /><pre {...props.pre} /><section {...props.a} innerHTML="<b>h</b>" /></main> }
+    `
+    const label = signal('<b>one</b>')
+    const props = { get label() { return label.value }, rest: { children: 'spread' }, a: { children: 'A' }, b: { title: 't', children: 'B' }, pre: { children: '\nx' } }
+    const html = evalSsr(src, 'Page', { compile: { isIsland: true } })(props).__html
+    const shown = '<main><!--k[--><button type="button">&lt;b&gt;one&lt;/b&gt;</button><!--k]--><p>own</p><i title="t">B</i><div>x</div><input><textarea></textarea><select></select><style></style><pre>\n\nx</pre><section><b>h</b></section></main>'
+    expect(html).toBe(shown)
+
+    GlobalRegistrator.register()
+    try {
+      const Page = evalDom(src, 'Page')
+      const host = document.createElement('div')
+      host.innerHTML = html
+      const button = host.querySelector('button')
+      const dispose = hydrate(host, () => Page(props))
+      // happy-dom writes a <pre> back without the newline the server doubles, which the parser drops.
+      expect(host.innerHTML).toBe(shown.replace('\n\nx', '\nx'))
+      expect(host.querySelector('button')).toBe(button)
+      label.value = 'two'
+      expect(button?.textContent).toBe('two')
+      dispose()
+
+      const fresh = document.createElement('div')
+      const unmount = mount(fresh, () => Page(props))
+      expect(fresh.innerHTML).toBe(shown.replace('&lt;b&gt;one&lt;/b&gt;', 'two').replace('\n\nx', '\nx'))
+      unmount()
     }
     finally {
       await GlobalRegistrator.unregister()
