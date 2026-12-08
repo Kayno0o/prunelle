@@ -268,6 +268,8 @@ export function draftEcoDeclaration(options: EcoDeclarationOptions): EcoDeclarat
 import { Head } from 'prunelle'
 
 export const prerender = true
+// Rédigée en français quelle que soit la langue du site : \`lang\` donne à toute la page, <title> compris, la langue de son texte.
+export const lang = 'fr'
 
 export default function Ecoconception() {
   return (
@@ -275,7 +277,7 @@ export default function Ecoconception() {
       <Head>
         <title>Déclaration d'écoconception</title>
       </Head>
-      <${wrapper} lang="fr">
+      <${wrapper}>
         <h1>Déclaration d'écoconception</h1>
         <p>
           <strong>${escapeJsxText(service)}</strong> s'inscrit dans une démarche d'écoconception visant à réduire ses impacts environnementaux.

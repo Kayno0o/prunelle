@@ -105,8 +105,12 @@ describe('#332 prunelle rgpd --draft writes the privacy notice and the record of
   test('under a layout that renders <main>, the notice is an <article>', () => {
     const dir = tempApp()
     writeFileSync(join(dir, 'src/routes/_layout.tsx'), 'export default function Layout(props: { children: unknown }) { return <main>{props.children}</main> }\n')
-    expect(draftPrivacyNotice({ root: dir, processing: [], date, write: false }).notice.content).toContain('      <article lang="fr">')
-    expect(draftPrivacyNotice({ root: tempApp(), processing: [], date, write: false }).notice.content).toContain('      <main lang="fr">')
+    expect(draftPrivacyNotice({ root: dir, processing: [], date, write: false }).notice.content).toContain('      <article>\n')
+    expect(draftPrivacyNotice({ root: tempApp(), processing: [], date, write: false }).notice.content).toContain('      <main>\n')
+  })
+
+  test('the notice is a French page whatever the app\'s lang, <title> included', () => {
+    expect(draftPrivacyNotice({ root: tempApp(), processing: [], date, write: false }).notice.content).toContain('export const prerender = true\n// Rédigée en français quelle que soit la langue du site : `lang` donne à toute la page, <title> compris, la langue de son texte.\nexport const lang = \'fr\'\n')
   })
 
   test('the plugins\' processing and the app\'s forms make the notice, which prunelle check holds to its placeholders', async () => {

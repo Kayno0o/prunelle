@@ -69,6 +69,11 @@ describe('#315 prunelle eco prefills what it saw and leaves every verdict to a p
     expect(content).toContain('Estimation statique de l\'EcoIndex')
   })
 
+  test('the declaration is a French page whatever the app\'s lang, <title> included', () => {
+    const { content } = draftEcoDeclaration({ root: tmpdir(), facts: base, write: false })
+    expect(content).toContain('export const prerender = true\n// Rédigée en français quelle que soit la langue du site : `lang` donne à toute la page, <title> compris, la langue de son texte.\nexport const lang = \'fr\'\n')
+  })
+
   test('#412 a second draft refuses to overwrite a completed declaration unless forced', () => {
     const root = mkdtempSync(join(tmpdir(), 'prunelle-412-'))
     tempDirs.push(root)

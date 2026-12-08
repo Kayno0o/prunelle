@@ -95,6 +95,8 @@ function noticeContent(options: PrivacyNoticeOptions, wrapper: string): string {
 import { CookieTable, Head } from 'prunelle'
 
 export const prerender = true
+// Rédigée en français quelle que soit la langue du site : \`lang\` donne à toute la page, <title> compris, la langue de son texte.
+export const lang = 'fr'
 
 export default function Confidentialite() {
   return (
@@ -102,7 +104,7 @@ export default function Confidentialite() {
       <Head>
         <title>Politique de confidentialité</title>
       </Head>
-      <${wrapper} lang="fr">
+      <${wrapper}>
         <h1>Politique de confidentialité</h1>
         <p>Mise à jour le <time dateTime="${escapeAttr(iso)}">${escapeJsxText(human)}</time>.</p>
         <h2>Responsable du traitement</h2>
