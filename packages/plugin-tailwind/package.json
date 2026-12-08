@@ -1,6 +1,6 @@
 {
   "name": "@prunellejs/tailwind",
-  "version": "0.11.0",
+  "version": "0.11.1",
   "description": "Tailwind CSS v4 integration plugin for Prunelle",
   "license": "MIT",
   "type": "module",
@@ -22,7 +22,7 @@
   },
   "peerDependencies": {
     "bun-plugin-tailwind": "*",
-    "prunelle": "^0.11.0"
+    "prunelle": "^0.11.1"
   },
   "peerDependenciesMeta": {
     "bun-plugin-tailwind": {
