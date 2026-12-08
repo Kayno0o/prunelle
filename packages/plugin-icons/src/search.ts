@@ -17,19 +17,22 @@ export interface IconPage {
 
 // Each word the names hold, with the places in the set of the names holding it: those of word `id` sit in `holders` from `starts[id]` up to `starts[id + 1]`, in the set's order.
 // One array of places for every word rather than one array of names per word, as a catalog of 285 sets holds 600,000 names (#517).
-interface Words {
-  // Each word, in the order the names first hold it.
-  list: string[]
+interface Holders {
   ids: Map<string, number>
   starts: Uint32Array
   holders: Uint32Array
+}
+
+interface Words extends Holders {
+  // Each word, in the order the names first hold it.
+  list: string[]
 }
 
 interface Index {
   names: readonly string[]
   byWord: Words
   // Each two neighbouring words of a name joined, as `log-out` holds `logout`.
-  byJoined: Words
+  byJoined: Holders
   // How many parts each name has, by its place in the set.
   parts: Uint16Array
   // Each stem of the names' words to its plain form, made on the first word the names and the table both miss.
@@ -62,7 +65,8 @@ function indexOf(source: readonly string[] | IconifyNames): Index {
   if (known)
     return known
 
-  const names = isNames(source) ? source : [...Object.keys(source.icons), ...Object.keys(source.aliases ?? {})]
+  // A name listed twice is one icon, found once.
+  const names = isNames(source) ? unique(source) : [...Object.keys(source.icons), ...Object.keys(source.aliases ?? {})]
   const byWord: WordsBuilder = { list: [], ids: new Map(), pairs: [] }
   const byJoined: WordsBuilder = { list: [], ids: new Map(), pairs: [] }
   const parts = new Uint16Array(names.length)
@@ -79,7 +83,7 @@ function indexOf(source: readonly string[] | IconifyNames): Index {
       listUnder(byJoined, ordered[i - 1]! + ordered[i]!, at)
   }
 
-  const index = { names, byWord: packed(byWord), byJoined: packed(byJoined), parts }
+  const index = { names, byWord: { list: byWord.list, ...packed(byWord) }, byJoined: packed(byJoined), parts }
 
   indexes.set(source, index)
 
@@ -88,6 +92,12 @@ function indexOf(source: readonly string[] | IconifyNames): Index {
 
 function isNames(source: readonly string[] | IconifyNames): source is readonly string[] {
   return Array.isArray(source)
+}
+
+function unique(names: readonly string[]): readonly string[] {
+  const distinct = new Set(names)
+
+  return distinct.size === names.length ? names : [...distinct]
 }
 
 function listUnder(words: WordsBuilder, word: string, at: number): void {
@@ -103,7 +113,7 @@ function listUnder(words: WordsBuilder, word: string, at: number): void {
 }
 
 // The pairs sorted by word, each word's names staying in the order they were met.
-function packed({ list, ids, pairs }: WordsBuilder): Words {
+function packed({ list, ids, pairs }: WordsBuilder): Holders {
   const starts = new Uint32Array(list.length + 1)
   const holders = new Uint32Array(pairs.length / 2)
 
@@ -117,17 +127,17 @@ function packed({ list, ids, pairs }: WordsBuilder): Words {
   for (let i = 0; i < pairs.length; i += 2)
     holders[next[pairs[i]!]!++] = pairs[i + 1]!
 
-  return { list, ids, starts, holders }
+  return { ids, starts, holders }
 }
 
 // The places of the names holding `word`, in the set's order.
-function holding(words: Words, word: string): Uint32Array | undefined {
+function holding(words: Holders, word: string): Uint32Array | undefined {
   const id = words.ids.get(word)
 
   return id === undefined ? undefined : words.holders.subarray(words.starts[id], words.starts[id + 1])
 }
 
-function uses(words: Words, word: string): number {
+function uses(words: Holders, word: string): number {
   const id = words.ids.get(word)
 
   return id === undefined ? 0 : words.starts[id + 1]! - words.starts[id]!

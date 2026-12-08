@@ -175,6 +175,12 @@ describe('findIcons', () => {
     expect(findIcons(['user-x', 'user-2', 'user', 'user-plus'], 'add user')).toEqual(['user-plus', 'user', 'user-x', 'user-2'])
   })
 
+  it('lists a name passed twice once, whether it holds the query or a related word names it', () => {
+    replaceTable({ add: 'plus 80' })
+
+    expect(findIcons(['plus', 'plus', 'add-plus', 'add-plus'], 'add')).toEqual(['add-plus', 'plus'])
+  })
+
   it('credits a word a name repeats once, so the name ranks by its length alone', () => {
     replaceTable({ add: 'plus 80' })
 
