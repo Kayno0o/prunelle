@@ -71,7 +71,7 @@ export function pruneForClient(code: string, program: Program, keep: ReadonlySet
   }
   for (const { stmt, text } of planned) {
     let next = text
-    if (next === undefined && prunedNames.size > 0 && (stmt.type === 'ExpressionStatement' || stmt.type === 'IfStatement') && referencesAny(stmt, prunedNames))
+    if (next === undefined && prunedNames.size > 0 && stmt.type.endsWith('Statement') && referencesAny(stmt, prunedNames))
       next = ''
     if (next !== undefined)
       editor.replace(stmt.start, stmt.end, preserveLines ? padPreservingLines(code.slice(stmt.start, stmt.end), next) : next)

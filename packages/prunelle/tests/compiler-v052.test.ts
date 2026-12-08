@@ -124,6 +124,24 @@ describe('#61 compiler & runtime fixes for v0.5.2', () => {
     expect(pruned).toContain('export function Widget()')
   })
 
+  test('#507 pruneForClient drops a top-level try, loop, switch or block using a pruned binding, and keeps one that does not', () => {
+    const code = [
+      'import { db } from \'./db\'',
+      'try { db.warm() } catch {}',
+      'for (const table of db.tables) table.check()',
+      'while (db.busy) db.wait()',
+      'switch (db.kind) { case \'pg\': break }',
+      '{ db.ping() }',
+      'label: for (;;) { db.poll(); break label }',
+      'for (const n of [1]) sideEffect(n)',
+      'export function Widget() { return 1 }',
+    ].join('\n')
+    expect(pruneForClient(code, parseTsx('m.tsx', code), new Set(['Widget'])).trim().split('\n').filter(line => line.trim() !== '')).toEqual([
+      'for (const n of [1]) sideEffect(n)',
+      'export function Widget() { return 1 }',
+    ])
+  })
+
   test('4a. single .map() child of a component compiles to keyed __loop and preserves row DOM identity across mount and SSR hydration', async () => {
     const src = `
       function List({ children }) {
