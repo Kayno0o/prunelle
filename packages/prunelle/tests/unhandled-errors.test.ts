@@ -372,31 +372,39 @@ describe('#494 prunelle dev shows a build error and a page that throws on one pa
 describe('#494 the dev error view reads any stack prunelle dev meets', () => {
   const own = (file: string): string => join(realpathSync(PRUNELLE_PKG_DIR), 'src', file)
 
-  it('keeps a path holding a space or a route group whole, folds prunelle\'s frames, file URLs and native ones, and keeps a message line opening with "at"', () => {
+  it('keeps a path holding a space or a route group whole, folds prunelle\'s frames, file URLs and native ones, and keeps a message line opening with "at" and ending in a parenthesis', () => {
     const dir = realpathSync(appWith({ 'My App/src/routes/(admin)/x.tsx': 'export default function X() {\n  return check()\n}\n' }))
     const file = join(dir, 'My App/src/routes/(admin)/x.tsx')
     const view = devErrorView([
       'Error: the form is missing fields:',
-      '  at least one of name, email',
+      '  at least one of name, email (see the form docs)',
       `    at X (${file}:2:10)`,
       `    at renderPage (${own('server/routing.ts')}:520:22)`,
       `    at file://${own('ssr/context.ts')}:486:11`,
+      '    at map (native:1:11)',
       '    at processTicksAndRejections (native)',
+      '    at <anonymous> (<anonymous>)',
     ].join('\n'))
     expect(view).toMatchObject({
-      message: 'Error: the form is missing fields:\n  at least one of name, email',
+      message: 'Error: the form is missing fields:\n  at least one of name, email (see the form docs)',
       at: { file, line: 2, src: `${file}:2:10` },
       frame: '  1 | export default function X() {\n  2 |   return check()\n    |          ^\n  3 | }',
       frames: [`at X (${file}:2:10)`],
     })
-    expect(view.hidden).toHaveLength(3)
+    expect(view.hidden).toHaveLength(5)
   })
 
-  it('reads a frame\'s location from a Windows path, a file URL and a bare frame', () => {
+  it('reads a frame\'s location from a Windows path, a file URL and a bare frame, and keeps a file URL with a host as printed', () => {
     expect(frameLocation('    at f (C:\\app\\src\\x.ts:3:4)')).toEqual({ path: 'C:\\app\\src\\x.ts', line: 3, col: 4 })
     expect(frameLocation('    at file:///tmp/a%20b/x.ts:3:4')).toEqual({ path: '/tmp/a b/x.ts', line: 3, col: 4 })
     expect(frameLocation('    at async /tmp/x.ts:7:1')).toEqual({ path: '/tmp/x.ts', line: 7, col: 1 })
     expect(frameLocation('    at processTicksAndRejections (native)')).toBeUndefined()
+    expect(frameLocation('    at f (file://host/x.ts:3:4)')).toEqual({ path: 'file://host/x.ts', line: 3, col: 4 })
+  })
+
+  it('shortens the path in a frame\'s location only, leaving a function named after its file whole', () => {
+    const file = join(process.cwd(), 'x.ts')
+    expect(devErrorView(`Error: x\n    at ${file}.default (${file}:1:1)`).frames).toEqual([`at ${file}.default (x.ts:1:1)`])
   })
 
   it('folds prunelle\'s source only, so an app or a fixture inside its package keeps its frames', () => {

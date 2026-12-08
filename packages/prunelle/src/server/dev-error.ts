@@ -11,6 +11,8 @@ const STACK_LINE_RE = /^\s+at\s/
 // `at fn (path:1:2)` takes everything inside the first parenthesis, so a path holding a space or a route group's `(name)` stays whole; `at path:1:2` has none.
 const PAREN_FRAME_RE = /\((.+):(\d+):(\d+)\)$/
 const BARE_FRAME_RE = /^\s*at\s+(?:async\s+)?(.+):(\d+):(\d+)$/
+// The frames that name no file: `at fn (native)`, `at fn (<anonymous>)`, `at <anonymous>`.
+const UNLOCATED_FRAME_RE = /(?:\((?:native|<anonymous>)\)|\s<anonymous>)$/
 const DIAGNOSTIC_RE = /^(?:\w*Error: )?(.+?):(\d+):(\d+): error: /
 const LINE_BREAK_RE = /\r?\n/
 const LEADING_SPACE_RE = /^\s*/
@@ -62,7 +64,7 @@ export function frameLocation(line: string): { path: string, line: number, col: 
   const match = PAREN_FRAME_RE.exec(line) ?? BARE_FRAME_RE.exec(line)
   if (match === null)
     return undefined
-  const path = match[1]!.startsWith('file://') ? fileURLToPath(match[1]!) : match[1]!
+  const path = match[1]!.startsWith('file://') ? urlPath(match[1]!) : match[1]!
   return { path, line: Number(match[2]), col: Number(match[3]) }
 }
 
@@ -101,12 +103,22 @@ export function devErrorPage(view: DevErrorView, title: string): Response {
 }
 
 function isStackLine(line: string): boolean {
-  return STACK_LINE_RE.test(line) && (line.trimEnd().endsWith(')') || frameLocation(line) !== undefined)
+  return STACK_LINE_RE.test(line) && (frameLocation(line) !== undefined || UNLOCATED_FRAME_RE.test(line.trimEnd()))
+}
+
+// A URL Node cannot read as a path (a host, a bad escape) stays as printed, so the error page never fails in turn.
+function urlPath(url: string): string {
+  try {
+    return fileURLToPath(url)
+  }
+  catch {
+    return url
+  }
 }
 
 function isOwnFrame(line: string): boolean {
   const path = frameLocation(line)?.path
-  return path === undefined || path.startsWith(PRUNELLE_SRC) || path.startsWith('node:') || path.startsWith('bun:') || path.includes(`${sep}node_modules${sep}prunelle${sep}`)
+  return path === undefined || path.startsWith(PRUNELLE_SRC) || path === 'native' || path.startsWith('node:') || path.startsWith('bun:') || path.includes(`${sep}node_modules${sep}prunelle${sep}`)
 }
 
 /** A path inside the folder dev runs in, relative to it as a terminal links it; any other as it is. */
@@ -115,10 +127,15 @@ function displayPath(path: string): string {
   return rel === '' || rel.startsWith('..') || isAbsolute(rel) ? path : rel
 }
 
+// The location ends the frame, so its path is rewritten there alone: a function named after its file keeps its name.
 function shortened(frame: string): string {
-  const match = (PAREN_FRAME_RE.exec(frame) ?? BARE_FRAME_RE.exec(frame))?.[1]
+  const paren = PAREN_FRAME_RE.exec(frame)
+  const match = paren ?? BARE_FRAME_RE.exec(frame)
   const path = frameLocation(frame)?.path
-  return match === undefined || path === undefined || !isAbsolute(path) ? frame : frame.replace(match, displayPath(path))
+  if (match === null || path === undefined || !isAbsolute(path))
+    return frame
+  const end = frame.length - `:${match[2]}:${match[3]}`.length - (paren === null ? 0 : 1)
+  return `${frame.slice(0, end - match[1]!.length)}${displayPath(path)}${frame.slice(end)}`
 }
 
 function located(path: string, line: number, col: number): { file: string, line: number, src: string } {
