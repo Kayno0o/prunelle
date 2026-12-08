@@ -36,7 +36,7 @@ import {
   planChildSlots,
   RAW_TEXT_ELEMENTS,
   resolvePrunelleTag,
-  showsSpreadChildren,
+
   unwrapTsExpr,
   VOID_ELEMENTS,
 } from './shared'
@@ -329,11 +329,6 @@ function buildElementHtml(
     }
   }
 
-  // The children of the element's spreads, inserted as `{props.children}` would be (#506).
-  if (showsSpreadChildren(tag, el)) {
-    const sources = el.openingElement.attributes.flatMap(attr => attr.type === 'JSXSpreadAttribute' ? [ctx.compileExpression(attr.argument, scopeRewrites)] : [])
-    emitInsert(sources.length === 1 ? `(${sources[0]})?.children` : `({ ${sources.map(source => `...(${source})`).join(', ')} }).children`, 'none', '', '')
-  }
 
   const prevSvgDepth = ctx.svgDepth
   const prevMathDepth = ctx.mathDepth

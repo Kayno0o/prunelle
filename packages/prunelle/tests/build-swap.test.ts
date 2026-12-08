@@ -14,6 +14,7 @@ import { seo } from '../../plugin-seo/src/index'
 import { startBuiltApp } from '../src/server/loader'
 import { createStaticDirServer } from '../src/server/static-dir'
 import { testApp } from '../src/test/index'
+import { until } from './helpers/until'
 
 const tempDirs: string[] = []
 const repoRoot = join(import.meta.dir, '../../..')
@@ -579,6 +580,30 @@ describe('a running prunelle start serves the build prunelle build swaps in (#36
       await untilServes(url, '<h1>v3</h1>')
 
       expect(readFileSync(ran, 'utf8')).toBe('xxx')
+    }
+    finally {
+      proc.kill('SIGTERM')
+      await proc.exited
+    }
+  })
+
+  it('loads a build that lands after dist/ went missing, even in a folder carrying the served one\'s inode (#512)', async () => {
+    const dir = appWith({})
+    const ran = join(dir, 'server-hook-ran')
+    write(dir, 'prunelle.config.ts', `import { appendFileSync } from 'node:fs'\nexport default { plugins: [{ name: 'probe', server() { appendFileSync(${JSON.stringify(ran)}, 'x') } }] }`)
+    await build({ root: dir, minify: false, precompress: false })
+    const { proc } = await prunelleStart(dir)
+    try {
+      renameSync(join(dir, 'dist'), join(dir, 'dist-away'))
+      const stderr = proc.stderr.getReader()
+      let said = ''
+      while (!said.includes('dist/manifest.json is missing'))
+        said += new TextDecoder().decode((await stderr.read()).value)
+      stderr.releaseLock()
+      renameSync(join(dir, 'dist-away'), join(dir, 'dist'))
+      await until(() => readFileSync(ran, 'utf8') === 'xx')
+
+      expect(readFileSync(ran, 'utf8')).toBe('xx')
     }
     finally {
       proc.kill('SIGTERM')

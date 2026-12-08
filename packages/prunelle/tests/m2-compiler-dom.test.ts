@@ -153,7 +153,6 @@ describe('#154 island moved out and back in while chunk loads', () => {
     await new Promise(r => setTimeout(r, ms))
   }
 
-
   beforeEach(() => {
     GlobalRegistrator.register()
     defineIslandElement()

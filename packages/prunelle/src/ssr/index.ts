@@ -367,10 +367,7 @@ export function ssrChild(value: PrunelleChild): string {
 
 let fallbackIslandDepth = 0
 
-const rendersInIsland = (): boolean => {
-  const ctx = currentRenderContext()
-  return (ctx !== undefined ? ctx.islandDepth : fallbackIslandDepth) > 0
-}
+const rendersInIsland = (ctx = currentRenderContext()): boolean => (ctx !== undefined ? ctx.islandDepth : fallbackIslandDepth) > 0
 
 function recordIslandOn(ctx: RenderContext, chunk: string, hydrate?: HydrateStrategy): void {
   ctx.hasIslands = true
@@ -514,7 +511,7 @@ export function ssrIslandStatic(
   slot?: TrackedSlot,
 ): string {
   const ctx = currentRenderContext()
-  if ((ctx !== undefined ? ctx.islandDepth : fallbackIslandDepth) > 0)
+  if (rendersInIsland(ctx))
     return render !== undefined ? render() : ''
 
   if (ctx !== undefined)
@@ -536,7 +533,7 @@ export function ssrIsland(
   slot?: TrackedSlot,
 ): string {
   const ctx = currentRenderContext()
-  if ((ctx !== undefined ? ctx.islandDepth : fallbackIslandDepth) > 0)
+  if (rendersInIsland(ctx))
     return render()
 
   if (ctx !== undefined)

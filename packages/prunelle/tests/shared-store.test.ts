@@ -18,7 +18,6 @@ afterEach(async () => {
 
 afterAll(dropIsolatedPostgres)
 
-
 function sqliteSpec(): string {
   const dir = mkdtempSync(join(tmpdir(), 'prunelle-store-'))
   dirs.push(dir)

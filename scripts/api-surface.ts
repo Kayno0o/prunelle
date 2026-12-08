@@ -15,13 +15,13 @@ const SNAPSHOT = 'scripts/api-surface.json'
 // What the compiler's output imports, moved in lockstep with the compiler that writes it: never written by an app.
 const INTERNAL_ENTRY_RE = /^\.\/internal\//
 
-
 /** Each entry point (`prunelle/server`), then each of its exports and its type. */
 export type Surface = Record<string, Record<string, string>>
 
 // A property keyed by a unique symbol is named `__@htmlBrand@7517`, the number varying with the program: it is recorded as `[htmlBrand]`.
 const SYMBOL_KEY_RE = /^__@([\w$]+)@\d+$/
 const IMPORT_QUALIFIER_RE = /import\("[^"]*"\)\./g
+const RETURN_TYPE_OF_RE = /=> ReturnType<\w+Mod\["\w+"\]>$/
 const PRINT = ts.TypeFormatFlags.NoTruncation | ts.TypeFormatFlags.UseFullyQualifiedType | ts.TypeFormatFlags.WriteArrayAsGenericType
 
 /** The entry points of every workspace package an app imports, by specifier, to the file each resolves to. */
@@ -65,6 +65,16 @@ function members(checker: ts.TypeChecker, type: ts.Type, at: ts.Node): string {
   return `{ ${lines.join('; ')} }`
 }
 
+// A lazy wrapper written `(...): ReturnType<Mod["fn"]>` prints that annotation: recorded with the type it resolves to, so a change of `fn`'s return type shows.
+function valueText(checker: ts.TypeChecker, type: ts.Type, at: ts.Node): string {
+  const text = checker.typeToString(type, at, PRINT)
+  const signatures = type.getCallSignatures()
+  const returned = RETURN_TYPE_OF_RE.exec(text)
+  if (signatures.length !== 1 || returned === null)
+    return text
+  return `${text.slice(0, returned.index)}=> ${checker.typeToString(checker.getReturnTypeOfSignature(signatures[0]!), at, PRINT)}`
+}
+
 function describeExport(checker: ts.TypeChecker, exported: ts.Symbol): string {
   const symbol = exported.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exported) : exported
   const at = symbol.declarations?.[0]
@@ -77,7 +87,7 @@ function describeExport(checker: ts.TypeChecker, exported: ts.Symbol): string {
     parts.push(`class${typeParameters(checker, instance.typeParameters, at)} ${members(checker, instance, at)} static ${members(checker, checker.getTypeOfSymbolAtLocation(symbol, at), at)}`)
   }
   else if (flags & ts.SymbolFlags.Value) {
-    parts.push(`value: ${checker.typeToString(checker.getTypeOfSymbolAtLocation(symbol, at), at, PRINT)}`)
+    parts.push(`value: ${valueText(checker, checker.getTypeOfSymbolAtLocation(symbol, at), at)}`)
   }
   if (flags & ts.SymbolFlags.Interface && !(flags & ts.SymbolFlags.Class)) {
     const declared = checker.getDeclaredTypeOfSymbol(symbol) as ts.InterfaceType
@@ -94,6 +104,9 @@ function describeExport(checker: ts.TypeChecker, exported: ts.Symbol): string {
 
 const NAMED_TYPE = ts.SymbolFlags.Interface | ts.SymbolFlags.TypeAlias | ts.SymbolFlags.Class
 
+// `type A11yMod = typeof import('../a11y/index')`, which a lazy wrapper reads its types through: the types it reaches are recorded, not the alias.
+const isModuleAlias = (symbol: ts.Symbol): boolean => symbol.declarations?.some(d => ts.isTypeAliasDeclaration(d) && ts.isImportTypeNode(d.type) && d.type.isTypeOf) === true
+
 // The workspace's own interfaces, type aliases and classes that `symbol`'s declarations name in their types, function bodies and variable values left out.
 function namedTypesUsed(checker: ts.TypeChecker, symbol: ts.Symbol, root: string): ts.Symbol[] {
   const found: ts.Symbol[] = []
@@ -106,7 +119,7 @@ function namedTypesUsed(checker: ts.TypeChecker, symbol: ts.Symbol, root: string
     let used = name && checker.getSymbolAtLocation(name)
     if (used && used.flags & ts.SymbolFlags.Alias)
       used = checker.getAliasedSymbol(used)
-    if (used && used.flags & NAMED_TYPE && used.declarations?.some(d => d.getSourceFile().fileName.startsWith(`${root}/packages/`) && !d.getSourceFile().fileName.includes('/node_modules/')))
+    if (used && used.flags & NAMED_TYPE && !isModuleAlias(used) && used.declarations?.some(d => d.getSourceFile().fileName.startsWith(`${root}/packages/`) && !d.getSourceFile().fileName.includes('/node_modules/')))
       found.push(used)
     ts.forEachChild(node, visit)
   }

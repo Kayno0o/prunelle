@@ -77,7 +77,6 @@ async function listeningUrl(proc: Subprocess<'ignore', 'pipe', 'pipe'>): Promise
   }
 }
 
-
 describe('prunelle start and compiled binaries stop gracefully (#3581)', () => {
   it('on SIGTERM, finishes the open request, ends live streams, runs onShutdown hooks once and exits 0', async () => {
     const dir = await builtApp()

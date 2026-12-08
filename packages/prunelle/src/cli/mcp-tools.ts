@@ -163,7 +163,7 @@ export function listPrunelleTools(): McpToolDefinition[] {
   return [
     {
       name: 'check',
-      description: 'Run `prunelle check` and return structured JSON diagnostics (errors, warnings, checkedFiles, typecheck).',
+      description: 'Run `prunelle check` and return structured JSON diagnostics (errors, warnings, checkedFiles, typecheck, and the experimental plugins the config uses).',
       inputSchema: {
         type: 'object',
         properties: {
@@ -275,7 +275,7 @@ async function runCheckTool(ctx: PrunelleMcpContext, args: Record<string, unknow
   const errors = res.errors.map(e => diagnosticData(e, 'error'))
   const warnings = res.warnings.map(w => diagnosticData(w, 'warning'))
   const ok = res.ok && (!strict || warnings.length === 0)
-  return jsonResult({ ok, checkedFiles: res.checkedFiles, typecheck: res.typecheck, errors, warnings })
+  return jsonResult({ ok, checkedFiles: res.checkedFiles, typecheck: res.typecheck, errors, warnings, experimental: res.experimental })
 }
 
 async function runInspectTool(ctx: PrunelleMcpContext, args: Record<string, unknown>): Promise<McpToolCallResult> {

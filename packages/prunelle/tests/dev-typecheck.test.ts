@@ -32,7 +32,7 @@ describe('#493 a typecheck\'s output read as one error per place', () => {
     const root = mkdtempSync(join(tmpdir(), 'prunelle-frame-'))
     try {
       mkdirSync(join(root, 'src/routes'), { recursive: true })
-      writeFileSync(join(root, 'src/routes/index.tsx'), 'export default function Home() {\n\treturn <Counter initial={\'zero\'} />\n}\n')
+      writeFileSync(join(root, 'src/routes/index.tsx'), 'export default function Home() {\r\n\treturn <Counter initial={\'zero\'} />\r\n}\r\n')
       expect(typeErrors(BUN_CHECK_OUTPUT.replace('line="12" column="16"', 'line="2" column="18"'), root).map(formatTypecheckError)).toEqual([
         'src/routes/index.tsx:2:18: error: TS2322: Type \'string\' is not assignable to type \'number\'.\n2 | \treturn <Counter initial={\'zero\'} />\n    \t                ^',
         'error: TS2688: Cannot find type definition file for \'bun\'.',

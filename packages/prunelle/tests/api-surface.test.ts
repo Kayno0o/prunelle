@@ -9,12 +9,13 @@ describe('#498 the public API ratchet', () => {
   const root = mkdtempSync(join(tmpdir(), 'prunelle-api-'))
   afterAll(() => rmSync(root, { recursive: true, force: true }))
 
-  test('records each export of an entry point with its type, the unexported types an export names, and skips ./internal entries', () => {
+  test('records each export of an entry point with its type, the unexported types an export names, and skips ./internal entries; a lazy wrapper gets the type it returns, not its module alias', () => {
     mkdirSync(join(root, 'packages/kit/src'), { recursive: true })
     writeFileSync(join(root, 'tsconfig.json'), '{ "compilerOptions": { "strict": true, "module": "ESNext", "moduleResolution": "bundler", "target": "ESNext" } }\n')
     writeFileSync(join(root, 'packages/kit/package.json'), JSON.stringify({ name: 'kit', exports: { '.': './src/index.ts', './internal/x': './src/x.ts' } }))
     writeFileSync(join(root, 'packages/kit/src/options.ts'), 'export interface Options { size?: number, label: string }\nexport interface Draft { label: string }\nexport interface Extra { n: number }\n')
     writeFileSync(join(root, 'packages/kit/src/x.ts'), 'export const hidden = 1\n')
+    writeFileSync(join(root, 'packages/kit/src/helper.ts'), 'export async function run(n: number): Promise<number> { return n }\n')
     writeFileSync(join(root, 'packages/kit/src/index.ts'), [
       'import type { Draft, Options } from \'./options\'',
       'export function make<T extends string>(name: T, mode: Mode, options?: Options): { name: T } { const draft: Draft = { label: name }; return { name: draft.label as T } }',
@@ -22,6 +23,8 @@ describe('#498 the public API ratchet', () => {
       'export interface Box<T extends string = \'a\'> { value: T }',
       'export const VERSION = 2',
       'export function extra(): import(\'./options\').Extra { return { n: 1 } }',
+      'type HelperMod = typeof import(\'./helper\')',
+      'export function run(...args: Parameters<HelperMod[\'run\']>): ReturnType<HelperMod[\'run\']> { return (require(\'./helper\') as HelperMod).run(...args) }',
     ].join('\n'))
     expect(measureSurface(root)).toEqual({
       'kit': {
@@ -30,6 +33,7 @@ describe('#498 the public API ratchet', () => {
         VERSION: 'value: 2',
         extra: 'value: () => Extra',
         make: 'value: <T extends string>(name: T, mode: Mode, options?: Options) => { name: T; }',
+        run: 'value: (n: number) => Promise<number>',
       },
       'kit/~': {
         Extra: 'interface { n: number }',

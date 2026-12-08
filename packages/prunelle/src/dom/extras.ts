@@ -131,7 +131,25 @@ function clearRemovedProps(el: Element, props: Record<string, unknown>, prevVals
   }
 }
 
-export function spread(el: Element, getProps: () => Record<string, unknown> | null | undefined): void {
+type SpreadProps = () => Record<string, unknown> | null | undefined
+
+export function spread(el: Element, getProps: SpreadProps): void {
+  const apply = spreadApplier(el)
+  domEffect(() => apply(getProps() ?? {}))
+}
+
+/** `spread` for an element with no children of its own, which shows the spreads' `children` (#506): they render in the effect of an insert, from the props the attributes come from, so a `children` getter runs once and claims the server's nodes as `{props.children}` would. */
+export function spreadChildren(el: Element, getProps: SpreadProps): void {
+  const apply = spreadApplier(el)
+  insert(el, () => {
+    const props = getProps() ?? {}
+    apply(props)
+    return props.children
+  }, null, null)
+}
+
+// Writes a props object onto `el`, removing what the previous one set and this one lacks.
+function spreadApplier(el: Element): (props: Record<string, unknown>) => void {
   const prevVals = new Map<string, unknown>()
   let lastRef: unknown
   const elRec = el as unknown as Record<string, unknown>
@@ -165,9 +183,8 @@ export function spread(el: Element, getProps: () => Record<string, unknown> | nu
     prevVals.clear()
   })
 
-  domEffect(() => {
+  return (props) => {
     const types = new Set<string>()
-    const props = getProps() ?? {}
     const nextKeys = Object.keys(props)
     if (process.env.NODE_ENV !== 'production') {
       for (const [a, b] of [['class', 'className'], ['for', 'htmlFor']] as const) {
@@ -239,7 +256,7 @@ export function spread(el: Element, getProps: () => Record<string, unknown> | nu
         el.removeEventListener(type, listen)
       }
     }
-  })
+  }
 }
 
 // Removes rendered nodes; an array is a run of siblings, removed whole with what inner inserts added between its ends since.

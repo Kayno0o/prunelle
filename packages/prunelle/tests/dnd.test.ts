@@ -212,7 +212,6 @@ describe('long item names (#477)', () => {
 })
 
 describe('announce (#477)', () => {
-
   it('says words through one polite region that holds them back a moment when new, and says a repeat again', async () => {
     GlobalRegistrator.register()
 

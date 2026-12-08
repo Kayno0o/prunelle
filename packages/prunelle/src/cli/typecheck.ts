@@ -19,6 +19,7 @@ export interface TypecheckError {
 const BUN_CHECK_ERROR_RE = /<error(?: file="([^"]*)" line="(\d+)" column="(\d+)")?(?: code="([^"]*)")?[^>]*>\n([\s\S]*?)\n(?:<source>|<related|<\/error>)/g
 // tsc and tsgo print `src/a.tsx(12,16): error TS2322: message`.
 const TSC_ERROR_RE = /^(.+?)\((\d+),(\d+)\): error (TS\d+: .+)$/gm
+const LINE_BREAK_RE = /\r?\n/
 
 async function spawnText(cmd: string[], cwd: string): Promise<{ code: number, out: string }> {
   const proc = Bun.spawn(cmd, { cwd, stdout: 'pipe', stderr: 'pipe' })
@@ -47,7 +48,7 @@ export async function runTypecheck(root: string): Promise<{ run: TypecheckRun, o
 // The line an error points at, read from the app's file, and a caret under its column: `bun check` prints one only to an agent, tsc only to a terminal.
 function frameAt(root: string, file: string, line: number, col: number): string | undefined {
   const path = join(root, file)
-  const text = existsSync(path) ? readFileSync(path, 'utf8').split('\n')[line - 1] : undefined
+  const text = existsSync(path) ? readFileSync(path, 'utf8').split(LINE_BREAK_RE)[line - 1] : undefined
   if (text === undefined)
     return undefined
   const gutter = `${line} | `

@@ -57,8 +57,11 @@ function watchSwaps(outDir: string, isStatic: boolean, current: () => PrunelleAp
   const shown = relative(root, outDir) || '.'
   // A `--static` export has no manifest: the folder being back with files in it is the sign.
   const landed = (): boolean => existsSync(join(outDir, 'manifest.json')) || (isStatic && existsSync(outDir) && readdirSync(outDir).length > 0)
-  // Each build lands as a new folder, so its inode tells a new build from the one served: the two events of one swap, read late on a loaded machine, load it once.
-  const folderId = (): number | undefined => statSync(outDir, { throwIfNoEntry: false })?.ino
+  // Each build lands as a new folder, so its inode and birth time tell a new build from the one served: the two events of one swap, read late on a loaded machine, load it once, and a folder given the inode of a deleted one is still new.
+  const folderId = (): string | undefined => {
+    const stat = statSync(outDir, { throwIfNoEntry: false })
+    return stat === undefined ? undefined : `${stat.ino}:${stat.birthtimeMs}`
+  }
   let servedId = folderId()
   let held: { promise: Promise<PrunelleApp>, resolve: (app: PrunelleApp) => void, reject: (err: unknown) => void } | undefined
   let loading = false
@@ -99,8 +102,10 @@ function watchSwaps(outDir: string, isStatic: boolean, current: () => PrunelleAp
     const prev = current()
     let loaded: PrunelleApp | undefined
     try {
-      if (!landed())
+      if (!landed()) {
+        servedId = undefined
         throw new Error(isStatic ? `${shown}/ is missing or empty` : `${shown}/manifest.json is missing`)
+      }
       const id = folderId()
       if (id !== servedId) {
         loaded = (await startBuiltApp({ root, outDir })).app

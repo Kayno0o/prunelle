@@ -186,7 +186,7 @@ describe('prunelle mcp tools (#19)', () => {
   it('check returns JSON diagnostics for clean and broken apps', async () => {
     const cleanRoot = makeTempApp(BASE_APP_FILES)
     const cleanDisp = createPrunelleMcpDispatcher({ root: cleanRoot })
-    const clean = await callTool<{ ok: boolean, checkedFiles: number, errors: unknown[], warnings: unknown[] }>(
+    const clean = await callTool<{ ok: boolean, checkedFiles: number, errors: unknown[], warnings: unknown[], experimental: string[] }>(
       cleanDisp,
       'check',
       { skipTypecheck: true },
@@ -195,12 +195,14 @@ describe('prunelle mcp tools (#19)', () => {
     expect(clean.data?.ok).toBe(true)
     expect(clean.data?.checkedFiles).toBeGreaterThanOrEqual(4)
     expect(clean.data?.errors).toEqual([])
+    expect(clean.data?.experimental).toEqual([])
 
     const brokenRoot = makeTempApp({
       'src/routes/index.tsx': `export default function Home() { return <button type="button" onclick={() => {}}>bad</button> }`,
+      'prunelle.config.ts': 'export default { plugins: [{ name: \'@prunellejs/jobs\' }] }\n',
     })
     const brokenDisp = createPrunelleMcpDispatcher({ root: brokenRoot })
-    const broken = await callTool<{ ok: boolean, errors: { file?: string, line?: number, col?: number, message: string }[] }>(
+    const broken = await callTool<{ ok: boolean, errors: { file?: string, line?: number, col?: number, message: string }[], experimental: string[] }>(
       brokenDisp,
       'check',
       { skipTypecheck: true },
@@ -212,6 +214,7 @@ describe('prunelle mcp tools (#19)', () => {
     expect(broken.data?.errors[0]?.line).toBeGreaterThan(0)
     expect(broken.data?.errors[0]?.col).toBeGreaterThan(0)
     expect(broken.data?.errors[0]?.message).toContain('onClick')
+    expect(broken.data?.experimental).toEqual(['@prunellejs/jobs'])
   })
 
   it('inspect returns routes, islands, actions, and plugins as JSON', async () => {

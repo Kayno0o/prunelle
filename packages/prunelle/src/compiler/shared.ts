@@ -320,12 +320,12 @@ export function blockReturnsJsx(block: BlockStatement, jsxNodes?: WeakSet<Node>)
   return found
 }
 
-/** Whether an element shows the `children` of its spreads, as React and Solid render `<button {...props} />` (#506): one with a spread and no JSX children or `innerHTML`, and whose content is not its value (`<textarea>`, `<select>`). */
+/** Whether an element shows the `children` of its spreads, as React and Solid render `<button {...props} />` (#506): one with a spread and no JSX children or `innerHTML`, that holds content, and whose content is not its value (`<textarea>`, `<select>`). */
 export function showsSpreadChildren(tag: string, node: JSXElement): boolean {
   const { attributes } = node.openingElement
   return attributes.some(attr => attr.type === 'JSXSpreadAttribute')
     && !attributes.some(attr => attr.type === 'JSXAttribute' && attr.name.type === 'JSXIdentifier' && attr.name.name === 'innerHTML')
-    && !RAW_TEXT_ELEMENTS.has(tag) && tag !== 'textarea' && tag !== 'select'
+    && !VOID_ELEMENTS.has(tag) && !RAW_TEXT_ELEMENTS.has(tag) && tag !== 'textarea' && tag !== 'select'
     && filterMeaningfulChildren(node.children).length === 0
 }
 

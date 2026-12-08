@@ -6,7 +6,7 @@ import type { ExprContext } from './expr-context'
 import { URL_ATTRS } from '../attrs'
 import { DELEGATED_EVENTS, SVG_CHILD_TAGS, tryHoistLoopEventHandler } from './emit'
 import { isStaticPropExpr } from './props'
-import { cleanJsxText, DOM_PROPS, escapeRawText, escapeStaticAttr, EVENT_ATTR, filterMeaningfulChildren, isBlockedAttr, isStringBoolAttr, isUnsafeUrlAttr, jsxTagName, unwrapTsExpr } from './shared'
+import { cleanJsxText, DOM_PROPS, escapeRawText, escapeStaticAttr, EVENT_ATTR, filterMeaningfulChildren, isBlockedAttr, isStringBoolAttr, isUnsafeUrlAttr, jsxTagName, showsSpreadChildren, unwrapTsExpr } from './shared'
 import { formatStaticAttrValue, formatStaticStyleExpr, staticLiteralOrTemplate } from './ssr-helpers'
 
 export { collectStaticStyleNames } from './emit'
@@ -428,10 +428,11 @@ function compileSpreadAttributes(ctx: ElementAttrCompileContext, isSelect: boole
     targetOps.push(op)
   if (innerHtmlAttr !== undefined && !innerHtmlAfterSpread)
     emitInnerHtmlOp(ctx, innerHtmlAttr, targetOps)
+  const spreader = use(showsSpreadChildren(ctx.tag, el) ? 'spreadChildren' : 'spread')
   if (soleSpreadExpr !== undefined)
-    targetOps.push(`${use('spread')}(${elVar}, () => (${soleSpreadExpr}));`)
+    targetOps.push(`${spreader}(${elVar}, () => (${soleSpreadExpr}));`)
   else if (entries.length > 0)
-    targetOps.push(`${use('spread')}(${elVar}, () => ({ ${entries.join(', ')} }));`)
+    targetOps.push(`${spreader}(${elVar}, () => ({ ${entries.join(', ')} }));`)
   if (innerHtmlAttr !== undefined && innerHtmlAfterSpread)
     emitInnerHtmlOp(ctx, innerHtmlAttr, targetOps)
   if (postSpreadRef !== undefined)
