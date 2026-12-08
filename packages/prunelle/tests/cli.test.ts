@@ -121,6 +121,19 @@ describe('#3568 CLI argument parsing, plugin commands & dev config fidelity', ()
     }
   })
 
+  test('prunelle new names the legal pages an app must fill in before publishing, and a plugin gets no such line (#495)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'prunelle-495-new-'))
+    try {
+      const app = await prunelle(['new', 'site', '--template', 'fullstack'], dir)
+      expect(app.code).toBe(0)
+      expect(app.out).toContain('\nBefore you publish, replace the placeholders in src/routes/legal.tsx and src/routes/accessibilite.tsx: French law asks for both, and prunelle check warns until they are filled in.\n')
+      expect((await prunelle(['new', 'kit', '--template', 'plugin'], dir)).out).not.toContain('Before you publish')
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   test('an unknown option is a usage error that exits 2 and names the option', async () => {
     const res = await prunelle(['check', '--nope'])
     expect(res.code).toBe(2)

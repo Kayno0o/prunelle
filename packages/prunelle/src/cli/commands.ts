@@ -59,7 +59,7 @@ function newCommand(cwd: string): Commands[string] {
         force: { type: 'boolean', description: 'write into a folder that is not empty' },
         root: ROOT,
       }, { positionals: ['<dir>'], exits: [OK, [1, 'the folder is not empty'], USAGE_EXIT] })
-      const { scaffoldProject } = await import('./new')
+      const [{ scaffoldProject }, { DEFAULT_DECLARATION_PATH }] = await Promise.all([import('./new'), import('../a11y/declaration')])
       const template = (values.template ?? 'minimal') as ScaffoldTemplate
       const res = await failing('new', async () => scaffoldProject(rootOf(cwd, values.root, dir), { template, force: values.force === true }))
 
@@ -67,6 +67,8 @@ function newCommand(cwd: string): Commands[string] {
         console.log(`prunelle new: overwrote ${file}`)
       console.log(`Created Prunelle (${template}) project in ${res.root} (${res.files.length} files)`)
       console.log(`\nNext steps:\n  cd ${dir}\n  bun install\n  ${template === 'plugin' ? 'bun test' : 'bun run dev'}`)
+      if (template !== 'plugin')
+        console.log(`\nBefore you publish, replace the placeholders in src/routes/legal.tsx and ${DEFAULT_DECLARATION_PATH}: French law asks for both, and prunelle check warns until they are filled in.`)
       return 0
     },
   }

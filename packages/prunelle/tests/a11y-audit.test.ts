@@ -271,12 +271,12 @@ describe('accessibility statement from a recorded manual audit (#106)', () => {
   it('opens <main> only when no layout above the page renders one', () => {
     const withMain = statementApp('export default function Layout(props: { children?: unknown }) {\n  return <main id="content">{props.children}</main>\n}\n')
     const nested = draftAccessibilityStatement({ root: withMain, outPath: 'src/routes/aide/accessibilite.tsx', write: false }).content
-    expect(nested).toContain('      <article lang="fr">\n        <h1>')
+    expect(nested).toContain('      <article>\n        <h1>')
     expect(nested).toContain('      </article>\n    </>')
     expect(nested).not.toContain('<main')
     const withoutMain = statementApp('export default function Layout(props: { children?: unknown }) {\n  return <div>{props.children}</div>\n}\n')
     const alone = draftAccessibilityStatement({ root: withoutMain, write: false }).content
-    expect(alone).toContain('      <main lang="fr">\n        <h1>')
+    expect(alone).toContain('      <main>\n        <h1>')
     expect(alone).toContain('      </main>\n    </>')
     rmSync(withMain, { recursive: true, force: true })
     rmSync(withoutMain, { recursive: true, force: true })
@@ -324,7 +324,7 @@ describe('accessibility statement from a recorded manual audit (#106)', () => {
     const dir = statementApp()
     draftAccessibilityStatement({ root: dir })
     expect(await statementWarnings(dir)).toEqual([
-      'src/routes/accessibilite.tsx:18:19: warning: [rgaa/accessibility-statement] The accessibility statement still holds "[à compléter ...]" placeholders: the RGAA requires it to name the publisher, the site it covers and the pages audited, and to give a contact for accessibility feedback; replace every placeholder in src/routes/accessibilite.tsx.',
+      'src/routes/accessibilite.tsx:20:19: warning: [rgaa/accessibility-statement] The accessibility statement still holds "[à compléter ...]" placeholders: the RGAA requires it to name the publisher, the site it covers and the pages audited, and to give a contact for accessibility feedback; replace every placeholder in src/routes/accessibilite.tsx.',
     ])
     const filled = draftAccessibilityStatement({ root: dir, force: true, organization: 'Mairie', siteUrl: 'https://mairie.fr', contactEmail: 'a11y@mairie.fr', report: auditOf(['/']) })
     expect(await statementWarnings(dir)).toHaveLength(1)

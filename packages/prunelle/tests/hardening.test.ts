@@ -477,7 +477,7 @@ describe('Milestone 4: prunelle new scaffolder & prunelle check validator', () =
       expect(checked).toMatchObject({ ok: true, errors: [] })
       expect(checked.warnings).toHaveLength(template === 'app' ? 7 : template === 'blog' ? 3 : 2)
 
-      expect(checked.warnings[0]).toStartWith('src/routes/accessibilite.tsx:18:')
+      expect(checked.warnings[0]).toStartWith('src/routes/accessibilite.tsx:20:')
       expect(checked.warnings[0]).toContain('[rgaa/accessibility-statement]')
       expect(checked.warnings[1]).toStartWith('src/routes/legal.tsx:13:')
       expect(checked.warnings[1]).toContain('[lcen/legal-notice]')
@@ -494,6 +494,8 @@ describe('Milestone 4: prunelle new scaffolder & prunelle check validator', () =
       if (template === 'blog')
         expect(checked.warnings[2]).toContain('[seo/missing-image-file] seo({ image }) is "/og.png", but public/og.png does not exist')
       expect((await build({ root: dir, minify: false, precompress: false })).routes.map(r => r.path)).toContain('/')
+      // #495: the statement is French whatever the template's lang, and says so on the whole page.
+      expect(readFileSync(join(dir, 'dist/prerendered/accessibilite/index.html'), 'utf8')).toStartWith('<!DOCTYPE html><html lang="fr">')
       const json = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { name: string, scripts: Record<string, string>, dependencies: Record<string, string>, devDependencies: Record<string, string> }
       expect(json.name).toBe('my-app')
       expect(json.scripts.test).toBe('bun test')

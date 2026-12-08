@@ -240,6 +240,8 @@ export function draftAccessibilityStatement(options: AccessibilityDeclarationOpt
 import { Head } from 'prunelle'
 
 export const prerender = true
+// Rédigée en français quelle que soit la langue du site : \`lang\` donne à toute la page, <title> compris, la langue de son texte.
+export const lang = 'fr'
 
 export default function Accessibilite() {
   return (
@@ -247,7 +249,7 @@ export default function Accessibilite() {
       <Head>
         <title>Déclaration d'accessibilité</title>
       </Head>
-      <${wrapper} lang="fr">
+      <${wrapper}>
         <h1>Déclaration d'accessibilité</h1>
         <p>
           <strong>${escapeJsxText(org)}</strong> s'engage à rendre ses sites internet, intranet, extranet et ses progiciels
