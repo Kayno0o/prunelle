@@ -4,6 +4,7 @@
 
 import { readFileSync, writeFileSync } from 'node:fs'
 import { Glob } from 'bun'
+import { lastMinorTag, minorRefusal } from './release-cadence'
 
 const args = process.argv.slice(2)
 const dryRun = args.includes('--dry-run')
@@ -41,6 +42,16 @@ const corePkg = JSON.parse(readFileSync(corePkgPath, 'utf8')) as { version: stri
 const next = nextVersion(corePkg.version, level)
 const tag = `v${next}`
 
+const early = process.env.PRUNELLE_EARLY_MINOR?.trim()
+if (next.endsWith('.0')) {
+  const tags = Bun.spawnSync(['git', 'tag', '--sort=-creatordate', '--format=%(refname:short) %(creatordate:iso-strict)']).stdout.toString().split('\n')
+  const refusal = minorRefusal(lastMinorTag(tags), new Date())
+  if (refusal !== undefined && !early) {
+    console.error(refusal)
+    process.exit(1)
+  }
+}
+
 if (dryRun) {
   console.log(`${corePkg.version} -> ${next} (${tag})`)
   process.exit(0)
@@ -75,6 +86,6 @@ run(['bun', 'install', '--silent'])
 run(['bun', 'install', '--silent', '--cwd', 'docs'])
 run(['git', 'add', ...manifests, 'bun.lock', 'docs/bun.lock'])
 run(['git', 'commit', '-m', `chore(release): ${tag}`])
-run(['git', 'tag', '-a', tag, '-m', `Prunelle ${tag}`])
+run(['git', 'tag', '-a', tag, '-m', early && next.endsWith('.0') ? `Prunelle ${tag}\n\nEarly minor: ${early}` : `Prunelle ${tag}`])
 
 console.log(tag)

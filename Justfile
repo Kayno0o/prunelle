@@ -93,6 +93,7 @@ release level:
 	[ -z "$(git status --porcelain)" ] || { echo "working tree is dirty; commit or stash first" >&2; exit 1; }
 	git fetch -q origin "$branch"
 	[ "$(git rev-parse HEAD)" = "$(git rev-parse "origin/$branch")" ] || { echo "$branch differs from origin/$branch: pull or push first" >&2; exit 1; }
+	bun scripts/version.ts {{level}} --dry-run
 	ft ci -b "$branch" --workflow test.yml
 	tag="$(bun scripts/version.ts {{level}} | tail -n 1)"
 	if ! bun run verify; then
