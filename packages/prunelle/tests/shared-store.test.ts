@@ -207,14 +207,19 @@ describe.skipIf(postgresUrl === '')('a shared store on Postgres starting to read
   it('hands a subscriber a message published between its first read and its LISTEN', async () => {
     const [a, b] = await twoProcesses(postgresUrl, FAST_STORE)
     const listen = a.sql.listen.bind(a.sql)
-    spyOn(a.sql, 'listen').mockImplementation(async (...args) => {
+    const spy = spyOn(a.sql, 'listen').mockImplementation(async (...args) => {
       await b.publish('live', 'meanwhile')
       return listen(...args)
     })
-    const received: string[] = []
-    a.subscribe('live', payload => received.push(payload))
-    await until(() => received.length > 0, 3000)
-    expect(received).toEqual(['meanwhile'])
+    try {
+      const received: string[] = []
+      a.subscribe('live', payload => received.push(payload))
+      await until(() => received.length > 0, 3000)
+      expect(received).toEqual(['meanwhile'])
+    }
+    finally {
+      spy.mockRestore()
+    }
   })
 })
 
