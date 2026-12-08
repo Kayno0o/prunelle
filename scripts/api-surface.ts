@@ -301,7 +301,7 @@ if (import.meta.main) {
         console.error(broken.map(changeLine).join('\n'))
         return fail(`${broken.length} export${broken.length === 1 ? '' : 's'} of a stable package changed since ${tag}`, 1, 'restore them, or say why in a commit message line: `BREAKING CHANGE: <why>` when an app has to change, which the release notes list and which makes the next release a minor, or `API-change: <why>` when none has to (a member added to a type the app only receives, a type printed another way)')
       }
-      console.log(`✓ api surface recorded (${Object.keys(current).length} entry points)${broken.length > 0 ? `, ${broken.length} breaking change${broken.length === 1 ? '' : 's'} since ${tag} announced` : ''}`)
+      console.log(`✓ api surface recorded (${Object.keys(current).length} entry points)${broken.length > 0 ? `, ${broken.length} change${broken.length === 1 ? '' : 's'} since ${tag} accounted for by a commit message` : ''}`)
       return 0
     },
   })
