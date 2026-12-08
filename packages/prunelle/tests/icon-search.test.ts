@@ -175,6 +175,12 @@ describe('findIcons', () => {
     expect(findIcons(['user-x', 'user-2', 'user', 'user-plus'], 'add user')).toEqual(['user-plus', 'user', 'user-x', 'user-2'])
   })
 
+  it('credits a word a name repeats once, so the name ranks by its length alone', () => {
+    replaceTable({ add: 'plus 80' })
+
+    expect(findIcons(['plus-x-plus', 'plus-x'], 'add')).toEqual(['plus-x', 'plus-x-plus'])
+  })
+
   it('respells a typo into the most used of equally close words', () => {
     expect(findIcons(['mark', 'dark', 'bark', 'park', 'park-car', 'park-bus'], 'tark')).toEqual(['dark', 'bark', 'park', 'park-car', 'park-bus'])
   })
