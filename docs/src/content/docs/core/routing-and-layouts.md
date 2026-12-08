@@ -65,7 +65,7 @@ When the page is an island, its `data` reaches the browser. The compiler sends o
 
 ### Route patterns are types
 
-When the app has a `tsconfig.json`, `prunelle dev`, `prunelle build` and `prunelle check` write `src/prunelle-routes.d.ts` with the pattern of every route file. From then on `RouteContext<'/posts/[slug]'>`, `PageProps<'/posts/[slug]'>` and `href()` refuse a pattern that no route file serves, in the editor and in the typecheck of `prunelle check`, which writes the file before it typechecks. The templates keep the file out of git.
+When the app has a `tsconfig.json`, `prunelle dev`, `prunelle build` and `prunelle check` write `src/prunelle-routes.d.ts` with the pattern of every route file. From then on `RouteContext<'/posts/[slug]'>`, `PageProps<'/posts/[slug]'>` and `href()` refuse a pattern that no route file serves, in the editor and in the typecheck of `prunelle check`, which writes the file before it typechecks. The templates keep the file out of git. The file also types `testApp().import(path)` with the modules the server bundles, and it describes one app: give each app its own tsconfig program, since one program over two apps fails with TS2717 on the module paths they share.
 
 `href()`, from `prunelle`, builds the path of a route from its pattern and params, so a link follows the route when its folder is renamed:
 

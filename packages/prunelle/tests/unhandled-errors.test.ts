@@ -5,6 +5,9 @@ import { join } from 'node:path'
 import { build } from '../src/build/index'
 import { devServer } from '../src/dev/index'
 import { handleOpenEditorRequest } from '../src/dev/open-editor'
+import { makeDevReloadAssets } from '../src/dev/reload'
+import { frameLocation, devErrorView } from '../src/server/dev-error'
+import { createErrorNotifier } from '../src/server/errors'
 import { createServer, definePlugin } from '../src/server/index'
 import { testApp } from '../src/test/index'
 
@@ -294,7 +297,11 @@ describe('#494 prunelle dev shows a build error and a page that throws on one pa
     const log = spyOn(console, 'error').mockImplementation(() => {})
     const shown = (html: string): string => html.slice(0, html.indexOf('<details>'))
     try {
-      const thrown = await (await fetch(`${srv.url}/`, { headers: { accept: 'text/html' } })).text()
+      const thrownRes = await fetch(`${srv.url}/`, { headers: { accept: 'text/html' } })
+      const thrown = await thrownRes.text()
+      // The browser runs the page's <style> and the reload script only when the CSP names their hashes.
+      const style = /<style>([^<]*)<\/style>/.exec(thrown)![1]!
+      expect(thrownRes.headers.get('content-security-policy')).toBe(`default-src 'self'; script-src 'self' ${makeDevReloadAssets('/_pru').hash}; style-src 'sha256-${new Bun.CryptoHasher('sha256').update(style).digest('base64')}'`)
       expect(thrown).toContain('<h1>Error in GET /</h1><p class="msg">TypeError: undefined is not an object (evaluating &#x27;items[0].toUpperCase&#x27;)</p>')
       expect(thrown).toContain(`<button type="button" data-pru-open data-pru-src="${dir}/src/routes/index.tsx:3:`)
       // Bun's column counts in the compiled module, past the end of this line, so the whole line is underlined.
@@ -352,10 +359,70 @@ describe('#494 prunelle dev shows a build error and a page that throws on one pa
       expect(src).toStartWith(`${dir}/src/routes/index.tsx:3:`)
       expect(page).toContain(`<pre class="stack">at explode (${dir}/node_modules/explode/index.js:2:`)
       expect(page).toContain('.closest(e.altKey?\'[data-pru-src]\':\'[data-pru-open]\')')
+      // A refusal (no editor set, a file outside the app) shows on the button instead of nothing happening.
+      expect(page).toContain('if(!r.ok&&t.tagName===\'BUTTON\')r.json().then(j=>{t.textContent=j.error||\'Could not open the file\'}')
     }
     finally {
       quiet.mockRestore()
       srv.stop()
+    }
+  })
+})
+
+describe('#494 the dev error view reads any stack prunelle dev meets', () => {
+  const own = (file: string): string => join(realpathSync(PRUNELLE_PKG_DIR), 'src', file)
+
+  it('keeps a path holding a space or a route group whole, folds prunelle\'s frames, file URLs and native ones, and keeps a message line opening with "at"', () => {
+    const dir = realpathSync(appWith({ 'My App/src/routes/(admin)/x.tsx': 'export default function X() {\n  return check()\n}\n' }))
+    const file = join(dir, 'My App/src/routes/(admin)/x.tsx')
+    const view = devErrorView([
+      'Error: the form is missing fields:',
+      '  at least one of name, email',
+      `    at X (${file}:2:10)`,
+      `    at renderPage (${own('server/routing.ts')}:520:22)`,
+      `    at file://${own('ssr/context.ts')}:486:11`,
+      '    at processTicksAndRejections (native)',
+    ].join('\n'))
+    expect(view).toMatchObject({
+      message: 'Error: the form is missing fields:\n  at least one of name, email',
+      at: { file, line: 2, src: `${file}:2:10` },
+      frame: '  1 | export default function X() {\n  2 |   return check()\n    |          ^\n  3 | }',
+      frames: [`at X (${file}:2:10)`],
+    })
+    expect(view.hidden).toHaveLength(3)
+  })
+
+  it('reads a frame\'s location from a Windows path, a file URL and a bare frame', () => {
+    expect(frameLocation('    at f (C:\\app\\src\\x.ts:3:4)')).toEqual({ path: 'C:\\app\\src\\x.ts', line: 3, col: 4 })
+    expect(frameLocation('    at file:///tmp/a%20b/x.ts:3:4')).toEqual({ path: '/tmp/a b/x.ts', line: 3, col: 4 })
+    expect(frameLocation('    at async /tmp/x.ts:7:1')).toEqual({ path: '/tmp/x.ts', line: 7, col: 1 })
+    expect(frameLocation('    at processTicksAndRejections (native)')).toBeUndefined()
+  })
+
+  it('folds prunelle\'s source only, so an app or a fixture inside its package keeps its frames', () => {
+    const fixture = join(realpathSync(PRUNELLE_PKG_DIR), 'tests/fixtures/app/src/x.ts')
+    expect(devErrorView(`Error: x\n    at f (${fixture}:1:1)`).frames).toHaveLength(1)
+  })
+
+  it('reads a build error\'s header in a folder holding a space', () => {
+    const view = devErrorView('Error: src/routes/my page.tsx:2:10: error: prunelle compiler: syntax error\n  2 | <p\n    | ^', '/tmp/My App')
+    expect(view.message).toBe('prunelle compiler: syntax error')
+    expect(view.at).toEqual({ file: '/tmp/My App/src/routes/my page.tsx', line: 2, src: '/tmp/My App/src/routes/my page.tsx:2:10' })
+    expect(view.frame).toBe('  2 | <p\n    | ^')
+  })
+
+  it('prints an error\'s cause and an AggregateError\'s errors in the dev log', () => {
+    const log = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const notify = createErrorNotifier(undefined, [], { dev: true })
+      notify(new Error('save failed', { cause: new AggregateError([new Error('disk full')], 'writes failed') }), new Request('http://localhost/save'), 'route')
+      const printed = String(log.mock.calls[0]![0])
+      expect(printed).toStartWith('prunelle: unhandled error in route GET /save\nError: save failed\n')
+      expect(printed).toContain('\nCaused by: AggregateError: writes failed\n')
+      expect(printed).toContain('\nHolds: Error: disk full\n')
+    }
+    finally {
+      log.mockRestore()
     }
   })
 })

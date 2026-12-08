@@ -49,6 +49,20 @@ export function devErrorResponse(error: unknown, request: Request): Response {
   return new Response(request.method === 'HEAD' ? null : devErrorText(view), { status: 500, headers: { 'content-type': 'text/plain; charset=utf-8' } })
 }
 
+/** An unhandled error as dev prints it, followed by its causes and, for an AggregateError, the errors it holds, each folded the same way. */
+function devErrorLog(error: unknown, depth = 0): string {
+  const out = [devErrorText(devErrorView(errorDetail(error)))]
+  if (depth >= 4 || !(error instanceof Error))
+    return out[0]!
+  if (error.cause !== undefined)
+    out.push(`Caused by: ${devErrorLog(error.cause, depth + 1)}`)
+  if (error instanceof AggregateError) {
+    for (const inner of error.errors)
+      out.push(`Holds: ${devErrorLog(inner, depth + 1)}`)
+  }
+  return out.join('\n')
+}
+
 export interface ErrorNotifierOptions {
   /** With no `onError` hook to hear an unhandled error, `console.error` does (unless a `sink` captures it outside dev, as `testApp` and prerender do). */
   dev?: boolean | undefined
@@ -77,7 +91,7 @@ export function createErrorNotifier(onError: ((info: ServerErrorInfo) => void) |
       if (options.format === 'json')
         console.error(errorJsonLine(normalized, request, source, requestId))
       else if (options.dev === true)
-        console.error(`prunelle: unhandled error in ${source} ${request.method} ${new URL(request.url).pathname}${idSuffix}\n${devErrorText(devErrorView(errorDetail(normalized)))}`)
+        console.error(`prunelle: unhandled error in ${source} ${request.method} ${new URL(request.url).pathname}${idSuffix}\n${devErrorLog(normalized)}`)
       else
         console.error(`prunelle: unhandled error in ${source} ${request.method} ${new URL(request.url).pathname}${idSuffix}`, normalized)
     }

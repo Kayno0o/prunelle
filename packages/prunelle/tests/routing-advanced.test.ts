@@ -430,6 +430,7 @@ describe('route patterns are types: href(), RouteContext and PageProps refuse on
       'src/routes/_layout.tsx': 'import type { LayoutProps } from \'prunelle\'\nexport default function Layout({ children }: LayoutProps) { return <main>{children}</main> }\n',
       'src/actions/greet.ts': 'import type { StandardSchemaV1 } from \'prunelle/server\'\nimport { action } from \'prunelle/server\'\nconst name: StandardSchemaV1<{ name: string }> = { \'~standard\': { version: 1, vendor: \'test\', validate: raw => ({ value: { name: String((raw as { name?: unknown }).name) } }) } }\nexport const greet = action(name, async input => input.name)\n',
       'src/actions/unused.ts': 'import { action } from \'prunelle/server\'\nexport const unused = action(async () => 1)\n',
+      'src/routes/_helper.ts': 'import { action } from \'prunelle/server\'\nexport const helper = action(async () => 1)\n',
       'src/form.ts': [
         'import { testApp } from \'prunelle/test\'',
         'const app = await testApp({ root: import.meta.dir })',

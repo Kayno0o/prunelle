@@ -2,12 +2,16 @@
 
 import { existsSync, readFileSync } from 'node:fs'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { codeFrame } from '../code-frame'
 
-const PRUNELLE_DIR = `${resolve(import.meta.dir, '../..')}${sep}`
+// prunelle's own source, not the whole package: an app or a fixture under its folder keeps its frames.
+const PRUNELLE_SRC = `${resolve(import.meta.dir, '..')}${sep}`
 const STACK_LINE_RE = /^\s+at\s/
-const FRAME_LOCATION_RE = /\(?([^\s()]+):(\d+):(\d+)\)?$/
-const DIAGNOSTIC_RE = /^(?:\w*Error: )?(\S+?):(\d+):(\d+): error: /
+// `at fn (path:1:2)` takes everything inside the first parenthesis, so a path holding a space or a route group's `(name)` stays whole; `at path:1:2` has none.
+const PAREN_FRAME_RE = /\((.+):(\d+):(\d+)\)$/
+const BARE_FRAME_RE = /^\s*at\s+(?:async\s+)?(.+):(\d+):(\d+)$/
+const DIAGNOSTIC_RE = /^(?:\w*Error: )?(.+?):(\d+):(\d+): error: /
 const LINE_BREAK_RE = /\r?\n/
 const LEADING_SPACE_RE = /^\s*/
 
@@ -24,10 +28,13 @@ export interface DevErrorView {
 
 /** Reads an error's text, a compile error's `file:line:col: error:` header and code frame included; `root` resolves that header's path. */
 export function devErrorView(text: string, root = process.cwd()): DevErrorView {
-  const lines = text.split(LINE_BREAK_RE)
-  const stackStart = lines.findIndex(line => STACK_LINE_RE.test(line))
-  const head = stackStart === -1 ? lines : lines.slice(0, stackStart)
-  const stack = stackStart === -1 ? [] : lines.slice(stackStart).filter(line => STACK_LINE_RE.test(line))
+  const lines = text.trimEnd().split(LINE_BREAK_RE)
+  // The stack is the run of frame lines the text ends with, so a message line opening with "at" stays in the message.
+  let stackStart = lines.length
+  while (stackStart > 0 && isStackLine(lines[stackStart - 1]!))
+    stackStart--
+  const head = lines.slice(0, stackStart)
+  const stack = lines.slice(stackStart)
   const frames: string[] = []
   const hidden: string[] = []
   for (const line of stack)
@@ -40,16 +47,23 @@ export function devErrorView(text: string, root = process.cwd()): DevErrorView {
   }
   const message = head.join('\n').trimEnd()
   for (const line of stack) {
-    const location = FRAME_LOCATION_RE.exec(line)
-    if (location === null || isOwnFrame(line) || location[1]!.includes(`${sep}node_modules${sep}`) || !isAbsolute(location[1]!))
+    const location = frameLocation(line)
+    if (location === undefined || isOwnFrame(line) || location.path.includes(`${sep}node_modules${sep}`) || !isAbsolute(location.path) || !existsSync(location.path))
       continue
-    const source = existsSync(location[1]!) ? readFileSync(location[1]!, 'utf8').split(LINE_BREAK_RE) : undefined
-    if (source === undefined)
-      continue
-    const at = located(location[1]!, Number(location[2]), Number(location[3]))
-    return { message, at, frame: runtimeFrame(source, at.line, Number(location[3])), frames, hidden }
+    const source = readFileSync(location.path, 'utf8').split(LINE_BREAK_RE)
+    const at = located(location.path, location.line, location.col)
+    return { message, at, frame: runtimeFrame(source, location.line, location.col), frames, hidden }
   }
   return { message, frames, hidden }
+}
+
+/** The file, line and column a stack line names, a `file://` URL read as its path. */
+export function frameLocation(line: string): { path: string, line: number, col: number } | undefined {
+  const match = PAREN_FRAME_RE.exec(line) ?? BARE_FRAME_RE.exec(line)
+  if (match === null)
+    return undefined
+  const path = match[1]!.startsWith('file://') ? fileURLToPath(match[1]!) : match[1]!
+  return { path, line: Number(match[2]), col: Number(match[3]) }
 }
 
 /** The error as the terminal prints it: what the page shows, prunelle's frames counted rather than listed. */
@@ -66,7 +80,8 @@ export function devErrorText(view: DevErrorView): string {
 }
 
 const PAGE_CSS = 'body{margin:0;background:#fbfafc;color:#1f1d24;font:13px/1.5 Inter,"Segoe UI",Roboto,sans-serif}main{padding:2rem 2.5rem}h1{margin:0 0 .25rem;font-size:.85rem;font-weight:600;color:#a3262a}p{margin:0}.msg{font-size:1rem;font-weight:500;white-space:pre-wrap;overflow-wrap:anywhere}.file{display:flex;align-items:center;gap:.75rem;margin:1.25rem 0 .5rem;font-family:"JetBrains Mono",Menlo,Consolas,monospace}button{font:inherit;font-family:Inter,"Segoe UI",Roboto,sans-serif;min-height:2rem;padding:0 .75rem;border:1px solid #d9d4e0;border-radius:6px;background:#fff;color:#1f1d24;cursor:pointer}button:hover{background:#f3f0f7}pre{margin:0;padding:.75rem 1rem;border:1px solid #ece8f1;border-radius:8px;background:#fff;overflow-x:auto;font:12.5px/1.6 "JetBrains Mono",Menlo,Consolas,monospace}.frame{background:#fdf3f3;border-color:#f3d5d6}.stack{margin-top:1rem}details{margin-top:.75rem;color:#6b6575}summary{cursor:pointer;padding:.5rem 0}@media (max-width:40rem){main{padding:1.5rem 1rem}button,summary{min-height:44px}summary{display:flex;align-items:center}}details pre{margin-top:.5rem;color:#6b6575}.hint{margin-top:1.5rem;color:#6b6575}'
-const PAGE_CSS_HASH = `sha256-${new Bun.CryptoHasher('sha256').update(PAGE_CSS).digest('base64')}`
+// Hashed on the first error page, so a production server importing this module pays nothing.
+let pageCssHash: string | undefined
 
 /** The dev error page, with its own CSP: the dev server adds its reload script's hash, whose click handler opens the file in the editor. */
 export function devErrorPage(view: DevErrorView, title: string): Response {
@@ -78,15 +93,20 @@ export function devErrorPage(view: DevErrorView, title: string): Response {
   const frames = view.frames.length === 0 ? '' : `<pre class="stack">${esc(view.frames.join('\n'))}</pre>`
   const hidden = view.hidden.length === 0 ? '' : `<details><summary>${view.hidden.length} prunelle frame${view.hidden.length === 1 ? '' : 's'}</summary><pre>${esc(view.hidden.join('\n'))}</pre></details>`
   const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${PAGE_CSS}</style></head><body><main><h1>${esc(title)}</h1><p class="msg">${esc(view.message)}</p>${file}${frame}${frames}${hidden}<p class="hint">Save a fix and the page reloads.</p></main></body></html>`
+  pageCssHash ??= `sha256-${new Bun.CryptoHasher('sha256').update(PAGE_CSS).digest('base64')}`
   return new Response(html, {
     status: 500,
-    headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': `default-src 'self'; script-src 'self'; style-src '${PAGE_CSS_HASH}'` },
+    headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': `default-src 'self'; script-src 'self'; style-src '${pageCssHash}'` },
   })
 }
 
+function isStackLine(line: string): boolean {
+  return STACK_LINE_RE.test(line) && (line.trimEnd().endsWith(')') || frameLocation(line) !== undefined)
+}
+
 function isOwnFrame(line: string): boolean {
-  const path = FRAME_LOCATION_RE.exec(line)?.[1]
-  return path === undefined || path.startsWith(PRUNELLE_DIR) || path.startsWith('node:') || path.startsWith('bun:') || path.includes(`${sep}node_modules${sep}prunelle${sep}`)
+  const path = frameLocation(line)?.path
+  return path === undefined || path.startsWith(PRUNELLE_SRC) || path.startsWith('node:') || path.startsWith('bun:') || path.includes(`${sep}node_modules${sep}prunelle${sep}`)
 }
 
 /** A path inside the folder dev runs in, relative to it as a terminal links it; any other as it is. */
@@ -96,8 +116,9 @@ function displayPath(path: string): string {
 }
 
 function shortened(frame: string): string {
-  const path = FRAME_LOCATION_RE.exec(frame)?.[1]
-  return path === undefined || !isAbsolute(path) ? frame : frame.replace(path, displayPath(path))
+  const match = (PAREN_FRAME_RE.exec(frame) ?? BARE_FRAME_RE.exec(frame))?.[1]
+  const path = frameLocation(frame)?.path
+  return match === undefined || path === undefined || !isAbsolute(path) ? frame : frame.replace(match, displayPath(path))
 }
 
 function located(path: string, line: number, col: number): { file: string, line: number, src: string } {
