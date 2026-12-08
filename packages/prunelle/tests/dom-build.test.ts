@@ -481,7 +481,7 @@ describe('end-to-end build, SSR, and DOM hydration', () => {
       'src/routes/index.tsx': route('Toggle'),
       'src/routes/raw.tsx': route('Raw'),
     })
-    // Bun places the attribute bindings in that chunk or in the toggle island's own file from one build to the next, the same input either way (#513), so only the extras' place is held.
+    // Bun places the attribute bindings in that chunk or in the toggle island's own file from one build to the next, the same input either way (#513, oven-sh/bun#50252), so only the extras' place is held.
     expect(both.filter(([, js]) => js.includes('innerHTML takes the HTML string')).map(([name]) => name)).toEqual(['chunk'])
 
     const togglesOnly = (await buildApp({ 'src/components/Toggle.tsx': toggle, 'src/routes/index.tsx': route('Toggle') })).map(([, js]) => js).join('\n')
