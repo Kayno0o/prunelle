@@ -557,6 +557,45 @@ describe('#156 prop primitive analysis does not leak across components in one fi
   })
 })
 
+describe('#510 a rest prop is one object for the whole call', () => {
+  it('reads the same rest object each time, whose keys still follow the props', async () => {
+    GlobalRegistrator.register()
+    try {
+      const src = `
+        export function Badge({ count, ...rest }: { count: number, title: string }) {
+          seen.push(rest, rest)
+          return <p onClick={() => 1}>{count} {rest.title}</p>
+        }
+      `
+      const js = new Bun.Transpiler({ loader: 'ts' }).transformSync(compileDom('Badge.tsx', src).code)
+      const runtime: Record<string, unknown> = { ...domCore, ...domExtras }
+      const names = Object.keys(runtime)
+      const seen: unknown[] = []
+      const body = `${js.replace(/^\s*import .*\n/gm, '').replace(/export function /g, 'function ')}\nreturn { Badge }`
+      const { Badge } = new Function(...names.map(n => `__${n}`), 'seen', body)(...names.map(n => runtime[n]), seen) as {
+        Badge: (props: Record<string, unknown>) => Node
+      }
+      const title = signal('a')
+      const host = document.createElement('div')
+      const dispose = domCore.mount(host, () => Badge({ count: 1, get title() { return title.value } }))
+      expect(seen[0]).toBe(seen[1])
+      title.value = 'b'
+      expect(host.textContent).toBe('1 b')
+      dispose()
+    }
+    finally {
+      await GlobalRegistrator.unregister()
+    }
+  })
+
+  it('hides the destructured keys from every way of reading the rest, and refuses nothing to destructure', () => {
+    const rest = domExtras.omit({ count: 1, title: 't' }, ['count'])
+    expect([rest.count, 'count' in rest, 'title' in rest, Reflect.ownKeys(rest), Object.getOwnPropertyDescriptor(rest, 'count'), { ...rest }])
+      .toEqual([undefined, false, true, ['title'], undefined, { title: 't' }])
+    expect(() => domExtras.omit(undefined, [])).toThrow(TypeError)
+  })
+})
+
 describe('#157 handlers passed through prop spreads', () => {
   it('marks a DOM element spreading an object with on* or ref as interactive', () => {
     const inlineObj = `export default function Page() { return <button {...{ onClick: () => 1 }}>x</button> }`

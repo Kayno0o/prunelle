@@ -14,6 +14,8 @@ export interface PatternContext {
   compileExpression: (node: Node, rewrites: ReadonlyMap<string, string>) => string
 }
 
+const IDENTIFIER_RE = /^[\w$]+$/
+
 function hoistInto(ctx: PatternContext, hoisted: string[], init: string): string {
   const name = ctx.freshVar('__d')
   hoisted.push(`const ${name} = ${init};`)
@@ -75,7 +77,8 @@ function createBinder(
       if (prop.type === 'RestElement') {
         if (canOmit) {
           const restRead = `${use('omit')}(${src}, [${excludedKeys.join(', ')}])`
-          bind(prop.argument, restRead)
+          // A props object keeps its keys for the whole call, so its rest is made once: one object on every read, its getters still reactive. A nested source may be replaced, so its rest is read anew.
+          bind(prop.argument, IDENTIFIER_RE.test(src) ? hoist(restRead) : restRead)
         }
         continue
       }

@@ -71,17 +71,22 @@ export function propDefault<T>(fn: () => T, now: boolean): () => T {
   return get
 }
 
-export function omit(props: Record<string, unknown>, excluded: string[]): Record<string, unknown> {
-  const out: Record<string, unknown> = {}
-  const skip = new Set(excluded)
-  for (const key of Object.keys(props)) {
-    if (skip.has(key))
-      continue
-    const desc = Object.getOwnPropertyDescriptor(props, key)
-    if (desc !== undefined)
-      Object.defineProperty(out, key, desc)
-  }
-  return out
+// A rest prop: a live view of `props` without the destructured keys, so one object serves every read while its keys and values still follow the props. Its target is an empty object, so the descriptors it reports bind no proxy invariant.
+export function omit(source: unknown, excluded: string[]): Record<string, unknown> {
+  if (source == null)
+    throw new TypeError(`Cannot destructure '${source}' as it is ${source}.`)
+  // A string or a number is read as native destructuring reads it, through its object wrapper.
+  const props = Object(source) as Record<PropertyKey, unknown>
+  const skip = new Set<PropertyKey>(excluded)
+  return new Proxy({}, {
+    get: (_, key) => skip.has(key) ? undefined : props[key],
+    has: (_, key) => !skip.has(key) && key in props,
+    ownKeys: () => Reflect.ownKeys(props).filter(key => !skip.has(key)),
+    getOwnPropertyDescriptor: (_, key) => {
+      const desc = skip.has(key) ? undefined : Reflect.getOwnPropertyDescriptor(props, key)
+      return desc && { ...desc, configurable: true }
+    },
+  })
 }
 
 function applySpreadProp(el: Element, name: string, value: unknown): void {
