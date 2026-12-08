@@ -1,9 +1,10 @@
 import { afterAll, describe, expect, it, spyOn } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { build } from '../src/build/index'
 import { devServer } from '../src/dev/index'
+import { handleOpenEditorRequest } from '../src/dev/open-editor'
 import { createServer, definePlugin } from '../src/server/index'
 import { testApp } from '../src/test/index'
 
@@ -104,7 +105,7 @@ describe('unhandled runtime errors (#3607)', () => {
 
       const text = await fetch(`${srv.url}/`, { headers: { accept: 'text/plain' } })
       expect(text.headers.get('content-type')).toContain('text/plain')
-      expect(await text.text()).toBe(body.error)
+      expect(await text.text()).toMatch(/^prunelle compiler: syntax error: [^\n]+\n  at \S*src\/routes\/index.tsx:1\n[\s\S]+\(\d+ prunelle frames hidden\)$/)
 
       const html = await fetch(`${srv.url}/`, { headers: { accept: 'text/html' } })
       expect(html.headers.get('content-type')).toContain('text/html')
@@ -282,6 +283,79 @@ describe('production stderr logging when no onError is set (#30)', () => {
     finally {
       log.mockRestore()
       await app.dispose?.()
+    }
+  })
+})
+
+describe('#494 prunelle dev shows a build error and a page that throws on one page, with the code frame of the app\'s file and prunelle\'s frames folded', () => {
+  it('a page that throws and a build error get the same page and terminal form, and JSON still gets the whole stack', async () => {
+    const dir = realpathSync(appWith({ 'src/routes/index.tsx': 'export default function Home() {\n  const items: string[] = []\n  return <p>{items[0]!.toUpperCase()}</p>\n}\n' }))
+    const srv = await devServer({ root: dir, port: 0 })
+    const log = spyOn(console, 'error').mockImplementation(() => {})
+    const shown = (html: string): string => html.slice(0, html.indexOf('<details>'))
+    try {
+      const thrown = await (await fetch(`${srv.url}/`, { headers: { accept: 'text/html' } })).text()
+      expect(thrown).toContain('<h1>Error in GET /</h1><p class="msg">TypeError: undefined is not an object (evaluating &#x27;items[0].toUpperCase&#x27;)</p>')
+      expect(thrown).toContain(`<button type="button" data-pru-open data-pru-src="${dir}/src/routes/index.tsx:3:`)
+      // Bun's column counts in the compiled module, past the end of this line, so the whole line is underlined.
+      expect(thrown).toContain('<pre class="frame">  2 |   const items: string[] = []\n  3 |   return &lt;p&gt;{items[0]!.toUpperCase()}&lt;/p&gt;\n    |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  4 | }</pre>')
+      expect(thrown).toMatch(/<details><summary>\d+ prunelle frames<\/summary><pre>at renderPage \(/)
+      expect(shown(thrown)).not.toContain('routing.ts')
+      const thrownLog = String(log.mock.calls[0]![0])
+      expect(thrownLog).toStartWith('prunelle: unhandled error in route GET /')
+      expect(thrownLog).toContain('  3 |   return <p>{items[0]!.toUpperCase()}</p>\n')
+      expect(thrownLog).toMatch(/\(\d+ prunelle frames hidden\)$/)
+      expect(thrownLog).not.toContain('routing.ts')
+      const json = await (await fetch(`${srv.url}/`, { headers: { accept: 'application/json' } })).json() as { error: string, stack: string }
+      expect(json.error).toBe('undefined is not an object (evaluating \'items[0].toUpperCase\')')
+      expect(json.stack).toContain('routing.ts')
+
+      writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home( {\n  return <p>x</p>\n}\n')
+      await srv.rebuild()
+      const broken = await (await fetch(`${srv.url}/`, { headers: { accept: 'text/html' } })).text()
+      expect(broken).toContain('<h1>Build failed</h1><p class="msg">prunelle compiler: syntax error: Expected `:` but found `&lt;`</p>')
+      expect(broken).toContain(`<button type="button" data-pru-open data-pru-src="${dir}/src/routes/index.tsx:2:10">Open in editor</button>`)
+      expect(broken).toContain('<pre class="frame">  1 | export default function Home( {\n  2 |   return &lt;p&gt;x&lt;/p&gt;\n    |          ^\n')
+      expect(broken).toMatch(/<details><summary>\d+ prunelle frames<\/summary><pre>at parseTsx \(/)
+      expect(shown(broken)).not.toContain('analyze.ts')
+      const brokenLog = String(log.mock.calls.at(-1)![0])
+      expect(brokenLog).toStartWith('[prunelle dev] build error:\nprunelle compiler: syntax error: Expected `:` but found `<`\n')
+      expect(brokenLog).toMatch(/\(\d+ prunelle frames hidden\)$/)
+      expect(brokenLog).not.toContain('analyze.ts')
+    }
+    finally {
+      log.mockRestore()
+      srv.stop()
+    }
+  })
+
+  it('the page\'s editor button names the app\'s line, not a dependency\'s, as /_pru/open-editor opens it, on a plain click', async () => {
+    const dir = realpathSync(appWith({
+      'node_modules/explode/package.json': '{ "name": "explode", "type": "module", "main": "index.js" }',
+      'node_modules/explode/index.js': 'export function explode() {\n  throw new Error(\'boom\')\n}\n',
+      'src/routes/index.tsx': 'import { explode } from \'explode\'\nexport default function Home() {\n  explode()\n  return <p>never</p>\n}\n',
+    }))
+    const srv = await devServer({ root: dir, port: 0 })
+    const quiet = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const page = await (await fetch(`${srv.url}/`, { headers: { accept: 'text/html' } })).text()
+      const src = /data-pru-open data-pru-src="([^"]+)"/.exec(page)![1]!
+      expect(page).toContain('<pre class="frame">  2 | export default function Home() {\n  3 |   explode()\n    |   ^\n  4 |   return &lt;p&gt;never&lt;/p&gt;</pre>')
+      const spawned: string[][] = []
+      const opened = await handleOpenEditorRequest(
+        new Request('http://localhost/_pru/open-editor', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ src }) }),
+        dir,
+        { env: { PRUNELLE_EDITOR: 'zed' }, spawn: cmd => spawned.push(cmd) },
+      )
+      expect(opened.status).toBe(200)
+      expect(spawned).toEqual([['zed', src]])
+      expect(src).toStartWith(`${dir}/src/routes/index.tsx:3:`)
+      expect(page).toContain(`<pre class="stack">at explode (${dir}/node_modules/explode/index.js:2:`)
+      expect(page).toContain('.closest(e.altKey?\'[data-pru-src]\':\'[data-pru-open]\')')
+    }
+    finally {
+      quiet.mockRestore()
+      srv.stop()
     }
   })
 })

@@ -69,7 +69,7 @@ async function proxyToChild(
   url: URL,
   child: Child,
   getCrashed: () => string | undefined,
-  reloadScript: string,
+  reloadAssets: { script: string, hash: string },
 ): Promise<Response> {
   // The app process keeps its own idle timeout, which a stream or a route's `export const idleTimeout` sets, so this hop waits on it alone.
   srv.timeout(request, 0)
@@ -90,7 +90,7 @@ async function proxyToChild(
       return new Response(null, { status: 499 })
     // A refused connection is most often the child dying: wait for its exit and drained stderr before answering.
     await Promise.race([child.crashHandled, Bun.sleep(1000)])
-    return buildErrorResponse(request, getCrashed() ?? `prunelle dev: the app process did not answer: ${err instanceof Error ? err.message : String(err)}`, reloadScript)
+    return buildErrorResponse(request, getCrashed() ?? `prunelle dev: the app process did not answer: ${err instanceof Error ? err.message : String(err)}`, reloadAssets, undefined, 'The app stopped')
   }
 }
 
@@ -203,10 +203,10 @@ export async function devSupervisor(options: DevSupervisorOptions): Promise<{ ur
       }
       const child = await ready
       if (child === undefined)
-        return buildErrorResponse(request, crashed ?? 'prunelle dev: the app process is not running.', reloadAssets.script)
+        return buildErrorResponse(request, crashed ?? 'prunelle dev: the app process is not running.', reloadAssets, undefined, 'The app stopped')
       if (isWebSocketUpgrade(request))
         return wsBridge.upgrade(request, srv, srv.requestIP(request)?.address, (msg: DevParentMessage) => { child.proc.send(msg) })
-      return proxyToChild(request, srv, url, child, () => crashed, reloadAssets.script)
+      return proxyToChild(request, srv, url, child, () => crashed, reloadAssets)
     },
     websocket: wsBridge.websocket,
   })

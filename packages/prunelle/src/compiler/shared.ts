@@ -10,6 +10,7 @@ import type {
   Node,
   Program,
 } from 'oxc-parser'
+import { codeFrame } from '../code-frame'
 import { walk } from './ast'
 
 export { DOM_PROPS, isBlockedAttr, isStringBoolAttr, isUnsafeUrlAttr } from '../attrs'
@@ -172,24 +173,7 @@ export function formatCodeFrame(code: string, offset: number, endOffset?: number
     return ''
   const clamped = Math.min(Math.max(0, offset), code.length)
   const { line, col } = offsetToLineCol(code, clamped)
-  const lines = code.split(LINE_BREAK_RE)
-  const lineIdx = Math.min(line - 1, lines.length - 1)
-  const startIdx = Math.max(0, lineIdx - 1)
-  const endIdx = Math.min(lines.length - 1, lineIdx + 1)
-  const gutterWidth = String(endIdx + 1).length
-  const pad = (n: number | '') => String(n).padStart(gutterWidth, ' ')
-  const targetLine = lines[lineIdx] ?? ''
-  const maxSpan = Math.max(1, targetLine.length - (col - 1))
-  const rawSpan = endOffset !== undefined && endOffset > clamped ? endOffset - clamped : 1
-  const caretLen = Math.max(1, Math.min(rawSpan, maxSpan))
-  const out: string[] = []
-  for (let i = startIdx; i <= endIdx; i++) {
-    const text = lines[i] ?? ''
-    out.push(`  ${pad(i + 1)} | ${text}`)
-    if (i === lineIdx)
-      out.push(`  ${pad('')} | ${' '.repeat(Math.max(0, col - 1))}${'^'.repeat(caretLen)}`)
-  }
-  return out.join('\n')
+  return codeFrame(code.split(LINE_BREAK_RE), line, col, endOffset !== undefined && endOffset > clamped ? endOffset - clamped : 1)
 }
 
 export const DIAGNOSTIC_PREFIX_RE = /^.+:\d+:\d+:\s+(?:error|warning):/

@@ -24,6 +24,7 @@ import { handleOpenEditorRequest } from './open-editor'
 import { DEV_CLIENT_IP_HEADER } from './protocol'
 import { createRebuildQueue } from './queue'
 import { createDevTypecheck, reportTypeErrors } from './typecheck'
+import { devErrorText, devErrorView } from '../server/dev-error'
 import { buildErrorResponse, createReloadHub, makeDevReloadAssets, withReloadScript } from './reload'
 import { createDevWatchers } from './watchers'
 
@@ -162,7 +163,7 @@ async function handleAppFetch(
   if (pathname === state.reloadAssets.openEditorPath)
     return handleOpenEditorRequest(request, state.root, { trustedOrigins: state.trustedOrigins, trustProxy: state.trustProxy, remoteIp: remoteIp ?? '' })
   if (state.lastError !== undefined)
-    return buildErrorResponse(request, state.lastError, state.reloadAssets.script)
+    return buildErrorResponse(request, state.lastError, state.reloadAssets, state.root)
 
   if (isWebSocketUpgrade(request) && state.app?.upgrade !== undefined) {
     const outcome = await state.app.upgrade(request, remoteIp)
@@ -290,7 +291,7 @@ export async function devServer(options: DevServerOptions): Promise<{
         return
       lastError = errorText(err)
       recordDevBuildError(root, lastError)
-      console.error(`[prunelle dev] build error:\n${lastError}`)
+      console.error(`[prunelle dev] build error:\n${devErrorText(devErrorView(lastError, root))}`)
       // Push reload over SSE so open browser tabs immediately display the error overlay
       broadcast('reload')
     }

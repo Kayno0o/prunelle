@@ -123,7 +123,7 @@ describe('Incremental BuildCache & prunelle dev (#3520)', () => {
       expect(errMsg).toBe('reload')
       const errRes = await fetch(`${srv.url}/`)
       expect(errRes.status).toBe(500)
-      expect(await errRes.text()).toContain('Prunelle Dev Build Error')
+      expect(await errRes.text()).toContain('<h1>Build failed</h1>')
 
       // 3. Fix page -> SSE pushes reload & recovers to 200
       await Bun.sleep(60)

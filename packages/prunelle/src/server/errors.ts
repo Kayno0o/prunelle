@@ -12,7 +12,8 @@ import { createRenderContext, runWithRenderContext } from '../ssr/context'
 import { raw, renderDocument, ssrChild } from '../ssr/index'
 import { cancelQuietly } from './discard'
 import { addedInlineStyleHashes, headTagStyleHashes, mergeStyleHashes, resolveRenderedIslands, revivePreload } from './document'
-import { wantsJson } from './http'
+import { devErrorPage, devErrorText, devErrorView } from './dev-error'
+import { acceptsHtml, wantsJson } from './http'
 import { errorJsonLine } from './request-log'
 import { hasPublicFavicon } from './page'
 import { BUILTIN_PARAM_MATCHERS } from './param-matchers'
@@ -35,14 +36,17 @@ const escapeHtml = Bun.escapeHTML
 
 const STATUS_KINDS = new Set<string>(['401', '403', '404', '429', '503'])
 
-/** What a dev server answers with an unhandled error: its message and stack, as JSON when the request wants it. */
+/** What a dev server answers with an unhandled error: as JSON with its whole stack when the request wants it, else the dev error page a build error gets too, or its text for a client that takes no HTML. */
 export function devErrorResponse(error: unknown, request: Request): Response {
   if (wantsJson(request)) {
     if (request.method === 'HEAD')
       return new Response(null, { status: 500, headers: { 'content-type': 'application/json; charset=utf-8' } })
     return Response.json({ ok: false, status: 500, error: errorMessage(error), stack: errorDetail(error) }, { status: 500 })
   }
-  return new Response(request.method === 'HEAD' ? null : errorDetail(error), { status: 500, headers: { 'content-type': 'text/plain; charset=utf-8' } })
+  const view = devErrorView(errorDetail(error))
+  if (acceptsHtml(request) && request.method !== 'HEAD')
+    return devErrorPage(view, `Error in ${request.method} ${new URL(request.url).pathname}`)
+  return new Response(request.method === 'HEAD' ? null : devErrorText(view), { status: 500, headers: { 'content-type': 'text/plain; charset=utf-8' } })
 }
 
 export interface ErrorNotifierOptions {
@@ -72,6 +76,8 @@ export function createErrorNotifier(onError: ((info: ServerErrorInfo) => void) |
       const idSuffix = requestId !== undefined ? ` [${requestId}]` : ''
       if (options.format === 'json')
         console.error(errorJsonLine(normalized, request, source, requestId))
+      else if (options.dev === true)
+        console.error(`prunelle: unhandled error in ${source} ${request.method} ${new URL(request.url).pathname}${idSuffix}\n${devErrorText(devErrorView(errorDetail(normalized)))}`)
       else
         console.error(`prunelle: unhandled error in ${source} ${request.method} ${new URL(request.url).pathname}${idSuffix}`, normalized)
     }
@@ -364,14 +370,15 @@ export function createFallbackPages(options: FallbackPagesOptions) {
       if (rendered !== undefined)
         return rendered
     }
-    const text = options.dev ? errorDetail(error) : 'Internal Server Error'
+    if (options.dev && req !== undefined)
+      return devErrorResponse(error, req)
     if (candidates.length > 0) {
-      return new Response(req?.method === 'HEAD' ? null : minimalStatusHtml(500, text, options.lang), {
+      return new Response(req?.method === 'HEAD' ? null : minimalStatusHtml(500, 'Internal Server Error', options.lang), {
         status: 500,
         headers: htmlHeaders(false, false, true, fallbackHeadStyleHashes),
       })
     }
-    return new Response(req?.method === 'HEAD' ? null : text, { status: 500, headers: { 'content-type': 'text/plain; charset=utf-8' } })
+    return new Response(req?.method === 'HEAD' ? null : 'Internal Server Error', { status: 500, headers: { 'content-type': 'text/plain; charset=utf-8' } })
   }
 
   async function buildNotFoundResponse(url?: URL, req?: Request, ctx?: RequestContext, routeFile?: string): Promise<Response> {

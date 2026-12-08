@@ -1,5 +1,6 @@
 // What prunelle dev adds to the app's answers: the reload script and its event stream, the build-error overlay, and the script's injection into streamed HTML.
 
+import { devErrorPage, devErrorText, devErrorView } from '../server/dev-error'
 import { wantsJson } from '../server/http'
 import { withCspHashes } from '../server/security'
 import { REGION_HEADER } from '../server/region'
@@ -13,17 +14,13 @@ export function makeDevReloadAssets(assetPrefix: string): { script: string, hash
   const prefix = assetPrefix.replace(/\/$/, '')
   const eventsPath = `${prefix}/dev-events`
   const openEditorPath = `${prefix}/${OPEN_EDITOR_SUBPATH}`
-  const js = `(()=>{const stem=u=>u.replace(/-[a-z0-9]+\\.css$/i,'');const s=new EventSource(${JSON.stringify(eventsPath)});s.onmessage=(e)=>{if(e.data.startsWith('types:')){const t=JSON.parse(e.data.slice(6));let b=document.getElementById('pru-dev-types');if(t.count===0){b?.remove();return;}if(!b){b=document.createElement('div');b.id='pru-dev-types';b.style.cssText=${JSON.stringify(TYPES_BADGE_CSS)};document.body.append(b);}b.textContent=(t.count===1?'1 type error':t.count+' type errors')+' \\u00b7 '+t.first;return;}if(e.data.startsWith('island:')){const m=JSON.parse(e.data.slice(7));Promise.all([...document.querySelectorAll('pru-island[c]')].filter(i=>m[i.getAttribute('c')]).map(async i=>i._h(m[i.getAttribute('c')]))).catch(()=>location.reload());return;}if(e.data.startsWith('css:')){const urls=JSON.parse(e.data.slice(4));const byStem=new Map();for(const u of urls){const k=stem(u);byStem.set(k,byStem.has(k)?null:u);}const old=[...document.querySelectorAll('link[rel="stylesheet"][href^=${JSON.stringify(`${prefix}/`)}]')];if(old.length===0){location.reload();return;}const next=[];for(const o of old){const m=byStem.get(stem(o.getAttribute('href')||''));if(m===null){location.reload();return;}if(m)next.push(m);}if(next.length===0){location.reload();return;}let left=next.length;for(const u of next){const l=document.createElement('link');l.rel='stylesheet';l.href=u;const done=()=>{if(--left===0)for(const o of old)o.remove();};l.onload=done;l.onerror=done;document.head.appendChild(l);}}else{location.reload();}};document.addEventListener('click',e=>{if(!e.altKey||e.ctrlKey||e.metaKey||e.button!==0)return;const t=e.target instanceof Element?e.target.closest('[data-pru-src]'):null;if(!t)return;e.preventDefault();e.stopImmediatePropagation();fetch(${JSON.stringify(openEditorPath)},{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({src:t.getAttribute('data-pru-src')})}).catch(()=>{});},true);})();`
+  const js = `(()=>{const stem=u=>u.replace(/-[a-z0-9]+\\.css$/i,'');const s=new EventSource(${JSON.stringify(eventsPath)});s.onmessage=(e)=>{if(e.data.startsWith('types:')){const t=JSON.parse(e.data.slice(6));let b=document.getElementById('pru-dev-types');if(t.count===0){b?.remove();return;}if(!b){b=document.createElement('div');b.id='pru-dev-types';b.style.cssText=${JSON.stringify(TYPES_BADGE_CSS)};document.body.append(b);}b.textContent=(t.count===1?'1 type error':t.count+' type errors')+' \\u00b7 '+t.first;return;}if(e.data.startsWith('island:')){const m=JSON.parse(e.data.slice(7));Promise.all([...document.querySelectorAll('pru-island[c]')].filter(i=>m[i.getAttribute('c')]).map(async i=>i._h(m[i.getAttribute('c')]))).catch(()=>location.reload());return;}if(e.data.startsWith('css:')){const urls=JSON.parse(e.data.slice(4));const byStem=new Map();for(const u of urls){const k=stem(u);byStem.set(k,byStem.has(k)?null:u);}const old=[...document.querySelectorAll('link[rel="stylesheet"][href^=${JSON.stringify(`${prefix}/`)}]')];if(old.length===0){location.reload();return;}const next=[];for(const o of old){const m=byStem.get(stem(o.getAttribute('href')||''));if(m===null){location.reload();return;}if(m)next.push(m);}if(next.length===0){location.reload();return;}let left=next.length;for(const u of next){const l=document.createElement('link');l.rel='stylesheet';l.href=u;const done=()=>{if(--left===0)for(const o of old)o.remove();};l.onload=done;l.onerror=done;document.head.appendChild(l);}}else{location.reload();}};document.addEventListener('click',e=>{if(e.ctrlKey||e.metaKey||e.button!==0)return;const t=e.target instanceof Element?e.target.closest(e.altKey?'[data-pru-src]':'[data-pru-open]'):null;if(!t)return;e.preventDefault();e.stopImmediatePropagation();fetch(${JSON.stringify(openEditorPath)},{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({src:t.getAttribute('data-pru-src')})}).catch(()=>{});},true);})();`
   const hash = cspSha256(js)
   return { script: `<script>${js}</script>`, hash, eventsPath, openEditorPath }
 }
 
 const SSE_CONNECTED = new TextEncoder().encode(': connected\n\n')
 
-export function renderErrorOverlay(errText: string, reloadScript: string): string {
-  const escaped = Bun.escapeHTML(errText)
-  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Prunelle Dev Error</title><style>body{margin:0;min-height:100vh;background:#0d1117;color:#e6edf3;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;display:grid;place-items:center;padding:2rem}main{max-width:56rem;width:100%;background:#161b22;border:1px solid #f85149;border-radius:10px;padding:1.5rem 2rem;box-shadow:0 16px 48px rgba(0,0,0,.45)}h1{margin:0 0 1rem;color:#ff7b72;font-size:1.15rem}pre{margin:0;white-space:pre-wrap;word-break:break-word;line-height:1.5;font-size:.9rem;color:#ffa198}p{margin:1rem 0 0;font-size:.8rem;color:#8b949e}</style></head><body><main><h1>Prunelle Dev Build Error</h1><pre>${escaped}</pre><p>Save a fix to auto-reload.</p></main>${reloadScript}</body></html>`
-}
 
 export function shouldInjectReload(request: Request, res: Response, ct: string): boolean {
   return ct.includes('text/html')
@@ -118,16 +115,14 @@ function reloadEvents(request: Request, clients: Set<ReadableStreamDefaultContro
   })
 }
 
-/** The answer to every request while the build is broken: JSON or text when the client asks for it, else the overlay. */
-export function buildErrorResponse(request: Request, error: string, reloadScript: string): Response {
+/** The answer to every request while the build is broken: JSON or text when the client asks for it, else the dev error page. */
+export function buildErrorResponse(request: Request, error: string, reloadAssets: { script: string, hash: string }, root?: string, title = 'Build failed'): Response {
   if (wantsJson(request))
     return Response.json({ ok: false, status: 500, error }, { status: 500 })
+  const view = devErrorView(error, root)
   if ((request.headers.get('accept') ?? '').startsWith('text/plain'))
-    return new Response(error, { status: 500, headers: { 'content-type': 'text/plain; charset=utf-8' } })
-  return new Response(renderErrorOverlay(error, reloadScript), {
-    status: 500,
-    headers: { 'content-type': 'text/html; charset=utf-8' },
-  })
+    return new Response(devErrorText(view), { status: 500, headers: { 'content-type': 'text/plain; charset=utf-8' } })
+  return withReloadScript(request, devErrorPage(view, title), reloadAssets)
 }
 
 /** An HTML answer with the reload script before `</body>` and its hash in the CSP; any other answer as it is. */
