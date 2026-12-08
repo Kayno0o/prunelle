@@ -52,6 +52,32 @@ describe('#357 runtime images: allow list', () => {
     expect(isAllowedRemote('https://cms.test/uploads/a.png?1', allow)).toBe(false)
     expect(isAllowedRemote('https://cms.test/uploads/a.png#1', allow)).toBe(false)
   })
+
+  it('enforces / segment boundaries on allowed prefixes (#439)', () => {
+    const noSlash = ['https://cms.test/uploads']
+    expect(isAllowedRemote('https://cms.test/uploads', noSlash)).toBe(true)
+    expect(isAllowedRemote('https://cms.test/uploads/a.png', noSlash)).toBe(true)
+    expect(isAllowedRemote('https://cms.test/uploads/sub/a.png', noSlash)).toBe(true)
+    expect(isAllowedRemote('https://cms.test/uploads-private/secret.jpg', noSlash)).toBe(false)
+    expect(isAllowedRemote('https://cms.test/uploads.jpg', noSlash)).toBe(false)
+    expect(isAllowedRemote('https://cms.test/uploads/../uploads-private/secret.jpg', noSlash)).toBe(false)
+    expect(isAllowedRemote('https://cms.test/uploads/%2e%2e/secret.jpg', noSlash)).toBe(false)
+    expect(isAllowedRemote('https://cms.test/uploads?1', noSlash)).toBe(false)
+    expect(isAllowedRemote('https://cms.test/uploads#1', noSlash)).toBe(false)
+    expect(isAllowedRemote('https://user:pw@cms.test/uploads/a.png', noSlash)).toBe(false)
+
+    // With trailing slash, exact directory without slash is outside the prefix.
+    expect(isAllowedRemote('https://cms.test/uploads', allow)).toBe(false)
+    expect(isAllowedRemote('https://cms.test/uploads-private/secret.jpg', allow)).toBe(false)
+
+    // Root prefixes with or without trailing slash allow any path on the same origin.
+    for (const rootAllow of [['https://cdn.test'], ['https://cdn.test/']]) {
+      expect(isAllowedRemote('https://cdn.test', rootAllow)).toBe(true)
+      expect(isAllowedRemote('https://cdn.test/a.png', rootAllow)).toBe(true)
+      expect(isAllowedRemote('https://cdn.test/nested/a.png', rootAllow)).toBe(true)
+      expect(isAllowedRemote('https://cdn.test-evil.com/a.png', rootAllow)).toBe(false)
+    }
+  })
 })
 
 describe('#357 runtime images: the variant cache', () => {

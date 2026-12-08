@@ -49,14 +49,18 @@ export function sniffCoder(bytes: Uint8Array): string | undefined {
   return SIGNATURES.find(signature => signature.matches(bytes))?.coder
 }
 
-/** Whether `src` lies under one of the allowed prefixes: same scheme, host and port, and a path starting with the prefix's, read after `..` is resolved. A query or a fragment is refused: each would be one more image to fetch and cache. */
+/** Whether `src` lies under one of the allowed prefixes: same scheme, host and port, and a path matching the prefix on a `/` segment boundary, read after `..` is resolved. A query or a fragment is refused: each would be one more image to fetch and cache. */
 export function isAllowedRemote(src: string, allow: readonly string[]): boolean {
   const url = URL.parse(src)
   if (url === null || (url.protocol !== 'https:' && url.protocol !== 'http:') || url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '')
     return false
   return allow.some((prefix) => {
     const allowed = URL.parse(prefix)
-    return allowed !== null && allowed.origin === url.origin && url.pathname.startsWith(allowed.pathname)
+    if (allowed === null || allowed.origin !== url.origin)
+      return false
+    if (allowed.pathname.endsWith('/'))
+      return url.pathname.startsWith(allowed.pathname)
+    return url.pathname === allowed.pathname || url.pathname.startsWith(`${allowed.pathname}/`)
   })
 }
 
