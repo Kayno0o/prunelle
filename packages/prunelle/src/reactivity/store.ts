@@ -236,9 +236,18 @@ function setRaw(obj: object, key: PropertyKey, value: unknown, receiver: object,
     return false
   const changed = !had || !Object.is(prev, rawValue)
   const lenChanged = isArr && (obj as unknown[]).length !== prevLength
-  // Undone through the proxy so readers hear it; an index written past the end also grew `length`, and truncating `length` restores dropped elements.
-  if (changed && recorder)
-    recorder(() => restore!(lenChanged))
+  // Undone through the proxy so readers hear it, and only while it still holds what this write put there, so a write confirmed since stays (#508). An element appended is spliced out, so the ones written after it move down; truncating `length` restores dropped elements.
+  if (changed && recorder) {
+    const written = Reflect.get(obj, key, obj)
+    recorder(() => {
+      if (!Object.is(Reflect.get(obj, key, obj), written))
+        return
+      if (isArr && !had && +(key as string) === prevLength)
+        (wrap(obj) as unknown[]).splice(prevLength, 1)
+      else
+        restore!(lenChanged)
+    })
+  }
   if (changed || lenChanged) {
     if (!isArr && had && verCount === 0) {
       notifyKey(handler, key)

@@ -617,6 +617,61 @@ describe('useAction optimistic changes (#346)', () => {
     expect(bItem.value).toBe('confirmed-b')
     expect(shared.value).toEqual(['start', 'confirmed-b'])
   })
+
+  it('#508 keeps what onSuccess wrote into a store when an earlier concurrent action fails', async () => {
+    const list = store<{ items: string[], title: string, tags: string[] }>({ items: ['start'], title: 'start', tags: ['x', 'y', 'z'] })
+    const first = controlled<string>()
+    const second = controlled<string>()
+    const formA = useAction(first.action, {
+      optimistic: () => {
+        list.items.push('draft-a')
+        list.title = 'draft-a'
+        list.tags.length = 1
+      },
+    })
+    const formB = useAction(second.action, {
+      optimistic: () => { list.items.push('draft-b') },
+      onSuccess: (confirmed) => {
+        list.items[2] = confirmed
+        list.title = confirmed
+        list.tags.push(confirmed)
+      },
+    })
+
+    const a = formA.submit('a')
+    const b = formB.submit('b')
+    second.answer({ ok: true, data: 'confirmed-b' })
+    await b
+    first.answer(refused)
+    await a
+    expect([JSON.stringify(list.items), list.title, JSON.stringify(list.tags)]).toEqual(['["start","confirmed-b"]', 'confirmed-b', '["x","confirmed-b"]'])
+  })
+
+  it('#508 undoes an element appended to a store array by splicing it out, and an overwrite while it holds', async () => {
+    const list = store<{ items: string[], title: string }>({ items: ['start'], title: 'start' })
+    const server = controlled()
+    const form = useAction(server.action, {
+      optimistic: () => {
+        list.items.push('draft')
+        list.title = 'draft'
+      },
+    })
+    const sent = form.submit('a')
+    list.items.push('later')
+    server.answer(refused)
+    await sent
+    expect([JSON.stringify(list.items), list.title]).toEqual(['["start","later"]', 'start'])
+  })
+
+  it('#508 undoes an index written past the end of a store array back to its old length', async () => {
+    const list = store<{ items: string[] }>({ items: ['start'] })
+    const server = controlled()
+    const form = useAction(server.action, { optimistic: () => { list.items[3] = 'far' } })
+    const sent = form.submit('a')
+    server.answer(refused)
+    await sent
+    expect(list.items.length).toBe(1)
+  })
 })
 
 describe('a field error is tied to its field (#337)', () => {
