@@ -187,6 +187,30 @@ describe('findIcons', () => {
     expect(findIcons(['plus-x-plus', 'plus-x'], 'add')).toEqual(['plus-x', 'plus-x-plus'])
   })
 
+  it('credits a joined word a name repeats or splits two ways once, and ignores numeric segments between its halves', () => {
+    replaceTable({ exit: 'logout 80', word: 'abc 80' })
+
+    expect(findIcons(['log-out-x-log-out', 'log-out-x'], 'exit')).toEqual(['log-out-x', 'log-out-x-log-out'])
+    expect(findIcons(['a-bc-ab-c', 'ab-c-x'], 'word')).toEqual(['ab-c-x', 'a-bc-ab-c'])
+    expect(findIcons(['log-2-out', 'Log-Out'], 'exit')).toEqual(['Log-Out', 'log-2-out'])
+  })
+
+  it('keeps the first-seen word among equal-length words sharing a stem', () => {
+    expect(findIcons(['frames', 'framed'], 'framing')).toEqual(['frames'])
+    expect(findIcons(['framed', 'frames'], 'framing')).toEqual(['framed'])
+  })
+
+  it('counts more than 255 parts without wrapping the part count', () => {
+    replaceTable({ add: 'plus 80' })
+    const long = `plus-${Array.from({ length: 256 }, () => 'x').join('-')}`
+
+    expect(findIcons([long, 'plus-a-b'], 'add')).toEqual(['plus-a-b', long])
+  })
+
+  it('places an empty name first for an empty query', () => {
+    expect(findIcons(['a', '', 'b'], '')).toEqual(['', 'a', 'b'])
+  })
+
   it('respells a typo into the most used of equally close words', () => {
     expect(findIcons(['mark', 'dark', 'bark', 'park', 'park-car', 'park-bus'], 'tark')).toEqual(['dark', 'bark', 'park', 'park-car', 'park-bus'])
   })

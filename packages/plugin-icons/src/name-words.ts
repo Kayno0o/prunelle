@@ -6,11 +6,6 @@ export function nameWords(text: string): string[] {
   return text.toLowerCase().split(SPLIT).filter(word => word !== '' && !DIGITS.test(word))
 }
 
-// How many parts a name has, numbers included, so `user-2` and `user-x` weigh as variants of `user`.
-export function nameParts(name: string): number {
-  return name.toLowerCase().split(SPLIT).filter(part => part !== '').length
-}
-
 const KEEPS_S = /(?:ss|us|is)$/
 const DOUBLED = /([^aeiouylsz])\1$/
 
