@@ -1,7 +1,7 @@
 // `prunelle start`: serves the built app, and reloads it in-process when a `prunelle build` swaps a new outDir in, so a deploy needs no restart.
 
 import type { PrunelleApp, PrunelleServer } from './http'
-import { existsSync, readdirSync, watch } from 'node:fs'
+import { existsSync, readdirSync, statSync, watch } from 'node:fs'
 import { basename, dirname, join, relative } from 'node:path'
 import { markHandled } from './discard'
 import { startBuiltApp } from './loader'
@@ -57,6 +57,9 @@ function watchSwaps(outDir: string, isStatic: boolean, current: () => PrunelleAp
   const shown = relative(root, outDir) || '.'
   // A `--static` export has no manifest: the folder being back with files in it is the sign.
   const landed = (): boolean => existsSync(join(outDir, 'manifest.json')) || (isStatic && existsSync(outDir) && readdirSync(outDir).length > 0)
+  // Each build lands as a new folder, so its inode tells a new build from the one served: the two events of one swap, read late on a loaded machine, load it once.
+  const folderId = (): number | undefined => statSync(outDir, { throwIfNoEntry: false })?.ino
+  let servedId = folderId()
   let held: { promise: Promise<PrunelleApp>, resolve: (app: PrunelleApp) => void, reject: (err: unknown) => void } | undefined
   let loading = false
   let again = false
@@ -98,15 +101,19 @@ function watchSwaps(outDir: string, isStatic: boolean, current: () => PrunelleAp
     try {
       if (!landed())
         throw new Error(isStatic ? `${shown}/ is missing or empty` : `${shown}/manifest.json is missing`)
-      loaded = (await startBuiltApp({ root, outDir })).app
-      if (disposed) {
-        await disposeApp(loaded)
-        loading = false
-        return
+      const id = folderId()
+      if (id !== servedId) {
+        loaded = (await startBuiltApp({ root, outDir })).app
+        if (disposed) {
+          await disposeApp(loaded)
+          loading = false
+          return
+        }
+        setCurrent(loaded)
+        servedId = id
+        if (announce)
+          console.log(`prunelle start: serving the new build in ${shown}/`)
       }
-      setCurrent(loaded)
-      if (announce)
-        console.log(`prunelle start: serving the new build in ${shown}/`)
     }
     catch (err) {
       console.error(`prunelle start: the build in ${shown}/ failed to load, so the previous one keeps answering: ${err instanceof Error ? err.message : String(err)}`)

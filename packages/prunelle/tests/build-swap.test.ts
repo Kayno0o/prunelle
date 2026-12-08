@@ -3,7 +3,7 @@
 import type { Subprocess } from 'bun'
 import type { PrunellePlugin } from '../src/plugins/types'
 import { afterAll, describe, expect, it } from 'bun:test'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { linkOrCopyFile } from '../src/build/bundle'
@@ -547,6 +547,38 @@ describe('a running prunelle start serves the build prunelle build swaps in (#36
       await untilServes(url, '<h1>v2</h1>')
 
       expect(readFileSync(ran, 'utf8')).toBe('xx')
+    }
+    finally {
+      proc.kill('SIGTERM')
+      await proc.exited
+    }
+  })
+
+  it('loads a build once however many times its folder is renamed in, as a loaded machine reads the swap\'s two renames late (#512)', async () => {
+    const dir = appWith({})
+    const ran = join(dir, 'server-hook-ran')
+    write(dir, 'prunelle.config.ts', `import { appendFileSync } from 'node:fs'\nexport default { plugins: [{ name: 'probe', server() { appendFileSync(${JSON.stringify(ran)}, 'x') } }] }`)
+    await build({ root: dir, minify: false, precompress: false })
+    const { url, proc } = await prunelleStart(dir)
+    // Spaced out so the watcher reads each rename apart, as it does on a loaded machine.
+    const renameInPlace = async (): Promise<void> => {
+      for (let i = 0; i < 3; i++) {
+        renameSync(join(dir, 'dist'), join(dir, 'dist-moved'))
+        renameSync(join(dir, 'dist-moved'), join(dir, 'dist'))
+        await Bun.sleep(30)
+      }
+    }
+    try {
+      await renameInPlace()
+      write(dir, 'src/routes/index.tsx', PAGES('v2')['src/routes/index.tsx']!)
+      await build({ root: dir, minify: false, precompress: false })
+      await untilServes(url, '<h1>v2</h1>')
+      await renameInPlace()
+      write(dir, 'src/routes/index.tsx', PAGES('v3')['src/routes/index.tsx']!)
+      await build({ root: dir, minify: false, precompress: false })
+      await untilServes(url, '<h1>v3</h1>')
+
+      expect(readFileSync(ran, 'utf8')).toBe('xxx')
     }
     finally {
       proc.kill('SIGTERM')
