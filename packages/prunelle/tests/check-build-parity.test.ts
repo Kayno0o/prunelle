@@ -314,6 +314,35 @@ describe('a handler or an async component the server cannot render (#3657)', () 
     }, 'src/routes/index.tsx:3:55: error: prunelle check: cannot pass event handler "onPointerDown" to <Button>, which is not an island: the server renders it as HTML, so the handler never runs. Write the handler inside <Button>, or render <Button> from an island.')
   })
 
+  it('#505 refuses a handler spread into an imported component that is not an island, from an object built in the page', async () => {
+    await expectRefused({
+      'src/ui/Button.tsx': button,
+      'src/routes/index.tsx': 'import { Button } from \'../ui/Button\'\nexport default function Home() { const extra = { onClick: () => 1 }; return <main><Button {...extra} /></main> }\n',
+    }, 'src/routes/index.tsx:2:91: error: prunelle check: cannot spread event handler "onClick" into <Button>, which is not an island: the server renders it as HTML, so the handler never runs. Write the handler inside <Button>, or render <Button> from an island.')
+  })
+
+  it('#505 refuses a handler spread into a component of the same file, from an object at the top of the module', async () => {
+    await expectRefused({
+      'src/routes/index.tsx': `const extra = { title: 't', onKeyDown: () => 1 }\n${button}export default function Home() { return <main><Button {...extra} /></main> }\n`,
+    }, 'src/routes/index.tsx:3:55: error: prunelle check: cannot spread event handler "onKeyDown" into <Button>, which is not an island: the server renders it as HTML, so the handler never runs. Write the handler inside <Button>, or render <Button> from an island.')
+  })
+
+  it('#505 refuses a ref spread into a component that is not an island', async () => {
+    await expectRefused({
+      'src/ui/Button.tsx': button,
+      'src/routes/index.tsx': 'import { Button } from \'../ui/Button\'\nexport default function Home() { return <main><Button {...{ ref: (el: Element) => el.remove() }} /></main> }\n',
+    }, 'src/routes/index.tsx:2:55: error: prunelle check: cannot spread a ref into <Button>, which is not an island: the server renders it as HTML, so the ref never runs. Write the ref inside <Button>, or render <Button> from an island.')
+  })
+
+  it('#505 accepts a spread of the props a component received, of an object holding no handler, and into a component the build cannot see', async () => {
+    await expectAccepted({
+      'src/ui/Button.tsx': button,
+      'src/ui/Card.tsx': 'import { Button } from \'./Button\'\nexport function Card(props: Record<string, unknown>) { return <div><Button {...props} /></div> }\n',
+      'src/ui/Frame.tsx': 'import type { Component } from \'prunelle\'\nexport function Frame({ as: As }: { as: Component }) { return <As {...{ onClick: () => 1 }} /> }\n',
+      'src/routes/index.tsx': 'import { Card } from \'../ui/Card\'\nconst extra = { onClick: () => 1 }\nconst plain = { title: \'t\' }\nfunction Tile({ extra }: { extra: object }) { return <Card {...extra} {...plain} /> }\nexport default function Home() { return <main><Tile extra={{}} /></main> }\n',
+    })
+  })
+
   it('accepts a function prop not named like an event, and a handler passed from inside an island', async () => {
     await expectAccepted({
       'src/ui/Button.tsx': button,

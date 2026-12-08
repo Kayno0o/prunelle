@@ -6,12 +6,16 @@ import type { IslandPlan, StaticTag } from './islands'
 import { isInNodeModules } from './files'
 import { visitorKeys } from 'oxc-parser'
 import { walk } from '../compiler/ast'
+import { findSpreadInteractiveAttr } from '../compiler/spread-handlers'
 import { hydrateMistake } from '../compiler/mistakes'
 import { collectPatternNames, isComponentTag, isJsxNode, jsxTagName, resolvePrunelleTag, unwrapTsExpr } from '../compiler/shared'
 
 const SERIALIZABLE_NEW_CTORS = new Set(['Date', 'Map', 'Set', 'URL', 'RegExp'])
 
-type FnScope = Map<string, boolean>
+// Each name a scope binds, with its value when the code shows it: a declarator's init or a declared function.
+type FnScope = Map<string, Node | undefined>
+
+const FUNCTION_TYPES = new Set(['ArrowFunctionExpression', 'FunctionExpression', 'FunctionDeclaration'])
 
 function bindFnStatements(scope: FnScope, statements: readonly Node[]): void {
   for (const stmt of statements) {
@@ -19,26 +23,25 @@ function bindFnStatements(scope: FnScope, statements: readonly Node[]): void {
     if (decl?.type === 'VariableDeclaration') {
       for (const d of decl.declarations) {
         if (d.id.type === 'Identifier') {
-          const init = d.init === null ? undefined : unwrapTsExpr(d.init)
-          scope.set(d.id.name, init?.type === 'ArrowFunctionExpression' || init?.type === 'FunctionExpression')
+          scope.set(d.id.name, d.init === null ? undefined : unwrapTsExpr(d.init))
         }
         else {
           const names = new Set<string>()
           collectPatternNames(d.id, names)
           for (const n of names)
-            scope.set(n, false)
+            scope.set(n, undefined)
         }
       }
     }
     else if (decl?.type === 'FunctionDeclaration' && decl.id !== null) {
-      scope.set(decl.id.name, true)
+      scope.set(decl.id.name, decl)
     }
     else if (decl?.type === 'ClassDeclaration' && decl.id !== null) {
-      scope.set(decl.id.name, false)
+      scope.set(decl.id.name, undefined)
     }
     else if (decl?.type === 'ImportDeclaration') {
       for (const spec of decl.specifiers)
-        scope.set(spec.local.name, false)
+        scope.set(spec.local.name, undefined)
     }
   }
 }
@@ -55,12 +58,12 @@ function fnScopeOf(node: Node): FnScope | undefined {
     case 'FunctionExpression':
     case 'ArrowFunctionExpression': {
       if (node.type === 'FunctionExpression' && node.id !== null)
-        scope.set(node.id.name, true)
+        scope.set(node.id.name, node)
       const names = new Set<string>()
       for (const param of node.params)
         collectPatternNames(param, names)
       for (const n of names)
-        scope.set(n, false)
+        scope.set(n, undefined)
       return scope
     }
     case 'ForStatement':
@@ -75,7 +78,7 @@ function fnScopeOf(node: Node): FnScope | undefined {
       const names = new Set<string>()
       collectPatternNames(node.param, names)
       for (const n of names)
-        scope.set(n, false)
+        scope.set(n, undefined)
       return scope
     }
     case 'SwitchStatement':
@@ -119,9 +122,15 @@ function islandPropProblems(attributes: readonly Attribute[], tag: string, comma
 }
 
 // What server code may not do with a component that is not an island: hydrate it, hand it a handler it can never run, or render it async outside <Suspense>.
-function staticTagProblems(element: Extract<Node, { type: 'JSXOpeningElement' }>, tag: string, found: StaticTag | undefined, suspended: boolean, rel: string, command: string, isLocalFn: (name: string) => boolean): RenderProblem[] {
+function staticTagProblems(element: Extract<Node, { type: 'JSXOpeningElement' }>, tag: string, found: StaticTag | undefined, suspended: boolean, rel: string, command: string, isLocalFn: (name: string) => boolean, inits: () => ReadonlyMap<string, Node>): RenderProblem[] {
   const problems: RenderProblem[] = []
   for (const attr of element.attributes) {
+    if (attr.type === 'JSXSpreadAttribute' && found !== undefined) {
+      const spread = findSpreadInteractiveAttr(attr.argument, inits())
+      const what = spread === 'ref' ? 'ref' : 'handler'
+      if (spread !== undefined)
+        problems.push({ offset: attr.start, message: `${command}: cannot spread ${what === 'ref' ? 'a ref' : `event handler "${spread}"`} into <${tag}>, which is not an island: the server renders it as HTML, so the ${what} never runs. Write the ${what} inside <${tag}>, or render <${tag}> from an island.` })
+    }
     if (attr.type !== 'JSXAttribute' || attr.name.type !== 'JSXIdentifier')
       continue
     const attrName = attr.name.name
@@ -148,11 +157,23 @@ export function renderProblems(analysis: ModuleAnalysis, islands: Pick<IslandPla
   const scopes: FnScope[] = []
   const isLocalFn = (name: string): boolean => {
     for (let i = scopes.length - 1; i >= 0; i--) {
-      const found = scopes[i]!.get(name)
-      if (found !== undefined)
-        return found
+      if (scopes[i]!.has(name))
+        return FUNCTION_TYPES.has(scopes[i]!.get(name)?.type ?? '')
     }
     return false
+  }
+  // The value each name in scope starts with, an inner binding hiding an outer one.
+  const initsInScope = (): ReadonlyMap<string, Node> => {
+    const inits = new Map<string, Node>()
+    for (const scope of scopes) {
+      for (const [name, init] of scope) {
+        if (init === undefined)
+          inits.delete(name)
+        else
+          inits.set(name, init)
+      }
+    }
+    return inits
   }
   // A component of this file, declared at the top level outside its islands.
   const localStatic = (tag: string): StaticTag | undefined => {
@@ -172,7 +193,7 @@ export function renderProblems(analysis: ModuleAnalysis, islands: Pick<IslandPla
       if (islandTags?.has(tag) === true)
         problems.push(...islandPropProblems(node.attributes, tag, command, isLocalFn))
       else if (isComponentTag(tag))
-        problems.push(...staticTagProblems(node, tag, importedStatics?.get(tag) ?? localStatic(tag), suspended.has(node.start), rel, command, isLocalFn))
+        problems.push(...staticTagProblems(node, tag, importedStatics?.get(tag) ?? localStatic(tag), suspended.has(node.start), rel, command, isLocalFn, initsInScope))
     }
     const scope = fnScopeOf(node)
     if (scope === undefined)
