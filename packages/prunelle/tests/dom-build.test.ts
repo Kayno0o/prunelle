@@ -456,8 +456,9 @@ describe('end-to-end build, SSR, and DOM hydration', () => {
     }
   })
 
-  test('the extras an island uses share the chunk of the attribute bindings, and an app using none ships none of their code (#3683)', async () => {
-    const buildApp = async (files: Record<string, string>): Promise<string[]> => {
+  test('the extras an island uses stay in the chunk the islands share, and an app using none ships none of their code (#3683)', async () => {
+    // Each output file as its name without the hash, and its code.
+    const buildApp = async (files: Record<string, string>): Promise<[string, string][]> => {
       const dir = mkdtempSync(join(tmpdir(), 'prunelle-extras-chunk-'))
       tempDirs.push(dir)
       mkdirSync(join(dir, 'node_modules/@prunellejs'), { recursive: true })
@@ -468,7 +469,7 @@ describe('end-to-end build, SSR, and DOM hydration', () => {
       }
       await build({ root: dir, minify: true, prerender: false })
       const clientDir = join(dir, 'dist/client')
-      return [...new Bun.Glob('*.js').scanSync(clientDir)].map(file => readFileSync(join(clientDir, file), 'utf8'))
+      return [...new Bun.Glob('*.js').scanSync(clientDir)].map(file => [file.replace(/-\w+\.js$/, ''), readFileSync(join(clientDir, file), 'utf8')])
     }
     const toggle = `import { signal } from 'prunelle'\nexport function Toggle() { const on = signal(false); return <button class={on.value ? 'on' : 'off'} onClick={() => { on.value = !on.value }}>t</button> }`
     const raw = `import { signal } from 'prunelle'\nexport function Raw() { const html = signal('<b>x</b>'); return <div innerHTML={html.value} onClick={() => { html.value = '' }} /> }`
@@ -480,10 +481,10 @@ describe('end-to-end build, SSR, and DOM hydration', () => {
       'src/routes/index.tsx': route('Toggle'),
       'src/routes/raw.tsx': route('Raw'),
     })
-    const bindings = both.filter(js => js.includes('removeAttribute("class")'))
-    expect(bindings.map(js => js.includes('innerHTML takes the HTML string'))).toEqual([true])
+    // Bun places the attribute bindings in that chunk or in the toggle island's own file from one build to the next, the same input either way (#513), so only the extras' place is held.
+    expect(both.filter(([, js]) => js.includes('innerHTML takes the HTML string')).map(([name]) => name)).toEqual(['chunk'])
 
-    const togglesOnly = (await buildApp({ 'src/components/Toggle.tsx': toggle, 'src/routes/index.tsx': route('Toggle') })).join('\n')
+    const togglesOnly = (await buildApp({ 'src/components/Toggle.tsx': toggle, 'src/routes/index.tsx': route('Toggle') })).map(([, js]) => js).join('\n')
     expect(togglesOnly).toContain('removeAttribute("class")')
     for (const marker of ['pru.html', 'beforeinput'])
       expect([marker, togglesOnly.includes(marker)]).toEqual([marker, false])
