@@ -382,6 +382,8 @@ describe('#494 the dev error view reads any stack prunelle dev meets', () => {
       `    at renderPage (${own('server/routing.ts')}:520:22)`,
       `    at file://${own('ssr/context.ts')}:486:11`,
       '    at map (native:1:11)',
+      '    at eval (unknown)',
+      '    at async Promise.all (index 0)',
       '    at processTicksAndRejections (native)',
       '    at <anonymous> (<anonymous>)',
     ].join('\n'))
@@ -391,7 +393,7 @@ describe('#494 the dev error view reads any stack prunelle dev meets', () => {
       frame: '  1 | export default function X() {\n  2 |   return check()\n    |          ^\n  3 | }',
       frames: [`at X (${file}:2:10)`],
     })
-    expect(view.hidden).toHaveLength(5)
+    expect(view.hidden).toHaveLength(7)
   })
 
   it('reads a frame\'s location from a Windows path, a file URL and a bare frame, and keeps a file URL with a host as printed', () => {

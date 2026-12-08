@@ -11,8 +11,8 @@ const STACK_LINE_RE = /^\s+at\s/
 // `at fn (path:1:2)` takes everything inside the first parenthesis, so a path holding a space or a route group's `(name)` stays whole; `at path:1:2` has none.
 const PAREN_FRAME_RE = /\((.+):(\d+):(\d+)\)$/
 const BARE_FRAME_RE = /^\s*at\s+(?:async\s+)?(.+):(\d+):(\d+)$/
-// The frames that name no file: `at fn (native)`, `at fn (<anonymous>)`, `at <anonymous>`.
-const UNLOCATED_FRAME_RE = /(?:\((?:native|<anonymous>)\)|\s<anonymous>)$/
+// The frames that name no file: `at fn (native)`, `at fn (<anonymous>)`, Bun's `at eval (unknown)`, Node's `at async Promise.all (index 0)`, `at <anonymous>`.
+const UNLOCATED_FRAME_RE = /(?:\((?:native|<anonymous>|unknown|index \d+)\)|\s<anonymous>)$/
 const DIAGNOSTIC_RE = /^(?:\w*Error: )?(.+?):(\d+):(\d+): error: /
 const LINE_BREAK_RE = /\r?\n/
 const LEADING_SPACE_RE = /^\s*/

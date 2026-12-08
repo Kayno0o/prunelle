@@ -785,8 +785,8 @@ describe('#301 @prunellejs/i18n <a href> localizer is linear and tokenizes attri
   const rewrite = async (html: string): Promise<string> => plugin.transformHtml!(html, { locals: { locale: 'fr' } } as never)
 
   it('stays linear on repeated unclosed <a tags', async () => {
-    // Under 1 ms now and 2 s for the backtracking scan it replaced, so a loaded machine tips neither side of 1 s (#513).
-    const hostile = '<a '.repeat(16000)
+    // Under 1 ms now and about 8 s for the backtracking scan it replaced, so a loaded machine tips neither side of 1 s (#513).
+    const hostile = '<a '.repeat(32000)
     const start = performance.now()
     const out = await rewrite(hostile)
     const elapsed = performance.now() - start
