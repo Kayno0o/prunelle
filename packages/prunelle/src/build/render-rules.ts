@@ -94,11 +94,40 @@ type Attribute = Extract<Node, { type: 'JSXOpeningElement' }>['attributes'][numb
 
 const EVENT_PROP_RE = /^on[A-Z]/
 
+const isFunctionNode = (expr: Node, isLocalFn: (name: string) => boolean): boolean =>
+  expr.type === 'ArrowFunctionExpression' || expr.type === 'FunctionExpression' || (expr.type === 'Identifier' && isLocalFn(expr.name))
+
 function isFunctionValue(attr: Attribute, isLocalFn: (name: string) => boolean): boolean {
   if (attr.type !== 'JSXAttribute' || attr.value?.type !== 'JSXExpressionContainer' || attr.value.expression.type === 'JSXEmptyExpression')
     return false
-  const expr = unwrapTsExpr(attr.value.expression)
-  return expr.type === 'ArrowFunctionExpression' || expr.type === 'FunctionExpression' || (expr.type === 'Identifier' && isLocalFn(expr.name))
+  return isFunctionNode(unwrapTsExpr(attr.value.expression), isLocalFn)
+}
+
+// Where the first function sits inside an object or array literal, as `[0].onSelect`; `onlyEvents` counts only a function under a key named like an event handler.
+function nestedFunction(expr: Node, isLocalFn: (name: string) => boolean, onlyEvents: boolean, path = ''): string | undefined {
+  const entries: [string, Node][] = []
+  if (expr.type === 'ArrayExpression') {
+    for (const [i, element] of expr.elements.entries()) {
+      if (element !== null && element.type !== 'SpreadElement')
+        entries.push([`${path}[${i}]`, element])
+    }
+  }
+  else if (expr.type === 'ObjectExpression') {
+    for (const prop of expr.properties) {
+      const key = prop.type !== 'Property' || prop.computed ? undefined : prop.key.type === 'Identifier' ? prop.key.name : prop.key.type === 'Literal' ? String(prop.key.value) : undefined
+      if (key !== undefined && prop.type === 'Property')
+        entries.push([`${path}.${key}`, prop.value])
+    }
+  }
+  for (const [at, node] of entries) {
+    const value = unwrapTsExpr(node)
+    if (isFunctionNode(value, isLocalFn) && (!onlyEvents || EVENT_PROP_RE.test(at.slice(at.lastIndexOf('.') + 1))))
+      return at
+    const deeper = nestedFunction(value, isLocalFn, onlyEvents, at)
+    if (deeper !== undefined)
+      return deeper
+  }
+  return undefined
 }
 
 // What server code may not pass into an island: a function, JSX, or a `new` instance that does not serialize.
@@ -111,12 +140,15 @@ function islandPropProblems(attributes: readonly Attribute[], tag: string, comma
       continue
     const attrName = attr.name.name
     const expr = unwrapTsExpr(attr.value.expression)
+    const nested = nestedFunction(expr, isLocalFn, false)
     if (isFunctionValue(attr, isLocalFn))
       problems.push({ offset: attr.start, message: `${command}: cannot pass function prop "${attrName}" from a server component into island <${tag}>. Define the handler inside the island or pass serializable data.` })
     else if (isJsxNode(expr))
       problems.push({ offset: attr.start, message: `${command}: cannot pass JSX in prop "${attrName}" from a server component into island <${tag}>; pass it as children, which render on the server, or build it inside the island.` })
     else if (expr.type === 'NewExpression' && expr.callee.type === 'Identifier' && !SERIALIZABLE_NEW_CTORS.has(expr.callee.name))
       problems.push({ offset: expr.start, message: `${command}: cannot pass non-serializable \`new ${expr.callee.name}()\` prop "${attrName}" into island <${tag}>.` })
+    else if (nested !== undefined)
+      problems.push({ offset: attr.start, message: `${command}: cannot pass the function at "${attrName}${nested}" from a server component into island <${tag}>: a function cannot reach the browser. Define it inside the island, or pass data the island turns into one.` })
   }
   return problems
 }
@@ -138,6 +170,11 @@ function staticTagProblems(element: Extract<Node, { type: 'JSXOpeningElement' }>
       problems.push({ offset: attr.start, message: hydrateMistake(tag, rel, true).message })
     else if (found !== undefined && EVENT_PROP_RE.test(attrName) && isFunctionValue(attr, isLocalFn))
       problems.push({ offset: attr.start, message: `${command}: cannot pass event handler "${attrName}" to <${tag}>, which is not an island: the server renders it as HTML, so the handler never runs. Write the handler inside <${tag}>, or render <${tag}> from an island.` })
+    else if (found !== undefined && attr.value?.type === 'JSXExpressionContainer' && attr.value.expression.type !== 'JSXEmptyExpression') {
+      const nested = nestedFunction(unwrapTsExpr(attr.value.expression), isLocalFn, true)
+      if (nested !== undefined)
+        problems.push({ offset: attr.start, message: `${command}: cannot pass event handler "${attrName}${nested}" to <${tag}>, which is not an island: the server renders it as HTML, so the handler never runs. Write the handler inside <${tag}>, or render <${tag}> from an island.` })
+    }
   }
   if (found?.async === true && !suspended)
     problems.push({ offset: element.start, message: `${command}: async component <${tag}> must be the only child of <Suspense>, or the page fails at its first request: render it as <Suspense fallback={...}><${tag} /></Suspense>.` })

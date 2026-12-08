@@ -193,6 +193,13 @@ export function ssrStyle(value: unknown): string {
 }
 
 const SPREAD_DANGEROUS_HTML = 'prunelle: dangerouslySetInnerHTML in a spread: write innerHTML={html} on the element.'
+const SPREAD_EVENT_RE = /^on[A-Z]/
+
+// A handler or a ref reaching an element through a spread the compiler could not follow (#500): outside an island the server renders the element as HTML, so it would never run.
+function spreadHandlerOutsideIsland(key: string, tag = 'element'): string {
+  const what = key === 'ref' ? 'a ref' : `event handler "${key}"`
+  return `prunelle: <${tag}> received ${what} through a spread outside any island, so the server renders it as HTML and the ${key === 'ref' ? 'ref' : 'handler'} never runs. Write it on <${tag}> by name in the component's JSX, which makes the component an island, or render the component from an island.`
+}
 
 export function ssrSpread(props: Record<string, unknown> | null | undefined, tag?: string): string {
   if (props == null || typeof props !== 'object')
@@ -201,6 +208,8 @@ export function ssrSpread(props: Record<string, unknown> | null | undefined, tag
   let formPresent = 0
   const trackForm = (tag === 'input' || tag === 'select' || tag === 'textarea') && currentFormFields() !== undefined
   for (const [rawKey, value] of Object.entries(props)) {
+    if (typeof value === 'function' && (rawKey === 'ref' || SPREAD_EVENT_RE.test(rawKey)) && !rendersInIsland())
+      throw new TypeError(spreadHandlerOutsideIsland(rawKey, tag))
     if (rawKey === 'key' || rawKey === 'ref' || rawKey === '$hydrate' || rawKey === 'children')
       continue
     if (rawKey === 'dangerouslySetInnerHTML')
@@ -357,6 +366,11 @@ export function ssrChild(value: PrunelleChild): string {
 }
 
 let fallbackIslandDepth = 0
+
+const rendersInIsland = (): boolean => {
+  const ctx = currentRenderContext()
+  return (ctx !== undefined ? ctx.islandDepth : fallbackIslandDepth) > 0
+}
 
 function recordIslandOn(ctx: RenderContext, chunk: string, hydrate?: HydrateStrategy): void {
   ctx.hasIslands = true
