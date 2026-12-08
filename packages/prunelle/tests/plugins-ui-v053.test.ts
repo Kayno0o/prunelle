@@ -359,18 +359,25 @@ describe('Issue #70 — @prunellejs/ui RGAA & cross-browser regressions', () => 
         fieldWrapper.remove()
       }
 
-      // 3. Toaster: no nested live regions, role="alert" for error/danger (pausing and Escape: audit-ui #111)
+      // 3. Toaster: no nested live regions, pre-mounted polite status & assertive alert regions (#443; pausing and Escape: audit-ui #111)
       const toasterBox = mountBox(() => h.Toaster({}))
       try {
         const wrapper = toasterBox.host.querySelector<HTMLElement>('[data-ui="toaster"]')!
         expect(wrapper.getAttribute('aria-live')).toBeNull()
+        const statusRegion = wrapper.querySelector<HTMLElement>('[role="status"][aria-live="polite"]')!
+        const alertRegion = wrapper.querySelector<HTMLElement>('[role="alert"][aria-live="assertive"]')!
+        expect(statusRegion).toBeTruthy()
+        expect(alertRegion).toBeTruthy()
 
         h.toast.show('Saved', undefined, 0)
         h.toast.error('Failed', 'Disk full', 0)
         const toasts = [...toasterBox.host.querySelectorAll<HTMLElement>('[data-ui="toast"]')]
         expect(toasts.length).toBe(2)
-        expect(toasts[0]!.getAttribute('role')).toBe('status')
-        expect(toasts[1]!.getAttribute('role')).toBe('alert')
+        expect(toasts[0]!.getAttribute('role')).toBeNull()
+        expect(toasts[1]!.getAttribute('role')).toBeNull()
+        expect(statusRegion.textContent).toContain('Saved')
+        expect(alertRegion.textContent).toContain('Failed')
+        expect(alertRegion.textContent).toContain('Disk full')
       }
       finally {
         h.toast.clear()

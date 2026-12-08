@@ -30,11 +30,10 @@
     --ui-btn-bd: 1px solid var(--ui-ink);
     --ui-btn-bg: var(--ui-ink);
     --ui-btn-fg: var(--ui-paper);
-    &:hover:not(:disabled, [aria-disabled="true"]) { background: transparent; color: var(--ui-ink); }
-    &[data-tone="accent"]:hover:not(:disabled, [aria-disabled="true"]) { background: transparent; color: var(--ui-accent); }
-    &[data-variant="outline"]:hover:not(:disabled, [aria-disabled="true"]) { border-color: var(--ui-ink); }
-    &[data-variant="ghost"] { border-bottom: 1px solid var(--ui-line); padding-inline: 0.15rem; }
-    &[data-variant="ghost"]:hover:not(:disabled, [aria-disabled="true"]) { border-bottom-color: var(--ui-ink); }
+    &:hover:not(:disabled, [aria-disabled="true"]) { background: transparent; color: var(--ui-tone, var(--ui-ink)); }
+    &[data-variant="outline"]:hover:not(:disabled, [aria-disabled="true"]) { border-color: var(--ui-tone, var(--ui-ink)); }
+    &[data-variant="ghost"] { border-bottom: 1px solid var(--ui-tone, var(--ui-line)); padding-inline: 0.15rem; }
+    &[data-variant="ghost"]:hover:not(:disabled, [aria-disabled="true"]) { border-bottom-color: var(--ui-tone, var(--ui-ink)); }
   }
 
   [data-ui="card"] {
@@ -73,7 +72,7 @@
     --ui-in-pad: 0.5rem 0;
     --ui-in-fbd: var(--ui-ink);
     & [data-part="label"] { letter-spacing: 0.1em; text-transform: uppercase; }
-    & :is(input:not([type="checkbox"], [type="radio"]), textarea, select) { border-bottom: 1.5px solid var(--ui-line-strong); }
+    & :is(input:not([type="checkbox"], [type="radio"]), textarea, select:not([data-ui="select"] select)) { border-bottom: 1.5px solid var(--ui-line-strong); }
   }
 
   [data-ui="accordion"] {
@@ -117,7 +116,8 @@
     --ui-sel-bd: 0;
     --ui-sel-pad: 0.5rem 0;
     --ui-sel-f: 400 0.95rem/1.3 var(--ui-font-body);
-    & [data-part="trigger"] { border-bottom: 1.5px solid var(--ui-line-strong); }
+    --ui-sel-chev: 0;
+    & :is([data-part="trigger"], select) { border-bottom: 1.5px solid var(--ui-line-strong); }
     & [data-part="option"][data-selected="true"] { font-weight: 600; }
   }
 

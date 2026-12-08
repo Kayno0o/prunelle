@@ -42,6 +42,8 @@ export function Select(props: SelectProps) {
     if (opt.disabled)
       return
     selected.value = opt.value
+    if (nativeEl)
+      nativeEl.value = opt.value
     props.onChange?.(opt.value)
     popup.close(true)
   }
@@ -79,8 +81,9 @@ export function Select(props: SelectProps) {
         if (nativeEl.hasAttribute('required') || nativeEl.getAttribute('aria-required') === 'true')
           required.value = true
       }
-      // The select turns into a hidden form field: a hidden `required` control would block the submit without a message.
-      nativeEl.removeAttribute('required')
+      else if (field.required) {
+        nativeEl.required = true
+      }
     }
     enhanced.value = true
   })
@@ -89,6 +92,7 @@ export function Select(props: SelectProps) {
   return (
     <div
       data-ui="select"
+      data-enhanced={enhanced.value ? 'true' : undefined}
       data-state={popup.open.value ? 'open' : 'closed'}
       ref={(el) => {
         rootEl = el
@@ -149,7 +153,8 @@ export function Select(props: SelectProps) {
       )}
       <select
         id={enhanced.value ? undefined : triggerId.value}
-        hidden={enhanced.value}
+        aria-hidden={enhanced.value ? 'true' : undefined}
+        tabindex={enhanced.value ? -1 : undefined}
         name={props.name}
         aria-label={props.ariaLabel}
         ref={(el) => { nativeEl = el }}

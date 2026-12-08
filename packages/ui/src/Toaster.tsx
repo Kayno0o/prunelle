@@ -21,24 +21,45 @@ export function Toaster(props: ToasterProps = {}) {
       resumeToasts()
   }
 
-  // A toast pushed while the stack is hovered or focused waits too.
+  let rootEl: HTMLElement | undefined
+  let lastId = 0
+
+  const announce = (items: typeof toast.items.value) => {
+    if (!rootEl)
+      return
+    for (const item of items) {
+      const seq = +item.id.slice(2)
+      if (seq <= lastId)
+        continue
+      lastId = seq
+      const el = rootEl.children[item.tone === 'danger' ? 1 : 0]
+      if (!el)
+        continue
+      const text = item.description ? `${item.title} — ${item.description}` : item.title
+      el.textContent = el.textContent === text ? `${text}\u00A0` : text
+    }
+  }
+
+  // A toast pushed while the stack is hovered or focused waits too; each new toast updates its pre-mounted live region.
   effect(() => {
-    if (toast.items.value.length > 0 && (hovered || focused))
+    const items = toast.items.value
+    if (items.length > 0 && (hovered || focused))
       pauseToasts()
+    announce(items)
   })
 
   // Closing the focused toast moves focus to the next one, else the previous one, else back where it came from.
+  const closeOf = (el: Element | null) => el?.querySelector<HTMLElement>('[data-part="close"]')
   const close = (item: HTMLElement) => {
-    const root = item.closest<HTMLElement>('[data-ui="toaster"]')
     const hadFocus = item.contains(document.activeElement)
-    const sibling = (item.nextElementSibling ?? item.previousElementSibling)?.querySelector<HTMLElement>('[data-part="close"]')
+    const sibling = closeOf(item.nextElementSibling) ?? closeOf(item.previousElementSibling)
     toast.dismiss(item.getAttribute('data-toast-id') ?? '')
     if (!hadFocus)
       return
     const target = sibling ?? returnTo
     if (target?.isConnected)
       target.focus()
-    if (root !== null && (!root.contains(document.activeElement) || item.contains(document.activeElement))) {
+    if (rootEl !== undefined && (!rootEl.contains(document.activeElement) || item.contains(document.activeElement))) {
       focused = false
       returnTo = null
       resume()
@@ -48,6 +69,10 @@ export function Toaster(props: ToasterProps = {}) {
   return (
     <div
       data-ui="toaster"
+      ref={(el) => {
+        rootEl = el
+        announce(toast.items.peek())
+      }}
       onMouseEnter={() => {
         hovered = true
         pauseToasts()
@@ -72,14 +97,14 @@ export function Toaster(props: ToasterProps = {}) {
         }
       }}
     >
+      <div class="pru-sr-only" role="status" aria-live="polite" aria-atomic="true" />
+      <div class="pru-sr-only" role="alert" aria-live="assertive" aria-atomic="true" />
       {toast.items.value.map(item => (
         <div
           key={item.id}
           data-ui="toast"
           data-toast-id={item.id}
           data-tone={item.tone}
-          role={item.tone === 'danger' ? 'alert' : 'status'}
-          aria-atomic="true"
           onKeyDown={(e) => {
             if (e.key !== 'Escape' || e.defaultPrevented)
               return
@@ -95,7 +120,7 @@ export function Toaster(props: ToasterProps = {}) {
             data-part="close"
             type="button"
             aria-label={props.dismissLabel ?? labels.dismiss}
-            onClick={e => close(e.currentTarget.closest<HTMLElement>('[data-ui="toast"]')!)}
+            onClick={e => close(e.currentTarget.parentElement!)}
           >
             ✕
           </button>

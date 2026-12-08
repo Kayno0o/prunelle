@@ -1,11 +1,26 @@
 @layer pru-ui {
-  [data-ui="select"] { display: inline-block; }
+  [data-ui="select"] { position: relative; display: inline-block; inline-size: fit-content; }
   [data-ui="select"] [data-part="trigger"] {
     display: inline-flex;
     align-items: center;
     justify-content: space-between;
     min-block-size: var(--ui-touch-min, auto);
     cursor: pointer;
+  }
+  [data-ui="select"] select {
+    min-block-size: var(--ui-touch-min, auto);
+    cursor: pointer;
+  }
+  [data-ui="select"][data-enhanced="true"] select {
+    position: absolute;
+    inset: 0;
+    inline-size: 100%;
+    block-size: 100%;
+    min-inline-size: 0;
+    min-block-size: 0;
+    opacity: 0;
+    pointer-events: none;
+    margin: 0;
   }
   [data-ui="select"] [hidden] { display: none; }
   [data-ui="select"] [data-part="listbox"] {

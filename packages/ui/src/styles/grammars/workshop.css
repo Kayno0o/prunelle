@@ -35,8 +35,10 @@
     box-shadow: var(--ui-press-shadow);
     &:hover:not(:disabled, [aria-disabled="true"]) { transform: translate(-1px, -1px); box-shadow: 4px 4px 0 var(--ui-line); }
     &:active:not(:disabled, [aria-disabled="true"]) { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--ui-line); }
-    &[data-tone="accent"], &[data-tone="danger"], &[data-variant="outline"] { border-color: var(--ui-line); }
-    &[data-variant="ghost"]:hover:not(:disabled, [aria-disabled="true"]) { border-color: var(--ui-line); transform: none; box-shadow: none; }
+    &[data-tone]:where(:not([data-tone="neutral"], [data-variant="outline"], [data-variant="ghost"])),
+    &[data-variant="outline"]:where(:not([data-tone])),
+    &[data-variant="outline"][data-tone="neutral"] { border-color: var(--ui-line); }
+    &[data-variant="ghost"]:hover:not(:disabled, [aria-disabled="true"]) { border-color: var(--ui-tone, var(--ui-line)); transform: none; box-shadow: none; }
   }
 
   [data-ui="card"] {
@@ -126,7 +128,7 @@
     --ui-sel-bd: var(--ui-border-w) solid var(--ui-line);
     --ui-sel-pad: 0.55rem 0.85rem;
     --ui-sel-f: 600 0.9rem/1.3 var(--ui-font-body);
-    & [data-part="trigger"] { box-shadow: var(--ui-press-shadow); }
+    & :is([data-part="trigger"], select) { box-shadow: var(--ui-press-shadow); }
     & [data-part="option"][data-selected="true"] { background: var(--ui-accent); color: var(--ui-on-accent); }
   }
 

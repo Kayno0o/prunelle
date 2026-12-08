@@ -3,7 +3,7 @@
     gap: var(--ui-fld-gap, 0.35rem);
 
     & [data-part="label"] { font: var(--ui-fld-lf, 600 0.8rem/1.2 var(--ui-font-body)); color: var(--ui-fld-lfg, var(--ui-ink)); }
-    & :is(input:not([type="checkbox"], [type="radio"]), textarea, select) {
+    & :is(input:not([type="checkbox"], [type="radio"]), textarea, select:not([data-ui="select"] select)) {
       min-block-size: max(var(--ui-touch-min, 0px), var(--ui-in-h, 0px));
       font: var(--ui-in-f, 400 0.95rem/1.4 var(--ui-font-body));
       font-size: max(var(--ui-input-floor, 0px), var(--ui-in-fs, 0.95rem));

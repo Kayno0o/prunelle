@@ -337,7 +337,9 @@ describe('#385 DOM hydration, island reactivity & CommandPalette shortcut guard'
       expect(btn.getAttribute('aria-describedby')).toBe('plan-error plan-hint')
       expect(btn.getAttribute('aria-invalid')).toBe('true')
       expect(btn.getAttribute('aria-required')).toBe('true')
-      expect(sel.hasAttribute('required')).toBe(false)
+      expect(sel.hasAttribute('required')).toBe(true)
+      expect(sel.getAttribute('aria-hidden')).toBe('true')
+      expect(sel.getAttribute('tabindex')).toBe('-1')
     }
     finally {
       dispose1()
@@ -378,7 +380,9 @@ describe('#385 DOM hydration, island reactivity & CommandPalette shortcut guard'
       expect(btn.getAttribute('aria-describedby')).toBe('billing-error billing-hint')
       expect(btn.getAttribute('aria-invalid')).toBe('true')
       expect(btn.getAttribute('aria-required')).toBe('true')
-      expect(sel.hasAttribute('required')).toBe(false)
+      expect(sel.hasAttribute('required')).toBe(true)
+      expect(sel.getAttribute('aria-hidden')).toBe('true')
+      expect(sel.getAttribute('tabindex')).toBe('-1')
     }
     finally {
       dispose2()

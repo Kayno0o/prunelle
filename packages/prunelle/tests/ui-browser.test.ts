@@ -563,3 +563,151 @@ describe('filled buttons stay readable while hovered (#325, RGAA 3.2)', () => {
     expect(failures).toEqual([])
   }, 30_000)
 })
+
+describe('#443 Button tone+variant cascade, Select required validation & pre-hydration styling (Chromium)', () => {
+  const chromePath = findChrome() ?? ''
+
+  it.skipIf(chromePath === '')('renders outline and ghost buttons with transparent backgrounds and tone text across every themed grammar (light & dark)', async () => {
+    const dir = fixtures.makeTemp('prunelle-443-btn-')
+    const browser = await sharedBrowser(chromePath)
+    const themedGrammars = GRAMMAR_NAMES.filter(g => g !== 'bare')
+    const grammarCss = themedGrammars.map(grammar => [grammar, readFileSync(ejectGrammar(dir, grammar, `${grammar}.css`), 'utf8')] as const)
+    const failures: string[] = []
+    try {
+      for (const scheme of ['light', 'dark'] as const) {
+        const page = await browser.newPage({ colorScheme: scheme, reducedMotion: 'reduce' })
+        for (const [grammar, css] of grammarCss) {
+          await page.setContent(`<style>${css}</style><main style="padding:2rem;background:var(--ui-paper)">
+            ${(['accent', 'success', 'warning', 'danger'] as const).map(tone => `
+              <span id="probe-${tone}" style="color:var(--ui-${tone})"></span>
+              <button id="solid-${tone}" data-ui="button" data-variant="solid" data-tone="${tone}">Solid ${tone}</button>
+              <button id="outline-${tone}" data-ui="button" data-variant="outline" data-tone="${tone}">Outline ${tone}</button>
+              <button id="ghost-${tone}" data-ui="button" data-variant="ghost" data-tone="${tone}">Ghost ${tone}</button>
+            `).join('')}
+          </main>`)
+
+          const issues = await page.evaluate(() => {
+            const out: string[] = []
+            for (const tone of ['accent', 'success', 'warning', 'danger']) {
+              const toneColor = getComputedStyle(document.getElementById(`probe-${tone}`)!).color
+              const outline = getComputedStyle(document.getElementById(`outline-${tone}`)!)
+              const ghost = getComputedStyle(document.getElementById(`ghost-${tone}`)!)
+              if (outline.backgroundColor !== 'rgba(0, 0, 0, 0)')
+                out.push(`outline/${tone} bg=${outline.backgroundColor}`)
+              if (outline.color !== toneColor)
+                out.push(`outline/${tone} color=${outline.color} != ${toneColor}`)
+              if (ghost.backgroundColor !== 'rgba(0, 0, 0, 0)')
+                out.push(`ghost/${tone} bg=${ghost.backgroundColor}`)
+              if (ghost.color !== toneColor)
+                out.push(`ghost/${tone} color=${ghost.color} != ${toneColor}`)
+              if (ghost.borderTopColor !== 'rgba(0, 0, 0, 0)' && ghost.borderTopWidth !== '0px')
+                out.push(`ghost/${tone} borderTop=${ghost.borderTopWidth} ${ghost.borderTopColor}`)
+              if (ghost.boxShadow !== 'none')
+                out.push(`ghost/${tone} boxShadow=${ghost.boxShadow}`)
+            }
+            return out
+          })
+          for (const issue of issues)
+            failures.push(`${grammar} ${scheme}: ${issue}`)
+        }
+        await page.close()
+      }
+    }
+    finally {
+      await browser.close()
+    }
+    expect(failures).toEqual([])
+  }, 30_000)
+
+  it.skipIf(chromePath === '')('enforces native required validation on hydrated Select without focusability errors and styles pre-hydration <select> cleanly', async () => {
+    const dir = fixtures.makeApp({
+      'src/routes/index.tsx': `
+        import { Button, Field, Select } from ${JSON.stringify(UI_ENTRY)}
+        export default function Home() {
+          return (
+            <main>
+              <form id="req-form" action="/done" method="get">
+                <Field id="plan" label="Plan" required>
+                  <Select
+                    name="plan"
+                    options={[
+                      { value: 'free', label: 'Free' },
+                      { value: 'pro', label: 'Pro' },
+                    ]}
+                  />
+                </Field>
+                <Button id="submit-btn" type="submit" tone="accent">Submit</Button>
+              </form>
+            </main>
+          )
+        }
+      `,
+      'src/routes/done.tsx': `export default function Done() { return <main id="done">Submitted</main> }`,
+    }, { prefix: 'prunelle-443-select-' })
+
+    const app = await testApp({ root: dir, plugins: [ui({ grammar: 'prunelle' })] })
+    const server = app.app.serve(0)
+    const browser = await sharedBrowser(chromePath)
+    try {
+      // 1) Pre-hydration (JS disabled): native <select> is styled with the grammar's trigger tokens.
+      const noJsCtx = await browser.newContext({ javaScriptEnabled: false })
+      const noJsPage = await noJsCtx.newPage()
+      await noJsPage.goto(`http://127.0.0.1:${server.port}/`, { waitUntil: 'load' })
+      const preStyle = await noJsPage.locator('[data-ui="select"] select').evaluate((el) => {
+        const cs = getComputedStyle(el)
+        const rect = el.getBoundingClientRect()
+        return { bg: cs.backgroundColor, width: rect.width, height: rect.height, required: (el as HTMLSelectElement).required }
+      })
+      expect(preStyle.required).toBe(true)
+      expect(preStyle.width).toBeGreaterThanOrEqual(150)
+      expect(preStyle.height).toBeGreaterThanOrEqual(30)
+      await noJsCtx.close()
+
+      // 2) Hydrated: native required validation blocks empty submit with zero console/page errors, then allows submit after picking.
+      const page = await browser.newPage()
+      const errors: string[] = []
+      page.on('pageerror', err => errors.push(err.message))
+      page.on('console', msg => msg.type() === 'error' && !msg.text().includes('status of 404') && errors.push(msg.text()))
+      await page.goto(`http://127.0.0.1:${server.port}/`, { waitUntil: 'load' })
+      await page.waitForFunction(() => [...document.querySelectorAll('pru-island')].every(el => (el as Element & { _d?: unknown })._d !== undefined))
+
+      const hydratedCheck = await page.evaluate(() => {
+        const form = document.getElementById('req-form') as HTMLFormElement
+        const sel = document.querySelector<HTMLSelectElement>('select[name="plan"]')!
+        const trig = document.querySelector<HTMLButtonElement>('[data-ui="select"] [data-part="trigger"]')!
+        return {
+          required: sel.required,
+          validBefore: form.checkValidity(),
+          trigHeight: trig.getBoundingClientRect().height,
+          selOpacity: getComputedStyle(sel).opacity,
+        }
+      })
+      expect(hydratedCheck.required).toBe(true)
+      expect(hydratedCheck.validBefore).toBe(false)
+      expect(hydratedCheck.selOpacity).toBe('0')
+      expect(Math.abs(hydratedCheck.trigHeight - preStyle.height)).toBeLessThanOrEqual(4)
+
+      // Clicking submit with empty required Select blocks navigation and produces NO "not focusable" console error.
+      await page.click('#submit-btn')
+      await page.waitForTimeout(100)
+      expect(new URL(page.url()).pathname).toBe('/')
+      expect(errors).toEqual([])
+
+      // Picking an option satisfies validation and lets the form submit cleanly.
+      await page.click('[data-ui="select"] [data-part="trigger"]')
+      await page.click('[data-ui="select"] [role="option"]:nth-child(2)')
+      expect(await page.evaluate(() => (document.getElementById('req-form') as HTMLFormElement).checkValidity())).toBe(true)
+      await Promise.all([
+        page.waitForURL(u => u.pathname === '/done'),
+        page.click('#submit-btn'),
+      ])
+      expect(new URL(page.url()).searchParams.get('plan')).toBe('pro')
+      expect(errors).toEqual([])
+      await page.close()
+    }
+    finally {
+      await browser.close()
+      server.stop(true)
+    }
+  }, 30_000)
+})
