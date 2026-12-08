@@ -1031,12 +1031,13 @@ describe('#300 findTagEnd stays linear on repeated unclosed tags with escaped qu
     `<section data-label="${label ?? ''}">${children?.__html ?? ''}</section>`
 
   it('parses repeated unclosed tags with escaped quotes in linear time', () => {
+    // About 20 ms per quote now and 6 s for the quadratic scan it replaced, so a loaded machine tips neither side of 1 s (#513).
     for (const q of ['"', '\'', '`']) {
-      const md = `<Card a=${q} ${`<Card \\${q}`.repeat(8000)}`
+      const md = `<Card a=${q} ${`<Card \\${q}`.repeat(16000)}`
       const start = performance.now()
       renderMarkdown(md, { components: { Card } })
       const elapsed = performance.now() - start
-      expect(elapsed).toBeLessThan(100)
+      expect(elapsed).toBeLessThan(1000)
     }
   })
 
