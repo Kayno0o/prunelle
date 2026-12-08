@@ -11,6 +11,7 @@ import { sqliteAuthStore } from '../../plugin-auth/src/sqlite'
 import { deferredAuthStore } from '../../plugin-auth/src/store'
 import { testApp } from '../src/test/index'
 import { useTempFixtures } from './helpers/fixtures'
+import { until } from './helpers/until'
 
 const { makeTemp, minimalApp } = useTempFixtures('prunelle-auth-380-')
 
@@ -607,8 +608,7 @@ describe('emailed links (#391, #426)', () => {
       expect(await timed('known@example.com')).toBeLessThan(150)
       expect(await timed('unknown@example.com')).toBeLessThan(150)
       expect(mails).toHaveLength(0)
-      for (let i = 0; i < 50 && mails.length === 0; i++)
-        await Bun.sleep(20)
+      await until(() => mails.length > 0)
       expect(mails.map(mail => mail.kind)).toEqual(['reset-password'])
     }
     finally {

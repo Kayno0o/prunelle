@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { build } from '../src/build/index'
+import { until } from './helpers/until'
 
 const prunelleDir = join(import.meta.dir, '..')
 const tempDirs: string[] = []
@@ -76,10 +77,6 @@ async function listeningUrl(proc: Subprocess<'ignore', 'pipe', 'pipe'>): Promise
   }
 }
 
-async function until(check: () => boolean): Promise<void> {
-  while (!check())
-    await Bun.sleep(10)
-}
 
 describe('prunelle start and compiled binaries stop gracefully (#3581)', () => {
   it('on SIGTERM, finishes the open request, ends live streams, runs onShutdown hooks once and exits 0', async () => {

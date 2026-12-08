@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterAll, afterEach, describe, expect, it, spyOn } from 'bun:test'
 import { openSharedStore, parseStoreSpec, SQLITE_POLL_MS } from '../src/server/shared-store'
 import { dropIsolatedPostgres, ensureIsolatedPostgresUrl, postgresUrl } from './helpers/postgres-auth'
+import { until } from './helpers/until'
 
 const opened: SharedStore[] = []
 const dirs: string[] = []
@@ -17,10 +18,6 @@ afterEach(async () => {
 
 afterAll(dropIsolatedPostgres)
 
-async function until(check: () => boolean): Promise<void> {
-  while (!check())
-    await Bun.sleep(10)
-}
 
 function sqliteSpec(): string {
   const dir = mkdtempSync(join(tmpdir(), 'prunelle-store-'))

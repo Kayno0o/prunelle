@@ -5,6 +5,7 @@ import { fill } from '../../ui/src/dnd/announce'
 import { announce } from '../../ui/src/dnd/announce'
 import { bindOnce, on } from '../../ui/src/dnd/pointer'
 import { applyMove, boardKeyTarget, edgeScroll, insertionBar, keyTarget, moveItem, nearestBox, offsetOf, readingIndex, targetIndex } from '../../ui/src/dnd/geometry'
+import { until } from './helpers/until'
 
 const box = (left: number, top: number, right: number, bottom: number) => ({ left, top, right, bottom })
 
@@ -211,10 +212,6 @@ describe('long item names (#477)', () => {
 })
 
 describe('announce (#477)', () => {
-  async function until(done: () => boolean): Promise<void> {
-    for (let tries = 0; tries < 100 && !done(); tries++)
-      await new Promise(resolve => setTimeout(resolve, 10))
-  }
 
   it('says words through one polite region that holds them back a moment when new, and says a repeat again', async () => {
     GlobalRegistrator.register()

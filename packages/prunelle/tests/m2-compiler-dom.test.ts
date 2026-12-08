@@ -10,6 +10,7 @@ import * as domExtras from '../src/dom/extras'
 import { insert, show } from '../src/dom/extras'
 import * as domClaim from '../src/dom/claim'
 import * as domIndex from '../src/dom/index'
+import { until } from './helpers/until'
 const domCore = { ...domIndex, ...domClaim }
 import { hydrate, template } from '../src/dom/index'
 import { defineIslandElement } from '../src/dom/island'
@@ -152,11 +153,6 @@ describe('#154 island moved out and back in while chunk loads', () => {
     await new Promise(r => setTimeout(r, ms))
   }
 
-  async function waitUntil(check: () => boolean, timeoutMs = 2000): Promise<void> {
-    const deadline = Date.now() + timeoutMs
-    while (!check() && Date.now() < deadline)
-      await Bun.sleep(5)
-  }
 
   beforeEach(() => {
     GlobalRegistrator.register()
@@ -195,7 +191,7 @@ describe('#154 island moved out and back in while chunk loads', () => {
 
     // Second click triggers token 3 and hydrates.
     el.querySelector('button')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    await waitUntil(() => hydrated() === 1)
+    await until(() => hydrated() === 1)
     expect(hydrated()).toBe(1)
   })
 
@@ -248,7 +244,7 @@ describe('#154 island moved out and back in while chunk loads', () => {
 
       // Second observer fires -> hydrates.
       callbacks[1]!([{ isIntersecting: true }])
-      await waitUntil(() => hydrated() === 1)
+      await until(() => hydrated() === 1)
       expect(hydrated()).toBe(1)
     }
     finally {
@@ -292,7 +288,7 @@ describe('#154 island moved out and back in while chunk loads', () => {
       // Media matches again -> hydrates.
       matches = true
       for (const fn of [...listeners]) fn()
-      await waitUntil(() => hydrated() === 1)
+      await until(() => hydrated() === 1)
       expect(hydrated()).toBe(1)
     }
     finally {
@@ -339,7 +335,7 @@ describe('#154 island moved out and back in while chunk loads', () => {
 
       // Fire idle callback 2 -> hydrates.
       scheduled.get(2)!()
-      await waitUntil(() => hydrated() === 1)
+      await until(() => hydrated() === 1)
       expect(hydrated()).toBe(1)
     }
     finally {
@@ -365,7 +361,7 @@ describe('#154 island moved out and back in while chunk loads', () => {
     await Promise.resolve()
 
     release()
-    await waitUntil(() => hydrated() === 1)
+    await until(() => hydrated() === 1)
     expect(hydrated()).toBe(1)
   })
 })

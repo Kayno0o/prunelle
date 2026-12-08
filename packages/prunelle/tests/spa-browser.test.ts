@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { testBrowser } from '../src/test/index'
+import { until } from './helpers/until'
 
 const dir = mkdtempSync(join(tmpdir(), 'prunelle-spa-browser-'))
 const SPA = join(import.meta.dir, '../../plugin-spa/src/index.ts')
@@ -310,8 +311,7 @@ describe('#230 a link that is not a page is left to the browser, and a response 
     const page = await open('/a')
     await addLink(page, 'pdf', '/files/a.pdf')
     await click(page, 'pdf')
-    for (let i = 0; i < 100 && await hitsOf('/files/a.pdf') < 1; i++)
-      await Bun.sleep(15)
+    await until(async () => await hitsOf('/files/a.pdf') >= 1)
     await Bun.sleep(50)
     expect(await hitsOf('/files/a.pdf')).toBe(1)
   }, 30_000)
