@@ -22,10 +22,10 @@ const trimmed = (pathname: string): string => pathname.endsWith('/') ? pathname.
 function pathnameOf(target: string): string {
   if (!target.startsWith('/'))
     throw new Error(`prunelle: invalidateCache() takes a path starting with "/", not "${target}": write '/${target}', '/${target}/*' for the pages under it, or { tag: '...' }.`)
-  if (/\?[^/]*=/.test(target))
-    throw new Error(`prunelle: invalidateCache() takes a path without its query, not "${target}": a path drops the renders of every query.`)
-  // A path is read as written, so a slug such as "100%", "what?" or "a#b" names its own page; a "%" opening a valid escape stays an escape.
-  return trimmed(new URL(target.replace(/%(?![0-9a-f]{2})/gi, '%25').replaceAll('?', '%3F').replaceAll('#', '%23'), BASE).pathname)
+  if (target.includes('?'))
+    throw new Error(`prunelle: invalidateCache() takes a path without its query, not "${target}": a path drops the renders of every query; write '%3F' for a literal "?" in a slug.`)
+  // A path is read as written, so a slug such as "100%" or "a#b" names its own page; a "%" opening a valid escape (such as "%3F") stays an escape.
+  return trimmed(new URL(target.replace(/%(?![0-9a-f]{2})/gi, '%25').replaceAll('#', '%23'), BASE).pathname)
 }
 
 /** Whether a render of `pathname`, from a route declaring `tags`, is one of `targets`; throws on a target that names nothing. */
@@ -60,7 +60,8 @@ export function cacheTargetMatcher(targets: readonly CacheTarget[]): (pathname: 
 export function serveCacheInvalidation(appCtx: AppRuntimeContext, routeCache: RouteCache | undefined): void {
   let failing = false
   appCtx.provide(CACHE_INVALIDATION, (targets) => {
-    routeCache?.invalidate(cacheTargetMatcher(targets))
+    const match = cacheTargetMatcher(targets)
+    routeCache?.invalidate(match)
     const shared = appCtx.inject(SHARED_STORE)
     if (shared === undefined)
       return Promise.resolve()
@@ -88,7 +89,7 @@ export function receiveCacheInvalidation(shared: SharedStore | undefined, routeC
   })
 }
 
-/** Drops the cached renders of the `export const cache` routes any target matches, in this process at once and in every process sharing `store` once the promise settles; it never rejects, logging a store it cannot reach. */
+/** Drops the cached renders of the `export const cache` routes any target matches, in this process at once and eventually in every other process sharing `store` (once the promise settles, the invalidation has been published for peer processes to apply); it never rejects, logging a store it cannot reach. */
 export function invalidateCache(...targets: [CacheTarget, ...CacheTarget[]]): Promise<void> {
   const invalidate = getAppContext()?.inject(CACHE_INVALIDATION)
   if (invalidate === undefined)

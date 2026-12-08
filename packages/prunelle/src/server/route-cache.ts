@@ -1,13 +1,14 @@
 // Bounded in-memory route response cache with stale-while-revalidate (SWR) and per-encoding compression reuse.
 
 import type { CompressionCache, CompressionEncoding } from './compress'
-import type { RequestContext } from './http'
 import { ACTION_ERROR_COOKIE } from './action'
 import { markCompressionHandled, mergeVaryValue, pickEncoding } from './compress'
 import { etagMatches } from './http'
 import { hasRegionHeader } from './region'
 
 import type { RouteCacheSpec } from './route-cache-spec'
+export type { PrivateReadTracker } from './route-cache-private'
+export { markUrlDerivedLocals, trackPrivateReads } from './route-cache-private'
 export type { RouteCacheSpec } from './route-cache-spec'
 export { buildRouteCacheSpec, parseCacheDuration } from './route-cache-spec'
 
@@ -25,6 +26,20 @@ export interface RouteCacheSingleflightResult {
   html: string
   headers: Record<string, string>
 }
+
+/** Tracks an in-flight render against scoped `invalidate()` and `clear()` calls so unrelated renders still cache cleanly. */
+export interface RouteCacheRender {
+  readonly valid: boolean
+  finish(): void
+}
+
+interface ActiveRender {
+  readonly pathname: string
+  readonly tags: readonly string[]
+  valid: boolean
+}
+
+const EMPTY_TAGS: readonly string[] = []
 
 export interface CachedRouteEntry {
   /** The key it is stored under, so a holder can tell whether it is still the stored entry. */
@@ -151,6 +166,8 @@ export function routeCacheKeyFromUrl(urlStr: string): string {
 // A key is the host, then the path from its first "/", then the query.
 function pathnameOfKey(key: string): string {
   const slash = key.indexOf('/')
+  if (slash === -1)
+    return ''
   const query = key.indexOf('?', slash)
   return key.slice(slash, query === -1 ? undefined : query)
 }
@@ -183,8 +200,9 @@ function compressCachedHtml(html: string, encoding: CompressionEncoding): Uint8A
 export class RouteCache {
   readonly #map = new Map<string, CachedRouteEntry>()
   readonly #revalidating = new Set<string>()
-  readonly #inflight = new Map<string, Promise<RouteCacheSingleflightResult | undefined>>()
-  readonly #failedUntil = new Map<string, number>()
+  readonly #inflight = new Map<string, { promise: Promise<RouteCacheSingleflightResult | undefined>, tags: readonly string[] }>()
+  readonly #failedUntil = new Map<string, { until: number, tags: readonly string[] }>()
+  readonly #activeRenders = new Set<ActiveRender>()
   readonly #maxEntries: number
   readonly #maxBytes: number
   readonly #failureCooldownMs: number
@@ -208,23 +226,46 @@ export class RouteCache {
     return this.#totalBytes
   }
 
-  /** Moves on each `invalidate`: a render begun under an older generation may have read what it dropped, so it is not stored. */
+  /** Moves on each `invalidate` or `clear`: a coarse epoch counter for callers not tracking scoped renders via `beginRender()`. */
   get generation(): number {
     return this.#generation
   }
 
-  /** Drops the entries whose path and route tags `matches`, and lets no request wait on a render begun before; returns how many entries it dropped. */
+  /** Registers an in-flight render for `key` and `tags`; invalidated only if a matching `invalidate()` or `clear()` runs before it finishes. */
+  beginRender(key: string, tags: readonly string[] = EMPTY_TAGS): RouteCacheRender {
+    const active: ActiveRender = { pathname: pathnameOfKey(key), tags, valid: true }
+    const renders = this.#activeRenders
+    renders.add(active)
+    return {
+      get valid() { return active.valid },
+      finish() { renders.delete(active) },
+    }
+  }
+
+  /** Drops the entries whose path and route tags `matches`, and scopes inflight/cooldown/render invalidation to matching keys; returns how many entries it dropped. */
   invalidate(matches: (pathname: string, tags: readonly string[]) => boolean): number {
     this.#generation++
     let dropped = 0
     for (const [key, entry] of this.#map) {
-      if (matches(pathnameOfKey(key), entry.spec.tags ?? [])) {
+      if (matches(pathnameOfKey(key), entry.spec.tags ?? EMPTY_TAGS)) {
         this.delete(key)
         dropped++
       }
     }
-    this.#inflight.clear()
-    this.#failedUntil.clear()
+    for (const [key, inflight] of this.#inflight) {
+      if (matches(pathnameOfKey(key), inflight.tags))
+        this.#inflight.delete(key)
+    }
+    for (const [key, failed] of this.#failedUntil) {
+      if (matches(pathnameOfKey(key), failed.tags))
+        this.#failedUntil.delete(key)
+    }
+    for (const active of this.#activeRenders) {
+      if (matches(active.pathname, active.tags)) {
+        active.valid = false
+        this.#activeRenders.delete(active)
+      }
+    }
     return dropped
   }
 
@@ -233,22 +274,28 @@ export class RouteCache {
   }
 
   getInflight(key: string): Promise<RouteCacheSingleflightResult | undefined> | undefined {
-    return this.#inflight.get(key)
+    return this.#inflight.get(key)?.promise
   }
 
-  trackInflight(key: string, promise: Promise<RouteCacheSingleflightResult | undefined>): void {
-    this.#inflight.set(key, promise)
+  trackInflight(key: string, promise: Promise<RouteCacheSingleflightResult | undefined>, tags: readonly string[] = EMPTY_TAGS): void {
+    const record = { promise, tags }
+    this.#inflight.set(key, record)
     const cleanup = (): void => {
-      if (this.#inflight.get(key) === promise)
+      if (this.#inflight.get(key) === record)
         this.#inflight.delete(key)
     }
     void promise.then(cleanup, cleanup)
   }
 
   clear(): void {
+    this.#generation++
     this.#map.clear()
+    this.#inflight.clear()
     this.#failedUntil.clear()
     this.#totalBytes = 0
+    for (const active of this.#activeRenders)
+      active.valid = false
+    this.#activeRenders.clear()
   }
 
   delete(key: string): void {
@@ -286,8 +333,10 @@ export class RouteCache {
       : { status: 'stale', entry }
   }
 
-  /** Stores rendered HTML and headers under `key`, evicting LRU entries to enforce both caps. */
-  set(key: string, html: string, headers: Record<string, string>, spec: RouteCacheSpec, now = Date.now()): CachedRouteEntry | undefined {
+  /** Stores rendered HTML and headers under `key`, evicting LRU entries to enforce both caps; skips storing if `render` was invalidated since it started. */
+  set(key: string, html: string, headers: Record<string, string>, spec: RouteCacheSpec, now = Date.now(), render?: RouteCacheRender): CachedRouteEntry | undefined {
+    if (render !== undefined && !render.valid)
+      return undefined
     const utf8 = routeTextEncoder.encode(html)
     const rawBytes = utf8.byteLength
     if (this.#maxEntries <= 0 || this.#maxBytes <= 0 || rawBytes > this.#maxBytes)
@@ -328,15 +377,16 @@ export class RouteCache {
   }
 
   /** Schedules a deduplicated background revalidation for `key`, backing off briefly on failure and reporting via `onError`. */
-  revalidate(key: string, task: () => Promise<void>, onError: (error: unknown) => void, now = Date.now()): boolean {
+  revalidate(key: string, task: () => Promise<void>, onError: (error: unknown) => void, now = Date.now(), tags?: readonly string[]): boolean {
     if (this.#revalidating.has(key))
       return false
-    const cooldownUntil = this.#failedUntil.get(key)
-    if (cooldownUntil !== undefined) {
-      if (now < cooldownUntil)
+    const failed = this.#failedUntil.get(key)
+    if (failed !== undefined) {
+      if (now < failed.until)
         return false
       this.#failedUntil.delete(key)
     }
+    const entryTags = tags ?? this.#map.get(key)?.spec.tags ?? EMPTY_TAGS
     this.#revalidating.add(key)
     void Promise.resolve()
       .then(task)
@@ -345,7 +395,7 @@ export class RouteCache {
       })
       .catch((error: unknown) => {
         if (this.#failureCooldownMs > 0) {
-          this.#failedUntil.set(key, Date.now() + this.#failureCooldownMs)
+          this.#failedUntil.set(key, { until: Date.now() + this.#failureCooldownMs, tags: entryTags })
           this.#pruneCooldowns()
         }
         onError(error)
@@ -361,8 +411,8 @@ export class RouteCache {
     if (this.#failedUntil.size <= cap)
       return
     const now = Date.now()
-    for (const [k, until] of this.#failedUntil) {
-      if (now >= until)
+    for (const [k, failed] of this.#failedUntil) {
+      if (now >= failed.until)
         this.#failedUntil.delete(k)
     }
   }
@@ -523,7 +573,7 @@ export function serveCachedHit(
   if (hit.status === 'stale') {
     if (revalidate === undefined)
       return undefined
-    routeCache.revalidate(key, revalidate, onError)
+    routeCache.revalidate(key, revalidate, onError, undefined, hit.entry.spec.tags)
   }
   return routeCache.respondHit(hit.entry, request, requestId, compressCache)
 }
@@ -533,103 +583,4 @@ export function createRouteCache(option: RouteCacheOptions | false | undefined, 
   if (disabled || option === false)
     return undefined
   return new RouteCache(option)
-}
-
-const PRIVATE_HEADER_NAMES = new Set(['cookie', 'authorization'])
-const BULK_HEADER_KEYS = new Set<PropertyKey>(['entries', 'values', 'keys', 'forEach', 'toJSON', 'getSetCookie', Symbol.iterator])
-
-export interface PrivateReadTracker {
-  readonly ctx: RequestContext
-  readonly locals: RequestContext['locals']
-  readonly consent: RequestContext['consent']
-  readonly didReadPrivate: () => boolean
-}
-
-function wrapTrackedHeaders(headers: Headers, mark: () => void): Headers {
-  return new Proxy(headers, {
-    get(target, prop) {
-      if (prop === 'get' || prop === 'has') {
-        const fn = target[prop].bind(target) as (name: string) => unknown
-        return (name: string) => {
-          if (PRIVATE_HEADER_NAMES.has(String(name).toLowerCase()))
-            mark()
-          return fn(name)
-        }
-      }
-      if (BULK_HEADER_KEYS.has(prop) || (typeof prop === 'string' && PRIVATE_HEADER_NAMES.has(prop.toLowerCase())))
-        mark()
-      const value = Reflect.get(target, prop, target)
-      return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value
-    },
-    ownKeys(target) {
-      mark()
-      return Reflect.ownKeys(target)
-    },
-  })
-}
-
-const urlDerivedLocals = new WeakMap<object, ReadonlySet<PropertyKey>>()
-
-/** Records the `ctx.locals` keys plugin rewrites set (`locale` from `/fr/...`): a rewrite reads the URL, which keys the cache, so reading them later is not private. */
-export function markUrlDerivedLocals(locals: object): void {
-  urlDerivedLocals.set(locals, new Set(Reflect.ownKeys(locals)))
-}
-
-/** Tracks runtime reads of per-visitor request data on a cached route so private HTML is never stored or shared. */
-export function trackPrivateReads(ctx: RequestContext): PrivateReadTracker {
-  let readPrivate = false
-  const mark = (): void => { readPrivate = true }
-  const fromUrl = urlDerivedLocals.get(ctx.locals)
-  const markUnlessFromUrl = (prop: PropertyKey): void => {
-    if (fromUrl?.has(prop) !== true)
-      mark()
-  }
-  const locals = new Proxy(ctx.locals, {
-    get(target, prop, receiver) {
-      markUnlessFromUrl(prop)
-      return Reflect.get(target, prop, receiver)
-    },
-    has(target, prop) {
-      markUnlessFromUrl(prop)
-      return Reflect.has(target, prop)
-    },
-    ownKeys(target) {
-      mark()
-      return Reflect.ownKeys(target)
-    },
-  })
-  const consent: RequestContext['consent'] = ctx.consent !== undefined
-    ? new Proxy(ctx.consent, {
-        get(target, prop) {
-          mark()
-          const value = Reflect.get(target, prop, target)
-          return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value
-        },
-      })
-    : ctx.consent
-  let headersProxy: Headers | undefined
-  const request = new Proxy(ctx.request, {
-    get(target, prop) {
-      if (prop === 'headers')
-        return headersProxy ??= wrapTrackedHeaders(target.headers, mark)
-      const value = Reflect.get(target, prop, target)
-      return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value
-    },
-  })
-  const trackedCtx: RequestContext = {
-    url: ctx.url,
-    params: ctx.params,
-    requestId: ctx.requestId,
-    region: ctx.region,
-    json: ctx.json,
-    text: ctx.text,
-    redirect: ctx.redirect,
-    deny: ctx.deny,
-    get request() { return request },
-    get cookies() { mark(); return ctx.cookies },
-    get locals() { return locals },
-    get consent() { mark(); return consent },
-    get ip() { mark(); return ctx.ip },
-  }
-  return { ctx: trackedCtx, locals, consent, didReadPrivate: () => readPrivate }
 }

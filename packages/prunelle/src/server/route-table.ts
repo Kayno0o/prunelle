@@ -175,6 +175,7 @@ export function buildFastCachedPages(
           () => revalidateCompiledRoute(deps, route, url, {}, key, cacheSpec, route.middlewares),
           error => notifyError(error, request, 'route', reqId),
           now,
+          cacheSpec.tags,
         )
       }
       return withHsts(routeCache.respondHit(entry, request, reqId, compressCache, now, true), request)
@@ -325,57 +326,62 @@ async function revalidateCompiledRoute(
   const routeCache = deps.routeCache
   if (routeCache === undefined)
     return
-  const generation = routeCache.generation
-  await runWithAppContext(deps.serverAppCtx, async () => {
-    const bgReq = new Request(url.href, { method: 'GET' })
-    const bgReqId = deps.resolveRequestId(bgReq)
-    const { ctx, cookieStore } = makeRequestContext(bgReq, { ...params }, { trustProxy: deps.trustProxy, httpsSite: deps.httpsSite, url, consent: deps.consent, requestId: bgReqId })
-    for (const rewrite of deps.rewrites)
-      rewrite(url.pathname, ctx)
-    if (deps.rewrites.length > 0)
-      markUrlDerivedLocals(ctx.locals)
-    await deps.actions.run(ctx, async () => {
-      let rendered: RenderedPageOutput | undefined
-      let nonCacheable = false
-      const res = await runChain(ctx, middlewares, async () => {
-        const tracker = trackPrivateReads(ctx)
-        let data: unknown
-        if (route.entry.hasLoad && typeof route.mod.load === 'function') {
-          try {
-            data = await route.mod.load(tracker.ctx)
-          }
-          catch (error) {
-            if (isNotFound(error)) {
+  const render = routeCache.beginRender(cacheKey, cacheSpec.tags)
+  try {
+    await runWithAppContext(deps.serverAppCtx, async () => {
+      const bgReq = new Request(url.href, { method: 'GET' })
+      const bgReqId = deps.resolveRequestId(bgReq)
+      const { ctx, cookieStore } = makeRequestContext(bgReq, { ...params }, { trustProxy: deps.trustProxy, httpsSite: deps.httpsSite, url, consent: deps.consent, requestId: bgReqId })
+      for (const rewrite of deps.rewrites)
+        rewrite(url.pathname, ctx)
+      if (deps.rewrites.length > 0)
+        markUrlDerivedLocals(ctx.locals)
+      await deps.actions.run(ctx, async () => {
+        let rendered: RenderedPageOutput | undefined
+        let nonCacheable = false
+        const res = await runChain(ctx, middlewares, async () => {
+          const tracker = trackPrivateReads(ctx)
+          let data: unknown
+          if (route.entry.hasLoad && typeof route.mod.load === 'function') {
+            try {
+              data = await route.mod.load(tracker.ctx)
+            }
+            catch (error) {
+              if (isNotFound(error)) {
+                nonCacheable = true
+                return new Response(null, { status: 404 })
+              }
+              if (error instanceof Response) {
+                void cancelQuietly(error.body)
+                throw new Error(`prunelle: load() threw a Response (HTTP ${error.status}) instead of returning it; return the Response from load() instead.`)
+              }
+              throw error
+            }
+            if (isNotFound(data) || data instanceof Response) {
               nonCacheable = true
-              return new Response(null, { status: 404 })
+              return data instanceof Response ? data : new Response(null, { status: 404 })
             }
-            if (error instanceof Response) {
-              void cancelQuietly(error.body)
-              throw new Error(`prunelle: load() threw a Response (HTTP ${error.status}) instead of returning it; return the Response from load() instead.`)
-            }
-            throw error
           }
-          if (isNotFound(data) || data instanceof Response) {
+          const pageProps: Record<string, unknown> = { params: ctx.params, locals: tracker.locals, url: ctx.url, ...(data !== undefined ? { data } : {}) }
+          rendered = await renderPageDocument(deps, route, data, pageProps, ctx, false, undefined, undefined, tracker)
+          if (tracker.didReadPrivate())
             nonCacheable = true
-            return data instanceof Response ? data : new Response(null, { status: 404 })
-          }
-        }
-        const pageProps: Record<string, unknown> = { params: ctx.params, locals: tracker.locals, url: ctx.url, ...(data !== undefined ? { data } : {}) }
-        rendered = await renderPageDocument(deps, route, data, pageProps, ctx, false, undefined, undefined, tracker)
-        if (tracker.didReadPrivate())
-          nonCacheable = true
-        return rendered.kind === 'html'
-          ? new Response(null, { status: 200, headers: rendered.headers })
-          : rendered.response
+          return rendered.kind === 'html'
+            ? new Response(null, { status: 200, headers: rendered.headers })
+            : rendered.response
+        })
+        if (!render.valid)
+          return
+        if (!nonCacheable && rendered?.kind === 'html' && res.status === 200 && !cookieStore.hasChanges)
+          routeCache.set(cacheKey, rendered.html, withCacheControl(rendered.headers, cacheSpec.cacheControl), cacheSpec, undefined, render)
+        else if (rendered !== undefined || (res.status !== 401 && res.status !== 403 && (res.status < 300 || res.status >= 400)))
+          routeCache.delete(cacheKey)
       })
-      if (routeCache.generation !== generation)
-        return
-      if (!nonCacheable && rendered?.kind === 'html' && res.status === 200 && !cookieStore.hasChanges)
-        routeCache.set(cacheKey, rendered.html, withCacheControl(rendered.headers, cacheSpec.cacheControl), cacheSpec)
-      else if (rendered !== undefined || (res.status !== 401 && res.status !== 403 && (res.status < 300 || res.status >= 400)))
-        routeCache.delete(cacheKey)
     })
-  })
+  }
+  finally {
+    render.finish()
+  }
 }
 
 async function runCompiledRouteLoad(
@@ -461,7 +467,6 @@ export function createCompiledRouteRenderer(deps: CompiledRouteRendererDeps) {
     const cacheSpec = deps.routeCache !== undefined && !isRegion && !hasFlash && isCacheableRequest(ctx.request) ? entry.cache : undefined
     const cacheKey = cacheSpec !== undefined ? routeCacheKey(ctx.url) : undefined
     let inflight: PromiseWithResolvers<RouteCacheSingleflightResult | undefined> | undefined
-    const generation = deps.routeCache?.generation
     if (cacheSpec !== undefined && cacheKey !== undefined && deps.routeCache !== undefined) {
       // A gate may read a cookie, a header or the client address, none of which an anonymous background render carries: a gated route revalidates synchronously on the request that passed it.
       const cached = serveCachedHit(
@@ -484,10 +489,13 @@ export function createCompiledRouteRenderer(deps: CompiledRouteRendererDeps) {
       else {
         inflight = Promise.withResolvers<RouteCacheSingleflightResult | undefined>()
         markHandled(inflight.promise)
-        deps.routeCache.trackInflight(cacheKey, inflight.promise)
+        deps.routeCache.trackInflight(cacheKey, inflight.promise, cacheSpec.tags)
       }
     }
 
+    const render = cacheSpec !== undefined && cacheKey !== undefined && deps.routeCache !== undefined
+      ? deps.routeCache.beginRender(cacheKey, cacheSpec.tags)
+      : undefined
     try {
       const privateTracker = cacheSpec !== undefined ? trackPrivateReads(ctx) : undefined
       const loaded = await runCompiledRouteLoad(deps, route, privateTracker?.ctx ?? ctx, timing)
@@ -512,8 +520,8 @@ export function createCompiledRouteRenderer(deps: CompiledRouteRendererDeps) {
         return compressedHtmlResponse(rendered.html, 200, withCacheControl(rendered.headers, 'private, no-store'), ctx.request, deps.compressCache)
       if (cacheSpec !== undefined && cacheKey !== undefined && deps.routeCache !== undefined && !cookieStore.hasChanges) {
         const cachedHeaders = withCacheControl(rendered.headers, cacheSpec.cacheControl)
-        // A drop while this rendered may have changed what it read: answer with it, but keep it out of the cache.
-        const stored = deps.routeCache.generation === generation ? deps.routeCache.set(cacheKey, rendered.html, cachedHeaders, cacheSpec) : undefined
+        // A matching drop while this rendered may have changed what it read: answer with it, but keep it out of the cache.
+        const stored = deps.routeCache.set(cacheKey, rendered.html, cachedHeaders, cacheSpec, undefined, render)
         inflight?.resolve({ entry: stored, html: rendered.html, headers: cachedHeaders })
         return deps.routeCache.respondMiss(stored, rendered.html, cachedHeaders, ctx.request, ctx.requestId, deps.compressCache)
       }
@@ -524,6 +532,7 @@ export function createCompiledRouteRenderer(deps: CompiledRouteRendererDeps) {
       throw error
     }
     finally {
+      render?.finish()
       inflight?.resolve(undefined)
     }
   }

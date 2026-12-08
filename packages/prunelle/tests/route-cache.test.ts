@@ -2,7 +2,7 @@
 // `autoPrerender` / `--auto-prerender`, and private-read validation on cached routes.
 
 import type { InspectReport } from '../src/cli/inspect'
-import { afterAll, describe, expect, it } from 'bun:test'
+import { afterAll, describe, expect, it, spyOn } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -14,6 +14,7 @@ import { CompressionCache } from '../src/server/compress'
 import { createServer, createServerFromEmbedded, definePlugin } from '../src/server/index'
 import { cacheTargetMatcher } from '../src/server/cache-invalidation'
 import { buildRouteCacheSpec, formatCacheSpec, parseCacheDuration, RouteCache, routeCacheKey } from '../src/server/route-cache'
+import { SQLITE_POLL_MS } from '../src/server/shared-store'
 import { raw } from '../src/ssr/index'
 import { testApp } from '../src/test/index'
 import { analytics, plausible } from '../../plugin-analytics/src/index'
@@ -945,8 +946,8 @@ describe('#340 server code drops cached renders by path, subtree or tag', () => 
     expect(cacheTargetMatcher(['/'])('/', [])).toBe(true)
     expect(cacheTargetMatcher(['/'])('/a', [])).toBe(false)
     expect(cacheTargetMatcher(['/café'])('/caf%C3%A9', [])).toBe(true)
-    // A slug is a path as written: "%", "?" and "#" in it name its own page.
-    for (const [slug, served] of [['100%', '100%25'], ['what?', 'what%3F'], ['a#b', 'a%23b'], ['a%20b', 'a%20b'], ['a b', 'a%20b']] as const)
+    // A slug is a path as written: "%" and "#" in it name its own page; a literal "?" is escaped as "%3F".
+    for (const [slug, served] of [['100%', '100%25'], ['what%3F', 'what%3F'], ['a#b', 'a%23b'], ['a%20b', 'a%20b'], ['a b', 'a%20b']] as const)
       expect(cacheTargetMatcher([`/posts/${slug}`])(`/posts/${served}`, [])).toBe(true)
     expect(cacheTargetMatcher(['/posts/100%/*'])('/posts/100%25/x', [])).toBe(true)
     const tag = cacheTargetMatcher([{ tag: 'posts' }])
@@ -957,6 +958,9 @@ describe('#340 server code drops cached renders by path, subtree or tag', () => 
   it('refuses a target that would match nothing it names', () => {
     expect(() => cacheTargetMatcher(['posts'])).toThrow('prunelle: invalidateCache() takes a path starting with "/", not "posts": write \'/posts\', \'/posts/*\' for the pages under it, or { tag: \'...\' }.')
     expect(() => cacheTargetMatcher(['/posts?page=2'])).toThrow('without its query')
+    expect(() => cacheTargetMatcher(['/posts?flag'])).toThrow('without its query')
+    expect(() => cacheTargetMatcher(['/posts?'])).toThrow('without its query')
+    expect(() => cacheTargetMatcher(['/posts/what?'])).toThrow('without its query')
     expect(() => cacheTargetMatcher(['/posts/*/edit'])).toThrow('a "*" only at the end')
     expect(() => cacheTargetMatcher([{ tag: '' }])).toThrow('an empty tag')
   })
@@ -1369,6 +1373,144 @@ describe('#393 #394 #425 a cached route under plugin hooks and gates', () => {
     }
     finally {
       Object.assign(globalThis, { gateRenders: undefined })
+      await app.dispose()
+    }
+  })
+})
+
+describe('#436 scoped RouteCache invalidation, clear(), and lazy cache subscription', () => {
+  const postsSpec = buildRouteCacheSpec(60_000, 60_000, ['posts'])
+  const aboutSpec = buildRouteCacheSpec(60_000, 60_000, ['static'])
+
+  it('scopes invalidate() for #inflight, #failedUntil, and active renders to matching entries only', async () => {
+    const cache = new RouteCache({ failureCooldownMs: 60_000 })
+    cache.set('localhost/posts/a', '<h1>a</h1>', {}, postsSpec, 1000)
+    cache.set('localhost/about', '<h1>about</h1>', {}, aboutSpec, 1000)
+
+    // Both keys fail revalidation and enter cooldown.
+    let postRetries = 0
+    let aboutRetries = 0
+    cache.revalidate('localhost/posts/a', async () => { postRetries++; throw new Error('posts down') }, () => {}, 1100, postsSpec.tags)
+    cache.revalidate('localhost/about', async () => { aboutRetries++; throw new Error('about down') }, () => {}, 1100, aboutSpec.tags)
+    await Bun.sleep(20)
+    expect(cache.revalidate('localhost/posts/a', async () => { postRetries++ }, () => {}, 1200, postsSpec.tags)).toBe(false)
+    expect(cache.revalidate('localhost/about', async () => { aboutRetries++ }, () => {}, 1200, aboutSpec.tags)).toBe(false)
+
+    // Both keys have active singleflight promises and active render handles.
+    const postInflight = Promise.withResolvers<undefined>()
+    const aboutInflight = Promise.withResolvers<undefined>()
+    cache.trackInflight('localhost/posts/a', postInflight.promise, postsSpec.tags)
+    cache.trackInflight('localhost/about', aboutInflight.promise, aboutSpec.tags)
+    const postRender = cache.beginRender('localhost/posts/a', postsSpec.tags)
+    const aboutRender = cache.beginRender('localhost/about', aboutSpec.tags)
+
+    // Invalidating only `posts` leaves `about` completely intact.
+    cache.invalidate(cacheTargetMatcher([{ tag: 'posts' }]))
+
+    expect(cache.getInflight('localhost/posts/a')).toBeUndefined()
+    expect(cache.getInflight('localhost/about')).toBe(aboutInflight.promise)
+    expect(cache.revalidate('localhost/posts/a', async () => { postRetries++ }, () => {}, 1200, postsSpec.tags)).toBe(true)
+    expect(cache.revalidate('localhost/about', async () => { aboutRetries++ }, () => {}, 1200, aboutSpec.tags)).toBe(false)
+    expect(postRender.valid).toBe(false)
+    expect(aboutRender.valid).toBe(true)
+    expect(cache.set('localhost/posts/a', '<h1>stale</h1>', {}, postsSpec, 1200, postRender)).toBeUndefined()
+    expect(cache.set('localhost/about', '<h1>fresh about</h1>', {}, aboutSpec, 1200, aboutRender)).toBeDefined()
+    expect(cache.lookup('localhost/posts/a', 1200)).toBeUndefined()
+    expect(cache.lookup('localhost/about', 1200)?.entry.html).toBe('<h1>fresh about</h1>')
+
+    postRender.finish()
+    aboutRender.finish()
+    postInflight.resolve(undefined)
+    aboutInflight.resolve(undefined)
+    await Bun.sleep(20)
+    expect(postRetries).toBe(2)
+    expect(aboutRetries).toBe(1)
+  })
+
+  it('clear() bumps generation, drops inflight singleflight, and rejects active renders from storing', async () => {
+    const cache = new RouteCache({ failureCooldownMs: 60_000 })
+    cache.set('localhost/about', '<h1>v1</h1>', {}, aboutSpec, 1000)
+    const inflight = Promise.withResolvers<undefined>()
+    cache.trackInflight('localhost/about', inflight.promise, aboutSpec.tags)
+    const render = cache.beginRender('localhost/about', aboutSpec.tags)
+    const beforeGen = cache.generation
+
+    cache.clear()
+
+    expect(cache.size).toBe(0)
+    expect(cache.bytes).toBe(0)
+    expect(cache.generation).toBe(beforeGen + 1)
+    expect(cache.getInflight('localhost/about')).toBeUndefined()
+    expect(render.valid).toBe(false)
+    expect(cache.set('localhost/about', '<h1>stale</h1>', {}, aboutSpec, 1100, render)).toBeUndefined()
+    expect(cache.lookup('localhost/about', 1100)).toBeUndefined()
+    render.finish()
+    inflight.resolve(undefined)
+  })
+
+  it('keeps unrelated in-flight renders and singleflight cached when another route is invalidated', async () => {
+    const dir = makeApp('prunelle-436-scoped-', {
+      'src/state.ts': 'export const counts = new Map<string, number>()\nexport function nextCount(k: string) { const n = (counts.get(k) ?? 0) + 1; counts.set(k, n); return n }\n',
+      'src/routes/posts/[slug].tsx': [
+        'import type { RouteContext } from \'prunelle/server\'',
+        'import { nextCount } from \'../../state\'',
+        'export const cache = { maxAge: \'1h\', tags: [\'posts\'] }',
+        'export function load(ctx: RouteContext<\'/posts/[slug]\'>) { return { slug: ctx.params.slug, n: nextCount(ctx.params.slug) } }',
+        'export default function Post({ data }: { data: { slug: string, n: number } }) { return <h1>{data.slug} #{data.n}</h1> }',
+      ].join('\n'),
+      'src/routes/about.tsx': [
+        'import { nextCount } from \'../state\'',
+        'export const cache = { maxAge: \'1h\', tags: [\'static\'] }',
+        'export async function load() {',
+        '  await (globalThis as { aboutGate?: Promise<void> }).aboutGate',
+        '  return { n: nextCount(\'about\') }',
+        '}',
+        'export default function About({ data }: { data: { n: number } }) { return <h1>about #{data.n}</h1> }',
+      ].join('\n'),
+      'src/routes/drop.ts': [
+        'import { invalidateCache } from \'prunelle/server\'',
+        'export async function GET() { await invalidateCache({ tag: \'posts\' }); return new Response(\'ok\') }',
+      ].join('\n'),
+    })
+    const app = await testApp({ root: dir })
+    try {
+      const gate = Promise.withResolvers<void>()
+      Object.assign(globalThis, { aboutGate: gate.promise })
+      // Start /about render (paused on gate)
+      const firstAbout = app.get('/about')
+      await Bun.sleep(20)
+      // Invalidate unrelated `posts` tag while /about is in-flight
+      await app.get('/drop')
+      // Second /about request joins singleflight of the still-valid /about render
+      const secondAbout = app.get('/about')
+      await Bun.sleep(20)
+      gate.resolve()
+      expect(await (await firstAbout).text()).toContain('about #1')
+      expect(await (await secondAbout).text()).toContain('about #1')
+      // Third /about request is served from cache (still #1, with Age header)
+      const thirdAbout = await app.get('/about')
+      expect(thirdAbout.headers.get('age')).toBe('0')
+      expect(await thirdAbout.text()).toContain('about #1')
+    }
+    finally {
+      Object.assign(globalThis, { aboutGate: undefined })
+      await app.dispose()
+    }
+  })
+
+  it('does not subscribe to the shared store cache channel or poll SQLite when zero routes export cache', async () => {
+    const dir = makeApp('prunelle-436-no-cache-', {
+      'src/routes/index.tsx': 'export default function Home() { return <main>no cache</main> }\n',
+    })
+    const intervals = spyOn(globalThis, 'setInterval')
+    const app = await testApp({ root: dir, store: join(dir, 'shared.db') })
+    try {
+      await Bun.sleep(40)
+      expect(intervals.mock.calls.some(call => call[1] === SQLITE_POLL_MS)).toBe(false)
+      expect((await app.get('/')).status).toBe(200)
+    }
+    finally {
+      intervals.mockRestore()
       await app.dispose()
     }
   })

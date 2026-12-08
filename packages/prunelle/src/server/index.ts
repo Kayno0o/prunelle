@@ -269,11 +269,12 @@ function createSecurityResponders(
   return { httpsSite, securityRecord, nosniffHeader, withHsts, finish, serverError: makeServerError(securityRecord), fileGone: makeFileGone(securityRecord) }
 }
 
-// `invalidateCache()` works from the plugins' own server hooks on, and hears the other processes once a plugin host opened the shared store.
+// `invalidateCache()` works from the plugins' own server hooks on, and hears the other processes only when at least one route exports `cache`.
 async function startPlugins(options: Parameters<typeof createServerPluginHost>[0], routeCache: RouteCache | undefined): Promise<ServerPluginHost> {
   serveCacheInvalidation(options.appCtx, routeCache)
   const host = await createServerPluginHost(options)
-  receiveCacheInvalidation(options.appCtx.inject(SHARED_STORE), routeCache)
+  if (routeCache !== undefined && options.manifest.routes.some(route => route.cache !== undefined))
+    receiveCacheInvalidation(options.appCtx.inject(SHARED_STORE), routeCache)
   return host
 }
 
@@ -309,7 +310,8 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
 
   const compressEnabled = config.compress ?? !isDev
   const compressCache = compressEnabled ? new CompressionCache() : undefined
-  const routeCache = createRouteCache(config.routeCache, isDev || config.prerender === true)
+  const hasCachedRoutes = manifest.routes.some(route => route.cache !== undefined)
+  const routeCache = createRouteCache(config.routeCache, isDev || config.prerender === true || !hasCachedRoutes)
 
   const files = createAssets({ assets, assetPrefix, isDev, compressEnabled, compressCache, nosniffHeader, securityRecord, withHsts })
   const { assetMap, publicMap, serveFile } = files

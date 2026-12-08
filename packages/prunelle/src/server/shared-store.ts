@@ -25,14 +25,19 @@ export const SHARED_STORE = serviceKey<SharedStore>('prunelle.store')
 
 /** How often a SQLite store looks for another process's messages, while something subscribes. */
 export const SQLITE_POLL_MS = 200
-// A message committed late (a slow transaction, a clock a little behind) is still read if it lands within this of the newest one read.
-const LOOKBACK_MS = 2000
 const MESSAGE_TTL_MS = 60_000
 const SWEEP_MS = 60_000
 const START_RETRY_BASE_MS = 200
 const START_RETRY_MAX_MS = 30_000
 const NOTIFY_CHANNEL = 'prunelle_store'
 const POSTGRES_RE = /^postgres(?:ql)?:\/\//i
+
+export interface SharedStoreOptions {
+  pollMs?: number | undefined
+  retryBaseMs?: number | undefined
+  sweepMs?: number | undefined
+  sql?: SQL | undefined
+}
 
 /** `'data/app.db'`, `'sqlite:data/app.db'` or `'postgres://...'`, a path resolved against the app root. */
 export function parseStoreSpec(spec: string, root: string): { kind: 'sqlite', file: string } | { kind: 'postgres', url: string } {
@@ -85,7 +90,7 @@ function callListener(channel: string, onMessage: (payload: string) => void, pay
   }
 }
 
-interface MessageRow { id: number | string, channel: string, payload: string, origin: string, at: number | string }
+interface MessageRow { id: number | string, channel: string, payload: string, origin: string }
 
 function rateCounter(sql: SQL, kind: Kind, prepare: () => Promise<void>): Pick<SharedStore, 'hit' | 'peek'> {
   async function secondsUntilFree(scope: string, key: string, max: number, windowMs: number, now: number): Promise<number> {
@@ -105,7 +110,7 @@ function rateCounter(sql: SQL, kind: Kind, prepare: () => Promise<void>): Pick<S
       const count = kind === 'sqlite'
         ? await counted(sql)
         : await sql.begin(async (tx) => {
-          await tx`select pg_advisory_xact_lock(hashtext(${`${scope}\n${key}`}))`
+          await tx`select pg_advisory_xact_lock(hashtextextended(${`${scope}\n${key}`}, 0))`
           return counted(tx)
         })
       return count > 0 ? 0 : secondsUntilFree(scope, key, max, windowMs, now)
@@ -122,49 +127,140 @@ async function dataVersion(sql: SQL): Promise<number> {
   return row.data_version
 }
 
+interface BackoffRetry {
+  readonly pending: boolean
+  schedule(): void
+  reset(): void
+  clear(): void
+}
+
+function createBackoffRetry(baseMs: number, run: () => void): BackoffRetry {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let attempt = 0
+  return {
+    get pending() { return timer !== undefined },
+    schedule() {
+      if (timer !== undefined)
+        return
+      const delay = Math.min(START_RETRY_MAX_MS, baseMs * 2 ** Math.min(attempt++, 8))
+      timer = setTimeout(() => {
+        timer = undefined
+        run()
+      }, delay)
+      timer.unref()
+    },
+    reset() {
+      attempt = 0
+    },
+    clear() {
+      if (timer !== undefined) {
+        clearTimeout(timer)
+        timer = undefined
+      }
+      attempt = 0
+    },
+  }
+}
+
+interface ReaderHandle {
+  stop: () => Promise<void> | void
+}
+
+async function connectPostgresReader(sql: SQL, onTrigger: () => void, isClosed: () => boolean): Promise<ReaderHandle> {
+  let listened = false
+  const onListen = (): void => {
+    listened = true
+    onTrigger()
+  }
+  const registration = await sql.listen(NOTIFY_CHANNEL, onTrigger, onListen)
+  // Fallback when a mocked `sql.listen` does not invoke `onlisten`: still catch up once after LISTEN.
+  if (!listened)
+    onTrigger()
+  return {
+    stop: async () => {
+      try {
+        await registration.unlisten()
+      }
+      catch (error) {
+        if (!isClosed())
+          console.error('prunelle: the shared store could not stop listening for messages from other processes.', error)
+      }
+    },
+  }
+}
+
+function connectSqliteReader(
+  sql: SQL,
+  initialVersion: number,
+  pollMs: number,
+  onChange: () => Promise<void>,
+  inBackground: (task: () => Promise<unknown>) => void,
+): ReaderHandle {
+  let version = initialVersion
+  const timer = setInterval(() => inBackground(async () => {
+    const current = await dataVersion(sql)
+    if (current === version)
+      return
+    await onChange()
+    version = current
+  }), pollMs)
+  timer.unref()
+  return { stop: () => clearInterval(timer) }
+}
+
+async function publishMessage(sql: SQL, kind: Kind, origin: string, channel: string, payload: string): Promise<void> {
+  if (kind === 'sqlite') {
+    await sql`insert into prunelle_messages (channel, payload, origin, at) values (${channel}, ${payload}, ${origin}, ${Date.now()})`
+    return
+  }
+  await sql`insert into prunelle_messages (channel, payload, origin) values (${channel}, ${payload}, ${origin})`
+  await sql.notify(NOTIFY_CHANNEL, '')
+}
+
 // Each process reads the rows the others insert: on a NOTIFY on Postgres, on a change of `PRAGMA data_version` on SQLite, and only while something subscribes.
-function messageChannel(sql: SQL, kind: Kind, prepare: () => Promise<void>, options?: { pollMs?: number | undefined, retryBaseMs?: number | undefined }): Pick<SharedStore, 'publish' | 'subscribe'> & { stop: () => Promise<void> } {
+function messageChannel(sql: SQL, kind: Kind, prepare: () => Promise<void>, options?: SharedStoreOptions): Pick<SharedStore, 'publish' | 'subscribe'> & { stop: () => Promise<void> } {
   const pollMs = options?.pollMs ?? SQLITE_POLL_MS
   const retryBaseMs = options?.retryBaseMs ?? START_RETRY_BASE_MS
   const origin = crypto.randomUUID()
   const listeners = new Map<string, Set<(payload: string) => void>>()
-  const seen = new Map<number, number>()
-  let since = 0
-  let reading: { stop: () => void } | undefined
-  let starting: Promise<{ stop: () => void }> | undefined
-  let retryTimer: ReturnType<typeof setTimeout> | undefined
-  let retryAttempt = 0
+  let lastId: number | undefined
+  let session = 0
+  let reading: ReaderHandle | undefined
+  let starting: Promise<ReaderHandle> | undefined
+  let drainFailing = false
   let startFailing = false
   let draining: Promise<void> | undefined
   let again = false
   let closed = false
   const inBackground = backgroundTask('read the messages of the other processes')
+  const startRetry = createBackoffRetry(retryBaseMs, () => ensureReading())
+  const drainRetry = createBackoffRetry(retryBaseMs, () => triggerPostgresDrain(session))
 
   function deliver(channel: string, payload: string): void {
     for (const onMessage of [...listeners.get(channel) ?? []])
       callListener(channel, onMessage, payload)
   }
 
-  async function readNew(): Promise<void> {
-    const rows: MessageRow[] = await sql`select id, channel, payload, origin, at from prunelle_messages where at >= ${since - LOOKBACK_MS} order by id`
+  async function readNew(mySession: number): Promise<void> {
+    if (closed || mySession !== session || lastId === undefined)
+      return
+    const rows: MessageRow[] = await sql`select id, channel, payload, origin from prunelle_messages where id > ${lastId} order by id`
+    if (closed || mySession !== session)
+      return
     for (const row of rows) {
+      if (closed || mySession !== session)
+        return
       const id = Number(row.id)
-      const at = Number(row.at)
-      if (seen.has(id))
+      if (id <= lastId)
         continue
-      seen.set(id, at)
-      since = Math.max(since, at)
+      lastId = id
       if (row.origin !== origin)
         deliver(row.channel, row.payload)
-    }
-    for (const [id, at] of seen) {
-      if (at < since - LOOKBACK_MS)
-        seen.delete(id)
     }
   }
 
   // One read at a time; a signal during a read runs one more after it.
-  function drain(): Promise<void> {
+  function drain(mySession: number): Promise<void> {
     if (draining !== undefined) {
       again = true
       return draining
@@ -172,88 +268,92 @@ function messageChannel(sql: SQL, kind: Kind, prepare: () => Promise<void>, opti
     draining = (async () => {
       do {
         again = false
-        await readNew()
-      } while (again && !closed)
+        await readNew(mySession)
+      } while (again && !closed && mySession === session)
     })().finally(() => {
       draining = undefined
     })
     return draining
   }
 
-  async function startReading(): Promise<{ stop: () => void }> {
-    await prepare()
-    // Read before the newest message, so a commit landing in between still changes the version the poll compares.
-    let version = kind === 'sqlite' ? await dataVersion(sql) : 0
-    // The messages of the lookback window were published before this subscriber, so they count as read.
-    const recent: Pick<MessageRow, 'id' | 'at'>[] = await sql`select id, at from prunelle_messages where at >= (select coalesce(max(at), 0) from prunelle_messages) - ${LOOKBACK_MS}`
-    seen.clear()
-    since = 0
-    for (const row of recent) {
-      seen.set(Number(row.id), Number(row.at))
-      since = Math.max(since, Number(row.at))
-    }
-    if (kind === 'postgres') {
-      const registration = await sql.listen(NOTIFY_CHANNEL, () => inBackground(drain))
-      // A message committed between the read above and the LISTEN sent no NOTIFY this process heard.
-      inBackground(drain)
-      return { stop: () => inBackground(async () => registration.unlisten()) }
-    }
-    const timer = setInterval(() => inBackground(async () => {
-      const current = await dataVersion(sql)
-      if (current === version)
-        return
-      await drain()
-      version = current
-    }), pollMs)
-    timer.unref()
-    return { stop: () => clearInterval(timer) }
+  // Postgres has no polling loop, so a transient read failure on NOTIFY or LISTEN reconnect retries with bounded backoff.
+  function triggerPostgresDrain(mySession: number): void {
+    if (closed || mySession !== session || listeners.size === 0)
+      return
+    drainRetry.clear()
+    void drain(mySession).then(() => {
+      drainFailing = false
+      drainRetry.reset()
+    }, (error: unknown) => {
+      if (!drainFailing && !closed)
+        console.error('prunelle: the shared store could not read the messages of the other processes; it tries again.', error)
+      drainFailing = true
+      if (!closed && mySession === session && listeners.size > 0)
+        drainRetry.schedule()
+    })
   }
 
-  function clearRetry(): void {
-    if (retryTimer !== undefined) {
-      clearTimeout(retryTimer)
-      retryTimer = undefined
+  async function startReading(mySession: number): Promise<ReaderHandle> {
+    await prepare()
+    // Read before the newest message, so a commit landing in between still changes the version the poll compares.
+    const version = kind === 'sqlite' ? await dataVersion(sql) : 0
+    // Initialize the cursor once per subscription session so retries/reconnects catch up everything published since start.
+    if (lastId === undefined) {
+      const [row] = await sql`select coalesce(max(id), 0) as id from prunelle_messages` as [{ id: number | string }]
+      if (mySession !== session || closed)
+        return { stop: () => undefined }
+      lastId = Number(row.id)
     }
-    retryAttempt = 0
+    if (kind === 'postgres')
+      return connectPostgresReader(sql, () => triggerPostgresDrain(mySession), () => closed)
+    return connectSqliteReader(sql, version, pollMs, () => drain(mySession), inBackground)
   }
 
   function ensureReading(): void {
-    if (reading !== undefined || starting !== undefined || retryTimer !== undefined || closed || listeners.size === 0)
+    if (reading !== undefined || starting !== undefined || startRetry.pending || closed || listeners.size === 0)
       return
-    starting = startReading()
+    const mySession = session
+    starting = startReading(mySession)
     void starting.then((handle) => {
       starting = undefined
-      retryAttempt = 0
+      startRetry.reset()
       startFailing = false
-      if (listeners.size === 0 || closed)
-        handle.stop()
-      else
+      if (mySession !== session || listeners.size === 0 || closed) {
+        void handle.stop()
+        if (!closed && listeners.size > 0)
+          ensureReading()
+      }
+      else {
         reading = handle
+      }
     }, (error: unknown) => {
       starting = undefined
-      if (!startFailing)
+      if (!startFailing && !closed)
         console.error('prunelle: the shared store could not start reading messages from other processes; it tries again.', error)
       startFailing = true
       if (closed || listeners.size === 0)
         return
-      const delay = Math.min(START_RETRY_MAX_MS, retryBaseMs * 2 ** Math.min(retryAttempt++, 8))
-      retryTimer = setTimeout(() => {
-        retryTimer = undefined
+      if (mySession !== session)
         ensureReading()
-      }, delay)
-      retryTimer.unref()
+      else
+        startRetry.schedule()
     })
+  }
+
+  function resetSession(): ReaderHandle | undefined {
+    session++
+    lastId = undefined
+    startRetry.clear()
+    drainRetry.clear()
+    const active = reading
+    reading = undefined
+    return active
   }
 
   return {
     async publish(channel, payload) {
       await prepare()
-      if (kind === 'sqlite') {
-        await sql`insert into prunelle_messages (channel, payload, origin, at) values (${channel}, ${payload}, ${origin}, ${Date.now()})`
-        return
-      }
-      await sql`insert into prunelle_messages (channel, payload, origin) values (${channel}, ${payload}, ${origin})`
-      await sql.notify(NOTIFY_CHANNEL, '')
+      await publishMessage(sql, kind, origin, channel, payload)
     },
     subscribe(channel, onMessage) {
       let set = listeners.get(channel)
@@ -265,43 +365,46 @@ function messageChannel(sql: SQL, kind: Kind, prepare: () => Promise<void>, opti
         set.delete(onMessage)
         if (set.size === 0)
           listeners.delete(channel)
-        if (listeners.size === 0) {
-          clearRetry()
-          reading?.stop()
-          reading = undefined
-        }
+        if (listeners.size === 0)
+          void resetSession()?.stop()
       }
     },
     async stop() {
       closed = true
-      clearRetry()
-      reading?.stop()
-      reading = undefined
+      const active = resetSession()
       listeners.clear()
+      await active?.stop()
       await starting?.then(handle => handle.stop(), () => undefined)
     },
   }
 }
 
-export function openSharedStore(spec: string, root: string, options?: { pollMs?: number | undefined, retryBaseMs?: number | undefined }): SharedStore {
+export function openSharedStore(spec: string, root: string, options?: SharedStoreOptions): SharedStore {
   const parsed = parseStoreSpec(spec, root)
-  if (parsed.kind === 'sqlite')
+  if (parsed.kind === 'sqlite' && options?.sql === undefined)
     mkdirSync(dirname(parsed.file), { recursive: true })
   // Through `Bun.SQL`, not an import of it: an import loads Bun's SQL client in every server, a store or not (0.8 MiB).
-  const sql = parsed.kind === 'sqlite' ? new Bun.SQL({ adapter: 'sqlite', filename: parsed.file }) : new Bun.SQL(parsed.url)
+  const sql = options?.sql ?? (parsed.kind === 'sqlite' ? new Bun.SQL({ adapter: 'sqlite', filename: parsed.file }) : new Bun.SQL(parsed.url))
+  const sweepMs = options?.sweepMs ?? SWEEP_MS
   let ready: Promise<void> | undefined
   let sweeper: ReturnType<typeof setInterval> | undefined
+  let closed = false
 
   // Two processes creating the tables at once on Postgres can race on its catalog: the loser finds them made on its second try.
   async function createSchema(): Promise<void> {
     for (const statement of [...parsed.kind === 'sqlite' ? SQLITE_SCHEMA : POSTGRES_SCHEMA, ...INDEXES])
       await sql.unsafe(statement).catch(async () => sql.unsafe(statement))
+    if (closed)
+      return
     const sweep = backgroundTask('delete its expired rate hits and messages')
     sweeper = setInterval(() => sweep(async () => {
       const now = Date.now()
       await sql`delete from prunelle_rate_hits where expires < ${now}`
-      await sql`delete from prunelle_messages where at < ${now - MESSAGE_TTL_MS}`
-    }), SWEEP_MS)
+      if (parsed.kind === 'postgres')
+        await sql`delete from prunelle_messages where at < (extract(epoch from clock_timestamp()) * 1000)::bigint - ${MESSAGE_TTL_MS}`
+      else
+        await sql`delete from prunelle_messages where at < ${now - MESSAGE_TTL_MS}`
+    }), sweepMs)
     sweeper.unref()
   }
 
@@ -319,6 +422,7 @@ export function openSharedStore(spec: string, root: string, options?: { pollMs?:
     publish: messages.publish,
     subscribe: messages.subscribe,
     async close() {
+      closed = true
       clearInterval(sweeper)
       await messages.stop()
       await sql.close()

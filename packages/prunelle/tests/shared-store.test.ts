@@ -1,3 +1,4 @@
+import type { SQL } from 'bun'
 import type { SharedStore } from '../src/server/shared-store'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -221,6 +222,17 @@ describe.skipIf(postgresUrl === '')('a shared store on Postgres starting to read
       spy.mockRestore()
     }
   })
+
+  it('catches up messages published while a Postgres LISTEN connection is terminated and reconnects', async () => {
+    const [a, b] = await twoProcesses(postgresUrl, FAST_STORE)
+    const received: string[] = []
+    a.subscribe('live', payload => received.push(payload))
+    await readingFrom(a, b)
+    await b.sql`select pg_terminate_backend(pid) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and state = 'idle' and query ilike 'listen%'`
+    await b.publish('live', 'while-reconnecting')
+    await until(() => received.includes('while-reconnecting'), 5000)
+    expect(received).toEqual(['while-reconnecting'])
+  })
 })
 
 describe('#384 shared-store hardening', () => {
@@ -279,6 +291,224 @@ describe('#384 shared-store hardening', () => {
     }
     finally {
       errSpy.mockRestore()
+    }
+  })
+})
+
+interface FakePgMessage { id: number, channel: string, payload: string, origin: string }
+
+function createFakePostgresSql(options?: {
+  initialMessages?: FakePgMessage[]
+  failListenCount?: number
+  failSelectCount?: number
+}) {
+  const messages: FakePgMessage[] = [...(options?.initialMessages ?? [])]
+  const queries: { text: string, values: unknown[] }[] = []
+  let failListenLeft = options?.failListenCount ?? 0
+  let failSelectLeft = options?.failSelectCount ?? 0
+  let listenCalls = 0
+  let unlistenCalls = 0
+  let currentNotify: ((payload: string) => void) | undefined
+  let currentOnListen: (() => void) | undefined
+  let closed = false
+
+  const execute = (strings: TemplateStringsArray, ...values: unknown[]): Promise<unknown> => {
+    const text = strings.join('?')
+    queries.push({ text, values })
+    if (text.includes('coalesce(max(id), 0)')) {
+      const maxId = messages.reduce((acc, m) => Math.max(acc, m.id), 0)
+      return Promise.resolve([{ id: String(maxId) }])
+    }
+    if (text.includes('from prunelle_messages where id >')) {
+      if (failSelectLeft > 0) {
+        failSelectLeft--
+        return Promise.reject(new Error('transient select failure'))
+      }
+      const cursor = Number(values[0])
+      return Promise.resolve(messages.filter(m => m.id > cursor).sort((a, b) => a.id - b.id))
+    }
+    if (text.includes('insert into prunelle_rate_hits'))
+      return Promise.resolve({ count: 1 })
+    if (text.includes('insert into prunelle_messages')) {
+      const nextId = messages.reduce((acc, m) => Math.max(acc, m.id), 0) + 1
+      messages.push({ id: nextId, channel: String(values[0]), payload: String(values[1]), origin: String(values[2]) })
+      return Promise.resolve([])
+    }
+    return Promise.resolve([])
+  }
+
+  const sql = Object.assign(execute, {
+    unsafe: (query: string) => {
+      queries.push({ text: query, values: [] })
+      return Promise.resolve([])
+    },
+    begin: async <T>(fn: (tx: SQL) => Promise<T>): Promise<T> => fn(sql as unknown as SQL),
+    listen: async (channel: string, onnotify: (payload: string) => void, onlisten?: () => void) => {
+      listenCalls++
+      if (failListenLeft > 0) {
+        failListenLeft--
+        throw new Error('listen connect failed')
+      }
+      currentNotify = onnotify
+      currentOnListen = onlisten
+      onlisten?.()
+      return {
+        channel,
+        unlisten: async () => {
+          unlistenCalls++
+          currentNotify = undefined
+          currentOnListen = undefined
+        },
+        [Symbol.asyncDispose]: async () => {
+          unlistenCalls++
+        },
+      }
+    },
+    notify: async (_channel: string, payload = '') => {
+      currentNotify?.(payload)
+    },
+    close: async () => {
+      closed = true
+    },
+  }) as unknown as SQL
+
+  return {
+    sql,
+    messages,
+    queries,
+    get listenCalls() { return listenCalls },
+    get unlistenCalls() { return unlistenCalls },
+    get hasOnListen() { return currentOnListen !== undefined },
+    get closed() { return closed },
+    triggerNotify: (payload = '') => currentNotify?.(payload),
+    triggerReconnect: () => currentOnListen?.(),
+    pushExternal: (channel: string, payload: string, origin = 'other-worker') => {
+      const nextId = messages.reduce((acc, m) => Math.max(acc, m.id), 0) + 1
+      messages.push({ id: nextId, channel, payload, origin })
+      return nextId
+    },
+  }
+}
+
+describe('#436 SharedStore Postgres hardening', () => {
+  it('uses 64-bit hashtextextended(key, 0) for Postgres advisory locks', async () => {
+    const fake = createFakePostgresSql()
+    const store = openSharedStore('postgres://u:p@127.0.0.1:5432/prunelle_test', '/app', { sql: fake.sql })
+    opened.push(store)
+    expect(await store.hit('signin', 'ip:1', 5, 60_000)).toBe(0)
+    const lockQuery = fake.queries.find(q => q.text.includes('pg_advisory_xact_lock'))
+    expect(lockQuery).toBeDefined()
+    expect(lockQuery!.text).toContain('hashtextextended(')
+    expect(lockQuery!.text).toContain(', 0)')
+    expect(lockQuery!.text).not.toContain('hashtext(')
+  })
+
+  it('uses DB-side clock_timestamp() for Postgres message TTL sweeps instead of JS Date.now()', async () => {
+    const fake = createFakePostgresSql()
+    const store = openSharedStore('postgres://u:p@127.0.0.1:5432/prunelle_test', '/app', { sql: fake.sql, sweepMs: 10 })
+    opened.push(store)
+    // Trigger schema creation + sweeper startup.
+    await store.hit('sweep', 'k', 5, 60_000)
+    await until(() => fake.queries.some(q => q.text.includes('delete from prunelle_messages')))
+    const msgSweep = fake.queries.find(q => q.text.includes('delete from prunelle_messages'))!
+    expect(msgSweep.text).toContain('clock_timestamp()')
+    expect(msgSweep.values).toEqual([60_000])
+  })
+
+  it('uses monotonic id > lastId cursoring and catches up missed messages on LISTEN reconnect', async () => {
+    const fake = createFakePostgresSql({
+      initialMessages: [
+        { id: 1, channel: 'cache', payload: 'old-1', origin: 'other' },
+        { id: 2, channel: 'cache', payload: 'old-2', origin: 'other' },
+      ],
+    })
+    const store = openSharedStore('postgres://u:p@127.0.0.1:5432/prunelle_test', '/app', { sql: fake.sql, retryBaseMs: 10 })
+    opened.push(store)
+
+    const received: string[] = []
+    const unsub = store.subscribe('cache', payload => received.push(payload))
+    await until(() => fake.listenCalls === 1)
+    expect(fake.hasOnListen).toBe(true)
+    // Old rows before subscribe were NOT replayed.
+    expect(received).toEqual([])
+
+    // Normal NOTIFY delivers message 3 via `id > 2`.
+    fake.pushExternal('cache', 'msg-3')
+    fake.triggerNotify()
+    await until(() => received.length === 1)
+    expect(received).toEqual(['msg-3'])
+
+    // Simulate connection drop: messages 4 & 5 arrive with NO NOTIFY, then LISTEN reconnects (onlisten fires).
+    fake.pushExternal('cache', 'missed-4')
+    fake.pushExternal('cache', 'missed-5')
+    fake.triggerReconnect()
+    await until(() => received.length === 3)
+    expect(received).toEqual(['msg-3', 'missed-4', 'missed-5'])
+
+    // Monotonic cursor queries used `where id >` (not `where at >=`).
+    const messageSelects = fake.queries.filter(q => q.text.includes('from prunelle_messages where'))
+    expect(messageSelects.length).toBeGreaterThanOrEqual(2)
+    expect(messageSelects.every(q => q.text.includes('where id >'))).toBe(true)
+
+    unsub()
+    await until(() => fake.unlistenCalls === 1)
+  })
+
+  it('retries failed initial LISTEN with backoff without losing messages published during retry, and stops cleanly on close', async () => {
+    const logged = spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      const fake = createFakePostgresSql({
+        initialMessages: [{ id: 10, channel: 'cache', payload: 'before', origin: 'other' }],
+        failListenCount: 2,
+      })
+      const store = openSharedStore('postgres://u:p@127.0.0.1:5432/prunelle_test', '/app', { sql: fake.sql, retryBaseMs: 10 })
+      opened.push(store)
+
+      const received: string[] = []
+      store.subscribe('cache', payload => received.push(payload))
+      await until(() => fake.listenCalls >= 1)
+      // Published while LISTEN is failing and retrying: must still be caught once LISTEN succeeds!
+      fake.pushExternal('cache', 'during-retry')
+      await until(() => received.length === 1, 2000)
+      expect(received).toEqual(['during-retry'])
+      expect(fake.listenCalls).toBe(3)
+
+      // Now test stopping cleanly while a reconnect / retry is pending.
+      const stuck = createFakePostgresSql({ failListenCount: 99 })
+      const stuckStore = openSharedStore('postgres://u:p@127.0.0.1:5432/prunelle_test', '/app', { sql: stuck.sql, retryBaseMs: 10 })
+      opened.push(stuckStore)
+      const unsub = stuckStore.subscribe('cache', () => undefined)
+      await until(() => stuck.listenCalls >= 1)
+      unsub()
+      const callsAtUnsub = stuck.listenCalls
+      await Bun.sleep(60)
+      expect(stuck.listenCalls).toBe(callsAtUnsub)
+    }
+    finally {
+      logged.mockRestore()
+    }
+  })
+
+  it('retries a transient drain failure on Postgres reconnect until missed messages are delivered', async () => {
+    const logged = spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      const fake = createFakePostgresSql({
+        initialMessages: [{ id: 1, channel: 'cache', payload: 'old', origin: 'other' }],
+        failSelectCount: 1,
+      })
+      const store = openSharedStore('postgres://u:p@127.0.0.1:5432/prunelle_test', '/app', { sql: fake.sql, retryBaseMs: 10 })
+      opened.push(store)
+
+      const received: string[] = []
+      store.subscribe('cache', payload => received.push(payload))
+      await until(() => fake.listenCalls === 1)
+      // Push a message while the first drain failed transiently; backoff retry should deliver it without another NOTIFY.
+      fake.pushExternal('cache', 'after-drain-retry')
+      await until(() => received.length === 1, 2000)
+      expect(received).toEqual(['after-drain-retry'])
+    }
+    finally {
+      logged.mockRestore()
     }
   })
 })
