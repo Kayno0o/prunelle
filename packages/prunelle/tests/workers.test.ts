@@ -99,10 +99,10 @@ describe('#339 the supervisor', () => {
   it('gives each worker its place and one secret, none when the app sets its own, and passes a stop signal on', async () => {
     const dir = tempDir()
     const command = script(dir, `import { appendFileSync } from 'node:fs'
-appendFileSync(${JSON.stringify(join(dir, 'log'))}, \`\${process.env.PRUNELLE_WORKER} \${process.env.PRUNELLE_WORKERS_SECRET ?? 'none'}\\n\`)
 process.on('SIGTERM', () => process.exit(Number(process.env.STOP_CODE ?? 0)))
 process.send!('prunelle:ready')
-setInterval(() => {}, 1000)`)
+setInterval(() => {}, 1000)
+appendFileSync(${JSON.stringify(join(dir, 'log'))}, \`\${process.env.PRUNELLE_WORKER} \${process.env.PRUNELLE_WORKERS_SECRET ?? 'none'}\\n\`)`)
     const log = () => readFileSync(join(dir, 'log'), 'utf8').trim().split('\n').sort()
 
     const supervisor = superviseWorkers({ count: 2, command, env })
@@ -124,27 +124,32 @@ setInterval(() => {}, 1000)`)
 
   it('starts again a worker that dies after it listened, and stops every worker when one dies before it listens, however late', async () => {
     const dir = tempDir()
-    const command = script(dir, `import { appendFileSync } from 'node:fs'
-appendFileSync(${JSON.stringify(join(dir, 'log'))}, 'start\\n')
+    const logFile = join(dir, 'log')
+    const command = script(dir, `import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 process.on('SIGTERM', () => process.exit(0))
 if (process.env.READY === '1')
   process.send!('prunelle:ready')
-setTimeout(() => process.exit(3), Number(process.env.DIE_MS))`)
+const starts = existsSync(${JSON.stringify(logFile)}) ? readFileSync(${JSON.stringify(logFile)}, 'utf8').trim().split('\\n').filter(Boolean).length : 0
+if (process.env.DIE_ONCE !== '1' || starts === 0)
+  setTimeout(() => process.exit(3), Number(process.env.DIE_MS))
+else
+  setInterval(() => {}, 1000)
+appendFileSync(${JSON.stringify(logFile)}, 'start\\n')`)
     const messages: string[] = []
 
-    const served = superviseWorkers({ count: 1, command, env: { ...env, READY: '1', DIE_MS: '60' }, restartDelayMs: 10, log: message => messages.push(message) })
-    await until('a restart', async () => existsLines(join(dir, 'log'), 2) ? true : undefined)
+    const served = superviseWorkers({ count: 1, command, env: { ...env, READY: '1', DIE_ONCE: '1', DIE_MS: '100' }, restartDelayMs: 10, log: message => messages.push(message) })
+    await until('a restart', async () => existsLines(logFile, 2) ? true : undefined)
     served.stop()
     expect(await served.exited).toBe(0)
-    expect(messages[0]).toBe('prunelle start: worker 1 exited with code 3; starting it again')
+    expect(messages).toEqual(['prunelle start: worker 1 exited with code 3; starting it again'])
 
     messages.length = 0
-    writeFileSync(join(dir, 'log'), '')
+    writeFileSync(logFile, '')
     // A slow migration or store connection can fail long after the start: the worker never listened, so it is not started again.
     const failing = superviseWorkers({ count: 2, command, env: { ...env, DIE_MS: '300' }, restartDelayMs: 10, log: message => messages.push(message) })
     expect(await failing.exited).toBe(3)
     expect(messages).toEqual(['prunelle start: worker 1 exited with code 3 before it listened, so every worker is stopped: its error is above'])
-    expect(readFileSync(join(dir, 'log'), 'utf8')).toBe('start\n')
+    expect(readFileSync(logFile, 'utf8')).toBe('start\n')
   })
 
   it('stops every worker once the primary is killed, so none keeps the port', async () => {
@@ -154,9 +159,9 @@ import { followPrimary } from ${JSON.stringify(join(import.meta.dir, '../src/ser
 const log = (line: string) => appendFileSync(${JSON.stringify(join(dir, 'log'))}, line + '\\n')
 process.on('SIGTERM', () => { log('stopped ' + process.pid); process.exit(0) })
 followPrimary()
-log('pid ' + process.pid)
 process.send!('prunelle:ready')
-setInterval(() => {}, 1000)`)
+setInterval(() => {}, 1000)
+log('pid ' + process.pid)`)
     const primaryFile = join(dir, 'primary.ts')
     writeFileSync(primaryFile, `import { superviseWorkers } from ${JSON.stringify(join(import.meta.dir, '../src/server/workers.ts'))}
 superviseWorkers({ count: 2, command: ${JSON.stringify(worker)}, env: { PATH: process.env.PATH } })`)
