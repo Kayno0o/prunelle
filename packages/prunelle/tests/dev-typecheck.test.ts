@@ -1,5 +1,8 @@
 import type { TypecheckRun } from '../src/cli/typecheck'
 import { describe, expect, test } from 'bun:test'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { formatTypecheckError, typeErrors } from '../src/cli/typecheck'
 import { Window } from 'happy-dom'
 import { createReloadHub, makeDevReloadAssets } from '../src/dev/reload'
@@ -20,9 +23,29 @@ Found 2 errors in 1 file, checked 199 files [335.09ms]`
 describe('#493 a typecheck\'s output read as one error per place', () => {
   test('bun check\'s blocks give each error its file, line and column, and one without a file keeps only its message', () => {
     expect(typeErrors(BUN_CHECK_OUTPUT).map(formatTypecheckError)).toEqual([
-      'src/routes/index.tsx:12:16: error: Type \'string\' is not assignable to type \'number\'.',
-      'error: Cannot find type definition file for \'bun\'.',
+      'src/routes/index.tsx:12:16: error: TS2322: Type \'string\' is not assignable to type \'number\'.',
+      'error: TS2688: Cannot find type definition file for \'bun\'.',
     ])
+  })
+
+  test('an error read from the app\'s files shows its line and a caret under its column, tabs kept, in either form (#497)', () => {
+    const root = mkdtempSync(join(tmpdir(), 'prunelle-frame-'))
+    try {
+      mkdirSync(join(root, 'src/routes'), { recursive: true })
+      writeFileSync(join(root, 'src/routes/index.tsx'), 'export default function Home() {\n\treturn <Counter initial={\'zero\'} />\n}\n')
+      expect(typeErrors(BUN_CHECK_OUTPUT.replace('line="12" column="16"', 'line="2" column="18"'), root).map(formatTypecheckError)).toEqual([
+        'src/routes/index.tsx:2:18: error: TS2322: Type \'string\' is not assignable to type \'number\'.\n2 | \treturn <Counter initial={\'zero\'} />\n    \t                ^',
+        'error: TS2688: Cannot find type definition file for \'bun\'.',
+      ])
+      expect(typeErrors('src/routes/index.tsx(1,8): error TS1005: \';\' expected.\nsrc/gone.ts(1,1): error TS1005: \';\' expected.\nsrc/routes/index.tsx(9,1): error TS1005: \';\' expected.', root).map(formatTypecheckError)).toEqual([
+        'src/routes/index.tsx:1:8: error: TS1005: \';\' expected.\n1 | export default function Home() {\n           ^',
+        'src/gone.ts:1:1: error: TS1005: \';\' expected.',
+        'src/routes/index.tsx:9:1: error: TS1005: \';\' expected.',
+      ])
+    }
+    finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 
   test('tsc and tsgo lines give the same form', () => {

@@ -86,7 +86,7 @@ describe('#3568 CLI argument parsing, plugin commands & dev config fidelity', ()
     }
   })
 
-  test('prunelle check says how many RGAA criteria its rules partly cover (#315)', async () => {
+  test('prunelle check says how many RGAA criteria its rules partly cover, on a passing run only (#315, #497)', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'prunelle-check-rgaa-'))
     try {
       mkdirSync(join(dir, 'src/routes'), { recursive: true })
@@ -95,7 +95,7 @@ describe('#3568 CLI argument parsing, plugin commands & dev config fidelity', ()
       const note = 'prunelle check: its RGAA rules partly cover 23 of the 106 RGAA 4.1 criteria, so a clean run does not make the site accessible: `prunelle a11y` audits the rendered pages, and a manual audit covers the rest.'
       expect((await prunelle(['check', '--no-typecheck'], dir)).out).toContain(note)
       writeFileSync(join(dir, 'src/routes/broken.ts'), 'export const n = 1 +\n')
-      expect((await prunelle(['check', '--no-typecheck'], dir)).out).toContain(note)
+      expect((await prunelle(['check', '--no-typecheck'], dir)).out).not.toContain(note)
     }
     finally {
       rmSync(dir, { recursive: true, force: true })

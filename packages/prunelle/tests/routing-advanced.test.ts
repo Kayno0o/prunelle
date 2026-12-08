@@ -406,12 +406,11 @@ describe('route patterns are types: href(), RouteContext and PageProps refuse on
     ].join('\n'))
 
     writeFileSync(join(dir, 'src/broken.ts'), 'import type { RouteContext } from \'prunelle\'\nimport { href } from \'prunelle\'\nexport const typo = href(\'/post/[slug]\', { slug: \'a\' })\nexport const missing = href(\'/posts/[slug]\')\nexport function load(ctx: RouteContext<\'/postz/[slug]\'>) { return ctx.params }\nexport type Props = import(\'prunelle\').PageProps<\'/abot\'>\n')
-    // `bun check` prints its agent format under CLAUDECODE and tsc's format elsewhere: compare in tsc's.
-    const failed = (await checkProject(dir)).errors.join('\n').replace(/<error file="(.+?)" line="(\d+)" column="(\d+)" code="(TS\d+)">\n/g, '$1($2,$3): error $4: ')
-    expect(failed).toContain('src/broken.ts(3,26): error TS2345: Argument of type \'"/post/[slug]"\' is not assignable to parameter of type \'keyof PrunelleRoutes\'.')
-    expect(failed).toContain('src/broken.ts(4,24): error TS2554: Expected 2 arguments, but got 1.')
-    expect(failed).toContain('src/broken.ts(5,40): error TS2344: Type \'"/postz/[slug]"\' does not satisfy the constraint \'keyof PrunelleRoutes\'.')
-    expect(failed).toContain('src/broken.ts(6,')
+    const failed = (await checkProject(dir)).errors.join('\n')
+    expect(failed).toContain('src/broken.ts:3:26: error: TS2345: Argument of type \'"/post/[slug]"\' is not assignable to parameter of type \'keyof PrunelleRoutes\'.\n3 | export const typo = href(\'/post/[slug]\', { slug: \'a\' })\n                             ^')
+    expect(failed).toContain('src/broken.ts:4:24: error: TS2554: Expected 2 arguments, but got 1.')
+    expect(failed).toContain('src/broken.ts:5:40: error: TS2344: Type \'"/postz/[slug]"\' does not satisfy the constraint \'keyof PrunelleRoutes\'.')
+    expect(failed).toContain('src/broken.ts:6:')
     expect(failed).toContain('\'"/abot"\'')
   })
 

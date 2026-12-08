@@ -18,7 +18,7 @@ export function createDevTypecheck(root: string, report: (errors: TypecheckError
     running = true
     try {
       const { output } = await run(root)
-      const errors = output === undefined ? [] : typeErrors(output)
+      const errors = output === undefined ? [] : typeErrors(output, root)
       const key = errors.map(formatTypecheckError).join('\n')
       if (!stopped && key !== last) {
         last = key

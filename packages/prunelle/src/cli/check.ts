@@ -31,7 +31,7 @@ import { unknownCacheTagWarnings } from './check-cache'
 import { experimentalPlugins } from './check-tiers'
 import { csrfOffWarnings, externalRedirectWarnings, htmlSinkWarnings, proxyWithoutSiteWarnings, publicDotfileWarnings, securityConfigWarnings } from './check-security'
 import type { TypecheckRun } from './typecheck'
-import { runTypecheck } from './typecheck'
+import { formatTypecheckError, runTypecheck, typeErrors } from './typecheck'
 
 export type { TypecheckRun }
 
@@ -238,13 +238,13 @@ function removedImportWarning(imp: { source: string, specifiers: readonly { impo
   return undefined
 }
 
-// The typecheck's output, when it finds errors, becomes one error of the check.
+// Each error the typecheck finds becomes an error of the check, in the check's own form (#497).
 async function typecheckInto(root: string, skip: boolean, errors: string[]): Promise<TypecheckRun> {
   if (skip)
     return { ran: false, reason: 'skipped by --no-typecheck' }
   const { run, output } = await runTypecheck(root)
   if (output !== undefined)
-    errors.push(output)
+    errors.push(...typeErrors(output, root).map(formatTypecheckError))
   return run
 }
 

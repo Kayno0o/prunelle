@@ -97,8 +97,6 @@ function checkCommand(cwd: string): Commands[string] {
         console.warn(warning)
       for (const e of res.errors)
         console.error(e)
-      const { rgaaCriteriaCovered, RGAA_CRITERIA_TOTAL } = await import('../compiler/compliance-rgaa-criteria')
-      console.log(`prunelle check: its RGAA rules partly cover ${rgaaCriteriaCovered()} of the ${RGAA_CRITERIA_TOTAL} RGAA 4.1 criteria, so a clean run does not make the site accessible: \`prunelle a11y\` audits the rendered pages, and a manual audit covers the rest.`)
       const { experimentalNote } = await import('./check-tiers')
       const experimental = experimentalNote(res.experimental)
       if (experimental !== undefined)
@@ -111,6 +109,8 @@ function checkCommand(cwd: string): Commands[string] {
           console.error(`prunelle check: ${typecheck}.`)
         return 1
       }
+      const { rgaaCriteriaCovered, RGAA_CRITERIA_TOTAL } = await import('../compiler/compliance-rgaa-criteria')
+      console.log(`prunelle check: its RGAA rules partly cover ${rgaaCriteriaCovered()} of the ${RGAA_CRITERIA_TOTAL} RGAA 4.1 criteria, so a clean run does not make the site accessible: \`prunelle a11y\` audits the rendered pages, and a manual audit covers the rest.`)
       console.log(`prunelle check passed (${res.checkedFiles} files, ${typecheck}) in ${ms} ms`)
       return 0
     },
