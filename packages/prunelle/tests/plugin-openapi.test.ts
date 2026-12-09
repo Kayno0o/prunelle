@@ -75,7 +75,8 @@ describe('@prunellejs/openapi describes the actions and API routes of an app (#3
       expect(doc.info).toEqual({ title: 'Notes', version: '2.0.0' })
       const url = Object.keys(doc.paths).find(p => String(doc.paths[p]!.post?.operationId).startsWith('addNote_'))!
       const op = doc.paths[url]!.post!
-      expect(op.requestBody).toEqual({ required: true, content: { 'application/json': { schema: { $ref: `#/components/schemas/${op.operationId}Input` } } } })
+      const body = { schema: { $ref: `#/components/schemas/${op.operationId}Input` } }
+      expect(op.requestBody).toEqual({ required: true, content: { 'application/json': body, 'application/x-www-form-urlencoded': body, 'multipart/form-data': body } })
       expect(Object.keys(op.responses as object).sort()).toEqual(['200', '204', '400', '403', '413', '429'])
       const input = `${op.operationId}Input`
       expect(doc.components.schemas[input]).toEqual({
@@ -269,6 +270,22 @@ describe('@prunellejs/openapi document slips (#399, #400, #420)', () => {
     for (const key of Object.keys(doc.components.schemas))
       expect(key).toMatch(/^[\w.-]+$/)
     expect(JSON.stringify(doc)).not.toContain('#/$defs')
+  })
+
+  it('points a $ref into a definition, or into the root, at the component and the same path inside it (#434)', () => {
+    const schema = { type: 'object', properties: { a: { $ref: '#/$defs/x/properties/y' }, b: { $ref: '#/properties/c' }, c: { type: 'string' } }, $defs: { x: { type: 'object', properties: { y: { type: 'integer' } } } } }
+    const doc = docOf([], [{ name: 'nested', url: '/_pru/action/nested-abc', input: json(schema), rateLimited: false }])
+    const input = doc.components.schemas.nested_abcInput as { properties: Record<string, unknown> }
+    expect(input.properties.a).toEqual({ $ref: '#/components/schemas/nested_abcInput.x/properties/y' })
+    expect(input.properties.b).toEqual({ $ref: '#/components/schemas/nested_abcInput/properties/c' })
+    expect(doc.components.schemas['nested_abcInput.x']).toBeDefined()
+  })
+
+  it('accepts the form media types an action takes next to JSON (#434)', () => {
+    const action = { name: 'save', url: '/_pru/action/save-abc', input: json({ type: 'object', properties: { t: { type: 'string' } } }), rateLimited: false }
+    const content = (docOf([], [action]).paths['/_pru/action/save-abc']!.post as unknown as { requestBody: { content: Record<string, unknown> } }).requestBody.content
+    const schema = { schema: { $ref: '#/components/schemas/save_abcInput' } }
+    expect(content).toEqual({ 'application/json': schema, 'application/x-www-form-urlencoded': schema, 'multipart/form-data': schema })
   })
 
   it('hoists the $defs of a GET query and reads the properties of allOf (#420)', () => {

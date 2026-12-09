@@ -23,7 +23,7 @@ export interface OpenApiOptions {
 type Json = Record<string, unknown>
 
 const NAME = '@prunellejs/openapi'
-const DEFS_REF_RE = /^#\/(?:\$defs|definitions)\//
+const DEF_POINTER_RE = /^#\/(?:\$defs|definitions)\/([^/]+)(\/.*)?$/
 const PARAM_SEGMENT_RE = /^[:*](\w+)(\?)?/
 const COMPONENT_REF = '#/components/schemas/'
 /** A component key is limited to these characters. */
@@ -55,7 +55,11 @@ const actionId = (act: SurfaceAction): string => `${act.name.replace(KEY_UNSAFE_
 /** Moves the `$defs` of one input schema into `components.schemas` under `<name>.<def>` and points its `$ref`s there, since `#/$defs/x` means nothing inside the whole document. */
 function hoist(name: string, schema: Json, components: Json): Json {
   const defKey = (def: string): string => `${name}.${def.replace(KEY_UNSAFE_RE, '_')}`
-  const ref = (target: string): string => `${COMPONENT_REF}${target === '#' ? name : defKey(target.replace(DEFS_REF_RE, ''))}`
+  // A pointer into a definition keeps the path past its name (`#/$defs/x/properties/y`), which is valid inside the component; one into the root schema keeps its whole path.
+  const ref = (target: string): string => {
+    const inDef = DEF_POINTER_RE.exec(target)
+    return inDef === null ? `${COMPONENT_REF}${name}${target.slice(1)}` : `${COMPONENT_REF}${defKey(inDef[1]!.replaceAll('~1', '/').replaceAll('~0', '~'))}${inDef[2] ?? ''}`
+  }
   const rewrite = (node: unknown): unknown => {
     if (Array.isArray(node))
       return node.map(rewrite)
@@ -65,7 +69,7 @@ function hoist(name: string, schema: Json, components: Json): Json {
     for (const [key, value] of Object.entries(node)) {
       if (key === '$schema' || key === '$defs' || key === 'definitions')
         continue
-      out[key] = key === '$ref' && typeof value === 'string' && (value === '#' || DEFS_REF_RE.test(value)) ? ref(value) : rewrite(value)
+      out[key] = key === '$ref' && typeof value === 'string' && (value === '#' || value.startsWith('#/')) ? ref(value) : rewrite(value)
     }
     return out
   }
@@ -99,7 +103,8 @@ function objectShape(schema: Json, components: Json, seen = new Set<unknown>()):
 
 function queryParameters(name: string, schema: Json, components: Json): Json[] {
   const hoisted = hoist(name, schema, components)
-  if (JSON.stringify(hoisted).includes(`"${COMPONENT_REF}${name}"`))
+  const text = JSON.stringify(hoisted)
+  if (text.includes(`"${COMPONENT_REF}${name}"`) || text.includes(`"${COMPONENT_REF}${name}/`))
     components[name] = hoisted
   const { properties, required } = objectShape(hoisted, components)
   return Object.entries(properties).map(([key, value]) => ({ name: key, in: 'query', required: required.has(key), schema: value }))
@@ -167,7 +172,9 @@ export function openApiDocument(surface: AppSurface, options: OpenApiOptions = {
     }
     if (act.input.kind === 'json') {
       components[`${id}Input`] = hoist(`${id}Input`, act.input.schema as Json, components)
-      operation.requestBody = { required: true, content: { 'application/json': { schema: { $ref: `${COMPONENT_REF}${id}Input` } } } }
+      // A form post reaches the same input as a JSON one: its fields are read into the schema's shape.
+      const body = { schema: { $ref: `${COMPONENT_REF}${id}Input` } }
+      operation.requestBody = { required: true, content: { 'application/json': body, 'application/x-www-form-urlencoded': body, 'multipart/form-data': body } }
     }
     else if (act.input.kind === 'unsupported') {
       operation.description = noInputNote(act.input)
