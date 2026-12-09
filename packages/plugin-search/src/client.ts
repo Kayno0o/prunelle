@@ -255,13 +255,14 @@ export function highlightLandingMatches(options?: LandingHighlightOptions): numb
   if (root === null)
     return 0
 
+  const locale = detectDocumentLocale()
   const textNodes = collectTextNodes(root)
   let totalMarks = 0
   let firstMark: HTMLElement | undefined
 
   for (const textNode of textNodes) {
     const raw = textNode.nodeValue ?? ''
-    const segments = highlightMatches(raw, query)
+    const segments = highlightMatches(raw, query, locale)
     if (!segments.some(seg => seg.match))
       continue
     const frag = document.createDocumentFragment()

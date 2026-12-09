@@ -1,4 +1,4 @@
-// Browser-safe text folding, French elision stripping, and lightweight FR/EN stemming shared by the index builder and the query engine.
+// Browser-safe text folding, French elision stripping, and per-language stemming shared by the index builder and the query engine.
 
 const COMBINING_MARKS_RE = /[̀-ͯ]/g
 const TOKEN_RE = /[\p{L}\p{N}]+/gu
@@ -13,6 +13,8 @@ const KEEP_S_RE = /(?:ss|us|is|as|os)$/
 const CONSONANT_IES_RE = /[^aeiouy]ies$/
 const CONSONANT_Y_RE = /[^aeiouy]y$/
 const CONSONANT_IE_RE = /[^aeiouy]ie$/
+const VOWEL_RE = /[aeiouy]/
+const LOCALE_SEPARATOR_RE = /[-_]/
 
 const LIGATURE_MAP: Record<string, string> = {
   æ: 'ae',
@@ -69,53 +71,35 @@ export function extractTokens(norm: string): string[] {
   return cleaned.match(re) ?? []
 }
 
-/**
- * Lightweight French/English prefix stemmer for a normalized token.
- * Always returns a prefix of `word` (at least 3 chars for words >= 4 chars) so every
- * token sharing a stem lives in one contiguous prefix range of the sorted vocabulary.
- */
-export function stemToken(word: string): string {
+export type Stemmer = (word: string) => string
+
+const keepWord: Stemmer = word => word
+
+/** The stemmer for a locale such as `fr` or `en-GB`: French and English have one, any other language is left unstemmed. */
+export function stemmerFor(locale: string | undefined): Stemmer {
+  const lang = locale?.trim().toLowerCase().split(LOCALE_SEPARATOR_RE, 1)[0]
+  if (lang === 'fr')
+    return stemFrench
+  if (lang === 'en')
+    return stemEnglish
+  return keepWord
+}
+
+// Each stemmer returns a prefix of `word` (at least 3 chars for words >= 4 chars), so every token sharing a stem lives in one contiguous prefix range of the sorted vocabulary.
+function stemFrench(word: string): string {
   if (word.length < 4)
     return word
   let s = word
-
   if (s.length >= 5 && s.endsWith('eaux'))
     return s.slice(0, -1)
   if (s.length >= 5 && s.endsWith('aux'))
     return s.slice(0, -2)
   if (s.endsWith('eux') || s.endsWith('oux'))
     return s.slice(0, -1)
-
-  if (s.length >= 6 && CONSONANT_IES_RE.test(s))
-    return s.slice(0, -3)
-  if (s.length >= 5 && ES_AFTER_SIBILANT_RE.test(s))
-    s = s.slice(0, -2)
-  else if (s.endsWith('s') && !KEEP_S_RE.test(s))
+  if (s.endsWith('s') && !KEEP_S_RE.test(s))
     s = s.slice(0, -1)
-
   if (s.length >= 5 && s.endsWith('al'))
     return s.slice(0, -1)
-  if (s.length >= 4 && CONSONANT_Y_RE.test(s))
-    return s.slice(0, -1)
-  if (s.length >= 5 && CONSONANT_IE_RE.test(s))
-    return s.slice(0, -2)
-
-  return stripVerbSuffix(s)
-}
-
-function stripVerbSuffix(word: string): string {
-  let s = word
-  if (s.length >= 6 && s.endsWith('ing')) {
-    s = s.slice(0, -3)
-    if (s.length >= 4 && DOUBLED_CONSONANT_RE.test(s))
-      s = s.slice(0, -1)
-  }
-  else if (s.length >= 5 && s.endsWith('ed')) {
-    s = s.slice(0, -2)
-    if (s.length >= 4 && DOUBLED_CONSONANT_RE.test(s))
-      s = s.slice(0, -1)
-  }
-
   if (s.length >= 6 && s.endsWith('ee'))
     return s.slice(0, -2)
   if (s.length >= 5 && s.endsWith('er'))
@@ -123,6 +107,34 @@ function stripVerbSuffix(word: string): string {
   if (s.length >= 5 && s.endsWith('e'))
     return s.slice(0, -1)
   return s
+}
+
+// Plurals, -ing, -ed and a final -e: light on purpose, so `server` and `header` stay whole.
+function stemEnglish(word: string): string {
+  if (word.length < 4)
+    return word
+  let s = word
+  if (s.length >= 6 && CONSONANT_IES_RE.test(s))
+    return s.slice(0, -3)
+  if (s.length >= 5 && ES_AFTER_SIBILANT_RE.test(s))
+    s = s.slice(0, -2)
+  else if (s.endsWith('s') && !KEEP_S_RE.test(s))
+    s = s.slice(0, -1)
+  if (s.length >= 4 && CONSONANT_Y_RE.test(s))
+    return s.slice(0, -1)
+  if (s.length >= 5 && CONSONANT_IE_RE.test(s))
+    return s.slice(0, -2)
+  if (s.length >= 6 && s.endsWith('ing') && VOWEL_RE.test(s.slice(0, -3)))
+    s = undouble(s.slice(0, -3))
+  else if (s.length >= 5 && s.endsWith('ed'))
+    s = undouble(s.slice(0, -2))
+  if (s.length >= 5 && s.endsWith('e'))
+    return s.slice(0, -1)
+  return s
+}
+
+function undouble(stem: string): string {
+  return stem.length >= 4 && DOUBLED_CONSONANT_RE.test(stem) ? stem.slice(0, -1) : stem
 }
 
 /** Splits text into unique normalized alphanumeric Unicode tokens. */

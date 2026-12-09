@@ -180,6 +180,8 @@ describe('#388 @prunellejs/search — French elisions, FR/EN stemming, binary se
       { url: '/journal', title: 'Journal', headings: [], body: 'Consulter le journal, le réseau et le jeu local.', locale: 'fr' },
       { url: '/journaliste', title: 'Journaliste', headings: [], body: 'Article de journaliste sur le métier.', locale: 'fr' },
       { url: '/connect', title: 'Connexion', headings: [], body: 'La personne connectée peut se connecter.', locale: 'fr' },
+    ])
+    const english = buildSearchIndex([
       { url: '/policy', title: 'Security Policy', headings: [], body: 'Define a strict policy for each box and class.', locale: 'en' },
       { url: '/route', title: 'Route Handler', headings: [], body: 'Configure a route and cache while running.', locale: 'en' },
       { url: '/routine', title: 'Daily Routine', headings: [], body: 'A quiet morning routine on the carpet.', locale: 'en' },
@@ -196,21 +198,21 @@ describe('#388 @prunellejs/search — French elisions, FR/EN stemming, binary se
     expect(queryIndex(index, 'connecté').map(h => h.url)).toEqual(['/connect'])
 
     // EN plurals & verb inflections
-    expect(queryIndex(index, 'policies').map(h => h.url)).toEqual(['/policy'])
-    expect(queryIndex(index, 'boxes').map(h => h.url)).toEqual(['/policy'])
-    expect(queryIndex(index, 'classes').map(h => h.url)).toEqual(['/policy'])
-    expect(queryIndex(index, 'routes').map(h => h.url)).toEqual(['/route'])
-    expect(queryIndex(index, 'routing').map(h => h.url)).toEqual(['/route'])
-    expect(queryIndex(index, 'cached').map(h => h.url)).toEqual(['/route'])
-    expect(queryIndex(index, 'run').map(h => h.url)).toEqual(['/route'])
+    expect(queryIndex(english, 'policies').map(h => h.url)).toEqual(['/policy'])
+    expect(queryIndex(english, 'boxes').map(h => h.url)).toEqual(['/policy'])
+    expect(queryIndex(english, 'classes').map(h => h.url)).toEqual(['/policy'])
+    expect(queryIndex(english, 'routes').map(h => h.url)).toEqual(['/route'])
+    expect(queryIndex(english, 'routing').map(h => h.url)).toEqual(['/route'])
+    expect(queryIndex(english, 'cached').map(h => h.url)).toEqual(['/route'])
+    expect(queryIndex(english, 'run').map(h => h.url)).toEqual(['/route'])
 
     // No over-stemming false positives
     expect(queryIndex(index, 'journaux').some(h => h.url === '/journaliste')).toBe(false)
-    expect(queryIndex(index, 'routes').some(h => h.url === '/routine')).toBe(false)
-    expect(queryIndex(index, 'cares')).toEqual([])
+    expect(queryIndex(english, 'routes').some(h => h.url === '/routine')).toBe(false)
+    expect(queryIndex(english, 'cares')).toEqual([])
 
     // Stem highlighting falls back cleanly when exact plural isn't in text
-    expect(highlightMatches('Un composant accessible', 'composants')).toEqual([
+    expect(highlightMatches('Un composant accessible', 'composants', 'fr')).toEqual([
       { text: 'Un ', match: false },
       { text: 'composant', match: true },
       { text: ' accessible', match: false },

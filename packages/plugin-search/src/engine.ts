@@ -2,7 +2,8 @@
 
 import type { HighlightSegment, SearchHit, SearchIndex, SearchIndexDocument, SearchQueryOptions } from './types'
 import { scoreBodies } from './inverted'
-import { extractTokens, hasNonAscii, normalizeChar, normalizeText, stemToken, tokenize, WHITESPACE_RE } from './normalize'
+import type { Stemmer } from './normalize'
+import { extractTokens, hasNonAscii, normalizeChar, normalizeText, stemmerFor, tokenize, WHITESPACE_RE } from './normalize'
 
 export { normalizeText, tokenize }
 
@@ -57,6 +58,7 @@ interface PreparedDoc {
 
 interface PreparedIndex {
   index: SearchIndex
+  stem: Stemmer
   documentsRef: readonly unknown[]
   length: number
   docs: PreparedDoc[]
@@ -70,7 +72,7 @@ const EMPTY_FIELD: PreparedField = {
 
 const preparedIndexCache = new WeakMap<SearchIndex, PreparedIndex>()
 
-function prepareField(text: string | undefined): PreparedField {
+function prepareField(text: string | undefined, stemToken: Stemmer): PreparedField {
   if (text === undefined || text.length === 0)
     return EMPTY_FIELD
   const norm = normalizeText(text)
@@ -87,17 +89,19 @@ function getPrepared(index: SearchIndex): PreparedIndex {
   const cached = preparedIndexCache.get(index)
   if (cached !== undefined && cached.documentsRef === index.documents && cached.length === index.documents.length)
     return cached
+  const stem = stemmerFor(index.locale)
   const prepared: PreparedIndex = {
     index,
+    stem,
     documentsRef: index.documents,
     length: index.documents.length,
     docs: index.documents.map(doc => ({
       doc,
       localeLower: doc.locale.toLowerCase(),
-      url: prepareField(doc.url),
-      title: prepareField(doc.title),
-      headings: prepareField(doc.headings.length > 0 ? doc.headings.join(' ') : undefined),
-      tags: prepareField(doc.tags !== undefined && doc.tags.length > 0 ? doc.tags.join(' ') : undefined),
+      url: prepareField(doc.url, stem),
+      title: prepareField(doc.title, stem),
+      headings: prepareField(doc.headings.length > 0 ? doc.headings.join(' ') : undefined, stem),
+      tags: prepareField(doc.tags !== undefined && doc.tags.length > 0 ? doc.tags.join(' ') : undefined, stem),
     })),
   }
   preparedIndexCache.set(index, prepared)
@@ -181,7 +185,7 @@ function findDirectTermSpans(map: NormalizedMap, term: string, spans: Span[]): n
   return spans.length - before
 }
 
-function findStemSpans(map: NormalizedMap, stem: string, spans: Span[]): void {
+function findStemSpans(map: NormalizedMap, stem: string, spans: Span[], stemToken: Stemmer): void {
   let from = 0
   while (from < map.norm.length) {
     const idx = map.norm.indexOf(stem, from)
@@ -201,7 +205,7 @@ function findStemSpans(map: NormalizedMap, stem: string, spans: Span[]): void {
   }
 }
 
-function findTermSpans(map: NormalizedMap, terms: readonly string[]): Span[] {
+function findTermSpans(map: NormalizedMap, terms: readonly string[], stemToken: Stemmer): Span[] {
   const spans: Span[] = []
   for (const term of terms) {
     if (term.length === 0)
@@ -210,7 +214,7 @@ function findTermSpans(map: NormalizedMap, terms: readonly string[]): Span[] {
     if (matched === 0 && term.length >= 3) {
       const stem = stemToken(term)
       if (stem !== term)
-        findStemSpans(map, stem, spans)
+        findStemSpans(map, stem, spans, stemToken)
     }
   }
   if (spans.length <= 1)
@@ -231,15 +235,15 @@ function findTermSpans(map: NormalizedMap, terms: readonly string[]): Span[] {
   return merged
 }
 
-/** Splits `text` into diacritic-preserving matched/unmatched segments for `query`. */
-export function highlightMatches(text: string, query: string): HighlightSegment[] {
+/** Splits `text` into diacritic-preserving matched/unmatched segments for `query`; a `locale` of French or English also marks the inflected forms of a word, any other leaves only the word itself. */
+export function highlightMatches(text: string, query: string, locale?: string): HighlightSegment[] {
   if (text.length === 0)
     return []
   const terms = queryTerms(query)
   if (terms.length === 0)
     return [{ text, match: false }]
   const map = buildNormalizedMap(text)
-  const spans = findTermSpans(map, terms)
+  const spans = findTermSpans(map, terms, stemmerFor(locale))
   if (spans.length === 0)
     return [{ text, match: false }]
 
@@ -261,8 +265,8 @@ function escapeHtml(text: string): string {
 }
 
 /** Returns HTML-escaped text with query matches wrapped in `<mark>...</mark>`. */
-export function renderHighlightedHtml(text: string, query: string): string {
-  const segments = highlightMatches(text, query)
+export function renderHighlightedHtml(text: string, query: string, locale?: string): string {
+  const segments = highlightMatches(text, query, locale)
   let out = ''
   for (const seg of segments)
     out += seg.match ? `<mark>${escapeHtml(seg.text)}</mark>` : escapeHtml(seg.text)
@@ -350,7 +354,7 @@ function snapEnd(text: string, idx: number): number {
 }
 
 /** Extracts a concise snippet around the earliest match of `terms` in `body`. */
-export function buildExcerpt(body: string, terms: readonly string[], maxLength = 180): string {
+export function buildExcerpt(body: string, terms: readonly string[], maxLength = 180, stemToken: Stemmer = stemmerFor(undefined)): string {
   const clean = body.replace(WHITESPACE_RE, ' ').trim()
   if (clean.length === 0)
     return ''
@@ -413,10 +417,10 @@ export function queryIndex(source: SearchIndex, query: string, options?: SearchQ
   const limit = options?.limit ?? 20
   const excerptLength = options?.excerptLength ?? 180
 
-  const { index, docs } = getPrepared(source)
+  const { index, docs, stem: stemToken } = getPrepared(source)
   const localeFilter = resolveLocaleFilter(docs, options?.locale)
   const stems = terms.map(term => term.length >= 3 ? stemToken(term) : term)
-  const bodyScores = terms.map(term => scoreBodies(index, term, docs.length))
+  const bodyScores = terms.map(term => scoreBodies(index, term, docs.length, stemToken))
   const candidates: Array<{ doc: SearchIndexDocument, score: number, matchedTerms: string[] }> = []
   for (let docId = 0; docId < docs.length; docId++) {
     const prepared = docs[docId]!
@@ -433,7 +437,7 @@ export function queryIndex(source: SearchIndex, query: string, options?: SearchQ
   return top.map(({ doc, score, matchedTerms }) => ({
     url: doc.url,
     title: doc.title,
-    excerpt: buildExcerpt(doc.excerpt, terms, excerptLength),
+    excerpt: buildExcerpt(doc.excerpt, terms, excerptLength, stemToken),
     score,
     headings: doc.headings,
     locale: doc.locale,

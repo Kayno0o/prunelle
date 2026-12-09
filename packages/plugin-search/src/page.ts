@@ -108,8 +108,8 @@ export function renderSearchPage(options: RenderSearchPageOptions): string {
   const status = formatStatus(labels, query, options.hits.length)
 
   const itemsHtml = options.hits.map((hit) => {
-    const titleHtml = renderHighlightedHtml(hit.title, query)
-    const excerptHtml = hit.excerpt.length > 0 ? `<p class="excerpt">${renderHighlightedHtml(hit.excerpt, query)}</p>` : ''
+    const titleHtml = renderHighlightedHtml(hit.title, query, hit.locale)
+    const excerptHtml = hit.excerpt.length > 0 ? `<p class="excerpt">${renderHighlightedHtml(hit.excerpt, query, hit.locale)}</p>` : ''
     return `<li><h2><a href="${escAttr(hit.url)}">${titleHtml}</a></h2><p class="url">${esc(hit.url)}</p>${excerptHtml}</li>`
   }).join('')
 

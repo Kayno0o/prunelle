@@ -1,7 +1,8 @@
 // Browser-safe inverted index over page bodies: built once at build time, read by `queryIndex` without ever holding a body.
 
 import type { SearchDocument, SearchIndexDocument, SearchIndexTerms } from './types'
-import { extractTokens, normalizeText, stemToken, WHITESPACE_RE } from './normalize'
+import type { Stemmer } from './normalize'
+import { extractTokens, normalizeText, WHITESPACE_RE } from './normalize'
 
 /** A term seen more than this many times in one body counts as this many: the body score stops growing at 6 occurrences. */
 const MAX_COUNT = 6
@@ -92,11 +93,11 @@ function applyPostings(postings: readonly number[], grade: number, best: Uint8Ar
 
 /**
  * How well `term` matches the body of each document via binary search on the sorted vocabulary:
- * 3 for an exact token, 2 for a prefix (length >= 3), 1 for a FR/EN stem match (length >= 3),
+ * 3 for an exact token, 2 for a prefix (length >= 3), 1 for a match on the index language's stem (length >= 3),
  * plus 0.4 per further exact/prefix hit up to 2; 0 where it does not occur.
  * Terms shorter than 3 characters require an exact token match to avoid noisy substring hits.
  */
-export function scoreBodies(index: SearchIndexTerms, term: string, docCount: number): Float64Array {
+export function scoreBodies(index: SearchIndexTerms, term: string, docCount: number, stemToken: Stemmer): Float64Array {
   const best = new Uint8Array(docCount)
   const hits = new Uint32Array(docCount)
   const { terms, postings } = index
