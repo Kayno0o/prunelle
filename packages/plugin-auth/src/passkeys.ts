@@ -309,9 +309,11 @@ async function performAssertionVerify<TUser extends AuthUser>(
   return { passkey: { ...passkey, signCount: parsed.signCount, lastUsedAt: now }, userId: passkey.userId }
 }
 
-// A credential id no authenticator holds, the same on every call for one email.
+// A credential id no authenticator holds, the same on every call for one email, 32 bytes or 64 like the ids platform and security-key authenticators issue (not the 16 few do).
 function decoyCredentialId(secret: string, email: string): string {
-  return toBase64Url(new Bun.CryptoHasher('sha256', secret).update(`passkey-decoy:${normalizeEmail(email)}`).digest().subarray(0, 16))
+  const digest = (part: number): Uint8Array => new Bun.CryptoHasher('sha256', secret).update(`passkey-decoy:${part}:${normalizeEmail(email)}`).digest()
+  const first = digest(0)
+  return toBase64Url(first[0]! % 4 === 0 ? Buffer.concat([first, digest(1)]) : first)
 }
 
 export function createPasskeyManager<TUser extends AuthUser = AuthUser>(deps: PasskeyManagerDeps<TUser>): PasskeyManager {

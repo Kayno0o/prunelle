@@ -124,6 +124,25 @@ describe('M2: wrong passwords do not lock the owner out', () => {
   })
 })
 
+describe('L5: the passkey decoy credential id looks like a real one', () => {
+  test('an unknown email gets a stable id of 32 or 64 bytes, never the 16 a real authenticator rarely issues', async () => {
+    const auth = createAuth({ store: memoryAuthStore(), secret: SECRET, site: 'http://localhost', passkeys: true, rateLimit: false })
+    const app = await testApp({ root: minimalApp(), plugins: [auth] })
+    const optionsFor = async (email: string) => {
+      const res = await app.fetch('/auth/passkeys/login/options', { method: 'POST', headers: { 'accept': 'application/json', 'content-type': 'application/json', 'origin': 'http://localhost' }, body: JSON.stringify({ email }) })
+      return ((await res.json()) as { options: { allowCredentials: Array<{ id: string }> } }).options.allowCredentials
+    }
+    const lengths = new Set<number>()
+    for (let i = 0; i < 60; i++) {
+      const [decoy] = await optionsFor(`nobody${i}@example.com`)
+      expect(decoy!.id).toMatch(/^[\w-]+$/)
+      lengths.add(Buffer.from(decoy!.id, 'base64url').length)
+    }
+    expect([...lengths].sort()).toEqual([32, 64])
+    expect(await optionsFor('nobody1@example.com')).toEqual(await optionsFor('nobody1@example.com'))
+  })
+})
+
 describe('H1: claiming an unverified account clears the squatter second factors', () => {
   async function squat(requireEmailVerification: boolean) {
     const store = memoryAuthStore()
