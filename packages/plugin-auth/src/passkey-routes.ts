@@ -4,25 +4,34 @@ import type { RequestContext } from 'prunelle/server'
 import type { AuthLimits, AuthRouteRegistrar } from './http'
 import type { AssertionVerifyInput, PasskeyError, PasskeyManager, RegisterVerifyInput } from './passkeys'
 import type { SessionManager } from './session'
+import type { StepUp } from './step-up'
 import type { AuthStore, AuthUser } from './store'
 import type { TotpManager } from './totp'
 import { safeRedirect, wantsJson } from 'prunelle/server'
-import { freshSignin, keepOnlyThisSession } from './account'
+import { keepOnlyThisSession } from './account'
 import { fail, parseJsonBody } from './http'
 import { toPublicUser } from './store'
 import { respondTwoFactorChallenge } from './totp'
-import { requireStepUp } from './totp-routes'
 
 export interface PasskeyRoutesDeps<TUser extends AuthUser = AuthUser> {
   authRoute: AuthRouteRegistrar
   limits: AuthLimits
   store: AuthStore<TUser>
   sessions: SessionManager<TUser>
+  stepUp: StepUp<TUser>
   passkeys: PasskeyManager
   totp: TotpManager
   twoFactorRedirect: string
   defaultRedirect: string
   requireEmailVerification: boolean
+}
+
+// The step-up proof a JSON body carries next to the passkey's own fields.
+function stringFields(body: Record<string, unknown>): { currentPassword?: string, code?: string } {
+  return {
+    ...(typeof body.currentPassword === 'string' ? { currentPassword: body.currentPassword } : {}),
+    ...(typeof body.code === 'string' ? { code: body.code } : {}),
+  }
 }
 
 function respondPasskeyErr(ctx: RequestContext, err: unknown): Response {
@@ -72,9 +81,12 @@ function asAssertionInput(body: Record<string, unknown>): AssertionVerifyInput |
 }
 
 // Adding a passkey: a fresh sign-in, and for an account with TOTP a current code too.
-function registerEnrollmentRoutes<TUser extends AuthUser>({ authRoute, limits, store, sessions, passkeys, totp }: PasskeyRoutesDeps<TUser>): void {
+function registerEnrollmentRoutes<TUser extends AuthUser>({ authRoute, store, sessions, stepUp, passkeys }: PasskeyRoutesDeps<TUser>): void {
   authRoute('POST', '/passkeys/register/options', { limit: 'passkey-reg' }, async (ctx) => {
-    const resolved = await freshSignin(ctx, sessions)
+    const raw = await parseJsonBody(ctx)
+    if (raw instanceof Response)
+      return raw
+    const resolved = await stepUp(ctx, stringFields(raw))
     if (resolved instanceof Response)
       return resolved
     try {
@@ -87,15 +99,12 @@ function registerEnrollmentRoutes<TUser extends AuthUser>({ authRoute, limits, s
   })
 
   authRoute('POST', '/passkeys/register/verify', { limit: 'passkey-reg' }, async (ctx) => {
-    const resolved = await freshSignin(ctx, sessions)
-    if (resolved instanceof Response)
-      return resolved
     const raw = await parseJsonBody(ctx)
     if (raw instanceof Response)
       return raw
-    const refused = await requireStepUp(ctx, limits, totp, resolved.user.id, typeof raw.code === 'string' ? raw.code : undefined)
-    if (refused)
-      return refused
+    const resolved = await stepUp(ctx, stringFields(raw), { secondFactor: true })
+    if (resolved instanceof Response)
+      return resolved
     const input = asRegisterInput(raw)
     if (!input)
       return fail(ctx, 400, 'Invalid passkey registration payload')
@@ -111,7 +120,7 @@ function registerEnrollmentRoutes<TUser extends AuthUser>({ authRoute, limits, s
 }
 
 export function registerPasskeyRoutes<TUser extends AuthUser = AuthUser>(deps: PasskeyRoutesDeps<TUser>): void {
-  const { authRoute, limits, store, sessions, passkeys, totp, twoFactorRedirect, defaultRedirect, requireEmailVerification } = deps
+  const { authRoute, limits, store, sessions, stepUp, passkeys, totp, twoFactorRedirect, defaultRedirect, requireEmailVerification } = deps
 
   registerEnrollmentRoutes(deps)
 
@@ -222,7 +231,7 @@ export function registerPasskeyRoutes<TUser extends AuthUser = AuthUser>(deps: P
   })
 
   authRoute('POST', '/passkeys/delete', { limit: 'passkey-del', readBody: true }, async (ctx, body) => {
-    const resolved = await freshSignin(ctx, sessions)
+    const resolved = await stepUp(ctx, body)
     if (resolved instanceof Response)
       return resolved
     const credentialId = (body.id ?? body.credentialId ?? '').trim()

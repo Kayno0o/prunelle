@@ -1,0 +1,137 @@
+import { expect, spyOn, test } from 'bun:test'
+import { createAuth, generateTotpCode } from '../../plugin-auth/src/index'
+import { testApp } from '../src/test/index'
+import { useTempFixtures } from './helpers/fixtures'
+
+const { minimalApp } = useTempFixtures('prunelle-auth-step-up-')
+
+const PASSWORD = 'strong-password-alice-123'
+
+function sessionCookie(res: Response): string {
+  const pair = res.headers.getSetCookie().map(h => h.split(';')[0] ?? '').find(p => p.startsWith('pru_session='))
+  if (pair === undefined)
+    throw new Error('no session cookie')
+  return pair
+}
+
+async function signedInApp(options: { stepUp?: boolean, rateLimit?: { twoFactorFailuresPerAccount: number } | false, totp?: boolean }) {
+  const auth = createAuth({ secret: 'step-up-476-secret-at-least-32-bytes-long!', requireEmailVerification: false, totp: options.totp ?? false, passkeys: true, rateLimit: options.rateLimit ?? false, ...(options.stepUp !== undefined ? { stepUp: options.stepUp } : {}) })
+  const app = await testApp({ root: minimalApp(), plugins: [auth] })
+  const alice = await auth.createUser({ email: 'alice@example.com', password: PASSWORD, emailVerified: true })
+  const cookie = sessionCookie(await app.post('/auth/signin', { email: 'alice@example.com', password: PASSWORD }))
+  app.clearCookies()
+  const post = (path: string, body: Record<string, unknown> = {}, as = cookie) => app.fetch(path, { method: 'POST', headers: { cookie: as, 'accept': 'application/json', 'content-type': 'application/json', 'origin': 'http://localhost' }, body: JSON.stringify(body) })
+  // Runs `fn` with the clock 11 minutes on, so the session opened above is past `FRESH_SIGNIN_MS`.
+  const stale = async <T>(fn: (now: number) => Promise<T>): Promise<T> => {
+    const spy = spyOn(Date, 'now').mockReturnValue(Date.now() + 11 * 60_000)
+    try {
+      return await fn(Date.now())
+    }
+    finally {
+      spy.mockRestore()
+    }
+  }
+  const enrolTotp = async () => {
+    const { secret } = await (await post('/auth/totp/setup')).json() as { secret: string }
+    const confirmed = await post('/auth/totp/confirm', { code: generateTotpCode(secret) })
+    return { secret, recoveryCodes: (await confirmed.json() as { recoveryCodes: string[] }).recoveryCodes, cookie: sessionCookie(confirmed) }
+  }
+  return { auth, app, alice, cookie, post, stale, enrolTotp }
+}
+
+test('#476 without `stepUp`, a stale session is refused whatever password or code it sends', async () => {
+  const { auth, app, post, stale } = await signedInApp({})
+  try {
+    await stale(async () => {
+      const res = await post('/auth/me/export', { currentPassword: PASSWORD })
+      expect(res.status).toBe(403)
+      expect(await res.json()).toMatchObject({ code: 'reauth-required' })
+    })
+  }
+  finally {
+    await app.dispose()
+    auth.dispose()
+  }
+})
+
+test('#476 with `stepUp`, a stale session proves itself with the current password sent with the change', async () => {
+  const { auth, app, post, stale, alice } = await signedInApp({ stepUp: true })
+  try {
+    await stale(async () => {
+      const none = await post('/auth/me/export')
+      expect(none.status).toBe(403)
+      expect(await none.json()).toMatchObject({ code: 'reauth-required', methods: ['currentPassword'] })
+      expect((await post('/auth/me/export', { currentPassword: 'not-the-password-at-all' })).status).toBe(401)
+      const exported = await post('/auth/me/export', { currentPassword: PASSWORD })
+      expect(exported.status).toBe(200)
+      expect(await exported.json()).toMatchObject({ user: { id: alice.id } })
+      expect((await post('/auth/passkeys/register/options', { currentPassword: PASSWORD })).status).toBe(200)
+    })
+    // A fresh session still needs nothing sent.
+    expect((await post('/auth/me/export')).status).toBe(200)
+  }
+  finally {
+    await app.dispose()
+    auth.dispose()
+  }
+})
+
+test('#476 wrong passwords sent to prove a change count in the account\'s failure limits', async () => {
+  const { auth, app, post, stale } = await signedInApp({ stepUp: true, rateLimit: { twoFactorFailuresPerAccount: 3 } })
+  try {
+    await stale(async () => {
+      const statuses: number[] = []
+      for (let i = 0; i < 12; i++)
+        statuses.push((await post('/auth/me/export', { currentPassword: 'not-the-password-at-all' })).status)
+      expect(statuses.slice(0, 10)).toEqual(Array.from({ length: 10 }, () => 401))
+      expect(statuses.slice(10)).toEqual([429, 429])
+      // Locked: even the right password is refused until the window passes.
+      expect((await post('/auth/me/export', { currentPassword: PASSWORD })).status).toBe(429)
+    })
+  }
+  finally {
+    await app.dispose()
+    auth.dispose()
+  }
+})
+
+test('#476 with TOTP, a stale session is proven by a current code or recovery code, wrong codes count, and a password alone never replaces the code the second-factor routes ask for', async () => {
+  const { auth, app, post, stale, enrolTotp } = await signedInApp({ stepUp: true, totp: true, rateLimit: { twoFactorFailuresPerAccount: 3 } })
+  try {
+    const { secret, recoveryCodes, cookie } = await enrolTotp()
+    await stale(async (now) => {
+      expect((await post('/auth/me/export', {}, cookie)).status).toBe(403)
+      expect((await post('/auth/me/export', { code: '000000' }, cookie)).status).toBe(401)
+      expect((await post('/auth/me/export', { code: recoveryCodes[0] }, cookie)).status).toBe(200)
+      // A recovery code is spent by the proof.
+      expect((await post('/auth/me/export', { code: recoveryCodes[0] }, cookie)).status).toBe(401)
+
+      // The recovery-codes route asks for the code whatever else proves the session.
+      expect((await post('/auth/totp/recovery-codes', { currentPassword: PASSWORD }, cookie)).status).toBe(400)
+      const regenerated = await post('/auth/totp/recovery-codes', { code: generateTotpCode(secret, now) }, cookie)
+      expect(regenerated.status).toBe(200)
+
+      // Two wrong codes above plus this one reach the limit of 3.
+      expect((await post('/auth/me/export', { code: '111111' }, cookie)).status).toBe(429)
+    })
+  }
+  finally {
+    await app.dispose()
+    auth.dispose()
+  }
+})
+
+test('#476 the code `/totp/disable` asks for also proves a stale session when `stepUp` is on', async () => {
+  const { auth, app, post, stale, enrolTotp } = await signedInApp({ stepUp: true, totp: true })
+  try {
+    const { recoveryCodes, cookie } = await enrolTotp()
+    await stale(async () => {
+      expect((await post('/auth/totp/disable', { code: '000000' }, cookie)).status).toBe(401)
+      expect((await post('/auth/totp/disable', { code: recoveryCodes[0] }, cookie)).status).toBe(200)
+    })
+  }
+  finally {
+    await app.dispose()
+    auth.dispose()
+  }
+})

@@ -231,6 +231,8 @@ export interface AuthOptions<TUser extends AuthUser = AuthUser> {
    * When `ctx.ip` is provided by Prunelle's `trustProxy`-aware server, `ctx.ip` is always used.
    */
   trustProxy?: TrustProxy | undefined
+  /** Whether a session older than 10 minutes can prove a sensitive change (exporting or deleting the account, adding or removing a sign-in factor) with the current password as `currentPassword`, or a current 2FA code as `code`, sent with it, instead of signing in again (default: `false`, a fresh sign-in only). Wrong ones count in the sign-in and second-factor limits. */
+  stepUp?: boolean | undefined
   /** Optional per-key rate limit on auth endpoints (`false` disables). */
   rateLimit?: RateLimitOptions | false | undefined
   /** Periodic interval in ms to purge expired sessions and tokens (default: 15 minutes; `false` disables). */

@@ -5,10 +5,11 @@ import type { RequestContext } from 'prunelle/server'
 import type { AuthFormMessages } from './form-messages'
 import type { AuthLimits, AuthRouteRegistrar } from './http'
 import type { SessionManager } from './session'
+import type { StepUp } from './step-up'
 import type { AuthStore, AuthUser } from './store'
 import type { TotpManager } from './totp'
 import { safeRedirect, wantsJson } from 'prunelle/server'
-import { freshSignin, keepOnlyThisSession } from './account'
+import { keepOnlyThisSession } from './account'
 import { readFormMessage } from './form-messages'
 import { escapeHtml, fail, respondAuthError } from './http'
 import { toPublicUser } from './store'
@@ -18,6 +19,7 @@ export interface TotpRoutesDeps<TUser extends AuthUser = AuthUser> {
   limits: AuthLimits
   store: AuthStore<TUser>
   sessions: SessionManager<TUser>
+  stepUp: StepUp<TUser>
   totp: TotpManager
   basePath: string
   defaultRedirect: string
@@ -29,26 +31,11 @@ function renderHtmlPage(title: string, bodyHtml: string): Response {
   return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } })
 }
 
-/** The refusal when the account has TOTP and `code` is not a current code or an unused recovery code, counted against its second-factor limit; `undefined` when it has no TOTP or the code checks. A change to how the account signs in asks for it, so a hijacked session alone cannot make one. */
-export async function requireStepUp(ctx: RequestContext, limits: AuthLimits, totp: TotpManager, userId: string, code: string | undefined): Promise<Response | undefined> {
-  if (!(await totp.getTwoFactorMethods(userId)).includes('totp'))
-    return undefined
-  const locked = await limits.refuseLockedSecondFactor(ctx, userId)
-  if (locked)
-    return locked
-  const trimmed = (code ?? '').trim()
-  if (!trimmed)
-    return fail(ctx, 400, 'Verification code is required')
-  if ((await totp.verifyTotp(userId, trimmed)).valid)
-    return undefined
-  return (await limits.countFailedSecondFactor(ctx, userId)) ?? fail(ctx, 401, 'Invalid verification code')
-}
-
 export function registerTotpRoutes<TUser extends AuthUser = AuthUser>(deps: TotpRoutesDeps<TUser>): void {
-  const { authRoute, limits, store, sessions, totp, basePath, defaultRedirect, messages } = deps
+  const { authRoute, limits, store, sessions, stepUp, totp, basePath, defaultRedirect, messages } = deps
 
   authRoute('POST', '/totp/setup', { limit: 'totp-setup', readBody: true }, async (ctx, body) => {
-    const resolved = await freshSignin(ctx, sessions)
+    const resolved = await stepUp(ctx, body)
     if (resolved instanceof Response)
       return resolved
 
@@ -71,7 +58,7 @@ export function registerTotpRoutes<TUser extends AuthUser = AuthUser>(deps: Totp
   })
 
   authRoute('POST', '/totp/confirm', { limit: 'totp-confirm', readBody: true }, async (ctx, body) => {
-    const resolved = await freshSignin(ctx, sessions)
+    const resolved = await stepUp(ctx, body)
     if (resolved instanceof Response)
       return resolved
 
@@ -152,7 +139,7 @@ export function registerTotpRoutes<TUser extends AuthUser = AuthUser>(deps: Totp
   })
 
   authRoute('POST', '/totp/disable', { limit: 'totp-disable', readBody: true }, async (ctx, body) => {
-    const resolved = await freshSignin(ctx, sessions)
+    const resolved = await stepUp(ctx, body, { codeChecked: true })
     if (resolved instanceof Response)
       return resolved
 
@@ -177,14 +164,11 @@ export function registerTotpRoutes<TUser extends AuthUser = AuthUser>(deps: Totp
   })
 
   authRoute('POST', '/totp/recovery-codes', { limit: 'totp-recovery-codes', readBody: true }, async (ctx, body) => {
-    const resolved = await freshSignin(ctx, sessions)
+    const resolved = await stepUp(ctx, body, { secondFactor: true })
     if (resolved instanceof Response)
       return resolved
     if (!(await totp.getTwoFactorMethods(resolved.user.id)).includes('totp'))
       return fail(ctx, 400, 'Two-factor authentication is not enabled')
-    const refused = await requireStepUp(ctx, limits, totp, resolved.user.id, body.code)
-    if (refused)
-      return refused
 
     const recoveryCodes = await totp.regenerateRecoveryCodes(resolved.user.id)
     if (wantsJson(ctx.request))

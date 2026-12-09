@@ -1,9 +1,10 @@
 // Property tests for @prunellejs/auth: each property states an invariant a past fix restored, checked over random and concurrent executions (#460, #502).
 import { describe, expect, test } from 'bun:test'
 import fc from 'fast-check'
-import { createAccountService, FRESH_SIGNIN_MS, freshSignin, keepOnlyThisSession } from '../../plugin-auth/src/account'
+import { createAccountService, FRESH_SIGNIN_MS, keepOnlyThisSession } from '../../plugin-auth/src/account'
 import { decryptSecret, encryptSecret, fromBase64Url, sha256Bytes, sha256Hex, signJson, toBase64Url, verifyJson } from '../../plugin-auth/src/crypto'
 import type { SignedPurpose } from '../../plugin-auth/src/crypto'
+import { authFormMessages } from '../../plugin-auth/src/form-messages'
 import { authLimits, isValidEmail, linkOrigin } from '../../plugin-auth/src/http'
 import { createLinkService } from '../../plugin-auth/src/links'
 import type { LinkKind } from '../../plugin-auth/src/links'
@@ -16,10 +17,12 @@ import type { RoleHierarchy } from '../../plugin-auth/src/roles'
 import { createSessionManager } from '../../plugin-auth/src/session'
 import { createScopedCookie, createSessionCookie, hostCookieName } from '../../plugin-auth/src/session-cookie'
 import { sqliteAuthStore } from '../../plugin-auth/src/sqlite'
+import { createStepUp } from '../../plugin-auth/src/step-up'
 import { memoryAuthStore, normalizeEmail } from '../../plugin-auth/src/store'
 import type { AuthStore, AuthUser } from '../../plugin-auth/src/store'
 import { AuthStoreConflict } from '../../plugin-auth/src/store-errors'
 import { base32Decode, base32Encode, createTotpManager, generateTotpCode } from '../../plugin-auth/src/totp'
+import type { TotpManager } from '../../plugin-auth/src/totp'
 import { normalizeUsername, usernameKey, usernameProblem } from '../../plugin-auth/src/username'
 import { COSE_ALG_ES256, COSE_ALG_RS256, coseKeyToJwk, decodeCbor, decodeCborExact, derToRawEcdsa, importPasskeyKey, parseAuthenticatorData } from '../../plugin-auth/src/webauthn-crypto'
 import { makeRequestContext } from '../src/server/http'
@@ -1685,7 +1688,7 @@ describe('org last-owner preservation, invite rollback on failure, and concurren
 })
 
 describe('fresh sign-in gate, session invalidation on factor change, and per-account rate/lockout limits (0a02dac, 2cc8913, bd9906f, 06ecba1)', () => {
-  test('freshSignin enforces FRESH_SIGNIN_MS and keepOnlyThisSession revokes every other session', async () => {
+  test('the step-up check enforces FRESH_SIGNIN_MS and keepOnlyThisSession revokes every other session', async () => {
     await fc.assert(fc.asyncProperty(
       fc.integer({ min: 0, max: FRESH_SIGNIN_MS * 2 }),
       fc.integer({ min: 1, max: 4 }),
@@ -1701,7 +1704,9 @@ describe('fresh sign-in gate, session invalidation on factor change, and per-acc
         }
 
         const run = makeCtx(TEST_ORIGIN, { cookies: { sid: currentToken }, headers: { accept: 'application/json' } })
-        const result = await freshSignin(run.ctx, sessions)
+        const noTotp = { getTwoFactorMethods: async () => [] } as unknown as TotpManager
+        const stepUp = createStepUp({ sessions, store, limits: authLimits(undefined, () => false), totp: noTotp, messages: authFormMessages(12, 1024), maxPasswordLength: 1024, enabled: false })
+        const result = await stepUp(run.ctx, {})
         if (ageMs >= FRESH_SIGNIN_MS + 50) {
           expect(result).toBeInstanceOf(Response)
           expect((result as Response).status).toBe(403)

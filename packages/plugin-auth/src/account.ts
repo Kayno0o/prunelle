@@ -3,7 +3,8 @@ import type { RequestContext } from 'prunelle/server'
 import type { AuthRouteRegistrar } from './http'
 import type { OrgError } from './orgs'
 import type { SessionManager } from './session'
-import type { AuthSession, AuthStore, AuthUser, PublicUser, UserExport } from './store'
+import type { StepUp } from './step-up'
+import type { AuthStore, AuthUser, PublicUser, UserExport } from './store'
 import { safeRedirect, wantsJson } from 'prunelle/server'
 import { fail, formPagePath } from './http'
 import { assertCanDeleteUser, deleteUserWithOrgs } from './orgs'
@@ -60,6 +61,7 @@ export function createAccountService<TUser extends AuthUser>(
 interface AccountRoutesDeps<TUser extends AuthUser> {
   authRoute: AuthRouteRegistrar
   sessions: SessionManager<TUser>
+  stepUp: StepUp<TUser>
   account: AccountService<TUser>
   clearPendingCookie: (ctx: RequestContext) => void
 }
@@ -67,19 +69,9 @@ interface AccountRoutesDeps<TUser extends AuthUser> {
 export const REAUTH_REQUIRED = 'Sign in again to confirm it is you: exporting or deleting an account, or changing how you sign in, needs a sign-in from the last 10 minutes'
 
 // A form or a link from a page goes back to it with the refusal's code, which `auth.formMessage(url)` reads; a JSON caller gets `json`.
-function refuse(ctx: RequestContext, code: 'account.reauth-required' | 'account.last-owner', json: () => Response): Response {
+export function refuse(ctx: RequestContext, code: 'account.reauth-required' | 'account.last-owner', json: () => Response): Response {
   const back = formPagePath(ctx, 'error', code)
   return back === undefined ? json() : ctx.redirect(back, 303)
-}
-
-/** The signed-in user when the session opened in the last `FRESH_SIGNIN_MS`; else the refusal, `401` signed out and `403` `reauth-required` on a stale session. */
-export async function freshSignin<TUser extends AuthUser>(ctx: RequestContext, sessions: SessionManager<TUser>): Promise<{ user: PublicUser<TUser>, session: AuthSession } | Response> {
-  const resolved = await sessions.resolve(ctx)
-  if (!resolved)
-    return fail(ctx, 401, 'Authentication required')
-  if (Date.now() - resolved.session.createdAt > FRESH_SIGNIN_MS)
-    return refuse(ctx, 'account.reauth-required', () => ctx.json({ ok: false, error: REAUTH_REQUIRED, code: 'reauth-required' }, { status: 403 }))
-  return resolved
 }
 
 /** After a sign-in factor is added or removed: every other session of the user ends, as one may be the attacker's, and this one carries on under a new cookie. */
@@ -88,17 +80,20 @@ export async function keepOnlyThisSession<TUser extends AuthUser>(ctx: RequestCo
   await sessions.createSessionForUser(userId, ctx)
 }
 
-export function registerAccountRoutes<TUser extends AuthUser>({ authRoute, sessions, account, clearPendingCookie }: AccountRoutesDeps<TUser>): void {
-  authRoute('GET', '/me/export', { limit: 'account-export' }, async (ctx) => {
-    const resolved = await freshSignin(ctx, sessions)
-    if (resolved instanceof Response)
-      return resolved
-    const dump = await account.exportUser(resolved.user.id)
-    return ctx.json(dump, { status: 200, headers: { 'content-disposition': 'attachment; filename="account.json"' } })
-  })
+export function registerAccountRoutes<TUser extends AuthUser>({ authRoute, sessions, stepUp, account, clearPendingCookie }: AccountRoutesDeps<TUser>): void {
+  // A POST carries the password or code that proves a stale session (`stepUp`), which a link's query string must not.
+  for (const method of ['GET', 'POST'] as const) {
+    authRoute(method, '/me/export', { limit: 'account-export', readBody: method === 'POST' }, async (ctx, body) => {
+      const resolved = await stepUp(ctx, body)
+      if (resolved instanceof Response)
+        return resolved
+      const dump = await account.exportUser(resolved.user.id)
+      return ctx.json(dump, { status: 200, headers: { 'content-disposition': 'attachment; filename="account.json"' } })
+    })
+  }
 
   authRoute('POST', '/me/delete', { limit: 'account-delete', readBody: true }, async (ctx, body) => {
-    const resolved = await freshSignin(ctx, sessions)
+    const resolved = await stepUp(ctx, body)
     if (resolved instanceof Response)
       return resolved
     try {

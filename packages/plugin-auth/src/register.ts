@@ -13,6 +13,7 @@ import type { SessionManager } from './session'
 import type { AuthUser } from './store'
 import type { TotpManager } from './totp'
 import { registerAccountRoutes } from './account'
+import { createStepUp } from './step-up'
 import { authLimits, createAuthLimiters, createAuthRouteRegistrar } from './http'
 import { registerOAuthRoutes } from './oauth-routes'
 import { registerOrgRoutes } from './org-routes'
@@ -63,6 +64,7 @@ export function registerServerRoutes<TUser extends AuthUser>(api: ServerPluginAP
   const authLimitsObj = authLimits(createAuthLimiters(api, options.rateLimit), w.getTrustProxy)
   const authRoute = createAuthRouteRegistrar(api, basePath, w.authRouteOpts, authLimitsObj, messages)
   const limits = authLimitsObj
+  const stepUp = createStepUp({ sessions, store, limits, totp, messages, maxPasswordLength: w.maxPasswordLength, enabled: options.stepUp === true })
 
   registerAuthRoutes({
     authRoute,
@@ -103,12 +105,12 @@ export function registerServerRoutes<TUser extends AuthUser>(api: ServerPluginAP
     mailedLinkOrigin,
   })
   if (w.totpEnabled)
-    registerTotpRoutes({ authRoute, limits, store, sessions, totp, basePath, defaultRedirect, messages })
+    registerTotpRoutes({ authRoute, limits, store, sessions, stepUp, totp, basePath, defaultRedirect, messages })
   if (w.passkeysEnabled)
-    registerPasskeyRoutes({ authRoute, limits, store, sessions, passkeys, totp, twoFactorRedirect, defaultRedirect, requireEmailVerification })
+    registerPasskeyRoutes({ authRoute, limits, store, sessions, stepUp, passkeys, totp, twoFactorRedirect, defaultRedirect, requireEmailVerification })
   if (w.orgsEnabled)
     registerOrgRoutes({ authRoute, limits, sessions, orgs, defaultRedirect, hasMailTransport, mailedLinkOrigin })
-  registerAccountRoutes({ authRoute, sessions, account, clearPendingCookie: ctx => totp.clearPendingCookie(ctx) })
+  registerAccountRoutes({ authRoute, sessions, stepUp, account, clearPendingCookie: ctx => totp.clearPendingCookie(ctx) })
   registerOAuthRoutes({
     route: (method, path, handler) => api.route(method, path, handler),
     store,

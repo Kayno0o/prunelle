@@ -126,7 +126,7 @@ async function usernameRefusal<TUser extends AuthUser>(deps: AuthRoutesDeps<TUse
 }
 
 // Failed passwords count under the account's email and a tag of its current password hash, so a completed reset starts them from zero.
-function lockKey(email: string, user: AuthUser | undefined): string {
+export function lockKey(email: string, user: AuthUser | undefined): string {
   return user?.passwordHash ? `${email}:${sha256Hex(user.passwordHash).slice(0, 8)}` : email
 }
 
