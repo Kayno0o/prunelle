@@ -446,7 +446,7 @@ describe('#436 SharedStore Postgres hardening', () => {
     expect(received).toEqual(['msg-3', 'missed-4', 'missed-5'])
 
     // Monotonic cursor queries used `where id >` (not `where at >=`).
-    const messageSelects = fake.queries.filter(q => q.text.includes('from prunelle_messages where'))
+    const messageSelects = fake.queries.filter(q => q.text.includes('from prunelle_messages where') && !q.text.includes('max(id)'))
     expect(messageSelects.length).toBeGreaterThanOrEqual(2)
     expect(messageSelects.every(q => q.text.includes('where id >'))).toBe(true)
 

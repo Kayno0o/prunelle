@@ -127,6 +127,14 @@ async function dataVersion(sql: SQL): Promise<number> {
   return row.data_version
 }
 
+// The newest message stamped before `sinceMs` on this process's clock. Postgres stamps with its own clock, so the offset of the two is read in the same statement.
+async function newestBefore(sql: SQL, kind: Kind, sinceMs: number): Promise<number | string> {
+  const [row] = kind === 'sqlite'
+    ? await sql`select coalesce(max(id), 0) as id from prunelle_messages where at < ${sinceMs}` as [{ id: number | string }]
+    : await sql`select coalesce(max(id), 0) as id from prunelle_messages where at < ${sinceMs} + (extract(epoch from clock_timestamp()) * 1000)::bigint - ${Date.now()}::bigint` as [{ id: number | string }]
+  return row.id
+}
+
 interface BackoffRetry {
   readonly pending: boolean
   schedule(): void
@@ -224,6 +232,7 @@ function messageChannel(sql: SQL, kind: Kind, prepare: () => Promise<void>, opti
   const origin = crypto.randomUUID()
   const listeners = new Map<string, Set<(payload: string) => void>>()
   let lastId: number | undefined
+  let subscribedAt: number | undefined
   let session = 0
   let reading: ReaderHandle | undefined
   let starting: Promise<ReaderHandle> | undefined
@@ -298,11 +307,12 @@ function messageChannel(sql: SQL, kind: Kind, prepare: () => Promise<void>, opti
     // Read before the newest message, so a commit landing in between still changes the version the poll compares.
     const version = kind === 'sqlite' ? await dataVersion(sql) : 0
     // Initialize the cursor once per subscription session so retries/reconnects catch up everything published since start.
+    // The cursor sits before the first message stamped at or after the call to `subscribe`, which starts reading in the background: a message published in between is new to that subscriber.
     if (lastId === undefined) {
-      const [row] = await sql`select coalesce(max(id), 0) as id from prunelle_messages` as [{ id: number | string }]
+      const newest = await newestBefore(sql, kind, subscribedAt ?? Date.now())
       if (mySession !== session || closed)
         return { stop: () => undefined }
-      lastId = Number(row.id)
+      lastId = Number(newest)
     }
     if (kind === 'postgres')
       return connectPostgresReader(sql, () => triggerPostgresDrain(mySession), () => closed)
@@ -343,6 +353,7 @@ function messageChannel(sql: SQL, kind: Kind, prepare: () => Promise<void>, opti
   function resetSession(): ReaderHandle | undefined {
     session++
     lastId = undefined
+    subscribedAt = undefined
     startRetry.clear()
     drainRetry.clear()
     const active = reading
@@ -356,10 +367,9 @@ function messageChannel(sql: SQL, kind: Kind, prepare: () => Promise<void>, opti
       await publishMessage(sql, kind, origin, channel, payload)
     },
     subscribe(channel, onMessage) {
-      let set = listeners.get(channel)
-      if (set === undefined)
-        listeners.set(channel, set = new Set())
-      set.add(onMessage)
+      subscribedAt ??= Date.now()
+      const set = listeners.get(channel) ?? new Set<(payload: string) => void>()
+      listeners.set(channel, set.add(onMessage))
       ensureReading()
       return () => {
         set.delete(onMessage)
