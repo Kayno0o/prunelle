@@ -128,6 +128,7 @@ async function dataVersion(sql: SQL): Promise<number> {
 }
 
 // The newest message stamped before `sinceMs` on this process's clock. Postgres stamps with its own clock, so the offset of the two is read in the same statement.
+// Unlike `max(id)`, this trusts the clock: a message stamped in the very millisecond of the subscribe arrives, and a clock stepped back replays what the TTL still keeps.
 async function newestBefore(sql: SQL, kind: Kind, sinceMs: number): Promise<number | string> {
   const [row] = kind === 'sqlite'
     ? await sql`select coalesce(max(id), 0) as id from prunelle_messages where at < ${sinceMs}` as [{ id: number | string }]
