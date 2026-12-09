@@ -23,7 +23,7 @@ Tier: experimental. It may break in any minor release, outside prunelle's two-we
 
 ## Mounted Routes & CLI
 
-- `POST /mcp/tools` (`csrf: false`, JSON-RPC 2.0: `initialize`, `tools/list`, `tools/call`, `resources/list`, `resources/read`, `ping`), `GET /mcp/tools` (`405`), `DELETE /mcp/tools` (`204`, `csrf: false`).
+- `POST /mcp/tools` (`csrf: false`, JSON-RPC 2.0: `initialize`, `tools/list`, `tools/call`, `resources/list`, `resources/read`, `ping`; `initialize` answers the client's `protocolVersion` when it is `2025-03-26` or `2024-11-05`, else `2025-03-26`), `GET /mcp/tools` (`405`), `DELETE /mcp/tools` (`204`, `csrf: false`).
 - `prunelle mcp-footprint` prints per-tool byte/token table; `prunelle check` and dev startup report `budget` violations.
 - Output helpers: `formatLines(items, render, { total?, nextCursor?, empty? })`, `formatTable(rows, columns?, opts?)`, `pruneEmpty(val, opts?)`, `truncateOutput(text, maxChars)`.
 

@@ -15,6 +15,7 @@ import {
   schemaToJsonSchema,
   truncateOutput,
 } from '../../plugin-mcp/src/index'
+import { createRpcDispatcher } from '../../plugin-mcp/src/rpc'
 import type { PrunellePlugin } from '../src/plugins/types'
 import { action } from '../src/server/action'
 import { SHARED_STORE } from '../src/server/shared-store'
@@ -1376,5 +1377,21 @@ export const purge = action(async (ctx) => ({ purgedBy: (ctx.locals as { user?: 
     finally {
       await app.app.dispose?.()
     }
+  })
+})
+
+describe('mcp initialize negotiates the protocol version (#442)', () => {
+  const negotiated = async (protocolVersion: unknown): Promise<unknown> => {
+    const rpc = createRpcDispatcher({ serverName: 's', serverVersion: '1', listedTools: [], toolMap: new Map(), resourceMap: new Map(), listedResources: [] })
+    const res = await rpc.handleMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: protocolVersion === undefined ? {} : { protocolVersion } }, {} as never)
+    return (res?.result as { protocolVersion: string }).protocolVersion
+  }
+
+  test('answers the client\'s version when the server supports it, else its latest', async () => {
+    expect(await negotiated('2024-11-05')).toBe('2024-11-05')
+    expect(await negotiated(MCP_PROTOCOL_VERSION)).toBe(MCP_PROTOCOL_VERSION)
+    expect(await negotiated('2099-01-01')).toBe(MCP_PROTOCOL_VERSION)
+    expect(await negotiated(42)).toBe(MCP_PROTOCOL_VERSION)
+    expect(await negotiated(undefined)).toBe(MCP_PROTOCOL_VERSION)
   })
 })

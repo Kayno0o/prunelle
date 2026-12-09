@@ -8,6 +8,8 @@ import { formatSchemaIssues, nodeEnv, validateSchema } from 'prunelle/server'
 import { applyOutputBudget, finalizeToolValue, formatFieldErrors, formatResponseResult } from './format'
 
 export const MCP_PROTOCOL_VERSION = '2025-03-26'
+// Older revisions the same JSON-RPC messages serve, answered to a client that asks for one.
+const SUPPORTED_PROTOCOL_VERSIONS: readonly string[] = ['2024-11-05', MCP_PROTOCOL_VERSION]
 export const MAX_BATCH_SIZE = 50
 /** No batched call starts once a batch has run this long, so one request cannot hold the server for 50 slow calls. */
 export const BATCH_TIME_BUDGET_MS = 30_000
@@ -216,9 +218,11 @@ async function runTool(cfg: RpcDispatcherConfig, actionRetryAfter: ActionRetryAf
   }
 }
 
-function initializeResult(cfg: RpcDispatcherConfig): Record<string, unknown> {
+// The client's version when the server supports it, else the server's latest, as the MCP lifecycle says.
+function initializeResult(cfg: RpcDispatcherConfig, params: Record<string, unknown> | undefined): Record<string, unknown> {
+  const asked = params?.protocolVersion
   return {
-    protocolVersion: MCP_PROTOCOL_VERSION,
+    protocolVersion: typeof asked === 'string' && SUPPORTED_PROTOCOL_VERSIONS.includes(asked) ? asked : MCP_PROTOCOL_VERSION,
     capabilities: {
       tools: { listChanged: false },
       ...(cfg.resourceMap.size > 0 ? { resources: { subscribe: false, listChanged: false } } : {}),
@@ -318,7 +322,7 @@ export function createRpcDispatcher(cfg: RpcDispatcherConfig) {
 
     switch (req.method) {
       case 'initialize':
-        return { jsonrpc: '2.0', id, result: initializeResult(cfg) }
+        return { jsonrpc: '2.0', id, result: initializeResult(cfg, req.params) }
 
       case 'ping':
         return { jsonrpc: '2.0', id, result: {} }
