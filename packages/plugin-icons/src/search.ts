@@ -1,9 +1,6 @@
 import type { Parts, Words } from './words-index'
 import { nameWords } from './name-words'
-import { relatedWords, tableForm } from './table'
 import { buildWordIndex, findInRange, forEachJoined, isLowerAlphaNum, stemForm, topCompletions, topRespellings, wordId } from './words-index'
-
-export { relatedWords }
 
 // An iconify set as `@iconify-json/<prefix>/icons.json` holds it, of which only the names of its icons and aliases are read.
 export interface IconifyNames {
@@ -24,12 +21,10 @@ interface Index {
 }
 
 const SPACES = /\s+/g
-// A word typed as given counts twice what a related word, a completion or a respelling brings.
+// A word typed as given counts more than a completion or a respelling brings.
 const OWN_WEIGHT = 2
 const COMPLETION_WEIGHT = 0.7
 const RESPELLING_WEIGHT = 0.8
-// How strongly a joined word must relate to a word for that word to answer both typed words.
-const JOINED_ANSWERS = 0.5
 const PAGE_REFUSAL = '@prunellejs/icons: findIcons pages from a whole offset of 0 or more, by a whole limit of 1 or more: clamp the page a request asks for before searching.'
 
 // One index per names array or set object, so a set imported once is indexed once.
@@ -79,19 +74,18 @@ function ones(bits: number): number {
   return count
 }
 
-// What a typed word stands for, with its weight: itself when the names or the table know it, else the names' or the table's form of its stem, the three most used of its completions and the three closest of its respellings, the most used first among equals.
-// The table's side of a typed word is read once for every set; a word reached both ways keeps the larger weight.
+// What a typed word stands for, with its weight: itself when the names know it, else the names' form of its stem, the three most used of its completions and the three closest of its respellings, the most used first among equals; a word reached both ways keeps the larger weight.
 function readings(word: string, index: Index): Map<string, number> {
   const { byWord } = index
 
-  if (wordId(byWord, word) !== -1 || relatedWords(word).length > 0)
+  if (wordId(byWord, word) !== -1)
     return new Map([[word, 1]])
 
-  const form = stemForm(byWord, word) ?? tableForm(word)
-  // Ranking the table-only completions by the names their related words reach was benched and lost half a point of prefix recall to the shortest first.
+  const form = stemForm(byWord, word)
   const completed = topCompletions(byWord, word)
   const respelled = topRespellings(byWord, word)
-  const found = new Map(respelled.map(candidate => [candidate, RESPELLING_WEIGHT]))
+  // The word itself stands for the names holding its two halves, as `logout` for `log-out`.
+  const found = new Map([[word, 1], ...respelled.map((candidate): [string, number] => [candidate, RESPELLING_WEIGHT])])
 
   for (const candidate of completed)
     found.set(candidate, Math.max(found.get(candidate) ?? 0, COMPLETION_WEIGHT))
@@ -170,7 +164,7 @@ function holdingEvery(words: string[], index: Index): number[] {
   return current
 }
 
-// A page of the icon names of a set, or of a list of names, matching `query`: the names holding it as whole words first (the exact name, names starting with it, names holding it further in, names holding each of its words in any order), then names starting a word with it, then the icons a related word, a completion or a respelling names, those answering more of the query's words first, then names holding it inside a word.
+// A page of the icon names of a set, or of a list of names, matching `query`: the names holding it as whole words first (the exact name, names starting with it, names holding it further in, names holding each of its words in any order), then names starting a word with it, then the icons a stem form, a completion or a respelling names, those answering more of the query's words first, then names holding it inside a word.
 export function findIcons(source: readonly string[] | IconifyNames, query: string, page: IconPage = {}): string[] {
   const { limit = Infinity, offset = 0 } = page
   if (!Number.isInteger(offset) || offset < 0 || !(limit === Infinity || (Number.isInteger(limit) && limit >= 1)))
@@ -246,19 +240,15 @@ export function findIcons(source: readonly string[] | IconifyNames, query: strin
     forEachJoined(byWord, names, word, shown, at => creditAt(at, weight, answering))
   }
 
-  // Two neighbouring query words also stand for the word they make joined when it is known, as `sign out` for `signout`: it answers both through the names holding it and its strong relations, as `checkmark` means `check`, while a weak one, as `adduser` to `user`, only adds to the score.
-  const apart = typedWords.map((typed, i) => ({ typed, bits: bit(i), floor: 0 }))
+  // Two neighbouring query words also stand for the word they make joined when a name holds it, as `sign out` for `signout`, and answer both.
+  const apart = typedWords.map((typed, i) => ({ typed, bits: bit(i) }))
   const joined = typedWords.slice(1)
-    .map((word, i) => ({ typed: typedWords[i]! + word, bits: bit(i) | bit(i + 1), floor: JOINED_ANSWERS }))
-    .filter(({ typed }) => wordId(byWord, typed) !== -1 || relatedWords(typed).length > 0)
+    .map((word, i) => ({ typed: typedWords[i]! + word, bits: bit(i) | bit(i + 1) }))
+    .filter(({ typed }) => wordId(byWord, typed) !== -1)
 
-  for (const { typed, bits, floor } of [...apart, ...joined]) {
-    for (const [reading, weight] of readings(typed, index)) {
+  for (const { typed, bits } of [...apart, ...joined]) {
+    for (const [reading, weight] of readings(typed, index))
       credit(reading, weight * OWN_WEIGHT, bits)
-
-      for (const [related, strength] of relatedWords(reading))
-        credit(related, weight * strength, strength >= floor ? bits : 0)
-    }
   }
 
   const related = [...scores]

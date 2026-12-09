@@ -9,7 +9,7 @@ Tier: stable. A breaking change waits for the next minor, at most one every two 
 - `@prunellejs/icons`: `Icon`, `iconData`; types `IconComponentProps`, `IconData`, `IconifyIcon`, `IconSet`.
 - `@prunellejs/icons/plugin`: `icons(options?)`; type `IconsPluginOptions`. Registering it in `prunelle.config.ts` automatically loads ambient `~icons/*` types.
 - `@prunellejs/icons/ambient`: `/// <reference types="@prunellejs/icons/ambient" />` (only needed if `prunelle.config.ts` is outside your `tsconfig` include).
-- `@prunellejs/icons/search` (server-only — 1.7 MB word table; client build fails if imported in an island): `findIcons(source, query, { limit?, offset? }?)`, `relatedWords(word)`; types `IconifyNames`, `IconPage`.
+- `@prunellejs/icons/search` (matches the words of icon names, with stems, completions and typos, not synonyms): `findIcons(source, query, { limit?, offset? }?)`; types `IconifyNames`, `IconPage`.
 
 ## Plugin Setup (`icons(options?)`)
 

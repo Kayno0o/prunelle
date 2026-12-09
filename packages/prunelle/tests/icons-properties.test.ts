@@ -1,12 +1,11 @@
 // Property tests for @prunellejs/icons: each property states an invariant a past fix restored (#460).
-import { afterAll, describe, expect, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import fc from 'fast-check'
 import type { IconSet } from '../../plugin-icons/src/types'
 import { iconData } from '../../plugin-icons/src/icon-data'
 import { licenceProblem } from '../../plugin-icons/src/licence'
-import { findIcons, relatedWords } from '../../plugin-icons/src/search'
+import { findIcons } from '../../plugin-icons/src/search'
 import { svgHazard, svgIcon } from '../../plugin-icons/src/svg-dir'
-import { decodedCacheSize, replaceTable } from '../../plugin-icons/src/table'
 
 const safeIdArb = fc.stringMatching(/^[a-z][a-z0-9_-]{1,10}$/)
 
@@ -344,11 +343,7 @@ describe('iconData transforms match Iconify geometry and alias semantics (9e79b5
   })
 })
 
-describe('findIcons deduplicates names, respects joined-word strength floor, and bounds decoded cache (bbd69a6, a5e4e09, 41eea1f)', () => {
-  afterAll(() => {
-    replaceTable({})
-  })
-
+describe('findIcons deduplicates names (bbd69a6)', () => {
   test('never returns duplicate icon names and matches deduplicated input for any query and page', () => {
     const iconName = fc.array(fc.constantFrom('home', 'arrow', 'left', 'mail', 'user', 'check', 'star', 'lock'), { minLength: 1, maxLength: 3 }).map(parts => parts.join('-'))
     const query = fc.oneof(
@@ -362,66 +357,11 @@ describe('findIcons deduplicates names, respects joined-word strength floor, and
       fc.nat(6),
       fc.integer({ min: 1, max: 12 }),
       (names, q, offset, limit) => {
-        replaceTable({})
         const withDups = findIcons(names, q, { offset, limit })
         const deduped = findIcons([...new Set(names)], q, { offset, limit })
         expect(new Set(withDups).size).toBe(withDups.length)
         expect(withDups).toEqual(deduped)
       },
     ), { numRuns: 100 })
-  })
-
-  test('joined word answers both query words only when relation strength >= 0.5', () => {
-    const mkWord = (prefix: string) => fc.stringMatching(/^[a-z]{4,6}$/).map(s => `${prefix}${s}`)
-
-    fc.assert(fc.property(
-      mkWord('axq'),
-      mkWord('bmz'),
-      mkWord('cwk'),
-      mkWord('dvn'),
-      mkWord('efp'),
-      fc.integer({ min: 10, max: 45 }).map(n => n / 100),
-      fc.integer({ min: 55, max: 95 }).map(n => n / 100),
-      (w1, w2, relA, relB, relJoined, weak, strong) => {
-        const joined = `${w1}${w2}`
-        const names = [`${relA}-${relB}`, relJoined]
-
-        // Weak joined relation (< 0.5): joined word does not answer both query words, so `relA-relB` (answering 2 words) wins even with smaller score.
-        replaceTable({
-          [w1]: `${relA} 20`,
-          [w2]: `${relB} 20`,
-          [joined]: `${relJoined} ${Math.round(weak * 100)}`,
-        })
-        const weakRes = findIcons(names, `${w1} ${w2}`)
-        expect(weakRes[0]).toBe(`${relA}-${relB}`)
-
-        // Strong joined relation (>= 0.5): joined target answers both words AND has higher score (strong >= 0.55 > 0.40), so it wins.
-        replaceTable({
-          [w1]: `${relA} 20`,
-          [w2]: `${relB} 20`,
-          [joined]: `${relJoined} ${Math.round(strong * 100)}`,
-        })
-        const strongRes = findIcons(names, `${w1} ${w2}`)
-        expect(strongRes[0]).toBe(relJoined)
-      },
-    ), { numRuns: 60 })
-  })
-
-  test('unknown words never grow decodedCacheSize and querying > 1000 known words stays bounded at <= 1000', () => {
-    const entries: Record<string, string> = {}
-    for (let i = 0; i < 1050; i++)
-      entries[`known${i}`] = `target${i % 20} 80`
-    replaceTable(entries)
-
-    fc.assert(fc.property(fc.array(fc.stringMatching(/^unk[a-z0-9]{2,8}$/), { minLength: 1, maxLength: 20 }), (unknowns) => {
-      const before = decodedCacheSize()
-      for (const u of unknowns)
-        expect(relatedWords(u)).toEqual([])
-      expect(decodedCacheSize()).toBe(before)
-    }), { numRuns: 30 })
-
-    for (let i = 0; i < 1050; i++)
-      relatedWords(`known${i}`)
-    expect(decodedCacheSize()).toBeLessThanOrEqual(1000)
   })
 })

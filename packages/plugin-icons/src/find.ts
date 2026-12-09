@@ -38,7 +38,7 @@ export async function iconsFind(args: string[], lookup: IconLookup): Promise<voi
     fail(`No icon set "${only}" is installed. Installed: ${installed.join(', ')}.`)
 
   const prefixes = only === undefined ? installed : [only]
-  // Imported here so the word table never reaches a bundle that only draws icons.
+  // Imported here so the search never reaches a bundle that only draws icons.
   const [{ findIcons }, sets] = await Promise.all([import('./search'), Promise.all(prefixes.map(prefix => lookup.set(prefix)))])
   for (const [i, prefix] of prefixes.entries()) {
     for (const name of findIcons(sets[i]!, query, { limit }))

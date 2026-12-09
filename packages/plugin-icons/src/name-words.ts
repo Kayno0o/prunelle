@@ -28,18 +28,3 @@ export function stem(word: string): string {
 
   return base.endsWith('e') ? cut(base, 1) : base
 }
-
-// Each stem to the shortest of the words holding it, which is most often the plain form.
-export function byStem(words: Iterable<string>): Map<string, string> {
-  const forms = new Map<string, string>()
-
-  for (const word of words) {
-    const key = stem(word)
-    const known = forms.get(key)
-
-    if (known === undefined || word.length < known.length)
-      forms.set(key, word)
-  }
-
-  return forms
-}

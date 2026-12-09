@@ -240,8 +240,7 @@
   "@prunellejs/icons/search": {
     "findIcons": "value: (source: IconifyNames | readonly string[], query: string, page?: IconPage) => string[]",
     "IconifyNames": "interface { icons: Record<string, unknown>; aliases?: Record<string, unknown> | undefined }",
-    "IconPage": "interface { limit?: number | undefined; offset?: number | undefined }",
-    "relatedWords": "value: (word: string) => [string, number][]"
+    "IconPage": "interface { limit?: number | undefined; offset?: number | undefined }"
   },
   "@prunellejs/images": {
     "configureShareCard": "value: (defaults: ShareCardDefaults) => void",

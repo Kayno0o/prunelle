@@ -1,7 +1,6 @@
 // Compact per-set word index: distinct words sorted by UTF-16 code units and packed into one string, with posting lists in typed arrays (#517).
 import { stem } from './name-words'
 import { distanceSlice, MOST, SHORTEST_COMPLETED, SHORTEST_RESPELLED, TWO_EDITS_FROM } from './spelling'
-import { tableCompletions, tableRespellings } from './table'
 
 export type Places = Uint16Array | Uint32Array
 export type Parts = Uint8Array | Uint16Array
@@ -261,31 +260,7 @@ export function topCompletions(words: Words, prefix: string): string[] {
 
   own.sort((a, b) => b.uses - a.uses || a.word.length - b.word.length || a.first - b.first)
 
-  // Every table completion present in `words` is already in `own` (uses >= 1); any remaining table completion has uses = 0.
-  if (own.length >= MOST)
-    return own.slice(0, MOST).map(entry => entry.word)
-
-  const picked = own.map(entry => entry.word)
-  const seen = picked.length > 0 ? new Set(picked) : undefined
-  const need = MOST - picked.length
-  const extra: string[] = []
-
-  for (const candidate of tableCompletions(prefix)) {
-    if (seen?.has(candidate))
-      continue
-
-    // Keep the `need` shortest table-only completions in their original order on ties.
-    let insertAt = extra.length
-    while (insertAt > 0 && candidate.length < extra[insertAt - 1]!.length)
-      insertAt--
-    if (insertAt < need) {
-      extra.splice(insertAt, 0, candidate)
-      if (extra.length > need)
-        extra.pop()
-    }
-  }
-
-  return [...picked, ...extra]
+  return own.slice(0, MOST).map(entry => entry.word)
 }
 
 export function topRespellings(words: Words, word: string): string[] {
@@ -296,7 +271,6 @@ export function topRespellings(words: Words, word: string): string[] {
   const { text, offsets, starts } = words
   const count = offsets.length - 1
   const ranked: { word: string, edits: number, uses: number }[] = []
-  const own = new Set<string>()
 
   for (let id = 0; id < count; id++) {
     const start = offsets[id]!
@@ -306,17 +280,8 @@ export function topRespellings(words: Words, word: string): string[] {
       continue
 
     const edits = distanceSlice(word, text, start, len, most)
-    if (edits <= most) {
-      const candidate = text.slice(start, start + len)
-      own.add(candidate)
-      ranked.push({ word: candidate, edits, uses: starts[id + 1]! - starts[id]! })
-    }
-  }
-
-  // Every table respelling present in `words` is already in `own`; any remaining one has uses = 0.
-  for (const [candidate, edits] of tableRespellings(word)) {
-    if (!own.has(candidate))
-      ranked.push({ word: candidate, edits, uses: 0 })
+    if (edits <= most)
+      ranked.push({ word: text.slice(start, start + len), edits, uses: starts[id + 1]! - starts[id]! })
   }
 
   ranked.sort((a, b) => a.edits - b.edits || b.uses - a.uses || (a.word < b.word ? -1 : 1))

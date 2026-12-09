@@ -24,7 +24,7 @@ export async function iconProblem(prefix: string, name: string, where: string, l
   if (set !== undefined) {
     if (iconData(set, name) !== undefined)
       return undefined
-    // Imported here, as it reads the word table: only a failing import pays for it.
+    // Imported here, as it indexes the whole set: only a failing import pays for it.
     const { findIcons } = await import('./search')
     // A mistyped import is closest to a whole name; the search fills in names sharing its words.
     const names = [...Object.keys(set.icons), ...Object.keys(set.aliases ?? {})]

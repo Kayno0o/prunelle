@@ -5,23 +5,8 @@ export const SHORTEST_RESPELLED = 4
 export const TWO_EDITS_FROM = 8
 export const MOST = 3
 
-// Every known word starting with `word`, unsorted.
-export function completions(word: string, vocabulary: Iterable<string>): string[] {
-  if (word.length < SHORTEST_COMPLETED)
-    return []
-
-  const found: string[] = []
-
-  for (const candidate of vocabulary) {
-    if (candidate.startsWith(word))
-      found.push(candidate)
-  }
-
-  return found
-}
-
-// Every known word one edit from `word` (two for a long one), a swap of neighbour letters counting as one, with its edits, unsorted.
-export function respellings(word: string, vocabulary: Iterable<string>): [string, number][] {
+// The known words one edit from `word` (two for a long one), a swap of neighbour letters counting as one, the closest first: the typo hint of a mistyped icon or set name.
+export function closeWords(word: string, vocabulary: Iterable<string>): string[] {
   if (word.length < SHORTEST_RESPELLED)
     return []
 
@@ -38,12 +23,7 @@ export function respellings(word: string, vocabulary: Iterable<string>): [string
       found.push([candidate, edits])
   }
 
-  return found
-}
-
-// The known words closest to `word`, as `respellings` finds them, the closest first.
-export function closeWords(word: string, vocabulary: Iterable<string>): string[] {
-  return respellings(word, vocabulary).sort((a, b) => a[1] - b[1]).slice(0, MOST).map(([candidate]) => candidate)
+  return found.sort((a, b) => a[1] - b[1]).slice(0, MOST).map(([candidate]) => candidate)
 }
 
 // Three rows reused by every distance, as one is measured against each of some 29,000 words per typed word.

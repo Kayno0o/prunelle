@@ -718,21 +718,3 @@ describe('the type of an ~icons import', () => {
     expect((await checkProject(root)).errors.filter(error => error.includes('src/size.ts'))).toEqual([])
   })
 })
-
-describe('@prunellejs/icons/search in an island', () => {
-  it('fails the client build when an island imports @prunellejs/icons/search (#386)', async () => {
-    const root = linkedApp({
-      'src/Picker.tsx': `
-        import { signal } from 'prunelle'
-        import { findIcons } from '@prunellejs/icons/search'
-        export function Picker() {
-          const query = signal('')
-          return <input value={query.value} onInput={e => { query.value = e.currentTarget.value }} title={findIcons(['home'], query.value).join(' ')} />
-        }
-      `,
-      'src/routes/index.tsx': `import { Picker } from '../Picker'\nexport default function Home() { return <main><Picker /></main> }`,
-    })
-
-    await expect(build({ root, plugins: [icons()], static: true })).rejects.toThrow('src/Picker.tsx imports @prunellejs/icons/search into an island')
-  })
-})

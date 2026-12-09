@@ -1,14 +1,11 @@
-import { afterAll, beforeEach, describe, expect, it, spyOn } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { afterAll, describe, expect, it, spyOn } from 'bun:test'
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { stem } from '../../plugin-icons/src/name-words'
 import { icons } from '../../plugin-icons/src/plugin'
-import { findIcons, relatedWords } from '../../plugin-icons/src/search'
-import { decodedCacheSize, replaceTable } from '../../plugin-icons/src/table'
-
-// Each test swaps in the small table it needs, so the shipped one can change without moving these cases.
-beforeEach(() => replaceTable({}))
+import { findIcons } from '../../plugin-icons/src/search'
+import { closeWords } from '../../plugin-icons/src/spelling'
 
 describe('findIcons', () => {
   it('lists the exact name first, then names starting with the query, then names holding it', () => {
@@ -17,24 +14,6 @@ describe('findIcons', () => {
 
   it('reads the spaces of a query as the dashes of a name', () => {
     expect(findIcons(['cart', 'shopping-cart'], 'shopping cart')).toEqual(['shopping-cart', 'cart'])
-  })
-
-  it('adds the icons a related word names after the literal matches', () => {
-    replaceTable({ trash: 'delete 80' })
-
-    expect(findIcons(['circle', 'delete', 'trash-x'], 'trash')).toEqual(['trash-x', 'delete'])
-  })
-
-  it('ranks related icons by how strongly their word is related', () => {
-    replaceTable({ bin: 'delete 40 trash 90' })
-
-    expect(findIcons(['delete', 'trash'], 'bin')).toEqual(['trash', 'delete'])
-  })
-
-  it('ranks an icon whose name is only the related word above one where it is one word of several', () => {
-    replaceTable({ bin: 'trash 90' })
-
-    expect(findIcons(['trash-off', 'trash'], 'bin')).toEqual(['trash', 'trash-off'])
   })
 
   it('finds a misspelled word one edit away', () => {
@@ -54,12 +33,6 @@ describe('findIcons', () => {
     expect(findIcons(['card', 'cart'], 'card')).toEqual(['card'])
   })
 
-  it('completes a half-typed word into a table word and follows its related words', () => {
-    replaceTable({ shopping: 'cart 80' })
-
-    expect(findIcons(['bag', 'cart'], 'shopp')).toEqual(['cart'])
-  })
-
   // `boo x` holds no name literally, so only completions of `boo` answer.
   it('completes a half-typed word into its three most used name words, the shortest first among equals', () => {
     expect(findIcons(['bookmark', 'bookmark-off', 'booklet', 'boost', 'books'], 'boo x')).toEqual(['bookmark', 'boost', 'books', 'bookmark-off'])
@@ -70,26 +43,12 @@ describe('findIcons', () => {
     expect(findIcons(['arrow', 'upload'], 'ux')).toEqual([])
   })
 
-  it('follows the related words of a two-letter word the table knows', () => {
-    replaceTable({ up: 'arrow 90' })
-
-    expect(findIcons(['arrow', 'upload'], 'up')).toEqual(['upload', 'arrow'])
-  })
-
-  it('pages the literal and related matches as one list', () => {
-    replaceTable({ bin: 'trash 90' })
-
-    expect(findIcons(['bin-2', 'trash', 'bin'], 'bin', { offset: 1, limit: 2 })).toEqual(['bin-2', 'trash'])
+  it('pages the matches as one list', () => {
+    expect(findIcons(['bin-3', 'bin-2', 'bin'], 'bin', { offset: 1, limit: 2 })).toEqual(['bin-3', 'bin-2'])
   })
 
   it('lists every name for an empty query, paged', () => {
     expect(findIcons(['a', 'b', 'c'], '  ', { offset: 1, limit: 1 })).toEqual(['b'])
-  })
-
-  it('lists the names for an empty query without reading the word table', () => {
-    replaceTable(new Proxy({}, { get: () => { throw new Error('read the table') }, has: () => { throw new Error('read the table') }, ownKeys: () => { throw new Error('read the table') } }))
-
-    expect(findIcons(['home', 'star'], '', { limit: 1 })).toEqual(['home'])
   })
 
   // `dog` holds no name, so only the readings of `dair` answer: `dairy` by completion and respelling, `hair` by respelling.
@@ -105,12 +64,8 @@ describe('findIcons', () => {
     expect(findIcons(['left', 'arrow-big-left'], 'arrow left')).toEqual(['arrow-big-left', 'left'])
   })
 
-  it('lists a name holding the query inside a word after the related icons, once when a related word names it too', () => {
-    replaceTable({ pin: 'map 80' })
-    expect(findIcons(['spinner', 'map', 'pin'], 'pin')).toEqual(['pin', 'map', 'spinner'])
-
-    replaceTable({ pin: 'map 80 spinner 40' })
-    expect(findIcons(['spinner', 'map', 'pin'], 'pin')).toEqual(['pin', 'map', 'spinner'])
+  it('lists a name holding the query inside a word last', () => {
+    expect(findIcons(['spinner', 'map', 'pin'], 'pin')).toEqual(['pin', 'spinner'])
   })
 
   it('ranks a name by where it holds the query best', () => {
@@ -125,37 +80,15 @@ describe('findIcons', () => {
     expect(findIcons(['inbox', 'box', 'square-x', 'x'], 'x')).toEqual(['x', 'square-x', 'inbox', 'box'])
   })
 
-  it('ranks a name holding every query word, in any order, above names a related word reaches', () => {
-    replaceTable({ left: 'west 90' })
-
+  it('ranks a name holding every query word, in any order, above names holding one', () => {
     expect(findIcons(['arrow-west', 'chevron-left', 'arrow-big-left-line'], 'left arrow')).toEqual(['arrow-big-left-line', 'arrow-west', 'chevron-left'])
   })
 
-  it('reads two query words as the word they make joined, answering both', () => {
-    replaceTable({ signout: 'logout 100' })
-
-    expect(findIcons(['zoom-out', 'sign', 'logout'], 'sign out')).toEqual(['logout', 'sign', 'zoom-out'])
-  })
-
   it('finds a word in a name holding its two halves, as `logout` in `log-out`', () => {
-    replaceTable({ signout: 'logout 83', sign: 'letter 31', out: 'o 28' })
-
-    expect(findIcons(['letter-o', 'log-out'], 'sign out')).toEqual(['log-out', 'letter-o'])
+    expect(findIcons(['letter-o', 'log-out'], 'logout')).toEqual(['log-out'])
   })
 
-  it('lets a word strongly related to a joined reading answer both query words', () => {
-    replaceTable({ checkmark: 'check 50 checks 28', mark: 'tick 30' })
-
-    expect(findIcons(['checks', 'check-tick', 'check', 'mark'], 'check mark')).toEqual(['check', 'check-tick', 'mark', 'checks'])
-  })
-
-  it('lets a word weakly related to a joined reading add to its score only', () => {
-    replaceTable({ adduser: 'user 12', add: 'plus 80' })
-
-    expect(findIcons(['user', 'user-plus'], 'add user')).toEqual(['user-plus', 'user'])
-  })
-
-  it('reads two query words joined when only the names know the joined word', () => {
+  it('reads two query words joined when the names know the joined word', () => {
     expect(findIcons(['sign', 'signout'], 'sign out')).toEqual(['signout', 'sign'])
   })
 
@@ -163,36 +96,22 @@ describe('findIcons', () => {
     expect(findIcons(['zoom', 'zoomouts'], 'zoom out')).toEqual(['zoom'])
   })
 
-  it('finds an icon named by one letter through a related word', () => {
-    replaceTable({ close: 'x 80' })
-
-    expect(findIcons(['lock-open', 'circle-x', 'x'], 'close')).toEqual(['x', 'circle-x'])
-  })
-
   it('counts every segment of a name, so a variant ranks below the plain icon', () => {
-    replaceTable({ add: 'plus 80' })
-
-    expect(findIcons(['user-x', 'user-2', 'user', 'user-plus'], 'add user')).toEqual(['user-plus', 'user', 'user-x', 'user-2'])
+    expect(findIcons(['user-x', 'user-2', 'user', 'user-plus'], 'add user')).toEqual(['user', 'user-x', 'user-2', 'user-plus'])
   })
 
-  it('lists a name passed twice once, whether it holds the query or a related word names it', () => {
-    replaceTable({ add: 'plus 80' })
-
-    expect(findIcons(['plus', 'plus', 'add-plus', 'add-plus'], 'add')).toEqual(['add-plus', 'plus'])
+  it('lists a name passed twice once', () => {
+    expect(findIcons(['plus', 'plus', 'add-plus', 'add-plus'], 'plus')).toEqual(['plus', 'add-plus'])
   })
 
   it('credits a word a name repeats once, so the name ranks by its length alone', () => {
-    replaceTable({ add: 'plus 80' })
-
-    expect(findIcons(['plus-x-plus', 'plus-x'], 'add')).toEqual(['plus-x', 'plus-x-plus'])
+    expect(findIcons(['plus-x-plus', 'plus-x'], 'plusx')).toEqual(['plus-x', 'plus-x-plus'])
   })
 
   it('credits a joined word a name repeats or splits two ways once, and ignores numeric segments between its halves', () => {
-    replaceTable({ exit: 'logout 80', word: 'abc 80' })
-
-    expect(findIcons(['log-out-x-log-out', 'log-out-x'], 'exit')).toEqual(['log-out-x', 'log-out-x-log-out'])
-    expect(findIcons(['a-bc-ab-c', 'ab-c-x'], 'word')).toEqual(['ab-c-x', 'a-bc-ab-c'])
-    expect(findIcons(['log-2-out', 'Log-Out'], 'exit')).toEqual(['Log-Out', 'log-2-out'])
+    expect(findIcons(['log-out-x-log-out', 'log-out-x'], 'logout')).toEqual(['log-out-x', 'log-out-x-log-out'])
+    expect(findIcons(['a-bc-ab-c', 'ab-c-x'], 'abc')).toEqual(['ab-c-x', 'a-bc-ab-c'])
+    expect(findIcons(['log-2-out', 'Log-Out'], 'logout')).toEqual(['Log-Out', 'log-2-out'])
   })
 
   it('keeps the first-seen word among equal-length words sharing a stem', () => {
@@ -201,10 +120,9 @@ describe('findIcons', () => {
   })
 
   it('counts more than 255 parts without wrapping the part count', () => {
-    replaceTable({ add: 'plus 80' })
     const long = `plus-${Array.from({ length: 256 }, () => 'x').join('-')}`
 
-    expect(findIcons([long, 'plus-a-b'], 'add')).toEqual(['plus-a-b', long])
+    expect(findIcons([long, 'plus-a-b'], 'plusx')).toEqual(['plus-a-b', long])
   })
 
   it('places an empty name first for an empty query', () => {
@@ -215,36 +133,9 @@ describe('findIcons', () => {
     expect(findIcons(['mark', 'dark', 'bark', 'park', 'park-car', 'park-bus'], 'tark')).toEqual(['dark', 'bark', 'park', 'park-car', 'park-bus'])
   })
 
-  it('reads a word nobody knows as the names\' or the table\'s form of it', () => {
-    replaceTable({ search: 'magnifier 80' })
-
-    expect(findIcons(['magnifier', 'file'], 'searching')).toEqual(['magnifier'])
+  it('reads a word nobody knows as the names\' form of it', () => {
     expect(findIcons(['magnifier', 'file'], 'filing')).toEqual(['file'])
     expect(findIcons(['magnifier', 'file'], 'saving')).toEqual([])
-  })
-
-
-  it('completes a word into the names\' own words before the table\'s', () => {
-    replaceTable({ trace: 'pen 50 bus 50', track: 'pen 50 bus 50', trade: 'pen 50 bus 50' })
-
-    expect(findIcons(['pen', 'bus', 'trap-car'], 'tra car')).toEqual(['trap-car', 'pen', 'bus'])
-  })
-
-  it('counts a query word once for an icon however many of its readings name it', () => {
-    replaceTable({ bin: 'trash 90 delete 90 can 90', box: 'crate 10' })
-
-    expect(findIcons(['delete-trash-can', 'crate-delete'], 'bin box')).toEqual(['crate-delete', 'delete-trash-can'])
-  })
-
-  it('reads a table replaced after the names were first searched', () => {
-    const names = ['delete']
-
-    expect(findIcons(names, 'trahs')).toEqual([])
-    expect(findIcons(names, 'tra')).toEqual([])
-    replaceTable({ trash: 'delete 80' })
-
-    expect(findIcons(names, 'trahs')).toEqual(['delete'])
-    expect(findIcons(names, 'tra')).toEqual(['delete'])
   })
 
   it('refuses a page that is not whole, a negative offset or a limit below 1', () => {
@@ -267,28 +158,19 @@ describe('stem', () => {
   })
 })
 
-describe('relatedWords', () => {
-  it('gives the words the table relates to a word, with their strength', () => {
-    replaceTable({ bin: 'trash 90 delete 40' })
-
-    expect(relatedWords('bin')).toEqual([['trash', 0.9], ['delete', 0.4]])
+describe('closeWords', () => {
+  it('gives the known words nearest a mistyped one, the closest first, and none for a word under four letters', () => {
+    expect(closeWords('arow', ['arrow', 'home', 'arrows'])).toEqual(['arrow'])
+    expect(closeWords('hom', ['home'])).toEqual([])
   })
+})
 
-  it('bounds the decoded cache and does not cache unknown query words (#386)', () => {
-    const entries: Record<string, string> = {}
-    for (let i = 0; i < 1200; i++)
-      entries[`word${i}`] = 'home 80'
-    replaceTable(entries)
+describe('the shipped package', () => {
+  it('holds no word table, so it stays small (#442)', () => {
+    const dir = join(import.meta.dir, '../../plugin-icons/src')
+    const bytes = readdirSync(dir).reduce((sum, file) => sum + statSync(join(dir, file)).size, 0)
 
-    // Unknown user queries must never populate decoded
-    for (let i = 0; i < 1500; i++)
-      expect(relatedWords(`unknown-query-${i}`)).toEqual([])
-    expect(decodedCacheSize()).toBe(0)
-
-    // Known table words are capped at REMEMBERED (1000)
-    for (let i = 0; i < 1200; i++)
-      expect(relatedWords(`word${i}`)).toEqual([['home', 0.8]])
-    expect(decodedCacheSize()).toBeLessThanOrEqual(1000)
+    expect(bytes).toBeLessThan(150_000)
   })
 })
 
@@ -335,10 +217,9 @@ describe('prunelle icons-find', () => {
   }
 
   it('prints the import specifiers of every installed set matching the words, set by set', async () => {
-    replaceTable({ garbage: 'trash 80' })
     const root = appWith({ tabler: ['trash', 'home'], lucide: ['trash-2'], mdi: ['trash-can'] })
 
-    expect(await run(root, ['garbage'])).toEqual(['~icons/lucide/trash-2', '~icons/mdi/trash-can', '~icons/tabler/trash'])
+    expect(await run(root, ['trahs'])).toEqual(['~icons/lucide/trash-2', '~icons/mdi/trash-can', '~icons/tabler/trash'])
   })
 
   it('finds a set hoisted to a parent folder, as a workspace installs it', async () => {
