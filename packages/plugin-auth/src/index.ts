@@ -28,6 +28,7 @@ import type {
 import type { TotpOptions } from './totp'
 import { definePlugin, USER_DATA_SERVICE } from 'prunelle/config'
 import { deriveKey, isHttpsRequest, nodeEnv, SHARED_STORE, startSecret } from 'prunelle/server'
+import { unverifiedClaimer } from './claim'
 import { authCookieList } from './cookie-list'
 import { authProcessingList } from './processing-list'
 import { registerUser, userInserter } from './create-user'
@@ -437,17 +438,6 @@ function pruneStore<TUser extends AuthUser>(store: AuthStore<TUser>, options: Pr
   }
   catch (err) {
     reportSessionFailure('could not prune expired sessions and tokens')(err)
-  }
-}
-
-// Whoever signed up with an address before it was proven may hold its password, sessions and provider links; proving it hands the account to the owner alone.
-// The password goes first, so a squatter cannot sign in again between the purge and the update.
-function unverifiedClaimer<TUser extends AuthUser>(store: AuthStore<TUser>, sessions: SessionManager<TUser>): (user: TUser) => Promise<TUser> {
-  return async (user) => {
-    const claimed = (await sessions.observeAsync(store.updateUser(user.id, { emailVerified: true, passwordHash: undefined } as Partial<Omit<TUser, 'id' | 'createdAt'>>))) ?? user
-    await sessions.observeAsync(store.deleteUserSessions(user.id))
-    await sessions.observeAsync(store.deleteUserOAuthAccounts(user.id))
-    return claimed
   }
 }
 

@@ -10,6 +10,7 @@ import type { SessionManager } from './session'
 import type { AuthStore, AuthUser, PublicUser } from './store'
 import type { TotpManager } from './totp'
 import { safeRedirect, wantsJson } from 'prunelle/server'
+import { revokeSquatterAccess } from './claim'
 import { hashPassword, verifyPassword } from './crypto'
 import { fail, formPagePath, isPasswordTooLong, isValidEmail, linkConfirmPage, respondAuthError } from './http'
 import { normalizeEmail, toPublicUser } from './store'
@@ -68,8 +69,7 @@ async function reRegisterUnverified<TUser extends AuthUser>(
   const prevHash = latest.passwordHash
   const prevName = latest.name
   const prevUsername = latest.username
-  await sessions.observeAsync(store.deleteUserSessions(existing.id))
-  await sessions.observeAsync(store.deleteUserOAuthAccounts(existing.id))
+  await revokeSquatterAccess(store, sessions, existing.id)
   const patch = { passwordHash: undefined, name: undefined, username: undefined } as Partial<Omit<TUser, 'id' | 'createdAt'>>
   // A store's updateUser may return nothing, so the cleared state is read back for the rollback to compare against.
   const cleared = await sessions.observeAsync(store.updateUser(existing.id, patch)) ?? await sessions.observeAsync(store.getUserById(existing.id))
@@ -332,10 +332,8 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
   consumeLinkRoute('verify-email', '/verify-email', 'verify-email', 'Invalid or expired verification link', async ({ user }) => {
     if (!user)
       return undefined
-    if (!user.emailVerified) {
-      await sessions.observeAsync(store.deleteUserSessions(user.id))
-      await sessions.observeAsync(store.deleteUserOAuthAccounts(user.id))
-    }
+    if (!user.emailVerified)
+      await revokeSquatterAccess(store, sessions, user.id)
     return (await sessions.observeAsync(store.updateUser(user.id, { emailVerified: true } as Partial<Omit<TUser, 'id' | 'createdAt'>>))) ?? { ...user, emailVerified: true }
   })
 

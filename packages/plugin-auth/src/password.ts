@@ -9,6 +9,7 @@ import type { AuthStore, AuthUser, PublicUser } from './store'
 import type { TotpManager } from './totp'
 import { safeRedirect, wantsJson } from 'prunelle/server'
 import { keepOnlyThisSession } from './account'
+import { revokeSquatterAccess } from './claim'
 import { hashPassword, verifyPassword } from './crypto'
 import { readFormMessage } from './form-messages'
 import { escapeHtml, fail, formPagePath, isPasswordTooLong, isValidEmail, respondAuthError } from './http'
@@ -55,7 +56,7 @@ export function createPasswordService<TUser extends AuthUser = AuthUser>(deps: P
     const updated = (await sessions.observeAsync(store.updateUser(user.id, patch))) ?? { ...user, ...patch }
     await sessions.observeAsync(store.deleteUserSessions(user.id))
     if (!user.emailVerified)
-      await sessions.observeAsync(store.deleteUserOAuthAccounts(user.id))
+      await revokeSquatterAccess(store, sessions, user.id)
     return updated
   }
 
