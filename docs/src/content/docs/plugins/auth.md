@@ -138,7 +138,7 @@ export function PasskeyLogin() {
 }
 ```
 
-Use `registerPasskey({ name, code })` for authenticated enrollment (an account with TOTP must pass a current authentication or recovery code as `code`, checked before the registration is read), `verifyPasskey2FA()` to satisfy a pending 2FA challenge with a passkey, and `auth.listPasskeys(userId)` / `auth.deletePasskey(userId, credentialId)` on the server.
+Use `registerPasskey({ name, code, currentPassword })` for authenticated enrollment (an account with TOTP must pass a current authentication or recovery code as `code`, checked before the registration is saved; with `stepUp` on, a session older than ten minutes also needs `currentPassword`, or the `code` for an account with TOTP, and the helper sends both with each of its two requests), `verifyPasskey2FA()` to satisfy a pending 2FA challenge with a passkey, and `auth.listPasskeys(userId)` / `auth.deletePasskey(userId, credentialId)` on the server.
 
 ## Organizations & org-scoped guards
 

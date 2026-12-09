@@ -13,6 +13,8 @@ export interface RegisterPasskeyOptions extends PasskeyClientOptions {
   name?: string | undefined
   /** A current authentication code or an unused recovery code, which an account with two-factor sign-in must send to add a passkey. */
   code?: string | undefined
+  /** The account's current password, which proves a session older than ten minutes when `stepUp` is on and the account has no two-factor sign-in. */
+  currentPassword?: string | undefined
 }
 
 export interface SignInWithPasskeyOptions extends PasskeyClientOptions {
@@ -84,6 +86,10 @@ export async function registerPasskey(options: RegisterPasskeyOptions = {}): Pro
     throw new Error('Passkeys are not supported in this browser')
   const base = (options.basePath ?? '/auth').replace(/\/$/, '')
   const fetchImpl = options.fetch ?? globalThis.fetch
+  const proof = {
+    ...(options.code ? { code: options.code } : {}),
+    ...(options.currentPassword ? { currentPassword: options.currentPassword } : {}),
+  }
 
   const start = await postJson<{
     ok: true
@@ -97,7 +103,7 @@ export async function registerPasskey(options: RegisterPasskeyOptions = {}): Pro
       authenticatorSelection?: AuthenticatorSelectionCriteria
       excludeCredentials?: JsonCredentialDescriptor[]
     }
-  }>(fetchImpl, `${base}/passkeys/register/options`, {})
+  }>(fetchImpl, `${base}/passkeys/register/options`, proof)
 
   const pubKey: PublicKeyCredentialCreationOptions = {
     challenge: base64UrlToBuffer(start.options.challenge),
@@ -124,7 +130,7 @@ export async function registerPasskey(options: RegisterPasskeyOptions = {}): Pro
     id: cred.id,
     rawId: bufferToBase64Url(cred.rawId),
     ...(options.name ? { name: options.name } : {}),
-    ...(options.code ? { code: options.code } : {}),
+    ...proof,
     response: {
       clientDataJSON: bufferToBase64Url(response.clientDataJSON),
       attestationObject: bufferToBase64Url(response.attestationObject),

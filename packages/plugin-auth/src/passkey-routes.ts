@@ -88,7 +88,8 @@ function registerEnrollmentRoutes<TUser extends AuthUser>({ authRoute, store, se
     const raw = await parseJsonBody(ctx)
     if (raw instanceof Response)
       return raw
-    const resolved = await stepUp(ctx, stringFields(raw))
+    // A code proves one call, and `/register/verify` checks it, so a code sent here is not spent on a session that is not fresh.
+    const resolved = await stepUp(ctx, stringFields(raw), { codeChecked: true })
     if (resolved instanceof Response)
       return resolved
     try {

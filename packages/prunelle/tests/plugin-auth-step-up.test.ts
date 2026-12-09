@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from 'bun:test'
 import { createAuth, generateTotpCode } from '../../plugin-auth/src/index'
+import { registerPasskey } from '../../plugin-auth/src/passkey-client'
 import { testApp } from '../src/test/index'
 import { useTempFixtures } from './helpers/fixtures'
 
@@ -128,6 +129,68 @@ test('#476 the code `/totp/disable` asks for also proves a stale session when `s
     await stale(async () => {
       expect((await post('/auth/totp/disable', { code: '000000' }, cookie)).status).toBe(401)
       expect((await post('/auth/totp/disable', { code: recoveryCodes[0] }, cookie)).status).toBe(200)
+    })
+  }
+  finally {
+    await app.dispose()
+    auth.dispose()
+  }
+})
+
+// Runs the browser helper against the real routes with a stand-in authenticator, and answers the status of each request it made.
+async function registerPasskeyAs(app: Awaited<ReturnType<typeof testApp>>, cookie: string, proof: { code?: string, currentPassword?: string }): Promise<{ statuses: number[], error: string }> {
+  const statuses: number[] = []
+  const bridge = async (url: RequestInfo | URL, init?: RequestInit) => {
+    const res = await app.fetch(String(url), { ...init, headers: { ...init?.headers as Record<string, string>, cookie, origin: 'http://localhost' } })
+    statuses.push(res.status)
+    return res
+  }
+  const globals = globalThis as Record<string, unknown>
+  const saved = { window: globals.window, PublicKeyCredential: globals.PublicKeyCredential, credentials: Object.getOwnPropertyDescriptor(navigator, 'credentials') }
+  const buffer = (): ArrayBuffer => new Uint8Array([1, 2, 3, 4]).buffer
+  Object.assign(globals, { window: globals, PublicKeyCredential: class {} })
+  Object.defineProperty(navigator, 'credentials', {
+    configurable: true,
+    value: { get: async () => null, create: async () => ({ id: 'AQIDBA', rawId: buffer(), response: { clientDataJSON: buffer(), attestationObject: buffer() } }) },
+  })
+  try {
+    await registerPasskey({ fetch: bridge as typeof fetch, ...proof })
+    return { statuses, error: '' }
+  }
+  catch (err) {
+    return { statuses, error: err instanceof Error ? err.message : String(err) }
+  }
+  finally {
+    Object.assign(globals, { window: saved.window, PublicKeyCredential: saved.PublicKeyCredential })
+    if (saved.credentials)
+      Object.defineProperty(navigator, 'credentials', saved.credentials)
+    else
+      delete (navigator as unknown as Record<string, unknown>).credentials
+  }
+}
+
+test('#476 registerPasskey() sends the current password with both calls, so a stale session with `stepUp` can add a passkey', async () => {
+  const { auth, app, cookie, stale } = await signedInApp({ stepUp: true })
+  try {
+    await stale(async () => {
+      // The stand-in's attestation is refused, but only once the proof has passed.
+      const { statuses } = await registerPasskeyAs(app, cookie, { currentPassword: PASSWORD })
+      expect(statuses).toEqual([200, 400])
+    })
+  }
+  finally {
+    await app.dispose()
+    auth.dispose()
+  }
+})
+
+test('#476 registerPasskey() sends a TOTP code with both calls, and the options call does not spend it', async () => {
+  const { auth, app, stale, enrolTotp } = await signedInApp({ stepUp: true, totp: true })
+  try {
+    const { secret, cookie } = await enrolTotp()
+    await stale(async (now) => {
+      const { statuses } = await registerPasskeyAs(app, cookie, { code: generateTotpCode(secret, now) })
+      expect(statuses).toEqual([200, 400])
     })
   }
   finally {

@@ -133,7 +133,7 @@
     "PasskeyClientOptions": "interface { basePath?: string | undefined; fetch?: typeof fetch | undefined }",
     "PasskeySignInResult": "type = { ok: true; twoFactorRequired: true; methods: Array<\"passkey\" | \"totp\">; userId: string; user?: undefined; } | { ok: true; user: Record<string, unknown>; twoFactorRequired?: false | undefined; }",
     "registerPasskey": "value: (options?: RegisterPasskeyOptions) => Promise<{ ok: true; passkey: Record<string, unknown>; }>",
-    "RegisterPasskeyOptions": "interface { name?: string | undefined; code?: string | undefined; basePath?: string | undefined; fetch?: typeof fetch | undefined }",
+    "RegisterPasskeyOptions": "interface { name?: string | undefined; code?: string | undefined; currentPassword?: string | undefined; basePath?: string | undefined; fetch?: typeof fetch | undefined }",
     "signInWithPasskey": "value: (options?: SignInWithPasskeyOptions) => Promise<PasskeySignInResult>",
     "SignInWithPasskeyOptions": "interface { email?: string | undefined; mediation?: CredentialMediationRequirement | undefined; redirect?: string | undefined; basePath?: string | undefined; fetch?: typeof fetch | undefined }",
     "verifyPasskey2FA": "value: (options?: PasskeyClientOptions) => Promise<{ ok: true; user: Record<string, unknown>; }>"
