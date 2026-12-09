@@ -45,6 +45,8 @@ const SCHEMA = [
   'create unique index if not exists idx_prunelle_jobs_dedup on prunelle_jobs (queue, dedup_key) where dedup_key is not null',
   'create index if not exists idx_prunelle_jobs_due on prunelle_jobs (status, run_at, created_at)',
   'create index if not exists idx_prunelle_jobs_lease on prunelle_jobs (status, lease_expires_at)',
+  "create index if not exists idx_prunelle_jobs_purge_completed on prunelle_jobs (completed_at) where status = 'completed'",
+  "create index if not exists idx_prunelle_jobs_purge_failed on prunelle_jobs (updated_at) where status = 'failed'",
   `create table if not exists prunelle_job_schedule_runs (
     schedule_name text not null,
     tick_ms bigint not null,
@@ -55,6 +57,7 @@ const SCHEMA = [
     last_error text,
     primary key (schedule_name, tick_ms)
   )`,
+  'create index if not exists idx_prunelle_job_schedule_runs_started on prunelle_job_schedule_runs (started_at)',
 ]
 
 // Two machines starting together create the tables one after the other: the lock holds the second until the first has committed.
@@ -101,20 +104,25 @@ async function claim(tx: SQL, params: ClaimNextParams): Promise<ClaimedJob | und
   }
 }
 
+// Under READ COMMITTED the row that blocked the insert can be released or purged before the select reads it: the key is then free, so the insert is tried again.
+const ENQUEUE_ATTEMPTS = 5
+
 async function enqueue(tx: SQL, params: EnqueueParams): Promise<EnqueueResult> {
-  if (params.key !== undefined) {
-    await tx`update prunelle_jobs set dedup_key = null where queue = ${params.queue} and dedup_key = ${params.key} and status in ('completed', 'failed') and coalesce(completed_at, updated_at) <= (${params.now}::bigint - greatest(dedup_window_ms, ${params.dedupWindowMs}::bigint))`
-  }
-  const inserted = await tx`insert into prunelle_jobs (id, queue, payload, dedup_key, dedup_window_ms, status, attempts, max_attempts, run_at, created_at, updated_at)
-    values (${params.id}, ${params.queue}, ${params.payload}, ${params.key ?? null}, ${params.dedupWindowMs}, 'pending', 0, ${params.maxAttempts}, ${params.runAt}, ${params.now}, ${params.now}) on conflict do nothing`
-  if (inserted.count === 1)
-    return { id: params.id, queue: params.queue, runAt: params.runAt, deduplicated: false }
-  if (params.key !== undefined) {
+  for (let attempt = 0; attempt < ENQUEUE_ATTEMPTS; attempt++) {
+    if (params.key !== undefined) {
+      await tx`update prunelle_jobs set dedup_key = null where queue = ${params.queue} and dedup_key = ${params.key} and status in ('completed', 'failed') and coalesce(completed_at, updated_at) <= (${params.now}::bigint - greatest(dedup_window_ms, ${params.dedupWindowMs}::bigint))`
+    }
+    const inserted = await tx`insert into prunelle_jobs (id, queue, payload, dedup_key, dedup_window_ms, status, attempts, max_attempts, run_at, created_at, updated_at)
+      values (${params.id}, ${params.queue}, ${params.payload}, ${params.key ?? null}, ${params.dedupWindowMs}, 'pending', 0, ${params.maxAttempts}, ${params.runAt}, ${params.now}, ${params.now}) on conflict do nothing`
+    if (inserted.count === 1)
+      return { id: params.id, queue: params.queue, runAt: params.runAt, deduplicated: false }
+    if (params.key === undefined)
+      break
     const [existing]: Array<{ id: string, run_at: number | string }> = await tx`select id, run_at from prunelle_jobs where queue = ${params.queue} and dedup_key = ${params.key}`
     if (existing)
       return { id: existing.id, queue: params.queue, runAt: Number(existing.run_at), deduplicated: true }
   }
-  return { id: params.id, queue: params.queue, runAt: params.runAt, deduplicated: true }
+  throw new Error(`prunelle: @prunellejs/jobs could not enqueue a job on queue "${params.queue}": the insert conflicted with a row it could not read back. Enqueue it again.`)
 }
 
 /** A jobs store on the Postgres database `sql` is connected to. It leaves `sql` open when it closes: the app's `store` owns it. */

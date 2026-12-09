@@ -149,6 +149,15 @@ function resolveTuning(options: JobsOptions): RuntimeTuning {
   }
 }
 
+function buildSchedule(name: string, cronExpr: string, handler: ScheduleHandler, scheduleOptions?: ScheduleOptions): RegisteredSchedule {
+  if (name.trim() === '')
+    throw new RangeError('@prunellejs/jobs: schedule() requires a non-empty schedule name.')
+  const parsed = parseCron(cronExpr)
+  const timeZone = scheduleOptions?.timeZone ?? 'UTC'
+  assertValidTimeZone(timeZone)
+  return { name, cron: cronExpr, parsed, handler, timeZone }
+}
+
 export function createJobs(options: JobsOptions = {}): Jobs {
   const tuning = resolveTuning(options)
   const { defaultAttempts, defaultBackoff } = tuning
@@ -197,16 +206,17 @@ export function createJobs(options: JobsOptions = {}): Jobs {
       const postgres = options.db === undefined && shared?.kind === 'postgres' ? shared.sql : undefined
       const db = options.db ?? shared?.file
       let runtime: JobsRuntime
-      if (activeIsStandalone && activeRuntime !== undefined && !activeRuntime.store.isClosed()) {
-        if (postgres === undefined && isInMemoryDb(db)) {
+      const previous = activeRuntime
+      if (previous !== undefined && !previous.store.isClosed()) {
+        if (activeIsStandalone && postgres === undefined && isInMemoryDb(db)) {
           // Adopt jobs already enqueued into the in-memory store before server(api) ran.
-          runtime = activeRuntime
-          activeIsStandalone = false
+          runtime = previous
         }
         else {
-          await activeRuntime.shutdown()
+          // A standalone runtime, or the runtime of a server still running when another starts, stops before its successor takes over.
           activeRuntime = undefined
           activeIsStandalone = false
+          await previous.shutdown()
           runtime = buildRuntime(api.root, db, postgres)
         }
       }
@@ -217,8 +227,8 @@ export function createJobs(options: JobsOptions = {}): Jobs {
       activeRuntime = runtime
       activeIsStandalone = false
 
-      // A schedule another plugin adds runs with the app's own, from the same map the runtime reads each tick.
-      api.provide(JOBS_SERVICE, { ...runtime.service, schedule: (name, cron, handler, scheduleOptions) => void instance.schedule(name, cron, handler, scheduleOptions) })
+      // A schedule another plugin adds runs with the app's own, but belongs to this server's runtime, so a restart does not keep its closure.
+      api.provide(JOBS_SERVICE, { ...runtime.service, schedule: (name, cron, handler, scheduleOptions) => runtime.addSchedule(buildSchedule(name, cron, handler, scheduleOptions)) })
       api.healthCheck('jobs', () => runtime.healthCheck())
 
       const shouldAutoStart = options.autoStart ?? (nodeEnv() !== 'test')
@@ -265,18 +275,7 @@ export function createJobs(options: JobsOptions = {}): Jobs {
       return ensureRuntime().enqueue(name, data, enqueueOptions)
     },
     schedule(name: string, cronExpr: string, handler: ScheduleHandler, scheduleOptions?: ScheduleOptions) {
-      if (name.trim() === '')
-        throw new RangeError('@prunellejs/jobs: schedule() requires a non-empty schedule name.')
-      const parsed = parseCron(cronExpr)
-      const timeZone = scheduleOptions?.timeZone ?? 'UTC'
-      assertValidTimeZone(timeZone)
-      handleSchedules.set(name, {
-        name,
-        cron: cronExpr,
-        parsed,
-        handler,
-        timeZone,
-      })
+      handleSchedules.set(name, buildSchedule(name, cronExpr, handler, scheduleOptions))
       return instance
     },
     drain(drainOptions?: DrainOptions) {

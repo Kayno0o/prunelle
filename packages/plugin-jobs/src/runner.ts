@@ -64,6 +64,8 @@ export interface JobsRuntime {
   readonly store: JobsStore
   readonly service: JobsService
   start(): void
+  /** Adds a schedule that lives and dies with this runtime, not with the `createJobs` handle. */
+  addSchedule(schedule: RegisteredSchedule): void
   enqueue<T = unknown>(name: string, data: T, options?: EnqueueOptions): Promise<EnqueueResult>
   drain(options?: DrainOptions): Promise<number>
   runDueSchedules(overrideNow?: number): Promise<number>
@@ -79,6 +81,7 @@ interface RuntimeState {
   readonly cfg: JobsRuntimeConfig
   readonly workerId: string
   readonly localQueues: Map<string, RegisteredQueue>
+  readonly localSchedules: Map<string, RegisteredSchedule>
   readonly inFlight: Set<Promise<void>>
   readonly lastClaimedTickMs: Map<string, number>
   readonly abortController: AbortController
@@ -88,6 +91,7 @@ interface RuntimeState {
   /** The poll in progress: a poll asked for meanwhile runs once more after it, so two never claim at once. */
   polling: Promise<void> | undefined
   pollAgain: boolean
+  schedulesRunning: boolean
   started: boolean
   stopping: boolean
   releasedOnShutdown: boolean
@@ -166,6 +170,13 @@ function registeredQueueNames(state: RuntimeState): string[] {
   for (const name of state.localQueues.keys())
     names.add(name)
   return [...names]
+}
+
+// A schedule a plugin added through this runtime wins over the handle's schedule of the same name, and dies with the runtime.
+function registeredSchedules(state: RuntimeState): RegisteredSchedule[] {
+  if (state.localSchedules.size === 0)
+    return [...state.cfg.handleSchedules.values()]
+  return [...new Map([...state.cfg.handleSchedules, ...state.localSchedules]).values()]
 }
 
 function reportError(state: RuntimeState, info: JobErrorInfo): void {
@@ -338,27 +349,34 @@ async function runSingleSchedule(state: RuntimeState, schedule: RegisteredSchedu
     timeZone: schedule.timeZone,
     signal: state.abortController.signal,
   }
+  let failure: unknown
   try {
     await schedule.handler(ctx)
-    if (!state.releasedOnShutdown && !state.cfg.store.isClosed())
-      await state.cfg.store.finishScheduleTick(schedule.name, tickMs, 'completed', undefined, state.cfg.now())
   }
   catch (err) {
+    failure = err ?? new Error('schedule handler rejected')
     reportError(state, { kind: 'schedule', name: schedule.name, error: err })
-    if (!state.releasedOnShutdown && !state.cfg.store.isClosed())
-      await state.cfg.store.finishScheduleTick(schedule.name, tickMs, 'failed', errorToMessage(err), state.cfg.now())
+  }
+  if (state.releasedOnShutdown || state.cfg.store.isClosed())
+    return
+  try {
+    await state.cfg.store.finishScheduleTick(schedule.name, tickMs, failure === undefined ? 'completed' : 'failed', failure === undefined ? undefined : errorToMessage(failure), state.cfg.now())
+  }
+  catch (err) {
+    reportStoreError(state, 'schedule', err)
   }
 }
 
 async function executeDueSchedules(state: RuntimeState, overrideNow?: number): Promise<number> {
   const { cfg, workerId } = state
-  if (state.stopping || cfg.store.isClosed() || cfg.handleSchedules.size === 0)
+  const schedules = registeredSchedules(state)
+  if (state.stopping || cfg.store.isClosed() || schedules.length === 0)
     return 0
   const now = overrideNow ?? cfg.now()
   const tickMs = floorToMinute(now)
   const triggered: Promise<void>[] = []
 
-  for (const schedule of cfg.handleSchedules.values()) {
+  for (const schedule of schedules) {
     if (state.stopping || cfg.store.isClosed())
       break
     if (state.lastClaimedTickMs.get(schedule.name) === tickMs)
@@ -381,8 +399,14 @@ async function executeDueSchedules(state: RuntimeState, overrideNow?: number): P
   return triggered.length
 }
 
+// The timer skips a tick while the previous one still runs, so a slow handler is not entered twice.
 function runDueSchedulesSafely(state: RuntimeState): void {
-  executeDueSchedules(state).catch(err => reportStoreError(state, 'schedule', err))
+  if (state.schedulesRunning)
+    return
+  state.schedulesRunning = true
+  executeDueSchedules(state).catch(err => reportStoreError(state, 'schedule', err)).finally(() => {
+    state.schedulesRunning = false
+  })
 }
 
 async function waitForInFlight(state: RuntimeState): Promise<boolean> {
@@ -410,6 +434,7 @@ function newRuntimeState(cfg: JobsRuntimeConfig): RuntimeState {
     cfg,
     workerId: crypto.randomUUID(),
     localQueues: new Map(),
+    localSchedules: new Map(),
     inFlight: new Set(),
     lastClaimedTickMs: new Map(),
     abortController: new AbortController(),
@@ -418,6 +443,7 @@ function newRuntimeState(cfg: JobsRuntimeConfig): RuntimeState {
     lastPurgeAt: Number.NEGATIVE_INFINITY,
     polling: undefined,
     pollAgain: false,
+    schedulesRunning: false,
     started: false,
     stopping: false,
     releasedOnShutdown: false,
@@ -561,6 +587,7 @@ export function createJobsRuntime(cfg: JobsRuntimeConfig): JobsRuntime {
     store: cfg.store,
     service,
     start,
+    addSchedule: schedule => void state.localSchedules.set(schedule.name, schedule),
     enqueue,
     drain,
     runDueSchedules: overrideNow => executeDueSchedules(state, overrideNow),

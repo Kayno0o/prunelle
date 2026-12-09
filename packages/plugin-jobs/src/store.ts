@@ -171,6 +171,12 @@ function createSchema(db: Database): void {
     CREATE INDEX IF NOT EXISTS idx_prunelle_jobs_lease
       ON prunelle_jobs(status, lease_expires_at);
 
+    CREATE INDEX IF NOT EXISTS idx_prunelle_jobs_purge_completed
+      ON prunelle_jobs(completed_at) WHERE status = 'completed';
+
+    CREATE INDEX IF NOT EXISTS idx_prunelle_jobs_purge_failed
+      ON prunelle_jobs(updated_at) WHERE status = 'failed';
+
     CREATE TABLE IF NOT EXISTS prunelle_job_schedule_runs (
       schedule_name TEXT NOT NULL,
       tick_ms INTEGER NOT NULL,
@@ -181,6 +187,9 @@ function createSchema(db: Database): void {
       last_error TEXT,
       PRIMARY KEY (schedule_name, tick_ms)
     );
+
+    CREATE INDEX IF NOT EXISTS idx_prunelle_job_schedule_runs_started
+      ON prunelle_job_schedule_runs(started_at);
   `)
   // Upgrade tables created before `dedup_window_ms` existed without taking a write lock on already-migrated databases.
   const hasDedupWindow = db.query<{ name: string }, []>('PRAGMA table_info(prunelle_jobs)').all().some(col => col.name === 'dedup_window_ms')
@@ -418,7 +427,8 @@ export function createSqliteJobsStore(dbOrPath: string | Database = ':memory:'):
       if (existing)
         return { id: existing.id, queue: params.queue, runAt: existing.run_at, deduplicated: true }
     }
-    return { id: params.id, queue: params.queue, runAt: params.runAt, deduplicated: true }
+    // Only a clashing id gets here, and ids are fresh UUIDs: no result is made up.
+    throw new Error(`prunelle: @prunellejs/jobs could not enqueue a job on queue "${params.queue}": its id ${params.id} is already taken.`)
   })
 
   const claimNextTx = db.transaction((params: ClaimNextParams): ClaimedJob | undefined => {
