@@ -34,6 +34,18 @@ function fakeLimiter(max: number, windowMs: number, clock: { now: number }): Rat
   }
 }
 
+function fakeLimits(clock: { now: number }) {
+  return authLimits({
+    attempts: fakeLimiter(99, 60_000, clock),
+    mails: fakeLimiter(3, 600_000, clock),
+    mailsTotal: fakeLimiter(6, 600_000, clock),
+    failures: fakeLimiter(99, 3_600_000, clock),
+    clientFailures: fakeLimiter(10, 3_600_000, clock),
+    signinThrottle: fakeLimiter(1, 30_000, clock),
+    secondFactors: fakeLimiter(99, 3_600_000, clock),
+  }, () => false)
+}
+
 const stubCtx = { json: (body: unknown, init?: ResponseInit) => Response.json(body, init), ip: '203.0.113.7' } as unknown as RequestContext
 
 describe('M1: a mail budget is counted per address and purpose', () => {
@@ -52,7 +64,7 @@ describe('M1: a mail budget is counted per address and purpose', () => {
 
   test('a purpose past its own budget waits at most one window, and the others carry on', async () => {
     const clock = { now: 1_000_000 }
-    const limits = authLimits({ attempts: fakeLimiter(99, 60_000, clock), mails: fakeLimiter(3, 600_000, clock), mailsTotal: fakeLimiter(6, 600_000, clock), failures: fakeLimiter(99, 3_600_000, clock), secondFactors: fakeLimiter(99, 3_600_000, clock) }, () => false)
+    const limits = fakeLimits(clock)
     for (let i = 0; i < 3; i++)
       expect(await limits.limitMail(stubCtx, 'a@example.com', 'reset-password')).toBeUndefined()
     const refused = await limits.limitMail(stubCtx, 'a@example.com', 'reset-password')
@@ -65,11 +77,50 @@ describe('M1: a mail budget is counted per address and purpose', () => {
 
   test('mails of the other purposes together stay under a total, and a reset is never counted in it', async () => {
     const clock = { now: 1_000_000 }
-    const limits = authLimits({ attempts: fakeLimiter(99, 60_000, clock), mails: fakeLimiter(3, 600_000, clock), mailsTotal: fakeLimiter(6, 600_000, clock), failures: fakeLimiter(99, 3_600_000, clock), secondFactors: fakeLimiter(99, 3_600_000, clock) }, () => false)
+    const limits = fakeLimits(clock)
     for (const purpose of ['magic-link', 'magic-link', 'magic-link', 'verify-email', 'verify-email', 'verify-email'] as const)
       expect(await limits.limitMail(stubCtx, 'a@example.com', purpose)).toBeUndefined()
     expect((await limits.limitMail(stubCtx, 'a@example.com', 'org-invite'))?.status).toBe(429)
     expect(await limits.limitMail(stubCtx, 'a@example.com', 'reset-password')).toBeUndefined()
+  })
+})
+
+describe('M2: wrong passwords do not lock the owner out', () => {
+  async function victim(failuresPerAccount?: number) {
+    const store = memoryAuthStore()
+    const mails: Array<{ url: string }> = []
+    const auth = createAuth({ store, secret: SECRET, site: 'http://localhost', trustProxy: true, rateLimit: { max: 100_000, ...(failuresPerAccount !== undefined ? { failuresPerAccount } : {}) }, sendMail: (m) => { mails.push({ url: m.url }) } })
+    const app = await testApp({ root: minimalApp(), trustProxy: true, plugins: [auth] })
+    await auth.createUser({ email: 'owner@example.com', password: 'very-strong-password-123', emailVerified: true })
+    const signin = (password: string, ip: string) => app.post('/auth/signin', { email: 'owner@example.com', password }, { ...json, 'x-forwarded-for': ip })
+    return { auth, app, mails, signin }
+  }
+
+  test('100 wrong passwords from other addresses leave the owner\'s own address free', async () => {
+    const { signin } = await victim()
+    for (let i = 0; i < 100; i++)
+      await signin('wrong-wrong-wrong', `198.51.100.${(i % 9) + 1}`)
+    expect((await signin('very-strong-password-123', '203.0.113.50')).status).toBe(200)
+  })
+
+  test('one address is locked after its own 10 wrong passwords, even for the right one', async () => {
+    const { signin } = await victim()
+    for (let i = 0; i < 10; i++)
+      expect((await signin('wrong-wrong-wrong', '198.51.100.1')).status).toBe(401)
+    expect((await signin('very-strong-password-123', '198.51.100.1')).status).toBe(429)
+  })
+
+  test('past the account ceiling, guesses from every address share a slow throttle, and a reset ends it', async () => {
+    const { auth, app, signin } = await victim(5)
+    for (let i = 0; i < 5; i++)
+      expect((await signin('wrong-wrong-wrong', `198.51.100.${i + 1}`)).status).toBe(401)
+    expect((await signin('wrong-wrong-wrong', '198.51.100.20')).status).toBe(401)
+    const throttled = await signin('wrong-wrong-wrong', '198.51.100.21')
+    expect(throttled.status).toBe(429)
+    expect(Number(throttled.headers.get('retry-after'))).toBeLessThanOrEqual(60)
+    const url = await auth.requestPasswordReset('owner@example.com', 'http://localhost')
+    expect((await app.post('/auth/reset-password', { token: tokenOf(url!), password: 'brand-new-password-123' }, json)).status).toBe(200)
+    expect((await signin('brand-new-password-123', '198.51.100.22')).status).toBe(200)
   })
 })
 

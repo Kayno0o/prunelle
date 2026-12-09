@@ -165,10 +165,10 @@ export interface AuthLimits {
   limitIp: (ctx: RequestContext, scope: string) => Promise<Response | undefined>
   /** The 429 to answer when this normalized email, across addresses, is past its mail budget for `purpose` or, a reset aside, past the total for all purposes; nothing is counted without an email. */
   limitMail: (ctx: RequestContext, email: string | undefined, purpose: MailPurpose) => Promise<Response | undefined>
-  /** The 429 to answer, before the password is checked, when this account is past its wrong passwords across addresses. */
-  refuseLockedAccount: (ctx: RequestContext, email: string) => Promise<Response | undefined>
-  /** Counts a wrong password against the account. */
-  countFailedSignin: (email: string) => Promise<void>
+  /** The 429 to answer, before the password is checked, when this client is past its own wrong passwords on the account, or the account is past its ceiling across clients and this attempt is not the one its slow throttle lets through. */
+  refuseLockedAccount: (ctx: RequestContext, key: string) => Promise<Response | undefined>
+  /** Counts a wrong password against the account and against this client's share of it. */
+  countFailedSignin: (ctx: RequestContext, key: string) => Promise<void>
   /** The 429 to answer, before a second factor is checked, when this account is past its wrong second-factor attempts across addresses. */
   refuseLockedSecondFactor: (ctx: RequestContext, userId: string) => Promise<Response | undefined>
   /** Counts a wrong TOTP, recovery code or passkey assertion against the account, answering the 429 once it reaches the limit. */
@@ -180,11 +180,18 @@ export interface AuthLimiters {
   mails: RateLimiter
   mailsTotal: RateLimiter
   failures: RateLimiter
+  clientFailures: RateLimiter
+  signinThrottle: RateLimiter
   secondFactors: RateLimiter
 }
 
 // Mails of every purpose but a reset to one address in a window, as a multiple of one purpose's budget: a flood across the kinds stays bounded, and a reset is outside it so the owner can always ask for one.
 const MAIL_TOTAL_FACTOR = 2
+
+// Wrong passwords one client may send on one account per hour before that client alone is refused, so a guesser locks out only its own address.
+const CLIENT_FAILURES = 10
+// Past the account's ceiling across clients, one password attempt per this long is let through for the whole account: guessing stays slow whoever sends it, and the owner is never refused for good.
+const THROTTLE_MS = 30_000
 
 export function createAuthLimiters(api: ServerPluginAPI, rateLimit: RateLimitOptions | false | undefined): AuthLimiters | undefined {
   if (rateLimit === false)
@@ -195,6 +202,8 @@ export function createAuthLimiters(api: ServerPluginAPI, rateLimit: RateLimitOpt
     mails: api.rateLimiter({ max: mailsPerAddress, windowMs: 600_000 }, 'mails'),
     mailsTotal: api.rateLimiter({ max: mailsPerAddress * MAIL_TOTAL_FACTOR, windowMs: 600_000 }, 'mails-total'),
     failures: api.rateLimiter({ max: rateLimit?.failuresPerAccount ?? 100, windowMs: 3_600_000 }, 'failures'),
+    clientFailures: api.rateLimiter({ max: CLIENT_FAILURES, windowMs: 3_600_000 }, 'client-failures'),
+    signinThrottle: api.rateLimiter({ max: 1, windowMs: THROTTLE_MS }, 'signin-throttle'),
     secondFactors: api.rateLimiter({ max: rateLimit?.twoFactorFailuresPerAccount ?? 10, windowMs: 3_600_000 }, 'second-factors'),
   }
 }
@@ -208,6 +217,7 @@ function tooMany(ctx: RequestContext, retryAfter: number): Response | undefined 
 }
 
 export function authLimits(limiters: AuthLimiters | undefined, getTrustProxy: () => TrustProxy): AuthLimits {
+  const clientKey = (ctx: RequestContext, key: string): string => `signin:${key}:${rateLimitAddress(resolveClientIp(ctx, getTrustProxy()))}`
   return {
     limitIp: async (ctx, scope) => tooMany(ctx, await limiters?.attempts.hit(`${scope}:ip:${rateLimitAddress(resolveClientIp(ctx, getTrustProxy()))}`) ?? 0),
     async limitMail(ctx, email, purpose) {
@@ -226,10 +236,19 @@ export function authLimits(limiters: AuthLimiters | undefined, getTrustProxy: ()
         await limiters.mailsTotal.hit(normalized)
       return undefined
     },
-    refuseLockedAccount: async (ctx, email) => tooMany(ctx, email ? await limiters?.failures.peek(`signin:${email}`) ?? 0 : 0),
-    async countFailedSignin(email) {
-      if (email)
-        await limiters?.failures.hit(`signin:${email}`)
+    async refuseLockedAccount(ctx, key) {
+      if (!key || limiters === undefined)
+        return undefined
+      const ownLock = tooMany(ctx, await limiters.clientFailures.peek(clientKey(ctx, key)))
+      if (ownLock)
+        return ownLock
+      return await limiters.failures.peek(`signin:${key}`) > 0 ? tooMany(ctx, await limiters.signinThrottle.hit(key)) : undefined
+    },
+    async countFailedSignin(ctx, key) {
+      if (!key || limiters === undefined)
+        return
+      await limiters.failures.hit(`signin:${key}`)
+      await limiters.clientFailures.hit(clientKey(ctx, key))
     },
     refuseLockedSecondFactor: async (ctx, userId) => tooMany(ctx, await limiters?.secondFactors.peek(userId) ?? 0),
     async countFailedSecondFactor(ctx, userId) {

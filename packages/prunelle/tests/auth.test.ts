@@ -1466,6 +1466,8 @@ describe('usernames (#467)', () => {
       // Wrong passwords count against the account whichever name they give, so switching from the username to the email does not reset them.
       expect((await app.post('/auth/signin', { login: 'Alice Liddell', password: 'wrong-password' })).status).toBe(401)
       expect((await app.post('/auth/signin', { login: 'alice@example.com', password: 'wrong-password' })).status).toBe(401)
+      // Past the ceiling the account lets one attempt through per throttle window: a third wrong one takes it, and the next, even right, waits.
+      expect((await app.post('/auth/signin', { login: 'alice liddell', password: 'wrong-password' })).status).toBe(401)
       expect((await app.post('/auth/signin', { login: 'alice liddell', password: 'password123456' })).status).toBe(429)
 
       expect(await auth.createUser({ email: 'api@example.com', username: 'alice LIDDELL' }).catch((err: Error) => err.message)).toBe('Username is already taken')

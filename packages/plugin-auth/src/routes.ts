@@ -11,7 +11,7 @@ import type { AuthStore, AuthUser, PublicUser } from './store'
 import type { TotpManager } from './totp'
 import { safeRedirect, wantsJson } from 'prunelle/server'
 import { revokeSquatterAccess } from './claim'
-import { hashPassword, verifyPassword } from './crypto'
+import { hashPassword, sha256Hex, verifyPassword } from './crypto'
 import { fail, formPagePath, isPasswordTooLong, isValidEmail, linkConfirmPage, respondAuthError } from './http'
 import { normalizeEmail, toPublicUser } from './store'
 import { usernameKey, usernameProblem } from './username'
@@ -125,16 +125,22 @@ async function usernameRefusal<TUser extends AuthUser>(deps: AuthRoutesDeps<TUse
   return holder !== undefined && holder.email !== email ? deps.messages['signup.username-taken'] : undefined
 }
 
+// Failed passwords count under the account's email and a tag of its current password hash, so a completed reset starts them from zero.
+function lockKey(email: string, user: AuthUser | undefined): string {
+  return user?.passwordHash ? `${email}:${sha256Hex(user.passwordHash).slice(0, 8)}` : email
+}
+
 // The account a sign-in names by its email or, with no `@`, its username, and the key its failed attempts count under.
 async function signInAccount<TUser extends AuthUser>({ store, sessions }: AuthRoutesDeps<TUser>, login: string): Promise<{ user: TUser | undefined, key: string }> {
   if (login === '')
     return { user: undefined, key: '' }
   if (login.includes('@')) {
     const email = normalizeEmail(login)
-    return { user: await sessions.observeAsync(store.getUserByEmail(email)), key: email }
+    const user = await sessions.observeAsync(store.getUserByEmail(email))
+    return { user, key: lockKey(email, user) }
   }
   const user = await sessions.observeAsync(store.getUserByUsername(login))
-  return { user, key: user?.email ?? `username:${usernameKey(login)}` }
+  return { user, key: user ? lockKey(user.email, user) : `username:${usernameKey(login)}` }
 }
 
 // A sign-up that waits for its mailed link: the answer is the same whether the address was new, unverified or taken, so it does not tell them apart.
@@ -225,7 +231,7 @@ function registerSignInRoute<TUser extends AuthUser>(deps: AuthRoutesDeps<TUser>
 
     const valid = await verifyPassword(password, userRecord?.passwordHash)
     if (!userRecord || !valid) {
-      await limits.countFailedSignin(key)
+      await limits.countFailedSignin(ctx, key)
       return respondAuthError(ctx, 401, messages['signin.invalid-credentials'])
     }
 

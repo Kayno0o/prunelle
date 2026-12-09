@@ -1733,6 +1733,8 @@ describe('fresh sign-in gate, session invalidation on factor change, and per-acc
             mails: rlStore.limiter({ max: mailMax, windowMs: 60_000 }),
             mailsTotal: rlStore.limiter({ max: mailMax * 2, windowMs: 60_000 }),
             failures: rlStore.limiter({ max: 100, windowMs: 60_000 }),
+            clientFailures: rlStore.limiter({ max: 10, windowMs: 60_000 }),
+            signinThrottle: rlStore.limiter({ max: 1, windowMs: 30_000 }),
             secondFactors: rlStore.limiter({ max: twoFactorMax, windowMs: 60_000 }),
           }, () => false)
 

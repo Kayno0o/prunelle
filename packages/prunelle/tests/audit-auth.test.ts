@@ -489,10 +489,12 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
 
         expect(await signin('Owner@Example.com', 'wrong', '10.5.2.1')).toBe(401)
         expect(await signin(' OWNER@EXAMPLE.COM ', 'wrong', '10.5.2.2')).toBe(401)
-        // Past the ceiling, even the right password from a fresh address is refused before it is checked.
-        const locked = await app.post('/auth/signin', { email: 'owner@example.com', password: 'owner-password-1' }, { 'x-forwarded-for': '10.5.2.3' })
+        // Past the ceiling the account lets one attempt per throttle window through from any address: a third wrong one takes the slot, and the next, even the right password from a fresh address, is refused before it is checked.
+        expect(await signin('owner@example.com', 'wrong', '10.5.2.3')).toBe(401)
+        const locked = await app.post('/auth/signin', { email: 'owner@example.com', password: 'owner-password-1' }, { 'x-forwarded-for': '10.5.2.4' })
         expect(locked.status).toBe(429)
-        expect(locked.headers.get('retry-after')).toBe('3600')
+        expect(Number(locked.headers.get('retry-after'))).toBeGreaterThan(0)
+        expect(Number(locked.headers.get('retry-after'))).toBeLessThanOrEqual(30)
 
         expect(await signin('other@example.com', 'wrong', '10.5.3.1')).toBe(401)
       }

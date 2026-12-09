@@ -73,7 +73,7 @@ export interface RateLimitOptions {
   windowMs?: number | undefined
   /** Mails sent to one address per 10 minutes for each purpose (verification, magic link, password reset, org invite), so one kind never uses up another's (default: 3). */
   mailsPerAddress?: number | undefined
-  /** Wrong passwords one account takes across all addresses per hour before sign-in refuses it (default: 100). */
+  /** Wrong passwords one account takes across all addresses per hour before it lets only one password attempt per 30 seconds through (default: 100); one address is refused on its own after 10. */
   failuresPerAccount?: number | undefined
   /** Wrong TOTP codes, recovery codes and passkey assertions one account takes across all addresses per hour before its second-factor step refuses it (default: 10). */
   twoFactorFailuresPerAccount?: number | undefined
