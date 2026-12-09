@@ -62,3 +62,46 @@ describe('@prunellejs/files Range requests (#441)', () => {
     })
   }
 })
+
+describe('@prunellejs/files Range on a streamed body (#441)', () => {
+  it('reads a streamed file only up to the end of the range, never the whole file', async () => {
+    const root = appRoot()
+    const inner = memoryFiles()
+    const size = 4 * 1024 * 1024
+    const chunk = 64 * 1024
+    let pulled = 0
+    // A store that streams, like the disk and S3 ones, counting what the server pulls.
+    const store = {
+      ...inner,
+      async open(key: string) {
+        const found = await inner.get(key)
+        if (found === undefined)
+          return undefined
+        let at = 0
+        return {
+          meta: found,
+          body: () => new ReadableStream<Uint8Array>({
+            pull(controller) {
+              if (at >= found.bytes.byteLength)
+                return controller.close()
+              const next = found.bytes.subarray(at, at + chunk)
+              at += next.byteLength
+              pulled += next.byteLength
+              controller.enqueue(next)
+            },
+          }, { highWaterMark: 0 }),
+        }
+      },
+    }
+    const files = createFiles({ store, secret: SECRET, allow: ['text/plain'] })
+    const bytes = new TextEncoder().encode('x'.repeat(size))
+    bytes.set(new TextEncoder().encode('0123456789'), 100_000)
+    const key = await files.put(bytes, { key: 'big.txt', public: true })
+    await using app = await testApp({ root, plugins: [files] })
+
+    const res = await app.fetch(files.url(key), { headers: { range: 'bytes=100000-100009' } })
+    expect(res.status).toBe(206)
+    expect(await res.text()).toBe('0123456789')
+    expect(pulled).toBeLessThan(size / 4)
+  })
+})

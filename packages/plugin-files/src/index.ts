@@ -7,7 +7,7 @@ import type { FileInput, FileMetadata, Files, FilesOptions, FileStore, OpenedFil
 import { definePlugin, PUBLIC_FILES_SERVICE, registerUserDataService } from 'prunelle/config'
 import { deriveKey, nodeEnv, startSecret } from 'prunelle/server'
 import { ENCODED_FORBIDDEN_RE, encodeKeySegments, formatAttachmentDisposition, normalizeBasePath, normalizeFileKey, normalizeFilePrefix, parseTtlSeconds, sanitizeFilenameStem, signFileUrl, verifyFileSignature } from './keys'
-import { parseByteRange } from './range'
+import { parseByteRange, sliceStream } from './range'
 import { DEFAULT_ALLOWED_MIMES, extensionForMime, mimeMatchesAllowlist, sniffMime } from './sniff'
 import { filesProcessingList } from './processing-list'
 import { bindDiskStoreRoot, memoryFiles } from './stores'
@@ -238,10 +238,10 @@ async function buildServeResponse(
   if (range === undefined)
     return new Response(body instanceof Uint8Array ? new Uint8Array(body) : body, { status: 200, headers })
 
-  const bytes = body instanceof Uint8Array ? body : await Bun.readableStreamToBytes(body)
   headers.set('content-range', `bytes ${range.start}-${range.end}/${opened.meta.size}`)
   headers.set('content-length', String(range.end - range.start + 1))
-  return new Response(new Uint8Array(bytes.subarray(range.start, range.end + 1)), { status: 206, headers })
+  const part = body instanceof Uint8Array ? new Uint8Array(body.subarray(range.start, range.end + 1)) : sliceStream(body, range.start, range.end)
+  return new Response(part, { status: 206, headers })
 }
 
 function buildHeadResponse(
