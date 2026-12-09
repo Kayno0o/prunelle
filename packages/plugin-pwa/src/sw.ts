@@ -26,6 +26,7 @@ const OFFLINE_COPY = {
 
 const UNSAFE_PATH_CHARS_RE = /[<>\r\n\0]/
 const SKIPPED_ASSET_EXT_RE = /\.(?:br|gz|map)$/i
+const HTML_EXT_RE = /\.html?$/i
 
 /** Normalizes a URL pathname to start with `/` and trims trailing slashes (except root `/`). */
 export function normalizeUrlPath(raw: string, label: string): string {
@@ -75,6 +76,8 @@ export interface GenerateServiceWorkerInput {
   readonly precacheUrls: readonly string[]
   /** Built client assets, the only URLs served cache-first: their names change with their content. */
   readonly assetUrls: readonly string[]
+  /** Files of `public/`: kept the first time they are fetched, not at install, since there can be many and large. */
+  readonly publicUrls?: readonly string[]
   readonly offlinePage: string | null
   readonly strategy: PwaSwStrategy
   readonly excludePrefixes: readonly string[]
@@ -124,12 +127,8 @@ self.addEventListener('notificationclick', (event) => {
 `
 }
 
-/** Generates the standalone Service Worker JavaScript source. */
-export function generateServiceWorker(input: GenerateServiceWorkerInput): string {
-  const cacheName = `pru-pwa-${input.buildHash}`
-  const normalizedAssetPrefix = input.assetPrefix.replace(/\/+$/, '')
-
-  const navigationHandler = input.strategy === 'stale-while-revalidate'
+function buildNavigationHandler(strategy: PwaSwStrategy): string {
+  return strategy === 'stale-while-revalidate'
     ? `async function handleNavigate(req, event) {
   const cache = await caches.open(CACHE_NAME);
   const cached = await cache.match(req);
@@ -155,6 +154,13 @@ export function generateServiceWorker(input: GenerateServiceWorkerInput): string
     return offlineFallback(cache);
   }
 }`
+}
+
+/** Generates the standalone Service Worker JavaScript source. */
+export function generateServiceWorker(input: GenerateServiceWorkerInput): string {
+  const cacheName = `pru-pwa-${input.buildHash}`
+  const normalizedAssetPrefix = input.assetPrefix.replace(/\/+$/, '')
+  const navigationHandler = buildNavigationHandler(input.strategy)
 
   const installWait = input.skipWaiting
     ? `event.waitUntil(precache().then(() => self.skipWaiting()));`
@@ -168,6 +174,9 @@ const ASSET_PREFIX = ${JSON.stringify(normalizedAssetPrefix)};
 const OFFLINE_PAGE = ${JSON.stringify(input.offlinePage)};
 const PRECACHE_URLS = ${JSON.stringify(input.precacheUrls)};
 const ASSET_URLS = new Set(${JSON.stringify(input.assetUrls)});
+const PUBLIC_URLS = new Set(${JSON.stringify(input.publicUrls ?? [])});
+const KEEP_PREVIOUS = ${input.skipWaiting ? 'true' : 'false'};
+const STAMP_URL = '/__pru-pwa-installed';
 const EXCLUDED_PREFIXES = ${JSON.stringify(input.excludePrefixes)};
 
 function isExcludedPath(pathname) {
@@ -181,6 +190,7 @@ function isExcludedPath(pathname) {
 
 function isCacheableResponse(res) {
   if (!res || !res.ok) return false;
+  if (res.status !== 200) return false;
   if (res.type && res.type !== 'basic' && res.type !== 'default') return false;
   // A private response (a page that read the session or a cookie) belongs to one person: never keep it on the device.
   const cc = (res.headers.get('cache-control') || '').toLowerCase();
@@ -207,9 +217,34 @@ async function handleAsset(req, event) {
   const cache = await caches.open(CACHE_NAME);
   const cached = await cache.match(req);
   if (cached) return cached;
-  const res = await fetch(req);
+  // A tab open on the previous build still asks for its chunks, which the new deploy may no longer serve: its kept cache answers.
+  let res;
+  try {
+    res = await fetch(req);
+  } catch (err) {
+    const old = await caches.match(req);
+    if (old) return old;
+    throw err;
+  }
   if (isCacheableResponse(res)) event.waitUntil(cache.put(req, res.clone()));
+  else if (!res.ok) {
+    const old = await caches.match(req);
+    if (old) return old;
+  }
   return res;
+}
+
+// A built file this build does not list belongs to an older one: a tab still on it gets the kept cache when the network no longer has the file.
+async function handleStaleBuildAsset(req) {
+  try {
+    const res = await fetch(req);
+    if (res.ok) return res;
+    return (await caches.match(req)) || res;
+  } catch (err) {
+    const old = await caches.match(req);
+    if (old) return old;
+    throw err;
+  }
 }
 
 // Each URL is fetched on its own, so one page that fails or answers privately leaves the rest of the cache intact.
@@ -229,6 +264,22 @@ async function precache() {
     }
   }));
   if (missing.length > 0) throw new Error('prunelle: @prunellejs/pwa could not precache ' + missing.join(', '));
+  await cache.put(STAMP_URL, new Response(String(Date.now())));
+}
+
+// With skipWaiting this worker takes over tabs that run the previous build, so the newest older cache stays for them; without it the new worker waits for those tabs to close and every older cache goes.
+async function purgeOldCaches() {
+  const olds = (await caches.keys()).filter((k) => k.startsWith(CACHE_PREFIX) && k !== CACHE_NAME);
+  let keep;
+  if (KEEP_PREVIOUS) {
+    let newest = -1;
+    for (const name of olds) {
+      const stamp = await (await caches.open(name)).match(STAMP_URL);
+      const at = stamp ? Number(await stamp.text()) || 0 : 0;
+      if (at > newest) { newest = at; keep = name; }
+    }
+  }
+  await Promise.all(olds.filter((k) => k !== keep).map((k) => caches.delete(k)));
 }
 
 self.addEventListener('install', (event) => {
@@ -236,21 +287,21 @@ self.addEventListener('install', (event) => {
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k.startsWith(CACHE_PREFIX) && k !== CACHE_NAME).map((k) => caches.delete(k))))
-      .then(() => self.clients.claim())
-  );
+  event.waitUntil(purgeOldCaches().then(() => self.clients.claim()));
 });
 
 self.addEventListener('fetch', (event) => {
   const req = event.request;
-  if (req.method !== 'GET') return;
+  if (req.method !== 'GET' || req.headers.has('range')) return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
   if (isExcludedPath(url.pathname)) return;
-  if (ASSET_URLS.has(url.pathname)) {
+  if (ASSET_URLS.has(url.pathname) || PUBLIC_URLS.has(url.pathname)) {
     event.respondWith(handleAsset(req, event));
+    return;
+  }
+  if (ASSET_PREFIX && url.pathname.startsWith(ASSET_PREFIX + '/')) {
+    event.respondWith(handleStaleBuildAsset(req));
     return;
   }
   if (req.mode === 'navigate') {
@@ -381,12 +432,16 @@ export function collectPrecacheAndHash(params: {
   excludePrefixes: readonly string[]
   pushEnabled: boolean
   skipWaiting: boolean
-}): { precacheUrls: string[], assetUrls: string[], buildHash: string } {
+}): { precacheUrls: string[], assetUrls: string[], publicUrls: string[], buildHash: string } {
   const { ctx, swPath, pages, offlinePage, offlineEmittedContent, strategy, excludePrefixes, pushEnabled, skipWaiting } = params
   const assetPrefix = ctx.assetPrefix.replace(/\/+$/, '')
   const clientAssets = [...(ctx.assets ?? [])].filter(rel => !SKIPPED_ASSET_EXT_RE.test(rel)).sort()
   const assetUrls = clientAssets.map(rel => `${assetPrefix}/${rel.replace(/^\/+/, '')}`)
   const urls = new Set<string>(assetUrls)
+  const publicUrls = [...ctx.publicFiles]
+    .filter(rel => !SKIPPED_ASSET_EXT_RE.test(rel) && !HTML_EXT_RE.test(rel) && rel !== swPath?.slice(1))
+    .sort()
+    .map(rel => `/${rel.replace(/^\/+/, '')}`)
 
   for (const page of pages) {
     const norm = normalizeUrlPath(page, 'pages entry')
@@ -404,5 +459,5 @@ export function collectPrecacheAndHash(params: {
     hasher.update(offlineEmittedContent)
   hashBuildContent(hasher, ctx, clientAssets, swPath?.slice(1))
   const buildHash = hasher.digest('hex').slice(0, 12)
-  return { precacheUrls, assetUrls, buildHash }
+  return { precacheUrls, assetUrls, publicUrls, buildHash }
 }

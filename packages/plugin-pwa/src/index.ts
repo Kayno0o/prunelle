@@ -176,7 +176,7 @@ function emitServiceWorker(
   },
 ): string {
   const offline = resolveOfflinePageForBuild(ctx, cfg.offlinePageOption, cfg.offlineHtml, cfg.lang)
-  const { precacheUrls, assetUrls, buildHash } = collectPrecacheAndHash({
+  const { precacheUrls, assetUrls, publicUrls, buildHash } = collectPrecacheAndHash({
     ctx,
     swPath: cfg.swPath,
     pages: cfg.pages,
@@ -192,6 +192,7 @@ function emitServiceWorker(
     assetPrefix: ctx.assetPrefix,
     precacheUrls,
     assetUrls,
+    publicUrls,
     offlinePage: offline.url,
     strategy: cfg.strategy,
     excludePrefixes: cfg.excludePrefixes,

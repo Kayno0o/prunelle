@@ -436,7 +436,7 @@
     "encryptWebPushPayload": "value: (subscriptionKeys: { p256dh: string; auth: string; }, plaintext: Uint8Array | string, options?: EncryptWebPushOptions) => Promise<Uint8Array<ArrayBuffer>>",
     "FetchLike": "type = (input: Request | URL | string, init?: RequestInit) => Promise<Response>",
     "generateServiceWorker": "value: (input: GenerateServiceWorkerInput) => string",
-    "GenerateServiceWorkerInput": "interface { readonly swPath: string; readonly assetPrefix: string; readonly precacheUrls: ReadonlyArray<string>; readonly assetUrls: ReadonlyArray<string>; readonly offlinePage: null | string; readonly strategy: PwaSwStrategy; readonly excludePrefixes: ReadonlyArray<string>; readonly skipWaiting: boolean; readonly pushEnabled: boolean; readonly buildHash: string }",
+    "GenerateServiceWorkerInput": "interface { readonly swPath: string; readonly assetPrefix: string; readonly precacheUrls: ReadonlyArray<string>; readonly assetUrls: ReadonlyArray<string>; readonly publicUrls?: ReadonlyArray<string>; readonly offlinePage: null | string; readonly strategy: PwaSwStrategy; readonly excludePrefixes: ReadonlyArray<string>; readonly skipWaiting: boolean; readonly pushEnabled: boolean; readonly buildHash: string }",
     "generateVapidKeys": "value: () => Promise<VapidKeyPair>",
     "hasInstallableIcons": "value: (icons: readonly WebManifestIcon[] | undefined) => boolean",
     "PushNotificationAction": "interface { action: string; title: string; icon?: string | undefined }",

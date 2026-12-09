@@ -366,6 +366,23 @@ export default defineConfig({
     }
   })
 
+  test('lists the files of public/ for runtime caching, leaving out pages, the worker and sidecars (#440)', async () => {
+    const dir = makeTempDir('prunelle-pwa-public-')
+    try {
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      mkdirSync(join(dir, 'public/fonts'), { recursive: true })
+      writeFileSync(join(dir, 'src/routes/index.tsx'), `export default function Home() { return <p>Hi</p> }`)
+      writeFileSync(join(dir, 'public/fonts/inter.woff2'), 'font')
+      writeFileSync(join(dir, 'public/fonts/inter.woff2.map'), 'map')
+      await build({ root: dir, plugins: [pwa({ push: false })] })
+      const swCode = readFileSync(join(dir, 'dist/public/sw.js'), 'utf8')
+      expect(swCode).toContain('const PUBLIC_URLS = new Set(["/fonts/inter.woff2"])')
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   test('fails the build on a pages entry no route serves, and accepts one a dynamic route serves (#311)', async () => {
     const dir = makeTempDir('prunelle-pwa-pages-')
     try {
@@ -428,7 +445,7 @@ describe('@prunellejs/pwa — generated Service Worker runtime behavior', () => 
 
     // 2. Activate removes old pru-pwa-* cache, preserves unrelated caches, and claims clients
     await env.dispatch('activate', {})
-    expect(env.cachesStore.has('pru-pwa-oldversion')).toBe(false)
+    expect(env.cachesStore.has('pru-pwa-oldversion')).toBe(true) // the previous build stays for tabs still open on it
     expect(env.cachesStore.has('other-app-cache')).toBe(true)
     expect(env.cachesStore.has('pru-pwa-v2hash000001')).toBe(true)
     expect(env.claimCalls).toBe(1)
@@ -502,6 +519,79 @@ describe('@prunellejs/pwa — generated Service Worker runtime behavior', () => 
     expect(env.openedUrls).toEqual(['https://app.example.com/new-page', 'https://app.example.com/'])
   })
 
+  test('keeps the previous build\'s cache for open tabs, serves its chunks when the network lost them, and purges it when skipWaiting is off (#440)', async () => {
+    const make = (skipWaiting: boolean) => generateServiceWorker({
+      swPath: '/sw.js',
+      assetPrefix: '/_pru',
+      precacheUrls: ['/_pru/new.js'],
+      assetUrls: ['/_pru/new.js'],
+      offlinePage: null,
+      strategy: 'network-first',
+      excludePrefixes: [],
+      skipWaiting,
+      pushEnabled: false,
+      buildHash: 'gen3hash0001',
+    })
+    const stamped = (at: number, extra: Record<string, Response> = {}) => ({
+      'https://app.example.com/__pru-pwa-installed': new Response(String(at)),
+      ...extra,
+    })
+    const initialCaches = () => ({
+      'pru-pwa-gen1': stamped(1),
+      'pru-pwa-gen2': stamped(2, { 'https://app.example.com/_pru/old-island.js': new Response('old chunk') }),
+    })
+    const fetchMock = async (req: Request) => new URL(req.url).pathname === '/_pru/old-island.js'
+      ? new Response('gone', { status: 404 })
+      : new Response('new', { status: 200 })
+
+    const keeping = runServiceWorkerInMockEnv(make(true), { initialCaches: initialCaches(), fetchMock })
+    await keeping.dispatch('install', {})
+    await keeping.dispatch('activate', {})
+    expect([...keeping.cachesStore.keys()].sort()).toEqual(['pru-pwa-gen2', 'pru-pwa-gen3hash0001'])
+    const chunk = await keeping.dispatch('fetch', { request: new Request('https://app.example.com/_pru/old-island.js') }) as Response
+    expect(await chunk.text()).toBe('old chunk')
+
+    const waiting = runServiceWorkerInMockEnv(make(false), { initialCaches: initialCaches(), fetchMock })
+    await waiting.dispatch('install', {})
+    expect(waiting.skipWaitingCalls).toBe(0)
+    await waiting.dispatch('activate', {})
+    expect([...waiting.cachesStore.keys()]).toEqual(['pru-pwa-gen3hash0001'])
+  })
+
+  test('caches public/ files on first use, leaves them out of the install and lets range requests through (#440)', async () => {
+    const swCode = generateServiceWorker({
+      swPath: '/sw.js',
+      assetPrefix: '/_pru',
+      precacheUrls: [],
+      assetUrls: [],
+      publicUrls: ['/fonts/inter.woff2'],
+      offlinePage: null,
+      strategy: 'network-first',
+      excludePrefixes: [],
+      skipWaiting: true,
+      pushEnabled: false,
+      buildHash: 'pubhash00001',
+    })
+    let offline = false
+    let fetched = 0
+    const env = runServiceWorkerInMockEnv(swCode, {
+      fetchMock: async () => {
+        fetched++
+        if (offline)
+          throw new Error('offline')
+        return new Response('font bytes', { status: 200, headers: { 'content-type': 'font/woff2' } })
+      },
+    })
+    await env.dispatch('install', {})
+    expect(fetched).toBe(0)
+    const font = new Request('https://app.example.com/fonts/inter.woff2')
+    expect(await ((await env.dispatch('fetch', { request: font })) as Response).text()).toBe('font bytes')
+    offline = true
+    expect(await ((await env.dispatch('fetch', { request: font })) as Response).text()).toBe('font bytes')
+    const ranged = new Request('https://app.example.com/fonts/inter.woff2', { headers: { range: 'bytes=0-9' } })
+    expect(await env.dispatch('fetch', { request: ranged })).toBeUndefined()
+  })
+
   test('supports stale-while-revalidate navigation strategy', async () => {
     const swCode = generateServiceWorker({
       swPath: '/sw.js',
@@ -572,7 +662,7 @@ describe('@prunellejs/pwa — generated Service Worker runtime behavior', () => 
     })
 
     await env.dispatch('install', {})
-    expect([...env.cachesStore.get('pru-pwa-privhash0001')!.keys()].sort()).toEqual(['https://app.example.com/', 'https://app.example.com/offline.html'])
+    expect([...env.cachesStore.get('pru-pwa-privhash0001')!.keys()].filter(key => !key.endsWith('/__pru-pwa-installed')).sort()).toEqual(['https://app.example.com/', 'https://app.example.com/offline.html'])
 
     const online = await env.dispatch('fetch', { request: navigate('https://app.example.com/orders/42') }) as Response
     expect(await online.text()).toBe('<h1>Signed in:/orders/42</h1>')
@@ -643,7 +733,10 @@ describe('@prunellejs/pwa — generated Service Worker runtime behavior', () => 
     const env = runServiceWorkerInMockEnv(swCode)
     const asset = await env.dispatch('fetch', { request: new Request('https://app.example.com/_pru/app-abc123.js') }) as Response
     expect(asset.status).toBe(200)
-    expect(await env.dispatch('fetch', { request: new Request('https://app.example.com/_pru/mail.json') })).toBeUndefined()
+    // An unlisted file under the asset prefix goes to the network and is never kept, since it may be dynamic.
+    const dynamic = await env.dispatch('fetch', { request: new Request('https://app.example.com/_pru/mail.json') }) as Response
+    expect(await dynamic.text()).toBe('net:https://app.example.com/_pru/mail.json')
+    expect(env.cachesStore.get('pru-pwa-assethash001')?.has('https://app.example.com/_pru/mail.json') ?? false).toBe(false)
 
     await env.dispatch('notificationclick', { notification: { close: () => {}, data: { url: 'https://evil.example/phish' } } })
     expect(env.openedUrls).toEqual(['https://app.example.com/'])
@@ -753,9 +846,35 @@ describe('@prunellejs/pwa — VAPID (RFC 8292) & aes128gcm (RFC 8291)', () => {
   test('refuses a push endpoint whose name resolves to a private address (#311)', async () => {
     const lookup = async (host: string) => host === 'rebind.example.com' ? [{ address: '10.0.0.5' }] : [{ address: '142.250.1.1' }]
     await expect(assertPublicPushHost('rebind.example.com', lookup)).rejects.toThrow('private or loopback')
-    await expect(assertPublicPushHost('fcm.googleapis.com', lookup)).resolves.toBeUndefined()
+    await expect(assertPublicPushHost('fcm.googleapis.com', lookup)).resolves.toEqual(['142.250.1.1'])
     const mapped = async () => [{ address: '::ffff:127.0.0.1' }]
     await expect(assertPublicPushHost('mapped.example.com', mapped)).rejects.toThrow('private or loopback')
+  })
+
+  test('connects to the address it checked, so a second DNS answer cannot redirect the push (#440)', async () => {
+    const vapid = await generateVapidKeys()
+    const { subscription } = await makeSubscriber()
+    const plugin = pwa({ push: { ...vapid, subject: 'mailto:ops@example.com' } })
+    const realLookup = Bun.dns.lookup
+    const realFetch = globalThis.fetch
+    let lookups = 0
+    let seen: { url: string, init: RequestInit & { tls?: { serverName?: string } } } | undefined
+    Bun.dns.lookup = (async () => [{ address: lookups++ === 0 ? '142.250.1.1' : '10.0.0.5' }]) as unknown as typeof Bun.dns.lookup
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      seen = { url, init }
+      return new Response(null, { status: 201 })
+    }) as unknown as typeof fetch
+    try {
+      await plugin.push(subscription, 'hi')
+    }
+    finally {
+      Bun.dns.lookup = realLookup
+      globalThis.fetch = realFetch
+    }
+    expect(lookups).toBe(1)
+    expect(seen?.url).toBe('https://142.250.1.1/v1/send/abc123')
+    expect(new Headers(seen?.init.headers).get('host')).toBe('push.example.com')
+    expect(seen?.init.tls?.serverName).toBe('push.example.com')
   })
 
   test('pwa.push() delivers encrypted payload, returns ok/status/gone, and enforces SSRF endpoint checks', async () => {

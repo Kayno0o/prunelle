@@ -400,9 +400,10 @@ type HostLookup = (host: string) => Promise<readonly { address: string }[]>
 
 const lookupAll: HostLookup = host => Bun.dns.lookup(host)
 
-/** Refuses a push host whose name resolves to a loopback or private address, which the URL check alone cannot see. */
-export async function assertPublicPushHost(host: string, lookup: HostLookup = lookupAll): Promise<void> {
-  for (const { address } of await lookup(host)) {
+/** Refuses a push host whose name resolves to a loopback or private address, which the URL check alone cannot see, and returns the addresses it checked. */
+export async function assertPublicPushHost(host: string, lookup: HostLookup = lookupAll): Promise<string[]> {
+  const addresses = (await lookup(host)).map(entry => entry.address)
+  for (const address of addresses) {
     const ipv4 = parseIpv4Octets(address)
     const blocked = ipv4 !== undefined
       ? isPrivateOrBlockedIpv4(ipv4[0], ipv4[1], ipv4[2])
@@ -410,6 +411,7 @@ export async function assertPublicPushHost(host: string, lookup: HostLookup = lo
     if (blocked)
       throw new Error(`prunelle: @prunellejs/pwa refused push endpoint "${host}": it resolves to the private or loopback address ${address}`)
   }
+  return addresses
 }
 
 function ignoreCancelError(): void {}
@@ -458,18 +460,31 @@ export async function sendWebPush(
     headers.Topic = topic
 
   const injectedFetch = callOptions?.fetch ?? pluginPushOptions?.fetch
-  if (injectedFetch === undefined && !allowInsecure)
-    await assertPublicPushHost(endpointUrl.hostname.replace(/^\[|\]$/g, ''))
+  let target = endpointUrl.href
+  let tls: { serverName: string } | undefined
+  const bareHost = endpointUrl.hostname.replace(/^\[|\]$/g, '')
+  if (injectedFetch === undefined && !allowInsecure) {
+    const [address] = await assertPublicPushHost(bareHost)
+    // The request goes to the address that was checked: a second lookup by fetch could answer a private one.
+    if (address !== undefined && parseIpv4Octets(bareHost) === undefined && !bareHost.includes(':')) {
+      const pinned = new URL(endpointUrl.href)
+      pinned.hostname = address.includes(':') ? `[${address}]` : address
+      target = pinned.href
+      tls = { serverName: bareHost }
+      headers.Host = endpointUrl.host
+    }
+  }
   const timeoutMs = callOptions?.timeoutMs ?? pluginPushOptions?.timeoutMs ?? DEFAULT_TIMEOUT_MS
   const signal = AbortSignal.timeout(timeoutMs)
   const fetchImpl: FetchLike = injectedFetch ?? fetch
   // A redirect is answered as is: following it would send the signed request to a host the endpoint check never saw.
-  const response = await fetchImpl(endpointUrl.href, {
+  const response = await fetchImpl(target, {
     method: 'POST',
     headers,
     body: encryptedBody,
     redirect: 'manual',
     signal,
+    ...(tls === undefined ? {} : { tls }),
   }).catch((error: unknown) => {
     if (signal.aborted)
       throw new Error(`prunelle: @prunellejs/pwa push to ${endpointUrl.origin} timed out after ${timeoutMs} ms`, { cause: error })
