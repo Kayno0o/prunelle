@@ -180,6 +180,21 @@ describe('#3568 CLI argument parsing, plugin commands & dev config fidelity', ()
     }
   })
 
+  test('a command two plugins declare runs each of them, in config order (#518)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'prunelle-518-'))
+    try {
+      const plugin = (name: string): string => `{ name: '${name}', commands: { report: () => console.log('${name}') } }`
+      writeFileSync(join(dir, 'prunelle.config.ts'), `export default { plugins: [${plugin('first')}, ${plugin('second')}] }\n`)
+      const res = await prunelle(['report'], dir)
+      expect(res.code).toBe(0)
+      expect(res.out.trim().split('\n')).toEqual(['first', 'second'])
+      expect((await prunelle(['report', '--help'], dir)).out).toContain('first and second plugins')
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   test('a prunelle.config.ts that fails to load leaves --help and the built-ins working, and a plugin command names the error', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'prunelle-3593-'))
     try {

@@ -86,7 +86,7 @@ export function computeFootprint(instructions: string | undefined, listedTools: 
   }
 }
 
-export function collectBudgetViolations(footprint: McpFootprint, budget: McpBudgetOptions | false | undefined): string[] {
+export function collectBudgetViolations(footprint: McpFootprint, budget: McpBudgetOptions | false | undefined, label = '@prunellejs/mcp'): string[] {
   if (budget === false)
     return []
   const maxToolBytes = budget?.maxToolBytes ?? DEFAULT_MAX_TOOL_BYTES
@@ -97,24 +97,24 @@ export function collectBudgetViolations(footprint: McpFootprint, budget: McpBudg
     for (const tool of footprint.tools) {
       if (tool.bytes > maxToolBytes) {
         violations.push(
-          `[@prunellejs/mcp] tool "${tool.name}" is ${tool.bytes} B (~${tool.estimatedTokens} tok; desc ${tool.descriptionBytes} B, schema ${tool.schemaBytes} B), exceeding ${maxToolBytes} B budget`,
+          `[${label}] tool "${tool.name}" is ${tool.bytes} B (~${tool.estimatedTokens} tok; desc ${tool.descriptionBytes} B, schema ${tool.schemaBytes} B), exceeding ${maxToolBytes} B budget`,
         )
       }
     }
   }
   if (maxTotalBytes !== undefined && maxTotalBytes > 0 && footprint.totalBytes > maxTotalBytes) {
     violations.push(
-      `[@prunellejs/mcp] total MCP surface is ${footprint.totalBytes} B (~${footprint.estimatedTokens} tok), exceeding ${maxTotalBytes} B budget`,
+      `[${label}] total MCP surface is ${footprint.totalBytes} B (~${footprint.estimatedTokens} tok), exceeding ${maxTotalBytes} B budget`,
     )
   }
   return violations
 }
 
-/** Formats an `McpFootprint` report as a compact table for CLI / CI output. */
-export function formatMcpFootprint(footprint: McpFootprint, budget?: McpBudgetOptions | false): string {
+/** Formats an `McpFootprint` report as a compact table for CLI / CI output, headed by `label`, the endpoint's plugin name. */
+export function formatMcpFootprint(footprint: McpFootprint, budget?: McpBudgetOptions | false, label = '@prunellejs/mcp'): string {
   const maxToolBytes = budget === false ? undefined : (budget?.maxToolBytes ?? DEFAULT_MAX_TOOL_BYTES)
   const lines = [
-    `@prunellejs/mcp footprint: ${footprint.totalBytes} B (~${footprint.estimatedTokens} tok) — instructions: ${footprint.instructionsBytes} B, tools: ${footprint.toolsBytes} B (${footprint.tools.length} tools)`,
+    `${label} footprint: ${footprint.totalBytes} B (~${footprint.estimatedTokens} tok) — instructions: ${footprint.instructionsBytes} B, tools: ${footprint.toolsBytes} B (${footprint.tools.length} tools)`,
   ]
   const nameWidth = footprint.tools.reduce((max, t) => Math.max(max, t.name.length), 0)
   for (const t of footprint.tools) {

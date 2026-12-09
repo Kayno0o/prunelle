@@ -47,6 +47,8 @@ export default defineConfig({
 })
 ```
 
+To give separate clients separate toolsets, mount `mcp()` once per endpoint with its own `path`, `token` or `authenticate`, and `tools`. `prunelle mcp-footprint` then prints a section per endpoint, each named after its path.
+
 ## Compact schemas, shared schemas & resources
 
 - **Automatic schema compaction**: Any Standard Schema v1 library implementing Standard JSON Schema v1 (`~standard.jsonSchema.input`, such as Zod 4, Valibot, or ArkType) populates `inputSchema` in `tools/list`. By default `@prunellejs/mcp` strips boilerplate (`$schema`, `$id`, `x-*`, empty `required`, `additionalProperties: true`, unused `$defs`, no-op bounds, form-coercion string branches) while keeping object `properties` intact for strict tool validators. Pass `compactSchemas: false` or a `CompactSchemaOptions` object (for example `{ foldHomogeneousObjects: true }` to fold homogeneous optional objects with ≥ 4 identical keys into `additionalProperties`) to customize.

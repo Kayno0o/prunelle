@@ -366,6 +366,8 @@ export function mcp(options: McpOptions): PrunellePlugin {
   const rawPath = options.path ?? '/mcp/tools'
   const endpoint = rawPath === '/' ? '/' : `/${rawPath.replace(/^\/+|\/+$/g, '')}`
   const rateLimit = options.rateLimit === false ? undefined : options.rateLimit ?? { max: 120, windowMs: 60_000 }
+  // Each endpoint off the default path is its own plugin, so an app can mount several, each with its tools and auth.
+  const pluginName = endpoint === '/mcp/tools' ? '@prunellejs/mcp' : `@prunellejs/mcp:${endpoint}`
   const serverName = options.name ?? 'prunelle-mcp'
   const serverVersion = options.version ?? '1.0.0'
 
@@ -383,7 +385,7 @@ export function mcp(options: McpOptions): PrunellePlugin {
   const readTokenFile = createTokenFileReader()
 
   return definePlugin({
-    name: '@prunellejs/mcp',
+    name: pluginName,
 
     async requires(ctx) {
       if (options.token === undefined) {
@@ -401,7 +403,7 @@ export function mcp(options: McpOptions): PrunellePlugin {
 
     server(api) {
       if (api.dev || nodeEnv() !== 'production') {
-        for (const msg of collectBudgetViolations(footprint, options.budget))
+        for (const msg of collectBudgetViolations(footprint, options.budget, pluginName))
           warnSink(msg)
       }
 
@@ -470,7 +472,7 @@ export function mcp(options: McpOptions): PrunellePlugin {
     },
 
     check(ctx) {
-      const violations = collectBudgetViolations(footprint, options.budget)
+      const violations = collectBudgetViolations(footprint, options.budget, pluginName)
       const strict = options.budget !== false && options.budget?.strict === true
       for (const msg of violations) {
         if (strict) {
@@ -485,7 +487,7 @@ export function mcp(options: McpOptions): PrunellePlugin {
 
     commands: {
       'mcp-footprint': () => {
-        console.log(formatMcpFootprint(footprint, options.budget))
+        console.log(formatMcpFootprint(footprint, options.budget, pluginName))
       },
     },
   })

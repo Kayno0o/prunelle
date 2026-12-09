@@ -1,5 +1,5 @@
 import type { StandardSchemaV1 } from 'prunelle/server'
-import { describe, expect, setSystemTime, test } from 'bun:test'
+import { describe, expect, setSystemTime, spyOn, test } from 'bun:test'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
@@ -221,6 +221,36 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
       headers: { authorization: `Bearer ${key}` },
     })
     expect(getMethod.status).toBe(405)
+  })
+
+  test('mounts at several paths in one app, each endpoint naming itself in its reports (#518)', async () => {
+    const key = 'secret-mcp-token-123456-0123456789abcdef0123456789abcdef'
+    const notesMcp = mcp({ path: '/mcp/notes', token: key, budget: { maxToolBytes: 1 }, tools: { list: { action: listNotes, description: 'List notes' } } })
+    const financeMcp = mcp({ path: '/mcp/finance', token: key, tools: { write: { action: writeNote, description: 'Write a note' } } })
+    const app = await testApp({ root: minimalApp(), plugins: [notesMcp, financeMcp] })
+    const toolNames = async (path: string): Promise<string[]> => {
+      const res = await app.fetch(path, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'authorization': `Bearer ${key}` },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+      })
+      return ((await res.json()) as { result: { tools: { name: string }[] } }).result.tools.map(tool => tool.name)
+    }
+    expect(await toolNames('/mcp/notes')).toEqual(['list'])
+    expect(await toolNames('/mcp/finance')).toEqual(['write'])
+
+    const printed: string[] = []
+    const log = spyOn(console, 'log').mockImplementation((line: string) => void printed.push(line))
+    try {
+      await notesMcp.commands!['mcp-footprint']!([], minimalApp(), { store: undefined })
+    }
+    finally {
+      log.mockRestore()
+    }
+    expect(printed[0]).toStartWith('@prunellejs/mcp:/mcp/notes footprint:')
+    const warnings: string[] = []
+    notesMcp.check!({ root: minimalApp(), routesDir: '', error: () => {}, warn: msg => warnings.push(msg) })
+    expect(warnings[0]).toStartWith('[@prunellejs/mcp:/mcp/notes] tool "list"')
   })
 
   test('refuses a token under 32 bytes: requires() says so and the endpoint answers 404 (#274)', async () => {
