@@ -93,13 +93,13 @@ export function createAdminService<TUser extends AuthUser>({ store, sessions, se
     },
     listEvents: security.list,
     async actAs(ctx, userId) {
-      const { user: admin } = await requireAdminSession(ctx)
+      const { user: admin, session: adminSession } = await requireAdminSession(ctx)
       const target = await userOrThrow(userId)
       if (target.id === admin.id)
         throw adminError(400, 'an admin cannot act as their own account')
       if (hasRole(target, ADMIN_ROLE))
         throw adminError(403, `an admin cannot act as an account holding the ${ADMIN_ROLE} role`)
-      const session = await sessions.createSessionForUser(target.id, ctx, toPublicUser(target), { impersonatorId: admin.id })
+      const session = await sessions.createSessionForUser(target.id, ctx, toPublicUser(target), { impersonatorId: admin.id, signedInAt: adminSession.createdAt })
       await security.record(target.id, 'act-as.started', { ctx, actorId: admin.id })
       await security.record(admin.id, 'act-as.started', { ctx, actorId: admin.id, detail: target.id })
       return session
@@ -115,7 +115,7 @@ export function createAdminService<TUser extends AuthUser>({ store, sessions, se
       const admin = await sessions.observeAsync(store.getUserById(adminId))
       if (admin === undefined || !hasRole(admin, ADMIN_ROLE))
         return undefined
-      return await sessions.createSessionForUser(admin.id, ctx, toPublicUser(admin), { silent: true })
+      return await sessions.createSessionForUser(admin.id, ctx, toPublicUser(admin), { silent: true, signedInAt: resolved.session.createdAt })
     },
   }
 }

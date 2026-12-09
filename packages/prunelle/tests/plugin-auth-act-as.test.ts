@@ -1,4 +1,5 @@
-import { afterAll, expect, test } from 'bun:test'
+import { afterAll, expect, spyOn, test } from 'bun:test'
+import { memoryAuthStore } from '../../plugin-auth/src/index'
 import { JSON_HEADERS, securityApp, storeKinds } from './helpers/auth-security'
 import { useTempFixtures } from './helpers/fixtures'
 import { dropIsolatedPostgres } from './helpers/postgres-auth'
@@ -79,4 +80,43 @@ for (const [label, makeStore] of storeKinds) {
       await close()
     }
   })
+
+  test(`#469 ${label}: stopping acting does not make the admin's session fresh again`, async () => {
+    const { app, alice, signIn, close } = await securityApp(minimalApp(), makeStore)
+    try {
+      await signIn('admin@example.com')
+      expect((await app.post('/auth/me/export', {}, JSON_HEADERS)).status).toBe(200)
+      await app.post(`/auth/admin/users/${alice.id}/act-as`, {}, JSON_HEADERS)
+      const spy = spyOn(Date, 'now').mockReturnValue(Date.now() + 11 * 60_000)
+      try {
+        expect((await app.post('/auth/admin/stop-acting', {}, JSON_HEADERS)).status).toBe(200)
+        const refused = await app.post('/auth/me/export', {}, JSON_HEADERS)
+        expect(refused.status).toBe(403)
+        expect(await refused.json()).toMatchObject({ code: 'reauth-required' })
+      }
+      finally {
+        spy.mockRestore()
+      }
+    }
+    finally {
+      await close()
+    }
+  })
 }
+
+test('#469 a store that does not keep impersonatorId refuses to act as an account, and leaves no ordinary session for it', async () => {
+  const store = memoryAuthStore()
+  const createSession = store.createSession.bind(store)
+  store.createSession = ({ impersonatorId: _dropped, ...session }) => createSession(session)
+  const { app, alice, signIn, close } = await securityApp(minimalApp(), () => store)
+  try {
+    await signIn('admin@example.com')
+    const started = await app.post(`/auth/admin/users/${alice.id}/act-as`, {}, JSON_HEADERS)
+    expect(started.status).toBe(500)
+    const after = await (await app.get('/auth/session', JSON_HEADERS)).json() as SessionAnswer
+    expect(after.user?.id).not.toBe(alice.id)
+  }
+  finally {
+    await close()
+  }
+})

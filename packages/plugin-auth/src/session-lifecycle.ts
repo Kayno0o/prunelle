@@ -15,6 +15,8 @@ export interface OpenSessionOptions {
   impersonatorId?: string | undefined
   /** The session replaces one the same person already holds (a renewed cookie, the admin back from acting): no sign-in is logged or mailed. */
   silent?: boolean | undefined
+  /** When the person signed in, for a session that continues one (acting as an account and stopping), so it neither gains a fresh sign-in nor a longer absolute lifetime. */
+  signedInAt?: number | undefined
 }
 
 export interface SessionLifecycle<TUser extends AuthUser> {
@@ -38,18 +40,23 @@ export function createSessionLifecycle<TUser extends AuthUser>(core: SessionCore
 
     const rawToken = randomToken(32)
     const now = Date.now()
+    const createdAt = options.signedInAt ?? now
     const recordedIp = formatSessionIp(resolveClientIp(ctx, getTrustProxy()), storeIp)
     const recordedUa = storeUserAgent ? (ctx.request.headers.get('user-agent') ?? undefined) : undefined
     const session: AuthSession = {
       id: sha256Hex(rawToken),
       userId,
-      createdAt: now,
-      expiresAt: now + Math.min(sessionTtlMs, absoluteTtlMs ?? Infinity, options.impersonatorId === undefined ? Infinity : ACT_AS_TTL_MS),
+      createdAt,
+      expiresAt: now + Math.min(sessionTtlMs, absoluteTtlMs === undefined ? Infinity : createdAt + absoluteTtlMs - now, options.impersonatorId === undefined ? Infinity : ACT_AS_TTL_MS),
       ...(options.impersonatorId !== undefined ? { impersonatorId: options.impersonatorId } : {}),
       ...(recordedUa !== undefined ? { userAgent: recordedUa } : {}),
       ...(recordedIp !== undefined ? { ip: recordedIp } : {}),
     }
     await observeAsync(store.createSession(session))
+    if (options.impersonatorId !== undefined && (await observeAsync(store.getSession(session.id)))?.impersonatorId !== options.impersonatorId) {
+      await observeAsync(store.deleteSession(session.id))
+      throw new Error('prunelle: the AuthStore did not keep `impersonatorId` on the session it was given, so an act-as session would pass for an ordinary one: make `createSession` and `getSession` store and return it, or use memoryAuthStore, sqliteAuthStore or postgresAuthStore.')
+    }
     sessionCookie.set(ctx, rawToken, session.expiresAt)
     resolvedContexts.delete(ctx.locals)
     resolvedUsers.delete(ctx.locals)
