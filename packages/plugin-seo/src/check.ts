@@ -542,7 +542,7 @@ function checkStaticRoutes(ctx: CheckPluginContext, options: SeoPluginOptions, s
     // Prerendered pages are already filtered out of sitemap.xml by `isPrerenderedNoindex`; only non-prerendered SSR routes stay in sitemap.xml unless excluded.
     if (effective.noindex !== undefined && options.sitemap !== false && !isDynamic && !hasPrerender && !excluded.has(routePath))
       ctx.warn(formatWarn(relFile, code, effective.noindex.file === file ? effective.noindex.offset : 0, 'noindex-in-sitemap', `route "${routePath}" sets noindex but is included in sitemap.xml`, `add "${routePath}" to \`seo({ sitemapExclude })\` or remove \`noindex\``))
-    if (siteConfigured && !hasDefaultImage && !effective.hasOgImage)
+    if (siteConfigured && !hasDefaultImage && !effective.hasOgImage && effective.noindex === undefined)
       ctx.warn(formatWarn(relFile, code, 0, 'missing-image', `route "${routePath}" has no share image while \`site\` is configured`, 'set `seo({ image: \'/og.png\' })` or add <meta property="og:image" content="..." /> in <Head>'))
   }
   return state

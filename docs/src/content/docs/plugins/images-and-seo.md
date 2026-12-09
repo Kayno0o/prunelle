@@ -136,5 +136,5 @@ When `@prunellejs/seo` is enabled, `prunelle check` warns with file, line, and f
 - Duplicate titles or descriptions across static or prerendered pages (`[seo/duplicate-title]`, `[seo/duplicate-description]`); HTML files shipped as they are from `public/` are no pages of the app and are left out
 - Non-prerendered `noindex` routes still included in the sitemap (`[seo/noindex-in-sitemap]`); prerendered `noindex` pages are automatically omitted from `sitemap.xml`
 - More than 2 preloaded fonts in `seo({ fonts })` (`[seo/excessive-font-preload]`)
-- Missing share image (`og:image` / `seo({ image })`) when `site` is set (`[seo/missing-image]`)
+- Missing share image (`og:image` / `seo({ image })`) when `site` is set, on a route not marked `noindex` (`[seo/missing-image]`)
 - A `seo({ image })` path with no file in `publicDir` (`[seo/missing-image-file]`)

@@ -330,6 +330,26 @@ describe('@prunellejs/seo prunelle check diagnostics (#15)', () => {
     expect(withDefaultImg.warnings).toEqual([])
   })
 
+  it('asks no share image of a route a layout marks noindex (#529)', () => {
+    const dir = makeTemp('prunelle-seo-og-noindex-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/_layout.tsx'), `
+      import { Head } from 'prunelle'
+      export default function Layout(props: { children: unknown }) {
+        return <><Head><meta name="robots" content="noindex, nofollow" /></Head>{props.children}</>
+      }
+    `)
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `
+      import { Head } from 'prunelle'
+      export default function Panel() {
+        return <Head><title>Panel</title><meta name="description" content="A private panel." /></Head>
+      }
+    `)
+
+    const { warnings } = runSeoCheck(dir, { site: 'https://example.test', sitemap: false })
+    expect(warnings.filter(w => w.includes('[seo/missing-image]'))).toEqual([])
+  })
+
   it('counts a <Head> set by a component the page or its layout renders (#491)', () => {
     const dir = makeTemp('prunelle-seo-component-head-')
     mkdirSync(join(dir, 'src/routes/docs'), { recursive: true })
