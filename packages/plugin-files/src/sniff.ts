@@ -1,5 +1,7 @@
 // Magic-byte MIME type detection and allowlist matching (never trusts client-supplied File.type or extensions).
 
+import { REFINED_FROM, refinePlainText, refineZip } from './refine'
+
 export const DEFAULT_ALLOWED_MIMES: readonly string[] = [
   'image/png',
   'image/jpeg',
@@ -59,6 +61,11 @@ const MIME_EXTENSIONS: Record<string, string> = {
   'audio/ogg': 'ogg',
   'audio/wav': 'wav',
   'text/plain': 'txt',
+  'text/csv': 'csv',
+  'application/json': 'json',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
   'text/html': 'html',
   'application/xml': 'xml',
   'application/octet-stream': 'bin',
@@ -177,7 +184,7 @@ function sniffBinaryMime(bytes: Uint8Array): string | undefined {
   if (hasBytesAt(bytes, 0, PDF_SIG))
     return 'application/pdf'
   if (sniffZip(bytes))
-    return 'application/zip'
+    return refineZip(bytes)
   if (hasBytesAt(bytes, 0, GZIP_SIG))
     return 'application/gzip'
   if (sniffWebm(bytes))
@@ -277,7 +284,7 @@ function sniffTextMime(bytes: Uint8Array): string | undefined {
   if (trimmed.startsWith('<?xml'))
     return 'application/xml'
 
-  return 'text/plain'
+  return refinePlainText(bytes, head, end < bytes.byteLength)
 }
 
 /**
@@ -291,8 +298,12 @@ export function sniffMime(bytes: Uint8Array): string | undefined {
 }
 
 // Returns whether `detectedMime` matches at least one entry in `allow` (exact MIME, `type/*`, or wildcard `*/*`).
+// A refined type (JSON, CSV, OOXML) also matches what it was refined from, so an accept list written before refinement keeps working.
 export function mimeMatchesAllowlist(detectedMime: string, allow: readonly string[]): boolean {
   const mime = detectedMime.toLowerCase()
+  const broader = REFINED_FROM[mime]
+  if (broader !== undefined && mimeMatchesAllowlist(broader, allow))
+    return true
   const slash = mime.indexOf('/')
   const major = slash > 0 ? mime.slice(0, slash) : ''
 

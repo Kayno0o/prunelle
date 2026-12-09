@@ -79,7 +79,7 @@ export const files = createFiles({
 
 ## Uploading with magic-byte sniffing (`put()`)
 
-`files.put()` accepts `File | Blob | Uint8Array | ArrayBuffer` and never trusts the client's `Content-Type` header or filename extension. It inspects magic bytes (`sniffMime`) to detect PNG, JPEG, GIF, WebP, AVIF, PDF, ZIP, GZIP, MP4, WebM, MP3, OGG, WAV, ICO, SVG, HTML/XML, and plain UTF-8 text:
+`files.put()` accepts `File | Blob | Uint8Array | ArrayBuffer` and never trusts the client's `Content-Type` header or filename extension. It inspects magic bytes (`sniffMime`) to detect PNG, JPEG, GIF, WebP, AVIF, PDF, ZIP, GZIP, MP4, WebM, MP3, OGG, WAV, ICO, SVG, HTML/XML, and plain UTF-8 text. Text that is JSON or CSV is told apart as `application/json` and `text/csv`, and a zip whose `[Content_Types].xml` names a Word, Excel or PowerPoint main part as `.docx`, `.xlsx` or `.pptx`; a zip that only has the folder names stays `application/zip`, and an `allow` of `text/plain` or `application/zip` still takes the refined types:
 
 ```ts
 // Inside a server action or API route
@@ -115,6 +115,7 @@ The mounted `GET ${basePath}/*key` handler automatically sets:
 
 - `Content-Type` from the sniffed MIME type and `X-Content-Type-Options: nosniff`
 - `ETag` and conditional `If-None-Match` (`304 Not Modified`)
+- `Accept-Ranges: bytes`: one `Range: bytes=a-b` gets `206 Partial Content` with `Content-Range`, a range past the end `416`, and several ranges or an `If-Range` that is not the file's ETag get the whole file
 - `Cache-Control` (`private, no-store` for private/signed responses; for public files, immutable for a year under a key `put()` generated, and `public, no-cache` (revalidated by ETag) under a key you passed, since you may overwrite it)
 - One store lookup per request, with the body streamed from `diskFiles()` and `s3Files()` rather than read into memory (`HEAD` requests use `stat()` alone and never open a body stream). A custom `FileStore` may add `open(key)` for the same; without it the server calls `get()` once.
 - **Active-content hardening**: `Content-Disposition: attachment` and `Content-Security-Policy: default-src 'none'; sandbox` whenever serving active formats (`application/pdf`, `image/svg+xml`, `text/html`, `application/xhtml+xml`, `text/xml`, `application/xml`) so uploaded PDFs, SVGs or HTML files can never execute scripts on your origin. `diskFiles()` writes each object and its metadata with mode `0600`, so other users of the machine cannot read them.

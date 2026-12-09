@@ -34,7 +34,7 @@ Tier: experimental. It may break in any minor release, outside prunelle's two-we
 
 ## Upload, Read, URLs & RGPD Erasure
 
-- `await files.put(input, { prefix?, key?, filename?, public?, maxSize?, allow?, allowEmpty? })`: accepts `File | Blob | Uint8Array | ArrayBuffer`, sniffs real MIME from magic bytes (PNG, JPEG, GIF, WebP, AVIF, PDF, ZIP, GZIP, MP4, WebM, MP3, OGG, WAV, ICO, SVG, HTML/XML, plain UTF-8 text), refuses 0-byte files (`400`) unless `allowEmpty: true`, refuses oversized (`413`) and disallowed/unrecognized MIME (`415`), and returns the normalized `key`.
+- `await files.put(input, { prefix?, key?, filename?, public?, maxSize?, allow?, allowEmpty? })`: accepts `File | Blob | Uint8Array | ArrayBuffer`, sniffs real MIME from magic bytes (PNG, JPEG, GIF, WebP, AVIF, PDF, ZIP, GZIP, MP4, WebM, MP3, OGG, WAV, ICO, SVG, HTML/XML, plain UTF-8 text; JSON and CSV are told from other text, and `.docx`, `.xlsx` and `.pptx` from other zips by their `[Content_Types].xml`, an `allow` of `text/plain` or `application/zip` still taking them), refuses 0-byte files (`400`) unless `allowEmpty: true`, refuses oversized (`413`) and disallowed/unrecognized MIME (`415`), and returns the normalized `key`.
 - `await files.get(key)` / `await files.stat(key)` / `await files.list(prefix?)`.
 - `files.url(key)` -> `/files/<encodedKey>` (serves public files directly; private files and missing keys both return `403` unsigned, so a probe cannot tell them apart; a valid signature on a missing key returns `404`).
 - Provides `PUBLIC_FILES_SERVICE` (`prunelle/config`): `find(path)` gives the public file served at `path` (`{ contentType, etag, bytes() }`), which `@prunellejs/images` resizes for `<Picture src={files.url(key)}>`; a private or missing file is undefined.
@@ -44,7 +44,7 @@ Tier: experimental. It may break in any minor release, outside prunelle's two-we
 
 ## HTTP Serving (`GET ${basePath}/*key`)
 
-- Sets `Content-Type` (from sniffed MIME), `X-Content-Type-Options: nosniff`, `ETag` + `If-None-Match` (`304`), and `Cache-Control` (`private, no-store` for signed/private responses; public files: immutable for a generated key, `public, no-cache` for an explicit one).
+- Sets `Content-Type` (from sniffed MIME), `X-Content-Type-Options: nosniff`, `ETag` + `If-None-Match` (`304`), `Accept-Ranges: bytes` with one `Range: bytes=a-b` answered `206` (`416` when it is past the end; several ranges and `If-Range` with another ETag get the whole file), and `Cache-Control` (`private, no-store` for signed/private responses; public files: immutable for a generated key, `public, no-cache` for an explicit one).
 - One store lookup per request, body streamed. `HEAD` requests call `stat()` only and never open a body stream. `FileStore.open?(key)` returns `{ meta, body() }` (`body()` a stream or bytes, called only on a 200); a store without it is read once through `get()`. `FileMetadata.immutable` marks generated keys.
 - Forces `Content-Disposition: attachment` and `Content-Security-Policy: default-src 'none'; sandbox` for active types (`application/pdf`, `image/svg+xml`, `text/html`, `application/xhtml+xml`, `text/xml`, `application/xml`).
 
