@@ -1,6 +1,7 @@
 import { describe, expect, it, spyOn } from 'bun:test'
 import { build } from '../src/build/index'
 import { checkProject } from '../src/cli/check'
+import { libGzipBytes } from '../src/build/island-validation-weight'
 import { useTempFixtures } from './helpers/fixtures'
 
 const { makeApp } = useTempFixtures()
@@ -32,14 +33,15 @@ const island = (importLine: string, extra = ''): string => [
   '}',
 ].join('\n')
 
-function fixture(books: string, islandSource: string): string {
+function fixture(books: string, islandSource: string, compliance = 'legalNotice: false', extraFiles: Record<string, string> = {}): string {
   return makeApp({
-    'prunelle.config.ts': 'export default { lang: \'en\', compliance: { legalNotice: false } }\n',
+    'prunelle.config.ts': `export default { lang: 'en', compliance: { ${compliance} } }\n`,
     'node_modules/zod/package.json': JSON.stringify({ name: 'zod', version: '4.0.0', type: 'module', main: 'index.js' }),
     'node_modules/zod/index.js': FAKE_ZOD,
     'src/lib/books.ts': books,
     'src/components/BookList.tsx': islandSource,
     'src/routes/index.tsx': 'import BookList from \'../components/BookList\'\nexport default function Home() { return <main><BookList /></main> }\n',
+    ...extraFiles,
   }, { prefix: 'prunelle-531-', linkWorkspace: true })
 }
 
@@ -86,5 +88,69 @@ describe('an island that reaches a validation library through an app file (#531)
     const dir = fixture(SCHEMAS, island('// prunelle-ignore rgesn/island-schema-weight\nimport { STATUS_LABELS } from \'../lib/books\''))
     expect(await buildWarnings(dir)).toEqual([])
     expect(await checkWarnings(dir)).toEqual([])
+  })
+
+  it('is silenced by compliance.ignore in build and in check', async () => {
+    const dir = fixture(SCHEMAS, island('import { STATUS_LABELS } from \'../lib/books\''), 'legalNotice: false, ignore: [\'rgesn/island-schema-weight\']')
+    expect(await buildWarnings(dir)).toEqual([])
+    expect(await checkWarnings(dir)).toEqual([])
+  })
+
+  it('warns for a file reached through another app file, naming the file with the schemas', async () => {
+    const dir = fixture(LABELS_ONLY,island('import { STATUS_LABELS } from \'../lib/a\''), undefined, {
+      'src/lib/schemas.ts': SCHEMAS,
+      'src/lib/a.ts': 'import { STATUS_LABELS } from \'./schemas\'\nexport { STATUS_LABELS }\n',
+    })
+    const [built, checked] = [await buildWarnings(dir), await checkWarnings(dir)]
+    expect(built).toHaveLength(1)
+    expect(built[0]).toContain('which imports zod')
+    expect(built[0]).toContain('src/lib/schemas.ts')
+    expect(checked).toHaveLength(1)
+    expect(checked[0]).toContain('src/lib/schemas.ts')
+  })
+
+  it('warns for a label map re-exported from the file with the schemas', async () => {
+    const dir = fixture(LABELS_ONLY, island('import { STATUS_LABELS } from \'../lib/a\''), undefined, {
+      'src/lib/schemas.ts': SCHEMAS,
+      'src/lib/a.ts': 'export { STATUS_LABELS } from \'./schemas\'\n',
+    })
+    const [built, checked] = [await buildWarnings(dir), await checkWarnings(dir)]
+    expect(built).toHaveLength(1)
+    expect(built[0]).toContain('src/lib/schemas.ts')
+    expect(checked).toHaveLength(1)
+  })
+
+  it('stays quiet in build when the bundler leaves the library out, though check cannot tell', async () => {
+    const dir = fixture(
+      'import { z } from \'zod\'\nexport const STATUS_LABELS = { open: \'Open\' }\nexport const unused = z\n',
+      island('import { STATUS_LABELS } from \'../lib/books\''),
+      undefined,
+      { 'node_modules/zod/package.json': JSON.stringify({ name: 'zod', version: '4.0.0', type: 'module', main: 'index.js', sideEffects: false }), 'node_modules/zod/index.js': 'export const z = { string: () => 1 }\n' },
+    )
+    expect(await buildWarnings(dir)).toEqual([])
+  })
+
+  it('stays quiet in check when a file only imports types from the library', async () => {
+    for (const line of ['import type { ZodType } from \'zod\'', 'import { type ZodType } from \'zod\'']) {
+      const dir = fixture(`${line}\nexport const STATUS_LABELS = { open: 'Open' }\nexport type Shape = ZodType\n`, island('import { STATUS_LABELS } from \'../lib/books\''))
+      expect(await checkWarnings(dir)).toEqual([])
+    }
+  })
+})
+
+describe('libGzipBytes', () => {
+  const weights = (outputs: Record<string, unknown>) => ({
+    metafile: { inputs: {}, outputs } as never,
+    clientDir: '/nonexistent',
+    assetPrefix: '/_p',
+    islandChunks: new Map<string, string>(),
+  })
+
+  it('is undefined when the island chunk is missing from the metafile', () => {
+    expect(libGzipBytes(weights({}), '/_p/gone.js', 'zod')).toBeUndefined()
+  })
+
+  it('is 0 when the chunk is found and holds none of the library', () => {
+    expect(libGzipBytes(weights({ 'a.js': { inputs: { 'src/a.ts': { bytesInOutput: 10 } }, imports: [] } }), '/_p/a.js', 'zod')).toBe(0)
   })
 })

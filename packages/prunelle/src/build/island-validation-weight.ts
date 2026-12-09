@@ -27,8 +27,13 @@ const libOf = (source: string): string | undefined => VALIDATION_LIBS.find(lib =
 
 const importedLibs = (graph: ModuleGraph, file: string): Set<string> => {
   const libs = new Set<string>()
-  for (const { source } of graph.analyses.get(file)?.imports ?? []) {
-    const lib = libOf(source)
+  for (const stmt of graph.analyses.get(file)?.program.body ?? []) {
+    if (stmt.type !== 'ImportDeclaration' || stmt.importKind === 'type')
+      continue
+    // `import { type A } from 'zod'` is erased like `import type`; a bare `import 'zod'` is not.
+    if (stmt.specifiers.length > 0 && stmt.specifiers.every(spec => spec.type === 'ImportSpecifier' && spec.importKind === 'type'))
+      continue
+    const lib = libOf(stmt.source.value)
     if (lib !== undefined)
       libs.add(lib)
   }
@@ -72,8 +77,8 @@ function reaches(graph: ModuleGraph, islands: IslandPlan): Reach[] {
 
 const LIB_INPUT_RE = (lib: string): RegExp => new RegExp(`(?:^|/)node_modules/${lib}/`)
 
-// The library's share of every chunk the island loads eagerly, gzipped at each chunk's own ratio; `undefined` without a metafile, 0 when the bundler left the library out.
-function libGzipBytes(weights: ClientWeights, chunkUrl: string | undefined, lib: string): number | undefined {
+// The library's share of every chunk the island loads eagerly, gzipped at each chunk's own ratio; `undefined` without a metafile or when the island's own chunk is not in it, 0 when the bundler left the library out.
+export function libGzipBytes(weights: ClientWeights, chunkUrl: string | undefined, lib: string): number | undefined {
   const { metafile, clientDir, assetPrefix } = weights
   if (metafile === undefined || chunkUrl === undefined)
     return undefined
@@ -87,8 +92,12 @@ function libGzipBytes(weights: ClientWeights, chunkUrl: string | undefined, lib:
       continue
     seen.add(rel)
     const output = metafile.outputs[rel] ?? metafile.outputs[`./${rel}`]
-    if (output === undefined)
+    if (output === undefined) {
+      // The island's own chunk is not in the metafile: its weight is unknown, not nil.
+      if (seen.size === 1)
+        return undefined
       continue
+    }
     let raw = 0
     for (const [input, info] of Object.entries(output.inputs ?? {})) {
       if (inLib.test(input))
