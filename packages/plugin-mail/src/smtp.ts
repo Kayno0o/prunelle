@@ -47,6 +47,15 @@ const MAX_REPLY_BYTES = 64 * 1024
 const MAX_QUEUED_REPLIES = 100
 const SMTP_LINE_RE = /^(\d{3})(?:([ -])(.*))?$/
 
+// OpenSSL certificate verification codes (and Node's hostname one): a protocol or network failure carries a `code` too, and must still fail.
+const CERTIFICATE_ERROR_CODE_RE = /^(?:UNABLE_TO_(?:GET_ISSUER_CERT|GET_ISSUER_CERT_LOCALLY|VERIFY_LEAF_SIGNATURE|GET_CRL|DECODE_ISSUER_PUBLIC_KEY|DECRYPT_CERT_SIGNATURE)|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|CERT_[A-Z_]+|HOSTNAME_MISMATCH|ERR_TLS_CERT_ALTNAME_INVALID|INVALID_(?:CA|PURPOSE)|PATH_LENGTH_EXCEEDED|CRL_[A-Z_]+|KEYUSAGE_NO_[A-Z_]+|ERROR_IN_CERT_[A-Z_]+)$/
+
+/** True for a failed certificate check, the only TLS error `rejectUnauthorized: false` accepts. */
+export function isCertificateError(error: Error | null | undefined): boolean {
+  const code = (error as { code?: unknown } | null | undefined)?.code
+  return typeof code === 'string' && CERTIFICATE_ERROR_CODE_RE.test(code)
+}
+
 function smtpReplyError(message: string, code: number): Error {
   if (code >= 500 && code <= 599)
     return new MailDeliveryError(message, { retryable: false, statusCode: code })
@@ -124,11 +133,7 @@ class SmtpConnection {
       handshake: (_socket, success, authorizationError) => {
         if (gen !== this.generation)
           return
-        const certAuthErrorOnly = !this.rejectUnauthorized
-          && authorizationError !== null
-          && 'code' in authorizationError
-          && typeof (authorizationError as { code?: unknown }).code === 'string'
-          && (authorizationError as { code: string }).code.length > 0
+        const certAuthErrorOnly = !this.rejectUnauthorized && isCertificateError(authorizationError)
         if (!success && !certAuthErrorOnly) {
           this.fail(authorizationError ?? new Error('@prunellejs/mail (smtp): TLS handshake failed'))
           return

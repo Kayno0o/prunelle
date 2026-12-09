@@ -136,11 +136,9 @@ describe('retryability and SMTP post-DATA safety (#387)', () => {
         expect(rsErr).toBeInstanceOf(Error)
         expect((rsErr as { retryable?: unknown }).retryable).not.toBe(false)
       }
-      for (const code of [408, 429]) {
-        const pmErr = await postmark({ serverToken: 't', endpoint: urlFor(code), retries: 0 }).send(sample).catch((e: unknown) => e)
-        expect(pmErr).toBeInstanceOf(Error)
-        expect((pmErr as { retryable?: unknown }).retryable).not.toBe(false)
-      }
+      const pm429 = await postmark({ serverToken: 't', endpoint: urlFor(429), retries: 0 }).send(sample).catch((e: unknown) => e)
+      expect(pm429).toBeInstanceOf(Error)
+      expect((pm429 as { retryable?: unknown }).retryable).not.toBe(false)
     }
     finally {
       server.stop(true)

@@ -72,7 +72,7 @@ async function sendJsonWithRetry(params: {
     if (res.ok)
       return
     const text = (await res.text()).slice(0, ERROR_BODY_MAX_CHARS)
-    if (!idempotent && res.status >= 500)
+    if (!idempotent && (res.status >= 500 || res.status === 408))
       throw new MailDeliveryUnknownError(provider, mailId, `HTTP ${res.status}: ${text}`)
     const isPermanentClientError = res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429
     const retryable = res.status === 429 || (idempotent && res.status >= 500)

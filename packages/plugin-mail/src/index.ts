@@ -267,6 +267,8 @@ export function createMailer(options: MailerOptions = {}): Mailer {
         activeServer = undefined
         injectJobs = undefined
         serverLang = undefined
+        serverDev = undefined
+        siteHost = undefined
       })
 
       const enablePreview = options.preview !== false && isDevOrTest(api.dev)
