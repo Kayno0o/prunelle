@@ -27,6 +27,7 @@ import {
   staticStringValueOf,
 } from './compliance-rgaa'
 import { checkEcoElement, largePublicFileWarnings } from './compliance-eco'
+import { collectForwardedSrc } from './compliance-forwarded'
 import { COMPLIANCE_RULES, STATEMENT_PLACEHOLDER } from './compliance-rules'
 import { checkThirdPartyComponent, checkThirdPartyElement } from './compliance-third-party'
 import { CSS_IMPORT_RE, CSS_URL_RE, parseOrigin, thirdPartyOrigin } from './compliance-urls'
@@ -238,6 +239,7 @@ export function checkCompliance(
   const isIgnored = (rule: RgaaJsxRule | EcoJsxRule, elementStart: number, attrStart?: number): boolean =>
     hasIgnores && (isIgnoredAt(ignores, rule, elementStart) || (attrStart !== undefined && isIgnoredAt(ignores, rule, attrStart)))
   const thirdPartyIgnored = (offset: number): boolean => hasIgnores && isIgnoredAt(ignores, 'rgpd/third-party-url', offset)
+  const forwarded = collectForwardedSrc(program).attrs
 
   const visitChildren = (node: Node, ancestors: AncestorState, scope: RgaaScope, labelTargets: ReadonlySet<string>): void => {
     const keys = visitorKeys[node.type]
@@ -333,7 +335,7 @@ export function checkCompliance(
           checkRgaaElement(node, tag, ctx)
           checkEcoElement(node, tag, ctx)
           if (ancestors.consentGateDepth === 0)
-            checkThirdPartyElement(node, tag, filename, thirdPartyIgnored, warnings)
+            checkThirdPartyElement(node, tag, filename, thirdPartyIgnored, warnings, forwarded)
         }
       }
       visit(attrs, ancestors, scope, labelTargets)

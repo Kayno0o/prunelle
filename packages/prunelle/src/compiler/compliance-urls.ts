@@ -8,7 +8,7 @@ import { unwrapTsExpr } from './shared'
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]', '0.0.0.0'])
 const EXPR_PLACEHOLDER = '__prunelle_expr__'
 const LOADING_LINK_RELS = new Set(['stylesheet', 'preload', 'preconnect', 'dns-prefetch', 'modulepreload', 'prefetch', 'prerender', 'icon', 'apple-touch-icon', 'manifest'])
-const SRC_TAGS = new Set(['script', 'iframe', 'img', 'video', 'audio', 'source', 'embed', 'track'])
+export const SRC_TAGS = new Set(['script', 'iframe', 'img', 'video', 'audio', 'source', 'embed', 'track'])
 const SRCSET_TAGS = new Set(['img', 'source'])
 // SVG elements whose href fetches a resource.
 const SVG_HREF_TAGS = new Set(['image', 'use', 'feImage'])
@@ -163,13 +163,13 @@ export function unreadableLoads(element: JSXElement, tag: string): Array<{ attr:
 // A link component takes the visitor somewhere else, it does not load anything.
 const LINK_COMPONENT_RE = /(?:^|\.)(?:\w*Link|A|Anchor)$/
 
-/** Third-party origins a component receives as a literal `src`, `href` or `url` prop, which it may well load. */
-export function thirdPartyComponentLoads(element: JSXElement, tag: string): ThirdPartyLoad[] {
+/** Third-party origins an element receives as literal values of the props `names`. */
+export function thirdPartyPropLoads(element: JSXElement, names: Iterable<string>, skipHref = false): ThirdPartyLoad[] {
   const out: ThirdPartyLoad[] = []
   const attrs = element.openingElement.attributes
-  for (const name of ['src', 'href', 'url']) {
+  for (const name of names) {
     const attr = findAttr(attrs, name)
-    if (attr === undefined || (name === 'href' && LINK_COMPONENT_RE.test(tag)))
+    if (attr === undefined || (skipHref && name === 'href'))
       continue
     for (const url of attrStrings(attr)) {
       const origin = thirdPartyOrigin(url.split(EXPR_PLACEHOLDER, 1)[0]!)
@@ -178,6 +178,11 @@ export function thirdPartyComponentLoads(element: JSXElement, tag: string): Thir
     }
   }
   return out
+}
+
+/** Third-party origins a component receives as a literal `src`, `href` or `url` prop, which it may well load. */
+export function thirdPartyComponentLoads(element: JSXElement, tag: string): ThirdPartyLoad[] {
+  return thirdPartyPropLoads(element, ['src', 'href', 'url'], LINK_COMPONENT_RE.test(tag))
 }
 
 /** Distinct third-party origins each loading attribute of a plain element points at. */

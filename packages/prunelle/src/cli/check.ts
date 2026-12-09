@@ -18,6 +18,7 @@ import { findUnknownStatusPages } from '../build/status-pages'
 import { analyzeModule } from '../compiler/analyze'
 import { findCachedRoutePrivateReads } from '../compiler/cacheability'
 import { collectProjectComplianceWarnings, pluginChecksTitle, pluginSetsLang, shouldEmitWarning } from '../compiler/compliance'
+import { graphForwardedSrcWarnings } from '../compiler/compliance-forwarded-calls'
 import { collectMistakes, PrunelleMistake, serverOnlyTagError } from '../compiler/mistakes'
 import { DIAGNOSTIC_PREFIX_RE, formatDiagnostic, formatLoc } from '../compiler/shared'
 import { createAppContext, loadConfig, resolvePlugins, runWithAppContext } from '../plugins/index'
@@ -350,7 +351,7 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
     errors.push(formatIslandIssue(issue, root, sources))
   warnings.push(...formatIslandValueWarnings(islands.valueUses, root, graph, f => sourceOf(f, sources), compliance))
   warnings.push(...formatIslandSchemaWarnings(graph, islands, f => sourceOf(f, sources), compliance))
-  for (const { file, warning } of islands.promotedWarnings) {
+  for (const { file, warning } of [...islands.promotedWarnings, ...graphForwardedSrcWarnings(graph, unparsable)]) {
     if (!isInNodeModules(file) && shouldEmitWarning(warning, compliance, site))
       warnings.push(formatDiagnostic(locOf(root, file, sources, warning.start), warning.message.replaceAll(file, relPosix(root, file)), 'warning'))
   }

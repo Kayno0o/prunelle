@@ -15,6 +15,7 @@ import type { BundleReport, IslandOrigin } from './report'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { collectProjectComplianceWarnings, pluginChecksTitle, pluginSetsLang, shouldEmitWarning } from '../compiler/compliance'
+import { graphForwardedSrcWarnings } from '../compiler/compliance-forwarded-calls'
 import { formatCodeFrame, formatDiagnostic, formatLoc } from '../compiler/shared'
 import { createAppContext, loadConfig, resolvePlugins, runWithAppContext } from '../plugins/index'
 import { actionHash } from '../server/action-hash'
@@ -190,7 +191,7 @@ function emitBuildWarnings(run: BuildRun, graph: ModuleGraph, routeFiles: readon
     for (const warning of analysis.warnings)
       emitOne(file, warning)
   }
-  for (const { file, warning } of promotedWarnings)
+  for (const { file, warning } of [...promotedWarnings, ...graphForwardedSrcWarnings(graph)])
     emitOne(file, warning)
   if (!run.isDev) {
     const projectWarnings = collectProjectComplianceWarnings({ root: run.root, srcDir: join(run.root, 'src'), routesDir: run.routesDir, publicDir: run.publicDir, routeFiles, analyses: graph.analyses, source: file => graph.source(file), compliance: run.compliance, consentMaxAge: run.consentMaxAge, site: run.site, lang: run.lang, langFromPlugin: pluginSetsLang(run.plugins), titleChecked: pluginChecksTitle(run.plugins) })
