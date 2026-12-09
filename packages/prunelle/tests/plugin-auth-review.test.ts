@@ -1,14 +1,18 @@
 // Findings of the independent review of @prunellejs/auth (0.11.6): each test names its finding.
 
-import { describe, expect, spyOn, test } from 'bun:test'
+import { afterAll, describe, expect, spyOn, test } from 'bun:test'
 import type { RateLimiter, RequestContext } from 'prunelle/server'
 import { argon2Params } from '../../plugin-auth/src/crypto'
 import { authLimits } from '../../plugin-auth/src/http'
+import type { AuthStore } from '../../plugin-auth/src/index'
 import { createAuth, generateTotpCode, memoryAuthStore } from '../../plugin-auth/src/index'
+import { sqliteAuthStore } from '../../plugin-auth/src/sqlite'
 import { testApp } from '../src/test/index'
 import { useTempFixtures } from './helpers/fixtures'
+import { dropIsolatedPostgres, postgresAuthStores } from './helpers/postgres-auth'
 
 const { minimalApp } = useTempFixtures('prunelle-auth-review-')
+afterAll(dropIsolatedPostgres)
 const SECRET = 'review-secret-must-be-at-least-32-bytes!!'
 const json = { accept: 'application/json' }
 
@@ -203,6 +207,47 @@ describe('L7: a TLS proxy with neither site nor trustProxy is warned about once'
     expect(await signInThroughProxy({ trustProxy: true })).toEqual([])
     expect(await signInThroughProxy({ site: 'https://app.example.com' })).toEqual([])
   })
+})
+
+describe('L8: a new reset or verification link revokes the older live ones', () => {
+  test('the first of two reset links stops working once the second is issued', async () => {
+    const auth = createAuth({ store: memoryAuthStore(), secret: SECRET, site: 'http://localhost', rateLimit: false })
+    const app = await testApp({ root: minimalApp(), plugins: [auth] })
+    await auth.createUser({ email: 'a@example.com', password: 'very-strong-password-123', emailVerified: true })
+    const first = tokenOf((await auth.requestPasswordReset('a@example.com', 'http://localhost'))!)
+    const second = tokenOf((await auth.requestPasswordReset('a@example.com', 'http://localhost'))!)
+    expect((await app.post('/auth/reset-password', { token: first, password: 'brand-new-password-123' }, json)).status).toBe(400)
+    expect((await app.post('/auth/reset-password', { token: second, password: 'brand-new-password-123' }, json)).status).toBe(200)
+  })
+
+  test('a verification link leaves a magic link alone, and the older verification link dies', async () => {
+    const auth = createAuth({ store: memoryAuthStore(), secret: SECRET, site: 'http://localhost', rateLimit: false })
+    const app = await testApp({ root: minimalApp(), plugins: [auth] })
+    await auth.createUser({ email: 'a@example.com', password: 'very-strong-password-123', emailVerified: false })
+    const magic = tokenOf(await auth.sendMagicLink('a@example.com', 'http://localhost'))
+    const first = tokenOf(await auth.sendVerificationEmail('a@example.com', 'http://localhost'))
+    const second = tokenOf(await auth.sendVerificationEmail('a@example.com', 'http://localhost'))
+    expect((await app.post('/auth/verify-email', { token: first }, json)).status).toBe(400)
+    expect((await app.post('/auth/verify-email', { token: second }, json)).status).toBe(200)
+    expect((await app.post('/auth/magic-link/verify', { token: magic }, json)).status).toBe(200)
+  })
+
+  for (const [label, makeStore] of [['memoryAuthStore', () => memoryAuthStore() as AuthStore], ['sqliteAuthStore', () => sqliteAuthStore(':memory:') as AuthStore], ...postgresAuthStores()] as const) {
+    test(`${label}.deleteUserTokens drops one kind of one account's tokens`, async () => {
+      const store = makeStore()
+      const now = Date.now()
+      await store.createUser({ id: 'u1', email: 'a@example.com', emailVerified: true, roles: [], createdAt: now, updatedAt: now })
+      await store.createUser({ id: 'u2', email: 'b@example.com', emailVerified: true, roles: [], createdAt: now, updatedAt: now })
+      for (const [tokenHash, userId, kind] of [['t1', 'u1', 'reset-password'], ['t2', 'u1', 'reset-password'], ['t3', 'u1', 'verify-email'], ['t4', 'u2', 'reset-password']] as const)
+        await store.createToken({ tokenHash, userId, email: `${userId}@example.com`, kind, expiresAt: now + 60_000 })
+      await store.deleteUserTokens!('u1', 'reset-password')
+      expect(await store.consumeToken('t1', 'reset-password')).toBeUndefined()
+      expect(await store.consumeToken('t2', 'reset-password')).toBeUndefined()
+      expect(await store.consumeToken('t3', 'verify-email')).toBeDefined()
+      expect(await store.consumeToken('t4', 'reset-password')).toBeDefined()
+      await store.close?.()
+    })
+  }
 })
 
 describe('H1: claiming an unverified account clears the squatter second factors', () => {

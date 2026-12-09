@@ -207,6 +207,7 @@ function prepareCoreQueries(db: Database) {
       'DELETE FROM prunelle_auth_tokens WHERE token_hash = ? AND kind = ? RETURNING *',
     ),
     qDelUserTokens: db.query<null, [string]>('DELETE FROM prunelle_auth_tokens WHERE user_id = ?'),
+    qDelUserKindTokens: db.query<null, [string, TokenKind]>('DELETE FROM prunelle_auth_tokens WHERE user_id = ? AND kind = ?'),
     qDelEmailTokens: db.query<null, [string]>('DELETE FROM prunelle_auth_tokens WHERE email = ?'),
   }
 }
@@ -378,7 +379,7 @@ function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
     qUserById, qUnverifiedUserIds, qUserByEmail, qUserByUsername, qInsertUser,
     qGetSession, qListUserSessions, qInsertSession, qTouchSession, qDelSession, qDelUserSessions,
     qGetOAuth, qLinkOAuth, qDelUserOAuth,
-    qInsertToken, qConsumeToken,
+    qInsertToken, qConsumeToken, qDelUserKindTokens,
   } = queries
 
   const ext = createSqliteStoreExt(db)
@@ -499,6 +500,9 @@ function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
     },
     createToken(token: VerificationToken) {
       qInsertToken.run(token.tokenHash, token.userId ?? null, normalizeEmail(token.email), token.kind, token.expiresAt)
+    },
+    deleteUserTokens(userId, kind) {
+      qDelUserKindTokens.run(userId, kind)
     },
     consumeToken(tokenHash, kind) {
       const row = qConsumeToken.get(tokenHash, kind)

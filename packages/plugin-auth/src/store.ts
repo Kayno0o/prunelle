@@ -120,6 +120,8 @@ export interface AuthStore<TUser extends AuthUser = AuthUser> extends AuthStoreE
 
   createToken(token: VerificationToken): void | Promise<void>
   consumeToken(tokenHash: string, kind: TokenKind): VerificationToken | undefined | Promise<VerificationToken | undefined>
+  /** Deletes every token of `kind` issued for the user, so a new link replaces the older ones. Optional: without it older reset and verification links stay valid until they expire. */
+  deleteUserTokens?(userId: string, kind: TokenKind): void | Promise<void>
 
   pruneExpired(options?: PruneOptions): void | Promise<void>
   close?(): void | Promise<void>
@@ -467,6 +469,12 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
       if (token.userId !== undefined && !state.users.has(token.userId))
         throw missingParent()
       state.tokens.set(token.tokenHash, { ...token, email: normalizeEmail(token.email) })
+    },
+    deleteUserTokens(userId, kind) {
+      for (const [hash, tok] of state.tokens) {
+        if (tok.userId === userId && tok.kind === kind)
+          state.tokens.delete(hash)
+      }
     },
     consumeToken(tokenHash, kind) {
       const tok = state.tokens.get(tokenHash)

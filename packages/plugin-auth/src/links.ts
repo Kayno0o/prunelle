@@ -75,6 +75,9 @@ export function createLinkService<TUser extends AuthUser = AuthUser>(deps: LinkS
       ? `${randomToken(32)}.${passwordTag(kind, boundUser)}`
       : randomToken(32)
     const tokenHash = sha256Hex(rawToken)
+    // A new link replaces the older live ones of its kind, so a mail that leaked earlier stops working.
+    if (userId !== undefined)
+      await sessions.observeAsync(store.deleteUserTokens?.(userId, kind))
     await sessions.observeAsync(store.createToken({
       tokenHash,
       ...(userId !== undefined ? { userId } : {}),
