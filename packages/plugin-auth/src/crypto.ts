@@ -35,7 +35,7 @@ export function hmacSha256Bytes(secret: string, value: string): Uint8Array {
   return new Uint8Array(hasher.digest())
 }
 
-const UTF8_ENCODER =new TextEncoder()
+const UTF8_ENCODER = new TextEncoder()
 const UTF8_DECODER = new TextDecoder()
 const HKDF_SALT = UTF8_ENCODER.encode('prunelle-auth-v1')
 const TOTP_KEY_INFO = UTF8_ENCODER.encode('totp-secret-aes-256-gcm')
