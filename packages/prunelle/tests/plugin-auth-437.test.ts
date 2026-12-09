@@ -10,7 +10,7 @@ import { useTempFixtures } from './helpers/fixtures'
 import { dropIsolatedPostgres, ensureIsolatedPostgresUrl, postgresAuthStores } from './helpers/postgres-auth'
 
 const { minimalApp } = useTempFixtures('prunelle-auth-437-')
-afterAll(dropIsolatedPostgres)
+afterAll(dropIsolatedPostgres, 30_000)
 
 const SECRET = 'totp-confirm-437-secret-at-least-32-bytes!!'
 

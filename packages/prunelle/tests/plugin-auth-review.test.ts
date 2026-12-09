@@ -12,7 +12,7 @@ import { useTempFixtures } from './helpers/fixtures'
 import { dropIsolatedPostgres, postgresAuthStores } from './helpers/postgres-auth'
 
 const { minimalApp } = useTempFixtures('prunelle-auth-review-')
-afterAll(dropIsolatedPostgres)
+afterAll(dropIsolatedPostgres, 30_000)
 const SECRET = 'review-secret-must-be-at-least-32-bytes!!'
 const json = { accept: 'application/json' }
 

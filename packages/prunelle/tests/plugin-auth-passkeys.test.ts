@@ -10,7 +10,7 @@ import { COSE_ALG_ES256, derToRawEcdsa, verifyWebAuthnSignature } from '../../pl
 import { testApp } from '../src/test/index'
 
 const { makeTemp, minimalApp } = useTempFixtures('prunelle-auth-passkeys-')
-afterAll(dropIsolatedPostgres)
+afterAll(dropIsolatedPostgres, 30_000)
 
 function extractCookie(res: Response, name: string): string | undefined {
   for (const h of res.headers.getSetCookie()) {

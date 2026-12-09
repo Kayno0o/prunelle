@@ -17,7 +17,7 @@ afterEach(async () => {
     rmSync(dir, { recursive: true, force: true })
 })
 
-afterAll(dropIsolatedPostgres)
+afterAll(dropIsolatedPostgres, 30_000)
 
 function sqliteSpec(): string {
   const dir = mkdtempSync(join(tmpdir(), 'prunelle-store-'))
