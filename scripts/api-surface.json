@@ -242,6 +242,16 @@
     "IconifyNames": "interface { icons: Record<string, unknown>; aliases?: Record<string, unknown> | undefined }",
     "IconPage": "interface { limit?: number | undefined; offset?: number | undefined }"
   },
+  "@prunellejs/images": {
+    "image": "value: (asset: ImageAsset | string, options?: ImageHelperOptions) => ImgSpreadProps",
+    "ImageAsset": "interface { src: string; width: number; height: number; webpSrcset?: string | undefined; avifSrcset?: string | undefined }",
+    "ImageHelperOptions": "interface { sizes?: string | undefined; priority?: boolean | undefined }",
+    "ImgSpreadProps": "interface { src: string; srcset?: string | undefined; sizes?: string | undefined; width?: number | undefined; height?: number | undefined; loading?: \"eager\" | \"lazy\" | undefined; decoding?: \"async\" | \"auto\" | \"sync\" | undefined; fetchpriority?: \"auto\" | \"high\" | \"low\" | undefined }",
+    "Picture": "value: ({ src, alt, sizes, priority, class: cls, pictureClass, ...rest }: PictureProps) => PrunelleChild",
+    "PictureProps": "interface { [key: string]: unknown; src: ImageAsset | string; alt: string; sizes?: string | undefined; priority?: boolean | undefined; class?: string | undefined; pictureClass?: string | undefined }",
+    "readImageDimensions": "value: (bytes: Uint8Array) => undefined | { width: number; height: number; }"
+  },
+  "@prunellejs/images/ambient": {},
   "@prunellejs/images/plugin": {
     "configureShareCard": "value: (defaults: ShareCardDefaults) => void",
     "CONTENT_IMAGE_RESOLVER_SERVICE": "value: ServiceKey<ContentImageResolver>",
@@ -257,7 +267,6 @@
     "ShareCardDefaults": "interface { site?: string | undefined; publicDir?: string | undefined; cacheDir?: string | undefined; background?: string | undefined; color?: string | undefined; accent?: string | undefined; mutedColor?: string | undefined; fontFamily?: string | undefined; width?: number | undefined; height?: number | undefined }",
     "ShareCardInput": "interface { title: string; subtitle?: string | undefined; badge?: string | undefined; image?: string | undefined; background?: string | undefined; color?: string | undefined; accent?: string | undefined }"
   },
-  "@prunellejs/images/ambient": {},
   "@prunellejs/jobs": {
     "assertValidTimeZone": "value: (timeZone: string) => void",
     "BackoffStrategy": "type = \"exponential\" | \"fixed\" | number",
@@ -723,7 +732,7 @@
     "ResourceOptions": "interface<T> { initial?: T | undefined }",
     "ResourceRun": "interface { readonly signal: AbortSignal }",
     "root": "value: <T>(fn: (dispose: () => void) => T) => T",
-    "RouteContext": "type<Path extends string = string> = RequestContext<string extends Path ? Record<string, string> : ExtractRouteParams<Path>>",
+    "RouteContext": "type<Path extends string = string, Query extends StandardSchemaV1<unknown, unknown> | undefined = undefined> = RequestContext<string extends Path ? Record<string, string> : ExtractRouteParams<Path>> & (Query extends StandardSchemaV1<unknown, unknown> ? { query: InferOutput<Query>; } : unknown)",
     "RoutePattern": "type = string",
     "runWithOwner": "value: <T>(owner: Owner | undefined, fn: () => T) => T",
     "selector": "value: <T, U = T>(source: () => T, fn?: (key: U, value: T) => boolean) => Selector<U>",
@@ -942,8 +951,8 @@
     "raw": "value: (html: string) => Html",
     "readStringFields": "value: (request: Request) => Promise<Record<string, string>>",
     "RequestConsent": "interface { readonly decided: boolean; readonly decidedAt: Date | undefined; readonly categories: ReadonlyArray<string>; readonly labels: Readonly<Record<string, string>>; readonly endpoint: string; readonly lang: string; has: (category: string) => boolean; all: () => Record<string, boolean> }",
-    "RequestContext": "interface<Params = Record<string, string>> { request: Request; url: URL; params: Params; cookies: Cookies; consent: RequestConsent; locals: PrunelleLocals; input?: unknown; ip?: string | undefined; readonly requestId: string; readonly region?: string | undefined; json: (data: unknown, init?: ResponseInit) => Response; text: (body: string, init?: ResponseInit) => Response; redirect: (location: string, status?: 301 | 302 | 303 | 307 | 308, options?: RedirectOptions) => Response; deny: (status: number, message: string, fieldErrors?: Record<string, string>) => Response }",
-    "RouteContext": "type<Path extends string = string> = RequestContext<string extends Path ? Record<string, string> : ExtractRouteParams<Path>>",
+    "RequestContext": "interface<Params = Record<string, string>> { request: Request; url: URL; params: Params; cookies: Cookies; consent: RequestConsent; locals: PrunelleLocals; input?: unknown; ip?: string | undefined; readonly requestId: string; readonly region?: string | undefined; json: (data: unknown, init?: ResponseInit) => Response; text: (body: string, init?: ResponseInit) => Response; redirect: (location: string, status?: 301 | 302 | 303 | 307 | 308, options?: RedirectOptions) => Response; deny: (status: number, message: string, fieldErrors?: Record<string, string>) => Response; status: (code: number) => void }",
+    "RouteContext": "type<Path extends string = string, Query extends StandardSchemaV1<unknown, unknown> | undefined = undefined> = RequestContext<string extends Path ? Record<string, string> : ExtractRouteParams<Path>> & (Query extends StandardSchemaV1<unknown, unknown> ? { query: InferOutput<Query>; } : unknown)",
     "RoutePattern": "type = string",
     "safeEqual": "value: (a: string, b: string) => boolean",
     "safeRedirect": "value: (target: null | string | undefined, fallback?: string) => string",
@@ -1072,7 +1081,7 @@
     "ManualAudit": "interface { date: Date; rate: number }",
     "MatcherValue": "type<Name extends string> = Name extends keyof ParamMatcherTypes ? ParamMatcherTypes[Name] : string",
     "MergeParams": "type<A, B> = unknown extends B ? A : { [K in keyof (Omit<A, keyof B> & B)]: (Omit<A, keyof B> & B)[K]; }",
-    "ModuleAnalysis": "interface { filename: string; program: Program; hasAsyncDefault: boolean; hasLoadExport: boolean; hasJsx: boolean; hasJsxSpread: boolean; jsxNodes: WeakSet<Node>; exprContext?: ExprContext | undefined; hasPrerender: boolean; lang?: string | undefined; prerenderFalse: boolean; cache?: RouteCacheSpec | undefined; hasPaths: boolean; usesRenderContext: boolean; defaultHydrate: string | undefined; hydrateUses: Map<string, Set<string>>; hydrateModes: Set<string>; jsxTags: Set<string>; asyncLocals: Set<string>; stateExports: Array<string>; signalExports: Array<string>; defaultDataKeys?: Array<string> | undefined; exportedActions: Array<string>; imports: Array<ImportInfo>; dynamicImports: Array<{ source: string; start: number; }>; reexports: Array<ReexportInfo>; exportedNames: Array<string>; bindings: Array<BindingFacts>; exportLocals: Map<string, string>; warnings: Array<CompilerWarning>; nodeEnvReads: Array<number>; isInteractive: boolean; interactiveReason: string | undefined; interactiveOffset: number | undefined; exports: Map<string, ExportFacts>; localIslands: Map<string, Fact>; staticJsxTags: Set<string>; islandSpans: Array<[number, number]>; browserSpans: Array<[number, number]>; serverOnly: ServerOnlyInIsland | undefined }",
+    "ModuleAnalysis": "interface { filename: string; program: Program; hasAsyncDefault: boolean; hasLoadExport: boolean; hasJsx: boolean; hasJsxSpread: boolean; jsxNodes: WeakSet<Node>; exprContext?: ExprContext | undefined; hasPrerender: boolean; lang?: string | undefined; noLayouts?: boolean | undefined; prerenderFalse: boolean; cache?: RouteCacheSpec | undefined; hasPaths: boolean; usesRenderContext: boolean; defaultHydrate: string | undefined; hydrateUses: Map<string, Set<string>>; hydrateModes: Set<string>; jsxTags: Set<string>; asyncLocals: Set<string>; stateExports: Array<string>; signalExports: Array<string>; defaultDataKeys?: Array<string> | undefined; exportedActions: Array<string>; imports: Array<ImportInfo>; dynamicImports: Array<{ source: string; start: number; }>; reexports: Array<ReexportInfo>; exportedNames: Array<string>; bindings: Array<BindingFacts>; exportLocals: Map<string, string>; warnings: Array<CompilerWarning>; nodeEnvReads: Array<number>; isInteractive: boolean; interactiveReason: string | undefined; interactiveOffset: number | undefined; exports: Map<string, ExportFacts>; localIslands: Map<string, Fact>; staticJsxTags: Set<string>; islandSpans: Array<[number, number]>; browserSpans: Array<[number, number]>; serverOnly: ServerOnlyInIsland | undefined }",
     "NavigationConfig": "interface { viewTransitions?: boolean | undefined; prefetch?: Eagerness | false | undefined; prerender?: Eagerness | boolean | undefined }",
     "ObjectTypePrimitives": "interface { prims: Set<string>; numPrims: Set<string>; strPrims: Set<string>; primSignals: Set<string>; arrayProps: Set<string>; arrayElemPrims: Map<string, Set<string>>; arrayElemObjInfo: Map<string, ObjectTypePrimitives>; primArrayElemKinds: Map<string, PrimitiveKind>; nestedPrims: Map<string, Set<string>> }",
     "OpenOptions": "interface { reducedMotion?: boolean | undefined; viewport?: undefined | { width: number; height: number; } }",
@@ -1095,7 +1104,7 @@
     "SegmentParam": "type<Seg extends string> = Seg extends `(${string})` ? unknown : Seg extends `[[${infer Spec}]]` ? { [K in ParseParamSpec<Spec>[0]]?: ParseParamSpec<Spec>[1] | undefined; } : Seg extends `[...${infer Spec}]` ? { [K in ParseParamSpec<Spec>[0]]: string; } : Seg extends `[${infer Spec}]` ? { [K in ParseParamSpec<Spec>[0]]: ParseParamSpec<Spec>[1]; } : Seg extends `*${infer Spec}` ? { [K in ParseParamSpec<Spec>[0] extends \"\" ? \"rest\" : ParseParamSpec<Spec>[0]]: string; } : Seg extends `:${infer Spec}?` ? { [K in ParseParamSpec<Spec>[0]]?: ParseParamSpec<Spec>[1] | undefined; } : Seg extends `:${infer Spec}` ? { [K in ParseParamSpec<Spec>[0]]: ParseParamSpec<Spec>[1]; } : unknown",
     "ServeOptions": "interface { reusePort?: boolean | undefined }",
     "ServerOnlyInIsland": "interface { tag: string; island: string; reason: string; offset: number }",
-    "SlimAnalysis": "type = { lang?: string | undefined | undefined; filename: string; hasAsyncDefault: boolean; hasLoadExport: boolean; hasJsx: boolean; hasJsxSpread: boolean; hasPrerender: boolean; prerenderFalse: boolean; cache?: RouteCacheSpec | undefined; hasPaths: boolean; usesRenderContext: boolean; defaultHydrate: string | undefined; hydrateUses: Map<string, Set<string>>; hydrateModes: Set<string>; jsxTags: Set<string>; asyncLocals: Set<string>; stateExports: string[]; signalExports: string[]; defaultDataKeys?: string[] | undefined | undefined; exportedActions: string[]; imports: ImportInfo[]; dynamicImports: { source: string; start: number; }[]; reexports: ReexportInfo[]; exportedNames: string[]; bindings: BindingFacts[]; exportLocals: Map<string, string>; warnings: CompilerWarning[]; nodeEnvReads: number[]; isInteractive: boolean; interactiveReason: string | undefined; interactiveOffset: number | undefined; exports: Map<string, ExportFacts>; localIslands: Map<string, Fact>; staticJsxTags: Set<string>; islandSpans: [number, number][]; browserSpans: [number, number][]; serverOnly: ServerOnlyInIsland | undefined; }",
+    "SlimAnalysis": "type = { lang?: string | undefined | undefined; filename: string; hasAsyncDefault: boolean; hasLoadExport: boolean; hasJsx: boolean; hasJsxSpread: boolean; hasPrerender: boolean; noLayouts?: boolean | undefined | undefined; prerenderFalse: boolean; cache?: RouteCacheSpec | undefined; hasPaths: boolean; usesRenderContext: boolean; defaultHydrate: string | undefined; hydrateUses: Map<string, Set<string>>; hydrateModes: Set<string>; jsxTags: Set<string>; asyncLocals: Set<string>; stateExports: string[]; signalExports: string[]; defaultDataKeys?: string[] | undefined | undefined; exportedActions: string[]; imports: ImportInfo[]; dynamicImports: { source: string; start: number; }[]; reexports: ReexportInfo[]; exportedNames: string[]; bindings: BindingFacts[]; exportLocals: Map<string, string>; warnings: CompilerWarning[]; nodeEnvReads: number[]; isInteractive: boolean; interactiveReason: string | undefined; interactiveOffset: number | undefined; exports: Map<string, ExportFacts>; localIslands: Map<string, Fact>; staticJsxTags: Set<string>; islandSpans: [number, number][]; browserSpans: [number, number][]; serverOnly: ServerOnlyInIsland | undefined; }",
     "StandardJSONSchemaConverter": "interface { readonly input: (options: StandardJSONSchemaOptions) => Record<string, unknown>; readonly output?: ((options: StandardJSONSchemaOptions) => Record<string, unknown>) | undefined }",
     "StandardJSONSchemaOptions": "interface { readonly target: StandardJSONSchemaTarget; readonly libraryOptions?: Record<string, unknown> | undefined }",
     "StandardJSONSchemaTarget": "type = \"draft-07\" | \"draft-2020-12\" | \"openapi-3.0\" | ({} & string)",
@@ -1104,14 +1113,5 @@
     "TestModule": "type<P extends string> = P extends never ? PrunelleModules[P] : Record<string, unknown>",
     "VoidElementTagName": "type = \"area\" | \"base\" | \"br\" | \"col\" | \"embed\" | \"hr\" | \"img\" | \"input\" | \"link\" | \"meta\" | \"param\" | \"source\" | \"track\" | \"wbr\"",
     "WritableKeys": "type<T> = { [K in keyof T]-?: string extends K ? never : number extends K ? never : symbol extends K ? never : (<F>() => F extends { [Q in K]: T[K]; } ? 1 : 2) extends <F>() => F extends { -readonly [Q in K]: T[K]; } ? 1 : 2 ? K : never; }[keyof T]"
-  },
-  "@prunellejs/images": {
-    "image": "value: (asset: ImageAsset | string, options?: ImageHelperOptions) => ImgSpreadProps",
-    "ImageAsset": "interface { src: string; width: number; height: number; webpSrcset?: string | undefined; avifSrcset?: string | undefined }",
-    "ImageHelperOptions": "interface { sizes?: string | undefined; priority?: boolean | undefined }",
-    "ImgSpreadProps": "interface { src: string; srcset?: string | undefined; sizes?: string | undefined; width?: number | undefined; height?: number | undefined; loading?: \"eager\" | \"lazy\" | undefined; decoding?: \"async\" | \"auto\" | \"sync\" | undefined; fetchpriority?: \"auto\" | \"high\" | \"low\" | undefined }",
-    "Picture": "value: ({ src, alt, sizes, priority, class: cls, pictureClass, ...rest }: PictureProps) => PrunelleChild",
-    "PictureProps": "interface { [key: string]: unknown; src: ImageAsset | string; alt: string; sizes?: string | undefined; priority?: boolean | undefined; class?: string | undefined; pictureClass?: string | undefined }",
-    "readImageDimensions": "value: (bytes: Uint8Array) => undefined | { width: number; height: number; }"
   }
 }

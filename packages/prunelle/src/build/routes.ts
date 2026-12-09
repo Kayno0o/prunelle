@@ -185,6 +185,8 @@ export function routeExportProblemLocation(analysis: ModuleAnalysis, file: strin
     if (fix !== undefined)
       return { message: `export ${name} in ${file}: ${fix}.`, offset: findExportOffset(analysis, name) }
   }
+  if (analysis.exportedNames.includes('query') && !analysis.hasLoadExport)
+    return { message: `export const query in ${file}: the page has no load() to read it: export async function load(ctx: RouteContext<'/path', typeof query>) and read ctx.query, or remove the export.`, offset: findExportOffset(analysis, 'query') }
   for (const stmt of analysis.program.body) {
     if (stmt.type !== 'ExportNamedDeclaration' || stmt.declaration?.type !== 'VariableDeclaration')
       continue
@@ -195,7 +197,9 @@ export function routeExportProblemLocation(analysis: ModuleAnalysis, file: strin
         return { message: `export const paths in ${file}: export function paths() returning the URLs, such as () => ['/posts/a'].`, offset: d.start }
       if (name === 'lang' && !(init?.type === 'Literal' && typeof init.value === 'string' && LANG_TAG_RE.test(init.value)))
         return { message: `${init?.type === 'Literal' ? `lang = ${init.raw ?? String(init.value)}` : 'lang set at runtime'} in ${file}: write the language the page is written in, such as lang = 'fr' or lang = 'en-GB'.`, offset: d.start }
-      if (name === 'idleTimeout' && !(init?.type === 'Literal' && parseCacheDuration(init.value, true) !== undefined))
+      if (name === 'layouts' && !(init?.type === 'Literal' && init.value === false))
+        return { message: `${init?.type === 'Literal' ? `layouts = ${init.raw ?? String(init.value)}` : 'layouts set at runtime'} in ${file}: write layouts = false to render the page without the layouts above it, or remove the export to keep them.`, offset: d.start }
+      if (name === 'idleTimeout' &&!(init?.type === 'Literal' && parseCacheDuration(init.value, true) !== undefined))
         return { message: `${idleTimeoutText(init) ?? 'idleTimeout set at runtime'} in ${file}: write the seconds a request may stay silent, such as idleTimeout = 120 or idleTimeout = '5m', or 0 for no limit.`, offset: d.start }
       if (name === 'prerender' && !(init?.type === 'Literal' && typeof init.value === 'boolean'))
         return { message: `${init?.type === 'Literal' ? `prerender = ${init.raw ?? String(init.value)}` : 'prerender set at runtime'} in ${file}: write prerender = true or prerender = false.`, offset: d.start }
@@ -366,6 +370,11 @@ export function discoverRouteMatchers(options: {
   }
 
   return { customFiles, problems }
+}
+
+/** The `_layout.tsx` files wrapping a page, outermost first: none for a page that exports `layouts = false`. */
+export function pageLayoutFiles(routesDir: string, file: string, analysis: ModuleAnalysis | undefined): string[] {
+  return analysis?.noLayouts === true ? [] : ancestorFiles(routesDir, file, ['_layout.tsx'])
 }
 
 /** Finds all ancestor files named one of `names` from routesDir down to dirname(routeFile), outermost first. */

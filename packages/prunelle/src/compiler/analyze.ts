@@ -62,6 +62,8 @@ export interface ModuleAnalysis extends Interactivity {
   hasPrerender: boolean
   /** The language tag of a literal `export const lang = 'fr'`. */
   lang?: string | undefined
+  /** True for a literal `export const layouts = false`: the page renders without the `_layout.tsx` files above it. */
+  noLayouts?: boolean | undefined
   /** True when the module explicitly exports `prerender = false`. */
   prerenderFalse: boolean
   /** Parsed `export const cache = ...` policy when present and valid. */
@@ -293,6 +295,7 @@ interface DeclarationScan {
   hasPaths: boolean
   hasPrerender: boolean
   lang?: string | undefined
+  noLayouts?: boolean | undefined
   prerenderFalse: boolean
   defaultHydrate: string | undefined
   exportedActions: string[]
@@ -404,6 +407,8 @@ function scanExportedDeclaration(scan: DeclarationScan, decl: NonNullable<Export
       }
       if (name === 'lang' && d.init?.type === 'Literal' && typeof d.init.value === 'string')
         scan.lang = d.init.value
+      if (name === 'layouts' && d.init?.type === 'Literal' && d.init.value === false)
+        scan.noLayouts = true
       if (name === 'hydrate' && d.init !== null)
         scan.defaultHydrate = checkExportHydrate(d.init, filename)
       if (d.init !== null && isActionCall(d.init, imports.actionLocalName, imports.serverNamespaces)) {
@@ -640,6 +645,7 @@ export function analyzeModule(filename: string, code: string, program: Program =
     jsxNodes,
     hasPrerender: decls.hasPrerender,
     ...(decls.lang !== undefined ? { lang: decls.lang } : {}),
+    ...(decls.noLayouts === true ? { noLayouts: true } : {}),
     prerenderFalse: decls.prerenderFalse,
     ...(cacheExport.spec !== undefined ? { cache: cacheExport.spec } : {}),
     hasPaths: decls.hasPaths,

@@ -29,12 +29,12 @@ import { compressedHtmlResponse, compressedHtmlStream, markCompressionHandled, m
 import { cancelQuietly, markHandled } from './discard'
 import { addedInlineStyleHashes, buildDynamicDocShell, headTagStyleHashes, mergeStyleHashes, renderFromDynamicShell, resolveRenderedIslands, revivePreload } from './document'
 import { endTimer, startTimer } from './health'
-import { isNotFound, makeRequestContext, runChain } from './http'
+import { isNotFound, makeRequestContext, responseStatusOf, runChain } from './http'
 import { allowedMethodsHeader, hasPublicFavicon, mergedHeadTags, pickPageIslandProps, stripHeadBody } from './page'
 import { BUILTIN_PARAM_MATCHERS } from './param-matchers'
 import { hasRegionHeader, invalidRegionResponse, requestedRegion, respondRegion, withRegionVary } from './region'
 import { GATED_ROUTE_CACHE_CONTROL, isCacheableRequest, markUrlDerivedLocals, parseCacheDuration, routeCacheKey, routeCacheKeyFromUrl, serveCachedHit, trackPrivateReads, withCacheControl } from './route-cache'
-import { validateRouteInput } from './route-input'
+import { validateRouteInput, withQuerySchema } from './route-input'
 import { Router } from './router'
 import { createFastStaticPageHandler, methodNotAllowed } from './routing'
 import { styleHashesOf } from './security'
@@ -119,7 +119,7 @@ export function compileRouteTable(options: RouteTableOptions): { router: Router<
   const fastStaticPages = new Map<string, FastHandler>()
   const cacheableStaticRoutes: CompiledRoute[] = []
   for (const entry of manifest.routes) {
-    const mod = modules[entry.file] as LoadedPageModule
+    const mod = withQuerySchema(modules[entry.file] as LoadedPageModule, entry.file)
     const layouts = entry.layouts.map(l => modules[l] as LoadedLayoutModule)
     const dirMiddlewares = entry.middlewares.map(m => (modules[m] as LoadedMiddlewareModule).default)
     const hasLoad = Boolean(entry.hasLoad && typeof mod.load === 'function')
@@ -243,7 +243,7 @@ export interface CompiledRouteRendererDeps {
 
 type RenderedPageOutput =
   | { kind: 'stream', response: Response }
-  | { kind: 'html', html: string, headers: Record<string, string> }
+  | { kind: 'html', html: string, headers: Record<string, string>, status: number }
 
 async function renderPageDocument(
   deps: CompiledRouteRendererDeps,
@@ -258,6 +258,7 @@ async function renderPageDocument(
 ): Promise<RenderedPageOutput> {
   const { entry, doc } = route
   const renderStart = startTimer(timing)
+  const status = responseStatusOf(ctx) ?? 200
   const rctx = createRenderContext(undefined, undefined, privateTracker !== undefined ? privateTracker.consent : deps.consent !== undefined ? ctx.consent : undefined, error => deps.notifyError(error, ctx.request, 'route', ctx.requestId))
   let body = await runWithRenderContext(rctx, () => renderRouteBody(route, data, pageProps, privateTracker?.ctx ?? ctx))
   if (hasFlash) {
@@ -293,7 +294,7 @@ async function renderPageDocument(
       const headers = withRegionVary(deps.htmlHeaders(needsIslandStyle, true, true, trustedStyleHashes), hasRegions)
       if (deps.compressCache !== undefined)
         headers.vary = mergeVaryValue(headers.vary, 'Accept-Encoding')
-      return { kind: 'stream', response: markCompressionHandled(new Response(null, { status: 200, headers })) }
+      return { kind: 'stream', response: markCompressionHandled(new Response(null, { status, headers })) }
     }
     setIdleTimeout?.(0)
     const docShell = renderDocument({ ...doc, body: body + STREAM_TAIL_MARK, head: docHead.head, lang: docHead.lang, htmlAttrs: docHead.htmlAttrs, preloadChunks, hasIslands, hasSuspense: true })
@@ -302,7 +303,7 @@ async function renderPageDocument(
     rctx.headersFlushed = true
     endTimer(timing, 'stream', streamStart)
     const transformChunk = deps.hasHtmlTransformers ? (html: string) => deps.applyHtmlTransforms(html, ctx.url, ctx.request, hookCtx) : undefined
-    const response = await compressedHtmlStream(streamDocument(shell, rctx, deps.streamTimeout, error => deps.notifyError(error, ctx.request, 'route', ctx.requestId), transformChunk, deps.streams), 200, withRegionVary(deps.htmlHeaders(needsIslandStyle, true, true, streamStyleHashes), hasRegions), ctx.request, deps.compressCache)
+    const response = await compressedHtmlStream(streamDocument(shell, rctx, deps.streamTimeout, error => deps.notifyError(error, ctx.request, 'route', ctx.requestId), transformChunk, deps.streams), status, withRegionVary(deps.htmlHeaders(needsIslandStyle, true, true, streamStyleHashes), hasRegions), ctx.request, deps.compressCache)
     return { kind: 'stream', response }
   }
 
@@ -311,7 +312,7 @@ async function renderPageDocument(
   const html = deps.hasHtmlTransformers ? await deps.applyHtmlTransforms(docHtml, ctx.url, ctx.request, hookCtx) : docHtml
   const finalStyleHashes = deps.hasHtmlTransformers ? mergeStyleHashes(trustedStyleHashes, addedInlineStyleHashes(docHtml, html)) : trustedStyleHashes
   endTimer(timing, 'render', renderStart)
-  return { kind: 'html', html, headers: withRegionVary(deps.htmlHeaders(needsIslandStyle, false, true, finalStyleHashes), hasRegions) }
+  return { kind: 'html', html, headers: withRegionVary(deps.htmlHeaders(needsIslandStyle, false, true, finalStyleHashes), hasRegions), status }
 }
 
 async function revalidateCompiledRoute(
@@ -364,10 +365,10 @@ async function revalidateCompiledRoute(
           }
           const pageProps: Record<string, unknown> = { params: ctx.params, locals: tracker.locals, url: ctx.url, ...(data !== undefined ? { data } : {}) }
           rendered = await renderPageDocument(deps, route, data, pageProps, ctx, false, undefined, undefined, tracker)
-          if (tracker.didReadPrivate())
+          if (tracker.didReadPrivate() || responseStatusOf(ctx) !== undefined)
             nonCacheable = true
           return rendered.kind === 'html'
-            ? new Response(null, { status: 200, headers: rendered.headers })
+            ? new Response(null, { status: rendered.status, headers: rendered.headers })
             : rendered.response
         })
         if (!render.valid)
@@ -517,15 +518,16 @@ export function createCompiledRouteRenderer(deps: CompiledRouteRendererDeps) {
       if (rendered.kind === 'stream')
         return rendered.response
       if (privateTracker?.didReadPrivate())
-        return compressedHtmlResponse(rendered.html, 200, withCacheControl(rendered.headers, 'private, no-store'), ctx.request, deps.compressCache)
-      if (cacheSpec !== undefined && cacheKey !== undefined && deps.routeCache !== undefined && !cookieStore.hasChanges) {
+        return compressedHtmlResponse(rendered.html, rendered.status, withCacheControl(rendered.headers, 'private, no-store'), ctx.request, deps.compressCache)
+      // A page that set its status answers it, and only a 200 is worth caching.
+      if (cacheSpec !== undefined && cacheKey !== undefined && deps.routeCache !== undefined && !cookieStore.hasChanges && rendered.status === 200) {
         const cachedHeaders = withCacheControl(rendered.headers, cacheSpec.cacheControl)
         // A matching drop while this rendered may have changed what it read: answer with it, but keep it out of the cache.
         const stored = deps.routeCache.set(cacheKey, rendered.html, cachedHeaders, cacheSpec, undefined, render)
         inflight?.resolve({ entry: stored, html: rendered.html, headers: cachedHeaders })
         return deps.routeCache.respondMiss(stored, rendered.html, cachedHeaders, ctx.request, ctx.requestId, deps.compressCache)
       }
-      return compressedHtmlResponse(rendered.html, 200, rendered.headers, ctx.request, deps.compressCache)
+      return compressedHtmlResponse(rendered.html, rendered.status, rendered.headers, ctx.request, deps.compressCache)
     }
     catch (error) {
       inflight?.reject(error)

@@ -12,7 +12,7 @@ import { formatIslandValueWarnings } from '../build/island-promote'
 import { formatIslandSchemaWarnings } from '../build/island-validation-weight'
 import { nodeEnvWarning, renderProblems, serverNodeEnvReads } from '../build/render-rules'
 import { analyzeIslands } from '../build/islands'
-import { ancestorFiles, discoverRouteMatchers, fileToRoutePath, hasRouteHandlerExport, missingPathsProblem, normalizeRoutePattern, routeExportProblemLocation, routeFileProblem, SPECIAL_ROUTE_FILES } from '../build/routes'
+import { discoverRouteMatchers, fileToRoutePath, hasRouteHandlerExport, missingPathsProblem, normalizeRoutePattern, pageLayoutFiles, routeExportProblemLocation, routeFileProblem, SPECIAL_ROUTE_FILES } from '../build/routes'
 import { writeRouteTypes } from '../build/route-types'
 import { findUnknownStatusPages } from '../build/status-pages'
 import { analyzeModule } from '../compiler/analyze'
@@ -408,7 +408,7 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
   for (const problem of findCachedRoutePrivateReads({
     graph,
     pageFiles,
-    layoutsFor: file => ancestorFiles(routesDir, file, ['_layout.tsx']),
+    layoutsFor: file => pageLayoutFiles(routesDir, file, graph.analyses.get(file)),
     toRel: file => relPosix(root, file),
     tool: 'prunelle check',
   })) {

@@ -63,6 +63,41 @@ export default function PostPage({ data }: PageProps<typeof load>) {
 
 When the page is an island, its `data` reaches the browser. The compiler sends only the top-level keys the page reads. When it cannot tell which keys those are, because `data` goes whole to a helper or a child component, it sends the whole `load()` result, and `prunelle build` and `prunelle check` warn. Export `clientData` to choose what is sent: a list of keys (`export const clientData = ['post']`) or a function returning it (`export const clientData = (data) => ({ title: data.post.title })`).
 
+### A status and markup of its own (`ctx.status`)
+
+`notFound()` renders the nearest `_404.tsx`. When a page has a not-found message of its own, a game that does not exist or a short link that expired, `load()` sets the status and the page renders its markup as usual:
+
+```tsx
+export async function load(ctx: RouteContext<'/game/[id]'>) {
+  const game = await findGame(ctx.params.id)
+  if (!game)
+    ctx.status(404)
+  return { game }
+}
+
+export default function GamePage({ data }: PageProps<typeof load>) {
+  return data.game ? <h1>{data.game.name}</h1> : <p>This game does not exist.</p>
+}
+```
+
+The response carries that status, with the layouts around the page, and the route cache never stores it. `ctx.status` takes an integer from 200 to 599, other than 204, 205 and the 3xx, which `ctx.redirect()` answers; anything else throws. A page marked `prerender = true` whose load sets a status is not prerendered: `prunelle build` warns with its URL and status, and the server renders it at request time. `prunelle build --static` fails on it, since a static host cannot answer a status for a file.
+
+### The query string, typed (`export const query`)
+
+A page that reads `?page=2` exports a Standard Schema (Zod, Valibot, ArkType) for its query string, and `load()` gets the parsed value as `ctx.query`:
+
+```tsx
+import * as v from 'valibot'
+
+export const query = v.object({ page: v.optional(v.pipe(v.string(), v.transform(Number), v.integer(), v.minValue(1)), '1') })
+
+export async function load(ctx: RouteContext<'/posts', typeof query>) {
+  return { posts: await listPosts(ctx.query.page) }
+}
+```
+
+A key that appears twice arrives as an array, and every value arrives as text, so the schema converts numbers itself. A query the schema refuses answers `400`, the same answer an action gives: a page for a browser, `{ ok: false, status: 400, error, fieldErrors }` for a client sending `Accept: application/json`. prunelle does not fall back to defaults on its own, because a silent fallback hides a broken link and asks for a second declaration of the defaults; put them in the schema (`v.optional(..., '1')` above), where a missing key is valid. The export needs a `load()` to read it, and `prunelle build` and `prunelle check` fail without one.
+
 ### Route patterns are types
 
 When the app has a `tsconfig.json`, `prunelle dev`, `prunelle build` and `prunelle check` write `src/prunelle-routes.d.ts` with the pattern of every route file. From then on `RouteContext<'/posts/[slug]'>`, `PageProps<'/posts/[slug]'>` and `href()` refuse a pattern that no route file serves, in the editor and in the typecheck of `prunelle check`, which writes the file before it typechecks. The templates keep the file out of git. The file also types `testApp().import(path)` with the modules the server bundles, and it describes one app: give each app its own tsconfig program, since one program over two apps fails with TS2717 on the module paths they share.
@@ -251,6 +286,21 @@ export default function Accessibilite() {
 ```
 
 The page is served with `<html lang="fr">`, so screen readers read it with a French voice (RGAA criterion 8.4). The route's `lang` wins over plugin head hooks, `@prunellejs/i18n`'s included. The labels of `@prunellejs/ui` stay in the config's language. `prunelle check` and `prunelle build` refuse a `lang` that is not a language tag written in the file, such as `'french'`, `''` or a variable.
+
+## A page without its layouts (`export const layouts = false`)
+
+Layouts nest from the root, and a page normally cannot leave them. A vote screen, a shared link or a redirect page that must not show the site's header says so itself:
+
+```tsx
+// src/routes/vote/[id].tsx
+export const layouts = false
+
+export default function Vote() {
+  return <main><h1>Vote</h1></main>
+}
+```
+
+The page renders inside the document alone, with none of the `_layout.tsx` files above it, so a layout's styles and islands are not loaded for it either. The value must be the literal `false`: `prunelle check` and `prunelle build` refuse `true` or a variable.
 
 ## Slow responses (`export const idleTimeout`)
 

@@ -4,7 +4,7 @@ import type { JSXAttribute, Node } from 'oxc-parser'
 import type { ModuleGraph } from '../build/graph'
 import type { ModuleAnalysis } from '../compiler/analyze'
 import { isInNodeModules } from '../build/files'
-import { ancestorFiles } from '../build/routes'
+import { pageLayoutFiles } from '../build/routes'
 import { walk } from '../compiler/ast'
 import { formatDiagnostic, jsxTagName, resolvePrunelleTag, staticLiteral, unwrapTsExpr } from '../compiler/shared'
 
@@ -152,7 +152,7 @@ export function checkRegionTargets(options: {
 
   if (dynamicByFile.size > 0) {
     for (const pageFile of pageFiles) {
-      const layouts = ancestorFiles(routesDir, pageFile, ['_layout.tsx'])
+      const layouts = pageLayoutFiles(routesDir, pageFile, graph.analyses.get(pageFile))
       const files = reachableFiles([...layouts, pageFile], graph)
       const routeDynamics: { file: string, entry: DynamicRegion }[] = []
       for (const f of files) {

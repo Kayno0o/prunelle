@@ -30,7 +30,7 @@ import { createPluginHost, createPublicFiles } from './plugin-host'
 import { preloadZlib } from './precompress'
 import { nodeEnvWarning, renderProblems, serverNodeEnvReads } from './render-rules'
 import { resolvePrunelleSpecifier } from './resolve'
-import { ancestorFiles, assertNoRouteConflicts, discoverRouteMatchers, fileToRoutePath, hasRouteHandlerExport, missingPathsProblem, normalizeRoutePattern, routeExportProblem, routeFileProblem, SPECIAL_ROUTE_FILES } from './routes'
+import { assertNoRouteConflicts, discoverRouteMatchers, fileToRoutePath, hasRouteHandlerExport, missingPathsProblem, normalizeRoutePattern, pageLayoutFiles, routeExportProblem, routeFileProblem, SPECIAL_ROUTE_FILES } from './routes'
 import { SERVER_ENTRY_FILE, serverEntrySource } from './server-entry'
 import { findUnknownStatusPages } from './status-pages'
 
@@ -226,7 +226,7 @@ async function planCheckedIslands(root: string, routesDir: string, graph: Module
     const cacheProblems = findCachedRoutePrivateReads({
       graph,
       pageFiles,
-      layoutsFor: file => ancestorFiles(routesDir, file, ['_layout.tsx']),
+      layoutsFor: file => pageLayoutFiles(routesDir, file, graph.analyses.get(file)),
       toRel: file => relPosix(root, file),
       tool: 'prunelle build',
     })

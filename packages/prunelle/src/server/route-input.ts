@@ -1,6 +1,7 @@
-// An API route that exports a Standard Schema as `schema` has its input checked before the handler runs, with the same 400 envelope actions answer.
+// An API route that exports a Standard Schema as `schema`, or a page that exports one as `query`, has its input checked before the handler or `load()` runs, with the same 400 envelope actions answer.
 
 import type { RequestContext } from './http'
+import type { LoadedPageModule } from './page'
 import type { StandardSchemaV1 } from './standard-schema'
 import { validateSchema } from './standard-schema'
 
@@ -21,6 +22,27 @@ function queryObject(url: URL): Record<string, string | string[]> {
 }
 
 const invalid = (error: string): Response => Response.json({ ok: false, status: 400, error }, { status: 400 })
+
+/** A page module whose `load()` first checks the URL's query against the module's `export const query`: an invalid one answers 400 like an action's, a valid one reaches `load()` as `ctx.query`. A module with no `query` comes back as it is. */
+export function withQuerySchema(mod: LoadedPageModule, file: string): LoadedPageModule {
+  const { query, load } = mod
+  if (query === undefined)
+    return mod
+  if (!isStandardSchema(query))
+    throw new Error(`prunelle: export const query in ${file} is not a Standard Schema: export a Zod, Valibot or ArkType schema, or any object with a '~standard' validate function.`)
+  if (typeof load !== 'function')
+    return mod
+  return {
+    ...mod,
+    async load(ctx) {
+      const checked = await validateSchema(query, queryObject(ctx.url))
+      if (!checked.ok)
+        return ctx.deny(400, 'Validation failed', checked.fieldErrors)
+      Object.defineProperty(ctx, 'query', { value: checked.value, enumerable: true, configurable: true })
+      return load(ctx)
+    },
+  }
+}
 
 /** Checks `ctx` against the module's `schema` and sets `ctx.input` to the parsed value; answers the 400 when the input is invalid, and nothing when the module declares no schema. The handler's body stays readable: the check reads a clone. */
 export async function validateRouteInput(schema: unknown, ctx: RequestContext): Promise<Response | undefined> {

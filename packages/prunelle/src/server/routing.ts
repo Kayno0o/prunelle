@@ -23,7 +23,7 @@ import { withKeepScroll } from '../ssr/navigation'
 import { compressedHtmlResponse, createPrebuiltHtmlHeaders, maybeCompressResponse, prebuiltHtmlResponse, withVaryAcceptEncoding } from './compress'
 import { headTagStyleHashes, mergeStyleHashes } from './document'
 import { createTiming, endTimer, finishRenderTiming, formatServerTiming, resolveFallbackRequestId, startTimer } from './health'
-import { acceptsHtml, getDeniedInfo, isNotFound, makeRequestContext } from './http'
+import { acceptsHtml, getDeniedInfo, isNotFound, makeRequestContext, responseStatusOf } from './http'
 import { pickPageIslandProps } from './page'
 import { BUILTIN_PARAM_MATCHERS } from './param-matchers'
 import { withRegionVary } from './region'
@@ -581,7 +581,9 @@ export function createFastStaticPageHandler(options: FastStaticPageOptions): Fas
           return finish(await maybeCompressResponse(out, request, compressCache), request, cookieStore, reqId, formatServerTiming(timing))
         }
         try {
-          return await runWithRenderContext(rctx, () => renderPage(loaded, request, url, ctx.locals, rctx, reqId, cookieStore, ctx, timing))
+          const page = await runWithRenderContext(rctx, () => renderPage(loaded, request, url, ctx.locals, rctx, reqId, cookieStore, ctx, timing))
+          const status = responseStatusOf(ctx)
+          return status === undefined ? page : new Response(page.body, { status, headers: page.headers })
         }
         catch (error) {
           return fail(error, request, url, reqId, cookieStore, ctx)

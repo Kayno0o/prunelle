@@ -8,6 +8,7 @@ import type { NormalizedConsentConfig, RequestConsent } from './consent'
 import type { Cookies } from './cookies'
 import type { PrunelleLocals, PrunelleRoutes } from './public'
 import type { TrustProxy } from './security'
+import type { InferOutput, StandardSchemaV1 } from './standard-schema'
 import type { WebSocketHandlers, WebSocketUpgradeOutcome } from './websocket'
 import { createRequestConsent } from './consent'
 import { CookieStore } from './cookies'
@@ -165,10 +166,14 @@ export interface RequestContext<Params = Record<string, string>> {
   /** A redirect to a path or a URL of this site; one to another site throws unless `{ external: true }` says the app chose that target (never one read from the request). */
   redirect: (location: string, status?: 301 | 302 | 303 | 307 | 308, options?: RedirectOptions) => Response
   deny: (status: number, message: string, fieldErrors?: Record<string, string>) => Response
+  /** Sets the status a page answers with, from its `load()`: the page still renders its own markup (`ctx.status(404)` for a not-found message of its own). An integer from 200 to 599, other than 204, 205 and the 3xx, which `ctx.redirect()` answers; a page's response only, an API handler returns its own `Response`. */
+  status: (code: number) => void
 }
 
-/** `RequestContext` with `params` inferred from a Prunelle route pattern (e.g. `RouteContext<'/notices/[id]'>`). */
-export type RouteContext<Path extends RoutePattern = RoutePattern> = RequestContext<RoutePattern extends Path ? Record<string, string> : ExtractRouteParams<Path>>
+/** `RequestContext` with `params` inferred from a Prunelle route pattern (e.g. `RouteContext<'/notices/[id]'>`), and `query` typed by the page's `export const query` when `typeof query` is the second argument. */
+export type RouteContext<Path extends RoutePattern = RoutePattern, Query extends StandardSchemaV1 | undefined = undefined> =
+  RequestContext<RoutePattern extends Path ? Record<string, string> : ExtractRouteParams<Path>>
+  & (Query extends StandardSchemaV1 ? { query: InferOutput<Query> } : unknown)
 
 export type Middleware = (ctx: RequestContext, next: () => Promise<Response>) => Response | Promise<Response>
 
@@ -352,6 +357,19 @@ const deny: RequestContext['deny'] = (status, message, fieldErrors) => {
   return res
 }
 
+const RESPONSE_STATUS = new WeakMap<object, number>()
+
+/** The status a page's `load()` set with `ctx.status()`, or `undefined` when it set none. */
+export function responseStatusOf(ctx: RequestContext): number | undefined {
+  return RESPONSE_STATUS.get(ctx)
+}
+
+function checkedStatus(code: number): number {
+  if (!Number.isInteger(code) || code < 200 || code > 599 || code === 204 || code === 205 || (code >= 300 && code < 400))
+    throw new Error(`prunelle: ctx.status(${code}) takes an integer HTTP status from 200 to 599 other than 204, 205 and the 3xx redirects: return ctx.redirect() for a redirect.`)
+  return code
+}
+
 /** RFC 9110 weak ETag comparison supporting `*`, comma-separated lists, and `W/` prefixes. */
 export function etagMatches(ifNoneMatch: string | null, etag: string): boolean {
   if (!ifNoneMatch)
@@ -435,6 +453,7 @@ export function makeRequestContext(
       return cachedRedirect ??= makeRedirect(request, trustProxy, url)
     },
     deny,
+    status: (code) => { RESPONSE_STATUS.set(ctx, checkedStatus(code)) },
   }
   return { ctx, cookieStore }
 }

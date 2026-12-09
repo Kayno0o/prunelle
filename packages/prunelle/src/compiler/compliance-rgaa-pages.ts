@@ -5,7 +5,7 @@ import type { ModuleAnalysis } from './analyze'
 import { basename } from 'node:path'
 import { relPosix } from '../build/files'
 import { resolveImportPath } from '../build/resolve'
-import { ancestorFiles, fileToRoutePath } from '../build/routes'
+import { fileToRoutePath, pageLayoutFiles } from '../build/routes'
 import { walk } from './ast'
 import { isComponentTag, jsxTagName, staticLiteral, unwrapTsExpr } from './shared'
 
@@ -149,7 +149,7 @@ export function rgaaPageFindings(input: RgaaPageInput): RgaaPageFinding[] {
     return visit(file)
   }
   for (const file of routeFiles) {
-    const layouts = ancestorFiles(routesDir, file, ['_layout.tsx'])
+    const layouts = pageLayoutFiles(routesDir, file, analyses.get(file))
     if (basename(file) === '_layout.tsx') {
       const { block } = blocksOf(file)
       if (block !== undefined && !layouts.some(layout => blocksOf(layout).skipLink)) {

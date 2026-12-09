@@ -92,6 +92,7 @@ export function trackPrivateReads(ctx: RequestContext): PrivateReadTracker {
     text: ctx.text,
     redirect: ctx.redirect,
     deny: ctx.deny,
+    status: ctx.status,
     get request() { return request },
     get cookies() { mark(); return ctx.cookies },
     get locals() { return locals },

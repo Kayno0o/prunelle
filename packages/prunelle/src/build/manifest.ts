@@ -10,7 +10,7 @@ import { isRouteCacheable } from '../compiler/cacheability'
 import { mergeCookies, scanCookieSets } from '../compiler/cookie-inventory'
 import { isInside } from './is-inside'
 import { createReachWalker } from './reach'
-import { ancestorFiles, fileToRoutePath, MIDDLEWARE_NAMES } from './routes'
+import { ancestorFiles, fileToRoutePath, MIDDLEWARE_NAMES, pageLayoutFiles } from './routes'
 import { buildStatusPageEntries } from './status-pages'
 
 export type { StatusPageKind, StatusPageManifestEntry } from './status-pages'
@@ -219,7 +219,7 @@ export function buildRouteEntries(options: {
   const routes = options.pageFiles.map((file): RouteManifestEntry => {
     const analysis = graph.analyses.get(file)
     const page = analysis?.exports.get('default')
-    const layoutSrcs = ancestorFiles(routesDir, file, ['_layout.tsx'])
+    const layoutSrcs = pageLayoutFiles(routesDir, file, analysis)
     const chunks = new Set<string>()
     const eagerChunks = new Set<string>()
     const styles = new Set<string>(globalPluginStyles)
