@@ -4,6 +4,7 @@ import type { CallExpression } from 'oxc-parser'
 import type { BundleEnv } from './bundle'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { parseSync } from 'oxc-parser'
 import { walk } from '../compiler/ast'
 import { SVG_CHILD_TAGS } from '../compiler/emit'
 import { getExprContext } from '../compiler/expr-context'
@@ -13,6 +14,7 @@ import { matchJsxMapCall } from '../compiler/slots'
 import { isTsFile } from './files'
 
 const LEADING_DOT_SLASH_RE = /^\.\//
+const NOT_NEWLINE_RE = /[^\n]/g
 const COMPUTED_RE = /\b(?:computed|resource|store|createStore)\s*(?:<|\()/
 const CATCH_RE = /<Catch\b|\b(?:catchBoundary|onEffectError)\b/
 const RECORD_WRITES_RE = /\b(?:useAction|recordWrites)\s*(?:<|\()/
@@ -123,18 +125,13 @@ function collectClientFiles(env: BundleEnv, pluginClientEntries: readonly string
     }
     queue.push(file)
   }
-  for (const entry of pluginClientEntries)
-    enqueue(entry)
-  for (const target of env.islands.targets.values())
-    enqueue(target.file)
-  for (const file of env.islands.reach)
-    enqueue(file)
-  while (queue.length > 0) {
-    const file = queue.pop()!
+  // Modules a barrel re-exports and no island names: the island reach lists them, the browser never runs them.
+  const barrelSkipped = new Set<string>()
+  const followImports = (file: string): void => {
     const analysis = env.graph.analyses.get(file)
     if (analysis === undefined) {
       hasExternalDep = true
-      continue
+      return
     }
     for (const imp of analysis.imports) {
       if (imp.source === 'prunelle' || imp.source.startsWith('prunelle/') || imp.source.endsWith('.css'))
@@ -155,6 +152,11 @@ function collectClientFiles(env: BundleEnv, pluginClientEntries: readonly string
           if (targetAnalysis.reexports.length > 0 && targetAnalysis.imports.length === 0) {
             for (const spec of imp.specifiers)
               enqueue(env.graph.exportTarget(target, spec.imported).file)
+            for (const re of targetAnalysis.reexports) {
+              const skipped = env.graph.resolve(target, re.source)
+              if (skipped !== undefined)
+                barrelSkipped.add(skipped)
+            }
             continue
           }
         }
@@ -169,7 +171,36 @@ function collectClientFiles(env: BundleEnv, pluginClientEntries: readonly string
       enqueue(target)
     }
   }
+  const drain = (): void => {
+    while (queue.length > 0)
+      followImports(queue.pop()!)
+  }
+  for (const entry of pluginClientEntries)
+    enqueue(entry)
+  for (const target of env.islands.targets.values())
+    enqueue(target.file)
+  drain()
+  const unnamed = unusedBarrelModules(env, barrelSkipped, files)
+  for (const file of env.islands.reach) {
+    if (!unnamed.has(file))
+      enqueue(file)
+  }
+  drain()
   return { files, hasExternalDep }
+}
+
+/** What the barrels the walk narrowed re-export beyond the names islands import, with the modules only those pull in. */
+function unusedBarrelModules(env: BundleEnv, skipped: ReadonlySet<string>, used: ReadonlySet<string>): Set<string> {
+  const unused = new Set<string>()
+  const stack = [...skipped]
+  while (stack.length > 0) {
+    const file = stack.pop()!
+    if (used.has(file) || unused.has(file))
+      continue
+    unused.add(file)
+    stack.push(...env.graph.localDeps(file))
+  }
+  return unused
 }
 
 function scanClientImportFeatures(
@@ -326,6 +357,20 @@ function scanClientAstFeatures(
   })
 }
 
+/** The source with each comment blanked to spaces; a file that does not parse keeps its text, so a flag is never switched off on a guess. */
+function withoutComments(file: string, src: string): string {
+  try {
+    const { comments } = parseSync(file, src, { lang: /\.[cm]?ts$/i.test(file) ? 'ts' : 'tsx', sourceType: 'module' })
+    let out = src
+    for (const c of comments)
+      out = `${out.slice(0, c.start)}${out.slice(c.start, c.end).replace(NOT_NEWLINE_RE, ' ')}${out.slice(c.end)}`
+    return out
+  }
+  catch {
+    return src
+  }
+}
+
 /** Static client-bundle feature flags so `Bun.build({ define })` dead-code-eliminates unused reactivity/loader paths. */
 export function clientRuntimeFeatures(env: BundleEnv, pluginClientEntries: readonly string[], hasScriptProps: boolean): ClientRuntimeFeatures {
   const { files, hasExternalDep } = collectClientFiles(env, pluginClientEntries)
@@ -349,17 +394,20 @@ export function clientRuntimeFeatures(env: BundleEnv, pluginClientEntries: reado
   for (const file of files) {
     const analysis = env.graph.analyses.get(file)
     const src = analysis !== undefined ? env.graph.source(file) : (existsSync(file) ? readFileSync(file, 'utf8') : '')
-    if (!flags.hasComputed && COMPUTED_RE.test(src))
+    let code: string | undefined
+    // A match counts when it survives blanking the comments, which costs a parse and so only runs on a match.
+    const inCode = (re: RegExp): boolean => re.test(src) && re.test(code ??= withoutComments(file, src))
+    if (!flags.hasComputed && inCode(COMPUTED_RE))
       flags.hasComputed = true
-    if (!flags.hasCatch && CATCH_RE.test(src))
+    if (!flags.hasCatch && inCode(CATCH_RE))
       flags.hasCatch = true
-    if (!flags.hasRecordWrites && RECORD_WRITES_RE.test(src))
+    if (!flags.hasRecordWrites && inCode(RECORD_WRITES_RE))
       flags.hasRecordWrites = true
-    if (!flags.hasSvg && SVG_SRC_RE.test(src))
+    if (!flags.hasSvg && inCode(SVG_SRC_RE))
       flags.hasSvg = true
     if (!flags.hasKeyShortcuts && src.includes('aria-keyshortcuts'))
       flags.hasKeyShortcuts = true
-    if (!flags.hasDynamicIslands && DYNAMIC_ISLANDS_RE.test(src))
+    if (!flags.hasDynamicIslands && inCode(DYNAMIC_ISLANDS_RE))
       flags.hasDynamicIslands = true
     if (analysis === undefined) {
       if (!flags.hasLoopMulti && src.includes('.map('))
