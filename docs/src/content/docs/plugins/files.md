@@ -79,7 +79,7 @@ export const files = createFiles({
 
 ## Uploading with magic-byte sniffing (`put()`)
 
-`files.put()` accepts `File | Blob | Uint8Array | ArrayBuffer` and never trusts the client's `Content-Type` header or filename extension. It inspects magic bytes (`sniffMime`) to detect PNG, JPEG, GIF, WebP, AVIF, PDF, ZIP, GZIP, MP4, WebM, MP3, OGG, WAV, ICO, SVG, HTML/XML, and plain UTF-8 text. Text that is JSON or CSV is told apart as `application/json` and `text/csv`, and a zip whose `[Content_Types].xml` names a Word, Excel or PowerPoint main part as `.docx`, `.xlsx` or `.pptx`; a zip that only has the folder names stays `application/zip`, and an `allow` of `text/plain` or `application/zip` still takes the refined types:
+`files.put()` accepts `File | Blob | Uint8Array | ArrayBuffer` and never trusts the client's `Content-Type` header or filename extension. It inspects magic bytes (`sniffMime`) to detect PNG, JPEG, GIF, WebP, AVIF, PDF, ZIP, GZIP, MP4, WebM, MP3, OGG, WAV, ICO, SVG, HTML/XML, and plain UTF-8 text. Text that is JSON or CSV is told apart as `application/json` and `text/csv`, and a zip whose `[Content_Types].xml` names a Word, Excel or PowerPoint main part as `.docx`, `.xlsx` or `.pptx`; a zip that only has the folder names stays `application/zip`. A refined type also matches the broader type it was refined from, so an `allow` of `text/plain` or `application/zip` still takes them, and a JSON file matches an `allow` naming `application/json` or `application/*`. JSON over 1 MiB is not parsed and stays `text/plain`, so an `allow` of only `application/json` refuses a large JSON file:
 
 ```ts
 // Inside a server action or API route
