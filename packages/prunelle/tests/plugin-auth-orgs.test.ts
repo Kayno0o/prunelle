@@ -369,13 +369,12 @@ describe('@prunellejs/auth — Organizations, Invitations & Org-Scoped Guards (#
       const inviteRes = await app.fetch('/auth/orgs/invite', { method: 'POST', headers: authHeaders, body: JSON.stringify({ orgId: org.id, email: 'victim@example.com', role: 'member' }) })
       expect(inviteRes.status).toBe(201)
 
-      // Combined cap across auth mail routes: 1 org invite + 1 magic-link + 1 signup = 3; 4th is 429
-      const magicRes = await app.post('/auth/magic-link', { email: 'victim@example.com' })
-      expect(magicRes.status).toBe(200)
-      const signupRes = await app.post('/auth/signup', { email: 'victim@example.com', password: 'valid-password-123' })
-      expect(signupRes.status).toBe(202)
-      const fourthRes = await app.post('/auth/magic-link', { email: 'victim@example.com' })
-      expect(fourthRes.status).toBe(429)
+      // Each purpose has its own budget of 3 and the purposes together a total of 6: 1 org invite + 3 magic links + 2 signups = 6, so a 7th mail of any of them is 429
+      for (let i = 0; i < 3; i++)
+        expect((await app.post('/auth/magic-link', { email: 'victim@example.com' })).status).toBe(200)
+      for (let i = 0; i < 2; i++)
+        expect((await app.post('/auth/signup', { email: 'victim@example.com', password: 'valid-password-123' })).status).toBe(202)
+      expect((await app.post('/auth/signup', { email: 'victim@example.com', password: 'valid-password-123' })).status).toBe(429)
     }
     finally {
       await app.dispose()

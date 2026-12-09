@@ -157,11 +157,14 @@ export function resolveClientIp(ctx: RequestContext, trustProxy: TrustProxy): st
   return ctx.ip?.trim() || getClientIp(ctx.request, trustProxy) || 'unknown'
 }
 
+/** What a mail is for: each purpose has its own budget per address, so asking for one kind never uses up another's. */
+export type MailPurpose = 'verify-email' | 'magic-link' | 'reset-password' | 'org-invite'
+
 export interface AuthLimits {
   /** The 429 to answer when this address is past the limit of `scope`, else `undefined`. */
   limitIp: (ctx: RequestContext, scope: string) => Promise<Response | undefined>
-  /** The same per normalized email across addresses and mail routes, at the mail limit; nothing is counted without an email. */
-  limitMail: (ctx: RequestContext, email: string | undefined) => Promise<Response | undefined>
+  /** The 429 to answer when this normalized email, across addresses, is past its mail budget for `purpose` or, a reset aside, past the total for all purposes; nothing is counted without an email. */
+  limitMail: (ctx: RequestContext, email: string | undefined, purpose: MailPurpose) => Promise<Response | undefined>
   /** The 429 to answer, before the password is checked, when this account is past its wrong passwords across addresses. */
   refuseLockedAccount: (ctx: RequestContext, email: string) => Promise<Response | undefined>
   /** Counts a wrong password against the account. */
@@ -175,16 +178,22 @@ export interface AuthLimits {
 export interface AuthLimiters {
   attempts: RateLimiter
   mails: RateLimiter
+  mailsTotal: RateLimiter
   failures: RateLimiter
   secondFactors: RateLimiter
 }
 
+// Mails of every purpose but a reset to one address in a window, as a multiple of one purpose's budget: a flood across the kinds stays bounded, and a reset is outside it so the owner can always ask for one.
+const MAIL_TOTAL_FACTOR = 2
+
 export function createAuthLimiters(api: ServerPluginAPI, rateLimit: RateLimitOptions | false | undefined): AuthLimiters | undefined {
   if (rateLimit === false)
     return undefined
+  const mailsPerAddress = rateLimit?.mailsPerAddress ?? 3
   return {
     attempts: api.rateLimiter({ max: rateLimit?.max ?? 15, windowMs: rateLimit?.windowMs ?? 60_000 }, 'attempts'),
-    mails: api.rateLimiter({ max: rateLimit?.mailsPerAddress ?? 3, windowMs: 600_000 }, 'mails'),
+    mails: api.rateLimiter({ max: mailsPerAddress, windowMs: 600_000 }, 'mails'),
+    mailsTotal: api.rateLimiter({ max: mailsPerAddress * MAIL_TOTAL_FACTOR, windowMs: 600_000 }, 'mails-total'),
     failures: api.rateLimiter({ max: rateLimit?.failuresPerAccount ?? 100, windowMs: 3_600_000 }, 'failures'),
     secondFactors: api.rateLimiter({ max: rateLimit?.twoFactorFailuresPerAccount ?? 10, windowMs: 3_600_000 }, 'second-factors'),
   }
@@ -201,9 +210,21 @@ function tooMany(ctx: RequestContext, retryAfter: number): Response | undefined 
 export function authLimits(limiters: AuthLimiters | undefined, getTrustProxy: () => TrustProxy): AuthLimits {
   return {
     limitIp: async (ctx, scope) => tooMany(ctx, await limiters?.attempts.hit(`${scope}:ip:${rateLimitAddress(resolveClientIp(ctx, getTrustProxy()))}`) ?? 0),
-    async limitMail(ctx, email) {
+    async limitMail(ctx, email, purpose) {
       const normalized = normalizeEmail(email ?? '')
-      return normalized ? tooMany(ctx, await limiters?.mails.hit(normalized) ?? 0) : undefined
+      if (!normalized || limiters === undefined)
+        return undefined
+      if (purpose !== 'reset-password') {
+        const overTotal = await limiters.mailsTotal.peek(normalized)
+        if (overTotal > 0)
+          return tooMany(ctx, overTotal)
+      }
+      const overPurpose = await limiters.mails.hit(`${purpose}:${normalized}`)
+      if (overPurpose > 0)
+        return tooMany(ctx, overPurpose)
+      if (purpose !== 'reset-password')
+        await limiters.mailsTotal.hit(normalized)
+      return undefined
     },
     refuseLockedAccount: async (ctx, email) => tooMany(ctx, email ? await limiters?.failures.peek(`signin:${email}`) ?? 0 : 0),
     async countFailedSignin(email) {

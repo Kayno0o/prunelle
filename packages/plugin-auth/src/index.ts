@@ -71,7 +71,7 @@ export interface RateLimitOptions {
   max?: number | undefined
   /** Window duration in ms (default: 60_000). */
   windowMs?: number | undefined
-  /** Mails sent to one address by sign-up, magic links and org invites, per 10 minutes (default: 3). */
+  /** Mails sent to one address per 10 minutes for each purpose (verification, magic link, password reset, org invite), so one kind never uses up another's (default: 3). */
   mailsPerAddress?: number | undefined
   /** Wrong passwords one account takes across all addresses per hour before sign-in refuses it (default: 100). */
   failuresPerAccount?: number | undefined

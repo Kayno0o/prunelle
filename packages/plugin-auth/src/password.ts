@@ -153,7 +153,7 @@ export function registerPasswordRoutes<TUser extends AuthUser = AuthUser>(deps: 
       console.error(`[prunelle/auth] refusing to mail a password reset link for host ${ctx.url.host}: set the auth \`site\` option to the public origin`)
       return fail(ctx, 500, 'Password reset links are not configured')
     }
-    const limited = await limits.limitMail(ctx, email)
+    const limited = await limits.limitMail(ctx, email, 'reset-password')
     if (limited)
       return limited
 

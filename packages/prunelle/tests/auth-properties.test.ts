@@ -1731,6 +1731,7 @@ describe('fresh sign-in gate, session invalidation on factor change, and per-acc
           const limits = authLimits({
             attempts: rlStore.limiter({ max: 100, windowMs: 60_000 }),
             mails: rlStore.limiter({ max: mailMax, windowMs: 60_000 }),
+            mailsTotal: rlStore.limiter({ max: mailMax * 2, windowMs: 60_000 }),
             failures: rlStore.limiter({ max: 100, windowMs: 60_000 }),
             secondFactors: rlStore.limiter({ max: twoFactorMax, windowMs: 60_000 }),
           }, () => false)
@@ -1738,10 +1739,10 @@ describe('fresh sign-in gate, session invalidation on factor change, and per-acc
           // Mail quota is shared across upper/lower/whitespace variants of the same address.
           const variants = [`${local}@example.com`, `${local.toUpperCase()}@EXAMPLE.COM`, `  ${local}@Example.Com  `]
           for (let i = 0; i < mailMax; i++) {
-            const res = await limits.limitMail(makeCtx(TEST_ORIGIN).ctx, variants[i % variants.length]!)
+            const res = await limits.limitMail(makeCtx(TEST_ORIGIN).ctx, variants[i % variants.length]!, 'magic-link')
             expect(res).toBeUndefined()
           }
-          const blockedMail = await limits.limitMail(makeCtx(TEST_ORIGIN).ctx, variants[0]!)
+          const blockedMail = await limits.limitMail(makeCtx(TEST_ORIGIN).ctx, variants[0]!, 'magic-link')
           expect(blockedMail?.status).toBe(429)
 
           // Second-factor lockout counts per userId across arbitrary distinct IPs.

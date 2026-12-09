@@ -1,6 +1,8 @@
 // Findings of the independent review of @prunellejs/auth (0.11.6): each test names its finding.
 
 import { describe, expect, test } from 'bun:test'
+import type { RateLimiter, RequestContext } from 'prunelle/server'
+import { authLimits } from '../../plugin-auth/src/http'
 import { createAuth, generateTotpCode, memoryAuthStore } from '../../plugin-auth/src/index'
 import { testApp } from '../src/test/index'
 import { useTempFixtures } from './helpers/fixtures'
@@ -12,6 +14,64 @@ const json = { accept: 'application/json' }
 function tokenOf(url: string): string {
   return new URL(url, 'http://localhost').searchParams.get('token')!
 }
+
+// A limiter that counts in a plain map, so a window can be walked without waiting.
+function fakeLimiter(max: number, windowMs: number, clock: { now: number }): RateLimiter {
+  const hits = new Map<string, number[]>()
+  const live = (key: string): number[] => (hits.get(key) ?? []).filter(t => t > clock.now - windowMs)
+  const wait = (key: string): number => {
+    const list = live(key)
+    return list.length < max ? 0 : Math.ceil((list[0]! + windowMs - clock.now) / 1000)
+  }
+  return {
+    hit(key) {
+      const retry = wait(key)
+      if (retry === 0)
+        hits.set(key, [...live(key), clock.now])
+      return retry
+    },
+    peek: wait,
+  }
+}
+
+const stubCtx = { json: (body: unknown, init?: ResponseInit) => Response.json(body, init), ip: '203.0.113.7' } as unknown as RequestContext
+
+describe('M1: a mail budget is counted per address and purpose', () => {
+  test('three magic links asked for a victim leave the victim\'s reset mail alone', async () => {
+    const sent: string[] = []
+    const auth = createAuth({ store: memoryAuthStore(), secret: SECRET, site: 'http://localhost', sendMail: (m) => { sent.push(m.kind) } })
+    const app = await testApp({ root: minimalApp(), plugins: [auth] })
+    await auth.createUser({ email: 'victim@example.com', password: 'very-strong-password-123', emailVerified: true })
+    for (let i = 0; i < 3; i++)
+      expect((await app.post('/auth/magic-link', { email: 'victim@example.com' })).status).toBe(200)
+    const reset = await app.post('/auth/forgot-password', { email: 'victim@example.com' }, json)
+    expect(reset.status).toBe(200)
+    await Bun.sleep(20)
+    expect(sent.filter(kind => kind === 'reset-password')).toHaveLength(1)
+  })
+
+  test('a purpose past its own budget waits at most one window, and the others carry on', async () => {
+    const clock = { now: 1_000_000 }
+    const limits = authLimits({ attempts: fakeLimiter(99, 60_000, clock), mails: fakeLimiter(3, 600_000, clock), mailsTotal: fakeLimiter(6, 600_000, clock), failures: fakeLimiter(99, 3_600_000, clock), secondFactors: fakeLimiter(99, 3_600_000, clock) }, () => false)
+    for (let i = 0; i < 3; i++)
+      expect(await limits.limitMail(stubCtx, 'a@example.com', 'reset-password')).toBeUndefined()
+    const refused = await limits.limitMail(stubCtx, 'a@example.com', 'reset-password')
+    expect(refused?.status).toBe(429)
+    expect(Number(refused?.headers.get('retry-after'))).toBeLessThanOrEqual(600)
+    expect(await limits.limitMail(stubCtx, 'a@example.com', 'magic-link')).toBeUndefined()
+    clock.now += 600_000
+    expect(await limits.limitMail(stubCtx, 'a@example.com', 'reset-password')).toBeUndefined()
+  })
+
+  test('mails of the other purposes together stay under a total, and a reset is never counted in it', async () => {
+    const clock = { now: 1_000_000 }
+    const limits = authLimits({ attempts: fakeLimiter(99, 60_000, clock), mails: fakeLimiter(3, 600_000, clock), mailsTotal: fakeLimiter(6, 600_000, clock), failures: fakeLimiter(99, 3_600_000, clock), secondFactors: fakeLimiter(99, 3_600_000, clock) }, () => false)
+    for (const purpose of ['magic-link', 'magic-link', 'magic-link', 'verify-email', 'verify-email', 'verify-email'] as const)
+      expect(await limits.limitMail(stubCtx, 'a@example.com', purpose)).toBeUndefined()
+    expect((await limits.limitMail(stubCtx, 'a@example.com', 'org-invite'))?.status).toBe(429)
+    expect(await limits.limitMail(stubCtx, 'a@example.com', 'reset-password')).toBeUndefined()
+  })
+})
 
 describe('H1: claiming an unverified account clears the squatter second factors', () => {
   async function squat(requireEmailVerification: boolean) {

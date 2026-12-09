@@ -4,6 +4,7 @@ import type { RequestContext } from 'prunelle/server'
 import { safeEqual, safeRedirect, wantsJson } from 'prunelle/server'
 import type { AuthFormMessages } from './form-messages'
 import type { AccountHook, InsertUser, OAuthSignInEvent } from './hooks'
+import type { AuthLimits } from './http'
 import type { OAuthProfile, OAuthProvider } from './oauth'
 import type { AuthStore, AuthUser, PublicUser } from './store'
 import type { TotpManager } from './totp'
@@ -40,7 +41,7 @@ export interface OAuthRouteDeps<TUser extends AuthUser = AuthUser> {
   mailedLinkOrigin: (url: URL) => string | undefined
   issueLink: (kind: 'magic-link' | 'verify-email', userId: string | undefined, email: string, origin: string | undefined, redirectTo: string | undefined) => Promise<string>
   limitIp: (ctx: RequestContext, scope: string) => Promise<Response | undefined>
-  limitMail: (ctx: RequestContext, email: string | undefined) => Promise<Response | undefined>
+  limitMail: AuthLimits['limitMail']
   messages: AuthFormMessages
   isSecureCookie: (ctx: RequestContext) => boolean
   claimUnverified: (user: TUser) => Promise<TUser>
@@ -76,7 +77,7 @@ async function handleUnverifiedOAuthSignup<TUser extends AuthUser>(
     console.error(`[prunelle/auth] refusing to mail a verification link for host ${ctx.url.host}: set the auth \`site\` option to the public origin`)
     return fail(ctx, 500, 'Verification links are not configured')
   }
-  const limited = await deps.limitMail(ctx, profile.email)
+  const limited = await deps.limitMail(ctx, profile.email, 'verify-email')
   if (limited)
     return limited
   const created = await deps.insertUser({ ...profileFields(deps, profile), email: profile.email, emailVerified: false } as Pick<AuthUser, 'email' | 'emailVerified'> & Partial<TUser>, { provider: providerId, profile })

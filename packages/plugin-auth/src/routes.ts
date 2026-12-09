@@ -150,7 +150,7 @@ async function signUpPendingVerification<TUser extends AuthUser>(
     console.error(`[prunelle/auth] refusing to mail a verification link for host ${ctx.url.host}: set the auth \`site\` option to the public origin`)
     return fail(ctx, 500, 'Verification links are not configured')
   }
-  const limited = await limits.limitMail(ctx, email)
+  const limited = await limits.limitMail(ctx, email, 'verify-email')
   if (limited)
     return limited
 
@@ -357,7 +357,7 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
       console.error(`[prunelle/auth] refusing to mail a sign-in link for host ${ctx.url.host}: set the auth \`site\` option to the public origin`)
       return fail(ctx, 500, 'Sign-in links are not configured')
     }
-    const limited = await limits.limitMail(ctx, email)
+    const limited = await limits.limitMail(ctx, email, 'magic-link')
     if (limited)
       return limited
     await sendMagicLink(email, linkOrigin, body.redirect ?? body.next)
