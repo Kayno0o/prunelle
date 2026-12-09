@@ -146,7 +146,6 @@ function umamiUrl(url: string): string {
  * Umami Collect API provider (`POST <host>/api/send`).
  * Self-hosted Umami without `sendIp: true` uses daily-rotating hashes and zero cookies.
  */
-
 export function umami(options: UmamiOptions): AnalyticsProvider {
   const websiteId = assertNonEmpty(options.websiteId, 'umami() websiteId')
   const host = stripTrailingSlash(assertNonEmpty(options.host, 'umami() host'))
