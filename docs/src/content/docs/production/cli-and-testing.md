@@ -157,8 +157,8 @@ it('counts clicks', async () => {
 })
 ```
 
-- `browser.open(path, { reducedMotion? })`: Opens a fresh browser context and resolves once eager `load`/`client` islands hydrate (deferred `visible`, `idle`, `interaction`, and `media(...)` islands are left for the test to trigger).
-- `browser.mount(file, props?, { export?, reducedMotion? })`: Puts one component alone on an empty page and opens it, hydrated as in production, so testing an island needs no route of its own. `file` is the component's path from the app's root, `export` names the export to mount (`default` when left out), and `props` travel as JSON. Each component is built once per `testBrowser`, then reused by every later `mount` of it.
+- `browser.open(path, { reducedMotion?, viewport? })`: Opens a fresh browser context and resolves once eager `load`/`client` islands hydrate (deferred `visible`, `idle`, `interaction`, and `media(...)` islands are left for the test to trigger). `viewport: { width, height }` sets the window size in CSS pixels, such as `{ width: 360, height: 800 }` to test a phone layout; without it the page opens at 1280 by 720.
+- `browser.mount(file, props?, { export?, reducedMotion?, viewport? })`: Puts one component alone on an empty page and opens it, hydrated as in production, so testing an island needs no route of its own. `file` is the component's path from the app's root, `export` names the export to mount (`default` when left out), and `props` travel as JSON. Each component is built once per `testBrowser`, then reused by every later `mount` of it.
 - `page.url`: Live getter reflecting the current browser URL across navigations and redirects.
 - `page.click(sel)`, `page.hover(sel)`, `page.fill(sel, value)`, `page.press(key)`, `page.text(sel)`: Drive and inspect the page (`press('Escape')`, `press('Tab')`, `press('ArrowRight')` exercise the browser's real keyboard pipeline).
 - `page.waitFor(sel | fn)` & `page.evaluate(fn)`: Wait on DOM state or evaluate expressions in the page.

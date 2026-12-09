@@ -37,7 +37,7 @@ export interface BrowserTest {
   readonly app: TestApp
   /** `http://127.0.0.1:<port>`, a port the test owns. */
   readonly origin: string
-  /** Opens `path` and resolves once the page has loaded and the islands that hydrate on load have hydrated; `reducedMotion` opens it for a visitor asking for less motion. */
+  /** Opens `path` and resolves once the page has loaded and the islands that hydrate on load have hydrated; `reducedMotion` opens it for a visitor asking for less motion, `viewport` at a window size such as a phone's. */
   open(path: string, options?: OpenOptions): Promise<BrowserPage>
   /** Opens the component `file` exports (its default export, or `export`) alone on an empty page with `props` (JSON values), built and hydrated as the app's pages are; the app is built once per component. */
   mount(file: string, props?: Record<string, unknown>, options?: OpenOptions & { export?: string | undefined }): Promise<BrowserPage>
@@ -45,7 +45,25 @@ export interface BrowserTest {
   close(): Promise<void>
 }
 
-interface OpenOptions { reducedMotion?: boolean | undefined }
+interface OpenOptions {
+  reducedMotion?: boolean | undefined
+  /** The window's size in CSS pixels, such as `{ width: 360, height: 800 }` for a phone; Playwright's default is 1280 by 720. */
+  viewport?: { width: number, height: number } | undefined
+}
+
+interface ContextOptions {
+  reducedMotion?: 'reduce'
+  viewport?: { width: number, height: number }
+}
+
+function contextOptions(options: OpenOptions | undefined): ContextOptions | undefined {
+  if (options?.reducedMotion !== true && options?.viewport === undefined)
+    return undefined
+  return {
+    ...(options.reducedMotion === true ? { reducedMotion: 'reduce' as const } : {}),
+    ...(options.viewport !== undefined ? { viewport: options.viewport } : {}),
+  }
+}
 
 const DEFAULT_TIMEOUT_MS = 10_000
 // A specifier tsc does not resolve, so an app that never calls testBrowser() typechecks without playwright-core (#445).
@@ -72,7 +90,7 @@ interface BrowserContext {
   close(): Promise<void>
 }
 interface Browser {
-  newContext(options?: { reducedMotion: 'reduce' }): Promise<BrowserContext>
+  newContext(options?: ContextOptions): Promise<BrowserContext>
   isConnected?(): boolean
   on?(event: 'disconnected', listener: () => void): void
   close(): Promise<void>
@@ -238,7 +256,7 @@ export async function testBrowser(options: BrowserTestOptions): Promise<BrowserT
   const contexts = new Set<BrowserContext>()
   const mounts = new Map<string, Promise<MountedApp>>()
   const openAt = async (at: string, path: string, openOptions: OpenOptions | undefined): Promise<BrowserPage> => {
-    const context = await browser.newContext(openOptions?.reducedMotion === true ? { reducedMotion: 'reduce' } : undefined)
+    const context = await browser.newContext(contextOptions(openOptions))
     contexts.add(context)
     try {
       const page = await context.newPage()

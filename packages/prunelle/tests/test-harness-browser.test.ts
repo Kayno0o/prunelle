@@ -117,6 +117,16 @@ describe('browser.mount() puts one component on an empty page, hydrated as in pr
   })
 })
 
+describe('open() and mount() take a viewport (#446)', () => {
+  it('opens a page and mounts a component at a phone width', async () => {
+    const opened = await browser.open('/', { viewport: { width: 360, height: 800 } })
+    expect(await opened.evaluate(() => [innerWidth, innerHeight])).toEqual([360, 800])
+    const mounted = await browser.mount('src/components/Badge.tsx', { text: 'New' }, { viewport: { width: 360, height: 800 } })
+    expect(await mounted.evaluate(() => innerWidth)).toBe(360)
+    expect(await (await browser.open('/')).evaluate(() => innerWidth)).toBe(1280)
+  }, 30_000)
+})
+
 describe('testBrowser (#3595)', () => {
   it('clicks an island button in the production build and reads the changed DOM', async () => {
     expect(browser.origin).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)
