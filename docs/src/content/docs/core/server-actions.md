@@ -34,7 +34,9 @@ Actions taking no input can omit the schema: `export const signOut = action(asyn
 
 `ctx.redirect()` stays on your site: a target on another origin throws, because a `?next=` read from the request would be an open redirect. For an address the app chose itself (a payment page, an identity provider), pass `{ external: true }`: `ctx.redirect(url, 303, { external: true })`. A call from an island follows a cross-site redirect only when it was made that way.
 
-Inside the handler, `ctx` provides `request`, `url`, `params`, `cookies`, `locals`, `ip`, `requestId`, `redirect(location, status?)`, and `deny(status, message, fieldErrors?)`.
+Inside the handler, `ctx` provides `request`, `url`, `params`, `cookies`, `locals`, `ip`, `requestId`, `redirect(location, status?)`, and `deny(status, message, fieldErrors?)`. Returning `ctx.redirect(path)` ends the action on that page, for a form posted without JS and for island code alike.
+
+An action's URL is `fn.url`, a string, for the rare place that needs it as text: `<form action={fn}>` already writes it.
 
 ## Zero-JS progressive `<form>`
 
