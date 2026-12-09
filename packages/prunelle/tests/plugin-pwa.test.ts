@@ -581,6 +581,30 @@ describe('@prunellejs/pwa — generated Service Worker runtime behavior', () => 
     expect(await later.text()).toBe('<h1>/offline.html</h1>')
   })
 
+  test('fails the install, and never takes over, when a built asset or the offline page cannot be fetched (#440)', async () => {
+    const swCode = generateServiceWorker({
+      swPath: '/sw.js',
+      assetPrefix: '/_pru',
+      precacheUrls: ['/', '/_pru/app-abc123.js', '/offline.html'],
+      assetUrls: ['/_pru/app-abc123.js'],
+      offlinePage: '/offline.html',
+      strategy: 'network-first',
+      excludePrefixes: [],
+      skipWaiting: true,
+      pushEnabled: false,
+      buildHash: 'failhash0001',
+    })
+    for (const broken of ['/_pru/app-abc123.js', '/offline.html']) {
+      for (const failure of [() => { throw new Error('connection reset') }, () => new Response('Bad Gateway', { status: 502 })]) {
+        const env = runServiceWorkerInMockEnv(swCode, {
+          fetchMock: async req => new URL(req.url).pathname === broken ? failure() : new Response('<h1>ok</h1>', { headers: { 'content-type': 'text/html' } }),
+        })
+        await expect(env.dispatch('install', {})).rejects.toThrow()
+        expect(env.skipWaitingCalls).toBe(0)
+      }
+    }
+  })
+
   test('keeps a stale-while-revalidate refresh alive until the cache holds the new page (#311)', async () => {
     const swCode = generateServiceWorker({
       swPath: '/sw.js',
@@ -921,6 +945,58 @@ describe('@prunellejs/pwa/client — browser push helpers', () => {
       expect(await unsubscribePush()).toBe(true)
       expect(unsubscribed).toBe(true)
       expect(await unsubscribePush()).toBe(false)
+    }
+    finally {
+      restoreProp('window', prevWindowDesc)
+      restoreProp('navigator', prevNavigatorDesc)
+      restoreProp('Notification', prevNotificationDesc)
+      globalThis.fetch = prevFetch
+    }
+  })
+
+  test('subscribes again when the held subscription was made under another VAPID key, and keeps one made under the current key (#440)', async () => {
+    const current = await generateVapidKeys()
+    const rotated = await generateVapidKeys()
+    const { subscription: subData } = await makeSubscriber()
+    const bytes = (key: string): ArrayBuffer => Uint8Array.from(Buffer.from(key, 'base64url')).buffer
+    const prevWindowDesc = Object.getOwnPropertyDescriptor(globalThis, 'window')
+    const prevNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+    const prevNotificationDesc = Object.getOwnPropertyDescriptor(globalThis, 'Notification')
+    const prevFetch = globalThis.fetch
+    const restoreProp = (key: string, desc: PropertyDescriptor | undefined): void => {
+      if (desc !== undefined)
+        Object.defineProperty(globalThis, key, desc)
+      else
+        delete (globalThis as Record<string, unknown>)[key]
+    }
+    try {
+      for (const [heldKey, resubscribes] of [[rotated.publicKey, true], [current.publicKey, false]] as const) {
+        let unsubscribed = 0
+        let subscribed = 0
+        const held = {
+          endpoint: 'https://push.example.com/old',
+          options: { applicationServerKey: bytes(heldKey) },
+          toJSON: () => ({ endpoint: 'https://push.example.com/old', keys: { ...subData.keys } }),
+          unsubscribe: async () => { unsubscribed++; return true },
+        } as unknown as PushSubscription
+        const mockReg = {
+          pushManager: {
+            getSubscription: async () => held,
+            subscribe: async () => {
+              subscribed++
+              return { endpoint: subData.endpoint, toJSON: () => ({ endpoint: subData.endpoint, keys: { ...subData.keys } }) }
+            },
+          },
+        }
+        Object.defineProperty(globalThis, 'window', { value: { PushManager: class {}, Notification: { permission: 'granted' } }, configurable: true, writable: true })
+        Object.defineProperty(globalThis, 'navigator', { value: { serviceWorker: { ready: Promise.resolve(mockReg) } }, configurable: true, writable: true })
+        Object.defineProperty(globalThis, 'Notification', { value: { permission: 'granted', requestPermission: async () => 'granted' }, configurable: true, writable: true })
+        globalThis.fetch = (async () => new Response(JSON.stringify({ publicKey: current.publicKey }), { status: 200, headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch
+
+        const result = await subscribePush()
+        expect([unsubscribed, subscribed]).toEqual(resubscribes ? [1, 1] : [0, 0])
+        expect(result.endpoint).toBe(resubscribes ? subData.endpoint : 'https://push.example.com/old')
+      }
     }
     finally {
       restoreProp('window', prevWindowDesc)
@@ -1389,6 +1465,25 @@ export default defineConfig({
       const check = await checkProject(dir, { skipTypecheck: true })
       expect(check.errors.filter(e => e.includes('[pwa/'))).toEqual([])
       expect(check.warnings.filter(w => w.includes('[pwa/'))).toEqual([])
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('serves a worker that caches nothing in dev, where no sw.js is built, and a 404 outside dev (#440)', async () => {
+    const dir = makeTempDir('prunelle-pwa-dev-sw-')
+    try {
+      for (const dev of [true, false]) {
+        const routes = new Map<string, () => Response>()
+        pwa().server?.({ dev, outDir: dir, config: {}, getBuildData: () => undefined, route: (_method: string, path: string, handler: () => Response) => routes.set(path, handler) } as never)
+        const res = routes.get('/sw.js')!()
+        expect(res.status).toBe(dev ? 200 : 404)
+        if (dev) {
+          expect(res.headers.get('content-type')).toContain('text/javascript')
+          expect(await res.text()).not.toContain("addEventListener('fetch'")
+        }
+      }
     }
     finally {
       rmSync(dir, { recursive: true, force: true })

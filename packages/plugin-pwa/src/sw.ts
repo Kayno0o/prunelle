@@ -213,14 +213,22 @@ async function handleAsset(req, event) {
 }
 
 // Each URL is fetched on its own, so one page that fails or answers privately leaves the rest of the cache intact.
+// The shell (built assets and the offline page) is different: a worker that took over without it would break the pages it serves, so one missing fails the install and the previous worker stays.
 async function precache() {
   const cache = await caches.open(CACHE_NAME);
+  const missing = [];
   await Promise.all(PRECACHE_URLS.map(async (url) => {
+    let res;
     try {
-      const res = await fetch(url, { credentials: 'omit' });
-      if (isCacheableResponse(res)) await cache.put(url, res);
+      res = await fetch(url, { credentials: 'omit' });
     } catch {}
+    if (res && res.ok) {
+      if (isCacheableResponse(res)) await cache.put(url, res);
+    } else if (url === OFFLINE_PAGE || ASSET_URLS.has(url)) {
+      missing.push(url);
+    }
   }));
+  if (missing.length > 0) throw new Error('prunelle: @prunellejs/pwa could not precache ' + missing.join(', '));
 }
 
 self.addEventListener('install', (event) => {

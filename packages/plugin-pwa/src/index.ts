@@ -57,6 +57,14 @@ export const DEFAULT_VAPID_PUBLIC_KEY_PATH = '/_pru/pwa/vapid'
 
 const DEFAULT_CLI_SUBJECT = 'mailto:admin@example.com'
 
+// `prunelle dev` builds no worker, but the page still registers one: this stub answers it and drops the caches an earlier build left on this origin, so dev pages are never served stale.
+const DEV_SW = `// @prunellejs/pwa dev stub: caches nothing.
+self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (event) => {
+  event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k.startsWith('pru-pwa-')).map(k => caches.delete(k)))).then(() => self.clients.claim()));
+});
+`
+
 interface PwaBuildData {
   swCode?: string | undefined
   swPath?: string | undefined
@@ -261,7 +269,7 @@ export function pwa(options: PwaOptions = {}): Pwa {
 
       // Explicit plugin route takes precedence over `public/` so `sw.js` always ships with `Cache-Control: no-cache`.
       api.route('GET', swPath, () => {
-        const body = buildData?.swCode ?? (existsSync(swPublicAbs) ? readFileSync(swPublicAbs, 'utf8') : undefined)
+        const body = buildData?.swCode ?? (existsSync(swPublicAbs) ? readFileSync(swPublicAbs, 'utf8') : api.dev ? DEV_SW : undefined)
         if (body === undefined)
           return new Response('Service worker not built', { status: 404, headers: { 'cache-control': 'no-store' } })
         const headers: Record<string, string> = {

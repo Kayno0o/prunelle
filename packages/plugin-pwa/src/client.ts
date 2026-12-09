@@ -28,6 +28,8 @@ function urlBase64ToUint8Array(base64Url: string): Uint8Array<ArrayBuffer> {
   return out
 }
 
+const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((byte, i) => byte === b[i])
+
 function serializeSubscription(sub: PushSubscription): PushSubscriptionData {
   const json = sub.toJSON()
   const endpoint = json.endpoint ?? sub.endpoint
@@ -91,10 +93,14 @@ export async function subscribePush(options?: SubscribePushOptions): Promise<Pus
 
   const registration = await navigator.serviceWorker.ready
   const existing = await registration.pushManager.getSubscription()
-  if (existing !== null)
-    return serializeSubscription(existing)
-
   const publicKey = options?.publicKey?.trim() || await fetchPublicKey(options?.publicKeyPath ?? DEFAULT_VAPID_PATH)
+  if (existing !== null) {
+    // A subscription made under another VAPID key can never receive this server's pushes: drop it and subscribe again.
+    const held = existing.options?.applicationServerKey
+    if (!held || sameBytes(new Uint8Array(held as ArrayBuffer), urlBase64ToUint8Array(publicKey)))
+      return serializeSubscription(existing)
+    await existing.unsubscribe()
+  }
   const subscription = await registration.pushManager.subscribe({
     userVisibleOnly: options?.userVisibleOnly ?? true,
     applicationServerKey: urlBase64ToUint8Array(publicKey),

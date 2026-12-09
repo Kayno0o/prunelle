@@ -57,7 +57,8 @@ During `afterPrerender`, `@prunellejs/pwa` reads `ctx.assets` (hashed client bun
   - The client assets of the build use **cache-first** (their names carry a content hash). Any other `/_pru/*` URL goes to the network.
   - Document navigations default to `'network-first'` (falling back to cached pages, then `offlinePage`), or opt into `'stale-while-revalidate'`.
 - **Private pages stay off the device**: a response marked `Cache-Control: private` or `no-store` is never stored. Prunelle marks every page that reads the session, a cookie or a header `private`, so a signed-in page is not served from the cache to the next person on a shared device. `pages` therefore only precaches pages that are the same for everyone.
-- **`pages` is checked at build**: an entry that no route, prerendered page or public file serves fails the build. Each URL is precached on its own, so one that fails at install time leaves the rest of the cache in place.
+- **`pages` is checked at build**: an entry that no route, prerendered page or public file serves fails the build. Each URL is precached on its own, so a page that fails at install time leaves the rest of the cache in place. A built asset or the offline page that cannot be fetched fails the install instead, and the previous worker stays in charge until the next deploy installs.
+  - In `prunelle dev` the worker is a stub that caches nothing and drops the `pru-pwa-*` caches an earlier build left on the origin.
   - On `activate`, the worker deletes stale `pru-pwa-*` caches and calls `clients.claim()`.
 - **Offline fallback (`offlinePage`)**: Defaults to an emitted CSP-safe `/offline.html` page using inline style attributes (no unhashed `<style>` block) and matching the app language (French when `lang` or `@prunellejs/i18n`'s `defaultLocale` starts with `'fr'`, English otherwise; customize HTML with `offlineHtml`). Pass an existing prerendered route like `'/offline'` to use your own page, or `offlinePage: false` to disable it.
 - **Safety exclusions**: The generated worker never caches non-`GET` requests, cross-origin requests, `swPath`, `/auth` and `/auth/*`, `/_pru/pwa/*`, any custom `exclude` prefixes, or responses carrying `Cache-Control: private` or `no-store`. A notification click opens its `url` only when it is on the site's own origin, and the home page otherwise.
@@ -97,7 +98,7 @@ export function NotificationToggle() {
 }
 ```
 
-`getPushSubscription()` and `unsubscribePush()` inspect or revoke the current browser subscription.
+When the browser holds a subscription made under another VAPID public key than the server's current one (after a key rotation), `subscribePush()` unsubscribes it and subscribes again, so save the subscription it returns each time. `getPushSubscription()` and `unsubscribePush()` inspect or revoke the current browser subscription.
 
 ### 3. Send notifications from the server (`pwa.push()`)
 
