@@ -163,7 +163,7 @@ export type MailPurpose = 'verify-email' | 'magic-link' | 'reset-password' | 'or
 export interface AuthLimits {
   /** The 429 to answer when this address is past the limit of `scope`, else `undefined`. */
   limitIp: (ctx: RequestContext, scope: string) => Promise<Response | undefined>
-  /** The 429 to answer when this normalized email, across addresses, is past its mail budget for `purpose` or, a reset aside, past the total for all purposes; nothing is counted without an email. */
+  /** The 429 to answer when this normalized email is past its mail budget for `purpose` (a reset's is per client address) or past the total of its group, the resets or all the other purposes; nothing is counted without an email. */
   limitMail: (ctx: RequestContext, email: string | undefined, purpose: MailPurpose) => Promise<Response | undefined>
   /** The 429 to answer, before the password is checked, when this client is past its own wrong passwords on the account, or the account is past its ceiling across clients and this attempt is not the one its slow throttle lets through. */
   refuseLockedAccount: (ctx: RequestContext, key: string) => Promise<Response | undefined>
@@ -185,7 +185,7 @@ export interface AuthLimiters {
   secondFactors: RateLimiter
 }
 
-// Mails of every purpose but a reset to one address in a window, as a multiple of one purpose's budget: a flood across the kinds stays bounded, and a reset is outside it so the owner can always ask for one.
+// Mails to one address in a window, as a multiple of one purpose's budget: a total for the resets and another for every other kind, so a flood stays bounded (12 mails by default) and one kind never uses up the other's.
 const MAIL_TOTAL_FACTOR = 2
 
 // Wrong passwords one client may send on one account per hour before that client alone is refused, so a guesser locks out only its own address.
@@ -224,16 +224,17 @@ export function authLimits(limiters: AuthLimiters | undefined, getTrustProxy: ()
       const normalized = normalizeEmail(email ?? '')
       if (!normalized || limiters === undefined)
         return undefined
-      if (purpose !== 'reset-password') {
-        const overTotal = await limiters.mailsTotal.peek(normalized)
-        if (overTotal > 0)
-          return tooMany(ctx, overTotal)
-      }
-      const overPurpose = await limiters.mails.hit(`${purpose}:${normalized}`)
+      // A reset counts per client address and under a total of its own, apart from the other kinds: an attacker's requests use up their own address's budget, not the owner's, and many addresses can still fill the total.
+      const isReset = purpose === 'reset-password'
+      const totalKey = isReset ? `reset:${normalized}` : normalized
+      const budgetKey = isReset ? `${purpose}:${normalized}:${rateLimitAddress(resolveClientIp(ctx, getTrustProxy()))}` : `${purpose}:${normalized}`
+      const overTotal = await limiters.mailsTotal.peek(totalKey)
+      if (overTotal > 0)
+        return tooMany(ctx, overTotal)
+      const overPurpose = await limiters.mails.hit(budgetKey)
       if (overPurpose > 0)
         return tooMany(ctx, overPurpose)
-      if (purpose !== 'reset-password')
-        await limiters.mailsTotal.hit(normalized)
+      await limiters.mailsTotal.hit(totalKey)
       return undefined
     },
     async refuseLockedAccount(ctx, key) {

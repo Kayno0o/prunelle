@@ -51,7 +51,11 @@ function fakeLimits(clock: { now: number }) {
   }, () => false)
 }
 
-const stubCtx = { json: (body: unknown, init?: ResponseInit) => Response.json(body, init), ip: '203.0.113.7' } as unknown as RequestContext
+function ctxAt(ip: string): RequestContext {
+  return { json: (body: unknown, init?: ResponseInit) => Response.json(body, init), ip, request: new Request('http://localhost/') } as unknown as RequestContext
+}
+
+const stubCtx = ctxAt('203.0.113.7')
 
 describe('M1: a mail budget is counted per address and purpose', () => {
   test('three magic links asked for a victim leave the victim\'s reset mail alone', async () => {
@@ -87,6 +91,43 @@ describe('M1: a mail budget is counted per address and purpose', () => {
       expect(await limits.limitMail(stubCtx, 'a@example.com', purpose)).toBeUndefined()
     expect((await limits.limitMail(stubCtx, 'a@example.com', 'org-invite'))?.status).toBe(429)
     expect(await limits.limitMail(stubCtx, 'a@example.com', 'reset-password')).toBeUndefined()
+  })
+})
+
+describe('M1 follow-up: an attacker cannot keep the owner\'s reset blocked', () => {
+  test('resets asked from one address leave the owner\'s own address its budget', async () => {
+    const clock = { now: 1_000_000 }
+    const limits = fakeLimits(clock)
+    for (let i = 0; i < 3; i++)
+      expect(await limits.limitMail(ctxAt('198.51.100.1'), 'owner@example.com', 'reset-password')).toBeUndefined()
+    expect((await limits.limitMail(ctxAt('198.51.100.1'), 'owner@example.com', 'reset-password'))?.status).toBe(429)
+    expect(await limits.limitMail(ctxAt('203.0.113.50'), 'owner@example.com', 'reset-password')).toBeUndefined()
+  })
+
+  test('across addresses, resets for one email stop at twice one address\'s budget', async () => {
+    const clock = { now: 1_000_000 }
+    const limits = fakeLimits(clock)
+    for (const ip of ['198.51.100.1', '198.51.100.2']) {
+      for (let i = 0; i < 3; i++)
+        expect(await limits.limitMail(ctxAt(ip), 'owner@example.com', 'reset-password')).toBeUndefined()
+    }
+    expect((await limits.limitMail(ctxAt('198.51.100.3'), 'owner@example.com', 'reset-password'))?.status).toBe(429)
+  })
+
+  test('an email gets at most 12 mails in a window: 6 resets and 6 of every other kind', async () => {
+    const clock = { now: 1_000_000 }
+    const limits = fakeLimits(clock)
+    const accepted = { reset: 0, other: 0 }
+    for (let i = 0; i < 20; i++) {
+      const ctx = ctxAt(`198.51.100.${i + 1}`)
+      if (!await limits.limitMail(ctx, 'a@example.com', 'reset-password'))
+        accepted.reset++
+      for (const purpose of ['magic-link', 'verify-email', 'org-invite'] as const) {
+        if (!await limits.limitMail(ctx, 'a@example.com', purpose))
+          accepted.other++
+      }
+    }
+    expect(accepted).toEqual({ reset: 6, other: 6 })
   })
 })
 
