@@ -55,6 +55,26 @@ describe('@prunellejs/files MIME refinement (#441)', () => {
     expect(sniffMime(Uint8Array.from([0x50, 0x4B, 0x03, 0x04, 1, 2, 3, 4, 5, 6]))).toBe('application/zip')
   })
 
+  it('keeps a zip whose [Content_Types].xml lies about its size, or inflates past the cap, as a zip without inflating it', () => {
+    const name = encoder.encode('[Content_Types].xml')
+    const bomb = (zeros: number): Uint8Array => {
+      const data = Bun.deflateSync(new Uint8Array(zeros))
+      const local = [...u32(0x04034B50), ...u16(20), ...u16(0), ...u16(8), ...u16(0), ...u16(0), ...u32(0), ...u32(data.length), ...u32(100), ...u16(name.length), ...u16(0), ...name, ...data]
+      const central = [...u32(0x02014B50), ...u16(20), ...u16(20), ...u16(0), ...u16(8), ...u16(0), ...u16(0), ...u32(0), ...u32(data.length), ...u32(100), ...u16(name.length), ...u16(0), ...u16(0), ...u16(0), ...u16(0), ...u32(0), ...u32(0), ...name]
+      const end = [...u32(0x06054B50), ...u16(0), ...u16(0), ...u16(1), ...u16(1), ...u32(central.length), ...u32(local.length), ...u16(0)]
+      return Uint8Array.from([...local, ...central, ...end])
+    }
+    // 200 MB of zeros deflate to about 200 KB (past the compressed cap); 40 MB to about 40 KB (under it, but past the output cap).
+    for (const zeros of [200_000_000, 40_000_000]) {
+      const archive = bomb(zeros)
+      const rssBefore = process.memoryUsage().rss
+      const started = performance.now()
+      expect(sniffMime(archive)).toBe('application/zip')
+      expect(performance.now() - started).toBeLessThan(100)
+      expect(process.memoryUsage().rss - rssBefore).toBeLessThan(100 * 1024 * 1024)
+    }
+  })
+
   it('tells JSON and CSV from other text', () => {
     expect(sniffMime(encoder.encode('{"a": [1, 2, {"b": null}]}'))).toBe('application/json')
     expect(sniffMime(encoder.encode('[1, 2, 3]\n'))).toBe('application/json')

@@ -1,5 +1,7 @@
 // Narrows what the magic-byte sniffer found: plain text that is JSON or CSV, and a zip that is an OOXML document.
 
+import { inflateRawSync } from 'node:zlib'
+
 const MAX_JSON_BYTES = 1024 * 1024
 const MAX_CONTENT_TYPES_BYTES = 64 * 1024
 const MAX_ZIP_ENTRIES = 10_000
@@ -78,7 +80,8 @@ function readContentTypes(bytes: Uint8Array, view: DataView, centralOffset: numb
   const compressed = view.getUint32(centralOffset + 20, true)
   const size = view.getUint32(centralOffset + 24, true)
   const localOffset = view.getUint32(centralOffset + 42, true)
-  if (size > MAX_CONTENT_TYPES_BYTES || localOffset + 30 > bytes.byteLength || view.getUint32(localOffset, true) !== LOCAL_SIG)
+  // The sizes are the archive's own claim: the compressed one is bounded here, the real output below.
+  if (size > MAX_CONTENT_TYPES_BYTES || compressed > MAX_CONTENT_TYPES_BYTES || localOffset + 30 > bytes.byteLength || view.getUint32(localOffset, true) !== LOCAL_SIG)
     return undefined
   const start = localOffset + 30 + view.getUint16(localOffset + 26, true) + view.getUint16(localOffset + 28, true)
   const data = bytes.subarray(start, start + compressed)
@@ -87,7 +90,7 @@ function readContentTypes(bytes: Uint8Array, view: DataView, centralOffset: numb
   try {
     if (method === 0)
       return new TextDecoder().decode(data)
-    return method === 8 ? new TextDecoder().decode(Bun.inflateSync(new Uint8Array(data))) : undefined
+    return method === 8 ? new TextDecoder().decode(inflateRawSync(data, { maxOutputLength: MAX_CONTENT_TYPES_BYTES })) : undefined
   }
   catch {
     return undefined
