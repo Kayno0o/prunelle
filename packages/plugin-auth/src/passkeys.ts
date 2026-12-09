@@ -309,9 +309,12 @@ async function performAssertionVerify<TUser extends AuthUser>(
   return { passkey: { ...passkey, signCount: parsed.signCount, lastUsedAt: now }, userId: passkey.userId }
 }
 
+// A login by email lists at least this many credentials, decoys filling up what the account lacks, so the count tells no one an account with up to this many passkeys from one with none; an account with more shows its real count.
+const LOGIN_ENTRIES = 4
+
 // A credential id no authenticator holds, the same on every call for one email, 32 bytes or 64 like the ids platform and security-key authenticators issue (not the 16 few do).
-function decoyCredentialId(secret: string, email: string): string {
-  const digest = (part: number): Uint8Array => new Bun.CryptoHasher('sha256', secret).update(`passkey-decoy:${part}:${normalizeEmail(email)}`).digest()
+function decoyCredentialId(secret: string, email: string, index = 0): string {
+  const digest = (part: number): Uint8Array => new Bun.CryptoHasher('sha256', secret).update(`passkey-decoy:${index}:${part}:${normalizeEmail(email)}`).digest()
   const first = digest(0)
   return toBase64Url(first[0]! % 4 === 0 ? Buffer.concat([first, digest(1)]) : first)
 }
@@ -428,10 +431,12 @@ export function createPasskeyManager<TUser extends AuthUser = AuthUser>(deps: Pa
         }))
       }
       else if (opts?.email) {
-        // The same shape whether the email has passkeys, has none or is unknown, so the answer never tells which: no transports, and a decoy id in place of none.
+        // The same shape whether the email has passkeys, has none or is unknown, so the answer never tells which: no transports, and decoy ids filling up to LOGIN_ENTRIES.
         const user = await sessions.observeAsync(store.getUserByEmail(opts.email))
         const list = user ? await sessions.observeAsync(ps.listPasskeys(user.id)) : []
-        const ids = list.length > 0 ? list.map(p => p.id) : [decoyCredentialId(secret(), opts.email)]
+        const ids = list.map(p => p.id)
+        for (let index = 0; ids.length < LOGIN_ENTRIES; index++)
+          ids.push(decoyCredentialId(secret(), opts.email, index))
         allowCredentials = ids.map(id => ({ type: 'public-key', id }))
       }
 

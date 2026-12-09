@@ -297,7 +297,9 @@ describe('@prunellejs/auth — Passkeys (WebAuthn L2) (#16)', () => {
         })
         expect(loginOptsRes.status).toBe(200)
         const loginOpts = await loginOptsRes.json() as { options: { challenge: string, allowCredentials: Array<{ id: string }> } }
-        expect(loginOpts.options.allowCredentials.map(c => c.id)).toEqual([authenticator.credentialId])
+        // Decoy ids fill the list up to 4, so its length does not tell an account with passkeys from one without.
+        expect(loginOpts.options.allowCredentials).toHaveLength(4)
+        expect(loginOpts.options.allowCredentials.map(c => c.id)).toContain(authenticator.credentialId)
         const loginChCookie = extractCookie(loginOptsRes, 'pru_session_webauthn')!
 
         // An unknown email and one without passkeys get an answer shaped like alice's, stable per email (#313)

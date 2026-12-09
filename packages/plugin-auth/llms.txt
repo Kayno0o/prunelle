@@ -56,7 +56,7 @@ Tier: experimental. It may break in any minor release, outside prunelle's two-we
   - Setup, confirm, disable and recovery codes, like passkey registration and deletion, need a sign-in from the last 10 minutes (`FRESH_SIGNIN_MS`), else `403` `{ code: 'reauth-required' }`; adding or removing a factor signs out the user's other sessions and renews this one's cookie.
 - Passkeys (opt-in via `passkeys: true | { ... }`; WebAuthn L2, passwordless sign-in & 2FA):
   - `POST /auth/passkeys/register/options` & `POST /auth/passkeys/register/verify` (authenticated).
-  - `POST /auth/passkeys/login/options` & `POST /auth/passkeys/login/verify` (public, discoverable or with optional `email` hint; an email with no passkey, or unknown, gets a decoy credential id stable per email and 32 or 64 bytes long like a real one, so the answer never tells whether the account exists or has passkeys).
+  - `POST /auth/passkeys/login/options` & `POST /auth/passkeys/login/verify` (public, discoverable or with optional `email` hint; the list always holds at least 4 credentials, decoy ids stable per email and 32 or 64 bytes long like a real one filling up what the account lacks, so the answer never tells whether the account exists or has up to 4 passkeys).
   - `POST /auth/passkeys/2fa/options` & `POST /auth/passkeys/2fa/verify` (pending 2FA cookie; completes 2FA when user has registered passkeys).
   - `GET /auth/passkeys` & `POST /auth/passkeys/delete` (authenticated, own passkeys only).
 - Organizations (opt-in via `orgs: true`; HTML form POST or JSON):

@@ -5,7 +5,7 @@ import type { RateLimiter, RequestContext } from 'prunelle/server'
 import { argon2Params, passwordNeedsRehash } from '../../plugin-auth/src/crypto'
 import { authLimits } from '../../plugin-auth/src/http'
 import type { AuthStore } from '../../plugin-auth/src/index'
-import { createAuth, generateTotpCode, memoryAuthStore } from '../../plugin-auth/src/index'
+import { createAuth, generateTotpCode, memoryAuthStore, oauthProvider } from '../../plugin-auth/src/index'
 import { sqliteAuthStore } from '../../plugin-auth/src/sqlite'
 import { testApp } from '../src/test/index'
 import { useTempFixtures } from './helpers/fixtures'
@@ -277,6 +277,28 @@ describe('L5: the passkey decoy credential id looks like a real one', () => {
   })
 })
 
+describe('L5 follow-up: the number of entries does not tell an account with passkeys from none', () => {
+  test('an unknown email, an account with none, with one and with three passkeys all get the same count, the real ids among them', async () => {
+    const store = memoryAuthStore()
+    const auth = createAuth({ store, secret: SECRET, site: 'http://localhost', passkeys: true, rateLimit: false })
+    const app = await testApp({ root: minimalApp(), plugins: [auth] })
+    for (const [name, count] of [['none', 0], ['one', 1], ['three', 3]] as const) {
+      const user = await auth.createUser({ email: `${name}@example.com`, password: 'very-strong-password-123', emailVerified: true })
+      for (let i = 0; i < count; i++)
+        await store.createPasskey!({ id: `${name}-cred-${i}`, userId: user.id, publicKeyJwk: '{}', algorithm: -7, signCount: 0, createdAt: Date.now() })
+    }
+    const optionsFor = async (email: string) => {
+      const res = await app.fetch('/auth/passkeys/login/options', { method: 'POST', headers: { 'accept': 'application/json', 'content-type': 'application/json', 'origin': 'http://localhost' }, body: JSON.stringify({ email }) })
+      return ((await res.json()) as { options: { allowCredentials: Array<{ id: string }> } }).options.allowCredentials.map(c => c.id)
+    }
+    const counts = new Set<number>()
+    for (const email of ['nobody@example.com', 'none@example.com', 'one@example.com', 'three@example.com'])
+      counts.add((await optionsFor(email)).length)
+    expect(counts.size).toBe(1)
+    expect(await optionsFor('three@example.com')).toEqual(expect.arrayContaining(['three-cred-0', 'three-cred-1', 'three-cred-2']))
+  })
+})
+
 describe('L6: password hashes are upgraded, and the weak parameters belong to the test runner', () => {
   test('NODE_ENV=test alone does not select the weak parameters', () => {
     expect(argon2Params('test', '/test/app/test.spec.ts').memoryCost).toBe(1024)
@@ -411,6 +433,17 @@ describe('L8: a new reset or verification link revokes the older live ones', () 
     expect((await app.post('/auth/reset-password', { token: second, password: 'brand-new-password-123' }, json)).status).toBe(200)
   })
 
+  test('a link that fails to send leaves the older live ones valid', async () => {
+    let failing = false
+    const auth = createAuth({ store: memoryAuthStore(), secret: SECRET, site: 'http://localhost', rateLimit: false, sendMail: () => { if (failing) throw new Error('smtp down') } })
+    const app = await testApp({ root: minimalApp(), plugins: [auth] })
+    await auth.createUser({ email: 'a@example.com', password: 'very-strong-password-123', emailVerified: true })
+    const first = tokenOf((await auth.requestPasswordReset('a@example.com', 'http://localhost'))!)
+    failing = true
+    await expect(auth.requestPasswordReset('a@example.com', 'http://localhost')).rejects.toThrow()
+    expect((await app.post('/auth/reset-password', { token: first, password: 'brand-new-password-123' }, json)).status).toBe(200)
+  })
+
   test('a verification link leaves a magic link alone, and the older verification link dies', async () => {
     const auth = createAuth({ store: memoryAuthStore(), secret: SECRET, site: 'http://localhost', rateLimit: false })
     const app = await testApp({ root: minimalApp(), plugins: [auth] })
@@ -510,6 +543,40 @@ describe('H1: claiming an unverified account clears the squatter second factors'
     const { store, app, user } = await squat(true)
     await app.post('/auth/signup', { email: 'victim@example.com', password: 'another-password-123' }, json)
     await expectCleared(store, user.id)
+  })
+
+  test('a provider sign-in with a verified email', async () => {
+    const mockServer = Bun.serve({ port: 0, fetch: req => new URL(req.url).pathname === '/token' ? Response.json({ access_token: 'tok' }) : new Response('not found', { status: 404 }) })
+    try {
+      const origin = `http://127.0.0.1:${mockServer.port}`
+      const provider = oauthProvider({
+        id: 'mock',
+        clientId: 'cid',
+        clientSecret: 'csec',
+        authorizeUrl: `${origin}/auth`,
+        tokenUrl: `${origin}/token`,
+        scopes: ['email'],
+        fetchProfile: async () => ({ id: 'p-1', email: 'victim@example.com', emailVerified: true }),
+      })
+      const store = memoryAuthStore()
+      const auth = createAuth({ store, secret: SECRET, site: 'http://localhost', requireEmailVerification: true, totp: true, passkeys: true, rateLimit: false, providers: [provider], sendMail: () => {} })
+      const app = await testApp({ root: minimalApp(), plugins: [auth] })
+      expect((await app.post('/auth/signup', { email: 'victim@example.com', password: 'attacker-password-123' }, json)).status).toBe(202)
+      const user = (await store.getUserByEmail('victim@example.com'))!
+      const setup = await auth.setupTotp(user.id)
+      await auth.confirmTotp(user.id, generateTotpCode(setup.secret))
+      await store.createPasskey!({ id: 'attacker-cred', userId: user.id, publicKeyJwk: '{}', algorithm: -7, signCount: 0, createdAt: Date.now() })
+      const start = await app.fetch('/auth/oauth/mock')
+      const state = new URL(start.headers.get('location')!).searchParams.get('state')!
+      const cookie = start.headers.getSetCookie().map(h => h.split(';')[0]!).find(pair => pair.startsWith('pru_session_oauth='))!
+      const callback = await app.fetch(`/auth/oauth/mock/callback?code=c1&state=${state}`, { headers: { cookie } })
+      expect(callback.status).toBe(302)
+      expect((await store.getUserById(user.id))!.emailVerified).toBe(true)
+      await expectCleared(store, user.id)
+    }
+    finally {
+      mockServer.stop(true)
+    }
   })
 
   test('a password reset', async () => {

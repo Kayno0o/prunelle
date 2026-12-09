@@ -570,8 +570,8 @@ describe('passkey challenges are single-use under concurrency, UV is required by
         const creds2 = o2.allowCredentials as Array<{ type: string, id: string, transports?: unknown }>
         const credsKnown = oKnownNoPk.allowCredentials as Array<{ type: string, id: string, transports?: unknown }>
 
-        expect(creds1a).toHaveLength(1)
-        expect(credsKnown).toHaveLength(1)
+        expect(creds1a).toHaveLength(4)
+        expect(credsKnown).toHaveLength(4)
         expect(creds1a[0]!.transports).toBeUndefined()
         expect(credsKnown[0]!.transports).toBeUndefined()
         expect(creds1a[0]!.id).toBe(creds1b[0]!.id)
