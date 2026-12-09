@@ -6,7 +6,7 @@ import type { RequestContext } from 'prunelle/server'
 import type { FileInput, FileMetadata, Files, FilesOptions, FileStore, OpenedFile, PutFileOptions, StoredFile, TtlInput } from './types'
 import { definePlugin, PUBLIC_FILES_SERVICE, registerUserDataService } from 'prunelle/config'
 import { deriveKey, nodeEnv, startSecret } from 'prunelle/server'
-import { encodeKeySegments, formatAttachmentDisposition, normalizeBasePath, normalizeFileKey, normalizeFilePrefix, parseTtlSeconds, sanitizeFilenameStem, signFileUrl, verifyFileSignature } from './keys'
+import { ENCODED_FORBIDDEN_RE, encodeKeySegments, formatAttachmentDisposition, normalizeBasePath, normalizeFileKey, normalizeFilePrefix, parseTtlSeconds, sanitizeFilenameStem, signFileUrl, verifyFileSignature } from './keys'
 import { DEFAULT_ALLOWED_MIMES, extensionForMime, mimeMatchesAllowlist, sniffMime } from './sniff'
 import { filesProcessingList } from './processing-list'
 import { bindDiskStoreRoot, memoryFiles } from './stores'
@@ -169,9 +169,13 @@ function publicFilesService(store: FileStore, basePath: string): PublicFilesServ
     async find(path) {
       if (!path.startsWith(prefix))
         return undefined
+      const raw = path.slice(prefix.length)
+      // Checked before decoding: `a%2Fb` would otherwise turn into the key `a/b`.
+      if (ENCODED_FORBIDDEN_RE.test(raw))
+        return undefined
       let key: string
       try {
-        key = normalizeFileKey(path.slice(prefix.length).split('/').map(decodeURIComponent).join('/'))
+        key = normalizeFileKey(raw.split('/').map(decodeURIComponent).join('/'))
       }
       catch {
         return undefined
@@ -369,6 +373,8 @@ export function createFiles(options: FilesOptions = {}): Files {
     throw new FilesError('INVALID_CONFIG', '@prunellejs/files: maxSize must be a positive finite number of bytes.', 500)
 
   let serverMaxBodySize: number | undefined
+  // `prunelle dev` starts a server before it stops the one it replaces: only the latest one may clear the limit.
+  let serverGeneration = 0
   const secret = createSecretResolver(options.secret)
 
   const effectiveMaxSize = (override?: number): number => {
@@ -435,23 +441,21 @@ export function createFiles(options: FilesOptions = {}): Files {
     },
     server(api) {
       bindDiskStoreRoot(store, api.root)
+      const mine = ++serverGeneration
       serverMaxBodySize = readServerMaxBodySize(api.config)
       api.route('GET', `${basePath}/*key`, serveFileRoute)
       api.provide(PUBLIC_FILES_SERVICE, publicFilesService(store, basePath))
       if (resolveUserPrefix !== undefined) {
         registerUserDataService(api, {
-          async exportUser(userId) {
-            const prefix = resolveUserPrefix(userId)
-            return { files: await store.list(prefix) }
-          },
+          exportUser: async userId => ({ files: await store.list(resolveUserPrefix(userId)) }),
           async deleteUser(userId) {
-            const prefix = resolveUserPrefix(userId)
-            await deleteWherePrefix(prefix)
+            await deleteWherePrefix(resolveUserPrefix(userId))
           },
         })
       }
       api.onShutdown(() => {
-        serverMaxBodySize = undefined
+        if (serverGeneration === mine)
+          serverMaxBodySize = undefined
       })
     },
   })

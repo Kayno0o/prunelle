@@ -14,7 +14,7 @@ const MAX_DECODE_PASSES = 6
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/
 // Catches single- or multi-percent-encoded `/`, `\`, or NUL (`%2f`, `%5c`, `%00`, `%252f`, ...).
-const ENCODED_FORBIDDEN_RE = /%(?:25)*(?:2f|5c|00)/i
+export const ENCODED_FORBIDDEN_RE = /%(?:25)*(?:2f|5c|00)/i
 // Catches single- or multi-percent-encoded `.` or `..` segments even when mixed with malformed escapes.
 const ENCODED_DOT_TOKEN_RE = /^(?:\.|%(?:25)*2e){1,2}$/i
 const TTL_STRING_RE = /^(\d+(?:\.\d+)?)\s*(s|m|h|d)$/i

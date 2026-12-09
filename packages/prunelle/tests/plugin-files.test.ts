@@ -1040,3 +1040,40 @@ describe('#387 @prunellejs/files hardening, async disk, S3 concurrency, sniffMim
     expect((await fnFiles.list('tenants/acme/users/bob')).length).toBe(1)
   })
 })
+
+describe('@prunellejs/files server lifecycle and public lookups (#437, #441)', () => {
+  function fakeApi(config: Record<string, unknown>) {
+    const hooks: Array<() => void> = []
+    const provided = new Map<unknown, unknown>()
+    const api = {
+      root: tmpdir(),
+      config,
+      route: () => {},
+      provide: (key: unknown, value: unknown) => provided.set(key, value),
+      inject: () => undefined,
+      onShutdown: (fn: () => void) => hooks.push(fn),
+    } as unknown as Parameters<NonNullable<ReturnType<typeof createFiles>['server']>>[0]
+    return { api, provided, shutdown: () => hooks.forEach(fn => fn()) }
+  }
+
+  it('keeps the newer server\'s body limit when an older server stops (#437)', async () => {
+    const files = createFiles({ store: memoryFiles(), secret: TEST_SECRET })
+    const older = fakeApi({ maxRequestBodySize: 5 })
+    const newer = fakeApi({ maxRequestBodySize: 5 })
+    files.server!(older.api)
+    files.server!(newer.api)
+    older.shutdown()
+    await expect(files.put(PNG_BYTES)).rejects.toThrow(FilesError)
+  })
+
+  it('does not find a public file through an encoded slash (#441)', async () => {
+    const files = createFiles({ store: memoryFiles(), secret: TEST_SECRET, basePath: '/f' })
+    await files.put(PNG_BYTES, { key: 'a/b.png', public: true })
+    const server = fakeApi({})
+    files.server!(server.api)
+    const service = [...server.provided.values()][0] as { find: (path: string) => Promise<unknown> }
+    expect(await service.find('/f/a/b.png')).toBeDefined()
+    expect(await service.find('/f/a%2Fb.png')).toBeUndefined()
+    expect(await service.find('/f/a%2fb.png')).toBeUndefined()
+  })
+})
