@@ -45,11 +45,12 @@ function reaches(graph: ModuleGraph, islands: IslandPlan): Reach[] {
     seenIslands.add(target.file)
     const own = importedLibs(graph, target.file)
     const reported = new Set<string>()
+    // Shared by the island's imports: a file one import already walked had its libraries reported then.
+    const seen = new Set<string>([target.file])
     for (const imp of graph.analyses.get(target.file)?.imports ?? []) {
       const first = graph.resolve(target.file, imp.source)
       if (first === undefined)
         continue
-      const seen = new Set<string>([target.file])
       const queue = [first]
       for (let file = queue.shift(); file !== undefined; file = queue.shift()) {
         if (seen.has(file) || isInNodeModules(file) || !islands.clientFiles.has(file) || islands.clientKeep.has(file))
