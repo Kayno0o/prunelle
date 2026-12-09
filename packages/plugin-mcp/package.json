@@ -1,6 +1,6 @@
 {
   "name": "@prunellejs/mcp",
-  "version": "0.11.3",
+  "version": "0.11.4",
   "description": "Zero-dependency MCP plugin (JSON-only subset of Streamable HTTP, 2025-03-26) exposing Prunelle server actions as AI agent tools",
   "license": "MIT",
   "type": "module",
@@ -21,6 +21,6 @@
     "directory": "packages/plugin-mcp"
   },
   "peerDependencies": {
-    "prunelle": "^0.11.3"
+    "prunelle": "^0.11.4"
   }
 }

@@ -1,6 +1,6 @@
 {
   "name": "@prunellejs/icons",
-  "version": "0.11.3",
+  "version": "0.11.4",
   "description": "Compile-time Iconify SVG icon plugin (~icons/<set>/<name>) for Prunelle",
   "license": "MIT",
   "type": "module",
@@ -28,7 +28,7 @@
   },
   "peerDependencies": {
     "@iconify/json": "*",
-    "prunelle": "^0.11.3"
+    "prunelle": "^0.11.4"
   },
   "peerDependenciesMeta": {
     "@iconify/json": {
