@@ -7,7 +7,7 @@ import { isInNodeModules } from './files'
 
 const MUTATORS = new Set(['push', 'pop', 'shift', 'unshift', 'splice', 'sort', 'reverse', 'fill', 'copyWithin', 'set', 'add', 'delete', 'clear', 'assign'])
 // What runs after the render: a handler, or the callback of one of these.
-const LATER_CALLS = new Set(['onMount', 'effect', 'onCleanup'])
+const LATER_CALLS = new Set(['onMount', 'effect', 'onCleanup', 'listen', 'every'])
 
 type Loose = Record<string, any>
 

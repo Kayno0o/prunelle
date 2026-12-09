@@ -23,7 +23,7 @@ const DYNAMIC_PROPS = new Set(['params', 'url', 'locals', 'cookies', 'headers', 
 const DYNAMIC_IMPORTS = new Set(['bun:sqlite', 'node:sqlite', 'sqlite', 'bun:sql'])
 const SYNC_IO_CALLEES = new Set(['readFileSync', 'readdirSync', 'statSync', 'lstatSync', 'existsSync', 'accessSync'])
 const DYNAMIC_TAGS = new Set(['ConsentGate', 'ConsentBanner', 'ConsentPreferences', 'Suspense'])
-const CLIENT_CALLBACK_CALLEES = new Set(['onMount', 'effect', 'onCleanup'])
+const CLIENT_CALLBACK_CALLEES = new Set(['onMount', 'effect', 'onCleanup', 'listen', 'every'])
 
 export interface CacheExportResult {
   hasExport: boolean

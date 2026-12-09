@@ -12,6 +12,7 @@ export {
   signal,
   untrack,
 } from './reactivity/index'
+export { every, linked, listen, persisted } from './reactivity/island-helpers'
 export type { Owner, ReadonlySignal, Signal, SignalOptions } from './reactivity/index'
 export { resource } from './reactivity/resource'
 export type { Resource, ResourceOptions, ResourceRun } from './reactivity/resource'

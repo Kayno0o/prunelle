@@ -13,7 +13,7 @@ export const PRIVATE_SERVER_IMPORTS = new Set(['getActionError', 'currentRequest
 const PRIVATE_HEADERS = new Set(['cookie', 'authorization'])
 const BULK_HEADER_METHODS = new Set(['entries', 'values', 'keys', 'forEach', 'toJSON', 'getSetCookie'])
 const PRIVATE_TAGS = new Set(['ConsentGate', 'ConsentBanner', 'ConsentPreferences'])
-const CLIENT_CALLBACK_CALLEES = new Set(['onMount', 'effect', 'onCleanup'])
+const CLIENT_CALLBACK_CALLEES = new Set(['onMount', 'effect', 'onCleanup', 'listen', 'every'])
 const TS_EXPR_WRAPPERS = new Set(['TSAsExpression', 'TSNonNullExpression', 'TSSatisfiesExpression', 'TSTypeAssertion', 'TSInstantiationExpression'])
 
 export interface PrivateReadHit {

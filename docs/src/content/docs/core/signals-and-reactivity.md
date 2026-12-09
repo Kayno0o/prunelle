@@ -45,6 +45,34 @@ export function Counter({ step = 1 }: { step?: number }) {
 | `getOwner()` | Returns the current reactive disposal owner (or `undefined`). |
 | `runWithOwner(owner, fn)` | Runs `fn` inside a previously captured owner (e.g. after an `await` or timer) so effects and cleanups dispose with it. |
 
+## Island helpers (`linked`, `persisted`, `listen`, `every`)
+
+These four wait for the browser and end with the island, so the server render never touches `window` or storage. An island that does not import them ships none of their bytes.
+
+```tsx
+import { every, linked, listen, persisted, signal } from 'prunelle'
+
+export function Editor({ title }: { title: string }) {
+  const draft = linked(() => title) // the island may write it; a new `title` prop replaces it
+  const theme = persisted.local('theme', 'light') // JSON in localStorage; `.session` for sessionStorage
+  const width = signal(0)
+  const seconds = signal(0)
+  listen(() => window, 'resize', () => { width.value = window.innerWidth })
+  every(1000, () => { seconds.value++ })
+  return (
+    <section data-theme={theme.value}>
+      <input value={draft.value} onInput={e => draft.value = e.currentTarget.value} />
+      <p>{width.value} px, open for {seconds.value} s</p>
+    </section>
+  )
+}
+```
+
+- **`linked(() => source, { equals? })`** returns a signal that starts as `source()`, takes your writes, and takes `source()` again when what it reads changes. Your own write wins until then; a prop that changes to the value it already had changes nothing.
+- **`persisted.local(key, initial)`** and **`persisted.session(key, initial)`** return a signal. The server render and the hydration use `initial`, so the markup matches; once the island mounts, the stored value applies. Values are JSON. Text that does not parse, a value of another JSON shape than `initial` (an array for an object, a string for a number), or storage the browser refuses leaves `initial`. Nothing is written until the value first differs from `initial`, and a write the browser refuses is dropped.
+- **`listen(target, type, handler, options?)`** adds an event listener when the island mounts and removes it when the island is removed. The target is an `EventTarget` or a function returning one, so `() => window` is not read on the server.
+- **`every(ms, fn)`** runs `fn` on an interval from mount until the island is removed.
+
 ## Compiler-safe prop destructuring
 
 Destructuring props in Prunelle stays reactive. The compiler rewrites reads of destructured props inside client components to live getter reads:

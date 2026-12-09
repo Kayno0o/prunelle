@@ -2,6 +2,7 @@
 export const PRUNELLE_BARREL_MODULES: Readonly<Record<string, readonly string[]>> = {
   'context.ts': ['Catch', 'ConsentBanner', 'ConsentGate', 'ConsentPreferences', 'CookieTable', 'createContext', 'Head', 'provideContext', 'Region', 'Suspense', 'useContext', 'useId'],
   'reactivity/index.ts': ['batch', 'computed', 'effect', 'getOwner', 'onCleanup', 'onMount', 'root', 'runWithOwner', 'signal', 'untrack'],
+  'reactivity/island-helpers.ts': ['every', 'linked', 'listen', 'persisted'],
   'reactivity/resource.ts': ['resource'],
   'reactivity/selector.ts': ['selector'],
   'reactivity/store.ts': ['reconcile', 'snapshot', 'store'],
