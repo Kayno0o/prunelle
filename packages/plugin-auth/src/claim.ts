@@ -16,11 +16,11 @@ export async function revokeSquatterAccess<TUser extends AuthUser>(store: AuthSt
   await observeAsync(store.deleteUserPasskeys?.(userId))
 }
 
-// The password goes first, so a squatter cannot sign in again between the purge and the update.
+// The password goes first, so a squatter cannot sign in again during the purge, and the account is marked verified last: a purge that throws leaves it unverified, for the next claim to finish.
 export function unverifiedClaimer<TUser extends AuthUser>(store: AuthStore<TUser>, sessions: SessionManager<TUser>): (user: TUser) => Promise<TUser> {
   return async (user) => {
-    const claimed = (await sessions.observeAsync(store.updateUser(user.id, { emailVerified: true, passwordHash: undefined } as Partial<Omit<TUser, 'id' | 'createdAt'>>))) ?? user
+    await sessions.observeAsync(store.updateUser(user.id, { passwordHash: undefined } as Partial<Omit<TUser, 'id' | 'createdAt'>>))
     await revokeSquatterAccess(store, sessions, user.id)
-    return claimed
+    return (await sessions.observeAsync(store.updateUser(user.id, { emailVerified: true } as Partial<Omit<TUser, 'id' | 'createdAt'>>))) ?? { ...user, passwordHash: undefined, emailVerified: true }
   }
 }

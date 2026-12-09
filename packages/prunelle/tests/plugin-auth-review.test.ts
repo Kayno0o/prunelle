@@ -443,6 +443,31 @@ describe('L8: a new reset or verification link revokes the older live ones', () 
   }
 })
 
+describe('H1 follow-up: an account is verified only once the squatter\'s access is gone', () => {
+  async function failingRevoke() {
+    const inner = memoryAuthStore()
+    const store: AuthStore = { ...inner, deleteUserPasskeys: async () => { throw new Error('store down') } }
+    const auth = createAuth({ store, secret: SECRET, site: 'http://localhost', passkeys: true, rateLimit: false, sendMail: () => {} })
+    const app = await testApp({ root: minimalApp(), plugins: [auth] })
+    const user = await auth.createUser({ email: 'victim@example.com', password: 'attacker-password-123', emailVerified: false })
+    return { inner, auth, app, user }
+  }
+
+  test('a magic link whose revoke throws leaves the account unverified', async () => {
+    const { inner, auth, app, user } = await failingRevoke()
+    const url = await auth.sendMagicLink('victim@example.com', 'http://localhost')
+    await app.post('/auth/magic-link/verify', { token: tokenOf(url) }, json)
+    expect((await inner.getUserById(user.id))!.emailVerified).toBe(false)
+  })
+
+  test('a reset whose revoke throws leaves the account unverified', async () => {
+    const { inner, auth, app, user } = await failingRevoke()
+    const url = await auth.requestPasswordReset('victim@example.com', 'http://localhost')
+    await app.post('/auth/reset-password', { token: tokenOf(url!), password: 'brand-new-password-123' }, json)
+    expect((await inner.getUserById(user.id))!.emailVerified).toBe(false)
+  })
+})
+
 describe('H1: claiming an unverified account clears the squatter second factors', () => {
   async function squat(requireEmailVerification: boolean) {
     const store = memoryAuthStore()

@@ -50,13 +50,15 @@ export function createPasswordService<TUser extends AuthUser = AuthUser>(deps: P
     if (!user)
       return undefined
     const passwordHash = await hashPassword(newPassword)
-    const patch: Partial<Omit<TUser, 'id' | 'createdAt'>> = user.emailVerified
-      ? { passwordHash } as Partial<Omit<TUser, 'id' | 'createdAt'>>
-      : { passwordHash, emailVerified: true } as Partial<Omit<TUser, 'id' | 'createdAt'>>
-    const updated = (await sessions.observeAsync(store.updateUser(user.id, patch))) ?? { ...user, ...patch }
+    const setHash = { passwordHash } as Partial<Omit<TUser, 'id' | 'createdAt'>>
+    let updated = (await sessions.observeAsync(store.updateUser(user.id, setHash))) ?? { ...user, ...setHash }
     await sessions.observeAsync(store.deleteUserSessions(user.id))
-    if (!user.emailVerified)
+    if (!user.emailVerified) {
+      // Verified last: a purge that throws leaves the account unverified, for the next claim to finish.
       await revokeSquatterAccess(store, sessions, user.id)
+      const verified = { emailVerified: true } as Partial<Omit<TUser, 'id' | 'createdAt'>>
+      updated = (await sessions.observeAsync(store.updateUser(user.id, verified))) ?? { ...updated, ...verified }
+    }
     return updated
   }
 
