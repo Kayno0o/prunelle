@@ -18,6 +18,7 @@ import {
 const DEFAULT_RECORD_SIZE = 4096
 const DEFAULT_TTL_SECONDS = 86_400
 const DEFAULT_TIMEOUT_MS = 10_000
+const MAX_PINNED_ADDRESSES = 4
 const HEADER_SIZE = 86
 const AES_GCM_TAG_BYTES = 16
 // RFC 8030 §7.2 / RFC 8291 §4 cap the encrypted HTTP body at 4096 bytes (3993 bytes of single-record plaintext).
@@ -460,32 +461,41 @@ export async function sendWebPush(
     headers.Topic = topic
 
   const injectedFetch = callOptions?.fetch ?? pluginPushOptions?.fetch
-  let target = endpointUrl.href
-  let tls: { serverName: string } | undefined
   const bareHost = endpointUrl.hostname.replace(/^\[|\]$/g, '')
+  const plain = { target: endpointUrl.href, headers, tls: undefined as { serverName: string } | undefined }
+  let attempts = [plain]
   if (injectedFetch === undefined && !allowInsecure) {
-    const [address] = await assertPublicPushHost(bareHost)
-    // The request goes to the address that was checked: a second lookup by fetch could answer a private one.
-    if (address !== undefined && parseIpv4Octets(bareHost) === undefined && !bareHost.includes(':')) {
-      const pinned = new URL(endpointUrl.href)
-      pinned.hostname = address.includes(':') ? `[${address}]` : address
-      target = pinned.href
-      tls = { serverName: bareHost }
-      headers.Host = endpointUrl.host
+    const addresses = await assertPublicPushHost(bareHost)
+    if (addresses.length > 0 && parseIpv4Octets(bareHost) === undefined && !bareHost.includes(':')) {
+      // The request goes to an address that was checked: a second lookup by fetch could answer a private one.
+      attempts = addresses.slice(0, MAX_PINNED_ADDRESSES).map((address) => {
+        const pinned = new URL(endpointUrl.href)
+        pinned.hostname = address.includes(':') ? `[${address}]` : address
+        return { target: pinned.href, headers: { ...headers, Host: endpointUrl.host }, tls: { serverName: bareHost } }
+      })
     }
   }
   const timeoutMs = callOptions?.timeoutMs ?? pluginPushOptions?.timeoutMs ?? DEFAULT_TIMEOUT_MS
   const signal = AbortSignal.timeout(timeoutMs)
   const fetchImpl: FetchLike = injectedFetch ?? fetch
   // A redirect is answered as is: following it would send the signed request to a host the endpoint check never saw.
-  const response = await fetchImpl(target, {
+  const post = (attempt: typeof plain): Promise<Response> => fetchImpl(attempt.target, {
     method: 'POST',
-    headers,
+    headers: attempt.headers,
     body: encryptedBody,
     redirect: 'manual',
     signal,
-    ...(tls === undefined ? {} : { tls }),
-  }).catch((error: unknown) => {
+    ...(attempt.tls === undefined ? {} : { tls: attempt.tls }),
+  })
+  const lastAttempt = attempts.pop()!
+  let response: Response | undefined
+  // An address that does not connect gives way to the next checked one.
+  for (const attempt of attempts) {
+    response = await post(attempt).catch(() => undefined)
+    if (response !== undefined)
+      break
+  }
+  response ??= await post(lastAttempt).catch((error: unknown) => {
     if (signal.aborted)
       throw new Error(`prunelle: @prunellejs/pwa push to ${endpointUrl.origin} timed out after ${timeoutMs} ms`, { cause: error })
     throw error

@@ -578,7 +578,7 @@ describe('@prunellejs/pwa — generated Service Worker runtime behavior', () => 
         fetched++
         if (offline)
           throw new Error('offline')
-        return new Response('font bytes', { status: 200, headers: { 'content-type': 'font/woff2' } })
+        return new Response('font bytes', { status: 200, headers: { 'content-type': 'font/woff2', 'content-length': '10' } })
       },
     })
     await env.dispatch('install', {})
@@ -589,6 +589,66 @@ describe('@prunellejs/pwa — generated Service Worker runtime behavior', () => 
     expect(await ((await env.dispatch('fetch', { request: font })) as Response).text()).toBe('font bytes')
     const ranged = new Request('https://app.example.com/fonts/inter.woff2', { headers: { range: 'bytes=0-9' } })
     expect(await env.dispatch('fetch', { request: ranged })).toBeUndefined()
+  })
+
+  test('keeps a public/ file only when its length is known and small, so a download cannot fill the device (#440)', async () => {
+    const swCode = generateServiceWorker({
+      swPath: '/sw.js',
+      assetPrefix: '/_pru',
+      precacheUrls: [],
+      assetUrls: [],
+      publicUrls: ['/fonts/inter.woff2', '/video/big.mp4', '/video/unsized.mp4'],
+      offlinePage: null,
+      strategy: 'network-first',
+      excludePrefixes: [],
+      skipWaiting: true,
+      pushEnabled: false,
+      buildHash: 'caphash00001',
+    })
+    const env = runServiceWorkerInMockEnv(swCode, {
+      fetchMock: async (req) => {
+        const { pathname } = new URL(req.url)
+        if (pathname === '/video/big.mp4')
+          return new Response('x', { headers: { 'content-length': String(50 * 1024 * 1024) } })
+        if (pathname === '/video/unsized.mp4')
+          return new Response('x')
+        return new Response('font', { headers: { 'content-length': '4' } })
+      },
+    })
+    for (const path of ['/fonts/inter.woff2', '/video/big.mp4', '/video/unsized.mp4'])
+      await env.dispatch('fetch', { request: new Request(`https://app.example.com${path}`) })
+    const kept = [...(env.cachesStore.get('pru-pwa-caphash00001')?.keys() ?? [])].map(key => new URL(key).pathname)
+    expect(kept).toEqual(['/fonts/inter.woff2'])
+  })
+
+  test('serves env.js network-first, since the server writes it at start and a kept copy would hide a changed value (#440)', async () => {
+    const swCode = generateServiceWorker({
+      swPath: '/sw.js',
+      assetPrefix: '/_pru',
+      precacheUrls: ['/_pru/env.js'],
+      assetUrls: ['/_pru/env.js'],
+      offlinePage: null,
+      strategy: 'network-first',
+      excludePrefixes: [],
+      skipWaiting: true,
+      pushEnabled: false,
+      buildHash: 'envhash00001',
+    })
+    let value = 'one'
+    let offline = false
+    const env = runServiceWorkerInMockEnv(swCode, {
+      fetchMock: async () => {
+        if (offline)
+          throw new Error('offline')
+        return new Response(`globalThis.env="${value}"`, { headers: { 'content-length': '20' } })
+      },
+    })
+    await env.dispatch('install', {})
+    const request = new Request('https://app.example.com/_pru/env.js')
+    value = 'two'
+    expect(await ((await env.dispatch('fetch', { request })) as Response).text()).toBe('globalThis.env="two"')
+    offline = true
+    expect(await ((await env.dispatch('fetch', { request })) as Response).text()).toBe('globalThis.env="two"')
   })
 
   test('supports stale-while-revalidate navigation strategy', async () => {
@@ -874,6 +934,78 @@ describe('@prunellejs/pwa — VAPID (RFC 8292) & aes128gcm (RFC 8291)', () => {
     expect(seen?.url).toBe('https://142.250.1.1/v1/send/abc123')
     expect(new Headers(seen?.init.headers).get('host')).toBe('push.example.com')
     expect(seen?.init.tls?.serverName).toBe('push.example.com')
+  })
+
+  test('tries the next checked address when the first one does not connect, and gives up only after the last (#440)', async () => {
+    const vapid = await generateVapidKeys()
+    const { subscription } = await makeSubscriber()
+    const plugin = pwa({ push: { ...vapid, subject: 'mailto:ops@example.com' } })
+    const realLookup = Bun.dns.lookup
+    const realFetch = globalThis.fetch
+    const tried: string[] = []
+    let reachable = ['142.250.1.2']
+    Bun.dns.lookup = (async () => [{ address: '142.250.1.1' }, { address: '2a00:1450::1' }, { address: '142.250.1.2' }]) as unknown as typeof Bun.dns.lookup
+    globalThis.fetch = (async (url: string) => {
+      tried.push(new URL(url).hostname)
+      if (!reachable.includes(new URL(url).hostname))
+        throw new Error('connect ECONNREFUSED')
+      return new Response(null, { status: 201 })
+    }) as unknown as typeof fetch
+    try {
+      expect(await plugin.push(subscription, 'hi')).toEqual({ ok: true, status: 201, gone: false })
+      expect(tried).toEqual(['142.250.1.1', '[2a00:1450::1]', '142.250.1.2'])
+      tried.length = 0
+      reachable = []
+      await expect(plugin.push(subscription, 'hi')).rejects.toThrow('ECONNREFUSED')
+      expect(tried).toHaveLength(3)
+    }
+    finally {
+      Bun.dns.lookup = realLookup
+      globalThis.fetch = realFetch
+    }
+  })
+
+  test('Bun verifies a pinned push connection against the endpoint name and sends that name as Host (#440)', async () => {
+    const dir = makeTempDir('prunelle-pwa-tls-')
+    try {
+      const openssl = async (...args: string[]): Promise<void> => {
+        const proc = Bun.spawn(['openssl', ...args], { cwd: dir, stdout: 'ignore', stderr: 'pipe' })
+        if (await proc.exited !== 0)
+          throw new Error(await new Response(proc.stderr).text())
+      }
+      await openssl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', 'ca.key', '-out', 'ca.pem', '-days', '2', '-subj', '/CN=test-ca')
+      for (const name of ['push.test.invalid', 'other.test.invalid']) {
+        await openssl('req', '-newkey', 'rsa:2048', '-nodes', '-keyout', `${name}.key`, '-out', `${name}.csr`, '-subj', `/CN=${name}`)
+        writeFileSync(join(dir, `${name}.ext`), `subjectAltName=DNS:${name}\n`)
+        await openssl('x509', '-req', '-in', `${name}.csr`, '-CA', 'ca.pem', '-CAkey', 'ca.key', '-CAcreateserial', '-out', `${name}.pem`, '-days', '2', '-extfile', `${name}.ext`)
+      }
+      const ca = readFileSync(join(dir, 'ca.pem'), 'utf8')
+      const serve = (name: string) => Bun.serve({
+        port: 0,
+        hostname: '127.0.0.1',
+        tls: { cert: readFileSync(join(dir, `${name}.pem`), 'utf8'), key: readFileSync(join(dir, `${name}.key`), 'utf8') },
+        fetch: req => new Response(req.headers.get('host')),
+      })
+      const right = serve('push.test.invalid')
+      const wrong = serve('other.test.invalid')
+      try {
+        const pinned = (port: number, serverName: string) => fetch(`https://127.0.0.1:${port}/send`, {
+          headers: { Host: 'push.test.invalid' },
+          tls: { ca, serverName },
+        } as RequestInit)
+        const ok = await pinned(right.port!, 'push.test.invalid')
+        expect(await ok.text()).toBe('push.test.invalid')
+        await expect(pinned(right.port!, 'other.test.invalid')).rejects.toThrow()
+        await expect(pinned(wrong.port!, 'push.test.invalid')).rejects.toThrow()
+      }
+      finally {
+        await right.stop(true)
+        await wrong.stop(true)
+      }
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   test('pwa.push() delivers encrypted payload, returns ok/status/gone, and enforces SSRF endpoint checks', async () => {

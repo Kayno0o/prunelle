@@ -27,6 +27,7 @@ const OFFLINE_COPY = {
 const UNSAFE_PATH_CHARS_RE = /[<>\r\n\0]/
 const SKIPPED_ASSET_EXT_RE = /\.(?:br|gz|map)$/i
 const HTML_EXT_RE = /\.html?$/i
+const MAX_PUBLIC_FILE_BYTES = 2 * 1024 * 1024
 
 /** Normalizes a URL pathname to start with `/` and trims trailing slashes (except root `/`). */
 export function normalizeUrlPath(raw: string, label: string): string {
@@ -156,6 +157,33 @@ function buildNavigationHandler(strategy: PwaSwStrategy): string {
 }`
 }
 
+const NETWORK_FIRST_HANDLERS = `// The server writes env.js at start, so a kept copy would hide a changed value: the network answers, the install's copy serves offline.
+async function handleEnv(req, event) {
+  const cache = await caches.open(CACHE_NAME);
+  try {
+    const res = await fetch(req);
+    if (isCacheableResponse(res)) event.waitUntil(cache.put(req, res.clone()));
+    return res;
+  } catch (err) {
+    const kept = await cache.match(req);
+    if (kept) return kept;
+    throw err;
+  }
+}
+
+// A built file this build does not list belongs to an older one: a tab still on it gets the kept cache when the network no longer has the file.
+async function handleStaleBuildAsset(req) {
+  try {
+    const res = await fetch(req);
+    if (res.ok) return res;
+    return (await caches.match(req)) || res;
+  } catch (err) {
+    const old = await caches.match(req);
+    if (old) return old;
+    throw err;
+  }
+}`
+
 /** Generates the standalone Service Worker JavaScript source. */
 export function generateServiceWorker(input: GenerateServiceWorkerInput): string {
   const cacheName = `pru-pwa-${input.buildHash}`
@@ -175,6 +203,8 @@ const OFFLINE_PAGE = ${JSON.stringify(input.offlinePage)};
 const PRECACHE_URLS = ${JSON.stringify(input.precacheUrls)};
 const ASSET_URLS = new Set(${JSON.stringify(input.assetUrls)});
 const PUBLIC_URLS = new Set(${JSON.stringify(input.publicUrls ?? [])});
+const ENV_URL = ASSET_PREFIX + '/env.js';
+const MAX_PUBLIC_BYTES = ${MAX_PUBLIC_FILE_BYTES};
 const KEEP_PREVIOUS = ${input.skipWaiting ? 'true' : 'false'};
 const STAMP_URL = '/__pru-pwa-installed';
 const EXCLUDED_PREFIXES = ${JSON.stringify(input.excludePrefixes)};
@@ -195,6 +225,12 @@ function isCacheableResponse(res) {
   // A private response (a page that read the session or a cookie) belongs to one person: never keep it on the device.
   const cc = (res.headers.get('cache-control') || '').toLowerCase();
   return !cc.includes('no-store') && !cc.includes('private');
+}
+
+// A public/ file is kept only with a declared length under the cap, so a download or a stream cannot fill the device.
+function hasKeepableSize(res) {
+  const length = Number(res.headers.get('content-length'));
+  return res.headers.has('content-length') && length <= MAX_PUBLIC_BYTES;
 }
 
 function isCacheableHtml(res) {
@@ -226,7 +262,7 @@ async function handleAsset(req, event) {
     if (old) return old;
     throw err;
   }
-  if (isCacheableResponse(res)) event.waitUntil(cache.put(req, res.clone()));
+  if (isCacheableResponse(res) && (ASSET_URLS.has(new URL(req.url).pathname) || hasKeepableSize(res))) event.waitUntil(cache.put(req, res.clone()));
   else if (!res.ok) {
     const old = await caches.match(req);
     if (old) return old;
@@ -234,18 +270,7 @@ async function handleAsset(req, event) {
   return res;
 }
 
-// A built file this build does not list belongs to an older one: a tab still on it gets the kept cache when the network no longer has the file.
-async function handleStaleBuildAsset(req) {
-  try {
-    const res = await fetch(req);
-    if (res.ok) return res;
-    return (await caches.match(req)) || res;
-  } catch (err) {
-    const old = await caches.match(req);
-    if (old) return old;
-    throw err;
-  }
-}
+${NETWORK_FIRST_HANDLERS}
 
 // Each URL is fetched on its own, so one page that fails or answers privately leaves the rest of the cache intact.
 // The shell (built assets and the offline page) is different: a worker that took over without it would break the pages it serves, so one missing fails the install and the previous worker stays.
@@ -296,6 +321,10 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
   if (isExcludedPath(url.pathname)) return;
+  if (url.pathname === ENV_URL) {
+    event.respondWith(handleEnv(req, event));
+    return;
+  }
   if (ASSET_URLS.has(url.pathname) || PUBLIC_URLS.has(url.pathname)) {
     event.respondWith(handleAsset(req, event));
     return;
