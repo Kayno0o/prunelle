@@ -1,0 +1,31 @@
+{
+  "name": "@prunellejs/upgrade",
+  "version": "0.11.5",
+  "description": "One-shot migration of an app written for kay v2 onto Prunelle: bunx @prunellejs/upgrade",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "bin": {
+    "prunelle-upgrade": "./src/cli.ts"
+  },
+  "files": [
+    "src",
+    "llms.txt"
+  ],
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "engines": {
+    "bun": ">=1.4.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Kayno0o/prunelle",
+    "directory": "packages/upgrade"
+  },
+  "dependencies": {
+    "@kaynooo/cli-kit": "^0.55.0",
+    "oxc-parser": "^0.155.0",
+    "prunelle": "^0.11.5"
+  }
+}

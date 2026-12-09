@@ -119,38 +119,16 @@ function checkCommand(cwd: string): Commands[string] {
   }
 }
 
-function upgradeCommand(cwd: string): Commands[string] {
+// The migration left the core for `@prunellejs/upgrade`: the command stays so a script calling it is told where it went.
+function upgradeCommand(): Commands[string] {
   return {
-    summary: 'move an app written for kay v2 onto prunelle',
+    summary: 'moved to bunx @prunellejs/upgrade',
     run: async (args) => {
-      const { values, positionals: [dir] } = parse(args, 'prunelle upgrade [options] [dir]: moves an app written for kay v2 (@kayjs/kay) onto prunelle', {
-        'no-install': { type: 'boolean', description: 'do not run bun install after rewriting package.json' },
+      parse(args, 'prunelle upgrade [options] [dir]: moved out of prunelle, run bunx @prunellejs/upgrade [dir] [--no-install] instead', {
+        'no-install': { type: 'boolean', description: 'passed on to bunx @prunellejs/upgrade' },
         'root': ROOT,
-      }, { positionals: ['[dir]'], exits: [[0, 'every file was rewritten and nothing is left to do by hand'], [1, 'bun install failed, or steps are left to do by hand (printed)'], USAGE_EXIT] })
-      const root = rootOf(cwd, values.root, dir)
-      const { notAnApp, upgradeProject } = await import('./upgrade')
-      const refused = notAnApp(root)
-      if (refused !== undefined)
-        return fail(refused, 1, 'run prunelle upgrade in the app\'s folder, or pass that folder as [dir]')
-      const res = upgradeProject(root)
-      for (const file of res.changed)
-        console.log(`  ${file}`)
-      console.log(`prunelle upgrade rewrote ${res.changed.length} file${res.changed.length === 1 ? '' : 's'}`)
-      // The dependencies moved: the first run for this app, which renames its cookies; a later run only fixes what an older prunelle left.
-      const moved = res.changed.some(file => file === 'package.json' || file.endsWith('/package.json'))
-      let installFailed = false
-      if (moved && values['no-install'] !== true) {
-        const install = Bun.spawnSync(['bun', 'install'], { cwd: root, stdout: 'inherit', stderr: 'inherit' })
-        installFailed = install.exitCode !== 0
-      }
-      if (moved)
-        console.log('Signed-in users sign in again and visitors answer the cookie banner again: prunelle names its cookies pru_session and pru_consent.')
-      for (const line of res.manual)
-        console.error(line)
-      if (installFailed || res.manual.length > 0)
-        return 1
-      console.log('Next: prunelle check')
-      return 0
+      }, { positionals: ['[dir]'], exits: [[1, 'always: the command moved'], USAGE_EXIT] })
+      return fail('prunelle upgrade moved out of prunelle into its own one-shot tool', 1, 'run bunx @prunellejs/upgrade [dir] [--no-install] in the app\'s folder')
     },
   }
 }
@@ -472,7 +450,7 @@ export function builtinCommands(cwd: string): Commands {
     eco: ecoCommand(cwd),
     rgpd: rgpdCommand(cwd),
     start: startCommand(cwd),
-    upgrade: upgradeCommand(cwd),
+    upgrade: upgradeCommand(),
   }
 }
 

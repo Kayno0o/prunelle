@@ -35,6 +35,12 @@ describe('#3568 CLI argument parsing, plugin commands & dev config fidelity', ()
     expect((await prunelle(['upgrade', '--help'])).out).toContain('Exit codes:')
   })
 
+  test('prunelle upgrade moved to @prunellejs/upgrade: it exits 1 naming the new command, and takes the old flags (#442)', async () => {
+    const res = await prunelle(['upgrade', 'some-app', '--no-install'])
+    expect(res.code).toBe(1)
+    expect(res.err).toContain('bunx @prunellejs/upgrade')
+  })
+
   test('prunelle check --json prints each diagnostic as data, --strict fails on a warning (#3605)', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'prunelle-check-json-'))
     try {

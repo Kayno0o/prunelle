@@ -1,9 +1,7 @@
-// `prunelle upgrade`: renames what a file takes from a kay package, `KayPlugin` becoming `PrunellePlugin`, with every use of it.
+// Renames what a file takes from a kay package, `KayPlugin` becoming `PrunellePlugin`, with every use of it.
 
-import type { AstNode } from '../compiler/ast'
-import { parseTsx } from '../compiler/analyze'
-import { walk } from '../compiler/ast'
-import { SourceEditor } from '../compiler/patch'
+import type { AstNode } from './syntax'
+import { parseTsx, SourceEditor, walk } from './syntax'
 
 const KAY_SOURCE_RE = /^@kayjs\//
 const PRUNELLE_SOURCE_RE = /^(?:prunelle(?:\/|$)|@prunellejs\/)/

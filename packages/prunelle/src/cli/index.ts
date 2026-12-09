@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// The prunelle CLI: `prunelle new`, `prunelle check`, `prunelle dev`, `prunelle build`, `prunelle start`, `prunelle upgrade`, plus plugin-registered commands
+// The prunelle CLI: `prunelle new`, `prunelle check`, `prunelle dev`, `prunelle build`, `prunelle start`, plus plugin-registered commands
 // (e.g. `prunelle ui-eject <grammar> [dest]`, `prunelle mcp-footprint`). Parsing, help, typo hints, completion and exit codes come from @kaynooo/cli-kit.
 
 import { resolve } from 'node:path'

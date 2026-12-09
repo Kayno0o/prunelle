@@ -188,6 +188,18 @@
         "prunelle": "^0.11.6",
       },
     },
+    "packages/upgrade": {
+      "name": "@prunellejs/upgrade",
+      "version": "0.11.5",
+      "bin": {
+        "prunelle-upgrade": "./src/cli.ts",
+      },
+      "dependencies": {
+        "@kaynooo/cli-kit": "^0.55.0",
+        "oxc-parser": "^0.155.0",
+        "prunelle": "^0.11.5",
+      },
+    },
   },
   "packages": {
     "@happy-dom/global-registrator": ["@happy-dom/global-registrator@21.0.4", "", { "dependencies": { "@types/node": ">=20.0.0", "happy-dom": "^21.0.4" } }, "sha512-Bbr0hW9hhDhBf3Jp0EyDlkCbFgbr0z2jd3BMKYOYW+fOkPM4Nx195GMXyCtRCGEgoNn6i09FabXrSkNFm2ONzg=="],
@@ -280,6 +292,8 @@
 
     "@prunellejs/ui": ["@prunellejs/ui@workspace:packages/ui"],
 
+    "@prunellejs/upgrade": ["@prunellejs/upgrade@workspace:packages/upgrade"],
+
     "@types/bun": ["@types/bun@1.4.5", "", { "dependencies": { "bun-types": "1.4.5" } }, "sha512-DpgwNI9z0L1S0gtb45QLCWgwCUcMLnsHYMJHQvpNj7erGiCGBvpggltAIeARrtobNMKMuy0UP7i56tKKgwFs/Q=="],
 
     "@types/node": ["@types/node@26.6.6", "", { "dependencies": { "undici-types": "~8.9.0" } }, "sha512-MzQj+8Kx3XI40OmUAE6Qoh58ZMNstNNMwn2nfd3qWsfe7nDNSqJNzes4njhz6AHwrSHOffSLwXU6yb474Q4aog=="],
@@ -341,5 +355,7 @@
     "whatwg-mimetype": ["whatwg-mimetype@3.0.0", "", {}, "sha512-nt+N2dzIutVRxARx1nghPKGv1xHikU7HKdfafKkLNLindmPU/ch3U31NOCGGA/dmPcmb1VlofO0vnKAcsm0o/Q=="],
 
     "ws": ["ws@8.23.0", "", { "peerDependencies": { "bufferutil": "^4.0.1", "utf-8-validate": ">=5.0.2" }, "optionalPeers": ["bufferutil", "utf-8-validate"] }, "sha512-wCkmX8QMOrKjgO8HW2WyDbTSGeqkocxgDzS9iR79rEAexty6/2qzilx3Ag8Tqf9ykop3irLKle0MtVn5qjVnoQ=="],
+
+    "@prunellejs/upgrade/prunelle": ["prunelle@workspace:packages/prunelle"],
   }
 }

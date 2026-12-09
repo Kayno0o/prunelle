@@ -14,6 +14,7 @@ const EXPERIMENTAL_PACKAGES: ReadonlySet<string> = new Set([
   '@prunellejs/pwa',
   '@prunellejs/search',
   '@prunellejs/spa',
+  '@prunellejs/upgrade',
 ])
 
 /** Whether `pkg`, a package name, is in the experimental tier. */

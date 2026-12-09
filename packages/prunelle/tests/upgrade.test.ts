@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import pkg from '../package.json' with { type: 'json' }
 import { checkProject } from '../src/cli/check'
-import { runCli } from '../src/cli/index'
-import { upgradeProject } from '../src/cli/upgrade'
+import { runUpgrade } from '../../upgrade/src/cli'
+import { upgradeProject } from '../../upgrade/src/upgrade'
 
 const tempDirs: string[] = []
 function appWith(files: Record<string, string>): string {
@@ -204,7 +204,7 @@ describe('prunelle upgrade moves a kay v2 app onto prunelle (#27)', () => {
     const errs: string[] = []
     const err = spyOn(process.stderr, 'write').mockImplementation((text: string | Uint8Array) => { errs.push(String(text)); return true })
     try {
-      expect(await runCli(['upgrade', plain, '--no-install'])).toBe(1)
+      expect(await runUpgrade([plain, '--no-install'])).toBe(1)
     }
     finally {
       err.mockRestore()
@@ -212,8 +212,8 @@ describe('prunelle upgrade moves a kay v2 app onto prunelle (#27)', () => {
     expect(errs.join('')).toContain(`${plain} is not a kay v2 app: its package.json names neither @kayjs/kay nor prunelle, and it has no kay.config.ts`)
     const log = spyOn(console, 'log').mockImplementation(() => {})
     try {
-      expect(await runCli(['upgrade', appWith({ 'kay.config.ts': 'export default {}\n' }), '--no-install'])).toBe(0)
-      expect(await runCli(['upgrade', appWith({ 'prunelle.config.ts': 'export default {}\n' }), '--no-install'])).toBe(0)
+      expect(await runUpgrade([appWith({ 'kay.config.ts': 'export default {}\n' }), '--no-install'])).toBe(0)
+      expect(await runUpgrade([appWith({ 'prunelle.config.ts': 'export default {}\n' }), '--no-install'])).toBe(0)
     }
     finally {
       log.mockRestore()
@@ -287,7 +287,7 @@ describe('prunelle upgrade moves a kay v2 app onto prunelle (#27)', () => {
     const out: string[] = []
     const log = spyOn(console, 'log').mockImplementation((line: string) => out.push(line))
     try {
-      expect(await runCli(['upgrade', dir, '--no-install'])).toBe(0)
+      expect(await runUpgrade([dir, '--no-install'])).toBe(0)
     }
     finally {
       log.mockRestore()
@@ -309,7 +309,7 @@ describe('prunelle upgrade moves a kay v2 app onto prunelle (#27)', () => {
     out.length = 0
     const again = spyOn(console, 'log').mockImplementation((line: string) => out.push(line))
     try {
-      expect(await runCli(['upgrade', dir, '--no-install'])).toBe(0)
+      expect(await runUpgrade([dir, '--no-install'])).toBe(0)
     }
     finally {
       again.mockRestore()
@@ -361,8 +361,8 @@ describe('prunelle upgrade moves a kay v2 app onto prunelle (#27)', () => {
     const spawn = spyOn(Bun, 'spawnSync').mockImplementation(() => ({ exitCode: 0 }) as unknown as ReturnType<typeof Bun.spawnSync>)
     const log = spyOn(console, 'log').mockImplementation(() => {})
     try {
-      expect(await runCli(['upgrade', app])).toBe(0)
-      expect(await runCli(['upgrade', mono])).toBe(0)
+      expect(await runUpgrade([app])).toBe(0)
+      expect(await runUpgrade([mono])).toBe(0)
       expect(spawn.mock.calls.map(([cmd, opts]) => [cmd, (opts as { cwd: string }).cwd])).toEqual([[['bun', 'install'], app], [['bun', 'install'], mono]])
     }
     finally {
@@ -562,7 +562,7 @@ describe('prunelle upgrade moves a kay v2 app onto prunelle (#27)', () => {
     const log = spyOn(console, 'log').mockImplementation((line: string) => out.push(line))
     const err = spyOn(console, 'error').mockImplementation((line: string) => errs.push(line))
     try {
-      expect(await runCli(['upgrade', dir])).toBe(1)
+      expect(await runUpgrade([dir])).toBe(1)
       expect(spawn.mock.calls.map(([cmd, opts]) => [cmd, (opts as { cwd: string }).cwd])).toEqual([[['bun', 'install'], dir]])
     }
     finally {

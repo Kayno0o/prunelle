@@ -374,11 +374,11 @@ describe('an import of kay, the name prunelle had before (#27)', () => {
       export { Button } from '@kayjs/ui'
       export default function About() { return <p>about</p> }
     `)
-    const reexport = `prunelle compiler: import from '@kayjs/ui' in src/routes/about.tsx: write '@prunellejs/ui' (prunelle upgrade rewrites every import).`
+    const reexport = `prunelle compiler: import from '@kayjs/ui' in src/routes/about.tsx: write '@prunellejs/ui' (bunx @prunellejs/upgrade rewrites every import).`
     await expect(build({ root: dir, prerender: false })).rejects.toThrow(reexport)
     const { errors } = await checkProject(dir, { skipTypecheck: true })
     expect(errors).toContain(`src/routes/about.tsx:2:30: error: ${reexport}`)
-    expect(errors).toContain(`src/routes/index.tsx:2:30: error: prunelle compiler: import from '@kayjs/kay/server' in src/routes/index.tsx: write 'prunelle/server' (prunelle upgrade rewrites every import).`)
+    expect(errors).toContain(`src/routes/index.tsx:2:30: error: prunelle compiler: import from '@kayjs/kay/server' in src/routes/index.tsx: write 'prunelle/server' (bunx @prunellejs/upgrade rewrites every import).`)
   })
 })
 

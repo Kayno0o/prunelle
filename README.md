@@ -5,7 +5,7 @@ Static UI compiles to `0 KB` HTML strings; interactive components automatically 
 
 ---
 
-prunelle began as kay v2: an app on kay v2 moves with `bunx prunelle upgrade`.
+prunelle began as kay v2: an app on kay v2 moves with `bunx @prunellejs/upgrade`.
 
 ## Performance
 
@@ -138,6 +138,7 @@ Core holds the compiler, runtime, router, SSR and build. Every optional capabili
 | **`@prunellejs/seo`** | stable | `titleTemplate`, OpenGraph/Twitter meta, JSON-LD, sitemap and robots.txt, redirects, self-hosted fonts | Zero external deps |
 | **`@prunellejs/tailwind`** | stable | Tailwind v4 CSS integration (auto-loads `bun-plugin-tailwind`) | Opt-in; you install `bun-plugin-tailwind` (optional peer) |
 | **`@prunellejs/spa`** | experimental | Opt-in full-page `spa()` navigation for apps that need `[data-persist]` islands, iframes, or media kept alive across route changes (`<Region>` partial swaps are built into core `prunelle`) | Opt-in |
+| **`@prunellejs/upgrade`** | experimental | One-shot `bunx @prunellejs/upgrade` moving an app written for kay v2 onto prunelle (dependencies, config, imports, names, wire names, build and CI files) | Not a plugin: run once, then remove |
 | **`@prunellejs/i18n`** | stable | Locale URL rewriting, plurals and typed keys, `Accept-Language` on `/`, right-to-left, localized HTML & `prunelle i18n-check` | Zero external deps |
 
 ---
@@ -168,7 +169,7 @@ prunelle eco --declaration                  # RGESN criteria prunelle can judge,
 prunelle rgpd --draft                       # Personal data the app processes, and a draft privacy notice and record of processing
 prunelle build --compile [out]              # Single standalone executable
 prunelle start [--port 3000] [--host [addr]] [--workers n] # Serve the built app or static export, reloading each new build
-prunelle upgrade [--no-install]             # Move an app written for kay v2 onto prunelle
+bunx @prunellejs/upgrade [--no-install]     # Move an app written for kay v2 onto prunelle (`prunelle upgrade` points here)
 prunelle a11y [--draft [dest]]              # Scan with axe-core in Chromium, map findings to RGAA criteria, draft /accessibilite (not an audit)
 prunelle ui-eject <grammar> [dest]          # Eject a standalone @prunellejs/ui CSS Grammar
 prunelle mcp-footprint                      # Inspect @prunellejs/mcp tool byte & token budgets

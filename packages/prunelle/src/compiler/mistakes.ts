@@ -155,7 +155,7 @@ const KAY_SOURCE_RE = /^@kayjs\/(kay(?=\/|$))?/
 export function assertNoKayImport(source: string, filename: string): void {
   const match = KAY_SOURCE_RE.exec(source)
   if (match !== null)
-    throw mistake(`import from '${source}'`, filename, `write '${source.replace(KAY_SOURCE_RE, match[1] === undefined ? '@prunellejs/' : 'prunelle')}' (prunelle upgrade rewrites every import)`)
+    throw mistake(`import from '${source}'`, filename, `write '${source.replace(KAY_SOURCE_RE, match[1] === undefined ? '@prunellejs/' : 'prunelle')}' (bunx @prunellejs/upgrade rewrites every import)`)
 }
 
 const HYDRATE_MODES = new Set(['load', 'visible', 'idle', 'interaction', 'client'])

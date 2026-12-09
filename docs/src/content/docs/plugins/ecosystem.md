@@ -39,6 +39,7 @@ A stable package breaks only in a minor release, and prunelle ships at most one 
 | `@prunellejs/icons` | stable | Zero-runtime `~icons/<set>/<name>` inline SVGs and `prunelle icons-find` | Below |
 | `@prunellejs/tailwind` | stable | Tailwind CSS v4 integration via `bun-plugin-tailwind` | Below |
 | `@prunellejs/spa` | experimental | Opt-in full-page `spa()` navigation with `[data-persist]` islands | Below |
+| `@prunellejs/upgrade` | experimental | One-shot `bunx @prunellejs/upgrade` moving an app written for kay v2 onto Prunelle | [Upgrading from kay](/docs/production/upgrading-from-kay) |
 
 A plugin of your own is written on the same interface: [Writing a plugin](/docs/production/writing-a-plugin) scaffolds one with `prunelle new --template plugin`, and `prunelle docs` searches its `llms.txt` in any app that installs it.
 

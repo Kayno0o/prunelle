@@ -653,6 +653,12 @@
     "UiComponentPart": "type = \"accordion\" | \"badge\" | \"button\" | \"card\" | \"checkbox\" | \"close\" | \"command\" | \"consent\" | \"datatable\" | \"dialog\" | \"drawer\" | \"field\" | \"layout\" | \"menu\" | \"notice\" | \"popover\" | \"progress\" | \"radio-group\" | \"select\" | \"switch\" | \"tabs\" | \"toast\"",
     "UiPluginOptions": "interface { grammar?: GrammarName | false | undefined; emitGrammars?: EmitGrammarsOptions | ReadonlyArray<GrammarName> | boolean | undefined }"
   },
+  "@prunellejs/upgrade": {
+    "notAnApp": "value: (root: string) => string | undefined",
+    "runUpgrade": "value: (args: string[], cwd?: string) => Promise<number>",
+    "upgradeProject": "value: (root: string) => UpgradeResult",
+    "UpgradeResult": "interface { changed: Array<string>; manual: Array<string> }"
+  },
   "prunelle": {
     "ActionForm": "interface<Input, Output> { readonly pending: ReadonlySignal<boolean>; readonly error: ReadonlySignal<string>; readonly fieldErrors: ReadonlySignal<Record<string, string>>; readonly data: ReadonlySignal<Output | undefined>; readonly progress: ReadonlySignal<number>; readonly action: string; readonly onSubmit: (event: SubmitEvent & { currentTarget: HTMLFormElement; }) => Promise<ActionResult<Output> | undefined>; submit: (input: FormData | Input, form?: HTMLFormElement) => Promise<ActionResult<Output> | undefined>; reset: () => void }",
     "animate": "value: (effect?: AnimateEffect, options?: AnimateOptions) => (el: Element) => void",

@@ -8,12 +8,12 @@ order: 7
 Prunelle is kay v2 under a new name. The API is identical, so an app written for kay v2 moves over with one command run in its folder:
 
 ```bash
-bunx prunelle upgrade
+bunx @prunellejs/upgrade
 ```
 
-It rewrites the app in place, then runs `bun install` (pass `--no-install` to install later). Commit your app first so the migration reads as one clean diff.
+The migration is its own one-shot package, so it is not part of every app's install. `prunelle upgrade` only prints this command. It rewrites the app in place, then runs `bun install` (pass `--no-install` to install later). Commit your app first so the migration reads as one clean diff.
 
-Run from the root of a Bun workspace, it rewrites every workspace package that depends on kay v2 and installs once at the root. Packages already on Prunelle are re-checked so a second run catches anything an earlier version missed. Packages on kay v1 (`@kayjs/kay` 1.x) are left untouched with a note: `prunelle upgrade` migrates kay v2 apps only. A folder that is neither on kay nor on Prunelle, has no `kay.config.ts` and holds no such workspace package is refused before anything is written.
+Run from the root of a Bun workspace, it rewrites every workspace package that depends on kay v2 and installs once at the root. Packages already on Prunelle are re-checked so a second run catches anything an earlier version missed. Packages on kay v1 (`@kayjs/kay` 1.x) are left untouched with a note: the tool migrates kay v2 apps only. A folder that is neither on kay nor on Prunelle, has no `kay.config.ts` and holds no such workspace package is refused before anything is written.
 
 ## What it rewrites
 

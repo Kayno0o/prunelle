@@ -73,9 +73,13 @@ manifests.sort()
 for (const p of manifests) {
   const pkg = JSON.parse(readFileSync(p, 'utf8')) as {
     version: string
+    dependencies?: Record<string, string>
     peerDependencies?: Record<string, string>
   }
   pkg.version = next
+  // @prunellejs/upgrade depends on the prunelle it moves apps to.
+  if (pkg.dependencies && 'prunelle' in pkg.dependencies)
+    pkg.dependencies['prunelle'] = `^${next}`
   if (pkg.peerDependencies) {
     if ('prunelle' in pkg.peerDependencies)
       pkg.peerDependencies['prunelle'] = `^${next}`

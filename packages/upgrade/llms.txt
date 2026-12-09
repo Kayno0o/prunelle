@@ -1,0 +1,16 @@
+# @prunellejs/upgrade Reference
+
+> One-shot migration of an app written for kay v2 (`@kayjs/kay`) onto prunelle. Not a plugin: nothing goes in `prunelle.config.ts`.
+
+Tier: experimental. It may change in any minor release.
+
+## Usage
+
+- Run `bunx @prunellejs/upgrade [dir] [--no-install] [--root <dir>]` in the app's folder (commit first so the migration reads as one diff). `prunelle upgrade` only prints this command.
+- It rewrites in place: `@kayjs/*` dependencies (to the prunelle release installed beside it) and `kay` scripts, `kay.config.ts` to `prunelle.config.ts`, imports and the names they bind (`KayPlugin` to `PrunellePlugin`, `declare module` blocks included), browser wire names (`data-kay-*`, `/_kay/`, `kay_session`...), tsconfig, `.gitignore`, Docker, Justfile, Makefile, compose and CI files, `AGENTS.md` and `CLAUDE.md`, and removes `.kay-cache` and `.kay-dev`. `publicDir` and symbolic links are left alone.
+- From a Bun workspace root it upgrades each member that depends on kay v2 or prunelle, then installs once (unless `--no-install`). kay v1 (`@kayjs/kay` 1.x) is left untouched with a note, and a folder on neither is refused.
+- Exit codes: `0` done, `1` `bun install` failed or steps are left by hand (an import prunelle cannot serve, a syntax error, `kay.config.ts` beside a `prunelle.config.ts`; each printed with its file and line), `2` usage error. Run `prunelle check` after.
+
+## Imports
+
+- `@prunellejs/upgrade`: `upgradeProject(root)` returning `{ changed, manual }`, `notAnApp(root)`, `runUpgrade(args, cwd?)`; type `UpgradeResult`.

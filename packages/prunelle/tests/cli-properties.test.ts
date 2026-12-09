@@ -11,8 +11,8 @@ import { externalRedirectWarnings, securityConfigWarnings } from '../src/cli/che
 import { takeRoot } from '../src/cli/commands'
 import { hasOpaqueChild } from '../src/cli/form-opaque-children'
 import { formatTypecheckError, typeErrors } from '../src/cli/typecheck'
-import { notAnApp, upgradeProject } from '../src/cli/upgrade'
-import { prunelleName, renameKayNames } from '../src/cli/upgrade-names'
+import { notAnApp, upgradeProject } from '../../upgrade/src/upgrade'
+import { prunelleName, renameKayNames } from '../../upgrade/src/names'
 
 const identArb = fc.stringMatching(/^[a-z][a-zA-Z0-9]{2,9}$/)
   .filter(s => !/kay/i.test(s) && s !== 'children' && s !== 'undefined' && s !== 'Response' && s !== 'globalThis' && s !== 'external')

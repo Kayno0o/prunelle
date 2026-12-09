@@ -1,14 +1,15 @@
-// `prunelle upgrade`: moves an app written for kay v2 (`@kayjs/kay`) onto prunelle: its dependencies, config file, imports, the names it imports and the names the browser receives.
+// Moves an app written for kay v2 (`@kayjs/kay`) onto prunelle: its dependencies, config file, imports, the names it imports and the names the browser receives.
 
 import type { Dirent } from 'node:fs'
 import { existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
-import pkg from '../../package.json' with { type: 'json' }
-import { isNotSourceDir, relPosix } from '../build/files'
-import { resolvePrunelleSpecifier } from '../build/resolve'
-import { parseTsx } from '../compiler/analyze'
-import { walk } from '../compiler/ast'
-import { renameKayNames } from './upgrade-names'
+import { dirname, join, relative, resolve } from 'node:path'
+import { renameKayNames } from './names'
+import { PRUNELLE_VERSION, prunelleEntry } from './prunelle'
+import { parseTsx, walk } from './syntax'
+
+const pkg = { version: PRUNELLE_VERSION }
+const relPosix = (from: string, to: string): string => relative(from, to).replaceAll('\\', '/')
+const isNotSourceDir = (name: string): boolean => name === 'node_modules' || name === 'dist' || name.startsWith('.')
 
 export interface UpgradeResult {
   /** Root-relative files rewritten, moved (`from -> to`) or removed. */
@@ -389,7 +390,7 @@ function checkImports(file: string, code: string, manual: string[]): void {
     if (stmt.type !== 'ImportDeclaration' || !PRUNELLE_SOURCE_RE.test(stmt.source.value))
       continue
     const line = code.slice(0, stmt.start).split('\n').length
-    const entry = resolvePrunelleSpecifier(stmt.source.value)
+    const entry = prunelleEntry(stmt.source.value)
     if (entry === undefined) {
       manual.push(`${file}:${line}: prunelle has no ${stmt.source.value} entry: import from prunelle, prunelle/server, prunelle/config or prunelle/test.`)
       continue
