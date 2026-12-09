@@ -9,6 +9,8 @@ import { declaredColumns } from './schema'
 const DAY_MS = 86_400_000
 const NUMERIC_TYPES = new Set(['bigint', 'integer', 'smallint', 'numeric', 'double precision', 'real'])
 
+const TEXT_TYPES = new Set(['text', 'character varying', 'character'])
+
 function owned(schema: Schema): [table: string, owner: string][] {
   return Object.entries(schema).flatMap(([table, d]) => d.owner === undefined ? [] : [[table, d.owner] as [string, string]])
 }
@@ -56,6 +58,15 @@ async function olderThan(sql: SQL, kind: Connection['kind'], table: string, colu
     const seconds = sql`${sql(column)} > 0 and ${sql(column)} < ${MIN_EPOCH_MS}`
     const result = await sql`delete from ${sql(table)} where not exists (select 1 from ${sql(table)} where ${seconds}) and ${sql(column)} < ${cutoff}`
     const [found] = await sql`select min(${sql(column)}) as seconds from ${sql(table)} where ${seconds}` as { seconds: number | string | null }[]
+    refuseSeconds(table, column, found?.seconds)
+    return result.count
+  }
+  if (TEXT_TYPES.has(type?.data_type ?? '')) {
+    // A text of digits is epoch milliseconds, any other text an ISO date that sorts as text; comparing it with a timestamp would not run.
+    const digits = sql`${sql(column)} ~ '^[0-9]+$'`
+    const seconds = sql`${digits} and ${sql(column)}::numeric > 0 and ${sql(column)}::numeric < ${MIN_EPOCH_MS}`
+    const result = await sql`delete from ${sql(table)} where not exists (select 1 from ${sql(table)} where ${seconds}) and case when ${digits} then ${sql(column)}::numeric < ${cutoff} else ${sql(column)} < ${new Date(cutoff).toISOString()} end`
+    const [found] = await sql`select min(${sql(column)}::numeric) as seconds from ${sql(table)} where ${seconds}` as { seconds: number | string | null }[]
     refuseSeconds(table, column, found?.seconds)
     return result.count
   }

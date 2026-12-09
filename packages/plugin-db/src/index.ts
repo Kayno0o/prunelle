@@ -33,13 +33,19 @@ export interface Db extends PrunellePlugin {
 const EMBEDDED_FILE = join(import.meta.dir, 'embedded.ts')
 
 // A `--compile` binary runs away from the app's folder, so the server build writes the migrations into the module it reads them from: the binary bundles that build, or this module itself when it stayed external.
+// Only one plugin's `onLoad` wins that module, so every `createDb()` of an app registers its folder here and each plugin embeds them all.
+const migrationFolders = new Map<string, Set<string>>()
+
 function embedMigrations(root: string, migrations: string): BunPlugin {
+  const folders = migrationFolders.get(root) ?? new Set<string>()
+  migrationFolders.set(root, folders)
+  folders.add(resolve(root, migrations))
   return {
     name: '@prunellejs/db:migrations',
     setup(b) {
       b.onLoad({ filter: new RegExp(`^${RegExp.escape(EMBEDDED_FILE)}$`) }, () => {
-        const dir = resolve(root, migrations)
-        return { loader: 'ts', contents: `export const embeddedMigrations = ${JSON.stringify({ [relative(root, dir)]: readMigrations(dir, root) })}` }
+        const embedded = Object.fromEntries([...folders].map(dir => [relative(root, dir), readMigrations(dir, root)]))
+        return { loader: 'ts', contents: `export const embeddedMigrations = ${JSON.stringify(embedded)}` }
       })
     },
   }
@@ -128,6 +134,7 @@ export function createDb(options: DbOptions = {}): Db {
   const schema = options.schema ?? {}
   const migrations = options.migrations ?? 'db/migrations'
   let current: Opened | undefined
+  const running: Opened[] = []
 
   const plugin = definePlugin({
     name: '@prunellejs/db',
@@ -146,9 +153,16 @@ export function createDb(options: DbOptions = {}): Db {
     },
     async server(api) {
       const connection = open(options.url, api.root, api.inject(SHARED_STORE))
-      await prepareSqlite(connection)
-      await migrate(connection, resolve(api.root, migrations), api.root)
-      await assertDeclaredColumns(connection, schema)
+      try {
+        await prepareSqlite(connection)
+        await migrate(connection, resolve(api.root, migrations), api.root)
+        await assertDeclaredColumns(connection, schema)
+      }
+      catch (error) {
+        await connection.close()
+        throw error
+      }
+      running.push(connection)
       current = connection
       registerUserDataService(api, userDataService(connection, schema))
       api.healthCheck('@prunellejs/db', async () => {
@@ -160,8 +174,12 @@ export function createDb(options: DbOptions = {}): Db {
         scheduleDaily(api, 'prunelle-db-retention', '0 3 * * *', async () => purgeExpired(connection, schema), 'prunelle: @prunellejs/db could not delete the rows past their retention; it tries again tomorrow.')
 
       api.onShutdown(async () => {
+        // A server started while this one still runs took `db.sql` over: stopping this one hands it back to the newest still running.
+        const at = running.indexOf(connection)
+        if (at >= 0)
+          running.splice(at, 1)
         if (current === connection)
-          current = undefined
+          current = running.at(-1)
         await connection.close()
       })
     },
