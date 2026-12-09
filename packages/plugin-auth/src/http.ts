@@ -283,6 +283,13 @@ export function formatSessionIp(ip: string, mode: boolean | 'truncate'): string 
   return undefined
 }
 
+export const TLS_PROXY_WARNING = 'prunelle: @prunellejs/auth saw a request over plain HTTP that carries x-forwarded-proto: https, so a TLS proxy sits in front, but neither `site` nor `trustProxy` is set and the session cookie goes out without Secure and without the __Host- prefix: set `site` to the public https origin in prunelle.config.ts, or `trustProxy` to the proxy the server runs behind.'
+
+/** Whether the request came over plain HTTP from a proxy that says it spoke https. */
+export function isTlsProxyOverHttp(ctx: RequestContext): boolean {
+  return ctx.url.protocol === 'http:' && ctx.request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase() === 'https'
+}
+
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
 
 /** The origin a mailed link or a WebAuthn ceremony is bound to: `site`, else the request's own on a loopback host only, as elsewhere its Host header is the client's to choose. */

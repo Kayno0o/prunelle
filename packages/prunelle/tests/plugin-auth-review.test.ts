@@ -1,6 +1,6 @@
 // Findings of the independent review of @prunellejs/auth (0.11.6): each test names its finding.
 
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
 import type { RateLimiter, RequestContext } from 'prunelle/server'
 import { argon2Params } from '../../plugin-auth/src/crypto'
 import { authLimits } from '../../plugin-auth/src/http'
@@ -172,6 +172,36 @@ describe('L6: password hashes are upgraded, and the weak parameters belong to th
     finally {
       process.env.NODE_ENV = realEnv ?? 'test'
     }
+  })
+})
+
+describe('L7: a TLS proxy with neither site nor trustProxy is warned about once', () => {
+  async function signInThroughProxy(options: { site?: string, trustProxy?: boolean }) {
+    const warn = spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const auth = createAuth({ store: memoryAuthStore(), secret: SECRET, requireEmailVerification: false, rateLimit: false, ...options })
+      const app = await testApp({ root: minimalApp(), ...(options.trustProxy !== undefined ? { trustProxy: options.trustProxy } : {}), plugins: [auth] })
+      await auth.createUser({ email: 'a@example.com', password: 'very-strong-password-123', emailVerified: true })
+      for (let i = 0; i < 2; i++)
+        await app.post('/auth/signin', { email: 'a@example.com', password: 'very-strong-password-123' }, { ...json, 'x-forwarded-proto': 'https' })
+      return warn.mock.calls.map(call => String(call[0])).filter(line => line.includes('@prunellejs/auth') && line.includes('x-forwarded-proto'))
+    }
+    finally {
+      warn.mockRestore()
+    }
+  }
+
+  test('warns once, naming site and trustProxy', async () => {
+    const lines = await signInThroughProxy({})
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toStartWith('prunelle: ')
+    expect(lines[0]).toContain('`site`')
+    expect(lines[0]).toContain('`trustProxy`')
+  })
+
+  test('stays quiet once either is set', async () => {
+    expect(await signInThroughProxy({ trustProxy: true })).toEqual([])
+    expect(await signInThroughProxy({ site: 'https://app.example.com' })).toEqual([])
   })
 })
 

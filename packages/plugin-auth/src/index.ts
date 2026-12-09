@@ -33,7 +33,7 @@ import { authCookieList } from './cookie-list'
 import { authProcessingList } from './processing-list'
 import { registerUser, userInserter } from './create-user'
 import { createPruneTimers } from './prune-timer'
-import { linkOrigin } from './http'
+import { isTlsProxyOverHttp, linkOrigin, TLS_PROXY_WARNING } from './http'
 import { buildMailDeliverer, createLinkService } from './links'
 import { createAuthGuard, createOrgManager } from './orgs'
 import { createAccountService } from './account'
@@ -583,7 +583,14 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
   const providers = new Map<string, OAuthProvider>((options.providers ?? []).map(p => [p.id, p]))
   const messages = authFormMessages(minPasswordLength, maxPasswordLength)
   const isHttpsSite = (): boolean => !isDev && nodeEnv() !== 'development' && nodeEnv() !== 'test' && site?.startsWith('https://') === true
-  const isSecureCookie = (ctx: RequestContext): boolean => isSecureRequest(ctx, trustProxy, isHttpsSite())
+  let warnedTlsProxy = false
+  const isSecureCookie = (ctx: RequestContext): boolean => {
+    if (!warnedTlsProxy && !isDev && site === undefined && !trustProxy && isTlsProxyOverHttp(ctx)) {
+      warnedTlsProxy = true
+      console.warn(TLS_PROXY_WARNING)
+    }
+    return isSecureRequest(ctx, trustProxy, isHttpsSite())
+  }
 
   const sessions = createSessionManager({ store, cookieName, ...sessionConfig(options), getTrustProxy: () => trustProxy, isSecureCookie })
   const { totpEnabled, passkeysEnabled, orgsEnabled, twoFactorRedirect, totp, account, inactivity, passkeys, orgs, links, password } = buildAuthServices({
