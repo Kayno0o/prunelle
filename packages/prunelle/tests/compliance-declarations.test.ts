@@ -64,6 +64,12 @@ describe('#315 <ConsentBanner> without <ConsentPreferences>', () => {
     expect(await warningsOf({ 'index.tsx': `import { ConsentBanner } from 'prunelle'\n// prunelle-ignore-file rgpd/consent-preferences\nexport default function Home() { return <main><ConsentBanner /></main> }\n` })).toEqual([])
     expect(await warningsOf({ 'cookies.tsx': preferences })).toEqual([])
   })
+
+  test('reads elements, not text: a comment or a string naming a component is neither a banner nor preferences (#443)', async () => {
+    const mention = `// Add <ConsentPreferences /> to the cookie page.\nexport const hint = '<ConsentPreferences />'\n`
+    expect(await warningsOf({ 'index.tsx': banner, 'notes.ts': mention })).toHaveLength(1)
+    expect(await warningsOf({ 'index.tsx': `// <ConsentBanner /> is not used yet\nexport default function Home() { return <main /> }\n` })).toEqual([])
+  })
 })
 
 describe('#315 a cookie set without a category while consent is configured', () => {
