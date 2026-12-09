@@ -1,6 +1,6 @@
 ---
 title: Benchmarks
-description: Prunelle and six other frameworks built and measured by one harness, with method, versions and date, route caching, compiled cold boot, real-app migrations, and EcoIndex figures.
+description: Prunelle, six other full frameworks and two bare libraries built and measured by one harness, with method, versions and date, route caching, compiled cold boot, real-app migrations, and EcoIndex figures.
 section: production
 order: 2
 ---
@@ -10,10 +10,11 @@ The framework comparison below comes from one harness, `bun run bench:compare`, 
 ## Framework comparison
 
 <!-- bench:start -->
-Measured on 2026-12-02 (AMD Ryzen 5 7600 6-Core Processor, Bun 1.4.5, headless Chromium 156.0.8078.4, median of 3) by `bun run bench:compare`: every app renders the same markup from the same data, built and measured by one harness on one machine. prunelle 0.8.0, kay 1.112.2, solid-js 1.9.17, svelte 5.57.1, astro 7.3.8, next 16.4.6, nuxt 4.6.2.
+Measured on 2026-12-02 (AMD Ryzen 5 7600 6-Core Processor, Bun 1.4.5, headless Chromium 156.0.8078.4, median of 3) by `bun run bench:compare`: every app renders the same markup from the same data, built and measured by one harness on one machine. prunelle 0.8.0, kay 1.112.2, solid-js 1.9.17, svelte 5.57.1, astro 7.3.8, next 16.4.6, nuxt 4.6.2. The harness and every app are public in [`bench-compare/`](https://github.com/Kayno0o/prunelle/tree/main/bench-compare) of https://github.com/Kayno0o/prunelle: if you use one of these frameworks and your app could be written better, send the change.
 
 | Metric | prunelle | kay v1 | Solid | Svelte | Astro | Next.js | Nuxt |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| Kind | full framework | full framework | bare library | bare library | full framework | full framework | full framework |
 | Clean build | 105 ms | 442 ms (485 ms with `kay check`) | 142 ms | **90.4 ms** | 655 ms | 2,145 ms | 1,956 ms |
 | Build output (raw) | 373.0 KB | 201.1 KB | **20.8 KB** | 59.4 KB | 479.1 KB | 1044.0 KB | 2295.6 KB |
 | Products page JS sent | **3.8 KB** | 10.0 KB | 7.4 KB | 20.0 KB | 7.8 KB | 112.5 KB | 68.7 KB |
@@ -29,11 +30,11 @@ JS sent is the page's script responses as they crossed the network, the encoding
 ### Method
 
 - **One app, one machine.** Every framework renders the same layout, 500 products and one counter on `/`, and the same keyed table on `/table`, from the seeded data in `bench-compare/shared/data.ts`. prunelle is `bench-app`; the others are `bench-compare/apps/*`, each with its own `package.json` and `bun.lock`, outside the workspaces. Before any figure is taken, the harness checks that every app renders the same markup on the server and the same rows in the browser, and that the counter answers a click.
-- **Build.** A clean production build of each app run through its framework's own command, each tool's caches removed first, the wall time the median of the runs. Output is everything the build deploys, server and client, without dependencies, source maps and precompressed copies. `kay build` runs `kay check` and is timed with and without it; `prunelle build` runs no check, `prunelle check` being a command of its own; Next's build type-checks as it goes. prunelle's output includes the `@prunellejs/spa` chunk that `bench-app` loads on a route of its own. Solid and Svelte are plain `Bun.build` setups, not SolidStart or SvelteKit, with no server build: their server compiles the source when it starts, so their build time and output count the client bundle alone.
+- **Build.** A clean production build of each app run through its framework's own command, each tool's caches removed first, the wall time the median of the runs. Output is everything the build deploys, server and client, without dependencies, source maps and precompressed copies. `kay build` runs `kay check` and is timed with and without it; `prunelle build` runs no check, `prunelle check` being a command of its own; Next's build type-checks as it goes. prunelle's output includes the `@prunellejs/spa` chunk that `bench-app` loads on a route of its own. Solid and Svelte are bare libraries, plain `Bun.build` setups with no server build: their server compiles the source when it starts, so their build time and output count the client bundle alone. SolidStart and SvelteKit are their full-framework counterparts, built by their own `vite build` with Nitro and the Node adapter.
 - **Compression.** Sizes are the bytes of each response as Chromium received them, not a recompression afterwards. prunelle's own server sends build files as brotli 11 and a page rendered per request as zstd 3, and the harness puts the other apps behind the same encodings, so no framework is judged on a level only another was tuned for. A `bench:weight` figure is gzip level 9, a stable budget for CI and not what a browser downloads.
 - **Server rendering.** The products page rendered in-process through each app's request handler, measured by mitata. The request has no `Accept-Encoding` and no cache header, so every sample renders the page and no compressed or cached response is reused. Next is left out: it serves only through its own HTTP server, and a socket round trip would count against it alone.
 - **Table operations.** The js-framework-benchmark keyed operations on fresh pages, from the click until the DOM holds the result and is laid out, paint excluded, the median of 10 samples after 2 warm-ups. Each table is written the way its framework's js-framework-benchmark entry is.
-- **What differs by design.** Solid and Svelte hydrate the whole page, so their HTML carries the page data as JSON. Nuxt hydrates the whole page too. Astro hydrates its counter and table as Solid islands. Next renders server components and hydrates its client ones. kay v1 and prunelle hydrate only their islands.
+- **What differs by design.** Solid and Svelte hydrate the whole page, so their HTML carries the page data as JSON. SolidStart, SvelteKit and Nuxt hydrate the whole page too, with the page data in their own payload. Astro hydrates its counter and table as Solid islands. Next renders server components and hydrates its client ones. kay v1 and prunelle hydrate only their islands.
 
 
 Static pages without interactive components ship **0 B** of JavaScript. Their head still holds one `<script type="speculationrules">` JSON block for link prefetching (`navigation: { prefetch: false }` removes it), and a page that marks a panel with `data-pru-keep-scroll` or that a browser prefetches under `@prunellejs/analytics` carries one small inline script.
@@ -134,7 +135,7 @@ Run the benchmark scripts from the repository root, or inspect any Prunelle app'
 ```bash
 bun run bench          # Build, SSR throughput, and Chromium table ops
 bun run bench:server   # Compiled binary cold boot, RSS, and cached/uncached SSR
-bun run bench:compare  # Builds and measures prunelle, kay v1, Solid, Svelte, Astro, Next.js and Nuxt, then rewrites the comparison tables (about 30 minutes, 3 runs by default)
+bun run bench:compare  # Builds and measures prunelle, kay v1, Solid, SolidStart, Svelte, SvelteKit, Astro, Next.js and Nuxt, then rewrites the comparison tables (about 30 minutes, 3 runs by default)
 bun run bench:weight   # Eager JS budget check across bench-app (alone and with each plugin), examples, and docs
 prunelle build --analyze
 ```

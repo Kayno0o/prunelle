@@ -2,7 +2,7 @@ import type { LoadResult } from './browser'
 import type { AppResult, Results } from './results'
 import { describe, expect, it } from 'bun:test'
 import { APPS } from './apps'
-import { comparisonTable, landingRows, measuredLine, relative } from './report'
+import { comparisonTable, KINDS, landingRows, measuredLine, OPEN_LINE, relative } from './report'
 
 function load(sent: number): LoadResult {
   return { html: { raw: 90_000, sent: 10_000 }, js: { raw: sent * 3, sent, files: 2 }, encodings: { html: 'zstd', js: 'br' }, script: 1, style: 2, layout: 3, heap: 4096 }
@@ -68,5 +68,31 @@ describe('measuredLine', () => {
     expect(line).toContain('2026-12-01')
     expect(line).toContain('Test CPU')
     expect(line).toContain('nuxt 1.0.0')
+  })
+})
+
+describe('what each app is', () => {
+  it('labels every app a full framework or a bare library', () => {
+    expect(Object.fromEntries(APPS.map(name => [name, KINDS[name]]))).toEqual({
+      prunelle: 'framework',
+      kay: 'framework',
+      solid: 'library',
+      solidstart: 'framework',
+      svelte: 'library',
+      sveltekit: 'framework',
+      astro: 'framework',
+      next: 'framework',
+      nuxt: 'framework',
+    })
+  })
+
+  it('puts the label in the comparison table and the landing rows', () => {
+    expect(comparisonTable(results).split('\n').find(line => line.startsWith('| Kind'))).toBe('| Kind | full framework | full framework | full framework |')
+    expect(landingRows(results).map(row => row.kind)).toEqual(['full framework', 'full framework', 'full framework'])
+  })
+
+  it('invites each framework\'s users to improve their app in the public harness', () => {
+    expect(OPEN_LINE).toContain('https://github.com/Kayno0o/prunelle')
+    expect(OPEN_LINE).toContain('bench-compare/')
   })
 })

@@ -1,7 +1,7 @@
 import type { AppName } from './apps'
 import type { LoadResult } from './browser'
 import type { AppResult, Environment, Results } from './results'
-import { APPS, IN_PROCESS_APPS } from './apps'
+import { IN_PROCESS_APPS } from './apps'
 import { BUILDS } from './build'
 import { kilobytes, milliseconds, seconds, table } from './format'
 
@@ -11,11 +11,35 @@ export const NAMES: Record<AppName, string> = {
   prunelle: 'prunelle',
   kay: 'kay v1',
   solid: 'Solid',
+  solidstart: 'SolidStart',
   svelte: 'Svelte',
+  sveltekit: 'SvelteKit',
   astro: 'Astro',
   next: 'Next.js',
   nuxt: 'Nuxt',
 }
+
+// A full framework brings its own router, server rendering and build; a bare library is `solid-js` or `svelte` compiled by a few lines of the harness and served by Elysia.
+export const KINDS: Record<AppName, 'framework' | 'library'> = {
+  prunelle: 'framework',
+  kay: 'framework',
+  solid: 'library',
+  solidstart: 'framework',
+  svelte: 'library',
+  sveltekit: 'framework',
+  astro: 'framework',
+  next: 'framework',
+  nuxt: 'framework',
+}
+
+const KIND_LABELS = { framework: 'full framework', library: 'bare library' }
+
+export function kindOf(app: AppName): string {
+  return KIND_LABELS[KINDS[app]]
+}
+
+// Said on every page that quotes the figures: the harness is open, and each framework's users are the ones to make their app fair.
+export const OPEN_LINE = 'The harness and every app are public in [`bench-compare/`](https://github.com/Kayno0o/prunelle/tree/main/bench-compare) of https://github.com/Kayno0o/prunelle: if you use one of these frameworks and your app could be written better, send the change.'
 
 // Each value next to how far it is from the best of the row, the way the js-framework-benchmark prints it; `factor: false` leaves the factor out.
 export function relative(values: number[], format: (value: number) => string, { higherIsBetter = false, factor = true } = {}): string[] {
@@ -82,6 +106,7 @@ export function comparison(results: Results): Comparison {
   const builds = relative(build, duration, { factor: false })
   const kayWithCheck = results.builds.kay
   const rows: string[][] = [
+    ['Kind', ...apps.map(app => kindOf(app.app))],
     ['Clean build', ...builds.map((cell, index) => apps[index]!.app === 'kay' && kayWithCheck !== undefined ? `${cell} (${duration(kayWithCheck.wall)} with \`kay check\`)` : cell)],
     ['Build output (raw)', ...relative(apps.map(app => results.builds[app.app === 'kay' ? 'kay --no-check' : app.app]!.raw), kilobytes, { factor: false })],
     ['Products page JS sent', ...relative(apps.map(app => app.products.js.sent), kilobytes, { factor: false })],
@@ -103,6 +128,7 @@ export function comparisonTable(results: Results): string {
 
 export interface LandingRow {
   name: string
+  kind: string
   products: string
   table: string
   ssr: string
@@ -117,6 +143,7 @@ export function landingRows(results: Results): LandingRow[] {
 
     return {
       name: NAMES[app.app],
+      kind: kindOf(app.app),
       products: kilobytes(app.products.js.sent),
       table: kilobytes(app.table.js.sent),
       ssr: rendered === undefined ? 'not measured' : perSecond(rendered),
@@ -127,7 +154,7 @@ export function landingRows(results: Results): LandingRow[] {
 }
 
 export function environmentLines(environment: Environment): string[] {
-  const versions = APPS.map(app => environment.versions[app]).join(', ')
+  const versions = Object.values(environment.versions).join(', ')
 
   return [
     `${environment.cpu}, ${environment.threads} threads`,
@@ -139,7 +166,7 @@ export function environmentLines(environment: Environment): string[] {
 
 // The sentence that says what a figure is: the same for the README, the docs page and the full report.
 export function measuredLine(environment: Environment): string {
-  return `Measured on ${environment.date} (${environment.cpu}, Bun ${environment.bun}, headless Chromium ${environment.chromium}, median of ${environment.runs}) by \`bun run bench:compare\`: every app renders the same markup from the same data, built and measured by one harness on one machine. ${APPS.map(app => environment.versions[app]).join(', ')}.`
+  return `Measured on ${environment.date} (${environment.cpu}, Bun ${environment.bun}, headless Chromium ${environment.chromium}, median of ${environment.runs}) by \`bun run bench:compare\`: every app renders the same markup from the same data, built and measured by one harness on one machine. ${Object.values(environment.versions).join(', ')}.`
 }
 
 function loadRows(apps: AppResult[], page: 'products' | 'table'): string[][] {
@@ -168,11 +195,15 @@ export function fullReport(results: Results): string {
   const inProcess = IN_PROCESS_APPS.map(app => NAMES[app])
 
   return [
-    '# Benchmark: prunelle, kay v1, Solid, Svelte, Astro, Next.js and Nuxt',
+    '# Benchmark: prunelle, kay v1, Solid, SolidStart, Svelte, SvelteKit, Astro, Next.js and Nuxt',
     '',
     ...environmentLines(environment).map(line => `- ${line}`),
     '',
-    `Every app renders the same markup from the same data, checked before measuring, table rows included. prunelle is \`bench-app\`, served by its own server. kay, Solid and Svelte run behind Elysia and Astro and Nuxt through their own request handlers, Next through its Node request handler on a local port, each behind the harness's compression. Bold is the best of a row, the factor how far a value is from it. Reproduce with \`bun run bench:compare${environment.runs === 3 ? '' : ` --runs ${environment.runs}`}\`.`,
+    `Every app renders the same markup from the same data, checked before measuring, table rows included. prunelle is \`bench-app\`, served by its own server. kay, Solid and Svelte run behind Elysia, and Astro, Nuxt, SolidStart and SvelteKit through their own request handlers, Next through its Node request handler on a local port, each behind the harness's compression. Bold is the best of a row, the factor how far a value is from it. Reproduce with \`bun run bench:compare${environment.runs === 3 ? '' : ` --runs ${environment.runs}`}\`.`,
+    '',
+    `Full frameworks: ${names.filter((_, index) => KINDS[apps[index]!.app] === 'framework').join(', ')}. Bare libraries: ${names.filter((_, index) => KINDS[apps[index]!.app] === 'library').join(', ')}, a compiler and a runtime with no router, no server and no build of their own, so the harness adds the page shell and the server. Read a library's figures against a framework's with that in mind, and SolidStart and SvelteKit are the framework counterparts of Solid and Svelte.`,
+    '',
+    OPEN_LINE,
     '',
     '## Compression',
     '',
@@ -192,6 +223,7 @@ export function fullReport(results: Results): string {
     '',
     '- prunelle: `bench-app/dist`, its client bundle and its prerendered pages. Its server is not bundled: Bun runs the app\'s sources.',
     '- kay: `.kay/client/dist` and `.kay/client/pages`. Solid and Svelte: `dist`, the browser bundle `Bun.build` writes; their server code is compiled in memory as the server starts.',
+    '- SolidStart: `.output`, the Nitro server and its public assets. SvelteKit: `dist`, what its Node adapter writes, client and server.',
     '- Astro: `dist`, its server entry and its client assets. Next: `.next` without `cache`, `diagnostics`, `types` and the build traces and file lists; its server needs `next` from `node_modules` to run. Nuxt: `.output`, the Nitro server with the dependencies it traced, and `public`.',
     '',
     '## Server rendering',

@@ -2,7 +2,7 @@ import { readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
 // Build output, dependencies and generated types never make a build stale.
-const GENERATED = new Set(['node_modules', 'dist', '.next', '.nuxt', '.output', '.astro'])
+const GENERATED = new Set(['node_modules', 'dist', '.next', '.nuxt', '.output', '.astro', '.svelte-kit'])
 
 function newestSource(dir: string): number {
   let newest = 0

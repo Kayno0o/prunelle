@@ -18,6 +18,16 @@ describe('visibleMarkup', () => {
   })
 })
 
+describe('visibleMarkup of SolidStart and SvelteKit', () => {
+  it('strips the mount point and the scripts each one adds', () => {
+    const solidstart = '<html><body><div id="app"><p>a</p></div><script>self.$R=[]</script></body></html>'
+    const sveltekit = '<html><body><div style="display: contents"><p>a</p>\n\t\t<script>\n\t\t\t{ __sveltekit_x = {} }\n\t\t</script>\n\t</div></body></html>'
+
+    expect(visibleMarkup(solidstart, 'solidstart')).toBe('<p>a</p>')
+    expect(visibleMarkup(sveltekit, 'sveltekit')).toBe('<p>a</p>')
+  })
+})
+
 describe('visibleRows', () => {
   it('removes comments and hydration keys', () => {
     expect(visibleRows('<tr data-hk="0-1"><td><!--$-->1<!--/--></td></tr>')).toBe('<tr><td>1</td></tr>')

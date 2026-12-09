@@ -1,0 +1,16 @@
+{
+  "extends": "$app/tsconfig",
+  "compilerOptions": {
+    "types": [
+      "bun",
+      "$app/types"
+    ],
+    "noUncheckedIndexedAccess": true
+  },
+  "include": [
+    "src",
+    "app.ts",
+    "vite.config.ts",
+    "../../shared"
+  ]
+}

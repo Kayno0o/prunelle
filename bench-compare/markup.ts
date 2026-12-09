@@ -9,10 +9,13 @@ const COMMENT = /<!--[\s\S]*?-->/g
 const HYDRATION_KEY = / (?:data-hk="[^"]*"|_hk=\S+?(?=[ >]))/g
 const ISLAND_TAG = /<\/?(?:slot|pru-island)(?: [^>]*)?>/g
 const SCRIPT = String.raw`<script[^>]*>[\s\S]*?<\/script>`
-// What a framework adds to the body that the page does not show: Astro wraps each island and puts its loader before the first, Next streams its component payload in scripts and leaves an empty metadata outlet, Nuxt wraps the app in its mount point, then adds a teleport target and its payload.
-const FRAMEWORK_MARKUP: Partial<Record<AppName, RegExp>> = {  astro: new RegExp(`${SCRIPT}|<style>[\\s\\S]*?<\\/style>|<\\/?astro-island[^>]*>`, 'g'),
+// What a framework adds to the body that the page does not show: Astro wraps each island and puts its loader before the first, Next streams its component payload in scripts and leaves an empty metadata outlet, Nuxt wraps the app in its mount point, then adds a teleport target and its payload, SolidStart wraps it in its mount point and follows it with its scripts, SvelteKit wraps it in a div that holds its payload script.
+const FRAMEWORK_MARKUP: Partial<Record<AppName, RegExp>> = {
+  astro: new RegExp(`${SCRIPT}|<style>[\\s\\S]*?<\\/style>|<\\/?astro-island[^>]*>`, 'g'),
   next: new RegExp(`${SCRIPT}|<div hidden=""><\\/div>`, 'g'),
   nuxt: new RegExp(`${SCRIPT}|^<div id="__nuxt">|<\\/div><div id="teleports"><\\/div>`, 'g'),
+  solidstart: new RegExp(`${SCRIPT}|^<div id="app">|<\\/div>(?=(?:${SCRIPT})*$)`, 'g'),
+  sveltekit: new RegExp(`\\s*${SCRIPT}\\s*|^<div style="display: contents">|<\\/div>(?=(?:\\s|${SCRIPT})*$)`, 'g'),
 }
 // What a framework adds to the rows it creates in the browser that shows nothing: Vue leaves an empty class on a row its `:class` binding does not select.
 const FRAMEWORK_ROWS: Partial<Record<AppName, RegExp>> = {
@@ -35,9 +38,9 @@ export function visibleMarkup(html: string, app: AppName): string {
   return extra ? body.replace(extra, '') : body
 }
 
-// What each app server-renders for a path, in `APPS` order, each in its own process.
-export async function serverMarkup(path: string): Promise<string[]> {
-  return Promise.all(APPS.map(async app => visibleMarkup(await serverHtml(app, path), app)))
+// What each app server-renders for a path, in the order of `apps`, each in its own process.
+export async function serverMarkup(path: string, apps: readonly AppName[] = APPS): Promise<string[]> {
+  return Promise.all(apps.map(async app => visibleMarkup(await serverHtml(app, path), app)))
 }
 
 // The document an app serves for a path, rendered in a process of its own.
@@ -51,11 +54,11 @@ export async function serverHtml(app: AppName, path: string): Promise<string> {
   return html
 }
 
-// The rows each app's table renders in the browser after creating 1,000 of them, in `APPS` order.
-export async function clientRows(browser: Browser): Promise<string[]> {
+// The rows each app's table renders in the browser after creating 1,000 of them, in the order of `apps`.
+export async function clientRows(browser: Browser, apps: readonly AppName[] = APPS): Promise<string[]> {
   const rows: string[] = []
 
-  for (const app of APPS) {
+  for (const app of apps) {
     const server = await serve(app)
 
     try {

@@ -1,4 +1,4 @@
-export const APPS = ['prunelle', 'kay', 'solid', 'svelte', 'astro', 'next', 'nuxt'] as const
+export const APPS = ['prunelle', 'kay', 'solid', 'solidstart', 'svelte', 'sveltekit', 'astro', 'next', 'nuxt'] as const
 
 export type AppName = typeof APPS[number]
 

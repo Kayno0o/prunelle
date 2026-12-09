@@ -1,7 +1,7 @@
 // The benchmark tables of the README, the docs benchmarks page and the docs landing, rewritten from `results.json`: `bun bench-compare/publish.ts` rewrites them without measuring again.
 import type { Results } from './results'
 import { join, resolve } from 'node:path'
-import { comparisonTable, landingRows, measuredLine } from './report'
+import { comparisonTable, landingRows, measuredLine, OPEN_LINE } from './report'
 import { readResults } from './results'
 
 const ROOT = resolve(import.meta.dir, '..')
@@ -16,11 +16,11 @@ interface Spot {
 const MARKDOWN = { start: '<!-- bench:start -->', end: '<!-- bench:end -->' }
 
 function markdownBlock(results: Results): string {
-  return `${measuredLine(results.environment)}\n\n${comparisonTable(results)}`
+  return `${measuredLine(results.environment)} ${OPEN_LINE}\n\n${comparisonTable(results)}`
 }
 
 function landingBlock(results: Results): string {
-  const rows = landingRows(results).map(row => `  { name: '${row.name}', products: '${row.products}', table: '${row.table}', ssr: '${row.ssr}', rows: '${row.rows}', build: '${row.build}' },`)
+  const rows = landingRows(results).map(row => `  { name: '${row.name}', kind: '${row.kind}', products: '${row.products}', table: '${row.table}', ssr: '${row.ssr}', rows: '${row.rows}', build: '${row.build}' },`)
 
   return `const BENCH = [\n${rows.join('\n')}\n]`
 }

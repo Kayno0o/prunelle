@@ -45,13 +45,13 @@ const HIGHLIGHTS = [
 
 // bench:start
 const BENCH = [
-  { name: 'prunelle', products: '3.8 KB', table: '7.7 KB', ssr: '6,586', rows: '231.9 ms', build: '105 ms' },
-  { name: 'kay v1', products: '10.0 KB', table: '12.1 KB', ssr: '3,773', rows: '234.8 ms', build: '442 ms' },
-  { name: 'Solid', products: '7.4 KB', table: '7.4 KB', ssr: '1,697', rows: '228.3 ms', build: '142 ms' },
-  { name: 'Svelte', products: '20.0 KB', table: '20.0 KB', ssr: '3,827', rows: '233.4 ms', build: '90.4 ms' },
-  { name: 'Astro', products: '7.8 KB', table: '8.7 KB', ssr: '1,896', rows: '219.8 ms', build: '655 ms' },
-  { name: 'Next.js', products: '112.5 KB', table: '113.4 KB', ssr: 'not measured', rows: '350.2 ms', build: '2,145 ms' },
-  { name: 'Nuxt', products: '68.7 KB', table: '64.9 KB', ssr: '578', rows: '246.5 ms', build: '1,956 ms' },
+  { name: 'prunelle', kind: 'full framework', products: '3.8 KB', table: '7.7 KB', ssr: '6,586', rows: '231.9 ms', build: '105 ms' },
+  { name: 'kay v1', kind: 'full framework', products: '10.0 KB', table: '12.1 KB', ssr: '3,773', rows: '234.8 ms', build: '442 ms' },
+  { name: 'Solid', kind: 'bare library', products: '7.4 KB', table: '7.4 KB', ssr: '1,697', rows: '228.3 ms', build: '142 ms' },
+  { name: 'Svelte', kind: 'bare library', products: '20.0 KB', table: '20.0 KB', ssr: '3,827', rows: '233.4 ms', build: '90.4 ms' },
+  { name: 'Astro', kind: 'full framework', products: '7.8 KB', table: '8.7 KB', ssr: '1,896', rows: '219.8 ms', build: '655 ms' },
+  { name: 'Next.js', kind: 'full framework', products: '112.5 KB', table: '113.4 KB', ssr: 'not measured', rows: '350.2 ms', build: '2,145 ms' },
+  { name: 'Nuxt', kind: 'full framework', products: '68.7 KB', table: '64.9 KB', ssr: '578', rows: '246.5 ms', build: '1,956 ms' },
 ]
 // bench:end
 
@@ -154,6 +154,7 @@ export default function HomePage() {
             <thead>
               <tr>
                 <th scope="col">Framework</th>
+                <th scope="col">Kind</th>
                 <th scope="col">Products JS (gz)</th>
                 <th scope="col">Table JS (gz)</th>
                 <th scope="col">Renders/s</th>
@@ -165,6 +166,7 @@ export default function HomePage() {
               {BENCH.map(row => (
                 <tr key={row.name} data-self={row.name === 'prunelle' ? '' : undefined}>
                   <th scope="row">{row.name}</th>
+                  <td>{row.kind}</td>
                   <td>{row.products}</td>
                   <td>{row.table}</td>
                   <td>{row.ssr}</td>
@@ -175,7 +177,7 @@ export default function HomePage() {
             </tbody>
           </table>
         </div>
-        <p class="table-caption" id="bench-caption">Table 1 · One harness, bun run bench:compare, builds and measures every framework on the same app and machine; the method, versions and date are on the benchmarks page. JS is what crossed the network, build files in brotli. Renders/s are in-process calls of the request handler, each rendering the 500-product page. Lower JS, row creation, and build times are better.</p>
+        <p class="table-caption" id="bench-caption">Table 1 · One harness, bun run bench:compare, builds and measures every framework on the same app and machine; the method, versions and date are on the benchmarks page. JS is what crossed the network, build files in brotli. Renders/s are in-process calls of the request handler, each rendering the 500-product page. Lower JS, row creation, and build times are better. The harness and every app are public in <a class="text-link" href="https://github.com/Kayno0o/prunelle/tree/main/bench-compare">bench-compare/</a>: if you use one of these frameworks and your app could be written better, send the change.</p>
       </section>
       <script>{COPY_CODE_SCRIPT}</script>
     </>

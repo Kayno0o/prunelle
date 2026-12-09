@@ -1,0 +1,19 @@
+{
+  "name": "bench-sveltekit",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json"
+  },
+  "dependencies": {
+    "@sveltejs/adapter-node": "6.0.7",
+    "@sveltejs/kit": "3.5.2",
+    "@sveltejs/vite-plugin-svelte": "7.3.3",
+    "svelte": "5.60.2",
+    "vite": "8.4.2"
+  },
+  "devDependencies": {
+    "svelte-check": "4.7.9",
+    "typescript": "6.0.3"
+  }
+}

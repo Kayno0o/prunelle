@@ -10,10 +10,11 @@ prunelle began as kay v2: an app on kay v2 moves with `bunx prunelle upgrade`.
 ## Performance
 
 <!-- bench:start -->
-Measured on 2026-12-02 (AMD Ryzen 5 7600 6-Core Processor, Bun 1.4.5, headless Chromium 156.0.8078.4, median of 3) by `bun run bench:compare`: every app renders the same markup from the same data, built and measured by one harness on one machine. prunelle 0.8.0, kay 1.112.2, solid-js 1.9.17, svelte 5.57.1, astro 7.3.8, next 16.4.6, nuxt 4.6.2.
+Measured on 2026-12-02 (AMD Ryzen 5 7600 6-Core Processor, Bun 1.4.5, headless Chromium 156.0.8078.4, median of 3) by `bun run bench:compare`: every app renders the same markup from the same data, built and measured by one harness on one machine. prunelle 0.8.0, kay 1.112.2, solid-js 1.9.17, svelte 5.57.1, astro 7.3.8, next 16.4.6, nuxt 4.6.2. The harness and every app are public in [`bench-compare/`](https://github.com/Kayno0o/prunelle/tree/main/bench-compare) of https://github.com/Kayno0o/prunelle: if you use one of these frameworks and your app could be written better, send the change.
 
 | Metric | prunelle | kay v1 | Solid | Svelte | Astro | Next.js | Nuxt |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| Kind | full framework | full framework | bare library | bare library | full framework | full framework | full framework |
 | Clean build | 105 ms | 442 ms (485 ms with `kay check`) | 142 ms | **90.4 ms** | 655 ms | 2,145 ms | 1,956 ms |
 | Build output (raw) | 373.0 KB | 201.1 KB | **20.8 KB** | 59.4 KB | 479.1 KB | 1044.0 KB | 2295.6 KB |
 | Products page JS sent | **3.8 KB** | 10.0 KB | 7.4 KB | 20.0 KB | 7.8 KB | 112.5 KB | 68.7 KB |

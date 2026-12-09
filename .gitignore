@@ -14,6 +14,7 @@ bench-compare/apps/kay/data/
 bench-compare/apps/*/.next/
 bench-compare/apps/*/.nuxt/
 bench-compare/apps/*/.output/
+bench-compare/apps/*/.svelte-kit/
 bench-compare/apps/*/next-env.d.ts
 # Next writes an npm lockfile beside the bun.lock each app keeps
 bench-compare/apps/*/package-lock.json
