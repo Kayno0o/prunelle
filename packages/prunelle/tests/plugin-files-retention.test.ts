@@ -100,6 +100,17 @@ describe('files: the S3 layout keeps bytes and metadata in one object (#441)', (
     expect(client.requests).toEqual(['list'])
   })
 
+  it('removes the object a concurrent put left behind, on the next read of the key (#441)', async () => {
+    const client = createMockS3Client()
+    const files = createFiles({ store: s3Files({ prefix: 'app', client }), secret: TEST_SECRET })
+    await Promise.all([files.put(PNG_BYTES, { key: 'a/race.png' }), files.put(JPEG_BYTES, { key: 'a/race.png' })])
+    expect(client.objects.size).toBe(2)
+    const current = await files.stat('a/race.png')
+    expect(client.objects.size).toBe(1)
+    expect([...client.objects.keys()][0]).toContain(`.${current!.etag}.`)
+    expect((await files.get('a/race.png'))!.contentType).toBe(current!.contentType)
+  })
+
   it('erases a prefix with one delete per file and no existence probe', async () => {
     const client = createMockS3Client()
     const files = createFiles({ store: s3Files({ prefix: 'app', client }), secret: TEST_SECRET })

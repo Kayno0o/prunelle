@@ -120,7 +120,15 @@ export function s3Files(options: S3FilesOptions = {}): FileStore {
   let legacy: Promise<boolean> | undefined
   const hasLegacy = (): Promise<boolean> => legacy ??= hasLegacyObjects(ctx)
 
-  const currentVersion = async (key: string): Promise<Version | undefined> => (await listVersions(ctx, key, true)).get(key)?.at(-1)
+  // The listing a read makes already shows an object a concurrent put left behind, so the read removes every version but the newest.
+  const currentVersion = async (key: string): Promise<Version | undefined> => {
+    const versions = (await listVersions(ctx, key, true)).get(key) ?? []
+    if (versions.length > 1) {
+      const client = ctx.getClient()
+      await runConcurrent(versions.slice(0, -1), S3_CONCURRENCY, version => deleteS3Path(client, version.path))
+    }
+    return versions.at(-1)
+  }
 
   const openPath = (path: string, meta: FileMetadata): OpenedFile => {
     const client = ctx.getClient()
