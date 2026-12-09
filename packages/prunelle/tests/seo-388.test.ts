@@ -3,7 +3,9 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { i18n } from '../../plugin-i18n/src/index'
 import { seo } from '../../plugin-seo/src/index'
+import type { FontEntry } from '../src/plugins/site-assets'
 import { build } from '../src/build/index'
+import { siteConfigPlugin } from '../src/plugins/site-config'
 import { checkProject } from '../src/cli/check'
 import { createServer } from '../src/server/index'
 import { testApp } from '../src/test/index'
@@ -252,13 +254,13 @@ describe('@prunellejs/seo issue #388', () => {
         site: 'https://example.test',
         plugins: [
           i18n({ locales: ['en', 'fr'], defaultLocale: 'en', detectLocale: false }),
-          seo({
+          siteConfigPlugin({
             redirects: {
               '/old': '/new',
               '/temp': { to: '/new', status: 302 },
               '/fr/ancien': '/fr/new',
             },
-          }),
+          })!,
         ],
       })
       try {
@@ -306,7 +308,7 @@ describe('@prunellejs/seo issue #388', () => {
         minify: false,
         plugins: [
           i18n({ locales: ['en', 'fr', 'de'], defaultLocale: 'en', prefixDefault: false, detectLocale: false }),
-          seo({ redirects }),
+          siteConfigPlugin({ redirects })!,
         ],
       })
       const unprefixed = readFileSync(join(dir, 'dist/_redirects'), 'utf8')
@@ -329,7 +331,7 @@ describe('@prunellejs/seo issue #388', () => {
         minify: false,
         plugins: [
           i18n({ locales: ['en', 'fr'], defaultLocale: 'en', prefixDefault: true, detectLocale: false }),
-          seo({ redirects: { '/old': '/new', '/blog/:slug': '/posts/:slug' } }),
+          siteConfigPlugin({ redirects: { '/old': '/new', '/blog/:slug': '/posts/:slug' } })!,
         ],
       })
       const prefixed = readFileSync(join(dir, 'dist/_redirects'), 'utf8')
@@ -343,7 +345,7 @@ describe('@prunellejs/seo issue #388', () => {
         root: onlyPatternsDir,
         static: true,
         minify: false,
-        plugins: [seo({ redirects: { '/blog/:slug': '/posts/:slug', '/legacy/*path': '/archive/*path' } })],
+        plugins: [siteConfigPlugin({ redirects: { '/blog/:slug': '/posts/:slug', '/legacy/*path': '/archive/*path' } })!],
       })
       expect(existsSync(join(onlyPatternsDir, 'dist/_redirects'))).toBe(false)
     })
@@ -362,8 +364,7 @@ describe('@prunellejs/seo issue #388', () => {
       writeFileSync(join(dir, 'src/assets/mono.ttf'), new Uint8Array([0x00, 0x01, 0x00, 0x00, 0x01]))
 
       const plugins = [
-        seo({
-          site: 'https://example.test',
+        siteConfigPlugin({
           fonts: [
             { family: 'Body', src: 'src/assets/body-latin.woff2', weight: 400 },
             { family: 'Body', src: 'src/assets/body-cyrillic.woff2', weight: 400, unicodeRange: 'U+0400-045F, U+0490-0491' },
@@ -371,7 +372,7 @@ describe('@prunellejs/seo issue #388', () => {
             { family: 'Display', src: 'src/assets/display.otf', weight: 600 },
             { family: 'Mono', src: 'src/assets/mono.ttf', weight: 400 },
           ],
-        }),
+        })!,
       ]
 
       const manifest = await build({ root: dir, plugins, minify: false })
@@ -415,9 +416,9 @@ describe('@prunellejs/seo issue #388', () => {
         }
       `)
 
-      const runCheck = (fonts: NonNullable<Parameters<typeof seo>[0]>['fonts']) => {
+      const runCheck = (fonts: FontEntry[]) => {
         const warnings: string[] = []
-        seo({ site: 'https://example.test', image: '/og.png', fonts }).check!({
+        siteConfigPlugin({ fonts })!.check!({
           root: dir,
           routesDir: join(dir, 'src/routes'),
           error: () => {},
@@ -431,7 +432,7 @@ describe('@prunellejs/seo issue #388', () => {
         { family: 'Inter', src: 'b.woff2', weight: 500 },
         { family: 'Inter', src: 'c.woff2', weight: 700 },
       ])
-      expect(tooMany.some(w => w.includes('[seo/excessive-font-preload]') && w.includes('preloads 3 fonts'))).toBe(true)
+      expect(tooMany.some(w => w.includes('[fonts/excessive-preload]') && w.includes('preloads 3 fonts'))).toBe(true)
 
       const trimmed = runCheck([
         { family: 'Inter', src: 'a.woff2', weight: 400 },
@@ -439,7 +440,7 @@ describe('@prunellejs/seo issue #388', () => {
         { family: 'Inter', src: 'c.woff2', weight: 700, preload: false },
         { family: 'Inter', src: 'd.woff2', weight: 400, unicodeRange: 'U+0400-045F' },
       ])
-      expect(trimmed.some(w => w.includes('[seo/excessive-font-preload]'))).toBe(false)
+      expect(trimmed.some(w => w.includes('[fonts/excessive-preload]'))).toBe(false)
     })
   })
 

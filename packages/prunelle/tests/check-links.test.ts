@@ -434,10 +434,9 @@ export default function Home({ slug }: { slug: string }) {
       <a href={\`/fr/posts/\${slug}\`}>i18n prefixed template</a>
       <a href="/fr/pricng">i18n broken route</a>
       <a href="/sitemap.xml">SEO sitemap</a>
-      <a href="/manifest.webmanifest">SEO manifest</a>
-      <a href="/favicon.svg">SEO favicon</a>
-      <a href="/old-pricing">SEO redirect</a>
-      <a href="/fr/ancien">SEO localized redirect</a>
+      <a href="/favicon.svg">Public favicon</a>
+      <a href="/old-pricing">Configured redirect</a>
+      <a href="/fr/ancien">Configured localized redirect</a>
       <form action="/auth/signin" method="post" />
       <a href="/custom/ping">Plugin server route</a>
       <a href="/llms.txt">Plugin emitted public</a>
@@ -456,15 +455,11 @@ export default function Home({ slug }: { slug: string }) {
         assetPrefix: '/_assets',
         site: 'https://example.com',
         consent: { categories: ['analytics'], endpoint: '/consent-save' },
+        redirects: { '/old-pricing': '/pricing', '/fr/ancien': '/pricing' },
       },
       plugins: [
         i18n({ locales: ['en', 'fr'], defaultLocale: 'en' }),
-        seo({
-          site: 'https://example.com',
-          favicon: 'public/favicon.svg',
-          manifest: { name: 'App' },
-          redirects: { '/old-pricing': '/pricing', '/fr/ancien': '/pricing' },
-        }),
+        seo({ site: 'https://example.com' }),
         auth,
         customPlugin,
       ],

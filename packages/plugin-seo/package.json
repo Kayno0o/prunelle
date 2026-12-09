@@ -1,7 +1,7 @@
 {
   "name": "@prunellejs/seo",
   "version": "0.11.6",
-  "description": "SEO meta, JSON-LD, sitemap, redirects, and self-hosted fonts plugin for Prunelle",
+  "description": "SEO meta, JSON-LD and sitemap plugin for Prunelle",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
@@ -19,6 +19,9 @@
     "type": "git",
     "url": "https://github.com/Kayno0o/prunelle",
     "directory": "packages/plugin-seo"
+  },
+  "dependencies": {
+    "oxc-parser": "^0.155.0"
   },
   "peerDependencies": {
     "prunelle": "^0.11.6"

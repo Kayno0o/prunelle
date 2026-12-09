@@ -83,7 +83,7 @@ The `label` of a `Checkbox`, `Switch`, `RadioGroup` option and `Field` is text o
 <Progress label="Deploying" value={62} />
 ```
 
-In the `prunelle` grammar, the eye is the sole ornament: a radio is a shut eye that opens when checked, a switch knob opens its eye when on, an indeterminate `Progress` looks left, right, and blinks, and a determinate `Progress` widens its pupil to fill the eye. Titles use Fraunces (loaded via `@prunellejs/seo`'s `fonts`, with Georgia as fallback).
+In the `prunelle` grammar, the eye is the sole ornament: a radio is a shut eye that opens when checked, a switch knob opens its eye when on, an indeterminate `Progress` looks left, right, and blinks, and a determinate `Progress` widens its pupil to fill the eye. Titles use Fraunces (loaded via the `fonts` key of `prunelle.config.ts`, with Georgia as fallback).
 
 ## Small components
 

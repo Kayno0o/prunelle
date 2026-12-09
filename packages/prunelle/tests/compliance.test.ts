@@ -498,7 +498,7 @@ describe('RGPD third-party URL warnings in TSX and CSS (#3573)', () => {
     expect(third('<script src={getUrl()} />', 'const getUrl = () => "/a.js"')).toEqual(['[rgpd/third-party-url] <script src={...}>'])
     expect(third('<link rel="stylesheet" href={css} />', 'const css = "/a.css"')).toEqual(['[rgpd/third-party-url] <link href={...}>'])
     expect(third('<img alt="" src={cond ? post.cover : "/b.png"} />', post)).toEqual(['[rgpd/third-party-url] <img src={...}>'])
-    expect(messagesOf('<img alt="" width="1" height="1" src={post.cover} />', post)[0]).toBe('[rgpd/third-party-url] <img src={...}> in Page.tsx loads a URL prunelle cannot read, which may be another site\'s: self-host it (e.g. @prunellejs/seo fonts or public/) or wrap it in <ConsentGate category="...">, or add // prunelle-ignore rgpd/third-party-url when it always stays on this site.')
+    expect(messagesOf('<img alt="" width="1" height="1" src={post.cover} />', post)[0]).toBe('[rgpd/third-party-url] <img src={...}> in Page.tsx loads a URL prunelle cannot read, which may be another site\'s: self-host it (e.g. the fonts key of prunelle.config.ts or public/) or wrap it in <ConsentGate category="...">, or add // prunelle-ignore rgpd/third-party-url when it always stays on this site.')
 
     // A path on this site, a literal, a gate, an ignore, and an element that loads nothing stay silent
     expect(third('<img alt="" src={`/img/${id}.png`} />', post)).toEqual([])
@@ -519,7 +519,7 @@ describe('RGPD third-party URL warnings in TSX and CSS (#3573)', () => {
     expect(third('<Video src={post.cover} />', `${comps}\n${post}`)).toEqual([])
     expect(third('<Video src="http://localhost:3000/a.mp4" />', comps)).toEqual([])
     expect(third('<ConsentGate category="media"><Video src="https://cdn.example.com/a.mp4" /></ConsentGate>', `${comps}\nimport { ConsentGate } from "prunelle"`)).toEqual([])
-    expect(messagesOf('<Video src="https://cdn.example.com/a.mp4" />', comps)[0]).toBe('[rgpd/third-party-url] <Video src="https://cdn.example.com/a.mp4"> in Page.tsx gives a third-party URL to a component that may load it without consent: self-host it (e.g. @prunellejs/seo fonts or public/) or wrap it in <ConsentGate category="...">.')
+    expect(messagesOf('<Video src="https://cdn.example.com/a.mp4" />', comps)[0]).toBe('[rgpd/third-party-url] <Video src="https://cdn.example.com/a.mp4"> in Page.tsx gives a third-party URL to a component that may load it without consent: self-host it (e.g. the fonts key of prunelle.config.ts or public/) or wrap it in <ConsentGate category="...">.')
   })
 
   test('a <ConsentGate category="essential"> does not count as a gate, since it always renders', () => {
@@ -536,7 +536,7 @@ describe('RGPD third-party URL warnings in TSX and CSS (#3573)', () => {
     writeFileSync(join(dir, 'public/css/site.css'), 'body { background: url("https://cdn.example.com/bg.png"); }\n')
     const res = await checkProject(dir, { skipTypecheck: true })
     expect(res.warnings.filter(w => w.includes('[rgpd/third-party-url]'))).toEqual([
-      'public/css/site.css:1:25: warning: [rgpd/third-party-url] "https://cdn.example.com/bg.png" in public/css/site.css loads a third-party resource without consent: self-host it (e.g. @prunellejs/seo fonts or public/) or gate it with <ConsentGate category="...">.',
+      'public/css/site.css:1:25: warning: [rgpd/third-party-url] "https://cdn.example.com/bg.png" in public/css/site.css loads a third-party resource without consent: self-host it (e.g. the fonts key of prunelle.config.ts or public/) or gate it with <ConsentGate category="...">.',
     ])
   })
 

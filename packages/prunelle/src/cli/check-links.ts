@@ -171,7 +171,7 @@ async function probeSinglePlugin(
       root, outDir, assetPrefix, site, dev: false, devExposed: false,
       trustProxy: config.trustProxy ?? false, trustedOrigins: config.trustedOrigins ?? [],
       config: pickRuntimeConfig(config) as Readonly<Record<string, unknown>>,
-      use: (_mw, opts) => { if (plugin.name === '@prunellejs/seo' && typeof opts?.scope === 'string' && opts.scope.startsWith('/')) state.routes.push(opts.scope) },
+      use: () => {},
       route: (method, path) => { state.routes.push(path); state.claims.push({ plugin: plugin.name, method, path }) },
       ws: (path) => { state.routes.push(path); state.claims.push({ plugin: plugin.name, method: 'GET', path }) },
       rateLimiter: () => ({ hit: () => 0, peek: () => 0 }), rewrite: () => {}, provide: state.provide,
@@ -227,7 +227,8 @@ async function probePlugins(
       }
     }
   }
-  return { pluginRoutes: routes, claims, emittedPublic: emitted, locales: [...locales] }
+  // A redirect from a locale-prefixed path is a scoped middleware, which the probe above does not see as a route.
+  return { pluginRoutes: [...routes, ...Object.keys(config.redirects ?? {})], claims, emittedPublic: emitted, locales: [...locales] }
 }
 
 function collectPublicPaths(publicDir: string, emittedPublic: readonly string[]): Set<string> {

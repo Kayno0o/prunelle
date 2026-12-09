@@ -16,6 +16,7 @@ import { ui } from '../../ui/src/plugin'
 import { build } from '../src/build/index'
 import { checkProject } from '../src/cli/check'
 import { resolvePlugins } from '../src/plugins/index'
+import { siteConfigPlugin } from '../src/plugins/site-config'
 import { createServer } from '../src/server/index'
 import { testApp } from '../src/test/index'
 
@@ -413,6 +414,8 @@ describe('Issue #3635 Part 1 — Cross-plugin audit fixes', () => {
           description: 'Default site desc',
           image: '/default-og.png',
           imageAlt: 'Default alt',
+        }),
+        siteConfigPlugin({
           favicon: [
             'src/assets/icon-16.png',
             'src/assets/icon-32.png',
@@ -425,7 +428,7 @@ describe('Issue #3635 Part 1 — Cross-plugin audit fixes', () => {
             '/pin-en': '/en/custom',
             '/fr/ancien': '/fr/custom',
           },
-        }),
+        })!,
         i18n({
           locales: ['en', 'fr'],
           defaultLocale: 'en',
@@ -528,7 +531,7 @@ describe('Issue #3635 Part 1 — Cross-plugin audit fixes', () => {
     })
 
     it('fails the build on a favicon path that resolves to no file', async () => {
-      await expect(build({ root: seoApp(), plugins: [seo({ favicon: 'src/assets/missing.png' })] })).rejects.toThrow('@prunellejs/seo: favicon "src/assets/missing.png" is neither a file under the app root nor a package file: fix the path given to `seo({ favicon })`.')
+      await expect(build({ root: seoApp(), plugins: [siteConfigPlugin({ favicon: 'src/assets/missing.png' })!] })).rejects.toThrow('prunelle: favicon "src/assets/missing.png" is neither a file under the app root nor a package file: fix the path given to `defineConfig({ favicon })`.')
     })
   })
 

@@ -1,41 +1,14 @@
-// @prunellejs/seo — SEO metadata, titleTemplate, JSON-LD, sitemap.xml, redirects, manifest, favicon, and self-hosted fonts.
+// @prunellejs/seo - SEO metadata, titleTemplate, JSON-LD and sitemap.xml.
 // Built strictly on the public PrunellePlugin API (server, build, transformHtml).
 
 import type { Html } from 'prunelle'
-import type { ActiveI18nConfig, BuildPluginContext, DocumentHeadContext, PrunellePlugin, ServerPluginAPI, WebManifestIcon, WebManifestInfo } from 'prunelle/config'
+import type { ActiveI18nConfig, DocumentHeadContext, PrunellePlugin } from 'prunelle/config'
 import type { RequestContext } from 'prunelle/server'
-import { existsSync, readFileSync } from 'node:fs'
-import { basename, extname, resolve } from 'node:path'
-import { definePlugin, I18N_CONFIG_SERVICE, WEB_MANIFEST_SERVICE } from 'prunelle/config'
+import { definePlugin, I18N_CONFIG_SERVICE } from 'prunelle/config'
 import { getAppContext } from 'prunelle/internal/server'
 import { escAttr, escJson, raw } from 'prunelle/server'
 import { checkSeo } from './check'
-import { emitRedirectsFile, emitSitemap, isErrorLikePath, localizeRedirectTarget, normalizePathname, stripLocaleFromPath } from './sitemap'
-
-export interface FontEntry {
-  family: string
-  /** Local relative path or package specifier (e.g. '@fontsource/inter/files/inter-latin-400-normal.woff2'). */
-  src: string
-  weight?: number | string | undefined
-  style?: 'normal' | 'italic' | undefined
-  display?: 'swap' | 'optional' | 'fallback' | 'block' | undefined
-  /** Optional CSS `unicode-range` descriptor (e.g. `'U+0000-00FF, U+0131'`). Entries with a `unicodeRange` do not auto-preload unless `preload: true`. */
-  unicodeRange?: string | undefined
-  preload?: boolean | undefined
-}
-
-export interface ManifestOptions {
-  name?: string | undefined
-  shortName?: string | undefined
-  description?: string | undefined
-  themeColor?: string | undefined
-  backgroundColor?: string | undefined
-  display?: 'standalone' | 'minimal-ui' | 'fullscreen' | 'browser' | undefined
-  startUrl?: string | undefined
-  icons?: WebManifestIcon[] | undefined
-}
-
-export type RedirectTarget = string | { to: string, status?: 301 | 302 | 307 | 308 | undefined }
+import { emitSitemap, isErrorLikePath, normalizePathname } from './sitemap'
 
 export interface SeoPluginOptions {
   site?: string | undefined
@@ -49,10 +22,14 @@ export interface SeoPluginOptions {
   sitemap?: boolean | undefined
   sitemapExclude?: string[] | undefined
   extraUrls?: readonly string[] | (() => readonly string[] | Promise<readonly string[]>) | undefined
-  redirects?: Record<string, RedirectTarget> | undefined
-  favicon?: string | string[] | undefined
-  manifest?: ManifestOptions | undefined
-  fonts?: FontEntry[] | undefined
+  /** Moved to `defineConfig({ redirects })`: `prunelle check` warns while it is set here. */
+  redirects?: never
+  /** Moved to `defineConfig({ favicon })`. */
+  favicon?: never
+  /** Moved to `defineConfig({ fonts })`. */
+  fonts?: never
+  /** Removed: `pwa({ manifest })` of `@prunellejs/pwa` serves the Web App Manifest. */
+  manifest?: never
 }
 
 // A list page past the first, the one query parameter a canonical link keeps: page 1 is the bare URL.
@@ -90,216 +67,6 @@ function serializeJsonLd(schema: Record<string, unknown>): string {
 /** Render a page-specific JSON-LD script inside `<Head>{jsonLd({ ... })}</Head>`. */
 export function jsonLd(schema: Record<string, unknown>): Html {
   return raw(serializeJsonLd(schema))
-}
-
-function resolveFileOrPkg(root: string, spec: string): string | undefined {
-  const local = resolve(root, spec)
-  if (existsSync(local))
-    return local
-  try {
-    return Bun.resolveSync(spec, root)
-  }
-  catch {
-    return undefined
-  }
-}
-
-function readPngSize(bytes: Uint8Array): { width: number, height: number } | undefined {
-  if (bytes.byteLength < 24)
-    return undefined
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-  if (view.getUint32(0) !== 0x89504E47 || view.getUint32(4) !== 0x0D0A1A0A)
-    return undefined
-  const width = view.getUint32(16)
-  const height = view.getUint32(20)
-  return width > 0 && height > 0 ? { width, height } : undefined
-}
-
-function emitFavicons(ctx: BuildPluginContext, favicon: string | string[]): WebManifestIcon[] {
-  const favicons = Array.isArray(favicon) ? favicon : [favicon]
-  const resolved: Array<{ abs: string, ext: string, bytes: Uint8Array }> = []
-  const extCounts = new Map<string, number>()
-  for (const fav of favicons) {
-    const abs = resolveFileOrPkg(ctx.root, fav)
-    if (abs === undefined)
-      throw new Error(`@prunellejs/seo: favicon "${fav}" is neither a file under the app root nor a package file: fix the path given to \`seo({ favicon })\`.`)
-    const ext = extname(abs).toLowerCase()
-    const key = ext === '.svg' ? '.svg' : ext === '.png' ? '.png' : '.ico'
-    extCounts.set(key, (extCounts.get(key) ?? 0) + 1)
-    resolved.push({ abs, ext: key, bytes: new Uint8Array(readFileSync(abs)) })
-  }
-
-  const usedNames = new Set<string>()
-  const manifestIcons: WebManifestIcon[] = []
-  for (const item of resolved) {
-    const size = item.ext === '.png' ? readPngSize(item.bytes) : undefined
-    let outName: string
-    if ((extCounts.get(item.ext) ?? 0) === 1) {
-      outName = `favicon${item.ext}`
-    }
-    else {
-      const stem = basename(item.abs, extname(item.abs)).toLowerCase().replace(/[^a-z0-9-_]/g, '-') || 'favicon'
-      const candidate = `${stem}${item.ext}`
-      if (!usedNames.has(candidate)) {
-        outName = candidate
-      }
-      else if (size !== undefined && !usedNames.has(`${stem}-${size.width}x${size.height}${item.ext}`)) {
-        outName = `${stem}-${size.width}x${size.height}${item.ext}`
-      }
-      else {
-        outName = `${stem}-${Bun.hash(item.bytes).toString(36).slice(0, 6)}${item.ext}`
-      }
-    }
-    usedNames.add(outName)
-    const href = ctx.emitPublic(outName, item.bytes)
-    const type = item.ext === '.svg' ? 'image/svg+xml' : item.ext === '.png' ? 'image/png' : 'image/x-icon'
-    const sizesAttr = size !== undefined ? ` sizes="${size.width}x${size.height}"` : ''
-    ctx.addHead(`<link rel="icon" href="${escAttr(href)}" type="${type}"${sizesAttr}>`)
-    if (item.ext === '.svg')
-      manifestIcons.push({ src: href, sizes: 'any', type })
-    else if (size !== undefined)
-      manifestIcons.push({ src: href, sizes: `${size.width}x${size.height}`, type })
-  }
-  return manifestIcons
-}
-
-function deriveFaviconIconsForCheck(root: string, favicon: string | string[] | undefined): WebManifestIcon[] {
-  if (favicon === undefined)
-    return []
-  const favicons = Array.isArray(favicon) ? favicon : [favicon]
-  const icons: WebManifestIcon[] = []
-  for (const fav of favicons) {
-    const abs = resolveFileOrPkg(root, fav)
-    if (abs === undefined)
-      continue
-    const ext = extname(abs).toLowerCase()
-    if (ext === '.svg') {
-      icons.push({ src: `/${basename(abs)}`, sizes: 'any', type: 'image/svg+xml' })
-    }
-    else if (ext === '.png') {
-      const size = readPngSize(new Uint8Array(readFileSync(abs)))
-      if (size !== undefined)
-        icons.push({ src: `/${basename(abs)}`, sizes: `${size.width}x${size.height}`, type: 'image/png' })
-    }
-  }
-  return icons
-}
-
-function buildManifestInfo(options: SeoPluginOptions, derivedIcons: readonly WebManifestIcon[]): WebManifestInfo | undefined {
-  const m = options.manifest
-  if (m === undefined)
-    return undefined
-  const icons = m.icons ?? (derivedIcons.length > 0 ? derivedIcons : undefined)
-  return {
-    name: m.name ?? options.name ?? '',
-    shortName: m.shortName ?? m.name ?? options.name ?? '',
-    startUrl: m.startUrl ?? '/',
-    display: m.display ?? 'standalone',
-    ...(icons !== undefined ? { icons } : {}),
-    source: '@prunellejs/seo',
-  }
-}
-
-function emitManifest(ctx: BuildPluginContext, options: SeoPluginOptions, faviconIcons: readonly WebManifestIcon[]): void {
-  const m = options.manifest
-  if (m === undefined)
-    return
-  const info = buildManifestInfo(options, faviconIcons)!
-  const defaultDesc = typeof options.description === 'string'
-    ? options.description
-    : (options.description ? Object.values(options.description)[0] : undefined)
-  const body = JSON.stringify({
-    name: info.name,
-    short_name: info.shortName,
-    description: m.description ?? defaultDesc,
-    start_url: info.startUrl,
-    display: info.display,
-    theme_color: m.themeColor,
-    background_color: m.backgroundColor,
-    ...(info.icons !== undefined && info.icons.length > 0 ? { icons: info.icons } : {}),
-  }, null, 2)
-  const href = ctx.emitPublic('manifest.webmanifest', body)
-  ctx.addHead(`<link rel="manifest" href="${escAttr(href)}">`)
-  if (m.themeColor)
-    ctx.addHead(`<meta name="theme-color" content="${escAttr(m.themeColor)}">`)
-  ctx.provide(WEB_MANIFEST_SERVICE, info)
-}
-
-export function shouldPreloadFont(font: FontEntry, ext: string): boolean {
-  if (ext !== '.woff2')
-    return false
-  if (font.preload !== undefined)
-    return font.preload
-  return font.unicodeRange === undefined || font.unicodeRange.trim() === ''
-}
-
-function fontFormatForExt(ext: string): string {
-  if (ext === '.woff2')
-    return 'woff2'
-  if (ext === '.woff')
-    return 'woff'
-  if (ext === '.otf')
-    return 'opentype'
-  return 'truetype'
-}
-
-function emitFonts(ctx: BuildPluginContext, fonts: FontEntry[]): void {
-  const cssRules: string[] = []
-  for (const font of fonts) {
-    const abs = resolveFileOrPkg(ctx.root, font.src)
-    if (abs === undefined)
-      throw new Error(`@prunellejs/seo: could not resolve font "${font.src}"`)
-    const bytes = new Uint8Array(readFileSync(abs))
-    const hash = Bun.hash(bytes).toString(36)
-    const ext = extname(abs).toLowerCase() || '.woff2'
-    const stem = basename(abs, ext).toLowerCase().replace(/[^a-z0-9-_]/g, '-')
-    const url = ctx.emitAsset(`fonts/${stem}-${hash}${ext}`, bytes)
-    const weight = font.weight ?? 400
-    const style = font.style ?? 'normal'
-    const display = font.display ?? 'swap'
-    const format = fontFormatForExt(ext)
-    const range = font.unicodeRange?.trim().replace(/;+$/, '')
-    const unicodeRange = range !== undefined && range !== '' ? `unicode-range:${range};` : ''
-    cssRules.push(`@font-face{font-family:${JSON.stringify(font.family)};font-style:${style};font-weight:${weight};font-display:${display};${unicodeRange}src:url(${JSON.stringify(url)}) format(${JSON.stringify(format)});}`)
-    if (shouldPreloadFont(font, ext))
-      ctx.addHead(`<link rel="preload" href="${escAttr(url)}" as="font" type="font/woff2" crossorigin>`)
-  }
-  if (cssRules.length > 0) {
-    const css = cssRules.join('\n')
-    const cssHash = Bun.hash(css).toString(36)
-    const cssUrl = ctx.emitAsset(`fonts-${cssHash}.css`, css)
-    ctx.addStyle(cssUrl)
-  }
-}
-
-function registerRedirects(
-  api: ServerPluginAPI,
-  redirects: Record<string, RedirectTarget>,
-  i18nCfg: ActiveI18nConfig | undefined,
-): void {
-  for (const [from, target] of Object.entries(redirects)) {
-    const to = typeof target === 'string' ? target : target.to
-    const status = typeof target === 'string' ? 301 : (target.status ?? 301)
-    // A source with a locale prefix is matched before i18n strips it, so on the raw path, by a middleware scoped to it that leaves every other page alone.
-    if (i18nCfg !== undefined && stripLocaleFromPath(from, i18nCfg).hasPrefix) {
-      const source = normalizePathname(from)
-      api.use((ctx, next) => {
-        const read = ctx.request.method === 'GET' || ctx.request.method === 'HEAD'
-        return read && normalizePathname(ctx.url.pathname) === source ? ctx.redirect(to, status, { external: true }) : next()
-      }, { scope: source })
-      continue
-    }
-    const handler = (ctx: RequestContext): Response => {
-      if (i18nCfg === undefined)
-        return ctx.redirect(to, status, { external: true })
-      const locale = 'locale' in ctx.locals && typeof ctx.locals.locale === 'string'
-        ? ctx.locals.locale
-        : i18nCfg.defaultLocale
-      return ctx.redirect(localizeRedirectTarget(to, locale, i18nCfg), status, { external: true })
-    }
-    api.route('GET', from, handler)
-    api.route('HEAD', from, handler)
-  }
 }
 
 function resolveFallbackDescription(
@@ -437,17 +204,7 @@ export function seo(options: SeoPluginOptions = {}): PrunellePlugin {
     },
 
     check(ctx) {
-      checkSeo(ctx, options, configuredSite ?? normalizeSite(ctx.site))
-      const manifestInfo = buildManifestInfo(options, options.manifest?.icons ? [] : deriveFaviconIconsForCheck(ctx.root, options.favicon))
-      if (manifestInfo !== undefined)
-        ctx.provide?.(WEB_MANIFEST_SERVICE, manifestInfo)
-    },
-
-    server(api) {
-      const i18nCfg = api.inject<ActiveI18nConfig>(I18N_CONFIG_SERVICE)
-      if (options.redirects !== undefined)
-        registerRedirects(api, options.redirects, i18nCfg)
-
+      return checkSeo(ctx, options, configuredSite ?? normalizeSite(ctx.site))
     },
 
     build(ctx) {
@@ -457,19 +214,12 @@ export function seo(options: SeoPluginOptions = {}): PrunellePlugin {
         for (const schema of options.jsonLd)
           ctx.addHead(serializeJsonLd(schema))
       }
-      const faviconIcons = options.favicon ? emitFavicons(ctx, options.favicon) : []
-      emitManifest(ctx, options, faviconIcons)
-      if (options.fonts && options.fonts.length > 0)
-        emitFonts(ctx, options.fonts)
     },
 
     afterPrerender(ctx) {
       const site = configuredSite ?? normalizeSite(ctx.site)
-      const i18nCfg = ctx.inject<ActiveI18nConfig>(I18N_CONFIG_SERVICE)
-      if (ctx.isStatic && options.redirects !== undefined)
-        emitRedirectsFile(ctx, options.redirects, i18nCfg)
       if (site && options.sitemap !== false)
-        return emitSitemap(ctx, site, options, i18nCfg)
+        return emitSitemap(ctx, site, options, ctx.inject<ActiveI18nConfig>(I18N_CONFIG_SERVICE))
     },
 
     head(head, ctx) {

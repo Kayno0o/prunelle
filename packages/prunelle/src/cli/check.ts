@@ -3,7 +3,7 @@
 import type { IslandIssue } from '../build/islands'
 import type { ModuleAnalysis } from '../compiler/analyze'
 import type { ComplianceConfig } from '../compiler/compliance'
-import type { CheckPluginContext, PrunelleConfig, PrunellePlugin } from '../plugins/index'
+import type { CheckPluginContext, CheckRoute, PrunelleConfig, PrunellePlugin } from '../plugins/index'
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, join, relative, resolve } from 'node:path'
 import { isInNodeModules, isNotSourceDir, isTsFile, relPosix, walkFiles, walkRoutes } from '../build/files'
@@ -174,8 +174,8 @@ function formatIslandIssue(issue: IslandIssue, root: string, sources: Map<string
 }
 
 // Each plugin's check(ctx) runs inside a real AppRuntimeContext; what it reports without a place lands on prunelle.config.ts, and a warning whose `[ns/rule]` tag `compliance.ignore` lists is dropped.
-async function runPluginChecks(plugins: readonly PrunellePlugin[], paths: { root: string, routesDir: string, publicDir: string, outDir: string, assetPrefix: string, site: string | undefined, consentCategories: readonly string[], store: string | undefined, ignore: readonly string[] }, errors: string[], warnings: string[]): Promise<void> {
-  const { root, routesDir, publicDir, outDir, assetPrefix, site, consentCategories, store, ignore } = paths
+async function runPluginChecks(plugins: readonly PrunellePlugin[], paths: { root: string, routesDir: string, publicDir: string, outDir: string, assetPrefix: string, site: string | undefined, consentCategories: readonly string[], store: string | undefined, ignore: readonly string[], routes: readonly CheckRoute[] }, errors: string[], warnings: string[]): Promise<void> {
+  const { root, routesDir, publicDir, outDir, assetPrefix, site, consentCategories, store, ignore, routes } = paths
   const appCtx = createAppContext({ root, outDir, publicDir: join(outDir, 'public'), assetPrefix, site, dev: false })
   const placed = (message: string, severity: 'error' | 'warning'): string =>
     DIAGNOSTIC_PREFIX_RE.test(message) ? message : formatDiagnostic('prunelle.config.ts:1:1', message, severity)
@@ -184,6 +184,7 @@ async function runPluginChecks(plugins: readonly PrunellePlugin[], paths: { root
     routesDir,
     publicDir,
     site,
+    routes,
     error: message => errors.push(placed(message, 'error')),
     warn: (message) => {
       const rule = PLUGIN_RULE_RE.exec(message)?.[1]
@@ -435,7 +436,7 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
   errors.push(...checkRegionTargets({ graph, routesDir, pageFiles, locate: (file, offset) => locOf(root, file, sources, offset) }))
 
   // 3f. Plugin check(ctx) hooks
-  await runPluginChecks(plugins, { root, routesDir, publicDir, outDir, assetPrefix, site, consentCategories, store: loadedConfig.store, ignore: compliance?.ignore ?? [] }, errors, warnings)
+  await runPluginChecks(plugins, { root, routesDir, publicDir, outDir, assetPrefix, site, consentCategories, store: loadedConfig.store, ignore: compliance?.ignore ?? [], routes: pageFiles.map(file => ({ path: fileToRoutePath(routesDir, file), file, layouts: ancestorFiles(routesDir, file, ['_layout.tsx']) })) }, errors, warnings)
 
   const typecheck = await typecheckInto(root, options.skipTypecheck === true, errors)
 

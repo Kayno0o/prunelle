@@ -18,7 +18,6 @@ import {
   pwa,
   validatePushEndpoint,
 } from '@prunellejs/pwa'
-import { seo } from '@prunellejs/seo'
 import { getPushSubscription, isPushSupported, subscribePush, unsubscribePush } from '@prunellejs/pwa/client'
 import { assertPublicPushHost } from '../../plugin-pwa/src/push'
 import { build } from '../src/build/index'
@@ -1240,7 +1239,7 @@ export default defineConfig({ site: 'https://example.fr', plugins: [seo(), pwa()
     }
   }, 60_000)
 
-  test('warns on incomplete manifest provided by @prunellejs/seo via WEB_MANIFEST_SERVICE', async () => {
+  test('warns on an incomplete manifest of pwa({ manifest })', async () => {
     const dir = createMinimalCheckApp(`
 import { defineConfig } from ${JSON.stringify(CONFIG_MOD)}
 import { seo } from ${JSON.stringify(SEO_MOD)}
@@ -1248,15 +1247,14 @@ import { pwa } from ${JSON.stringify(PWA_MOD)}
 export default defineConfig({
   site: 'https://example.com',
   plugins: [
-    seo({
-      image: '/og.png',
+    seo({ image: '/og.png' }),
+    pwa({
       manifest: {
         display: 'browser',
         startUrl: '',
         icons: [{ src: '/icon-192.png', sizes: '192x192', type: 'image/png' }],
       },
     }),
-    pwa(),
   ],
 })
 `)
@@ -1273,7 +1271,7 @@ export default defineConfig({
     }
   })
 
-  test('produces zero [pwa/*] warnings for complete installable manifest via @prunellejs/seo (PNG 192+512 or SVG any)', async () => {
+  test('produces zero [pwa/*] warnings for complete installable manifest (PNG 192+512 or SVG any)', async () => {
     const dir = createMinimalCheckApp(`
 import { defineConfig } from ${JSON.stringify(CONFIG_MOD)}
 import { seo } from ${JSON.stringify(SEO_MOD)}
@@ -1281,8 +1279,8 @@ import { pwa } from ${JSON.stringify(PWA_MOD)}
 export default defineConfig({
   site: 'https://example.com',
   plugins: [
-    seo({
-      image: '/og.png',
+    seo({ image: '/og.png' }),
+    pwa({
       manifest: {
         name: 'Prunelle App',
         shortName: 'Prunelle',
@@ -1294,7 +1292,6 @@ export default defineConfig({
         ],
       },
     }),
-    pwa(),
   ],
 })
 `)
@@ -1307,7 +1304,7 @@ export default defineConfig({
       rmSync(dir, { recursive: true, force: true })
     }
 
-    // Also verify SVG `any` icon via seo({ favicon }) + manifest
+    // Also verify an SVG `any` icon
     const dirSvg = createMinimalCheckApp(`
 import { defineConfig } from ${JSON.stringify(CONFIG_MOD)}
 import { seo } from ${JSON.stringify(SEO_MOD)}
@@ -1315,12 +1312,8 @@ import { pwa } from ${JSON.stringify(PWA_MOD)}
 export default defineConfig({
   site: 'https://example.com',
   plugins: [
-    seo({
-      image: '/og.png',
-      favicon: 'public/icon.svg',
-      manifest: { name: 'SVG App', display: 'minimal-ui' },
-    }),
-    pwa(),
+    seo({ image: '/og.png' }),
+    pwa({ manifest: { name: 'SVG App', display: 'minimal-ui', icons: [{ src: '/icon.svg', sizes: 'any', type: 'image/svg+xml' }] } }),
   ],
 })
 `)
@@ -1389,15 +1382,14 @@ import { pwa } from ${JSON.stringify(PWA_MOD)}
 export default defineConfig({
   site: 'https://example.com',
   plugins: [
-    pwa(),
-    seo({
-      image: '/og.png',
+    pwa({
       manifest: {
         name: 'Ordered App',
         display: 'standalone',
         icons: [{ src: '/icon.svg', sizes: 'any', type: 'image/svg+xml' }],
       },
     }),
+    seo({ image: '/og.png' }),
   ],
 })
 `)
@@ -1603,45 +1595,6 @@ export default defineConfig({
           expect(await res.text()).not.toContain("addEventListener('fetch'")
         }
       }
-    }
-    finally {
-      rmSync(dir, { recursive: true, force: true })
-    }
-  })
-
-  test('detects conflict in build() and prunelle check when both seo({ manifest }) and pwa({ manifest }) are configured', async () => {
-    const dir = makeTempDir('prunelle-pwa-manifest-conflict-')
-    try {
-      mkdirSync(join(dir, 'src/routes'), { recursive: true })
-      writeFileSync(join(dir, 'src/routes/index.tsx'), `
-import { Head } from 'prunelle'
-export default function Home() {
-  return <><Head><title>Home</title><meta name="description" content="Home" /></Head><main><h1>Home</h1></main></>
-}
-`)
-      writeFileSync(join(dir, 'prunelle.config.ts'), `
-import { defineConfig } from ${JSON.stringify(CONFIG_MOD)}
-import { seo } from ${JSON.stringify(SEO_MOD)}
-import { pwa } from ${JSON.stringify(PWA_MOD)}
-export default defineConfig({
-  site: 'https://example.com',
-  plugins: [
-    seo({ manifest: { name: 'From SEO', icons: [{ src: '/icon.svg', sizes: 'any', type: 'image/svg+xml' }] } }),
-    pwa({ manifest: { name: 'From PWA', icons: [{ src: '/icon.svg', sizes: 'any', type: 'image/svg+xml' }] } }),
-  ],
-})
-`)
-
-      const check = await checkProject(dir, { skipTypecheck: true })
-      expect(check.errors.some(e => e.includes('[pwa/manifest-conflict]') && e.includes('remove `manifest` from either `seo()` or `pwa()`'))).toBe(true)
-
-      await expect(build({
-        root: dir,
-        plugins: [
-          seo({ manifest: { name: 'From SEO' } }),
-          pwa({ manifest: { name: 'From PWA' } }),
-        ],
-      })).rejects.toThrow('remove `manifest` from either `seo()` or `pwa()`')
     }
     finally {
       rmSync(dir, { recursive: true, force: true })

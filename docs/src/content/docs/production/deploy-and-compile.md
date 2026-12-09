@@ -203,7 +203,7 @@ Browsers ignore `frame-ancestors`, `report-uri`, `report-to`, and `sandbox` insi
 
 They carry `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy`, `Strict-Transport-Security` (on HTTPS) and a `Content-Security-Policy` of the directives a page's own policy does not set (`frame-ancestors`, `base-uri`, `form-action`, `object-src`, `report-uri`, `sandbox`). A `_headers` file in `public/` is kept as it is.
 
-The 3xx redirect rules of `dist/_redirects` (`from to [status]`, one per line; the `redirects` of `@prunellejs/seo` are written there, and a file in `public/` is read too) become `redir` lines in the Caddy snippet and `location = ... { return ...; }` blocks in the nginx one. Non-3xx rewrites/status codes and sources with `*` or `:` are left to `_redirects`, which Netlify and Cloudflare Pages read themselves. The snippets are served like any file of `dist/`.
+The 3xx redirect rules of `dist/_redirects` (`from to [status]`, one per line; the `redirects` of `prunelle.config.ts` are written there, and a file in `public/` is read too) become `redir` lines in the Caddy snippet and `location = ... { return ...; }` blocks in the nginx one. Non-3xx rewrites/status codes and sources with `*` or `:` are left to `_redirects`, which Netlify and Cloudflare Pages read themselves. The snippets are served like any file of `dist/`.
 
 `prunelle start` also serves a `--static` export directly from an in-memory file index (`17.1 µs` per `200`, `2.0 µs` per `304`), with `ETag`, `304`, `HEAD`, and automatic pickup of new static builds without restart.
 

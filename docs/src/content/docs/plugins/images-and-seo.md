@@ -1,6 +1,6 @@
 ---
 title: "@prunellejs/images & @prunellejs/seo"
-description: Build-time AVIF/WebP image optimization, OG shareCard() PNG generation, self-hosted fonts, JSON-LD, sitemaps, redirects, and SEO checks.
+description: Build-time AVIF/WebP image optimization, OG shareCard() PNG generation, JSON-LD, sitemaps, and SEO checks; redirects, favicons and self-hosted fonts are prunelle.config.ts keys.
 section: plugins
 order: 5
 ---
@@ -88,9 +88,9 @@ await Bun.write(`uploads/avatars/${user.id}.webp`, avatar)
 
 A card on a prerendered page is a file in `og/`. A card on a page rendered per request is served from memory, and its SVG source is saved in the image cache folder (`ogsrc-<slug>-<hash>.svg`, the oldest of more than 1024 removed with their cached PNG), so the URL still answers after a restart without the page being rendered first. Replicas that do not share that folder answer a card only once one of their own requests has rendered its page.
 
-## Metadata, self-hosted fonts & sitemap (`@prunellejs/seo`)
+## Metadata & sitemap (`@prunellejs/seo`)
 
-`@prunellejs/seo` inherits top-level `site` from `prunelle.config.ts` and emits immutable hashed `.woff2` files, `<link rel="preload" as="font">` + `@font-face` CSS, `titleTemplate`, canonical URLs, OpenGraph/Twitter tags, `jsonLd()`, redirects, `/sitemap.xml`, and a `/robots.txt` that names the sitemap (unless the app serves its own, from `public/robots.txt` or a `robots.txt.ts` route):
+`@prunellejs/seo` inherits top-level `site` from `prunelle.config.ts` and emits `titleTemplate`, canonical URLs, OpenGraph/Twitter tags, `jsonLd()`, `/sitemap.xml`, and a `/robots.txt` that names the sitemap (unless the app serves its own, from `public/robots.txt` or a `robots.txt.ts` route):
 
 ```ts
 import { seo } from '@prunellejs/seo'
@@ -99,31 +99,32 @@ seo({
   name: 'My Site',
   titleTemplate: '%s | My Site',
   description: { en: 'English summary', fr: 'Résumé français' },
-  favicon: ['src/favicon.svg', 'src/favicon.png'],
-  manifest: {
-    shortName: 'Site',
-    themeColor: '#130e16',
-    display: 'standalone',
-    // Omit `icons` to auto-derive from PNG/SVG favicons above, or declare explicit entries:
-    // icons: [{ src: '/icon-192.png', sizes: '192x192', type: 'image/png' }],
-  },
-  redirects: { '/old-url': '/new-url' },
   sitemapExclude: ['/admin'],
   extraUrls: async () => ['/docs/getting-started/introduction'],
+})
+```
+
+The canonical link is the page's path on `site`. A list page past the first keeps its number (`/blog?page=2`), so each page of a paginated list is indexed on its own; every other query parameter, such as `utm_source`, is left out. When `@prunellejs/i18n` is active, `og:locale` and `og:locale:alternate` are emitted per request (mapping BCP 47 tags to `ll_CC`, with optional `locale` overrides as a string or `Record<locale, string>`), and `/sitemap.xml` includes `hreflang="x-default"` alongside every locale alternate. `extraUrls` accepts a static array or a synchronous/async function. Past 50,000 URLs, `/sitemap.xml` becomes a sitemap index over `sitemap-1.xml`, `sitemap-2.xml` and so on, 50,000 URLs each, the most one file may hold.
+
+### Redirects, favicons & self-hosted fonts (`prunelle.config.ts`)
+
+These are keys of `defineConfig`, so an app that only redirects needs no `site` and no plugin:
+
+```ts
+import { defineConfig } from 'prunelle/config'
+
+export default defineConfig({
+  redirects: { '/old-url': '/new-url' },
+  favicon: ['src/favicon.svg', 'src/favicon.png'],
   fonts: [
     { family: 'Fraunces', src: '@fontsource/fraunces/files/fraunces-latin-500-normal.woff2', weight: 500 },
   ],
 })
 ```
 
-The canonical link is the page's path on `site`. A list page past the first keeps its number (`/blog?page=2`), so each page of a paginated list is indexed on its own; every other query parameter, such as `utm_source`, is left out. When `@prunellejs/i18n` is active, `og:locale` and `og:locale:alternate` are emitted per request (mapping BCP 47 tags to `ll_CC`, with optional `locale` overrides as a string or `Record<locale, string>`), `/sitemap.xml` includes `hreflang="x-default"` alongside every locale alternate, and static `_redirects` exports expand exact redirect rules across all configured locales while skipping route patterns. `extraUrls` accepts a static array or a synchronous/async function. Font entries support optional `unicodeRange` (`unicode-range` in `@font-face`, opting out of automatic preload unless `preload: true`) and emit `format("opentype")` for `.otf` files. Past 50,000 URLs, `/sitemap.xml` becomes a sitemap index over `sitemap-1.xml`, `sitemap-2.xml` and so on, 50,000 URLs each, the most one file may hold.
+`redirects` answers `GET` and `HEAD` with `301` unless a target says `{ to, status }`, and a static export expands exact rules across all configured `@prunellejs/i18n` locales into `dist/_redirects`, skipping route patterns. `favicon` copies each file to the site root and links it. `fonts` hashes each file, serves it immutable, writes the `@font-face` stylesheet and preloads each `.woff2`; an entry with `unicodeRange` (`unicode-range` in `@font-face`) is not preloaded unless `preload: true`, and `.otf` files get `format("opentype")`.
 
-### Web manifest icons & `@prunellejs/pwa` integration
-
-When `manifest` is configured, `@prunellejs/seo` emits `/manifest.webmanifest` and publishes its resolved metadata through `WEB_MANIFEST_SERVICE` (`prunelle/config`):
-
-- **Automatic `manifest.icons` derivation**: If `manifest.icons` is omitted, `@prunellejs/seo` derives icon entries automatically from any PNG (reading exact `width×height` dimensions from the PNG header) and SVG (`sizes: 'any'`) files passed in `favicon`. Pass `manifest.icons` explicitly whenever you ship dedicated PWA icons (for example 192×192 and 512×512 PNGs or maskable icons).
-- **Installability checks with `@prunellejs/pwa`**: When [`@prunellejs/pwa`](/docs/plugins/pwa) is registered, `prunelle check` reads `WEB_MANIFEST_SERVICE` directly from `@prunellejs/seo` and validates `name`, `start_url`, `display`, and `icons` without requiring you to duplicate manifest fields.
+Before 0.12 these were options of `seo()`: `prunelle check` warns `[seo/moved-option]` while `seo()` still gets one, and the Web App Manifest of `seo()` is gone (`[seo/removed-manifest]`): `pwa({ manifest })` of [`@prunellejs/pwa`](/docs/plugins/pwa) serves it.
 
 For per-page structured data, pass `jsonLd()` inside `<Head>` (`@context: 'https://schema.org'` is added automatically):
 
@@ -139,13 +140,12 @@ import { Head } from 'prunelle'
 
 ### `prunelle check` SEO validations
 
-When `@prunellejs/seo` is enabled, `prunelle check` warns with file, line, and fix on the items below. The title, description, `noindex` and share-image checks read the `<Head>` of the route, of its layouts and of the components they render, found through relative imports (`./` and `../`) and followed down; a component that is imported but not rendered does not count.
+When `@prunellejs/seo` is enabled, `prunelle check` warns with file, line, and fix on the items below. The title, description, `noindex` and share-image checks read the `<Head>` of the route, of its layouts and of the components they render, found through its imports (relative paths and tsconfig aliases) and followed down; a component that is imported but not rendered does not count. The routes and layouts are the ones `prunelle build` reads, and the files are parsed with `oxc-parser`.
 
 - Missing `site` (`[seo/missing-site]`)
 - Pages without a `<title>` or meta description (`[seo/missing-title]`, `[seo/missing-description]`)
 - Titles over 60 characters or descriptions over 160 characters (`[seo/long-title]`, `[seo/long-description]`)
 - Duplicate titles or descriptions across static or prerendered pages (`[seo/duplicate-title]`, `[seo/duplicate-description]`); HTML files shipped as they are from `public/` are no pages of the app and are left out
 - Non-prerendered `noindex` routes still included in the sitemap (`[seo/noindex-in-sitemap]`); prerendered `noindex` pages are automatically omitted from `sitemap.xml`
-- More than 2 preloaded fonts in `seo({ fonts })` (`[seo/excessive-font-preload]`)
 - Missing share image (`og:image` / `seo({ image })`) when `site` is set, on a route not marked `noindex` (`[seo/missing-image]`)
 - A `seo({ image })` path with no file in `publicDir` (`[seo/missing-image-file]`)

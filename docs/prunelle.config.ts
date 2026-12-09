@@ -64,6 +64,14 @@ const docsAssets = {
 export default defineConfig({
   site: SITE,
   lang: 'en',
+  favicon: 'public/favicon.svg',
+  fonts: [
+    { family: 'Fraunces', src: '@fontsource/fraunces/files/fraunces-latin-500-normal.woff2', weight: 500 },
+  ],
+  redirects: {
+    '/docs': '/docs/getting-started/introduction',
+    '/benchmarks': '/docs/production/benchmarks',
+  },
   plugins: [
     ui({ grammar: 'prunelle', emitGrammars: true }),
     docsAssets,
@@ -82,14 +90,6 @@ export default defineConfig({
       name: 'prunelle',
       titleTemplate: '%s | prunelle',
       description: 'Prunelle — Bun-native TSX framework with zero-directive automatic islands, fine-grained .value signals, flat-string SSR, and single-binary deploys.',
-      favicon: 'public/favicon.svg',
-      fonts: [
-        { family: 'Fraunces', src: '@fontsource/fraunces/files/fraunces-latin-500-normal.woff2', weight: 500 },
-      ],
-      redirects: {
-        '/docs': '/docs/getting-started/introduction',
-        '/benchmarks': '/docs/production/benchmarks',
-      },
       extraUrls: () => [
         '/grammars',
         '/accessibilite',

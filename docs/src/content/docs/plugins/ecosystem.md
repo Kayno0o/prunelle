@@ -33,7 +33,7 @@ A stable package breaks only in a minor release, and prunelle ships at most one 
 | `@prunellejs/live` | experimental | Typed SSE rooms (`createRooms()`) and reactive `useLive()` browser hooks | [Live](/docs/plugins/live) |
 | `@prunellejs/mcp` | experimental | MCP server over the JSON-only subset of Streamable HTTP, exposing actions and handlers as AI agent tools | [MCP](/docs/plugins/mcp) |
 | `@prunellejs/images` | stable | Build-time AVIF/WebP pipeline, `<Picture>`, and `shareCard()` OpenGraph PNGs | [Images & SEO](/docs/plugins/images-and-seo) |
-| `@prunellejs/seo` | stable | Title templates, canonicals, JSON-LD, sitemaps, favicons, self-hosted fonts, web manifest | [Images & SEO](/docs/plugins/images-and-seo) |
+| `@prunellejs/seo` | stable | Title templates, canonicals, JSON-LD, sitemaps | [Images & SEO](/docs/plugins/images-and-seo) |
 | `@prunellejs/i18n` | stable | Prefix-free default locale, `hreflang`, `Intl` helpers, missing-key checks | Below |
 | `@prunellejs/mail` | experimental | TSX email templates, `MAIL_URL` (SMTP/Resend/Postmark), `@prunellejs/jobs` retries, dev outbox | Below |
 | `@prunellejs/icons` | stable | Zero-runtime `~icons/<set>/<name>` inline SVGs and `prunelle icons-find` | Below |

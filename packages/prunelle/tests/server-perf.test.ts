@@ -6,8 +6,8 @@ import { dirname, join } from 'node:path'
 import { brotliDecompressSync, createGunzip, createZstdDecompress } from 'node:zlib'
 import { createAuth, memoryAuthStore } from '../../plugin-auth/src/index'
 import { i18n } from '../../plugin-i18n/src/index'
-import { seo } from '../../plugin-seo/src/index'
 import { build } from '../src/build/index'
+import { siteConfigPlugin } from '../src/plugins/site-config'
 import { maybeCompressResponse } from '../src/server/compress'
 import { CompressionCache, createServer, isCompressibleType, pickEncoding } from '../src/server/index'
 import { nativePrerenderedCheck } from '../src/server/prerendered'
@@ -250,9 +250,10 @@ describe('Server compression, zero-copy serving, and fast-path preservation (#35
       import { i18n } from ${JSON.stringify(i18nPath)}
       export default defineConfig({
         site: 'https://example.test',
+        redirects: { '/old': '/' },
         plugins: [
           i18n({ locales: ['en', 'fr'], defaultLocale: 'en', messages: { en: { hi: 'Hello' }, fr: { hi: 'Bonjour' } } }),
-          seo({ name: 'Demo', titleTemplate: '%s | Demo', redirects: { '/old': '/' } }),
+          seo({ name: 'Demo', titleTemplate: '%s | Demo' }),
         ],
       })
     `)
@@ -446,7 +447,7 @@ describe('prerendered pages stay on the native route table with i18n and auth (#
       plugins: [
         i18n({ locales: ['en', 'fr'], defaultLocale: 'en', prefixDefault, detectLocale, messages: { en: { hi: 'Hello' }, fr: { hi: 'Bonjour' } } }),
         createAuth({ secret: 'native-prerender-secret-32-bytes-min!', store, requireEmailVerification: false }),
-        seo({ name: 'Demo', redirects: { '/fr/ancien': '/fr/about' } }),
+        siteConfigPlugin({ redirects: { '/fr/ancien': '/fr/about' } })!,
         logRewrites,
       ],
     })

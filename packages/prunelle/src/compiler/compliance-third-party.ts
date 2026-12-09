@@ -4,7 +4,7 @@ import type { JSXElement } from 'oxc-parser'
 import type { CompilerWarning } from './mistakes'
 import { thirdPartyComponentLoads, thirdPartyLoads, unreadableLoads } from './compliance-urls'
 
-const FIX = 'self-host it (e.g. @prunellejs/seo fonts or public/) or wrap it in <ConsentGate category="...">'
+const FIX = 'self-host it (e.g. the fonts key of prunelle.config.ts or public/) or wrap it in <ConsentGate category="...">'
 
 /** Warns about the URLs a plain element loads, the ones prunelle can read and the ones it cannot. */
 export function checkThirdPartyElement(

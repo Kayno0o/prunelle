@@ -11,7 +11,7 @@ order: 13
 
 ## Setup
 
-Create a `pwa()` instance and register it in `prunelle.config.ts`. You can declare `manifest` directly in `pwa({ manifest })` without installing `@prunellejs/seo`, or keep `manifest` in `@prunellejs/seo` (`pwa()` orders itself automatically after `@prunellejs/seo` and `@prunellejs/i18n`):
+Create a `pwa()` instance and register it in `prunelle.config.ts`. Declare `manifest` in `pwa({ manifest })` (`pwa()` orders itself automatically after `@prunellejs/seo` and `@prunellejs/i18n`); `@prunellejs/seo` no longer serves one:
 
 ```ts
 // src/pwa.ts
@@ -45,7 +45,7 @@ export default defineConfig({
 })
 ```
 
-When `pwa({ manifest })` is set, `@prunellejs/pwa` emits `/manifest.webmanifest`, injects `<link rel="manifest" href="/manifest.webmanifest">` (plus `<meta name="theme-color">` when `themeColor` is given), and publishes `WEB_MANIFEST_SERVICE`. If both `seo({ manifest })` and `pwa({ manifest })` are configured at the same time, `prunelle check` and `prunelle build` report the conflict so only one plugin owns the manifest.
+When `pwa({ manifest })` is set, `@prunellejs/pwa` emits `/manifest.webmanifest`, injects `<link rel="manifest" href="/manifest.webmanifest">` (plus `<meta name="theme-color">` when `themeColor` is given), and publishes `WEB_MANIFEST_SERVICE`. `@prunellejs/seo` no longer serves a manifest (its `manifest` option was removed in 0.12), so `pwa({ manifest })` is the one place to declare it.
 
 ## Offline Service Worker
 
@@ -121,10 +121,10 @@ if (result.gone) {
 
 ## `prunelle check` manifest installability checks
 
-When `@prunellejs/pwa` is registered, `prunelle check` inspects the app's Web App Manifest — via `WEB_MANIFEST_SERVICE` published by `pwa({ manifest })` or [`@prunellejs/seo`](/docs/plugins/images-and-seo), or from `public/manifest.webmanifest` / `public/manifest.json` — and reports installability gaps with actionable fixes:
+When `@prunellejs/pwa` is registered, `prunelle check` inspects the app's Web App Manifest — via `WEB_MANIFEST_SERVICE` published by `pwa({ manifest })`, or from `public/manifest.webmanifest` / `public/manifest.json` — and reports installability gaps with actionable fixes:
 
-- **`[pwa/manifest-conflict]`** *(error)*: Both `pwa({ manifest })` and another plugin (such as `seo({ manifest })`) configured a web manifest.
-- **`[pwa/manifest-missing]`**: No web manifest configured in `pwa({ manifest })`, `@prunellejs/seo`, or present under `public/`.
+- **`[pwa/manifest-conflict]`** *(error)*: Both `pwa({ manifest })` and another plugin configured a web manifest.
+- **`[pwa/manifest-missing]`**: No web manifest configured in `pwa({ manifest })` or present under `public/`.
 - **`[pwa/manifest-name]`**: Missing `name` or `short_name`.
 - **`[pwa/manifest-start-url]`**: Missing `start_url`, or one that is not a path of the site (`//host`, `https://other.example`, `javascript:`).
 - **`[pwa/manifest-display]`**: Missing or non-installable `display` mode (expects `'standalone'`, `'fullscreen'`, or `'minimal-ui'`).

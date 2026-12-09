@@ -12,7 +12,9 @@ import type { RouteCacheOptions } from '../server/route-cache'
 import type { SecurityHeadersOptions, TrustProxy } from '../server/security'
 import type { PluginWebSocketOptions, WebSocketConnection, WebSocketHandlers, WebSocketUpgradeHandler, WebSocketUpgradeResult } from '../server/websocket'
 import type { NavigationConfig } from '../ssr/navigation'
+import type { RedirectTarget } from './redirects'
 import type { ServiceKey } from './services'
+import type { FontEntry } from './site-assets'
 
 export type { HealthCheckConfig, HealthCheckFn, HealthCheckResult, PluginWebSocketOptions, WebSocketConnection, WebSocketHandlers, WebSocketUpgradeHandler, WebSocketUpgradeResult }
 
@@ -85,6 +87,15 @@ export interface FinalizeBuildContext {
   setData(data: Record<string, unknown>): void
 }
 
+export interface CheckRoute {
+  /** The URL pattern, such as `/posts/:slug`, `/:lang?/about` or `/files/*rest`. */
+  readonly path: string
+  /** The route file, absolute. */
+  readonly file: string
+  /** The `_layout.tsx` files wrapping it, absolute, outermost first. */
+  readonly layouts: readonly string[]
+}
+
 export interface CheckPluginContext {
   readonly root: string
   readonly routesDir: string
@@ -92,6 +103,8 @@ export interface CheckPluginContext {
   readonly publicDir?: string | undefined
   /** The app's `site` from `prunelle.config.ts`, left out when it sets none. */
   readonly site?: string | undefined
+  /** The app's pages and API routes as `prunelle build` reads them (`(group)` folders left out of the path), in file order. */
+  readonly routes?: readonly CheckRoute[] | undefined
   /** Report a validation error from `prunelle check`. */
   error(message: string): void
   /** Report what may be intended but usually is not; `prunelle check --strict` fails on it. */
@@ -393,6 +406,12 @@ export interface PrunelleConfig extends ServerRuntimeConfig {
   autoPrerender?: boolean | undefined
   /** Page weight caps `prunelle build` fails on: bytes, or a size like `'40kb'`. */
   budget?: BudgetConfig | undefined
+  /** HTTP redirects by source path (`'/old': '/new'`, or `{ to, status }`, default 301): served as `GET` and `HEAD` routes, and written to `dist/_redirects` by a `--static` export. Needs no `site`. */
+  redirects?: Record<string, RedirectTarget> | undefined
+  /** Favicon files (an app file or a package file, `.svg`, `.png` or `.ico`) copied to the site root, each with its `<link rel="icon">`. */
+  favicon?: string | string[] | undefined
+  /** Self-hosted fonts: each file is hashed, served immutable, declared in an `@font-face` stylesheet and, when `woff2`, preloaded. */
+  fonts?: FontEntry[] | undefined
 }
 
 export interface BudgetConfig {

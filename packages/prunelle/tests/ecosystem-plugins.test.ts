@@ -8,6 +8,7 @@ import type { MailerOptions } from '../../plugin-mail/src/index'
 import { createMailer, MailNotConfiguredError } from '../../plugin-mail/src/index'
 import { seo } from '../../plugin-seo/src/index'
 import { build } from '../src/build/index'
+import { siteConfigPlugin } from '../src/plugins/site-config'
 import { testApp } from '../src/test/index'
 
 const ICONS_PKG = join(import.meta.dir, '../../plugin-icons/src/index.ts')
@@ -67,17 +68,19 @@ describe('Ecosystem plugins (@prunellejs/icons, @prunellejs/images, @prunellejs/
       image: '/og.jpg',
       imageAlt: 'Artisan Demo',
       locale: 'fr_FR',
+      jsonLd: [{ '@type': 'LocalBusiness', 'name': 'Artisan Demo' }],
+    })
+
+    const siteConfig = siteConfigPlugin({
       favicon: 'src/assets/favicon.svg',
-      manifest: { shortName: 'Artisan', themeColor: '#c2593f', backgroundColor: '#ffffff' },
       fonts: [
         { family: 'Inter', src: 'src/assets/inter-400.woff2', weight: 400 },
       ],
-      jsonLd: [{ '@type': 'LocalBusiness', 'name': 'Artisan Demo' }],
       redirects: {
         '/old-services': '/services',
         '/promo': { to: '/services', status: 307 },
       },
-    })
+    })!
 
 
     writeFileSync(join(dir, 'src/routes/index.tsx'), `
@@ -118,7 +121,7 @@ describe('Ecosystem plugins (@prunellejs/icons, @prunellejs/images, @prunellejs/
       }
     `)
 
-    const plugins = [customIcons, imagePlugin, seoPlugin, contactMailer]
+    const plugins = [customIcons, imagePlugin, siteConfig, seoPlugin, contactMailer]
     const t0 = performance.now()
     const manifest = await build({ root: dir, plugins, static: true })
     const coldMs = performance.now() - t0
@@ -139,7 +142,6 @@ describe('Ecosystem plugins (@prunellejs/icons, @prunellejs/images, @prunellejs/
 
     // Public SEO files emitted
     expect(manifest.publicFiles).toContain('sitemap.xml')
-    expect(manifest.publicFiles).toContain('manifest.webmanifest')
     expect(manifest.publicFiles).toContain('favicon.svg')
 
     // Plant a stale file in .prunelle-cache/images/ and verify second build hits cache AND prunes stale files!
@@ -167,7 +169,6 @@ describe('Ecosystem plugins (@prunellejs/icons, @prunellejs/images, @prunellejs/
     expect(html).toContain('LocalBusiness')
     expect(html).toContain('BreadcrumbList')
     expect(html).toContain('<link rel="preload" href="/_pru/fonts/')
-    expect(html).toContain('<link rel="manifest" href="/manifest.webmanifest">')
     expect(html).toContain('<link rel="icon" href="/favicon.svg" type="image/svg+xml">')
     expect(html).not.toContain('data:,')
     // Inline SVG icons (including flipped alias!)
@@ -188,16 +189,12 @@ describe('Ecosystem plugins (@prunellejs/icons, @prunellejs/images, @prunellejs/
     expect(avifRes.headers.get('content-type')).toBe('image/avif')
     expect(avifRes.headers.get('cache-control')).toContain('immutable')
 
-    // Verify sitemap, manifest, redirects
+    // Verify sitemap, redirects
     const sitemapRes = await app.get('/sitemap.xml')
     expect(sitemapRes.status).toBe(200)
     const sitemap = await sitemapRes.text()
     expect(sitemap).toContain('<loc>https://example.test/</loc>')
     expect(sitemap).toContain('<loc>https://example.test/services</loc>')
-
-    const manifestRes = await app.get('/manifest.webmanifest')
-    expect(manifestRes.status).toBe(200)
-    expect((await manifestRes.json() as { short_name: string }).short_name).toBe('Artisan')
 
     const redir1 = await app.get('/old-services')
     expect(redir1.status).toBe(301)

@@ -1,12 +1,12 @@
 # @prunellejs/seo Reference
 
-> SEO `<head>` tags, `titleTemplate`, localized descriptions, canonical URLs, JSON-LD, `sitemap.xml` (i18n-aware) and the `robots.txt` naming it, redirects, web manifest, favicons, and self-hosted fonts.
+> SEO `<head>` tags, `titleTemplate`, localized descriptions, canonical URLs, JSON-LD, `sitemap.xml` (i18n-aware) and the `robots.txt` naming it. Redirects, favicons and self-hosted fonts are `defineConfig` keys of `prunelle`; the web manifest is `pwa({ manifest })`.
 
 Tier: stable. A breaking change waits for the next minor, at most one every two weeks, with its line in the release notes.
 
 ## Imports
 
-- `@prunellejs/seo`: `seo`, `jsonLd`; types `SeoPluginOptions`, `FontEntry`, `ManifestOptions`, `RedirectTarget`.
+- `@prunellejs/seo`: `seo`, `jsonLd`; type `SeoPluginOptions`.
 
 ## Plugin Setup (`seo(options?)`)
 
@@ -18,10 +18,8 @@ Tier: stable. A breaking change waits for the next minor, at most one every two 
 - `locale`: `string` or `Record<locale, string>` for `og:locale` (resolved per request from `ctx.locals.locale` when `@prunellejs/i18n` is active, mapping BCP 47 tags to `ll_CC` and emitting `og:locale:alternate` for sibling locales).
 - `jsonLd`: array of Schema.org objects injected globally (`@context: 'https://schema.org'` auto-added).
 - `sitemap`: `boolean` (default `true`, emitted in `afterPrerender` as `/sitemap.xml` with `xhtml:link` alternates including `hreflang="x-default"` when `@prunellejs/i18n` is active; past 50,000 URLs it becomes a sitemap index over `sitemap-1.xml`, `sitemap-2.xml`, ...). Alongside it goes a `/robots.txt` that allows every crawler and names `<site>/sitemap.xml`, unless the app serves its own from `public/robots.txt` or a `src/routes/robots.txt.ts` route. `sitemapExclude`: `string[]`. `extraUrls`: `readonly string[] | (() => readonly string[] | Promise<readonly string[]>)`.
-- `redirects`: `Record<fromPath, string | { to: string, status?: 301 | 302 | 307 | 308 }>` (mounted as `GET` and `HEAD` routes, default `301`; a `--static` export writes exact paths — expanded across all configured locales, excluding dynamic patterns — to `dist/_redirects`, and `prunelle build --static` adds them to its Caddy and nginx snippets).
-- `favicon`: `string | string[]` (relative path or package specifier; emits `favicon.{svg,png,ico}` and `<link rel="icon">`; a path that resolves to no file fails the build). `image` is prefixed with `site` unless it starts with `http://`, `https://` or `//`.
-- `manifest`: `{ name?, shortName?, description?, themeColor?, backgroundColor?, display?, startUrl? }` (emits `/manifest.webmanifest`). Deprecated: removed in 0.12, `prunelle check` warns `[seo/deprecated-manifest]`; use `pwa({ manifest })` of `@prunellejs/pwa`.
-- `fonts`: `Array<{ family, src, weight?, style?, display?, unicodeRange?, preload? }>` (resolves local paths or `@fontsource/*` specifiers, emits content-hashed assets + `@font-face` stylesheet with `format("opentype")` for `.otf` and optional `unicode-range`; auto-preloads `.woff2` entries without `unicodeRange` unless `preload` is set explicitly).
+- `image` is prefixed with `site` unless it starts with `http://`, `https://` or `//`.
+- Moved or removed in 0.12: `redirects`, `favicon` and `fonts` are `defineConfig({ redirects, favicon, fonts })` keys (`prunelle check` warns `[seo/moved-option]` while `seo()` still gets one, and the option is no longer read), and `manifest` is gone: `pwa({ manifest })` of `@prunellejs/pwa` serves it (`prunelle check` reports `[seo/removed-manifest]` as an error).
 
 ## Page-Specific JSON-LD
 
@@ -34,8 +32,7 @@ Tier: stable. A breaking change waits for the next minor, at most one every two 
 - Warns with `[seo/long-title]` (> 60 chars, including `titleTemplate`) and `[seo/long-description]` (> 160 chars) on static routes, `seo()` defaults, and prerendered HTML.
 - Warns with `[seo/duplicate-title]` and `[seo/duplicate-description]` when two static routes or prerendered pages share the same title or description.
 - Warns with `[seo/noindex-in-sitemap]` when a non-prerendered route sets `noindex` while still included in `sitemap.xml` (prerendered `noindex` pages are excluded from `sitemap.xml` automatically).
-- Warns with `[seo/excessive-font-preload]` when `seo({ fonts })` preloads more than 2 font files.
-- The head checks (title, description, noindex, image) read the `<Head>` of a route, its layouts and the components they render through relative imports, transitively; an imported component that is not rendered does not count.
+- The head checks (title, description, noindex, image) read the `<Head>` of a route, its layouts and the components they render (any import `Bun.resolveSync` follows, tsconfig aliases included), transitively; an imported component that is not rendered does not count. Routes and layouts come from the same route graph as `prunelle build`, and the files are read with `oxc-parser`.
 - Warns with `[seo/missing-image]` when `site` is configured and a page has neither `seo({ image })` nor `<meta property="og:image">`, and with `[seo/missing-image-file]` when a `seo({ image })` path names no file in `publicDir`.
 
 ## Snippet
@@ -47,14 +44,14 @@ import { seo } from '@prunellejs/seo'
 
 export default defineConfig({
   site: 'https://example.com',
+  favicon: 'public/favicon.svg',
+  fonts: [{ family: 'Inter', src: '@fontsource/inter/files/inter-latin-400-normal.woff2', weight: 400 }],
+  redirects: { '/old': '/new' },
   plugins: [
     seo({
       name: 'Acme',
       titleTemplate: '%s | Acme',
       description: 'Fast web apps with Prunelle.',
-      favicon: 'public/favicon.svg',
-      fonts: [{ family: 'Inter', src: '@fontsource/inter/files/inter-latin-400-normal.woff2', weight: 400 }],
-      redirects: { '/old': '/new' },
     }),
   ],
 })

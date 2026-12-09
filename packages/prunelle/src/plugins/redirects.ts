@@ -1,0 +1,100 @@
+// `defineConfig({ redirects })`: HTTP redirects served by the app and, in a static export, written to `_redirects`.
+
+import type { RequestContext } from '../server/index'
+import type { FinalizeBuildContext, ServerPluginAPI } from './types'
+import type { ActiveI18nConfig } from './services'
+
+type RedirectStatus = 301 | 302 | 307 | 308
+
+export type RedirectTarget = string | { to: string, status?: RedirectStatus | undefined }
+
+const DYNAMIC_PATH_RE = /[*:]/
+
+export function normalizePathname(pathname: string): string {
+  const withSlash = pathname.startsWith('/') ? pathname : `/${pathname}`
+  return withSlash.length > 1 ? withSlash.replace(/\/+$/, '') || '/' : withSlash
+}
+
+function stripLocale(pathname: string, i18n: ActiveI18nConfig): { locale: string, hasPrefix: boolean, basePath: string } {
+  const normalized = normalizePathname(pathname)
+  const first = normalized.split('/')[1]
+  if (first !== undefined && i18n.locales.includes(first))
+    return { locale: first, hasPrefix: true, basePath: normalizePathname(normalized.slice(first.length + 1)) }
+  return { locale: i18n.defaultLocale, hasPrefix: false, basePath: normalized }
+}
+
+function localizePath(basePath: string, locale: string, i18n: ActiveI18nConfig): string {
+  const clean = normalizePathname(basePath)
+  if (locale === i18n.defaultLocale && !i18n.prefixDefault)
+    return clean
+  return clean === '/' ? `/${locale}` : `/${locale}${clean}`
+}
+
+function localizeTarget(to: string, locale: string, i18n: ActiveI18nConfig): string {
+  if (!to.startsWith('/') || to.startsWith('//'))
+    return to
+  const cut = to.search(/[?#]/)
+  const pathname = cut === -1 ? to : to.slice(0, cut)
+  const stripped = stripLocale(pathname, i18n)
+  return stripped.hasPrefix ? to : `${localizePath(stripped.basePath, locale, i18n)}${cut === -1 ? '' : to.slice(cut)}`
+}
+
+function parts(target: RedirectTarget): { to: string, status: RedirectStatus } {
+  return typeof target === 'string' ? { to: target, status: 301 } : { to: target.to, status: target.status ?? 301 }
+}
+
+export function registerRedirects(api: ServerPluginAPI, redirects: Record<string, RedirectTarget>, i18n: ActiveI18nConfig | undefined): void {
+  for (const [from, target] of Object.entries(redirects)) {
+    const { to, status } = parts(target)
+    // A source with a locale prefix is matched before i18n strips it, so on the raw path, by a middleware scoped to it that leaves every other page alone.
+    if (i18n !== undefined && stripLocale(from, i18n).hasPrefix) {
+      const source = normalizePathname(from)
+      api.use((ctx, next) => {
+        const read = ctx.request.method === 'GET' || ctx.request.method === 'HEAD'
+        return read && normalizePathname(ctx.url.pathname) === source ? ctx.redirect(to, status, { external: true }) : next()
+      }, { scope: source })
+      continue
+    }
+    const handler = (ctx: RequestContext): Response => {
+      if (i18n === undefined)
+        return ctx.redirect(to, status, { external: true })
+      const locale = 'locale' in ctx.locals && typeof ctx.locals.locale === 'string' ? ctx.locals.locale : i18n.defaultLocale
+      return ctx.redirect(localizeTarget(to, locale, i18n), status, { external: true })
+    }
+    api.route('GET', from, handler)
+    api.route('HEAD', from, handler)
+  }
+}
+
+// A static export has no server to run the redirect routes, so `prunelle build --static` writes exact rules to `_redirects` (Netlify and Cloudflare Pages read it too) and states them in its Caddy and nginx snippets. Sources holding a route pattern (`:` or `*`) are left out, and unprefixed rules expand across all configured locales.
+export function emitRedirectsFile(ctx: FinalizeBuildContext, redirects: Record<string, RedirectTarget>, i18n: ActiveI18nConfig | undefined): void {
+  const localized = i18n !== undefined && i18n.locales.length > 0 ? i18n : undefined
+  const explicitPrefixed = new Set<string>()
+  if (localized !== undefined) {
+    for (const from of Object.keys(redirects)) {
+      if (!DYNAMIC_PATH_RE.test(from) && stripLocale(from, localized).hasPrefix)
+        explicitPrefixed.add(normalizePathname(from))
+    }
+  }
+  const lines: string[] = []
+  for (const [from, target] of Object.entries(redirects)) {
+    if (DYNAMIC_PATH_RE.test(from))
+      continue
+    const { to, status } = parts(target)
+    if (localized === undefined) {
+      lines.push(`${from} ${to} ${status}`)
+    }
+    else if (stripLocale(from, localized).hasPrefix) {
+      lines.push(`${normalizePathname(from)} ${to} ${status}`)
+    }
+    else {
+      for (const loc of localized.locales) {
+        const locFrom = localizePath(from, loc, localized)
+        if (!explicitPrefixed.has(locFrom))
+          lines.push(`${locFrom} ${localizeTarget(to, loc, localized)} ${status}`)
+      }
+    }
+  }
+  if (lines.length > 0)
+    ctx.emitPublic('_redirects', `${lines.join('\n')}\n`)
+}

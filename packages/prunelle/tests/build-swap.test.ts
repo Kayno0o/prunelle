@@ -10,7 +10,7 @@ import { linkOrCopyFile } from '../src/build/bundle'
 import { ASSET_RECORD, carryPreviousAssets } from '../src/build/carry'
 import { build } from '../src/build/index'
 import { processSuffix } from '../src/build/output'
-import { seo } from '../../plugin-seo/src/index'
+import { siteConfigPlugin } from '../src/plugins/site-config'
 import { startBuiltApp } from '../src/server/loader'
 import { createStaticDirServer } from '../src/server/static-dir'
 import { testApp } from '../src/test/index'
@@ -832,10 +832,10 @@ describe('a --static export tells its host the security headers and redirects', 
     expect(read(dir, '_headers')).toBe('/*\n  X-Mine: 1\n')
   })
 
-  it('writes the seo redirects to _redirects and both snippets, leaving patterns out, only in a static export', async () => {
+  it('writes the configured redirects to _redirects and both snippets, leaving patterns out, only in a static export', async () => {
     const redirects = { '/old': '/new', '/promo': { to: 'https://example.com/promo', status: 302 as const }, '/blog/:slug': '/posts/:slug' }
     const dir = staticApp()
-    await build({ root: dir, static: true, minify: false, precompress: false, plugins: [seo({ redirects })] })
+    await build({ root: dir, static: true, minify: false, precompress: false, plugins: [siteConfigPlugin({ redirects })!] })
     expect(read(dir, '_redirects')).toBe('/old /new 301\n/promo https://example.com/promo 302\n')
     const caddy = read(dir, 'prunelle.caddy')
     expect(caddy).toContain('\nredir /old /new 301\nredir /promo https://example.com/promo 302\n')
@@ -845,7 +845,7 @@ describe('a --static export tells its host the security headers and redirects', 
     expect(nginx).not.toContain(':slug')
 
     const server = staticApp()
-    await build({ root: server, minify: false, precompress: false, plugins: [seo({ redirects })] })
+    await build({ root: server, minify: false, precompress: false, plugins: [siteConfigPlugin({ redirects })!] })
     expect(existsSync(join(server, 'dist/public/_redirects'))).toBe(false)
   })
 

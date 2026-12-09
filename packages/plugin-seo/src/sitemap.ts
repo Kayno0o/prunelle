@@ -1,7 +1,7 @@
-// Sitemap XML generation and static `_redirects` emission for `@prunellejs/seo`.
+// Sitemap XML generation for `@prunellejs/seo`.
 
 import type { ActiveI18nConfig, FinalizeBuildContext } from 'prunelle/config'
-import type { RedirectTarget, SeoPluginOptions } from './index'
+import type { SeoPluginOptions } from './index'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { escXml } from 'prunelle/server'
@@ -13,7 +13,6 @@ const CONTENT_ATTR_RE = /\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i
 const NOINDEX_TOKEN_RE = /(?:^|[\s,])noindex(?:$|[\s,])/i
 const SAFE_SITEMAP_PATH_RE = /^\/[A-Za-z0-9\-._~/]*$/
 const XML_FORBIDDEN_RE = /[\0-\x08\v\f\x0E-\x1F\uFFFE\uFFFF\uD800-\uDFFF]/gu
-const DYNAMIC_PATH_RE = /[*:]/
 
 // The most URLs one sitemap file may hold (sitemaps.org).
 const SITEMAP_MAX_URLS = 50_000
@@ -39,18 +38,6 @@ export function localizeSitemapPath(basePath: string, locale: string, i18n: Acti
   if (locale === i18n.defaultLocale && !i18n.prefixDefault)
     return clean
   return clean === '/' ? `/${locale}` : `/${locale}${clean}`
-}
-
-export function localizeRedirectTarget(to: string, locale: string, i18n: ActiveI18nConfig): string {
-  if (!to.startsWith('/') || to.startsWith('//'))
-    return to
-  const cut = to.search(/[?#]/)
-  const pathname = cut === -1 ? to : to.slice(0, cut)
-  const suffix = cut === -1 ? '' : to.slice(cut)
-  const stripped = stripLocaleFromPath(pathname, i18n)
-  if (stripped.hasPrefix)
-    return to
-  return `${localizeSitemapPath(stripped.basePath, locale, i18n)}${suffix}`
 }
 
 export function isErrorLikePath(pathname: string, i18n: ActiveI18nConfig | undefined): boolean {
@@ -245,38 +232,4 @@ export function emitSitemap(
     })
   }
   finalizeSitemap(ctx, site, urls, extraResult, excluded, i18nCfg, singleLanguage)
-}
-
-// A static export has no server to run the redirect routes, so `prunelle build --static` writes exact rules to `_redirects` (Netlify and Cloudflare Pages read it too) and states them in its Caddy and nginx snippets. Sources holding a route pattern (`:` or `*`) are left out, and unprefixed rules expand across all configured locales.
-export function emitRedirectsFile(ctx: FinalizeBuildContext, redirects: Record<string, RedirectTarget>, i18nCfg: ActiveI18nConfig | undefined): void {
-  const explicitPrefixed = new Set<string>()
-  if (i18nCfg !== undefined && i18nCfg.locales.length > 0) {
-    for (const from of Object.keys(redirects)) {
-      if (!DYNAMIC_PATH_RE.test(from) && stripLocaleFromPath(from, i18nCfg).hasPrefix)
-        explicitPrefixed.add(normalizePathname(from))
-    }
-  }
-  const lines: string[] = []
-  for (const [from, target] of Object.entries(redirects)) {
-    if (DYNAMIC_PATH_RE.test(from))
-      continue
-    const to = typeof target === 'string' ? target : target.to
-    const status = typeof target === 'string' ? 301 : (target.status ?? 301)
-    if (i18nCfg === undefined || i18nCfg.locales.length === 0) {
-      lines.push(`${from} ${to} ${status}`)
-      continue
-    }
-    if (stripLocaleFromPath(from, i18nCfg).hasPrefix) {
-      lines.push(`${normalizePathname(from)} ${to} ${status}`)
-      continue
-    }
-    for (const loc of i18nCfg.locales) {
-      const locFrom = localizeSitemapPath(from, loc, i18nCfg)
-      if (explicitPrefixed.has(locFrom))
-        continue
-      lines.push(`${locFrom} ${localizeRedirectTarget(to, loc, i18nCfg)} ${status}`)
-    }
-  }
-  if (lines.length > 0)
-    ctx.emitPublic('_redirects', `${lines.join('\n')}\n`)
 }

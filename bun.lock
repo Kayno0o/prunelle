@@ -140,6 +140,9 @@
     "packages/plugin-seo": {
       "name": "@prunellejs/seo",
       "version": "0.11.6",
+      "dependencies": {
+        "oxc-parser": "^0.155.0",
+      },
       "peerDependencies": {
         "prunelle": "^0.11.6",
       },

@@ -1,32 +1,39 @@
 import { describe, expect, it } from 'bun:test'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
 import { seo } from '../../plugin-seo/src/index'
 import type { ServiceKey } from '../src/plugins/index'
 import { I18N_CONFIG_SERVICE } from '../src/plugins/index'
 import { build } from '../src/build/index'
+import { walkRoutes } from '../src/build/files'
+import { ancestorFiles, fileToRoutePath } from '../src/build/routes'
 import { checkProject, diagnosticData } from '../src/cli/check'
 import { createServer } from '../src/server/index'
 import { linkWorkspacePackages, useTempFixtures } from './helpers/fixtures'
 
 const { makeTemp } = useTempFixtures()
 
-function runSeoCheck(dir: string, options: Parameters<typeof seo>[0] = {}, site?: string): { errors: string[], warnings: string[] } {
+// Runs seo()'s check on `dir` with the routes core finds there (`walkRoutes`, `fileToRoutePath`, `ancestorFiles`), as `prunelle check` hands them over.
+async function runSeoCheck(dir: string, options: Parameters<typeof seo>[0] = {}, site?: string): Promise<{ errors: string[], warnings: string[] }> {
   const errors: string[] = []
   const warnings: string[] = []
-  const plugin = seo(options)
-  plugin.check!({
+  const routesDir = join(dir, 'src/routes')
+  const routes = (existsSync(routesDir) ? walkRoutes(routesDir).sort() : [])
+    .filter(file => !basename(file).startsWith('_'))
+    .map(file => ({ path: fileToRoutePath(routesDir, file), file, layouts: ancestorFiles(routesDir, file, ['_layout.tsx']) }))
+  await seo(options).check!({
     root: dir,
     site,
-    routesDir: join(dir, 'src/routes'),
+    routesDir,
+    routes,
     error: msg => errors.push(msg),
     warn: msg => warnings.push(msg),
   })
   return { errors, warnings }
 }
 
-describe('@prunellejs/seo prunelle check diagnostics (#15)', () => {
-  it('warns on missing site unless configured in seo({ site }) or top-level prunelle.config.ts', () => {
+describe('@prunellejs/seo prunelle check diagnostics (#15)', async () => {
+  it('warns on missing site unless configured in seo({ site }) or top-level prunelle.config.ts', async () => {
     const dir = makeTemp('prunelle-seo-site-')
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     writeFileSync(join(dir, 'src/routes/index.tsx'), `
@@ -37,7 +44,7 @@ describe('@prunellejs/seo prunelle check diagnostics (#15)', () => {
     `)
 
     // Neither seo({ site }) nor prunelle.config.ts site
-    const missing = runSeoCheck(dir)
+    const missing = await runSeoCheck(dir)
     expect(missing.warnings.some(w => w.includes('[seo/missing-site]'))).toBe(true)
     // Missing share image does NOT fire when site is unset
     expect(missing.warnings.some(w => w.includes('[seo/missing-image]'))).toBe(false)
@@ -49,7 +56,7 @@ describe('@prunellejs/seo prunelle check diagnostics (#15)', () => {
         plugins: [other({ card: { site: 'https://nested.test' } })],
       })
     `)
-    const nestedOnly = runSeoCheck(dir)
+    const nestedOnly = await runSeoCheck(dir)
     expect(nestedOnly.warnings.some(w => w.includes('[seo/missing-site]'))).toBe(true)
 
     // The `site` prunelle check hands over (read from prunelle.config.ts by core) satisfies the check; the file itself is no longer parsed (#438)
@@ -60,16 +67,16 @@ describe('@prunellejs/seo prunelle check diagnostics (#15)', () => {
         plugins: [],
       })
     `)
-    expect(runSeoCheck(dir, { image: '/og.png' }).warnings.some(w => w.includes('[seo/missing-site]'))).toBe(true)
-    const fromConfig = runSeoCheck(dir, { image: '/og.png' }, 'https://example.test')
+    expect((await runSeoCheck(dir, { image: '/og.png' })).warnings.some(w => w.includes('[seo/missing-site]'))).toBe(true)
+    const fromConfig = await runSeoCheck(dir, { image: '/og.png' }, 'https://example.test')
     expect(fromConfig.warnings).toEqual([])
 
     // Direct seo({ site }) satisfies site check
-    const fromOption = runSeoCheck(dir, { site: 'https://example.test', image: '/og.png' })
+    const fromOption = await runSeoCheck(dir, { site: 'https://example.test', image: '/og.png' })
     expect(fromOption.warnings).toEqual([])
   })
 
-  it('warns on missing title and missing description, respecting _layout.tsx, dynamic expressions, comments, SVG titles, and API routes', () => {
+  it('warns on missing title and missing description, respecting _layout.tsx, dynamic expressions, comments, SVG titles, and API routes', async () => {
     const dir = makeTemp('prunelle-seo-missing-')
     mkdirSync(join(dir, 'src/routes/api'), { recursive: true })
     mkdirSync(join(dir, 'src/routes/nested'), { recursive: true })
@@ -144,7 +151,7 @@ describe('@prunellejs/seo prunelle check diagnostics (#15)', () => {
     writeFileSync(join(dir, 'src/routes/404.tsx'), `export default function NotFoundPage() { return <p>404</p> }`)
     writeFileSync(join(dir, 'src/routes/_components/Helper.tsx'), `export default function Helper() { return <span /> }`)
 
-    const { warnings } = runSeoCheck(dir, { site: 'https://example.test', image: '/og.png', name: 'Site Name' })
+    const { warnings } = await runSeoCheck(dir, { site: 'https://example.test', image: '/og.png', name: 'Site Name' })
 
     const missingTitles = warnings.filter(w => w.includes('[seo/missing-title]'))
     expect(missingTitles.length).toBe(2)
@@ -157,14 +164,14 @@ describe('@prunellejs/seo prunelle check diagnostics (#15)', () => {
     expect(missingDescs.some(w => w.startsWith('src/routes/empty.tsx:7:'))).toBe(true)
 
     // Fallback description in seo({ description }) silences missing-description
-    const withFallback = runSeoCheck(dir, { site: 'https://example.test', image: '/og.png', description: 'Fallback site description.' })
+    const withFallback = await runSeoCheck(dir, { site: 'https://example.test', image: '/og.png', description: 'Fallback site description.' })
     expect(withFallback.warnings.some(w => w.includes('[seo/missing-description]'))).toBe(false)
     // Fallback description in localized record also silences missing-description
-    const withLocaleFallback = runSeoCheck(dir, { site: 'https://example.test', image: '/og.png', description: { fr: 'Description par défaut.' } })
+    const withLocaleFallback = await runSeoCheck(dir, { site: 'https://example.test', image: '/og.png', description: { fr: 'Description par défaut.' } })
     expect(withLocaleFallback.warnings.some(w => w.includes('[seo/missing-description]'))).toBe(false)
   })
 
-  it('warns on titles over 60 chars (including titleTemplate) and descriptions over 160 chars', () => {
+  it('warns on titles over 60 chars (including titleTemplate) and descriptions over 160 chars', async () => {
     const dir = makeTemp('prunelle-seo-lengths-')
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
 
@@ -196,7 +203,7 @@ describe('@prunellejs/seo prunelle check diagnostics (#15)', () => {
     `)
 
     // Check length of decoded title in exact.tsx: "Acme Studio & Engineering Handbook for Fast Modern Web Apps!" is 60 chars
-    const { warnings } = runSeoCheck(dir, {
+    const { warnings } = await runSeoCheck(dir, {
       site: 'https://example.test',
       name: 'Acme Studio',
       titleTemplate: '%s | Acme Studio',
@@ -215,7 +222,7 @@ describe('@prunellejs/seo prunelle check diagnostics (#15)', () => {
     expect(longDescs.some(w => w.startsWith('src/routes/templated.tsx:7:') && w.includes('161 characters'))).toBe(true)
   })
 
-  it('warns on duplicate static titles and descriptions across routes', () => {
+  it('warns on duplicate static titles and descriptions across routes', async () => {
     const dir = makeTemp('prunelle-seo-dups-')
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
 
@@ -242,7 +249,7 @@ describe('@prunellejs/seo prunelle check diagnostics (#15)', () => {
       }
     `)
 
-    const { warnings } = runSeoCheck(dir, { site: 'https://example.test', image: '/og.png' })
+    const { warnings } = await runSeoCheck(dir, { site: 'https://example.test', image: '/og.png' })
     const dupTitle = warnings.filter(w => w.includes('[seo/duplicate-title]'))
     const dupDesc = warnings.filter(w => w.includes('[seo/duplicate-description]'))
     expect(dupTitle.length).toBe(1)
@@ -253,7 +260,7 @@ describe('@prunellejs/seo prunelle check diagnostics (#15)', () => {
     expect(dupDesc[0]).toContain('/about')
   })
 
-  it('warns on noindex routes in sitemap unless excluded or sitemap is disabled', () => {
+  it('warns on noindex routes in sitemap unless excluded or sitemap is disabled', async () => {
     const dir = makeTemp('prunelle-seo-noindex-')
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
 
@@ -282,20 +289,20 @@ describe('@prunellejs/seo prunelle check diagnostics (#15)', () => {
       }
     `)
 
-    const flagged = runSeoCheck(dir, { site: 'https://example.test', image: '/og.png' })
+    const flagged = await runSeoCheck(dir, { site: 'https://example.test', image: '/og.png' })
     const noindex = flagged.warnings.filter(w => w.includes('[seo/noindex-in-sitemap]'))
     expect(noindex.length).toBe(1)
     expect(noindex[0]).toContain('src/routes/secret.tsx:8:')
     expect(noindex[0]).toContain('sitemapExclude')
 
-    const excluded = runSeoCheck(dir, { site: 'https://example.test', image: '/og.png', sitemapExclude: ['/secret'] })
+    const excluded = await runSeoCheck(dir, { site: 'https://example.test', image: '/og.png', sitemapExclude: ['/secret'] })
     expect(excluded.warnings.some(w => w.includes('[seo/noindex-in-sitemap]'))).toBe(false)
 
-    const noSitemap = runSeoCheck(dir, { site: 'https://example.test', image: '/og.png', sitemap: false })
+    const noSitemap = await runSeoCheck(dir, { site: 'https://example.test', image: '/og.png', sitemap: false })
     expect(noSitemap.warnings.some(w => w.includes('[seo/noindex-in-sitemap]'))).toBe(false)
   })
 
-  it('warns on missing share image when site is set and neither seo({ image }) nor og:image is present', () => {
+  it('warns on missing share image when site is set and neither seo({ image }) nor og:image is present', async () => {
     const dir = makeTemp('prunelle-seo-og-')
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
 
@@ -323,16 +330,16 @@ describe('@prunellejs/seo prunelle check diagnostics (#15)', () => {
       }
     `)
 
-    const { warnings } = runSeoCheck(dir, { site: 'https://example.test' })
+    const { warnings } = await runSeoCheck(dir, { site: 'https://example.test' })
     const missingImg = warnings.filter(w => w.includes('[seo/missing-image]'))
     expect(missingImg.length).toBe(1)
     expect(missingImg[0]).toContain('src/routes/pricing.tsx:1:1:')
 
-    const withDefaultImg = runSeoCheck(dir, { site: 'https://example.test', image: '/og.png' })
+    const withDefaultImg = await runSeoCheck(dir, { site: 'https://example.test', image: '/og.png' })
     expect(withDefaultImg.warnings).toEqual([])
   })
 
-  it('asks no share image of a route a layout marks noindex (#529)', () => {
+  it('asks no share image of a route a layout marks noindex (#529)', async () => {
     const dir = makeTemp('prunelle-seo-og-noindex-')
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     writeFileSync(join(dir, 'src/routes/_layout.tsx'), `
@@ -348,11 +355,11 @@ describe('@prunellejs/seo prunelle check diagnostics (#15)', () => {
       }
     `)
 
-    const { warnings } = runSeoCheck(dir, { site: 'https://example.test', sitemap: false })
+    const { warnings } = await runSeoCheck(dir, { site: 'https://example.test', sitemap: false })
     expect(warnings.filter(w => w.includes('[seo/missing-image]'))).toEqual([])
   })
 
-  it('counts a <Head> set by a component the page or its layout renders (#491)', () => {
+  it('counts a <Head> set by a component the page or its layout renders (#491)', async () => {
     const dir = makeTemp('prunelle-seo-component-head-')
     mkdirSync(join(dir, 'src/routes/docs'), { recursive: true })
     mkdirSync(join(dir, 'src/components'), { recursive: true })
@@ -363,7 +370,7 @@ describe('@prunellejs/seo prunelle check diagnostics (#15)', () => {
         return <main><Head><title>Page</title><meta name="description" content="Page." /></Head>${body}</main>
       }
     `
-    const imageWarnings = (): string[] => runSeoCheck(dir, { site: 'https://example.test' }).warnings.filter(w => w.includes('[seo/missing-image]'))
+    const imageWarnings = async (): Promise<string[]> => (await runSeoCheck(dir, { site: 'https://example.test' })).warnings.filter(w => w.includes('[seo/missing-image]'))
     writeFileSync(join(dir, 'src/components/card.tsx'), `
       import { Head } from 'prunelle'
       export function Card() { return <Head><meta property="og:image" content="/x.png" /></Head> }
@@ -374,11 +381,11 @@ describe('@prunellejs/seo prunelle check diagnostics (#15)', () => {
 
     // Rendered by the page
     writeFileSync(join(dir, 'src/routes/index.tsx'), page(`import { Card } from '../components/card'`, '<Card />'))
-    expect(imageWarnings()).toEqual([])
+    expect(await imageWarnings()).toEqual([])
 
     // Imported but never rendered
     writeFileSync(join(dir, 'src/routes/index.tsx'), page(`import { Card } from '../components/card'`, ''))
-    expect(imageWarnings().length).toBe(1)
+    expect((await imageWarnings()).length).toBe(1)
 
     // Rendered under another name, and through a namespace import
     writeFileSync(join(dir, 'src/components/ns.tsx'), `
@@ -386,11 +393,11 @@ describe('@prunellejs/seo prunelle check diagnostics (#15)', () => {
       export function Wrapper() { return <Parts.Card /> }
     `)
     writeFileSync(join(dir, 'src/routes/index.tsx'), page(`import { Wrapper as Box } from '../components/ns'`, '<Box />'))
-    expect(imageWarnings()).toEqual([])
+    expect(await imageWarnings()).toEqual([])
 
     // An import that spells the extension
     writeFileSync(join(dir, 'src/routes/index.tsx'), page(`import { Card } from '../components/card.tsx'`, '<Card />'))
-    expect(imageWarnings()).toEqual([])
+    expect(await imageWarnings()).toEqual([])
 
     // Two components deep
     writeFileSync(join(dir, 'src/components/outer.tsx'), `
@@ -398,15 +405,15 @@ describe('@prunellejs/seo prunelle check diagnostics (#15)', () => {
       export function Outer() { return <div><Card /></div> }
     `)
     writeFileSync(join(dir, 'src/routes/index.tsx'), page(`import { Outer } from '../components/outer'`, '<Outer />'))
-    expect(imageWarnings()).toEqual([])
+    expect(await imageWarnings()).toEqual([])
 
     // Components that set no og:image
     writeFileSync(join(dir, 'src/routes/index.tsx'), page(`import { Plain } from '../components/plain'`, '<Plain />'))
-    expect(imageWarnings().length).toBe(1)
+    expect((await imageWarnings()).length).toBe(1)
 
     // A rendered `<CardList>` does not render the imported `Card`
     writeFileSync(join(dir, 'src/routes/index.tsx'), page(`import { Card } from '../components/card'\nimport { Plain as CardList } from '../components/plain'`, '<CardList />'))
-    expect(imageWarnings().length).toBe(1)
+    expect((await imageWarnings()).length).toBe(1)
 
     // A folder with an index.tsx
     mkdirSync(join(dir, 'src/components/hero'), { recursive: true })
@@ -415,7 +422,7 @@ describe('@prunellejs/seo prunelle check diagnostics (#15)', () => {
       export default function Hero() { return <Head><meta property="og:image" content="/hero.png" /></Head> }
     `)
     writeFileSync(join(dir, 'src/routes/index.tsx'), page(`import Hero from '../components/hero'`, '<Hero />'))
-    expect(imageWarnings()).toEqual([])
+    expect(await imageWarnings()).toEqual([])
 
     // Rendered by a layout, and a render cycle ends
     writeFileSync(join(dir, 'src/routes/index.tsx'), page(`import { Plain } from '../components/plain'`, '<Plain />'))
@@ -428,10 +435,10 @@ describe('@prunellejs/seo prunelle check diagnostics (#15)', () => {
       import { Looping } from '../components/loop'
       export default function Layout(props: { children: unknown }) { return <div><Looping />{props.children}</div> }
     `)
-    expect(imageWarnings()).toEqual([])
+    expect(await imageWarnings()).toEqual([])
   })
 
-  it('counts a title and description set by a component the page renders (#491)', () => {
+  it('counts a title and description set by a component the page renders (#491)', async () => {
     const dir = makeTemp('prunelle-seo-component-title-')
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     mkdirSync(join(dir, 'src/components'), { recursive: true })
@@ -443,7 +450,7 @@ describe('@prunellejs/seo prunelle check diagnostics (#15)', () => {
       import { Meta } from '../components/meta'
       export default function Home() { return <Meta /> }
     `)
-    expect(runSeoCheck(dir, { site: 'https://example.test', image: '/og.png' }).warnings).toEqual([])
+    expect((await runSeoCheck(dir, { site: 'https://example.test', image: '/og.png' })).warnings).toEqual([])
   })
 
   it('warns when seo({ image }) names a file the public folder does not hold (#135)', async () => {
@@ -615,7 +622,7 @@ describe('@prunellejs/seo prunelle check diagnostics (#15)', () => {
   })
 })
 
-describe('ssr empty data:, icon fallback vs public/favicon.ico (#213)', () => {
+describe('ssr empty data:, icon fallback vs public/favicon.ico (#213)', async () => {
   it('skips injecting <link rel="icon" href="data:,"> when public/favicon.ico exists, and injects it otherwise', async () => {
     const withIcon = makeTemp('prunelle-213-with-icon-')
     mkdirSync(join(withIcon, 'src/routes'), { recursive: true })
@@ -675,8 +682,8 @@ describe('ssr empty data:, icon fallback vs public/favicon.ico (#213)', () => {
   })
 })
 
-describe('@prunellejs/seo sitemap URL percent-encoding (#169)', () => {
-  it('percent-encodes spaces, accents, and ampersands in <loc> and hreflang hrefs to match canonical', () => {
+describe('@prunellejs/seo sitemap URL percent-encoding (#169)', async () => {
+  it('percent-encodes spaces, accents, and ampersands in <loc> and hreflang hrefs to match canonical', async () => {
     const baseCtx = {
       root: '/nonexistent',
       outDir: '/nonexistent',
@@ -761,7 +768,7 @@ describe('@prunellejs/seo sitemap URL percent-encoding (#169)', () => {
     expect(sitemap).toContain(`<loc>${canonical}</loc>`)
   })
 
-  it('handles bare % in image path without URIError and rejects .. escaping publicDir (#220)', () => {
+  it('handles bare % in image path without URIError and rejects .. escaping publicDir (#220)', async () => {
     const dir = makeTemp('prunelle-seo-220-')
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     mkdirSync(join(dir, 'public'), { recursive: true })
@@ -797,25 +804,38 @@ describe('@prunellejs/seo sitemap URL percent-encoding (#169)', () => {
   })
 })
 
-describe('@prunellejs/seo check route paths and manifest (#438)', () => {
-  it('names a route by its URL: no (group) folder, [[optional]] as :name?', () => {
+describe('@prunellejs/seo check route paths and manifest (#438)', async () => {
+  it('names a route by its URL: no (group) folder, [[optional]] as :name?', async () => {
     const dir = makeTemp('prunelle-seo-route-paths-')
     mkdirSync(join(dir, 'src/routes/(marketing)'), { recursive: true })
     mkdirSync(join(dir, 'src/routes/[[lang]]'), { recursive: true })
     writeFileSync(join(dir, 'src/routes/(marketing)/pricing.tsx'), 'export default function P() { return <p>Pricing</p> }\n')
     writeFileSync(join(dir, 'src/routes/[[lang]]/about.tsx'), 'export default function A() { return <p>About</p> }\n')
-    const { warnings } = runSeoCheck(dir, {}, 'https://example.test')
+    const { warnings } = await runSeoCheck(dir, {}, 'https://example.test')
     expect(warnings.some(w => w.includes('[seo/missing-title] route "/pricing" '))).toBe(true)
     expect(warnings.some(w => w.includes('[seo/missing-title] route "/:lang?/about" '))).toBe(true)
   })
 
-  it('warns that seo({ manifest }) goes away in 0.12 and names the @prunellejs/pwa manifest', () => {
+  it('reports seo({ manifest }) as an error naming pwa({ manifest }), since the manifest is no longer served', async () => {
     const dir = makeTemp('prunelle-seo-manifest-')
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
-    expect(runSeoCheck(dir, {}, 'https://example.test').warnings.some(w => w.includes('[seo/deprecated-manifest]'))).toBe(false)
-    const { warnings } = runSeoCheck(dir, { manifest: { name: 'App' } }, 'https://example.test')
-    const warning = warnings.find(w => w.includes('[seo/deprecated-manifest]'))
-    expect(warning).toContain('seo({ manifest }) is removed in 0.12')
-    expect(warning).toContain('@prunellejs/pwa')
+    expect((await runSeoCheck(dir, {}, 'https://example.test')).errors).toEqual([])
+    const { errors } = await runSeoCheck(dir, { manifest: { name: 'App' } } as never, 'https://example.test')
+    expect(errors).toHaveLength(1)
+    expect(errors[0]).toContain('[seo/removed-manifest]')
+    expect(errors[0]).toContain('pwa({ manifest })')
+  })
+
+  it('warns that seo({ redirects | favicon | fonts }) are no longer read and names the prunelle.config.ts key', async () => {
+    const dir = makeTemp('prunelle-seo-moved-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    expect((await runSeoCheck(dir, {}, 'https://example.test')).warnings.some(w => w.includes('[seo/moved-option]'))).toBe(false)
+    for (const key of ['redirects', 'favicon', 'fonts']) {
+      const { warnings } = await runSeoCheck(dir, { [key]: key === 'favicon' ? 'a.svg' : key === 'fonts' ? [] : {} } as never, 'https://example.test')
+      const moved = warnings.filter(w => w.includes('[seo/moved-option]'))
+      expect(moved).toHaveLength(1)
+      expect(moved[0]).toContain(`seo({ ${key} })`)
+      expect(moved[0]).toContain(`defineConfig({ ${key} })`)
+    }
   })
 })
