@@ -5,7 +5,7 @@ import type { PublicFilesService } from 'prunelle/config'
 import type { RequestContext } from 'prunelle/server'
 import type { FileInput, FileMetadata, Files, FilesOptions, FileStore, OpenedFile, PutFileOptions, StoredFile, TtlInput } from './types'
 import { definePlugin, PUBLIC_FILES_SERVICE, registerUserDataService } from 'prunelle/config'
-import { nodeEnv } from 'prunelle/server'
+import { deriveKey, nodeEnv, startSecret } from 'prunelle/server'
 import { encodeKeySegments, formatAttachmentDisposition, normalizeBasePath, normalizeFileKey, normalizeFilePrefix, parseTtlSeconds, sanitizeFilenameStem, signFileUrl, verifyFileSignature } from './keys'
 import { DEFAULT_ALLOWED_MIMES, extensionForMime, mimeMatchesAllowlist, sniffMime } from './sniff'
 import { filesProcessingList } from './processing-list'
@@ -239,7 +239,6 @@ function createSecretResolver(explicitSecret: string | undefined): {
   configured: () => string | undefined
   resolve: () => string
 } {
-  let ephemeralSecret: string | undefined
   const configured = (): string | undefined =>
     explicitSecret ?? process.env.FILES_SECRET ?? process.env.AUTH_SECRET
 
@@ -262,8 +261,7 @@ function createSecretResolver(explicitSecret: string | undefined): {
         500,
       )
     }
-    ephemeralSecret ??= crypto.getRandomValues(new Uint8Array(32)).toHex()
-    return ephemeralSecret
+    return deriveKey('files-secret', startSecret()).toString('hex')
   }
 
   return { configured, resolve }

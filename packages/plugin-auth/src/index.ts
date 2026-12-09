@@ -27,10 +27,9 @@ import type {
 } from './store'
 import type { TotpOptions } from './totp'
 import { definePlugin, USER_DATA_SERVICE } from 'prunelle/config'
-import { isHttpsRequest, nodeEnv, SHARED_STORE } from 'prunelle/server'
+import { deriveKey, isHttpsRequest, nodeEnv, SHARED_STORE, startSecret } from 'prunelle/server'
 import { authCookieList } from './cookie-list'
 import { authProcessingList } from './processing-list'
-import { randomToken } from './crypto'
 import { registerUser, userInserter } from './create-user'
 import { createPruneTimers } from './prune-timer'
 import { linkOrigin } from './http'
@@ -424,7 +423,8 @@ function lazySecret(optionSecret: string | undefined): () => string {
     const problem = nodeEnv() === 'production' ? secretProblem(configured) : undefined
     if (problem !== undefined)
       throw new Error(`prunelle: @prunellejs/auth: ${problem}`)
-    resolved = configured ?? randomToken(32)
+    // startSecret() outlives a config reload in `prunelle dev` and is shared by the workers of one start, so a seed or cookie made before still checks.
+    resolved = configured ?? deriveKey('auth-secret', startSecret()).toString('hex')
     return resolved
   }
 }

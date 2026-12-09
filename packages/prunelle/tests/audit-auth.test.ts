@@ -296,7 +296,9 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
         const ephemeral = createAuth()
         await ephemeral.store.createUser({ id: 'u0', email: 'u0@example.com', roles: ['user'], emailVerified: true, createdAt: 0, updatedAt: 0 })
         const seed = (await ephemeral.setupTotp('u0')).secret
-        expect((await ephemeral.confirmTotp('u0', generateTotpCode(seed))).enabled).toBe(true)
+        // A second handle, as `prunelle dev` makes when it reloads prunelle.config.ts, derives the same key from startSecret() (#437).
+        const reloaded = createAuth({ store: ephemeral.store })
+        expect((await reloaded.confirmTotp('u0', generateTotpCode(seed))).enabled).toBe(true)
         ephemeral.dispose()
 
         process.env.NODE_ENV = 'production'
