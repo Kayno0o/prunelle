@@ -390,7 +390,11 @@ export function diskFiles(dir: string): FileStore {
       const info = await statRegularFile(objectPath)
       if (info === undefined)
         return undefined
-      return { meta: { ...meta, size: info.size }, body: () => Bun.file(objectPath).stream() }
+      return {
+        meta: { ...meta, size: info.size },
+        body: () => Bun.file(objectPath).stream(),
+        slice: ({ start, end }) => Bun.file(objectPath).slice(start, end + 1).stream(),
+      }
     },
     async stat(key: string): Promise<FileMetadata | undefined> {
       const { objectsDir, metaDir } = resolveDirs()

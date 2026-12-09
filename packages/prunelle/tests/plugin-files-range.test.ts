@@ -63,6 +63,62 @@ describe('@prunellejs/files Range requests (#441)', () => {
   }
 })
 
+describe('@prunellejs/files Range seeks and If-Range (#441)', () => {
+  it('asks the disk store for the slice of a range near the end of a large file instead of streaming from the start', async () => {
+    const root = appRoot()
+    const inner = diskFiles(join(root, 'storage'))
+    const asked: Array<[number, number]> = []
+    let wholeBodies = 0
+    const store = {
+      ...inner,
+      async open(key: string) {
+        const opened = await inner.open!(key)
+        if (opened === undefined)
+          return undefined
+        return {
+          meta: opened.meta,
+          body: () => {
+            wholeBodies++
+            return opened.body()
+          },
+          slice: (range: { start: number, end: number }) => {
+            asked.push([range.start, range.end])
+            return opened.slice!(range)
+          },
+        }
+      },
+    }
+    const files = createFiles({ store, secret: SECRET, allow: ['text/plain'] })
+    const size = 4 * 1024 * 1024
+    const bytes = new TextEncoder().encode('x'.repeat(size))
+    bytes.set(new TextEncoder().encode('0123456789'), size - 20)
+    const key = await files.put(bytes, { key: 'big.txt', public: true })
+    await using app = await testApp({ root, plugins: [files] })
+
+    const res = await app.fetch(files.url(key), { headers: { range: `bytes=${size - 20}-${size - 11}` } })
+    expect(res.status).toBe(206)
+    expect(await res.text()).toBe('0123456789')
+    expect(asked).toEqual([[size - 20, size - 11]])
+    expect(wholeBodies).toBe(0)
+  })
+
+  it('honours Range only when If-Range holds this file\'s etag, and sends the whole file otherwise', async () => {
+    const root = appRoot()
+    const files = createFiles({ store: diskFiles(join(root, 'storage')), secret: SECRET, allow: ['text/plain'] })
+    const key = await files.put(new TextEncoder().encode(TEXT), { key: 'notes.txt', public: true })
+    const etag = `"${(await files.stat(key))!.etag}"`
+    await using app = await testApp({ root, plugins: [files] })
+
+    const same = await app.fetch(files.url(key), { headers: { 'range': 'bytes=2-5', 'if-range': etag } })
+    expect(same.status).toBe(206)
+    expect(await same.text()).toBe('2345')
+
+    const other = await app.fetch(files.url(key), { headers: { 'range': 'bytes=2-5', 'if-range': '"another-version"' } })
+    expect(other.status).toBe(200)
+    expect(await other.text()).toBe(TEXT)
+  })
+})
+
 describe('@prunellejs/files Range on a streamed body (#441)', () => {
   it('reads a streamed file only up to the end of the range, never the whole file', async () => {
     const root = appRoot()

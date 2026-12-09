@@ -193,7 +193,7 @@
     "mimeMatchesAllowlist": "value: (detectedMime: string, allow: readonly string[]) => boolean",
     "normalizeFileKey": "value: (key: string) => string",
     "normalizeFilePrefix": "value: (prefix: string, options?: { allowEmpty?: boolean | undefined; }) => string",
-    "OpenedFile": "interface { readonly meta: FileMetadata; body: () => ReadableStream<Uint8Array> | Uint8Array | Promise<ReadableStream<Uint8Array> | Uint8Array> }",
+    "OpenedFile": "interface { readonly meta: FileMetadata; body: () => ReadableStream<Uint8Array> | Uint8Array | Promise<ReadableStream<Uint8Array> | Uint8Array>; slice?: (range: { readonly start: number; readonly end: number; }) => ReadableStream<Uint8Array> | Uint8Array | Promise<ReadableStream<Uint8Array> | Uint8Array> }",
     "parseTtlSeconds": "value: (ttl: TtlInput) => number",
     "PutFileOptions": "interface { prefix?: string | undefined; key?: string | undefined; filename?: string | undefined; public?: boolean | undefined; maxSize?: number | undefined; allow?: ReadonlyArray<string> | undefined; allowEmpty?: boolean | undefined }",
     "S3ClientLike": "interface { file: (path: string, options?: { type?: string; }) => S3FileLike; list: (input?: { prefix?: string; continuationToken?: string; maxKeys?: number; } | null) => Promise<S3ListResultLike>; delete: (path: string) => Promise<void> }",

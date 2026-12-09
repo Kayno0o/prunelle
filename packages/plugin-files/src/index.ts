@@ -234,12 +234,18 @@ async function buildServeResponse(
     return new Response(null, { status: 416, headers })
   }
 
-  const body = await opened.body()
-  if (range === undefined)
+  if (range === undefined) {
+    const body = await opened.body()
     return new Response(body instanceof Uint8Array ? new Uint8Array(body) : body, { status: 200, headers })
+  }
 
   headers.set('content-range', `bytes ${range.start}-${range.end}/${opened.meta.size}`)
   headers.set('content-length', String(range.end - range.start + 1))
+  if (opened.slice !== undefined) {
+    const part = await opened.slice(range)
+    return new Response(part instanceof Uint8Array ? new Uint8Array(part) : part, { status: 206, headers })
+  }
+  const body = await opened.body()
   const part = body instanceof Uint8Array ? new Uint8Array(body.subarray(range.start, range.end + 1)) : sliceStream(body, range.start, range.end)
   return new Response(part, { status: 206, headers })
 }

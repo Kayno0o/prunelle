@@ -58,6 +58,8 @@ export interface FilePutRecord {
 export interface OpenedFile {
   readonly meta: FileMetadata
   body(): ReadableStream<Uint8Array> | Uint8Array | Promise<ReadableStream<Uint8Array> | Uint8Array>
+  /** The bytes `start` to `end` (inclusive) only, for a store that can seek. Without it a range is cut from `body()`. */
+  slice?(range: { readonly start: number, readonly end: number }): ReadableStream<Uint8Array> | Uint8Array | Promise<ReadableStream<Uint8Array> | Uint8Array>
 }
 
 export interface FileStore {
