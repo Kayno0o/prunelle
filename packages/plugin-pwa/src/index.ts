@@ -131,9 +131,7 @@ function buildPwaManifestInfo(manifest: WebManifestConfig): WebManifestInfo {
 }
 
 function manifestConflictFix(source: string | undefined): string {
-  return source === '@prunellejs/seo'
-    ? 'remove `manifest` from either `seo()` or `pwa()`'
-    : `remove \`manifest\` from either ${source ?? 'the other plugin'} or \`pwa()\``
+  return `remove \`manifest\` from either ${source ?? 'the other plugin'} or \`pwa()\``
 }
 
 function emitPwaManifest(ctx: BuildPluginContext, manifest: WebManifestConfig): void {
@@ -232,7 +230,7 @@ export function pwa(options: PwaOptions = {}): Pwa {
 
   const plugin = definePlugin({
     name: '@prunellejs/pwa',
-    after: ['@prunellejs/seo', '@prunellejs/i18n'],
+    after: ['@prunellejs/i18n'],
     inlineScripts: [registrationScript],
 
     bunPlugins: ({ lang }) => {

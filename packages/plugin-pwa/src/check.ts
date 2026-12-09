@@ -124,7 +124,7 @@ export function checkPwaManifest(ctx: CheckPluginContext, fallbackInfo?: WebMani
           'prunelle.config.ts',
           'manifest-missing',
           'no Web App Manifest found for PWA installability',
-          'configure `pwa({ manifest: { name, icons } })`, `seo({ manifest: { name, icons } })`, or add public/manifest.webmanifest',
+          'configure `pwa({ manifest: { name, icons } })` or add public/manifest.webmanifest',
         ),
       )
       return

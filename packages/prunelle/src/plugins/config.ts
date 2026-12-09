@@ -1,10 +1,9 @@
 // Config helpers: `defineConfig`, `definePlugin`, the known `prunelle.config.ts` keys, and the merge of its runtime keys with caller overrides.
 
 import type { PrunelleConfig, PrunellePlugin, ServerRuntimeConfig } from './types'
-import { withSiteConfigPlugin } from './site-config'
 
 export function defineConfig(config: PrunelleConfig): PrunelleConfig {
-  return withSiteConfigPlugin(config)
+  return config
 }
 
 // Typed as records so that a key added to the config types without being listed here fails the typecheck.

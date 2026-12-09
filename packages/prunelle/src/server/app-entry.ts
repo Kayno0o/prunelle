@@ -3,6 +3,9 @@
 import type { PrunelleConfig } from '../plugins/index'
 import type { EmbeddedServerConfig, PrunelleApp } from './http'
 import { resolveServerConfig } from '../plugins/index'
+import { withSiteConfigPlugin } from '../plugins/site-config'
+
+export { withSiteConfigPlugin }
 import { createServerFromEmbedded } from './index'
 
 /** The manifest, assets and paths the caller read or embedded; runtime keys set here win over `prunelle.config.ts`. */

@@ -52,8 +52,10 @@ export function siteConfigPlugin(config: SiteConfigKeys): PrunellePlugin | undef
   }
 }
 
-/** `config` with the plugin for its site keys put first, so a plugin may inject what it registers; a config that sets none is returned as it is. */
+/** `config` with the plugin for its site keys put first, whether it went through `defineConfig` or is a bare object; a config that sets none, or has the plugin already, is returned as it is. */
 export function withSiteConfigPlugin<T extends PrunelleConfig>(config: T): T {
+  if (config.plugins?.some(p => p.name === SITE_CONFIG_PLUGIN) === true)
+    return config
   const plugin = siteConfigPlugin(config)
   return plugin === undefined ? config : { ...config, plugins: [plugin, ...(config.plugins ?? [])] }
 }

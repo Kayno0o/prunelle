@@ -89,3 +89,53 @@ describe('redirects, favicon and fonts are core config keys (#438)', () => {
     expect(warnings.filter(w => w.includes('[link/broken]'))).toEqual([])
   })
 })
+
+describe('the three keys work in a bare object config too (#438)', () => {
+  function bareApp(config: string, files: Record<string, string> = {}): string {
+    const dir = makeApp({
+      'src/routes/index.tsx': PAGE,
+      'src/routes/new.tsx': 'export default function New() { return <h1>New</h1> }\n',
+      'prunelle.config.ts': `export default ${config}\n`,
+      ...files,
+    })
+    linkWorkspacePackages(dir)
+    return dir
+  }
+
+  it('serves redirects through testApp()', async () => {
+    const app = await testApp({ root: bareApp(`{ redirects: { '/old': '/new' } }`) })
+    try {
+      const res = await app.fetch('/old')
+      expect(res.status).toBe(301)
+      expect(res.headers.get('location')).toBe('/new')
+    }
+    finally {
+      await app.app.dispose?.()
+    }
+  })
+
+  it('writes _redirects from a real static build()', async () => {
+    const dir = bareApp(`{ redirects: { '/old': '/new' } }`)
+    await build({ root: dir, static: true, minify: false })
+    expect(readFileSync(join(dir, 'dist/_redirects'), 'utf8')).toBe('/old /new 301\n')
+  })
+
+  it('emits favicon and fonts through build() and links them through testApp()', async () => {
+    const dir = bareApp(`{ favicon: 'src/assets/icon.svg', fonts: [{ family: 'Body', src: 'src/assets/body.woff2' }] }`, {
+      'src/assets/icon.svg': '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+    })
+    await Bun.write(join(dir, 'src/assets/body.woff2'), FONT)
+    const manifest = await build({ root: dir, minify: false })
+    expect(manifest.publicFiles).toContain('favicon.svg')
+    expect(manifest.styles.some(s => s.includes('fonts-'))).toBe(true)
+    const app = await testApp({ root: dir })
+    try {
+      const html = await (await app.fetch('/')).text()
+      expect(html).toContain('<link rel="icon" href="/favicon.svg"')
+      expect(html).toContain('<link rel="preload" href="/_pru/fonts/body-')
+    }
+    finally {
+      await app.app.dispose?.()
+    }
+  })
+})

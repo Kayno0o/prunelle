@@ -6,6 +6,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { existsSync, readFileSync } from 'node:fs'
 import { join, relative, resolve, sep } from 'node:path'
 import { assertKnownConfigKeys } from './config'
+import { withSiteConfigPlugin } from './site-config'
 import { createAppContext, getAppContext, importWithAppContext } from './context'
 
 let configReloadSeq = 0
@@ -70,7 +71,7 @@ export async function loadConfig(
   }
   const config = mod.default ?? {}
   assertKnownConfigKeys(config)
-  return config
+  return withSiteConfigPlugin(config)
 }
 
 const STACK_LOCATION_RE = /:(\d+):(\d+)\)?$/
