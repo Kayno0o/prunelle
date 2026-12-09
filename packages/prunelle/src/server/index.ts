@@ -102,7 +102,7 @@ interface ActionDispatcherDeps {
   rateLimits: RateLimitStore
   isDev: boolean
   refuseCrossSite: (request: Request, check: OriginRefusal, cookieStore?: CookieStore, requestId?: string) => Response
-  checkBodyLimit: (request: Request, bodyLimited: boolean, cookieStore?: CookieStore, requestId?: string) => Promise<Request | Response>
+  checkBodyLimit: (request: Request, bodyLimited: boolean, cookieStore?: CookieStore, requestId?: string, limit?: number) => Promise<Request | Response>
   finish: (res: Response, request: Request, cookieStore?: CookieStore, requestId?: string, serverTiming?: string) => Response
   notifyError: NotifyError
   renderError: (error: unknown, cookieStore: CookieStore | undefined, url: URL, request: Request, ctx?: RequestContext) => Promise<Response>
@@ -138,7 +138,7 @@ function createActionDispatcher(deps: ActionDispatcherDeps) {
     if (!originCheck.ok)
       return refuseCrossSite(request, originCheck, existing?.cookieStore, requestId)
     if (actionHandler !== undefined) {
-      const checked = await checkBodyLimit(request, bodyLimited, existing?.cookieStore, requestId)
+      const checked = await checkBodyLimit(request, bodyLimited, existing?.cookieStore, requestId, registeredAction.act.maxBodySize)
       if (checked instanceof Response)
         return checked
       req = checked
@@ -410,7 +410,9 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
   const handleRequest = withCors === undefined ? handleInternalRequest : async (request: Request, remoteIp?: string, setIdleTimeout?: (seconds: number) => void): Promise<Response> => withCors(request, remoteIp, setIdleTimeout)
   const handle = observe?.(handleRequest) ?? handleRequest
 
-  const runRequest = (req: Request, remoteIp: string | undefined, setIdleTimeout: (seconds: number) => void): Promise<Response> => runWithAppContext(serverAppCtx, () => handleInternal(req, remoteIp, setIdleTimeout, true))
+  // Bun refuses a body past the largest cap an action takes, so every other route is held to the global cap here.
+  const serveBodyCap = actions.maxBodySize(maxRequestBodySize)
+  const runRequest = (req: Request, remoteIp: string | undefined, setIdleTimeout: (seconds: number) => void): Promise<Response> => runWithAppContext(serverAppCtx, () => handleInternal(req, remoteIp, setIdleTimeout, serveBodyCap === maxRequestBodySize))
   const upgrade = createUpgradeHandler({
     appCtx: serverAppCtx, pluginHost, pluginMiddlewaresFor, actions, resolveRequestId, trustProxy, httpsSite, consent, refuseCrossSite, finish, notifyError, serverError,
   })
@@ -425,7 +427,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
     healthPath, healthHandler, resolveRequestId, runRequest, runFast, notifyError, serverError, fileGone, observe, cors: corsWrap,
   })
 
-  return appFacade({ config, plugins, handle, upgrade, handlers, maxRequestBodySize, pluginHost, actions, inject: serverAppCtx.inject, streams, securityRecord })
+  return appFacade({ config, plugins, handle, upgrade, handlers, maxRequestBodySize: serveBodyCap, pluginHost, actions, inject: serverAppCtx.inject, streams, securityRecord })
 }
 
 interface FastDispatchDeps {

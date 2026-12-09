@@ -94,10 +94,11 @@ export function createRequestGuards(maxRequestBodySize: number, finish: Finish) 
     return finish(Response.json({ ok: false, status: 403, error: check.reason }, { status: 403 }), request, cookieStore, requestId)
   }
 
-  const checkBodyLimit = async (request: Request, bodyLimited: boolean, cookieStore?: CookieStore, requestId?: string): Promise<Request | Response> => {
-    if (bodyLimited)
+  // `bodyLimited`: Bun already refuses a body past the global cap, so only a lower cap needs checking here.
+  const checkBodyLimit = async (request: Request, bodyLimited: boolean, cookieStore?: CookieStore, requestId?: string, limit = maxRequestBodySize): Promise<Request | Response> => {
+    if (bodyLimited && limit >= maxRequestBodySize)
       return request
-    const bounded = await enforceRequestBodyLimit(request, maxRequestBodySize)
+    const bounded = await enforceRequestBodyLimit(request, limit)
     if (bounded.ok)
       return bounded.request
     const status = bounded.aborted ? 400 : 413

@@ -49,6 +49,8 @@ export interface ActionOptions {
   rateLimit?: RateLimit<ActionContext> | undefined
   /** Public form spam & abuse protection: rate limit, hidden honeypot field, and minimum render-to-submit time. */
   protect?: ActionProtectOptions | undefined
+  /** The largest body, in bytes, this action accepts, above or below the global `maxRequestBodySize`; a body past it gets a 413 before it is read whole. It never changes what any other route accepts. */
+  maxBodySize?: number | undefined
 }
 
 export interface ActionErrorFlash {
@@ -84,6 +86,7 @@ export interface ServerAction<Input, Output> {
   readonly flashFields: readonly string[] | undefined
   readonly rateLimit: RateLimit<ActionContext> | undefined
   readonly protect: ActionProtectOptions | undefined
+  readonly maxBodySize: number | undefined
   readonly handler: (input: never, ctx: ActionContext) => Output | Response | Promise<Output | Response>
   toString(): string
 }
@@ -112,7 +115,9 @@ export function action(
   const options = hasSchema ? maybeOpts : (maybeHandlerOrOpts as ActionOptions | undefined)
   if (options?.protect !== undefined)
     assertActionProtect(options.protect)
-  const effectiveRateLimit = options?.protect?.rateLimit ?? options?.rateLimit
+  if (options?.maxBodySize !== undefined && !(Number.isSafeInteger(options.maxBodySize) && options.maxBodySize > 0))
+    throw new Error(`prunelle: an action's maxBodySize must be a positive whole number of bytes, got ${String(options.maxBodySize)}: pass for example 10 * 1024 * 1024.`)
+  const effectiveRateLimit =options?.protect?.rateLimit ?? options?.rateLimit
   if (effectiveRateLimit !== undefined && options?.protect?.rateLimit === undefined)
     assertRateLimit(effectiveRateLimit, 'an action')
 
@@ -131,6 +136,7 @@ export function action(
     flashFields: { value: options?.flashFields, enumerable: false },
     rateLimit: { value: effectiveRateLimit, enumerable: false },
     protect: { value: options?.protect, enumerable: false },
+    maxBodySize: { value: options?.maxBodySize, enumerable: false },
     handler: { value: handler, enumerable: false },
     url: { value: '', writable: true, enumerable: true },
     toString: {

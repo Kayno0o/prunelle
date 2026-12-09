@@ -18,6 +18,8 @@ export interface ActionRegistry {
   byUrl: (url: string) => RegisteredAction | undefined
   /** Whether a registered action counts its calls with `rateLimit`. */
   rateLimited: () => boolean
+  /** The largest body any action accepts, `floor` (the global cap) when none takes more. */
+  maxBodySize: (floor: number) => number
   /** Runs an action with schema validation behind its folder's `_middleware.ts` chain, as an island call would. */
   invoke: <I, O>(act: ServerAction<I, O>, input: I, ctx: RequestContext) => Promise<ActionResult<O>>
   /** Runs `fn` as part of the request `ctx`, so the actions it calls run in that request. */
@@ -73,6 +75,7 @@ export function createActionRegistry(): ActionRegistry {
     },
     byUrl: url => handlers.get(url),
     rateLimited: () => [...handlers.values()].some(({ act }) => act.rateLimit !== undefined),
+    maxBodySize: floor => Math.max(floor, ...[...handlers.values()].map(({ act }) => act.maxBodySize ?? 0)),
     invoke,
     run: (ctx, fn) => runInRequest({ ctx, actions: registry }, fn),
   }

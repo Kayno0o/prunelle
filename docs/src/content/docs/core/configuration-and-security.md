@@ -41,8 +41,7 @@ Any unknown key fails `prunelle check`, `prunelle dev`, and `prunelle build`, na
 | `trustedOrigins` | `undefined` | Extra origins allowed by CSRF checks (e.g. `['https://app.example.com']`). |
 | `cors` | `undefined` | Origins whose scripts may call the app, answered with CORS headers and their preflight: see [Cross-origin requests](#cross-origin-requests-cors). |
 | `trustProxy` | `false` | Reverse proxies in front of Prunelle: `true` for 1 hop, or `N` hops (e.g. `2` for CDN + nginx). |
-| `maxRequestBodySize` | `1048576` (1 MiB) | Maximum request body size before returning `413 Payload Too Large`. |
-| `navigation` | `{ viewTransitions: true, prefetch: 'conservative', prerender: false }` | Zero-JS cross-document view transitions and Speculation Rules: see [Page changes](/docs/core/routing-and-layouts#page-changes). |
+| `maxRequestBodySize` | `1048576` (1 MiB) | Maximum request body size before returning `413 Payload Too Large`; an action can set its own with `maxBodySize` (see [Server Actions](/docs/core/server-actions)). || `navigation` | `{ viewTransitions: true, prefetch: 'conservative', prerender: false }` | Zero-JS cross-document view transitions and Speculation Rules: see [Page changes](/docs/core/routing-and-layouts#page-changes). |
 | `routeCache` | `{ maxEntries: 500, maxBytes: 33554432 }` | Bounded in-memory LRU cache for routes exporting `cache` (`false` to disable). |
 | `store` | `undefined` | The store every process of the app shares: a SQLite file (`'data/app.db'`, relative to the app root) or a `postgres://` URL. Rate limits then count across processes and `@prunellejs/live` messages reach every one. See [Several processes, one store](/docs/production/deploy-and-compile#several-processes-one-store). |
 | `autoPrerender` | `false` | Automatically prerender static pages that read nothing from the request or clock. |

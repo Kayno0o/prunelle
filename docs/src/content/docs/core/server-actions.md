@@ -95,6 +95,16 @@ export const sendMessage = action(
 
 Prunelle injects the hidden honeypot input and HMAC-signed `_pru_ts` timestamp (bound to the action URL) inside `<form action={fn}>` automatically (**0 B** JS), rejecting rate-limit bursts with `429` + `Retry-After` before body parsing and rejecting bots or instant submits with `400` (or flash + `303` for zero-JS forms) before the handler runs. Set `PRUNELLE_FORM_SECRET` (or `AUTH_SECRET`) in production when using `minTime` so signed timestamps survive restarts and work across instances (Prunelle logs a production warning when each `minTime` action is defined if neither is set; the signing key is derived from that secret with HKDF, so it is never the secret itself). The timestamp is signed on each request, so a page holding a `minTime` form is rendered by the server: `prunelle check` and `prunelle build` refuse one that exports `prerender = true` or `cache` (`action/min-time-frozen`), `prunelle build --static` refuses to export one, and `autoPrerender` skips it. For the same reason, a `minTime` form only an island renders in the browser (after a click, say) carries no timestamp and is refused: render it in the first render and hide it until needed (an island form the server renders keeps its fields through hydration), and `prunelle dev` logs this once per action. `prunelle check` warns on unguarded public form actions without `protect`, and `testApp().submit(action, fields)` fills a clean honeypot and aged timestamp automatically in tests.
 
+### Body size cap (`maxBodySize`)
+
+Every request body is capped by `maxRequestBodySize` (1 MiB by default). An action that takes more, an image upload say, or less, a login, passes its own cap in bytes as `maxBodySize`:
+
+```ts
+export const uploadTierImage = action(imageSchema, saveImage, { maxBodySize: 10 * 1024 * 1024 })
+```
+
+A body past it is refused with `413` before it is read whole, from `Content-Length` when the client sends one and as soon as the stream passes the cap when it does not. The cap belongs to that action alone: every other route and action keeps `maxRequestBodySize`, even when the server has to accept bigger bodies for this one. A cap that is not a positive whole number throws when the action is declared.
+
 ## Progressive island forms (`useAction`)
 
 For inline pending states, field errors, and instant feedback inside an island — while still working before hydration or without JS — wire `useAction(fn, options?)` from `prunelle`:
