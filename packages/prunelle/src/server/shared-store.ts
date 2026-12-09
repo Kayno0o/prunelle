@@ -10,8 +10,8 @@ export interface SharedStore {
   /** The SQLite file, for a plugin that opens it itself (auth, jobs); `undefined` on Postgres. */
   readonly file: string | undefined
   readonly sql: SQL
-  /** Counts a hit of `key` unless `max` hits already fall within the window; returns 0, or the whole seconds until a hit would pass. */
-  hit(scope: string, key: string, max: number, windowMs: number): Promise<number>
+  /** Counts `cost` hits (default 1) of `key` together unless they would pass `max` within the window; returns 0, or the whole seconds until they would pass. */
+  hit(scope: string, key: string, max: number, windowMs: number, cost?: number): Promise<number>
   /** The seconds `hit` would answer, counting nothing. */
   peek(scope: string, key: string, max: number, windowMs: number): Promise<number>
   /** Hands `payload` to the subscribers of `channel` in every other process, as they read it: the caller acts on it in its own process itself. */
@@ -93,18 +93,21 @@ function callListener(channel: string, onMessage: (payload: string) => void, pay
 interface MessageRow { id: number | string, channel: string, payload: string, origin: string }
 
 function rateCounter(sql: SQL, kind: Kind, prepare: () => Promise<void>): Pick<SharedStore, 'hit' | 'peek'> {
-  async function secondsUntilFree(scope: string, key: string, max: number, windowMs: number, now: number): Promise<number> {
-    const rows: { at: number | string }[] = await sql`select at from prunelle_rate_hits where scope = ${scope} and key = ${key} and at > ${now - windowMs} order by at desc limit ${max}`
-    return rows.length < max ? 0 : Math.max(1, Math.ceil((Number(rows[max - 1]!.at) + windowMs - now) / 1000))
+  // `slots` is how many hits may stay in the window for the request to fit: `max` for one hit, `max - cost + 1` for a batch.
+  async function secondsUntilFree(scope: string, key: string, slots: number, windowMs: number, now: number): Promise<number> {
+    const rows: { at: number | string }[] = await sql`select at from prunelle_rate_hits where scope = ${scope} and key = ${key} and at > ${now - windowMs} order by at desc limit ${slots}`
+    return rows.length < slots ? 0 : Math.max(1, Math.ceil((Number(rows[slots - 1]!.at) + windowMs - now) / 1000))
   }
 
   return {
-    async hit(scope, key, max, windowMs) {
+    async hit(scope, key, max, windowMs, cost = 1) {
+      if (cost > max)
+        return Math.ceil(windowMs / 1000)
       await prepare()
       const now = Date.now()
       // One statement, which SQLite's single writer runs alone; Postgres runs them side by side, so a lock on the key makes the count and the insert one step there.
       const counted = async (tx: SQL): Promise<number> => {
-        const inserted = await tx`insert into prunelle_rate_hits (scope, key, at, expires) select ${scope}, ${key}, ${now}, ${now + windowMs} where (select count(*) from prunelle_rate_hits where scope = ${scope} and key = ${key} and at > ${now - windowMs}) < ${max}`
+        const inserted = await tx`insert into prunelle_rate_hits (scope, key, at, expires) with recursive n(i) as (select 1 union all select i + 1 from n where i < ${cost}) select ${scope}, ${key}, ${now}, ${now + windowMs} from n where (select count(*) from prunelle_rate_hits where scope = ${scope} and key = ${key} and at > ${now - windowMs}) + ${cost} <= ${max}`
         return inserted.count
       }
       const count = kind === 'sqlite'
@@ -113,7 +116,7 @@ function rateCounter(sql: SQL, kind: Kind, prepare: () => Promise<void>): Pick<S
           await tx`select pg_advisory_xact_lock(hashtextextended(${`${scope}\n${key}`}, 0))`
           return counted(tx)
         })
-      return count > 0 ? 0 : secondsUntilFree(scope, key, max, windowMs, now)
+      return count > 0 ? 0 : secondsUntilFree(scope, key, max - cost + 1, windowMs, now)
     },
     async peek(scope, key, max, windowMs) {
       await prepare()

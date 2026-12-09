@@ -305,8 +305,9 @@ export function createDocumentHooks(options: DocumentHooksOptions) {
     collectedParts: string,
     baseHeadTags: readonly string[] | undefined,
     url: URL,
-    req?: Request,
-    ctx?: RequestContext,
+    req: Request | undefined,
+    ctx: RequestContext | undefined,
+    status: number,
   ): Promise<ResolvedDocumentHead> {
     const headCtx = ctx ?? makeRequestContext(req ?? new Request(url.toString()), {}, { trustProxy, url }).ctx
     const htmlAttrs: Record<string, string> = { ...rctx.htmlAttrs }
@@ -328,6 +329,7 @@ export function createDocumentHooks(options: DocumentHooksOptions) {
     )
 
     const docHead: DocumentHeadContext = {
+      status,
       get lang() {
         return htmlAttrs.lang ?? currentLang
       },
@@ -379,6 +381,7 @@ export function createDocumentHooks(options: DocumentHooksOptions) {
     url: URL,
     req?: Request,
     ctx?: RequestContext,
+    status = 200,
   ): ResolvedDocumentHead | Promise<ResolvedDocumentHead> {
     const parts = rctx.headParts
     const collectedParts = parts.length === 0 ? '' : parts.length === 1 ? parts[0]! : parts.join('')
@@ -390,7 +393,7 @@ export function createDocumentHooks(options: DocumentHooksOptions) {
         styleHashes: EMPTY_STYLE_HASHES,
       }
     }
-    return resolveDocumentHeadAsync(rctx, collectedParts, baseHeadTags, url, req, ctx)
+    return resolveDocumentHeadAsync(rctx, collectedParts, baseHeadTags, url, req, ctx, status)
   }
 
   async function applyHtmlTransforms(html: string, url: URL, req?: Request, ctx?: RequestContext): Promise<string> {

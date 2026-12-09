@@ -66,13 +66,17 @@ export interface ServerAppContextOptions extends Omit<CreateAppContextOptions, '
 
 /** The server's app context, holding the cookie inventory `<CookieTable>` renders. */
 export function createServerAppContext({ parent, registerPublicFromDisk, consent, manifest, plugins, lang, ...options }: ServerAppContextOptions): AppRuntimeContext {
-  const appCtx = createAppContext({
-    ...options,
-    onRegisterPublicFile: (rel) => {
-      parent?.registerPublicFile(rel)
-      registerPublicFromDisk(options.publicDir, rel)
-    },
-  })
+  const appCtx: AppRuntimeContext = {
+    ...createAppContext({
+      ...options,
+      onRegisterPublicFile: (rel) => {
+        parent?.registerPublicFile(rel)
+        registerPublicFromDisk(options.publicDir, rel)
+      },
+    }),
+    // The server's own services are server-scoped: the build's are the parent's.
+    injectBuild: key => parent?.injectBuild(key),
+  }
   appCtx.provide(COOKIE_INVENTORY, cookieInventory({ consent, manifest, plugins, site: options.site, lang }))
   return appCtx
 }

@@ -19,7 +19,9 @@ export interface PrunelleLocals {}
 /** The app's route patterns, filled in by the `prunelle-routes.d.ts` that `prunelle dev`, `build` and `check` write beside the routes folder. */
 export interface PrunelleRoutes {}
 export { createServer } from './loader'
-export { createRateLimitStore, rateLimitAddress } from './rate-limit'
+export { getAppContext } from '../plugins/context'
+export type { AppRuntimeContext } from '../plugins/context'
+export { createRateLimitStore, rateLimitAddress, rateLimitKey } from './rate-limit'
 export type { RateLimit, RateLimiter, RateLimitStore, RateLimitStoreOptions } from './rate-limit'
 export { readStringFields } from './request-body'
 export { parseStoreSpec, SHARED_STORE } from './shared-store'

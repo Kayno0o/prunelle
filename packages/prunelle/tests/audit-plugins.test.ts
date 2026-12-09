@@ -54,6 +54,7 @@ describe('Batch 5 Audit — Ecosystem Plugins & Publish Script (#3526)', () => {
       const ctx = makeCtx('https://example.com/deals/$&/$$/$\'/end', { locale: 'en' })
       const added: string[] = []
       const docHead = {
+        status: 200,
         lang: 'en',
         htmlAttrs: {} as Record<string, string>,
         title: 'Save $& $` $\' $$ now' as string | undefined,
@@ -99,6 +100,7 @@ describe('Batch 5 Audit — Ecosystem Plugins & Publish Script (#3526)', () => {
       const ctx = makeCtx('https://example.com/price/$&/$\'/$$?a=1', { locale: 'en' })
       const added: string[] = []
       const docHead = {
+        status: 200,
         lang: 'en',
         htmlAttrs: {} as Record<string, string>,
         title: 'Hi' as string | undefined,

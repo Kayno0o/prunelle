@@ -344,7 +344,7 @@ export function createFallbackPages(options: FallbackPagesOptions) {
         return wrapped
       })
       const { hasIslands, eagerChunks } = resolveRenderedIslands(rctx, body)
-      const docHead = await document.resolveDocumentHead(rctx, manifest.headTags, effUrl, req, ctx)
+      const docHead = await document.resolveDocumentHead(rctx, manifest.headTags, effUrl, req, ctx, status)
       const docHtml = renderDocument({
         ...page.doc,
         body,

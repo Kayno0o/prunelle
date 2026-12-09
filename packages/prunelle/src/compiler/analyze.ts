@@ -60,6 +60,8 @@ export interface ModuleAnalysis extends Interactivity {
   /** Lazily cached expression type/primitivity context shared between SSR and DOM compilers. */
   exprContext?: ExprContext | undefined
   hasPrerender: boolean
+  /** The language tag of a literal `export const lang = 'fr'`. */
+  lang?: string | undefined
   /** True when the module explicitly exports `prerender = false`. */
   prerenderFalse: boolean
   /** Parsed `export const cache = ...` policy when present and valid. */
@@ -290,6 +292,7 @@ interface DeclarationScan {
   hasLoadExport: boolean
   hasPaths: boolean
   hasPrerender: boolean
+  lang?: string | undefined
   prerenderFalse: boolean
   defaultHydrate: string | undefined
   exportedActions: string[]
@@ -399,6 +402,8 @@ function scanExportedDeclaration(scan: DeclarationScan, decl: NonNullable<Export
         else if (d.init.value === false)
           scan.prerenderFalse = true
       }
+      if (name === 'lang' && d.init?.type === 'Literal' && typeof d.init.value === 'string')
+        scan.lang = d.init.value
       if (name === 'hydrate' && d.init !== null)
         scan.defaultHydrate = checkExportHydrate(d.init, filename)
       if (d.init !== null && isActionCall(d.init, imports.actionLocalName, imports.serverNamespaces)) {
@@ -634,6 +639,7 @@ export function analyzeModule(filename: string, code: string, program: Program =
     hasJsxSpread: body.hasJsxSpread,
     jsxNodes,
     hasPrerender: decls.hasPrerender,
+    ...(decls.lang !== undefined ? { lang: decls.lang } : {}),
     prerenderFalse: decls.prerenderFalse,
     ...(cacheExport.spec !== undefined ? { cache: cacheExport.spec } : {}),
     hasPaths: decls.hasPaths,

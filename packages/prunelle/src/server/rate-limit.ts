@@ -13,8 +13,8 @@ export interface RateLimit<Ctx extends { ip?: string | undefined } = { ip?: stri
 }
 
 export interface RateLimiter {
-  /** Counts a request from `key` and returns 0; past the limit, counts nothing and returns the whole seconds until the next request would pass. A promise when the app shares a `store`. */
-  hit(key: string): number | Promise<number>
+  /** Counts a request from `key` and returns 0; past the limit, counts nothing and returns the whole seconds until the next request would pass. `cost` requests (a batch, default 1) count together or not at all: a `cost` above the limit's `max` never passes. A promise when the app shares a `store`. */
+  hit(key: string, cost?: number): number | Promise<number>
   /** The seconds `hit(key)` would answer, counting nothing: 0 while `key` is under the limit. */
   peek(key: string): number | Promise<number>
 }
@@ -67,6 +67,13 @@ export function assertRateLimit(limit: Pick<RateLimit, 'max' | 'windowMs'>, wher
     throw new Error(`prunelle: rateLimit.windowMs of ${where} is ${String(limit.windowMs)}; give the window in milliseconds, above 0.`)
 }
 
+/** Throws unless `cost` is a whole number of 1 or more; returns it. */
+export function assertCost(cost: number): number {
+  if (!Number.isInteger(cost) || cost < 1)
+    throw new Error(`prunelle: rate limit cost is ${String(cost)}; give a whole number of requests, 1 or more.`)
+  return cost
+}
+
 export function createRateLimitStore(options: RateLimitStoreOptions = {}): RateLimitStore {
   return makeRateLimitStore(options, false)
 }
@@ -89,8 +96,9 @@ function makeRateLimitStore(options: RateLimitStoreOptions, own: boolean): RateL
     },
   }
 
-  function secondsUntilFree(hits: readonly number[], max: number, windowMs: number, now: number): number {
-    return Math.max(1, Math.ceil((hits[hits.length - max]! + windowMs - now) / 1000))
+  // `slots` is how many hits may stay in the window for the request to fit: `max` for one, `max - cost + 1` for a batch.
+  function secondsUntilFree(hits: readonly number[], slots: number, windowMs: number, now: number): number {
+    return Math.max(1, Math.ceil((hits[hits.length - slots]! + windowMs - now) / 1000))
   }
 
   function trim(bucket: Bucket, hits: number[], now: number): void {
@@ -133,7 +141,7 @@ function makeRateLimitStore(options: RateLimitStoreOptions, own: boolean): RateL
       const { max, windowMs } = limit
       const shared = options.shared
       if (shared !== undefined && name !== undefined)
-        return { hit: async key => shared.hit(name, key, max, windowMs), peek: async key => shared.peek(name, key, max, windowMs) }
+        return { hit: async (key, cost = 1) => shared.hit(name, key, max, windowMs, assertCost(cost)), peek: async key => shared.peek(name, key, max, windowMs) }
       const bucket: Bucket = { entries: new Map(), windowMs, hitCount: 0 }
       buckets.push(bucket)
       if (!own)
@@ -143,7 +151,8 @@ function makeRateLimitStore(options: RateLimitStoreOptions, own: boolean): RateL
         timer.unref()
       }
       return {
-        hit(key) {
+        hit(key, cost = 1) {
+          assertCost(cost)
           const now = Date.now()
           const existing = bucket.entries.get(key)
           const hits = existing ?? []
@@ -155,10 +164,13 @@ function makeRateLimitStore(options: RateLimitStoreOptions, own: boolean): RateL
             totalKeys++
           }
           bucket.entries.set(key, hits)
-          if (hits.length >= max)
-            return secondsUntilFree(hits, max, windowMs, now)
-          hits.push(now)
-          bucket.hitCount++
+          if (cost > max)
+            return Math.ceil(windowMs / 1000)
+          if (hits.length + cost > max)
+            return secondsUntilFree(hits, max - cost + 1, windowMs, now)
+          for (let i = 0; i < cost; i++)
+            hits.push(now)
+          bucket.hitCount += cost
           evict(bucket)
           return 0
         },

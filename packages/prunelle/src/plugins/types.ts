@@ -188,7 +188,7 @@ export interface ServerPluginAPI {
   route(method: string, path: string, handler: (ctx: RequestContext) => Response | Promise<Response>, options?: PluginRouteOptions): void
   /** Register a WebSocket upgrade endpoint at `path`: returns a `Response` to refuse or `{ open, message, close, drain }` to accept. */
   ws(path: string, handler: WebSocketUpgradeHandler, options?: PluginWebSocketOptions): void
-  /** A limiter counting in this server's store, for limits a route option cannot express (per account, per email): `await hit(key)` returns 0, or the seconds to wait, and `peek(key)` answers the same without counting. With a shared `store`, every process counts one window per `name` (default: the plugin's name and the call's order). */
+  /** A limiter counting in this server's store, for limits a route option cannot express (per account, per email): `await hit(key)` returns 0, or the seconds to wait (`hit(key, cost)` counts a batch of `cost` calls together or none), and `peek(key)` answers the same without counting. With a shared `store`, every process counts one window per `name` (default: the plugin's name and the call's order). */
   rateLimiter(limit: Pick<RateLimit, 'max' | 'windowMs'>, name?: string): RateLimiter
   /** Rewrite an incoming pathname before route matching (e.g. strip /fr locale prefix). */
   rewrite(fn: (pathname: string, ctx: RequestContext) => string | undefined): void
@@ -247,6 +247,8 @@ export interface ServerErrorInfo {
 }
 
 export interface DocumentHeadContext {
+  /** The HTTP status of the document: 200 for a page, the status of the page (404, 500...) for a status page. */
+  readonly status: number
   /** Current document `lang` attribute (mutating sets `<html lang="...">`). */
   lang: string
   /** Extra attributes emitted on `<html>`. */

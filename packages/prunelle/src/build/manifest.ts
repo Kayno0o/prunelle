@@ -31,6 +31,8 @@ export interface RouteManifestEntry {
   middlewares: string[]
   /** True when the route is an API endpoint (exports no `default` page or handles `GET` directly). */
   isApi?: boolean | undefined
+  /** The language tag of the page's literal `export const lang = 'fr'`: a page written in one language, which a multilingual app does not translate. */
+  lang?: string | undefined
   hasLoad?: boolean | undefined
   isIsland?: boolean | undefined
   islandChunk?: string | undefined
@@ -261,6 +263,7 @@ export function buildRouteEntries(options: {
       layouts: layoutSrcs.map(toOutRel),
       middlewares: middlewareSrcs.map(toOutRel),
       ...(isApi ? { isApi: true } : {}),
+      ...(analysis?.lang !== undefined ? { lang: analysis.lang } : {}),
       hasLoad: analysis?.hasLoadExport,
       isIsland: page?.interactive,
       islandChunk: islandChunks.get(`${file}#default`),

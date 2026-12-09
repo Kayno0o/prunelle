@@ -14,6 +14,11 @@ export interface AppRuntimeContext {
   readonly nodeEnv?: string | undefined
   provide<T>(key: ServiceKey<T>, value: T): void
   inject<T>(key: ServiceKey<T>): T | undefined
+  /**
+   * A service the build's `build()` hook provided, from the build context itself, or from the server the prerender runs, whose bundle has its own context.
+   * Undefined outside a build: a server started after it, or one started by hand, sees none.
+   */
+  injectBuild<T>(key: ServiceKey<T>): T | undefined
   registerPublicFile(relPath: string): void
 }
 
@@ -67,6 +72,9 @@ export function createAppContext(options: CreateAppContextOptions): AppRuntimeCo
       services.set(key.name, value)
     },
     inject<T>(key: ServiceKey<T>): T | undefined {
+      return services.get(key.name) as T | undefined
+    },
+    injectBuild<T>(key: ServiceKey<T>): T | undefined {
       return services.get(key.name) as T | undefined
     },
     registerPublicFile(relPath: string): void {
