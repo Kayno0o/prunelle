@@ -1,6 +1,6 @@
 {
   "name": "@prunellejs/images",
-  "version": "0.11.4",
+  "version": "0.11.5",
   "description": "Build-time responsive AVIF/WebP image optimization plugin for Prunelle",
   "license": "MIT",
   "type": "module",
@@ -22,6 +22,6 @@
     "directory": "packages/plugin-images"
   },
   "peerDependencies": {
-    "prunelle": "^0.11.4"
+    "prunelle": "^0.11.5"
   }
 }
