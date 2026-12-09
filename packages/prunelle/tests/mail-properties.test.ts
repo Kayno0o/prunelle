@@ -97,8 +97,10 @@ describe('buildMimeMessage enforces header injection safety, RFC 2047/folding ro
   })
 
   test('round-trips RFC 2047 subjects/display names and folded ASCII whitespace, omits Bcc, uses +0000 Date, and wraps base64/RFC 2231 attachments', () => {
-    const unicodeChunk = fc.constantFrom('café', '日本語', '🚀', 'hello', 'été', 'naïve', 'résumé')
-    const unicodeSubject = fc.array(unicodeChunk, { minLength: 2, maxLength: 10 }).map(w => w.join(' '))
+    const nonAsciiChunk = fc.constantFrom('café', '日本語', '🚀', 'été', 'naïve', 'résumé')
+    const unicodeChunk = fc.oneof(nonAsciiChunk, fc.constant('hello'))
+    const unicodeSubject = fc.tuple(nonAsciiChunk, fc.array(unicodeChunk, { minLength: 1, maxLength: 9 }))
+      .map(([first, rest]) => [first, ...rest].join(' '))
     const asciiToken = fc.stringMatching(/^[A-Za-z0-9]{1,12}$/)
     const asciiSpaces = fc.constantFrom(' ', '  ', '   ')
     const asciiSubject = fc.array(fc.tuple(asciiToken, asciiSpaces), { minLength: 1, maxLength: 16 })

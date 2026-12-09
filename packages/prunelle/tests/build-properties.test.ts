@@ -557,7 +557,8 @@ describe('path confinement, assetPrefix, outDir safety and public dotfile rules 
         expect(isInside(dir, dir)).toBe(false)
         expect(isInside(dir, dir, { orSame: true })).toBe(true)
 
-        const escaped = resolve(dir, ...Array.from({ length: climbUp }, () => '..'), siblingTail)
+        const escapedName = baseParts.includes(siblingTail) ? `${siblingTail}-out` : siblingTail
+        const escaped = resolve(dir, ...Array.from({ length: climbUp }, () => '..'), escapedName)
         expect(isInside(dir, escaped)).toBe(false)
         expect(isInside(dir, escaped, { orSame: true })).toBe(false)
 
