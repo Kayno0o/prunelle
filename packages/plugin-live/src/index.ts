@@ -263,6 +263,7 @@ function openRoomStream<TMember>(
 }
 
 const PER_PROCESS_NOTE = 'publish() reaches the streams of its own process only'
+const STORE_NOTE = 'live members(), size() and coalesce() cover the streams of their own process only'
 
 function createEndpointPlugin<TMessage, TMember>(
   opts: RoomsEndpointOptions<TMember>,
@@ -291,7 +292,6 @@ function createEndpointPlugin<TMessage, TMember>(
 
   return definePlugin({
     name: `@prunellejs/live:${opts.path}`,
-    perProcess: PER_PROCESS_NOTE,
     check(ctx) {
       if (opts.authorize === undefined)
         ctx.warn(`prunelle.config.ts:1:1: warning: [live/authorize] the channel at ${opts.path} has no authorize, so anyone who can reach it joins the room and reads what it publishes: pass authorize(ctx, room) to say who may join, or authorize: () => true to say the channel is public.`)
@@ -404,7 +404,7 @@ export function createRooms<TMessage, TMember = undefined>(
   const textReplay = createReplayBuffer<string>(replayLimit)
   const membership = createMembership<TMember>(() => relay.syncSubscription())
   const { map, size } = membership
-  const relay = createRelay(map, byteReplay.remember, textReplay.remember, replayLimit, () => membership.active() > 0, () => handlers.size > 0)
+  const relay = createRelay(map, byteReplay.remember, textReplay.remember, replayLimit, () => replayLimit > 0 || membership.active() > 0, () => handlers.size > 0)
 
   function publish(room: string, message: TMessage, options?: string | PublishOptions<TMember>, eventId?: string): void {
     const { event, id, except, to } = typeof options === 'object' ? options : { event: options, id: eventId }
@@ -488,11 +488,12 @@ export function createRooms<TMessage, TMember = undefined>(
   const plugin = options.path === undefined
     ? definePlugin({
         name: options.name !== undefined && options.name.length > 0 ? `@prunellejs/live:${options.name}` : '@prunellejs/live',
-        perProcess: PER_PROCESS_NOTE,
         server(api) {
           started = true
           api.onShutdown(closeAll)
           relay.link(api, channelName)
+          if (relay.linked() && channelName.startsWith('anon:'))
+            console.warn('@prunellejs/live: a createRooms() with no `name` gets a channel of its own in each process, so what it publishes never crosses processes under a `store`: pass name: \'<channel>\' to share it.')
         },
       })
     : createEndpointPlugin(options, channelName, roomState, handlers, () => { started = true }, relay.link, closeAll)
@@ -512,5 +513,7 @@ export function createRooms<TMessage, TMember = undefined>(
     coalesce,
     stream,
   }
+  // A getter, so `prunelle start --workers` reads it after the server started and knows whether a `store` relays publish().
+  Object.defineProperty(handle, 'perProcess', { enumerable: true, get: () => relay.linked() ? STORE_NOTE : PER_PROCESS_NOTE })
   return handle
 }

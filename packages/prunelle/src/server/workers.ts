@@ -51,15 +51,13 @@ export interface PerProcessInput {
   plugins: readonly { perProcess?: string | undefined }[]
 }
 
-/** What each process keeps alone when several serve the app with no `store`, one clause each. */
+/** What each process keeps alone when several serve the app, one clause each: a `store` shares the named limiters and the cache, and a plugin's clause says what it still keeps once one is set. */
 export function perProcessState(input: PerProcessInput): string[] {
-  // A `store` shares the named limiters; the ones counting in memory stay per process.
-  if (input.store !== undefined)
-    return input.limiters > 0 ? [RATE_LIMIT_CLAUSE] : []
   const clauses: string[] = []
-  if (input.limiters > 0 || input.actionsRateLimited)
+  const shared = input.store !== undefined
+  if (shared ? input.limiters > 0 : input.limiters > 0 || input.actionsRateLimited)
     clauses.push(RATE_LIMIT_CLAUSE)
-  if (input.cachedRoutes)
+  if (!shared && input.cachedRoutes)
     clauses.push('invalidateCache() drops a cached page in the process that ran it only')
   for (const plugin of input.plugins) {
     if (plugin.perProcess !== undefined)

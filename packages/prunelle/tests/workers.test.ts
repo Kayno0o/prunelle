@@ -63,11 +63,15 @@ describe('#339 --workers: its value and the state each process keeps', () => {
     expect(perProcessState({ ...none, actionsRateLimited: true })).toEqual(['each counts rate limits alone, so a client gets its limit once per process'])
     expect(perProcessState({ ...none, cachedRoutes: true })).toEqual(['invalidateCache() drops a cached page in the process that ran it only'])
     expect(perProcessState({ ...none, plugins: [{}, { perProcess: 'publish() reaches the streams of its own process only' }] })).toEqual(['publish() reaches the streams of its own process only'])
-    expect(perProcessState({ store: 'data/app.db', limiters: 0, actionsRateLimited: true, cachedRoutes: true, plugins: [{ perProcess: 'x' }] })).toEqual([])
+    expect(perProcessState({ store: 'data/app.db', limiters: 0, actionsRateLimited: true, cachedRoutes: true, plugins: [{}] })).toEqual([])
+  })
+
+  it('lists a plugin\'s clause under a store too, for what it still keeps per process', () => {
+    expect(perProcessState({ store: 'data/app.db', limiters: 0, actionsRateLimited: false, cachedRoutes: false, plugins: [{ perProcess: 'x' }] })).toEqual(['x'])
   })
 
   it('still lists the rate limits that count in memory when a store shares the rest', () => {
-    expect(perProcessState({ store: 'data/app.db', limiters: 1, actionsRateLimited: true, cachedRoutes: true, plugins: [{ perProcess: 'x' }] })).toEqual(['each counts rate limits alone, so a client gets its limit once per process'])
+    expect(perProcessState({ store: 'data/app.db', limiters: 1, actionsRateLimited: true, cachedRoutes: true, plugins: [{}] })).toEqual(['each counts rate limits alone, so a client gets its limit once per process'])
   })
 })
 

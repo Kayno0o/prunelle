@@ -138,7 +138,7 @@ Without `store`, nothing changes: each process keeps its own counts and rooms, a
 
 Give each app its own database or SQLite file. The channels, the `prunelle_messages` table and the rate-limit scopes carry no app name, so a staging and a production app pointed at one Postgres database would see each other's live messages, cache invalidations and rate-limit rows.
 
-`--workers` still warns about rate limits that count in memory when a `store` is set: limiters made with `createRateLimitStore()` and the ones a plugin leaves unnamed keep their counts per process, `store` or not.
+`--workers` still warns when a `store` is set about what stays per process: rate limits that count in memory (limiters made with `createRateLimitStore()` and the ones a plugin leaves unnamed, `store` or not) and what a plugin names, such as the `members()`, `size()` and `coalesce()` of `@prunellejs/live`.
 
 ### Personal data in the store
 
@@ -152,7 +152,7 @@ Give each app its own database or SQLite file. The channels, the `prunelle_messa
 | :--- | :--- | :--- |
 | Rate limits, auth lockouts included | Each counts alone: a client gets twice its limit. | `store` |
 | Cached pages (`export const cache`) | Each keeps its own copy, within its own `routeCache` caps, and `invalidateCache()` drops only the copy of the instance that ran it. | `store` carries the drop to every instance; the copies stay per process. |
-| `@prunellejs/live` rooms | `publish()` reaches the streams of its own instance only. | `store`. `members()`, `size()`, coalesced presence and the `replay` buffer stay per process, so a client reconnecting to the other instance misses what that one never saw. |
+| `@prunellejs/live` rooms | `publish()` reaches the streams of its own instance only. | `store`. `members()`, `size()` and coalesced presence stay per process. With `replay` every instance stays subscribed, so each keeps the buffer and a reconnecting client gets what it missed from whichever one it reaches. |
 | The app's signing secret: a form's `protect` timestamp, and the errors a failed zero-JS form carries to the page that shows them | Each makes a random one at start: a form rendered by one instance is refused by the other, and the field errors are lost. The workers of one `--workers` start share theirs. | `PRUNELLE_FORM_SECRET`, else `AUTH_SECRET`. A production start warns while neither is set and a form uses `protect.minTime`. |
 | `@prunellejs/auth` accounts and sessions | In memory, refused at a production start. | A SQLite `store`, or `createAuth({ store: sqliteAuthStore('data/auth.db') })`: one machine. Across machines, an `AuthStore` of your own. |
 | `@prunellejs/auth` secret (two-factor seeds, passkey and OAuth cookies) | Refused at a production start. | `AUTH_SECRET`, the same on every instance. |

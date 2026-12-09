@@ -94,7 +94,7 @@ function fanOutText<TMember>(set: Set<Subscriber<TMember>>, frame: string, recip
 }
 
 // Hands each frame to this process's subscribers and, once linked to the app's `store`, to every other process's.
-// Subscribes to the shared store only while at least one local connection is open so idle processes do not poll SQLite.
+// Subscribes to the shared store only while at least one local connection is open so idle processes do not poll SQLite, or always with `replay`: an idle process must keep the events a reconnecting client asks for, and a subscription that starts on the first join would miss the ones in flight.
 export function createRelay<TMember>(
   map: Map<string, Set<Subscriber<TMember>>>,
   rememberBytes: (room: string, id: string, chunk: Uint8Array) => void,
@@ -106,6 +106,8 @@ export function createRelay<TMember>(
   let forward: ((room: string, frame: string, eventId: string | undefined, to: string | undefined) => void) | undefined
   let subscription: (() => void) | undefined
   let connectStore: (() => () => void) | undefined
+  // `prunelle dev` starts a server before it stops the one it replaces: only the latest link may unlink on shutdown.
+  let generation = 0
 
   // A message for some of the room only is never replayed: a reconnecting client is not the one it was meant for.
   const kept = (eventId: string | undefined, recipients: Recipients<TMember> | undefined): eventId is string =>
@@ -150,6 +152,7 @@ export function createRelay<TMember>(
     if (store === undefined)
       return
     unsubscribe()
+    const mine = ++generation
     const channel = `live:${name}`
     const onStoreMessage = (payload: string) => {
       const { room, frame, eventId, to } = JSON.parse(payload) as { room: string, frame: string, eventId?: string, to?: string }
@@ -168,6 +171,8 @@ export function createRelay<TMember>(
     connectStore = () => store.subscribe(channel, onStoreMessage)
     syncSubscription()
     api.onShutdown(() => {
+      if (generation !== mine)
+        return
       forward = undefined
       connectStore = undefined
       unsubscribe()

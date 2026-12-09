@@ -359,7 +359,7 @@ function startCommand(cwd: string): Commands[string] {
         console.warn(notice)
       const perProcess = worker === undefined ? [] : app.perProcessState?.() ?? []
       if (worker !== undefined && perProcess.length > 0)
-        console.warn(`prunelle start: ${worker.count} processes serve this app with no \`store\`, so ${perProcess.join('; ')}: set \`store: 'data/app.db'\` in prunelle.config.ts to share them.`)
+        console.warn(`prunelle start: ${worker.count} processes serve this app${config.store === undefined ? ' with no `store`' : ''}, so ${perProcess.join('; ')}${config.store === undefined ? ': set `store: \'data/app.db\'` in prunelle.config.ts to share them.' : '.'}`)
       return 0
     },
   }

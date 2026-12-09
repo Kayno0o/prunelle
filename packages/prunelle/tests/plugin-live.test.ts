@@ -816,3 +816,68 @@ describe('@prunellejs/live publish to some subscribers over SSE (#486)', () => {
     expect(got).toEqual(['bob data: "for bob"\n\n'])
   })
 })
+
+describe('@prunellejs/live across overlapping servers and idle workers (#437, #441)', () => {
+  it('keeps the newer server\'s relay when an older server stops (#437)', () => {
+    const older = createFakeStore()
+    const newer = createFakeStore()
+    const rooms = createRooms<string, string>({ name: 'overlap' })
+    rooms.server!(older.api)
+    rooms.server!(newer.api)
+    older.shutdown()
+    rooms.publish('r', 'hello')
+    expect(newer.published.length).toBe(1)
+  })
+
+  it('keeps what an idle worker saw for a client that reconnects with Last-Event-ID (#441)', async () => {
+    const fake = createFakeStore()
+    const here = createRooms<string, string>({ name: 'idle', replay: 5 })
+    const there = createRooms<string, string>({ name: 'idle', replay: 5 })
+    here.server!(fake.api)
+    there.server!(fake.api)
+    for (const id of ['1', '2', '3'])
+      here.publish('r', `m${id}`, { id })
+    const ctx = makeCtx('http://localhost/live', { headers: { 'last-event-id': '1' }, signal: AbortSignal.timeout(100) })
+    const res = await there.stream(ctx, { room: 'r', member: 'u', pingMs: 0 })
+    const text = await new Response(res.body!.pipeThrough(new TextDecoderStream())).text().catch(() => '')
+    expect(text).toContain('id: 2\ndata: "m2"\n\n')
+    expect(text).toContain('id: 3\ndata: "m3"\n\n')
+  })
+
+  it('warns that an unnamed manual instance shares nothing with the other processes of a store (#441)', () => {
+    const warnings: string[] = []
+    const original = console.warn
+    console.warn = (message: string) => { warnings.push(message) }
+    try {
+      createRooms<string, string>().server!(createFakeStore().api)
+      createRooms<string, string>({ name: 'named' }).server!(createFakeStore().api)
+    }
+    finally {
+      console.warn = original
+    }
+    expect(warnings.length).toBe(1)
+    expect(warnings[0]).toContain('name')
+  })
+
+  it('names what stays per process once a store relays publish() (#441)', () => {
+    const rooms = createRooms<string, string>({ name: 'note' })
+    expect(rooms.perProcess).toContain('publish()')
+    rooms.server!(createFakeStore().api)
+    expect(rooms.perProcess).not.toContain('publish()')
+    expect(rooms.perProcess).toContain('members()')
+  })
+
+  it('reaches the --workers warning of an app with a store (#441)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'prunelle-live-note-'))
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <main>home</main> }\n')
+    const app = await testApp({ root: dir, plugins: [createRooms<string, string>({ name: 'warned' })], store: join(dir, 'shared.db') })
+    try {
+      expect(app.app.perProcessState?.()).toEqual([expect.stringContaining('members()')])
+    }
+    finally {
+      await app.app.dispose?.()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})

@@ -332,7 +332,7 @@ export interface PrunellePlugin {
   cookies?: readonly CookieDeclaration[] | ((app: { site: string | undefined }) => readonly CookieDeclaration[]) | undefined
   /** The personal data the plugin processes, for the privacy notice and the record of processing `prunelle rgpd --draft` writes. */
   processing?: readonly ProcessingDeclaration[] | ((app: { site: string | undefined }) => readonly ProcessingDeclaration[]) | undefined
-  /** What goes wrong when several processes serve the app with no `store`, as a clause (`"publish() reaches the streams of its own process only"`): `prunelle start --workers` warns with it. */
+  /** What goes wrong when several processes serve the app, as a clause (`"publish() reaches the streams of its own process only"`): `prunelle start --workers` warns with it, reading it once the server started, so a plugin that a `store` relieves returns what still holds under one (or leaves it out). */
   perProcess?: string | undefined
   /**
    * What the plugin needs to run in production, read from its options, the app's config and the environment: one message per unmet setting, naming it and its fix.
