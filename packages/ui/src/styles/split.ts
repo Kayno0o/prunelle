@@ -30,6 +30,7 @@ export const UI_COMPONENT_PARTS = [
   'menu',
   'select',
   'toast',
+  'close',
   'datatable',
 ] as const
 
@@ -59,17 +60,17 @@ export const UI_EXPORT_TO_PARTS: Readonly<Record<string, readonly UiComponentPar
   Accordion: ['accordion'],
   AccordionItem: ['accordion'],
   Popover: ['popover', 'button'],
-  Dialog: ['dialog', 'button', 'layout'],
-  ControlledDialog: ['dialog', 'button', 'layout'],
-  Drawer: ['drawer', 'button', 'layout'],
-  ControlledDrawer: ['drawer', 'button', 'layout'],
+  Dialog: ['dialog', 'button', 'layout', 'close'],
+  ControlledDialog: ['dialog', 'button', 'layout', 'close'],
+  Drawer: ['drawer', 'button', 'layout', 'close'],
+  ControlledDrawer: ['drawer', 'button', 'layout', 'close'],
   Tabs: ['tabs'],
   Menu: ['menu', 'button'],
   Select: ['select'],
   CommandPalette: ['command', 'button'],
   DataTable: ['datatable', 'layout', 'button'],
-  Toaster: ['toast'],
-  toast: ['toast'],
+  Toaster: ['toast', 'close'],
+  toast: ['toast', 'close'],
 }
 
 const STYLES_DIR = import.meta.dir

@@ -1,0 +1,30 @@
+@layer pru-ui {
+  /* A drawn cross, so no fallback font draws it as a glyph, on a target of 24px (WCAG 2.5.8) and 44px on phones */
+  :is(dialog[data-ui], [data-ui="toast"]) [data-part="close"] {
+    position: relative;
+    flex: none;
+    inline-size: max(24px, var(--ui-touch-min, 0px));
+    block-size: max(24px, var(--ui-touch-min, 0px));
+    min-block-size: 0;
+    padding: 0;
+    border-color: transparent;
+    box-shadow: none;
+    &::before,
+    &::after {
+      content: '';
+      position: absolute;
+      inset-block-start: 50%;
+      inset-inline-start: 50%;
+      inline-size: 14px;
+      block-size: 1.5px;
+      border-radius: 1px;
+      background: currentColor;
+      transform: translate(-50%, -50%) rotate(45deg);
+    }
+    &::after { transform: translate(-50%, -50%) rotate(-45deg); }
+  }
+  @media (forced-colors: active) {
+    :root :is(dialog[data-ui], [data-ui="toast"]) [data-part="close"]::before,
+    :root :is(dialog[data-ui], [data-ui="toast"]) [data-part="close"]::after { background: ButtonText; }
+  }
+}

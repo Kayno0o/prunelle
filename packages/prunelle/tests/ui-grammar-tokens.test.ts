@@ -127,12 +127,12 @@ describe('#32 @prunellejs/ui tokenized grammars, single focus ring & per-compone
         return join(dir, name)
       }
       const scan = createUiPartScanner()
-      expect([...scan([file('line.tsx', `import {\n  Toaster // the toasts\n} from '@prunellejs/ui'\n`)])]).toEqual(['toast'])
-      expect([...scan([file('block.tsx', `import {\n  Toaster /* the toasts */,\n  /* lead */ Button\n} from '@prunellejs/ui'\n`)])].sort()).toEqual(['button', 'toast'])
-      expect([...scan([file('braces-line.tsx', `import {\n  // { toasts }\n  Toaster\n} from '@prunellejs/ui'\n`)])]).toEqual(['toast'])
-      expect([...scan([file('braces-block.tsx', `import {\n  Toaster /* { toast } */,\n  Card\n} from '@prunellejs/ui'\n`)])].sort()).toEqual(['card', 'toast'])
-      expect([...scan([file('adjacent-block.tsx', `import {\n  Toaster/*alias*/as T,\n  type/*kind*/ButtonProps,\n  Badge\n} from '@prunellejs/ui'\n`)])].sort()).toEqual(['badge', 'toast'])
-      expect([...scan([file('around.tsx', `import /* ui */ { Toaster } /* from ui */ from '@prunellejs/ui'\n`)])]).toEqual(['toast'])
+      expect([...scan([file('line.tsx', `import {\n  Toaster // the toasts\n} from '@prunellejs/ui'\n`)])]).toEqual(['toast', 'close'])
+      expect([...scan([file('block.tsx', `import {\n  Toaster /* the toasts */,\n  /* lead */ Button\n} from '@prunellejs/ui'\n`)])].sort()).toEqual(['button', 'close', 'toast'])
+      expect([...scan([file('braces-line.tsx', `import {\n  // { toasts }\n  Toaster\n} from '@prunellejs/ui'\n`)])]).toEqual(['toast', 'close'])
+      expect([...scan([file('braces-block.tsx', `import {\n  Toaster /* { toast } */,\n  Card\n} from '@prunellejs/ui'\n`)])].sort()).toEqual(['card', 'close', 'toast'])
+      expect([...scan([file('adjacent-block.tsx', `import {\n  Toaster/*alias*/as T,\n  type/*kind*/ButtonProps,\n  Badge\n} from '@prunellejs/ui'\n`)])].sort()).toEqual(['badge', 'close', 'toast'])
+      expect([...scan([file('around.tsx', `import /* ui */ { Toaster } /* from ui */ from '@prunellejs/ui'\n`)])]).toEqual(['toast', 'close'])
     }
     finally {
       rmSync(dir, { recursive: true, force: true })
@@ -166,8 +166,8 @@ describe('#32 @prunellejs/ui tokenized grammars, single focus ring & per-compone
         expect(valid.has(p), `${exportName} -> ${p}`).toBe(true)
     }
 
-    expect(UI_EXPORT_TO_PARTS.Dialog).toEqual(['dialog', 'button', 'layout'])
-    expect(UI_EXPORT_TO_PARTS.Drawer).toEqual(['drawer', 'button', 'layout'])
+    expect(UI_EXPORT_TO_PARTS.Dialog).toEqual(['dialog', 'button', 'layout', 'close'])
+    expect(UI_EXPORT_TO_PARTS.Drawer).toEqual(['drawer', 'button', 'layout', 'close'])
     expect(UI_EXPORT_TO_PARTS.DataTable).toEqual(['datatable', 'layout', 'button'])
     expect(UI_EXPORT_TO_PARTS.CommandPalette).toEqual(['command', 'button'])
     expect(UI_EXPORT_TO_PARTS.Menu).toEqual(['menu', 'button'])

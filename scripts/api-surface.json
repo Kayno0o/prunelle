@@ -649,9 +649,9 @@
     "renderGrammarCss": "value: (grammar: GrammarName) => string",
     "renderGrammarPartsCss": "value: (grammar: GrammarName, parts: Iterable<UiComponentPart>) => string",
     "ui": "value: (options?: UiPluginOptions) => PrunellePlugin",
-    "UI_COMPONENT_PARTS": "value: readonly [\"layout\", \"button\", \"card\", \"badge\", \"notice\", \"consent\", \"field\", \"checkbox\", \"switch\", \"radio-group\", \"progress\", \"accordion\", \"tabs\", \"dialog\", \"drawer\", \"command\", \"popover\", \"menu\", \"select\", \"toast\", \"datatable\"]",
-    "UI_EXPORT_TO_PARTS": "value: Readonly<Record<string, ReadonlyArray<\"button\" | \"dialog\" | \"menu\" | \"progress\" | \"select\" | \"switch\" | \"popover\" | \"drawer\" | \"layout\" | \"card\" | \"badge\" | \"notice\" | \"consent\" | \"field\" | \"checkbox\" | \"radio-group\" | \"accordion\" | \"tabs\" | \"command\" | \"toast\" | \"datatable\">>>",
-    "UiComponentPart": "type = \"button\" | \"dialog\" | \"menu\" | \"progress\" | \"select\" | \"switch\" | \"popover\" | \"drawer\" | \"layout\" | \"card\" | \"badge\" | \"notice\" | \"consent\" | \"field\" | \"checkbox\" | \"radio-group\" | \"accordion\" | \"tabs\" | \"command\" | \"toast\" | \"datatable\"",
+    "UI_COMPONENT_PARTS": "value: readonly [\"layout\", \"button\", \"card\", \"badge\", \"notice\", \"consent\", \"field\", \"checkbox\", \"switch\", \"radio-group\", \"progress\", \"accordion\", \"tabs\", \"dialog\", \"drawer\", \"command\", \"popover\", \"menu\", \"select\", \"toast\", \"close\", \"datatable\"]",
+    "UI_EXPORT_TO_PARTS": "value: Readonly<Record<string, ReadonlyArray<\"button\" | \"dialog\" | \"menu\" | \"progress\" | \"select\" | \"switch\" | \"popover\" | \"drawer\" | \"layout\" | \"card\" | \"badge\" | \"notice\" | \"consent\" | \"field\" | \"checkbox\" | \"radio-group\" | \"accordion\" | \"tabs\" | \"command\" | \"toast\" | \"close\" | \"datatable\">>>",
+    "UiComponentPart": "type = \"button\" | \"dialog\" | \"menu\" | \"progress\" | \"select\" | \"switch\" | \"popover\" | \"drawer\" | \"layout\" | \"card\" | \"badge\" | \"notice\" | \"consent\" | \"field\" | \"checkbox\" | \"radio-group\" | \"accordion\" | \"tabs\" | \"command\" | \"toast\" | \"close\" | \"datatable\"",
     "UiPluginOptions": "interface { grammar?: false | GrammarName | undefined; emitGrammars?: boolean | ReadonlyArray<GrammarName> | EmitGrammarsOptions | undefined }"
   },
   "prunelle": {

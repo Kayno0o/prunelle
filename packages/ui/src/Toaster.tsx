@@ -121,9 +121,7 @@ export function Toaster(props: ToasterProps = {}) {
             type="button"
             aria-label={props.dismissLabel ?? labels.dismiss}
             onClick={e => close(e.currentTarget.parentElement!)}
-          >
-            ✕
-          </button>
+          />
         </div>
       ))}
     </div>

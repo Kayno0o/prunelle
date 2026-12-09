@@ -363,6 +363,12 @@ describe('@prunellejs/ui v2 — Chromium hydration & grammar switching', () => {
       // 1. Dialog open + Escape close
       await page.click('[data-ui="dialog-root"] [data-part="trigger"]')
       expect(await page.locator('dialog[data-ui="dialog"]').evaluate(el => (el as HTMLDialogElement).open)).toBe(true)
+      // #526: the close button draws its cross, so no fallback font draws a glyph, on a 24px target
+      const closeBox = async (selector: string) => page.locator(selector).evaluate((el) => {
+        const { width, height } = el.getBoundingClientRect()
+        return { width, height, text: el.textContent }
+      })
+      expect(await closeBox('dialog[data-ui="dialog"] [data-part="close"]')).toEqual({ width: 24, height: 24, text: '' })
       await page.keyboard.press('Escape')
       expect(await page.locator('dialog[data-ui="dialog"]').evaluate(el => (el as HTMLDialogElement).open)).toBe(false)
 
@@ -443,6 +449,7 @@ describe('@prunellejs/ui v2 — Chromium hydration & grammar switching', () => {
       await page.click('#push-toast')
       expect(await page.locator('[data-ui="toast"]').count()).toBe(1)
       expect(await page.locator('[data-ui="toast"] [data-part="title"]').textContent()).toBe('Saved!')
+      expect(await closeBox('[data-ui="toast"] [data-part="close"]')).toEqual({ width: 24, height: 24, text: '' })
       await page.click('[data-ui="toast"] [data-part="close"]')
       expect(await page.locator('[data-ui="toast"]').count()).toBe(0)
 

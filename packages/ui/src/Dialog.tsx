@@ -81,7 +81,7 @@ function DialogPanel({ dialog, ids }: { dialog: Shared, ids: DialogIds }) {
     <div data-part="panel">
       <header data-part="header" data-layout="split">
         {dialog.title && <h2 id={ids.titleId} data-part="title">{dialog.title}</h2>}
-        <button {...closeButtonAttrs(dialog, ids)}>✕</button>
+        <button {...closeButtonAttrs(dialog, ids)} />
       </header>
       {dialog.description && <p id={ids.descId} data-part="description">{dialog.description}</p>}
       <div data-part="body">{dialog.children}</div>
@@ -94,7 +94,7 @@ function ControlledDialogPanel({ dialog, ids, onClose }: { dialog: Shared, ids: 
     <div data-part="panel">
       <header data-part="header" data-layout="split">
         {dialog.title && <h2 id={ids.titleId} data-part="title">{dialog.title}</h2>}
-        <button {...closeButtonAttrs(dialog, ids)} onClick={onClose}>✕</button>
+        <button {...closeButtonAttrs(dialog, ids)} onClick={onClose} />
       </header>
       {dialog.description && <p id={ids.descId} data-part="description">{dialog.description}</p>}
       <div data-part="body">{dialog.children}</div>
