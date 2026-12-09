@@ -336,7 +336,7 @@ describe('build output confinement and dotfiles in public/', () => {
         '  log.write(props.html)',
         '  // prunelle-ignore security/html-sink the string comes from our own sanitizer',
         '  el.innerHTML = props.html',
-        '  return <div innerHTML={props.html} />',
+        '  return <div innerHTML={props.html} onClick={() => el.remove()} />',
         '}',
         '',
       ].join('\n'),
@@ -355,6 +355,28 @@ describe('build output confinement and dotfiles in public/', () => {
     ])
     expect(await lines('export default { security: { trustedTypes: false } }')).toEqual([])
     expect(await lines('export default { security: { csp: "default-src \'self\'" } }')).toEqual([])
+  })
+
+  it('prunelle check leaves out the HTML strings server-only code writes, where no Trusted Types apply (#519)', async () => {
+    const dir = appWith('prunelle-check-html-sink-server-', {
+      'src/lib/opml.ts': 'export function feeds(xml: string) {\n  return new DOMParser().parseFromString(xml, \'text/xml\').querySelectorAll(\'outline\').length\n}\n',
+      'src/routes/index.tsx': [
+        'import { signal } from \'prunelle\'',
+        'import { feeds } from \'../lib/opml\'',
+        'export async function load() {',
+        '  const doc = new DOMParser().parseFromString(\'<opml />\', \'text/xml\')',
+        '  return { count: feeds(doc.documentElement.outerHTML) }',
+        '}',
+        'export function Preview(props: { html: string }) {',
+        '  const open = signal(false)',
+        '  return <div ref={(el: HTMLDivElement) => { el.innerHTML = props.html }} onClick={() => open.set(!open.get())} />',
+        '}',
+        'export default function Home({ data }: { data: { count: number } }) { return <main><p>{data.count}</p><Preview html="<b>hi</b>" /></main> }',
+        '',
+      ].join('\n'),
+    })
+    const lines = (await checkProject(dir, { skipTypecheck: true })).warnings.filter(w => w.includes('[security/html-sink]')).map(w => w.split(': ')[0])
+    expect(lines).toEqual(['src/routes/index.tsx:9:46'])
   })
 
   it('a prunelle-ignore comment above export const csrf = false silences that route\'s csrf-off warning only', async () => {

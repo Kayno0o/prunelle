@@ -246,17 +246,19 @@ export function renderProblems(analysis: ModuleAnalysis, islands: Pick<IslandPla
   return problems
 }
 
+/** Whether the browser loads the code at `offset` of `file`: the module ships for an island, whole or for the top-level bindings its islands keep. */
+export function browserLoadsAt(analysis: ModuleAnalysis, islands: Pick<IslandPlan, 'clientFiles' | 'clientKeep'>, file: string, offset: number): boolean {
+  if (!islands.clientFiles.has(file))
+    return false
+  const keep = islands.clientKeep.get(file)
+  return keep === undefined || analysis.bindings.some(b => offset >= b.start && offset < b.end && (b.name === '' ? statementKeptBy(b, keep) : keep.has(b.name)))
+}
+
 /** Offsets of the `process.env.NODE_ENV` reads of `file` the server runs: island code is left out, since its bundle inlines the value (#3681). */
 export function serverNodeEnvReads(analysis: ModuleAnalysis, islands: Pick<IslandPlan, 'clientFiles' | 'clientKeep'>, file: string): number[] {
   if (analysis.nodeEnvReads.length === 0 || isInNodeModules(file))
     return []
-  if (!islands.clientFiles.has(file))
-    return analysis.nodeEnvReads
-  const keep = islands.clientKeep.get(file)
-  if (keep === undefined)
-    return []
-  const kept = analysis.bindings.filter(b => b.name === '' ? statementKeptBy(b, keep) : keep.has(b.name))
-  return analysis.nodeEnvReads.filter(offset => !kept.some(b => offset >= b.start && offset < b.end))
+  return analysis.nodeEnvReads.filter(offset => !browserLoadsAt(analysis, islands, file, offset))
 }
 
 export function nodeEnvWarning(rel: string): string {

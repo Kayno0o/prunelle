@@ -1,11 +1,14 @@
 // `prunelle check` warnings about what weakens an app's defences: dotfiles under public/, and the security opt-outs in its config.
 
 import type { Node } from 'oxc-parser'
+import type { IslandPlan } from '../build/islands'
+import type { ModuleAnalysis } from '../compiler/analyze'
 import type { ComplianceConfig } from '../compiler/compliance'
 import type { SecurityHeadersOptions } from '../server/security'
 import { relative } from 'node:path'
 import { parseSync } from 'oxc-parser'
 import { isHiddenPublicPath, walkAllFiles } from '../build/files'
+import { browserLoadsAt } from '../build/render-rules'
 import { walk } from '../compiler/ast'
 import { isIgnoredAt, isRuleIgnored, parsePrunelleIgnores } from '../compiler/compliance'
 import { formatDiagnostic, unwrapTsExpr } from '../compiler/shared'
@@ -141,8 +144,8 @@ function htmlSinkAt(node: Node): number | undefined {
   return HTML_SINK_METHODS.has(name) || onDocument ? callee.start : undefined
 }
 
-/** One warning per line of app code writing an HTML string into the page while the CSP requires Trusted Types, which make the browser refuse it. */
-export function htmlSinkWarnings(files: readonly string[], read: (file: string) => string, locate: (file: string, offset: number) => string, security: SecurityHeadersOptions | false | undefined, compliance?: ComplianceConfig | undefined): string[] {
+/** One warning per line of app code the browser loads (`browser`, the islands' reach) writing an HTML string into the page while the CSP requires Trusted Types, which make the browser refuse it; server-only code, such as a `DOMParser` parsing a feed in `load`, meets no Trusted Types. */
+export function htmlSinkWarnings(files: readonly string[], read: (file: string) => string, locate: (file: string, offset: number) => string, browser: { analyses: ReadonlyMap<string, ModuleAnalysis>, islands: Pick<IslandPlan, 'clientFiles' | 'clientKeep'> }, security: SecurityHeadersOptions | false | undefined, compliance?: ComplianceConfig | undefined): string[] {
   if (isRuleIgnored('security/html-sink', compliance) || !/require-trusted-types-for/i.test(resolveCspPolicy(security) ?? ''))
     return []
   const warnings: string[] = []
@@ -150,11 +153,14 @@ export function htmlSinkWarnings(files: readonly string[], read: (file: string) 
     const code = read(file)
     if (!HTML_SINK_HINT.test(code))
       continue
+    const analysis = browser.analyses.get(file)
+    if (analysis === undefined || !browser.islands.clientFiles.has(file))
+      continue
     const ignores = parsePrunelleIgnores(code)
     const parsed = parseSync(file, code, { lang: file.endsWith('.tsx') || file.endsWith('.jsx') ? 'tsx' : 'ts', sourceType: 'module' })
     walk(parsed.program, (node) => {
       const at = htmlSinkAt(node)
-      if (at !== undefined && !isIgnoredAt(ignores, 'security/html-sink', at))
+      if (at !== undefined && browserLoadsAt(analysis, browser.islands, file, at) && !isIgnoredAt(ignores, 'security/html-sink', at))
         warnings.push(formatDiagnostic(locate(file, at), '[security/html-sink] this writes an HTML string into the page, which the browser refuses under the CSP\'s Trusted Types (`require-trusted-types-for \'script\'`): render it with innerHTML={html} on an element, set plain text with textContent, or pass it through a Trusted Types policy of the app listed with `security: { csp: { \'trusted-types\': [\'my-policy\'] } }`.', 'warning'))
     })
   }

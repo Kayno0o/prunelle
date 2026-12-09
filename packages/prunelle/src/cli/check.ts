@@ -424,7 +424,7 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
   warnings.push(...publicDotfileWarnings(publicDir, root), ...securityConfigWarnings(loadedConfig.security), ...proxyWithoutSiteWarnings(loadedConfig.trustProxy, site, compliance))
   warnings.push(...csrfOffWarnings(routeFiles, file => sourceOf(file, sources), (file, offset) => locOf(root, file, sources, offset), compliance))
   warnings.push(...externalRedirectWarnings(files, file => sourceOf(file, sources), (file, offset) => locOf(root, file, sources, offset)))
-  warnings.push(...htmlSinkWarnings(files, file => sourceOf(file, sources), (file, offset) => locOf(root, file, sources, offset), loadedConfig.security, compliance))
+  warnings.push(...htmlSinkWarnings(files, file => sourceOf(file, sources), (file, offset) => locOf(root, file, sources, offset), { analyses, islands }, loadedConfig.security, compliance))
   warnings.push(...unknownCacheTagWarnings(files, file => sourceOf(file, sources), (file, offset) => locOf(root, file, sources, offset), new Set(routeFiles.flatMap(file => analyses.get(file)?.cache?.tags ?? []))))
   warnings.push(...cookieWarnings(loadedConfig.consent !== undefined, files, file => sourceOf(file, sources), (file, offset) => locOf(root, file, sources, offset), compliance))
 
