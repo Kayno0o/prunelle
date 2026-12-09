@@ -103,6 +103,8 @@ export interface AuthStore<TUser extends AuthUser = AuthUser> extends AuthStoreE
   deleteUserIfNotLastOwner?(userId: string): DeleteUserResult | Promise<DeleteUserResult>
   /** Applies `patch` only while the user is unverified and was last updated at `updatedAt`, in one step, so a verification landing first wins; `true` when it wrote. Optional: without it the sign-up rollback reads then writes, and can overwrite a verification landing in between. */
   updateUserIfUnverified?(id: string, updatedAt: number, patch: Partial<Omit<TUser, 'id' | 'createdAt' | 'email'>>): boolean | Promise<boolean>
+  /** Sets the password hash to `next` only while it is still `expected`, in one step, so a reset or password change landing first wins; `true` when it wrote. Optional: without it a sign-in that rehashes a weak hash re-reads then writes, and a change landing in that gap can be overwritten. */
+  updatePasswordHashIf?(id: string, expected: string, next: string): boolean | Promise<boolean>
   /** Deletes the user only while unverified and last updated at `updatedAt`, in one step; `true` when it deleted. Optional, like `updateUserIfUnverified`. */
   deleteUserIfUnverified?(id: string, updatedAt: number): boolean | Promise<boolean>
   exportUser(userId: string): UserExport<TUser> | null | Promise<UserExport<TUser> | null>
@@ -326,7 +328,7 @@ function exportMemoryUser<TUser extends AuthUser>(
 function memoryUsers<TUser extends AuthUser>(
   state: MemoryState<TUser>,
   ext: ReturnType<typeof createMemoryStoreExt>,
-): Pick<AuthStore<TUser>, 'getUserById' | 'getUserByEmail' | 'getUserByUsername' | 'createUser' | 'updateUser' | 'deleteUser' | 'deleteUserIfNotLastOwner' | 'updateUserIfUnverified' | 'deleteUserIfUnverified'> {
+): Pick<AuthStore<TUser>, 'getUserById' | 'getUserByEmail' | 'getUserByUsername' | 'createUser' | 'updateUser' | 'deleteUser' | 'deleteUserIfNotLastOwner' | 'updateUserIfUnverified' | 'updatePasswordHashIf' | 'deleteUserIfUnverified'> {
   return {
     getUserById(userId) {
       return state.users.get(userId)
@@ -387,6 +389,13 @@ function memoryUsers<TUser extends AuthUser>(
       if (!cur || cur.emailVerified || cur.updatedAt !== updatedAt)
         return false
       state.users.set(userId, { ...patchMemoryUser(state, cur, patch as Partial<TUser>), email: cur.email })
+      return true
+    },
+    updatePasswordHashIf(userId, expected, next) {
+      const cur = state.users.get(userId)
+      if (cur?.passwordHash !== expected)
+        return false
+      state.users.set(userId, { ...cur, passwordHash: next, updatedAt: Date.now() })
       return true
     },
     deleteUserIfUnverified(userId, updatedAt) {

@@ -214,16 +214,24 @@ async function finishSignIn<TUser extends AuthUser>({ totp, twoFactorRedirect, s
   return ctx.redirect(redirectTarget, 303)
 }
 
-// A right password hashed below the current Argon2id parameters (or by another algorithm) is hashed again, so raising the cost reaches accounts as they sign in; a failure leaves the old hash.
-async function upgradePasswordHash<TUser extends AuthUser>({ store, sessions }: AuthRoutesDeps<TUser>, user: TUser, password: string): Promise<void> {
-  if (!user.passwordHash || !passwordNeedsRehash(user.passwordHash))
-    return
+// A right password hashed with Argon2id below the current parameters is hashed again, so raising the cost reaches accounts as they sign in; a failure leaves the old hash. `false` when the hash changed since it was verified (a reset or a password change landed meanwhile), so the old password must not open a session.
+async function upgradePasswordHash<TUser extends AuthUser>({ store, sessions }: AuthRoutesDeps<TUser>, user: TUser, password: string): Promise<boolean> {
+  const verified = user.passwordHash
+  if (!verified || !passwordNeedsRehash(verified))
+    return true
   try {
-    await sessions.observeAsync(store.updateUser(user.id, { passwordHash: await hashPassword(password) } as Partial<Omit<TUser, 'id' | 'createdAt'>>))
+    const next = await hashPassword(password)
+    if (store.updatePasswordHashIf)
+      return await sessions.observeAsync(store.updatePasswordHashIf(user.id, verified, next))
+    // Without the store's compare-and-set this re-reads right before writing, which narrows the gap but leaves it open across instances.
+    if ((await sessions.observeAsync(store.getUserById(user.id)))?.passwordHash !== verified)
+      return false
+    await sessions.observeAsync(store.updateUser(user.id, { passwordHash: next } as Partial<Omit<TUser, 'id' | 'createdAt'>>))
   }
   catch (err) {
     console.error('[prunelle/auth] could not upgrade a password hash:', err)
   }
+  return true
 }
 
 // A password sign-in, naming the account by its email or its username.
@@ -249,7 +257,8 @@ function registerSignInRoute<TUser extends AuthUser>(deps: AuthRoutesDeps<TUser>
 
     if (requireEmailVerification && !userRecord.emailVerified)
       return respondAuthError(ctx, 403, messages['signin.email-not-verified'])
-    await upgradePasswordHash(deps, userRecord, password)
+    if (!await upgradePasswordHash(deps, userRecord, password))
+      return respondAuthError(ctx, 401, messages['signin.invalid-credentials'])
     return finishSignIn(deps, ctx, userRecord, redirectTarget)
   })
 }

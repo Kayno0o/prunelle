@@ -122,11 +122,14 @@ export async function hashPassword(password: string): Promise<string> {
 
 const ARGON2_PARAMS_RE = /^\$argon2id\$v=\d+\$m=(\d+),t=(\d+),/
 
-/** Whether `storedHash` is weaker than what `hashPassword` makes now: another algorithm, or Argon2id with less memory or fewer passes. */
-export function passwordNeedsRehash(storedHash: string): boolean {
+/** Whether `storedHash` is Argon2id and weaker than what `hashPassword` makes now: less memory or fewer passes, and not more of the other. Another algorithm is left alone, as the column may be shared with another system. */
+export function passwordNeedsRehash(storedHash: string, current: { memoryCost: number, timeCost: number } = argon2Params()): boolean {
   const found = ARGON2_PARAMS_RE.exec(storedHash)
-  const current = argon2Params()
-  return found === null || Number(found[1]) < current.memoryCost || Number(found[2]) < current.timeCost
+  if (found === null)
+    return false
+  const memory = Number(found[1])
+  const passes = Number(found[2])
+  return (memory < current.memoryCost || passes < current.timeCost) && memory <= current.memoryCost && passes <= current.timeCost
 }
 
 // Lazily computed dummy Argon2id hashes (one per parameter set) so unknown-email sign-in spends the same CPU time as a real check.

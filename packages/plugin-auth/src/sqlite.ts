@@ -273,6 +273,8 @@ function userWrites(
     writeUserPatch,
     updateIfUnverifiedTx: db.transaction((id: string, updatedAt: number, patch: Partial<Omit<AuthUser, 'id' | 'createdAt' | 'email'>>) =>
       isUnchangedUnverified(id, updatedAt) && writeUserPatch(id, patch) !== undefined),
+    updatePasswordHashIfTx: db.transaction((id: string, expected: string, next: string) =>
+      rowToUser(q.qUserById.get(id))?.passwordHash === expected && writeUserPatch(id, { passwordHash: next }) !== undefined),
     deleteIfUnverifiedTx: db.transaction((id: string, updatedAt: number) => {
       if (!isUnchangedUnverified(id, updatedAt))
         return false
@@ -386,7 +388,7 @@ function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
   const activity = sqliteActivity(db)
 
   const { delUserTx, delUserIfNotLastOwnerTx } = userDeletion(db, queries, ext, activity)
-  const { writeUserPatch, updateIfUnverifiedTx, deleteIfUnverifiedTx } = userWrites(db, queries, delUserTx)
+  const { writeUserPatch, updateIfUnverifiedTx, updatePasswordHashIfTx, deleteIfUnverifiedTx } = userWrites(db, queries, delUserTx)
 
   function listActiveSessions(userId: string): AuthSession[] {
     return qListUserSessions.all(userId, Date.now()).map(row => rowToSession(row)!)
@@ -448,12 +450,9 @@ function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
     deleteUserIfNotLastOwner(userId) {
       return delUserIfNotLastOwnerTx.immediate(userId)
     },
-    updateUserIfUnverified(id, updatedAt, patch) {
-      return updateIfUnverifiedTx.immediate(id, updatedAt, patch)
-    },
-    deleteUserIfUnverified(id, updatedAt) {
-      return deleteIfUnverifiedTx.immediate(id, updatedAt)
-    },
+    updateUserIfUnverified: (id, updatedAt, patch) => updateIfUnverifiedTx.immediate(id, updatedAt, patch),
+    updatePasswordHashIf: (id, expected, next) => updatePasswordHashIfTx.immediate(id, expected, next),
+    deleteUserIfUnverified: (id, updatedAt) => deleteIfUnverifiedTx.immediate(id, updatedAt),
     exportUser(userId): UserExport | null {
       return exportSqliteUser(queries, ext, userId)
     },

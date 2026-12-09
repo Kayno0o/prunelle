@@ -2,7 +2,7 @@
 
 import { afterAll, describe, expect, spyOn, test } from 'bun:test'
 import type { RateLimiter, RequestContext } from 'prunelle/server'
-import { argon2Params } from '../../plugin-auth/src/crypto'
+import { argon2Params, passwordNeedsRehash } from '../../plugin-auth/src/crypto'
 import { authLimits } from '../../plugin-auth/src/http'
 import type { AuthStore } from '../../plugin-auth/src/index'
 import { createAuth, generateTotpCode, memoryAuthStore } from '../../plugin-auth/src/index'
@@ -285,6 +285,19 @@ describe('L6: password hashes are upgraded, and the weak parameters belong to th
     expect(argon2Params('production', '/app/x.test.ts').memoryCost).toBe(19456)
   })
 
+  test('only an Argon2id hash weaker on one parameter and not stronger on the other is rehashed', () => {
+    const now = { memoryCost: 19456, timeCost: 2 }
+    const hash = (kind: string, m: number, t: number) => `$${kind}$v=19$m=${m},t=${t},p=1$c29tZXNhbHQ$aGFzaGhhc2hoYXNo`
+    expect(passwordNeedsRehash(hash('argon2id', 1024, 1), now)).toBe(true)
+    expect(passwordNeedsRehash(hash('argon2id', 19456, 1), now)).toBe(true)
+    expect(passwordNeedsRehash(hash('argon2id', 19456, 2), now)).toBe(false)
+    expect(passwordNeedsRehash(hash('argon2id', 65536, 1), now)).toBe(false)
+    expect(passwordNeedsRehash(hash('argon2id', 4096, 3), now)).toBe(false)
+    expect(passwordNeedsRehash(hash('argon2i', 1024, 1), now)).toBe(false)
+    expect(passwordNeedsRehash(hash('argon2d', 1024, 1), now)).toBe(false)
+    expect(passwordNeedsRehash('$2b$10$abcdefghijklmnopqrstuuabcdefghijklmnopqrstuvwxyz01234', now)).toBe(false)
+  })
+
   test('a password hashed below the current parameters is rehashed on a right sign-in, and a wrong one leaves it', async () => {
     const store = memoryAuthStore()
     const auth = createAuth({ store, secret: SECRET, site: 'http://localhost', requireEmailVerification: false, rateLimit: false })
@@ -306,6 +319,55 @@ describe('L6: password hashes are upgraded, and the weak parameters belong to th
       process.env.NODE_ENV = realEnv ?? 'test'
     }
   })
+})
+
+describe('L6 follow-up: a rehash never overwrites a password change landing meanwhile', () => {
+  async function rehashingSignin() {
+    const inner = memoryAuthStore()
+    const resetHash = await Bun.password.hash('reset-password-123', { algorithm: 'argon2id', memoryCost: 1024, timeCost: 1 })
+    let reset: (() => Promise<unknown>) | undefined
+    // The reset commits after the rehashing sign-in checked the hash and before it writes.
+    const store: AuthStore = {
+      ...inner,
+      updatePasswordHashIf: async (id, expected, next) => {
+        await reset!()
+        return inner.updatePasswordHashIf!(id, expected, next)
+      },
+    }
+    const auth = createAuth({ store, secret: SECRET, site: 'http://localhost', requireEmailVerification: false, rateLimit: false })
+    const app = await testApp({ root: minimalApp(), plugins: [auth] })
+    const user = await auth.createUser({ email: 'old@example.com', password: 'very-strong-password-123', emailVerified: true })
+    reset = async () => { await inner.updateUser(user.id, { passwordHash: resetHash }) }
+    const realEnv = process.env.NODE_ENV
+    process.env.NODE_ENV = 'production'
+    try {
+      const signin = await app.post('/auth/signin', { email: 'old@example.com', password: 'very-strong-password-123' }, json)
+      return { signin, stored: (await inner.getUserById(user.id))!.passwordHash, resetHash }
+    }
+    finally {
+      process.env.NODE_ENV = realEnv ?? 'test'
+    }
+  }
+
+  test('the reset stays and the old password does not open a session', async () => {
+    const { signin, stored, resetHash } = await rehashingSignin()
+    expect(signin.status).toBe(401)
+    expect(stored).toBe(resetHash)
+  })
+
+  for (const [label, makeStore] of [['memoryAuthStore', () => memoryAuthStore() as AuthStore], ['sqliteAuthStore', () => sqliteAuthStore(':memory:') as AuthStore], ...postgresAuthStores()] as const) {
+    test(`${label}.updatePasswordHashIf writes only while the hash is the expected one`, async () => {
+      const store = makeStore()
+      const now = Date.now()
+      await store.createUser({ id: 'u1', email: 'a@example.com', emailVerified: true, roles: [], passwordHash: 'old', createdAt: now, updatedAt: now })
+      expect(await store.updatePasswordHashIf!('u1', 'stale', 'new')).toBe(false)
+      expect((await store.getUserById('u1'))!.passwordHash).toBe('old')
+      expect(await store.updatePasswordHashIf!('u1', 'old', 'new')).toBe(true)
+      expect((await store.getUserById('u1'))!.passwordHash).toBe('new')
+      expect(await store.updatePasswordHashIf!('missing', 'old', 'new')).toBe(false)
+      await store.close?.()
+    })
+  }
 })
 
 describe('L7: a TLS proxy with neither site nor trustProxy is warned about once', () => {

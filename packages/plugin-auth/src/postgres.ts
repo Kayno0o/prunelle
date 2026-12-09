@@ -142,12 +142,12 @@ export function postgresAuthStore(source: string | SQL): PostgresAuthStore {
   }
 
   // Locks the row, so a verification landing in between waits for this write and the compare sees it.
-  async function patchUserIn(tx: SQL, id: string, patch: Partial<AuthUser>, guard?: { updatedAt: number }): Promise<AuthUser | undefined> {
+  async function patchUserIn(tx: SQL, id: string, patch: Partial<AuthUser>, guard?: (cur: AuthUser) => boolean): Promise<AuthUser | undefined> {
     const [row]: UserRow[] = await tx`select * from prunelle_auth_users where id = ${id} for update`
     if (!row)
       return undefined
     const cur = toUser(row)
-    if (guard !== undefined && (cur.emailVerified || cur.updatedAt !== guard.updatedAt))
+    if (guard !== undefined && !guard(cur))
       return undefined
     const next: AuthUser = {
       ...cur,
@@ -240,7 +240,8 @@ export function postgresAuthStore(source: string | SQL): PostgresAuthStore {
       await deleteUserIn(tx, userId)
       return { status: 'deleted' }
     })),
-    updateUserIfUnverified: async (id, updatedAt, patch) => using(async sql => sql.begin(async tx => await patchUserIn(tx, id, patch, { updatedAt }) !== undefined)),
+    updateUserIfUnverified: async (id, updatedAt, patch) => using(async sql => sql.begin(async tx => await patchUserIn(tx, id, patch, cur => !cur.emailVerified && cur.updatedAt === updatedAt) !== undefined)),
+    updatePasswordHashIf: async (id, expected, next) => using(async sql => sql.begin(async tx => await patchUserIn(tx, id, { passwordHash: next }, cur => cur.passwordHash === expected) !== undefined)),
     deleteUserIfUnverified: async (id, updatedAt) => using(async sql => sql.begin(async (tx) => {
       const [row]: UserRow[] = await tx`select * from prunelle_auth_users where id = ${id} for update`
       if (!row || row.email_verified || Number(row.updated_at) !== updatedAt)
