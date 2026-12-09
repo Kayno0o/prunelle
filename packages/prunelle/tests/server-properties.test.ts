@@ -915,14 +915,26 @@ describe('route cache byte accounting, tracking keys, 304 Vary, invalidation, an
       fc.array(fc.tuple(realKey, valArb), { maxLength: 3 }),
       fc.array(fc.tuple(trackingKey, valArb), { minLength: 1, maxLength: 3 }),
       (scheme, host, seg, realParams, trackParams) => {
+        const bareUrl = `${scheme}://${host}/${seg}`
         const baseQs = realParams.map(([k, v]) => `${k}=${v}`).join('&')
-        const baseUrl = `${scheme}://${host}/${seg}${baseQs ? `?${baseQs}` : ''}`
+        const baseUrl = `${bareUrl}${baseQs ? `?${baseQs}` : ''}`
         const mixedQs = [...realParams, ...trackParams].map(([k, v]) => `${k}=${v}`).join('&')
-        const trackedUrl = `${scheme}://${host}/${seg}?${mixedQs}`
+        const trackedUrl = `${bareUrl}?${mixedQs}`
+        const trackOnlyUrl = `${bareUrl}?${trackParams.map(([k, v]) => `${k}=${v}`).join('&')}`
+        const loneQueryUrl = `${bareUrl}?`
+        const loneQueryFragUrl = `${bareUrl}?#frag`
+        const rootLoneQueryFragUrl = `${scheme}://${host}/?#frag`
 
         expect(routeCacheKeyFromUrl(baseUrl)).toBe(routeCacheKey(new URL(baseUrl)))
         expect(routeCacheKeyFromUrl(trackedUrl)).toBe(routeCacheKey(new URL(trackedUrl)))
         expect(routeCacheKeyFromUrl(trackedUrl)).toBe(routeCacheKeyFromUrl(baseUrl))
+        expect(routeCacheKeyFromUrl(trackOnlyUrl)).toBe(routeCacheKey(new URL(trackOnlyUrl)))
+        expect(routeCacheKeyFromUrl(trackOnlyUrl)).toBe(routeCacheKeyFromUrl(bareUrl))
+        expect(routeCacheKeyFromUrl(loneQueryUrl)).toBe(routeCacheKey(new URL(loneQueryUrl)))
+        expect(routeCacheKeyFromUrl(loneQueryUrl)).toBe(routeCacheKeyFromUrl(bareUrl))
+        expect(routeCacheKeyFromUrl(loneQueryFragUrl)).toBe(routeCacheKey(new URL(loneQueryFragUrl)))
+        expect(routeCacheKeyFromUrl(loneQueryFragUrl)).toBe(routeCacheKeyFromUrl(bareUrl))
+        expect(routeCacheKeyFromUrl(rootLoneQueryFragUrl)).toBe(routeCacheKey(new URL(rootLoneQueryFragUrl)))
 
         // 304 response on a cached entry repeats Vary: Accept-Encoding when compression is enabled.
         const cache = new RouteCache()

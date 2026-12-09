@@ -155,8 +155,9 @@ export function routeCacheKeyFromUrl(urlStr: string): string {
     || (urlStr.startsWith('https://') && urlStr.slice(slashIdx - 4, slashIdx) === ':443')) {
     return routeCacheKey(new URL(urlStr))
   }
-  if (queryIdx === -1 || queryIdx >= end)
-    return urlStr.slice(hostStart, end)
+  // Match URL.search === '' when there is no query string or only a lone trailing '?' before end / '#'.
+  if (queryIdx === -1 || queryIdx >= end - 1)
+    return urlStr.slice(hostStart, pathEnd)
   const search = urlStr.slice(queryIdx, end)
   if (!TRACKING_SEARCH_RE.test(search))
     return urlStr.slice(hostStart, end)

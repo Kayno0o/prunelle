@@ -13,7 +13,7 @@ import { ACTION_ERROR_COOKIE } from '../src/server/action'
 import { CompressionCache } from '../src/server/compress'
 import { createServer, createServerFromEmbedded, definePlugin } from '../src/server/index'
 import { cacheTargetMatcher } from '../src/server/cache-invalidation'
-import { buildRouteCacheSpec, formatCacheSpec, parseCacheDuration, RouteCache, routeCacheKey } from '../src/server/route-cache'
+import { buildRouteCacheSpec, formatCacheSpec, parseCacheDuration, RouteCache, routeCacheKey, routeCacheKeyFromUrl } from '../src/server/route-cache'
 import { SQLITE_POLL_MS } from '../src/server/shared-store'
 import { raw } from '../src/ssr/index'
 import { testApp } from '../src/test/index'
@@ -885,6 +885,20 @@ describe('#124 a revisit revalidates instead of downloading the page again, and 
     expect(routeCacheKey(new URL('https://a.example/p?flag&utm_medium=email'))).toBe(
       routeCacheKey(new URL('https://a.example/p?flag')),
     )
+  })
+
+  it('#521 strips a lone trailing ? in routeCacheKeyFromUrl to match routeCacheKey', () => {
+    for (const url of [
+      'http://app.example/a?',
+      'http://app.example/?',
+      'http://app.example/?#frag',
+      'http://app.example/a?#top',
+      'http://app.example/a?utm_source=x',
+      'http://app.example/a?utm_source=x#top',
+    ])
+      expect(routeCacheKeyFromUrl(url)).toBe(routeCacheKey(new URL(url)))
+    expect(routeCacheKeyFromUrl('http://app.example/a?')).toBe('app.example/a')
+    expect(routeCacheKeyFromUrl('http://app.example/?#frag')).toBe('app.example/')
   })
 })
 
