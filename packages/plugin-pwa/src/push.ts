@@ -479,23 +479,24 @@ export async function sendWebPush(
   const signal = AbortSignal.timeout(timeoutMs)
   const fetchImpl: FetchLike = injectedFetch ?? fetch
   // A redirect is answered as is: following it would send the signed request to a host the endpoint check never saw.
-  const post = (attempt: typeof plain): Promise<Response> => fetchImpl(attempt.target, {
+  const post = (attempt: typeof plain, attemptSignal: AbortSignal): Promise<Response> => fetchImpl(attempt.target, {
     method: 'POST',
     headers: attempt.headers,
     body: encryptedBody,
     redirect: 'manual',
-    signal,
+    signal: attemptSignal,
     ...(attempt.tls === undefined ? {} : { tls: attempt.tls }),
   })
   const lastAttempt = attempts.pop()!
   let response: Response | undefined
-  // An address that does not connect gives way to the next checked one.
+  // An address that does not connect gives way to the next checked one; one that hangs takes only its share of the timeout, the last address keeping what is left.
+  const share = timeoutMs / (attempts.length + 1)
   for (const attempt of attempts) {
-    response = await post(attempt).catch(() => undefined)
-    if (response !== undefined)
+    response = await post(attempt, AbortSignal.any([signal, AbortSignal.timeout(share)])).catch(() => undefined)
+    if (response !== undefined || signal.aborted)
       break
   }
-  response ??= await post(lastAttempt).catch((error: unknown) => {
+  response ??= await post(lastAttempt, signal).catch((error: unknown) => {
     if (signal.aborted)
       throw new Error(`prunelle: @prunellejs/pwa push to ${endpointUrl.origin} timed out after ${timeoutMs} ms`, { cause: error })
     throw error

@@ -966,6 +966,28 @@ describe('@prunellejs/pwa — VAPID (RFC 8292) & aes128gcm (RFC 8291)', () => {
     }
   })
 
+  test('an address that hangs takes only its share of the push timeout, so the next one is still tried (#440)', async () => {
+    const vapid = await generateVapidKeys()
+    const { subscription } = await makeSubscriber()
+    const plugin = pwa({ push: { ...vapid, subject: 'mailto:ops@example.com', timeoutMs: 900 } })
+    const realLookup = Bun.dns.lookup
+    const realFetch = globalThis.fetch
+    Bun.dns.lookup = (async () => [{ address: '142.250.1.1' }, { address: '142.250.1.2' }]) as unknown as typeof Bun.dns.lookup
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      init.signal!.throwIfAborted()
+      if (new URL(url).hostname === '142.250.1.2')
+        return new Response(null, { status: 201 })
+      return await new Promise((_, reject) => init.signal!.addEventListener('abort', () => reject(init.signal!.reason)))
+    }) as unknown as typeof fetch
+    try {
+      expect(await plugin.push(subscription, 'hi')).toEqual({ ok: true, status: 201, gone: false })
+    }
+    finally {
+      Bun.dns.lookup = realLookup
+      globalThis.fetch = realFetch
+    }
+  })
+
   test('Bun verifies a pinned push connection against the endpoint name and sends that name as Host (#440)', async () => {
     const serve = (name: keyof typeof TEST_TLS) => Bun.serve({
       port: 0,
