@@ -117,7 +117,7 @@ export function action(
     assertActionProtect(options.protect)
   if (options?.maxBodySize !== undefined && !(Number.isSafeInteger(options.maxBodySize) && options.maxBodySize > 0))
     throw new Error(`prunelle: an action's maxBodySize must be a positive whole number of bytes, got ${String(options.maxBodySize)}: pass for example 10 * 1024 * 1024.`)
-  const effectiveRateLimit =options?.protect?.rateLimit ?? options?.rateLimit
+  const effectiveRateLimit = options?.protect?.rateLimit ?? options?.rateLimit
   if (effectiveRateLimit !== undefined && options?.protect?.rateLimit === undefined)
     assertRateLimit(effectiveRateLimit, 'an action')
 

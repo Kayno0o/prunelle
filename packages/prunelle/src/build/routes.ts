@@ -199,7 +199,7 @@ export function routeExportProblemLocation(analysis: ModuleAnalysis, file: strin
         return { message: `${init?.type === 'Literal' ? `lang = ${init.raw ?? String(init.value)}` : 'lang set at runtime'} in ${file}: write the language the page is written in, such as lang = 'fr' or lang = 'en-GB'.`, offset: d.start }
       if (name === 'layouts' && !(init?.type === 'Literal' && init.value === false))
         return { message: `${init?.type === 'Literal' ? `layouts = ${init.raw ?? String(init.value)}` : 'layouts set at runtime'} in ${file}: write layouts = false to render the page without the layouts above it, or remove the export to keep them.`, offset: d.start }
-      if (name === 'idleTimeout' &&!(init?.type === 'Literal' && parseCacheDuration(init.value, true) !== undefined))
+      if (name === 'idleTimeout' && !(init?.type === 'Literal' && parseCacheDuration(init.value, true) !== undefined))
         return { message: `${idleTimeoutText(init) ?? 'idleTimeout set at runtime'} in ${file}: write the seconds a request may stay silent, such as idleTimeout = 120 or idleTimeout = '5m', or 0 for no limit.`, offset: d.start }
       if (name === 'prerender' && !(init?.type === 'Literal' && typeof init.value === 'boolean'))
         return { message: `${init?.type === 'Literal' ? `prerender = ${init.raw ?? String(init.value)}` : 'prerender set at runtime'} in ${file}: write prerender = true or prerender = false.`, offset: d.start }
