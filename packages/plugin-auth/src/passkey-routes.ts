@@ -11,6 +11,7 @@ import { freshSignin, keepOnlyThisSession } from './account'
 import { fail, parseJsonBody } from './http'
 import { toPublicUser } from './store'
 import { respondTwoFactorChallenge } from './totp'
+import { requireStepUp } from './totp-routes'
 
 export interface PasskeyRoutesDeps<TUser extends AuthUser = AuthUser> {
   authRoute: AuthRouteRegistrar
@@ -70,9 +71,8 @@ function asAssertionInput(body: Record<string, unknown>): AssertionVerifyInput |
   }
 }
 
-export function registerPasskeyRoutes<TUser extends AuthUser = AuthUser>(deps: PasskeyRoutesDeps<TUser>): void {
-  const { authRoute, limits, store, sessions, passkeys, totp, twoFactorRedirect, defaultRedirect, requireEmailVerification } = deps
-
+// Adding a passkey: a fresh sign-in, and for an account with TOTP a current code too.
+function registerEnrollmentRoutes<TUser extends AuthUser>({ authRoute, limits, store, sessions, passkeys, totp }: PasskeyRoutesDeps<TUser>): void {
   authRoute('POST', '/passkeys/register/options', { limit: 'passkey-reg' }, async (ctx) => {
     const resolved = await freshSignin(ctx, sessions)
     if (resolved instanceof Response)
@@ -93,6 +93,9 @@ export function registerPasskeyRoutes<TUser extends AuthUser = AuthUser>(deps: P
     const raw = await parseJsonBody(ctx)
     if (raw instanceof Response)
       return raw
+    const refused = await requireStepUp(ctx, limits, totp, resolved.user.id, typeof raw.code === 'string' ? raw.code : undefined)
+    if (refused)
+      return refused
     const input = asRegisterInput(raw)
     if (!input)
       return fail(ctx, 400, 'Invalid passkey registration payload')
@@ -105,6 +108,12 @@ export function registerPasskeyRoutes<TUser extends AuthUser = AuthUser>(deps: P
       return respondPasskeyErr(ctx, err)
     }
   })
+}
+
+export function registerPasskeyRoutes<TUser extends AuthUser = AuthUser>(deps: PasskeyRoutesDeps<TUser>): void {
+  const { authRoute, limits, store, sessions, passkeys, totp, twoFactorRedirect, defaultRedirect, requireEmailVerification } = deps
+
+  registerEnrollmentRoutes(deps)
 
   authRoute('POST', '/passkeys/login/options', { limit: 'passkey-login' }, async (ctx) => {
     const raw = await parseJsonBody(ctx)

@@ -501,6 +501,49 @@ describe('H1 follow-up: an account is verified only once the squatter\'s access 
   })
 })
 
+describe('L1: recovery codes and passkeys need the second factor when the account has one', () => {
+  async function signedIn(withTotp: boolean) {
+    const auth = createAuth({ store: memoryAuthStore(), secret: SECRET, site: 'http://localhost', requireEmailVerification: false, totp: true, passkeys: true, rateLimit: false })
+    const app = await testApp({ root: minimalApp(), plugins: [auth] })
+    const user = await auth.createUser({ email: 'alice@example.com', password: 'very-strong-password-123', emailVerified: true })
+    await app.post('/auth/signin', { email: 'alice@example.com', password: 'very-strong-password-123' }, json)
+    let secret = ''
+    if (withTotp) {
+      secret = (await auth.setupTotp(user.id)).secret
+      await auth.confirmTotp(user.id, generateTotpCode(secret))
+    }
+    const nextCode = () => generateTotpCode(secret, Date.now() + 30_000)
+    const postJson = (path: string, body: Record<string, unknown>) => app.fetch(path, { method: 'POST', headers: { 'accept': 'application/json', 'content-type': 'application/json', 'origin': 'http://localhost' }, body: JSON.stringify(body) })
+    return { nextCode, postJson }
+  }
+
+  test('regenerating recovery codes asks for a current code', async () => {
+    const { nextCode, postJson } = await signedIn(true)
+    expect((await postJson('/auth/totp/recovery-codes', {})).status).toBe(400)
+    expect((await postJson('/auth/totp/recovery-codes', { code: '000000' })).status).toBe(401)
+    const ok = await postJson('/auth/totp/recovery-codes', { code: nextCode() })
+    expect(ok.status).toBe(200)
+    expect(((await ok.json()) as { recoveryCodes: string[] }).recoveryCodes).toHaveLength(10)
+  })
+
+  test('adding a passkey asks for a current code before the registration is read', async () => {
+    const { nextCode, postJson } = await signedIn(true)
+    const registration = { response: { clientDataJSON: 'e30', attestationObject: 'oA' } }
+    const missing = await postJson('/auth/passkeys/register/verify', registration)
+    expect([missing.status, ((await missing.json()) as { error: string }).error]).toEqual([400, 'Verification code is required'])
+    expect((await postJson('/auth/passkeys/register/verify', { ...registration, code: '000000' })).status).toBe(401)
+    // With a good code the step-up passes and the missing challenge is what stops it.
+    const passed = await postJson('/auth/passkeys/register/verify', { ...registration, code: nextCode() })
+    expect(((await passed.json()) as { error: string }).error).toBe('Missing passkey challenge')
+  })
+
+  test('an account with no second factor adds a passkey without a code', async () => {
+    const { postJson } = await signedIn(false)
+    const res = await postJson('/auth/passkeys/register/verify', { response: { clientDataJSON: 'e30', attestationObject: 'oA' } })
+    expect(((await res.json()) as { error: string }).error).toBe('Missing passkey challenge')
+  })
+})
+
 describe('H1: claiming an unverified account clears the squatter second factors', () => {
   async function squat(requireEmailVerification: boolean) {
     const store = memoryAuthStore()

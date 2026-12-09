@@ -111,7 +111,7 @@ TOTP routes are opt-in: enable them with `totp: true` or `totp: { issuer?, verif
   - `POST /auth/totp/confirm` (authenticated, `code`) verifies the first 6-digit code, activates TOTP, and returns 10 single-use recovery codes (`XXXX-XXXX`).
   - `GET /auth/totp/verify` renders a zero-JS verification form; `POST /auth/totp/verify` accepts either a 6-digit TOTP code or a recovery code, clears the pending 2FA cookie, and opens the session.
   - `POST /auth/totp/disable` (authenticated, `code`) requires a valid TOTP or recovery code, disables TOTP, and removes stored recovery codes.
-  - `POST /auth/totp/recovery-codes` (authenticated, TOTP enabled) returns 10 new recovery codes; the earlier ones stop working.
+  - `POST /auth/totp/recovery-codes` (authenticated, TOTP enabled) returns 10 new recovery codes; the earlier ones stop working. It needs a current authentication code or an unused recovery code in `code`, like `/totp/disable`, and wrong ones count against the second-factor limit.
   - These routes, and passkey registration and deletion, need a sign-in from the last 10 minutes (`FRESH_SIGNIN_MS`), as exporting or deleting the account does: a stale session gets `403` `{ code: 'reauth-required' }`, or a form goes back to its page with `?error=account.reauth-required`. Adding or removing a TOTP or a passkey signs out every other session of the user, in case one is an attacker's, and the current one carries on under a new cookie.
 - **Programmatic API**: `auth.setupTotp(userId, opts?)`, `auth.confirmTotp(userId, code)`, `auth.verifyTotp(userId, code)`, `auth.disableTotp(userId, code)`, and `auth.regenerateRecoveryCodes(userId)` (plus pure helpers `generateTotpSecret`, `generateTotpCode`, and `buildOtpauthUrl`).
 
@@ -136,7 +136,7 @@ export function PasskeyLogin() {
 }
 ```
 
-Use `registerPasskey({ name })` for authenticated enrollment, `verifyPasskey2FA()` to satisfy a pending 2FA challenge with a passkey, and `auth.listPasskeys(userId)` / `auth.deletePasskey(userId, credentialId)` on the server.
+Use `registerPasskey({ name, code })` for authenticated enrollment (an account with TOTP must pass a current authentication or recovery code as `code`, checked before the registration is read), `verifyPasskey2FA()` to satisfy a pending 2FA challenge with a passkey, and `auth.listPasskeys(userId)` / `auth.deletePasskey(userId, credentialId)` on the server.
 
 ## Organizations & org-scoped guards
 

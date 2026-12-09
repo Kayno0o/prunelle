@@ -572,7 +572,7 @@ test('adding or removing a factor needs a fresh sign-in and signs out the other 
       stale.mockRestore()
     }
 
-    const regenerated = await post('/auth/totp/recovery-codes', current)
+    const regenerated = await post('/auth/totp/recovery-codes', current, { code: recoveryCodes[1] })
     expect(regenerated.status).toBe(200)
     const fresh = (await regenerated.json() as { recoveryCodes: string[] }).recoveryCodes
     expect(fresh).toHaveLength(recoveryCodes.length)

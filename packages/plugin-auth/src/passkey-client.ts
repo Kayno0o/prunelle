@@ -11,6 +11,8 @@ export interface PasskeyClientOptions {
 export interface RegisterPasskeyOptions extends PasskeyClientOptions {
   /** Optional human-readable label for the passkey (e.g. "MacBook Touch ID"). */
   name?: string | undefined
+  /** A current authentication code or an unused recovery code, which an account with two-factor sign-in must send to add a passkey. */
+  code?: string | undefined
 }
 
 export interface SignInWithPasskeyOptions extends PasskeyClientOptions {
@@ -122,6 +124,7 @@ export async function registerPasskey(options: RegisterPasskeyOptions = {}): Pro
     id: cred.id,
     rawId: bufferToBase64Url(cred.rawId),
     ...(options.name ? { name: options.name } : {}),
+    ...(options.code ? { code: options.code } : {}),
     response: {
       clientDataJSON: bufferToBase64Url(response.clientDataJSON),
       attestationObject: bufferToBase64Url(response.attestationObject),
