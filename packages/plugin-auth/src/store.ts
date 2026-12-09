@@ -120,8 +120,8 @@ export interface AuthStore<TUser extends AuthUser = AuthUser> extends AuthStoreE
 
   createToken(token: VerificationToken): void | Promise<void>
   consumeToken(tokenHash: string, kind: TokenKind): VerificationToken | undefined | Promise<VerificationToken | undefined>
-  /** Deletes every token of `kind` issued for the user, so a new link replaces the older ones. Optional: without it older reset and verification links stay valid until they expire. */
-  deleteUserTokens?(userId: string, kind: TokenKind): void | Promise<void>
+  /** Deletes every token of `kind` issued for the user that expires before `expiresBefore` (every one without it), so a new link replaces the older ones. Optional: without it older reset and verification links stay valid until they expire. */
+  deleteUserTokens?(userId: string, kind: TokenKind, expiresBefore?: number): void | Promise<void>
 
   pruneExpired(options?: PruneOptions): void | Promise<void>
   close?(): void | Promise<void>
@@ -470,9 +470,9 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
         throw missingParent()
       state.tokens.set(token.tokenHash, { ...token, email: normalizeEmail(token.email) })
     },
-    deleteUserTokens(userId, kind) {
+    deleteUserTokens(userId, kind, expiresBefore = Infinity) {
       for (const [hash, tok] of state.tokens) {
-        if (tok.userId === userId && tok.kind === kind)
+        if (tok.userId === userId && tok.kind === kind && tok.expiresAt < expiresBefore)
           state.tokens.delete(hash)
       }
     },

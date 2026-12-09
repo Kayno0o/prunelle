@@ -60,6 +60,7 @@ export interface LinkServiceDeps<TUser extends AuthUser = AuthUser> {
 export function createLinkService<TUser extends AuthUser = AuthUser>(deps: LinkServiceDeps<TUser>) {
   const { store, sessions, basePath, defaultRedirect, tokenTtlMs, deliverMail } = deps
   const pendingDeliveries = new Set<Promise<void>>()
+  let lastExpiry = 0
 
   async function issueLink(
     kind: LinkKind,
@@ -75,23 +76,33 @@ export function createLinkService<TUser extends AuthUser = AuthUser>(deps: LinkS
       ? `${randomToken(32)}.${passwordTag(kind, boundUser)}`
       : randomToken(32)
     const tokenHash = sha256Hex(rawToken)
-    // A new link replaces the older live ones of its kind, so a mail that leaked earlier stops working.
-    if (userId !== undefined)
-      await sessions.observeAsync(store.deleteUserTokens?.(userId, kind))
+    // Strictly later than the last one issued here, so "expires before" tells an older link from a newer one even within a millisecond.
+    const expiresAt = lastExpiry = Math.max(Date.now() + tokenTtlMs, lastExpiry + 1)
     await sessions.observeAsync(store.createToken({
       tokenHash,
       ...(userId !== undefined ? { userId } : {}),
       email: normalized,
       kind,
-      expiresAt: Date.now() + tokenTtlMs,
+      expiresAt,
     }))
 
     const next = safeRedirect(redirectTo, defaultRedirect)
     const path = `${basePath}/${LINK_PATHS[kind]}?token=${encodeURIComponent(rawToken)}&redirect=${encodeURIComponent(next)}`
     const url = origin !== undefined ? `${origin.replace(/\/$/, '')}${path}` : path
 
+    // Once the new link is out, it replaces the older live ones of its kind, so a mail that leaked earlier stops working; a mail that fails to send leaves them.
+    const revokeOlder = async (): Promise<void> => {
+      if (userId === undefined)
+        return
+      try {
+        await sessions.observeAsync(store.deleteUserTokens?.(userId, kind, expiresAt))
+      }
+      catch (err) {
+        console.error('[prunelle/auth] could not revoke the older links:', err)
+      }
+    }
     if (deliverMail && origin !== undefined) {
-      const delivery = deliverLink(deliverMail, kind, normalized, url, tokenHash)
+      const delivery = deliverLink(deliverMail, kind, normalized, url, tokenHash, revokeOlder)
       if (background === undefined) {
         await delivery
       }
@@ -100,11 +111,14 @@ export function createLinkService<TUser extends AuthUser = AuthUser>(deps: LinkS
         pendingDeliveries.add(tracked)
       }
     }
+    else {
+      await revokeOlder()
+    }
     return url
   }
 
   // Mails the link; a mail that cannot be sent takes its token back, so a link that never arrived cannot be used.
-  async function deliverLink(send: MailDeliverer, kind: LinkKind, to: string, url: string, tokenHash: string): Promise<void> {
+  async function deliverLink(send: MailDeliverer, kind: LinkKind, to: string, url: string, tokenHash: string, afterSent: () => Promise<void>): Promise<void> {
     const mail = LINK_MAILS[kind]
     try {
       await send({
@@ -125,6 +139,7 @@ export function createLinkService<TUser extends AuthUser = AuthUser>(deps: LinkS
       }
       throw err
     }
+    await afterSent()
   }
 
   async function failBackgroundMail(err: unknown, background: MailInBackground, kind: LinkKind): Promise<void> {

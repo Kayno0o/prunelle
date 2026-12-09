@@ -111,8 +111,8 @@ export function postgresSessionMethods(using: Using): Required<SessionMethods> {
     createToken: async (token: VerificationToken) => using(async (sql) => {
       await sql`insert into prunelle_auth_tokens (token_hash, user_id, email, kind, expires_at) values (${token.tokenHash}, ${token.userId ?? null}, ${normalizeEmail(token.email)}, ${token.kind}, ${token.expiresAt})`
     }),
-    deleteUserTokens: async (userId, kind) => using(async (sql) => {
-      await sql`delete from prunelle_auth_tokens where user_id = ${userId} and kind = ${kind}`
+    deleteUserTokens: async (userId, kind, expiresBefore = Number.MAX_SAFE_INTEGER) => using(async (sql) => {
+      await sql`delete from prunelle_auth_tokens where user_id = ${userId} and kind = ${kind} and expires_at < ${expiresBefore}`
     }),
     consumeToken: async (tokenHash, kind) => using(async (sql) => {
       const [row]: TokenRow[] = await sql`delete from prunelle_auth_tokens where token_hash = ${tokenHash} and kind = ${kind} returning *`
